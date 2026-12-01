@@ -1,0 +1,25 @@
+//go:build !darwin
+
+package macos
+
+// Stubs so other platforms compile. The clipboard watcher falls back to
+// comparing contents, and cards stay normal windows.
+
+func PasteboardChangeCount() int      { return 0 }
+func PasteboardTypes() []string       { return nil }
+func FrontAppBundleID() string        { return "" }
+func SelfBundleID() string            { return "" }
+func DesktopLevel() int               { return 0 }
+func NormalLevel() int                { return 0 }
+func SetBottomLayer(handle uintptr)   {}
+func SetFloatLayer(handle uintptr)    {}
+func WindowLevel(handle uintptr) int  { return 0 }
+func WindowNumber(handle uintptr) int { return 0 }
+func WindowBounds() []Frame           { return nil }
+
+type Frame struct {
+	Number, PID, Layer int
+	X, Y, W, H         float64
+	HasName            bool
+	Owner              string
+}

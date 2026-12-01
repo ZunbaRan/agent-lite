@@ -1,0 +1,642 @@
+package shell
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+
+	"agentlite/internal/agent"
+	"agentlite/internal/apps"
+	"agentlite/internal/card"
+	"agentlite/internal/theme"
+)
+
+// Panel size (plan §5.2).
+const panelW, panelH = 400, 560
+
+type panelState struct {
+	list  ui.ListState
+	md    markdown.Options
+	input ui.Handle
+}
+
+// PanelView builds the chat panel, as the prototype's: a header, the
+// conversation (or the morning greeting), the status line, suggestions
+// over the composer, and the composer. Chips float under the panel in a
+// window of their own (chipsView).
+func (s *Shell) PanelView(c *ui.Context) {
+	s.runQueued()
+	c.SetTheme(theme.Pieces())
+	c.Root().Background(theme.Paper)
+	s.drainToasts(c)
+	if s.focusInput {
+		s.focusInput = false
+		s.ps.input.Focus(c)
+	}
+	c.OnShortcut(ui.Cmd, ui.KeyN, s.newChat)
+	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
+
+	list, ghost := s.suggestions()
+	open := s.sugsOpen() && len(list) > 0
+	if !open {
+		s.chat.sel = -1
+	} else {
+		s.sugKeys(c, list, ghost)
+	}
+	// Esc closes the suggestions first, then the panel.
+	c.OnShortcut(0, ui.KeyEscape, func() {
+		if open {
+			s.chat.sugClosed, s.chat.sel = true, -1
+			return
+		}
+		s.hidePanel()
+	})
+
+	root := ui.Column(c.Key("proot")).Fill()
+	from := ui.Pose{Y: 14, Fade: 1} // irisBall: it rises from the ball
+	if s.panelSource == "tray" {
+		from = ui.Pose{Y: -8, Fade: 1}
+	}
+	s.enter(c, root, "p:open:root", from, ui.Pose{}, curve(curveOut, 650))
+	root.Children(func() {
+		s.header(c)
+		if s.chat.status == agent.Offline && !s.needsSetup() {
+			s.offlineBanner(c)
+		}
+		ui.Box(c.Key("body")).Grow(1).MinHeight(0).Children(func() {
+			s.messages(c)
+			if open {
+				ui.Column(c.Key("sugwrap")).Absolute().Left(12).Right(12).Bottom(4).Children(func() {
+					s.sugsView(c, "p:sugs", list, ghost, false)
+				})
+			}
+		})
+		s.statusLine(c)
+		s.composer(c, ghost)
+	})
+}
+
+// modelShort is the model's name in the header ("V4 Flash").
+func (s *Shell) modelShort() string {
+	if strings.Contains(s.settings.get().Model, "pro") {
+		return "V4 Pro"
+	}
+	return "V4 Flash"
+}
+
+// statusText is the header's state word.
+func (s *Shell) statusText() (string, bool) {
+	switch {
+	case s.needsSetup():
+		return "Setup needed", true
+	case s.chat.status == agent.Offline:
+		return "Offline", true
+	case s.chat.status == agent.Starting:
+		return "Starting", false
+	case s.pendingConfirm():
+		return "Waiting for you", false
+	case s.chat.running && s.chat.tool == "" && s.lastAgentMsg() != nil:
+		return "Replying", false
+	case s.chat.running:
+		return "Thinking", false
+	}
+	return "Ready", false
+}
+
+func (s *Shell) header(c *ui.Context) {
+	busy := s.chat.running || s.chat.status == agent.Busy
+	if busy {
+		c.After(33 * time.Millisecond)
+	}
+	hdr := ui.Row(c.Key("header")).Padding(16, 14, 12, 18).AlignItems(ui.Center).DragWindow()
+	s.enter(c, hdr, "p:open:hdr", poseFadeUp, ui.Pose{}, soft)
+	hdr.Children(func() {
+		ui.Row(c).Gap(11).AlignItems(ui.Center).Grow(1).Children(func() {
+			theme.Mark(c, 8, busy, c.Now())
+			ui.Column(c).Children(func() {
+				ui.Text(c, "Agent Lite").Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.34).LineHeight(1)
+				st, warn := s.statusText()
+				ui.Row(c).Margin(3, 0, 0, 0).Children(func() {
+					b := ui.Text(c, st).FontSize(11.5).FontWeight(600).TextColor(theme.Ink2).LineHeight(1)
+					if warn {
+						b.TextColor(theme.TomatoD)
+					}
+					ui.Text(c, " · "+s.modelShort()).FontSize(11.5).TextColor(theme.Ink3).LineHeight(1)
+				})
+			})
+		})
+		ui.Row(c).Gap(2).Children(func() {
+			traceOn := s.frags.byID("builtin:trace") != nil
+			if iconBtn(c, "trace", "Show agent trace", iconPulse, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 17, on: theme.Graph, onFg: theme.White, isOn: traceOn}) {
+				if f := s.frags.byID("builtin:trace"); f != nil {
+					s.closeFragment(f, "user")
+				} else {
+					s.openTrace(0)
+				}
+			}
+			if iconBtn(c, "new", "New chat", iconPlus, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 90}) {
+				s.newChat()
+			}
+			if iconBtn(c, "settings", "Settings", iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}) {
+				s.openFragment("builtin:settings", nil, "user")
+			}
+		})
+	})
+}
+
+// offlineBanner is the prototype's tomato banner when Pi stopped.
+func (s *Shell) offlineBanner(c *ui.Context) {
+	b := ui.Row(c.Key("banner")).Margin(0, 14, 6, 14).Background(theme.Tomato).Radius(16).Padding(10, 12).Gap(10).AlignItems(ui.Center)
+	s.enter(c, b, "p:banner", poseDealIn, ui.Pose{}, springy)
+	b.Children(func() {
+		ui.Column(c).Grow(1).Children(func() {
+			ui.Text(c, "Agent offline").FontWeight(700)
+			ui.Text(c, "The agent process stopped. Your todos and notes still work.").FontSize(11.5).TextColor(theme.Ink)
+		})
+		if btnEl(c, "Restart", btnPrimary, true).Clicked() {
+			go s.backend.Restart()
+		}
+	})
+}
+
+func (s *Shell) messages(c *ui.Context) {
+	msgs := s.chat.msgs
+	s.ps.list.Key = func(i int) any { return msgs[i].id }
+	s.ps.list.FollowEnd = true
+	ui.List(c.Key("messages"), &s.ps.list, len(msgs), func(i int) {
+		m := msgs[i]
+		w := ui.Column(c.Key(m.id))
+		from, a := poseDealIn, curve(curveSpring, 600)
+		switch {
+		case m.role == roleUser:
+			from, a = poseSendUp, curve(curveSpring, 500) // flies up from the composer
+			w.TransformOrigin(1, 1)
+		case m.role == roleAgent:
+			from, a = poseFadeUp, curve(curveOut, 450)
+		case m.role == roleNotice:
+			from = posePopIn
+		}
+		s.enter(c, w, "p:msg:"+fmt.Sprint(m.id), from, ui.Pose{}, a)
+		w.Children(func() {
+			s.message(c, m)
+			if t := s.traceEndingAt(i); t != nil {
+				s.traceLink(c, t)
+			}
+		})
+	}).Grow(1).Padding(8, 18, 16, 18).Gap(14).Justify(ui.End).Children(func() {
+		if len(msgs) == 0 {
+			ui.Column(c).Margin(ui.Auto).Padding(46, 20, 20, 20).Gap(14).AlignItems(ui.Center).Children(func() {
+				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
+				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
+				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
+				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 150*time.Millisecond))
+				sub := ui.Text(c.Key("esub"), "Pick a piece below, or type what you need.").TextColor(theme.Ink3).TextAlign(ui.Center)
+				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 600), 300*time.Millisecond))
+			})
+		}
+	})
+}
+
+// greeting is the empty panel's big word.
+func greeting(now time.Time) string {
+	switch h := now.Hour(); {
+	case h >= 5 && h < 12:
+		return "Morning."
+	case h >= 12 && h < 18:
+		return "Afternoon."
+	}
+	return "Evening."
+}
+
+// traceEndingAt is the turn whose last message is msgs[i], once it shows
+// something to link from.
+func (s *Shell) traceEndingAt(i int) *traceTurn {
+	m := s.chat.msgs[i]
+	if m.turn == 0 || m.role == roleUser {
+		return nil
+	}
+	if i+1 < len(s.chat.msgs) && s.chat.msgs[i+1].turn == m.turn {
+		return nil
+	}
+	if m.role == roleAgent && !m.done {
+		return nil // still streaming
+	}
+	return s.turnByID(m.turn)
+}
+
+// traceLink is the line under a turn: "6 steps · 2.4 s". It opens the
+// trace of that turn.
+func (s *Shell) traceLink(c *ui.Context, t *traceTurn) {
+	b := ui.Row(c.Key("tl")).AlignSelf(ui.Start).Margin(10, 0, 0, -6).Padding(2, 9, 2, 6).MinHeight(24).Gap(7).Radius(999).
+		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("Open trace for this turn")
+	fg := theme.Ink3
+	to := ui.Pose{}
+	if b.Hovered() {
+		b.Background(theme.Graph)
+		fg, to = theme.White, ui.Pose{X: 2}
+	}
+	s.enter(c, b, fmt.Sprint("p:tl:", t.id), poseFadeUp, to, curve(curveOut, 400))
+	if b.Children(func() {
+		theme.Mark(c, 5, false, c.Now())
+		ui.Text(c, t.label()).Font(mono).FontSize(10.5).TextColor(fg)
+	}).Clicked() {
+		s.openTrace(t.id)
+	}
+}
+
+func (s *Shell) message(c *ui.Context, m *message) {
+	switch m.role {
+	case roleUser:
+		ui.Column(c).AlignItems(ui.End).Gap(5).Children(func() {
+			ui.Text(c, apps.Shorten(m.text, 600)).Selectable().Padding(9, 14).Radius(20, 20, 6, 20).
+				Background(theme.Ink).TextColor(theme.White).MaxWidth(290)
+			if len(m.ctx) > 0 {
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Gap(2).Children(func() {
+						for i, app := range m.ctx {
+							ui.Box(c.Key(i)).Size(6, 6).Radius(3).Background(theme.ToneFor(app).Fill)
+						}
+					})
+					word := "events"
+					if len(m.ctx) == 1 {
+						word = "event"
+					}
+					ui.Text(c, fmt.Sprintf("Sent with %d app %s", len(m.ctx), word)).FontSize(11).TextColor(theme.Ink3)
+				})
+			}
+		})
+	case roleAgent:
+		s.agentText(c, m, 14)
+	case roleNotice:
+		col := theme.Ink2
+		if m.isErr {
+			col = theme.TomatoD
+		}
+		ui.Row(c).AlignSelf(ui.Center).Gap(8).AlignItems(ui.Center).Padding(5, 12, 5, 9).Radius(999).Background(theme.Paper2).Children(func() {
+			theme.Mark(c, 5, false, c.Now())
+			ui.Text(c, m.text).FontSize(11.5).TextColor(col).Shrink(1)
+			if m.action != nil && btnEl(c, m.actionL, btnPrimary, true).Clicked() {
+				m.action()
+			}
+		})
+	case roleCard:
+		switch {
+		case m.setup != "":
+			s.setupCard(c, m)
+		case m.confirm != nil:
+			s.confirmView(c, m.confirm)
+		case m.card != nil:
+			s.cardView(c, m.card)
+		}
+	}
+}
+
+// agentText is a reply: markdown, and while it streams, the prototype's
+// caret that cycles through the mark's colors.
+func (s *Shell) agentText(c *ui.Context, m *message, size float32) {
+	col := ui.Column(c).FontSize(size).LineHeight(1.5)
+	col.Children(func() {
+		if m.done {
+			markdown.View(c, m.text, &s.ps.md)
+			return
+		}
+		markdown.Stream(c, m.text, &s.ps.md)
+		ui.Box(c.Key("caret")).Size(9, 9).Radius(3).Background(caretColor(c.Now())).Margin(2, 0, 0, 0)
+		c.After(150 * time.Millisecond)
+	})
+}
+
+// cardView is a card from the agent (show_card), as the prototype's:
+// a result with an eyebrow and Copy, an action with a check and Undo, or
+// a plain card with its blocks.
+func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
+	var copyAct *card.Action
+	for i := range cd.Actions {
+		if cd.Actions[i].Kind == "copy" {
+			copyAct = &cd.Actions[i]
+		}
+	}
+	box := cardBox(c)
+	switch {
+	case cd.Undo != nil && len(cd.Blocks) == 0:
+		// An action done: ✓ Added "x" · Undo.
+		box.Children(func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ok := ui.Box(c.Key("ok")).Size(24, 24).Radius(12).Background(theme.Mint)
+				s.enter(c, ok, fmt.Sprintf("p:ok:%p", cd), posePopIn, ui.Pose{}, delayed(curve(curveSpring, 500), 150*time.Millisecond))
+				ok.Children(func() { ui.Icon(c, iconCheck).FontSize(13).TextColor(theme.Ink).Margin(ui.Auto) })
+				ui.Text(c, cd.Title).Grow(1)
+				if cd.Faded {
+					fine(c, "Undone")
+				} else if btnEl(c, "Undo", btnGhost, true).Clicked() {
+					s.undoCard(cd)
+				}
+			})
+		})
+		return
+	}
+	box.Children(func() {
+		if copyAct != nil {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				eyebrow(c, cd.Title, theme.Mint)
+				ui.Spacer(c)
+				label := "Copy"
+				if s.copiedCard == cd {
+					label = "Copied"
+				}
+				if btnEl(c, label, btnPrimary, true).Clicked() {
+					s.cardAction(cd, *copyAct)
+					s.copiedCard = cd
+				}
+			})
+		} else {
+			title := cd.Title
+			if cd.Faded {
+				title += " · undone"
+			}
+			cardTitle(c, title)
+		}
+		for i, b := range cd.Blocks {
+			switch b.Type {
+			case "markdown":
+				ui.Column(c.Key(i)).LineHeight(1.55).Children(func() { markdown.View(c, b.Text, &s.ps.md) })
+			case "list":
+				ui.Column(c.Key(i)).Gap(6).Children(func() {
+					for j, it := range b.Items {
+						ui.Row(c.Key(j)).Gap(10).AlignItems(ui.Baseline).Children(func() {
+							if it.Meta != "" {
+								ui.Text(c, it.Meta).Font(theme.Display).FontWeight(700).FontSize(12).Background(theme.Sun).Radius(6).Padding(0, 6).FontFeatures("tnum")
+							} else {
+								ui.Box(c).Size(8, 8).Radius(2).Background(theme.Sun).Rotate(45)
+							}
+							ui.Text(c, it.Title).Grow(1)
+						})
+					}
+				})
+			case "kv":
+				ui.Column(c.Key(i)).Gap(4).Children(func() {
+					for j, p := range b.Pairs {
+						ui.Row(c.Key(j)).Gap(12).Children(func() {
+							ui.Text(c, p[0]).FontSize(12).TextColor(theme.Ink3).Width(80)
+							ui.Text(c, p[1]).Grow(1)
+						})
+					}
+				})
+			}
+		}
+		var rest []card.Action
+		for _, a := range cd.Actions {
+			if a.Kind != "copy" {
+				rest = append(rest, a)
+			}
+		}
+		if len(rest) > 0 || (cd.Undo != nil && !cd.Faded) {
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				for i, a := range rest {
+					a := a
+					if btnEl(c.Key(i), a.Label, btnGhost, true).Clicked() {
+						s.cardAction(cd, a)
+					}
+				}
+				if cd.Undo != nil && !cd.Faded && btnEl(c.Key("undo"), "Undo", btnGhost, true).Clicked() {
+					s.undoCard(cd)
+				}
+			})
+		}
+	})
+}
+
+// confirmView is the prototype's confirm card: what will change, Cancel
+// and the red verb, and the promise that nothing changes until then.
+func (s *Shell) confirmView(c *ui.Context, cc *confirmCard) {
+	cardBox(c).Children(func() {
+		cardTitle(c, cc.req.Title)
+		ui.Column(c).Gap(5).Children(func() {
+			for i, it := range cc.req.Items {
+				if i == 8 {
+					fine(c, fmt.Sprintf("and %d more", len(cc.req.Items)-8))
+					break
+				}
+				row := ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center)
+				s.enter(c, row, fmt.Sprintf("p:cl:%p:%d", cc, i), poseDealIn, ui.Pose{}, stagger(curve(curveSpring, 500), 0, 70*time.Millisecond, i))
+				row.Children(func() {
+					ui.Box(c).Size(8, 8).Radius(2).Background(theme.Tomato).Rotate(45)
+					ui.Text(c, it).TextColor(theme.Ink2).Shrink(1)
+				})
+			}
+		})
+		switch cc.state {
+		case confirmPending:
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+				if ghostButton(c, "Cancel").Clicked() {
+					s.answerConfirm(cc, false)
+				}
+				if dangerButton(c, cc.req.Verb).Clicked() {
+					s.answerConfirm(cc, true)
+				}
+			})
+			fine(c, "Nothing changes until you confirm. Cancels itself after 2 minutes.")
+		case confirmYes:
+			s.resolved(c, fmt.Sprintf("%p", cc), "Confirmed")
+		case confirmNo:
+			s.resolved(c, fmt.Sprintf("%p", cc), "Cancelled · nothing changed")
+		case confirmExpired:
+			s.resolved(c, fmt.Sprintf("%p", cc), "No answer · nothing changed")
+		}
+	})
+}
+
+func (s *Shell) resolved(c *ui.Context, id, text string) {
+	t := ui.Text(c.Key("resolved"), text).FontSize(12).FontWeight(700).TextColor(theme.Ink2)
+	s.enter(c, t, "p:res:"+id+text, posePopIn, ui.Pose{}, curve(curveSpring, 450))
+}
+
+// statusLine is what the agent does now, over the composer.
+func (s *Shell) statusLine(c *ui.Context) {
+	line := s.statusLineText()
+	if line == "" {
+		return
+	}
+	ui.Row(c.Key("statusline")).Padding(0, 20, 8, 20).Gap(9).AlignItems(ui.Center).Children(func() {
+		theme.Mark(c, 5, true, c.Now())
+		t := ui.Text(c.Key(line), line).FontSize(12).FontWeight(600).TextColor(theme.Ink2)
+		s.enter(c, t, "p:st:"+line, poseFadeUp, ui.Pose{}, curve(curveOut, 350))
+	})
+}
+
+func (s *Shell) statusLineText() string {
+	switch {
+	case !s.chat.running:
+		return ""
+	case s.pendingConfirm():
+		return "Waiting for your confirmation…"
+	case s.chat.tool != "":
+		return s.chat.tool
+	case s.lastAgentMsg() == nil:
+		return "Thinking…"
+	}
+	return ""
+}
+
+func (s *Shell) composer(c *ui.Context, ghost string) {
+	comp := ui.Column(c.Key("composer")).Margin(2, 12, 12, 12).Gap(6)
+	s.enter(c, comp, "p:open:comp", poseFadeUp, ui.Pose{}, delayed(soft, 240*time.Millisecond))
+	comp.Children(func() {
+		if s.chat.attached != "" {
+			ui.Row(c.Key("attached")).Gap(8).Padding(6, 6, 6, 10).Radius(10).Background(theme.Paper2).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(8, 8).Radius(4).Background(theme.Mint)
+				ui.Text(c, apps.Shorten(strings.Join(strings.Fields(s.chat.attached), " "), 48)).FontSize(12).TextColor(theme.Ink2).Grow(1)
+				if iconBtn(c, "unattach", "Remove", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper3, iconPx: 12, turn: 90}) {
+					s.chat.attached = ""
+				}
+			})
+		}
+		if s.chat.hasAnswer {
+			a := s.chat.answer
+			ui.Row(c.Key("answer")).Gap(8).Padding(6, 6, 6, 12).Radius(14).Background(theme.White).Border(1, theme.Line).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "= "+a.Text).Font(theme.Display).FontSize(15).FontWeight(800).Selectable().Grow(1)
+				fine(c, "↵ copy")
+				if btnEl(c, "Ask", btnGhost, true).Tooltip("Send to the agent instead").Clicked() {
+					s.submit(true)
+				}
+			})
+		}
+		row := ui.Row(c.Key("inputrow")).Gap(8).AlignItems(ui.Center).Padding(5, 5, 5, 8).Radius(999).Background(theme.White)
+		row.Border(1.5, theme.Line)
+		row.Children(func() {
+			if n := s.bus.Queued(); len(n) > 0 {
+				ui.Row(c.Key("qdots")).Gap(3).Padding(0, 0, 0, 4).Tooltip("App events that go with your next message").Children(func() {
+					for i, txt := range n {
+						d := ui.Box(c.Key(i)).Size(8, 8).Radius(4).Background(theme.ToneFor(eventApp(txt)).Fill)
+						s.enter(c, d, fmt.Sprint("p:q:", i, txt), posePopIn, ui.Pose{}, curve(curveSpring, 500))
+					}
+				})
+			}
+			ph := "Ask anything · Esc hides"
+			switch {
+			case s.needsSetup():
+				ph = "Connect DeepSeek first"
+			case s.chat.status == agent.Offline:
+				ph = "Agent offline"
+			case s.chat.attached != "":
+				ph = "What should I do with it? (rewrite, translate, make todos…)"
+			}
+			var in ui.Element
+			ui.Box(c.Key("inwrap")).Grow(1).Children(func() {
+				if s.chat.focusIn {
+					ghostOver(c, s.chat.input, ghost, 13, 6)
+				}
+				in = ui.TextInput(c.Key("input"), &s.chat.input).Bind(&s.ps.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label("Message").
+					Padding(8, 6).MinHeight(36).Background(ui.Transparent).Border(0, ui.Transparent).Fill()
+			})
+			s.trackFocus(in)
+			if in.Focused() {
+				row.Border(2, theme.Ink).Shadow(0, 10, 24, -12, ui.RGBA(0, 0, 0, 0.4))
+			}
+			if in.Changed() {
+				s.updateAnswer()
+				s.chat.sel, s.chat.sugClosed = -1, false
+			}
+			if ghost != "" && s.chat.focusIn {
+				tabKey(c)
+			}
+			if s.chat.running {
+				if sendButton(c, "Stop", iconStop, false, 38) {
+					s.stop()
+				}
+			} else if in.Submitted() || sendButton(c, "Send", iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.attached == "" && s.chat.sel < 0, 38) {
+				s.enterPressed()
+			}
+		})
+	})
+}
+
+// trackFocus remembers whether the input has focus, and when it lost it
+// (a click on a suggestion blurs the input first).
+func (s *Shell) trackFocus(in ui.Element) {
+	f := in.Focused()
+	if !f && s.chat.focusIn {
+		s.chat.blurAt = time.Now()
+	}
+	if f && !s.chat.focusIn {
+		s.chat.sugClosed = false
+	}
+	s.chat.focusIn = f
+}
+
+// enterPressed sends the input, or the suggestion picked with the arrow
+// keys.
+func (s *Shell) enterPressed() {
+	list, _ := s.suggestions()
+	if s.sugsOpen() && s.chat.sel >= 0 && s.chat.sel < len(list) {
+		s.pickSuggestion(list[s.chat.sel])
+		return
+	}
+	s.submit(false)
+}
+
+// eventApp guesses which app a queued event came from, for its dot.
+func eventApp(text string) string {
+	for _, a := range []string{"todo", "note", "reminder", "timer", "snippet"} {
+		if strings.Contains(text, a) {
+			return a
+		}
+	}
+	if strings.Contains(text, "clip") {
+		return "clip"
+	}
+	return "agent"
+}
+
+// sendButton is the composer's round button: ink with an arrow, blue and
+// tilted on hover, tomato with a square while the agent runs.
+func sendButton(c *ui.Context, label string, icon *ui.SVG, disabled bool, size float32) bool {
+	b := ui.Box(c.Key(label)).Size(size, size).Radius(size / 2).Label(label).Tooltip(label)
+	bg, fg := theme.Ink, theme.White
+	pose := ui.Pose{}
+	switch {
+	case label == "Stop":
+		bg, fg = theme.Tomato, theme.Ink
+		b.Cursor(ui.CursorPointer)
+	case disabled:
+		bg, fg = ui.Hex("#E3DDD2"), ui.Hex("#8F8996")
+	case b.Hovered():
+		bg, pose = theme.Blue, ui.Pose{Y: -2, Rotate: -10}
+		b.Cursor(ui.CursorPointer)
+	default:
+		b.Cursor(ui.CursorPointer)
+	}
+	if !disabled && b.Pressed() {
+		pose = ui.Pose{Scale: 0.82}
+	}
+	b.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 500))
+	px := float32(16)
+	if label == "Stop" {
+		px = 12
+	}
+	clicked := b.Background(bg).Children(func() {
+		ui.Icon(c, icon).FontSize(px).TextColor(fg).Margin(ui.Auto)
+	}).Clicked()
+	return clicked && !disabled
+}
+
+// submit sends the input. With a quick answer showing, Enter copies it
+// instead, unless force sends it to the agent.
+func (s *Shell) submit(force bool) {
+	if s.chat.hasAnswer && !force {
+		s.useAnswer()
+		return
+	}
+	text := strings.TrimSpace(s.chat.input)
+	if s.chat.attached != "" {
+		if text == "" {
+			text = "Help me with this text"
+		}
+		text += ":\n\n" + s.chat.attached
+		s.chat.attached = ""
+	}
+	s.send(text, "typed")
+}

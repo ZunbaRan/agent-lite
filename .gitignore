@@ -1,0 +1,12 @@
+# External reference project (AGPL-3.0, separate repo)
+/mygo-cloudmusic/
+
+# Build artifacts
+/app/build/
+/app/.mygo/
+/app/agentlite
+app/mygo_windows_*.syso
+
+# OS & editor files
+.DS_Store
+*.log

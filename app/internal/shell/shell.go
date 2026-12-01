@@ -1,0 +1,352 @@
+// Package shell is Agent Lite's interface: the tray icon, the floating
+// ball, the global shortcut, the chat panel with chips and cards, and the
+// fragments (small windows showing one app view). It also runs the
+// reminder and timer scheduler and the clipboard watcher.
+package shell
+
+import (
+	"context"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/agent"
+	"agentlite/internal/apps"
+	"agentlite/internal/bus"
+	"agentlite/internal/capability"
+	"agentlite/internal/card"
+	"agentlite/internal/macos"
+	"agentlite/internal/mcpserver"
+	"agentlite/internal/store"
+)
+
+// Shell holds the app's state and windows.
+type Shell struct {
+	data     *apps.Data
+	reg      *capability.Registry
+	bus      *bus.Bus
+	backend  agent.Backend
+	settings *settingsStore
+	usage    *usageLog
+	dir      *store.Dir
+
+	chat  chat
+	frags fragments
+
+	panel *mygo.Window
+	ball  *mygo.Window
+	dock  *mygo.Window // arranges the cards (cards.go)
+	shelf *mygo.Window // the stowed cards' header
+	tray  *mygo.Tray
+	lite  liteState
+
+	petals   *mygo.Window // the ball's hover menu (petals.go)
+	ballIn   bool
+	petalsIn bool
+
+	chipsWin   *mygo.Window // chips under the panel (chips.go)
+	chipsH     int
+	chipsFor   rect // the panel bounds the chips were placed for
+	chipsForH  int
+	chipsRound int
+
+	manage *mygo.Window // the window manager sheet (manage.go)
+	mg     manageState
+	hintW  *mygo.Window // a short hint at the bottom (hint.go)
+	hint   hintState
+	pileWs map[string]*mygo.Window // pile labels in By group (piles.go)
+
+	ranked     []capability.Chip // the ranker's chips, for suggestions
+	copiedCard *card.Card        // the result card whose Copy says "Copied"
+
+	liteShortcut string // Option-Space when it registered
+
+	uiChinese   bool
+	shortcut    string // the shortcut that registered, or ""
+	shortcutErr string
+
+	// setup
+	hasKey    bool
+	piOK      bool
+	piErr     string
+	onKey     func(key string) error // saves the key and restarts the agent
+	onInstall func() error           // installs the pinned Pi
+
+	// turn metrics for the usage log
+	turnStart  time.Time
+	firstToken time.Duration
+	toolCalls  int
+	toolErrors int
+
+	// panel placement
+	panelSource string
+	lastBlur    time.Time
+
+	// ball
+	pulseUntil time.Time
+	pulseRun   uint64 // bumps when a reminder fires: the ball wobbles
+
+	// the agent on the cards (agentfx.go) and the trace (trace.go)
+	work  map[string]*cardWork
+	rowFx map[string]*rowEffect
+	trace traceState
+
+	clip clipWatch
+	ps   panelState
+
+	toasts        []pendingToast
+	focusInput    bool
+	testClipboard string // what tests would have copied
+
+	quitting bool
+
+	seen map[string]bool // entrances that played (anim.go)
+
+	queueMu sync.Mutex
+	queue   []func()
+	testMu  sync.Mutex // tests: mainWait's stand-in for the main thread
+}
+
+// runQueued runs what onMain queued (tests only).
+func (s *Shell) runQueued() {
+	s.queueMu.Lock()
+	q := s.queue
+	s.queue = nil
+	s.queueMu.Unlock()
+	for _, fn := range q {
+		fn()
+	}
+}
+
+// Options are what the shell needs.
+type Options struct {
+	Data      *apps.Data
+	Registry  *capability.Registry
+	Bus       *bus.Bus
+	Backend   agent.Backend
+	Dir       *store.Dir
+	UIChinese bool
+	HasKey    bool
+	PiOK      bool
+	PiErr     string
+	OnKey     func(key string) error
+	OnInstall func() error
+}
+
+// New makes a shell without windows (tests use it as is).
+func New(o Options) (*Shell, error) {
+	st, err := loadSettings(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, dir: o.Dir, settings: st,
+		usage: newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
+		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{}}
+	s.frags.s = s
+	s.clip.self = macos.SelfBundleID()
+	s.chat.status = agent.Starting
+	if o.Backend != nil {
+		s.chat.status = o.Backend.Status()
+	}
+	s.addSetupCards()
+	s.rankChips()
+	return s, nil
+}
+
+// Settings returns a copy of the settings.
+func (s *Shell) Settings() Settings { return s.settings.get() }
+
+// onMain runs fn on the main thread and redraws. Without windows (tests)
+// it queues fn for the next frame, which runs on the tester's goroutine.
+func (s *Shell) onMain(fn func()) {
+	if s.panel == nil {
+		s.queueMu.Lock()
+		s.queue = append(s.queue, fn)
+		s.queueMu.Unlock()
+		return
+	}
+	s.panel.Update(func() {
+		fn()
+		s.invalidate()
+	})
+}
+
+// invalidate redraws every window.
+func (s *Shell) invalidate() {
+	if s.panel != nil {
+		s.panel.Invalidate()
+	}
+	for _, w := range []*mygo.Window{s.ball, s.lite.win, s.dock, s.shelf, s.chipsWin, s.manage, s.petals} {
+		if w != nil {
+			w.Invalidate()
+		}
+	}
+	for _, f := range s.frags.open {
+		if f.win != nil {
+			f.win.Invalidate()
+		}
+	}
+	for _, w := range s.pileWs {
+		w.Invalidate()
+	}
+	s.updateChips()
+}
+
+func (s *Shell) copyText(text string) {
+	if s.panel == nil {
+		s.testClipboard = text
+		return
+	}
+	s.clip.ignoreNext(text)
+	if err := mygo.Clipboard.Write(transferText(text)); err != nil {
+		log.Printf("clipboard write: %v", err)
+	}
+}
+
+func (s *Shell) toast(msg string) {
+	s.toasts = append(s.toasts, pendingToast{msg: msg})
+	s.invalidate()
+}
+
+func (s *Shell) needsSetup() bool { return !s.hasKey || !s.piOK }
+
+// addSetupCards adds the first-run cards that apply (plan §5.6).
+func (s *Shell) addSetupCards() {
+	if !s.piOK {
+		s.addMsg(&message{role: roleCard, setup: "pi", done: true})
+	}
+	if !s.hasKey {
+		s.addMsg(&message{role: roleCard, setup: "key", done: true})
+	}
+}
+
+// SetupDone records that the key or Pi is in place now.
+func (s *Shell) SetupDone(key, pi bool) {
+	s.onMain(func() {
+		if key {
+			s.hasKey = true
+		}
+		if pi {
+			s.piOK, s.piErr = true, ""
+		}
+		var kept []*message
+		for _, m := range s.chat.msgs {
+			if (m.setup == "key" && s.hasKey) || (m.setup == "pi" && s.piOK) {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		s.chat.msgs = kept
+		if !s.needsSetup() {
+			s.notice("All set. Try a chip below, or type anything.", false)
+		}
+	})
+}
+
+// ---------- mcpserver.UI ----------
+
+// UI returns the shell as the MCP server's UI.
+func (s *Shell) UI() mcpserver.UI { return (*shellUI)(s) }
+
+type shellUI Shell
+
+func (u *shellUI) sh() *Shell { return (*Shell)(u) }
+
+func (u *shellUI) ShowChips(chips []capability.Chip) {
+	s := u.sh()
+	s.onMain(func() {
+		s.chat.chips = chips
+		s.chat.turnHadChips = true
+		for i, ch := range chips {
+			s.usage.log("chip_shown", map[string]any{"id": ch.ID, "source": "agent", "rank": i})
+		}
+	})
+}
+
+func (u *shellUI) OpenFragment(id string, params map[string]string) (string, string, error) {
+	s := u.sh()
+	var inst, sum string
+	done := make(chan struct{})
+	s.onMain(func() {
+		f := s.openFragment(id, params, "agent")
+		inst, sum = f.inst, f.summary()
+		close(done)
+	})
+	<-done
+	return inst, sum, nil
+}
+
+func (u *shellUI) UpdateFragment(inst string, params map[string]string) (string, error) {
+	s := u.sh()
+	var sum string
+	var err error
+	done := make(chan struct{})
+	s.onMain(func() {
+		defer close(done)
+		f := s.frags.byInst(inst)
+		if f == nil {
+			err = errNoFragment(inst, s.frags.instances())
+			return
+		}
+		f.setParams(params)
+		sum = f.summary()
+	})
+	<-done
+	return sum, err
+}
+
+func (u *shellUI) CloseFragment(inst string) error {
+	s := u.sh()
+	var err error
+	done := make(chan struct{})
+	s.onMain(func() {
+		defer close(done)
+		f := s.frags.byInst(inst)
+		if f == nil {
+			err = errNoFragment(inst, s.frags.instances())
+			return
+		}
+		s.closeFragment(f, "agent")
+	})
+	<-done
+	return err
+}
+
+func (u *shellUI) ShowCard(c card.Card) {
+	s := u.sh()
+	s.onMain(func() { s.showCard(c) })
+}
+
+func (u *shellUI) Confirm(ctx context.Context, req mcpserver.ConfirmRequest) bool {
+	return u.sh().confirm(ctx, req)
+}
+
+func (u *shellUI) CopyText(text string) error {
+	s := u.sh()
+	s.onMain(func() { s.copyText(text) })
+	return nil
+}
+
+func (u *shellUI) BeforeTool(ctx context.Context, name string, args []byte) func(string, bool) {
+	return u.sh().beforeTool(ctx, name, args)
+}
+
+// ---------- helpers ----------
+
+func foreign(text string, uiChinese bool) bool { return apps.Foreign(text, uiChinese) }
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+func errNoFragment(inst string, valid []string) error {
+	return errString("no open fragment " + quote(inst) + "; open ones: " + strings.Join(valid, ", "))
+}
+
+func quote(s string) string { return "\"" + s + "\"" }
+
+var _ = ui.Transparent

@@ -1,0 +1,828 @@
+package shell
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/theme"
+)
+
+// Cards (the fragments' windows) live on their own: they stay when the
+// panel or capsule closes, and the dock arranges them (PROTOTYPE_V2 §4,
+// V3 §2, V4 §1): Tidy, Stack, By group, Manage, Stow / Restore, Close all.
+
+// cardGroup is a named set of cards with a color (PROTOTYPE_V2 §4).
+type cardGroup struct {
+	ID, Name string
+	Tone     theme.Tone
+	ToneName string
+}
+
+// The tones a group can have, in the order new groups take them.
+var toneOrder = []string{"tomato", "mint", "graph", "blue", "sun", "lilac", "teal", "pink", "lime"}
+
+func toneNamed(n string) theme.Tone {
+	switch n {
+	case "tomato":
+		return theme.Tone{Fill: theme.Tomato, On: theme.Ink}
+	case "mint":
+		return theme.Tone{Fill: theme.Mint, On: theme.Ink}
+	case "graph":
+		return theme.Tone{Fill: theme.Graph, On: theme.White}
+	case "blue":
+		return theme.Tone{Fill: theme.Blue, On: theme.White}
+	case "sun":
+		return theme.Tone{Fill: theme.Sun, On: theme.Ink}
+	case "teal":
+		return theme.Tone{Fill: theme.Teal, On: theme.Ink}
+	case "pink":
+		return theme.Tone{Fill: theme.Pink, On: theme.Ink}
+	case "lime":
+		return theme.Tone{Fill: theme.Lime, On: theme.Ink}
+	}
+	return theme.Tone{Fill: theme.Lilac, On: theme.Ink}
+}
+
+// groups are the groups, as the user named them.
+func (s *Shell) groups() []cardGroup {
+	var out []cardGroup
+	for _, g := range s.settings.get().Groups {
+		out = append(out, cardGroup{ID: g.ID, Name: g.Name, Tone: toneNamed(g.Tone), ToneName: g.Tone})
+	}
+	return out
+}
+
+func (s *Shell) groupByID(id string) cardGroup {
+	gs := s.groups()
+	for _, g := range gs {
+		if g.ID == id {
+			return g
+		}
+	}
+	return gs[0]
+}
+
+func defaultGroup(cardID string) string {
+	switch cardID {
+	case "timer:list", "snippet:list", "clip:history":
+		return "tools"
+	case "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff":
+		return "agent"
+	}
+	return "personal"
+}
+
+func (s *Shell) groupOf(f *fragment) string {
+	st := s.settings.get()
+	g, ok := st.CardGroups[f.id]
+	if !ok {
+		g = defaultGroup(f.id)
+	}
+	if !slices.ContainsFunc(st.Groups, func(d GroupDef) bool { return d.ID == g }) {
+		return st.Groups[0].ID
+	}
+	return g
+}
+
+// addGroup makes a new group with the next free tone and returns its ID.
+func (s *Shell) addGroup() string {
+	var id string
+	s.settings.update(func(x *Settings) {
+		if len(x.Groups) == 0 {
+			x.Groups = slices.Clone(defaultGroups)
+		}
+		used := map[string]bool{}
+		for _, g := range x.Groups {
+			used[g.Tone] = true
+		}
+		tone := toneOrder[len(x.Groups)%len(toneOrder)]
+		for _, t := range toneOrder {
+			if !used[t] {
+				tone = t
+				break
+			}
+		}
+		id = fmt.Sprintf("g%d", time.Now().UnixNano()%1e9)
+		x.Groups = append(x.Groups, GroupDef{ID: id, Name: fmt.Sprintf("Group %d", len(x.Groups)+1), Tone: tone})
+	})
+	return id
+}
+
+func (s *Shell) renameGroup(id, name string) {
+	s.settings.update(func(x *Settings) {
+		if len(x.Groups) == 0 {
+			x.Groups = slices.Clone(defaultGroups)
+		}
+		for i := range x.Groups {
+			if x.Groups[i].ID == id {
+				x.Groups[i].Name = name
+			}
+		}
+	})
+	s.invalidate()
+}
+
+func (s *Shell) groupHidden(g string) bool {
+	return slices.Contains(s.settings.get().HiddenGroups, g)
+}
+
+// showing reports whether a card is on screen as a card (not a pill, not
+// in a hidden group).
+func (s *Shell) showing(f *fragment) bool {
+	return !f.stowed && !f.autoStow && !s.groupHidden(s.groupOf(f))
+}
+
+// cardArea is where cards go: the display of the panel (or the capsule,
+// or the ball), left of whichever of them shows.
+func (s *Shell) cardArea() area {
+	if s.panel == nil {
+		// Tests: no app, no screens. A MacBook-sized work area.
+		w := rect{X: 0, Y: 33, Width: 1512, Height: 900}
+		return area{work: w, right: w.X + w.Width - 96}
+	}
+	d := mygo.Screen.PrimaryDisplay()
+	right := 0
+	switch {
+	case s.panel != nil && s.panel.IsVisible():
+		b := s.panel.Bounds()
+		d, right = mygo.Screen.DisplayMatching(b), b.X
+	case s.lite.win != nil && s.lite.win.IsVisible():
+		b := s.lite.win.Bounds()
+		d, right = mygo.Screen.DisplayMatching(b), b.X+litePad
+	case s.ball != nil && s.ball.IsVisible():
+		b := s.ball.Bounds()
+		d = mygo.Screen.DisplayMatching(b)
+	}
+	w := d.WorkArea
+	if right <= w.X || right > w.X+w.Width {
+		right = w.X + w.Width - 96 // keep the ball's column free
+	}
+	return area{work: w, right: right}
+}
+
+// liteDock reports whether the dock sits at the left (Lite mode, so it
+// clears the capsule).
+func (s *Shell) liteDock() bool { return s.liteVisible() }
+
+// arrange lays the cards out as the dock says, tucks stowed ones onto the
+// shelf, and updates the dock, the shelf and the pile labels.
+func (s *Shell) arrange() {
+	a := s.cardArea()
+	a.apps = s.liveApps()
+	st := s.settings.get()
+	mode := st.Arrange
+
+	// The shelf: cards the user stowed, then cards with no room.
+	var shelved []string
+	for _, f := range s.frags.open {
+		if f.stowed && !s.groupHidden(s.groupOf(f)) {
+			shelved = append(shelved, f.inst)
+		}
+	}
+	// Cards tucked away for lack of room get another chance.
+	for _, f := range s.frags.open {
+		f.autoStow = false
+	}
+	var vis []*fragment
+	for _, f := range s.frags.open {
+		if s.showing(f) {
+			vis = append(vis, f)
+		}
+	}
+	// The first time 8 or more cards are open in Tidy, they pile up by
+	// group, once (PROTOTYPE_V3 §2).
+	if mode == "tidy" && len(vis) >= 8 && !st.AutoPiled {
+		mode = "group"
+		s.settings.update(func(x *Settings) { x.Arrange, x.AutoPiled = "group", true })
+		s.showHint(fmt.Sprintf("%d windows open: related ones now pile up by group", len(vis)))
+	}
+	byZ := slices.Clone(vis)
+	slices.SortStableFunc(byZ, func(x, y *fragment) int { return x.z - y.z })
+	lite := s.liteDock()
+	groupIdx := func(f *fragment) int {
+		return slices.IndexFunc(s.groups(), func(g cardGroup) bool { return g.ID == s.groupOf(f) })
+	}
+
+	frames := map[string]rect{}
+	tops := map[string]mygo.Point{}
+	switch mode {
+	case "tidy":
+		_, top := shelfLayout(a.work, shelved, lite)
+		if len(shelved) > 0 {
+			a.shelfTop = top
+		}
+		var items []slot
+		order := slices.Clone(vis)
+		slices.SortStableFunc(order, func(x, y *fragment) int { return groupIdx(x) - groupIdx(y) })
+		for _, f := range order {
+			items = append(items, slot{key: f.inst, weight: cardWeight(f.id)})
+		}
+		var over []string
+		frames, over = tidyLayout(a, items)
+		for _, inst := range over {
+			if f := s.frags.byInst(inst); f != nil {
+				f.autoStow = true
+				shelved = append(shelved, inst)
+			}
+		}
+	case "stack":
+		x0 := max(a.work.X+8, a.right-cardGap-stackW-(len(byZ)-1)*26)
+		for i, f := range byZ {
+			w, h := cardSize(f.id)
+			y := min(a.top()+28+i*30, a.bottom()-h)
+			frames[f.inst] = rect{X: x0 + i*26, Y: y, Width: w, Height: h}
+		}
+	case "group":
+		var piles []pile
+		for _, g := range s.groups() {
+			p := pile{group: g.ID}
+			for _, f := range byZ {
+				if s.groupOf(f) == g.ID && f.loose == nil {
+					p.keys = append(p.keys, f.inst)
+				}
+			}
+			if len(p.keys) > 0 {
+				piles = append(piles, p)
+			}
+		}
+		frames, tops = pileLayout(a, piles, s.frags.pileAt)
+		for _, f := range vis {
+			if f.loose != nil {
+				frames[f.inst] = *f.loose
+			}
+		}
+	default: // free: cards stay where the user put them; new ones fan out
+		n := 0
+		for _, f := range vis {
+			switch {
+			case f.home != nil:
+				frames[f.inst] = *f.home
+			case f.placed == nil:
+				w, h := cardSize(f.id)
+				if f.size != nil {
+					w, h = f.size[0], f.size[1]
+				}
+				x := max(a.work.X+8, a.right-cardGap-w-n*28)
+				frames[f.inst] = rect{X: x, Y: a.top() + 28 + n*28, Width: w, Height: h}
+				n++
+			}
+		}
+	}
+	pills, shelfTop := shelfLayout(a.work, shelved, lite)
+	for i, k := range shelved {
+		if f := s.frags.byInst(k); f != nil {
+			f.shelfIdx = i
+		}
+	}
+	// A card that went to the shelf or came back plays its entrance again.
+	for _, f := range s.frags.open {
+		now := f.stowed || f.autoStow
+		if now != f.wasShelved {
+			f.wasShelved = now
+			s.replay("f:" + f.inst + ":")
+			if !now {
+				f.run++
+			}
+		}
+	}
+	for k, r := range pills {
+		frames[k] = r
+	}
+	s.frags.shelfTop = 0
+	if len(shelved) > 0 {
+		s.frags.shelfTop = shelfTop
+	}
+	s.frags.work = a.work
+	s.frags.tops = tops
+	s.frags.mode = mode
+
+	if s.panel == nil {
+		return // tests: no windows
+	}
+	for _, f := range s.frags.open {
+		if f.win == nil {
+			continue
+		}
+		if s.groupHidden(s.groupOf(f)) {
+			f.win.Hide()
+			continue
+		}
+		if r, ok := frames[f.inst]; ok {
+			f.setFrame(r)
+		}
+		if !f.stowed && !f.autoStow {
+			f.home = nil
+		}
+	}
+	// Show back to front so the front card ends on top.
+	for _, f := range byZ {
+		if f.win != nil && !s.groupHidden(s.groupOf(f)) {
+			f.win.ShowInactive()
+			s.toLayer(f.win)
+		}
+	}
+	for _, f := range s.frags.open {
+		if f.win != nil && (f.stowed || f.autoStow) && !s.groupHidden(s.groupOf(f)) {
+			f.win.ShowInactive()
+			s.toLayer(f.win)
+		}
+	}
+	s.updatePiles()
+	s.updateDock()
+}
+
+// setFrame moves a card's window; the move is ours, not the user's.
+func (f *fragment) setFrame(r rect) {
+	f.placed = &r
+	if f.win.Bounds() != r {
+		f.win.SetBounds(r)
+	}
+}
+
+// cardMoved runs after a card's window moved or was resized. When the user
+// did it, the arrangement becomes free and the card stays there; in By
+// group, a card dragged out of its pile stays loose, and one dropped on
+// another pile joins that group.
+func (s *Shell) cardMoved(f *fragment) {
+	if f.win == nil || f.stowed || f.autoStow || f.resizing {
+		return
+	}
+	b := f.win.Bounds()
+	if f.placed != nil && *f.placed == b {
+		return
+	}
+	f.placed = &b
+	if f.placed.Width != fragW || f.placed.Height != fragH {
+		sz := [2]int{b.Width, b.Height}
+		f.size = &sz
+	}
+	st := s.settings.get()
+	if st.Arrange == "group" {
+		// Dropped on a pile: it joins that group; elsewhere it stays loose.
+		for g, p := range s.frags.tops {
+			if g == s.groupOf(f) {
+				continue
+			}
+			if b.X+b.Width/2 >= p.X && b.X+b.Width/2 <= p.X+pileW && b.Y >= p.Y-40 && b.Y <= p.Y+pileH {
+				f.loose = nil
+				s.moveToGroup(f, g)
+				return
+			}
+		}
+		if p, ok := s.frags.tops[s.groupOf(f)]; ok && abs(b.X-p.X) < 40 && abs(b.Y-p.Y) < 60 {
+			f.loose = nil // back on its own pile
+		} else {
+			r := b
+			f.loose = &r
+		}
+		s.arrange()
+		return
+	}
+	if st.Arrange != "free" {
+		// Keep every other card where it is.
+		for _, g := range s.frags.open {
+			if g.win != nil && g != f && s.showing(g) {
+				gb := g.win.Bounds()
+				g.placed = &gb
+			}
+		}
+		s.settings.update(func(x *Settings) { x.Arrange = "free" })
+		s.updateDock()
+	}
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// cardFocused brings a card forward. In a pile, clicking a card behind
+// brings it to the front.
+func (s *Shell) cardFocused(f *fragment) {
+	s.frags.z++
+	f.z = s.frags.z
+	if m := s.settings.get().Arrange; m == "group" || m == "stack" {
+		s.arrange()
+	}
+}
+
+func (s *Shell) setArrange(mode string) {
+	// Choosing an arrangement brings every stowed card back first; By
+	// group also gathers the loose cards back into their piles.
+	for _, f := range s.frags.open {
+		f.stowed, f.fresh, f.newN = false, false, 0
+		if mode == "group" {
+			f.loose = nil
+		}
+	}
+	s.frags.allStowed = false
+	s.settings.update(func(x *Settings) { x.Arrange = mode })
+	s.usage.log("cards_arrange", map[string]any{"mode": mode, "n": len(s.frags.open)})
+	s.arrange()
+}
+
+// stowAll sends every card to the shelf; they keep running.
+func (s *Shell) stowAll() {
+	running := false
+	for _, f := range s.frags.open {
+		if s.groupHidden(s.groupOf(f)) || f.stowed {
+			continue
+		}
+		if f.win != nil && !f.autoStow {
+			b := f.win.Bounds()
+			f.home = &b
+		}
+		f.stowed = true
+		if s.pillRunning(f) {
+			running = true
+		}
+	}
+	s.frags.allStowed = true
+	s.usage.log("cards_stow", map[string]any{"n": len(s.frags.open)})
+	s.arrange()
+	if running || s.chat.running {
+		s.showHint("The agent is still working: watch the shelf. Press Restore to bring the cards back")
+	}
+}
+
+// restoreAll brings every stowed card back to where it was.
+func (s *Shell) restoreAll() {
+	for _, f := range s.frags.open {
+		f.stowed, f.fresh, f.newN = false, false, 0
+	}
+	s.frags.allStowed = false
+	s.usage.log("cards_restore", map[string]any{"n": len(s.frags.open)})
+	s.arrange()
+}
+
+func (s *Shell) restoreCard(f *fragment) {
+	f.stowed, f.fresh, f.newN = false, false, 0
+	if f.autoStow {
+		// No room for it: make room by stowing the oldest card showing.
+		for _, g := range s.frags.open {
+			if g != f && s.showing(g) {
+				if g.win != nil {
+					b := g.win.Bounds()
+					g.home = &b
+				}
+				g.stowed = true
+				break
+			}
+		}
+	}
+	s.frags.allStowed = false
+	s.frags.z++
+	f.z = s.frags.z
+	s.arrange()
+	if f.win != nil {
+		f.win.Show()
+		s.toLayer(f.win)
+	}
+}
+
+func (s *Shell) stowedCount() int {
+	n := 0
+	for _, f := range s.frags.open {
+		if f.stowed && !s.groupHidden(s.groupOf(f)) {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Shell) closeAllCards() {
+	for _, f := range slices.Clone(s.frags.open) {
+		s.closeFragment(f, "close-all")
+	}
+	s.frags.allStowed = false
+}
+
+func (s *Shell) setGroupHidden(g string, hidden bool) {
+	s.settings.update(func(x *Settings) {
+		x.HiddenGroups = slices.DeleteFunc(x.HiddenGroups, func(h string) bool { return h == g })
+		if hidden {
+			x.HiddenGroups = append(x.HiddenGroups, g)
+		}
+	})
+	s.arrange()
+}
+
+// focusGroup shows one group and hides the others.
+func (s *Shell) focusGroup(g string) {
+	var hide []string
+	for _, o := range s.groups() {
+		if o.ID != g {
+			hide = append(hide, o.ID)
+		}
+	}
+	s.settings.update(func(x *Settings) { x.HiddenGroups = hide })
+	s.arrange()
+}
+
+func (s *Shell) moveToGroup(f *fragment, g string) {
+	s.settings.update(func(x *Settings) {
+		if x.CardGroups == nil {
+			x.CardGroups = map[string]string{}
+		}
+		if g == defaultGroup(f.id) {
+			delete(x.CardGroups, f.id)
+		} else {
+			x.CardGroups[f.id] = g
+		}
+	})
+	if s.groupHidden(g) {
+		s.setGroupHidden(g, false)
+		return
+	}
+	s.arrange()
+}
+
+// ---------- the stowed pill ----------
+
+// pillRunning reports whether something runs on a stowed card: the agent
+// working on it, a timer ticking, the trace of a running turn.
+func (s *Shell) pillRunning(f *fragment) bool {
+	if w := s.work[f.appName()]; w != nil && w.live {
+		return true
+	}
+	switch f.id {
+	case "builtin:trace":
+		return s.chat.running
+	case "timer:list":
+		return len(s.data.Timers.Running()) > 0
+	}
+	return false
+}
+
+// pillView is a stowed card: its colored header shrunk to a pill on the
+// shelf, saying what is happening on it. A click brings it back.
+func (f *fragment) pillView(c *ui.Context) {
+	s := f.s
+	tone := f.tone()
+	running := s.pillRunning(f)
+	status := "idle"
+	switch {
+	case s.work[f.appName()] != nil && s.work[f.appName()].live:
+		status = s.work[f.appName()].verb + "…"
+	case running:
+		status = "running"
+	case f.newN > 0:
+		status = fmt.Sprintf("+%d new", f.newN)
+	case f.fresh:
+		status = "new"
+	case f.autoStow:
+		status = "no room"
+	}
+	p := ui.Row(c.Key("pill")).Fill().Radius(17).Background(tone.Fill).Padding(0, 10, 0, 13).Gap(8).
+		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(f.title() + ", " + status).Role(ui.RoleButton).ClipX()
+	to := ui.Pose{}
+	if p.Hovered() {
+		to = ui.Pose{X: 6}
+	}
+	// The cards nearest the shelf sweep in first, 55 ms apart, and settle
+	// with a little tuck.
+	s.enter(c, p, "f:"+f.inst+":pill", poseSweep, to, stagger(curve(curveSpring, 700), 0, 55*time.Millisecond, f.shelfIdx))
+	if p.Children(func() {
+		if running {
+			// A shimmer runs across a pill while something runs on it.
+			k := p.Loop("sweep", 1500*time.Millisecond, ui.Linear)
+			ui.Box(c.Key("shine")).Absolute().Top(0).Bottom(0).Left(-120 + 400*k).Width(90).PassThrough().
+				LinearGradient(ui.LinearGradient{From: ui.RGBA(255, 255, 255, 0), To: ui.RGBA(255, 255, 255, 0.5), Angle: 100})
+		}
+		ui.Text(c, f.title()).Font(theme.Display).FontSize(12.5).FontWeight(800).TextColor(tone.On).SingleLine().Grow(1)
+		chip := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(2, 8, 2, 6).Radius(999).Background(ui.RGBA(0, 0, 0, 0.14))
+		chip.Children(func() {
+			dot := ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(tone.On)
+			if running {
+				k := dot.Loop("livep", time.Second, ui.Bounce(ui.EaseInOut))
+				dot.Opacity(1-0.5*k).Scale(1-0.5*k, 1-0.5*k)
+			} else {
+				dot.Opacity(0.45)
+			}
+			ui.Text(c, status).FontSize(10.5).FontWeight(700).TextColor(tone.On).NoWrap()
+		})
+	}).Clicked() {
+		s.restoreCard(f)
+	}
+}
+
+// ---------- the shelf header ----------
+
+func (s *Shell) updateShelf() {
+	if s.panel == nil {
+		return
+	}
+	n := s.stowedCount() + s.autoStowedCount()
+	if n == 0 {
+		if s.shelf != nil {
+			s.shelf.Hide()
+		}
+		return
+	}
+	if s.shelf == nil {
+		s.shelf = mygo.NewWindow(mygo.WindowOptions{
+			Title: "Agent Lite Shelf", Panel: true, Hidden: true, Frameless: true, Transparent: true,
+			DisableShadow: true, DisableResize: true, Width: 300, Height: 30, Content: ui.View(s.shelfView),
+		})
+	}
+	w := s.frags.work
+	s.shelf.SetBounds(rect{X: w.X + 24, Y: s.frags.shelfTop - 40, Width: 300, Height: 30})
+	s.shelf.ShowInactive()
+	s.shelf.Invalidate()
+}
+
+func (s *Shell) autoStowedCount() int {
+	n := 0
+	for _, f := range s.frags.open {
+		if f.autoStow {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Shell) shelfView(c *ui.Context) {
+	c.SetTheme(theme.Pieces())
+	c.Root().Background(ui.Transparent)
+	running := 0
+	for _, f := range s.frags.open {
+		if (f.stowed || f.autoStow) && s.pillRunning(f) {
+			running++
+		}
+	}
+	n := s.stowedCount() + s.autoStowedCount()
+	label := fmt.Sprintf("%d in the background", n)
+	if running > 0 {
+		label += fmt.Sprintf(" · %d running", running)
+	}
+	h := ui.Row(c.Key("shelf-h")).Height(30).Radius(15).Background(ui.RGBA(23, 21, 28, 0.9)).Border(1, ui.RGBA(255, 255, 255, 0.1)).
+		Padding(0, 4, 0, 11).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Start)
+	s.enter(c, h, "s:open", poseDealIn, ui.Pose{}, curve(curveSpring, 500))
+	h.Children(func() {
+		dot := ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(theme.Hook)
+		if running > 0 {
+			dot.Background(theme.Lime)
+			k := dot.Loop("livep", time.Second, ui.Bounce(ui.EaseInOut))
+			dot.Opacity(1-0.5*k).Scale(1-0.5*k, 1-0.5*k)
+		}
+		ui.Text(c, label).FontSize(11.5).FontWeight(700).TextColor(theme.White).SingleLine()
+		b := ui.Box(c.Key("restore")).Height(22).Padding(0, 11).Radius(11).Background(theme.Sun).Label("Restore").Cursor(ui.CursorPointer)
+		if b.Children(func() {
+			ui.Text(c, "Restore").FontSize(11).FontWeight(750).TextColor(theme.Ink).Margin(ui.Auto)
+		}).Clicked() {
+			s.restoreAll()
+		}
+	})
+}
+
+// ---------- the dock ----------
+
+const dockH = 44
+const dockPad = 16 // room for the dock's shadow
+
+func (s *Shell) updateDock() {
+	s.updateShelf()
+	if s.panel == nil {
+		return
+	}
+	// Manage covers the desktop, the dock with it.
+	if len(s.frags.open) == 0 || s.manageOpen() {
+		if s.dock != nil {
+			s.dock.Hide()
+		}
+		return
+	}
+	if s.dock == nil {
+		s.dock = mygo.NewWindow(mygo.WindowOptions{
+			Title: "Agent Lite Dock", Panel: true, Hidden: true, Frameless: true, Transparent: true,
+			DisableShadow: true, DisableResize: true, Width: 600, Height: dockH + 2*dockPad, Content: ui.View(s.dockView),
+		})
+	}
+	if !s.dock.IsVisible() {
+		s.replay("d:open")
+	}
+	s.placeDock()
+	s.dock.ShowInactive()
+	s.dock.Invalidate()
+}
+
+func (s *Shell) placeDock() {
+	w := s.frags.work
+	if w.Width == 0 {
+		w = mygo.Screen.PrimaryDisplay().WorkArea
+	}
+	width := max(200, s.frags.dockW) + 2*dockPad
+	x := w.X + (w.Width-width)/2
+	if s.liteDock() {
+		x = w.X + 24 - dockPad
+	}
+	r := rect{X: x, Y: w.Y + w.Height - 26 - dockH - dockPad, Width: width, Height: dockH + 2*dockPad}
+	if s.dock.Bounds() != r {
+		s.dock.SetBounds(r)
+	}
+}
+
+func (s *Shell) dockView(c *ui.Context) {
+	c.SetTheme(theme.Pieces())
+	c.Root().Background(ui.Transparent)
+	mode := s.settings.get().Arrange
+	n := len(s.frags.open)
+	row := ui.Row(c.Key("dock")).Height(dockH).Margin(dockPad).Padding(5).Gap(4).AlignItems(ui.Center).AlignSelf(ui.Start).
+		Radius(18).Background(ui.RGBA(23, 21, 28, 0.92)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
+		Shadow(0, 20, 40, -16, ui.RGBA(0, 0, 0, 0.8)).Role(ui.RoleToolbar).Label("Arrange windows")
+	s.enter(c, row, "d:open", poseRise, ui.Pose{}, curve(curveSpring, 600))
+	row.Children(func() {
+		ui.Text(c, countWord(n, "window", "windows")).FontSize(12).FontFeatures("tnum").TextColor(ui.Hex("#C9C4D2")).Padding(0, 10, 0, 8).NoWrap()
+		dockButton(c, "Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
+		dockButton(c, "Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
+		dockButton(c, "By group", iconGroup, mode == "group", func() { s.setArrange("group") })
+		dockButton(c, "Manage", iconManage, s.manageOpen(), s.openManage)
+		if k := s.stowedCount(); k > 0 {
+			dockButton(c, fmt.Sprintf("Restore %d", k), iconStow, true, s.restoreAll)
+		} else {
+			dockButton(c, "Stow", iconStow, false, s.stowAll)
+		}
+		for _, g := range s.groups() {
+			if !s.groupHidden(g.ID) {
+				continue
+			}
+			k := 0
+			for _, f := range s.frags.open {
+				if s.groupOf(f) == g.ID {
+					k++
+				}
+			}
+			if k == 0 {
+				continue
+			}
+			g := g
+			b := ui.Box(c.Key("g"+g.ID)).Height(34).Padding(0, 12).Radius(13).Background(ui.RGBA(255, 255, 255, 0.1)).
+				Label("Show group " + g.Name).Cursor(ui.CursorPointer)
+			if b.Hovered() {
+				b.Background(ui.RGBA(255, 255, 255, 0.16))
+			}
+			if b.Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Fill().Children(func() {
+					ui.Box(c).Size(8, 8).Radius(3).Background(g.Tone.Fill)
+					ui.Text(c, fmt.Sprintf("%s · %d", g.Name, k)).FontSize(12.5).FontWeight(600).TextColor(theme.White).NoWrap()
+				})
+			}).Clicked() {
+				s.setGroupHidden(g.ID, false)
+			}
+		}
+		ui.Box(c).Size(1, 20).Background(ui.RGBA(255, 255, 255, 0.14)).Margin(0, 2)
+		dockButton(c, "Close all", nil, false, s.closeAllCards)
+	})
+	// The window takes the row's width.
+	if w := int(row.LayoutBounds().W + 0.5); w > 0 && w != s.frags.dockW {
+		s.frags.dockW = w
+		go mygo.RunOnMain(func() {
+			if s.dock != nil {
+				s.placeDock()
+			}
+		})
+	}
+}
+
+func dockButton(c *ui.Context, label string, icon *ui.SVG, sel bool, fn func()) {
+	b := ui.Box(c.Key(label)).Height(34).Padding(0, 12).Radius(13).Label(label).Cursor(ui.CursorPointer).Role(ui.RoleButton)
+	fg := theme.White
+	switch {
+	case sel:
+		b.Background(theme.Sun)
+		fg = theme.Ink
+	case b.Hovered():
+		b.Background(ui.RGBA(255, 255, 255, 0.12))
+	}
+	if b.Pressed() {
+		b.AnimatePose(ui.Pose{Scale: 0.9}, curve(curveSpring, 400))
+	} else {
+		b.AnimatePose(ui.Pose{}, curve(curveSpring, 400))
+	}
+	if b.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Fill().Children(func() {
+			if icon != nil {
+				ui.Icon(c, icon).FontSize(14).TextColor(fg)
+			}
+			ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(fg).NoWrap()
+		})
+	}).Clicked() {
+		fn()
+	}
+}
+
+// groupNames lists the groups' names, for messages.
+func (s *Shell) groupNames() string {
+	var n []string
+	for _, g := range s.groups() {
+		n = append(n, g.Name)
+	}
+	return strings.Join(n, ", ")
+}

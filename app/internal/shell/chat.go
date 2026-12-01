@@ -1,0 +1,387 @@
+package shell
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"agentlite/internal/agent"
+	"agentlite/internal/bus"
+	"agentlite/internal/capability"
+	"agentlite/internal/card"
+	"agentlite/internal/mcpserver"
+	"agentlite/internal/quick"
+)
+
+type role int
+
+const (
+	roleUser role = iota
+	roleAgent
+	roleCard
+	roleNotice // status and errors from the app, not the model
+)
+
+type confirmState int
+
+const (
+	confirmPending confirmState = iota
+	confirmYes
+	confirmNo
+	confirmExpired
+)
+
+type confirmCard struct {
+	req    mcpserver.ConfirmRequest
+	answer chan bool
+	state  confirmState
+	hook   *traceEvent // the confirm_gate step in the trace
+}
+
+type message struct {
+	id      int
+	role    role
+	text    string
+	done    bool
+	card    *card.Card
+	confirm *confirmCard
+	isErr   bool
+	action  func() // a notice's button, as Restart
+	actionL string
+	setup   string   // "key" or "pi": a setup card
+	turn    int      // the trace turn it belongs to
+	ctx     []string // a user message: the apps of the events sent with it
+}
+
+// chat is the conversation in the panel. It is read and changed on the
+// main thread only.
+type chat struct {
+	msgs         []*message
+	chips        []capability.Chip
+	input        string
+	status       agent.Status
+	tool         string // what a running tool is doing, for the status line
+	running      bool
+	next         int
+	turnHadChips bool
+
+	answer    quick.Answer
+	hasAnswer bool
+
+	attached string // clipboard text the user attached, sent with the next message
+
+	keyInput   string
+	keyError   string
+	installing bool
+
+	// suggestions (suggest.go)
+	focusIn   bool
+	blurAt    time.Time
+	sugClosed bool
+	sel       int // picked with the arrow keys; -1 for none
+}
+
+func (s *Shell) addMsg(m *message) *message {
+	s.chat.next++
+	m.id = s.chat.next
+	if t := s.curTurn(); t != nil && m.turn == 0 {
+		m.turn = t.id
+	}
+	s.chat.msgs = append(s.chat.msgs, m)
+	if len(s.chat.msgs) > 200 {
+		s.chat.msgs = s.chat.msgs[len(s.chat.msgs)-200:]
+	}
+	return m
+}
+
+func (s *Shell) notice(text string, isErr bool) *message {
+	return s.addMsg(&message{role: roleNotice, text: text, isErr: isErr, done: true})
+}
+
+// send sends text to the agent with the context block in front.
+func (s *Shell) send(text, origin string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if s.needsSetup() {
+		s.notice("Finish setup first: the agent needs an API key and Pi.", true)
+		return
+	}
+	var apps []string
+	for _, q := range s.bus.Queued() {
+		apps = append(apps, eventApp(q))
+	}
+	ctx := s.bus.Take(s.data.Now())
+	t := s.traceBegin(text, ctx)
+	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
+	s.chat.input, s.chat.hasAnswer = "", false
+	s.chat.running = true
+	s.chat.turnHadChips = false
+	s.chat.sel = -1
+	s.usage.log("prompt_sent", map[string]any{"origin": origin})
+	s.turnStart = time.Now()
+	s.firstToken = 0
+	s.toolCalls, s.toolErrors = 0, 0
+	go func() {
+		if err := s.backend.Prompt(ctx + text); err != nil {
+			s.onMain(func() {
+				s.chat.running = false
+				s.notice("Couldn't send: "+err.Error(), true)
+			})
+		}
+	}()
+}
+
+// runChip runs a chip: open fragments directly, ask through the agent.
+func (s *Shell) runChip(ch capability.Chip) {
+	s.usage.log("chip_click", map[string]any{"id": ch.ID, "kind": string(ch.Kind), "source": ch.Source})
+	s.settings.used(ch.ID)
+	c, ok := s.reg.Get(ch.ID)
+	if !ok {
+		return
+	}
+	if c.Kind == capability.Open {
+		if c.Fragment == "builtin:settings" {
+			s.openFragment("builtin:settings", nil, "chip")
+			return
+		}
+		s.openFragment(c.Fragment, ch.Params, "chip")
+		return
+	}
+	s.send(s.reg.Prompt(ch), "chip")
+}
+
+// applyEvent updates the chat with an agent event.
+func (s *Shell) applyEvent(e agent.Event) {
+	c := &s.chat
+	s.traceAgent(e)
+	switch e.Kind {
+	case agent.StatusChg:
+		c.status = e.Status
+		if e.Status == agent.Offline {
+			c.tool = ""
+		}
+		s.invalidate()
+	case agent.TextDelta:
+		if s.firstToken == 0 {
+			s.firstToken = time.Since(s.turnStart)
+		}
+		last := s.lastAgentMsg()
+		if last == nil {
+			last = s.addMsg(&message{role: roleAgent})
+		}
+		last.text += e.Text
+		c.tool = ""
+	case agent.ToolStart:
+		s.toolCalls++
+		c.tool = toolStatus(e.Tool)
+		// A new text after a tool goes into a new message, under the card.
+		if last := s.lastAgentMsg(); last != nil {
+			last.done = true
+		}
+	case agent.ToolEnd:
+		if e.IsError {
+			s.toolErrors++
+		}
+		c.tool = ""
+	case agent.Retrying:
+		c.tool = "Retrying: " + e.Text
+	case agent.Error:
+		s.notice(e.Text, true)
+	case agent.TurnDone:
+		c.running, c.tool = false, ""
+		s.workDone()
+		s.chipsRound++
+		for _, m := range c.msgs {
+			if m.role == roleAgent {
+				m.done = true
+			}
+		}
+		if e.Aborted {
+			s.notice("Stopped.", false)
+		}
+		s.usage.log("turn", map[string]any{"ttft_ms": s.firstToken.Milliseconds(), "total_ms": time.Since(s.turnStart).Milliseconds(),
+			"tool_calls": s.toolCalls, "tool_errors": s.toolErrors})
+		// The agent sent no chips: the ranker's stay, refreshed.
+		if !c.turnHadChips {
+			s.rankChips()
+		}
+	}
+}
+
+func (s *Shell) lastAgentMsg() *message {
+	if n := len(s.chat.msgs); n > 0 {
+		if m := s.chat.msgs[n-1]; m.role == roleAgent && !m.done {
+			return m
+		}
+	}
+	return nil
+}
+
+func toolStatus(tool string) string {
+	switch {
+	case tool == "show_chips":
+		return "Choosing next steps…"
+	case tool == "open_fragment" || tool == "update_fragment":
+		return "Opening…"
+	case strings.HasPrefix(tool, "todo_"):
+		return "Working on todos…"
+	case strings.HasPrefix(tool, "note_"):
+		return "Working on notes…"
+	case strings.HasPrefix(tool, "reminder_"):
+		return "Setting reminders…"
+	case strings.HasPrefix(tool, "timer_"):
+		return "Setting a timer…"
+	case strings.HasPrefix(tool, "snippet_"):
+		return "Working on snippets…"
+	case tool == "quick_calc":
+		return "Calculating…"
+	case tool == "show_card":
+		return "Writing…"
+	}
+	return "Working…"
+}
+
+// rankChips refreshes the ranker's chips.
+func (s *Shell) rankChips() {
+	st := s.settings.get()
+	b := s.data.Brief()
+	state := capability.State{
+		Now:       s.data.Now(),
+		UIChinese: s.uiChinese,
+		Overdue:   len(b.Overdue),
+		DueToday:  len(b.DueToday),
+		Timers:    len(b.Timers),
+		Recent:    st.Recent,
+		Used:      st.Used,
+	}
+	for _, r := range s.data.Reminders.Unseen() {
+		state.UnseenReminders = append(state.UnseenReminders, r.Text)
+	}
+	if !st.TodayReview && state.Now.Hour() >= 18 {
+		state.Used["today:review"]++ // keep it out of the time-of-day slot
+	}
+	if cl, ok := s.data.Clips.Latest(); ok && (cl.Kind == "text" || cl.Kind == "link") {
+		state.Copied = &capability.Copied{Text: cl.Text, Kind: string(cl.Kind), Lines: cl.Lines(),
+			Age: state.Now.Sub(cl.Used), Foreign: foreign(cl.Text, s.uiChinese)}
+	}
+	s.ranked = s.reg.Rank(state)
+	s.chat.chips = s.ranked
+	if s.panel != nil && s.panel.IsVisible() {
+		for i, ch := range s.chat.chips {
+			s.usage.log("chip_shown", map[string]any{"id": ch.ID, "source": "ranker", "rank": i})
+		}
+	}
+}
+
+// newChat clears the conversation.
+func (s *Shell) newChat() {
+	if s.chat.running {
+		go s.backend.Abort()
+	}
+	for _, m := range s.chat.msgs {
+		if m.confirm != nil && m.confirm.state == confirmPending {
+			s.answerConfirm(m.confirm, false)
+		}
+	}
+	s.chat.msgs = nil
+	s.chat.running, s.chat.tool = false, ""
+	go s.backend.NewSession()
+	s.addSetupCards()
+	s.rankChips()
+}
+
+func (s *Shell) stop() {
+	go s.backend.Abort()
+}
+
+// ---------- confirm ----------
+
+// confirm shows a confirm card and blocks the calling goroutine until the
+// user answers or ctx ends (called from MCP handlers).
+func (s *Shell) confirm(ctx context.Context, req mcpserver.ConfirmRequest) bool {
+	cc := &confirmCard{req: req, answer: make(chan bool, 1)}
+	s.onMain(func() {
+		cc.hook = s.traceHook("before_tool · confirm_gate", stWait, fmt.Sprintf("{\n  \"title\": %q,\n  \"items\": %d\n}", req.Title, len(req.Items)))
+		s.addMsg(&message{role: roleCard, confirm: cc, done: true})
+		// The question shows where the user is: the capsule or the panel.
+		if s.liteVisible() || (s.panel != nil && !s.panel.IsVisible()) {
+			s.showMain("confirm")
+		} else {
+			s.showPanel("confirm")
+		}
+	})
+	select {
+	case ok := <-cc.answer:
+		return ok
+	case <-ctx.Done():
+		s.onMain(func() {
+			if cc.state == confirmPending {
+				cc.state = confirmExpired
+				cc.hook.finish(stErr, "no answer in 2 minutes")
+			}
+		})
+		return false
+	}
+}
+
+func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
+	if cc.state != confirmPending {
+		return
+	}
+	cc.state = confirmNo
+	if yes {
+		cc.state = confirmYes
+		cc.hook.finish(stOK, "confirmed by the user")
+	} else {
+		cc.hook.finish(stErr, "rejected by user")
+	}
+	cc.answer <- yes
+}
+
+// ---------- cards ----------
+
+func (s *Shell) showCard(c card.Card) {
+	cc := c
+	s.addMsg(&message{role: roleCard, card: &cc, done: true})
+}
+
+func (s *Shell) undoCard(c *card.Card) {
+	if c.Undo == nil || c.Faded {
+		return
+	}
+	c.Undo()
+	c.Faded = true
+	s.bus.Publish(bus.Event{Name: "card:undo", Text: "user undid: " + c.Title})
+}
+
+func (s *Shell) cardAction(c *card.Card, a card.Action) {
+	switch a.Kind {
+	case "copy":
+		s.copyText(a.Value)
+		s.toast("Copied")
+		s.bus.Publish(bus.Event{Name: "card:copied", Text: "user copied the result of “" + c.Title + "”"})
+	case "open":
+		if cp, ok := s.reg.Get(a.Target); ok {
+			s.openFragment(cp.Fragment, nil, "card")
+		}
+	case "ask":
+		s.send(a.Prompt, "card")
+	}
+}
+
+// ---------- quick answers ----------
+
+func (s *Shell) updateAnswer() {
+	s.chat.answer, s.chat.hasAnswer = quick.Ask(s.chat.input, s.data.Now())
+}
+
+func (s *Shell) useAnswer() {
+	a := s.chat.answer
+	s.copyText(a.Copy)
+	s.toast("Copied " + a.Copy)
+	s.usage.log("quick_answer", map[string]any{"type": string(a.Kind), "copied": true})
+	s.chat.input, s.chat.hasAnswer = "", false
+}

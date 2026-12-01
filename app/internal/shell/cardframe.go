@@ -1,0 +1,379 @@
+package shell
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/theme"
+)
+
+// The card frame, as the prototype's .win: a header in the app's tone with
+// a grip, the title, the card's id in mono, the agent's badge and a round
+// close button; the body below; a resize grip in the corner. While the
+// agent works on the card, a ring turns around it and its pointer moves
+// to the row it changes.
+
+// cardSize is a card's own size (the prototype's winMeta), used outside
+// Tidy.
+func cardSize(id string) (int, int) {
+	switch id {
+	case "todo:list", "builtin:catalog":
+		return 300, 440
+	case "note:list", "snippet:list":
+		return 300, 400
+	case "reminder:list":
+		return 300, 320
+	case "timer:list":
+		return 300, 360
+	case "builtin:settings":
+		return 320, 460
+	case "clip:history", "today:brief":
+		return 320, 440
+	case "builtin:trace":
+		return 330, 470
+	case "builtin:tools":
+		return 320, 450
+	case "builtin:detail":
+		return 330, 440
+	case "builtin:diff":
+		return 380, 340
+	}
+	return fragW, fragH
+}
+
+// cardTone is the color of a card's header.
+func (f *fragment) tone() theme.Tone {
+	switch f.id {
+	case "builtin:catalog", "builtin:settings":
+		return theme.ToneFor("agent")
+	case "builtin:trace", "builtin:tools", "builtin:diff":
+		return theme.Tone{Fill: theme.Graph, On: theme.White}
+	case "builtin:detail":
+		if e := f.s.findEv(f.s.trace.detail); e != nil {
+			return evTone(e)
+		}
+		if f.s.trace.detail.hook != "" {
+			return theme.Tone{Fill: theme.Hook, On: theme.White}
+		}
+		return theme.Tone{Fill: theme.Graph, On: theme.White}
+	}
+	return toneOf(f.id)
+}
+
+// sub is the mono line under the title: the card's id, or where it is.
+func (f *fragment) sub() string {
+	s := f.s
+	switch f.id {
+	case "builtin:trace":
+		if t := s.shownTurn(); t != nil {
+			return fmt.Sprintf("turn %d of %d · pi --mode rpc", t.n, len(s.trace.turns))
+		}
+		return "pi --mode rpc"
+	case "builtin:tools":
+		return "Trace › list"
+	case "builtin:detail":
+		if t := s.turnByID(s.trace.detail.turn); t != nil {
+			return fmt.Sprintf("Trace › turn %d › step", t.n)
+		}
+		return "Tools & hooks › detail"
+	case "builtin:diff":
+		if e := s.findEv(s.trace.diff); e != nil {
+			return "Detail › " + e.name
+		}
+		return "diff"
+	}
+	return f.id
+}
+
+// view is a card's window content.
+func (f *fragment) view(c *ui.Context) {
+	s := f.s
+	s.runQueued()
+	c.SetTheme(theme.Pieces())
+	tone := f.tone()
+	if f.stowed || f.autoStow {
+		c.Root().Background(ui.Transparent)
+		f.pillView(c)
+		return
+	}
+	c.Root().Background(theme.Paper)
+	c.OnShortcut(0, ui.KeyEscape, func() { s.closeFragment(f, "user") })
+	s.drainToasts(c)
+
+	w := s.working(f)
+	box := ui.Column(c.Key("card")).Fill().Radius(22).ClipX().ClipY()
+	hinge(box, f.run)
+	f.hovered = box.Hovered()
+	if w != nil {
+		// The agent's ring: lime, lilac and mint turning; amber while it
+		// waits for you.
+		if w.wait {
+			a := 0.35 + 0.65*(0.5+0.5*float32(box.Loop("agwait", 1200*time.Millisecond, ui.Bounce(ui.EaseInOut))))
+			box.Border(3, theme.Sun.Alpha(a))
+		} else {
+			ang := box.Loop("agring", 1600*time.Millisecond, ui.Linear) * 360
+			box.Border(3, ui.Color{}).BorderConicGradient(ui.ConicGradient{Angle: ang, Oklab: true,
+				Stops: []ui.GradientStop{{Color: theme.Lime, At: 0}, {Color: theme.Lilac, At: 0.33}, {Color: theme.Mint, At: 0.66}, {Color: theme.Lime, At: 1}}})
+		}
+		c.After(time.Until(w.until) + 50*time.Millisecond)
+	}
+	box.Children(func() {
+		f.headerView(c, tone, w)
+		body := ui.Column(c.Key("fb")).Grow(1).MinHeight(0).Padding(12, 14, 14, 14).Gap(10)
+		s.enter(c, body, fmt.Sprintf("f:%s:fb:%d", f.inst, f.run), poseFadeUp, ui.Pose{}, delayed(soft, 250*time.Millisecond))
+		body.Children(func() { f.body(c) })
+		f.toastView(c)
+		f.resizeGrip(c)
+		if s.frags.mode == "stack" {
+			// Stacked cards are taped down, as the prototype's.
+			tape := ui.Box(c.Key("tape")).Absolute().Top(-2).Left(0).Right(0).Height(20).PassThrough().Children(func() {
+				t := ui.Box(c.Key("strip")).Size(84, 20).Margin(0, ui.Auto).Radius(2).Background(ui.RGBA(255, 255, 255, 0.55)).
+					Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.12)).Rotate(-3)
+				s.enter(c, t, fmt.Sprint("f:", f.inst, ":tape"), posePopIn, ui.Pose{}, delayed(curve(curveSpring, 450), 250*time.Millisecond))
+			})
+			_ = tape
+		}
+		if w != nil {
+			f.pointer(c, w)
+		} else {
+			f.ptrShown = false
+		}
+	})
+}
+
+func (f *fragment) headerView(c *ui.Context, tone theme.Tone, w *cardWork) {
+	s := f.s
+	ui.Row(c.Key("fh")).Padding(12, 8, 12, 16).Gap(8).AlignItems(ui.Center).Background(tone.Fill).DragWindow().Children(func() {
+		// grip
+		ui.Column(c.Key("grip")).Gap(3).Margin(0, 2, 0, 0).Opacity(0.55).Children(func() {
+			for r := range 3 {
+				ui.Row(c.Key(r)).Gap(3).Children(func() {
+					ui.Box(c.Key(0)).Size(3, 3).Radius(1.5).Background(tone.On)
+					ui.Box(c.Key(1)).Size(3, 3).Radius(1.5).Background(tone.On)
+				})
+			}
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, f.title()).Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.34).LineHeight(1.05).TextColor(tone.On).SingleLine()
+			ui.Text(c, f.sub()).Font(mono).FontSize(10.5).TextColor(tone.On).Opacity(0.82).SingleLine()
+		})
+		if w != nil {
+			label, fg := "Agent · "+w.verb, theme.Lime
+			if w.wait {
+				label, fg = "Agent · waiting for you", theme.Sun
+			}
+			b := ui.Row(c.Key("agb")).Gap(6).AlignItems(ui.Center).Padding(3, 9, 3, 7).Radius(999).Background(theme.Ink)
+			s.enter(c, b, "f:"+f.inst+":agb", posePopIn, ui.Pose{}, curve(curveSpring, 400))
+			b.Children(func() {
+				theme.Mark(c, 5, true, c.Now())
+				ui.Text(c, label).FontSize(10.5).FontWeight(750).TextColor(fg).SingleLine()
+			})
+			c.After(33 * time.Millisecond)
+		}
+		hover := ui.RGBA(0, 0, 0, 0.14)
+		if tone.On == theme.White {
+			hover = ui.RGBA(255, 255, 255, 0.16)
+		}
+		if iconBtn(c, "close", "Close "+f.title(), iconClose, iconStyle{size: 30, fg: tone.On, hover: hover, turn: 90, iconPx: 14}) {
+			s.closeFragment(f, "user")
+		}
+	})
+}
+
+// resizeGrip is the corner handle: dragging it resizes the card, which
+// then stays where the user put it.
+func (f *fragment) resizeGrip(c *ui.Context) {
+	g := ui.Box(c.Key("resize")).Absolute().Right(2).Bottom(2).Size(22, 22).Label("Resize " + f.title()).Cursor(ui.CursorResizeNWSE).Opacity(0.7)
+	if g.Hovered() || g.Pressed() {
+		g.Opacity(1)
+	}
+	if g.Pressed() && f.win != nil && f.s.panel != nil {
+		p := mygo.Screen.CursorScreenPoint()
+		if !f.resizing {
+			f.resizing, f.resizeFrom = true, p
+			b := f.win.Bounds()
+			f.resizeSize = [2]int{b.Width, b.Height}
+		}
+		b := f.win.Bounds()
+		nw := max(260, f.resizeSize[0]+p.X-f.resizeFrom.X)
+		nh := max(200, f.resizeSize[1]+p.Y-f.resizeFrom.Y)
+		if nw != b.Width || nh != b.Height {
+			b.Width, b.Height = nw, nh
+			f.win.SetBounds(b)
+		}
+		c.After(16 * time.Millisecond)
+	} else if f.resizing {
+		f.resizing = false
+		f.s.cardMoved(f)
+	}
+	g.Children(func() {
+		ui.Icon(c, iconGrow).FontSize(12).TextColor(theme.Ink3).Margin(ui.Auto, 0, 0, ui.Auto)
+	})
+}
+
+// pointer is the agent's own pointer: a lime arrow labelled "Agent ·
+// adding", drawn inside the card. It is not your cursor. It moves to the
+// row the agent changes and waits at the corner while you are on the
+// card.
+func (f *fragment) pointer(c *ui.Context, w *cardWork) {
+	cb := c.Root().LayoutBounds()
+	tx, ty := float32(70), float32(120)
+	if r, ok := f.rowPos[w.row]; ok && w.row != "" {
+		tx, ty = r.X+min(r.W*0.55, 170), r.Y+r.H*0.5
+	}
+	if w.wait {
+		tx, ty = cb.W-200, 64 // at the card's corner, out of your way
+	}
+	gone := time.Now().After(w.until) && !w.live && !w.wait
+	p := ui.Box(c.Key("acur")).Absolute().Left(0).Top(0).PassThrough()
+	if !f.ptrShown {
+		f.ptrShown = true
+		p.Jump("ax", -24)
+		p.Jump("ay", ty+40)
+	}
+	x := p.AnimateTo("ax", tx, curve(curveGlide, 650))
+	y := p.AnimateTo("ay", ty, curve(curveGlide, 650))
+	op := p.AnimateTo("aop", map[bool]float32{true: 0, false: 1}[gone], curve(curveOut, 400))
+	p.Translate(x, y).Opacity(op).Shadow(0, 4, 8, 0, ui.RGBA(0, 0, 0, 0.45))
+	p.Children(func() {
+		arrow := iconAgentArrow
+		label, fg := "Agent · "+w.verb, theme.Lime
+		if w.wait {
+			arrow, label, fg = iconAgentWait, "Agent · waiting for you", theme.Sun
+		}
+		a := ui.Box(c.Key("arrow"))
+		press := a.Keyframes("press", []ui.Keyframe{{Value: 1}, {At: 175 * time.Millisecond, Value: 0.8}, {At: 350 * time.Millisecond, Value: 1, Ease: curveSpring}}, ui.KeyframeOptions{Run: w.click})
+		a.Scale(press, press).Children(func() { ui.Image(c, arrow).Size(22, 24) })
+		ui.Row(c.Key("acur-l")).Absolute().Left(16).Top(18).Gap(6).AlignItems(ui.Center).Padding(3, 8, 3, 6).Radius(8).Background(theme.Ink).Children(func() {
+			theme.Mark(c, 5, true, c.Now())
+			ui.Text(c, label).FontSize(10.5).FontWeight(750).TextColor(fg).NoWrap()
+		})
+		// A click ripples out from the tip.
+		if w.click > 0 {
+			r := ui.Box(c.Key("ripple")).Absolute().Left(-15).Top(-15).Size(36, 36).Radius(18).Border(2.5, ui.Hex("#9BD62A")).PassThrough()
+			k := r.Keyframes("rip", []ui.Keyframe{{Value: 0.2}, {At: 700 * time.Millisecond, Value: 1.7, Ease: curveOut}}, ui.KeyframeOptions{Run: w.click})
+			fade := r.Keyframes("ripo", []ui.Keyframe{{Value: 1}, {At: 700 * time.Millisecond, Value: 0, Ease: curveOut}}, ui.KeyframeOptions{Run: w.click})
+			r.Scale(k, k).Opacity(fade)
+		}
+	})
+}
+
+// rowFxStyle gives a row the agent's effect: lime for what it wrote,
+// tomato for what it flagged.
+func (f *fragment) rowFxStyle(c *ui.Context, row ui.Element, id string) *rowEffect {
+	if f.rowPos == nil {
+		f.rowPos = map[string]ui.Rect{}
+	}
+	f.rowPos[id] = row.LayoutBounds()
+	e := f.s.fx(id)
+	if e == nil {
+		return nil
+	}
+	switch e.kind {
+	case "ag":
+		row.Radius(10).LinearGradient(ui.LinearGradient{From: theme.Lime.Alpha(0.28), To: theme.Lime.Alpha(0.05), Angle: 90})
+	case "flag":
+		row.Radius(10).LinearGradient(ui.LinearGradient{From: theme.Tomato.Alpha(0.14), To: theme.Tomato.Alpha(0), Angle: 90})
+		k := row.Keyframes("flag"+id, []ui.Keyframe{{Value: 0}, {At: 700 * time.Millisecond, Value: 1, Ease: curveOut}})
+		row.Shadow(0, 0, 0, 10*k, theme.Tomato.Alpha(0.6*(1-k)))
+	}
+	c.After(time.Until(e.until) + 30*time.Millisecond)
+	return e
+}
+
+// typingCaret is the agent's caret after a row it is writing.
+func typingCaret(c *ui.Context, e *rowEffect) {
+	if e == nil || time.Now().After(e.typing) {
+		return
+	}
+	b := ui.Box(c.Key("typing")).Size(2, 14).Background(ui.Hex("#6E9A12")).Margin(0, 0, 0, 2)
+	if (time.Now().UnixMilli()/400)%2 == 1 {
+		b.Opacity(0)
+	}
+	c.After(100 * time.Millisecond)
+}
+
+// toastView is a card's toast, as the prototype's: an ink bar at the
+// bottom with a sun Undo.
+func (f *fragment) toastView(c *ui.Context) {
+	t := f.toast
+	if t == nil || time.Now().After(t.until) {
+		f.toast = nil
+		return
+	}
+	c.After(time.Until(t.until) + 20*time.Millisecond)
+	bar := ui.Row(c.Key(fmt.Sprint("toast", t.n))).Margin(0, 12, 12, 12).Background(theme.Ink).Radius(14).Padding(7, 8, 7, 14).Gap(8).AlignItems(ui.Center).Role(ui.RoleStatus)
+	f.s.enter(c, bar, fmt.Sprint("f:", f.inst, ":toast:", t.n), poseDealIn, ui.Pose{}, curve(curveSpring, 550))
+	bar.Children(func() {
+		ui.Text(c, t.msg).FontSize(12).TextColor(theme.White).Grow(1)
+		if t.undo != nil {
+			b := ui.Box(c.Key("undo")).Padding(2, 11).MinHeight(24).Radius(999).Background(theme.Sun).Cursor(ui.CursorPointer).Label("Undo")
+			if b.Hovered() {
+				b.AnimatePose(ui.Pose{Scale: 1.08}, snap)
+			} else {
+				b.AnimatePose(ui.Pose{}, snap)
+			}
+			if b.Children(func() {
+				ui.Text(c, "Undo").FontSize(12).FontWeight(700).TextColor(theme.Ink).Margin(ui.Auto)
+			}).Clicked() {
+				t.undo()
+				f.toast = nil
+				f.s.invalidate()
+			}
+		}
+	})
+}
+
+// cardToast shows a toast in f, with Undo when undo is set.
+func (f *fragment) cardToast(msg string, undo func()) {
+	n := 1
+	if f.toast != nil {
+		n = f.toast.n + 1
+	}
+	f.toast = &cardToastState{msg: msg, undo: undo, until: time.Now().Add(6 * time.Second), n: n}
+	f.s.invalidate()
+}
+
+type cardToastState struct {
+	msg   string
+	undo  func()
+	until time.Time
+	n     int
+}
+
+// body is the card's content.
+func (f *fragment) body(c *ui.Context) {
+	switch f.id {
+	case "builtin:catalog":
+		f.catalog(c)
+	case "todo:list":
+		f.todos(c)
+	case "note:list":
+		f.notes(c)
+	case "reminder:list":
+		f.reminders(c)
+	case "timer:list":
+		f.timers(c)
+	case "clip:history":
+		f.clips(c)
+	case "snippet:list":
+		f.snippets(c)
+	case "today:brief":
+		f.today(c)
+	case "builtin:settings":
+		f.settingsView(c)
+	case "builtin:trace":
+		f.traceView(c)
+	case "builtin:tools":
+		f.toolsView(c)
+	case "builtin:detail":
+		f.detailView(c)
+	case "builtin:diff":
+		f.diffView(c)
+	default:
+		fine(c, "This view isn't available.")
+	}
+}

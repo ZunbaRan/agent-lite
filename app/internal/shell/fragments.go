@@ -1,0 +1,361 @@
+package shell
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/apps"
+	"agentlite/internal/bus"
+)
+
+// MaxFragments is how many cards are open at once (PROTOTYPE_V2 §4: 12).
+const MaxFragments = 12
+
+// Fragment window size.
+const fragW, fragH = 330, 460
+
+// fragment is one open fragment.
+type fragment struct {
+	s      *Shell
+	inst   string
+	id     string // capability/fragment ID, as todo:list
+	params map[string]string
+	win    *mygo.Window
+	opened time.Time
+	err    string
+
+	// layout (cards.go)
+	z        int   // focus order: higher is in front
+	placed   *rect // the frame we gave the window last
+	home     *rect // where it was before it went to the shelf
+	stowed   bool  // the user stowed it: a pill on the shelf
+	autoStow bool  // no room for it: a pill until there is
+	fresh    bool  // the agent opened or changed it while stowed
+
+	shelfIdx   int     // its place on the shelf, for the sweep
+	wasShelved bool    // shelved at the last layout
+	newN       int     // changes the agent made while it was stowed ("+2 new")
+	run        uint64  // bumps to play the hinge again
+	size       *[2]int // the size the user gave it
+
+	// the agent and the user on the card (agentfx.go, cardframe.go)
+	hovered    bool
+	typedAt    time.Time
+	rowPos     map[string]ui.Rect
+	ptrShown   bool
+	resizing   bool
+	resizeFrom mygo.Point
+	resizeSize [2]int
+	toast      *cardToastState
+	loose      *rect // By group: dragged out of its pile, it stays here
+	copied     string
+	replacing  bool // Settings: replacing the API key
+
+	// view state
+	draft        string
+	query        string
+	filter       int
+	selected     string // drill-down item
+	list         ui.ListState
+	fields       map[string]string // snippet placeholders being filled
+	filling      string            // snippet ID being filled
+	editing      string            // snippet ID being edited ("new" for a new one)
+	editT        string
+	editX        string
+	confirmClear bool
+	keyDraft     string
+	keyMsg       string
+	excludeDraft string
+}
+
+type fragments struct {
+	s    *Shell
+	open []*fragment
+	n    int
+
+	z          int  // the last focus order given out
+	allStowed  bool // everything went to the shelf: new agent cards go there too
+	shelfTop   int
+	work       rect // the work area of the last layout
+	dockW      int
+	apps       []rect                // other apps' windows the cards avoid (layer.go)
+	appNames   []string              // their apps, for the hint
+	tops       map[string]mygo.Point // By group: each pile's top-left
+	pileAt     map[string]mygo.Point // By group: where the user dragged a pile
+	mode       string                // the arrangement of the last layout
+	pileW      map[string]int        // pile labels' widths
+	pileMoving bool                  // we move a pile label, not the user
+}
+
+func (fs *fragments) byInst(inst string) *fragment {
+	for _, f := range fs.open {
+		if f.inst == inst {
+			return f
+		}
+	}
+	return nil
+}
+
+func (fs *fragments) byID(id string) *fragment {
+	for _, f := range fs.open {
+		if f.id == id {
+			return f
+		}
+	}
+	return nil
+}
+
+func (fs *fragments) instances() []string {
+	var out []string
+	for _, f := range fs.open {
+		out = append(out, f.inst+" ("+f.id+")")
+	}
+	return out
+}
+
+// openFragment opens id, or brings it forward with new params when it is
+// open. Past MaxFragments the oldest closes.
+func (s *Shell) openFragment(id string, params map[string]string, by string) *fragment {
+	if id == "today:review" {
+		id, params = "today:brief", merge(params, map[string]string{"mode": "review"})
+	}
+	if f := s.frags.byID(id); f != nil {
+		f.setParams(params)
+		switch {
+		case (f.stowed || f.autoStow) && by == "agent":
+			f.fresh = true
+			if f.win != nil {
+				f.win.Invalidate()
+			}
+		case f.stowed || f.autoStow:
+			s.restoreCard(f)
+		default:
+			if s.groupHidden(s.groupOf(f)) {
+				s.setGroupHidden(s.groupOf(f), false)
+			}
+			s.frags.z++
+			f.z = s.frags.z
+			if f.win != nil {
+				f.win.Show()
+				s.toLayer(f.win)
+			}
+		}
+		s.usage.log("fragment_open", map[string]any{"id": id, "by": by, "again": true})
+		return f
+	}
+	if len(s.frags.open) >= MaxFragments {
+		s.closeFragment(s.frags.open[0], "limit")
+	}
+	s.frags.n++
+	s.frags.z++
+	f := &fragment{s: s, inst: "f" + strconv.Itoa(s.frags.n), id: id, params: map[string]string{}, opened: time.Now(), z: s.frags.z}
+	// While everything is stowed, cards the agent opens go to the shelf.
+	if s.frags.allStowed && by == "agent" {
+		f.stowed, f.fresh = true, true
+	}
+	f.setParams(params)
+	s.frags.open = append(s.frags.open, f)
+	s.bus.Publish(bus.Event{Name: id + ":opened", Text: "user sees " + id + " (" + f.summary() + ")"})
+	s.usage.log("fragment_open", map[string]any{"id": id, "by": by})
+	if s.panel != nil {
+		w, h := cardSize(id)
+		f.win = mygo.NewWindow(mygo.WindowOptions{
+			Title: id, Panel: true, Hidden: true, Frameless: true, Transparent: true,
+			CornerRadius: 22, Width: w, Height: h, DisableResize: true,
+			Content: ui.View(f.view),
+		})
+		f.win.OnMove(func() { s.cardMoved(f) })
+		f.win.OnFocus(func() { s.cardFocused(f) })
+		f.win.OnClose(func(e *mygo.CloseEvent) {
+			if s.quitting {
+				return
+			}
+			e.PreventDefault()
+			s.closeFragment(f, "user")
+		})
+		f.win.OnBlur(s.blurred)
+		if s.groupHidden(s.groupOf(f)) {
+			s.setGroupHidden(s.groupOf(f), false)
+		}
+		s.arrange()
+		if !f.stowed {
+			f.win.Show()
+			s.toLayer(f.win)
+		}
+	} else {
+		s.arrange() // tests: the layout without windows
+	}
+	return f
+}
+
+func merge(a, b map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Shell) closeFragment(f *fragment, by string) {
+	i := slices.Index(s.frags.open, f)
+	if i < 0 {
+		return
+	}
+	s.frags.open = slices.Delete(s.frags.open, i, i+1)
+	if f.win != nil {
+		f.win.Hide()
+		w := f.win
+		f.win = nil
+		mygo.RunOnMain(w.Destroy)
+	}
+	s.usage.log("fragment_close", map[string]any{"id": f.id, "by": by})
+	if by != "close-all" || len(s.frags.open) == 0 {
+		s.arrange()
+	}
+}
+
+func (f *fragment) setParams(p map[string]string) {
+	for k, v := range p {
+		f.params[k] = v
+	}
+	if q, ok := p["query"]; ok {
+		f.query = q
+	}
+	switch f.id {
+	case "todo:list":
+		switch apps.Filter(p["filter"]) {
+		case apps.FilterOpen, apps.FilterAll:
+			f.filter = 1
+		case apps.FilterDone:
+			f.filter = 2
+		case apps.FilterToday, apps.FilterOverdue:
+			f.filter = 0
+		}
+	case "clip:history":
+		if k, ok := p["kind"]; ok {
+			f.filter = max(0, slices.Index(clipFilterIDs, k))
+		}
+	}
+}
+
+// summary is short state text for the agent. For the clipboard it gives
+// counts only, never contents.
+func (f *fragment) summary() string {
+	d := f.s.data
+	switch f.id {
+	case "todo:list":
+		return d.Todos.Summary()
+	case "note:list":
+		if f.query != "" {
+			return fmt.Sprintf("%d notes match", len(d.Notes.Recent(f.query, 0)))
+		}
+		return d.Notes.Summary()
+	case "reminder:list":
+		return d.Reminders.Summary()
+	case "timer:list":
+		return d.Timers.Summary()
+	case "clip:history":
+		n := len(d.Clips.Search(f.query, clipFilter(f.filter), 0))
+		if f.query != "" {
+			return countWord(n, "match", "matches") + " (the user picks one; you don't see items)"
+		}
+		return countWord(n, "item", "items") + " (contents stay with the user)"
+	case "snippet:list":
+		return d.Snippets.Summary()
+	case "today:brief":
+		b := d.Brief()
+		return fmt.Sprintf("%d overdue, %d due today, %d reminders today", len(b.Overdue), len(b.DueToday), len(b.Reminders))
+	}
+	return "open"
+}
+
+func countWord(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
+
+// title is the fragment's header.
+func (f *fragment) title() string {
+	switch f.id {
+	case "builtin:catalog":
+		return "Everything"
+	case "todo:list":
+		return "Todos"
+	case "note:list":
+		return "Notes"
+	case "reminder:list":
+		return "Reminders"
+	case "timer:list":
+		return "Timers"
+	case "clip:history":
+		return "Clipboard"
+	case "snippet:list":
+		return "Snippets"
+	case "today:brief":
+		if f.params["mode"] == "review" {
+			return "Review today"
+		}
+		return "Today"
+	case "builtin:settings":
+		return "Settings"
+	case "builtin:trace":
+		return "Trace"
+	case "builtin:tools":
+		return "Tools & hooks"
+	case "builtin:detail":
+		r := f.s.trace.detail
+		switch {
+		case r.tool != "":
+			return r.tool
+		case r.hook != "":
+			_, h, _ := strings.Cut(r.hook, " · ")
+			if h == "" {
+				h = r.hook
+			}
+			return h
+		}
+		if e := f.s.findEv(r); e != nil {
+			return e.name
+		}
+		return "Detail"
+	case "builtin:diff":
+		return "Before → After"
+	}
+	return f.id
+}
+
+func (f *fragment) appName() string {
+	switch f.id {
+	case "todo:list", "today:brief":
+		return "todo"
+	case "note:list":
+		return "note"
+	case "reminder:list":
+		return "reminder"
+	case "timer:list":
+		return "timer"
+	case "snippet:list":
+		return "snippet"
+	case "clip:history":
+		return "clip"
+	}
+	return ""
+}
+
+// action records a user action in a fragment for the agent's next turn.
+func (s *Shell) action(f *fragment, name, text string) {
+	s.bus.Publish(bus.Event{Name: name, Text: text})
+	s.usage.log("fragment_action", map[string]any{"id": f.id, "action": name})
+	s.invalidate()
+}

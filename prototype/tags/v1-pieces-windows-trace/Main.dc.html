@@ -1,0 +1,1768 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Lite prototype</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&amp;family=Inter:wght@400..700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#2F55E8}a:hover{color:#1F3DB8}
+
+/* ===== tokens: "Pieces" ===== */
+.root{
+  --ink:#17151C;--ink2:#4A4652;--ink3:#625D6B;--paper:#FBF8F3;--paper2:#F3EEE5;--line:#E7E0D4;
+  --tomato:#FF5A36;--tomato-d:#C92F0E;--sun:#FFC531;--blue:#3D63FF;--mint:#22D39A;--lilac:#B9A1FF;--graph:#2A2733;--hook:#8C86A0;
+  --spring:cubic-bezier(.2,1.5,.35,1);--glide:cubic-bezier(.22,1.25,.36,1);--snap:cubic-bezier(.3,1.25,.4,1);--out:cubic-bezier(.16,1,.3,1);
+  --sh:0 1px 0 rgba(255,255,255,.7) inset,0 30px 60px -24px rgba(0,0,0,.6),0 12px 24px -12px rgba(0,0,0,.45);
+  position:relative;width:1440px;height:900px;display:flex;overflow:hidden;
+  font-family:Inter,-apple-system,"PingFang SC","Helvetica Neue",sans-serif;font-size:13px;line-height:1.45;color:var(--ink);background:#1D1B22}
+.root button{font:inherit;color:inherit;cursor:pointer}
+.root input{font:inherit;color:inherit}
+.disp{font-family:"Bricolage Grotesque",Inter,"PingFang SC",sans-serif}
+.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+.reduce *,.reduce *::before,.reduce *::after{animation:none!important;transition:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+.tomato{--tone:var(--tomato);--on:var(--ink)}
+.sun{--tone:var(--sun);--on:var(--ink)}
+.blue{--tone:var(--blue);--on:#fff}
+.mint{--tone:var(--mint);--on:var(--ink)}
+.lilac{--tone:var(--lilac);--on:var(--ink)}
+.graph{--tone:var(--graph);--on:#fff}
+.hookc{--tone:var(--hook);--on:#fff}
+.inkc{--tone:var(--ink);--on:#fff}
+
+/* four-dot mark */
+.mark{display:inline-grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;flex:none;transition:gap .4s var(--spring)}
+.mark i{display:block;width:8px;height:8px;border-radius:50%;animation:breathe 3.2s ease-in-out infinite}
+.mark i:nth-child(1){background:var(--tomato)}
+.mark i:nth-child(2){background:var(--sun);animation-delay:.4s}
+.mark i:nth-child(3){background:var(--blue);animation-delay:1.2s}
+.mark i:nth-child(4){background:var(--mint);animation-delay:.8s}
+@keyframes breathe{50%{transform:scale(.72)}}
+.mark.busy{animation:orbit 1.1s var(--snap) infinite}
+.mark.busy i{animation:hop .55s ease-in-out infinite alternate}
+.mark.busy i:nth-child(2){animation-delay:.14s}.mark.busy i:nth-child(4){animation-delay:.28s}.mark.busy i:nth-child(3){animation-delay:.42s}
+@keyframes orbit{to{transform:rotate(90deg)}}
+@keyframes hop{to{transform:scale(.55)}}
+.mark.lg{gap:6px}.mark.lg i{width:18px;height:18px}
+.mark.sm{gap:2px}.mark.sm i{width:5px;height:5px}
+
+/* ===== rail ===== */
+.rail{width:300px;flex:none;box-sizing:border-box;padding:24px 20px;display:flex;flex-direction:column;gap:20px;overflow-y:auto;background:var(--paper2);scrollbar-width:none}
+.rail-h{display:flex;align-items:center;gap:12px}
+.rail h1{margin:0;font-size:26px;font-weight:800;letter-spacing:-.03em;line-height:1}
+.rail .sub{margin:4px 0 0;color:var(--ink3);font-size:12px}
+.rail p{margin:0;color:var(--ink2)}
+.sec{display:flex;flex-direction:column;gap:7px}
+.sec-t{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
+.scn{display:flex;gap:11px;align-items:flex-start;text-align:left;background:#fff;border:none;border-radius:16px;padding:10px 12px;min-height:46px;box-sizing:border-box;box-shadow:0 0 0 1px var(--line);transition:transform .45s var(--spring),box-shadow .2s}
+.scn:hover{transform:translateY(-2px) rotate(-.6deg);box-shadow:0 10px 20px -10px rgba(0,0,0,.25),0 0 0 1px var(--line)}
+.scn:active{transform:scale(.96)}
+.scn-n{flex:none;width:24px;height:24px;border-radius:8px;background:var(--tone);color:var(--on);font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;margin-top:1px;font-family:"Bricolage Grotesque",Inter,sans-serif;transition:transform .5s var(--spring)}
+.scn:hover .scn-n{transform:rotate(-12deg) scale(1.12)}
+.scn-t{font-weight:650;display:block}
+.scn-d{color:var(--ink3);font-size:12px;display:block}
+.sim{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
+.sw{width:44px;height:26px;border-radius:13px;border:none;background:#D6CFC2;position:relative;flex:none;padding:0;transition:background .25s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.2);transition:left .5s var(--spring),width .2s var(--out)}
+.sw:active::after{width:26px}
+.sw.on{background:var(--ink)}
+.sw.on::after{left:21px;background:var(--sun)}
+.sw.on:active::after{left:15px}
+.btn-rail{border:none;background:var(--ink);color:#fff;border-radius:12px;padding:9px 12px;min-height:38px;text-align:left;font-weight:600;transition:transform .4s var(--spring)}
+.btn-rail:hover{transform:translateY(-1px)}
+.btn-rail:active{transform:scale(.95)}
+.ctx{background:#fff;border-radius:14px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px;box-shadow:0 0 0 1px var(--line)}
+.ctx-empty{color:var(--ink3)}
+.ctx-e{display:flex;gap:7px;align-items:baseline;animation:dealIn .6s var(--spring) both}
+.ctx-dot{width:8px;height:8px;border-radius:50%;background:var(--tone);flex:none;transform:translateY(1px)}
+.ctx-k{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--ink2);flex:none}
+.legend{display:flex;flex-direction:column;gap:9px;font-size:12px;color:var(--ink2)}
+.legend-r{display:flex;align-items:center;gap:9px}
+.palette{display:flex;flex-wrap:wrap;gap:6px}
+.pal{display:flex;align-items:center;gap:6px;background:#fff;border-radius:999px;padding:3px 10px 3px 4px;font-size:12px;box-shadow:0 0 0 1px var(--line)}
+.pal i{width:14px;height:14px;border-radius:50%;background:var(--tone)}
+.tip{font-size:12px;color:var(--ink2);background:#fff;border-radius:14px;padding:10px 12px;box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;gap:4px}
+
+/* ===== desktop ===== */
+.desk{position:relative;flex:1;min-width:0;overflow:hidden;background:#1D1B22}
+.bg{position:absolute;inset:0;background:radial-gradient(900px 600px at 80% 20%,#2E2A38 0%,transparent 70%),radial-gradient(700px 500px at 10% 90%,#272431 0%,transparent 70%)}
+.bg::after{content:"";position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,.06) 1px,transparent 1px);background-size:22px 22px;pointer-events:none}
+.menubar{position:absolute;left:0;right:0;top:0;height:28px;background:rgba(18,17,22,.72);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:13px;z-index:20;color:#EDEAF2}
+.mb-l{display:flex;gap:18px;align-items:center}
+.mb-l b{font-weight:700}
+.mb-r{display:flex;gap:14px;align-items:center}
+.tray{display:flex;align-items:center;gap:6px;height:22px;padding:0 7px;border-radius:6px;border:none;background:transparent;transition:background .2s,transform .35s var(--spring)}
+.tray:hover,.tray.on{background:rgba(255,255,255,.14)}
+.tray:active{transform:scale(.88)}
+.tray .mark i{animation:none}
+.tray-n{font-size:11px;font-weight:800;font-variant-numeric:tabular-nums;background:var(--tomato);color:var(--ink);border-radius:8px;padding:0 6px;line-height:16px;animation:popIn .5s var(--spring)}
+.traymenu{position:absolute;top:32px;right:96px;width:230px;background:var(--paper);border-radius:14px;box-shadow:var(--sh);padding:6px;z-index:200;display:flex;flex-direction:column;transform-origin:85% 0;animation:unrollY .5s var(--spring)}
+@keyframes unrollY{from{opacity:0;transform:scaleY(.3) scaleX(.9)}to{opacity:1;transform:none}}
+.tm-i{display:flex;justify-content:space-between;text-align:left;border:none;background:transparent;border-radius:9px;padding:6px 10px;transition:background .15s,padding .3s var(--spring)}
+.tm-i:hover{background:var(--ink);color:#fff;padding-left:14px}
+.tm-sep{height:1px;background:var(--line);margin:4px 8px}
+.tm-k{color:var(--ink3)}
+.tm-i:hover .tm-k{color:#C9C4D2}
+
+.otherapp{position:absolute;left:44px;top:74px;width:430px;background:#F7F7F5;border-radius:12px;box-shadow:0 24px 60px -20px rgba(0,0,0,.7),0 0 0 1px rgba(0,0,0,.4);overflow:hidden}
+.oa-bar{height:32px;background:#E9E8E4;display:flex;align-items:center;gap:7px;padding:0 12px;border-bottom:1px solid #DAD8D2}
+.oa-dot{width:11px;height:11px;border-radius:50%;background:#C8C5BE}
+.oa-title{flex:1;text-align:center;font-size:12px;color:#55525B;margin-right:40px}
+.oa-body{padding:16px 22px 22px;font-size:14px;line-height:1.65;color:#2A2830}
+.oa-sel{background:rgba(34,211,154,.32);border-radius:2px}
+.oa-cap{margin-top:12px;font-size:11.5px;color:#5E5A64}
+
+/* ===== panel ===== */
+.panel{position:absolute;top:40px;right:20px;width:400px;height:560px;border-radius:26px;background:var(--paper);box-shadow:var(--sh);display:flex;flex-direction:column;overflow:hidden;z-index:30}
+.panel.from-tray{animation:irisTray .65s var(--out) both}
+.panel.from-ball{animation:irisBall .65s var(--out) both}
+@keyframes irisTray{from{clip-path:circle(0% at 88% 0%);transform:translateY(-8px)}to{clip-path:circle(150% at 88% 0%);transform:none}}
+@keyframes irisBall{from{clip-path:circle(0% at 100% 140%);transform:translateY(14px)}to{clip-path:circle(160% at 100% 140%);transform:none}}
+.panel > *{animation:fadeUp .5s var(--out) both}
+.panel > *:nth-child(2){animation-delay:.08s}.panel > *:nth-child(3){animation-delay:.14s}.panel > *:nth-child(4){animation-delay:.2s}.panel > *:nth-child(5){animation-delay:.24s}
+@keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes popIn{0%{transform:scale(.2);opacity:0}100%{transform:none;opacity:1}}
+@keyframes dealIn{0%{opacity:0;transform:translateY(16px) rotate(-3deg) scale(.9)}100%{opacity:1;transform:none}}
+.ph{display:flex;align-items:center;justify-content:space-between;padding:16px 14px 12px 18px}
+.ph-l{display:flex;align-items:center;gap:11px}
+.ph-name{font-weight:800;font-size:17px;letter-spacing:-.02em;line-height:1}
+.status{display:block;font-size:11.5px;color:var(--ink3);margin-top:3px;line-height:1}
+.status b{font-weight:600;color:var(--ink2)}
+.status.off b{color:var(--tomato-d)}
+.ph-r{display:flex;gap:2px}
+.icon-btn{width:34px;height:34px;border:none;background:transparent;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--ink);transition:transform .45s var(--spring),background .2s}
+.icon-btn:hover{background:var(--paper2);transform:rotate(90deg)}
+.icon-btn.gear:hover{transform:rotate(120deg)}
+.icon-btn.pulse-i:hover{transform:scale(1.12)}
+.icon-btn.pulse-i.on{background:var(--graph);color:#fff}
+.icon-btn:active{transform:scale(.85)}
+.scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column-reverse;scrollbar-width:none}
+.msgs{display:flex;flex-direction:column;gap:14px;padding:8px 18px 16px}
+.empty{padding:46px 20px 20px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:14px;color:var(--ink3)}
+.empty b{display:block;font-size:34px;font-weight:800;letter-spacing:-.035em;color:var(--ink);line-height:1;animation:dealIn .7s var(--spring) .15s both}
+.empty span{animation:fadeUp .6s var(--out) .3s both}
+.empty .mark{animation:popIn .7s var(--spring) both}
+.urow{display:flex;flex-direction:column;align-items:flex-end;gap:5px;animation:sendUp .5s var(--spring) both;transform-origin:100% 100%}
+@keyframes sendUp{0%{opacity:0;transform:translateY(40px) scale(.7)}100%{opacity:1;transform:none}}
+.bubble{max-width:80%;background:var(--ink);color:#fff;padding:9px 14px;border-radius:20px 20px 6px 20px}
+.ctxnote{font-size:11px;color:var(--ink3);display:flex;align-items:center;gap:5px}
+.ctxnote .dots{display:flex;gap:2px}
+.ctxnote .dots i{width:6px;height:6px;border-radius:50%;background:var(--tone)}
+.agent{display:flex;flex-direction:column;gap:10px;max-width:96%;animation:fadeUp .45s var(--out) both}
+.atext{margin:0;white-space:pre-wrap;font-size:14px;line-height:1.5}
+.caret{display:inline-block;width:9px;height:9px;border-radius:3px;vertical-align:0;margin-left:4px;animation:caret 1.2s steps(1) infinite}
+@keyframes caret{0%{background:var(--tomato)}25%{background:var(--sun)}50%{background:var(--blue)}75%{background:var(--mint)}}
+.tracelink{align-self:flex-start;display:flex;align-items:center;gap:7px;border:none;background:transparent;border-radius:999px;padding:2px 9px 2px 6px;margin-left:-6px;font-size:11px;color:var(--ink3);min-height:24px;transition:background .2s,color .2s,transform .4s var(--spring);animation:fadeUp .4s var(--out) both}
+.tracelink:hover{background:var(--graph);color:#fff;transform:translateX(2px)}
+.tracelink .mono{font-size:10.5px}
+.bl{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.bl li{display:flex;gap:10px;align-items:baseline;animation:dealIn .55s var(--spring) both}
+.bl li:nth-child(2){animation-delay:.07s}.bl li:nth-child(3){animation-delay:.14s}.bl li:nth-child(4){animation-delay:.21s}.bl li:nth-child(5){animation-delay:.28s}.bl li:nth-child(6){animation-delay:.35s}
+.bl b{font-variant-numeric:tabular-nums;font-family:"Bricolage Grotesque",Inter,sans-serif;font-weight:700;background:var(--sun);border-radius:6px;padding:0 6px;font-size:12px;flex:none}
+.card{background:#fff;border-radius:18px;box-shadow:0 0 0 1px var(--line),0 8px 20px -14px rgba(0,0,0,.3);padding:14px;display:flex;flex-direction:column;gap:10px;animation:dealIn .6s var(--spring) .05s both}
+.card-row{display:flex;align-items:center;gap:10px}
+.card-text{flex:1}
+.card-head{display:flex;align-items:center;justify-content:space-between}
+.eyebrow{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2)}
+.eyebrow i{width:8px;height:8px;border-radius:50%;background:var(--mint)}
+.card-title{font-weight:800;font-size:16px;letter-spacing:-.015em}
+.card-body{margin:0;line-height:1.55}
+.card p{margin:0}
+.ok-ico{width:24px;height:24px;border-radius:50%;background:var(--mint);display:flex;align-items:center;justify-content:center;flex:none;animation:popIn .5s var(--spring) .15s both}
+.ok-ico path{stroke-dasharray:20;stroke-dashoffset:20;animation:draw .4s var(--out) .35s forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+.clist{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}
+.clist li{display:flex;gap:8px;align-items:center;color:var(--ink2);animation:dealIn .5s var(--spring) both}
+.clist li:nth-child(2){animation-delay:.07s}.clist li:nth-child(3){animation-delay:.14s}
+.clist li::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--tomato);transform:rotate(45deg)}
+.card-actions{display:flex;justify-content:flex-end;gap:8px}
+.fine{font-size:11.5px;color:var(--ink3)}
+.resolved{font-size:12px;color:var(--ink2);font-weight:700;animation:popIn .45s var(--spring)}
+.err{font-size:12px;color:var(--tomato-d);font-weight:600;animation:shake .4s}
+@keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.okline{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--ink2)}
+.okline i{width:8px;height:8px;border-radius:50%;background:var(--mint)}
+.btn{border:none;border-radius:999px;padding:6px 15px;min-height:32px;background:var(--paper2);font-weight:650;transition:transform .45s var(--spring),background .2s}
+.btn:hover{transform:translateY(-1px);background:#EAE3D7}
+.btn:active{transform:scale(.9)}
+.btn.primary{background:var(--ink);color:#fff}
+.btn.primary:hover{background:#2C2933}
+.btn.danger{background:var(--tomato-d);color:#fff}
+.btn.danger:hover{background:#A9260A}
+.btn.ghost{background:transparent;box-shadow:inset 0 0 0 1.5px var(--line)}
+.btn.sm{padding:3px 12px;min-height:28px;font-size:12px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:12px;font-weight:700}
+.inrow{display:flex;gap:6px}
+.txt{flex:1;min-width:0;border:none;border-radius:12px;padding:7px 12px;background:var(--paper2);outline:none;min-height:34px;box-sizing:border-box;box-shadow:inset 0 0 0 1.5px transparent;transition:box-shadow .25s,background .25s}
+.txt::placeholder{color:var(--ink3)}
+.txt:focus{background:#fff;box-shadow:inset 0 0 0 1.5px var(--ink)}
+.banner{margin:0 14px 6px;background:var(--tomato);color:var(--ink);border-radius:16px;padding:10px 12px;display:flex;align-items:center;gap:10px;animation:dealIn .55s var(--spring)}
+.banner .card-text b{display:block}
+.banner .fine{color:var(--ink)}
+.statusline{display:flex;align-items:center;gap:9px;padding:0 20px 8px;font-size:12px;font-weight:600;color:var(--ink2)}
+.statusline span{animation:fadeUp .35s var(--out)}
+.composer{display:flex;gap:8px;align-items:center;margin:2px 12px 12px;padding:5px 5px 5px 8px;border-radius:999px;background:#fff;box-shadow:0 0 0 1.5px var(--line);transition:box-shadow .3s var(--out)}
+.composer:focus-within{box-shadow:0 0 0 2px var(--ink),0 10px 24px -12px rgba(0,0,0,.4)}
+.composer .txt{background:transparent;box-shadow:none;padding:8px 6px;min-height:36px}
+.qdots{display:flex;gap:3px;padding-left:4px}
+.qdots i{width:8px;height:8px;border-radius:50%;background:var(--tone);animation:popIn .5s var(--spring) both}
+.send{width:38px;height:38px;border-radius:50%;border:none;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;flex:none;transition:transform .5s var(--spring),background .2s}
+.send:hover{transform:translateY(-2px) rotate(-10deg);background:var(--blue)}
+.send:active{transform:scale(.82)}
+.send:disabled{background:#E3DDD2;color:#8F8996;cursor:default;transform:none}
+.send.stop{background:var(--tomato);color:var(--ink);animation:popIn .45s var(--spring)}
+
+/* ===== chips ===== */
+.chips{position:absolute;top:616px;right:20px;width:470px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;z-index:29;pointer-events:none}
+.chip{pointer-events:auto;display:flex;align-items:center;gap:8px;border:none;border-radius:14px;padding:0 15px 0 11px;height:40px;font-weight:650;box-shadow:0 14px 26px -14px rgba(0,0,0,.8);animation:deal .75s var(--spring) both;transition:transform .5s var(--spring),box-shadow .3s}
+@keyframes deal{0%{opacity:0;transform:translateY(-70px) rotate(-14deg) scale(.5)}45%{opacity:1}100%{opacity:1;transform:none}}
+.chip:nth-child(odd):hover{transform:translateY(-4px) rotate(-2.5deg)}
+.chip:nth-child(even):hover{transform:translateY(-4px) rotate(2.5deg)}
+.chip:hover{box-shadow:0 20px 30px -14px rgba(0,0,0,.9)}
+.chip:active{transform:scale(.9)!important;transition-duration:.12s}
+.chip.open{background:var(--tone);color:var(--on)}
+.chip.ask{background:var(--paper);color:var(--ink)}
+.chip.ask .spark{color:var(--tone);filter:brightness(.75)}
+.chip.ask.sun .spark{filter:brightness(.6)}
+.chip .spark{transition:transform .6s var(--spring)}
+.chip:hover .spark{transform:rotate(90deg) scale(1.15)}
+.chip:focus-visible{outline:2.5px solid #fff;outline-offset:3px}
+.chip-demo{pointer-events:none;animation:none;height:30px;padding:0 11px 0 9px;border-radius:10px;box-shadow:0 0 0 1px var(--line)}
+
+/* ===== floating windows ===== */
+.win{position:absolute;background:var(--paper);border-radius:22px;box-shadow:var(--sh);display:flex;flex-direction:column;overflow:hidden;transform-origin:100% 0;animation:hinge .8s var(--spring) both;
+  transition:left .7s var(--glide),top .7s var(--glide),width .7s var(--glide),height .7s var(--glide),rotate .7s var(--glide),box-shadow .3s}
+@keyframes hinge{0%{opacity:0;transform:perspective(1400px) rotateY(-80deg) translateX(30px)}35%{opacity:1}100%{opacity:1;transform:perspective(1400px) rotateY(0)}}
+.win.dragging{transition:box-shadow .3s;box-shadow:0 1px 0 rgba(255,255,255,.7) inset,0 50px 80px -24px rgba(0,0,0,.75),0 18px 30px -12px rgba(0,0,0,.5);scale:1.015}
+.win.stacked{box-shadow:0 1px 0 rgba(255,255,255,.7) inset,0 4px 0 -1px #E9E2D5,0 18px 30px -14px rgba(0,0,0,.6)}
+.win.stacked:hover{translate:0 -6px}
+.tape{position:absolute;top:-2px;left:50%;width:84px;height:20px;margin-left:-42px;background:rgba(255,255,255,.55);border-radius:2px;rotate:-3deg;box-shadow:0 1px 2px rgba(0,0,0,.12);z-index:6;pointer-events:none;animation:popIn .45s var(--spring) .25s both}
+.fh{display:flex;align-items:center;gap:8px;padding:12px 8px 12px 16px;background:var(--tone);color:var(--on);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;flex:none}
+.win.dragging .fh{cursor:grabbing}
+.fh-tt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.fh-t{font-weight:800;font-size:17px;letter-spacing:-.02em;line-height:1.05;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fh-id{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;opacity:.82;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grip{display:grid;grid-template-columns:repeat(2,3px);gap:3px;opacity:.55;flex:none;margin-right:2px}
+.grip i{width:3px;height:3px;border-radius:50%;background:currentColor}
+.fh .icon-btn{color:var(--on);width:30px;height:30px;flex:none}
+.fh .icon-btn:hover{background:rgba(0,0,0,.14)}
+.graph .fh .icon-btn:hover,.blue .fh .icon-btn:hover,.hookc .fh .icon-btn:hover{background:rgba(255,255,255,.16)}
+.fb{flex:1;min-height:0;overflow-y:auto;padding:12px 14px 14px;display:flex;flex-direction:column;gap:10px;scrollbar-width:none}
+.fb > *{animation:fadeUp .5s var(--out) .25s both}
+.resize{position:absolute;right:2px;bottom:2px;width:22px;height:22px;border:none;background:transparent;padding:0;cursor:nwse-resize;touch-action:none;color:var(--ink3);display:flex;align-items:flex-end;justify-content:flex-end;z-index:7;opacity:.7;transition:opacity .2s,transform .35s var(--spring)}
+.resize:hover{opacity:1;transform:scale(1.2)}
+
+/* connectors between progressive windows */
+.links{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:39;overflow:visible}
+.links path{fill:none;stroke:rgba(255,255,255,.6);stroke-width:2;stroke-dasharray:3 7;stroke-linecap:round;animation:flowdash 1.1s linear infinite}
+.links circle{fill:#fff}
+@keyframes flowdash{to{stroke-dashoffset:-20}}
+
+/* dock */
+.dock{position:absolute;left:50%;bottom:26px;translate:-50% 0;z-index:180;display:flex;align-items:center;gap:4px;background:rgba(23,21,28,.92);color:#fff;border-radius:18px;padding:5px;box-shadow:0 20px 40px -16px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.08);animation:dealIn .6s var(--spring)}
+.dock-n{font-size:12px;color:#C9C4D2;padding:0 10px 0 8px;font-variant-numeric:tabular-nums}
+.dock button{display:flex;align-items:center;gap:6px;border:none;background:transparent;color:#fff;border-radius:13px;padding:0 12px;height:34px;font-weight:600;font-size:12.5px;transition:background .2s,transform .4s var(--spring)}
+.dock button:hover{background:rgba(255,255,255,.12)}
+.dock button:active{transform:scale(.9)}
+.dock button.sel{background:var(--sun);color:var(--ink)}
+.dock .sep{width:1px;height:20px;background:rgba(255,255,255,.14);margin:0 2px}
+
+/* app fragment bodies */
+.tabs{display:flex;background:var(--paper2);border-radius:12px;padding:3px}
+.tab{flex:1;border:none;background:transparent;border-radius:9px;padding:4px 0;font-size:12px;font-weight:650;min-height:28px;color:var(--ink2);transition:background .3s var(--out),color .2s,transform .4s var(--spring)}
+.tab:active{transform:scale(.92)}
+.tab.sel{background:var(--ink);color:#fff}
+.rows{display:flex;flex-direction:column;gap:2px}
+.trow{display:flex;align-items:center;gap:10px;padding:8px 8px;border-radius:12px;transition:background .2s;animation:dealIn .5s var(--spring) both}
+.trow:nth-child(2){animation-delay:.04s}.trow:nth-child(3){animation-delay:.08s}.trow:nth-child(4){animation-delay:.12s}.trow:nth-child(5){animation-delay:.16s}.trow:nth-child(6){animation-delay:.2s}
+.trow:hover{background:var(--paper2)}
+.ck{position:relative;width:22px;height:22px;border-radius:7px;border:2px solid var(--ink);background:#fff;flex:none;padding:0;display:flex;align-items:center;justify-content:center;color:var(--ink);transition:transform .5s var(--spring),background .2s}
+.ck:hover{transform:rotate(-8deg)}
+.ck:active{transform:scale(.7)}
+.ck.on{background:var(--tomato);border-color:var(--tomato);animation:squish .5s var(--spring)}
+@keyframes squish{0%{transform:scale(.6)}100%{transform:none}}
+.ck.on::after{content:"";position:absolute;inset:-6px;border-radius:12px;border:2px solid var(--tomato);animation:burst .5s var(--out) forwards}
+@keyframes burst{from{opacity:1;transform:scale(.7)}to{opacity:0;transform:scale(1.5)}}
+.ck path{stroke-dasharray:20;stroke-dashoffset:20;animation:draw .35s var(--out) .05s forwards}
+.t-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.t-text{background:linear-gradient(var(--ink3),var(--ink3)) no-repeat 0 55%/0% 1.5px;transition:color .3s,background-size .45s var(--out)}
+.t-text.done{color:var(--ink3);background-size:100% 1.5px}
+.t-meta{font-size:11px;color:var(--ink3)}
+.t-meta.od{color:var(--tomato-d);font-weight:700}
+.trash{width:28px;height:28px;border:none;background:transparent;border-radius:50%;color:var(--ink3);display:flex;align-items:center;justify-content:center;opacity:0;transform:scale(.5) rotate(-30deg);transition:opacity .2s,transform .45s var(--spring)}
+.trow:hover .trash,.trash:focus-visible{opacity:1;transform:none}
+.trash:hover{background:#fff;color:var(--tomato-d)}
+.mini{border:none;background:var(--paper2);border-radius:999px;padding:2px 11px;font-size:11.5px;font-weight:650;min-height:26px;transition:transform .45s var(--spring),background .2s}
+.mini:hover{background:var(--ink);color:#fff}
+.mini:active{transform:scale(.88)}
+.nrow{display:flex;flex-direction:column;gap:2px;text-align:left;border:none;background:transparent;border-radius:12px;padding:8px 10px;margin:0 -6px;transition:background .2s,transform .45s var(--spring);animation:dealIn .5s var(--spring) both}
+.nrow:hover{background:#FFF1C9;transform:translateX(4px) rotate(-.5deg)}
+.n-t{font-weight:700}
+.n-p{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:250px}
+.back{border:none;background:transparent;color:var(--ink);padding:0;font-weight:700;align-self:flex-start;min-height:24px;transition:transform .4s var(--spring)}
+.back:hover{transform:translateX(-3px)}
+.ndetail{white-space:pre-wrap;line-height:1.6;background:#FFF6DA;border-radius:14px;padding:12px 14px}
+.due{font-size:10.5px;font-weight:800;color:#fff;background:var(--blue);border-radius:999px;padding:2px 8px;animation:ringBadge 1.4s ease-in-out infinite}
+@keyframes ringBadge{0%,60%,100%{transform:none}70%{transform:rotate(-10deg)}80%{transform:rotate(9deg)}90%{transform:rotate(-5deg)}}
+.grp{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);margin-top:6px}
+.grp i{width:10px;height:10px;border-radius:3px;background:var(--tone)}
+.crow{display:flex;align-items:center;gap:9px;text-align:left;border:none;background:transparent;border-radius:12px;padding:6px 10px;margin:0 -6px;min-height:34px;transition:background .2s,transform .45s var(--spring)}
+.crow:hover{background:var(--paper2);transform:translateX(4px)}
+.crow .k{margin-left:auto;font-size:11px;color:var(--ink3)}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.setrow:last-child{border-bottom:none}
+.setrow .l{display:flex;flex-direction:column}
+.setrow .d{font-size:11.5px;color:var(--ink3)}
+.seg{display:flex;background:var(--paper2);border-radius:10px;padding:2px}
+.seg button{border:none;background:transparent;border-radius:8px;padding:2px 10px;font-size:12px;min-height:26px;color:var(--ink2);transition:background .3s var(--out),color .2s}
+.seg button.sel{background:var(--ink);color:#fff;font-weight:700}
+.kbd{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;background:#fff;border-radius:7px;padding:3px 8px;box-shadow:0 0 0 1px var(--line),0 2px 0 var(--line)}
+.toast{margin:0 12px 12px;background:var(--ink);color:#fff;border-radius:14px;padding:7px 8px 7px 14px;display:flex;align-items:center;gap:8px;font-size:12px;animation:dealIn .55s var(--spring);flex:none}
+.toast span{flex:1}
+.toast button{border:none;background:var(--sun);color:var(--ink);border-radius:999px;font-weight:700;padding:2px 11px;min-height:24px;transition:transform .4s var(--spring)}
+.toast button:hover{transform:scale(1.08)}
+
+/* ===== agent internals: trace / list / detail / diff ===== */
+.turnbar{display:flex;align-items:center;gap:6px}
+.turnbar .tn{flex:1;min-width:0;display:flex;flex-direction:column}
+.turnbar .tn b{font-size:12px}
+.turnbar .tn span{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.navb{width:28px;height:28px;border:none;border-radius:50%;background:var(--paper2);display:flex;align-items:center;justify-content:center;transition:transform .4s var(--spring),background .2s}
+.navb:hover{background:var(--ink);color:#fff}
+.navb:active{transform:scale(.85)}
+.navb:disabled{opacity:.35;cursor:default;background:var(--paper2);color:var(--ink)}
+.live{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;color:var(--tomato-d)}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--tomato);animation:livep 1s ease-in-out infinite}
+@keyframes livep{50%{transform:scale(.5);opacity:.5}}
+.tl{display:flex;flex-direction:column}
+.ev{position:relative;display:grid;grid-template-columns:22px minmax(0,1fr) auto;column-gap:8px;align-items:start;text-align:left;border:none;background:transparent;border-radius:12px;padding:7px 8px 7px 4px;margin:0 -4px;transition:background .2s,transform .45s var(--spring);animation:evIn .6s var(--spring) both}
+@keyframes evIn{0%{opacity:0;transform:translateX(-24px) scale(.9)}100%{opacity:1;transform:none}}
+.ev::before{content:"";position:absolute;left:14px;top:0;bottom:0;width:2px;background:var(--line)}
+.ev:first-child::before{top:14px}
+.ev:last-child::before{bottom:calc(100% - 14px)}
+.ev:hover{background:var(--paper2);transform:translateX(3px)}
+.ev.sel{background:#fff;box-shadow:0 0 0 1.5px var(--tone)}
+.evd{position:relative;z-index:1;width:14px;height:14px;border-radius:50%;background:var(--tone);margin:2px 0 0 4px;box-shadow:0 0 0 3px var(--paper)}
+.ev.hookc .evd{border-radius:3px;rotate:45deg;width:11px;height:11px;margin:3px 0 0 6px}
+.ev.run .evd{animation:evrun .9s ease-in-out infinite}
+@keyframes evrun{50%{box-shadow:0 0 0 3px var(--paper),0 0 0 7px color-mix(in srgb,var(--tone) 35%,transparent)}}
+.ev.wait .evd{background:var(--paper);box-shadow:0 0 0 3px var(--paper),inset 0 0 0 3px var(--tone);animation:evwait 1.2s steps(2) infinite}
+@keyframes evwait{50%{box-shadow:0 0 0 3px var(--paper),inset 0 0 0 7px var(--tone)}}
+.ev.err .evd{background:var(--tomato-d)}
+.ev-m{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ev-type{font-family:ui-monospace,Menlo,monospace;font-size:9.5px;font-weight:700;letter-spacing:.08em;color:var(--ink3)}
+.ev-name{font-family:ui-monospace,Menlo,monospace;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev-think{font-size:12px;font-style:italic;color:var(--ink2);line-height:1.45;margin-top:2px}
+.ev-dur{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:var(--ink3);padding-top:12px}
+.ev.run .ev-dur,.ev.wait .ev-dur{color:var(--tomato-d);font-weight:700}
+.tracefoot{display:flex;gap:6px}
+.emptyw{color:var(--ink3);text-align:center;padding:26px 10px;display:flex;flex-direction:column;align-items:center;gap:10px}
+.lrow{display:grid;grid-template-columns:10px minmax(0,1fr) auto;column-gap:9px;align-items:center;text-align:left;border:none;background:transparent;border-radius:12px;padding:7px 8px;margin:0 -6px;transition:background .2s,transform .45s var(--spring);animation:dealIn .5s var(--spring) both}
+.lrow:hover{background:var(--paper2);transform:translateX(3px)}
+.lrow i{width:10px;height:10px;border-radius:3px;background:var(--tone)}
+.lrow.hookc i{rotate:45deg;width:8px;height:8px}
+.lrow .ln{display:flex;flex-direction:column;min-width:0}
+.lrow .ln b{font-family:ui-monospace,Menlo,monospace;font-size:12px;font-weight:600}
+.lrow .ln span{font-size:11.5px;color:var(--ink3)}
+.cnt{font-family:ui-monospace,Menlo,monospace;font-size:11px;background:var(--paper2);border-radius:999px;padding:1px 8px;min-width:12px;text-align:center}
+.cnt.hot{background:var(--ink);color:#fff;animation:popIn .4s var(--spring)}
+.warn{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.04em;color:#fff;background:var(--tomato-d);border-radius:5px;padding:0 5px;margin-left:5px;vertical-align:1px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12px}
+.kv dt{color:var(--ink3)}
+.kv dd{margin:0;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;word-break:break-all}
+.pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:1px 9px;font-size:11px;font-weight:700;font-family:Inter,sans-serif}
+.pill.ok{background:#D3F6E9;color:#0B6B49}
+.pill.run{background:#ECE5FF;color:#4A2BB5}
+.pill.wait{background:#FFF0C2;color:#7A5300}
+.pill.err{background:#FFE1D9;color:#A3260B}
+.lab{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3)}
+.code{margin:0;background:var(--ink);color:#EDE9F5;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.55;border-radius:12px;padding:10px 12px;white-space:pre-wrap;word-break:break-word}
+.thought{margin:0;background:#F1ECFF;border-radius:12px;padding:10px 12px;font-style:italic;color:#3B2A7A;line-height:1.55}
+.diffbtn{display:flex;align-items:center;justify-content:center;gap:8px;border:none;border-radius:14px;min-height:40px;background:var(--tone);color:var(--on);font-weight:700;transition:transform .45s var(--spring),filter .2s;flex:none}
+.diffbtn:hover{transform:translateY(-2px) rotate(-.6deg);filter:brightness(1.06)}
+.diffbtn:active{transform:scale(.94)}
+.diff{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.dcol{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dcol .lab{margin-bottom:2px}
+.drow{font-size:12px;border-radius:8px;padding:5px 8px;background:#fff;box-shadow:0 0 0 1px var(--line);animation:dealIn .45s var(--spring) both}
+.drow:nth-child(3){animation-delay:.05s}.drow:nth-child(4){animation-delay:.1s}.drow:nth-child(5){animation-delay:.15s}.drow:nth-child(6){animation-delay:.2s}.drow:nth-child(7){animation-delay:.25s}.drow:nth-child(8){animation-delay:.3s}
+.drow.rm{background:#FFE1D9;color:#A3260B;text-decoration:line-through;box-shadow:none}
+.drow.add{background:#D3F6E9;color:#0B6B49;box-shadow:none;font-weight:600}
+.drow.chg{background:#FFF0C2;color:#5E4100;box-shadow:none}
+.dsum{display:flex;gap:6px}
+
+/* ===== ball, notification, hint ===== */
+.ball{position:absolute;right:30px;bottom:30px;width:60px;height:60px;border-radius:50%;border:none;background:var(--ink);box-shadow:0 18px 30px -12px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.08);display:flex;align-items:center;justify-content:center;z-index:25;padding:0;transition:transform .55s var(--spring),border-radius .55s var(--spring)}
+.ball:hover{transform:scale(1.1);border-radius:40%}
+.ball:hover .mark{gap:7px}
+.ball:active{transform:scale(.85)}
+.ball.pulse{animation:wobble .9s var(--spring)}
+.ball.pulse::before,.ball.pulse::after{content:"";position:absolute;inset:0;border-radius:50%;border:3px solid var(--blue);animation:wave 1.4s var(--out) forwards}
+.ball.pulse::after{animation-delay:.25s;border-color:var(--mint)}
+@keyframes wave{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(2.4)}}
+@keyframes wobble{0%{transform:scale(1)}20%{transform:scale(1.25,.8)}40%{transform:scale(.85,1.15)}60%{transform:scale(1.08,.95)}100%{transform:none}}
+.ball-badge{position:absolute;top:-3px;right:-3px;min-width:22px;height:22px;border-radius:11px;background:var(--tomato);color:var(--ink);font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;padding:0 6px;box-sizing:border-box;box-shadow:0 0 0 3px #1D1B22;animation:popIn .5s var(--spring)}
+.notif{position:absolute;top:40px;right:20px;width:350px;background:var(--paper);border-radius:20px;box-shadow:var(--sh);padding:12px 14px 12px 12px;display:flex;gap:12px;align-items:center;z-index:210;text-align:left;border:none;animation:swingIn .8s var(--spring);transform-origin:50% 0;transition:transform .4s var(--spring)}
+@keyframes swingIn{0%{opacity:0;transform:translateY(-80px) rotate(6deg)}50%{opacity:1}100%{transform:none}}
+.notif:hover{transform:translateY(2px) scale(1.02)}
+.notif-ico{width:40px;height:40px;border-radius:13px;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;flex:none}
+.notif-ico svg{animation:bell 1s ease-in-out .4s 2;transform-origin:50% 10%}
+@keyframes bell{20%{transform:rotate(18deg)}40%{transform:rotate(-15deg)}60%{transform:rotate(10deg)}80%{transform:rotate(-5deg)}}
+.notif b{display:block;font-size:15px;font-weight:800;letter-spacing:-.01em}
+.hint{position:absolute;left:50%;bottom:80px;translate:-50% 0;background:var(--paper);color:var(--ink);border-radius:999px;padding:10px 18px 10px 12px;font-size:12.5px;font-weight:600;z-index:220;white-space:nowrap;box-shadow:var(--sh);display:flex;align-items:center;gap:10px;animation:dealIn .6s var(--spring)}
+</style>
+</helmet>
+
+<div class="root {{rootCls}}">
+
+<aside class="rail">
+  <div class="rail-h">
+    <span class="mark lg" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <div>
+      <h1 class="disp">Agent Lite</h1>
+      <p class="sub">Interactive prototype · “Pieces” direction</p>
+    </div>
+  </div>
+  <p>No main window. Open it from the tray icon or the ball. Each app has its own color, so every chip and window shows where it comes from.</p>
+
+  <div class="sec">
+    <div class="sec-t">Scenarios</div>
+    <button class="scn lilac" onClick="{{scn1}}"><span class="scn-n">1</span><span><span class="scn-t">First open</span><span class="scn-d">Open the panel. Chips are already there.</span></span></button>
+    <button class="scn sun" onClick="{{scn2}}"><span class="scn-n">2</span><span><span class="scn-t">Say “hello”</span><span class="scn-d">Short reply plus chips it didn’t mention.</span></span></button>
+    <button class="scn tomato" onClick="{{scn3}}"><span class="scn-n">3</span><span><span class="scn-t">Look and act</span><span class="scn-d">“What do I have to do today?” Tick items in the window.</span></span></button>
+    <button class="scn tomato" onClick="{{scn4}}"><span class="scn-n">4</span><span><span class="scn-t">Destructive action</span><span class="scn-d">“Delete all finished todos” asks first.</span></span></button>
+    <button class="scn blue" onClick="{{scn5}}"><span class="scn-n">5</span><span><span class="scn-t">Proactive push</span><span class="scn-d">A reminder fires: notification, badge, ball.</span></span></button>
+    <button class="scn mint" onClick="{{scn6}}"><span class="scn-n">6</span><span><span class="scn-t">Text tool</span><span class="scn-d">Rewrite the text copied from the window behind.</span></span></button>
+    <button class="scn graph" onClick="{{scn7}}"><span class="scn-n">7</span><span><span class="scn-t">Watch the agent work</span><span class="scn-d">Live trace: hooks, thinking, tool calls. Click a step to drill in.</span></span></button>
+    <button class="scn graph" onClick="{{scn8}}"><span class="scn-n">8</span><span><span class="scn-t">Trace → detail → before/after</span><span class="scn-d">Delete with the trace open, confirm, then compare.</span></span></button>
+  </div>
+
+  <div class="sec">
+    <div class="sec-t">Windows</div>
+    <div class="tip">
+      <span>Drag a window by its colored header. Resize from the corner.</span>
+      <span>The dock: <b>Tidy</b> lays windows out in slots, <b>Stack</b> piles them like sticky notes. Click any note to bring it to the top.</span>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-t">Context queue</div>
+    <div class="ctx">
+      <sc-if value="{{ctxEmpty}}" hint-placeholder-val="{{true}}">
+        <span class="ctx-empty">Empty. What you do in windows lands here and rides along with your next message.</span>
+      </sc-if>
+      <sc-for list="{{ctxRows}}" as="e" hint-placeholder-count="0">
+        <div class="ctx-e {{e.tone}}"><span class="ctx-dot"></span><span class="ctx-k">{{e.kind}}</span><span>{{e.text}}</span></div>
+      </sc-for>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-t">Chip kinds</div>
+    <div class="legend">
+      <div class="legend-r"><span class="chip open tomato chip-demo"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.5"></rect><path d="M2 6.5h12"></path></svg>Open</span><span>Solid app color. Opens a window, no model call</span></div>
+      <div class="legend-r"><span class="chip ask tomato chip-demo"><svg class="spark" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"></path></svg>Ask</span><span>Paper, app-colored spark. Sends a prompt</span></div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-t">Colors</div>
+    <div class="palette">
+      <span class="pal tomato"><i></i>Todos</span><span class="pal sun"><i></i>Notes</span><span class="pal blue"><i></i>Reminders</span><span class="pal mint"><i></i>Text tools</span><span class="pal lilac"><i></i>Agent Lite</span><span class="pal graph"><i></i>Agent internals</span><span class="pal hookc"><i></i>Hooks</span>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-t">Simulate</div>
+    <div class="sim"><span>Agent offline (process crashed)</span><button class="{{offlineSw}}" role="switch" aria-checked="{{offlineStr}}" aria-label="Agent offline" onClick="{{toggleOffline}}"></button></div>
+    <div class="sim"><span>Reduce motion</span><button class="{{reduceSw}}" role="switch" aria-checked="{{reduceStr}}" aria-label="Reduce motion" onClick="{{toggleReduce}}"></button></div>
+    <button class="btn-rail" onClick="{{reset}}">Reset to first run</button>
+  </div>
+</aside>
+
+<div class="desk">
+  <div class="bg" onClick="{{onDesktop}}">
+    <div class="otherapp" onClick="{{onOtherApp}}">
+      <div class="oa-bar"><span class="oa-dot"></span><span class="oa-dot"></span><span class="oa-dot"></span><span class="oa-title">Launch update.txt — another app</span></div>
+      <div class="oa-body">
+        <span class="oa-sel">hey team, so basically the launch is gonna slip a bit because the vendor didnt send the final files yet, we think maybe next tuesday but not sure, will update when i know more</span>
+        <div class="oa-cap">Selected text is on the clipboard. Click here to move focus to this app.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="menubar">
+    <div class="mb-l"><b>Notes</b><span>File</span><span>Edit</span><span>View</span><span>Window</span></div>
+    <div class="mb-r">
+      <button class="{{trayCls}}" onClick="{{onTray}}" onContextMenu="{{onTrayMenu}}" aria-label="Agent Lite tray icon. Right-click for menu">
+        <span class="mark sm" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <sc-if value="{{hasBadge}}" hint-placeholder-val="{{true}}"><span class="tray-n">{{badge}}</span></sc-if>
+      </button>
+      <span>Tue 9:42</span>
+    </div>
+  </div>
+
+  <sc-if value="{{trayMenu}}" hint-placeholder-val="{{false}}">
+    <div class="traymenu" role="menu">
+      <button class="tm-i" role="menuitem" onClick="{{menuNew}}"><span>New chat</span></button>
+      <button class="tm-i" role="menuitem" onClick="{{menuSettings}}"><span>Settings…</span><span class="tm-k">⌘,</span></button>
+      <button class="tm-i" role="menuitem" onClick="{{menuBall}}"><span>Floating ball</span><span class="tm-k">{{ballState}}</span></button>
+      <div class="tm-sep"></div>
+      <button class="tm-i" role="menuitem" onClick="{{menuQuit}}"><span>Quit Agent Lite</span><span class="tm-k">⌘Q</span></button>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{panel}}" hint-placeholder-val="{{true}}">
+    <section class="{{panelCls}}" aria-label="Agent Lite chat">
+      <div class="ph">
+        <div class="ph-l">
+          <span class="{{markCls}}" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span><span class="ph-name disp">Agent Lite</span><span class="{{statusCls}}"><b>{{statusText}}</b> · {{modelShort}}</span></span>
+        </div>
+        <div class="ph-r">
+          <button class="{{traceBtnCls}}" aria-label="Show agent trace" onClick="{{openTrace}}"><svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8h3l2-5 3 10 2-5h3"></path></svg></button>
+          <button class="icon-btn" aria-label="New chat" onClick="{{newChat}}"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></button>
+          <button class="icon-btn gear" aria-label="Settings" onClick="{{openSettings}}"><svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"></path></svg></button>
+        </div>
+      </div>
+
+      <sc-if value="{{offline}}" hint-placeholder-val="{{false}}">
+        <div class="banner">
+          <span class="card-text"><b>Agent offline</b><span class="fine">The agent process stopped. Your todos and notes still work.</span></span>
+          <button class="btn sm primary" onClick="{{restart}}">{{restartLabel}}</button>
+        </div>
+      </sc-if>
+
+      <div class="scroll">
+        <div class="msgs">
+          <sc-if value="{{needSetup}}" hint-placeholder-val="{{false}}">
+            <div class="agent">
+              <p class="atext">Welcome. One step before we start.</p>
+              <div class="card">
+                <div class="card-title disp">Connect DeepSeek</div>
+                <p>Agent Lite runs on the DeepSeek API. Paste your key to start.</p>
+                <div class="field">
+                  <label for="dskey">API key</label>
+                  <div class="inrow"><input id="dskey" class="txt" type="password" placeholder="sk-…" value="{{keyDraft}}" onChange="{{onKeyDraft}}" onKeyDown="{{onKeyKey}}"><button class="btn primary" onClick="{{saveKey}}">Save</button></div>
+                </div>
+                <sc-if value="{{hasKeyErr}}" hint-placeholder-val="{{false}}"><div class="err">{{keyErr}}</div></sc-if>
+                <div class="okline"><i></i>Pi 1.4.0 found</div>
+                <div class="fine">Stored in macOS Keychain. Sent only to api.deepseek.com. Any text works in this prototype.</div>
+              </div>
+            </div>
+          </sc-if>
+
+          <sc-if value="{{showEmpty}}" hint-placeholder-val="{{false}}">
+            <div class="empty"><span class="mark lg" aria-hidden="true"><i></i><i></i><i></i><i></i></span><b class="disp">Morning.</b><span>Pick a piece below, or type what you need.</span></div>
+          </sc-if>
+
+          <sc-for list="{{msgs}}" as="m" hint-placeholder-count="0">
+            <sc-if value="{{m.isUser}}" hint-placeholder-val="{{false}}">
+              <div class="urow">
+                <div class="bubble">{{m.text}}</div>
+                <sc-if value="{{m.hasCtx}}" hint-placeholder-val="{{false}}"><span class="ctxnote"><span class="dots"><sc-for list="{{m.ctxDots}}" as="d" hint-placeholder-count="1"><i class="{{d.tone}}"></i></sc-for></span>{{m.ctxLabel}}</span></sc-if>
+              </div>
+            </sc-if>
+            <sc-if value="{{m.isAgent}}" hint-placeholder-val="{{false}}">
+              <div class="agent">
+                <sc-if value="{{m.hasText}}" hint-placeholder-val="{{true}}"><p class="atext">{{m.shownText}}<sc-if value="{{m.streaming}}" hint-placeholder-val="{{false}}"><span class="caret"></span></sc-if></p></sc-if>
+                <sc-if value="{{m.hasBullets}}" hint-placeholder-val="{{false}}">
+                  <ul class="bl"><sc-for list="{{m.bullets}}" as="b" hint-placeholder-count="3"><li><b>{{b.lead}}</b><span>{{b.t}}</span></li></sc-for></ul>
+                </sc-if>
+
+                <sc-if value="{{m.cResult}}" hint-placeholder-val="{{false}}">
+                  <div class="card">
+                    <div class="card-head"><span class="eyebrow"><i></i>{{m.cTitle}}</span><button class="btn sm primary" onClick="{{m.onCopy}}">{{m.copyLabel}}</button></div>
+                    <p class="card-body">{{m.cBody}}</p>
+                  </div>
+                </sc-if>
+
+                <sc-if value="{{m.cAction}}" hint-placeholder-val="{{false}}">
+                  <div class="card">
+                    <div class="card-row">
+                      <span class="ok-ico"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#17151C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3 3 7-7"></path></svg></span>
+                      <span class="card-text">{{m.cBody}}</span>
+                      <sc-if value="{{m.canUndo}}" hint-placeholder-val="{{true}}"><button class="btn ghost sm" onClick="{{m.onUndo}}">Undo</button></sc-if>
+                      <sc-if value="{{m.undone}}" hint-placeholder-val="{{false}}"><span class="fine">Undone</span></sc-if>
+                    </div>
+                  </div>
+                </sc-if>
+
+                <sc-if value="{{m.cConfirm}}" hint-placeholder-val="{{false}}">
+                  <div class="card">
+                    <div class="card-title disp">{{m.cTitle}}</div>
+                    <ul class="clist">
+                      <sc-for list="{{m.cItems}}" as="it" hint-placeholder-count="2"><li>{{it.t}}</li></sc-for>
+                    </ul>
+                    <sc-if value="{{m.cPending}}" hint-placeholder-val="{{true}}">
+                      <div class="card-actions"><button class="btn ghost" onClick="{{m.onCancel}}">Cancel</button><button class="btn danger" onClick="{{m.onConfirm}}">{{m.confirmLabel}}</button></div>
+                      <div class="fine">Nothing changes until you confirm. Cancels itself after 2 minutes.</div>
+                    </sc-if>
+                    <sc-if value="{{m.cConfirmed}}" hint-placeholder-val="{{false}}"><div class="resolved">Confirmed</div></sc-if>
+                    <sc-if value="{{m.cCancelled}}" hint-placeholder-val="{{false}}"><div class="resolved">Cancelled · nothing changed</div></sc-if>
+                  </div>
+                </sc-if>
+
+                <sc-if value="{{m.hasTrace}}" hint-placeholder-val="{{false}}">
+                  <button class="tracelink" onClick="{{m.onTrace}}" aria-label="Open trace for this turn"><span class="mark sm" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="mono">{{m.traceLabel}}</span></button>
+                </sc-if>
+              </div>
+            </sc-if>
+          </sc-for>
+        </div>
+      </div>
+
+      <sc-if value="{{showStatusLine}}" hint-placeholder-val="{{false}}">
+        <div class="statusline"><span class="mark sm busy" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>{{statusLine}}</span></div>
+      </sc-if>
+
+      <div class="composer">
+        <sc-if value="{{hasQueue}}" hint-placeholder-val="{{false}}">
+          <span class="qdots" title="App events that go with your next message"><sc-for list="{{queueDots}}" as="d" hint-placeholder-count="1"><i class="{{d.tone}}"></i></sc-for></span>
+        </sc-if>
+        <label for="chatin" class="sr">Message</label>
+        <input id="chatin" class="txt" placeholder="{{placeholder}}" value="{{draft}}" onChange="{{onDraft}}" onKeyDown="{{onInputKey}}" autocomplete="off">
+        <sc-if value="{{busy}}" hint-placeholder-val="{{false}}">
+          <button class="send stop" aria-label="Stop" onClick="{{abort}}"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor"></rect></svg></button>
+        </sc-if>
+        <sc-if value="{{notBusy}}" hint-placeholder-val="{{true}}">
+          <button class="send" aria-label="Send" onClick="{{sendDraft}}" disabled="{{sendDisabled}}"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"></path></svg></button>
+        </sc-if>
+      </div>
+    </section>
+
+    <sc-if value="{{showChips}}" hint-placeholder-val="{{true}}">
+      <div class="chips" aria-label="Suggestions">
+        <sc-for list="{{chips}}" as="c" hint-placeholder-count="4">
+          <button class="{{c.cls}}" style="animation-delay: {{c.delay}}ms" onClick="{{c.onClick}}">
+            <sc-if value="{{c.isOpen}}" hint-placeholder-val="{{true}}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.5"></rect><path d="M2 6.5h12"></path></svg></sc-if>
+            <sc-if value="{{c.isAsk}}" hint-placeholder-val="{{false}}"><svg class="spark" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"></path></svg></sc-if>
+            {{c.label}}
+          </button>
+        </sc-for>
+      </div>
+    </sc-if>
+
+    <svg class="links" aria-hidden="true">
+      <sc-for list="{{links}}" as="l" hint-placeholder-count="0">
+        <path d="{{l.d}}"></path>
+        <circle cx="{{l.x1}}" cy="{{l.y1}}" r="4"></circle>
+        <circle cx="{{l.x2}}" cy="{{l.y2}}" r="4"></circle>
+      </sc-for>
+    </svg>
+
+    <sc-for list="{{wins}}" as="f" hint-placeholder-count="0">
+      <section class="{{f.cls}}" style="left: {{f.x}}px; top: {{f.y}}px; width: {{f.w}}px; height: {{f.h}}px; z-index: {{f.zi}}; rotate: {{f.rot}}deg" aria-label="{{f.title}}" onPointerDown="{{f.onFront}}">
+        <sc-if value="{{f.stacked}}" hint-placeholder-val="{{false}}"><span class="tape"></span></sc-if>
+        <div class="fh" onPointerDown="{{f.onDragStart}}" onPointerMove="{{dragMove}}" onPointerUp="{{dragEnd}}" onPointerCancel="{{dragEnd}}">
+          <span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="fh-tt"><span class="fh-t disp">{{f.title}}</span><span class="fh-id">{{f.sub}}</span></span>
+          <button class="icon-btn" aria-label="Close {{f.title}}" onClick="{{f.onClose}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg></button>
+        </div>
+
+        <sc-if value="{{f.isTodo}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <div class="tabs">
+              <sc-for list="{{todoTabs}}" as="tb" hint-placeholder-count="3"><button class="{{tb.cls}}" onClick="{{tb.pick}}">{{tb.label}}</button></sc-for>
+            </div>
+            <div class="inrow"><label for="addtodo" class="sr">Add a todo</label><input id="addtodo" class="txt" placeholder="Add a todo, press Enter" value="{{todoDraft}}" onChange="{{onTodoDraft}}" onKeyDown="{{onTodoKey}}"></div>
+            <div class="rows">
+              <sc-for list="{{todoRows}}" as="t" hint-placeholder-count="4">
+                <div class="trow">
+                  <button class="{{t.ckCls}}" role="checkbox" aria-checked="{{t.checked}}" aria-label="Done: {{t.text}}" onClick="{{t.onToggle}}"><sc-if value="{{t.done}}" hint-placeholder-val="{{false}}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3 3 7-7"></path></svg></sc-if></button>
+                  <span class="t-main"><span class="{{t.textCls}}">{{t.text}}</span><span class="{{t.metaCls}}">{{t.meta}}</span></span>
+                  <button class="trash" aria-label="Delete {{t.text}}" onClick="{{t.onDelete}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"></path></svg></button>
+                </div>
+              </sc-for>
+              <sc-if value="{{todoEmpty}}" hint-placeholder-val="{{false}}"><div class="fine" style="padding: 12px 0">Nothing here.</div></sc-if>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isNote}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <sc-if value="{{noteList}}" hint-placeholder-val="{{true}}">
+              <label for="nq" class="sr">Search notes</label>
+              <input id="nq" class="txt" placeholder="Search notes" value="{{noteQuery}}" onChange="{{onNoteQuery}}">
+              <div class="rows">
+                <sc-for list="{{noteRows}}" as="n" hint-placeholder-count="3">
+                  <button class="nrow" onClick="{{n.open}}"><span class="n-t">{{n.title}}</span><span class="n-p">{{n.when}} · {{n.preview}}</span></button>
+                </sc-for>
+                <sc-if value="{{noteEmpty}}" hint-placeholder-val="{{false}}"><div class="fine" style="padding: 12px 0">No notes match.</div></sc-if>
+              </div>
+            </sc-if>
+            <sc-if value="{{noteDetail}}" hint-placeholder-val="{{false}}">
+              <button class="back" onClick="{{noteBack}}">‹ All notes</button>
+              <div class="n-t disp" style="font-size: 18px; letter-spacing: -0.02em">{{nd.title}}</div>
+              <div class="fine">{{nd.when}}</div>
+              <div class="ndetail">{{nd.body}}</div>
+              <div class="inrow"><button class="btn sm primary" onClick="{{noteCopy}}">{{noteCopyLabel}}</button><button class="btn sm ghost" onClick="{{noteDelete}}">Delete</button></div>
+            </sc-if>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isReminder}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <div class="rows">
+              <sc-for list="{{remRows}}" as="r" hint-placeholder-count="3">
+                <div class="trow">
+                  <span class="t-main"><span class="t-text">{{r.title}}</span><span class="t-meta">{{r.time}}</span></span>
+                  <sc-if value="{{r.fired}}" hint-placeholder-val="{{false}}"><span class="due">Due now</span></sc-if>
+                  <button class="mini" onClick="{{r.onSnooze}}">Snooze</button>
+                  <button class="mini" onClick="{{r.onCancel}}">{{r.cancelLabel}}</button>
+                </div>
+              </sc-for>
+              <sc-if value="{{remEmpty}}" hint-placeholder-val="{{false}}"><div class="fine" style="padding: 12px 0">No reminders.</div></sc-if>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isCatalog}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <label for="cq" class="sr">Search capabilities</label>
+            <input id="cq" class="txt" placeholder="Search what I can do" value="{{catQuery}}" onChange="{{onCatQuery}}">
+            <sc-for list="{{catGroups}}" as="g" hint-placeholder-count="3">
+              <div class="grp {{g.tone}}"><i></i>{{g.name}}</div>
+              <sc-for list="{{g.items}}" as="ci" hint-placeholder-count="2">
+                <button class="crow" onClick="{{ci.onClick}}">
+                  <sc-if value="{{ci.isOpen}}" hint-placeholder-val="{{true}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2.5"></rect><path d="M2 6.5h12"></path></svg></sc-if>
+                  <sc-if value="{{ci.isAsk}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"></path></svg></sc-if>
+                  <span>{{ci.label}}</span><span class="k">{{ci.kindLabel}}</span>
+                </button>
+              </sc-for>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isSettings}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <div class="rows">
+              <div class="setrow"><span class="l"><span>DeepSeek API key</span><span class="d">{{keyStatus}}</span></span><button class="mini" onClick="{{replaceKey}}">Replace</button></div>
+              <div class="setrow"><span class="l"><span>Model</span><span class="d">{{modelId}}</span></span><span class="seg"><button class="{{segFlash}}" onClick="{{pickFlash}}">Flash</button><button class="{{segPro}}" onClick="{{pickPro}}">Pro</button></span></div>
+              <div class="setrow"><span class="l"><span>Thinking</span><span class="d">Low keeps tool calls reliable</span></span><span class="seg"><button class="{{segLow}}" onClick="{{pickLow}}">Low</button><button class="{{segOff}}" onClick="{{pickOff}}">Off</button></span></div>
+              <div class="setrow"><span class="l"><span>Shortcut</span><span class="d">Toggles the panel</span></span><span class="kbd">⌥ ⇧ Space</span></div>
+              <div class="setrow"><span class="l"><span>Floating ball</span></span><button class="{{ballSw}}" role="switch" aria-checked="{{ballStr}}" aria-label="Floating ball" onClick="{{toggleBall}}"></button></div>
+              <div class="setrow"><span class="l"><span>Launch at login</span></span><button class="{{loginSw}}" role="switch" aria-checked="{{loginStr}}" aria-label="Launch at login" onClick="{{toggleLogin}}"></button></div>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isTrace}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <sc-if value="{{trHas}}" hint-placeholder-val="{{true}}">
+              <div class="turnbar">
+                <button class="navb" aria-label="Previous turn" onClick="{{trPrev}}" disabled="{{trNoPrev}}"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M10 3L5 8l5 5"></path></svg></button>
+                <span class="tn"><b>{{trTitle}}</b><span>“{{trPrompt}}”</span></span>
+                <sc-if value="{{trLive}}" hint-placeholder-val="{{false}}"><span class="live"><i></i>LIVE</span></sc-if>
+                <sc-if value="{{trDone}}" hint-placeholder-val="{{true}}"><span class="mono fine">{{trTotal}}</span></sc-if>
+                <button class="navb" aria-label="Next turn" onClick="{{trNext}}" disabled="{{trNoNext}}"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 3l5 5-5 5"></path></svg></button>
+              </div>
+              <div class="tl">
+                <sc-for list="{{trRows}}" as="e" hint-placeholder-count="5">
+                  <button class="{{e.cls}}" onClick="{{e.open}}">
+                    <span class="evd"></span>
+                    <span class="ev-m">
+                      <span class="ev-type">{{e.typeLabel}}</span>
+                      <span class="ev-name">{{e.name}}</span>
+                      <sc-if value="{{e.isThink}}" hint-placeholder-val="{{false}}"><span class="ev-think">{{e.thinkText}}</span></sc-if>
+                    </span>
+                    <span class="ev-dur">{{e.dur}}</span>
+                  </button>
+                </sc-for>
+              </div>
+              <div class="tracefoot"><button class="btn sm primary" onClick="{{openTools}}">Tools &amp; hooks →</button><span class="fine" style="align-self: center">Click a step for details</span></div>
+            </sc-if>
+            <sc-if value="{{trNone}}" hint-placeholder-val="{{false}}">
+              <div class="emptyw"><span class="mark lg" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Send a message. Every hook, thought and tool call shows up here as it happens.</span><button class="btn sm primary" onClick="{{openTools}}">Browse tools &amp; hooks →</button></div>
+            </sc-if>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isTools}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <div class="lab">MCP tools · server “lite”</div>
+            <div class="rows">
+              <sc-for list="{{toolRows}}" as="tr" hint-placeholder-count="6">
+                <button class="{{tr.cls}}" onClick="{{tr.open}}"><i></i><span class="ln"><b>{{tr.name}}<sc-if value="{{tr.destructive}}" hint-placeholder-val="{{false}}"><span class="warn">CONFIRM</span></sc-if></b><span>{{tr.desc}}</span></span><span class="{{tr.cntCls}}">{{tr.count}}</span></button>
+              </sc-for>
+            </div>
+            <div class="lab">Hooks · run by Agent Lite</div>
+            <div class="rows">
+              <sc-for list="{{hookRows}}" as="hr" hint-placeholder-count="3">
+                <button class="{{hr.cls}}" onClick="{{hr.open}}"><i></i><span class="ln"><b>{{hr.name}}</b><span>{{hr.desc}}</span></span><span class="{{hr.cntCls}}">{{hr.count}}</span></button>
+              </sc-for>
+            </div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isDetail}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <dl class="kv">
+              <dt>Status</dt><dd><span class="{{dt.pillCls}}">{{dt.statusLabel}}</span></dd>
+              <dt>Kind</dt><dd>{{dt.kind}}</dd>
+              <dt>Name</dt><dd>{{dt.full}}</dd>
+              <sc-if value="{{dt.hasDur}}" hint-placeholder-val="{{true}}"><dt>Time</dt><dd>{{dt.dur}}</dd></sc-if>
+              <sc-if value="{{dt.hasCalls}}" hint-placeholder-val="{{false}}"><dt>Calls</dt><dd>{{dt.calls}}</dd></sc-if>
+            </dl>
+            <sc-if value="{{dt.hasDesc}}" hint-placeholder-val="{{false}}"><p style="margin: 0">{{dt.desc}}</p></sc-if>
+            <sc-if value="{{dt.hasThought}}" hint-placeholder-val="{{false}}"><div class="lab">Thought</div><p class="thought">{{dt.thought}}</p></sc-if>
+            <sc-if value="{{dt.hasArgs}}" hint-placeholder-val="{{true}}"><div class="lab">{{dt.argsLabel}}</div><pre class="code">{{dt.args}}</pre></sc-if>
+            <sc-if value="{{dt.hasResult}}" hint-placeholder-val="{{true}}"><div class="lab">Result</div><pre class="code">{{dt.result}}</pre></sc-if>
+            <sc-if value="{{dt.hasDiff}}" hint-placeholder-val="{{false}}"><button class="diffbtn" onClick="{{dt.openDiff}}">Compare before / after →</button></sc-if>
+            <sc-if value="{{dt.hasLast}}" hint-placeholder-val="{{false}}"><button class="btn sm primary" onClick="{{dt.openLast}}">Open last call →</button></sc-if>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.isDiff}}" hint-placeholder-val="{{false}}">
+          <div class="fb">
+            <div class="dsum"><span class="pill err">− {{df.removed}} removed</span><span class="pill ok">+ {{df.added}} added</span><sc-if value="{{df.hasChanged}}" hint-placeholder-val="{{false}}"><span class="pill wait">~ {{df.changed}} changed</span></sc-if></div>
+            <div class="diff">
+              <div class="dcol"><div class="lab">Before</div><sc-for list="{{df.before}}" as="r" hint-placeholder-count="4"><div class="{{r.cls}}">{{r.t}}</div></sc-for></div>
+              <div class="dcol"><div class="lab">After</div><sc-for list="{{df.after}}" as="r" hint-placeholder-count="4"><div class="{{r.cls}}">{{r.t}}</div></sc-for></div>
+            </div>
+            <div class="fine">{{df.scopeLabel}}</div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{f.hasToast}}" hint-placeholder-val="{{false}}">
+          <div class="toast" role="status"><span>{{toastText}}</span><button onClick="{{toastUndo}}">Undo</button></div>
+        </sc-if>
+        <button class="resize" aria-label="Resize {{f.title}}" onPointerDown="{{f.onResizeStart}}" onPointerMove="{{dragMove}}" onPointerUp="{{dragEnd}}" onPointerCancel="{{dragEnd}}"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M11 4L4 11M11 8L8 11"></path></svg></button>
+      </section>
+    </sc-for>
+
+    <sc-if value="{{hasWins}}" hint-placeholder-val="{{false}}">
+      <div class="dock" role="toolbar" aria-label="Arrange windows">
+        <span class="dock-n">{{winCount}}</span>
+        <button class="{{tidyCls}}" onClick="{{tidy}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1.2"></rect><rect x="9" y="2" width="5" height="5" rx="1.2"></rect><rect x="2" y="9" width="5" height="5" rx="1.2"></rect><rect x="9" y="9" width="5" height="5" rx="1.2"></rect></svg>Tidy</button>
+        <button class="{{stackCls}}" onClick="{{stack}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5l5-2.5 5 2.5-5 2.5z"></path><path d="M3 8.5l5 2.5 5-2.5"></path><path d="M3 11.5l5 2.5 5-2.5"></path></svg>Stack</button>
+        <span class="sep"></span>
+        <button onClick="{{closeAll}}">Close all</button>
+      </div>
+    </sc-if>
+  </sc-if>
+
+  <sc-if value="{{ball}}" hint-placeholder-val="{{true}}">
+    <button class="{{ballCls}}" aria-label="Open Agent Lite" onClick="{{onBall}}">
+      <span class="{{ballMarkCls}}" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <sc-if value="{{hasBadge}}" hint-placeholder-val="{{true}}"><span class="ball-badge">{{badge}}</span></sc-if>
+    </button>
+  </sc-if>
+
+  <sc-if value="{{hasNotif}}" hint-placeholder-val="{{false}}">
+    <button class="notif" onClick="{{onNotif}}">
+      <span class="notif-ico"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3L4 11zM6.5 14h3"></path></svg></span>
+      <span><b class="disp">{{notifTitle}}</b><span class="fine">Agent Lite · now · {{notifBody}}</span></span>
+    </button>
+  </sc-if>
+
+  <sc-if value="{{hasHint}}" hint-placeholder-val="{{false}}">
+    <div class="hint" role="status"><span class="mark sm" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{{hint}}</div>
+  </sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor() {
+    super(...arguments);
+    this.nid = 1;
+    this.turn = new Set();
+    this.misc = {};
+    this.drag = null;
+    this.curTurn = null;
+    this.state = this.initial();
+  }
+
+  componentWillUnmount() { this.clearTurn(); Object.keys(this.misc).forEach((k) => clearTimeout(this.misc[k])); }
+
+  initial() {
+    return {
+      setup: false, keyDraft: '', keyErr: '', keyTail: '',
+      panel: false, origin: 'tray', msgs: [], draft: '', busy: false, status: 'ready', toolLabel: '',
+      agentChips: null, chipsVisible: true, usedAny: false, used: [], recent: null, pendingAdd: false,
+      todos: [
+        { id: 1, text: 'Send invoice to Lin Studio', due: 'overdue', done: false },
+        { id: 2, text: 'Reply to Wang about pricing', due: 'overdue', done: false },
+        { id: 3, text: 'Review Q4 roadmap draft', due: 'today', done: false },
+        { id: 4, text: 'Book dentist appointment', due: 'today', done: false },
+        { id: 5, text: 'Submit expense report', due: 'today', done: true },
+        { id: 6, text: 'Order printer ink', due: 'later', done: true },
+        { id: 7, text: 'Renew domain name', due: 'later', done: false }
+      ],
+      notes: [
+        { id: 1, title: 'Q4 roadmap: open questions', when: 'Yesterday', body: '1. Do we ship the Feishu approvals pilot in Q4 or Q1?\n2. Who owns onboarding copy?\n3. Budget for the user test: 5 people, 45 min each.' },
+        { id: 2, title: 'Lin Studio invoice details', when: 'Mon', body: 'Invoice #2026-114\nAmount: [AMOUNT]\nDue: last Friday\nSend to the finance contact, cc project lead.' },
+        { id: 3, title: 'Gift ideas', when: 'Oct 28', body: 'Tea set for Mom\nBike lights for Jun\nA good notebook' }
+      ],
+      reminders: [
+        { id: 1, title: 'Stand-up call', time: 'Today 9:50', fired: false },
+        { id: 2, title: 'Water the plants', time: 'Today 18:00', fired: false },
+        { id: 3, title: 'Call the bank', time: 'Tomorrow 10:00', fired: false }
+      ],
+      wins: [], ztop: 1, arrange: 'auto', dragKey: null,
+      turns: [], traceTurn: null, detail: null, diff: null,
+      todoFilter: 'today', todoDraft: '', noteQuery: '', noteOpen: null, noteCopied: false, catQuery: '',
+      toast: null, ctx: [], copied: null,
+      ball: true, pulse: false, notif: null, trayMenu: false, hint: '',
+      reduce: false, offline: false, restarting: false, model: 'flash', thinking: 'low', login: false,
+      lastRewrite: ''
+    };
+  }
+
+  // ---------- registry ----------
+  toneOfApp(app) { return { Todos: 'tomato', Notes: 'sun', Reminders: 'blue', 'Text tools': 'mint', 'Agent Lite': 'lilac' }[app] || 'lilac'; }
+  toneOfEvent(kind) { return kind.indexOf('todo') === 0 ? 'tomato' : kind.indexOf('note') === 0 ? 'sun' : kind.indexOf('reminder') === 0 ? 'blue' : 'lilac'; }
+  overdue(s) { return s.todos.filter((t) => t.due === 'overdue' && !t.done).length; }
+  caps() {
+    const plural = (n, a, b) => n + ' ' + (n === 1 ? a : b);
+    return {
+      'todo:list': { app: 'Todos', kind: 'open', frag: 'todo', label: (s) => 'Review ' + plural(s.todos.filter((t) => !t.done).length, 'open todo', 'open todos') },
+      'todo:overdue': { app: 'Todos', kind: 'open', frag: 'todo', label: (s) => 'Review ' + plural(this.overdue(s), 'overdue todo', 'overdue todos') },
+      'todo:add': { app: 'Todos', kind: 'ask', prompt: 'Add a todo', label: () => 'Add a todo' },
+      'todo:plan': { app: 'Todos', kind: 'ask', prompt: 'Plan my day', label: () => 'Plan my day' },
+      'todo:clean': { app: 'Todos', kind: 'ask', prompt: 'Delete all finished todos', label: (s) => 'Clear ' + plural(s.todos.filter((t) => t.done).length, 'finished todo', 'finished todos') },
+      'note:list': { app: 'Notes', kind: 'open', frag: 'note', label: (s) => 'Browse ' + plural(s.notes.length, 'note', 'notes') },
+      'note:save': { app: 'Notes', kind: 'ask', prompt: 'Save it as a note', label: () => 'Save it as a note' },
+      'reminder:list': { app: 'Reminders', kind: 'open', frag: 'reminder', label: (s) => { const f = s.reminders.find((r) => r.fired); return f ? f.title + ' is due now' : plural(s.reminders.length, 'upcoming reminder', 'upcoming reminders'); } },
+      'reminder:add': { app: 'Reminders', kind: 'ask', prompt: 'Remind me in 10 minutes', label: () => 'Remind me in 10 minutes' },
+      'text:rewrite': { app: 'Text tools', kind: 'ask', prompt: 'Rewrite clipboard text', label: () => 'Rewrite clipboard text' },
+      'text:shorter': { app: 'Text tools', kind: 'ask', prompt: 'Make it shorter', label: () => 'Make it shorter' },
+      'builtin:help': { app: 'Agent Lite', kind: 'ask', prompt: 'What can you do?', label: () => 'What can you do?' },
+      'builtin:catalog': { app: 'Agent Lite', kind: 'open', frag: 'catalog', label: () => 'Browse everything I can do' },
+      'builtin:settings': { app: 'Agent Lite', kind: 'open', frag: 'settings', label: () => 'Settings' }
+    };
+  }
+  cap(id) { return this.caps()[id]; }
+
+  // MCP tools and hooks the agent sees (mirrors plan §7)
+  tools() {
+    return {
+      show_chips: { tone: 'lilac', desc: 'Show up to 4 chips by capability ID', schema: { ids: 'string[]  // registry IDs, max 4' } },
+      open_fragment: { tone: 'lilac', desc: 'Open a fragment window next to the chat', schema: { fragment: 'string  // e.g. "todo:list"', filter: 'string?' } },
+      todo_list: { tone: 'tomato', desc: 'Read todos', schema: { filter: '"today" | "open" | "done"' } },
+      todo_add: { tone: 'tomato', desc: 'Create a todo', schema: { text: 'string', due: '"today" | "later"' } },
+      todo_delete: { tone: 'tomato', desc: 'Delete todos; blocks until the user confirms', destructive: true, schema: { ids: 'number[]' } },
+      reminder_add: { tone: 'blue', desc: 'Schedule a local reminder', schema: { in_minutes: 'number', title: 'string' } },
+      note_create: { tone: 'sun', desc: 'Save a note', schema: { title: 'string', body: 'string' } },
+      clipboard_read: { tone: 'mint', desc: 'Read the current clipboard text', schema: {} }
+    };
+  }
+  hooks() {
+    return {
+      before_prompt: 'Adds queued window events to the user message',
+      'before_tool · confirm_gate': 'Blocks destructive tools until the user confirms in a card',
+      'after_tool · publish': 'Publishes a bus event so open windows refresh'
+    };
+  }
+
+  rank() {
+    const s = this.state;
+    if (!s.usedAny) return ['builtin:help', 'todo:add', 'reminder:add', 'text:rewrite'];
+    const head = [];
+    if (s.reminders.some((r) => r.fired)) head.push('reminder:list');
+    if (this.overdue(s) > 0) head.push('todo:overdue');
+    head.push('todo:plan');
+    if (s.recent && !head.includes(s.recent) && s.recent !== 'builtin:settings') head.push(s.recent);
+    const top = head.slice(0, 3);
+    const disc = ['text:rewrite', 'note:list', 'reminder:add', 'builtin:catalog', 'todo:add', 'todo:list'].find((id) => !s.used.includes(id) && !top.includes(id));
+    if (disc) top.push(disc);
+    ['todo:list', 'note:list', 'builtin:catalog', 'reminder:add'].forEach((id) => { if (top.length < 4 && !top.includes(id)) top.push(id); });
+    return top.slice(0, 4);
+  }
+
+  markUsed(id) {
+    if (!id) return;
+    this.setState((s) => ({ usedAny: true, recent: id, used: s.used.includes(id) ? s.used : s.used.concat(id) }));
+  }
+
+  // ---------- timers ----------
+  later(ms, fn) { const t = setTimeout(() => { this.turn.delete(t); fn(); }, ms); this.turn.add(t); }
+  clearTurn() { this.turn.forEach((t) => clearTimeout(t)); this.turn.clear(); }
+  once(key, ms, fn) { clearTimeout(this.misc[key]); this.misc[key] = setTimeout(fn, ms); }
+  flashHint(text) { this.setState({ hint: text }); this.once('hint', 2800, () => this.setState({ hint: '' })); }
+
+  // ---------- window manager ----------
+  isApp(t) { return ['todo', 'note', 'reminder', 'catalog', 'settings'].includes(t); }
+  defSize(t) { return { todo: [300, 440], note: [300, 400], reminder: [300, 320], catalog: [300, 440], settings: [300, 420], trace: [330, 470], tools: [320, 450], detail: [330, 440], diff: [380, 340] }[t]; }
+  clampWin(w) {
+    const W = 1140, H = 900;
+    return Object.assign({}, w, { x: Math.min(Math.max(w.x, 8), W - w.w - 8), y: Math.min(Math.max(w.y, 34), H - w.h - 8) });
+  }
+  tidyLayout(wins) {
+    const slots = [
+      { x: 406, y: 40, w: 300, h: 420 }, { x: 92, y: 40, w: 300, h: 420 },
+      { x: 24, y: 476, w: 300, h: 410 }, { x: 338, y: 476, w: 300, h: 410 }
+    ];
+    const chain = ['trace', 'tools', 'detail', 'diff'];
+    const apps = wins.filter((w) => this.isApp(w.type)).sort((a, b) => b.born - a.born);
+    const agents = chain.map((t) => wins.find((w) => w.type === t)).filter(Boolean);
+    const order = apps.concat(agents);
+    const slotOrder = apps.length ? [0, 1, 2, 3] : [1, 0, 2, 3];
+    const placed = {};
+    order.forEach((w, i) => {
+      if (i < 4) placed[w.type] = Object.assign({}, w, slots[slotOrder[i]], { rot: 0 });
+      else placed[w.type] = Object.assign({}, w, { x: 740 + (i - 4) * 24, y: 60 + (i - 4) * 24, w: 320, h: 420, rot: 0 });
+    });
+    return wins.map((w) => placed[w.type] || w);
+  }
+  stackLayout(wins, ztop) {
+    const tilt = [-4, 3, -2.5, 4, -3, 2];
+    const order = wins.slice().sort((a, b) => a.z - b.z);
+    const n = order.length;
+    const out = {};
+    order.forEach((w, i) => { out[w.type] = Object.assign({}, w, { x: 170 + i * 26, y: 74 + i * 30, w: 300, h: 380, rot: i === n - 1 ? 0 : tilt[i % 6], z: ztop + 1 + i }); });
+    return { wins: wins.map((w) => out[w.type]), ztop: ztop + n + 1 };
+  }
+  openWin(type, parent) {
+    this.setState((s) => {
+      const z = s.ztop + 1;
+      let wins = s.wins.slice();
+      const ex = wins.find((w) => w.type === type);
+      if (ex) {
+        wins = wins.map((w) => (w.type === type ? Object.assign({}, w, { z, parent: parent !== undefined ? parent : w.parent }) : w));
+        return { wins, ztop: z, panel: true };
+      }
+      const sz = this.defSize(type);
+      let win = { type, w: sz[0], h: sz[1], x: 24, y: 44, rot: 0, z, parent: parent || null, born: Date.now() };
+      const par = parent ? wins.find((w) => w.type === parent) : null;
+      if (s.arrange === 'stack') {
+        const top = wins.reduce((m, w) => (w.z > m.z ? w : m), { x: 144, y: 44, z: 0 });
+        win = Object.assign(win, { x: top.x + 26, y: top.y + 30, w: 300, h: 380 });
+      } else if (par) {
+        const right = par.x + par.w + 28;
+        win.x = right + win.w <= 1132 ? right : Math.max(8, par.x - win.w - 28);
+        win.y = par.y + 36;
+      } else if (this.isApp(type)) {
+        const n = wins.filter((w) => this.isApp(w.type)).length;
+        win.x = 706 - win.w - n * (win.w + 14);
+        win.y = 40;
+      }
+      wins.push(this.clampWin(win));
+      if (wins.length > 6) { const oldest = wins.slice().sort((a, b) => a.born - b.born)[0]; wins = wins.filter((w) => w !== oldest); }
+      if (s.arrange === 'auto') wins = this.tidyLayout(wins);
+      return { wins, ztop: z, panel: true, noteOpen: type === 'note' ? null : s.noteOpen };
+    });
+  }
+  closeWin(type) {
+    this.setState((s) => {
+      let wins = s.wins.filter((w) => w.type !== type).map((w) => (w.parent === type ? Object.assign({}, w, { parent: null }) : w));
+      if (s.arrange === 'auto') wins = this.tidyLayout(wins);
+      return { wins, toast: s.toast && s.toast.frag === type ? null : s.toast };
+    });
+  }
+  front(type) { this.setState((s) => { const top = s.wins.reduce((m, w) => Math.max(m, w.z), 0); const me = s.wins.find((w) => w.type === type); if (!me || me.z === top) return null; return { wins: s.wins.map((w) => (w.type === type ? Object.assign({}, w, { z: s.ztop + 1 }) : w)), ztop: s.ztop + 1 }; }); }
+  dragStart(type, mode, e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    if (mode === 'move' && e.target && e.target.closest && e.target.closest('button')) return;
+    const w = this.state.wins.find((x) => x.type === type);
+    if (!w) return;
+    const desk = e.currentTarget && e.currentTarget.closest ? e.currentTarget.closest('.desk') : null;
+    const sc = desk && desk.offsetWidth ? desk.getBoundingClientRect().width / desk.offsetWidth : 1;
+    this.drag = { type, mode, sx: e.clientX, sy: e.clientY, x: w.x, y: w.y, w: w.w, h: w.h, sc: sc || 1 };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+    if (e.preventDefault) e.preventDefault();
+    this.setState({ dragKey: type, arrange: 'free' });
+  }
+  dragMoveNow(e) {
+    const d = this.drag;
+    if (!d) return;
+    const dx = (e.clientX - d.sx) / d.sc, dy = (e.clientY - d.sy) / d.sc;
+    this.setState((s) => ({
+      wins: s.wins.map((w) => {
+        if (w.type !== d.type) return w;
+        if (d.mode === 'move') return Object.assign({}, w, { x: Math.min(Math.max(d.x + dx, 60 - w.w), 1080), y: Math.min(Math.max(d.y + dy, 30), 850), rot: 0 });
+        return Object.assign({}, w, { w: Math.min(Math.max(d.w + dx, 250), 720), h: Math.min(Math.max(d.h + dy, 180), 840) });
+      })
+    }));
+  }
+  dragEndNow() { if (!this.drag) return; this.drag = null; this.setState({ dragKey: null }); }
+
+  // ---------- shell ----------
+  openPanel(origin) { this.setState((s) => ({ panel: true, origin: s.panel ? s.origin : (origin || 'tray'), trayMenu: false, agentChips: s.busy ? s.agentChips : null })); }
+  hidePanel() { this.setState({ panel: false, wins: [], toast: null, trayMenu: false, arrange: 'auto' }); }
+  togglePanel(origin) { if (this.state.panel) this.hidePanel(); else this.openPanel(origin); }
+  openFrag(f) { this.openWin(f); }
+  pushCtx(kind, text) { this.setState((s) => ({ ctx: s.ctx.concat({ kind, text }) })); }
+  showToast(frag, text, undo) { this.setState({ toast: { frag, text, undo } }); this.once('toast', 5000, () => this.setState({ toast: null })); }
+  ensureSetup() { if (!this.state.setup) this.setState({ setup: true, keyTail: 'demo', keyErr: '' }); }
+
+  useChip(id) {
+    const c = this.cap(id);
+    if (!c) return;
+    this.markUsed(id);
+    if (c.kind === 'open') this.openFrag(c.frag);
+    else this.send(c.prompt, id);
+  }
+
+  // ---------- trace recording ----------
+  snap(scope) {
+    const s = this.state;
+    if (scope === 'todos') return s.todos.map((x) => ({ id: x.id, t: x.text + (x.done ? '  ✓' : '') }));
+    if (scope === 'reminders') return s.reminders.map((x) => ({ id: x.id, t: x.title + ' · ' + x.time }));
+    if (scope === 'notes') return s.notes.map((x) => ({ id: x.id, t: x.title }));
+    return null;
+  }
+  newTurn(prompt) {
+    const id = this.nid++;
+    this.setState((s) => ({ turns: s.turns.concat({ id, n: s.turns.length + 1, prompt, t0: Date.now(), events: [], done: false, total: 0 }), traceTurn: null }));
+    this.curTurn = id;
+    return id;
+  }
+  addEv(tid, ev) {
+    const id = this.nid++;
+    const e = Object.assign({ id, t: Date.now(), status: 'ok', args: null, result: null }, ev);
+    this.setState((s) => ({ turns: s.turns.map((t) => (t.id === tid ? Object.assign({}, t, { events: t.events.concat(e) }) : t)) }));
+    return id;
+  }
+  updEv(tid, eid, patch) {
+    this.setState((s) => ({
+      turns: s.turns.map((t) => (t.id !== tid ? t : Object.assign({}, t, {
+        events: t.events.map((e) => {
+          if (e.id !== eid) return e;
+          const extra = patch.status && patch.status !== 'run' && patch.status !== 'wait' && patch.dur == null ? { dur: Date.now() - e.t } : {};
+          return Object.assign({}, e, patch, extra);
+        })
+      })))
+    }));
+  }
+  endTurn(tid, name) {
+    this.setState((s) => ({
+      turns: s.turns.map((t) => {
+        if (t.id !== tid) return t;
+        const total = Date.now() - t.t0;
+        return Object.assign({}, t, { done: true, total, events: t.events.concat({ id: this.nid++, t: Date.now(), type: 'settle', name, status: name === 'aborted' ? 'err' : 'ok', dur: total, args: null, result: { total_ms: total, steps: t.events.length } }) });
+      })
+    }));
+  }
+
+  // ---------- agent turn ----------
+  send(text, capId) {
+    const s = this.state;
+    text = (text || '').trim();
+    if (!text || s.busy || !s.setup || s.offline) return;
+    const q = s.ctx;
+    const p = this.plan(text, q);
+    const tid = this.newTurn(text);
+    const um = { id: this.nid++, role: 'user', text, ctx: q.map((e) => e.kind), turn: tid };
+    this.markUsed(capId || p.cap);
+    this.setState((st) => ({ msgs: st.msgs.concat(um), draft: '', ctx: [], busy: true, status: 'thinking', agentChips: null, chipsVisible: false }));
+    this.addEv(tid, { type: 'hook', name: 'before_prompt', dur: 1, args: { queued_events: q.map((e) => e.kind + ' · ' + e.text) }, result: { injected: q.length ? q.length + ' event(s) appended to the user message' : 'nothing queued' } });
+    const thought = p.think || 'Work out what they want, answer briefly, suggest next steps as chips.';
+    const thinkId = this.addEv(tid, { type: 'think', name: 'reasoning', status: 'run', text: thought, shown: 0, args: { thinking: this.state.thinking, model: this.state.model === 'flash' ? 'deepseek-v4-flash' : 'deepseek-v4-pro' } });
+    let k = 0;
+    const step = Math.max(2, Math.ceil(thought.length / 26));
+    const tick = () => { k = Math.min(thought.length, k + step); this.updEv(tid, thinkId, { shown: k }); if (k < thought.length) this.later(34, tick); };
+    this.later(60, tick);
+    this.later(1000, () => { this.updEv(tid, thinkId, { status: 'ok', shown: thought.length, result: { tokens: Math.round(thought.length / 3.6) } }); this.run(p, tid); });
+  }
+
+  run(p, tid) {
+    if (!p.tool) { this.stream(p, tid); return; }
+    const tool = p.tool;
+    const before = tool.scope ? this.snap(tool.scope) : null;
+    const tdef = this.tools()[tool.name] || {};
+    const evId = this.addEv(tid, { type: 'tool', name: tool.name, tone: tdef.tone, status: 'run', args: tool.args || {} });
+    this.setState({ status: 'tool', toolLabel: tool.label });
+    this.later(700, () => {
+      if (tool.run) tool.run();
+      this.later(40, () => {
+        const result = typeof tool.result === 'function' ? tool.result() : (tool.result || { ok: true });
+        const after = tool.scope ? this.snap(tool.scope) : null;
+        this.updEv(tid, evId, { status: 'ok', result, before, after, scope: tool.scope || null });
+        if (tool.bus) this.addEv(tid, { type: 'hook', name: 'after_tool · publish', dur: 1, args: { tool: tool.name }, result: { event: tool.bus, delivered_to: 'bus, open windows' } });
+        this.stream(p, tid);
+      });
+    });
+  }
+
+  stream(p, tid) {
+    const id = this.nid++;
+    const text = typeof p.text === 'function' ? p.text() : (p.text || '');
+    const msg = { id, role: 'agent', text, shown: 0, bullets: [], card: null, streaming: true, turn: tid };
+    const tev = this.addEv(tid, { type: 'text', name: 'assistant message', status: 'run', args: null });
+    this.setState((s) => ({ msgs: s.msgs.concat(msg), status: 'streaming' }));
+    let shown = 0;
+    const tick = () => {
+      shown = Math.min(text.length, shown + 3);
+      this.patch(id, { shown });
+      if (shown < text.length) this.later(16, tick);
+      else { this.updEv(tid, tev, { status: 'ok', result: { text, chars: text.length } }); this.later(140, () => this.finish(id, p, tid)); }
+    };
+    if (text.length) tick(); else { this.updEv(tid, tev, { status: 'ok', result: { chars: 0 } }); this.finish(id, p, tid); }
+  }
+
+  finish(id, p, tid) {
+    let card = typeof p.card === 'function' ? p.card() : (p.card || null);
+    if (card && card.kind === 'confirm') {
+      const gate = this.addEv(tid, { type: 'hook', name: 'before_tool · confirm_gate', status: 'wait', args: { tool: 'todo_delete', ids: card.ids } });
+      const del = this.addEv(tid, { type: 'tool', name: 'todo_delete', tone: 'tomato', status: 'wait', args: { ids: card.ids } });
+      card = Object.assign({}, card, { turn: tid, gate, del, before: this.snap('todos'), t0: Date.now() });
+      this.patch(id, { streaming: false, bullets: p.bullets || [], card });
+      this.setState({ status: 'waiting' });
+      this.later(120000, () => this.resolveConfirm(id, false, true));
+      return;
+    }
+    this.patch(id, { streaming: false, bullets: p.bullets || [], card });
+    this.settle(p.chips, tid);
+  }
+
+  settle(chips, tid) {
+    if (tid && chips && chips.length) this.addEv(tid, { type: 'tool', name: 'show_chips', tone: 'lilac', dur: 3, args: { ids: chips }, result: { shown: chips.length, labels: chips.map((c) => (this.cap(c) ? this.cap(c).label(this.state) : c)) } });
+    if (tid) this.later(30, () => this.endTurn(tid, 'agent_settled'));
+    this.setState({ busy: false, status: 'ready', toolLabel: '', agentChips: chips || null, chipsVisible: true });
+  }
+  patch(id, patch) { this.setState((s) => ({ msgs: s.msgs.map((m) => (m.id === id ? Object.assign({}, m, patch) : m)) })); }
+  patchCard(id, patch) { this.setState((s) => ({ msgs: s.msgs.map((m) => (m.id === id && m.card ? Object.assign({}, m, { card: Object.assign({}, m.card, patch) }) : m)) })); }
+
+  abort() {
+    this.clearTurn();
+    const tid = this.curTurn;
+    this.setState((s) => ({
+      msgs: s.msgs.map((m) => {
+        if (m.streaming) { const t = m.text.slice(0, m.shown) + ' — stopped'; return Object.assign({}, m, { streaming: false, text: t, shown: t.length }); }
+        if (m.card && m.card.kind === 'confirm' && m.card.state === 'pending') return Object.assign({}, m, { card: Object.assign({}, m.card, { state: 'cancelled' }) });
+        return m;
+      }),
+      turns: s.turns.map((t) => (t.id !== tid || t.done ? t : Object.assign({}, t, { events: t.events.map((e) => (e.status === 'run' || e.status === 'wait' ? Object.assign({}, e, { status: 'err', dur: Date.now() - e.t, result: { error: 'aborted by user' } }) : e)) })))
+    }));
+    if (tid) { const t = this.state.turns.find((x) => x.id === tid); if (t && !t.done) this.later(20, () => this.endTurn(tid, 'aborted')); }
+    this.setState({ busy: false, status: 'ready', toolLabel: '', agentChips: null, chipsVisible: true });
+  }
+
+  resolveConfirm(id, ok, timedOut) {
+    const m = this.state.msgs.find((x) => x.id === id);
+    if (!m || !m.card || m.card.state !== 'pending') return;
+    const c = m.card, tid = c.turn;
+    this.clearTurn();
+    this.patchCard(id, { state: ok ? 'confirmed' : 'cancelled' });
+    const waited = Date.now() - c.t0;
+    if (ok) {
+      const ids = c.ids;
+      const removed = this.state.todos.filter((t) => ids.includes(t.id));
+      this.updEv(tid, c.gate, { status: 'ok', dur: waited, result: { decision: 'confirmed', waited_ms: waited } });
+      this.setState((s) => ({ todos: s.todos.filter((t) => !ids.includes(t.id)), status: 'tool', toolLabel: 'Deleting ' + ids.length + ' todos…' }));
+      this.later(450, () => {
+        this.updEv(tid, c.del, { status: 'ok', dur: waited + 450, result: { deleted: ids.length }, before: c.before, after: this.snap('todos'), scope: 'todos' });
+        this.addEv(tid, { type: 'hook', name: 'after_tool · publish', dur: 1, args: { tool: 'todo_delete' }, result: { event: 'todo.deleted ×' + ids.length, delivered_to: 'bus, open windows' } });
+        this.stream({
+          text: 'Done. ' + (ids.length === 1 ? '1 finished todo is' : ids.length + ' finished todos are') + ' gone.',
+          card: { kind: 'action', body: 'Deleted ' + ids.length + ' finished todos', undo: { type: 'restore', items: removed } },
+          chips: ['todo:list', 'todo:plan', 'reminder:add']
+        }, tid);
+      });
+    } else {
+      const why = timedOut ? 'timed out after 120 s' : 'rejected by user';
+      this.updEv(tid, c.gate, { status: 'ok', dur: waited, result: { decision: why, waited_ms: waited } });
+      this.updEv(tid, c.del, { status: 'err', dur: waited, result: { error: why, changed: false } });
+      this.setState({ status: 'thinking' });
+      this.later(350, () => this.stream({ text: timedOut ? 'No answer, so I cancelled. Nothing changed.' : 'Okay, nothing changed.', chips: ['todo:list', 'todo:plan', 'note:list'] }, tid));
+    }
+  }
+
+  undoCard(id) {
+    const m = this.state.msgs.find((x) => x.id === id);
+    if (!m || !m.card || !m.card.undo || m.card.undone) return;
+    const u = m.card.undo;
+    if (u.type === 'restore') this.setState((s) => ({ todos: s.todos.concat(u.items) }));
+    if (u.type === 'todo') this.setState((s) => ({ todos: s.todos.filter((t) => t.id !== u.id) }));
+    if (u.type === 'reminder') this.setState((s) => ({ reminders: s.reminders.filter((r) => r.id !== u.id) }));
+    if (u.type === 'note') this.setState((s) => ({ notes: s.notes.filter((n) => n.id !== u.id) }));
+    this.patchCard(id, { undone: true });
+    this.pushCtx('user.undo', m.card.body);
+  }
+
+  copyCard(id, text) {
+    try { if (navigator.clipboard) navigator.clipboard.writeText(text); } catch (e) {}
+    this.setState({ copied: id });
+    this.once('copied', 1800, () => this.setState({ copied: null }));
+  }
+
+  // ---------- scripted agent (stands in for Pi + DeepSeek) ----------
+  plan(text, q) {
+    const t = text.toLowerCase();
+    const s = this.state;
+    const od = this.overdue(s);
+    const doneTodos = s.todos.filter((x) => x.done);
+    const CLIP = 'hey team, so basically the launch is gonna slip a bit because the vendor didnt send the final files yet, we think maybe next tuesday but not sure, will update when i know more';
+
+    if (s.pendingAdd && !/^(cancel|never ?mind|no)\b/.test(t) && !/^(what|hello|hi)\b/.test(t)) {
+      this.setState({ pendingAdd: false });
+      return this.planAdd(text);
+    }
+    if (s.pendingAdd) this.setState({ pendingAdd: false });
+
+    if (/(delete|clear|remove)/.test(t) && /(finished|done|completed)/.test(t)) {
+      if (!doneTodos.length) return { cap: 'todo:clean', think: 'They want finished todos gone, but there are none. Say so.', text: 'There are no finished todos to delete.', chips: ['todo:list', 'todo:plan'] };
+      return {
+        cap: 'todo:clean',
+        think: 'Deleting is destructive. List the finished ones first, then call todo_delete; the host will hold it until they confirm in a card.',
+        tool: { name: 'todo_list', label: 'Checking finished todos…', args: { filter: 'done' }, result: { items: doneTodos.map((x) => ({ id: x.id, text: x.text })) } },
+        text: 'This deletes the ' + (doneTodos.length === 1 ? 'finished todo' : doneTodos.length + ' finished todos') + ' below.',
+        card: { kind: 'confirm', state: 'pending', title: 'Delete ' + doneTodos.length + ' finished todos?', items: doneTodos.map((x) => ({ t: x.text })), ids: doneTodos.map((x) => x.id) }
+      };
+    }
+    if (/^(hi|hello|hey|yo)\b/.test(t) || /你好/.test(t)) {
+      return { think: 'A greeting. One short line back. Surface things I did not mention as chips: the overdue todos are the most useful.', text: 'Hi! Pick something below, or just tell me what you need.', chips: [od ? 'todo:overdue' : 'todo:list', 'reminder:add', 'text:rewrite', 'note:list'] };
+    }
+    if (/what can you do|能做什么|^help/.test(t)) {
+      return { cap: 'builtin:help', think: 'They are asking what I can do. Keep it short; chips and the catalog do the teaching.', text: 'I keep your todos, notes and reminders, and I rewrite short texts. You never have to remember commands: the chips show what fits right now.', chips: ['builtin:catalog', 'todo:add', 'reminder:add', 'text:rewrite'] };
+    }
+    const addM = t.match(/^add (a )?todo:?\s*(.*)$/);
+    if (addM) {
+      const rest = text.slice(text.length - addM[2].length).trim();
+      if (rest) return this.planAdd(rest);
+      this.setState({ pendingAdd: true });
+      return { cap: 'todo:add', think: 'They want a todo but did not say what. Ask for the text; no tool call yet.', text: 'Sure. What should it say? Type it and send.', chips: null };
+    }
+    if (/remind/.test(t)) {
+      const nm = t.match(/(\d+)\s*(min|minute)/);
+      const mins = nm ? parseInt(nm[1], 10) : 10;
+      const total = 9 * 60 + 42 + mins;
+      const time = Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+      const tm = text.match(/ to (.+)$/i);
+      const title = tm ? tm[1] : 'Reminder from Agent Lite';
+      const rid = Date.now();
+      return {
+        cap: 'reminder:add',
+        think: 'Schedule a reminder ' + mins + ' minutes from now with reminder_add, then confirm the time in one line.',
+        tool: { name: 'reminder_add', label: 'Setting a reminder…', scope: 'reminders', bus: 'reminder.added', args: { in_minutes: mins, title }, result: { id: rid, at: 'today ' + time }, run: () => this.setState((st) => ({ reminders: [{ id: rid, title, time: 'Today ' + time, fired: false }].concat(st.reminders) })) },
+        text: 'Done. I’ll remind you at ' + time + '.',
+        card: { kind: 'action', body: 'Reminder · today ' + time, undo: { type: 'reminder', id: rid } },
+        chips: ['reminder:list', 'todo:add', 'todo:plan']
+      };
+    }
+    if (/shorter/.test(t)) {
+      const body = 'Launch moves to next Tuesday (vendor files are late). I’ll confirm soon.';
+      this.setState({ lastRewrite: body });
+      return { cap: 'text:shorter', think: 'Compress the last rewrite to one sentence. Keep the date and the reason.', text: 'Shorter version:', card: { kind: 'result', title: 'Rewritten · short', body }, chips: ['note:save', 'text:rewrite'] };
+    }
+    if (/save.*note/.test(t)) {
+      const body = s.lastRewrite || 'Untitled';
+      const nid = Date.now();
+      return {
+        cap: 'note:save',
+        think: 'Save the last rewrite as a note titled “Launch update”.',
+        tool: { name: 'note_create', label: 'Saving note…', scope: 'notes', bus: 'note.created', args: { title: 'Launch update', body }, result: { id: nid }, run: () => this.setState((st) => ({ notes: [{ id: nid, title: 'Launch update', when: 'Just now', body }].concat(st.notes) })) },
+        text: 'Saved.',
+        card: { kind: 'action', body: 'Note “Launch update” created', undo: { type: 'note', id: nid } },
+        chips: ['note:list', 'todo:add']
+      };
+    }
+    if (/rewrite|clipboard/.test(t)) {
+      const body = 'Quick update: the launch will move slightly because the vendor hasn’t delivered the final files yet. We’re aiming for next Tuesday and will confirm as soon as we know more.';
+      this.setState({ lastRewrite: body });
+      return { cap: 'text:rewrite', think: 'Read the clipboard, then rewrite it: clearer, same meaning, a calm tone for a team update.', tool: { name: 'clipboard_read', label: 'Reading clipboard…', args: {}, result: { chars: CLIP.length, text: CLIP.slice(0, 64) + '…' } }, text: 'Here’s a clearer version of what you copied:', card: { kind: 'result', title: 'Rewritten', body }, chips: ['text:shorter', 'note:save', 'todo:add'] };
+    }
+    if (/plan my day|plan the day/.test(t)) {
+      const open = s.todos.filter((x) => x.due !== 'later' && !x.done).sort((a, b) => (a.due === 'overdue' ? -1 : 0) - (b.due === 'overdue' ? -1 : 0));
+      const slots = ['9:50', '10:15', '11:00', '14:00', '15:30', '16:30'];
+      const bullets = [{ lead: '9:50', t: 'Stand-up call' }].concat(open.map((x, i) => ({ lead: slots[i + 1] || '17:00', t: x.text + (x.due === 'overdue' ? ' (overdue)' : '') })));
+      return { cap: 'todo:plan', think: 'Read today’s todos, put overdue ones first, fit them around the 9:50 stand-up.', tool: { name: 'todo_list', label: 'Reading today’s todos…', args: { filter: 'today' }, result: { open: open.length, overdue: open.filter((x) => x.due === 'overdue').length } }, text: open.length ? 'Overdue items first, then the rest:' : 'Your list is clear. Only the stand-up is left:', bullets, chips: ['todo:list', 'reminder:add', 'note:list'] };
+    }
+    if (/today|to do|todo|任务/.test(t)) {
+      const doneNow = q.filter((e) => e.kind === 'todo.completed').map((e) => e.text);
+      return {
+        cap: 'todo:list',
+        think: (doneNow.length ? 'The context queue says they just finished ' + doneNow.join(', ') + '. Acknowledge that. ' : '') + 'Open the Todos window instead of listing everything in text, then offer to plan the day.',
+        tool: {
+          name: 'open_fragment', label: 'Opening Todos…', args: { fragment: 'todo:list', filter: 'today' },
+          result: () => { const st = this.state; const open = st.todos.filter((x) => x.due !== 'later' && !x.done); return { opened: true, open: open.length, overdue: open.filter((x) => x.due === 'overdue').length }; },
+          run: () => { this.setState({ todoFilter: 'today' }); this.openFrag('todo'); }
+        },
+        text: () => {
+          const st = this.state;
+          const open = st.todos.filter((x) => x.due !== 'later' && !x.done);
+          const o = open.filter((x) => x.due === 'overdue').length;
+          const pre = doneNow.length ? 'Nice, you already finished ' + doneNow.map((d) => '“' + d + '”').join(' and ') + '. ' : '';
+          if (!open.length) return pre + 'Nothing left for today.';
+          return pre + 'You have ' + open.length + ' open for today' + (o ? ', ' + o + ' of them overdue' : '') + '. I opened the list next to this chat: tick things off there.';
+        },
+        chips: doneTodos.length ? ['todo:plan', 'todo:clean', 'reminder:add', 'note:list'] : ['todo:plan', 'reminder:add', 'note:list', 'text:rewrite']
+      };
+    }
+    if (/note/.test(t)) {
+      return { cap: 'note:list', think: 'Show their notes in a window.', tool: { name: 'open_fragment', label: 'Opening Notes…', args: { fragment: 'note:list' }, result: { opened: true }, run: () => this.openFrag('note') }, text: 'Here are your recent notes.', chips: ['note:save', 'todo:add'] };
+    }
+    if (/setting/.test(t)) {
+      return { cap: 'builtin:settings', think: 'Open settings.', tool: { name: 'open_fragment', label: 'Opening Settings…', args: { fragment: 'builtin:settings' }, result: { opened: true }, run: () => this.openFrag('settings') }, text: 'Settings are open.', chips: null };
+    }
+    return { think: 'Not sure what they want. Offer the main capabilities as chips rather than guessing.', text: 'I can help with todos, notes, reminders and short rewrites. Try one of these:', chips: ['todo:list', 'note:list', 'reminder:add', 'text:rewrite'] };
+  }
+
+  planAdd(what) {
+    const tid = Date.now();
+    return {
+      cap: 'todo:add',
+      think: 'Add “' + what + '” as a todo for today with todo_add.',
+      tool: { name: 'todo_add', label: 'Adding todo…', scope: 'todos', bus: 'todo.added', args: { text: what, due: 'today' }, result: { id: tid }, run: () => this.setState((s) => ({ todos: [{ id: tid, text: what, due: 'today', done: false }].concat(s.todos) })) },
+      text: 'Added to today.',
+      card: { kind: 'action', body: 'Todo · ' + what, undo: { type: 'todo', id: tid } },
+      chips: ['todo:list', 'reminder:add', 'todo:plan']
+    };
+  }
+
+  // ---------- fragment actions (applied directly, never wait for the model) ----------
+  toggleTodo(id) {
+    const t = this.state.todos.find((x) => x.id === id);
+    if (!t) return;
+    this.setState((s) => ({ todos: s.todos.map((x) => (x.id === id ? Object.assign({}, x, { done: !x.done }) : x)) }));
+    this.pushCtx(t.done ? 'todo.reopened' : 'todo.completed', t.text);
+  }
+  deleteTodo(id) {
+    const t = this.state.todos.find((x) => x.id === id);
+    if (!t) return;
+    this.setState((s) => ({ todos: s.todos.filter((x) => x.id !== id) }));
+    this.pushCtx('todo.deleted', t.text);
+    this.showToast('todo', 'Deleted “' + t.text + '”', () => { this.setState((s) => ({ todos: s.todos.concat(t) })); this.pushCtx('todo.restored', t.text); });
+  }
+  addTodoDirect() {
+    const v = this.state.todoDraft.trim();
+    if (!v) return;
+    this.setState((s) => ({ todos: [{ id: Date.now(), text: v, due: 'today', done: false }].concat(s.todos), todoDraft: '' }));
+    this.pushCtx('todo.added', v);
+  }
+  fireReminder() {
+    const r = this.state.reminders.find((x) => !x.fired) || null;
+    if (!r) { this.flashHint('No reminders left to fire'); return; }
+    this.setState((s) => ({
+      reminders: s.reminders.map((x) => (x.id === r.id ? Object.assign({}, x, { fired: true }) : x)),
+      notif: { title: r.title, body: r.time }, pulse: true,
+      agentChips: s.busy ? s.agentChips : null
+    }));
+    this.once('notif', 6000, () => this.setState({ notif: null }));
+    this.once('pulse', 1500, () => this.setState({ pulse: false }));
+  }
+
+  saveKeyNow() {
+    const v = this.state.keyDraft.trim();
+    if (v.length < 4) { this.setState({ keyErr: 'Paste the key from platform.deepseek.com.' }); return; }
+    this.setState({ setup: true, keyErr: '', keyTail: v.slice(-4), keyDraft: '' });
+  }
+
+  // ---------- render helpers ----------
+  evTone(e) { return e.type === 'think' ? 'lilac' : e.type === 'hook' ? 'hookc' : e.type === 'text' ? 'inkc' : e.type === 'settle' ? (e.status === 'err' ? 'tomato' : 'mint') : (e.tone || 'lilac'); }
+  findEv(turnId, evId) { const t = this.state.turns.find((x) => x.id === turnId); return t ? t.events.find((e) => e.id === evId) : null; }
+  json(v) { try { return JSON.stringify(v, null, 2); } catch (e) { return String(v); } }
+  fmtDur(ms) { return ms == null ? '' : ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms'; }
+  openDetail(target) { this.setState({ detail: target }); this.openWin('detail', target.from || 'trace'); }
+
+  // ---------- render ----------
+  renderVals() {
+    const s = this.state;
+    const sw = (on) => 'sw' + (on ? ' on' : '');
+    const od = this.overdue(s);
+    const badge = od + s.reminders.filter((r) => r.fired).length;
+    const caps = this.caps();
+    const TOOLS = this.tools();
+    const HOOKS = this.hooks();
+
+    const chipIds = s.setup ? (s.agentChips || this.rank()) : [];
+    const chips = chipIds.filter((id) => caps[id]).slice(0, 4).map((id, i) => {
+      const c = caps[id];
+      return { id, label: c.label(s), isAsk: c.kind === 'ask', isOpen: c.kind === 'open', cls: 'chip ' + c.kind + ' ' + this.toneOfApp(c.app), delay: 120 + i * 75, onClick: () => this.useChip(id) };
+    });
+
+    const statusText = s.offline ? 'Offline' : s.busy ? (s.status === 'waiting' ? 'Waiting for you' : s.status === 'streaming' ? 'Replying' : 'Thinking') : 'Ready';
+    const statusLine = s.status === 'thinking' ? 'Thinking…' : s.status === 'tool' ? s.toolLabel : s.status === 'waiting' ? 'Waiting for your confirmation…' : '';
+
+    const turnById = {};
+    s.turns.forEach((t) => { turnById[t.id] = t; });
+    const msgs = s.msgs.map((m) => {
+      const c = m.card || {};
+      const ctx = m.ctx || [];
+      const tr = m.turn ? turnById[m.turn] : null;
+      return {
+        id: m.id, text: m.text, isUser: m.role === 'user', isAgent: m.role === 'agent',
+        hasCtx: m.role === 'user' && ctx.length > 0, ctxDots: ctx.map((k) => ({ tone: this.toneOfEvent(k) })),
+        ctxLabel: 'Sent with ' + ctx.length + ' app event' + (ctx.length === 1 ? '' : 's'),
+        hasText: !!m.text, shownText: m.text ? m.text.slice(0, m.shown) : '', streaming: !!m.streaming,
+        hasBullets: !!(m.bullets && m.bullets.length), bullets: m.bullets || [],
+        cResult: c.kind === 'result', cAction: c.kind === 'action', cConfirm: c.kind === 'confirm',
+        cTitle: c.title || '', cBody: c.body || '', cItems: c.items || [],
+        cPending: c.state === 'pending', cConfirmed: c.state === 'confirmed', cCancelled: c.state === 'cancelled',
+        confirmLabel: 'Delete ' + (c.ids ? c.ids.length : ''),
+        canUndo: !!c.undo && !c.undone, undone: !!c.undone,
+        copyLabel: s.copied === m.id ? 'Copied' : 'Copy',
+        hasTrace: m.role === 'agent' && !m.streaming && !!tr,
+        traceLabel: tr ? (tr.done ? tr.events.length + ' steps · ' + this.fmtDur(tr.total) : tr.events.length + ' steps · running') : '',
+        onTrace: () => { this.setState({ traceTurn: m.turn }); this.openWin('trace'); },
+        onCopy: () => this.copyCard(m.id, c.body || ''),
+        onUndo: () => this.undoCard(m.id),
+        onConfirm: () => this.resolveConfirm(m.id, true),
+        onCancel: () => this.resolveConfirm(m.id, false)
+      };
+    });
+
+    // trace
+    const turn = (s.traceTurn && turnById[s.traceTurn]) || s.turns[s.turns.length - 1] || null;
+    const tIdx = turn ? s.turns.indexOf(turn) : -1;
+    const det = s.detail;
+    const trRows = turn ? turn.events.map((e) => {
+      const tone = this.evTone(e);
+      const sel = det && det.turn === turn.id && det.ev === e.id;
+      return {
+        cls: 'ev ' + tone + ' ' + e.status + (sel ? ' sel' : ''),
+        typeLabel: { hook: 'HOOK', think: 'THINK', tool: 'TOOL CALL', text: 'REPLY', settle: e.status === 'err' ? 'STOPPED' : 'DONE' }[e.type],
+        name: e.type === 'tool' ? e.name + '()' : e.name,
+        isThink: e.type === 'think', thinkText: e.type === 'think' ? (e.text || '').slice(0, e.shown || 0) : '',
+        dur: e.status === 'run' ? 'running' : e.status === 'wait' ? 'waiting' : this.fmtDur(e.dur),
+        open: () => this.openDetail({ turn: turn.id, ev: e.id, from: 'trace' })
+      };
+    }) : [];
+
+    // tools & hooks list
+    const counts = {};
+    let lastCall = {};
+    s.turns.forEach((t) => t.events.forEach((e) => { if (e.type === 'tool' || e.type === 'hook') { counts[e.name] = (counts[e.name] || 0) + 1; lastCall[e.name] = { turn: t.id, ev: e.id }; } }));
+    const toolRows = Object.keys(TOOLS).map((name) => ({
+      name, desc: TOOLS[name].desc, destructive: !!TOOLS[name].destructive, count: counts[name] || 0,
+      cls: 'lrow ' + TOOLS[name].tone, cntCls: 'cnt' + (counts[name] ? ' hot' : ''),
+      open: () => this.openDetail({ tool: name, from: 'tools' })
+    }));
+    const hookRows = Object.keys(HOOKS).map((name) => ({
+      name, desc: HOOKS[name], count: counts[name] || 0, cls: 'lrow hookc', cntCls: 'cnt' + (counts[name] ? ' hot' : ''),
+      open: () => this.openDetail({ hook: name, from: 'tools' })
+    }));
+
+    // detail
+    let dt = { pillCls: 'pill ok', statusLabel: '', kind: '', full: '', hasDur: false, dur: '', hasCalls: false, calls: 0, hasDesc: false, desc: '', hasThought: false, thought: '', hasArgs: false, argsLabel: 'Arguments', args: '', hasResult: false, result: '', hasDiff: false, hasLast: false, tone: 'graph', title: 'Detail', crumb: '' };
+    if (det) {
+      if (det.ev) {
+        const e = this.findEv(det.turn, det.ev);
+        if (e) {
+          const st = { ok: ['pill ok', 'OK'], run: ['pill run', 'Running'], wait: ['pill wait', 'Waiting for user'], err: ['pill err', 'Failed'] }[e.status];
+          const prefix = e.type === 'tool' ? 'mcp__lite__' : '';
+          dt = Object.assign(dt, {
+            pillCls: st[0], statusLabel: st[1], kind: { hook: 'Hook', think: 'Thinking', tool: 'MCP tool call', text: 'Assistant text', settle: 'Turn end' }[e.type],
+            full: prefix + e.name, hasDur: e.dur != null, dur: this.fmtDur(e.dur),
+            hasThought: e.type === 'think', thought: e.text || '',
+            hasArgs: !!e.args, args: this.json(e.args), hasResult: e.result != null, result: this.json(e.result),
+            hasDiff: !!(e.before && e.after), tone: this.evTone(e), title: e.name, crumb: 'Trace › turn ' + (turnById[det.turn] ? turnById[det.turn].n : '') + ' › step'
+          });
+          if (dt.tone === 'inkc') dt.tone = 'graph';
+          dt.openDiff = () => { this.setState({ diff: { turn: det.turn, ev: det.ev } }); this.openWin('diff', 'detail'); };
+        }
+      } else if (det.tool) {
+        const T = TOOLS[det.tool];
+        dt = Object.assign(dt, { pillCls: 'pill ok', statusLabel: 'Registered', kind: 'MCP tool' + (T.destructive ? ' · destructive' : ''), full: 'mcp__lite__' + det.tool, hasCalls: true, calls: counts[det.tool] || 0, hasDesc: true, desc: T.desc, hasArgs: true, argsLabel: 'Input schema', args: this.json(T.schema), hasLast: !!lastCall[det.tool], tone: T.tone, title: det.tool, crumb: 'Tools & hooks › tool' });
+        dt.openLast = () => { const lc = lastCall[det.tool]; if (lc) this.openDetail({ turn: lc.turn, ev: lc.ev, from: 'tools' }); };
+      } else if (det.hook) {
+        dt = Object.assign(dt, { pillCls: 'pill ok', statusLabel: 'Active', kind: 'Host hook', full: det.hook, hasCalls: true, calls: counts[det.hook] || 0, hasDesc: true, desc: HOOKS[det.hook], hasLast: !!lastCall[det.hook], tone: 'hookc', title: det.hook.split(' · ').pop(), crumb: 'Tools & hooks › hook' });
+        dt.openLast = () => { const lc = lastCall[det.hook]; if (lc) this.openDetail({ turn: lc.turn, ev: lc.ev, from: 'tools' }); };
+      }
+    }
+
+    // diff
+    let df = { removed: 0, added: 0, changed: 0, hasChanged: false, before: [], after: [], scopeLabel: '', tone: 'graph', title: 'Before → After', crumb: '' };
+    if (s.diff) {
+      const e = this.findEv(s.diff.turn, s.diff.ev);
+      if (e && e.before && e.after) {
+        const bMap = {}, aMap = {};
+        e.before.forEach((r) => { bMap[r.id] = r.t; });
+        e.after.forEach((r) => { aMap[r.id] = r.t; });
+        let rm = 0, ad = 0, ch = 0;
+        const before = e.before.map((r) => { if (!(r.id in aMap)) { rm++; return { t: r.t, cls: 'drow rm' }; } if (aMap[r.id] !== r.t) { ch++; return { t: r.t, cls: 'drow chg' }; } return { t: r.t, cls: 'drow' }; });
+        const after = e.after.map((r) => (!(r.id in bMap) ? (ad++, { t: r.t, cls: 'drow add' }) : { t: r.t, cls: bMap[r.id] !== r.t ? 'drow chg' : 'drow' }));
+        df = { removed: rm, added: ad, changed: ch, hasChanged: ch > 0, before, after, scopeLabel: 'Snapshot of “' + e.scope + '” taken right before and right after mcp__lite__' + e.name + '.', tone: e.tone || 'graph', title: 'Before → After', crumb: 'Detail › ' + e.name };
+      }
+    }
+
+    // windows
+    const meta = {
+      todo: ['Todos', 'todo:list', 'tomato'], note: ['Notes', 'note:list', 'sun'], reminder: ['Reminders', 'reminder:list', 'blue'],
+      catalog: ['Everything', 'builtin:catalog', 'lilac'], settings: ['Settings', 'builtin:settings', 'lilac'],
+      trace: ['Trace', turn ? 'turn ' + turn.n + ' of ' + s.turns.length + ' · pi --mode rpc' : 'pi --mode rpc', 'graph'],
+      tools: ['Tools & hooks', 'Trace › list', 'graph'],
+      detail: [dt.title, dt.crumb || 'detail', dt.tone],
+      diff: [df.title, df.crumb || 'diff', df.tone]
+    };
+    const byType = {};
+    s.wins.forEach((w) => { byType[w.type] = w; });
+    const wins = s.wins.map((w) => ({
+      type: w.type, title: meta[w.type][0], sub: meta[w.type][1],
+      cls: 'win ' + meta[w.type][2] + (s.dragKey === w.type ? ' dragging' : '') + (s.arrange === 'stack' ? ' stacked' : ''),
+      x: Math.round(w.x), y: Math.round(w.y), w: Math.round(w.w), h: Math.round(w.h), zi: 40 + w.z, rot: w.rot || 0,
+      stacked: s.arrange === 'stack',
+      isTodo: w.type === 'todo', isNote: w.type === 'note', isReminder: w.type === 'reminder', isCatalog: w.type === 'catalog', isSettings: w.type === 'settings',
+      isTrace: w.type === 'trace', isTools: w.type === 'tools', isDetail: w.type === 'detail', isDiff: w.type === 'diff',
+      hasToast: !!(s.toast && s.toast.frag === w.type),
+      onClose: () => this.closeWin(w.type),
+      onFront: () => this.front(w.type),
+      onDragStart: (e) => this.dragStart(w.type, 'move', e),
+      onResizeStart: (e) => { if (e.stopPropagation) e.stopPropagation(); this.dragStart(w.type, 'size', e); }
+    }));
+    const links = [];
+    s.wins.forEach((b) => {
+      const a = b.parent ? byType[b.parent] : null;
+      if (!a) return;
+      let x1, y1, x2, y2;
+      const toRight = b.x >= a.x + a.w / 2;
+      if (toRight) { x1 = a.x + a.w; y1 = a.y + 46; x2 = b.x; y2 = b.y + 30; } else { x1 = a.x; y1 = a.y + 46; x2 = b.x + b.w; y2 = b.y + 30; }
+      if (Math.abs(b.y - (a.y + a.h)) < Math.abs(x2 - x1) * 0.2 || (b.y > a.y + a.h - 10 && Math.abs(b.x - a.x) < a.w)) { x1 = a.x + a.w / 2; y1 = a.y + a.h; x2 = b.x + b.w / 2; y2 = b.y; const cy = Math.max(30, Math.abs(y2 - y1) / 2); links.push({ d: 'M' + x1 + ' ' + y1 + ' C' + x1 + ' ' + (y1 + cy) + ' ' + x2 + ' ' + (y2 - cy) + ' ' + x2 + ' ' + y2, x1, y1, x2, y2 }); return; }
+      const c = Math.max(40, Math.abs(x2 - x1) / 2) * (toRight ? 1 : -1);
+      links.push({ d: 'M' + x1 + ' ' + y1 + ' C' + (x1 + c) + ' ' + y1 + ' ' + (x2 - c) + ' ' + y2 + ' ' + x2 + ' ' + y2, x1, y1, x2, y2 });
+    });
+
+    const tf = s.todoFilter;
+    const todoList = s.todos.filter((t) => (tf === 'today' ? t.due !== 'later' : tf === 'open' ? !t.done : t.done));
+    const todoRows = todoList.map((t) => ({
+      id: t.id, text: t.text, done: t.done, checked: t.done ? 'true' : 'false',
+      ckCls: 'ck' + (t.done ? ' on' : ''), textCls: 't-text' + (t.done ? ' done' : ''),
+      meta: t.done ? 'Done' : t.due === 'overdue' ? 'Overdue' : t.due === 'today' ? 'Today' : 'Later',
+      metaCls: 't-meta' + (!t.done && t.due === 'overdue' ? ' od' : ''),
+      onToggle: () => this.toggleTodo(t.id), onDelete: () => this.deleteTodo(t.id)
+    }));
+    const tcount = { today: s.todos.filter((t) => t.due !== 'later').length, open: s.todos.filter((t) => !t.done).length, done: s.todos.filter((t) => t.done).length };
+    const todoTabs = [['today', 'Today'], ['open', 'Open'], ['done', 'Done']].map(([k, l]) => ({ label: l + ' ' + tcount[k], cls: 'tab' + (tf === k ? ' sel' : ''), pick: () => this.setState({ todoFilter: k }) }));
+
+    const nq = s.noteQuery.toLowerCase();
+    const noteRows = s.notes.filter((n) => !nq || (n.title + ' ' + n.body).toLowerCase().includes(nq)).map((n) => ({ title: n.title, when: n.when, preview: n.body.split('\n')[0], open: () => this.setState({ noteOpen: n.id, noteCopied: false }) }));
+    const nd = s.notes.find((n) => n.id === s.noteOpen) || null;
+
+    const remRows = s.reminders.map((r) => ({
+      title: r.title, time: r.time, fired: r.fired, cancelLabel: r.fired ? 'Done' : 'Cancel',
+      onSnooze: () => { this.setState((st) => ({ reminders: st.reminders.map((x) => (x.id === r.id ? Object.assign({}, x, { fired: false, time: 'Snoozed · in 10 min' }) : x)) })); this.pushCtx('reminder.snoozed', r.title); },
+      onCancel: () => {
+        this.setState((st) => ({ reminders: st.reminders.filter((x) => x.id !== r.id) }));
+        this.pushCtx(r.fired ? 'reminder.done' : 'reminder.cancelled', r.title);
+        this.showToast('reminder', (r.fired ? 'Done: ' : 'Cancelled: ') + r.title, () => this.setState((st) => ({ reminders: [r].concat(st.reminders) })));
+      }
+    }));
+
+    const cq = s.catQuery.toLowerCase();
+    const groupsMap = {};
+    Object.keys(caps).forEach((id) => {
+      const c = caps[id];
+      const label = c.label(s);
+      if (cq && !(label + ' ' + c.app).toLowerCase().includes(cq)) return;
+      (groupsMap[c.app] = groupsMap[c.app] || []).push({ label, isOpen: c.kind === 'open', isAsk: c.kind === 'ask', kindLabel: c.kind === 'open' ? 'Opens' : 'Asks', onClick: () => this.useChip(id) });
+    });
+    const catGroups = Object.keys(groupsMap).map((name) => ({ name, tone: this.toneOfApp(name), items: groupsMap[name] }));
+
+    const ctxRows = s.ctx.map((e) => ({ kind: e.kind, text: e.text, tone: this.toneOfEvent(e.kind) }));
+
+    return {
+      rootCls: s.reduce ? 'reduce' : '',
+      // rail
+      scn1: () => { this.openPanel('tray'); },
+      scn2: () => { this.ensureSetup(); this.openPanel('tray'); this.later(300, () => this.send('hello')); },
+      scn3: () => { this.ensureSetup(); this.openPanel('tray'); this.later(300, () => this.send('What do I have to do today?')); },
+      scn4: () => { this.ensureSetup(); this.openPanel('tray'); this.later(300, () => this.send('Delete all finished todos')); },
+      scn5: () => { this.ensureSetup(); this.hidePanel(); this.later(200, () => this.fireReminder()); },
+      scn6: () => { this.ensureSetup(); this.openPanel('tray'); this.later(300, () => this.useChip('text:rewrite')); },
+      scn7: () => { this.ensureSetup(); this.openPanel('tray'); this.openWin('trace'); this.later(500, () => this.send('What do I have to do today?')); },
+      scn8: () => { this.ensureSetup(); this.openPanel('tray'); this.openWin('trace'); this.later(500, () => this.send('Delete all finished todos')); this.flashHint('Confirm in the chat, then click todo_delete() in the trace'); },
+      ctxRows, ctxEmpty: !ctxRows.length,
+      offlineSw: sw(s.offline), offlineStr: s.offline ? 'true' : 'false',
+      reduceSw: sw(s.reduce), reduceStr: s.reduce ? 'true' : 'false',
+      toggleOffline: () => { if (!s.offline && s.busy) this.abort(); this.setState({ offline: !s.offline, restarting: false }); },
+      toggleReduce: () => this.setState({ reduce: !s.reduce }),
+      reset: () => { this.clearTurn(); this.drag = null; this.setState(this.initial()); },
+      // desktop
+      onDesktop: () => { if (s.trayMenu) { this.setState({ trayMenu: false }); return; } if (s.panel) { this.hidePanel(); this.flashHint('Click reached the desktop: focus left Agent Lite, so the panel hid'); } },
+      onOtherApp: (e) => { if (e && e.stopPropagation) e.stopPropagation(); if (s.trayMenu) this.setState({ trayMenu: false }); if (s.panel) { this.hidePanel(); this.flashHint('Focus moved to another app, so the panel hid'); } },
+      trayCls: 'tray' + (s.panel || s.trayMenu ? ' on' : ''),
+      onTray: () => this.togglePanel('tray'),
+      onTrayMenu: (e) => { if (e && e.preventDefault) e.preventDefault(); this.setState({ trayMenu: !s.trayMenu }); },
+      trayMenu: s.trayMenu, ballState: s.ball ? 'On' : 'Off',
+      menuNew: () => { this.clearTurn(); this.setState({ msgs: [], busy: false, status: 'ready', agentChips: null, chipsVisible: true, trayMenu: false }); this.openPanel('tray'); },
+      menuSettings: () => { this.setState({ trayMenu: false }); this.openFrag('settings'); },
+      menuBall: () => this.setState({ ball: !s.ball, trayMenu: false }),
+      menuQuit: () => { this.setState({ trayMenu: false }); this.flashHint('Quit is disabled in the prototype'); },
+      badge, hasBadge: badge > 0,
+      // panel
+      panel: s.panel, panelCls: 'panel from-' + s.origin,
+      markCls: 'mark' + (s.busy ? ' busy' : ''),
+      statusCls: 'status' + (s.offline ? ' off' : ''), statusText,
+      modelShort: s.model === 'flash' ? 'V4 Flash' : 'V4 Pro',
+      traceBtnCls: 'icon-btn pulse-i' + (byType.trace ? ' on' : ''),
+      openTrace: () => { if (byType.trace) this.closeWin('trace'); else this.openWin('trace'); },
+      newChat: () => { this.clearTurn(); this.setState({ msgs: [], busy: false, status: 'ready', agentChips: null, chipsVisible: true, pendingAdd: false }); },
+      openSettings: () => this.openFrag('settings'),
+      offline: s.offline, restartLabel: s.restarting ? 'Restarting…' : 'Restart',
+      restart: () => { this.setState({ restarting: true }); this.once('restart', 1100, () => this.setState({ offline: false, restarting: false })); },
+      needSetup: !s.setup, keyDraft: s.keyDraft, keyErr: s.keyErr, hasKeyErr: !!s.keyErr,
+      onKeyDraft: (e) => this.setState({ keyDraft: e.target.value, keyErr: '' }),
+      onKeyKey: (e) => { if (e.key === 'Enter') this.saveKeyNow(); },
+      saveKey: () => this.saveKeyNow(),
+      showEmpty: s.setup && !s.msgs.length,
+      msgs,
+      showStatusLine: s.busy && !!statusLine, statusLine,
+      hasQueue: s.ctx.length > 0, queueDots: s.ctx.map((e) => ({ tone: this.toneOfEvent(e.kind) })),
+      placeholder: !s.setup ? 'Connect DeepSeek first' : s.offline ? 'Agent offline' : s.pendingAdd ? 'What should the todo say?' : 'Ask anything · Esc hides',
+      draft: s.draft,
+      onDraft: (e) => this.setState({ draft: e.target.value }),
+      onInputKey: (e) => { if (e.key === 'Enter' && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); this.send(this.state.draft); } else if (e.key === 'Escape') { this.hidePanel(); } },
+      sendDraft: () => this.send(this.state.draft),
+      sendDisabled: !s.draft.trim() || !s.setup || s.offline,
+      busy: s.busy, notBusy: !s.busy, abort: () => this.abort(),
+      showChips: s.setup && s.chipsVisible && !s.busy && !s.offline && chips.length > 0, chips,
+      // windows
+      wins, links, hasWins: s.wins.length > 0, winCount: s.wins.length + (s.wins.length === 1 ? ' window' : ' windows'),
+      dragMove: (e) => this.dragMoveNow(e), dragEnd: () => this.dragEndNow(),
+      tidyCls: s.arrange === 'auto' ? 'sel' : '', stackCls: s.arrange === 'stack' ? 'sel' : '',
+      tidy: () => this.setState((st) => ({ wins: this.tidyLayout(st.wins), arrange: 'auto' })),
+      stack: () => this.setState((st) => Object.assign(this.stackLayout(st.wins, st.ztop), { arrange: 'stack' })),
+      closeAll: () => this.setState({ wins: [], toast: null, arrange: 'auto' }),
+      // trace / tools / detail / diff
+      trHas: !!turn, trNone: !turn, trTitle: turn ? 'Turn ' + turn.n : '', trPrompt: turn ? turn.prompt : '',
+      trLive: !!turn && !turn.done, trDone: !!turn && turn.done, trTotal: turn ? this.fmtDur(turn.total) : '',
+      trNoPrev: tIdx <= 0, trNoNext: tIdx < 0 || tIdx >= s.turns.length - 1,
+      trPrev: () => { if (tIdx > 0) this.setState({ traceTurn: s.turns[tIdx - 1].id }); },
+      trNext: () => { if (tIdx >= 0 && tIdx < s.turns.length - 1) this.setState({ traceTurn: s.turns[tIdx + 1].id }); },
+      trRows,
+      openTools: () => this.openWin('tools', 'trace'),
+      toolRows, hookRows, dt, df,
+      // app windows
+      todoTabs, todoRows, todoEmpty: !todoRows.length, todoDraft: s.todoDraft,
+      onTodoDraft: (e) => this.setState({ todoDraft: e.target.value }),
+      onTodoKey: (e) => { if (e.key === 'Enter') this.addTodoDirect(); },
+      noteList: !nd, noteDetail: !!nd, noteRows, noteEmpty: !noteRows.length, noteQuery: s.noteQuery,
+      nd: nd || { title: '', when: '', body: '' },
+      onNoteQuery: (e) => this.setState({ noteQuery: e.target.value }),
+      noteBack: () => this.setState({ noteOpen: null }),
+      noteCopyLabel: s.noteCopied ? 'Copied' : 'Copy',
+      noteCopy: () => { try { if (nd && navigator.clipboard) navigator.clipboard.writeText(nd.body); } catch (e) {} this.setState({ noteCopied: true }); this.pushCtx('note.copied', nd ? nd.title : ''); },
+      noteDelete: () => {
+        if (!nd) return;
+        const n = nd;
+        this.setState((st) => ({ notes: st.notes.filter((x) => x.id !== n.id), noteOpen: null }));
+        this.pushCtx('note.deleted', n.title);
+        this.showToast('note', 'Deleted “' + n.title + '”', () => this.setState((st) => ({ notes: [n].concat(st.notes) })));
+      },
+      remRows, remEmpty: !remRows.length,
+      catGroups, catQuery: s.catQuery, onCatQuery: (e) => this.setState({ catQuery: e.target.value }),
+      keyStatus: s.setup ? 'Stored in Keychain · ••••' + (s.keyTail || 'demo') : 'Not set',
+      replaceKey: () => { this.setState({ setup: false, keyDraft: '' }); this.closeWin('settings'); },
+      modelId: s.model === 'flash' ? 'deepseek-v4-flash' : 'deepseek-v4-pro',
+      segFlash: s.model === 'flash' ? 'sel' : '', segPro: s.model === 'pro' ? 'sel' : '',
+      pickFlash: () => this.setState({ model: 'flash' }), pickPro: () => this.setState({ model: 'pro' }),
+      segLow: s.thinking === 'low' ? 'sel' : '', segOff: s.thinking === 'off' ? 'sel' : '',
+      pickLow: () => this.setState({ thinking: 'low' }), pickOff: () => this.setState({ thinking: 'off' }),
+      ballSw: sw(s.ball), ballStr: s.ball ? 'true' : 'false', toggleBall: () => this.setState({ ball: !s.ball }),
+      loginSw: sw(s.login), loginStr: s.login ? 'true' : 'false', toggleLogin: () => this.setState({ login: !s.login }),
+      toastText: s.toast ? s.toast.text : '',
+      toastUndo: () => { if (s.toast && s.toast.undo) s.toast.undo(); this.setState({ toast: null }); },
+      // ball, notification, hint
+      ball: s.ball, ballCls: 'ball' + (s.pulse ? ' pulse' : ''), ballMarkCls: 'mark' + (s.busy ? ' busy' : ''),
+      onBall: () => this.togglePanel('ball'),
+      hasNotif: !!s.notif, notifTitle: s.notif ? s.notif.title : '', notifBody: s.notif ? s.notif.body : '',
+      onNotif: () => { this.setState({ notif: null }); this.openPanel('tray'); },
+      hasHint: !!s.hint, hint: s.hint
+    };
+  }
+}
+</script>
+</body>
+</html>

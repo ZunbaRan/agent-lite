@@ -1,0 +1,85 @@
+# Agent Lite app — notes for contributors
+
+The plan is `../MVP_PLAN.md`; spike results are in `SPIKES.md`.
+
+## Commands
+
+```sh
+go tool mygo dev                      # run in dev mode
+AGENT_LITE_FAKE=1 go tool mygo dev    # run the UI with a fake agent (no key, no Pi)
+go tool mygo vet .                    # stored build values, goroutine captures
+CGO_ENABLED=0 go test ./...           # all tests
+go test -race ./internal/...          # race checks
+go test ./internal/shell -count=5     # UI tests must be stable
+PI_BIN=<path to pinned pi> go test ./internal/agent/pi   # real Pi against a fake model on 127.0.0.1
+GOOS=windows go build ./...           # Windows must compile
+go tool mygo build                    # build/darwin-arm64: Agent Lite.app and a DMG
+```
+
+Development overrides (environment):
+
+- `AGENT_LITE_DATA=<dir>`: keep data, logs, Pi runtime and sessions in `<dir>` instead of `~/Library/Application Support/Agent Lite`.
+- `AGENT_LITE_PI_BIN=<path>`: use this Pi binary instead of the app's own install. The version check still applies.
+- `AGENT_LITE_FAKE=1`: the fake agent echoes prompts. It never reads the keychain.
+- `AGENT_LITE_DEMO=cards|lite|stow|group|manage|agent`: opens three cards at launch in that state, to look at the real windows.
+- `AL_SNAP=<dir> go test ./internal/shell -run TestSnapshots`: draws every surface to PNGs without windows, to compare with the prototype.
+
+## Layout
+
+| Package | What |
+|---|---|
+| `main.go` | Wiring: folders, keychain, the pinned Pi, the MCP server, `SYSTEM.md` and `mcp.json` |
+| `internal/apps` | Todos, notes, reminders, timers, clipboard history, snippets, Today. Plain Go |
+| `internal/quick` | Local answers: math, units, time zones, dates |
+| `internal/capability` | The registry and the chip ranker |
+| `internal/card` | Card schema v0 |
+| `internal/bus` | Events and the context queue |
+| `internal/agent` | The `Backend` interface and a fake; `agent/pi` is the Pi RPC client and supervisor |
+| `internal/mcpserver` | The local MCP server and every tool |
+| `internal/shell` | Tray, ball and petals, shortcuts, panel (`panel.go`, chips in `chips.go`, suggestions in `suggest.go`), Lite capsule (`lite.go`), the card frame and bodies (`cardframe.go`, `fragviews.go`), the dock, shelf, groups, piles and Manage (`cards.go`, `layout.go`, `piles.go`, `manage.go`), the trace (`trace.go`, `tracecards.go`), the agent on the cards (`agentfx.go`), the hint (`hint.go`), motion (`anim.go`), scheduler, clipboard watcher |
+| `internal/macos` | purego shims: pasteboard change count, front app, window level, window bounds |
+| `internal/theme` | The prototype's "Pieces" look: tokens, tones per app, fonts (Inter, Bricolage Grotesque, OFL), the four-dot mark |
+| `spikes/` | `pimcp` (S3–S5) and `clipwatch` (S9, S10) |
+
+## Rules
+
+- **No reading the clipboard history.** The agent never gets a tool that
+  reads it. Fragment summaries for the clipboard give counts only.
+  `TestToolList` and `TestClipFragmentSummaryHasNoContent` guard this.
+- **The API key** lives in the keychain only. It goes to Pi through the
+  child's environment. It is never logged, written to a file, or shown.
+- **Main thread.** Shell state is touched on the main thread only. From
+  goroutines, use `s.onMain` or `win.Update`.
+- **Keys.** A container whose siblings come and go needs a key (`c.Key(…)`),
+  or the input after it loses focus. See the composer in `panel.go`.
+- **Native calls from goroutines** go through `macos.pool`, which locks the
+  OS thread until the autorelease pool drains (draining on another thread
+  crashed the app within seconds). AppKit state such as the front app is
+  read on the main thread (`mygo.RunOnMain`).
+- **Look.** The prototype (`prototype/tags/`, and the live artifact) is
+  the spec: sizes, colors and motion come from its CSS. Every view sets
+  `theme.Pieces()`. Use the helpers in `shell/style.go`, one per prototype
+  class (`btnEl`, `mini`, `iconBtn`, `field`, `tabs`, `seg`, `sw`, `kbd`,
+  `lab`, `fine`, `cardBox`, `statusPill`), `toneOf(id)`, and the curves and
+  poses in `anim.go` (`curveSpring` is the prototype's `--spring`), not
+  stock widgets or ad-hoc colors.
+- **Every tool goes through `BeforeTool`** (mcpserver). It names the card
+  the tool touches (`toolInfo`), snapshots its items for Before → After,
+  yields while the user's pointer is on that card, and marks the rows it
+  wrote. A new app's tools need a case in `toolApp` and `snapshot`.
+- **No screen calls without windows.** Tests run without an app; anything
+  that asks `mygo.Screen` must check `s.panel == nil` first, or it blocks
+  forever (see `cardArea`).
+- **Idle views draw no frames.** Animate (`c.After`, `Loop`) only while
+  something moves (a turn, a timer, the open capsule's ring); a view that
+  always asks for frames also hangs `ui.Tester`, so the capsule's idle ring
+  turns only with windows (`s.panel != nil`).
+- **Covered windows don't redraw.** Cards on the bottom layer under an app
+  keep their last frame until they show again; screenshots of them are
+  blank until then.
+- **Windows that hide instead of closing** must let a quit through.
+  `s.quitting` is set in `OnBeforeQuit`.
+- **Testing.** Follow `../mygo-cloudmusic/AGENTS.md`: test behavior, not
+  labels or defaults. Don't copy code from mygo-cloudmusic (AGPL).
+- **Pins.** MyGo v0.7.4, Pi 1.4.0, go-sdk v1.8.0. A new dependency version
+  must be at least 7 days old.

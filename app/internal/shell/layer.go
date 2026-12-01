@@ -1,0 +1,158 @@
+package shell
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"agentlite/internal/macos"
+)
+
+// Cards on the bottom layer (PROTOTYPE_V4 §3): the cards sit just above
+// the desktop icons, under every app window. The ball, the capsule, the
+// panel, the dock and the shelf stay on top. In Tidy, cards move out of
+// the way of app windows; an app over all of them sends them to the shelf
+// as "no room", and they come back when it moves away.
+
+func (s *Shell) bottomLayer() bool { return s.settings.get().CardsLayer != "floating" }
+
+// toLayer puts a card's window where it belongs: on the bottom layer as
+// a card, floating as a pill on the shelf (the shelf is chrome, like the
+// dock, so a pill under an app can still be clicked). Call it after each
+// show.
+func (s *Shell) toLayer(w *mygo.Window) {
+	if w == nil {
+		return
+	}
+	bottom := s.bottomLayer()
+	for _, f := range s.frags.open {
+		if f.win == w && (f.stowed || f.autoStow) {
+			bottom = false
+		}
+	}
+	mygo.RunOnMain(func() {
+		h := w.NativeHandle()
+		switch {
+		case h == 0:
+		case bottom:
+			macos.SetBottomLayer(h)
+		default:
+			macos.SetFloatLayer(h)
+		}
+	})
+}
+
+// relayer puts every card where the setting says (it changed).
+func (s *Shell) relayer() {
+	for _, f := range s.frags.open {
+		if f.win != nil && f.win.IsVisible() {
+			s.toLayer(f.win)
+		}
+	}
+}
+
+// appWindows lists other apps' ordinary windows, front to back: bounds and
+// the app's name only (spike S9: no titles, no contents).
+func appWindows() ([]rect, []string) {
+	self := os.Getpid()
+	var out []rect
+	var names []string
+	for _, w := range macos.WindowBounds() {
+		if w.PID == self || w.Layer != 0 || w.W < 80 || w.H < 60 {
+			continue
+		}
+		out = append(out, rect{X: int(w.X), Y: int(w.Y), Width: int(w.W), Height: int(w.H)})
+		names = append(names, w.Owner)
+	}
+	return out, names
+}
+
+// watchApps checks other apps' windows a few times a second while cards
+// are tidied on the bottom layer, and lays the cards out again when they
+// moved (PROTOTYPE_V4: every 220 ms while you drag). When the app stops
+// moving, a hint says what happened: "2 cards made room for Safari".
+func (s *Shell) watchApps() {
+	go func() {
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		var last string
+		moved, by := 0, ""
+		for range tick.C {
+			var active bool
+			s.panel.Update(func() {
+				st := s.settings.get()
+				active = len(s.frags.open) > 0 && st.Arrange == "tidy" && st.MakeRoom && s.bottomLayer()
+			})
+			if !active {
+				if last != "" {
+					last, moved = "", 0
+					s.panel.Update(func() { s.frags.apps = nil; s.arrange() })
+				}
+				continue
+			}
+			apps, names := appWindows()
+			sig := fmt.Sprint(apps)
+			if sig == last {
+				if moved > 0 {
+					n, who := moved, by
+					moved, by = 0, ""
+					s.panel.Update(func() {
+						msg := countWord(n, "card", "cards") + " made room"
+						if who != "" {
+							msg += " for " + who
+						}
+						s.showHint(msg)
+					})
+				}
+				continue
+			}
+			first := last == ""
+			last = sig
+			s.panel.Update(func() {
+				before := s.autoStowedCount()
+				old := map[string]rect{}
+				for _, f := range s.frags.open {
+					if f.placed != nil && s.showing(f) {
+						old[f.inst] = *f.placed
+					}
+				}
+				s.frags.apps, s.frags.appNames = apps, names
+				s.arrange()
+				if after := s.autoStowedCount(); after != before {
+					s.usage.log("cards_make_room", map[string]any{"no_room": after})
+				}
+				if first {
+					return
+				}
+				for _, f := range s.frags.open {
+					o, ok := old[f.inst]
+					if !ok || f.placed == nil || *f.placed == o {
+						continue
+					}
+					moved++
+					for i, a := range apps {
+						if by == "" && rectsOverlap(o, a) {
+							by = names[i]
+						}
+					}
+				}
+			})
+		}
+	}()
+}
+
+func rectsOverlap(a, b rect) bool {
+	return a.X < b.X+b.Width && b.X < a.X+a.Width && a.Y < b.Y+b.Height && b.Y < a.Y+a.Height
+}
+
+// liveApps returns the app windows to avoid now.
+func (s *Shell) liveApps() []rect {
+	st := s.settings.get()
+	if !st.MakeRoom || !s.bottomLayer() || st.Arrange != "tidy" {
+		return nil
+	}
+	return slices.Clone(s.frags.apps)
+}

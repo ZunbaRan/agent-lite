@@ -1,0 +1,63 @@
+// Package agent defines the Backend the chat talks to (plan §6.4). The Pi
+// adapter lives in agent/pi; Fake is a scripted backend for tests and for
+// running the UI without a model.
+package agent
+
+// Status is the agent's process state.
+type Status string
+
+const (
+	Starting Status = "starting"
+	Ready    Status = "ready"
+	Busy     Status = "busy" // a run is going
+	Offline  Status = "offline"
+)
+
+// EventKind names an Event.
+type EventKind string
+
+const (
+	TextDelta  EventKind = "text_delta"  // Text holds the new text
+	ThinkDelta EventKind = "think_delta" // Text holds new reasoning text
+	ToolStart  EventKind = "tool_start"  // Tool, ToolID, Args (JSON)
+	ToolEnd    EventKind = "tool_end"    // Tool, ToolID, Result, IsError
+	TurnDone   EventKind = "turn_done"   // the run settled; Aborted says how
+	Error      EventKind = "error"       // Text: a message for the user
+	Retrying   EventKind = "retrying"    // Text: why
+	StatusChg  EventKind = "status"      // Status
+)
+
+// Event is something the agent did.
+type Event struct {
+	Kind    EventKind
+	Text    string
+	Tool    string
+	ToolID  string // pairs a ToolStart with its ToolEnd
+	Args    string // the tool's arguments, JSON (ToolStart)
+	Result  string // the tool's result text, cut short (ToolEnd)
+	IsError bool
+	Aborted bool
+	Status  Status
+}
+
+// Backend runs the agent. Methods may be called from any goroutine; events
+// arrive on the channel from Events in order.
+type Backend interface {
+	// Prompt sends a message. While a run is going it is queued as a
+	// follow-up.
+	Prompt(text string) error
+	// Abort stops the current run.
+	Abort() error
+	// NewSession starts a new conversation.
+	NewSession() error
+	// SetModel switches the model and thinking level.
+	SetModel(model, thinking string) error
+	// Events streams what the agent does.
+	Events() <-chan Event
+	// Status reports the current state.
+	Status() Status
+	// Restart restarts a backend that went offline.
+	Restart() error
+	// Close stops the backend.
+	Close() error
+}

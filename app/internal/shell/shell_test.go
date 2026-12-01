@@ -1,0 +1,433 @@
+package shell
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/agent"
+	"agentlite/internal/apps"
+	"agentlite/internal/bus"
+	"agentlite/internal/capability"
+	"agentlite/internal/card"
+	"agentlite/internal/mcpserver"
+	"agentlite/internal/store"
+)
+
+type env struct {
+	s    *Shell
+	fake *agent.Fake
+	data *apps.Data
+	now  *time.Time
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	dir, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 11, 10, 14, 0, 0, 0, sh)
+	data, err := apps.Open(dir, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := agent.NewFake()
+	s, err := New(Options{Data: data, Registry: capability.New(), Bus: bus.New(), Backend: fake, Dir: dir, HasKey: true, PiOK: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &env{s: s, fake: fake, data: data, now: &now}
+}
+
+// pump applies the fake agent's events until the turn is done.
+func (e *env) pump(t *testing.T) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-e.fake.Events():
+			e.s.applyEvent(ev)
+			if ev.Kind == agent.TurnDone {
+				return
+			}
+		case <-deadline:
+			t.Fatal("turn never finished")
+		}
+	}
+}
+
+// settle lets entrances finish, then builds a frame so that what the
+// tester finds is where it now shows (poses move without a rebuild).
+func settle(tt *ui.Tester) {
+	tt.Advance(2 * time.Second)
+	tt.Frame()
+}
+
+func TestFirstRunChips(t *testing.T) {
+	e := newEnv(t)
+	tt := ui.NewTester(e.s.chipsView, chipsW+2*chipsPad, 200)
+	for _, l := range []string{"What can you do?", "Add a todo", "Remind me in 10 minutes", "Clipboard history"} {
+		if !tt.HasText(l) {
+			t.Errorf("missing starter chip %q; texts %q", l, tt.Texts())
+		}
+	}
+}
+
+func TestOpenChipOpensFragmentWithoutModel(t *testing.T) {
+	e := newEnv(t)
+	tt := ui.NewTester(e.s.chipsView, chipsW+2*chipsPad, 200)
+	settle(tt) // the chips are dealt in first
+	if err := tt.Click("Clipboard history"); err != nil {
+		t.Fatal(err)
+	}
+	if f := e.s.frags.byID("clip:history"); f == nil {
+		t.Fatal("fragment not open")
+	}
+	if len(e.fake.Prompts) != 0 {
+		t.Error("open chip called the model")
+	}
+	if !strings.Contains(e.s.bus.Take(*e.now), "user sees clip:history") {
+		t.Error("open not in context queue")
+	}
+}
+
+func TestCardLimitClosesOldest(t *testing.T) {
+	e := newEnv(t)
+	ids := []string{"todo:list", "note:list", "reminder:list", "timer:list", "clip:history", "snippet:list",
+		"today:brief", "builtin:catalog", "builtin:settings", "builtin:windows"}
+	for _, id := range ids {
+		e.s.openFragment(id, nil, "test")
+	}
+	// Opening one already open brings it forward, no duplicate.
+	e.s.openFragment("timer:list", map[string]string{"query": "x"}, "test")
+	if len(e.s.frags.open) != len(ids) {
+		t.Fatalf("open %d, want %d", len(e.s.frags.open), len(ids))
+	}
+	for i := 0; len(e.s.frags.open) < MaxFragments; i++ {
+		e.s.openFragment(fmt.Sprint("x:", i), nil, "test")
+	}
+	e.s.openFragment("x:last", nil, "test")
+	if len(e.s.frags.open) != MaxFragments || e.s.frags.byID("todo:list") != nil {
+		t.Errorf("past the limit the oldest should close; open %v", e.s.frags.instances())
+	}
+}
+
+func TestStowAndRestore(t *testing.T) {
+	e := newEnv(t)
+	e.s.openFragment("todo:list", nil, "test")
+	e.s.openFragment("note:list", nil, "test")
+	e.s.stowAll()
+	if e.s.stowedCount() != 2 {
+		t.Fatalf("stowed %d", e.s.stowedCount())
+	}
+	// While everything is stowed, a card the agent opens goes to the shelf
+	// marked new; one the user opens comes out.
+	a := e.s.openFragment("reminder:list", nil, "agent")
+	if !a.stowed || !a.fresh {
+		t.Errorf("agent card stowed=%v fresh=%v", a.stowed, a.fresh)
+	}
+	u := e.s.openFragment("timer:list", nil, "chip")
+	if u.stowed {
+		t.Error("the user's card went to the shelf")
+	}
+	e.s.restoreCard(a)
+	if a.stowed || a.fresh || e.s.stowedCount() != 2 {
+		t.Errorf("restore one: stowed=%v fresh=%v count=%d", a.stowed, a.fresh, e.s.stowedCount())
+	}
+	e.s.restoreAll()
+	if e.s.stowedCount() != 0 {
+		t.Errorf("after restore, %d stowed", e.s.stowedCount())
+	}
+}
+
+func TestHiddenGroupKeepsItsCards(t *testing.T) {
+	e := newEnv(t)
+	todo := e.s.openFragment("todo:list", nil, "test")
+	clip := e.s.openFragment("clip:history", nil, "test")
+	e.s.focusGroup("tools")
+	if e.s.showing(todo) || !e.s.showing(clip) {
+		t.Errorf("focus tools: todo showing %v, clip showing %v", e.s.showing(todo), e.s.showing(clip))
+	}
+	// Opening a card of a hidden group shows its group again.
+	e.s.openFragment("todo:list", nil, "chip")
+	if !e.s.showing(todo) {
+		t.Error("todo still hidden")
+	}
+	e.s.moveToGroup(clip, "personal")
+	if e.s.groupOf(clip) != "personal" {
+		t.Error("move to group")
+	}
+}
+
+func TestLiteSuggestionsThenCards(t *testing.T) {
+	e := newEnv(t)
+	e.s.lite.focus = true // the capsule opens focused
+	tt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 640)
+	settle(tt) // the capsule springs out of the ball first
+	// Empty: the suggestions, each with its reason.
+	if !tt.HasText("Add a todo") || !tt.HasText("try it") || !tt.HasText("SUGGESTED FOR RIGHT NOW") {
+		t.Fatalf("suggestions missing: %q", tt.Texts())
+	}
+	// Typing narrows them, and offers to complete the first match.
+	tt.Type("Remind")
+	tt.Frame()
+	if tt.HasText("Add a todo") || !tt.HasText(" me in 10 minutes") {
+		t.Errorf("typing should filter suggestions: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if e.s.chat.input != "Remind me in 10 minutes" {
+		t.Errorf("Tab should complete the ghost text; input %q", e.s.chat.input)
+	}
+	e.s.chat.input = ""
+	// Four questions: the newest whole, two older as a line, the first gone.
+	for _, q := range []string{"first question", "second question", "third question", "fourth question"} {
+		e.s.chat.input = q
+		e.s.liteSubmit(false)
+		e.pump(t)
+	}
+	tt.Frame()
+	all := strings.Join(tt.Texts(), " | ")
+	if strings.Contains(all, "first question") || !strings.Contains(all, "second question") || !strings.Contains(all, "fourth question") {
+		t.Errorf("cards: %q", all)
+	}
+	if tt.HasText("Add a todo") {
+		t.Error("suggestions should give way to the cards")
+	}
+	settle(tt)
+	// Dismiss empties it, as a new opening does.
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if strings.Contains(strings.Join(tt.Texts(), " "), "fourth question") {
+		t.Error("clear left the cards")
+	}
+}
+
+func TestSendShowsReplyAndContext(t *testing.T) {
+	e := newEnv(t)
+	e.s.bus.Publish(bus.Event{Name: "todo:item:completed", Text: `user completed todo "Send invoice"`})
+	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	tt.Click("Message")
+	tt.Type("hello")
+	tt.Key(0, ui.KeyEnter)
+	e.pump(t)
+	tt.Frame()
+	if len(e.fake.Prompts) != 1 {
+		t.Fatalf("prompts %v", e.fake.Prompts)
+	}
+	p := e.fake.Prompts[0]
+	if !strings.HasPrefix(p, "[context]\n- now: Tue 2026-11-10 14:00 +08:00\n- user completed todo") || !strings.HasSuffix(p, "hello") {
+		t.Errorf("prompt %q", p)
+	}
+	if !tt.HasText("hello") {
+		t.Error("user message missing")
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), " "), "You said") {
+		t.Errorf("reply missing: %q", tt.Texts())
+	}
+}
+
+func TestQuickAnswerCopiesWithoutModel(t *testing.T) {
+	e := newEnv(t)
+	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	tt.Click("Message")
+	tt.Type("1280*0.85")
+	tt.Frame()
+	if !tt.HasText("= 1,088") {
+		t.Fatalf("no answer; texts %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	if e.s.testClipboard != "1088" {
+		t.Errorf("copied %q", e.s.testClipboard)
+	}
+	if len(e.fake.Prompts) != 0 {
+		t.Error("quick answer called the model")
+	}
+}
+
+func TestConfirmCancelChangesNothing(t *testing.T) {
+	e := newEnv(t)
+	added, _, _ := e.data.Todos.Add(apps.NewTodo{Title: "a"})
+	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	result := make(chan bool, 1)
+	go func() {
+		result <- e.s.confirm(context.Background(), mcpserver.ConfirmRequest{Title: "Delete 1 todo?", Items: []string{"a"}, Verb: "Delete"})
+	}()
+	// The confirm card is added from the handler goroutine; wait for it.
+	for i := 0; i < 100 && !tt.HasText("Delete 1 todo?"); i++ {
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if ok := <-result; ok {
+		t.Error("cancel confirmed")
+	}
+	tt.Frame()
+	if !tt.HasText("Cancelled · nothing changed") {
+		t.Error("no cancelled state")
+	}
+	if _, ok := e.data.Todos.Get(added[0].ID); !ok {
+		t.Error("todo gone")
+	}
+}
+
+func TestConfirmExpires(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if e.s.confirm(ctx, mcpserver.ConfirmRequest{Title: "x", Verb: "Delete"}) {
+		t.Error("timeout confirmed")
+	}
+	e.s.runQueued()
+	m := e.s.chat.msgs[len(e.s.chat.msgs)-1]
+	if m.confirm == nil || m.confirm.state != confirmExpired {
+		t.Error("not marked expired")
+	}
+}
+
+func TestUndoCard(t *testing.T) {
+	e := newEnv(t)
+	_, undo, _ := e.data.Todos.Add(apps.NewTodo{Title: "x"})
+	e.s.showCard(card.Card{Title: "Added a todo", Undo: undo})
+	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	if err := tt.Click("Undo"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.data.Todos.List(apps.FilterAll)); n != 0 {
+		t.Errorf("undo left %d", n)
+	}
+	if !tt.HasText("Undone") {
+		t.Error("not shown as undone")
+	}
+}
+
+func TestFreshCopyChip(t *testing.T) {
+	e := newEnv(t)
+	e.data.Clips.Add(apps.Captured{Text: "buy milk\ncall bank\nbook flights"})
+	e.s.rankChips()
+	if e.s.chat.chips[0].Label != "Make todos from copied text (3 lines)" {
+		t.Fatalf("first chip %q", e.s.chat.chips[0].Label)
+	}
+	tt := ui.NewTester(e.s.chipsView, chipsW+2*chipsPad, 200)
+	settle(tt)
+	tt.Click("Make todos from copied text (3 lines)")
+	if len(e.fake.Prompts) != 1 || !strings.Contains(e.fake.Prompts[0], "call bank") {
+		t.Errorf("prompt %v", e.fake.Prompts)
+	}
+}
+
+func TestTodoFragment(t *testing.T) {
+	e := newEnv(t)
+	f := e.s.openFragment("todo:list", nil, "test")
+	tt := ui.NewTester(f.view, fragW, fragH)
+	settle(tt) // the card swings open first
+	tt.Click("Add a todo")
+	tt.Type("call bank tomorrow 4pm")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	list := e.data.Todos.List(apps.FilterAll)
+	if len(list) != 1 || list[0].Title != "call bank" || !list[0].DueTime {
+		t.Fatalf("todos %+v", list)
+	}
+	// Today filter hides tomorrow's; Open shows it.
+	settle(tt)
+	if err := tt.Click("Open 1"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !tt.HasText("call bank") || !tt.HasText("Tomorrow 16:00") {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	if !strings.Contains(e.s.bus.Take(*e.now), `user added todo "call bank"`) {
+		t.Error("add not in context")
+	}
+}
+
+func TestClipFragmentSummaryHasNoContent(t *testing.T) {
+	e := newEnv(t)
+	e.data.Clips.Add(apps.Captured{Text: "tracking 1Z999AA1"})
+	e.data.Clips.Add(apps.Captured{Text: "other"})
+	f := e.s.openFragment("clip:history", map[string]string{"query": "tracking"}, "agent")
+	if sum := f.summary(); strings.Contains(sum, "1Z999") || !strings.HasPrefix(sum, "1 match") {
+		t.Errorf("summary %q", sum)
+	}
+	tt := ui.NewTester(f.view, fragW, fragH)
+	if !tt.HasText("tracking 1Z999AA1") || tt.HasText("other") {
+		t.Errorf("filtered view %q", tt.Texts())
+	}
+}
+
+func TestSnippetPlaceholders(t *testing.T) {
+	e := newEnv(t)
+	e.data.Snippets.Add("Delivery", "Hi {name}, it ships today.")
+	f := e.s.openFragment("snippet:list", nil, "test")
+	tt := ui.NewTester(f.view, fragW, fragH)
+	settle(tt)
+	tt.Click("Delivery")
+	settle(tt)
+	tt.Click("name")
+	tt.Type("Wang")
+	tt.Frame()
+	tt.Click("Copy")
+	if e.s.testClipboard != "Hi Wang, it ships today." {
+		t.Errorf("copied %q", e.s.testClipboard)
+	}
+}
+
+func TestTimerFragment(t *testing.T) {
+	e := newEnv(t)
+	f := e.s.openFragment("timer:list", nil, "test")
+	tt := ui.NewTester(f.view, fragW, fragH)
+	tt.Click("Focus 25")
+	tt.Frame()
+	if r := e.data.Timers.Running(); len(r) != 1 || r[0].Kind != apps.KindFocus {
+		t.Fatalf("running %v", r)
+	}
+	if !tt.HasText("25:00") {
+		t.Errorf("texts %q", tt.Texts())
+	}
+	if d, label, kind, ok := parseTimer("tea 4 min"); !ok || d != 4*time.Minute || label != "tea" || kind != apps.KindTimer {
+		t.Errorf("parse tea: %v %q %v %v", d, label, kind, ok)
+	}
+	if d, label, kind, ok := parseTimer("focus report"); !ok || d != apps.DefaultFocus || label != "report" || kind != apps.KindFocus {
+		t.Errorf("parse focus: %v %q %v %v", d, label, kind, ok)
+	}
+}
+
+func TestSetupCardBlocksSend(t *testing.T) {
+	dir, _ := store.Open(t.TempDir())
+	data, _ := apps.Open(dir, nil)
+	fake := agent.NewFake()
+	s, _ := New(Options{Data: data, Registry: capability.New(), Bus: bus.New(), Backend: fake, Dir: dir, HasKey: false, PiOK: true,
+		OnKey: func(k string) error { return nil }})
+	tt := ui.NewTester(s.PanelView, panelW, panelH)
+	if !tt.HasText("Connect DeepSeek") {
+		t.Fatalf("no setup card: %q", tt.Texts())
+	}
+	s.send("hello", "typed")
+	if len(fake.Prompts) != 0 {
+		t.Error("sent without a key")
+	}
+	tt.Click("DeepSeek API key")
+	tt.Type("sk-test-not-a-real-key-000000")
+	tt.Click("Save")
+	tt.Frame()
+	if tt.HasText("Connect DeepSeek") || !s.hasKey {
+		t.Error("setup card stayed")
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "sk-test") {
+			t.Error("key shown on screen")
+		}
+	}
+}

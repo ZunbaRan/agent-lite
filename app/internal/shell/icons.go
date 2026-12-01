@@ -1,0 +1,48 @@
+package shell
+
+import "github.com/egoist/mygo/ui"
+
+// The prototype's icons, as drawn there (16×16 stroke icons).
+func svgW(width string, body string) *ui.SVG {
+	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="` + width + `" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
+}
+
+func svg(body string) *ui.SVG { return svgW("1.7", body) }
+
+var (
+	// dock
+	iconTidy   = svg(`<rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/>`)
+	iconStack  = svg(`<path d="M3 5.5l5-2.5 5 2.5-5 2.5z"/><path d="M3 8.5l5 2.5 5-2.5"/><path d="M3 11.5l5 2.5 5-2.5"/>`)
+	iconGroup  = svg(`<rect x="1.5" y="5" width="5.5" height="8" rx="1.2"/><path d="M2.5 3.5h3.5M3 2h2.5"/><rect x="9" y="5" width="5.5" height="8" rx="1.2"/><path d="M10 3.5h3.5M10.5 2h2.5"/>`)
+	iconManage = svg(`<rect x="1.5" y="2.5" width="4" height="11" rx="1.2"/><rect x="6.5" y="2.5" width="4" height="11" rx="1.2"/><rect x="11.5" y="2.5" width="3" height="11" rx="1.2"/>`)
+	iconStow   = svg(`<path d="M2 10.5v2a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5v-2"/><path d="M8 2v8M5 7l3 3 3-3"/>`)
+	iconExpand = svgW("1.8", `<path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"/>`)
+
+	// panel header
+	iconPulse = svgW("1.7", `<path d="M1.5 8h3l2-5 3 10 2-5h3"/>`)
+	iconPlus  = svgW("1.8", `<path d="M8 3v10M3 8h10"/>`)
+	iconGear  = svgW("1.5", `<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>`)
+
+	// composer
+	iconSend = svgW("2", `<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>`)
+	iconStop = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor"/></svg>`))
+
+	// chips: open a window, or ask (a spark)
+	iconWindow = svgW("1.8", `<rect x="2" y="3" width="12" height="10" rx="2.5"/><path d="M2 6.5h12"/>`)
+	iconSpark  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"/></svg>`))
+
+	// cards
+	iconClose = svgW("2", `<path d="M4 4l8 8M12 4l-8 8"/>`)
+	iconCheck = svgW("2.6", `<path d="M3 8.5l3 3 7-7"/>`)
+	iconTick  = svgW("3", `<path d="M3 8.5l3 3 7-7"/>`)
+	iconTrash = svgW("1.6", `<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>`)
+	iconBack  = svgW("2.2", `<path d="M10 3L5 8l5 5"/>`)
+	iconNext  = svgW("2.2", `<path d="M6 3l5 5-5 5"/>`)
+	iconBell  = svgW("1.7", `<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3L4 11zM6.5 14h3"/>`)
+	iconRule  = svgW("1.7", `<path d="M3 2h8l2 2v10H3z M6 6h5M6 9h5"/>`)
+	iconGrow  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M11 4L4 11M11 8L8 11"/></svg>`))
+
+	// the agent's own pointer: a lime arrow with an ink outline
+	iconAgentArrow = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="22" height="24" viewBox="0 0 22 24"><path d="M3 2l15 9.2-6.6 1.5 3.9 7.4-3 1.6-3.9-7.5L3 18.6z" fill="#B4F03C" stroke="#17151C" stroke-width="2" stroke-linejoin="round"/></svg>`))
+	iconAgentWait  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="22" height="24" viewBox="0 0 22 24"><path d="M3 2l15 9.2-6.6 1.5 3.9 7.4-3 1.6-3.9-7.5L3 18.6z" fill="#FFC531" stroke="#17151C" stroke-width="2" stroke-linejoin="round"/></svg>`))
+)

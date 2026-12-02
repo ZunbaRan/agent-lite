@@ -388,7 +388,10 @@ func TestTimerFragment(t *testing.T) {
 	e := newEnv(t)
 	f := e.s.openFragment("timer:list", nil, "test")
 	tt := ui.NewTester(f.view, fragW, fragH)
-	tt.Click("Focus 25")
+	settle(tt)
+	if err := tt.Click("Focus 25"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if r := e.data.Timers.Running(); len(r) != 1 || r[0].Kind != apps.KindFocus {
 		t.Fatalf("running %v", r)

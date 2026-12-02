@@ -9,7 +9,10 @@ require (
 	github.com/egoist/mygo v0.10.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/image v0.46.0
+	pi-go v0.0.0
 )
+
+replace pi-go => ../../pi-go
 
 require (
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
@@ -19,6 +22,7 @@ require (
 	github.com/klauspost/compress v1.18.6 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
+	github.com/tetratelabs/wazero v1.12.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.digitalxero.dev/rpm v0.3.4 // indirect

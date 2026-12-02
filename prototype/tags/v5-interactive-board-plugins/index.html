@@ -417,10 +417,11 @@ html[data-theme="dark"] .seg-btn { color: #D4D0E2; }
 /* Tabs inside Interactive UI */
 .mini-tabs {
   display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px;
-  background: var(--surface2); align-self: flex-start;
+  background: var(--surface2); align-self: flex-start; flex-wrap: nowrap;
 }
 .mini-tab {
   padding: 4px 9px; border-radius: 7px; font-size: 11px; font-weight: 650; color: var(--ink3);
+  white-space: nowrap; flex: none;
   transition: background .2s, color .2s;
 }
 .mini-tab.active { background: var(--surface-elevated); color: var(--ink); box-shadow: 0 2px 6px rgba(0,0,0,.1); }
@@ -568,10 +569,10 @@ html[data-theme="dark"] .seg-btn { color: #D4D0E2; }
   opacity: 0; transform: scale(.86) !important; pointer-events: none;
 }
 
-/* Card Tone Header */
+/* Card Tone Header — compact single-row handle for floating pieces */
 .fcard-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 12px 13px 11px; cursor: grab; user-select: none; flex: none;
+  padding: 7px 10px 7px 11px; min-height: 38px; cursor: grab; user-select: none; flex: none;
   background: var(--tone, var(--lilac)); color: var(--on, #17151C);
   position: relative;
 }
@@ -579,30 +580,28 @@ html[data-theme="glass"] .fcard-head {
   background: color-mix(in srgb, var(--tone, var(--lilac)) 84%, transparent);
 }
 .fcard-head:active { cursor: grabbing; }
-.fcard-head-l { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.fcard-head-l {
+  display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; overflow: hidden;
+}
 .grip {
-  display: grid; grid-template-columns: repeat(2, 3px); gap: 3px; opacity: .55; flex: none;
+  display: grid; grid-template-columns: repeat(2, 3px); gap: 2.5px; opacity: .55; flex: none;
 }
 .grip i { display: block; width: 3px; height: 3px; border-radius: 50%; background: currentColor; }
 .fcard-title {
   font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif;
-  font-weight: 800; font-size: 16px; letter-spacing: -.02em; line-height: 1.05;
-}
-.fcard-cap {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 10.5px; opacity: .76; margin-top: 2px;
-  display: flex; align-items: center; gap: 5px;
+  font-weight: 800; font-size: 14px; letter-spacing: -.015em; line-height: 1.15;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
 .l2-pill {
-  font-family: Inter, sans-serif; font-size: 9.5px; font-weight: 800; white-space: nowrap;
-  padding: 1px 6px; border-radius: 999px;
-  background: rgba(0,0,0,.18); color: currentColor;
+  font-family: Inter, sans-serif; font-size: 9.5px; font-weight: 750; white-space: nowrap; flex: none;
+  padding: 1.5px 6px; border-radius: 999px;
+  background: rgba(0,0,0,.15); color: currentColor;
 }
-.head-actions { display: flex; align-items: center; gap: 3px; }
+.head-actions { display: flex; align-items: center; gap: 3px; flex: none; }
 .head-btn {
-  width: 28px; height: 28px; border-radius: 8px; font-size: 14px; font-weight: 700;
+  width: 24px; height: 24px; border-radius: 7px; font-size: 12.5px; font-weight: 700;
   display: inline-flex; align-items: center; justify-content: center;
-  color: currentColor; opacity: .82;
+  color: currentColor; opacity: .78;
   transition: background .18s, opacity .18s, transform .25s var(--spring);
 }
 .head-btn:hover { background: rgba(0,0,0,.13); opacity: 1; transform: scale(1.08); }
@@ -756,22 +755,27 @@ html[data-theme="glass"] .fcard-head {
 
 .board-top {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 13px 18px; border-bottom: 1px solid var(--border);
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
   background: var(--surface2); flex: none;
 }
-.board-top-l { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.board-top-l {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
 .board-title {
   font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif;
-  font-size: 17px; font-weight: 800; letter-spacing: -.02em;
+  font-size: 15.5px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap;
 }
 .mem-pill {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  padding: 2.5px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
   background: var(--ok-bg); color: var(--ok-fg);
 }
+.board-scope-note {
+  font-size: 11px; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .board-split-btn {
-  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: none;
-  padding: 6px 13px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: none;
+  padding: 5px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
   background: var(--inv-bg); color: var(--inv-ink);
   transition: transform .28s var(--spring);
 }
@@ -780,61 +784,100 @@ html[data-theme="glass"] .fcard-head {
 .bento-grid {
   flex: 1; overflow-y: auto; padding: 14px 16px 86px;
   display: grid; grid-template-columns: repeat(12, minmax(0, 1fr));
-  grid-auto-rows: max-content; gap: 14px;
+  grid-auto-rows: max-content; gap: 13px;
   align-content: start;
 }
 .bento-tile {
+  position: relative;
   display: flex; flex-direction: column;
   background: var(--surface-elevated); border: 1px solid var(--border);
-  border-radius: 20px; overflow: hidden;
-  box-shadow: 0 10px 26px -14px rgba(0,0,0,.22);
+  border-radius: 18px; overflow: hidden;
+  box-shadow: 0 4px 16px -10px rgba(0,0,0,.14);
   animation: tileSnap .48s var(--spring) both;
-  transition: transform .28s var(--spring), border-color .2s;
+  transition: transform .28s var(--spring), border-color .2s, box-shadow .2s;
 }
-.bento-tile:hover { border-color: var(--border-strong); }
-.bento-tile .fcard-body { flex: 0 0 auto; overflow: visible; }
+.bento-tile::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+  background: var(--tone, var(--blue)); opacity: .92;
+}
+.bento-tile:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 22px -12px rgba(0,0,0,.2);
+}
+.bento-tile .fcard-body { flex: 0 0 auto; overflow: visible; padding: 11px 13px 13px; }
+.bento-tile .mobile-hint { display: none; }
 .bento-tile.auto-hydrated {
-  border-style: dashed; border-color: var(--lilac);
+  border-style: dashed; border-color: color-mix(in srgb, var(--tone, var(--lilac)) 55%, var(--border));
 }
 @keyframes tileSnap {
-  from { opacity: 0; transform: scale(.9) translateY(14px); }
+  from { opacity: 0; transform: scale(.92) translateY(12px); }
   to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
-/* Blueprint Origin Minimap & Slot Badges */
+/* Lightweight Board Tile Header — sheds heavy chrome when assembled */
+.tile-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px 8px; flex: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+}
+.tile-head-l {
+  display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; overflow: hidden;
+}
+.tile-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--tone, var(--blue));
+}
+.tile-title {
+  font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif;
+  font-weight: 750; font-size: 13.5px; letter-spacing: -.015em; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.tile-badge {
+  font-family: Inter, sans-serif; font-size: 9.5px; font-weight: 700; white-space: nowrap; flex: none;
+  padding: 1.5px 6px; border-radius: 999px;
+}
+.tile-badge.from-desk {
+  background: var(--ok-bg); color: var(--ok-fg);
+}
+.tile-badge.hydrated {
+  background: var(--surface2); color: var(--ink3); border: 1px solid var(--border);
+}
+
+/* Blueprint Origin Minimap & Slot Actions */
 .bp-minimap {
-  width: 24px; height: 18px; flex: none; opacity: .92;
+  width: 20px; height: 15px; flex: none; opacity: .9;
   display: inline-flex; align-items: center; justify-content: center;
 }
 .assemble-btn {
-  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex: none;
-  padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 750;
-  background: rgba(23, 21, 28, 0.16); color: currentColor;
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; flex: none;
+  padding: 3px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 750;
+  background: rgba(23, 21, 28, 0.14); color: currentColor;
   transition: background .18s, transform .25s var(--spring);
 }
-.assemble-btn:hover { background: rgba(23, 21, 28, 0.28); transform: scale(1.04); }
-.slot-status {
-  font-family: Inter, sans-serif; font-size: 10px; font-weight: 750; white-space: nowrap;
-  padding: 2px 7px; border-radius: 999px;
-}
-.slot-status.from-desk { background: rgba(255,255,255,.24); color: currentColor; }
-.slot-status.hydrated { background: rgba(23,21,28,.22); color: currentColor; }
-.slot-coord {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 10px; opacity: .78; white-space: nowrap;
-}
+.assemble-btn:hover { background: rgba(23, 21, 28, 0.24); transform: scale(1.04); }
 .detach-slot-btn {
-  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex: none;
-  padding: 4px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
-  background: rgba(255,255,255,.22); color: currentColor;
-  transition: background .18s, transform .25s var(--spring);
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; flex: none;
+  padding: 3px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 650;
+  background: var(--surface2); color: var(--ink2); border: 1px solid transparent;
+  opacity: .62;
+  transition: opacity .18s, background .18s, color .18s, border-color .18s, transform .25s var(--spring);
 }
-.detach-slot-btn:hover { background: rgba(255,255,255,.36); transform: scale(1.05); }
+.bento-tile:hover .detach-slot-btn {
+  opacity: 1; border-color: var(--border);
+}
+.detach-slot-btn:hover {
+  background: var(--inv-bg); color: var(--inv-ink); border-color: transparent; transform: scale(1.04);
+}
 
 /* Ops Console Funnel & Alerts Widgets */
 .funnel-list { display: flex; flex-direction: column; gap: 8px; }
 .funnel-row { display: flex; flex-direction: column; gap: 4px; }
-.funnel-top { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 650; }
+.funnel-top {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  font-size: 11.5px; font-weight: 650;
+}
+.funnel-top .mono { white-space: nowrap; flex: none; font-size: 11px; color: var(--ink2); }
 .funnel-bar-bg { height: 10px; border-radius: 99px; background: var(--surface2); overflow: hidden; }
 .funnel-bar-fill { height: 100%; border-radius: 99px; transition: width .6s var(--spring); }
 .alert-table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -1042,9 +1085,9 @@ html[data-theme="glass"] .fcard-head {
             <rect x="10.5" y="7" width="3.5" height="7" rx="1"/>
           </svg>
         </span>
-        <span class="board-title" id="board-title">运营增长后台 · 完整大页</span>
-        <span class="mem-pill" id="board-mem-pill">● 同源 4 槽位精确归位 · 1 GPU Surface</span>
-        <span style="font-size:11px;color:var(--ink3)" id="board-scope-note">独立卡片 Todos / Notes 保持解耦，不乱入此大页</span>
+        <span class="board-title" id="board-title">运营增长后台</span>
+        <span class="mem-pill" id="board-mem-pill">● 1 GPU Surface · 2 归位 + 2 补全</span>
+        <span class="board-scope-note" id="board-scope-note">独立卡片保持解耦</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px">
         <button class="board-split-btn" onclick="setLayout('free')">✦ 拆回桌面碎片态</button>
@@ -1353,18 +1396,12 @@ function renderCards() {
       id="card-${c.id}"
       style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;z-index:${c.z};transform:rotate(${c.rot || 0}deg)"
       onmousedown="bringToFront('${c.id}')">
-      <div class="fcard-head" onmousedown="startDrag(event, '${c.id}')">
+      <div class="fcard-head" title="${c.cap}${bp ? ` · ${bp.board.title} (${bp.slot.coord})` : ''}" onmousedown="startDrag(event, '${c.id}')">
         <div class="fcard-head-l">
           ${bp ? renderMinimap(bp.slot.region) : '<span class="grip"><i></i><i></i><i></i><i></i><i></i><i></i></span>'}
-          <div style="min-width:0">
-            <div class="fcard-title">${c.title}</div>
-            <div class="fcard-cap">
-              <span>${c.cap}</span>
-              ${bp ? `<span class="l2-pill">${bp.board.title} · ${bp.slot.coord}</span>` : ''}
-              ${c.kind === 'l2' ? '<span class="l2-pill">L2 · PocketBase</span>' : ''}
-              ${c.kind === 'iui' ? '<span class="l2-pill">Pinned UI</span>' : ''}
-            </div>
-          </div>
+          <span class="fcard-title">${c.title}</span>
+          ${c.kind === 'l2' ? '<span class="l2-pill">L2</span>' : ''}
+          ${c.kind === 'iui' ? '<span class="l2-pill">Pinned</span>' : ''}
         </div>
         <div class="head-actions" onmousedown="event.stopPropagation()">
           ${bp ? `<button class="assemble-btn" title="按预设计蓝图拼回「${bp.board.title}」完整大页" onclick="assembleBoard('${bp.board.id}')">🧩 拼回大页</button>` : ''}
@@ -1535,13 +1572,13 @@ function renderOpsTrendBody() {
   const maxV = Math.max(...ds.vals);
   const projArr = Math.round(142 * (1 + state.simGrowth / 100) * 12);
   return `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
       <div class="mini-tabs">
         <button class="mini-tab ${state.kpiMetric==='rev'?'active':''}" onclick="switchKpi('rev')">营收趋势</button>
         <button class="mini-tab ${state.kpiMetric==='ret'?'active':''}" onclick="switchKpi('ret')">留存曲线</button>
         <button class="mini-tab ${state.kpiMetric==='conv'?'active':''}" onclick="switchKpi('conv')">付费转化</button>
       </div>
-      <span style="font-size:10.5px;color:var(--ink3)">悬停柱体看数值</span>
+      <span style="font-size:10.5px;color:var(--ink3);white-space:nowrap">悬停柱体看数值</span>
     </div>
     <div class="chart-box">
       <div class="chart-bars">
@@ -1790,31 +1827,25 @@ function renderBoard() {
   const deskIds = new Set(state.cards.filter(c => c.boardId === boardId).map(c => c.id));
   const excludedNames = state.cards.filter(c => c.boardId !== boardId).map(c => c.title);
 
-  titleEl.textContent = `${boardDef.title} · 完整大页 (${boardDef.id})`;
-  pill.textContent = `● 1 GPU Surface · ${deskIds.size} 桌面碎片归位 + ${boardDef.slots.length - deskIds.size} 同源补全`;
+  titleEl.textContent = `${boardDef.title}`;
+  pill.textContent = `● 1 GPU Surface · ${deskIds.size} 归位 + ${boardDef.slots.length - deskIds.size} 补全`;
   noteEl.textContent = excludedNames.length
-    ? `无关独立卡片 (${excludedNames.join(' / ')}) 保持解耦，不混入此蓝图`
-    : '所有同源槽位均按创建时预设坐标精确拼合';
+    ? `独立卡片 (${excludedNames.join(' / ')}) 保持解耦`
+    : '所有同源槽位已按预设计坐标归位';
 
   grid.innerHTML = boardDef.slots.map((slot, idx) => {
     const wasOnDesk = deskIds.has(slot.id);
     return `
       <section class="bento-tile tone-${slot.tone} ${wasOnDesk ? '' : 'auto-hydrated'}"
         style="grid-column:${slot.col};grid-row:${slot.row};animation-delay:${idx * 55}ms">
-        <div class="fcard-head" style="cursor:default">
-          <div class="fcard-head-l">
-            ${renderMinimap(slot.region)}
-            <div>
-              <div class="fcard-title">${slot.title}</div>
-              <div class="fcard-cap">
-                <span>${slot.cap}</span>
-                <span class="slot-coord">${slot.coord}</span>
-                <span class="slot-status ${wasOnDesk ? 'from-desk' : 'hydrated'}">${wasOnDesk ? '✓ 原桌面碎片归位' : '✦ 自动补全同源模块'}</span>
-              </div>
-            </div>
+        <div class="tile-head" title="${slot.cap} · ${slot.coord} · ${wasOnDesk ? '原桌面碎片归位' : '自动补全同源模块'}">
+          <div class="tile-head-l">
+            <span class="tile-dot"></span>
+            <span class="tile-title">${slot.title}</span>
+            <span class="tile-badge ${wasOnDesk ? 'from-desk' : 'hydrated'}">${wasOnDesk ? '归位' : '补全'}</span>
           </div>
           <div class="head-actions">
-            <button class="detach-slot-btn" title="仅将此模块拆出到桌面悬浮" onclick="detachSlot('${boardId}','${slot.id}')">✂️ 单独拆出</button>
+            <button class="detach-slot-btn" title="仅将此模块拆出到桌面悬浮" onclick="detachSlot('${boardId}','${slot.id}')">✂ 拆出</button>
           </div>
         </div>
         <div class="fcard-body">${renderCardInner({ id: slot.id })}</div>
@@ -1996,13 +2027,13 @@ function renderKpiBody(inCard = false) {
       <div class="kpi-tile"><div class="kpi-lbl">30日留存</div><div class="kpi-val">94.2%</div><span class="kpi-delta">+6.1pp</span></div>
       <div class="kpi-tile"><div class="kpi-lbl">平均内存</div><div class="kpi-val">163M</div><span class="kpi-delta warn">-48%</span></div>
     </div>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
       <div class="mini-tabs">
         <button class="mini-tab ${state.kpiMetric==='rev'?'active':''}" onclick="switchKpi('rev')">营收趋势</button>
         <button class="mini-tab ${state.kpiMetric==='ret'?'active':''}" onclick="switchKpi('ret')">留存曲线</button>
         <button class="mini-tab ${state.kpiMetric==='conv'?'active':''}" onclick="switchKpi('conv')">付费转化</button>
       </div>
-      <span style="font-size:10.5px;color:var(--ink3)">悬停柱体看数值</span>
+      <span style="font-size:10.5px;color:var(--ink3);white-space:nowrap">悬停柱体看数值</span>
     </div>
     <div class="chart-box">
       <div class="chart-bars">

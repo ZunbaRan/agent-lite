@@ -24,6 +24,7 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pi"
+	"agentlite/internal/agent/pigo"
 	"agentlite/internal/apps"
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
@@ -99,17 +100,21 @@ func start() error {
 	reg := capability.New()
 	events := bus.New()
 
-	// The pinned Pi, from the app's own install (plan §6.2).
-	runtimeDir := filepath.Join(userData, "pi-runtime")
-	piBin := os.Getenv("AGENT_LITE_PI_BIN") // development override
-	if piBin == "" {
-		piBin = filepath.Join(runtimeDir, "node_modules", ".bin", "pi")
-	}
-	piOK, piErr := checkPi(piBin)
-
 	// The fake agent needs no key: it never reads the keychain, so a
 	// development build asks nothing.
 	fake := os.Getenv("AGENT_LITE_FAKE") == "1"
+	piBin := os.Getenv("AGENT_LITE_PI_BIN") // optional legacy Node.js Pi override
+	legacyPi := !fake && (os.Getenv("AGENT_LITE_LEGACY_PI") == "1" || piBin != "")
+
+	runtimeDir := filepath.Join(userData, "pi-runtime")
+	piOK, piErr := true, ""
+	if legacyPi {
+		if piBin == "" {
+			piBin = filepath.Join(runtimeDir, "node_modules", ".bin", "pi")
+		}
+		piOK, piErr = checkPi(piBin)
+	}
+
 	var key []byte
 	var keyErr error
 	if !fake {
@@ -123,18 +128,29 @@ func start() error {
 	var sh *shell.Shell
 	ui := &lateUI{}
 	mcp := mcpserver.New(data, reg, ui)
-	if err := mcp.Start(); err != nil {
-		return fmt.Errorf("MCP server: %w", err)
+	if legacyPi {
+		if err := mcp.Start(); err != nil {
+			return fmt.Errorf("MCP server: %w", err)
+		}
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { mcp.Close() })
 	}
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { mcp.Close() })
 
 	agentDir := filepath.Join(userData, "pi-agent")
+	cwdDir := filepath.Join(userData, "pi-cwd")
+	sessionDir := filepath.Join(userData, "sessions")
+
+	type managedBackend interface {
+		agent.Backend
+		Start() error
+		SetEnv(k, v string)
+	}
 
 	var backend agent.Backend
-	var piBackend *pi.Backend
+	var managed managedBackend
 	if fake {
 		backend = agent.NewFake() // run the UI without a model
 		hasKey, piOK = true, true
+		shell.SetPiVersion(pigo.Version)
 	} else {
 		model, thinking := "deepseek-v4-flash", "low"
 		var st struct {
@@ -149,18 +165,51 @@ func start() error {
 				thinking = st.Thinking
 			}
 		}
-		piBackend = pi.New(pi.Config{
-			Bin: piBin, AgentDir: agentDir, Cwd: filepath.Join(userData, "pi-cwd"), SessionDir: filepath.Join(userData, "sessions"),
-			Provider: "deepseek", Model: model, Thinking: thinking,
-			Env: map[string]string{"DEEPSEEK_API_KEY": string(key), "LITE_MCP_TOKEN": mcp.Token},
-			BeforeStart: func() error {
-				return writeAgentDir(agentDir, mcp.URL, reg)
-			},
-		})
-		backend = piBackend
+		if legacyPi {
+			pb := pi.New(pi.Config{
+				Bin: piBin, AgentDir: agentDir, Cwd: cwdDir, SessionDir: sessionDir,
+				Provider: "deepseek", Model: model, Thinking: thinking,
+				Env: map[string]string{"DEEPSEEK_API_KEY": string(key), "LITE_MCP_TOKEN": mcp.Token},
+				BeforeStart: func() error {
+					return writeAgentDir(agentDir, mcp.URL, reg)
+				},
+			})
+			managed, backend = pb, pb
+			shell.SetPiVersion(pi.Version)
+		} else {
+			// Default V5 Phase 0 engine: in-process pure-Go pi-go with direct
+			// in-memory MCP transport (zero Node.js, zero localhost sockets).
+			pg := pigo.New(pigo.Config{
+				AgentDir: agentDir, Cwd: cwdDir, SessionDir: sessionDir,
+				Provider: "deepseek", Model: model, Thinking: thinking,
+				Env:        map[string]string{"DEEPSEEK_API_KEY": string(key)},
+				LiteServer: mcp.MCP(),
+				BeforeStart: func() error {
+					return writeSystemPrompt(agentDir, reg)
+				},
+			})
+			managed, backend = pg, pg
+			shell.SetPiVersion(pigo.Version)
+		}
 	}
 
-	shell.SetPiVersion(pi.Version)
+	var onInstall func() error
+	if legacyPi {
+		onInstall = func() error {
+			if err := installPi(runtimeDir); err != nil {
+				return err
+			}
+			if ok, msg := checkPi(piBin); !ok {
+				return errors.New(msg)
+			}
+			piOK = true
+			if managed != nil && hasKey {
+				go managed.Restart()
+			}
+			return nil
+		}
+	}
+
 	sh, err = shell.New(shell.Options{
 		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
@@ -172,37 +221,25 @@ func start() error {
 			if err := mygo.Secrets.Set(secretKey, []byte(k)); err != nil {
 				return fmt.Errorf("couldn't save to the keychain: %w", err)
 			}
-			if piBackend != nil {
-				piBackend.SetEnv("DEEPSEEK_API_KEY", k)
+			if managed != nil {
+				managed.SetEnv("DEEPSEEK_API_KEY", k)
 				hasKey = true
 				if piOK {
-					go piBackend.Restart()
+					go managed.Restart()
 				}
 			}
 			return nil
 		},
-		OnInstall: func() error {
-			if err := installPi(runtimeDir); err != nil {
-				return err
-			}
-			if ok, msg := checkPi(piBin); !ok {
-				return errors.New(msg)
-			}
-			piOK = true
-			if piBackend != nil && hasKey {
-				go piBackend.Restart()
-			}
-			return nil
-		},
+		OnInstall: onInstall,
 	})
 	if err != nil {
 		return err
 	}
 	ui.set(sh.UI())
 	sh.Run()
-	if piBackend != nil && hasKey && piOK {
-		if err := piBackend.Start(); err != nil {
-			log.Printf("pi start: %v", err)
+	if managed != nil && hasKey && piOK {
+		if err := managed.Start(); err != nil {
+			log.Printf("agent start: %v", err)
 		}
 	}
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { backend.Close() })
@@ -267,7 +304,18 @@ func findTool(name string) (string, error) {
 	return "", fmt.Errorf("%s not found", name)
 }
 
-// writeAgentDir writes mcp.json and SYSTEM.md before each Pi start. The
+// writeSystemPrompt writes SYSTEM.md into agentDir before starting pi-go.
+// Unlike writeAgentDir, it intentionally leaves <agentDir>/mcp.json untouched
+// so user-configured external MCP servers are preserved while "lite" binds in-memory.
+func writeSystemPrompt(dir string, reg *capability.Registry) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	prompt := strings.Replace(systemPrompt, "{{capabilities}}", reg.SystemList(), 1)
+	return store.WriteAtomic(filepath.Join(dir, "SYSTEM.md"), []byte(prompt))
+}
+
+// writeAgentDir writes mcp.json and SYSTEM.md before each legacy Pi start. The
 // token is expanded from the environment, so it is never on disk.
 func writeAgentDir(dir, mcpURL string, reg *capability.Registry) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -289,8 +337,7 @@ func writeAgentDir(dir, mcpURL string, reg *capability.Registry) error {
 	if err := store.WriteAtomic(filepath.Join(dir, "mcp.json"), b); err != nil {
 		return err
 	}
-	prompt := strings.Replace(systemPrompt, "{{capabilities}}", reg.SystemList(), 1)
-	return store.WriteAtomic(filepath.Join(dir, "SYSTEM.md"), []byte(prompt))
+	return writeSystemPrompt(dir, reg)
 }
 
 // lateUI forwards to the shell's UI once it exists: the MCP server starts

@@ -1,0 +1,225 @@
+// Package pigo adapts the in-process pure-Go pi-go SDK to agent.Backend.
+// It runs without Node.js or child processes and binds Agent Lite's local
+// MCP server directly in-memory over pipe transports (zero localhost socket),
+// while still loading user-configured external servers from <AgentDir>/mcp.json.
+package pigo
+
+import (
+	"context"
+	"log"
+	"os"
+	"sync"
+
+	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	piagent "pi-go/pkg/agent"
+	"pi-go/pkg/ai"
+	pimcp "pi-go/pkg/mcp"
+	"pi-go/pkg/runtime"
+	"pi-go/pkg/sdk"
+
+	"agentlite/internal/agent"
+)
+
+// Version is shown in Setup/Settings to identify the built-in runtime.
+const Version = "pi-go 1.7.0 (built-in)"
+
+// Config configures an in-process pi-go backend.
+type Config struct {
+	AgentDir     string
+	Cwd          string
+	SessionDir   string
+	NoSession    bool
+	Provider     string
+	Model        string
+	Thinking     string
+	SystemPrompt string
+	Env          map[string]string
+
+	// LiteServer is Agent Lite's in-process *mcp.Server. When non-nil, it is
+	// mounted under the "lite" namespace with direct tool exposure and a 300s
+	// timeout (covering the 120s destructive confirmation card).
+	LiteServer *gomcp.Server
+
+	// Optional overrides for tests and extensions.
+	ExtraMCPEntries    []pimcp.ServerEntry
+	AutoEnableCodemode *bool
+	StreamFn           ai.StreamFn
+	Registry           *ai.Registry
+	BeforeStart        func() error
+	Logf               func(format string, args ...any)
+}
+
+// Backend implements agent.Backend using pi-go/pkg/sdk completely in-process.
+type Backend struct {
+	cfg    Config
+	inner  *sdk.Backend
+	events chan agent.Event
+
+	mu     sync.Mutex
+	closed bool
+	done   chan struct{}
+}
+
+// New constructs a Backend. Call Start before sending prompts.
+func New(cfg Config) *Backend {
+	if cfg.Logf == nil {
+		cfg.Logf = log.Printf
+	}
+	var extra []pimcp.ServerEntry
+	if cfg.LiteServer != nil {
+		extra = append(extra, pimcp.ServerEntry{
+			Name: "lite",
+			Config: pimcp.ServerConfig{
+				InMemoryServer: cfg.LiteServer,
+				Exposure:       piagent.ExposureDirect,
+				Timeout:        300, // covers the 120s confirm card wait (S4)
+				Description:    "Agent Lite UI and personal apps",
+			},
+			Source: "in-memory",
+		})
+	}
+	extra = append(extra, cfg.ExtraMCPEntries...)
+
+	envCopy := make(map[string]string, len(cfg.Env))
+	for k, v := range cfg.Env {
+		envCopy[k] = v
+	}
+
+	beforeStart := func() error {
+		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir} {
+			if d != "" {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					return err
+				}
+			}
+		}
+		if cfg.BeforeStart != nil {
+			return cfg.BeforeStart()
+		}
+		return nil
+	}
+
+	inner := sdk.New(sdk.Config{
+		AgentDir:           cfg.AgentDir,
+		Cwd:                cfg.Cwd,
+		SessionDir:         cfg.SessionDir,
+		NoSession:          cfg.NoSession,
+		Provider:           cfg.Provider,
+		Model:              cfg.Model,
+		Thinking:           cfg.Thinking,
+		SystemPrompt:       cfg.SystemPrompt,
+		BuiltinTools:       false, // keep Agent Lite sandboxed to MCP tools
+		NoContextFiles:     true,  // never read host AGENTS.md/CLAUDE.md
+		Env:                envCopy,
+		ExtraMCPEntries:    extra,
+		AutoEnableCodemode: cfg.AutoEnableCodemode,
+		StreamFn:           cfg.StreamFn,
+		Registry:           cfg.Registry,
+		BeforeStart:        beforeStart,
+		TrimToolPrefix:     "mcp__lite__",
+		Logf:               cfg.Logf,
+	})
+
+	b := &Backend{
+		cfg:    cfg,
+		inner:  inner,
+		events: make(chan agent.Event, 1024),
+		done:   make(chan struct{}),
+	}
+	go b.pumpEvents()
+	return b
+}
+
+func (b *Backend) pumpEvents() {
+	src := b.inner.Events()
+	for {
+		select {
+		case <-b.done:
+			return
+		case ev := <-src:
+			mapped := mapEvent(ev)
+			select {
+			case b.events <- mapped:
+			case <-b.done:
+				return
+			default:
+				b.cfg.Logf("pigo: event channel full, dropping %s", mapped.Kind)
+			}
+		}
+	}
+}
+
+func mapStatus(s sdk.Status) agent.Status {
+	switch s {
+	case sdk.Starting:
+		return agent.Starting
+	case sdk.Ready:
+		return agent.Ready
+	case sdk.Busy:
+		return agent.Busy
+	default:
+		return agent.Offline
+	}
+}
+
+func mapEvent(ev sdk.Event) agent.Event {
+	return agent.Event{
+		Kind:    agent.EventKind(ev.Kind),
+		Text:    ev.Text,
+		Tool:    ev.Tool,
+		ToolID:  ev.ToolID,
+		Args:    ev.Args,
+		Result:  ev.Result,
+		IsError: ev.IsError,
+		Aborted: ev.Aborted,
+		Status:  mapStatus(ev.Status),
+	}
+}
+
+// Start initializes the in-process SessionRuntime and connects MCP servers.
+func (b *Backend) Start() error {
+	return b.inner.Start(context.Background())
+}
+
+// Prompt sends a user message (or queues a follow-up while busy).
+func (b *Backend) Prompt(text string) error { return b.inner.Prompt(text) }
+
+// Abort cancels the active run.
+func (b *Backend) Abort() error { return b.inner.Abort() }
+
+// NewSession starts a fresh conversation.
+func (b *Backend) NewSession() error { return b.inner.NewSession() }
+
+// SetModel switches model and/or thinking level.
+func (b *Backend) SetModel(model, thinking string) error { return b.inner.SetModel(model, thinking) }
+
+// SetEnv updates an environment variable (e.g. DEEPSEEK_API_KEY) for both the
+// active runtime and future restarts.
+func (b *Backend) SetEnv(k, v string) { b.inner.SetEnv(k, v) }
+
+// Events returns the ordered agent event channel.
+func (b *Backend) Events() <-chan agent.Event { return b.events }
+
+// Status reports the current lifecycle status.
+func (b *Backend) Status() agent.Status { return mapStatus(b.inner.Status()) }
+
+// Restart closes the current SessionRuntime and starts a fresh one.
+func (b *Backend) Restart() error { return b.inner.Restart() }
+
+// Runtime returns the active pi-go SessionRuntime for inspection (e.g. MCP/Skill managers).
+func (b *Backend) Runtime() *runtime.SessionRuntime { return b.inner.Runtime() }
+
+// Close shuts down the in-process runtime and stops event forwarding.
+func (b *Backend) Close() error {
+	err := b.inner.Close()
+	b.mu.Lock()
+	if !b.closed {
+		b.closed = true
+		close(b.done)
+	}
+	b.mu.Unlock()
+	return err
+}
+
+var _ agent.Backend = (*Backend)(nil)

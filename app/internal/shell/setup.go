@@ -40,7 +40,11 @@ func (s *Shell) setupCard(c *ui.Context, m *message) {
 					e.Translate(k, 0)
 				}
 				if s.piOK {
-					okLine(c, "Pi "+piVersion+" found")
+					label := "Pi " + piVersion + " found"
+					if strings.HasPrefix(piVersion, "pi-go") {
+						label = piVersion + " ready"
+					}
+					okLine(c, label)
 				}
 				fine(c, "Stored in macOS Keychain. Sent only to api.deepseek.com. Never shown or written to a file.")
 				ui.Link(c, "Get a key", "https://platform.deepseek.com/api_keys").FontSize(12)
@@ -276,7 +280,11 @@ func (f *fragment) settingsView(c *ui.Context) {
 				}
 			})
 			ui.Row(c).Gap(8).Padding(12, 0, 4, 0).AlignItems(ui.Center).Children(func() {
-				fine(c, "Agent Lite · Pi "+piVersion+" · your data stays on this Mac, except what you send to DeepSeek.").Grow(1)
+				rtLabel := "Pi " + piVersion
+				if strings.HasPrefix(piVersion, "pi-go") {
+					rtLabel = piVersion
+				}
+				fine(c, "Agent Lite · "+rtLabel+" · your data stays on this Mac, except what you send to DeepSeek.").Grow(1)
 				if btnEl(c, "Quit", btnGhost, true).Clicked() {
 					mygo.App.Quit()
 				}

@@ -53,11 +53,28 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 		return true
 	}
 
-	// 1. Live-aggregated Summary KPI strip
+	// 1. Live-aggregated V6 SparklineKPI strip (locked to plugin's single SeedPalette).
+	pluginSeed := theme.Seed(p.Manifest.Tone)
+	if p.Manifest.Tone == "" {
+		pluginSeed = theme.Seed(p.Manifest.ID)
+	}
 	if len(vw.SummaryKPIs) > 0 {
+		var series []float32
+		for i := len(allRecs) - 1; i >= 0; i-- {
+			if vw.ValueField != "" {
+				series = append(series, float32(plugindsl.AsFloat(allRecs[i].Data[vw.ValueField])))
+			}
+		}
+		if len(series) < 2 {
+			series = []float32{1, 1.4, 1.2, 1.8}
+		}
 		ui.Row(c.Key("kpis")).Gap(7).Children(func() {
 			for i, kpi := range vw.SummaryKPIs {
-				kit.KPITile(c, i, kpi.Label, plugindsl.EvalKPI(kpi, allRecs), "", kpi.Tone)
+				pts := series
+				if kpi.Op == "count" {
+					pts = []float32{1, 2, float32(max(2, len(allRecs)))}
+				}
+				kit.SparklineKPI(c, i, pluginSeed, kpi.Label, plugindsl.EvalKPI(kpi, allRecs), "", "", pts)
 			}
 		})
 	}
@@ -92,7 +109,7 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 			if f.filter < 0 || f.filter >= len(filterOptions) {
 				f.filter = 0
 			}
-			tabs(c, "l2filt", &f.filter, filterOptions...)
+			tabsSeed(c, "l2filt", pluginSeed, &f.filter, filterOptions...)
 		}
 	}
 
@@ -168,8 +185,7 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 		recs = append(recs, r)
 	}
 
-	// 4. Master-Detail list rows
-	tone := theme.ToneByName(p.Manifest.Tone)
+	// 4. Master-Detail list rows (locked to pluginSeed)
 	ui.Scroll(c.Key("rows")).Grow(1).Children(func() {
 		ui.Column(c).Gap(6).Children(func() {
 			if len(recs) == 0 {
@@ -193,11 +209,11 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 					valTxt = vw.ValuePrefix + formatVal(rec.Data[vw.ValueField])
 				}
 
-				row := ui.Row(c.Key(rec.ID)).Gap(8).Padding(8, 10).Radius(12).Background(theme.Paper2).
+				row := ui.Row(c.Key(rec.ID)).Gap(8).Padding(8, 10).Radius(14).Background(theme.Paper2).
 					AlignItems(ui.Center).Cursor(ui.CursorPointer)
 				switch {
 				case selected:
-					row.Background(theme.Elevated).Border(1.5, tone.Fill)
+					row.Background(pluginSeed.Container).Border(1.5, pluginSeed.Primary.Alpha(0.42))
 				case row.Hovered():
 					row.Background(theme.Paper3)
 				}

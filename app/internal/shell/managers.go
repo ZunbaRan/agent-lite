@@ -314,7 +314,8 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 			s.reloadAgentAsync("Rescanned plugins")
 		}
 	})
-	tabs(c, "apptabs", &f.filter, "All", "Personal", "System", "Custom")
+	tealSeed := theme.Seed(theme.SeedTeal)
+	tabsSeed(c, "apptabs", tealSeed, &f.filter, "All", "Personal", "System", "Custom")
 
 	ui.Scroll(c.Key("list")).Grow(1).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
@@ -336,7 +337,14 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 				isOpen := s.frags.byID(viewID) != nil
 				disabled := slices.Contains(st.DisabledApps, viewID)
 				expanded := f.selected == m.ID
-				tone := theme.ToneByName(m.Tone)
+				appSeed := theme.Seed(m.Tone)
+				if m.Tone == "" {
+					appSeed = theme.Seed(m.PrimaryView)
+				}
+				glyph := "◆"
+				if len(m.Name) > 0 {
+					glyph = strings.ToUpper(m.Name[:1])
+				}
 
 				var capLabels []string
 				for _, cp := range s.reg.All() {
@@ -345,12 +353,13 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 					}
 				}
 
-				ui.Column(c.Key(m.ID)).Gap(6).Padding(11).Radius(15).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
+				ui.Column(c.Key(m.ID)).Gap(6).Padding(11).Radius(16).Background(theme.Paper2).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(10, 10).Radius(5).Background(tone.Fill)
+						// V6 Option B rule: card stays locked to Teal/neutral; only the 26px App Clover shows target App Seed.
+						kit.CloverGlyph(c, "cl-"+m.ID, appSeed, glyph, 26)
 						ui.Text(c, m.Name).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
 						if !p.Builtin {
-							kit.Pill(c, strings.ToUpper(m.Kind), "run")
+							kit.SeedPill(c, strings.ToUpper(m.Kind), tealSeed)
 						}
 						if isOpen {
 							statusPill(c, "Open", theme.OkBg, theme.OkFg)
@@ -381,7 +390,7 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 							ui.Box(c).Height(1).Background(theme.Line)
 							for i, cl := range capLabels {
 								ui.Row(c.Key(i)).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Box(c).Size(5, 5).Radius(2.5).Background(tone.Fill)
+									ui.Box(c).Size(5, 5).Radius(2.5).Background(tealSeed.Primary)
 									ui.Text(c, cl).FontSize(11.5).TextColor(theme.Ink2)
 								})
 							}

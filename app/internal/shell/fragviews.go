@@ -11,6 +11,7 @@ import (
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
 // The cards' bodies, as the prototype's (.tabs, .trow, .ck, .nrow, .mini,
@@ -57,29 +58,34 @@ func (f *fragment) trow(c *ui.Context, key string, i int) ui.Element {
 	return r
 }
 
-// checkbox is the prototype's .ck: an ink square that turns tomato with a
-// check drawn in, a burst around it.
+// checkbox is a V6 M3 Expressive morphing checkbox: rounded square when open,
+// full circle tinted in the card's Seed Primary when checked.
 func (f *fragment) checkbox(c *ui.Context, key string, label string, on bool) bool {
-	b := ui.Box(c.Key(key)).Size(22, 22).Radius(7).Border(2, theme.Ink).Background(theme.White).Label(label).
+	seed := f.seed()
+	rad := float32(7)
+	if on {
+		rad = 11
+	}
+	b := ui.Box(c.Key(key)).Size(22, 22).Radius(rad).Border(2, seed.Primary.Alpha(0.6)).Background(theme.Elevated).Label(label).
 		Role(ui.RoleCheckBox).Checked(on).Cursor(ui.CursorPointer).Focusable()
 	pose := ui.Pose{}
 	switch {
 	case b.Pressed():
-		pose = ui.Pose{Scale: 0.7}
+		pose = ui.Pose{Scale: 0.78}
 	case b.Hovered():
-		pose = ui.Pose{Rotate: -8}
+		pose = ui.Pose{Scale: 1.06}
 	}
 	if on {
-		b.Background(theme.Tomato).Border(2, theme.Tomato)
+		b.Background(seed.Primary).Border(2, seed.Primary)
 	}
-	b.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 500))
+	b.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 450))
 	return b.Children(func() {
 		if on {
 			ck := ui.Box(c.Key("tick")).Margin(ui.Auto)
 			f.s.enter(c, ck, "f:"+f.inst+":ck:"+key, ui.Pose{Scale: 0.6}, ui.Pose{}, curve(curveSpring, 500))
-			ck.Children(func() { ui.Icon(c, iconTick).FontSize(11).TextColor(theme.Ink) })
+			ck.Children(func() { ui.Icon(c, iconTick).FontSize(11).TextColor(seed.OnPrimary) })
 			// burst: a ring that grows and fades
-			ring := ui.Box(c.Key("burst")).Absolute().Left(-8).Top(-8).Size(34, 34).Radius(12).Border(2, theme.Tomato).PassThrough()
+			ring := ui.Box(c.Key("burst")).Absolute().Left(-8).Top(-8).Size(34, 34).Radius(17).Border(2, seed.Primary).PassThrough()
 			k := ring.Keyframes("burst", []ui.Keyframe{{Value: 0.7}, {At: 500 * time.Millisecond, Value: 1.5, Ease: curveOut}})
 			o := ring.Keyframes("bursto", []ui.Keyframe{{Value: 1}, {At: 500 * time.Millisecond, Value: 0, Ease: curveOut}})
 			ring.Scale(k, k).Opacity(o)
@@ -179,7 +185,7 @@ func (f *fragment) todos(c *ui.Context) {
 		fmt.Sprintf("Open %d", len(s.data.Todos.List(apps.FilterOpen))),
 		fmt.Sprintf("Done %d", len(s.data.Todos.List(apps.FilterDone))),
 	}
-	if tabs(c, "tabs", &f.filter, labels...) {
+	if tabsSeed(c, "tabs", theme.Seed(theme.SeedTerracotta), &f.filter, labels...) {
 		f.params["filter"] = string(todoFilters[f.filter])
 	}
 	in := f.input(c, "add", &f.draft, "Add a todo, press Enter", "Add a todo")
@@ -438,17 +444,36 @@ func humanDur(d time.Duration) string {
 func (f *fragment) timers(c *ui.Context) {
 	s := f.s
 	now := s.data.Now()
+	seed := theme.Seed(theme.SeedTerracotta)
 	running := s.data.Timers.Running()
 	if len(running) > 0 {
 		c.After(time.Second - time.Duration(now.Nanosecond())) // tick each second
 	}
-	ui.Row(c).Gap(6).Children(func() {
+	// Preset Connected Button Group row (preserves "5 min", "10 min", "Focus 25" labels).
+	ui.Row(c).Gap(5).Children(func() {
 		for _, q := range []struct {
 			label string
 			d     time.Duration
 			kind  apps.TimerKind
-		}{{"5 min", 5 * time.Minute, apps.KindTimer}, {"10 min", 10 * time.Minute, apps.KindTimer}, {"Focus 25", apps.DefaultFocus, apps.KindFocus}} {
-			if btnEl(c.Key(q.label), q.label, btnPlain, true).Clicked() {
+			focus bool
+		}{
+			{"5 min", 5 * time.Minute, apps.KindTimer, false},
+			{"10 min", 10 * time.Minute, apps.KindTimer, false},
+			{"Focus 25", apps.DefaultFocus, apps.KindFocus, true},
+		} {
+			q := q
+			b := ui.Box(c.Key(q.label)).Grow(1).Basis(0).MinHeight(30).Padding(4, 8).Cursor(ui.CursorPointer).
+				Role(ui.RoleButton).Label(q.label)
+			bg, fg, rad := theme.Paper2, theme.Ink2, float32(10)
+			if q.focus {
+				bg, fg, rad = seed.Primary, seed.OnPrimary, 999
+				b.Grow(1.22)
+			} else if b.Hovered() {
+				bg = theme.Paper3
+			}
+			if b.Radius(rad).Background(bg).Children(func() {
+				ui.Text(c, q.label).FontSize(11.5).FontWeight(700).TextColor(fg).Margin(ui.Auto).SingleLine()
+			}).Clicked() {
 				if tm, err := s.data.Timers.Start(q.d, "", q.kind); err == nil {
 					s.action(f, "timer:item:started", fmt.Sprintf("user started a %s %s", apps.FormatClock(tm.Length), tm.Kind))
 				}
@@ -472,33 +497,57 @@ func (f *fragment) timers(c *ui.Context) {
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Gap(10).Children(func() {
 			if len(running) == 0 {
-				emptyState(c, "No timers running.")
+				// Idle M3 Expressive hero preview with 12-lobe Scalloped Cookie start button.
+				ui.Column(c.Key("idle-hero")).Padding(12).Gap(10).Radius(18).Background(theme.Paper2).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+						ui.Column(c).Grow(1).Gap(4).Children(func() {
+							ui.Text(c, "25:00").Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1).FontFeatures("tnum")
+							fine(c, "Tap cookie to start a focus session")
+						})
+						if kit.CookieHero(c, "start-cookie", seed, 62, "Start Focus", false, now, func() {
+							ui.Text(c, "▶").FontSize(18).FontWeight(800).TextColor(seed.OnPrimary)
+						}) {
+							if tm, err := s.data.Timers.Start(apps.DefaultFocus, "Focus", apps.KindFocus); err == nil {
+								s.action(f, "timer:item:started", fmt.Sprintf("user started a %s %s", apps.FormatClock(tm.Length), tm.Kind))
+							}
+						}
+					})
+					kit.WavyProgress(c, "idle-wave", seed, 0.14, false, now)
+				})
+				return
 			}
 			for i, tm := range running {
 				tm := tm
-				card := ui.Column(c.Key(tm.ID)).Padding(12).Gap(6).Radius(16).Background(theme.White).Border(1, theme.Line)
+				card := ui.Column(c.Key(tm.ID)).Padding(12).Gap(8).Radius(18).Background(theme.Paper2)
 				f.rowFxStyle(c, card, tm.ID)
 				f.s.enter(c, card, "f:"+f.inst+":row:"+tm.ID, poseDealIn, ui.Pose{}, stagger(springy, 0, 40*time.Millisecond, i))
 				card.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tm.Title()).FontWeight(700).Grow(1)
-						fine(c, string(tm.Kind))
-					})
-					clock := ui.Text(c, apps.FormatClock(tm.Remaining(now))).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1).FontFeatures("tnum")
-					if tm.Paused {
-						clock.TextColor(theme.Ink3)
-					}
-					ui.Box(c).Height(6).Radius(3).Background(theme.Paper2).Children(func() {
-						ui.Box(c).Height(6).Radius(3).WidthPercent(float32(100 * tm.Progress(now))).Background(theme.Lime)
-					})
-					ui.Row(c).Gap(6).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+						ui.Column(c).Grow(1).Gap(3).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+								ui.Text(c, tm.Title()).FontWeight(750).SingleLine()
+								kit.SeedPill(c, string(tm.Kind), seed)
+							})
+							clock := ui.Text(c, apps.FormatClock(tm.Remaining(now))).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1).FontFeatures("tnum")
+							if tm.Paused {
+								clock.TextColor(theme.Ink3)
+							}
+						})
+						// 12-lobe Scalloped Cookie Play/Pause hero button (spins while active!).
 						lbl := "Pause"
+						glyph := "❚❚"
 						if tm.Paused {
 							lbl = "Resume"
+							glyph = "▶"
 						}
-						if mini(c, "p"+tm.ID, lbl) {
+						if kit.CookieHero(c, "p"+tm.ID, seed, 60, lbl, !tm.Paused, now, func() {
+							ui.Text(c, glyph).FontSize(14).FontWeight(800).TextColor(seed.OnPrimary)
+						}) {
 							s.data.Timers.Pause(tm.ID, !tm.Paused)
 						}
+					})
+					kit.WavyProgress(c, "w"+tm.ID, seed, float32(tm.Progress(now)), !tm.Paused, now)
+					ui.Row(c).Gap(6).Children(func() {
 						if mini(c, "e"+tm.ID, "+5 min") {
 							s.data.Timers.Extend(tm.ID, 5*time.Minute)
 						}
@@ -823,7 +872,29 @@ func (f *fragment) today(c *ui.Context) {
 		return
 	}
 	b := s.data.Brief()
-	ui.Text(c, now.Format("Monday, Jan 2")).Font(theme.Display).FontSize(18).FontWeight(800).LetterSpacing(-0.36)
+	tealSeed := theme.Seed(theme.SeedTeal)
+	doneN := len(s.data.Todos.List(apps.FilterDone))
+	openN := len(s.data.Todos.List(apps.FilterOpen))
+	totalN := doneN + openN
+	pct := 100
+	if totalN > 0 {
+		pct = (doneN * 100) / totalN
+	}
+	// V6 Fig 2-inspired Today Hero row: date + status pill + 12-lobe completion Cookie.
+	ui.Row(c.Key("today-hero")).AlignItems(ui.Center).Gap(10).Children(func() {
+		ui.Column(c).Grow(1).Gap(4).Children(func() {
+			ui.Text(c, now.Format("Monday, Jan 2")).Font(theme.Display).FontSize(17.5).FontWeight(800).LetterSpacing(-0.32)
+			statusPill(c, fmt.Sprintf("%d open · %d upcoming", openN, len(b.Reminders)), theme.OkBg, theme.OkFg).AlignSelf(ui.Start)
+		})
+		kit.CookieHero(c, "today-cookie", tealSeed, 52, "Daily completion", false, now, func() {
+			ui.Text(c, fmt.Sprintf("%d%%", pct)).Font(theme.Display).FontSize(12.5).FontWeight(800).TextColor(tealSeed.OnPrimary).FontFeatures("tnum")
+		})
+	})
+	// Two Fig 2-style SparklineKPI tiles (Teal Seed).
+	ui.Row(c.Key("today-kpis")).Gap(8).Children(func() {
+		kit.SparklineKPI(c, "tk1", tealSeed, "Completed", fmt.Sprint(doneN), fmt.Sprintf("/%d", max(1, totalN)), "today's pace", []float32{0.5, 1.0, 1.3, float32(max(1, doneN))})
+		kit.SparklineKPI(c, "tk2", tealSeed, "Upcoming", fmt.Sprint(len(b.Reminders)), "rem", fmt.Sprintf("%d timers", len(b.Timers)), []float32{1, 1.4, 1.1, float32(max(1, len(b.Reminders)+1))})
+	})
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
 			if b.Empty() {
@@ -844,9 +915,12 @@ func (f *fragment) today(c *ui.Context) {
 			if len(b.Reminders) > 0 {
 				section(c, "Reminders")
 				for _, r := range b.Reminders {
-					ui.Row(c.Key(r.ID)).Gap(10).Padding(6, 8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, r.At.Format("15:04")).Font(theme.Display).FontWeight(700).FontSize(12).Background(theme.Blue).TextColor(theme.White).Radius(6).Padding(0, 6).FontFeatures("tnum")
-						ui.Text(c, r.Text).Grow(1)
+					ui.Column(c.Key(r.ID)).Gap(4).Padding(8, 10).Radius(14).Background(theme.Paper2).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							kit.SeedPill(c, r.At.In(now.Location()).Format("15:04"), tealSeed)
+							ui.Text(c, r.Text).FontWeight(600).Grow(1).SingleLine()
+						})
+						kit.WavyProgress(c, "rw"+r.ID, tealSeed, 0.55, false, now)
 					})
 				}
 			}

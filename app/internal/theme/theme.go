@@ -60,35 +60,35 @@ var (
 
 // Active skin tokens (updated by SetSkin on the main thread).
 var (
-	Ink      = ui.Hex("#17151C")
-	Ink2     = ui.Hex("#4A4652")
-	Ink3     = ui.Hex("#625D6B")
-	Paper    = ui.Hex("#FBF8F3")
-	Paper2   = ui.Hex("#F3EEE5")
-	Paper3   = ui.Hex("#EAE3D7") // paper2 hovered
-	Line     = ui.Hex("#E7E0D4")
+	Ink      = ui.Hex("#16181D")
+	Ink2     = ui.Hex("#525866")
+	Ink3     = ui.Hex("#7D8391")
+	Paper    = ui.Hex("#FFFFFF")
+	Paper2   = ui.Hex("#F2F3F5")
+	Paper3   = ui.Hex("#E9EBEF") // paper2 hovered
+	Line     = ui.RGBA(22, 24, 29, 0.08)
 	White    = ui.Hex("#FFFFFF") // card elevated surface in Paper; dark surface in Dark
 	Elevated = ui.Hex("#FFFFFF")
-	InvBg    = ui.Hex("#17151C")
+	InvBg    = ui.Hex("#16181D")
 	InvFg    = ui.Hex("#FFFFFF")
 
-	Tomato  = ui.Hex("#FF5A36")
-	TomatoD = ui.Hex("#C92F0E")
-	Sun     = ui.Hex("#FFC531")
-	Blue    = ui.Hex("#3D63FF")
-	Mint    = ui.Hex("#22D39A")
-	Lilac   = ui.Hex("#B9A1FF")
-	Teal    = ui.Hex("#14B8A6")
-	Pink    = ui.Hex("#FF7EB6")
-	Lime    = ui.Hex("#B4F03C")
+	Tomato  = ui.Hex("#B8563A") // V6 Terracotta
+	TomatoD = ui.Hex("#9B4229")
+	Sun     = ui.Hex("#9A7228") // V6 Ochre
+	Blue    = ui.Hex("#435B8C") // V6 Slate
+	Mint    = ui.Hex("#55612E") // V6 Moss
+	Lilac   = ui.Hex("#6D5A9E") // V6 Iris
+	Teal    = ui.Hex("#2D7278") // V6 Teal
+	Pink    = ui.Hex("#9E5263") // V6 Rose
+	Lime    = ui.Hex("#55612E")
 	Graph   = ui.Hex("#2A2733")
 	Hook    = ui.Hex("#8C86A0")
 
 	// Status pills.
-	OkBg, OkFg     = ui.Hex("#D3F6E9"), ui.Hex("#0B6B49")
-	RunBg, RunFg   = ui.Hex("#ECE5FF"), ui.Hex("#4A2BB5")
-	WaitBg, WaitFg = ui.Hex("#FFF0C2"), ui.Hex("#7A5300")
-	ErrBg, ErrFg   = ui.Hex("#FFE1D9"), ui.Hex("#A3260B")
+	OkBg, OkFg     = ui.Hex("#DDF3E4"), ui.Hex("#1F6E3D")
+	RunBg, RunFg   = ui.Hex("#ECE7F8"), ui.Hex("#3F3166")
+	WaitBg, WaitFg = ui.Hex("#FDECC8"), ui.Hex("#8C5311")
+	ErrBg, ErrFg   = ui.Hex("#F9E6DF"), ui.Hex("#6E2B19")
 )
 
 // Tone is a mini-app's color and the text color on it.
@@ -107,36 +107,16 @@ var tones = map[string]Tone{
 	"pinned":   {Blue, PureWhite},
 }
 
-// ToneFor returns the tone of an app ("todo", "clip", …); the agent's
-// lilac for anything else.
+// ToneFor returns the M3 Expressive Seed primary tone for an app ("todo", "clip", …).
 func ToneFor(app string) Tone {
-	if t, ok := tones[app]; ok {
-		return t
-	}
-	return tones["agent"]
+	s := Seed(app)
+	return Tone{Fill: s.Primary, On: s.OnPrimary}
 }
 
-// ToneByName resolves a color name ("blue", "mint", "sun", "tomato", "lilac", "teal", "pink").
+// ToneByName resolves a Seed or legacy color name ("slate", "moss", "blue", "mint", …).
 func ToneByName(name string) Tone {
-	switch name {
-	case "tomato":
-		return Tone{Tomato, PureInk}
-	case "sun":
-		return Tone{Sun, PureInk}
-	case "blue":
-		return Tone{Blue, PureWhite}
-	case "mint":
-		return Tone{Mint, PureInk}
-	case "teal":
-		return Tone{Teal, PureWhite}
-	case "pink":
-		return Tone{Pink, PureInk}
-	case "lime":
-		return Tone{Lime, PureInk}
-	case "lilac":
-		return Tone{Lilac, PureInk}
-	}
-	return Tone{Blue, PureWhite}
+	s := Seed(name)
+	return Tone{Fill: s.Primary, On: s.OnPrimary}
 }
 
 var (
@@ -164,61 +144,61 @@ func SetSkin(skin string) {
 	currentSkin = skin
 	switch skin {
 	case SkinDark:
-		Ink = ui.Hex("#F5F2EB")
-		Ink2 = ui.Hex("#C2BDCB")
-		Ink3 = ui.Hex("#8E889B")
-		Paper = ui.Hex("#18161E")
-		Paper2 = ui.Hex("#23202C")
-		Paper3 = ui.Hex("#2E2A3A")
-		Line = ui.RGBA(255, 255, 255, 0.11)
-		White = ui.Hex("#211E29")
-		Elevated = ui.Hex("#252230")
-		InvBg = ui.Hex("#F5F2EB")
-		InvFg = ui.Hex("#17151C")
-		TomatoD = ui.Hex("#FF7A5C")
+		Ink = ui.Hex("#F2F3F7")
+		Ink2 = ui.Hex("#A6ACBC")
+		Ink3 = ui.Hex("#788092")
+		Paper = ui.Hex("#1B1C22")
+		Paper2 = ui.Hex("#252730")
+		Paper3 = ui.Hex("#2E313D")
+		Line = ui.RGBA(255, 255, 255, 0.085)
+		White = ui.Hex("#1B1C22")
+		Elevated = ui.Hex("#252730")
+		InvBg = ui.Hex("#F2F3F7")
+		InvFg = ui.Hex("#16181D")
+		TomatoD = ui.Hex("#F09C82")
 
-		OkBg, OkFg = ui.RGBA(34, 211, 154, 0.18), ui.Hex("#5EEAD4")
-		RunBg, RunFg = ui.RGBA(185, 161, 255, 0.2), ui.Hex("#D6C7FF")
-		WaitBg, WaitFg = ui.RGBA(255, 197, 49, 0.18), ui.Hex("#FFD970")
-		ErrBg, ErrFg = ui.RGBA(255, 90, 54, 0.2), ui.Hex("#FF8E75")
+		OkBg, OkFg = ui.RGBA(52, 211, 153, 0.16), ui.Hex("#7EE7B8")
+		RunBg, RunFg = ui.RGBA(196, 179, 242, 0.18), ui.Hex("#E0D5FA")
+		WaitBg, WaitFg = ui.RGBA(251, 191, 36, 0.16), ui.Hex("#FCD34D")
+		ErrBg, ErrFg = ui.RGBA(240, 156, 130, 0.18), ui.Hex("#FAD0C3")
 
 	case SkinGlass:
-		Ink = ui.Hex("#17151C")
-		Ink2 = ui.Hex("#3E3A47")
-		Ink3 = ui.Hex("#5B5566")
-		Paper = ui.RGBA(252, 250, 247, 0.88)
-		Paper2 = ui.RGBA(255, 255, 255, 0.62)
+		Ink = ui.Hex("#16181D")
+		Ink2 = ui.Hex("#474D5C")
+		Ink3 = ui.Hex("#6C7383")
+		Paper = ui.RGBA(255, 255, 255, 0.78)
+		Paper2 = ui.RGBA(242, 244, 248, 0.64)
 		Paper3 = ui.RGBA(255, 255, 255, 0.84)
-		Line = ui.RGBA(255, 255, 255, 0.72)
+		Line = ui.RGBA(255, 255, 255, 0.76)
 		White = ui.RGBA(255, 255, 255, 0.82)
-		Elevated = ui.RGBA(255, 255, 255, 0.88)
-		InvBg = ui.Hex("#17151C")
+		Elevated = ui.RGBA(255, 255, 255, 0.86)
+		InvBg = ui.Hex("#435B8C")
 		InvFg = ui.Hex("#FFFFFF")
-		TomatoD = ui.Hex("#C92F0E")
+		TomatoD = ui.Hex("#B8563A")
 
-		OkBg, OkFg = ui.RGBA(211, 246, 233, 0.85), ui.Hex("#0B6B49")
-		RunBg, RunFg = ui.RGBA(236, 229, 255, 0.85), ui.Hex("#4A2BB5")
-		WaitBg, WaitFg = ui.RGBA(255, 240, 194, 0.85), ui.Hex("#7A5300")
-		ErrBg, ErrFg = ui.RGBA(255, 225, 217, 0.85), ui.Hex("#A3260B")
+		OkBg, OkFg = ui.RGBA(221, 243, 228, 0.90), ui.Hex("#1F6E3D")
+		RunBg, RunFg = ui.RGBA(236, 231, 248, 0.90), ui.Hex("#3F3166")
+		WaitBg, WaitFg = ui.RGBA(253, 236, 200, 0.90), ui.Hex("#8C5311")
+		ErrBg, ErrFg = ui.RGBA(249, 230, 223, 0.90), ui.Hex("#6E2B19")
 
-	default: // SkinPaper
-		Ink = ui.Hex("#17151C")
-		Ink2 = ui.Hex("#4A4652")
-		Ink3 = ui.Hex("#625D6B")
-		Paper = ui.Hex("#FBF8F3")
-		Paper2 = ui.Hex("#F3EEE5")
-		Paper3 = ui.Hex("#EAE3D7")
-		Line = ui.Hex("#E7E0D4")
+	default: // SkinPaper (V6 Clean M3E Paper)
+		Ink = ui.Hex("#16181D")
+		Ink2 = ui.Hex("#525866")
+		Ink3 = ui.Hex("#7D8391")
+		Paper = ui.Hex("#FFFFFF")
+		Paper2 = ui.Hex("#F2F3F5")
+		Paper3 = ui.Hex("#E9EBEF")
+		Line = ui.RGBA(22, 24, 29, 0.08)
 		White = ui.Hex("#FFFFFF")
 		Elevated = ui.Hex("#FFFFFF")
-		InvBg = ui.Hex("#17151C")
+		InvBg = ui.Hex("#16181D")
 		InvFg = ui.Hex("#FFFFFF")
-		TomatoD = ui.Hex("#C92F0E")
+		TomatoD = ui.Hex("#B8563A")
 
-		OkBg, OkFg = ui.Hex("#D3F6E9"), ui.Hex("#0B6B49")
-		RunBg, RunFg = ui.Hex("#ECE5FF"), ui.Hex("#4A2BB5")
-		WaitBg, WaitFg = ui.Hex("#FFF0C2"), ui.Hex("#7A5300")
-		ErrBg, ErrFg = ui.Hex("#FFE1D9"), ui.Hex("#A3260B")
+		OkBg, OkFg = ui.Hex("#DDF3E4"), ui.Hex("#1F6E3D")
+		RunBg, RunFg = ui.Hex("#ECE7F8"), ui.Hex("#3F3166")
+		WaitBg, WaitFg = ui.Hex("#FDECC8"), ui.Hex("#8C5311")
+		ErrBg, ErrFg = ui.Hex("#F9E6DF"), ui.Hex("#6E2B19")
 	}
 	cachedTheme = buildThemeLocked(skin)
 }
@@ -294,7 +274,7 @@ func Mark(c *ui.Context, dot float32, busy bool, now time.Time) ui.Element {
 // MarkGap is Mark with the gap between the dots given (the ball's dots
 // spread when it is hovered).
 func MarkGap(c *ui.Context, dot, gap float32, busy bool, now time.Time) ui.Element {
-	colors := [4]ui.Color{Tomato, Sun, Blue, Mint}
+	colors := [4]ui.Color{ui.Hex("#F09C82"), ui.Hex("#E4BD73"), ui.Hex("#8FAEE6"), ui.Hex("#79C7CE")}
 	delays := [4]float64{0, 0.14, 0.42, 0.28}
 	box := ui.Column(c).Gap(gap).Size(dot*2+gap, dot*2+gap)
 	if busy {

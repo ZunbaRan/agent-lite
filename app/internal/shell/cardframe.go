@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
 // The card frame, as the prototype's .win: a header in the app's tone with
@@ -77,6 +78,60 @@ func (f *fragment) tone() theme.Tone {
 		return theme.ToneByName(p.Manifest.Tone)
 	}
 	return toneOf(f.id)
+}
+
+// seed returns the fragment's V6 Material 3 Expressive HCT SeedPalette.
+func (f *fragment) seed() theme.SeedPalette {
+	if f.pinnedCard != nil && f.pinnedCard.Tone != "" {
+		return theme.Seed(f.pinnedCard.Tone)
+	}
+	if p, ok := f.s.plugins.ByView(f.id); ok && !p.Builtin && p.Manifest.Tone != "" {
+		return theme.Seed(p.Manifest.Tone)
+	}
+	return theme.Seed(f.id)
+}
+
+// glyph returns the short icon glyph shown inside the card's 4-leaf Clover badge.
+func (f *fragment) glyph() string {
+	switch f.id {
+	case "today:brief":
+		return "☀"
+	case "todo:list":
+		return "✓"
+	case "note:list":
+		return "✎"
+	case "reminder:list":
+		return "!"
+	case "timer:list":
+		return "◷"
+	case "clip:list", "snippet:list":
+		return "⌘"
+	case "builtin:apps":
+		return "▦"
+	case "builtin:mcp":
+		return "⚡"
+	case "builtin:skills":
+		return "✦"
+	case "builtin:settings":
+		return "⚙"
+	}
+	if strings.HasPrefix(f.id, "ledger:") {
+		return "¥"
+	}
+	return "◆"
+}
+
+// hasHeroWash reports whether this floating card should show the optional
+// V6 Hero-only top-right organic corner wash (strictly limited to hero status
+// cards and active running timers).
+func (f *fragment) hasHeroWash() bool {
+	if f.id == "today:brief" {
+		return true
+	}
+	if f.id == "timer:list" && len(f.s.data.Timers.Running()) > 0 {
+		return true
+	}
+	return false
 }
 
 // sub is the mono line under the title: the card's id, or where it is.
@@ -172,6 +227,9 @@ func (f *fragment) view(c *ui.Context) {
 				c.After(time.Until(w.until) + 50*time.Millisecond)
 			}
 			box.Children(func() {
+				if f.hasHeroWash() {
+					kit.OrganicWashOverlay(c, "hwash", f.seed())
+				}
 				f.headerView(c, tone, w)
 				body := ui.Column(c.Key("fb")).Grow(1).MinHeight(0).Padding(12, 14, 14, 14).Gap(10)
 				body.Children(func() { f.body(c) })
@@ -196,30 +254,27 @@ func (f *fragment) view(c *ui.Context) {
 	})
 }
 
-func (f *fragment) headerView(c *ui.Context, tone theme.Tone, w *cardWork) {
+func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 	s := f.s
 	bp, _ := s.findBlueprint(f.id)
-	// Compact single-row handle (~38px): keeps Pieces semantic tone while moving
-	// the technical sub-ID into the hover tooltip (ROADMAP_V5 Phase 2 chrome rule).
-	ui.Row(c.Key("fh")).Padding(7, 8, 7, 12).Gap(7).MinHeight(38).AlignItems(ui.Center).
-		Background(tone.Fill).Tooltip(f.sub()).DragWindow().Children(func() {
-		// grip
-		ui.Column(c.Key("grip")).Gap(2.5).Margin(0, 1, 0, 0).Opacity(0.55).Children(func() {
-			for r := range 3 {
-				ui.Row(c.Key(r)).Gap(2.5).Children(func() {
-					ui.Box(c.Key(0)).Size(3, 3).Radius(1.5).Background(tone.On)
-					ui.Box(c.Key(1)).Size(3, 3).Radius(1.5).Background(tone.On)
-				})
-			}
-		})
+	seed := f.seed()
+	// V6 Material 3 Expressive clean paper header: zero thick candy bar;
+	// 4-leaf Clover identity badge in the App's Seed Container + crisp title.
+	ui.Row(c.Key("fh")).Padding(10, 10, 8, 12).Gap(8).MinHeight(44).AlignItems(ui.Center).
+		Background(ui.Transparent).Tooltip(f.sub()).DragWindow().Children(func() {
+		kit.CloverGlyph(c, "clover", seed, f.glyph(), 30)
 		ui.Text(c, f.title()).Font(theme.Display).FontSize(14.5).FontWeight(800).
-			LetterSpacing(-0.22).LineHeight(1.1).TextColor(tone.On).SingleLine().Grow(1).MinWidth(0)
+			LetterSpacing(-0.22).LineHeight(1.1).TextColor(theme.Ink).SingleLine().Grow(1).MinWidth(0)
 		if w != nil {
-			label, fg := "Agent · "+w.verb, theme.Lime
+			label, fg := "Agent · "+w.verb, seed.OnPrimary
 			if w.wait {
-				label, fg = "Agent · waiting for you", theme.Sun
+				label, fg = "Agent · waiting for you", theme.WaitFg
 			}
-			b := ui.Row(c.Key("agb")).Gap(6).AlignItems(ui.Center).Padding(2, 8, 2, 6).Radius(999).Background(theme.PureInk)
+			bg := seed.Primary
+			if w.wait {
+				bg = theme.WaitBg
+			}
+			b := ui.Row(c.Key("agb")).Gap(6).AlignItems(ui.Center).Padding(2, 8, 2, 6).Radius(999).Background(bg)
 			s.enter(c, b, "f:"+f.inst+":agb", posePopIn, ui.Pose{}, curve(curveSpring, 400))
 			b.Children(func() {
 				theme.Mark(c, 4.5, true, c.Now())
@@ -228,26 +283,20 @@ func (f *fragment) headerView(c *ui.Context, tone theme.Tone, w *cardWork) {
 			c.After(33 * time.Millisecond)
 		}
 		if bp != nil {
-			pillBg := ui.RGBA(0, 0, 0, 0.16)
-			if tone.On == theme.PureWhite {
-				pillBg = ui.RGBA(255, 255, 255, 0.2)
-			}
-			b := ui.Box(c.Key("bp")).Padding(2, 8).MinHeight(24).Radius(999).Background(pillBg).
+			b := ui.Box(c.Key("bp")).Padding(3, 10).MinHeight(26).Radius(10).Background(seed.Container).
 				Cursor(ui.CursorPointer).Label("Assemble " + bp.Title).Tooltip("Assemble " + bp.Title + " board").Shrink(0)
+			fg := seed.OnContainer
 			if b.Hovered() {
-				b.Background(ui.RGBA(0, 0, 0, 0.28))
+				b.Background(seed.Primary).Radius(999)
+				fg = seed.OnPrimary
 			}
 			if b.Children(func() {
-				ui.Text(c, "Board").FontSize(10.5).FontWeight(750).TextColor(tone.On).Margin(ui.Auto).SingleLine()
+				ui.Text(c, "Board").FontSize(11).FontWeight(700).TextColor(fg).Margin(ui.Auto).SingleLine()
 			}).Clicked() {
 				s.AssembleBoard(bp.ID)
 			}
 		}
-		hover := ui.RGBA(0, 0, 0, 0.14)
-		if tone.On == theme.PureWhite {
-			hover = ui.RGBA(255, 255, 255, 0.18)
-		}
-		if iconBtn(c, "close", "Close "+f.title(), iconClose, iconStyle{size: 26, fg: tone.On, hover: hover, turn: 90, iconPx: 13}) {
+		if iconBtn(c, "close", "Close "+f.title(), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}) {
 			s.closeFragment(f, "user")
 		}
 	})

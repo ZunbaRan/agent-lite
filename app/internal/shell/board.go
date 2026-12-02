@@ -10,6 +10,7 @@ import (
 
 	"agentlite/internal/plugin"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
 // Paradigm A — Blueprint Board Assembly (ROADMAP_V5 Phase 2).
@@ -327,22 +328,33 @@ func (s *Shell) boardView(c *ui.Context) {
 		}
 	}
 
+	bpSeed := theme.Seed(bp.ID)
+	if len(bp.Slots) > 0 && bp.Slots[0].Tone != "" && bp.ID != "system-console" {
+		bpSeed = theme.Seed(bp.Slots[0].Tone)
+	}
+
 	ui.Box(c.Key("bwrap")).Fill().Padding(pad).Children(func() {
 		shell := ui.Column(c.Key("board")).Fill().Radius(24).Background(theme.Paper).ClipX().ClipY().
-			Border(1, theme.Line).Shadow(0, 18, 36, -12, ui.RGBA(0, 0, 0, 0.45))
+			Border(1, theme.Line).Shadow(0, 18, 36, -12, ui.RGBA(0, 0, 0, 0.38))
 		shell.Children(func() {
-			// Single compact board header row (~46px).
-			ui.Row(c.Key("btop")).Padding(10, 16).Gap(10).AlignItems(ui.Center).
-				Background(theme.Paper2).DragWindow().Children(func() {
-				ui.Box(c).Size(10, 10).Radius(3).Background(theme.Blue)
-				ui.Text(c, bp.Title).Font(theme.Display).FontSize(15.5).FontWeight(800).LetterSpacing(-0.25).SingleLine()
+			// Hero-only subtle top-right organic wash for the assembled Board.
+			kit.OrganicWashOverlay(c, "bwash", bpSeed)
+			// Clean V6 M3 Expressive board header row with Clover badge + Split back.
+			ui.Row(c.Key("btop")).Padding(12, 16, 10, 16).Gap(10).AlignItems(ui.Center).
+				Background(ui.Transparent).DragWindow().Children(func() {
+				kit.CloverGlyph(c, "bclover", bpSeed, "▦", 34)
+				ui.Text(c, bp.Title).Font(theme.Display).FontSize(16).FontWeight(800).LetterSpacing(-0.25).SingleLine()
 				statusPill(c, fmt.Sprintf("1 GPU Surface · %d docked + %d hydrated", dockedN, hydratedN), theme.OkBg, theme.OkFg)
 				if len(decoupled) > 0 {
 					fine(c, fmt.Sprintf("Decoupled: %s", joinShort(decoupled, 3))).Grow(1).SingleLine()
 				} else {
 					ui.Spacer(c)
 				}
-				if btnEl(c, "Split back", btnPrimary, true).Clicked() {
+				splitBtn := ui.Box(c.Key("split")).Padding(5, 13).MinHeight(30).Radius(999).
+					Background(bpSeed.Primary).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Split back").Shrink(0)
+				if splitBtn.Children(func() {
+					ui.Text(c, "Split back").FontSize(12).FontWeight(700).TextColor(bpSeed.OnPrimary).Margin(ui.Auto).SingleLine()
+				}).Clicked() {
 					s.SplitBoard()
 				}
 			})

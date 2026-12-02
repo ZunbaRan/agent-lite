@@ -176,26 +176,34 @@ func field(in ui.Element) ui.Element {
 	return in
 }
 
-// tabs is the prototype's .tabs: a paper2 track with an ink tab for the
-// one chosen. It reports whether the choice changed.
-func tabs(c *ui.Context, key any, sel *int, labels ...string) bool {
+// tabsSeed renders a V6 Material 3 Expressive Connected Button Group tinted
+// with the App's SeedPalette: unselected items use soft rounded rectangles
+// (Radius 10) while the active item morphs into a full pill in seed.Primary.
+func tabsSeed(c *ui.Context, key any, seed theme.SeedPalette, sel *int, labels ...string) bool {
 	changed := false
-	ui.Row(c.Key(key)).Padding(3).Radius(12).Background(theme.Paper2).Role(ui.RoleTabList).Children(func() {
+	ui.Row(c.Key(key)).Gap(4).Role(ui.RoleTabList).Children(func() {
 		for i, l := range labels {
-			t := ui.Box(c.Key(i)).Grow(1).Basis(0).MinHeight(28).Radius(9).Label(l).Cursor(ui.CursorPointer).Focusable().Role(ui.RoleTab)
+			active := i == *sel
+			t := ui.Box(c.Key(i)).Basis(0).MinWidth(0).MinHeight(30).Padding(0, 8).Label(l).
+				Cursor(ui.CursorPointer).Focusable().Role(ui.RoleTab)
 			fg := theme.Ink2
-			if i == *sel {
-				t.Background(theme.InvBg).Selected(true)
-				fg = theme.InvFg
+			if active {
+				t.Grow(1.22).Radius(999).Background(seed.Primary).Selected(true)
+				fg = seed.OnPrimary
+			} else {
+				t.Grow(1).Radius(10).Background(theme.Paper2)
+				if t.Hovered() {
+					t.Background(theme.Paper3)
+				}
 			}
 			if t.Pressed() {
-				t.AnimatePose(ui.Pose{Scale: 0.92}, snap)
+				t.AnimatePose(ui.Pose{Scale: 0.94}, snap)
 			} else {
 				t.AnimatePose(ui.Pose{}, snap)
 			}
 			if t.Children(func() {
 				ui.Text(c, l).FontSize(12).FontWeight(650).TextColor(fg).Margin(ui.Auto).SingleLine()
-			}).Clicked() && i != *sel {
+			}).Clicked() && !active {
 				*sel, changed = i, true
 			}
 		}
@@ -203,25 +211,41 @@ func tabs(c *ui.Context, key any, sel *int, labels ...string) bool {
 	return changed
 }
 
-// seg is the prototype's small .seg control in a settings row.
-func seg(c *ui.Context, key any, sel int, labels ...string) (int, bool) {
+// tabs renders a V6 Connected Button Group using the default Slate Seed.
+func tabs(c *ui.Context, key any, sel *int, labels ...string) bool {
+	return tabsSeed(c, key, theme.Seed(theme.SeedSlate), sel, labels...)
+}
+
+// segSeed renders a compact V6 Connected Button Group for settings rows.
+func segSeed(c *ui.Context, key any, seed theme.SeedPalette, sel int, labels ...string) (int, bool) {
 	out, changed := sel, false
-	ui.Row(c.Key(key)).Padding(2).Radius(10).Background(theme.Elevated).Border(1, theme.Line).AlignSelf(ui.Start).Children(func() {
+	ui.Row(c.Key(key)).Gap(3).AlignSelf(ui.Start).Children(func() {
 		for i, l := range labels {
-			b := ui.Box(c.Key(i)).Padding(2, 9).MinHeight(26).Radius(8).Label(l).Cursor(ui.CursorPointer).Focusable().Shrink(0)
-			fg, w := theme.Ink2, 400
-			if i == sel {
-				b.Background(theme.InvBg)
-				fg, w = theme.InvFg, 700
+			active := i == sel
+			b := ui.Box(c.Key(i)).Padding(2, 10).MinHeight(26).Label(l).Cursor(ui.CursorPointer).Focusable().Shrink(0)
+			fg, w := theme.Ink2, 550
+			if active {
+				b.Radius(999).Background(seed.Primary)
+				fg, w = seed.OnPrimary, 700
+			} else {
+				b.Radius(9).Background(theme.Paper2)
+				if b.Hovered() {
+					b.Background(theme.Paper3)
+				}
 			}
 			if b.Children(func() {
-				ui.Text(c, l).FontSize(12).FontWeight(w).TextColor(fg).Margin(ui.Auto).SingleLine()
-			}).Clicked() && i != sel {
+				ui.Text(c, l).FontSize(11.5).FontWeight(w).TextColor(fg).Margin(ui.Auto).SingleLine()
+			}).Clicked() && !active {
 				out, changed = i, true
 			}
 		}
 	})
 	return out, changed
+}
+
+// seg is the compact settings connected selector (Slate Seed).
+func seg(c *ui.Context, key any, sel int, labels ...string) (int, bool) {
+	return segSeed(c, key, theme.Seed(theme.SeedSlate), sel, labels...)
 }
 
 // sw is the prototype's .sw switch: sand when off, ink with a sun knob

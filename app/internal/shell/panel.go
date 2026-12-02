@@ -12,6 +12,7 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/card"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
 // Panel size (plan §5.2). On desktop, Chips are rendered inside the same
@@ -297,9 +298,10 @@ func (s *Shell) traceLink(c *ui.Context, t *traceTurn) {
 func (s *Shell) message(c *ui.Context, m *message) {
 	switch m.role {
 	case roleUser:
+		agentSeed := theme.Seed(theme.SeedIris)
 		ui.Column(c).AlignItems(ui.End).Gap(5).Children(func() {
-			ui.Text(c, apps.Shorten(m.text, 600)).Selectable().Padding(9, 14).Radius(20, 20, 6, 20).
-				Background(theme.InvBg).TextColor(theme.InvFg).MaxWidth(290)
+			ui.Text(c, apps.Shorten(m.text, 600)).Selectable().Padding(9, 14).Radius(18, 18, 6, 18).
+				Background(agentSeed.Primary).TextColor(agentSeed.OnPrimary).MaxWidth(290)
 			if len(m.ctx) > 0 {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Gap(2).Children(func() {
@@ -497,10 +499,14 @@ func (s *Shell) statusLine(c *ui.Context) {
 	if line == "" {
 		return
 	}
-	ui.Row(c.Key("statusline")).Padding(0, 20, 8, 20).Gap(9).AlignItems(ui.Center).Children(func() {
-		theme.Mark(c, 5, true, c.Now())
-		t := ui.Text(c.Key(line), line).FontSize(12).FontWeight(600).TextColor(theme.Ink2)
-		s.enter(c, t, "p:st:"+line, poseFadeUp, ui.Pose{}, curve(curveOut, 350))
+	agentSeed := theme.Seed(theme.SeedIris)
+	ui.Column(c.Key("statusline")).Padding(0, 18, 8, 18).Gap(4).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			theme.Mark(c, 4.5, true, c.Now())
+			t := ui.Text(c.Key(line), line).FontSize(11.5).FontWeight(650).TextColor(agentSeed.Primary)
+			s.enter(c, t, "p:st:"+line, poseFadeUp, ui.Pose{}, curve(curveOut, 350))
+		})
+		kit.WavyProgress(c, "think-wave", agentSeed, 1.0, !s.pendingConfirm(), c.Now())
 	})
 }
 

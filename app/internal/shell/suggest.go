@@ -10,6 +10,7 @@ import (
 
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
 // Composer suggestions (PROTOTYPE_V2 §1 + Cursor-style live recommendations):
@@ -24,6 +25,7 @@ type suggestion struct {
 	label          string
 	why            string
 	tone           theme.Tone
+	seed           string
 	pre, hit, post string
 }
 
@@ -114,7 +116,7 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 	zh := containsCJK(uText + aText)
 
 	addPrompt := func(label, app, why string, fill bool) {
-		add(suggestion{prompt: strings.TrimSpace(label), fill: fill, label: label, why: why, tone: theme.ToneFor(app)})
+		add(suggestion{prompt: strings.TrimSpace(label), fill: fill, label: label, why: why, tone: theme.ToneFor(app), seed: app})
 	}
 	switch {
 	case strings.Contains(ctx, "remind") || strings.Contains(ctx, "提醒"):
@@ -242,7 +244,7 @@ func (s *Shell) suggestions() ([]suggestion, string) {
 		pool = append(pool, x)
 	}
 	addChip := func(ch capability.Chip, why string) {
-		add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID)})
+		add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID), seed: ch.ID})
 	}
 
 	if q == "" {
@@ -417,11 +419,20 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 		for i, x := range list {
 			x := x
 			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
-			bg := x.tone.Fill.Alpha(0.11)
-			border := x.tone.Fill.Alpha(0.30)
+			// V6 Option B rule: Row surface, hover, border, and tags stay 100% locked
+			// to Agent Lite's own Iris Seed; ONLY the 26px left Clover badge carries
+			// the target App's Seed color (Raycast / Spotlight launcher discipline).
+			agentSeed := theme.Seed(theme.SeedIris)
+			appSeedKey := x.seed
+			if appSeedKey == "" {
+				appSeedKey = x.chip.ID
+			}
+			appSeed := theme.Seed(appSeedKey)
+			bg := theme.Paper2
+			border := ui.Transparent
 			if onDesk {
-				bg = theme.White
-				border = x.tone.Fill.Alpha(0.42)
+				bg = theme.Elevated
+				border = theme.Line
 			}
 			// Outer slot uses a single bidirectional Keyframes key "sugm"
 			// (0 → 1 open bottom-to-top, 1 → 0 close top-to-bottom) so every
@@ -446,25 +457,23 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 				}
 			}
 			slot.Children(func() {
-				padV, padR, padL, rad, icoSize, icoPx, fontSize := float32(7), float32(10), float32(8), float32(14), float32(24), float32(13), float32(13.5)
+				padV, padR, padL, rad, icoSize, fontSize := float32(7), float32(10), float32(8), float32(15), float32(26), float32(13)
 				if compact {
-					padV, padR, padL, rad, icoSize, icoPx, fontSize = 5, 8, 6, 11, 20, 11, 12.5
+					padV, padR, padL, rad, icoSize, fontSize = 5, 8, 6, 12, 22, 12
 				}
-				row := ui.Row(c.Key("sug"+x.label)).Gap(8).Padding(padV, padR, padV, padL).Radius(rad).Background(bg).
-					Border(1, border).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(x.label).Role(ui.RoleButton).
-					Shadow(0, 8, 20, -12, ui.RGBA(0, 0, 0, 0.35))
+				row := ui.Row(c.Key("sug"+x.label)).Gap(9).Padding(padV, padR, padV, padL).Radius(rad).Background(bg).
+					Border(1, border).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(x.label).Role(ui.RoleButton)
+				if onDesk {
+					row.Shadow(0, 8, 20, -12, ui.RGBA(0, 0, 0, 0.28))
+				}
 				fg := theme.Ink
-				badgeBg, badgeFg := x.tone.Fill, x.tone.On
-				tagBg, tagFg := x.tone.Fill, x.tone.On
+				tagBg, tagFg := theme.Elevated, theme.Ink2
 				to := ui.Pose{}
 				hovered := !s.lite.closing && (row.Hovered() || i == s.chat.sel)
 				if hovered {
-					row.Background(x.tone.Fill).Border(1, x.tone.Fill).
-						Shadow(0, 12, 24, -10, x.tone.Fill.Alpha(0.65))
-					to = ui.Pose{X: 4}
-					fg = x.tone.On
-					badgeBg, badgeFg = ui.RGBA(0, 0, 0, 0.14), x.tone.On
-					tagBg, tagFg = ui.RGBA(0, 0, 0, 0.14), x.tone.On
+					row.Background(agentSeed.Container).Border(1, agentSeed.Primary.Alpha(0.28))
+					to = ui.Pose{X: 3}
+					tagFg = agentSeed.Primary
 				}
 				if row.Pressed() && !s.lite.closing {
 					to = ui.Pose{Scale: 0.97}
@@ -477,25 +486,22 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 					row.AnimatePose(to, snap)
 				}
 				if row.Children(func() {
-					// Colored app-tone icon tile matching the Pieces palette.
 					ico := iconSpark
 					if isOpen {
 						ico = iconWindow
 					}
-					ui.Box(c.Key("ico")).Size(icoSize, icoSize).Radius(icoSize/3).Background(badgeBg).Children(func() {
-						ui.Icon(c, ico).FontSize(icoPx).TextColor(badgeFg).Margin(ui.Auto)
-					})
+					kit.CloverIcon(c, "ico", appSeed, ico, icoSize)
 					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						if x.pre != "" {
 							ui.Text(c, x.pre).FontSize(fontSize).FontWeight(550).TextColor(fg).SingleLine()
 						}
 						if x.hit != "" {
-							ui.Text(c, x.hit).FontSize(fontSize).FontWeight(800).TextColor(fg).Underline().DecorationColor(x.tone.Fill).DecorationThickness(2).SingleLine()
+							ui.Text(c, x.hit).FontSize(fontSize).FontWeight(800).TextColor(fg).Underline().DecorationColor(agentSeed.Primary).DecorationThickness(2).SingleLine()
 						}
 						ui.Text(c, x.post).FontSize(fontSize).FontWeight(550).TextColor(fg).SingleLine().Shrink(1)
 					})
 					if x.why != "" {
-						ui.Box(c.Key("why")).Padding(2, 7).Radius(999).Background(tagBg).Children(func() {
+						ui.Box(c.Key("why")).Padding(2, 8).Radius(999).Background(tagBg).Children(func() {
 							ui.Text(c, x.why).FontSize(10).FontWeight(700).TextColor(tagFg).SingleLine()
 						})
 					}

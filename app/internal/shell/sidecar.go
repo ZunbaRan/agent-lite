@@ -11,6 +11,7 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/card"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
 // Paradigm B — Spatial Horizontal Master-Detail Sidecar (ROADMAP_V5 Phase 2).
@@ -288,25 +289,26 @@ func (s *Shell) sidecarView(c *ui.Context) {
 	if s.panel != nil {
 		pad = cardPad
 	}
-	tone := s.side.master.tone()
+	seed := s.side.master.seed()
 
 	ui.Box(c.Key("swrap")).Fill().Padding(pad).Children(func() {
 		from := ui.Pose{X: -20, Scale: 0.95}
 		if s.side.onLeft {
 			from = ui.Pose{X: 20, Scale: 0.95}
 		}
-		box := ui.Column(c.Key("scard")).Fill().Radius(20).Background(theme.Paper).ClipX().ClipY().
-			Border(1.5, tone.Fill).Shadow(0, 14, 28, -12, ui.RGBA(0, 0, 0, 0.42))
+		box := ui.Column(c.Key("scard")).Fill().Radius(22).Background(theme.Paper).ClipX().ClipY().
+			Border(1.5, seed.Primary.Alpha(0.38)).Shadow(0, 16, 32, -12, ui.RGBA(0, 0, 0, 0.36))
 		s.enter(c, box, fmt.Sprintf("sc:%d", s.side.run), from, ui.Pose{}, curve(curveSpring, 420))
 		box.Children(func() {
-			// Clean breadcrumb sidecar header with Tear off + Close.
-			ui.Row(c.Key("sh")).Padding(9, 11).Gap(7).AlignItems(ui.Center).Background(theme.Paper2).Children(func() {
-				ui.Box(c).Size(8, 8).Radius(4).Background(tone.Fill)
-				ui.Text(c, s.side.master.title()+" › Detail").FontSize(12).FontWeight(700).TextColor(theme.Ink2).Grow(1).SingleLine()
+			// V6 M3 Expressive pure-paper sidecar header (zero organic wash):
+			// inherits the master App's Seed via its 4-leaf Clover badge.
+			ui.Row(c.Key("sh")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Background(ui.Transparent).Children(func() {
+				kit.CloverGlyph(c, "sclover", seed, s.side.master.glyph(), 28)
+				ui.Text(c, s.side.master.title()+" › Detail").Font(theme.Display).FontSize(13).FontWeight(750).TextColor(theme.Ink).Grow(1).SingleLine()
 				if mini(c, "tear", "Tear off") {
 					s.tearOffSidecar()
 				}
-				if iconBtn(c, "sclose", "Close detail", iconClose, iconStyle{size: 24, fg: theme.Ink2, hover: theme.Paper3, turn: 90, iconPx: 12}) {
+				if iconBtn(c, "sclose", "Close detail", iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
 					s.closeSidecar()
 				}
 			})

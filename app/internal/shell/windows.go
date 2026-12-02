@@ -16,6 +16,7 @@ import (
 
 	"agentlite/internal/apps"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
 // The ball is 60 across, as the prototype's; its window leaves room
@@ -427,8 +428,25 @@ func (s *Shell) ballView(c *ui.Context) {
 		c.After(time.Second)
 	}
 	ui.Box(c).Fill().DragWindow().Children(func() {
+		activeCookie := s.chat.running || len(running) > 0
+		cookieSeed := theme.Seed(theme.SeedIris)
+		if !s.chat.running && len(running) > 0 {
+			cookieSeed = theme.Seed(theme.SeedTerracotta)
+		}
 		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).Label("Open Agent Lite. Hover for more").Cursor(ui.CursorPointer).
-			Background(theme.Ink).Border(1, ui.RGBA(255, 255, 255, 0.08)).Shadow(0, 18, 30, -12, ui.RGBA(0, 0, 0, 0.9)).Role(ui.RoleButton)
+			Role(ui.RoleButton)
+		if activeCookie {
+			angle := math.Mod(float64(now.UnixMilli())/8000.0, 1.0) * 2 * math.Pi
+			orb.Background(ui.Transparent).Draw(func(p *ui.Painter, r ui.Rect) {
+				cx, cy := r.X+r.W/2, r.Y+r.H/2
+				rad := min(r.W, r.H) / 2
+				p.FillPath(kit.CookiePath(cx, cy+3, rad, angle), cookieSeed.Primary.Alpha(0.32))
+				p.FillPath(kit.CookiePath(cx, cy, rad, angle), cookieSeed.Primary)
+			})
+			c.After(33 * time.Millisecond)
+		} else {
+			orb.Background(theme.Ink).Border(1, ui.RGBA(255, 255, 255, 0.08)).Shadow(0, 18, 30, -12, ui.RGBA(0, 0, 0, 0.9))
+		}
 		hov := s.ballIn || orb.Hovered()
 		if orb.Pressed() {
 			// Mouse down means the user intends to click/drag the ball:
@@ -440,7 +458,9 @@ func (s *Shell) ballView(c *ui.Context) {
 		if hov {
 			r = ballSize * 0.4
 		}
-		orb.Radius(orb.AnimateTo("r", r, curve(curveSpring, 550)))
+		if !activeCookie {
+			orb.Radius(orb.AnimateTo("r", r, curve(curveSpring, 550)))
+		}
 		pose := ui.Pose{}
 		switch {
 		case orb.Pressed():

@@ -77,6 +77,8 @@ type fragment struct {
 	keyDraft     string
 	keyMsg       string
 	excludeDraft string
+	mcpTarget    string
+	mcpExposure  int
 	pinnedCard   *card.Card // non-nil when this card was pinned from chat
 }
 
@@ -297,6 +299,16 @@ func (f *fragment) summary() string {
 	case "today:brief":
 		b := d.Brief()
 		return fmt.Sprintf("%d overdue, %d due today, %d reminders today", len(b.Overdue), len(b.DueToday), len(b.Reminders))
+	case "builtin:mcp":
+		if list, err := f.s.mcpStore.List(); err == nil {
+			return fmt.Sprintf("%d MCP servers configured", len(list))
+		}
+	case "builtin:skills":
+		if list, err := f.s.skStore.List(); err == nil {
+			return fmt.Sprintf("%d skills available", len(list))
+		}
+	case "builtin:apps":
+		return fmt.Sprintf("%d built-in apps", len(managedAppCatalog))
 	}
 	return "open"
 }
@@ -333,6 +345,12 @@ func (f *fragment) title() string {
 			return "Review today"
 		}
 		return "Today"
+	case "builtin:mcp":
+		return "MCP Servers"
+	case "builtin:skills":
+		return "Skills"
+	case "builtin:apps":
+		return "Apps"
 	case "builtin:settings":
 		return "Settings"
 	case "builtin:trace":

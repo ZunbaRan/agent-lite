@@ -32,6 +32,7 @@ import (
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/shell"
 	"agentlite/internal/store"
+	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 )
 
@@ -171,7 +172,7 @@ func start() error {
 				Provider: "deepseek", Model: model, Thinking: thinking,
 				Env: map[string]string{"DEEPSEEK_API_KEY": string(key), "LITE_MCP_TOKEN": mcp.Token},
 				BeforeStart: func() error {
-					return writeAgentDir(agentDir, mcp.URL, reg)
+					return writeAgentDir(agentDir, dir, mcp.URL, reg)
 				},
 			})
 			managed, backend = pb, pb
@@ -185,7 +186,7 @@ func start() error {
 				Env:        map[string]string{"DEEPSEEK_API_KEY": string(key)},
 				LiteServer: mcp.MCP(),
 				BeforeStart: func() error {
-					return writeSystemPrompt(agentDir, reg)
+					return writeSystemPrompt(agentDir, dir, reg)
 				},
 			})
 			managed, backend = pg, pg
@@ -211,7 +212,7 @@ func start() error {
 	}
 
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir, AgentDir: agentDir,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
@@ -305,20 +306,33 @@ func findTool(name string) (string, error) {
 }
 
 // writeSystemPrompt writes SYSTEM.md into agentDir before starting pi-go.
-// Unlike writeAgentDir, it intentionally leaves <agentDir>/mcp.json untouched
-// so user-configured external MCP servers are preserved while "lite" binds in-memory.
-func writeSystemPrompt(dir string, reg *capability.Registry) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+// It appends all enabled user skills from <agentDir>/skills/ and leaves
+// <agentDir>/mcp.json untouched so user-configured external MCP servers are
+// preserved while "lite" binds in-memory.
+func writeSystemPrompt(agentDir string, dir *store.Dir, reg *capability.Registry) error {
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
+	disabled := map[string]bool{}
+	if dir != nil {
+		var st struct {
+			DisabledSkills []string `json:"disabled_skills"`
+		}
+		if dir.Load("settings.json", &st) == nil {
+			for _, id := range st.DisabledSkills {
+				disabled[id] = true
+			}
+		}
+	}
 	prompt := strings.Replace(systemPrompt, "{{capabilities}}", reg.SystemList(), 1)
-	return store.WriteAtomic(filepath.Join(dir, "SYSTEM.md"), []byte(prompt))
+	prompt += sysmgr.NewSkillStore(agentDir).UserPromptSection(disabled)
+	return store.WriteAtomic(filepath.Join(agentDir, "SYSTEM.md"), []byte(prompt))
 }
 
 // writeAgentDir writes mcp.json and SYSTEM.md before each legacy Pi start. The
 // token is expanded from the environment, so it is never on disk.
-func writeAgentDir(dir, mcpURL string, reg *capability.Registry) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+func writeAgentDir(agentDir string, dir *store.Dir, mcpURL string, reg *capability.Registry) error {
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
 	cfg := map[string]any{
@@ -334,10 +348,10 @@ func writeAgentDir(dir, mcpURL string, reg *capability.Registry) error {
 		},
 	}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
-	if err := store.WriteAtomic(filepath.Join(dir, "mcp.json"), b); err != nil {
+	if err := store.WriteAtomic(filepath.Join(agentDir, "mcp.json"), b); err != nil {
 		return err
 	}
-	return writeSystemPrompt(dir, reg)
+	return writeSystemPrompt(agentDir, dir, reg)
 }
 
 // lateUI forwards to the shell's UI once it exists: the MCP server starts

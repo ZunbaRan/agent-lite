@@ -31,6 +31,8 @@ func cardSize(id string) (int, int) {
 		return 300, 360
 	case "builtin:settings":
 		return 320, 460
+	case "builtin:mcp", "builtin:skills", "builtin:apps":
+		return 350, 470
 	case "clip:history", "today:brief":
 		return 320, 440
 	case "builtin:trace":
@@ -54,8 +56,12 @@ func (f *fragment) tone() theme.Tone {
 		return theme.ToneByName(f.pinnedCard.Tone)
 	}
 	switch f.id {
-	case "builtin:catalog", "builtin:settings":
+	case "builtin:catalog", "builtin:settings", "builtin:skills":
 		return theme.ToneFor("agent")
+	case "builtin:mcp":
+		return theme.Tone{Fill: theme.Blue, On: theme.PureWhite}
+	case "builtin:apps":
+		return theme.Tone{Fill: theme.Teal, On: theme.PureWhite}
 	case "builtin:trace", "builtin:tools", "builtin:diff":
 		return theme.Tone{Fill: theme.Graph, On: theme.White}
 	case "builtin:detail":
@@ -428,6 +434,12 @@ func (f *fragment) body(c *ui.Context) {
 		f.snippets(c)
 	case "today:brief":
 		f.today(c)
+	case "builtin:mcp":
+		f.mcpManagerView(c)
+	case "builtin:skills":
+		f.skillsManagerView(c)
+	case "builtin:apps":
+		f.appsManagerView(c)
 	case "builtin:settings":
 		f.settingsView(c)
 	case "builtin:trace":

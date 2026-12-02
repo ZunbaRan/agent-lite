@@ -22,6 +22,7 @@ import (
 	"agentlite/internal/macos"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/store"
+	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 )
 
@@ -34,6 +35,8 @@ type Shell struct {
 	settings *settingsStore
 	usage    *usageLog
 	dir      *store.Dir
+	mcpStore *sysmgr.MCPStore
+	skStore  *sysmgr.SkillStore
 
 	chat  chat
 	frags fragments
@@ -145,6 +148,7 @@ type Options struct {
 	Bus       *bus.Bus
 	Backend   agent.Backend
 	Dir       *store.Dir
+	AgentDir  string
 	UIChinese bool
 	HasKey    bool
 	PiOK      bool
@@ -160,7 +164,12 @@ func New(o Options) (*Shell, error) {
 		return nil, err
 	}
 	theme.SetSkin(st.get().Theme)
+	agentDir := o.AgentDir
+	if agentDir == "" && o.Dir != nil {
+		agentDir = o.Dir.Path()
+	}
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, dir: o.Dir, settings: st,
+		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
 		usage: newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{}}
 	s.frags.s = s

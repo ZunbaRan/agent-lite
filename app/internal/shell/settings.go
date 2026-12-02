@@ -33,10 +33,12 @@ type Settings struct {
 	ClipPaused   bool              `json:"clip_paused"`
 	ClipResume   time.Time         `json:"clip_resume,omitzero"` // paused until then; zero = until resumed
 	ClipExclude  []string          `json:"clip_exclude"`
-	TodayBrief   bool              `json:"today_brief"`
-	TodayReview  bool              `json:"today_review"`
-	BriefShown   string            `json:"brief_shown,omitempty"` // the day the brief last showed, 2006-01-02
-	Onboarded    bool              `json:"onboarded"`
+	TodayBrief     bool              `json:"today_brief"`
+	TodayReview    bool              `json:"today_review"`
+	BriefShown     string            `json:"brief_shown,omitempty"` // the day the brief last showed, 2006-01-02
+	DisabledSkills []string          `json:"disabled_skills,omitempty"`
+	DisabledApps   []string          `json:"disabled_apps,omitempty"`
+	Onboarded      bool              `json:"onboarded"`
 	// Usage counts, for the ranker's recent and discovery slots.
 	Used   map[string]int `json:"used"`
 	Recent []string       `json:"recent"`
@@ -149,6 +151,8 @@ func (st *settingsStore) get() Settings {
 	s.Recent = slices.Clone(st.s.Recent)
 	s.ClipExclude = slices.Clone(st.s.ClipExclude)
 	s.HiddenGroups = slices.Clone(st.s.HiddenGroups)
+	s.DisabledSkills = slices.Clone(st.s.DisabledSkills)
+	s.DisabledApps = slices.Clone(st.s.DisabledApps)
 	s.CardGroups = map[string]string{}
 	for k, v := range st.s.CardGroups {
 		s.CardGroups[k] = v

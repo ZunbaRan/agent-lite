@@ -135,6 +135,19 @@ func (f *fragment) settingsView(c *ui.Context) {
 	st := s.settings.get()
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Children(func() {
+			setRow(c, "managers", "Manage", "MCP servers, skills, and apps", func() {
+				ui.Row(c).Gap(4).Children(func() {
+					if mini(c, "m-mcp", "MCP") {
+						s.openFragment("builtin:mcp", nil, "user")
+					}
+					if mini(c, "m-sk", "Skills") {
+						s.openFragment("builtin:skills", nil, "user")
+					}
+					if mini(c, "m-app", "Apps") {
+						s.openFragment("builtin:apps", nil, "user")
+					}
+				})
+			})
 			keyStatus := "Missing"
 			if s.hasKey {
 				keyStatus = "In macOS Keychain"

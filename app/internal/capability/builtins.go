@@ -70,6 +70,12 @@ var builtins = []Capability{
 	{ID: "text:act", Kind: Ask, App: "text", Label: "Summarize copied text",
 		Prompt: "{action}:\n\n{text}", Needs: []string{"text", "action"}},
 
+	{ID: "builtin:mcp", Kind: Open, App: "builtin", Label: "MCP servers",
+		When: "the user wants to view, add, toggle, or configure MCP servers and tool exposure"},
+	{ID: "builtin:skills", Kind: Open, App: "builtin", Label: "Skills",
+		When: "the user wants to view, create, edit, or toggle agent skills"},
+	{ID: "builtin:apps", Kind: Open, App: "builtin", Label: "Apps",
+		When: "the user wants to browse, open, or manage built-in apps and cards"},
 	{ID: "builtin:settings", Kind: Open, App: "builtin", Label: "Settings",
 		When: "the user wants to change the model, shortcut or other settings"},
 }

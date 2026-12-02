@@ -238,7 +238,7 @@ func TestReminderAndCard(t *testing.T) {
 	if !isErr {
 		t.Error("past reminder accepted")
 	}
-	text, isErr := call(t, cs, "show_card", map[string]any{"card": map[string]any{"title": "x", "blocks": []map[string]any{{"type": "chart"}}}})
+	text, isErr := call(t, cs, "show_card", map[string]any{"card": map[string]any{"title": "x", "blocks": []map[string]any{{"type": "unknown_widget"}}}})
 	if !isErr || !strings.Contains(text, "markdown, list, kv") {
 		t.Errorf("bad card: %q", text)
 	}
@@ -247,5 +247,15 @@ func TestReminderAndCard(t *testing.T) {
 		"actions": []map[string]any{{"id": "c", "label": "Copy", "kind": "copy", "value": "Hi"}}}})
 	if isErr || len(ui.cards) != n+1 {
 		t.Error("good card rejected")
+	}
+	_, isErr = call(t, cs, "show_card", map[string]any{"card": map[string]any{
+		"title": "Metrics", "tone": "blue",
+		"blocks": []map[string]any{
+			{"type": "kpi_grid", "kpis": []map[string]any{{"label": "MRR", "value": "$142K", "delta": "+38%", "tone": "ok"}}},
+			{"type": "chart", "chart": map[string]any{"kind": "bar", "labels": []string{"Oct", "Nov"}, "series": []map[string]any{{"name": "ARR", "values": []float64{109, 142}}}}},
+		},
+	}})
+	if isErr || len(ui.cards) != n+2 {
+		t.Error("interactive UI v2 card rejected")
 	}
 }

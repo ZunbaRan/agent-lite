@@ -35,12 +35,16 @@ func btnEl(c *ui.Context, label string, kind btnKind, sm bool) ui.Element {
 	bg, fg := theme.Paper2, theme.Ink
 	switch kind {
 	case btnPrimary:
-		bg, fg = theme.Ink, theme.White
+		bg, fg = theme.InvBg, theme.InvFg
 		if hov {
-			bg = ui.Hex("#2C2933")
+			if theme.Skin() == theme.SkinDark {
+				bg = ui.Hex("#E3DED2")
+			} else {
+				bg = ui.Hex("#2C2933")
+			}
 		}
 	case btnDanger:
-		bg, fg = theme.TomatoD, theme.White
+		bg, fg = theme.TomatoD, theme.PureWhite
 		if hov {
 			bg = ui.Hex("#A9260A")
 		}
@@ -79,10 +83,10 @@ func ghostButton(c *ui.Context, label string) ui.Element { return btnEl(c, label
 // mini is the prototype's .mini: a small paper2 pill that turns ink on
 // hover.
 func mini(c *ui.Context, key any, label string) bool {
-	b := ui.Box(c.Key(key)).Padding(2, 11).MinHeight(26).Radius(999).Label(label).Cursor(ui.CursorPointer).Focusable()
+	b := ui.Box(c.Key(key)).Padding(2, 11).MinHeight(26).Radius(999).Label(label).Cursor(ui.CursorPointer).Focusable().Shrink(0)
 	bg, fg := theme.Paper2, theme.Ink
 	if b.Hovered() {
-		bg, fg = theme.Ink, theme.White
+		bg, fg = theme.InvBg, theme.InvFg
 	}
 	if b.Pressed() {
 		b.AnimatePose(ui.Pose{Scale: 0.88}, snap)
@@ -178,8 +182,8 @@ func tabs(c *ui.Context, key any, sel *int, labels ...string) bool {
 			t := ui.Box(c.Key(i)).Grow(1).Basis(0).MinHeight(28).Radius(9).Label(l).Cursor(ui.CursorPointer).Focusable().Role(ui.RoleTab)
 			fg := theme.Ink2
 			if i == *sel {
-				t.Background(theme.Ink).Selected(true)
-				fg = theme.White
+				t.Background(theme.InvBg).Selected(true)
+				fg = theme.InvFg
 			}
 			if t.Pressed() {
 				t.AnimatePose(ui.Pose{Scale: 0.92}, snap)
@@ -204,8 +208,8 @@ func seg(c *ui.Context, key any, sel int, labels ...string) (int, bool) {
 			b := ui.Box(c.Key(i)).Padding(2, 9).MinHeight(26).Radius(8).Label(l).Cursor(ui.CursorPointer).Focusable().Shrink(0)
 			fg, w := theme.Ink2, 400
 			if i == sel {
-				b.Background(theme.Ink)
-				fg, w = theme.White, 700
+				b.Background(theme.InvBg)
+				fg, w = theme.InvFg, 700
 			}
 			if b.Children(func() {
 				ui.Text(c, l).FontSize(12).FontWeight(w).TextColor(fg).Margin(ui.Auto).SingleLine()
@@ -221,10 +225,13 @@ func seg(c *ui.Context, key any, sel int, labels ...string) (int, bool) {
 // when on. It reports whether it was flipped.
 func sw(c *ui.Context, key any, label string, on *bool) bool {
 	b := ui.Box(c.Key(key)).Size(44, 26).Radius(13).Label(label).Role(ui.RoleSwitch).Checked(*on).Cursor(ui.CursorPointer).Focusable()
-	bg, knob := ui.Hex("#D6CFC2"), theme.White
+	bg, knob := ui.Hex("#D6CFC2"), theme.PureWhite
+	if theme.Skin() == theme.SkinDark {
+		bg = ui.Hex("#3A3548")
+	}
 	x := float32(3)
 	if *on {
-		bg, knob, x = theme.Ink, theme.Sun, 21
+		bg, knob, x = theme.InvBg, theme.Sun, 21
 	}
 	w := float32(20)
 	if b.Pressed() {

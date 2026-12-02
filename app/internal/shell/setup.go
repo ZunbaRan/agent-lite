@@ -189,6 +189,18 @@ func (f *fragment) settingsView(c *ui.Context) {
 					s.setMode(v == 1)
 				}
 			})
+			skinIdx := slices.Index(theme.Skins, st.Theme)
+			if skinIdx < 0 {
+				skinIdx = 0
+			}
+			setRow(c, "theme", "Theme", "Warm Paper, Dark Ink, or Frosted Glass", func() {
+				if v, ok := seg(c, "theme", skinIdx, "Paper", "Dark", "Glass"); ok {
+					sk := theme.Skins[v]
+					s.settings.update(func(x *Settings) { x.Theme = sk })
+					theme.SetSkin(sk)
+					s.invalidate()
+				}
+			})
 			setRow(c, "keys", "Shortcuts", "Lite / Panel, whatever the mode", func() {
 				lite, panel := keysLabel(s.liteShortcut), keysLabel(s.shortcut)
 				if lite == "" {

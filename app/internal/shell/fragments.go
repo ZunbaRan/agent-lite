@@ -12,6 +12,7 @@ import (
 
 	"agentlite/internal/apps"
 	"agentlite/internal/bus"
+	"agentlite/internal/card"
 )
 
 // MaxFragments is how many cards are open at once (PROTOTYPE_V2 §4: 12).
@@ -76,6 +77,7 @@ type fragment struct {
 	keyDraft     string
 	keyMsg       string
 	excludeDraft string
+	pinnedCard   *card.Card // non-nil when this card was pinned from chat
 }
 
 type fragments struct {
@@ -268,6 +270,9 @@ func (f *fragment) setParams(p map[string]string) {
 // summary is short state text for the agent. For the clipboard it gives
 // counts only, never contents.
 func (f *fragment) summary() string {
+	if f.pinnedCard != nil {
+		return "pinned card: " + f.pinnedCard.Title
+	}
 	d := f.s.data
 	switch f.id {
 	case "todo:list":
@@ -305,6 +310,9 @@ func countWord(n int, one, many string) string {
 
 // title is the fragment's header.
 func (f *fragment) title() string {
+	if f.pinnedCard != nil {
+		return f.pinnedCard.Title
+	}
 	switch f.id {
 	case "builtin:catalog":
 		return "Everything"

@@ -1,30 +1,97 @@
-// Package card is the declarative card schema v0 (plan §7.4): a title,
-// blocks (markdown, list, kv) and actions (copy, open, ask). The host adds
-// undo actions of its own; the agent cannot send them.
+// Package card is the declarative Interactive UI v2 card schema (ROADMAP_V5
+// Phase 1): backward-compatible with v0 (markdown, list, kv) and extended with
+// rich static-data interactive blocks (kpi_grid, chart, compare, timeline,
+// tabs, checklist, simulator) that can also be pinned onto the desktop.
 package card
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
-// Card is a result, confirm or setup card in the chat.
+// Card is a result, interactive UI, confirm or setup card in the chat or
+// pinned as a floating desktop card.
 type Card struct {
-	Title   string   `json:"title"`
-	Blocks  []Block  `json:"blocks,omitempty"`
-	Actions []Action `json:"actions,omitempty"`
-	// Host-only fields.
-	Kind  string `json:"-"` // "", "confirm", "setup", "error"
-	Undo  func() `json:"-"` // shows an Undo action
-	Faded bool   `json:"-"` // undone or expired
+	Title    string   `json:"title"`
+	Tone     string   `json:"tone,omitempty" jsonschema:"optional accent tone: blue|mint|sun|tomato|lilac|teal|pink"`
+	Pinnable *bool    `json:"pinnable,omitempty" jsonschema:"optional: allow pinning this card onto the desktop (defaults to true for interactive blocks)"`
+	Blocks   []Block  `json:"blocks,omitempty"`
+	Actions  []Action `json:"actions,omitempty"`
+
+	// Host-only fields (never populated by the model).
+	Kind  string   `json:"-"` // "", "confirm", "setup", "error"
+	Undo  func()   `json:"-"` // shows an Undo action
+	Faded bool     `json:"-"` // undone or expired
+	State *UIState `json:"-"` // local interactive widget state (tabs, checks, simulators)
 }
 
-// Block is one part of a card.
+// UIState holds purely local client-side interaction state for a Card.
+type UIState struct {
+	Tabs   map[int]int     // block index -> active tab index
+	Checks map[string]bool // "block:item" -> checked
+	SimVal map[int]float64 // block index -> current simulator input value
+}
+
+// EnsureState lazily initializes local interaction state from block defaults.
+func (c *Card) EnsureState() *UIState {
+	if c.State == nil {
+		c.State = &UIState{
+			Tabs:   map[int]int{},
+			Checks: map[string]bool{},
+			SimVal: map[int]float64{},
+		}
+		for i, b := range c.Blocks {
+			switch b.Type {
+			case "checklist":
+				for j, ch := range b.Checks {
+					c.State.Checks[checkKey(i, j)] = ch.Done
+				}
+			case "simulator":
+				if b.Sim != nil {
+					c.State.SimVal[i] = b.Sim.Default
+				}
+			}
+		}
+	}
+	return c.State
+}
+
+// CheckKey returns the stable key for a checklist item in UIState.Checks.
+func CheckKey(blockIdx, itemIdx int) string { return checkKey(blockIdx, itemIdx) }
+
+func checkKey(blockIdx, itemIdx int) string { return fmt.Sprintf("%d:%d", blockIdx, itemIdx) }
+
+// CanPin reports whether the card should expose the "Pin to Desktop" control.
+func (c *Card) CanPin() bool {
+	if c.Kind != "" || c.Undo != nil {
+		return false
+	}
+	if c.Pinnable != nil {
+		return *c.Pinnable
+	}
+	for _, b := range c.Blocks {
+		switch b.Type {
+		case "kpi_grid", "chart", "compare", "timeline", "tabs", "checklist", "simulator":
+			return true
+		}
+	}
+	return len(c.Blocks) > 0
+}
+
+// Block is one visual/interactive section of a Card.
 type Block struct {
-	Type  string      `json:"type"` // markdown | list | kv
-	Text  string      `json:"text,omitempty"`
-	Items []Item      `json:"items,omitempty"`
-	Pairs [][2]string `json:"pairs,omitempty"`
+	Type    string         `json:"type" jsonschema:"markdown|list|kv|kpi_grid|chart|compare|timeline|tabs|checklist|simulator"`
+	Text    string         `json:"text,omitempty"`
+	Items   []Item         `json:"items,omitempty"`
+	Pairs   [][2]string    `json:"pairs,omitempty"`
+	KPIs    []KPI          `json:"kpis,omitempty"`
+	Chart   *ChartSpec     `json:"chart,omitempty"`
+	Compare *CompareSpec   `json:"compare,omitempty"`
+	Steps   []TimelineStep `json:"steps,omitempty"`
+	Tabs    []TabPane      `json:"tabs,omitempty"`
+	Checks  []CheckItem    `json:"checks,omitempty"`
+	Sim     *SimSpec       `json:"sim,omitempty"`
 }
 
 // Item is a row of a list block.
@@ -32,6 +99,107 @@ type Item struct {
 	ID    string `json:"id,omitempty"`
 	Title string `json:"title"`
 	Meta  string `json:"meta,omitempty"`
+}
+
+// KPI is one metric tile in a kpi_grid block.
+type KPI struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+	Delta string `json:"delta,omitempty"`
+	Tone  string `json:"tone,omitempty"` // ok | warn | danger | neutral
+}
+
+// ChartSpec defines a bar, line, area, or donut chart.
+type ChartSpec struct {
+	Kind   string        `json:"kind"` // bar | line | area | donut
+	Labels []string      `json:"labels"`
+	Series []ChartSeries `json:"series"`
+	Unit   string        `json:"unit,omitempty"`
+	Height float32       `json:"height,omitempty"`
+}
+
+// ChartSeries is one data series in a ChartSpec.
+type ChartSeries struct {
+	Name   string    `json:"name"`
+	Values []float64 `json:"values"`
+	Tone   string    `json:"tone,omitempty"`
+}
+
+// CompareSpec defines a multi-option comparison matrix.
+type CompareSpec struct {
+	Headers      []string   `json:"headers"`
+	Rows         [][]string `json:"rows"`
+	HighlightCol int        `json:"highlight_col,omitempty"` // 1-based column index to highlight (0 = none)
+}
+
+// TimelineStep is one milestone in a timeline block.
+type TimelineStep struct {
+	Time   string `json:"time,omitempty"`
+	Title  string `json:"title"`
+	Detail string `json:"detail,omitempty"`
+	Status string `json:"status,omitempty"` // done | active | pending
+}
+
+// TabPane is one selectable tab in a tabs block.
+type TabPane struct {
+	Label string      `json:"label"`
+	Text  string      `json:"text,omitempty"`
+	Items []Item      `json:"items,omitempty"`
+	Pairs [][2]string `json:"pairs,omitempty"`
+}
+
+// CheckItem is an interactive toggleable step in a checklist block.
+type CheckItem struct {
+	Label string `json:"label"`
+	Done  bool   `json:"done,omitempty"`
+	Meta  string `json:"meta,omitempty"`
+}
+
+// SimSpec defines a client-side live formula simulator with interactive slider/stepper.
+type SimSpec struct {
+	Label       string  `json:"label"`
+	Unit        string  `json:"unit,omitempty"`
+	Min         float64 `json:"min"`
+	Max         float64 `json:"max"`
+	Step        float64 `json:"step,omitempty"`
+	Default     float64 `json:"default"`
+	OutputLabel string  `json:"output_label"`
+	OutputUnit  string  `json:"output_unit,omitempty"`
+	Formula     string  `json:"formula,omitempty"` // linear | percent | compound
+	Base        float64 `json:"base,omitempty"`
+	Factor      float64 `json:"factor,omitempty"`
+}
+
+// Compute evaluates the simulator output for input value v.
+func (s SimSpec) Compute(v float64) float64 {
+	factor := s.Factor
+	if factor == 0 {
+		factor = 1
+	}
+	switch s.Formula {
+	case "percent":
+		return s.Base * (1 + v/100.0) * factor
+	case "compound":
+		return s.Base * math.Pow(1+v/100.0, factor)
+	default: // linear
+		return s.Base + v*factor
+	}
+}
+
+// EffectiveStep returns a positive step size for the simulator.
+func (s SimSpec) EffectiveStep() float64 {
+	if s.Step > 0 {
+		return s.Step
+	}
+	span := s.Max - s.Min
+	if span <= 0 {
+		return 1
+	}
+	step := span / 20
+	if step >= 1 {
+		return math.Round(step)
+	}
+	return step
 }
 
 // Action is a button on a card.
@@ -44,12 +212,17 @@ type Action struct {
 	Prompt string `json:"prompt,omitempty"` // ask: the message to send
 }
 
-// Limits keep cards small.
+// Limits keep cards fast and focused.
 const (
 	MaxBlocks  = 8
 	MaxActions = 4
 	MaxItems   = 30
+	MaxKPIs    = 6
+	MaxTabs    = 6
+	MaxSteps   = 12
 )
+
+var validBlockTypes = "markdown, list, kv, kpi_grid, chart, compare, timeline, tabs, checklist, simulator"
 
 // Validate checks a card from the agent and returns an error the model can
 // act on: what was expected, what came, and the valid options. isOpenable
@@ -87,8 +260,80 @@ func (c Card) Validate(isOpenable func(id string) bool) error {
 			if len(b.Pairs) == 0 {
 				errs = append(errs, fmt.Sprintf("blocks[%d]: kv needs pairs, as [[\"Due\",\"18:00\"]]", i))
 			}
+		case "kpi_grid":
+			if len(b.KPIs) == 0 || len(b.KPIs) > MaxKPIs {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: kpi_grid needs 1 to %d kpis, got %d", i, MaxKPIs, len(b.KPIs)))
+			}
+			for j, k := range b.KPIs {
+				if strings.TrimSpace(k.Label) == "" || strings.TrimSpace(k.Value) == "" {
+					errs = append(errs, fmt.Sprintf("blocks[%d].kpis[%d]: label and value are required", i, j))
+				}
+			}
+		case "chart":
+			if b.Chart == nil {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: chart needs chart spec", i))
+				continue
+			}
+			switch b.Chart.Kind {
+			case "bar", "line", "area", "donut":
+			default:
+				errs = append(errs, fmt.Sprintf("blocks[%d].chart: kind must be bar|line|area|donut, got %q", i, b.Chart.Kind))
+			}
+			if len(b.Chart.Labels) == 0 {
+				errs = append(errs, fmt.Sprintf("blocks[%d].chart: labels must not be empty", i))
+			}
+			if len(b.Chart.Series) == 0 {
+				errs = append(errs, fmt.Sprintf("blocks[%d].chart: series must not be empty", i))
+			}
+			for j, s := range b.Chart.Series {
+				if len(s.Values) == 0 {
+					errs = append(errs, fmt.Sprintf("blocks[%d].chart.series[%d]: values must not be empty", i, j))
+				}
+			}
+		case "compare":
+			if b.Compare == nil || len(b.Compare.Headers) < 2 || len(b.Compare.Rows) == 0 {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: compare needs at least 2 headers and 1 row", i))
+			}
+		case "timeline":
+			if len(b.Steps) == 0 || len(b.Steps) > MaxSteps {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: timeline needs 1 to %d steps, got %d", i, MaxSteps, len(b.Steps)))
+			}
+			for j, st := range b.Steps {
+				if strings.TrimSpace(st.Title) == "" {
+					errs = append(errs, fmt.Sprintf("blocks[%d].steps[%d]: title is required", i, j))
+				}
+			}
+		case "tabs":
+			if len(b.Tabs) == 0 || len(b.Tabs) > MaxTabs {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: tabs needs 1 to %d tabs, got %d", i, MaxTabs, len(b.Tabs)))
+			}
+			for j, tb := range b.Tabs {
+				if strings.TrimSpace(tb.Label) == "" {
+					errs = append(errs, fmt.Sprintf("blocks[%d].tabs[%d]: label is required", i, j))
+				}
+			}
+		case "checklist":
+			if len(b.Checks) == 0 || len(b.Checks) > MaxItems {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: checklist needs 1 to %d checks, got %d", i, MaxItems, len(b.Checks)))
+			}
+			for j, ch := range b.Checks {
+				if strings.TrimSpace(ch.Label) == "" {
+					errs = append(errs, fmt.Sprintf("blocks[%d].checks[%d]: label is required", i, j))
+				}
+			}
+		case "simulator":
+			if b.Sim == nil {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: simulator needs sim spec", i))
+				continue
+			}
+			if strings.TrimSpace(b.Sim.Label) == "" || strings.TrimSpace(b.Sim.OutputLabel) == "" {
+				errs = append(errs, fmt.Sprintf("blocks[%d].sim: label and output_label are required", i))
+			}
+			if b.Sim.Max <= b.Sim.Min {
+				errs = append(errs, fmt.Sprintf("blocks[%d].sim: max (%v) must be greater than min (%v)", i, b.Sim.Max, b.Sim.Min))
+			}
 		default:
-			errs = append(errs, fmt.Sprintf("blocks[%d]: unknown type %q; valid types: markdown, list, kv", i, b.Type))
+			errs = append(errs, fmt.Sprintf("blocks[%d]: unknown type %q; valid types: %s", i, b.Type, validBlockTypes))
 		}
 	}
 	ids := map[string]bool{}
@@ -143,6 +388,66 @@ func (c Card) Text() string {
 		case "kv":
 			for _, p := range bl.Pairs {
 				b.WriteString(p[0] + ": " + p[1] + "\n")
+			}
+		case "kpi_grid":
+			for _, k := range bl.KPIs {
+				b.WriteString(k.Label + ": " + k.Value)
+				if k.Delta != "" {
+					b.WriteString(" (" + k.Delta + ")")
+				}
+				b.WriteString("\n")
+			}
+		case "chart":
+			if bl.Chart != nil {
+				for _, s := range bl.Chart.Series {
+					b.WriteString(s.Name + ": ")
+					for i, v := range s.Values {
+						if i > 0 {
+							b.WriteString(", ")
+						}
+						if i < len(bl.Chart.Labels) {
+							b.WriteString(bl.Chart.Labels[i] + "=")
+						}
+						b.WriteString(fmt.Sprintf("%g%s", v, bl.Chart.Unit))
+					}
+					b.WriteString("\n")
+				}
+			}
+		case "compare":
+			if bl.Compare != nil {
+				b.WriteString(strings.Join(bl.Compare.Headers, " | ") + "\n")
+				for _, r := range bl.Compare.Rows {
+					b.WriteString(strings.Join(r, " | ") + "\n")
+				}
+			}
+		case "timeline":
+			for _, st := range bl.Steps {
+				if st.Time != "" {
+					b.WriteString("[" + st.Time + "] ")
+				}
+				b.WriteString(st.Title)
+				if st.Detail != "" {
+					b.WriteString(" — " + st.Detail)
+				}
+				b.WriteString("\n")
+			}
+		case "tabs":
+			for _, tb := range bl.Tabs {
+				b.WriteString("[" + tb.Label + "] " + tb.Text + "\n")
+			}
+		case "checklist":
+			for _, ch := range bl.Checks {
+				mark := "[ ] "
+				if ch.Done {
+					mark = "[x] "
+				}
+				b.WriteString(mark + ch.Label + "\n")
+			}
+		case "simulator":
+			if bl.Sim != nil {
+				v := bl.Sim.Default
+				b.WriteString(fmt.Sprintf("%s: %g%s → %s: %g%s\n",
+					bl.Sim.Label, v, bl.Sim.Unit, bl.Sim.OutputLabel, bl.Sim.Compute(v), bl.Sim.OutputUnit))
 			}
 		}
 	}

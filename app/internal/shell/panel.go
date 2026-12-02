@@ -299,7 +299,7 @@ func (s *Shell) message(c *ui.Context, m *message) {
 	case roleUser:
 		ui.Column(c).AlignItems(ui.End).Gap(5).Children(func() {
 			ui.Text(c, apps.Shorten(m.text, 600)).Selectable().Padding(9, 14).Radius(20, 20, 6, 20).
-				Background(theme.Ink).TextColor(theme.White).MaxWidth(290)
+				Background(theme.InvBg).TextColor(theme.InvFg).MaxWidth(290)
 			if len(m.ctx) > 0 {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Gap(2).Children(func() {
@@ -386,10 +386,24 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 		return
 	}
 	box.Children(func() {
+		pinned := s.isCardPinned(cd)
+		pinBtn := func() {
+			if !cd.CanPin() {
+				return
+			}
+			lbl := "Pin"
+			if pinned {
+				lbl = "Pinned"
+			}
+			if mini(c, "pin", lbl) {
+				s.pinCard(cd)
+			}
+		}
 		if copyAct != nil {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				eyebrow(c, cd.Title, theme.Mint)
 				ui.Spacer(c)
+				pinBtn()
 				label := "Copy"
 				if s.copiedCard == cd {
 					label = "Copied"
@@ -404,36 +418,12 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 			if cd.Faded {
 				title += " · undone"
 			}
-			cardTitle(c, title)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				cardTitle(c, title).Grow(1).MinWidth(0)
+				pinBtn()
+			})
 		}
-		for i, b := range cd.Blocks {
-			switch b.Type {
-			case "markdown":
-				ui.Column(c.Key(i)).LineHeight(1.55).Children(func() { markdown.View(c, b.Text, &s.ps.md) })
-			case "list":
-				ui.Column(c.Key(i)).Gap(6).Children(func() {
-					for j, it := range b.Items {
-						ui.Row(c.Key(j)).Gap(10).AlignItems(ui.Baseline).Children(func() {
-							if it.Meta != "" {
-								ui.Text(c, it.Meta).Font(theme.Display).FontWeight(700).FontSize(12).Background(theme.Sun).Radius(6).Padding(0, 6).FontFeatures("tnum")
-							} else {
-								ui.Box(c).Size(8, 8).Radius(2).Background(theme.Sun).Rotate(45)
-							}
-							ui.Text(c, it.Title).Grow(1)
-						})
-					}
-				})
-			case "kv":
-				ui.Column(c.Key(i)).Gap(4).Children(func() {
-					for j, p := range b.Pairs {
-						ui.Row(c.Key(j)).Gap(12).Children(func() {
-							ui.Text(c, p[0]).FontSize(12).TextColor(theme.Ink3).Width(80)
-							ui.Text(c, p[1]).Grow(1)
-						})
-					}
-				})
-			}
-		}
+		s.cardBlocksView(c, cd)
 		var rest []card.Action
 		for _, a := range cd.Actions {
 			if a.Kind != "copy" {

@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"agentlite/internal/store"
+	"agentlite/internal/theme"
 )
 
 // Settings are the user's choices, kept in settings.json.
 type Settings struct {
 	Model        string            `json:"model"`
 	Thinking     string            `json:"thinking"`
+	Theme        string            `json:"theme,omitempty"` // "paper", "dark", or "glass"
 	Shortcut     string            `json:"shortcut"`
 	Ball         bool              `json:"ball"`
 	BallPos      *Point            `json:"ball_pos,omitempty"`    // top-left; nil = the bottom-right corner
@@ -95,7 +97,7 @@ var defaultExclude = []string{
 
 func defaultSettings() Settings {
 	return Settings{
-		Model: Models[0], Thinking: "low", Shortcut: DefaultShortcut, Ball: true, Mode: ModePanel, Arrange: "tidy", CardsLayer: "floating", MakeRoom: true,
+		Model: Models[0], Thinking: "low", Theme: theme.SkinPaper, Shortcut: DefaultShortcut, Ball: true, Mode: ModePanel, Arrange: "tidy", CardsLayer: "floating", MakeRoom: true,
 		ClipExclude: slices.Clone(defaultExclude), TodayBrief: true, TodayReview: true,
 		Used: map[string]int{},
 	}
@@ -120,6 +122,9 @@ func loadSettings(dir *store.Dir) (*settingsStore, error) {
 	}
 	if !slices.Contains(Thinkings, st.s.Thinking) {
 		st.s.Thinking = "low"
+	}
+	if !slices.Contains(theme.Skins, st.s.Theme) {
+		st.s.Theme = theme.SkinPaper
 	}
 	if st.s.Mode != ModeLite {
 		st.s.Mode = ModePanel

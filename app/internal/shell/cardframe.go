@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -41,11 +42,17 @@ func cardSize(id string) (int, int) {
 	case "builtin:diff":
 		return 380, 340
 	}
+	if strings.HasPrefix(id, "pinned:") {
+		return 360, 440
+	}
 	return fragW, fragH
 }
 
 // cardTone is the color of a card's header.
 func (f *fragment) tone() theme.Tone {
+	if f.pinnedCard != nil {
+		return theme.ToneByName(f.pinnedCard.Tone)
+	}
 	switch f.id {
 	case "builtin:catalog", "builtin:settings":
 		return theme.ToneFor("agent")
@@ -65,13 +72,16 @@ func (f *fragment) tone() theme.Tone {
 
 // sub is the mono line under the title: the card's id, or where it is.
 func (f *fragment) sub() string {
+	if f.pinnedCard != nil {
+		return "Pinned UI"
+	}
 	s := f.s
 	switch f.id {
 	case "builtin:trace":
 		if t := s.shownTurn(); t != nil {
-			return fmt.Sprintf("turn %d of %d · pi --mode rpc", t.n, len(s.trace.turns))
+			return fmt.Sprintf("turn %d of %d · pi-go", t.n, len(s.trace.turns))
 		}
-		return "pi --mode rpc"
+		return "pi-go · in-process"
 	case "builtin:tools":
 		return "Trace › list"
 	case "builtin:detail":
@@ -429,6 +439,10 @@ func (f *fragment) body(c *ui.Context) {
 	case "builtin:diff":
 		f.diffView(c)
 	default:
+		if f.pinnedCard != nil {
+			f.pinnedCardView(c)
+			return
+		}
 		fine(c, "This view isn't available.")
 	}
 }

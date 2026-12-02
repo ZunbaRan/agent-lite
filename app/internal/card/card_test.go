@@ -1,0 +1,92 @@
+package card
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+func TestValidateInteractiveUIv2(t *testing.T) {
+	openable := func(id string) bool { return id == "todo:list" }
+
+	good := Card{
+		Title: "Q4 Growth Snapshot",
+		Tone:  "blue",
+		Blocks: []Block{
+			{Type: "kpi_grid", KPIs: []KPI{
+				{Label: "MRR", Value: "$142K", Delta: "+38%", Tone: "ok"},
+				{Label: "Retention", Value: "94.2%", Delta: "+6.1pp", Tone: "ok"},
+			}},
+			{Type: "chart", Chart: &ChartSpec{
+				Kind:   "bar",
+				Labels: []string{"Oct", "Nov", "Dec"},
+				Series: []ChartSeries{{Name: "ARR", Values: []float64{109, 142, 160}}},
+				Unit:   "K",
+			}},
+			{Type: "compare", Compare: &CompareSpec{
+				Headers:      []string{"Feature", "Node Pi", "pi-go"},
+				Rows:         [][]string{{"Startup", "255ms", "2ms"}, {"Memory", "180MB", "<10MB"}},
+				HighlightCol: 2,
+			}},
+			{Type: "timeline", Steps: []TimelineStep{
+				{Time: "P0", Title: "Embed pi-go", Status: "done"},
+				{Time: "P1", Title: "Interactive UI v2", Status: "active"},
+			}},
+			{Type: "tabs", Tabs: []TabPane{
+				{Label: "Summary", Text: "Ready to ship."},
+				{Label: "Details", Pairs: [][2]string{{"Owner", "Core"}}},
+			}},
+			{Type: "checklist", Checks: []CheckItem{
+				{Label: "Run vet", Done: true},
+				{Label: "Ship release", Done: false},
+			}},
+			{Type: "simulator", Sim: &SimSpec{
+				Label: "Q1 Growth", Unit: "%", Min: 10, Max: 80, Step: 5, Default: 38,
+				OutputLabel: "Projected ARR", OutputUnit: "K",
+				Formula: "percent", Base: 142, Factor: 12,
+			}},
+		},
+		Actions: []Action{
+			{ID: "open", Label: "Open todos", Kind: "open", Target: "todo:list"},
+		},
+	}
+
+	if err := good.Validate(openable); err != nil {
+		t.Fatalf("expected valid Interactive UI v2 card, got: %v", err)
+	}
+	if !good.CanPin() {
+		t.Errorf("expected interactive card to be pinnable")
+	}
+	txt := good.Text()
+	for _, want := range []string{"Q4 Growth Snapshot", "MRR: $142K", "Embed pi-go", "[x] Run vet"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("Card.Text missing %q:\n%s", want, txt)
+		}
+	}
+
+	// Verify simulator percent formula: 142 * 1.38 * 12 = 2351.52
+	got := good.Blocks[6].Sim.Compute(38)
+	if math.Abs(got-2351.52) > 0.01 {
+		t.Errorf("Sim.Compute(38) = %v, want ~2351.52", got)
+	}
+}
+
+func TestValidateErrorsAreActionable(t *testing.T) {
+	bad := Card{
+		Title: "Broken",
+		Blocks: []Block{
+			{Type: "chart", Chart: &ChartSpec{Kind: "pie"}},
+			{Type: "simulator", Sim: &SimSpec{Label: "X", OutputLabel: "Y", Min: 10, Max: 5}},
+		},
+	}
+	err := bad.Validate(func(string) bool { return false })
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"bar|line|area|donut", "labels must not be empty", "max (5) must be greater than min (10)"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error missing %q: %s", want, msg)
+		}
+	}
+}

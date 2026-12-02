@@ -39,7 +39,7 @@ type closeFragmentIn struct {
 	Instance string `json:"instance" jsonschema:"the instance returned by open_fragment"`
 }
 type showCardIn struct {
-	Card card.Card `json:"card" jsonschema:"title, blocks (type markdown with text, list with items [{title, meta}], kv with pairs [[k, v]]) and actions (kind copy with value, open with target, ask with prompt)"`
+	Card card.Card `json:"card" jsonschema:"Interactive UI v2 card: title, optional tone (blue|mint|sun|tomato|lilac|teal|pink), blocks (markdown, list, kv, kpi_grid, chart [bar|line|area|donut], compare, timeline, tabs, checklist, simulator) and actions (copy, open, ask)"`
 }
 
 func (s *Server) addUITools() {
@@ -94,7 +94,7 @@ func (s *Server) addUITools() {
 			return textResult("closed", nil)
 		})
 
-	add(s, "show_card", "Show a card in the chat: a result with a Copy action, a short list, or key-value facts.",
+	add(s, "show_card", "Show an Interactive UI v2 card in chat (pinnable to desktop): metrics (kpi_grid), charts (bar/line/area/donut), comparison matrices (compare), timelines, interactive tabs, checklists, live simulators, or markdown with Copy.",
 		func(ctx context.Context, in showCardIn) (*Result, any, error) {
 			if err := in.Card.Validate(func(id string) bool {
 				c, ok := s.Reg.Get(id)

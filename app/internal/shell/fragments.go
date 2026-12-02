@@ -37,10 +37,11 @@ type fragment struct {
 	placed   *rect   // the frame we gave the window last
 	moving   bool    // true while setFrame is moving the window programmatically
 	animGen  uint64  // cancels superseded window glide animations
-	home     *rect   // where it was before it went to the shelf
+	home     *rect // where it was before it went to the shelf
 	stowed   bool  // the user stowed it: a pill on the shelf
 	autoStow bool  // no room for it: a pill until there is
 	fresh    bool  // the agent opened or changed it while stowed
+	inBoard  string // Paradigm A: non-empty while merged into this Blueprint Board's single GPU surface
 
 	shelfIdx   int     // its place on the shelf, for the sweep
 	wasShelved bool    // shelved at the last layout
@@ -226,6 +227,9 @@ func merge(a, b map[string]string) map[string]string {
 }
 
 func (s *Shell) closeFragment(f *fragment, by string) {
+	if s.side.master == f {
+		s.closeSidecar()
+	}
 	i := slices.Index(s.frags.open, f)
 	if i < 0 {
 		return

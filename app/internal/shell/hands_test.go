@@ -57,14 +57,16 @@ func TestHandsOnCards(t *testing.T) {
 		t.Errorf("delete: %v", l)
 	}
 
-	// Notes: add, open it, delete it.
+	// Notes: add, open it in the horizontal Master-Detail sidecar, delete it.
 	_, tt = open("note:list")
 	enter(tt, "New note", "Wifi is on the fridge")
 	if l := e.data.Notes.Recent("", 10); len(l) != 1 {
 		t.Fatalf("notes %v", l)
 	}
 	click(tt, "Wifi is on the fridge")
-	click(tt, "Delete")
+	st := ui.NewTester(e.s.sidecarView, sidecarW, sidecarH)
+	settle(st)
+	click(st, "Delete")
 	if l := e.data.Notes.Recent("", 10); len(l) != 0 {
 		t.Errorf("note delete: %v", l)
 	}

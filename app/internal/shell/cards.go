@@ -135,7 +135,7 @@ func (s *Shell) groupHidden(g string) bool {
 // showing reports whether a card is on screen as a card (not a pill, not
 // in a hidden group).
 func (s *Shell) showing(f *fragment) bool {
-	return !f.stowed && !f.autoStow && !s.groupHidden(s.groupOf(f))
+	return f.inBoard == "" && !f.stowed && !f.autoStow && !s.groupHidden(s.groupOf(f))
 }
 
 // cardArea is where cards go: the display of the panel (or the capsule,
@@ -487,6 +487,9 @@ func (s *Shell) cardMoved(f *fragment) {
 	if f.placed != nil && *f.placed == b {
 		return
 	}
+	if s.side.master == f {
+		s.placeSidecar()
+	}
 	f.placed = &b
 	if f.placed.Width != fragW || f.placed.Height != fragH {
 		sz := [2]int{b.Width, b.Height}
@@ -584,6 +587,8 @@ func (s *Shell) setArrange(mode string) {
 
 // stowAll sends every card to the shelf; they keep running.
 func (s *Shell) stowAll() {
+	s.closeSidecar()
+	s.SplitBoard()
 	running := false
 	for _, f := range s.frags.open {
 		if s.groupHidden(s.groupOf(f)) || f.stowed {

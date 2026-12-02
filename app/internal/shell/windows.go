@@ -196,7 +196,7 @@ func (s *Shell) blurred() {
 	go func() {
 		time.Sleep(120 * time.Millisecond)
 		s.panel.Update(func() {
-			own := []*mygo.Window{s.panel, s.lite.win, s.ball, s.dock, s.shelf, s.chipsWin, s.manage, s.petals, s.hintW}
+			own := []*mygo.Window{s.panel, s.lite.win, s.ball, s.dock, s.shelf, s.chipsWin, s.manage, s.petals, s.hintW, s.board.win, s.side.win}
 			for _, w := range s.pileWs {
 				own = append(own, w)
 			}

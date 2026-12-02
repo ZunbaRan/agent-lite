@@ -86,6 +86,35 @@ func (n *Notes) Get(id string) (Note, bool) {
 	return Note{}, false
 }
 
+// Update replaces a note's text in place and persists it.
+func (n *Notes) Update(id, text string) (Note, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return Note{}, fmt.Errorf("text must not be empty")
+	}
+	n.mu.Lock()
+	idx := -1
+	for i, x := range n.items {
+		if x.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		n.mu.Unlock()
+		return Note{}, fmt.Errorf("note %q not found", id)
+	}
+	n.items[idx].Text = text
+	updated := n.items[idx]
+	err := n.dir.Save("notes.json", n.items)
+	n.mu.Unlock()
+	if err != nil {
+		return Note{}, err
+	}
+	n.d.changed("note")
+	return updated, nil
+}
+
 // Delete removes notes and returns them with an undo.
 func (n *Notes) Delete(ids []string) ([]Note, func(), error) {
 	n.mu.Lock()

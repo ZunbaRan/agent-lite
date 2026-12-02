@@ -195,38 +195,56 @@ func (f *fragment) view(c *ui.Context) {
 
 func (f *fragment) headerView(c *ui.Context, tone theme.Tone, w *cardWork) {
 	s := f.s
-	ui.Row(c.Key("fh")).Padding(12, 8, 12, 16).Gap(8).AlignItems(ui.Center).Background(tone.Fill).DragWindow().Children(func() {
+	bp, _ := FindBlueprint(f.id)
+	// Compact single-row handle (~38px): keeps Pieces semantic tone while moving
+	// the technical sub-ID into the hover tooltip (ROADMAP_V5 Phase 2 chrome rule).
+	ui.Row(c.Key("fh")).Padding(7, 8, 7, 12).Gap(7).MinHeight(38).AlignItems(ui.Center).
+		Background(tone.Fill).Tooltip(f.sub()).DragWindow().Children(func() {
 		// grip
-		ui.Column(c.Key("grip")).Gap(3).Margin(0, 2, 0, 0).Opacity(0.55).Children(func() {
+		ui.Column(c.Key("grip")).Gap(2.5).Margin(0, 1, 0, 0).Opacity(0.55).Children(func() {
 			for r := range 3 {
-				ui.Row(c.Key(r)).Gap(3).Children(func() {
+				ui.Row(c.Key(r)).Gap(2.5).Children(func() {
 					ui.Box(c.Key(0)).Size(3, 3).Radius(1.5).Background(tone.On)
 					ui.Box(c.Key(1)).Size(3, 3).Radius(1.5).Background(tone.On)
 				})
 			}
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, f.title()).Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.34).LineHeight(1.05).TextColor(tone.On).SingleLine()
-			ui.Text(c, f.sub()).Font(mono).FontSize(10.5).TextColor(tone.On).Opacity(0.82).SingleLine()
-		})
+		ui.Text(c, f.title()).Font(theme.Display).FontSize(14.5).FontWeight(800).
+			LetterSpacing(-0.22).LineHeight(1.1).TextColor(tone.On).SingleLine().Grow(1).MinWidth(0)
 		if w != nil {
 			label, fg := "Agent · "+w.verb, theme.Lime
 			if w.wait {
 				label, fg = "Agent · waiting for you", theme.Sun
 			}
-			b := ui.Row(c.Key("agb")).Gap(6).AlignItems(ui.Center).Padding(3, 9, 3, 7).Radius(999).Background(theme.Ink)
+			b := ui.Row(c.Key("agb")).Gap(6).AlignItems(ui.Center).Padding(2, 8, 2, 6).Radius(999).Background(theme.PureInk)
 			s.enter(c, b, "f:"+f.inst+":agb", posePopIn, ui.Pose{}, curve(curveSpring, 400))
 			b.Children(func() {
-				theme.Mark(c, 5, true, c.Now())
+				theme.Mark(c, 4.5, true, c.Now())
 				ui.Text(c, label).FontSize(10.5).FontWeight(750).TextColor(fg).SingleLine()
 			})
 			c.After(33 * time.Millisecond)
 		}
-		hover := ui.RGBA(0, 0, 0, 0.14)
-		if tone.On == theme.White {
-			hover = ui.RGBA(255, 255, 255, 0.16)
+		if bp != nil {
+			pillBg := ui.RGBA(0, 0, 0, 0.16)
+			if tone.On == theme.PureWhite {
+				pillBg = ui.RGBA(255, 255, 255, 0.2)
+			}
+			b := ui.Box(c.Key("bp")).Padding(2, 8).MinHeight(24).Radius(999).Background(pillBg).
+				Cursor(ui.CursorPointer).Label("Assemble " + bp.Title).Tooltip("Assemble " + bp.Title + " board").Shrink(0)
+			if b.Hovered() {
+				b.Background(ui.RGBA(0, 0, 0, 0.28))
+			}
+			if b.Children(func() {
+				ui.Text(c, "Board").FontSize(10.5).FontWeight(750).TextColor(tone.On).Margin(ui.Auto).SingleLine()
+			}).Clicked() {
+				s.AssembleBoard(bp.ID)
+			}
 		}
-		if iconBtn(c, "close", "Close "+f.title(), iconClose, iconStyle{size: 30, fg: tone.On, hover: hover, turn: 90, iconPx: 14}) {
+		hover := ui.RGBA(0, 0, 0, 0.14)
+		if tone.On == theme.PureWhite {
+			hover = ui.RGBA(255, 255, 255, 0.18)
+		}
+		if iconBtn(c, "close", "Close "+f.title(), iconClose, iconStyle{size: 26, fg: tone.On, hover: hover, turn: 90, iconPx: 13}) {
 			s.closeFragment(f, "user")
 		}
 	})

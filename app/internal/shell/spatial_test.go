@@ -1,0 +1,137 @@
+package shell
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/apps"
+)
+
+func TestBlueprintBoardAssemblyAndDecoupling(t *testing.T) {
+	e := newEnv(t)
+	mcpCard := e.s.openFragment("builtin:mcp", nil, "test")
+	skillsCard := e.s.openFragment("builtin:skills", nil, "test")
+	todoCard := e.s.openFragment("todo:list", nil, "test")
+
+	// Floating piece belonging to a blueprint shows the "Board" assemble action.
+	ft := ui.NewTester(mcpCard.view, 350, 470)
+	settle(ft)
+	if !ft.HasText("Board") {
+		t.Fatalf("expected Board button on blueprint fragment; texts=%q", ft.Texts())
+	}
+	if err := ft.Click("Board"); err != nil {
+		t.Fatalf("click Board: %v", err)
+	}
+	ft.Frame()
+
+	if e.s.BoardActive() != "system-console" {
+		t.Fatalf("BoardActive = %q, want system-console", e.s.BoardActive())
+	}
+	// Sibling blueprint fragments merged into board; unrelated Todos stays decoupled.
+	if mcpCard.inBoard != "system-console" || skillsCard.inBoard != "system-console" {
+		t.Errorf("blueprint fragments should be marked inBoard")
+	}
+	if e.s.showing(mcpCard) || e.s.showing(skillsCard) {
+		t.Errorf("merged fragments must not show as separate floating cards")
+	}
+	if todoCard.inBoard != "" || !e.s.showing(todoCard) {
+		t.Errorf("unrelated Todos card must stay decoupled from system-console board")
+	}
+
+	// Verify assembled single-surface board view.
+	bt := ui.NewTester(e.s.boardView, 920, 720)
+	settle(bt)
+	for _, want := range []string{"System Console", "1 GPU Surface · 2 docked + 2 hydrated", "Decoupled: Todos", "Apps", "MCP Servers", "Skills", "Settings"} {
+		if !bt.HasText(want) {
+			t.Errorf("board view missing %q; texts=%q", want, bt.Texts())
+		}
+	}
+
+	// Detach a hydrated slot (Apps) -> becomes a standalone floating card.
+	if err := bt.Click("Detach Apps"); err != nil {
+		t.Fatalf("click Detach Apps: %v", err)
+	}
+	bt.Frame()
+	if e.s.BoardActive() != "" {
+		t.Errorf("expected board to close after detaching slot")
+	}
+	if e.s.frags.byID("builtin:apps") == nil {
+		t.Errorf("expected detached builtin:apps fragment to open on desktop")
+	}
+	if mcpCard.inBoard != "" || !e.s.showing(mcpCard) {
+		t.Errorf("original docked fragment should restore to floating desktop state")
+	}
+}
+
+func TestSidecarMasterDetailEditFlipAndTearOff(t *testing.T) {
+	// 1. Placement flips left when master sits near the right screen edge.
+	work := rect{X: 0, Y: 0, Width: 1000, Height: 700}
+	_, left1 := sidecarPlacement(rect{X: 100, Y: 100, Width: 320, Height: 400}, work)
+	if left1 {
+		t.Errorf("expected sidecar on right when room is available")
+	}
+	pos2, left2 := sidecarPlacement(rect{X: 650, Y: 100, Width: 320, Height: 400}, work)
+	if !left2 || pos2.X >= 650 {
+		t.Errorf("expected sidecar to flip left near right edge, got pos=%+v onLeft=%v", pos2, left2)
+	}
+
+	// 2. Clicking a note keeps the list visible and opens the linked Sidecar for live editing.
+	e := newEnv(t)
+	note, _, err := e.data.Notes.Add("Design ideas\nInitial draft", nil)
+	if err != nil {
+		t.Fatalf("seed note: %v", err)
+	}
+	nf := e.s.openFragment("note:list", nil, "test")
+	nt := ui.NewTester(nf.view, 320, 420)
+	settle(nt)
+
+	if err := nt.Click("Design ideas"); err != nil {
+		t.Fatalf("click note row: %v", err)
+	}
+	nt.Frame()
+
+	// Master list still visible (mobile card didn't get replaced!).
+	if !nt.HasText("Design ideas") {
+		t.Errorf("master list should remain visible when sidecar opens")
+	}
+	kind, itemID, _ := e.s.SidecarOpen()
+	if kind != "note" || itemID != note.ID {
+		t.Fatalf("sidecar = (%q, %q), want (note, %q)", kind, itemID, note.ID)
+	}
+
+	// Edit in sidecar and Tear off into a standalone pinned card.
+	st := ui.NewTester(e.s.sidecarView, sidecarW, sidecarH)
+	settle(st)
+	if !st.HasText("Notes › Detail") {
+		t.Fatalf("sidecar breadcrumb missing; texts=%q", st.Texts())
+	}
+	if err := st.Click("Tear off"); err != nil {
+		t.Fatalf("click Tear off: %v", err)
+	}
+	st.Frame()
+	if k, _, _ := e.s.SidecarOpen(); k != "" {
+		t.Errorf("sidecar should close after tear off")
+	}
+	foundPinned := false
+	for _, f := range e.s.frags.open {
+		if f.pinnedCard != nil && f.pinnedCard.Title == "Design ideas" {
+			foundPinned = true
+		}
+	}
+	if !foundPinned {
+		t.Errorf("expected torn-off note as standalone pinned card")
+	}
+
+	// 3. Todo sidecar closes automatically when its master card closes.
+	added, _, _ := e.data.Todos.Add(apps.NewTodo{Title: "Check sidecar"})
+	tf := e.s.openFragment("todo:list", nil, "test")
+	e.s.openSidecar(tf, "todo", added[0].ID)
+	if k, _, _ := e.s.SidecarOpen(); k != "todo" {
+		t.Fatalf("expected todo sidecar open")
+	}
+	e.s.closeFragment(tf, "user")
+	if k, _, _ := e.s.SidecarOpen(); k != "" {
+		t.Errorf("sidecar should close when master card closes")
+	}
+}

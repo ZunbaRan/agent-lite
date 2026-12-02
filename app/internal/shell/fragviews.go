@@ -225,6 +225,10 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 	s := f.s
 	r := f.trow(c, td.ID, i)
 	fx := f.rowFxStyle(c, r, td.ID)
+	selected := s.side.master == f && s.side.kind == "todo" && s.side.itemID == td.ID
+	if selected {
+		r.Background(theme.Elevated).Border(1.5, theme.Tomato)
+	}
 	hov := r.Hovered()
 	r.Children(func() {
 		if f.checkbox(c, "ck"+td.ID, "Done: "+td.Title, td.Done) {
@@ -240,7 +244,8 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 				}
 			}
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+		body := ui.Column(c.Key("b"+td.ID)).Grow(1).MinWidth(0).Cursor(ui.CursorPointer).Label(td.Title)
+		if body.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Children(func() {
 				txt := ui.Text(c, td.Title).Shrink(1)
 				if td.Done {
@@ -253,7 +258,9 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 			if od {
 				m.TextColor(theme.TomatoD).FontWeight(700)
 			}
-		})
+		}).Clicked() {
+			s.openSidecar(f, "todo", td.ID)
+		}
 		if trash(c, "del"+td.ID, "Delete "+td.Title, hov) {
 			if _, undo, err := s.data.Todos.Delete([]string{td.ID}); err == nil {
 				s.action(f, "todo:item:deleted", fmt.Sprintf("user deleted todo %q", td.Title))
@@ -268,45 +275,6 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 func (f *fragment) notes(c *ui.Context) {
 	s := f.s
 	now := s.data.Now()
-	if f.selected != "" {
-		n, ok := s.data.Notes.Get(f.selected)
-		if !ok {
-			f.selected = ""
-			return
-		}
-		back := ui.Text(c.Key("back"), "‹ All notes").FontWeight(700).Cursor(ui.CursorPointer).Role(ui.RoleButton).MinHeight(24)
-		if back.Hovered() {
-			back.AnimatePose(ui.Pose{X: -3}, snap)
-		} else {
-			back.AnimatePose(ui.Pose{}, snap)
-		}
-		if back.Clicked() {
-			f.selected = ""
-		}
-		ui.Text(c, n.Title()).Font(theme.Display).FontSize(18).FontWeight(800).LetterSpacing(-0.36)
-		fine(c, apps.DayLabel(n.Created, true, now))
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Text(c, n.Text).Selectable().LineHeight(1.6).Background(ui.Hex("#FFF6DA")).Radius(14).Padding(12, 14)
-		})
-		ui.Row(c).Gap(6).Children(func() {
-			label := "Copy"
-			if f.copied == n.ID {
-				label = "Copied"
-			}
-			if btnEl(c, label, btnPrimary, true).Clicked() {
-				s.copyText(n.Text)
-				f.copied = n.ID
-			}
-			if btnEl(c, "Delete", btnGhost, true).Clicked() {
-				if _, undo, err := s.data.Notes.Delete([]string{n.ID}); err == nil {
-					s.action(f, "note:item:deleted", fmt.Sprintf("user deleted note %q", n.Title()))
-					f.cardToast("Note deleted", undo)
-					f.selected = ""
-				}
-			}
-		})
-		return
-	}
 	f.input(c, "q", &f.query, "Search notes", "Search notes")
 	in := f.input(c, "add", &f.draft, "Quick note, press Enter", "New note")
 	if in.Submitted() && strings.TrimSpace(f.draft) != "" {
@@ -327,11 +295,14 @@ func (f *fragment) notes(c *ui.Context) {
 			}
 			for i, n := range list {
 				n := n
+				selected := s.side.master == f && s.side.kind == "note" && s.side.itemID == n.ID
 				r := ui.Column(c.Key(n.ID)).Gap(2).Padding(8, 10).Margin(0, -6).Radius(12).Cursor(ui.CursorPointer).Label(n.Title()).Role(ui.RoleButton)
 				fx := f.rowFxStyle(c, r, n.ID)
 				to := ui.Pose{}
-				if r.Hovered() {
-					r.Background(ui.Hex("#FFF1C9"))
+				if selected {
+					r.Background(theme.Elevated).Border(1.5, theme.Sun)
+				} else if r.Hovered() {
+					r.Background(theme.Paper2)
 					to = ui.Pose{X: 4, Rotate: -0.5}
 				}
 				f.s.enter(c, r, "f:"+f.inst+":row:"+n.ID, poseDealIn, to, stagger(curve(curveSpring, 500), 0, 40*time.Millisecond, min(i, 5)))
@@ -343,7 +314,7 @@ func (f *fragment) notes(c *ui.Context) {
 						typingCaret(c, fx)
 					})
 				}).Clicked() {
-					f.selected = n.ID
+					s.openSidecar(f, "note", n.ID)
 					s.action(f, "note:item:opened", fmt.Sprintf("user opened note %q", n.Title()))
 				}
 			}
@@ -384,15 +355,21 @@ func (f *fragment) reminders(c *ui.Context) {
 				rw := f.trow(c, r.ID, i)
 				i++
 				fx := f.rowFxStyle(c, rw, r.ID)
+				if s.side.master == f && s.side.kind == "reminder" && s.side.itemID == r.ID {
+					rw.Background(theme.Elevated).Border(1.5, theme.Blue)
+				}
 				rw.Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+					body := ui.Column(c.Key("rb"+r.ID)).Grow(1).MinWidth(0).Cursor(ui.CursorPointer).Label(r.Text)
+					if body.Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, r.Text).Shrink(1)
 							typingCaret(c, fx)
 						})
 						l := apps.DayLabel(r.At, true, now)
 						ui.Text(c, strings.ToUpper(l[:1])+l[1:]).FontSize(11).TextColor(theme.Ink3)
-					})
+					}).Clicked() {
+						s.openSidecar(f, "reminder", r.ID)
+					}
 					if due {
 						b := ui.Text(c.Key("due"), "Due now").FontSize(10.5).FontWeight(800).TextColor(theme.White).Background(theme.Blue).Radius(999).Padding(2, 8)
 						// ringBadge: a shake every 1.4 s

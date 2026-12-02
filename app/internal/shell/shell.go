@@ -75,6 +75,8 @@ type Shell struct {
 
 	manage *mygo.Window // the window manager sheet (manage.go)
 	mg     manageState
+	board  boardState   // Paradigm A: unified Blueprint Board window (board.go)
+	side   sidecarState // Paradigm B: horizontal Master-Detail sidecar (sidecar.go)
 	hintW  *mygo.Window // a short hint at the bottom (hint.go)
 	hint   hintState
 	pileWs map[string]*mygo.Window // pile labels in By group (piles.go)
@@ -206,7 +208,7 @@ func (s *Shell) invalidate() {
 	if s.panel != nil {
 		s.panel.Invalidate()
 	}
-	for _, w := range []*mygo.Window{s.ball, s.lite.win, s.dock, s.shelf, s.chipsWin, s.manage, s.petals} {
+	for _, w := range []*mygo.Window{s.ball, s.lite.win, s.dock, s.shelf, s.chipsWin, s.manage, s.petals, s.board.win, s.side.win} {
 		if w != nil {
 			w.Invalidate()
 		}

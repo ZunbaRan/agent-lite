@@ -292,6 +292,7 @@ func (s *Shell) ensureBoardWindow(bp *BoardBlueprint) {
 	s.board.win.SetSize(bw+2*cardPad, bh+2*cardPad)
 	s.board.win.Show()
 	s.toLayer(s.board.win)
+	s.board.win.Focus()
 	s.board.win.Invalidate()
 }
 

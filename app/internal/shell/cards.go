@@ -1088,11 +1088,11 @@ func (s *Shell) dockView(c *ui.Context) {
 			}
 			dot.AnimatePose(pose, curve(curveSpring, 420))
 			if dot.Children(func() {
-				ui.Icon(c, iconTidy).FontSize(17).TextColor(theme.White).Margin(ui.Auto)
+				ui.Icon(c, iconTidy).FontSize(17).TextColor(theme.PureWhite).Margin(ui.Auto)
 				if n > 0 {
 					ui.Box(c.Key("dock-cnt")).Absolute().Top(-3).Right(-3).MinWidth(19).Height(19).Radius(9.5).Padding(0, 5).
 						Background(theme.Sun).Border(2, ui.Hex("#1D1B22")).Children(func() {
-						ui.Text(c, fmt.Sprint(n)).FontSize(10.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.Ink).Margin(ui.Auto)
+						ui.Text(c, fmt.Sprint(n)).FontSize(10.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.PureInk).Margin(ui.Auto)
 					})
 				}
 			}).Clicked() && !s.frags.dockDragMoved && time.Since(s.frags.dockDraggedAt) > 150*time.Millisecond {

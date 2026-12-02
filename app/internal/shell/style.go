@@ -80,13 +80,16 @@ func dangerButton(c *ui.Context, label string) ui.Element { return btnEl(c, labe
 // ghostButton is a pill with only a line around it.
 func ghostButton(c *ui.Context, label string) ui.Element { return btnEl(c, label, btnGhost, false) }
 
-// mini is the prototype's .mini: a small paper2 pill that turns ink on
-// hover.
+// mini is the prototype's .mini: a crisp small pill that contrasts cleanly on
+// both Paper and Paper2 surfaces and turns inverted on hover.
 func mini(c *ui.Context, key any, label string) bool {
 	b := ui.Box(c.Key(key)).Padding(2, 11).MinHeight(26).Radius(999).Label(label).Cursor(ui.CursorPointer).Focusable().Shrink(0)
-	bg, fg := theme.Paper2, theme.Ink
+	bg, fg := theme.Elevated, theme.Ink
 	if b.Hovered() {
 		bg, fg = theme.InvBg, theme.InvFg
+		b.Border(1, ui.Transparent)
+	} else {
+		b.Border(1, theme.Line)
 	}
 	if b.Pressed() {
 		b.AnimatePose(ui.Pose{Scale: 0.88}, snap)
@@ -203,7 +206,7 @@ func tabs(c *ui.Context, key any, sel *int, labels ...string) bool {
 // seg is the prototype's small .seg control in a settings row.
 func seg(c *ui.Context, key any, sel int, labels ...string) (int, bool) {
 	out, changed := sel, false
-	ui.Row(c.Key(key)).Padding(2).Radius(10).Background(theme.Paper2).AlignSelf(ui.Start).Children(func() {
+	ui.Row(c.Key(key)).Padding(2).Radius(10).Background(theme.Elevated).Border(1, theme.Line).AlignSelf(ui.Start).Children(func() {
 		for i, l := range labels {
 			b := ui.Box(c.Key(i)).Padding(2, 9).MinHeight(26).Radius(8).Label(l).Cursor(ui.CursorPointer).Focusable().Shrink(0)
 			fg, w := theme.Ink2, 400

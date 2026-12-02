@@ -188,7 +188,7 @@ func tabsSeed(c *ui.Context, key any, seed theme.SeedPalette, sel *int, labels .
 				Cursor(ui.CursorPointer).Focusable().Role(ui.RoleTab)
 			fg := theme.Ink2
 			if active {
-				t.Grow(1.22).Radius(999).Background(seed.Primary).Selected(true)
+				t.Grow(1.22).Radius(999).Background(seed.Primary)
 				fg = seed.OnPrimary
 			} else {
 				t.Grow(1).Radius(10).Background(theme.Paper2)

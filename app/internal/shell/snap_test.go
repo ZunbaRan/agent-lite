@@ -271,4 +271,24 @@ func TestV5Snapshots(t *testing.T) {
 	// 5. Phase 4: L2 Self-Built App (Quick Ledger)
 	lf := e.s.openFragment("ledger:main", nil, "user")
 	save("v5-l2-ledger", ui.NewTester(lf.view, 360, 520))
+
+	// 6. V6 Material 3 Expressive redesigned built-in apps (Today, Focus Timer, Todos, Panel suggestions)
+	_, _, _ = e.data.Todos.Add(apps.NewTodo{Title: "Ship V6 M3 Expressive native desktop"}, apps.NewTodo{Title: "Verify 7-Seed HCT contrast in Dark mode"})
+	_, _, _ = e.data.Reminders.Set("Design review", e.data.Now().Add(45*time.Minute))
+	tf := e.s.openFragment("today:brief", nil, "user")
+	save("v6-today-paper", ui.NewTester(tf.view, 356, 520))
+	tmf := e.s.openFragment("timer:list", nil, "user")
+	save("v6-timer-paper", ui.NewTester(tmf.view, 356, 460))
+	todof := e.s.openFragment("todo:list", nil, "user")
+	save("v6-todos-paper", ui.NewTester(todof.view, 356, 460))
+
+	// Panel with Option B suggestions (clean Iris panel, colored target Clover logos)
+	e2 := newEnv(t)
+	_, _, _ = e2.data.Todos.Add(apps.NewTodo{Title: "Review V6 native snapshots"})
+	save("v6-panel-sugs", ui.NewTester(e2.s.PanelView, panelW, 560))
+
+	// Dark theme check on Today + Quick Ledger
+	theme.SetSkin(theme.SkinDark)
+	save("v6-today-dark", ui.NewTester(tf.view, 356, 520))
+	save("v6-ledger-dark", ui.NewTester(lf.view, 360, 520))
 }

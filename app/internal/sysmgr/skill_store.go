@@ -27,16 +27,23 @@ type Skill struct {
 var builtinSkills = []Skill{
 	{
 		ID:          "agent-lite-design",
-		Name:        "Agent Lite Design",
-		Description: "Interactive UI v2 routing: KPIs, charts, compare matrices, timelines, checklists, simulators, and density rules.",
+		Name:        "Agent Lite Design (M3 Expressive)",
+		Description: "V6 Material 3 Expressive × Per-App Seed constitution: 7 curated HCT seeds, Option B launcher rule, Hero-only wash, organic shape quotas, and Interactive UI v2 routing.",
 		Source:      "built-in",
 		Builtin:     true,
-		Content: `# agent-lite-design
+		Content: `# agent-lite-design (V6 Material 3 Expressive × Per-App Seed)
 
-- Keep plain text replies to 1–3 crisp sentences.
-- Prefer show_card with Interactive UI v2 blocks over long prose tables:
-  kpi_grid, chart (bar/line/area/donut), compare, timeline, checklist, simulator, tabs.
-- Density rule: 1–4 blocks per card, concise labels, one semantic tone.`,
+- Visual Constitution:
+  1. Per-App Single Seed: every App/Plugin picks ONE curated HCT Seed (slate | moss | iris | terracotta | ochre | teal | rose) and locks 100% of its card surfaces, active controls, sidecar, and blueprint board to that Seed.
+  2. Clean Paper First: 90% calm paper/surface with soft elevation shadow, NO heavy candy-colored header slabs; use a 4-leaf Clover identity badge in the App's Seed Container.
+  3. Option B Aggregation Rule: inside multi-app entry lists (Agent Panel suggestions, Apps Manager), row surfaces, hover highlights, borders, and tags stay 100% locked to the host card's Seed; ONLY the 26px target App Clover logo displays the target App's Seed.
+  4. Expressive Organic Quotas:
+     - OrganicWash corner tint is OPTIONAL and strictly Hero-only (Hero status cards, active running timers, assembled Board headers); never put it on plain lists, editors, or sidecars.
+     - Scalloped 12-lobe CookieHero: at most 1 per card, reserved for primary state/action anchors.
+     - Use ConnectedGroup for 2–4 option toggles, WavyProgress for active/running states, and SparklineKPI for numeric metrics.
+- Interactive UI v2 Routing:
+  - Keep plain text replies to 1–3 crisp sentences.
+  - Prefer show_card (1–4 blocks per card) over prose tables: kpi_grid, chart (bar/line/area/donut), compare, timeline, checklist, simulator, tabs.`,
 	},
 	{
 		ID:          "agent-lite-privacy",
@@ -59,8 +66,9 @@ var builtinSkills = []Skill{
 
 - When the user asks to build a personal mini-app (e.g. expense ledger, habit tracker, deal/project tracker, book log):
   1. Check golden templates with plugin_templates (ledger, habits, crm) or craft a custom L2 Bundle.
-  2. Call plugin_create with manifest + schema (PocketBase collections) + views (master_detail / summary with KPIs, filter_field, quick_add, detail_fields) + 2–3 realistic seed_records.
-  3. The app opens immediately as a native card with live KPIs, horizontal Master-Detail editing, and optional Blueprint Board assembly.`,
+  2. Pick ONE curated V6 HCT Seed for manifest.tone (slate | moss | iris | terracotta | ochre | teal | rose) matching the domain (e.g. moss for finance/habits, rose for CRM, slate for tools).
+  3. Call plugin_create with manifest + schema (PocketBase collections) + views (master_detail / summary with Sparkline KPIs, ConnectedGroup filter_field, quick_add, detail_fields) + 2–3 realistic seed_records.
+  4. The app opens immediately as a native M3 Expressive card with live SparklineKPIs, horizontal Master-Detail editing, and optional Blueprint Board assembly.`,
 	},
 }
 

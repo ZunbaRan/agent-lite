@@ -30,6 +30,7 @@ import (
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
 	"agentlite/internal/mcpserver"
+	"agentlite/internal/plugin"
 	"agentlite/internal/shell"
 	"agentlite/internal/store"
 	"agentlite/internal/sysmgr"
@@ -137,6 +138,7 @@ func start() error {
 	}
 
 	agentDir := filepath.Join(userData, "pi-agent")
+	pluginsDir := filepath.Join(userData, "plugins")
 	cwdDir := filepath.Join(userData, "pi-cwd")
 	sessionDir := filepath.Join(userData, "sessions")
 
@@ -172,7 +174,7 @@ func start() error {
 				Provider: "deepseek", Model: model, Thinking: thinking,
 				Env: map[string]string{"DEEPSEEK_API_KEY": string(key), "LITE_MCP_TOKEN": mcp.Token},
 				BeforeStart: func() error {
-					return writeAgentDir(agentDir, dir, mcp.URL, reg)
+					return writeAgentDir(agentDir, pluginsDir, dir, mcp.URL, reg)
 				},
 			})
 			managed, backend = pb, pb
@@ -186,7 +188,7 @@ func start() error {
 				Env:        map[string]string{"DEEPSEEK_API_KEY": string(key)},
 				LiteServer: mcp.MCP(),
 				BeforeStart: func() error {
-					return writeSystemPrompt(agentDir, dir, reg)
+					return writeSystemPrompt(agentDir, pluginsDir, dir, reg)
 				},
 			})
 			managed, backend = pg, pg
@@ -212,7 +214,7 @@ func start() error {
 	}
 
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir, AgentDir: agentDir,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir, AgentDir: agentDir, PluginsDir: pluginsDir,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
@@ -306,32 +308,38 @@ func findTool(name string) (string, error) {
 }
 
 // writeSystemPrompt writes SYSTEM.md into agentDir before starting pi-go.
-// It appends all enabled user skills from <agentDir>/skills/ and leaves
-// <agentDir>/mcp.json untouched so user-configured external MCP servers are
-// preserved while "lite" binds in-memory.
-func writeSystemPrompt(agentDir string, dir *store.Dir, reg *capability.Registry) error {
+// It appends enabled user skills (<agentDir>/skills/) and discovered plugins
+// (<pluginsDir>/*/skill.md), leaving <agentDir>/mcp.json untouched.
+func writeSystemPrompt(agentDir, pluginsDir string, dir *store.Dir, reg *capability.Registry) error {
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
-	disabled := map[string]bool{}
+	disabledSkills := map[string]bool{}
+	disabledApps := map[string]bool{}
 	if dir != nil {
 		var st struct {
 			DisabledSkills []string `json:"disabled_skills"`
+			DisabledApps   []string `json:"disabled_apps"`
 		}
 		if dir.Load("settings.json", &st) == nil {
 			for _, id := range st.DisabledSkills {
-				disabled[id] = true
+				disabledSkills[id] = true
+			}
+			for _, id := range st.DisabledApps {
+				disabledApps[id] = true
 			}
 		}
 	}
+	plugReg := plugin.NewRegistry(pluginsDir, reg)
 	prompt := strings.Replace(systemPrompt, "{{capabilities}}", reg.SystemList(), 1)
-	prompt += sysmgr.NewSkillStore(agentDir).UserPromptSection(disabled)
+	prompt += sysmgr.NewSkillStore(agentDir).UserPromptSection(disabledSkills)
+	prompt += plugReg.PromptSection(disabledApps)
 	return store.WriteAtomic(filepath.Join(agentDir, "SYSTEM.md"), []byte(prompt))
 }
 
 // writeAgentDir writes mcp.json and SYSTEM.md before each legacy Pi start. The
 // token is expanded from the environment, so it is never on disk.
-func writeAgentDir(agentDir string, dir *store.Dir, mcpURL string, reg *capability.Registry) error {
+func writeAgentDir(agentDir, pluginsDir string, dir *store.Dir, mcpURL string, reg *capability.Registry) error {
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
@@ -351,7 +359,7 @@ func writeAgentDir(agentDir string, dir *store.Dir, mcpURL string, reg *capabili
 	if err := store.WriteAtomic(filepath.Join(agentDir, "mcp.json"), b); err != nil {
 		return err
 	}
-	return writeSystemPrompt(agentDir, dir, reg)
+	return writeSystemPrompt(agentDir, pluginsDir, dir, reg)
 }
 
 // lateUI forwards to the shell's UI once it exists: the MCP server starts

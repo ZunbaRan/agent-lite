@@ -8,33 +8,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/mcpserver"
+	"agentlite/internal/plugin"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
-
-// managedApp describes one built-in app or system card surfaced in Apps Manager.
-type managedApp struct {
-	ID       string // fragment ID to open (e.g. "todo:list", "builtin:mcp")
-	AppKey   string // capability App group ("todo", "note", "builtin", …)
-	Name     string
-	Desc     string
-	Category string // "personal" | "system"
-	Tone     string // theme tone name
-}
-
-var managedAppCatalog = []managedApp{
-	{ID: "today:brief", AppKey: "today", Name: "Today", Desc: "Daily brief, overdue items, and evening review", Category: "personal", Tone: "teal"},
-	{ID: "todo:list", AppKey: "todo", Name: "Todos", Desc: "Personal task list with due dates and quick add", Category: "personal", Tone: "tomato"},
-	{ID: "note:list", AppKey: "note", Name: "Notes", Desc: "Quick notes with instant search and editing", Category: "personal", Tone: "sun"},
-	{ID: "reminder:list", AppKey: "reminder", Name: "Reminders", Desc: "Scheduled alerts with snooze and notifications", Category: "personal", Tone: "blue"},
-	{ID: "timer:list", AppKey: "timer", Name: "Timers & Focus", Desc: "Countdown timers and 25-min focus sessions", Category: "personal", Tone: "lime"},
-	{ID: "clip:history", AppKey: "clip", Name: "Clipboard", Desc: "Local clipboard history (private, never sent to model)", Category: "personal", Tone: "mint"},
-	{ID: "snippet:list", AppKey: "snippet", Name: "Snippets", Desc: "Reusable text templates with {placeholders}", Category: "personal", Tone: "pink"},
-	{ID: "builtin:mcp", AppKey: "builtin", Name: "MCP Servers", Desc: "Manage in-process and external MCP tool servers", Category: "system", Tone: "blue"},
-	{ID: "builtin:skills", AppKey: "builtin", Name: "Skills", Desc: "View, create, and toggle agent instruction skills", Category: "system", Tone: "lilac"},
-	{ID: "builtin:settings", AppKey: "builtin", Name: "Settings", Desc: "Model, theme skins, shortcuts, and privacy", Category: "system", Tone: "lilac"},
-	{ID: "builtin:trace", AppKey: "builtin", Name: "Agent Trace", Desc: "Live timeline of thoughts, hooks, and tool calls", Category: "system", Tone: "lilac"},
-}
 
 func (s *Shell) reloadAgentAsync(msg string) {
 	if msg != "" {
@@ -322,61 +300,78 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 	})
 }
 
-// ---------- 3. Apps Manager (builtin:apps) ----------
+// ---------- 3. Apps & Plugins Manager (builtin:apps) ----------
 
 func (f *fragment) appsManagerView(c *ui.Context) {
 	s := f.s
 	st := s.settings.get()
+	all := s.plugins.All()
 
-	tabs(c, "apptabs", &f.filter, "All", "Personal", "System")
+	ui.Row(c.Key("atop")).Gap(6).AlignItems(ui.Center).Children(func() {
+		fine(c, fmt.Sprintf("%d apps & plugins", len(all))).Grow(1)
+		if mini(c, "rescan", "Rescan") {
+			s.plugins.Reload()
+			s.reloadAgentAsync("Rescanned plugins")
+		}
+	})
+	tabs(c, "apptabs", &f.filter, "All", "Personal", "System", "Custom")
 
 	ui.Scroll(c.Key("list")).Grow(1).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
-			for _, app := range managedAppCatalog {
-				app := app
-				if f.filter == 1 && app.Category != "personal" {
+			shown := 0
+			for _, p := range all {
+				p := p
+				m := p.Manifest
+				if f.filter == 1 && m.Category != plugin.CategoryPersonal {
 					continue
 				}
-				if f.filter == 2 && app.Category != "system" {
+				if f.filter == 2 && m.Category != plugin.CategorySystem {
 					continue
 				}
-				isOpen := s.frags.byID(app.ID) != nil
-				disabled := slices.Contains(st.DisabledApps, app.ID)
-				expanded := f.selected == app.ID
-				tone := theme.ToneByName(app.Tone)
+				if f.filter == 3 && m.Category != plugin.CategoryCustom {
+					continue
+				}
+				shown++
+				viewID := m.PrimaryView
+				isOpen := s.frags.byID(viewID) != nil
+				disabled := slices.Contains(st.DisabledApps, viewID)
+				expanded := f.selected == m.ID
+				tone := theme.ToneByName(m.Tone)
 
-				// Count capabilities associated with this app.
 				var capLabels []string
 				for _, cp := range s.reg.All() {
-					if cp.ID == app.ID || (app.AppKey != "builtin" && cp.App == app.AppKey) {
+					if cp.ID == viewID || (cp.App == m.ID && m.Category != plugin.CategorySystem) {
 						capLabels = append(capLabels, cp.Label)
 					}
 				}
 
-				ui.Column(c.Key(app.ID)).Gap(6).Padding(11).Radius(15).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
+				ui.Column(c.Key(m.ID)).Gap(6).Padding(11).Radius(15).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Size(10, 10).Radius(5).Background(tone.Fill)
-						ui.Text(c, app.Name).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
+						ui.Text(c, m.Name).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
+						if !p.Builtin {
+							kit.Pill(c, strings.ToUpper(m.Kind), "run")
+						}
 						if isOpen {
 							statusPill(c, "Open", theme.OkBg, theme.OkFg)
 						}
-						if mini(c, "open-"+app.ID, map[bool]string{true: "Focus", false: "Open"}[isOpen]) {
-							s.openFragment(app.ID, nil, "user")
+						if mini(c, "open-"+m.ID, map[bool]string{true: "Focus", false: "Open"}[isOpen]) {
+							s.openFragment(viewID, nil, "user")
 						}
 					})
-					ui.Text(c, app.Desc).FontSize(12).TextColor(theme.Ink2)
+					ui.Text(c, m.Description).FontSize(12).TextColor(theme.Ink2)
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, app.ID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
+						ui.Text(c, viewID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
 						if len(capLabels) > 0 {
 							lbl := fmt.Sprintf("%d abilities ▾", len(capLabels))
 							if expanded {
 								lbl = "Hide ▴"
 							}
-							if mini(c, "det-"+app.ID, lbl) {
+							if mini(c, "det-"+m.ID, lbl) {
 								if expanded {
 									f.selected = ""
 								} else {
-									f.selected = app.ID
+									f.selected = m.ID
 								}
 							}
 						}
@@ -390,15 +385,15 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 									ui.Text(c, cl).FontSize(11.5).TextColor(theme.Ink2)
 								})
 							}
-							if app.Category == "personal" {
+							if m.Category != plugin.CategorySystem {
 								enabled := !disabled
 								ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
 									fine(c, "Show in suggestions").Grow(1)
-									if sw(c, "app-"+app.ID, "Enable "+app.Name, &enabled) {
+									if sw(c, "app-"+m.ID, "Enable "+m.Name, &enabled) {
 										s.settings.update(func(x *Settings) {
-											x.DisabledApps = slices.DeleteFunc(x.DisabledApps, func(v string) bool { return v == app.ID })
+											x.DisabledApps = slices.DeleteFunc(x.DisabledApps, func(v string) bool { return v == viewID })
 											if !enabled {
-												x.DisabledApps = append(x.DisabledApps, app.ID)
+												x.DisabledApps = append(x.DisabledApps, viewID)
 											}
 										})
 									}
@@ -406,6 +401,38 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 							}
 						})
 					}
+				})
+			}
+			if shown == 0 {
+				kit.EmptyState(c, "No plugins in this category yet. Drop a plugin folder into plugins/ and click Rescan.")
+			}
+		})
+	})
+}
+
+// externalPluginView renders a discovered external plugin card using pkg/kit
+// primitives (Phase 4 plugs the declarative L2 views.json engine right here).
+func (f *fragment) externalPluginView(c *ui.Context, p plugin.Plugin) {
+	m := p.Manifest
+	ui.Scroll(c).Grow(1).Children(func() {
+		ui.Column(c).Gap(10).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				kit.Pill(c, strings.ToUpper(m.Kind), "run")
+				kit.Pill(c, m.PrimaryView, "ok")
+			})
+			if m.Description != "" {
+				ui.Text(c, m.Description).FontSize(13).LineHeight(1.5)
+			}
+			if len(m.Collections) > 0 {
+				kit.SectionLabel(c, "Collections")
+				kit.SurfaceCard(c).Children(func() {
+					ui.Text(c, strings.Join(m.Collections, ", ")).Font(mono).FontSize(11.5)
+				})
+			}
+			if p.SkillMD != "" {
+				kit.SectionLabel(c, "Skill Contract (skill.md)")
+				kit.SurfaceCard(c).Children(func() {
+					ui.Text(c, p.SkillMD).FontSize(12).LineHeight(1.5).TextColor(theme.Ink2)
 				})
 			}
 		})

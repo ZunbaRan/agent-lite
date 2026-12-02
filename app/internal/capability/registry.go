@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Kind tells how a chip runs.
@@ -42,8 +43,9 @@ type Chip struct {
 	Why    string // why the ranker picked it ("2 overdue", "just copied"), for Lite mode's suggestions
 }
 
-// Registry holds every capability.
+// Registry holds every capability (built-in + dynamically registered plugins).
 type Registry struct {
+	mu    sync.RWMutex
 	byID  map[string]Capability
 	order []string
 }
@@ -52,27 +54,51 @@ type Registry struct {
 func New() *Registry {
 	r := &Registry{byID: map[string]Capability{}}
 	for _, c := range builtins {
-		r.add(c)
+		r.addLocked(c)
 	}
 	return r
 }
 
-func (r *Registry) add(c Capability) {
+func (r *Registry) addLocked(c Capability) {
 	if c.Kind == Open && c.Fragment == "" {
 		c.Fragment = c.ID
 	}
+	if _, exists := r.byID[c.ID]; !exists {
+		r.order = append(r.order, c.ID)
+	}
 	r.byID[c.ID] = c
-	r.order = append(r.order, c.ID)
+}
+
+// Register adds or updates a capability at runtime (used by discovered plugins).
+func (r *Registry) Register(c Capability) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.addLocked(c)
+}
+
+// Unregister removes a capability by ID.
+func (r *Registry) Unregister(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byID[id]; !ok {
+		return
+	}
+	delete(r.byID, id)
+	r.order = slices.DeleteFunc(r.order, func(x string) bool { return x == id })
 }
 
 // Get returns a capability.
 func (r *Registry) Get(id string) (Capability, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	c, ok := r.byID[id]
 	return c, ok
 }
 
 // All returns every capability in registry order.
 func (r *Registry) All() []Capability {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	out := make([]Capability, 0, len(r.order))
 	for _, id := range r.order {
 		out = append(out, r.byID[id])
@@ -82,6 +108,8 @@ func (r *Registry) All() []Capability {
 
 // IDs returns every ID, sorted, for error messages.
 func (r *Registry) IDs() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	ids := slices.Clone(r.order)
 	sort.Strings(ids)
 	return ids

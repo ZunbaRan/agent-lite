@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -118,5 +120,52 @@ func TestAppsManagerCardOpensTargetApp(t *testing.T) {
 	tt.Frame()
 	if e.s.frags.byID("builtin:mcp") == nil {
 		t.Fatalf("expected MCP Servers card to open from Apps Manager")
+	}
+}
+
+func TestExternalPluginAutoDiscoveredAndOpenedInShell(t *testing.T) {
+	e := newEnv(t)
+	pdir := filepath.Join(e.s.plugins.Dir(), "habits")
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"id":"habits","name":"Habit Tracker","description":"Track daily habits","kind":"l2","tone":"mint","primary_view":"habits:main","collections":["habits"]}`
+	if err := os.WriteFile(filepath.Join(pdir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "skill.md"), []byte("Check off daily streaks."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rescan via Apps Manager -> Custom tab shows the newly dropped plugin -> Open renders its card via pkg/kit.
+	af := e.s.openFragment("builtin:apps", nil, "test")
+	at := ui.NewTester(af.view, 360, 620)
+	settle(at)
+	if err := at.Click("Rescan"); err != nil {
+		t.Fatalf("click Rescan: %v", err)
+	}
+	at.Frame()
+	if err := at.Click("Custom"); err != nil {
+		t.Fatalf("click Custom tab: %v", err)
+	}
+	at.Frame()
+	if !at.HasText("Habit Tracker") {
+		t.Fatalf("expected Habit Tracker under Custom tab; texts=%q", at.Texts())
+	}
+	if err := at.Click("Open"); err != nil {
+		t.Fatalf("click Open on custom plugin: %v", err)
+	}
+	at.Frame()
+
+	pf := e.s.frags.byID("habits:main")
+	if pf == nil {
+		t.Fatalf("expected habits:main fragment to open")
+	}
+	pt := ui.NewTester(pf.view, 350, 460)
+	settle(pt)
+	for _, want := range []string{"Habit Tracker", "L2", "Check off daily streaks."} {
+		if !pt.HasText(want) {
+			t.Errorf("external plugin card missing %q; texts=%q", want, pt.Texts())
+		}
 	}
 }

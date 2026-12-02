@@ -73,6 +73,9 @@ func (f *fragment) tone() theme.Tone {
 		}
 		return theme.Tone{Fill: theme.Graph, On: theme.White}
 	}
+	if p, ok := f.s.plugins.ByView(f.id); ok && !p.Builtin {
+		return theme.ToneByName(p.Manifest.Tone)
+	}
 	return toneOf(f.id)
 }
 
@@ -471,6 +474,10 @@ func (f *fragment) body(c *ui.Context) {
 	default:
 		if f.pinnedCard != nil {
 			f.pinnedCardView(c)
+			return
+		}
+		if p, ok := f.s.plugins.ByView(f.id); ok && !p.Builtin {
+			f.externalPluginView(c, p)
 			return
 		}
 		fine(c, "This view isn't available.")

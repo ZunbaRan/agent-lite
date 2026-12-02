@@ -21,6 +21,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/macos"
 	"agentlite/internal/mcpserver"
+	"agentlite/internal/plugin"
 	"agentlite/internal/store"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
@@ -37,6 +38,7 @@ type Shell struct {
 	dir      *store.Dir
 	mcpStore *sysmgr.MCPStore
 	skStore  *sysmgr.SkillStore
+	plugins  *plugin.Registry
 
 	chat  chat
 	frags fragments
@@ -145,18 +147,19 @@ func (s *Shell) runQueued() {
 
 // Options are what the shell needs.
 type Options struct {
-	Data      *apps.Data
-	Registry  *capability.Registry
-	Bus       *bus.Bus
-	Backend   agent.Backend
-	Dir       *store.Dir
-	AgentDir  string
-	UIChinese bool
-	HasKey    bool
-	PiOK      bool
-	PiErr     string
-	OnKey     func(key string) error
-	OnInstall func() error
+	Data       *apps.Data
+	Registry   *capability.Registry
+	Bus        *bus.Bus
+	Backend    agent.Backend
+	Dir        *store.Dir
+	AgentDir   string
+	PluginsDir string
+	UIChinese  bool
+	HasKey     bool
+	PiOK       bool
+	PiErr      string
+	OnKey      func(key string) error
+	OnInstall  func() error
 }
 
 // New makes a shell without windows (tests use it as is).
@@ -170,9 +173,14 @@ func New(o Options) (*Shell, error) {
 	if agentDir == "" && o.Dir != nil {
 		agentDir = o.Dir.Path()
 	}
+	pluginsDir := o.PluginsDir
+	if pluginsDir == "" && o.Dir != nil {
+		pluginsDir = o.Dir.Path() + "/plugins"
+	}
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, dir: o.Dir, settings: st,
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
-		usage: newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
+		plugins: plugin.NewRegistry(pluginsDir, o.Registry),
+		usage:   newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{}}
 	s.frags.s = s
 	s.clip.self = macos.SelfBundleID()

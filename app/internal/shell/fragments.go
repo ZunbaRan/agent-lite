@@ -312,7 +312,10 @@ func (f *fragment) summary() string {
 			return fmt.Sprintf("%d skills available", len(list))
 		}
 	case "builtin:apps":
-		return fmt.Sprintf("%d built-in apps", len(managedAppCatalog))
+		return fmt.Sprintf("%d plugins loaded", len(f.s.plugins.All()))
+	}
+	if p, ok := f.s.plugins.ByView(f.id); ok && !p.Builtin {
+		return p.Manifest.Name + " plugin open"
 	}
 	return "open"
 }
@@ -379,6 +382,9 @@ func (f *fragment) title() string {
 		return "Detail"
 	case "builtin:diff":
 		return "Before → After"
+	}
+	if p, ok := f.s.plugins.ByView(f.id); ok {
+		return p.Manifest.Name
 	}
 	return f.id
 }

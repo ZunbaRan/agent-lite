@@ -2,6 +2,7 @@ package shell
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -143,4 +144,13 @@ func TestSidecarMasterDetailEditFlipAndTearOff(t *testing.T) {
 	if !onLeft || pos.X+pos.Width > notesR.X {
 		t.Errorf("expected sidecar to flip left to avoid Todos, got pos=%+v onLeft=%v", pos, onLeft)
 	}
+}
+
+func TestBallPulseWaveDoesNotPanic(t *testing.T) {
+	e := newEnv(t)
+	e.s.pulseRun = 1
+	bt := ui.NewTester(e.s.ballView, ballWin, ballWin)
+	bt.Frame()
+	bt.Advance(200 * time.Millisecond)
+	bt.Frame()
 }

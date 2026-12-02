@@ -463,9 +463,9 @@ func (s *Shell) ballView(c *ui.Context) {
 			if run > 0 {
 				for i, col := range []ui.Color{theme.Blue, theme.Mint} {
 					w := ui.Box(c.Key(fmt.Sprint("wave", i))).Absolute().Left(0).Top(0).Size(ballSize, ballSize).Radius(ballSize/2).Border(3, col).PassThrough()
-					d := time.Duration(i) * 250 * time.Millisecond
-					k := w.Keyframes("wave", []ui.Keyframe{{Value: 1}, {At: d}, {At: d + 1400*time.Millisecond, Value: 2.4, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
-					o := w.Keyframes("waveo", []ui.Keyframe{{Value: 1}, {At: d}, {At: d + 1400*time.Millisecond, Value: 0, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+					opts := ui.KeyframeOptions{Run: run, Delay: time.Duration(i) * 250 * time.Millisecond}
+					k := w.Keyframes("wave", []ui.Keyframe{{Value: 1}, {At: 1400 * time.Millisecond, Value: 2.4, Ease: curveOut}}, opts)
+					o := w.Keyframes("waveo", []ui.Keyframe{{Value: 0.9}, {At: 1400 * time.Millisecond, Value: 0, Ease: curveOut}}, opts)
 					w.Scale(k, k).Opacity(o)
 				}
 			}

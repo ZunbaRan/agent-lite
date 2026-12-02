@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/plugin"
 	"agentlite/internal/theme"
 )
 
@@ -78,6 +79,65 @@ func BlueprintByID(id string) *BoardBlueprint {
 	return nil
 }
 
+// findBlueprint resolves both static first-party blueprints and dynamic
+// Blueprint Specs declared by discovered L2 plugins.
+func (s *Shell) findBlueprint(fragmentID string) (*BoardBlueprint, *BoardSlot) {
+	if bp, sl := FindBlueprint(fragmentID); bp != nil {
+		return bp, sl
+	}
+	if s.plugins == nil {
+		return nil, nil
+	}
+	for _, p := range s.plugins.All() {
+		if p.Manifest.Board == nil {
+			continue
+		}
+		bp := pluginBoardBlueprint(p.Manifest.Board)
+		for j := range bp.Slots {
+			if bp.Slots[j].FragmentID == fragmentID {
+				return bp, &bp.Slots[j]
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (s *Shell) blueprintByID(id string) *BoardBlueprint {
+	if bp := BlueprintByID(id); bp != nil {
+		return bp
+	}
+	if s.plugins == nil {
+		return nil
+	}
+	for _, p := range s.plugins.All() {
+		if p.Manifest.Board != nil && p.Manifest.Board.ID == id {
+			return pluginBoardBlueprint(p.Manifest.Board)
+		}
+	}
+	return nil
+}
+
+func pluginBoardBlueprint(spec *plugin.BoardSpec) *BoardBlueprint {
+	if spec == nil {
+		return nil
+	}
+	slots := make([]BoardSlot, 0, len(spec.Slots))
+	for _, sl := range spec.Slots {
+		tone := sl.Tone
+		if tone == "" {
+			tone = "blue"
+		}
+		slots = append(slots, BoardSlot{
+			FragmentID: sl.FragmentID,
+			Label:      sl.Label,
+			Tone:       tone,
+			Row:        sl.Row,
+			ColSpan:    sl.ColSpan,
+		})
+	}
+	return &BoardBlueprint{ID: spec.ID, Title: spec.Title, Desc: spec.Desc, Slots: slots}
+}
+
 type boardState struct {
 	activeID string
 	win      *mygo.Window
@@ -94,7 +154,7 @@ func (s *Shell) BoardActive() string { return s.board.activeID }
 // save IOSurface memory) and auto-hydrates any remaining slots of that
 // blueprint. Unrelated desktop fragments remain untouched.
 func (s *Shell) AssembleBoard(boardID string) {
-	bp := BlueprintByID(boardID)
+	bp := s.blueprintByID(boardID)
 	if bp == nil {
 		return
 	}
@@ -240,7 +300,7 @@ func (s *Shell) boardView(c *ui.Context) {
 	s.runQueued()
 	c.SetTheme(theme.Pieces())
 	c.Root().Background(ui.Transparent)
-	bp := BlueprintByID(s.board.activeID)
+	bp := s.blueprintByID(s.board.activeID)
 	if bp == nil {
 		return
 	}

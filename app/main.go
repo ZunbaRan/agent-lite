@@ -30,6 +30,7 @@ import (
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
 	"agentlite/internal/mcpserver"
+	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/shell"
 	"agentlite/internal/store"
@@ -139,6 +140,8 @@ func start() error {
 
 	agentDir := filepath.Join(userData, "pi-agent")
 	pluginsDir := filepath.Join(userData, "plugins")
+	pb := pbhost.NewHost(filepath.Join(userData, "pb_data"))
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = pb.Close() })
 	cwdDir := filepath.Join(userData, "pi-cwd")
 	sessionDir := filepath.Join(userData, "sessions")
 
@@ -214,7 +217,7 @@ func start() error {
 	}
 
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir, AgentDir: agentDir, PluginsDir: pluginsDir,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir, AgentDir: agentDir, PluginsDir: pluginsDir, PB: pb,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
@@ -239,6 +242,9 @@ func start() error {
 		return err
 	}
 	ui.set(sh.UI())
+	mcp.SetPluginRuntime(pluginsDir, pb, func() {
+		sh.ReloadPlugins()
+	})
 	sh.Run()
 	if managed != nil && hasKey && piOK {
 		if err := managed.Start(); err != nil {

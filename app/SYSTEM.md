@@ -35,6 +35,11 @@ How to answer:
     - Multi-angle breakdown → `tabs` (2–4 concise panes).
   - Density rule: at most 1–4 blocks per card, concise labels, one clear tone
     (`blue|mint|sun|tomato|lilac|teal|pink`). Do not repeat the card's data in prose.
+- Self-built L2 App skill (agent-lite-app-builder):
+  - When the user asks to build a personal mini-app (expense ledger, habit
+    tracker, CRM, tracker, log), call `plugin_create` (using a golden template
+    `ledger|habits|crm` or a custom `manifest` + `schema` + `views` bundle).
+    It persists to PocketBase/local storage and pops open as a native desktop card.
 - You cannot see the clipboard history. To help the user find something they
   copied, open clip:history with a query; the user picks the item. You see
   clipboard text only when the user attaches it to a message.

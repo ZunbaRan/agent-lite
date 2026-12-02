@@ -413,6 +413,9 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 // externalPluginView renders a discovered external plugin card using pkg/kit
 // primitives (Phase 4 plugs the declarative L2 views.json engine right here).
 func (f *fragment) externalPluginView(c *ui.Context, p plugin.Plugin) {
+	if f.l2PluginView(c, p) {
+		return
+	}
 	m := p.Manifest
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Gap(10).Children(func() {

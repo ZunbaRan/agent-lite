@@ -80,7 +80,8 @@ type fragment struct {
 	excludeDraft string
 	mcpTarget    string
 	mcpExposure  int
-	pinnedCard   *card.Card // non-nil when this card was pinned from chat
+	l2Drafts     map[string]string // quick-add input drafts for L2 declarative cards
+	pinnedCard   *card.Card        // non-nil when this card was pinned from chat
 }
 
 type fragments struct {

@@ -198,7 +198,7 @@ func (f *fragment) view(c *ui.Context) {
 
 func (f *fragment) headerView(c *ui.Context, tone theme.Tone, w *cardWork) {
 	s := f.s
-	bp, _ := FindBlueprint(f.id)
+	bp, _ := s.findBlueprint(f.id)
 	// Compact single-row handle (~38px): keeps Pieces semantic tone while moving
 	// the technical sub-ID into the hover tooltip (ROADMAP_V5 Phase 2 chrome rule).
 	ui.Row(c.Key("fh")).Padding(7, 8, 7, 12).Gap(7).MinHeight(38).AlignItems(ui.Center).

@@ -1,0 +1,507 @@
+// Package pbhost provides Agent Lite V5's on-demand local PocketBase runtime
+// and collection CRUD facade (ROADMAP_V5 Phase 4).
+//
+// Memory discipline: the runtime stays completely idle (0 MB, 0 sockets) until
+// an L2 plugin actually accesses a collection. If a `pocketbase` binary is
+// installed on PATH or in <dataDir>/bin, pbhost starts a single local
+// subprocess on 127.0.0.1:<random> backed by <dataDir>/pb_data; otherwise it
+// transparently uses an atomic JSON collection store under the same directory
+// so self-built L2 apps always work out of the box with zero extra setup.
+package pbhost
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"agentlite/internal/store"
+)
+
+// FieldTypes lists supported L2 schema field types.
+var FieldTypes = []string{"text", "number", "bool", "select", "date"}
+
+// FieldSpec describes one column in a PocketBase collection.
+type FieldSpec struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"` // text | number | bool | select | date
+	Label    string   `json:"label,omitempty"`
+	Required bool     `json:"required,omitempty"`
+	Options  []string `json:"options,omitempty"` // for select fields
+	Default  any      `json:"default,omitempty"`
+}
+
+// CollectionSpec describes one PocketBase collection in schema.pb.json.
+type CollectionSpec struct {
+	Name   string      `json:"name"`
+	Fields []FieldSpec `json:"fields"`
+}
+
+// Schema is the root structure of schema.pb.json.
+type Schema struct {
+	Collections []CollectionSpec `json:"collections"`
+}
+
+var identRe = regexp.MustCompile(`^[a-z][a-z0-9_]{1,48}$`)
+
+// Validate checks schema.pb.json and returns an actionable error for agents.
+func (s Schema) Validate() error {
+	var errs []string
+	if len(s.Collections) == 0 {
+		return errors.New("schema requires at least one collection")
+	}
+	seenCol := map[string]bool{}
+	for i, c := range s.Collections {
+		if !identRe.MatchString(c.Name) {
+			errs = append(errs, fmt.Sprintf("collections[%d].name %q must match ^[a-z][a-z0-9_]{1,48}$", i, c.Name))
+		}
+		if seenCol[c.Name] {
+			errs = append(errs, fmt.Sprintf("duplicate collection %q", c.Name))
+		}
+		seenCol[c.Name] = true
+		if len(c.Fields) == 0 {
+			errs = append(errs, fmt.Sprintf("collection %q needs at least one field", c.Name))
+		}
+		seenFld := map[string]bool{}
+		for j, f := range c.Fields {
+			if !identRe.MatchString(f.Name) {
+				errs = append(errs, fmt.Sprintf("collection %q fields[%d].name %q must match ^[a-z][a-z0-9_]{1,48}$", c.Name, j, f.Name))
+			}
+			if seenFld[f.Name] {
+				errs = append(errs, fmt.Sprintf("collection %q has duplicate field %q", c.Name, f.Name))
+			}
+			seenFld[f.Name] = true
+			if !slices.Contains(FieldTypes, f.Type) {
+				errs = append(errs, fmt.Sprintf("collection %q field %q: unknown type %q (valid: %s)", c.Name, f.Name, f.Type, strings.Join(FieldTypes, ", ")))
+			}
+			if f.Type == "select" && len(f.Options) == 0 {
+				errs = append(errs, fmt.Sprintf("collection %q field %q: select field requires options", c.Name, f.Name))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid schema: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// Collection looks up a collection spec by name.
+func (s Schema) Collection(name string) (CollectionSpec, bool) {
+	for _, c := range s.Collections {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return CollectionSpec{}, false
+}
+
+// Record is one stored document in a collection.
+type Record struct {
+	ID      string         `json:"id"`
+	Created time.Time      `json:"created"`
+	Updated time.Time      `json:"updated"`
+	Data    map[string]any `json:"data"`
+}
+
+// Host manages on-demand PocketBase startup (or local atomic JSON fallback)
+// and thread-safe collection CRUD operations.
+type Host struct {
+	mu          sync.Mutex
+	dataDir     string // <userData>/pb_data
+	binPath     string // optional explicit pocketbase binary path
+	disableSubp bool   // tests can force pure-Go local store
+
+	started bool
+	mode    string // "" (idle) | "pocketbase" | "local-json"
+	baseURL string
+	cmd     *exec.Cmd
+	client  *http.Client
+
+	schemas map[string]CollectionSpec
+	records map[string][]Record
+}
+
+// NewHost creates an idle Host bound to dataDir (zero memory/processes until used).
+func NewHost(dataDir string) *Host {
+	return &Host{
+		dataDir: dataDir,
+		client:  &http.Client{Timeout: 8 * time.Second},
+		schemas: map[string]CollectionSpec{},
+		records: map[string][]Record{},
+	}
+}
+
+// Mode returns "" while idle, "pocketbase" when backed by a subprocess, or
+// "local-json" when using the embedded atomic JSON collection store.
+func (h *Host) Mode() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mode
+}
+
+// EnsureStarted lazily initializes the host on first L2 plugin access.
+func (h *Host) EnsureStarted(ctx context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ensureStartedLocked(ctx)
+}
+
+func (h *Host) ensureStartedLocked(ctx context.Context) error {
+	if h.started {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(h.dataDir, "collections"), 0o700); err != nil {
+		return err
+	}
+	if !h.disableSubp {
+		if bin := h.findBinary(); bin != "" {
+			if err := h.startPocketBaseLocked(ctx, bin); err == nil {
+				h.started = true
+				h.mode = "pocketbase"
+				return nil
+			}
+		}
+	}
+	h.started = true
+	h.mode = "local-json"
+	return nil
+}
+
+func (h *Host) findBinary() string {
+	if h.binPath != "" {
+		if _, err := os.Stat(h.binPath); err == nil {
+			return h.binPath
+		}
+	}
+	localBin := filepath.Join(filepath.Dir(h.dataDir), "bin", "pocketbase")
+	if _, err := os.Stat(localBin); err == nil {
+		return localBin
+	}
+	if p, err := exec.LookPath("pocketbase"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func (h *Host) startPocketBaseLocked(ctx context.Context, bin string) error {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	cmd := exec.Command(bin, "serve", "--http="+addr, "--dir="+h.dataDir)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	baseURL := "http://" + addr
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			_ = cmd.Process.Kill()
+			return ctx.Err()
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/health", nil)
+		resp, err := h.client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				h.cmd = cmd
+				h.baseURL = baseURL
+				return nil
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+	return errors.New("pocketbase health check timed out")
+}
+
+// EnsureSchema validates and registers all collections in s idempotently.
+func (h *Host) EnsureSchema(ctx context.Context, s Schema) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return err
+	}
+	for _, col := range s.Collections {
+		h.schemas[col.Name] = col
+		if _, loaded := h.records[col.Name]; !loaded {
+			_ = h.loadCollectionLocked(col.Name)
+		}
+		// Persist schema metadata beside collection data for inspection & migration.
+		b, _ := json.MarshalIndent(col, "", "  ")
+		_ = store.WriteAtomic(h.schemaPath(col.Name), append(b, '\n'))
+		if h.mode == "pocketbase" {
+			_ = h.syncPBCollectionLocked(ctx, col)
+		}
+	}
+	return nil
+}
+
+func (h *Host) syncPBCollectionLocked(ctx context.Context, col CollectionSpec) error {
+	// Best-effort collection creation when running against an unlocked local PB instance.
+	fields := make([]map[string]any, 0, len(col.Fields))
+	for _, f := range col.Fields {
+		ft := f.Type
+		if ft == "select" {
+			fields = append(fields, map[string]any{"name": f.Name, "type": "select", "required": f.Required, "values": f.Options, "maxSelect": 1})
+			continue
+		}
+		fields = append(fields, map[string]any{"name": f.Name, "type": ft, "required": f.Required})
+	}
+	body, _ := json.Marshal(map[string]any{
+		"name":       col.Name,
+		"type":       "base",
+		"listRule":   "",
+		"viewRule":   "",
+		"createRule": "",
+		"updateRule": "",
+		"deleteRule": "",
+		"fields":     fields,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.baseURL+"/api/collections", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+// List returns records of a collection ordered newest-first.
+func (h *Host) List(ctx context.Context, collection string) ([]Record, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return nil, err
+	}
+	if _, loaded := h.records[collection]; !loaded {
+		if err := h.loadCollectionLocked(collection); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]Record, len(h.records[collection]))
+	for i, r := range h.records[collection] {
+		out[i] = cloneRecord(r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	return out, nil
+}
+
+// Create validates and inserts a new record into collection.
+func (h *Host) Create(ctx context.Context, collection string, data map[string]any) (Record, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return Record{}, err
+	}
+	if _, loaded := h.records[collection]; !loaded {
+		if err := h.loadCollectionLocked(collection); err != nil {
+			return Record{}, err
+		}
+	}
+	clean, err := h.validateDataLocked(collection, data, false)
+	if err != nil {
+		return Record{}, err
+	}
+	now := time.Now().UTC()
+	rec := Record{
+		ID:      newRecID(),
+		Created: now,
+		Updated: now,
+		Data:    clean,
+	}
+	h.records[collection] = append(h.records[collection], rec)
+	if err := h.saveCollectionLocked(collection); err != nil {
+		return Record{}, err
+	}
+	return cloneRecord(rec), nil
+}
+
+// Update merges patch into an existing record in collection.
+func (h *Host) Update(ctx context.Context, collection, id string, patch map[string]any) (Record, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return Record{}, err
+	}
+	if _, loaded := h.records[collection]; !loaded {
+		if err := h.loadCollectionLocked(collection); err != nil {
+			return Record{}, err
+		}
+	}
+	idx := -1
+	for i, r := range h.records[collection] {
+		if r.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Record{}, fmt.Errorf("record %q not found in %q", id, collection)
+	}
+	merged := cloneMap(h.records[collection][idx].Data)
+	for k, v := range patch {
+		merged[k] = v
+	}
+	clean, err := h.validateDataLocked(collection, merged, true)
+	if err != nil {
+		return Record{}, err
+	}
+	h.records[collection][idx].Data = clean
+	h.records[collection][idx].Updated = time.Now().UTC()
+	if err := h.saveCollectionLocked(collection); err != nil {
+		return Record{}, err
+	}
+	return cloneRecord(h.records[collection][idx]), nil
+}
+
+// Delete removes a record by ID from collection.
+func (h *Host) Delete(ctx context.Context, collection, id string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return err
+	}
+	if _, loaded := h.records[collection]; !loaded {
+		if err := h.loadCollectionLocked(collection); err != nil {
+			return err
+		}
+	}
+	before := len(h.records[collection])
+	h.records[collection] = slices.DeleteFunc(h.records[collection], func(r Record) bool { return r.ID == id })
+	if len(h.records[collection]) == before {
+		return fmt.Errorf("record %q not found in %q", id, collection)
+	}
+	return h.saveCollectionLocked(collection)
+}
+
+// Close stops the PocketBase subprocess if one was started.
+func (h *Host) Close() error {
+	h.mu.Lock()
+	cmd := h.cmd
+	h.cmd = nil
+	h.started = false
+	h.mode = ""
+	h.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Signal(os.Interrupt)
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+		}
+	}
+	return nil
+}
+
+func (h *Host) validateDataLocked(collection string, in map[string]any, _ bool) (map[string]any, error) {
+	out := cloneMap(in)
+	col, hasSchema := h.schemas[collection]
+	if !hasSchema {
+		return out, nil
+	}
+	for _, f := range col.Fields {
+		v, exists := out[f.Name]
+		if !exists || v == nil || v == "" {
+			if f.Default != nil {
+				out[f.Name] = f.Default
+				v = f.Default
+				exists = true
+			}
+		}
+		if f.Required && (!exists || v == nil || strings.TrimSpace(fmt.Sprint(v)) == "") {
+			return nil, fmt.Errorf("field %q is required in %q", f.Name, collection)
+		}
+		if f.Type == "select" && exists && v != nil && fmt.Sprint(v) != "" {
+			s := fmt.Sprint(v)
+			if !slices.Contains(f.Options, s) {
+				return nil, fmt.Errorf("field %q must be one of [%s], got %q", f.Name, strings.Join(f.Options, ", "), s)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (h *Host) colPath(collection string) string {
+	return filepath.Join(h.dataDir, "collections", collection+".json")
+}
+
+func (h *Host) schemaPath(collection string) string {
+	return filepath.Join(h.dataDir, "collections", collection+".schema.json")
+}
+
+func (h *Host) loadCollectionLocked(collection string) error {
+	b, err := os.ReadFile(h.colPath(collection))
+	if errors.Is(err, os.ErrNotExist) {
+		h.records[collection] = []Record{}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var recs []Record
+	if err := json.Unmarshal(b, &recs); err != nil {
+		return err
+	}
+	h.records[collection] = recs
+	return nil
+}
+
+func (h *Host) saveCollectionLocked(collection string) error {
+	b, err := json.MarshalIndent(h.records[collection], "", "  ")
+	if err != nil {
+		return err
+	}
+	return store.WriteAtomic(h.colPath(collection), append(b, '\n'))
+}
+
+func newRecID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "rec_" + hex.EncodeToString(b[:])
+}
+
+func cloneRecord(r Record) Record {
+	r.Data = cloneMap(r.Data)
+	return r
+}
+
+func cloneMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

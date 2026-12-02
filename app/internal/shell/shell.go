@@ -21,6 +21,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/macos"
 	"agentlite/internal/mcpserver"
+	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/store"
 	"agentlite/internal/sysmgr"
@@ -39,6 +40,7 @@ type Shell struct {
 	mcpStore *sysmgr.MCPStore
 	skStore  *sysmgr.SkillStore
 	plugins  *plugin.Registry
+	pb       *pbhost.Host
 
 	chat  chat
 	frags fragments
@@ -154,6 +156,7 @@ type Options struct {
 	Dir        *store.Dir
 	AgentDir   string
 	PluginsDir string
+	PB         *pbhost.Host
 	UIChinese  bool
 	HasKey     bool
 	PiOK       bool
@@ -177,10 +180,14 @@ func New(o Options) (*Shell, error) {
 	if pluginsDir == "" && o.Dir != nil {
 		pluginsDir = o.Dir.Path() + "/plugins"
 	}
+	pb := o.PB
+	if pb == nil && o.Dir != nil {
+		pb = pbhost.NewHost(o.Dir.Path() + "/pb_data")
+	}
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, dir: o.Dir, settings: st,
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
-		plugins: plugin.NewRegistry(pluginsDir, o.Registry),
-		usage:   newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
+		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb,
+		usage: newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{}}
 	s.frags.s = s
 	s.clip.self = macos.SelfBundleID()
@@ -195,6 +202,16 @@ func New(o Options) (*Shell, error) {
 
 // Settings returns a copy of the settings.
 func (s *Shell) Settings() Settings { return s.settings.get() }
+
+// ReloadPlugins rescans external L2 plugins on the main thread and refreshes UI.
+func (s *Shell) ReloadPlugins() {
+	s.onMain(func() {
+		if s.plugins != nil {
+			s.plugins.Reload()
+		}
+		s.invalidate()
+	})
+}
 
 // onMain runs fn on the main thread and redraws. Without windows (tests)
 // it queues fn for the next frame, which runs on the tester's goroutine.

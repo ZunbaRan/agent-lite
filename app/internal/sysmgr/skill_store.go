@@ -49,6 +49,19 @@ var builtinSkills = []Skill{
 - Never attempt to read clipboard history; open clip:history with a query so the user picks.
 - Destructive tools block on a host confirmation card; if rejected by user, accept and never retry.`,
 	},
+	{
+		ID:          "agent-lite-app-builder",
+		Name:        "L2 Self-Built App Builder",
+		Description: "Builds declarative L2 native desktop apps (manifest + PocketBase schema + views.json) in seconds.",
+		Source:      "built-in",
+		Builtin:     true,
+		Content: `# agent-lite-app-builder
+
+- When the user asks to build a personal mini-app (e.g. expense ledger, habit tracker, deal/project tracker, book log):
+  1. Check golden templates with plugin_templates (ledger, habits, crm) or craft a custom L2 Bundle.
+  2. Call plugin_create with manifest + schema (PocketBase collections) + views (master_detail / summary with KPIs, filter_field, quick_add, detail_fields) + 2–3 realistic seed_records.
+  3. The app opens immediately as a native card with live KPIs, horizontal Master-Detail editing, and optional Blueprint Board assembly.`,
+	},
 }
 
 // SkillStore manages built-in and user-defined skills under <agentDir>/skills/.

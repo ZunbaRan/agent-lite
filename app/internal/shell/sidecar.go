@@ -39,6 +39,12 @@ type sidecarState struct {
 	draftTitle string
 	draftBody  string
 	copied     bool
+
+	// L2 plugin record sidecar state (l2view.go).
+	l2Plugin     string
+	l2Collection string
+	l2Fields     []string
+	l2Drafts     map[string]string
 }
 
 // SidecarOpen reports the currently linked master-detail item (empty if closed).
@@ -217,6 +223,8 @@ func (s *Shell) tearOffSidecar() *fragment {
 				},
 			}
 		}
+	case "l2":
+		cd = s.l2SidecarTearOffCard()
 	}
 	if cd == nil {
 		return nil
@@ -270,6 +278,8 @@ func (s *Shell) sidecarView(c *ui.Context) {
 					s.sidecarTodoBody(c)
 				case "reminder":
 					s.sidecarReminderBody(c)
+				case "l2":
+					s.sidecarL2Body(c)
 				}
 			})
 		})

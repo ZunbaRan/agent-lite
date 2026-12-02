@@ -22,6 +22,7 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/pbhost"
 )
 
 // ConfirmRequest is what a confirm card shows.
@@ -91,15 +92,20 @@ type Server struct {
 	srv  *mcp.Server
 	http *http.Server
 	ln   net.Listener
+
+	pluginsDir     string
+	pb             *pbhost.Host
+	onPluginReload func()
 }
 
 // New makes a server with every tool. Start listens.
 func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s := &Server{Data: data, Reg: reg, UI: ui, Token: randomToken()}
 	s.srv = mcp.NewServer(&mcp.Implementation{Name: "lite", Title: "Agent Lite", Version: "0.1.0"},
-		&mcp.ServerOptions{Instructions: "Agent Lite's UI and personal apps: todos, notes, reminders, timers, clipboard, snippets."})
+		&mcp.ServerOptions{Instructions: "Agent Lite's UI and personal apps: todos, notes, reminders, timers, clipboard, snippets, and self-built L2 apps."})
 	s.addUITools()
 	s.addAppTools()
+	s.addPluginTools()
 	return s
 }
 

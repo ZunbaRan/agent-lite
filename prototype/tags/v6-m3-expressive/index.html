@@ -1,0 +1,2092 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Agent Lite V6 — Material 3 Expressive × Per-App Seed Prototype</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
+
+  :root {
+    /* Spring curves (M3 Expressive Spatial & Effects) */
+    --spring-spatial: cubic-bezier(0.34, 1.48, 0.64, 1);
+    --spring-snappy: cubic-bezier(0.22, 1.25, 0.36, 1);
+    --ease-effects: cubic-bezier(0.2, 0, 0, 1);
+
+    /* Base Paper Theme (Light - Clean Fig 1 & Fig 2 Paper) */
+    --bg-desktop: radial-gradient(1200px 760px at 15% 15%, #EAEFF7 0%, #F1F2F6 48%, #ECEAE4 100%);
+    --surface: #FFFFFF;
+    --surface-sub: #F2F3F5;
+    --surface-sub-hover: #E9EBEF;
+    --surface-float: rgba(255, 255, 255, 0.92);
+    --ink: #16181D;
+    --ink-2: #525866;
+    --ink-3: #8A909E;
+    --divider: rgba(22, 24, 29, 0.07);
+    --rim: rgba(22, 24, 29, 0.06);
+    --shadow-card: 0 14px 34px -12px rgba(15, 23, 42, 0.11), 0 2px 8px -2px rgba(15, 23, 42, 0.05);
+    --shadow-hero: 0 18px 42px -12px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(15, 23, 42, 0.07);
+    --shadow-toolbar: 0 12px 32px -6px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+    --blur-card: none;
+    --status-ok-bg: #DDF3E4;
+    --status-ok-fg: #1F6E3D;
+    --status-warn-bg: #FDECC8;
+    --status-warn-fg: #8C5311;
+    --menubar-bg: rgba(255, 255, 255, 0.62);
+    --menubar-fg: #1C1E24;
+
+    /* Per-App Curated HCT Seed Palettes (Light) */
+    /* 1. slate (Fig 2 Mist Blue - System Console / MCP / Settings) */
+    --slate-primary: #435B8C;
+    --slate-on-primary: #FFFFFF;
+    --slate-container: #E6ECF7;
+    --slate-on-container: #27395E;
+    --slate-wash: rgba(67, 91, 140, 0.085);
+    --slate-spark: rgba(67, 91, 140, 0.22);
+
+    /* 2. moss (Fig 1 Olive Moss - Quick Ledger / Finance) */
+    --moss-primary: #55612E;
+    --moss-on-primary: #FFFFFF;
+    --moss-container: #E7EDD6;
+    --moss-on-container: #333C19;
+    --moss-wash: rgba(85, 97, 46, 0.09);
+    --moss-spark: rgba(85, 97, 46, 0.22);
+
+    /* 3. iris (Fig 3 Dusty Lavender - Agent / Reminders) */
+    --iris-primary: #6D5A9E;
+    --iris-on-primary: #FFFFFF;
+    --iris-container: #ECE7F8;
+    --iris-on-container: #3F3166;
+    --iris-wash: rgba(109, 90, 158, 0.085);
+    --iris-spark: rgba(109, 90, 158, 0.22);
+
+    /* 4. terracotta (Warm Clay - Todos / Timer) */
+    --terracotta-primary: #B8563A;
+    --terracotta-on-primary: #FFFFFF;
+    --terracotta-container: #F9E6DF;
+    --terracotta-on-container: #6E2B19;
+    --terracotta-wash: rgba(184, 86, 58, 0.08);
+    --terracotta-spark: rgba(184, 86, 58, 0.22);
+
+    /* 5. ochre (Vintage Paper Ochre - Notes) */
+    --ochre-primary: #9A7228;
+    --ochre-on-primary: #FFFFFF;
+    --ochre-container: #F6ECD6;
+    --ochre-on-container: #5E4311;
+    --ochre-wash: rgba(154, 114, 40, 0.09);
+    --ochre-spark: rgba(154, 114, 40, 0.22);
+
+    /* 6. teal (Calm Mineral Teal - Today Dashboard / Apps) */
+    --teal-primary: #2D7278;
+    --teal-on-primary: #FFFFFF;
+    --teal-container: #DFEFEF;
+    --teal-on-container: #17464A;
+    --teal-wash: rgba(45, 114, 120, 0.085);
+    --teal-spark: rgba(45, 114, 120, 0.22);
+
+    /* 7. rose (Dusty Rose - Clipboard / Snippets) */
+    --rose-primary: #9E5263;
+    --rose-on-primary: #FFFFFF;
+    --rose-container: #F6E5E9;
+    --rose-on-container: #602835;
+    --rose-wash: rgba(158, 82, 99, 0.085);
+    --rose-spark: rgba(158, 82, 99, 0.22);
+  }
+
+  /* Dark Theme (Fig 3 inspired Charcoal + M3 Tonal Elevation) */
+  [data-theme="dark"] {
+    --bg-desktop: radial-gradient(1200px 760px at 18% 18%, #1D2130 0%, #121318 55%, #0D0E12 100%);
+    --surface: #1B1C22;
+    --surface-sub: #252730;
+    --surface-sub-hover: #2E313D;
+    --surface-float: rgba(29, 31, 38, 0.92);
+    --ink: #F2F3F7;
+    --ink-2: #A6ACBC;
+    --ink-3: #6F7687;
+    --divider: rgba(255, 255, 255, 0.075);
+    --rim: rgba(255, 255, 255, 0.085);
+    --shadow-card: 0 18px 40px -12px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.35);
+    --shadow-hero: 0 22px 54px -10px rgba(0, 0, 0, 0.72);
+    --shadow-toolbar: 0 14px 36px -4px rgba(0, 0, 0, 0.65);
+    --status-ok-bg: rgba(52, 211, 153, 0.16);
+    --status-ok-fg: #7EE7B8;
+    --status-warn-bg: rgba(251, 191, 36, 0.16);
+    --status-warn-fg: #FCD34D;
+    --menubar-bg: rgba(20, 21, 27, 0.72);
+    --menubar-fg: #E9EBF2;
+
+    --slate-primary: #8FAEE6;
+    --slate-on-primary: #14223D;
+    --slate-container: rgba(143, 174, 230, 0.16);
+    --slate-on-container: #C6D8FA;
+    --slate-wash: rgba(143, 174, 230, 0.10);
+    --slate-spark: rgba(143, 174, 230, 0.28);
+
+    --moss-primary: #B4C87B;
+    --moss-on-primary: #212A0D;
+    --moss-container: rgba(180, 200, 123, 0.16);
+    --moss-on-container: #D8E6AF;
+    --moss-wash: rgba(180, 200, 123, 0.10);
+    --moss-spark: rgba(180, 200, 123, 0.28);
+
+    --iris-primary: #C4B3F2;
+    --iris-on-primary: #241942;
+    --iris-container: rgba(196, 179, 242, 0.16);
+    --iris-on-container: #E0D5FA;
+    --iris-wash: rgba(196, 179, 242, 0.10);
+    --iris-spark: rgba(196, 179, 242, 0.28);
+
+    --terracotta-primary: #F09C82;
+    --terracotta-on-primary: #3D160B;
+    --terracotta-container: rgba(240, 156, 130, 0.16);
+    --terracotta-on-container: #FAD0C3;
+    --terracotta-wash: rgba(240, 156, 130, 0.10);
+    --terracotta-spark: rgba(240, 156, 130, 0.28);
+
+    --ochre-primary: #E4BD73;
+    --ochre-on-primary: #362506;
+    --ochre-container: rgba(228, 189, 115, 0.16);
+    --ochre-on-container: #F5DFB0;
+    --ochre-wash: rgba(228, 189, 115, 0.10);
+    --ochre-spark: rgba(228, 189, 115, 0.28);
+
+    --teal-primary: #79C7CE;
+    --teal-on-primary: #0D2E31;
+    --teal-container: rgba(121, 199, 206, 0.16);
+    --teal-on-container: #BCE7EB;
+    --teal-wash: rgba(121, 199, 206, 0.10);
+    --teal-spark: rgba(121, 199, 206, 0.28);
+
+    --rose-primary: #E89CAD;
+    --rose-on-primary: #3A141E;
+    --rose-container: rgba(232, 156, 173, 0.16);
+    --rose-on-container: #F8CBD5;
+    --rose-wash: rgba(232, 156, 173, 0.10);
+    --rose-spark: rgba(232, 156, 173, 0.28);
+  }
+
+  /* Glass Theme (Frosted Translucent over Rich Wallpaper) */
+  [data-theme="glass"] {
+    --bg-desktop:
+      radial-gradient(640px 540px at 14% 20%, rgba(110, 146, 214, 0.45), transparent 65%),
+      radial-gradient(600px 500px at 84% 25%, rgba(164, 139, 219, 0.42), transparent 62%),
+      radial-gradient(640px 520px at 45% 85%, rgba(132, 179, 146, 0.38), transparent 65%),
+      linear-gradient(145deg, #DCE5F2 0%, #E8E4F0 52%, #E5ECE5 100%);
+    --surface: rgba(255, 255, 255, 0.72);
+    --surface-sub: rgba(255, 255, 255, 0.56);
+    --surface-sub-hover: rgba(255, 255, 255, 0.78);
+    --surface-float: rgba(255, 255, 255, 0.78);
+    --rim: rgba(255, 255, 255, 0.78);
+    --divider: rgba(22, 24, 29, 0.08);
+    --shadow-card: 0 18px 40px -14px rgba(24, 34, 58, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --blur-card: blur(26px) saturate(1.45);
+    --menubar-bg: rgba(255, 255, 255, 0.48);
+  }
+
+  /* Seed binding classes: 100% locked inside each App card & its sidecar */
+  .seed-slate { --p: var(--slate-primary); --on-p: var(--slate-on-primary); --c: var(--slate-container); --on-c: var(--slate-on-container); --wash: var(--slate-wash); --spark: var(--slate-spark); }
+  .seed-moss { --p: var(--moss-primary); --on-p: var(--moss-on-primary); --c: var(--moss-container); --on-c: var(--moss-on-container); --wash: var(--moss-wash); --spark: var(--moss-spark); }
+  .seed-iris { --p: var(--iris-primary); --on-p: var(--iris-on-primary); --c: var(--iris-container); --on-c: var(--iris-on-container); --wash: var(--iris-wash); --spark: var(--iris-spark); }
+  .seed-terracotta { --p: var(--terracotta-primary); --on-p: var(--terracotta-on-primary); --c: var(--terracotta-container); --on-c: var(--terracotta-on-container); --wash: var(--terracotta-wash); --spark: var(--terracotta-spark); }
+  .seed-ochre { --p: var(--ochre-primary); --on-p: var(--ochre-on-primary); --c: var(--ochre-container); --on-c: var(--ochre-on-container); --wash: var(--ochre-wash); --spark: var(--ochre-spark); }
+  .seed-teal { --p: var(--teal-primary); --on-p: var(--teal-on-primary); --c: var(--teal-container); --on-c: var(--teal-on-container); --wash: var(--teal-wash); --spark: var(--teal-spark); }
+  .seed-rose { --p: var(--rose-primary); --on-p: var(--rose-on-primary); --c: var(--rose-container); --on-c: var(--rose-on-container); --wash: var(--rose-wash); --spark: var(--rose-spark); }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Display", sans-serif;
+    background: var(--bg-desktop);
+    color: var(--ink);
+    transition: background 0.45s var(--ease-effects), color 0.3s var(--ease-effects);
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top macOS menu bar */
+  .menubar {
+    height: 30px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--menubar-bg);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--divider);
+    color: var(--menubar-fg);
+    font-size: 12px;
+    font-weight: 600;
+    position: relative;
+    z-index: 60;
+  }
+  .menubar-left, .menubar-right { display: flex; align-items: center; gap: 14px; }
+  .menubar-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--slate-container);
+    color: var(--slate-on-container);
+  }
+  .palette-dots { display: flex; align-items: center; gap: 5px; cursor: pointer; padding: 2px 10px; border-radius: 999px; background: var(--surface-sub); white-space: nowrap; }
+  .palette-dots span { width: 8px; height: 8px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
+  .palette-dots .pal-label { width: auto; height: auto; border-radius: 0; margin-left: 3px; font-size: 11px; color: var(--ink-2); }
+
+  /* Desktop Stage */
+  .stage {
+    position: relative;
+    height: calc(100vh - 30px);
+    width: 100vw;
+    padding: 18px 22px 86px;
+    overflow: hidden;
+  }
+
+  /* Views switching */
+  .scene {
+    position: absolute;
+    inset: 18px 22px 86px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(10px) scale(0.988);
+    transition: opacity 0.34s var(--ease-effects), transform 0.48s var(--spring-snappy);
+  }
+  .scene.active {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0) scale(1);
+  }
+
+  /* Desktop Multi-Card Layout */
+  .desktop-grid {
+    display: grid;
+    grid-template-columns: 332px 332px 332px 1fr;
+    gap: 16px;
+    height: 100%;
+    align-items: start;
+  }
+  .col-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    height: 100%;
+    min-height: 0;
+  }
+
+  /* Expressive Card Base (NO thick candy header!) */
+  .m3-card {
+    position: relative;
+    background: var(--surface);
+    backdrop-filter: var(--blur-card);
+    border-radius: 24px;
+    border: 1px solid var(--rim);
+    box-shadow: var(--shadow-card);
+    padding: 16px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    transition: transform 0.42s var(--spring-spatial), box-shadow 0.3s var(--ease-effects), background 0.3s var(--ease-effects), border-color 0.3s var(--ease-effects);
+  }
+  .m3-card:hover {
+    box-shadow: var(--shadow-hero);
+  }
+  .m3-card.grow { flex: 1; min-height: 0; }
+
+  /* Subtle organic corner liquid wash (Fig 2 signature!) */
+  .organic-wash {
+    position: absolute;
+    top: -36px;
+    right: -34px;
+    width: 190px;
+    height: 170px;
+    pointer-events: none;
+    color: var(--wash);
+    z-index: 0;
+    transition: opacity 0.45s var(--ease-effects), transform 0.7s var(--spring-spatial), color 0.3s;
+  }
+  .organic-wash.when-active { opacity: 0; }
+  .m3-card.active-wash .organic-wash.when-active { opacity: 1; }
+  .m3-card:hover .organic-wash { transform: scale(1.06) rotate(4deg); }
+  .m3-card > *:not(.organic-wash) { position: relative; z-index: 1; }
+
+  /* Card Header — Clean paper surface + 4-leaf Clover identity badge */
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .card-id {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .clover-badge {
+    position: relative;
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    transition: transform 0.45s var(--spring-spatial);
+  }
+  .m3-card:hover .clover-badge { transform: rotate(8deg) scale(1.06); }
+  .clover-badge svg.shape {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    color: var(--c);
+  }
+  .clover-badge svg.ico {
+    position: relative;
+    z-index: 1;
+    width: 15px;
+    height: 15px;
+    color: var(--on-c);
+    stroke-width: 2.1;
+  }
+  .card-title-wrap { display: flex; flex-direction: column; min-width: 0; }
+  .card-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .card-sub {
+    font-size: 11px;
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+  .head-actions { display: flex; align-items: center; gap: 6px; }
+
+  /* Status Pill (Fig 2 "● 运行中" / "全部可用") */
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--status-ok-bg);
+    color: var(--status-ok-fg);
+  }
+  .status-pill.seed {
+    background: var(--c);
+    color: var(--on-c);
+  }
+  .status-pill.warn {
+    background: var(--status-warn-bg);
+    color: var(--status-warn-fg);
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+  }
+
+  /* Subtle action button */
+  .ghost-btn {
+    border: none;
+    background: var(--surface-sub);
+    color: var(--ink-2);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 6px 11px;
+    border-radius: 10px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.2s, color 0.2s, border-radius 0.35s var(--spring-spatial), transform 0.35s var(--spring-spatial);
+  }
+  .ghost-btn:hover { background: var(--c); color: var(--on-c); border-radius: 999px; }
+  .ghost-btn:active { transform: scale(0.94); }
+  .ghost-btn.primary { background: var(--p); color: var(--on-p); border-radius: 999px; }
+  .ghost-btn.primary:hover { filter: brightness(1.06); }
+
+  /* M3 Expressive Connected Button Group (Fig 2 "规则 / 全局 / 直连") */
+  .connected-group {
+    display: flex;
+    gap: 4px;
+    width: 100%;
+  }
+  .conn-btn {
+    flex: 1;
+    border: none;
+    background: var(--surface-sub);
+    color: var(--ink-2);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 8px 10px;
+    border-radius: 10px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition:
+      border-radius 0.45s var(--spring-spatial),
+      background 0.25s var(--ease-effects),
+      color 0.25s var(--ease-effects),
+      flex-grow 0.45s var(--spring-spatial),
+      transform 0.3s var(--spring-spatial);
+  }
+  .conn-btn:first-child { border-top-left-radius: 14px; border-bottom-left-radius: 14px; }
+  .conn-btn:last-child { border-top-right-radius: 14px; border-bottom-right-radius: 14px; }
+  .conn-btn:hover:not(.active) { background: var(--surface-sub-hover); color: var(--ink); }
+  .conn-btn:active { transform: scale(0.95); }
+  /* Expressive Shape Morphing: active item morphs into full pill & breathes wider! */
+  .conn-btn.active {
+    background: var(--p);
+    color: var(--on-p);
+    border-radius: 999px;
+    flex-grow: 1.24;
+    box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--p) 55%, transparent);
+  }
+
+  /* 12-Lobe Scalloped Cookie Hero Button (Fig 1 & Fig 2 signature!) */
+  .cookie-btn {
+    position: relative;
+    width: 72px;
+    height: 72px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    transition: transform 0.45s var(--spring-spatial);
+    filter: drop-shadow(0 8px 16px color-mix(in srgb, var(--p) 36%, transparent));
+  }
+  .cookie-btn:hover { transform: scale(1.07); }
+  .cookie-btn:active { transform: scale(0.91); }
+  .cookie-btn svg.cookie-shape {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    color: var(--p);
+    transition: color 0.3s;
+  }
+  .cookie-btn.spinning svg.cookie-shape {
+    animation: slowSpin 14s linear infinite;
+  }
+  .cookie-btn .cookie-inner {
+    position: relative;
+    z-index: 2;
+    color: var(--on-p);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+  @keyframes slowSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+  /* Sparkline KPI Sub-card (Fig 2 "上传 / 下载" signature!) */
+  .spark-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .spark-card {
+    position: relative;
+    background: var(--surface-sub);
+    border-radius: 18px;
+    padding: 12px 13px 13px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 92px;
+  }
+  .spark-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-2);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .spark-val {
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    line-height: 1.1;
+    position: relative;
+    z-index: 2;
+  }
+  .spark-val small {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-2);
+    margin-left: 2px;
+  }
+  .spark-meta {
+    font-size: 10.5px;
+    color: var(--ink-3);
+    font-weight: 500;
+    position: relative;
+    z-index: 2;
+  }
+  .spark-svg {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 72%;
+    height: 54px;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* Wavy Progress Indicator (Fig 3 signature!) */
+  .wavy-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .wavy-track {
+    position: relative;
+    flex: 1;
+    height: 14px;
+    display: flex;
+    align-items: center;
+  }
+  .wavy-track svg { width: 100%; height: 14px; overflow: visible; }
+  .wavy-active {
+    stroke: var(--p);
+    stroke-width: 2.6;
+    fill: none;
+    stroke-linecap: round;
+  }
+  .wavy-active.flowing {
+    stroke-dasharray: 220;
+    animation: waveFlow 2.6s linear infinite;
+  }
+  .wavy-rest {
+    stroke: var(--divider);
+    stroke-width: 2.6;
+    fill: none;
+    stroke-linecap: round;
+  }
+  @keyframes waveFlow {
+    0% { stroke-dashoffset: 0; }
+    100% { stroke-dashoffset: -32; }
+  }
+
+  /* Lists & Interactive Rows */
+  .list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; flex: 1; min-height: 0; }
+  .list::-webkit-scrollbar { width: 4px; }
+  .list::-webkit-scrollbar-thumb { background: var(--divider); border-radius: 99px; }
+
+  .item-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: var(--surface-sub);
+    cursor: pointer;
+    border: 1.5px solid transparent;
+    transition: background 0.2s, border-color 0.25s, transform 0.35s var(--spring-spatial);
+  }
+  .item-row:hover { background: var(--surface-sub-hover); transform: translateX(2px); }
+  .item-row.selected {
+    background: var(--c);
+    border-color: color-mix(in srgb, var(--p) 38%, transparent);
+  }
+  .item-main { flex: 1; min-width: 0; }
+  .item-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .item-row.done .item-title { text-decoration: line-through; color: var(--ink-3); }
+  .item-sub {
+    font-size: 11px;
+    color: var(--ink-3);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .item-val {
+    font-size: 13.5px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+
+  /* Expressive Morphing Checkbox */
+  .m3-check {
+    width: 20px;
+    height: 20px;
+    border-radius: 7px;
+    border: 2px solid color-mix(in srgb, var(--p) 55%, var(--ink-3));
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    background: transparent;
+    transition: all 0.38s var(--spring-spatial);
+  }
+  .m3-check.checked {
+    background: var(--p);
+    border-color: var(--p);
+    border-radius: 999px;
+    color: var(--on-p);
+    transform: scale(1.06);
+  }
+
+  /* Quick Add Input */
+  .quick-add {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .m3-input {
+    flex: 1;
+    border: 1.5px solid transparent;
+    background: var(--surface-sub);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 9px 12px;
+    border-radius: 12px;
+    outline: none;
+    transition: border-color 0.2s, background 0.2s, border-radius 0.35s var(--spring-spatial);
+  }
+  .m3-input:focus {
+    background: var(--surface);
+    border-color: var(--p);
+    border-radius: 16px;
+  }
+  .m3-input::placeholder { color: var(--ink-3); }
+
+  /* Focus Timer Hero */
+  .timer-hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 2px;
+  }
+  .timer-clock {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-size: 38px;
+    font-weight: 800;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: var(--ink);
+  }
+  .timer-tag {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--p);
+    margin-top: 6px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  /* Agent Main Panel (Right column) */
+  .agent-panel {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .agent-greeting {
+    padding: 8px 4px 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .agent-greeting h1 {
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+  .agent-greeting p {
+    font-size: 12.5px;
+    color: var(--ink-2);
+    margin-top: 4px;
+  }
+  .chat-feed {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-right: 2px;
+  }
+  .chat-feed::-webkit-scrollbar { width: 4px; }
+  .chat-feed::-webkit-scrollbar-thumb { background: var(--divider); border-radius: 99px; }
+
+  /* Refined M3E Suggestions:
+     Card surface, hover, border, and tags stay 100% locked to Agent's own Iris Seed;
+     ONLY the 26px App Clover logo retains the target App's brand Seed (Raycast/Spotlight rule). */
+  .sug-list { display: flex; flex-direction: column; gap: 7px; }
+  .sug-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 16px;
+    background: var(--surface-sub);
+    border: 1px solid transparent;
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+    color: var(--ink);
+    transition: all 0.32s var(--spring-snappy);
+  }
+  .sug-item:hover {
+    background: var(--c);
+    border-color: color-mix(in srgb, var(--p) 26%, transparent);
+    transform: translateY(-1px);
+  }
+  .sug-clover {
+    width: 26px;
+    height: 26px;
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .sug-clover svg.shape { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--c); transition: transform 0.35s var(--spring-spatial); }
+  .sug-item:hover .sug-clover svg.shape { transform: rotate(8deg) scale(1.06); }
+  .sug-clover span { position: relative; z-index: 1; font-size: 11px; font-weight: 800; color: var(--on-c); }
+  .sug-text { flex: 1; font-size: 12.5px; font-weight: 600; }
+  .sug-tag {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-2);
+  }
+  .sug-item:hover .sug-tag {
+    color: var(--p);
+  }
+
+  /* Chat Bubbles & In-Chat Interactive UI Card */
+  .bubble-user {
+    align-self: flex-end;
+    background: var(--p);
+    color: var(--on-p);
+    padding: 9px 14px;
+    border-radius: 18px 18px 6px 18px;
+    font-size: 12.5px;
+    font-weight: 600;
+    max-width: 86%;
+    animation: popIn 0.38s var(--spring-spatial);
+  }
+  .bubble-ai {
+    align-self: stretch;
+    background: var(--surface-sub);
+    padding: 12px 13px;
+    border-radius: 18px 18px 18px 6px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    animation: popIn 0.42s var(--spring-spatial);
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: translateY(8px) scale(0.96); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .composer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px 6px 14px;
+    border-radius: 999px;
+    background: var(--surface-sub);
+    border: 1.5px solid transparent;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .composer:focus-within {
+    background: var(--surface);
+    border-color: var(--p);
+  }
+  .composer input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+  }
+  .send-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    border: none;
+    background: var(--p);
+    color: var(--on-p);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: transform 0.35s var(--spring-spatial);
+  }
+  .send-btn:hover { transform: scale(1.08); }
+  .send-btn:active { transform: scale(0.92); }
+
+  /* Horizontal Master-Detail Sidecar Drawer (Paradigm B) */
+  .sidecar-drawer {
+    position: fixed;
+    top: 48px;
+    left: 368px;
+    width: 336px;
+    z-index: 45;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-22px) scale(0.96);
+    transition: opacity 0.28s var(--ease-effects), transform 0.48s var(--spring-spatial);
+  }
+  .sidecar-drawer.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0) scale(1);
+  }
+  .sidecar-drawer .m3-card {
+    border: 1.5px solid color-mix(in srgb, var(--p) 35%, var(--rim));
+    box-shadow: var(--shadow-hero);
+  }
+  .sidecar-textarea {
+    width: 100%;
+    min-height: 124px;
+    border: none;
+    background: var(--surface-sub);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.55;
+    padding: 11px 12px;
+    border-radius: 14px;
+    resize: none;
+    outline: none;
+  }
+
+  /* Paradigm A: System Console Blueprint Board (Single GPU Surface!) */
+  .board-shell {
+    height: 100%;
+    max-width: 1140px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .board-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 14px;
+  }
+  .board-tile {
+    position: relative;
+    background: var(--surface-sub);
+    border-radius: 20px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+    border: 1px solid var(--divider);
+  }
+  /* 3px semantic accent bar inside assembled Board */
+  .board-tile::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 20px;
+    right: 20px;
+    height: 3px;
+    border-radius: 0 0 4px 4px;
+    background: var(--p);
+    opacity: 0.85;
+  }
+  .board-tile-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .board-tile-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .board-tile-title .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--p);
+  }
+
+  /* Floating Toolbar Dock (Fig 2 bottom floating pill bar!) */
+  .floating-toolbar {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 70;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 999px;
+    background: var(--surface-float);
+    backdrop-filter: blur(22px) saturate(1.4);
+    border: 1px solid var(--rim);
+    box-shadow: var(--shadow-toolbar);
+  }
+  .tb-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 8px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.35s var(--spring-spatial);
+  }
+  .tb-btn:hover { background: var(--surface-sub); color: var(--ink); }
+  .tb-btn.active {
+    background: var(--slate-primary);
+    color: var(--slate-on-primary);
+    box-shadow: 0 4px 12px -3px color-mix(in srgb, var(--slate-primary) 50%, transparent);
+  }
+  .tb-sep { width: 1px; height: 20px; background: var(--divider); margin: 0 2px; }
+
+  /* Floating Agent Ball (Morphs Circle <-> 12-lobe Cookie when thinking!) */
+  .floating-ball {
+    position: fixed;
+    right: 22px;
+    bottom: 16px;
+    z-index: 75;
+    width: 58px;
+    height: 58px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    filter: drop-shadow(0 10px 22px rgba(22, 24, 29, 0.25));
+    transition: transform 0.45s var(--spring-spatial);
+  }
+  .floating-ball:hover { transform: scale(1.09); }
+  .floating-ball .ball-circle {
+    position: absolute;
+    inset: 4px;
+    border-radius: 999px;
+    background: var(--ink);
+    transition: opacity 0.35s, transform 0.45s var(--spring-spatial);
+  }
+  .floating-ball .ball-cookie {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    color: var(--iris-primary);
+    opacity: 0;
+    transform: scale(0.75);
+    transition: opacity 0.35s, transform 0.5s var(--spring-spatial);
+  }
+  .floating-ball.thinking .ball-circle { opacity: 0; transform: scale(0.7); }
+  .floating-ball.thinking .ball-cookie { opacity: 1; transform: scale(1); animation: slowSpin 7s linear infinite; }
+  .ball-dots {
+    position: relative;
+    z-index: 2;
+    display: grid;
+    grid-template-columns: 7px 7px;
+    gap: 4px;
+    transition: gap 0.35s var(--spring-spatial);
+  }
+  .floating-ball:hover .ball-dots { gap: 6px; }
+  .ball-dots i { width: 7px; height: 7px; border-radius: 999px; display: block; }
+
+  /* Palette Showcase Scene */
+  .palette-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    max-width: 1140px;
+    margin: 0 auto;
+  }
+  .swatch-row { display: flex; gap: 6px; margin-top: 4px; }
+  .swatch {
+    flex: 1;
+    height: 28px;
+    border-radius: 9px;
+    border: 1px solid var(--divider);
+    display: grid;
+    place-items: center;
+    font-size: 9.5px;
+    font-weight: 700;
+    font-family: 'JetBrains Mono', monospace;
+  }
+
+  /* Quick Ledger Scene (Split card + Personal Finance Board toggle) */
+  .ledger-layout {
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    gap: 18px;
+    max-width: 1140px;
+    height: 100%;
+    margin: 0 auto;
+    align-items: start;
+  }
+
+  .mono { font-family: 'JetBrains Mono', monospace; }
+  .pill-mini {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--c);
+    color: var(--on-c);
+  }
+
+  /* Responsive fallback for smaller viewport */
+  @media (max-width: 1320px) {
+    .desktop-grid { grid-template-columns: 300px 300px 1fr; }
+    .col-stack.hide-md { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Shared SVG Symbols for M3 Expressive Organic Shapes -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <!-- 4-Leaf Clover (Fig 2 "US" badge) -->
+    <symbol id="shape-clover" viewBox="0 0 100 100">
+      <path fill="currentColor" d="M50,6 C62,6 68,14 73,19 C78,24 94,26 94,50 C94,74 78,76 73,81 C68,86 62,94 50,94 C38,94 32,86 27,81 C22,76 6,74 6,50 C6,26 22,24 27,19 C32,14 38,6 50,6 Z" transform="rotate(45 50 50)" />
+    </symbol>
+    <!-- 12-Lobe Scalloped Cookie (Fig 1 & Fig 2 hero pause button) -->
+    <symbol id="shape-cookie" viewBox="0 0 100 100">
+      <path id="cookiePath" fill="currentColor" d="" />
+    </symbol>
+    <!-- Subtle Organic Corner Wash (Fig 2 status card top-right blob) -->
+    <symbol id="shape-wash" viewBox="0 0 200 180">
+      <path fill="currentColor" d="M128,6 C168,12 198,44 196,86 C194,128 164,168 118,174 C72,180 42,144 26,112 C10,80 -6,42 20,18 C46,-6 88,0 128,6 Z" />
+    </symbol>
+  </defs>
+</svg>
+
+<!-- macOS Menu Bar -->
+<header class="menubar">
+  <div class="menubar-left">
+    <span></span>
+    <span>Agent Lite</span>
+    <span class="menubar-badge">V6 · Material 3 Expressive × Per-App Seed</span>
+  </div>
+  <div class="menubar-right">
+    <div class="palette-dots" onclick="switchScene('palette')" title="查看 7 色一应用一 Seed 规范">
+      <span style="background:var(--teal-primary)"></span>
+      <span style="background:var(--terracotta-primary)"></span>
+      <span style="background:var(--ochre-primary)"></span>
+      <span style="background:var(--moss-primary)"></span>
+      <span style="background:var(--slate-primary)"></span>
+      <span style="background:var(--iris-primary)"></span>
+      <span style="background:var(--rose-primary)"></span>
+      <span class="pal-label">7 Seeds</span>
+    </div>
+    <span id="clockText" class="mono">23:42</span>
+  </div>
+</header>
+
+<main class="stage">
+
+  <!-- ==================== SCENE 1: DESKTOP OVERVIEW (RE-DESIGNED BUILT-IN APPS) ==================== -->
+  <section id="scene-desktop" class="scene active">
+    <div class="desktop-grid">
+
+      <!-- Column 1: Today Dashboard (Teal) + Focus Timer (Terracotta) -->
+      <div class="col-stack">
+        <!-- TODAY DASHBOARD (Redesigned like Fig 2!) -->
+        <article class="m3-card seed-teal">
+          <svg class="organic-wash"><use href="#shape-wash"/></svg>
+          <div class="card-head">
+            <div class="card-id">
+              <div class="clover-badge">
+                <svg class="shape"><use href="#shape-clover"/></svg>
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg>
+              </div>
+              <div class="card-title-wrap">
+                <div class="card-title">Today <span class="status-pill"><span class="status-dot"></span>节奏良好</span></div>
+                <div class="card-sub">周三 · 晚间概览</div>
+              </div>
+            </div>
+            <button class="cookie-btn" style="width:52px;height:52px" onclick="pulseToday()" title="每日状态总览">
+              <svg class="cookie-shape"><use href="#shape-cookie"/></svg>
+              <div class="cookie-inner">
+                <span style="font-size:13px;font-weight:800" id="todayPct">75%</span>
+              </div>
+            </button>
+          </div>
+
+          <!-- Fig 2 style Sparkline KPI sub-cards -->
+          <div class="spark-grid">
+            <div class="spark-card">
+              <div class="spark-label">↗ 专注时长</div>
+              <div class="spark-val">2.4<small>h</small></div>
+              <div class="spark-meta">较昨日 +28%</div>
+              <svg class="spark-svg" viewBox="0 0 120 50" preserveAspectRatio="none">
+                <path d="M0,45 C18,42 28,20 46,26 C64,32 76,10 95,16 C106,20 112,8 120,12 L120,50 L0,50 Z" fill="var(--spark)"/>
+                <path d="M0,45 C18,42 28,20 46,26 C64,32 76,10 95,16 C106,20 112,8 120,12" fill="none" stroke="var(--p)" stroke-width="2.2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div class="spark-card">
+              <div class="spark-label">✓ 待办推进</div>
+              <div class="spark-val" id="todayDoneVal">3<small>/4</small></div>
+              <div class="spark-meta">今日剩余 1 项</div>
+              <svg class="spark-svg" viewBox="0 0 120 50" preserveAspectRatio="none">
+                <path d="M0,42 C24,40 38,34 56,28 C74,22 90,14 120,8 L120,50 L0,50 Z" fill="var(--spark)"/>
+                <path d="M0,42 C24,40 38,34 56,28 C74,22 90,14 120,8" fill="none" stroke="var(--p)" stroke-width="2.2" stroke-linecap="round"/>
+              </svg>
+            </div>
+          </div>
+
+          <!-- Next reminder wavy progress -->
+          <div style="background:var(--surface-sub);border-radius:16px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;font-weight:600;">
+              <span>下一日程 · 设计评审</span>
+              <span class="mono" style="color:var(--p)">20m 后</span>
+            </div>
+            <div class="wavy-wrap">
+              <div class="wavy-track">
+                <svg viewBox="0 0 240 14" preserveAspectRatio="none">
+                  <path class="wavy-rest" d="M 150 7 L 236 7"/>
+                  <path class="wavy-active flowing" d="M 4 7 Q 10 2 16 7 T 28 7 T 40 7 T 52 7 T 64 7 T 76 7 T 88 7 T 100 7 T 112 7 T 124 7 T 136 7 T 148 7"/>
+                </svg>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- FOCUS TIMER (Terracotta Seed - Cookie Hero + Wavy Progress!) -->
+        <article id="timerCard" class="m3-card seed-terracotta grow">
+          <svg class="organic-wash when-active"><use href="#shape-wash"/></svg>
+          <div class="card-head">
+            <div class="card-id">
+              <div class="clover-badge">
+                <svg class="shape"><use href="#shape-clover"/></svg>
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9 2h6"/></svg>
+              </div>
+              <div class="card-title-wrap">
+                <div class="card-title">Focus Timer</div>
+                <div class="card-sub" id="timerStateText">点击右侧波浪曲奇开始专注</div>
+              </div>
+            </div>
+            <span class="status-pill seed" id="timerPill">待命</span>
+          </div>
+
+          <div class="timer-hero">
+            <div>
+              <div class="timer-clock" id="timerClock">25:00</div>
+              <div class="timer-tag"><span class="status-dot"></span>深度工作 · 勿扰模式</div>
+            </div>
+            <button class="cookie-btn" id="timerCookieBtn" onclick="toggleTimer()" title="开始 / 暂停专注">
+              <svg class="cookie-shape"><use href="#shape-cookie"/></svg>
+              <div class="cookie-inner" id="timerCookieIcon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
+              </div>
+            </button>
+          </div>
+
+          <div class="wavy-wrap">
+            <div class="wavy-track">
+              <svg viewBox="0 0 260 14" preserveAspectRatio="none">
+                <path class="wavy-rest" d="M 4 7 L 256 7"/>
+                <path id="timerWavePath" class="wavy-active" d="M 4 7 Q 10 2 16 7 T 28 7 T 40 7 T 52 7 T 64 7"/>
+              </svg>
+            </div>
+            <span class="mono" style="font-size:11px;color:var(--ink-3)" id="timerPct">0%</span>
+          </div>
+
+          <div class="connected-group" id="timerPresets">
+            <button class="conn-btn" onclick="setTimerPreset(15, this)">15m</button>
+            <button class="conn-btn active" onclick="setTimerPreset(25, this)">25m</button>
+            <button class="conn-btn" onclick="setTimerPreset(45, this)">45m</button>
+          </div>
+
+          <div style="margin-top:auto;background:var(--surface-sub);border-radius:14px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;font-size:11.5px;">
+            <span style="color:var(--ink-2);font-weight:600;">今日专注记录</span>
+            <span style="display:flex;align-items:center;gap:6px;font-weight:700;color:var(--p);">
+              <span style="width:7px;height:7px;border-radius:99px;background:var(--p);display:inline-block;"></span>
+              <span style="width:7px;height:7px;border-radius:99px;background:var(--p);display:inline-block;"></span>
+              <span style="width:7px;height:7px;border-radius:99px;background:var(--c);display:inline-block;"></span>
+              <span class="mono" style="margin-left:4px;">50m</span>
+            </span>
+          </div>
+        </article>
+      </div>
+
+      <!-- Column 2: Todos (Terracotta) with Connected Group + Sidecar -->
+      <div class="col-stack">
+        <article class="m3-card seed-terracotta grow">
+          <div class="card-head">
+            <div class="card-id">
+              <div class="clover-badge">
+                <svg class="shape"><use href="#shape-clover"/></svg>
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              </div>
+              <div class="card-title-wrap">
+                <div class="card-title">Todos</div>
+                <div class="card-sub">点击条目横向展开详情</div>
+              </div>
+            </div>
+            <span class="pill-mini" id="todoOpenBadge">3 待办</span>
+          </div>
+
+          <!-- M3E Connected Button Group -->
+          <div class="connected-group" id="todoFilterGroup">
+            <button class="conn-btn active" onclick="filterTodos('today', this)">今日</button>
+            <button class="conn-btn" onclick="filterTodos('all', this)">全部</button>
+            <button class="conn-btn" onclick="filterTodos('done', this)">已完成</button>
+          </div>
+
+          <div class="quick-add">
+            <input id="todoInput" class="m3-input" placeholder="添加待办，回车创建…" onkeydown="if(event.key==='Enter')addTodo()"/>
+            <button class="ghost-btn primary" onclick="addTodo()">+</button>
+          </div>
+
+          <div class="list" id="todoList"></div>
+        </article>
+      </div>
+
+      <!-- Column 3: Notes (Ochre) + Reminders (Iris) -->
+      <div class="col-stack hide-md">
+        <!-- NOTES (Ochre Seed - Paper + Sidecar) -->
+        <article class="m3-card seed-ochre grow">
+          <div class="card-head">
+            <div class="card-id">
+              <div class="clover-badge">
+                <svg class="shape"><use href="#shape-clover"/></svg>
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+              </div>
+              <div class="card-title-wrap">
+                <div class="card-title">Notes</div>
+                <div class="card-sub">点击展开横向编辑侧卡</div>
+              </div>
+            </div>
+            <button class="ghost-btn" onclick="openSidecar('note', notes[0].id)">展开</button>
+          </div>
+
+          <div class="list" id="noteList"></div>
+        </article>
+
+        <!-- REMINDERS (Iris Seed) -->
+        <article class="m3-card seed-iris">
+          <div class="card-head">
+            <div class="card-id">
+              <div class="clover-badge">
+                <svg class="shape"><use href="#shape-clover"/></svg>
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              </div>
+              <div class="card-title-wrap">
+                <div class="card-title">Reminders</div>
+                <div class="card-sub">波浪倒计时 · 轻打扰</div>
+              </div>
+            </div>
+            <span class="pill-mini">2 待触发</span>
+          </div>
+
+          <div class="item-row" style="cursor:default">
+            <div class="item-main">
+              <div class="item-title">确认 V6 M3 Expressive 视觉方案</div>
+              <div class="item-sub">今天 23:55 · 还有 13 分钟</div>
+            </div>
+            <button class="ghost-btn" onclick="this.textContent='已推迟'">+15m</button>
+          </div>
+          <div class="item-row" style="cursor:default">
+            <div class="item-main">
+              <div class="item-title">打包 macOS .app 供日常使用</div>
+              <div class="item-sub">明天 10:00</div>
+            </div>
+            <button class="ghost-btn" onclick="this.textContent='已完成'">完成</button>
+          </div>
+        </article>
+      </div>
+
+      <!-- Column 4: Agent Lite Main Panel (Iris Seed) -->
+      <article class="m3-card seed-iris agent-panel">
+        <div class="card-head">
+          <div class="card-id">
+            <div class="clover-badge">
+              <svg class="shape"><use href="#shape-clover"/></svg>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 3l1.9 5.8L20 10.5l-5 3.6L16.8 20 12 16.5 7.2 20 9 14.1l-5-3.6 6.1-1.7z"/></svg>
+            </div>
+            <div class="card-title-wrap">
+              <div class="card-title">Agent Lite</div>
+              <div class="card-sub">pi-go · V4 Flash</div>
+            </div>
+          </div>
+          <div class="head-actions">
+            <button class="ghost-btn" onclick="switchScene('board')">Console</button>
+            <button class="ghost-btn" onclick="switchScene('ledger')">Ledger</button>
+          </div>
+        </div>
+
+        <div class="agent-greeting">
+          <div>
+            <h1>Evening.</h1>
+            <p>克制纸墨 + 局部有机活力。试试点一条建议：</p>
+          </div>
+        </div>
+
+        <div class="chat-feed" id="chatFeed">
+          <div class="sug-list" id="sugList">
+            <button class="sug-item" onclick="sendDemoPrompt('帮我分析这周的消费结构，生成图表卡片')">
+              <span class="sug-clover seed-moss"><svg class="shape"><use href="#shape-clover"/></svg><span>¥</span></span>
+              <span class="sug-text">分析这周消费结构（生成 Interactive UI）</span>
+              <span class="sug-tag">Quick Ledger</span>
+            </button>
+            <button class="sug-item" onclick="sendDemoPrompt('帮我开启一个 25 分钟深度专注，并列出最优先待办')">
+              <span class="sug-clover seed-terracotta"><svg class="shape"><use href="#shape-clover"/></svg><span>✓</span></span>
+              <span class="sug-text">开启 25m 专注 + 筛出最高优待办</span>
+              <span class="sug-tag">Todos</span>
+            </button>
+            <button class="sug-item" onclick="sendDemoPrompt('打开 System Console 看板检查 MCP 与插件状态')">
+              <span class="sug-clover seed-slate"><svg class="shape"><use href="#shape-clover"/></svg><span>⌘</span></span>
+              <span class="sug-text">打开 System Console 单面看板</span>
+              <span class="sug-tag">Board</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="agentThinkingBar" style="display:none;padding:4px 4px 0;">
+          <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:600;color:var(--p);margin-bottom:4px;">
+            <span>正在生成 M3 Expressive 交互卡片…</span>
+            <span class="mono">pi-go · 0.7s</span>
+          </div>
+          <div class="wavy-track">
+            <svg viewBox="0 0 320 14">
+              <path class="wavy-active flowing" d="M 4 7 Q 10 2 16 7 T 28 7 T 40 7 T 52 7 T 64 7 T 76 7 T 88 7 T 100 7 T 112 7 T 124 7 T 136 7 T 148 7 T 160 7 T 172 7 T 184 7 T 196 7 T 208 7 T 220 7 T 232 7 T 244 7 T 256 7 T 268 7 T 280 7 T 292 7 T 304 7 T 316 7"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="composer">
+          <input id="chatInput" placeholder="输入任何想法，体验波浪思考态与球体变形…" onkeydown="if(event.key==='Enter')sendCustomPrompt()"/>
+          <button class="send-btn" onclick="sendCustomPrompt()" title="发送">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 2: SYSTEM CONSOLE BLUEPRINT BOARD (Slate Seed) ==================== -->
+  <section id="scene-board" class="scene">
+    <div class="board-shell">
+      <article class="m3-card seed-slate grow" style="padding:18px;">
+        <svg class="organic-wash" style="width:260px;height:220px;"><use href="#shape-wash"/></svg>
+        <div class="card-head">
+          <div class="card-id">
+            <div class="clover-badge" style="width:38px;height:38px;">
+              <svg class="shape"><use href="#shape-clover"/></svg>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            </div>
+            <div class="card-title-wrap">
+              <div class="card-title" style="font-size:17px;">
+                System Console
+                <span class="status-pill"><span class="status-dot"></span>1 GPU Surface · 4 Docked</span>
+              </div>
+              <div class="card-sub">Paradigm A · 同源蓝图单面拼装（Todos / Notes 保持独立不混入）</div>
+            </div>
+          </div>
+          <div class="head-actions">
+            <button class="ghost-btn" onclick="switchScene('desktop')">拆回独立浮窗</button>
+            <button class="cookie-btn spinning" style="width:46px;height:46px" title="pi-go 引擎运行中">
+              <svg class="cookie-shape"><use href="#shape-cookie"/></svg>
+              <div class="cookie-inner">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div class="board-grid">
+          <!-- Slot 1: Apps -->
+          <div class="board-tile seed-teal">
+            <div class="board-tile-head">
+              <div class="board-tile-title"><span class="dot"></span>Apps & Plugins <span class="pill-mini">12</span></div>
+              <button class="ghost-btn" onclick="switchScene('ledger')">打开 Quick Ledger</button>
+            </div>
+            <div class="connected-group">
+              <button class="conn-btn active" onclick="selectSib(this)">全部</button>
+              <button class="conn-btn" onclick="selectSib(this)">内置</button>
+              <button class="conn-btn" onclick="selectSib(this)">系统</button>
+              <button class="conn-btn" onclick="selectSib(this)">自建 L2</button>
+            </div>
+            <div class="list">
+              <div class="item-row" style="background:var(--surface)" onclick="switchScene('ledger')">
+                <div class="clover-badge seed-moss" style="width:28px;height:28px"><svg class="shape"><use href="#shape-clover"/></svg><span style="position:relative;z-index:1;font-size:11px;font-weight:800;color:var(--on-c)">¥</span></div>
+                <div class="item-main"><div class="item-title">Quick Ledger</div><div class="item-sub">Moss Seed · 含 Personal Finance 看板</div></div>
+                <span class="pill-mini">L2</span>
+              </div>
+              <div class="item-row" style="background:var(--surface)" onclick="switchScene('desktop')">
+                <div class="clover-badge seed-teal" style="width:28px;height:28px"><svg class="shape"><use href="#shape-clover"/></svg><span style="position:relative;z-index:1;font-size:11px;font-weight:800;color:var(--on-c)">☀</span></div>
+                <div class="item-main"><div class="item-title">Today Dashboard</div><div class="item-sub">Teal Seed · 每日仪表盘</div></div>
+                <span class="pill-mini">内置</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Slot 2: MCP Servers -->
+          <div class="board-tile seed-slate">
+            <div class="board-tile-head">
+              <div class="board-tile-title"><span class="dot"></span>MCP Servers</div>
+              <span class="status-pill"><span class="status-dot"></span>29 内置工具</span>
+            </div>
+            <div class="list">
+              <div class="item-row" style="background:var(--surface)">
+                <div class="item-main"><div class="item-title">lite · in-process memory pipe</div><div class="item-sub">零 Socket 直连 · 1.5ms 启动</div></div>
+                <span class="status-pill">Direct</span>
+              </div>
+              <div class="item-row" style="background:var(--surface)">
+                <div class="item-main"><div class="item-title">local-docs · filesystem</div><div class="item-sub">Codemode 按需隔离执行</div></div>
+                <span class="pill-mini">Code</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Slot 3: Skills -->
+          <div class="board-tile seed-iris">
+            <div class="board-tile-head">
+              <div class="board-tile-title"><span class="dot"></span>Skills & Design Rules</div>
+              <span class="pill-mini">4 已注入</span>
+            </div>
+            <div class="list">
+              <div class="item-row" style="background:var(--surface)">
+                <div class="item-main"><div class="item-title">agent-lite-design (M3 Expressive)</div><div class="item-sub">一应用一 Seed · 有机形状限量 · 强反差排版</div></div>
+                <span class="pill-mini">宪法</span>
+              </div>
+              <div class="item-row" style="background:var(--surface)">
+                <div class="item-main"><div class="item-title">agent-lite-app-builder</div><div class="item-sub">L2 声明式自建 App 黄金模板</div></div>
+                <span class="pill-mini">内置</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Slot 4: Settings (Theme 2.0 Connected Group!) -->
+          <div class="board-tile seed-slate">
+            <div class="board-tile-head">
+              <div class="board-tile-title"><span class="dot"></span>Settings</div>
+              <span class="mono" style="font-size:11px;color:var(--ink-3)">DeepSeek V4 Flash</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div>
+                <div style="font-size:11.5px;font-weight:700;margin-bottom:6px;color:var(--ink-2)">材质皮肤（实时切换）</div>
+                <div class="connected-group" id="boardThemeGroup">
+                  <button class="conn-btn active" data-t="paper" onclick="setTheme('paper')">Paper 纸面</button>
+                  <button class="conn-btn" data-t="dark" onclick="setTheme('dark')">Dark 深炭</button>
+                  <button class="conn-btn" data-t="glass" onclick="setTheme('glass')">Glass 磨砂</button>
+                </div>
+              </div>
+              <div>
+                <div style="font-size:11.5px;font-weight:700;margin-bottom:6px;color:var(--ink-2)">思考深度（Thinking）</div>
+                <div class="connected-group">
+                  <button class="conn-btn" onclick="selectSib(this)">Off</button>
+                  <button class="conn-btn active" onclick="selectSib(this)">Low</button>
+                  <button class="conn-btn" onclick="selectSib(this)">Mid</button>
+                  <button class="conn-btn" onclick="selectSib(this)">High</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 3: QUICK LEDGER L2 APP (Moss Seed - Fig 1!) ==================== -->
+  <section id="scene-ledger" class="scene">
+    <div class="ledger-layout">
+      <!-- Floating L2 Card -->
+      <article class="m3-card seed-moss grow" style="height:100%">
+        <div class="card-head">
+          <div class="card-id">
+            <div class="clover-badge">
+              <svg class="shape"><use href="#shape-clover"/></svg>
+              <span style="position:relative;z-index:1;font-size:14px;font-weight:800;color:var(--on-c)">¥</span>
+            </div>
+            <div class="card-title-wrap">
+              <div class="card-title">Quick Ledger <span class="pill-mini">L2</span></div>
+              <div class="card-sub">Moss 苔藓绿 Seed（图 1 同款）</div>
+            </div>
+          </div>
+          <button class="ghost-btn" onclick="switchScene('desktop')">返回桌面</button>
+        </div>
+
+        <div class="spark-grid">
+          <div class="spark-card">
+            <div class="spark-label">↗ 本周总计</div>
+            <div class="spark-val" id="ledgerTotal">¥181</div>
+            <div class="spark-meta" id="ledgerCount">共 3 笔消费</div>
+            <svg class="spark-svg" viewBox="0 0 120 50" preserveAspectRatio="none">
+              <path d="M0,44 C20,38 35,18 55,24 C75,30 92,10 120,16 L120,50 L0,50 Z" fill="var(--spark)"/>
+              <path d="M0,44 C20,38 35,18 55,24 C75,30 92,10 120,16" fill="none" stroke="var(--p)" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="spark-card">
+            <div class="spark-label">◎ 笔均金额</div>
+            <div class="spark-val" id="ledgerAvg">¥60.3</div>
+            <div class="spark-meta">预算健康</div>
+            <svg class="spark-svg" viewBox="0 0 120 50" preserveAspectRatio="none">
+              <path d="M0,36 C28,32 45,28 70,22 C92,18 106,20 120,14 L120,50 L0,50 Z" fill="var(--spark)"/>
+              <path d="M0,36 C28,32 45,28 70,22 C92,18 106,20 120,14" fill="none" stroke="var(--p)" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="connected-group" id="ledgerFilterGroup">
+          <button class="conn-btn active" onclick="filterLedger('All', this)">全部</button>
+          <button class="conn-btn" onclick="filterLedger('Food', this)">餐饮</button>
+          <button class="conn-btn" onclick="filterLedger('Transport', this)">出行</button>
+          <button class="conn-btn" onclick="filterLedger('SaaS', this)">订阅</button>
+        </div>
+
+        <div class="quick-add">
+          <input id="ledgerTitle" class="m3-input" placeholder="咖啡、地铁、API…"/>
+          <input id="ledgerAmt" class="m3-input" style="max-width:84px" type="number" placeholder="金额"/>
+          <button class="ghost-btn primary" onclick="addLedger()">记一笔</button>
+        </div>
+
+        <div class="list" id="ledgerList"></div>
+      </article>
+
+      <!-- Companion Personal Finance Overview (Same Moss Seed!) -->
+      <article class="m3-card seed-moss grow" style="height:100%">
+        <svg class="organic-wash" style="width:240px;height:210px;"><use href="#shape-wash"/></svg>
+        <div class="card-head">
+          <div class="card-id">
+            <div class="clover-badge">
+              <svg class="shape"><use href="#shape-clover"/></svg>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 3v18h18"/><path d="M7 15l4-4 4 3 5-7"/></svg>
+            </div>
+            <div class="card-title-wrap">
+              <div class="card-title">Personal Finance · 同源扩展视图</div>
+              <div class="card-sub">与左侧 Quick Ledger 共享同一 Moss Seed，实时联动重算</div>
+            </div>
+          </div>
+          <button class="cookie-btn" style="width:58px;height:58px" onclick="addSampleExpense()" title="快速记一杯 ¥32 咖啡">
+            <svg class="cookie-shape"><use href="#shape-cookie"/></svg>
+            <div class="cookie-inner">
+              <span style="font-size:18px;font-weight:800">+</span>
+              <span style="font-size:9px;font-weight:700">¥32</span>
+            </div>
+          </button>
+        </div>
+
+        <div style="background:var(--surface-sub);border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;">
+            <div>
+              <div style="font-size:11.5px;font-weight:600;color:var(--ink-2)">月度预算进度（¥2,000 上限）</div>
+              <div style="font-size:28px;font-weight:800;letter-spacing:-0.03em;margin-top:2px;" class="mono" id="budgetUsedText">¥181 <span style="font-size:13px;color:var(--ink-3);font-weight:600">/ ¥2,000</span></div>
+            </div>
+            <span class="status-pill"><span class="status-dot"></span>余量充裕</span>
+          </div>
+          <div class="wavy-track">
+            <svg viewBox="0 0 500 14" preserveAspectRatio="none">
+              <path class="wavy-rest" d="M 4 7 L 496 7"/>
+              <path class="wavy-active flowing" d="M 4 7 Q 10 2 16 7 T 28 7 T 40 7 T 52 7 T 64 7 T 76 7 T 88 7 T 100 7 T 112 7 T 124 7"/>
+            </svg>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px;flex:1;">
+          <div style="font-size:12px;font-weight:700;color:var(--ink-2)">分类占比（单色系深浅层次，不乱拼彩虹）</div>
+          <div id="ledgerBreakdown" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ==================== SCENE 4: 7-SEED PALETTE SPEC ==================== -->
+  <section id="scene-palette" class="scene">
+    <div style="max-width:1140px;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h2 style="font-size:20px;font-weight:800;letter-spacing:-0.02em;">一应用一 Seed 调色盘规范（M3 Expressive 防丑宪法）</h2>
+        <p style="font-size:12.5px;color:var(--ink-2);margin-top:3px;">同一 App 内严格锁死 1 个 HCT Seed 派生 6 级色；不同 App 选用不同 Seed，桌面既分明又高级。</p>
+      </div>
+      <button class="ghost-btn primary" onclick="switchScene('desktop')">回到桌面预览</button>
+    </div>
+    <div class="palette-grid" id="paletteGrid"></div>
+  </section>
+
+</main>
+
+<!-- Horizontal Master-Detail Sidecar Drawer (Paradigm B) -->
+<aside id="sidecarDrawer" class="sidecar-drawer seed-terracotta">
+  <article class="m3-card">
+    <div class="card-head">
+      <div class="card-id">
+        <div class="clover-badge" style="width:30px;height:30px;">
+          <svg class="shape"><use href="#shape-clover"/></svg>
+          <span style="position:relative;z-index:1;font-size:11px;font-weight:800;color:var(--on-c)" id="scGlyph">✓</span>
+        </div>
+        <div class="card-title-wrap">
+          <div class="card-title" id="scBreadcrumb" style="font-size:13.5px;">Todos › Detail</div>
+          <div class="card-sub">Paradigm B · 同 Seed 横向联动展开</div>
+        </div>
+      </div>
+      <button class="ghost-btn" onclick="closeSidecar()">✕</button>
+    </div>
+
+    <input id="scTitle" class="m3-input" style="font-weight:700;font-size:14px;" oninput="syncSidecarEdit()"/>
+    <textarea id="scBody" class="sidecar-textarea" oninput="syncSidecarEdit()"></textarea>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span class="pill-mini" id="scMeta">实时同步中</span>
+      <div style="display:flex;gap:6px;">
+        <button class="ghost-btn" onclick="closeSidecar()">收起</button>
+        <button class="ghost-btn primary" onclick="closeSidecar()">保存</button>
+      </div>
+    </div>
+  </article>
+</aside>
+
+<!-- Fig 2 Style Floating Pill Toolbar Dock -->
+<nav class="floating-toolbar" aria-label="Scene and Theme Switcher">
+  <button class="tb-btn active" data-scene="desktop" onclick="switchScene('desktop')">桌面全览</button>
+  <button class="tb-btn" data-scene="board" onclick="switchScene('board')">System Console</button>
+  <button class="tb-btn" data-scene="ledger" onclick="switchScene('ledger')">Quick Ledger</button>
+  <button class="tb-btn" data-scene="palette" onclick="switchScene('palette')">7 色规范</button>
+  <span class="tb-sep"></span>
+  <button class="tb-btn" data-theme-btn="paper" onclick="setTheme('paper')">Paper</button>
+  <button class="tb-btn" data-theme-btn="dark" onclick="setTheme('dark')">Dark</button>
+  <button class="tb-btn" data-theme-btn="glass" onclick="setTheme('glass')">Glass</button>
+</nav>
+
+<!-- Floating Agent Ball (Circle -> 12-Lobe Rotating Cookie while thinking!) -->
+<button id="floatingBall" class="floating-ball" onclick="toggleBallThinking()" title="点击切换待机圆球 ↔ 12 瓣波浪曲奇思考态">
+  <span class="ball-circle"></span>
+  <svg class="ball-cookie"><use href="#shape-cookie"/></svg>
+  <span class="ball-dots">
+    <i style="background:#F09C82"></i>
+    <i style="background:#E4BD73"></i>
+    <i style="background:#8FAEE6"></i>
+    <i style="background:#79C7CE"></i>
+  </span>
+</button>
+
+<script>
+  // 1. Generate mathematically crisp 12-lobe Scalloped Cookie SVG path: r(theta) = R + A*cos(12*theta)
+  (function buildCookiePath() {
+    const cx = 50, cy = 50, R = 43.2, A = 3.9, lobes = 12, steps = 180;
+    let d = '';
+    for (let i = 0; i <= steps; i++) {
+      const t = (i / steps) * Math.PI * 2;
+      const r = R + A * Math.cos(lobes * t);
+      const x = cx + r * Math.cos(t);
+      const y = cy + r * Math.sin(t);
+      d += (i === 0 ? 'M' : 'L') + x.toFixed(2) + ',' + y.toFixed(2) + ' ';
+    }
+    document.getElementById('cookiePath').setAttribute('d', d + 'Z');
+  })();
+
+  // 2. Live Data State
+  const todos = [
+    { id: 't1', title: '确认 M3 Expressive 原型配色与圆角节奏', due: '今天 23:55', done: false, note: '对比 Paper / Dark / Glass 三套皮肤下 7 个 Seed 的表现，重点看卡片顶栏去色块后的通透感。' },
+    { id: 't2', title: '升级 pkg/kit 新增 Cookie / Clover / ConnectedGroup', due: '明天 11:00', done: false, note: '在 Go + MyGo 中直接用纯矢量路径绘制 12 瓣波浪曲奇和四叶草，零外部图片依赖。' },
+    { id: 't3', title: '更新 agent-lite-design Skill 固化一应用一 Seed 规范', due: '明天 16:00', done: false, note: '确保 Agent 以后自建 L2 App 时只从 7 色 Seed 中选 1 个主色相。' },
+    { id: 't4', title: '完成 V5 实机验收并推送 10 个阶段 commit', due: '已完成', done: true, note: '已推送至 origin/main 846a025。' }
+  ];
+  let todoFilter = 'today';
+
+  const notes = [
+    { id: 'n1', title: 'M3 Expressive × 一应用一 Seed 设计备忘', sub: '今天 23:35 · 90% 洁净纸面 + 10% 有机锚点', body: '1. 单 App 内锁死 1 个 HCT Seed 色相（主卡、Sidecar、Board 同源）。\n2. 跨 App 选用不同 Seed（Slate / Moss / Iris / Terracotta / Ochre / Teal / Rose）。\n3. 每张卡至多 1 个 12 瓣波浪曲奇（CookieHero），所有分段切换采用 Connected Button Group 动态形变。' },
+    { id: 'n2', title: '内置 App 重设计重点清单', sub: '今天 23:20 · Today / Timer / Todos', body: 'Today 改成图 2 级别的个人仪表盘（Sparkline KPI + 波浪倒计时）；Focus Timer 放入可旋转波浪曲奇大开关；Agent 主面板去掉粗彩虹条，改为左侧四叶草小色标。' }
+  ];
+
+  const ledger = [
+    { id: 'l1', title: 'DeepSeek API 额度充值', category: 'SaaS', amount: 100, note: '月度模型额度' },
+    { id: 'l2', title: '机场快线往返', category: 'Transport', amount: 45, note: '出差交通' },
+    { id: 'l3', title: '精品燕麦拿铁', category: 'Food', amount: 36, note: '上午提神' }
+  ];
+  let ledgerFilter = 'All';
+
+  // 3. Render Todos
+  function renderTodos() {
+    const el = document.getElementById('todoList');
+    const items = todos.filter(t => todoFilter === 'all' ? true : todoFilter === 'done' ? t.done : !t.done);
+    const openCnt = todos.filter(t => !t.done).length;
+    document.getElementById('todoOpenBadge').textContent = `${openCnt} 待办`;
+    const doneCnt = todos.filter(t => t.done).length;
+    document.getElementById('todayDoneVal').innerHTML = `${doneCnt}<small>/${todos.length}</small>`;
+    document.getElementById('todayPct').textContent = Math.round((doneCnt / todos.length) * 100) + '%';
+
+    el.innerHTML = items.map(t => `
+      <div class="item-row ${t.done ? 'done' : ''} ${activeSidecar.id === t.id ? 'selected' : ''}" onclick="openSidecar('todo', '${t.id}')">
+        <button class="m3-check ${t.done ? 'checked' : ''}" onclick="event.stopPropagation();toggleTodo('${t.id}')">
+          ${t.done ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2"><path d="M5 13l4 4L19 7"/></svg>' : ''}
+        </button>
+        <div class="item-main">
+          <div class="item-title">${t.title}</div>
+          <div class="item-sub">${t.due}</div>
+        </div>
+      </div>
+    `).join('');
+  }
+  function toggleTodo(id) {
+    const t = todos.find(x => x.id === id);
+    if (t) t.done = !t.done;
+    renderTodos();
+  }
+  function filterTodos(f, btn) {
+    todoFilter = f;
+    selectSib(btn);
+    renderTodos();
+  }
+  function addTodo() {
+    const inp = document.getElementById('todoInput');
+    const v = inp.value.trim();
+    if (!v) return;
+    todos.unshift({ id: 't' + Date.now(), title: v, due: '今天新增', done: false, note: '刚刚通过快捷栏创建。' });
+    inp.value = '';
+    todoFilter = 'today';
+    selectSib(document.querySelector('#todoFilterGroup .conn-btn'));
+    renderTodos();
+  }
+
+  // 4. Render Notes
+  function renderNotes() {
+    const el = document.getElementById('noteList');
+    el.innerHTML = notes.map(n => `
+      <div class="item-row ${activeSidecar.id === n.id ? 'selected' : ''}" onclick="openSidecar('note', '${n.id}')">
+        <div class="item-main">
+          <div class="item-title">${n.title}</div>
+          <div class="item-sub">${n.sub}</div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  // 5. Horizontal Sidecar (Paradigm B - inherits App Seed!)
+  let activeSidecar = { kind: '', id: '' };
+  function openSidecar(kind, id) {
+    activeSidecar = { kind, id };
+    const drawer = document.getElementById('sidecarDrawer');
+    drawer.classList.remove('seed-terracotta', 'seed-ochre');
+    if (kind === 'todo') {
+      const t = todos.find(x => x.id === id);
+      if (!t) return;
+      drawer.classList.add('seed-terracotta');
+      drawer.style.left = '710px';
+      document.getElementById('scGlyph').textContent = '✓';
+      document.getElementById('scBreadcrumb').textContent = 'Todos › Detail';
+      document.getElementById('scTitle').value = t.title;
+      document.getElementById('scBody').value = t.note;
+      document.getElementById('scMeta').textContent = t.due;
+    } else {
+      const n = notes.find(x => x.id === id);
+      if (!n) return;
+      drawer.classList.add('seed-ochre');
+      drawer.style.left = '368px';
+      document.getElementById('scGlyph').textContent = '✎';
+      document.getElementById('scBreadcrumb').textContent = 'Notes › Detail';
+      document.getElementById('scTitle').value = n.title;
+      document.getElementById('scBody').value = n.body;
+      document.getElementById('scMeta').textContent = '暖麦金 Seed 联动';
+    }
+    drawer.classList.add('open');
+    renderTodos();
+    renderNotes();
+  }
+  function closeSidecar() {
+    activeSidecar = { kind: '', id: '' };
+    document.getElementById('sidecarDrawer').classList.remove('open');
+    renderTodos();
+    renderNotes();
+  }
+  function syncSidecarEdit() {
+    const title = document.getElementById('scTitle').value;
+    const body = document.getElementById('scBody').value;
+    if (activeSidecar.kind === 'todo') {
+      const t = todos.find(x => x.id === activeSidecar.id);
+      if (t) { t.title = title; t.note = body; renderTodos(); }
+    } else if (activeSidecar.kind === 'note') {
+      const n = notes.find(x => x.id === activeSidecar.id);
+      if (n) { n.title = title; n.body = body; renderNotes(); }
+    }
+  }
+
+  // 6. Focus Timer with Spinning Cookie + Live Wavy Progress
+  let timerTotal = 25 * 60, timerLeft = 25 * 60, timerRunning = false, timerHandle = null;
+  function updateTimerUI() {
+    const m = String(Math.floor(timerLeft / 60)).padStart(2, '0');
+    const s = String(timerLeft % 60).padStart(2, '0');
+    document.getElementById('timerClock').textContent = `${m}:${s}`;
+    const pct = Math.max(0.08, 1 - timerLeft / timerTotal);
+    document.getElementById('timerPct').textContent = `${Math.round((1 - timerLeft / timerTotal) * 100)}%`;
+    const maxW = 252 * pct;
+    let d = 'M 4 7';
+    for (let x = 4; x + 12 <= maxW + 12; x += 12) {
+      const mid = x + 6, end = Math.min(x + 12, maxW + 4);
+      const peak = ((x / 12) % 2 === 0) ? 2 : 12;
+      d += ` Q ${mid} ${peak} ${end} 7`;
+    }
+    const wave = document.getElementById('timerWavePath');
+    wave.setAttribute('d', d);
+    wave.classList.toggle('flowing', timerRunning);
+  }
+  function toggleTimer() {
+    timerRunning = !timerRunning;
+    const btn = document.getElementById('timerCookieBtn');
+    btn.classList.toggle('spinning', timerRunning);
+    document.getElementById('timerCard').classList.toggle('active-wash', timerRunning);
+    document.getElementById('timerPill').textContent = timerRunning ? '专注中' : '已暂停';
+    document.getElementById('timerStateText').textContent = timerRunning ? '波浪曲奇旋转计时中…' : '点击波浪曲奇继续';
+    document.getElementById('timerCookieIcon').innerHTML = timerRunning
+      ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>'
+      : '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>';
+    if (timerRunning) {
+      timerHandle = setInterval(() => {
+        if (timerLeft > 0) { timerLeft--; updateTimerUI(); }
+        else toggleTimer();
+      }, 1000);
+    } else {
+      clearInterval(timerHandle);
+    }
+    updateTimerUI();
+  }
+  function setTimerPreset(mins, btn) {
+    selectSib(btn);
+    if (timerRunning) toggleTimer();
+    timerTotal = mins * 60;
+    timerLeft = timerTotal;
+    updateTimerUI();
+  }
+
+  // 7. Quick Ledger (Moss Seed)
+  function renderLedger() {
+    const items = ledgerFilter === 'All' ? ledger : ledger.filter(x => x.category === ledgerFilter);
+    const total = ledger.reduce((a, b) => a + b.amount, 0);
+    const avg = ledger.length ? (total / ledger.length) : 0;
+    document.getElementById('ledgerTotal').textContent = '¥' + total;
+    document.getElementById('ledgerCount').textContent = `共 ${ledger.length} 笔消费`;
+    document.getElementById('ledgerAvg').textContent = '¥' + avg.toFixed(1);
+    document.getElementById('budgetUsedText').innerHTML = `¥${total} <span style="font-size:13px;color:var(--ink-3);font-weight:600">/ ¥2,000</span>`;
+
+    document.getElementById('ledgerList').innerHTML = items.map(x => `
+      <div class="item-row">
+        <div class="item-main">
+          <div class="item-title">${x.title}</div>
+          <div class="item-sub">${x.category} · ${x.note}</div>
+        </div>
+        <div class="item-val">¥${x.amount}</div>
+      </div>
+    `).join('');
+
+    const cats = ['SaaS', 'Transport', 'Food'];
+    const labels = { SaaS: '订阅工具', Transport: '差旅出行', Food: '咖啡餐饮' };
+    document.getElementById('ledgerBreakdown').innerHTML = cats.map(c => {
+      const sum = ledger.filter(x => x.category === c).reduce((a, b) => a + b.amount, 0);
+      const pct = total ? Math.round((sum / total) * 100) : 0;
+      return `
+        <div style="background:var(--surface-sub);border-radius:14px;padding:11px 13px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:7px;">
+            <span>${labels[c]}</span>
+            <span class="mono">¥${sum} · ${pct}%</span>
+          </div>
+          <div style="height:8px;border-radius:999px;background:var(--surface);overflow:hidden;">
+            <div style="width:${pct}%;height:100%;border-radius:999px;background:var(--p);transition:width 0.5s var(--spring-spatial);"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+  function filterLedger(cat, btn) {
+    ledgerFilter = cat;
+    selectSib(btn);
+    renderLedger();
+  }
+  function addLedger() {
+    const t = document.getElementById('ledgerTitle');
+    const a = document.getElementById('ledgerAmt');
+    const amt = parseFloat(a.value);
+    if (!t.value.trim() || isNaN(amt) || amt <= 0) return;
+    ledger.unshift({ id: 'l' + Date.now(), title: t.value.trim(), category: 'Food', amount: amt, note: '刚刚记录' });
+    t.value = ''; a.value = '';
+    renderLedger();
+  }
+  function addSampleExpense() {
+    ledger.unshift({ id: 'l' + Date.now(), title: '手冲瑰夏咖啡', category: 'Food', amount: 32, note: '快捷曲奇按钮记账' });
+    renderLedger();
+  }
+
+  // 8. Interactive Agent Chat Demo (shows Wavy Progress + Ball Morph + Expressive Inline Card)
+  function sendDemoPrompt(text) {
+    const feed = document.getElementById('chatFeed');
+    const sug = document.getElementById('sugList');
+    if (sug) sug.style.display = 'none';
+    feed.insertAdjacentHTML('beforeend', `<div class="bubble-user">${text}</div>`);
+    feed.scrollTop = feed.scrollHeight;
+    setThinking(true);
+    setTimeout(() => {
+      setThinking(false);
+      let reply = '';
+      if (text.includes('消费')) {
+        reply = `
+          <div class="bubble-ai">
+            <div style="font-weight:700;">本周支出 ¥${ledger.reduce((a,b)=>a+b.amount,0)}，订阅类占比最高</div>
+            <div class="spark-grid">
+              <div class="spark-card" style="background:var(--surface);min-height:76px;">
+                <div class="spark-label">总支出</div>
+                <div class="spark-val" style="font-size:20px;">¥${ledger.reduce((a,b)=>a+b.amount,0)}</div>
+              </div>
+              <div class="spark-card" style="background:var(--surface);min-height:76px;">
+                <div class="spark-label">Top 分类</div>
+                <div class="spark-val" style="font-size:18px;color:var(--p)">SaaS</div>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button class="ghost-btn primary" onclick="switchScene('ledger')">Pin / 打开 Quick Ledger</button>
+            </div>
+          </div>`;
+      } else if (text.includes('专注')) {
+        if (!timerRunning) toggleTimer();
+        reply = `
+          <div class="bubble-ai">
+            <div>已为你启动左侧 <b>25 分钟波浪曲奇专注钟</b>，当前最高优待办是：<b>「确认 M3 Expressive 原型配色与圆角节奏」</b>。</div>
+          </div>`;
+      } else if (text.includes('Console')) {
+        reply = `
+          <div class="bubble-ai">
+            <div>已为你切到 <b>System Console</b> 单面蓝图看板（4 个管理模块合并为 1 个 GPU 渲染表面）。</div>
+            <div style="display:flex;justify-content:flex-end;">
+              <button class="ghost-btn primary" onclick="switchScene('board')">立即查看 Console</button>
+            </div>
+          </div>`;
+      } else {
+        reply = `
+          <div class="bubble-ai">
+            <div>收到！「<b>${text}</b>」——在 M3 Expressive 体系下，我可以按单一 Seed 色为你生成克制且有活力的原生卡片。</div>
+          </div>`;
+      }
+      feed.insertAdjacentHTML('beforeend', reply);
+      feed.scrollTop = feed.scrollHeight;
+    }, 900);
+  }
+  function sendCustomPrompt() {
+    const inp = document.getElementById('chatInput');
+    const v = inp.value.trim();
+    if (!v) return;
+    inp.value = '';
+    sendDemoPrompt(v);
+  }
+  function setThinking(on) {
+    document.getElementById('agentThinkingBar').style.display = on ? 'block' : 'none';
+    document.getElementById('floatingBall').classList.toggle('thinking', on);
+  }
+  function toggleBallThinking() {
+    const ball = document.getElementById('floatingBall');
+    ball.classList.toggle('thinking');
+  }
+  function pulseToday() {
+    const btn = event.currentTarget;
+    btn.classList.toggle('spinning');
+  }
+
+  // 9. Render 7-Seed Palette Spec Scene
+  function renderPaletteSpec() {
+    const seeds = [
+      { key: 'slate', name: 'Slate 雾霾蓝', ref: '图 2 同款', apps: 'System Console · MCP · Settings' },
+      { key: 'moss', name: 'Moss 苔藓绿', ref: '图 1 同款', apps: 'Quick Ledger · 财务 · 习惯' },
+      { key: 'iris', name: 'Iris 丁香紫', ref: '图 3 同款', apps: 'Agent 主面板 · Reminders' },
+      { key: 'terracotta', name: 'Terracotta 陶土橘', ref: '暖纸赤陶', apps: 'Todos · Focus Timer' },
+      { key: 'ochre', name: 'Ochre 暖麦金', ref: '复古纸墨', apps: 'Notes · 知识摘录' },
+      { key: 'teal', name: 'Teal 青黛绿', ref: '沉静矿石', apps: 'Today 仪表盘 · Apps' },
+      { key: 'rose', name: 'Rose 干枯玫瑰', ref: '温润豆沙', apps: 'Clipboard · Snippets · CRM' }
+    ];
+    document.getElementById('paletteGrid').innerHTML = seeds.map(s => `
+      <article class="m3-card seed-${s.key}">
+        <div class="card-head">
+          <div class="card-id">
+            <div class="clover-badge">
+              <svg class="shape"><use href="#shape-clover"/></svg>
+              <span style="position:relative;z-index:1;font-size:11px;font-weight:800;color:var(--on-c)">Aa</span>
+            </div>
+            <div class="card-title-wrap">
+              <div class="card-title">${s.name}</div>
+              <div class="card-sub">${s.ref}</div>
+            </div>
+          </div>
+          <span class="pill-mini">${s.key}</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--ink-2)">${s.apps}</div>
+        <div class="swatch-row">
+          <div class="swatch" style="background:var(--p);color:var(--on-p)">P</div>
+          <div class="swatch" style="background:var(--c);color:var(--on-c)">C</div>
+          <div class="swatch" style="background:var(--wash);color:var(--ink)">W</div>
+          <div class="swatch" style="background:var(--surface-sub);color:var(--ink-2)">S</div>
+        </div>
+      </article>
+    `).join('');
+  }
+
+  // 10. Scene & Theme Switchers
+  function switchScene(name) {
+    closeSidecar();
+    document.querySelectorAll('.scene').forEach(s => s.classList.toggle('active', s.id === 'scene-' + name));
+    document.querySelectorAll('[data-scene]').forEach(b => b.classList.toggle('active', b.dataset.scene === name));
+  }
+  function setTheme(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    document.querySelectorAll('[data-theme-btn]').forEach(b => b.classList.toggle('active', b.dataset.themeBtn === t));
+    document.querySelectorAll('#boardThemeGroup .conn-btn').forEach(b => b.classList.toggle('active', b.dataset.t === t));
+  }
+  function selectSib(btn) {
+    if (!btn || !btn.parentElement) return;
+    [...btn.parentElement.children].forEach(c => c.classList.remove('active'));
+    btn.classList.add('active');
+  }
+
+  // Init
+  renderTodos();
+  renderNotes();
+  renderLedger();
+  renderPaletteSpec();
+  updateTimerUI();
+  setTheme('paper');
+</script>
+</body>
+</html>

@@ -21,6 +21,7 @@ func sameDay(a, b time.Time) bool {
 // DayLabel writes a date relative to now: "today 16:00", "tomorrow",
 // "yesterday", "Fri", "Nov 20", "Nov 20 2027".
 func DayLabel(t time.Time, withTime bool, now time.Time) string {
+	t = t.In(now.Location())
 	days := int(startOfDay(t).Sub(startOfDay(now)).Hours() / 24)
 	var s string
 	switch {

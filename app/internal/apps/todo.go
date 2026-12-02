@@ -29,7 +29,7 @@ func (t Todo) Overdue(now time.Time) bool {
 	if t.DueTime {
 		return t.Due.Before(now)
 	}
-	return startOfDay(*t.Due).Before(startOfDay(now))
+	return startOfDay(t.Due.In(now.Location())).Before(startOfDay(now))
 }
 
 // DueToday reports whether the todo is open and due today (not overdue).

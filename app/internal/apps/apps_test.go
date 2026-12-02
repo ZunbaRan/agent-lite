@@ -306,3 +306,18 @@ func TestBrief(t *testing.T) {
 		t.Errorf("first %v", f.Title)
 	}
 }
+
+func TestDayLabelConvertsTimezone(t *testing.T) {
+	shanghai := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 2, 15, 30, 0, 0, shanghai)
+	// Stored in UTC (09:30Z == 17:30 CST) should render local 17:30, not 09:30.
+	utcAt := time.Date(2026, 12, 2, 9, 30, 0, 0, time.UTC)
+	if got := DayLabel(utcAt, true, now); got != "today 17:30" {
+		t.Fatalf("DayLabel(UTC, CST) = %q, want %q", got, "today 17:30")
+	}
+	// Stored UTC timestamp on previous UTC day (2026-12-01 20:00Z == 2026-12-02 04:00 CST) is still "today".
+	earlyToday := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
+	if got := DayLabel(earlyToday, true, now); got != "today 04:00" {
+		t.Fatalf("DayLabel(early UTC, CST) = %q, want %q", got, "today 04:00")
+	}
+}

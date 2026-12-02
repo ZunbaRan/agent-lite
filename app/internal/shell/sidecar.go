@@ -137,6 +137,32 @@ func sidecarPlacement(masterRect, work rect) (pos rect, onLeft bool) {
 	return rect{X: max(work.X, work.X+work.Width-sidecarW), Y: y, Width: sidecarW, Height: h}, false
 }
 
+// sidecarPlacementAvoiding chooses the side beside masterRect that avoids
+// colliding with other visible sibling cards when possible, preferring right.
+func sidecarPlacementAvoiding(masterRect, work rect, others []rect) (pos rect, onLeft bool) {
+	h := min(sidecarH, max(320, masterRect.Height))
+	y := clamp(masterRect.Y, work.Y, work.Y+max(0, work.Height-h))
+	rightRect := rect{X: masterRect.X + masterRect.Width + sidecarGap, Y: y, Width: sidecarW, Height: h}
+	leftRect := rect{X: masterRect.X - sidecarGap - sidecarW, Y: y, Width: sidecarW, Height: h}
+	rightFits := rightRect.X+rightRect.Width <= work.X+work.Width
+	leftFits := leftRect.X >= work.X
+	overlapsAny := func(r rect) bool {
+		for _, o := range others {
+			if r.X < o.X+o.Width && r.X+r.Width > o.X && r.Y < o.Y+o.Height && r.Y+r.Height > o.Y {
+				return true
+			}
+		}
+		return false
+	}
+	if rightFits && !overlapsAny(rightRect) {
+		return rightRect, false
+	}
+	if leftFits && !overlapsAny(leftRect) {
+		return leftRect, true
+	}
+	return sidecarPlacement(masterRect, work)
+}
+
 func (s *Shell) placeSidecar() {
 	if s.side.master == nil {
 		return
@@ -150,7 +176,23 @@ func (s *Shell) placeSidecar() {
 		b := s.side.master.win.Bounds()
 		mr = rect{X: b.X + cardPad, Y: b.Y + cardPad, Width: b.Width - 2*cardPad, Height: b.Height - 2*cardPad}
 	}
-	pos, onLeft := sidecarPlacement(mr, work)
+	var others []rect
+	for _, f := range s.frags.open {
+		if f == s.side.master || f.inBoard != "" || f.stowed {
+			continue
+		}
+		if s.panel != nil && f.win != nil && f.win.IsVisible() {
+			b := f.win.Bounds()
+			others = append(others, rect{X: b.X + cardPad, Y: b.Y + cardPad, Width: b.Width - 2*cardPad, Height: b.Height - 2*cardPad})
+		} else if f.placed != nil {
+			others = append(others, *f.placed)
+		}
+	}
+	if s.panel != nil && s.panel.IsVisible() {
+		b := s.panel.Bounds()
+		others = append(others, rect{X: b.X + panelPad, Y: b.Y + panelPad, Width: b.Width - 2*panelPad, Height: b.Height - 2*panelPad})
+	}
+	pos, onLeft := sidecarPlacementAvoiding(mr, work, others)
 	s.side.onLeft = onLeft
 
 	if s.panel == nil {

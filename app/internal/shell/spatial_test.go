@@ -134,4 +134,13 @@ func TestSidecarMasterDetailEditFlipAndTearOff(t *testing.T) {
 	if k, _, _ := e.s.SidecarOpen(); k != "" {
 		t.Errorf("sidecar should close when master card closes")
 	}
+
+	// 4. Smart sibling avoidance: when another card sits to the right and left has room, flip left.
+	desktop := rect{X: 0, Y: 0, Width: 1512, Height: 950}
+	notesR := rect{X: 396, Y: 49, Width: 336, Height: 458}
+	todosR := rect{X: 744, Y: 49, Width: 336, Height: 520}
+	pos, onLeft := sidecarPlacementAvoiding(notesR, desktop, []rect{todosR})
+	if !onLeft || pos.X+pos.Width > notesR.X {
+		t.Errorf("expected sidecar to flip left to avoid Todos, got pos=%+v onLeft=%v", pos, onLeft)
+	}
 }

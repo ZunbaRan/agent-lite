@@ -25,12 +25,21 @@ const (
 )
 
 type liteState struct {
-	win   *mygo.Window
-	input ui.Handle
-	from  int // messages after this id show; each opening starts empty
-	h     int // the window's height
-	focus bool
-	sel   int // the suggestion picked with the arrow keys, -1 for none
+	win          *mygo.Window
+	input        ui.Handle
+	from         int // messages after this id show; each opening starts empty
+	h            int // the window's height
+	focus        bool
+	sel          int // the suggestion picked with the arrow keys, -1 for none
+	closing      bool
+	hadSugs      bool
+	hadSugCount  int
+	hadCardCount int
+	exitBarDelay time.Duration
+	gen          uint64
+	run          uint64
+	exitRun      uint64
+	shownAt      time.Time
 }
 
 func (s *Shell) liteVisible() bool { return s.lite.win != nil && s.lite.win.IsVisible() }
@@ -53,11 +62,11 @@ func (s *Shell) toggleMain(source string) {
 }
 
 func (s *Shell) toggleLite(source string) {
-	if s.liteVisible() && time.Since(s.lastBlur) > 300*time.Millisecond {
+	if s.liteVisible() && !s.lite.closing && time.Since(s.lastBlur) > 300*time.Millisecond {
 		s.hideLite()
 		return
 	}
-	if !s.liteVisible() {
+	if !s.liteVisible() || s.lite.closing {
 		s.showLite(source)
 	}
 }
@@ -84,16 +93,25 @@ func (s *Shell) showLite(source string) {
 			s.hideLite()
 		})
 	}
-	if !s.lite.win.IsVisible() {
+	wasOpen := s.lite.win.IsVisible() && !s.lite.closing
+	s.lite.closing = false
+	s.lite.gen++
+	if !wasOpen {
 		if s.panel.IsVisible() {
+			s.panelClosing = false
+			s.panelGen++
 			s.panel.Hide()
+			s.updateChips()
 		}
 		// Each opening starts empty, unless a turn is still running.
 		if !s.chat.running {
 			s.lite.from = s.chat.next
 		}
 		s.chat.input, s.chat.hasAnswer = "", false
+		s.chat.sugClosed = false
 		s.lite.sel = -1
+		s.lite.run++
+		s.lite.shownAt = time.Now()
 		s.replay("l:open:")
 		s.data.Reminders.MarkSeen()
 		s.rankChips()
@@ -105,48 +123,78 @@ func (s *Shell) showLite(source string) {
 	}
 	s.lite.focus = true
 	s.lite.win.Show()
+	s.lite.win.Invalidate()
 	s.refreshBadge()
-	// The dock moves to the left, clear of the capsule, and the shelf over it.
-	if len(s.frags.open) > 0 {
-		s.arrange()
-	}
 	if !s.settings.get().LiteHinted {
 		s.settings.update(func(x *Settings) { x.LiteHinted = true })
 		s.showHint("Lite mode: type, or pick a suggestion. Esc closes it")
 	}
 }
 
-// placeLite puts the capsule left of the ball, bottoms aligned, the
-// window growing upward.
+// placeLite puts the capsule directly above the floating ball, right-aligned
+// with the ball, growing upward. Sitting above the ball keeps it clear of
+// the centered bottom dock so opening Lite never shoves the dock or cards.
 func (s *Shell) placeLite() {
 	if s.lite.win == nil {
 		return
 	}
 	var right, bottom int
 	if s.ball != nil && s.ball.IsVisible() {
-		// Left of the ball, 14 apart, bottoms aligned (the prototype's
-		// right: 104px with the ball at right: 30px).
 		b := s.ballDisc()
-		right, bottom = b.X-14+litePad, b.Y+b.Height+litePad
+		right, bottom = b.X+b.Width+litePad, b.Y-12+litePad
 	} else {
 		w := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
-		right, bottom = w.X+w.Width-24+litePad, w.Y+w.Height-24+litePad
+		right, bottom = w.X+w.Width-24+litePad, w.Y+w.Height-96+litePad
 	}
 	width := liteW + 2*litePad
 	s.lite.win.SetBounds(rect{X: right - width, Y: bottom - s.lite.h, Width: width, Height: s.lite.h})
 }
 
 func (s *Shell) hideLite() {
-	if !s.liteVisible() {
+	if !s.liteVisible() || s.lite.closing {
 		return
 	}
 	if s.pendingConfirm() {
 		return // a question waits for an answer
 	}
-	s.lite.win.Hide()
-	if len(s.frags.open) > 0 {
-		s.arrange()
+	if s.panel == nil {
+		s.lite.win.Hide()
+		return
 	}
+	// Smoothly tuck items back into the ball in reverse sequential order
+	// (top → bottom, then capsule last), snappier and faster than entrance.
+	s.lite.closing = true
+	s.lite.gen++
+	s.lite.run++
+	var barDelay time.Duration
+	switch {
+	case s.lite.hadSugs && s.lite.hadSugCount > 0:
+		barDelay = 15*time.Millisecond + time.Duration(s.lite.hadSugCount)*34*time.Millisecond
+	case s.lite.hadCardCount > 0:
+		barDelay = time.Duration(s.lite.hadCardCount)*34*time.Millisecond + 15*time.Millisecond
+	}
+	s.lite.exitBarDelay = barDelay
+	gen := s.lite.gen
+	s.lite.win.Invalidate()
+	wait := barDelay + 175*time.Millisecond
+	go func() {
+		time.Sleep(wait)
+		mygo.RunOnMain(func() {
+			if s.lite.win != nil && s.lite.closing && s.lite.gen == gen {
+				s.lite.closing = false
+				s.lite.win.Hide()
+			}
+		})
+		// Reclaim idle Lite window GPU surface after 15s hidden; chat state stays intact.
+		time.Sleep(15 * time.Second)
+		mygo.RunOnMain(func() {
+			if s.lite.win != nil && !s.lite.win.IsVisible() && s.lite.gen == gen {
+				w := s.lite.win
+				s.lite.win = nil
+				w.Destroy()
+			}
+		})
+	}()
 }
 
 func (s *Shell) pendingConfirm() bool {
@@ -221,17 +269,34 @@ func (s *Shell) LiteView(c *ui.Context) {
 	list, ghost := s.suggestions()
 	typing := strings.TrimSpace(s.chat.input) != ""
 	// Suggestions while empty, or while typing (they replace the cards).
+	// Freeze visibility during exit animation so suggestions shrink out
+	// together with the capsule instead of vanishing prematurely on blur.
 	showSugs := s.sugsOpen() && len(list) > 0 && (len(turns) == 0 || typing)
 	showCards := len(turns) > 0 && !(s.chat.focusIn && typing)
+	if s.lite.closing {
+		showSugs = s.lite.hadSugs && len(list) > 0
+	} else {
+		s.lite.hadSugs = showSugs
+		if showSugs {
+			s.lite.hadSugCount = len(list)
+		} else {
+			s.lite.hadSugCount = 0
+		}
+		if showCards {
+			s.lite.hadCardCount = min(3, len(turns))
+		} else {
+			s.lite.hadCardCount = 0
+		}
+	}
 	if !showSugs {
 		s.chat.sel = -1
 	} else {
 		s.sugKeys(c, list, ghost)
 	}
 
-	// Esc: suggestions first, then the capsule.
+	// Esc: dismiss autocomplete while typing; otherwise close Lite smoothly.
 	c.OnShortcut(0, ui.KeyEscape, func() {
-		if showSugs {
+		if showSugs && typing {
 			s.chat.sugClosed, s.chat.sel = true, -1
 			return
 		}
@@ -241,7 +306,8 @@ func (s *Shell) LiteView(c *ui.Context) {
 	outer := ui.Column(c.Key("lite")).Fill().Padding(litePad).Justify(ui.End)
 	var col ui.Element
 	outer.Children(func() {
-		col = ui.Column(c.Key("stack")).Gap(10).Children(func() {
+		col = ui.Column(c.Key("stack")).Gap(10).TransformOrigin(0.92, 1)
+		col.Children(func() {
 			if showCards {
 				s.liteCards(c, turns)
 			}
@@ -249,7 +315,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 				s.liteChips(c)
 			}
 			if showSugs {
-				s.sugsView(c, "l:sugs", list, ghost, true)
+				s.sugsView(c, "l:open:sugs", list, ghost, true)
 			}
 			if line := s.statusLineText(); line != "" {
 				st := ui.Row(c.Key("lstat")).AlignSelf(ui.End).Margin(0, 20, 0, 0).Gap(8).AlignItems(ui.Center).Padding(5, 13, 5, 9).
@@ -276,13 +342,15 @@ func (s *Shell) LiteView(c *ui.Context) {
 		})
 	})
 
-	// The window grows upward with what it shows.
-	if b := col.LayoutBounds(); b.H > 0 {
-		h := min(liteMaxH, int(b.H+0.5)+2*litePad)
-		if h != s.lite.h {
-			s.lite.h = h
-			if s.lite.win != nil {
-				go mygo.RunOnMain(s.placeLite)
+	// The window grows upward with what it shows (freeze size while closing).
+	if !s.lite.closing {
+		if b := col.LayoutBounds(); b.H > 0 {
+			h := min(liteMaxH, int(b.H+0.5)+2*litePad)
+			if h != s.lite.h {
+				s.lite.h = h
+				if s.lite.win != nil {
+					go mygo.RunOnMain(s.placeLite)
+				}
 			}
 		}
 	}
@@ -305,58 +373,77 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 			t := turns[i]
 			newest := i == len(turns)-1
 			key := fmt.Sprint("turn", s.lite.from, i)
-			// A silent note (an app notice alone) is a dark pill.
-			if len(t.msgs) == 1 && t.msgs[0].role == roleNotice && t.prompt == "" {
-				m := t.msgs[0]
-				n := ui.Row(c.Key(key)).AlignSelf(ui.End).Gap(8).AlignItems(ui.Center).Padding(6, 13, 6, 9).Radius(999).Background(ui.RGBA(23, 21, 28, 0.88))
-				s.enter(c, n, "l:note:"+key, posePop, ui.Pose{}, curve(curveSpring, 500))
-				n.Children(func() {
-					theme.Mark(c, 5, false, c.Now())
-					ui.Text(c, m.text).FontSize(12).TextColor(theme.White)
-				})
-				continue
-			}
-			card := ui.Column(c.Key(key)).Radius(24).Background(theme.Paper).Shadow(0, 30, 60, -24, ui.RGBA(0, 0, 0, 0.6)).TransformOrigin(0.85, 1)
-			if !newest {
-				// An older turn shrinks to a line; hovering brings it up.
-				card.Padding(9, 16)
-				pose := ui.Pose{Scale: 0.95, Fade: 0.4}
-				if card.Hovered() {
-					pose = ui.Pose{}
+			slot := ui.Box(c.Key("lslot-" + key)).TransformOrigin(0.92, 1)
+			if s.lite.run > 0 {
+				if s.lite.closing {
+					idx := i - start
+					k := slot.Keyframes("lcardVis", []ui.Keyframe{
+						{Value: 1},
+						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
+					}, ui.KeyframeOptions{Run: s.lite.run, Delay: time.Duration(idx) * 34 * time.Millisecond})
+					slot.Translate(0, 36*(1-k)).Scale(0.78+0.22*k, 0.78+0.22*k).Opacity(k)
+				} else {
+					k := slot.Keyframes("lcardVis", []ui.Keyframe{
+						{Value: 1},
+						{At: time.Millisecond, Value: 1},
+					}, ui.KeyframeOptions{Run: s.lite.run})
+					slot.Opacity(k)
 				}
-				card.AnimatePose(pose, curve(curveSpring, 450))
-				card.Children(func() {
-					ui.Text(c, oneLine(firstLine(t), 90)).FontSize(12.5).TextColor(theme.Ink).SingleLine()
-				})
-				continue
 			}
-			s.enter(c, card, "l:card:"+key, posePop, ui.Pose{}, curve(curveSpring, 650))
-			card.Padding(14, 16).Gap(10).Children(func() {
-				if t.prompt != "" {
-					ui.Row(c).Gap(7).AlignItems(ui.Center).Padding(0, 28, 0, 0).Children(func() {
+			slot.Children(func() {
+				// A silent note (an app notice alone) is a dark pill.
+				if len(t.msgs) == 1 && t.msgs[0].role == roleNotice && t.prompt == "" {
+					m := t.msgs[0]
+					n := ui.Row(c.Key(key)).AlignSelf(ui.End).Gap(8).AlignItems(ui.Center).Padding(6, 13, 6, 9).Radius(999).Background(ui.RGBA(23, 21, 28, 0.88))
+					s.enter(c, n, "l:note:"+key, posePop, ui.Pose{}, curve(curveSpring, 500))
+					n.Children(func() {
 						theme.Mark(c, 5, false, c.Now())
-						ui.Text(c, oneLine(t.prompt, 70)).FontSize(11.5).FontWeight(650).TextColor(theme.Ink2).SingleLine()
+						ui.Text(c, m.text).FontSize(12).TextColor(theme.White)
 					})
+					return
 				}
-				if len(t.msgs) == 0 && s.chat.running {
-					fine(c, "Thinking…")
-				}
-				for _, m := range t.msgs {
-					ui.Column(c.Key(m.id)).Children(func() {
-						if m.role == roleAgent {
-							s.agentText(c, m, 14.5)
-						} else {
-							s.message(c, m)
-						}
-						if tr := s.liteTraceAt(t, m); tr != nil {
-							s.traceLink(c, tr)
-						}
-					})
-				}
-				ui.Box(c.Key("x")).Absolute().Top(8).Right(8).Children(func() {
-					if iconBtn(c, "dismiss", "Dismiss", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
-						s.lite.from = s.chat.next
+				card := ui.Column(c.Key(key)).Radius(24).Background(theme.Paper).Shadow(0, 30, 60, -24, ui.RGBA(0, 0, 0, 0.6)).TransformOrigin(0.85, 1)
+				if !newest {
+					// An older turn shrinks to a line; hovering brings it up.
+					card.Padding(9, 16)
+					pose := ui.Pose{Scale: 0.95, Fade: 0.4}
+					if card.Hovered() {
+						pose = ui.Pose{}
 					}
+					card.AnimatePose(pose, curve(curveSpring, 450))
+					card.Children(func() {
+						ui.Text(c, oneLine(firstLine(t), 90)).FontSize(12.5).TextColor(theme.Ink).SingleLine()
+					})
+					return
+				}
+				s.enter(c, card, "l:card:"+key, posePop, ui.Pose{}, curve(curveSpring, 650))
+				card.Padding(14, 16).Gap(10).Children(func() {
+					if t.prompt != "" {
+						ui.Row(c).Gap(7).AlignItems(ui.Center).Padding(0, 28, 0, 0).Children(func() {
+							theme.Mark(c, 5, false, c.Now())
+							ui.Text(c, oneLine(t.prompt, 70)).FontSize(11.5).FontWeight(650).TextColor(theme.Ink2).SingleLine()
+						})
+					}
+					if len(t.msgs) == 0 && s.chat.running {
+						fine(c, "Thinking…")
+					}
+					for _, m := range t.msgs {
+						ui.Column(c.Key(m.id)).Children(func() {
+							if m.role == roleAgent {
+								s.agentText(c, m, 14.5)
+							} else {
+								s.message(c, m)
+							}
+							if tr := s.liteTraceAt(t, m); tr != nil {
+								s.traceLink(c, tr)
+							}
+						})
+					}
+					ui.Box(c.Key("x")).Absolute().Top(8).Right(8).Children(func() {
+						if iconBtn(c, "dismiss", "Dismiss", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
+							s.lite.from = s.chat.next
+						}
+					})
 				})
 			})
 		}
@@ -405,7 +492,24 @@ func oneLine(s string, n int) string {
 
 // liteChips are the agent's follow-up chips, small, under the cards.
 func (s *Shell) liteChips(c *ui.Context) {
-	ui.Row(c.Key("lchips")).Wrap().Gap(6).Justify(ui.End).Children(func() {
+	row := ui.Row(c.Key("lchips")).Wrap().Gap(6).Justify(ui.End).TransformOrigin(0.92, 1)
+	if s.lite.run > 0 {
+		if s.lite.closing {
+			delay := time.Duration(s.lite.hadCardCount) * 34 * time.Millisecond
+			k := row.Keyframes("lchipsVis", []ui.Keyframe{
+				{Value: 1},
+				{At: 120 * time.Millisecond, Value: 0, Ease: curveIn},
+			}, ui.KeyframeOptions{Run: s.lite.run, Delay: delay})
+			row.Translate(0, 26*(1-k)).Scale(0.8+0.2*k, 0.8+0.2*k).Opacity(k)
+		} else {
+			k := row.Keyframes("lchipsVis", []ui.Keyframe{
+				{Value: 1},
+				{At: time.Millisecond, Value: 1},
+			}, ui.KeyframeOptions{Run: s.lite.run})
+			row.Opacity(k)
+		}
+	}
+	row.Children(func() {
 		for i, ch := range s.chat.chips {
 			ch := ch
 			tone := toneOf(ch.ID)
@@ -453,9 +557,25 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 		}
 	}
 	bar := ui.Row(c.Key("lbar")).Height(liteBarH).Radius(liteBarH/2).Background(theme.Paper).Padding(0, 8, 0, 16).Gap(8).
-		AlignItems(ui.Center).Shadow(0, 26, 50, -18, ui.RGBA(0, 0, 0, 0.85)).TransformOrigin(1, 1)
-	// liteIn: the capsule springs out of the ball.
-	s.enter(c, bar, "l:open:bar", poseLiteIn, ui.Pose{}, curve(curveSpring, 700))
+		AlignItems(ui.Center).Shadow(0, 26, 50, -18, ui.RGBA(0, 0, 0, 0.85)).TransformOrigin(0.92, 1)
+	// Bidirectional Keyframes on single key "liteBar" (0 → 1 enter, 1 → 0 exit)
+	// so every single open and outside-click close plays smoothly.
+	if s.lite.run > 0 {
+		if s.lite.closing {
+			k := bar.Keyframes("liteBar", []ui.Keyframe{
+				{Value: 1},
+				{At: 145 * time.Millisecond, Value: 0, Ease: curveIn},
+			}, ui.KeyframeOptions{Run: s.lite.run, Delay: s.lite.exitBarDelay})
+			bar.Translate(0, 40*(1-k)).Scale(0.68+0.32*k, 0.68+0.32*k).Opacity(k)
+		} else {
+			k := bar.Keyframes("liteBar", []ui.Keyframe{
+				{Value: 0},
+				{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
+			}, ui.KeyframeOptions{Run: s.lite.run})
+			op := min(float32(1), max(float32(0), k*2.2))
+			bar.Translate(0, 34*(1-k)).Scale(0.74+0.26*k, 0.74+0.26*k).Opacity(op)
+		}
+	}
 	period := 4 * time.Second
 	if live {
 		period = 1300 * time.Millisecond

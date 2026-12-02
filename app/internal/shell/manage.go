@@ -59,7 +59,11 @@ func (s *Shell) openManage() {
 func (s *Shell) closeManage() {
 	s.mg.open, s.mg.dragging = false, ""
 	if s.manage != nil {
-		s.manage.Hide()
+		// Destroy the full-screen overlay shell immediately to return its
+		// ~45 MB Metal IOSurface to macOS; all group & card state stays intact.
+		w := s.manage
+		s.manage = nil
+		w.Destroy()
 	}
 	s.updateDock()
 }

@@ -44,7 +44,9 @@ func (s *Shell) showHint(text string) {
 		time.Sleep(2800 * time.Millisecond)
 		mygo.RunOnMain(func() {
 			if s.hint.n == n && s.hintW != nil {
-				s.hintW.Hide()
+				w := s.hintW
+				s.hintW = nil
+				w.Destroy()
 			}
 		})
 	}()

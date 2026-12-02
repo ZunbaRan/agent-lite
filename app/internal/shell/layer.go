@@ -17,19 +17,28 @@ import (
 // the way of app windows; an app over all of them sends them to the shelf
 // as "no room", and they come back when it moves away.
 
-func (s *Shell) bottomLayer() bool { return s.settings.get().CardsLayer != "floating" }
+func (s *Shell) bottomLayer() bool { return s.settings.get().CardsLayer == "bottom" }
 
-// toLayer puts a card's window where it belongs: on the bottom layer as
-// a card, floating as a pill on the shelf (the shelf is chrome, like the
-// dock, so a pill under an app can still be clicked). Call it after each
-// show.
+// alwaysFloat reports whether a card should stay above normal apps even
+// when desktop-layer cards are enabled (e.g. Settings, Trace, Catalog).
+func alwaysFloat(id string) bool {
+	switch id {
+	case "builtin:settings", "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff", "builtin:catalog":
+		return true
+	}
+	return false
+}
+
+// toLayer puts a card's window where it belongs: floating by default (or
+// on the bottom layer if the user explicitly chose bottom mode), while
+// pills on the shelf and system utility cards always float on top.
 func (s *Shell) toLayer(w *mygo.Window) {
 	if w == nil {
 		return
 	}
 	bottom := s.bottomLayer()
 	for _, f := range s.frags.open {
-		if f.win == w && (f.stowed || f.autoStow) {
+		if f.win == w && (f.stowed || f.autoStow || alwaysFloat(f.id)) {
 			bottom = false
 		}
 	}

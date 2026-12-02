@@ -1,0 +1,2351 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Lite V5 — Interactive UI · Board · Spatial Cards · L2 Plugins</title>
+<style>
+@font-face {
+  font-family: "Inter";
+  src: url("../../../app/internal/theme/fonts/Inter.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("../../../app/internal/theme/fonts/BricolageGrotesque.ttf") format("truetype");
+  font-weight: 200 800;
+  font-display: swap;
+}
+/* =====================================================================
+   Agent Lite V5 Design System — 3 Switchable Themes
+   Default: Warm Paper ("Pieces") | Optional: Dark Ink | Frosted Glass
+   ===================================================================== */
+:root {
+  --spring: cubic-bezier(.2, 1.38, .35, 1);
+  --glide: cubic-bezier(.22, 1.18, .36, 1);
+  --out: cubic-bezier(.16, 1, .3, 1);
+  --in-fast: cubic-bezier(.55, 0, .85, .25);
+
+  /* Semantic vivid tones */
+  --tomato: #FF5A36;
+  --tomato-d: #C92F0E;
+  --sun: #FFC531;
+  --blue: #3D63FF;
+  --mint: #22D39A;
+  --lilac: #B9A1FF;
+  --teal: #14B8A6;
+  --pink: #FF7EB6;
+  --lime: #B4F03C;
+
+  /* Default Theme: Warm Paper */
+  --bg-stage: radial-gradient(1200px 760px at 14% 12%, #2B2736 0%, #1C1A23 58%, #15131B 100%);
+  --bg-dots: rgba(255, 250, 240, 0.045);
+  --surface: #FBF8F3;
+  --surface2: #F3EEE5;
+  --surface3: #EAE3D7;
+  --surface-elevated: #FFFFFF;
+  --border: #E7E0D4;
+  --border-strong: rgba(23, 21, 28, 0.14);
+  --ink: #17151C;
+  --ink2: #4A4652;
+  --ink3: #6C6676;
+  --inv-bg: #17151C;
+  --inv-ink: #FBF8F3;
+  --code-bg: #1C1A24;
+  --code-ink: #F3EFE8;
+  --card-shadow: 0 1px 0 rgba(255,255,255,.8) inset, 0 26px 52px -22px rgba(0,0,0,.55), 0 10px 22px -12px rgba(0,0,0,.35);
+  --chrome-bg: rgba(251, 248, 243, 0.92);
+  --chrome-border: rgba(231, 224, 212, 0.9);
+  --backdrop: blur(18px);
+  --header-alpha: 1;
+  --ok-bg: #D3F6E9; --ok-fg: #0B6B49;
+  --run-bg: #ECE5FF; --run-fg: #4A2BB5;
+  --warn-bg: #FFF0C2; --warn-fg: #7A5300;
+}
+
+html[data-theme="dark"] {
+  --bg-stage: radial-gradient(1100px 720px at 78% 14%, #251F38 0%, #131218 55%, #0C0B10 100%);
+  --bg-dots: rgba(255, 255, 255, 0.035);
+  --surface: #1A1821;
+  --surface2: #23202D;
+  --surface3: #2D2939;
+  --surface-elevated: #252230;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --ink: #F5F2EB;
+  --ink2: #B7B2C4;
+  --ink3: #837D94;
+  --inv-bg: #F5F2EB;
+  --inv-ink: #17151C;
+  --code-bg: #100F15;
+  --code-ink: #EAE6F3;
+  --card-shadow: 0 1px 0 rgba(255,255,255,.08) inset, 0 28px 60px -20px rgba(0,0,0,.85), 0 10px 24px -10px rgba(0,0,0,.65);
+  --chrome-bg: rgba(26, 24, 33, 0.86);
+  --chrome-border: rgba(255, 255, 255, 0.11);
+  --backdrop: blur(22px);
+  --ok-bg: rgba(34, 211, 154, 0.16); --ok-fg: #5BF0BF;
+  --run-bg: rgba(185, 161, 255, 0.18); --run-fg: #D4C4FF;
+  --warn-bg: rgba(255, 197, 49, 0.16); --warn-fg: #FFD666;
+}
+
+html[data-theme="glass"] {
+  --bg-stage:
+    radial-gradient(680px 520px at 16% 20%, rgba(255, 110, 74, 0.42) 0%, transparent 65%),
+    radial-gradient(740px 560px at 84% 18%, rgba(61, 99, 255, 0.48) 0%, transparent 68%),
+    radial-gradient(660px 560px at 56% 86%, rgba(34, 211, 154, 0.36) 0%, transparent 65%),
+    radial-gradient(520px 440px at 26% 80%, rgba(185, 161, 255, 0.40) 0%, transparent 65%),
+    linear-gradient(135deg, #1E2034 0%, #26223A 48%, #1C2B33 100%);
+  --bg-dots: rgba(255, 255, 255, 0.06);
+  --surface: rgba(251, 248, 243, 0.72);
+  --surface2: rgba(255, 255, 255, 0.46);
+  --surface3: rgba(255, 255, 255, 0.65);
+  --surface-elevated: rgba(255, 255, 255, 0.62);
+  --border: rgba(255, 255, 255, 0.56);
+  --border-strong: rgba(255, 255, 255, 0.78);
+  --ink: #16141B;
+  --ink2: #3A3645;
+  --ink3: #575266;
+  --inv-bg: rgba(23, 21, 28, 0.88);
+  --inv-ink: #FFFFFF;
+  --code-bg: rgba(22, 20, 30, 0.86);
+  --code-ink: #F5F2EB;
+  --card-shadow: 0 1px 0 rgba(255,255,255,.85) inset, 0 0 0 1px rgba(255,255,255,.35) inset, 0 28px 56px -18px rgba(10,12,26,.45);
+  --chrome-bg: rgba(255, 252, 248, 0.64);
+  --chrome-border: rgba(255, 255, 255, 0.62);
+  --backdrop: blur(26px) saturate(175%);
+  --ok-bg: rgba(34, 211, 154, 0.24); --ok-fg: #065B3E;
+  --run-bg: rgba(185, 161, 255, 0.30); --run-fg: #3C1FA0;
+  --warn-bg: rgba(255, 197, 49, 0.32); --warn-fg: #6E4900;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  font-family: Inter, -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 13px; line-height: 1.48; color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: none; background: none; }
+.disp { font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+/* Desktop Stage */
+#stage {
+  position: relative; width: 100vw; height: 100vh; overflow: hidden;
+  background: var(--bg-stage);
+  transition: background .45s var(--out);
+}
+#stage::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(var(--bg-dots) 1.2px, transparent 1.2px);
+  background-size: 24px 24px;
+}
+
+/* =====================================================================
+   Four-dot Mark & Kubai-style Hover-Animated Icons
+   ===================================================================== */
+.mark {
+  display: inline-grid; grid-template-columns: repeat(2, 1fr); gap: 3px; flex: none;
+  transition: gap .35s var(--spring);
+}
+.mark i {
+  display: block; width: 7px; height: 7px; border-radius: 50%;
+  animation: breathe 3.4s ease-in-out infinite;
+}
+.mark i:nth-child(1) { background: var(--tomato); }
+.mark i:nth-child(2) { background: var(--sun); animation-delay: .4s; }
+.mark i:nth-child(3) { background: var(--blue); animation-delay: 1.2s; }
+.mark i:nth-child(4) { background: var(--mint); animation-delay: .8s; }
+.mark.lg { gap: 4.5px; }
+.mark.lg i { width: 10px; height: 10px; }
+.mark.busy { animation: orbit 1.05s var(--spring) infinite; }
+.mark.busy i { animation: hop .52s ease-in-out infinite alternate; }
+@keyframes breathe { 50% { transform: scale(.76); } }
+@keyframes orbit { to { transform: rotate(90deg); } }
+@keyframes hop { to { transform: scale(.55); } }
+
+/* Kubai-inspired micro-animated SVG icons */
+.kicon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; flex: none; overflow: visible;
+}
+.kicon svg { width: 100%; height: 100%; overflow: visible; }
+.kicon .k-part { transition: transform .35s var(--spring), opacity .25s; transform-box: fill-box; transform-origin: center; }
+button:hover .kicon-pin .k-pin, .kicon-pin:hover .k-pin { transform: translate(1.5px, -2px) rotate(-18deg); }
+button:hover .kicon-board .k-tl { transform: translate(1.5px, 1.5px); }
+button:hover .kicon-board .k-tr { transform: translate(-1.5px, 1.5px); }
+button:hover .kicon-board .k-bl { transform: translate(1.5px, -1.5px); }
+button:hover .kicon-board .k-br { transform: translate(-1.5px, -1.5px); }
+button:hover .kicon-spark .k-star { transform: rotate(45deg) scale(1.16); }
+button:hover .kicon-folder .k-lid { transform: translateY(-1.5px) rotate(-8deg); }
+button:hover .kicon-bell .k-body { animation: bellRing .48s var(--spring); transform-origin: 50% 15%; }
+button:hover .kicon-detach .k-arrow { transform: translate(2px, -2px); }
+@keyframes bellRing {
+  0% { transform: rotate(0); }
+  25% { transform: rotate(16deg); }
+  55% { transform: rotate(-14deg); }
+  80% { transform: rotate(8deg); }
+  100% { transform: rotate(0); }
+}
+
+/* =====================================================================
+   Top Floating Toolbar
+   ===================================================================== */
+.topbar {
+  position: fixed; top: 14px; left: 16px; right: 16px; z-index: 600;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  pointer-events: none;
+}
+.pill-bar {
+  pointer-events: auto;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 8px; border-radius: 999px;
+  background: var(--chrome-bg); border: 1px solid var(--chrome-border);
+  backdrop-filter: var(--backdrop); -webkit-backdrop-filter: var(--backdrop);
+  box-shadow: 0 12px 32px -12px rgba(0,0,0,.42), 0 1px 0 rgba(255,255,255,.35) inset;
+  transition: background .3s, border-color .3s;
+}
+.brand-pill { padding: 5px 12px 5px 10px; gap: 9px; }
+.brand-name { font-weight: 800; font-size: 13.5px; letter-spacing: -.02em; }
+.engine-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  background: var(--ok-bg); color: var(--ok-fg);
+}
+.engine-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 8px var(--mint); }
+
+.seg-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; color: var(--ink2);
+  transition: background .2s, color .2s, transform .25s var(--spring);
+}
+html[data-theme="dark"] .seg-btn { color: #D4D0E2; }
+.seg-btn:hover { background: var(--surface2); color: var(--ink); }
+.seg-btn:active { transform: scale(.94); }
+.seg-btn.active {
+  background: var(--inv-bg); color: var(--inv-ink);
+  box-shadow: 0 4px 12px -4px rgba(0,0,0,.35);
+}
+.seg-btn.board-btn.active {
+  background: linear-gradient(135deg, var(--blue), #6D4BFF);
+  color: #fff;
+}
+.seg-btn .tag-new {
+  font-size: 9.5px; font-weight: 800; letter-spacing: .03em; text-transform: uppercase;
+  padding: 1px 5px; border-radius: 999px; background: var(--sun); color: #17151C;
+}
+
+.theme-dot {
+  width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid rgba(0,0,0,.18);
+  flex: none;
+}
+.theme-dot.t-paper { background: linear-gradient(135deg, #FBF8F3 50%, #FF5A36 50%); }
+.theme-dot.t-dark { background: linear-gradient(135deg, #1A1821 50%, #B9A1FF 50%); border-color: rgba(255,255,255,.35); }
+.theme-dot.t-glass { background: linear-gradient(135deg, rgba(255,255,255,.85), #3D63FF 60%, #22D39A); }
+
+/* =====================================================================
+   Chat Panel (Left Anchored, Interactive UI + Markdown)
+   ===================================================================== */
+.chat-panel {
+  position: fixed; top: 68px; left: 16px; bottom: 20px; width: 428px; z-index: 420;
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 24px;
+  backdrop-filter: var(--backdrop); -webkit-backdrop-filter: var(--backdrop);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+  transition: transform .42s var(--spring), opacity .28s var(--out), background .35s, border-color .35s;
+}
+.chat-panel.hidden {
+  transform: translateX(-460px) scale(.96); opacity: 0; pointer-events: none;
+}
+.chat-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px 12px; border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.chat-head-l { display: flex; align-items: center; gap: 10px; }
+.chat-title { font-weight: 800; font-size: 15px; letter-spacing: -.02em; line-height: 1.1; }
+.chat-sub { font-size: 11.5px; color: var(--ink3); margin-top: 2px; }
+.icon-btn {
+  width: 30px; height: 30px; border-radius: 10px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink2); transition: background .2s, transform .25s var(--spring);
+}
+.icon-btn:hover { background: var(--surface2); color: var(--ink); transform: scale(1.06); }
+.icon-btn:active { transform: scale(.92); }
+
+/* Quick Scenario Ribbon inside Chat */
+.scenario-strip {
+  display: flex; gap: 6px; padding: 9px 14px; overflow-x: auto; flex: none;
+  border-bottom: 1px solid var(--border); scrollbar-width: none;
+  background: var(--surface2);
+}
+.scenario-strip::-webkit-scrollbar { display: none; }
+.sc-chip {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  background: var(--surface-elevated); border: 1px solid var(--border);
+  color: var(--ink); white-space: nowrap;
+  transition: transform .3s var(--spring), border-color .2s, box-shadow .2s;
+}
+.sc-chip:hover {
+  transform: translateY(-1.5px); border-color: var(--ink3);
+  box-shadow: 0 6px 14px -8px rgba(0,0,0,.32);
+}
+.sc-chip .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+
+/* Chat Feed */
+.chat-feed {
+  flex: 1; overflow-y: auto; padding: 14px 14px 16px;
+  display: flex; flex-direction: column; gap: 14px;
+  scroll-behavior: smooth;
+}
+.chat-feed::-webkit-scrollbar { width: 5px; }
+.chat-feed::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+
+.msg-user {
+  align-self: flex-end; max-width: 84%;
+  background: var(--inv-bg); color: var(--inv-ink);
+  padding: 9px 14px; border-radius: 18px 18px 5px 18px;
+  font-size: 13px; font-weight: 500;
+  animation: msgIn .38s var(--spring) both;
+}
+.msg-ai {
+  display: flex; flex-direction: column; gap: 9px;
+  animation: msgIn .42s var(--spring) both;
+}
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(10px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* Polished Markdown styling */
+.md { font-size: 13px; color: var(--ink); line-height: 1.56; }
+.md h4 {
+  margin: 2px 0 6px; font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif;
+  font-size: 14.5px; font-weight: 800; letter-spacing: -.015em;
+}
+.md p { margin: 0 0 7px; color: var(--ink2); }
+.md strong { color: var(--ink); font-weight: 650; }
+.md .callout {
+  padding: 8px 11px; border-radius: 12px; background: var(--surface2);
+  border-left: 3px solid var(--blue); font-size: 12px; color: var(--ink2); margin: 6px 0;
+}
+.md .code-wrap {
+  background: var(--code-bg); color: var(--code-ink); border-radius: 12px;
+  overflow: hidden; margin: 7px 0; border: 1px solid rgba(255,255,255,.08);
+}
+.md .code-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 5px 10px; background: rgba(255,255,255,.05); font-size: 10.5px; color: #9C96AD;
+}
+.md .code-copy {
+  padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,.1); color: #fff; font-size: 10.5px;
+  transition: background .2s;
+}
+.md .code-copy:hover { background: rgba(255,255,255,.22); }
+.md pre { margin: 0; padding: 9px 11px; overflow-x: auto; font-size: 11.5px; line-height: 1.5; }
+.tk-kw { color: #C5A3FF; }
+.tk-fn { color: #6CA8FF; }
+.tk-str { color: #5BE5B6; }
+.tk-num { color: #FFD166; }
+.tk-cm { color: #7C778F; }
+
+.ai-meta {
+  display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--ink3);
+}
+
+/* =====================================================================
+   Interactive UI v2 Cards (Inside Chat & Pinned on Desktop)
+   ===================================================================== */
+.iui-card {
+  background: var(--surface-elevated); border: 1px solid var(--border);
+  border-radius: 18px; overflow: hidden;
+  box-shadow: 0 8px 22px -12px rgba(0,0,0,.22);
+  animation: cardPop .48s var(--spring) both;
+}
+@keyframes cardPop {
+  from { opacity: 0; transform: translateY(12px) scale(.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.iui-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  background: var(--surface2);
+}
+.iui-head-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.iui-badge {
+  width: 24px; height: 24px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 800; flex: none;
+}
+.iui-title { font-weight: 750; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.iui-sub { font-size: 10.5px; color: var(--ink3); }
+.pin-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 650;
+  background: var(--surface); border: 1px solid var(--border); color: var(--ink);
+  transition: transform .3s var(--spring), background .2s, color .2s;
+  flex: none;
+}
+.pin-btn:hover { background: var(--inv-bg); color: var(--inv-ink); transform: translateY(-1px); }
+.pin-btn.pinned { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
+
+.iui-body { padding: 12px; display: flex; flex-direction: column; gap: 11px; }
+
+/* KPI Grid */
+.kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.kpi-tile {
+  padding: 9px 10px; border-radius: 13px; background: var(--surface2);
+  border: 1px solid var(--border); transition: transform .3s var(--spring);
+}
+.kpi-tile:hover { transform: translateY(-2px); }
+.kpi-lbl { font-size: 10.5px; color: var(--ink3); font-weight: 600; }
+.kpi-val {
+  font-family: "Bricolage Grotesque", Inter, sans-serif;
+  font-size: 19px; font-weight: 800; letter-spacing: -.03em; margin: 2px 0;
+}
+.kpi-delta {
+  display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 700;
+  padding: 1px 6px; border-radius: 999px; background: var(--ok-bg); color: var(--ok-fg);
+}
+.kpi-delta.warn { background: var(--warn-bg); color: var(--warn-fg); }
+
+/* Tabs inside Interactive UI */
+.mini-tabs {
+  display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px;
+  background: var(--surface2); align-self: flex-start;
+}
+.mini-tab {
+  padding: 4px 9px; border-radius: 7px; font-size: 11px; font-weight: 650; color: var(--ink3);
+  transition: background .2s, color .2s;
+}
+.mini-tab.active { background: var(--surface-elevated); color: var(--ink); box-shadow: 0 2px 6px rgba(0,0,0,.1); }
+
+/* Interactive Bar Chart */
+.chart-box {
+  position: relative; padding: 10px 8px 4px; border-radius: 13px;
+  background: var(--surface2); border: 1px solid var(--border);
+}
+.chart-bars {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 8px; height: 96px; padding: 6px 6px 0;
+}
+.bar-col {
+  flex: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; height: 100%;
+  justify-content: flex-end; position: relative; cursor: pointer;
+}
+.bar-fill {
+  width: 100%; max-width: 30px; border-radius: 8px 8px 4px 4px;
+  background: linear-gradient(180deg, var(--blue), #6D8BFF);
+  transition: height .55s var(--spring), transform .25s var(--spring), filter .2s;
+  position: relative;
+}
+.bar-col:hover .bar-fill { transform: scaleY(1.06) translateY(-2px); filter: brightness(1.12); }
+.bar-col.peak .bar-fill { background: linear-gradient(180deg, var(--tomato), #FF825C); }
+.bar-tip {
+  position: absolute; top: -22px; left: 50%; transform: translateX(-50%) scale(.85);
+  background: var(--inv-bg); color: var(--inv-ink); padding: 2px 6px; border-radius: 6px;
+  font-size: 10px; font-weight: 700; white-space: nowrap; opacity: 0; pointer-events: none;
+  transition: opacity .18s, transform .25s var(--spring);
+}
+.bar-col:hover .bar-tip { opacity: 1; transform: translateX(-50%) scale(1); }
+.bar-lbl { font-size: 10px; color: var(--ink3); font-weight: 600; }
+
+/* Interactive ROI Slider Simulator */
+.sim-box {
+  padding: 10px 11px; border-radius: 13px; background: var(--surface2);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px;
+}
+.sim-row { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; }
+.sim-slider { width: 100%; accent-color: var(--blue); cursor: pointer; }
+.sim-out {
+  font-family: "Bricolage Grotesque", Inter, sans-serif; font-weight: 800; font-size: 15px; color: var(--blue);
+}
+
+/* Comparison Table & Timeline */
+.cmp-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.cmp-table th, .cmp-table td {
+  padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--border);
+}
+.cmp-table th { font-size: 10.5px; color: var(--ink3); font-weight: 700; text-transform: uppercase; }
+.cmp-table tr.hl { background: var(--ok-bg); }
+.cmp-table tr.hl td:first-child { font-weight: 750; }
+.tl-item {
+  display: flex; gap: 10px; padding: 7px 9px; border-radius: 11px; cursor: pointer;
+  background: var(--surface2); border: 1px solid transparent;
+  transition: border-color .2s, transform .25s var(--spring);
+}
+.tl-item:hover { border-color: var(--border-strong); transform: translateX(2px); }
+.tl-item.open { border-color: var(--blue); background: var(--surface); }
+.tl-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 4px; flex: none; }
+.tl-detail { font-size: 11.5px; color: var(--ink3); margin-top: 4px; display: none; }
+.tl-item.open .tl-detail { display: block; }
+
+/* Build Pipeline Steps (L2 App Generation) */
+.pipe-steps { display: flex; flex-direction: column; gap: 6px; }
+.pipe-step {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 11px;
+  background: var(--surface2); font-size: 12px; font-weight: 550;
+  animation: msgIn .35s var(--spring) both;
+}
+.pipe-pill {
+  font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  background: var(--ok-bg); color: var(--ok-fg); margin-left: auto;
+}
+
+/* Chat Input + Cursor-style Dynamic Suggestions */
+.chat-foot {
+  padding: 10px 12px 12px; border-top: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 7px; flex: none;
+  background: var(--surface);
+}
+.suggest-row {
+  display: flex; flex-wrap: wrap; gap: 5px;
+}
+.sug-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  background: var(--surface2); color: var(--ink2); border: 1px solid var(--border);
+  transition: transform .25s var(--spring), background .2s, color .2s;
+}
+.sug-pill:hover { background: var(--inv-bg); color: var(--inv-ink); transform: translateY(-1px); }
+.input-shell {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 6px 6px 13px; border-radius: 999px;
+  background: var(--surface2); border: 1.5px solid var(--border-strong);
+  transition: border-color .2s, box-shadow .2s;
+}
+.input-shell:focus-within {
+  border-color: var(--ink); box-shadow: 0 0 0 3px rgba(61, 99, 255, 0.14);
+}
+.input-shell input {
+  flex: 1; border: none; outline: none; background: transparent; font-size: 13px;
+}
+.send-btn {
+  width: 30px; height: 30px; border-radius: 50%;
+  background: var(--inv-bg); color: var(--inv-ink);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform .3s var(--spring);
+}
+.send-btn:hover { transform: scale(1.08); }
+.send-btn:active { transform: scale(.92); }
+
+/* =====================================================================
+   Desktop Workspace Layer (Floating Cards + Spatial Master-Detail)
+   ===================================================================== */
+#desktop-layer {
+  position: absolute; inset: 0; pointer-events: none; z-index: 200;
+}
+#connector-svg {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 210;
+}
+
+.fcard {
+  position: absolute; pointer-events: auto;
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 22px; overflow: hidden;
+  backdrop-filter: var(--backdrop); -webkit-backdrop-filter: var(--backdrop);
+  box-shadow: var(--card-shadow);
+  transition:
+    left .48s var(--glide), top .48s var(--glide),
+    width .42s var(--glide), height .42s var(--glide),
+    transform .48s var(--spring), opacity .3s var(--out),
+    background .35s, border-color .35s;
+  will-change: left, top, transform;
+}
+.fcard.dragging {
+  transition: transform .22s var(--spring), box-shadow .2s !important;
+  box-shadow: 0 34px 68px -18px rgba(0,0,0,.62), 0 0 0 2px rgba(255,255,255,.35);
+  z-index: 480 !important;
+}
+.fcard.stitched-out {
+  opacity: 0; transform: scale(.86) !important; pointer-events: none;
+}
+
+/* Card Tone Header */
+.fcard-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 13px 11px; cursor: grab; user-select: none; flex: none;
+  background: var(--tone, var(--lilac)); color: var(--on, #17151C);
+  position: relative;
+}
+html[data-theme="glass"] .fcard-head {
+  background: color-mix(in srgb, var(--tone, var(--lilac)) 84%, transparent);
+}
+.fcard-head:active { cursor: grabbing; }
+.fcard-head-l { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.grip {
+  display: grid; grid-template-columns: repeat(2, 3px); gap: 3px; opacity: .55; flex: none;
+}
+.grip i { display: block; width: 3px; height: 3px; border-radius: 50%; background: currentColor; }
+.fcard-title {
+  font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif;
+  font-weight: 800; font-size: 16px; letter-spacing: -.02em; line-height: 1.05;
+}
+.fcard-cap {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 10.5px; opacity: .76; margin-top: 2px;
+  display: flex; align-items: center; gap: 5px;
+}
+.l2-pill {
+  font-family: Inter, sans-serif; font-size: 9.5px; font-weight: 800; white-space: nowrap;
+  padding: 1px 6px; border-radius: 999px;
+  background: rgba(0,0,0,.18); color: currentColor;
+}
+.head-actions { display: flex; align-items: center; gap: 3px; }
+.head-btn {
+  width: 28px; height: 28px; border-radius: 8px; font-size: 14px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: currentColor; opacity: .82;
+  transition: background .18s, opacity .18s, transform .25s var(--spring);
+}
+.head-btn:hover { background: rgba(0,0,0,.13); opacity: 1; transform: scale(1.08); }
+
+.fcard-body {
+  flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 9px;
+}
+.fcard-body::-webkit-scrollbar { width: 4px; }
+.fcard-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+
+/* Card Internal UI Primitives */
+.card-input-row { display: flex; gap: 6px; }
+.card-input {
+  flex: 1; padding: 8px 11px; border-radius: 12px; border: 1px solid var(--border);
+  background: var(--surface2); font-size: 12.5px; outline: none;
+  transition: border-color .2s, background .2s;
+}
+.card-input:focus { border-color: var(--ink); background: var(--surface-elevated); }
+.card-add-btn {
+  padding: 0 12px; border-radius: 12px; background: var(--inv-bg); color: var(--inv-ink);
+  font-weight: 700; font-size: 12px; transition: transform .25s var(--spring);
+}
+.card-add-btn:hover { transform: scale(1.04); }
+
+.list-stack { display: flex; flex-direction: column; gap: 6px; }
+.list-row {
+  display: flex; align-items: center; gap: 9px; padding: 9px 10px;
+  border-radius: 13px; background: var(--surface2); border: 1.5px solid transparent;
+  cursor: pointer; position: relative;
+  transition: transform .28s var(--spring), border-color .2s, background .2s, box-shadow .2s;
+}
+.list-row:hover {
+  background: var(--surface3); transform: translateX(2px);
+}
+.list-row.selected {
+  background: var(--surface-elevated);
+  border-color: var(--tone, var(--blue));
+  box-shadow: 0 6px 16px -8px rgba(0,0,0,.25);
+}
+.list-row.selected::after {
+  content: ""; position: absolute; right: -5px; top: 50%; transform: translateY(-50%);
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--tone, var(--blue));
+  box-shadow: 0 0 0 3px var(--surface);
+}
+.row-check {
+  width: 18px; height: 18px; border-radius: 6px; border: 2px solid var(--ink3);
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  transition: background .2s, border-color .2s, transform .25s var(--spring);
+}
+.row-check.done {
+  background: var(--mint); border-color: var(--mint); color: #17151C;
+  transform: scale(1.06);
+}
+.row-main { flex: 1; min-width: 0; }
+.row-title { font-weight: 600; font-size: 12.8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-title.done { text-decoration: line-through; opacity: .55; }
+.row-meta { font-size: 11px; color: var(--ink3); display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+.row-tag {
+  padding: 1px 6px; border-radius: 6px; font-size: 10px; font-weight: 650;
+  background: var(--surface); border: 1px solid var(--border); color: var(--ink2);
+}
+.row-chev { font-size: 12px; color: var(--ink3); opacity: .6; transition: transform .25s var(--spring); }
+.list-row:hover .row-chev, .list-row.selected .row-chev { opacity: 1; transform: translateX(2px); }
+
+/* Mobile-First Hint Footer inside Card */
+.mobile-hint {
+  margin-top: auto; padding-top: 6px; border-top: 1px dashed var(--border);
+  font-size: 11px; color: var(--ink3); display: flex; align-items: center; justify-content: space-between;
+}
+
+/* =====================================================================
+   Paradigm B: Spatial Horizontal Master-Detail Sidecar Card
+   ===================================================================== */
+.detail-card {
+  position: absolute; pointer-events: auto; z-index: 495;
+  width: 336px; min-height: 330px; max-height: 440px;
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1.5px solid var(--tone, var(--blue));
+  border-radius: 22px; overflow: hidden;
+  backdrop-filter: var(--backdrop); -webkit-backdrop-filter: var(--backdrop);
+  box-shadow: var(--card-shadow);
+  animation: unfoldRight .44s var(--spring) both;
+  transition: left .42s var(--glide), top .42s var(--glide), background .35s;
+}
+.detail-card.from-left { animation: unfoldLeft .44s var(--spring) both; }
+@keyframes unfoldRight {
+  from { opacity: 0; transform: translateX(-28px) scale(.94); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes unfoldLeft {
+  from { opacity: 0; transform: translateX(28px) scale(.94); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+.detail-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 11px 13px; border-bottom: 1px solid var(--border);
+  background: var(--surface2);
+}
+.detail-crumb {
+  display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; color: var(--ink2);
+}
+.detail-crumb .cd { width: 8px; height: 8px; border-radius: 50%; background: var(--tone, var(--blue)); }
+.detail-body {
+  flex: 1; overflow-y: auto; padding: 13px 14px; display: flex; flex-direction: column; gap: 10px;
+  animation: contentSwap .26s var(--out);
+}
+@keyframes contentSwap {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.detail-title-input {
+  width: 100%; border: none; outline: none; background: transparent;
+  font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif;
+  font-size: 17px; font-weight: 800; letter-spacing: -.02em; color: var(--ink);
+}
+.detail-textarea {
+  width: 100%; min-height: 116px; resize: none; border: 1px solid var(--border);
+  border-radius: 13px; padding: 10px 11px; background: var(--surface2);
+  font-size: 12.5px; line-height: 1.55; outline: none; color: var(--ink);
+}
+.detail-textarea:focus { border-color: var(--ink); background: var(--surface-elevated); }
+.detail-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.meta-chip {
+  padding: 7px 10px; border-radius: 11px; background: var(--surface2); border: 1px solid var(--border);
+}
+.meta-chip .k { font-size: 10px; color: var(--ink3); text-transform: uppercase; font-weight: 700; }
+.meta-chip .v { font-size: 12.5px; font-weight: 700; margin-top: 2px; }
+.ref-link-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px;
+  border-radius: 11px; background: var(--run-bg); color: var(--run-fg);
+  font-size: 11.5px; font-weight: 700; align-self: flex-start;
+  transition: transform .25s var(--spring);
+}
+.ref-link-btn:hover { transform: translateX(3px); }
+
+/* =====================================================================
+   Paradigm A: Unified Bento Board Overlay (1 Single GPU Surface!)
+   ===================================================================== */
+#board-shell {
+  position: fixed; top: 68px; left: 460px; right: 20px; bottom: 20px; z-index: 350;
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 26px;
+  backdrop-filter: var(--backdrop); -webkit-backdrop-filter: var(--backdrop);
+  box-shadow: var(--card-shadow); overflow: hidden;
+  opacity: 0; transform: scale(.92); pointer-events: none;
+  transition: opacity .36s var(--out), transform .46s var(--spring), left .4s var(--glide), background .35s;
+}
+#board-shell.chat-closed { left: 20px; }
+#board-shell.open { opacity: 1; transform: scale(1); pointer-events: auto; }
+
+.board-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 13px 18px; border-bottom: 1px solid var(--border);
+  background: var(--surface2); flex: none;
+}
+.board-top-l { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.board-title {
+  font-family: "Bricolage Grotesque", Inter, "PingFang SC", sans-serif;
+  font-size: 17px; font-weight: 800; letter-spacing: -.02em;
+}
+.mem-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: var(--ok-bg); color: var(--ok-fg);
+}
+.board-split-btn {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: none;
+  padding: 6px 13px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--inv-bg); color: var(--inv-ink);
+  transition: transform .28s var(--spring);
+}
+.board-split-btn:hover { transform: scale(1.04); }
+
+.bento-grid {
+  flex: 1; overflow-y: auto; padding: 14px 16px 86px;
+  display: grid; grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: max-content; gap: 14px;
+  align-content: start;
+}
+.bento-tile {
+  display: flex; flex-direction: column;
+  background: var(--surface-elevated); border: 1px solid var(--border);
+  border-radius: 20px; overflow: hidden;
+  box-shadow: 0 10px 26px -14px rgba(0,0,0,.22);
+  animation: tileSnap .48s var(--spring) both;
+  transition: transform .28s var(--spring), border-color .2s;
+}
+.bento-tile:hover { border-color: var(--border-strong); }
+.bento-tile .fcard-body { flex: 0 0 auto; overflow: visible; }
+.bento-tile.auto-hydrated {
+  border-style: dashed; border-color: var(--lilac);
+}
+@keyframes tileSnap {
+  from { opacity: 0; transform: scale(.9) translateY(14px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* Blueprint Origin Minimap & Slot Badges */
+.bp-minimap {
+  width: 24px; height: 18px; flex: none; opacity: .92;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.assemble-btn {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex: none;
+  padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 750;
+  background: rgba(23, 21, 28, 0.16); color: currentColor;
+  transition: background .18s, transform .25s var(--spring);
+}
+.assemble-btn:hover { background: rgba(23, 21, 28, 0.28); transform: scale(1.04); }
+.slot-status {
+  font-family: Inter, sans-serif; font-size: 10px; font-weight: 750; white-space: nowrap;
+  padding: 2px 7px; border-radius: 999px;
+}
+.slot-status.from-desk { background: rgba(255,255,255,.24); color: currentColor; }
+.slot-status.hydrated { background: rgba(23,21,28,.22); color: currentColor; }
+.slot-coord {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 10px; opacity: .78; white-space: nowrap;
+}
+.detach-slot-btn {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex: none;
+  padding: 4px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+  background: rgba(255,255,255,.22); color: currentColor;
+  transition: background .18s, transform .25s var(--spring);
+}
+.detach-slot-btn:hover { background: rgba(255,255,255,.36); transform: scale(1.05); }
+
+/* Ops Console Funnel & Alerts Widgets */
+.funnel-list { display: flex; flex-direction: column; gap: 8px; }
+.funnel-row { display: flex; flex-direction: column; gap: 4px; }
+.funnel-top { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 650; }
+.funnel-bar-bg { height: 10px; border-radius: 99px; background: var(--surface2); overflow: hidden; }
+.funnel-bar-fill { height: 100%; border-radius: 99px; transition: width .6s var(--spring); }
+.alert-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.alert-table th, .alert-table td { padding: 7px 9px; text-align: left; border-bottom: 1px solid var(--border); }
+.alert-table th { font-size: 10.5px; color: var(--ink3); font-weight: 700; }
+.sev-pill { font-size: 10px; font-weight: 750; padding: 2px 7px; border-radius: 999px; }
+.sev-p0 { background: #FFE1D9; color: #A3260B; }
+.sev-p1 { background: var(--warn-bg); color: var(--warn-fg); }
+.sev-ok { background: var(--ok-bg); color: var(--ok-fg); }
+.nav-sep { width: 1px; height: 16px; background: var(--border-strong); margin: 0 2px; }
+
+/* =====================================================================
+   L2 Self-Built Ledger App Widgets (Budget Bar + Category Donut)
+   ===================================================================== */
+.ledger-summary {
+  display: flex; align-items: center; gap: 12px; padding: 10px 11px;
+  border-radius: 14px; background: var(--surface2); border: 1px solid var(--border);
+}
+.donut-wrap { width: 54px; height: 54px; flex: none; position: relative; }
+.donut-center {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-family: "Bricolage Grotesque", sans-serif; font-size: 11px; font-weight: 800;
+}
+.budget-bar { height: 7px; border-radius: 99px; background: var(--surface3); overflow: hidden; margin-top: 6px; }
+.budget-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--mint), var(--teal)); transition: width .5s var(--spring); }
+
+/* =====================================================================
+   Bottom-Right Floating Ball + Petals Plugin Launcher
+   ===================================================================== */
+.fab-wrap {
+  position: fixed; right: 22px; bottom: 22px; z-index: 620;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 9px;
+}
+.petals {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 7px;
+  pointer-events: none;
+}
+.petal {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 13px; border-radius: 999px;
+  background: var(--chrome-bg); border: 1px solid var(--chrome-border);
+  backdrop-filter: var(--backdrop); -webkit-backdrop-filter: var(--backdrop);
+  box-shadow: 0 10px 24px -10px rgba(0,0,0,.38);
+  font-size: 12.5px; font-weight: 650; color: var(--ink);
+  opacity: 0; transform: translateY(14px) scale(.88);
+  transition: opacity .22s var(--out), transform .38s var(--spring);
+  pointer-events: none;
+}
+.petals.open .petal {
+  opacity: 1; transform: translateY(0) scale(1); pointer-events: auto;
+}
+.petal:hover { transform: translateX(-4px) scale(1.03) !important; }
+.petal .p-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.petal .p-tag {
+  font-size: 9.5px; font-weight: 800; padding: 1px 6px; border-radius: 999px;
+  background: var(--run-bg); color: var(--run-fg);
+}
+
+.fab-row { display: flex; align-items: center; gap: 10px; }
+.fab-chat-btn {
+  height: 44px; padding: 0 15px; border-radius: 999px;
+  background: var(--chrome-bg); border: 1px solid var(--chrome-border);
+  backdrop-filter: var(--backdrop); -webkit-backdrop-filter: var(--backdrop);
+  box-shadow: 0 12px 28px -10px rgba(0,0,0,.45);
+  display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 700;
+  transition: transform .3s var(--spring);
+}
+.fab-chat-btn:hover { transform: translateY(-2px); }
+.fab-ball {
+  width: 54px; height: 54px; border-radius: 50%;
+  background: var(--inv-bg);
+  box-shadow: 0 14px 34px -10px rgba(0,0,0,.62), 0 0 0 2px rgba(255,255,255,.16);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform .4s var(--spring);
+}
+.fab-ball:hover { transform: scale(1.08); }
+.fab-ball:hover .mark { gap: 6.5px; }
+.fab-ball:active { transform: scale(.93); }
+
+/* Toast notification */
+#toast {
+  position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%) translateY(20px);
+  z-index: 800; padding: 9px 16px; border-radius: 999px;
+  background: var(--inv-bg); color: var(--inv-ink);
+  font-size: 12.5px; font-weight: 650;
+  box-shadow: 0 16px 36px -10px rgba(0,0,0,.55);
+  opacity: 0; pointer-events: none;
+  transition: opacity .25s, transform .38s var(--spring);
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* Tone helpers */
+.tone-tomato { --tone: var(--tomato); --on: #17151C; }
+.tone-sun    { --tone: var(--sun); --on: #17151C; }
+.tone-blue   { --tone: var(--blue); --on: #FFFFFF; }
+.tone-mint   { --tone: var(--mint); --on: #17151C; }
+.tone-lilac  { --tone: var(--lilac); --on: #17151C; }
+.tone-teal   { --tone: var(--teal); --on: #FFFFFF; }
+.tone-pink   { --tone: var(--pink); --on: #17151C; }
+</style>
+</head>
+<body>
+<div id="stage">
+
+  <!-- ===================== TOP FLOATING BAR ===================== -->
+  <header class="topbar">
+    <div class="pill-bar brand-pill">
+      <span class="mark" id="top-mark"><i></i><i></i><i></i><i></i></span>
+      <span class="brand-name disp">Agent Lite V5</span>
+      <span class="engine-badge"><span class="engine-dot"></span>pi-go · In-Process</span>
+    </div>
+
+    <!-- Layout Switcher + Paradigm A Blueprint Assembly -->
+    <nav class="pill-bar" aria-label="Layout modes">
+      <button class="seg-btn active" data-layout="free" onclick="setLayout('free')">Free</button>
+      <button class="seg-btn" data-layout="tidy" onclick="setLayout('tidy')">Tidy</button>
+      <button class="seg-btn" data-layout="stack" onclick="setLayout('stack')">Stack</button>
+      <button class="seg-btn" data-layout="group" onclick="setLayout('group')">By Group</button>
+      <span class="nav-sep"></span>
+      <button class="seg-btn board-btn" data-layout="board" onclick="assembleBoard('ops-console')">
+        <span class="kicon kicon-board">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <rect class="k-part k-tl" x="2" y="2" width="12" height="3.5" rx="1"/>
+            <rect class="k-part k-bl" x="2" y="7" width="7" height="7" rx="1"/>
+            <rect class="k-part k-br" x="10.5" y="7" width="3.5" height="7" rx="1"/>
+          </svg>
+        </span>
+        拼回大页 · 运营后台
+        <span class="tag-new">蓝图</span>
+      </button>
+    </nav>
+
+    <!-- 3-Theme Switcher -->
+    <div class="pill-bar" aria-label="Theme switcher">
+      <button class="seg-btn active" data-theme-btn="paper" onclick="setTheme('paper')">
+        <span class="theme-dot t-paper"></span>暖纸质
+      </button>
+      <button class="seg-btn" data-theme-btn="dark" onclick="setTheme('dark')">
+        <span class="theme-dot t-dark"></span>暗黑
+      </button>
+      <button class="seg-btn" data-theme-btn="glass" onclick="setTheme('glass')">
+        <span class="theme-dot t-glass"></span>玻璃拟态
+      </button>
+    </div>
+  </header>
+
+  <!-- ===================== LEFT CHAT PANEL ===================== -->
+  <aside class="chat-panel" id="chat-panel">
+    <div class="chat-head">
+      <div class="chat-head-l">
+        <span class="mark" id="chat-mark"><i></i><i></i><i></i><i></i></span>
+        <div>
+          <div class="chat-title disp">Agent Lite</div>
+          <div class="chat-sub" id="chat-status">Ready · DeepSeek V4 Flash · Interactive UI v2</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:4px">
+        <button class="icon-btn" title="重置演示" onclick="resetDemo()">↺</button>
+        <button class="icon-btn" title="收起对话面板" onclick="toggleChat(false)">✕</button>
+      </div>
+    </div>
+
+    <!-- 1-click Wow Scenarios -->
+    <div class="scenario-strip">
+      <button class="sc-chip" onclick="runScenario('board')">
+        <span class="dot" style="background:var(--blue)"></span>🧩 拼回「运营增长后台」大页
+      </button>
+      <button class="sc-chip" onclick="runScenario('buildApp')">
+        <span class="dot" style="background:var(--mint)"></span>✨ 一句话自建 L2 记账App
+      </button>
+      <button class="sc-chip" onclick="runScenario('kpi')">
+        <span class="dot" style="background:var(--lilac)"></span>📊 静态交互卡 · Q4复盘
+      </button>
+      <button class="sc-chip" onclick="runScenario('compare')">
+        <span class="dot" style="background:var(--tomato)"></span>⚖️ 方案对比 + 时间线
+      </button>
+    </div>
+
+    <div class="chat-feed" id="chat-feed"></div>
+
+    <div class="chat-foot">
+      <div class="suggest-row" id="suggest-row"></div>
+      <div class="input-shell">
+        <input id="chat-input" type="text" placeholder="试试输入「记账」「复盘」「拼接」或点击上方演练…" oninput="renderSuggestions()" onkeydown="if(event.key==='Enter') sendUserInput()">
+        <button class="send-btn" onclick="sendUserInput()" title="发送">↑</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ===================== DESKTOP FLOATING CARDS LAYER ===================== -->
+  <main id="desktop-layer">
+    <svg id="connector-svg"></svg>
+    <div id="cards-root"></div>
+    <div id="detail-root"></div>
+  </main>
+
+  <!-- ===================== PARADIGM A: BLUEPRINT-ORIGINATED FULL PAGE ===================== -->
+  <section id="board-shell" aria-label="Blueprint Board">
+    <div class="board-top">
+      <div class="board-top-l">
+        <span class="kicon kicon-board" style="color:var(--blue)">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <rect x="2" y="2" width="12" height="3.5" rx="1"/>
+            <rect x="2" y="7" width="7" height="7" rx="1"/>
+            <rect x="10.5" y="7" width="3.5" height="7" rx="1"/>
+          </svg>
+        </span>
+        <span class="board-title" id="board-title">运营增长后台 · 完整大页</span>
+        <span class="mem-pill" id="board-mem-pill">● 同源 4 槽位精确归位 · 1 GPU Surface</span>
+        <span style="font-size:11px;color:var(--ink3)" id="board-scope-note">独立卡片 Todos / Notes 保持解耦，不乱入此大页</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="board-split-btn" onclick="setLayout('free')">✦ 拆回桌面碎片态</button>
+      </div>
+    </div>
+    <div class="bento-grid" id="bento-grid"></div>
+  </section>
+
+  <!-- ===================== BOTTOM-RIGHT FLOATING BALL & PETALS ===================== -->
+  <div class="fab-wrap">
+    <div class="petals" id="petals"></div>
+    <div class="fab-row">
+      <button class="fab-chat-btn" id="fab-chat-toggle" onclick="toggleChat()">
+        <span class="kicon kicon-spark" style="color:var(--blue)">
+          <svg viewBox="0 0 16 16" fill="currentColor">
+            <path class="k-part k-star" d="M8 1.2L9.7 6.3L14.8 8L9.7 9.7L8 14.8L6.3 9.7L1.2 8L6.3 6.3Z"/>
+          </svg>
+        </span>
+        <span id="fab-chat-label">收起对话</span>
+      </button>
+      <button class="fab-ball" onclick="togglePetals()" title="打开插件菜单 (Built-in + L2 自建 App)">
+        <span class="mark lg"><i></i><i></i><i></i><i></i></span>
+      </button>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+</div>
+
+<script>
+/* =====================================================================
+   State & Mock Data (Built-in First-Party Plugins + Dynamic L2 Plugins)
+   ===================================================================== */
+/* =====================================================================
+   Paradigm A: Pre-designed Page Blueprints (创建之初即定义大页与槽位)
+   Only fragments declared in a board's slots[] can assemble into that board!
+   ===================================================================== */
+const BOARDS = {
+  'ops-console': {
+    id: 'ops-console',
+    title: '运营增长后台',
+    subtitle: 'ops-console · 12 列预设计大页蓝图',
+    slots: [
+      { id: 'ops-kpi',    cap: 'ops:kpi',    title: '核心指标概览',   tone: 'blue',   col: '1 / 13', row: '1', coord: '1–12列 · R1', region: 'top',   w: 386, h: 204 },
+      { id: 'ops-trend',  cap: 'ops:trend',  title: '增长趋势与推演', tone: 'lilac',  col: '1 / 8',  row: '2', coord: '1–7列 · R2',  region: 'left',  w: 386, h: 376 },
+      { id: 'ops-funnel', cap: 'ops:funnel', title: '渠道转化漏斗',   tone: 'teal',   col: '8 / 13', row: '2', coord: '8–12列 · R2', region: 'right', w: 376, h: 348 },
+      { id: 'ops-alerts', cap: 'ops:alerts', title: '异常工单队列',   tone: 'tomato', col: '1 / 13', row: '3', coord: '1–12列 · R3', region: 'bot',   w: 400, h: 290 },
+    ],
+  },
+};
+
+function findBlueprintSlot(cardId) {
+  for (const board of Object.values(BOARDS)) {
+    const slot = board.slots.find(s => s.id === cardId);
+    if (slot) return { board, slot };
+  }
+  return null;
+}
+
+function renderMinimap(region) {
+  const fill = (r) => r === region ? 'currentColor' : 'none';
+  const op = (r) => r === region ? '0.95' : '0.42';
+  return `<span class="bp-minimap" title="此碎片来自「运营增长后台」预设计大页的固定槽位">
+    <svg width="24" height="18" viewBox="0 0 24 18" fill="none" stroke="currentColor" stroke-width="1.3">
+      <rect x="1" y="1" width="22" height="3.8" rx="1" fill="${fill('top')}" opacity="${op('top')}"/>
+      <rect x="1" y="6.4" width="13.5" height="5.4" rx="1" fill="${fill('left')}" opacity="${op('left')}"/>
+      <rect x="16" y="6.4" width="7" height="5.4" rx="1" fill="${fill('right')}" opacity="${op('right')}"/>
+      <rect x="1" y="13.2" width="22" height="3.8" rx="1" fill="${fill('bot')}" opacity="${op('bot')}"/>
+    </svg>
+  </span>`;
+}
+
+const state = {
+  theme: 'paper',
+  layout: 'free', // free | tidy | stack | group | board
+  activeBoardId: null, // which pre-designed blueprint is currently assembled
+  chatOpen: true,
+  petalsOpen: false,
+  topZ: 240,
+  // Active Paradigm B horizontal detail expansion
+  activeDetail: null, // { cardId, itemId, detached: false }
+  detachedDetails: [],
+  // Live card instances on desktop
+  cards: [],
+  // Plugins catalog (built-in + blueprint fragments + newly built L2 apps)
+  plugins: [
+    { id: 'todo', cap: 'todo:list', name: 'Todos', tone: 'tomato', kind: 'builtin', open: true },
+    { id: 'note', cap: 'note:list', name: 'Notes', tone: 'sun', kind: 'builtin', open: true },
+    { id: 'reminder', cap: 'reminder:list', name: 'Reminders', tone: 'blue', kind: 'builtin', open: false },
+    { id: 'ops-kpi', cap: 'ops:kpi', name: '运营指标 (大页碎片 1/4)', tone: 'blue', kind: 'blueprint', boardId: 'ops-console', open: true },
+    { id: 'ops-trend', cap: 'ops:trend', name: '增长趋势 (大页碎片 2/4)', tone: 'lilac', kind: 'blueprint', boardId: 'ops-console', open: true },
+  ],
+  // Built-in plugin stores
+  todos: [
+    { id: 't1', title: '完成 pi-go 进程内嵌入验收', due: '今天 14:00', tag: '核心', done: false, note: '通过 pkg/sdk + InMemoryMCPServers 直接替换 Node.js Pi RPC 子进程，实测内存降到 <10MB。', priority: 'P0' },
+    { id: 't2', title: '打磨 V5 原型三套皮肤（暖纸/暗黑/玻璃）', due: '今天 18:00', tag: '设计', done: true, note: '保持暖纸质作为默认视觉，同时开放暗黑墨纸和磨砂玻璃拟态。', priority: 'P1' },
+    { id: 't3', title: '编写 agent-lite-design 内置审美 Skill', due: '明天', tag: 'Skill', done: false, note: '约束单卡信息密度、字号层级、语义色块规范，避免 LLM 输出拼贴感界面。', priority: 'P1' },
+    { id: 't4', title: '验证 PocketBase 按需拉起与自动建表', due: '周四', tag: 'L2', done: false, note: '空闲零内存占用，打开 L2 自建插件时按需启动本地实例并读取 schema.pb.json。', priority: 'P2' },
+  ],
+  notes: [
+    { id: 'n1', title: 'Agent Lite V5 空间交互灵感', updated: '10 分钟前', tag: '产品', ref: 't1', body: '传统 Web 后台信息过载，而手机 App 点详情又会覆盖列表。\n\nAgent Lite 的解法：\n1. 平时打碎成按需悬浮卡片，需要全局时一键拼成 Board 大页；\n2. 列表卡保持手机精致比例，点击条目直接向右滑出关联详情卡，兼顾颜值与多栏办公效率。' },
+    { id: 'n2', title: 'MyGo 组件库选型备忘', updated: '1 小时前', tag: '技术', ref: 't3', body: '• onevra：唯一对齐 mygo v0.10.0，直接复用 Markdown / 代码高亮 / Charts。\n• kubai-icons：精选悬停微动效图标提升情绪价值。\n• 原则：给 Agent 用的组件库要少而精，统一 Token 覆盖。' },
+    { id: 'n3', title: 'OpenLoop → Native 迁移要点', updated: '昨天', tag: '架构', ref: 't4', body: '把 OpenLoop 的命名寻址 (pkg:component)、Skill 即文档、可视化路由矩阵和 PocketBase 后端搬进纯 Go 原生体系，彻底告别 iframe 和 Node 内存负担。' },
+  ],
+  reminders: [
+    { id: 'r1', title: '下午 3 点与团队评审 V5 原型', time: '15:00', tag: '会议', note: '重点演示：① 静态数据 Interactive UI 撕出桌面 ② Board 一键拼接 ③ 仿手机横向联动展开 ④ L2 轻记账 App 秒级生成。' },
+    { id: 'r2', title: '检查 pi-go DeepSeek Cache 命中率', time: '17:30', tag: '评测', note: '对比 codemode deferred 模式下多轮工具调用的 Prompt Cache 命中表现。' },
+  ],
+  // L2 Self-Built App Data (PocketBase collection: expenses)
+  ledger: {
+    budget: 3500,
+    filter: '全部',
+    items: [
+      { id: 'e1', title: 'Blue Bottle 手冲拿铁', amount: 46, cat: '餐饮', date: '今天 09:15', note: '工作晨间提神，使用公司楼下会员券。' },
+      { id: 'e2', title: 'DeepSeek API 充值', amount: 200, cat: '效率工具', date: '昨天', note: '用于 pi-go 与 Agent Lite V5 日常研发与评测。' },
+      { id: 'e3', title: '周末山野徒步装备', amount: 428, cat: '生活', date: '11-30', note: '轻量防风外套 + 折叠登山杖，情绪价值拉满。' },
+      { id: 'e4', title: '日料工作午餐', amount: 138, cat: '餐饮', date: '11-29', note: '和设计同学聊暖纸质与玻璃拟态细节。' },
+    ]
+  },
+  // Interactive UI widget state
+  kpiMetric: 'rev',
+  simGrowth: 38,
+  cmpTab: 'perf',
+  openTimeline: 1,
+};
+
+/* =====================================================================
+   Init & Seed Default Cards
+   ===================================================================== */
+function init() {
+  const vw = window.innerWidth;
+  const startX = Math.max(464, Math.min(476, vw - 770));
+  state.cards = [
+    // Paradigm B: independent mobile-style Master-Detail cards (NOT part of ops-console!)
+    { id: 'todo', cap: 'todo:list', title: 'Todos', tone: 'tomato', kind: 'builtin', x: startX, y: 84, w: 326, h: 410, rot: 0, z: 220 },
+    { id: 'note', cap: 'note:list', title: 'Notes', tone: 'sun', kind: 'builtin', x: startX, y: 514, w: 326, h: 318, rot: 0, z: 221 },
+    // Paradigm A: 2 of 4 fragments torn off from pre-designed "运营增长后台" (ops-console) blueprint
+    { id: 'ops-kpi', cap: 'ops:kpi', title: '核心指标概览', tone: 'blue', kind: 'blueprint', boardId: 'ops-console', x: startX + 352, y: 84, w: 386, h: 204, rot: 0, z: 222 },
+    { id: 'ops-trend', cap: 'ops:trend', title: '增长趋势与推演', tone: 'lilac', kind: 'blueprint', boardId: 'ops-console', x: startX + 352, y: 308, w: 386, h: 376, rot: 0, z: 223 },
+  ];
+  renderAll();
+  seedWelcomeChat();
+  renderSuggestions();
+  window.addEventListener('resize', () => {
+    if (state.layout !== 'free' && state.layout !== 'board') applyLayoutCoords();
+    updateDetailPosition();
+    drawConnector();
+  });
+}
+
+function resetDemo() {
+  state.activeDetail = null;
+  state.activeBoardId = null;
+  state.detachedDetails = [];
+  state.plugins = state.plugins.filter(p => p.kind !== 'l2');
+  state.layout = 'free';
+  document.getElementById('board-shell').classList.remove('open');
+  document.querySelectorAll('[data-layout]').forEach(b => b.classList.toggle('active', b.dataset.layout === 'free'));
+  document.getElementById('chat-feed').innerHTML = '';
+  init();
+  toast('已重置演示工作区');
+}
+
+/* =====================================================================
+   Theme Switcher (Warm Paper / Dark Ink / Frosted Glass)
+   ===================================================================== */
+function setTheme(t) {
+  state.theme = t;
+  document.documentElement.setAttribute('data-theme', t);
+  document.querySelectorAll('[data-theme-btn]').forEach(b => {
+    b.classList.toggle('active', b.dataset.themeBtn === t);
+  });
+  const names = { paper: '暖纸质（默认）', dark: '暗黑墨纸', glass: '轻玻璃拟态' };
+  toast(`已切换主题：${names[t]}`);
+}
+
+/* =====================================================================
+   Layout Switcher (Free / Tidy / Stack / By Group / Board)
+   ===================================================================== */
+function assembleBoard(boardId) {
+  const boardDef = BOARDS[boardId];
+  if (!boardDef) return;
+  state.activeBoardId = boardId;
+  state.layout = 'board';
+  document.querySelectorAll('[data-layout]').forEach(b => {
+    b.classList.toggle('active', b.dataset.layout === 'board');
+  });
+  state.activeDetail = null;
+  renderDetail();
+  const shell = document.getElementById('board-shell');
+  shell.classList.toggle('chat-closed', !state.chatOpen);
+  shell.classList.add('open');
+  renderBoard();
+  // Only cards belonging to this blueprint stitch into the page; unrelated cards stay untouched behind
+  document.querySelectorAll('.fcard').forEach(el => {
+    const cid = el.id.replace('card-', '');
+    const c = state.cards.find(x => x.id === cid);
+    el.classList.toggle('stitched-out', c?.boardId === boardId);
+  });
+  const onDesk = state.cards.filter(c => c.boardId === boardId).length;
+  const hydrated = boardDef.slots.length - onDesk;
+  toast(`🧩 已按预设计蓝图拼回「${boardDef.title}」（${onDesk} 碎片归位 + ${hydrated} 同源补全）`);
+}
+
+function setLayout(mode) {
+  if (mode === 'board') return assembleBoard('ops-console');
+  state.layout = mode;
+  state.activeBoardId = null;
+  document.querySelectorAll('[data-layout]').forEach(b => {
+    b.classList.toggle('active', b.dataset.layout === mode);
+  });
+
+  const board = document.getElementById('board-shell');
+  board.classList.remove('open');
+  document.querySelectorAll('.fcard').forEach(el => el.classList.remove('stitched-out'));
+  applyLayoutCoords();
+  const labels = { free: '自由悬浮模式', tidy: '整齐网格排列', stack: '扇形叠放（拖出自动回正）', group: '等大小斜阶叠放' };
+  toast(`布局切换：${labels[mode]}`);
+}
+
+function applyLayoutCoords() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const leftBound = state.chatOpen ? 464 : 28;
+  const availW = vw - leftBound - 26;
+  const n = state.cards.length;
+  if (!n) return;
+
+  if (state.layout === 'tidy') {
+    const cols = availW >= 700 ? 2 : 1;
+    const cw = Math.min(344, Math.floor((availW - (cols - 1) * 18) / cols));
+    state.cards.forEach((c, i) => {
+      const col = i % cols, row = Math.floor(i / cols);
+      c.w = cw; c.h = 356; c.rot = 0;
+      c.x = leftBound + col * (cw + 18);
+      c.y = 78 + row * (356 + 18);
+      c.z = 220 + i;
+    });
+  } else if (state.layout === 'stack') {
+    const cx = leftBound + Math.max(40, (availW - 320) / 2);
+    const cy = Math.max(106, (vh - 380) / 2);
+    const angles = [-5.5, 0, 5.2, -3.2, 3.8];
+    const offsetsX = [-26, 0, 26, -14, 18];
+    const offsetsY = [10, 0, 12, -8, 6];
+    state.cards.forEach((c, i) => {
+      c.w = 320; c.h = 368;
+      c.x = cx + (offsetsX[i % offsetsX.length]);
+      c.y = cy + (offsetsY[i % offsetsY.length]);
+      c.rot = angles[i % angles.length];
+      c.z = 220 + i;
+    });
+  } else if (state.layout === 'group') {
+    // Uniform-size diagonal staircase cascade (matching user's favorite By Group!)
+    const stepX = 34, stepY = 38;
+    const totalW = 324 + (n - 1) * stepX;
+    const baseX = leftBound + Math.max(24, (availW - totalW) / 2);
+    const baseY = 92;
+    state.cards.forEach((c, i) => {
+      c.w = 324; c.h = 372; c.rot = 0;
+      c.x = baseX + (n - 1 - i) * stepX;
+      c.y = baseY + i * stepY;
+      c.z = 220 + i;
+    });
+  } else if (state.layout === 'free') {
+    state.cards.forEach((c, i) => {
+      c.rot = 0;
+      c.x = Math.max(leftBound, Math.min(vw - c.w - 20, c.x));
+      c.y = Math.max(74, Math.min(vh - 180, c.y));
+    });
+  }
+  syncCardDOMPositions();
+  updateDetailPosition();
+  drawConnector();
+}
+
+function syncCardDOMPositions() {
+  state.cards.forEach(c => {
+    const el = document.getElementById('card-' + c.id);
+    if (!el) return;
+    el.style.left = c.x + 'px';
+    el.style.top = c.y + 'px';
+    el.style.width = c.w + 'px';
+    el.style.height = c.h + 'px';
+    el.style.zIndex = c.z;
+    el.style.transform = `rotate(${c.rot || 0}deg)`;
+  });
+}
+
+/* =====================================================================
+   Render Desktop Floating Cards
+   ===================================================================== */
+function renderAll() {
+  renderCards();
+  renderDetail();
+  renderPetals();
+  if (state.layout === 'board') renderBoard();
+  requestAnimationFrame(drawConnector);
+}
+
+function renderCards() {
+  const root = document.getElementById('cards-root');
+  root.innerHTML = state.cards.map(c => {
+    const bp = findBlueprintSlot(c.id);
+    const stitched = state.layout === 'board' && c.boardId && c.boardId === state.activeBoardId;
+    return `
+    <article class="fcard tone-${c.tone} ${stitched ? 'stitched-out' : ''}"
+      id="card-${c.id}"
+      style="left:${c.x}px;top:${c.y}px;width:${c.w}px;height:${c.h}px;z-index:${c.z};transform:rotate(${c.rot || 0}deg)"
+      onmousedown="bringToFront('${c.id}')">
+      <div class="fcard-head" onmousedown="startDrag(event, '${c.id}')">
+        <div class="fcard-head-l">
+          ${bp ? renderMinimap(bp.slot.region) : '<span class="grip"><i></i><i></i><i></i><i></i><i></i><i></i></span>'}
+          <div style="min-width:0">
+            <div class="fcard-title">${c.title}</div>
+            <div class="fcard-cap">
+              <span>${c.cap}</span>
+              ${bp ? `<span class="l2-pill">${bp.board.title} · ${bp.slot.coord}</span>` : ''}
+              ${c.kind === 'l2' ? '<span class="l2-pill">L2 · PocketBase</span>' : ''}
+              ${c.kind === 'iui' ? '<span class="l2-pill">Pinned UI</span>' : ''}
+            </div>
+          </div>
+        </div>
+        <div class="head-actions" onmousedown="event.stopPropagation()">
+          ${bp ? `<button class="assemble-btn" title="按预设计蓝图拼回「${bp.board.title}」完整大页" onclick="assembleBoard('${bp.board.id}')">🧩 拼回大页</button>` : ''}
+          <button class="head-btn" title="关闭卡片" onclick="closeCard('${c.id}')">✕</button>
+        </div>
+      </div>
+      <div class="fcard-body">${renderCardInner(c)}</div>
+    </article>`;
+  }).join('');
+}
+
+function renderCardInner(c) {
+  if (c.id === 'todo') {
+    const sel = state.activeDetail?.cardId === 'todo' ? state.activeDetail.itemId : null;
+    const openCnt = state.todos.filter(t => !t.done).length;
+    return `
+      <div class="card-input-row">
+        <input class="card-input" id="todo-new-in" placeholder="添加待办，按 Enter…" onkeydown="if(event.key==='Enter') addTodo()">
+        <button class="card-add-btn" onclick="addTodo()">+</button>
+      </div>
+      <div class="list-stack">
+        ${state.todos.map(t => `
+          <div class="list-row ${sel === t.id ? 'selected' : ''}" data-row-key="todo:${t.id}" onclick="openDetail('todo','${t.id}')">
+            <button class="row-check ${t.done ? 'done' : ''}" onclick="event.stopPropagation();toggleTodo('${t.id}')">${t.done ? '✓' : ''}</button>
+            <div class="row-main">
+              <div class="row-title ${t.done ? 'done' : ''}">${esc(t.title)}</div>
+              <div class="row-meta"><span class="row-tag">${t.priority}</span><span>${t.due}</span><span>· ${t.tag}</span></div>
+            </div>
+            <span class="row-chev">›</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="mobile-hint">
+        <span>${openCnt} 项待完成 · 点击任意项横向展开详情</span>
+        <span class="mono">Master-Detail</span>
+      </div>`;
+  }
+
+  if (c.id === 'note') {
+    const sel = state.activeDetail?.cardId === 'note' ? state.activeDetail.itemId : null;
+    return `
+      <div class="list-stack">
+        ${state.notes.map(n => `
+          <div class="list-row ${sel === n.id ? 'selected' : ''}" data-row-key="note:${n.id}" onclick="openDetail('note','${n.id}')">
+            <div class="row-main">
+              <div class="row-title">${esc(n.title)}</div>
+              <div class="row-meta"><span class="row-tag">${n.tag}</span><span>${n.updated}</span></div>
+            </div>
+            <span class="row-chev">›</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="mobile-hint">
+        <span>仿手机列表 · 点选右侧直接展开编辑</span>
+        <span class="mono">${state.notes.length} notes</span>
+      </div>`;
+  }
+
+  if (c.id === 'reminder') {
+    const sel = state.activeDetail?.cardId === 'reminder' ? state.activeDetail.itemId : null;
+    return `
+      <div class="list-stack">
+        ${state.reminders.map(r => `
+          <div class="list-row ${sel === r.id ? 'selected' : ''}" data-row-key="reminder:${r.id}" onclick="openDetail('reminder','${r.id}')">
+            <span class="kicon kicon-bell" style="color:var(--blue)">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <path class="k-part k-body" d="M4.2 6.8a3.8 3.8 0 0 1 7.6 0c0 2.6 1 3.7 1.4 4.2H2.8c.4-.5 1.4-1.6 1.4-4.2Z"/>
+                <path d="M6.6 13a1.5 1.5 0 0 0 2.8 0"/>
+              </svg>
+            </span>
+            <div class="row-main">
+              <div class="row-title">${esc(r.title)}</div>
+              <div class="row-meta"><span class="row-tag">${r.time}</span><span>${r.tag}</span></div>
+            </div>
+            <span class="row-chev">›</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="mobile-hint">
+        <span>点击提醒查看关联议程</span>
+        <span class="mono">reminder:list</span>
+      </div>`;
+  }
+
+  if (c.id === 'ledger') {
+    const sel = state.activeDetail?.cardId === 'ledger' ? state.activeDetail.itemId : null;
+    const total = state.ledger.items.reduce((s, it) => s + it.amount, 0);
+    const pct = Math.min(100, Math.round((total / state.ledger.budget) * 100));
+    const cats = ['全部', '餐饮', '效率工具', '生活'];
+    const filtered = state.ledger.filter === '全部' ? state.ledger.items : state.ledger.items.filter(i => i.cat === state.ledger.filter);
+    const dash = 113;
+    const offset = dash - (dash * pct) / 100;
+    return `
+      <div class="ledger-summary">
+        <div class="donut-wrap">
+          <svg viewBox="0 0 44 44" width="54" height="54">
+            <circle cx="22" cy="22" r="18" fill="none" stroke="var(--surface3)" stroke-width="5"/>
+            <circle cx="22" cy="22" r="18" fill="none" stroke="var(--teal)" stroke-width="5"
+              stroke-linecap="round" stroke-dasharray="${dash}" stroke-dashoffset="${offset}"
+              transform="rotate(-90 22 22)" style="transition:stroke-dashoffset .55s var(--spring)"/>
+          </svg>
+          <div class="donut-center">${pct}%</div>
+        </div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:baseline">
+            <span style="font-size:11px;color:var(--ink3);font-weight:600">本月支出</span>
+            <span class="disp" style="font-size:18px;font-weight:800">¥${total}</span>
+          </div>
+          <div style="font-size:11px;color:var(--ink3)">预算 ¥${state.ledger.budget} · 剩余 ¥${Math.max(0, state.ledger.budget - total)}</div>
+          <div class="budget-bar"><div class="budget-fill" style="width:${pct}%"></div></div>
+        </div>
+      </div>
+      <div class="card-input-row">
+        <input class="card-input" id="ledger-in" placeholder="快速记一笔，如「咖啡 35」" onkeydown="if(event.key==='Enter') addExpense()">
+        <button class="card-add-btn" onclick="addExpense()">记账</button>
+      </div>
+      <div class="mini-tabs">
+        ${cats.map(cat => `<button class="mini-tab ${state.ledger.filter === cat ? 'active' : ''}" onclick="setLedgerFilter('${cat}')">${cat}</button>`).join('')}
+      </div>
+      <div class="list-stack">
+        ${filtered.map(it => `
+          <div class="list-row ${sel === it.id ? 'selected' : ''}" data-row-key="ledger:${it.id}" onclick="openDetail('ledger','${it.id}')">
+            <div class="row-main">
+              <div class="row-title">${esc(it.title)}</div>
+              <div class="row-meta"><span class="row-tag">${it.cat}</span><span>${it.date}</span></div>
+            </div>
+            <strong class="disp" style="font-size:14px">-¥${it.amount}</strong>
+            <span class="row-chev">›</span>
+          </div>
+        `).join('')}
+      </div>
+      <div class="mobile-hint">
+        <span>PB · expenses 表实时读写</span>
+        <span class="mono">L2 Declarative</span>
+      </div>`;
+  }
+
+  if (c.id === 'ops-kpi') return renderOpsKpiBody();
+  if (c.id === 'ops-trend') return renderOpsTrendBody();
+  if (c.id === 'ops-funnel') return renderOpsFunnelBody();
+  if (c.id === 'ops-alerts') return renderOpsAlertsBody();
+  if (c.id === 'pinned-kpi') return renderKpiBody(true);
+  if (c.id === 'pinned-compare') return renderCompareBody(true);
+  return '';
+}
+
+/* Paradigm A: Pre-designed Blueprint Slot Contents (ops-console) */
+function renderOpsKpiBody() {
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-tile"><div class="kpi-lbl">月度 ARR</div><div class="kpi-val">$142K</div><span class="kpi-delta">+38.4%</span></div>
+      <div class="kpi-tile"><div class="kpi-lbl">30日留存</div><div class="kpi-val">94.2%</div><span class="kpi-delta">+6.1pp</span></div>
+      <div class="kpi-tile"><div class="kpi-lbl">活跃自建 App</div><div class="kpi-val">1,284</div><span class="kpi-delta">+52%</span></div>
+    </div>
+    <div class="mobile-hint">
+      <span>来自「运营增长后台」顶栏预设计槽位</span>
+      <span class="mono">ops-console · 1/4</span>
+    </div>`;
+}
+
+function renderOpsTrendBody() {
+  const datasets = {
+    rev:  { unit: 'K', peak: 4, vals: [62, 78, 84, 109, 142, 128], labels: ['Jul','Aug','Sep','Oct','Nov','Dec'] },
+    ret:  { unit: '%', peak: 5, vals: [74, 78, 81, 86, 91, 94], labels: ['Jul','Aug','Sep','Oct','Nov','Dec'] },
+    conv: { unit: '%', peak: 4, vals: [18, 22, 24, 29, 36, 34], labels: ['Jul','Aug','Sep','Oct','Nov','Dec'] },
+  };
+  const ds = datasets[state.kpiMetric];
+  const maxV = Math.max(...ds.vals);
+  const projArr = Math.round(142 * (1 + state.simGrowth / 100) * 12);
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <div class="mini-tabs">
+        <button class="mini-tab ${state.kpiMetric==='rev'?'active':''}" onclick="switchKpi('rev')">营收趋势</button>
+        <button class="mini-tab ${state.kpiMetric==='ret'?'active':''}" onclick="switchKpi('ret')">留存曲线</button>
+        <button class="mini-tab ${state.kpiMetric==='conv'?'active':''}" onclick="switchKpi('conv')">付费转化</button>
+      </div>
+      <span style="font-size:10.5px;color:var(--ink3)">悬停柱体看数值</span>
+    </div>
+    <div class="chart-box">
+      <div class="chart-bars">
+        ${ds.vals.map((v, i) => `
+          <div class="bar-col ${i === ds.peak ? 'peak' : ''}">
+            <div class="bar-fill" style="height:${Math.max(18, Math.round((v / maxV) * 74))}px">
+              <span class="bar-tip">${v}${ds.unit}</span>
+            </div>
+            <span class="bar-lbl">${ds.labels[i]}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+    <div class="sim-box">
+      <div class="sim-row">
+        <span style="font-weight:650">Q1 增长推演 <strong>+${state.simGrowth}%</strong></span>
+        <span class="sim-out">预计年化 $${projArr}K</span>
+      </div>
+      <input class="sim-slider" type="range" min="10" max="80" value="${state.simGrowth}" oninput="updateSim(this.value)">
+    </div>`;
+}
+
+function renderOpsFunnelBody() {
+  const stages = [
+    { name: '访问落地页', val: '28,400', pct: 100, color: 'var(--blue)' },
+    { name: '下载原生安装包', val: '11,920', pct: 68, color: 'var(--lilac)' },
+    { name: '创建首个 L2 App', val: '6,810', pct: 46, color: 'var(--teal)' },
+    { name: '7日高频留存', val: '4,290', pct: 32, color: 'var(--mint)' },
+  ];
+  return `
+    <div class="funnel-list">
+      ${stages.map(s => `
+        <div class="funnel-row">
+          <div class="funnel-top"><span>${s.name}</span><span class="mono">${s.val} (${s.pct}%)</span></div>
+          <div class="funnel-bar-bg"><div class="funnel-bar-fill" style="width:${s.pct}%;background:${s.color}"></div></div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="mobile-hint">
+      <span>预设计右辅区槽位 · 平时无需常驻桌面</span>
+      <span class="mono">ops-console · 3/4</span>
+    </div>`;
+}
+
+function renderOpsAlertsBody() {
+  return `
+    <table class="alert-table">
+      <thead><tr><th>工单 ID</th><th>异常事件</th><th>影响模块</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">#OPS-418</td><td>华东节点 DeepSeek 限流毛刺</td><td>pi-go · retry</td><td><span class="sev-pill sev-p1">已自动退避</span></td></tr>
+        <tr><td class="mono">#OPS-419</td><td>PocketBase 备份快照超时 2.1s</td><td>pbhost · L2</td><td><span class="sev-pill sev-p0">待人工复核</span></td></tr>
+        <tr><td class="mono">#OPS-420</td><td>Glass 皮肤低配核显帧率优化</td><td>mygo · ui</td><td><span class="sev-pill sev-ok">已闭环</span></td></tr>
+      </tbody>
+    </table>`;
+}
+
+/* =====================================================================
+   Paradigm B: Spatial Horizontal Master-Detail Expansion
+   ===================================================================== */
+function openDetail(cardId, itemId) {
+  if (state.layout === 'board') {
+    // In Board mode, offer seamless quick toast + keep intuitive
+    setLayout('free');
+    setTimeout(() => {
+      state.activeDetail = { cardId, itemId };
+      renderCards();
+      renderDetail();
+      requestAnimationFrame(drawConnector);
+    }, 120);
+    return;
+  }
+  state.activeDetail = { cardId, itemId };
+  bringToFront(cardId);
+  renderCards();
+  renderDetail();
+  requestAnimationFrame(drawConnector);
+}
+
+function closeDetail() {
+  state.activeDetail = null;
+  renderCards();
+  renderDetail();
+  drawConnector();
+}
+
+function getDetailRecord(cardId, itemId) {
+  if (cardId === 'todo') return state.todos.find(x => x.id === itemId);
+  if (cardId === 'note') return state.notes.find(x => x.id === itemId);
+  if (cardId === 'reminder') return state.reminders.find(x => x.id === itemId);
+  if (cardId === 'ledger') return state.ledger.items.find(x => x.id === itemId);
+  return null;
+}
+
+function computeDetailBox(parentCard) {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const dw = 338, gap = 22;
+  let side = 'right';
+  let x = parentCard.x + parentCard.w + gap;
+  if (x + dw > vw - 18) {
+    side = 'left';
+    x = Math.max(state.chatOpen ? 460 : 18, parentCard.x - dw - gap);
+  }
+  const y = Math.max(76, Math.min(vh - 380, parentCard.y + 8));
+  return { x, y, side };
+}
+
+function renderDetail() {
+  const root = document.getElementById('detail-root');
+  if (!state.activeDetail || state.layout === 'board') {
+    root.innerHTML = '';
+    return;
+  }
+  const { cardId, itemId } = state.activeDetail;
+  const parent = state.cards.find(c => c.id === cardId);
+  const rec = getDetailRecord(cardId, itemId);
+  if (!parent || !rec) { root.innerHTML = ''; return; }
+
+  const pos = computeDetailBox(parent);
+  let bodyHtml = '';
+  if (cardId === 'note') {
+    bodyHtml = `
+      <input class="detail-title-input" value="${escAttr(rec.title)}" oninput="updateRec('note','${rec.id}','title',this.value)">
+      <div class="detail-meta-grid">
+        <div class="meta-chip"><div class="k">标签</div><div class="v">${rec.tag}</div></div>
+        <div class="meta-chip"><div class="k">更新时间</div><div class="v">${rec.updated}</div></div>
+      </div>
+      <textarea class="detail-textarea" oninput="updateRec('note','${rec.id}','body',this.value)">${esc(rec.body)}</textarea>
+      ${rec.ref ? `<button class="ref-link-btn" onclick="openDetail('todo','${rec.ref}')">↗ 跳转关联待办（跨卡联动）</button>` : ''}
+    `;
+  } else if (cardId === 'todo') {
+    bodyHtml = `
+      <input class="detail-title-input" value="${escAttr(rec.title)}" oninput="updateRec('todo','${rec.id}','title',this.value)">
+      <div class="detail-meta-grid">
+        <div class="meta-chip"><div class="k">截止时间</div><div class="v">${rec.due}</div></div>
+        <div class="meta-chip"><div class="k">优先级 · 状态</div><div class="v">${rec.priority} · ${rec.done ? '已完成' : '进行中'}</div></div>
+      </div>
+      <textarea class="detail-textarea" oninput="updateRec('todo','${rec.id}','note',this.value)">${esc(rec.note)}</textarea>
+      <button class="ref-link-btn" onclick="toggleTodo('${rec.id}')">${rec.done ? '↺ 标记为未完成' : '✓ 立即完成此项'}</button>
+    `;
+  } else if (cardId === 'reminder') {
+    bodyHtml = `
+      <input class="detail-title-input" value="${escAttr(rec.title)}" oninput="updateRec('reminder','${rec.id}','title',this.value)">
+      <div class="detail-meta-grid">
+        <div class="meta-chip"><div class="k">提醒时间</div><div class="v">${rec.time}</div></div>
+        <div class="meta-chip"><div class="k">分类</div><div class="v">${rec.tag}</div></div>
+      </div>
+      <textarea class="detail-textarea" oninput="updateRec('reminder','${rec.id}','note',this.value)">${esc(rec.note)}</textarea>
+    `;
+  } else if (cardId === 'ledger') {
+    bodyHtml = `
+      <input class="detail-title-input" value="${escAttr(rec.title)}" oninput="updateRec('ledger','${rec.id}','title',this.value)">
+      <div class="detail-meta-grid">
+        <div class="meta-chip"><div class="k">金额 (CNY)</div><div class="v disp" style="color:var(--tomato);font-size:16px">-¥${rec.amount}</div></div>
+        <div class="meta-chip"><div class="k">分类 · 时间</div><div class="v">${rec.cat} · ${rec.date}</div></div>
+      </div>
+      <textarea class="detail-textarea" oninput="updateRec('ledger','${rec.id}','note',this.value)">${esc(rec.note)}</textarea>
+      <div style="font-size:11px;color:var(--ink3)">✦ 修改即自动同步至本地 PocketBase <span class="mono">expenses</span> 集合</div>
+    `;
+  }
+
+  root.innerHTML = `
+    <aside class="detail-card tone-${parent.tone} ${pos.side === 'left' ? 'from-left' : ''}" id="active-detail-card"
+      style="left:${pos.x}px;top:${pos.y}px">
+      <div class="detail-head">
+        <div class="detail-crumb">
+          <span class="cd"></span>
+          <span>${parent.title}</span>
+          <span style="opacity:.45">›</span>
+          <span>联动详情</span>
+        </div>
+        <div style="display:flex;gap:4px">
+          <button class="pin-btn" title="撕离详情" onclick="toast('已保留关联视图；左侧切项右侧即时联动')">
+            <span class="kicon kicon-detach">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <path d="M10 3h3v3"/><path class="k-part k-arrow" d="M7 9l6-6"/><path d="M12 9v4H3V4h4"/>
+              </svg>
+            </span>联动中
+          </button>
+          <button class="icon-btn" style="width:26px;height:26px" onclick="closeDetail()">✕</button>
+        </div>
+      </div>
+      <div class="detail-body">${bodyHtml}</div>
+    </aside>`;
+}
+
+function updateDetailPosition() {
+  if (!state.activeDetail || state.layout === 'board') return;
+  const parent = state.cards.find(c => c.id === state.activeDetail.cardId);
+  const el = document.getElementById('active-detail-card');
+  if (!parent || !el) return;
+  const pos = computeDetailBox(parent);
+  el.style.left = pos.x + 'px';
+  el.style.top = pos.y + 'px';
+}
+
+function drawConnector() {
+  const svg = document.getElementById('connector-svg');
+  if (!state.activeDetail || state.layout === 'board') {
+    svg.innerHTML = '';
+    return;
+  }
+  const { cardId, itemId } = state.activeDetail;
+  const rowEl = document.querySelector(`[data-row-key="${cardId}:${itemId}"]`);
+  const detEl = document.getElementById('active-detail-card');
+  const cardEl = document.getElementById('card-' + cardId);
+  if (!rowEl || !detEl || !cardEl) { svg.innerHTML = ''; return; }
+
+  const rRow = rowEl.getBoundingClientRect();
+  const rDet = detEl.getBoundingClientRect();
+  const isRight = rDet.left >= rRow.left;
+  const x1 = isRight ? rRow.right + 2 : rRow.left - 2;
+  const y1 = rRow.top + rRow.height / 2;
+  const x2 = isRight ? rDet.left : rDet.right;
+  const y2 = rDet.top + 48;
+  const cx = (x1 + x2) / 2;
+  const tone = getComputedStyle(cardEl).getPropertyValue('--tone').trim() || '#3D63FF';
+
+  svg.innerHTML = `
+    <path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}"
+      fill="none" stroke="${tone}" stroke-width="2.2" stroke-dasharray="5 4" opacity="0.88"/>
+    <circle cx="${x2}" cy="${y2}" r="4.5" fill="${tone}"/>
+  `;
+}
+
+function updateRec(cardId, itemId, field, value) {
+  const rec = getDetailRecord(cardId, itemId);
+  if (!rec) return;
+  rec[field] = value;
+  // Sync list title live without destroying textarea focus
+  const rowTitle = document.querySelector(`[data-row-key="${cardId}:${itemId}"] .row-title`);
+  if (rowTitle && field === 'title') rowTitle.textContent = value;
+}
+
+/* =====================================================================
+   Paradigm A: Render Pre-designed Blueprint Board (Strict Origin Slots!)
+   ===================================================================== */
+function renderBoard() {
+  const boardId = state.activeBoardId || 'ops-console';
+  const boardDef = BOARDS[boardId];
+  if (!boardDef) return;
+  const grid = document.getElementById('bento-grid');
+  const titleEl = document.getElementById('board-title');
+  const pill = document.getElementById('board-mem-pill');
+  const noteEl = document.getElementById('board-scope-note');
+
+  const deskIds = new Set(state.cards.filter(c => c.boardId === boardId).map(c => c.id));
+  const excludedNames = state.cards.filter(c => c.boardId !== boardId).map(c => c.title);
+
+  titleEl.textContent = `${boardDef.title} · 完整大页 (${boardDef.id})`;
+  pill.textContent = `● 1 GPU Surface · ${deskIds.size} 桌面碎片归位 + ${boardDef.slots.length - deskIds.size} 同源补全`;
+  noteEl.textContent = excludedNames.length
+    ? `无关独立卡片 (${excludedNames.join(' / ')}) 保持解耦，不混入此蓝图`
+    : '所有同源槽位均按创建时预设坐标精确拼合';
+
+  grid.innerHTML = boardDef.slots.map((slot, idx) => {
+    const wasOnDesk = deskIds.has(slot.id);
+    return `
+      <section class="bento-tile tone-${slot.tone} ${wasOnDesk ? '' : 'auto-hydrated'}"
+        style="grid-column:${slot.col};grid-row:${slot.row};animation-delay:${idx * 55}ms">
+        <div class="fcard-head" style="cursor:default">
+          <div class="fcard-head-l">
+            ${renderMinimap(slot.region)}
+            <div>
+              <div class="fcard-title">${slot.title}</div>
+              <div class="fcard-cap">
+                <span>${slot.cap}</span>
+                <span class="slot-coord">${slot.coord}</span>
+                <span class="slot-status ${wasOnDesk ? 'from-desk' : 'hydrated'}">${wasOnDesk ? '✓ 原桌面碎片归位' : '✦ 自动补全同源模块'}</span>
+              </div>
+            </div>
+          </div>
+          <div class="head-actions">
+            <button class="detach-slot-btn" title="仅将此模块拆出到桌面悬浮" onclick="detachSlot('${boardId}','${slot.id}')">✂️ 单独拆出</button>
+          </div>
+        </div>
+        <div class="fcard-body">${renderCardInner({ id: slot.id })}</div>
+      </section>`;
+  }).join('');
+}
+
+function detachSlot(boardId, slotId) {
+  const boardDef = BOARDS[boardId];
+  const slot = boardDef?.slots.find(s => s.id === slotId);
+  if (!slot) return;
+  if (!state.cards.some(c => c.id === slot.id)) {
+    state.cards.push({
+      id: slot.id, cap: slot.cap, title: slot.title, tone: slot.tone,
+      kind: 'blueprint', boardId,
+      x: Math.min(window.innerWidth - slot.w - 30, 520 + state.cards.length * 24),
+      y: 110 + (state.cards.length % 3) * 32,
+      w: slot.w, h: slot.h, rot: 0, z: ++state.topZ
+    });
+    if (!state.plugins.some(p => p.id === slot.id)) {
+      state.plugins.push({ id: slot.id, cap: slot.cap, name: `${slot.title} (大页碎片)`, tone: slot.tone, kind: 'blueprint', boardId, open: true });
+    }
+  }
+  state.layout = 'free';
+  state.activeBoardId = null;
+  document.querySelectorAll('[data-layout]').forEach(b => b.classList.toggle('active', b.dataset.layout === 'free'));
+  document.getElementById('board-shell').classList.remove('open');
+  renderAll();
+  bringToFront(slot.id);
+  toast(`✂️ 已将「${slot.title}」从「${boardDef.title}」大页拆出为独立悬浮碎片`);
+}
+
+/* =====================================================================
+   Dragging Cards (with Stack-to-Free Auto-Straighten!)
+   ===================================================================== */
+let dragState = null;
+function startDrag(e, id) {
+  if (e.button !== 0 || state.layout === 'board') return;
+  const c = state.cards.find(x => x.id === id);
+  if (!c) return;
+  bringToFront(id);
+  if (state.layout !== 'free') {
+    state.layout = 'free';
+    document.querySelectorAll('[data-layout]').forEach(b => b.classList.toggle('active', b.dataset.layout === 'free'));
+  }
+  c.rot = 0; // Smoothly spring straight when dragged out of Stack!
+  const el = document.getElementById('card-' + id);
+  el.classList.add('dragging');
+  el.style.transform = 'rotate(0deg)';
+  dragState = { id, startX: e.clientX, startY: e.clientY, origX: c.x, origY: c.y };
+  window.addEventListener('mousemove', onDragMove);
+  window.addEventListener('mouseup', onDragEnd);
+}
+function onDragMove(e) {
+  if (!dragState) return;
+  const c = state.cards.find(x => x.id === dragState.id);
+  if (!c) return;
+  c.x = Math.max(12, Math.min(window.innerWidth - 120, dragState.origX + (e.clientX - dragState.startX)));
+  c.y = Math.max(66, Math.min(window.innerHeight - 90, dragState.origY + (e.clientY - dragState.startY)));
+  const el = document.getElementById('card-' + c.id);
+  if (el) { el.style.left = c.x + 'px'; el.style.top = c.y + 'px'; }
+  if (state.activeDetail?.cardId === c.id) { updateDetailPosition(); drawConnector(); }
+}
+function onDragEnd() {
+  if (dragState) {
+    const el = document.getElementById('card-' + dragState.id);
+    if (el) el.classList.remove('dragging');
+  }
+  dragState = null;
+  window.removeEventListener('mousemove', onDragMove);
+  window.removeEventListener('mouseup', onDragEnd);
+}
+
+function bringToFront(id) {
+  const c = state.cards.find(x => x.id === id);
+  if (!c) return;
+  c.z = ++state.topZ;
+  const el = document.getElementById('card-' + id);
+  if (el) el.style.zIndex = c.z;
+}
+
+function closeCard(id) {
+  state.cards = state.cards.filter(c => c.id !== id);
+  const p = state.plugins.find(x => x.id === id);
+  if (p) p.open = false;
+  if (state.activeDetail?.cardId === id) state.activeDetail = null;
+  renderAll();
+  toast('已收起卡片，可随时从右下角四点球恢复');
+}
+
+/* =====================================================================
+   Built-in & L2 Card Data Actions
+   ===================================================================== */
+function addTodo() {
+  const inp = document.getElementById('todo-new-in');
+  if (!inp || !inp.value.trim()) return;
+  const id = 't' + Date.now();
+  state.todos.unshift({ id, title: inp.value.trim(), due: '今天', tag: '新建', done: false, note: '点击此处补充细节，左侧列表实时同步。', priority: 'P1' });
+  renderAll();
+  toast('已添加待办');
+}
+function toggleTodo(id) {
+  const t = state.todos.find(x => x.id === id);
+  if (!t) return;
+  t.done = !t.done;
+  renderAll();
+}
+function addExpense() {
+  const inp = document.getElementById('ledger-in');
+  if (!inp || !inp.value.trim()) return;
+  const raw = inp.value.trim();
+  const m = raw.match(/(\d+(?:\.\d+)?)/);
+  const amount = m ? Math.round(parseFloat(m[1])) : 38;
+  const title = raw.replace(/\d+(?:\.\d+)?/, '').trim() || '日常消费';
+  const id = 'e' + Date.now();
+  state.ledger.items.unshift({ id, title, amount, cat: '餐饮', date: '刚刚', note: '已通过 L2 声明式表单写入本地 PocketBase expenses 集合。' });
+  renderAll();
+  toast(`已记一笔：${title} -¥${amount}`);
+}
+function setLedgerFilter(cat) {
+  state.ledger.filter = cat;
+  renderAll();
+}
+
+/* =====================================================================
+   Chat Panel + Interactive UI v2 + L2 Self-Built App Flow
+   ===================================================================== */
+function seedWelcomeChat() {
+  appendAiMessage(`
+    <div class="md">
+      <h4>你好，这是 Agent Lite V5 体验原型</h4>
+      <p>底层已切换为进程内 <strong>pi-go</strong>，右侧桌面同时展示两种明确边界的交互范式：</p>
+      <div class="callout">
+        ① <strong>范式 A · 同源大页拆拼</strong>：右侧 <strong>核心指标概览 + 增长趋势与推演</strong> 是从预设计大页「运营增长后台」拆出的 2/4 碎片（顶栏带蓝图小地图），点击卡片上的 <strong>🧩 拼回大页</strong> 可精确按原坐标拼回完整 4 槽位后台（绝不混入无关卡片）！<br>
+        ② <strong>范式 B · 仿手机横向展开</strong>：左侧 <strong>Todos / Notes</strong> 是独立轻应用，点任意条目向右滑出联动详情卡<br>
+        ③ <strong>Interactive UI & L2 自建 App</strong>：点击上方演练剧本试试「静态交互卡」与「一句话自建 L2 记账 App」
+      </div>
+    </div>
+  `);
+}
+
+function appendUserMessage(text) {
+  const feed = document.getElementById('chat-feed');
+  const d = document.createElement('div');
+  d.className = 'msg-user';
+  d.textContent = text;
+  feed.appendChild(d);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function appendAiMessage(html, meta = 'pi-go · 12 ms · cached') {
+  const feed = document.getElementById('chat-feed');
+  const d = document.createElement('div');
+  d.className = 'msg-ai';
+  d.innerHTML = html + `<div class="ai-meta"><span class="mark" style="gap:2px"><i style="width:5px;height:5px"></i><i style="width:5px;height:5px"></i><i style="width:5px;height:5px"></i><i style="width:5px;height:5px"></i></span><span>${meta}</span></div>`;
+  feed.appendChild(d);
+  feed.scrollTop = feed.scrollHeight;
+  return d;
+}
+
+function setBusy(on, label) {
+  document.getElementById('chat-mark').classList.toggle('busy', on);
+  document.getElementById('top-mark').classList.toggle('busy', on);
+  document.getElementById('chat-status').textContent = label || (on ? 'Thinking · pi-go' : 'Ready · DeepSeek V4 Flash · Interactive UI v2');
+}
+
+function renderKpiBody(inCard = false) {
+  const datasets = {
+    rev:  { unit: 'K', peak: 4, vals: [62, 78, 84, 109, 142, 128], labels: ['Jul','Aug','Sep','Oct','Nov','Dec'] },
+    ret:  { unit: '%', peak: 5, vals: [74, 78, 81, 86, 91, 94], labels: ['Jul','Aug','Sep','Oct','Nov','Dec'] },
+    conv: { unit: '%', peak: 4, vals: [18, 22, 24, 29, 36, 34], labels: ['Jul','Aug','Sep','Oct','Nov','Dec'] },
+  };
+  const ds = datasets[state.kpiMetric];
+  const maxV = Math.max(...ds.vals);
+  const projArr = Math.round(142 * (1 + state.simGrowth / 100) * 12);
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-tile"><div class="kpi-lbl">月度 ARR</div><div class="kpi-val">$142K</div><span class="kpi-delta">+38.4%</span></div>
+      <div class="kpi-tile"><div class="kpi-lbl">30日留存</div><div class="kpi-val">94.2%</div><span class="kpi-delta">+6.1pp</span></div>
+      <div class="kpi-tile"><div class="kpi-lbl">平均内存</div><div class="kpi-val">163M</div><span class="kpi-delta warn">-48%</span></div>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <div class="mini-tabs">
+        <button class="mini-tab ${state.kpiMetric==='rev'?'active':''}" onclick="switchKpi('rev')">营收趋势</button>
+        <button class="mini-tab ${state.kpiMetric==='ret'?'active':''}" onclick="switchKpi('ret')">留存曲线</button>
+        <button class="mini-tab ${state.kpiMetric==='conv'?'active':''}" onclick="switchKpi('conv')">付费转化</button>
+      </div>
+      <span style="font-size:10.5px;color:var(--ink3)">悬停柱体看数值</span>
+    </div>
+    <div class="chart-box">
+      <div class="chart-bars">
+        ${ds.vals.map((v, i) => `
+          <div class="bar-col ${i === ds.peak ? 'peak' : ''}">
+            <div class="bar-fill" style="height:${Math.max(18, Math.round((v / maxV) * 74))}px">
+              <span class="bar-tip">${v}${ds.unit}</span>
+            </div>
+            <span class="bar-lbl">${ds.labels[i]}</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+    <div class="sim-box">
+      <div class="sim-row">
+        <span style="font-weight:650">增长推演模拟器 · Q1 增速 <strong>+${state.simGrowth}%</strong></span>
+        <span class="sim-out">预计年化 $${projArr}K</span>
+      </div>
+      <input class="sim-slider" type="range" min="10" max="80" value="${state.simGrowth}" oninput="updateSim(this.value)">
+    </div>
+  `;
+}
+
+function renderCompareBody() {
+  const rows = state.cmpTab === 'perf' ? [
+    ['冷启动延迟', '659 ms (Node)', '0 ms (进程内)', true],
+    ['空载内存', '52.4 MB', '< 5 MB', true],
+    ['工具链路', '2 次跨进程', '零 Socket 直调', true],
+  ] : [
+    ['自建 App 后端', '手工搭服务', 'PocketBase 按需', true],
+    ['卡片拼大页', '多窗口高显存', 'Board 单表面', true],
+    ['审美一致性', '自由发挥易割裂', 'Design Skill 约束', true],
+  ];
+  const tl = [
+    ['Phase 0 · 接入 pi-go', 'var(--mint)', '直接挂载 ../pi-go pkg/sdk + InMemoryMCPServers，彻底告别 Node.js。'],
+    ['Phase 1 · Interactive UI + 三皮肤', 'var(--blue)', '引入 onevra Markdown/Charts + 精选 kubai-icons + 暖纸/暗黑/玻璃主题。'],
+    ['Phase 2 · Board + 仿手机展开', 'var(--tomato)', '一键拼接单表面大看板 + 列表点击右侧丝滑展开联动详情。'],
+    ['Phase 4 · PocketBase + L2 自建 App', 'var(--lilac)', '一句话生成 manifest + schema.pb.json + views.json，秒级建表出卡。'],
+  ];
+  return `
+    <div class="mini-tabs">
+      <button class="mini-tab ${state.cmpTab==='perf'?'active':''}" onclick="switchCmp('perf')">性能实测对比</button>
+      <button class="mini-tab ${state.cmpTab==='arch'?'active':''}" onclick="switchCmp('arch')">产品体验对比</button>
+    </div>
+    <table class="cmp-table">
+      <thead><tr><th>维度</th><th>旧方案</th><th>Agent Lite V5</th></tr></thead>
+      <tbody>
+        ${rows.map(r => `<tr class="${r[3]?'hl':''}"><td>${r[0]}</td><td style="color:var(--ink3)">${r[1]}</td><td><strong>${r[2]}</strong></td></tr>`).join('')}
+      </tbody>
+    </table>
+    <div style="display:flex;flex-direction:column;gap:5px">
+      ${tl.map((it, idx) => `
+        <div class="tl-item ${state.openTimeline===idx?'open':''}" onclick="toggleTl(${idx})">
+          <span class="tl-dot" style="background:${it[1]}"></span>
+          <div style="flex:1">
+            <div style="font-weight:700;font-size:12px">${it[0]}</div>
+            <div class="tl-detail">${it[2]}</div>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function refreshLiveIUI() {
+  document.querySelectorAll('[data-iui="kpi"]').forEach(el => el.innerHTML = renderKpiBody());
+  document.querySelectorAll('[data-iui="compare"]').forEach(el => el.innerHTML = renderCompareBody());
+  if (state.cards.some(c => c.id === 'pinned-kpi' || c.id === 'pinned-compare' || c.id === 'ops-trend')) {
+    renderCards();
+  }
+  if (state.layout === 'board') renderBoard();
+}
+function switchKpi(m) { state.kpiMetric = m; refreshLiveIUI(); }
+function updateSim(v) { state.simGrowth = Number(v); refreshLiveIUI(); }
+function switchCmp(t) { state.cmpTab = t; refreshLiveIUI(); }
+function toggleTl(i) { state.openTimeline = state.openTimeline === i ? -1 : i; refreshLiveIUI(); }
+
+function pinIUI(kind, btn) {
+  const id = kind === 'kpi' ? 'pinned-kpi' : 'pinned-compare';
+  if (state.cards.some(c => c.id === id)) {
+    bringToFront(id);
+    toast('该交互卡已在桌面上');
+    return;
+  }
+  const meta = kind === 'kpi'
+    ? { title: 'Q4 增长复盘', cap: 'widget:kpi-sim', tone: 'blue', w: 368, h: 416 }
+    : { title: 'V5 架构决策矩阵', cap: 'widget:compare', tone: 'lilac', w: 368, h: 420 };
+  const vw = window.innerWidth;
+  state.cards.push({
+    id, ...meta, kind: 'iui',
+    x: Math.min(vw - meta.w - 30, 500 + state.cards.length * 24),
+    y: 112 + state.cards.length * 16,
+    rot: 0, z: ++state.topZ, span: 2
+  });
+  if (btn) { btn.classList.add('pinned'); btn.innerHTML = '✓ 已钉到桌面'; }
+  renderAll();
+  toast(`📌 已将「${meta.title}」撕出到桌面，支持拖拽与拼入 Board`);
+}
+
+function runScenario(key) {
+  setBusy(true, 'Generating Interactive UI · pi-go');
+  if (key === 'kpi') {
+    appendUserMessage('帮我做一份 Q4 增长复盘，带交互图表和推演器');
+    setTimeout(() => {
+      setBusy(false);
+      appendAiMessage(`
+        <div class="md">
+          <h4>Q4 核心增长复盘</h4>
+          <p>11 月起产品切入原生桌面低内存架构后，<strong>30 日留存跳升至 94.2%</strong>，带动月度 ARR 突破 <strong>$142K</strong>。</p>
+          <div class="code-wrap">
+            <div class="code-bar"><span class="mono">pi-go · query.go</span><button class="code-copy" onclick="copyCode(this)">复制代码</button></div>
+            <pre class="mono"><span class="tk-cm">// 按周聚合留存与 ARR 贡献</span>
+<span class="tk-kw">func</span> <span class="tk-fn">CalcGrowth</span>(m []Metric) <span class="tk-kw">float64</span> {
+  <span class="tk-kw">return</span> (m[<span class="tk-num">5</span>].ARR - m[<span class="tk-num">0</span>].ARR) / m[<span class="tk-num">0</span>].ARR
+}</pre>
+          </div>
+        </div>
+        <div class="iui-card">
+          <div class="iui-head">
+            <div class="iui-head-l">
+              <span class="iui-badge" style="background:var(--blue);color:#fff">📊</span>
+              <div style="min-width:0">
+                <div class="iui-title">Q4 增长复盘 · Interactive UI</div>
+                <div class="iui-sub">静态数据驱动 · 零编译渲染 · 支持推演</div>
+              </div>
+            </div>
+            <button class="pin-btn" onclick="pinIUI('kpi', this)">
+              <span class="kicon kicon-pin">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                  <path class="k-part k-pin" d="M9.5 2.5l4 4-3 3-1 3-3-3-3.5 3.5M6.5 9.5l-3-3 3-1 3-3"/>
+                </svg>
+              </span>撕出到桌面
+            </button>
+          </div>
+          <div class="iui-body" data-iui="kpi">${renderKpiBody()}</div>
+        </div>
+      `, 'pi-go · Interactive UI v2 · 0.3s');
+    }, 420);
+  } else if (key === 'compare') {
+    appendUserMessage('对比一下 V5 新架构和旧方案的差异，并给出路线图时间线');
+    setTimeout(() => {
+      setBusy(false);
+      appendAiMessage(`
+        <div class="md">
+          <h4>V5 架构收益与演进路线</h4>
+          <p>切换到 <strong>pi-go + Board 单表面 + L2 声明式插件</strong> 后，性能与审美同时跨代跃升：</p>
+        </div>
+        <div class="iui-card">
+          <div class="iui-head">
+            <div class="iui-head-l">
+              <span class="iui-badge" style="background:var(--lilac);color:#17151C">⚖️</span>
+              <div><div class="iui-title">方案对比 & 路线时间线</div><div class="iui-sub">点击阶段展开里程碑详情</div></div>
+            </div>
+            <button class="pin-btn" onclick="pinIUI('compare', this)">📌 撕出到桌面</button>
+          </div>
+          <div class="iui-body" data-iui="compare">${renderCompareBody()}</div>
+        </div>
+      `, 'pi-go · Interactive UI v2 · 0.25s');
+    }, 380);
+  } else if (key === 'buildApp') {
+    appendUserMessage('帮我新建一个「轻记账」App，要能记流水、看预算进度，还能点开改备注');
+    const msg = appendAiMessage(`
+      <div class="md"><h4>正在为你现场构建 L2 原生插件 App…</h4></div>
+      <div class="pipe-steps" id="build-pipe"></div>
+    `, 'pi-go · agent-lite-app-builder');
+    const pipe = msg.querySelector('#build-pipe');
+    const steps = [
+      ['1. 按需拉起 PocketBase 并迁移 schema.pb.json（expenses 表）', 'PB Ready'],
+      ['2. 注入 agent-lite-design 审美 Skill（暖纸质 / 联动模板）', 'Design OK'],
+      ['3. 生成 manifest.json + views.json + skill.md 并注册 ledger:main', 'Hot Loaded'],
+    ];
+    steps.forEach((st, i) => {
+      setTimeout(() => {
+        const row = document.createElement('div');
+        row.className = 'pipe-step';
+        row.innerHTML = `<span>${st[0]}</span><span class="pipe-pill">✓ ${st[1]}</span>`;
+        pipe.appendChild(row);
+        document.getElementById('chat-feed').scrollTop = 99999;
+      }, (i + 1) * 340);
+    });
+    setTimeout(() => {
+      setBusy(false);
+      spawnLedgerApp();
+      const doneNote = document.createElement('div');
+      doneNote.className = 'md';
+      doneNote.innerHTML = `<div class="callout">🎉 <strong>「轻记账」L2 插件已弹出到桌面！</strong><br>它采用<strong>范式 B（仿手机主从联动）</strong>：你可以直接记一笔、按分类筛选、<strong>点击任意流水向右展开编辑</strong>，且不会乱入「运营增长后台」大页。</div>`;
+      msg.insertBefore(doneNote, msg.lastElementChild);
+      document.getElementById('chat-feed').scrollTop = 99999;
+    }, 1250);
+  } else if (key === 'board') {
+    appendUserMessage('把「运营增长后台」的桌面碎片按原设计拼回完整大页');
+    setTimeout(() => {
+      setBusy(false);
+      assembleBoard('ops-console');
+      appendAiMessage(`
+        <div class="md">
+          <h4>已按蓝图拼回「运营增长后台」</h4>
+          <p>仅将 <strong>ops-console</strong> 同源的 4 个预设计槽位精确归位（桌面已有碎片归位 + 其余同源模块自动补全），<strong>Todos / Notes 等独立卡片保持解耦不混入</strong>。你也可以点击大页内任意槽位的 <strong>✂️ 单独拆出</strong>。</p>
+        </div>
+      `, 'pi-go · blueprint:ops-console');
+    }, 320);
+  }
+}
+
+function spawnLedgerApp() {
+  if (!state.plugins.some(p => p.id === 'ledger')) {
+    state.plugins.push({ id: 'ledger', cap: 'ledger:main', name: '轻记账', tone: 'teal', kind: 'l2', open: true });
+  } else {
+    state.plugins.find(p => p.id === 'ledger').open = true;
+  }
+  if (!state.cards.some(c => c.id === 'ledger')) {
+    state.cards.push({
+      id: 'ledger', cap: 'ledger:main', title: '轻记账', tone: 'teal', kind: 'l2',
+      x: Math.min(window.innerWidth - 360, 520), y: 110, w: 342, h: 516, rot: 0, z: ++state.topZ, span: 1
+    });
+  } else {
+    bringToFront('ledger');
+  }
+  renderAll();
+  if (state.layout !== 'board') {
+    setTimeout(() => openDetail('ledger', 'e1'), 280);
+  }
+  toast('✨ L2 自建 App「轻记账」已上线，已注册至插件菜单');
+}
+
+function copyCode(btn) {
+  btn.textContent = '✓ 已复制';
+  setTimeout(() => btn.textContent = '复制代码', 1400);
+}
+
+/* =====================================================================
+   Cursor-style Dynamic Suggestions & Free Input
+   ===================================================================== */
+const allSuggestions = [
+  { label: '📊 Q4 增长复盘卡', keys: '复盘 图表 kpi 数据', action: () => runScenario('kpi') },
+  { label: '✨ 自建 L2 记账 App', keys: '记账 app 自建 pocketbase 插件', action: () => runScenario('buildApp') },
+  { label: '⚖️ 架构对比 + 时间线', keys: '对比 架构 路线 时间线', action: () => runScenario('compare') },
+  { label: '🧩 拼接为 Board 大页', keys: '拼接 看板 board 大页', action: () => runScenario('board') },
+  { label: '🌙 切到暗黑主题', keys: '暗黑 主题 dark', action: () => setTheme('dark') },
+  { label: '🫧 切到玻璃拟态', keys: '玻璃 透明 glass 主题', action: () => setTheme('glass') },
+];
+
+function renderSuggestions() {
+  const q = (document.getElementById('chat-input')?.value || '').trim().toLowerCase();
+  const list = q
+    ? allSuggestions.filter(s => s.label.toLowerCase().includes(q) || s.keys.includes(q))
+    : allSuggestions.slice(0, 3);
+  const final = list.length ? list.slice(0, 3) : [{ label: `✦ 让 Agent 处理「${q}」`, action: () => sendUserInput() }];
+  const row = document.getElementById('suggest-row');
+  row.innerHTML = '';
+  final.forEach(s => {
+    const b = document.createElement('button');
+    b.className = 'sug-pill';
+    b.textContent = s.label;
+    b.onclick = s.action;
+    row.appendChild(b);
+  });
+}
+
+function sendUserInput() {
+  const inp = document.getElementById('chat-input');
+  const val = inp.value.trim();
+  if (!val) return;
+  inp.value = '';
+  renderSuggestions();
+  if (/记账|app|自建|插件/i.test(val)) return runScenario('buildApp');
+  if (/复盘|图表|数据|kpi/i.test(val)) return runScenario('kpi');
+  if (/对比|路线|架构/i.test(val)) return runScenario('compare');
+  if (/拼|看板|board/i.test(val)) return runScenario('board');
+  appendUserMessage(val);
+  setBusy(true);
+  setTimeout(() => {
+    setBusy(false);
+    appendAiMessage(`<div class="md"><p>收到：<strong>${esc(val)}</strong>。在真实环境中，<strong>pi-go</strong> 会根据 <code>agent-lite-design</code> 路由决定用精排 Markdown、静态交互卡，还是通过 PocketBase 为你现场创建一个 L2 自建 App。</p></div>`);
+  }, 350);
+}
+
+/* =====================================================================
+   Chat Toggle & Bottom-Right Petals Plugin Launcher
+   ===================================================================== */
+function toggleChat(force) {
+  state.chatOpen = typeof force === 'boolean' ? force : !state.chatOpen;
+  document.getElementById('chat-panel').classList.toggle('hidden', !state.chatOpen);
+  document.getElementById('board-shell').classList.toggle('chat-closed', !state.chatOpen);
+  document.getElementById('fab-chat-label').textContent = state.chatOpen ? '收起对话' : '打开对话';
+  if (state.layout !== 'free' && state.layout !== 'board') applyLayoutCoords();
+}
+
+function togglePetals() {
+  state.petalsOpen = !state.petalsOpen;
+  renderPetals();
+}
+
+function renderPetals() {
+  const el = document.getElementById('petals');
+  el.classList.toggle('open', state.petalsOpen);
+  const tagFor = (k) => k === 'l2' ? 'L2 自建' : (k === 'blueprint' ? '大页碎片' : '内置插件');
+  el.innerHTML = state.plugins.map((p, idx) => `
+    <button class="petal" style="transition-delay:${state.petalsOpen ? idx * 36 : (state.plugins.length - idx) * 20}ms"
+      onclick="openPlugin('${p.id}')">
+      <span class="p-dot" style="background:var(--${p.tone})"></span>
+      <span>${p.name}</span>
+      <span class="p-tag">${tagFor(p.kind)}</span>
+    </button>
+  `).join('');
+}
+
+function openPlugin(id) {
+  state.petalsOpen = false;
+  renderPetals();
+  const exists = state.cards.find(c => c.id === id);
+  if (exists) {
+    if (state.layout === 'board') setLayout('free');
+    bringToFront(id);
+    toast(`已聚焦「${exists.title}」`);
+    return;
+  }
+  const p = state.plugins.find(x => x.id === id);
+  if (!p) return;
+  p.open = true;
+  const bp = findBlueprintSlot(p.id);
+  state.cards.push({
+    id: p.id, cap: p.cap, title: bp ? bp.slot.title : p.name, tone: p.tone, kind: p.kind,
+    boardId: p.boardId,
+    x: 500 + state.cards.length * 28, y: 100 + state.cards.length * 22,
+    w: bp ? bp.slot.w : 330, h: bp ? bp.slot.h : (p.id === 'ledger' ? 516 : 370), rot: 0, z: ++state.topZ
+  });
+  renderAll();
+}
+
+/* Utilities */
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function escAttr(s) { return esc(s).replace(/'/g, '&#39;'); }
+
+init();
+</script>
+</body>
+</html>

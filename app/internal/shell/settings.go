@@ -18,6 +18,7 @@ type Settings struct {
 	Shortcut     string            `json:"shortcut"`
 	Ball         bool              `json:"ball"`
 	BallPos      *Point            `json:"ball_pos,omitempty"`    // top-left; nil = the bottom-right corner
+	DockPos      *Point            `json:"dock_pos,omitempty"`    // dock dot top-left; nil = bottom-right beside ball
 	Mode         string            `json:"mode"`                  // what the ball and tray open: "panel" or "lite"
 	Arrange      string            `json:"arrange"`               // cards: "tidy", "stack", "group" or "free"
 	CardGroups   map[string]string `json:"card_groups,omitempty"` // card ID → group the user moved it to
@@ -94,7 +95,7 @@ var defaultExclude = []string{
 
 func defaultSettings() Settings {
 	return Settings{
-		Model: Models[0], Thinking: "low", Shortcut: DefaultShortcut, Ball: true, Mode: ModePanel, Arrange: "tidy", CardsLayer: "bottom", MakeRoom: true,
+		Model: Models[0], Thinking: "low", Shortcut: DefaultShortcut, Ball: true, Mode: ModePanel, Arrange: "tidy", CardsLayer: "floating", MakeRoom: true,
 		ClipExclude: slices.Clone(defaultExclude), TodayBrief: true, TodayReview: true,
 		Used: map[string]int{},
 	}

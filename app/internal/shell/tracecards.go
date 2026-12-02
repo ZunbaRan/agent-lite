@@ -155,9 +155,10 @@ func (f *fragment) evRow(c *ui.Context, t *traceTurn, e *traceEvent, first, last
 				line.Top(-7).Bottom(-7)
 			}
 			// A dot on the line, with a paper ring that cuts the line.
-			d := ui.Box(c.Key("dot")).Margin(2, 0, 0, 4).Size(14, 14).Radius(7).Background(tone.Fill).Shadow(0, 0, 0, 3, theme.Paper)
+			// Positioned absolutely after line so it always paints on top.
+			d := ui.Box(c.Key("dot")).Absolute().Left(4).Top(2).Size(14, 14).Radius(7).Background(tone.Fill).Shadow(0, 0, 0, 3, theme.Paper)
 			if e.kind == evHook {
-				d.Size(11, 11).Radius(2).Rotate(45).Margin(4, 0, 0, 6)
+				d.Left(5.5).Top(4).Size(11, 11).Radius(2).Rotate(45)
 			}
 			switch e.status {
 			case stRun:

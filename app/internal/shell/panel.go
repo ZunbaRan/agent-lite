@@ -14,8 +14,15 @@ import (
 	"agentlite/internal/theme"
 )
 
-// Panel size (plan §5.2).
-const panelW, panelH = 400, 560
+// Panel size (plan §5.2). On desktop, Chips are rendered inside the same
+// transparent window directly beneath the Panel card (saving a whole GPU
+// swapchain + Skia context and keeping Panel + Chips animations locked).
+const (
+	panelW      = 400
+	panelH      = 560
+	panelPad    = 14
+	panelChipsH = 112
+)
 
 type panelState struct {
 	list  ui.ListState
@@ -30,9 +37,9 @@ type panelState struct {
 func (s *Shell) PanelView(c *ui.Context) {
 	s.runQueued()
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(theme.Paper)
+	c.Root().Background(ui.Transparent)
 	s.drainToasts(c)
-	if s.focusInput {
+	if s.focusInput && !s.panelClosing {
 		s.focusInput = false
 		s.ps.input.Focus(c)
 	}
@@ -40,7 +47,14 @@ func (s *Shell) PanelView(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
 
 	list, ghost := s.suggestions()
-	open := s.sugsOpen() && len(list) > 0
+	// Show suggestions on EVERY turn in the Chat Panel (both before and after
+	// messages, and dynamically updating as the user types, Cursor-style).
+	// During an active chat with empty input, cap at 3 compact rows so the
+	// conversation stays roomy.
+	if len(s.chat.msgs) > 0 && len(list) > 3 {
+		list = list[:3]
+	}
+	open := !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0
 	if !open {
 		s.chat.sel = -1
 	} else {
@@ -55,27 +69,60 @@ func (s *Shell) PanelView(c *ui.Context) {
 		s.hidePanel()
 	})
 
-	root := ui.Column(c.Key("proot")).Fill()
-	from := ui.Pose{Y: 14, Fade: 1} // irisBall: it rises from the ball
+	dy := float32(28)
+	ox, oy := float32(0.88), float32(0.95)
 	if s.panelSource == "tray" {
-		from = ui.Pose{Y: -8, Fade: 1}
+		dy = -18
+		ox, oy = 0.88, 0.05
 	}
-	s.enter(c, root, "p:open:root", from, ui.Pose{}, curve(curveOut, 650))
-	root.Children(func() {
-		s.header(c)
-		if s.chat.status == agent.Offline && !s.needsSetup() {
-			s.offlineBanner(c)
-		}
-		ui.Box(c.Key("body")).Grow(1).MinHeight(0).Children(func() {
-			s.messages(c)
+	buildCard := func(card ui.Element) {
+		card.Children(func() {
+			s.header(c)
+			if s.chat.status == agent.Offline && !s.needsSetup() {
+				s.offlineBanner(c)
+			}
+			ui.Box(c.Key("body")).Grow(1).MinHeight(0).Children(func() {
+				s.messages(c)
+			})
 			if open {
-				ui.Column(c.Key("sugwrap")).Absolute().Left(12).Right(12).Bottom(4).Children(func() {
+				ui.Column(c.Key("sugwrap")).Padding(4, 14, 6, 14).Children(func() {
 					s.sugsView(c, "p:sugs", list, ghost, false)
 				})
 			}
+			s.statusLine(c)
+			s.composer(c, ghost)
 		})
-		s.statusLine(c)
-		s.composer(c, ghost)
+	}
+	if s.panel == nil {
+		// Headless tests render the bare 400×560 panel card.
+		root := ui.Column(c.Key("proot")).Fill().Radius(26).Background(theme.Paper).ClipX().ClipY()
+		buildCard(root)
+		return
+	}
+	shellCol := ui.Column(c.Key("pshell")).Fill().Padding(panelPad).Gap(12).TransformOrigin(ox, oy)
+	if s.panelRun > 0 {
+		if s.panelClosing {
+			k := shellCol.Keyframes("panelMotion", []ui.Keyframe{
+				{Value: 1},
+				{At: 220 * time.Millisecond, Value: 0, Ease: curveIn},
+			}, ui.KeyframeOptions{Run: s.panelRun})
+			shellCol.Translate(0, dy*(1-k)).Scale(0.90+0.10*k, 0.90+0.10*k).Opacity(k)
+		} else {
+			k := shellCol.Keyframes("panelMotion", []ui.Keyframe{
+				{Value: 0},
+				{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
+			}, ui.KeyframeOptions{Run: s.panelRun})
+			op := min(float32(1), max(float32(0), k*2.2))
+			shellCol.Translate(0, dy*(1-k)).Scale(0.92+0.08*k, 0.92+0.08*k).Opacity(op)
+		}
+	}
+	shellCol.Children(func() {
+		card := ui.Column(c.Key("proot")).Height(panelH).Radius(26).Background(theme.Paper).ClipX().ClipY().
+			Shadow(0, 22, 42, -16, ui.RGBA(0, 0, 0, 0.52))
+		buildCard(card)
+		if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
+			s.chipsInline(c)
+		}
 	})
 }
 
@@ -188,7 +235,7 @@ func (s *Shell) messages(c *ui.Context) {
 		})
 	}).Grow(1).Padding(8, 18, 16, 18).Gap(14).Justify(ui.End).Children(func() {
 		if len(msgs) == 0 {
-			ui.Column(c).Margin(ui.Auto).Padding(46, 20, 20, 20).Gap(14).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Margin(ui.Auto).Padding(16, 20, 12, 20).Gap(12).AlignItems(ui.Center).Children(func() {
 				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
 				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
 				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
@@ -571,7 +618,7 @@ func (s *Shell) trackFocus(in ui.Element) {
 // keys.
 func (s *Shell) enterPressed() {
 	list, _ := s.suggestions()
-	if s.sugsOpen() && s.chat.sel >= 0 && s.chat.sel < len(list) {
+	if !s.chat.sugClosed && !s.chat.running && s.chat.sel >= 0 && s.chat.sel < len(list) {
 		s.pickSuggestion(list[s.chat.sel])
 		return
 	}

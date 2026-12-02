@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 )
 
@@ -150,10 +151,7 @@ func (s *Shell) cardArea() area {
 	switch {
 	case s.panel != nil && s.panel.IsVisible():
 		b := s.panel.Bounds()
-		d, right = mygo.Screen.DisplayMatching(b), b.X
-	case s.lite.win != nil && s.lite.win.IsVisible():
-		b := s.lite.win.Bounds()
-		d, right = mygo.Screen.DisplayMatching(b), b.X+litePad
+		d, right = mygo.Screen.DisplayMatching(b), b.X+panelPad
 	case s.ball != nil && s.ball.IsVisible():
 		b := s.ball.Bounds()
 		d = mygo.Screen.DisplayMatching(b)
@@ -165,9 +163,10 @@ func (s *Shell) cardArea() area {
 	return area{work: w, right: right}
 }
 
-// liteDock reports whether the dock sits at the left (Lite mode, so it
-// clears the capsule).
-func (s *Shell) liteDock() bool { return s.liteVisible() }
+// liteDock reports whether the dock overlaps the shelf's left column.
+// Since the dock stays centered and Lite opens above the ball, it never
+// crowds the left shelf.
+func (s *Shell) liteDock() bool { return false }
 
 // arrange lays the cards out as the dock says, tucks stowed ones onto the
 // shelf, and updates the dock, the shelf and the pile labels.
@@ -210,6 +209,11 @@ func (s *Shell) arrange() {
 
 	frames := map[string]rect{}
 	tops := map[string]mygo.Point{}
+	oldRots := map[string]float32{}
+	for _, f := range s.frags.open {
+		oldRots[f.inst] = f.rot
+		f.rot = 0
+	}
 	switch mode {
 	case "tidy":
 		_, top := shelfLayout(a.work, shelved, lite)
@@ -231,11 +235,19 @@ func (s *Shell) arrange() {
 			}
 		}
 	case "stack":
-		x0 := max(a.work.X+8, a.right-cardGap-stackW-(len(byZ)-1)*26)
+		// Match prototype stackLayout: uniform 300×380 cards fanned like sticky
+		// notes with alternating tilts on back cards and 0° on the front card.
+		tilts := []float32{-4, 3, -2.5, 4, -3, 2}
+		x0 := max(a.work.X+16, a.right-cardGap-stackW-(len(byZ)-1)*26)
 		for i, f := range byZ {
-			w, h := cardSize(f.id)
-			y := min(a.top()+28+i*30, a.bottom()-h)
-			frames[f.inst] = rect{X: x0 + i*26, Y: y, Width: w, Height: h}
+			x := min(x0+i*26, a.right-cardGap-stackW)
+			y := min(a.top()+28+i*30, a.bottom()-stackH)
+			frames[f.inst] = rect{X: x, Y: y, Width: stackW, Height: stackH}
+			if i == len(byZ)-1 {
+				f.rot = 0
+			} else {
+				f.rot = tilts[i%len(tilts)]
+			}
 		}
 	case "group":
 		var piles []pile
@@ -299,11 +311,13 @@ func (s *Shell) arrange() {
 	}
 	s.frags.work = a.work
 	s.frags.tops = tops
+	prevMode := s.frags.mode
 	s.frags.mode = mode
 
 	if s.panel == nil {
 		return // tests: no windows
 	}
+	var glides []cardGlide
 	for _, f := range s.frags.open {
 		if f.win == nil {
 			continue
@@ -313,7 +327,12 @@ func (s *Shell) arrange() {
 			continue
 		}
 		if r, ok := frames[f.inst]; ok {
-			f.setFrame(r)
+			if g, ok := f.prepareFrame(r); ok {
+				glides = append(glides, g)
+			}
+		}
+		if oldRots[f.inst] != f.rot || prevMode != mode {
+			f.win.Invalidate()
 		}
 		if !f.stowed && !f.autoStow {
 			f.home = nil
@@ -322,26 +341,136 @@ func (s *Shell) arrange() {
 	// Show back to front so the front card ends on top.
 	for _, f := range byZ {
 		if f.win != nil && !s.groupHidden(s.groupOf(f)) {
+			wasVis := f.win.IsVisible()
 			f.win.ShowInactive()
-			s.toLayer(f.win)
+			if !wasVis {
+				s.toLayer(f.win)
+			}
 		}
 	}
 	for _, f := range s.frags.open {
 		if f.win != nil && (f.stowed || f.autoStow) && !s.groupHidden(s.groupOf(f)) {
+			wasVis := f.win.IsVisible()
 			f.win.ShowInactive()
-			s.toLayer(f.win)
+			if !wasVis {
+				s.toLayer(f.win)
+			}
 		}
+	}
+	if len(glides) > 0 {
+		s.runGlides(glides)
 	}
 	s.updatePiles()
 	s.updateDock()
 }
 
-// setFrame moves a card's window; the move is ours, not the user's.
-func (f *fragment) setFrame(r rect) {
-	f.placed = &r
-	if f.win.Bounds() != r {
-		f.win.SetBounds(r)
+type cardGlide struct {
+	f              *fragment
+	gen            uint64
+	startX, startY int
+	endX, endY     int
+	w, h           int
+}
+
+// prepareFrame applies any size change ONCE up-front (centered on the old
+// frame) and returns a position-only glide plan so macOS never reallocates
+// GPU surfaces or forces synchronous display:YES repaints mid-flight.
+func (f *fragment) prepareFrame(r rect) (cardGlide, bool) {
+	wr := rect{X: r.X - cardPad, Y: r.Y - cardPad, Width: r.Width + 2*cardPad, Height: r.Height + 2*cardPad}
+	if w := f.s.frags.work; w.Height > 0 && wr.Y < w.Y {
+		wr.Y = w.Y
 	}
+	f.animGen++
+	gen := f.animGen
+	start := f.win.Bounds()
+	// New or hidden windows jump straight into place and play their entrance.
+	if !f.win.IsVisible() || start == wr {
+		f.moving = true
+		if start != wr {
+			f.win.SetBounds(wr)
+		}
+		wb := f.win.Bounds()
+		actual := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
+		f.placed = &actual
+		f.moving = false
+		return cardGlide{}, false
+	}
+	if start.Width != wr.Width || start.Height != wr.Height {
+		sx := start.X + (start.Width-wr.Width)/2
+		sy := start.Y + (start.Height-wr.Height)/2
+		if w := f.s.frags.work; w.Height > 0 && sy < w.Y {
+			sy = w.Y
+		}
+		f.moving = true
+		f.win.SetBounds(rect{X: sx, Y: sy, Width: wr.Width, Height: wr.Height})
+		start = f.win.Bounds()
+		f.moving = false
+	}
+	target := rect{X: wr.X + cardPad, Y: wr.Y + cardPad, Width: wr.Width - 2*cardPad, Height: wr.Height - 2*cardPad}
+	f.placed = &target
+	if start.X == wr.X && start.Y == wr.Y {
+		return cardGlide{}, false
+	}
+	return cardGlide{
+		f: f, gen: gen,
+		startX: start.X, startY: start.Y,
+		endX: wr.X, endY: wr.Y,
+		w: wr.Width, h: wr.Height,
+	}, true
+}
+
+// runGlides moves all transitioning cards together in ONE synchronized 60fps
+// loop using native zero-redraw setFrameOrigin: on macOS, eliminating
+// multi-goroutine main-thread contention and per-frame full repaints.
+func (s *Shell) runGlides(glides []cardGlide) {
+	primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
+	go func() {
+		const dur = 240 * time.Millisecond
+		tick := time.NewTicker(16 * time.Millisecond)
+		defer tick.Stop()
+		t0 := time.Now()
+		for range tick.C {
+			u := float64(time.Since(t0)) / float64(dur)
+			done := u >= 1
+			if done {
+				u = 1
+			}
+			// Smooth quartic ease-out: snappy launch, velvet landing.
+			inv := 1 - u
+			e := 1 - inv*inv*inv*inv
+			active := 0
+			mygo.RunOnMain(func() {
+				if s.quitting {
+					return
+				}
+				for _, g := range glides {
+					f := g.f
+					if f.win == nil || f.animGen != g.gen || f.resizing {
+						continue
+					}
+					active++
+					cx := lerpInt(g.startX, g.endX, e)
+					cy := lerpInt(g.startY, g.endY, e)
+					if done {
+						cx, cy = g.endX, g.endY
+					}
+					f.moving = true
+					if !macos.MoveWindow(f.win.NativeHandle(), cx, cy, g.h, primaryH) {
+						f.win.SetPosition(cx, cy)
+					}
+					if done {
+						wb := f.win.Bounds()
+						actual := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
+						f.placed = &actual
+					}
+					f.moving = false
+				}
+			})
+			if done || active == 0 {
+				return
+			}
+		}
+	}()
 }
 
 // cardMoved runs after a card's window moved or was resized. When the user
@@ -349,10 +478,12 @@ func (f *fragment) setFrame(r rect) {
 // group, a card dragged out of its pile stays loose, and one dropped on
 // another pile joins that group.
 func (s *Shell) cardMoved(f *fragment) {
-	if f.win == nil || f.stowed || f.autoStow || f.resizing {
+	if f.win == nil || f.moving || f.stowed || f.autoStow || f.resizing {
 		return
 	}
-	b := f.win.Bounds()
+	f.animGen++
+	wb := f.win.Bounds()
+	b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 	if f.placed != nil && *f.placed == b {
 		return
 	}
@@ -368,7 +499,7 @@ func (s *Shell) cardMoved(f *fragment) {
 			if g == s.groupOf(f) {
 				continue
 			}
-			if b.X+b.Width/2 >= p.X && b.X+b.Width/2 <= p.X+pileW && b.Y >= p.Y-40 && b.Y <= p.Y+pileH {
+			if b.X+b.Width/2 >= p.X && b.X+b.Width/2 <= p.X+pileW+3*pileStepX && b.Y >= p.Y-40 && b.Y <= p.Y+pileH+3*pilePeek {
 				f.loose = nil
 				s.moveToGroup(f, g)
 				return
@@ -384,15 +515,30 @@ func (s *Shell) cardMoved(f *fragment) {
 		return
 	}
 	if st.Arrange != "free" {
-		// Keep every other card where it is.
+		wasStack := s.frags.mode == "stack" || st.Arrange == "stack"
+		s.frags.mode = "free"
+		// Keep every other card where it is, and smoothly straighten any
+		// cards that were tilted in Stack mode back to 0°.
 		for _, g := range s.frags.open {
-			if g.win != nil && g != f && s.showing(g) {
+			if g.win == nil || !s.showing(g) {
+				continue
+			}
+			g.animGen++
+			if g != f {
 				gb := g.win.Bounds()
-				g.placed = &gb
+				logical := rect{X: gb.X + cardPad, Y: gb.Y + cardPad, Width: gb.Width - 2*cardPad, Height: gb.Height - 2*cardPad}
+				g.placed = &logical
+			}
+			if g.rot != 0 || wasStack {
+				g.rot = 0
+				g.win.Invalidate()
 			}
 		}
 		s.settings.update(func(x *Settings) { x.Arrange = "free" })
 		s.updateDock()
+	} else if f.rot != 0 {
+		f.rot = 0
+		f.win.Invalidate()
 	}
 }
 
@@ -401,6 +547,14 @@ func abs(v int) int {
 		return -v
 	}
 	return v
+}
+
+func lerpInt(a, b int, t float64) int {
+	d := float64(b-a) * t
+	if d < 0 {
+		return a + int(d-0.5)
+	}
+	return a + int(d+0.5)
 }
 
 // cardFocused brings a card forward. In a pile, clicking a card behind
@@ -580,40 +734,49 @@ func (f *fragment) pillView(c *ui.Context) {
 	case f.autoStow:
 		status = "no room"
 	}
-	p := ui.Row(c.Key("pill")).Fill().Radius(17).Background(tone.Fill).Padding(0, 10, 0, 13).Gap(8).
-		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(f.title() + ", " + status).Role(ui.RoleButton).ClipX()
-	to := ui.Pose{}
-	if p.Hovered() {
-		to = ui.Pose{X: 6}
+	pad := float32(0)
+	if s.panel != nil {
+		pad = cardPad
 	}
-	// The cards nearest the shelf sweep in first, 55 ms apart, and settle
-	// with a little tuck.
-	s.enter(c, p, "f:"+f.inst+":pill", poseSweep, to, stagger(curve(curveSpring, 700), 0, 55*time.Millisecond, f.shelfIdx))
-	if p.Children(func() {
-		if running {
-			// A shimmer runs across a pill while something runs on it.
-			k := p.Loop("sweep", 1500*time.Millisecond, ui.Linear)
-			ui.Box(c.Key("shine")).Absolute().Top(0).Bottom(0).Left(-120 + 400*k).Width(90).PassThrough().
-				LinearGradient(ui.LinearGradient{From: ui.RGBA(255, 255, 255, 0), To: ui.RGBA(255, 255, 255, 0.5), Angle: 100})
+	wrap := ui.Box(c.Key("pwrap")).Fill().Padding(pad)
+	wrap.Children(func() {
+		p := ui.Row(c.Key("pill")).Fill().Radius(17).Background(tone.Fill).Padding(0, 10, 0, 13).Gap(8).
+			AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(f.title() + ", " + status).Role(ui.RoleButton).ClipX().
+			Border(1, ui.RGBA(255, 255, 255, 0.14)).
+			Shadow(0, 10, 20, -8, ui.RGBA(0, 0, 0, 0.55))
+		to := ui.Pose{}
+		if p.Hovered() {
+			to = ui.Pose{X: 4}
 		}
-		ui.Text(c, f.title()).Font(theme.Display).FontSize(12.5).FontWeight(800).TextColor(tone.On).SingleLine().Grow(1)
-		chip := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(2, 8, 2, 6).Radius(999).Background(ui.RGBA(0, 0, 0, 0.14))
-		chip.Children(func() {
-			dot := ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(tone.On)
+		s.enter(c, p, "f:"+f.inst+":pill", ui.Pose{Y: 6, Scale: 0.96, Fade: 1}, to, stagger(curve(curveSpring, 450), 0, 45*time.Millisecond, f.shelfIdx))
+		if p.Children(func() {
 			if running {
-				k := dot.Loop("livep", time.Second, ui.Bounce(ui.EaseInOut))
-				dot.Opacity(1-0.5*k).Scale(1-0.5*k, 1-0.5*k)
-			} else {
-				dot.Opacity(0.45)
+				// A shimmer runs across a pill while something runs on it.
+				k := p.Loop("sweep", 1500*time.Millisecond, ui.Linear)
+				ui.Box(c.Key("shine")).Absolute().Top(0).Bottom(0).Left(-120 + 400*k).Width(90).PassThrough().
+					LinearGradient(ui.LinearGradient{From: ui.RGBA(255, 255, 255, 0), To: ui.RGBA(255, 255, 255, 0.5), Angle: 100})
 			}
-			ui.Text(c, status).FontSize(10.5).FontWeight(700).TextColor(tone.On).NoWrap()
-		})
-	}).Clicked() {
-		s.restoreCard(f)
-	}
+			ui.Text(c, f.title()).Font(theme.Display).FontSize(12.5).FontWeight(800).TextColor(tone.On).SingleLine().Grow(1)
+			chip := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(2, 8, 2, 6).Radius(999).Background(ui.RGBA(0, 0, 0, 0.14))
+			chip.Children(func() {
+				dot := ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(tone.On)
+				if running {
+					k := dot.Loop("livep", time.Second, ui.Bounce(ui.EaseInOut))
+					dot.Opacity(1-0.5*k).Scale(1-0.5*k, 1-0.5*k)
+				} else {
+					dot.Opacity(0.45)
+				}
+				ui.Text(c, status).FontSize(10.5).FontWeight(700).TextColor(tone.On).NoWrap()
+			})
+		}).Clicked() {
+			s.restoreCard(f)
+		}
+	})
 }
 
 // ---------- the shelf header ----------
+
+const shelfPad = 8
 
 func (s *Shell) updateShelf() {
 	if s.panel == nil {
@@ -622,20 +785,29 @@ func (s *Shell) updateShelf() {
 	n := s.stowedCount() + s.autoStowedCount()
 	if n == 0 {
 		if s.shelf != nil {
-			s.shelf.Hide()
+			w := s.shelf
+			s.shelf = nil
+			w.Destroy()
 		}
 		return
 	}
 	if s.shelf == nil {
 		s.shelf = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Agent Lite Shelf", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, DisableResize: true, Width: 300, Height: 30, Content: ui.View(s.shelfView),
+			DisableShadow: true, DisableResize: true, Width: 300 + 2*shelfPad, Height: 30 + 2*shelfPad, Content: ui.View(s.shelfView),
 		})
 	}
 	w := s.frags.work
-	s.shelf.SetBounds(rect{X: w.X + 24, Y: s.frags.shelfTop - 40, Width: 300, Height: 30})
-	s.shelf.ShowInactive()
-	s.shelf.Invalidate()
+	r := rect{X: w.X + 24 - shelfPad, Y: s.frags.shelfTop - 40 - shelfPad, Width: 300 + 2*shelfPad, Height: 30 + 2*shelfPad}
+	if s.shelf.Bounds() != r {
+		s.shelf.SetBounds(r)
+	}
+	if !s.shelf.IsVisible() {
+		s.replay("s:open")
+		s.shelf.ShowInactive()
+	} else {
+		s.shelf.Invalidate()
+	}
 }
 
 func (s *Shell) autoStowedCount() int {
@@ -662,8 +834,8 @@ func (s *Shell) shelfView(c *ui.Context) {
 	if running > 0 {
 		label += fmt.Sprintf(" · %d running", running)
 	}
-	h := ui.Row(c.Key("shelf-h")).Height(30).Radius(15).Background(ui.RGBA(23, 21, 28, 0.9)).Border(1, ui.RGBA(255, 255, 255, 0.1)).
-		Padding(0, 4, 0, 11).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Start)
+	h := ui.Row(c.Key("shelf-h")).Margin(shelfPad).Height(30).Radius(15).Background(ui.RGBA(23, 21, 28, 0.92)).Border(1, ui.RGBA(255, 255, 255, 0.12)).
+		Padding(0, 4, 0, 11).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Start).Shadow(0, 8, 18, -8, ui.RGBA(0, 0, 0, 0.55))
 	s.enter(c, h, "s:open", poseDealIn, ui.Pose{}, curve(curveSpring, 500))
 	h.Children(func() {
 		dot := ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(theme.Hook)
@@ -684,8 +856,53 @@ func (s *Shell) shelfView(c *ui.Context) {
 
 // ---------- the dock ----------
 
-const dockH = 44
-const dockPad = 16 // room for the dock's shadow
+const (
+	dockH       = 44
+	dockDotSize = 44
+	dockPad     = 12 // room for the dock's shadow
+)
+
+func (s *Shell) openDock() {
+	if s.frags.dockOpen && !s.frags.dockClosing {
+		return
+	}
+	s.frags.dockOpen = true
+	s.frags.dockClosing = false
+	s.frags.dockGen++
+	s.frags.dockRun++
+	if s.dock != nil {
+		s.placeDock()
+		s.dock.Invalidate()
+	}
+}
+
+func (s *Shell) collapseDock() {
+	if !s.frags.dockOpen || s.frags.dockClosing {
+		return
+	}
+	if s.panel == nil || s.dock == nil {
+		s.frags.dockOpen = false
+		return
+	}
+	s.frags.dockClosing = true
+	s.frags.dockGen++
+	s.frags.dockRun++
+	gen := s.frags.dockGen
+	s.dock.Invalidate()
+	go func() {
+		time.Sleep(210 * time.Millisecond)
+		mygo.RunOnMain(func() {
+			if s.frags.dockClosing && s.frags.dockGen == gen {
+				s.frags.dockClosing = false
+				s.frags.dockOpen = false
+				if s.dock != nil && s.dock.IsVisible() {
+					s.placeDock()
+					s.dock.Invalidate()
+				}
+			}
+		})
+	}()
+}
 
 func (s *Shell) updateDock() {
 	s.updateShelf()
@@ -694,7 +911,15 @@ func (s *Shell) updateDock() {
 	}
 	// Manage covers the desktop, the dock with it.
 	if len(s.frags.open) == 0 || s.manageOpen() {
-		if s.dock != nil {
+		if len(s.frags.open) == 0 {
+			s.frags.dockOpen = false
+			s.frags.dockClosing = false
+			if s.dock != nil {
+				w := s.dock
+				s.dock = nil
+				w.Destroy()
+			}
+		} else if s.dock != nil {
 			s.dock.Hide()
 		}
 		return
@@ -702,7 +927,17 @@ func (s *Shell) updateDock() {
 	if s.dock == nil {
 		s.dock = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Agent Lite Dock", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, DisableResize: true, Width: 600, Height: dockH + 2*dockPad, Content: ui.View(s.dockView),
+			DisableShadow: true, DisableResize: true, Width: dockDotSize + 2*dockPad, Height: dockH + 2*dockPad, Content: ui.View(s.dockView),
+		})
+		s.dock.OnMove(func() {
+			if s.frags.dockMoving || s.frags.dockOpen || s.frags.dockClosing || s.dock == nil {
+				return
+			}
+			x, y := s.dock.Position()
+			dx, dy := x+dockPad, y+dockPad
+			if p := s.settings.get().DockPos; p == nil || p.X != dx || p.Y != dy {
+				s.settings.update(func(st *Settings) { st.DockPos = &Point{dx, dy} })
+			}
 		})
 	}
 	if !s.dock.IsVisible() {
@@ -713,81 +948,246 @@ func (s *Shell) updateDock() {
 	s.dock.Invalidate()
 }
 
+// dockDotPos returns the collapsed dock dot's top-left screen position:
+// wherever the user dragged it, or by default on the bottom-right side beside
+// the floating ball.
+func (s *Shell) dockDotPos(w rect) (int, int) {
+	if p := s.settings.get().DockPos; p != nil {
+		for _, d := range mygo.Screen.Displays() {
+			wa := d.WorkArea
+			if p.X >= wa.X-dockDotSize/2 && p.X <= wa.X+wa.Width-dockDotSize/2 &&
+				p.Y >= wa.Y-dockDotSize/2 && p.Y <= wa.Y+wa.Height-dockDotSize/2 {
+				return p.X, p.Y
+			}
+		}
+	}
+	// Default on the right side, aligned with the floating ball's vertical center
+	// and spaced cleanly to its left so it never collides with Lite or Petals.
+	dotX := w.X + w.Width - 30 - ballSize - 16 - dockDotSize
+	dotY := w.Y + w.Height - 30 - (ballSize+dockDotSize)/2
+	return dotX, dotY
+}
+
 func (s *Shell) placeDock() {
 	w := s.frags.work
 	if w.Width == 0 {
 		w = mygo.Screen.PrimaryDisplay().WorkArea
 	}
-	width := max(200, s.frags.dockW) + 2*dockPad
-	x := w.X + (w.Width-width)/2
-	if s.liteDock() {
-		x = w.X + 24 - dockPad
+	dotX, dotY := s.dockDotPos(w)
+	if s.panel != nil {
+		if dw := mygo.Screen.DisplayNearestPoint(mygo.Point{X: dotX + dockDotSize/2, Y: dotY + dockDotSize/2}).WorkArea; dw.Width > 0 {
+			w = dw
+		}
 	}
-	r := rect{X: x, Y: w.Y + w.Height - 26 - dockH - dockPad, Width: width, Height: dockH + 2*dockPad}
+	var r rect
+	if !s.frags.dockOpen && !s.frags.dockClosing {
+		s.frags.dockOriginX = 0.5
+		r = rect{X: dotX - dockPad, Y: dotY - dockPad, Width: dockDotSize + 2*dockPad, Height: dockH + 2*dockPad}
+	} else {
+		visW := max(580, s.frags.dockW)
+		width := visW + 2*dockPad
+		dotCX := dotX + dockDotSize/2
+		// Anchor the expanded bar to the dot: right-aligned when the dot sits
+		// on the right side (never overlapping the floating ball), left-aligned
+		// on the left side, and centered otherwise.
+		var barX int
+		switch {
+		case dotCX > w.X+w.Width*2/3:
+			barX = dotX + dockDotSize - visW
+		case dotCX < w.X+w.Width/3:
+			barX = dotX
+		default:
+			barX = dotCX - visW/2
+		}
+		barX = clamp(barX, w.X+12, w.X+w.Width-12-visW)
+		barY := clamp(dotY, w.Y+12, w.Y+w.Height-12-dockH)
+		ox := float32(dotCX-barX) / float32(visW)
+		if ox < 0.08 {
+			ox = 0.08
+		} else if ox > 0.92 {
+			ox = 0.92
+		}
+		s.frags.dockOriginX = ox
+		r = rect{X: barX - dockPad, Y: barY - dockPad, Width: width, Height: dockH + 2*dockPad}
+	}
+	s.frags.dockMoving = true
 	if s.dock.Bounds() != r {
 		s.dock.SetBounds(r)
 	}
+	s.frags.dockMoving = false
 }
 
 func (s *Shell) dockView(c *ui.Context) {
 	c.SetTheme(theme.Pieces())
 	c.Root().Background(ui.Transparent)
-	mode := s.settings.get().Arrange
 	n := len(s.frags.open)
-	row := ui.Row(c.Key("dock")).Height(dockH).Margin(dockPad).Padding(5).Gap(4).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Radius(18).Background(ui.RGBA(23, 21, 28, 0.92)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
-		Shadow(0, 20, 40, -16, ui.RGBA(0, 0, 0, 0.8)).Role(ui.RoleToolbar).Label("Arrange windows")
-	s.enter(c, row, "d:open", poseRise, ui.Pose{}, curve(curveSpring, 600))
-	row.Children(func() {
-		ui.Text(c, countWord(n, "window", "windows")).FontSize(12).FontFeatures("tnum").TextColor(ui.Hex("#C9C4D2")).Padding(0, 10, 0, 8).NoWrap()
-		dockButton(c, "Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
-		dockButton(c, "Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
-		dockButton(c, "By group", iconGroup, mode == "group", func() { s.setArrange("group") })
-		dockButton(c, "Manage", iconManage, s.manageOpen(), s.openManage)
-		if k := s.stowedCount(); k > 0 {
-			dockButton(c, fmt.Sprintf("Restore %d", k), iconStow, true, s.restoreAll)
-		} else {
-			dockButton(c, "Stow", iconStow, false, s.stowAll)
-		}
-		for _, g := range s.groups() {
-			if !s.groupHidden(g.ID) {
-				continue
-			}
-			k := 0
-			for _, f := range s.frags.open {
-				if s.groupOf(f) == g.ID {
-					k++
+
+	// Default collapsed state: a compact draggable dark circle dot with a
+	// window-count badge so it never crowds the desktop. Holding & dragging
+	// moves the dot anywhere; a normal click expands the full control bar.
+	if !s.frags.dockOpen && !s.frags.dockClosing {
+		ui.Box(c.Key("dock-dot-wrap")).Fill().Padding(dockPad).Children(func() {
+			dot := ui.Box(c.Key("dock-dot")).Size(dockDotSize, dockDotSize).Margin(ui.Auto).Radius(dockDotSize/2).
+				Background(ui.RGBA(23, 21, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.14)).
+				Shadow(0, 14, 28, -10, ui.RGBA(0, 0, 0, 0.78)).Cursor(ui.CursorPointer).
+				Role(ui.RoleButton).Label("Expand window controls").Tooltip("Click to expand · Drag to move").TransformOrigin(0.5, 0.5)
+			_, _, held := dot.Dragged()
+			if held && s.dock != nil && s.panel != nil {
+				p := mygo.Screen.CursorScreenPoint()
+				if !s.frags.dockDragging {
+					x, y := s.dock.Position()
+					s.frags.dockDragging = true
+					s.frags.dockDragMoved = false
+					s.frags.dockDragCursor = p
+					s.frags.dockDragWin = mygo.Point{X: x, Y: y}
+				}
+				ddx := p.X - s.frags.dockDragCursor.X
+				ddy := p.Y - s.frags.dockDragCursor.Y
+				if ddx*ddx+ddy*ddy >= 16 {
+					s.frags.dockDragMoved = true
+					s.frags.dockDraggedAt = time.Now()
+					nx, ny := s.frags.dockDragWin.X+ddx, s.frags.dockDragWin.Y+ddy
+					s.frags.dockDragGen++
+					gen := s.frags.dockDragGen
+					go mygo.RunOnMain(func() {
+						if s.dock == nil || s.frags.dockDragGen != gen || s.quitting {
+							return
+						}
+						s.frags.dockMoving = true
+						primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
+						if !macos.MoveWindow(s.dock.NativeHandle(), nx, ny, dockH+2*dockPad, primaryH) {
+							s.dock.SetPosition(nx, ny)
+						}
+						s.frags.dockMoving = false
+						dx, dy := nx+dockPad, ny+dockPad
+						if cur := s.settings.get().DockPos; cur == nil || cur.X != dx || cur.Y != dy {
+							s.settings.update(func(st *Settings) { st.DockPos = &Point{dx, dy} })
+						}
+					})
+				}
+				c.After(16 * time.Millisecond)
+			} else if s.frags.dockDragging {
+				moved := s.frags.dockDragMoved
+				s.frags.dockDragging = false
+				s.frags.dockDragMoved = false
+				if moved {
+					s.frags.dockDraggedAt = time.Now()
 				}
 			}
-			if k == 0 {
-				continue
+			pose := ui.Pose{}
+			switch {
+			case held:
+				pose = ui.Pose{Scale: 0.92}
+			case dot.Hovered():
+				pose = ui.Pose{Scale: 1.1}
 			}
-			g := g
-			b := ui.Box(c.Key("g"+g.ID)).Height(34).Padding(0, 12).Radius(13).Background(ui.RGBA(255, 255, 255, 0.1)).
-				Label("Show group " + g.Name).Cursor(ui.CursorPointer)
-			if b.Hovered() {
-				b.Background(ui.RGBA(255, 255, 255, 0.16))
-			}
-			if b.Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Fill().Children(func() {
-					ui.Box(c).Size(8, 8).Radius(3).Background(g.Tone.Fill)
-					ui.Text(c, fmt.Sprintf("%s · %d", g.Name, k)).FontSize(12.5).FontWeight(600).TextColor(theme.White).NoWrap()
-				})
-			}).Clicked() {
-				s.setGroupHidden(g.ID, false)
-			}
-		}
-		ui.Box(c).Size(1, 20).Background(ui.RGBA(255, 255, 255, 0.14)).Margin(0, 2)
-		dockButton(c, "Close all", nil, false, s.closeAllCards)
-	})
-	// The window takes the row's width.
-	if w := int(row.LayoutBounds().W + 0.5); w > 0 && w != s.frags.dockW {
-		s.frags.dockW = w
-		go mygo.RunOnMain(func() {
-			if s.dock != nil {
-				s.placeDock()
+			dot.AnimatePose(pose, curve(curveSpring, 420))
+			if dot.Children(func() {
+				ui.Icon(c, iconTidy).FontSize(17).TextColor(theme.White).Margin(ui.Auto)
+				if n > 0 {
+					ui.Box(c.Key("dock-cnt")).Absolute().Top(-3).Right(-3).MinWidth(19).Height(19).Radius(9.5).Padding(0, 5).
+						Background(theme.Sun).Border(2, ui.Hex("#1D1B22")).Children(func() {
+						ui.Text(c, fmt.Sprint(n)).FontSize(10.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.Ink).Margin(ui.Auto)
+					})
+				}
+			}).Clicked() && !s.frags.dockDragMoved && time.Since(s.frags.dockDraggedAt) > 150*time.Millisecond {
+				s.openDock()
 			}
 		})
+		return
+	}
+
+	mode := s.settings.get().Arrange
+	originX := s.frags.dockOriginX
+	if originX == 0 {
+		originX = 0.5
+	}
+	outer := ui.Box(c.Key("dock-bar-wrap")).Fill().Padding(dockPad)
+	var row ui.Element
+	outer.Children(func() {
+		row = ui.Row(c.Key("dock")).Height(dockH).Margin(0, ui.Auto).Padding(5).Gap(4).AlignItems(ui.Center).
+			Radius(18).Background(ui.RGBA(23, 21, 28, 0.92)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
+			Shadow(0, 20, 40, -16, ui.RGBA(0, 0, 0, 0.8)).Role(ui.RoleToolbar).Label("Arrange windows").
+			TransformOrigin(originX, 0.5)
+		if s.frags.dockRun > 0 {
+			if s.frags.dockClosing {
+				k := row.Keyframes("dockMotion", []ui.Keyframe{
+					{Value: 1},
+					{At: 170 * time.Millisecond, Value: 0, Ease: curveIn},
+				}, ui.KeyframeOptions{Run: s.frags.dockRun})
+				row.Scale(0.25+0.75*k, 0.78+0.22*k).Opacity(k)
+			} else {
+				k := row.Keyframes("dockMotion", []ui.Keyframe{
+					{Value: 0},
+					{At: 360 * time.Millisecond, Value: 1, Ease: curveSpring},
+				}, ui.KeyframeOptions{Run: s.frags.dockRun})
+				op := min(float32(1), max(float32(0), k*2.2))
+				row.Scale(0.25+0.75*k, 0.78+0.22*k).Opacity(op)
+			}
+		}
+		row.Children(func() {
+			ui.Text(c, countWord(n, "window", "windows")).FontSize(12).FontFeatures("tnum").TextColor(ui.Hex("#C9C4D2")).Padding(0, 10, 0, 8).NoWrap()
+			dockButton(c, "Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
+			dockButton(c, "Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
+			dockButton(c, "By group", iconGroup, mode == "group", func() { s.setArrange("group") })
+			dockButton(c, "Manage", iconManage, s.manageOpen(), s.openManage)
+			if k := s.stowedCount(); k > 0 {
+				dockButton(c, fmt.Sprintf("Restore %d", k), iconStow, true, s.restoreAll)
+			} else {
+				dockButton(c, "Stow", iconStow, false, s.stowAll)
+			}
+			for _, g := range s.groups() {
+				if !s.groupHidden(g.ID) {
+					continue
+				}
+				k := 0
+				for _, f := range s.frags.open {
+					if s.groupOf(f) == g.ID {
+						k++
+					}
+				}
+				if k == 0 {
+					continue
+				}
+				g := g
+				b := ui.Box(c.Key("g"+g.ID)).Height(34).Padding(0, 12).Radius(13).Background(ui.RGBA(255, 255, 255, 0.1)).
+					Label("Show group " + g.Name).Cursor(ui.CursorPointer)
+				if b.Hovered() {
+					b.Background(ui.RGBA(255, 255, 255, 0.16))
+				}
+				if b.Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Fill().Children(func() {
+						ui.Box(c).Size(8, 8).Radius(3).Background(g.Tone.Fill)
+						ui.Text(c, fmt.Sprintf("%s · %d", g.Name, k)).FontSize(12.5).FontWeight(600).TextColor(theme.White).NoWrap()
+					})
+				}).Clicked() {
+					s.setGroupHidden(g.ID, false)
+				}
+			}
+			ui.Box(c).Size(1, 20).Background(ui.RGBA(255, 255, 255, 0.14)).Margin(0, 2)
+			dockButton(c, "Close all", nil, false, s.closeAllCards)
+			// Compact collapse button to tuck the bar back into a circle dot.
+			cb := ui.Box(c.Key("dock-collapse")).Size(28, 28).Radius(14).Label("Collapse window controls").Cursor(ui.CursorPointer).Role(ui.RoleButton)
+			if cb.Hovered() {
+				cb.Background(ui.RGBA(255, 255, 255, 0.14))
+			}
+			if cb.Children(func() {
+				ui.Icon(c, iconClose).FontSize(12).TextColor(ui.Hex("#C9C4D2")).Margin(ui.Auto)
+			}).Clicked() {
+				s.collapseDock()
+			}
+		})
+	})
+	// The window takes the row's width while expanded.
+	if !s.frags.dockClosing {
+		if w := int(row.LayoutBounds().W + 0.5); w > 0 && w != s.frags.dockW {
+			s.frags.dockW = w
+			go mygo.RunOnMain(func() {
+				if s.dock != nil && s.frags.dockOpen {
+					s.placeDock()
+				}
+			})
+		}
 	}
 }
 

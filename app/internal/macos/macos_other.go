@@ -15,6 +15,9 @@ func SetBottomLayer(handle uintptr)   {}
 func SetFloatLayer(handle uintptr)    {}
 func WindowLevel(handle uintptr) int  { return 0 }
 func WindowNumber(handle uintptr) int { return 0 }
+func LeftMouseDown() bool                               { return false }
+func WatchOutsideClick(func()) func()                   { return func() {} }
+func MoveWindow(uintptr, int, int, int, int) bool       { return false }
 func WindowBounds() []Frame           { return nil }
 
 type Frame struct {

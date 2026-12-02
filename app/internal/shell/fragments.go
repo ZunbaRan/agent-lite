@@ -31,9 +31,12 @@ type fragment struct {
 	err    string
 
 	// layout (cards.go)
-	z        int   // focus order: higher is in front
-	placed   *rect // the frame we gave the window last
-	home     *rect // where it was before it went to the shelf
+	z        int     // focus order: higher is in front
+	rot      float32 // tilt degrees in Stack mode (0 outside Stack)
+	placed   *rect   // the frame we gave the window last
+	moving   bool    // true while setFrame is moving the window programmatically
+	animGen  uint64  // cancels superseded window glide animations
+	home     *rect   // where it was before it went to the shelf
 	stowed   bool  // the user stowed it: a pill on the shelf
 	autoStow bool  // no room for it: a pill until there is
 	fresh    bool  // the agent opened or changed it while stowed
@@ -50,8 +53,9 @@ type fragment struct {
 	rowPos     map[string]ui.Rect
 	ptrShown   bool
 	resizing   bool
-	resizeFrom mygo.Point
-	resizeSize [2]int
+	resizeGen  uint64
+	resizeW    float64
+	resizeH    float64
 	toast      *cardToastState
 	loose      *rect // By group: dragged out of its pile, it stays here
 	copied     string
@@ -81,9 +85,21 @@ type fragments struct {
 
 	z          int  // the last focus order given out
 	allStowed  bool // everything went to the shelf: new agent cards go there too
-	shelfTop   int
-	work       rect // the work area of the last layout
-	dockW      int
+	shelfTop    int
+	work        rect // the work area of the last layout
+	dockW          int
+	dockOpen       bool       // expanded control bar vs compact circular dot
+	dockClosing    bool       // playing collapse animation back into the dot
+	dockMoving     bool       // true while placeDock moves/resizes the dock programmatically
+	dockDragging   bool       // true while the user holds & drags the collapsed dot
+	dockDragMoved  bool       // true once pointer moved past the click/drag threshold
+	dockDragCursor mygo.Point // screen cursor at press down
+	dockDragWin    mygo.Point // dock window origin at press down
+	dockDragGen    uint64     // latest async SetPosition generation during drag
+	dockDraggedAt  time.Time  // suppresses accidental Clicked() right after a drag
+	dockOriginX    float32    // TransformOrigin X fraction toward the dot's anchor
+	dockGen        uint64     // cancels superseded collapse timers
+	dockRun        uint64     // bidirectional Keyframes run for dock expand/collapse
 	apps       []rect                // other apps' windows the cards avoid (layer.go)
 	appNames   []string              // their apps, for the hint
 	tops       map[string]mygo.Point // By group: each pile's top-left
@@ -167,7 +183,7 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 		w, h := cardSize(id)
 		f.win = mygo.NewWindow(mygo.WindowOptions{
 			Title: id, Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			CornerRadius: 22, Width: w, Height: h, DisableResize: true,
+			DisableShadow: true, Width: w + 2*cardPad, Height: h + 2*cardPad, DisableResize: true,
 			Content: ui.View(f.view),
 		})
 		f.win.OnMove(func() { s.cardMoved(f) })
@@ -212,11 +228,13 @@ func (s *Shell) closeFragment(f *fragment, by string) {
 	}
 	s.frags.open = slices.Delete(s.frags.open, i, i+1)
 	if f.win != nil {
+		f.animGen++
 		f.win.Hide()
 		w := f.win
 		f.win = nil
 		mygo.RunOnMain(w.Destroy)
 	}
+	s.replay("f:" + f.inst + ":")
 	s.usage.log("fragment_close", map[string]any{"id": f.id, "by": by})
 	if by != "close-all" || len(s.frags.open) == 0 {
 		s.arrange()

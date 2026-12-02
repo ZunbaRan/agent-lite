@@ -17,6 +17,7 @@ var (
 	curveGlide  = ui.CubicBezier(0.22, 1.25, 0.36, 1) // --glide: windows sliding
 	curveSnap   = ui.CubicBezier(0.3, 1.25, 0.4, 1)   // --snap
 	curveOut    = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: a soft landing
+	curveIn     = ui.CubicBezier(0.55, 0, 0.85, 0.25) // --in: snappy accelerating tuck-in exit
 )
 
 func curve(e ui.Easing, ms int) ui.Animation {

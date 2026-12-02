@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 )
 
@@ -42,46 +43,185 @@ func (s *Shell) petalList() []petal {
 	}
 }
 
-// ballClicked opens the capsule and brings the cards and the dock out.
+// ballClicked opens the capsule without relocating existing cards or the dock.
+// If the hover petals are open, they fold smoothly down into the ball as the
+// Lite capsule blooms upward out of the same spot.
 func (s *Shell) ballClicked() {
+	s.ballClickAt = time.Now()
+	s.ballHoverSince = time.Time{}
+	hadPetals := s.petals != nil && s.petals.IsVisible() && !s.petalsClosing
 	s.hidePetals()
-	if s.liteVisible() && time.Since(s.lastBlur) > 300*time.Millisecond {
+	if s.liteVisible() && !s.lite.closing && time.Since(s.lastBlur) > 300*time.Millisecond {
 		s.hideLite()
 		return
 	}
+	if hadPetals && s.panel != nil {
+		clickedAt := s.ballClickAt
+		go func() {
+			time.Sleep(45 * time.Millisecond)
+			mygo.RunOnMain(func() {
+				if s.ballClickAt.Equal(clickedAt) && !s.quitting {
+					s.showLite("ball")
+				}
+			})
+		}()
+		return
+	}
 	s.showLite("ball")
-	if len(s.frags.open) > 0 {
-		s.arrange()
-	}
 }
 
-// ballHover runs when the pointer enters or leaves the ball.
-func (s *Shell) ballHover(in bool) {
-	s.ballIn = in
-	s.updatePetals()
-}
+// watchBallHover polls the global cursor position while the ball is on
+// screen so hovering the inactive floating ball fans out its vertical menu
+// (Today / Clipboard / Windows / Chat) on the first hover without requiring
+// a click or activation, and moving from the ball up into the menu never
+// flickers shut.
+func (s *Shell) watchBallHover() {
+	// Event-driven OS global mouse monitor catches every click on blank desktop
+	// space or other apps (even brief trackpad taps) with 0ms latency.
+	stopOutside := macos.WatchOutsideClick(func() {
+		if s.quitting {
+			return
+		}
+		s.hidePetals()
+		s.hideLite()
+		s.hidePanel()
+		s.collapseDock()
+	})
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { stopOutside() })
 
-func (s *Shell) updatePetals() {
-	if s.ball == nil {
-		return
-	}
-	if s.ballIn || s.petalsIn {
-		s.showPetals()
-		return
-	}
-	// Leaving the ball for a petal crosses a gap: wait a moment.
 	go func() {
-		time.Sleep(260 * time.Millisecond)
-		mygo.RunOnMain(func() {
-			if !s.ballIn && !s.petalsIn {
-				s.hidePetals()
+		tick := time.NewTicker(40 * time.Millisecond)
+		defer tick.Stop()
+		for range tick.C {
+			if s.quitting {
+				return
 			}
-		})
+			mygo.RunOnMain(s.pollBallHover)
+		}
 	}()
 }
 
+func ptInRect(p mygo.Point, r rect) bool {
+	return p.X >= r.X && p.X <= r.X+r.Width && p.Y >= r.Y && p.Y <= r.Y+r.Height
+}
+
+// pointInOwnWindow reports whether screen point pt lands inside any
+// currently visible Agent Lite window.
+func (s *Shell) pointInOwnWindow(pt mygo.Point) bool {
+	wins := []*mygo.Window{s.panel, s.chipsWin, s.lite.win, s.petals, s.ball, s.dock, s.shelf, s.manage, s.hintW}
+	for _, w := range s.pileWs {
+		wins = append(wins, w)
+	}
+	for _, f := range s.frags.open {
+		if f.win != nil {
+			wins = append(wins, f.win)
+		}
+	}
+	for _, w := range wins {
+		if w != nil && w.IsVisible() && ptInRect(pt, w.Bounds()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Shell) pollBallHover() {
+	if s.quitting {
+		return
+	}
+	pt := mygo.Screen.CursorScreenPoint()
+
+	// Detect clicks on blank space / other apps outside Agent Lite windows
+	// and trigger exit animations immediately (0 ms delay).
+	down := macos.LeftMouseDown()
+	if down && !s.mouseWasDown && !s.pointInOwnWindow(pt) {
+		s.hidePetals()
+		s.hideLite()
+		s.hidePanel()
+		s.collapseDock()
+	}
+	s.mouseWasDown = down
+
+	if s.ball == nil || !s.ball.IsVisible() {
+		return
+	}
+	// While Panel or Lite is actively open, the ball is in use: keep petals hidden.
+	if (s.liteVisible() && !s.lite.closing) || (s.panel != nil && s.panel.IsVisible() && !s.panelClosing) {
+		if s.petals != nil && s.petals.IsVisible() && !s.petalsClosing {
+			s.hidePetals()
+		}
+		if s.ballIn {
+			s.ballIn = false
+			s.ball.Invalidate()
+		}
+		s.ballHoverSince = time.Time{}
+		return
+	}
+	disc := s.ballDisc()
+	hitBall := rect{X: disc.X - 6, Y: disc.Y - 6, Width: disc.Width + 12, Height: disc.Height + 12}
+	inBall := ptInRect(pt, hitBall)
+
+	if inBall != s.ballIn {
+		s.ballIn = inBall
+		s.ball.Invalidate()
+	}
+
+	petalsOpen := s.petals != nil && s.petals.IsVisible() && !s.petalsClosing
+	inPetals := false
+	if s.petals != nil && s.petals.IsVisible() {
+		pb := s.petals.Bounds()
+		// Petals are right-aligned inside pb; keep the hover bridge tight to
+		// the visible pills column and the ball so moving away closes promptly.
+		menuLeft := pb.X + 70
+		bridge := rect{
+			X:      min(menuLeft, hitBall.X),
+			Y:      pb.Y - 4,
+			Width:  max(pb.X+pb.Width, hitBall.X+hitBall.Width) - min(menuLeft, hitBall.X),
+			Height: (hitBall.Y + hitBall.Height) - (pb.Y - 4),
+		}
+		inPetals = ptInRect(pt, bridge)
+	}
+
+	if inBall && time.Since(s.ballClickAt) > 500*time.Millisecond {
+		if s.ballHoverSince.IsZero() {
+			s.ballHoverSince = time.Now()
+		}
+		// Short hover-intent delay (120 ms): fast direct clicks open Lite
+		// cleanly without ever flashing the petals menu.
+		if !petalsOpen && time.Since(s.ballHoverSince) >= 120*time.Millisecond {
+			s.showPetals()
+			petalsOpen = true
+		}
+	} else if !inBall {
+		s.ballHoverSince = time.Time{}
+	}
+
+	if petalsOpen {
+		if inBall || inPetals {
+			s.petalsLeftAt = time.Time{}
+		} else {
+			if s.petalsLeftAt.IsZero() {
+				s.petalsLeftAt = time.Now()
+			}
+			if time.Since(s.petalsLeftAt) >= 180*time.Millisecond {
+				s.hidePetals()
+			}
+		}
+	}
+}
+
+// ballHover is kept for non-windowed tests.
+func (s *Shell) ballHover(in bool) {
+	s.ballIn = in
+	if in && !s.liteVisible() && (s.panel == nil || !s.panel.IsVisible()) {
+		s.showPetals()
+	} else if !in && !s.petalsIn {
+		s.hidePetals()
+	}
+}
+
 func (s *Shell) showPetals() {
-	if s.liteVisible() || (s.panel != nil && s.panel.IsVisible()) {
+	if (s.liteVisible() && !s.lite.closing) || (s.panel != nil && s.panel.IsVisible() && !s.panelClosing) {
 		return // the ball is in use
 	}
 	if s.petals == nil {
@@ -90,21 +230,67 @@ func (s *Shell) showPetals() {
 			DisableShadow: true, DisableResize: true, Width: petalsW, Height: petalsH, Content: ui.View(s.petalsView),
 		})
 	}
+	s.petalsLeftAt = time.Time{}
 	if s.petals.IsVisible() {
+		if s.petalsClosing {
+			// User re-hovered mid-exit: cancel closing and smoothly spring back up.
+			s.petalsClosing = false
+			s.petalsGen++
+			s.petalsRun++
+			s.petalsShownAt = time.Now()
+			s.petals.Invalidate()
+		}
 		return
 	}
 	b := s.ballDisc()
-	s.replay("b:petal")
+	s.petalsClosing = false
+	s.petalsGen++
+	s.petalsRun++
+	s.petalsShownAt = time.Now()
 	// Their right edges line up with the ball's, just above it.
 	s.petals.SetBounds(rect{X: b.X + b.Width + 10 - petalsW, Y: b.Y - petalsH + 2, Width: petalsW, Height: petalsH})
 	s.petals.ShowInactive()
+	s.petals.Invalidate()
 }
 
 func (s *Shell) hidePetals() {
 	s.petalsIn = false
-	if s.petals != nil && s.petals.IsVisible() {
-		s.petals.Hide()
+	s.petalsLeftAt = time.Time{}
+	if s.petals == nil || !s.petals.IsVisible() || s.petalsClosing {
+		return
 	}
+	if s.panel == nil {
+		s.petals.Hide()
+		return
+	}
+	// Animate petals folding smoothly down to transparent before hiding the
+	// window. Leaving the backing store transparent prevents any stale
+	// 1-frame flash on the next showPetals().
+	s.petalsClosing = true
+	s.petalsGen++
+	s.petalsRun++
+	gen := s.petalsGen
+	s.petals.Invalidate()
+	n := len(s.petalList())
+	wait := time.Duration(max(0, n-1))*36*time.Millisecond + 165*time.Millisecond
+	go func() {
+		time.Sleep(wait)
+		mygo.RunOnMain(func() {
+			if s.petals != nil && s.petalsClosing && s.petalsGen == gen {
+				s.petalsClosing = false
+				s.petals.Hide()
+			}
+		})
+		// Reclaim idle petals GPU surface if unused for 12s (recreates on next hover).
+		time.Sleep(12 * time.Second)
+		mygo.RunOnMain(func() {
+			if s.petals != nil && !s.petals.IsVisible() && s.petalsGen == gen {
+				w := s.petals
+				s.petals = nil
+				w.Destroy()
+			}
+		})
+	}()
 }
 
 func (s *Shell) petalsView(c *ui.Context) {
@@ -115,33 +301,52 @@ func (s *Shell) petalsView(c *ui.Context) {
 	col.Children(func() {
 		for i, p := range ps {
 			p := p
-			b := ui.Row(c.Key(p.label)).Height(38).Padding(0, 14, 0, 11).Gap(8).Radius(14).Background(p.tone.Fill).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(p.label).TransformOrigin(1, 1).
-				Shadow(0, 14, 26, -12, ui.RGBA(0, 0, 0, 0.9))
-			to := ui.Pose{}
-			if b.Hovered() {
-				to = ui.Pose{X: -6, Scale: 1.05}
-			}
-			if b.Pressed() {
-				to = ui.Pose{Scale: 0.92}
-			}
-			// They fan up out of the ball, the nearest first.
-			s.enter(c, b, "b:petal:"+p.label, posePetal, to,
-				delayed(curve(curveSpring, 550), time.Duration(len(ps)-1-i)*45*time.Millisecond))
-			if b.Children(func() {
-				ui.Text(c, p.label).FontWeight(700).TextColor(p.tone.On).SingleLine()
-				if p.sub != "" {
-					ui.Text(c, p.sub).FontSize(11.5).FontWeight(600).TextColor(p.tone.On).Opacity(0.75).SingleLine()
+			// Outer slot owns ONLY deterministic enter/exit Keyframes on
+			// s.petalsRun, so hovering inner buttons can never replay entrance.
+			slot := ui.Box(c.Key("slot-" + p.label)).TransformOrigin(1, 1)
+			if s.petalsRun > 0 {
+				if s.petalsClosing {
+					// Reverse sequential zip-in (top → bottom), faster & crisper than entrance.
+					k := slot.Keyframes("petal", []ui.Keyframe{
+						{Value: 1},
+						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
+					}, ui.KeyframeOptions{Run: s.petalsRun, Delay: time.Duration(i) * 36 * time.Millisecond})
+					slot.Translate(0, 38*(1-k)).Scale(0.45+0.55*k, 0.45+0.55*k).Opacity(k)
+				} else {
+					k := slot.Keyframes("petal", []ui.Keyframe{
+						{Value: 0},
+						{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
+					}, ui.KeyframeOptions{Run: s.petalsRun, Delay: time.Duration(len(ps)-1-i) * 38 * time.Millisecond})
+					op := min(float32(1), max(float32(0), k*2.2))
+					slot.Translate(0, 38*(1-k)).Scale(0.45+0.55*k, 0.45+0.55*k).Opacity(op)
 				}
-			}).Clicked() {
-				s.hidePetals()
-				s.usage.log("petal", map[string]any{"label": p.label})
-				p.run()
 			}
+			slot.Children(func() {
+				b := ui.Row(c.Key(p.label)).Height(38).Padding(0, 14, 0, 11).Gap(8).Radius(14).Background(p.tone.Fill).
+					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(p.label).TransformOrigin(1, 0.5).
+					Shadow(0, 14, 26, -12, ui.RGBA(0, 0, 0, 0.9))
+				to := ui.Pose{}
+				if !s.petalsClosing {
+					if b.Hovered() {
+						to = ui.Pose{X: -6, Scale: 1.05}
+					}
+					if b.Pressed() {
+						to = ui.Pose{Scale: 0.92}
+					}
+				}
+				b.AnimatePose(to, snap)
+				if b.Children(func() {
+					ui.Text(c, p.label).FontWeight(700).TextColor(p.tone.On).SingleLine()
+					if p.sub != "" {
+						ui.Text(c, p.sub).FontSize(11.5).FontWeight(600).TextColor(p.tone.On).Opacity(0.75).SingleLine()
+					}
+				}).Clicked() && !s.petalsClosing {
+					s.hidePetals()
+					s.usage.log("petal", map[string]any{"label": p.label})
+					p.run()
+				}
+			})
 		}
 	})
-	if in := col.Hovered(); in != s.petalsIn {
-		s.petalsIn = in
-		go mygo.RunOnMain(s.updatePetals)
-	}
+	s.petalsIn = col.Hovered()
 }

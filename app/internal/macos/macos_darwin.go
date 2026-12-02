@@ -20,8 +20,14 @@ var (
 
 	cgWindowListCopyWindowInfo func(option uint32, relativeTo uint32) uintptr
 	cgWindowLevelForKey        func(key int32) int32
+	cgEventSourceButtonState   func(stateID int32, button uint32) bool
 	cfRelease                  func(uintptr)
+	objcMsgSetPoint            func(obj objc.ID, sel objc.SEL, p nsPoint)
 )
+
+type nsPoint struct {
+	X, Y float64
+}
 
 func load() {
 	once.Do(func() {
@@ -36,9 +42,19 @@ func load() {
 		if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_GLOBAL); err != nil {
 			panic(err)
 		}
+		libobjc, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_GLOBAL)
+		if err != nil {
+			panic(err)
+		}
+		msgSend, err := purego.Dlsym(libobjc, "objc_msgSend")
+		if err != nil {
+			panic(err)
+		}
 		purego.RegisterLibFunc(&cgWindowListCopyWindowInfo, cg, "CGWindowListCopyWindowInfo")
 		purego.RegisterLibFunc(&cgWindowLevelForKey, cg, "CGWindowLevelForKey")
+		purego.RegisterLibFunc(&cgEventSourceButtonState, cg, "CGEventSourceButtonState")
 		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
+		purego.RegisterFunc(&objcMsgSetPoint, msgSend)
 	})
 }
 
@@ -169,6 +185,54 @@ func SetFloatLayer(handle uintptr) {
 func WindowLevel(handle uintptr) int {
 	load()
 	return objc.Send[int](objc.ID(handle), sel("level"))
+}
+
+// LeftMouseDown reports whether the primary mouse button is currently pressed
+// anywhere on screen (no special permissions required).
+func LeftMouseDown() bool {
+	load()
+	return cgEventSourceButtonState(0, 0)
+}
+
+// WatchOutsideClick registers an AppKit global mouse-down monitor that invokes
+// fn on the main thread whenever the user clicks outside this application
+// (blank desktop space or another app). Unlike polling, this catches even brief
+// trackpad taps with zero latency and requires no extra macOS permissions.
+// Must be called on the main thread.
+func WatchOutsideClick(fn func()) func() {
+	load()
+	const (
+		leftMouseDownMask  uint64 = 1 << 1
+		rightMouseDownMask uint64 = 1 << 3
+	)
+	block := objc.NewBlock(func(_ objc.Block, _ objc.ID) {
+		fn()
+	})
+	nsEvent := objc.ID(objc.GetClass("NSEvent"))
+	mon := nsEvent.Send(sel("addGlobalMonitorForEventsMatchingMask:handler:"), leftMouseDownMask|rightMouseDownMask, block)
+	return func() {
+		if mon != 0 {
+			nsEvent.Send(sel("removeMonitor:"), mon)
+			mon = 0
+		}
+		block.Release()
+	}
+}
+
+// MoveWindow translates an NSWindow's origin via setFrameOrigin: without
+// forcing a synchronous display:YES redraw, keeping multi-window glides
+// smooth at 60fps. x and y are top-left screen points; primaryScreenH is the
+// primary display's full height in points. Main thread only.
+func MoveWindow(handle uintptr, x, y, height, primaryScreenH int) bool {
+	if handle == 0 || primaryScreenH <= 0 {
+		return false
+	}
+	load()
+	objcMsgSetPoint(objc.ID(handle), sel("setFrameOrigin:"), nsPoint{
+		X: float64(x),
+		Y: float64(primaryScreenH - y - height),
+	})
+	return true
 }
 
 // WindowNumber returns the window server number, which WindowBounds reports.

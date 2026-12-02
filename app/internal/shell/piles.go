@@ -32,7 +32,8 @@ func (s *Shell) updatePiles() {
 	}
 	for g, w := range s.pileWs {
 		if !want[g] {
-			w.Hide()
+			w.Destroy()
+			delete(s.pileWs, g)
 		}
 	}
 	for g := range want {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
@@ -12,73 +11,56 @@ import (
 	"agentlite/internal/theme"
 )
 
-// Chips float under the panel, right-aligned, as the prototype's: tone
-// cards that open a window, paper ones with a spark that ask the agent.
-// They fall in like dealt cards, a beat apart. They live in a window of
-// their own so the desktop shows between them.
+// Chips render directly under the panel inside the Panel's single transparent
+// window so the desktop shows between them while eliminating a second Metal
+// swapchain & Skia UI context. chipsView is retained for headless unit tests.
 
 const (
 	chipsW   = 470
-	chipsPad = 16 // room for their shadows
-	chipsGap = 16 // between the panel and the chips
+	chipsPad = 16 // room for their shadows in standalone tests
+	chipsGap = 16
 )
 
-// chipsShown reports whether the chips window has something to show.
+// chipsShown reports whether chips should show under the panel.
 func (s *Shell) chipsShown() bool {
-	return s.panel != nil && s.panel.IsVisible() && len(s.chat.chips) > 0 && !s.chat.running &&
+	return s.panel != nil && s.panel.IsVisible() && !s.panelClosing && len(s.chat.chips) > 0 && !s.chat.running &&
 		!s.needsSetup() && s.chat.status != agent.Offline
 }
 
-// updateChips shows, moves or hides the chips window with the panel.
+func (s *Shell) hideChipsAnimated() {
+	// Chips animate out together with s.panel's unified panelMotion Keyframes.
+	if s.panel != nil {
+		s.panel.Invalidate()
+	}
+}
+
+// updateChips refreshes the inline chips inside the panel window.
 func (s *Shell) updateChips() {
 	if s.panel == nil {
 		return
 	}
-	if !s.chipsShown() {
-		if s.chipsWin != nil && s.chipsWin.IsVisible() {
-			s.chipsWin.Hide()
-		}
-		return
-	}
-	if s.chipsWin == nil {
-		s.chipsWin = mygo.NewWindow(mygo.WindowOptions{
-			Title: "Agent Lite Chips", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, DisableResize: true, Width: chipsW + 2*chipsPad, Height: 120, Content: ui.View(s.chipsView),
-		})
-		s.chipsWin.OnBlur(s.blurred)
-	}
-	// Move it only when the panel moved or the chips changed height.
-	if pb := s.panel.Bounds(); !s.chipsWin.IsVisible() || pb != s.chipsFor || s.chipsH != s.chipsForH {
-		s.chipsFor, s.chipsForH = pb, s.chipsH
-		s.placeChips()
-	}
-	if !s.chipsWin.IsVisible() {
+	if s.chipsShown() {
 		s.replay("c:")
-		s.chipsWin.ShowInactive()
 	}
+	s.panel.Invalidate()
 }
 
-func (s *Shell) placeChips() {
-	b := s.panel.Bounds()
-	h := max(60, s.chipsH)
-	w := chipsW + 2*chipsPad
-	x := b.X + b.Width - w + chipsPad
-	y := b.Y + b.Height + chipsGap - chipsPad
-	// Under the panel when there is room, else above it.
-	d := mygo.Screen.DisplayMatching(b).WorkArea
-	if y+h > d.Y+d.Height {
-		y = b.Y - h - chipsGap + chipsPad
-	}
-	if r := (rect{X: x, Y: y, Width: w, Height: h}); s.chipsWin.Bounds() != r {
-		s.chipsWin.SetBounds(r)
-	}
+// chipsInline renders the floating chips directly inside PanelView.
+func (s *Shell) chipsInline(c *ui.Context) {
+	ui.Row(c.Key("chips")).Wrap().Gap(8).Justify(ui.End).Children(func() {
+		for i, ch := range s.chat.chips {
+			ch := ch
+			if s.chipView(c, i, ch, "c:"+fmt.Sprint(s.chipsRound, i, ch.ID, ch.Label)) && !s.panelClosing {
+				s.runChip(ch)
+			}
+		}
+	})
 }
 
 func (s *Shell) chipsView(c *ui.Context) {
 	c.SetTheme(theme.Pieces())
 	c.Root().Background(ui.Transparent)
-	row := ui.Row(c.Key("chips")).Wrap().Gap(10).Justify(ui.End).Padding(chipsPad)
-	row.Children(func() {
+	ui.Row(c.Key("chips")).Wrap().Gap(10).Justify(ui.End).Padding(chipsPad).Children(func() {
 		for i, ch := range s.chat.chips {
 			ch := ch
 			if s.chipView(c, i, ch, "c:"+fmt.Sprint(s.chipsRound, i, ch.ID, ch.Label)) {
@@ -86,15 +68,6 @@ func (s *Shell) chipsView(c *ui.Context) {
 			}
 		}
 	})
-	if h := int(row.LayoutBounds().H + 0.5); h > 0 && h != s.chipsH {
-		s.chipsH = h
-		go mygo.RunOnMain(func() {
-			if s.chipsWin != nil && s.panel != nil {
-				s.chipsForH = s.chipsH
-				s.placeChips()
-			}
-		})
-	}
 }
 
 // chipView is one chip; it reports a click.

@@ -54,11 +54,11 @@ func TestPileLayout(t *testing.T) {
 	a := area{work: rect{X: 0, Y: 33, Width: 1512, Height: 900}, right: 1090}
 	out, tops := pileLayout(a, []pile{{"personal", []string{"a", "b", "c", "d", "e"}}, {"tools", []string{"x"}}}, nil)
 	front, back := out["e"], out["d"]
-	if front.Width != pileW || back.Width >= front.Width || back.Y >= front.Y {
+	if front.Width != pileW || back.Width != front.Width || back.Height != front.Height || back.Y >= front.Y || back.X <= front.X {
 		t.Errorf("front %+v, behind %+v", front, back)
 	}
-	if front.Y-out["b"].Y != 3*pilePeek {
-		t.Errorf("three headers should peek: %+v / %+v", out["b"], front)
+	if front.Y-out["a"].Y != 4*pilePeek {
+		t.Errorf("four headers should peek in diagonal staircase: %+v / %+v", out["a"], front)
 	}
 	if overlap(out["x"], front) {
 		t.Errorf("piles overlap: %+v %+v", out["x"], front)

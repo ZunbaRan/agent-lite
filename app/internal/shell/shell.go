@@ -44,15 +44,30 @@ type Shell struct {
 	tray  *mygo.Tray
 	lite  liteState
 
-	petals   *mygo.Window // the ball's hover menu (petals.go)
-	ballIn   bool
-	petalsIn bool
+	petals         *mygo.Window // the ball's hover menu (petals.go)
+	ballIn         bool
+	petalsIn       bool
+	petalsClosing  bool
+	petalsGen      uint64
+	petalsRun      uint64
+	ballHoverSince time.Time
+	ballClickAt    time.Time
+	petalsShownAt  time.Time
+	petalsLeftAt   time.Time
+	mouseWasDown   bool
 
-	chipsWin   *mygo.Window // chips under the panel (chips.go)
-	chipsH     int
-	chipsFor   rect // the panel bounds the chips were placed for
-	chipsForH  int
-	chipsRound int
+	chipsWin     *mygo.Window // chips under the panel (chips.go)
+	chipsClosing bool
+	chipsGen     uint64
+	chipsRun     uint64
+	chipsH       int
+	chipsFor     rect // the panel bounds the chips were placed for
+	chipsForH    int
+	chipsRound   int
+
+	panelClosing bool
+	panelGen     uint64
+	panelRun     uint64
 
 	manage *mygo.Window // the window manager sheet (manage.go)
 	mg     manageState

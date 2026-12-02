@@ -22,7 +22,7 @@ import (
 // around it for the hover swell, the badge and the waves of a pulse.
 const (
 	ballSize = 60
-	ballPad  = 24
+	ballPad  = 16
 	ballWin  = ballSize + 2*ballPad
 )
 
@@ -31,7 +31,7 @@ const (
 func (s *Shell) Run() {
 	s.panel = mygo.NewWindow(mygo.WindowOptions{
 		Title: "Agent Lite", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-		CornerRadius: 26, Width: panelW, Height: panelH, DisableResize: true,
+		DisableShadow: true, Width: panelW + 2*panelPad, Height: panelH + panelChipsH + 2*panelPad, DisableResize: true,
 		StateKey: "panel", Content: ui.View(s.PanelView),
 	})
 	// Quitting closes every window: let it. Otherwise closing hides.
@@ -54,6 +54,7 @@ func (s *Shell) Run() {
 	}
 	go s.eventLoop()
 	s.watchApps()
+	s.watchBallHover()
 	go s.scheduler()
 	s.startClipWatch()
 	s.data.OnChange(func(string) {
@@ -87,8 +88,13 @@ func (s *Shell) showPanel(source string) {
 	if s.panel == nil {
 		return
 	}
-	if !s.panel.IsVisible() {
+	wasOpen := s.panel.IsVisible() && !s.panelClosing
+	s.panelClosing = false
+	s.panelGen++
+	if !wasOpen {
 		s.panelSource = source
+		s.chat.sugClosed = false
+		s.panelRun++
 		s.replay("p:open:")
 		s.placePanel(source)
 		s.data.Reminders.MarkSeen()
@@ -97,14 +103,16 @@ func (s *Shell) showPanel(source string) {
 		s.usage.log("panel_open", map[string]any{"source": source})
 	}
 	s.focusInput = true
-	wasVisible := s.panel.IsVisible()
 	s.panel.Show()
-	if !wasVisible {
+	s.panel.Invalidate()
+	if !wasOpen {
 		for i, ch := range s.chat.chips {
 			s.usage.log("chip_shown", map[string]any{"id": ch.ID, "source": "ranker", "rank": i})
 		}
 	}
 	if s.liteVisible() {
+		s.lite.closing = false
+		s.lite.gen++
 		s.lite.win.Hide()
 	}
 	// Tidy keeps the cards left of the panel; the dock comes back to the
@@ -131,7 +139,7 @@ func (s *Shell) placePanel(source string) {
 		d = mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	}
 	w := d.WorkArea
-	s.panel.SetPosition(w.X+w.Width-20-panelW, w.Y+12)
+	s.panel.SetPosition(w.X+w.Width-20-panelW-panelPad, max(w.Y, w.Y+12-panelPad))
 }
 
 func clamp(v, lo, hi int) int {
@@ -142,24 +150,39 @@ func clamp(v, lo, hi int) int {
 }
 
 func (s *Shell) hidePanel() {
-	if s.panel == nil {
+	if s.panel == nil || !s.panel.IsVisible() || s.panelClosing {
 		return
 	}
 	// A confirm waiting for an answer keeps the panel up.
 	if s.pendingConfirm() {
 		return
 	}
-	// Cards stay: the dock arranges, stows or closes them.
-	s.panel.Hide()
-	s.updateChips()
+	// Smoothly fade & shrink the panel and its chips together before hiding
+	// so the backing store ends transparent and exit feels tactile.
+	s.panelClosing = true
+	s.panelGen++
+	s.panelRun++
+	gen := s.panelGen
+	s.panel.Invalidate()
+	s.hideChipsAnimated()
+	go func() {
+		time.Sleep(265 * time.Millisecond)
+		mygo.RunOnMain(func() {
+			if s.panel != nil && s.panelClosing && s.panelGen == gen {
+				s.panelClosing = false
+				s.panel.Hide()
+				s.updateChips()
+			}
+		})
+	}()
 }
 
 func (s *Shell) togglePanel(source string) {
-	if s.panel.IsVisible() && time.Since(s.lastBlur) > 300*time.Millisecond {
+	if s.panel.IsVisible() && !s.panelClosing && time.Since(s.lastBlur) > 300*time.Millisecond {
 		s.hidePanel()
 		return
 	}
-	if s.panel.IsVisible() {
+	if s.panel.IsVisible() && !s.panelClosing {
 		return
 	}
 	s.showPanel(source)
@@ -406,9 +429,12 @@ func (s *Shell) ballView(c *ui.Context) {
 	ui.Box(c).Fill().DragWindow().Children(func() {
 		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).Label("Open Agent Lite. Hover for more").Cursor(ui.CursorPointer).
 			Background(theme.Ink).Border(1, ui.RGBA(255, 255, 255, 0.08)).Shadow(0, 18, 30, -12, ui.RGBA(0, 0, 0, 0.9)).Role(ui.RoleButton)
-		hov := orb.Hovered()
-		if hov != s.ballIn {
-			go mygo.RunOnMain(func() { s.ballHover(hov) })
+		hov := s.ballIn || orb.Hovered()
+		if orb.Pressed() {
+			// Mouse down means the user intends to click/drag the ball:
+			// suppress any hover petal popup immediately.
+			s.ballClickAt = time.Now()
+			s.ballHoverSince = time.Time{}
 		}
 		r := float32(ballSize) / 2
 		if hov {

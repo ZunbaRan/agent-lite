@@ -13,12 +13,12 @@ const (
 	tidyW        = 336 // a Tidy column
 	tidyMinH     = 130 // a card squeezed into a full column
 	tidySoloMaxH = 520
-	stackW       = 300
-	stackH       = 380
-	pileW        = 320
-	pileH        = 300
-	pilePeek     = 32 // a card behind the front one shows this much header
-	pileInset    = 9
+	stackW       = 310
+	stackH       = 360
+	pileW        = 310 // matches stackW/stackH so Stack ↔ By group switches need zero surface reallocations
+	pileH        = 360
+	pilePeek     = 34 // a card behind the front one peeks up this much
+	pileStepX    = 28 // a card behind the front one steps right this much (diagonal staircase)
 	pillW        = 220 // a stowed card on the shelf
 	pillH        = 34
 	pillGap      = 8
@@ -128,36 +128,41 @@ type pile struct {
 	keys  []string
 }
 
-// pileLayout gives each group a pile on a grid left of the panel, or where
-// the user dragged it (at). The front card is whole; up to three behind it
-// show their headers, each a little narrower, like a deck. Further cards
-// hide behind those. It also returns each pile's top-left, for its label.
+// pileLayout gives each group a uniform-size diagonal staircase pile left of
+// the panel, or where the user dragged it (at). Every card keeps the same
+// pileW×pileH size; cards behind step up (+pilePeek) and right (+pileStepX) so
+// both their colored headers and right edges peek out cleanly.
 func pileLayout(a area, piles []pile, at map[string]mygo.Point) (map[string]rect, map[string]mygo.Point) {
 	out := map[string]rect{}
 	tops := map[string]mygo.Point{}
+	const maxSlotPeeks = 3
+	slotW := pileW + maxSlotPeeks*pileStepX
 	var slots [][2]int
-	for x := a.right - cardGap - pileW; x >= a.work.X+8; x -= pileW + 24 {
-		for _, y := range []int{a.top() + 30, a.top() + 30 + pileH + 3*pilePeek + 40} {
-			if y+pileH+3*pilePeek <= a.bottom() {
+	for x := a.right - cardGap - slotW; x >= a.work.X+8; x -= slotW + 24 {
+		for _, y := range []int{a.top() + 34, a.top() + 34 + pileH + maxSlotPeeks*pilePeek + 44} {
+			if y+pileH+maxSlotPeeks*pilePeek <= a.bottom() {
 				slots = append(slots, [2]int{x, y})
 			}
 		}
 	}
 	if len(slots) == 0 {
-		slots = [][2]int{{a.work.X + 8, a.top()}}
+		slots = [][2]int{{max(a.work.X+8, a.right-cardGap-slotW), a.top() + 34}}
 	}
 	for i, p := range piles {
+		n := len(p.keys)
+		peeks := min(n-1, 4)
 		sl := slots[min(i, len(slots)-1)]
 		if pt, ok := at[p.group]; ok {
 			sl = [2]int{pt.X, pt.Y}
+		} else if peeks < maxSlotPeeks {
+			// Keep smaller piles snug against the right side of their slot.
+			sl[0] += (maxSlotPeeks - peeks) * pileStepX
 		}
 		tops[p.group] = mygo.Point{X: sl[0], Y: sl[1]}
-		n := len(p.keys)
-		peeks := min(n-1, 3)
 		for j, k := range p.keys {
 			off := max(0, j-(n-1-peeks))
-			inset := (peeks - off) * pileInset
-			out[k] = rect{X: sl[0] + inset, Y: sl[1] + off*pilePeek, Width: pileW - 2*inset, Height: pileH}
+			stepRight := (peeks - off) * pileStepX
+			out[k] = rect{X: sl[0] + stepRight, Y: sl[1] + off*pilePeek, Width: pileW, Height: pileH}
 		}
 	}
 	return out, tops

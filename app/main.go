@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -39,6 +40,10 @@ var systemPrompt string
 const secretKey = "deepseek-api-key"
 
 func main() {
+	// Keep resident Go heap tight for a background desktop accessory app.
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(128 << 20)
+
 	mygo.App.SetName("Agent Lite")
 	if !mygo.App.RequestSingleInstanceLock() {
 		return

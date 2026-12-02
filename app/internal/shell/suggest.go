@@ -1,8 +1,10 @@
 package shell
 
 import (
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -10,10 +12,10 @@ import (
 	"agentlite/internal/theme"
 )
 
-// Composer suggestions (PROTOTYPE_V2 §1): with the input focused and empty,
-// up to four suggestions float above it, ranked from context, each with
-// why it is there; while typing, the ones that match, and a ghost
-// completion Tab accepts. Picking one runs it exactly as if typed.
+// Composer suggestions (PROTOTYPE_V2 §1 + Cursor-style live recommendations):
+// shown on every turn (context-aware follow-ups once a chat has started) and
+// continuously re-ranked & synthesized as the user types, with Tab ghost
+// completion and ↑↓ keyboard selection.
 
 type suggestion struct {
 	chip           capability.Chip
@@ -25,77 +27,328 @@ type suggestion struct {
 	pre, hit, post string
 }
 
-// common prompts join the pool while typing, as the prototype's.
+// common prompts join the live recommendation pool while typing (EN + ZH).
 var common = []struct {
-	text, app string
-	fill      bool
+	text, app, why string
+	fill           bool
 }{
-	{"What do I have to do today?", "todo", false},
-	{"Add a todo: ", "todo", true},
-	{"Remind me in 30 minutes to ", "reminder", true},
-	{"Delete all finished todos", "todo", false},
-	{"Show my notes", "note", false},
+	{"What do I have to do today?", "todo", "today", false},
+	{"Add a todo: ", "todo", "fill", true},
+	{"Show open todos", "todo", "todos", false},
+	{"Delete all finished todos", "todo", "clean", false},
+	{"Remind me in 10 minutes to ", "reminder", "fill", true},
+	{"Remind me in 30 minutes to ", "reminder", "fill", true},
+	{"Remind me tomorrow morning to ", "reminder", "fill", true},
+	{"Show my reminders", "reminder", "reminders", false},
+	{"Save a note: ", "note", "fill", true},
+	{"Show my notes", "note", "notes", false},
+	{"Search my notes for ", "note", "fill", true},
+	{"Start a 25 minute focus timer", "timer", "focus", false},
+	{"Start a 5 minute break timer", "timer", "break", false},
+	{"Show my timers", "timer", "timers", false},
+	{"Review today", "today", "brief", false},
+	{"Summarize what we just discussed", "agent", "recap", false},
+	{"Turn the last reply into todos", "todo", "action", false},
+	{"Save the last reply as a note", "note", "save", false},
+	{"Give me concrete next steps", "agent", "next", false},
+	{"Rewrite this more concisely: ", "snippet", "fill", true},
+	{"Translate to English: ", "agent", "fill", true},
+	{"添加待办：", "todo", "待办", true},
+	{"查看未完成待办", "todo", "待办", false},
+	{"清理已完成待办", "todo", "清理", false},
+	{"10分钟后提醒我", "reminder", "提醒", true},
+	{"30分钟后提醒我", "reminder", "提醒", true},
+	{"查看我的提醒", "reminder", "提醒", false},
+	{"记一条笔记：", "note", "笔记", true},
+	{"把刚才的内容存成笔记", "note", "笔记", false},
+	{"开启 25 分钟专注计时", "timer", "计时", false},
+	{"帮我总结一下刚才的对话", "agent", "总结", false},
+	{"把刚才的回复拆成待办事项", "todo", "拆解", false},
+	{"翻译成中文：", "agent", "翻译", true},
+}
+
+func containsCJK(s string) bool {
+	for _, r := range s {
+		if unicode.In(r, unicode.Han) {
+			return true
+		}
+	}
+	return false
+}
+
+// latestTurnText returns the combined lowercased text of the last user/agent
+// turn so follow-up suggestions adapt to what the conversation is about.
+func (s *Shell) latestTurnText() (userText, agentText string) {
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		m := s.chat.msgs[i]
+		if m.role == roleAgent && agentText == "" && strings.TrimSpace(m.text) != "" {
+			agentText = m.text
+		}
+		if m.role == roleUser && userText == "" && strings.TrimSpace(m.text) != "" {
+			userText = m.text
+		}
+		if userText != "" && agentText != "" {
+			break
+		}
+	}
+	return userText, agentText
+}
+
+// contextualFollowUps synthesizes relevant next-step prompts from the latest
+// conversation turn so every turn offers fresh, context-aware suggestions.
+func (s *Shell) contextualFollowUps(add func(suggestion)) {
+	if len(s.chat.msgs) == 0 {
+		return
+	}
+	if s.chat.turnHadChips {
+		for _, ch := range s.chat.chips {
+			why := ch.Why
+			if why == "" {
+				why = "next"
+			}
+			add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID)})
+		}
+	}
+	uText, aText := s.latestTurnText()
+	ctx := strings.ToLower(uText + " " + aText)
+	zh := containsCJK(uText + aText)
+
+	addPrompt := func(label, app, why string, fill bool) {
+		add(suggestion{prompt: strings.TrimSpace(label), fill: fill, label: label, why: why, tone: theme.ToneFor(app)})
+	}
+	switch {
+	case strings.Contains(ctx, "remind") || strings.Contains(ctx, "提醒"):
+		if zh {
+			addPrompt("查看我的提醒", "reminder", "相关", false)
+			addPrompt("30分钟后提醒我", "reminder", "继续", true)
+			addPrompt("把刚才的提醒转成待办", "todo", "联动", false)
+		} else {
+			addPrompt("Show my reminders", "reminder", "related", false)
+			addPrompt("Remind me in 30 minutes to ", "reminder", "follow-up", true)
+			addPrompt("Turn that into a todo", "todo", "action", false)
+		}
+	case strings.Contains(ctx, "todo") || strings.Contains(ctx, "task") || strings.Contains(ctx, "待办"):
+		if zh {
+			addPrompt("查看未完成待办", "todo", "相关", false)
+			addPrompt("添加待办：", "todo", "继续", true)
+			addPrompt("开启 25 分钟专注计时", "timer", "联动", false)
+		} else {
+			addPrompt("Show open todos", "todo", "related", false)
+			addPrompt("Add a todo: ", "todo", "follow-up", true)
+			addPrompt("Start a 25 minute focus timer", "timer", "focus", false)
+		}
+	case strings.Contains(ctx, "note") || strings.Contains(ctx, "笔记"):
+		if zh {
+			addPrompt("查看我的笔记", "note", "相关", false)
+			addPrompt("把刚才的内容存成笔记", "note", "保存", false)
+			addPrompt("把刚才的回复拆成待办事项", "todo", "拆解", false)
+		} else {
+			addPrompt("Show my notes", "note", "related", false)
+			addPrompt("Save the last reply as a note", "note", "save", false)
+			addPrompt("Turn the last reply into todos", "todo", "action", false)
+		}
+	case strings.Contains(ctx, "timer") || strings.Contains(ctx, "focus") || strings.Contains(ctx, "计时"):
+		if zh {
+			addPrompt("查看计时器", "timer", "相关", false)
+			addPrompt("开启 5 分钟休息计时", "timer", "继续", false)
+		} else {
+			addPrompt("Show my timers", "timer", "related", false)
+			addPrompt("Start a 5 minute break timer", "timer", "break", false)
+		}
+	default:
+		if zh {
+			addPrompt("帮我总结一下刚才的对话", "agent", "总结", false)
+			addPrompt("把刚才的回复拆成待办事项", "todo", "拆解", false)
+			addPrompt("把刚才的内容存成笔记", "note", "保存", false)
+		} else {
+			addPrompt("Summarize what we just discussed", "agent", "recap", false)
+			addPrompt("Turn the last reply into todos", "todo", "action", false)
+			addPrompt("Save the last reply as a note", "note", "save", false)
+			addPrompt("Give me concrete next steps", "agent", "next", false)
+		}
+	}
+}
+
+// matchSuggestion scores candidate label against query q, returning score > 0
+// and the highlighted (pre, hit, post) split.
+func matchSuggestion(label, q string) (score int, pre, hit, post string) {
+	low := strings.ToLower(label)
+	if i := strings.Index(low, q); i >= 0 {
+		pre, hit, post = label[:i], label[i:i+len(q)], label[i+len(q):]
+		switch {
+		case i == 0:
+			return 100, pre, hit, post
+		case i > 0 && (low[i-1] == ' ' || low[i-1] == ':' || strings.HasSuffix(low[:i], "：")):
+			return 82, pre, hit, post
+		default:
+			return 68, pre, hit, post
+		}
+	}
+	// Multi-token match: all whitespace-separated words appear in the label.
+	fields := strings.Fields(q)
+	if len(fields) > 1 {
+		firstIdx, firstLen := -1, 0
+		all := true
+		for _, tok := range fields {
+			idx := strings.Index(low, tok)
+			if idx < 0 {
+				all = false
+				break
+			}
+			if firstIdx < 0 || idx < firstIdx {
+				firstIdx, firstLen = idx, len(tok)
+			}
+		}
+		if all && firstIdx >= 0 {
+			return 54, label[:firstIdx], label[firstIdx : firstIdx+firstLen], label[firstIdx+firstLen:]
+		}
+	}
+	// Fuzzy rune subsequence match (Cursor-style quick jump, e.g. "rmd" → "Remind").
+	qRunes := []rune(q)
+	if len(qRunes) >= 2 {
+		lRunes := []rune(low)
+		qi, startR, endR := 0, -1, 0
+		for li, r := range lRunes {
+			if r == qRunes[qi] {
+				if startR < 0 {
+					startR = li
+				}
+				endR = li + 1
+				qi++
+				if qi == len(qRunes) {
+					orig := []rune(label)
+					return 36, string(orig[:startR]), string(orig[startR:endR]), string(orig[endR:])
+				}
+			}
+		}
+	}
+	return 0, "", "", label
 }
 
 // suggestions are the list for the current input, and the ghost text that
-// completes it.
+// completes it. Adapts to both conversation context and live typing.
 func (s *Shell) suggestions() ([]suggestion, string) {
 	draft := s.chat.input
-	q := strings.ToLower(strings.TrimSpace(draft))
+	trimmed := strings.TrimSpace(draft)
+	q := strings.ToLower(trimmed)
 	var pool []suggestion
 	seen := map[string]bool{}
-	addChip := func(ch capability.Chip, why string) {
-		if seen[strings.ToLower(ch.Label)] {
+	add := func(x suggestion) {
+		k := strings.ToLower(strings.TrimSpace(x.label))
+		if k == "" || seen[k] {
 			return
 		}
-		seen[strings.ToLower(ch.Label)] = true
-		pool = append(pool, suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID)})
+		seen[k] = true
+		pool = append(pool, x)
 	}
-	for _, ch := range s.ranked {
-		addChip(ch, ch.Why)
+	addChip := func(ch capability.Chip, why string) {
+		add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID)})
 	}
+
 	if q == "" {
+		// In an active conversation, prioritize contextual follow-ups first;
+		// before the first turn, show ranked right-now actions.
+		if len(s.chat.msgs) > 0 {
+			s.contextualFollowUps(add)
+		}
+		for _, ch := range s.ranked {
+			addChip(ch, ch.Why)
+		}
 		out := pool[:min(4, len(pool))]
 		for i := range out {
 			out[i].post = out[i].label
 		}
 		return out, ""
 	}
+
+	// Build rich live-typing candidate pool: contextual follow-ups, ranked
+	// chips, all zero-arg capabilities, and bilingual common templates.
+	if len(s.chat.msgs) > 0 {
+		s.contextualFollowUps(add)
+	}
+	for _, ch := range s.ranked {
+		addChip(ch, ch.Why)
+	}
 	for _, cp := range s.reg.All() {
 		if len(cp.Needs) > 0 {
 			continue
 		}
 		if ch, err := s.reg.Chip(cp.ID, "", nil, "suggest"); err == nil {
-			addChip(ch, "common")
+			addChip(ch, "action")
 		}
 	}
 	for _, cm := range common {
-		if !seen[strings.ToLower(cm.text)] {
-			seen[strings.ToLower(cm.text)] = true
-			pool = append(pool, suggestion{prompt: strings.TrimSpace(cm.text), fill: cm.fill, label: cm.text, why: "common", tone: theme.ToneFor(cm.app)})
+		add(suggestion{prompt: strings.TrimSpace(cm.text), fill: cm.fill, label: cm.text, why: cm.why, tone: theme.ToneFor(cm.app)})
+	}
+
+	type scored struct {
+		x     suggestion
+		score int
+		order int
+	}
+	var hits []scored
+	for i, x := range pool {
+		sc, pre, hit, post := matchSuggestion(x.label, q)
+		if sc > 0 {
+			x.pre, x.hit, x.post = pre, hit, post
+			hits = append(hits, scored{x: x, score: sc, order: i})
 		}
 	}
-	var starts, inside []suggestion
-	for _, x := range pool {
-		i := strings.Index(strings.ToLower(x.label), q)
-		switch {
-		case i == 0:
-			starts = append(starts, x)
-		case i > 0:
-			inside = append(inside, x)
+	slices.SortStableFunc(hits, func(a, b scored) int {
+		if a.score != b.score {
+			return b.score - a.score
+		}
+		return a.order - b.order
+	})
+
+	var list []suggestion
+	for _, h := range hits {
+		list = append(list, h.x)
+		if len(list) == 4 {
+			break
 		}
 	}
-	list := append(starts, inside...)
-	list = list[:min(4, len(list))]
-	for k := range list {
-		x := &list[k]
-		i := strings.Index(strings.ToLower(x.label), q)
-		n := len(q)
-		x.pre, x.hit, x.post = x.label[:i], x.label[i:i+n], x.label[i+n:]
+
+	// Cursor-style dynamic prompt continuations: when the user types free-form
+	// text that doesn't fill the list with static templates, synthesize live
+	// contextual refiners built right on top of what they typed.
+	if len([]rune(trimmed)) >= 2 && len(list) < 4 {
+		zh := containsCJK(trimmed)
+		var dyn []struct {
+			suffix, app, why string
+		}
+		if zh {
+			dyn = []struct{ suffix, app, why string }{
+				{" — 拆成待办事项", "todo", "待办"},
+				{" — 整理并存成笔记", "note", "笔记"},
+				{" — 给我分步执行方案", "agent", "方案"},
+			}
+		} else {
+			dyn = []struct{ suffix, app, why string }{
+				{" — break into todos", "todo", "todos"},
+				{" — save as a note", "note", "note"},
+				{" — step-by-step plan", "agent", "plan"},
+			}
+		}
+		for _, d := range dyn {
+			if len(list) == 4 {
+				break
+			}
+			full := trimmed + d.suffix
+			list = append(list, suggestion{
+				prompt: full,
+				label:  full,
+				why:    d.why,
+				tone:   theme.ToneFor(d.app),
+				hit:    trimmed,
+				post:   d.suffix,
+			})
+		}
 	}
+
 	ghost := ""
-	if len(starts) > 0 && len(starts[0].label) > len(draft) && strings.HasPrefix(strings.ToLower(starts[0].label), strings.ToLower(draft)) {
-		ghost = starts[0].label[len(draft):]
+	if len(list) > 0 && len(list[0].label) > len(draft) && strings.HasPrefix(strings.ToLower(list[0].label), strings.ToLower(draft)) {
+		ghost = list[0].label[len(draft):]
 	}
 	return list, ghost
 }
@@ -127,59 +380,132 @@ func (s *Shell) sugsOpen() bool {
 // hovered or picked with the arrow keys. dark is the heading's color on
 // the desktop (Lite mode).
 func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost string, onDesk bool) {
+	typing := strings.TrimSpace(s.chat.input) != ""
+	compact := !onDesk && len(s.chat.msgs) > 0
 	head := "Suggested for right now"
-	if strings.TrimSpace(s.chat.input) != "" {
-		head = "Matches"
+	switch {
+	case typing:
+		head = "Suggestions"
 		if ghost != "" {
 			head += " · Tab completes"
 		}
+	case compact:
+		head = "Next steps"
 	}
-	ui.Column(c.Key(key)).Gap(6).Children(func() {
+	gap := float32(6)
+	if compact {
+		gap = 4
+	}
+	ui.Column(c.Key(key)).Gap(gap).Children(func() {
 		hc := theme.Ink3
 		if onDesk {
 			hc = ui.Hex("#E9E4F2")
 		}
 		h := ui.Text(c.Key("sugs-h"), strings.ToUpper(head)).FontSize(10.5).FontWeight(700).LetterSpacing(0.63).TextColor(hc).Padding(0, 0, 0, 4)
-		s.enter(c, h, key+":h:"+head, poseFadeUp, ui.Pose{}, curve(curveOut, 300))
+		if onDesk && s.lite.run > 0 {
+			if s.lite.closing {
+				k := h.Keyframes("sugh", []ui.Keyframe{{Value: 1}, {At: 105 * time.Millisecond, Value: 0, Ease: curveIn}}, ui.KeyframeOptions{Run: s.lite.run})
+				h.Translate(0, 14*(1-k)).Opacity(k)
+			} else {
+				hDelay := time.Duration(len(list))*30*time.Millisecond + 30*time.Millisecond
+				k := h.Keyframes("sugh", []ui.Keyframe{{Value: 0}, {At: 260 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: s.lite.run, Delay: hDelay})
+				h.Translate(0, 10*(1-k)).Opacity(k)
+			}
+		} else if !onDesk && !typing {
+			s.enter(c, h, key+":h:"+head, poseFadeUp, ui.Pose{}, curve(curveOut, 260))
+		}
 		for i, x := range list {
 			x := x
-			row := ui.Row(c.Key("sug"+x.label)).Gap(10).Padding(8, 10, 8, 12).Radius(14).Background(theme.White).
-				Border(1, theme.Line).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(x.label).Role(ui.RoleButton).
-				Shadow(0, 12, 26, -14, ui.RGBA(0, 0, 0, 0.5))
-			fg, why := theme.Ink, theme.Ink3
-			to := ui.Pose{}
-			if row.Hovered() || i == s.chat.sel {
-				row.Background(theme.Ink).Border(1, theme.Ink)
-				to = ui.Pose{X: 5}
-				fg, why = theme.White, ui.Hex("#C9C4D2")
+			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
+			bg := x.tone.Fill.Alpha(0.11)
+			border := x.tone.Fill.Alpha(0.30)
+			if onDesk {
+				bg = theme.White
+				border = x.tone.Fill.Alpha(0.42)
 			}
-			if row.Pressed() {
-				to = ui.Pose{Scale: 0.97}
+			// Outer slot uses a single bidirectional Keyframes key "sugm"
+			// (0 → 1 open bottom-to-top, 1 → 0 close top-to-bottom) so every
+			// open and every outside-click close animates cleanly.
+			slot := ui.Box(c.Key("sugslot-" + x.label)).TransformOrigin(0.92, 1)
+			if onDesk && s.lite.run > 0 {
+				if s.lite.closing {
+					// Snappy reverse stagger (top → bottom) ahead of the capsule.
+					k := slot.Keyframes("sugm", []ui.Keyframe{
+						{Value: 1},
+						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
+					}, ui.KeyframeOptions{Run: s.lite.run, Delay: 15*time.Millisecond + time.Duration(i)*34*time.Millisecond})
+					slot.Translate(0, 38*(1-k)).Scale(0.76+0.24*k, 0.76+0.24*k).Opacity(k)
+				} else {
+					step := len(list) - 1 - i
+					k := slot.Keyframes("sugm", []ui.Keyframe{
+						{Value: 0},
+						{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
+					}, ui.KeyframeOptions{Run: s.lite.run, Delay: 35*time.Millisecond + time.Duration(step)*32*time.Millisecond})
+					op := min(float32(1), max(float32(0), k*2.2))
+					slot.Translate(0, 32*(1-k)).Scale(0.78+0.22*k, 0.78+0.22*k).Opacity(op)
+				}
 			}
-			// sugIn: they rise one after another.
-			s.enter(c, row, key+":"+x.label, poseSugIn, to, stagger(curve(curveSpring, 500), 0, 50*time.Millisecond, i))
-			if row.Children(func() {
-				ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					if x.pre != "" {
-						ui.Text(c, x.pre).TextColor(fg).SingleLine()
+			slot.Children(func() {
+				padV, padR, padL, rad, icoSize, icoPx, fontSize := float32(7), float32(10), float32(8), float32(14), float32(24), float32(13), float32(13.5)
+				if compact {
+					padV, padR, padL, rad, icoSize, icoPx, fontSize = 5, 8, 6, 11, 20, 11, 12.5
+				}
+				row := ui.Row(c.Key("sug"+x.label)).Gap(8).Padding(padV, padR, padV, padL).Radius(rad).Background(bg).
+					Border(1, border).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(x.label).Role(ui.RoleButton).
+					Shadow(0, 8, 20, -12, ui.RGBA(0, 0, 0, 0.35))
+				fg := theme.Ink
+				badgeBg, badgeFg := x.tone.Fill, x.tone.On
+				tagBg, tagFg := x.tone.Fill, x.tone.On
+				to := ui.Pose{}
+				hovered := !s.lite.closing && (row.Hovered() || i == s.chat.sel)
+				if hovered {
+					row.Background(x.tone.Fill).Border(1, x.tone.Fill).
+						Shadow(0, 12, 24, -10, x.tone.Fill.Alpha(0.65))
+					to = ui.Pose{X: 4}
+					fg = x.tone.On
+					badgeBg, badgeFg = ui.RGBA(0, 0, 0, 0.14), x.tone.On
+					tagBg, tagFg = ui.RGBA(0, 0, 0, 0.14), x.tone.On
+				}
+				if row.Pressed() && !s.lite.closing {
+					to = ui.Pose{Scale: 0.97}
+				}
+				if onDesk || typing {
+					row.AnimatePose(to, snap)
+				} else if !hovered {
+					s.enter(c, row, key+":"+x.label, poseSugIn, to, stagger(curve(curveSpring, 420), 0, 32*time.Millisecond, i))
+				} else {
+					row.AnimatePose(to, snap)
+				}
+				if row.Children(func() {
+					// Colored app-tone icon tile matching the Pieces palette.
+					ico := iconSpark
+					if isOpen {
+						ico = iconWindow
 					}
-					if x.hit != "" {
-						ui.Text(c, x.hit).FontWeight(800).TextColor(fg).Underline().DecorationColor(x.tone.Fill).DecorationThickness(2).SingleLine()
-					}
-					ui.Text(c, x.post).TextColor(fg).SingleLine().Shrink(1)
-				})
-				if x.why != "" {
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(7, 7).Radius(3.5).Background(x.tone.Fill)
-						ui.Text(c, x.why).FontSize(11).TextColor(why).SingleLine()
+					ui.Box(c.Key("ico")).Size(icoSize, icoSize).Radius(icoSize/3).Background(badgeBg).Children(func() {
+						ui.Icon(c, ico).FontSize(icoPx).TextColor(badgeFg).Margin(ui.Auto)
 					})
+					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						if x.pre != "" {
+							ui.Text(c, x.pre).FontSize(fontSize).FontWeight(550).TextColor(fg).SingleLine()
+						}
+						if x.hit != "" {
+							ui.Text(c, x.hit).FontSize(fontSize).FontWeight(800).TextColor(fg).Underline().DecorationColor(x.tone.Fill).DecorationThickness(2).SingleLine()
+						}
+						ui.Text(c, x.post).FontSize(fontSize).FontWeight(550).TextColor(fg).SingleLine().Shrink(1)
+					})
+					if x.why != "" {
+						ui.Box(c.Key("why")).Padding(2, 7).Radius(999).Background(tagBg).Children(func() {
+							ui.Text(c, x.why).FontSize(10).FontWeight(700).TextColor(tagFg).SingleLine()
+						})
+					}
+				}).Clicked() && !s.lite.closing {
+					s.pickSuggestion(x)
+					if !x.fill && s.liteVisible() && x.prompt == "" && x.chip.Kind == capability.Open {
+						s.hideLite()
+					}
 				}
-			}).Clicked() {
-				s.pickSuggestion(x)
-				if !x.fill && s.liteVisible() && x.prompt == "" && x.chip.Kind == capability.Open {
-					s.hideLite()
-				}
-			}
+			})
 		}
 	})
 }

@@ -1,5 +1,7 @@
 # Agent Lite — Handoff
 
+> **最新进度提示（2026-12-02）**：MVP 已完工并进入 V5 演进阶段，请直接阅读最新交接文档 **[HANDOFF_V5.md](./HANDOFF_V5.md)** 与 **[ROADMAP_V5.md](./ROADMAP_V5.md)**。以下内容为历史 MVP 启动基线留档。
+
 > For the engineer or agent who builds the MVP. Read this first, then
 > `MVP_PLAN.md`. Nothing has been built yet: this folder holds documents and a
 > reference project only.

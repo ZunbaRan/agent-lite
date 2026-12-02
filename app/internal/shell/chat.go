@@ -192,6 +192,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		s.notice(e.Text, true)
 	case agent.TurnDone:
 		c.running, c.tool = false, ""
+		c.sugClosed, c.sel = false, -1
 		s.workDone()
 		s.chipsRound++
 		for _, m := range c.msgs {

@@ -88,59 +88,92 @@ func (f *fragment) sub() string {
 	return f.id
 }
 
+// cardPad is transparent breathing room around a card (or stowed pill)
+// window so drop shadows, ±4° stacked card tilts (~12px corner swing), and
+// protruding masking tape stay unclipped while keeping IOSurface area compact.
+const cardPad = 16
+
 // view is a card's window content.
 func (f *fragment) view(c *ui.Context) {
 	s := f.s
 	s.runQueued()
 	c.SetTheme(theme.Pieces())
+	c.Root().Background(ui.Transparent)
 	tone := f.tone()
 	if f.stowed || f.autoStow {
-		c.Root().Background(ui.Transparent)
 		f.pillView(c)
 		return
 	}
-	c.Root().Background(theme.Paper)
 	c.OnShortcut(0, ui.KeyEscape, func() { s.closeFragment(f, "user") })
 	s.drainToasts(c)
 
-	w := s.working(f)
-	box := ui.Column(c.Key("card")).Fill().Radius(22).ClipX().ClipY()
-	hinge(box, f.run)
-	f.hovered = box.Hovered()
-	if w != nil {
-		// The agent's ring: lime, lilac and mint turning; amber while it
-		// waits for you.
-		if w.wait {
-			a := 0.35 + 0.65*(0.5+0.5*float32(box.Loop("agwait", 1200*time.Millisecond, ui.Bounce(ui.EaseInOut))))
-			box.Border(3, theme.Sun.Alpha(a))
-		} else {
-			ang := box.Loop("agring", 1600*time.Millisecond, ui.Linear) * 360
-			box.Border(3, ui.Color{}).BorderConicGradient(ui.ConicGradient{Angle: ang, Oklab: true,
-				Stops: []ui.GradientStop{{Color: theme.Lime, At: 0}, {Color: theme.Lilac, At: 0.33}, {Color: theme.Mint, At: 0.66}, {Color: theme.Lime, At: 1}}})
-		}
-		c.After(time.Until(w.until) + 50*time.Millisecond)
+	pad := float32(0)
+	if s.panel != nil {
+		pad = cardPad
 	}
-	box.Children(func() {
-		f.headerView(c, tone, w)
-		body := ui.Column(c.Key("fb")).Grow(1).MinHeight(0).Padding(12, 14, 14, 14).Gap(10)
-		s.enter(c, body, fmt.Sprintf("f:%s:fb:%d", f.inst, f.run), poseFadeUp, ui.Pose{}, delayed(soft, 250*time.Millisecond))
-		body.Children(func() { f.body(c) })
-		f.toastView(c)
-		f.resizeGrip(c)
-		if s.frags.mode == "stack" {
-			// Stacked cards are taped down, as the prototype's.
-			tape := ui.Box(c.Key("tape")).Absolute().Top(-2).Left(0).Right(0).Height(20).PassThrough().Children(func() {
-				t := ui.Box(c.Key("strip")).Size(84, 20).Margin(0, ui.Auto).Radius(2).Background(ui.RGBA(255, 255, 255, 0.55)).
-					Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.12)).Rotate(-3)
-				s.enter(c, t, fmt.Sprint("f:", f.inst, ":tape"), posePopIn, ui.Pose{}, delayed(curve(curveSpring, 450), 250*time.Millisecond))
+	w := s.working(f)
+	stacked := s.frags.mode == "stack"
+	grouped := s.frags.mode == "group" && f.loose == nil
+	wrap := ui.Box(c.Key("cwrap")).Fill().Padding(pad)
+	wrap.Children(func() {
+		// cardTilt rotates the whole card + protruding tape together in Stack
+		// mode (matching prototype .win.stacked) and gently lifts on hover.
+		tilt := ui.Box(c.Key("ctilt")).Fill().TransformOrigin(0.5, 0.5)
+		rot := tilt.AnimateTo("rot", f.rot, curve(curveSpring, 380))
+		liftY := float32(0)
+		if (stacked || grouped) && f.hovered {
+			liftY = -6
+		}
+		ty := tilt.AnimateTo("slift", liftY, snap)
+		tilt.Rotate(rot).Translate(0, ty)
+		tilt.Children(func() {
+			box := ui.Column(c.Key("card")).Fill().Radius(22).Background(theme.Paper).ClipX().ClipY().
+				Border(1, ui.RGBA(23, 21, 28, 0.08)).
+				Shadow(0, 16, 30, -14, ui.RGBA(0, 0, 0, 0.55))
+			if stacked {
+				box.Border(1.5, ui.Hex("#E9E2D5")).
+					Shadow(0, 18, 30, -12, ui.RGBA(0, 0, 0, 0.6))
+			} else if grouped {
+				box.Border(1.5, ui.RGBA(255, 255, 255, 0.72)).
+					Shadow(0, 18, 34, -12, ui.RGBA(0, 0, 0, 0.62))
+			}
+			hinge(box, f.run)
+			f.hovered = box.Hovered()
+			if w != nil {
+				// The agent's ring: lime, lilac and mint turning; amber while it
+				// waits for you.
+				if w.wait {
+					a := 0.35 + 0.65*(0.5+0.5*float32(box.Loop("agwait", 1200*time.Millisecond, ui.Bounce(ui.EaseInOut))))
+					box.Border(3, theme.Sun.Alpha(a))
+				} else {
+					ang := box.Loop("agring", 1600*time.Millisecond, ui.Linear) * 360
+					box.Border(3, ui.Color{}).BorderConicGradient(ui.ConicGradient{Angle: ang, Oklab: true,
+						Stops: []ui.GradientStop{{Color: theme.Lime, At: 0}, {Color: theme.Lilac, At: 0.33}, {Color: theme.Mint, At: 0.66}, {Color: theme.Lime, At: 1}}})
+				}
+				c.After(time.Until(w.until) + 50*time.Millisecond)
+			}
+			box.Children(func() {
+				f.headerView(c, tone, w)
+				body := ui.Column(c.Key("fb")).Grow(1).MinHeight(0).Padding(12, 14, 14, 14).Gap(10)
+				body.Children(func() { f.body(c) })
+				f.toastView(c)
+				f.resizeGrip(c)
+				if w != nil {
+					f.pointer(c, w)
+				} else {
+					f.ptrShown = false
+				}
 			})
-			_ = tape
-		}
-		if w != nil {
-			f.pointer(c, w)
-		} else {
-			f.ptrShown = false
-		}
+			if stacked {
+				// Masking tape sits OUTSIDE box's clip so it cleanly protrudes
+				// above the card's top border, just like the prototype's .tape.
+				ui.Box(c.Key("tape")).Absolute().Top(-5).Left(0).Right(0).Height(20).PassThrough().Children(func() {
+					t := ui.Box(c.Key("strip")).Size(84, 20).Margin(0, ui.Auto).Radius(2).Background(ui.RGBA(255, 255, 255, 0.6)).
+						Shadow(0, 2, 4, 0, ui.RGBA(0, 0, 0, 0.14)).Rotate(-3)
+					s.enter(c, t, fmt.Sprint("f:", f.inst, ":tape"), posePopIn, ui.Pose{}, delayed(curve(curveSpring, 450), 120*time.Millisecond))
+				})
+			}
+		})
 	})
 }
 
@@ -184,30 +217,52 @@ func (f *fragment) headerView(c *ui.Context, tone theme.Tone, w *cardWork) {
 }
 
 // resizeGrip is the corner handle: dragging it resizes the card, which
-// then stays where the user put it.
+// then stays where the user put it. Uses Dragged(dx, dy) (pointer-captured
+// across the entire drag even when the cursor leaves the corner box).
 func (f *fragment) resizeGrip(c *ui.Context) {
-	g := ui.Box(c.Key("resize")).Absolute().Right(2).Bottom(2).Size(22, 22).Label("Resize " + f.title()).Cursor(ui.CursorResizeNWSE).Opacity(0.7)
-	if g.Hovered() || g.Pressed() {
+	g := ui.Box(c.Key("resize")).Absolute().Right(0).Bottom(0).Size(26, 26).Padding(0, 4, 4, 0).
+		Label("Resize " + f.title()).Role(ui.RoleButton).Cursor(ui.CursorResizeNWSE).Opacity(0.7)
+	dx, dy, held := g.Dragged()
+	if g.Hovered() || held {
 		g.Opacity(1)
 	}
-	if g.Pressed() && f.win != nil && f.s.panel != nil {
-		p := mygo.Screen.CursorScreenPoint()
+	if held && f.win != nil && f.s.panel != nil {
 		if !f.resizing {
-			f.resizing, f.resizeFrom = true, p
+			f.animGen++
+			f.resizing = true
 			b := f.win.Bounds()
-			f.resizeSize = [2]int{b.Width, b.Height}
+			f.resizeW, f.resizeH = float64(b.Width), float64(b.Height)
+			if f.rot != 0 {
+				f.rot = 0
+			}
 		}
-		b := f.win.Bounds()
-		nw := max(260, f.resizeSize[0]+p.X-f.resizeFrom.X)
-		nh := max(200, f.resizeSize[1]+p.Y-f.resizeFrom.Y)
-		if nw != b.Width || nh != b.Height {
-			b.Width, b.Height = nw, nh
-			f.win.SetBounds(b)
+		if dx != 0 || dy != 0 {
+			f.resizeW += float64(dx)
+			f.resizeH += float64(dy)
+			b := f.win.Bounds()
+			nw := max(260+2*cardPad, int(f.resizeW+0.5))
+			nh := max(200+2*cardPad, int(f.resizeH+0.5))
+			if nw != b.Width || nh != b.Height {
+				f.resizeGen++
+				gen := f.resizeGen
+				next := rect{X: b.X, Y: b.Y, Width: nw, Height: nh}
+				go mygo.RunOnMain(func() {
+					if f.win == nil || f.resizeGen != gen || f.s.quitting {
+						return
+					}
+					f.moving = true
+					f.win.SetBounds(next)
+					f.moving = false
+				})
+			}
 		}
-		c.After(16 * time.Millisecond)
 	} else if f.resizing {
 		f.resizing = false
-		f.s.cardMoved(f)
+		go mygo.RunOnMain(func() {
+			if f.win != nil && !f.resizing {
+				f.s.cardMoved(f)
+			}
+		})
 	}
 	g.Children(func() {
 		ui.Icon(c, iconGrow).FontSize(12).TextColor(theme.Ink3).Margin(ui.Auto, 0, 0, ui.Auto)

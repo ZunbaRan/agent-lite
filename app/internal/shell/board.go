@@ -194,10 +194,10 @@ func (s *Shell) AssembleBoard(boardID string) {
 		}
 	}
 
+	s.arrange()
 	if s.panel != nil {
 		s.ensureBoardWindow(bp)
 	}
-	s.arrange()
 	s.invalidate()
 }
 

@@ -304,49 +304,13 @@ func (s *Shell) messages(c *ui.Context) {
 		})
 	}).Grow(1).Padding(8, 18, 16, 18).Gap(14).Justify(ui.End).Children(func() {
 		if len(msgs) == 0 {
-			iris := theme.Seed(theme.SeedIris)
-			ui.Column(c).Margin(ui.Auto).Padding(10, 8, 8, 8).Gap(12).AlignItems(ui.Center).Children(func() {
-				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 16, false, c.Now()) })
+			ui.Column(c).Margin(ui.Auto).Padding(16, 20, 12, 20).Gap(12).AlignItems(ui.Center).Children(func() {
+				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
 				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
-				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(30).FontWeight(800).LetterSpacing(-1.0).LineHeight(1).TextAlign(ui.Center)
-				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 120*time.Millisecond))
-				sub := ui.Text(c.Key("esub"), "你的轻量桌面伙伴 · 管待办、画图表、也能一句话造小应用").FontSize(12).TextColor(theme.Ink2).TextAlign(ui.Center)
-				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 500), 220*time.Millisecond))
-
-				// Proactive 1-click guided demo hero CTA.
-				cta := ui.Row(c.Key("tour-cta")).Padding(9, 18).Radius(999).Background(iris.Primary).Gap(7).AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("体验 10 秒互动演示")
-				if cta.Hovered() {
-					cta.Opacity(0.92)
-				}
-				if cta.Children(func() {
-					ui.Icon(c, iconSpark).FontSize(13).TextColor(iris.OnPrimary)
-					ui.Text(c, "体验 10 秒互动演示").FontSize(13).FontWeight(750).TextColor(iris.OnPrimary).NoWrap()
-				}).Clicked() {
-					s.startGuidedDemo()
-				}
-
-				// 3 compact interactive demo cards so users immediately see what Agent Lite can do.
-				ui.Row(c.Key("tour-grid")).Gap(8).FillWidth().Children(func() {
-					demoTile := func(key, title, desc, seedName string, fn func()) {
-						sd := theme.Seed(seedName)
-						tile := ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(10, 10).Gap(4).
-							Radius(15).Background(theme.Paper2).Border(1, theme.Line).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(title)
-						if tile.Hovered() {
-							tile.Background(iris.Container).Border(1, iris.Primary.Alpha(0.3))
-						}
-						if tile.Children(func() {
-							kit.CloverIcon(c, "ico", sd, iconSpark, 24)
-							ui.Text(c, title).FontSize(12).FontWeight(750).TextColor(theme.Ink).SingleLine()
-							ui.Text(c, desc).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
-						}).Clicked() {
-							fn()
-						}
-					}
-					demoTile("d-work", "桌面工作台", "展开今日卡片", theme.SeedTeal, s.demoWorkspace)
-					demoTile("d-ui", "交互图表", "图表可 Pin 桌面", theme.SeedIris, s.demoInteractiveCard)
-					demoTile("d-app", "一句话造 App", "现场生成小应用", theme.SeedMoss, s.demoBuildL2App)
-				})
+				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
+				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 150*time.Millisecond))
+				sub := ui.Text(c.Key("esub"), "Pick a piece below, or type what you need.").TextColor(theme.Ink3).TextAlign(ui.Center)
+				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 600), 300*time.Millisecond))
 			})
 		}
 	})
@@ -423,6 +387,8 @@ func (s *Shell) message(c *ui.Context, m *message) {
 		})
 	case roleAgent:
 		s.agentText(c, m, 14)
+	case roleStep:
+		s.stepGroupView(c, m)
 	case roleNotice:
 		col := theme.Ink2
 		if m.isErr {
@@ -444,6 +410,40 @@ func (s *Shell) message(c *ui.Context, m *message) {
 		case m.card != nil:
 			s.cardView(c, m.card)
 		}
+	}
+}
+
+// stepGroupView renders an inline Codex-style tool step line inside the chat
+// stream (e.g. "Searched todos · Checked reminders"), between intermediate
+// agent narrations and final output. Clicking opens the detailed Trace card.
+func (s *Shell) stepGroupView(c *ui.Context, m *message) {
+	summary, phase, live := stepGroupSummary(m.steps)
+	if summary == "" {
+		return
+	}
+	seed, ico, _ := litePhaseMeta(phase)
+	row := ui.Row(c.Key("step")).AlignSelf(ui.Start).Gap(7).Padding(3, 8, 3, 6).Radius(10).
+		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(summary).Role(ui.RoleButton)
+	fg := theme.Ink3
+	icoColor := theme.Ink3
+	if live {
+		fg = theme.Ink2
+		icoColor = seed.Primary
+		row.Background(seed.Container.Alpha(0.55))
+	} else if row.Hovered() {
+		row.Background(theme.Paper2)
+		fg = theme.Ink2
+	}
+	if row.Children(func() {
+		ui.Icon(c, ico).FontSize(12).TextColor(icoColor)
+		ui.Text(c, summary).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+		if live && s.panel != nil {
+			ui.Box(c.Key("sw")).Width(32).Children(func() {
+				kit.WavyProgress(c, "w", seed, 1, true, s.liteNow())
+			})
+		}
+	}).Clicked() && m.turn > 0 {
+		s.openTrace(m.turn)
 	}
 }
 
@@ -537,7 +537,35 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 			}
 		}
 		showFooterPin := cd.CanPin() && hasTallCardBlocks(cd)
-		if len(rest) > 0 || (cd.Undo != nil && !cd.Faded) || showFooterPin {
+		if len(rest) > 0 {
+			seed := theme.Seed(cd.Tone)
+			ui.Row(c.Key("acts")).Wrap().Gap(6).Children(func() {
+				for i, a := range rest {
+					a := a
+					pill := ui.Row(c.Key(i)).Padding(6, 12).Radius(999).Gap(5).AlignItems(ui.Center).
+						Background(seed.Container).Border(1, seed.Primary.Alpha(0.22)).
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.Label)
+					if pill.Hovered() {
+						pill.Background(seed.Primary)
+					}
+					fg := seed.OnContainer
+					if pill.Hovered() {
+						fg = seed.OnPrimary
+					}
+					if pill.Children(func() {
+						if a.Kind == "open" {
+							ui.Icon(c, iconWindow).FontSize(11).TextColor(fg)
+						} else if a.Kind == "ask" || a.Kind == "fill" {
+							ui.Icon(c, iconSpark).FontSize(11).TextColor(fg)
+						}
+						ui.Text(c, a.Label).FontSize(12).FontWeight(700).TextColor(fg).SingleLine()
+					}).Clicked() {
+						s.cardAction(cd, a)
+					}
+				}
+			})
+		}
+		if (cd.Undo != nil && !cd.Faded) || showFooterPin {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 				if showFooterPin {
 					lbl := "Pin to desktop"
@@ -548,12 +576,6 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 						s.pinCard(cd)
 					}
 					ui.Spacer(c)
-				}
-				for i, a := range rest {
-					a := a
-					if btnEl(c.Key(i), a.Label, btnGhost, true).Clicked() {
-						s.cardAction(cd, a)
-					}
 				}
 				if cd.Undo != nil && !cd.Faded && btnEl(c.Key("undo"), "Undo", btnGhost, true).Clicked() {
 					s.undoCard(cd)

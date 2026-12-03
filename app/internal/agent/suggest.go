@@ -26,10 +26,36 @@ type SuggestContext struct {
 	Chinese     bool     // preferred UI/conversation language hint
 }
 
-// Suggester powers Layer 1 (turn-end contextual next prompts) and Layer 2
-// (debounced inline ghost-text sentence completion) via a fast, non-thinking
-// model call. Implementations must honor ctx cancellation promptly.
+// ProactiveContext gives the lightweight proactive hook LLM enough signal
+// to decide whether Agent Lite should proactively speak up (on empty session
+// open or during the first 5 turns) and guide the user via Interactive UI.
+// Clipboard history is NEVER included.
+type ProactiveContext struct {
+	Trigger       string   // "session_open" | "turn_after"
+	SessionEmpty  bool     // true when 0 messages exist in the current session
+	TurnNumber    int      // 0 for session_open; 1..5 for early turns
+	CustomApps    []string // user's self-built L2 app names
+	BuiltinApps   []string // first-party app names
+	RecentTurns   []string // last 3 turns (user + agent summary)
+	AlreadyGuided bool     // whether proactive guidance already fired this session
+	Now           string
+	Chinese       bool
+}
+
+// ProactiveDecision is the LLM hook's judgment on whether to initiate a
+// proactive personal-agent message and Interactive UI co-creation flow.
+type ProactiveDecision struct {
+	ShouldEngage bool   `json:"should_engage"`
+	Mode         string `json:"mode"`      // "welcome_intro" | "co_create_app" | "none"
+	Reason       string `json:"reason"`    // short rationale (for trace/debug)
+	Directive    string `json:"directive"` // concrete internal directive for the main Agent
+}
+
+// Suggester powers Layer 1 (turn-end contextual next prompts), Layer 2
+// (debounced inline ghost-text sentence completion), and the Proactive
+// Onboarding Hook via fast, non-thinking model calls.
 type Suggester interface {
 	SuggestNext(ctx context.Context, sctx SuggestContext) (NextSuggestions, error)
 	CompleteDraft(ctx context.Context, draft string, sctx SuggestContext) (string, error)
+	DecideProactive(ctx context.Context, pctx ProactiveContext) (ProactiveDecision, error)
 }

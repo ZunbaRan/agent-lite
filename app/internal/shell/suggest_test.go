@@ -13,12 +13,15 @@ import (
 )
 
 type fakeSuggester struct {
-	mu          sync.Mutex
-	nextCalls   int
-	draftCalls  int
-	lastCtx     agent.SuggestContext
-	nextResult  agent.NextSuggestions
-	draftSuffix string
+	mu             sync.Mutex
+	nextCalls      int
+	draftCalls     int
+	proactiveCalls int
+	lastCtx        agent.SuggestContext
+	lastProCtx     agent.ProactiveContext
+	nextResult     agent.NextSuggestions
+	draftSuffix    string
+	proDecision    agent.ProactiveDecision
 }
 
 func (f *fakeSuggester) SuggestNext(_ context.Context, sctx agent.SuggestContext) (agent.NextSuggestions, error) {
@@ -35,6 +38,14 @@ func (f *fakeSuggester) CompleteDraft(_ context.Context, draft string, sctx agen
 	f.draftCalls++
 	f.lastCtx = sctx
 	return f.draftSuffix, nil
+}
+
+func (f *fakeSuggester) DecideProactive(_ context.Context, pctx agent.ProactiveContext) (agent.ProactiveDecision, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.proactiveCalls++
+	f.lastProCtx = pctx
+	return f.proDecision, nil
 }
 
 func TestLayer0NoMechanicalSuffixSlashMentionAndHistory(t *testing.T) {

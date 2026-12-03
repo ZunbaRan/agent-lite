@@ -21,7 +21,17 @@ const (
 	roleAgent
 	roleCard
 	roleNotice // status and errors from the app, not the model
+	roleStep   // inline Agent Loop tool step group rendered between intermediate outputs
 )
+
+type stepItem struct {
+	tool  string
+	phase string // "search" | "tool" | "output"
+	label string // live status e.g. "Searching todos…"
+	doneL string // finished summary e.g. "Searched todos"
+	done  bool
+	isErr bool
+}
 
 type confirmState int
 
@@ -46,6 +56,7 @@ type message struct {
 	done    bool
 	card    *card.Card
 	confirm *confirmCard
+	steps   []stepItem // roleStep: consecutive tool steps inside an Agent Loop turn
 	isErr   bool
 	action  func() // a notice's button, as Restart
 	actionL string
@@ -116,7 +127,8 @@ func (s *Shell) send(text, origin string) {
 	ctx := s.bus.Take(s.data.Now())
 	t := s.traceBegin(text, ctx)
 	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
-	s.markTourSeen()
+	s.pro.userTurns++
+	s.cancelProactivePending()
 	s.settings.recordPrompt(text)
 	s.clearSmartSuggestions(true)
 	s.chat.input, s.chat.hasAnswer = "", false
@@ -185,15 +197,20 @@ func (s *Shell) applyEvent(e agent.Event) {
 		phase, label := classifyToolPhase(e.Tool)
 		c.tool = label
 		s.litePushPhase(phase, label, e.Tool)
-		// A new text after a tool goes into a new message, under the card.
+		// A new text after a tool goes into a new message so intermediate
+		// narration renders right above the step row and subsequent output below.
 		if last := s.lastAgentMsg(); last != nil {
 			last.done = true
+		}
+		if e.Tool != "show_chips" {
+			s.appendToolStep(e.Tool, phase, label)
 		}
 	case agent.ToolEnd:
 		if e.IsError {
 			s.toolErrors++
 		}
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
+		s.finishToolStep(e.Tool, e.IsError)
 		c.tool = ""
 		if c.running {
 			s.litePushPhase(phaseThinking, "Thinking…", "")
@@ -204,6 +221,8 @@ func (s *Shell) applyEvent(e agent.Event) {
 	case agent.Error:
 		s.notice(e.Text, true)
 	case agent.TurnDone:
+		wasProactive := s.pro.activeTurn
+		s.pro.activeTurn = false
 		c.running, c.tool = false, ""
 		c.sugClosed, c.sel = false, -1
 		s.liteFinishTurn()
@@ -212,6 +231,11 @@ func (s *Shell) applyEvent(e agent.Event) {
 		for _, m := range c.msgs {
 			if m.role == roleAgent {
 				m.done = true
+			}
+			if m.role == roleStep {
+				for i := range m.steps {
+					m.steps[i].done = true
+				}
 			}
 		}
 		if e.Aborted {
@@ -225,7 +249,122 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		// Layer 1: asynchronously generate context-aware next-prompt + follow-ups.
 		s.refreshNextSuggestions()
+		// Proactive Hook (Turns 1..5): decide if Agent should proactively follow up with Interactive UI.
+		if !wasProactive && !e.Aborted {
+			s.maybeProactiveAfterTurn()
+		}
 	}
+}
+
+func (s *Shell) appendToolStep(tool, phase, label string) {
+	item := stepItem{
+		tool:  tool,
+		phase: phase,
+		label: label,
+		doneL: stepDoneLabel(tool),
+	}
+	curTurn := 0
+	if t := s.curTurn(); t != nil {
+		curTurn = t.id
+	}
+	if n := len(s.chat.msgs); n > 0 {
+		if last := s.chat.msgs[n-1]; last.role == roleStep && (curTurn == 0 || last.turn == curTurn) {
+			last.steps = append(last.steps, item)
+			return
+		}
+	}
+	s.addMsg(&message{role: roleStep, done: true, turn: curTurn, steps: []stepItem{item}})
+}
+
+func (s *Shell) finishToolStep(tool string, isErr bool) {
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		m := s.chat.msgs[i]
+		if m.role != roleStep {
+			continue
+		}
+		for j := len(m.steps) - 1; j >= 0; j-- {
+			if !m.steps[j].done && (tool == "" || m.steps[j].tool == tool) {
+				m.steps[j].done = true
+				m.steps[j].isErr = isErr
+				return
+			}
+		}
+		return
+	}
+}
+
+func stepDoneLabel(tool string) string {
+	t := strings.ToLower(strings.TrimSpace(tool))
+	if idx := strings.LastIndex(t, "__"); idx >= 0 {
+		t = t[idx+2:]
+	}
+	switch {
+	case t == "show_card":
+		return "Rendered UI card"
+	case t == "open_fragment" || t == "update_fragment":
+		return "Opened desktop card"
+	case t == "quick_calc":
+		return "Calculated"
+	case strings.Contains(t, "plugin_create") || strings.Contains(t, "create_l2_app"):
+		return "Built custom app"
+	case strings.HasPrefix(t, "todo_list"):
+		return "Checked todos"
+	case strings.HasPrefix(t, "todo_"):
+		return "Updated todos"
+	case strings.HasPrefix(t, "note_list") || strings.HasPrefix(t, "note_search"):
+		return "Searched notes"
+	case strings.HasPrefix(t, "note_"):
+		return "Updated notes"
+	case strings.HasPrefix(t, "reminder_list"):
+		return "Checked reminders"
+	case strings.HasPrefix(t, "reminder_"):
+		return "Updated reminders"
+	case strings.HasPrefix(t, "timer_"):
+		return "Updated timer"
+	case strings.HasPrefix(t, "clip_"):
+		return "Searched clipboard"
+	case strings.HasPrefix(t, "snippet_"):
+		return "Checked snippets"
+	case strings.HasPrefix(t, "pb_") || strings.HasPrefix(t, "record_"):
+		return "Updated app records"
+	case t != "":
+		return "Ran " + t
+	default:
+		return "Completed step"
+	}
+}
+
+func stepGroupSummary(steps []stepItem) (summary string, phase string, live bool) {
+	if len(steps) == 0 {
+		return "", phaseTool, false
+	}
+	phase = steps[len(steps)-1].phase
+	for i := len(steps) - 1; i >= 0; i-- {
+		if !steps[i].done {
+			live = true
+			phase = steps[i].phase
+			if len(steps) == 1 {
+				return steps[i].label, phase, true
+			}
+			return fmt.Sprintf("%s (%d steps)", steps[i].label, len(steps)), phase, true
+		}
+	}
+	// Deduplicate concise completed summaries (like Codex "Searched notes · Updated todos").
+	var labels []string
+	seen := map[string]bool{}
+	for _, st := range steps {
+		if st.doneL != "" && !seen[st.doneL] {
+			seen[st.doneL] = true
+			labels = append(labels, st.doneL)
+		}
+	}
+	if len(labels) == 0 {
+		return fmt.Sprintf("Ran %d steps", len(steps)), phase, false
+	}
+	if len(labels) <= 2 {
+		return strings.Join(labels, " · "), phase, false
+	}
+	return fmt.Sprintf("%s · +%d more", strings.Join(labels[:2], " · "), len(steps)-2), phase, false
 }
 
 func (s *Shell) lastAgentMsg() *message {
@@ -342,9 +481,13 @@ func (s *Shell) newChat() {
 	s.chat.msgs = nil
 	s.chat.running, s.chat.tool = false, ""
 	s.clearSmartSuggestions(true)
+	s.resetProactive()
 	go s.backend.NewSession()
 	s.addSetupCards()
 	s.rankChips()
+	if s.panelShowing() || s.liteVisible() {
+		s.maybeProactiveOnOpen()
+	}
 }
 
 func (s *Shell) stop() {
@@ -423,6 +566,11 @@ func (s *Shell) cardAction(c *card.Card, a card.Action) {
 		}
 	case "ask":
 		s.send(a.Prompt, "card")
+	case "fill":
+		s.chat.input = a.Prompt
+		s.clearSmartSuggestions(false)
+		s.focusInput, s.lite.focus = true, true
+		s.invalidate()
 	}
 }
 

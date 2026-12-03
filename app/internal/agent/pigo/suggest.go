@@ -221,3 +221,82 @@ func sanitizeLine(s string, maxRunes int) string {
 	}
 	return s
 }
+
+const proactiveDecisionSystem = `You are the proactive engagement gatekeeper for Agent Lite, a personal desktop AI assistant on macOS.
+Decide whether Agent Lite should proactively speak up RIGHT NOW and guide the user with Interactive UI (show_card + clickable ask/fill buttons) to explore capabilities or co-create their own simple personal mini-app.
+
+Return ONLY valid JSON:
+{"should_engage":true|false,"mode":"welcome_intro|co_create_app|none","reason":"<brief rationale>","directive":"<concrete internal instruction for the main Agent if should_engage is true, else empty>"}
+
+When should_engage = true:
+1. trigger == "session_open" AND session_empty == true AND already_guided == false:
+   - Engage warmly ("welcome_intro"): introduce Agent Lite in 1-2 crisp sentences as a personal desktop agent, and use show_card (Interactive UI with clickable ask/fill actions) to invite the user to share ONE small daily annoyance or tracking idea so you can build a simple bespoke app together from scratch (start tiny, never push canned templates).
+2. trigger == "turn_after" AND turn_number in 1..5 AND already_guided == false:
+   - Engage ("co_create_app") ONLY IF the user just asked what you can do / seemed unsure how to use you / mentioned a personal habit, recurring tracking need, or workflow that would benefit from a simple bespoke mini-app.
+   - Give a tailored directive referencing what the user actually said, telling the main Agent to use a lightweight Interactive UI show_card (with ask + fill buttons) to narrow down their real need step by step.
+
+When should_engage = false:
+- already_guided == true (never nag twice in one session)
+- turn_number > 5
+- The user is focused on a concrete, self-contained task (setting a timer, quick calculation, quick todo, editing an existing app) — do NOT interrupt focused work.
+
+Match the user's language in "directive". Output raw JSON only, no markdown fences.`
+
+// DecideProactive runs the fast non-thinking LLM hook that judges whether the
+// personal agent should proactively initiate an Interactive UI onboarding or
+// custom-app co-creation conversation.
+func (s *Suggester) DecideProactive(ctx context.Context, pctx agent.ProactiveContext) (agent.ProactiveDecision, error) {
+	if pctx.AlreadyGuided || pctx.TurnNumber > 5 {
+		return agent.ProactiveDecision{ShouldEngage: false, Mode: "none"}, nil
+	}
+	lang := "English"
+	if pctx.Chinese {
+		lang = "Chinese"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Trigger: %s\nSessionEmpty: %v\nTurnNumber: %d\nAlreadyGuided: %v\nPreferredLanguage: %s\nTime: %s\n",
+		pctx.Trigger, pctx.SessionEmpty, pctx.TurnNumber, pctx.AlreadyGuided, lang, pctx.Now)
+	fmt.Fprintf(&b, "UserCustomApps (%d): %s\n", len(pctx.CustomApps), strings.Join(pctx.CustomApps, ", "))
+	if len(pctx.BuiltinApps) > 0 {
+		fmt.Fprintf(&b, "BuiltinApps: %s\n", strings.Join(pctx.BuiltinApps, ", "))
+	}
+	if len(pctx.RecentTurns) > 0 {
+		b.WriteString("RecentConversation:\n")
+		for _, line := range pctx.RecentTurns {
+			b.WriteString("- ")
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	raw, err := s.call(ctx, proactiveDecisionSystem, b.String(), 220)
+	if err != nil {
+		return agent.ProactiveDecision{}, err
+	}
+	return parseProactiveDecision(raw)
+}
+
+func parseProactiveDecision(raw string) (agent.ProactiveDecision, error) {
+	clean := strings.TrimSpace(raw)
+	clean = strings.TrimPrefix(clean, "```json")
+	clean = strings.TrimPrefix(clean, "```")
+	clean = strings.TrimSuffix(clean, "```")
+	clean = strings.TrimSpace(clean)
+	if start := strings.IndexByte(clean, '{'); start >= 0 {
+		clean = clean[start:]
+	}
+	repaired := ai.RepairJSON(clean)
+	var out agent.ProactiveDecision
+	if err := json.Unmarshal([]byte(repaired), &out); err != nil {
+		return agent.ProactiveDecision{}, err
+	}
+	out.Mode = strings.ToLower(strings.TrimSpace(out.Mode))
+	out.Reason = sanitizeLine(out.Reason, 120)
+	out.Directive = strings.TrimSpace(out.Directive)
+	if !out.ShouldEngage || out.Directive == "" {
+		out.ShouldEngage = false
+		if out.Mode == "" {
+			out.Mode = "none"
+		}
+	}
+	return out, nil
+}

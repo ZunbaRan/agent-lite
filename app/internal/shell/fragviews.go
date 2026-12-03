@@ -139,55 +139,19 @@ func (f *fragment) catalog(c *ui.Context) {
 		totalApps = len(s.plugins.All())
 	}
 
-	// V6 Hero Overview Strip + 1-click Guided Demo CTA.
+	// V6 Hero Overview Strip (clean, no hardcoded demo cards).
 	ui.Row(c.Key("cat-hero")).Padding(10, 12).Gap(10).Radius(16).Background(iris.Container).AlignItems(ui.Center).Children(func() {
+		kit.CloverIcon(c, "cat-ico", iris, iconSpark, 28)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, fmt.Sprintf("%d 项能力 · %d 个桌面应用", totalCaps, totalApps)).Font(theme.Display).FontSize(13).FontWeight(800).TextColor(iris.OnContainer).SingleLine()
-			ui.Text(c, "点任意能力立即运行，或一键看 10 秒互动演示").FontSize(11).TextColor(iris.OnContainer).Opacity(0.82).SingleLine()
+			ui.Text(c, "点击任意项立即打开，或在对话里定制专属小应用").FontSize(11).TextColor(iris.OnContainer).Opacity(0.82).SingleLine()
 		})
-		demoBtn := ui.Row(c.Key("cat-demo")).Padding(6, 12).Radius(999).Background(iris.Primary).Gap(5).AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("互动演示")
-		if demoBtn.Hovered() {
-			demoBtn.Opacity(0.9)
-		}
-		if demoBtn.Children(func() {
-			ui.Icon(c, iconSpark).FontSize(11).TextColor(iris.OnPrimary)
-			ui.Text(c, "互动演示").FontSize(11.5).FontWeight(750).TextColor(iris.OnPrimary).NoWrap()
-		}).Clicked() {
-			s.startGuidedDemo()
-		}
 	})
 
 	// M3 Expressive ConnectedGroup filter tabs (All / Apps / Actions).
 	tabsSeed(c, "cat-tabs", iris, &f.filter, "全部", "打开应用", "让 Agent 执行")
 
 	f.input(c, "q", &f.query, "Search what I can do", "Search capabilities")
-
-	// Quick Live Showcase pills when browsing unfiltered.
-	if strings.TrimSpace(f.query) == "" && f.filter == 0 {
-		ui.Row(c.Key("cat-quick")).Gap(6).Children(func() {
-			quickDemo := func(key, title, sub string, seedName string, fn func()) {
-				sd := theme.Seed(seedName)
-				tile := ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(8, 9).Gap(3).
-					Radius(14).Background(theme.Paper2).Border(1, theme.Line).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(title)
-				if tile.Hovered() {
-					tile.Background(iris.Container).Border(1, iris.Primary.Alpha(0.3))
-				}
-				if tile.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						kit.CloverIcon(c, "ico", sd, iconSpark, 20)
-						ui.Text(c, title).FontSize(11.5).FontWeight(750).TextColor(theme.Ink).SingleLine()
-					})
-					ui.Text(c, sub).FontSize(10).TextColor(theme.Ink3).SingleLine()
-				}).Clicked() {
-					fn()
-				}
-			}
-			quickDemo("q-desk", "工作台", "铺开 3 张卡片", theme.SeedTeal, s.demoWorkspace)
-			quickDemo("q-chart", "交互图表", "图表+滑块演示", theme.SeedIris, s.demoInteractiveCard)
-			quickDemo("q-l2", "造个 App", "一句话建应用", theme.SeedMoss, s.demoBuildL2App)
-		})
-	}
 
 	type catGroup struct {
 		app  string

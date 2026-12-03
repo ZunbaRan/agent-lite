@@ -281,6 +281,9 @@ func (s *Shell) showLite(source string) {
 	s.lite.win.Show()
 	s.lite.win.Invalidate()
 	s.refreshBadge()
+	if !wasOpen && len(s.chat.msgs) == 0 {
+		s.maybeProactiveOnOpen()
+	}
 	if !s.settings.get().LiteHinted {
 		s.settings.update(func(x *Settings) { x.LiteHinted = true })
 		s.showHint("Lite mode: type, or pick a suggestion. Esc closes it")
@@ -371,7 +374,7 @@ type liteTurn struct {
 func (s *Shell) liteTurns() []liteTurn {
 	var turns []liteTurn
 	for _, m := range s.chat.msgs {
-		if m.id <= s.lite.from {
+		if m.id <= s.lite.from || m.role == roleStep {
 			continue
 		}
 		if m.role == roleUser || len(turns) == 0 {
@@ -477,9 +480,6 @@ func (s *Shell) LiteView(c *ui.Context) {
 	outer.Children(func() {
 		col = ui.Column(c.Key("stack")).Gap(10).TransformOrigin(0.92, 1)
 		col.Children(func() {
-			if !s.lite.closing && !s.settings.get().TourSeen && len(replyTurns) == 0 && !hasActivity && !typing && !s.chat.running {
-				s.liteWelcomeBubble(c)
-			}
 			if showCards {
 				s.liteCards(c, replyTurns)
 			}
@@ -624,53 +624,6 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 				})
 			})
 		}
-	})
-}
-
-// liteWelcomeBubble is the proactive first-open greeting in Lite mode so a new
-// user immediately sees what Agent Lite can do and can launch the 10s demo in 1 click.
-func (s *Shell) liteWelcomeBubble(c *ui.Context) {
-	iris := theme.Seed(theme.SeedIris)
-	card := ui.Column(c.Key("lwelcome")).Padding(12, 14).Gap(8).Radius(20).Background(theme.Paper).
-		Border(1, iris.Container).Shadow(0, 18, 36, -16, ui.RGBA(0, 0, 0, 0.42)).TransformOrigin(0.92, 1)
-	s.enter(c, card, "l:welcome", posePop, ui.Pose{}, curve(curveSpring, 520))
-	card.Children(func() {
-		ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
-			kit.CloverIcon(c, "wico", iris, iconSpark, 26)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, "嗨！我是 Agent Lite").Font(theme.Display).FontSize(13.5).FontWeight(800).TextColor(theme.Ink).SingleLine()
-				ui.Text(c, "帮你管待办/笔记、画交互图表，也能一句话造专属小应用").FontSize(11).TextColor(theme.Ink2).SingleLine()
-			})
-		})
-		ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-			goBtn := ui.Row(c.Key("w-demo")).Padding(6, 12).Radius(999).Background(iris.Primary).Gap(5).AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("体验 10 秒互动演示")
-			if goBtn.Hovered() {
-				goBtn.Opacity(0.92)
-			}
-			if goBtn.Children(func() {
-				ui.Icon(c, iconSpark).FontSize(11).TextColor(iris.OnPrimary)
-				ui.Text(c, "体验 10 秒互动演示").FontSize(11.5).FontWeight(750).TextColor(iris.OnPrimary).NoWrap()
-			}).Clicked() {
-				s.startGuidedDemo()
-			}
-			allBtn := ui.Box(c.Key("w-all")).Padding(6, 11).Radius(999).Background(theme.Paper2).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("浏览全部能力")
-			if allBtn.Hovered() {
-				allBtn.Background(iris.Container)
-			}
-			if allBtn.Children(func() {
-				ui.Text(c, "浏览全部能力").FontSize(11.5).FontWeight(650).TextColor(theme.Ink).NoWrap()
-			}).Clicked() {
-				s.markTourSeen()
-				s.openFragment("builtin:catalog", nil, "user")
-				s.hideLite()
-			}
-			ui.Spacer(c)
-			if iconBtn(c, "w-skip", "跳过引导", iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.Paper2, iconPx: 11}) {
-				s.markTourSeen()
-			}
-		})
 	})
 }
 

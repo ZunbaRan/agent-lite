@@ -552,42 +552,110 @@ func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
 	}
 }
 
-func TestCatalogExpressiveRedesignAndGuidedDemo(t *testing.T) {
+func TestCatalogCleanExpressiveNoHardcodedDemo(t *testing.T) {
 	e := newEnv(t)
 
-	// 1. Fresh Lite view proactively shows the first-open welcome bubble.
+	// 1. Fresh Panel and Lite views stay clean (no hardcoded "体验 10 秒互动演示" bloat).
+	pt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	settle(pt)
+	if pt.HasText("体验 10 秒互动演示") {
+		t.Fatalf("empty panel must not render hardcoded demo button: %q", pt.Texts())
+	}
 	lt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 640)
 	settle(lt)
-	if !lt.HasText("体验 10 秒互动演示") || !lt.HasText("浏览全部能力") {
-		t.Fatalf("expected proactive first-open welcome bubble in LiteView: %q", lt.Texts())
+	if lt.HasText("体验 10 秒互动演示") {
+		t.Fatalf("empty lite view must not render hardcoded demo bubble: %q", lt.Texts())
 	}
 
-	// 2. Everything (builtin:catalog) renders V6 Hero strip, ConnectedGroup filters,
-	// quick demos, and Option B Clover capability cards.
+	// 2. Redesigned Everything catalog retains V6 Hero strip & ConnectedGroup filters.
 	cat := e.s.openFragment("builtin:catalog", nil, "user")
 	ct := ui.NewTester(cat.view, 364, 520)
 	settle(ct)
-	for _, want := range []string{"互动演示", "全部", "打开应用", "让 Agent 执行", "工作台", "交互图表", "造个 App"} {
+	for _, want := range []string{"全部", "打开应用", "让 Agent 执行"} {
 		if !ct.HasText(want) {
 			t.Fatalf("redesigned Everything catalog missing %q; texts=%q", want, ct.Texts())
 		}
 	}
+}
 
-	// 3. Triggering the 10-second Guided Demo marks TourSeen, opens persistent Chat
-	// with the live Interactive UI showcase card, and opens Today + Todos on desktop.
-	e.s.startGuidedDemo()
-	if !e.s.Settings().TourSeen {
-		t.Fatalf("expected TourSeen=true after startGuidedDemo")
+func TestAgentLoopIntermediateOutputsAndSteps(t *testing.T) {
+	e := newEnv(t)
+	e.fake.Reply = func(string) []agent.Event {
+		return []agent.Event{
+			{Kind: agent.TextDelta, Text: "我先帮你看一下今天的待办。"},
+			{Kind: agent.ToolStart, Tool: "todo_list"},
+			{Kind: agent.ToolEnd, Tool: "todo_list"},
+			{Kind: agent.TextDelta, Text: "列表为空，我顺便算一下预算。"},
+			{Kind: agent.ToolStart, Tool: "quick_calc"},
+			{Kind: agent.ToolEnd, Tool: "quick_calc"},
+			{Kind: agent.TextDelta, Text: "算好了，总共 120 元。"},
+		}
 	}
-	if !e.s.panelShowing() {
-		t.Fatalf("expected main Chat panel open after startGuidedDemo")
-	}
-	if e.s.frags.byID("today:brief") == nil || e.s.frags.byID("todo:list") == nil {
-		t.Fatalf("expected Today and Todos cards opened by startGuidedDemo")
-	}
+	e.s.send("查待办并算一下预算", "typed")
+	e.pump(t)
+
 	pt := ui.NewTester(e.s.PanelView, panelW, 900)
 	settle(pt)
-	if !pt.HasText("Agent Lite 交互能力演示") || !pt.HasText("Pin to desktop") {
-		t.Fatalf("expected live Interactive UI showcase card in Chat: %q", pt.Texts())
+	for _, want := range []string{
+		"我先帮你看一下今天的待办。",
+		"Checked todos",
+		"列表为空，我顺便算一下预算。",
+		"Calculated",
+		"算好了，总共 120 元。",
+	} {
+		if !pt.HasText(want) {
+			t.Fatalf("chat loop missing intermediate text or step %q; texts=%q", want, pt.Texts())
+		}
+	}
+}
+
+func TestProactiveHookOnOpenAndEarlyTurns(t *testing.T) {
+	// 1. Session-open proactive hook initiates a real Agent message with NO fake user bubble.
+	e := newEnv(t)
+	fs := &fakeSuggester{
+		proDecision: agent.ProactiveDecision{
+			ShouldEngage: true,
+			Mode:         "welcome_intro",
+			Reason:       "empty session, no custom apps yet",
+			Directive:    "Greet the user warmly and invite them to co-create a simple personal app via show_card.",
+		},
+	}
+	e.s.suggester = fs
+	e.fake.Reply = func(prompt string) []agent.Event {
+		if !strings.Contains(prompt, "[proactive_hook") {
+			t.Errorf("expected proactive hook directive in prompt, got %q", prompt)
+		}
+		return []agent.Event{{Kind: agent.TextDelta, Text: "嗨！我是你的桌面个人助手，想一起做个顺手的小应用吗？"}}
+	}
+
+	e.s.maybeProactiveOnOpen()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		e.s.runQueued()
+		if e.s.pro.guidedThisSession {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !e.s.pro.guidedThisSession {
+		t.Fatalf("expected session_open proactive hook to engage")
+	}
+	e.pump(t)
+	// Verify NO fake roleUser bubble was injected for the proactive intro.
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleUser {
+			t.Fatalf("proactive intro must not inject a fake user bubble: %+v", m)
+		}
+	}
+	pt := ui.NewTester(e.s.PanelView, panelW, 640)
+	settle(pt)
+	if !pt.HasText("嗨！我是你的桌面个人助手") {
+		t.Fatalf("expected proactive agent intro message in chat: %q", pt.Texts())
+	}
+
+	// 2. Interactive card `fill` action prefills the composer cleanly for custom user ideas.
+	e.s.cardAction(nil, card.Action{Kind: "fill", Label: "说说我的想法", Prompt: "我想做一个小应用，用来"})
+	if e.s.chat.input != "我想做一个小应用，用来" {
+		t.Fatalf("fill action input = %q, want prefilled starter", e.s.chat.input)
 	}
 }

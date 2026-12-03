@@ -144,6 +144,9 @@ func (s *Shell) showPanel(source string) {
 	}
 	s.updateChips()
 	s.refreshBadge()
+	if !wasOpen && len(s.chat.msgs) == 0 {
+		s.maybeProactiveOnOpen()
+	}
 }
 
 // placePanel puts the panel where the prototype has it: the top-right

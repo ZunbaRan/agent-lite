@@ -140,6 +140,7 @@ type Shell struct {
 	clip clipWatch
 	ps   panelState
 	sug  smartSuggestState
+	pro  proactiveState
 
 	toasts        []pendingToast
 	focusInput    bool

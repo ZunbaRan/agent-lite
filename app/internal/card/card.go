@@ -206,10 +206,10 @@ func (s SimSpec) EffectiveStep() float64 {
 type Action struct {
 	ID     string `json:"id"`
 	Label  string `json:"label"`
-	Kind   string `json:"kind"`             // copy | open | ask
+	Kind   string `json:"kind"`             // copy | open | ask | fill
 	Value  string `json:"value,omitempty"`  // copy: the text
 	Target string `json:"target,omitempty"` // open: a capability ID
-	Prompt string `json:"prompt,omitempty"` // ask: the message to send
+	Prompt string `json:"prompt,omitempty"` // ask: message to send; fill: draft prefix to prefill in input
 }
 
 // Limits keep cards fast and focused.
@@ -358,8 +358,12 @@ func (c Card) Validate(isOpenable func(id string) bool) error {
 			if strings.TrimSpace(a.Prompt) == "" {
 				errs = append(errs, fmt.Sprintf("actions[%d]: ask needs prompt, the message to send when clicked", i))
 			}
+		case "fill":
+			if strings.TrimSpace(a.Prompt) == "" {
+				errs = append(errs, fmt.Sprintf("actions[%d]: fill needs prompt, the starter text to prefill into the input box", i))
+			}
 		default:
-			errs = append(errs, fmt.Sprintf("actions[%d]: unknown kind %q; valid kinds: copy, open, ask", i, a.Kind))
+			errs = append(errs, fmt.Sprintf("actions[%d]: unknown kind %q; valid kinds: copy, open, ask, fill", i, a.Kind))
 		}
 	}
 	if len(errs) > 0 {

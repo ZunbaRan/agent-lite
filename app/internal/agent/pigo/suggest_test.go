@@ -26,4 +26,12 @@ func TestParseNextSuggestionsAndCleanGhostSuffix(t *testing.T) {
 			t.Errorf("cleanGhostSuffix(%q, %q) = %q, want %q", tc.draft, tc.raw, got, tc.want)
 		}
 	}
+
+	dec, err := parseProactiveDecision(`{"should_engage":true,"mode":"co_create_app","reason":"user asked what you can do","directive":"Use show_card with ask/fill options to co-design a simple personal app."}`)
+	if err != nil {
+		t.Fatalf("parseProactiveDecision: %v", err)
+	}
+	if !dec.ShouldEngage || dec.Mode != "co_create_app" || dec.Directive == "" {
+		t.Fatalf("unexpected proactive decision: %+v", dec)
+	}
 }

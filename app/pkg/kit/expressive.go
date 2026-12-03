@@ -51,6 +51,27 @@ func CookiePath(cx, cy, r float32, angleRad float64) *ui.Path {
 	return &p
 }
 
+// SoftBlossomPath builds a gentle, pillowy 6-lobe rounded blossom path for
+// small spinning indicators (like the active Floating Ball) so rotation feels
+// soft and organic rather than spiky.
+func SoftBlossomPath(cx, cy, r float32, angleRad float64) *ui.Path {
+	var p ui.Path
+	const steps = 96
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / steps * 2 * math.Pi
+		rad := float64(r) * (0.91 + 0.068*math.Cos(6*(t-angleRad)))
+		x := cx + float32(rad*math.Cos(t))
+		y := cy + float32(rad*math.Sin(t))
+		if i == 0 {
+			p.MoveTo(x, y)
+		} else {
+			p.LineTo(x, y)
+		}
+	}
+	p.Close()
+	return &p
+}
+
 // OrganicWashOverlay draws an optional, Hero-only subtle organic liquid blob in
 // the top-right corner of a card (V6 rule: use ONLY on Hero/Cookie anchor cards,
 // never on plain lists, editors, sidecars, or chat panels).

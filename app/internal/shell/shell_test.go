@@ -448,16 +448,20 @@ func TestChatPanelPersistsAndStowsWithDock(t *testing.T) {
 	if !e.s.panelShowing() || e.s.dockWindowCount() != 1 {
 		t.Fatalf("after showPanel: showing=%v dockCount=%d", e.s.panelShowing(), e.s.dockWindowCount())
 	}
+	// Chat alone must NOT spawn the Dock dot beside the floating ball.
+	if e.s.shouldShowDock() {
+		t.Fatalf("shouldShowDock() = true with only Chat open; want false until another App card opens")
+	}
 	// Blurring must NEVER auto-hide the main Chat panel.
 	e.s.blurred()
 	if !e.s.panelShowing() {
 		t.Fatalf("blurred() auto-hid the main Chat panel; expected it to stay open like an App card")
 	}
 
-	// Open a regular App card and stow all: both Chat and the App card stow together.
+	// Open a regular App card: now Dock appears, and Stow stows BOTH Chat and the App card.
 	e.s.openFragment("todo:list", nil, "test")
-	if e.s.dockWindowCount() != 2 {
-		t.Fatalf("dockWindowCount = %d, want 2", e.s.dockWindowCount())
+	if !e.s.shouldShowDock() || e.s.dockWindowCount() != 2 {
+		t.Fatalf("with todo:list open: shouldShowDock=%v dockWindowCount=%d", e.s.shouldShowDock(), e.s.dockWindowCount())
 	}
 	e.s.stowAll()
 	if e.s.panelShowing() || !e.s.panelStowed || e.s.stowedCount() != 2 {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -93,6 +94,9 @@ func (s *Shell) PanelView(c *ui.Context) {
 			}
 			s.statusLine(c)
 			s.composer(c, ghost)
+			if s.panel != nil {
+				s.panelResizeGrip(c)
+			}
 		})
 	}
 	if s.panel == nil {
@@ -119,12 +123,69 @@ func (s *Shell) PanelView(c *ui.Context) {
 		}
 	}
 	shellCol.Children(func() {
-		card := ui.Column(c.Key("proot")).Height(panelH).Radius(26).Background(theme.Paper).ClipX().ClipY().
+		card := ui.Column(c.Key("proot")).Height(float32(s.panelCardH())).Radius(26).Background(theme.Paper).ClipX().ClipY().
 			Shadow(0, 22, 42, -16, ui.RGBA(0, 0, 0, 0.52))
 		buildCard(card)
 		if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
 			s.chipsInline(c)
 		}
+	})
+}
+
+func (s *Shell) panelCardW() int {
+	if s.panelCurW >= 340 {
+		return s.panelCurW
+	}
+	return panelW
+}
+
+func (s *Shell) panelCardH() int {
+	if s.panelCurH >= 380 {
+		return s.panelCurH
+	}
+	return panelH
+}
+
+// panelResizeGrip lets the user drag the bottom-right corner of the Chat card
+// to resize width & height smoothly, just like any other desktop App card.
+func (s *Shell) panelResizeGrip(c *ui.Context) {
+	g := ui.Box(c.Key("presize")).Absolute().Right(2).Bottom(2).Size(24, 24).Padding(0, 4, 4, 0).
+		Label("Resize Agent Lite").Role(ui.RoleButton).Cursor(ui.CursorResizeNWSE).Opacity(0.65)
+	dx, dy, held := g.Dragged()
+	if g.Hovered() || held {
+		g.Opacity(1)
+	}
+	if held && s.panel != nil {
+		if !s.panelResizing {
+			s.panelResizing = true
+			s.panelResizeW = float64(s.panelCardW())
+			s.panelResizeH = float64(s.panelCardH())
+		}
+		if dx != 0 || dy != 0 {
+			s.panelResizeW += float64(dx)
+			s.panelResizeH += float64(dy)
+			nw := clamp(int(s.panelResizeW+0.5), 340, 720)
+			nh := clamp(int(s.panelResizeH+0.5), 380, 820)
+			if nw != s.panelCardW() || nh != s.panelCardH() {
+				s.panelCurW, s.panelCurH = nw, nh
+				b := s.panel.Bounds()
+				s.panelResizeGen++
+				gen := s.panelResizeGen
+				next := rect{X: b.X, Y: b.Y, Width: nw + 2*panelPad, Height: nh + panelChipsH + 2*panelPad}
+				go mygo.RunOnMain(func() {
+					if s.panel == nil || s.panelResizeGen != gen || s.quitting {
+						return
+					}
+					s.panel.SetBounds(next)
+					s.panel.Invalidate()
+				})
+			}
+		}
+	} else if s.panelResizing {
+		s.panelResizing = false
+	}
+	g.Children(func() {
+		ui.Icon(c, iconGrow).FontSize(12).TextColor(theme.Ink3).Margin(ui.Auto, 0, 0, ui.Auto)
 	})
 }
 

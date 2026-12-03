@@ -33,7 +33,8 @@ const (
 func (s *Shell) Run() {
 	s.panel = mygo.NewWindow(mygo.WindowOptions{
 		Title: "Agent Lite", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-		DisableShadow: true, Width: panelW + 2*panelPad, Height: panelH + panelChipsH + 2*panelPad, DisableResize: true,
+		DisableShadow: true, Width: panelW + 2*panelPad, Height: panelH + panelChipsH + 2*panelPad,
+		MinWidth: 340 + 2*panelPad, MinHeight: 380 + panelChipsH + 2*panelPad,
 		StateKey: "panel", Content: ui.View(s.PanelView),
 	})
 	// Quitting closes every window: let it. Otherwise closing hides.
@@ -160,7 +161,8 @@ func (s *Shell) placePanel(source string) {
 		d = mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	}
 	w := d.WorkArea
-	s.panel.SetPosition(w.X+w.Width-20-panelW-panelPad, max(w.Y, w.Y+12-panelPad))
+	pw := s.panelCardW()
+	s.panel.SetPosition(w.X+w.Width-20-pw-panelPad, max(w.Y, w.Y+12-panelPad))
 }
 
 func clamp(v, lo, hi int) int {
@@ -535,8 +537,8 @@ func (s *Shell) ballView(c *ui.Context) {
 			orb.Background(ui.Transparent).Draw(func(p *ui.Painter, r ui.Rect) {
 				cx, cy := r.X+r.W/2, r.Y+r.H/2
 				rad := min(r.W, r.H) / 2
-				p.FillPath(kit.CookiePath(cx, cy+3, rad, angle), cookieSeed.Primary.Alpha(0.32))
-				p.FillPath(kit.CookiePath(cx, cy, rad, angle), cookieSeed.Primary)
+				p.FillPath(kit.SoftBlossomPath(cx, cy+3, rad, angle), cookieSeed.Primary.Alpha(0.30))
+				p.FillPath(kit.SoftBlossomPath(cx, cy, rad, angle), cookieSeed.Primary)
 			})
 			c.After(33 * time.Millisecond)
 		} else {

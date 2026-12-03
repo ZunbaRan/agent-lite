@@ -943,15 +943,21 @@ func (s *Shell) collapseDock() {
 	}()
 }
 
+// shouldShowDock reports whether the Dock control dot should appear beside the
+// floating ball. Chat is treated as a special card: the Dock only appears when
+// at least one other App card is open (so opening Chat alone never adds clutter).
+func (s *Shell) shouldShowDock() bool {
+	return len(s.frags.open) > 0 && !s.manageOpen()
+}
+
 func (s *Shell) updateDock() {
 	s.updateShelf()
 	if s.panel == nil {
 		return
 	}
-	// Manage covers the desktop, the dock with it.
-	winN := s.dockWindowCount()
-	if winN == 0 || s.manageOpen() {
-		if winN == 0 {
+	// Manage covers the desktop, the dock with it; Chat alone doesn't spawn the Dock dot.
+	if !s.shouldShowDock() {
+		if len(s.frags.open) == 0 {
 			s.frags.dockOpen = false
 			s.frags.dockClosing = false
 			if s.dock != nil {
@@ -1060,7 +1066,7 @@ func (s *Shell) placeDock() {
 func (s *Shell) dockView(c *ui.Context) {
 	c.SetTheme(theme.Pieces())
 	c.Root().Background(ui.Transparent)
-	n := s.dockWindowCount()
+	n := len(s.frags.open)
 
 	// Default collapsed state: a compact draggable dark circle dot with a
 	// window-count badge so it never crowds the desktop. Holding & dragging

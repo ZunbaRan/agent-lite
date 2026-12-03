@@ -4,6 +4,9 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/card"
 )
 
 func overlap(a, b rect) bool {
@@ -12,7 +15,7 @@ func overlap(a, b rect) bool {
 
 func TestTidyLayout(t *testing.T) {
 	a := area{work: rect{X: 0, Y: 33, Width: 1512, Height: 900}, right: 1090}
-	items := []slot{{"a", 1.4}, {"b", 1.2}, {"c", 1}, {"d", 0.8}}
+	items := []slot{{key: "a", weight: 1.4}, {key: "b", weight: 1.2}, {key: "c", weight: 1}, {key: "d", weight: 0.8}}
 	out, over := tidyLayout(a, items)
 	if len(over) != 0 || len(out) != 4 {
 		t.Fatalf("placed %d, over %v", len(out), over)
@@ -34,7 +37,7 @@ func TestTidyLayout(t *testing.T) {
 	// Too many for the columns: the rest come back for the shelf.
 	var many []slot
 	for i := 0; i < 30; i++ {
-		many = append(many, slot{string(rune('A' + i)), 1})
+		many = append(many, slot{key: string(rune('A' + i)), weight: 1})
 	}
 	out, over = tidyLayout(a, many)
 	if len(over) == 0 || len(out)+len(over) != 30 {
@@ -87,7 +90,7 @@ func TestTidyMakesRoomAroundApps(t *testing.T) {
 	a := area{work: rect{X: 0, Y: 33, Width: 1512, Height: 900}, right: 1090}
 	// An app window over the right column's top half.
 	a.apps = []rect{{X: 600, Y: 33, Width: 900, Height: 420}}
-	out, over := tidyLayout(a, []slot{{"a", 1}, {"b", 1}, {"c", 1}})
+	out, over := tidyLayout(a, []slot{{key: "a", weight: 1}, {key: "b", weight: 1}, {key: "c", weight: 1}})
 	for k, r := range out {
 		for _, ap := range a.apps {
 			if overlap(r, ap) {
@@ -100,8 +103,121 @@ func TestTidyMakesRoomAroundApps(t *testing.T) {
 	}
 	// A window over everything: no room, all to the shelf.
 	a.apps = []rect{{X: 0, Y: 0, Width: 1512, Height: 960}}
-	out, over = tidyLayout(a, []slot{{"a", 1}})
+	out, over = tidyLayout(a, []slot{{key: "a", weight: 1}})
 	if len(out) != 0 || len(over) != 1 {
 		t.Errorf("full-screen app: placed %v, over %v", out, over)
+	}
+}
+
+func TestNaturalCardSizeCapsAtTwoThirdsAndHonorsSplitPCWidth(t *testing.T) {
+	e := newEnv(t)
+	work := rect{X: 0, Y: 33, Width: 1512, Height: 900}
+	if got := maxAutoCardHeight(work); got != 600 {
+		t.Fatalf("maxAutoCardHeight = %d, want 600 (2/3 of 900)", got)
+	}
+
+	// Short interactive card fits its natural content height (< 600) at mobile width 376.
+	shortCard := &card.Card{
+		Title: "Quick Summary",
+		Blocks: []card.Block{
+			{Type: "kpi_grid", KPIs: []card.KPI{{Label: "A", Value: "1"}, {Label: "B", Value: "2"}}},
+		},
+	}
+	fShort := e.s.pinCard(shortCard)
+	w, h := e.s.naturalCardSize(fShort, work)
+	if w != 376 || h <= 180 || h >= 600 {
+		t.Errorf("short pinned card naturalSize = (%d,%d), want w=376 and 180<h<600", w, h)
+	}
+
+	// Very tall card caps cleanly at 2/3 screen height (600px) and honors wide PC width (540px).
+	var manyChecks []card.CheckItem
+	for i := 0; i < 20; i++ {
+		manyChecks = append(manyChecks, card.CheckItem{Label: "Step item"})
+	}
+	tallWide := &card.Card{
+		Title:  "Wide Dashboard Module",
+		Width:  540,
+		Blocks: []card.Block{{Type: "checklist", Checks: manyChecks}},
+	}
+	fTall := e.s.pinCard(tallWide)
+	w2, h2 := e.s.naturalCardSize(fTall, work)
+	if w2 != 540 || h2 != 600 {
+		t.Errorf("tall wide card naturalSize = (%d,%d), want (540, 600)", w2, h2)
+	}
+}
+
+func TestFlowOriginalLayoutNoOverlap(t *testing.T) {
+	a := area{work: rect{X: 0, Y: 33, Width: 1512, Height: 900}, right: 1090}
+	items := []sizedCard{
+		{key: "a", w: 520, h: 420},
+		{key: "b", w: 360, h: 320},
+		{key: "c", w: 380, h: 500},
+	}
+	out := flowOriginalLayout(a, items)
+	if len(out) != 3 {
+		t.Fatalf("placed %d, want 3", len(out))
+	}
+	if out["a"].Width != 520 || out["a"].Height != 420 {
+		t.Errorf("card a lost exact size: %+v", out["a"])
+	}
+	if out["b"].Width != 360 || out["b"].Height != 320 {
+		t.Errorf("card b lost exact size: %+v", out["b"])
+	}
+	if out["c"].Width != 380 || out["c"].Height != 500 {
+		t.Errorf("card c lost exact size: %+v", out["c"])
+	}
+	rs := []rect{out["a"], out["b"], out["c"]}
+	for i := range rs {
+		for j := i + 1; j < len(rs); j++ {
+			if overlap(rs[i], rs[j]) {
+				t.Errorf("flowOriginalLayout overlapped: %+v vs %+v", rs[i], rs[j])
+			}
+		}
+	}
+}
+
+func TestRememberUserSizeAndRestoreGroupOriginalSizes(t *testing.T) {
+	e := newEnv(t)
+	todo := e.s.openFragment("todo:list", nil, "test")
+	note := e.s.openFragment("note:list", nil, "test")
+	timer := e.s.openFragment("timer:list", nil, "test") // in "tools" group
+
+	// Simulate user manually dragging resize grip on todo:list (510x580) and note:list (420x500).
+	todo.userSize = &[2]int{510, 580}
+	note.userSize = &[2]int{420, 500}
+
+	// Compact everything into By group piles.
+	e.s.setArrange("group")
+	if todo.loose != nil || note.loose != nil || timer.loose != nil {
+		t.Fatalf("expected all cards compacted into piles after setArrange(group)")
+	}
+	// Remembered sizes must survive compaction untouched.
+	work := e.s.cardArea().work
+	tw, th := e.s.ownCardSize(todo, work)
+	if tw != 510 || th != 580 {
+		t.Fatalf("todo ownCardSize after group compaction = (%d,%d), want (510,580)", tw, th)
+	}
+
+	// Pile label exposes one-click "Original" button alongside Spread.
+	pt := ui.NewTester(func(c *ui.Context) { e.s.pileView(c, "personal") }, 340, 44)
+	settle(pt)
+	if !pt.HasText("Original") {
+		t.Fatalf("pileView missing Original button; texts=%q", pt.Texts())
+	}
+
+	// One-click restore original sizes for the "personal" group:
+	// todo & note expand as loose cards at their exact user sizes while "tools" stays piled.
+	e.s.restoreGroupSizes("personal")
+	if todo.loose == nil || todo.loose.Width != 510 || todo.loose.Height != 580 {
+		t.Errorf("todo loose after restoreGroupSizes = %+v, want 510x580", todo.loose)
+	}
+	if note.loose == nil || note.loose.Width != 420 || note.loose.Height != 500 {
+		t.Errorf("note loose after restoreGroupSizes = %+v, want 420x500", note.loose)
+	}
+	if timer.loose != nil {
+		t.Errorf("unrelated tools group card should stay piled, got loose=%+v", timer.loose)
+	}
+	if overlap(*todo.loose, *note.loose) {
+		t.Errorf("restored group cards should not overlap: %+v vs %+v", *todo.loose, *note.loose)
 	}
 }

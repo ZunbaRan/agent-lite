@@ -127,7 +127,7 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 				if ph == "" {
 					ph = qa.Field
 				}
-				in := field(ui.TextInput(c.Key(qa.Field), &draft).Placeholder(ph).Label("Quick add " + qa.Field))
+				in := field(ui.TextInput(c.Key(qa.Field), &draft).Placeholder(ph).Label("Quick add " + qa.Field)).MinWidth(0)
 				if i == 0 {
 					in.Grow(2)
 				} else {

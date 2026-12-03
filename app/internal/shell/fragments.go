@@ -18,8 +18,8 @@ import (
 // MaxFragments is how many cards are open at once (PROTOTYPE_V2 §4: 12).
 const MaxFragments = 12
 
-// Fragment window size.
-const fragW, fragH = 330, 460
+// Fragment window size (mobile-adapted default proportion).
+const fragW, fragH = 360, 460
 
 // fragment is one open fragment.
 type fragment struct {
@@ -47,7 +47,9 @@ type fragment struct {
 	wasShelved bool    // shelved at the last layout
 	newN       int     // changes the agent made while it was stowed ("+2 new")
 	run        uint64  // bumps to play the hinge again
-	size       *[2]int // the size the user gave it
+	userSize   *[2]int // the width/height explicitly dragged by the user (preserved across Stack/By group)
+	measuredH  int     // latest full-content height measured after layout (clamped to 2/3 screen height)
+	autoFitH   int     // last auto-fitted height applied to the OS window (prevents resize loops)
 
 	// the agent and the user on the card (agentfx.go, cardframe.go)
 	hovered    bool
@@ -177,6 +179,10 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	s.frags.n++
 	s.frags.z++
 	f := &fragment{s: s, inst: "f" + strconv.Itoa(s.frags.n), id: id, params: map[string]string{}, opened: time.Now(), z: s.frags.z}
+	if sz, ok := s.settings.get().CardSizes[id]; ok && sz[0] >= 260 && sz[1] >= 200 {
+		saved := sz
+		f.userSize = &saved
+	}
 	// While everything is stowed, cards the agent opens go to the shelf.
 	if s.frags.allStowed && by == "agent" {
 		f.stowed, f.fresh = true, true
@@ -186,7 +192,7 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	s.bus.Publish(bus.Event{Name: id + ":opened", Text: "user sees " + id + " (" + f.summary() + ")"})
 	s.usage.log("fragment_open", map[string]any{"id": id, "by": by})
 	if s.panel != nil {
-		w, h := cardSize(id)
+		w, h := s.ownCardSize(f, s.cardArea().work)
 		f.win = mygo.NewWindow(mygo.WindowOptions{
 			Title: id, Panel: true, Hidden: true, Frameless: true, Transparent: true,
 			DisableShadow: true, Width: w + 2*cardPad, Height: h + 2*cardPad, DisableResize: true,

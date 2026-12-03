@@ -41,6 +41,10 @@ var builtinSkills = []Skill{
      - OrganicWash corner tint is OPTIONAL and strictly Hero-only (Hero status cards, active running timers, assembled Board headers); never put it on plain lists, editors, or sidecars.
      - Scalloped 12-lobe CookieHero: at most 1 per card, reserved for primary state/action anchors.
      - Use ConnectedGroup for 2–4 option toggles, WavyProgress for active/running states, and SparklineKPI for numeric metrics.
+- UX-First Product Designer Sizing & Splitting Constitution:
+  1. 2/3 Screen Height Budget: Cards auto-fit to full content height up to 2/3 of the screen height (anything taller scrolls). Think like a UX designer: if content is too long to read comfortably in one ~2/3-screen card, proactively split it across multiple focused cards/pages (or tabs / multi-view L2 apps) instead of creating one long scrolling wall.
+  2. Large PC Systems = Design Whole, Then Split: For rich desktop systems, architect the full coherent webpage layout first, then split it into cards where each card carries its ideal width (card.width or views[].preferred_width: 460–640px for wide tables/charts/dashboards, 356–380px for compact side lists) and wire a manifest.board blueprint so they can assemble into one unified surface.
+  3. Mobile-Adapted Ordinary Cards: Standard single cards use smartphone width (356–380px) with vertical flow, concise labels, 2×2 or 3-col KPIs, and ≤ 3–4 compact compare columns so horizontal scrollbars never appear.
 - Interactive UI v2 Routing:
   - Keep plain text replies to 1–3 crisp sentences.
   - Prefer show_card (1–4 blocks per card) over prose tables: kpi_grid, chart (bar/line/area/donut), compare, timeline, checklist, simulator, tabs.`,
@@ -67,8 +71,9 @@ var builtinSkills = []Skill{
 - When the user asks to build a personal mini-app (e.g. expense ledger, habit tracker, deal/project tracker, book log):
   1. Check golden templates with plugin_templates (ledger, habits, crm) or craft a custom L2 Bundle.
   2. Pick ONE curated V6 HCT Seed for manifest.tone (slate | moss | iris | terracotta | ochre | teal | rose) matching the domain (e.g. moss for finance/habits, rose for CRM, slate for tools).
-  3. Call plugin_create with manifest + schema (PocketBase collections) + views (master_detail / summary with Sparkline KPIs, ConnectedGroup filter_field, quick_add, detail_fields) + 2–3 realistic seed_records.
-  4. The app opens immediately as a native M3 Expressive card with live SparklineKPIs, horizontal Master-Detail editing, and optional Blueprint Board assembly.`,
+  3. Call plugin_create with manifest + schema (PocketBase collections) + views (master_detail / summary with Sparkline KPIs, ConnectedGroup filter_field, quick_add, detail_fields, optional preferred_width for wide PC modules) + 2–3 realistic seed_records.
+  4. Design-Whole-Then-Split for larger PC systems: architect the full webpage first (2–4 coherent modules under one Seed), split long/complex workflows into separate focused views (mobile ~360px for lists, 460–640px for wide overview/analytics cards), and declare manifest.board so the cards work cleanly standalone AND assemble into a full desktop Board.
+  5. The app opens immediately as a native M3 Expressive card with live SparklineKPIs, horizontal Master-Detail editing, and optional Blueprint Board assembly.`,
 	},
 }
 

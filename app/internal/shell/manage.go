@@ -168,6 +168,10 @@ func (s *Shell) lane(c *ui.Context, g cardGroup, i int) {
 			if mini(c, "focus", "Focus") {
 				s.focusGroup(g.ID)
 			}
+			if len(cards) > 0 && mini(c, "orig", "Original size") {
+				s.closeManage()
+				s.restoreGroupSizes(g.ID)
+			}
 			if mini(c, "close", "Close all") {
 				for _, f := range cards {
 					s.closeFragment(f, "manage")

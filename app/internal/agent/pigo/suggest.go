@@ -231,7 +231,7 @@ Decide whether Agent Lite should proactively speak up RIGHT NOW and guide the us
 
 2. "deep_studio" (Deep Multi-Module System Co-Creation):
    - Best when the user already has >= 1 custom app, OR in turns 1..5 explicitly expresses wanting a richer multi-view dashboard / workflow / personal management system (CRM, study hub, content pipeline, finance+habit workspace, etc.).
-   - Directive: guide a 2-3 turn structured Interactive UI interview (tabs / checklist / compare + ask/fill buttons) to confirm modules, collections, KPIs, and a 2-4 slot Blueprint Board (manifest.board) before building the full multi-view L2 system live.
+   - Directive: think like a UX-first product designer — design the complete coherent PC webpage architecture first, then split it into 2-4 focused cards/views (each with its ideal width: ~360px mobile lists vs 460-640px wide dashboards/tables, never cramming one overlong scrolling card). Run a 2-3 turn structured Interactive UI interview (tabs / checklist / compare + ask/fill buttons) to confirm modules, collections, KPIs, and a 2-4 slot Blueprint Board (manifest.board) before building the full multi-view L2 system live.
 
 Return ONLY valid JSON:
 {"should_engage":true|false,"mode":"beginner_intro|deep_studio|none","reason":"<brief rationale>","directive":"<concrete internal instruction for the main Agent if should_engage is true, else empty>"}

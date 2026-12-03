@@ -10,9 +10,9 @@ type rect = mygo.Rectangle
 // Layout sizes, as the prototype's.
 const (
 	cardGap      = 12
-	tidyW        = 336 // a Tidy column
+	tidyW        = 360 // a Tidy column (mobile-adapted default width)
 	tidyMinH     = 130 // a card squeezed into a full column
-	tidySoloMaxH = 520
+	tidySoloMaxH = 600 // fallback cap when work.Height == 0
 	stackW       = 310
 	stackH       = 360
 	pileW        = 310 // matches stackW/stackH so Stack ↔ By group switches need zero surface reallocations
@@ -26,10 +26,21 @@ const (
 	dockRoom     = 84 // kept free at the bottom for the dock
 )
 
-// slot is a card to place: its key and its share of a column.
+// slot is a card to place: its key, its share of a column, and optional
+// natural/preferred height so solo cards fit their content up to 2/3 screen height.
 type slot struct {
 	key    string
 	weight float64
+	prefW  int
+	prefH  int
+}
+
+// sizedCard is a card with its exact own/original width and height for
+// non-overlapping flow placement (e.g. one-click group original-size restore).
+type sizedCard struct {
+	key string
+	w   int
+	h   int
 }
 
 // area is where cards may go: the display's work area without the strip
@@ -88,6 +99,7 @@ func tidyLayout(a area, items []slot) (out map[string]rect, over []string) {
 		c.wt += it.weight
 	}
 	out = map[string]rect{}
+	soloCap := maxAutoCardHeight(a.work)
 	for _, c := range cols {
 		n := len(c.items)
 		if n == 0 {
@@ -97,8 +109,10 @@ func tidyLayout(a area, items []slot) (out map[string]rect, over []string) {
 		free := room - cardGap*(n-1)
 		y := c.top
 		for _, it := range c.items {
-			h := min(room, tidySoloMaxH)
-			if n > 1 {
+			h := min(room, soloCap)
+			if n == 1 && it.prefH > 0 {
+				h = min(room, max(tidyMinH, it.prefH))
+			} else if n > 1 {
 				h = max(tidyMinH, int(float64(free)*it.weight/c.wt))
 			}
 			out[it.key] = rect{X: c.x, Y: y, Width: tidyW, Height: h}
@@ -106,6 +120,76 @@ func tidyLayout(a area, items []slot) (out map[string]rect, over []string) {
 		}
 	}
 	return out, over
+}
+
+// flowOriginalLayout arranges cards right-to-left beside the panel at each
+// card's exact own/original (w, h) dimensions without overlapping, wrapping
+// into additional columns leftward as vertical space fills up.
+func flowOriginalLayout(a area, items []sizedCard) map[string]rect {
+	out := map[string]rect{}
+	if len(items) == 0 {
+		return out
+	}
+	top := a.top()
+	bottom := a.bottom()
+	if bottom <= top+160 {
+		bottom = top + 600
+	}
+	availH := bottom - top
+	rightEdge := a.right - cardGap
+	colW := 0
+	y := top
+	cascaded := 0
+	type pending struct {
+		key  string
+		y, h int
+		w    int
+	}
+	var curCol []pending
+	flushCol := func() {
+		if len(curCol) == 0 {
+			return
+		}
+		colLeft := max(a.work.X+8, rightEdge-colW)
+		for _, p := range curCol {
+			// Right-align cards inside the column so narrow cards sit cleanly beside Chat.
+			x := max(a.work.X+8, rightEdge-p.w)
+			if x+p.w > a.right-cardGap {
+				x = max(a.work.X+8, a.right-cardGap-p.w)
+			}
+			out[p.key] = rect{X: x, Y: p.y, Width: p.w, Height: p.h}
+		}
+		rightEdge = colLeft - cardGap
+		curCol = nil
+		colW = 0
+		y = top
+	}
+	for _, it := range items {
+		w := max(260, it.w)
+		h := max(200, it.h)
+		if a.work.Width > 0 {
+			w = min(w, max(260, a.work.Width-24))
+		}
+		if availH > 0 && h > availH {
+			h = availH
+		}
+		if len(curCol) > 0 && y+h > bottom {
+			flushCol()
+		}
+		// If columns ran past the left edge of the work area, cascade cleanly from top-left.
+		if rightEdge-w < a.work.X+8 && len(curCol) == 0 {
+			cx := clamp(a.work.X+16+cascaded*28, a.work.X+8, max(a.work.X+8, a.right-cardGap-w))
+			cy := clamp(top+16+cascaded*28, top, max(top, bottom-h))
+			out[it.key] = rect{X: cx, Y: cy, Width: w, Height: h}
+			cascaded++
+			continue
+		}
+		curCol = append(curCol, pending{key: it.key, y: y, w: w, h: h})
+		colW = max(colW, w)
+		y += h + cardGap
+	}
+	flushCol()
+	return out
 }
 
 // stackLayout fans the cards out like a hand of cards, back (first) to
@@ -139,7 +223,7 @@ func pileLayout(a area, piles []pile, at map[string]mygo.Point) (map[string]rect
 	slotW := pileW + maxSlotPeeks*pileStepX
 	var slots [][2]int
 	for x := a.right - cardGap - slotW; x >= a.work.X+8; x -= slotW + 24 {
-		for _, y := range []int{a.top() + 34, a.top() + 34 + pileH + maxSlotPeeks*pilePeek + 44} {
+		for _, y := range []int{a.top() + 34, a.top() + 34 + pileH + maxSlotPeeks*pilePeek + 56} {
 			if y+pileH+maxSlotPeeks*pilePeek <= a.bottom() {
 				slots = append(slots, [2]int{x, y})
 			}

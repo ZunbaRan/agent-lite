@@ -34,11 +34,11 @@ func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card, inChat bool) {
 					ui.Row(c.Key(j)).Gap(10).AlignItems(ui.Baseline).Children(func() {
 						if it.Meta != "" {
 							ui.Text(c, it.Meta).Font(theme.Display).FontWeight(700).FontSize(12).
-								Background(seed.Container).TextColor(seed.OnContainer).Radius(6).Padding(0, 6).FontFeatures("tnum")
+								Background(seed.Container).TextColor(seed.OnContainer).Radius(6).Padding(0, 6).FontFeatures("tnum").Shrink(0)
 						} else {
-							ui.Box(c).Size(8, 8).Radius(2).Background(seed.Primary).Rotate(45)
+							ui.Box(c).Size(8, 8).Radius(2).Background(seed.Primary).Rotate(45).Shrink(0)
 						}
-						ui.Text(c, it.Title).Grow(1)
+						ui.Text(c, it.Title).Grow(1).MinWidth(0)
 					})
 				}
 			})
@@ -47,8 +47,8 @@ func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card, inChat bool) {
 			ui.Column(c.Key(i)).Gap(4).Children(func() {
 				for j, p := range b.Pairs {
 					ui.Row(c.Key(j)).Gap(12).Children(func() {
-						ui.Text(c, p[0]).FontSize(12).TextColor(theme.Ink3).Width(84)
-						ui.Text(c, p[1]).Grow(1)
+						ui.Text(c, p[0]).FontSize(12).TextColor(theme.Ink3).Width(84).Shrink(0)
+						ui.Text(c, p[1]).Grow(1).MinWidth(0)
 					})
 				}
 			})
@@ -131,8 +131,12 @@ func chartPlotHeight(requested float32, inChat bool) float32 {
 }
 
 func (s *Shell) renderKPIGrid(c *ui.Context, kpis []card.KPI, seed theme.SeedPalette) {
-	// Lay out in rows of up to 3 tiles so both chat cards and desktop cards stay crisp.
-	const cols = 3
+	// Lay out in balanced rows: 2×2 for 4 KPIs (and 2 for 2) so mobile-width cards
+	// stay crisp with zero awkward lonely single-tile rows; 3 cols for 3 or 5+.
+	cols := 3
+	if len(kpis) == 2 || len(kpis) == 4 {
+		cols = 2
+	}
 	ui.Column(c).Gap(7).Children(func() {
 		for start := 0; start < len(kpis); start += cols {
 			end := min(len(kpis), start+cols)
@@ -242,7 +246,7 @@ func (s *Shell) renderCompareBlock(c *ui.Context, cmp *card.CompareSpec, seed th
 		// Header row
 		ui.Row(c.Key("hdr")).Padding(7, 10).Gap(8).Background(theme.Paper3).Children(func() {
 			for colIdx, h := range cmp.Headers {
-				txt := ui.Text(c.Key(colIdx), h).FontSize(11).FontWeight(750).Grow(1).Basis(0).SingleLine()
+				txt := ui.Text(c.Key(colIdx), h).FontSize(11).FontWeight(750).Grow(1).Basis(0).MinWidth(0).SingleLine()
 				if cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol {
 					txt.TextColor(seed.Primary)
 				} else {
@@ -258,7 +262,7 @@ func (s *Shell) renderCompareBlock(c *ui.Context, cmp *card.CompareSpec, seed th
 					if colIdx < len(row) {
 						val = row[colIdx]
 					}
-					t := ui.Text(c.Key(colIdx), val).FontSize(11.5).Grow(1).Basis(0)
+					t := ui.Text(c.Key(colIdx), val).FontSize(11.5).Grow(1).Basis(0).MinWidth(0)
 					switch {
 					case colIdx == 0:
 						t.FontWeight(650).TextColor(theme.Ink2)
@@ -329,17 +333,17 @@ func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPan
 			}
 			for j, it := range p.Items {
 				ui.Row(c.Key(j)).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary)
-					ui.Text(c, it.Title).FontSize(12.5).Grow(1)
+					ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary).Shrink(0)
+					ui.Text(c, it.Title).FontSize(12.5).Grow(1).MinWidth(0)
 					if it.Meta != "" {
-						fine(c, it.Meta)
+						fine(c, it.Meta).Shrink(0)
 					}
 				})
 			}
 			for j, kv := range p.Pairs {
 				ui.Row(c.Key(fmt.Sprintf("kv-%d", j))).Gap(10).Children(func() {
-					ui.Text(c, kv[0]).FontSize(11.5).TextColor(theme.Ink3).Width(80)
-					ui.Text(c, kv[1]).FontSize(12).Grow(1)
+					ui.Text(c, kv[0]).FontSize(11.5).TextColor(theme.Ink3).Width(80).Shrink(0)
+					ui.Text(c, kv[1]).FontSize(12).Grow(1).MinWidth(0)
 				})
 			}
 		})
@@ -361,7 +365,7 @@ func (s *Shell) renderChecklistBlock(c *ui.Context, blockIdx int, checks []card.
 				if done {
 					r = 9
 				}
-				box := ui.Box(c.Key("ck")).Size(18, 18).Radius(r).Border(1.5, theme.Ink3)
+				box := ui.Box(c.Key("ck")).Size(18, 18).Radius(r).Border(1.5, theme.Ink3).Shrink(0)
 				if done {
 					box.Background(seed.Primary).Border(1.5, seed.Primary)
 				}
@@ -370,12 +374,12 @@ func (s *Shell) renderChecklistBlock(c *ui.Context, blockIdx int, checks []card.
 						ui.Icon(c, iconCheck).FontSize(11).TextColor(seed.OnPrimary).Margin(ui.Auto)
 					}
 				})
-				txt := ui.Text(c, ch.Label).FontSize(12.5).FontWeight(600).Grow(1)
+				txt := ui.Text(c, ch.Label).FontSize(12.5).FontWeight(600).Grow(1).MinWidth(0)
 				if done {
 					txt.TextColor(theme.Ink3)
 				}
 				if ch.Meta != "" {
-					fine(c, ch.Meta)
+					fine(c, ch.Meta).Shrink(0)
 				}
 			}).Clicked() {
 				st.Checks[key] = !done
@@ -544,6 +548,66 @@ func (s *Shell) isCardPinned(cd *card.Card) bool {
 	return false
 }
 
+// estimateDesktopCardHeight estimates the full desktop height of a pinned
+// Interactive UI card at cardW width (header + padding + desktop chart height
+// + blocks + actions). Callers clamp this at 2/3 of the screen height.
+func estimateDesktopCardHeight(cd *card.Card, cardW int) int {
+	if cd == nil {
+		return 360
+	}
+	if cardW <= 0 {
+		cardW = 376
+	}
+	charsPerLine := max(18, (cardW-48)/13)
+	h := 88 // header (54) + body vertical padding (26) + cushion
+	for _, b := range cd.Blocks {
+		h += 10
+		switch b.Type {
+		case "markdown":
+			lines := max(1, strings.Count(b.Text, "\n")+1)
+			runes := len([]rune(b.Text))
+			lines = max(lines, (runes+charsPerLine-1)/charsPerLine)
+			h += 14 + lines*22
+		case "kpi_grid":
+			cols := 3
+			if len(b.KPIs) == 2 || len(b.KPIs) == 4 {
+				cols = 2
+			}
+			rows := max(1, (len(b.KPIs)+cols-1)/cols)
+			h += rows * 82
+		case "chart":
+			ph := 168
+			if b.Chart != nil && b.Chart.Height > 0 {
+				ph = int(chartPlotHeight(b.Chart.Height, false))
+			}
+			h += ph + 52
+		case "compare":
+			rows := 0
+			if b.Compare != nil {
+				rows = len(b.Compare.Rows)
+			}
+			h += 42 + rows*40
+		case "timeline":
+			h += len(b.Steps) * 52
+		case "tabs":
+			h += 168
+		case "checklist":
+			h += len(b.Checks) * 44
+		case "simulator":
+			h += 110
+		case "list":
+			h += len(b.Items) * 32
+		case "kv":
+			h += len(b.Pairs) * 28
+		}
+	}
+	if len(cd.Actions) > 0 {
+		rows := max(1, (len(cd.Actions)+2)/3)
+		h += 14 + rows*36
+	}
+	return h
+}
+
 // pinCard tears an interactive chat card out onto the desktop as a standalone
 // floating fragment window, preserving all local interaction state.
 func (s *Shell) pinCard(cd *card.Card) *fragment {
@@ -568,14 +632,23 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 	f := s.openFragment(id, nil, "user")
 	f.pinnedCard = cd
 	cd.PoppedOut = true
-	// Size generously so tall popped-out Interactive UI cards show cleanly without clipping.
+	// Size to full natural content height (capped at 2/3 screen height) and ideal
+	// width (mobile-adapted by default, or explicit split-PC module width).
+	a := s.cardArea()
+	wantW, wantH := s.ownCardSize(f, a.work)
+	if s.settings.get().Arrange == "group" {
+		// Keep a newly popped-out card expanded beside Chat so the user can read
+		// and interact with it immediately; clicking "By group" gathers it in.
+		x := max(a.work.X+12, a.right-cardGap-wantW)
+		y := min(a.top()+16, max(a.top(), a.bottom()-wantH))
+		r := rect{X: x, Y: y, Width: wantW, Height: wantH}
+		f.loose = &r
+	}
 	if f.win != nil {
 		b := f.win.Bounds()
-		wantW := max(b.Width, 380+2*cardPad)
-		wantH := clamp(estimateCardHeight(cd)+110, 420, 660) + 2*cardPad
-		f.win.SetBounds(rect{X: b.X, Y: b.Y, Width: wantW, Height: wantH})
-		s.arrange()
+		f.win.SetBounds(rect{X: b.X, Y: b.Y, Width: wantW + 2*cardPad, Height: wantH + 2*cardPad})
 	}
+	s.arrange()
 	s.invalidate()
 	return f
 }
@@ -587,8 +660,10 @@ func (f *fragment) pinnedCardView(c *ui.Context) {
 		return
 	}
 	s := f.s
+	var col ui.Element
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(10).Children(func() {
+		col = ui.Column(c.Key("pcol")).FillWidth().MinWidth(0).Gap(10)
+		col.Children(func() {
 			s.cardBlocksView(c, cd, false)
 			if len(cd.Actions) > 0 {
 				seed := theme.Seed(cd.Tone)
@@ -618,4 +693,7 @@ func (f *fragment) pinnedCardView(c *ui.Context) {
 			}
 		})
 	})
+	if h := col.LayoutBounds().H; h > 0 {
+		f.noteContentHeight(h)
+	}
 }

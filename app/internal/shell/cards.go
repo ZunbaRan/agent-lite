@@ -224,7 +224,8 @@ func (s *Shell) arrange() {
 		order := slices.Clone(vis)
 		slices.SortStableFunc(order, func(x, y *fragment) int { return groupIdx(x) - groupIdx(y) })
 		for _, f := range order {
-			items = append(items, slot{key: f.inst, weight: cardWeight(f.id)})
+			pw, ph := s.ownCardSize(f, a.work)
+			items = append(items, slot{key: f.inst, weight: cardWeight(f.id), prefW: pw, prefH: ph})
 		}
 		var over []string
 		frames, over = tidyLayout(a, items)
@@ -268,19 +269,17 @@ func (s *Shell) arrange() {
 				frames[f.inst] = *f.loose
 			}
 		}
-	default: // free: cards stay where the user put them; new ones fan out
+	default: // free: cards stay where the user put them; new ones fan out at their own size
 		n := 0
 		for _, f := range vis {
 			switch {
 			case f.home != nil:
 				frames[f.inst] = *f.home
 			case f.placed == nil:
-				w, h := cardSize(f.id)
-				if f.size != nil {
-					w, h = f.size[0], f.size[1]
-				}
+				w, h := s.ownCardSize(f, a.work)
 				x := max(a.work.X+8, a.right-cardGap-w-n*28)
-				frames[f.inst] = rect{X: x, Y: a.top() + 28 + n*28, Width: w, Height: h}
+				y := min(a.top()+28+n*28, max(a.top(), a.bottom()-h))
+				frames[f.inst] = rect{X: x, Y: y, Width: w, Height: h}
 				n++
 			}
 		}
@@ -473,10 +472,88 @@ func (s *Shell) runGlides(glides []cardGlide) {
 	}()
 }
 
-// cardMoved runs after a card's window moved or was resized. When the user
-// did it, the arrangement becomes free and the card stays there; in By
-// group, a card dragged out of its pile stays loose, and one dropped on
-// another pile joins that group.
+// clampCardPos keeps a restored (w×h) card inside the work area while
+// anchored as close as possible to the user's drop point (x, y).
+func clampCardPos(work rect, x, y, w, h int) (int, int) {
+	if work.Width <= 0 || work.Height <= 0 {
+		return x, y
+	}
+	minX := work.X + 8
+	maxX := max(minX, work.X+work.Width-w-8)
+	minY := work.Y + cardGap
+	maxY := max(minY, work.Y+work.Height-dockRoom-h)
+	return clamp(x, minX, maxX), clamp(y, minY, maxY)
+}
+
+// cardResized runs when the user finishes dragging a card's resize corner.
+// It remembers the explicit width/height on the fragment (and persists it in
+// settings.json for non-ephemeral cards) so Stack / By group can compact the
+// card temporarily and restore the user's size whenever it is dragged out or
+// expanded again.
+func (s *Shell) cardResized(f *fragment) {
+	if f.win == nil || f.moving || f.stowed || f.autoStow || f.resizing {
+		return
+	}
+	f.animGen++
+	wb := f.win.Bounds()
+	b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
+	if s.side.master == f {
+		s.placeSidecar()
+	}
+	f.placed = &b
+	sz := [2]int{b.Width, b.Height}
+	f.userSize = &sz
+	if !strings.HasPrefix(f.id, "pinned:") {
+		s.settings.update(func(x *Settings) {
+			if x.CardSizes == nil {
+				x.CardSizes = map[string][2]int{}
+			}
+			x.CardSizes[f.id] = sz
+		})
+	}
+	st := s.settings.get()
+	if st.Arrange == "group" {
+		r := b
+		f.loose = &r
+		s.arrange()
+		return
+	}
+	if st.Arrange != "free" {
+		s.switchToFreeKeepingOthers(f)
+	} else if f.rot != 0 {
+		f.rot = 0
+		f.win.Invalidate()
+	}
+}
+
+// switchToFreeKeepingOthers switches out of Tidy/Stack into Free mode while
+// keeping every card other than skip where it currently sits and straightening
+// any stacked tilt angles.
+func (s *Shell) switchToFreeKeepingOthers(skip *fragment) {
+	wasStack := s.frags.mode == "stack" || s.settings.get().Arrange == "stack"
+	s.frags.mode = "free"
+	for _, g := range s.frags.open {
+		if g.win == nil || !s.showing(g) {
+			continue
+		}
+		g.animGen++
+		if g != skip {
+			gb := g.win.Bounds()
+			logical := rect{X: gb.X + cardPad, Y: gb.Y + cardPad, Width: gb.Width - 2*cardPad, Height: gb.Height - 2*cardPad}
+			g.placed = &logical
+		}
+		if g.rot != 0 || wasStack {
+			g.rot = 0
+			g.win.Invalidate()
+		}
+	}
+	s.settings.update(func(x *Settings) { x.Arrange = "free" })
+	s.updateDock()
+}
+
+// cardMoved runs after a card's window moved. It NEVER overwrites userSize:
+// dragging a compacted card out of a Stack or By group pile restores its
+// remembered/natural ownCardSize automatically.
 func (s *Shell) cardMoved(f *fragment) {
 	if f.win == nil || f.moving || f.stowed || f.autoStow || f.resizing {
 		return
@@ -491,13 +568,10 @@ func (s *Shell) cardMoved(f *fragment) {
 		s.placeSidecar()
 	}
 	f.placed = &b
-	if f.placed.Width != fragW || f.placed.Height != fragH {
-		sz := [2]int{b.Width, b.Height}
-		f.size = &sz
-	}
+	work := s.cardArea().work
 	st := s.settings.get()
 	if st.Arrange == "group" {
-		// Dropped on a pile: it joins that group; elsewhere it stays loose.
+		// Dropped on another pile: joins that group and compacts into the pile.
 		for g, p := range s.frags.tops {
 			if g == s.groupOf(f) {
 				continue
@@ -509,7 +583,13 @@ func (s *Shell) cardMoved(f *fragment) {
 			}
 		}
 		if p, ok := s.frags.tops[s.groupOf(f)]; ok && abs(b.X-p.X) < 40 && abs(b.Y-p.Y) < 60 {
-			f.loose = nil // back on its own pile
+			f.loose = nil // back on its own pile -> compact again
+		} else if f.loose == nil {
+			// Dragged OUT of a pile: restore remembered/natural width & height!
+			ownW, ownH := s.ownCardSize(f, work)
+			rx, ry := clampCardPos(work, b.X, b.Y, ownW, ownH)
+			r := rect{X: rx, Y: ry, Width: ownW, Height: ownH}
+			f.loose = &r
 		} else {
 			r := b
 			f.loose = &r
@@ -519,30 +599,83 @@ func (s *Shell) cardMoved(f *fragment) {
 	}
 	if st.Arrange != "free" {
 		wasStack := s.frags.mode == "stack" || st.Arrange == "stack"
-		s.frags.mode = "free"
-		// Keep every other card where it is, and smoothly straighten any
-		// cards that were tilted in Stack mode back to 0°.
-		for _, g := range s.frags.open {
-			if g.win == nil || !s.showing(g) {
-				continue
-			}
-			g.animGen++
-			if g != f {
-				gb := g.win.Bounds()
-				logical := rect{X: gb.X + cardPad, Y: gb.Y + cardPad, Width: gb.Width - 2*cardPad, Height: gb.Height - 2*cardPad}
-				g.placed = &logical
-			}
-			if g.rot != 0 || wasStack {
-				g.rot = 0
-				g.win.Invalidate()
-			}
+		if wasStack {
+			// Dragged OUT of a compacted Stack: restore f to its remembered/natural size.
+			ownW, ownH := s.ownCardSize(f, work)
+			rx, ry := clampCardPos(work, b.X, b.Y, ownW, ownH)
+			restored := rect{X: rx, Y: ry, Width: ownW, Height: ownH}
+			f.moving = true
+			f.win.SetBounds(rect{X: rx - cardPad, Y: ry - cardPad, Width: ownW + 2*cardPad, Height: ownH + 2*cardPad})
+			f.placed = &restored
+			f.moving = false
 		}
-		s.settings.update(func(x *Settings) { x.Arrange = "free" })
-		s.updateDock()
+		s.switchToFreeKeepingOthers(f)
 	} else if f.rot != 0 {
 		f.rot = 0
 		f.win.Invalidate()
 	}
+}
+
+// restoreGroupSizes restores every card in group g to its exact own/original
+// (remembered user-dragged or natural content-fitted) width & height and lays
+// them out side-by-side without overlap.
+func (s *Shell) restoreGroupSizes(g string) {
+	if s.groupHidden(g) {
+		s.settings.update(func(x *Settings) {
+			x.HiddenGroups = slices.DeleteFunc(x.HiddenGroups, func(h string) bool { return h == g })
+		})
+	}
+	var cards []*fragment
+	for _, f := range s.frags.open {
+		if s.groupOf(f) != g || f.inBoard != "" {
+			continue
+		}
+		f.stowed, f.autoStow, f.fresh, f.newN = false, false, false, 0
+		cards = append(cards, f)
+	}
+	if len(cards) == 0 {
+		return
+	}
+	slices.SortStableFunc(cards, func(x, y *fragment) int { return x.z - y.z })
+	a := s.cardArea()
+	items := make([]sizedCard, 0, len(cards))
+	for _, f := range cards {
+		w, h := s.ownCardSize(f, a.work)
+		items = append(items, sizedCard{key: f.inst, w: w, h: h})
+	}
+	frames := flowOriginalLayout(a, items)
+
+	mode := s.settings.get().Arrange
+	if mode == "group" {
+		for _, f := range cards {
+			if r, ok := frames[f.inst]; ok {
+				rr := r
+				f.loose = &rr
+			}
+		}
+	} else {
+		// Preserve cards from other groups where they currently sit, switch to
+		// free mode, and restore every card in g to its exact original frame.
+		for _, o := range s.frags.open {
+			if s.groupOf(o) == g || o.win == nil || !s.showing(o) {
+				continue
+			}
+			ob := o.win.Bounds()
+			logical := rect{X: ob.X + cardPad, Y: ob.Y + cardPad, Width: ob.Width - 2*cardPad, Height: ob.Height - 2*cardPad}
+			o.placed = &logical
+		}
+		for _, f := range cards {
+			if r, ok := frames[f.inst]; ok {
+				rr := r
+				f.home = &rr
+			}
+		}
+		s.settings.update(func(x *Settings) { x.Arrange = "free" })
+	}
+	s.frags.allStowed = false
+	s.usage.log("cards_restore_group_sizes", map[string]any{"group": g, "n": len(cards)})
+	s.arrange()
+	s.showHint(fmt.Sprintf("Restored original sizes for %s", s.groupByID(g).Name))
 }
 
 func abs(v int) int {
@@ -595,7 +728,8 @@ func (s *Shell) stowAll() {
 			continue
 		}
 		if f.win != nil && !f.autoStow {
-			b := f.win.Bounds()
+			wb := f.win.Bounds()
+			b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 			f.home = &b
 		}
 		f.stowed = true
@@ -636,7 +770,8 @@ func (s *Shell) restoreCard(f *fragment) {
 		for _, g := range s.frags.open {
 			if g != f && s.showing(g) {
 				if g.win != nil {
-					b := g.win.Bounds()
+					wb := g.win.Bounds()
+					b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 					g.home = &b
 				}
 				g.stowed = true

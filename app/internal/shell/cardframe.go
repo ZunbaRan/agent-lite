@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/plugindsl"
 	"agentlite/internal/theme"
 	"agentlite/pkg/kit"
 )
@@ -18,39 +19,193 @@ import (
 // agent works on the card, a ring turns around it and its pointer moves
 // to the row it changes.
 
-// cardSize is a card's own size (the prototype's winMeta), used outside
-// Tidy.
+// cardSize returns a card's default mobile-adapted size (356–384px wide so
+// single cards read like crisp smartphone apps with zero horizontal scrolling).
 func cardSize(id string) (int, int) {
 	switch id {
 	case "todo:list":
-		return 300, 440
+		return 356, 460
 	case "builtin:catalog":
-		return 364, 520
+		return 372, 540
 	case "note:list", "snippet:list":
-		return 300, 400
+		return 356, 430
 	case "reminder:list":
-		return 300, 320
+		return 356, 360
 	case "timer:list":
-		return 300, 360
+		return 356, 380
 	case "builtin:settings":
-		return 320, 460
+		return 364, 500
 	case "builtin:mcp", "builtin:skills", "builtin:apps":
-		return 350, 470
+		return 368, 490
 	case "clip:history", "today:brief":
-		return 320, 440
+		return 364, 460
 	case "builtin:trace":
-		return 330, 470
+		return 368, 490
 	case "builtin:tools":
-		return 320, 450
+		return 360, 470
 	case "builtin:detail":
-		return 330, 440
+		return 364, 460
 	case "builtin:diff":
-		return 380, 340
+		return 440, 380
 	}
 	if strings.HasPrefix(id, "pinned:") {
-		return 360, 440
+		return 376, 460
 	}
 	return fragW, fragH
+}
+
+// maxAutoCardHeight caps auto-sized cards at 2/3 of the display work area height
+// so cards expand to fit their full content when possible, while truly long
+// content scrolls cleanly instead of taking over the whole screen.
+func maxAutoCardHeight(work rect) int {
+	if work.Height <= 0 {
+		return 600
+	}
+	return max(360, work.Height*2/3)
+}
+
+// maxAutoCardWidth keeps wide split-PC modules safely inside the display area.
+func maxAutoCardWidth(work rect) int {
+	if work.Width <= 0 {
+		return 720
+	}
+	return min(760, max(380, work.Width-120))
+}
+
+// naturalCardSize computes a card's ideal uncompacted (width, height):
+//   - Width: honors explicit split-PC module widths (card.Width, L2 view
+//     preferred_width, or wide Blueprint Board col_span >= 7), otherwise uses
+//     mobile-adapted widths to avoid horizontal scrollbars.
+//   - Height: fits full content (via runtime measuredH or block height estimate)
+//     capped at 2/3 of the screen work area height.
+func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
+	w, h := cardSize(f.id)
+	maxH := maxAutoCardHeight(work)
+	maxW := maxAutoCardWidth(work)
+
+	if f.pinnedCard != nil {
+		if f.pinnedCard.Width > 0 {
+			w = clamp(f.pinnedCard.Width, 320, maxW)
+		}
+		if f.measuredH > 0 {
+			h = clamp(f.measuredH, 240, maxH)
+		} else {
+			h = clamp(estimateDesktopCardHeight(f.pinnedCard, w), 260, maxH)
+		}
+		return w, h
+	}
+
+	// L2 self-built apps: honor explicit view preferred_width (split PC modules)
+	// or wide Blueprint Board slot col_span (>= 7 of 12 cols).
+	if s.plugins != nil {
+		if p, ok := s.plugins.ByView(f.id); ok && !p.Builtin {
+			if p.ViewsPath != "" {
+				if spec, err := plugindsl.LoadViews(p.ViewsPath); err == nil {
+					if vw, ok := spec.View(f.id); ok && vw.PreferredWidth > 0 {
+						w = clamp(vw.PreferredWidth, 320, maxW)
+					}
+				}
+			}
+			if w == fragW {
+				if _, sl := s.findBlueprint(f.id); sl != nil && sl.ColSpan >= 7 {
+					w = clamp(sl.ColSpan*64, 440, maxW)
+				}
+			}
+		}
+	}
+
+	if f.measuredH > 0 {
+		h = clamp(f.measuredH, 240, maxH)
+	} else {
+		h = min(h, maxH)
+	}
+	return w, h
+}
+
+// ownCardSize returns the card's "own" (original/remembered) width and height:
+// the size the user manually dragged it to if any, otherwise its natural
+// content-fitted size. Preserved untouched across Stack and By group compaction.
+func (s *Shell) ownCardSize(f *fragment, work rect) (int, int) {
+	if f.userSize != nil && f.userSize[0] >= 260 && f.userSize[1] >= 200 {
+		w, h := f.userSize[0], f.userSize[1]
+		if work.Width > 0 {
+			w = min(w, max(260, work.Width-32))
+		}
+		if work.Height > 0 {
+			h = min(h, max(200, work.Height-32))
+		}
+		return w, h
+	}
+	return s.naturalCardSize(f, work)
+}
+
+// isCompacted reports whether f is currently shrunk into a uniform Stack or
+// By group pile (so auto-fit height must not fight the uniform pile frame).
+func (f *fragment) isCompacted() bool {
+	if f.stowed || f.autoStow || f.inBoard != "" {
+		return true
+	}
+	switch f.s.frags.mode {
+	case "stack":
+		return true
+	case "group":
+		return f.loose == nil
+	}
+	return false
+}
+
+// noteContentHeight records the card's full unclipped content height measured
+// from layout and, if the user hasn't manually resized it and it isn't
+// compacted in a Stack/Group pile, smoothly fits the window height up to 2/3 of
+// the screen height.
+func (f *fragment) noteContentHeight(contentH float32) {
+	if contentH <= 0 {
+		return
+	}
+	work := f.s.frags.work
+	if work.Height == 0 && f.s.panel != nil {
+		work = f.s.cardArea().work
+	}
+	// 54px header + 26px body vertical padding + 8px breathing cushion.
+	fullH := clamp(int(contentH+0.5)+88, 240, maxAutoCardHeight(work))
+	f.measuredH = fullH
+	if f.userSize != nil || f.resizing || f.isCompacted() || f.win == nil || f.s.panel == nil {
+		return
+	}
+	if f.autoFitH == fullH {
+		return
+	}
+	b := f.win.Bounds()
+	curH := b.Height - 2*cardPad
+	if abs(curH-fullH) <= 10 {
+		f.autoFitH = fullH
+		return
+	}
+	f.autoFitH = fullH
+	go mygo.RunOnMain(func() {
+		if f.win == nil || f.resizing || f.userSize != nil || f.isCompacted() || f.s.quitting {
+			return
+		}
+		wb := f.win.Bounds()
+		w := wb.Width - 2*cardPad
+		x := wb.X + cardPad
+		y := wb.Y + cardPad
+		if work.Height > 0 {
+			maxY := work.Y + work.Height - dockRoom - fullH
+			if y > maxY {
+				y = max(work.Y+cardGap, maxY)
+			}
+		}
+		next := rect{X: x, Y: y, Width: w, Height: fullH}
+		if f.loose != nil {
+			r := next
+			f.loose = &r
+		}
+		f.moving = true
+		f.win.SetBounds(rect{X: next.X - cardPad, Y: next.Y - cardPad, Width: next.Width + 2*cardPad, Height: next.Height + 2*cardPad})
+		f.placed = &next
+		f.moving = false
+	})
 }
 
 // cardTone is the color of a card's header.
@@ -238,7 +393,7 @@ func (f *fragment) view(c *ui.Context) {
 					kit.OrganicWashOverlay(c, "hwash", f.seed())
 				}
 				f.headerView(c, tone, w)
-				body := ui.Column(c.Key("fb")).Grow(1).MinHeight(0).Padding(12, 14, 14, 14).Gap(10)
+				body := ui.Column(c.Key("fb")).Grow(1).MinHeight(0).MinWidth(0).ClipX().Padding(12, 14, 14, 14).Gap(10)
 				body.Children(func() { f.body(c) })
 				f.toastView(c)
 				f.resizeGrip(c)
@@ -353,7 +508,7 @@ func (f *fragment) resizeGrip(c *ui.Context) {
 		f.resizing = false
 		go mygo.RunOnMain(func() {
 			if f.win != nil && !f.resizing {
-				f.s.cardMoved(f)
+				f.s.cardResized(f)
 			}
 		})
 	}

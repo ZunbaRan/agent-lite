@@ -25,6 +25,7 @@ type Settings struct {
 	Mode         string            `json:"mode"`                  // what the ball and tray open: "panel" or "lite"
 	Arrange      string            `json:"arrange"`               // cards: "tidy", "stack", "group" or "free"
 	CardGroups   map[string]string `json:"card_groups,omitempty"` // card ID → group the user moved it to
+	CardSizes    map[string][2]int `json:"card_sizes,omitempty"`  // card ID → user-dragged [width, height]
 	HiddenGroups []string          `json:"hidden_groups,omitempty"`
 	Groups       []GroupDef        `json:"groups,omitempty"` // the groups, renamed or added in Manage
 	AutoPiled    bool              `json:"auto_piled"`       // switched to By group once, at 8 cards
@@ -165,6 +166,10 @@ func (st *settingsStore) get() Settings {
 	s.CardGroups = map[string]string{}
 	for k, v := range st.s.CardGroups {
 		s.CardGroups[k] = v
+	}
+	s.CardSizes = map[string][2]int{}
+	for k, v := range st.s.CardSizes {
+		s.CardSizes[k] = v
 	}
 	if st.s.BallPos != nil {
 		p := *st.s.BallPos

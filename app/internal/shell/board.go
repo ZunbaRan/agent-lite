@@ -244,10 +244,7 @@ func (s *Shell) DetachBoardSlot(boardID, fragID string) *fragment {
 }
 
 func (s *Shell) recreateFragWindow(f *fragment) {
-	w, h := cardSize(f.id)
-	if f.size != nil {
-		w, h = f.size[0], f.size[1]
-	}
+	w, h := s.ownCardSize(f, s.cardArea().work)
 	f.win = mygo.NewWindow(mygo.WindowOptions{
 		Title: f.id, Panel: true, Hidden: true, Frameless: true, Transparent: true,
 		DisableShadow: true, Width: w + 2*cardPad, Height: h + 2*cardPad, DisableResize: true,

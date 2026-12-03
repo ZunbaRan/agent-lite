@@ -15,6 +15,7 @@ import (
 type Card struct {
 	Title    string   `json:"title"`
 	Tone     string   `json:"tone,omitempty" jsonschema:"optional accent tone: blue|mint|sun|tomato|lilac|teal|pink"`
+	Width    int      `json:"width,omitempty" jsonschema:"optional preferred card width in px; omit for default mobile-friendly ~376px, or set 460-680 for wide split PC modules (wide tables, multi-series charts, dashboards)"`
 	Pinnable *bool    `json:"pinnable,omitempty" jsonschema:"optional: allow pinning this card onto the desktop (defaults to true for interactive blocks)"`
 	Blocks   []Block  `json:"blocks,omitempty"`
 	Actions  []Action `json:"actions,omitempty"`

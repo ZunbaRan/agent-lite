@@ -24,11 +24,12 @@ type ViewsSpec struct {
 
 // ViewSpec defines one renderable L2 card view (addressed by plugin:view ID).
 type ViewSpec struct {
-	ID            string         `json:"id"`                       // e.g. "ledger:main"
-	Title         string         `json:"title"`                    // card title
-	Template      string         `json:"template"`                 // "master_detail" | "summary"
-	Collection    string         `json:"collection"`               // collection name in schema.pb.json
-	TitleField    string         `json:"title_field,omitempty"`    // primary row text field
+	ID             string         `json:"id"`                         // e.g. "ledger:main"
+	Title          string         `json:"title"`                      // card title
+	Template       string         `json:"template"`                   // "master_detail" | "summary"
+	Collection     string         `json:"collection"`                 // collection name in schema.pb.json
+	PreferredWidth int            `json:"preferred_width,omitempty"`  // optional desktop card width in px (omit for mobile-friendly ~360px; 460-680 for wide PC split modules)
+	TitleField     string         `json:"title_field,omitempty"`      // primary row text field
 	SubtitleField string         `json:"subtitle_field,omitempty"` // secondary row field
 	BadgeField    string         `json:"badge_field,omitempty"`    // tag/select badge field
 	ValueField    string         `json:"value_field,omitempty"`    // numeric/amount field shown on right

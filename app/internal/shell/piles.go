@@ -42,7 +42,7 @@ func (s *Shell) updatePiles() {
 		if w == nil {
 			w = mygo.NewWindow(mygo.WindowOptions{
 				Title: "Agent Lite Pile", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-				DisableShadow: true, DisableResize: true, Width: 260, Height: 26 + 2*pilePad, Content: ui.View(func(c *ui.Context) { s.pileView(c, g) }),
+				DisableShadow: true, DisableResize: true, Width: 320, Height: 26 + 2*pilePad, Content: ui.View(func(c *ui.Context) { s.pileView(c, g) }),
 			})
 			w.OnMove(func() { s.pileMoved(g) })
 			s.pileWs[g] = w
@@ -133,6 +133,9 @@ func (s *Shell) pileView(c *ui.Context, g string) {
 		if pileButton(c, "Spread", "Tidy just "+grp.Name) {
 			s.focusGroup(g)
 			s.setArrange("tidy")
+		}
+		if pileButton(c, "Original", "Restore original sizes for "+grp.Name) {
+			s.restoreGroupSizes(g)
 		}
 	})
 	if w := int(p.LayoutBounds().W + 0.5); w > 0 && w != s.frags.pileW[g] {

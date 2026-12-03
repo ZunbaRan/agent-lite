@@ -30,11 +30,12 @@ import (
 
 // Shell holds the app's state and windows.
 type Shell struct {
-	data     *apps.Data
-	reg      *capability.Registry
-	bus      *bus.Bus
-	backend  agent.Backend
-	settings *settingsStore
+	data      *apps.Data
+	reg       *capability.Registry
+	bus       *bus.Bus
+	backend   agent.Backend
+	suggester agent.Suggester
+	settings  *settingsStore
 	usage    *usageLog
 	dir      *store.Dir
 	mcpStore *sysmgr.MCPStore
@@ -132,6 +133,7 @@ type Shell struct {
 
 	clip clipWatch
 	ps   panelState
+	sug  smartSuggestState
 
 	toasts        []pendingToast
 	focusInput    bool
@@ -163,6 +165,7 @@ type Options struct {
 	Registry   *capability.Registry
 	Bus        *bus.Bus
 	Backend    agent.Backend
+	Suggester  agent.Suggester
 	Dir        *store.Dir
 	AgentDir   string
 	PluginsDir string
@@ -194,7 +197,7 @@ func New(o Options) (*Shell, error) {
 	if pb == nil && o.Dir != nil {
 		pb = pbhost.NewHost(o.Dir.Path() + "/pb_data")
 	}
-	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, dir: o.Dir, settings: st,
+	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, dir: o.Dir, settings: st,
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
 		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb,
 		usage: newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,

@@ -458,7 +458,8 @@ func (s *Shell) LiteView(c *ui.Context) {
 	}
 	if !showSugs {
 		s.chat.sel = -1
-	} else {
+	}
+	if showSugs || (ghost != "" && !s.chat.running && !s.needsSetup()) {
 		s.sugKeys(c, list, ghost)
 	}
 
@@ -830,6 +831,8 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 			ph = active.label
 		} else if live {
 			ph = "Thinking…"
+		} else if s.chat.input == "" && ghost != "" && s.chat.focusIn {
+			ph = "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 		}
 		var in ui.Element
 		ui.Box(c.Key("inwrap")).Grow(1).Children(func() {
@@ -843,6 +846,7 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 		if in.Changed() {
 			s.updateAnswer()
 			s.chat.sel, s.chat.sugClosed = -1, false
+			s.onDraftChanged()
 		}
 		if ghost != "" && s.chat.focusIn {
 			tabKey(c)

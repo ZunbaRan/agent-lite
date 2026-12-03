@@ -216,8 +216,15 @@ func start() error {
 		}
 	}
 
+	var suggester *pigo.Suggester
+	var sugIface agent.Suggester
+	if !fake {
+		suggester = pigo.NewSuggester(string(key))
+		sugIface = suggester
+	}
+
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Dir: dir, AgentDir: agentDir, PluginsDir: pluginsDir, PB: pb,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Dir: dir, AgentDir: agentDir, PluginsDir: pluginsDir, PB: pb,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
@@ -226,6 +233,9 @@ func start() error {
 			}
 			if err := mygo.Secrets.Set(secretKey, []byte(k)); err != nil {
 				return fmt.Errorf("couldn't save to the keychain: %w", err)
+			}
+			if suggester != nil {
+				suggester.SetAPIKey(k)
 			}
 			if managed != nil {
 				managed.SetEnv("DEEPSEEK_API_KEY", k)

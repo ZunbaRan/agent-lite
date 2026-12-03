@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,6 +39,8 @@ type Settings struct {
 	BriefShown     string            `json:"brief_shown,omitempty"` // the day the brief last showed, 2006-01-02
 	DisabledSkills []string          `json:"disabled_skills,omitempty"`
 	DisabledApps   []string          `json:"disabled_apps,omitempty"`
+	SmartSuggest   *bool             `json:"smart_suggest,omitempty"` // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
+	RecentPrompts  []string          `json:"recent_prompts,omitempty"`
 	Onboarded      bool              `json:"onboarded"`
 	// Usage counts, for the ranker's recent and discovery slots.
 	Used   map[string]int `json:"used"`
@@ -153,6 +156,11 @@ func (st *settingsStore) get() Settings {
 	s.HiddenGroups = slices.Clone(st.s.HiddenGroups)
 	s.DisabledSkills = slices.Clone(st.s.DisabledSkills)
 	s.DisabledApps = slices.Clone(st.s.DisabledApps)
+	s.RecentPrompts = slices.Clone(st.s.RecentPrompts)
+	if st.s.SmartSuggest != nil {
+		v := *st.s.SmartSuggest
+		s.SmartSuggest = &v
+	}
 	s.CardGroups = map[string]string{}
 	for k, v := range st.s.CardGroups {
 		s.CardGroups[k] = v
@@ -166,6 +174,29 @@ func (st *settingsStore) get() Settings {
 		s.Groups = slices.Clone(defaultGroups)
 	}
 	return s
+}
+
+func (s Settings) smartSuggestEnabled() bool {
+	if s.SmartSuggest == nil {
+		return true
+	}
+	return *s.SmartSuggest
+}
+
+func (st *settingsStore) recordPrompt(text string) {
+	p := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+	if p == "" || len([]rune(p)) > 120 {
+		return
+	}
+	st.update(func(s *Settings) {
+		s.RecentPrompts = slices.DeleteFunc(s.RecentPrompts, func(v string) bool {
+			return strings.EqualFold(v, p)
+		})
+		s.RecentPrompts = append([]string{p}, s.RecentPrompts...)
+		if len(s.RecentPrompts) > 30 {
+			s.RecentPrompts = s.RecentPrompts[:30]
+		}
+	})
 }
 
 func (st *settingsStore) update(fn func(s *Settings)) {

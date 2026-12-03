@@ -116,6 +116,8 @@ func (s *Shell) send(text, origin string) {
 	ctx := s.bus.Take(s.data.Now())
 	t := s.traceBegin(text, ctx)
 	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
+	s.settings.recordPrompt(text)
+	s.clearSmartSuggestions(true)
 	s.chat.input, s.chat.hasAnswer = "", false
 	s.chat.running = true
 	s.chat.turnHadChips = false
@@ -220,6 +222,8 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if !c.turnHadChips {
 			s.rankChips()
 		}
+		// Layer 1: asynchronously generate context-aware next-prompt + follow-ups.
+		s.refreshNextSuggestions()
 	}
 }
 
@@ -336,6 +340,7 @@ func (s *Shell) newChat() {
 	}
 	s.chat.msgs = nil
 	s.chat.running, s.chat.tool = false, ""
+	s.clearSmartSuggestions(true)
 	go s.backend.NewSession()
 	s.addSetupCards()
 	s.rankChips()

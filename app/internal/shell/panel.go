@@ -58,7 +58,8 @@ func (s *Shell) PanelView(c *ui.Context) {
 	open := !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0
 	if !open {
 		s.chat.sel = -1
-	} else {
+	}
+	if open || (ghost != "" && !s.chat.running && !s.needsSetup()) {
 		s.sugKeys(c, list, ghost)
 	}
 	// Esc closes the suggestions first, then the panel.
@@ -596,6 +597,8 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 				ph = "Agent offline"
 			case s.chat.attached != "":
 				ph = "What should I do with it? (rewrite, translate, make todos…)"
+			case s.chat.input == "" && ghost != "" && s.chat.focusIn:
+				ph = "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 			}
 			var in ui.Element
 			ui.Box(c.Key("inwrap")).Grow(1).Children(func() {
@@ -612,6 +615,7 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 			if in.Changed() {
 				s.updateAnswer()
 				s.chat.sel, s.chat.sugClosed = -1, false
+				s.onDraftChanged()
 			}
 			if ghost != "" && s.chat.focusIn {
 				tabKey(c)

@@ -202,6 +202,16 @@ func (f *fragment) settingsView(c *ui.Context) {
 					s.setMode(v == 1)
 				}
 			})
+			smartSug := st.smartSuggestEnabled()
+			setRow(c, "smart-sug", "Smart suggestions", "AI next-step prompts & Tab ghost completion", func() {
+				if sw(c, "smart-sug", "Smart suggestions", &smartSug) {
+					v := smartSug
+					s.settings.update(func(x *Settings) { x.SmartSuggest = &v })
+					if !v {
+						s.clearSmartSuggestions(true)
+					}
+				}
+			})
 			skinIdx := slices.Index(theme.Skins, st.Theme)
 			if skinIdx < 0 {
 				skinIdx = 0

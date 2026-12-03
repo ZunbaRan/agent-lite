@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -8,20 +9,35 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
 	"agentlite/pkg/kit"
 )
 
-// Composer suggestions (PROTOTYPE_V2 §1 + Cursor-style live recommendations):
-// shown on every turn (context-aware follow-ups once a chat has started) and
-// continuously re-ranked & synthesized as the user types, with Tab ghost
-// completion and ↑↓ keyboard selection.
+// Three-layer hybrid Suggestion Engine:
+//
+//   Layer 0 (0 ms, local deterministic):
+//     - Explicit `/` commands & skills, `@` open-card / installed-app mentions
+//     - User's real recent prompt history (persisted in settings.json)
+//     - Ranked capabilities & bilingual starter templates
+//     - Zero-match silence: free-form text that matches nothing hides the
+//       dropdown instead of concatenating awkward mechanical suffixes.
+//
+//   Layer 1 (Claude Code style, turn-end async LLM):
+//     - After each turn finishes, an async non-thinking Flash call produces
+//       1 empty-box ghost prompt (Tab fills) + 2-3 context-aware next steps.
+//
+//   Layer 2 (Perplexity / Copilot style, debounced 350ms inline ghost text):
+//     - When the user types >= 3 chars with no Layer 0 match and pauses 350ms,
+//       an async cancellable Flash call predicts a quiet inline suffix after
+//       the cursor (Tab accepts, any keystroke cancels, never pops noisy cards).
 
 type suggestion struct {
 	chip           capability.Chip
 	prompt         string // a free prompt, when there is no chip
 	fill           bool   // fills the input instead of sending ("Add a todo: ")
+	replaceFrom    int    // when > 0 or mention, replaces trailing token (e.g. "@cof" -> "@咖啡打卡 ")
 	label          string
 	why            string
 	tone           theme.Tone
@@ -29,7 +45,198 @@ type suggestion struct {
 	pre, hit, post string
 }
 
-// common prompts join the live recommendation pool while typing (EN + ZH).
+type smartSuggestState struct {
+	// Layer 1: turn-end contextual next prompt & follow-ups
+	nextGhost  string
+	nextItems  []agent.NextStep
+	nextGen    uint64
+	nextCancel context.CancelFunc
+
+	// Layer 2: debounced inline draft ghost completion
+	draftFor    string
+	draftGhost  string
+	draftGen    uint64
+	draftTimer  *time.Timer
+	draftCancel context.CancelFunc
+
+	debounceDur time.Duration // defaults to 350ms; tests may set smaller
+}
+
+func (s *Shell) suggestDebounce() time.Duration {
+	if s.sug.debounceDur > 0 {
+		return s.sug.debounceDur
+	}
+	return 350 * time.Millisecond
+}
+
+// buildSuggestContext gathers privacy-safe context for Layer 1 & Layer 2.
+// Clipboard history is NEVER included.
+func (s *Shell) buildSuggestContext() agent.SuggestContext {
+	var turns []string
+	// Collect up to the last 4 messages (2 turns), truncated short to keep
+	// prefill fast and cheap.
+	start := max(0, len(s.chat.msgs)-4)
+	zh := s.uiChinese
+	for _, m := range s.chat.msgs[start:] {
+		if m.role != roleUser && m.role != roleAgent {
+			continue
+		}
+		txt := strings.TrimSpace(m.text)
+		if txt == "" && m.card != nil {
+			txt = "[card: " + m.card.Title + "]"
+		}
+		if txt == "" {
+			continue
+		}
+		if containsCJK(txt) {
+			zh = true
+		}
+		prefix := "User: "
+		if m.role == roleAgent {
+			prefix = "Assistant: "
+		}
+		turns = append(turns, prefix+oneLine(txt, 140))
+	}
+	var openCards []string
+	for _, f := range s.frags.open {
+		if !f.stowed {
+			openCards = append(openCards, f.title())
+		}
+	}
+	var appNames []string
+	if s.plugins != nil {
+		for _, p := range s.plugins.All() {
+			if p.Manifest.Name != "" {
+				appNames = append(appNames, p.Manifest.Name)
+			}
+		}
+	}
+	now := s.data.Now().Format("Mon 15:04")
+	return agent.SuggestContext{
+		RecentTurns: turns,
+		OpenCards:   openCards,
+		Apps:        appNames,
+		Now:         now,
+		Chinese:     zh,
+	}
+}
+
+// clearSmartSuggestions cancels in-flight Layer 2 (and optionally Layer 1) calls.
+func (s *Shell) clearSmartSuggestions(clearNext bool) {
+	if s.sug.draftTimer != nil {
+		s.sug.draftTimer.Stop()
+		s.sug.draftTimer = nil
+	}
+	if s.sug.draftCancel != nil {
+		s.sug.draftCancel()
+		s.sug.draftCancel = nil
+	}
+	s.sug.draftGen++
+	s.sug.draftFor = ""
+	s.sug.draftGhost = ""
+	if clearNext {
+		if s.sug.nextCancel != nil {
+			s.sug.nextCancel()
+			s.sug.nextCancel = nil
+		}
+		s.sug.nextGen++
+		s.sug.nextGhost = ""
+		s.sug.nextItems = nil
+	}
+}
+
+// refreshNextSuggestions triggers Layer 1 asynchronously at the end of a turn.
+func (s *Shell) refreshNextSuggestions() {
+	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() || len(s.chat.msgs) == 0 {
+		return
+	}
+	if s.sug.nextCancel != nil {
+		s.sug.nextCancel()
+		s.sug.nextCancel = nil
+	}
+	s.sug.nextGen++
+	gen := s.sug.nextGen
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	s.sug.nextCancel = cancel
+	sctx := s.buildSuggestContext()
+	suggester := s.suggester
+	go func() {
+		defer cancel()
+		res, err := suggester.SuggestNext(ctx, sctx)
+		if err != nil {
+			return
+		}
+		s.onMain(func() {
+			if s.sug.nextGen != gen || s.chat.running || !s.settings.get().smartSuggestEnabled() {
+				return
+			}
+			s.sug.nextGhost = res.Ghost
+			s.sug.nextItems = res.Items
+			s.invalidate()
+		})
+	}()
+}
+
+func endsWithTerminalPunct(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	r := []rune(s)
+	switch r[len(r)-1] {
+	case '?', '？', '.', '。', '!', '！':
+		return true
+	}
+	return false
+}
+
+// onDraftChanged runs on every keystroke: immediately cancels any stale Layer 2
+// completion and schedules a fresh 350ms debounced call when appropriate.
+func (s *Shell) onDraftChanged() {
+	s.clearSmartSuggestions(false)
+	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() || s.chat.running {
+		return
+	}
+	draft := s.chat.input
+	trimmed := strings.TrimSpace(draft)
+	if len([]rune(trimmed)) < 3 || strings.HasPrefix(trimmed, "/") || strings.Contains(trimmed, "@") || endsWithTerminalPunct(trimmed) {
+		return
+	}
+	// If Layer 0 already produced a local prefix ghost, don't call the LLM.
+	if _, localGhost := s.localSuggestions(draft); localGhost != "" {
+		return
+	}
+
+	gen := s.sug.draftGen
+	sctx := s.buildSuggestContext()
+	suggester := s.suggester
+	delay := s.suggestDebounce()
+	s.sug.draftTimer = time.AfterFunc(delay, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		s.onMain(func() {
+			if s.sug.draftGen != gen {
+				cancel()
+				return
+			}
+			s.sug.draftCancel = cancel
+		})
+		suffix, err := suggester.CompleteDraft(ctx, draft, sctx)
+		cancel()
+		if err != nil || suffix == "" {
+			return
+		}
+		s.onMain(func() {
+			if s.sug.draftGen != gen || s.chat.input != draft || s.chat.running || !s.settings.get().smartSuggestEnabled() {
+				return
+			}
+			s.sug.draftFor = draft
+			s.sug.draftGhost = suffix
+			s.invalidate()
+		})
+	})
+}
+
+// common prompts join the Layer 0 deterministic pool while typing (EN + ZH).
 var common = []struct {
 	text, app, why string
 	fill           bool
@@ -78,8 +285,7 @@ func containsCJK(s string) bool {
 	return false
 }
 
-// latestTurnText returns the combined lowercased text of the last user/agent
-// turn so follow-up suggestions adapt to what the conversation is about.
+// latestTurnText returns the combined text of the last user/agent turn.
 func (s *Shell) latestTurnText() (userText, agentText string) {
 	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
 		m := s.chat.msgs[i]
@@ -96,11 +302,31 @@ func (s *Shell) latestTurnText() (userText, agentText string) {
 	return userText, agentText
 }
 
-// contextualFollowUps synthesizes relevant next-step prompts from the latest
-// conversation turn so every turn offers fresh, context-aware suggestions.
+// contextualFollowUps fills empty-box follow-ups: Layer 1 LLM next steps take
+// top priority when available, followed by agent chips and lightweight local fallbacks.
 func (s *Shell) contextualFollowUps(add func(suggestion)) {
 	if len(s.chat.msgs) == 0 {
 		return
+	}
+	// Layer 1: LLM context-aware next steps first.
+	if s.settings.get().smartSuggestEnabled() && len(s.sug.nextItems) > 0 {
+		for _, it := range s.sug.nextItems {
+			app := it.App
+			if app == "" {
+				app = "agent"
+			}
+			why := it.Tag
+			if why == "" {
+				why = "next"
+			}
+			add(suggestion{
+				prompt: it.Prompt,
+				label:  it.Prompt,
+				why:    why,
+				tone:   theme.ToneFor(app),
+				seed:   app,
+			})
+		}
 	}
 	if s.chat.turnHadChips {
 		for _, ch := range s.chat.chips {
@@ -108,8 +334,12 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 			if why == "" {
 				why = "next"
 			}
-			add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID)})
+			add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID), seed: ch.ID})
 		}
+	}
+	// If Layer 1 or agent chips already gave us enough fresh items, skip static fallbacks.
+	if len(s.sug.nextItems) >= 2 {
+		return
 	}
 	uText, aText := s.latestTurnText()
 	ctx := strings.ToLower(uText + " " + aText)
@@ -123,31 +353,25 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 		if zh {
 			addPrompt("查看我的提醒", "reminder", "相关", false)
 			addPrompt("30分钟后提醒我", "reminder", "继续", true)
-			addPrompt("把刚才的提醒转成待办", "todo", "联动", false)
 		} else {
 			addPrompt("Show my reminders", "reminder", "related", false)
 			addPrompt("Remind me in 30 minutes to ", "reminder", "follow-up", true)
-			addPrompt("Turn that into a todo", "todo", "action", false)
 		}
 	case strings.Contains(ctx, "todo") || strings.Contains(ctx, "task") || strings.Contains(ctx, "待办"):
 		if zh {
 			addPrompt("查看未完成待办", "todo", "相关", false)
-			addPrompt("添加待办：", "todo", "继续", true)
 			addPrompt("开启 25 分钟专注计时", "timer", "联动", false)
 		} else {
 			addPrompt("Show open todos", "todo", "related", false)
-			addPrompt("Add a todo: ", "todo", "follow-up", true)
 			addPrompt("Start a 25 minute focus timer", "timer", "focus", false)
 		}
 	case strings.Contains(ctx, "note") || strings.Contains(ctx, "笔记"):
 		if zh {
 			addPrompt("查看我的笔记", "note", "相关", false)
 			addPrompt("把刚才的内容存成笔记", "note", "保存", false)
-			addPrompt("把刚才的回复拆成待办事项", "todo", "拆解", false)
 		} else {
 			addPrompt("Show my notes", "note", "related", false)
 			addPrompt("Save the last reply as a note", "note", "save", false)
-			addPrompt("Turn the last reply into todos", "todo", "action", false)
 		}
 	case strings.Contains(ctx, "timer") || strings.Contains(ctx, "focus") || strings.Contains(ctx, "计时"):
 		if zh {
@@ -156,17 +380,6 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 		} else {
 			addPrompt("Show my timers", "timer", "related", false)
 			addPrompt("Start a 5 minute break timer", "timer", "break", false)
-		}
-	default:
-		if zh {
-			addPrompt("帮我总结一下刚才的对话", "agent", "总结", false)
-			addPrompt("把刚才的回复拆成待办事项", "todo", "拆解", false)
-			addPrompt("把刚才的内容存成笔记", "note", "保存", false)
-		} else {
-			addPrompt("Summarize what we just discussed", "agent", "recap", false)
-			addPrompt("Turn the last reply into todos", "todo", "action", false)
-			addPrompt("Save the last reply as a note", "note", "save", false)
-			addPrompt("Give me concrete next steps", "agent", "next", false)
 		}
 	}
 }
@@ -207,7 +420,7 @@ func matchSuggestion(label, q string) (score int, pre, hit, post string) {
 	}
 	// Fuzzy rune subsequence match (Cursor-style quick jump, e.g. "rmd" → "Remind").
 	qRunes := []rune(q)
-	if len(qRunes) >= 2 {
+	if len(qRunes) >= 2 && len(qRunes) <= 10 {
 		lRunes := []rune(low)
 		qi, startR, endR := 0, -1, 0
 		for li, r := range lRunes {
@@ -227,62 +440,132 @@ func matchSuggestion(label, q string) (score int, pre, hit, post string) {
 	return 0, "", "", label
 }
 
-// suggestions are the list for the current input, and the ghost text that
-// completes it. Adapts to both conversation context and live typing.
-func (s *Shell) suggestions() ([]suggestion, string) {
-	draft := s.chat.input
-	trimmed := strings.TrimSpace(draft)
-	q := strings.ToLower(trimmed)
+// slashSuggestions handles explicit `/` command & skill lookup (Cursor-style).
+func (s *Shell) slashSuggestions(draft string) ([]suggestion, string) {
+	q := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(draft), "/"))
 	var pool []suggestion
 	seen := map[string]bool{}
 	add := func(x suggestion) {
-		k := strings.ToLower(strings.TrimSpace(x.label))
+		k := strings.ToLower(x.label)
 		if k == "" || seen[k] {
 			return
 		}
 		seen[k] = true
 		pool = append(pool, x)
 	}
-	addChip := func(ch capability.Chip, why string) {
-		add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID), seed: ch.ID})
-	}
-
-	if q == "" {
-		// In an active conversation, prioritize contextual follow-ups first;
-		// before the first turn, show ranked right-now actions.
-		if len(s.chat.msgs) > 0 {
-			s.contextualFollowUps(add)
+	if s.plugins != nil {
+		for _, p := range s.plugins.All() {
+			if p.Manifest.PrimaryView == "" {
+				continue
+			}
+			ch, err := s.reg.Chip(p.Manifest.PrimaryView, "", nil, "slash")
+			if err == nil {
+				add(suggestion{
+					chip:  ch,
+					label: "/" + p.Manifest.ID + " · " + p.Manifest.Name,
+					why:   "app",
+					tone:  theme.ToneFor(p.Manifest.ID),
+					seed:  p.Manifest.Tone,
+				})
+			}
 		}
-		for _, ch := range s.ranked {
-			addChip(ch, ch.Why)
-		}
-		out := pool[:min(4, len(pool))]
-		for i := range out {
-			out[i].post = out[i].label
-		}
-		return out, ""
-	}
-
-	// Build rich live-typing candidate pool: contextual follow-ups, ranked
-	// chips, all zero-arg capabilities, and bilingual common templates.
-	if len(s.chat.msgs) > 0 {
-		s.contextualFollowUps(add)
-	}
-	for _, ch := range s.ranked {
-		addChip(ch, ch.Why)
 	}
 	for _, cp := range s.reg.All() {
 		if len(cp.Needs) > 0 {
 			continue
 		}
-		if ch, err := s.reg.Chip(cp.ID, "", nil, "suggest"); err == nil {
-			addChip(ch, "action")
+		if ch, err := s.reg.Chip(cp.ID, "", nil, "slash"); err == nil {
+			add(suggestion{
+				chip:  ch,
+				label: "/" + cp.ID + " · " + cp.Label,
+				why:   "cmd",
+				tone:  toneOf(cp.ID),
+				seed:  cp.ID,
+			})
 		}
 	}
-	for _, cm := range common {
-		add(suggestion{prompt: strings.TrimSpace(cm.text), fill: cm.fill, label: cm.text, why: cm.why, tone: theme.ToneFor(cm.app)})
+	if s.skStore != nil {
+		if skills, err := s.skStore.List(); err == nil {
+			for _, sk := range skills {
+				if sk.Name == "" {
+					continue
+				}
+				add(suggestion{
+					prompt: "/" + sk.Name + " ",
+					fill:   true,
+					label:  "/" + sk.Name,
+					why:    "skill",
+					tone:   theme.ToneFor("skills"),
+					seed:   theme.SeedIris,
+				})
+			}
+		}
 	}
+	return rankSuggestions(pool, q, draft, 4)
+}
 
+// mentionSuggestions handles `@` desktop card & installed app context mentions.
+func (s *Shell) mentionSuggestions(draft string) ([]suggestion, string, bool) {
+	atIdx := strings.LastIndex(draft, "@")
+	if atIdx < 0 {
+		return nil, "", false
+	}
+	// Only trigger when `@` is at start of input or preceded by whitespace,
+	// and has no space after it yet.
+	if atIdx > 0 && !unicode.IsSpace(rune(draft[atIdx-1])) {
+		return nil, "", false
+	}
+	token := draft[atIdx+1:]
+	if strings.ContainsAny(token, " \t\n") {
+		return nil, "", false
+	}
+	q := strings.ToLower(token)
+	var pool []suggestion
+	seen := map[string]bool{}
+	add := func(name, seed, why string) {
+		name = strings.TrimSpace(name)
+		k := strings.ToLower(name)
+		if name == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		lbl := "@" + name
+		pool = append(pool, suggestion{
+			prompt:      lbl + " ",
+			fill:        true,
+			replaceFrom: atIdx,
+			label:       lbl,
+			why:         why,
+			tone:        theme.ToneFor(seed),
+			seed:        seed,
+		})
+	}
+	for _, f := range s.frags.open {
+		if !f.stowed {
+			add(f.title(), f.id, "open")
+		}
+	}
+	if s.plugins != nil {
+		for _, p := range s.plugins.All() {
+			add(p.Manifest.Name, p.Manifest.Tone, "app")
+		}
+	}
+	list, _ := rankSuggestions(pool, q, "@"+token, 4)
+	ghost := ""
+	if len(list) > 0 && strings.HasPrefix(strings.ToLower(list[0].label), "@"+q) && len(list[0].label) > len("@"+token) {
+		ghost = list[0].label[len("@"+token):] + " "
+	}
+	return list, ghost, true
+}
+
+func rankSuggestions(pool []suggestion, q, draft string, limit int) ([]suggestion, string) {
+	if q == "" {
+		out := pool[:min(limit, len(pool))]
+		for i := range out {
+			out[i].post = out[i].label
+		}
+		return out, ""
+	}
 	type scored struct {
 		x     suggestion
 		score int
@@ -302,52 +585,13 @@ func (s *Shell) suggestions() ([]suggestion, string) {
 		}
 		return a.order - b.order
 	})
-
 	var list []suggestion
 	for _, h := range hits {
 		list = append(list, h.x)
-		if len(list) == 4 {
+		if len(list) == limit {
 			break
 		}
 	}
-
-	// Cursor-style dynamic prompt continuations: when the user types free-form
-	// text that doesn't fill the list with static templates, synthesize live
-	// contextual refiners built right on top of what they typed.
-	if len([]rune(trimmed)) >= 2 && len(list) < 4 {
-		zh := containsCJK(trimmed)
-		var dyn []struct {
-			suffix, app, why string
-		}
-		if zh {
-			dyn = []struct{ suffix, app, why string }{
-				{" — 拆成待办事项", "todo", "待办"},
-				{" — 整理并存成笔记", "note", "笔记"},
-				{" — 给我分步执行方案", "agent", "方案"},
-			}
-		} else {
-			dyn = []struct{ suffix, app, why string }{
-				{" — break into todos", "todo", "todos"},
-				{" — save as a note", "note", "note"},
-				{" — step-by-step plan", "agent", "plan"},
-			}
-		}
-		for _, d := range dyn {
-			if len(list) == 4 {
-				break
-			}
-			full := trimmed + d.suffix
-			list = append(list, suggestion{
-				prompt: full,
-				label:  full,
-				why:    d.why,
-				tone:   theme.ToneFor(d.app),
-				hit:    trimmed,
-				post:   d.suffix,
-			})
-		}
-	}
-
 	ghost := ""
 	if len(list) > 0 && len(list[0].label) > len(draft) && strings.HasPrefix(strings.ToLower(list[0].label), strings.ToLower(draft)) {
 		ghost = list[0].label[len(draft):]
@@ -355,11 +599,118 @@ func (s *Shell) suggestions() ([]suggestion, string) {
 	return list, ghost
 }
 
+// localSuggestions runs Layer 0 deterministic matching (0ms, zero tokens).
+func (s *Shell) localSuggestions(draft string) ([]suggestion, string) {
+	trimmed := strings.TrimSpace(draft)
+	q := strings.ToLower(trimmed)
+
+	// 1. Explicit `/` commands & skills.
+	if strings.HasPrefix(trimmed, "/") {
+		return s.slashSuggestions(draft)
+	}
+	// 2. Explicit `@` open card / app mentions.
+	if list, ghost, ok := s.mentionSuggestions(draft); ok {
+		return list, ghost
+	}
+
+	var pool []suggestion
+	seen := map[string]bool{}
+	add := func(x suggestion) {
+		k := strings.ToLower(strings.TrimSpace(x.label))
+		if k == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		pool = append(pool, x)
+	}
+	addChip := func(ch capability.Chip, why string) {
+		add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID), seed: ch.ID})
+	}
+
+	if q == "" {
+		if len(s.chat.msgs) > 0 {
+			s.contextualFollowUps(add)
+		}
+		for _, ch := range s.ranked {
+			addChip(ch, ch.Why)
+		}
+		out := pool[:min(4, len(pool))]
+		for i := range out {
+			out[i].post = out[i].label
+		}
+		return out, ""
+	}
+
+	// Live-typing deterministic pool: user's real prompt history, contextual
+	// follow-ups, ranked chips, zero-arg capabilities, and curated templates.
+	// Zero mechanical suffix concatenation — if nothing matches, stay quiet.
+	for _, hp := range s.settings.get().RecentPrompts {
+		why := "recent"
+		if containsCJK(hp) {
+			why = "最近"
+		}
+		add(suggestion{prompt: hp, label: hp, why: why, tone: theme.ToneFor("agent"), seed: theme.SeedIris})
+	}
+	if len(s.chat.msgs) > 0 {
+		s.contextualFollowUps(add)
+	}
+	for _, ch := range s.ranked {
+		addChip(ch, ch.Why)
+	}
+	for _, cp := range s.reg.All() {
+		if len(cp.Needs) > 0 {
+			continue
+		}
+		if ch, err := s.reg.Chip(cp.ID, "", nil, "suggest"); err == nil {
+			addChip(ch, "action")
+		}
+	}
+	for _, cm := range common {
+		add(suggestion{prompt: strings.TrimSpace(cm.text), fill: cm.fill, label: cm.text, why: cm.why, tone: theme.ToneFor(cm.app), seed: cm.app})
+	}
+
+	return rankSuggestions(pool, q, draft, 4)
+}
+
+// suggestions combines Layer 0 (local deterministic), Layer 1 (turn-end LLM
+// ghost prompt + contextual next steps), and Layer 2 (debounced inline ghost
+// completion) into one unified result.
+func (s *Shell) suggestions() ([]suggestion, string) {
+	draft := s.chat.input
+	list, ghost := s.localSuggestions(draft)
+
+	// Layer 1: empty-box ghost prompt (Claude Code style) when SmartSuggest is enabled.
+	if strings.TrimSpace(draft) == "" && ghost == "" && s.settings.get().smartSuggestEnabled() && s.sug.nextGhost != "" {
+		ghost = s.sug.nextGhost
+	}
+
+	// Layer 2: debounced inline LLM sentence completion when Layer 0 has no prefix ghost.
+	if strings.TrimSpace(draft) != "" && ghost == "" && s.settings.get().smartSuggestEnabled() &&
+		s.sug.draftGhost != "" && s.sug.draftFor == draft {
+		ghost = s.sug.draftGhost
+	}
+
+	return list, ghost
+}
+
 // pickSuggestion runs a suggestion as if typed.
 func (s *Shell) pickSuggestion(x suggestion) {
 	s.chat.sel = -1
 	if x.fill {
-		s.chat.input = x.label
+		if x.replaceFrom > 0 || strings.HasPrefix(x.label, "@") {
+			prefix := ""
+			if x.replaceFrom >= 0 && x.replaceFrom <= len(s.chat.input) {
+				prefix = s.chat.input[:x.replaceFrom]
+			}
+			val := x.prompt
+			if val == "" {
+				val = x.label
+			}
+			s.chat.input = prefix + val
+		} else {
+			s.chat.input = x.label
+		}
+		s.clearSmartSuggestions(false)
 		s.focusInput, s.lite.focus = true, true
 		return
 	}
@@ -379,13 +730,17 @@ func (s *Shell) sugsOpen() bool {
 }
 
 // sugsView draws the list: a heading, then white rows that turn ink when
-// hovered or picked with the arrow keys. dark is the heading's color on
+// hovered or picked with the arrow keys. onDesk is the heading's color on
 // the desktop (Lite mode).
 func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost string, onDesk bool) {
 	typing := strings.TrimSpace(s.chat.input) != ""
 	compact := !onDesk && len(s.chat.msgs) > 0
 	head := "Suggested for right now"
 	switch {
+	case typing && strings.HasPrefix(strings.TrimSpace(s.chat.input), "/"):
+		head = "Commands & skills"
+	case typing && strings.Contains(s.chat.input, "@"):
+		head = "Mention desktop context"
 	case typing:
 		head = "Suggestions"
 		if ghost != "" {
@@ -434,13 +789,9 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 				bg = theme.Elevated
 				border = theme.Line
 			}
-			// Outer slot uses a single bidirectional Keyframes key "sugm"
-			// (0 → 1 open bottom-to-top, 1 → 0 close top-to-bottom) so every
-			// open and every outside-click close animates cleanly.
 			slot := ui.Box(c.Key("sugslot-" + x.label)).TransformOrigin(0.92, 1)
 			if onDesk && s.lite.run > 0 {
 				if s.lite.closing {
-					// Snappy reverse stagger (top → bottom) ahead of the capsule.
 					k := slot.Keyframes("sugm", []ui.Keyframe{
 						{Value: 1},
 						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
@@ -516,30 +867,37 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 	})
 }
 
-// sugKeys handles the keys of an open list: ↑ ↓ move, Tab completes, Esc
-// closes the list (the caller closes the window on a second Esc).
+// sugKeys handles ↑ ↓ list navigation and Tab completion (works for Layer 0,
+// Layer 1 empty-box ghost prompts, and Layer 2 inline ghost text even when the
+// dropdown list is empty).
 func (s *Shell) sugKeys(c *ui.Context, list []suggestion, ghost string) {
-	if len(list) == 0 {
-		return
+	if len(list) > 0 {
+		c.OnShortcut(0, ui.KeyDown, func() { s.chat.sel = min(s.chat.sel+1, len(list)-1) })
+		c.OnShortcut(0, ui.KeyUp, func() { s.chat.sel = max(s.chat.sel-1, -1) })
 	}
-	c.OnShortcut(0, ui.KeyDown, func() { s.chat.sel = min(s.chat.sel+1, len(list)-1) })
-	c.OnShortcut(0, ui.KeyUp, func() { s.chat.sel = max(s.chat.sel-1, -1) })
 	if ghost != "" {
 		c.OnShortcut(0, ui.KeyTab, func() {
 			s.chat.input += ghost
 			s.chat.sel = -1
+			s.clearSmartSuggestions(false)
+			if strings.TrimSpace(s.chat.input) == s.sug.nextGhost {
+				s.sug.nextGhost = ""
+			}
 		})
 	}
 }
 
-// ghostOver draws the ghost completion behind an input: the typed text in
-// clear, the rest in gray, at the input's text position.
+// ghostOver draws the ghost completion behind an input: when draft is non-empty
+// it aligns directly after the typed prefix; when draft is empty (Layer 1) it
+// displays the predicted next prompt right inside the empty input box.
 func ghostOver(c *ui.Context, draft, ghost string, size float32, left float32) {
-	if ghost == "" || draft == "" {
+	if ghost == "" {
 		return
 	}
 	ui.Row(c.Key("ghost")).Absolute().Top(0).Bottom(0).Left(left).Right(0).AlignItems(ui.Center).PassThrough().ClipX().Children(func() {
-		ui.Text(c, draft).FontSize(size).TextColor(ui.Transparent).NoWrap()
+		if draft != "" {
+			ui.Text(c, draft).FontSize(size).TextColor(ui.Transparent).NoWrap()
+		}
 		ui.Text(c, ghost).FontSize(size).TextColor(ui.Hex("#A09AAA")).NoWrap()
 	})
 }

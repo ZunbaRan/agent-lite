@@ -92,11 +92,13 @@ type Server struct {
 	srv       *mcp.Server // combined server (all tools; backward-compatible for tests & legacy Pi)
 	coreSrv   *mcp.Server // lean direct server (everyday tools + skill_read + plugin_records)
 	studioSrv *mcp.Server // deferred builder server (plugin_templates, plugin_validate, plugin_create)
+	workerSrv *mcp.Server // sandboxed background worker server (skills, data, calc, studio; no UI-clobbering tools)
 	http      *http.Server
 	ln        net.Listener
 
 	agentDir       string
 	pluginsDir     string
+	bgArtifactDir  string
 	pb             *pbhost.Host
 	onPluginReload func()
 	disabledSkills func() map[string]bool
@@ -113,6 +115,8 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 		&mcp.ServerOptions{Instructions: "Agent Lite's core UI, progressive skill reader, and personal apps."})
 	s.studioSrv = mcp.NewServer(&mcp.Implementation{Name: "studio", Title: "Agent Lite App Studio", Version: "0.1.0"},
 		&mcp.ServerOptions{Instructions: "L2 self-built App & PC Board Studio tools (templates, validation, creation). Load on demand via tool_search when building or editing custom apps."})
+	s.workerSrv = mcp.NewServer(&mcp.Implementation{Name: "worker", Title: "Agent Lite Background Worker", Version: "0.1.0"},
+		&mcp.ServerOptions{Instructions: "Background worker tools: skills, personal data (todos/notes/reminders/snippets/records), quick_calc, and L2 app studio. Write your complete report/summary cleanly; the main receptionist presents UI cards to the user upon completion."})
 	s.addUITools()
 	s.addSkillTools()
 	s.addAppTools()
@@ -171,6 +175,15 @@ func (s *Server) CoreMCP() *mcp.Server { return s.coreSrv }
 // plugin_validate, plugin_create) activated on demand via pi-go tool_search.
 func (s *Server) StudioMCP() *mcp.Server { return s.studioSrv }
 
+// WorkerMCP returns the sandboxed background-worker MCP server (skills, calc,
+// personal data, and L2 app builder — excluding foreground-only UI tools so
+// background workers never clobber foreground chat chips or steal focus).
+func (s *Server) WorkerMCP() *mcp.Server { return s.workerSrv }
+
+// SetBGArtifactDir sets the sandboxed root directory where bgworker stores
+// task deliverables (<bgArtifactDir>/<task_id>/result.md) for bg_task_read.
+func (s *Server) SetBGArtifactDir(dir string) { s.bgArtifactDir = dir }
+
 // ---------- results ----------
 
 func textResult(text string, structured any) (*mcp.CallToolResult, any, error) {
@@ -182,23 +195,59 @@ func fail(format string, args ...any) (*mcp.CallToolResult, any, error) {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: sprintf(format, args...)}}}, nil, nil
 }
 
+// add registers a tool available to both the foreground core agent and
+// background workers (data, skills, calc, plugin records).
 func add[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error)) {
+	addOn(s, name, desc, h, s.srv, s.coreSrv, s.workerSrv)
+}
+
+// addUI registers a foreground-only UI tool (never exposed to background workers
+// so workers cannot clobber chat chips or pop unsolicited cards mid-chat).
+func addUI[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error)) {
 	addOn(s, name, desc, h, s.srv, s.coreSrv)
 }
 
 func addStudio[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error)) {
-	addOn(s, name, desc, h, s.srv, s.studioSrv)
+	addOn(s, name, desc, h, s.srv, s.studioSrv, s.workerSrv)
 }
 
-// addRaw registers a tool with a hand-crafted compact JSON Schema and raw JSON
-// arguments on the core server so flexible weak-model normalizers run before
-// strict struct decoding.
+// addRaw registers a foreground-only tool with a hand-crafted compact JSON Schema
+// and raw JSON arguments so flexible weak-model normalizers run before decoding.
 func addRaw(s *Server, name, desc string, schema json.RawMessage, h func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error)) {
 	addRawOn(s, name, desc, schema, h, s.srv, s.coreSrv)
 }
 
 func addStudioRaw(s *Server, name, desc string, schema json.RawMessage, h func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error)) {
 	addRawOn(s, name, desc, schema, h, s.srv, s.studioSrv)
+}
+
+func addWorkerRaw(s *Server, name, desc string, schema json.RawMessage, h func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error)) {
+	addRawOn(s, name, desc, schema, h, s.workerSrv)
+}
+
+type bgWorkerCtxKey struct{}
+
+func withBGWorker(ctx context.Context) context.Context {
+	return context.WithValue(ctx, bgWorkerCtxKey{}, true)
+}
+
+func isBGWorker(ctx context.Context) bool {
+	v, _ := ctx.Value(bgWorkerCtxKey{}).(bool)
+	return v
+}
+
+func (s *Server) showCard(ctx context.Context, c card.Card) {
+	if isBGWorker(ctx) {
+		return
+	}
+	s.UI.ShowCard(c)
+}
+
+func (s *Server) openFragment(ctx context.Context, id string, params map[string]string) (string, string, error) {
+	if isBGWorker(ctx) {
+		return "", "background", nil
+	}
+	return s.UI.OpenFragment(id, params)
 }
 
 func addRawOn(s *Server, name, desc string, schema json.RawMessage, h func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error), targets ...*mcp.Server) {
@@ -227,8 +276,20 @@ func addRawOn(s *Server, name, desc string, schema json.RawMessage, h func(ctx c
 		after(text, isErr)
 		return res, err
 	}
+	workerWrapped := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var raw json.RawMessage
+		if req != nil && req.Params != nil {
+			raw = req.Params.Arguments
+		}
+		return h(withBGWorker(ctx), raw)
+	}
 	for _, srv := range targets {
-		if srv != nil {
+		if srv == nil {
+			continue
+		}
+		if srv == s.workerSrv {
+			srv.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema}, workerWrapped)
+		} else {
 			srv.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema}, wrapped)
 		}
 	}
@@ -257,8 +318,16 @@ func addOn[In any](s *Server, name, desc string, h func(ctx context.Context, in 
 		after(text, isErr)
 		return res, out, err
 	}
+	workerWrapped := func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		return h(withBGWorker(ctx), in)
+	}
 	for _, srv := range targets {
-		if srv != nil {
+		if srv == nil {
+			continue
+		}
+		if srv == s.workerSrv {
+			mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, workerWrapped)
+		} else {
 			mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, wrapped)
 		}
 	}

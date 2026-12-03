@@ -61,3 +61,28 @@ type Backend interface {
 	// Close stops the backend.
 	Close() error
 }
+
+// BGTask is a point-in-time snapshot of one non-blocking background worker task.
+type BGTask struct {
+	ID            string
+	Title         string
+	Mode          string // "fresh" | "fork"
+	Status        string // "queued" | "running" | "completed" | "failed" | "cancelled"
+	Model         string
+	OutputFile    string
+	ActiveTool    string
+	ToolCallCount int
+	TurnCount     int
+	TotalTokens   int
+	ElapsedMs     int64
+	Summary       string
+	Error         string
+}
+
+// BackgroundController is optionally implemented by a Backend that supports
+// non-blocking background worker delegation (pi-go ext/bgworker).
+type BackgroundController interface {
+	BGTasks() []BGTask
+	CancelBGTask(id string, all bool) []string
+	ReadBGOutput(id string) (string, error)
+}

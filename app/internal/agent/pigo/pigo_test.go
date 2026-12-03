@@ -328,6 +328,286 @@ afterAbort:
 	}
 }
 
+func TestBackgroundDelegationConcurrentChatAndWakeup(t *testing.T) {
+	data, _, _, srv := newTestMCP(t)
+	bgDir := t.TempDir()
+	srv.SetBGArtifactDir(bgDir)
+
+	workerStarted := make(chan struct{})
+	releaseWorker := make(chan struct{})
+	var workerOnce sync.Once
+	var workerSawNonLiteTool atomic.Bool
+	var wakeupReadReport atomic.Bool
+
+	streamFn := func(ctx context.Context, model ai.Model, tx ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		s := ai.NewEventStream(16)
+		go func() {
+			msgText := func(m ai.Message) string {
+				if m.ContentIsBlocks {
+					var b strings.Builder
+					for _, blk := range m.Content {
+						if blk.Type == ai.ContentText {
+							b.WriteString(blk.Text)
+						}
+					}
+					return b.String()
+				}
+				return m.RawText
+			}
+			isWorker := false
+			for _, m := range tx.Messages {
+				if m.Role == ai.RoleSystem {
+					if strings.Contains(m.RawText, "autonomous background worker") {
+						isWorker = true
+					}
+					for _, sec := range m.Sections {
+						if sec != nil && strings.Contains(*sec, "autonomous background worker") {
+							isWorker = true
+						}
+					}
+				}
+			}
+			lastMsg := tx.Messages[len(tx.Messages)-1]
+
+			if isWorker {
+				workerOnce.Do(func() { close(workerStarted) })
+				// Verify worker has NO built-in coding tools (read/bash/write/edit).
+				for _, m := range tx.Messages {
+					for _, tl := range m.ToolsAdded {
+						if !strings.HasPrefix(tl.Name, "mcp__lite__") {
+							workerSawNonLiteTool.Store(true)
+						}
+					}
+				}
+				if lastMsg.Role == ai.RoleUser {
+					// Hold worker until main session completes a concurrent foreground chat turn!
+					select {
+					case <-releaseWorker:
+					case <-ctx.Done():
+						return
+					}
+					tc := ai.ToolCallBlock("w_note", "mcp__lite__note_add", map[string]any{
+						"text": "Deep Review Notes\nSynthesized in background worker.",
+					})
+					msg := ai.Message{
+						Role: ai.RoleAssistant, Content: []ai.ContentBlock{tc}, ContentIsBlocks: true,
+						API: model.API, Provider: model.Provider, Model: model.ID,
+						StopReason: ai.StopToolUse, Timestamp: ai.NowMillis(),
+					}
+					s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+					s.End(&msg)
+					return
+				}
+				report := "# Weekly Deep Review\n\n- Completed analysis in background.\n- Saved summary note."
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(report)}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopComplete, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: report, Partial: &msg})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+				s.End(&msg)
+				return
+			}
+
+			// Main Personal Agent session logic:
+			lastText := msgText(lastMsg)
+
+			switch {
+			case lastMsg.Role == ai.RoleUser && strings.Contains(lastText, "后台做一份深度复盘"):
+				tc := ai.ToolCallBlock("m_dispatch", "bg_task_dispatch", map[string]any{
+					"title":  "Weekly Deep Review",
+					"prompt": "Save a background note and produce a weekly deep review report.",
+				})
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{tc}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopToolUse, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+				return
+
+			case lastMsg.Role == ai.RoleToolResult && lastMsg.ToolName == "bg_task_dispatch":
+				reply := "已交给后台处理，你随时可以继续跟我聊。"
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(reply)}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopComplete, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: reply, Partial: &msg})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+				s.End(&msg)
+				return
+
+			case lastMsg.Role == ai.RoleUser && strings.Contains(lastText, "买牛奶"):
+				tc := ai.ToolCallBlock("m_todo", "mcp__lite__todo_add", map[string]any{
+					"items": []any{map[string]any{"title": "买牛奶"}},
+				})
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{tc}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopToolUse, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+				return
+
+			case lastMsg.Role == ai.RoleToolResult && lastMsg.ToolName == "mcp__lite__todo_add":
+				reply := "已记下：买牛奶。"
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(reply)}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopComplete, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: reply, Partial: &msg})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+				s.End(&msg)
+				return
+
+			case lastMsg.Role != ai.RoleToolResult && strings.Contains(lastText, "bg-1"):
+				// Autonomous reactive wakeup from bgworker! Read deliverable via bg_task_read.
+				tc := ai.ToolCallBlock("m_read", "mcp__lite__bg_task_read", map[string]any{
+					"task_id": "bg-1",
+				})
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{tc}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopToolUse, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+				return
+
+			case lastMsg.Role == ai.RoleToolResult && lastMsg.ToolName == "mcp__lite__bg_task_read":
+				if strings.Contains(lastText, "Weekly Deep Review") {
+					wakeupReadReport.Store(true)
+				}
+				reply := "后台的深度复盘已经做好并整理进笔记了！"
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(reply)}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopComplete, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: reply, Partial: &msg})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+				s.End(&msg)
+				return
+
+			default:
+				reply := "ok"
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(reply)}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopComplete, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: reply, Partial: &msg})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+				s.End(&msg)
+			}
+		}()
+		return s
+	}
+
+	b := pigo.New(pigo.Config{
+		AgentDir:              t.TempDir(),
+		Cwd:                   t.TempDir(),
+		NoSession:             true,
+		Provider:              "deepseek",
+		Model:                 "deepseek-v4-flash",
+		Thinking:              "low",
+		SystemPrompt:          "Personal agent test.",
+		LiteServer:            srv.CoreMCP(),
+		StudioServer:          srv.StudioMCP(),
+		EnableBackgroundTasks: true,
+		BGArtifactDir:         bgDir,
+		MaxBGConcurrency:      2,
+		WorkerServer:          srv.WorkerMCP(),
+		StreamFn:              streamFn,
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	waitTurn := func(label string) string {
+		t.Helper()
+		var out strings.Builder
+		deadline := time.After(8 * time.Second)
+		for {
+			select {
+			case ev := <-b.Events():
+				switch ev.Kind {
+				case agent.TextDelta:
+					out.WriteString(ev.Text)
+				case agent.ToolEnd:
+					if ev.IsError {
+						t.Errorf("%s tool error (%s): %s", label, ev.Tool, ev.Result)
+					}
+				case agent.TurnDone:
+					return out.String()
+				}
+			case <-deadline:
+				t.Fatalf("%s timed out waiting for TurnDone", label)
+			}
+		}
+	}
+
+	// 1. Dispatch background task; main turn returns immediately without blocking!
+	if err := b.Prompt("帮我后台做一份深度复盘"); err != nil {
+		t.Fatalf("Prompt 1: %v", err)
+	}
+	r1 := waitTurn("dispatch")
+	if !strings.Contains(r1, "后台") {
+		t.Fatalf("unexpected dispatch reply: %q", r1)
+	}
+
+	// Wait until worker is actively running in background.
+	select {
+	case <-workerStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("background worker never started")
+	}
+
+	// 2. While background worker is STILL running, send a normal everyday foreground request!
+	if err := b.Prompt("顺手记个待办：买牛奶"); err != nil {
+		t.Fatalf("Prompt 2: %v", err)
+	}
+	r2 := waitTurn("foreground-chat")
+	if !strings.Contains(r2, "买牛奶") {
+		t.Fatalf("unexpected foreground reply: %q", r2)
+	}
+	if todos := data.Todos.List("open"); len(todos) != 1 || todos[0].Title != "买牛奶" {
+		t.Fatalf("expected concurrent foreground todo, got %+v", todos)
+	}
+
+	// 3. Release background worker; expect autonomous reactive wakeup on Main!
+	close(releaseWorker)
+	r3 := waitTurn("reactive-wakeup")
+	if !strings.Contains(r3, "深度复盘") {
+		t.Fatalf("unexpected reactive wakeup reply: %q", r3)
+	}
+	if !wakeupReadReport.Load() {
+		t.Errorf("expected main wakeup turn to read background report via bg_task_read")
+	}
+	if workerSawNonLiteTool.Load() {
+		t.Errorf("background worker exposed non-lite/builtin tool outside sandbox")
+	}
+
+	// 4. Verify Controller snapshots, deliverable file, and worker MCP side effect.
+	snaps := b.BGTasks()
+	if len(snaps) != 1 || snaps[0].ID != "bg-1" || snaps[0].Status != "completed" || snaps[0].ToolCallCount < 1 {
+		t.Fatalf("unexpected BGTasks snapshot: %+v", snaps)
+	}
+	out, err := b.ReadBGOutput("bg-1")
+	if err != nil || !strings.Contains(out, "Weekly Deep Review") {
+		t.Fatalf("ReadBGOutput(bg-1) = %q, err=%v", out, err)
+	}
+	if notes := data.Notes.Recent("Deep Review", 0); len(notes) != 1 {
+		t.Fatalf("expected worker to save note via WorkerMCP, got %+v", notes)
+	}
+}
+
 // TestLiveDeepSeekEndToEnd runs a real end-to-end check against the official
 // DeepSeek API over pi-go's in-process runtime and in-memory MCP server.
 // Skipped unless LIVE=1 and DEEPSEEK_API_KEY are set in the environment.

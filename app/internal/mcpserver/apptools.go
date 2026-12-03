@@ -102,7 +102,7 @@ func (s *Server) addAppTools() {
 			if len(added) > 1 {
 				title = fmt.Sprintf("Added %d todos", len(added))
 			}
-			s.UI.ShowCard(card.Card{Title: title, Blocks: []card.Block{{Type: "list", Items: todoItems(added, now)}},
+			s.showCard(ctx, card.Card{Title: title, Blocks: []card.Block{{Type: "list", Items: todoItems(added, now)}},
 				Actions: []card.Action{{ID: "open", Label: "Open Todos", Kind: "open", Target: "todo:list"}}, Undo: undo})
 			return textResult(fmt.Sprintf("added %d: %s", len(added), idList(added)), nil)
 		})
@@ -117,7 +117,7 @@ func (s *Server) addAppTools() {
 				return fail("%v", err)
 			}
 			if len(changed) > 0 {
-				s.UI.ShowCard(card.Card{Title: fmt.Sprintf("Completed %d", len(changed)), Blocks: []card.Block{{Type: "list", Items: todoItems(changed, d.Now())}}, Undo: undo})
+				s.showCard(ctx, card.Card{Title: fmt.Sprintf("Completed %d", len(changed)), Blocks: []card.Block{{Type: "list", Items: todoItems(changed, d.Now())}}, Undo: undo})
 			}
 			return textResult(fmt.Sprintf("completed %d", len(changed)), nil)
 		})
@@ -153,7 +153,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			s.UI.ShowCard(card.Card{Title: fmt.Sprintf("Updated %d", len(changed)), Blocks: []card.Block{{Type: "list", Items: todoItems(changed, d.Now())}}, Undo: undo})
+			s.showCard(ctx, card.Card{Title: fmt.Sprintf("Updated %d", len(changed)), Blocks: []card.Block{{Type: "list", Items: todoItems(changed, d.Now())}}, Undo: undo})
 			return textResult(fmt.Sprintf("updated %d", len(changed)), nil)
 		})
 
@@ -177,7 +177,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			s.UI.ShowCard(card.Card{Title: fmt.Sprintf("Deleted %s", count(len(removed), "todo")), Undo: undo,
+			s.showCard(ctx, card.Card{Title: fmt.Sprintf("Deleted %s", count(len(removed), "todo")), Undo: undo,
 				Blocks: []card.Block{{Type: "list", Items: todoItems(removed, d.Now())}}})
 			return textResult(fmt.Sprintf("deleted %d", len(removed)), nil)
 		})
@@ -192,7 +192,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			s.UI.ShowCard(card.Card{Title: "Saved a note", Blocks: []card.Block{{Type: "markdown", Text: apps.Shorten(n.Text, 400)}},
+			s.showCard(ctx, card.Card{Title: "Saved a note", Blocks: []card.Block{{Type: "markdown", Text: apps.Shorten(n.Text, 400)}},
 				Actions: []card.Action{{ID: "open", Label: "Open Notes", Kind: "open", Target: "note:list"}}, Undo: undo})
 			return textResult("saved note "+n.ID, nil)
 		})
@@ -230,7 +230,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			s.UI.ShowCard(card.Card{Title: fmt.Sprintf("Deleted %s", count(len(removed), "note")), Undo: undo})
+			s.showCard(ctx, card.Card{Title: fmt.Sprintf("Deleted %s", count(len(removed), "note")), Undo: undo})
 			return textResult(fmt.Sprintf("deleted %d", len(removed)), nil)
 		})
 
@@ -252,7 +252,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			s.UI.ShowCard(card.Card{Title: "Reminder set", Undo: undo,
+			s.showCard(ctx, card.Card{Title: "Reminder set", Undo: undo,
 				Blocks:  []card.Block{{Type: "kv", Pairs: [][2]string{{"What", r.Text}, {"When", apps.DayLabel(r.At, true, now)}}}},
 				Actions: []card.Action{{ID: "open", Label: "Reminders", Kind: "open", Target: "reminder:list"}}})
 			return textResult(fmt.Sprintf("set %s for %s", r.ID, r.At.Format("2006-01-02T15:04")), nil)
@@ -290,7 +290,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			s.UI.ShowCard(card.Card{Title: fmt.Sprintf("Cancelled %s", count(len(removed), "reminder")), Undo: undo})
+			s.showCard(ctx, card.Card{Title: fmt.Sprintf("Cancelled %s", count(len(removed), "reminder")), Undo: undo})
 			return textResult(fmt.Sprintf("cancelled %d", len(removed)), nil)
 		})
 
@@ -312,7 +312,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			if _, _, err := s.UI.OpenFragment("timer:list", nil); err != nil {
+			if _, _, err := s.openFragment(ctx, "timer:list", nil); err != nil {
 				return fail("timer started but its card could not open: %v", err)
 			}
 			return textResult(fmt.Sprintf("started %s: %s, %s", t.ID, t.Title(), apps.FormatClock(t.Length)), nil)
@@ -340,7 +340,7 @@ func (s *Server) addAppTools() {
 			if len(removed) == 0 {
 				return fail("no running timer with IDs %v; call timer_list", in.IDs)
 			}
-			s.UI.ShowCard(card.Card{Title: fmt.Sprintf("Stopped %s", count(len(removed), "timer")), Undo: undo})
+			s.showCard(ctx, card.Card{Title: fmt.Sprintf("Stopped %s", count(len(removed), "timer")), Undo: undo})
 			return textResult(fmt.Sprintf("stopped %d", len(removed)), nil)
 		})
 
@@ -367,7 +367,7 @@ func (s *Server) addAppTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
-			s.UI.ShowCard(card.Card{Title: "Saved snippet “" + sn.Title + "”",
+			s.showCard(ctx, card.Card{Title: "Saved snippet “" + sn.Title + "”",
 				Blocks:  []card.Block{{Type: "markdown", Text: apps.Shorten(sn.Text, 400)}},
 				Actions: []card.Action{{ID: "open", Label: "Snippets", Kind: "open", Target: "snippet:list"}},
 				Undo:    func() { d.Snippets.Delete([]string{sn.ID}) }})
@@ -391,7 +391,7 @@ func (s *Server) addAppTools() {
 				return textResult("rejected by user", nil)
 			}
 			removed, undo := d.Snippets.Delete(in.IDs)
-			s.UI.ShowCard(card.Card{Title: fmt.Sprintf("Deleted %s", count(len(removed), "snippet")), Undo: undo})
+			s.showCard(ctx, card.Card{Title: fmt.Sprintf("Deleted %s", count(len(removed), "snippet")), Undo: undo})
 			return textResult(fmt.Sprintf("deleted %d", len(removed)), nil)
 		})
 }

@@ -145,6 +145,7 @@ func start() error {
 
 	agentDir := filepath.Join(userData, "pi-agent")
 	pluginsDir := filepath.Join(userData, "plugins")
+	bgDir := filepath.Join(userData, "bgworker")
 	pb := pbhost.NewHost(filepath.Join(userData, "pb_data"))
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = pb.Close() })
 	cwdDir := filepath.Join(userData, "pi-cwd")
@@ -196,12 +197,17 @@ func start() error {
 				func() map[string]bool { return loadDisabledSet(dir, "skills") },
 				func() map[string]bool { return loadDisabledSet(dir, "apps") },
 			)
+			mcp.SetBGArtifactDir(bgDir)
 			pg := pigo.New(pigo.Config{
 				AgentDir: agentDir, Cwd: cwdDir, SessionDir: sessionDir,
 				Provider: "deepseek", Model: model, Thinking: thinking,
-				Env:          map[string]string{"DEEPSEEK_API_KEY": string(key)},
-				LiteServer:   mcp.CoreMCP(),
-				StudioServer: mcp.StudioMCP(),
+				Env:                   map[string]string{"DEEPSEEK_API_KEY": string(key)},
+				LiteServer:            mcp.CoreMCP(),
+				StudioServer:          mcp.StudioMCP(),
+				EnableBackgroundTasks: true,
+				BGArtifactDir:         bgDir,
+				MaxBGConcurrency:      3,
+				WorkerServer:          mcp.WorkerMCP(),
 				BeforeStart: func() error {
 					return writeSystemPrompt(agentDir, pluginsDir, dir, reg)
 				},

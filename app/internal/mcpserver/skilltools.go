@@ -3,12 +3,17 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"agentlite/internal/plugin"
 	"agentlite/internal/plugindsl"
 	"agentlite/internal/sysmgr"
 )
+
+var validBGTaskID = regexp.MustCompile(`^bg-[0-9]{1,8}$`)
 
 // SetSkillRuntime wires progressive on-demand skill loading (skill_read) to
 // built-in skills, user skills under <agentDir>/skills/, and installed L2
@@ -74,6 +79,30 @@ func (s *Server) addSkillTools() {
 				sb.WriteString(plugReg.CatalogSection(disApps))
 			}
 			return fail("%s", sb.String())
+		})
+
+	addUI(s, "bg_task_read", "Read the full deliverable file (result.md) produced by a completed background task (strictly sandboxed to the bgworker artifact folder).",
+		func(_ context.Context, in struct {
+			TaskID string `json:"task_id" jsonschema:"background task ID such as bg-1"`
+		}) (*Result, any, error) {
+			id := strings.TrimSpace(in.TaskID)
+			if !validBGTaskID.MatchString(id) {
+				return fail("invalid task_id %q (expected bg-<number>, e.g. bg-1)", id)
+			}
+			if s.bgArtifactDir == "" {
+				return fail("background task artifact directory is not configured")
+			}
+			p := filepath.Join(s.bgArtifactDir, id, "result.md")
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return fail("could not read background task %s output: %v", id, err)
+			}
+			const maxRunes = 12000
+			txt := string(b)
+			if r := []rune(txt); len(r) > maxRunes {
+				txt = string(r[:maxRunes]) + "\n…(truncated)"
+			}
+			return textResult(txt, map[string]any{"task_id": id, "bytes": len(b)})
 		})
 }
 

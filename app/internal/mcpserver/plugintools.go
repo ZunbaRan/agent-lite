@@ -72,30 +72,31 @@ func (s *Server) addPluginTools() {
 			return textResult(strings.Join(lines, "\n"), nil)
 		})
 
-	addStudioRaw(s, "plugin_validate", "Validate an L2 plugin bundle (manifest + schema + views) before installing; returns actionable errors if invalid.", pluginValidateSchema,
-		func(_ context.Context, raw json.RawMessage) (*Result, error) {
-			var env struct {
-				Bundle json.RawMessage `json:"bundle"`
-			}
-			if err := json.Unmarshal(raw, &env); err != nil || len(env.Bundle) == 0 {
-				res, _, _ := fail("bundle is required")
-				return res, nil
-			}
-			bundle, _, err := plugindsl.ParseBundleFlexible(env.Bundle)
-			if err != nil {
-				res, _, _ := fail("%v", err)
-				return res, nil
-			}
-			if err := plugindsl.ValidateBundle(bundle); err != nil {
-				res, _, _ := fail("%v", err)
-				return res, nil
-			}
-			res, _, _ := textResult("OK: bundle is valid", map[string]any{"valid": true, "id": bundle.Manifest.ID})
+	validateHandler := func(_ context.Context, raw json.RawMessage) (*Result, error) {
+		var env struct {
+			Bundle json.RawMessage `json:"bundle"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil || len(env.Bundle) == 0 {
+			res, _, _ := fail("bundle is required")
 			return res, nil
-		})
+		}
+		bundle, _, err := plugindsl.ParseBundleFlexible(env.Bundle)
+		if err != nil {
+			res, _, _ := fail("%v", err)
+			return res, nil
+		}
+		if err := plugindsl.ValidateBundle(bundle); err != nil {
+			res, _, _ := fail("%v", err)
+			return res, nil
+		}
+		res, _, _ := textResult("OK: bundle is valid", map[string]any{"valid": true, "id": bundle.Manifest.ID})
+		return res, nil
+	}
+	addStudioRaw(s, "plugin_validate", "Validate an L2 plugin bundle (manifest + schema + views) before installing; returns actionable errors if invalid.", pluginValidateSchema, validateHandler)
+	addWorkerRaw(s, "plugin_validate", "Validate an L2 plugin bundle (manifest + schema + views) before installing; returns actionable errors if invalid.", pluginValidateSchema, validateHandler)
 
-	addStudioRaw(s, "plugin_create", "Create or update an L2 self-built App (manifest.json + schema.pb.json + views.json + skill.md), create its PocketBase collections, seed sample data, and open its native desktop card immediately.", pluginCreateSchema,
-		func(ctx context.Context, raw json.RawMessage) (*Result, error) {
+	makeCreateHandler := func(defaultOpen bool) func(context.Context, json.RawMessage) (*Result, error) {
+		return func(ctx context.Context, raw json.RawMessage) (*Result, error) {
 			var env struct {
 				Template string          `json:"template"`
 				Bundle   json.RawMessage `json:"bundle"`
@@ -174,7 +175,10 @@ func (s *Server) addPluginTools() {
 				s.onPluginReload()
 			}
 
-			openNow := env.Open == nil || *env.Open
+			openNow := defaultOpen
+			if env.Open != nil {
+				openNow = *env.Open
+			}
 			inst := ""
 			if openNow && s.UI != nil {
 				inst, _, _ = s.UI.OpenFragment(bundle.Manifest.PrimaryView, nil)
@@ -190,7 +194,10 @@ func (s *Server) addPluginTools() {
 				},
 			)
 			return res, nil
-		})
+		}
+	}
+	addStudioRaw(s, "plugin_create", "Create or update an L2 self-built App (manifest.json + schema.pb.json + views.json + skill.md), create its PocketBase collections, seed sample data, and open its native desktop card immediately.", pluginCreateSchema, makeCreateHandler(true))
+	addWorkerRaw(s, "plugin_create", "Create or update an L2 self-built App in the background (manifest.json + schema.pb.json + views.json + skill.md), set up PocketBase collections, and seed sample data without stealing foreground focus.", pluginCreateSchema, makeCreateHandler(false))
 
 	add(s, "plugin_records", "List, create, update, or delete records in an L2 plugin's collection. Delete asks the user to confirm.",
 		func(ctx context.Context, in pluginRecordsIn) (*Result, any, error) {

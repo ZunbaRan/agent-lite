@@ -72,7 +72,7 @@ func defaultGroup(cardID string) string {
 	switch cardID {
 	case "timer:list", "snippet:list", "clip:history":
 		return "tools"
-	case "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff":
+	case "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff", "builtin:tasks":
 		return "agent"
 	}
 	return "personal"

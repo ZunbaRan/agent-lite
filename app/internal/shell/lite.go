@@ -514,6 +514,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 					}
 				})
 			}
+			s.bgStatusStrip(c, true)
 			s.liteBar(c, ghost)
 		})
 	})

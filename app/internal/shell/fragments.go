@@ -321,6 +321,8 @@ func (f *fragment) summary() string {
 		}
 	case "builtin:apps":
 		return fmt.Sprintf("%d plugins loaded", len(f.s.plugins.All()))
+	case "builtin:tasks":
+		return fmt.Sprintf("%d running, %d total background tasks", f.s.runningBGCount(), len(f.s.bgTasks()))
 	}
 	if p, ok := f.s.plugins.ByView(f.id); ok && !p.Builtin {
 		return p.Manifest.Name + " plugin open"
@@ -366,6 +368,8 @@ func (f *fragment) title() string {
 		return "Skills"
 	case "builtin:apps":
 		return "Apps"
+	case "builtin:tasks":
+		return "Background Tasks"
 	case "builtin:settings":
 		return "Settings"
 	case "builtin:trace":

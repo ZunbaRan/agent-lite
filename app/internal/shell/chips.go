@@ -71,6 +71,8 @@ func appMatchAliases(id, label string) string {
 		extra = "mcp 服务 工具 server"
 	case id == "builtin:skills":
 		extra = "技能 规范 skill"
+	case id == "builtin:tasks":
+		extra = "后台 任务 进度 异步 background task worker"
 	case id == "builtin:settings":
 		extra = "设置 配置 偏好 setting"
 	case id == "builtin:catalog":

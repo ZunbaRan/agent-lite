@@ -6,15 +6,19 @@ package pigo
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"pi-go/ext/bgworker"
 	piagent "pi-go/pkg/agent"
 	"pi-go/pkg/ai"
+	"pi-go/pkg/extensions"
 	pimcp "pi-go/pkg/mcp"
 	"pi-go/pkg/runtime"
 	"pi-go/pkg/sdk"
@@ -47,6 +51,14 @@ type Config struct {
 	// (activated on demand via pi-go tool_search) to cut Turn-1 token cost.
 	StudioServer *gomcp.Server
 
+	// Background worker delegation (pi-go ext/bgworker): when EnableBackgroundTasks
+	// is true, the main session acts as a responsive Personal Agent receptionist
+	// while delegating long multi-step tasks to isolated background workers.
+	EnableBackgroundTasks bool
+	BGArtifactDir         string
+	MaxBGConcurrency      int
+	WorkerServer          *gomcp.Server // sandboxed MCP server for background workers
+
 	// Optional overrides for tests and extensions.
 	ExtraMCPEntries    []pimcp.ServerEntry
 	AutoEnableCodemode *bool
@@ -60,6 +72,8 @@ type Config struct {
 type Backend struct {
 	cfg    Config
 	inner  *sdk.Backend
+	bgCtrl *bgworker.Controller
+	bgEnv  map[string]string
 	events chan agent.Event
 
 	mu     sync.Mutex
@@ -104,8 +118,52 @@ func New(cfg Config) *Backend {
 		envCopy[k] = v
 	}
 
+	var inlineExts []extensions.InlineExtension
+	var bgCtrl *bgworker.Controller
+	var bgEnv map[string]string
+	if cfg.EnableBackgroundTasks {
+		bgEnv = make(map[string]string, len(cfg.Env)+1)
+		for k, v := range cfg.Env {
+			bgEnv[k] = v
+		}
+		if cfg.AgentDir != "" {
+			bgEnv["PI_CODING_AGENT_DIR"] = cfg.AgentDir
+		}
+		var workerMCP []pimcp.ServerEntry
+		if cfg.WorkerServer != nil {
+			workerMCP = append(workerMCP, pimcp.ServerEntry{
+				Name: "lite",
+				Config: pimcp.ServerConfig{
+					InMemoryServer: cfg.WorkerServer,
+					Exposure:       piagent.ExposureDirect,
+					Timeout:        300,
+					Description:    "Agent Lite background worker tools (skills, calc, personal data, L2 studio)",
+				},
+				Source: "in-memory",
+			})
+		}
+		disableBuiltin := false
+		enableMCP := false
+		maxConc := cfg.MaxBGConcurrency
+		if maxConc <= 0 {
+			maxConc = 3
+		}
+		bgExt, ctrl := bgworker.NewWithController(bgworker.Options{
+			MaxConcurrency:     maxConc,
+			DefaultTimeout:     10 * time.Minute,
+			ArtifactDir:        cfg.BGArtifactDir,
+			Env:                bgEnv,
+			EnableBuiltinTools: &disableBuiltin, // keep Agent Lite sandboxed to MCP tools
+			NoMCP:              &enableMCP,
+			ExtraMCPEntries:    workerMCP,
+			StreamFn:           cfg.StreamFn,
+		})
+		inlineExts = append(inlineExts, bgExt)
+		bgCtrl = ctrl
+	}
+
 	beforeStart := func() error {
-		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir} {
+		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir, cfg.BGArtifactDir} {
 			if d != "" {
 				if err := os.MkdirAll(d, 0o700); err != nil {
 					return err
@@ -129,6 +187,9 @@ func New(cfg Config) *Backend {
 		SystemPrompt:       cfg.SystemPrompt,
 		BuiltinTools:       false, // keep Agent Lite sandboxed to MCP tools
 		NoContextFiles:     true,  // never read host AGENTS.md/CLAUDE.md
+		NoSkills:           true,  // Agent Lite uses its own progressive skill_read catalog
+		NoPromptTemplates:  true,
+		Extensions:         inlineExts,
 		Env:                envCopy,
 		ExtraMCPEntries:    extra,
 		AutoEnableCodemode: cfg.AutoEnableCodemode,
@@ -142,6 +203,8 @@ func New(cfg Config) *Backend {
 	b := &Backend{
 		cfg:    cfg,
 		inner:  inner,
+		bgCtrl: bgCtrl,
+		bgEnv:  bgEnv,
 		events: make(chan agent.Event, 1024),
 		done:   make(chan struct{}),
 	}
@@ -214,8 +277,73 @@ func (b *Backend) NewSession() error { return b.inner.NewSession() }
 func (b *Backend) SetModel(model, thinking string) error { return b.inner.SetModel(model, thinking) }
 
 // SetEnv updates an environment variable (e.g. DEEPSEEK_API_KEY) for both the
-// active runtime and future restarts.
-func (b *Backend) SetEnv(k, v string) { b.inner.SetEnv(k, v) }
+// active runtime, background workers, and future restarts.
+func (b *Backend) SetEnv(k, v string) {
+	b.mu.Lock()
+	if b.bgEnv != nil {
+		b.bgEnv[k] = v
+	}
+	b.mu.Unlock()
+	b.inner.SetEnv(k, v)
+}
+
+// BGTasks returns point-in-time snapshots of all background worker tasks.
+func (b *Backend) BGTasks() []agent.BGTask {
+	if b.bgCtrl == nil {
+		return nil
+	}
+	snaps := b.bgCtrl.Snapshots()
+	out := make([]agent.BGTask, len(snaps))
+	for i, s := range snaps {
+		tool := strings.TrimPrefix(strings.TrimPrefix(s.ActiveTool, "mcp__lite__"), "mcp__studio__")
+		out[i] = agent.BGTask{
+			ID:            s.ID,
+			Title:         s.Title,
+			Mode:          string(s.Mode),
+			Status:        string(s.Status),
+			Model:         s.Model,
+			OutputFile:    s.OutputFile,
+			ActiveTool:    tool,
+			ToolCallCount: s.ToolCallCount,
+			TurnCount:     s.TurnCount,
+			TotalTokens:   s.TotalTokens,
+			ElapsedMs:     s.ElapsedMs,
+			Summary:       s.Summary,
+			Error:         s.Error,
+		}
+	}
+	return out
+}
+
+// CancelBGTask cancels one or all active background worker tasks.
+func (b *Backend) CancelBGTask(id string, all bool) []string {
+	if b.bgCtrl == nil {
+		return nil
+	}
+	return b.bgCtrl.Cancel(id, all, false)
+}
+
+// ReadBGOutput reads a completed background task's full deliverable file.
+func (b *Backend) ReadBGOutput(id string) (string, error) {
+	if b.bgCtrl == nil {
+		return "", fmt.Errorf("background tasks are not enabled")
+	}
+	snap, ok := b.bgCtrl.Snapshot(id)
+	if !ok {
+		return "", fmt.Errorf("background task %q not found", id)
+	}
+	if snap.OutputFile == "" {
+		return snap.Summary, nil
+	}
+	raw, err := os.ReadFile(snap.OutputFile)
+	if err != nil {
+		if snap.Summary != "" {
+			return snap.Summary, nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
 
 // Events returns the ordered agent event channel.
 func (b *Backend) Events() <-chan agent.Event { return b.events }
@@ -241,4 +369,7 @@ func (b *Backend) Close() error {
 	return err
 }
 
-var _ agent.Backend = (*Backend)(nil)
+var (
+	_ agent.Backend              = (*Backend)(nil)
+	_ agent.BackgroundController = (*Backend)(nil)
+)

@@ -135,7 +135,7 @@ func (f *fragment) settingsView(c *ui.Context) {
 	st := s.settings.get()
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Children(func() {
-			setRow(c, "managers", "Manage", "MCP servers, skills, and apps", func() {
+			setRow(c, "managers", "Manage", "MCP, skills, apps, and background tasks", func() {
 				ui.Row(c).Gap(4).Children(func() {
 					if mini(c, "m-mcp", "MCP") {
 						s.openFragment("builtin:mcp", nil, "user")
@@ -145,6 +145,9 @@ func (f *fragment) settingsView(c *ui.Context) {
 					}
 					if mini(c, "m-app", "Apps") {
 						s.openFragment("builtin:apps", nil, "user")
+					}
+					if mini(c, "m-bg", "Tasks") {
+						s.openFragment("builtin:tasks", nil, "user")
 					}
 				})
 			})
@@ -186,7 +189,7 @@ func (f *fragment) settingsView(c *ui.Context) {
 				}
 			})
 			think := slices.Index(Thinkings, st.Thinking)
-			setRow(c, "thinking", "Thinking", "Low keeps tool calls reliable", func() {
+			setRow(c, "thinking", "Thinking", "Default Low · Off is fastest", func() {
 				if v, ok := seg(c, "thinking", think, "Off", "Low", "Mid", "High"); ok {
 					t := Thinkings[v]
 					s.settings.update(func(x *Settings) { x.Thinking = t })

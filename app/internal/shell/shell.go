@@ -143,6 +143,10 @@ type Shell struct {
 	sug  smartSuggestState
 	pro  proactiveState
 
+	// background task delegation (bgtasks.go)
+	bgWakeupTurn   bool
+	bgDismissedSig string
+
 	toasts        []pendingToast
 	focusInput    bool
 	testClipboard string // what tests would have copied

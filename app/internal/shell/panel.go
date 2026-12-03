@@ -95,6 +95,7 @@ func (s *Shell) PanelView(c *ui.Context) {
 					s.sugsView(c, "p:sugs", list, ghost, false)
 				})
 			}
+			s.bgStatusStrip(c, false)
 			s.statusLine(c)
 			s.composer(c, ghost)
 			if s.panel != nil {

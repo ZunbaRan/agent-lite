@@ -29,12 +29,12 @@ const (
 type Manifest struct {
 	ID           string          `json:"id"`
 	Name         string          `json:"name"`
-	Description  string          `json:"description"`
+	Description  string          `json:"description,omitempty"`
 	Version      string          `json:"version,omitempty"`
-	Kind         string          `json:"kind,omitempty"`     // first-party | l2 | l3
-	Category     string          `json:"category,omitempty"` // personal | system | custom
-	Tone         string          `json:"tone,omitempty"`     // V6 HCT Seed: slate|moss|iris|terracotta|ochre|teal|rose
-	PrimaryView  string          `json:"primary_view"`       // default app:view fragment ID to open
+	Kind         string          `json:"kind,omitempty"`         // first-party | l2 | l3
+	Category     string          `json:"category,omitempty"`     // personal | system | custom
+	Tone         string          `json:"tone,omitempty"`         // V6 HCT Seed: slate|moss|iris|terracotta|ochre|teal|rose
+	PrimaryView  string          `json:"primary_view,omitempty"` // default app:view fragment ID to open (auto-inferred if omitted)
 	Capabilities []CapabilityDef `json:"capabilities,omitempty"`
 	Collections  []string        `json:"collections,omitempty"` // PocketBase collection names (L2)
 	Board        *BoardSpec      `json:"board,omitempty"`       // optional pre-designed Paradigm A blueprint
@@ -63,8 +63,8 @@ type BoardSlotSpec struct {
 	FragmentID string `json:"fragment_id"`
 	Label      string `json:"label"`
 	Tone       string `json:"tone,omitempty"`
-	Row        int    `json:"row"`
-	ColSpan    int    `json:"col_span"`
+	Row        int    `json:"row,omitempty"`
+	ColSpan    int    `json:"col_span,omitempty"`
 }
 
 // Plugin is a loaded plugin (first-party or discovered from disk).

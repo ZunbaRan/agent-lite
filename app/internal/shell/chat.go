@@ -170,9 +170,38 @@ func (s *Shell) runChip(ch capability.Chip) {
 	s.send(s.reg.Prompt(ch), "chip")
 }
 
+// beginAutonomousTurn initializes turn state when the backend wakes up on its
+// own (for example, pi-go ext/bgworker delivering a completed background
+// worker report to the idle main session).
+func (s *Shell) beginAutonomousTurn() {
+	c := &s.chat
+	if c.running {
+		return
+	}
+	s.cancelProactivePending()
+	s.clearSmartSuggestions(true)
+	s.traceBegin("[background task update]", "")
+	c.running = true
+	c.turnHadChips = false
+	c.sel = -1
+	s.bgWakeupTurn = true
+	s.turnStart = time.Now()
+	s.firstToken = 0
+	s.toolCalls, s.toolErrors = 0, 0
+	s.litePushPhase(phaseOutput, "Background task ready…", "")
+	if !s.panelShowing() && !s.liteVisible() {
+		s.pulseUntil = time.Now().Add(3 * time.Second)
+		s.pulseRun++
+	}
+}
+
 // applyEvent updates the chat with an agent event.
 func (s *Shell) applyEvent(e agent.Event) {
 	c := &s.chat
+	if !c.running && ((e.Kind == agent.StatusChg && e.Status == agent.Busy) ||
+		e.Kind == agent.TextDelta || e.Kind == agent.ThinkDelta || e.Kind == agent.ToolStart) {
+		s.beginAutonomousTurn()
+	}
 	s.traceAgent(e)
 	switch e.Kind {
 	case agent.StatusChg:
@@ -220,6 +249,8 @@ func (s *Shell) applyEvent(e agent.Event) {
 	case agent.TurnDone:
 		wasProactive := s.pro.activeTurn
 		s.pro.activeTurn = false
+		wasBGWakeup := s.bgWakeupTurn
+		s.bgWakeupTurn = false
 		c.running, c.tool = false, ""
 		c.sugClosed, c.sel = false, -1
 		s.liteFinishTurn()
@@ -237,6 +268,17 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		if e.Aborted {
 			s.notice("Stopped.", false)
+		} else if wasBGWakeup && !s.panelShowing() && !s.liteVisible() {
+			s.pulseUntil = time.Now().Add(4 * time.Second)
+			s.pulseRun++
+			body := "Background task finished. Open Agent Lite to view."
+			for i := len(c.msgs) - 1; i >= 0; i-- {
+				if c.msgs[i].role == roleAgent && strings.TrimSpace(c.msgs[i].text) != "" {
+					body = oneLine(c.msgs[i].text, 120)
+					break
+				}
+			}
+			s.notify("bg-done-"+fmt.Sprint(time.Now().Unix()), "Agent Lite · Background Ready", body)
 		}
 		s.usage.log("turn", map[string]any{"ttft_ms": s.firstToken.Milliseconds(), "total_ms": time.Since(s.turnStart).Milliseconds(),
 			"tool_calls": s.toolCalls, "tool_errors": s.toolErrors})
@@ -247,7 +289,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		// Layer 1: asynchronously generate context-aware next-prompt + follow-ups.
 		s.refreshNextSuggestions()
 		// Proactive Hook (Turns 1..5): decide if Agent should proactively follow up with Interactive UI.
-		if !wasProactive && !e.Aborted {
+		if !wasProactive && !wasBGWakeup && !e.Aborted {
 			s.maybeProactiveAfterTurn()
 		}
 	}
@@ -298,6 +340,16 @@ func stepDoneLabel(tool string) string {
 	switch {
 	case t == "show_card":
 		return "Rendered UI card"
+	case t == "bg_task_dispatch":
+		return "Started background task"
+	case t == "bg_task_status":
+		return "Checked background tasks"
+	case t == "bg_task_steer":
+		return "Updated background task"
+	case t == "bg_task_cancel":
+		return "Cancelled background task"
+	case t == "bg_task_read":
+		return "Read background deliverable"
 	case t == "skill_read":
 		return "Loaded design skill"
 	case t == "tool_search":
@@ -389,6 +441,16 @@ func classifyToolPhase(tool string) (phase, label string) {
 		return phaseOutput, "Choosing next steps…"
 	case t == "show_card":
 		return phaseOutput, "Composing card…"
+	case t == "bg_task_dispatch":
+		return phaseTool, "Delegating to background…"
+	case t == "bg_task_status":
+		return phaseSearch, "Checking background tasks…"
+	case t == "bg_task_steer":
+		return phaseTool, "Updating background task…"
+	case t == "bg_task_cancel":
+		return phaseTool, "Cancelling background task…"
+	case t == "bg_task_read":
+		return phaseSearch, "Reading task deliverable…"
 	case strings.Contains(t, "search") || strings.Contains(t, "find") || strings.Contains(t, "query") ||
 		strings.Contains(t, "lookup") || strings.Contains(t, "web") || strings.HasSuffix(t, "_list") ||
 		strings.HasSuffix(t, "_get") || strings.HasSuffix(t, "_history") || strings.HasPrefix(t, "read_"):

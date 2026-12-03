@@ -35,7 +35,7 @@ func cardSize(id string) (int, int) {
 		return 356, 380
 	case "builtin:settings":
 		return 364, 500
-	case "builtin:mcp", "builtin:skills", "builtin:apps":
+	case "builtin:mcp", "builtin:skills", "builtin:apps", "builtin:tasks":
 		return 368, 490
 	case "clip:history", "today:brief":
 		return 364, 460
@@ -214,7 +214,7 @@ func (f *fragment) tone() theme.Tone {
 		return theme.ToneByName(f.pinnedCard.Tone)
 	}
 	switch f.id {
-	case "builtin:catalog", "builtin:settings", "builtin:skills":
+	case "builtin:catalog", "builtin:settings", "builtin:skills", "builtin:tasks":
 		return theme.ToneFor("agent")
 	case "builtin:mcp":
 		return theme.Tone{Fill: theme.Blue, On: theme.PureWhite}
@@ -274,6 +274,8 @@ func (f *fragment) glyph() string {
 		return "✦"
 	case "builtin:skills":
 		return "✦"
+	case "builtin:tasks":
+		return "⚡"
 	case "builtin:settings":
 		return "⚙"
 	}
@@ -291,6 +293,9 @@ func (f *fragment) hasHeroWash() bool {
 		return true
 	}
 	if f.id == "timer:list" && len(f.s.data.Timers.Running()) > 0 {
+		return true
+	}
+	if f.id == "builtin:tasks" && f.s.runningBGCount() > 0 {
 		return true
 	}
 	return false
@@ -672,6 +677,8 @@ func (f *fragment) body(c *ui.Context) {
 		f.skillsManagerView(c)
 	case "builtin:apps":
 		f.appsManagerView(c)
+	case "builtin:tasks":
+		f.bgTasksView(c)
 	case "builtin:settings":
 		f.settingsView(c)
 	case "builtin:trace":

@@ -196,7 +196,7 @@ func (s *Shell) pollBallHover() {
 
 	// Keep ball fully opaque while interacted with, dragged, or showing live work;
 	// after 2s of inactivity, fade softly to semi-transparent so it stays unobtrusive.
-	if inBall || inPetals || petalsOpen || s.ballDragging || s.chat.running || len(s.data.Timers.Running()) > 0 {
+	if inBall || inPetals || petalsOpen || s.ballDragging || s.chat.running || len(s.data.Timers.Running()) > 0 || s.runningBGCount() > 0 {
 		wakeBall()
 	} else {
 		if s.ballActiveAt.IsZero() {

@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -113,7 +115,7 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	want := "show_chips open_fragment update_fragment close_fragment show_card skill_read catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_records"
+	want := "show_chips open_fragment update_fragment close_fragment show_card bg_task_read skill_read catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_records"
 	for _, w := range strings.Fields(want) {
 		if !strings.Contains(" "+strings.Join(names, " ")+" ", " "+w+" ") {
 			t.Errorf("missing tool %s", w)
@@ -398,5 +400,98 @@ func TestSkillReadAndWeakModelCardFloor(t *testing.T) {
 	}})
 	if isErr || !strings.Contains(txt, "OK") {
 		t.Errorf("expected plugin_validate flexible healing to succeed, got isErr=%v txt=%q", isErr, txt)
+	}
+}
+
+func TestWorkerMCPSandboxAndBGTaskRead(t *testing.T) {
+	st, _ := store.Open(t.TempDir())
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, sh)
+	d, err := apps.Open(st, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := &fakeUI{}
+	s := New(d, capability.New(), ui)
+	bgDir := t.TempDir()
+	s.SetBGArtifactDir(bgDir)
+
+	// 1. WorkerMCP must exclude foreground UI tools and clipboard history readers,
+	// while retaining data, skill_read, quick_calc, and L2 studio tools.
+	ctx := context.Background()
+	ct, stt := mcp.NewInMemoryTransports()
+	if _, err := s.WorkerMCP().Connect(ctx, stt, nil); err != nil {
+		t.Fatal(err)
+	}
+	wClient := mcp.NewClient(&mcp.Implementation{Name: "worker-test"}, nil)
+	wcs, err := wClient.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wcs.Close()
+
+	wRes, err := wcs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wSet := map[string]bool{}
+	for _, tl := range wRes.Tools {
+		wSet[tl.Name] = true
+	}
+	for _, forbidden := range []string{"show_chips", "show_card", "open_fragment", "update_fragment", "close_fragment", "bg_task_read", "clip_list", "clip_search", "clip_read"} {
+		if wSet[forbidden] {
+			t.Errorf("WorkerMCP must not expose foreground/private tool %q", forbidden)
+		}
+	}
+	for _, required := range []string{"skill_read", "quick_calc", "todo_list", "todo_add", "note_add", "plugin_templates", "plugin_validate", "plugin_create", "plugin_records"} {
+		if !wSet[required] {
+			t.Errorf("WorkerMCP missing required worker tool %q", required)
+		}
+	}
+
+	// Worker data writes must stay silent (no unsolicited foreground ShowCard popups).
+	if txt, isErr := call(t, wcs, "note_add", map[string]any{"text": "BG worker note\nQuiet write"}); isErr {
+		t.Fatalf("worker note_add failed: %q", txt)
+	}
+	if len(d.Notes.Recent("BG worker", 0)) != 1 {
+		t.Errorf("expected worker note saved in store")
+	}
+	if len(ui.cards) != 0 {
+		t.Errorf("expected 0 foreground UI cards from worker write, got %d", len(ui.cards))
+	}
+
+	// 2. bg_task_read on CoreMCP must read valid deliverables and block path traversal.
+	coreCT, coreST := mcp.NewInMemoryTransports()
+	if _, err := s.CoreMCP().Connect(ctx, coreST, nil); err != nil {
+		t.Fatal(err)
+	}
+	mClient := mcp.NewClient(&mcp.Implementation{Name: "main-test"}, nil)
+	mcs, err := mClient.Connect(ctx, coreCT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mcs.Close()
+
+	taskDir := filepath.Join(bgDir, "bg-1")
+	if err := os.MkdirAll(taskDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, "result.md"), []byte("# Deep Report\n\nAll metrics verified."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	txt, isErr := call(t, mcs, "bg_task_read", map[string]any{"task_id": "bg-1"})
+	if isErr || !strings.Contains(txt, "Deep Report") {
+		t.Fatalf("bg_task_read(bg-1) unexpected: isErr=%v txt=%q", isErr, txt)
+	}
+	for _, bad := range []string{"../secret", "bg-1/../../etc/passwd", "arbitrary", ""} {
+		_, isErr = call(t, mcs, "bg_task_read", map[string]any{"task_id": bad})
+		if !isErr {
+			t.Errorf("bg_task_read(%q) should have rejected invalid task_id", bad)
+		}
+	}
+	_, isErr = call(t, mcs, "bg_task_read", map[string]any{"task_id": "bg-99"})
+	if !isErr {
+		t.Errorf("bg_task_read(bg-99) should fail when output file does not exist")
 	}
 }

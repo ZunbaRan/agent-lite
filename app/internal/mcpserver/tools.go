@@ -70,7 +70,7 @@ var showCardSchema = json.RawMessage(`{
 }`)
 
 func (s *Server) addUITools() {
-	add(s, "show_chips", "Show 1 to 4 capability chips under your reply. Call it after each reply.",
+	addUI(s, "show_chips", "Show 1 to 4 capability chips under your reply. Call it after each reply.",
 		func(ctx context.Context, in showChipsIn) (*Result, any, error) {
 			ids := make([]string, 0, len(in.Chips))
 			seen := map[string]bool{}
@@ -105,7 +105,7 @@ func (s *Server) addUITools() {
 			return textResult("OK", nil)
 		})
 
-	add(s, "open_fragment", "Open a fragment (a small window next to the chat) showing one app view, as todo:list. Prefer this over describing a list in text.",
+	addUI(s, "open_fragment", "Open a fragment (a small window next to the chat) showing one app view, as todo:list. Prefer this over describing a list in text.",
 		func(ctx context.Context, in openFragmentIn) (*Result, any, error) {
 			c, ok := s.Reg.Get(in.ID)
 			if !ok || c.Kind != capability.Open {
@@ -121,7 +121,7 @@ func (s *Server) addUITools() {
 			return textResult(fmt.Sprintf("opened %s (instance %s): %s", in.ID, inst, sum), map[string]any{"instance": inst, "summary": sum})
 		})
 
-	add(s, "update_fragment", "Change the params of an open fragment, as its filter or search.",
+	addUI(s, "update_fragment", "Change the params of an open fragment, as its filter or search.",
 		func(ctx context.Context, in updateFragmentIn) (*Result, any, error) {
 			sum, err := s.UI.UpdateFragment(in.Instance, in.Params)
 			if err != nil {
@@ -130,7 +130,7 @@ func (s *Server) addUITools() {
 			return textResult(sum, map[string]any{"summary": sum})
 		})
 
-	add(s, "close_fragment", "Close an open fragment.",
+	addUI(s, "close_fragment", "Close an open fragment.",
 		func(ctx context.Context, in closeFragmentIn) (*Result, any, error) {
 			if err := s.UI.CloseFragment(in.Instance); err != nil {
 				return fail("%v", err)

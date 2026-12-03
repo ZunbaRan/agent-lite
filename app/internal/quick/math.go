@@ -11,6 +11,7 @@ import (
 
 var (
 	rePercentOf = regexp.MustCompile(`(?i)^\s*([\d.,]+)\s*%\s*(?:of|的)\s*([\d.,]+)\s*$`)
+	reAsPercent = regexp.MustCompile(`(?i)^\s*(.+?)\s*(?:as\s+a?\s*percent(?:age)?|in\s+percent(?:age)?|as\s*%|in\s*%|百分比|占多少%|是多少%)\s*$`)
 	reMathChars = regexp.MustCompile(`^[\d\s.,+\-*/×÷x^()%]+$|^[\d\s.,+\-*/×÷x^()%]*(sqrt)[\d\s.,+\-*/×÷x^()%]*$`)
 	reHasOp     = regexp.MustCompile(`\d\s*[+\-*/×÷x^%]|sqrt|\)\s*\(`)
 	reThousands = regexp.MustCompile(`(\d),(\d{3})`)
@@ -18,6 +19,14 @@ var (
 )
 
 func askMath(q string, _ time.Time) (Answer, bool) {
+	if m := reAsPercent.FindStringSubmatch(q); m != nil {
+		inner := strings.TrimSpace(m[1])
+		if v, err := Eval(inner); err == nil {
+			pct := math.Round(v*10000) / 100 // 2 decimal places
+			txt := FormatNumber(pct) + "%"
+			return Answer{Kind: Math, Text: txt, Copy: plainNumber(pct) + "%"}, true
+		}
+	}
 	if m := rePercentOf.FindStringSubmatch(q); m != nil {
 		p, err1 := parseNum(m[1])
 		v, err2 := parseNum(m[2])

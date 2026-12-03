@@ -36,6 +36,9 @@ func TestAsk(t *testing.T) {
 		{"距离圣诞节还有几天", "还有 45 天（2026-12-25 Fri）", "45", Date},
 		{"10天后", "2026-11-20 Fri", "2026-11-20", Date},
 		{"2 weeks from today", "Tue, Nov 24 2026", "2026-11-24", Date},
+		{"110/355 as percent", "30.99%", "30.99%", Math},
+		{"days until Jan 1 2027 from Dec 3 2026", "29 days until Fri, Jan 1 2027", "29", Date},
+		{"days between Dec 3 2026 and Jan 1 2027", "29 days between Thu, Dec 3 2026 and Fri, Jan 1 2027", "29", Date},
 	}
 	for _, c := range cases {
 		a, ok := Ask(c.q, now)

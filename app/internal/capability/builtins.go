@@ -76,6 +76,8 @@ var builtins = []Capability{
 		When: "the user wants to view, create, edit, or toggle agent skills"},
 	{ID: "builtin:apps", Kind: Open, App: "builtin", Label: "Apps",
 		When: "the user wants to browse, open, or manage built-in apps and cards"},
+	{ID: "builtin:tasks", Kind: Open, App: "builtin", Label: "Background tasks",
+		When: "the user wants to view, monitor, inspect reports of, or cancel running background tasks"},
 	{ID: "builtin:settings", Kind: Open, App: "builtin", Label: "Settings",
 		When: "the user wants to change the model, shortcut or other settings"},
 }

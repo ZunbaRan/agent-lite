@@ -11,7 +11,9 @@ import (
 var monthNames = map[string]time.Month{"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12}
 
 var (
-	reDaysUntil = regexp.MustCompile(`(?i)^\s*(?:how\s+many\s+)?days?\s+(?:until|till|to|before)\s+(.+?)\s*$`)
+	reDaysUntilFrom = regexp.MustCompile(`(?i)^\s*(?:how\s+many\s+)?days?\s+(?:until|till|to|before)\s+(.+?)\s+from\s+(.+?)\s*$`)
+	reDaysBetween   = regexp.MustCompile(`(?i)^\s*(?:how\s+many\s+)?days?\s+(?:between|from)\s+(.+?)\s+(?:and|to|until)\s+(.+?)\s*$`)
+	reDaysUntil     = regexp.MustCompile(`(?i)^\s*(?:how\s+many\s+)?days?\s+(?:until|till|to|before)\s+(.+?)\s*$`)
 	reDaysSince = regexp.MustCompile(`(?i)^\s*(?:how\s+many\s+)?days?\s+since\s+(.+?)\s*$`)
 	reZhUntil   = regexp.MustCompile(`^\s*(?:距离?|离)?\s*(.+?)\s*还有(?:多少|几)天\s*$`)
 	reOffset    = regexp.MustCompile(`(?i)^\s*(today|now|tomorrow|yesterday|今天|明天|昨天|\d{4}-\d{1,2}-\d{1,2}|[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s+\d{4})?)\s*([+\-])\s*(\d+)\s*(days?|d|weeks?|w|months?|天|周|个月)\s*$`)
@@ -118,6 +120,22 @@ func plural(n int, w string) string {
 
 func askDate(q string, now time.Time) (Answer, bool) {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if m := reDaysUntilFrom.FindStringSubmatch(q); m != nil {
+		to, ok1 := parseDay(m[1], now)
+		from, ok2 := parseDay(m[2], now)
+		if ok1 && ok2 {
+			n := daysBetween(from, to)
+			return Answer{Kind: Date, Text: fmt.Sprintf("%s until %s", plural(n, "day"), dateText(to)), Copy: strconv.Itoa(n)}, true
+		}
+	}
+	if m := reDaysBetween.FindStringSubmatch(q); m != nil {
+		from, ok1 := parseDay(m[1], now)
+		to, ok2 := parseDay(m[2], now)
+		if ok1 && ok2 {
+			n := daysBetween(from, to)
+			return Answer{Kind: Date, Text: fmt.Sprintf("%s between %s and %s", plural(n, "day"), dateText(from), dateText(to)), Copy: strconv.Itoa(n)}, true
+		}
+	}
 	if m := reDaysUntil.FindStringSubmatch(q); m != nil {
 		if d, ok := parseDay(m[1], now); ok {
 			n := daysBetween(today, d)

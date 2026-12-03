@@ -91,4 +91,12 @@ var firstPartyPlugins = []Plugin{
 			PrimaryView: "builtin:trace",
 		},
 	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "bg-tasks", Name: "Background Tasks", Description: "Monitor, inspect deliverables, or cancel non-blocking background workers",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris",
+			PrimaryView: "builtin:tasks",
+		},
+	},
 }

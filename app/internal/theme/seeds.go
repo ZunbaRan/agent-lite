@@ -45,7 +45,7 @@ func CanonicalSeed(name string) string {
 		switch n {
 		case "builtin:apps":
 			return SeedTeal
-		case "builtin:skills":
+		case "builtin:skills", "builtin:tasks":
 			return SeedIris
 		case "builtin:mcp", "builtin:settings":
 			return SeedSlate

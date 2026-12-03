@@ -313,7 +313,12 @@ func (s *Shell) trayMenu() *mygo.Menu {
 		mygo.Separator(),
 	}
 	items = append(items, cards...)
+	bgLabel := "Background Tasks"
+	if n := s.runningBGCount(); n > 0 {
+		bgLabel = fmt.Sprintf("Background Tasks (%d running)", n)
+	}
 	return mygo.NewMenu(append(items, []*mygo.MenuItem{
+		{Label: bgLabel, Click: func(*mygo.MenuItem, *mygo.Window) { s.openFragment("builtin:tasks", nil, "tray") }},
 		{Label: "Clipboard History", Click: func(*mygo.MenuItem, *mygo.Window) { s.openFragment("clip:history", nil, "tray") }},
 		{Label: pauseLabel, Click: func(*mygo.MenuItem, *mygo.Window) { s.setClipPaused(!paused, time.Hour) }},
 		mygo.Separator(),
@@ -481,13 +486,14 @@ func (s *Shell) ballView(c *ui.Context) {
 	c.Root().Background(ui.Transparent)
 	now := s.data.Now()
 	running := s.data.Timers.Running()
+	bgRun := s.runningBGCount()
 	if len(running) > 0 {
 		c.After(time.Second)
 	}
 	ui.Box(c).Fill().Children(func() {
-		activeCookie := s.chat.running || len(running) > 0
+		activeCookie := s.chat.running || len(running) > 0 || bgRun > 0
 		cookieSeed := theme.Seed(theme.SeedIris)
-		if !s.chat.running && len(running) > 0 {
+		if !s.chat.running && bgRun == 0 && len(running) > 0 {
 			cookieSeed = theme.Seed(theme.SeedTerracotta)
 		}
 		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).Label("Open Agent Lite. Hover for more · Drag to move").
@@ -612,10 +618,19 @@ func (s *Shell) ballView(c *ui.Context) {
 				gap = 7
 			}
 			ui.Box(c.Key("mark")).Margin(ui.Auto).Children(func() {
-				theme.MarkGap(c, 8, orb.AnimateTo("gap", gap, curve(curveSpring, 400)), s.chat.running, now)
+				theme.MarkGap(c, 8, orb.AnimateTo("gap", gap, curve(curveSpring, 400)), s.chat.running || bgRun > 0, now)
 			})
-			if s.chat.running {
+			if s.chat.running || bgRun > 0 {
 				c.After(33 * time.Millisecond)
+			}
+			if bgRun > 0 {
+				iris := theme.Seed(theme.SeedIris)
+				bgb := ui.Box(c.Key("bgbadge")).Absolute().Top(-3).Left(-3).MinWidth(22).Height(22).Radius(11).Padding(0, 6).
+					Background(iris.Primary).Border(3, ui.Hex("#1D1B22")).Tooltip(fmt.Sprintf("%d background task(s) running", bgRun))
+				s.enter(c, bgb, fmt.Sprint("b:bg:", bgRun), posePopIn, ui.Pose{}, curve(curveSpring, 500))
+				bgb.Children(func() {
+					ui.Text(c, fmt.Sprint(bgRun)).FontSize(11).FontWeight(800).FontFeatures("tnum").TextColor(iris.OnPrimary).Margin(ui.Auto)
+				})
 			}
 			if n := s.badgeCount(); n > 0 {
 				b := ui.Box(c.Key("badge")).Absolute().Top(-3).Right(-3).MinWidth(22).Height(22).Radius(11).Padding(0, 6).

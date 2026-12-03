@@ -116,6 +116,7 @@ func (s *Shell) send(text, origin string) {
 	ctx := s.bus.Take(s.data.Now())
 	t := s.traceBegin(text, ctx)
 	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
+	s.markTourSeen()
 	s.settings.recordPrompt(text)
 	s.clearSmartSuggestions(true)
 	s.chat.input, s.chat.hasAnswer = "", false

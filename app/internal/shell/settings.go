@@ -41,6 +41,7 @@ type Settings struct {
 	DisabledApps   []string          `json:"disabled_apps,omitempty"`
 	SmartSuggest   *bool             `json:"smart_suggest,omitempty"` // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
 	RecentPrompts  []string          `json:"recent_prompts,omitempty"`
+	TourSeen       bool              `json:"tour_seen,omitempty"` // proactive first-run guided demo dismissed/completed
 	Onboarded      bool              `json:"onboarded"`
 	// Usage counts, for the ranker's recent and discovery slots.
 	Used   map[string]int `json:"used"`

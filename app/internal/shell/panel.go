@@ -243,13 +243,49 @@ func (s *Shell) messages(c *ui.Context) {
 		})
 	}).Grow(1).Padding(8, 18, 16, 18).Gap(14).Justify(ui.End).Children(func() {
 		if len(msgs) == 0 {
-			ui.Column(c).Margin(ui.Auto).Padding(16, 20, 12, 20).Gap(12).AlignItems(ui.Center).Children(func() {
-				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
+			iris := theme.Seed(theme.SeedIris)
+			ui.Column(c).Margin(ui.Auto).Padding(10, 8, 8, 8).Gap(12).AlignItems(ui.Center).Children(func() {
+				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 16, false, c.Now()) })
 				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
-				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
-				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 150*time.Millisecond))
-				sub := ui.Text(c.Key("esub"), "Pick a piece below, or type what you need.").TextColor(theme.Ink3).TextAlign(ui.Center)
-				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 600), 300*time.Millisecond))
+				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(30).FontWeight(800).LetterSpacing(-1.0).LineHeight(1).TextAlign(ui.Center)
+				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 120*time.Millisecond))
+				sub := ui.Text(c.Key("esub"), "你的轻量桌面伙伴 · 管待办、画图表、也能一句话造小应用").FontSize(12).TextColor(theme.Ink2).TextAlign(ui.Center)
+				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 500), 220*time.Millisecond))
+
+				// Proactive 1-click guided demo hero CTA.
+				cta := ui.Row(c.Key("tour-cta")).Padding(9, 18).Radius(999).Background(iris.Primary).Gap(7).AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("体验 10 秒互动演示")
+				if cta.Hovered() {
+					cta.Opacity(0.92)
+				}
+				if cta.Children(func() {
+					ui.Icon(c, iconSpark).FontSize(13).TextColor(iris.OnPrimary)
+					ui.Text(c, "体验 10 秒互动演示").FontSize(13).FontWeight(750).TextColor(iris.OnPrimary).NoWrap()
+				}).Clicked() {
+					s.startGuidedDemo()
+				}
+
+				// 3 compact interactive demo cards so users immediately see what Agent Lite can do.
+				ui.Row(c.Key("tour-grid")).Gap(8).FillWidth().Children(func() {
+					demoTile := func(key, title, desc, seedName string, fn func()) {
+						sd := theme.Seed(seedName)
+						tile := ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(10, 10).Gap(4).
+							Radius(15).Background(theme.Paper2).Border(1, theme.Line).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(title)
+						if tile.Hovered() {
+							tile.Background(iris.Container).Border(1, iris.Primary.Alpha(0.3))
+						}
+						if tile.Children(func() {
+							kit.CloverIcon(c, "ico", sd, iconSpark, 24)
+							ui.Text(c, title).FontSize(12).FontWeight(750).TextColor(theme.Ink).SingleLine()
+							ui.Text(c, desc).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+						}).Clicked() {
+							fn()
+						}
+					}
+					demoTile("d-work", "桌面工作台", "展开今日卡片", theme.SeedTeal, s.demoWorkspace)
+					demoTile("d-ui", "交互图表", "图表可 Pin 桌面", theme.SeedIris, s.demoInteractiveCard)
+					demoTile("d-app", "一句话造 App", "现场生成小应用", theme.SeedMoss, s.demoBuildL2App)
+				})
 			})
 		}
 	})

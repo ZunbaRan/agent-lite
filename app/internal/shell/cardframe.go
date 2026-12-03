@@ -22,8 +22,10 @@ import (
 // Tidy.
 func cardSize(id string) (int, int) {
 	switch id {
-	case "todo:list", "builtin:catalog":
+	case "todo:list":
 		return 300, 440
+	case "builtin:catalog":
+		return 364, 520
 	case "note:list", "snippet:list":
 		return 300, 400
 	case "reminder:list":
@@ -85,6 +87,9 @@ func (f *fragment) seed() theme.SeedPalette {
 	if f.pinnedCard != nil && f.pinnedCard.Tone != "" {
 		return theme.Seed(f.pinnedCard.Tone)
 	}
+	if f.id == "builtin:catalog" {
+		return theme.Seed(theme.SeedIris)
+	}
 	if p, ok := f.s.plugins.ByView(f.id); ok && !p.Builtin && p.Manifest.Tone != "" {
 		return theme.Seed(p.Manifest.Tone)
 	}
@@ -110,6 +115,8 @@ func (f *fragment) glyph() string {
 		return "▦"
 	case "builtin:mcp":
 		return "⚡"
+	case "builtin:catalog":
+		return "✦"
 	case "builtin:skills":
 		return "✦"
 	case "builtin:settings":
@@ -125,7 +132,7 @@ func (f *fragment) glyph() string {
 // V6 Hero-only top-right organic corner wash (strictly limited to hero status
 // cards and active running timers).
 func (f *fragment) hasHeroWash() bool {
-	if f.id == "today:brief" {
+	if f.id == "today:brief" || f.id == "builtin:catalog" {
 		return true
 	}
 	if f.id == "timer:list" && len(f.s.data.Timers.Running()) > 0 {

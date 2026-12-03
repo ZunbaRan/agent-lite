@@ -547,3 +547,43 @@ func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
 		t.Fatalf("reply card vanished after activity bubbles pruned: %q", tt.Texts())
 	}
 }
+
+func TestCatalogExpressiveRedesignAndGuidedDemo(t *testing.T) {
+	e := newEnv(t)
+
+	// 1. Fresh Lite view proactively shows the first-open welcome bubble.
+	lt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 640)
+	settle(lt)
+	if !lt.HasText("体验 10 秒互动演示") || !lt.HasText("浏览全部能力") {
+		t.Fatalf("expected proactive first-open welcome bubble in LiteView: %q", lt.Texts())
+	}
+
+	// 2. Everything (builtin:catalog) renders V6 Hero strip, ConnectedGroup filters,
+	// quick demos, and Option B Clover capability cards.
+	cat := e.s.openFragment("builtin:catalog", nil, "user")
+	ct := ui.NewTester(cat.view, 364, 520)
+	settle(ct)
+	for _, want := range []string{"互动演示", "全部", "打开应用", "让 Agent 执行", "工作台", "交互图表", "造个 App"} {
+		if !ct.HasText(want) {
+			t.Fatalf("redesigned Everything catalog missing %q; texts=%q", want, ct.Texts())
+		}
+	}
+
+	// 3. Triggering the 10-second Guided Demo marks TourSeen, opens persistent Chat
+	// with the live Interactive UI showcase card, and opens Today + Todos on desktop.
+	e.s.startGuidedDemo()
+	if !e.s.Settings().TourSeen {
+		t.Fatalf("expected TourSeen=true after startGuidedDemo")
+	}
+	if !e.s.panelShowing() {
+		t.Fatalf("expected main Chat panel open after startGuidedDemo")
+	}
+	if e.s.frags.byID("today:brief") == nil || e.s.frags.byID("todo:list") == nil {
+		t.Fatalf("expected Today and Todos cards opened by startGuidedDemo")
+	}
+	pt := ui.NewTester(e.s.PanelView, panelW, 900)
+	settle(pt)
+	if !pt.HasText("Agent Lite 交互能力演示") || !pt.HasText("Pin to desktop") {
+		t.Fatalf("expected live Interactive UI showcase card in Chat: %q", pt.Texts())
+	}
+}

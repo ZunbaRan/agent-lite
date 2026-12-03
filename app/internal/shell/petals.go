@@ -83,8 +83,10 @@ func (s *Shell) watchBallHover() {
 			return
 		}
 		s.hidePetals()
-		s.hideLite()
-		s.hidePanel()
+		if !s.chat.running && !s.pendingConfirm() {
+			s.hideLite()
+		}
+		// Main Chat panel behaves like a persistent App card: never auto-hide on desktop click.
 		s.collapseDock()
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { stopOutside() })
@@ -108,7 +110,7 @@ func ptInRect(p mygo.Point, r rect) bool {
 // pointInOwnWindow reports whether screen point pt lands inside any
 // currently visible Agent Lite window.
 func (s *Shell) pointInOwnWindow(pt mygo.Point) bool {
-	wins := []*mygo.Window{s.panel, s.chipsWin, s.lite.win, s.petals, s.ball, s.dock, s.shelf, s.manage, s.hintW}
+	wins := []*mygo.Window{s.panel, s.chipsWin, s.lite.win, s.petals, s.ball, s.dock, s.shelf, s.manage, s.hintW, s.board.win, s.side.win}
 	for _, w := range s.pileWs {
 		wins = append(wins, w)
 	}
@@ -136,8 +138,10 @@ func (s *Shell) pollBallHover() {
 	down := macos.LeftMouseDown()
 	if down && !s.mouseWasDown && !s.pointInOwnWindow(pt) {
 		s.hidePetals()
-		s.hideLite()
-		s.hidePanel()
+		if !s.chat.running && !s.pendingConfirm() {
+			s.hideLite()
+		}
+		// Main Chat panel stays open until explicitly closed or stowed by the user.
 		s.collapseDock()
 	}
 	s.mouseWasDown = down

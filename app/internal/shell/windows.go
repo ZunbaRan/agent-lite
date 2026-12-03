@@ -122,6 +122,7 @@ func (s *Shell) showPanel(source string) {
 	}
 	s.focusInput = true
 	s.panel.Show()
+	macos.SetFloatLayer(s.panel.NativeHandle())
 	s.panel.Invalidate()
 	if !wasOpen {
 		for i, ch := range s.chat.chips {

@@ -125,44 +125,159 @@ func (f *fragment) input(c *ui.Context, key string, v *string, placeholder, labe
 
 func (f *fragment) catalog(c *ui.Context) {
 	s := f.s
+	iris := theme.Seed(theme.SeedIris)
+
+	// Count total capabilities and apps for the Hero overview strip.
+	totalCaps := 0
+	for _, cp := range s.reg.All() {
+		if len(cp.Needs) == 0 {
+			totalCaps++
+		}
+	}
+	totalApps := 0
+	if s.plugins != nil {
+		totalApps = len(s.plugins.All())
+	}
+
+	// V6 Hero Overview Strip + 1-click Guided Demo CTA.
+	ui.Row(c.Key("cat-hero")).Padding(10, 12).Gap(10).Radius(16).Background(iris.Container).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, fmt.Sprintf("%d 项能力 · %d 个桌面应用", totalCaps, totalApps)).Font(theme.Display).FontSize(13).FontWeight(800).TextColor(iris.OnContainer).SingleLine()
+			ui.Text(c, "点任意能力立即运行，或一键看 10 秒互动演示").FontSize(11).TextColor(iris.OnContainer).Opacity(0.82).SingleLine()
+		})
+		demoBtn := ui.Row(c.Key("cat-demo")).Padding(6, 12).Radius(999).Background(iris.Primary).Gap(5).AlignItems(ui.Center).
+			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("互动演示")
+		if demoBtn.Hovered() {
+			demoBtn.Opacity(0.9)
+		}
+		if demoBtn.Children(func() {
+			ui.Icon(c, iconSpark).FontSize(11).TextColor(iris.OnPrimary)
+			ui.Text(c, "互动演示").FontSize(11.5).FontWeight(750).TextColor(iris.OnPrimary).NoWrap()
+		}).Clicked() {
+			s.startGuidedDemo()
+		}
+	})
+
+	// M3 Expressive ConnectedGroup filter tabs (All / Apps / Actions).
+	tabsSeed(c, "cat-tabs", iris, &f.filter, "全部", "打开应用", "让 Agent 执行")
+
 	f.input(c, "q", &f.query, "Search what I can do", "Search capabilities")
-	groups := []struct{ app, name string }{{"todo", "Todos"}, {"note", "Notes"}, {"reminder", "Reminders"}, {"timer", "Timers"},
-		{"clip", "Clipboard"}, {"snippet", "Snippets"}, {"today", "Today"}, {"text", "Text"}, {"builtin", "Agent Lite"}}
+
+	// Quick Live Showcase pills when browsing unfiltered.
+	if strings.TrimSpace(f.query) == "" && f.filter == 0 {
+		ui.Row(c.Key("cat-quick")).Gap(6).Children(func() {
+			quickDemo := func(key, title, sub string, seedName string, fn func()) {
+				sd := theme.Seed(seedName)
+				tile := ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(8, 9).Gap(3).
+					Radius(14).Background(theme.Paper2).Border(1, theme.Line).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(title)
+				if tile.Hovered() {
+					tile.Background(iris.Container).Border(1, iris.Primary.Alpha(0.3))
+				}
+				if tile.Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						kit.CloverIcon(c, "ico", sd, iconSpark, 20)
+						ui.Text(c, title).FontSize(11.5).FontWeight(750).TextColor(theme.Ink).SingleLine()
+					})
+					ui.Text(c, sub).FontSize(10).TextColor(theme.Ink3).SingleLine()
+				}).Clicked() {
+					fn()
+				}
+			}
+			quickDemo("q-desk", "工作台", "铺开 3 张卡片", theme.SeedTeal, s.demoWorkspace)
+			quickDemo("q-chart", "交互图表", "图表+滑块演示", theme.SeedIris, s.demoInteractiveCard)
+			quickDemo("q-l2", "造个 App", "一句话建应用", theme.SeedMoss, s.demoBuildL2App)
+		})
+	}
+
+	type catGroup struct {
+		app  string
+		name string
+		seed string
+	}
+	groups := []catGroup{
+		{"today", "Today", theme.SeedTeal},
+		{"todo", "Todos", theme.SeedTerracotta},
+		{"note", "Notes", theme.SeedOchre},
+		{"reminder", "Reminders", theme.SeedIris},
+		{"timer", "Focus Timer", theme.SeedTerracotta},
+		{"clip", "Clipboard", theme.SeedRose},
+		{"snippet", "Snippets", theme.SeedRose},
+		{"text", "Writing & Quick Tools", theme.SeedMoss},
+		{"builtin", "Agent Lite System", theme.SeedSlate},
+	}
+	// Also append any custom L2 apps dynamically so self-built apps appear in Everything.
+	if s.plugins != nil {
+		for _, p := range s.plugins.All() {
+			if p.Builtin {
+				continue
+			}
+			sd := p.Manifest.Tone
+			if sd == "" {
+				sd = theme.SeedMoss
+			}
+			groups = append(groups, catGroup{app: p.Manifest.ID, name: p.Manifest.Name, seed: sd})
+		}
+	}
+
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
+		ui.Column(c).Gap(6).Padding(2, 0, 6, 0).Children(func() {
+			shown := 0
 			for _, g := range groups {
 				var caps []capability.Capability
 				for _, cp := range s.reg.All() {
-					if cp.App == g.app && len(cp.Needs) == 0 && apps.Matches(cp.Label+" "+cp.When, f.query) {
-						caps = append(caps, cp)
+					if cp.App != g.app || len(cp.Needs) > 0 {
+						continue
 					}
+					if f.filter == 1 && cp.Kind != capability.Open {
+						continue
+					}
+					if f.filter == 2 && cp.Kind != capability.Ask {
+						continue
+					}
+					if !apps.Matches(cp.Label+" "+cp.When+" "+g.name, f.query) {
+						continue
+					}
+					caps = append(caps, cp)
 				}
 				if len(caps) == 0 {
 					continue
 				}
-				tone := toneOf(g.app + ":")
+				shown += len(caps)
+				gSeed := theme.Seed(g.seed)
 				ui.Row(c.Key("g"+g.app)).Gap(7).AlignItems(ui.Center).Margin(6, 0, 2, 0).Children(func() {
-					ui.Box(c).Size(10, 10).Radius(3).Background(tone.Fill)
+					ui.Box(c).Size(8, 8).Radius(4).Background(gSeed.Primary)
 					lab(c, g.name)
+					ui.Spacer(c)
+					ui.Text(c, fmt.Sprint(len(caps))).Font(mono).FontSize(10).FontWeight(700).TextColor(theme.Ink3)
 				})
 				for _, cp := range caps {
 					cp := cp
-					r := ui.Row(c.Key(cp.ID)).Gap(9).Padding(6, 10).Margin(0, -6).MinHeight(34).Radius(12).AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).Label(cp.Label).Role(ui.RoleButton)
+					r := ui.Row(c.Key(cp.ID)).Gap(10).Padding(8, 10).Radius(14).Background(theme.Paper2).
+						Border(1, theme.Line).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(cp.Label).Role(ui.RoleButton)
 					to := ui.Pose{}
+					// V6 Option B: hover stays locked to host Iris seed; only 26px left Clover shows App Seed.
 					if r.Hovered() {
-						r.Background(theme.Paper2)
-						to = ui.Pose{X: 4}
+						r.Background(iris.Container).Border(1, iris.Primary.Alpha(0.28))
+						to = ui.Pose{X: 3}
 					}
 					r.AnimatePose(to, curve(curveSpring, 450))
 					if r.Children(func() {
-						icon, kind := iconWindow, "Opens"
+						icon, kind := iconWindow, "Open"
+						badgeBg, badgeFg := theme.Paper, theme.Ink2
 						if cp.Kind == capability.Ask {
-							icon, kind = iconSpark, "Asks"
+							icon, kind = iconSpark, "Ask"
+							badgeBg, badgeFg = iris.Container, iris.OnContainer
 						}
-						ui.Icon(c, icon).FontSize(14).TextColor(theme.Ink)
-						ui.Text(c, cp.Label).Grow(1).SingleLine()
-						ui.Text(c, kind).FontSize(11).TextColor(theme.Ink3)
+						kit.CloverIcon(c, "ico", gSeed, icon, 26)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							ui.Text(c, cp.Label).FontSize(13).FontWeight(650).TextColor(theme.Ink).SingleLine()
+							if strings.TrimSpace(cp.When) != "" {
+								ui.Text(c, cp.When).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+							}
+						})
+						ui.Box(c.Key("tag")).Padding(2, 8).Radius(999).Background(badgeBg).Children(func() {
+							ui.Text(c, kind).FontSize(10).FontWeight(700).TextColor(badgeFg).NoWrap()
+						})
 					}).Clicked() {
 						ch, err := s.reg.Chip(cp.ID, "", nil, "catalog")
 						if err == nil {
@@ -170,6 +285,9 @@ func (f *fragment) catalog(c *ui.Context) {
 						}
 					}
 				}
+			}
+			if shown == 0 {
+				emptyState(c, "没有找到匹配的能力。")
 			}
 		})
 	})

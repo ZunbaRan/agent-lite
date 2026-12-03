@@ -114,6 +114,7 @@ type fragments struct {
 	pileAt     map[string]mygo.Point // By group: where the user dragged a pile
 	mode       string                // the arrangement of the last layout
 	pileW      map[string]int        // pile labels' widths
+	pileKey    map[string]string     // last rendered "name:multi" signature per pile (triggers unclipped re-measure)
 	pileMoving bool                  // we move a pile label, not the user
 }
 

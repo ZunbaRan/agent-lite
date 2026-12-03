@@ -42,10 +42,26 @@ func (s *Shell) updatePiles() {
 		if w == nil {
 			w = mygo.NewWindow(mygo.WindowOptions{
 				Title: "Agent Lite Pile", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-				DisableShadow: true, DisableResize: true, Width: 320, Height: 26 + 2*pilePad, Content: ui.View(func(c *ui.Context) { s.pileView(c, g) }),
+				DisableShadow: true, DisableResize: true, Width: 420, Height: 26 + 2*pilePad, Content: ui.View(func(c *ui.Context) { s.pileView(c, g) }),
 			})
 			w.OnMove(func() { s.pileMoved(g) })
 			s.pileWs[g] = w
+		}
+		// Whenever a pile's label signature changes (e.g., 1→2 cards adds the
+		// "Next" button or a group is renamed), open the window wide enough to
+		// measure the true unclipped pill width before shrinking to fit.
+		grp := s.groupByID(g)
+		cards := s.pileCards(g)
+		sig := fmt.Sprintf("%s:%v:%d", grp.Name, len(cards) > 1, len(cards)/10)
+		if s.frags.pileKey == nil {
+			s.frags.pileKey = map[string]string{}
+		}
+		if s.frags.pileKey[g] != sig {
+			s.frags.pileKey[g] = sig
+			if s.frags.pileW == nil {
+				s.frags.pileW = map[string]int{}
+			}
+			s.frags.pileW[g] = 420
 		}
 		s.placePile(g)
 		w.ShowInactive()
@@ -138,12 +154,15 @@ func (s *Shell) pileView(c *ui.Context, g string) {
 			s.restoreGroupSizes(g)
 		}
 	})
-	if w := int(p.LayoutBounds().W + 0.5); w > 0 && w != s.frags.pileW[g] {
-		if s.frags.pileW == nil {
-			s.frags.pileW = map[string]int{}
+	if w := int(p.LayoutBounds().W + 0.5); w > 0 {
+		want := w + 2 // tiny 2px safety cushion against subpixel rounding clip
+		if want != s.frags.pileW[g] {
+			if s.frags.pileW == nil {
+				s.frags.pileW = map[string]int{}
+			}
+			s.frags.pileW[g] = want
+			go mygo.RunOnMain(func() { s.placePile(g) })
 		}
-		s.frags.pileW[g] = w
-		go mygo.RunOnMain(func() { s.placePile(g) })
 	}
 }
 

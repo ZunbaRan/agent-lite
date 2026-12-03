@@ -638,6 +638,31 @@ func (s *Shell) restoreGroupSizes(g string) {
 	}
 	slices.SortStableFunc(cards, func(x, y *fragment) int { return x.z - y.z })
 	a := s.cardArea()
+	mode := s.settings.get().Arrange
+	if mode == "group" {
+		// Anchor any other active piles where they currently sit so they never
+		// slide onto the space where group g's cards are expanding, and shift
+		// rightEdge left of any other group's already-expanded loose cards.
+		for og, pt := range s.frags.tops {
+			if og == g {
+				continue
+			}
+			if s.frags.pileAt == nil {
+				s.frags.pileAt = map[string]mygo.Point{}
+			}
+			if _, ok := s.frags.pileAt[og]; !ok {
+				s.frags.pileAt[og] = pt
+			}
+		}
+		for _, o := range s.frags.open {
+			if s.groupOf(o) == g || o.loose == nil || !s.showing(o) {
+				continue
+			}
+			if o.loose.X < a.right && o.loose.X-cardGap >= a.work.X+280 {
+				a.right = min(a.right, o.loose.X)
+			}
+		}
+	}
 	items := make([]sizedCard, 0, len(cards))
 	for _, f := range cards {
 		w, h := s.ownCardSize(f, a.work)
@@ -645,7 +670,6 @@ func (s *Shell) restoreGroupSizes(g string) {
 	}
 	frames := flowOriginalLayout(a, items)
 
-	mode := s.settings.get().Arrange
 	if mode == "group" {
 		for _, f := range cards {
 			if r, ok := frames[f.inst]; ok {
@@ -711,6 +735,9 @@ func (s *Shell) setArrange(mode string) {
 		if mode == "group" {
 			f.loose = nil
 		}
+	}
+	if mode == "group" {
+		s.frags.pileAt = nil
 	}
 	s.frags.allStowed = false
 	s.settings.update(func(x *Settings) { x.Arrange = mode })

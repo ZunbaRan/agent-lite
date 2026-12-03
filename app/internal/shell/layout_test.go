@@ -220,4 +220,17 @@ func TestRememberUserSizeAndRestoreGroupOriginalSizes(t *testing.T) {
 	if overlap(*todo.loose, *note.loose) {
 		t.Errorf("restored group cards should not overlap: %+v vs %+v", *todo.loose, *note.loose)
 	}
+	// Other active piles must stay anchored where they were instead of jumping
+	// onto the freshly restored group's column.
+	if _, anchored := e.s.frags.pileAt["tools"]; !anchored {
+		t.Errorf("expected remaining tools pile to be anchored in place when personal restores")
+	}
+	// Restoring tools next must place timer cleanly to the left of personal's loose cards without overlap.
+	e.s.restoreGroupSizes("tools")
+	if timer.loose == nil {
+		t.Fatalf("expected timer to expand after restoreGroupSizes(tools)")
+	}
+	if overlap(*timer.loose, *todo.loose) || overlap(*timer.loose, *note.loose) {
+		t.Errorf("restored tools card overlaps personal loose cards: timer=%+v todo=%+v note=%+v", *timer.loose, *todo.loose, *note.loose)
+	}
 }

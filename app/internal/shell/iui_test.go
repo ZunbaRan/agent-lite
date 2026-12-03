@@ -139,3 +139,75 @@ func TestInteractiveUIv2BlocksAndPinToDesktop(t *testing.T) {
 		t.Errorf("local Interactive UI actions must not trigger model prompts, got %d", len(e.fake.Prompts))
 	}
 }
+
+func TestInteractiveUIChartClampSingleSeedAndFooterPin(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+
+	// 1. Inline chat charts clamp tall heights to keep header + Pin visible;
+	// pinned desktop charts allow taller heights up to 220px.
+	if got := chartPlotHeight(200, true); got != 152 {
+		t.Errorf("chartPlotHeight(200, inChat=true) = %v, want 152", got)
+	}
+	if got := chartPlotHeight(0, true); got != 140 {
+		t.Errorf("chartPlotHeight(0, inChat=true) = %v, want 140", got)
+	}
+	if got := chartPlotHeight(200, false); got != 200 {
+		t.Errorf("chartPlotHeight(200, inChat=false) = %v, want 200", got)
+	}
+	if got := chartPlotHeight(320, false); got != 220 {
+		t.Errorf("chartPlotHeight(320, inChat=false) = %v, want 220", got)
+	}
+
+	// 2. Non-semantic KPI tones lock onto the card's single V6 Seed; semantic tones stay intact.
+	seed := theme.Seed("terracotta")
+	for _, tone := range []string{"", "teal", "slate", "terracotta"} {
+		bg, fg := kpiDeltaColors(tone, seed)
+		if bg != seed.Container || fg != seed.OnContainer {
+			t.Errorf("kpiDeltaColors(%q) = (%v,%v), want card seed (%v,%v)", tone, bg, fg, seed.Container, seed.OnContainer)
+		}
+	}
+	if bg, fg := kpiDeltaColors("warn", seed); bg != theme.WaitBg || fg != theme.WaitFg {
+		t.Errorf("kpiDeltaColors(warn) did not preserve semantic wait colors")
+	}
+	if bg, fg := kpiDeltaColors("danger", seed); bg != theme.ErrBg || fg != theme.ErrFg {
+		t.Errorf("kpiDeltaColors(danger) did not preserve semantic err colors")
+	}
+
+	// 3. Tall chart cards expose a bottom-footer "Pin to desktop" button that pins the card.
+	e := newEnv(t)
+	e.s.showCard(card.Card{
+		Title: "本周咖啡消费",
+		Tone:  "terracotta",
+		Blocks: []card.Block{
+			{Type: "kpi_grid", KPIs: []card.KPI{
+				{Label: "本周总消费", Value: "¥175", Delta: "5 笔", Tone: "terracotta"},
+				{Label: "日均消费", Value: "¥35", Delta: "5 天", Tone: "teal"},
+			}},
+			{Type: "chart", Chart: &card.ChartSpec{
+				Kind:   "bar",
+				Labels: []string{"周一", "周二", "周三"},
+				Series: []card.ChartSeries{{Name: "消费", Tone: "terracotta", Values: []float64{32, 28, 38}}},
+				Unit:   "元",
+				Height: 200,
+			}},
+		},
+	})
+	tt := ui.NewTester(e.s.PanelView, panelW, 640)
+	settle(tt)
+	if !tt.HasText("Pin to desktop") {
+		t.Fatalf("expected footer 'Pin to desktop' button on chart card; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Pin to desktop"); err != nil {
+		t.Fatalf("click footer Pin to desktop: %v", err)
+	}
+	tt.Frame()
+	pinnedCount := 0
+	for _, f := range e.s.frags.open {
+		if f.pinnedCard != nil {
+			pinnedCount++
+		}
+	}
+	if pinnedCount != 1 {
+		t.Fatalf("expected 1 pinned fragment after clicking footer Pin to desktop, got %d", pinnedCount)
+	}
+}

@@ -425,15 +425,26 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 				pinBtn()
 			})
 		}
-		s.cardBlocksView(c, cd)
+		s.cardBlocksView(c, cd, true)
 		var rest []card.Action
 		for _, a := range cd.Actions {
 			if a.Kind != "copy" {
 				rest = append(rest, a)
 			}
 		}
-		if len(rest) > 0 || (cd.Undo != nil && !cd.Faded) {
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+		showFooterPin := cd.CanPin() && hasTallCardBlocks(cd)
+		if len(rest) > 0 || (cd.Undo != nil && !cd.Faded) || showFooterPin {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+				if showFooterPin {
+					lbl := "Pin to desktop"
+					if pinned {
+						lbl = "Pinned"
+					}
+					if mini(c, "pin-footer", lbl) {
+						s.pinCard(cd)
+					}
+					ui.Spacer(c)
+				}
 				for i, a := range rest {
 					a := a
 					if btnEl(c.Key(i), a.Label, btnGhost, true).Clicked() {
@@ -446,6 +457,19 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 			})
 		}
 	})
+}
+
+func hasTallCardBlocks(cd *card.Card) bool {
+	if len(cd.Blocks) > 1 {
+		return true
+	}
+	for _, b := range cd.Blocks {
+		switch b.Type {
+		case "chart", "compare", "timeline", "tabs", "checklist", "simulator":
+			return true
+		}
+	}
+	return false
 }
 
 // confirmView is the prototype's confirm card: what will change, Cancel

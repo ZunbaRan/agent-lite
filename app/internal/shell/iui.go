@@ -16,9 +16,12 @@ import (
 )
 
 // cardBlocksView renders every block of an Interactive UI v2 card (both
-// inside chat messages and when pinned onto the desktop).
-func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card) {
+// inside chat messages when inChat=true, and when pinned onto the desktop).
+// All blocks inherit a single V6 HCT Seed derived from cd.Tone so dynamic
+// agent cards stay visually disciplined and never drift into rainbow chrome.
+func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card, inChat bool) {
 	st := cd.EnsureState()
+	seed := theme.Seed(cd.Tone)
 	for i, b := range cd.Blocks {
 		b := b
 		switch b.Type {
@@ -31,9 +34,9 @@ func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card) {
 					ui.Row(c.Key(j)).Gap(10).AlignItems(ui.Baseline).Children(func() {
 						if it.Meta != "" {
 							ui.Text(c, it.Meta).Font(theme.Display).FontWeight(700).FontSize(12).
-								Background(theme.Sun).TextColor(theme.PureInk).Radius(6).Padding(0, 6).FontFeatures("tnum")
+								Background(seed.Container).TextColor(seed.OnContainer).Radius(6).Padding(0, 6).FontFeatures("tnum")
 						} else {
-							ui.Box(c).Size(8, 8).Radius(2).Background(theme.Sun).Rotate(45)
+							ui.Box(c).Size(8, 8).Radius(2).Background(seed.Primary).Rotate(45)
 						}
 						ui.Text(c, it.Title).Grow(1)
 					})
@@ -51,36 +54,83 @@ func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card) {
 			})
 
 		case "kpi_grid":
-			s.renderKPIGrid(c.Key(i), b.KPIs)
+			s.renderKPIGrid(c.Key(i), b.KPIs, seed)
 
 		case "chart":
 			if b.Chart != nil {
-				s.renderChartBlock(c.Key(i), b.Chart)
+				s.renderChartBlock(c.Key(i), b.Chart, seed, inChat)
 			}
 
 		case "compare":
 			if b.Compare != nil {
-				s.renderCompareBlock(c.Key(i), b.Compare)
+				s.renderCompareBlock(c.Key(i), b.Compare, seed)
 			}
 
 		case "timeline":
-			s.renderTimelineBlock(c.Key(i), b.Steps)
+			s.renderTimelineBlock(c.Key(i), b.Steps, seed)
 
 		case "tabs":
-			s.renderTabsBlock(c.Key(i), i, b.Tabs, st)
+			s.renderTabsBlock(c.Key(i), i, b.Tabs, st, seed)
 
 		case "checklist":
-			s.renderChecklistBlock(c.Key(i), i, b.Checks, st)
+			s.renderChecklistBlock(c.Key(i), i, b.Checks, st, seed)
 
 		case "simulator":
 			if b.Sim != nil {
-				s.renderSimulatorBlock(c.Key(i), i, b.Sim, st)
+				s.renderSimulatorBlock(c.Key(i), i, b.Sim, st, seed)
 			}
 		}
 	}
 }
 
-func (s *Shell) renderKPIGrid(c *ui.Context, kpis []card.KPI) {
+// kpiDeltaColors resolves a KPI delta pill's background/foreground colors.
+// Only semantic status tones (ok/warn/danger/neutral) override the card's V6
+// single Seed; arbitrary per-KPI color names inherit the card Seed so models
+// cannot produce multi-color rainbow KPI rows inside one card.
+func kpiDeltaColors(tone string, seed theme.SeedPalette) (bg, fg ui.Color) {
+	switch strings.ToLower(strings.TrimSpace(tone)) {
+	case "ok":
+		return theme.OkBg, theme.OkFg
+	case "warn":
+		return theme.WaitBg, theme.WaitFg
+	case "danger":
+		return theme.ErrBg, theme.ErrFg
+	case "neutral":
+		return theme.Paper3, theme.Ink2
+	default:
+		return seed.Container, seed.OnContainer
+	}
+}
+
+// chartPlotHeight clamps chart heights so inline chat charts stay compact
+// enough to keep the card header and Pin control visible without scrolling,
+// while pinned desktop cards can expand more generously.
+func chartPlotHeight(requested float32, inChat bool) float32 {
+	if inChat {
+		if requested <= 0 {
+			return 140
+		}
+		if requested < 116 {
+			return 116
+		}
+		if requested > 152 {
+			return 152
+		}
+		return requested
+	}
+	if requested <= 0 {
+		return 168
+	}
+	if requested < 120 {
+		return 120
+	}
+	if requested > 220 {
+		return 220
+	}
+	return requested
+}
+
+func (s *Shell) renderKPIGrid(c *ui.Context, kpis []card.KPI, seed theme.SeedPalette) {
 	// Lay out in rows of up to 3 tiles so both chat cards and desktop cards stay crisp.
 	const cols = 3
 	ui.Column(c).Gap(7).Children(func() {
@@ -95,15 +145,7 @@ func (s *Shell) renderKPIGrid(c *ui.Context, kpis []card.KPI) {
 						ui.Text(c, k.Value).Font(theme.Display).FontSize(19).FontWeight(800).
 							LetterSpacing(-0.4).FontFeatures("tnum").SingleLine()
 						if k.Delta != "" {
-							bg, fg := theme.OkBg, theme.OkFg
-							switch k.Tone {
-							case "warn":
-								bg, fg = theme.WaitBg, theme.WaitFg
-							case "danger":
-								bg, fg = theme.ErrBg, theme.ErrFg
-							case "neutral":
-								bg, fg = theme.Paper3, theme.Ink2
-							}
+							bg, fg := kpiDeltaColors(k.Tone, seed)
 							ui.Text(c, k.Delta).FontSize(10).FontWeight(700).TextColor(fg).
 								Background(bg).Radius(999).Padding(1, 6).AlignSelf(ui.Start).SingleLine()
 						}
@@ -114,12 +156,16 @@ func (s *Shell) renderKPIGrid(c *ui.Context, kpis []card.KPI) {
 	})
 }
 
-func (s *Shell) renderChartBlock(c *ui.Context, spec *card.ChartSpec) {
-	palette := []ui.Color{theme.Blue, theme.Tomato, theme.Mint, theme.Lilac, theme.Sun, theme.Teal}
-	plotH := spec.Height
-	if plotH <= 0 {
-		plotH = 156
+func (s *Shell) renderChartBlock(c *ui.Context, spec *card.ChartSpec, seed theme.SeedPalette, inChat bool) {
+	// Lead with the card's single Seed; add harmonious V6 Seed primaries only
+	// when multi-series or donut charts genuinely need series differentiation.
+	palette := []ui.Color{seed.Primary}
+	for _, name := range theme.SeedNames {
+		if name != seed.Name {
+			palette = append(palette, theme.Seed(name).Primary)
+		}
 	}
+	plotH := chartPlotHeight(spec.Height, inChat)
 	animDur := 260 * time.Millisecond
 	if s.panel == nil {
 		// Headless UI tests: skip chart transition frames so ui.Tester settles immediately.
@@ -161,10 +207,13 @@ func (s *Shell) renderChartBlock(c *ui.Context, spec *card.ChartSpec) {
 		}
 
 		data := ochart.Data{Labels: spec.Labels}
+		singleSeries := len(spec.Series) <= 1
 		for i, ser := range spec.Series {
 			col := palette[i%len(palette)]
-			if ser.Tone != "" {
-				col = theme.ToneByName(ser.Tone).Fill
+			// Single-series charts stay 100% locked to the card's V6 Seed;
+			// multi-series charts may use per-series Seed tones for clarity.
+			if !singleSeries && ser.Tone != "" {
+				col = theme.Seed(ser.Tone).Primary
 			}
 			id := ser.Name
 			if id == "" {
@@ -188,14 +237,14 @@ func (s *Shell) renderChartBlock(c *ui.Context, spec *card.ChartSpec) {
 	})
 }
 
-func (s *Shell) renderCompareBlock(c *ui.Context, cmp *card.CompareSpec) {
+func (s *Shell) renderCompareBlock(c *ui.Context, cmp *card.CompareSpec, seed theme.SeedPalette) {
 	ui.Column(c).Radius(13).Border(1, theme.Line).Background(theme.Paper2).Clip().Children(func() {
 		// Header row
 		ui.Row(c.Key("hdr")).Padding(7, 10).Gap(8).Background(theme.Paper3).Children(func() {
 			for colIdx, h := range cmp.Headers {
 				txt := ui.Text(c.Key(colIdx), h).FontSize(11).FontWeight(750).Grow(1).Basis(0).SingleLine()
 				if cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol {
-					txt.TextColor(theme.Blue)
+					txt.TextColor(seed.Primary)
 				} else {
 					txt.TextColor(theme.Ink2)
 				}
@@ -224,15 +273,15 @@ func (s *Shell) renderCompareBlock(c *ui.Context, cmp *card.CompareSpec) {
 	})
 }
 
-func (s *Shell) renderTimelineBlock(c *ui.Context, steps []card.TimelineStep) {
+func (s *Shell) renderTimelineBlock(c *ui.Context, steps []card.TimelineStep, seed theme.SeedPalette) {
 	ui.Column(c).Gap(8).Children(func() {
 		for i, st := range steps {
 			dotColor := theme.Line
 			switch st.Status {
 			case "done":
-				dotColor = theme.Mint
+				dotColor = seed.Primary
 			case "active":
-				dotColor = theme.Blue
+				dotColor = seed.Primary
 			default:
 				dotColor = theme.Ink3
 			}
@@ -259,7 +308,7 @@ func (s *Shell) renderTimelineBlock(c *ui.Context, steps []card.TimelineStep) {
 	})
 }
 
-func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPane, st *card.UIState) {
+func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPane, st *card.UIState, seed theme.SeedPalette) {
 	active := st.Tabs[blockIdx]
 	if active < 0 || active >= len(panes) {
 		active = 0
@@ -269,7 +318,7 @@ func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPan
 		labels[i] = p.Label
 	}
 	ui.Column(c).Gap(8).Children(func() {
-		if tabs(c, "tabbar", &active, labels...) {
+		if tabsSeed(c, "tabbar", seed, &active, labels...) {
 			st.Tabs[blockIdx] = active
 			s.invalidate()
 		}
@@ -280,7 +329,7 @@ func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPan
 			}
 			for j, it := range p.Items {
 				ui.Row(c.Key(j)).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(theme.Blue)
+					ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary)
 					ui.Text(c, it.Title).FontSize(12.5).Grow(1)
 					if it.Meta != "" {
 						fine(c, it.Meta)
@@ -297,7 +346,7 @@ func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPan
 	})
 }
 
-func (s *Shell) renderChecklistBlock(c *ui.Context, blockIdx int, checks []card.CheckItem, st *card.UIState) {
+func (s *Shell) renderChecklistBlock(c *ui.Context, blockIdx int, checks []card.CheckItem, st *card.UIState, seed theme.SeedPalette) {
 	ui.Column(c).Gap(6).Children(func() {
 		for j, ch := range checks {
 			key := card.CheckKey(blockIdx, j)
@@ -308,13 +357,17 @@ func (s *Shell) renderChecklistBlock(c *ui.Context, blockIdx int, checks []card.
 				row.Background(theme.Paper3)
 			}
 			if row.Children(func() {
-				box := ui.Box(c.Key("ck")).Size(18, 18).Radius(6).Border(1.5, theme.Ink3)
+				r := float32(6)
 				if done {
-					box.Background(theme.Mint).Border(1.5, theme.Mint)
+					r = 9
+				}
+				box := ui.Box(c.Key("ck")).Size(18, 18).Radius(r).Border(1.5, theme.Ink3)
+				if done {
+					box.Background(seed.Primary).Border(1.5, seed.Primary)
 				}
 				box.Children(func() {
 					if done {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(theme.PureInk).Margin(ui.Auto)
+						ui.Icon(c, iconCheck).FontSize(11).TextColor(seed.OnPrimary).Margin(ui.Auto)
 					}
 				})
 				txt := ui.Text(c, ch.Label).FontSize(12.5).FontWeight(600).Grow(1)
@@ -332,7 +385,7 @@ func (s *Shell) renderChecklistBlock(c *ui.Context, blockIdx int, checks []card.
 	})
 }
 
-func (s *Shell) renderSimulatorBlock(c *ui.Context, blockIdx int, sim *card.SimSpec, st *card.UIState) {
+func (s *Shell) renderSimulatorBlock(c *ui.Context, blockIdx int, sim *card.SimSpec, st *card.UIState, seed theme.SeedPalette) {
 	val, ok := st.SimVal[blockIdx]
 	if !ok {
 		val = sim.Default
@@ -349,11 +402,11 @@ func (s *Shell) renderSimulatorBlock(c *ui.Context, blockIdx int, sim *card.SimS
 			ui.Text(c, fmt.Sprintf("%s %s%s", sim.Label, formatNum(val), sim.Unit)).
 				FontSize(12).FontWeight(700).Grow(1)
 			ui.Text(c, fmt.Sprintf("%s %s%s", sim.OutputLabel, formatNum(out), sim.OutputUnit)).
-				Font(theme.Display).FontSize(13.5).FontWeight(800).TextColor(theme.Blue).FontFeatures("tnum")
+				Font(theme.Display).FontSize(13.5).FontWeight(800).TextColor(seed.Primary).FontFeatures("tnum")
 		})
 		// Progress track
 		ui.Box(c.Key("track")).Height(6).Radius(3).Background(theme.Paper3).Clip().Children(func() {
-			ui.Box(c).FillHeight().WidthPercent(pct * 100).Radius(3).Background(theme.Blue)
+			ui.Box(c).FillHeight().WidthPercent(pct * 100).Radius(3).Background(seed.Primary)
 		})
 		// Interactive controls: - / preset stops / +
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -436,7 +489,7 @@ func (f *fragment) pinnedCardView(c *ui.Context) {
 	s := f.s
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Gap(10).Children(func() {
-			s.cardBlocksView(c, cd)
+			s.cardBlocksView(c, cd, false)
 			if len(cd.Actions) > 0 {
 				ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 					for i, a := range cd.Actions {

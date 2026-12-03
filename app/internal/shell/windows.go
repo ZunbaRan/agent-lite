@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/apps"
+	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 	"agentlite/pkg/kit"
 )
@@ -380,6 +381,8 @@ func (s *Shell) showBall() {
 			s.placeLite()
 		}
 	})
+	s.ballActiveAt = time.Now()
+	s.ballDimmed = false
 	s.ball.Show()
 }
 
@@ -427,14 +430,67 @@ func (s *Shell) ballView(c *ui.Context) {
 	if len(running) > 0 {
 		c.After(time.Second)
 	}
-	ui.Box(c).Fill().DragWindow().Children(func() {
+	ui.Box(c).Fill().Children(func() {
 		activeCookie := s.chat.running || len(running) > 0
 		cookieSeed := theme.Seed(theme.SeedIris)
 		if !s.chat.running && len(running) > 0 {
 			cookieSeed = theme.Seed(theme.SeedTerracotta)
 		}
-		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).Label("Open Agent Lite. Hover for more").Cursor(ui.CursorPointer).
-			Role(ui.RoleButton)
+		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).Label("Open Agent Lite. Hover for more · Drag to move").
+			Tooltip("Click to open · Drag to move").Cursor(ui.CursorPointer).Role(ui.RoleButton)
+
+		// Pointer-captured press & drag: lets the user move the ball anywhere on
+		// screen while distinguishing drags from clicks cleanly.
+		_, _, held := orb.Dragged()
+		if held && s.ball != nil && s.panel != nil {
+			p := mygo.Screen.CursorScreenPoint()
+			if !s.ballDragging {
+				x, y := s.ball.Position()
+				s.ballDragging = true
+				s.ballDragMoved = false
+				s.ballDragCursor = p
+				s.ballDragWin = mygo.Point{X: x, Y: y}
+				s.ballActiveAt = time.Now()
+				s.ballDimmed = false
+				s.ballHoverSince = time.Time{}
+				s.hidePetals()
+			}
+			ddx := p.X - s.ballDragCursor.X
+			ddy := p.Y - s.ballDragCursor.Y
+			if ddx*ddx+ddy*ddy >= 16 {
+				s.ballDragMoved = true
+				s.ballDraggedAt = time.Now()
+				nx, ny := s.ballDragWin.X+ddx, s.ballDragWin.Y+ddy
+				s.ballDragGen++
+				gen := s.ballDragGen
+				go mygo.RunOnMain(func() {
+					if s.ball == nil || s.ballDragGen != gen || s.quitting {
+						return
+					}
+					primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
+					if !macos.MoveWindow(s.ball.NativeHandle(), nx, ny, ballWin, primaryH) {
+						s.ball.SetPosition(nx, ny)
+					}
+					bx, by := nx+ballPad, ny+ballPad
+					if cur := s.settings.get().BallPos; cur == nil || cur.X != bx || cur.Y != by {
+						s.settings.update(func(st *Settings) { st.BallPos = &Point{bx, by} })
+					}
+					if s.liteVisible() {
+						s.placeLite()
+					}
+				})
+			}
+			c.After(16 * time.Millisecond)
+		} else if s.ballDragging {
+			moved := s.ballDragMoved
+			s.ballDragging = false
+			s.ballDragMoved = false
+			s.ballActiveAt = time.Now()
+			if moved {
+				s.ballDraggedAt = time.Now()
+			}
+		}
+
 		if activeCookie {
 			angle := math.Mod(float64(now.UnixMilli())/8000.0, 1.0) * 2 * math.Pi
 			orb.Background(ui.Transparent).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -448,14 +504,16 @@ func (s *Shell) ballView(c *ui.Context) {
 			orb.Background(theme.Ink).Border(1, ui.RGBA(255, 255, 255, 0.08)).Shadow(0, 18, 30, -12, ui.RGBA(0, 0, 0, 0.9))
 		}
 		hov := s.ballIn || orb.Hovered()
-		if orb.Pressed() {
+		if orb.Pressed() || held {
 			// Mouse down means the user intends to click/drag the ball:
-			// suppress any hover petal popup immediately.
+			// suppress any hover petal popup immediately and keep it fully opaque.
 			s.ballClickAt = time.Now()
+			s.ballActiveAt = time.Now()
+			s.ballDimmed = false
 			s.ballHoverSince = time.Time{}
 		}
 		r := float32(ballSize) / 2
-		if hov {
+		if hov && !held {
 			r = ballSize * 0.4
 		}
 		if !activeCookie {
@@ -463,12 +521,18 @@ func (s *Shell) ballView(c *ui.Context) {
 		}
 		pose := ui.Pose{}
 		switch {
-		case orb.Pressed():
-			pose = ui.Pose{Scale: 0.85}
+		case held || orb.Pressed():
+			pose = ui.Pose{Scale: 0.9}
 		case hov:
 			pose = ui.Pose{Scale: 1.1}
 		}
 		orb.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 550))
+		// Fade softly to semi-transparent after 2s of inactivity.
+		targetOp := float32(1.0)
+		if s.ballDimmed && !hov && !held && !activeCookie {
+			targetOp = 0.38
+		}
+		orb.Opacity(orb.AnimateTo("idleOp", targetOp, curve(curveOut, 420)))
 		// wobble: a squash and stretch when a reminder fires.
 		run := s.pulseRun
 		sx := orb.Keyframes("wobx", []ui.Keyframe{{Value: 1}, {At: 180 * time.Millisecond, Value: 1.25}, {At: 360 * time.Millisecond, Value: 0.85}, {At: 540 * time.Millisecond, Value: 1.08}, {At: 900 * time.Millisecond, Value: 1, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
@@ -507,7 +571,7 @@ func (s *Shell) ballView(c *ui.Context) {
 					ui.Text(c, fmt.Sprint(n)).FontSize(11.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.Ink).Margin(ui.Auto)
 				})
 			}
-		}).Clicked() {
+		}).Clicked() && !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {
 			s.ballClicked()
 		}
 	})

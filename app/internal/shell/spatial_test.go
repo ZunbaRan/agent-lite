@@ -154,3 +154,22 @@ func TestBallPulseWaveDoesNotPanic(t *testing.T) {
 	bt.Advance(200 * time.Millisecond)
 	bt.Frame()
 }
+
+func TestBallIdleDimAndDragGuard(t *testing.T) {
+	e := newEnv(t)
+	e.s.ballDimmed = true
+	bt := ui.NewTester(e.s.ballView, ballWin, ballWin)
+	bt.Frame()
+	bt.Advance(450 * time.Millisecond)
+	bt.Frame()
+
+	// After a drag finishes within 150ms, clicking should not accidentally open Lite.
+	e.s.ballDraggedAt = time.Now()
+	if err := bt.Click("Open Agent Lite. Hover for more · Drag to move"); err != nil {
+		t.Fatalf("click ball: %v", err)
+	}
+	bt.Frame()
+	if e.s.liteVisible() {
+		t.Fatalf("expected click immediately after drag to be suppressed")
+	}
+}

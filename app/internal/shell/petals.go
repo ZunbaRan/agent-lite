@@ -145,8 +145,16 @@ func (s *Shell) pollBallHover() {
 	if s.ball == nil || !s.ball.IsVisible() {
 		return
 	}
-	// While Panel or Lite is actively open, the ball is in use: keep petals hidden.
+	wakeBall := func() {
+		s.ballActiveAt = time.Now()
+		if s.ballDimmed {
+			s.ballDimmed = false
+			s.ball.Invalidate()
+		}
+	}
+	// While Panel or Lite is actively open, the ball is in use: keep petals hidden and ball awake.
 	if (s.liteVisible() && !s.lite.closing) || (s.panel != nil && s.panel.IsVisible() && !s.panelClosing) {
+		wakeBall()
 		if s.petals != nil && s.petals.IsVisible() && !s.petalsClosing {
 			s.hidePetals()
 		}
@@ -182,7 +190,21 @@ func (s *Shell) pollBallHover() {
 		inPetals = ptInRect(pt, bridge)
 	}
 
-	if inBall && time.Since(s.ballClickAt) > 500*time.Millisecond {
+	// Keep ball fully opaque while interacted with, dragged, or showing live work;
+	// after 2s of inactivity, fade softly to semi-transparent so it stays unobtrusive.
+	if inBall || inPetals || petalsOpen || s.ballDragging || s.chat.running || len(s.data.Timers.Running()) > 0 {
+		wakeBall()
+	} else {
+		if s.ballActiveAt.IsZero() {
+			s.ballActiveAt = time.Now()
+		}
+		if !s.ballDimmed && time.Since(s.ballActiveAt) >= 2*time.Second {
+			s.ballDimmed = true
+			s.ball.Invalidate()
+		}
+	}
+
+	if inBall && !s.ballDragging && time.Since(s.ballClickAt) > 500*time.Millisecond && time.Since(s.ballDraggedAt) > 400*time.Millisecond {
 		if s.ballHoverSince.IsZero() {
 			s.ballHoverSince = time.Now()
 		}

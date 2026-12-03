@@ -1002,13 +1002,17 @@
     height: 58px;
     border: none;
     background: transparent;
-    cursor: pointer;
+    cursor: grab;
+    touch-action: none;
     display: grid;
     place-items: center;
+    opacity: 1;
     filter: drop-shadow(0 10px 22px rgba(22, 24, 29, 0.25));
-    transition: transform 0.45s var(--spring-spatial);
+    transition: transform 0.45s var(--spring-spatial), opacity 0.45s var(--ease-effects);
   }
-  .floating-ball:hover { transform: scale(1.09); }
+  .floating-ball:hover { transform: scale(1.09); opacity: 1; }
+  .floating-ball.dragging { cursor: grabbing; transform: scale(0.92); opacity: 1; transition: opacity 0.2s; }
+  .floating-ball.idle-dim:not(:hover):not(.thinking):not(.dragging) { opacity: 0.38; }
   .floating-ball .ball-circle {
     position: absolute;
     inset: 4px;
@@ -2015,12 +2019,77 @@
   }
   function setThinking(on) {
     document.getElementById('agentThinkingBar').style.display = on ? 'block' : 'none';
-    document.getElementById('floatingBall').classList.toggle('thinking', on);
+    const ball = document.getElementById('floatingBall');
+    ball.classList.toggle('thinking', on);
+    if (on) wakeBallIdle(); else scheduleBallIdle();
+  }
+  let ballIdleTimer = null;
+  let ballJustDragged = false;
+  function wakeBallIdle() {
+    clearTimeout(ballIdleTimer);
+    document.getElementById('floatingBall').classList.remove('idle-dim');
+  }
+  function scheduleBallIdle() {
+    clearTimeout(ballIdleTimer);
+    ballIdleTimer = setTimeout(() => {
+      const ball = document.getElementById('floatingBall');
+      if (!ball.classList.contains('thinking') && !ball.classList.contains('dragging')) {
+        ball.classList.add('idle-dim');
+      }
+    }, 2000);
   }
   function toggleBallThinking() {
+    if (ballJustDragged) { ballJustDragged = false; return; }
     const ball = document.getElementById('floatingBall');
     ball.classList.toggle('thinking');
+    if (ball.classList.contains('thinking')) wakeBallIdle(); else scheduleBallIdle();
   }
+  // Press & Drag for Floating Ball + 2s idle fade to semi-transparent
+  (function initFloatingBall() {
+    const ball = document.getElementById('floatingBall');
+    let dragging = false, moved = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+    ball.addEventListener('pointerenter', () => wakeBallIdle());
+    ball.addEventListener('pointerleave', () => { if (!dragging) scheduleBallIdle(); });
+    ball.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      moved = false;
+      wakeBallIdle();
+      const rect = ball.getBoundingClientRect();
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      ball.setPointerCapture(e.pointerId);
+      ball.classList.add('dragging');
+    });
+    ball.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!moved && dx * dx + dy * dy >= 16) moved = true;
+      if (moved) {
+        const left = Math.max(8, Math.min(window.innerWidth - ball.offsetWidth - 8, origLeft + dx));
+        const top = Math.max(38, Math.min(window.innerHeight - ball.offsetHeight - 8, origTop + dy));
+        ball.style.left = left + 'px';
+        ball.style.top = top + 'px';
+        ball.style.right = 'auto';
+        ball.style.bottom = 'auto';
+      }
+    });
+    const finishDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      ball.classList.remove('dragging');
+      if (moved) {
+        ballJustDragged = true;
+        setTimeout(() => { ballJustDragged = false; }, 120);
+      }
+      scheduleBallIdle();
+    };
+    ball.addEventListener('pointerup', finishDrag);
+    ball.addEventListener('pointercancel', finishDrag);
+    scheduleBallIdle();
+  })();
   function pulseToday() {
     const btn = event.currentTarget;
     btn.classList.toggle('spinning');

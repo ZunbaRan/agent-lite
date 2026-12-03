@@ -60,6 +60,14 @@ type Shell struct {
 	petalsRun      uint64
 	ballHoverSince time.Time
 	ballClickAt    time.Time
+	ballActiveAt   time.Time
+	ballDimmed     bool
+	ballDragging   bool
+	ballDragMoved  bool
+	ballDragCursor mygo.Point
+	ballDragWin    mygo.Point
+	ballDraggedAt  time.Time
+	ballDragGen    uint64
 	petalsShownAt  time.Time
 	petalsLeftAt   time.Time
 	mouseWasDown   bool

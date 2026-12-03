@@ -434,3 +434,113 @@ func TestSetupCardBlocksSend(t *testing.T) {
 		}
 	}
 }
+
+func TestChatPanelPersistsAndStowsWithDock(t *testing.T) {
+	e := newEnv(t)
+	if got := e.s.Settings().Mode; got != ModeLite {
+		t.Fatalf("default Mode = %q, want %q", got, ModeLite)
+	}
+
+	e.s.showPanel("user")
+	if !e.s.panelShowing() || e.s.dockWindowCount() != 1 {
+		t.Fatalf("after showPanel: showing=%v dockCount=%d", e.s.panelShowing(), e.s.dockWindowCount())
+	}
+	// Blurring must NEVER auto-hide the main Chat panel.
+	e.s.blurred()
+	if !e.s.panelShowing() {
+		t.Fatalf("blurred() auto-hid the main Chat panel; expected it to stay open like an App card")
+	}
+
+	// Open a regular App card and stow all: both Chat and the App card stow together.
+	e.s.openFragment("todo:list", nil, "test")
+	if e.s.dockWindowCount() != 2 {
+		t.Fatalf("dockWindowCount = %d, want 2", e.s.dockWindowCount())
+	}
+	e.s.stowAll()
+	if e.s.panelShowing() || !e.s.panelStowed || e.s.stowedCount() != 2 {
+		t.Fatalf("after stowAll: panelShowing=%v panelStowed=%v stowedCount=%d", e.s.panelShowing(), e.s.panelStowed, e.s.stowedCount())
+	}
+	// Restore brings both Chat and the App card back.
+	e.s.restoreAll()
+	if !e.s.panelShowing() || e.s.panelStowed || e.s.stowedCount() != 0 {
+		t.Fatalf("after restoreAll: panelShowing=%v panelStowed=%v stowedCount=%d", e.s.panelShowing(), e.s.panelStowed, e.s.stowedCount())
+	}
+
+	// Only explicit close hides Chat permanently (not stowed).
+	e.s.hidePanel()
+	if e.s.panelShowing() || e.s.panelStowed {
+		t.Fatalf("after hidePanel: panelShowing=%v panelStowed=%v", e.s.panelShowing(), e.s.panelStowed)
+	}
+}
+
+func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 3, 14, 0, 0, 0, time.Local)
+	e.s.lite.nowFn = func() time.Time { return now }
+
+	// Complete Turn 1 so a session reply bubble is visible.
+	e.fake.Reply = func(string) []agent.Event {
+		return []agent.Event{
+			{Kind: agent.TextDelta, Text: "First session answer"},
+		}
+	}
+	e.s.chat.input = "First question"
+	e.s.liteSubmit(false)
+	e.pump(t)
+
+	// Advance past Turn 1's ephemeral activity bubbles so only Turn 1's reply stays.
+	now = now.Add(4 * time.Second)
+
+	// Start Turn 2 manually (simulating a live multi-stage turn without finishing yet).
+	e.s.addMsg(&message{role: roleUser, text: "Check my todos and calculate", done: true})
+	e.s.chat.running = true
+	e.s.litePushPhase(phaseThinking, "Thinking…", "")
+
+	tt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 640)
+	settle(tt)
+	// Previous session message bubble must NOT be clobbered while Turn 2 is thinking!
+	if !tt.HasText("First session answer") {
+		t.Fatalf("Turn 1 reply was clobbered during Turn 2 thinking: %q", tt.Texts())
+	}
+	if !tt.HasText("Think") || !tt.HasText("Thinking…") {
+		t.Fatalf("missing Thinking activity bubble: %q", tt.Texts())
+	}
+
+	// Transition to Search tool -> Tool call -> Output streaming.
+	now = now.Add(400 * time.Millisecond)
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "todo_list"})
+	tt.Frame()
+	if !tt.HasText("Search") || !tt.HasText("Searching todos…") {
+		t.Fatalf("missing Search activity bubble: %q", tt.Texts())
+	}
+	if !tt.HasText("First session answer") {
+		t.Fatalf("Turn 1 reply clobbered during Search phase: %q", tt.Texts())
+	}
+
+	now = now.Add(400 * time.Millisecond)
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "todo_list"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "quick_calc"})
+	tt.Frame()
+	if !tt.HasText("Tool") || !tt.HasText("Calculating…") {
+		t.Fatalf("missing Tool activity bubble: %q", tt.Texts())
+	}
+
+	now = now.Add(400 * time.Millisecond)
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "quick_calc"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "Second session answer"})
+	tt.Frame()
+	if !tt.HasText("Output") || !tt.HasText("Writing…") || !tt.HasText("Second") {
+		t.Fatalf("missing Output bubble or streamed reply: %q", tt.Texts())
+	}
+
+	// Finish Turn 2; advance past TTL and verify ephemeral phase bubbles fade out and prune.
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	now = now.Add(4 * time.Second)
+	settle(tt)
+	if len(e.s.lite.bubbles) != 0 {
+		t.Fatalf("expected finished activity bubbles to prune after TTL, still have %d", len(e.s.lite.bubbles))
+	}
+	if !tt.HasText("Second session answer") && !tt.HasText("Second") {
+		t.Fatalf("reply card vanished after activity bubbles pruned: %q", tt.Texts())
+	}
+}

@@ -191,6 +191,12 @@ func (s *Shell) header(c *ui.Context) {
 			if iconBtn(c, "settings", "Settings", iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}) {
 				s.openFragment("builtin:settings", nil, "user")
 			}
+			if iconBtn(c, "stow", "Stow chat", iconStow, iconStyle{fg: theme.Ink2, hover: theme.Paper2, iconPx: 15}) {
+				s.stowPanel()
+			}
+			if iconBtn(c, "close", "Close chat", iconClose, iconStyle{fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 13}) {
+				s.hidePanel()
+			}
 		})
 	})
 }

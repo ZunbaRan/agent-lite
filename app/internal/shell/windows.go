@@ -66,9 +66,12 @@ func (s *Shell) Run() {
 	})
 	s.refreshBadge()
 
-	if !s.settings.get().Onboarded || s.needsSetup() {
+	if s.needsSetup() {
 		s.settings.update(func(x *Settings) { x.Onboarded = true })
 		s.showPanel("first-run")
+	} else if !s.settings.get().Onboarded {
+		s.settings.update(func(x *Settings) { x.Onboarded = true })
+		s.showMain("first-run")
 	}
 	s.demo()
 }
@@ -84,10 +87,23 @@ func (s *Shell) eventLoop() {
 	}
 }
 
+// panelShowing reports whether the main Chat panel is currently open on the desktop.
+func (s *Shell) panelShowing() bool {
+	if s.panel != nil {
+		return s.panel.IsVisible() && !s.panelClosing
+	}
+	return s.panelOpen
+}
+
 // showPanel shows the panel: under the tray icon, next to the ball, or on
-// the display with the pointer.
+// the display with the pointer. The main Chat panel behaves like a persistent
+// desktop App card — it never auto-hides on blur, and only closes or stows on
+// explicit user action.
 func (s *Shell) showPanel(source string) {
+	s.panelOpen = true
+	s.panelStowed = false
 	if s.panel == nil {
+		s.updateDock()
 		return
 	}
 	wasOpen := s.panel.IsVisible() && !s.panelClosing
@@ -121,6 +137,8 @@ func (s *Shell) showPanel(source string) {
 	// middle.
 	if len(s.frags.open) > 0 {
 		s.arrange()
+	} else {
+		s.updateDock()
 	}
 	s.updateChips()
 	s.refreshBadge()
@@ -152,11 +170,27 @@ func clamp(v, lo, hi int) int {
 }
 
 func (s *Shell) hidePanel() {
-	if s.panel == nil || !s.panel.IsVisible() || s.panelClosing {
+	s.hidePanelInternal(false)
+}
+
+// stowPanel tucks the main Chat panel away like any other desktop App card;
+// clicking Restore on the Dock or Shelf brings it right back.
+func (s *Shell) stowPanel() {
+	if !s.panelShowing() {
 		return
 	}
+	s.hidePanelInternal(true)
+}
+
+func (s *Shell) hidePanelInternal(stowing bool) {
 	// A confirm waiting for an answer keeps the panel up.
 	if s.pendingConfirm() {
+		return
+	}
+	s.panelOpen = false
+	s.panelStowed = stowing
+	if s.panel == nil || !s.panel.IsVisible() || s.panelClosing {
+		s.updateDock()
 		return
 	}
 	// Smoothly fade & shrink the panel and its chips together before hiding
@@ -167,6 +201,7 @@ func (s *Shell) hidePanel() {
 	gen := s.panelGen
 	s.panel.Invalidate()
 	s.hideChipsAnimated()
+	s.updateDock()
 	go func() {
 		time.Sleep(265 * time.Millisecond)
 		mygo.RunOnMain(func() {
@@ -174,27 +209,28 @@ func (s *Shell) hidePanel() {
 				s.panelClosing = false
 				s.panel.Hide()
 				s.updateChips()
+				s.updateDock()
 			}
 		})
 	}()
 }
 
 func (s *Shell) togglePanel(source string) {
-	if s.panel.IsVisible() && !s.panelClosing && time.Since(s.lastBlur) > 300*time.Millisecond {
+	if s.panelShowing() {
 		s.hidePanel()
-		return
-	}
-	if s.panel.IsVisible() && !s.panelClosing {
 		return
 	}
 	s.showPanel(source)
 }
 
-// blurred hides the panel and the capsule when the keyboard left the app
-// entirely, not when it moved to one of its own windows (spike S1). A
-// click outside closes them; cards stay.
+// blurred hides the Lite capsule when the user clicks outside and no turn is
+// actively running. The main Chat panel NEVER auto-hides on blur — like all
+// other App cards, it stays on screen until the user explicitly closes or stows it.
 func (s *Shell) blurred() {
 	s.lastBlur = time.Now()
+	if s.panel == nil {
+		return
+	}
 	go func() {
 		time.Sleep(120 * time.Millisecond)
 		s.panel.Update(func() {
@@ -212,8 +248,10 @@ func (s *Shell) blurred() {
 					return
 				}
 			}
-			s.hidePanel()
-			s.hideLite()
+			// Keep Lite visible while the agent is actively streaming bubbles.
+			if !s.chat.running && !s.pendingConfirm() {
+				s.hideLite()
+			}
 		})
 	}()
 }
@@ -243,7 +281,7 @@ func (s *Shell) trayMenu() *mygo.Menu {
 		pauseLabel = "Resume Clipboard History"
 	}
 	cards := []*mygo.MenuItem{}
-	if n := len(s.frags.open); n > 0 {
+	if n := s.dockWindowCount(); n > 0 {
 		if k := s.stowedCount(); k > 0 {
 			cards = append(cards, &mygo.MenuItem{Label: fmt.Sprintf("Restore %d Cards", k), Click: func(*mygo.MenuItem, *mygo.Window) { s.restoreAll() }})
 		} else {

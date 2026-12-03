@@ -10,19 +10,40 @@ import (
 
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
+	"agentlite/pkg/kit"
 )
 
-// Lite mode (PROTOTYPE_V3_DESIGN §3): one capsule input next to the ball;
-// replies pop up above it as cards. The newest is whole, up to two older
-// ones shrink to a line. It shares the chat with the panel: ⤢ opens the
-// panel with the full history.
+// Lite mode (PROTOTYPE_V3_DESIGN §3 + V6 bubble stream): one capsule input next
+// to the ball; session replies float above it as cards (never clobbered by a
+// new turn's thinking/tool activity), while ephemeral execution bubbles
+// (Thinking / Search / Tool / Output) pop up with phase icons & wavy motion
+// and fade away smoothly once each step finishes.
 
 const (
 	liteW    = 430
 	litePad  = 18 // room around the content for its shadows
 	liteBarH = 60
 	liteMaxH = 720
+
+	phaseThinking = "thinking"
+	phaseSearch   = "search"
+	phaseTool     = "tool"
+	phaseOutput   = "output"
+
+	bubbleFadeDur = 650 * time.Millisecond
 )
+
+type liteBubble struct {
+	id        int
+	phase     string // thinking | search | tool | output
+	label     string
+	tool      string
+	createdAt time.Time
+	doneAt    time.Time // zero while live; set when step completes
+	ttl       time.Duration
+	hovered   bool
+	isErr     bool
+}
 
 type liteState struct {
 	win          *mygo.Window
@@ -40,6 +61,140 @@ type liteState struct {
 	run          uint64
 	exitRun      uint64
 	shownAt      time.Time
+	bubbles      []*liteBubble
+	nextBubble   int
+	nowFn        func() time.Time // optional clock override for unit tests
+}
+
+func (s *Shell) liteNow() time.Time {
+	if s.lite.nowFn != nil {
+		return s.lite.nowFn()
+	}
+	return time.Now()
+}
+
+func litePhaseMeta(phase string) (seed theme.SeedPalette, icon *ui.SVG, tag string) {
+	switch phase {
+	case phaseSearch:
+		return theme.Seed(theme.SeedTeal), iconSearch, "Search"
+	case phaseTool:
+		return theme.Seed(theme.SeedTerracotta), iconTool, "Tool"
+	case phaseOutput:
+		return theme.Seed(theme.SeedMoss), iconOutput, "Output"
+	default:
+		return theme.Seed(theme.SeedIris), iconThink, "Think"
+	}
+}
+
+// litePushPhase pops a new execution activity bubble into the Lite stream and
+// marks any previously running phase bubble as completed so it fades out gently
+// without clobbering prior session reply cards.
+func (s *Shell) litePushPhase(phase, label, tool string) {
+	now := s.liteNow()
+	for _, b := range s.lite.bubbles {
+		if b.doneAt.IsZero() {
+			if b.phase == phase && b.label == label && b.tool == tool {
+				return // already showing this exact active step
+			}
+			b.doneAt = now
+			if b.ttl == 0 {
+				b.ttl = 2400 * time.Millisecond
+			}
+		}
+	}
+	// Deduplicate stale completed "thinking" bubbles so the bubble stack stays
+	// crisp (e.g. Search -> Tool -> Output instead of repeated "Thinking…" pills).
+	if phase == phaseThinking || phase == phaseOutput {
+		kept := s.lite.bubbles[:0]
+		for _, b := range s.lite.bubbles {
+			if b.phase == phaseThinking && !b.doneAt.IsZero() && !b.hovered {
+				continue
+			}
+			kept = append(kept, b)
+		}
+		s.lite.bubbles = kept
+	}
+	s.lite.nextBubble++
+	s.lite.bubbles = append(s.lite.bubbles, &liteBubble{
+		id:        s.lite.nextBubble,
+		phase:     phase,
+		label:     label,
+		tool:      tool,
+		createdAt: now,
+		ttl:       2400 * time.Millisecond,
+	})
+	if len(s.lite.bubbles) > 4 {
+		s.lite.bubbles = s.lite.bubbles[len(s.lite.bubbles)-4:]
+	}
+}
+
+// liteCompleteToolPhase marks a running tool/search bubble finished so it shows
+// a quick completion check and fades away on its own TTL.
+func (s *Shell) liteCompleteToolPhase(tool string, isErr bool) {
+	now := s.liteNow()
+	for i := len(s.lite.bubbles) - 1; i >= 0; i-- {
+		b := s.lite.bubbles[i]
+		if !b.doneAt.IsZero() {
+			continue
+		}
+		if (tool != "" && b.tool == tool) || b.phase == phaseTool || b.phase == phaseSearch {
+			b.doneAt = now
+			b.isErr = isErr
+			b.ttl = 2600 * time.Millisecond
+			return
+		}
+	}
+}
+
+// liteFinishTurn marks all remaining live activity bubbles finished so they
+// gracefully float away after the reply lands.
+func (s *Shell) liteFinishTurn() {
+	now := s.liteNow()
+	for _, b := range s.lite.bubbles {
+		if b.doneAt.IsZero() {
+			b.doneAt = now
+			b.ttl = 2200 * time.Millisecond
+		}
+	}
+}
+
+func (s *Shell) litePruneBubbles(now time.Time) {
+	if len(s.lite.bubbles) == 0 {
+		return
+	}
+	kept := s.lite.bubbles[:0]
+	for _, b := range s.lite.bubbles {
+		if !b.doneAt.IsZero() && !b.hovered && now.Sub(b.doneAt) >= b.ttl {
+			continue
+		}
+		kept = append(kept, b)
+	}
+	s.lite.bubbles = kept
+}
+
+func (s *Shell) liteActivePhase() *liteBubble {
+	for i := len(s.lite.bubbles) - 1; i >= 0; i-- {
+		if s.lite.bubbles[i].doneAt.IsZero() {
+			return s.lite.bubbles[i]
+		}
+	}
+	return nil
+}
+
+func liteBubbleVisual(b *liteBubble, now time.Time) (opacity, dy, scale float32) {
+	if b.doneAt.IsZero() || b.hovered {
+		return 1, 0, 1
+	}
+	rem := b.ttl - now.Sub(b.doneAt)
+	if rem >= bubbleFadeDur {
+		return 1, 0, 1
+	}
+	if rem <= 0 {
+		return 0, -10, 0.94
+	}
+	t := float32(rem) / float32(bubbleFadeDur)
+	op := t * t * (3 - 2*t) // smoothstep
+	return op, -10 * (1 - op), 0.94 + 0.06*op
 }
 
 func (s *Shell) liteVisible() bool { return s.lite.win != nil && s.lite.win.IsVisible() }
@@ -106,6 +261,7 @@ func (s *Shell) showLite(source string) {
 		// Each opening starts empty, unless a turn is still running.
 		if !s.chat.running {
 			s.lite.from = s.chat.next
+			s.lite.bubbles = nil
 		}
 		s.chat.input, s.chat.hasAnswer = "", false
 		s.chat.sugClosed = false
@@ -265,14 +421,26 @@ func (s *Shell) LiteView(c *ui.Context) {
 		s.lite.focus = false
 		s.lite.input.Focus(c)
 	}
+	now := s.liteNow()
+	s.litePruneBubbles(now)
 	turns := s.liteTurns()
+	// Keep only turns that already have reply messages/cards in liteCards so a
+	// newly sent turn's thinking/tool phase bubbles never clobber the previous
+	// session's reply card above them.
+	var replyTurns []liteTurn
+	for _, t := range turns {
+		if len(t.msgs) > 0 {
+			replyTurns = append(replyTurns, t)
+		}
+	}
 	list, ghost := s.suggestions()
 	typing := strings.TrimSpace(s.chat.input) != ""
+	hasActivity := len(s.lite.bubbles) > 0
 	// Suggestions while empty, or while typing (they replace the cards).
 	// Freeze visibility during exit animation so suggestions shrink out
 	// together with the capsule instead of vanishing prematurely on blur.
-	showSugs := s.sugsOpen() && len(list) > 0 && (len(turns) == 0 || typing)
-	showCards := len(turns) > 0 && !(s.chat.focusIn && typing)
+	showSugs := s.sugsOpen() && len(list) > 0 && ((len(replyTurns) == 0 && !hasActivity) || typing)
+	showCards := len(replyTurns) > 0 && !(s.chat.focusIn && typing)
 	if s.lite.closing {
 		showSugs = s.lite.hadSugs && len(list) > 0
 	} else {
@@ -283,7 +451,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 			s.lite.hadSugCount = 0
 		}
 		if showCards {
-			s.lite.hadCardCount = min(3, len(turns))
+			s.lite.hadCardCount = min(3, len(replyTurns))
 		} else {
 			s.lite.hadCardCount = 0
 		}
@@ -309,7 +477,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 		col = ui.Column(c.Key("stack")).Gap(10).TransformOrigin(0.92, 1)
 		col.Children(func() {
 			if showCards {
-				s.liteCards(c, turns)
+				s.liteCards(c, replyTurns)
 			}
 			if !showSugs && showCards && !s.chat.running && s.chat.turnHadChips && len(s.chat.chips) > 0 {
 				s.liteChips(c)
@@ -317,7 +485,9 @@ func (s *Shell) LiteView(c *ui.Context) {
 			if showSugs {
 				s.sugsView(c, "l:open:sugs", list, ghost, true)
 			}
-			if line := s.statusLineText(); line != "" {
+			if len(s.lite.bubbles) > 0 {
+				s.liteBubblesView(c, now)
+			} else if line := s.statusLineText(); line != "" {
 				st := ui.Row(c.Key("lstat")).AlignSelf(ui.End).Margin(0, 20, 0, 0).Gap(8).AlignItems(ui.Center).Padding(5, 13, 5, 9).
 					Radius(999).Background(ui.RGBA(23, 21, 28, 0.88))
 				s.enter(c, st, "l:stat:"+line, poseFadeUp, ui.Pose{}, curve(curveOut, 300))
@@ -325,7 +495,9 @@ func (s *Shell) LiteView(c *ui.Context) {
 					theme.Mark(c, 5, true, c.Now())
 					ui.Text(c, line).FontSize(12).FontWeight(650).TextColor(theme.White)
 				})
-				c.After(33 * time.Millisecond)
+				if s.panel != nil {
+					c.After(33 * time.Millisecond)
+				}
 			}
 			if s.chat.hasAnswer {
 				a := s.chat.answer
@@ -442,12 +614,66 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 					ui.Box(c.Key("x")).Absolute().Top(8).Right(8).Children(func() {
 						if iconBtn(c, "dismiss", "Dismiss", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
 							s.lite.from = s.chat.next
+							s.lite.bubbles = nil
 						}
 					})
 				})
 			})
 		}
 	})
+}
+
+// liteBubblesView renders the floating ephemeral execution bubbles (Thinking,
+// Search, Tool, Output) stacked smoothly above the Lite capsule. Each step pops
+// in with its own V6 Seed Clover icon + live wavy motion, then lingers briefly
+// with a check mark and floats away on its own TTL — never clobbering prior
+// session reply cards.
+func (s *Shell) liteBubblesView(c *ui.Context, now time.Time) {
+	needTick := false
+	ui.Column(c.Key("lbubbles")).Gap(6).AlignItems(ui.End).Margin(0, 8, 0, 0).Children(func() {
+		for _, b := range s.lite.bubbles {
+			b := b
+			seed, icon, tag := litePhaseMeta(b.phase)
+			live := b.doneAt.IsZero()
+			op, dy, sc := liteBubbleVisual(b, now)
+			if live || (!b.doneAt.IsZero() && !b.hovered) {
+				needTick = true
+			}
+			pill := ui.Row(c.Key(fmt.Sprintf("lb-%d", b.id))).Gap(8).AlignItems(ui.Center).
+				Padding(5, 11, 5, 6).Radius(999).Background(theme.Paper).
+				Border(1, seed.Container).
+				Shadow(0, 12, 24, -12, ui.RGBA(0, 0, 0, 0.36)).
+				TransformOrigin(0.92, 1)
+			b.hovered = pill.Hovered()
+			if b.hovered && !live {
+				// Hovering freezes fade-out so the user can inspect the step.
+				op, dy, sc = 1, 0, 1
+			}
+			s.enter(c, pill, fmt.Sprintf("l:bub:%d", b.id), posePop, ui.Pose{}, curve(curveSpring, 460))
+			if op < 1 || dy != 0 || sc != 1 {
+				pill.Opacity(op).Translate(0, dy).Scale(sc, sc)
+			}
+			pill.Children(func() {
+				// 4-leaf Clover identity icon in the phase's V6 Seed.
+				kit.CloverIcon(c, "ico", seed, icon, 22)
+				ui.Text(c, tag).FontSize(10).FontWeight(750).TextColor(seed.OnContainer).
+					Background(seed.Container).Radius(999).Padding(1, 6).NoWrap()
+				ui.Text(c, oneLine(b.label, 38)).FontSize(12).FontWeight(650).TextColor(theme.Ink).SingleLine()
+				if live {
+					ui.Box(c.Key("wavebox")).Width(40).Children(func() {
+						kit.WavyProgress(c, "wave", seed, 1, s.panel != nil, now)
+					})
+				} else if b.isErr {
+					ui.Icon(c, iconClose).FontSize(11).TextColor(theme.TomatoD)
+				} else {
+					ui.Icon(c, iconCheck).FontSize(11).TextColor(seed.Primary)
+				}
+			})
+		}
+	})
+	if needTick && s.panel != nil {
+		c.After(33 * time.Millisecond)
+	}
 }
 
 // liteTraceAt is the trace link under a lite card's last message.
@@ -587,13 +813,23 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 	}
 	bar.Border(3, ui.Color{}).BorderConicGradient(ui.ConicGradient{Angle: angle, Oklab: true, Stops: stops})
 	bar.Children(func() {
-		theme.Mark(c, 6, live, now)
-		if live {
+		active := s.liteActivePhase()
+		if live && active != nil {
+			seed, icon, _ := litePhaseMeta(active.phase)
+			kit.CloverIcon(c, "lmark", seed, icon, 28)
+		} else {
+			theme.Mark(c, 6, live, now)
+		}
+		if live && s.panel != nil {
 			c.After(33 * time.Millisecond)
 		}
 		ph := "Ask Agent Lite"
 		if wait {
 			ph = "Waiting for your answer above"
+		} else if live && active != nil {
+			ph = active.label
+		} else if live {
+			ph = "Thinking…"
 		}
 		var in ui.Element
 		ui.Box(c.Key("inwrap")).Grow(1).Children(func() {
@@ -618,10 +854,17 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 			if sendButton(c, "Stop", iconStop, false, 44) {
 				s.stop()
 			}
-			return
-		}
-		if in.Submitted() || sendButton(c, "Send", iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.sel < 0, 44) {
+		} else if in.Submitted() || sendButton(c, "Send", iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.sel < 0, 44) {
 			s.enterPressed()
+		}
+		if live {
+			seed := theme.Seed(theme.SeedIris)
+			if active != nil {
+				seed, _, _ = litePhaseMeta(active.phase)
+			}
+			ui.Box(c.Key("lwave")).Absolute().Bottom(0).Left(26).Right(26).Height(10).PassThrough().Children(func() {
+				kit.WavyProgress(c, "w", seed, 1, s.panel != nil, s.liteNow())
+			})
 		}
 	})
 }

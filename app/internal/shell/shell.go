@@ -81,6 +81,8 @@ type Shell struct {
 	chipsForH    int
 	chipsRound   int
 
+	panelOpen    bool // user-opened main Chat window (behaves like a persistent desktop App card)
+	panelStowed  bool // main Chat window tucked away via Stow, restored by Restore
 	panelClosing bool
 	panelGen     uint64
 	panelRun     uint64

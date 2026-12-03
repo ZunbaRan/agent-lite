@@ -124,10 +124,12 @@ func (s *Shell) send(text, origin string) {
 	s.turnStart = time.Now()
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
+	s.litePushPhase(phaseThinking, "Thinking…", "")
 	go func() {
 		if err := s.backend.Prompt(ctx + text); err != nil {
 			s.onMain(func() {
 				s.chat.running = false
+				s.liteFinishTurn()
 				s.notice("Couldn't send: "+err.Error(), true)
 			})
 		}
@@ -171,12 +173,15 @@ func (s *Shell) applyEvent(e agent.Event) {
 		last := s.lastAgentMsg()
 		if last == nil {
 			last = s.addMsg(&message{role: roleAgent})
+			s.litePushPhase(phaseOutput, "Writing…", "")
 		}
 		last.text += e.Text
 		c.tool = ""
 	case agent.ToolStart:
 		s.toolCalls++
-		c.tool = toolStatus(e.Tool)
+		phase, label := classifyToolPhase(e.Tool)
+		c.tool = label
+		s.litePushPhase(phase, label, e.Tool)
 		// A new text after a tool goes into a new message, under the card.
 		if last := s.lastAgentMsg(); last != nil {
 			last.done = true
@@ -185,14 +190,20 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if e.IsError {
 			s.toolErrors++
 		}
+		s.liteCompleteToolPhase(e.Tool, e.IsError)
 		c.tool = ""
+		if c.running {
+			s.litePushPhase(phaseThinking, "Thinking…", "")
+		}
 	case agent.Retrying:
 		c.tool = "Retrying: " + e.Text
+		s.litePushPhase(phaseTool, c.tool, "retry")
 	case agent.Error:
 		s.notice(e.Text, true)
 	case agent.TurnDone:
 		c.running, c.tool = false, ""
 		c.sugClosed, c.sel = false, -1
+		s.liteFinishTurn()
 		s.workDone()
 		s.chipsRound++
 		for _, m := range c.msgs {
@@ -221,28 +232,64 @@ func (s *Shell) lastAgentMsg() *message {
 	return nil
 }
 
-func toolStatus(tool string) string {
-	switch {
-	case tool == "show_chips":
-		return "Choosing next steps…"
-	case tool == "open_fragment" || tool == "update_fragment":
-		return "Opening…"
-	case strings.HasPrefix(tool, "todo_"):
-		return "Working on todos…"
-	case strings.HasPrefix(tool, "note_"):
-		return "Working on notes…"
-	case strings.HasPrefix(tool, "reminder_"):
-		return "Setting reminders…"
-	case strings.HasPrefix(tool, "timer_"):
-		return "Setting a timer…"
-	case strings.HasPrefix(tool, "snippet_"):
-		return "Working on snippets…"
-	case tool == "quick_calc":
-		return "Calculating…"
-	case tool == "show_card":
-		return "Writing…"
+// classifyToolPhase maps a tool name to a Lite execution phase
+// ("search" | "tool" | "output") and concise user-facing label.
+func classifyToolPhase(tool string) (phase, label string) {
+	t := strings.ToLower(strings.TrimSpace(tool))
+	if idx := strings.LastIndex(t, "__"); idx >= 0 {
+		t = t[idx+2:]
 	}
-	return "Working…"
+	switch {
+	case t == "show_chips":
+		return phaseOutput, "Choosing next steps…"
+	case t == "show_card":
+		return phaseOutput, "Composing card…"
+	case strings.Contains(t, "search") || strings.Contains(t, "find") || strings.Contains(t, "query") ||
+		strings.Contains(t, "lookup") || strings.Contains(t, "web") || strings.HasSuffix(t, "_list") ||
+		strings.HasSuffix(t, "_get") || strings.HasSuffix(t, "_history") || strings.HasPrefix(t, "read_"):
+		switch {
+		case strings.HasPrefix(t, "todo_"):
+			return phaseSearch, "Searching todos…"
+		case strings.HasPrefix(t, "note_"):
+			return phaseSearch, "Searching notes…"
+		case strings.HasPrefix(t, "reminder_"):
+			return phaseSearch, "Checking reminders…"
+		case strings.HasPrefix(t, "clip_"):
+			return phaseSearch, "Searching clipboard…"
+		case strings.HasPrefix(t, "snippet_"):
+			return phaseSearch, "Searching snippets…"
+		case strings.HasPrefix(t, "pb_") || strings.HasPrefix(t, "record_"):
+			return phaseSearch, "Querying records…"
+		default:
+			return phaseSearch, "Searching…"
+		}
+	case t == "open_fragment" || t == "update_fragment":
+		return phaseTool, "Opening card…"
+	case strings.Contains(t, "create_l2_app") || strings.Contains(t, "plugin"):
+		return phaseTool, "Building app…"
+	case strings.HasPrefix(t, "todo_"):
+		return phaseTool, "Updating todos…"
+	case strings.HasPrefix(t, "note_"):
+		return phaseTool, "Updating notes…"
+	case strings.HasPrefix(t, "reminder_"):
+		return phaseTool, "Setting reminder…"
+	case strings.HasPrefix(t, "timer_"):
+		return phaseTool, "Setting timer…"
+	case strings.HasPrefix(t, "snippet_"):
+		return phaseTool, "Updating snippets…"
+	case t == "quick_calc":
+		return phaseTool, "Calculating…"
+	default:
+		if t != "" {
+			return phaseTool, "Running " + t + "…"
+		}
+		return phaseTool, "Working…"
+	}
+}
+
+func toolStatus(tool string) string {
+	_, label := classifyToolPhase(tool)
+	return label
 }
 
 // rankChips refreshes the ranker's chips.

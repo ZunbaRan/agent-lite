@@ -27,6 +27,12 @@ var (
 	iconSend = svgW("2", `<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>`)
 	iconStop = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor"/></svg>`))
 
+	// lite execution phase icons: thinking, search, tool call, output
+	iconThink  = svgW("1.7", `<path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/><circle cx="8" cy="8" r="2.2"/>`)
+	iconSearch = svgW("1.8", `<circle cx="7.2" cy="7.2" r="4.2"/><path d="M10.4 10.4L13.8 13.8"/>`)
+	iconTool   = svgW("1.7", `<path d="M10.5 2.5a3 3 0 0 0-3.4 4.4L3 11a1.4 1.4 0 1 0 2 2l4.1-4.1a3 3 0 0 0 4.4-3.4l-1.8 1.8-2-2 1.8-1.8z"/>`)
+	iconOutput = svgW("1.7", `<path d="M3 13l1.2-3.6L11 2.6a1.5 1.5 0 0 1 2.1 2.1L6.3 11.5 3 13z"/><path d="M9.5 4.1l2.1 2.1"/>`)
+
 	// chips: open a window, or ask (a spark)
 	iconWindow = svgW("1.8", `<rect x="2" y="3" width="12" height="10" rx="2.5"/><path d="M2 6.5h12"/>`)
 	iconSpark  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"/></svg>`))

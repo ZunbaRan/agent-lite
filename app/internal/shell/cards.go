@@ -585,7 +585,7 @@ func (s *Shell) setArrange(mode string) {
 	s.arrange()
 }
 
-// stowAll sends every card to the shelf; they keep running.
+// stowAll sends every open card — and the main Chat panel if open — to the shelf.
 func (s *Shell) stowAll() {
 	s.closeSidecar()
 	s.SplitBoard()
@@ -603,21 +603,29 @@ func (s *Shell) stowAll() {
 			running = true
 		}
 	}
+	if s.panelShowing() {
+		s.stowPanel()
+	}
 	s.frags.allStowed = true
-	s.usage.log("cards_stow", map[string]any{"n": len(s.frags.open)})
+	s.usage.log("cards_stow", map[string]any{"n": s.dockWindowCount()})
 	s.arrange()
 	if running || s.chat.running {
 		s.showHint("The agent is still working: watch the shelf. Press Restore to bring the cards back")
 	}
 }
 
-// restoreAll brings every stowed card back to where it was.
+// restoreAll brings every stowed card — and the stowed Chat panel — back.
 func (s *Shell) restoreAll() {
 	for _, f := range s.frags.open {
 		f.stowed, f.fresh, f.newN = false, false, 0
 	}
+	restoreChat := s.panelStowed
+	s.panelStowed = false
 	s.frags.allStowed = false
-	s.usage.log("cards_restore", map[string]any{"n": len(s.frags.open)})
+	s.usage.log("cards_restore", map[string]any{"n": s.dockWindowCount()})
+	if restoreChat {
+		s.showPanel("restore")
+	}
 	s.arrange()
 }
 
@@ -653,12 +661,28 @@ func (s *Shell) stowedCount() int {
 			n++
 		}
 	}
+	if s.panelStowed {
+		n++
+	}
+	return n
+}
+
+// dockWindowCount reports all active desktop windows managed by the Dock:
+// every open fragment card plus the main Chat panel when open or stowed.
+func (s *Shell) dockWindowCount() int {
+	n := len(s.frags.open)
+	if s.panelShowing() || s.panelStowed {
+		n++
+	}
 	return n
 }
 
 func (s *Shell) closeAllCards() {
 	for _, f := range slices.Clone(s.frags.open) {
 		s.closeFragment(f, "close-all")
+	}
+	if s.panelShowing() || s.panelStowed {
+		s.hidePanel()
 	}
 	s.frags.allStowed = false
 }
@@ -803,7 +827,14 @@ func (s *Shell) updateShelf() {
 		})
 	}
 	w := s.frags.work
-	r := rect{X: w.X + 24 - shelfPad, Y: s.frags.shelfTop - 40 - shelfPad, Width: 300 + 2*shelfPad, Height: 30 + 2*shelfPad}
+	shelfTop := s.frags.shelfTop
+	if w.Width == 0 {
+		w = mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
+	}
+	if shelfTop == 0 {
+		shelfTop = w.Y + w.Height - 54
+	}
+	r := rect{X: w.X + 24 - shelfPad, Y: shelfTop - 40 - shelfPad, Width: 300 + 2*shelfPad, Height: 30 + 2*shelfPad}
 	if s.shelf.Bounds() != r {
 		s.shelf.SetBounds(r)
 	}
@@ -833,6 +864,9 @@ func (s *Shell) shelfView(c *ui.Context) {
 		if (f.stowed || f.autoStow) && s.pillRunning(f) {
 			running++
 		}
+	}
+	if s.panelStowed && s.chat.running {
+		running++
 	}
 	n := s.stowedCount() + s.autoStowedCount()
 	label := fmt.Sprintf("%d in the background", n)
@@ -915,8 +949,9 @@ func (s *Shell) updateDock() {
 		return
 	}
 	// Manage covers the desktop, the dock with it.
-	if len(s.frags.open) == 0 || s.manageOpen() {
-		if len(s.frags.open) == 0 {
+	winN := s.dockWindowCount()
+	if winN == 0 || s.manageOpen() {
+		if winN == 0 {
 			s.frags.dockOpen = false
 			s.frags.dockClosing = false
 			if s.dock != nil {
@@ -1025,7 +1060,7 @@ func (s *Shell) placeDock() {
 func (s *Shell) dockView(c *ui.Context) {
 	c.SetTheme(theme.Pieces())
 	c.Root().Background(ui.Transparent)
-	n := len(s.frags.open)
+	n := s.dockWindowCount()
 
 	// Default collapsed state: a compact draggable dark circle dot with a
 	// window-count badge so it never crowds the desktop. Holding & dragging

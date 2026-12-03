@@ -99,7 +99,7 @@ var defaultExclude = []string{
 
 func defaultSettings() Settings {
 	return Settings{
-		Model: Models[0], Thinking: "low", Theme: theme.SkinPaper, Shortcut: DefaultShortcut, Ball: true, Mode: ModePanel, Arrange: "tidy", CardsLayer: "floating", MakeRoom: true,
+		Model: Models[0], Thinking: "low", Theme: theme.SkinPaper, Shortcut: DefaultShortcut, Ball: true, Mode: ModeLite, Arrange: "tidy", CardsLayer: "floating", MakeRoom: true,
 		ClipExclude: slices.Clone(defaultExclude), TodayBrief: true, TodayReview: true,
 		Used: map[string]int{},
 	}

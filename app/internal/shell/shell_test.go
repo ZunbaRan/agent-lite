@@ -440,6 +440,9 @@ func TestChatPanelPersistsAndStowsWithDock(t *testing.T) {
 	if got := e.s.Settings().Mode; got != ModeLite {
 		t.Fatalf("default Mode = %q, want %q", got, ModeLite)
 	}
+	if got := e.s.Settings().CardsLayer; got != "floating" {
+		t.Fatalf("default CardsLayer = %q, want floating", got)
+	}
 
 	e.s.showPanel("user")
 	if !e.s.panelShowing() || e.s.dockWindowCount() != 1 {

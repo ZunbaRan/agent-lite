@@ -128,11 +128,11 @@ func loadSettings(dir *store.Dir) (*settingsStore, error) {
 	if !slices.Contains(theme.Skins, st.s.Theme) {
 		st.s.Theme = theme.SkinPaper
 	}
-	if st.s.Mode != ModeLite {
-		st.s.Mode = ModePanel
+	if st.s.Mode != ModeLite && st.s.Mode != ModePanel {
+		st.s.Mode = ModeLite
 	}
-	if st.s.CardsLayer != "floating" {
-		st.s.CardsLayer = "bottom"
+	if st.s.CardsLayer != "floating" && st.s.CardsLayer != "bottom" {
+		st.s.CardsLayer = "floating"
 	}
 	if !slices.Contains(Arranges, st.s.Arrange) {
 		st.s.Arrange = "tidy"

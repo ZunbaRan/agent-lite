@@ -23,7 +23,7 @@ func (s *Shell) bottomLayer() bool { return s.settings.get().CardsLayer == "bott
 // when desktop-layer cards are enabled (e.g. Settings, Trace, Catalog).
 func alwaysFloat(id string) bool {
 	switch id {
-	case "builtin:settings", "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff", "builtin:catalog":
+	case "builtin:settings", "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff", "builtin:catalog", "builtin:mcp", "builtin:skills", "builtin:apps":
 		return true
 	}
 	return false

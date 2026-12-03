@@ -89,21 +89,32 @@ type Server struct {
 	Token string
 	URL   string
 
-	srv  *mcp.Server
-	http *http.Server
-	ln   net.Listener
+	srv       *mcp.Server // combined server (all tools; backward-compatible for tests & legacy Pi)
+	coreSrv   *mcp.Server // lean direct server (everyday tools + skill_read + plugin_records)
+	studioSrv *mcp.Server // deferred builder server (plugin_templates, plugin_validate, plugin_create)
+	http      *http.Server
+	ln        net.Listener
 
+	agentDir       string
 	pluginsDir     string
 	pb             *pbhost.Host
 	onPluginReload func()
+	disabledSkills func() map[string]bool
+	disabledApps   func() map[string]bool
 }
 
 // New makes a server with every tool. Start listens.
 func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s := &Server{Data: data, Reg: reg, UI: ui, Token: randomToken()}
-	s.srv = mcp.NewServer(&mcp.Implementation{Name: "lite", Title: "Agent Lite", Version: "0.1.0"},
-		&mcp.ServerOptions{Instructions: "Agent Lite's UI and personal apps: todos, notes, reminders, timers, clipboard, snippets, and self-built L2 apps."})
+	impl := &mcp.Implementation{Name: "lite", Title: "Agent Lite", Version: "0.1.0"}
+	s.srv = mcp.NewServer(impl,
+		&mcp.ServerOptions{Instructions: "Agent Lite's UI and personal apps: todos, notes, reminders, timers, clipboard, snippets, skills, and self-built L2 apps."})
+	s.coreSrv = mcp.NewServer(impl,
+		&mcp.ServerOptions{Instructions: "Agent Lite's core UI, progressive skill reader, and personal apps."})
+	s.studioSrv = mcp.NewServer(&mcp.Implementation{Name: "studio", Title: "Agent Lite App Studio", Version: "0.1.0"},
+		&mcp.ServerOptions{Instructions: "L2 self-built App & PC Board Studio tools (templates, validation, creation). Load on demand via tool_search when building or editing custom apps."})
 	s.addUITools()
+	s.addSkillTools()
 	s.addAppTools()
 	s.addPluginTools()
 	return s
@@ -149,8 +160,16 @@ func (s *Server) Close() error {
 	return s.http.Shutdown(ctx)
 }
 
-// MCP returns the underlying server, for in-memory tests.
+// MCP returns the combined server with every tool (for legacy Pi and tests).
 func (s *Server) MCP() *mcp.Server { return s.srv }
+
+// CoreMCP returns the lean direct-exposure server (everyday tools + skill_read
+// + plugin_records), omitting heavy L2 app-builder schemas (~7.8KB saved).
+func (s *Server) CoreMCP() *mcp.Server { return s.coreSrv }
+
+// StudioMCP returns the deferred app-builder server (plugin_templates,
+// plugin_validate, plugin_create) activated on demand via pi-go tool_search.
+func (s *Server) StudioMCP() *mcp.Server { return s.studioSrv }
 
 // ---------- results ----------
 
@@ -164,27 +183,83 @@ func fail(format string, args ...any) (*mcp.CallToolResult, any, error) {
 }
 
 func add[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error)) {
+	addOn(s, name, desc, h, s.srv, s.coreSrv)
+}
+
+func addStudio[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error)) {
+	addOn(s, name, desc, h, s.srv, s.studioSrv)
+}
+
+// addRaw registers a tool with a hand-crafted compact JSON Schema and raw JSON
+// arguments on the core server so flexible weak-model normalizers run before
+// strict struct decoding.
+func addRaw(s *Server, name, desc string, schema json.RawMessage, h func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error)) {
+	addRawOn(s, name, desc, schema, h, s.srv, s.coreSrv)
+}
+
+func addStudioRaw(s *Server, name, desc string, schema json.RawMessage, h func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error)) {
+	addRawOn(s, name, desc, schema, h, s.srv, s.studioSrv)
+}
+
+func addRawOn(s *Server, name, desc string, schema json.RawMessage, h func(ctx context.Context, raw json.RawMessage) (*mcp.CallToolResult, error), targets ...*mcp.Server) {
 	toolsMu.Lock()
 	tools[name] = ToolInfo{Name: name, Desc: desc, Confirm: strings.Contains(desc, "asks the user to confirm")}
 	toolsMu.Unlock()
-	mcp.AddTool(s.srv, &mcp.Tool{Name: name, Description: desc},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
-			args, _ := json.Marshal(in)
-			after := s.UI.BeforeTool(ctx, name, args)
-			res, out, err := h(ctx, in)
-			text, isErr := "", err != nil
-			if err != nil {
-				text = err.Error()
-			}
-			if res != nil {
-				isErr = isErr || res.IsError
-				for _, c := range res.Content {
-					if t, ok := c.(*mcp.TextContent); ok {
-						text += t.Text
-					}
+	wrapped := func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var raw json.RawMessage
+		if req != nil && req.Params != nil {
+			raw = req.Params.Arguments
+		}
+		after := s.UI.BeforeTool(ctx, name, raw)
+		res, err := h(ctx, raw)
+		text, isErr := "", err != nil
+		if err != nil {
+			text = err.Error()
+		}
+		if res != nil {
+			isErr = isErr || res.IsError
+			for _, c := range res.Content {
+				if t, ok := c.(*mcp.TextContent); ok {
+					text += t.Text
 				}
 			}
-			after(text, isErr)
-			return res, out, err
-		})
+		}
+		after(text, isErr)
+		return res, err
+	}
+	for _, srv := range targets {
+		if srv != nil {
+			srv.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema}, wrapped)
+		}
+	}
+}
+
+func addOn[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error), targets ...*mcp.Server) {
+	toolsMu.Lock()
+	tools[name] = ToolInfo{Name: name, Desc: desc, Confirm: strings.Contains(desc, "asks the user to confirm")}
+	toolsMu.Unlock()
+	wrapped := func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		args, _ := json.Marshal(in)
+		after := s.UI.BeforeTool(ctx, name, args)
+		res, out, err := h(ctx, in)
+		text, isErr := "", err != nil
+		if err != nil {
+			text = err.Error()
+		}
+		if res != nil {
+			isErr = isErr || res.IsError
+			for _, c := range res.Content {
+				if t, ok := c.(*mcp.TextContent); ok {
+					text += t.Text
+				}
+			}
+		}
+		after(text, isErr)
+		return res, out, err
+	}
+	for _, srv := range targets {
+		if srv != nil {
+			mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, wrapped)
+		}
+	}
 }

@@ -14,9 +14,9 @@ import (
 // pinned as a floating desktop card.
 type Card struct {
 	Title    string   `json:"title"`
-	Tone     string   `json:"tone,omitempty" jsonschema:"optional accent tone: blue|mint|sun|tomato|lilac|teal|pink"`
-	Width    int      `json:"width,omitempty" jsonschema:"optional preferred card width in px; omit for default mobile-friendly ~376px, or set 460-680 for wide split PC modules (wide tables, multi-series charts, dashboards)"`
-	Pinnable *bool    `json:"pinnable,omitempty" jsonschema:"optional: allow pinning this card onto the desktop (defaults to true for interactive blocks)"`
+	Tone     string   `json:"tone,omitempty" jsonschema:"V6 HCT Seed: slate|moss|iris|terracotta|ochre|teal|rose"`
+	Width    int      `json:"width,omitempty" jsonschema:"px width; omit for mobile 376px, or 460-640 for wide split-PC modules"`
+	Pinnable *bool    `json:"pinnable,omitempty" jsonschema:"allow desktop pin (default true)"`
 	Blocks   []Block  `json:"blocks,omitempty"`
 	Actions  []Action `json:"actions,omitempty"`
 
@@ -122,7 +122,7 @@ type ChartSpec struct {
 
 // ChartSeries is one data series in a ChartSpec.
 type ChartSeries struct {
-	Name   string    `json:"name"`
+	Name   string    `json:"name,omitempty"`
 	Values []float64 `json:"values"`
 	Tone   string    `json:"tone,omitempty"`
 }
@@ -206,7 +206,7 @@ func (s SimSpec) EffectiveStep() float64 {
 
 // Action is a button on a card.
 type Action struct {
-	ID     string `json:"id"`
+	ID     string `json:"id,omitempty"`
 	Label  string `json:"label"`
 	Kind   string `json:"kind"`             // copy | open | ask | fill
 	Value  string `json:"value,omitempty"`  // copy: the text
@@ -225,6 +225,168 @@ const (
 )
 
 var validBlockTypes = "markdown, list, kv, kpi_grid, chart, compare, timeline, tabs, checklist, simulator"
+
+// CanonicalSeed maps any tone/color alias (or arbitrary hex/unknown string from
+// a weak model) into one of the 7 curated V6 Material 3 Expressive HCT Seeds.
+func CanonicalSeed(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "slate", "blue", "gray", "grey", "indigo", "navy", "neutral", "default":
+		return "slate"
+	case "moss", "mint", "lime", "green", "emerald", "sage", "olive", "forest":
+		return "moss"
+	case "iris", "lilac", "purple", "violet", "lavender", "plum", "amethyst":
+		return "iris"
+	case "terracotta", "tomato", "red", "coral", "orange", "rust", "crimson", "warm":
+		return "terracotta"
+	case "ochre", "sun", "yellow", "amber", "gold", "mustard", "honey":
+		return "ochre"
+	case "teal", "cyan", "aqua", "turquoise", "sky", "ocean":
+		return "teal"
+	case "rose", "pink", "magenta", "berry", "blush", "fuchsia":
+		return "rose"
+	default:
+		return "slate"
+	}
+}
+
+// Normalize applies weak-model safety-floor auto-healing before validation:
+// - harmonizes any arbitrary color/hex/rainbow tone to a single V6 HCT Seed
+// - promotes Action.Value -> Action.Prompt on ask/fill actions (common weak-model slip)
+// - fills missing Action IDs and missing copy Value
+// - clamps Width into [320, 720] and widens 5-column compare cards automatically
+// - fixes inverted simulator ranges, missing chart series names, and out-of-bounds indices
+func (c *Card) Normalize() []string {
+	var fixes []string
+	if c == nil {
+		return nil
+	}
+	if strings.TrimSpace(c.Tone) != "" {
+		canon := CanonicalSeed(c.Tone)
+		if !strings.EqualFold(strings.TrimSpace(c.Tone), canon) {
+			fixes = append(fixes, fmt.Sprintf("tone %q→%q", c.Tone, canon))
+		}
+		c.Tone = canon
+	} else {
+		c.Tone = "slate"
+	}
+	if c.Width != 0 {
+		if c.Width < 320 {
+			c.Width = 320
+		} else if c.Width > 720 {
+			c.Width = 720
+		}
+	}
+	for i := range c.Blocks {
+		b := &c.Blocks[i]
+		b.Type = strings.ToLower(strings.TrimSpace(b.Type))
+		switch b.Type {
+		case "kpi_grid":
+			for j := range b.KPIs {
+				switch strings.ToLower(strings.TrimSpace(b.KPIs[j].Tone)) {
+				case "", "ok", "warn", "danger", "neutral":
+					b.KPIs[j].Tone = strings.ToLower(strings.TrimSpace(b.KPIs[j].Tone))
+				default:
+					// Lock arbitrary rainbow per-KPI colors back to card Seed.
+					b.KPIs[j].Tone = ""
+				}
+			}
+		case "chart":
+			if b.Chart != nil {
+				b.Chart.Kind = strings.ToLower(strings.TrimSpace(b.Chart.Kind))
+				if b.Chart.Kind == "pie" {
+					b.Chart.Kind = "donut"
+					fixes = append(fixes, "chart kind pie→donut")
+				}
+				for j := range b.Chart.Series {
+					if strings.TrimSpace(b.Chart.Series[j].Name) == "" {
+						b.Chart.Series[j].Name = fmt.Sprintf("Series %d", j+1)
+					}
+					if b.Chart.Series[j].Tone != "" {
+						b.Chart.Series[j].Tone = CanonicalSeed(b.Chart.Series[j].Tone)
+					}
+					if len(b.Chart.Labels) > 0 && len(b.Chart.Series[j].Values) > len(b.Chart.Labels) {
+						b.Chart.Series[j].Values = b.Chart.Series[j].Values[:len(b.Chart.Labels)]
+					}
+				}
+			}
+		case "compare":
+			if b.Compare != nil {
+				if len(b.Compare.Headers) == 5 && c.Width == 0 {
+					c.Width = 520 // smart split-PC width floor for 5-column compare tables
+				}
+				if b.Compare.HighlightCol < 0 || b.Compare.HighlightCol >= len(b.Compare.Headers) {
+					b.Compare.HighlightCol = 0
+				}
+			}
+		case "simulator":
+			if b.Sim != nil {
+				if b.Sim.Max < b.Sim.Min {
+					b.Sim.Min, b.Sim.Max = b.Sim.Max, b.Sim.Min
+					fixes = append(fixes, "swapped inverted simulator min/max")
+				}
+				if b.Sim.Default < b.Sim.Min {
+					b.Sim.Default = b.Sim.Min
+				} else if b.Sim.Default > b.Sim.Max {
+					b.Sim.Default = b.Sim.Max
+				}
+				switch strings.ToLower(strings.TrimSpace(b.Sim.Formula)) {
+				case "", "linear", "percent", "compound":
+					b.Sim.Formula = strings.ToLower(strings.TrimSpace(b.Sim.Formula))
+				default:
+					b.Sim.Formula = "linear"
+				}
+			}
+		}
+	}
+	seenIDs := map[string]bool{}
+	for i := range c.Actions {
+		a := &c.Actions[i]
+		a.Kind = strings.ToLower(strings.TrimSpace(a.Kind))
+		if strings.TrimSpace(a.ID) == "" || seenIDs[a.ID] {
+			a.ID = fmt.Sprintf("act-%d", i+1)
+		}
+		seenIDs[a.ID] = true
+		switch a.Kind {
+		case "ask", "fill":
+			if strings.TrimSpace(a.Prompt) == "" && strings.TrimSpace(a.Value) != "" {
+				a.Prompt = a.Value
+				fixes = append(fixes, fmt.Sprintf("actions[%d]: promoted value→prompt", i))
+			}
+		case "copy":
+			if strings.TrimSpace(a.Value) == "" {
+				a.Value = c.Text()
+			}
+		}
+	}
+	return fixes
+}
+
+// CheckDesignFloor enforces V6 UX density guardrails for agent-generated cards
+// so weak models cannot emit overcrowded kitchen-sink cards. Errors include
+// direct UX Designer guidance (split into 2 cards or use tabs) for 1-shot repair.
+func (c Card) CheckDesignFloor() error {
+	var errs []string
+	if len(c.Blocks) > 5 {
+		errs = append(errs, fmt.Sprintf("card has %d blocks (max 5 for a readable ~2/3-screen card); split into 2 focused show_card calls or consolidate into a tabs block", len(c.Blocks)))
+	}
+	for i, b := range c.Blocks {
+		switch b.Type {
+		case "kpi_grid":
+			if len(b.KPIs) > 4 {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: kpi_grid has %d KPIs (max 4 for balanced 2x2 or 3-col mobile layout); keep the top 3-4 metrics or split into a second card", i, len(b.KPIs)))
+			}
+		case "compare":
+			if b.Compare != nil && len(b.Compare.Headers) > 5 {
+				errs = append(errs, fmt.Sprintf("blocks[%d]: compare has %d columns (max 5 to prevent horizontal overflow); summarize to <=4 columns or split into tabs", i, len(b.Compare.Headers)))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("design floor: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
 
 // Validate checks a card from the agent and returns an error the model can
 // act on: what was expected, what came, and the valid options. isOpenable

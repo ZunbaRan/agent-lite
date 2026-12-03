@@ -22,16 +22,6 @@ type pluginTemplatesIn struct {
 	Template string `json:"template,omitempty" jsonschema:"optional template ID to inspect in full: ledger|habits|crm"`
 }
 
-type pluginValidateIn struct {
-	Bundle plugindsl.Bundle `json:"bundle" jsonschema:"L2 plugin bundle with manifest, schema, views, and optional skill_md"`
-}
-
-type pluginCreateIn struct {
-	Template string            `json:"template,omitempty" jsonschema:"optional golden template shortcut: ledger|habits|crm (installs immediately if bundle is omitted)"`
-	Bundle   *plugindsl.Bundle `json:"bundle,omitempty" jsonschema:"custom L2 plugin bundle (manifest, schema, views, skill_md, seed_records)"`
-	Open     *bool             `json:"open,omitempty" jsonschema:"open the new app card immediately after install (default true)"`
-}
-
 type pluginRecordsIn struct {
 	Action     string         `json:"action" jsonschema:"list|create|update|delete"`
 	Collection string         `json:"collection" jsonschema:"collection name from the plugin's schema.pb.json"`
@@ -39,8 +29,31 @@ type pluginRecordsIn struct {
 	Data       map[string]any `json:"data,omitempty" jsonschema:"field values for create or update"`
 }
 
+// Compact forgiving schemas for plugin_validate and plugin_create (zero
+// additionalProperties:false rejection on harmless extra fields like view.label).
+var pluginValidateSchema = json.RawMessage(`{
+  "type": "object",
+  "required": ["bundle"],
+  "properties": {
+    "bundle": {"type": "object", "description": "L2 plugin bundle: {manifest, schema, views, skill_md?, seed_records?}"}
+  }
+}`)
+
+var pluginCreateSchema = json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "template": {"type": "string", "description": "optional golden template shortcut: ledger|habits|crm"},
+    "bundle": {
+      "type": "object",
+      "description": "custom L2 bundle: {manifest:{id,name,description?,tone(V6 Seed),primary_view?,board?:{id,title,desc?,slots:[{fragment_id,label,row,col_span}]}}, schema:{collections:[{name,fields:[{name,type:text|number|bool|date|select,options?}]}]}, views:{views:[{id,title,template:master_detail|summary,collection,preferred_width?(360 mobile or 480-620 wide),title_field,subtitle_field?,badge_field?,value_field?,value_prefix?,check_field?,filter_field?,summary_kpis?:[{label,op:count|sum|avg|count_true|max|min,field?,prefix?,suffix?}],quick_add?:[{field,placeholder?}],detail_fields?:[]}]}, skill_md?, seed_records?:{<collection>:[{...}]}}"
+    },
+    "open": {"type": "boolean", "description": "open primary view after install (default true)"},
+    "dry_run": {"type": "boolean", "description": "if true, only normalize & validate without installing"}
+  }
+}`)
+
 func (s *Server) addPluginTools() {
-	add(s, "plugin_templates", "List golden L2 self-built App templates (ledger, habits, crm), or inspect one full bundle JSON to adapt.",
+	addStudio(s, "plugin_templates", "List golden L2 self-built App templates (ledger, habits, crm), or inspect one full bundle JSON to adapt.",
 		func(_ context.Context, in pluginTemplatesIn) (*Result, any, error) {
 			tpls := plugindsl.GoldenTemplates()
 			if in.Template != "" {
@@ -59,45 +72,89 @@ func (s *Server) addPluginTools() {
 			return textResult(strings.Join(lines, "\n"), nil)
 		})
 
-	add(s, "plugin_validate", "Validate an L2 plugin bundle (manifest + schema + views) before installing; returns actionable errors if invalid.",
-		func(_ context.Context, in pluginValidateIn) (*Result, any, error) {
-			if err := plugindsl.ValidateBundle(in.Bundle); err != nil {
-				return fail("%v", err)
+	addStudioRaw(s, "plugin_validate", "Validate an L2 plugin bundle (manifest + schema + views) before installing; returns actionable errors if invalid.", pluginValidateSchema,
+		func(_ context.Context, raw json.RawMessage) (*Result, error) {
+			var env struct {
+				Bundle json.RawMessage `json:"bundle"`
 			}
-			return textResult("OK: bundle is valid", map[string]any{"valid": true, "id": in.Bundle.Manifest.ID})
+			if err := json.Unmarshal(raw, &env); err != nil || len(env.Bundle) == 0 {
+				res, _, _ := fail("bundle is required")
+				return res, nil
+			}
+			bundle, _, err := plugindsl.ParseBundleFlexible(env.Bundle)
+			if err != nil {
+				res, _, _ := fail("%v", err)
+				return res, nil
+			}
+			if err := plugindsl.ValidateBundle(bundle); err != nil {
+				res, _, _ := fail("%v", err)
+				return res, nil
+			}
+			res, _, _ := textResult("OK: bundle is valid", map[string]any{"valid": true, "id": bundle.Manifest.ID})
+			return res, nil
 		})
 
-	add(s, "plugin_create", "Create or update an L2 self-built App (manifest.json + schema.pb.json + views.json + skill.md), create its PocketBase collections, seed sample data, and open its native desktop card immediately.",
-		func(ctx context.Context, in pluginCreateIn) (*Result, any, error) {
-			if s.pluginsDir == "" || s.pb == nil {
-				return fail("L2 plugin runtime is not configured in this session")
+	addStudioRaw(s, "plugin_create", "Create or update an L2 self-built App (manifest.json + schema.pb.json + views.json + skill.md), create its PocketBase collections, seed sample data, and open its native desktop card immediately.", pluginCreateSchema,
+		func(ctx context.Context, raw json.RawMessage) (*Result, error) {
+			var env struct {
+				Template string          `json:"template"`
+				Bundle   json.RawMessage `json:"bundle"`
+				Open     *bool           `json:"open"`
+				DryRun   bool            `json:"dry_run"`
+			}
+			if err := json.Unmarshal(raw, &env); err != nil {
+				res, _, _ := fail("invalid plugin_create arguments: %v", err)
+				return res, nil
+			}
+			if !env.DryRun && (s.pluginsDir == "" || s.pb == nil) {
+				res, _, _ := fail("L2 plugin runtime is not configured in this session")
+				return res, nil
 			}
 			var bundle plugindsl.Bundle
 			switch {
-			case in.Bundle != nil:
-				bundle = *in.Bundle
-			case in.Template != "":
+			case len(env.Bundle) > 0 && string(env.Bundle) != "null":
+				var err error
+				bundle, _, err = plugindsl.ParseBundleFlexible(env.Bundle)
+				if err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+			case env.Template != "":
 				found := false
 				for _, t := range plugindsl.GoldenTemplates() {
-					if t.Manifest.ID == in.Template {
+					if t.Manifest.ID == env.Template {
 						bundle = t
 						found = true
 						break
 					}
 				}
 				if !found {
-					return fail("unknown template %q; valid: ledger, habits, crm", in.Template)
+					res, _, _ := fail("unknown template %q; valid: ledger, habits, crm", env.Template)
+					return res, nil
 				}
+				plugindsl.NormalizeBundle(&bundle)
 			default:
-				return fail("provide either bundle or template (ledger|habits|crm)")
+				res, _, _ := fail("provide either bundle or template (ledger|habits|crm)")
+				return res, nil
+			}
+
+			if env.DryRun {
+				if err := plugindsl.ValidateBundle(bundle); err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+				res, _, _ := textResult("OK: bundle is valid (dry_run)", map[string]any{"valid": true, "id": bundle.Manifest.ID})
+				return res, nil
 			}
 
 			dir, err := plugindsl.InstallBundle(s.pluginsDir, bundle)
 			if err != nil {
-				return fail("%v", err)
+				res, _, _ := fail("%v", err)
+				return res, nil
 			}
 			if err := s.pb.EnsureSchema(ctx, bundle.Schema); err != nil {
-				return fail("schema setup failed: %v", err)
+				res, _, _ := fail("schema setup failed: %v", err)
+				return res, nil
 			}
 
 			seeded := 0
@@ -117,12 +174,12 @@ func (s *Server) addPluginTools() {
 				s.onPluginReload()
 			}
 
-			openNow := in.Open == nil || *in.Open
+			openNow := env.Open == nil || *env.Open
 			inst := ""
 			if openNow && s.UI != nil {
 				inst, _, _ = s.UI.OpenFragment(bundle.Manifest.PrimaryView, nil)
 			}
-			return textResult(
+			res, _, _ := textResult(
 				fmt.Sprintf("installed L2 app %q (%s) in %s (%d seed records, mode=%s)", bundle.Manifest.Name, bundle.Manifest.PrimaryView, dir, seeded, s.pb.Mode()),
 				map[string]any{
 					"id":           bundle.Manifest.ID,
@@ -132,6 +189,7 @@ func (s *Server) addPluginTools() {
 					"storage_mode": s.pb.Mode(),
 				},
 			)
+			return res, nil
 		})
 
 	add(s, "plugin_records", "List, create, update, or delete records in an L2 plugin's collection. Delete asks the user to confirm.",

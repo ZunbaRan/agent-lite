@@ -90,3 +90,43 @@ func TestValidateErrorsAreActionable(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFlexibleHealsWeakModelSlips(t *testing.T) {
+	// 1. Double-encoded JSON string + top-level width + simulator alias + checklist items alias
+	raw := []byte(`{"width": 540, "card": "{\"title\":\"Budget\",\"tone\":\"neon-purple\",\"blocks\":[{\"type\":\"simulator\",\"title\":\"Monthly\",\"simulator\":{\"label\":\"Save\",\"min\":1000,\"max\":5000,\"default\":2000,\"output_label\":\"Months\",\"factor\":12}},{\"type\":\"checklist\",\"items\":[{\"title\":\"Pack passport\",\"done\":true}]}],\"actions\":[{\"label\":\"Refine\",\"kind\":\"fill\",\"value\":\"帮我调低预算\"}]}"}`)
+	cd, fixes, err := ParseFlexible(raw)
+	if err != nil {
+		t.Fatalf("ParseFlexible failed: %v", err)
+	}
+	if len(fixes) == 0 {
+		t.Errorf("expected non-empty auto-heal fixes")
+	}
+	if cd.Width != 540 {
+		t.Errorf("width = %d, want 540", cd.Width)
+	}
+	if cd.Tone != "slate" && cd.Tone != "iris" {
+		t.Errorf("tone = %q, want canonical seed", cd.Tone)
+	}
+	if cd.Blocks[0].Sim == nil || cd.Blocks[0].Sim.OutputLabel != "Months" {
+		t.Errorf("simulator alias not healed: %+v", cd.Blocks[0])
+	}
+	if len(cd.Blocks[1].Checks) != 1 || cd.Blocks[1].Checks[0].Label != "Pack passport" {
+		t.Errorf("checklist items alias not healed: %+v", cd.Blocks[1])
+	}
+	if cd.Actions[0].Prompt != "帮我调低预算" || cd.Actions[0].ID == "" {
+		t.Errorf("action fill.value->prompt not healed: %+v", cd.Actions[0])
+	}
+	if err := cd.Validate(func(string) bool { return false }); err != nil {
+		t.Errorf("healed card failed Validate: %v", err)
+	}
+
+	// 2. Compare columns->headers + flattened compare fields
+	raw2 := []byte(`{"card":{"title":"Macs","tone":"teal","blocks":[{"type":"compare","columns":["Model","RAM","Price"],"rows":[["Air","24G","9999"]]}]}}`)
+	cd2, _, err := ParseFlexible(raw2)
+	if err != nil {
+		t.Fatalf("ParseFlexible(compare) failed: %v", err)
+	}
+	if cd2.Blocks[0].Compare == nil || len(cd2.Blocks[0].Compare.Headers) != 3 {
+		t.Fatalf("compare alias not healed: %+v", cd2.Blocks[0])
+	}
+}

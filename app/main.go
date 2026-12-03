@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/eval"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
@@ -44,6 +46,9 @@ var systemPrompt string
 const secretKey = "deepseek-api-key"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--eval" {
+		os.Exit(runEvalCLI(os.Args[2:]))
+	}
 	// Keep resident Go heap tight for a background desktop accessory app.
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(128 << 20)
@@ -185,11 +190,18 @@ func start() error {
 		} else {
 			// Default V5 Phase 0 engine: in-process pure-Go pi-go with direct
 			// in-memory MCP transport (zero Node.js, zero localhost sockets).
+			// Core everyday tools + skill_read stay direct; heavy L2 app-builder
+			// schemas mount on deferred "studio" to cut Turn-1 context cost.
+			mcp.SetSkillRuntime(agentDir, pluginsDir,
+				func() map[string]bool { return loadDisabledSet(dir, "skills") },
+				func() map[string]bool { return loadDisabledSet(dir, "apps") },
+			)
 			pg := pigo.New(pigo.Config{
 				AgentDir: agentDir, Cwd: cwdDir, SessionDir: sessionDir,
 				Provider: "deepseek", Model: model, Thinking: thinking,
-				Env:        map[string]string{"DEEPSEEK_API_KEY": string(key)},
-				LiteServer: mcp.MCP(),
+				Env:          map[string]string{"DEEPSEEK_API_KEY": string(key)},
+				LiteServer:   mcp.CoreMCP(),
+				StudioServer: mcp.StudioMCP(),
 				BeforeStart: func() error {
 					return writeSystemPrompt(agentDir, pluginsDir, dir, reg)
 				},
@@ -323,33 +335,43 @@ func findTool(name string) (string, error) {
 	return "", fmt.Errorf("%s not found", name)
 }
 
+// loadDisabledSet reads either disabled_skills or disabled_apps from settings.json.
+func loadDisabledSet(dir *store.Dir, kind string) map[string]bool {
+	out := map[string]bool{}
+	if dir == nil {
+		return out
+	}
+	var st struct {
+		DisabledSkills []string `json:"disabled_skills"`
+		DisabledApps   []string `json:"disabled_apps"`
+	}
+	if dir.Load("settings.json", &st) != nil {
+		return out
+	}
+	list := st.DisabledSkills
+	if kind == "apps" {
+		list = st.DisabledApps
+	}
+	for _, id := range list {
+		out[id] = true
+	}
+	return out
+}
+
 // writeSystemPrompt writes SYSTEM.md into agentDir before starting pi-go.
-// It appends enabled user skills (<agentDir>/skills/) and discovered plugins
-// (<pluginsDir>/*/skill.md), leaving <agentDir>/mcp.json untouched.
+// Progressive disclosure (3-tier): only compact 1-line skill & plugin indices
+// go into SYSTEM.md; full skill playbooks and L2 plugin schemas are loaded on
+// demand via skill_read(id).
 func writeSystemPrompt(agentDir, pluginsDir string, dir *store.Dir, reg *capability.Registry) error {
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
-	disabledSkills := map[string]bool{}
-	disabledApps := map[string]bool{}
-	if dir != nil {
-		var st struct {
-			DisabledSkills []string `json:"disabled_skills"`
-			DisabledApps   []string `json:"disabled_apps"`
-		}
-		if dir.Load("settings.json", &st) == nil {
-			for _, id := range st.DisabledSkills {
-				disabledSkills[id] = true
-			}
-			for _, id := range st.DisabledApps {
-				disabledApps[id] = true
-			}
-		}
-	}
+	disabledSkills := loadDisabledSet(dir, "skills")
+	disabledApps := loadDisabledSet(dir, "apps")
 	plugReg := plugin.NewRegistry(pluginsDir, reg)
-	prompt := strings.Replace(systemPrompt, "{{capabilities}}", reg.SystemList(), 1)
-	prompt += sysmgr.NewSkillStore(agentDir).UserPromptSection(disabledSkills)
-	prompt += plugReg.PromptSection(disabledApps)
+	skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(disabledSkills) + plugReg.CatalogSection(disabledApps)
+	prompt := strings.Replace(systemPrompt, "{{skills}}", skillsIdx, 1)
+	prompt = strings.Replace(prompt, "{{capabilities}}", reg.SystemList(), 1)
 	return store.WriteAtomic(filepath.Join(agentDir, "SYSTEM.md"), []byte(prompt))
 }
 
@@ -398,4 +420,101 @@ func (l *lateUI) Confirm(ctx context.Context, r mcpserver.ConfirmRequest) bool {
 func (l *lateUI) CopyText(t string) error { return l.ui.CopyText(t) }
 func (l *lateUI) BeforeTool(ctx context.Context, name string, args []byte) func(string, bool) {
 	return l.ui.BeforeTool(ctx, name, args)
+}
+
+// runEvalCLI runs the headless multi-task DeepSeek Design-Harness benchmark in
+// isolated temporary sandboxes (zero impact on user data/sessions/plugins).
+// Usage: Agent Lite --eval [--profiles=legacy:deepseek-v4-flash:low,progressive:deepseek-v4-flash:off,progressive:deepseek-v4-flash:low] [--tasks=all|T1,T2] [--bust-cache] [--out=/path/to/report.json]
+func runEvalCLI(args []string) int {
+	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
+	profilesFlag := fs.String("profiles", "progressive:deepseek-v4-flash:off,progressive:deepseek-v4-flash:low", "comma-separated mode:model:thinking specs")
+	tasksFlag := fs.String("tasks", "all", "all or comma-separated task ID prefixes (e.g. T1,T4,T5)")
+	bustCache := fs.Bool("bust-cache", false, "append unique nonce to system prompt to bypass server KV prefix cache")
+	outPath := fs.String("out", "", "optional JSON report output path")
+	timeoutSecs := fs.Int("timeout", 90, "per-task timeout in seconds")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	mygo.App.SetName("Agent Lite")
+	key := os.Getenv("DEEPSEEK_API_KEY")
+	if key == "" {
+		b, err := mygo.Secrets.Get(secretKey)
+		if err != nil || len(b) == 0 {
+			fmt.Fprintf(os.Stderr, "eval: DEEPSEEK_API_KEY not set and keychain lookup failed: %v\n", err)
+			return 1
+		}
+		key = string(b)
+	}
+
+	var tasks []eval.Task
+	allTasks := eval.DefaultTasks()
+	if strings.TrimSpace(*tasksFlag) == "" || *tasksFlag == "all" {
+		tasks = allTasks
+	} else {
+		wanted := strings.Split(*tasksFlag, ",")
+		for _, t := range allTasks {
+			for _, w := range wanted {
+				w = strings.TrimSpace(w)
+				if w != "" && strings.HasPrefix(strings.ToLower(t.ID), strings.ToLower(w)) {
+					tasks = append(tasks, t)
+					break
+				}
+			}
+		}
+	}
+	if len(tasks) == 0 {
+		fmt.Fprintf(os.Stderr, "eval: no tasks matched %q\n", *tasksFlag)
+		return 2
+	}
+
+	var profiles []eval.Profile
+	for _, spec := range strings.Split(*profilesFlag, ",") {
+		spec = strings.TrimSpace(spec)
+		if spec == "" {
+			continue
+		}
+		parts := strings.Split(spec, ":")
+		if len(parts) != 3 {
+			fmt.Fprintf(os.Stderr, "eval: invalid profile %q (want mode:model:thinking)\n", spec)
+			return 2
+		}
+		mode := eval.HarnessMode(parts[0])
+		if mode != eval.ModeProgressive && mode != eval.ModeLegacy {
+			fmt.Fprintf(os.Stderr, "eval: invalid mode %q (want progressive|legacy)\n", parts[0])
+			return 2
+		}
+		profiles = append(profiles, eval.Profile{
+			Name:        spec,
+			Mode:        mode,
+			Model:       parts[1],
+			Thinking:    parts[2],
+			BustCache:   *bustCache,
+			TimeoutSecs: *timeoutSecs,
+		})
+	}
+
+	report := eval.SuiteReport{GeneratedAt: time.Now().Format(time.RFC3339)}
+	ctx := context.Background()
+	for _, p := range profiles {
+		fmt.Fprintf(os.Stderr, "=== Profile: %s (bust_cache=%v) ===\n", p.Name, p.BustCache)
+		for _, task := range tasks {
+			fmt.Fprintf(os.Stderr, "  running %s ... ", task.ID)
+			r := eval.RunTask(ctx, key, systemPrompt, p, task)
+			report.Results = append(report.Results, r)
+			fmt.Fprintf(os.Stderr, "score=%d/%d turn1_in=%d cacheR=%d out=%d ttft=%dms total=%dms errs=%d\n",
+				r.Score, r.MaxScore, r.Turn1InputTokens, r.CacheReadTokens, r.OutputTokens, r.TTFTMs, r.TotalMs, len(r.ToolErrors))
+		}
+	}
+
+	fmt.Println(eval.FormatMarkdownTable(report.Results))
+	if *outPath != "" {
+		b, _ := json.MarshalIndent(report, "", "  ")
+		if err := os.WriteFile(*outPath, b, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "eval: write report %s: %v\n", *outPath, err)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "saved JSON report -> %s\n", *outPath)
+	}
+	return 0
 }

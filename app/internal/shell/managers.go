@@ -250,7 +250,7 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 
 	// List view
 	ui.Row(c.Key("top")).Gap(6).AlignItems(ui.Center).Children(func() {
-		fine(c, fmt.Sprintf("%d skills · injected into SYSTEM.md", len(skills))).Grow(1)
+		fine(c, fmt.Sprintf("%d skills · progressive via skill_read", len(skills))).Grow(1)
 		if mini(c, "new", "+ New") {
 			f.editing, f.editT, f.editX, f.err = "new", "", "# My Skill\n\n- ", ""
 		}

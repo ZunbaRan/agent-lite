@@ -298,6 +298,10 @@ func stepDoneLabel(tool string) string {
 	switch {
 	case t == "show_card":
 		return "Rendered UI card"
+	case t == "skill_read":
+		return "Loaded design skill"
+	case t == "tool_search":
+		return "Loaded studio tools"
 	case t == "open_fragment" || t == "update_fragment":
 		return "Opened desktop card"
 	case t == "quick_calc":

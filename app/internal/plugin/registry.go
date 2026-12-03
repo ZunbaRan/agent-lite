@@ -196,6 +196,29 @@ func (r *Registry) ByView(viewID string) (Plugin, bool) {
 	return p, ok
 }
 
+// CatalogSection builds a compact 1-line-per-plugin index for Tier-0 SYSTEM.md
+// progressive disclosure (the agent calls skill_read("plugin:<id>") only when
+// it actually needs that plugin's full skill.md, collection fields, or views).
+func (r *Registry) CatalogSection(disabled map[string]bool) string {
+	all := r.All()
+	var sb strings.Builder
+	for _, p := range all {
+		if p.Builtin || disabled[p.Manifest.PrimaryView] || disabled[p.Manifest.ID] {
+			continue
+		}
+		cols := ""
+		if len(p.Manifest.Collections) > 0 {
+			cols = ", collections: " + strings.Join(p.Manifest.Collections, ",")
+		}
+		desc := strings.TrimSpace(p.Manifest.Description)
+		if desc == "" {
+			desc = p.Manifest.Name
+		}
+		fmt.Fprintf(&sb, "- plugin:%s — %s (view %s%s): %s\n", p.Manifest.ID, p.Manifest.Name, p.Manifest.PrimaryView, cols, desc)
+	}
+	return sb.String()
+}
+
 // PromptSection builds a SYSTEM.md block summarizing all enabled external
 // plugins and their skill.md instructions.
 func (r *Registry) PromptSection(disabled map[string]bool) string {

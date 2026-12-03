@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -111,7 +113,7 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	want := "show_chips open_fragment update_fragment close_fragment show_card catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_records"
+	want := "show_chips open_fragment update_fragment close_fragment show_card skill_read catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_records"
 	for _, w := range strings.Fields(want) {
 		if !strings.Contains(" "+strings.Join(names, " ")+" ", " "+w+" ") {
 			t.Errorf("missing tool %s", w)
@@ -257,5 +259,144 @@ func TestReminderAndCard(t *testing.T) {
 	}})
 	if isErr || len(ui.cards) != n+2 {
 		t.Error("interactive UI v2 card rejected")
+	}
+}
+
+func TestToolSchemaBudgetAudit(t *testing.T) {
+	st, _ := store.Open(t.TempDir())
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, sh)
+	d, err := apps.Open(st, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(d, capability.New(), &fakeUI{})
+	measure := func(label string, srv *mcp.Server) int {
+		ct, stt := mcp.NewInMemoryTransports()
+		ctx := context.Background()
+		if _, err := srv.Connect(ctx, stt, nil); err != nil {
+			t.Fatal(err)
+		}
+		c := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil)
+		cs, err := c.Connect(ctx, ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cs.Close()
+		res, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type item struct {
+			name  string
+			bytes int
+		}
+		var items []item
+		total := 0
+		for _, tl := range res.Tools {
+			b, _ := json.Marshal(tl)
+			items = append(items, item{name: tl.Name, bytes: len(b)})
+			total += len(b)
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].bytes > items[j].bytes })
+		t.Logf("[%s] tools=%d, total schema bytes=%d (~%d tokens)", label, len(items), total, total/3)
+		for _, it := range items[:min(5, len(items))] {
+			t.Logf("  %-22s %5d bytes", it.name, it.bytes)
+		}
+		return total
+	}
+	allB := measure("combined", s.MCP())
+	coreB := measure("core-direct", s.CoreMCP())
+	studioB := measure("studio-deferred", s.StudioMCP())
+	if coreB >= allB-1200 {
+		t.Errorf("expected CoreMCP (%d B) to offload studio tools vs combined (%d B)", coreB, allB)
+	}
+	if coreB > 11500 {
+		t.Errorf("expected CoreMCP (%d B) to stay lean under 11.5KB", coreB)
+	}
+	if studioB < 1200 {
+		t.Errorf("expected studio schemas (%d B) to be isolated in StudioMCP", studioB)
+	}
+}
+
+func TestSkillReadAndWeakModelCardFloor(t *testing.T) {
+	cs, ui, _ := setup(t)
+
+	// 1. Progressive skill_read returns rich design playbook on demand.
+	txt, isErr := call(t, cs, "skill_read", map[string]any{"id": "agent-lite-design"})
+	if isErr || !strings.Contains(txt, "2/3") || !strings.Contains(txt, "V6") {
+		t.Fatalf("skill_read(agent-lite-design) unexpected: isErr=%v txt=%q", isErr, txt)
+	}
+	// Empty ID returns catalog list cleanly.
+	listTxt, isErr := call(t, cs, "skill_read", map[string]any{"id": ""})
+	if isErr || !strings.Contains(listTxt, "agent-lite-app-builder") {
+		t.Fatalf("skill_read('') unexpected: isErr=%v txt=%q", isErr, listTxt)
+	}
+
+	// 2. Weak-model safety floor auto-heals rainbow tone, pie->donut, and fill.value->fill.prompt!
+	n0 := len(ui.cards)
+	txt, isErr = call(t, cs, "show_card", map[string]any{"card": map[string]any{
+		"title": "Rainbow Recovery",
+		"tone":  "neon-green",
+		"blocks": []map[string]any{
+			{"type": "chart", "chart": map[string]any{
+				"kind":   "pie",
+				"labels": []string{"A", "B"},
+				"series": []map[string]any{{"values": []float64{40, 60}}},
+			}},
+		},
+		"actions": []map[string]any{
+			{"label": "Try it", "kind": "fill", "value": "帮我建个小应用："},
+		},
+	}})
+	if isErr || len(ui.cards) != n0+1 {
+		t.Fatalf("expected weak-model auto-heal to accept card, got isErr=%v txt=%q", isErr, txt)
+	}
+	got := ui.cards[len(ui.cards)-1]
+	if got.Tone != "slate" && got.Tone != "moss" {
+		t.Errorf("expected canonical V6 seed tone, got %q", got.Tone)
+	}
+	if got.Blocks[0].Chart.Kind != "donut" {
+		t.Errorf("expected pie->donut normalization, got %q", got.Blocks[0].Chart.Kind)
+	}
+	if got.Actions[0].Prompt != "帮我建个小应用：" || got.Actions[0].ID == "" {
+		t.Errorf("expected fill.value->prompt + auto ID, got %+v", got.Actions[0])
+	}
+
+	// 3. Pathological kitchen-sink card (>4 KPIs) is rejected with actionable UX split guidance.
+	var tooMany []map[string]any
+	for i := 0; i < 6; i++ {
+		tooMany = append(tooMany, map[string]any{"label": "M", "value": "1"})
+	}
+	txt, isErr = call(t, cs, "show_card", map[string]any{"card": map[string]any{
+		"title":  "Overcrowded",
+		"blocks": []map[string]any{{"type": "kpi_grid", "kpis": tooMany}},
+	}})
+	if !isErr || !strings.Contains(txt, "max 4") {
+		t.Errorf("expected design floor rejection for 6 KPIs, got isErr=%v txt=%q", isErr, txt)
+	}
+
+	// 4. Weak-model show_chips floor keeps valid IDs when mixed with a tool name.
+	_, isErr = call(t, cs, "show_chips", map[string]any{"chips": []map[string]any{{"id": "quick_calc"}, {"id": "todo:list"}}})
+	if isErr || len(ui.chips) != 1 || ui.chips[0].ID != "todo:list" {
+		t.Errorf("expected show_chips mixed-valid recovery, got isErr=%v chips=%+v", isErr, ui.chips)
+	}
+
+	// 5. Forgiving plugin_validate accepts short view ID + extra "label" + op "max".
+	txt, isErr = call(t, cs, "plugin_validate", map[string]any{"bundle": map[string]any{
+		"manifest": map[string]any{"id": "dev-hub", "name": "Dev Hub", "tone": "teal", "board": map[string]any{
+			"id": "dev-board", "title": "Dev Hub",
+			"slots": []map[string]any{{"fragment_id": "overview", "label": "Overview", "row": 0, "col_span": 8}},
+		}},
+		"schema": map[string]any{"collections": []map[string]any{
+			{"name": "items", "fields": []map[string]any{{"name": "title", "type": "text"}, {"name": "score", "type": "number"}}},
+		}},
+		"views": map[string]any{"views": []map[string]any{
+			{"id": "overview", "label": "Overview", "template": "master_detail", "collection": "items", "title_field": "title", "preferred_width": 520,
+				"summary_kpis": []map[string]any{{"label": "Peak", "op": "max", "field": "score"}}},
+		}},
+	}})
+	if isErr || !strings.Contains(txt, "OK") {
+		t.Errorf("expected plugin_validate flexible healing to succeed, got isErr=%v txt=%q", isErr, txt)
 	}
 }

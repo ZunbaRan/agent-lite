@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -38,19 +39,62 @@ type updateFragmentIn struct {
 type closeFragmentIn struct {
 	Instance string `json:"instance" jsonschema:"the instance returned by open_fragment"`
 }
-type showCardIn struct {
-	Card card.Card `json:"card" jsonschema:"Interactive UI v2 card: title, optional tone (blue|mint|sun|tomato|lilac|teal|pink), blocks (markdown, list, kv, kpi_grid, chart [bar|line|area|donut], compare, timeline, tabs, checklist, simulator) and actions (copy, open, ask)"`
-}
+// showCardSchema is a concise, forgiving JSON Schema (~1.4KB vs 4.4KB reflected)
+// without additionalProperties:false so card.ParseFlexible can auto-heal weak-model
+// aliases and structural slips instead of wasting retry round-trips.
+var showCardSchema = json.RawMessage(`{
+  "type": "object",
+  "required": ["card"],
+  "properties": {
+    "card": {
+      "type": "object",
+      "required": ["title"],
+      "properties": {
+        "title": {"type": "string"},
+        "tone": {"type": "string", "description": "V6 Seed: slate|moss|iris|terracotta|ochre|teal|rose"},
+        "width": {"type": "integer", "description": "optional px; omit for mobile 376px, or 480-620 for wide split-PC tables/charts"},
+        "pinnable": {"type": "boolean"},
+        "blocks": {
+          "type": "array",
+          "description": "1-4 blocks (max 5). type: markdown{text} | list{items:[{title,meta?}]} | kv{pairs:[[k,v]]} | kpi_grid{kpis:[{label,value,delta?,tone?:ok|warn|danger|neutral}] (<=4)} | chart{chart:{kind:bar|line|area|donut,labels:[],series:[{name?,values:[]}],unit?}} | compare{compare:{headers:[] (<=5),rows:[[]],highlight_col?}} | timeline{steps:[{time?,title,detail?,status?:done|active|pending}]} | tabs{tabs:[{label,text?,items?,pairs?}]} | checklist{checks:[{label,done?,meta?}]} | simulator{sim:{label,unit?,min,max,step?,default,output_label,output_unit?,formula?:linear|percent|compound,base?,factor?}}",
+          "items": {"type": "object"}
+        },
+        "actions": {
+          "type": "array",
+          "description": "1-4 buttons: {id?,label,kind:copy|open|ask|fill,value?(for copy),target?(open cap ID),prompt?(for ask|fill)}",
+          "items": {"type": "object"}
+        }
+      }
+    }
+  }
+}`)
 
 func (s *Server) addUITools() {
 	add(s, "show_chips", "Show 1 to 4 capability chips under your reply. Call it after each reply.",
 		func(ctx context.Context, in showChipsIn) (*Result, any, error) {
-			ids := make([]string, len(in.Chips))
-			for i, c := range in.Chips {
-				ids[i] = c.ID
+			ids := make([]string, 0, len(in.Chips))
+			seen := map[string]bool{}
+			for _, c := range in.Chips {
+				if c.ID == "" || seen[c.ID] {
+					continue
+				}
+				seen[c.ID] = true
+				ids = append(ids, c.ID)
 			}
+			// Weak-model floor: if the model mixed a tool name (like "quick_calc")
+			// alongside valid capability IDs, keep the valid ones cleanly rather
+			// than failing the turn; only error when zero valid IDs remain.
 			if err := s.Reg.Validate(ids); err != nil {
-				return fail("%v", err)
+				var valid []string
+				for _, id := range ids {
+					if c, ok := s.Reg.Get(id); ok && len(c.Needs) == 0 {
+						valid = append(valid, id)
+					}
+				}
+				if len(valid) == 0 || len(valid) > 4 {
+					return fail("%v", err)
+				}
+				ids = valid
 			}
 			chips := make([]capability.Chip, 0, len(ids))
 			for _, id := range ids {
@@ -94,16 +138,37 @@ func (s *Server) addUITools() {
 			return textResult("closed", nil)
 		})
 
-	add(s, "show_card", "Show an Interactive UI v2 card in chat (pinnable to desktop): metrics (kpi_grid), charts (bar/line/area/donut), comparison matrices (compare), timelines, interactive tabs, checklists, live simulators, or markdown with Copy.",
-		func(ctx context.Context, in showCardIn) (*Result, any, error) {
-			if err := in.Card.Validate(func(id string) bool {
+	addRaw(s, "show_card", "Show an Interactive UI v2 card (auto-pops beside Chat when tall): kpi_grid, chart, compare, timeline, tabs, checklist, simulator, or markdown. Call skill_read('agent-lite-design') first for rich/multi-page designs.", showCardSchema,
+		func(ctx context.Context, raw json.RawMessage) (*Result, error) {
+			cd, _, err := card.ParseFlexible(raw)
+			if err != nil {
+				res, _, _ := fail("%v", err)
+				return res, nil
+			}
+			if err := cd.Validate(func(id string) bool {
 				c, ok := s.Reg.Get(id)
 				return ok && c.Kind == capability.Open
 			}); err != nil {
-				return fail("%v", err)
+				res, _, _ := fail("%v", err)
+				return res, nil
 			}
-			s.UI.ShowCard(in.Card)
-			return textResult("shown", nil)
+			if err := cd.CheckDesignFloor(); err != nil {
+				res, _, _ := fail("%v", err)
+				return res, nil
+			}
+			s.UI.ShowCard(cd)
+			totalMD := 0
+			for _, b := range cd.Blocks {
+				if b.Type == "markdown" {
+					totalMD += len([]rune(b.Text))
+				}
+			}
+			if totalMD > 1500 {
+				res, _, _ := textResult("shown (tip: long markdown will scroll inside the 2/3-screen cap; consider splitting future long plans into 2 cards or a tabs block)", nil)
+				return res, nil
+			}
+			res, _, _ := textResult("shown", nil)
+			return res, nil
 		})
 
 	add(s, "catalog_list", "List every capability ID with when to use it.",

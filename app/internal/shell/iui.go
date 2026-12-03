@@ -637,9 +637,19 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 	a := s.cardArea()
 	wantW, wantH := s.ownCardSize(f, a.work)
 	if s.settings.get().Arrange == "group" {
-		// Keep a newly popped-out card expanded beside Chat so the user can read
-		// and interact with it immediately; clicking "By group" gathers it in.
-		x := max(a.work.X+12, a.right-cardGap-wantW)
+		// Keep a newly popped-out card expanded beside Chat (and step left of
+		// any already-open loose cards so multi-card UX splits fan out cleanly
+		// side-by-side instead of stacking on the same pixel).
+		right := a.right
+		for _, o := range s.frags.open {
+			if o == f || o.loose == nil || !s.showing(o) {
+				continue
+			}
+			if o.loose.X < right && o.loose.X-cardGap >= a.work.X+wantW {
+				right = min(right, o.loose.X)
+			}
+		}
+		x := max(a.work.X+12, right-cardGap-wantW)
 		y := min(a.top()+16, max(a.top(), a.bottom()-wantH))
 		r := rect{X: x, Y: y, Width: wantW, Height: wantH}
 		f.loose = &r

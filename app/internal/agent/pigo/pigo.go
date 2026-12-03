@@ -8,6 +8,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"strings"
 	"sync"
 
 	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,6 +41,11 @@ type Config struct {
 	// mounted under the "lite" namespace with direct tool exposure and a 300s
 	// timeout (covering the 120s destructive confirmation card).
 	LiteServer *gomcp.Server
+
+	// StudioServer optionally mounts heavy L2 App-Builder tools (plugin_create,
+	// plugin_validate, plugin_templates) under "studio" with deferred exposure
+	// (activated on demand via pi-go tool_search) to cut Turn-1 token cost.
+	StudioServer *gomcp.Server
 
 	// Optional overrides for tests and extensions.
 	ExtraMCPEntries    []pimcp.ServerEntry
@@ -75,6 +81,18 @@ func New(cfg Config) *Backend {
 				Exposure:       piagent.ExposureDirect,
 				Timeout:        300, // covers the 120s confirm card wait (S4)
 				Description:    "Agent Lite UI and personal apps",
+			},
+			Source: "in-memory",
+		})
+	}
+	if cfg.StudioServer != nil {
+		extra = append(extra, pimcp.ServerEntry{
+			Name: "studio",
+			Config: pimcp.ServerConfig{
+				InMemoryServer: cfg.StudioServer,
+				Exposure:       piagent.ExposureDeferred,
+				Timeout:        300,
+				Description:    "L2 self-built App & PC Board Studio tools (templates, validate, create)",
 			},
 			Source: "in-memory",
 		})
@@ -164,10 +182,11 @@ func mapStatus(s sdk.Status) agent.Status {
 }
 
 func mapEvent(ev sdk.Event) agent.Event {
+	tool := strings.TrimPrefix(ev.Tool, "mcp__studio__")
 	return agent.Event{
 		Kind:    agent.EventKind(ev.Kind),
 		Text:    ev.Text,
-		Tool:    ev.Tool,
+		Tool:    tool,
 		ToolID:  ev.ToolID,
 		Args:    ev.Args,
 		Result:  ev.Result,

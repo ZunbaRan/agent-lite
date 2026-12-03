@@ -25,8 +25,8 @@ type ViewsSpec struct {
 // ViewSpec defines one renderable L2 card view (addressed by plugin:view ID).
 type ViewSpec struct {
 	ID             string         `json:"id"`                         // e.g. "ledger:main"
-	Title          string         `json:"title"`                      // card title
-	Template       string         `json:"template"`                   // "master_detail" | "summary"
+	Title          string         `json:"title,omitempty"`            // card title
+	Template       string         `json:"template,omitempty"`         // "master_detail" | "summary"
 	Collection     string         `json:"collection"`                 // collection name in schema.pb.json
 	PreferredWidth int            `json:"preferred_width,omitempty"`  // optional desktop card width in px (omit for mobile-friendly ~360px; 460-680 for wide PC split modules)
 	TitleField     string         `json:"title_field,omitempty"`      // primary row text field
@@ -105,6 +105,179 @@ func LoadSchema(path string) (pbhost.Schema, error) {
 	return s, nil
 }
 
+// ParseBundleFlexible decodes an L2 Bundle JSON payload tolerating harmless
+// extra keys (like "label" on a ViewSpec, mapped to "title") before running
+// NormalizeBundle.
+func ParseBundleFlexible(raw []byte) (Bundle, []string, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return Bundle{}, nil, fmt.Errorf("invalid bundle JSON: %w", err)
+	}
+	if vRaw, ok := top["views"]; ok {
+		var vwObj map[string]json.RawMessage
+		if json.Unmarshal(vRaw, &vwObj) == nil {
+			if listRaw, ok := vwObj["views"]; ok {
+				var items []map[string]json.RawMessage
+				if json.Unmarshal(listRaw, &items) == nil {
+					for i := range items {
+						if _, hasT := items[i]["title"]; !hasT {
+							if lbl, ok := items[i]["label"]; ok {
+								items[i]["title"] = lbl
+							}
+						}
+					}
+					if b, err := json.Marshal(items); err == nil {
+						vwObj["views"] = b
+						if b2, err := json.Marshal(vwObj); err == nil {
+							top["views"] = b2
+						}
+					}
+				}
+			}
+		}
+	}
+	rebuilt, err := json.Marshal(top)
+	if err != nil {
+		return Bundle{}, nil, err
+	}
+	var b Bundle
+	if err := json.Unmarshal(rebuilt, &b); err != nil {
+		return Bundle{}, nil, fmt.Errorf("decode bundle: %w", err)
+	}
+	fixes := NormalizeBundle(&b)
+	return b, fixes, nil
+}
+
+// NormalizeBundle applies weak-model safety-floor auto-healing to an L2 plugin
+// bundle before validation: harmonizes any invalid/rainbow tones to a single
+// canonical V6 HCT Seed (including all board slots), fills missing defaults
+// (kind, category, version, primary_view, primary capability), and clamps
+// preferred_width safely into [320, 720].
+func NormalizeBundle(b *Bundle) []string {
+	if b == nil {
+		return nil
+	}
+	var fixes []string
+	if canon, ok := plugin.CanonicalTone(b.Manifest.Tone); ok {
+		b.Manifest.Tone = canon
+	} else {
+		old := b.Manifest.Tone
+		b.Manifest.Tone = fallbackSeed(old)
+		if strings.TrimSpace(old) != "" {
+			fixes = append(fixes, fmt.Sprintf("manifest.tone %q→%q", old, b.Manifest.Tone))
+		}
+	}
+	if b.Manifest.Kind == "" {
+		b.Manifest.Kind = plugin.KindL2
+	}
+	if b.Manifest.Category == "" {
+		b.Manifest.Category = plugin.CategoryCustom
+	}
+	if b.Manifest.Version == "" {
+		b.Manifest.Version = "1.0.0"
+	}
+	prefixViewID := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw != "" && !strings.Contains(raw, ":") && b.Manifest.ID != "" {
+			fixes = append(fixes, fmt.Sprintf("view_id %q→%q", raw, b.Manifest.ID+":"+raw))
+			return b.Manifest.ID + ":" + raw
+		}
+		return raw
+	}
+	for i := range b.Views.Views {
+		vw := &b.Views.Views[i]
+		vw.ID = prefixViewID(vw.ID)
+		if vw.PreferredWidth != 0 {
+			if vw.PreferredWidth < 320 {
+				vw.PreferredWidth = 320
+			} else if vw.PreferredWidth > 720 {
+				vw.PreferredWidth = 720
+			}
+		}
+		if vw.Template == "" {
+			vw.Template = "master_detail"
+		}
+	}
+	if b.Manifest.PrimaryView == "" && len(b.Views.Views) > 0 {
+		b.Manifest.PrimaryView = b.Views.Views[0].ID
+		fixes = append(fixes, "inferred primary_view")
+	} else {
+		b.Manifest.PrimaryView = prefixViewID(b.Manifest.PrimaryView)
+	}
+	if b.Manifest.Board != nil {
+		for i := range b.Manifest.Board.Slots {
+			sl := &b.Manifest.Board.Slots[i]
+			sl.FragmentID = prefixViewID(sl.FragmentID)
+			if sl.Tone != b.Manifest.Tone {
+				sl.Tone = b.Manifest.Tone
+				fixes = append(fixes, fmt.Sprintf("board.slots[%d].tone→%s", i, b.Manifest.Tone))
+			}
+			if sl.ColSpan <= 0 {
+				sl.ColSpan = 6
+			} else if sl.ColSpan > 12 {
+				sl.ColSpan = 12
+			}
+		}
+	}
+	for i := range b.Manifest.Capabilities {
+		c := &b.Manifest.Capabilities[i]
+		c.ID = prefixViewID(c.ID)
+		if c.Fragment != "" {
+			c.Fragment = prefixViewID(c.Fragment)
+		}
+	}
+	// Ensure EVERY declared view is exposed as an open capability so show_card
+	// actions and chips can open any view of a multi-module PC system.
+	haveCap := map[string]bool{}
+	for _, c := range b.Manifest.Capabilities {
+		haveCap[c.ID] = true
+	}
+	for _, vw := range b.Views.Views {
+		if vw.ID == "" || haveCap[vw.ID] {
+			continue
+		}
+		haveCap[vw.ID] = true
+		label := vw.Title
+		if label == "" {
+			label = b.Manifest.Name
+		}
+		if label == "" {
+			label = vw.ID
+		}
+		when := "the user wants to open or view " + label
+		if vw.ID == b.Manifest.PrimaryView && b.Manifest.Description != "" {
+			when = b.Manifest.Description
+		}
+		b.Manifest.Capabilities = append(b.Manifest.Capabilities, plugin.CapabilityDef{
+			ID:       vw.ID,
+			Kind:     "open",
+			Label:    label,
+			When:     when,
+			Fragment: vw.ID,
+		})
+	}
+	return fixes
+}
+
+func fallbackSeed(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "green", "emerald", "sage", "olive":
+		return "moss"
+	case "purple", "violet", "lavender":
+		return "iris"
+	case "red", "coral", "orange", "warm":
+		return "terracotta"
+	case "yellow", "amber", "gold":
+		return "ochre"
+	case "cyan", "aqua", "sky":
+		return "teal"
+	case "magenta", "berry":
+		return "rose"
+	default:
+		return "slate"
+	}
+}
+
 // ValidateBundle checks manifest + schema + views together, including all cross-file
 // collection and field references, returning actionable errors for agent self-repair.
 func ValidateBundle(b Bundle) error {
@@ -180,12 +353,12 @@ func ValidateBundle(b Bundle) error {
 		for j, kpi := range vw.SummaryKPIs {
 			switch kpi.Op {
 			case "count":
-			case "sum", "avg", "count_true":
+			case "sum", "avg", "count_true", "max", "min":
 				if kpi.Field == "" || !hasField(kpi.Field) {
 					errs = append(errs, fmt.Sprintf("views[%d].summary_kpis[%d]: op %q requires valid field in %q", i, j, kpi.Op, col.Name))
 				}
 			default:
-				errs = append(errs, fmt.Sprintf("views[%d].summary_kpis[%d]: unknown op %q (valid: count, sum, avg, count_true)", i, j, kpi.Op))
+				errs = append(errs, fmt.Sprintf("views[%d].summary_kpis[%d]: unknown op %q (valid: count, sum, avg, count_true, max, min)", i, j, kpi.Op))
 			}
 		}
 	}
@@ -274,6 +447,24 @@ func EvalKPI(kpi SummaryKPI, recs []pbhost.Record) string {
 		for _, r := range recs {
 			if AsBool(r.Data[kpi.Field]) {
 				val++
+			}
+		}
+	case "max":
+		if len(recs) > 0 {
+			val = AsFloat(recs[0].Data[kpi.Field])
+			for _, r := range recs[1:] {
+				if f := AsFloat(r.Data[kpi.Field]); f > val {
+					val = f
+				}
+			}
+		}
+	case "min":
+		if len(recs) > 0 {
+			val = AsFloat(recs[0].Data[kpi.Field])
+			for _, r := range recs[1:] {
+				if f := AsFloat(r.Data[kpi.Field]); f < val {
+					val = f
+				}
 			}
 		}
 	}

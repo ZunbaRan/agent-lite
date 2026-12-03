@@ -82,3 +82,15 @@ func TestInvalidPluginManifestReportsActionableError(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltinManifestsUseCanonicalV6Seeds(t *testing.T) {
+	for _, b := range firstPartyPlugins {
+		if err := b.Manifest.Validate(); err != nil {
+			t.Fatalf("builtin %q invalid manifest: %v", b.Manifest.ID, err)
+		}
+		seed, ok := CanonicalTone(b.Manifest.Tone)
+		if !ok || seed != b.Manifest.Tone {
+			t.Errorf("builtin %q tone = %q, want canonical V6 seed (canonical=%q ok=%v)", b.Manifest.ID, b.Manifest.Tone, seed, ok)
+		}
+	}
+}

@@ -33,7 +33,7 @@ type Manifest struct {
 	Version      string          `json:"version,omitempty"`
 	Kind         string          `json:"kind,omitempty"`     // first-party | l2 | l3
 	Category     string          `json:"category,omitempty"` // personal | system | custom
-	Tone         string          `json:"tone,omitempty"`     // blue|mint|sun|tomato|lilac|teal|pink|lime
+	Tone         string          `json:"tone,omitempty"`     // V6 HCT Seed: slate|moss|iris|terracotta|ochre|teal|rose
 	PrimaryView  string          `json:"primary_view"`       // default app:view fragment ID to open
 	Capabilities []CapabilityDef `json:"capabilities,omitempty"`
 	Collections  []string        `json:"collections,omitempty"` // PocketBase collection names (L2)
@@ -79,6 +79,29 @@ type Plugin struct {
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,40}$`)
 
+// CanonicalTone normalizes a curated V6 HCT Seed or legacy tone alias into one
+// of the 7 official Seeds. Returns ("", false) for arbitrary hex/unknown colors.
+func CanonicalTone(tone string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(tone)) {
+	case "slate", "blue":
+		return "slate", true
+	case "moss", "mint", "lime":
+		return "moss", true
+	case "iris", "lilac":
+		return "iris", true
+	case "terracotta", "tomato":
+		return "terracotta", true
+	case "ochre", "sun":
+		return "ochre", true
+	case "teal":
+		return "teal", true
+	case "rose", "pink":
+		return "rose", true
+	default:
+		return "", false
+	}
+}
+
 // Validate checks a plugin manifest and returns an actionable error for agents.
 func (m Manifest) Validate() error {
 	var errs []string
@@ -87,6 +110,11 @@ func (m Manifest) Validate() error {
 	}
 	if strings.TrimSpace(m.Name) == "" {
 		errs = append(errs, "name is required")
+	}
+	if strings.TrimSpace(m.Tone) != "" {
+		if _, ok := CanonicalTone(m.Tone); !ok {
+			errs = append(errs, fmt.Sprintf("tone %q is not an allowed V6 HCT Seed (choose one of: slate, moss, iris, terracotta, ochre, teal, rose)", m.Tone))
+		}
 	}
 	if strings.TrimSpace(m.PrimaryView) == "" || !strings.Contains(m.PrimaryView, ":") {
 		errs = append(errs, fmt.Sprintf("primary_view must use app:view format (e.g. %s:main), got %q", m.ID, m.PrimaryView))
@@ -118,6 +146,21 @@ func (m Manifest) Validate() error {
 		}
 		if len(m.Board.Slots) == 0 {
 			errs = append(errs, "board requires at least one slot")
+		}
+		if len(m.Board.Slots) > 4 {
+			errs = append(errs, fmt.Sprintf("board has %d slots; max 4 slots per board to prevent visual overload", len(m.Board.Slots)))
+		}
+		appSeed, hasAppSeed := CanonicalTone(m.Tone)
+		for i, sl := range m.Board.Slots {
+			if strings.TrimSpace(sl.Tone) == "" {
+				continue
+			}
+			slotSeed, ok := CanonicalTone(sl.Tone)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("board.slots[%d].tone %q is not an allowed V6 HCT Seed (slate|moss|iris|terracotta|ochre|teal|rose)", i, sl.Tone))
+			} else if hasAppSeed && slotSeed != appSeed {
+				errs = append(errs, fmt.Sprintf("board.slots[%d].tone %q conflicts with manifest.tone %q (V6 Per-App Single Seed rule: keep all slots of one App on the same Seed)", i, sl.Tone, m.Tone))
+			}
 		}
 	}
 	if len(errs) > 0 {

@@ -156,6 +156,20 @@ func ValidateBundle(b Bundle) error {
 		checkFieldRef("value_field", vw.ValueField)
 		checkFieldRef("check_field", vw.CheckField)
 		checkFieldRef("filter_field", vw.FilterField)
+		// V6 M3 Expressive anti-overspec density guardrails.
+		if len(vw.SummaryKPIs) > 3 {
+			errs = append(errs, fmt.Sprintf("views[%d].summary_kpis has %d items; max 3 KPIs per card so SparklineKPIs stay legible", i, len(vw.SummaryKPIs)))
+		}
+		if len(vw.QuickAdd) > 2 {
+			errs = append(errs, fmt.Sprintf("views[%d].quick_add has %d fields; max 2 inline quick_add fields per card", i, len(vw.QuickAdd)))
+		}
+		if vw.FilterField != "" {
+			for _, f := range col.Fields {
+				if f.Name == vw.FilterField && len(f.Options) > 5 {
+					errs = append(errs, fmt.Sprintf("views[%d].filter_field %q has %d options; max 5 options so ConnectedGroup tabs never overflow", i, vw.FilterField, len(f.Options)))
+				}
+			}
+		}
 		for _, qa := range vw.QuickAdd {
 			checkFieldRef("quick_add", qa.Field)
 		}
@@ -196,6 +210,13 @@ func InstallBundle(pluginsDir string, b Bundle) (string, error) {
 	if len(b.Manifest.Collections) == 0 {
 		for _, c := range b.Schema.Collections {
 			b.Manifest.Collections = append(b.Manifest.Collections, c.Name)
+		}
+	}
+	if b.Manifest.Board != nil && b.Manifest.Tone != "" {
+		for i := range b.Manifest.Board.Slots {
+			if b.Manifest.Board.Slots[i].Tone == "" {
+				b.Manifest.Board.Slots[i].Tone = b.Manifest.Tone
+			}
 		}
 	}
 	if err := ValidateBundle(b); err != nil {

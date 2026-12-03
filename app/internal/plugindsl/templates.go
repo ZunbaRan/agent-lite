@@ -21,7 +21,7 @@ func LedgerTemplate() Bundle {
 	return Bundle{
 		Manifest: plugin.Manifest{
 			ID: "ledger", Name: "Quick Ledger", Description: "Personal expense tracker with category filters and live totals",
-			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "mint",
+			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "moss",
 			PrimaryView: "ledger:main",
 			Collections: []string{"ledger_entries"},
 			Capabilities: []plugin.CapabilityDef{
@@ -31,8 +31,8 @@ func LedgerTemplate() Bundle {
 			Board: &plugin.BoardSpec{
 				ID: "ledger-board", Title: "Personal Finance", Desc: "Spending overview and transaction list",
 				Slots: []plugin.BoardSlotSpec{
-					{FragmentID: "ledger:summary", Label: "Spending Overview", Tone: "teal", Row: 0, ColSpan: 12},
-					{FragmentID: "ledger:main", Label: "Transactions", Tone: "mint", Row: 1, ColSpan: 12},
+					{FragmentID: "ledger:summary", Label: "Spending Overview", Tone: "moss", Row: 0, ColSpan: 12},
+					{FragmentID: "ledger:main", Label: "Transactions", Tone: "moss", Row: 1, ColSpan: 12},
 				},
 			},
 		},
@@ -91,7 +91,7 @@ func HabitsTemplate() Bundle {
 	return Bundle{
 		Manifest: plugin.Manifest{
 			ID: "habits", Name: "Habit Check-in", Description: "Daily habit tracker with one-click check-ins and completion KPIs",
-			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "sun",
+			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "terracotta",
 			PrimaryView: "habits:main",
 			Collections: []string{"habits"},
 			Capabilities: []plugin.CapabilityDef{
@@ -137,7 +137,7 @@ func CRMTemplate() Bundle {
 	return Bundle{
 		Manifest: plugin.Manifest{
 			ID: "crm", Name: "Deal Tracker", Description: "Lightweight CRM pipeline with stage filters and deal values",
-			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "blue",
+			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "rose",
 			PrimaryView: "crm:main",
 			Collections: []string{"crm_deals"},
 			Capabilities: []plugin.CapabilityDef{

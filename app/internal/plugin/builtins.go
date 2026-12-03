@@ -15,7 +15,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "todo", Name: "Todos", Description: "Personal task list with due dates, quick add, and sidecar editing",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "tomato",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "terracotta",
 			PrimaryView: "todo:list",
 		},
 	},
@@ -23,7 +23,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "note", Name: "Notes", Description: "Quick notes with instant search and horizontal Master-Detail editing",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "sun",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "ochre",
 			PrimaryView: "note:list",
 		},
 	},
@@ -31,7 +31,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "reminder", Name: "Reminders", Description: "Scheduled alerts with snooze, sidecar details, and notifications",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "blue",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "iris",
 			PrimaryView: "reminder:list",
 		},
 	},
@@ -39,7 +39,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "timer", Name: "Timers & Focus", Description: "Countdown timers and 25-min focus sessions",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "lime",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "terracotta",
 			PrimaryView: "timer:list",
 		},
 	},
@@ -47,7 +47,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "clip", Name: "Clipboard", Description: "Local clipboard history (private, never sent to model)",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "mint",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "rose",
 			PrimaryView: "clip:history",
 		},
 	},
@@ -55,7 +55,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "snippet", Name: "Snippets", Description: "Reusable text templates with {placeholders}",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "pink",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "rose",
 			PrimaryView: "snippet:list",
 		},
 	},
@@ -63,7 +63,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "mcp-manager", Name: "MCP Servers", Description: "Manage in-process and external MCP tool servers",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "blue",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "slate",
 			PrimaryView: "builtin:mcp",
 		},
 	},
@@ -71,7 +71,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "skills-manager", Name: "Skills", Description: "View, create, and toggle agent instruction skills",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "lilac",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris",
 			PrimaryView: "builtin:skills",
 		},
 	},
@@ -79,7 +79,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "settings", Name: "Settings", Description: "Model, Theme 2.0 skins, shortcuts, and privacy",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "lilac",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "slate",
 			PrimaryView: "builtin:settings",
 		},
 	},
@@ -87,7 +87,7 @@ var firstPartyPlugins = []Plugin{
 		Builtin: true,
 		Manifest: Manifest{
 			ID: "trace", Name: "Agent Trace", Description: "Live timeline of thoughts, hooks, and tool calls",
-			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "lilac",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris",
 			PrimaryView: "builtin:trace",
 		},
 	},

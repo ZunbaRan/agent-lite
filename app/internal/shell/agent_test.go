@@ -41,11 +41,14 @@ func TestTraceRecordsATurn(t *testing.T) {
 	if ev := tr.events[2]; !strings.Contains(ev.args, `"filter": "today"`) || ev.result == "" {
 		t.Errorf("tool step args %q result %q", ev.args, ev.result)
 	}
-	// The reply links to its trace; the link opens the Trace card.
+	// The reply shows a quiet trace icon button (no noisy "N steps" text) that opens Trace.
 	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	settle(tt)
-	if !tt.HasText(tr.label()) {
-		t.Fatalf("no trace link %q in %q", tr.label(), tt.Texts())
+	if !tt.HasText("Open trace for this turn") {
+		t.Fatalf("missing trace icon button in %q", tt.Texts())
+	}
+	if tt.HasText(tr.label()) {
+		t.Fatalf("noisy step count %q should be hidden from chat stream", tr.label())
 	}
 	if err := tt.Click("Open trace for this turn"); err != nil {
 		t.Fatal(err)

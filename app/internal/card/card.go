@@ -20,10 +20,11 @@ type Card struct {
 	Actions  []Action `json:"actions,omitempty"`
 
 	// Host-only fields (never populated by the model).
-	Kind  string   `json:"-"` // "", "confirm", "setup", "error"
-	Undo  func()   `json:"-"` // shows an Undo action
-	Faded bool     `json:"-"` // undone or expired
-	State *UIState `json:"-"` // local interactive widget state (tabs, checks, simulators)
+	Kind      string   `json:"-"` // "", "confirm", "setup", "error"
+	Undo      func()   `json:"-"` // shows an Undo action
+	Faded     bool     `json:"-"` // undone or expired
+	PoppedOut bool     `json:"-"` // true when tall Interactive UI auto-popped out onto the desktop
+	State     *UIState `json:"-"` // local interactive widget state (tabs, checks, simulators)
 }
 
 // UIState holds purely local client-side interaction state for a Card.

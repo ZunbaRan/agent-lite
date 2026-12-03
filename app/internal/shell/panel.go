@@ -20,8 +20,8 @@ import (
 // transparent window directly beneath the Panel card (saving a whole GPU
 // swapchain + Skia context and keeping Panel + Chips animations locked).
 const (
-	panelW      = 400
-	panelH      = 560
+	panelW      = 416
+	panelH      = 660
 	panelPad    = 14
 	panelChipsH = 112
 )
@@ -49,14 +49,17 @@ func (s *Shell) PanelView(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
 
 	list, ghost := s.suggestions()
-	// Show suggestions on EVERY turn in the Chat Panel (both before and after
-	// messages, and dynamically updating as the user types, Cursor-style).
-	// During an active chat with empty input, cap at 3 compact rows so the
-	// conversation stays roomy.
+	trimmedIn := strings.TrimSpace(s.chat.input)
+	typing := trimmedIn != ""
+	explicitTrigger := strings.HasPrefix(trimmedIn, "/") || strings.Contains(s.chat.input, "@")
+	// NEXT STEPS is strictly an empty-input suggestion block: the moment the
+	// user starts typing ordinary text, NEXT STEPS vanishes and typing shifts
+	// cleanly into inline ghost-text suggestion + bottom App launcher matching.
+	// Explicit `/` commands and `@` mentions still open their targeted picker.
 	if len(s.chat.msgs) > 0 && len(list) > 3 {
 		list = list[:3]
 	}
-	open := !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0
+	open := !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0 && (!typing || explicitTrigger)
 	if !open {
 		s.chat.sel = -1
 	}
@@ -343,21 +346,18 @@ func (s *Shell) traceEndingAt(i int) *traceTurn {
 	return s.turnByID(m.turn)
 }
 
-// traceLink is the line under a turn: "6 steps · 2.4 s". It opens the
-// trace of that turn.
+// traceLink is a quiet 4-dot icon micro-button under a turn (no "12 steps · 7s"
+// technical text in the chat stream); clicking opens the full Trace inspector.
 func (s *Shell) traceLink(c *ui.Context, t *traceTurn) {
-	b := ui.Row(c.Key("tl")).AlignSelf(ui.Start).Margin(10, 0, 0, -6).Padding(2, 9, 2, 6).MinHeight(24).Gap(7).Radius(999).
-		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("Open trace for this turn")
-	fg := theme.Ink3
-	to := ui.Pose{}
+	b := ui.Box(c.Key("tl")).AlignSelf(ui.Start).Margin(4, 0, 0, 2).Size(24, 24).Radius(12).
+		Cursor(ui.CursorPointer).Label("Open trace for this turn").Tooltip("View trace").Role(ui.RoleButton).Opacity(0.55)
 	if b.Hovered() {
-		b.Background(theme.Graph)
-		fg, to = theme.White, ui.Pose{X: 2}
+		b.Background(theme.Paper2).Opacity(1)
 	}
-	s.enter(c, b, fmt.Sprint("p:tl:", t.id), poseFadeUp, to, curve(curveOut, 400))
 	if b.Children(func() {
-		theme.Mark(c, 5, false, c.Now())
-		ui.Text(c, t.label()).Font(mono).FontSize(10.5).TextColor(fg)
+		ui.Box(c).Margin(ui.Auto).Children(func() {
+			theme.Mark(c, 5, false, c.Now())
+		})
 	}).Clicked() {
 		s.openTrace(t.id)
 	}
@@ -386,9 +386,14 @@ func (s *Shell) message(c *ui.Context, m *message) {
 			}
 		})
 	case roleAgent:
-		s.agentText(c, m, 14)
+		// Personal Agent speech bubble (supports full Markdown inside).
+		ui.Box(c.Key("abub")).AlignSelf(ui.Start).MaxWidth(344).Padding(10, 14).
+			Radius(18, 18, 18, 6).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
+			s.agentText(c, m, 13.5)
+		})
 	case roleStep:
-		s.stepGroupView(c, m)
+		// Tool execution steps stay hidden from the main conversation stream;
+		// users can inspect full execution via the Trace icon whenever desired.
 	case roleNotice:
 		col := theme.Ink2
 		if m.isErr {
@@ -462,10 +467,49 @@ func (s *Shell) agentText(c *ui.Context, m *message, size float32) {
 	})
 }
 
+// poppedCardStub renders a compact Artifact Reference pill inside Chat when an
+// Interactive UI card lives outside on the desktop, keeping Chat spacious while
+// showing exactly where the artifact was generated and letting 1 click focus/reopen it.
+func (s *Shell) poppedCardStub(c *ui.Context, cd *card.Card) {
+	seed := theme.Seed(cd.Tone)
+	openNow := s.isCardPinned(cd)
+	sub := "已展开到桌面 · " + cardArtifactSummary(cd)
+	btnLbl := "查看"
+	if !openNow {
+		sub = "桌面卡片已关闭 · " + cardArtifactSummary(cd)
+		btnLbl = "重新打开"
+	}
+	stub := ui.Row(c.Key("popstub")).Padding(10, 12).Gap(10).Radius(16).Background(theme.Paper2).
+		Border(1, seed.Primary.Alpha(0.24)).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+		Role(ui.RoleButton).Label(cd.Title + " — " + btnLbl)
+	if stub.Hovered() {
+		stub.Background(seed.Container).Border(1, seed.Primary.Alpha(0.42))
+	}
+	if stub.Children(func() {
+		kit.CloverIcon(c, "ico", seed, iconWindow, 28)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, cd.Title).Font(theme.Display).FontSize(13).FontWeight(750).TextColor(theme.Ink).SingleLine()
+			ui.Text(c, sub).FontSize(11).TextColor(theme.Ink3).SingleLine()
+		})
+		ui.Box(c.Key("act")).Padding(4, 10).Radius(999).Background(seed.Primary).Children(func() {
+			ui.Text(c, btnLbl).FontSize(11).FontWeight(750).TextColor(seed.OnPrimary).NoWrap()
+		})
+	}).Clicked() {
+		s.pinCard(cd)
+	}
+}
+
 // cardView is a card from the agent (show_card), as the prototype's:
 // a result with an eyebrow and Copy, an action with a check and Undo, or
 // a plain card with its blocks.
 func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
+	// If this Interactive UI artifact was popped out onto the desktop (either
+	// automatically because it exceeded half the Chat height, or manually pinned),
+	// keep Chat clean with a sleek clickable Artifact Reference Stub.
+	if cd.PoppedOut || s.isCardPinned(cd) {
+		s.poppedCardStub(c, cd)
+		return
+	}
 	var copyAct *card.Action
 	for i := range cd.Actions {
 		if cd.Actions[i].Kind == "copy" {

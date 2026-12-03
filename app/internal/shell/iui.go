@@ -442,7 +442,98 @@ func formatNum(v float64) string {
 	return fmt.Sprintf("%.1f", v)
 }
 
-// ---------- Pin to Desktop ----------
+// ---------- Auto-Pop Estimation & Pin to Desktop ----------
+
+// estimateCardHeight estimates an Interactive UI card's rendered height inside
+// the Chat panel so tall cards (> half panel height) automatically pop out onto
+// the desktop beside Chat instead of being clipped in the narrow chat viewport.
+func estimateCardHeight(cd *card.Card) int {
+	if cd == nil {
+		return 0
+	}
+	h := 62 // header + outer padding
+	for _, b := range cd.Blocks {
+		h += 10 // inter-block gap
+		switch b.Type {
+		case "markdown":
+			lines := max(1, strings.Count(b.Text, "\n")+1)
+			runes := len([]rune(b.Text))
+			lines = max(lines, (runes+22)/23)
+			h += 18 + lines*22
+		case "kpi_grid":
+			rows := (len(b.KPIs) + 2) / 3
+			if rows < 1 {
+				rows = 1
+			}
+			h += rows * 78
+		case "chart":
+			ph := 152
+			if b.Chart != nil && b.Chart.Height > 0 {
+				ph = int(chartPlotHeight(b.Chart.Height, true))
+			}
+			h += ph + 36
+		case "compare":
+			rows := 0
+			if b.Compare != nil {
+				rows = len(b.Compare.Rows)
+			}
+			h += 40 + rows*38
+		case "timeline":
+			h += len(b.Steps) * 48
+		case "tabs":
+			h += 148
+		case "checklist":
+			h += len(b.Checks) * 40
+		case "simulator":
+			h += 104
+		case "list":
+			h += len(b.Items) * 30
+		case "kv":
+			h += len(b.Pairs) * 26
+		}
+	}
+	if len(cd.Actions) > 0 {
+		h += 44
+	}
+	return h
+}
+
+// cardArtifactSummary builds a concise Chinese/neutral badge summary of what
+// blocks live inside an artifact card that popped out onto the desktop.
+func cardArtifactSummary(cd *card.Card) string {
+	var parts []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if !seen[s] {
+			seen[s] = true
+			parts = append(parts, s)
+		}
+	}
+	for _, b := range cd.Blocks {
+		switch b.Type {
+		case "kpi_grid":
+			add("指标")
+		case "chart":
+			add("图表")
+		case "compare":
+			add("对比表")
+		case "timeline":
+			add("时间线")
+		case "tabs":
+			add("分栏")
+		case "checklist":
+			add("清单")
+		case "simulator":
+			add("模拟器")
+		case "markdown":
+			add("文稿")
+		}
+	}
+	if len(parts) == 0 {
+		return "交互卡片"
+	}
+	return strings.Join(parts, " · ")
+}
 
 func (s *Shell) isCardPinned(cd *card.Card) bool {
 	for _, f := range s.frags.open {
@@ -476,6 +567,15 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 	id := "pinned:" + strconv.Itoa(s.frags.n)
 	f := s.openFragment(id, nil, "user")
 	f.pinnedCard = cd
+	cd.PoppedOut = true
+	// Size generously so tall popped-out Interactive UI cards show cleanly without clipping.
+	if f.win != nil {
+		b := f.win.Bounds()
+		wantW := max(b.Width, 380+2*cardPad)
+		wantH := clamp(estimateCardHeight(cd)+110, 420, 660) + 2*cardPad
+		f.win.SetBounds(rect{X: b.X, Y: b.Y, Width: wantW, Height: wantH})
+		s.arrange()
+	}
 	s.invalidate()
 	return f
 }
@@ -491,14 +591,26 @@ func (f *fragment) pinnedCardView(c *ui.Context) {
 		ui.Column(c).Gap(10).Children(func() {
 			s.cardBlocksView(c, cd, false)
 			if len(cd.Actions) > 0 {
-				ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				seed := theme.Seed(cd.Tone)
+				ui.Row(c.Key("pacts")).Wrap().Gap(6).Children(func() {
 					for i, a := range cd.Actions {
 						a := a
-						kind := btnGhost
-						if a.Kind == "copy" {
-							kind = btnPrimary
+						pill := ui.Row(c.Key(i)).Padding(6, 12).Radius(999).Gap(5).AlignItems(ui.Center).
+							Background(seed.Container).Border(1, seed.Primary.Alpha(0.24)).
+							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.Label)
+						fg := seed.OnContainer
+						if pill.Hovered() {
+							pill.Background(seed.Primary)
+							fg = seed.OnPrimary
 						}
-						if btnEl(c.Key(i), a.Label, kind, true).Clicked() {
+						if pill.Children(func() {
+							if a.Kind == "open" {
+								ui.Icon(c, iconWindow).FontSize(11).TextColor(fg)
+							} else if a.Kind == "ask" || a.Kind == "fill" {
+								ui.Icon(c, iconSpark).FontSize(11).TextColor(fg)
+							}
+							ui.Text(c, a.Label).FontSize(12).FontWeight(700).TextColor(fg).SingleLine()
+						}).Clicked() {
 							s.cardAction(cd, a)
 						}
 					}

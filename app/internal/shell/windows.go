@@ -165,7 +165,17 @@ func (s *Shell) placePanel(source string) {
 	}
 	w := d.WorkArea
 	pw := s.panelCardW()
-	s.panel.SetPosition(w.X+w.Width-20-pw-panelPad, max(w.Y, w.Y+12-panelPad))
+	ph := s.panelCardH()
+	if maxH := w.Height - panelChipsH - 2*panelPad - 12; maxH >= 420 && ph > maxH {
+		ph = maxH
+		s.panelCurH = ph
+	}
+	s.panel.SetBounds(rect{
+		X:      w.X + w.Width - 20 - pw - panelPad,
+		Y:      max(w.Y, w.Y+12-panelPad),
+		Width:  pw + 2*panelPad,
+		Height: ph + panelChipsH + 2*panelPad,
+	})
 }
 
 func clamp(v, lo, hi int) int {

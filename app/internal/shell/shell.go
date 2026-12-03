@@ -93,6 +93,7 @@ type Shell struct {
 	panelResizeW   float64
 	panelResizeH   float64
 	panelResizeGen uint64
+	autoPopUI      bool // tests may enable to verify tall Interactive UI auto-pop without real windows
 
 	manage *mygo.Window // the window manager sheet (manage.go)
 	mg     manageState

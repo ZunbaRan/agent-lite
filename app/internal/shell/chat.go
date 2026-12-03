@@ -197,13 +197,10 @@ func (s *Shell) applyEvent(e agent.Event) {
 		phase, label := classifyToolPhase(e.Tool)
 		c.tool = label
 		s.litePushPhase(phase, label, e.Tool)
-		// A new text after a tool goes into a new message so intermediate
-		// narration renders right above the step row and subsequent output below.
+		// Split intermediate agent narration cleanly into separate bubbles
+		// before and after tool calls (tool execution details stay in Trace).
 		if last := s.lastAgentMsg(); last != nil {
 			last.done = true
-		}
-		if e.Tool != "show_chips" {
-			s.appendToolStep(e.Tool, phase, label)
 		}
 	case agent.ToolEnd:
 		if e.IsError {
@@ -543,6 +540,11 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 func (s *Shell) showCard(c card.Card) {
 	cc := c
 	s.addMsg(&message{role: roleCard, card: &cc, done: true})
+	// Tall Interactive UI cards (> half the Chat panel height) auto-pop onto
+	// the desktop beside Chat, leaving a sleek artifact placeholder stub in Chat.
+	if cc.CanPin() && (s.panel != nil || s.autoPopUI) && estimateCardHeight(&cc) > s.panelCardH()/2 {
+		s.pinCard(&cc)
+	}
 }
 
 func (s *Shell) undoCard(c *card.Card) {

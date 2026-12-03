@@ -578,7 +578,7 @@ func TestCatalogCleanExpressiveNoHardcodedDemo(t *testing.T) {
 	}
 }
 
-func TestAgentLoopIntermediateOutputsAndSteps(t *testing.T) {
+func TestAgentLoopIntermediateOutputsAndHiddenSteps(t *testing.T) {
 	e := newEnv(t)
 	e.fake.Reply = func(string) []agent.Event {
 		return []agent.Event{
@@ -596,16 +596,85 @@ func TestAgentLoopIntermediateOutputsAndSteps(t *testing.T) {
 
 	pt := ui.NewTester(e.s.PanelView, panelW, 900)
 	settle(pt)
+	// All intermediate and final agent bubbles render cleanly.
 	for _, want := range []string{
 		"我先帮你看一下今天的待办。",
-		"Checked todos",
 		"列表为空，我顺便算一下预算。",
-		"Calculated",
 		"算好了，总共 120 元。",
 	} {
 		if !pt.HasText(want) {
-			t.Fatalf("chat loop missing intermediate text or step %q; texts=%q", want, pt.Texts())
+			t.Fatalf("chat loop missing agent bubble %q; texts=%q", want, pt.Texts())
 		}
+	}
+	// Technical tool step lines and "N steps" text must stay hidden from chat.
+	all := strings.Join(pt.Texts(), " | ")
+	for _, forbid := range []string{"Checked todos", "Calculated", "steps"} {
+		if strings.Contains(all, forbid) {
+			t.Fatalf("chat stream leaked technical step text %q: %q", forbid, all)
+		}
+	}
+}
+
+func TestTallInteractiveUIAutoPopAndAppLauncherFilter(t *testing.T) {
+	e := newEnv(t)
+	e.s.autoPopUI = true
+
+	// A tall Interactive UI card (> half panelH) auto-pops out onto the desktop,
+	// leaving a compact Artifact stub in Chat.
+	e.s.showCard(card.Card{
+		Title: "给读书清单加什么",
+		Tone:  "moss",
+		Blocks: []card.Block{
+			{Type: "compare", Compare: &card.CompareSpec{
+				Headers: []string{"想加的东西", "用处"},
+				Rows: [][]string{
+					{"阅读笔记", "记录读时的想法"},
+					{"摘录/金句", "存下打动你的句子"},
+					{"阅读进度", "页码/百分比"},
+					{"开始日期", "算读了多久"},
+				},
+			}},
+			{Type: "checklist", Checks: []card.CheckItem{
+				{Label: "看书单现状"},
+				{Label: "挑要加的功能"},
+				{Label: "一键生效"},
+			}},
+		},
+	})
+	var pinned *fragment
+	for _, f := range e.s.frags.open {
+		if f.pinnedCard != nil && f.pinnedCard.Title == "给读书清单加什么" {
+			pinned = f
+			break
+		}
+	}
+	if pinned == nil {
+		t.Fatalf("expected tall Interactive UI card to auto-pop onto desktop")
+	}
+	pt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	settle(pt)
+	if !pt.HasText("给读书清单加什么") || !pt.HasText("查看") {
+		t.Fatalf("expected compact artifact stub in Chat: %q", pt.Texts())
+	}
+	// Inline table rows should NOT clog the Chat panel anymore.
+	if pt.HasText("存下打动你的句子") {
+		t.Fatalf("popped-out card body should not render inline inside Chat: %q", pt.Texts())
+	}
+
+	// Bottom App Launcher chips live-filter by Chinese/English keywords without Ask chips.
+	e.s.chat.input = "待办"
+	appsMatched := e.s.appLauncherChips()
+	foundTodo := false
+	for _, ch := range appsMatched {
+		if ch.Kind != capability.Open {
+			t.Errorf("appLauncherChips must only contain Open app chips, got %+v", ch)
+		}
+		if ch.ID == "todo:list" {
+			foundTodo = true
+		}
+	}
+	if !foundTodo {
+		t.Fatalf("expected typing '待办' to match todo:list in bottom App Launcher, got %+v", appsMatched)
 	}
 }
 

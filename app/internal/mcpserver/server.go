@@ -55,6 +55,44 @@ type UI interface {
 	BeforeTool(ctx context.Context, name string, args []byte) (after func(result string, isErr bool))
 }
 
+// WindowInfo describes one open desktop card/window for simulated-UI control.
+type WindowInfo struct {
+	Instance string `json:"instance"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	X        int    `json:"x"`
+	Y        int    `json:"y"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	Group    string `json:"group"`
+	Stowed   bool   `json:"stowed,omitempty"`
+	InBoard  string `json:"in_board,omitempty"`
+	Focused  bool   `json:"focused,omitempty"`
+}
+
+// DesktopSnapshot describes the live Agent Lite desktop state.
+type DesktopSnapshot struct {
+	Arrange     string       `json:"arrange"`
+	Mode        string       `json:"mode"`
+	Theme       string       `json:"theme"`
+	Language    string       `json:"language"`
+	SessionLang string       `json:"session_lang,omitempty"`
+	ActiveBoard string       `json:"active_board,omitempty"`
+	WorkArea    [4]int       `json:"work_area"` // [x, y, width, height]
+	Windows     []WindowInfo `json:"windows"`
+}
+
+// DesktopController is optionally implemented by UI to give the agent full,
+// visible, simulated-UI control over every card, position, size, arrangement,
+// board, and app setting (with the agent's own visible pointer & animations).
+type DesktopController interface {
+	DesktopSnapshot() DesktopSnapshot
+	MoveCard(ctx context.Context, target string, x, y *int, dx, dy int, anchor string) (WindowInfo, error)
+	ResizeCard(ctx context.Context, target string, width, height int) (WindowInfo, error)
+	ArrangeDesktop(ctx context.Context, action, target, group, boardID string) (string, error)
+	ControlApp(ctx context.Context, setting, value string) (string, error)
+}
+
 // ToolInfo describes a registered tool, for the Tools & hooks card.
 type ToolInfo struct {
 	Name, Desc string

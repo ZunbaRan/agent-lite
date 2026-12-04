@@ -30,7 +30,9 @@ const (
 	phaseTool     = "tool"
 	phaseOutput   = "output"
 
-	bubbleFadeDur = 650 * time.Millisecond
+	bubbleFadeDur   = 650 * time.Millisecond
+	litePrevHoldDur = 1000 * time.Millisecond // keep previous reply bubble crisp for 1s after a new one appears
+	litePrevFadeDur = 450 * time.Millisecond  // smooth fade-out duration after the 1s hold
 )
 
 type liteBubble struct {
@@ -46,24 +48,27 @@ type liteBubble struct {
 }
 
 type liteState struct {
-	win          *mygo.Window
-	input        ui.Handle
-	from         int // messages after this id show; each opening starts empty
-	h            int // the window's height
-	focus        bool
-	sel          int // the suggestion picked with the arrow keys, -1 for none
-	closing      bool
-	hadSugs      bool
-	hadSugCount  int
-	hadCardCount int
-	exitBarDelay time.Duration
-	gen          uint64
-	run          uint64
-	exitRun      uint64
-	shownAt      time.Time
-	bubbles      []*liteBubble
-	nextBubble   int
-	nowFn        func() time.Time // optional clock override for unit tests
+	win            *mygo.Window
+	input          ui.Handle
+	from           int // messages after this id show; each opening starts empty
+	h              int // the window's height
+	focus          bool
+	sel            int // the suggestion picked with the arrow keys, -1 for none
+	closing        bool
+	hadSugs        bool
+	hadSugCount    int
+	hadCardCount   int
+	exitBarDelay   time.Duration
+	gen            uint64
+	run            uint64
+	exitRun        uint64
+	shownAt        time.Time
+	bubbles        []*liteBubble
+	nextBubble     int
+	prevNewestKey  string
+	turnReplacedAt map[string]time.Time
+	turnHovered    map[string]bool
+	nowFn          func() time.Time // optional clock override for unit tests
 }
 
 func (s *Shell) liteNow() time.Time {
@@ -226,6 +231,12 @@ func (s *Shell) toggleLite(source string) {
 	}
 }
 
+func (s *Shell) resetLiteTurnFade() {
+	s.lite.prevNewestKey = ""
+	s.lite.turnReplacedAt = nil
+	s.lite.turnHovered = nil
+}
+
 func (s *Shell) showLite(source string) {
 	if s.panel == nil {
 		return
@@ -262,6 +273,7 @@ func (s *Shell) showLite(source string) {
 		if !s.chat.running {
 			s.lite.from = s.chat.next
 			s.lite.bubbles = nil
+			s.resetLiteTurnFade()
 		}
 		s.chat.input, s.chat.hasAnswer = "", false
 		s.chat.sugClosed = false
@@ -367,6 +379,7 @@ func (s *Shell) pendingConfirm() bool {
 
 // liteTurn is one prompt and what came back.
 type liteTurn struct {
+	id     int
 	prompt string
 	msgs   []*message
 }
@@ -378,7 +391,7 @@ func (s *Shell) liteTurns() []liteTurn {
 			continue
 		}
 		if m.role == roleUser || len(turns) == 0 {
-			turns = append(turns, liteTurn{})
+			turns = append(turns, liteTurn{id: m.id})
 		}
 		t := &turns[len(turns)-1]
 		if m.role == roleUser {
@@ -427,18 +440,29 @@ func (s *Shell) LiteView(c *ui.Context) {
 	now := s.liteNow()
 	s.litePruneBubbles(now)
 	turns := s.liteTurns()
-	// Keep only turns that already have reply messages/cards in liteCards so a
-	// newly sent turn's thinking/tool phase bubbles never clobber the previous
-	// session's reply card above them.
+	// Keep only turns that already have non-provisional reply messages/cards in
+	// liteCards so intermediate pre-tool narrations or running turns never
+	// clobber the previous session's reply card above them.
 	var replyTurns []liteTurn
 	for _, t := range turns {
-		if len(t.msgs) > 0 {
+		hasVisible := false
+		for _, m := range t.msgs {
+			if m.role == roleAgent && m.provisional {
+				continue
+			}
+			if m.role == roleStep {
+				continue
+			}
+			hasVisible = true
+			break
+		}
+		if hasVisible {
 			replyTurns = append(replyTurns, t)
 		}
 	}
 	list, ghost := s.suggestions()
 	typing := strings.TrimSpace(s.chat.input) != ""
-	hasActivity := len(s.lite.bubbles) > 0
+	hasActivity := s.chat.running
 	// Suggestions while empty, or while typing (they replace the cards).
 	// Freeze visibility during exit animation so suggestions shrink out
 	// together with the capsule instead of vanishing prematurely on blur.
@@ -481,7 +505,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 		col = ui.Column(c.Key("stack")).Gap(10).TransformOrigin(0.92, 1)
 		col.Children(func() {
 			if showCards {
-				s.liteCards(c, replyTurns)
+				s.liteCards(c, replyTurns, now)
 			}
 			if !showSugs && showCards && !s.chat.running && s.chat.turnHadChips && len(s.chat.chips) > 0 {
 				s.liteChips(c)
@@ -489,9 +513,9 @@ func (s *Shell) LiteView(c *ui.Context) {
 			if showSugs {
 				s.sugsView(c, "l:open:sugs", list, ghost, true)
 			}
-			if len(s.lite.bubbles) > 0 {
-				s.liteBubblesView(c, now)
-			} else if line := s.statusLineText(); line != "" {
+			// Match Chat mode: no stacked floating execution phase bubbles in Lite.
+			// Show only a single quiet live status pill while actively running.
+			if line := s.statusLineText(); line != "" {
 				st := ui.Row(c.Key("lstat")).AlignSelf(ui.End).Margin(0, 20, 0, 0).Gap(8).AlignItems(ui.Center).Padding(5, 13, 5, 9).
 					Radius(999).Background(ui.RGBA(23, 21, 28, 0.88))
 				s.enter(c, st, "l:stat:"+line, poseFadeUp, ui.Pose{}, curve(curveOut, 300))
@@ -541,15 +565,80 @@ func (s *Shell) liteRunChip(ch capability.Chip) {
 	}
 }
 
-// liteCards shows the newest turn whole and up to two older ones as a
-// line, as the prototype's .lcard.
-func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
+func liteTurnKey(t liteTurn) string {
+	if t.id > 0 {
+		return fmt.Sprintf("t%d", t.id)
+	}
+	for _, m := range t.msgs {
+		if m.id > 0 {
+			return fmt.Sprintf("m%d", m.id)
+		}
+	}
+	return "p:" + oneLine(t.prompt, 40)
+}
+
+// liteCards shows the newest reply bubble in full. When a new reply bubble
+// arrives, the previous bubble stays readable for 1s (litePrevHoldDur) and
+// then smoothly fades out over 450ms (hovering freezes fade-out so the user
+// can finish reading).
+func (s *Shell) liteCards(c *ui.Context, turns []liteTurn, now time.Time) {
+	if len(turns) == 0 {
+		return
+	}
+	if s.lite.turnReplacedAt == nil {
+		s.lite.turnReplacedAt = map[string]time.Time{}
+	}
+	if s.lite.turnHovered == nil {
+		s.lite.turnHovered = map[string]bool{}
+	}
+	newestKey := liteTurnKey(turns[len(turns)-1])
+	if newestKey != s.lite.prevNewestKey {
+		if s.lite.prevNewestKey != "" {
+			if _, exists := s.lite.turnReplacedAt[s.lite.prevNewestKey]; !exists {
+				s.lite.turnReplacedAt[s.lite.prevNewestKey] = now
+			}
+		}
+		s.lite.prevNewestKey = newestKey
+	}
+
+	needTick := false
 	start := max(0, len(turns)-3)
 	ui.Column(c.Key("lcards")).Gap(8).Padding(6, 2, 2, 2).Children(func() {
 		for i := start; i < len(turns); i++ {
 			t := turns[i]
 			newest := i == len(turns)-1
-			key := fmt.Sprint("turn", s.lite.from, i)
+			tkey := liteTurnKey(t)
+			key := fmt.Sprint("turn", s.lite.from, "_", tkey)
+
+			prevOp, prevDy, prevScale := float32(1), float32(0), float32(1)
+			if !newest {
+				repAt, ok := s.lite.turnReplacedAt[tkey]
+				if !ok {
+					repAt = now
+					s.lite.turnReplacedAt[tkey] = now
+				}
+				elapsed := now.Sub(repAt)
+				hovered := s.lite.turnHovered[tkey]
+				if elapsed >= litePrevHoldDur+litePrevFadeDur && !hovered {
+					continue // previous bubble finished its 1s hold + fade-out
+				}
+				if !hovered {
+					needTick = true
+					if elapsed < litePrevHoldDur {
+						prevOp, prevDy, prevScale = 1, 0, 0.98
+					} else {
+						p := float32(elapsed-litePrevHoldDur) / float32(litePrevFadeDur)
+						if p > 1 {
+							p = 1
+						}
+						ease := p * p * (3 - 2*p)
+						prevOp = max(0, 1-ease)
+						prevDy = -10 * ease
+						prevScale = 0.98 - 0.05*ease
+					}
+				}
+			}
+
 			slot := ui.Box(c.Key("lslot-" + key)).TransformOrigin(0.92, 1)
 			if s.lite.run > 0 {
 				if s.lite.closing {
@@ -559,6 +648,8 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
 					}, ui.KeyframeOptions{Run: s.lite.run, Delay: time.Duration(idx) * 34 * time.Millisecond})
 					slot.Translate(0, 36*(1-k)).Scale(0.78+0.22*k, 0.78+0.22*k).Opacity(k)
+				} else if !newest {
+					slot.Translate(0, prevDy).Scale(prevScale, prevScale).Opacity(prevOp)
 				} else {
 					k := slot.Keyframes("lcardVis", []ui.Keyframe{
 						{Value: 1},
@@ -566,12 +657,17 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 					}, ui.KeyframeOptions{Run: s.lite.run})
 					slot.Opacity(k)
 				}
+			} else if !newest {
+				slot.Translate(0, prevDy).Scale(prevScale, prevScale).Opacity(prevOp)
 			}
 			slot.Children(func() {
 				// A silent note (an app notice alone) is a dark pill.
 				if len(t.msgs) == 1 && t.msgs[0].role == roleNotice && t.prompt == "" {
 					m := t.msgs[0]
 					n := ui.Row(c.Key(key)).AlignSelf(ui.End).Gap(8).AlignItems(ui.Center).Padding(6, 13, 6, 9).Radius(999).Background(ui.RGBA(23, 21, 28, 0.88))
+					if !newest {
+						s.lite.turnHovered[tkey] = n.Hovered()
+					}
 					s.enter(c, n, "l:note:"+key, posePop, ui.Pose{}, curve(curveSpring, 500))
 					n.Children(func() {
 						theme.Mark(c, 5, false, c.Now())
@@ -581,15 +677,18 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 				}
 				card := ui.Column(c.Key(key)).Radius(24).Background(theme.Paper).Shadow(0, 30, 60, -24, ui.RGBA(0, 0, 0, 0.6)).TransformOrigin(0.85, 1)
 				if !newest {
-					// An older turn shrinks to a line; hovering brings it up.
-					card.Padding(9, 16)
-					pose := ui.Pose{Scale: 0.95, Fade: 0.4}
-					if card.Hovered() {
-						pose = ui.Pose{}
-					}
-					card.AnimatePose(pose, curve(curveSpring, 450))
-					card.Children(func() {
-						ui.Text(c, oneLine(firstLine(t), 90)).FontSize(12.5).TextColor(theme.Ink).SingleLine()
+					// Stay crisp & readable during the 1s hold, then fade smoothly away.
+					s.lite.turnHovered[tkey] = card.Hovered()
+					card.Padding(12, 16).Gap(6).Children(func() {
+						if t.prompt != "" {
+							ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+								theme.Mark(c, 5, false, c.Now())
+								ui.Text(c, oneLine(t.prompt, 70)).FontSize(11).FontWeight(650).TextColor(theme.Ink3).SingleLine()
+							})
+						}
+						if body := firstLine(t); body != "" {
+							ui.Text(c, oneLine(body, 180)).FontSize(13.5).LineHeight(1.45).TextColor(theme.Ink)
+						}
 					})
 					return
 				}
@@ -605,6 +704,9 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 						fine(c, "Thinking…")
 					}
 					for _, m := range t.msgs {
+						if (m.role == roleAgent && m.provisional) || m.role == roleStep {
+							continue
+						}
 						ui.Column(c.Key(m.id)).Children(func() {
 							if m.role == roleAgent {
 								s.agentText(c, m, 14.5)
@@ -620,12 +722,16 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn) {
 						if iconBtn(c, "dismiss", "Dismiss", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
 							s.lite.from = s.chat.next
 							s.lite.bubbles = nil
+							s.resetLiteTurnFade()
 						}
 					})
 				})
 			})
 		}
 	})
+	if needTick && s.panel != nil {
+		c.After(33 * time.Millisecond)
+	}
 }
 
 // liteBubblesView renders the floating ephemeral execution bubbles (Thinking,

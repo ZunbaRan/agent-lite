@@ -86,3 +86,37 @@ type BackgroundController interface {
 	CancelBGTask(id string, all bool) []string
 	ReadBGOutput(id string) (string, error)
 }
+
+// SessionUsage holds aggregate token & prompt-cache statistics for the active
+// session (reported from provider usage chunks).
+type SessionUsage struct {
+	Input      int
+	Output     int
+	CacheRead  int
+	CacheWrite int
+	Total      int
+	Cost       float64
+}
+
+// CacheHitRate returns the prompt-cache hit percentage (0–100) across the
+// active session, or (0, false) before any prompt tokens are accounted for.
+func (u SessionUsage) CacheHitRate() (int, bool) {
+	denom := u.Input + u.CacheRead
+	if denom <= 0 {
+		return 0, false
+	}
+	pct := (u.CacheRead*100 + denom/2) / denom
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return pct, true
+}
+
+// StatsProvider is optionally implemented by a Backend that tracks real-time
+// session token and prompt-cache usage.
+type StatsProvider interface {
+	SessionStats() SessionUsage
+}

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -135,22 +136,24 @@ func (f *fragment) settingsView(c *ui.Context) {
 	st := s.settings.get()
 	ui.Scroll(c).Grow(1).Children(func() {
 		ui.Column(c).Children(func() {
-			setRow(c, "managers", "Manage", "MCP, skills, apps, and background tasks", func() {
-				ui.Row(c).Gap(4).Children(func() {
-					if mini(c, "m-mcp", "MCP") {
-						s.openFragment("builtin:mcp", nil, "user")
-					}
-					if mini(c, "m-sk", "Skills") {
-						s.openFragment("builtin:skills", nil, "user")
-					}
-					if mini(c, "m-app", "Apps") {
-						s.openFragment("builtin:apps", nil, "user")
-					}
-					if mini(c, "m-bg", "Tasks") {
-						s.openFragment("builtin:tasks", nil, "user")
-					}
+			if f.inBoard != "system-console" {
+				setRow(c, "managers", "Manage", "MCP, skills, apps, and background tasks", func() {
+					ui.Row(c).Gap(4).Children(func() {
+						if mini(c, "m-mcp", "MCP") {
+							s.openFragment("builtin:mcp", nil, "user")
+						}
+						if mini(c, "m-sk", "Skills") {
+							s.openFragment("builtin:skills", nil, "user")
+						}
+						if mini(c, "m-app", "Apps") {
+							s.openFragment("builtin:apps", nil, "user")
+						}
+						if mini(c, "m-bg", "Tasks") {
+							s.openFragment("builtin:tasks", nil, "user")
+						}
+					})
 				})
-			})
+			}
 			keyStatus := "Missing"
 			if s.hasKey {
 				keyStatus = "In macOS Keychain"
@@ -225,6 +228,21 @@ func (f *fragment) settingsView(c *ui.Context) {
 					s.settings.update(func(x *Settings) { x.Theme = sk })
 					theme.SetSkin(sk)
 					s.invalidate()
+				}
+			})
+			langIdx := 0
+			if st.Language == LangEN {
+				langIdx = 1
+			}
+			langDesc := "Agent replies default to this language (sticky per session)"
+			if s.chat.sessionLang != "" && s.chat.sessionLang != st.Language {
+				langDesc = fmt.Sprintf("Current session stays %s · new chats use %s", langDisplayName(s.chat.sessionLang), langDisplayName(st.Language))
+			} else if s.chat.sessionLang != "" {
+				langDesc = fmt.Sprintf("Locked to %s for current session", langDisplayName(s.chat.sessionLang))
+			}
+			setRow(c, "lang", "Language / 语言", langDesc, func() {
+				if v, ok := seg(c, "lang", langIdx, "中文", "English"); ok {
+					s.setLanguage(Languages[v])
 				}
 			})
 			setRow(c, "keys", "Shortcuts", "Lite / Panel, whatever the mode", func() {
@@ -315,6 +333,26 @@ func (f *fragment) settingsView(c *ui.Context) {
 			setRow(c, "review", "Evening review", "Offers to wrap up the day after 6 pm", func() {
 				if sw(c, "review", "Evening review", &review) {
 					s.settings.update(func(x *Settings) { x.TodayReview = review })
+				}
+			})
+
+			section(c, "App updates")
+			setRow(c, "updates", "In-place updates", s.updateSummaryText(), func() {
+				switch s.upd.status {
+				case updChecking, updDownloading:
+					fine(c, "Working…")
+				case updAvailable:
+					if btnEl(c, "Install v"+s.upd.version, btnPrimary, true).Clicked() {
+						s.installUpdate()
+					}
+				case updReady:
+					if btnEl(c, "Restart to Update →", btnPrimary, true).Clicked() {
+						s.relaunchForUpdate()
+					}
+				default:
+					if mini(c, "upd-chk", "Check") {
+						s.checkUpdates(true)
+					}
 				}
 			})
 			ui.Row(c).Gap(8).Padding(12, 0, 4, 0).AlignItems(ui.Center).Children(func() {

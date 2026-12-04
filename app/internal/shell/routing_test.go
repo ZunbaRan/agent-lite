@@ -1,0 +1,186 @@
+package shell
+
+import (
+	"strings"
+	"testing"
+
+	"agentlite/internal/agent"
+	"agentlite/internal/mcpserver"
+)
+
+func TestParseDeliveryDirective(t *testing.T) {
+	cases := []struct {
+		in       string
+		wantTier DeliveryTier
+		wantText string
+	}{
+		{"", DeliverySilent, ""},
+		{"   ", DeliverySilent, ""},
+		{"NO_REPLY", DeliverySilent, ""},
+		{"[NO_REPLY]", DeliverySilent, ""},
+		{"[SILENT]", DeliverySilent, ""},
+		{"[silent] nothing changed", DeliverySilent, ""},
+		{"[AMBIENT] 后台周报已整理完毕", DeliveryAmbient, "后台周报已整理完毕"},
+		{"[quiet]: 同步完成", DeliveryAmbient, "同步完成"},
+		{"[AMBIENT]   ", DeliverySilent, ""},
+		{"[NOTIFY] 报告已就绪", DeliveryBubble, "报告已就绪"},
+		{"后台报告已生成，点击卡片查看。", DeliveryBubble, "后台报告已生成，点击卡片查看。"},
+	}
+	for _, tc := range cases {
+		tier, text := parseDeliveryDirective(tc.in)
+		if tier != tc.wantTier || text != tc.wantText {
+			t.Errorf("parseDeliveryDirective(%q) = (%v, %q), want (%v, %q)", tc.in, tier, text, tc.wantTier, tc.wantText)
+		}
+	}
+}
+
+func TestProvisionalNarrationCollapse(t *testing.T) {
+	e := newEnv(t)
+	e.s.send("帮我汇总今天的安排", "test")
+
+	// Step 1 pre-tool narration
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "我先帮你查一下待办…"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "todo_list", ToolID: "t1"})
+	if last := e.s.chat.msgs[len(e.s.chat.msgs)-1]; last.role != roleAgent || !last.provisional {
+		t.Fatalf("expected pre-tool message to be provisional, got role=%v provisional=%v", last.role, last.provisional)
+	}
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "todo_list", ToolID: "t1"})
+
+	// Step 2 pre-tool narration (should prune step 1 narration immediately)
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "再看下提醒…"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "reminder_list", ToolID: "t2"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "reminder_list", ToolID: "t2"})
+
+	// Final user-facing answer
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "今天共有 2 个待办和 1 个提醒，已帮你整理好了。"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	var agentBubbles []*message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			agentBubbles = append(agentBubbles, m)
+		}
+	}
+	if len(agentBubbles) != 1 {
+		t.Fatalf("expected exactly 1 final agent bubble, got %d", len(agentBubbles))
+	}
+	if agentBubbles[0].provisional {
+		t.Fatalf("expected final agent bubble not provisional")
+	}
+	if !strings.Contains(agentBubbles[0].text, "今天共有 2 个待办") {
+		t.Fatalf("unexpected final bubble text: %q", agentBubbles[0].text)
+	}
+}
+
+func TestProvisionalPromotedWhenTrailingToolOnly(t *testing.T) {
+	e := newEnv(t)
+	e.s.send("帮我记一个待办", "test")
+
+	// Model writes the real answer first, then calls show_chips at the tail.
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "已帮你记下今天的待办。"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "show_chips", ToolID: "c1"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "show_chips", ToolID: "c1"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	var agentBubbles []*message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			agentBubbles = append(agentBubbles, m)
+		}
+	}
+	if len(agentBubbles) != 1 {
+		t.Fatalf("expected trailing-tool reply to be promoted, got %d bubbles", len(agentBubbles))
+	}
+	if agentBubbles[0].provisional || agentBubbles[0].text != "已帮你记下今天的待办。" {
+		t.Fatalf("unexpected promoted bubble: provisional=%v text=%q", agentBubbles[0].provisional, agentBubbles[0].text)
+	}
+}
+
+func TestAutonomousSilentSuppressesBubbleAndPulse(t *testing.T) {
+	e := newEnv(t)
+	beforePulse := e.s.pulseRun
+
+	e.s.applyEvent(agent.Event{Kind: agent.StatusChg, Status: agent.Busy})
+	if !e.s.bgWakeupTurn {
+		t.Fatalf("expected autonomous bgWakeupTurn")
+	}
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "NO_REPLY"})
+	e.s.applyEvent(agent.Event{Kind: agent.StatusChg, Status: agent.Ready})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			t.Fatalf("expected NO_REPLY autonomous turn to produce 0 bubbles, got %q", m.text)
+		}
+	}
+	if len(e.s.activeAmbientNotes()) != 0 {
+		t.Fatalf("expected 0 ambient notes for NO_REPLY")
+	}
+	// beginAutonomousTurn pulsed once on wakeup, TurnDone must NOT add a second completion pulse.
+	if e.s.pulseRun > beforePulse+1 {
+		t.Fatalf("expected no completion pulse for silent autonomous turn")
+	}
+}
+
+func TestAutonomousAmbientRoutesToQuietNotes(t *testing.T) {
+	e := newEnv(t)
+
+	e.s.applyEvent(agent.Event{Kind: agent.StatusChg, Status: agent.Busy})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "[AMBIENT] 竞品周报已归档到 Tasks"})
+	e.s.applyEvent(agent.Event{Kind: agent.StatusChg, Status: agent.Ready})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			t.Fatalf("expected [AMBIENT] autonomous turn to suppress chat bubble, got %q", m.text)
+		}
+	}
+	notes := e.s.activeAmbientNotes()
+	if len(notes) != 1 || notes[0].Text != "竞品周报已归档到 Tasks" {
+		t.Fatalf("unexpected ambient notes: %+v", notes)
+	}
+	e.s.dismissAmbientNotes()
+	if len(e.s.activeAmbientNotes()) != 0 {
+		t.Fatalf("expected ambient notes dismissed")
+	}
+}
+
+func TestUserTurnNeverSwallowsNoReply(t *testing.T) {
+	e := newEnv(t)
+	e.s.send("静默哨兵关键字是什么？", "test")
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "NO_REPLY"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	found := false
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent && m.text == "NO_REPLY" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected user-initiated reply 'NO_REPLY' to remain visible")
+	}
+}
+
+func TestAttentionItemsPriorityOrder(t *testing.T) {
+	e := newEnv(t)
+	e.s.addMsg(&message{
+		role: roleCard,
+		confirm: &confirmCard{
+			req:   mcpserver.ConfirmRequest{Title: "Delete 3 finished todos"},
+			state: confirmPending,
+		},
+	})
+	e.s.recordAmbientNote("后台调研报告已生成")
+
+	items := e.s.attentionItems()
+	if len(items) < 2 {
+		t.Fatalf("expected at least 2 attention items, got %+v", items)
+	}
+	if items[0].Group != AttentionDecide {
+		t.Fatalf("expected first attention item to be decide, got %+v", items[0])
+	}
+	if items[1].Group != AttentionReady {
+		t.Fatalf("expected second attention item to be ready, got %+v", items[1])
+	}
+}

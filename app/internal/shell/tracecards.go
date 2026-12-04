@@ -109,6 +109,20 @@ func (f *fragment) traceView(c *ui.Context) {
 	if !t.done {
 		c.After(100 * time.Millisecond)
 	}
+	if u := s.sessionUsage(); u.Input+u.CacheRead+u.Output > 0 {
+		pct, ok := u.CacheHitRate()
+		ui.Row(c.Key("cache-strip")).Padding(6, 10).Radius(12).Background(theme.Paper2).Border(1, theme.Line).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ok {
+				bg, fg := theme.Paper, theme.Ink2
+				if pct >= 50 {
+					bg, fg = theme.OkBg, theme.OkFg
+				}
+				statusPill(c, fmt.Sprintf("Cache %d%%", pct), bg, fg)
+			}
+			fine(c, fmt.Sprintf("%s cached · %s miss · %s out",
+				fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input), fmtShortTokens(u.Output))).Grow(1).SingleLine()
+		})
+	}
 	ui.Scroll(c.Key("tl")).Grow(1).Children(func() {
 		ui.Column(c).Children(func() {
 			for i, e := range t.events {

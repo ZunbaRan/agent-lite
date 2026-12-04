@@ -1,54 +1,216 @@
 package shell
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
 
-// The prototype's icons, as drawn there (16×16 stroke icons).
+	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
+
+	"agentlite/internal/plugin"
+)
+
+// Custom brand-only / specialized icons not covered by Lucide.
 func svgW(width string, body string) *ui.SVG {
 	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="` + width + `" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
 }
 
 func svg(body string) *ui.SVG { return svgW("1.7", body) }
 
+// Standard UI chrome icons backed by the open-source Lucide icon library
+// (via github.com/oneo-me/onevra/source/icons/lucide — MIT/ISC, lazily parsed).
 var (
 	// dock
-	iconTidy   = svg(`<rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/>`)
-	iconStack  = svg(`<path d="M3 5.5l5-2.5 5 2.5-5 2.5z"/><path d="M3 8.5l5 2.5 5-2.5"/><path d="M3 11.5l5 2.5 5-2.5"/>`)
+	iconTidy   = lucide.LayoutGrid()
+	iconStack  = lucide.Layers()
 	iconGroup  = svg(`<rect x="1.5" y="5" width="5.5" height="8" rx="1.2"/><path d="M2.5 3.5h3.5M3 2h2.5"/><rect x="9" y="5" width="5.5" height="8" rx="1.2"/><path d="M10 3.5h3.5M10.5 2h2.5"/>`)
 	iconManage = svg(`<rect x="1.5" y="2.5" width="4" height="11" rx="1.2"/><rect x="6.5" y="2.5" width="4" height="11" rx="1.2"/><rect x="11.5" y="2.5" width="3" height="11" rx="1.2"/>`)
-	iconStow   = svg(`<path d="M2 10.5v2a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5v-2"/><path d="M8 2v8M5 7l3 3 3-3"/>`)
-	iconExpand = svgW("1.8", `<path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"/>`)
+	iconStow   = lucide.PanelBottomClose()
+	iconExpand = lucide.Maximize2()
 
 	// panel header
-	iconPulse = svgW("1.7", `<path d="M1.5 8h3l2-5 3 10 2-5h3"/>`)
-	iconPlus  = svgW("1.8", `<path d="M8 3v10M3 8h10"/>`)
-	iconGear  = svgW("1.5", `<circle cx="8" cy="8" r="2.1"/><path d="M6.7 2.2h2.6l.4 1.6c.4.15.8.35 1.15.6l1.5-.6 1.3 2.2-1.2 1.1c.05.3.05.6 0 .9l1.2 1.1-1.3 2.2-1.5-.6c-.35.25-.75.45-1.15.6l-.4 1.6H6.7l-.4-1.6a4.5 4.5 0 0 1-1.15-.6l-1.5.6-1.3-2.2 1.2-1.1a3.6 3.6 0 0 1 0-.9l-1.2-1.1 1.3-2.2 1.5.6c.35-.25.75-.45 1.15-.6l.4-1.6z"/>`)
+	iconPulse = lucide.Activity()
+	iconPlus  = lucide.Plus()
+	iconGear  = lucide.Settings()
 
 	// composer
-	iconSend = svgW("2", `<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>`)
+	iconSend = lucide.ArrowUp()
 	iconStop = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" rx="2.5" fill="currentColor"/></svg>`))
 
-	// lite execution phase icons: thinking, search, tool call, output
-	iconThink  = svgW("1.7", `<path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/><circle cx="8" cy="8" r="2.2"/>`)
-	iconSearch = svgW("1.8", `<circle cx="7.2" cy="7.2" r="4.2"/><path d="M10.4 10.4L13.8 13.8"/>`)
-	iconTool   = svgW("1.7", `<path d="M10.5 2.5a3 3 0 0 0-3.4 4.4L3 11a1.4 1.4 0 1 0 2 2l4.1-4.1a3 3 0 0 0 4.4-3.4l-1.8 1.8-2-2 1.8-1.8z"/>`)
-	iconOutput = svgW("1.7", `<path d="M3 13l1.2-3.6L11 2.6a1.5 1.5 0 0 1 2.1 2.1L6.3 11.5 3 13z"/><path d="M9.5 4.1l2.1 2.1"/>`)
+	// execution phase icons
+	iconThink  = lucide.Sun()
+	iconSearch = lucide.Search()
+	iconTool   = lucide.Wrench()
+	iconOutput = lucide.Sparkles()
 
-	// chips: open a window, or ask (a spark)
-	iconWindow = svgW("1.8", `<rect x="2" y="3" width="12" height="10" rx="2.5"/><path d="M2 6.5h12"/>`)
-	iconSpark  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1l1.6 4.4L14 7l-4.4 1.6L8 13l-1.6-4.4L2 7l4.4-1.6z"/></svg>`))
+	// chips & artifacts
+	iconWindow = lucide.LayoutGrid()
+	iconSpark  = lucide.Sparkles()
 
 	// cards
-	iconClose = svgW("2", `<path d="M4 4l8 8M12 4l-8 8"/>`)
-	iconCheck = svgW("2.6", `<path d="M3 8.5l3 3 7-7"/>`)
-	iconTick  = svgW("3", `<path d="M3 8.5l3 3 7-7"/>`)
-	iconTrash = svgW("1.6", `<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>`)
-	iconBack  = svgW("2.2", `<path d="M10 3L5 8l5 5"/>`)
-	iconNext  = svgW("2.2", `<path d="M6 3l5 5-5 5"/>`)
-	iconBell  = svgW("1.7", `<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3L4 11zM6.5 14h3"/>`)
-	iconRule  = svgW("1.7", `<path d="M3 2h8l2 2v10H3z M6 6h5M6 9h5"/>`)
-	iconGrow  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M11 4L4 11M11 8L8 11"/></svg>`))
+	iconClose  = lucide.X()
+	iconCheck  = lucide.Check()
+	iconTick   = lucide.Check()
+	iconTrash  = lucide.Trash()
+	iconBack   = lucide.ChevronLeft()
+	iconNext   = lucide.ChevronRight()
+	iconBell   = lucide.Bell()
+	iconRule   = lucide.FileText()
+	iconPin    = lucide.Pin()
+	iconPinOff = lucide.PinOff()
+	iconEdit   = lucide.Pencil()
+	iconGrow   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M11 4L4 11M11 8L8 11"/></svg>`))
 
 	// the agent's own pointer: a lime arrow with an ink outline
 	iconAgentArrow = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="22" height="24" viewBox="0 0 22 24"><path d="M3 2l15 9.2-6.6 1.5 3.9 7.4-3 1.6-3.9-7.5L3 18.6z" fill="#B4F03C" stroke="#17151C" stroke-width="2" stroke-linejoin="round"/></svg>`))
 	iconAgentWait  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="22" height="24" viewBox="0 0 22 24"><path d="M3 2l15 9.2-6.6 1.5 3.9 7.4-3 1.6-3.9-7.5L3 18.6z" fill="#FFC531" stroke="#17151C" stroke-width="2" stroke-linejoin="round"/></svg>`))
 )
+
+// lucideIconByName maps a canonical plugin icon name (plugin.ValidIcons) to its
+// crisp Lucide *ui.SVG icon.
+func lucideIconByName(name string) *ui.SVG {
+	canon, ok := plugin.CanonicalIcon(name)
+	if !ok {
+		return lucide.Layers()
+	}
+	switch canon {
+	case "sun":
+		return lucide.Sun()
+	case "circle-check":
+		return lucide.CircleCheck()
+	case "file-text":
+		return lucide.FileText()
+	case "bell":
+		return lucide.Bell()
+	case "timer":
+		return lucide.Timer()
+	case "clipboard-list":
+		return lucide.ClipboardList()
+	case "code":
+		return lucide.Code()
+	case "plug":
+		return lucide.Plug()
+	case "sparkles":
+		return lucide.Sparkles()
+	case "settings":
+		return lucide.Settings()
+	case "activity":
+		return lucide.Activity()
+	case "cpu":
+		return lucide.Cpu()
+	case "layout-grid":
+		return lucide.LayoutGrid()
+	case "layers":
+		return lucide.Layers()
+	case "wallet":
+		return lucide.Wallet()
+	case "droplet":
+		return lucide.Droplet()
+	case "book-open":
+		return lucide.BookOpen()
+	case "flame":
+		return lucide.Flame()
+	case "heart":
+		return lucide.Heart()
+	case "calendar":
+		return lucide.Calendar()
+	case "users":
+		return lucide.Users()
+	case "briefcase":
+		return lucide.Briefcase()
+	case "shopping-cart":
+		return lucide.ShoppingCart()
+	case "utensils":
+		return lucide.Utensils()
+	case "dumbbell":
+		return lucide.Dumbbell()
+	case "plane":
+		return lucide.Plane()
+	case "music":
+		return lucide.Music()
+	case "camera":
+		return lucide.Camera()
+	case "bookmark":
+		return lucide.Bookmark()
+	case "inbox":
+		return lucide.Inbox()
+	case "chart-bar":
+		return lucide.ChartBar()
+	case "target":
+		return lucide.Target()
+	case "lightbulb":
+		return lucide.Lightbulb()
+	case "coffee":
+		return lucide.Coffee()
+	case "folder":
+		return lucide.Folder()
+	case "star":
+		return lucide.Star()
+	case "zap":
+		return lucide.Zap()
+	case "package":
+		return lucide.Package()
+	case "globe":
+		return lucide.Globe()
+	case "message-square":
+		return lucide.MessageSquare()
+	case "clock":
+		return lucide.Clock()
+	case "tag":
+		return lucide.Tag()
+	default:
+		return lucide.Layers()
+	}
+}
+
+// appIcon resolves the distinct Lucide icon for any plugin ID, fragment ID
+// (e.g. "todo:list", "ledger:main", "builtin:settings"), or pinned card.
+func (s *Shell) appIcon(idOrView string) *ui.SVG {
+	if s != nil && s.plugins != nil {
+		if p, ok := s.plugins.ByView(idOrView); ok {
+			if p.Manifest.Icon != "" {
+				return lucideIconByName(p.Manifest.Icon)
+			}
+			return lucideIconByName(plugin.InferIcon(p.Manifest.ID, p.Manifest.Name, p.Manifest.Description))
+		}
+		if p, ok := s.plugins.Get(idOrView); ok {
+			if p.Manifest.Icon != "" {
+				return lucideIconByName(p.Manifest.Icon)
+			}
+			return lucideIconByName(plugin.InferIcon(p.Manifest.ID, p.Manifest.Name, p.Manifest.Description))
+		}
+	}
+	low := strings.ToLower(strings.TrimSpace(idOrView))
+	switch {
+	case low == "builtin:catalog":
+		return lucide.LayoutGrid()
+	case low == "builtin:apps":
+		return lucide.Layers()
+	case low == "builtin:settings":
+		return lucide.Settings()
+	case low == "builtin:mcp":
+		return lucide.Plug()
+	case low == "builtin:skills":
+		return lucide.Sparkles()
+	case low == "builtin:tasks":
+		return lucide.Cpu()
+	case low == "builtin:trace" || low == "builtin:tools" || low == "builtin:detail" || low == "builtin:diff":
+		return lucide.Activity()
+	case strings.HasPrefix(low, "pinned:"):
+		return lucide.Sparkles()
+	case strings.HasPrefix(low, "today"):
+		return lucide.Sun()
+	case strings.HasPrefix(low, "todo"):
+		return lucide.CircleCheck()
+	case strings.HasPrefix(low, "note"):
+		return lucide.FileText()
+	case strings.HasPrefix(low, "reminder"):
+		return lucide.Bell()
+	case strings.HasPrefix(low, "timer"):
+		return lucide.Timer()
+	case strings.HasPrefix(low, "clip"):
+		return lucide.ClipboardList()
+	case strings.HasPrefix(low, "snippet"):
+		return lucide.Code()
+	}
+	return lucideIconByName(plugin.InferIcon(low, "", ""))
+}

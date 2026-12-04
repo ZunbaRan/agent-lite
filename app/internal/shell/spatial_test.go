@@ -40,13 +40,33 @@ func TestBlueprintBoardAssemblyAndDecoupling(t *testing.T) {
 		t.Errorf("unrelated Todos card must stay decoupled from system-console board")
 	}
 
-	// Verify assembled single-surface board view.
+	// Verify assembled single-surface console board view.
+	// Clicking Board from builtin:mcp should focus MCP Servers in the primary stage.
+	if e.s.board.selectedID != "builtin:mcp" {
+		t.Errorf("selectedID = %q, want builtin:mcp", e.s.board.selectedID)
+	}
 	bt := ui.NewTester(e.s.boardView, 920, 720)
 	settle(bt)
 	for _, want := range []string{"System Console", "1 GPU Surface · 2 docked + 2 hydrated", "Decoupled: Todos", "Apps", "MCP Servers", "Skills", "Settings"} {
 		if !bt.HasText(want) {
 			t.Errorf("board view missing %q; texts=%q", want, bt.Texts())
 		}
+	}
+
+	// Switch to Settings via the left navigation rail: full-height Settings renders
+	// without the redundant Manage [MCP][Skills][Apps][Tasks] row.
+	if err := bt.Click("Settings"); err != nil {
+		t.Fatalf("click Settings nav: %v", err)
+	}
+	bt.Frame()
+	if e.s.board.selectedID != "builtin:settings" {
+		t.Errorf("after clicking Settings nav, selectedID = %q, want builtin:settings", e.s.board.selectedID)
+	}
+	if !bt.HasText("DeepSeek API key") {
+		t.Errorf("expected Settings stage content; texts=%q", bt.Texts())
+	}
+	if bt.HasText("MCP, skills, apps, and background tasks") {
+		t.Errorf("redundant Manage row should be hidden inside System Console; texts=%q", bt.Texts())
 	}
 
 	// Detach a hydrated slot (Apps) -> becomes a standalone floating card.

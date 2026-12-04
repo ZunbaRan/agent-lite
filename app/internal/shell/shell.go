@@ -136,6 +136,7 @@ type Shell struct {
 	// the agent on the cards (agentfx.go) and the trace (trace.go)
 	work  map[string]*cardWork
 	rowFx map[string]*rowEffect
+	upd   updateState
 	trace traceState
 
 	clip clipWatch
@@ -143,9 +144,11 @@ type Shell struct {
 	sug  smartSuggestState
 	pro  proactiveState
 
-	// background task delegation (bgtasks.go)
+	// background task delegation (bgtasks.go) & message routing (routing.go)
 	bgWakeupTurn   bool
 	bgDismissedSig string
+	ambientNotes   []AmbientNote
+	ambientSeq     int
 
 	toasts        []pendingToast
 	focusInput    bool
@@ -209,10 +212,14 @@ func New(o Options) (*Shell, error) {
 	if pb == nil && o.Dir != nil {
 		pb = pbhost.NewHost(o.Dir.Path() + "/pb_data")
 	}
+	uiZh := st.get().Language != LangEN
+	if !o.UIChinese && st.get().Language == LangEN {
+		uiZh = false
+	}
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, dir: o.Dir, settings: st,
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
 		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb,
-		usage: newUsageLog(o.Dir), uiChinese: o.UIChinese, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
+		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{}}
 	s.frags.s = s
 	s.clip.self = macos.SelfBundleID()

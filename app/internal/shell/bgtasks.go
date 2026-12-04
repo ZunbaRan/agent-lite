@@ -171,7 +171,8 @@ func (s *Shell) openBGDeliverable(t agent.BGTask) {
 // Renders nothing (0px, 0 idle frames) when no background tasks exist.
 func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
 	tasks := s.bgTasks()
-	if len(tasks) == 0 {
+	ambient := s.activeAmbientNotes()
+	if len(tasks) == 0 && len(ambient) == 0 {
 		return
 	}
 	running := 0
@@ -191,7 +192,7 @@ func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
 		return
 	}
 	sig := bgSignature(tasks)
-	if running == 0 && s.bgDismissedSig == sig {
+	if running == 0 && len(ambient) == 0 && s.bgDismissedSig == sig {
 		return
 	}
 	seed := theme.Seed(theme.SeedIris)
@@ -238,8 +239,11 @@ func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
 			return
 		}
 
-		// Completed-only quiet summary strip (dismissible).
+		// Completed-only or ambient quiet summary strip (dismissible).
 		label := countWord(done, "background task finished", "background tasks finished")
+		if len(ambient) > 0 {
+			label = oneLine(ambient[len(ambient)-1].Text, 44)
+		}
 		row := ui.Row(c.Key("bgdone")).Gap(6).AlignItems(ui.Center).Padding(5, 6, 5, 10).Radius(14).
 			Background(theme.Paper2).Border(1, theme.Line)
 		row.Children(func() {
@@ -250,10 +254,12 @@ func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
 				ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(theme.Ink2).SingleLine().Grow(1).MinWidth(0)
 				ui.Text(c, "View").FontSize(11).FontWeight(700).TextColor(seed.Primary).NoWrap()
 			}).Clicked() {
+				s.dismissAmbientNotes()
 				s.openFragment("builtin:tasks", nil, "user")
 			}
 			if iconBtn(c, "bgdismiss", "Dismiss background summary", iconClose, iconStyle{size: 22, fg: theme.Ink3, hover: theme.Paper3, iconPx: 10}) {
 				s.bgDismissedSig = sig
+				s.dismissAmbientNotes()
 			}
 		})
 	})

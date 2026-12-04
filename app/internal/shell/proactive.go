@@ -138,6 +138,7 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 	s.clearSmartSuggestions(true)
 
 	ctxBlock := s.bus.Take(s.data.Now())
+	langPrefix := s.lockSessionLangPrefix()
 	directive := fmt.Sprintf(
 		"[proactive_hook mode=%s]\n%s\n"+
 			"Remember: Speak directly and warmly to the user (never mention this hook). "+
@@ -158,7 +159,7 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 	s.litePushPhase(phaseThinking, "Thinking…", "")
 	s.invalidate()
 	go func() {
-		if err := s.backend.Prompt(ctxBlock + directive); err != nil {
+		if err := s.backend.Prompt(ctxBlock + langPrefix + directive); err != nil {
 			s.onMain(func() {
 				s.pro.activeTurn = false
 				s.chat.running = false

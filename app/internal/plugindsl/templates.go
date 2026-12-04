@@ -21,7 +21,7 @@ func LedgerTemplate() Bundle {
 	return Bundle{
 		Manifest: plugin.Manifest{
 			ID: "ledger", Name: "Quick Ledger", Description: "Personal expense tracker with category filters and live totals",
-			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "moss",
+			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "moss", Icon: "wallet",
 			PrimaryView: "ledger:main",
 			Collections: []string{"ledger_entries"},
 			Capabilities: []plugin.CapabilityDef{
@@ -91,7 +91,7 @@ func HabitsTemplate() Bundle {
 	return Bundle{
 		Manifest: plugin.Manifest{
 			ID: "habits", Name: "Habit Check-in", Description: "Daily habit tracker with one-click check-ins and completion KPIs",
-			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "terracotta",
+			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "terracotta", Icon: "flame",
 			PrimaryView: "habits:main",
 			Collections: []string{"habits"},
 			Capabilities: []plugin.CapabilityDef{
@@ -137,7 +137,7 @@ func CRMTemplate() Bundle {
 	return Bundle{
 		Manifest: plugin.Manifest{
 			ID: "crm", Name: "Deal Tracker", Description: "Lightweight CRM pipeline with stage filters and deal values",
-			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "rose",
+			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "rose", Icon: "briefcase",
 			PrimaryView: "crm:main",
 			Collections: []string{"crm_deals"},
 			Capabilities: []plugin.CapabilityDef{

@@ -3,11 +3,13 @@ package shell
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/mcpserver"
 	"agentlite/internal/plugin"
 	"agentlite/internal/theme"
 	"agentlite/pkg/kit"
@@ -36,23 +38,25 @@ type BoardSlot struct {
 
 // BoardBlueprint defines a pre-designed multi-module full page.
 type BoardBlueprint struct {
-	ID    string
-	Title string
-	Desc  string
-	Slots []BoardSlot
+	ID     string
+	Title  string
+	Desc   string
+	Layout string // "console" (sidebar nav + full-height stage) or "bento" (asymmetric dashboard grid)
+	Slots  []BoardSlot
 }
 
 // BoardBlueprints holds all registered pre-designed page blueprints.
 var BoardBlueprints = []BoardBlueprint{
 	{
-		ID:    "system-console",
-		Title: "System Console",
-		Desc:  "Apps, MCP servers, Skills, and Settings in one unified surface",
+		ID:     "system-console",
+		Title:  "System Console",
+		Desc:   "Settings, Apps, MCP servers, and Skills in one unified console",
+		Layout: "console",
 		Slots: []BoardSlot{
-			{FragmentID: "builtin:apps", Label: "Apps", Tone: "teal", Row: 0, ColSpan: 6},
-			{FragmentID: "builtin:mcp", Label: "MCP Servers", Tone: "blue", Row: 0, ColSpan: 6},
+			{FragmentID: "builtin:settings", Label: "Settings", Tone: "lilac", Row: 0, ColSpan: 4},
+			{FragmentID: "builtin:apps", Label: "Apps", Tone: "teal", Row: 0, ColSpan: 8},
+			{FragmentID: "builtin:mcp", Label: "MCP Servers", Tone: "blue", Row: 1, ColSpan: 6},
 			{FragmentID: "builtin:skills", Label: "Skills", Tone: "lilac", Row: 1, ColSpan: 6},
-			{FragmentID: "builtin:settings", Label: "Settings", Tone: "lilac", Row: 1, ColSpan: 6},
 		},
 	},
 }
@@ -140,11 +144,12 @@ func pluginBoardBlueprint(spec *plugin.BoardSpec) *BoardBlueprint {
 }
 
 type boardState struct {
-	activeID string
-	win      *mygo.Window
-	docked   map[string]bool      // fragmentID -> was already open on desktop before assembly
-	slots    map[string]*fragment // fragmentID -> active fragment instance rendered inside the board
-	run      uint64
+	activeID   string
+	selectedID string
+	win        *mygo.Window
+	docked     map[string]bool      // fragmentID -> was already open on desktop before assembly
+	slots      map[string]*fragment // fragmentID -> active fragment instance rendered inside the board
+	run        uint64
 }
 
 // BoardActive reports whether a Blueprint Board is currently assembled.
@@ -155,6 +160,12 @@ func (s *Shell) BoardActive() string { return s.board.activeID }
 // save IOSurface memory) and auto-hydrates any remaining slots of that
 // blueprint. Unrelated desktop fragments remain untouched.
 func (s *Shell) AssembleBoard(boardID string) {
+	s.AssembleBoardFocused(boardID, "")
+}
+
+// AssembleBoardFocused assembles boardID and focuses focusFragID in console
+// layouts (falling back to the first docked slot or the first blueprint slot).
+func (s *Shell) AssembleBoardFocused(boardID, focusFragID string) {
 	bp := s.blueprintByID(boardID)
 	if bp == nil {
 		return
@@ -168,9 +179,17 @@ func (s *Shell) AssembleBoard(boardID string) {
 	s.board.slots = map[string]*fragment{}
 	s.board.run++
 
+	firstDocked := ""
+	hasFocus := false
 	for _, sl := range bp.Slots {
+		if sl.FragmentID == focusFragID {
+			hasFocus = true
+		}
 		if existing := s.frags.byID(sl.FragmentID); existing != nil {
 			s.board.docked[sl.FragmentID] = true
+			if firstDocked == "" {
+				firstDocked = sl.FragmentID
+			}
 			existing.inBoard = boardID
 			// Release individual OS window/GPU surface while preserving Go view state.
 			if existing.win != nil {
@@ -184,14 +203,25 @@ func (s *Shell) AssembleBoard(boardID string) {
 		} else {
 			// Auto-hydrate missing sibling slot purely in memory (no separate window).
 			s.board.slots[sl.FragmentID] = &fragment{
-				s:      s,
-				inst:   "board-" + sl.FragmentID,
-				id:     sl.FragmentID,
-				params: map[string]string{},
-				opened: time.Now(),
+				s:       s,
+				inst:    "board-" + sl.FragmentID,
+				id:      sl.FragmentID,
+				params:  map[string]string{},
+				opened:  time.Now(),
 				inBoard: boardID,
 			}
 		}
+	}
+
+	switch {
+	case hasFocus:
+		s.board.selectedID = focusFragID
+	case firstDocked != "":
+		s.board.selectedID = firstDocked
+	case len(bp.Slots) > 0:
+		s.board.selectedID = bp.Slots[0].FragmentID
+	default:
+		s.board.selectedID = ""
 	}
 
 	s.arrange()
@@ -209,6 +239,7 @@ func (s *Shell) SplitBoard() {
 	}
 	bid := s.board.activeID
 	s.board.activeID = ""
+	s.board.selectedID = ""
 	s.board.slots = nil
 	s.board.docked = nil
 
@@ -336,10 +367,14 @@ func (s *Shell) boardView(c *ui.Context) {
 		shell.Children(func() {
 			// Hero-only subtle top-right organic wash for the assembled Board.
 			kit.OrganicWashOverlay(c, "bwash", bpSeed)
-			// Clean V6 M3 Expressive board header row with Clover badge + Split back.
+			// Clean V6 M3 Expressive board header row with Lucide Clover badge + Split back.
+			headerIcon := s.appIcon("builtin:apps")
+			if bp.ID == "system-console" {
+				headerIcon = iconGear
+			}
 			ui.Row(c.Key("btop")).Padding(12, 16, 10, 16).Gap(10).AlignItems(ui.Center).
-				Background(ui.Transparent).DragWindow().Children(func() {
-				kit.CloverGlyph(c, "bclover", bpSeed, "▦", 34)
+				Background(ui.Transparent).DragWindow().Shrink(0).Children(func() {
+				kit.CloverIcon(c, "bclover", bpSeed, headerIcon, 34)
 				ui.Text(c, bp.Title).Font(theme.Display).FontSize(16).FontWeight(800).LetterSpacing(-0.25).SingleLine()
 				statusPill(c, fmt.Sprintf("1 GPU Surface · %d docked + %d hydrated", dockedN, hydratedN), theme.OkBg, theme.OkFg)
 				if len(decoupled) > 0 {
@@ -357,39 +392,289 @@ func (s *Shell) boardView(c *ui.Context) {
 			})
 			ui.Box(c).Height(1).Background(theme.Line)
 
-			// Bento grid rows: each tile sheds heavy chrome -> 3px semantic accent bar + lightweight header.
-			maxRow := 0
-			for _, sl := range bp.Slots {
-				if sl.Row > maxRow {
-					maxRow = sl.Row
-				}
+			if bp.Layout == "console" {
+				s.boardConsoleView(c, bp, bpSeed)
+			} else {
+				s.boardBentoView(c, bp)
 			}
-			ui.Scroll(c.Key("bgrid")).Grow(1).Children(func() {
-				ui.Column(c).Padding(14).Gap(13).Children(func() {
-					for r := 0; r <= maxRow; r++ {
-						var rowSlots []BoardSlot
-						for _, sl := range bp.Slots {
-							if sl.Row == r {
-								rowSlots = append(rowSlots, sl)
-							}
-						}
-						if len(rowSlots) == 0 {
-							continue
-						}
-						ui.Row(c.Key(r)).Gap(13).Children(func() {
-							for _, sl := range rowSlots {
-								sl := sl
-								s.boardTileView(c, bp.ID, sl)
-							}
-						})
-					}
-				})
-			})
 		})
 	})
 }
 
-func (s *Shell) boardTileView(c *ui.Context, boardID string, sl BoardSlot) {
+// boardConsoleView renders a genuine full-page console layout (Left Navigation
+// Rail + Right Full-Height Primary Stage) designed whole-page-first, where any
+// module can still be detached back out onto the desktop as a standalone card.
+func (s *Shell) boardConsoleView(c *ui.Context, bp *BoardBlueprint, _ theme.SeedPalette) {
+	if len(bp.Slots) == 0 {
+		return
+	}
+	activeIdx := 0
+	for i, sl := range bp.Slots {
+		if sl.FragmentID == s.board.selectedID {
+			activeIdx = i
+			break
+		}
+	}
+	activeSlot := bp.Slots[activeIdx]
+	activeFrag := s.board.slots[activeSlot.FragmentID]
+
+	ui.Row(c.Key("bconsole")).Grow(1).Basis(0).MinHeight(0).FillWidth().ClipX().ClipY().Children(func() {
+		// Left Navigation Rail: clear module hierarchy, live counts, and 1-click Detach.
+		ui.Column(c.Key("brail")).Width(248).FillHeight().Background(theme.Paper2).Padding(14, 10, 12, 10).Gap(5).Shrink(0).ClipY().Children(func() {
+			ui.Box(c).Padding(0, 8, 4, 8).Children(func() {
+				lab(c, "Modules")
+			})
+			for _, sl := range bp.Slots {
+				sl := sl
+				selected := sl.FragmentID == activeSlot.FragmentID
+				docked := s.board.docked[sl.FragmentID]
+				seed := theme.Seed(sl.FragmentID)
+
+				row := ui.Row(c.Key("nav-" + sl.FragmentID)).Padding(9, 10).Gap(9).AlignItems(ui.Center).
+					Radius(14).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(sl.Label)
+				hov := row.Hovered()
+				switch {
+				case selected:
+					row.Background(theme.Paper).Border(1, theme.Line).Shadow(0, 4, 12, -8, ui.RGBA(0, 0, 0, 0.16))
+				case hov:
+					row.Background(theme.Paper.Alpha(0.72)).Border(1, theme.Line.Alpha(0.5))
+				default:
+					row.Border(1, ui.Transparent)
+				}
+
+				detClicked := false
+				row.Children(func() {
+					// Subtle 3px semantic left indicator on the selected module.
+					barCol := ui.Transparent
+					if selected {
+						barCol = seed.Primary
+					}
+					ui.Box(c).Size(3, 22).Radius(2).Background(barCol).Shrink(0)
+
+					iconBg, iconFg := seed.Container, seed.OnContainer
+					if selected {
+						iconBg, iconFg = seed.Primary, seed.OnPrimary
+					}
+					ui.Box(c).Size(28, 28).Radius(9).Background(iconBg).Shrink(0).Children(func() {
+						ui.Icon(c, s.appIcon(sl.FragmentID)).FontSize(14).TextColor(iconFg).Margin(ui.Auto)
+					})
+
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							w := 650
+							tc := theme.Ink2
+							if selected {
+								w = 780
+								tc = theme.Ink
+							}
+							ui.Text(c, sl.Label).Font(theme.Display).FontSize(13).FontWeight(w).TextColor(tc).SingleLine()
+							if docked {
+								ui.Box(c).Size(6, 6).Radius(3).Background(theme.OkFg).Shrink(0)
+							}
+						})
+						if sub := s.consoleSlotSummary(sl.FragmentID); sub != "" {
+							ui.Text(c, sub).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+						}
+					})
+
+					det := ui.Box(c.Key("det-" + sl.FragmentID)).Padding(2, 7).MinHeight(22).Radius(999).
+						Background(theme.Paper2).Cursor(ui.CursorPointer).Role(ui.RoleButton).
+						Label("Detach " + sl.Label).Tooltip("Pop " + sl.Label + " out as a floating card").Shrink(0)
+					detHov := det.Hovered()
+					if hov || selected || detHov {
+						det.Opacity(1)
+					} else {
+						det.Opacity(0.52)
+					}
+					detFg := theme.Ink2
+					if detHov {
+						det.Background(theme.InvBg)
+						detFg = theme.InvFg
+					} else if selected {
+						det.Background(theme.Paper2)
+					} else {
+						det.Background(theme.Paper)
+					}
+					if det.Children(func() {
+						ui.Text(c, "Detach").FontSize(10).FontWeight(650).TextColor(detFg).Margin(ui.Auto).SingleLine()
+					}).Clicked() {
+						detClicked = true
+						s.DetachBoardSlot(bp.ID, sl.FragmentID)
+					}
+				})
+				if row.Clicked() && !detClicked {
+					s.board.selectedID = sl.FragmentID
+				}
+			}
+
+			ui.Spacer(c)
+
+			// Rail footer: quick jump to Background Tasks (detached utility card).
+			ui.Box(c).Height(1).Background(theme.Line).Margin(4, 6)
+			tasksSub := "Open standalone card"
+			if n := s.runningBGCount(); n > 0 {
+				tasksSub = fmt.Sprintf("%d running", n)
+			}
+			tbtn := ui.Row(c.Key("nav-tasks")).Padding(8, 10).Gap(9).AlignItems(ui.Center).
+				Radius(12).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Open Background Tasks")
+			if tbtn.Hovered() {
+				tbtn.Background(theme.Paper.Alpha(0.8))
+			}
+			if tbtn.Children(func() {
+				ui.Box(c).Size(24, 24).Radius(8).Background(theme.Paper).Border(1, theme.Line).Shrink(0).Children(func() {
+					ui.Icon(c, s.appIcon("builtin:tasks")).FontSize(12).TextColor(theme.Ink2).Margin(ui.Auto)
+				})
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, "Background Tasks").FontSize(12).FontWeight(650).TextColor(theme.Ink2).SingleLine()
+					ui.Text(c, tasksSub).FontSize(10).TextColor(theme.Ink3).SingleLine()
+				})
+				ui.Text(c, "↗").FontSize(11).TextColor(theme.Ink3).Shrink(0)
+			}).Clicked() {
+				s.openFragment("builtin:tasks", nil, "user")
+			}
+		})
+
+		ui.Box(c).Width(1).FillHeight().Background(theme.Line)
+
+		// Right Primary Stage: full-height, generous spacing, cleanly clipped & scrollable.
+		ui.Column(c.Key("bstage")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).FillHeight().Background(theme.Paper).ClipX().ClipY().Children(func() {
+			activeSeed := theme.Seed(activeSlot.FragmentID)
+			docked := s.board.docked[activeSlot.FragmentID]
+			ui.Row(c.Key("shdr")).Padding(14, 22, 12, 22).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
+				kit.CloverIcon(c, "sicon-"+activeSlot.FragmentID, activeSeed, s.appIcon(activeSlot.FragmentID), 36)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, activeSlot.Label).Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.2).SingleLine()
+						if docked {
+							statusPill(c, "Docked", theme.OkBg, theme.OkFg)
+						} else {
+							statusPill(c, "Hydrated", theme.Paper2, theme.Ink3)
+						}
+					})
+					if desc := s.consoleSlotDesc(activeSlot.FragmentID); desc != "" {
+						ui.Text(c, desc).FontSize(11.5).TextColor(theme.Ink3).SingleLine()
+					}
+				})
+				popBtn := ui.Box(c.Key("pop-" + activeSlot.FragmentID)).Padding(5, 11).MinHeight(28).Radius(999).
+					Background(theme.Paper2).Border(1, theme.Line).Cursor(ui.CursorPointer).Role(ui.RoleButton).
+					Label("Pop out " + activeSlot.Label).Shrink(0)
+				popFg := theme.Ink2
+				if popBtn.Hovered() {
+					popBtn.Background(theme.InvBg).Border(1, theme.InvBg)
+					popFg = theme.InvFg
+				}
+				if popBtn.Children(func() {
+					ui.Text(c, "Pop out card ↗").FontSize(11).FontWeight(650).TextColor(popFg).Margin(ui.Auto).SingleLine()
+				}).Clicked() {
+					s.DetachBoardSlot(bp.ID, activeSlot.FragmentID)
+				}
+			})
+			ui.Box(c).Height(1).Background(theme.Line)
+
+			if activeFrag != nil {
+				ui.Column(c.Key("sbody-"+activeSlot.FragmentID)).Grow(1).Basis(0).MinHeight(0).FillWidth().ClipX().ClipY().Padding(14, 22, 18, 22).Gap(10).Children(func() {
+					activeFrag.body(c)
+				})
+			}
+		})
+	})
+}
+
+func (s *Shell) consoleSlotSummary(fragID string) string {
+	switch fragID {
+	case "builtin:settings":
+		st := s.settings.get()
+		model := "V4 Flash"
+		if strings.Contains(st.Model, "pro") {
+			model = "V4 Pro"
+		}
+		mode := "Panel"
+		if st.Mode == ModeLite {
+			mode = "Lite"
+		}
+		return model + " · " + mode
+	case "builtin:apps":
+		if s.plugins != nil {
+			return fmt.Sprintf("%d apps & plugins", len(s.plugins.All()))
+		}
+		return "Apps & plugins"
+	case "builtin:mcp":
+		n := 0
+		if s.mcpStore != nil {
+			if list, err := s.mcpStore.List(); err == nil {
+				n = len(list)
+			}
+		}
+		noun := "servers"
+		if n == 1 {
+			noun = "server"
+		}
+		return fmt.Sprintf("%d %s · %d tools", n, noun, len(mcpserver.Tools()))
+	case "builtin:skills":
+		n := 0
+		if s.skStore != nil {
+			if list, err := s.skStore.List(); err == nil {
+				n = len(list)
+			}
+		}
+		return fmt.Sprintf("%d skills", n)
+	}
+	return ""
+}
+
+func (s *Shell) consoleSlotDesc(fragID string) string {
+	switch fragID {
+	case "builtin:settings":
+		return "API key, model & thinking depth, appearance, shortcuts, and desktop card behavior"
+	case "builtin:apps":
+		return "Browse, launch, or scaffold built-in apps and custom L2 desktop plugins"
+	case "builtin:mcp":
+		return "Manage built-in and external MCP servers exposed to the agent"
+	case "builtin:skills":
+		return "Progressive-disclosure instructions loaded on demand via skill_read"
+	}
+	return ""
+}
+
+// boardBentoView renders asymmetric multi-module dashboards (e.g., L2 apps)
+// with compact top summary rows and taller primary work rows.
+func (s *Shell) boardBentoView(c *ui.Context, bp *BoardBlueprint) {
+	maxRow := 0
+	for _, sl := range bp.Slots {
+		if sl.Row > maxRow {
+			maxRow = sl.Row
+		}
+	}
+	ui.Scroll(c.Key("bgrid")).Grow(1).Children(func() {
+		ui.Column(c).Padding(14).Gap(13).Children(func() {
+			for r := 0; r <= maxRow; r++ {
+				var rowSlots []BoardSlot
+				for _, sl := range bp.Slots {
+					if sl.Row == r {
+						rowSlots = append(rowSlots, sl)
+					}
+				}
+				if len(rowSlots) == 0 {
+					continue
+				}
+				rowH := float32(360)
+				if maxRow > 0 && r == 0 && len(rowSlots) >= 2 {
+					rowH = 240
+				} else if maxRow == 0 {
+					rowH = 540
+				}
+				ui.Row(c.Key(r)).Gap(13).Children(func() {
+					for _, sl := range rowSlots {
+						sl := sl
+						s.boardTileView(c, bp.ID, sl, rowH)
+					}
+				})
+			}
+		})
+	})
+}
+
+func (s *Shell) boardTileView(c *ui.Context, boardID string, sl BoardSlot, tileH float32) {
 	f := s.board.slots[sl.FragmentID]
 	if f == nil {
 		return
@@ -397,7 +682,7 @@ func (s *Shell) boardTileView(c *ui.Context, boardID string, sl BoardSlot) {
 	tone := theme.ToneByName(sl.Tone)
 	docked := s.board.docked[sl.FragmentID]
 
-	tile := ui.Column(c.Key(sl.FragmentID)).Grow(float32(max(1, sl.ColSpan))).Basis(0).MinWidth(0).Height(310).
+	tile := ui.Column(c.Key(sl.FragmentID)).Grow(float32(max(1, sl.ColSpan))).Basis(0).MinWidth(0).Height(tileH).
 		Radius(18).Background(theme.Elevated).Border(1, theme.Line).ClipX().ClipY()
 	hov := tile.Hovered()
 	if hov {
@@ -408,9 +693,9 @@ func (s *Shell) boardTileView(c *ui.Context, boardID string, sl BoardSlot) {
 		// 3px semantic top accent bar (replaces heavy floating colored header).
 		ui.Box(c.Key("bar")).Height(3).FillWidth().Background(tone.Fill)
 
-		// Clean single-row tile header (~38px): color dot + title + compact origin badge + subtle Detach.
+		// Clean single-row tile header (~38px): Lucide icon + title + origin badge + subtle Detach.
 		ui.Row(c.Key("th")).Padding(8, 12).Gap(7).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(7, 7).Radius(3.5).Background(tone.Fill)
+			ui.Icon(c, s.appIcon(sl.FragmentID)).FontSize(13).TextColor(tone.Fill).Shrink(0)
 			ui.Text(c, sl.Label).Font(theme.Display).FontSize(13.5).FontWeight(750).SingleLine().Grow(1).MinWidth(0)
 			if docked {
 				statusPill(c, "Docked", theme.OkBg, theme.OkFg)

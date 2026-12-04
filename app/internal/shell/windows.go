@@ -66,6 +66,7 @@ func (s *Shell) Run() {
 		}
 	})
 	s.refreshBadge()
+	s.startAutoUpdateCheck()
 
 	if s.needsSetup() {
 		s.settings.update(func(x *Settings) { x.Onboarded = true })
@@ -638,6 +639,14 @@ func (s *Shell) ballView(c *ui.Context) {
 				s.enter(c, b, fmt.Sprint("b:badge:", n), posePopIn, ui.Pose{}, curve(curveSpring, 500))
 				b.Children(func() {
 					ui.Text(c, fmt.Sprint(n)).FontSize(11.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.Ink).Margin(ui.Auto)
+				})
+			}
+			if stowed := s.stowedCount(); stowed > 0 {
+				sb := ui.Box(c.Key("stowed-badge")).Absolute().Bottom(-3).Left(-3).MinWidth(21).Height(21).Radius(10.5).Padding(0, 5).
+					Background(theme.Sun).Border(3, ui.Hex("#1D1B22")).Tooltip(fmt.Sprintf("%d stowed window(s) · hover to restore", stowed))
+				s.enter(c, sb, fmt.Sprint("b:stow:", stowed), posePopIn, ui.Pose{}, curve(curveSpring, 500))
+				sb.Children(func() {
+					ui.Text(c, fmt.Sprint(stowed)).FontSize(10.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.PureInk).Margin(ui.Auto)
 				})
 			}
 		}).Clicked() && !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {

@@ -50,19 +50,20 @@ type confirmCard struct {
 }
 
 type message struct {
-	id      int
-	role    role
-	text    string
-	done    bool
-	card    *card.Card
-	confirm *confirmCard
-	steps   []stepItem // roleStep: consecutive tool steps inside an Agent Loop turn
-	isErr   bool
-	action  func() // a notice's button, as Restart
-	actionL string
-	setup   string   // "key" or "pi": a setup card
-	turn    int      // the trace turn it belongs to
-	ctx     []string // a user message: the apps of the events sent with it
+	id          int
+	role        role
+	text        string
+	done        bool
+	provisional bool // roleAgent: emitted before a ToolStart; collapsed into Trace once a final post-tool reply arrives
+	card        *card.Card
+	confirm     *confirmCard
+	steps       []stepItem // roleStep: consecutive tool steps inside an Agent Loop turn
+	isErr       bool
+	action      func() // a notice's button, as Restart
+	actionL     string
+	setup       string   // "key" or "pi": a setup card
+	turn        int      // the trace turn it belongs to
+	ctx         []string // a user message: the apps of the events sent with it
 }
 
 // chat is the conversation in the panel. It is read and changed on the
@@ -76,6 +77,7 @@ type chat struct {
 	running      bool
 	next         int
 	turnHadChips bool
+	sessionLang  string // locked on Turn 1 of a session ("zh"|"en"); changing Settings mid-session leaves the active session untouched
 
 	answer    quick.Answer
 	hasAnswer bool
@@ -110,6 +112,57 @@ func (s *Shell) notice(text string, isErr bool) *message {
 	return s.addMsg(&message{role: roleNotice, text: text, isErr: isErr, done: true})
 }
 
+func (s *Shell) preferredLanguage() string {
+	if s.settings.get().Language == LangEN {
+		return LangEN
+	}
+	return LangZH
+}
+
+func (s *Shell) activeSessionLang() string {
+	if s.chat.sessionLang != "" {
+		return s.chat.sessionLang
+	}
+	return s.preferredLanguage()
+}
+
+func (s *Shell) setLanguage(lang string) {
+	if lang != LangEN {
+		lang = LangZH
+	}
+	s.settings.update(func(x *Settings) { x.Language = lang })
+	// Only update live UI suggestion language when no conversation has locked
+	// the active session yet (active sessions stay consistent until New Chat).
+	if s.chat.sessionLang == "" {
+		s.uiChinese = lang == LangZH
+	}
+	s.invalidate()
+}
+
+func langDisplayName(lang string) string {
+	if lang == LangEN {
+		return "English"
+	}
+	return "中文"
+}
+
+// lockSessionLangPrefix locks the language for the current session on its very
+// first turn and returns the one-time session directive prefix. Subsequent
+// turns in the same session return "" so switching Language in Settings never
+// mutates the ongoing session or busts KV prompt cache.
+func (s *Shell) lockSessionLangPrefix() string {
+	if s.chat.sessionLang != "" {
+		return ""
+	}
+	lang := s.preferredLanguage()
+	s.chat.sessionLang = lang
+	s.uiChinese = lang == LangZH
+	if lang == LangEN {
+		return "[session_lang: en] Always reply in English for this entire session unless the user explicitly asks to switch languages.\n"
+	}
+	return "[session_lang: zh] 本次会话默认全程使用简体中文回复（包含进度更新与卡片标题），除非用户明确要求切换语言。\n"
+}
+
 // send sends text to the agent with the context block in front.
 func (s *Shell) send(text, origin string) {
 	text = strings.TrimSpace(text)
@@ -125,6 +178,7 @@ func (s *Shell) send(text, origin string) {
 		apps = append(apps, eventApp(q))
 	}
 	ctx := s.bus.Take(s.data.Now())
+	langPrefix := s.lockSessionLangPrefix()
 	t := s.traceBegin(text, ctx)
 	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
 	s.pro.userTurns++
@@ -141,7 +195,7 @@ func (s *Shell) send(text, origin string) {
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, "Thinking…", "")
 	go func() {
-		if err := s.backend.Prompt(ctx + text); err != nil {
+		if err := s.backend.Prompt(ctx + langPrefix + text); err != nil {
 			s.onMain(func() {
 				s.chat.running = false
 				s.liteFinishTurn()
@@ -202,6 +256,10 @@ func (s *Shell) applyEvent(e agent.Event) {
 		e.Kind == agent.TextDelta || e.Kind == agent.ThinkDelta || e.Kind == agent.ToolStart) {
 		s.beginAutonomousTurn()
 	}
+	turnID := 0
+	if t := s.curTurn(); t != nil {
+		turnID = t.id
+	}
 	s.traceAgent(e)
 	switch e.Kind {
 	case agent.StatusChg:
@@ -216,6 +274,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		last := s.lastAgentMsg()
 		if last == nil {
+			// A fresh post-tool reply has started: collapse any earlier
+			// provisional pre-tool narration bubbles from this turn into Trace.
+			s.pruneProvisionalMsgs(turnID, false)
 			last = s.addMsg(&message{role: roleAgent})
 			s.litePushPhase(phaseOutput, "Writing…", "")
 		}
@@ -226,10 +287,12 @@ func (s *Shell) applyEvent(e agent.Event) {
 		phase, label := classifyToolPhase(e.Tool)
 		c.tool = label
 		s.litePushPhase(phase, label, e.Tool)
-		// Split intermediate agent narration cleanly into separate bubbles
-		// before and after tool calls (tool execution details stay in Trace).
+		// Mark any pre-tool narration as provisional: shown softly while tools
+		// run, collapsed into Trace once a final post-tool reply arrives, and
+		// promoted on TurnDone if it was the turn's only reply (e.g. before show_chips).
 		if last := s.lastAgentMsg(); last != nil {
 			last.done = true
+			last.provisional = true
 		}
 	case agent.ToolEnd:
 		if e.IsError {
@@ -266,22 +329,25 @@ func (s *Shell) applyEvent(e agent.Event) {
 				}
 			}
 		}
+		tier, _ := s.settleTurnMessages(turnID, wasBGWakeup || wasProactive)
 		if e.Aborted {
 			s.notice("Stopped.", false)
 		} else if wasBGWakeup && !s.panelShowing() && !s.liteVisible() {
-			s.pulseUntil = time.Now().Add(4 * time.Second)
-			s.pulseRun++
-			body := "Background task finished. Open Agent Lite to view."
-			for i := len(c.msgs) - 1; i >= 0; i-- {
-				if c.msgs[i].role == roleAgent && strings.TrimSpace(c.msgs[i].text) != "" {
-					body = oneLine(c.msgs[i].text, 120)
-					break
-				}
+			switch tier {
+			case DeliveryBubble:
+				s.pulseUntil = time.Now().Add(4 * time.Second)
+				s.pulseRun++
+				// Privacy-safe OS notification: never leak raw model/private text to banners.
+				s.notify("bg-done-"+fmt.Sprint(time.Now().Unix()), "Agent Lite · Background Ready", "A background task finished. Open Agent Lite to view.")
+			case DeliveryAmbient:
+				s.pulseUntil = time.Now().Add(2 * time.Second)
+				s.pulseRun++
+			case DeliverySilent:
+				// Completely silent: no bubble, no pulse, no OS notification.
 			}
-			s.notify("bg-done-"+fmt.Sprint(time.Now().Unix()), "Agent Lite · Background Ready", body)
 		}
 		s.usage.log("turn", map[string]any{"ttft_ms": s.firstToken.Milliseconds(), "total_ms": time.Since(s.turnStart).Milliseconds(),
-			"tool_calls": s.toolCalls, "tool_errors": s.toolErrors})
+			"tool_calls": s.toolCalls, "tool_errors": s.toolErrors, "delivery": int(tier)})
 		// The agent sent no chips: the ranker's stay, refreshed.
 		if !c.turnHadChips {
 			s.rankChips()
@@ -543,6 +609,10 @@ func (s *Shell) newChat() {
 	}
 	s.chat.msgs = nil
 	s.chat.running, s.chat.tool = false, ""
+	s.chat.sessionLang = ""
+	s.uiChinese = s.preferredLanguage() == LangZH
+	s.lite.bubbles = nil
+	s.resetLiteTurnFade()
 	s.clearSmartSuggestions(true)
 	s.resetProactive()
 	go s.backend.NewSession()
@@ -606,9 +676,10 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 func (s *Shell) showCard(c card.Card) {
 	cc := c
 	s.addMsg(&message{role: roleCard, card: &cc, done: true})
-	// Tall Interactive UI cards (> half the Chat panel height) auto-pop onto
-	// the desktop beside Chat, leaving a sleek artifact placeholder stub in Chat.
-	if cc.CanPin() && (s.panel != nil || s.autoPopUI) && estimateCardHeight(&cc) > s.panelCardH()/2 {
+	// Every Artifact card (CanPin() == true; excludes Undo-only acks and confirm/setup)
+	// pops out onto the desktop by default, leaving a compact Artifact stub in Chat
+	// so the conversation stream stays spacious and uncramped.
+	if cc.CanPin() && (s.panel != nil || s.autoPopUI) {
 		s.pinCard(&cc)
 	}
 }

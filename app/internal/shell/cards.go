@@ -284,6 +284,33 @@ func (s *Shell) arrange() {
 			}
 		}
 	}
+	// Unified Deck Handle (Scheme A): when cards are visible outside By group
+	// piles (Tidy / Stack / Free, or By group where every card was restored
+	// loose), anchor the unified handle directly above the currently focused
+	// visible card (highest z-order).
+	if len(vis) > 0 && len(tops) == 0 {
+		bestSet := false
+		var bestZ int
+		var best rect
+		for _, f := range vis {
+			var r rect
+			if fr, ok := frames[f.inst]; ok {
+				r = fr
+			} else if f.placed != nil {
+				r = *f.placed
+			} else {
+				continue
+			}
+			if !bestSet || f.z > bestZ || (f.z == bestZ && (r.Y < best.Y || (r.Y == best.Y && r.X > best.X))) {
+				best = r
+				bestZ = f.z
+				bestSet = true
+			}
+		}
+		if bestSet {
+			tops[deckHandleKey] = mygo.Point{X: best.X, Y: best.Y}
+		}
+	}
 	pills, shelfTop := shelfLayout(a.work, shelved, lite)
 	for i, k := range shelved {
 		if f := s.frags.byInst(k); f != nil {
@@ -480,7 +507,7 @@ func clampCardPos(work rect, x, y, w, h int) (int, int) {
 	}
 	minX := work.X + 8
 	maxX := max(minX, work.X+work.Width-w-8)
-	minY := work.Y + cardGap
+	minY := work.Y + handleRoom
 	maxY := max(minY, work.Y+work.Height-dockRoom-h)
 	return clamp(x, minX, maxX), clamp(y, minY, maxY)
 }
@@ -568,6 +595,8 @@ func (s *Shell) cardMoved(f *fragment) {
 		s.placeSidecar()
 	}
 	f.placed = &b
+	s.frags.z++
+	f.z = s.frags.z
 	work := s.cardArea().work
 	st := s.settings.get()
 	if st.Arrange == "group" {
@@ -608,11 +637,31 @@ func (s *Shell) cardMoved(f *fragment) {
 			f.win.SetBounds(rect{X: rx - cardPad, Y: ry - cardPad, Width: ownW + 2*cardPad, Height: ownH + 2*cardPad})
 			f.placed = &restored
 			f.moving = false
+			b = restored
 		}
 		s.switchToFreeKeepingOthers(f)
 	} else if f.rot != 0 {
 		f.rot = 0
 		f.win.Invalidate()
+	}
+	// Keep the unified deck handle riding smoothly right above the focused/dragged card.
+	s.followCardHandle(f, b)
+}
+
+// followCardHandle anchors the unified deck handle cleanly above the currently
+// focused (or actively dragged) card when not in By group pile mode.
+func (s *Shell) followCardHandle(f *fragment, r rect) {
+	if f == nil || !s.showing(f) || s.frags.mode == "group" {
+		return
+	}
+	if s.frags.tops == nil {
+		s.frags.tops = map[string]mygo.Point{}
+	}
+	s.frags.tops[deckHandleKey] = mygo.Point{X: r.X, Y: r.Y}
+	if s.pileWs[deckHandleKey] != nil {
+		s.placePile(deckHandleKey)
+	} else {
+		s.updatePiles()
 	}
 }
 
@@ -718,12 +767,19 @@ func lerpInt(a, b int, t float64) int {
 }
 
 // cardFocused brings a card forward. In a pile, clicking a card behind
-// brings it to the front.
+// brings it to the front; in Tidy/Free, the unified handle follows this card.
 func (s *Shell) cardFocused(f *fragment) {
 	s.frags.z++
 	f.z = s.frags.z
 	if m := s.settings.get().Arrange; m == "group" || m == "stack" {
 		s.arrange()
+		return
+	}
+	if f.placed != nil {
+		s.followCardHandle(f, *f.placed)
+	} else if f.win != nil {
+		wb := f.win.Bounds()
+		s.followCardHandle(f, rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad})
 	}
 }
 
@@ -1078,36 +1134,18 @@ func (s *Shell) openDock() {
 }
 
 func (s *Shell) collapseDock() {
+	s.collapseHandle()
 	if !s.frags.dockOpen || s.frags.dockClosing {
 		return
 	}
-	if s.panel == nil || s.dock == nil {
-		s.frags.dockOpen = false
-		return
-	}
-	s.frags.dockClosing = true
-	s.frags.dockGen++
-	s.frags.dockRun++
-	gen := s.frags.dockGen
-	s.dock.Invalidate()
-	go func() {
-		time.Sleep(210 * time.Millisecond)
-		mygo.RunOnMain(func() {
-			if s.frags.dockClosing && s.frags.dockGen == gen {
-				s.frags.dockClosing = false
-				s.frags.dockOpen = false
-				if s.dock != nil && s.dock.IsVisible() {
-					s.placeDock()
-					s.dock.Invalidate()
-				}
-			}
-		})
-	}()
+	s.frags.dockOpen = false
+	s.frags.dockClosing = false
 }
 
-// shouldShowDock reports whether the Dock control dot should appear beside the
-// floating ball. Chat is treated as a special card: the Dock only appears when
-// at least one other App card is open (so opening Chat alone never adds clutter).
+// shouldShowDock reports whether desktop card controls are active (at least one
+// desktop App card is open and Manage isn't covering the screen). Under Scheme A,
+// controls live directly inside the unified card handle (when visible) or the
+// main floating ball's Restore badge/petal (when stowed), never as a second orb.
 func (s *Shell) shouldShowDock() bool {
 	return len(s.frags.open) > 0 && !s.manageOpen()
 }
@@ -1117,43 +1155,18 @@ func (s *Shell) updateDock() {
 	if s.panel == nil {
 		return
 	}
-	// Manage covers the desktop, the dock with it; Chat alone doesn't spawn the Dock dot.
-	if !s.shouldShowDock() {
-		if len(s.frags.open) == 0 {
-			s.frags.dockOpen = false
-			s.frags.dockClosing = false
-			if s.dock != nil {
-				w := s.dock
-				s.dock = nil
-				w.Destroy()
-			}
-		} else if s.dock != nil {
-			s.dock.Hide()
-		}
-		return
+	// Scheme A: never spawn a second floating orb beside the main Agent Lite ball.
+	// Destroy any legacy dock window and refresh the main ball (for stowed badge).
+	if s.dock != nil {
+		w := s.dock
+		s.dock = nil
+		s.frags.dockOpen = false
+		s.frags.dockClosing = false
+		w.Destroy()
 	}
-	if s.dock == nil {
-		s.dock = mygo.NewWindow(mygo.WindowOptions{
-			Title: "Agent Lite Dock", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, DisableResize: true, Width: dockDotSize + 2*dockPad, Height: dockH + 2*dockPad, Content: ui.View(s.dockView),
-		})
-		s.dock.OnMove(func() {
-			if s.frags.dockMoving || s.frags.dockOpen || s.frags.dockClosing || s.dock == nil {
-				return
-			}
-			x, y := s.dock.Position()
-			dx, dy := x+dockPad, y+dockPad
-			if p := s.settings.get().DockPos; p == nil || p.X != dx || p.Y != dy {
-				s.settings.update(func(st *Settings) { st.DockPos = &Point{dx, dy} })
-			}
-		})
+	if s.ball != nil {
+		s.ball.Invalidate()
 	}
-	if !s.dock.IsVisible() {
-		s.replay("d:open")
-	}
-	s.placeDock()
-	s.dock.ShowInactive()
-	s.dock.Invalidate()
 }
 
 // dockDotPos returns the collapsed dock dot's top-left screen position:

@@ -39,6 +39,27 @@ type updateFragmentIn struct {
 type closeFragmentIn struct {
 	Instance string `json:"instance" jsonschema:"the instance returned by open_fragment"`
 }
+
+// uiControlSchema is a compact raw JSON Schema giving the agent full visible
+// simulated-UI control over Agent Lite while keeping CoreMCP lean (< 11.5KB).
+var uiControlSchema = json.RawMessage(`{"type":"object","required":["action"],"properties":{"action":{"type":"string"},"target":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"dx":{"type":"integer"},"dy":{"type":"integer"},"anchor":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"op":{"type":"string"},"group":{"type":"string"},"board_id":{"type":"string"},"setting":{"type":"string"},"value":{"type":"string"}}}`)
+
+type uiControlIn struct {
+	Action  string `json:"action"`
+	Target  string `json:"target,omitempty"`
+	X       *int   `json:"x,omitempty"`
+	Y       *int   `json:"y,omitempty"`
+	DX      int    `json:"dx,omitempty"`
+	DY      int    `json:"dy,omitempty"`
+	Anchor  string `json:"anchor,omitempty"`
+	Width   int    `json:"width,omitempty"`
+	Height  int    `json:"height,omitempty"`
+	Op      string `json:"op,omitempty"`
+	Group   string `json:"group,omitempty"`
+	BoardID string `json:"board_id,omitempty"`
+	Setting string `json:"setting,omitempty"`
+	Value   string `json:"value,omitempty"`
+}
 // showCardSchema is a concise, forgiving JSON Schema (~1.4KB vs 4.4KB reflected)
 // without additionalProperties:false so card.ParseFlexible can auto-heal weak-model
 // aliases and structural slips instead of wasting retry round-trips.
@@ -136,6 +157,66 @@ func (s *Server) addUITools() {
 				return fail("%v", err)
 			}
 			return textResult("closed", nil)
+		})
+
+	addRaw(s, "ui_control", "Control Agent Lite UI visibly with pointer: action=list|move|resize|arrange|setting.", uiControlSchema,
+		func(ctx context.Context, raw json.RawMessage) (*Result, error) {
+			dc, ok := s.UI.(DesktopController)
+			if !ok {
+				res, _, _ := fail("desktop controller unavailable")
+				return res, nil
+			}
+			var in uiControlIn
+			if err := json.Unmarshal(raw, &in); err != nil {
+				res, _, _ := fail("invalid ui_control args: %v", err)
+				return res, nil
+			}
+			switch strings.ToLower(strings.TrimSpace(in.Action)) {
+			case "list":
+				snap := dc.DesktopSnapshot()
+				b, _ := json.Marshal(snap)
+				res, _, _ := textResult(string(b), snap)
+				return res, nil
+			case "move":
+				info, err := dc.MoveCard(ctx, in.Target, in.X, in.Y, in.DX, in.DY, in.Anchor)
+				if err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+				res, _, _ := textResult(fmt.Sprintf("moved %s (%s) to (%d, %d) %dx%d", info.Title, info.Instance, info.X, info.Y, info.Width, info.Height), info)
+				return res, nil
+			case "resize":
+				info, err := dc.ResizeCard(ctx, in.Target, in.Width, in.Height)
+				if err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+				res, _, _ := textResult(fmt.Sprintf("resized %s (%s) to %dx%d", info.Title, info.Instance, info.Width, info.Height), info)
+				return res, nil
+			case "arrange":
+				op := in.Op
+				if op == "" {
+					op = in.Value
+				}
+				msg, err := dc.ArrangeDesktop(ctx, op, in.Target, in.Group, in.BoardID)
+				if err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+				res, _, _ := textResult(msg, map[string]any{"status": msg})
+				return res, nil
+			case "setting":
+				msg, err := dc.ControlApp(ctx, in.Setting, in.Value)
+				if err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+				res, _, _ := textResult(msg, map[string]any{"status": msg})
+				return res, nil
+			default:
+				res, _, _ := fail("action must be list, move, resize, arrange, or setting; got %q", in.Action)
+				return res, nil
+			}
 		})
 
 	addRaw(s, "show_card", "Show an Interactive UI v2 card (auto-pops beside Chat when tall): kpi_grid, chart, compare, timeline, tabs, checklist, simulator, or markdown. Call skill_read('agent-lite-design') first for rich/multi-page designs.", showCardSchema,

@@ -226,7 +226,7 @@ func (f *fragment) catalog(c *ui.Context) {
 					}
 					r.AnimatePose(to, curve(curveSpring, 450))
 					if r.Children(func() {
-						icon, kind := iconWindow, "Open"
+						icon, kind := s.appIcon(cp.ID), "Open"
 						badgeBg, badgeFg := theme.Paper, theme.Ink2
 						if cp.Kind == capability.Ask {
 							icon, kind = iconSpark, "Ask"
@@ -728,26 +728,35 @@ func (f *fragment) clips(c *ui.Context) {
 						}
 						ui.Text(c, meta).FontSize(11).TextColor(theme.Ink3)
 					})
-					if hovered {
+					if hovered || cl.Pinned {
 						pin := "Pin"
+						pinIcon := iconPin
+						pinSeed := theme.Seed(theme.SeedTerracotta)
+						pinStyle := iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, iconPx: 14}
 						if cl.Pinned {
 							pin = "Unpin"
+							if hovered {
+								pinIcon = iconPinOff
+							}
+							pinStyle = iconStyle{size: 26, fg: pinSeed.Primary, hover: pinSeed.Container, on: pinSeed.Container, onFg: pinSeed.Primary, isOn: true, iconPx: 14}
 						}
-						if iconButton(c, "pin"+cl.ID, pin, "📌") {
+						if iconBtn(c, "pin"+cl.ID, pin, pinIcon, pinStyle) {
 							s.data.Clips.SetPinned(cl.ID, !cl.Pinned)
 						}
+					}
+					if hovered {
 						if cl.Kind == apps.ClipText || cl.Kind == apps.ClipLink {
-							if iconButton(c, "ask"+cl.ID, "Ask the agent about this", "✦") {
+							if iconBtn(c, "ask"+cl.ID, "Ask the agent about this", iconSpark, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14}) {
 								s.attachClip(cl)
 							}
-							if iconButton(c, "note"+cl.ID, "Save as note", "✎") {
+							if iconBtn(c, "note"+cl.ID, "Save as note", iconEdit, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14}) {
 								if _, _, err := s.data.Notes.Add(cl.Text, nil); err == nil {
 									f.cardToast("Saved as note", nil)
 									s.usage.log("clip_reuse", map[string]any{"how": "note"})
 								}
 							}
 						}
-						if iconButton(c, "del"+cl.ID, "Delete", "✕") {
+						if iconBtn(c, "del"+cl.ID, "Delete", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}) {
 							_, undo := s.data.Clips.Delete([]string{cl.ID})
 							f.cardToast("Removed from history", undo)
 						}

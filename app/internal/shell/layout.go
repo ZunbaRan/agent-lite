@@ -23,7 +23,8 @@ const (
 	pillH        = 34
 	pillGap      = 8
 	shelfLite    = 52 // in Lite mode the dock sits under the shelf
-	dockRoom     = 84 // kept free at the bottom for the dock
+	dockRoom     = 84 // kept free at the bottom for the ball/shelf
+	handleRoom   = 48 // kept free at the top for the unified card handle (never overlaps cards)
 )
 
 // slot is a card to place: its key, its share of a column, and optional
@@ -56,7 +57,7 @@ type area struct {
 	apps []rect
 }
 
-func (a area) top() int    { return a.work.Y + cardGap }
+func (a area) top() int    { return a.work.Y + handleRoom }
 func (a area) bottom() int { return a.work.Y + a.work.Height - dockRoom }
 
 // tidyLayout puts cards in columns left of the panel, nearest first, each
@@ -223,14 +224,14 @@ func pileLayout(a area, piles []pile, at map[string]mygo.Point) (map[string]rect
 	slotW := pileW + maxSlotPeeks*pileStepX
 	var slots [][2]int
 	for x := a.right - cardGap - slotW; x >= a.work.X+8; x -= slotW + 24 {
-		for _, y := range []int{a.top() + 34, a.top() + 34 + pileH + maxSlotPeeks*pilePeek + 56} {
+		for _, y := range []int{a.top(), a.top() + pileH + maxSlotPeeks*pilePeek + 56} {
 			if y+pileH+maxSlotPeeks*pilePeek <= a.bottom() {
 				slots = append(slots, [2]int{x, y})
 			}
 		}
 	}
 	if len(slots) == 0 {
-		slots = [][2]int{{max(a.work.X+8, a.right-cardGap-slotW), a.top() + 34}}
+		slots = [][2]int{{max(a.work.X+8, a.right-cardGap-slotW), a.top()}}
 	}
 	for i, p := range piles {
 		n := len(p.keys)

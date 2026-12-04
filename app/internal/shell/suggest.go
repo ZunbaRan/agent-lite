@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -79,6 +80,9 @@ func (s *Shell) buildSuggestContext() agent.SuggestContext {
 	zh := s.uiChinese
 	for _, m := range s.chat.msgs[start:] {
 		if m.role != roleUser && m.role != roleAgent {
+			continue
+		}
+		if m.role == roleAgent && m.provisional {
 			continue
 		}
 		txt := strings.TrimSpace(m.text)
@@ -729,6 +733,97 @@ func (s *Shell) sugsOpen() bool {
 	return focus && !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline"
 }
 
+// nextStepBubbles renders contextual follow-up suggestions as colorful M3E pill
+// bubbles flowing naturally right underneath the last message (or empty greeting)
+// inside the scrollable Chat stream, freeing vertical space above the composer.
+func (s *Shell) nextStepBubbles(c *ui.Context, list []suggestion, emptyState bool) {
+	if len(list) == 0 {
+		return
+	}
+	paletteCycle := []string{
+		theme.SeedIris,
+		theme.SeedTerracotta,
+		theme.SeedTeal,
+		theme.SeedOchre,
+		theme.SeedMoss,
+		theme.SeedRose,
+	}
+	usedSeed := map[string]bool{}
+	pickSeed := func(raw string, idx int) theme.SeedPalette {
+		cand := theme.CanonicalSeed(raw)
+		if raw == "" || usedSeed[cand] {
+			for k := 0; k < len(paletteCycle); k++ {
+				alt := paletteCycle[(idx+k)%len(paletteCycle)]
+				if !usedSeed[alt] {
+					cand = alt
+					break
+				}
+			}
+		}
+		usedSeed[cand] = true
+		return theme.Seed(cand)
+	}
+
+	col := ui.Column(c.Key("nsbub-col")).Gap(7).Padding(2, 0, 2, 0)
+	if emptyState {
+		col.AlignItems(ui.Center).Margin(6, 0, 0, 0)
+	}
+	col.Children(func() {
+		if emptyState {
+			h := ui.Text(c.Key("ns-h"), "SUGGESTED FOR RIGHT NOW").FontSize(10).FontWeight(700).LetterSpacing(0.6).TextColor(theme.Ink3)
+			s.enter(c, h, "p:ns:h:empty", poseFadeUp, ui.Pose{}, curve(curveOut, 260))
+		}
+		row := ui.Row(c.Key("nswrap")).Wrap().Gap(7)
+		if emptyState {
+			row.Justify(ui.Center)
+		}
+		row.Children(func() {
+			for i, x := range list {
+				x := x
+				isOpen := x.prompt == "" && x.chip.Kind == capability.Open
+				seedKey := x.seed
+				if seedKey == "" {
+					seedKey = x.chip.ID
+				}
+				seed := pickSeed(seedKey, i)
+
+				pill := ui.Row(c.Key("nsb-"+x.label)).Gap(6).Padding(7, 13, 7, 10).Radius(999).
+					Background(seed.Container).Border(1, seed.Primary.Alpha(0.28)).
+					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(x.label).Role(ui.RoleButton)
+
+				fg := seed.OnContainer
+				icoFg := seed.Primary
+				to := ui.Pose{}
+				hovered := pill.Hovered() || i == s.chat.sel
+				if hovered {
+					pill.Background(seed.Primary).Border(1, seed.Primary).Shadow(0, 6, 14, -8, seed.Primary.Alpha(0.55))
+					fg = seed.OnPrimary
+					icoFg = seed.OnPrimary
+					to = ui.Pose{Y: -1.5}
+				}
+				if pill.Pressed() {
+					to = ui.Pose{Scale: 0.96}
+				}
+				if !hovered {
+					s.enter(c, pill, fmt.Sprintf("p:nsb:%d:%s", s.chipsRound, x.label), poseSugIn, to, stagger(curve(curveSpring, 420), 20*time.Millisecond, 38*time.Millisecond, i))
+				} else {
+					pill.AnimatePose(to, snap)
+				}
+				if pill.Children(func() {
+					ico := iconSpark
+					if isOpen {
+						ico = s.appIcon(x.chip.ID)
+					}
+					ui.Icon(c, ico).FontSize(12).TextColor(icoFg)
+					ui.Text(c, x.label).FontSize(12).FontWeight(650).TextColor(fg).SingleLine()
+				}).Clicked() {
+					s.pickSuggestion(x)
+				}
+			}
+		})
+	})
+}
+
 // sugsView draws the list: a heading, then white rows that turn ink when
 // hovered or picked with the arrow keys. onDesk is the heading's color on
 // the desktop (Lite mode).
@@ -839,7 +934,7 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 				if row.Children(func() {
 					ico := iconSpark
 					if isOpen {
-						ico = iconWindow
+						ico = s.appIcon(x.chip.ID)
 					}
 					kit.CloverIcon(c, "ico", appSeed, ico, icoSize)
 					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {

@@ -16,14 +16,15 @@ import (
 // written under your hand. Every tool reports which card it touches, so
 // the model never sends coordinates.
 
-// cardWork is what the agent is doing on one app's card.
+// cardWork is what the agent is doing on one app's card (or a specific card instance).
 type cardWork struct {
-	verb  string    // "adding", "reading", …
-	row   string    // the row the pointer goes to; "" for the list's top
-	wait  bool      // yielding to the user
-	click uint64    // bumps on each write, for the ripple
-	until time.Time // the pointer lingers until then, after the tool
-	live  bool      // a tool is running now
+	verb   string    // "adding", "reading", "dragging", "resizing", …
+	target string    // "" (row/body), "header" (drag handle), "resize" (bottom-right corner)
+	row    string    // the row the pointer goes to; "" for the list's top
+	wait   bool      // yielding to the user
+	click  uint64    // bumps on each write, for the ripple
+	until  time.Time // the pointer lingers until then, after the tool
+	live   bool      // a tool is running now
 }
 
 type rowEffect struct {
@@ -261,7 +262,14 @@ func (s *Shell) workDone() {
 }
 
 // working is what the agent does on f now, if anything.
+// Checks instance-scoped UI actions (dragging/resizing/focusing any card) first,
+// then app-scoped data tool work.
 func (s *Shell) working(f *fragment) *cardWork {
+	if w := s.work[f.inst]; w != nil {
+		if w.live || w.wait || !time.Now().After(w.until) {
+			return w
+		}
+	}
 	w := s.work[f.appName()]
 	if w == nil || s.workCard(f.appName()) != f {
 		return nil

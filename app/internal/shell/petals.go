@@ -35,12 +35,22 @@ func (s *Shell) petalList() []petal {
 	if k := len(s.data.Clips.Search("", "", 0)); k > 0 {
 		clips = fmt.Sprintf("· %d", k)
 	}
-	return []petal{
-		{"Today", "", theme.ToneFor("today"), func() { s.openFragment("today:brief", nil, "petal") }},
-		{"Clipboard", clips, theme.ToneFor("clip"), func() { s.openFragment("clip:history", nil, "petal") }},
-		{"Windows", sub, theme.Tone{Fill: theme.Sun, On: theme.Ink}, s.openManage},
-		{"Chat", "", theme.ToneFor("agent"), func() { s.hideLite(); s.showPanel("ball") }},
+	var list []petal
+	if k := s.stowedCount(); k > 0 {
+		list = append(list, petal{
+			label: "Restore",
+			sub:   fmt.Sprintf("· %d", k),
+			tone:  theme.Tone{Fill: theme.Sun, On: theme.Ink},
+			run:   s.restoreAll,
+		})
 	}
+	list = append(list,
+		petal{"Today", "", theme.ToneFor("today"), func() { s.openFragment("today:brief", nil, "petal") }},
+		petal{"Clipboard", clips, theme.ToneFor("clip"), func() { s.openFragment("clip:history", nil, "petal") }},
+		petal{"Windows", sub, theme.Tone{Fill: theme.Sun, On: theme.Ink}, s.openManage},
+		petal{"Chat", "", theme.ToneFor("agent"), func() { s.hideLite(); s.showPanel("ball") }},
+	)
+	return list
 }
 
 // ballClicked opens the capsule without relocating existing cards or the dock.
@@ -269,12 +279,13 @@ func (s *Shell) showPetals() {
 		return
 	}
 	b := s.ballDisc()
+	ph := len(s.petalList())*46 + 12
 	s.petalsClosing = false
 	s.petalsGen++
 	s.petalsRun++
 	s.petalsShownAt = time.Now()
 	// Their right edges line up with the ball's, just above it.
-	s.petals.SetBounds(rect{X: b.X + b.Width + 10 - petalsW, Y: b.Y - petalsH + 2, Width: petalsW, Height: petalsH})
+	s.petals.SetBounds(rect{X: b.X + b.Width + 10 - petalsW, Y: b.Y - ph + 2, Width: petalsW, Height: ph})
 	s.petals.ShowInactive()
 	s.petals.Invalidate()
 }

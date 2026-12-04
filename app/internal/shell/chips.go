@@ -206,7 +206,7 @@ func (s *Shell) chipView(c *ui.Context, i int, ch capability.Chip, id string) bo
 		if ch.Kind == capability.Ask {
 			ui.Icon(c, iconSpark).FontSize(14).TextColor(seed.Primary)
 		} else {
-			ui.Icon(c, iconWindow).FontSize(14).TextColor(fg)
+			ui.Icon(c, s.appIcon(ch.ID)).FontSize(14).TextColor(fg)
 		}
 		ui.Text(c, ch.Label).FontSize(13).FontWeight(650).TextColor(fg).SingleLine()
 	}).Clicked()

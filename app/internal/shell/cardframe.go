@@ -429,7 +429,7 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 	// 4-leaf Clover identity badge in the App's Seed Container + crisp title.
 	ui.Row(c.Key("fh")).Padding(10, 10, 8, 12).Gap(8).MinHeight(44).AlignItems(ui.Center).
 		Background(ui.Transparent).Tooltip(f.sub()).DragWindow().Children(func() {
-		kit.CloverGlyph(c, "clover", seed, f.glyph(), 30)
+		kit.CloverIcon(c, "clover", seed, s.appIcon(f.id), 30)
 		ui.Text(c, f.title()).Font(theme.Display).FontSize(14.5).FontWeight(800).
 			LetterSpacing(-0.22).LineHeight(1.1).TextColor(theme.Ink).SingleLine().Grow(1).MinWidth(0)
 		if w != nil {
@@ -460,7 +460,7 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 			if b.Children(func() {
 				ui.Text(c, "Board").FontSize(11).FontWeight(700).TextColor(fg).Margin(ui.Auto).SingleLine()
 			}).Clicked() {
-				s.AssembleBoard(bp.ID)
+				s.AssembleBoardFocused(bp.ID, f.id)
 			}
 		}
 		if iconBtn(c, "close", "Close "+f.title(), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}) {
@@ -529,8 +529,15 @@ func (f *fragment) resizeGrip(c *ui.Context) {
 func (f *fragment) pointer(c *ui.Context, w *cardWork) {
 	cb := c.Root().LayoutBounds()
 	tx, ty := float32(70), float32(120)
-	if r, ok := f.rowPos[w.row]; ok && w.row != "" {
-		tx, ty = r.X+min(r.W*0.55, 170), r.Y+r.H*0.5
+	switch w.target {
+	case "header":
+		tx, ty = max(64, cb.W*0.42), 20
+	case "resize":
+		tx, ty = max(64, cb.W-26), max(64, cb.H-26)
+	default:
+		if r, ok := f.rowPos[w.row]; ok && w.row != "" {
+			tx, ty = r.X+min(r.W*0.55, 170), r.Y+r.H*0.5
+		}
 	}
 	if w.wait {
 		tx, ty = cb.W-200, 64 // at the card's corner, out of your way

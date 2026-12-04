@@ -110,12 +110,14 @@ type fragments struct {
 	dockRun        uint64     // bidirectional Keyframes run for dock expand/collapse
 	apps       []rect                // other apps' windows the cards avoid (layer.go)
 	appNames   []string              // their apps, for the hint
-	tops       map[string]mygo.Point // By group: each pile's top-left
-	pileAt     map[string]mygo.Point // By group: where the user dragged a pile
-	mode       string                // the arrangement of the last layout
-	pileW      map[string]int        // pile labels' widths
-	pileKey    map[string]string     // last rendered "name:multi" signature per pile (triggers unclipped re-measure)
-	pileMoving bool                  // we move a pile label, not the user
+	tops          map[string]mygo.Point // By group: each pile's top-left; other modes: deckHandleKey top-left
+	pileAt        map[string]mygo.Point // By group: where the user dragged a pile
+	mode          string                // the arrangement of the last layout
+	pileW         map[string]int        // pile labels' widths
+	pileKey       map[string]string     // last rendered signature per handle (triggers unclipped re-measure)
+	pileExpanded  string                // key of handle currently expanded into the full toolbar ("" = all compact)
+	pileExpandRun uint64                // animation run counter for handle expand/collapse
+	pileMoving    bool                  // we move a pile label, not the user
 }
 
 func (fs *fragments) byInst(inst string) *fragment {

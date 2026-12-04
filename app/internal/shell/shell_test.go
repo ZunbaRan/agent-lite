@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -509,16 +510,20 @@ func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
 	if !tt.HasText("First session answer") {
 		t.Fatalf("Turn 1 reply was clobbered during Turn 2 thinking: %q", tt.Texts())
 	}
-	if !tt.HasText("Think") || !tt.HasText("Thinking…") {
-		t.Fatalf("missing Thinking activity bubble: %q", tt.Texts())
+	// Single quiet status line shows live status, without stacked phase-tag bubbles.
+	if !tt.HasText("Thinking…") {
+		t.Fatalf("missing quiet Thinking status line: %q", tt.Texts())
+	}
+	if slices.Contains(tt.Texts(), "Think") {
+		t.Fatalf("Lite mode should not render stacked Think phase bubbles: %q", tt.Texts())
 	}
 
-	// Transition to Search tool -> Tool call -> Output streaming.
+	// Transition to Search tool -> Tool call -> Output streaming (no stacked phase bubbles).
 	now = now.Add(400 * time.Millisecond)
 	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "todo_list"})
 	tt.Frame()
-	if !tt.HasText("Search") || !tt.HasText("Searching todos…") {
-		t.Fatalf("missing Search activity bubble: %q", tt.Texts())
+	if !tt.HasText("Searching todos…") || slices.Contains(tt.Texts(), "Search") {
+		t.Fatalf("expected quiet status line without Search bubble tag: %q", tt.Texts())
 	}
 	if !tt.HasText("First session answer") {
 		t.Fatalf("Turn 1 reply clobbered during Search phase: %q", tt.Texts())
@@ -528,27 +533,24 @@ func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
 	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "todo_list"})
 	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "quick_calc"})
 	tt.Frame()
-	if !tt.HasText("Tool") || !tt.HasText("Calculating…") {
-		t.Fatalf("missing Tool activity bubble: %q", tt.Texts())
+	if !tt.HasText("Calculating…") || slices.Contains(tt.Texts(), "Tool") {
+		t.Fatalf("expected quiet status line without Tool bubble tag: %q", tt.Texts())
 	}
 
 	now = now.Add(400 * time.Millisecond)
 	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "quick_calc"})
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "Second session answer"})
 	tt.Frame()
-	if !tt.HasText("Output") || !tt.HasText("Writing…") || !tt.HasText("Second") {
-		t.Fatalf("missing Output bubble or streamed reply: %q", tt.Texts())
+	if slices.Contains(tt.Texts(), "Output") || !tt.HasText("Second") {
+		t.Fatalf("expected clean streamed reply without Output bubble tag: %q", tt.Texts())
 	}
 
-	// Finish Turn 2; advance past TTL and verify ephemeral phase bubbles fade out and prune.
+	// Finish Turn 2 and verify clean reply stays visible.
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	now = now.Add(4 * time.Second)
 	settle(tt)
-	if len(e.s.lite.bubbles) != 0 {
-		t.Fatalf("expected finished activity bubbles to prune after TTL, still have %d", len(e.s.lite.bubbles))
-	}
 	if !tt.HasText("Second session answer") && !tt.HasText("Second") {
-		t.Fatalf("reply card vanished after activity bubbles pruned: %q", tt.Texts())
+		t.Fatalf("reply card vanished after TurnDone: %q", tt.Texts())
 	}
 }
 
@@ -596,22 +598,36 @@ func TestAgentLoopIntermediateOutputsAndHiddenSteps(t *testing.T) {
 
 	pt := ui.NewTester(e.s.PanelView, panelW, 900)
 	settle(pt)
-	// All intermediate and final agent bubbles render cleanly.
-	for _, want := range []string{
+	// Final user-facing bubble renders cleanly; pre-tool narration collapses out of Chat into Trace.
+	if !pt.HasText("算好了，总共 120 元。") {
+		t.Fatalf("chat loop missing final agent bubble; texts=%q", pt.Texts())
+	}
+	all := strings.Join(pt.Texts(), " | ")
+	for _, forbid := range []string{
 		"我先帮你看一下今天的待办。",
 		"列表为空，我顺便算一下预算。",
-		"算好了，总共 120 元。",
+		"Checked todos",
+		"Calculated",
+		"steps",
 	} {
-		if !pt.HasText(want) {
-			t.Fatalf("chat loop missing agent bubble %q; texts=%q", want, pt.Texts())
+		if strings.Contains(all, forbid) {
+			t.Fatalf("chat stream leaked pre-tool narration or technical step text %q: %q", forbid, all)
 		}
 	}
-	// Technical tool step lines and "N steps" text must stay hidden from chat.
-	all := strings.Join(pt.Texts(), " | ")
-	for _, forbid := range []string{"Checked todos", "Calculated", "steps"} {
-		if strings.Contains(all, forbid) {
-			t.Fatalf("chat stream leaked technical step text %q: %q", forbid, all)
+	// Trace still preserves the full intermediate narration for auditability.
+	if len(e.s.trace.turns) == 0 {
+		t.Fatalf("expected trace turn recorded")
+	}
+	lastTurn := e.s.trace.turns[len(e.s.trace.turns)-1]
+	foundTraceText := false
+	for _, ev := range lastTurn.events {
+		if strings.Contains(ev.text, "我先帮你看一下今天的待办。") {
+			foundTraceText = true
+			break
 		}
+	}
+	if !foundTraceText {
+		t.Fatalf("expected intermediate narration preserved in trace")
 	}
 }
 
@@ -659,6 +675,21 @@ func TestTallInteractiveUIAutoPopAndAppLauncherFilter(t *testing.T) {
 	// Inline table rows should NOT clog the Chat panel anymore.
 	if pt.HasText("存下打动你的句子") {
 		t.Fatalf("popped-out card body should not render inline inside Chat: %q", pt.Texts())
+	}
+	// Even a compact Artifact card auto-pins to the desktop by default now.
+	e.s.showCard(card.Card{
+		Title:  "今日简报",
+		Blocks: []card.Block{{Type: "kv", Pairs: [][2]string{{"待办", "0 条"}}}},
+	})
+	compactPinned := false
+	for _, f := range e.s.frags.open {
+		if f.pinnedCard != nil && f.pinnedCard.Title == "今日简报" {
+			compactPinned = true
+			break
+		}
+	}
+	if !compactPinned {
+		t.Fatalf("expected compact Artifact card to auto-pin onto desktop by default")
 	}
 
 	// Bottom App Launcher chips live-filter by Chinese/English keywords without Ask chips.
@@ -726,5 +757,49 @@ func TestProactiveHookOnOpenAndEarlyTurns(t *testing.T) {
 	e.s.cardAction(nil, card.Action{Kind: "fill", Label: "说说我的想法", Prompt: "我想做一个小应用，用来"})
 	if e.s.chat.input != "我想做一个小应用，用来" {
 		t.Fatalf("fill action input = %q, want prefilled starter", e.s.chat.input)
+	}
+}
+
+func TestLitePreviousBubbleDelayedFadeOut(t *testing.T) {
+	e := newEnv(t)
+	now := time.Date(2026, 12, 4, 9, 30, 0, 0, time.UTC)
+	e.s.lite.nowFn = func() time.Time { return now }
+
+	// Turn 1 arrives and renders in Lite mode.
+	e.s.addMsg(&message{role: roleUser, text: "first question", done: true})
+	e.s.addMsg(&message{role: roleAgent, text: "First answer stays readable", done: true})
+
+	lt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 520)
+	lt.Frame()
+	if !lt.HasText("First answer stays readable") {
+		t.Fatalf("expected first answer in Lite view; texts=%q", lt.Texts())
+	}
+
+	// Turn 2 arrives: Turn 1 should stay visible during the 1s hold window.
+	e.s.addMsg(&message{role: roleUser, text: "second question", done: true})
+	e.s.addMsg(&message{role: roleAgent, text: "Second answer arrives", done: true})
+	lt.Frame()
+
+	now = now.Add(500 * time.Millisecond)
+	lt.Frame()
+	if !lt.HasText("First answer stays readable") || !lt.HasText("Second answer arrives") {
+		t.Fatalf("expected previous bubble to remain visible during 1s hold; texts=%q", lt.Texts())
+	}
+
+	// At 1200ms (inside the 450ms fade-out window), Turn 1 is still mounted while fading out.
+	now = now.Add(700 * time.Millisecond)
+	lt.Frame()
+	if !lt.HasText("First answer stays readable") {
+		t.Fatalf("expected previous bubble still fading at 1.2s; texts=%q", lt.Texts())
+	}
+
+	// After 1s hold + 450ms fade-out (total 1.6s), Turn 1 is removed and Turn 2 stays.
+	now = now.Add(400 * time.Millisecond)
+	lt.Frame()
+	if lt.HasText("First answer stays readable") {
+		t.Fatalf("expected previous bubble to disappear after 1s hold + 450ms fade-out; texts=%q", lt.Texts())
+	}
+	if !lt.HasText("Second answer arrives") {
+		t.Fatalf("expected newest bubble to stay visible; texts=%q", lt.Texts())
 	}
 }

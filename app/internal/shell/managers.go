@@ -341,10 +341,6 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 				if m.Tone == "" {
 					appSeed = theme.Seed(m.PrimaryView)
 				}
-				glyph := "◆"
-				if len(m.Name) > 0 {
-					glyph = strings.ToUpper(m.Name[:1])
-				}
 
 				var capLabels []string
 				for _, cp := range s.reg.All() {
@@ -355,8 +351,8 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 
 				ui.Column(c.Key(m.ID)).Gap(6).Padding(11).Radius(16).Background(theme.Paper2).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						// V6 Option B rule: card stays locked to Teal/neutral; only the 26px App Clover shows target App Seed.
-						kit.CloverGlyph(c, "cl-"+m.ID, appSeed, glyph, 26)
+						// V6 Option B rule: card stays locked to Teal/neutral; only the 26px App Clover shows target App Seed + Lucide icon.
+						kit.CloverIcon(c, "cl-"+m.ID, appSeed, s.appIcon(m.ID), 26)
 						ui.Text(c, m.Name).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
 						if !p.Builtin {
 							kit.SeedPill(c, strings.ToUpper(m.Kind), tealSeed)

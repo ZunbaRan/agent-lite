@@ -427,6 +427,36 @@ func (l *lateUI) CopyText(t string) error { return l.ui.CopyText(t) }
 func (l *lateUI) BeforeTool(ctx context.Context, name string, args []byte) func(string, bool) {
 	return l.ui.BeforeTool(ctx, name, args)
 }
+func (l *lateUI) DesktopSnapshot() mcpserver.DesktopSnapshot {
+	if dc, ok := l.ui.(mcpserver.DesktopController); ok {
+		return dc.DesktopSnapshot()
+	}
+	return mcpserver.DesktopSnapshot{}
+}
+func (l *lateUI) MoveCard(ctx context.Context, target string, x, y *int, dx, dy int, anchor string) (mcpserver.WindowInfo, error) {
+	if dc, ok := l.ui.(mcpserver.DesktopController); ok {
+		return dc.MoveCard(ctx, target, x, y, dx, dy, anchor)
+	}
+	return mcpserver.WindowInfo{}, fmt.Errorf("desktop controller unavailable")
+}
+func (l *lateUI) ResizeCard(ctx context.Context, target string, width, height int) (mcpserver.WindowInfo, error) {
+	if dc, ok := l.ui.(mcpserver.DesktopController); ok {
+		return dc.ResizeCard(ctx, target, width, height)
+	}
+	return mcpserver.WindowInfo{}, fmt.Errorf("desktop controller unavailable")
+}
+func (l *lateUI) ArrangeDesktop(ctx context.Context, action, target, group, boardID string) (string, error) {
+	if dc, ok := l.ui.(mcpserver.DesktopController); ok {
+		return dc.ArrangeDesktop(ctx, action, target, group, boardID)
+	}
+	return "", fmt.Errorf("desktop controller unavailable")
+}
+func (l *lateUI) ControlApp(ctx context.Context, setting, value string) (string, error) {
+	if dc, ok := l.ui.(mcpserver.DesktopController); ok {
+		return dc.ControlApp(ctx, setting, value)
+	}
+	return "", fmt.Errorf("desktop controller unavailable")
+}
 
 // runEvalCLI runs the headless multi-task DeepSeek Design-Harness benchmark in
 // isolated temporary sandboxes (zero impact on user data/sessions/plugins).

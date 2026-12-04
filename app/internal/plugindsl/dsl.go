@@ -167,6 +167,15 @@ func NormalizeBundle(b *Bundle) []string {
 			fixes = append(fixes, fmt.Sprintf("manifest.tone %q→%q", old, b.Manifest.Tone))
 		}
 	}
+	if canon, ok := plugin.CanonicalIcon(b.Manifest.Icon); ok {
+		b.Manifest.Icon = canon
+	} else {
+		old := b.Manifest.Icon
+		b.Manifest.Icon = plugin.InferIcon(b.Manifest.ID, b.Manifest.Name, b.Manifest.Description)
+		if strings.TrimSpace(old) != "" {
+			fixes = append(fixes, fmt.Sprintf("manifest.icon %q→%q", old, b.Manifest.Icon))
+		}
+	}
 	if b.Manifest.Kind == "" {
 		b.Manifest.Kind = plugin.KindL2
 	}

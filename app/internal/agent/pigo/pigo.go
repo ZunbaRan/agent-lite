@@ -357,6 +357,23 @@ func (b *Backend) Restart() error { return b.inner.Restart() }
 // Runtime returns the active pi-go SessionRuntime for inspection (e.g. MCP/Skill managers).
 func (b *Backend) Runtime() *runtime.SessionRuntime { return b.inner.Runtime() }
 
+// SessionStats reports aggregate token and prompt-cache usage for the active session.
+func (b *Backend) SessionStats() agent.SessionUsage {
+	rt := b.inner.Runtime()
+	if rt == nil {
+		return agent.SessionUsage{}
+	}
+	st := rt.GetSessionStats()
+	return agent.SessionUsage{
+		Input:      st.Tokens.Input,
+		Output:     st.Tokens.Output,
+		CacheRead:  st.Tokens.CacheRead,
+		CacheWrite: st.Tokens.CacheWrite,
+		Total:      st.Tokens.Total,
+		Cost:       st.Cost,
+	}
+}
+
 // Close shuts down the in-process runtime and stops event forwarding.
 func (b *Backend) Close() error {
 	err := b.inner.Close()
@@ -372,4 +389,5 @@ func (b *Backend) Close() error {
 var (
 	_ agent.Backend              = (*Backend)(nil)
 	_ agent.BackgroundController = (*Backend)(nil)
+	_ agent.StatsProvider        = (*Backend)(nil)
 )

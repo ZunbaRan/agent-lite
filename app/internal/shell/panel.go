@@ -82,15 +82,17 @@ func (s *Shell) PanelView(c *ui.Context) {
 		ox, oy = 0.88, 0.05
 	}
 	buildCard := func(card ui.Element) {
+		inlineNextSteps := open && !typing
+		typingMenu := open && typing && explicitTrigger
 		card.Children(func() {
 			s.header(c)
 			if s.chat.status == agent.Offline && !s.needsSetup() {
 				s.offlineBanner(c)
 			}
 			ui.Box(c.Key("body")).Grow(1).MinHeight(0).Children(func() {
-				s.messages(c)
+				s.messages(c, inlineNextSteps, list)
 			})
-			if open {
+			if typingMenu {
 				ui.Column(c.Key("sugwrap")).Padding(4, 14, 6, 14).Children(func() {
 					s.sugsView(c, "p:sugs", list, ghost, false)
 				})
@@ -220,6 +222,24 @@ func (s *Shell) statusText() (string, bool) {
 	return "Ready", false
 }
 
+func (s *Shell) sessionUsage() agent.SessionUsage {
+	if sp, ok := s.backend.(agent.StatsProvider); ok {
+		return sp.SessionStats()
+	}
+	return agent.SessionUsage{}
+}
+
+func fmtShortTokens(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1000:
+		return fmt.Sprintf("%.1fk", float64(n)/1000)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
+}
+
 func (s *Shell) header(c *ui.Context) {
 	busy := s.chat.running || s.chat.status == agent.Busy
 	if busy {
@@ -233,16 +253,42 @@ func (s *Shell) header(c *ui.Context) {
 			ui.Column(c).Children(func() {
 				ui.Text(c, "Agent Lite").Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.34).LineHeight(1)
 				st, warn := s.statusText()
-				ui.Row(c).Margin(3, 0, 0, 0).Children(func() {
+				u := s.sessionUsage()
+				ui.Row(c).Margin(3, 0, 0, 0).Gap(5).AlignItems(ui.Center).Children(func() {
 					b := ui.Text(c, st).FontSize(11.5).FontWeight(600).TextColor(theme.Ink2).LineHeight(1)
 					if warn {
 						b.TextColor(theme.TomatoD)
 					}
-					ui.Text(c, " · "+s.modelShort()).FontSize(11.5).TextColor(theme.Ink3).LineHeight(1)
+					ui.Text(c, "· "+s.modelShort()).FontSize(11.5).TextColor(theme.Ink3).LineHeight(1)
+					if pct, ok := u.CacheHitRate(); ok {
+						bg, fg := theme.Paper2, theme.Ink2
+						if pct >= 50 {
+							bg, fg = theme.OkBg, theme.OkFg
+						}
+						tip := fmt.Sprintf("Prompt cache hit: %d%% (%s cached / %s input · %s out)",
+							pct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output))
+						cp := ui.Box(c.Key("cache-hit")).Padding(1, 6).Radius(999).Background(bg).
+							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(fmt.Sprintf("Cache %d%%", pct)).Tooltip(tip)
+						if cp.Children(func() {
+							ui.Text(c, fmt.Sprintf("Cache %d%%", pct)).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(fg).SingleLine()
+						}).Clicked() {
+							s.openTrace(0)
+						}
+					}
 				})
 			})
 		})
-		ui.Row(c).Gap(2).Children(func() {
+		ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+			if s.upd.status == updReady {
+				rb := ui.Box(c.Key("upd-relaunch")).Padding(4, 10).MinHeight(26).Radius(999).
+					Background(theme.Blue).Cursor(ui.CursorPointer).Role(ui.RoleButton).
+					Label("Restart to Update").Tooltip("Restart Agent Lite to launch v" + s.upd.version).Shrink(0)
+				if rb.Children(func() {
+					ui.Text(c, "Restart →").FontSize(11).FontWeight(700).TextColor(theme.PureWhite).Margin(ui.Auto).SingleLine()
+				}).Clicked() {
+					s.relaunchForUpdate()
+				}
+			}
 			traceOn := s.frags.byID("builtin:trace") != nil
 			if iconBtn(c, "trace", "Show agent trace", iconPulse, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 17, on: theme.Graph, onFg: theme.White, isOn: traceOn}) {
 				if f := s.frags.byID("builtin:trace"); f != nil {
@@ -282,11 +328,25 @@ func (s *Shell) offlineBanner(c *ui.Context) {
 	})
 }
 
-func (s *Shell) messages(c *ui.Context) {
+func (s *Shell) messages(c *ui.Context, showNextSteps bool, sugs []suggestion) {
 	msgs := s.chat.msgs
-	s.ps.list.Key = func(i int) any { return msgs[i].id }
+	count := len(msgs)
+	hasInlineSugs := showNextSteps && len(sugs) > 0 && len(msgs) > 0
+	if hasInlineSugs {
+		count++
+	}
+	s.ps.list.Key = func(i int) any {
+		if i < len(msgs) {
+			return msgs[i].id
+		}
+		return "next-steps-inline"
+	}
 	s.ps.list.FollowEnd = true
-	ui.List(c.Key("messages"), &s.ps.list, len(msgs), func(i int) {
+	ui.List(c.Key("messages"), &s.ps.list, count, func(i int) {
+		if i == len(msgs) {
+			s.nextStepBubbles(c, sugs, false)
+			return
+		}
 		m := msgs[i]
 		w := ui.Column(c.Key(m.id))
 		from, a := poseDealIn, curve(curveSpring, 600)
@@ -308,13 +368,16 @@ func (s *Shell) messages(c *ui.Context) {
 		})
 	}).Grow(1).Padding(8, 18, 16, 18).Gap(14).Justify(ui.End).Children(func() {
 		if len(msgs) == 0 {
-			ui.Column(c).Margin(ui.Auto).Padding(16, 20, 12, 20).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Margin(ui.Auto).Padding(16, 14, 12, 14).Gap(14).AlignItems(ui.Center).Children(func() {
 				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
 				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
 				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
 				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 150*time.Millisecond))
 				sub := ui.Text(c.Key("esub"), "Pick a piece below, or type what you need.").TextColor(theme.Ink3).TextAlign(ui.Center)
 				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 600), 300*time.Millisecond))
+				if showNextSteps && len(sugs) > 0 {
+					s.nextStepBubbles(c, sugs, true)
+				}
 			})
 		}
 	})
@@ -387,6 +450,14 @@ func (s *Shell) message(c *ui.Context, m *message) {
 			}
 		})
 	case roleAgent:
+		if m.provisional {
+			// Soft borderless whisper while tools run; pruned into Trace once
+			// the final post-tool reply streams in (or promoted if it was final).
+			ui.Box(c.Key("awhisper")).AlignSelf(ui.Start).MaxWidth(344).Padding(2, 6).Opacity(0.68).Children(func() {
+				ui.Text(c, oneLine(m.text, 120)).FontSize(12).TextColor(theme.Ink3)
+			})
+			return
+		}
 		// Personal Agent speech bubble (supports full Markdown inside).
 		ui.Box(c.Key("abub")).AlignSelf(ui.Start).MaxWidth(344).Padding(10, 14).
 			Radius(18, 18, 18, 6).Background(theme.Paper2).Border(1, theme.Line).Children(func() {

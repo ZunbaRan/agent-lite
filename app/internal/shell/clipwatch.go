@@ -54,12 +54,19 @@ func (w *clipWatch) lastFront() string {
 func (s *Shell) startClipWatch() {
 	go func() {
 		last := macos.PasteboardChangeCount()
-		tick := time.NewTicker(600 * time.Millisecond)
-		defer tick.Stop()
-		for range tick.C {
+		timer := time.NewTimer(600 * time.Millisecond)
+		defer timer.Stop()
+		for range timer.C {
 			if s.quitting {
 				return
 			}
+			// When clipboard recording is paused, skip Objective-C pasteboard
+			// calls completely and back off to 2s to save power.
+			if s.settings.get().clipPaused(time.Now()) {
+				timer.Reset(2 * time.Second)
+				continue
+			}
+			timer.Reset(600 * time.Millisecond)
 			// Cheap pasteboard changeCount check first: zero main-thread hops
 			// when the user hasn't copied anything!
 			n := macos.PasteboardChangeCount()

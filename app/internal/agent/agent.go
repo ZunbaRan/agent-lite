@@ -88,14 +88,16 @@ type BackgroundController interface {
 }
 
 // SessionUsage holds aggregate token & prompt-cache statistics for the active
-// session (reported from provider usage chunks).
+// session (reported from provider usage chunks), plus ContextTokens for the
+// true active context window size of the latest turn (post-compaction).
 type SessionUsage struct {
-	Input      int
-	Output     int
-	CacheRead  int
-	CacheWrite int
-	Total      int
-	Cost       float64
+	Input         int
+	Output        int
+	CacheRead     int
+	CacheWrite    int
+	Total         int
+	ContextTokens int
+	Cost          float64
 }
 
 // CacheHitRate returns the prompt-cache hit percentage (0–100) across the

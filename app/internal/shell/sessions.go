@@ -164,7 +164,10 @@ func (s *Shell) maybeCompactMainSession() {
 		return
 	}
 	u := s.sessionUsage()
-	if u.Input+u.CacheRead < sweetSpotCompactTokens {
+	// Use TRUE live context window tokens (not cumulative multi-turn sum!) so
+	// we never prematurely compact on Turn 8 and bust DeepSeek's 50x KV-Cache.
+	ctxToks := u.ContextTokens
+	if ctxToks < sweetSpotCompactTokens {
 		return
 	}
 	s.sess.compacting = true
@@ -571,17 +574,26 @@ func (s *Shell) deleteSideChat(id string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			existingOV := ""
+			existingNotesTail := ""
 			if r.Project != "" {
 				existingOV, _, _ = s.mem.Read("event", r.Project)
+				if rawNotes, _, err := s.mem.Read("event_notes", r.Project); err == nil {
+					if rs := []rune(strings.TrimSpace(rawNotes)); len(rs) > 700 {
+						existingNotesTail = string(rs[len(rs)-700:])
+					} else {
+						existingNotesTail = strings.TrimSpace(rawNotes)
+					}
+				}
 			}
 			plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
-				SourceLabel:      "关闭旁聊自动提炼 · " + r.Title,
-				BoundEvent:       r.Project,
-				ExistingOverview: existingOV,
-				AllowNewEvent:    false,
-				ActiveIndex:      s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
-				UserProfile:      s.mem.StaticUserPrompt(),
-				Transcript:       tr,
+				SourceLabel:       "关闭旁聊自动提炼 · " + r.Title,
+				BoundEvent:        r.Project,
+				ExistingOverview:  existingOV,
+				ExistingNotesTail: existingNotesTail,
+				AllowNewEvent:     false,
+				ActiveIndex:       s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
+				UserProfile:       s.mem.StaticUserPrompt(),
+				Transcript:        tr,
 			})
 			if err == nil {
 				allowMerge := existingOV != "" && memory.SanitizeSlug(plan.EventSlug) == r.Project

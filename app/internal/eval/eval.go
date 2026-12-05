@@ -633,12 +633,16 @@ loop:
 		res.OutputTokens = stats.Tokens.Output
 		res.TotalTokens = stats.Tokens.Total
 		res.CostUSD = stats.Cost
-		// Also extract Turn-1 exact input + cacheRead from the first assistant message.
+		// Also extract Turn-1 exact input + cacheRead and any trailing error from the branch.
 		if sm := rt.SessionManager(); sm != nil {
 			for _, ent := range sm.GetBranch("") {
-				if ent.Message != nil && ent.Message.Role == "assistant" && ent.Message.Usage != nil {
-					res.Turn1InputTokens = ent.Message.Usage.Input + ent.Message.Usage.CacheRead
-					break
+				if ent.Message != nil && ent.Message.Role == "assistant" {
+					if res.Turn1InputTokens == 0 && ent.Message.Usage != nil {
+						res.Turn1InputTokens = ent.Message.Usage.Input + ent.Message.Usage.CacheRead
+					}
+					if res.Error == "" && ent.Message.ErrorMessage != "" {
+						res.Error = ent.Message.ErrorMessage
+					}
 				}
 			}
 		}

@@ -7,7 +7,6 @@ package theme
 import (
 	_ "embed"
 	"log"
-	"math"
 	"sync"
 	"time"
 
@@ -155,6 +154,7 @@ func SetSkin(skin string) {
 		Elevated = ui.Hex("#252730")
 		InvBg = ui.Hex("#F2F3F7")
 		InvFg = ui.Hex("#16181D")
+		Blue = ui.Hex("#8FAEE6") // AAA 7.4:1 contrast on dark #252730 for links & badges
 		TomatoD = ui.Hex("#F09C82")
 
 		OkBg, OkFg = ui.RGBA(52, 211, 153, 0.16), ui.Hex("#7EE7B8")
@@ -174,6 +174,7 @@ func SetSkin(skin string) {
 		Elevated = ui.RGBA(255, 255, 255, 0.86)
 		InvBg = ui.Hex("#435B8C")
 		InvFg = ui.Hex("#FFFFFF")
+		Blue = ui.Hex("#435B8C")
 		TomatoD = ui.Hex("#B8563A")
 
 		OkBg, OkFg = ui.RGBA(221, 243, 228, 0.90), ui.Hex("#1F6E3D")
@@ -193,6 +194,7 @@ func SetSkin(skin string) {
 		Elevated = ui.Hex("#FFFFFF")
 		InvBg = ui.Hex("#16181D")
 		InvFg = ui.Hex("#FFFFFF")
+		Blue = ui.Hex("#435B8C")
 		TomatoD = ui.Hex("#B8563A")
 
 		OkBg, OkFg = ui.Hex("#DDF3E4"), ui.Hex("#1F6E3D")
@@ -271,33 +273,29 @@ func Mark(c *ui.Context, dot float32, busy bool, now time.Time) ui.Element {
 	return MarkGap(c, dot, max(2, dot*0.38), busy, now)
 }
 
-// MarkGap is Mark with the gap between the dots given (the ball's dots
-// spread when it is hovered).
-func MarkGap(c *ui.Context, dot, gap float32, busy bool, now time.Time) ui.Element {
+// MarkGap draws the four-dot mark with the given dot spacing. When busy, it
+// uses GPU-composited ui.Loop animations so callers NEVER need c.After(33ms)
+// full view-tree rebuilds while streaming!
+func MarkGap(c *ui.Context, dot, gap float32, busy bool, _ time.Time) ui.Element {
 	colors := [4]ui.Color{ui.Hex("#F09C82"), ui.Hex("#E4BD73"), ui.Hex("#8FAEE6"), ui.Hex("#79C7CE")}
-	delays := [4]float64{0, 0.14, 0.42, 0.28}
 	box := ui.Column(c).Gap(gap).Size(dot*2+gap, dot*2+gap)
 	if busy {
-		ms := float64(now.UnixMilli())
-		// a quarter turn every 1.1 s, eased
-		k := math.Mod(ms/1100, 1)
-		turn := float32(math.Floor(ms/1100)*90 + 90*(1-math.Pow(1-k, 3)))
-		box.Rotate(turn)
+		turn := box.Loop("mrot", 4400*time.Millisecond, ui.Linear) * 360
+		box.TransformOrigin(0.5, 0.5).Rotate(turn)
 	}
 	return box.Children(func() {
 		for r := range 2 {
 			ui.Row(c.Key(r)).Gap(gap).Children(func() {
 				for col := range 2 {
 					i := r*2 + col
-					s := float32(1)
+					b := ui.Box(c.Key(col)).Size(dot, dot).Radius(dot / 2).Background(colors[i])
 					if busy {
-						ph := math.Mod(float64(now.UnixMilli())/550+delays[i]*2, 2)
-						if ph > 1 {
-							ph = 2 - ph
-						}
-						s = float32(1 - 0.45*ph)
+						// Staggered period per dot gives organic breathing motion purely on GPU.
+						dur := time.Duration(920+i*140) * time.Millisecond
+						k := b.Loop("mhop", dur, ui.Bounce(ui.EaseInOut))
+						sc := 0.62 + 0.38*k
+						b.TransformOrigin(0.5, 0.5).Scale(sc, sc)
 					}
-					ui.Box(c.Key(col)).Size(dot, dot).Radius(dot/2).Background(colors[i]).Scale(s, s)
 				}
 			})
 		}

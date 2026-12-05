@@ -372,20 +372,34 @@ func (b *Backend) Restart() error { return b.inner.Restart() }
 // Runtime returns the active pi-go SessionRuntime for inspection (e.g. MCP/Skill managers).
 func (b *Backend) Runtime() *runtime.SessionRuntime { return b.inner.Runtime() }
 
-// SessionStats reports aggregate token and prompt-cache usage for the active session.
+// SessionStats reports aggregate token and prompt-cache usage for the active
+// session, plus the true active context window size (ContextTokens) from the
+// latest assistant turn in the active post-compaction context.
 func (b *Backend) SessionStats() agent.SessionUsage {
 	rt := b.inner.Runtime()
 	if rt == nil {
 		return agent.SessionUsage{}
 	}
 	st := rt.GetSessionStats()
+	ctxTokens := 0
+	if sm := rt.SessionManager(); sm != nil {
+		msgs := sm.BuildContext().Messages
+		for i := len(msgs) - 1; i >= 0; i-- {
+			m := msgs[i]
+			if m.Role == ai.RoleAssistant && m.Usage != nil {
+				ctxTokens = m.Usage.Input + m.Usage.CacheRead + m.Usage.Output
+				break
+			}
+		}
+	}
 	return agent.SessionUsage{
-		Input:      st.Tokens.Input,
-		Output:     st.Tokens.Output,
-		CacheRead:  st.Tokens.CacheRead,
-		CacheWrite: st.Tokens.CacheWrite,
-		Total:      st.Tokens.Total,
-		Cost:       st.Cost,
+		Input:         st.Tokens.Input,
+		Output:        st.Tokens.Output,
+		CacheRead:     st.Tokens.CacheRead,
+		CacheWrite:    st.Tokens.CacheWrite,
+		Total:         st.Tokens.Total,
+		ContextTokens: ctxTokens,
+		Cost:          st.Cost,
 	}
 }
 

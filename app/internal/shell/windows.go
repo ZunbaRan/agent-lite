@@ -622,9 +622,6 @@ func (s *Shell) ballView(c *ui.Context) {
 			ui.Box(c.Key("mark")).Margin(ui.Auto).Children(func() {
 				theme.MarkGap(c, 8, orb.AnimateTo("gap", gap, curve(curveSpring, 400)), s.chat.running || bgRun > 0, now)
 			})
-			if s.chat.running || bgRun > 0 {
-				c.After(33 * time.Millisecond)
-			}
 			if bgRun > 0 {
 				iris := theme.Seed(theme.SeedIris)
 				bgb := ui.Box(c.Key("bgbadge")).Absolute().Top(-3).Left(-3).MinWidth(22).Height(22).Radius(11).Padding(0, 6).

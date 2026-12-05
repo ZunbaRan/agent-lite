@@ -475,7 +475,6 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 				theme.Mark(c, 4.5, true, c.Now())
 				ui.Text(c, label).FontSize(10.5).FontWeight(750).TextColor(fg).SingleLine()
 			})
-			c.After(33 * time.Millisecond)
 		}
 		if bp != nil {
 			boardLabel := s.tr("工作台", "Board")

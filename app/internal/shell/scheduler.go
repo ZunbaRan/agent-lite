@@ -12,28 +12,60 @@ import (
 	"agentlite/internal/card"
 )
 
-// scheduler fires reminders and finishes timers, once a second.
+// scheduler fires reminders and finishes timers using an adaptive deadline
+// sleep (1s when timers are running or a reminder is imminent, backing off to
+// 10s when completely idle to minimize idle CPU wakeups on battery).
 func (s *Shell) scheduler() {
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for range tick.C {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for range timer.C {
+		if s.quitting {
+			return
+		}
 		rems := s.data.Reminders.Due()
 		tms := s.data.Timers.Due()
-		if len(rems) == 0 && len(tms) == 0 {
-			continue
+		if len(rems) > 0 || len(tms) > 0 {
+			s.panel.Update(func() {
+				for _, r := range rems {
+					s.reminderFired(r)
+				}
+				for _, t := range tms {
+					s.timerDone(t)
+				}
+				s.rankChips()
+				s.refreshBadge()
+				s.invalidate()
+			})
 		}
-		s.panel.Update(func() {
-			for _, r := range rems {
-				s.reminderFired(r)
-			}
-			for _, t := range tms {
-				s.timerDone(t)
-			}
-			s.rankChips()
-			s.refreshBadge()
-			s.invalidate()
-		})
+		timer.Reset(s.nextScheduleWait())
 	}
+}
+
+func (s *Shell) nextScheduleWait() time.Duration {
+	now := s.data.Now()
+	wait := 10 * time.Second
+	if running := s.data.Timers.Running(); len(running) > 0 {
+		for _, tm := range running {
+			if tm.Paused {
+				continue
+			}
+			if rem := tm.Remaining(now); rem <= 2*time.Second {
+				return 500 * time.Millisecond
+			}
+			wait = time.Second
+		}
+	}
+	for _, r := range s.data.Reminders.Upcoming() {
+		if d := r.At.Sub(now); d <= 2*time.Second {
+			return 500 * time.Millisecond
+		} else if d < wait {
+			wait = d
+		}
+	}
+	if wait < 500*time.Millisecond {
+		return 500 * time.Millisecond
+	}
+	return wait
 }
 
 func (s *Shell) reminderFired(r apps.Reminder) {

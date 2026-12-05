@@ -623,3 +623,28 @@ func TestV040_A11yMemoryRowsCompareWidthAndRetryNotice(t *testing.T) {
 		t.Fatalf("expected error notice with 重试 action, got role=%v actionL=%q hasAction=%v", last.role, last.actionL, last.action != nil)
 	}
 }
+
+func TestV050_DarkBlueContrastAndSmartScheduler(t *testing.T) {
+	// 1. Dark Ink skin lifts theme.Blue to AAA high-contrast sky-iris blue (#8FAEE6),
+	//    and Paper skin restores #435B8C.
+	theme.SetSkin(theme.SkinDark)
+	if theme.Blue != ui.Hex("#8FAEE6") {
+		t.Fatalf("Dark skin theme.Blue = %v, want #8FAEE6", theme.Blue)
+	}
+	theme.SetSkin(theme.SkinPaper)
+	if theme.Blue != ui.Hex("#435B8C") {
+		t.Fatalf("Paper skin theme.Blue = %v, want #435B8C", theme.Blue)
+	}
+
+	// 2. Smart scheduler backs off to 10s when idle and tightens to <=1s when active.
+	e := newEnv(t)
+	if got := e.s.nextScheduleWait(); got != 10*time.Second {
+		t.Fatalf("idle nextScheduleWait = %v, want 10s", got)
+	}
+	if _, err := e.data.Timers.Start(5*time.Minute, "Focus", apps.KindFocus); err != nil {
+		t.Fatalf("start timer: %v", err)
+	}
+	if got := e.s.nextScheduleWait(); got > time.Second {
+		t.Fatalf("active timer nextScheduleWait = %v, want <= 1s", got)
+	}
+}

@@ -244,9 +244,6 @@ func fmtShortTokens(n int) string {
 
 func (s *Shell) header(c *ui.Context) {
 	busy := s.chat.running || s.chat.status == agent.Busy
-	if busy {
-		c.After(33 * time.Millisecond)
-	}
 	hdr := ui.Row(c.Key("header")).Padding(16, 14, 12, 18).AlignItems(ui.Center).DragWindow()
 	s.enter(c, hdr, "p:open:hdr", poseFadeUp, ui.Pose{}, soft)
 	hdr.Children(func() {
@@ -273,15 +270,21 @@ func (s *Shell) header(c *ui.Context) {
 					if devMode {
 						if pct, ok := u.CacheHitRate(); ok {
 							bg, fg := theme.Paper2, theme.Ink2
-							if pct >= 50 {
+							if u.ContextTokens >= sweetSpotCompactTokens*85/100 {
+								bg, fg = theme.WaitBg, theme.WaitFg
+							} else if pct >= 50 {
 								bg, fg = theme.OkBg, theme.OkFg
 							}
-							tip := fmt.Sprintf("Prompt cache hit: %d%% (%s cached / %s input · %s out)",
-								pct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output))
+							lbl := fmt.Sprintf("Cache %d%%", pct)
+							if u.ContextTokens > 0 {
+								lbl = fmt.Sprintf("%d%% · %s/96k", pct, fmtShortTokens(u.ContextTokens))
+							}
+							tip := fmt.Sprintf("Prompt cache hit: %d%% (%s cached / %s input · %s out · active ctx %s / 96k)",
+								pct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output), fmtShortTokens(u.ContextTokens))
 							cp := ui.Box(c.Key("cache-hit")).Padding(1, 6).Radius(999).Background(bg).Shrink(0).
-								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(fmt.Sprintf("Cache %d%%", pct)).Tooltip(tip)
+								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).Tooltip(tip)
 							if cp.Children(func() {
-								ui.Text(c, fmt.Sprintf("Cache %d%%", pct)).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(fg).SingleLine()
+								ui.Text(c, lbl).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(fg).SingleLine()
 							}).Clicked() {
 								s.openTrace(0)
 							}
@@ -648,8 +651,8 @@ func (s *Shell) markdownOpts() *markdown.Options {
 	return &s.ps.md
 }
 
-// agentText is a reply: markdown, and while it streams, the prototype's
-// caret that cycles through the mark's colors.
+// agentText renders a reply as Markdown; while streaming, its caret pulses
+// purely on the GPU compositor (zero full-panel view rebuilds between tokens).
 func (s *Shell) agentText(c *ui.Context, m *message, size float32) {
 	md := s.markdownOpts()
 	col := ui.Column(c).FontSize(size).LineHeight(1.5)
@@ -659,8 +662,9 @@ func (s *Shell) agentText(c *ui.Context, m *message, size float32) {
 			return
 		}
 		markdown.Stream(c, m.text, md)
-		ui.Box(c.Key("caret")).Size(9, 9).Radius(3).Background(caretColor(c.Now())).Margin(2, 0, 0, 0)
-		c.After(150 * time.Millisecond)
+		caret := ui.Box(c.Key("caret")).Size(9, 9).Radius(3).Background(theme.Seed(theme.SeedIris).Primary).Margin(2, 0, 0, 0)
+		k := caret.Loop("caret-pulse", 900*time.Millisecond, ui.Bounce(ui.EaseInOut))
+		caret.TransformOrigin(0.5, 0.5).Scale(0.72+0.28*k, 0.72+0.28*k).Opacity(0.45 + 0.55*k)
 	})
 }
 

@@ -242,6 +242,9 @@ func merge(a, b map[string]string) map[string]string {
 }
 
 func (s *Shell) closeFragment(f *fragment, by string) {
+	if f.id == "builtin:workspace" {
+		f.clearMemoryEditorLock(s)
+	}
 	if s.side.master == f {
 		s.closeSidecar()
 	}

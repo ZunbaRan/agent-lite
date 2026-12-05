@@ -251,8 +251,8 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 
 	// List view
 	ui.Row(c.Key("top")).Gap(6).AlignItems(ui.Center).Children(func() {
-		fine(c, fmt.Sprintf("%d skills · progressive via skill_read", len(skills))).Grow(1)
-		if mini(c, "new", "+ New") {
+		fine(c, fmt.Sprintf(s.tr("%d 项技能 · 按需渐进加载", "%d skills · progressive via skill_read"), len(skills))).Grow(1)
+		if mini(c, "new", s.tr("+ 新建", "+ New")) {
 			f.editing, f.editT, f.editX, f.err = "new", "", "# My Skill\n\n- ", ""
 		}
 	})
@@ -265,13 +265,14 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 			for _, sk := range skills {
 				sk := sk
 				enabled := !slices.Contains(st.DisabledSkills, sk.ID)
+				skName, skDesc := s.skillDisplay(sk.ID, sk.Name, sk.Description)
 				ui.Column(c.Key(sk.ID)).Gap(6).Padding(11).Radius(15).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, sk.Name).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
+						ui.Text(c, skName).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
 						if sk.Builtin {
-							statusPill(c, "Built-in", theme.OkBg, theme.OkFg)
+							statusPill(c, s.tr("内置", "Built-in"), theme.OkBg, theme.OkFg)
 						} else {
-							statusPill(c, "User", theme.RunBg, theme.RunFg)
+							statusPill(c, s.tr("自定义", "User"), theme.RunBg, theme.RunFg)
 							if sw(c, "sk-"+sk.ID, "Enable "+sk.Name, &enabled) {
 								s.settings.update(func(x *Settings) {
 									x.DisabledSkills = slices.DeleteFunc(x.DisabledSkills, func(v string) bool { return v == sk.ID })
@@ -283,9 +284,7 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 							}
 						}
 					})
-					skName, skDesc := s.skillDisplay(sk.ID, sk.Name, sk.Description)
 					ui.Text(c, skDesc).FontSize(12).TextColor(theme.Ink2)
-					_ = skName
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						if s.settings.get().DeveloperMode {
 							ui.Text(c, sk.ID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()

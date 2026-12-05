@@ -12,6 +12,7 @@ import (
 	"pi-go/pkg/ai/deepseek"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/memory"
 )
 
 // Suggester implements agent.Suggester on top of pi-go's DeepSeek Flash driver
@@ -301,3 +302,74 @@ func parseProactiveDecision(raw string) (agent.ProactiveDecision, error) {
 	}
 	return out, nil
 }
+
+const boundaryDistillSystem = `You are Agent Lite's low-frequency boundary memory distiller (called ONLY at context compaction or when a Side Chat is promoted/closed).
+Return ONLY valid JSON matching:
+{"action":"discard|daily|update_event|create_event","event_slug":"<slug>","event_title":"<short title>","overview_update":"<optional concise markdown <=50 lines>","note":"<concise bullet summary>","user_fact":"<optional single durable user preference, usually empty>"}
+
+Strict anti-sprawl rules:
+1. Prefer "update_event" when the transcript clearly belongs to an existing slug in ActiveEvents (or BoundEvent). NEVER create a synonym duplicate folder!
+2. Prefer "daily" for transient, miscellaneous, or one-off tasks/questions that do not warrant a long-lived event folder.
+3. Use "discard" for pure small talk, simple calculations, or empty noise.
+4. Use "create_event" ONLY when AllowNewEvent=true AND the transcript represents a substantial multi-step ongoing initiative not covered by ActiveEvents.
+5. Set "user_fact" ONLY for a genuinely stable cross-project user preference/constraint not already in UserProfile. NEVER include API keys, passwords, or secrets.
+6. Match the user's language (Simplified Chinese if transcript is Chinese). Output raw JSON only, no markdown fences.`
+
+// DistillMemory runs a fast non-thinking Flash pass at explicit session
+// boundaries (Compaction or Side Chat promotion/close) to route durable context
+// into events/<slug>/OVERVIEW.md + notes.md or daily/.
+func (s *Suggester) DistillMemory(ctx context.Context, in memory.DistillInput) (memory.DistillPlan, error) {
+	if strings.TrimSpace(in.Transcript) == "" {
+		return memory.DistillPlan{Action: "discard"}, nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Source: %s\nAllowNewEvent: %v\n", in.SourceLabel, in.AllowNewEvent)
+	if strings.TrimSpace(in.BoundEvent) != "" {
+		fmt.Fprintf(&b, "BoundEvent: %s\n", in.BoundEvent)
+	}
+	if strings.TrimSpace(in.UserProfile) != "" {
+		b.WriteString("\nCurrent UserProfile (USER.md):\n")
+		b.WriteString(in.UserProfile)
+		b.WriteByte('\n')
+	}
+	if strings.TrimSpace(in.ActiveIndex) != "" {
+		b.WriteString("\nActiveEvents (L0 INDEX):\n")
+		b.WriteString(in.ActiveIndex)
+		b.WriteByte('\n')
+	} else {
+		b.WriteString("\nActiveEvents: (none)\n")
+	}
+	tr := strings.TrimSpace(in.Transcript)
+	if r := []rune(tr); len(r) > 3600 {
+		tr = string(r[len(r)-3600:])
+	}
+	b.WriteString("\nTranscript / Compaction Summary:\n")
+	b.WriteString(tr)
+
+	raw, err := s.call(ctx, boundaryDistillSystem, b.String(), 650)
+	if err != nil {
+		return memory.DistillPlan{}, err
+	}
+	return parseDistillPlan(raw)
+}
+
+func parseDistillPlan(raw string) (memory.DistillPlan, error) {
+	clean := strings.TrimSpace(raw)
+	clean = strings.TrimPrefix(clean, "```json")
+	clean = strings.TrimPrefix(clean, "```")
+	clean = strings.TrimSuffix(clean, "```")
+	clean = strings.TrimSpace(clean)
+	if start := strings.IndexByte(clean, '{'); start >= 0 {
+		clean = clean[start:]
+	}
+	repaired := ai.RepairJSON(clean)
+	var out memory.DistillPlan
+	if err := json.Unmarshal([]byte(repaired), &out); err != nil {
+		return memory.DistillPlan{}, err
+	}
+	out.Action = strings.ToLower(strings.TrimSpace(out.Action))
+	out.EventSlug = memory.SanitizeSlug(out.EventSlug)
+	return out, nil
+}
+
+var _ memory.Distiller = (*Suggester)(nil)

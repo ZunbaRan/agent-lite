@@ -9,12 +9,13 @@ import (
 	"agentlite/internal/memory"
 )
 
-// SetMemoryStore connects the local-first Markdown workspace memory engine
+// SetMemoryStore connects the local-first L0/L1/L2 Markdown workspace engine
 // (~/.agent_lite/workspace/) to the MCP server.
 func (s *Server) SetMemoryStore(ms *memory.Store) {
 	s.memStore = ms
 }
 
+// Keep exact 5-field compact schema (0 extra bytes against CoreMCP <11.5KB budget).
 var memoryToolSchema = json.RawMessage(`{"type":"object","required":["action"],"properties":{"action":{"type":"string"},"scope":{"type":"string"},"name":{"type":"string"},"content":{"type":"string"},"query":{"type":"string"}}}`)
 
 type memoryToolIn struct {
@@ -26,7 +27,7 @@ type memoryToolIn struct {
 }
 
 func (s *Server) addMemoryTools() {
-	desc := "Workspace memory (action=list|read|write|append|search|archive; scope=user|core|project|area|daily)."
+	desc := "Workspace memory L0/L1/L2 (action=list|read|write|append|search|archive; scope=user|event|daily)."
 	addRawOn(s, "memory", desc, memoryToolSchema, func(_ context.Context, raw json.RawMessage) (*Result, error) {
 		if s.memStore == nil {
 			res, _, _ := fail("workspace memory store is not configured")
@@ -43,23 +44,14 @@ func (s *Server) addMemoryTools() {
 		switch action {
 		case "list":
 			sum := s.memStore.List()
+			idxTxt, _, _ := s.memStore.Read("index", "")
 			var sb strings.Builder
-			fmt.Fprintf(&sb, "Workspace memory (%s):\n", sum.Root)
-			fmt.Fprintf(&sb, "- user: USER.md (%d lines)\n", sum.User.Lines)
-			fmt.Fprintf(&sb, "- core: MEMORY.md (%d lines)\n", sum.Core.Lines)
-			if len(sum.Projects) > 0 {
-				var ps []string
-				for _, p := range sum.Projects {
-					ps = append(ps, fmt.Sprintf("%s (%s)", p.Name, p.Title))
-				}
-				fmt.Fprintf(&sb, "- projects (%d): %s\n", len(sum.Projects), strings.Join(ps, ", "))
-			}
-			if len(sum.Areas) > 0 {
-				var as []string
-				for _, a := range sum.Areas {
-					as = append(as, a.Name)
-				}
-				fmt.Fprintf(&sb, "- areas (%d): %s\n", len(sum.Areas), strings.Join(as, ", "))
+			fmt.Fprintf(&sb, "Workspace (%s):\n", sum.Root)
+			fmt.Fprintf(&sb, "- USER.md (%d lines)\n", sum.User.Lines)
+			if strings.TrimSpace(idxTxt) != "" {
+				sb.WriteByte('\n')
+				sb.WriteString(strings.TrimSpace(idxTxt))
+				sb.WriteByte('\n')
 			}
 			if len(sum.Daily) > 0 {
 				n := min(5, len(sum.Daily))
@@ -67,7 +59,7 @@ func (s *Server) addMemoryTools() {
 				for _, d := range sum.Daily[:n] {
 					ds = append(ds, d.Name)
 				}
-				fmt.Fprintf(&sb, "- recent daily (%d total): %s\n", len(sum.Daily), strings.Join(ds, ", "))
+				fmt.Fprintf(&sb, "\nRecent daily logs (%d total): %s\n", len(sum.Daily), strings.Join(ds, ", "))
 			}
 			res, _, _ := textResult(strings.TrimSpace(sb.String()), sum)
 			return res, nil
@@ -75,9 +67,29 @@ func (s *Server) addMemoryTools() {
 		case "read":
 			scope := in.Scope
 			if scope == "" {
-				scope = "core"
+				scope = "index"
 			}
-			txt, path, err := s.memStore.Read(scope, in.Name)
+			name := in.Name
+			if strings.EqualFold(strings.TrimSpace(in.Query), "full") &&
+				(scope == "event" || scope == "project") && name != "" && !strings.HasSuffix(strings.ToLower(name), "/notes") {
+				ov, ovPath, err := s.memStore.Read("event", name)
+				if err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+				notes, _, _ := s.memStore.Read("event", name+"/notes")
+				combined := strings.TrimSpace(ov)
+				if strings.TrimSpace(notes) != "" {
+					combined += "\n\n---\n\n" + strings.TrimSpace(notes)
+				}
+				if combined == "" {
+					res, _, _ := textResult(fmt.Sprintf("(empty event: %s)", ovPath), map[string]any{"path": ovPath, "empty": true})
+					return res, nil
+				}
+				res, _, _ := textResult(combined, map[string]any{"path": ovPath, "tier": "L1+L2"})
+				return res, nil
+			}
+			txt, path, err := s.memStore.Read(scope, name)
 			if err != nil {
 				res, _, _ := fail("%v", err)
 				return res, nil
@@ -85,6 +97,12 @@ func (s *Server) addMemoryTools() {
 			if strings.TrimSpace(txt) == "" {
 				res, _, _ := textResult(fmt.Sprintf("(empty memory file: %s)", path), map[string]any{"path": path, "empty": true})
 				return res, nil
+			}
+			// When reading L1 OVERVIEW.md, gently hint if L2 notes.md has extra details.
+			if (scope == "event" || scope == "project") && name != "" && !strings.HasSuffix(strings.ToLower(name), "/notes") {
+				if notes, _, nerr := s.memStore.Read("event", name+"/notes"); nerr == nil && strings.TrimSpace(notes) != "" {
+					txt = strings.TrimSpace(txt) + fmt.Sprintf("\n\n(L2 detail notes available: call memory read scope=\"event\" name=\"%s/notes\")", memory.SanitizeSlug(name))
+				}
 			}
 			res, _, _ := textResult(txt, map[string]any{"path": path})
 			return res, nil
@@ -99,7 +117,7 @@ func (s *Server) addMemoryTools() {
 				res, _, _ := fail("%v", err)
 				return res, nil
 			}
-			res, _, _ := textResult(fmt.Sprintf("saved %s memory -> %s", scope, path), map[string]any{"path": path})
+			res, _, _ := textResult(fmt.Sprintf("saved %s -> %s", scope, path), map[string]any{"path": path})
 			return res, nil
 
 		case "append":
@@ -112,7 +130,7 @@ func (s *Server) addMemoryTools() {
 				res, _, _ := fail("%v", err)
 				return res, nil
 			}
-			res, _, _ := textResult(fmt.Sprintf("appended to %s memory -> %s", scope, path), map[string]any{"path": path})
+			res, _, _ := textResult(fmt.Sprintf("appended %s -> %s", scope, path), map[string]any{"path": path})
 			return res, nil
 
 		case "search":
@@ -128,17 +146,17 @@ func (s *Server) addMemoryTools() {
 				if h.Name != "" {
 					label += ":" + h.Name
 				}
-				fmt.Fprintf(&sb, "[%d] (%s) %s — %s\n", i+1, label, h.Title, h.Snippet)
+				fmt.Fprintf(&sb, "[%d] [%s] (%s) %s — %s\n", i+1, h.Tier, label, h.Title, h.Snippet)
 			}
 			res, _, _ := textResult(strings.TrimSpace(sb.String()), map[string]any{"hits": hits})
 			return res, nil
 
 		case "archive":
-			if err := s.memStore.ArchiveProject(in.Name); err != nil {
+			if err := s.memStore.ArchiveEvent(in.Name); err != nil {
 				res, _, _ := fail("%v", err)
 				return res, nil
 			}
-			res, _, _ := textResult(fmt.Sprintf("archived project memory %q", in.Name), map[string]any{"archived": in.Name})
+			res, _, _ := textResult(fmt.Sprintf("archived event %q (INDEX.md updated)", in.Name), map[string]any{"archived": in.Name})
 			return res, nil
 
 		default:

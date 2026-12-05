@@ -393,6 +393,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		// Proactive Hook (Turns 1..5): decide if Agent should proactively follow up with Interactive UI.
 		if !wasProactive && !wasBGWakeup && !e.Aborted {
 			s.maybeProactiveAfterTurn()
+			s.maybeCompactMainSession()
 		}
 	}
 }

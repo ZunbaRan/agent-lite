@@ -36,10 +36,12 @@ type Shell struct {
 	bus       *bus.Bus
 	backend   agent.Backend
 	suggester agent.Suggester
+	distiller memory.Distiller
 	settings  *settingsStore
 	usage    *usageLog
-	dir      *store.Dir
-	mcpStore *sysmgr.MCPStore
+	dir        *store.Dir
+	sessionDir string
+	mcpStore   *sysmgr.MCPStore
 	skStore  *sysmgr.SkillStore
 	plugins  *plugin.Registry
 	pb       *pbhost.Host
@@ -185,12 +187,14 @@ type Options struct {
 	Data       *apps.Data
 	Registry   *capability.Registry
 	Bus        *bus.Bus
-	Backend    agent.Backend
-	Suggester  agent.Suggester
+	Backend      agent.Backend
+	Suggester    agent.Suggester
+	Distiller    memory.Distiller
 	Dir          *store.Dir
 	SettingsPath string
 	AgentDir     string
 	PluginsDir   string
+	SessionDir   string
 	Memory       *memory.Store
 	PB           *pbhost.Host
 	UIChinese  bool
@@ -228,7 +232,7 @@ func New(o Options) (*Shell, error) {
 	if mem == nil && o.Dir != nil {
 		mem = memory.Open(o.Dir.Path() + "/workspace")
 	}
-	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, dir: o.Dir, settings: st,
+	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, distiller: o.Distiller, dir: o.Dir, sessionDir: o.SessionDir, settings: st,
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
 		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,

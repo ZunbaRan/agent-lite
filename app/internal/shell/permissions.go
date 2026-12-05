@@ -125,8 +125,10 @@ func (s *Shell) permissionsBody(c *ui.Context, inline bool, onDone func()) {
 			}
 			ui.Spacer(c)
 			cta := s.tr("稍后再说，先体验 →", "Continue for now →")
-			if granted > 0 {
-				cta = s.tr("已授权，开始感知桌面 →", "Start desktop awareness →")
+			if granted == 3 {
+				cta = s.tr("已全部授权，开始感知桌面 →", "All granted, start →")
+			} else if granted > 0 {
+				cta = s.tr("先按当前权限开始体验 →", "Continue with granted →")
 			}
 			if btnEl(c.Key("perm-go"), cta, btnPrimary, true).Clicked() {
 				s.settings.update(func(x *Settings) { x.PermPromptSeen = true })

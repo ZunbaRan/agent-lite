@@ -129,11 +129,13 @@ type SessionMessage struct {
 }
 
 // SessionController is optionally implemented by a Backend that supports
-// switching between persistent JSONL sessions (Main Chat + Side Chats).
+// switching between persistent JSONL sessions (Main Chat + Side Chats) and
+// triggering proactive sweet-spot context compaction.
 type SessionController interface {
 	CurrentSessionFile() string
 	SwitchSession(sessionPath string) ([]SessionMessage, error)
 	NewSessionFile(name string) (string, error)
 	SetSessionName(name string)
 	SessionMessages() []SessionMessage
+	Compact(customInstructions string) error
 }

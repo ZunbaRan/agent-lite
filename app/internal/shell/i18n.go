@@ -196,7 +196,8 @@ func (s *Shell) localizeWhy(why string) string {
 	if !s.isZH() {
 		return why
 	}
-	switch strings.ToLower(strings.TrimSpace(why)) {
+	low := strings.ToLower(strings.TrimSpace(why))
+	switch low {
 	case "morning":
 		return "早间"
 	case "evening":
@@ -211,6 +212,27 @@ func (s *Shell) localizeWhy(why string) string {
 		return "刚复制"
 	case "next":
 		return "下一步"
+	case "due today":
+		return "今日到期"
+	case "running":
+		return "进行中"
+	case "unseen":
+		return "未读"
+	case "todo":
+		return "待办"
+	case "note":
+		return "笔记"
+	case "timer":
+		return "计时"
+	case "reminder":
+		return "提醒"
+	}
+	if strings.HasSuffix(low, " overdue") {
+		n := strings.TrimSpace(strings.TrimSuffix(low, " overdue"))
+		if n != "" {
+			return n + " 项逾期"
+		}
+		return "已逾期"
 	}
 	return why
 }
@@ -317,9 +339,13 @@ func (s *Shell) localizeActionLabel(label string) string {
 }
 
 // localizeClipPreview converts generated Clipboard labels like "Image 722×198"
-// into natural Chinese when Language is zh.
+// into natural Chinese when Language is zh, and auto-masks plaintext API keys
+// (e.g. sk-...) so secrets are never exposed on screen in Clipboard History.
 func (s *Shell) localizeClipPreview(cl apps.Clip) string {
 	p := cl.Preview()
+	if cl.Kind == apps.ClipText {
+		p = maskSensitiveClipPreview(p)
+	}
 	if !s.isZH() {
 		return p
 	}
@@ -330,4 +356,28 @@ func (s *Shell) localizeClipPreview(cl apps.Clip) string {
 		return strings.TrimSuffix(p, " files") + " 个文件"
 	}
 	return p
+}
+
+func maskSensitiveClipPreview(p string) string {
+	t := strings.TrimSpace(p)
+	low := strings.ToLower(t)
+	idx := strings.Index(low, "sk-")
+	if idx < 0 {
+		return p
+	}
+	end := idx + 3
+	for end < len(t) {
+		c := t[end]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			end++
+		} else {
+			break
+		}
+	}
+	tok := t[idx:end]
+	if len(tok) < 16 {
+		return p
+	}
+	masked := tok[:5] + "••••••" + tok[len(tok)-4:]
+	return t[:idx] + masked + t[end:]
 }

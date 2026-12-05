@@ -319,7 +319,7 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 			if app == "" {
 				app = "agent"
 			}
-			why := it.Tag
+			why := s.localizeWhy(it.Tag)
 			if why == "" {
 				why = s.tr("下一步", "next")
 			}

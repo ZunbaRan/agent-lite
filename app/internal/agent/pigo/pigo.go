@@ -448,6 +448,20 @@ func (b *Backend) SessionMessages() []agent.SessionMessage {
 	return extractSessionMessages(rt)
 }
 
+// Compact triggers pi-go's native context compaction at Agent Lite's sweet-spot
+// token threshold (well before DeepSeek's 1M context window) so Main Chat stays
+// sharp and fires OnSessionCompact for boundary Event distillation.
+func (b *Backend) Compact(customInstructions string) error {
+	rt := b.inner.Runtime()
+	if rt == nil {
+		return fmt.Errorf("agent runtime is not started")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	_, err := rt.Compact(ctx, customInstructions)
+	return err
+}
+
 func extractSessionMessages(rt *runtime.SessionRuntime) []agent.SessionMessage {
 	sm := rt.SessionManager()
 	if sm == nil {

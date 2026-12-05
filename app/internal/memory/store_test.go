@@ -8,68 +8,150 @@ import (
 	"time"
 )
 
-func TestMemoryStoreLifecycleAndSearch(t *testing.T) {
+func TestPhase1EventL0L1L2AndDeterministicIndex(t *testing.T) {
 	root := t.TempDir()
 	st := Open(root)
-	fixed := time.Date(2026, 12, 5, 14, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	fixed := time.Date(2026, 12, 5, 16, 40, 0, 0, time.FixedZone("CST", 8*3600))
 	st.SetClock(func() time.Time { return fixed })
 
-	// Skeleton files & directories exist.
-	for _, rel := range []string{"USER.md", "MEMORY.md", "memory/daily", "memory/projects", "projects", "inbox", "artifacts"} {
+	// 1. Lean skeleton: USER.md + INDEX.md + events/ + daily/ + archive/ (NO empty shell inbox/artifacts).
+	for _, rel := range []string{"USER.md", "INDEX.md", "events", "daily", "archive"} {
 		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
 			t.Fatalf("missing initialized path %s: %v", rel, err)
 		}
 	}
-
-	// Secret guardrail rejects API keys.
-	if _, err := st.Append("core", "", "my key is sk-1234567890abcdef123456"); err == nil {
-		t.Fatal("expected secret guardrail to reject API key")
-	}
-
-	// Create a project and verify it auto-indexes in MEMORY.md.
-	entry, err := st.CreateProject("Agent Lite v0.2", "实现主聊+旁聊与透明记忆层")
-	if err != nil {
-		t.Fatalf("CreateProject: %v", err)
-	}
-	if entry.Name != "agent-lite-v0-2" {
-		t.Fatalf("unexpected slug %q", entry.Name)
-	}
-	coreText, _, err := st.Read("core", "")
-	if err != nil || !strings.Contains(coreText, "memory/projects/agent-lite-v0-2.md") {
-		t.Fatalf("expected project indexed in MEMORY.md, got: %q (err=%v)", coreText, err)
-	}
-
-	// Append daily log & compaction flush.
-	if _, err := st.Append("daily", "today", "决定接入 DeepSeek Search REST API"); err != nil {
-		t.Fatalf("Append daily: %v", err)
-	}
-	if err := st.FlushCompactionSummary("主聊", "完成了联网检索并讨论了单工作区记忆架构"); err != nil {
-		t.Fatalf("FlushCompactionSummary: %v", err)
-	}
-
-	// Search works in Chinese & English.
-	hits := st.Search("DeepSeek 联网检索", 5)
-	if len(hits) == 0 {
-		t.Fatal("expected search hits for Chinese+English query")
-	}
-	if hits[0].Scope != "daily" {
-		t.Errorf("expected top hit from daily log, got %+v", hits[0])
-	}
-
-	// PromptSnapshot includes core, project index, and today's log.
-	snap := st.PromptSnapshot(2400)
-	for _, want := range []string{"MEMORY.md", "agent-lite-v0-2", "2026-12-05", "DeepSeek"} {
-		if !strings.Contains(snap, want) {
-			t.Errorf("PromptSnapshot missing %q:\n%s", want, snap)
+	for _, emptyShell := range []string{"inbox", "artifacts", "projects"} {
+		if _, err := os.Stat(filepath.Join(root, emptyShell)); err == nil {
+			t.Errorf("should not pre-create empty shell directory %s", emptyShell)
 		}
 	}
 
-	// Archive project moves it out of active projects.
-	if err := st.ArchiveProject("agent-lite-v0-2"); err != nil {
-		t.Fatalf("ArchiveProject: %v", err)
+	// 2. INDEX.md is Go-managed (LLM cannot overwrite it directly).
+	if _, err := st.Write("index", "", "corrupted"); err == nil {
+		t.Fatal("expected Write to INDEX.md to be rejected")
+	}
+
+	// 3. Secret guardrail blocks API keys.
+	if _, err := st.Append("daily", "today", "key is sk-1234567890abcdef123456"); err == nil {
+		t.Fatal("expected secret guardrail to reject API key")
+	}
+
+	// 4. CreateEvent writes L1 OVERVIEW.md and deterministically updates L0 INDEX.md.
+	ev, err := st.CreateEvent("Agent Lite 上下文架构", "落地 OpenViking L0/L1/L2 + 边界异步提炼")
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	if ev.Name != "agent-lite-上下文架构" {
+		t.Fatalf("unexpected slug %q", ev.Name)
+	}
+	idxText, _, err := st.Read("index", "")
+	if err != nil || !strings.Contains(idxText, "[agent-lite-上下文架构]") {
+		t.Fatalf("INDEX.md missing created event: %q (err=%v)", idxText, err)
+	}
+
+	// 5. Append to event writes to L2 notes.md without bloating L1 OVERVIEW.md.
+	if _, err := st.Append("event", ev.Name, "确认 DeepSeek KV-Cache 50 倍价差，INDEX 不放 SYSTEM.md"); err != nil {
+		t.Fatalf("Append event note: %v", err)
+	}
+	notesText, _, err := st.Read("event", ev.Name+"/notes")
+	if err != nil || !strings.Contains(notesText, "KV-Cache") {
+		t.Fatalf("expected L2 notes.md content, got %q (err=%v)", notesText, err)
+	}
+
+	// 6. StaticUserPrompt contains ONLY USER.md (no dynamic INDEX.md -> protects KV-Cache!).
+	staticPrompt := st.StaticUserPrompt()
+	if strings.Contains(staticPrompt, "agent-lite-上下文架构") {
+		t.Errorf("StaticUserPrompt must not include dynamic events (KV-Cache protection): %q", staticPrompt)
+	}
+	digest := st.ActiveIndexDigest(20)
+	if !strings.Contains(digest, "agent-lite-上下文架构") {
+		t.Errorf("ActiveIndexDigest missing active event: %q", digest)
+	}
+
+	// 7. Optimistic lock & UI edit lock protect against async lost updates.
+	st.SetEditing("event", ev.Name, true)
+	if _, err := st.WriteIfUnchanged("event", ev.Name, "", "overwrite attempt"); err == nil {
+		t.Fatal("expected WriteIfUnchanged to respect UI editing lock")
+	}
+	st.SetEditing("event", ev.Name, false)
+
+	// 8. L1-prioritized Search ranks event OVERVIEW/notes cleanly.
+	hits := st.Search("KV-Cache 上下文架构", 5)
+	if len(hits) == 0 {
+		t.Fatal("expected search hits")
+	}
+	if hits[0].Scope != "event" && hits[0].Scope != "event_notes" {
+		t.Errorf("expected top hit from event tier, got %+v", hits[0])
+	}
+
+	// 9. Archiving event moves directory AND deterministically removes it from INDEX.md (zero drift!).
+	if err := st.ArchiveEvent(ev.Name); err != nil {
+		t.Fatalf("ArchiveEvent: %v", err)
+	}
+	idxAfter, _, _ := st.Read("index", "")
+	if strings.Contains(idxAfter, "[agent-lite-上下文架构]") {
+		t.Errorf("INDEX.md should no longer list archived event: %q", idxAfter)
 	}
 	sum := st.List()
-	if len(sum.Projects) != 0 || len(sum.Archives) != 1 {
-		t.Errorf("expected 0 active projects and 1 archive, got projects=%d archives=%d", len(sum.Projects), len(sum.Archives))
+	if len(sum.Events) != 0 || len(sum.Archives) != 1 {
+		t.Errorf("expected 0 active events and 1 archive, got events=%d archives=%d", len(sum.Events), len(sum.Archives))
+	}
+}
+
+func TestApplyDistillPlanGuardrails(t *testing.T) {
+	root := t.TempDir()
+	st := Open(root)
+	fixed := time.Date(2026, 12, 5, 16, 45, 0, 0, time.FixedZone("CST", 8*3600))
+	st.SetClock(func() time.Time { return fixed })
+
+	// 1. When allowNewEvent=false, unsolicited create_event downgrades safely to daily catch-all.
+	msg, err := st.ApplyDistillPlan(DistillPlan{
+		Action:     "create_event",
+		EventSlug:  "random-one-off",
+		EventTitle: "Random One Off",
+		Note:       "查了一次东京时间",
+	}, false)
+	if err != nil || !strings.Contains(msg, "daily") {
+		t.Fatalf("expected downgrade to daily, got msg=%q err=%v", msg, err)
+	}
+	if len(st.List().Events) != 0 {
+		t.Fatalf("should not create zombie event when allowNewEvent=false")
+	}
+
+	// 2. When allowNewEvent=true, creates event L1 OVERVIEW + L2 notes + deduped USER.md fact.
+	msg, err = st.ApplyDistillPlan(DistillPlan{
+		Action:         "create_event",
+		EventSlug:      "feishu-sync",
+		EventTitle:     "飞书工作流同步",
+		OverviewUpdate: "# 飞书工作流同步\n\n- 状态：进行中\n- 决定用飞书 CLI 读取消息",
+		Note:           "敲定了使用飞书 CLI 同步消息转桌面待办",
+		UserFact:       "偏好使用飞书作为主要办公沟通工具",
+	}, true)
+	if err != nil || !strings.Contains(msg, "feishu-sync") {
+		t.Fatalf("expected created event, got msg=%q err=%v", msg, err)
+	}
+	userTxt, _, _ := st.Read("user", "")
+	if !strings.Contains(userTxt, "飞书") {
+		t.Errorf("expected durable user fact saved in USER.md: %q", userTxt)
+	}
+
+	// 3. Updating while user has OVERVIEW.md open in editor preserves user's OVERVIEW while safely appending L2 note!
+	st.SetEditing("event", "feishu-sync", true)
+	_, err = st.ApplyDistillPlan(DistillPlan{
+		Action:         "update_event",
+		EventSlug:      "feishu-sync",
+		OverviewUpdate: "# OVERWRITE ATTEMPT",
+		Note:           "补充：增加按群组过滤选项",
+	}, false)
+	if err != nil {
+		t.Fatalf("ApplyDistillPlan update: %v", err)
+	}
+	ovTxt, _, _ := st.Read("event", "feishu-sync")
+	if strings.Contains(ovTxt, "OVERWRITE ATTEMPT") {
+		t.Errorf("OVERVIEW.md must not be overwritten while editing lock is active")
+	}
+	notesTxt, _, _ := st.Read("event", "feishu-sync/notes")
+	if !strings.Contains(notesTxt, "按群组过滤") {
+		t.Errorf("L2 notes.md should still safely append while OVERVIEW is locked: %q", notesTxt)
 	}
 }

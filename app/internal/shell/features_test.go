@@ -449,12 +449,12 @@ func TestWorkspaceSessionsAndMemoryCard(t *testing.T) {
 		t.Fatalf("expected [chat_scope: main] on Main Chat turn 1, got %q", e.fake.Prompts)
 	}
 
-	// 2. Create a scoped project memory inside the unified workspace.
-	if _, err := e.s.mem.CreateProject("Agent Lite v0.2", "单主聊与旁聊卡片"); err != nil {
-		t.Fatalf("CreateProject: %v", err)
+	// 2. Create a scoped L1/L2 Event inside the unified workspace.
+	if _, err := e.s.mem.CreateEvent("Agent Lite v0.2", "单主聊与旁聊卡片"); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
 	}
 
-	// 3. Start a Side Chat bound to that project; Main Chat history stays preserved.
+	// 3. Start a Side Chat bound to that event; Main Chat history stays preserved.
 	e.s.startSideChat("调研记忆分层", "agent-lite-v0-2")
 	if e.s.isMainSession() {
 		t.Fatal("expected active session to be side chat")
@@ -463,8 +463,11 @@ func TestWorkspaceSessionsAndMemoryCard(t *testing.T) {
 	e.s.send("对比一下 OpenClaw 和 Muse 的记忆设计", "typed")
 	e.pump(t)
 	lastPrompt := e.fake.Prompts[len(e.fake.Prompts)-1]
-	if !strings.Contains(lastPrompt, "[chat_scope: side | project:agent-lite-v0-2") {
-		t.Fatalf("expected side chat scope directive with project, got %q", lastPrompt)
+	if !strings.Contains(lastPrompt, "[chat_scope: side | event:agent-lite-v0-2") {
+		t.Fatalf("expected side chat scope directive with event, got %q", lastPrompt)
+	}
+	if !strings.Contains(lastPrompt, "[active_events_l0]") || !strings.Contains(lastPrompt, "agent-lite-v0-2") {
+		t.Fatalf("expected one-shot L0 active events digest on Turn 1, got %q", lastPrompt)
 	}
 
 	// 4. Panel renders slim Side Chat banner when in Side Chat.
@@ -474,17 +477,17 @@ func TestWorkspaceSessionsAndMemoryCard(t *testing.T) {
 		t.Fatalf("panel missing side chat return banner; texts=%q", pt.Texts())
 	}
 
-	// 5. Left slide-out Workspace card renders prominent Main hero, Projects, and Side Chats.
+	// 5. Left slide-out Workspace card renders prominent Main hero, Active Events, and Side Chats.
 	wf := e.s.openFragment("builtin:workspace", nil, "user")
 	wt := ui.NewTester(wf.view, 324, 620)
 	settle(wt)
-	for _, want := range []string{"主工作区", "项目空间", "Agent Lite v0.2", "旁聊 · 临时会话", "调研记忆分层"} {
+	for _, want := range []string{"主工作区", "活跃事项 · EVENTS", "Agent Lite v0.2", "旁聊 · 临时会话", "调研记忆分层"} {
 		if !wt.HasText(want) {
 			t.Errorf("workspace card missing %q; texts=%q", want, wt.Texts())
 		}
 	}
 
-	// 6. Promote Side Chat highlights to project memory, then delete Side Chat -> memory survives!
+	// 6. Promote Side Chat highlights to event L2 notes, then delete Side Chat -> memory survives!
 	e.s.promoteSideChatToMemory(sideID)
 	e.s.deleteSideChat(sideID)
 	if !e.s.isMainSession() {
@@ -493,17 +496,17 @@ func TestWorkspaceSessionsAndMemoryCard(t *testing.T) {
 	if len(e.s.chat.msgs) == 0 || !strings.Contains(e.s.chat.msgs[0].text, "主聊里的项目方向") {
 		t.Fatalf("main chat history should be preserved after returning from deleted side chat; msgs=%+v", e.s.chat.msgs)
 	}
-	projTxt, _, err := e.s.mem.Read("project", "agent-lite-v0-2")
-	if err != nil || !strings.Contains(projTxt, "OpenClaw") {
-		t.Fatalf("promoted side chat insight must survive side chat deletion; projTxt=%q err=%v", projTxt, err)
+	notesTxt, _, err := e.s.mem.Read("event", "agent-lite-v0-2/notes")
+	if err != nil || !strings.Contains(notesTxt, "OpenClaw") {
+		t.Fatalf("promoted side chat insight must survive side chat deletion in L2 notes.md; notesTxt=%q err=%v", notesTxt, err)
 	}
 
-	// 7. Switching Workspace card to Memory tab exposes local Markdown files cleanly.
+	// 7. Switching Workspace card to Memory tab exposes L0/L1/L2 local Markdown files cleanly.
 	if err := wt.Click("本地记忆库"); err != nil {
 		t.Fatalf("click 本地记忆库 tab: %v", err)
 	}
 	wt.Frame()
-	for _, want := range []string{"用户画像 (USER.md)", "核心索引 (MEMORY.md)", "Agent Lite v0.2"} {
+	for _, want := range []string{"用户画像 (USER.md)", "事项路由 (INDEX.md · L0)", "Agent Lite v0.2"} {
 		if !wt.HasText(want) {
 			t.Errorf("memory tab missing %q; texts=%q", want, wt.Texts())
 		}

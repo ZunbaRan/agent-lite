@@ -289,13 +289,13 @@ func (s *Shell) showLite(source string) {
 		}
 		s.placeLite()
 	}
+	if !wasOpen && len(s.chat.msgs) == 0 {
+		s.maybeProactiveOnOpen()
+	}
 	s.lite.focus = true
 	s.lite.win.Show()
 	s.lite.win.Invalidate()
 	s.refreshBadge()
-	if !wasOpen && len(s.chat.msgs) == 0 {
-		s.maybeProactiveOnOpen()
-	}
 	if !s.settings.get().LiteHinted {
 		s.settings.update(func(x *Settings) { x.LiteHinted = true })
 		s.showHint("Lite mode: type, or pick a suggestion. Esc closes it")
@@ -462,7 +462,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 	}
 	list, ghost := s.suggestions()
 	typing := strings.TrimSpace(s.chat.input) != ""
-	hasActivity := s.chat.running
+	hasActivity := s.chat.running || s.pro.pendingGreeting
 	// Suggestions while empty, or while typing (they replace the cards).
 	// Freeze visibility during exit animation so suggestions shrink out
 	// together with the capsule instead of vanishing prematurely on blur.

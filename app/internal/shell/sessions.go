@@ -1,8 +1,10 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -12,7 +14,11 @@ import (
 	"agentlite/internal/memory"
 )
 
-const mainSessionID = "main"
+const (
+	mainSessionID          = "main"
+	sweetSpotCompactTokens = 96_000
+	autoCompactCooldown    = 15 * time.Minute
+)
 
 // SessionRecord tracks one conversation thread inside Agent Lite's single
 // personal workspace: one permanent Main Chat ("main") plus zero or more
@@ -21,10 +27,11 @@ type SessionRecord struct {
 	ID          string    `json:"id"`
 	Kind        string    `json:"kind"` // "main" | "side"
 	Title       string    `json:"title"`
-	Project     string    `json:"project,omitempty"`
+	Project     string    `json:"project,omitempty"` // bound event slug (if any)
 	SessionFile string    `json:"session_file,omitempty"`
 	Preview     string    `json:"preview,omitempty"`
 	MsgCount    int       `json:"msg_count"`
+	Promoted    bool      `json:"promoted,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -42,10 +49,14 @@ type cachedChatState struct {
 }
 
 type sessionsState struct {
-	activeID  string
-	records   []SessionRecord
-	cache     map[string]*cachedChatState
-	scopeSent bool // whether [chat_scope: ...] has been sent in the active session
+	activeID       string
+	records        []SessionRecord
+	cache          map[string]*cachedChatState
+	scopeSent      bool      // whether [chat_scope: ...] has been sent in the active session
+	restoring      bool      // true while RestoreMainSession is hydrating persisted JSONL history
+	postCompaction bool      // true right after compaction: inject fresh L0 INDEX digest on next turn
+	compacting     bool      // guards concurrent proactive sweet-spot compaction
+	lastCompactAt  time.Time // cooldown for proactive sweet-spot compaction
 }
 
 func (s *Shell) initSessions() {
@@ -57,7 +68,6 @@ func (s *Shell) initSessions() {
 			s.sess.records = disk.Sessions
 		}
 	}
-	// Guarantee permanent Main Chat always exists as record 0.
 	mainIdx := slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == mainSessionID })
 	if mainIdx < 0 {
 		s.sess.records = append([]SessionRecord{{
@@ -71,7 +81,6 @@ func (s *Shell) initSessions() {
 		mainRec := s.sess.records[mainIdx]
 		s.sess.records = append([]SessionRecord{mainRec}, append(s.sess.records[:mainIdx], s.sess.records[mainIdx+1:]...)...)
 	}
-	// Always boot into the unified Main Workspace chat (Personal Agent lifeline).
 	s.sess.activeID = mainSessionID
 }
 
@@ -130,6 +139,47 @@ func (s *Shell) sideSessions() []SessionRecord {
 	return out
 }
 
+// MarkPostCompaction flags that the active session just compacted, so the next
+// user turn appends a one-shot L0 INDEX digest without mutating SYSTEM.md.
+func (s *Shell) MarkPostCompaction() {
+	s.onMain(func() {
+		s.sess.postCompaction = true
+		s.sess.compacting = false
+		s.sess.lastCompactAt = s.data.Now()
+	})
+}
+
+// maybeCompactMainSession triggers proactive sweet-spot compaction on Main Chat
+// (~96K tokens, well before DeepSeek's 1M window) when idle, keeping latency
+// low and firing boundary Event distillation via OnSessionCompact.
+func (s *Shell) maybeCompactMainSession() {
+	if !s.isMainSession() || s.chat.running || s.pendingConfirm() || s.sess.compacting {
+		return
+	}
+	sc, ok := s.backend.(agent.SessionController)
+	if !ok {
+		return
+	}
+	if !s.sess.lastCompactAt.IsZero() && s.data.Now().Sub(s.sess.lastCompactAt) < autoCompactCooldown {
+		return
+	}
+	u := s.sessionUsage()
+	if u.Input+u.CacheRead < sweetSpotCompactTokens {
+		return
+	}
+	s.sess.compacting = true
+	s.sess.lastCompactAt = s.data.Now()
+	go func() {
+		err := sc.Compact("Summarize key ongoing topics, decisions, active event slugs, and unfinished tasks concisely.")
+		s.onMain(func() {
+			s.sess.compacting = false
+			if err == nil {
+				s.sess.postCompaction = true
+			}
+		})
+	}()
+}
+
 // RestoreMainSession binds or restores the permanent Main Chat's persisted JSONL
 // file right after the backend starts so Main Chat stays continuous across launches.
 func (s *Shell) RestoreMainSession() {
@@ -142,34 +192,59 @@ func (s *Shell) RestoreMainSession() {
 		if rec == nil {
 			return
 		}
-		if rec.SessionFile != "" {
-			if _, err := os.Stat(rec.SessionFile); err == nil {
-				file := rec.SessionFile
-				go func() {
-					msgs, err := sc.SwitchSession(file)
-					if err != nil {
-						return
-					}
-					s.onMain(func() {
-						if !s.isMainSession() || len(s.chat.msgs) > 0 {
-							return
-						}
-						s.hydrateRestoredMessages(msgs)
-						if len(msgs) > 0 {
-							s.sess.scopeSent = true
-							s.pro.userTurns = max(s.pro.userTurns, len(msgs)/2)
-						}
-					})
-				}()
-				return
+		file := rec.SessionFile
+		if file != "" {
+			if fi, err := os.Stat(file); err != nil || fi.Size() == 0 {
+				file = "" // stale path from a zero-message launch
 			}
 		}
-		// Fresh main session: capture the live session file allocated by pi-go.
+		if file == "" {
+			if adopted := s.findLatestUnclaimedSessionFile(); adopted != "" {
+				file = adopted
+				rec.SessionFile = adopted
+				s.saveSessions()
+			}
+		}
+		if file != "" {
+			s.sess.restoring = true
+			go func() {
+				msgs, err := sc.SwitchSession(file)
+				s.onMain(func() {
+					s.sess.restoring = false
+					if err != nil || !s.isMainSession() {
+						return
+					}
+					if len(s.chat.msgs) == 0 && len(msgs) > 0 {
+						s.hydrateRestoredMessages(msgs)
+						s.sess.scopeSent = true
+						s.pro.userTurns = max(s.pro.userTurns, len(msgs)/2)
+						s.pro.openChecked = true
+						s.pro.guidedThisSession = true
+						if m := s.mainSession(); m != nil {
+							m.SessionFile = file
+							if m.MsgCount < len(msgs) {
+								m.MsgCount = len(msgs)
+							}
+							lastTxt := strings.TrimSpace(strings.ReplaceAll(msgs[len(msgs)-1].Text, "\n", " "))
+							if r := []rune(lastTxt); len(r) > 68 {
+								lastTxt = string(r[:68]) + "…"
+							}
+							if lastTxt != "" {
+								m.Preview = lastTxt
+							}
+							s.saveSessions()
+						}
+					}
+				})
+			}()
+			return
+		}
+		// Genuinely fresh workspace with zero prior sessions: track the active live file.
 		go func() {
 			if f := sc.CurrentSessionFile(); f != "" {
 				sc.SetSessionName("主工作区")
 				s.onMain(func() {
-					if m := s.mainSession(); m != nil && m.SessionFile == "" {
+					if m := s.mainSession(); m != nil {
 						m.SessionFile = f
 						s.saveSessions()
 					}
@@ -179,11 +254,47 @@ func (s *Shell) RestoreMainSession() {
 	})
 }
 
+func (s *Shell) findLatestUnclaimedSessionFile() string {
+	dir := s.sessionDir
+	if dir == "" {
+		return ""
+	}
+	claimed := map[string]bool{}
+	for _, r := range s.sess.records {
+		if r.ID != mainSessionID && r.SessionFile != "" {
+			claimed[filepath.Clean(r.SessionFile)] = true
+		}
+	}
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var bestPath string
+	var bestMod time.Time
+	for _, de := range des {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".jsonl") {
+			continue
+		}
+		p := filepath.Join(dir, de.Name())
+		if claimed[filepath.Clean(p)] {
+			continue
+		}
+		fi, err := de.Info()
+		if err != nil || fi.Size() == 0 {
+			continue
+		}
+		if bestPath == "" || fi.ModTime().After(bestMod) {
+			bestPath = p
+			bestMod = fi.ModTime()
+		}
+	}
+	return bestPath
+}
+
 func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
 	if len(msgs) == 0 {
 		return
 	}
-	// Keep the most recent 80 dialogue turns cleanly hydrated.
 	if len(msgs) > 80 {
 		msgs = msgs[len(msgs)-80:]
 	}
@@ -196,21 +307,36 @@ func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
 	}
 }
 
-// chatScopePrefix emits a one-time scope tag on the first turn of a session so
-// the model enforces Main vs Side Chat memory write asymmetry.
+// chatScopePrefix emits a one-time scope tag on Turn 1 of a session (plus a
+// compact L0 INDEX digest on Turn 1 or right after Compaction) WITHOUT mutating
+// static SYSTEM.md, preserving DeepSeek's 50x KV-Cache prefix hit rate.
 func (s *Shell) chatScopePrefix() string {
-	if s.sess.scopeSent {
-		return ""
+	var sb strings.Builder
+	needIndex := false
+	if !s.sess.scopeSent {
+		s.sess.scopeSent = true
+		needIndex = true
+		rec := s.activeSession()
+		if rec == nil || rec.ID == mainSessionID {
+			sb.WriteString("[chat_scope: main]\n")
+		} else if rec.Project != "" {
+			fmt.Fprintf(&sb, "[chat_scope: side | event:%s | title:%s]\n", rec.Project, rec.Title)
+		} else {
+			fmt.Fprintf(&sb, "[chat_scope: side | title:%s]\n", rec.Title)
+		}
 	}
-	s.sess.scopeSent = true
-	rec := s.activeSession()
-	if rec == nil || rec.ID == mainSessionID {
-		return "[chat_scope: main]\n"
+	if s.sess.postCompaction {
+		s.sess.postCompaction = false
+		needIndex = true
 	}
-	if rec.Project != "" {
-		return fmt.Sprintf("[chat_scope: side | project:%s | title:%s]\n", rec.Project, rec.Title)
+	if needIndex && s.mem != nil {
+		if digest := s.mem.ActiveIndexDigest(memory.DefaultDigestItems); digest != "" {
+			sb.WriteString("[active_events_l0]\n")
+			sb.WriteString(digest)
+			sb.WriteString("\n[/active_events_l0]\n")
+		}
 	}
-	return fmt.Sprintf("[chat_scope: side | title:%s]\n", rec.Title)
+	return sb.String()
 }
 
 func (s *Shell) recordSessionActivity(isUser bool, text string) {
@@ -227,7 +353,6 @@ func (s *Shell) recordSessionActivity(isUser bool, text string) {
 	}
 	rec.MsgCount++
 	rec.UpdatedAt = s.data.Now()
-	// Auto-title a fresh Side Chat from its first user message.
 	if isUser && rec.Kind == "side" && (rec.Title == "" || rec.Title == "新旁聊" || rec.Title == "New Side Chat") {
 		title := strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
 		if r := []rune(title); len(r) > 20 {
@@ -241,11 +366,9 @@ func (s *Shell) recordSessionActivity(isUser bool, text string) {
 			}
 		}
 	}
-	if rec.SessionFile == "" {
-		if sc, ok := s.backend.(agent.SessionController); ok {
-			if f := sc.CurrentSessionFile(); f != "" {
-				rec.SessionFile = f
-			}
+	if sc, ok := s.backend.(agent.SessionController); ok {
+		if f := sc.CurrentSessionFile(); f != "" && f != rec.SessionFile {
+			rec.SessionFile = f
 		}
 	}
 	s.saveSessions()
@@ -290,17 +413,17 @@ func (s *Shell) abortActiveTurnForSwitch() {
 	s.cancelProactivePending()
 }
 
-// startSideChat opens a brand-new isolated Side Chat (optionally bound to a
-// project slug) without disturbing the permanent Main Chat.
-func (s *Shell) startSideChat(title, project string) {
+// startSideChat opens a brand-new isolated Side Chat (optionally bound to an
+// event slug) without disturbing the permanent Main Chat.
+func (s *Shell) startSideChat(title, eventSlug string) {
 	s.abortActiveTurnForSwitch()
 	s.stashCurrentSession()
 
 	now := s.data.Now()
 	title = strings.TrimSpace(title)
 	if title == "" {
-		if project != "" {
-			title = project
+		if eventSlug != "" {
+			title = eventSlug
 		} else {
 			title = s.tr("新旁聊", "New Side Chat")
 		}
@@ -310,7 +433,7 @@ func (s *Shell) startSideChat(title, project string) {
 		ID:        id,
 		Kind:      "side",
 		Title:     title,
-		Project:   memory.SanitizeSlug(project),
+		Project:   memory.SanitizeSlug(eventSlug),
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -410,7 +533,6 @@ func (s *Shell) switchSession(id string) {
 					return
 				}
 			}
-			// Session file not yet created on disk: allocate a clean one.
 			if nf, err := sc.NewSessionFile(target.Title); err == nil && nf != "" {
 				s.onMain(func() {
 					for i := range s.sess.records {
@@ -430,7 +552,10 @@ func (s *Shell) switchSession(id string) {
 	s.invalidate()
 }
 
-// deleteSideChat deletes a Side Chat thread without touching any workspace memory.
+// deleteSideChat deletes a Side Chat thread without touching any workspace
+// memory. If the thread had >= 4 turns and was not yet promoted, a quiet
+// background boundary distillation saves durable takeaways to the bound Event
+// or daily catch-all (never creating random new folders).
 func (s *Shell) deleteSideChat(id string) {
 	if id == "" || id == mainSessionID {
 		return
@@ -440,11 +565,29 @@ func (s *Shell) deleteSideChat(id string) {
 		return
 	}
 	rec := s.sess.records[idx]
+	transcript := s.collectSessionTranscript(id, rec)
+	if !rec.Promoted && rec.MsgCount >= 4 && s.mem != nil && s.distiller != nil && transcript != "" {
+		go func(r SessionRecord, tr string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
+				SourceLabel:   "关闭旁聊自动提炼 · " + r.Title,
+				BoundEvent:    r.Project,
+				AllowNewEvent: false,
+				ActiveIndex:   s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
+				UserProfile:   s.mem.StaticUserPrompt(),
+				Transcript:    tr,
+			})
+			if err == nil {
+				_, _ = s.mem.ApplyDistillPlan(plan, false)
+			}
+		}(rec, transcript)
+	}
+
 	wasActive := s.sess.activeID == id
 	if wasActive {
 		s.switchSession(mainSessionID)
 	}
-	// Re-find index after potential switch.
 	idx = slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == id })
 	if idx >= 0 {
 		s.sess.records = slices.Delete(s.sess.records, idx, idx+1)
@@ -454,26 +597,11 @@ func (s *Shell) deleteSideChat(id string) {
 		_ = os.Remove(rec.SessionFile)
 	}
 	s.saveSessions()
-	s.toast(s.tr("已删除旁聊（已沉淀的长期记忆保留）", "Side chat deleted (saved memory kept)"))
+	s.toast(s.tr("已删除旁聊（已沉淀的记忆保留）", "Side chat deleted (saved memory kept)"))
 	s.invalidate()
 }
 
-// promoteSideChatToMemory distills a Side Chat's key exchanges into the linked
-// project memory (or today's daily log) so insights survive deletion.
-func (s *Shell) promoteSideChatToMemory(id string) {
-	if s.mem == nil {
-		return
-	}
-	var rec *SessionRecord
-	for i := range s.sess.records {
-		if s.sess.records[i].ID == id {
-			rec = &s.sess.records[i]
-			break
-		}
-	}
-	if rec == nil {
-		return
-	}
+func (s *Shell) collectSessionTranscript(id string, rec SessionRecord) string {
 	var msgs []*message
 	if id == s.sess.activeID {
 		msgs = s.chat.msgs
@@ -489,8 +617,8 @@ func (s *Shell) promoteSideChatToMemory(id string) {
 		if t == "" {
 			continue
 		}
-		if r := []rune(t); len(r) > 140 {
-			t = string(r[:140]) + "…"
+		if r := []rune(t); len(r) > 220 {
+			t = string(r[:220]) + "…"
 		}
 		prefix := "助理"
 		if m.role == roleUser {
@@ -498,30 +626,87 @@ func (s *Shell) promoteSideChatToMemory(id string) {
 		}
 		lines = append(lines, fmt.Sprintf("- %s：%s", prefix, t))
 	}
-	if len(lines) > 8 {
-		lines = lines[len(lines)-8:]
+	if len(lines) > 16 {
+		lines = lines[len(lines)-16:]
 	}
-	if len(lines) == 0 {
-		if rec.Preview != "" {
-			lines = append(lines, "- "+rec.Preview)
-		} else {
-			s.toast(s.tr("这条旁聊还没有可沉淀的内容", "Nothing to save from this side chat yet"))
-			return
+	if len(lines) == 0 && rec.Preview != "" {
+		lines = append(lines, "- "+rec.Preview)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// promoteSideChatToMemory runs boundary distillation on a Side Chat (using the
+// fast Flash distiller when configured, or clean deterministic fallback offline)
+// and persists the result into the linked Event's L1/L2 files or daily log.
+func (s *Shell) promoteSideChatToMemory(id string) {
+	if s.mem == nil {
+		return
+	}
+	var rec *SessionRecord
+	for i := range s.sess.records {
+		if s.sess.records[i].ID == id {
+			rec = &s.sess.records[i]
+			break
 		}
 	}
-	note := fmt.Sprintf("**旁聊沉淀：%s**\n%s", rec.Title, strings.Join(lines, "\n"))
+	if rec == nil {
+		return
+	}
+	transcript := s.collectSessionTranscript(id, *rec)
+	if transcript == "" {
+		s.toast(s.tr("这条旁聊还没有可沉淀的内容", "Nothing to save from this side chat yet"))
+		return
+	}
+	rec.Promoted = true
+	s.saveSessions()
+
+	if s.distiller != nil {
+		rCopy := *rec
+		s.toast(s.tr("正在后台提炼旁聊要点…", "Distilling side chat to memory…"))
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
+				SourceLabel:   "旁聊沉淀 · " + rCopy.Title,
+				BoundEvent:    rCopy.Project,
+				AllowNewEvent: true,
+				ActiveIndex:   s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
+				UserProfile:   s.mem.StaticUserPrompt(),
+				Transcript:    transcript,
+			})
+			if err == nil {
+				if summary, aerr := s.mem.ApplyDistillPlan(plan, true); aerr == nil {
+					s.onMain(func() {
+						s.toast(s.tr("已沉淀到工作区记忆：", "Saved to workspace: ") + summary)
+					})
+					return
+				}
+			}
+			// Graceful deterministic fallback if distiller failed/timed out.
+			s.onMain(func() {
+				s.promoteSideChatDeterministic(rCopy, transcript)
+			})
+		}()
+		return
+	}
+
+	s.promoteSideChatDeterministic(*rec, transcript)
+}
+
+func (s *Shell) promoteSideChatDeterministic(rec SessionRecord, transcript string) {
+	note := fmt.Sprintf("**旁聊沉淀：%s**\n%s", rec.Title, transcript)
 	scope, name := "daily", "today"
 	if rec.Project != "" {
-		scope, name = "project", rec.Project
+		scope, name = "event", rec.Project
 	}
 	if _, err := s.mem.Append(scope, name, note); err != nil {
 		s.toast(s.tr("沉淀失败：", "Save failed: ") + err.Error())
 		return
 	}
 	if rec.Project != "" {
-		s.toast(s.tr("已沉淀到项目记忆：", "Saved to project memory: ") + rec.Project)
+		s.toast(s.tr("已沉淀到事项笔记：", "Saved to event notes: ") + rec.Project)
 	} else {
-		s.toast(s.tr("已沉淀到今日记忆日志", "Saved to today's memory log"))
+		s.toast(s.tr("已沉淀到今日杂事日志", "Saved to today's daily log"))
 	}
 	s.invalidate()
 }

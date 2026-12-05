@@ -183,6 +183,15 @@ func start() error {
 		SetEnv(k, v string)
 	}
 
+	var suggester *pigo.Suggester
+	var sugIface agent.Suggester
+	var distiller memory.Distiller
+	if !fake {
+		suggester = pigo.NewSuggester(string(key))
+		sugIface = suggester
+		distiller = suggester
+	}
+
 	var backend agent.Backend
 	var managed managedBackend
 	if fake {
@@ -229,7 +238,30 @@ func start() error {
 				MaxBGConcurrency:      3,
 				WorkerServer:          mcp.WorkerMCP(),
 				OnCompact: func(sessionLabel, summary string) {
-					_ = memStore.FlushCompactionSummary(sessionLabel, summary)
+					if sh != nil {
+						sh.MarkPostCompaction()
+					}
+					// Async boundary distillation: route compacted summary into existing
+					// L1/L2 Event or daily catch-all without blocking the main loop.
+					go func() {
+						if distiller != nil && strings.TrimSpace(summary) != "" {
+							dctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+							plan, err := distiller.DistillMemory(dctx, memory.DistillInput{
+								SourceLabel:   "主聊压缩 · " + sessionLabel,
+								AllowNewEvent: false,
+								ActiveIndex:   memStore.ActiveIndexDigest(memory.DefaultDigestItems),
+								UserProfile:   memStore.StaticUserPrompt(),
+								Transcript:    summary,
+							})
+							cancel()
+							if err == nil {
+								if _, aerr := memStore.ApplyDistillPlan(plan, false); aerr == nil {
+									return
+								}
+							}
+						}
+						_ = memStore.FlushCompactionSummary(sessionLabel, summary)
+					}()
 				},
 				BeforeStart: func() error {
 					return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
@@ -257,15 +289,8 @@ func start() error {
 		}
 	}
 
-	var suggester *pigo.Suggester
-	var sugIface agent.Suggester
-	if !fake {
-		suggester = pigo.NewSuggester(string(key))
-		sugIface = suggester
-	}
-
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, Memory: memStore, PB: pb,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Distiller: distiller, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, SessionDir: sessionDir, Memory: memStore, PB: pb,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
@@ -393,10 +418,12 @@ func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir,
 	skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(disabledSkills) + plugReg.CatalogSection(disabledApps)
 	memSnap := ""
 	if memStore != nil {
-		memSnap = memStore.PromptSnapshot(memory.DefaultPromptRunes)
+		// Inject ONLY static USER.md into SYSTEM.md so dynamic INDEX.md/daily updates
+		// never invalidate DeepSeek's 50x prompt KV-Cache prefix.
+		memSnap = memStore.StaticUserPrompt()
 	}
 	if strings.TrimSpace(memSnap) == "" {
-		memSnap = "(No saved memories yet.)"
+		memSnap = "(No saved user preferences yet.)"
 	}
 	prompt := strings.Replace(systemPrompt, "{{skills}}", skillsIdx, 1)
 	prompt = strings.Replace(prompt, "{{memory}}", memSnap, 1)

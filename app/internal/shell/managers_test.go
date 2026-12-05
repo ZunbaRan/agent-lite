@@ -58,12 +58,12 @@ func TestSkillsManagerCardCreateAndView(t *testing.T) {
 	tt := ui.NewTester(f.view, 360, 560)
 	settle(tt)
 
-	if !tt.HasText("Agent Lite Design") {
+	if !tt.HasText("视觉与卡片设计规范") && !tt.HasText("Agent Lite Design") {
 		t.Fatalf("expected built-in skill; texts=%q", tt.Texts())
 	}
 
-	if err := tt.Click("+ New"); err != nil {
-		t.Fatalf("click + New: %v", err)
+	if err := tt.Click("+ 新建"); err != nil {
+		t.Fatalf("click + 新建: %v", err)
 	}
 	tt.Frame()
 

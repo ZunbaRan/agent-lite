@@ -22,6 +22,7 @@ import (
 type proactiveState struct {
 	guidedThisSession bool
 	openChecked       bool
+	pendingGreeting   bool // true while async desktop observation is preparing the opening greeting (prevents empty-suggestions flash)
 	userTurns         int
 	activeTurn        bool // true while a proactive agent turn is currently streaming
 	gen               uint64
@@ -41,6 +42,7 @@ func (s *Shell) cancelProactivePending() {
 		s.pro.cancel()
 		s.pro.cancel = nil
 	}
+	s.pro.pendingGreeting = false
 	s.pro.gen++
 }
 
@@ -79,7 +81,7 @@ func (s *Shell) buildProactiveContext(trigger string) agent.ProactiveContext {
 //     IM apps, optional screen capture) and greet the user naturally based on
 //     what they're actually working on right now.
 func (s *Shell) maybeProactiveOnOpen() {
-	if s.needsSetup() || s.pro.openChecked || s.pro.guidedThisSession || s.chat.running || len(s.chat.msgs) > 0 {
+	if s.needsSetup() || s.sess.restoring || s.pro.openChecked || s.pro.guidedThisSession || s.pro.pendingGreeting || s.chat.running || len(s.chat.msgs) > 0 {
 		return
 	}
 	if s.panel != nil && !s.settings.get().PermPromptSeen && !s.currentPermissions().AllGranted() {
@@ -107,11 +109,13 @@ func (s *Shell) triggerContextAwareGreeting() {
 	if s.needsSetup() || s.chat.running || s.pro.guidedThisSession {
 		return
 	}
+	s.pro.pendingGreeting = true
 	s.pro.gen++
 	gen := s.pro.gen
 	go func() {
 		snap := s.ObserveDesktopContext()
 		s.onMain(func() {
+			s.pro.pendingGreeting = false
 			if s.pro.gen != gen || s.pro.guidedThisSession || s.chat.running {
 				return
 			}

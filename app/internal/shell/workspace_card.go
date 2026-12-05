@@ -14,25 +14,25 @@ import (
 )
 
 // workspaceCardView renders the left slide-out Agent Workbench card
-// (builtin:workspace): a prominent Main Workspace hero card at top, scoped
-// Projects in the middle, disposable Side Chats below, plus a second tab for
-// transparent local Markdown memory inspection & editing.
+// (builtin:workspace): a prominent Main Workspace hero card at top, L0/L1/L2
+// Active Events in the middle, disposable Side Chats below, plus a second tab
+// for transparent local Markdown inspection & editing (with UI edit locks).
 func (f *fragment) workspaceCardView(c *ui.Context) {
 	s := f.s
 	if f.fields == nil {
 		f.fields = map[string]string{}
 	}
-	tab := f.filter // 0 = 工作区 (Sessions & Projects), 1 = 记忆库 (Markdown Memory)
+	tab := f.filter // 0 = 工作区 (Main + Events + Side Chats), 1 = 记忆库 (L0/L1/L2 Markdown)
 	if tab < 0 || tab > 1 {
 		tab = 0
 	}
 
 	ui.Column(c.Key("ws-root")).Gap(12).Children(func() {
-		// Top segmented switcher: 工作区 | 记忆库
 		if next, changed := segSeed(c, "ws-tabs", theme.Seed(theme.SeedIris), tab,
 			s.tr("工作区与旁聊", "Workspace"),
 			s.tr("本地记忆库", "Memory"),
 		); changed {
+			f.clearMemoryEditorLock(s)
 			f.filter = next
 			f.selected = ""
 		}
@@ -57,7 +57,7 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 	inMain := s.isMainSession()
 	now := s.data.Now()
 
-	// 1. PROMINENT HERO CARD: 主工作区 · 默认主聊 (visibly larger & richer than side chats)
+	// 1. PROMINENT HERO CARD: 主工作区 · 默认主聊
 	heroBg := seed.Container.Alpha(0.55)
 	heroBorder := seed.Primary.Alpha(0.28)
 	if inMain {
@@ -91,13 +91,12 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 						ui.Text(c, badgeText).FontSize(10).FontWeight(700).TextColor(badgeFg).SingleLine()
 					})
 				})
-				ui.Text(c, s.tr("永续连续对话 · 长期记忆与工具互通", "Continuous thread · Full long-term memory")).
+				ui.Text(c, s.tr("永续连续对话 · L0/L1/L2 分层上下文", "Continuous thread · L0/L1/L2 context")).
 					FontSize(11).TextColor(seed.OnContainer.Alpha(0.78)).SingleLine()
 			})
 		})
 
-		// Latest preview inside Main Workspace
-		preview := s.tr("日常都在这里聊，所有偏好与进展自动沉淀。", "Your everyday lifeline — preferences and context live here.")
+		preview := s.tr("日常都在这里聊，压缩与旁聊收尾时自动沉淀到对应事项。", "Your everyday lifeline — distilled into events cleanly at boundaries.")
 		if mainRec != nil && strings.TrimSpace(mainRec.Preview) != "" {
 			preview = mainRec.Preview
 		}
@@ -105,11 +104,9 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 			ui.Text(c, preview).FontSize(12).TextColor(theme.Ink2).LineHeight(1.42)
 		})
 
-		// Workspace summary strip + quick memory / folder actions
-		memCount := len(memSum.Projects) + len(memSum.Areas) + len(memSum.Daily) + 2
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			stats := fmt.Sprintf(s.tr("%d 项目 · %d 记忆 · %d 旁聊", "%d projects · %d memories · %d side"),
-				len(memSum.Projects), memCount, len(sides))
+			stats := fmt.Sprintf(s.tr("%d 事项 · %d 日志 · %d 旁聊", "%d events · %d daily · %d side"),
+				len(memSum.Events), len(memSum.Daily), len(sides))
 			ui.Text(c, stats).FontSize(10.5).FontWeight(600).TextColor(seed.OnContainer.Alpha(0.75)).Grow(1).SingleLine()
 			memBtn := ui.Box(c.Key("ws-open-mem")).Padding(4, 9).Radius(999).Background(theme.Elevated).
 				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("看记忆", "Memory")).Shrink(0)
@@ -126,24 +123,24 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 		s.switchSession(mainSessionID)
 	}
 
-	// 2. SCOPED PROJECTS inside the same unified workspace
-	ui.Column(c.Key("ws-projects")).Gap(6).Children(func() {
+	// 2. ACTIVE EVENTS (L0/L1/L2 ongoing topics inside the unified workspace)
+	ui.Column(c.Key("ws-events")).Gap(6).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			lab(c, s.tr("项目空间", "PROJECTS")).Grow(1)
-			addingProj := f.fields["add_proj"] == "1"
+			lab(c, s.tr("活跃事项 · EVENTS", "ACTIVE EVENTS")).Grow(1)
+			addingEv := f.fields["add_proj"] == "1"
 			addBtn := ui.Box(c.Key("ws-add-proj-toggle")).Padding(3, 8).Radius(999).Background(theme.Paper2).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("新建项目", "New project")).Shrink(0)
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("新建事项", "New event")).Shrink(0)
 			if addBtn.Hovered() {
 				addBtn.Background(theme.Ink.Alpha(0.1))
 			}
-			lbl := s.tr("+ 项目", "+ Project")
-			if addingProj {
+			lbl := s.tr("+ 事项", "+ Event")
+			if addingEv {
 				lbl = s.tr("取消", "Cancel")
 			}
 			if addBtn.Children(func() {
 				ui.Text(c, lbl).FontSize(10.5).FontWeight(700).TextColor(theme.Ink2).SingleLine()
 			}).Clicked() {
-				if addingProj {
+				if addingEv {
 					f.fields["add_proj"] = ""
 					f.draft = ""
 				} else {
@@ -154,32 +151,32 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 
 		if f.fields["add_proj"] == "1" {
 			ui.Row(c.Key("ws-new-proj-row")).Gap(6).AlignItems(ui.Center).Children(func() {
-				inp := f.input(c, "ws-proj-name", &f.draft, s.tr("输入项目名称，如 Q4发布…", "Project name…"), s.tr("项目名称", "Project name"))
+				inp := f.input(c, "ws-proj-name", &f.draft, s.tr("输入事项名称，如 Q4发布…", "Event name…"), s.tr("事项名称", "Event name"))
 				inp.Grow(1)
 				if btnEl(c, s.tr("创建", "Create"), btnPrimary, true).Clicked() || inp.Submitted() {
 					name := strings.TrimSpace(f.draft)
 					if name != "" && s.mem != nil {
-						if _, err := s.mem.CreateProject(name, ""); err != nil {
+						if _, err := s.mem.CreateEvent(name, ""); err != nil {
 							s.toast(err.Error())
 						} else {
 							f.draft = ""
 							f.fields["add_proj"] = ""
-							s.toast(s.tr("已创建项目空间：", "Created project: ") + name)
+							s.toast(s.tr("已创建事项：", "Created event: ") + name)
 						}
 					}
 				}
 			})
 		}
 
-		if len(memSum.Projects) == 0 {
+		if len(memSum.Events) == 0 {
 			ui.Box(c).Padding(8, 10).Radius(12).Background(theme.Paper2.Alpha(0.65)).Children(func() {
-				ui.Text(c, s.tr("暂无专项项目 · 点击「+ 项目」建立独立项目记忆切片", "No projects yet — click + Project to slice memory per project")).
+				ui.Text(c, s.tr("暂无活跃事项 · 点击「+ 事项」建立 L1 总览 + L2 笔记空间", "No active events yet — click + Event to organize ongoing work")).
 					FontSize(11).TextColor(theme.Ink3).LineHeight(1.38)
 			})
 		} else {
-			for i, p := range memSum.Projects {
-				proj := p
-				row := ui.Row(c.Key(fmt.Sprintf("ws-proj-%d-%s", i, proj.Name))).Padding(7, 10).Radius(12).Gap(8).
+			for i, ev := range memSum.Events {
+				item := ev
+				row := ui.Row(c.Key(fmt.Sprintf("ws-ev-%d-%s", i, item.Name))).Padding(7, 10).Radius(12).Gap(8).
 					AlignItems(ui.Center).Background(theme.Paper2.Alpha(0.55)).Cursor(ui.CursorPointer)
 				if row.Hovered() {
 					row.Background(theme.Paper2)
@@ -188,14 +185,14 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 				rowClicked := row.Children(func() {
 					ui.Icon(c, lucide.Folder()).FontSize(13).TextColor(seed.Primary).Shrink(0)
 					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, proj.Title).FontSize(12.5).FontWeight(650).TextColor(theme.Ink).SingleLine()
-						if proj.Preview != "" {
-							ui.Text(c, proj.Preview).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+						ui.Text(c, item.Title).FontSize(12.5).FontWeight(650).TextColor(theme.Ink).SingleLine()
+						if item.Preview != "" {
+							ui.Text(c, item.Preview).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
 						}
 					})
-					sb := ui.Box(c.Key("ws-proj-chat-"+proj.Name)).Padding(3, 8).Radius(999).Background(theme.Elevated).
+					sb := ui.Box(c.Key("ws-ev-chat-"+item.Name)).Padding(3, 8).Radius(999).Background(theme.Elevated).
 						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("开旁聊", "Side chat")).
-						Tooltip(s.tr("以此项目上下文开启旁聊", "Start a side chat for this project")).Shrink(0)
+						Tooltip(s.tr("绑定此事项开启旁聊", "Start a side chat bound to this event")).Shrink(0)
 					if sb.Hovered() {
 						sb.Background(seed.Container)
 					}
@@ -206,11 +203,10 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 					}
 				}).Clicked()
 				if launchSide {
-					s.startSideChat(proj.Title, proj.Name)
+					s.startSideChat(item.Title, item.Name)
 				} else if rowClicked {
 					f.filter = 1
-					f.selected = "project:" + proj.Name
-					f.loadMemoryEditor(s, "project", proj.Name)
+					f.openMemoryEditor(s, "event", item.Name)
 				}
 			}
 		}
@@ -234,7 +230,7 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 
 		if len(sides) == 0 {
 			ui.Box(c).Padding(10, 12).Radius(14).Background(theme.Paper2.Alpha(0.55)).Children(func() {
-				ui.Text(c, s.tr("旁聊用于临时深挖或专项实验，不污染主聊上下文，删掉也不丢已沉淀的长期记忆。", "Side chats isolate temporary deep-dives without cluttering Main Chat. Deleting one never erases saved memory.")).
+				ui.Text(c, s.tr("旁聊用于临时深挖或专项实验，不污染主聊上下文；删掉或点沉淀时自动保留要点。", "Side chats isolate temporary deep-dives without cluttering Main Chat. Key insights can be distilled into events.")).
 					FontSize(11).TextColor(theme.Ink3).LineHeight(1.42)
 			})
 		} else {
@@ -272,12 +268,11 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 							ui.Text(c, r.Preview).FontSize(11).TextColor(theme.Ink3).SingleLine()
 						}
 					})
-					// Hover / active quick actions: Promote to memory & Delete
 					showActions := row.Hovered() || active
 					if showActions {
 						pb := ui.Box(c.Key("ws-prom-"+r.ID)).Size(24, 24).Radius(12).
 							Cursor(ui.CursorPointer).Role(ui.RoleButton).
-							Label(s.tr("沉淀到记忆", "Save to memory")).Tooltip(s.tr("将要点沉淀到记忆库", "Promote highlights to memory")).Shrink(0)
+							Label(s.tr("沉淀到记忆", "Distill to memory")).Tooltip(s.tr("提炼要点并沉淀到事项/日志", "Distill highlights to event or daily log")).Shrink(0)
 						if pb.Hovered() {
 							pb.Background(theme.Elevated)
 						}
@@ -289,7 +284,7 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 
 						db := ui.Box(c.Key("ws-del-"+r.ID)).Size(24, 24).Radius(12).
 							Cursor(ui.CursorPointer).Role(ui.RoleButton).
-							Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(s.tr("删除此旁聊（不影响已沉淀记忆）", "Delete side chat (keeps saved memory)")).Shrink(0)
+							Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(s.tr("删除此旁聊（保留已沉淀记忆）", "Delete side chat (keeps saved memory)")).Shrink(0)
 						if db.Hovered() {
 							db.Background(theme.Elevated)
 						}
@@ -314,16 +309,31 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 	})
 }
 
-func (f *fragment) loadMemoryEditor(s *Shell, scope, name string) {
-	if s.mem == nil {
-		return
-	}
-	txt, _, err := s.mem.Read(scope, name)
-	if err == nil {
-		f.editX = txt
-	}
+func (f *fragment) openMemoryEditor(s *Shell, scope, name string) {
+	f.clearMemoryEditorLock(s)
+	f.selected = scope + ":" + name
 	f.fields["mem_scope"] = scope
 	f.fields["mem_name"] = name
+	if s.mem != nil {
+		txt, _, err := s.mem.Read(scope, name)
+		if err == nil {
+			f.editX = txt
+		}
+		if scope != "index" {
+			s.mem.SetEditing(scope, name, true)
+		}
+	}
+}
+
+func (f *fragment) clearMemoryEditorLock(s *Shell) {
+	if s.mem == nil || f.fields == nil {
+		return
+	}
+	sc := f.fields["mem_scope"]
+	nm := f.fields["mem_name"]
+	if sc != "" && sc != "index" {
+		s.mem.SetEditing(sc, nm, false)
+	}
 }
 
 func (f *fragment) workspaceMemoryTab(c *ui.Context) {
@@ -334,22 +344,22 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 	}
 	sum := s.mem.List()
 
-	// If editing/viewing a specific Markdown memory file, show clean inline editor.
 	if f.selected != "" {
 		scope := f.fields["mem_scope"]
 		name := f.fields["mem_name"]
-		title := "MEMORY.md"
+		readOnly := scope == "index"
+		title := "INDEX.md"
 		switch scope {
 		case "user":
-			title = "USER.md · " + s.tr("用户画像", "User Profile")
-		case "core":
-			title = "MEMORY.md · " + s.tr("核心索引", "Core Index")
-		case "project":
-			title = s.tr("项目记忆 · ", "Project · ") + name
+			title = "USER.md · " + s.tr("个人画像", "User Profile")
+		case "index":
+			title = "INDEX.md · " + s.tr("自动路由 (只读)", "Auto Index (Read-only)")
+		case "event":
+			title = s.tr("L1 总览 · ", "L1 Overview · ") + name
+		case "event_notes":
+			title = s.tr("L2 笔记 · ", "L2 Notes · ") + name
 		case "daily":
-			title = s.tr("每日日志 · ", "Daily Log · ") + name
-		case "area":
-			title = s.tr("领域记忆 · ", "Area · ") + name
+			title = s.tr("杂事日志 · ", "Daily Log · ") + name
 		}
 		ui.Column(c.Key("ws-mem-editor")).Gap(8).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -358,37 +368,65 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 				if back.Children(func() {
 					ui.Text(c, s.tr("← 返回", "← Back")).FontSize(11).FontWeight(700).TextColor(theme.Ink2).SingleLine()
 				}).Clicked() {
+					f.clearMemoryEditorLock(s)
 					f.selected = ""
 				}
-				ui.Text(c, title).FontSize(12.5).FontWeight(700).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
+				ui.Text(c, title).FontSize(12).FontWeight(700).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
 			})
-			ed := ui.TextInput(c.Key("ws-mem-txt"), &f.editX).Multiline(true).Height(280).
-				Padding(10, 12).Radius(14).Background(theme.Paper2).FontSize(12).TextColor(theme.Ink)
-			if ed.Changed() {
-				f.typedAt = s.data.Now()
-			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if btnEl(c, s.tr("保存修改", "Save"), btnPrimary, true).Clicked() {
-					if _, err := s.mem.Write(scope, name, f.editX); err != nil {
-						s.toast(err.Error())
-					} else {
-						s.toast(s.tr("记忆已保存到本地 Markdown", "Saved to local Markdown"))
-					}
+
+			// For Events, offer 1-click switch between L1 OVERVIEW.md and L2 notes.md!
+			if scope == "event" || scope == "event_notes" {
+				sel := 0
+				if scope == "event_notes" {
+					sel = 1
 				}
-				if scope == "project" && name != "" {
-					if btnEl(c, s.tr("归档项目", "Archive"), btnGhost, true).Clicked() {
-						if err := s.mem.ArchiveProject(name); err == nil {
-							f.selected = ""
-							s.toast(s.tr("已归档项目记忆", "Project archived"))
+				if next, changed := segSeed(c, "ws-ev-tier", theme.Seed(theme.SeedIris), sel,
+					s.tr("L1 总览 (OVERVIEW)", "L1 Overview"),
+					s.tr("L2 笔记 (notes)", "L2 Notes"),
+				); changed {
+					targetScope := "event"
+					if next == 1 {
+						targetScope = "event_notes"
+					}
+					f.openMemoryEditor(s, targetScope, name)
+				}
+			}
+
+			if readOnly {
+				ui.Box(c).Padding(10, 12).Radius(14).Background(theme.Paper2).Children(func() {
+					ui.Text(c, f.editX).FontSize(11.5).TextColor(theme.Ink2).LineHeight(1.45)
+				})
+				fine(c, s.tr("INDEX.md 由 Go 代码根据活跃事项自动维护，防止索引漂移。", "INDEX.md is deterministically maintained by Go to prevent drift."))
+			} else {
+				ed := ui.TextInput(c.Key("ws-mem-txt"), &f.editX).Multiline(true).Height(260).
+					Padding(10, 12).Radius(14).Background(theme.Paper2).FontSize(12).TextColor(theme.Ink)
+				if ed.Changed() {
+					f.typedAt = s.data.Now()
+				}
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if btnEl(c, s.tr("保存修改", "Save"), btnPrimary, true).Clicked() {
+						if _, err := s.mem.Write(scope, name, f.editX); err != nil {
+							s.toast(err.Error())
+						} else {
+							s.toast(s.tr("已保存到本地 Markdown", "Saved to local Markdown"))
 						}
 					}
-				}
-			})
+					if (scope == "event" || scope == "event_notes") && name != "" {
+						if btnEl(c, s.tr("归档事项", "Archive"), btnGhost, true).Clicked() {
+							f.clearMemoryEditorLock(s)
+							if err := s.mem.ArchiveEvent(name); err == nil {
+								f.selected = ""
+								s.toast(s.tr("已归档并自动更新 INDEX.md", "Archived & INDEX.md updated"))
+							}
+						}
+					}
+				})
+			}
 		})
 		return
 	}
 
-	// Overview of all local Markdown memory files
+	// Overview of L0 / L1 / L2 local Markdown files
 	ui.Column(c.Key("ws-mem-list")).Gap(8).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "~/.agent_lite/workspace").FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
@@ -423,27 +461,29 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 				})
 				ui.Icon(c, iconNext).FontSize(12).TextColor(theme.Ink3).Shrink(0)
 			}).Clicked() {
-				f.selected = scope + ":" + name
-				f.loadMemoryEditor(s, scope, name)
+				f.openMemoryEditor(s, scope, name)
 			}
 		}
 
-		lab(c, s.tr("L1 全局核心记忆", "L1 GLOBAL CORE"))
+		lab(c, s.tr("核心画像与自动路由", "CORE PROFILE & L0 INDEX"))
 		memItem("mem-user", "user", "", s.tr("用户画像 (USER.md)", "User Profile (USER.md)"),
-			firstNonEmpty(sum.User.Preview, s.tr("称呼、偏好与沟通风格", "Preferences and style")), lucide.Users())
-		memItem("mem-core", "core", "", s.tr("核心索引 (MEMORY.md)", "Core Index (MEMORY.md)"),
-			fmt.Sprintf(s.tr("%d 行 · %s", "%d lines · %s"), sum.Core.Lines, firstNonEmpty(sum.Core.Preview, s.tr("全局共识与项目路由", "Durable facts & router"))), lucide.BookOpen())
+			firstNonEmpty(sum.User.Preview, s.tr("跨事项稳定偏好（唯一常驻提示词）", "Stable cross-event preferences")), lucide.Users())
+		memItem("mem-index", "index", "", s.tr("事项路由 (INDEX.md · L0)", "Event Router (INDEX.md · L0)"),
+			fmt.Sprintf(s.tr("自动维护 · %d 个活跃事项", "Auto-maintained · %d active events"), len(sum.Events)), lucide.BookOpen())
 
-		if len(sum.Projects) > 0 {
-			lab(c, s.tr("L2 项目切片记忆", "L2 PROJECT MEMORY"))
-			for i, p := range sum.Projects {
-				memItem(fmt.Sprintf("mem-p-%d", i), "project", p.Name, p.Title,
-					firstNonEmpty(p.Preview, p.Name+".md"), lucide.Folder())
+		if len(sum.Events) > 0 {
+			lab(c, s.tr("L1/L2 活跃事项档案", "L1/L2 ACTIVE EVENTS"))
+			for i, ev := range sum.Events {
+				sub := firstNonEmpty(ev.Preview, ev.Name)
+				if ev.NotesLen > 0 {
+					sub = fmt.Sprintf("L1+L2 · %s", sub)
+				}
+				memItem(fmt.Sprintf("mem-ev-%d", i), "event", ev.Name, ev.Title, sub, lucide.Folder())
 			}
 		}
 
 		if len(sum.Daily) > 0 {
-			lab(c, s.tr("L3 每日流水日志", "L3 DAILY LOGS"))
+			lab(c, s.tr("杂事与压缩日志 (daily/)", "DAILY CATCH-ALL LOGS"))
 			limit := min(5, len(sum.Daily))
 			for i, d := range sum.Daily[:limit] {
 				memItem(fmt.Sprintf("mem-d-%d", i), "daily", d.Name, d.Name,

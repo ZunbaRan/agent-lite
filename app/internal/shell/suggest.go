@@ -664,14 +664,27 @@ func (s *Shell) localSuggestions(draft string) ([]suggestion, string) {
 	}
 
 	if q == "" {
-		if len(s.chat.msgs) > 0 {
-			s.contextualFollowUps(add)
-		}
 		seenApp := map[string]bool{}
-		for _, ch := range s.ranked {
-			appKey := strings.SplitN(ch.ID, ":", 2)[0]
+		addTracked := func(x suggestion) {
+			appKey := strings.SplitN(x.chip.ID, ":", 2)[0]
+			if appKey == "" {
+				appKey = x.seed
+			}
 			// Keep the 4 empty-state slots diverse: avoid showing two overlapping
 			// todo items (e.g. "查看未完成待办" + "待办清单") side-by-side.
+			if appKey == "todo" && seenApp[appKey] {
+				return
+			}
+			if appKey != "" {
+				seenApp[appKey] = true
+			}
+			add(x)
+		}
+		if len(s.chat.msgs) > 0 {
+			s.contextualFollowUps(addTracked)
+		}
+		for _, ch := range s.ranked {
+			appKey := strings.SplitN(ch.ID, ":", 2)[0]
 			if appKey == "todo" && seenApp[appKey] {
 				continue
 			}

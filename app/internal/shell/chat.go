@@ -201,10 +201,17 @@ func (s *Shell) send(text, origin string) {
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	go func() {
 		if err := s.backend.Prompt(ctx + langPrefix + scopePrefix + text); err != nil {
+			retryText := text
 			s.onMain(func() {
 				s.chat.running = false
 				s.liteFinishTurn()
-				s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
+				m := s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
+				m.actionL = s.tr("重试", "Retry")
+				m.action = func() {
+					if !s.chat.running {
+						s.send(retryText, "retry")
+					}
+				}
 			})
 		}
 	}()
@@ -335,7 +342,16 @@ func (s *Shell) applyEvent(e agent.Event) {
 		c.tool = s.tr("重试中：", "Retrying: ") + e.Text
 		s.litePushPhase(phaseTool, c.tool, "retry")
 	case agent.Error:
-		s.notice(e.Text, true)
+		m := s.notice(e.Text, true)
+		if uText, _ := s.latestTurnText(); uText != "" {
+			retryText := uText
+			m.actionL = s.tr("重试", "Retry")
+			m.action = func() {
+				if !s.chat.running {
+					s.send(retryText, "retry")
+				}
+			}
+		}
 	case agent.TurnDone:
 		wasProactive := s.pro.activeTurn
 		s.pro.activeTurn = false

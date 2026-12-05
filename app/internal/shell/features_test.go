@@ -580,3 +580,46 @@ func TestV031_LocalizationIntentGuardAndTidyLayout(t *testing.T) {
 		t.Errorf("builtin:workspace X = %d, want Column 0 (%d)", frames["ws"].X, a.right-cardGap-tidyW)
 	}
 }
+
+func TestV040_A11yMemoryRowsCompareWidthAndRetryNotice(t *testing.T) {
+	e := newEnv(t)
+
+	// 1. Workspace Local Memory list rows expose semantic RoleButton + Label so
+	// VoiceOver and keyboard/AX clicks open USER.md directly.
+	wf := e.s.openFragment("builtin:workspace", nil, "user")
+	wt := ui.NewTester(wf.view, 324, 620)
+	settle(wt)
+	if err := wt.Click("本地记忆库"); err != nil {
+		t.Fatalf("click 本地记忆库: %v", err)
+	}
+	wt.Frame()
+	if err := wt.Click("用户画像 (USER.md)"); err != nil {
+		t.Fatalf("expected USER.md row to be clickable AXButton: %v", err)
+	}
+	wt.Frame()
+	if wf.selected != "user:" {
+		t.Fatalf("expected USER.md editor opened, got selected=%q", wf.selected)
+	}
+
+	// 2. Compare cards auto-widen to >= 480px (560px for 4+ columns).
+	cd := &card.Card{
+		Title: "Obsidian vs Notion",
+		Blocks: []card.Block{{
+			Type:    "compare",
+			Compare: &card.CompareSpec{Headers: []string{"维度", "Obsidian", "Notion", "结论"}, Rows: [][]string{{"存储", "本地", "云端", "按需"}}},
+		}},
+	}
+	pf := &fragment{s: e.s, id: "card:1", pinnedCard: cd}
+	w, _ := e.s.naturalCardSize(pf, rect{X: 0, Y: 0, Width: 1440, Height: 900})
+	if w < 560 {
+		t.Fatalf("4-col compare card width = %d, want >= 560", w)
+	}
+
+	// 3. Agent error notice attaches a 1-click Retry button when a prior user prompt exists.
+	e.s.addMsg(&message{role: roleUser, text: "重新查一下报价", done: true})
+	e.s.applyEvent(agent.Event{Kind: agent.Error, Text: "network timeout"})
+	last := e.s.chat.msgs[len(e.s.chat.msgs)-1]
+	if last.role != roleNotice || last.action == nil || last.actionL != "重试" {
+		t.Fatalf("expected error notice with 重试 action, got role=%v actionL=%q hasAction=%v", last.role, last.actionL, last.action != nil)
+	}
+}

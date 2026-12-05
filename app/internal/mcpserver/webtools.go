@@ -20,7 +20,24 @@ const (
 	maxWebOutputRunes      = 14000
 	defaultWebSearchCount  = 5
 	maxWebSearchCount      = 20
+	webCacheTTL            = 5 * time.Minute
+	webCacheMaxEntries     = 32
 )
+
+type webCacheEntry struct {
+	text    string
+	meta    map[string]any
+	expires time.Time
+}
+
+var sharedWebClient = &http.Client{
+	Timeout: 25 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
 
 // SetWebSearch configures the API key provider for DeepSeek's standalone
 // /v1/tools/search and /v1/tools/fetch endpoints (zero pi-go changes required).
@@ -126,7 +143,48 @@ func (s *Server) webHTTPClient() *http.Client {
 	if s.webClient != nil {
 		return s.webClient
 	}
-	return &http.Client{Timeout: 25 * time.Second}
+	return sharedWebClient
+}
+
+func (s *Server) webCacheGet(key string) (string, map[string]any, bool) {
+	if s.webBaseURL != "" {
+		// Bypass cache in unit tests with mock baseURL unless explicitly testing same endpoint.
+		return "", nil, false
+	}
+	s.webCacheMu.Lock()
+	defer s.webCacheMu.Unlock()
+	if s.webCache == nil {
+		return "", nil, false
+	}
+	e, ok := s.webCache[key]
+	if !ok || time.Now().After(e.expires) {
+		delete(s.webCache, key)
+		return "", nil, false
+	}
+	return e.text, e.meta, true
+}
+
+func (s *Server) webCachePut(key, text string, meta map[string]any) {
+	if s.webBaseURL != "" {
+		return
+	}
+	s.webCacheMu.Lock()
+	defer s.webCacheMu.Unlock()
+	if s.webCache == nil {
+		s.webCache = make(map[string]webCacheEntry, webCacheMaxEntries)
+	}
+	now := time.Now()
+	if len(s.webCache) >= webCacheMaxEntries {
+		for k, v := range s.webCache {
+			if now.After(v.expires) || len(s.webCache) >= webCacheMaxEntries {
+				delete(s.webCache, k)
+				if len(s.webCache) <= webCacheMaxEntries/2 {
+					break
+				}
+			}
+		}
+	}
+	s.webCache[key] = webCacheEntry{text: text, meta: meta, expires: now.Add(webCacheTTL)}
 }
 
 func (s *Server) runWebSearch(ctx context.Context, apiKey string, in webSearchIn, query string) (*Result, any, error) {
@@ -137,6 +195,10 @@ func (s *Server) runWebSearch(ctx context.Context, apiKey string, in webSearchIn
 	}
 	if count > maxWebSearchCount {
 		count = maxWebSearchCount
+	}
+	cacheKey := fmt.Sprintf("s:%s|%d|%v", strings.ToLower(query), count, in.NeedContent)
+	if txt, meta, ok := s.webCacheGet(cacheKey); ok {
+		return textResult(txt, meta)
 	}
 	reqBody := dsSearchRequest{
 		Query:       query,
@@ -209,12 +271,14 @@ func (s *Server) runWebSearch(ctx context.Context, apiKey string, in webSearchIn
 		})
 	}
 	out := truncateRunesWithEllipsis(strings.TrimSpace(sb.String()), maxWebOutputRunes)
-	return textResult(out, map[string]any{
+	meta := map[string]any{
 		"mode":    "search",
 		"query":   query,
 		"count":   len(parsed.Results),
 		"results": compact,
-	})
+	}
+	s.webCachePut(cacheKey, out, meta)
+	return textResult(out, meta)
 }
 
 func (s *Server) runWebFetch(ctx context.Context, apiKey, rawURL string) (*Result, any, error) {
@@ -229,6 +293,10 @@ func (s *Server) runWebFetch(ctx context.Context, apiKey, rawURL string) (*Resul
 		return fail("url must not contain embedded credentials")
 	}
 
+	cacheKey := "f:" + rawURL
+	if txt, meta, ok := s.webCacheGet(cacheKey); ok {
+		return textResult(txt, meta)
+	}
 	rawResp, err := s.postDeepSeekTool(ctx, apiKey, "/v1/tools/fetch", dsFetchRequest{URL: rawURL})
 	if err != nil {
 		return fail("web fetch failed: %v", err)
@@ -249,11 +317,13 @@ func (s *Server) runWebFetch(ctx context.Context, apiKey, rawURL string) (*Resul
 	fmt.Fprintf(&sb, "URL: %s\n\n", rawURL)
 	sb.WriteString(content)
 	out := truncateRunesWithEllipsis(strings.TrimSpace(sb.String()), maxWebOutputRunes)
-	return textResult(out, map[string]any{
+	meta := map[string]any{
 		"mode":  "fetch",
 		"url":   rawURL,
 		"title": title,
-	})
+	}
+	s.webCachePut(cacheKey, out, meta)
+	return textResult(out, meta)
 }
 
 func (s *Server) postDeepSeekTool(ctx context.Context, apiKey, path string, payload any) ([]byte, error) {
@@ -261,32 +331,47 @@ func (s *Server) postDeepSeekTool(ctx context.Context, apiKey, path string, payl
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.webEndpoint(path), bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Content-Type", "application/json")
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(350 * time.Millisecond):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.webEndpoint(path), bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
 
-	resp, err := s.webHTTPClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// Cap response read to 2 MiB to prevent unbounded memory use.
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp, err := s.webHTTPClient().Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		// Cap response read to 2 MiB to prevent unbounded memory use.
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return respBytes, nil
+		}
 		msg := extractAPIError(respBytes)
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
 		}
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
+			return nil, lastErr
+		}
 	}
-	return respBytes, nil
+	return nil, lastErr
 }
 
 func extractAPIError(body []byte) string {

@@ -145,6 +145,8 @@ type Server struct {
 	webAPIKey      func() string
 	webBaseURL     string
 	webClient      *http.Client
+	webCacheMu     sync.Mutex
+	webCache       map[string]webCacheEntry
 	memStore       *memory.Store
 }
 

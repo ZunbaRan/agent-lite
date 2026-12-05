@@ -85,23 +85,38 @@ func appWindows() ([]rect, []string) {
 // moving, a hint says what happened: "2 cards made room for Safari".
 func (s *Shell) watchApps() {
 	go func() {
-		tick := time.NewTicker(250 * time.Millisecond)
-		defer tick.Stop()
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
 		var last string
 		moved, by := 0, ""
-		for range tick.C {
+		for range timer.C {
+			if s.quitting {
+				return
+			}
+			// Fast off-main-thread check: when not in bottom-layer Tidy+MakeRoom,
+			// avoid waking the main UI thread at all (0% idle CPU).
+			st := s.settings.get()
+			if st.Arrange != "tidy" || !st.MakeRoom || st.CardsLayer != "bottom" {
+				if last != "" {
+					last, moved = "", 0
+					s.panel.Update(func() { s.frags.apps = nil; s.arrange() })
+				}
+				timer.Reset(time.Second)
+				continue
+			}
 			var active bool
 			s.panel.Update(func() {
-				st := s.settings.get()
-				active = len(s.frags.open) > 0 && st.Arrange == "tidy" && st.MakeRoom && s.bottomLayer()
+				active = len(s.frags.open) > 0 && s.bottomLayer()
 			})
 			if !active {
 				if last != "" {
 					last, moved = "", 0
 					s.panel.Update(func() { s.frags.apps = nil; s.arrange() })
 				}
+				timer.Reset(750 * time.Millisecond)
 				continue
 			}
+			timer.Reset(250 * time.Millisecond)
 			apps, names := appWindows()
 			sig := fmt.Sprint(apps)
 			if sig == last {

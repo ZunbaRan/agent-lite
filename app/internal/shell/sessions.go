@@ -681,17 +681,26 @@ func (s *Shell) promoteSideChatToMemory(id string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			existingOV := ""
+			existingNotesTail := ""
 			if rCopy.Project != "" {
 				existingOV, _, _ = s.mem.Read("event", rCopy.Project)
+				if rawNotes, _, err := s.mem.Read("event_notes", rCopy.Project); err == nil {
+					if rs := []rune(strings.TrimSpace(rawNotes)); len(rs) > 700 {
+						existingNotesTail = string(rs[len(rs)-700:])
+					} else {
+						existingNotesTail = strings.TrimSpace(rawNotes)
+					}
+				}
 			}
 			plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
-				SourceLabel:      "旁聊沉淀 · " + rCopy.Title,
-				BoundEvent:       rCopy.Project,
-				ExistingOverview: existingOV,
-				AllowNewEvent:    true,
-				ActiveIndex:      s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
-				UserProfile:      s.mem.StaticUserPrompt(),
-				Transcript:       transcript,
+				SourceLabel:       "旁聊沉淀 · " + rCopy.Title,
+				BoundEvent:        rCopy.Project,
+				ExistingOverview:  existingOV,
+				ExistingNotesTail: existingNotesTail,
+				AllowNewEvent:     true,
+				ActiveIndex:       s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
+				UserProfile:       s.mem.StaticUserPrompt(),
+				Transcript:        transcript,
 			})
 			if err == nil {
 				allowMerge := existingOV != "" && memory.SanitizeSlug(plan.EventSlug) == rCopy.Project

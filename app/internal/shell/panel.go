@@ -351,10 +351,14 @@ func (s *Shell) sideChatBanner(c *ui.Context) {
 		Background(seed.Container.Alpha(0.7)).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary).Shrink(0)
 		label := s.tr("旁聊 · ", "Side · ") + rec.Title
+		tip := ""
 		if rec.Project != "" {
-			label += "  #" + rec.Project
+			tip = s.tr("已关联事项：", "Linked event: ") + rec.Project
 		}
-		ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(seed.OnContainer).Grow(1).MinWidth(0).SingleLine()
+		txt := ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(seed.OnContainer).Grow(1).MinWidth(0).SingleLine()
+		if tip != "" {
+			txt.Tooltip(tip)
+		}
 		back := ui.Box(c.Key("side-back-main")).Padding(3, 8).Radius(999).Background(theme.Elevated).
 			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("回到主工作区", "Back to Main")).Shrink(0)
 		if back.Hovered() {
@@ -1003,10 +1007,10 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 				ui.Box(c.Key("tabwrap")).Margin(0, 0, 9, 0).Children(func() { tabKey(c) })
 			}
 			if s.chat.running {
-				if sendButton(c, "Stop", iconStop, false, 38) {
+				if sendButton(c, s.tr("停止", "Stop"), iconStop, false, 38) {
 					s.stop()
 				}
-			} else if sendButton(c, "Send", iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.attached == "" && s.chat.sel < 0, 38) {
+			} else if sendButton(c, s.tr("发送", "Send"), iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.attached == "" && s.chat.sel < 0, 38) {
 				s.enterPressed()
 			}
 		})
@@ -1053,11 +1057,12 @@ func eventApp(text string) string {
 // sendButton is the composer's round button: ink with an arrow, blue and
 // tilted on hover, tomato with a square while the agent runs.
 func sendButton(c *ui.Context, label string, icon *ui.SVG, disabled bool, size float32) bool {
-	b := ui.Box(c.Key(label)).Size(size, size).Radius(size / 2).Label(label).Tooltip(label)
+	isStop := label == "Stop" || label == "停止"
+	b := ui.Box(c.Key(label)).Size(size, size).Radius(size / 2).Label(label).Tooltip(label).Role(ui.RoleButton)
 	bg, fg := theme.Ink, theme.White
 	pose := ui.Pose{}
 	switch {
-	case label == "Stop":
+	case isStop:
 		bg, fg = theme.Tomato, theme.Ink
 		b.Cursor(ui.CursorPointer)
 	case disabled:
@@ -1073,7 +1078,7 @@ func sendButton(c *ui.Context, label string, icon *ui.SVG, disabled bool, size f
 	}
 	b.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 500))
 	px := float32(16)
-	if label == "Stop" {
+	if isStop {
 		px = 12
 	}
 	clicked := b.Background(bg).Children(func() {

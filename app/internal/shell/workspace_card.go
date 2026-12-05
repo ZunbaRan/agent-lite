@@ -177,10 +177,14 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 			for i, ev := range memSum.Events {
 				item := ev
 				row := ui.Row(c.Key(fmt.Sprintf("ws-ev-%d-%s", i, item.Name))).Padding(7, 10).Radius(12).Gap(8).
-					AlignItems(ui.Center).Background(theme.Paper2.Alpha(0.55)).Cursor(ui.CursorPointer)
+					AlignItems(ui.Center).Background(theme.Paper2.Alpha(0.55)).Cursor(ui.CursorPointer).
+					Role(ui.RoleButton).Label(item.Title)
+				evPose := ui.Pose{}
 				if row.Hovered() {
 					row.Background(theme.Paper2)
+					evPose = ui.Pose{X: 2}
 				}
+				row.AnimatePose(evPose, snap)
 				var launchSide bool
 				rowClicked := row.Children(func() {
 					ui.Icon(c, lucide.Folder()).FontSize(13).TextColor(seed.Primary).Shrink(0)
@@ -243,13 +247,16 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 				r := rec
 				active := s.sess.activeID == r.ID
 				row := ui.Column(c.Key(fmt.Sprintf("ws-side-%d-%s", i, r.ID))).Padding(9, 10).Radius(14).Gap(5).
-					Cursor(ui.CursorPointer)
+					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(r.Title)
+				sidePose := ui.Pose{}
 				if active {
 					row.Background(theme.Seed(theme.SeedTeal).Container.Alpha(0.85)).
 						Border(1.2, theme.Seed(theme.SeedTeal).Primary.Alpha(0.55))
 				} else if row.Hovered() {
 					row.Background(theme.Paper2)
+					sidePose = ui.Pose{X: 2}
 				}
+				row.AnimatePose(sidePose, snap)
 				var doPromote, doDelete bool
 				clicked := row.Children(func() {
 					// Line 1: status dot + FULL readable side chat title + compact action buttons
@@ -377,7 +384,9 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 		case "daily":
 			title = s.tr("杂事日志 · ", "Daily Log · ") + name
 		}
-		ui.Column(c.Key("ws-mem-editor")).Gap(8).Children(func() {
+		edCol := ui.Column(c.Key("ws-mem-editor")).Gap(8)
+		s.enter(c, edCol, "ws:ed:"+f.selected, poseFadeUp, ui.Pose{}, curve(curveOut, 240))
+		edCol.Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				back := ui.Box(c.Key("ws-mem-back")).Padding(4, 9).Radius(999).Background(theme.Paper2).
 					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("返回", "Back")).Shrink(0)
@@ -464,10 +473,14 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 
 		memItem := func(key, scope, name, label, sub string, icon *ui.SVG) {
 			r := ui.Row(c.Key(key)).Padding(9, 10).Radius(13).Gap(9).AlignItems(ui.Center).
-				Background(theme.Paper2.Alpha(0.6)).Cursor(ui.CursorPointer)
+				Background(theme.Paper2.Alpha(0.6)).Cursor(ui.CursorPointer).
+				Role(ui.RoleButton).Label(label)
+			to := ui.Pose{}
 			if r.Hovered() {
 				r.Background(theme.Paper2)
+				to = ui.Pose{X: 2.5}
 			}
+			r.AnimatePose(to, snap)
 			if r.Children(func() {
 				ui.Icon(c, icon).FontSize(14).TextColor(theme.Seed(theme.SeedIris).Primary).Shrink(0)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {

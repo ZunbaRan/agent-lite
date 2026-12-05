@@ -978,7 +978,7 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 			if s.chat.focusIn {
 				ghostOver(c, s.chat.input, ghost, 15, 2)
 			}
-			in = ui.TextInput(c.Key("input"), &s.chat.input).Bind(&s.lite.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label("Ask Agent Lite").
+			in = ui.TextInput(c.Key("input"), &s.chat.input).Bind(&s.lite.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label(s.tr("向 Agent Lite 提问", "Ask Agent Lite")).
 				FontSize(15).Padding(8, 2).MinHeight(38).Background(ui.Transparent).Border(0, ui.Transparent).Fill()
 		})
 		s.trackFocus(in)
@@ -990,14 +990,14 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 		if ghost != "" && s.chat.focusIn {
 			tabKey(c)
 		}
-		if iconBtn(c, "expand", "Open in Panel mode, with the full chat", iconExpand, iconStyle{size: 34, fg: theme.Ink, hover: theme.Paper2, iconPx: 15}) {
+		if iconBtn(c, "expand", s.tr("展开完整对话面板", "Open in Panel mode, with the full chat"), iconExpand, iconStyle{size: 34, fg: theme.Ink, hover: theme.Paper2, iconPx: 15}) {
 			s.liteToPanel()
 		}
 		if s.chat.running {
-			if sendButton(c, "Stop", iconStop, false, 44) {
+			if sendButton(c, s.tr("停止", "Stop"), iconStop, false, 44) {
 				s.stop()
 			}
-		} else if in.Submitted() || sendButton(c, "Send", iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.sel < 0, 44) {
+		} else if in.Submitted() || sendButton(c, s.tr("发送", "Send"), iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.sel < 0, 44) {
 			s.enterPressed()
 		}
 		if live {

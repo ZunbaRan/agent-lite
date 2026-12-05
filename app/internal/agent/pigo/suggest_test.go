@@ -47,3 +47,23 @@ func TestStripInternalDirectives_ProactiveHookAndMultilineContext(t *testing.T) 
 		t.Fatalf("normal user prompt corrupted: got %q", got)
 	}
 }
+
+func TestParseNextSuggestions_SuppressesDuplicateGhost(t *testing.T) {
+	dupRaw := `{"ghost":"把分享会准备事项加入待办清单","items":[{"prompt":"把分享会准备事项列成待办并排优先级","tag":"待办","app":"todo"},{"prompt":"设一个 25 分钟专注计时","tag":"计时","app":"timer"}]}`
+	res, err := parseNextSuggestions(dupRaw)
+	if err != nil {
+		t.Fatalf("parseNextSuggestions dup: %v", err)
+	}
+	if res.Ghost != "" {
+		t.Fatalf("expected redundant ghost to be suppressed, got %q", res.Ghost)
+	}
+
+	distinctRaw := `{"ghost":"帮我顺手查一下下周北京天气","items":[{"prompt":"把分享会准备事项列成待办","tag":"待办","app":"todo"},{"prompt":"设一个 25 分钟专注计时","tag":"计时","app":"timer"}]}`
+	res2, err := parseNextSuggestions(distinctRaw)
+	if err != nil {
+		t.Fatalf("parseNextSuggestions distinct: %v", err)
+	}
+	if res2.Ghost != "帮我顺手查一下下周北京天气" {
+		t.Fatalf("expected distinct ghost preserved, got %q", res2.Ghost)
+	}
+}

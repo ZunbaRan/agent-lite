@@ -60,35 +60,10 @@ type uiControlIn struct {
 	Setting string `json:"setting,omitempty"`
 	Value   string `json:"value,omitempty"`
 }
-// showCardSchema is a concise, forgiving JSON Schema (~1.4KB vs 4.4KB reflected)
+// showCardSchema is a minified, forgiving JSON Schema (~1.0KB vs 4.4KB reflected)
 // without additionalProperties:false so card.ParseFlexible can auto-heal weak-model
 // aliases and structural slips instead of wasting retry round-trips.
-var showCardSchema = json.RawMessage(`{
-  "type": "object",
-  "required": ["card"],
-  "properties": {
-    "card": {
-      "type": "object",
-      "required": ["title"],
-      "properties": {
-        "title": {"type": "string"},
-        "tone": {"type": "string", "description": "V6 Seed: slate|moss|iris|terracotta|ochre|teal|rose"},
-        "width": {"type": "integer", "description": "optional px; omit for mobile 376px, or 480-620 for wide split-PC tables/charts"},
-        "pinnable": {"type": "boolean"},
-        "blocks": {
-          "type": "array",
-          "description": "1-4 blocks (max 5). type: markdown{text} | list{items:[{title,meta?}]} | kv{pairs:[[k,v]]} | kpi_grid{kpis:[{label,value,delta?,tone?:ok|warn|danger|neutral}] (<=4)} | chart{chart:{kind:bar|line|area|donut,labels:[],series:[{name?,values:[]}],unit?}} | compare{compare:{headers:[] (<=5),rows:[[]],highlight_col?}} | timeline{steps:[{time?,title,detail?,status?:done|active|pending}]} | tabs{tabs:[{label,text?,items?,pairs?}]} | checklist{checks:[{label,done?,meta?}]} | simulator{sim:{label,unit?,min,max,step?,default,output_label,output_unit?,formula?:linear|percent|compound,base?,factor?}}",
-          "items": {"type": "object"}
-        },
-        "actions": {
-          "type": "array",
-          "description": "1-4 buttons: {id?,label,kind:copy|open|ask|fill,value?(for copy),target?(open cap ID),prompt?(for ask|fill)}",
-          "items": {"type": "object"}
-        }
-      }
-    }
-  }
-}`)
+var showCardSchema = json.RawMessage(`{"type":"object","required":["card"],"properties":{"card":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"tone":{"type":"string","description":"slate|moss|iris|terracotta|ochre|teal|rose"},"width":{"type":"integer","description":"optional px (480-620 for wide tables/charts)"},"pinnable":{"type":"boolean"},"blocks":{"type":"array","description":"1-4 blocks: markdown{text}|list{items:[{title,meta?}]}|kv{pairs:[[k,v]]}|kpi_grid{kpis:[{label,value,delta?,tone?:ok|warn|danger|neutral}]}|chart{chart:{kind:bar|line|area|donut,labels:[],series:[{name?,values:[]}],unit?}}|compare{compare:{headers:[],rows:[[]],highlight_col?}}|timeline{steps:[{time?,title,detail?,status?:done|active|pending}]}|tabs{tabs:[{label,text?,items?,pairs?}]}|checklist{checks:[{label,done?,meta?}]}|simulator{sim:{label,unit?,min,max,step?,default,output_label,output_unit?,formula?:linear|percent|compound,base?,factor?}}","items":{"type":"object"}},"actions":{"type":"array","description":"1-4 buttons: {id?,label,kind:copy|open|ask|fill,value?,target?,prompt?}","items":{"type":"object"}}}}}}`)
 
 func (s *Server) addUITools() {
 	addUI(s, "show_chips", "Optional: attach 1-3 capability chips. Call BEFORE your final text reply (batch with tools), never after.",

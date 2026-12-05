@@ -94,6 +94,18 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 	if f.pinnedCard != nil {
 		if f.pinnedCard.Width > 0 {
 			w = clamp(f.pinnedCard.Width, 320, maxW)
+		} else {
+			// Give comparison tables generous breathing room so titles & columns don't truncate.
+			for _, b := range f.pinnedCard.Blocks {
+				if b.Type == "compare" && b.Compare != nil {
+					want := 480
+					if len(b.Compare.Headers) >= 4 {
+						want = 560
+					}
+					w = clamp(want, w, maxW)
+					break
+				}
+			}
 		}
 		if f.measuredH > 0 {
 			h = clamp(f.measuredH, 240, maxH)
@@ -473,7 +485,7 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 				boardTip = s.tr("合体展开为完整系统控制台", "Open full System Console")
 			}
 			b := ui.Box(c.Key("bp")).Padding(3, 10).MinHeight(26).Radius(10).Background(seed.Container).
-				Cursor(ui.CursorPointer).Label("Assemble " + bp.Title).Tooltip(boardTip).Shrink(0)
+				Cursor(ui.CursorPointer).Label(s.tr("展开 "+boardLabel, "Assemble "+bp.Title)).Tooltip(boardTip).Shrink(0)
 			fg := seed.OnContainer
 			if b.Hovered() {
 				b.Background(seed.Primary).Radius(999)
@@ -485,7 +497,7 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 				s.AssembleBoardFocused(bp.ID, f.id)
 			}
 		}
-		if iconBtn(c, "close", "Close "+f.title(), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}) {
+		if iconBtn(c, "close", s.tr("关闭 "+f.title(), "Close "+f.title()), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}) {
 			s.closeFragment(f, "user")
 		}
 	})
@@ -496,7 +508,7 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 // across the entire drag even when the cursor leaves the corner box).
 func (f *fragment) resizeGrip(c *ui.Context) {
 	g := ui.Box(c.Key("resize")).Absolute().Right(0).Bottom(0).Size(26, 26).Padding(0, 4, 4, 0).
-		Label("Resize " + f.title()).Role(ui.RoleButton).Cursor(ui.CursorResizeNWSE).Opacity(0.7)
+		Label(f.s.tr("调整大小 "+f.title(), "Resize "+f.title())).Role(ui.RoleButton).Cursor(ui.CursorResizeNWSE).Opacity(0.7)
 	dx, dy, held := g.Dragged()
 	if g.Hovered() || held {
 		g.Opacity(1)

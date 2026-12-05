@@ -445,7 +445,11 @@ func (s *Store) Append(scope, name, note string) (string, error) {
 	}
 	var entryLine string
 	if norm == "daily" || norm == "event_notes" {
-		if strings.Contains(note, "\n") {
+		if strings.HasPrefix(note, "#") {
+			// Caller/model already formatted a Markdown heading (e.g. "### 2026-12-05 20:29 · ...");
+			// avoid nesting a duplicate bare "### YYYY-MM-DD HH:MM" heading above it.
+			entryLine = "\n" + note + "\n"
+		} else if strings.Contains(note, "\n") {
 			entryLine = fmt.Sprintf("\n### %s\n%s\n", ts, note)
 		} else {
 			clean := strings.TrimPrefix(strings.TrimPrefix(note, "- "), "* ")
@@ -461,15 +465,10 @@ func (s *Store) Append(scope, name, note string) (string, error) {
 	if !strings.HasSuffix(existing, "\n") {
 		existing += "\n"
 	}
-	// Short-window deduplication: if the tail of the file already contains the
-	// same core note text (e.g. live tool append followed by boundary distill),
-	// skip appending a duplicate entry.
-	if tail := existing; len(tail) > 900 {
-		tail = tail[len(tail)-900:]
-		if strings.Contains(tail, note) {
-			return p, nil
-		}
-	} else if strings.Contains(existing, note) {
+	// Short-window & semantic-overlap deduplication: if the tail of the file
+	// already captures the same note (e.g. model appended during chat followed
+	// by manual/boundary promotion), skip appending a redundant duplicate.
+	if isDuplicateRecentNote(existing, note) {
 		return p, nil
 	}
 	if err := writeAtomic(p, []byte(existing+entryLine)); err != nil {
@@ -479,6 +478,93 @@ func (s *Store) Append(scope, name, note string) (string, error) {
 		_ = s.rebuildIndexLocked()
 	}
 	return p, nil
+}
+
+// isDuplicateRecentNote detects both verbatim and lightly-rephrased duplicate
+// notes against the recent tail of notes.md / daily logs (using CJK bigrams +
+// alphanumeric tokens so live-chat appends + boundary distill never double-log).
+func isDuplicateRecentNote(existing, note string) bool {
+	note = strings.TrimSpace(note)
+	if note == "" || strings.TrimSpace(existing) == "" {
+		return false
+	}
+	// Strip the file's top H1 title line ("# <slug> · 过程笔记") so a brand-new
+	// empty notes.md header never falsely triggers duplicate suppression.
+	body := strings.TrimSpace(existing)
+	if strings.HasPrefix(body, "# ") {
+		if nl := strings.IndexByte(body, '\n'); nl >= 0 {
+			body = strings.TrimSpace(body[nl+1:])
+		} else {
+			body = ""
+		}
+	}
+	if body == "" {
+		return false
+	}
+	tail := body
+	if len(tail) > 1600 {
+		tail = tail[len(tail)-1600:]
+	}
+	if strings.Contains(tail, note) {
+		return true
+	}
+	// Compare against the most recent entry section (after last "### " if present).
+	recent := tail
+	if idx := strings.LastIndex(tail, "\n### "); idx >= 0 {
+		recent = tail[idx:]
+	}
+	noteTokens := semanticTokens(note)
+	recentTokens := semanticTokens(recent)
+	if len(noteTokens) < 6 || len(recentTokens) < 6 {
+		return false
+	}
+	hits := 0
+	for tok := range noteTokens {
+		if recentTokens[tok] {
+			hits++
+		}
+	}
+	denom := min(len(noteTokens), len(recentTokens))
+	return denom > 0 && float64(hits)/float64(denom) >= 0.50
+}
+
+func semanticTokens(s string) map[string]bool {
+	out := map[string]bool{}
+	s = strings.ToLower(s)
+	var word []rune
+	var cjkRun []rune
+	flushWord := func() {
+		if len(word) >= 2 {
+			out[string(word)] = true
+		}
+		word = word[:0]
+	}
+	flushCJK := func() {
+		if len(cjkRun) >= 2 {
+			for i := 0; i < len(cjkRun)-1; i++ {
+				out[string(cjkRun[i:i+2])] = true
+			}
+		} else if len(cjkRun) == 1 {
+			out[string(cjkRun)] = true
+		}
+		cjkRun = cjkRun[:0]
+	}
+	for _, r := range s {
+		switch {
+		case r >= 0x4E00 && r <= 0x9FFF:
+			flushWord()
+			cjkRun = append(cjkRun, r)
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			flushCJK()
+			word = append(word, r)
+		default:
+			flushWord()
+			flushCJK()
+		}
+	}
+	flushWord()
+	flushCJK()
+	return out
 }
 
 // CreateEvent initializes events/<slug>/OVERVIEW.md and deterministically updates INDEX.md.

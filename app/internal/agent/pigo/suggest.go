@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"pi-go/pkg/ai"
 	"pi-go/pkg/ai/deepseek"
@@ -15,15 +16,21 @@ import (
 	"agentlite/internal/memory"
 )
 
+type draftCacheEntry struct {
+	suffix  string
+	expires time.Time
+}
+
 // Suggester implements agent.Suggester on top of pi-go's DeepSeek Flash driver
 // with Reasoning=ThinkingOff for sub-second, low-token prompt suggestions.
 type Suggester struct {
-	mu      sync.RWMutex
-	apiKey  string
-	reg     *ai.Registry
-	model   ai.Model
-	hasMdl  bool
-	baseURL string // optional test override
+	mu         sync.RWMutex
+	apiKey     string
+	reg        *ai.Registry
+	model      ai.Model
+	hasMdl     bool
+	baseURL    string // optional test override
+	draftCache map[string]draftCacheEntry
 }
 
 // NewSuggester builds a lightweight DeepSeek V4 Flash suggester.
@@ -118,7 +125,7 @@ Return ONLY valid JSON matching:
 
 Rules:
 - Match the user's language (Chinese if recent conversation is Chinese or language hint is zh; otherwise English).
-- "ghost" is the single best immediate follow-up prompt (<= 22 Chinese chars or <= 55 English chars).
+- "ghost" is a concise inline prompt (<= 22 Chinese chars or <= 55 English chars) offering a DISTINCT angle from "items" — NEVER rephrase or duplicate "items[0]"!
 - "items" has 2 to 3 distinct, concrete, actionable next prompts referencing actual topics/apps in context (NO generic filler like "summarize" unless genuinely relevant).
 - NEVER suggest repeating an action that is ALREADY listed under "Already completed in the latest turn" (e.g. if todos were just added, a reminder was just set, or a note/memory was just saved, suggest a genuine NEXT step like starting a focus timer, prioritizing, or researching the next angle — NEVER suggest adding those same todos or saving that same note again).
 - Never invent private info. Keep every prompt crisp and natural. Output raw JSON only, no markdown fences.`
@@ -169,10 +176,56 @@ func parseNextSuggestions(raw string) (agent.NextSuggestions, error) {
 		}
 	}
 	out.Items = filtered
-	if out.Ghost == "" && len(out.Items) > 0 {
-		out.Ghost = out.Items[0].Prompt
+	// Keep Ghost Text genuinely complementary: if the model echoed or lightly
+	// rephrased one of the visible suggestion bubbles, suppress the duplicate ghost
+	// rather than cluttering both the bubbles and the composer with the same idea.
+	if out.Ghost != "" {
+		for _, it := range out.Items {
+			if promptsTooSimilar(out.Ghost, it.Prompt) {
+				out.Ghost = ""
+				break
+			}
+		}
 	}
 	return out, nil
+}
+
+func promptsTooSimilar(a, b string) bool {
+	na := strings.ToLower(strings.TrimSpace(a))
+	nb := strings.ToLower(strings.TrimSpace(b))
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb || strings.Contains(na, nb) || strings.Contains(nb, na) {
+		return true
+	}
+	ta := promptBigrams(na)
+	tb := promptBigrams(nb)
+	if len(ta) < 3 || len(tb) < 3 {
+		return false
+	}
+	hits := 0
+	for k := range ta {
+		if tb[k] {
+			hits++
+		}
+	}
+	denom := min(len(ta), len(tb))
+	return denom > 0 && float64(hits)/float64(denom) >= 0.55
+}
+
+func promptBigrams(s string) map[string]bool {
+	out := map[string]bool{}
+	var runes []rune
+	for _, r := range s {
+		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			runes = append(runes, r)
+		}
+	}
+	for i := 0; i+1 < len(runes); i++ {
+		out[string(runes[i:i+2])] = true
+	}
+	return out
 }
 
 const completeDraftSystem = `You provide ultra-short inline ghost-text autocomplete for a desktop assistant's prompt input (like Perplexity/Copilot).
@@ -185,17 +238,49 @@ Rules:
 - If the user's input is ALREADY a complete question or command (e.g. "你都有什么功能", "今天有什么待办", or ends with ?/？/。/.), output an EMPTY string.
 - If unsure, output an EMPTY string. Silence is always better than a clumsy completion.`
 
-// CompleteDraft generates Layer 2 inline ghost-text continuation for an unfinished draft.
+// CompleteDraft generates Layer 2 inline ghost-text continuation for an unfinished draft,
+// backed by a lightweight 60s TTL cache so backspace/retype hits in 0ms.
 func (s *Suggester) CompleteDraft(ctx context.Context, draft string, sctx agent.SuggestContext) (string, error) {
 	if strings.TrimSpace(draft) == "" {
 		return "", nil
 	}
+	cacheKey := draft
+	if len(sctx.RecentTurns) > 0 {
+		cacheKey += "|" + sctx.RecentTurns[len(sctx.RecentTurns)-1]
+	}
+	now := time.Now()
+	s.mu.RLock()
+	if s.draftCache != nil {
+		if e, ok := s.draftCache[cacheKey]; ok && now.Before(e.expires) {
+			s.mu.RUnlock()
+			return e.suffix, nil
+		}
+	}
+	s.mu.RUnlock()
+
 	userMsg := fmt.Sprintf("%sDraft prefix: %q\nSuffix:", formatSuggestContext(sctx), draft)
 	raw, err := s.call(ctx, completeDraftSystem, userMsg, 28)
 	if err != nil {
 		return "", err
 	}
-	return cleanGhostSuffix(draft, raw), nil
+	suffix := cleanGhostSuffix(draft, raw)
+	s.mu.Lock()
+	if s.draftCache == nil {
+		s.draftCache = make(map[string]draftCacheEntry, 64)
+	}
+	if len(s.draftCache) >= 64 {
+		for k, v := range s.draftCache {
+			if now.After(v.expires) || len(s.draftCache) >= 64 {
+				delete(s.draftCache, k)
+				if len(s.draftCache) <= 32 {
+					break
+				}
+			}
+		}
+	}
+	s.draftCache[cacheKey] = draftCacheEntry{suffix: suffix, expires: now.Add(60 * time.Second)}
+	s.mu.Unlock()
+	return suffix, nil
 }
 
 func cleanGhostSuffix(draft, raw string) string {
@@ -318,6 +403,7 @@ Return ONLY valid JSON matching:
 Strict Read-Modify-Merge & anti-sprawl rules:
 1. Prefer "update_event" when the transcript clearly belongs to an existing slug in ActiveEvents (or BoundEvent). NEVER create a synonym duplicate folder!
 2. CRITICAL MERGE RULE: When updating an existing event AND ExistingOverview is provided, "overview_update" MUST **preserve** the original "# <Title>", creation date, existing phases/timeline, and prior decisions — ONLY merge/add the new decisions or update explicitly superseded items (e.g. updated budget). NEVER discard prior sections! If ExistingOverview is NOT provided, leave "overview_update" empty and put the new points in "note".
+2b. DEDUP RULE: Check ExistingNotesTail (if provided). If the key conclusions from Transcript were ALREADY saved in ExistingNotesTail during the chat, set "note" to "" (empty) so we do NOT duplicate L2 entries! Also never start "note" with a redundant "### YYYY-MM-DD" timestamp header (the store adds timestamps automatically).
 3. Prefer "daily" for transient, miscellaneous, or one-off tasks/questions that do not warrant a long-lived event folder.
 4. Use "discard" for pure small talk, simple calculations, or empty noise.
 5. Use "create_event" ONLY when AllowNewEvent=true AND the transcript represents a substantial multi-step ongoing initiative not covered by ActiveEvents.
@@ -339,6 +425,11 @@ func (s *Suggester) DistillMemory(ctx context.Context, in memory.DistillInput) (
 	if strings.TrimSpace(in.ExistingOverview) != "" {
 		b.WriteString("\nExistingOverview of BoundEvent (MUST preserve its # Title and existing sections while merging new decisions):\n")
 		b.WriteString(strings.TrimSpace(in.ExistingOverview))
+		b.WriteByte('\n')
+	}
+	if strings.TrimSpace(in.ExistingNotesTail) != "" {
+		b.WriteString("\nExistingNotesTail of BoundEvent (already saved in L2 notes.md — do NOT duplicate in \"note\"):\n")
+		b.WriteString(strings.TrimSpace(in.ExistingNotesTail))
 		b.WriteByte('\n')
 	}
 	if strings.TrimSpace(in.UserProfile) != "" {

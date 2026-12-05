@@ -77,6 +77,17 @@ func (s *Shell) enter(c *ui.Context, e ui.Element, id string, from, to ui.Pose, 
 		s.seen = map[string]bool{}
 	}
 	if !s.seen[id] {
+		// Prevent unbounded growth across long multi-week desktop sessions.
+		if len(s.seen) >= 2000 {
+			for k := range s.seen {
+				if strings.HasPrefix(k, "p:msg:") || strings.HasPrefix(k, "p:nsb:") || strings.HasPrefix(k, "f:") {
+					delete(s.seen, k)
+					if len(s.seen) <= 1000 {
+						break
+					}
+				}
+			}
+		}
 		s.seen[id] = true
 		e.AnimatePose(from, ui.Animation{Duration: time.Nanosecond})
 		c.Invalidate()

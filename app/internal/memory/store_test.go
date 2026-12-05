@@ -189,12 +189,30 @@ func TestApplyDistillPlanGuardrails(t *testing.T) {
 		t.Errorf("preserveExistingTitle failed: %q", afterMerge)
 	}
 
-	// 5. Short-window L2 duplicate note suppression.
+	// 5. Short-window L2 duplicate note suppression (exact & lightly-rephrased) + no double ### headers.
 	if _, err := st.Append("event", "feishu-sync/notes", "支持按群组过滤与高优提醒"); err != nil {
 		t.Fatalf("Append dup: %v", err)
 	}
 	notesAfterDup, _, _ := st.Read("event", "feishu-sync/notes")
 	if strings.Count(notesAfterDup, "支持按群组过滤与高优提醒") != 1 {
 		t.Errorf("expected duplicate L2 note to be suppressed; got:\n%s", notesAfterDup)
+	}
+
+	// Pre-formatted "### ..." heading must NOT be wrapped by another bare "### timestamp" heading.
+	prefmt := "### 2026-12-05 16:45 · 敲定报名与茶歇\n- 报名上限 40 人\n- 茶歇 32 份瑞幸加轻食共 509 元，留 91 元缓冲"
+	if _, err := st.Append("event", "feishu-sync/notes", prefmt); err != nil {
+		t.Fatalf("Append prefmt: %v", err)
+	}
+	// Lightly rephrased boundary summary of the exact same decision must be deduplicated!
+	rephrased := "本次旁聊敲定报名上限 40 人，茶歇采购 32 份瑞幸与轻食总计 509 元并保留 91 元缓冲。"
+	if _, err := st.Append("event", "feishu-sync/notes", rephrased); err != nil {
+		t.Fatalf("Append rephrased: %v", err)
+	}
+	notesFinal, _, _ := st.Read("event", "feishu-sync/notes")
+	if strings.Contains(notesFinal, "### 2026-12-05 16:45\n### 2026-12-05 16:45") {
+		t.Errorf("must not nest double ### timestamp headings:\n%s", notesFinal)
+	}
+	if strings.Contains(notesFinal, "本次旁聊敲定") {
+		t.Errorf("lightly-rephrased duplicate L2 summary should be deduplicated:\n%s", notesFinal)
 	}
 }

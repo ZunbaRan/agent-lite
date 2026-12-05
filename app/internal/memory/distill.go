@@ -18,13 +18,14 @@ type Distiller interface {
 // Side-Chat promotion/close) to turn a transcript or compaction summary into a
 // structured L0/L1/L2 update without touching the main chat loop.
 type DistillInput struct {
-	SourceLabel      string // e.g. "主聊压缩" | "旁聊沉淀: xxx"
-	BoundEvent       string // optional existing event slug attached to this session
-	ExistingOverview string // current L1 OVERVIEW.md of BoundEvent for Read-Modify-Merge (never clobber!)
-	AllowNewEvent    bool   // false by default to prevent zombie event sprawl
-	ActiveIndex      string // compact L0 INDEX.md digest
-	UserProfile      string // current USER.md
-	Transcript       string // compaction summary or dialogue turns
+	SourceLabel       string // e.g. "主聊压缩" | "旁聊沉淀: xxx"
+	BoundEvent        string // optional existing event slug attached to this session
+	ExistingOverview  string // current L1 OVERVIEW.md of BoundEvent for Read-Modify-Merge (never clobber!)
+	ExistingNotesTail string // recent tail of L2 notes.md so distiller avoids duplicating notes already saved mid-chat
+	AllowNewEvent     bool   // false by default to prevent zombie event sprawl
+	ActiveIndex       string // compact L0 INDEX.md digest
+	UserProfile       string // current USER.md
+	Transcript        string // compaction summary or dialogue turns
 }
 
 // DistillPlan is the structured decision returned by the boundary Flash distiller.

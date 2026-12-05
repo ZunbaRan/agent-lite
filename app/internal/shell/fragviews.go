@@ -153,7 +153,7 @@ func (f *fragment) catalog(c *ui.Context) {
 	// M3 Expressive ConnectedGroup filter tabs (All / Apps / Actions).
 	tabsSeed(c, "cat-tabs", iris, &f.filter, s.tr("全部", "All"), s.tr("打开应用", "Open apps"), s.tr("让助理执行", "Ask assistant"))
 
-	f.input(c, "q", &f.query, s.tr("搜索应用或能力（支持中英文）", "Search what I can do"), "Search capabilities")
+	f.input(c, "q", &f.query, s.tr("搜索应用或能力（支持中英文）", "Search what I can do"), s.tr("搜索应用或能力", "Search capabilities"))
 
 	type catGroup struct {
 		app  string
@@ -632,16 +632,25 @@ func (f *fragment) timers(c *ui.Context) {
 					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 						ui.Column(c).Grow(1).Gap(3).Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-								ui.Text(c, tm.Title()).FontWeight(750).SingleLine()
+								title := tm.Title()
 								kindLbl := string(tm.Kind)
 								if s.isZH() {
 									if tm.Kind == apps.KindFocus {
 										kindLbl = "专注"
+										if title == "Focus" || title == "专注" {
+											title = "番茄专注"
+										}
 									} else {
 										kindLbl = "计时"
+										if title == "Timer" || title == "计时" {
+											title = "倒计时"
+										}
 									}
 								}
-								kit.SeedPill(c, kindLbl, seed)
+								ui.Text(c, title).FontWeight(750).SingleLine()
+								if !strings.EqualFold(title, kindLbl) {
+									kit.SeedPill(c, kindLbl, seed)
+								}
 							})
 							clock := ui.Text(c, apps.FormatClock(tm.Remaining(now))).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1).FontFeatures("tnum")
 							if tm.Paused {
@@ -908,7 +917,15 @@ func (s *Shell) clipThumb(path string) ui.ImageSource {
 		return nil
 	}
 	if len(s.clipThumbs) > 48 {
-		s.clipThumbs = map[string]ui.ImageSource{}
+		// Evict roughly half the cache instead of wiping everything at once.
+		evict := len(s.clipThumbs) / 2
+		for k := range s.clipThumbs {
+			delete(s.clipThumbs, k)
+			evict--
+			if evict <= 0 {
+				break
+			}
+		}
 	}
 	s.clipThumbs[path] = src
 	return src

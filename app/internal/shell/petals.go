@@ -102,13 +102,22 @@ func (s *Shell) watchBallHover() {
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { stopOutside() })
 
 	go func() {
-		tick := time.NewTicker(40 * time.Millisecond)
-		defer tick.Stop()
-		for range tick.C {
+		// Adaptive polling: 40ms (25 Hz) ONLY when cursor is near the ball,
+		// dragging, or petals are open; backs off to 240ms (~4 Hz) when idle
+		// so Agent Lite stays near 0% CPU on battery.
+		timer := time.NewTimer(240 * time.Millisecond)
+		defer timer.Stop()
+		for range timer.C {
 			if s.quitting {
 				return
 			}
-			mygo.RunOnMain(s.pollBallHover)
+			hot := false
+			mygo.RunOnMain(func() { hot = s.pollBallHover() })
+			if hot {
+				timer.Reset(40 * time.Millisecond)
+			} else {
+				timer.Reset(240 * time.Millisecond)
+			}
 		}
 	}()
 }
@@ -137,9 +146,9 @@ func (s *Shell) pointInOwnWindow(pt mygo.Point) bool {
 	return false
 }
 
-func (s *Shell) pollBallHover() {
+func (s *Shell) pollBallHover() (hot bool) {
 	if s.quitting {
-		return
+		return false
 	}
 	pt := mygo.Screen.CursorScreenPoint()
 
@@ -157,7 +166,7 @@ func (s *Shell) pollBallHover() {
 	s.mouseWasDown = down
 
 	if s.ball == nil || !s.ball.IsVisible() {
-		return
+		return down
 	}
 	wakeBall := func() {
 		s.ballActiveAt = time.Now()
@@ -177,11 +186,12 @@ func (s *Shell) pollBallHover() {
 			s.ball.Invalidate()
 		}
 		s.ballHoverSince = time.Time{}
-		return
+		return down || s.ballDragging
 	}
 	disc := s.ballDisc()
 	hitBall := rect{X: disc.X - 6, Y: disc.Y - 6, Width: disc.Width + 12, Height: disc.Height + 12}
 	inBall := ptInRect(pt, hitBall)
+	nearBall := ptInRect(pt, rect{X: disc.X - 160, Y: disc.Y - 220, Width: disc.Width + 320, Height: disc.Height + 360})
 
 	if inBall != s.ballIn {
 		s.ballIn = inBall
@@ -244,6 +254,7 @@ func (s *Shell) pollBallHover() {
 			}
 		}
 	}
+	return nearBall || inBall || petalsOpen || s.ballDragging || down || !s.ballDimmed
 }
 
 // ballHover is kept for non-windowed tests.

@@ -54,23 +54,25 @@ func (w *clipWatch) lastFront() string {
 func (s *Shell) startClipWatch() {
 	go func() {
 		last := macos.PasteboardChangeCount()
-		tick := time.NewTicker(500 * time.Millisecond)
+		tick := time.NewTicker(600 * time.Millisecond)
 		defer tick.Stop()
 		for range tick.C {
+			if s.quitting {
+				return
+			}
+			// Cheap pasteboard changeCount check first: zero main-thread hops
+			// when the user hasn't copied anything!
+			n := macos.PasteboardChangeCount()
+			if n == last {
+				continue
+			}
+			last = n
 			var front string
 			mygo.RunOnMain(func() { front = macos.FrontAppBundleID() })
 			s.clip.mu.Lock()
 			if front != "" && front != s.clip.self {
 				s.clip.front = front
 			}
-			s.clip.mu.Unlock()
-
-			n := macos.PasteboardChangeCount()
-			if n == last {
-				continue
-			}
-			last = n
-			s.clip.mu.Lock()
 			if s.clip.ignore > 0 {
 				s.clip.ignore--
 				s.clip.mu.Unlock()

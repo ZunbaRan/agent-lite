@@ -714,15 +714,13 @@ func TestV060_LiteOutsideClickKeepsReplyAndCardMotions(t *testing.T) {
 	if !tt.HasText("你好") {
 		t.Fatalf("floating reply bubble should stay visible when input bar is collapsed; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("追问") {
-		t.Fatalf("floating reply bubble should offer 追问 re-open button when barHidden; texts=%q", tt.Texts())
+	if tt.HasText("追问") {
+		t.Fatalf("floating reply bubble should stay clean without redundant 追问 pill; texts=%q", tt.Texts())
 	}
-	// Clicking 追问 re-expands the input bar without losing the reply!
-	if err := tt.Click("继续追问"); err != nil {
-		t.Fatalf("click 继续追问: %v", err)
-	}
+	// Re-expanding via expandLiteBar (what clicking the floating ball calls) restores the bar without losing the reply!
+	e.s.expandLiteBar()
 	if e.s.lite.barHidden {
-		t.Fatalf("expected barHidden=false after clicking 继续追问")
+		t.Fatalf("expected barHidden=false after expandLiteBar")
 	}
 	// Collapse again, then manually click 关闭回复 (×) -> clears visible replies.
 	e.s.lite.barHidden = true

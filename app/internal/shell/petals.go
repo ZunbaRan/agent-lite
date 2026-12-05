@@ -61,8 +61,18 @@ func (s *Shell) ballClicked() {
 	s.ballHoverSince = time.Time{}
 	hadPetals := s.petals != nil && s.petals.IsVisible() && !s.petalsClosing
 	s.hidePetals()
+	if s.liteVisible() && !s.lite.closing && (s.lite.barHidden || s.lite.barClosing) {
+		// Reply bubble is floating with input bar collapsed: clicking the ball
+		// smoothly pops the input bar right back open beneath the reply!
+		s.expandLiteBar()
+		return
+	}
 	if s.liteVisible() && !s.lite.closing && time.Since(s.lastBlur) > 300*time.Millisecond {
-		s.hideLite()
+		if s.liteHasActiveContent() {
+			s.collapseLiteBar()
+		} else {
+			s.hideLite()
+		}
 		return
 	}
 	if hadPetals && s.panel != nil {

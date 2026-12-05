@@ -55,10 +55,13 @@ type liteState struct {
 	focus          bool
 	sel            int // the suggestion picked with the arrow keys, -1 for none
 	closing        bool
-	barHidden      bool   // true when outside click collapsed ONLY the input bar while keeping reply bubble(s) floating
-	barClosing     bool   // true while the input bar alone is playing its tuck-down exit
-	barGen         uint64 // cancels stale bar-collapse timers
-	barRun         uint64 // keyframes run counter for independent bar enter/exit
+	barHidden      bool    // true when outside click collapsed ONLY the input bar while keeping reply bubble(s) floating
+	barClosing     bool    // true while the input bar alone is playing its tuck-down exit
+	barGen         uint64  // cancels stale bar-collapse timers
+	barRun         uint64  // keyframes run counter for independent bar enter/exit
+	cardShiftRun   uint64  // keyframes run counter for smooth reply-card vertical glide on bar collapse/expand
+	cardShiftFromY float32 // starting Y offset (px) when reply cards glide to new resting slot
+	hadChips       bool    // freeze follow-up chips mounted during barClosing so they animate out smoothly
 	hadSugs        bool
 	hadSugCount    int
 	hadCardCount   int
@@ -262,8 +265,9 @@ func (s *Shell) dismissLiteOnOutsideClick() {
 	s.hideLite()
 }
 
-// collapseLiteBar smoothly tucks ONLY the Lite input bar away while leaving
-// floating agent reply bubbles on screen until manually dismissed via ×.
+// collapseLiteBar smoothly tucks ONLY the Lite input bar + follow-up chips away
+// into the ball while leaving floating agent reply bubbles on screen until
+// manually dismissed via ×.
 func (s *Shell) collapseLiteBar() {
 	if !s.liteVisible() || s.lite.closing || s.lite.barHidden || s.lite.barClosing {
 		return
@@ -277,15 +281,21 @@ func (s *Shell) collapseLiteBar() {
 	s.lite.barGen++
 	s.lite.barRun++
 	gen := s.lite.barGen
+	shift := float32(liteBarH + 10)
+	if s.lite.hadChips {
+		shift += 40
+	}
 	if s.lite.win != nil {
 		s.lite.win.Invalidate()
 	}
 	go func() {
-		time.Sleep(155 * time.Millisecond)
+		time.Sleep(225 * time.Millisecond)
 		mygo.RunOnMain(func() {
 			if s.lite.barClosing && s.lite.barGen == gen {
 				s.lite.barClosing = false
 				s.lite.barHidden = true
+				s.lite.cardShiftFromY = -shift
+				s.lite.cardShiftRun++
 				if s.lite.win != nil {
 					s.lite.win.Invalidate()
 				}
@@ -294,13 +304,22 @@ func (s *Shell) collapseLiteBar() {
 	}()
 }
 
-// expandLiteBar smoothly pops the Lite input capsule back beneath any floating
-// reply bubble without discarding the visible reply.
+// expandLiteBar smoothly pops the Lite input capsule (and follow-up chips) back
+// beneath any floating reply bubble while gliding the reply bubble gently upward.
 func (s *Shell) expandLiteBar() {
+	wasCollapsed := s.lite.barHidden || s.lite.barClosing
 	s.lite.barHidden = false
 	s.lite.barClosing = false
 	s.lite.barGen++
 	s.lite.barRun++
+	if wasCollapsed {
+		shift := float32(liteBarH + 10)
+		if s.lite.hadChips {
+			shift += 40
+		}
+		s.lite.cardShiftFromY = shift
+		s.lite.cardShiftRun++
+	}
 	s.chat.sugClosed = false
 	s.lite.focus = true
 	if s.lite.win != nil {
@@ -357,6 +376,9 @@ func (s *Shell) showLite(source string) {
 	s.lite.closing = false
 	s.lite.barHidden = false
 	s.lite.barClosing = false
+	s.lite.cardShiftRun = 0
+	s.lite.cardShiftFromY = 0
+	s.lite.hadChips = false
 	s.lite.gen++
 	s.lite.barGen++
 	s.lite.barRun++
@@ -609,7 +631,13 @@ func (s *Shell) LiteView(c *ui.Context) {
 			if showCards {
 				s.liteCards(c, replyTurns, now)
 			}
-			if barVisible && !s.lite.barClosing && !showSugs && showCards && !s.chat.running && (len(s.sug.nextItems) > 0 || (s.chat.turnHadChips && len(s.chat.chips) > 0)) {
+			showChips := barVisible && !showSugs && showCards && !s.chat.running && (len(s.sug.nextItems) > 0 || (s.chat.turnHadChips && len(s.chat.chips) > 0))
+			if s.lite.barClosing {
+				showChips = s.lite.hadChips && showCards && !s.chat.running
+			} else if !s.lite.closing {
+				s.lite.hadChips = showChips
+			}
+			if showChips {
 				s.liteChips(c)
 			}
 			if showSugs {
@@ -644,8 +672,8 @@ func (s *Shell) LiteView(c *ui.Context) {
 		})
 	})
 
-	// The window grows upward with what it shows (freeze size while closing).
-	if !s.lite.closing {
+	// The window grows upward with what it shows (freeze size while closing or bar-tucking).
+	if !s.lite.closing && !s.lite.barClosing {
 		if b := col.LayoutBounds(); b.H > 0 {
 			h := min(liteMaxH, int(b.H+0.5)+2*litePad)
 			if h != s.lite.h {
@@ -704,7 +732,21 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn, now time.Time) {
 
 	needTick := false
 	start := max(0, len(turns)-3)
-	ui.Column(c.Key("lcards")).Gap(8).Padding(6, 2, 2, 2).Children(func() {
+	cardsCol := ui.Column(c.Key("lcards")).Gap(8).Padding(6, 2, 2, 2)
+	if s.lite.cardShiftRun > 0 && s.lite.cardShiftFromY != 0 {
+		dur := 320 * time.Millisecond
+		ease := curveOut
+		if s.lite.cardShiftFromY > 0 {
+			dur = 420 * time.Millisecond
+			ease = curveSpring
+		}
+		gy := cardsCol.Keyframes("lcardGlide", []ui.Keyframe{
+			{Value: s.lite.cardShiftFromY},
+			{At: dur, Value: 0, Ease: ease},
+		}, ui.KeyframeOptions{Run: s.lite.cardShiftRun})
+		cardsCol.Translate(0, gy)
+	}
+	cardsCol.Children(func() {
 		for i := start; i < len(turns); i++ {
 			t := turns[i]
 			newest := i == len(turns)-1
@@ -824,19 +866,7 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn, now time.Time) {
 							}
 						})
 					}
-					ui.Row(c.Key("x")).Absolute().Top(8).Right(8).Gap(4).AlignItems(ui.Center).Children(func() {
-						if s.lite.barHidden {
-							rb := ui.Box(c.Key("reply")).Padding(3, 9).Radius(999).Background(theme.Paper2).
-								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("继续追问", "Reply")).Tooltip(s.tr("重新展开输入框继续提问", "Re-open input bar to continue"))
-							if rb.Hovered() {
-								rb.Background(theme.Seed(theme.SeedIris).Container)
-							}
-							if rb.Children(func() {
-								ui.Text(c, s.tr("追问", "Reply")).FontSize(11).FontWeight(700).TextColor(theme.Ink2).SingleLine()
-							}).Clicked() {
-								s.expandLiteBar()
-							}
-						}
+					ui.Box(c.Key("x")).Absolute().Top(8).Right(8).Children(func() {
 						xb := ui.Box(c.Key("dismiss")).Size(24, 24).Radius(12).Background(theme.Paper2.Alpha(0.85)).
 							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("关闭回复", "Dismiss")).Tooltip(s.tr("关闭回复", "Dismiss"))
 						if xb.Hovered() {
@@ -953,19 +983,30 @@ func oneLine(s string, n int) string {
 // liteChips are the agent's follow-up chips, small, under the cards.
 func (s *Shell) liteChips(c *ui.Context) {
 	row := ui.Row(c.Key("lchips")).Wrap().Gap(6).Justify(ui.End).TransformOrigin(0.92, 1)
-	if s.lite.run > 0 {
-		if s.lite.closing {
+	chipRun := s.lite.run + s.lite.barRun
+	if chipRun > 0 {
+		if s.lite.closing || s.lite.barClosing {
 			delay := time.Duration(s.lite.hadCardCount) * 34 * time.Millisecond
+			if s.lite.barClosing && !s.lite.closing {
+				delay = 0
+			}
 			k := row.Keyframes("lchipsVis", []ui.Keyframe{
 				{Value: 1},
-				{At: 120 * time.Millisecond, Value: 0, Ease: curveIn},
-			}, ui.KeyframeOptions{Run: s.lite.run, Delay: delay})
-			row.Translate(0, 26*(1-k)).Scale(0.8+0.2*k, 0.8+0.2*k).Opacity(k)
+				{At: 130 * time.Millisecond, Value: 0, Ease: curveIn},
+			}, ui.KeyframeOptions{Run: chipRun, Delay: delay})
+			row.Translate(0, 26*(1-k)).Scale(0.82+0.18*k, 0.82+0.18*k).Opacity(k)
+		} else if s.lite.barRun > 0 {
+			k := row.Keyframes("lchipsVis", []ui.Keyframe{
+				{Value: 0},
+				{At: 360 * time.Millisecond, Value: 1, Ease: curveSpring},
+			}, ui.KeyframeOptions{Run: chipRun, Delay: 70 * time.Millisecond})
+			op := min(float32(1), max(float32(0), k*2.2))
+			row.Translate(0, 22*(1-k)).Scale(0.86+0.14*k, 0.86+0.14*k).Opacity(op)
 		} else {
 			k := row.Keyframes("lchipsVis", []ui.Keyframe{
 				{Value: 1},
 				{At: time.Millisecond, Value: 1},
-			}, ui.KeyframeOptions{Run: s.lite.run})
+			}, ui.KeyframeOptions{Run: chipRun})
 			row.Opacity(k)
 		}
 	}
@@ -1055,21 +1096,23 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 	if barRun > 0 {
 		if s.lite.closing || s.lite.barClosing {
 			delay := s.lite.exitBarDelay
+			dur := 145 * time.Millisecond
 			if s.lite.barClosing && !s.lite.closing {
-				delay = 0
+				delay = 35 * time.Millisecond
+				dur = 180 * time.Millisecond
 			}
 			k := bar.Keyframes("liteBar", []ui.Keyframe{
 				{Value: 1},
-				{At: 145 * time.Millisecond, Value: 0, Ease: curveIn},
+				{At: dur, Value: 0, Ease: curveIn},
 			}, ui.KeyframeOptions{Run: barRun, Delay: delay})
-			bar.Translate(0, 40*(1-k)).Scale(0.68+0.32*k, 0.68+0.32*k).Opacity(k)
+			bar.Translate(0, 44*(1-k)).Scale(0.64+0.36*k, 0.64+0.36*k).Opacity(k)
 		} else {
 			k := bar.Keyframes("liteBar", []ui.Keyframe{
 				{Value: 0},
 				{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
 			}, ui.KeyframeOptions{Run: barRun})
 			op := min(float32(1), max(float32(0), k*2.2))
-			bar.Translate(0, 34*(1-k)).Scale(0.74+0.26*k, 0.74+0.26*k).Opacity(op)
+			bar.Translate(0, 42*(1-k)).Scale(0.64+0.36*k, 0.64+0.36*k).Opacity(op)
 		}
 	}
 	period := 4 * time.Second

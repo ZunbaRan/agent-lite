@@ -722,6 +722,14 @@ func TestV060_LiteOutsideClickKeepsReplyAndCardMotions(t *testing.T) {
 	if e.s.lite.barHidden {
 		t.Fatalf("expected barHidden=false after expandLiteBar")
 	}
+	// Typing a follow-up while the reply bubble is open must NEVER hide the reply bubble!
+	e.s.chat.input = "继续追问一句"
+	e.s.chat.focusIn = true
+	tt.Frame()
+	if !tt.HasText("你好") {
+		t.Fatalf("typing follow-up hid the reply bubble above the composer; texts=%q", tt.Texts())
+	}
+	e.s.chat.input = ""
 	// Collapse again, then manually click 关闭回复 (×) -> clears visible replies.
 	e.s.lite.barHidden = true
 	tt.Frame()

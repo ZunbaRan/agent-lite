@@ -584,14 +584,16 @@ func (s *Shell) LiteView(c *ui.Context) {
 		}
 	}
 	list, ghost := s.suggestions()
-	typing := strings.TrimSpace(s.chat.input) != ""
+	trimmedIn := strings.TrimSpace(s.chat.input)
+	typing := trimmedIn != ""
+	explicitTrigger := strings.HasPrefix(trimmedIn, "/") || strings.Contains(s.chat.input, "@")
 	hasActivity := s.chat.running || s.pro.pendingGreeting
 	barVisible := !s.lite.barHidden
-	// Suggestions while empty, or while typing (they replace the cards).
-	// Freeze visibility during exit animation so suggestions shrink out
-	// together with the capsule instead of vanishing prematurely on blur.
-	showSugs := barVisible && !s.lite.barClosing && s.sugsOpen() && len(list) > 0 && ((len(replyTurns) == 0 && !hasActivity) || typing)
-	showCards := len(replyTurns) > 0 && !(barVisible && s.chat.focusIn && typing)
+	// Keep reply cards rock-solid while typing a follow-up so the user can read
+	// the answer while composing. Typing filters suggestions when empty, or on
+	// explicit `/` commands and `@` mentions.
+	showCards := len(replyTurns) > 0
+	showSugs := barVisible && !s.lite.barClosing && s.sugsOpen() && len(list) > 0 && ((len(replyTurns) == 0 && (!hasActivity || typing)) || explicitTrigger)
 	if s.lite.closing {
 		showSugs = s.lite.hadSugs && len(list) > 0
 	} else {

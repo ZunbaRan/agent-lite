@@ -23,6 +23,7 @@ type SuggestContext struct {
 	CompletedTools []string // tool actions already completed in the latest turn (avoid suggesting duplicates)
 	OpenCards      []string // currently visible desktop card/app titles
 	Apps           []string // available app names (first-party + custom L2)
+	Theme          string   // active appearance theme: paper | dark | glass
 	Now            string   // local weekday & time, e.g. "Thu 17:05"
 	Chinese        bool     // preferred UI/conversation language hint
 }

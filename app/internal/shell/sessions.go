@@ -717,8 +717,9 @@ func (s *Shell) promoteSideChatToMemory(id string) {
 			if err == nil {
 				allowMerge := existingOV != "" && memory.SanitizeSlug(plan.EventSlug) == rCopy.Project
 				if summary, aerr := s.mem.ApplyDistillPlanWithMerge(plan, true, allowMerge); aerr == nil {
+					toastMsg := s.localizeDistillToast(summary, rCopy.Title)
 					s.onMain(func() {
-						s.notifyWorkspaceCard(s.tr("已沉淀到记忆库", "Saved to memory") + " · " + summary)
+						s.notifyWorkspaceCard(toastMsg)
 					})
 					return
 				}
@@ -750,6 +751,42 @@ func (s *Shell) promoteSideChatDeterministic(rec SessionRecord, transcript strin
 		s.notifyWorkspaceCard(s.tr("已沉淀到今日杂事日志", "Saved to today's daily log"))
 	}
 	s.invalidate()
+}
+
+func (s *Shell) localizeDistillToast(summary, fallbackTitle string) string {
+	if !s.isZH() {
+		return "Saved to memory · " + summary
+	}
+	resolveTitle := func(slug string) string {
+		slug = strings.TrimSpace(slug)
+		if s.mem != nil && slug != "" {
+			for _, ev := range s.mem.List().Events {
+				if ev.Name == slug && ev.Title != "" {
+					return ev.Title
+				}
+			}
+		}
+		if strings.TrimSpace(fallbackTitle) != "" {
+			return strings.TrimSpace(fallbackTitle)
+		}
+		return slug
+	}
+	switch {
+	case strings.HasPrefix(summary, "updated event "):
+		t := resolveTitle(strings.TrimPrefix(summary, "updated event "))
+		return "已沉淀到「" + t + "」✓"
+	case strings.HasPrefix(summary, "created event "):
+		t := resolveTitle(strings.TrimPrefix(summary, "created event "))
+		return "已新建并沉淀到「" + t + "」✓"
+	case strings.Contains(summary, "daily"):
+		return "已沉淀到今日杂事日志 ✓"
+	case strings.Contains(summary, "USER.md"):
+		return "已更新个人画像 ✓"
+	case strings.HasPrefix(summary, "discarded"):
+		return "无新增持久要点，已跳过"
+	default:
+		return "已沉淀到记忆库 ✓"
+	}
 }
 
 func (s *Shell) toggleWorkspaceCard() {

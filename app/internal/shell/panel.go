@@ -158,7 +158,7 @@ func (s *Shell) panelCardH() int {
 // to resize width & height smoothly, just like any other desktop App card.
 func (s *Shell) panelResizeGrip(c *ui.Context) {
 	g := ui.Box(c.Key("presize")).Absolute().Right(2).Bottom(2).Size(24, 24).Padding(0, 4, 4, 0).
-		Label("Resize Agent Lite").Role(ui.RoleButton).Cursor(ui.CursorResizeNWSE).Opacity(0.65)
+		Label(s.tr("调整 Agent Lite 大小", "Resize Agent Lite")).Role(ui.RoleButton).Cursor(ui.CursorResizeNWSE).Opacity(0.65)
 	dx, dy, held := g.Dragged()
 	if g.Hovered() || held {
 		g.Opacity(1)
@@ -972,7 +972,7 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 				if s.chat.focusIn && !strings.Contains(s.chat.input, "\n") {
 					ghostOver(c, s.chat.input, ghost, 13, 6)
 				}
-				in = ui.TextArea(c.Key("input"), &s.chat.input).Lines(1, 4).Bind(&s.ps.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label("Message").
+				in = ui.TextArea(c.Key("input"), &s.chat.input).Lines(1, 4).Bind(&s.ps.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label(s.tr("输入消息", "Message")).
 					Padding(8, 6).MinHeight(36).Background(ui.Transparent).Border(0, ui.Transparent).FillWidth().
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyTab && k.Mods == 0 && ghost != "" {

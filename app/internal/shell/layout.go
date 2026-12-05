@@ -102,14 +102,42 @@ func tidyLayout(a area, items []slot) (out map[string]rect, over []string) {
 	}
 	out = map[string]rect{}
 	soloCap := maxAutoCardHeight(a.work)
+	cursorRight := a.right - cardGap
 	for _, c := range cols {
 		n := len(c.items)
 		if n == 0 {
 			continue
 		}
-		room := c.bottom - c.top
+		colW := tidyW
+		for _, it := range c.items {
+			if it.prefW > colW {
+				colW = min(it.prefW, 560)
+			}
+		}
+		availW := cursorRight - (a.work.X + 8)
+		if availW < tidyW {
+			colW = max(260, availW)
+		} else if colW > availW {
+			colW = availW
+		}
+		colX := cursorRight - colW
+		colTop, colBottom := c.top, c.bottom
+		if colW != tidyW || colX != c.x {
+			colTop, colBottom = a.top(), a.bottom()
+			if a.shelfTop > 0 && colX < a.work.X+16+pillW {
+				colBottom = min(colBottom, a.shelfTop-cardGap)
+			}
+			colTop, colBottom = freeStretch(colTop, colBottom, colX, colW, a.apps)
+			if colBottom-colTop < 240 {
+				// Fall back to standard narrow column if widening collides with another app.
+				colW = tidyW
+				colX = c.x
+				colTop, colBottom = c.top, c.bottom
+			}
+		}
+		room := colBottom - colTop
 		free := room - cardGap*(n-1)
-		y := c.top
+		y := colTop
 		for _, it := range c.items {
 			h := min(room, soloCap)
 			if n == 1 && it.prefH > 0 {
@@ -120,9 +148,10 @@ func tidyLayout(a area, items []slot) (out map[string]rect, over []string) {
 			if it.maxH > 0 && h > it.maxH {
 				h = max(tidyMinH, it.maxH)
 			}
-			out[it.key] = rect{X: c.x, Y: y, Width: tidyW, Height: h}
+			out[it.key] = rect{X: colX, Y: y, Width: colW, Height: h}
 			y += h + cardGap
 		}
+		cursorRight = colX - cardGap
 	}
 	return out, over
 }

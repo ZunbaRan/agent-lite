@@ -138,6 +138,7 @@ func (s *Shell) buildSuggestContext() agent.SuggestContext {
 		CompletedTools: completed,
 		OpenCards:      openCards,
 		Apps:           appNames,
+		Theme:          s.settings.get().Theme,
 		Now:            now,
 		Chinese:        zh,
 	}
@@ -650,16 +651,7 @@ func (s *Shell) localSuggestions(draft string) ([]suggestion, string) {
 		pool = append(pool, x)
 	}
 	addChip := func(ch capability.Chip, why string) {
-		lbl := ch.Label
-		if s.isZH() {
-			if cp, ok := s.reg.Get(ch.ID); ok && (lbl == "" || lbl == cp.Label) {
-				lbl, _ = s.capDisplay(cp)
-			} else if strings.EqualFold(lbl, "Remind me in 10 minutes") {
-				lbl = "10 分钟后提醒我"
-			} else if cp, ok := s.reg.Get(ch.ID); ok {
-				lbl, _ = s.capDisplay(cp)
-			}
-		}
+		lbl := s.localizeChipLabel(ch)
 		add(suggestion{chip: ch, label: lbl, why: s.localizeWhy(why), tone: toneOf(ch.ID), seed: ch.ID})
 	}
 

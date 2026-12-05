@@ -11,6 +11,7 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
+	"agentlite/internal/capability"
 	"agentlite/internal/card"
 	"agentlite/internal/theme"
 )
@@ -647,4 +648,47 @@ func TestV050_DarkBlueContrastAndSmartScheduler(t *testing.T) {
 	if got := e.s.nextScheduleWait(); got > time.Second {
 		t.Fatalf("active timer nextScheduleWait = %v, want <= 1s", got)
 	}
+}
+
+func TestV051_TidyWideCompareCardAndP2Polish(t *testing.T) {
+	e := newEnv(t)
+
+	// 1. Tidy layout honors wide compare card prefW (560px) without overlapping panel or col 1.
+	a := area{work: rect{X: 0, Y: 33, Width: 1512, Height: 900}, right: 1030}
+	frames, _ := tidyLayout(a, []slot{
+		{key: "cmp", weight: 1.2, prefW: 560, prefH: 480},
+		{key: "note", weight: 1.0, prefW: 360, prefH: 400},
+	})
+	if frames["cmp"].Width != 560 {
+		t.Fatalf("Tidy wide compare card width = %d, want 560", frames["cmp"].Width)
+	}
+	if frames["cmp"].X+frames["cmp"].Width > a.right {
+		t.Fatalf("Tidy wide compare card overflows panel right=%d: %+v", a.right, frames["cmp"])
+	}
+	if overlap(frames["cmp"], frames["note"]) {
+		t.Fatalf("Tidy wide compare card overlaps neighbor: %+v vs %+v", frames["cmp"], frames["note"])
+	}
+
+	// 2. Clipboard chip labels localize cleanly in Chinese mode.
+	if got := e.s.localizeChipLabel(capability.Chip{ID: "text:rewrite-clipboard", Label: "Rewrite clipboard text"}); got != "润色刚复制的文本" {
+		t.Fatalf("localizeChipLabel rewrite = %q", got)
+	}
+	if got := e.s.localizeChipLabel(capability.Chip{ID: "clip:act-latest", Label: "Make todos from copied text (4 lines)"}); got != "把刚复制的 4 行转成待办" {
+		t.Fatalf("localizeChipLabel clip todos = %q", got)
+	}
+
+	// 3. Promote toast localizes raw backend status into natural Chinese event title.
+	if _, err := e.s.mem.CreateEvent("分享会最终口径", "测试"); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	if got := e.s.localizeDistillToast("updated event "+e.s.mem.List().Events[0].Name, ""); !strings.Contains(got, "已沉淀到「分享会最终口径」") {
+		t.Fatalf("localizeDistillToast = %q", got)
+	}
+
+	// 4. SuggestContext carries active appearance theme.
+	e.s.settings.update(func(x *Settings) { x.Theme = theme.SkinDark })
+	if sctx := e.s.buildSuggestContext(); sctx.Theme != theme.SkinDark {
+		t.Fatalf("SuggestContext.Theme = %q, want %q", sctx.Theme, theme.SkinDark)
+	}
+	e.s.settings.update(func(x *Settings) { x.Theme = theme.SkinPaper })
 }

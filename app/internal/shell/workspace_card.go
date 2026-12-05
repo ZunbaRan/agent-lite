@@ -177,25 +177,32 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 			for i, ev := range memSum.Events {
 				item := ev
 				row := ui.Row(c.Key(fmt.Sprintf("ws-ev-%d-%s", i, item.Name))).Padding(7, 10).Radius(12).Gap(8).
-					AlignItems(ui.Center).Background(theme.Paper2.Alpha(0.55)).Cursor(ui.CursorPointer).
-					Role(ui.RoleButton).Label(item.Title)
+					AlignItems(ui.Center).Background(theme.Paper2.Alpha(0.55))
 				evPose := ui.Pose{}
 				if row.Hovered() {
 					row.Background(theme.Paper2)
 					evPose = ui.Pose{X: 2}
 				}
 				row.AnimatePose(evPose, snap)
-				var launchSide bool
-				rowClicked := row.Children(func() {
-					ui.Icon(c, lucide.Folder()).FontSize(13).TextColor(seed.Primary).Shrink(0)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, item.Title).FontSize(12.5).FontWeight(650).TextColor(theme.Ink).SingleLine()
-						if item.Preview != "" {
-							ui.Text(c, item.Preview).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
-						}
-					})
+				var launchSide, openEv bool
+				row.Children(func() {
+					// Primary clickable region and secondary "+ 旁聊" button are sibling
+					// AXButtons so VoiceOver & keyboard navigation can reach both cleanly.
+					mainBtn := ui.Row(c.Key("ws-ev-open-"+item.Name)).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(item.Title)
+					if mainBtn.Children(func() {
+						ui.Icon(c, lucide.Folder()).FontSize(13).TextColor(seed.Primary).Shrink(0)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							ui.Text(c, item.Title).FontSize(12.5).FontWeight(650).TextColor(theme.Ink).SingleLine()
+							if item.Preview != "" {
+								ui.Text(c, item.Preview).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+							}
+						})
+					}).Clicked() {
+						openEv = true
+					}
 					sb := ui.Box(c.Key("ws-ev-chat-"+item.Name)).Padding(3, 8).Radius(999).Background(theme.Elevated).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("开旁聊", "Side chat")).
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("开旁聊："+item.Title, "Side chat: "+item.Title)).
 						Tooltip(s.tr("绑定此事项开启旁聊", "Start a side chat bound to this event")).Shrink(0)
 					if sb.Hovered() {
 						sb.Background(seed.Container)
@@ -205,10 +212,10 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 					}).Clicked() {
 						launchSide = true
 					}
-				}).Clicked()
+				})
 				if launchSide {
 					s.startSideChat(item.Title, item.Name)
-				} else if rowClicked {
+				} else if openEv {
 					f.filter = 1
 					f.openMemoryEditor(s, "event", item.Name)
 				}
@@ -246,8 +253,8 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 			for i, rec := range sides {
 				r := rec
 				active := s.sess.activeID == r.ID
-				row := ui.Column(c.Key(fmt.Sprintf("ws-side-%d-%s", i, r.ID))).Padding(9, 10).Radius(14).Gap(5).
-					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(r.Title)
+				row := ui.Row(c.Key(fmt.Sprintf("ws-side-%d-%s", i, r.ID))).Padding(9, 10).Radius(14).Gap(6).
+					AlignItems(ui.Center)
 				sidePose := ui.Pose{}
 				if active {
 					row.Background(theme.Seed(theme.SeedTeal).Container.Alpha(0.85)).
@@ -257,18 +264,50 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 					sidePose = ui.Pose{X: 2}
 				}
 				row.AnimatePose(sidePose, snap)
-				var doPromote, doDelete bool
-				clicked := row.Children(func() {
-					// Line 1: status dot + FULL readable side chat title + compact action buttons
-					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-						dotCol := theme.Ink3.Alpha(0.45)
-						if active {
-							dotCol = theme.Seed(theme.SeedTeal).Primary
-						}
-						ui.Box(c).Size(7, 7).Radius(4).Background(dotCol).Shrink(0)
-						ui.Text(c, r.Title).FontSize(12.5).FontWeight(700).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
-						showActions := row.Hovered() || active
-						if showActions {
+				var doPromote, doDelete, doSwitch bool
+				showActions := row.Hovered() || active
+				row.Children(func() {
+					// Primary switch button + sibling Promote/Delete buttons so macOS
+					// Accessibility never swallows secondary icon buttons under a parent button.
+					mainCol := ui.Column(c.Key("ws-side-open-"+r.ID)).Grow(1).MinWidth(0).Gap(5).
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(r.Title)
+					if mainCol.Children(func() {
+						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+							dotCol := theme.Ink3.Alpha(0.45)
+							if active {
+								dotCol = theme.Seed(theme.SeedTeal).Primary
+							}
+							ui.Box(c).Size(7, 7).Radius(4).Background(dotCol).Shrink(0)
+							ui.Text(c, r.Title).FontSize(12.5).FontWeight(700).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
+						})
+						// Line 2: human Event badge (not raw slug) + relative time + preview
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 0, 0, 14).Children(func() {
+							if r.Project != "" {
+								evLbl := evTitle[r.Project]
+								if evLbl == "" {
+									evLbl = r.Project
+								}
+								if rs := []rune(evLbl); len(rs) > 12 {
+									evLbl = string(rs[:12]) + "…"
+								}
+								ui.Box(c).Padding(1, 7).Radius(999).Background(theme.Elevated.Alpha(0.85)).Shrink(0).Children(func() {
+									ui.Text(c, evLbl).FontSize(10).FontWeight(650).TextColor(theme.Ink2).SingleLine()
+								})
+							}
+							if r.Preview != "" {
+								ui.Text(c, r.Preview).FontSize(11).TextColor(theme.Ink3).Grow(1).MinWidth(0).SingleLine()
+							} else {
+								ui.Spacer(c)
+							}
+							if ts := relativeTimeShort(r.UpdatedAt, now, s.uiChinese); ts != "" {
+								ui.Text(c, ts).FontSize(10).TextColor(theme.Ink3).Shrink(0).SingleLine()
+							}
+						})
+					}).Clicked() {
+						doSwitch = true
+					}
+					if showActions {
+						ui.Row(c.Key("ws-side-acts-"+r.ID)).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 							pb := ui.Box(c.Key("ws-prom-"+r.ID)).Size(24, 24).Radius(12).
 								Cursor(ui.CursorPointer).Role(ui.RoleButton).
 								Label(s.tr("沉淀到记忆", "Distill to memory")).Tooltip(s.tr("提炼要点并沉淀到事项/日志", "Distill highlights to event or daily log")).Shrink(0)
@@ -292,39 +331,16 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 							}).Clicked() {
 								doDelete = true
 							}
-						}
-					})
-					// Line 2: human Event badge (not raw slug) + relative time + preview
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 0, 0, 14).Children(func() {
-						if r.Project != "" {
-							evLbl := evTitle[r.Project]
-							if evLbl == "" {
-								evLbl = r.Project
-							}
-							if rs := []rune(evLbl); len(rs) > 12 {
-								evLbl = string(rs[:12]) + "…"
-							}
-							ui.Box(c).Padding(1, 7).Radius(999).Background(theme.Elevated.Alpha(0.85)).Shrink(0).Children(func() {
-								ui.Text(c, evLbl).FontSize(10).FontWeight(650).TextColor(theme.Ink2).SingleLine()
-							})
-						}
-						if r.Preview != "" {
-							ui.Text(c, r.Preview).FontSize(11).TextColor(theme.Ink3).Grow(1).MinWidth(0).SingleLine()
-						} else {
-							ui.Spacer(c)
-						}
-						if ts := relativeTimeShort(r.UpdatedAt, now, s.uiChinese); ts != "" {
-							ui.Text(c, ts).FontSize(10).TextColor(theme.Ink3).Shrink(0).SingleLine()
-						}
-					})
-				}).Clicked()
+						})
+					}
+				})
 
 				switch {
 				case doDelete:
 					s.deleteSideChat(r.ID)
 				case doPromote:
 					s.promoteSideChatToMemory(r.ID)
-				case clicked:
+				case doSwitch:
 					s.switchSession(r.ID)
 				}
 			}

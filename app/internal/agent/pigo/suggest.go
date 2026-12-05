@@ -94,6 +94,9 @@ func formatSuggestContext(sctx agent.SuggestContext) string {
 	if sctx.Now != "" {
 		fmt.Fprintf(&b, "Time: %s\n", sctx.Now)
 	}
+	if sctx.Theme != "" {
+		fmt.Fprintf(&b, "Current appearance theme: %s\n", sctx.Theme)
+	}
 	if len(sctx.OpenCards) > 0 {
 		fmt.Fprintf(&b, "Open desktop cards: %s\n", strings.Join(sctx.OpenCards, ", "))
 	}
@@ -128,6 +131,7 @@ Rules:
 - "ghost" is a concise inline prompt (<= 22 Chinese chars or <= 55 English chars) offering a DISTINCT angle from "items" — NEVER rephrase or duplicate "items[0]"!
 - "items" has 2 to 3 distinct, concrete, actionable next prompts referencing actual topics/apps in context (NO generic filler like "summarize" unless genuinely relevant).
 - NEVER suggest repeating an action that is ALREADY listed under "Already completed in the latest turn" (e.g. if todos were just added, a reminder was just set, or a note/memory was just saved, suggest a genuine NEXT step like starting a focus timer, prioritizing, or researching the next angle — NEVER suggest adding those same todos or saving that same note again).
+- NEVER suggest switching to a theme/setting that is ALREADY active (check "Current appearance theme" — e.g. if theme is already "dark", do NOT suggest switching to dark mode).
 - Never invent private info. Keep every prompt crisp and natural. Output raw JSON only, no markdown fences.`
 
 // SuggestNext generates Layer 1 empty-box ghost prompt + 2-3 contextual next steps.

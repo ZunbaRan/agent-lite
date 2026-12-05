@@ -215,6 +215,7 @@ func TestLiteSuggestionsThenCards(t *testing.T) {
 
 func TestSendShowsReplyAndContext(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	e.s.bus.Publish(bus.Event{Name: "todo:item:completed", Text: `user completed todo "Send invoice"`})
 	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	tt.Click("Message")
@@ -239,6 +240,7 @@ func TestSendShowsReplyAndContext(t *testing.T) {
 
 func TestQuickAnswerCopiesWithoutModel(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	tt.Click("Message")
 	tt.Type("1280*0.85")

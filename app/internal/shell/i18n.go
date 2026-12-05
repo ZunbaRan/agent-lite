@@ -46,9 +46,11 @@ var capLabels = map[string]biCopy{
 	"timer:focus":      {"开始 25 分钟专注", "Start 25m focus"},
 	"clip:history":     {"剪贴板历史", "Clipboard history"},
 	"snippet:list":     {"常用片段", "Snippets"},
-	"text:rewrite":     {"润色文字", "Rewrite text"},
-	"text:translate":   {"翻译文字", "Translate text"},
-	"text:summarize":   {"总结要点", "Summarize text"},
+	"text:rewrite":           {"润色文字", "Rewrite text"},
+	"text:rewrite-clipboard": {"润色刚复制的文本", "Rewrite clipboard text"},
+	"text:translate":         {"翻译文字", "Translate text"},
+	"text:translate-clipboard": {"翻译刚复制的文本", "Translate copied text"},
+	"text:summarize":         {"总结要点", "Summarize text"},
 	"quick:calc":       {"快速计算与换算", "Quick calculate"},
 	"builtin:apps":     {"我的应用", "Apps"},
 	"builtin:mcp":      {"扩展工具服务", "Tool servers"},
@@ -190,6 +192,39 @@ func (s *Shell) skillDisplay(id, name, desc string) (string, string) {
 		return s.tr(pair[0].zh, pair[0].en), s.tr(pair[1].zh, pair[1].en)
 	}
 	return name, desc
+}
+
+// localizeChipLabel translates ranked capability chip labels (including dynamic
+// clipboard / overdue labels) into natural Chinese when Language is zh.
+func (s *Shell) localizeChipLabel(ch capability.Chip) string {
+	lbl := strings.TrimSpace(ch.Label)
+	if !s.isZH() {
+		return lbl
+	}
+	switch {
+	case strings.EqualFold(lbl, "Rewrite clipboard text"):
+		return "润色刚复制的文本"
+	case strings.EqualFold(lbl, "Translate copied text"):
+		return "翻译刚复制的文本"
+	case strings.EqualFold(lbl, "Remind me in 10 minutes"):
+		return "10 分钟后提醒我"
+	case strings.HasPrefix(lbl, "Make todos from copied text (") && strings.HasSuffix(lbl, " lines)"):
+		n := strings.TrimSuffix(strings.TrimPrefix(lbl, "Make todos from copied text ("), " lines)")
+		return "把刚复制的 " + n + " 行转成待办"
+	case strings.HasSuffix(lbl, " overdue todos"):
+		n := strings.TrimSuffix(lbl, " overdue todos")
+		return n + " 项逾期待办"
+	case strings.HasSuffix(lbl, " overdue todo"):
+		n := strings.TrimSuffix(lbl, " overdue todo")
+		return n + " 项逾期待办"
+	}
+	if cp, ok := s.reg.Get(ch.ID); ok {
+		zhLbl, _ := s.capDisplay(cp)
+		if zhLbl != "" {
+			return zhLbl
+		}
+	}
+	return lbl
 }
 
 func (s *Shell) localizeWhy(why string) string {

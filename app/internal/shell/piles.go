@@ -177,6 +177,10 @@ func (s *Shell) placePile(g string) {
 		y = clamp(y, work.Y+2, max(work.Y+2, work.Y+work.Height-h-8))
 	}
 	r := rect{X: x - pilePad, Y: y - pilePad, Width: visW + 2*pilePad, Height: h + 2*pilePad}
+	if s.frags.pilePlaced == nil {
+		s.frags.pilePlaced = map[string]rect{}
+	}
+	s.frags.pilePlaced[g] = r
 	s.frags.pileMoving = true
 	if w.Bounds() != r {
 		w.SetBounds(r)
@@ -191,6 +195,9 @@ func (s *Shell) pileMoved(g string) {
 		return
 	}
 	b := s.pileWs[g].Bounds()
+	if placed, ok := s.frags.pilePlaced[g]; ok && placed == b {
+		return
+	}
 	p := mygo.Point{X: b.X + pilePad, Y: b.Y + pilePad + pileCompactH + pileGapY}
 	if old, ok := s.frags.tops[g]; ok && old == p {
 		return

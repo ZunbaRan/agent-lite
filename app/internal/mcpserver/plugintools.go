@@ -24,9 +24,9 @@ type pluginTemplatesIn struct {
 
 type pluginRecordsIn struct {
 	Action     string         `json:"action" jsonschema:"list|create|update|delete"`
-	Collection string         `json:"collection" jsonschema:"collection name from the plugin's schema.pb.json"`
-	ID         string         `json:"id,omitempty" jsonschema:"record ID for update or delete"`
-	Data       map[string]any `json:"data,omitempty" jsonschema:"field values for create or update"`
+	Collection string         `json:"collection" jsonschema:"collection name"`
+	ID         string         `json:"id,omitempty" jsonschema:"record ID"`
+	Data       map[string]any `json:"data,omitempty" jsonschema:"field values"`
 }
 
 // Compact forgiving schemas for plugin_validate and plugin_create (zero

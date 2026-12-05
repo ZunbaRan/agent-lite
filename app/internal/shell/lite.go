@@ -20,7 +20,7 @@ import (
 // and fade away smoothly once each step finishes.
 
 const (
-	liteW    = 430
+	liteW    = 490
 	litePad  = 18 // room around the content for its shadows
 	liteBarH = 60
 	liteMaxH = 720
@@ -507,7 +507,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 			if showCards {
 				s.liteCards(c, replyTurns, now)
 			}
-			if !showSugs && showCards && !s.chat.running && s.chat.turnHadChips && len(s.chat.chips) > 0 {
+			if !showSugs && showCards && !s.chat.running && (len(s.sug.nextItems) > 0 || (s.chat.turnHadChips && len(s.chat.chips) > 0)) {
 				s.liteChips(c)
 			}
 			if showSugs {
@@ -701,7 +701,7 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn, now time.Time) {
 						})
 					}
 					if len(t.msgs) == 0 && s.chat.running {
-						fine(c, "Thinking…")
+						fine(c, s.tr("思考中…", "Thinking…"))
 					}
 					for _, m := range t.msgs {
 						if (m.role == roleAgent && m.provisional) || m.role == roleStep {
@@ -718,8 +718,8 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn, now time.Time) {
 							}
 						})
 					}
-					ui.Box(c.Key("x")).Absolute().Top(8).Right(8).Children(func() {
-						if iconBtn(c, "dismiss", "Dismiss", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
+					ui.Box(c.Key("x")).Absolute().Top(6).Right(6).Children(func() {
+						if iconBtn(c, "dismiss", s.tr("关闭", "Dismiss"), iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
 							s.lite.from = s.chat.next
 							s.lite.bubbles = nil
 							s.resetLiteTurnFade()
@@ -847,10 +847,41 @@ func (s *Shell) liteChips(c *ui.Context) {
 		}
 	}
 	row.Children(func() {
+		// Prefer LLM context-aware next steps in the active session's language
+		// (avoiding mismatched static English chips like "Remind me in 10 minutes").
+		if s.settings.get().smartSuggestEnabled() && len(s.sug.nextItems) > 0 {
+			palette := []string{theme.SeedIris, theme.SeedTerracotta, theme.SeedTeal}
+			for i, it := range s.sug.nextItems {
+				if i >= 3 {
+					break
+				}
+				it := it
+				seed := theme.Seed(palette[i%len(palette)])
+				b := ui.Row(c.Key(fmt.Sprint("lns-", i, it.Prompt))).Height(30).Padding(0, 11, 0, 9).Gap(5).Radius(999).
+					Background(seed.Container).Border(1, seed.Primary.Alpha(0.28)).AlignItems(ui.Center).
+					Label(it.Prompt).Cursor(ui.CursorPointer).Role(ui.RoleButton).Shadow(0, 10, 20, -12, ui.RGBA(0, 0, 0, 0.45))
+				fg := seed.OnContainer
+				if b.Hovered() {
+					b.Background(seed.Primary).Border(1, seed.Primary)
+					fg = seed.OnPrimary
+				}
+				if b.Children(func() {
+					ui.Icon(c, iconSpark).FontSize(11).TextColor(fg)
+					ui.Text(c, oneLine(it.Prompt, 36)).FontSize(11.5).FontWeight(650).TextColor(fg).NoWrap()
+				}).Clicked() {
+					s.send(it.Prompt, "lite_next")
+				}
+			}
+			return
+		}
 		for i, ch := range s.chat.chips {
 			ch := ch
+			lbl := ch.Label
+			if cp, ok := s.reg.Get(ch.ID); ok {
+				lbl, _ = s.capDisplay(cp)
+			}
 			tone := toneOf(ch.ID)
-			b := ui.Box(c.Key(fmt.Sprint(i, ch.ID, ch.Label))).Height(32).Padding(0, 11, 0, 9).Radius(11).Label(ch.Label).Cursor(ui.CursorPointer).
+			b := ui.Box(c.Key(fmt.Sprint(i, ch.ID, lbl))).Height(32).Padding(0, 11, 0, 9).Radius(11).Label(lbl).Cursor(ui.CursorPointer).
 				Role(ui.RoleButton).Shadow(0, 14, 26, -14, ui.RGBA(0, 0, 0, 0.8))
 			bg, fg := tone.Fill, tone.On
 			if ch.Kind == capability.Ask {
@@ -864,7 +895,7 @@ func (s *Shell) liteChips(c *ui.Context) {
 			s.enter(c, b, fmt.Sprint("l:chip:", s.chipsRound, i, ch.ID), poseDeal, to,
 				stagger(curve(curveSpring, 750), 120*time.Millisecond, 75*time.Millisecond, i))
 			if b.Children(func() {
-				ui.Text(c, ch.Label).FontSize(12).FontWeight(650).TextColor(fg).SingleLine().Margin(ui.Auto, 0)
+				ui.Text(c, lbl).FontSize(12).FontWeight(650).TextColor(fg).SingleLine().Margin(ui.Auto, 0)
 			}).Clicked() {
 				s.liteRunChip(ch)
 			}
@@ -934,13 +965,11 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 		if live && s.panel != nil {
 			c.After(33 * time.Millisecond)
 		}
-		ph := "Ask Agent Lite"
+		ph := s.tr("问点什么，或直接交代任务…", "Ask Agent Lite")
 		if wait {
-			ph = "Waiting for your answer above"
-		} else if live && active != nil {
-			ph = active.label
+			ph = s.tr("等待上方确认…", "Waiting for your answer above")
 		} else if live {
-			ph = "Thinking…"
+			ph = s.tr("可以继续补充，或点右侧停止…", "Type next message, or click stop…")
 		} else if s.chat.input == "" && ghost != "" && s.chat.focusIn {
 			ph = "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 		}

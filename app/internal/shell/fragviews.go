@@ -139,19 +139,21 @@ func (f *fragment) catalog(c *ui.Context) {
 		totalApps = len(s.plugins.All())
 	}
 
-	// V6 Hero Overview Strip (clean, no hardcoded demo cards).
+	// V6 Hero Overview Strip (bilingual, zero developer jargon).
 	ui.Row(c.Key("cat-hero")).Padding(10, 12).Gap(10).Radius(16).Background(iris.Container).AlignItems(ui.Center).Children(func() {
 		kit.CloverIcon(c, "cat-ico", iris, iconSpark, 28)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d 项能力 · %d 个桌面应用", totalCaps, totalApps)).Font(theme.Display).FontSize(13).FontWeight(800).TextColor(iris.OnContainer).SingleLine()
-			ui.Text(c, "点击任意项立即打开，或在对话里定制专属小应用").FontSize(11).TextColor(iris.OnContainer).Opacity(0.82).SingleLine()
+			ui.Text(c, s.tr(fmt.Sprintf("%d 项能力 · %d 个桌面应用", totalCaps, totalApps), fmt.Sprintf("%d abilities · %d desktop apps", totalCaps, totalApps))).
+				Font(theme.Display).FontSize(13).FontWeight(800).TextColor(iris.OnContainer).SingleLine()
+			ui.Text(c, s.tr("点击任意项立即打开，或在对话里定制专属小应用", "Click any item to launch, or ask in chat to build your own mini-app")).
+				FontSize(11).TextColor(iris.OnContainer).Opacity(0.82).SingleLine()
 		})
 	})
 
 	// M3 Expressive ConnectedGroup filter tabs (All / Apps / Actions).
-	tabsSeed(c, "cat-tabs", iris, &f.filter, "全部", "打开应用", "让 Agent 执行")
+	tabsSeed(c, "cat-tabs", iris, &f.filter, s.tr("全部", "All"), s.tr("打开应用", "Open apps"), s.tr("让助理执行", "Ask assistant"))
 
-	f.input(c, "q", &f.query, "Search what I can do", "Search capabilities")
+	f.input(c, "q", &f.query, s.tr("搜索应用或能力（支持中英文）", "Search what I can do"), "Search capabilities")
 
 	type catGroup struct {
 		app  string
@@ -159,17 +161,18 @@ func (f *fragment) catalog(c *ui.Context) {
 		seed string
 	}
 	groups := []catGroup{
-		{"today", "Today", theme.SeedTeal},
-		{"todo", "Todos", theme.SeedTerracotta},
-		{"note", "Notes", theme.SeedOchre},
-		{"reminder", "Reminders", theme.SeedIris},
-		{"timer", "Focus Timer", theme.SeedTerracotta},
-		{"clip", "Clipboard", theme.SeedRose},
-		{"snippet", "Snippets", theme.SeedRose},
-		{"text", "Writing & Quick Tools", theme.SeedMoss},
-		{"builtin", "Agent Lite System", theme.SeedSlate},
+		{"disk", s.tr("本机雷达", "Mac Pulse"), theme.SeedTeal},
+		{"today", s.tr("今日", "Today"), theme.SeedTeal},
+		{"todo", s.tr("待办", "Todos"), theme.SeedTerracotta},
+		{"note", s.tr("笔记", "Notes"), theme.SeedOchre},
+		{"reminder", s.tr("提醒", "Reminders"), theme.SeedIris},
+		{"timer", s.tr("专注计时", "Focus Timer"), theme.SeedTerracotta},
+		{"clip", s.tr("剪贴板", "Clipboard"), theme.SeedRose},
+		{"snippet", s.tr("常用片段", "Snippets"), theme.SeedRose},
+		{"text", s.tr("写作与实用工具", "Writing & Quick Tools"), theme.SeedMoss},
+		{"builtin", s.tr("系统与设置", "System"), theme.SeedSlate},
 	}
-	// Also append any custom L2 apps dynamically so self-built apps appear in Everything.
+	// Also append any custom apps dynamically so self-built apps appear in Everything.
 	if s.plugins != nil {
 		for _, p := range s.plugins.All() {
 			if p.Builtin {
@@ -184,7 +187,7 @@ func (f *fragment) catalog(c *ui.Context) {
 	}
 
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(6).Padding(2, 0, 6, 0).Children(func() {
+		ui.Column(c).Gap(6).Padding(2, 0, 20, 0).Children(func() {
 			shown := 0
 			for _, g := range groups {
 				var caps []capability.Capability
@@ -198,7 +201,7 @@ func (f *fragment) catalog(c *ui.Context) {
 					if f.filter == 2 && cp.Kind != capability.Ask {
 						continue
 					}
-					if !apps.Matches(cp.Label+" "+cp.When+" "+g.name, f.query) {
+					if !apps.Matches(s.capSearchText(cp, g.name), f.query) {
 						continue
 					}
 					caps = append(caps, cp)
@@ -216,8 +219,9 @@ func (f *fragment) catalog(c *ui.Context) {
 				})
 				for _, cp := range caps {
 					cp := cp
+					dispLabel, dispDesc := s.capDisplay(cp)
 					r := ui.Row(c.Key(cp.ID)).Gap(10).Padding(8, 10).Radius(14).Background(theme.Paper2).
-						Border(1, theme.Line).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(cp.Label).Role(ui.RoleButton)
+						Border(1, theme.Line).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(dispLabel).Role(ui.RoleButton)
 					to := ui.Pose{}
 					// V6 Option B: hover stays locked to host Iris seed; only 26px left Clover shows App Seed.
 					if r.Hovered() {
@@ -226,17 +230,17 @@ func (f *fragment) catalog(c *ui.Context) {
 					}
 					r.AnimatePose(to, curve(curveSpring, 450))
 					if r.Children(func() {
-						icon, kind := s.appIcon(cp.ID), "Open"
+						icon, kind := s.appIcon(cp.ID), s.tr("打开", "Open")
 						badgeBg, badgeFg := theme.Paper, theme.Ink2
 						if cp.Kind == capability.Ask {
-							icon, kind = iconSpark, "Ask"
+							icon, kind = iconSpark, s.tr("执行", "Ask")
 							badgeBg, badgeFg = iris.Container, iris.OnContainer
 						}
 						kit.CloverIcon(c, "ico", gSeed, icon, 26)
 						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, cp.Label).FontSize(13).FontWeight(650).TextColor(theme.Ink).SingleLine()
-							if strings.TrimSpace(cp.When) != "" {
-								ui.Text(c, cp.When).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+							ui.Text(c, dispLabel).FontSize(13).FontWeight(650).TextColor(theme.Ink).SingleLine()
+							if strings.TrimSpace(dispDesc) != "" {
+								ui.Text(c, dispDesc).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
 							}
 						})
 						ui.Box(c.Key("tag")).Padding(2, 8).Radius(999).Background(badgeBg).Children(func() {
@@ -251,7 +255,7 @@ func (f *fragment) catalog(c *ui.Context) {
 				}
 			}
 			if shown == 0 {
-				emptyState(c, "没有找到匹配的能力。")
+				emptyState(c, s.tr("没有找到匹配的能力。", "No matching abilities found."))
 			}
 		})
 	})
@@ -263,14 +267,14 @@ func (f *fragment) todos(c *ui.Context) {
 	s := f.s
 	now := s.data.Now()
 	labels := []string{
-		fmt.Sprintf("Today %d", len(s.data.Todos.List(apps.FilterToday))),
-		fmt.Sprintf("Open %d", len(s.data.Todos.List(apps.FilterOpen))),
-		fmt.Sprintf("Done %d", len(s.data.Todos.List(apps.FilterDone))),
+		fmt.Sprintf("%s %d", s.tr("今天", "Today"), len(s.data.Todos.List(apps.FilterToday))),
+		fmt.Sprintf("%s %d", s.tr("待办", "Open"), len(s.data.Todos.List(apps.FilterOpen))),
+		fmt.Sprintf("%s %d", s.tr("已完成", "Done"), len(s.data.Todos.List(apps.FilterDone))),
 	}
 	if tabsSeed(c, "tabs", theme.Seed(theme.SeedTerracotta), &f.filter, labels...) {
 		f.params["filter"] = string(todoFilters[f.filter])
 	}
-	in := f.input(c, "add", &f.draft, "Add a todo, press Enter", "Add a todo")
+	in := f.input(c, "add", &f.draft, s.tr("添加一条待办，按回车保存", "Add a todo, press Enter"), s.tr("添加待办", "Add a todo"))
 	if in.Submitted() && strings.TrimSpace(f.draft) != "" {
 		n := apps.NewTodo{Title: f.draft}
 		if p, ok := apps.ParseDate(f.draft, now); ok && p.Rest != "" {
@@ -284,9 +288,9 @@ func (f *fragment) todos(c *ui.Context) {
 	}
 	list := s.data.Todos.List(todoFilters[f.filter])
 	ui.Scroll(c.Key("rows")).Grow(1).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
+		ui.Column(c).Gap(2).Padding(0, 0, 24, 0).Children(func() {
 			if len(list) == 0 {
-				emptyState(c, "Nothing here.")
+				emptyState(c, s.tr("暂无待办事项。", "Nothing here."))
 			}
 			for i, td := range list {
 				f.todoRow(c, td, i, now)
@@ -309,6 +313,22 @@ func todoMeta(td apps.Todo, now time.Time) (string, bool) {
 	return strings.ToUpper(l[:1]) + l[1:], false
 }
 
+func (s *Shell) todoMetaDisplay(td apps.Todo, now time.Time) (string, bool) {
+	meta, od := todoMeta(td, now)
+	if !s.isZH() {
+		return meta, od
+	}
+	switch {
+	case td.Done:
+		return "已完成", false
+	case td.Overdue(now):
+		return "已逾期 · " + s.localizeDayLabel(td.DueLabel(now)), true
+	case td.Due == nil:
+		return "无截止时间", false
+	}
+	return s.localizeDayLabel(td.DueLabel(now)), false
+}
+
 func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 	s := f.s
 	r := f.trow(c, td.ID, i)
@@ -319,7 +339,7 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 	}
 	hov := r.Hovered()
 	r.Children(func() {
-		if f.checkbox(c, "ck"+td.ID, "Done: "+td.Title, td.Done) {
+		if f.checkbox(c, "ck"+td.ID, s.tr("完成：", "Done: ")+td.Title, td.Done) {
 			done := !td.Done
 			if _, undo, err := s.data.Todos.SetDone([]string{td.ID}, done); err == nil {
 				verb := "completed"
@@ -328,7 +348,7 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 				}
 				s.action(f, "todo:item:"+verb, fmt.Sprintf("user %s todo %q", verb, td.Title))
 				if done {
-					f.cardToast("Done: "+apps.Shorten(td.Title, 30), undo)
+					f.cardToast(s.tr("已完成：", "Done: ")+apps.Shorten(td.Title, 30), undo)
 				}
 			}
 		}
@@ -341,7 +361,7 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 				}
 				typingCaret(c, fx)
 			})
-			meta, od := todoMeta(td, now)
+			meta, od := s.todoMetaDisplay(td, now)
 			m := ui.Text(c, meta).FontSize(11).TextColor(theme.Ink3)
 			if od {
 				m.TextColor(theme.TomatoD).FontWeight(700)
@@ -349,10 +369,10 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 		}).Clicked() {
 			s.openSidecar(f, "todo", td.ID)
 		}
-		if trash(c, "del"+td.ID, "Delete "+td.Title, hov) {
+		if trash(c, "del"+td.ID, s.tr("删除 ", "Delete ")+td.Title, hov) {
 			if _, undo, err := s.data.Todos.Delete([]string{td.ID}); err == nil {
 				s.action(f, "todo:item:deleted", fmt.Sprintf("user deleted todo %q", td.Title))
-				f.cardToast("Deleted "+apps.Shorten(td.Title, 30), undo)
+				f.cardToast(s.tr("已删除 ", "Deleted ")+apps.Shorten(td.Title, 30), undo)
 			}
 		}
 	})
@@ -693,48 +713,107 @@ func (f *fragment) clips(c *ui.Context) {
 	now := s.data.Now()
 	if st.clipPaused(now) {
 		ui.Row(c).Padding(8, 8, 8, 12).Radius(12).Background(theme.WaitBg).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "History is paused").FontSize(12).FontWeight(600).TextColor(theme.WaitFg).Grow(1)
-			if mini(c, "resume", "Resume") {
+			ui.Text(c, s.tr("剪贴板记录已暂停", "History is paused")).FontSize(12).FontWeight(600).TextColor(theme.WaitFg).Grow(1)
+			if mini(c, "resume", s.tr("恢复", "Resume")) {
 				s.setClipPaused(false, 0)
 			}
 		})
 	}
-	f.input(c, "search", &f.query, "Search what you copied", "Search clipboard history")
-	if k, ok := seg(c, "kinds", f.filter, clipFilterNames...); ok {
+	f.input(c, "search", &f.query, s.tr("搜索复制过的内容", "Search what you copied"), s.tr("搜索剪贴板历史", "Search clipboard history"))
+	filterLabels := clipFilterNames
+	if s.isZH() {
+		filterLabels = []string{"全部", "文本", "链接", "图片", "文件", "置顶"}
+	}
+	if k, ok := seg(c, "kinds", f.filter, filterLabels...); ok {
 		f.filter = k
+		f.previewClipID = ""
 	}
 	list := s.data.Clips.Search(f.query, clipFilter(f.filter), 0)
+	// Inline expanded image preview for wide/detailed screenshots before copying.
+	if f.previewClipID != "" {
+		var prev *apps.Clip
+		for i := range list {
+			if list[i].ID == f.previewClipID && list[i].Kind == apps.ClipImage {
+				prev = &list[i]
+				break
+			}
+		}
+		if prev == nil {
+			f.previewClipID = ""
+		} else if src := s.clipThumb(s.data.Clips.ImagePath(*prev)); src != nil {
+			ui.Column(c.Key("imgprev-" + prev.ID)).Padding(8).Gap(8).Radius(14).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
+				ui.Box(c.Key("imgbox")).FillWidth().Height(156).Radius(10).Background(theme.Elevated).Border(1, theme.Line).ClipX().ClipY().Children(func() {
+					ui.Image(c, src).Fill()
+				})
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					fine(c, s.localizeClipPreview(*prev)+" · "+s.localizeDayLabel(apps.DayLabel(prev.Used, true, now))).Grow(1).SingleLine()
+					if mini(c, "prev-cp", s.tr("复制图片", "Copy image")) {
+						s.recopyClip(*prev)
+						f.cardToast(s.tr("已复制图片", "Copied image"), nil)
+					}
+					if mini(c, "prev-close", s.tr("收起", "Close")) {
+						f.previewClipID = ""
+					}
+				})
+			})
+		}
+	}
 	ui.Scroll(c.Key("rows")).Grow(1).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
+		ui.Column(c).Gap(2).Padding(0, 0, 28, 0).Children(func() {
 			if len(list) == 0 {
-				msg := "Copy something in any app and it shows up here."
+				msg := s.tr("在任意应用复制文字、图片或链接后会自动出现在这里。", "Copy something in any app and it shows up here.")
 				if f.query != "" {
-					msg = "Nothing matches."
+					msg = s.tr("没有找到匹配记录。", "Nothing matches.")
 				}
 				emptyState(c, msg)
 			}
 			for i, cl := range list {
 				cl := cl
-				r := f.trow(c, cl.ID, i).Cursor(ui.CursorPointer).Tooltip("Click to copy").Label(cl.Preview())
+				dispPrev := s.localizeClipPreview(cl)
+				r := f.trow(c, cl.ID, i).Cursor(ui.CursorPointer).Tooltip(s.tr("点击复制（图片点缩略图可放大预览）", "Click to copy (click thumbnail to preview)")).Label(dispPrev)
 				hovered := r.Hovered()
+				previewToggled := false
 				if r.Children(func() {
-					glyph := map[apps.ClipKind]string{apps.ClipText: "¶", apps.ClipLink: "↗", apps.ClipImage: "▣", apps.ClipFile: "▤"}[cl.Kind]
-					ui.Text(c, glyph).FontSize(12).FontWeight(700).TextColor(theme.Ink3).Width(14)
+					if cl.Kind == apps.ClipImage {
+						if thumb := s.clipThumb(s.data.Clips.ImagePath(cl)); thumb != nil {
+							tb := ui.Box(c.Key("th-"+cl.ID)).Size(44, 34).Radius(8).Background(theme.Paper2).Border(1, theme.Line).
+								ClipX().ClipY().Shrink(0).Cursor(ui.CursorPointer).Role(ui.RoleButton).
+								Label(s.tr("预览图片", "Preview image")).Tooltip(s.tr("点击放大预览", "Click to preview"))
+							if f.previewClipID == cl.ID {
+								tb.Border(1.5, theme.Blue)
+							}
+							if tb.Children(func() {
+								ui.Image(c, thumb).Size(44, 34)
+							}).Clicked() {
+								previewToggled = true
+								if f.previewClipID == cl.ID {
+									f.previewClipID = ""
+								} else {
+									f.previewClipID = cl.ID
+								}
+							}
+						} else {
+							ui.Text(c, "▣").FontSize(12).FontWeight(700).TextColor(theme.Ink3).Width(14)
+						}
+					} else {
+						glyph := map[apps.ClipKind]string{apps.ClipText: "¶", apps.ClipLink: "↗", apps.ClipImage: "▣", apps.ClipFile: "▤"}[cl.Kind]
+						ui.Text(c, glyph).FontSize(12).FontWeight(700).TextColor(theme.Ink3).Width(14)
+					}
 					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-						ui.Text(c, cl.Preview()).SingleLine()
-						meta := apps.DayLabel(cl.Used, true, now)
+						ui.Text(c, dispPrev).SingleLine()
+						meta := s.localizeDayLabel(apps.DayLabel(cl.Used, true, now))
 						if cl.Pinned {
-							meta = "Pinned · " + meta
+							meta = s.tr("已置顶 · ", "Pinned · ") + meta
 						}
 						ui.Text(c, meta).FontSize(11).TextColor(theme.Ink3)
 					})
 					if hovered || cl.Pinned {
-						pin := "Pin"
+						pin := s.tr("置顶", "Pin")
 						pinIcon := iconPin
 						pinSeed := theme.Seed(theme.SeedTerracotta)
 						pinStyle := iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, iconPx: 14}
 						if cl.Pinned {
-							pin = "Unpin"
+							pin = s.tr("取消置顶", "Unpin")
 							if hovered {
 								pinIcon = iconPinOff
 							}
@@ -746,43 +825,80 @@ func (f *fragment) clips(c *ui.Context) {
 					}
 					if hovered {
 						if cl.Kind == apps.ClipText || cl.Kind == apps.ClipLink {
-							if iconBtn(c, "ask"+cl.ID, "Ask the agent about this", iconSpark, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14}) {
+							if iconBtn(c, "ask"+cl.ID, s.tr("发给助理处理", "Ask the agent about this"), iconSpark, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14}) {
 								s.attachClip(cl)
 							}
-							if iconBtn(c, "note"+cl.ID, "Save as note", iconEdit, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14}) {
+							if iconBtn(c, "note"+cl.ID, s.tr("存为笔记", "Save as note"), iconEdit, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14}) {
 								if _, _, err := s.data.Notes.Add(cl.Text, nil); err == nil {
-									f.cardToast("Saved as note", nil)
+									f.cardToast(s.tr("已存为笔记", "Saved as note"), nil)
 									s.usage.log("clip_reuse", map[string]any{"how": "note"})
 								}
 							}
 						}
-						if iconBtn(c, "del"+cl.ID, "Delete", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}) {
+						if iconBtn(c, "del"+cl.ID, s.tr("删除", "Delete"), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}) {
 							_, undo := s.data.Clips.Delete([]string{cl.ID})
-							f.cardToast("Removed from history", undo)
+							if f.previewClipID == cl.ID {
+								f.previewClipID = ""
+							}
+							f.cardToast(s.tr("已从历史中删除", "Removed from history"), undo)
 						}
 					}
-				}).Clicked() {
+				}).Clicked() && !previewToggled {
 					s.recopyClip(cl)
-					f.cardToast("Copied", nil)
+					f.cardToast(s.tr("已复制", "Copied"), nil)
 				}
 			}
 		})
 	})
+	totalClips := s.data.Clips.Count()
+	countText := s.tr(fmt.Sprintf("共 %d 条 · 保留 30 天", totalClips), fmt.Sprintf("%s · kept 30 days", countWord(totalClips, "item", "items")))
+	if f.filter != 0 || strings.TrimSpace(f.query) != "" {
+		countText = s.tr(fmt.Sprintf("显示 %d / 共 %d 条 · 保留 30 天", len(list), totalClips), fmt.Sprintf("%d of %d · kept 30 days", len(list), totalClips))
+	}
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		fine(c, fmt.Sprintf("%s · kept 30 days", countWord(s.data.Clips.Count(), "item", "items"))).Grow(1)
+		fine(c, countText).Grow(1)
 		if f.confirmClear {
-			if btnEl(c, "Cancel", btnGhost, true).Clicked() {
+			if btnEl(c, s.tr("取消", "Cancel"), btnGhost, true).Clicked() {
 				f.confirmClear = false
 			}
-			if btnEl(c, "Clear all", btnDanger, true).Clicked() {
+			if btnEl(c, s.tr("确认清空", "Clear all"), btnDanger, true).Clicked() {
 				n := s.data.Clips.Clear()
 				f.confirmClear = false
-				f.cardToast(fmt.Sprintf("Cleared %d items (pinned kept)", n), nil)
+				f.previewClipID = ""
+				f.cardToast(s.tr(fmt.Sprintf("已清空 %d 条记录（保留已置顶）", n), fmt.Sprintf("Cleared %d items (pinned kept)", n)), nil)
 			}
-		} else if btnEl(c, "Clear history…", btnGhost, true).Clicked() {
+		} else if btnEl(c, s.tr("清空历史…", "Clear history…"), btnGhost, true).Clicked() {
 			f.confirmClear = true
 		}
 	})
+}
+
+// clipThumb lazily decodes and caches a Clipboard image thumbnail from disk.
+func (s *Shell) clipThumb(path string) ui.ImageSource {
+	if path == "" {
+		return nil
+	}
+	if s.clipThumbs == nil {
+		s.clipThumbs = map[string]ui.ImageSource{}
+	}
+	if src, ok := s.clipThumbs[path]; ok {
+		return src
+	}
+	data, err := readFile(path)
+	if err != nil || len(data) == 0 {
+		s.clipThumbs[path] = nil
+		return nil
+	}
+	src, err := ui.DecodeImage(data)
+	if err != nil {
+		s.clipThumbs[path] = nil
+		return nil
+	}
+	if len(s.clipThumbs) > 48 {
+		s.clipThumbs = map[string]ui.ImageSource{}
+	}
+	s.clipThumbs[path] = src
+	return src
 }
 
 // recopyClip puts a clip back on the clipboard.

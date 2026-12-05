@@ -131,6 +131,10 @@ func (s *Shell) DesktopSnapshot() mcpserver.DesktopSnapshot {
 		for _, f := range s.frags.open {
 			wins = append(wins, s.windowInfoOf(f, maxZ))
 		}
+		availW := a.work.Width
+		if a.right > a.work.X && a.right < a.work.X+a.work.Width {
+			availW = max(360, a.right-a.work.X)
+		}
 		snap = mcpserver.DesktopSnapshot{
 			Arrange:     st.Arrange,
 			Mode:        st.Mode,
@@ -138,7 +142,7 @@ func (s *Shell) DesktopSnapshot() mcpserver.DesktopSnapshot {
 			Language:    st.Language,
 			SessionLang: s.chat.sessionLang,
 			ActiveBoard: s.board.activeID,
-			WorkArea:    [4]int{a.work.X, a.work.Y, a.work.Width, a.work.Height},
+			WorkArea:    [4]int{a.work.X, a.work.Y, availW, a.work.Height},
 			Windows:     wins,
 		}
 	})
@@ -183,28 +187,32 @@ func (s *Shell) MoveCard(ctx context.Context, target string, x, y *int, dx, dy i
 		if work.Width <= 0 || work.Height <= 0 {
 			work = rect{X: 0, Y: 33, Width: 1440, Height: 867}
 		}
-		cur := rect{X: work.X + 40, Y: work.Y + handleRoom, Width: fragW, Height: fragH}
+		cardWork := work
+		if a.right > work.X && a.right < work.X+work.Width {
+			cardWork.Width = max(360, a.right-work.X)
+		}
+		cur := rect{X: cardWork.X + 40, Y: cardWork.Y + handleRoom, Width: fragW, Height: fragH}
 		if f.placed != nil {
 			cur = *f.placed
 		} else {
-			cur.Width, cur.Height = s.ownCardSize(f, work)
+			cur.Width, cur.Height = s.ownCardSize(f, cardWork)
 		}
 		w, h := cur.Width, cur.Height
 		if s.frags.mode == "stack" || s.frags.mode == "group" {
-			w, h = s.ownCardSize(f, work)
+			w, h = s.ownCardSize(f, cardWork)
 		}
 		nx, ny := cur.X, cur.Y
 		switch strings.ToLower(strings.TrimSpace(anchor)) {
 		case "left", "top-left":
-			nx, ny = work.X+16, work.Y+handleRoom
+			nx, ny = cardWork.X+16, cardWork.Y+handleRoom
 		case "right", "top-right":
-			nx, ny = a.right-cardGap-w, work.Y+handleRoom
+			nx, ny = cardWork.X+cardWork.Width-cardGap-w, cardWork.Y+handleRoom
 		case "center":
-			nx, ny = work.X+(work.Width-w)/2, work.Y+(work.Height-h)/2
+			nx, ny = cardWork.X+(cardWork.Width-w)/2, cardWork.Y+(cardWork.Height-h)/2
 		case "bottom-left":
-			nx, ny = work.X+16, work.Y+work.Height-dockRoom-h
+			nx, ny = cardWork.X+16, cardWork.Y+cardWork.Height-dockRoom-h
 		case "bottom-right":
-			nx, ny = a.right-cardGap-w, work.Y+work.Height-dockRoom-h
+			nx, ny = cardWork.X+cardWork.Width-cardGap-w, cardWork.Y+cardWork.Height-dockRoom-h
 		}
 		if x != nil {
 			nx = *x
@@ -214,7 +222,7 @@ func (s *Shell) MoveCard(ctx context.Context, target string, x, y *int, dx, dy i
 		}
 		nx += dx
 		ny += dy
-		nx, ny = clampCardPos(work, nx, ny, w, h)
+		nx, ny = clampCardPos(cardWork, nx, ny, w, h)
 		dst := rect{X: nx, Y: ny, Width: w, Height: h}
 
 		st := s.settings.get()
@@ -353,6 +361,24 @@ func (s *Shell) ArrangeDesktop(_ context.Context, action, target, group, boardID
 		case "close_all":
 			s.closeAllCards()
 			msg = "closed all desktop cards"
+		case "close", "close_card":
+			f := s.findTargetFragment(target)
+			if f == nil {
+				err = fmt.Errorf("card %q not found", target)
+				return
+			}
+			title := f.title()
+			s.closeFragment(f, "agent")
+			msg = "closed " + title
+		case "stow_card":
+			f := s.findTargetFragment(target)
+			if f == nil {
+				err = fmt.Errorf("card %q not found", target)
+				return
+			}
+			f.stowed = true
+			s.arrange()
+			msg = "stowed " + f.title()
 		case "focus":
 			f := s.findTargetFragment(target)
 			if f == nil {
@@ -516,4 +542,25 @@ func (s *Shell) ControlApp(_ context.Context, setting, value string) (string, er
 	return msg, err
 }
 
-var _ mcpserver.DesktopController = (*Shell)(nil)
+var (
+	_ mcpserver.DesktopController = (*Shell)(nil)
+	_ mcpserver.DesktopController = (*shellUI)(nil)
+)
+
+// Forward DesktopController through *shellUI (returned by Shell.UI()) so the
+// MCP server's live UI bridge always sees the real desktop windows.
+func (u *shellUI) DesktopSnapshot() mcpserver.DesktopSnapshot {
+	return (*Shell)(u).DesktopSnapshot()
+}
+func (u *shellUI) MoveCard(ctx context.Context, target string, x, y *int, dx, dy int, anchor string) (mcpserver.WindowInfo, error) {
+	return (*Shell)(u).MoveCard(ctx, target, x, y, dx, dy, anchor)
+}
+func (u *shellUI) ResizeCard(ctx context.Context, target string, width, height int) (mcpserver.WindowInfo, error) {
+	return (*Shell)(u).ResizeCard(ctx, target, width, height)
+}
+func (u *shellUI) ArrangeDesktop(ctx context.Context, action, target, group, boardID string) (string, error) {
+	return (*Shell)(u).ArrangeDesktop(ctx, action, target, group, boardID)
+}
+func (u *shellUI) ControlApp(ctx context.Context, setting, value string) (string, error) {
+	return (*Shell)(u).ControlApp(ctx, setting, value)
+}

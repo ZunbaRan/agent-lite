@@ -24,8 +24,12 @@ const (
 )
 
 // chipsShown reports whether the bottom App launcher bar should show under the panel.
+// Shown ONLY while the user is actively typing a matching app name so idle chat
+// stays uncluttered and relies on a single unified pastel NEXT STEPS stream.
 func (s *Shell) chipsShown() bool {
-	return s.panel != nil && s.panel.IsVisible() && !s.panelClosing && len(s.appLauncherChips()) > 0 && !s.chat.running &&
+	return s.panel != nil && s.panel.IsVisible() && !s.panelClosing &&
+		strings.TrimSpace(s.chat.input) != "" &&
+		len(s.appLauncherChips()) > 0 && !s.chat.running &&
 		!s.needsSetup() && s.chat.status != agent.Offline
 }
 

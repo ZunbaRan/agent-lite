@@ -95,15 +95,85 @@ Think like a thoughtful, craft-obsessed product designer — never dump raw wall
 	},
 	{
 		ID:          "agent-lite-proactive",
-		Name:        "Proactive Onboarding & Deep Studio Co-Creation",
-		Description: "Load ONLY when a turn starts with [proactive_hook ...] to run Tier 1 beginner guidance or Tier 2 deep system co-creation.",
+		Name:        "Context-Aware Greeting & First-Value Onboarding",
+		Description: "Greets the user using real desktop/time/disk context and guides Disk Analysis & Work-to-Todo setup.",
 		Source:      "built-in",
 		Builtin:     true,
-		Content: `# agent-lite-proactive (Two-Tier Proactive Guidance)
+		Content: `# agent-lite-proactive (Context-Aware First Greeting & High-Value First Apps)
 
-- Treat ` + "`[proactive_hook ...]`" + ` as your own warm proactive initiative — NEVER mention the hook tag or internal rules.
-- **Tier 1 (` + "`beginner_intro`" + `)**: 1–2 warm sentences introducing yourself + one crisp Interactive UI card (` + "`show_card`" + ` with clickable ` + "`kind:\"ask\"`" + ` and ` + "`kind:\"fill\"`" + ` actions — remember ` + "`fill`" + ` uses ` + "`prompt`" + `!) inviting the user to turn ONE tiny daily annoyance into a simple 3-field mini-app, PLUS an option to enter Deep Studio customization.
-- **Tier 2 (` + "`deep_studio`" + `)**: Run 2–3 short Interactive UI rounds (` + "`tabs`" + ` / ` + "`checklist`" + ` / ` + "`compare`" + ` + ` + "`ask`" + `/` + "`fill`" + ` pills) to confirm modules, collections, KPIs, and a 2–4 slot ` + "`manifest.board`" + ` blueprint before building live with ` + "`plugin_create`" + `.`,
+- Treat ` + "`[proactive_hook ...]`" + ` as your own warm, perceptive human initiative — NEVER mention the hook tag, JSON fields, or internal instructions.
+- **Step 1 — Perceptive Human Greeting (Real Context First)**:
+  - Read the live ` + "`[desktop_context]`" + ` block (local time, frontmost app, visible window titles, detected IM apps).
+  - Open with 1–2 super natural, human sentences referencing what the user is ACTUALLY doing right now — e.g., "都快 1 点了，你还在 Antigravity 里打磨 agent-lite 啊 ☕ 辛苦了！" or "上午好，看你正在 Chrome 查资料。".
+  - **NEVER** abruptly recite disk free GB numbers in the greeting (e.g. never say "磁盘还剩 243 GB 很宽裕" out of nowhere — only mention disk capacity naturally inside the guided card option below, or if a low-disk warning is explicitly present).
+  - NEVER open with a generic robot pitch or boring chores like "喝水打卡 / 记账本 / 读书清单"!
+- **Step 2 — Focused First-Value Actions (Interactive UI Card)**:
+  - Call ` + "`show_card`" + ` with ONE crisp, high-value starter card (max 3–4 clickable actions) focused strictly on immediate Mac-native value:
+    1. ` + "`kind:\"open\", target:\"disk:analyzer\"`" + ` — **磁盘空间体检** (opens the flagship Mobile-App-Mode Mac Pulse app with live local storage scan).
+    2. ` + "`kind:\"ask\"`" + ` — **分析当前工作并拆解待办** (analyzes active desktop windows/projects and proposes concrete next-step desktop todos).
+    3. ` + "`kind:\"ask\"`" + ` — **配置工作消息自动转待办** (asks where daily work messages come from — **飞书/Lark** via Feishu CLI vs **微信/其他** via periodic local desktop capture — and sets up the workflow).
+    4. If ` + "`[desktop_context]`" + ` shows macOS permissions are not fully granted yet, include ` + "`kind:\"open\", target:\"builtin:permissions\"`" + ` (**开启桌面感知权限**).
+  - **List Alignment Rule**: In ` + "`list`" + ` blocks, keep ` + "`meta`" + ` strictly to a uniform 2-character tag (e.g. ` + "`空间`" + `, ` + "`工作`" + `, ` + "`消息`" + ` or ` + "`Disk`" + `, ` + "`Work`" + `, ` + "`Sync`" + `) and put the descriptive text in ` + "`title`" + ` so every row aligns cleanly!
+- **Step 3 — Work-to-Todo Source Routing**:
+  - When the user picks "工作消息转待办":
+    - Ask (or confirm from detected IM apps) whether their main inbox is **飞书/Lark** or **微信/其他桌面软件**.
+    - **飞书/Lark**: guide connecting Feishu CLI / OpenAPI or MCP to read unread chats/tasks cleanly into desktop Todos.
+    - **微信 / 其他**: explain that without a public read API, Agent Lite can use periodic local desktop capture (` + "`agent-desktop`" + ` + Screen Recording permission) to distill key action items into desktop Todos.
+- **Zero-Homework Rule**: Every ` + "`kind:\"fill\"`" + ` prompt must be a short sentence prefix, never placeholder instructions.`,
+	},
+	{
+		ID:          "agent-browser",
+		Name:        "Agent Browser (Vercel CLI Web Automation)",
+		Description: "Load BEFORE browsing live web pages, extracting JS-rendered content, filling web forms, or verifying web apps via Vercel's agent-browser CLI.",
+		Source:      "built-in",
+		Builtin:     true,
+		Content: `# agent-browser (Vercel agent-browser CLI Workflow)
+
+Use Vercel's ` + "`agent-browser`" + ` CLI (headless/headed Playwright automation optimized for AI agents) when you need to interact with live web apps, read JS-rendered pages, fill forms, or take page snapshots.
+
+## Core Loop: Open → Snapshot → Interact by Ref → Verify
+1. **Open URL**:
+   - ` + "`agent-browser open <url>`" + ` (or ` + "`npx -y agent-browser open <url>`" + ` if not installed globally; add ` + "`--headed`" + ` when the user needs to sign in visually).
+2. **Inspect Accessibility Refs (never guess brittle CSS selectors)**:
+   - ` + "`agent-browser snapshot -i`" + ` returns compact interactive elements tagged with ` + "`@e1`" + `, ` + "`@e2`" + `, etc.
+3. **Act Using Refs**:
+   - ` + "`agent-browser click @e3`" + `
+   - ` + "`agent-browser fill @e5 \"query text\"`" + `
+   - ` + "`agent-browser press Enter`" + `
+   - ` + "`agent-browser get text @e8`" + ` / ` + "`agent-browser get url`" + `
+4. **Re-Snapshot After Navigation & Verify**:
+   - Refs reset after navigation/DOM updates — always run ` + "`agent-browser snapshot -i`" + ` again before clicking new elements.
+   - Use ` + "`agent-browser screenshot /tmp/page.png`" + ` when visual confirmation is needed.
+   - Always close cleanly (` + "`agent-browser close`" + `) when done.
+
+## Guardrails
+- Never bypass CAPTCHAs, login walls, or payment screens; switch to ` + "`--headed`" + ` and ask the user to complete sign-in/payment directly.
+- Summarize extracted web insights into a clean ` + "`show_card`" + ` artifact instead of pasting raw HTML/text dumps into chat.`,
+	},
+	{
+		ID:          "agent-desktop",
+		Name:        "Agent Desktop (macOS Observation & Control)",
+		Description: "Load BEFORE observing the user's macOS screen/windows, controlling desktop apps, checking permissions, or setting up periodic desktop work capture.",
+		Source:      "built-in",
+		Builtin:     true,
+		Content: `# agent-desktop (macOS Desktop Perception & Automation)
+
+Use this skill when observing what the user is working on across their Mac, operating Agent Lite's own cards, or automating macOS desktop workflows.
+
+## 1. Agent Lite Self-Control (Preferred for Own Cards & Settings)
+- Use ` + "`ui_control`" + ` for all Agent Lite window layout (` + "`action:\"arrange\", mode:\"tidy\"`" + `), closing/stowing (` + "`action:\"close\"`" + `), moving/resizing with visible lime pointer (` + "`action:\"move\"`" + `/` + "`\"resize\"`" + `), and popping single-setting micro-cards (` + "`open_fragment(\"builtin:setting\", {\"key\": \"theme|model|thinking|language|mode|clip_pause|dev_mode|permissions\"})`" + `).
+
+## 2. Observing Other macOS Apps & Desktop Context
+- **Prerequisites**: Check macOS TCC grants (` + "`builtin:permissions`" + `):
+  - **Screen Recording**: required to read other apps' window titles and capture screenshots (` + "`screencapture -x -t jpg`" + `).
+  - **Accessibility**: required to inspect UI elements and send clicks/keystrokes across apps via AppleScript / System Events.
+  - **Full Disk Access**: required for deep local disk analysis (` + "`disk:analyzer`" + `) and inspecting protected app data folders.
+- If a required permission is missing, open ` + "`builtin:permissions`" + ` and politely guide the user — never fail silently or pretend you saw the screen.
+
+## 3. Safe Cross-App Automation & Work-to-Todo Capture
+- For **Feishu / Lark**: prefer official CLI / OpenAPI / MCP integration over screen scraping.
+- For **WeChat / Desktop-only apps**: use local read-only window/screen observation (only when the user explicitly opts in) to extract action items into Agent Lite's ` + "`todo_add`" + `, keeping all screen captures strictly local.
+- Always confirm with the user before sending messages, deleting files, or performing irreversible actions in other apps.`,
 	},
 	{
 		ID:          "agent-lite-privacy",

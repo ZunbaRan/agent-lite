@@ -120,3 +120,20 @@ func (u SessionUsage) CacheHitRate() (int, bool) {
 type StatsProvider interface {
 	SessionStats() SessionUsage
 }
+
+// SessionMessage is a single user or assistant message reconstructed from a
+// persisted session file when switching between Main Chat and Side Chats.
+type SessionMessage struct {
+	Role string // "user" | "assistant"
+	Text string
+}
+
+// SessionController is optionally implemented by a Backend that supports
+// switching between persistent JSONL sessions (Main Chat + Side Chats).
+type SessionController interface {
+	CurrentSessionFile() string
+	SwitchSession(sessionPath string) ([]SessionMessage, error)
+	NewSessionFile(name string) (string, error)
+	SetSessionName(name string)
+	SessionMessages() []SessionMessage
+}

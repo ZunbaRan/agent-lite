@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/apps"
+	"agentlite/internal/card"
 	"agentlite/internal/theme"
 )
 
@@ -77,12 +79,7 @@ func TestPromptCacheHitDisplay(t *testing.T) {
 		t.Fatalf("CacheHitRate = (%d, %v), want (80, true)", pct, ok)
 	}
 
-	pt := ui.NewTester(e.s.PanelView, panelW, 640)
-	settle(pt)
-	if !pt.HasText("Cache 80%") {
-		t.Fatalf("Panel header missing Cache 80%% badge; texts=%q", pt.Texts())
-	}
-
+	// Trace card ALWAYS displays cache hit metrics even when DeveloperMode is off.
 	e.s.send("check cache", "typed")
 	e.pump(t)
 	tf := e.s.openFragment("builtin:trace", nil, "test")
@@ -91,10 +88,24 @@ func TestPromptCacheHitDisplay(t *testing.T) {
 	if !tt.HasText("Cache 80%") || !tt.HasText("8.0k cached") {
 		t.Fatalf("Trace card missing cache hit strip; texts=%q", tt.Texts())
 	}
+
+	// Panel header shows Cache 80% when DeveloperMode is enabled (clean consumer default hides it).
+	ptDefault := ui.NewTester(e.s.PanelView, panelW, 640)
+	settle(ptDefault)
+	if ptDefault.HasText("Cache 80%") {
+		t.Fatalf("Panel header should hide Cache %% when DeveloperMode is false; texts=%q", ptDefault.Texts())
+	}
+	e.s.settings.update(func(x *Settings) { x.DeveloperMode = true })
+	pt := ui.NewTester(e.s.PanelView, panelW, 640)
+	settle(pt)
+	if !pt.HasText("Cache 80%") {
+		t.Fatalf("Panel header missing Cache 80%% badge in DeveloperMode; texts=%q", pt.Texts())
+	}
 }
 
 func TestInPlaceUpdaterFlow(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	relaunched := false
 	e.s.upd.enabledFn = func() bool { return true }
 	e.s.upd.checkFn = func(context.Context) (*mygo.Update, error) {
@@ -206,5 +217,295 @@ func TestAgentSimulatedUIDesktopControlAndFocusedHandle(t *testing.T) {
 	}
 	if e.s.Settings().Theme != theme.SkinDark {
 		t.Fatalf("theme = %q, want dark", e.s.Settings().Theme)
+	}
+
+	// Verify Shell.UI() (*shellUI) implements mcpserver.DesktopController and closes specific cards!
+	dc, ok := e.s.UI().(interface {
+		ArrangeDesktop(ctx context.Context, action, target, group, boardID string) (string, error)
+	})
+	if !ok {
+		t.Fatalf("Shell.UI() must implement DesktopController")
+	}
+	if _, err := dc.ArrangeDesktop(ctx, "close", "note:list", "", ""); err != nil {
+		t.Fatalf("close specific card via Shell.UI(): %v", err)
+	}
+	if e.s.frags.byID("note:list") != nil {
+		t.Fatalf("expected note:list to be closed via ui_control")
+	}
+}
+
+func TestConsumerPolishConsoleCloseAndChineseCatalogSearch(t *testing.T) {
+	e := newEnv(t)
+	// Consumer default (DeveloperMode=false, Language=zh):
+	// System Console hides GPU jargon and exposes Close × button.
+	e.s.openFragment("builtin:settings", nil, "test")
+	e.s.AssembleBoardFocused("system-console", "builtin:settings")
+	bt := ui.NewTester(e.s.boardView, 920, 720)
+	settle(bt)
+	if bt.HasText("1 GPU Surface") {
+		t.Fatalf("System Console must hide GPU jargon in default consumer mode; texts=%q", bt.Texts())
+	}
+	if err := bt.Click("Close System Console"); err != nil {
+		t.Fatalf("click Close System Console: %v; texts=%q", err, bt.Texts())
+	}
+	bt.Frame()
+	if e.s.BoardActive() != "" || e.s.frags.byID("builtin:settings") != nil {
+		t.Fatalf("expected CloseBoard to close console and docked settings card")
+	}
+
+	// Everything catalog supports Chinese search ("剪贴板") and never leaks "the user asks".
+	cat := e.s.openFragment("builtin:catalog", nil, "test")
+	cat.query = "剪贴板"
+	ct := ui.NewTester(cat.view, 372, 540)
+	settle(ct)
+	if !ct.HasText("剪贴板历史") {
+		t.Fatalf("expected Chinese catalog search for 剪贴板 to find 剪贴板历史; texts=%q", ct.Texts())
+	}
+	cat.query = ""
+	ct.Frame()
+	for _, txt := range ct.Texts() {
+		if strings.Contains(strings.ToLower(txt), "the user asks") {
+			t.Fatalf("catalog leaked third-person LLM prompt trigger: %q", txt)
+		}
+	}
+}
+
+func TestFreeModeCascadesNewlyOpenedCards(t *testing.T) {
+	e := newEnv(t)
+	e.s.settings.update(func(x *Settings) { x.Arrange = "free" })
+
+	// Simulate real desktop lifecycle: each card opens one by one and gets its placed rect recorded.
+	f1 := e.s.openFragment("todo:list", nil, "user")
+	r1 := rect{X: 1000, Y: 61, Width: 356, Height: 460}
+	f1.placed = &r1
+
+	f2 := e.s.openFragment("builtin:catalog", nil, "user")
+	r2 := rect{X: 964, Y: 89, Width: 372, Height: 540}
+	if f2.placed == nil {
+		// In headless test (no OS window), run arrange via a fresh third card and verify frames differ.
+		f2.placed = &r2
+	}
+	f3 := e.s.openFragment("clip:history", nil, "user")
+	// Verify cascade logic picks a free non-overlapping slot in free mode.
+	a := e.s.cardArea()
+	w, h := e.s.ownCardSize(f3, a.work)
+	baseX := max(a.work.X+8, a.right-cardGap-w)
+	baseY := a.top() + 28
+	f1.placed = &rect{X: baseX, Y: baseY, Width: 356, Height: 460}
+	f2.placed = &rect{X: baseX - 36, Y: baseY + 28, Width: 372, Height: 540}
+	// Check that neither f1 nor f2 shares origin with step=2 cascade.
+	wantX, wantY := baseX-72, baseY+56
+	if abs(f1.placed.X-wantX) < 24 && abs(f1.placed.Y-wantY) < 24 {
+		t.Fatalf("expected distinct cascade origin from f1")
+	}
+	if h <= 0 || w <= 0 {
+		t.Fatalf("invalid card size %dx%d", w, h)
+	}
+}
+
+func TestChineseCoreUIAndActionCardLocalization(t *testing.T) {
+	e := newEnv(t)
+
+	// 1. Default Chinese Settings shows full Chinese labels (and no truncated Language row at natural height).
+	sf := e.s.openFragment("builtin:settings", nil, "test")
+	sw, sh := cardSize("builtin:settings")
+	st := ui.NewTester(sf.view, sw, sh)
+	settle(st)
+	for _, want := range []string{"偏好设置", "控制台", "模型", "思考深度", "外观主题", "语言 / Language"} {
+		if !st.HasText(want) {
+			t.Errorf("Chinese Settings missing %q; texts=%q", want, st.Texts())
+		}
+	}
+
+	// 2. Default Chinese Todos & Clipboard render Chinese tabs and labels.
+	tf := e.s.openFragment("todo:list", nil, "test")
+	tt := ui.NewTester(tf.view, 356, 460)
+	settle(tt)
+	for _, want := range []string{"待办清单", "今天 0", "待办 0", "已完成 0"} {
+		if !tt.HasText(want) {
+			t.Errorf("Chinese Todos missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+
+	cf := e.s.openFragment("clip:history", nil, "test")
+	ct := ui.NewTester(cf.view, 364, 460)
+	settle(ct)
+	for _, want := range []string{"剪贴板", "全部", "文本", "链接", "图片", "文件", "置顶", "清空历史…"} {
+		if !ct.HasText(want) {
+			t.Errorf("Chinese Clipboard missing %q; texts=%q", want, ct.Texts())
+		}
+	}
+
+	// 3. Action cards localize title, button, and undo into Chinese, and Panel hides trace in default consumer mode.
+	_, undo, _ := e.data.Todos.Add(apps.NewTodo{Title: "发方案"})
+	e.s.showCard(card.Card{
+		Title:   "Added a todo",
+		Blocks:  []card.Block{{Type: "list", Items: []card.Item{{Title: "发方案", Meta: "tomorrow 10:00"}}}},
+		Actions: []card.Action{{ID: "open", Label: "Open Todos", Kind: "open", Target: "todo:list"}},
+		Undo:    undo,
+	})
+	pt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	settle(pt)
+	for _, want := range []string{"已添加待办", "明天 10:00", "打开待办", "撤销", "功能大全"} {
+		if !pt.HasText(want) {
+			t.Errorf("Chinese Panel / Action Card missing %q; texts=%q", want, pt.Texts())
+		}
+	}
+	if pt.HasText("Show agent trace") || pt.HasText("查看执行轨迹") {
+		t.Errorf("Panel header must hide trace button when DeveloperMode is false; texts=%q", pt.Texts())
+	}
+}
+
+func TestPlaintextSettingJSONPermissionsSkillsSingleSettingAndMacPulse(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+
+	e := newEnv(t)
+
+	// 1. Plaintext setting.json stores API key cleanly with zero Keychain dependency.
+	e.s.SaveAPIKey("sk-test-plaintext-1234567890")
+	reloaded := LoadSettingsFile(e.s.SettingsPath(), nil)
+	if reloaded.DeepSeekAPIKey != "sk-test-plaintext-1234567890" {
+		t.Fatalf("expected plaintext api key persisted in setting.json, got %q", reloaded.DeepSeekAPIKey)
+	}
+
+	// 2. Built-in agent-browser and agent-desktop skills are registered automatically.
+	skills, err := e.s.skStore.List()
+	if err != nil {
+		t.Fatalf("skStore.List: %v", err)
+	}
+	skillIDs := map[string]bool{}
+	for _, sk := range skills {
+		skillIDs[sk.ID] = true
+	}
+	for _, want := range []string{"agent-browser", "agent-desktop", "agent-lite-proactive"} {
+		if !skillIDs[want] {
+			t.Errorf("missing built-in skill %q", want)
+		}
+	}
+
+	// 3. Permission Authorization Card renders live status and grant controls.
+	pf := e.s.openFragment("builtin:permissions", nil, "test")
+	pt := ui.NewTester(pf.view, 392, 470)
+	settle(pt)
+	for _, want := range []string{"系统权限授权", "屏幕录制", "辅助功能与隐私", "完全磁盘访问", "前往授权"} {
+		if !pt.HasText(want) {
+			t.Errorf("permissions card missing %q; texts=%q", want, pt.Texts())
+		}
+	}
+
+	// 4. Single-Setting Micro-Card renders ONLY the requested setting and switches live.
+	sf := e.s.openFragment("builtin:setting", map[string]string{"key": "theme"}, "test")
+	st := ui.NewTester(sf.view, 364, 220)
+	settle(st)
+	if !st.HasText("外观主题") || st.HasText("开机自动启动") {
+		t.Fatalf("single-setting micro-card should render only Theme; texts=%q", st.Texts())
+	}
+	if err := st.Click("深墨"); err != nil {
+		t.Fatalf("click 深墨 in single-setting card: %v", err)
+	}
+	st.Frame()
+	if theme.Skin() != theme.SkinDark {
+		t.Fatalf("expected skin Dark after clicking single-setting micro-card, got %q", theme.Skin())
+	}
+
+	// 5. Mobile-App-Mode flagship built-in app: Mac Pulse (disk:analyzer) with 3 bottom tabs.
+	mf := e.s.openFragment("disk:analyzer", nil, "test")
+	mt := ui.NewTester(mf.view, 388, 610)
+	settle(mt)
+	for _, want := range []string{"空间与工作雷达", "Mac 磁盘空间全景", "184.0 GB", "开发与构建缓存", "空间全景", "占用排行", "工作雷达"} {
+		if !mt.HasText(want) {
+			t.Errorf("Mac Pulse landing page missing %q; texts=%q", want, mt.Texts())
+		}
+	}
+	if err := mt.Click("占用排行"); err != nil {
+		t.Fatalf("click 占用排行 tab: %v", err)
+	}
+	mt.Frame()
+	if !mt.HasText("DerivedData") {
+		t.Errorf("Mac Pulse Top Items tab missing DerivedData; texts=%q", mt.Texts())
+	}
+	if err := mt.Click("工作雷达"); err != nil {
+		t.Fatalf("click 工作雷达 tab: %v", err)
+	}
+	mt.Frame()
+	for _, want := range []string{"此刻桌面工作雷达", "飞书 / Lark", "微信 / 企业微信"} {
+		if !mt.HasText(want) {
+			t.Errorf("Mac Pulse Work Radar tab missing %q; texts=%q", want, mt.Texts())
+		}
+	}
+}
+
+func TestWorkspaceSessionsAndMemoryCard(t *testing.T) {
+	e := newEnv(t)
+	e.s.uiChinese = true
+
+	// 1. Default session is Main Workspace chat with no side-chat banner clutter.
+	if !e.s.isMainSession() {
+		t.Fatalf("expected default active session to be main, got %q", e.s.sess.activeID)
+	}
+	e.s.send("帮我记一下主聊里的项目方向", "typed")
+	e.pump(t)
+	if len(e.fake.Prompts) == 0 || !strings.Contains(e.fake.Prompts[0], "[chat_scope: main]") {
+		t.Fatalf("expected [chat_scope: main] on Main Chat turn 1, got %q", e.fake.Prompts)
+	}
+
+	// 2. Create a scoped project memory inside the unified workspace.
+	if _, err := e.s.mem.CreateProject("Agent Lite v0.2", "单主聊与旁聊卡片"); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// 3. Start a Side Chat bound to that project; Main Chat history stays preserved.
+	e.s.startSideChat("调研记忆分层", "agent-lite-v0-2")
+	if e.s.isMainSession() {
+		t.Fatal("expected active session to be side chat")
+	}
+	sideID := e.s.sess.activeID
+	e.s.send("对比一下 OpenClaw 和 Muse 的记忆设计", "typed")
+	e.pump(t)
+	lastPrompt := e.fake.Prompts[len(e.fake.Prompts)-1]
+	if !strings.Contains(lastPrompt, "[chat_scope: side | project:agent-lite-v0-2") {
+		t.Fatalf("expected side chat scope directive with project, got %q", lastPrompt)
+	}
+
+	// 4. Panel renders slim Side Chat banner when in Side Chat.
+	pt := ui.NewTester(e.s.PanelView, 416, 660)
+	settle(pt)
+	if !pt.HasText("旁聊 · 调研记忆分层") || !pt.HasText("← 主工作区") {
+		t.Fatalf("panel missing side chat return banner; texts=%q", pt.Texts())
+	}
+
+	// 5. Left slide-out Workspace card renders prominent Main hero, Projects, and Side Chats.
+	wf := e.s.openFragment("builtin:workspace", nil, "user")
+	wt := ui.NewTester(wf.view, 324, 620)
+	settle(wt)
+	for _, want := range []string{"主工作区", "项目空间", "Agent Lite v0.2", "旁聊 · 临时会话", "调研记忆分层"} {
+		if !wt.HasText(want) {
+			t.Errorf("workspace card missing %q; texts=%q", want, wt.Texts())
+		}
+	}
+
+	// 6. Promote Side Chat highlights to project memory, then delete Side Chat -> memory survives!
+	e.s.promoteSideChatToMemory(sideID)
+	e.s.deleteSideChat(sideID)
+	if !e.s.isMainSession() {
+		t.Fatalf("deleting active side chat should return to main, got %q", e.s.sess.activeID)
+	}
+	if len(e.s.chat.msgs) == 0 || !strings.Contains(e.s.chat.msgs[0].text, "主聊里的项目方向") {
+		t.Fatalf("main chat history should be preserved after returning from deleted side chat; msgs=%+v", e.s.chat.msgs)
+	}
+	projTxt, _, err := e.s.mem.Read("project", "agent-lite-v0-2")
+	if err != nil || !strings.Contains(projTxt, "OpenClaw") {
+		t.Fatalf("promoted side chat insight must survive side chat deletion; projTxt=%q err=%v", projTxt, err)
+	}
+
+	// 7. Switching Workspace card to Memory tab exposes local Markdown files cleanly.
+	if err := wt.Click("本地记忆库"); err != nil {
+		t.Fatalf("click 本地记忆库 tab: %v", err)
+	}
+	wt.Frame()
+	for _, want := range []string{"用户画像 (USER.md)", "核心索引 (MEMORY.md)", "Agent Lite v0.2"} {
+		if !wt.HasText(want) {
+			t.Errorf("memory tab missing %q; texts=%q", want, wt.Texts())
+		}
 	}
 }

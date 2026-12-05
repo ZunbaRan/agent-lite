@@ -50,6 +50,7 @@ func (f *fakeSuggester) DecideProactive(_ context.Context, pctx agent.ProactiveC
 
 func TestLayer0NoMechanicalSuffixSlashMentionAndHistory(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 
 	// 1. Free-form Chinese question that matches nothing must stay QUIET
 	// (no mechanical "— 拆成待办事项" suffix spam!).

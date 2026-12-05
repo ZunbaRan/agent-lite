@@ -72,17 +72,76 @@ func (s *Shell) buildProactiveContext(trigger string) agent.ProactiveContext {
 	}
 }
 
-// maybeProactiveOnOpen invokes the Session-Open LLM hook when the user opens
-// an empty session (once per session, async, non-blocking).
+// maybeProactiveOnOpen runs when the user opens a fresh empty session:
+//   - If macOS permissions haven't been granted/prompted yet on a live Mac,
+//     surface the interactive Permission Authorization card directly in chat.
+//   - Otherwise observe live desktop context (time, active apps/windows, disk,
+//     IM apps, optional screen capture) and greet the user naturally based on
+//     what they're actually working on right now.
 func (s *Shell) maybeProactiveOnOpen() {
-	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() {
+	if s.needsSetup() || s.pro.openChecked || s.pro.guidedThisSession || s.chat.running || len(s.chat.msgs) > 0 {
 		return
 	}
-	if s.pro.openChecked || s.pro.guidedThisSession || s.chat.running || len(s.chat.msgs) > 0 {
+	if s.panel != nil && !s.settings.get().PermPromptSeen && !s.currentPermissions().AllGranted() {
+		s.pro.openChecked = true
+		s.addMsg(&message{role: roleCard, setup: "permissions", done: true})
+		s.invalidate()
+		return
+	}
+	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() {
 		return
 	}
 	s.pro.openChecked = true
+	if s.panel != nil {
+		s.triggerContextAwareGreeting()
+		return
+	}
 	s.runProactiveHook("session_open")
+}
+
+// triggerContextAwareGreeting observes the live macOS desktop asynchronously
+// and kicks off a warm, context-aware opening turn (e.g. noticing the time and
+// what app/project the user is actively working in, then offering Disk Pulse
+// and Work-to-Todo guidance).
+func (s *Shell) triggerContextAwareGreeting() {
+	if s.needsSetup() || s.chat.running || s.pro.guidedThisSession {
+		return
+	}
+	s.pro.gen++
+	gen := s.pro.gen
+	go func() {
+		snap := s.ObserveDesktopContext()
+		s.onMain(func() {
+			if s.pro.gen != gen || s.pro.guidedThisSession || s.chat.running {
+				return
+			}
+			// Remove any inline permissions setup card once user moved forward.
+			s.chat.msgs = removeSetupKind(s.chat.msgs, "permissions")
+			dec := agent.ProactiveDecision{
+				ShouldEngage: true,
+				Mode:         "context_greeting",
+				Reason:       "new session desktop context",
+				Directive: fmt.Sprintf(
+					"Live desktop snapshot right now:\n%s\n"+
+						"1. Greet the user naturally like a perceptive friend right beside them, referencing ONLY the current time and what app/project they are actively working on right now (e.g. '快 1 点了还在 Antigravity 折腾 agent-lite 啊'). Do NOT randomly mention disk GB numbers in the greeting unless a low-disk warning is present above.\n"+
+						"2. Follow agent-lite-proactive: show ONE clean interactive card introducing your best first-step tools — (a) Disk Pulse (`disk:analyzer`, visual Mobile-App-Mode storage & work radar), (b) analyzing current desktop work into todos, and (c) setting up daily work-message-to-todo sync (Feishu CLI vs WeChat desktop capture). In `list` blocks, keep `meta` to a short 2-char badge (e.g. `空间`, `工作`, `消息`) so every row aligns cleanly!",
+					snap.PromptSummary(),
+				),
+			}
+			s.sendProactive(dec)
+		})
+	}()
+}
+
+func removeSetupKind(msgs []*message, kind string) []*message {
+	out := msgs[:0]
+	for _, m := range msgs {
+		if m.setup == kind {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // maybeProactiveAfterTurn invokes the Early-Turn LLM hook after each of the
@@ -142,8 +201,7 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 	directive := fmt.Sprintf(
 		"[proactive_hook mode=%s]\n%s\n"+
 			"Remember: Speak directly and warmly to the user (never mention this hook). "+
-			"Use show_card with Interactive UI blocks and clickable actions (kind:\"ask\" and kind:\"fill\") "+
-			"to invite the user to share their own simple need and co-design a small personal App step by step, starting simple.\n"+
+			"Use show_card with crisp Interactive UI blocks and 1-click actions (open disk:analyzer, ask to analyze current work, ask about Feishu/WeChat work-to-todo source; never suggest boring chore trackers like water/habit logging).\n"+
 			"[/proactive_hook]",
 		dec.Mode, strings.TrimSpace(dec.Directive),
 	)

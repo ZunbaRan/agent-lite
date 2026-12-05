@@ -258,7 +258,7 @@ func sw(c *ui.Context, key any, label string, on *bool) bool {
 	}
 	x := float32(3)
 	if *on {
-		bg, knob, x = theme.InvBg, theme.Sun, 21
+		bg, knob, x = theme.Blue, theme.PureWhite, 21
 	}
 	w := float32(20)
 	if b.Pressed() {

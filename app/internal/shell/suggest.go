@@ -321,7 +321,7 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 			}
 			why := it.Tag
 			if why == "" {
-				why = "next"
+				why = s.tr("下一步", "next")
 			}
 			add(suggestion{
 				prompt: it.Prompt,
@@ -332,13 +332,17 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 			})
 		}
 	}
-	if s.chat.turnHadChips {
+	if s.chat.turnHadChips && len(s.sug.nextItems) == 0 {
 		for _, ch := range s.chat.chips {
 			why := ch.Why
 			if why == "" {
-				why = "next"
+				why = s.tr("推荐", "next")
 			}
-			add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID), seed: ch.ID})
+			lbl := ch.Label
+			if cp, ok := s.reg.Get(ch.ID); ok {
+				lbl, _ = s.capDisplay(cp)
+			}
+			add(suggestion{chip: ch, label: lbl, why: why, tone: toneOf(ch.ID), seed: ch.ID})
 		}
 	}
 	// If Layer 1 or agent chips already gave us enough fresh items, skip static fallbacks.
@@ -628,7 +632,17 @@ func (s *Shell) localSuggestions(draft string) ([]suggestion, string) {
 		pool = append(pool, x)
 	}
 	addChip := func(ch capability.Chip, why string) {
-		add(suggestion{chip: ch, label: ch.Label, why: why, tone: toneOf(ch.ID), seed: ch.ID})
+		lbl := ch.Label
+		if s.isZH() {
+			if cp, ok := s.reg.Get(ch.ID); ok && (lbl == "" || lbl == cp.Label) {
+				lbl, _ = s.capDisplay(cp)
+			} else if strings.EqualFold(lbl, "Remind me in 10 minutes") {
+				lbl = "10 分钟后提醒我"
+			} else if cp, ok := s.reg.Get(ch.ID); ok {
+				lbl, _ = s.capDisplay(cp)
+			}
+		}
+		add(suggestion{chip: ch, label: lbl, why: s.localizeWhy(why), tone: toneOf(ch.ID), seed: ch.ID})
 	}
 
 	if q == "" {
@@ -770,7 +784,7 @@ func (s *Shell) nextStepBubbles(c *ui.Context, list []suggestion, emptyState boo
 	}
 	col.Children(func() {
 		if emptyState {
-			h := ui.Text(c.Key("ns-h"), "SUGGESTED FOR RIGHT NOW").FontSize(10).FontWeight(700).LetterSpacing(0.6).TextColor(theme.Ink3)
+			h := ui.Text(c.Key("ns-h"), s.tr("现在可以试试", "SUGGESTED FOR RIGHT NOW")).FontSize(10).FontWeight(700).LetterSpacing(0.6).TextColor(theme.Ink3)
 			s.enter(c, h, "p:ns:h:empty", poseFadeUp, ui.Pose{}, curve(curveOut, 260))
 		}
 		row := ui.Row(c.Key("nswrap")).Wrap().Gap(7)
@@ -830,19 +844,19 @@ func (s *Shell) nextStepBubbles(c *ui.Context, list []suggestion, emptyState boo
 func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost string, onDesk bool) {
 	typing := strings.TrimSpace(s.chat.input) != ""
 	compact := !onDesk && len(s.chat.msgs) > 0
-	head := "Suggested for right now"
+	head := s.tr("现在可以试试", "Suggested for right now")
 	switch {
 	case typing && strings.HasPrefix(strings.TrimSpace(s.chat.input), "/"):
-		head = "Commands & skills"
+		head = s.tr("命令与技能", "Commands & skills")
 	case typing && strings.Contains(s.chat.input, "@"):
-		head = "Mention desktop context"
+		head = s.tr("引用桌面窗口", "Mention desktop context")
 	case typing:
-		head = "Suggestions"
+		head = s.tr("智能建议", "Suggestions")
 		if ghost != "" {
-			head += " · Tab completes"
+			head += s.tr(" · 按 Tab 补全", " · Tab completes")
 		}
 	case compact:
-		head = "Next steps"
+		head = s.tr("接下来可以", "Next steps")
 	}
 	gap := float32(6)
 	if compact {
@@ -850,10 +864,10 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 	}
 	ui.Column(c.Key(key)).Gap(gap).Children(func() {
 		hc := theme.Ink3
-		if onDesk {
-			hc = ui.Hex("#E9E4F2")
-		}
 		h := ui.Text(c.Key("sugs-h"), strings.ToUpper(head)).FontSize(10.5).FontWeight(700).LetterSpacing(0.63).TextColor(hc).Padding(0, 0, 0, 4)
+		if onDesk {
+			h.TextColor(ui.Hex("#F3F0FA")).Background(ui.RGBA(23, 21, 28, 0.76)).Radius(999).Padding(2, 10).AlignSelf(ui.Start)
+		}
 		if onDesk && s.lite.run > 0 {
 			if s.lite.closing {
 				k := h.Keyframes("sugh", []ui.Keyframe{{Value: 1}, {At: 105 * time.Millisecond, Value: 0, Ease: curveIn}}, ui.KeyframeOptions{Run: s.lite.run})

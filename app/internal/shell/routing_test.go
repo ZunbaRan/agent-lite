@@ -96,6 +96,60 @@ func TestProvisionalPromotedWhenTrailingToolOnly(t *testing.T) {
 	}
 }
 
+func TestShowChipsPreservesPrecedingAnswerWhenFollowUpFollows(t *testing.T) {
+	e := newEnv(t)
+	e.s.send("帮我把待办卡片关掉", "test")
+
+	// Work tool -> real confirmation -> show_chips -> trailing follow-up question.
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "mcp__lite__ui_control", ToolID: "u1"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "mcp__lite__ui_control", ToolID: "u1"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "待办卡片已关掉 ✅"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "mcp__lite__show_chips", ToolID: "c1"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "mcp__lite__show_chips", ToolID: "c1"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "要不要把剩下的两张卡片也并到左边？"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	var agentBubbles []*message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			agentBubbles = append(agentBubbles, m)
+		}
+	}
+	if len(agentBubbles) != 1 {
+		t.Fatalf("expected 1 cohesive reply bubble, got %d", len(agentBubbles))
+	}
+	got := agentBubbles[0].text
+	if !strings.Contains(got, "待办卡片已关掉 ✅") || !strings.Contains(got, "要不要把剩下的两张卡片也并到左边？") {
+		t.Fatalf("show_chips swallowed preceding answer; got=%q", got)
+	}
+}
+
+func TestShowChipsDeduplicatesParrotRestatement(t *testing.T) {
+	e := newEnv(t)
+	e.s.send("帮我记一条待办：明天上午10点给客户发方案", "test")
+
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "mcp__lite__todo_add", ToolID: "t1"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "mcp__lite__todo_add", ToolID: "t1"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "已经记好了：明天上午 10:00 给客户发方案。需要我再加一个 9:45 的提醒吗？"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "mcp__lite__show_chips", ToolID: "c1"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "mcp__lite__show_chips", ToolID: "c1"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "我已经把这条待办记下来了：明天上午 10:00 给客户发方案。要我再加一个 9:45 的提醒吗？"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	var agentBubbles []*message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			agentBubbles = append(agentBubbles, m)
+		}
+	}
+	if len(agentBubbles) != 1 {
+		t.Fatalf("expected 1 deduplicated bubble, got %d", len(agentBubbles))
+	}
+	if strings.Count(agentBubbles[0].text, "给客户发方案") != 1 {
+		t.Fatalf("expected parrot restatement to be deduplicated, got=%q", agentBubbles[0].text)
+	}
+}
+
 func TestAutonomousSilentSuppressesBubbleAndPulse(t *testing.T) {
 	e := newEnv(t)
 	beforePulse := e.s.pulseRun

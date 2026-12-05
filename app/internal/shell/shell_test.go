@@ -168,6 +168,7 @@ func TestHiddenGroupKeepsItsCards(t *testing.T) {
 
 func TestLiteSuggestionsThenCards(t *testing.T) {
 	e := newEnv(t)
+	e.s.settings.update(func(x *Settings) { x.Language = LangEN })
 	e.s.lite.focus = true // the capsule opens focused
 	tt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 640)
 	settle(tt) // the capsule springs out of the ball first
@@ -298,6 +299,7 @@ func TestConfirmExpires(t *testing.T) {
 
 func TestUndoCard(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	_, undo, _ := e.data.Todos.Add(apps.NewTodo{Title: "x"})
 	e.s.showCard(card.Card{Title: "Added a todo", Undo: undo})
 	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
@@ -329,6 +331,7 @@ func TestFreshCopyChip(t *testing.T) {
 
 func TestTodoFragment(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	f := e.s.openFragment("todo:list", nil, "test")
 	tt := ui.NewTester(f.view, fragW, fragH)
 	settle(tt) // the card swings open first
@@ -500,6 +503,7 @@ func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
 	now = now.Add(4 * time.Second)
 
 	// Start Turn 2 manually (simulating a live multi-stage turn without finishing yet).
+	e.s.setLanguage(LangEN)
 	e.s.addMsg(&message{role: roleUser, text: "Check my todos and calculate", done: true})
 	e.s.chat.running = true
 	e.s.litePushPhase(phaseThinking, "Thinking…", "")
@@ -573,7 +577,7 @@ func TestCatalogCleanExpressiveNoHardcodedDemo(t *testing.T) {
 	cat := e.s.openFragment("builtin:catalog", nil, "user")
 	ct := ui.NewTester(cat.view, 364, 520)
 	settle(ct)
-	for _, want := range []string{"全部", "打开应用", "让 Agent 执行"} {
+	for _, want := range []string{"全部", "打开应用", "让助理执行"} {
 		if !ct.HasText(want) {
 			t.Fatalf("redesigned Everything catalog missing %q; texts=%q", want, ct.Texts())
 		}

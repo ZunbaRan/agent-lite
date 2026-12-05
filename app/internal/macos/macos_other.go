@@ -18,11 +18,45 @@ func WindowNumber(handle uintptr) int { return 0 }
 func LeftMouseDown() bool                               { return false }
 func WatchOutsideClick(func()) func()                   { return func() {} }
 func MoveWindow(uintptr, int, int, int, int) bool       { return false }
-func WindowBounds() []Frame           { return nil }
+func WindowBounds() []Frame { return nil }
+func FrontAppName() string  { return "" }
+
+type PermissionStatus struct {
+	ScreenRecording bool
+	Accessibility   bool
+	FullDiskAccess  bool
+}
+
+func (p PermissionStatus) AllGranted() bool {
+	return p.ScreenRecording && p.Accessibility && p.FullDiskAccess
+}
+
+func (p PermissionStatus) GrantedCount() int {
+	n := 0
+	if p.ScreenRecording {
+		n++
+	}
+	if p.Accessibility {
+		n++
+	}
+	if p.FullDiskAccess {
+		n++
+	}
+	return n
+}
+
+func ScreenRecordingGranted() bool  { return false }
+func RequestScreenRecording() bool  { return false }
+func AccessibilityGranted() bool    { return false }
+func FullDiskAccessGranted() bool   { return false }
+func Permissions() PermissionStatus { return PermissionStatus{} }
+func OpenPrivacyPane(string)        {}
+func CaptureScreen(string) error    { return nil }
 
 type Frame struct {
 	Number, PID, Layer int
 	X, Y, W, H         float64
 	HasName            bool
 	Owner              string
+	Name               string
 }

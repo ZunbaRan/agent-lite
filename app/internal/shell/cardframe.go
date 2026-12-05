@@ -34,7 +34,15 @@ func cardSize(id string) (int, int) {
 	case "timer:list":
 		return 356, 380
 	case "builtin:settings":
-		return 364, 500
+		return 392, 590
+	case "builtin:setting":
+		return 364, 184
+	case "builtin:permissions":
+		return 392, 470
+	case "builtin:workspace":
+		return 324, 620
+	case "disk:analyzer":
+		return 388, 610
 	case "builtin:mcp", "builtin:skills", "builtin:apps", "builtin:tasks":
 		return 368, 490
 	case "clip:history", "today:brief":
@@ -169,7 +177,7 @@ func (f *fragment) noteContentHeight(contentH float32) {
 	// 54px header + 26px body vertical padding + 8px breathing cushion.
 	fullH := clamp(int(contentH+0.5)+88, 240, maxAutoCardHeight(work))
 	f.measuredH = fullH
-	if f.userSize != nil || f.resizing || f.isCompacted() || f.win == nil || f.s.panel == nil {
+	if f.userSize != nil || f.resizing || f.isCompacted() || f.win == nil || f.s.panel == nil || time.Since(f.draggedAt) < 350*time.Millisecond {
 		return
 	}
 	if f.autoFitH == fullH {
@@ -183,7 +191,7 @@ func (f *fragment) noteContentHeight(contentH float32) {
 	}
 	f.autoFitH = fullH
 	go mygo.RunOnMain(func() {
-		if f.win == nil || f.resizing || f.userSize != nil || f.isCompacted() || f.s.quitting {
+		if f.win == nil || f.resizing || f.userSize != nil || f.isCompacted() || f.s.quitting || time.Since(f.draggedAt) < 350*time.Millisecond {
 			return
 		}
 		wb := f.win.Bounds()
@@ -214,7 +222,7 @@ func (f *fragment) tone() theme.Tone {
 		return theme.ToneByName(f.pinnedCard.Tone)
 	}
 	switch f.id {
-	case "builtin:catalog", "builtin:settings", "builtin:skills", "builtin:tasks":
+	case "builtin:catalog", "builtin:settings", "builtin:skills", "builtin:tasks", "builtin:workspace":
 		return theme.ToneFor("agent")
 	case "builtin:mcp":
 		return theme.Tone{Fill: theme.Blue, On: theme.PureWhite}
@@ -450,15 +458,21 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 			c.After(33 * time.Millisecond)
 		}
 		if bp != nil {
+			boardLabel := s.tr("工作台", "Board")
+			boardTip := s.tr("展开为完整工作台", "Open "+bp.Title+" board")
+			if bp.ID == "system-console" {
+				boardLabel = s.tr("控制台", "Console")
+				boardTip = s.tr("合体展开为完整系统控制台", "Open full System Console")
+			}
 			b := ui.Box(c.Key("bp")).Padding(3, 10).MinHeight(26).Radius(10).Background(seed.Container).
-				Cursor(ui.CursorPointer).Label("Assemble " + bp.Title).Tooltip("Assemble " + bp.Title + " board").Shrink(0)
+				Cursor(ui.CursorPointer).Label("Assemble " + bp.Title).Tooltip(boardTip).Shrink(0)
 			fg := seed.OnContainer
 			if b.Hovered() {
 				b.Background(seed.Primary).Radius(999)
 				fg = seed.OnPrimary
 			}
 			if b.Children(func() {
-				ui.Text(c, "Board").FontSize(11).FontWeight(700).TextColor(fg).Margin(ui.Auto).SingleLine()
+				ui.Text(c, boardLabel).FontSize(11).FontWeight(700).TextColor(fg).Margin(ui.Auto).SingleLine()
 			}).Clicked() {
 				s.AssembleBoardFocused(bp.ID, f.id)
 			}
@@ -620,19 +634,22 @@ func (f *fragment) toastView(c *ui.Context) {
 		return
 	}
 	c.After(time.Until(t.until) + 20*time.Millisecond)
-	bar := ui.Row(c.Key(fmt.Sprint("toast", t.n))).Margin(0, 12, 12, 12).Background(theme.Ink).Radius(14).Padding(7, 8, 7, 14).Gap(8).AlignItems(ui.Center).Role(ui.RoleStatus)
+	bar := ui.Row(c.Key(fmt.Sprint("toast", t.n))).Absolute().Left(12).Right(12).Bottom(12).
+		Background(theme.Ink).Radius(14).Padding(7, 8, 7, 14).Gap(8).AlignItems(ui.Center).
+		Shadow(0, 10, 22, -10, ui.RGBA(0, 0, 0, 0.45)).Role(ui.RoleStatus)
 	f.s.enter(c, bar, fmt.Sprint("f:", f.inst, ":toast:", t.n), poseDealIn, ui.Pose{}, curve(curveSpring, 550))
 	bar.Children(func() {
 		ui.Text(c, t.msg).FontSize(12).TextColor(theme.White).Grow(1)
 		if t.undo != nil {
-			b := ui.Box(c.Key("undo")).Padding(2, 11).MinHeight(24).Radius(999).Background(theme.Sun).Cursor(ui.CursorPointer).Label("Undo")
+			undoLbl := f.s.tr("撤销", "Undo")
+			b := ui.Box(c.Key("undo")).Padding(2, 11).MinHeight(24).Radius(999).Background(theme.Sun).Cursor(ui.CursorPointer).Label(undoLbl)
 			if b.Hovered() {
 				b.AnimatePose(ui.Pose{Scale: 1.08}, snap)
 			} else {
 				b.AnimatePose(ui.Pose{}, snap)
 			}
 			if b.Children(func() {
-				ui.Text(c, "Undo").FontSize(12).FontWeight(700).TextColor(theme.Ink).Margin(ui.Auto)
+				ui.Text(c, undoLbl).FontSize(12).FontWeight(700).TextColor(theme.Ink).Margin(ui.Auto)
 			}).Clicked() {
 				t.undo()
 				f.toast = nil
@@ -688,6 +705,14 @@ func (f *fragment) body(c *ui.Context) {
 		f.bgTasksView(c)
 	case "builtin:settings":
 		f.settingsView(c)
+	case "builtin:setting":
+		f.singleSettingView(c)
+	case "builtin:permissions":
+		f.permissionsView(c)
+	case "builtin:workspace":
+		f.workspaceCardView(c)
+	case "disk:analyzer":
+		f.macPulseView(c)
 	case "builtin:trace":
 		f.traceView(c)
 	case "builtin:tools":

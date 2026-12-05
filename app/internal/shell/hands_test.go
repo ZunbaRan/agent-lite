@@ -36,6 +36,7 @@ func TestHandsOnCards(t *testing.T) {
 	}
 
 	// Todos: add, tick, undo, delete.
+	e.s.setLanguage(LangEN)
 	_, tt := open("todo:list")
 	enter(tt, "Add a todo", "water plants")
 	click(tt, "Done: water plants")

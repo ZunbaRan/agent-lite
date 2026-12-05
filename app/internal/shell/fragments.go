@@ -35,8 +35,11 @@ type fragment struct {
 	z        int     // focus order: higher is in front
 	rot      float32 // tilt degrees in Stack mode (0 outside Stack)
 	placed   *rect   // the frame we gave the window last
-	moving   bool    // true while setFrame is moving the window programmatically
-	animGen  uint64  // cancels superseded window glide animations
+	moving        bool      // true while setFrame is moving the window programmatically
+	animGen       uint64    // cancels superseded window glide animations
+	dragGen       uint64    // debounces post-drag settle after native window dragging ends
+	draggedAt     time.Time // latest user window drag event (suppresses auto-fit resize mid-drag)
+	dragFromStack bool      // true when drag began from compacted Stack mode
 	home     *rect // where it was before it went to the shelf
 	stowed   bool  // the user stowed it: a pill on the shelf
 	autoStow bool  // no room for it: a pill until there is
@@ -76,8 +79,9 @@ type fragment struct {
 	editing      string            // snippet ID being edited ("new" for a new one)
 	editT        string
 	editX        string
-	confirmClear bool
-	keyDraft     string
+	confirmClear  bool
+	previewClipID string // Clipboard: image clip ID currently expanded for inline preview
+	keyDraft      string
 	keyMsg       string
 	excludeDraft string
 	mcpTarget    string
@@ -118,6 +122,7 @@ type fragments struct {
 	pileExpanded  string                // key of handle currently expanded into the full toolbar ("" = all compact)
 	pileExpandRun uint64                // animation run counter for handle expand/collapse
 	pileMoving    bool                  // we move a pile label, not the user
+	pilePlaced    map[string]rect       // last programmatic bounds per handle (guards async OnMove feedback)
 }
 
 func (fs *fragments) byInst(inst string) *fragment {
@@ -197,7 +202,7 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	if s.panel != nil {
 		w, h := s.ownCardSize(f, s.cardArea().work)
 		f.win = mygo.NewWindow(mygo.WindowOptions{
-			Title: id, Panel: true, Hidden: true, Frameless: true, Transparent: true,
+			Title: f.title(), Panel: true, Hidden: true, Frameless: true, Transparent: true,
 			DisableShadow: true, Width: w + 2*cardPad, Height: h + 2*cardPad, DisableResize: true,
 			Content: ui.View(f.view),
 		})
@@ -268,13 +273,20 @@ func (f *fragment) setParams(p map[string]string) {
 	}
 	switch f.id {
 	case "todo:list":
-		switch apps.Filter(p["filter"]) {
-		case apps.FilterOpen, apps.FilterAll:
+		if rawF, ok := p["filter"]; ok && rawF != "" {
+			switch apps.Filter(rawF) {
+			case apps.FilterOpen, apps.FilterAll:
+				f.filter = 1
+			case apps.FilterDone:
+				f.filter = 2
+			case apps.FilterToday, apps.FilterOverdue:
+				f.filter = 0
+			}
+		} else if len(f.s.data.Todos.List(apps.FilterToday)) == 0 && len(f.s.data.Todos.List(apps.FilterOpen)) > 0 {
+			// Smart landing: if Today has 0 items but Open has future tasks (e.g.
+			// right after adding tomorrow's todo), show Open instead of "Nothing here."
 			f.filter = 1
-		case apps.FilterDone:
-			f.filter = 2
-		case apps.FilterToday, apps.FilterOverdue:
-			f.filter = 0
+			f.params["filter"] = string(apps.FilterOpen)
 		}
 	case "clip:history":
 		if k, ok := p["kind"]; ok {
@@ -344,40 +356,49 @@ func (f *fragment) title() string {
 	if f.pinnedCard != nil {
 		return f.pinnedCard.Title
 	}
+	s := f.s
 	switch f.id {
 	case "builtin:catalog":
-		return "Everything"
+		return s.tr("功能大全", "Everything")
 	case "todo:list":
-		return "Todos"
+		return s.tr("待办清单", "Todos")
 	case "note:list":
-		return "Notes"
+		return s.tr("笔记", "Notes")
 	case "reminder:list":
-		return "Reminders"
+		return s.tr("提醒事项", "Reminders")
 	case "timer:list":
-		return "Timers"
+		return s.tr("专注计时", "Timers")
 	case "clip:history":
-		return "Clipboard"
+		return s.tr("剪贴板", "Clipboard")
 	case "snippet:list":
-		return "Snippets"
+		return s.tr("常用片段", "Snippets")
 	case "today:brief":
 		if f.params["mode"] == "review" {
-			return "Review today"
+			return s.tr("晚间回顾", "Review today")
 		}
-		return "Today"
+		return s.tr("今日概览", "Today")
 	case "builtin:mcp":
-		return "MCP Servers"
+		return s.tr("扩展工具", "MCP Servers")
 	case "builtin:skills":
-		return "Skills"
+		return s.tr("助理技能", "Skills")
 	case "builtin:apps":
-		return "Apps"
+		return s.tr("我的应用", "Apps")
 	case "builtin:tasks":
-		return "Background Tasks"
+		return s.tr("后台任务", "Background Tasks")
 	case "builtin:settings":
-		return "Settings"
+		return s.tr("偏好设置", "Settings")
+	case "builtin:setting":
+		return s.singleSettingTitle(f.params["key"])
+	case "builtin:permissions":
+		return s.tr("系统权限授权", "Mac Permissions")
+	case "builtin:workspace":
+		return s.tr("工作区与旁聊", "Workspace & Chats")
+	case "disk:analyzer":
+		return s.tr("空间与工作雷达", "Mac Pulse")
 	case "builtin:trace":
-		return "Trace"
+		return s.tr("执行轨迹", "Trace")
 	case "builtin:tools":
-		return "Tools & hooks"
+		return s.tr("工具与钩子", "Tools & hooks")
 	case "builtin:detail":
 		r := f.s.trace.detail
 		switch {
@@ -393,9 +414,9 @@ func (f *fragment) title() string {
 		if e := f.s.findEv(r); e != nil {
 			return e.name
 		}
-		return "Detail"
+		return s.tr("详情", "Detail")
 	case "builtin:diff":
-		return "Before → After"
+		return s.tr("变更对比", "Before → After")
 	}
 	if p, ok := f.s.plugins.ByView(f.id); ok {
 		return p.Manifest.Name

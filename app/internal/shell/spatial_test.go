@@ -11,18 +11,20 @@ import (
 
 func TestBlueprintBoardAssemblyAndDecoupling(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
+	e.s.settings.update(func(x *Settings) { x.DeveloperMode = true })
 	mcpCard := e.s.openFragment("builtin:mcp", nil, "test")
 	skillsCard := e.s.openFragment("builtin:skills", nil, "test")
 	todoCard := e.s.openFragment("todo:list", nil, "test")
 
-	// Floating piece belonging to a blueprint shows the "Board" assemble action.
+	// Floating piece belonging to a blueprint shows the "Console" assemble action.
 	ft := ui.NewTester(mcpCard.view, 350, 470)
 	settle(ft)
-	if !ft.HasText("Board") {
-		t.Fatalf("expected Board button on blueprint fragment; texts=%q", ft.Texts())
+	if !ft.HasText("Console") {
+		t.Fatalf("expected Console button on blueprint fragment; texts=%q", ft.Texts())
 	}
-	if err := ft.Click("Board"); err != nil {
-		t.Fatalf("click Board: %v", err)
+	if err := ft.Click("Console"); err != nil {
+		t.Fatalf("click Console: %v", err)
 	}
 	ft.Frame()
 
@@ -69,7 +71,11 @@ func TestBlueprintBoardAssemblyAndDecoupling(t *testing.T) {
 		t.Errorf("redundant Manage row should be hidden inside System Console; texts=%q", bt.Texts())
 	}
 
-	// Detach a hydrated slot (Apps) -> becomes a standalone floating card.
+	// Switch to Apps then detach it -> becomes a standalone floating card.
+	if err := bt.Click("Apps"); err != nil {
+		t.Fatalf("click Apps nav: %v", err)
+	}
+	bt.Frame()
 	if err := bt.Click("Detach Apps"); err != nil {
 		t.Fatalf("click Detach Apps: %v", err)
 	}
@@ -99,6 +105,7 @@ func TestSidecarMasterDetailEditFlipAndTearOff(t *testing.T) {
 
 	// 2. Clicking a note keeps the list visible and opens the linked Sidecar for live editing.
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	note, _, err := e.data.Notes.Add("Design ideas\nInitial draft", nil)
 	if err != nil {
 		t.Fatalf("seed note: %v", err)

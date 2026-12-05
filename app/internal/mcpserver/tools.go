@@ -29,15 +29,15 @@ type showChipsIn struct {
 	Chips []chipIn `json:"chips" jsonschema:"1 to 4 chips to show under your reply"`
 }
 type openFragmentIn struct {
-	ID     string            `json:"id" jsonschema:"a capability ID of kind open, as todo:list"`
-	Params map[string]string `json:"params,omitempty" jsonschema:"optional: filter (todo:list: open|today|overdue|done|all), query (note:list, clip:history, snippet:list), kind (clip:history: text|link|image|file|pinned)"`
+	ID     string            `json:"id" jsonschema:"open capability ID (e.g. todo:list)"`
+	Params map[string]string `json:"params,omitempty" jsonschema:"optional params (filter, query, kind, key)"`
 }
 type updateFragmentIn struct {
-	Instance string            `json:"instance" jsonschema:"the instance returned by open_fragment"`
-	Params   map[string]string `json:"params" jsonschema:"the params to change"`
+	Instance string            `json:"instance" jsonschema:"instance from open_fragment"`
+	Params   map[string]string `json:"params" jsonschema:"params to update"`
 }
 type closeFragmentIn struct {
-	Instance string `json:"instance" jsonschema:"the instance returned by open_fragment"`
+	Instance string `json:"instance" jsonschema:"instance from open_fragment"`
 }
 
 // uiControlSchema is a compact raw JSON Schema giving the agent full visible
@@ -91,7 +91,7 @@ var showCardSchema = json.RawMessage(`{
 }`)
 
 func (s *Server) addUITools() {
-	addUI(s, "show_chips", "Show 1 to 4 capability chips under your reply. Call it after each reply.",
+	addUI(s, "show_chips", "Optional: attach 1-3 capability chips. Call BEFORE your final text reply (batch with tools), never after.",
 		func(ctx context.Context, in showChipsIn) (*Result, any, error) {
 			ids := make([]string, 0, len(in.Chips))
 			seen := map[string]bool{}
@@ -123,10 +123,10 @@ func (s *Server) addUITools() {
 				chips = append(chips, ch)
 			}
 			s.UI.ShowChips(chips)
-			return textResult("OK", nil)
+			return textResult("Chips attached. Write your concise reply now ONLY if you have not answered yet; if you already answered above, do NOT repeat yourself.", nil)
 		})
 
-	addUI(s, "open_fragment", "Open a fragment (a small window next to the chat) showing one app view, as todo:list. Prefer this over describing a list in text.",
+	addUI(s, "open_fragment", "Open a desktop app card (e.g. todo:list, builtin:setting, builtin:workspace).",
 		func(ctx context.Context, in openFragmentIn) (*Result, any, error) {
 			c, ok := s.Reg.Get(in.ID)
 			if !ok || c.Kind != capability.Open {
@@ -205,6 +205,14 @@ func (s *Server) addUITools() {
 				}
 				res, _, _ := textResult(msg, map[string]any{"status": msg})
 				return res, nil
+			case "close":
+				msg, err := dc.ArrangeDesktop(ctx, "close", in.Target, in.Group, in.BoardID)
+				if err != nil {
+					res, _, _ := fail("%v", err)
+					return res, nil
+				}
+				res, _, _ := textResult(msg, map[string]any{"status": msg})
+				return res, nil
 			case "setting":
 				msg, err := dc.ControlApp(ctx, in.Setting, in.Value)
 				if err != nil {
@@ -219,7 +227,7 @@ func (s *Server) addUITools() {
 			}
 		})
 
-	addRaw(s, "show_card", "Show an Interactive UI v2 card (auto-pops beside Chat when tall): kpi_grid, chart, compare, timeline, tabs, checklist, simulator, or markdown. Call skill_read('agent-lite-design') first for rich/multi-page designs.", showCardSchema,
+	addRaw(s, "show_card", "Show an Interactive UI v2 card (auto-pops beside Chat when tall). Call skill_read('agent-lite-design') for rich/multi-page layouts.", showCardSchema,
 		func(ctx context.Context, raw json.RawMessage) (*Result, error) {
 			cd, _, err := card.ParseFlexible(raw)
 			if err != nil {
@@ -257,9 +265,9 @@ func (s *Server) addUITools() {
 			return textResult(s.Reg.SystemList(), nil)
 		})
 
-	add(s, "quick_calc", "Compute math, unit conversions, time zones and date arithmetic exactly, as \"1280*0.85\", \"5 ft in cm\", \"3pm Tokyo in Beijing\", \"days until Dec 25\". Use it instead of computing in your head.",
+	add(s, "quick_calc", "Compute exact math, unit conversions, time zones, and date math.",
 		func(ctx context.Context, in struct {
-			Expr string `json:"expr" jsonschema:"the expression or question"`
+			Expr string `json:"expr" jsonschema:"expression or question"`
 		}) (*Result, any, error) {
 			a, ok := quick.Ask(in.Expr, s.Data.Now())
 			if !ok {

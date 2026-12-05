@@ -269,19 +269,59 @@ func (s *Shell) arrange() {
 				frames[f.inst] = *f.loose
 			}
 		}
-	default: // free: cards stay where the user put them; new ones fan out at their own size
-		n := 0
+	default: // free: cards stay where the user put them; new ones cascade cleanly without stacking dead-on
+		occupied := make([]rect, 0, len(vis))
 		for _, f := range vis {
-			switch {
-			case f.home != nil:
+			if f.home != nil {
 				frames[f.inst] = *f.home
-			case f.placed == nil:
-				w, h := s.ownCardSize(f, a.work)
-				x := max(a.work.X+8, a.right-cardGap-w-n*28)
-				y := min(a.top()+28+n*28, max(a.top(), a.bottom()-h))
-				frames[f.inst] = rect{X: x, Y: y, Width: w, Height: h}
-				n++
+				occupied = append(occupied, *f.home)
+			} else if f.placed != nil {
+				occupied = append(occupied, *f.placed)
 			}
+		}
+		overlapsOrigin := func(x, y int) bool {
+			for _, r := range occupied {
+				if abs(r.X-x) < 24 && abs(r.Y-y) < 24 {
+					return true
+				}
+			}
+			return false
+		}
+		for _, f := range vis {
+			if f.home != nil || f.placed != nil {
+				continue
+			}
+			w, h := s.ownCardSize(f, a.work)
+			if f.id == "builtin:workspace" && s.panel != nil && s.panel.IsVisible() {
+				pb := s.panel.Bounds()
+				px := pb.X + panelPad
+				py := pb.Y + panelPad
+				ph := min(s.panelCardH(), max(380, a.work.Height-24))
+				wx := max(a.work.X+8, px-12-w)
+				wy := clamp(py, a.work.Y+8, max(a.work.Y+8, a.work.Y+a.work.Height-ph-8))
+				fr := rect{X: wx, Y: wy, Width: w, Height: ph}
+				frames[f.inst] = fr
+				occupied = append(occupied, fr)
+				continue
+			}
+			baseX := max(a.work.X+8, a.right-cardGap-w)
+			baseY := a.top() + 28
+			maxY := max(a.top()+8, a.bottom()-h)
+			x, y := baseX, min(baseY, maxY)
+			for step := 1; step <= 10 && overlapsOrigin(x, y); step++ {
+				cx := baseX - step*36
+				cy := baseY + step*28
+				if cx < a.work.X+16 {
+					cx = a.work.X + 16 + ((step * 36) % max(40, baseX-a.work.X-16))
+				}
+				if cy > maxY {
+					cy = a.top() + 28 + ((step * 28) % max(40, maxY-a.top()))
+				}
+				x, y = cx, min(cy, maxY)
+			}
+			fr := rect{X: x, Y: y, Width: w, Height: h}
+			frames[f.inst] = fr
+			occupied = append(occupied, fr)
 		}
 	}
 	// Unified Deck Handle (Scheme A): when cards are visible outside By group
@@ -578,14 +618,17 @@ func (s *Shell) switchToFreeKeepingOthers(skip *fragment) {
 	s.updateDock()
 }
 
-// cardMoved runs after a card's window moved. It NEVER overwrites userSize:
-// dragging a compacted card out of a Stack or By group pile restores its
-// remembered/natural ownCardSize automatically.
+// cardMoved runs continuously while the user drags a card's native window.
+// Critical: NEVER call SetBounds/arrange on f during live OnMove frames, or
+// macOS performWindowDragWithEvent fights back and violently jitters in place.
+// All drop-target checks and compacted->original size restorations run once
+// dragging settles (finishCardDrag).
 func (s *Shell) cardMoved(f *fragment) {
 	if f.win == nil || f.moving || f.stowed || f.autoStow || f.resizing {
 		return
 	}
 	f.animGen++
+	f.draggedAt = time.Now()
 	wb := f.win.Bounds()
 	b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 	if f.placed != nil && *f.placed == b {
@@ -597,40 +640,85 @@ func (s *Shell) cardMoved(f *fragment) {
 	f.placed = &b
 	s.frags.z++
 	f.z = s.frags.z
-	work := s.cardArea().work
 	st := s.settings.get()
 	if st.Arrange == "group" {
-		// Dropped on another pile: joins that group and compacts into the pile.
-		for g, p := range s.frags.tops {
-			if g == s.groupOf(f) {
-				continue
-			}
-			if b.X+b.Width/2 >= p.X && b.X+b.Width/2 <= p.X+pileW+3*pileStepX && b.Y >= p.Y-40 && b.Y <= p.Y+pileH+3*pilePeek {
-				f.loose = nil
-				s.moveToGroup(f, g)
-				return
+		g := s.groupOf(f)
+		otherPiled := 0
+		for _, o := range s.frags.open {
+			if o != f && s.showing(o) && s.groupOf(o) == g && o.loose == nil {
+				otherPiled++
 			}
 		}
-		if p, ok := s.frags.tops[s.groupOf(f)]; ok && abs(b.X-p.X) < 40 && abs(b.Y-p.Y) < 60 {
-			f.loose = nil // back on its own pile -> compact again
-		} else if f.loose == nil {
-			// Dragged OUT of a pile: restore remembered/natural width & height!
-			ownW, ownH := s.ownCardSize(f, work)
-			rx, ry := clampCardPos(work, b.X, b.Y, ownW, ownH)
-			r := rect{X: rx, Y: ry, Width: ownW, Height: ownH}
-			f.loose = &r
+		if f.loose == nil && otherPiled == 0 {
+			// Single-card pile (e.g. "Personal 1"): move the pile anchor and its
+			// handle smoothly right along with the card — zero snap-back!
+			if s.frags.pileAt == nil {
+				s.frags.pileAt = map[string]mygo.Point{}
+			}
+			if s.frags.tops == nil {
+				s.frags.tops = map[string]mygo.Point{}
+			}
+			pt := mygo.Point{X: b.X, Y: b.Y}
+			s.frags.pileAt[g] = pt
+			s.frags.tops[g] = pt
+			if s.pileWs[g] != nil {
+				s.placePile(g)
+			}
 		} else {
+			// Detach cleanly from a multi-card pile while dragging; drop-target
+			// and size restoration happen once the user releases the mouse.
 			r := b
 			f.loose = &r
 		}
-		s.arrange()
+		s.scheduleCardDragSettle(f)
 		return
 	}
 	if st.Arrange != "free" {
-		wasStack := s.frags.mode == "stack" || st.Arrange == "stack"
-		if wasStack {
-			// Dragged OUT of a compacted Stack: restore f to its remembered/natural size.
-			ownW, ownH := s.ownCardSize(f, work)
+		if s.frags.mode == "stack" || st.Arrange == "stack" {
+			f.dragFromStack = true
+		}
+		s.switchToFreeKeepingOthers(f)
+		if f.dragFromStack {
+			s.scheduleCardDragSettle(f)
+		}
+	} else if f.rot != 0 {
+		f.rot = 0
+		f.win.Invalidate()
+	}
+	// Keep the unified deck handle riding smoothly right above the focused/dragged card.
+	s.followCardHandle(f, b)
+}
+
+func (s *Shell) scheduleCardDragSettle(f *fragment) {
+	if s.panel == nil {
+		return
+	}
+	f.dragGen++
+	gen := f.dragGen
+	time.AfterFunc(180*time.Millisecond, func() {
+		s.onMain(func() {
+			if f.dragGen != gen || f.win == nil || f.resizing || f.stowed || f.autoStow || s.quitting {
+				return
+			}
+			s.finishCardDrag(f)
+		})
+	})
+}
+
+// finishCardDrag runs once after the user finishes dragging a card (mouse up).
+func (s *Shell) finishCardDrag(f *fragment) {
+	if f.win == nil || f.moving || f.resizing || f.stowed || f.autoStow {
+		return
+	}
+	wb := f.win.Bounds()
+	b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
+	work := s.cardArea().work
+	st := s.settings.get()
+
+	if f.dragFromStack {
+		f.dragFromStack = false
+		ownW, ownH := s.ownCardSize(f, work)
+		if b.Width != ownW || b.Height != ownH {
 			rx, ry := clampCardPos(work, b.X, b.Y, ownW, ownH)
 			restored := rect{X: rx, Y: ry, Width: ownW, Height: ownH}
 			f.moving = true
@@ -638,14 +726,47 @@ func (s *Shell) cardMoved(f *fragment) {
 			f.placed = &restored
 			f.moving = false
 			b = restored
+			s.followCardHandle(f, b)
 		}
-		s.switchToFreeKeepingOthers(f)
-	} else if f.rot != 0 {
-		f.rot = 0
-		f.win.Invalidate()
+		return
 	}
-	// Keep the unified deck handle riding smoothly right above the focused/dragged card.
-	s.followCardHandle(f, b)
+
+	if st.Arrange != "group" {
+		return
+	}
+	curGroup := s.groupOf(f)
+	// Dropped on another group's pile: join that group and compact into it.
+	for g, p := range s.frags.tops {
+		if g == curGroup || g == deckHandleKey {
+			continue
+		}
+		if b.X+b.Width/2 >= p.X && b.X+b.Width/2 <= p.X+pileW+3*pileStepX && b.Y >= p.Y-40 && b.Y <= p.Y+pileH+3*pilePeek {
+			f.loose = nil
+			s.moveToGroup(f, g)
+			return
+		}
+	}
+	otherPiled := 0
+	for _, o := range s.frags.open {
+		if o != f && s.showing(o) && s.groupOf(o) == curGroup && o.loose == nil {
+			otherPiled++
+		}
+	}
+	if otherPiled > 0 {
+		if p, ok := s.frags.tops[curGroup]; ok && abs(b.X-p.X) < 36 && abs(b.Y-p.Y) < 48 {
+			f.loose = nil // dropped back on its own multi-card pile -> re-dock
+			s.arrange()
+			return
+		}
+	}
+	if f.loose != nil {
+		// Dragged out of a multi-card pile: smoothly restore remembered/natural size.
+		ownW, ownH := s.ownCardSize(f, work)
+		rx, ry := clampCardPos(work, b.X, b.Y, ownW, ownH)
+		r := rect{X: rx, Y: ry, Width: ownW, Height: ownH}
+		f.loose = &r
+		s.arrange()
+	}
 }
 
 // followCardHandle anchors the unified deck handle cleanly above the currently

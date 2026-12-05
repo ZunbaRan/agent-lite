@@ -22,6 +22,7 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/memory"
 	"agentlite/internal/pbhost"
 )
 
@@ -141,6 +142,10 @@ type Server struct {
 	onPluginReload func()
 	disabledSkills func() map[string]bool
 	disabledApps   func() map[string]bool
+	webAPIKey      func() string
+	webBaseURL     string
+	webClient      *http.Client
+	memStore       *memory.Store
 }
 
 // New makes a server with every tool. Start listens.
@@ -148,15 +153,17 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s := &Server{Data: data, Reg: reg, UI: ui, Token: randomToken()}
 	impl := &mcp.Implementation{Name: "lite", Title: "Agent Lite", Version: "0.1.0"}
 	s.srv = mcp.NewServer(impl,
-		&mcp.ServerOptions{Instructions: "Agent Lite's UI and personal apps: todos, notes, reminders, timers, clipboard, snippets, skills, and self-built L2 apps."})
+		&mcp.ServerOptions{Instructions: "Agent Lite's UI and personal apps: todos, notes, reminders, timers, clipboard, snippets, skills, memory, web search, and self-built L2 apps."})
 	s.coreSrv = mcp.NewServer(impl,
-		&mcp.ServerOptions{Instructions: "Agent Lite's core UI, progressive skill reader, and personal apps."})
+		&mcp.ServerOptions{Instructions: "Agent Lite's core UI, progressive skill reader, memory, web search, and personal apps."})
 	s.studioSrv = mcp.NewServer(&mcp.Implementation{Name: "studio", Title: "Agent Lite App Studio", Version: "0.1.0"},
 		&mcp.ServerOptions{Instructions: "L2 self-built App & PC Board Studio tools (templates, validation, creation). Load on demand via tool_search when building or editing custom apps."})
 	s.workerSrv = mcp.NewServer(&mcp.Implementation{Name: "worker", Title: "Agent Lite Background Worker", Version: "0.1.0"},
-		&mcp.ServerOptions{Instructions: "Background worker tools: skills, personal data (todos/notes/reminders/snippets/records), quick_calc, and L2 app studio. Write your complete report/summary cleanly; the main receptionist presents UI cards to the user upon completion."})
+		&mcp.ServerOptions{Instructions: "Background worker tools: skills, memory, web search, personal data (todos/notes/reminders/snippets/records), quick_calc, and L2 app studio. Write your complete report/summary cleanly; the main receptionist presents UI cards to the user upon completion."})
 	s.addUITools()
 	s.addSkillTools()
+	s.addMemoryTools()
+	s.addWebTools()
 	s.addAppTools()
 	s.addPluginTools()
 	return s

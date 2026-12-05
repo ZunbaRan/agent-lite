@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -115,7 +117,7 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	want := "show_chips open_fragment update_fragment close_fragment show_card bg_task_read skill_read catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_records"
+	want := "show_chips open_fragment update_fragment close_fragment show_card bg_task_read skill_read memory web_search catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_records"
 	for _, w := range strings.Fields(want) {
 		if !strings.Contains(" "+strings.Join(names, " ")+" ", " "+w+" ") {
 			t.Errorf("missing tool %s", w)
@@ -443,7 +445,7 @@ func TestWorkerMCPSandboxAndBGTaskRead(t *testing.T) {
 			t.Errorf("WorkerMCP must not expose foreground/private tool %q", forbidden)
 		}
 	}
-	for _, required := range []string{"skill_read", "quick_calc", "todo_list", "todo_add", "note_add", "plugin_templates", "plugin_validate", "plugin_create", "plugin_records"} {
+	for _, required := range []string{"skill_read", "memory", "web_search", "quick_calc", "todo_list", "todo_add", "note_add", "plugin_templates", "plugin_validate", "plugin_create", "plugin_records"} {
 		if !wSet[required] {
 			t.Errorf("WorkerMCP missing required worker tool %q", required)
 		}
@@ -494,4 +496,174 @@ func TestWorkerMCPSandboxAndBGTaskRead(t *testing.T) {
 	if !isErr {
 		t.Errorf("bg_task_read(bg-99) should fail when output file does not exist")
 	}
+}
+
+func TestWebSearchAndFetch(t *testing.T) {
+	var gotAuth string
+	var gotSearch dsSearchRequest
+	var gotFetch dsFetchRequest
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/tools/search":
+			if err := json.NewDecoder(r.Body).Decode(&gotSearch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if gotSearch.Query == "trigger-error" {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(dsSearchResponse{
+				Results: []dsSearchResult{
+					{
+						Title:    "DeepSeek Search API",
+						SiteName: "DeepSeek",
+						Date:     "2026-11-12T16:00:00+00:00",
+						URL:      "https://api-docs.deepseek.com/tools/search",
+						Summary:  "Standalone search endpoint returning ranked results.",
+					},
+				},
+			})
+		case "/v1/tools/fetch":
+			if err := json.NewDecoder(r.Body).Decode(&gotFetch); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(dsFetchResponse{
+				Title:   "DeepSeek Docs",
+				Content: "# Quick Start\n\nUse POST /v1/tools/fetch.",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	st, _ := store.Open(t.TempDir())
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, sh)
+	d, err := apps.Open(st, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(d, capability.New(), &fakeUI{})
+	apiKey := ""
+	s.SetWebSearch(func() string { return apiKey })
+	s.SetWebSearchBaseURL(ts.URL)
+	t.Setenv("DEEPSEEK_API_KEY", "")
+
+	ct, stt := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := s.CoreMCP().Connect(ctx, stt, nil); err != nil {
+		t.Fatal(err)
+	}
+	c := mcp.NewClient(&mcp.Implementation{Name: "web-test"}, nil)
+	cs, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	// 1. Missing args -> actionable error.
+	if _, isErr := call(t, cs, "web_search", map[string]any{}); !isErr {
+		t.Errorf("expected error when both query and url are empty")
+	}
+
+	// 2. Missing API key -> clear configuration message.
+	txt, isErr := call(t, cs, "web_search", map[string]any{"query": "test"})
+	if !isErr || !strings.Contains(txt, "API key") {
+		t.Errorf("expected missing API key error, got isErr=%v txt=%q", isErr, txt)
+	}
+
+	// 3. Dynamic API key update takes effect immediately for search.
+	apiKey = "sk-test-secret-key-123456"
+	longQuery := strings.Repeat("检", 150)
+	txt, isErr = call(t, cs, "web_search", map[string]any{"query": longQuery, "count": 99})
+	if isErr {
+		t.Fatalf("web_search(query) failed: %q", txt)
+	}
+	if gotAuth != "Bearer "+apiKey {
+		t.Errorf("unexpected Authorization header: %q", gotAuth)
+	}
+	if len([]rune(gotSearch.Query)) != maxWebQueryRunes {
+		t.Errorf("expected query truncated to %d runes, got %d", maxWebQueryRunes, len([]rune(gotSearch.Query)))
+	}
+	if gotSearch.Count != maxWebSearchCount {
+		t.Errorf("expected count clamped to %d, got %d", maxWebSearchCount, gotSearch.Count)
+	}
+	if !strings.Contains(txt, "DeepSeek Search API") || !strings.Contains(txt, "2026-11-12") {
+		t.Errorf("unexpected search output: %q", txt)
+	}
+
+	// 4. URL fetch mode.
+	txt, isErr = call(t, cs, "web_search", map[string]any{"url": "https://api-docs.deepseek.com/"})
+	if isErr || gotFetch.URL != "https://api-docs.deepseek.com/" || !strings.Contains(txt, "# DeepSeek Docs") {
+		t.Errorf("web_search(url) unexpected: isErr=%v url=%q txt=%q", isErr, gotFetch.URL, txt)
+	}
+
+	// 5. Rejects invalid URLs & credentials in URL.
+	for _, bad := range []string{"file:///etc/passwd", "https://user:pass@example.com/a"} {
+		if _, isErr := call(t, cs, "web_search", map[string]any{"url": bad}); !isErr {
+			t.Errorf("expected web_search(url=%q) to fail", bad)
+		}
+	}
+
+	// 6. Upstream HTTP error never leaks the API key.
+	txt, isErr = call(t, cs, "web_search", map[string]any{"query": "trigger-error"})
+	if !isErr || !strings.Contains(txt, "rate limit exceeded") || strings.Contains(txt, apiKey) {
+		t.Errorf("unexpected upstream error output: isErr=%v txt=%q", isErr, txt)
+	}
+}
+
+func TestWebSearchLive(t *testing.T) {
+	if os.Getenv("AGENT_LITE_LIVE_WEB") != "1" {
+		t.Skip("set AGENT_LITE_LIVE_WEB=1 to run live DeepSeek Search/Fetch test")
+	}
+	home, _ := os.UserHomeDir()
+	raw, err := os.ReadFile(filepath.Join(home, ".agent_lite", "setting.json"))
+	if err != nil {
+		t.Fatalf("read setting.json: %v", err)
+	}
+	var cfg struct {
+		DeepSeekAPIKey string `json:"deepseek_api_key"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil || strings.TrimSpace(cfg.DeepSeekAPIKey) == "" {
+		t.Fatalf("missing deepseek_api_key in ~/.agent_lite/setting.json")
+	}
+
+	st, _ := store.Open(t.TempDir())
+	d, err := apps.Open(st, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(d, capability.New(), &fakeUI{})
+	s.SetWebSearch(func() string { return cfg.DeepSeekAPIKey })
+
+	ct, stt := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := s.CoreMCP().Connect(ctx, stt, nil); err != nil {
+		t.Fatal(err)
+	}
+	c := mcp.NewClient(&mcp.Implementation{Name: "live-web"}, nil)
+	cs, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	txt, isErr := call(t, cs, "web_search", map[string]any{"query": "DeepSeek API search pricing", "count": 2})
+	if isErr || !strings.Contains(txt, "http") {
+		t.Fatalf("live search failed: isErr=%v txt=%q", isErr, txt)
+	}
+	t.Logf("LIVE SEARCH:\n%s", truncateRunesWithEllipsis(txt, 500))
+
+	txt, isErr = call(t, cs, "web_search", map[string]any{"url": "https://api-docs.deepseek.com/news/news261113/"})
+	if isErr || !strings.Contains(txt, "DeepSeek") {
+		t.Fatalf("live fetch failed: isErr=%v txt=%q", isErr, txt)
+	}
+	t.Logf("LIVE FETCH:\n%s", truncateRunesWithEllipsis(txt, 500))
 }

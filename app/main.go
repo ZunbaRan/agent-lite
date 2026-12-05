@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/eval"
 	"agentlite/internal/mcpserver"
+	"agentlite/internal/memory"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/shell"
@@ -42,8 +44,6 @@ import (
 
 //go:embed SYSTEM.md
 var systemPrompt string
-
-const secretKey = "deepseek-api-key"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--eval" {
@@ -123,19 +123,45 @@ func start() error {
 		piOK, piErr = checkPi(piBin)
 	}
 
-	var key []byte
-	var keyErr error
-	if !fake {
-		key, keyErr = mygo.Secrets.Get(secretKey)
+	settingPath := shell.DefaultSettingPath()
+	workspaceDir := memory.DefaultWorkspaceDir()
+	if os.Getenv("AGENT_LITE_DATA") != "" {
+		settingPath = filepath.Join(userData, "setting.json")
+		workspaceDir = filepath.Join(userData, "workspace")
 	}
-	hasKey := keyErr == nil && len(key) > 0
-	if keyErr != nil && !errors.Is(keyErr, mygo.ErrSecretNotFound) {
-		log.Printf("keychain: %v", keyErr)
+	memStore := memory.Open(workspaceDir)
+	cfg := shell.LoadSettingsFile(settingPath, dir)
+
+	var key []byte
+	if !fake {
+		// Prefer ~/.agent_lite/setting.json over shell environment variables so a
+		// stale DEEPSEEK_API_KEY in the parent shell never overrides the user's key.
+		if cfgKey := strings.TrimSpace(cfg.DeepSeekAPIKey); cfgKey != "" {
+			key = []byte(cfgKey)
+		} else if envKey := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); envKey != "" {
+			key = []byte(envKey)
+		}
+	}
+	hasKey := len(key) > 0
+
+	var keyMu sync.RWMutex
+	activeKey := string(key)
+	getAPIKey := func() string {
+		keyMu.RLock()
+		defer keyMu.RUnlock()
+		return activeKey
+	}
+	setAPIKey := func(k string) {
+		keyMu.Lock()
+		activeKey = k
+		keyMu.Unlock()
 	}
 
 	var sh *shell.Shell
 	ui := &lateUI{}
 	mcp := mcpserver.New(data, reg, ui)
+	mcp.SetWebSearch(getAPIKey)
+	mcp.SetMemoryStore(memStore)
 	if legacyPi {
 		if err := mcp.Start(); err != nil {
 			return fmt.Errorf("MCP server: %w", err)
@@ -148,7 +174,7 @@ func start() error {
 	bgDir := filepath.Join(userData, "bgworker")
 	pb := pbhost.NewHost(filepath.Join(userData, "pb_data"))
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = pb.Close() })
-	cwdDir := filepath.Join(userData, "pi-cwd")
+	cwdDir := workspaceDir
 	sessionDir := filepath.Join(userData, "sessions")
 
 	type managedBackend interface {
@@ -164,18 +190,12 @@ func start() error {
 		hasKey, piOK = true, true
 		shell.SetPiVersion(pigo.Version)
 	} else {
-		model, thinking := "deepseek-v4-flash", "low"
-		var st struct {
-			Model    string `json:"model"`
-			Thinking string `json:"thinking"`
+		model, thinking := cfg.Model, cfg.Thinking
+		if model == "" {
+			model = "deepseek-v4-flash"
 		}
-		if dir.Load("settings.json", &st) == nil {
-			if st.Model != "" {
-				model = st.Model
-			}
-			if st.Thinking != "" {
-				thinking = st.Thinking
-			}
+		if thinking == "" {
+			thinking = "low"
 		}
 		if legacyPi {
 			pb := pi.New(pi.Config{
@@ -183,7 +203,7 @@ func start() error {
 				Provider: "deepseek", Model: model, Thinking: thinking,
 				Env: map[string]string{"DEEPSEEK_API_KEY": string(key), "LITE_MCP_TOKEN": mcp.Token},
 				BeforeStart: func() error {
-					return writeAgentDir(agentDir, pluginsDir, dir, mcp.URL, reg)
+					return writeAgentDir(agentDir, pluginsDir, settingPath, dir, memStore, mcp.URL, reg)
 				},
 			})
 			managed, backend = pb, pb
@@ -194,8 +214,8 @@ func start() error {
 			// Core everyday tools + skill_read stay direct; heavy L2 app-builder
 			// schemas mount on deferred "studio" to cut Turn-1 context cost.
 			mcp.SetSkillRuntime(agentDir, pluginsDir,
-				func() map[string]bool { return loadDisabledSet(dir, "skills") },
-				func() map[string]bool { return loadDisabledSet(dir, "apps") },
+				func() map[string]bool { return loadDisabledSet(settingPath, dir, "skills") },
+				func() map[string]bool { return loadDisabledSet(settingPath, dir, "apps") },
 			)
 			mcp.SetBGArtifactDir(bgDir)
 			pg := pigo.New(pigo.Config{
@@ -208,8 +228,11 @@ func start() error {
 				BGArtifactDir:         bgDir,
 				MaxBGConcurrency:      3,
 				WorkerServer:          mcp.WorkerMCP(),
+				OnCompact: func(sessionLabel, summary string) {
+					_ = memStore.FlushCompactionSummary(sessionLabel, summary)
+				},
 				BeforeStart: func() error {
-					return writeSystemPrompt(agentDir, pluginsDir, dir, reg)
+					return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
 				},
 			})
 			managed, backend = pg, pg
@@ -242,16 +265,15 @@ func start() error {
 	}
 
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Dir: dir, AgentDir: agentDir, PluginsDir: pluginsDir, PB: pb,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, Memory: memStore, PB: pb,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
 			if !strings.HasPrefix(k, "sk-") || len(k) < 20 {
 				return errors.New("That doesn't look like a DeepSeek key (they start with sk-).")
 			}
-			if err := mygo.Secrets.Set(secretKey, []byte(k)); err != nil {
-				return fmt.Errorf("couldn't save to the keychain: %w", err)
-			}
+			sh.SaveAPIKey(k)
+			setAPIKey(k)
 			if suggester != nil {
 				suggester.SetAPIKey(k)
 			}
@@ -277,6 +299,8 @@ func start() error {
 	if managed != nil && hasKey && piOK {
 		if err := managed.Start(); err != nil {
 			log.Printf("agent start: %v", err)
+		} else {
+			sh.RestoreMainSession()
 		}
 	}
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { backend.Close() })
@@ -341,19 +365,10 @@ func findTool(name string) (string, error) {
 	return "", fmt.Errorf("%s not found", name)
 }
 
-// loadDisabledSet reads either disabled_skills or disabled_apps from settings.json.
-func loadDisabledSet(dir *store.Dir, kind string) map[string]bool {
+// loadDisabledSet reads either disabled_skills or disabled_apps from ~/.agent_lite/setting.json.
+func loadDisabledSet(settingPath string, dir *store.Dir, kind string) map[string]bool {
 	out := map[string]bool{}
-	if dir == nil {
-		return out
-	}
-	var st struct {
-		DisabledSkills []string `json:"disabled_skills"`
-		DisabledApps   []string `json:"disabled_apps"`
-	}
-	if dir.Load("settings.json", &st) != nil {
-		return out
-	}
+	st := shell.LoadSettingsFile(settingPath, dir)
 	list := st.DisabledSkills
 	if kind == "apps" {
 		list = st.DisabledApps
@@ -368,22 +383,30 @@ func loadDisabledSet(dir *store.Dir, kind string) map[string]bool {
 // Progressive disclosure (3-tier): only compact 1-line skill & plugin indices
 // go into SYSTEM.md; full skill playbooks and L2 plugin schemas are loaded on
 // demand via skill_read(id).
-func writeSystemPrompt(agentDir, pluginsDir string, dir *store.Dir, reg *capability.Registry) error {
+func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry) error {
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
-	disabledSkills := loadDisabledSet(dir, "skills")
-	disabledApps := loadDisabledSet(dir, "apps")
+	disabledSkills := loadDisabledSet(settingPath, dir, "skills")
+	disabledApps := loadDisabledSet(settingPath, dir, "apps")
 	plugReg := plugin.NewRegistry(pluginsDir, reg)
 	skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(disabledSkills) + plugReg.CatalogSection(disabledApps)
+	memSnap := ""
+	if memStore != nil {
+		memSnap = memStore.PromptSnapshot(memory.DefaultPromptRunes)
+	}
+	if strings.TrimSpace(memSnap) == "" {
+		memSnap = "(No saved memories yet.)"
+	}
 	prompt := strings.Replace(systemPrompt, "{{skills}}", skillsIdx, 1)
+	prompt = strings.Replace(prompt, "{{memory}}", memSnap, 1)
 	prompt = strings.Replace(prompt, "{{capabilities}}", reg.SystemList(), 1)
 	return store.WriteAtomic(filepath.Join(agentDir, "SYSTEM.md"), []byte(prompt))
 }
 
 // writeAgentDir writes mcp.json and SYSTEM.md before each legacy Pi start. The
 // token is expanded from the environment, so it is never on disk.
-func writeAgentDir(agentDir, pluginsDir string, dir *store.Dir, mcpURL string, reg *capability.Registry) error {
+func writeAgentDir(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, mcpURL string, reg *capability.Registry) error {
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
@@ -403,7 +426,7 @@ func writeAgentDir(agentDir, pluginsDir string, dir *store.Dir, mcpURL string, r
 	if err := store.WriteAtomic(filepath.Join(agentDir, "mcp.json"), b); err != nil {
 		return err
 	}
-	return writeSystemPrompt(agentDir, pluginsDir, dir, reg)
+	return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
 }
 
 // lateUI forwards to the shell's UI once it exists: the MCP server starts
@@ -473,14 +496,14 @@ func runEvalCLI(args []string) int {
 	}
 
 	mygo.App.SetName("Agent Lite")
-	key := os.Getenv("DEEPSEEK_API_KEY")
+	key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY"))
 	if key == "" {
-		b, err := mygo.Secrets.Get(secretKey)
-		if err != nil || len(b) == 0 {
-			fmt.Fprintf(os.Stderr, "eval: DEEPSEEK_API_KEY not set and keychain lookup failed: %v\n", err)
-			return 1
-		}
-		key = string(b)
+		cfg := shell.LoadSettingsFile(shell.DefaultSettingPath(), nil)
+		key = strings.TrimSpace(cfg.DeepSeekAPIKey)
+	}
+	if key == "" {
+		fmt.Fprintf(os.Stderr, "eval: DEEPSEEK_API_KEY not set and %s has no deepseek_api_key\n", shell.DefaultSettingPath())
+		return 1
 	}
 
 	var tasks []eval.Task

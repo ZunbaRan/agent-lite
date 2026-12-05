@@ -41,7 +41,8 @@ func TestTraceRecordsATurn(t *testing.T) {
 	if ev := tr.events[2]; !strings.Contains(ev.args, `"filter": "today"`) || ev.result == "" {
 		t.Errorf("tool step args %q result %q", ev.args, ev.result)
 	}
-	// The reply shows a quiet trace icon button (no noisy "N steps" text) that opens Trace.
+	// The reply shows a quiet trace icon button (when DeveloperMode is on) that opens Trace.
+	e.s.settings.update(func(x *Settings) { x.DeveloperMode = true })
 	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	settle(tt)
 	if !tt.HasText("Open trace for this turn") {
@@ -151,6 +152,7 @@ func TestAgentYieldsToTheUser(t *testing.T) {
 // Manage: drag a card onto another lane and it joins that group.
 func TestManageMovesACard(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	clip := e.s.openFragment("clip:history", nil, "user")
 	e.s.openManage()
 	tt := ui.NewTester(e.s.manageView, 1200, 800)
@@ -204,6 +206,7 @@ func TestAutoPileAtEight(t *testing.T) {
 // them before the panel.
 func TestPanelSuggestions(t *testing.T) {
 	e := newEnv(t)
+	e.s.settings.update(func(x *Settings) { x.Language = LangEN })
 	e.s.focusInput = true
 	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	settle(tt)

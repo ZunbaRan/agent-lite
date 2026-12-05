@@ -113,6 +113,7 @@ var ValidIcons = []string{
 	"briefcase", "shopping-cart", "utensils", "dumbbell", "plane", "music",
 	"camera", "bookmark", "inbox", "chart-bar", "target", "lightbulb", "coffee",
 	"folder", "star", "zap", "package", "globe", "message-square", "clock", "tag",
+	"hard-drive", "shield-check",
 }
 
 var validIconSet = func() map[string]string {

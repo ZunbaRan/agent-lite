@@ -21,6 +21,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/macos"
 	"agentlite/internal/mcpserver"
+	"agentlite/internal/memory"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/store"
@@ -43,8 +44,10 @@ type Shell struct {
 	plugins  *plugin.Registry
 	pb       *pbhost.Host
 
-	chat  chat
-	frags fragments
+	chat      chat
+	frags     fragments
+	pulse     pulseState
+	testPerms macos.PermissionStatus
 
 	panel *mygo.Window
 	ball  *mygo.Window
@@ -134,15 +137,18 @@ type Shell struct {
 	pulseRun   uint64 // bumps when a reminder fires: the ball wobbles
 
 	// the agent on the cards (agentfx.go) and the trace (trace.go)
-	work  map[string]*cardWork
-	rowFx map[string]*rowEffect
-	upd   updateState
+	work       map[string]*cardWork
+	rowFx      map[string]*rowEffect
+	clipThumbs map[string]ui.ImageSource
+	upd        updateState
 	trace traceState
 
 	clip clipWatch
 	ps   panelState
 	sug  smartSuggestState
 	pro  proactiveState
+	mem  *memory.Store
+	sess sessionsState
 
 	// background task delegation (bgtasks.go) & message routing (routing.go)
 	bgWakeupTurn   bool
@@ -181,10 +187,12 @@ type Options struct {
 	Bus        *bus.Bus
 	Backend    agent.Backend
 	Suggester  agent.Suggester
-	Dir        *store.Dir
-	AgentDir   string
-	PluginsDir string
-	PB         *pbhost.Host
+	Dir          *store.Dir
+	SettingsPath string
+	AgentDir     string
+	PluginsDir   string
+	Memory       *memory.Store
+	PB           *pbhost.Host
 	UIChinese  bool
 	HasKey     bool
 	PiOK       bool
@@ -195,7 +203,7 @@ type Options struct {
 
 // New makes a shell without windows (tests use it as is).
 func New(o Options) (*Shell, error) {
-	st, err := loadSettings(o.Dir)
+	st, err := loadSettings(o.Dir, o.SettingsPath)
 	if err != nil {
 		return nil, err
 	}
@@ -216,12 +224,17 @@ func New(o Options) (*Shell, error) {
 	if !o.UIChinese && st.get().Language == LangEN {
 		uiZh = false
 	}
+	mem := o.Memory
+	if mem == nil && o.Dir != nil {
+		mem = memory.Open(o.Dir.Path() + "/workspace")
+	}
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, dir: o.Dir, settings: st,
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
-		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb,
+		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{}}
 	s.frags.s = s
+	s.initSessions()
 	s.clip.self = macos.SelfBundleID()
 	s.chat.status = agent.Starting
 	if o.Backend != nil {
@@ -234,6 +247,19 @@ func New(o Options) (*Shell, error) {
 
 // Settings returns a copy of the settings.
 func (s *Shell) Settings() Settings { return s.settings.get() }
+
+// SaveAPIKey persists the DeepSeek API key in plaintext ~/.agent_lite/setting.json.
+func (s *Shell) SaveAPIKey(key string) {
+	s.settings.update(func(x *Settings) { x.DeepSeekAPIKey = strings.TrimSpace(key) })
+}
+
+// SettingsPath returns the active setting.json file path on disk.
+func (s *Shell) SettingsPath() string {
+	if s.settings == nil {
+		return DefaultSettingPath()
+	}
+	return s.settings.path
+}
 
 // ReloadPlugins rescans external L2 plugins on the main thread and refreshes UI.
 func (s *Shell) ReloadPlugins() {

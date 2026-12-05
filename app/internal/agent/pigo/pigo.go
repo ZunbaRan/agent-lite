@@ -65,6 +65,7 @@ type Config struct {
 	StreamFn           ai.StreamFn
 	Registry           *ai.Registry
 	BeforeStart        func() error
+	OnCompact          func(sessionLabel, summary string)
 	Logf               func(format string, args ...any)
 }
 
@@ -160,6 +161,20 @@ func New(cfg Config) *Backend {
 		})
 		inlineExts = append(inlineExts, bgExt)
 		bgCtrl = ctrl
+	}
+	if cfg.OnCompact != nil {
+		onCompact := cfg.OnCompact
+		inlineExts = append(inlineExts, extensions.NewExtension("memory-compaction-flush", func(api extensions.API) error {
+			api.OnSessionCompact(func(ctx extensions.Context, ev extensions.SessionCompactEvent) error {
+				label := ""
+				if sm := ctx.SessionManager(); sm != nil {
+					label = sm.SessionName()
+				}
+				onCompact(label, ev.CompactionEntry.Summary)
+				return nil
+			})
+			return nil
+		}))
 	}
 
 	beforeStart := func() error {
@@ -374,6 +389,136 @@ func (b *Backend) SessionStats() agent.SessionUsage {
 	}
 }
 
+// CurrentSessionFile returns the active JSONL session path on disk.
+func (b *Backend) CurrentSessionFile() string {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.SessionManager() == nil {
+		return ""
+	}
+	return rt.SessionManager().SessionFile()
+}
+
+// SwitchSession switches the live pi-go runtime to sessionPath and returns its
+// user/assistant dialogue bubbles for UI hydration.
+func (b *Backend) SwitchSession(sessionPath string) ([]agent.SessionMessage, error) {
+	rt := b.inner.Runtime()
+	if rt == nil {
+		return nil, fmt.Errorf("agent runtime is not started")
+	}
+	if err := rt.SwitchSession(context.Background(), sessionPath); err != nil {
+		return nil, err
+	}
+	return extractSessionMessages(rt), nil
+}
+
+// NewSessionFile starts a fresh JSONL session with an optional display name and
+// returns its newly allocated session file path.
+func (b *Backend) NewSessionFile(name string) (string, error) {
+	rt := b.inner.Runtime()
+	if rt == nil {
+		return "", fmt.Errorf("agent runtime is not started")
+	}
+	if err := rt.NewSession(context.Background(), ""); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(name) != "" {
+		rt.SetSessionName(strings.TrimSpace(name))
+	}
+	if sm := rt.SessionManager(); sm != nil {
+		return sm.SessionFile(), nil
+	}
+	return "", nil
+}
+
+// SetSessionName updates the active session's metadata name inside its JSONL file.
+func (b *Backend) SetSessionName(name string) {
+	rt := b.inner.Runtime()
+	if rt == nil || strings.TrimSpace(name) == "" {
+		return
+	}
+	rt.SetSessionName(strings.TrimSpace(name))
+}
+
+// SessionMessages returns the user/assistant dialogue messages of the active session.
+func (b *Backend) SessionMessages() []agent.SessionMessage {
+	rt := b.inner.Runtime()
+	if rt == nil {
+		return nil
+	}
+	return extractSessionMessages(rt)
+}
+
+func extractSessionMessages(rt *runtime.SessionRuntime) []agent.SessionMessage {
+	sm := rt.SessionManager()
+	if sm == nil {
+		return nil
+	}
+	ctx := sm.BuildContext()
+	var out []agent.SessionMessage
+	for _, m := range ctx.Messages {
+		switch m.Role {
+		case ai.RoleUser:
+			txt := messagePlainText(m)
+			txt = stripInternalDirectives(txt)
+			if txt == "" {
+				continue
+			}
+			out = append(out, agent.SessionMessage{Role: "user", Text: txt})
+		case ai.RoleAssistant:
+			txt := messagePlainText(m)
+			if txt == "" {
+				continue
+			}
+			out = append(out, agent.SessionMessage{Role: "assistant", Text: txt})
+		}
+	}
+	return out
+}
+
+func messagePlainText(m ai.Message) string {
+	if !m.ContentIsBlocks {
+		return strings.TrimSpace(m.RawText)
+	}
+	var parts []string
+	for _, blk := range m.Content {
+		if blk.Type == ai.ContentText {
+			if t := strings.TrimSpace(blk.Text); t != "" {
+				parts = append(parts, t)
+			}
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
+}
+
+// stripInternalDirectives removes runtime context headers ([context], [session_lang],
+// [chat_scope]) and skips synthetic internal hooks when restoring user bubbles.
+func stripInternalDirectives(txt string) string {
+	txt = strings.TrimSpace(txt)
+	if txt == "" {
+		return ""
+	}
+	if strings.HasPrefix(txt, "[proactive_hook") || strings.HasPrefix(txt, "[Background Task") {
+		return ""
+	}
+	lines := strings.Split(txt, "\n")
+	i := 0
+	for i < len(lines) {
+		ln := strings.TrimSpace(lines[i])
+		if ln == "" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(ln, "[context]") ||
+			strings.HasPrefix(ln, "[session_lang:") ||
+			strings.HasPrefix(ln, "[chat_scope:") {
+			i++
+			continue
+		}
+		break
+	}
+	return strings.TrimSpace(strings.Join(lines[i:], "\n"))
+}
+
 // Close shuts down the in-process runtime and stops event forwarding.
 func (b *Backend) Close() error {
 	err := b.inner.Close()
@@ -390,4 +535,5 @@ var (
 	_ agent.Backend              = (*Backend)(nil)
 	_ agent.BackgroundController = (*Backend)(nil)
 	_ agent.StatsProvider        = (*Backend)(nil)
+	_ agent.SessionController    = (*Backend)(nil)
 )

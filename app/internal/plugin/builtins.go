@@ -6,6 +6,14 @@ var firstPartyPlugins = []Plugin{
 	{
 		Builtin: true,
 		Manifest: Manifest{
+			ID: "mac-pulse", Name: "Mac Pulse", Description: "Mobile-App-Mode Mac storage analyzer, top space hogs, and live work radar",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "teal", Icon: "hard-drive",
+			PrimaryView: "disk:analyzer",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
 			ID: "today", Name: "Today", Description: "Daily brief, overdue items, and evening review",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "teal", Icon: "sun",
 			PrimaryView: "today:brief",
@@ -14,7 +22,7 @@ var firstPartyPlugins = []Plugin{
 	{
 		Builtin: true,
 		Manifest: Manifest{
-			ID: "todo", Name: "Todos", Description: "Personal task list with due dates, quick add, and sidecar editing",
+			ID: "todo", Name: "Todos", Description: "Personal task list with due dates, quick add, and detail editing",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "terracotta", Icon: "circle-check",
 			PrimaryView: "todo:list",
 		},
@@ -22,7 +30,7 @@ var firstPartyPlugins = []Plugin{
 	{
 		Builtin: true,
 		Manifest: Manifest{
-			ID: "note", Name: "Notes", Description: "Quick notes with instant search and horizontal Master-Detail editing",
+			ID: "note", Name: "Notes", Description: "Quick notes with instant search and detail view",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "ochre", Icon: "file-text",
 			PrimaryView: "note:list",
 		},
@@ -30,7 +38,7 @@ var firstPartyPlugins = []Plugin{
 	{
 		Builtin: true,
 		Manifest: Manifest{
-			ID: "reminder", Name: "Reminders", Description: "Scheduled alerts with snooze, sidecar details, and notifications",
+			ID: "reminder", Name: "Reminders", Description: "Scheduled alerts with snooze and desktop notifications",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "iris", Icon: "bell",
 			PrimaryView: "reminder:list",
 		},
@@ -78,7 +86,7 @@ var firstPartyPlugins = []Plugin{
 	{
 		Builtin: true,
 		Manifest: Manifest{
-			ID: "settings", Name: "Settings", Description: "Model, Theme 2.0 skins, shortcuts, and privacy",
+			ID: "settings", Name: "Settings", Description: "Model, language, theme, shortcuts, and privacy",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "slate", Icon: "settings",
 			PrimaryView: "builtin:settings",
 		},
@@ -97,6 +105,14 @@ var firstPartyPlugins = []Plugin{
 			ID: "bg-tasks", Name: "Background Tasks", Description: "Monitor, inspect deliverables, or cancel non-blocking background workers",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris", Icon: "cpu",
 			PrimaryView: "builtin:tasks",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "permissions", Name: "Mac Permissions", Description: "Guide macOS Screen Recording, Accessibility, and Full Disk Access permissions",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris", Icon: "shield-check",
+			PrimaryView: "builtin:permissions",
 		},
 	},
 }

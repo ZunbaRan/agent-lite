@@ -70,6 +70,9 @@ var builtins = []Capability{
 	{ID: "text:act", Kind: Ask, App: "text", Label: "Summarize copied text",
 		Prompt: "{action}:\n\n{text}", Needs: []string{"text", "action"}},
 
+	{ID: "disk:analyzer", Kind: Open, App: "disk", Label: "Mac Pulse (Disk & Work)",
+		When: "the user wants to analyze Mac disk usage, find large caches, or inspect their current desktop work"},
+
 	{ID: "builtin:mcp", Kind: Open, App: "builtin", Label: "MCP servers",
 		When: "the user wants to view, add, toggle, or configure MCP servers and tool exposure"},
 	{ID: "builtin:skills", Kind: Open, App: "builtin", Label: "Skills",
@@ -78,6 +81,12 @@ var builtins = []Capability{
 		When: "the user wants to browse, open, or manage built-in apps and cards"},
 	{ID: "builtin:tasks", Kind: Open, App: "builtin", Label: "Background tasks",
 		When: "the user wants to view, monitor, inspect reports of, or cancel running background tasks"},
+	{ID: "builtin:permissions", Kind: Open, App: "builtin", Label: "Mac permissions",
+		When: "the user wants to check or grant macOS Screen Recording, Accessibility, or Full Disk Access permissions"},
+	{ID: "builtin:setting", Kind: Open, App: "builtin", Label: "Quick setting",
+		When: "the user wants to view or adjust a single specific setting (pass params.key: model|thinking|theme|language|mode|smart_suggest|cards_layer|make_room|ball|clip_pause|dev_mode|permissions|api_key)"},
+	{ID: "builtin:workspace", Kind: Open, App: "builtin", Label: "Workspace & side chats",
+		When: "the user wants to switch between Main Workspace chat and Side Chats, manage projects, or inspect/edit local Markdown memory"},
 	{ID: "builtin:settings", Kind: Open, App: "builtin", Label: "Settings",
 		When: "the user wants to change the model, shortcut or other settings"},
 }

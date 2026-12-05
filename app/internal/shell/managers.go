@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/apps"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/plugin"
 	"agentlite/internal/sysmgr"
@@ -282,12 +283,18 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 							}
 						}
 					})
-					ui.Text(c, sk.Description).FontSize(12).TextColor(theme.Ink2)
+					skName, skDesc := s.skillDisplay(sk.ID, sk.Name, sk.Description)
+					ui.Text(c, skDesc).FontSize(12).TextColor(theme.Ink2)
+					_ = skName
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, sk.ID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
-						btnLbl := "Edit"
+						if s.settings.get().DeveloperMode {
+							ui.Text(c, sk.ID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
+						} else {
+							ui.Spacer(c)
+						}
+						btnLbl := s.tr("编辑", "Edit")
 						if sk.Builtin {
-							btnLbl = "View"
+							btnLbl = s.tr("查看", "View")
 						}
 						if mini(c, "ed-"+sk.ID, btnLbl) {
 							f.editing, f.editT, f.editX, f.err = sk.ID, sk.Name, sk.Content, ""
@@ -295,7 +302,9 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 					})
 				})
 			}
-			fine(c, "User skills live in pi-agent/skills/<id>/SKILL.md and reload on save.").Padding(4, 2)
+			if s.settings.get().DeveloperMode {
+				fine(c, "User skills live in pi-agent/skills/<id>/SKILL.md and reload on save.").Padding(4, 2)
+			}
 		})
 	})
 }
@@ -308,14 +317,15 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 	all := s.plugins.All()
 
 	ui.Row(c.Key("atop")).Gap(6).AlignItems(ui.Center).Children(func() {
-		fine(c, fmt.Sprintf("%d apps & plugins", len(all))).Grow(1)
-		if mini(c, "rescan", "Rescan") {
+		fine(c, s.tr(fmt.Sprintf("%d 个桌面应用", len(all)), fmt.Sprintf("%d desktop apps", len(all)))).Grow(1)
+		if mini(c, "rescan", s.tr("刷新", "Refresh")) {
 			s.plugins.Reload()
-			s.reloadAgentAsync("Rescanned plugins")
+			s.reloadAgentAsync(s.tr("已重新扫描应用", "Rescanned apps"))
 		}
 	})
 	tealSeed := theme.Seed(theme.SeedTeal)
-	tabsSeed(c, "apptabs", tealSeed, &f.filter, "All", "Personal", "System", "Custom")
+	tabsSeed(c, "apptabs", tealSeed, &f.filter, s.tr("全部", "All"), s.tr("个人", "Personal"), s.tr("系统", "System"), s.tr("自定义", "Custom"))
+	f.input(c, "appq", &f.query, s.tr("搜索应用（支持中英文）", "Search apps"), s.tr("搜索应用", "Search apps"))
 
 	ui.Scroll(c.Key("list")).Grow(1).Children(func() {
 		ui.Column(c).Gap(8).Children(func() {
@@ -331,6 +341,13 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 				}
 				if f.filter == 3 && m.Category != plugin.CategoryCustom {
 					continue
+				}
+				appName, appDesc := s.appDisplay(p)
+				if strings.TrimSpace(f.query) != "" {
+					hay := m.ID + " " + m.Name + " " + m.Description + " " + appName + " " + appDesc + " " + appMatchAliases(m.PrimaryView, m.Name)
+					if !apps.Matches(hay, f.query) {
+						continue
+					}
 				}
 				shown++
 				viewID := m.PrimaryView
@@ -353,24 +370,32 @@ func (f *fragment) appsManagerView(c *ui.Context) {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						// V6 Option B rule: card stays locked to Teal/neutral; only the 26px App Clover shows target App Seed + Lucide icon.
 						kit.CloverIcon(c, "cl-"+m.ID, appSeed, s.appIcon(m.ID), 26)
-						ui.Text(c, m.Name).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
+						ui.Text(c, appName).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
 						if !p.Builtin {
-							kit.SeedPill(c, strings.ToUpper(m.Kind), tealSeed)
+							kit.SeedPill(c, s.tr("自定义", "Custom"), tealSeed)
 						}
 						if isOpen {
-							statusPill(c, "Open", theme.OkBg, theme.OkFg)
+							statusPill(c, s.tr("已打开", "Running"), theme.OkBg, theme.OkFg)
 						}
-						if mini(c, "open-"+m.ID, map[bool]string{true: "Focus", false: "Open"}[isOpen]) {
+						openLbl := s.tr("打开", "Open")
+						if isOpen {
+							openLbl = s.tr("切换", "Focus")
+						}
+						if mini(c, "open-"+m.ID, openLbl) {
 							s.openFragment(viewID, nil, "user")
 						}
 					})
-					ui.Text(c, m.Description).FontSize(12).TextColor(theme.Ink2)
+					ui.Text(c, appDesc).FontSize(12).TextColor(theme.Ink2)
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, viewID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
+						if st.DeveloperMode {
+							ui.Text(c, viewID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
+						} else {
+							ui.Spacer(c)
+						}
 						if len(capLabels) > 0 {
-							lbl := fmt.Sprintf("%d abilities ▾", len(capLabels))
+							lbl := s.tr(fmt.Sprintf("%d 项功能 ▾", len(capLabels)), fmt.Sprintf("%d abilities ▾", len(capLabels)))
 							if expanded {
-								lbl = "Hide ▴"
+								lbl = s.tr("收起 ▴", "Hide ▴")
 							}
 							if mini(c, "det-"+m.ID, lbl) {
 								if expanded {

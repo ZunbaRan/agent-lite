@@ -13,35 +13,40 @@ import (
 	"agentlite/internal/theme"
 )
 
-// Settings are the user's choices, kept in settings.json.
+// Settings are the user's choices, kept in plaintext ~/.agent_lite/setting.json
+// (Claude Code style, zero macOS Keychain prompts across in-place upgrades).
 type Settings struct {
-	Model        string            `json:"model"`
-	Thinking     string            `json:"thinking"`
-	Language     string            `json:"language,omitempty"` // "zh" (default) or "en"
-	Theme        string            `json:"theme,omitempty"`    // "paper", "dark", or "glass"
-	Shortcut     string            `json:"shortcut"`
-	Ball         bool              `json:"ball"`
-	BallPos      *Point            `json:"ball_pos,omitempty"`    // top-left; nil = the bottom-right corner
-	DockPos      *Point            `json:"dock_pos,omitempty"`    // dock dot top-left; nil = bottom-right beside ball
-	Mode         string            `json:"mode"`                  // what the ball and tray open: "panel" or "lite"
-	Arrange      string            `json:"arrange"`               // cards: "tidy", "stack", "group" or "free"
-	CardGroups   map[string]string `json:"card_groups,omitempty"` // card ID → group the user moved it to
-	CardSizes    map[string][2]int `json:"card_sizes,omitempty"`  // card ID → user-dragged [width, height]
-	HiddenGroups []string          `json:"hidden_groups,omitempty"`
-	Groups       []GroupDef        `json:"groups,omitempty"` // the groups, renamed or added in Manage
-	AutoPiled    bool              `json:"auto_piled"`       // switched to By group once, at 8 cards
-	LiteHinted   bool              `json:"lite_hinted"`      // the Lite hint showed once
-	CardsLayer   string            `json:"cards_layer"`      // "bottom" (under your apps) or "floating"
-	MakeRoom     bool              `json:"make_room"`        // cards move out of your apps' way
-	ClipPaused   bool              `json:"clip_paused"`
-	ClipResume   time.Time         `json:"clip_resume,omitzero"` // paused until then; zero = until resumed
-	ClipExclude  []string          `json:"clip_exclude"`
+	DeepSeekAPIKey string            `json:"deepseek_api_key,omitempty"`
+	Model          string            `json:"model"`
+	Thinking       string            `json:"thinking"`
+	Language       string            `json:"language,omitempty"` // "zh" (default) or "en"
+	Theme          string            `json:"theme,omitempty"`    // "paper", "dark", or "glass"
+	Shortcut       string            `json:"shortcut"`
+	Ball           bool              `json:"ball"`
+	BallPos        *Point            `json:"ball_pos,omitempty"`    // top-left; nil = the bottom-right corner
+	DockPos        *Point            `json:"dock_pos,omitempty"`    // dock dot top-left; nil = bottom-right beside ball
+	Mode           string            `json:"mode"`                  // what the ball and tray open: "panel" or "lite"
+	Arrange        string            `json:"arrange"`               // cards: "tidy", "stack", "group" or "free"
+	CardGroups     map[string]string `json:"card_groups,omitempty"` // card ID → group the user moved it to
+	CardSizes      map[string][2]int `json:"card_sizes,omitempty"`  // card ID → user-dragged [width, height]
+	HiddenGroups   []string          `json:"hidden_groups,omitempty"`
+	Groups         []GroupDef        `json:"groups,omitempty"` // the groups, renamed or added in Manage
+	AutoPiled      bool              `json:"auto_piled"`       // switched to By group once, at 8 cards
+	LiteHinted     bool              `json:"lite_hinted"`      // the Lite hint showed once
+	CardsLayer     string            `json:"cards_layer"`      // "bottom" (under your apps) or "floating"
+	MakeRoom       bool              `json:"make_room"`        // cards move out of your apps' way
+	ClipPaused     bool              `json:"clip_paused"`
+	ClipResume     time.Time         `json:"clip_resume,omitzero"` // paused until then; zero = until resumed
+	ClipExclude    []string          `json:"clip_exclude"`
 	TodayBrief     bool              `json:"today_brief"`
 	TodayReview    bool              `json:"today_review"`
 	BriefShown     string            `json:"brief_shown,omitempty"` // the day the brief last showed, 2006-01-02
 	DisabledSkills []string          `json:"disabled_skills,omitempty"`
 	DisabledApps   []string          `json:"disabled_apps,omitempty"`
-	SmartSuggest   *bool             `json:"smart_suggest,omitempty"` // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
+	SmartSuggest   *bool             `json:"smart_suggest,omitempty"`    // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
+	DeveloperMode  bool              `json:"developer_mode,omitempty"`   // show cache %, event dots, GPU/architecture diagnostics
+	WorkSource     string            `json:"work_source,omitempty"`      // user's daily work inbox: "feishu", "wechat", "other"
+	PermPromptSeen bool              `json:"perm_prompt_seen,omitempty"` // permission onboarding card shown
 	RecentPrompts  []string          `json:"recent_prompts,omitempty"`
 	TourSeen       bool              `json:"tour_seen,omitempty"` // proactive first-run guided demo dismissed/completed
 	Onboarded      bool              `json:"onboarded"`
@@ -116,40 +121,115 @@ func defaultSettings() Settings {
 	}
 }
 
-type settingsStore struct {
-	dir *store.Dir
-	mu  sync.Mutex
-	s   Settings
+// DefaultSettingPath returns ~/.agent_lite/setting.json (or AGENT_LITE_CONFIG).
+func DefaultSettingPath() string {
+	if p := strings.TrimSpace(os.Getenv("AGENT_LITE_CONFIG")); p != "" {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".agent_lite/setting.json"
+	}
+	return filepath.Join(home, ".agent_lite", "setting.json")
 }
 
-func loadSettings(dir *store.Dir) (*settingsStore, error) {
-	st := &settingsStore{dir: dir, s: defaultSettings()}
-	if err := dir.Load("settings.json", &st.s); err != nil {
-		return nil, err
+// LoadSettingsFile reads settings from path (falling back to legacyDir/settings.json
+// when path does not exist yet). Safe for startup use before Shell is created.
+func LoadSettingsFile(path string, legacyDir *store.Dir) Settings {
+	s := defaultSettings()
+	if path != "" {
+		if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+			_ = json.Unmarshal(b, &s)
+			normalizeSettings(&s)
+			return s
+		}
 	}
-	if st.s.Used == nil {
-		st.s.Used = map[string]int{}
+	if legacyDir != nil {
+		_ = legacyDir.Load("settings.json", &s)
 	}
-	if !slices.Contains(Models, st.s.Model) {
-		st.s.Model = Models[0]
+	normalizeSettings(&s)
+	return s
+}
+
+func normalizeSettings(s *Settings) {
+	if s.Used == nil {
+		s.Used = map[string]int{}
 	}
-	if !slices.Contains(Thinkings, st.s.Thinking) {
-		st.s.Thinking = "low"
+	if !slices.Contains(Models, s.Model) {
+		s.Model = Models[0]
 	}
-	if !slices.Contains(Languages, st.s.Language) {
-		st.s.Language = LangZH
+	if !slices.Contains(Thinkings, s.Thinking) {
+		s.Thinking = "low"
 	}
-	if !slices.Contains(theme.Skins, st.s.Theme) {
-		st.s.Theme = theme.SkinPaper
+	if !slices.Contains(Languages, s.Language) {
+		s.Language = LangZH
 	}
-	if st.s.Mode != ModeLite && st.s.Mode != ModePanel {
-		st.s.Mode = ModeLite
+	if !slices.Contains(theme.Skins, s.Theme) {
+		s.Theme = theme.SkinPaper
 	}
-	if st.s.CardsLayer != "floating" && st.s.CardsLayer != "bottom" {
-		st.s.CardsLayer = "floating"
+	if s.Mode != ModeLite && s.Mode != ModePanel {
+		s.Mode = ModeLite
 	}
-	if !slices.Contains(Arranges, st.s.Arrange) {
-		st.s.Arrange = "tidy"
+	if s.CardsLayer != "floating" && s.CardsLayer != "bottom" {
+		s.CardsLayer = "floating"
+	}
+	if !slices.Contains(Arranges, s.Arrange) {
+		s.Arrange = "tidy"
+	}
+}
+
+func saveSettingsAtomic(path string, s Settings) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+type settingsStore struct {
+	dir  *store.Dir
+	path string
+	mu   sync.Mutex
+	s    Settings
+}
+
+func loadSettings(dir *store.Dir, settingPath string) (*settingsStore, error) {
+	p := settingPath
+	if p == "" && dir != nil {
+		p = filepath.Join(dir.Path(), "setting.json")
+	}
+	st := &settingsStore{dir: dir, path: p, s: defaultSettings()}
+	loaded := false
+	if p != "" {
+		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
+			if err := json.Unmarshal(b, &st.s); err != nil {
+				return nil, err
+			}
+			loaded = true
+		}
+	}
+	if !loaded && dir != nil {
+		if err := dir.Load("settings.json", &st.s); err != nil {
+			return nil, err
+		}
+		// Migrate legacy settings.json into the new plaintext setting.json once.
+		normalizeSettings(&st.s)
+		if p != "" {
+			_ = saveSettingsAtomic(p, st.s)
+		}
+	} else {
+		normalizeSettings(&st.s)
 	}
 	return st, nil
 }
@@ -219,7 +299,11 @@ func (st *settingsStore) update(fn func(s *Settings)) {
 	fn(&st.s)
 	s := st.s
 	st.mu.Unlock()
-	_ = st.dir.Save("settings.json", s)
+	if st.path != "" {
+		_ = saveSettingsAtomic(st.path, s)
+	} else if st.dir != nil {
+		_ = st.dir.Save("settings.json", s)
+	}
 }
 
 // used records a capability use.

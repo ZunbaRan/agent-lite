@@ -83,6 +83,7 @@ created:
 	s.runQueued()
 
 	// 2. Verify ledger:main fragment popped open immediately with live seed KPIs (¥136 / 2).
+	s.setLanguage(LangEN)
 	lf := s.frags.byID("ledger:main")
 	if lf == nil {
 		t.Fatalf("expected ledger:main card to open automatically")

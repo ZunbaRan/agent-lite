@@ -504,6 +504,7 @@ func RunTask(ctx context.Context, apiKey, progressiveSystemMD string, prof Profi
 		_ = plugin.NewRegistry(pluginsDir, reg)
 	})
 	srv.SetSkillRuntime(agentDir, pluginsDir, nil, nil)
+	srv.SetWebSearch(func() string { return apiKey })
 
 	var promptText string
 	var cfg pigo.Config
@@ -526,6 +527,7 @@ func RunTask(ctx context.Context, apiKey, progressiveSystemMD string, prof Profi
 	} else {
 		skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(nil)
 		promptText = strings.Replace(progressiveSystemMD, "{{skills}}", skillsIdx, 1)
+		promptText = strings.Replace(promptText, "{{memory}}", "(No saved memories yet.)", 1)
 		promptText = strings.Replace(promptText, "{{capabilities}}", reg.SystemList(), 1)
 		if prof.BustCache {
 			promptText += fmt.Sprintf("\n<!-- eval-nonce:%d -->\n", time.Now().UnixNano())

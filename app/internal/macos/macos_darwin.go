@@ -6,8 +6,13 @@
 package macos
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -18,11 +23,14 @@ var (
 	sel  = objc.RegisterName
 	once sync.Once
 
-	cgWindowListCopyWindowInfo func(option uint32, relativeTo uint32) uintptr
-	cgWindowLevelForKey        func(key int32) int32
-	cgEventSourceButtonState   func(stateID int32, button uint32) bool
-	cfRelease                  func(uintptr)
-	objcMsgSetPoint            func(obj objc.ID, sel objc.SEL, p nsPoint)
+	cgWindowListCopyWindowInfo     func(option uint32, relativeTo uint32) uintptr
+	cgWindowLevelForKey            func(key int32) int32
+	cgEventSourceButtonState       func(stateID int32, button uint32) bool
+	cgPreflightScreenCaptureAccess func() bool
+	cgRequestScreenCaptureAccess   func() bool
+	axIsProcessTrusted             func() bool
+	cfRelease                      func(uintptr)
+	objcMsgSetPoint                func(obj objc.ID, sel objc.SEL, p nsPoint)
 )
 
 type nsPoint struct {
@@ -53,6 +61,11 @@ func load() {
 		purego.RegisterLibFunc(&cgWindowListCopyWindowInfo, cg, "CGWindowListCopyWindowInfo")
 		purego.RegisterLibFunc(&cgWindowLevelForKey, cg, "CGWindowLevelForKey")
 		purego.RegisterLibFunc(&cgEventSourceButtonState, cg, "CGEventSourceButtonState")
+		purego.RegisterLibFunc(&cgPreflightScreenCaptureAccess, cg, "CGPreflightScreenCaptureAccess")
+		purego.RegisterLibFunc(&cgRequestScreenCaptureAccess, cg, "CGRequestScreenCaptureAccess")
+		if appSvc, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_GLOBAL); err == nil {
+			purego.RegisterLibFunc(&axIsProcessTrusted, appSvc, "AXIsProcessTrusted")
+		}
 		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
 		purego.RegisterFunc(&objcMsgSetPoint, msgSend)
 	})
@@ -246,12 +259,136 @@ func WindowNumber(handle uintptr) int {
 type Frame struct {
 	Number, PID, Layer int
 	X, Y, W, H         float64
-	HasName            bool   // a title came back (needs Screen Recording; we never use it)
+	HasName            bool   // a title came back (requires Screen Recording)
 	Owner              string // the app's name, as "Safari" (no permission needed)
+	Name               string // the window title (empty unless Screen Recording granted)
+}
+
+// PermissionStatus reports live macOS TCC privacy grants for Agent Lite.
+type PermissionStatus struct {
+	ScreenRecording bool
+	Accessibility   bool
+	FullDiskAccess  bool
+}
+
+func (p PermissionStatus) AllGranted() bool {
+	return p.ScreenRecording && p.Accessibility && p.FullDiskAccess
+}
+
+func (p PermissionStatus) GrantedCount() int {
+	n := 0
+	if p.ScreenRecording {
+		n++
+	}
+	if p.Accessibility {
+		n++
+	}
+	if p.FullDiskAccess {
+		n++
+	}
+	return n
+}
+
+// ScreenRecordingGranted checks macOS Screen Recording permission without prompting.
+func ScreenRecordingGranted() bool {
+	load()
+	if cgPreflightScreenCaptureAccess == nil {
+		return false
+	}
+	return cgPreflightScreenCaptureAccess()
+}
+
+// RequestScreenRecording asks macOS to register Agent Lite in Screen Recording settings.
+func RequestScreenRecording() bool {
+	load()
+	if cgRequestScreenCaptureAccess == nil {
+		return false
+	}
+	return cgRequestScreenCaptureAccess()
+}
+
+// AccessibilityGranted checks macOS Accessibility (AX) permission.
+func AccessibilityGranted() bool {
+	load()
+	if axIsProcessTrusted == nil {
+		return false
+	}
+	return axIsProcessTrusted()
+}
+
+// FullDiskAccessGranted probes a TCC-protected directory (read-only stat/open)
+// to determine whether Full Disk Access is granted.
+func FullDiskAccessGranted() bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
+	}
+	probes := []string{
+		filepath.Join(home, "Library", "Application Support", "com.apple.TCC", "TCC.db"),
+		filepath.Join(home, "Library", "Safari", "Bookmarks.plist"),
+		filepath.Join(home, "Library", "Mail"),
+	}
+	for _, p := range probes {
+		if f, err := os.Open(p); err == nil {
+			_ = f.Close()
+			return true
+		}
+	}
+	return false
+}
+
+// Permissions returns the current macOS TCC status across all three capabilities.
+func Permissions() PermissionStatus {
+	return PermissionStatus{
+		ScreenRecording: ScreenRecordingGranted(),
+		Accessibility:   AccessibilityGranted(),
+		FullDiskAccess:  FullDiskAccessGranted(),
+	}
+}
+
+// OpenPrivacyPane opens the exact macOS System Settings privacy pane.
+func OpenPrivacyPane(kind string) {
+	url := "x-apple.systempreferences:com.apple.preference.security?Privacy"
+	switch kind {
+	case "screen":
+		RequestScreenRecording()
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+	case "accessibility":
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+	case "disk":
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+	}
+	_ = exec.Command("open", url).Start()
+}
+
+// CaptureScreen captures the main display silently into path (JPEG) when Screen
+// Recording permission is granted.
+func CaptureScreen(path string) error {
+	if !ScreenRecordingGranted() {
+		return os.ErrPermission
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "screencapture", "-x", "-t", "jpg", path).Run()
+}
+
+// FrontAppName returns the localized name of the currently active application.
+func FrontAppName() (name string) {
+	pool(func() {
+		ws := objc.ID(objc.GetClass("NSWorkspace")).Send(sel("sharedWorkspace"))
+		app := ws.Send(sel("frontmostApplication"))
+		if app != 0 {
+			name = goString(app.Send(sel("localizedName")))
+		}
+	})
+	return name
 }
 
 // WindowBounds lists the on-screen windows of all apps, front to back:
-// bounds, layer and owner only.
+// bounds, layer, owner, and (when Screen Recording is granted) window title.
 func WindowBounds() (out []Frame) {
 	pool(func() {
 		const onScreenOnly, excludeDesktop = 1 << 0, 1 << 4
@@ -271,11 +408,15 @@ func WindowBounds() (out []Frame) {
 		for i := range objc.Send[uint](arr, sel("count")) {
 			d := arr.Send(sel("objectAtIndex:"), i)
 			b := d.Send(sel("objectForKey:"), nsString("kCGWindowBounds"))
+			nameObj := d.Send(sel("objectForKey:"), nsString("kCGWindowName"))
 			f := Frame{
 				Number:  int(num(d, "kCGWindowNumber")),
 				PID:     int(num(d, "kCGWindowOwnerPID")),
 				Layer:   int(num(d, "kCGWindowLayer")),
-				HasName: d.Send(sel("objectForKey:"), nsString("kCGWindowName")) != 0,
+				HasName: nameObj != 0,
+			}
+			if nameObj != 0 {
+				f.Name = goString(nameObj)
 			}
 			if o := d.Send(sel("objectForKey:"), nsString("kCGWindowOwnerName")); o != 0 {
 				f.Owner = goString(o)

@@ -13,6 +13,7 @@ func TestThemeSwitchingAndPersistence(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	if theme.Skin() != theme.SkinPaper {
 		t.Fatalf("default skin = %q, want %q", theme.Skin(), theme.SkinPaper)
 	}
@@ -45,6 +46,7 @@ func TestInteractiveUIv2BlocksAndPinToDesktop(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	cd := card.Card{
 		Title: "Q4 Review",
 		Tone:  "blue",
@@ -175,6 +177,7 @@ func TestInteractiveUIChartClampSingleSeedAndFooterPin(t *testing.T) {
 
 	// 3. Tall chart cards expose a bottom-footer "Pin to desktop" button that pins the card.
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	e.s.showCard(card.Card{
 		Title: "本周咖啡消费",
 		Tone:  "terracotta",

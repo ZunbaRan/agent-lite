@@ -33,7 +33,7 @@ func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card, inChat bool) {
 				for j, it := range b.Items {
 					ui.Row(c.Key(j)).Gap(10).AlignItems(ui.Baseline).Children(func() {
 						if it.Meta != "" {
-							ui.Text(c, it.Meta).Font(theme.Display).FontWeight(700).FontSize(12).
+							ui.Text(c, s.localizeDayLabel(it.Meta)).Font(theme.Display).FontWeight(700).FontSize(12).
 								Background(seed.Container).TextColor(seed.OnContainer).Radius(6).Padding(0, 6).FontFeatures("tnum").Shrink(0)
 						} else {
 							ui.Box(c).Size(8, 8).Radius(2).Background(seed.Primary).Rotate(45).Shrink(0)
@@ -336,7 +336,7 @@ func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPan
 					ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary).Shrink(0)
 					ui.Text(c, it.Title).FontSize(12.5).Grow(1).MinWidth(0)
 					if it.Meta != "" {
-						fine(c, it.Meta).Shrink(0)
+						fine(c, s.localizeDayLabel(it.Meta)).Shrink(0)
 					}
 				})
 			}
@@ -632,6 +632,9 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 	f := s.openFragment(id, nil, "user")
 	f.pinnedCard = cd
 	cd.PoppedOut = true
+	if f.win != nil && strings.TrimSpace(cd.Title) != "" {
+		f.win.SetTitle(cd.Title)
+	}
 	// Size to full natural content height (capped at 2/3 screen height) and ideal
 	// width (mobile-adapted by default, or explicit split-PC module width).
 	a := s.cardArea()

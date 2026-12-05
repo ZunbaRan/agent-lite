@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/bus"
@@ -55,6 +56,8 @@ type message struct {
 	text        string
 	done        bool
 	provisional bool // roleAgent: emitted before a ToolStart; collapsed into Trace once a final post-tool reply arrives
+	needBreak   bool // roleAgent: insert paragraph break before next TextDelta after an inline presentation tool (show_chips)
+	preChipsLen int  // roleAgent: byte length before a trailing show_chips call (used to deduplicate parrot repeats on TurnDone)
 	card        *card.Card
 	confirm     *confirmCard
 	steps       []stepItem // roleStep: consecutive tool steps inside an Agent Loop turn
@@ -179,8 +182,10 @@ func (s *Shell) send(text, origin string) {
 	}
 	ctx := s.bus.Take(s.data.Now())
 	langPrefix := s.lockSessionLangPrefix()
+	scopePrefix := s.chatScopePrefix()
 	t := s.traceBegin(text, ctx)
 	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
+	s.recordSessionActivity(true, text)
 	s.pro.userTurns++
 	s.cancelProactivePending()
 	s.settings.recordPrompt(text)
@@ -193,13 +198,13 @@ func (s *Shell) send(text, origin string) {
 	s.turnStart = time.Now()
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
-	s.litePushPhase(phaseThinking, "Thinking…", "")
+	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	go func() {
-		if err := s.backend.Prompt(ctx + langPrefix + text); err != nil {
+		if err := s.backend.Prompt(ctx + langPrefix + scopePrefix + text); err != nil {
 			s.onMain(func() {
 				s.chat.running = false
 				s.liteFinishTurn()
-				s.notice("Couldn't send: "+err.Error(), true)
+				s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
 			})
 		}
 	}()
@@ -242,7 +247,7 @@ func (s *Shell) beginAutonomousTurn() {
 	s.turnStart = time.Now()
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
-	s.litePushPhase(phaseOutput, "Background task ready…", "")
+	s.litePushPhase(phaseOutput, s.tr("后台任务已完成…", "Background task ready…"), "")
 	if !s.panelShowing() && !s.liteVisible() {
 		s.pulseUntil = time.Now().Add(3 * time.Second)
 		s.pulseRun++
@@ -278,21 +283,43 @@ func (s *Shell) applyEvent(e agent.Event) {
 			// provisional pre-tool narration bubbles from this turn into Trace.
 			s.pruneProvisionalMsgs(turnID, false)
 			last = s.addMsg(&message{role: roleAgent})
-			s.litePushPhase(phaseOutput, "Writing…", "")
+			s.litePushPhase(phaseOutput, s.tr("回复中…", "Writing…"), "")
+		} else if last.needBreak && strings.TrimSpace(e.Text) != "" {
+			if strings.TrimSpace(last.text) != "" && !strings.HasSuffix(last.text, "\n") {
+				last.text += "\n\n"
+			}
+			last.needBreak = false
 		}
 		last.text += e.Text
 		c.tool = ""
 	case agent.ToolStart:
 		s.toolCalls++
-		phase, label := classifyToolPhase(e.Tool)
+		phase, label := s.classifyToolPhase(e.Tool)
 		c.tool = label
 		s.litePushPhase(phase, label, e.Tool)
-		// Mark any pre-tool narration as provisional: shown softly while tools
-		// run, collapsed into Trace once a final post-tool reply arrives, and
-		// promoted on TurnDone if it was the turn's only reply (e.g. before show_chips).
+		toolBase := normalizedToolName(e.Tool)
 		if last := s.lastAgentMsg(); last != nil {
-			last.done = true
-			last.provisional = true
+			switch toolBase {
+			case "show_chips":
+				// show_chips is a non-intrusive trailing presentation tool; never
+				// mark or discard the confirmed answer that preceded it. Record
+				// its byte boundary so TurnDone can strip any accidental parrot
+				// restatement if the model echoes itself after show_chips.
+				if last.preChipsLen == 0 {
+					last.preChipsLen = len(last.text)
+				}
+				last.needBreak = true
+			case "show_card":
+				// A card message will follow in the stream; close the text bubble
+				// cleanly without marking it provisional so the intro stays visible.
+				last.done = true
+			default:
+				// Pre-tool narration before a work tool: shown softly while tools
+				// run, collapsed into Trace once a final post-tool reply arrives,
+				// and promoted on TurnDone if it was the turn's only reply.
+				last.done = true
+				last.provisional = true
+			}
 		}
 	case agent.ToolEnd:
 		if e.IsError {
@@ -301,11 +328,11 @@ func (s *Shell) applyEvent(e agent.Event) {
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
 		s.finishToolStep(e.Tool, e.IsError)
 		c.tool = ""
-		if c.running {
-			s.litePushPhase(phaseThinking, "Thinking…", "")
+		if c.running && normalizedToolName(e.Tool) != "show_chips" {
+			s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 		}
 	case agent.Retrying:
-		c.tool = "Retrying: " + e.Text
+		c.tool = s.tr("重试中：", "Retrying: ") + e.Text
 		s.litePushPhase(phaseTool, c.tool, "retry")
 	case agent.Error:
 		s.notice(e.Text, true)
@@ -322,6 +349,10 @@ func (s *Shell) applyEvent(e agent.Event) {
 		for _, m := range c.msgs {
 			if m.role == roleAgent {
 				m.done = true
+				if m.preChipsLen > 0 && m.preChipsLen < len(m.text) {
+					m.text = dedupePostChipsRepeat(m.text[:m.preChipsLen], m.text[m.preChipsLen:])
+					m.preChipsLen = 0
+				}
 			}
 			if m.role == roleStep {
 				for i := range m.steps {
@@ -330,8 +361,13 @@ func (s *Shell) applyEvent(e agent.Event) {
 			}
 		}
 		tier, _ := s.settleTurnMessages(turnID, wasBGWakeup || wasProactive)
+		if !e.Aborted {
+			if last := s.lastAgentMsg(); last != nil && strings.TrimSpace(last.text) != "" {
+				s.recordSessionActivity(false, last.text)
+			}
+		}
 		if e.Aborted {
-			s.notice("Stopped.", false)
+			s.notice(s.tr("已停止。", "Stopped."), false)
 		} else if wasBGWakeup && !s.panelShowing() && !s.liteVisible() {
 			switch tier {
 			case DeliveryBubble:
@@ -424,6 +460,10 @@ func stepDoneLabel(tool string) string {
 		return "Opened desktop card"
 	case t == "quick_calc":
 		return "Calculated"
+	case t == "web_search":
+		return "Searched the web"
+	case t == "memory":
+		return "Updated workspace memory"
 	case strings.Contains(t, "plugin_create") || strings.Contains(t, "create_l2_app"):
 		return "Built custom app"
 	case strings.HasPrefix(t, "todo_list"):
@@ -495,73 +535,118 @@ func (s *Shell) lastAgentMsg() *message {
 	return nil
 }
 
-// classifyToolPhase maps a tool name to a Lite execution phase
-// ("search" | "tool" | "output") and concise user-facing label.
-func classifyToolPhase(tool string) (phase, label string) {
+func normalizedToolName(tool string) string {
 	t := strings.ToLower(strings.TrimSpace(tool))
 	if idx := strings.LastIndex(t, "__"); idx >= 0 {
 		t = t[idx+2:]
 	}
+	return t
+}
+
+// dedupePostChipsRepeat prevents a double-reply parrot bubble when an LLM
+// writes its answer before show_chips and then restates the same answer after
+// show_chips returns, while still preserving genuinely new follow-up lines.
+func dedupePostChipsRepeat(before, after string) string {
+	a := strings.TrimSpace(before)
+	b := strings.TrimSpace(after)
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	aSet := map[rune]bool{}
+	for _, r := range a {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			aSet[unicode.ToLower(r)] = true
+		}
+	}
+	shared, total := 0, 0
+	for _, r := range b {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			total++
+			if aSet[unicode.ToLower(r)] {
+				shared++
+			}
+		}
+	}
+	if total > 0 && float64(shared)/float64(total) >= 0.45 {
+		return a
+	}
+	return a + "\n\n" + b
+}
+
+// classifyToolPhase maps a tool name to a Lite execution phase
+// ("search" | "tool" | "output") and concise user-facing label.
+func (s *Shell) classifyToolPhase(tool string) (phase, label string) {
+	t := normalizedToolName(tool)
 	switch {
 	case t == "show_chips":
-		return phaseOutput, "Choosing next steps…"
+		return phaseOutput, s.tr("生成快捷建议…", "Choosing next steps…")
 	case t == "show_card":
-		return phaseOutput, "Composing card…"
+		return phaseOutput, s.tr("生成卡片…", "Composing card…")
+	case t == "ui_control":
+		return phaseTool, s.tr("操作桌面卡片…", "Arranging desktop…")
 	case t == "bg_task_dispatch":
-		return phaseTool, "Delegating to background…"
+		return phaseTool, s.tr("交由后台处理…", "Delegating to background…")
 	case t == "bg_task_status":
-		return phaseSearch, "Checking background tasks…"
+		return phaseSearch, s.tr("查看后台任务…", "Checking background tasks…")
 	case t == "bg_task_steer":
-		return phaseTool, "Updating background task…"
+		return phaseTool, s.tr("更新后台任务…", "Updating background task…")
 	case t == "bg_task_cancel":
-		return phaseTool, "Cancelling background task…"
+		return phaseTool, s.tr("取消后台任务…", "Cancelling background task…")
 	case t == "bg_task_read":
-		return phaseSearch, "Reading task deliverable…"
+		return phaseSearch, s.tr("读取任务结果…", "Reading task deliverable…")
+	case t == "web_search":
+		return phaseSearch, s.tr("联网检索…", "Searching the web…")
+	case t == "memory":
+		return phaseSearch, s.tr("读写工作区记忆…", "Accessing memory…")
 	case strings.Contains(t, "search") || strings.Contains(t, "find") || strings.Contains(t, "query") ||
 		strings.Contains(t, "lookup") || strings.Contains(t, "web") || strings.HasSuffix(t, "_list") ||
 		strings.HasSuffix(t, "_get") || strings.HasSuffix(t, "_history") || strings.HasPrefix(t, "read_"):
 		switch {
 		case strings.HasPrefix(t, "todo_"):
-			return phaseSearch, "Searching todos…"
+			return phaseSearch, s.tr("查看待办…", "Searching todos…")
 		case strings.HasPrefix(t, "note_"):
-			return phaseSearch, "Searching notes…"
+			return phaseSearch, s.tr("查找笔记…", "Searching notes…")
 		case strings.HasPrefix(t, "reminder_"):
-			return phaseSearch, "Checking reminders…"
+			return phaseSearch, s.tr("查看提醒…", "Checking reminders…")
 		case strings.HasPrefix(t, "clip_"):
-			return phaseSearch, "Searching clipboard…"
+			return phaseSearch, s.tr("检索剪贴板…", "Searching clipboard…")
 		case strings.HasPrefix(t, "snippet_"):
-			return phaseSearch, "Searching snippets…"
+			return phaseSearch, s.tr("查找常用片段…", "Searching snippets…")
 		case strings.HasPrefix(t, "pb_") || strings.HasPrefix(t, "record_"):
-			return phaseSearch, "Querying records…"
+			return phaseSearch, s.tr("查询记录…", "Querying records…")
 		default:
-			return phaseSearch, "Searching…"
+			return phaseSearch, s.tr("查找信息…", "Searching…")
 		}
 	case t == "open_fragment" || t == "update_fragment":
-		return phaseTool, "Opening card…"
+		return phaseTool, s.tr("打开桌面卡片…", "Opening card…")
 	case strings.Contains(t, "create_l2_app") || strings.Contains(t, "plugin"):
-		return phaseTool, "Building app…"
+		return phaseTool, s.tr("构建小应用…", "Building app…")
 	case strings.HasPrefix(t, "todo_"):
-		return phaseTool, "Updating todos…"
+		return phaseTool, s.tr("更新待办…", "Updating todos…")
 	case strings.HasPrefix(t, "note_"):
-		return phaseTool, "Updating notes…"
+		return phaseTool, s.tr("保存笔记…", "Updating notes…")
 	case strings.HasPrefix(t, "reminder_"):
-		return phaseTool, "Setting reminder…"
+		return phaseTool, s.tr("设置提醒…", "Setting reminder…")
 	case strings.HasPrefix(t, "timer_"):
-		return phaseTool, "Setting timer…"
+		return phaseTool, s.tr("设置计时器…", "Setting timer…")
 	case strings.HasPrefix(t, "snippet_"):
-		return phaseTool, "Updating snippets…"
+		return phaseTool, s.tr("更新片段…", "Updating snippets…")
 	case t == "quick_calc":
-		return phaseTool, "Calculating…"
+		return phaseTool, s.tr("计算中…", "Calculating…")
 	default:
 		if t != "" {
-			return phaseTool, "Running " + t + "…"
+			return phaseTool, s.tr("处理中…", "Running "+t+"…")
 		}
-		return phaseTool, "Working…"
+		return phaseTool, s.tr("处理中…", "Working…")
 	}
 }
 
 func toolStatus(tool string) string {
-	_, label := classifyToolPhase(tool)
+	var zero *Shell
+	_, label := zero.classifyToolPhase(tool)
 	return label
 }
 
@@ -599,28 +684,9 @@ func (s *Shell) rankChips() {
 
 // newChat clears the conversation.
 func (s *Shell) newChat() {
-	if s.chat.running {
-		go s.backend.Abort()
-	}
-	for _, m := range s.chat.msgs {
-		if m.confirm != nil && m.confirm.state == confirmPending {
-			s.answerConfirm(m.confirm, false)
-		}
-	}
-	s.chat.msgs = nil
-	s.chat.running, s.chat.tool = false, ""
-	s.chat.sessionLang = ""
-	s.uiChinese = s.preferredLanguage() == LangZH
-	s.lite.bubbles = nil
-	s.resetLiteTurnFade()
-	s.clearSmartSuggestions(true)
-	s.resetProactive()
-	go s.backend.NewSession()
-	s.addSetupCards()
-	s.rankChips()
-	if s.panelShowing() || s.liteVisible() {
-		s.maybeProactiveOnOpen()
-	}
+	// Clicking "+" / Cmd+N opens a fresh isolated Side Chat while preserving
+	// the permanent Main Workspace chat intact (Muse-style Personal Agent UX).
+	s.startSideChat("", "")
 }
 
 func (s *Shell) stop() {
@@ -704,11 +770,30 @@ func (s *Shell) cardAction(c *card.Card, a card.Action) {
 			s.openFragment(cp.Fragment, nil, "card")
 		}
 	case "ask":
+		if c != nil && c.PoppedOut {
+			for _, f := range s.frags.open {
+				if f.pinnedCard == c {
+					s.closeFragment(f, "user")
+					break
+				}
+			}
+		}
 		s.send(a.Prompt, "card")
 	case "fill":
+		if c != nil && c.PoppedOut {
+			for _, f := range s.frags.open {
+				if f.pinnedCard == c {
+					s.closeFragment(f, "user")
+					break
+				}
+			}
+		}
 		s.chat.input = a.Prompt
 		s.clearSmartSuggestions(false)
 		s.focusInput, s.lite.focus = true, true
+		if s.panel != nil && !s.panelShowing() && !s.liteVisible() {
+			s.showMain("card")
+		}
 		s.invalidate()
 	}
 }

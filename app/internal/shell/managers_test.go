@@ -100,6 +100,7 @@ func TestSkillsManagerCardCreateAndView(t *testing.T) {
 
 func TestAppsManagerCardOpensTargetApp(t *testing.T) {
 	e := newEnv(t)
+	e.s.settings.update(func(x *Settings) { x.Language = LangEN })
 	f := e.s.openFragment("builtin:apps", nil, "test")
 	tt := ui.NewTester(f.view, 360, 620)
 	settle(tt)
@@ -125,6 +126,7 @@ func TestAppsManagerCardOpensTargetApp(t *testing.T) {
 
 func TestExternalPluginAutoDiscoveredAndOpenedInShell(t *testing.T) {
 	e := newEnv(t)
+	e.s.settings.update(func(x *Settings) { x.Language = LangEN })
 	pdir := filepath.Join(e.s.plugins.Dir(), "habits")
 	if err := os.MkdirAll(pdir, 0o700); err != nil {
 		t.Fatal(err)
@@ -141,8 +143,8 @@ func TestExternalPluginAutoDiscoveredAndOpenedInShell(t *testing.T) {
 	af := e.s.openFragment("builtin:apps", nil, "test")
 	at := ui.NewTester(af.view, 360, 620)
 	settle(at)
-	if err := at.Click("Rescan"); err != nil {
-		t.Fatalf("click Rescan: %v", err)
+	if err := at.Click("Refresh"); err != nil {
+		t.Fatalf("click Refresh: %v", err)
 	}
 	at.Frame()
 	if err := at.Click("Custom"); err != nil {

@@ -46,6 +46,7 @@ func (s *Shell) PanelView(c *ui.Context) {
 		s.ps.input.Focus(c)
 	}
 	c.OnShortcut(ui.Cmd, ui.KeyN, s.newChat)
+	c.OnShortcut(ui.Cmd, ui.KeyB, s.toggleWorkspaceCard)
 	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
 
 	list, ghost := s.suggestions()
@@ -86,6 +87,7 @@ func (s *Shell) PanelView(c *ui.Context) {
 		typingMenu := open && typing && explicitTrigger
 		card.Children(func() {
 			s.header(c)
+			s.sideChatBanner(c)
 			if s.chat.status == agent.Offline && !s.needsSetup() {
 				s.offlineBanner(c)
 			}
@@ -207,19 +209,19 @@ func (s *Shell) modelShort() string {
 func (s *Shell) statusText() (string, bool) {
 	switch {
 	case s.needsSetup():
-		return "Setup needed", true
+		return s.tr("需要配置", "Setup needed"), true
 	case s.chat.status == agent.Offline:
-		return "Offline", true
+		return s.tr("已离线", "Offline"), true
 	case s.chat.status == agent.Starting:
-		return "Starting", false
+		return s.tr("启动中", "Starting"), false
 	case s.pendingConfirm():
-		return "Waiting for you", false
+		return s.tr("等待确认", "Waiting for you"), false
 	case s.chat.running && s.chat.tool == "" && s.lastAgentMsg() != nil:
-		return "Replying", false
+		return s.tr("回复中", "Replying"), false
 	case s.chat.running:
-		return "Thinking", false
+		return s.tr("思考中", "Thinking"), false
 	}
-	return "Ready", false
+	return s.tr("准备就绪", "Ready"), false
 }
 
 func (s *Shell) sessionUsage() agent.SessionUsage {
@@ -248,68 +250,121 @@ func (s *Shell) header(c *ui.Context) {
 	hdr := ui.Row(c.Key("header")).Padding(16, 14, 12, 18).AlignItems(ui.Center).DragWindow()
 	s.enter(c, hdr, "p:open:hdr", poseFadeUp, ui.Pose{}, soft)
 	hdr.Children(func() {
-		ui.Row(c).Gap(11).AlignItems(ui.Center).Grow(1).Children(func() {
+		ui.Row(c).Gap(9).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+			wsOn := s.frags.byID("builtin:workspace") != nil
+			if iconBtn(c, "ws-drawer", s.tr("工作区与旁聊 (⌘B)", "Workspace & Side Chats (⌘B)"), iconSidebar, iconStyle{
+				fg: theme.Ink2, hover: theme.Paper2, iconPx: 16,
+				on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).Primary, isOn: wsOn,
+			}) {
+				s.toggleWorkspaceCard()
+			}
 			theme.Mark(c, 8, busy, c.Now())
-			ui.Column(c).Children(func() {
-				ui.Text(c, "Agent Lite").Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.34).LineHeight(1)
+			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+				ui.Text(c, "Agent Lite").Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.34).LineHeight(1).SingleLine()
 				st, warn := s.statusText()
 				u := s.sessionUsage()
+				devMode := s.settings.get().DeveloperMode
 				ui.Row(c).Margin(3, 0, 0, 0).Gap(5).AlignItems(ui.Center).Children(func() {
-					b := ui.Text(c, st).FontSize(11.5).FontWeight(600).TextColor(theme.Ink2).LineHeight(1)
+					b := ui.Text(c, st).FontSize(11.5).FontWeight(600).TextColor(theme.Ink2).LineHeight(1).SingleLine()
 					if warn {
 						b.TextColor(theme.TomatoD)
 					}
-					ui.Text(c, "· "+s.modelShort()).FontSize(11.5).TextColor(theme.Ink3).LineHeight(1)
-					if pct, ok := u.CacheHitRate(); ok {
-						bg, fg := theme.Paper2, theme.Ink2
-						if pct >= 50 {
-							bg, fg = theme.OkBg, theme.OkFg
-						}
-						tip := fmt.Sprintf("Prompt cache hit: %d%% (%s cached / %s input · %s out)",
-							pct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output))
-						cp := ui.Box(c.Key("cache-hit")).Padding(1, 6).Radius(999).Background(bg).
-							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(fmt.Sprintf("Cache %d%%", pct)).Tooltip(tip)
-						if cp.Children(func() {
-							ui.Text(c, fmt.Sprintf("Cache %d%%", pct)).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(fg).SingleLine()
-						}).Clicked() {
-							s.openTrace(0)
+					ui.Text(c, "· "+s.modelShort()).FontSize(11.5).TextColor(theme.Ink3).LineHeight(1).SingleLine()
+					if devMode {
+						if pct, ok := u.CacheHitRate(); ok {
+							bg, fg := theme.Paper2, theme.Ink2
+							if pct >= 50 {
+								bg, fg = theme.OkBg, theme.OkFg
+							}
+							tip := fmt.Sprintf("Prompt cache hit: %d%% (%s cached / %s input · %s out)",
+								pct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output))
+							cp := ui.Box(c.Key("cache-hit")).Padding(1, 6).Radius(999).Background(bg).Shrink(0).
+								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(fmt.Sprintf("Cache %d%%", pct)).Tooltip(tip)
+							if cp.Children(func() {
+								ui.Text(c, fmt.Sprintf("Cache %d%%", pct)).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(fg).SingleLine()
+							}).Clicked() {
+								s.openTrace(0)
+							}
 						}
 					}
 				})
 			})
 		})
-		ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if s.upd.status == updReady {
 				rb := ui.Box(c.Key("upd-relaunch")).Padding(4, 10).MinHeight(26).Radius(999).
 					Background(theme.Blue).Cursor(ui.CursorPointer).Role(ui.RoleButton).
-					Label("Restart to Update").Tooltip("Restart Agent Lite to launch v" + s.upd.version).Shrink(0)
+					Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Shrink(0)
 				if rb.Children(func() {
-					ui.Text(c, "Restart →").FontSize(11).FontWeight(700).TextColor(theme.PureWhite).Margin(ui.Auto).SingleLine()
+					ui.Text(c, s.tr("重启更新 →", "Restart →")).FontSize(11).FontWeight(700).TextColor(theme.PureWhite).Margin(ui.Auto).SingleLine()
 				}).Clicked() {
 					s.relaunchForUpdate()
 				}
 			}
-			traceOn := s.frags.byID("builtin:trace") != nil
-			if iconBtn(c, "trace", "Show agent trace", iconPulse, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 17, on: theme.Graph, onFg: theme.White, isOn: traceOn}) {
-				if f := s.frags.byID("builtin:trace"); f != nil {
-					s.closeFragment(f, "user")
-				} else {
-					s.openTrace(0)
+			if s.settings.get().DeveloperMode {
+				traceOn := s.frags.byID("builtin:trace") != nil
+				if iconBtn(c, "trace", s.tr("查看执行轨迹", "Show agent trace"), iconPulse, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 17, on: theme.Graph, onFg: theme.White, isOn: traceOn}) {
+					if f := s.frags.byID("builtin:trace"); f != nil {
+						s.closeFragment(f, "user")
+					} else {
+						s.openTrace(0)
+					}
 				}
 			}
-			if iconBtn(c, "new", "New chat", iconPlus, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 90}) {
+			catOn := s.frags.byID("builtin:catalog") != nil
+			if iconBtn(c, "catalog", s.tr("功能大全", "Everything"), iconTidy, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 16, on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).OnContainer, isOn: catOn}) {
+				if f := s.frags.byID("builtin:catalog"); f != nil {
+					s.closeFragment(f, "user")
+				} else {
+					s.openFragment("builtin:catalog", nil, "user")
+				}
+			}
+			if iconBtn(c, "new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 90}) {
 				s.newChat()
 			}
-			if iconBtn(c, "settings", "Settings", iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}) {
+			if iconBtn(c, "tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 15}) {
+				s.showLite("panel")
+			}
+			if iconBtn(c, "settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}) {
 				s.openFragment("builtin:settings", nil, "user")
 			}
-			if iconBtn(c, "stow", "Stow chat", iconStow, iconStyle{fg: theme.Ink2, hover: theme.Paper2, iconPx: 15}) {
-				s.stowPanel()
-			}
-			if iconBtn(c, "close", "Close chat", iconClose, iconStyle{fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 13}) {
+			if iconBtn(c, "close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 13}) {
 				s.hidePanel()
 			}
 		})
+	})
+}
+
+// sideChatBanner renders a sleek slim bar ONLY when the user is currently in a
+// Side Chat, giving instant clarity + 1-click return to Main Workspace.
+// In Main Chat it renders nothing so the default panel stays completely clean.
+func (s *Shell) sideChatBanner(c *ui.Context) {
+	if s.isMainSession() {
+		return
+	}
+	rec := s.activeSession()
+	if rec == nil {
+		return
+	}
+	seed := theme.Seed(theme.SeedTeal)
+	ui.Row(c.Key("side-banner")).Margin(0, 14, 6, 14).Padding(6, 10).Radius(12).Gap(8).
+		Background(seed.Container.Alpha(0.7)).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary).Shrink(0)
+		label := s.tr("旁聊 · ", "Side · ") + rec.Title
+		if rec.Project != "" {
+			label += "  #" + rec.Project
+		}
+		ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(seed.OnContainer).Grow(1).MinWidth(0).SingleLine()
+		back := ui.Box(c.Key("side-back-main")).Padding(3, 8).Radius(999).Background(theme.Elevated).
+			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("回到主工作区", "Back to Main")).Shrink(0)
+		if back.Hovered() {
+			back.Background(theme.Paper2)
+		}
+		if back.Children(func() {
+			ui.Text(c, s.tr("← 主工作区", "← Main")).FontSize(10.5).FontWeight(700).TextColor(seed.Primary).SingleLine()
+		}).Clicked() {
+			s.switchSession(mainSessionID)
+		}
 	})
 }
 
@@ -371,9 +426,9 @@ func (s *Shell) messages(c *ui.Context, showNextSteps bool, sugs []suggestion) {
 			ui.Column(c).Margin(ui.Auto).Padding(16, 14, 12, 14).Gap(14).AlignItems(ui.Center).Children(func() {
 				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
 				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
-				h := ui.Text(c.Key("etitle"), greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
+				h := ui.Text(c.Key("etitle"), s.greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
 				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 150*time.Millisecond))
-				sub := ui.Text(c.Key("esub"), "Pick a piece below, or type what you need.").TextColor(theme.Ink3).TextAlign(ui.Center)
+				sub := ui.Text(c.Key("esub"), s.tr("点选下方推荐，或直接告诉我你想做什么。", "Pick a piece below, or type what you need.")).TextColor(theme.Ink3).TextAlign(ui.Center)
 				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 600), 300*time.Millisecond))
 				if showNextSteps && len(sugs) > 0 {
 					s.nextStepBubbles(c, sugs, true)
@@ -384,14 +439,14 @@ func (s *Shell) messages(c *ui.Context, showNextSteps bool, sugs []suggestion) {
 }
 
 // greeting is the empty panel's big word.
-func greeting(now time.Time) string {
+func (s *Shell) greeting(now time.Time) string {
 	switch h := now.Hour(); {
 	case h >= 5 && h < 12:
-		return "Morning."
+		return s.tr("早安。", "Morning.")
 	case h >= 12 && h < 18:
-		return "Afternoon."
+		return s.tr("午安。", "Afternoon.")
 	}
-	return "Evening."
+	return s.tr("晚上好。", "Evening.")
 }
 
 // traceEndingAt is the turn whose last message is msgs[i], once it shows
@@ -413,6 +468,9 @@ func (s *Shell) traceEndingAt(i int) *traceTurn {
 // traceLink is a quiet 4-dot icon micro-button under a turn (no "12 steps · 7s"
 // technical text in the chat stream); clicking opens the full Trace inspector.
 func (s *Shell) traceLink(c *ui.Context, t *traceTurn) {
+	if !s.settings.get().DeveloperMode {
+		return
+	}
 	b := ui.Box(c.Key("tl")).AlignSelf(ui.Start).Margin(4, 0, 0, 2).Size(24, 24).Radius(12).
 		Cursor(ui.CursorPointer).Label("Open trace for this turn").Tooltip("View trace").Role(ui.RoleButton).Opacity(0.55)
 	if b.Hovered() {
@@ -434,7 +492,7 @@ func (s *Shell) message(c *ui.Context, m *message) {
 		ui.Column(c).AlignItems(ui.End).Gap(5).Children(func() {
 			ui.Text(c, apps.Shorten(m.text, 600)).Selectable().Padding(9, 14).Radius(18, 18, 6, 18).
 				Background(agentSeed.Primary).TextColor(agentSeed.OnPrimary).MaxWidth(290)
-			if len(m.ctx) > 0 {
+			if len(m.ctx) > 0 && s.settings.get().DeveloperMode {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					ui.Row(c).Gap(2).Children(func() {
 						for i, app := range m.ctx {
@@ -589,6 +647,7 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 		}
 	}
 	box := cardBox(c)
+	dispTitle := s.localizeActionTitle(cd.Title)
 	switch {
 	case cd.Undo != nil && len(cd.Blocks) == 0:
 		// An action done: ✓ Added "x" · Undo.
@@ -597,10 +656,10 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 				ok := ui.Box(c.Key("ok")).Size(24, 24).Radius(12).Background(theme.Mint)
 				s.enter(c, ok, fmt.Sprintf("p:ok:%p", cd), posePopIn, ui.Pose{}, delayed(curve(curveSpring, 500), 150*time.Millisecond))
 				ok.Children(func() { ui.Icon(c, iconCheck).FontSize(13).TextColor(theme.Ink).Margin(ui.Auto) })
-				ui.Text(c, cd.Title).Grow(1)
+				ui.Text(c, dispTitle).Grow(1)
 				if cd.Faded {
-					fine(c, "Undone")
-				} else if btnEl(c, "Undo", btnGhost, true).Clicked() {
+					fine(c, s.tr("已撤销", "Undone"))
+				} else if btnEl(c, s.tr("撤销", "Undo"), btnGhost, true).Clicked() {
 					s.undoCard(cd)
 				}
 			})
@@ -613,9 +672,9 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 			if !cd.CanPin() {
 				return
 			}
-			lbl := "Pin"
+			lbl := s.tr("钉到桌面", "Pin")
 			if pinned {
-				lbl = "Pinned"
+				lbl = s.tr("已钉住", "Pinned")
 			}
 			if mini(c, "pin", lbl) {
 				s.pinCard(cd)
@@ -623,12 +682,12 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 		}
 		if copyAct != nil {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				eyebrow(c, cd.Title, theme.Mint)
+				eyebrow(c, dispTitle, theme.Mint)
 				ui.Spacer(c)
 				pinBtn()
-				label := "Copy"
+				label := s.tr("复制", "Copy")
 				if s.copiedCard == cd {
-					label = "Copied"
+					label = s.tr("已复制", "Copied")
 				}
 				if btnEl(c, label, btnPrimary, true).Clicked() {
 					s.cardAction(cd, *copyAct)
@@ -636,9 +695,9 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 				}
 			})
 		} else {
-			title := cd.Title
+			title := dispTitle
 			if cd.Faded {
-				title += " · undone"
+				title += s.tr(" · 已撤销", " · undone")
 			}
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				cardTitle(c, title).Grow(1).MinWidth(0)
@@ -653,14 +712,16 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 			}
 		}
 		showFooterPin := cd.CanPin() && hasTallCardBlocks(cd)
-		if len(rest) > 0 {
+		hasUndo := cd.Undo != nil && !cd.Faded
+		if len(rest) > 0 || hasUndo || showFooterPin {
 			seed := theme.Seed(cd.Tone)
-			ui.Row(c.Key("acts")).Wrap().Gap(6).Children(func() {
+			ui.Row(c.Key("acts")).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 				for i, a := range rest {
 					a := a
+					actLabel := s.localizeActionLabel(a.Label)
 					pill := ui.Row(c.Key(i)).Padding(6, 12).Radius(999).Gap(5).AlignItems(ui.Center).
 						Background(seed.Container).Border(1, seed.Primary.Alpha(0.22)).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.Label)
+						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(actLabel)
 					if pill.Hovered() {
 						pill.Background(seed.Primary)
 					}
@@ -674,27 +735,25 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 						} else if a.Kind == "ask" || a.Kind == "fill" {
 							ui.Icon(c, iconSpark).FontSize(11).TextColor(fg)
 						}
-						ui.Text(c, a.Label).FontSize(12).FontWeight(700).TextColor(fg).SingleLine()
+						ui.Text(c, actLabel).FontSize(12).FontWeight(700).TextColor(fg).SingleLine()
 					}).Clicked() {
 						s.cardAction(cd, a)
 					}
 				}
-			})
-		}
-		if (cd.Undo != nil && !cd.Faded) || showFooterPin {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 				if showFooterPin {
-					lbl := "Pin to desktop"
+					lbl := s.tr("钉到桌面", "Pin to desktop")
 					if pinned {
-						lbl = "Pinned"
+						lbl = s.tr("已钉住", "Pinned")
 					}
 					if mini(c, "pin-footer", lbl) {
 						s.pinCard(cd)
 					}
-					ui.Spacer(c)
 				}
-				if cd.Undo != nil && !cd.Faded && btnEl(c.Key("undo"), "Undo", btnGhost, true).Clicked() {
-					s.undoCard(cd)
+				if hasUndo {
+					ui.Spacer(c)
+					if btnEl(c.Key("undo"), s.tr("撤销", "Undo"), btnGhost, true).Clicked() {
+						s.undoCard(cd)
+					}
 				}
 			})
 		}
@@ -781,11 +840,11 @@ func (s *Shell) statusLineText() string {
 	case !s.chat.running:
 		return ""
 	case s.pendingConfirm():
-		return "Waiting for your confirmation…"
+		return s.tr("等待你的确认…", "Waiting for your confirmation…")
 	case s.chat.tool != "":
 		return s.chat.tool
 	case s.lastAgentMsg() == nil:
-		return "Thinking…"
+		return s.tr("思考中…", "Thinking…")
 	}
 	return ""
 }
@@ -816,22 +875,24 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 		row := ui.Row(c.Key("inputrow")).Gap(8).AlignItems(ui.Center).Padding(5, 5, 5, 8).Radius(999).Background(theme.White)
 		row.Border(1.5, theme.Line)
 		row.Children(func() {
-			if n := s.bus.Queued(); len(n) > 0 {
-				ui.Row(c.Key("qdots")).Gap(3).Padding(0, 0, 0, 4).Tooltip("App events that go with your next message").Children(func() {
-					for i, txt := range n {
-						d := ui.Box(c.Key(i)).Size(8, 8).Radius(4).Background(theme.ToneFor(eventApp(txt)).Fill)
-						s.enter(c, d, fmt.Sprint("p:q:", i, txt), posePopIn, ui.Pose{}, curve(curveSpring, 500))
-					}
-				})
+			if n := s.bus.Queued(); len(n) > 0 && s.settings.get().DeveloperMode {
+				cp := ui.Row(c.Key("qdots")).Gap(4).Padding(2, 7).Radius(999).Background(theme.Paper2).AlignItems(ui.Center).Shrink(0).
+					Cursor(ui.CursorPointer).Tooltip(s.tr("已附带当前窗口状态（不含剪贴板）· 点击清除", "Window context queued (clipboard excluded) · click to clear"))
+				if cp.Children(func() {
+					ui.Box(c).Size(6, 6).Radius(3).Background(theme.ToneFor(eventApp(n[len(n)-1])).Fill)
+					ui.Text(c, fmt.Sprint(len(n))).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(theme.Ink2).SingleLine()
+				}).Clicked() {
+					_ = s.bus.Take(s.data.Now())
+				}
 			}
-			ph := "Ask anything · Esc hides"
+			ph := s.tr("有什么想交给我的？按 Esc 收起", "Ask anything · Esc hides")
 			switch {
 			case s.needsSetup():
-				ph = "Connect DeepSeek first"
+				ph = s.tr("请先配置 DeepSeek API 密钥", "Connect DeepSeek first")
 			case s.chat.status == agent.Offline:
-				ph = "Agent offline"
+				ph = s.tr("助理离线", "Agent offline")
 			case s.chat.attached != "":
-				ph = "What should I do with it? (rewrite, translate, make todos…)"
+				ph = s.tr("要我怎么处理这段内容？（润色、翻译、建待办…）", "What should I do with it? (rewrite, translate, make todos…)")
 			case s.chat.input == "" && ghost != "" && s.chat.focusIn:
 				ph = "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 			}

@@ -26,11 +26,13 @@ var (
 	iconManage = svg(`<rect x="1.5" y="2.5" width="4" height="11" rx="1.2"/><rect x="6.5" y="2.5" width="4" height="11" rx="1.2"/><rect x="11.5" y="2.5" width="3" height="11" rx="1.2"/>`)
 	iconStow   = lucide.PanelBottomClose()
 	iconExpand = lucide.Maximize2()
+	iconShrink = lucide.Minimize2()
 
 	// panel header
-	iconPulse = lucide.Activity()
-	iconPlus  = lucide.Plus()
-	iconGear  = lucide.Settings()
+	iconSidebar = lucide.PanelLeft()
+	iconPulse   = lucide.Activity()
+	iconPlus    = lucide.Plus()
+	iconGear    = lucide.Settings()
 
 	// composer
 	iconSend = lucide.ArrowUp()
@@ -157,6 +159,10 @@ func lucideIconByName(name string) *ui.SVG {
 		return lucide.Clock()
 	case "tag":
 		return lucide.Tag()
+	case "hard-drive":
+		return lucide.HardDrive()
+	case "shield-check":
+		return lucide.ShieldCheck()
 	default:
 		return lucide.Layers()
 	}
@@ -165,6 +171,10 @@ func lucideIconByName(name string) *ui.SVG {
 // appIcon resolves the distinct Lucide icon for any plugin ID, fragment ID
 // (e.g. "todo:list", "ledger:main", "builtin:settings"), or pinned card.
 func (s *Shell) appIcon(idOrView string) *ui.SVG {
+	low := strings.ToLower(strings.TrimSpace(idOrView))
+	if low == "today:review" {
+		return lucide.Moon()
+	}
 	if s != nil && s.plugins != nil {
 		if p, ok := s.plugins.ByView(idOrView); ok {
 			if p.Manifest.Icon != "" {
@@ -179,14 +189,19 @@ func (s *Shell) appIcon(idOrView string) *ui.SVG {
 			return lucideIconByName(plugin.InferIcon(p.Manifest.ID, p.Manifest.Name, p.Manifest.Description))
 		}
 	}
-	low := strings.ToLower(strings.TrimSpace(idOrView))
 	switch {
 	case low == "builtin:catalog":
 		return lucide.LayoutGrid()
 	case low == "builtin:apps":
 		return lucide.Layers()
-	case low == "builtin:settings":
+	case low == "builtin:settings" || low == "builtin:setting":
 		return lucide.Settings()
+	case low == "builtin:permissions" || low == "permissions":
+		return lucide.ShieldCheck()
+	case low == "builtin:workspace":
+		return lucide.PanelLeft()
+	case low == "disk:analyzer" || low == "mac-pulse" || strings.HasPrefix(low, "disk"):
+		return lucide.HardDrive()
 	case low == "builtin:mcp":
 		return lucide.Plug()
 	case low == "builtin:skills":

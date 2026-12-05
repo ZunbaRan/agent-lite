@@ -28,11 +28,11 @@ func (s *Server) SetSkillRuntime(agentDir, pluginsDir string, disabledSkills, di
 }
 
 type skillReadIn struct {
-	ID string `json:"id" jsonschema:"skill ID from the Skills index (e.g. agent-lite-design, agent-lite-app-builder, agent-lite-proactive, plugin:<app-id>, or a user skill ID); omit or pass empty string to list available skills"`
+	ID string `json:"id" jsonschema:"skill ID from Skills index (e.g. agent-lite-design, plugin:<id>); empty to list"`
 }
 
 func (s *Server) addSkillTools() {
-	add(s, "skill_read", "Load the full instructions for a specialized skill or installed L2 plugin on demand (progressive disclosure). Call BEFORE designing rich cards, building/editing apps, or running proactive onboarding.",
+	add(s, "skill_read", "Load full instructions for a skill or L2 plugin on demand.",
 		func(_ context.Context, in skillReadIn) (*Result, any, error) {
 			id := strings.TrimSpace(in.ID)
 			var disSkills, disApps map[string]bool
@@ -81,9 +81,9 @@ func (s *Server) addSkillTools() {
 			return fail("%s", sb.String())
 		})
 
-	addUI(s, "bg_task_read", "Read the full deliverable file (result.md) produced by a completed background task (strictly sandboxed to the bgworker artifact folder).",
+	addUI(s, "bg_task_read", "Read result.md from a completed background task.",
 		func(_ context.Context, in struct {
-			TaskID string `json:"task_id" jsonschema:"background task ID such as bg-1"`
+			TaskID string `json:"task_id" jsonschema:"task ID (e.g. bg-1)"`
 		}) (*Result, any, error) {
 			id := strings.TrimSpace(in.TaskID)
 			if !validBGTaskID.MatchString(id) {

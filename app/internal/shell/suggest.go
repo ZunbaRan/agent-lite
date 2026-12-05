@@ -115,13 +115,31 @@ func (s *Shell) buildSuggestContext() agent.SuggestContext {
 			}
 		}
 	}
+	var completed []string
+	if n := len(s.trace.turns); n > 0 {
+		last := s.trace.turns[n-1]
+		for _, ev := range last.events {
+			if ev.kind != evTool || ev.status != stOK {
+				continue
+			}
+			entry := ev.name
+			if sum := oneLine(ev.result, 64); sum != "" {
+				entry += ": " + sum
+			}
+			completed = append(completed, entry)
+			if len(completed) >= 6 {
+				break
+			}
+		}
+	}
 	now := s.data.Now().Format("Mon 15:04")
 	return agent.SuggestContext{
-		RecentTurns: turns,
-		OpenCards:   openCards,
-		Apps:        appNames,
-		Now:         now,
-		Chinese:     zh,
+		RecentTurns:    turns,
+		CompletedTools: completed,
+		OpenCards:      openCards,
+		Apps:           appNames,
+		Now:            now,
+		Chinese:        zh,
 	}
 }
 
@@ -649,7 +667,15 @@ func (s *Shell) localSuggestions(draft string) ([]suggestion, string) {
 		if len(s.chat.msgs) > 0 {
 			s.contextualFollowUps(add)
 		}
+		seenApp := map[string]bool{}
 		for _, ch := range s.ranked {
+			appKey := strings.SplitN(ch.ID, ":", 2)[0]
+			// Keep the 4 empty-state slots diverse: avoid showing two overlapping
+			// todo items (e.g. "查看未完成待办" + "待办清单") side-by-side.
+			if appKey == "todo" && seenApp[appKey] {
+				continue
+			}
+			seenApp[appKey] = true
 			addChip(ch, ch.Why)
 		}
 		out := pool[:min(4, len(pool))]

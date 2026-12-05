@@ -383,8 +383,8 @@ func (f *fragment) todoRow(c *ui.Context, td apps.Todo, i int, now time.Time) {
 func (f *fragment) notes(c *ui.Context) {
 	s := f.s
 	now := s.data.Now()
-	f.input(c, "q", &f.query, "Search notes", "Search notes")
-	in := f.input(c, "add", &f.draft, "Quick note, press Enter", "New note")
+	f.input(c, "q", &f.query, s.tr("搜索笔记", "Search notes"), s.tr("搜索笔记", "Search notes"))
+	in := f.input(c, "add", &f.draft, s.tr("快速记一条笔记，按回车保存", "Quick note, press Enter"), s.tr("新建笔记", "New note"))
 	if in.Submitted() && strings.TrimSpace(f.draft) != "" {
 		if n, _, err := s.data.Notes.Add(f.draft, nil); err == nil {
 			s.action(f, "note:item:added", fmt.Sprintf("user saved note %q", n.Title()))
@@ -395,9 +395,9 @@ func (f *fragment) notes(c *ui.Context) {
 	ui.Scroll(c.Key("rows")).Grow(1).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
 			if len(list) == 0 {
-				msg := "No notes yet."
+				msg := s.tr("还没有笔记。", "No notes yet.")
 				if f.query != "" {
-					msg = "No notes match."
+					msg = s.tr("没有匹配的笔记。", "No notes match.")
 				}
 				emptyState(c, msg)
 			}
@@ -418,7 +418,7 @@ func (f *fragment) notes(c *ui.Context) {
 					ui.Text(c, n.Title()).FontWeight(700).SingleLine()
 					ui.Row(c).AlignItems(ui.Center).Children(func() {
 						rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(n.Text), n.Title()))
-						ui.Text(c, apps.DayLabel(n.Created, false, now)+" · "+strings.Join(strings.Fields(rest), " ")).FontSize(12).TextColor(theme.Ink3).SingleLine().Shrink(1)
+						ui.Text(c, s.localizeDayLabel(apps.DayLabel(n.Created, false, now))+" · "+strings.Join(strings.Fields(rest), " ")).FontSize(12).TextColor(theme.Ink3).SingleLine().Shrink(1)
 						typingCaret(c, fx)
 					})
 				}).Clicked() {
@@ -435,7 +435,7 @@ func (f *fragment) notes(c *ui.Context) {
 func (f *fragment) reminders(c *ui.Context) {
 	s := f.s
 	now := s.data.Now()
-	in := f.input(c, "add", &f.draft, "Remind me… “stretch in 30 min”", "New reminder")
+	in := f.input(c, "add", &f.draft, s.tr("提醒我… 例如“30 分钟后休息”", "Remind me… “stretch in 30 min”"), s.tr("新建提醒", "New reminder"))
 	if in.Submitted() && strings.TrimSpace(f.draft) != "" {
 		if p, ok := apps.ParseDate(f.draft, now); ok && p.Rest != "" && p.HasTime {
 			if r, _, err := s.data.Reminders.Set(p.Rest, p.At); err == nil {
@@ -445,7 +445,7 @@ func (f *fragment) reminders(c *ui.Context) {
 				f.err = err.Error()
 			}
 		} else {
-			f.err = "Add a time, as “in 20 min” or “4pm”."
+			f.err = s.tr("请加上时间，例如“20 分钟后”或“下午 4 点”。", "Add a time, as “in 20 min” or “4pm”.")
 		}
 	}
 	if f.err != "" {
@@ -456,7 +456,7 @@ func (f *fragment) reminders(c *ui.Context) {
 	ui.Scroll(c.Key("rows")).Grow(1).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
 			if len(fired)+len(up) == 0 {
-				emptyState(c, "No reminders.")
+				emptyState(c, s.tr("暂无提醒。", "No reminders."))
 			}
 			i := 0
 			row := func(r apps.Reminder, due bool) {
@@ -474,12 +474,16 @@ func (f *fragment) reminders(c *ui.Context) {
 							typingCaret(c, fx)
 						})
 						l := apps.DayLabel(r.At, true, now)
-						ui.Text(c, strings.ToUpper(l[:1])+l[1:]).FontSize(11).TextColor(theme.Ink3)
+						disp := s.localizeDayLabel(l)
+						if !s.isZH() && len(disp) > 0 {
+							disp = strings.ToUpper(disp[:1]) + disp[1:]
+						}
+						ui.Text(c, disp).FontSize(11).TextColor(theme.Ink3)
 					}).Clicked() {
 						s.openSidecar(f, "reminder", r.ID)
 					}
 					if due {
-						b := ui.Text(c.Key("due"), "Due now").FontSize(10.5).FontWeight(800).TextColor(theme.White).Background(theme.Blue).Radius(999).Padding(2, 8)
+						b := ui.Text(c.Key("due"), s.tr("已到点", "Due now")).FontSize(10.5).FontWeight(800).TextColor(theme.White).Background(theme.Blue).Radius(999).Padding(2, 8)
 						// ringBadge: a shake every 1.4 s
 						k := b.Loop("ring", 1400*time.Millisecond, ui.Linear)
 						rot := float32(0)
@@ -495,21 +499,21 @@ func (f *fragment) reminders(c *ui.Context) {
 						}
 						b.Rotate(rot)
 					}
-					if mini(c, "sn"+r.ID, "Snooze") {
+					if mini(c, "sn"+r.ID, s.tr("推迟", "Snooze")) {
 						s.data.Reminders.Snooze(r.ID, 10*time.Minute)
 						s.action(f, "reminder:item:snoozed", fmt.Sprintf("user snoozed reminder %q by 10 minutes", r.Text))
-						f.cardToast("Snoozed 10 minutes", nil)
+						f.cardToast(s.tr("已推迟 10 分钟", "Snoozed 10 minutes"), nil)
 					}
-					label := "Cancel"
+					label := s.tr("取消", "Cancel")
 					if due {
-						label = "Done"
+						label = s.tr("完成", "Done")
 					}
 					if mini(c, "x"+r.ID, label) {
 						if due {
 							s.data.Reminders.MarkSeen()
 						} else if _, undo, err := s.data.Reminders.Cancel([]string{r.ID}); err == nil {
 							s.action(f, "reminder:item:cancelled", fmt.Sprintf("user cancelled reminder %q", r.Text))
-							f.cardToast("Reminder cancelled", undo)
+							f.cardToast(s.tr("已取消提醒", "Reminder cancelled"), undo)
 						}
 					}
 				})
@@ -551,20 +555,21 @@ func (f *fragment) timers(c *ui.Context) {
 	if len(running) > 0 {
 		c.After(time.Second - time.Duration(now.Nanosecond())) // tick each second
 	}
-	// Preset Connected Button Group row (preserves "5 min", "10 min", "Focus 25" labels).
+	// Preset Connected Button Group row.
 	ui.Row(c).Gap(5).Children(func() {
 		for _, q := range []struct {
+			key   string
 			label string
 			d     time.Duration
 			kind  apps.TimerKind
 			focus bool
 		}{
-			{"5 min", 5 * time.Minute, apps.KindTimer, false},
-			{"10 min", 10 * time.Minute, apps.KindTimer, false},
-			{"Focus 25", apps.DefaultFocus, apps.KindFocus, true},
+			{"5m", s.tr("5 分钟", "5 min"), 5 * time.Minute, apps.KindTimer, false},
+			{"10m", s.tr("10 分钟", "10 min"), 10 * time.Minute, apps.KindTimer, false},
+			{"focus25", s.tr("专注 25 分钟", "Focus 25"), apps.DefaultFocus, apps.KindFocus, true},
 		} {
 			q := q
-			b := ui.Box(c.Key(q.label)).Grow(1).Basis(0).MinHeight(30).Padding(4, 8).Cursor(ui.CursorPointer).
+			b := ui.Box(c.Key(q.key)).Grow(1).Basis(0).MinHeight(30).Padding(4, 8).Cursor(ui.CursorPointer).
 				Role(ui.RoleButton).Label(q.label)
 			bg, fg, rad := theme.Paper2, theme.Ink2, float32(10)
 			if q.focus {
@@ -582,7 +587,7 @@ func (f *fragment) timers(c *ui.Context) {
 			}
 		}
 	})
-	in := f.input(c, "add", &f.draft, "“tea 4 min”, “focus report 45”", "New timer")
+	in := f.input(c, "add", &f.draft, s.tr("“泡茶 4 分钟”、“专注写周报 45”", "“tea 4 min”, “focus report 45”"), s.tr("新建计时", "New timer"))
 	if in.Submitted() {
 		if d, label, kind, ok := parseTimer(f.draft); ok {
 			if tm, err := s.data.Timers.Start(d, label, kind); err == nil {
@@ -590,7 +595,7 @@ func (f *fragment) timers(c *ui.Context) {
 				f.draft, f.err = "", ""
 			}
 		} else {
-			f.err = "Give a length in minutes, as “tea 4”."
+			f.err = s.tr("请带上分钟数，例如“泡茶 4”。", "Give a length in minutes, as “tea 4”.")
 		}
 	}
 	if f.err != "" {
@@ -604,12 +609,12 @@ func (f *fragment) timers(c *ui.Context) {
 					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 						ui.Column(c).Grow(1).Gap(4).Children(func() {
 							ui.Text(c, "25:00").Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1).FontFeatures("tnum")
-							fine(c, "Tap cookie to start a focus session")
+							fine(c, s.tr("点击右侧按钮开启一轮专注", "Tap cookie to start a focus session"))
 						})
-						if kit.CookieHero(c, "start-cookie", seed, 62, "Start Focus", false, now, func() {
+						if kit.CookieHero(c, "start-cookie", seed, 62, s.tr("开始专注", "Start Focus"), false, now, func() {
 							ui.Text(c, "▶").FontSize(18).FontWeight(800).TextColor(seed.OnPrimary)
 						}) {
-							if tm, err := s.data.Timers.Start(apps.DefaultFocus, "Focus", apps.KindFocus); err == nil {
+							if tm, err := s.data.Timers.Start(apps.DefaultFocus, s.tr("专注", "Focus"), apps.KindFocus); err == nil {
 								s.action(f, "timer:item:started", fmt.Sprintf("user started a %s %s", apps.FormatClock(tm.Length), tm.Kind))
 							}
 						}
@@ -628,7 +633,15 @@ func (f *fragment) timers(c *ui.Context) {
 						ui.Column(c).Grow(1).Gap(3).Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 								ui.Text(c, tm.Title()).FontWeight(750).SingleLine()
-								kit.SeedPill(c, string(tm.Kind), seed)
+								kindLbl := string(tm.Kind)
+								if s.isZH() {
+									if tm.Kind == apps.KindFocus {
+										kindLbl = "专注"
+									} else {
+										kindLbl = "计时"
+									}
+								}
+								kit.SeedPill(c, kindLbl, seed)
 							})
 							clock := ui.Text(c, apps.FormatClock(tm.Remaining(now))).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1).FontFeatures("tnum")
 							if tm.Paused {
@@ -636,10 +649,10 @@ func (f *fragment) timers(c *ui.Context) {
 							}
 						})
 						// 12-lobe Scalloped Cookie Play/Pause hero button (spins while active!).
-						lbl := "Pause"
+						lbl := s.tr("暂停", "Pause")
 						glyph := "❚❚"
 						if tm.Paused {
-							lbl = "Resume"
+							lbl = s.tr("继续", "Resume")
 							glyph = "▶"
 						}
 						if kit.CookieHero(c, "p"+tm.ID, seed, 60, lbl, !tm.Paused, now, func() {
@@ -650,13 +663,13 @@ func (f *fragment) timers(c *ui.Context) {
 					})
 					kit.WavyProgress(c, "w"+tm.ID, seed, float32(tm.Progress(now)), !tm.Paused, now)
 					ui.Row(c).Gap(6).Children(func() {
-						if mini(c, "e"+tm.ID, "+5 min") {
+						if mini(c, "e"+tm.ID, s.tr("+5 分钟", "+5 min")) {
 							s.data.Timers.Extend(tm.ID, 5*time.Minute)
 						}
-						if mini(c, "s"+tm.ID, "Stop") {
+						if mini(c, "s"+tm.ID, s.tr("停止", "Stop")) {
 							_, undo := s.data.Timers.Cancel([]string{tm.ID})
 							s.action(f, "timer:item:stopped", fmt.Sprintf("user stopped %s", tm.Title()))
-							f.cardToast("Timer stopped", undo)
+							f.cardToast(s.tr("计时已停止", "Timer stopped"), undo)
 						}
 					})
 				})

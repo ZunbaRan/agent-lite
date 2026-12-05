@@ -154,4 +154,47 @@ func TestApplyDistillPlanGuardrails(t *testing.T) {
 	if !strings.Contains(notesTxt, "按群组过滤") {
 		t.Errorf("L2 notes.md should still safely append while OVERVIEW is locked: %q", notesTxt)
 	}
+
+	// 4. Read-Modify-Merge guardrails: preserves original H1 title & rejects destructive shrinkage.
+	st.SetEditing("event", "feishu-sync", false)
+	richOV := "# 飞书工作流同步\n\n## 当前结论与方案\n- 核心架构：使用飞书 CLI 定时拉取消息并转成桌面待办\n- 关键约束：不接触剪贴板，所有权限需经用户确认\n- 里程碑：12月18日前完成联调与灰度发布\n- 预算与资源：单人两周迭代完成，复用现有 MCP 框架\n"
+	if _, err := st.Write("event", "feishu-sync", richOV); err != nil {
+		t.Fatalf("Write rich overview: %v", err)
+	}
+	// Tiny side-chat summary with a different heading must NOT wipe richOV!
+	if _, err := st.ApplyDistillPlanWithMerge(DistillPlan{
+		Action:         "update_event",
+		EventSlug:      "feishu-sync",
+		OverviewUpdate: "# 临时旁聊标题\n\n- 只讨论了按钮颜色",
+		Note:           "补充了按钮颜色方案",
+	}, false, true); err != nil {
+		t.Fatalf("ApplyDistillPlanWithMerge shrink: %v", err)
+	}
+	afterShrink, _, _ := st.Read("event", "feishu-sync")
+	if !strings.Contains(afterShrink, "12月18日前完成联调") {
+		t.Errorf("anti-shrinkage guardrail failed; rich OVERVIEW was overwritten: %q", afterShrink)
+	}
+	// Full merged overview must preserve original H1 title even if model changed heading.
+	mergedOV := "# 被改掉的标题\n\n## 当前结论与方案\n- 核心架构：使用飞书 CLI 定时拉取消息并转成桌面待办\n- 关键约束：不接触剪贴板，所有权限需经用户确认\n- 里程碑：12月18日前完成联调与灰度发布\n- 预算与资源：单人两周迭代完成，复用现有 MCP 框架\n- 新增决定：支持按群组过滤与高优提醒\n"
+	if _, err := st.ApplyDistillPlanWithMerge(DistillPlan{
+		Action:         "update_event",
+		EventSlug:      "feishu-sync",
+		OverviewUpdate: mergedOV,
+		Note:           "支持按群组过滤与高优提醒",
+	}, false, true); err != nil {
+		t.Fatalf("ApplyDistillPlanWithMerge full: %v", err)
+	}
+	afterMerge, _, _ := st.Read("event", "feishu-sync")
+	if !strings.HasPrefix(afterMerge, "# 飞书工作流同步\n") || !strings.Contains(afterMerge, "支持按群组过滤") {
+		t.Errorf("preserveExistingTitle failed: %q", afterMerge)
+	}
+
+	// 5. Short-window L2 duplicate note suppression.
+	if _, err := st.Append("event", "feishu-sync/notes", "支持按群组过滤与高优提醒"); err != nil {
+		t.Fatalf("Append dup: %v", err)
+	}
+	notesAfterDup, _, _ := st.Read("event", "feishu-sync/notes")
+	if strings.Count(notesAfterDup, "支持按群组过滤与高优提醒") != 1 {
+		t.Errorf("expected duplicate L2 note to be suppressed; got:\n%s", notesAfterDup)
+	}
 }

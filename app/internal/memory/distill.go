@@ -18,12 +18,13 @@ type Distiller interface {
 // Side-Chat promotion/close) to turn a transcript or compaction summary into a
 // structured L0/L1/L2 update without touching the main chat loop.
 type DistillInput struct {
-	SourceLabel   string // e.g. "主聊压缩" | "旁聊沉淀: xxx"
-	BoundEvent    string // optional existing event slug attached to this session
-	AllowNewEvent bool   // false by default to prevent zombie event sprawl
-	ActiveIndex   string // compact L0 INDEX.md digest
-	UserProfile   string // current USER.md
-	Transcript    string // compaction summary or dialogue turns
+	SourceLabel      string // e.g. "主聊压缩" | "旁聊沉淀: xxx"
+	BoundEvent       string // optional existing event slug attached to this session
+	ExistingOverview string // current L1 OVERVIEW.md of BoundEvent for Read-Modify-Merge (never clobber!)
+	AllowNewEvent    bool   // false by default to prevent zombie event sprawl
+	ActiveIndex      string // compact L0 INDEX.md digest
+	UserProfile      string // current USER.md
+	Transcript       string // compaction summary or dialogue turns
 }
 
 // DistillPlan is the structured decision returned by the boundary Flash distiller.
@@ -38,9 +39,17 @@ type DistillPlan struct {
 
 // ApplyDistillPlan applies a DistillPlan deterministically with strict guardrails:
 //   - Prevents zombie event proliferation when allowNewEvent is false.
+//   - Protects existing L1 OVERVIEW.md from blind overwrites (Read-Modify-Merge only
+//     when allowOverviewMerge is true, and NEVER clobbers an existing # Title).
 //   - Respects active UI editor locks (never overwrites an OVERVIEW.md / USER.md being edited).
 //   - Always rebuilds INDEX.md deterministically via Go code.
 func (s *Store) ApplyDistillPlan(plan DistillPlan, allowNewEvent bool) (string, error) {
+	return s.ApplyDistillPlanWithMerge(plan, allowNewEvent, true)
+}
+
+// ApplyDistillPlanWithMerge lets callers control whether L1 OVERVIEW.md may be
+// merged (should be true ONLY when ExistingOverview was provided to the distiller).
+func (s *Store) ApplyDistillPlanWithMerge(plan DistillPlan, allowNewEvent, allowOverviewMerge bool) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(plan.Action))
 	note := strings.TrimSpace(plan.Note)
 	overview := strings.TrimSpace(plan.OverviewUpdate)
@@ -88,7 +97,7 @@ func (s *Store) ApplyDistillPlan(plan DistillPlan, allowNewEvent bool) (string, 
 			return s.applyDailyFallback(note, overview, title)
 		}
 		if eventExists(slug) {
-			return s.applyEventUpdate(slug, overview, note)
+			return s.applyEventUpdate(slug, overview, note, allowOverviewMerge)
 		}
 		if overview == "" {
 			if title == "" {
@@ -109,30 +118,76 @@ func (s *Store) ApplyDistillPlan(plan DistillPlan, allowNewEvent bool) (string, 
 		if slug == "" || !eventExists(slug) {
 			if allowNewEvent && slug != "" && (overview != "" || note != "") {
 				plan.Action = "create_event"
-				return s.ApplyDistillPlan(plan, true)
+				return s.ApplyDistillPlanWithMerge(plan, true, allowOverviewMerge)
 			}
 			return s.applyDailyFallback(note, overview, title)
 		}
-		return s.applyEventUpdate(slug, overview, note)
+		return s.applyEventUpdate(slug, overview, note, allowOverviewMerge)
 
 	default: // "daily" or fallback
 		return s.applyDailyFallback(note, overview, title)
 	}
 }
 
-func (s *Store) applyEventUpdate(slug, overview, note string) (string, error) {
+func (s *Store) applyEventUpdate(slug, overview, note string, allowOverviewMerge bool) (string, error) {
 	if note != "" {
 		if _, err := s.Append("event", slug, note); err != nil {
 			return "", err
 		}
 	}
-	if overview != "" && !s.IsEditing("event", slug) {
+	if allowOverviewMerge && overview != "" && !s.IsEditing("event", slug) {
 		cur, _, _ := s.Read("event", slug)
 		expectedHash := ContentHash(cur)
-		// Best-effort L1 OVERVIEW update; if user modified concurrently, L2 note above is already safe.
-		_, _ = s.WriteIfUnchanged("event", slug, expectedHash, truncateLines(overview, MaxOverviewLines))
+		merged := preserveExistingTitle(cur, overview)
+		// Guardrail: never shrink an established OVERVIEW.md dramatically (prevents
+		// accidental side-chat clobbering of phases/plans from Main Chat).
+		curRunes := len([]rune(strings.TrimSpace(cur)))
+		mergedRunes := len([]rune(strings.TrimSpace(merged)))
+		curNonEmpty := countNonEmptyLines(cur)
+		mergedNonEmpty := countNonEmptyLines(merged)
+		if (curNonEmpty >= 4 && mergedNonEmpty*10 < curNonEmpty*7) || (curRunes >= 80 && mergedRunes*10 < curRunes*6) {
+			// Fallback: keep cur intact and append concise update block instead of replacing.
+			addText := strings.TrimSpace(note)
+			if addText == "" {
+				addText = strings.TrimSpace(overview)
+			}
+			merged = strings.TrimSpace(cur) + "\n\n## 最新进展\n- " + strings.TrimLeft(addText, "-* ")
+		}
+		_, _ = s.WriteIfUnchanged("event", slug, expectedHash, truncateLines(merged, MaxOverviewLines))
 	}
 	return fmt.Sprintf("updated event %s", slug), nil
+}
+
+func countNonEmptyLines(s string) int {
+	n := 0
+	for _, ln := range strings.Split(s, "\n") {
+		if strings.TrimSpace(ln) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// preserveExistingTitle ensures a merged L1 OVERVIEW.md never overwrites the
+// event's canonical "# <Title>" heading established in Main Chat.
+func preserveExistingTitle(existing, updated string) string {
+	origTitle := ""
+	for _, ln := range strings.Split(existing, "\n") {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "# ") {
+			origTitle = t
+			break
+		}
+	}
+	if origTitle == "" {
+		return updated
+	}
+	lines := strings.Split(strings.TrimSpace(updated), "\n")
+	if len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[0]), "#") {
+		lines[0] = origTitle
+		return strings.Join(lines, "\n")
+	}
+	return origTitle + "\n\n" + strings.TrimSpace(updated)
 }
 
 func (s *Store) applyDailyFallback(note, overview, title string) (string, error) {

@@ -19,11 +19,12 @@ type NextSuggestions struct {
 // SuggestContext carries lightweight, privacy-safe desktop & conversation
 // context for LLM suggestions. It intentionally NEVER includes clipboard text.
 type SuggestContext struct {
-	RecentTurns []string // last 2 turns (compact user/assistant lines)
-	OpenCards   []string // currently visible desktop card/app titles
-	Apps        []string // available app names (first-party + custom L2)
-	Now         string   // local weekday & time, e.g. "Thu 17:05"
-	Chinese     bool     // preferred UI/conversation language hint
+	RecentTurns    []string // last 2 turns (compact user/assistant lines)
+	CompletedTools []string // tool actions already completed in the latest turn (avoid suggesting duplicates)
+	OpenCards      []string // currently visible desktop card/app titles
+	Apps           []string // available app names (first-party + custom L2)
+	Now            string   // local weekday & time, e.g. "Thu 17:05"
+	Chinese        bool     // preferred UI/conversation language hint
 }
 
 // ProactiveContext gives the lightweight proactive hook LLM enough signal

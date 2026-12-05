@@ -257,6 +257,7 @@ func TestQuickAnswerCopiesWithoutModel(t *testing.T) {
 
 func TestConfirmCancelChangesNothing(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	added, _, _ := e.data.Todos.Add(apps.NewTodo{Title: "a"})
 	tt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	result := make(chan bool, 1)
@@ -390,6 +391,7 @@ func TestSnippetPlaceholders(t *testing.T) {
 
 func TestTimerFragment(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	f := e.s.openFragment("timer:list", nil, "test")
 	tt := ui.NewTester(f.view, fragW, fragH)
 	settle(tt)

@@ -35,3 +35,15 @@ func TestParseNextSuggestionsAndCleanGhostSuffix(t *testing.T) {
 		t.Fatalf("unexpected proactive decision: %+v", dec)
 	}
 }
+
+func TestStripInternalDirectives_ProactiveHookAndMultilineContext(t *testing.T) {
+	hookPayload := "[context]\n- app opened\n[/context]\n[session_lang: zh]\n[proactive_hook mode=beginner_intro]\nThe user just opened Agent Lite. Greet warmly.\n[/proactive_hook]"
+	if got := stripInternalDirectives(hookPayload); got != "" {
+		t.Fatalf("proactive hook payload must strip to empty string, got %q", got)
+	}
+
+	normalWithBlocks := "[context]\n- user sees todo:list\n[/context]\n[chat_scope: side | event:agent-lite-v0-2]\n[active_events_l0]\n- agent-lite-v0-2: Agent Lite v0.2\n[/active_events_l0]\n\n帮我回顾下目前的里程碑"
+	if got := stripInternalDirectives(normalWithBlocks); got != "帮我回顾下目前的里程碑" {
+		t.Fatalf("normal user prompt corrupted: got %q", got)
+	}
+}

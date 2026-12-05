@@ -238,12 +238,16 @@ func (s *Shell) localizeWhy(why string) string {
 }
 
 // localizeDayLabel converts apps.DayLabel ("today 09:45", "tomorrow 10:00",
-// "yesterday 18:20", "today", "tomorrow") to natural Chinese when Language is zh.
+// "yesterday 18:20", "Thu", "Thu 15:00", "Dec 18", "Dec 18 14:30") to natural
+// Chinese when Language is zh.
 func (s *Shell) localizeDayLabel(raw string) string {
 	if !s.isZH() {
 		return raw
 	}
 	t := strings.TrimSpace(raw)
+	if t == "" {
+		return raw
+	}
 	low := strings.ToLower(t)
 	switch {
 	case low == "today":
@@ -259,11 +263,54 @@ func (s *Shell) localizeDayLabel(raw string) string {
 	case strings.HasPrefix(low, "yesterday "):
 		return "昨天 " + t[len("yesterday "):]
 	}
+	fields := strings.Fields(t)
+	if len(fields) == 0 {
+		return raw
+	}
+	w0 := strings.ToLower(fields[0])
+	weekdays := map[string]string{
+		"mon": "周一", "monday": "周一",
+		"tue": "周二", "tuesday": "周二",
+		"wed": "周三", "wednesday": "周三",
+		"thu": "周四", "thursday": "周四",
+		"fri": "周五", "friday": "周五",
+		"sat": "周六", "saturday": "周六",
+		"sun": "周日", "sunday": "周日",
+	}
+	if zhDay, ok := weekdays[w0]; ok {
+		if len(fields) == 1 {
+			return zhDay
+		}
+		return zhDay + " " + strings.Join(fields[1:], " ")
+	}
+	months := map[string]string{
+		"jan": "1月", "feb": "2月", "mar": "3月", "apr": "4月",
+		"may": "5月", "jun": "6月", "jul": "7月", "aug": "8月",
+		"sep": "9月", "oct": "10月", "nov": "11月", "dec": "12月",
+	}
+	if zhMon, ok := months[w0]; ok && len(fields) >= 2 {
+		dayNum := strings.TrimRight(fields[1], ",")
+		allDigits := len(dayNum) > 0
+		for i := 0; i < len(dayNum); i++ {
+			if dayNum[i] < '0' || dayNum[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			out := zhMon + dayNum + "日"
+			if len(fields) > 2 {
+				out += " " + strings.Join(fields[2:], " ")
+			}
+			return out
+		}
+	}
 	return raw
 }
 
 // localizeActionTitle translates built-in MCP action card titles ("Added a todo",
-// "Reminder set", "Completed 2", "Deleted 1 todo", etc.) into Chinese when zh.
+// "Added 3 todos", "Saved a note", "Reminder set", "Completed 2", etc.) into
+// Chinese when zh.
 func (s *Shell) localizeActionTitle(title string) string {
 	if !s.isZH() {
 		return title
@@ -274,9 +321,9 @@ func (s *Shell) localizeActionTitle(title string) string {
 		return "已添加待办"
 	case "Reminder set":
 		return "已设置提醒"
-	case "Saved note":
+	case "Saved note", "Saved a note":
 		return "已保存笔记"
-	case "Snippet saved":
+	case "Snippet saved", "Saved a snippet":
 		return "已保存常用片段"
 	case "Timer started":
 		return "已开始计时"
@@ -285,7 +332,9 @@ func (s *Shell) localizeActionTitle(title string) string {
 	}
 	switch {
 	case strings.HasPrefix(t, "Added ") && strings.Contains(t, " todo"):
-		return "已添加 " + strings.TrimPrefix(t, "Added ")
+		rest := strings.TrimPrefix(t, "Added ")
+		rest = strings.NewReplacer(" todos", " 条待办", " todo", " 条待办").Replace(rest)
+		return "已添加 " + rest
 	case strings.HasPrefix(t, "Completed "):
 		return "已完成 " + strings.TrimPrefix(t, "Completed ") + " 项"
 	case strings.HasPrefix(t, "Updated "):
@@ -304,6 +353,68 @@ func (s *Shell) localizeActionTitle(title string) string {
 		return "已停止 " + rest
 	}
 	return title
+}
+
+// localizeConfirmTitle translates destructive confirmation titles (e.g.
+// "Delete 3 todos?", "Cancel 1 reminder?") into natural Chinese when zh.
+func (s *Shell) localizeConfirmTitle(title string) string {
+	if !s.isZH() {
+		return title
+	}
+	t := strings.TrimSpace(title)
+	q := strings.HasSuffix(t, "?")
+	core := strings.TrimSuffix(t, "?")
+	repl := strings.NewReplacer(
+		" finished todos", " 条已完成待办",
+		" finished todo", " 条已完成待办",
+		" todos", " 条待办",
+		" todo", " 条待办",
+		" notes", " 条笔记",
+		" note", " 条笔记",
+		" reminders", " 条提醒",
+		" reminder", " 条提醒",
+		" snippets", " 条常用片段",
+		" snippet", " 条常用片段",
+		" timers", " 个计时器",
+		" timer", " 个计时器",
+	)
+	out := ""
+	switch {
+	case strings.HasPrefix(core, "Delete "):
+		out = "确认删除 " + repl.Replace(strings.TrimPrefix(core, "Delete "))
+	case strings.HasPrefix(core, "Cancel "):
+		out = "确认取消 " + repl.Replace(strings.TrimPrefix(core, "Cancel "))
+	case strings.HasPrefix(core, "Clear "):
+		out = "确认清理 " + repl.Replace(strings.TrimPrefix(core, "Clear "))
+	case strings.HasPrefix(core, "Stop "):
+		out = "确认停止 " + repl.Replace(strings.TrimPrefix(core, "Stop "))
+	default:
+		return title
+	}
+	if q {
+		out += "？"
+	}
+	return out
+}
+
+// localizeConfirmVerb translates destructive confirmation button verbs.
+func (s *Shell) localizeConfirmVerb(verb string) string {
+	if !s.isZH() {
+		return verb
+	}
+	switch strings.TrimSpace(verb) {
+	case "Delete":
+		return "确认删除"
+	case "Cancel":
+		return "确认取消"
+	case "Stop":
+		return "确认停止"
+	case "Clear":
+		return "确认清理"
+	case "Confirm":
+		return "确认"
+	}
+	return verb
 }
 
 // localizeActionLabel translates built-in MCP action card button labels.

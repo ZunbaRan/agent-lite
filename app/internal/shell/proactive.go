@@ -148,8 +148,9 @@ func removeSetupKind(msgs []*message, kind string) []*message {
 	return out
 }
 
-// maybeProactiveAfterTurn invokes the Early-Turn LLM hook after each of the
-// first 5 user turns in a session.
+// maybeProactiveAfterTurn invokes the Early-Turn LLM hook ONLY when the user
+// explicitly signals interest in building a custom mini-app/dashboard, so
+// ordinary Q&A, recall, project planning, or tool turns are NEVER hijacked.
 func (s *Shell) maybeProactiveAfterTurn() {
 	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() {
 		return
@@ -157,7 +158,27 @@ func (s *Shell) maybeProactiveAfterTurn() {
 	if s.pro.guidedThisSession || s.chat.running || s.pro.userTurns < 1 || s.pro.userTurns > 5 {
 		return
 	}
+	uText, _ := s.latestTurnText()
+	if !hasExplicitAppBuildIntent(uText) {
+		return
+	}
 	s.runProactiveHook("turn_after")
+}
+
+func hasExplicitAppBuildIntent(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"小应用", "专属应用", "做个应用", "建个应用", "搭个看板", "建个看板", "做个工具", "定制系统",
+		"mini-app", "mini app", "build an app", "create an app", "make an app", "custom app", "dashboard",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Shell) runProactiveHook(trigger string) {

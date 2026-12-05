@@ -504,33 +504,58 @@ func messagePlainText(m ai.Message) string {
 	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
-// stripInternalDirectives removes runtime context headers ([context], [session_lang],
-// [chat_scope]) and skips synthetic internal hooks when restoring user bubbles.
+// stripInternalDirectives removes runtime context blocks ([context]...[/context],
+// [active_events_l0]...[/active_events_l0]), single-line directives ([session_lang:...],
+// [chat_scope:...]), and drops synthetic internal hooks ([proactive_hook], [Background Task])
+// completely so they NEVER leak into visible chat bubbles on session restore.
 func stripInternalDirectives(txt string) string {
 	txt = strings.TrimSpace(txt)
 	if txt == "" {
 		return ""
 	}
-	if strings.HasPrefix(txt, "[proactive_hook") || strings.HasPrefix(txt, "[Background Task") {
+	// Strip paired multi-line runtime blocks regardless of position at the front.
+	stripPaired := func(s, openTag, closeTag string) string {
+		for {
+			s = strings.TrimSpace(s)
+			if !strings.HasPrefix(s, openTag) {
+				return s
+			}
+			end := strings.Index(s, closeTag)
+			if end < 0 {
+				return ""
+			}
+			s = strings.TrimSpace(s[end+len(closeTag):])
+		}
+	}
+	for {
+		before := txt
+		txt = stripPaired(txt, "[context]", "[/context]")
+		txt = stripPaired(txt, "[active_events_l0]", "[/active_events_l0]")
+		txt = stripPaired(txt, "[proactive_hook", "[/proactive_hook]")
+		lines := strings.Split(txt, "\n")
+		i := 0
+		for i < len(lines) {
+			ln := strings.TrimSpace(lines[i])
+			if ln == "" ||
+				strings.HasPrefix(ln, "[session_lang:") ||
+				strings.HasPrefix(ln, "[chat_scope:") {
+				i++
+				continue
+			}
+			break
+		}
+		txt = strings.TrimSpace(strings.Join(lines[i:], "\n"))
+		if txt == before {
+			break
+		}
+	}
+	if txt == "" ||
+		strings.Contains(txt, "[proactive_hook") ||
+		strings.HasPrefix(txt, "[Background Task") ||
+		strings.HasPrefix(txt, "[context]") {
 		return ""
 	}
-	lines := strings.Split(txt, "\n")
-	i := 0
-	for i < len(lines) {
-		ln := strings.TrimSpace(lines[i])
-		if ln == "" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(ln, "[context]") ||
-			strings.HasPrefix(ln, "[session_lang:") ||
-			strings.HasPrefix(ln, "[chat_scope:") {
-			i++
-			continue
-		}
-		break
-	}
-	return strings.TrimSpace(strings.Join(lines[i:], "\n"))
+	return txt
 }
 
 // Close shuts down the in-process runtime and stops event forwarding.

@@ -497,8 +497,9 @@ func (s *Shell) ballView(c *ui.Context) {
 		if !s.chat.running && bgRun == 0 && len(running) > 0 {
 			cookieSeed = theme.Seed(theme.SeedTerracotta)
 		}
-		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).Label("Open Agent Lite. Hover for more · Drag to move").
-			Tooltip("Click to open · Drag to move").Cursor(ui.CursorPointer).Role(ui.RoleButton)
+		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).
+			Label(s.tr("打开 Agent Lite · 悬停查看更多 · 拖拽移动", "Open Agent Lite. Hover for more · Drag to move")).
+			Tooltip(s.tr("点击打开 · 拖拽移动", "Click to open · Drag to move")).Cursor(ui.CursorPointer).Role(ui.RoleButton)
 
 		// Pointer-captured press & drag: lets the user move the ball anywhere on
 		// screen while distinguishing drags from clicks cleanly.

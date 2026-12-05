@@ -570,16 +570,22 @@ func (s *Shell) deleteSideChat(id string) {
 		go func(r SessionRecord, tr string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
+			existingOV := ""
+			if r.Project != "" {
+				existingOV, _, _ = s.mem.Read("event", r.Project)
+			}
 			plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
-				SourceLabel:   "关闭旁聊自动提炼 · " + r.Title,
-				BoundEvent:    r.Project,
-				AllowNewEvent: false,
-				ActiveIndex:   s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
-				UserProfile:   s.mem.StaticUserPrompt(),
-				Transcript:    tr,
+				SourceLabel:      "关闭旁聊自动提炼 · " + r.Title,
+				BoundEvent:       r.Project,
+				ExistingOverview: existingOV,
+				AllowNewEvent:    false,
+				ActiveIndex:      s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
+				UserProfile:      s.mem.StaticUserPrompt(),
+				Transcript:       tr,
 			})
 			if err == nil {
-				_, _ = s.mem.ApplyDistillPlan(plan, false)
+				allowMerge := existingOV != "" && memory.SanitizeSlug(plan.EventSlug) == r.Project
+				_, _ = s.mem.ApplyDistillPlanWithMerge(plan, false, allowMerge)
 			}
 		}(rec, transcript)
 	}
@@ -597,8 +603,16 @@ func (s *Shell) deleteSideChat(id string) {
 		_ = os.Remove(rec.SessionFile)
 	}
 	s.saveSessions()
-	s.toast(s.tr("已删除旁聊（已沉淀的记忆保留）", "Side chat deleted (saved memory kept)"))
+	s.notifyWorkspaceCard(s.tr("已删除旁聊（沉淀记忆已保留）", "Side chat deleted (saved memory kept)"))
 	s.invalidate()
+}
+
+func (s *Shell) notifyWorkspaceCard(msg string) {
+	if f := s.frags.byID("builtin:workspace"); f != nil {
+		f.cardToast(msg, nil)
+		return
+	}
+	s.toast(msg)
 }
 
 func (s *Shell) collectSessionTranscript(id string, rec SessionRecord) string {
@@ -662,22 +676,28 @@ func (s *Shell) promoteSideChatToMemory(id string) {
 
 	if s.distiller != nil {
 		rCopy := *rec
-		s.toast(s.tr("正在后台提炼旁聊要点…", "Distilling side chat to memory…"))
+		s.notifyWorkspaceCard(s.tr("正在后台沉淀要点…", "Distilling side chat…"))
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
+			existingOV := ""
+			if rCopy.Project != "" {
+				existingOV, _, _ = s.mem.Read("event", rCopy.Project)
+			}
 			plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
-				SourceLabel:   "旁聊沉淀 · " + rCopy.Title,
-				BoundEvent:    rCopy.Project,
-				AllowNewEvent: true,
-				ActiveIndex:   s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
-				UserProfile:   s.mem.StaticUserPrompt(),
-				Transcript:    transcript,
+				SourceLabel:      "旁聊沉淀 · " + rCopy.Title,
+				BoundEvent:       rCopy.Project,
+				ExistingOverview: existingOV,
+				AllowNewEvent:    true,
+				ActiveIndex:      s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
+				UserProfile:      s.mem.StaticUserPrompt(),
+				Transcript:       transcript,
 			})
 			if err == nil {
-				if summary, aerr := s.mem.ApplyDistillPlan(plan, true); aerr == nil {
+				allowMerge := existingOV != "" && memory.SanitizeSlug(plan.EventSlug) == rCopy.Project
+				if summary, aerr := s.mem.ApplyDistillPlanWithMerge(plan, true, allowMerge); aerr == nil {
 					s.onMain(func() {
-						s.toast(s.tr("已沉淀到工作区记忆：", "Saved to workspace: ") + summary)
+						s.notifyWorkspaceCard(s.tr("已沉淀到记忆库", "Saved to memory") + " · " + summary)
 					})
 					return
 				}
@@ -700,13 +720,13 @@ func (s *Shell) promoteSideChatDeterministic(rec SessionRecord, transcript strin
 		scope, name = "event", rec.Project
 	}
 	if _, err := s.mem.Append(scope, name, note); err != nil {
-		s.toast(s.tr("沉淀失败：", "Save failed: ") + err.Error())
+		s.notifyWorkspaceCard(s.tr("沉淀失败：", "Save failed: ") + err.Error())
 		return
 	}
 	if rec.Project != "" {
-		s.toast(s.tr("已沉淀到事项笔记：", "Saved to event notes: ") + rec.Project)
+		s.notifyWorkspaceCard(s.tr("已沉淀到事项笔记", "Saved to event notes"))
 	} else {
-		s.toast(s.tr("已沉淀到今日杂事日志", "Saved to today's daily log"))
+		s.notifyWorkspaceCard(s.tr("已沉淀到今日杂事日志", "Saved to today's daily log"))
 	}
 	s.invalidate()
 }

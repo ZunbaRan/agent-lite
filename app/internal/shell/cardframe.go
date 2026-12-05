@@ -32,7 +32,7 @@ func cardSize(id string) (int, int) {
 	case "reminder:list":
 		return 356, 360
 	case "timer:list":
-		return 356, 380
+		return 364, 410
 	case "builtin:settings":
 		return 392, 590
 	case "builtin:setting":
@@ -175,7 +175,11 @@ func (f *fragment) noteContentHeight(contentH float32) {
 		work = f.s.cardArea().work
 	}
 	// 54px header + 26px body vertical padding + 8px breathing cushion.
-	fullH := clamp(int(contentH+0.5)+88, 240, maxAutoCardHeight(work))
+	minH := 240
+	if f.id == "timer:list" {
+		minH = 380 // never clip big countdown clock or +5 min / Stop buttons
+	}
+	fullH := clamp(int(contentH+0.5)+88, minH, maxAutoCardHeight(work))
 	f.measuredH = fullH
 	if f.userSize != nil || f.resizing || f.isCompacted() || f.win == nil || f.s.panel == nil || time.Since(f.draggedAt) < 350*time.Millisecond {
 		return
@@ -435,8 +439,12 @@ func (f *fragment) headerView(c *ui.Context, _ theme.Tone, w *cardWork) {
 	seed := f.seed()
 	// V6 Material 3 Expressive clean paper header: zero thick candy bar;
 	// 4-leaf Clover identity badge in the App's Seed Container + crisp title.
-	ui.Row(c.Key("fh")).Padding(10, 10, 8, 12).Gap(8).MinHeight(44).AlignItems(ui.Center).
-		Background(ui.Transparent).Tooltip(f.sub()).DragWindow().Children(func() {
+	hdrRow := ui.Row(c.Key("fh")).Padding(10, 10, 8, 12).Gap(8).MinHeight(44).AlignItems(ui.Center).
+		Background(ui.Transparent).DragWindow()
+	if s.settings.get().DeveloperMode {
+		hdrRow.Tooltip(f.sub())
+	}
+	hdrRow.Children(func() {
 		kit.CloverIcon(c, "clover", seed, s.appIcon(f.id), 30)
 		ui.Text(c, f.title()).Font(theme.Display).FontSize(14.5).FontWeight(800).
 			LetterSpacing(-0.22).LineHeight(1.1).TextColor(theme.Ink).SingleLine().Grow(1).MinWidth(0)

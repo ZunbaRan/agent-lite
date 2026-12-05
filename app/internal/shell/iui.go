@@ -26,7 +26,7 @@ func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card, inChat bool) {
 		b := b
 		switch b.Type {
 		case "markdown":
-			ui.Column(c.Key(i)).LineHeight(1.55).Children(func() { markdown.View(c, b.Text, &s.ps.md) })
+			ui.Column(c.Key(i)).LineHeight(1.55).Children(func() { markdown.View(c, b.Text, s.markdownOpts()) })
 
 		case "list":
 			ui.Column(c.Key(i)).Gap(6).Children(func() {
@@ -329,7 +329,7 @@ func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPan
 		p := panes[active]
 		ui.Column(c.Key(active)).Gap(6).Padding(8, 10).Radius(12).Background(theme.Paper2).Children(func() {
 			if strings.TrimSpace(p.Text) != "" {
-				markdown.View(c, p.Text, &s.ps.md)
+				markdown.View(c, p.Text, s.markdownOpts())
 			}
 			for j, it := range p.Items {
 				ui.Row(c.Key(j)).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -639,11 +639,16 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 	// width (mobile-adapted by default, or explicit split-PC module width).
 	a := s.cardArea()
 	wantW, wantH := s.ownCardSize(f, a.work)
+	// Clamp width so wide comparison/table cards NEVER overlap the Chat Panel on the right.
+	availW := a.right - a.work.X - cardGap - 12
+	if availW >= 340 && wantW > availW {
+		wantW = availW
+	}
+	right := a.right
 	if s.settings.get().Arrange == "group" {
 		// Keep a newly popped-out card expanded beside Chat (and step left of
 		// any already-open loose cards so multi-card UX splits fan out cleanly
 		// side-by-side instead of stacking on the same pixel).
-		right := a.right
 		for _, o := range s.frags.open {
 			if o == f || o.loose == nil || !s.showing(o) {
 				continue
@@ -656,10 +661,17 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 		y := min(a.top()+16, max(a.top(), a.bottom()-wantH))
 		r := rect{X: x, Y: y, Width: wantW, Height: wantH}
 		f.loose = &r
+		f.placed = &r
+	} else {
+		x := max(a.work.X+12, a.right-cardGap-wantW)
+		y := min(a.top()+28, max(a.top()+8, a.bottom()-wantH))
+		r := rect{X: x, Y: y, Width: wantW, Height: wantH}
+		f.placed = &r
 	}
-	if f.win != nil {
-		b := f.win.Bounds()
-		f.win.SetBounds(rect{X: b.X, Y: b.Y, Width: wantW + 2*cardPad, Height: wantH + 2*cardPad})
+	if f.win != nil && f.placed != nil {
+		f.moving = true
+		f.win.SetBounds(rect{X: f.placed.X - cardPad, Y: f.placed.Y - cardPad, Width: f.placed.Width + 2*cardPad, Height: f.placed.Height + 2*cardPad})
+		f.moving = false
 	}
 	s.arrange()
 	s.invalidate()

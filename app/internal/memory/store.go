@@ -461,6 +461,17 @@ func (s *Store) Append(scope, name, note string) (string, error) {
 	if !strings.HasSuffix(existing, "\n") {
 		existing += "\n"
 	}
+	// Short-window deduplication: if the tail of the file already contains the
+	// same core note text (e.g. live tool append followed by boundary distill),
+	// skip appending a duplicate entry.
+	if tail := existing; len(tail) > 900 {
+		tail = tail[len(tail)-900:]
+		if strings.Contains(tail, note) {
+			return p, nil
+		}
+	} else if strings.Contains(existing, note) {
+		return p, nil
+	}
 	if err := writeAtomic(p, []byte(existing+entryLine)); err != nil {
 		return "", err
 	}
@@ -588,8 +599,8 @@ func (s *Store) rebuildIndexLocked() error {
 	events := s.listEventsLocked("event", filepath.Join(s.root, "events"))
 	archives := s.listEventsLocked("archive", filepath.Join(s.root, "archive"))
 	var sb strings.Builder
-	sb.WriteString("# 活跃事项索引 (L0 INDEX)\n\n")
-	sb.WriteString("> 由 Agent Lite 自动维护，请勿手改。读取某事项 L1 总览请调用 `memory(action:\"read\", scope:\"event\", name:\"<slug>\")`。\n\n")
+	sb.WriteString("# 活跃事项索引\n\n")
+	sb.WriteString("> 由 Agent Lite 自动维护，无需手动编辑。\n\n")
 	if len(events) == 0 {
 		sb.WriteString("（暂无活跃事项）\n")
 	} else {

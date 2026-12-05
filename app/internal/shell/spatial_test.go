@@ -184,6 +184,7 @@ func TestBallPulseWaveDoesNotPanic(t *testing.T) {
 
 func TestBallIdleDimAndDragGuard(t *testing.T) {
 	e := newEnv(t)
+	e.s.setLanguage(LangEN)
 	e.s.ballDimmed = true
 	bt := ui.NewTester(e.s.ballView, ballWin, ballWin)
 	bt.Frame()

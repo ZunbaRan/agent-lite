@@ -93,6 +93,14 @@ func formatSuggestContext(sctx agent.SuggestContext) string {
 	if len(sctx.Apps) > 0 {
 		fmt.Fprintf(&b, "Installed apps: %s\n", strings.Join(sctx.Apps, ", "))
 	}
+	if len(sctx.CompletedTools) > 0 {
+		b.WriteString("Already completed in the latest turn:\n")
+		for _, line := range sctx.CompletedTools {
+			b.WriteString("- ")
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
 	if len(sctx.RecentTurns) > 0 {
 		b.WriteString("Recent conversation:\n")
 		for _, line := range sctx.RecentTurns {
@@ -112,6 +120,7 @@ Rules:
 - Match the user's language (Chinese if recent conversation is Chinese or language hint is zh; otherwise English).
 - "ghost" is the single best immediate follow-up prompt (<= 22 Chinese chars or <= 55 English chars).
 - "items" has 2 to 3 distinct, concrete, actionable next prompts referencing actual topics/apps in context (NO generic filler like "summarize" unless genuinely relevant).
+- NEVER suggest repeating an action that is ALREADY listed under "Already completed in the latest turn" (e.g. if todos were just added, a reminder was just set, or a note/memory was just saved, suggest a genuine NEXT step like starting a focus timer, prioritizing, or researching the next angle — NEVER suggest adding those same todos or saving that same note again).
 - Never invent private info. Keep every prompt crisp and natural. Output raw JSON only, no markdown fences.`
 
 // SuggestNext generates Layer 1 empty-box ghost prompt + 2-3 contextual next steps.
@@ -224,23 +233,22 @@ func sanitizeLine(s string, maxRunes int) string {
 }
 
 const proactiveDecisionSystem = `You are the proactive engagement gatekeeper for Agent Lite, a personal desktop AI assistant on macOS.
-Decide whether Agent Lite should proactively speak up RIGHT NOW and guide the user with Interactive UI (show_card + clickable ask/fill buttons) using ONE of two guidance tiers:
+Decide whether Agent Lite should proactively speak up RIGHT NOW with Interactive UI (show_card + clickable ask/fill buttons):
 
 1. "beginner_intro" (Lightweight 1-step onboarding):
-   - Best when trigger == "session_open" AND session_empty == true AND user has 0 custom apps (or asks broadly "你都能做什么" for the first time).
-   - Directive: warmly introduce yourself in 1-2 short human sentences, then use show_card (Interactive UI with clickable ask/fill actions) inviting them to pick OR describe ONE tiny daily need to turn into a simple 3-field mini-app — AND include an option for "深度定制一个多模块页面系统" in case they want to build something bigger.
+   - ONLY when trigger == "session_open" AND session_empty == true.
 
-2. "deep_studio" (Deep Multi-Module System Co-Creation):
-   - Best when the user already has >= 1 custom app, OR in turns 1..5 explicitly expresses wanting a richer multi-view dashboard / workflow / personal management system (CRM, study hub, content pipeline, finance+habit workspace, etc.).
-   - Directive: think like a UX-first product designer — design the complete coherent PC webpage architecture first, then split it into 2-4 focused cards/views (each with its ideal width: ~360px mobile lists vs 460-640px wide dashboards/tables, never cramming one overlong scrolling card). Run a 2-3 turn structured Interactive UI interview (tabs / checklist / compare + ask/fill buttons) to confirm modules, collections, KPIs, and a 2-4 slot Blueprint Board (manifest.board) before building the full multi-view L2 system live.
+2. "deep_studio" (Deep Multi-Module Custom App Co-Creation):
+   - ONLY when the user in their latest message EXPLICITLY asks to build/create a custom mini-app, desktop dashboard, or personal management system (e.g. "帮我做个小应用", "搭个看板", "build an app/tracker").
+   - NEVER trigger on ordinary project discussions, fact recall, Q&A, setting changes, web search, todos, notes, or reminders!
 
 Return ONLY valid JSON:
-{"should_engage":true|false,"mode":"beginner_intro|deep_studio|none","reason":"<brief rationale>","directive":"<concrete internal instruction for the main Agent if should_engage is true, else empty>"}
+{"should_engage":true|false,"mode":"beginner_intro|deep_studio|none","reason":"<brief rationale>","directive":"<concrete internal instruction if should_engage is true, else empty>"}
 
-When should_engage = false:
+When should_engage = false (DEFAULT when in doubt!):
 - already_guided == true (never nag twice in one session)
 - turn_number > 5
-- The user is focused on a concrete, self-contained task (setting a timer, quick calculation, quick todo, editing an existing app) — do NOT interrupt focused work.
+- Any normal conversation, recall question, project planning, search, todo, note, timer, or setting request where the user did NOT explicitly ask to build a custom app.
 
 Match the user's language in "directive". Output raw JSON only, no markdown fences.`
 
@@ -305,15 +313,16 @@ func parseProactiveDecision(raw string) (agent.ProactiveDecision, error) {
 
 const boundaryDistillSystem = `You are Agent Lite's low-frequency boundary memory distiller (called ONLY at context compaction or when a Side Chat is promoted/closed).
 Return ONLY valid JSON matching:
-{"action":"discard|daily|update_event|create_event","event_slug":"<slug>","event_title":"<short title>","overview_update":"<optional concise markdown <=50 lines>","note":"<concise bullet summary>","user_fact":"<optional single durable user preference, usually empty>"}
+{"action":"discard|daily|update_event|create_event","event_slug":"<slug>","event_title":"<short title>","overview_update":"<merged L1 markdown <=55 lines, or empty>","note":"<concise bullet summary>","user_fact":"<optional single durable user preference, usually empty>"}
 
-Strict anti-sprawl rules:
+Strict Read-Modify-Merge & anti-sprawl rules:
 1. Prefer "update_event" when the transcript clearly belongs to an existing slug in ActiveEvents (or BoundEvent). NEVER create a synonym duplicate folder!
-2. Prefer "daily" for transient, miscellaneous, or one-off tasks/questions that do not warrant a long-lived event folder.
-3. Use "discard" for pure small talk, simple calculations, or empty noise.
-4. Use "create_event" ONLY when AllowNewEvent=true AND the transcript represents a substantial multi-step ongoing initiative not covered by ActiveEvents.
-5. Set "user_fact" ONLY for a genuinely stable cross-project user preference/constraint not already in UserProfile. NEVER include API keys, passwords, or secrets.
-6. Match the user's language (Simplified Chinese if transcript is Chinese). Output raw JSON only, no markdown fences.`
+2. CRITICAL MERGE RULE: When updating an existing event AND ExistingOverview is provided, "overview_update" MUST **preserve** the original "# <Title>", creation date, existing phases/timeline, and prior decisions — ONLY merge/add the new decisions or update explicitly superseded items (e.g. updated budget). NEVER discard prior sections! If ExistingOverview is NOT provided, leave "overview_update" empty and put the new points in "note".
+3. Prefer "daily" for transient, miscellaneous, or one-off tasks/questions that do not warrant a long-lived event folder.
+4. Use "discard" for pure small talk, simple calculations, or empty noise.
+5. Use "create_event" ONLY when AllowNewEvent=true AND the transcript represents a substantial multi-step ongoing initiative not covered by ActiveEvents.
+6. Set "user_fact" ONLY for a genuinely stable cross-project user preference/constraint not already in UserProfile. NEVER include API keys, passwords, or secrets.
+7. Match the user's language (Simplified Chinese if transcript is Chinese). Output raw JSON only, no markdown fences.`
 
 // DistillMemory runs a fast non-thinking Flash pass at explicit session
 // boundaries (Compaction or Side Chat promotion/close) to route durable context
@@ -326,6 +335,11 @@ func (s *Suggester) DistillMemory(ctx context.Context, in memory.DistillInput) (
 	fmt.Fprintf(&b, "Source: %s\nAllowNewEvent: %v\n", in.SourceLabel, in.AllowNewEvent)
 	if strings.TrimSpace(in.BoundEvent) != "" {
 		fmt.Fprintf(&b, "BoundEvent: %s\n", in.BoundEvent)
+	}
+	if strings.TrimSpace(in.ExistingOverview) != "" {
+		b.WriteString("\nExistingOverview of BoundEvent (MUST preserve its # Title and existing sections while merging new decisions):\n")
+		b.WriteString(strings.TrimSpace(in.ExistingOverview))
+		b.WriteByte('\n')
 	}
 	if strings.TrimSpace(in.UserProfile) != "" {
 		b.WriteString("\nCurrent UserProfile (USER.md):\n")

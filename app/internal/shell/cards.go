@@ -222,10 +222,23 @@ func (s *Shell) arrange() {
 		}
 		var items []slot
 		order := slices.Clone(vis)
-		slices.SortStableFunc(order, func(x, y *fragment) int { return groupIdx(x) - groupIdx(y) })
+		slices.SortStableFunc(order, func(x, y *fragment) int {
+			// Keep the Workspace slide-out card anchored in Column 0 right beside the Chat Panel.
+			if x.id == "builtin:workspace" && y.id != "builtin:workspace" {
+				return -1
+			}
+			if y.id == "builtin:workspace" && x.id != "builtin:workspace" {
+				return 1
+			}
+			return groupIdx(x) - groupIdx(y)
+		})
 		for _, f := range order {
 			pw, ph := s.ownCardSize(f, a.work)
-			items = append(items, slot{key: f.inst, weight: cardWeight(f.id), prefW: pw, prefH: ph})
+			maxH := 0
+			if f.id == "builtin:setting" {
+				maxH = ph
+			}
+			items = append(items, slot{key: f.inst, weight: cardWeight(f.id), prefW: pw, prefH: ph, maxH: maxH})
 		}
 		var over []string
 		frames, over = tidyLayout(a, items)

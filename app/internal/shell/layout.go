@@ -34,6 +34,7 @@ type slot struct {
 	weight float64
 	prefW  int
 	prefH  int
+	maxH   int // optional hard ceiling (e.g. compact micro-cards like builtin:setting)
 }
 
 // sizedCard is a card with its exact own/original width and height for
@@ -115,6 +116,9 @@ func tidyLayout(a area, items []slot) (out map[string]rect, over []string) {
 				h = min(room, max(tidyMinH, it.prefH))
 			} else if n > 1 {
 				h = max(tidyMinH, int(float64(free)*it.weight/c.wt))
+			}
+			if it.maxH > 0 && h > it.maxH {
+				h = max(tidyMinH, it.maxH)
 			}
 			out[it.key] = rect{X: c.x, Y: y, Width: tidyW, Height: h}
 			y += h + cardGap

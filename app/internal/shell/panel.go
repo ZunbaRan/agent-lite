@@ -423,6 +423,58 @@ func (s *Shell) messages(c *ui.Context, showNextSteps bool, sugs []suggestion) {
 		})
 	}).Grow(1).Padding(8, 18, 16, 18).Gap(14).Justify(ui.End).Children(func() {
 		if len(msgs) == 0 {
+			rec := s.activeSession()
+			if !s.isMainSession() && rec != nil && rec.Project != "" {
+				// Event-bound Side Chat empty state: show the linked Event title +
+				// L1 OVERVIEW.md preview instead of a generic time-of-day greeting.
+				evTitle := rec.Title
+				evPreview := ""
+				if s.mem != nil {
+					if raw, _, err := s.mem.Read("event", rec.Project); err == nil && strings.TrimSpace(raw) != "" {
+						var bodyLines []string
+						for _, ln := range strings.Split(raw, "\n") {
+							t := strings.TrimSpace(ln)
+							if t == "" || strings.HasPrefix(t, "<!--") {
+								continue
+							}
+							if strings.HasPrefix(t, "# ") {
+								if h := strings.TrimSpace(strings.TrimPrefix(t, "# ")); h != "" {
+									evTitle = h
+								}
+								continue
+							}
+							if strings.HasPrefix(t, "## ") {
+								continue
+							}
+							bodyLines = append(bodyLines, strings.TrimLeft(t, "-* "))
+							if len(bodyLines) >= 3 {
+								break
+							}
+						}
+						evPreview = strings.Join(bodyLines, "\n")
+					}
+				}
+				seed := theme.Seed(theme.SeedIris)
+				ui.Column(c).Margin(ui.Auto).Padding(16, 14, 12, 14).Gap(12).AlignItems(ui.Center).Children(func() {
+					kit.CloverIcon(c, "ev-ico", seed, iconSpark, 36)
+					ui.Box(c.Key("ev-badge")).Padding(3, 10).Radius(999).Background(seed.Container).Children(func() {
+						ui.Text(c, s.tr("事件旁聊 · 已关联长期记忆", "Event Side Chat · Memory Linked")).
+							FontSize(11).FontWeight(700).TextColor(seed.OnContainer).NoWrap()
+					})
+					ui.Text(c.Key("ev-title"), evTitle).Font(theme.Display).FontSize(22).FontWeight(800).
+						LetterSpacing(-0.5).LineHeight(1.25).TextAlign(ui.Center).MaxWidth(320)
+					if evPreview != "" {
+						ui.Column(c.Key("ev-ov")).WidthPercent(100).MaxWidth(320).Padding(10, 12).Gap(4).Radius(14).
+							Background(theme.Paper2).Border(1, theme.Line).Children(func() {
+							ui.Text(c, s.tr("当前事件概览", "Current Event Overview")).FontSize(10.5).FontWeight(750).TextColor(theme.Ink3)
+							ui.Text(c, apps.Shorten(evPreview, 180)).FontSize(12).LineHeight(1.45).TextColor(theme.Ink2)
+						})
+					}
+					ui.Text(c.Key("ev-sub"), s.tr("这里的讨论不会打扰主线，关闭或切回时会自动沉淀到该事件记忆。", "Discussion stays focused here and automatically distills back into this event's memory.")).
+						FontSize(11.5).TextColor(theme.Ink3).TextAlign(ui.Center).MaxWidth(310)
+				})
+				return
+			}
 			ui.Column(c).Margin(ui.Auto).Padding(16, 14, 12, 14).Gap(14).AlignItems(ui.Center).Children(func() {
 				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
 				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
@@ -582,16 +634,27 @@ func (s *Shell) stepGroupView(c *ui.Context, m *message) {
 	}
 }
 
+// markdownOpts returns markdown rendering options with visible, high-contrast
+// clickable link styling that adapts dynamically to the active Light/Dark skin.
+func (s *Shell) markdownOpts() *markdown.Options {
+	s.ps.md.Theme = &markdown.Theme{
+		Link:       theme.Blue,
+		LinkWeight: 600,
+	}
+	return &s.ps.md
+}
+
 // agentText is a reply: markdown, and while it streams, the prototype's
 // caret that cycles through the mark's colors.
 func (s *Shell) agentText(c *ui.Context, m *message, size float32) {
+	md := s.markdownOpts()
 	col := ui.Column(c).FontSize(size).LineHeight(1.5)
 	col.Children(func() {
 		if m.done {
-			markdown.View(c, m.text, &s.ps.md)
+			markdown.View(c, m.text, md)
 			return
 		}
-		markdown.Stream(c, m.text, &s.ps.md)
+		markdown.Stream(c, m.text, md)
 		ui.Box(c.Key("caret")).Size(9, 9).Radius(3).Background(caretColor(c.Now())).Margin(2, 0, 0, 0)
 		c.After(150 * time.Millisecond)
 	})
@@ -777,11 +840,11 @@ func hasTallCardBlocks(cd *card.Card) bool {
 // and the red verb, and the promise that nothing changes until then.
 func (s *Shell) confirmView(c *ui.Context, cc *confirmCard) {
 	cardBox(c).Children(func() {
-		cardTitle(c, cc.req.Title)
+		cardTitle(c, s.localizeConfirmTitle(cc.req.Title))
 		ui.Column(c).Gap(5).Children(func() {
 			for i, it := range cc.req.Items {
 				if i == 8 {
-					fine(c, fmt.Sprintf("and %d more", len(cc.req.Items)-8))
+					fine(c, fmt.Sprintf(s.tr("还有 %d 项", "and %d more"), len(cc.req.Items)-8))
 					break
 				}
 				row := ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center)
@@ -795,20 +858,20 @@ func (s *Shell) confirmView(c *ui.Context, cc *confirmCard) {
 		switch cc.state {
 		case confirmPending:
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ghostButton(c, "Cancel").Clicked() {
+				if ghostButton(c, s.tr("取消", "Cancel")).Clicked() {
 					s.answerConfirm(cc, false)
 				}
-				if dangerButton(c, cc.req.Verb).Clicked() {
+				if dangerButton(c, s.localizeConfirmVerb(cc.req.Verb)).Clicked() {
 					s.answerConfirm(cc, true)
 				}
 			})
-			fine(c, "Nothing changes until you confirm. Cancels itself after 2 minutes.")
+			fine(c, s.tr("确认前不会做任何改动，2 分钟后自动取消。", "Nothing changes until you confirm. Cancels itself after 2 minutes."))
 		case confirmYes:
-			s.resolved(c, fmt.Sprintf("%p", cc), "Confirmed")
+			s.resolved(c, fmt.Sprintf("%p", cc), s.tr("已确认", "Confirmed"))
 		case confirmNo:
-			s.resolved(c, fmt.Sprintf("%p", cc), "Cancelled · nothing changed")
+			s.resolved(c, fmt.Sprintf("%p", cc), s.tr("已取消 · 未做任何改动", "Cancelled · nothing changed"))
 		case confirmExpired:
-			s.resolved(c, fmt.Sprintf("%p", cc), "No answer · nothing changed")
+			s.resolved(c, fmt.Sprintf("%p", cc), s.tr("超时未确认 · 未做任何改动", "No answer · nothing changed"))
 		}
 	})
 }
@@ -872,11 +935,11 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 				}
 			})
 		}
-		row := ui.Row(c.Key("inputrow")).Gap(8).AlignItems(ui.Center).Padding(5, 5, 5, 8).Radius(999).Background(theme.White)
+		row := ui.Row(c.Key("inputrow")).Gap(8).AlignItems(ui.End).Padding(5, 5, 5, 10).Radius(24).Background(theme.White)
 		row.Border(1.5, theme.Line)
 		row.Children(func() {
 			if n := s.bus.Queued(); len(n) > 0 && s.settings.get().DeveloperMode {
-				cp := ui.Row(c.Key("qdots")).Gap(4).Padding(2, 7).Radius(999).Background(theme.Paper2).AlignItems(ui.Center).Shrink(0).
+				cp := ui.Row(c.Key("qdots")).Gap(4).Padding(2, 7).Margin(0, 0, 7, 0).Radius(999).Background(theme.Paper2).AlignItems(ui.Center).Shrink(0).
 					Cursor(ui.CursorPointer).Tooltip(s.tr("已附带当前窗口状态（不含剪贴板）· 点击清除", "Window context queued (clipboard excluded) · click to clear"))
 				if cp.Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(theme.ToneFor(eventApp(n[len(n)-1])).Fill)
@@ -885,7 +948,7 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 					_ = s.bus.Take(s.data.Now())
 				}
 			}
-			ph := s.tr("有什么想交给我的？按 Esc 收起", "Ask anything · Esc hides")
+			ph := s.tr("有什么想交给我的？Enter 发送 · Shift+Enter 换行", "Ask anything · Enter sends · Shift+Enter newline")
 			switch {
 			case s.needsSetup():
 				ph = s.tr("请先配置 DeepSeek API 密钥", "Connect DeepSeek first")
@@ -897,12 +960,35 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 				ph = "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 			}
 			var in ui.Element
-			ui.Box(c.Key("inwrap")).Grow(1).Children(func() {
-				if s.chat.focusIn {
+			ui.Box(c.Key("inwrap")).Grow(1).MinWidth(0).Children(func() {
+				if s.chat.focusIn && !strings.Contains(s.chat.input, "\n") {
 					ghostOver(c, s.chat.input, ghost, 13, 6)
 				}
-				in = ui.TextInput(c.Key("input"), &s.chat.input).Bind(&s.ps.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label("Message").
-					Padding(8, 6).MinHeight(36).Background(ui.Transparent).Border(0, ui.Transparent).Fill()
+				in = ui.TextArea(c.Key("input"), &s.chat.input).Lines(1, 4).Bind(&s.ps.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label("Message").
+					Padding(8, 6).MinHeight(36).Background(ui.Transparent).Border(0, ui.Transparent).FillWidth().
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyTab && k.Mods == 0 && ghost != "" {
+							next := k.Text() + ghost
+							s.chat.input = next
+							k.SetText(next)
+							s.chat.sel = -1
+							s.clearSmartSuggestions(false)
+							if strings.TrimSpace(s.chat.input) == s.sug.nextGhost {
+								s.sug.nextGhost = ""
+							}
+							s.invalidate()
+							return true
+						}
+						if k.Key == ui.KeyEnter && k.Mods == 0 {
+							s.chat.input = k.Text()
+							s.updateAnswer()
+							s.enterPressed()
+							k.SetText(s.chat.input)
+							s.invalidate()
+							return true
+						}
+						return false // Shift+Enter inserts a newline cleanly
+					})
 			})
 			s.trackFocus(in)
 			if in.Focused() {
@@ -913,14 +999,14 @@ func (s *Shell) composer(c *ui.Context, ghost string) {
 				s.chat.sel, s.chat.sugClosed = -1, false
 				s.onDraftChanged()
 			}
-			if ghost != "" && s.chat.focusIn {
-				tabKey(c)
+			if ghost != "" && s.chat.focusIn && !strings.Contains(s.chat.input, "\n") {
+				ui.Box(c.Key("tabwrap")).Margin(0, 0, 9, 0).Children(func() { tabKey(c) })
 			}
 			if s.chat.running {
 				if sendButton(c, "Stop", iconStop, false, 38) {
 					s.stop()
 				}
-			} else if in.Submitted() || sendButton(c, "Send", iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.attached == "" && s.chat.sel < 0, 38) {
+			} else if sendButton(c, "Send", iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.attached == "" && s.chat.sel < 0, 38) {
 				s.enterPressed()
 			}
 		})

@@ -512,3 +512,71 @@ func TestWorkspaceSessionsAndMemoryCard(t *testing.T) {
 		}
 	}
 }
+
+func TestV031_LocalizationIntentGuardAndTidyLayout(t *testing.T) {
+	e := newEnv(t)
+	// Default language is Chinese.
+	dayCases := [][2]string{
+		{"today", "今天"},
+		{"tomorrow 10:00", "明天 10:00"},
+		{"Thu", "周四"},
+		{"Thu 15:00", "周四 15:00"},
+		{"Dec 18", "12月18日"},
+		{"Dec 18 14:30", "12月18日 14:30"},
+	}
+	for _, tc := range dayCases {
+		if got := e.s.localizeDayLabel(tc[0]); got != tc[1] {
+			t.Errorf("localizeDayLabel(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
+	actionCases := [][2]string{
+		{"Added 3 todos", "已添加 3 条待办"},
+		{"Saved a note", "已保存笔记"},
+		{"Deleted 2 todos", "已删除 2 条待办"},
+	}
+	for _, tc := range actionCases {
+		if got := e.s.localizeActionTitle(tc[0]); got != tc[1] {
+			t.Errorf("localizeActionTitle(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
+	if got := e.s.localizeConfirmTitle("Delete 3 todos?"); got != "确认删除 3 条待办？" {
+		t.Errorf("localizeConfirmTitle = %q", got)
+	}
+	if got := e.s.localizeConfirmVerb("Delete"); got != "确认删除" {
+		t.Errorf("localizeConfirmVerb = %q", got)
+	}
+
+	// Explicit app-build intent guard prevents unsolicited deep_studio interviews.
+	if hasExplicitAppBuildIntent("帮我回顾一下刚才讨论的定价策略和里程碑") {
+		t.Errorf("normal discussion must NOT trigger explicit app-build intent")
+	}
+	if !hasExplicitAppBuildIntent("帮我做一个每天记录咖啡花费的小应用") {
+		t.Errorf("explicit mini-app request should trigger app-build intent")
+	}
+
+	// Chinese timer card renders localized labels and fits comfortably.
+	tf := e.s.openFragment("timer:list", nil, "user")
+	tt := ui.NewTester(tf.view, 364, 410)
+	settle(tt)
+	for _, want := range []string{"5 分钟", "10 分钟", "专注 25 分钟"} {
+		if !tt.HasText(want) {
+			t.Errorf("Chinese timer card missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Tidy mode keeps builtin:setting compact and puts builtin:workspace in Column 0.
+	work := rect{X: 0, Y: 0, Width: 1440, Height: 900}
+	a := area{work: work, right: 1000}
+	wsW, wsH := cardSize("builtin:workspace")
+	stW, stH := cardSize("builtin:setting")
+	frames, _ := tidyLayout(a, []slot{
+		{key: "ws", weight: cardWeight("builtin:workspace"), prefW: wsW, prefH: wsH},
+		{key: "set", weight: cardWeight("builtin:setting"), prefW: stW, prefH: stH, maxH: stH},
+	})
+	if frames["set"].Height > stH {
+		t.Errorf("builtin:setting stretched to %d in Tidy, want <= %d", frames["set"].Height, stH)
+	}
+	if frames["ws"].X != a.right-cardGap-tidyW {
+		t.Errorf("builtin:workspace X = %d, want Column 0 (%d)", frames["ws"].X, a.right-cardGap-tidyW)
+	}
+}

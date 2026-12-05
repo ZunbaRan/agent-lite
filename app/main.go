@@ -255,7 +255,7 @@ func start() error {
 							})
 							cancel()
 							if err == nil {
-								if _, aerr := memStore.ApplyDistillPlan(plan, false); aerr == nil {
+								if _, aerr := memStore.ApplyDistillPlanWithMerge(plan, false, false); aerr == nil {
 									return
 								}
 							}

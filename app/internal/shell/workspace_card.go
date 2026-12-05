@@ -234,11 +234,16 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 					FontSize(11).TextColor(theme.Ink3).LineHeight(1.42)
 			})
 		} else {
+			// Map event slug -> human title so side chats display friendly Chinese names instead of raw slugs.
+			evTitle := map[string]string{}
+			for _, ev := range memSum.Events {
+				evTitle[ev.Name] = ev.Title
+			}
 			for i, rec := range sides {
 				r := rec
 				active := s.sess.activeID == r.ID
-				row := ui.Row(c.Key(fmt.Sprintf("ws-side-%d-%s", i, r.ID))).Padding(9, 10).Radius(14).Gap(8).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer)
+				row := ui.Column(c.Key(fmt.Sprintf("ws-side-%d-%s", i, r.ID))).Padding(9, 10).Radius(14).Gap(5).
+					Cursor(ui.CursorPointer)
 				if active {
 					row.Background(theme.Seed(theme.SeedTeal).Container.Alpha(0.85)).
 						Border(1.2, theme.Seed(theme.SeedTeal).Primary.Alpha(0.55))
@@ -247,53 +252,64 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 				}
 				var doPromote, doDelete bool
 				clicked := row.Children(func() {
-					dotCol := theme.Ink3.Alpha(0.45)
-					if active {
-						dotCol = theme.Seed(theme.SeedTeal).Primary
-					}
-					ui.Box(c).Size(7, 7).Radius(4).Background(dotCol).Shrink(0)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, r.Title).FontSize(12.5).FontWeight(650).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
-							if r.Project != "" {
-								ui.Box(c).Padding(1, 6).Radius(999).Background(theme.Paper2).Shrink(0).Children(func() {
-									ui.Text(c, "#"+r.Project).FontSize(9.5).FontWeight(650).TextColor(theme.Ink2).SingleLine()
-								})
+					// Line 1: status dot + FULL readable side chat title + compact action buttons
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+						dotCol := theme.Ink3.Alpha(0.45)
+						if active {
+							dotCol = theme.Seed(theme.SeedTeal).Primary
+						}
+						ui.Box(c).Size(7, 7).Radius(4).Background(dotCol).Shrink(0)
+						ui.Text(c, r.Title).FontSize(12.5).FontWeight(700).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
+						showActions := row.Hovered() || active
+						if showActions {
+							pb := ui.Box(c.Key("ws-prom-"+r.ID)).Size(24, 24).Radius(12).
+								Cursor(ui.CursorPointer).Role(ui.RoleButton).
+								Label(s.tr("沉淀到记忆", "Distill to memory")).Tooltip(s.tr("提炼要点并沉淀到事项/日志", "Distill highlights to event or daily log")).Shrink(0)
+							if pb.Hovered() {
+								pb.Background(theme.Elevated)
 							}
-							if ts := relativeTimeShort(r.UpdatedAt, now, s.uiChinese); ts != "" {
-								ui.Text(c, ts).FontSize(10).TextColor(theme.Ink3).Shrink(0).SingleLine()
+							if pb.Children(func() {
+								ui.Icon(c, lucide.Bookmark()).FontSize(12).TextColor(seed.Primary).Margin(ui.Auto)
+							}).Clicked() {
+								doPromote = true
 							}
-						})
-						if r.Preview != "" {
-							ui.Text(c, r.Preview).FontSize(11).TextColor(theme.Ink3).SingleLine()
+
+							db := ui.Box(c.Key("ws-del-"+r.ID)).Size(24, 24).Radius(12).
+								Cursor(ui.CursorPointer).Role(ui.RoleButton).
+								Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(s.tr("删除此旁聊（保留已沉淀记忆）", "Delete side chat (keeps saved memory)")).Shrink(0)
+							if db.Hovered() {
+								db.Background(theme.Elevated)
+							}
+							if db.Children(func() {
+								ui.Icon(c, iconTrash).FontSize(12).TextColor(theme.TomatoD).Margin(ui.Auto)
+							}).Clicked() {
+								doDelete = true
+							}
 						}
 					})
-					showActions := row.Hovered() || active
-					if showActions {
-						pb := ui.Box(c.Key("ws-prom-"+r.ID)).Size(24, 24).Radius(12).
-							Cursor(ui.CursorPointer).Role(ui.RoleButton).
-							Label(s.tr("沉淀到记忆", "Distill to memory")).Tooltip(s.tr("提炼要点并沉淀到事项/日志", "Distill highlights to event or daily log")).Shrink(0)
-						if pb.Hovered() {
-							pb.Background(theme.Elevated)
+					// Line 2: human Event badge (not raw slug) + relative time + preview
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 0, 0, 14).Children(func() {
+						if r.Project != "" {
+							evLbl := evTitle[r.Project]
+							if evLbl == "" {
+								evLbl = r.Project
+							}
+							if rs := []rune(evLbl); len(rs) > 12 {
+								evLbl = string(rs[:12]) + "…"
+							}
+							ui.Box(c).Padding(1, 7).Radius(999).Background(theme.Elevated.Alpha(0.85)).Shrink(0).Children(func() {
+								ui.Text(c, evLbl).FontSize(10).FontWeight(650).TextColor(theme.Ink2).SingleLine()
+							})
 						}
-						if pb.Children(func() {
-							ui.Icon(c, lucide.Bookmark()).FontSize(12).TextColor(seed.Primary).Margin(ui.Auto)
-						}).Clicked() {
-							doPromote = true
+						if r.Preview != "" {
+							ui.Text(c, r.Preview).FontSize(11).TextColor(theme.Ink3).Grow(1).MinWidth(0).SingleLine()
+						} else {
+							ui.Spacer(c)
 						}
-
-						db := ui.Box(c.Key("ws-del-"+r.ID)).Size(24, 24).Radius(12).
-							Cursor(ui.CursorPointer).Role(ui.RoleButton).
-							Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(s.tr("删除此旁聊（保留已沉淀记忆）", "Delete side chat (keeps saved memory)")).Shrink(0)
-						if db.Hovered() {
-							db.Background(theme.Elevated)
+						if ts := relativeTimeShort(r.UpdatedAt, now, s.uiChinese); ts != "" {
+							ui.Text(c, ts).FontSize(10).TextColor(theme.Ink3).Shrink(0).SingleLine()
 						}
-						if db.Children(func() {
-							ui.Icon(c, iconTrash).FontSize(12).TextColor(theme.TomatoD).Margin(ui.Auto)
-						}).Clicked() {
-							doDelete = true
-						}
-					}
+					})
 				}).Clicked()
 
 				switch {
@@ -393,22 +409,23 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 			}
 
 			if readOnly {
-				ui.Box(c).Padding(10, 12).Radius(14).Background(theme.Paper2).Children(func() {
-					ui.Text(c, f.editX).FontSize(11.5).TextColor(theme.Ink2).LineHeight(1.45)
+				ui.Scroll(c.Key("ws-ro-scroll")).Height(310).Children(func() {
+					ui.Box(c).Padding(10, 12).Radius(14).Background(theme.Paper2).Children(func() {
+						ui.Text(c, f.editX).FontSize(11.5).TextColor(theme.Ink2).LineHeight(1.48).Selectable()
+					})
 				})
-				fine(c, s.tr("INDEX.md 由 Go 代码根据活跃事项自动维护，防止索引漂移。", "INDEX.md is deterministically maintained by Go to prevent drift."))
+				fine(c, s.tr("事项索引由 Agent Lite 自动维护，无需手动编辑。", "INDEX.md is automatically maintained by Agent Lite."))
 			} else {
-				ed := ui.TextInput(c.Key("ws-mem-txt"), &f.editX).Multiline(true).Height(260).
-					Padding(10, 12).Radius(14).Background(theme.Paper2).FontSize(12).TextColor(theme.Ink)
+				ed := field(ui.TextArea(c.Key("ws-mem-txt"), &f.editX).Placeholder(s.tr("输入 Markdown 内容…", "Write Markdown…")).Label(title)).Height(280)
 				if ed.Changed() {
 					f.typedAt = s.data.Now()
 				}
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					if btnEl(c, s.tr("保存修改", "Save"), btnPrimary, true).Clicked() {
 						if _, err := s.mem.Write(scope, name, f.editX); err != nil {
-							s.toast(err.Error())
+							f.cardToast(err.Error(), nil)
 						} else {
-							s.toast(s.tr("已保存到本地 Markdown", "Saved to local Markdown"))
+							f.cardToast(s.tr("已保存到本地 Markdown ✓", "Saved to Markdown ✓"), nil)
 						}
 					}
 					if (scope == "event" || scope == "event_notes") && name != "" {
@@ -416,7 +433,7 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 							f.clearMemoryEditorLock(s)
 							if err := s.mem.ArchiveEvent(name); err == nil {
 								f.selected = ""
-								s.toast(s.tr("已归档并自动更新 INDEX.md", "Archived & INDEX.md updated"))
+								f.cardToast(s.tr("已归档并自动更新索引", "Archived & index updated"), nil)
 							}
 						}
 					}

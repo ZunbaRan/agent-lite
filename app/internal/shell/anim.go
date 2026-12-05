@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -104,6 +105,57 @@ func hinge(e ui.Element, run uint64) {
 	op := e.Keyframes("hingeFade", []ui.Keyframe{{Value: 0}, {At: 280 * time.Millisecond, Value: 1}}, ui.KeyframeOptions{Run: run})
 	tx := e.Keyframes("hingeX", []ui.Keyframe{{Value: 30}, {At: 800 * time.Millisecond, Value: 0, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
 	e.TransformOrigin(1, 0).Perspective(1400).RotateY(ry).Translate(tx, 0).Opacity(op)
+}
+
+// applyCardEntrance plays the user's chosen GPU-composited entrance animation
+// whenever a desktop card opens (or replays on preview when switched in Settings):
+//   - "hinge": 3D side flip from top-right edge (classic)
+//   - "fold":  3D paper unfold from top edge (向上反折展开)
+//   - "fade":  calm Apple-style fade + gentle float (轻盈渐入)
+//   - "pop":   tactile spring pop-up (弹性跃出)
+//   - "glide": smooth horizontal slide from chat panel edge (侧滑展开)
+func applyCardEntrance(e ui.Element, motion string, run uint64) {
+	switch motion {
+	case MotionFold:
+		rx := e.Keyframes("foldX", []ui.Keyframe{{Value: -68}, {At: 640 * time.Millisecond, Value: 0, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
+		ty := e.Keyframes("foldY", []ui.Keyframe{{Value: -18}, {At: 520 * time.Millisecond, Value: 0, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		sc := e.Keyframes("foldS", []ui.Keyframe{{Value: 0.92}, {At: 560 * time.Millisecond, Value: 1, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
+		op := e.Keyframes("foldO", []ui.Keyframe{{Value: 0}, {At: 220 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		e.TransformOrigin(0.5, 0).Perspective(1100).RotateX(rx).Translate(0, ty).Scale(sc, sc).Opacity(op)
+	case MotionFade:
+		ty := e.Keyframes("fadeY", []ui.Keyframe{{Value: 16}, {At: 340 * time.Millisecond, Value: 0, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		sc := e.Keyframes("fadeS", []ui.Keyframe{{Value: 0.96}, {At: 340 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		op := e.Keyframes("fadeO", []ui.Keyframe{{Value: 0}, {At: 280 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		e.TransformOrigin(0.5, 0.5).Translate(0, ty).Scale(sc, sc).Opacity(op)
+	case MotionPop:
+		sc := e.Keyframes("popS", []ui.Keyframe{{Value: 0.74}, {At: 540 * time.Millisecond, Value: 1, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
+		ty := e.Keyframes("popY", []ui.Keyframe{{Value: 28}, {At: 540 * time.Millisecond, Value: 0, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
+		op := e.Keyframes("popO", []ui.Keyframe{{Value: 0}, {At: 190 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		e.TransformOrigin(0.5, 0.85).Translate(0, ty).Scale(sc, sc).Opacity(op)
+	case MotionGlide:
+		tx := e.Keyframes("glideX", []ui.Keyframe{{Value: 58}, {At: 420 * time.Millisecond, Value: 0, Ease: curveGlide}}, ui.KeyframeOptions{Run: run})
+		sc := e.Keyframes("glideS", []ui.Keyframe{{Value: 0.95}, {At: 420 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		op := e.Keyframes("glideO", []ui.Keyframe{{Value: 0}, {At: 240 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: run})
+		e.TransformOrigin(1, 0.5).Translate(tx, 0).Scale(sc, sc).Opacity(op)
+	default:
+		hinge(e, run)
+	}
+}
+
+// setCardMotion updates the card entrance animation style and replays the
+// entrance on all currently visible desktop cards so the user gets instant
+// live tactile preview right on screen.
+func (s *Shell) setCardMotion(motion string) {
+	if !slices.Contains(CardMotions, motion) {
+		motion = MotionHinge
+	}
+	s.settings.update(func(x *Settings) { x.CardMotion = motion })
+	for _, f := range s.frags.open {
+		if !f.stowed && !f.autoStow {
+			f.run++
+		}
+	}
+	s.invalidate()
 }
 
 // replay makes the entrances under prefix play again, as when a window

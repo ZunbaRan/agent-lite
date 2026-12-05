@@ -284,6 +284,18 @@ func (f *fragment) settingsView(c *ui.Context) {
 					s.arrange()
 				}
 			})
+			motionIdx := max(0, slices.Index(CardMotions, st.CardMotion))
+			setRow(c, "motion", s.tr("卡片出现特效", "Card entrance"), s.tr("切换立即实时预览当前卡片的入场动效", "Switch to preview card entrance motion live"), func() {
+				if v, ok := seg(c, "motion", motionIdx,
+					s.tr("3D翻折", "Hinge"),
+					s.tr("反折", "Fold"),
+					s.tr("渐入", "Fade"),
+					s.tr("弹跳", "Pop"),
+					s.tr("侧滑", "Glide"),
+				); ok {
+					s.setCardMotion(CardMotions[v])
+				}
+			})
 			room := st.MakeRoom
 			setRow(c, "room", s.tr("自动避让其他窗口", "Make room around my apps"), s.tr("桌面卡片自动让出你正在用的应用区域", "Cards move out of your apps' way"), func() {
 				if sw(c, "room", s.tr("自动避让其他窗口", "Make room around my apps"), &room) {

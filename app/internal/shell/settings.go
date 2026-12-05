@@ -34,6 +34,7 @@ type Settings struct {
 	AutoPiled      bool              `json:"auto_piled"`       // switched to By group once, at 8 cards
 	LiteHinted     bool              `json:"lite_hinted"`      // the Lite hint showed once
 	CardsLayer     string            `json:"cards_layer"`      // "bottom" (under your apps) or "floating"
+	CardMotion     string            `json:"card_motion,omitempty"` // "hinge", "fold", "fade", "pop", or "glide"
 	MakeRoom       bool              `json:"make_room"`        // cards move out of your apps' way
 	ClipPaused     bool              `json:"clip_paused"`
 	ClipResume     time.Time         `json:"clip_resume,omitzero"` // paused until then; zero = until resumed
@@ -78,11 +79,18 @@ const (
 	ModeLite  = "lite"
 	LangZH    = "zh"
 	LangEN    = "en"
+
+	MotionHinge = "hinge" // 3D side flip (classic)
+	MotionFold  = "fold"  // 3D top-edge paper unfold (反折展开)
+	MotionFade  = "fade"  // subtle Apple-style fade + gentle float
+	MotionPop   = "pop"   // springy scale pop
+	MotionGlide = "glide" // smooth horizontal slide from panel side
 )
 
 var (
-	Arranges  = []string{"tidy", "stack", "group", "free"}
-	Languages = []string{LangZH, LangEN}
+	Arranges    = []string{"tidy", "stack", "group", "free"}
+	Languages   = []string{LangZH, LangEN}
+	CardMotions = []string{MotionHinge, MotionFold, MotionFade, MotionPop, MotionGlide}
 )
 
 // Model choices.
@@ -115,7 +123,7 @@ var defaultExclude = []string{
 
 func defaultSettings() Settings {
 	return Settings{
-		Model: Models[0], Thinking: "low", Language: LangZH, Theme: theme.SkinPaper, Shortcut: DefaultShortcut, Ball: true, Mode: ModeLite, Arrange: "tidy", CardsLayer: "floating", MakeRoom: true,
+		Model: Models[0], Thinking: "low", Language: LangZH, Theme: theme.SkinPaper, Shortcut: DefaultShortcut, Ball: true, Mode: ModeLite, Arrange: "tidy", CardsLayer: "floating", CardMotion: MotionHinge, MakeRoom: true,
 		ClipExclude: slices.Clone(defaultExclude), TodayBrief: true, TodayReview: true,
 		Used: map[string]int{},
 	}
@@ -154,6 +162,9 @@ func LoadSettingsFile(path string, legacyDir *store.Dir) Settings {
 func normalizeSettings(s *Settings) {
 	if s.Used == nil {
 		s.Used = map[string]int{}
+	}
+	if !slices.Contains(CardMotions, s.CardMotion) {
+		s.CardMotion = MotionHinge
 	}
 	if !slices.Contains(Models, s.Model) {
 		s.Model = Models[0]

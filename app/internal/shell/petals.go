@@ -93,9 +93,7 @@ func (s *Shell) watchBallHover() {
 			return
 		}
 		s.hidePetals()
-		if !s.chat.running && !s.pendingConfirm() {
-			s.hideLite()
-		}
+		s.dismissLiteOnOutsideClick()
 		// Main Chat panel behaves like a persistent App card: never auto-hide on desktop click.
 		s.collapseDock()
 	})
@@ -157,9 +155,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 	down := macos.LeftMouseDown()
 	if down && !s.mouseWasDown && !s.pointInOwnWindow(pt) {
 		s.hidePetals()
-		if !s.chat.running && !s.pendingConfirm() {
-			s.hideLite()
-		}
+		s.dismissLiteOnOutsideClick()
 		// Main Chat panel stays open until explicitly closed or stowed by the user.
 		s.collapseDock()
 	}

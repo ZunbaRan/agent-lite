@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -501,6 +502,13 @@ func (s *Shell) ControlApp(_ context.Context, setting, value string) (string, er
 			s.relayer()
 			s.arrange()
 			msg = "cards_layer set to " + v
+		case "card_motion":
+			if !slices.Contains(CardMotions, v) {
+				err = fmt.Errorf("card_motion must be one of %v", CardMotions)
+				return
+			}
+			s.setCardMotion(v)
+			msg = "card_motion set to " + v
 		case "make_room":
 			on := v == "true" || v == "1" || v == "on"
 			s.settings.update(func(x *Settings) { x.MakeRoom = on })

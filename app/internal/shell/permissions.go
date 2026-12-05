@@ -469,6 +469,19 @@ func (f *fragment) singleSettingView(c *ui.Context) {
 					s.arrange()
 				}
 			})
+		case "card_motion":
+			motionIdx := max(0, slices.Index(CardMotions, st.CardMotion))
+			setRow(c, "ss-motion", s.tr("卡片出现特效", "Card entrance"), s.tr("点击即时重放当前卡片动效", "Click any style to preview live"), func() {
+				if v, ok := seg(c, "motion", motionIdx,
+					s.tr("3D翻折", "Hinge"),
+					s.tr("反折", "Fold"),
+					s.tr("渐入", "Fade"),
+					s.tr("弹跳", "Pop"),
+					s.tr("侧滑", "Glide"),
+				); ok {
+					s.setCardMotion(CardMotions[v])
+				}
+			})
 		case "make_room":
 			v := st.MakeRoom
 			setRow(c, "ss-room", s.tr("自动避让其他窗口", "Make room around my apps"), s.tr("桌面卡片自动让出正在使用的应用", "Cards move out of active app windows"), func() {

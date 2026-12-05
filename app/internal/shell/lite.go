@@ -55,6 +55,10 @@ type liteState struct {
 	focus          bool
 	sel            int // the suggestion picked with the arrow keys, -1 for none
 	closing        bool
+	barHidden      bool   // true when outside click collapsed ONLY the input bar while keeping reply bubble(s) floating
+	barClosing     bool   // true while the input bar alone is playing its tuck-down exit
+	barGen         uint64 // cancels stale bar-collapse timers
+	barRun         uint64 // keyframes run counter for independent bar enter/exit
 	hadSugs        bool
 	hadSugCount    int
 	hadCardCount   int
@@ -222,12 +226,98 @@ func (s *Shell) toggleMain(source string) {
 }
 
 func (s *Shell) toggleLite(source string) {
+	if s.liteVisible() && !s.lite.closing && s.lite.barHidden {
+		// Floating reply bubble is visible with bar tucked away: clicking ball /
+		// shortcut smoothly re-expands the input bar beneath the reply!
+		s.expandLiteBar()
+		return
+	}
 	if s.liteVisible() && !s.lite.closing && time.Since(s.lastBlur) > 300*time.Millisecond {
 		s.hideLite()
 		return
 	}
 	if !s.liteVisible() || s.lite.closing {
 		s.showLite(source)
+	}
+}
+
+// liteHasActiveContent reports whether Lite currently displays (or is awaiting)
+// an agent reply that should stay floating when the user clicks the desktop.
+func (s *Shell) liteHasActiveContent() bool {
+	return len(s.liteTurns()) > 0 || s.chat.running || s.pro.pendingGreeting
+}
+
+// dismissLiteOnOutsideClick implements the user-friendly Lite outside-click
+// behavior: if an agent reply is visible (or streaming), tuck ONLY the input
+// capsule away so the user can keep reading while working in other apps, and
+// close the reply manually via its × button. When Lite is empty, close all.
+func (s *Shell) dismissLiteOnOutsideClick() {
+	if !s.liteVisible() || s.lite.closing || s.pendingConfirm() {
+		return
+	}
+	if s.liteHasActiveContent() {
+		s.collapseLiteBar()
+		return
+	}
+	s.hideLite()
+}
+
+// collapseLiteBar smoothly tucks ONLY the Lite input bar away while leaving
+// floating agent reply bubbles on screen until manually dismissed via ×.
+func (s *Shell) collapseLiteBar() {
+	if !s.liteVisible() || s.lite.closing || s.lite.barHidden || s.lite.barClosing {
+		return
+	}
+	s.chat.sugClosed, s.chat.sel = true, -1
+	if s.panel == nil {
+		s.lite.barHidden = true
+		return
+	}
+	s.lite.barClosing = true
+	s.lite.barGen++
+	s.lite.barRun++
+	gen := s.lite.barGen
+	if s.lite.win != nil {
+		s.lite.win.Invalidate()
+	}
+	go func() {
+		time.Sleep(155 * time.Millisecond)
+		mygo.RunOnMain(func() {
+			if s.lite.barClosing && s.lite.barGen == gen {
+				s.lite.barClosing = false
+				s.lite.barHidden = true
+				if s.lite.win != nil {
+					s.lite.win.Invalidate()
+				}
+			}
+		})
+	}()
+}
+
+// expandLiteBar smoothly pops the Lite input capsule back beneath any floating
+// reply bubble without discarding the visible reply.
+func (s *Shell) expandLiteBar() {
+	s.lite.barHidden = false
+	s.lite.barClosing = false
+	s.lite.barGen++
+	s.lite.barRun++
+	s.chat.sugClosed = false
+	s.lite.focus = true
+	if s.lite.win != nil {
+		s.lite.win.Show()
+		s.lite.win.Invalidate()
+	}
+}
+
+// dismissLiteReplies clears the visible Lite reply bubbles when the user clicks
+// their manual × close button. If the input bar was already collapsed by an
+// outside click, hide the entire Lite window cleanly.
+func (s *Shell) dismissLiteReplies() {
+	s.lite.from = s.chat.next
+	s.lite.bubbles = nil
+	s.resetLiteTurnFade()
+	if s.lite.barHidden {
+		s.hideLite()
 	}
 }
 
@@ -260,8 +350,16 @@ func (s *Shell) showLite(source string) {
 		})
 	}
 	wasOpen := s.lite.win.IsVisible() && !s.lite.closing
+	if wasOpen && (s.lite.barHidden || s.lite.barClosing) {
+		s.expandLiteBar()
+		return
+	}
 	s.lite.closing = false
+	s.lite.barHidden = false
+	s.lite.barClosing = false
 	s.lite.gen++
+	s.lite.barGen++
+	s.lite.barRun++
 	if !wasOpen {
 		if s.panel.IsVisible() {
 			s.panelClosing = false
@@ -335,6 +433,8 @@ func (s *Shell) hideLite() {
 	// Smoothly tuck items back into the ball in reverse sequential order
 	// (top → bottom, then capsule last), snappier and faster than entrance.
 	s.lite.closing = true
+	s.lite.barClosing = false
+	s.lite.barGen++
 	s.lite.gen++
 	s.lite.run++
 	var barDelay time.Duration
@@ -353,6 +453,7 @@ func (s *Shell) hideLite() {
 		mygo.RunOnMain(func() {
 			if s.lite.win != nil && s.lite.closing && s.lite.gen == gen {
 				s.lite.closing = false
+				s.lite.barHidden = false
 				s.lite.win.Hide()
 			}
 		})
@@ -463,11 +564,12 @@ func (s *Shell) LiteView(c *ui.Context) {
 	list, ghost := s.suggestions()
 	typing := strings.TrimSpace(s.chat.input) != ""
 	hasActivity := s.chat.running || s.pro.pendingGreeting
+	barVisible := !s.lite.barHidden
 	// Suggestions while empty, or while typing (they replace the cards).
 	// Freeze visibility during exit animation so suggestions shrink out
 	// together with the capsule instead of vanishing prematurely on blur.
-	showSugs := s.sugsOpen() && len(list) > 0 && ((len(replyTurns) == 0 && !hasActivity) || typing)
-	showCards := len(replyTurns) > 0 && !(s.chat.focusIn && typing)
+	showSugs := barVisible && !s.lite.barClosing && s.sugsOpen() && len(list) > 0 && ((len(replyTurns) == 0 && !hasActivity) || typing)
+	showCards := len(replyTurns) > 0 && !(barVisible && s.chat.focusIn && typing)
 	if s.lite.closing {
 		showSugs = s.lite.hadSugs && len(list) > 0
 	} else {
@@ -507,7 +609,7 @@ func (s *Shell) LiteView(c *ui.Context) {
 			if showCards {
 				s.liteCards(c, replyTurns, now)
 			}
-			if !showSugs && showCards && !s.chat.running && (len(s.sug.nextItems) > 0 || (s.chat.turnHadChips && len(s.chat.chips) > 0)) {
+			if barVisible && !s.lite.barClosing && !showSugs && showCards && !s.chat.running && (len(s.sug.nextItems) > 0 || (s.chat.turnHadChips && len(s.chat.chips) > 0)) {
 				s.liteChips(c)
 			}
 			if showSugs {
@@ -523,11 +625,8 @@ func (s *Shell) LiteView(c *ui.Context) {
 					theme.Mark(c, 5, true, c.Now())
 					ui.Text(c, line).FontSize(12).FontWeight(650).TextColor(theme.White)
 				})
-				if s.panel != nil {
-					c.After(33 * time.Millisecond)
-				}
 			}
-			if s.chat.hasAnswer {
+			if barVisible && !s.lite.barClosing && s.chat.hasAnswer {
 				a := s.chat.answer
 				ui.Row(c.Key("answer")).Gap(8).Padding(8, 8, 8, 16).Radius(18).Background(theme.Paper).AlignItems(ui.Center).
 					Shadow(0, 14, 28, -14, ui.RGBA(0, 0, 0, 0.55)).Children(func() {
@@ -539,7 +638,9 @@ func (s *Shell) LiteView(c *ui.Context) {
 				})
 			}
 			s.bgStatusStrip(c, true)
-			s.liteBar(c, ghost)
+			if barVisible {
+				s.liteBar(c, ghost)
+			}
 		})
 	})
 
@@ -672,6 +773,11 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn, now time.Time) {
 					n.Children(func() {
 						theme.Mark(c, 5, false, c.Now())
 						ui.Text(c, m.text).FontSize(12).TextColor(theme.White)
+						if newest {
+							if iconBtn(c, "dismiss-note", s.tr("关闭", "Dismiss"), iconClose, iconStyle{size: 20, fg: theme.White.Alpha(0.75), hover: theme.White.Alpha(0.16), turn: 90, iconPx: 10}) {
+								s.dismissLiteReplies()
+							}
+						}
 					})
 					return
 				}
@@ -718,11 +824,28 @@ func (s *Shell) liteCards(c *ui.Context, turns []liteTurn, now time.Time) {
 							}
 						})
 					}
-					ui.Box(c.Key("x")).Absolute().Top(6).Right(6).Children(func() {
-						if iconBtn(c, "dismiss", s.tr("关闭", "Dismiss"), iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
-							s.lite.from = s.chat.next
-							s.lite.bubbles = nil
-							s.resetLiteTurnFade()
+					ui.Row(c.Key("x")).Absolute().Top(8).Right(8).Gap(4).AlignItems(ui.Center).Children(func() {
+						if s.lite.barHidden {
+							rb := ui.Box(c.Key("reply")).Padding(3, 9).Radius(999).Background(theme.Paper2).
+								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("继续追问", "Reply")).Tooltip(s.tr("重新展开输入框继续提问", "Re-open input bar to continue"))
+							if rb.Hovered() {
+								rb.Background(theme.Seed(theme.SeedIris).Container)
+							}
+							if rb.Children(func() {
+								ui.Text(c, s.tr("追问", "Reply")).FontSize(11).FontWeight(700).TextColor(theme.Ink2).SingleLine()
+							}).Clicked() {
+								s.expandLiteBar()
+							}
+						}
+						xb := ui.Box(c.Key("dismiss")).Size(24, 24).Radius(12).Background(theme.Paper2.Alpha(0.85)).
+							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("关闭回复", "Dismiss")).Tooltip(s.tr("关闭回复", "Dismiss"))
+						if xb.Hovered() {
+							xb.Background(theme.Paper3)
+						}
+						if xb.Children(func() {
+							ui.Icon(c, iconClose).FontSize(12).TextColor(theme.Ink2).Margin(ui.Auto)
+						}).Clicked() {
+							s.dismissLiteReplies()
 						}
 					})
 				})
@@ -927,19 +1050,24 @@ func (s *Shell) liteBar(c *ui.Context, ghost string) {
 	bar := ui.Row(c.Key("lbar")).Height(liteBarH).Radius(liteBarH/2).Background(theme.Paper).Padding(0, 8, 0, 16).Gap(8).
 		AlignItems(ui.Center).Shadow(0, 26, 50, -18, ui.RGBA(0, 0, 0, 0.85)).TransformOrigin(0.92, 1)
 	// Bidirectional Keyframes on single key "liteBar" (0 → 1 enter, 1 → 0 exit)
-	// so every single open and outside-click close plays smoothly.
-	if s.lite.run > 0 {
-		if s.lite.closing {
+	// supporting both whole-window hideLite() and bar-only collapseLiteBar() / expandLiteBar().
+	barRun := s.lite.run + s.lite.barRun
+	if barRun > 0 {
+		if s.lite.closing || s.lite.barClosing {
+			delay := s.lite.exitBarDelay
+			if s.lite.barClosing && !s.lite.closing {
+				delay = 0
+			}
 			k := bar.Keyframes("liteBar", []ui.Keyframe{
 				{Value: 1},
 				{At: 145 * time.Millisecond, Value: 0, Ease: curveIn},
-			}, ui.KeyframeOptions{Run: s.lite.run, Delay: s.lite.exitBarDelay})
+			}, ui.KeyframeOptions{Run: barRun, Delay: delay})
 			bar.Translate(0, 40*(1-k)).Scale(0.68+0.32*k, 0.68+0.32*k).Opacity(k)
 		} else {
 			k := bar.Keyframes("liteBar", []ui.Keyframe{
 				{Value: 0},
 				{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
-			}, ui.KeyframeOptions{Run: s.lite.run})
+			}, ui.KeyframeOptions{Run: barRun})
 			op := min(float32(1), max(float32(0), k*2.2))
 			bar.Translate(0, 34*(1-k)).Scale(0.74+0.26*k, 0.74+0.26*k).Opacity(op)
 		}

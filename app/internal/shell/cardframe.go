@@ -402,7 +402,7 @@ func (f *fragment) view(c *ui.Context) {
 				box.Border(1.5, ui.RGBA(255, 255, 255, 0.72)).
 					Shadow(0, 18, 34, -12, ui.RGBA(0, 0, 0, 0.62))
 			}
-			hinge(box, f.run)
+			applyCardEntrance(box, s.settings.get().CardMotion, f.run)
 			f.hovered = box.Hovered()
 			if w != nil {
 				// The agent's ring: lime, lilac and mint turning; amber while it

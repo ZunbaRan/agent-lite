@@ -265,10 +265,9 @@ func (s *Shell) blurred() {
 					return
 				}
 			}
-			// Keep Lite visible while the agent is actively streaming bubbles.
-			if !s.chat.running && !s.pendingConfirm() {
-				s.hideLite()
-			}
+			// Outside click / app switch: collapse only the Lite input bar when
+			// reply bubbles are visible or streaming so the user never loses replies.
+			s.dismissLiteOnOutsideClick()
 		})
 	}()
 }

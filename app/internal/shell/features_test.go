@@ -692,3 +692,62 @@ func TestV051_TidyWideCompareCardAndP2Polish(t *testing.T) {
 	}
 	e.s.settings.update(func(x *Settings) { x.Theme = theme.SkinPaper })
 }
+
+func TestV060_LiteOutsideClickKeepsReplyAndCardMotions(t *testing.T) {
+	e := newEnv(t)
+
+	// 1. Send a message in Lite so a reply bubble exists.
+	e.s.chat.input = "你好"
+	e.s.liteSubmit(false)
+	e.pump(t)
+	if !e.s.liteHasActiveContent() {
+		t.Fatalf("expected liteHasActiveContent() == true after reply")
+	}
+
+	// Simulate outside desktop click (headless: call collapseLiteBar directly since lite.win is nil in headless tests).
+	e.s.lite.barHidden = false
+	e.s.collapseLiteBar()
+	// Because liteVisible() is false in headless tests (no native window), set barHidden directly to test view & manual dismiss!
+	e.s.lite.barHidden = true
+	tt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 480)
+	settle(tt)
+	if !tt.HasText("你好") {
+		t.Fatalf("floating reply bubble should stay visible when input bar is collapsed; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("追问") {
+		t.Fatalf("floating reply bubble should offer 追问 re-open button when barHidden; texts=%q", tt.Texts())
+	}
+	// Clicking 追问 re-expands the input bar without losing the reply!
+	if err := tt.Click("继续追问"); err != nil {
+		t.Fatalf("click 继续追问: %v", err)
+	}
+	if e.s.lite.barHidden {
+		t.Fatalf("expected barHidden=false after clicking 继续追问")
+	}
+	// Collapse again, then manually click 关闭回复 (×) -> clears visible replies.
+	e.s.lite.barHidden = true
+	tt.Frame()
+	if err := tt.Click("关闭回复"); err != nil {
+		t.Fatalf("click 关闭回复: %v", err)
+	}
+	if len(e.s.liteTurns()) != 0 {
+		t.Fatalf("expected manual × dismiss to clear Lite replies, got %d turns", len(e.s.liteTurns()))
+	}
+
+	// 2. All 5 GPU card entrance motions render cleanly and replay live on change.
+	f := e.s.openFragment("todo:list", nil, "test")
+	ft := ui.NewTester(f.view, fragW, fragH)
+	for _, m := range CardMotions {
+		prevRun := f.run
+		e.s.setCardMotion(m)
+		if e.s.Settings().CardMotion != m {
+			t.Fatalf("CardMotion = %q, want %q", e.s.Settings().CardMotion, m)
+		}
+		if f.run != prevRun+1 {
+			t.Fatalf("setCardMotion(%q) should bump f.run for live preview", m)
+		}
+		ft.Frame()
+		ft.Advance(200 * time.Millisecond)
+		ft.Frame()
+	}
+}

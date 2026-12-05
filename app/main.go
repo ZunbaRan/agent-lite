@@ -49,6 +49,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--eval" {
 		os.Exit(runEvalCLI(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--eval-long" {
+		os.Exit(runEvalLongCLI(os.Args[2:]))
+	}
 	// Keep resident Go heap tight for a background desktop accessory app.
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(128 << 20)
@@ -523,13 +526,9 @@ func runEvalCLI(args []string) int {
 	}
 
 	mygo.App.SetName("Agent Lite")
-	key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY"))
+	key := resolveEvalAPIKey()
 	if key == "" {
-		cfg := shell.LoadSettingsFile(shell.DefaultSettingPath(), nil)
-		key = strings.TrimSpace(cfg.DeepSeekAPIKey)
-	}
-	if key == "" {
-		fmt.Fprintf(os.Stderr, "eval: DEEPSEEK_API_KEY not set and %s has no deepseek_api_key\n", shell.DefaultSettingPath())
+		fmt.Fprintf(os.Stderr, "eval: neither %s deepseek_api_key nor DEEPSEEK_API_KEY is set\n", shell.DefaultSettingPath())
 		return 1
 	}
 
@@ -601,6 +600,80 @@ func runEvalCLI(args []string) int {
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "saved JSON report -> %s\n", *outPath)
+	}
+	return 0
+}
+
+// resolveEvalAPIKey prefers ~/.agent_lite/setting.json over shell environment
+// variables, matching start(), so a stale DEEPSEEK_API_KEY in the parent shell
+// never shadows the user's configured key.
+func resolveEvalAPIKey() string {
+	cfg := shell.LoadSettingsFile(shell.DefaultSettingPath(), nil)
+	if k := strings.TrimSpace(cfg.DeepSeekAPIKey); k != "" {
+		return k
+	}
+	return strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY"))
+}
+
+// runEvalLongCLI executes the real multi-day, multi-session, compaction +
+// restart long-horizon benchmark in an isolated temporary sandbox.
+func runEvalLongCLI(args []string) int {
+	fs := flag.NewFlagSet("eval-long", flag.ContinueOnError)
+	modelFlag := fs.String("model", "deepseek-v4-flash", "DeepSeek model ID")
+	thinkingFlag := fs.String("thinking", "low", "thinking level (off|low|medium|high)")
+	timeoutSecs := fs.Int("timeout", 110, "per-turn timeout in seconds")
+	outPath := fs.String("out", "", "optional JSON report output path")
+	mdPath := fs.String("md", "", "optional Markdown report output path")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	mygo.App.SetName("Agent Lite")
+	key := resolveEvalAPIKey()
+	if key == "" {
+		fmt.Fprintf(os.Stderr, "eval-long: neither %s deepseek_api_key nor DEEPSEEK_API_KEY is set\n", shell.DefaultSettingPath())
+		return 1
+	}
+
+	fmt.Fprintf(os.Stderr, "=== Agent Lite Long-Horizon Benchmark (%s thinking=%s) ===\n", *modelFlag, *thinkingFlag)
+	rep := eval.RunLongHorizon(context.Background(), eval.LongHorizonOptions{
+		APIKey:              key,
+		ProgressiveSystemMD: systemPrompt,
+		Model:               *modelFlag,
+		Thinking:            *thinkingFlag,
+		TurnTimeout:         time.Duration(*timeoutSecs) * time.Second,
+		ProgressFn: func(msg string) {
+			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), msg)
+		},
+	})
+
+	md := eval.RenderLongHorizonMarkdown(rep)
+	fmt.Fprintf(os.Stderr, "\n=== RESULT: %d / %d (cache=%d%%, %.1fs, $%.4f, %d workspace files) ===\n",
+		rep.Score, rep.MaxScore, rep.OverallCachePct, rep.DurationSecs, rep.TotalCostUSD, len(rep.WorkspaceFiles))
+	for _, ch := range rep.Checks {
+		mark := "FAIL"
+		if ch.Pass {
+			mark = "PASS"
+		}
+		fmt.Fprintf(os.Stderr, "  [%s] (%2d) %-12s %s — %s\n", mark, ch.Weight, ch.Category, ch.Name, ch.Detail)
+	}
+
+	if *outPath != "" {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		if err := os.WriteFile(*outPath, b, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "eval-long: write json %s: %v\n", *outPath, err)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "saved JSON report -> %s\n", *outPath)
+	}
+	if *mdPath != "" {
+		if err := os.WriteFile(*mdPath, []byte(md), 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "eval-long: write md %s: %v\n", *mdPath, err)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "saved Markdown report -> %s\n", *mdPath)
+	} else {
+		fmt.Println(md)
 	}
 	return 0
 }

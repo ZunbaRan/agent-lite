@@ -138,6 +138,7 @@ type Server struct {
 	agentDir       string
 	pluginsDir     string
 	bgArtifactDir  string
+	bgTaskLookup   func(taskID string) (string, bool)
 	pb             *pbhost.Host
 	onPluginReload func()
 	disabledSkills func() map[string]bool
@@ -230,6 +231,11 @@ func (s *Server) WorkerMCP() *mcp.Server { return s.workerSrv }
 // SetBGArtifactDir sets the sandboxed root directory where bgworker stores
 // task deliverables (<bgArtifactDir>/<task_id>/result.md) for bg_task_read.
 func (s *Server) SetBGArtifactDir(dir string) { s.bgArtifactDir = dir }
+
+// SetBGTaskLookup registers a resolver that returns a background task's actual
+// persisted outputFile path (so bg_task_read finds custom deliverables such as
+// deliverables/*.md even when the agent passed an explicit output_file).
+func (s *Server) SetBGTaskLookup(fn func(taskID string) (string, bool)) { s.bgTaskLookup = fn }
 
 // ---------- results ----------
 

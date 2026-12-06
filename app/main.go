@@ -271,6 +271,14 @@ func start() error {
 				},
 			})
 			managed, backend = pg, pg
+			mcp.SetBGTaskLookup(func(taskID string) (string, bool) {
+				for _, t := range pg.BGTasks() {
+					if t.ID == taskID && strings.TrimSpace(t.OutputFile) != "" {
+						return t.OutputFile, true
+					}
+				}
+				return "", false
+			})
 			shell.SetPiVersion(pigo.Version)
 		}
 	}

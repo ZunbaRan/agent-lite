@@ -202,9 +202,14 @@ func (s *Store) migrateLegacyLocked() {
 }
 
 var (
-	secretPattern = regexp.MustCompile(`(?i)(sk-[a-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
-	slugSafeRe    = regexp.MustCompile(`[^a-zA-Z0-9\p{Han}_-]+`)
+	secretPattern  = regexp.MustCompile(`(?i)(sk-[a-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+	slugSafeRe     = regexp.MustCompile(`[^a-zA-Z0-9\p{Han}_-]+`)
+	l2HintFooterRe = regexp.MustCompile(`(?m)\n*\(L2 detail notes available:[^\n]*\)\s*$`)
 )
+
+func stripSyntheticReadHint(content string) string {
+	return strings.TrimSpace(l2HintFooterRe.ReplaceAllString(strings.TrimSpace(content), ""))
+}
 
 // SanitizeSlug normalizes an event name into a safe single-segment directory slug.
 func SanitizeSlug(raw string) string {
@@ -214,8 +219,36 @@ func SanitizeSlug(raw string) string {
 	raw = strings.Trim(raw, "-_.")
 	if r := []rune(raw); len(r) > 48 {
 		raw = string(r[:48])
+		raw = strings.Trim(raw, "-_.")
 	}
 	return strings.ToLower(raw)
+}
+
+func rejectPathLikeSlug(raw string) error {
+	s := strings.TrimSpace(raw)
+	if strings.ContainsAny(s, `/\`) || strings.Contains(s, "..") {
+		return fmt.Errorf("event name %q looks like a file path; pass a short single-segment slug (e.g. \"xinghe-launch\"), not a filesystem path", raw)
+	}
+	return nil
+}
+
+func validateLineCap(normScope, content string) error {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return nil
+	}
+	lines := strings.Count(trimmed, "\n") + 1
+	switch normScope {
+	case "event":
+		if lines > MaxOverviewLines {
+			return fmt.Errorf("OVERVIEW.md must stay concise (<= %d lines, got %d); keep key facts/decisions in OVERVIEW.md and append detailed notes to \"<slug>/notes\" (or return long reports directly as text)", MaxOverviewLines, lines)
+		}
+	case "user":
+		if lines > MaxUserLines {
+			return fmt.Errorf("USER.md must stay concise (<= %d lines, got %d); keep only durable cross-project preferences", MaxUserLines, lines)
+		}
+	}
+	return nil
 }
 
 func validateContent(content string) error {
@@ -267,11 +300,17 @@ func (s *Store) resolvePath(scope, name string) (path string, normScope string, 
 		if strings.HasSuffix(strings.ToLower(name), "/notes") {
 			base := strings.TrimSuffix(name, "/notes")
 			base = strings.TrimSuffix(base, "/NOTES")
+			if err := rejectPathLikeSlug(base); err != nil {
+				return "", "", "", err
+			}
 			sl := SanitizeSlug(base)
 			if sl == "" {
 				return "", "", "", fmt.Errorf("event name is required")
 			}
 			return filepath.Join(s.root, "events", sl, "notes.md"), "event_notes", sl, nil
+		}
+		if err := rejectPathLikeSlug(name); err != nil {
+			return "", "", "", err
 		}
 		sl := SanitizeSlug(name)
 		if sl == "" {
@@ -279,12 +318,20 @@ func (s *Store) resolvePath(scope, name string) (path string, normScope string, 
 		}
 		return filepath.Join(s.root, "events", sl, "OVERVIEW.md"), "event", sl, nil
 	case "event_notes":
-		sl := SanitizeSlug(strings.TrimSuffix(name, "/notes"))
+		base := strings.TrimSuffix(name, "/notes")
+		base = strings.TrimSuffix(base, "/NOTES")
+		if err := rejectPathLikeSlug(base); err != nil {
+			return "", "", "", err
+		}
+		sl := SanitizeSlug(base)
 		if sl == "" {
 			return "", "", "", fmt.Errorf("event name is required")
 		}
 		return filepath.Join(s.root, "events", sl, "notes.md"), "event_notes", sl, nil
 	case "archive":
+		if err := rejectPathLikeSlug(name); err != nil {
+			return "", "", "", err
+		}
 		sl := SanitizeSlug(name)
 		if sl == "" {
 			return "", "", "", fmt.Errorf("archive name is required")
@@ -336,10 +383,13 @@ func (s *Store) Write(scope, name, content string) (string, error) {
 	if norm == "index" {
 		return "", fmt.Errorf("INDEX.md is automatically maintained by Agent Lite; create or update an event instead")
 	}
+	if err := validateLineCap(norm, content); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err
 	}
-	text := strings.TrimSpace(content)
+	text := stripSyntheticReadHint(content)
 	if text != "" {
 		text += "\n"
 	}
@@ -367,6 +417,9 @@ func (s *Store) WriteIfUnchanged(scope, name, expectedHash, content string) (str
 	if norm == "index" {
 		return "", fmt.Errorf("INDEX.md is automatically maintained")
 	}
+	if err := validateLineCap(norm, content); err != nil {
+		return "", err
+	}
 	if s.editing[norm+":"+slug] {
 		return "", fmt.Errorf("file %s:%s is currently open in user editor", norm, slug)
 	}
@@ -380,7 +433,7 @@ func (s *Store) WriteIfUnchanged(scope, name, expectedHash, content string) (str
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err
 	}
-	text := strings.TrimSpace(content)
+	text := stripSyntheticReadHint(content)
 	if text != "" {
 		text += "\n"
 	}

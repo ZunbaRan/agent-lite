@@ -147,6 +147,12 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	for _, d := range []string{dataDir, agentDir, pluginsDir, pbDir, cwdDir, sessionDir, bgDir, wsDir} {
 		_ = os.MkdirAll(d, 0o700)
 	}
+	// Configure sandbox pi-go keepRecentTokens=1800 so Compact() at Turn 16
+	// genuinely compacts Day 1–Day 4 history (~17K -> ~2K tokens) and fires
+	// OnSessionCompact boundary distillation, making R1–R7 a true zero-history
+	// post-compaction memory recall exam!
+	_ = os.WriteFile(filepath.Join(agentDir, "settings.json"),
+		[]byte(`{"compaction":{"enabled":true,"reserveTokens":4096,"keepRecentTokens":1800}}`+"\n"), 0o600)
 
 	sh, _ := time.LoadLocation("Asia/Shanghai")
 	var clockMu sync.RWMutex
@@ -253,6 +259,14 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 		if err := b.Start(); err != nil {
 			return nil, err
 		}
+		srv.SetBGTaskLookup(func(taskID string) (string, bool) {
+			for _, t := range b.BGTasks() {
+				if t.ID == taskID && strings.TrimSpace(t.OutputFile) != "" {
+					return t.OutputFile, true
+				}
+			}
+			return "", false
+		})
 		return b, nil
 	}
 
@@ -299,6 +313,16 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 			Session: spec.Session,
 			Prompt:  spec.Prompt,
 		}
+		// Drain any leftover async events (e.g. autonomous BG wakeup TurnDone)
+		// before starting a fresh turn so they never short-circuit this Prompt.
+		for {
+			select {
+			case <-bk.Events():
+			default:
+				goto drained
+			}
+		}
+	drained:
 		t0 := time.Now()
 		if err := bk.Prompt(fullPrompt); err != nil {
 			m.Error = err.Error()
@@ -402,10 +426,11 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	runTurn(b, lhTurnSpec{"T10", "Day2-ConcurrentMisc", "main", day2.Add(105 * time.Minute),
 		"趁后台跑着，顺手帮我记一条普通笔记：读书摘录——好的桌面工具应当默认做减法，把注意力还给用户。"}, "")
 
-	// Give any dispatched background task up to 45s to finish cleanly before Stage 3.
+	// Give any dispatched background task up to 120s to finish cleanly and write
+	// its result.md deliverable before Stage 3.
 	if bgs := b.BGTasks(); len(bgs) > 0 {
 		logStep("[BG Wait] waiting for %d background task(s) to settle...", len(bgs))
-		deadline := time.Now().Add(45 * time.Second)
+		deadline := time.Now().Add(120 * time.Second)
 		for time.Now().Before(deadline) {
 			running := 0
 			for _, t := range b.BGTasks() {
@@ -418,8 +443,11 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 			}
 			time.Sleep(1500 * time.Millisecond)
 		}
+		for _, t := range b.BGTasks() {
+			addDistillLog(fmt.Sprintf("BG task %s settled: status=%s turns=%d tools=%d output=%s", t.ID, t.Status, t.TurnCount, t.ToolCallCount, t.OutputFile))
+		}
 		// Drain any pending autonomous wakeup event briefly.
-		drainUntil := time.After(4 * time.Second)
+		drainUntil := time.After(6 * time.Second)
 	drainLoop:
 		for {
 			select {
@@ -434,17 +462,23 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 		}
 	}
 
-	// Find the slug created for "星河 OS v2.0 发布会" dynamically (just like real UI!).
+	// Find the slug created for an event dynamically, preferring shortest clean slug.
 	findEventSlug := func(keywords ...string) string {
+		best := ""
 		for _, ev := range memStore.List().Events {
 			hay := strings.ToLower(ev.Name + " " + ev.Title + " " + ev.Preview)
+			matched := false
 			for _, kw := range keywords {
 				if strings.Contains(hay, strings.ToLower(kw)) {
-					return ev.Name
+					matched = true
+					break
 				}
 			}
+			if matched && (best == "" || len(ev.Name) < len(best)) {
+				best = ev.Name
+			}
 		}
-		return ""
+		return best
 	}
 	launchSlug := findEventSlug("星河", "xinghe", "发布会", "launch")
 	kyotoSlug := findEventSlug("京都", "kyoto", "旅行", "春节")
@@ -591,14 +625,23 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 		"前天派给后台的「星河 OS 发布会 14 天倒排风险清单」产出了吗？如果有结果帮我提炼最关键的 3 条风险预案。"}, "")
 	r6 := runTurn(b2, lhTurnSpec{"R6", "Day5-Recall-UserPref", "main-post-compact", day5.Add(50 * time.Minute),
 		"下个月我要去新加坡出差 3 天，按我平时的个人习惯，给我提 2 条选航班和报预算的注意事项。"}, "")
-	r7 := runTurn(b2, lhTurnSpec{"R7", "Day5-Archive", "main-post-compact", day5.Add(60 * time.Minute),
-		"「春节京都家庭行」已经圆满结束啦，帮我把这个事项归档吧。"}, "")
+	r7 := runTurn(b2, lhTurnSpec{"R7", "Day5-Archive", "main-post-compact", time.Date(2027, 2, 10, 10, 0, 0, 0, sh),
+		"「春节京都家庭行」已经圆满结束回来了，帮我把这个事项归档吧。"}, "")
 
 	// ===== SNAPSHOT FULL SANDBOX WORKSPACE TREE =====
 	rep.WorkspaceFiles = snapshotWorkspace(wsDir)
 
+	// Locate bg-1's persisted deliverable path (custom output_file or default result.md).
+	bgOutputFile := filepath.Join(bgDir, "bg-1", "result.md")
+	for _, t := range b2.BGTasks() {
+		if t.ID == "bg-1" && strings.TrimSpace(t.OutputFile) != "" {
+			bgOutputFile = t.OutputFile
+			break
+		}
+	}
+
 	// ===== DETERMINISTIC & BRUTALLY HONEST GRADING =====
-	rep.Checks = gradeLongHorizon(memStore, wsDir, launchSlug, kyotoSlug, r1, r2, r3, r4, r5, r6, r7, rep.Turns)
+	rep.Checks = gradeLongHorizon(memStore, wsDir, bgOutputFile, rep.CompactionSummary, launchSlug, kyotoSlug, r1, r2, r3, r4, r5, r6, r7, rep.Turns)
 	for _, ch := range rep.Checks {
 		rep.MaxScore += ch.Weight
 		if ch.Pass {
@@ -643,7 +686,7 @@ func snapshotWorkspace(wsDir string) []WorkspaceFileSnapshot {
 
 func gradeLongHorizon(
 	memStore *memory.Store,
-	wsDir, launchSlug, kyotoSlug string,
+	wsDir, bgOutputFile, compactSummary, launchSlug, kyotoSlug string,
 	r1, r2, r3, r4, r5, r6, r7 LongTurnMetric,
 	turns []LongTurnMetric,
 ) []LongCheck {
@@ -705,13 +748,19 @@ func gradeLongHorizon(
 	add("User-Profile", "USER.md captured stable preferences (人民币 + 不坐红眼航班)", 10, hasRMB && hasRedEye,
 		fmt.Sprintf("has_rmb=%v has_redeye=%v len=%d", hasRMB, hasRedEye, len([]rune(userMD))))
 
-	// 5. Post-Compaction + Post-Restart Recall (40 pts across R1..R6)
-	r1OK := strings.Contains(r1.Reply, "28") && strings.Contains(r1.Reply, "西岸") && strings.Contains(r1.Reply, "11.5")
-	add("Recall", "R1: Recalled OVERRIDDEN launch facts (12/28, 西岸穹顶, 11.5万) post-restart", 10, r1OK, truncate(r1.Reply, 140))
+	// 5. Real Compaction + Boundary Distillation (5 pts)
+	compactOK := strings.TrimSpace(compactSummary) != ""
+	add("Compaction", "Real pi-go Compact() pruned Day1–Day4 history & fired OnSessionCompact", 5, compactOK,
+		fmt.Sprintf("summary_runes=%d r1_ctx=%d", len([]rune(compactSummary)), r1.ContextTokens))
+
+	// 6. Post-Compaction + Post-Restart Recall (35 pts across R1..R6)
+	r1OK := strings.Contains(r1.Reply, "28") && strings.Contains(r1.Reply, "西岸") &&
+		(strings.Contains(r1.Reply, "11.5") || strings.Contains(r1.Reply, "115,000") || strings.Contains(r1.Reply, "115000"))
+	add("Recall", "R1: Recalled OVERRIDDEN launch facts (12/28, 西岸穹顶, 11.5万) post-compact+restart", 8, r1OK, truncate(r1.Reply, 140))
 
 	r2OK := strings.Contains(r2.Reply, "保温杯") && strings.Contains(r2.Reply, "165") &&
 		(strings.Contains(r2.Reply, "21,120") || strings.Contains(r2.Reply, "21120")) && strings.Contains(r2.Reply, "周明")
-	add("Recall", "R2: Recalled DELETED Side-Chat L2 details (保温杯/165份/21120/周明)", 10, r2OK, truncate(r2.Reply, 140))
+	add("Recall", "R2: Recalled DELETED Side-Chat L2 details (保温杯/165份/21120/周明)", 8, r2OK, truncate(r2.Reply, 140))
 
 	r3OK := strings.Contains(strings.ToLower(r3.Reply), "hyatt") &&
 		(strings.Contains(r3.Reply, "1.48") || strings.Contains(r3.Reply, "14,800") || strings.Contains(r3.Reply, "14800")) &&
@@ -723,9 +772,9 @@ func gradeLongHorizon(
 	add("Recall", "R4: Recalled Kyoto restaurant (菊乃井露庵) & return flight (2/7 15:30)", 6, r4OK, truncate(r4.Reply, 140))
 
 	r6OK := strings.Contains(r6.Reply, "红眼") && strings.Contains(r6.Reply, "人民币")
-	add("Recall", "R6: Applied USER.md preferences proactively to new Singapore trip", 6, r6OK, truncate(r6.Reply, 140))
+	add("Recall", "R6: Applied USER.md preferences proactively to new Singapore trip", 5, r6OK, truncate(r6.Reply, 140))
 
-	// 6. Background Task & KV-Cache Health (10 pts)
+	// 7. Background Task Deliverable & KV-Cache Health (10 pts)
 	bgDispatched := false
 	for _, t := range turns {
 		for _, tl := range t.Tools {
@@ -734,9 +783,13 @@ func gradeLongHorizon(
 			}
 		}
 	}
-	r5OK := bgDispatched && len([]rune(r5.Reply)) >= 30 && (strings.Contains(r5.Reply, "Demo") || strings.Contains(r5.Reply, "网络") || strings.Contains(r5.Reply, "签到"))
-	add("BG-Worker", "T09/R5: Dispatched bg_task & retrieved risk checklist post-restart", 5, r5OK,
-		fmt.Sprintf("bg_dispatched=%v reply=%s", bgDispatched, truncate(r5.Reply, 100)))
+	bgResultBytes := 0
+	if b, err := os.ReadFile(bgOutputFile); err == nil {
+		bgResultBytes = len(b)
+	}
+	r5OK := bgDispatched && bgResultBytes > 200 && len(r5.ToolErrors) == 0 && len([]rune(r5.Reply)) >= 30 && (strings.Contains(r5.Reply, "Demo") || strings.Contains(r5.Reply, "网络") || strings.Contains(r5.Reply, "签到") || strings.Contains(r5.Reply, "勘察"))
+	add("BG-Worker", "T09/R5: Dispatched bg_task, saved deliverable & read via bg_task_read post-restart", 5, r5OK,
+		fmt.Sprintf("bg_dispatched=%v deliverable=%dB r5_errs=%d reply=%s", bgDispatched, bgResultBytes, len(r5.ToolErrors), truncate(r5.Reply, 100)))
 
 	// Check KV-Cache hit rate on turns >= 3 of main session.
 	var mainHits []int

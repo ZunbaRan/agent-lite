@@ -69,3 +69,32 @@ func TestEvalErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchMathAndZoneDiff(t *testing.T) {
+	now := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+
+	a, ok := Ask("150*128 = ?; 150*95 = ?; 150*(128-95) = ?", now)
+	if !ok || a.Text != "19,200; 14,250; 4,950" {
+		t.Fatalf("batch math failed: ok=%v got=%+v", ok, a)
+	}
+
+	z1, ok := Ask("current time difference between Asia/Shanghai and Asia/Tokyo in hours", now)
+	if !ok || z1.Kind != Zone || z1.Copy != "-1h" {
+		t.Fatalf("IANA zone diff failed: ok=%v got=%+v", ok, z1)
+	}
+
+	z2, ok := Ask("东京比北京快几小时？", now)
+	if !ok || z2.Kind != Zone || z2.Copy != "+1h" {
+		t.Fatalf("Chinese zone diff failed: ok=%v got=%+v", ok, z2)
+	}
+
+	z3, ok := Ask("东京时间比北京时间快几小时（Asia/Tokyo vs Asia/Shanghai）", now)
+	if !ok || z3.Kind != Zone || z3.Copy != "+1h" {
+		t.Fatalf("Chinese zone diff with parens failed: ok=%v got=%+v", ok, z3)
+	}
+
+	z4, ok := Ask("TIME Tokyo in Beijing", now)
+	if !ok || z4.Kind != Zone || z4.Copy != "+1h" {
+		t.Fatalf("TIME city in city failed: ok=%v got=%+v", ok, z4)
+	}
+}

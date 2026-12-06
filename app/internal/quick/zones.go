@@ -55,18 +55,43 @@ func init() {
 }
 
 func findCity(s string) (zone string, ok bool) {
-	s = strings.TrimSpace(strings.ToLower(s))
-	s = strings.TrimSuffix(s, " time")
-	s = strings.TrimSuffix(s, "时间")
-	z, ok := cities[s]
-	return z, ok
+	orig := strings.TrimSpace(s)
+	low := strings.ToLower(orig)
+	low = strings.TrimSuffix(low, " time")
+	low = strings.TrimSuffix(low, "时间")
+	if z, ok := cities[low]; ok {
+		return z, true
+	}
+	// Accept canonical IANA time zone IDs directly (e.g. "Asia/Tokyo", "America/New_York").
+	if strings.Contains(orig, "/") {
+		if _, err := time.LoadLocation(orig); err == nil {
+			return orig, true
+		}
+	}
+	return "", false
+}
+
+func zoneDisplayName(zone string) string {
+	if n, ok := cityName[zone]; ok && n != "" {
+		return n
+	}
+	if i := strings.LastIndexByte(zone, '/'); i >= 0 && i+1 < len(zone) {
+		return strings.ReplaceAll(zone[i+1:], "_", " ")
+	}
+	return zone
 }
 
 var (
 	// "3pm Tokyo in Beijing", "15:00 london to new york", "9am PST in Beijing"
-	reZoneConv = regexp.MustCompile(`(?i)^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([a-z .ãé]+?)\s+(?:in|to|=)\s+([a-z .ãé]+?)\s*$`)
+	reZoneConv = regexp.MustCompile(`(?i)^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([a-z0-9_/. ãé-]+?)\s+(?:in|to|=)\s+([a-z0-9_/. ãé-]+?)\s*$`)
+	// "time difference between Asia/Shanghai and Asia/Tokyo in hours"
+	reZoneDiff = regexp.MustCompile(`(?i)^\s*(?:current\s+)?time\s+diff(?:erence)?\s+(?:between\s+)?([a-z0-9_/. ãé-]+?)\s+(?:and|vs\.?|to)\s+([a-z0-9_/. ãé-]+?)(?:\s+in\s+hours?)?\s*$`)
+	// "TIME Tokyo in Beijing" (current time in city A compared with city B)
+	reZoneRel = regexp.MustCompile(`(?i)^\s*time\s+([a-z0-9_/. ãé-]+?)\s+(?:in|to|vs\.?)\s+([a-z0-9_/. ãé-]+?)\s*$`)
+	// "东京比北京快几小时", "东京时间比北京时间快几小时（Asia/Tokyo vs Asia/Shanghai）", "北京和东京时差"
+	reZoneDiffZh = regexp.MustCompile(`^\s*(\p{Han}+?)(?:时间)?(?:比|和|与)(\p{Han}+?)(?:时间)?(?:快几小时|慢几小时|快多少|慢多少|时差多少?|相差几小时|差几小时)(?:[（(][^）)]*[）)])?\s*$`)
 	// "time in London", "London time", "now in Tokyo", "what time is it in Paris"
-	reZoneNow = regexp.MustCompile(`(?i)^\s*(?:what\s+time\s+is\s+it\s+in|(?:the\s+)?time\s+in|now\s+in)\s+([a-z .ãé]+?)\s*$|^\s*([a-z .ãé]+?)\s+time(?:\s+now)?\s*$`)
+	reZoneNow = regexp.MustCompile(`(?i)^\s*(?:what\s+time\s+is\s+it\s+in|(?:the\s+)?time\s+in|now\s+in)\s+([a-z0-9_/. ãé-]+?)\s*$|^\s*([a-z0-9_/. ãé-]+?)\s+time(?:\s+now)?\s*$`)
 	// "伦敦现在几点", "东京时间", "纽约几点了"
 	reZoneNowZh = regexp.MustCompile(`^\s*(\p{Han}+?)(?:现在)?(?:几点了?|时间|的时间)\s*$`)
 	// "东京下午3点是北京几点", "北京时间15点是伦敦几点"
@@ -115,6 +140,27 @@ func askZone(q string, now time.Time) (Answer, bool) {
 		}
 		return convertZone(h, min, fromZ, toZ, now)
 	}
+	if m := reZoneDiff.FindStringSubmatch(q); m != nil {
+		z1, ok1 := findCity(m[1])
+		z2, ok2 := findCity(m[2])
+		if ok1 && ok2 {
+			return diffZones(z1, z2, now)
+		}
+	}
+	if m := reZoneRel.FindStringSubmatch(q); m != nil {
+		z1, ok1 := findCity(m[1])
+		z2, ok2 := findCity(m[2])
+		if ok1 && ok2 {
+			return diffZones(z1, z2, now)
+		}
+	}
+	if m := reZoneDiffZh.FindStringSubmatch(q); m != nil {
+		z1, ok1 := findCity(m[1])
+		z2, ok2 := findCity(m[2])
+		if ok1 && ok2 {
+			return diffZones(z1, z2, now)
+		}
+	}
 	if m := reZoneNow.FindStringSubmatch(q); m != nil {
 		name := m[1]
 		if name == "" {
@@ -142,7 +188,34 @@ func nowIn(zone string, now time.Time) (Answer, bool) {
 	if d := dayOffset(t, now); d != "" {
 		day = " (" + d + ")"
 	}
-	return Answer{Kind: Zone, Text: fmt.Sprintf("%s in %s%s", t.Format("15:04 Mon"), cityName[zone], day), Copy: t.Format("15:04")}, true
+	return Answer{Kind: Zone, Text: fmt.Sprintf("%s in %s%s", t.Format("15:04 Mon"), zoneDisplayName(zone), day), Copy: t.Format("15:04")}, true
+}
+
+func diffZones(zoneA, zoneB string, now time.Time) (Answer, bool) {
+	locA, err1 := time.LoadLocation(zoneA)
+	locB, err2 := time.LoadLocation(zoneB)
+	if err1 != nil || err2 != nil {
+		return Answer{}, false
+	}
+	_, offA := now.In(locA).Zone()
+	_, offB := now.In(locB).Zone()
+	diffH := float64(offA-offB) / 3600.0
+	nameA, nameB := zoneDisplayName(zoneA), zoneDisplayName(zoneB)
+	var txt, cp string
+	switch {
+	case diffH == 0:
+		txt = fmt.Sprintf("%s and %s have the same time (0h difference)", nameA, nameB)
+		cp = "0h"
+	case diffH > 0:
+		hStr := FormatNumber(diffH)
+		txt = fmt.Sprintf("%s is %sh ahead of %s", nameA, hStr, nameB)
+		cp = "+" + hStr + "h"
+	default:
+		hStr := FormatNumber(-diffH)
+		txt = fmt.Sprintf("%s is %sh behind %s", nameA, hStr, nameB)
+		cp = "-" + hStr + "h"
+	}
+	return Answer{Kind: Zone, Text: txt, Copy: cp}, true
 }
 
 func convertZone(h, min int, fromZ, toZ string, now time.Time) (Answer, bool) {
@@ -162,7 +235,7 @@ func convertZone(h, min int, fromZ, toZ string, now time.Time) (Answer, bool) {
 		day = " (" + d + ")"
 	}
 	return Answer{Kind: Zone,
-		Text: fmt.Sprintf("%s %s = %s %s%s", src.Format("15:04"), cityName[fromZ], dst.Format("15:04"), cityName[toZ], day),
+		Text: fmt.Sprintf("%s %s = %s %s%s", src.Format("15:04"), zoneDisplayName(fromZ), dst.Format("15:04"), zoneDisplayName(toZ), day),
 		Copy: dst.Format("15:04")}, true
 }
 

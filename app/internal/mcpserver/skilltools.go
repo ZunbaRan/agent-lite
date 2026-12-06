@@ -81,7 +81,7 @@ func (s *Server) addSkillTools() {
 			return fail("%s", sb.String())
 		})
 
-	addUI(s, "bg_task_read", "Read result.md from a completed background task.",
+	addUI(s, "bg_task_read", "Read the output deliverable file from a completed background task.",
 		func(_ context.Context, in struct {
 			TaskID string `json:"task_id" jsonschema:"task ID (e.g. bg-1)"`
 		}) (*Result, any, error) {
@@ -89,20 +89,45 @@ func (s *Server) addSkillTools() {
 			if !validBGTaskID.MatchString(id) {
 				return fail("invalid task_id %q (expected bg-<number>, e.g. bg-1)", id)
 			}
-			if s.bgArtifactDir == "" {
+			var candidates []string
+			if s.bgTaskLookup != nil {
+				if outPath, ok := s.bgTaskLookup(id); ok {
+					outPath = filepath.Clean(strings.TrimSpace(outPath))
+					if filepath.IsAbs(outPath) {
+						candidates = append(candidates, outPath)
+					}
+				}
+			}
+			if s.bgArtifactDir != "" {
+				candidates = append(candidates, filepath.Join(s.bgArtifactDir, id, "result.md"))
+			}
+			if len(candidates) == 0 {
 				return fail("background task artifact directory is not configured")
 			}
-			p := filepath.Join(s.bgArtifactDir, id, "result.md")
-			b, err := os.ReadFile(p)
-			if err != nil {
-				return fail("could not read background task %s output: %v", id, err)
+			var (
+				b       []byte
+				readErr error
+				used    string
+			)
+			for _, p := range candidates {
+				data, err := os.ReadFile(p)
+				if err == nil {
+					b = data
+					used = p
+					readErr = nil
+					break
+				}
+				readErr = err
+			}
+			if readErr != nil {
+				return fail("could not read background task %s output: %v", id, readErr)
 			}
 			const maxRunes = 12000
 			txt := string(b)
 			if r := []rune(txt); len(r) > maxRunes {
 				txt = string(r[:maxRunes]) + "\n…(truncated)"
 			}
-			return textResult(txt, map[string]any{"task_id": id, "bytes": len(b)})
+			return textResult(txt, map[string]any{"task_id": id, "path": used, "bytes": len(b)})
 		})
 }
 

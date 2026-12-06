@@ -28,13 +28,55 @@ type Answer struct {
 }
 
 // Answer tries every parser in turn. now is the current time and loc the
-// user's zone.
+// user's zone. Semicolon-separated batch expressions (e.g. "150*128 = ?; 150*95 = ?")
+// are evaluated left-to-right and returned together.
 func Ask(q string, now time.Time) (Answer, bool) {
+	q = strings.TrimSpace(q)
+	if q == "" || len([]rune(q)) > 200 {
+		return Answer{}, false
+	}
+	if strings.ContainsAny(q, ";；") {
+		rawParts := strings.FieldsFunc(q, func(r rune) bool { return r == ';' || r == '；' })
+		var parts []string
+		for _, p := range rawParts {
+			if p = strings.TrimSpace(p); p != "" {
+				parts = append(parts, p)
+			}
+		}
+		if len(parts) >= 2 && len(parts) <= 8 {
+			var texts, copies []string
+			var kind Kind
+			allOK := true
+			for i, p := range parts {
+				a, ok := askSingle(p, now)
+				if !ok {
+					allOK = false
+					break
+				}
+				if i == 0 {
+					kind = a.Kind
+				}
+				texts = append(texts, a.Text)
+				copies = append(copies, a.Copy)
+			}
+			if allOK {
+				return Answer{
+					Kind: kind,
+					Text: strings.Join(texts, "; "),
+					Copy: strings.Join(copies, "; "),
+				}, true
+			}
+		}
+	}
+	return askSingle(q, now)
+}
+
+func askSingle(q string, now time.Time) (Answer, bool) {
 	q = strings.TrimSpace(q)
 	if q == "" || len([]rune(q)) > 120 {
 		return Answer{}, false
 	}
-	q = strings.TrimRight(q, "?？=")
+	q = strings.TrimRight(q, " \t?？=")
 	q = strings.TrimSpace(q)
 	for _, f := range []func(string, time.Time) (Answer, bool){askZone, askDate, askUnit, askMath} {
 		if a, ok := f(q, now); ok {

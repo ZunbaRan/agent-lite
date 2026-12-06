@@ -216,3 +216,49 @@ func TestApplyDistillPlanGuardrails(t *testing.T) {
 		t.Errorf("lightly-rephrased duplicate L2 summary should be deduplicated:\n%s", notesFinal)
 	}
 }
+
+func TestSlugHygieneAndOverviewLineCap(t *testing.T) {
+	st := Open(t.TempDir())
+
+	// 1. Truncation to 48 runes must never leave a dangling trailing hyphen.
+	sl := SanitizeSlug("/var/folders/19/k4c21tcd5gn762c2tbny9wh40000gn/T/bg-1/result.md")
+	if strings.HasSuffix(sl, "-") || strings.HasPrefix(sl, "-") {
+		t.Fatalf("SanitizeSlug left dangling hyphen: %q", sl)
+	}
+
+	// 2. Path-like event names must be rejected cleanly (preventing bg worker path pollution).
+	for _, bad := range []string{
+		"/var/folders/19/foo/result.md",
+		"deliverables/xinghe-risk",
+		"../escape",
+		`C:\temp\report`,
+	} {
+		if _, err := st.Write("event", bad, "# Bad"); err == nil {
+			t.Errorf("Write(event, %q) should have rejected path-like slug", bad)
+		}
+		if _, err := st.Append("event", bad, "- note"); err == nil {
+			t.Errorf("Append(event, %q) should have rejected path-like slug", bad)
+		}
+	}
+
+	// 3. Single-segment "<slug>/notes" shortcut must continue working.
+	if _, err := st.Append("event", "launch-demo/notes", "- confirmed"); err != nil {
+		t.Fatalf("Append(event, launch-demo/notes) failed: %v", err)
+	}
+
+	// 4. OVERVIEW.md > 60 lines and USER.md > 40 lines must be rejected.
+	var bigOV strings.Builder
+	for i := 0; i < MaxOverviewLines+5; i++ {
+		bigOV.WriteString("- line\n")
+	}
+	if _, err := st.Write("event", "launch-demo", bigOV.String()); err == nil {
+		t.Errorf("Write(event) should reject OVERVIEW.md > %d lines", MaxOverviewLines)
+	}
+	var bigUser strings.Builder
+	for i := 0; i < MaxUserLines+5; i++ {
+		bigUser.WriteString("- pref\n")
+	}
+	if _, err := st.Write("user", "", bigUser.String()); err == nil {
+		t.Errorf("Write(user) should reject USER.md > %d lines", MaxUserLines)
+	}
+}

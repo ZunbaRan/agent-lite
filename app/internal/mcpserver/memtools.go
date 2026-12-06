@@ -27,8 +27,7 @@ type memoryToolIn struct {
 }
 
 func (s *Server) addMemoryTools() {
-	desc := "Workspace memory L0/L1/L2 (action=list|read|write|append|search|archive; scope=user|event|daily)."
-	addRawOn(s, "memory", desc, memoryToolSchema, func(_ context.Context, raw json.RawMessage) (*Result, error) {
+	handler := func(ctx context.Context, raw json.RawMessage) (*Result, error) {
 		if s.memStore == nil {
 			res, _, _ := fail("workspace memory store is not configured")
 			return res, nil
@@ -41,6 +40,10 @@ func (s *Server) addMemoryTools() {
 			}
 		}
 		action := strings.ToLower(strings.TrimSpace(in.Action))
+		if isBGWorker(ctx) && (action == "write" || action == "append" || action == "archive") {
+			res, _, _ := fail("background workers have read-only access to workspace memory (action=%q is blocked); return your complete report directly in your final assistant response so it is automatically saved to your task's result.md deliverable", action)
+			return res, nil
+		}
 		switch action {
 		case "list":
 			sum := s.memStore.List()
@@ -163,5 +166,12 @@ func (s *Server) addMemoryTools() {
 			res, _, _ := fail("action must be list, read, write, append, search, or archive; got %q", in.Action)
 			return res, nil
 		}
-	}, s.srv, s.coreSrv, s.workerSrv)
+	}
+	// Background workers get read-only memory access so they can read event/user
+	// context without polluting events/ or trying to write deliverables into memory.
+	workerDesc := "Workspace memory (read-only in background worker: action=list|read|search; put your complete report directly in your final response to auto-save result.md)."
+	addWorkerRaw(s, "memory", workerDesc, memoryToolSchema, handler)
+	// Foreground CoreMCP keeps the exact compact description (0 extra bytes).
+	desc := "Workspace memory L0/L1/L2 (action=list|read|write|append|search|archive; scope=user|event|daily)."
+	addRawOn(s, "memory", desc, memoryToolSchema, handler, s.srv, s.coreSrv)
 }

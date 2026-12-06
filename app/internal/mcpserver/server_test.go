@@ -18,6 +18,7 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/memory"
 	"agentlite/internal/store"
 )
 
@@ -462,6 +463,22 @@ func TestWorkerMCPSandboxAndBGTaskRead(t *testing.T) {
 		t.Errorf("expected 0 foreground UI cards from worker write, got %d", len(ui.cards))
 	}
 
+	// Worker memory access must be strictly read-only (blocks event pollution).
+	ms := memory.Open(t.TempDir())
+	s.SetMemoryStore(ms)
+	if _, err := ms.Write("event", "launch", "# Launch\n- Date: 12/28"); err != nil {
+		t.Fatal(err)
+	}
+	if txt, isErr := call(t, wcs, "memory", map[string]any{"action": "read", "scope": "event", "name": "launch"}); isErr || !strings.Contains(txt, "12/28") {
+		t.Fatalf("worker memory read should succeed: isErr=%v txt=%q", isErr, txt)
+	}
+	for _, act := range []string{"write", "append", "archive"} {
+		txt, isErr := call(t, wcs, "memory", map[string]any{"action": act, "scope": "event", "name": "rogue", "content": "# Rogue"})
+		if !isErr || !strings.Contains(txt, "read-only") {
+			t.Errorf("worker memory %s should be blocked read-only; got isErr=%v txt=%q", act, isErr, txt)
+		}
+	}
+
 	// 2. bg_task_read on CoreMCP must read valid deliverables and block path traversal.
 	coreCT, coreST := mcp.NewInMemoryTransports()
 	if _, err := s.CoreMCP().Connect(ctx, coreST, nil); err != nil {
@@ -485,6 +502,19 @@ func TestWorkerMCPSandboxAndBGTaskRead(t *testing.T) {
 	txt, isErr := call(t, mcs, "bg_task_read", map[string]any{"task_id": "bg-1"})
 	if isErr || !strings.Contains(txt, "Deep Report") {
 		t.Fatalf("bg_task_read(bg-1) unexpected: isErr=%v txt=%q", isErr, txt)
+	}
+	// Custom output_file registered via SetBGTaskLookup must also resolve cleanly!
+	customOut := filepath.Join(t.TempDir(), "deliverables", "custom-report.md")
+	_ = os.MkdirAll(filepath.Dir(customOut), 0o700)
+	_ = os.WriteFile(customOut, []byte("# Custom Deliverable\n\nVerified custom output_file."), 0o600)
+	s.SetBGTaskLookup(func(taskID string) (string, bool) {
+		if taskID == "bg-2" {
+			return customOut, true
+		}
+		return "", false
+	})
+	if txt2, isErr2 := call(t, mcs, "bg_task_read", map[string]any{"task_id": "bg-2"}); isErr2 || !strings.Contains(txt2, "Custom Deliverable") {
+		t.Fatalf("bg_task_read(bg-2) custom output_file failed: isErr=%v txt=%q", isErr2, txt2)
 	}
 	for _, bad := range []string{"../secret", "bg-1/../../etc/passwd", "arbitrary", ""} {
 		_, isErr = call(t, mcs, "bg_task_read", map[string]any{"task_id": bad})

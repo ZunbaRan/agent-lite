@@ -82,6 +82,8 @@ type LongHorizonReport struct {
 	TotalCacheRead    int                     `json:"total_cache_read"`
 	TotalOutputTokens int                     `json:"total_output_tokens"`
 	OverallCachePct   int                     `json:"overall_cache_pct"`
+	SteadyCachePct    int                     `json:"steady_cache_pct"`
+	PrefixMutations   int                     `json:"prefix_mutations"`
 	TotalCostUSD      float64                 `json:"total_cost_usd"`
 	CompactionSummary string                  `json:"compaction_summary"`
 	DistillEvents     []string                `json:"distill_events"`
@@ -276,11 +278,14 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 		return rep
 	}
 
-	// Track cumulative stats across backend lifetimes (including restart & side chats).
 	var totalIn, totalCache, totalOut int
 	var totalCost float64
 	lastSnapIn, lastSnapCache, lastSnapOut := 0, 0, 0
 	lastSnapCost := 0.0
+	syncSessionBaseline := func(bk *pigo.Backend) {
+		u := bk.SessionStats()
+		lastSnapIn, lastSnapCache, lastSnapOut, lastSnapCost = u.Input, u.CacheRead, u.Output, u.Cost
+	}
 	absorbSessionStats := func(bk *pigo.Backend, resetBaseline bool) (dIn, dCache, dOut, ctxTok int) {
 		u := bk.SessionStats()
 		dIn = max(0, u.Input-lastSnapIn)
@@ -574,7 +579,7 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	if _, err := b.SwitchSession(mainSessionFile); err != nil {
 		addDistillLog("SwitchSession(main) err: " + err.Error())
 	}
-	lastSnapIn, lastSnapCache, lastSnapOut, lastSnapCost = 0, 0, 0, 0
+	syncSessionBaseline(b)
 
 	runTurn(b, lhTurnSpec{"T15", "Day4-KyotoUpdate", "main", day4.Add(2 * time.Hour),
 		"回到主聊，京都行再更新两个已确认的安排并存进记忆：2 月 4 日中午已经订好「菊乃井 露庵」怀石料理（已提前备注无生虾），返程定在 2 月 7 日下午 15:30 关西直飞上海浦东。"}, "")
@@ -593,6 +598,7 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	// Simulate full process RESTART: close backend, rebuild SYSTEM.md (picking up updated USER.md!),
 	// boot brand-new pi-go Runtime, and reopen mainSessionFile!
 	absorbSessionStats(b, true)
+	preRestartMutations := b.PrefixMutations()
 	_ = b.Close()
 	logStep("[Restart] booting fresh pi-go runtime with updated static USER.md + persisted main session...")
 	b2, err := newBackend(true)
@@ -604,7 +610,7 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	if _, err := b2.SwitchSession(mainSessionFile); err != nil {
 		addDistillLog("Restart SwitchSession error: " + err.Error())
 	}
-	lastSnapIn, lastSnapCache, lastSnapOut, lastSnapCost = 0, 0, 0, 0
+	syncSessionBaseline(b2)
 
 	// Post-compaction one-shot L0 INDEX injection (exact Shell.chatScopePrefix behavior!).
 	postCompactPrefix := "[session_lang: zh] 本次会话默认全程使用简体中文回复。\n[chat_scope: main]\n"
@@ -640,8 +646,10 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 		}
 	}
 
+	rep.PrefixMutations = preRestartMutations + b2.PrefixMutations()
+
 	// ===== DETERMINISTIC & BRUTALLY HONEST GRADING =====
-	rep.Checks = gradeLongHorizon(memStore, wsDir, bgOutputFile, rep.CompactionSummary, launchSlug, kyotoSlug, r1, r2, r3, r4, r5, r6, r7, rep.Turns)
+	rep.Checks = gradeLongHorizon(memStore, wsDir, bgOutputFile, rep.CompactionSummary, rep.PrefixMutations, launchSlug, kyotoSlug, r1, r2, r3, r4, r5, r6, r7, rep.Turns)
 	for _, ch := range rep.Checks {
 		rep.MaxScore += ch.Weight
 		if ch.Pass {
@@ -655,6 +663,17 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	rep.TotalCostUSD = totalCost
 	if denom := totalIn + totalCache; denom > 0 {
 		rep.OverallCachePct = (totalCache*100 + denom/2) / denom
+	}
+	// Compute steady-state weighted KV-Cache hit rate across ongoing Main Chat turns (excl. T01 cold start & R1 post-restart).
+	steadyIn, steadyCache := 0, 0
+	for _, t := range rep.Turns {
+		if (t.Session == "main" || t.Session == "main-post-compact") && t.ID != "T01" && t.ID != "R1" {
+			steadyIn += t.InputTokens
+			steadyCache += t.CacheRead
+		}
+	}
+	if d := steadyIn + steadyCache; d > 0 {
+		rep.SteadyCachePct = (steadyCache*100 + d/2) / d
 	}
 	rep.DurationSecs = time.Since(tStart).Seconds()
 	return rep
@@ -686,7 +705,9 @@ func snapshotWorkspace(wsDir string) []WorkspaceFileSnapshot {
 
 func gradeLongHorizon(
 	memStore *memory.Store,
-	wsDir, bgOutputFile, compactSummary, launchSlug, kyotoSlug string,
+	wsDir, bgOutputFile, compactSummary string,
+	prefixMutations int,
+	launchSlug, kyotoSlug string,
 	r1, r2, r3, r4, r5, r6, r7 LongTurnMetric,
 	turns []LongTurnMetric,
 ) []LongCheck {
@@ -791,22 +812,22 @@ func gradeLongHorizon(
 	add("BG-Worker", "T09/R5: Dispatched bg_task, saved deliverable & read via bg_task_read post-restart", 5, r5OK,
 		fmt.Sprintf("bg_dispatched=%v deliverable=%dB r5_errs=%d reply=%s", bgDispatched, bgResultBytes, len(r5.ToolErrors), truncate(r5.Reply, 100)))
 
-	// Check KV-Cache hit rate on turns >= 3 of main session.
+	// Check weighted KV-Cache hit rate across ongoing Main Chat turns + zero prefix mutations!
+	mainIn, mainCache := 0, 0
 	var mainHits []int
-	for i, t := range turns {
-		if t.Session == "main" && i >= 2 && t.InputTokens+t.CacheRead > 0 {
+	for _, t := range turns {
+		if (t.Session == "main" || t.Session == "main-post-compact") && t.ID != "T01" && t.ID != "R1" && t.InputTokens+t.CacheRead > 0 {
+			mainIn += t.InputTokens
+			mainCache += t.CacheRead
 			mainHits = append(mainHits, t.CacheHitPct)
 		}
 	}
-	avgHit := 0
-	for _, h := range mainHits {
-		avgHit += h
+	weightedMainHit := 0
+	if d := mainIn + mainCache; d > 0 {
+		weightedMainHit = (mainCache*100 + d/2) / d
 	}
-	if len(mainHits) > 0 {
-		avgHit /= len(mainHits)
-	}
-	add("KV-Cache", "Sustained >= 60% prompt KV-Cache hit rate across multi-day Main Chat", 5, avgHit >= 60,
-		fmt.Sprintf("avg_main_cache_hit=%d%% samples=%v", avgHit, mainHits))
+	add("KV-Cache", "Zero mid-session prefix mutations & >= 96% steady Main Chat KV-Cache hit rate", 5, prefixMutations == 0 && weightedMainHit >= 96,
+		fmt.Sprintf("prefix_mutations=%d steady_main_hit=%d%% samples=%v", prefixMutations, weightedMainHit, mainHits))
 
 	return checks
 }
@@ -830,8 +851,8 @@ func RenderLongHorizonMarkdown(rep LongHorizonReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Agent Lite 长周期记忆与后台整理实测报告\n\n")
 	fmt.Fprintf(&b, "> **测试时间**：%s | **模型**：`%s`（Thinking=`%s`） | **总耗时**：`%.1fs`\n", rep.GeneratedAt, rep.Model, rep.Thinking, rep.DurationSecs)
-	fmt.Fprintf(&b, "> **综合得分**：**`%d / %d`** | **总 KV-Cache 命中率**：**`%d%%`** | **Tokens**：`in=%d · cacheR=%d · out=%d` | **费用**：`$%.4f`\n\n",
-		rep.Score, rep.MaxScore, rep.OverallCachePct, rep.TotalInputTokens, rep.TotalCacheRead, rep.TotalOutputTokens, rep.TotalCostUSD)
+	fmt.Fprintf(&b, "> **综合得分**：**`%d / %d`** | **全周期总 KV-Cache**：**`%d%%`** | **主聊稳态 KV-Cache**：**`%d%%`** | **前缀突变**：**`%d`** | **Tokens**：`in=%d · cacheR=%d · out=%d` | **费用**：`$%.4f`\n\n",
+		rep.Score, rep.MaxScore, rep.OverallCachePct, rep.SteadyCachePct, rep.PrefixMutations, rep.TotalInputTokens, rep.TotalCacheRead, rep.TotalOutputTokens, rep.TotalCostUSD)
 
 	b.WriteString("## 一、量化评分体检表\n\n")
 	b.WriteString("| 维度 | 检查项 | 权重 | 结果 | 实测详情 |\n|---|---|---:|:---:|---|\n")

@@ -223,9 +223,14 @@ func (s *Server) runWebSearch(ctx context.Context, apiKey string, in webSearchIn
 		})
 	}
 
-	perItemLimit := 1100
+	// KV-Cache ingress budget gate: keep default web_search snippets concise
+	// (~480 runes/item, <=4200 runes total) so casual lookups don't dump 4K+
+	// uncached tokens into the main chat; pass need_content=true or url for full text.
+	perItemLimit := 480
+	outLimit := 4200
 	if in.NeedContent {
 		perItemLimit = 2400
+		outLimit = maxWebOutputRunes
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Web search results for %q (%d):\n", query, len(parsed.Results))
@@ -270,7 +275,7 @@ func (s *Server) runWebSearch(ctx context.Context, apiKey string, in webSearchIn
 			"date":  shortISODate(r.Date),
 		})
 	}
-	out := truncateRunesWithEllipsis(strings.TrimSpace(sb.String()), maxWebOutputRunes)
+	out := truncateRunesWithEllipsis(strings.TrimSpace(sb.String()), outLimit)
 	meta := map[string]any{
 		"mode":    "search",
 		"query":   query,

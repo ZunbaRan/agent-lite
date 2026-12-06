@@ -606,6 +606,9 @@ func TestBackgroundDelegationConcurrentChatAndWakeup(t *testing.T) {
 	if notes := data.Notes.Recent("Deep Review", 0); len(notes) != 1 {
 		t.Fatalf("expected worker to save note via WorkerMCP, got %+v", notes)
 	}
+	if muts := b.PrefixMutations(); muts != 0 {
+		t.Fatalf("expected 0 mid-session system prompt prefix mutations across bg dispatch + foreground chat + wakeup, got %d", muts)
+	}
 }
 
 // TestLiveDeepSeekEndToEnd runs a real end-to-end check against the official

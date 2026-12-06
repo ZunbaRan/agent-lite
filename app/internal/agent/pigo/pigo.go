@@ -6,11 +6,15 @@ package pigo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -73,9 +77,10 @@ type Config struct {
 type Backend struct {
 	cfg    Config
 	inner  *sdk.Backend
-	bgCtrl *bgworker.Controller
-	bgEnv  map[string]string
-	events chan agent.Event
+	bgCtrl          *bgworker.Controller
+	bgEnv           map[string]string
+	prefixMutations *atomic.Int64
+	events          chan agent.Event
 
 	mu     sync.Mutex
 	closed bool
@@ -162,6 +167,65 @@ func New(cfg Config) *Backend {
 		inlineExts = append(inlineExts, bgExt)
 		bgCtrl = ctrl
 	}
+	// KV-Cache Prefix Freeze Guard (zero pi-go changes required):
+	// 1. Intercepts volatile bgworker "background_tasks" section BEFORE
+	//    pi-go folds it into messages[0] (which would bust the entire DeepSeek
+	//    prefix KV-Cache mid-session!), redirecting it to an append-only
+	//    CustomMessage right before the user prompt whenever it changes.
+	// 2. Computes a deterministic SHA-256 hash of the effective system prompt
+	//    prefix on every turn within a session and counts any unexpected
+	//    mid-session prefix mutation (exposed via Backend.PrefixMutations()).
+	prefixMutations := &atomic.Int64{}
+	{
+		var pfMu sync.Mutex
+		lastBGDigest := ""
+		lastPrefixHash := ""
+		inlineExts = append(inlineExts, extensions.NewExtension("kv-cache-prefix-freeze", func(api extensions.API) error {
+			api.OnSessionSwitch(func(_ extensions.Context, _ extensions.SessionSwitchEvent) error {
+				pfMu.Lock()
+				lastBGDigest = ""
+				lastPrefixHash = ""
+				pfMu.Unlock()
+				return nil
+			})
+			api.OnBeforeAgentStart(func(_ extensions.Context, ev extensions.BeforeAgentStartEvent) (*extensions.BeforeAgentStartResult, error) {
+				var outMsg *extensions.CustomMessage
+				if ev.SystemPromptOptions != nil && len(ev.SystemPromptOptions.CustomSections) > 0 {
+					if bgSec, ok := ev.SystemPromptOptions.CustomSections["background_tasks"]; ok {
+						delete(ev.SystemPromptOptions.CustomSections, "background_tasks")
+						bgSec = strings.TrimSpace(bgSec)
+						pfMu.Lock()
+						changed := bgSec != "" && bgSec != lastBGDigest
+						if changed {
+							lastBGDigest = bgSec
+						}
+						pfMu.Unlock()
+						if changed {
+							outMsg = &extensions.CustomMessage{
+								CustomType: "bg_tasks_digest",
+								Content:    "[background_tasks]\n" + bgSec + "\n[/background_tasks]",
+								Display:    false,
+							}
+						}
+					}
+				}
+				// Verify byte-level immutability of effective system prompt prefix.
+				h := hashSystemPromptDraft(ev.SystemPrompt, ev.SystemPromptOptions)
+				pfMu.Lock()
+				if lastPrefixHash != "" && h != lastPrefixHash {
+					prefixMutations.Add(1)
+					cfg.Logf("pigo: KV-Cache warning: mid-session system prompt prefix mutated (%s -> %s)", lastPrefixHash[:8], h[:8])
+				}
+				lastPrefixHash = h
+				pfMu.Unlock()
+				if outMsg != nil {
+					return &extensions.BeforeAgentStartResult{Message: outMsg}, nil
+				}
+				return nil, nil
+			})
+			return nil
+		}))
+	}
 	if cfg.OnCompact != nil {
 		onCompact := cfg.OnCompact
 		inlineExts = append(inlineExts, extensions.NewExtension("memory-compaction-flush", func(api extensions.API) error {
@@ -216,15 +280,55 @@ func New(cfg Config) *Backend {
 	})
 
 	b := &Backend{
-		cfg:    cfg,
-		inner:  inner,
-		bgCtrl: bgCtrl,
-		bgEnv:  bgEnv,
-		events: make(chan agent.Event, 1024),
-		done:   make(chan struct{}),
+		cfg:             cfg,
+		inner:           inner,
+		bgCtrl:          bgCtrl,
+		bgEnv:           bgEnv,
+		prefixMutations: prefixMutations,
+		events:          make(chan agent.Event, 1024),
+		done:            make(chan struct{}),
 	}
 	go b.pumpEvents()
 	return b
+}
+
+// PrefixMutations returns the number of unexpected mid-session system-prompt
+// prefix mutations detected across turns (healthy steady state is 0).
+func (b *Backend) PrefixMutations() int {
+	if b.prefixMutations == nil {
+		return 0
+	}
+	return int(b.prefixMutations.Load())
+}
+
+func hashSystemPromptDraft(base string, draft *extensions.SystemPromptDraft) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(base))
+	if draft != nil {
+		if draft.ForceSystemPrompt != nil {
+			_, _ = h.Write([]byte("\x00force:"))
+			_, _ = h.Write([]byte(*draft.ForceSystemPrompt))
+		}
+		if draft.AppendSystemPrompt != "" {
+			_, _ = h.Write([]byte("\x00append:"))
+			_, _ = h.Write([]byte(draft.AppendSystemPrompt))
+		}
+		if len(draft.CustomSections) > 0 {
+			keys := make([]string, 0, len(draft.CustomSections))
+			for k := range draft.CustomSections {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			_, _ = h.Write([]byte("\x00sec:"))
+			for _, k := range keys {
+				_, _ = h.Write([]byte(k))
+				_, _ = h.Write([]byte{'='})
+				_, _ = h.Write([]byte(draft.CustomSections[k]))
+				_, _ = h.Write([]byte{0})
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (b *Backend) pumpEvents() {

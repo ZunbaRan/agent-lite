@@ -332,10 +332,36 @@ func TestL0KeyEntitiesAndRichPreview(t *testing.T) {
 	if !strings.Contains(digest, "[父母、京都、关西机场、柏悦酒店]") || !strings.Contains(digest, "三井物产") {
 		t.Errorf("ActiveIndexDigest missing enriched L0 preview:\n%s", digest)
 	}
+	today := time.Now().Format("2006-01-02")
+	if !strings.Contains(digest, "("+today+")") {
+		t.Errorf("ActiveIndexDigest should include updated date (%s) matching INDEX.md:\n%s", today, digest)
+	}
 
 	// 3. Entity-boosted Search cleanly disambiguates two Japan trips by entity clue.
 	hits := st.Search("柏悦酒店 父母", 5)
 	if len(hits) == 0 || hits[0].Name != "kyoto-family-trip" {
 		t.Fatalf("expected kyoto-family-trip ranked #1 for entity query, got %+v", hits)
+	}
+
+	// 4. Full multilingual support: English Entities line + Japanese/Korean/French native slugs.
+	enOV := "# Q4 Board Deck\n\n- Status: drafting\n- Entities: Acme Corp, Tokyo, Sarah Chen\n- Deadline: 2026-12-20\n"
+	if _, err := st.Write("event", "q4-board-deck", enOV); err != nil {
+		t.Fatal(err)
+	}
+	digestEN := st.ActiveIndexDigest(10)
+	if !strings.Contains(digestEN, "[q4-board-deck] Q4 Board Deck") || !strings.Contains(digestEN, "[Acme Corp, Tokyo, Sarah Chen]") {
+		t.Errorf("ActiveIndexDigest missing English title/entities:\n%s", digestEN)
+	}
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"京都 旅行 プラン", "京都-旅行-プラン"},
+		{"서울 출장 계획", "서울-출장-계획"},
+		{"Résumé Été 2026", "résumé-été-2026"},
+	} {
+		if got := SanitizeSlug(tc.in); got != tc.want {
+			t.Errorf("SanitizeSlug(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

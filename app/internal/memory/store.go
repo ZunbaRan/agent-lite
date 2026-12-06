@@ -204,7 +204,7 @@ func (s *Store) migrateLegacyLocked() {
 
 var (
 	secretPattern  = regexp.MustCompile(`(?i)(sk-[a-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
-	slugSafeRe     = regexp.MustCompile(`[^a-zA-Z0-9\p{Han}_-]+`)
+	slugSafeRe     = regexp.MustCompile(`[^\p{L}\p{N}_-]+`)
 	l2HintFooterRe = regexp.MustCompile(`(?m)\n*\(L2 detail notes available:[^\n]*\)\s*$`)
 )
 
@@ -1029,6 +1029,9 @@ func (s *Store) ActiveIndexDigest(maxItems int) string {
 	var lines []string
 	for _, ev := range events {
 		line := fmt.Sprintf("- [%s] %s", ev.Name, ev.Title)
+		if !ev.UpdatedAt.IsZero() {
+			line += " (" + ev.UpdatedAt.Format("2006-01-02") + ")"
+		}
 		if ev.Preview != "" {
 			line += " — " + firstLineShort(ev.Preview, 96)
 		}

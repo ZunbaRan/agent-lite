@@ -329,6 +329,18 @@ func (s *Store) resolvePath(scope, name string) (path string, normScope string, 
 		}
 		return filepath.Join(s.root, "events", sl, "notes.md"), "event_notes", sl, nil
 	case "archive":
+		if strings.HasSuffix(strings.ToLower(name), "/notes") {
+			base := strings.TrimSuffix(name, "/notes")
+			base = strings.TrimSuffix(base, "/NOTES")
+			if err := rejectPathLikeSlug(base); err != nil {
+				return "", "", "", err
+			}
+			sl := SanitizeSlug(base)
+			if sl == "" {
+				return "", "", "", fmt.Errorf("archive name is required")
+			}
+			return filepath.Join(s.root, "archive", sl, "notes.md"), "archive", sl, nil
+		}
 		if err := rejectPathLikeSlug(name); err != nil {
 			return "", "", "", err
 		}
@@ -951,6 +963,18 @@ func (s *Store) Search(query string, limit int) []SearchHit {
 		for _, fn := range names {
 			day := strings.TrimSuffix(fn, ".md")
 			scoreFile("daily", day, "Daily "+day, "L2", filepath.Join(dailyDir, fn), 0)
+		}
+	}
+	// Archived events: searchable on demand (ranked below active events so active topics win).
+	if des, err := os.ReadDir(filepath.Join(s.root, "archive")); err == nil {
+		for _, de := range des {
+			if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+				continue
+			}
+			slug := de.Name()
+			arDir := filepath.Join(s.root, "archive", slug)
+			scoreFile("archive", slug, "", "L1", filepath.Join(arDir, "OVERVIEW.md"), 2)
+			scoreFile("archive", slug+"/notes", slug+" · archived notes", "L2", filepath.Join(arDir, "notes.md"), 0)
 		}
 	}
 

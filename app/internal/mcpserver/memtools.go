@@ -64,6 +64,14 @@ func (s *Server) addMemoryTools() {
 				}
 				fmt.Fprintf(&sb, "\nRecent daily logs (%d total): %s\n", len(sum.Daily), strings.Join(ds, ", "))
 			}
+			if len(sum.Archives) > 0 {
+				n := min(10, len(sum.Archives))
+				var ars []string
+				for _, a := range sum.Archives[:n] {
+					ars = append(ars, fmt.Sprintf("%s (%s)", a.Name, a.Title))
+				}
+				fmt.Fprintf(&sb, "Archived events (%d total, read via scope=\"archive\"): %s\n", len(sum.Archives), strings.Join(ars, ", "))
+			}
 			res, _, _ := textResult(strings.TrimSpace(sb.String()), sum)
 			return res, nil
 

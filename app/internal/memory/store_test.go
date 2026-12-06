@@ -261,4 +261,23 @@ func TestSlugHygieneAndOverviewLineCap(t *testing.T) {
 	if _, err := st.Write("user", "", bigUser.String()); err == nil {
 		t.Errorf("Write(user) should reject USER.md > %d lines", MaxUserLines)
 	}
+
+	// 5. Archived events must still be searchable via Search() and readable via Read("archive", "<slug>/notes").
+	if _, err := st.Write("event", "q3-beta", "# Q3 深圳内测\n- 到场 48 人，花费 32,400 元"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append("event", "q3-beta/notes", "- 反馈：离线唤醒延迟偏高"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ArchiveEvent("q3-beta"); err != nil {
+		t.Fatal(err)
+	}
+	hits := st.Search("深圳内测", 5)
+	if len(hits) == 0 || hits[0].Scope != "archive" || hits[0].Name != "q3-beta" {
+		t.Fatalf("expected archived event in Search hits, got %+v", hits)
+	}
+	arNotes, _, err := st.Read("archive", "q3-beta/notes")
+	if err != nil || !strings.Contains(arNotes, "离线唤醒延迟") {
+		t.Fatalf("expected archived notes readable, got %q err=%v", arNotes, err)
+	}
 }

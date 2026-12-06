@@ -52,6 +52,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--eval-long" {
 		os.Exit(runEvalLongCLI(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--eval-recall" {
+		os.Exit(runEvalRecallCLI(os.Args[2:]))
+	}
 	// Keep resident Go heap tight for a background desktop accessory app.
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(128 << 20)
@@ -682,6 +685,46 @@ func runEvalLongCLI(args []string) int {
 		fmt.Fprintf(os.Stderr, "saved Markdown report -> %s\n", *mdPath)
 	} else {
 		fmt.Println(md)
+	}
+	return 0
+}
+
+func runEvalRecallCLI(args []string) int {
+	fs := flag.NewFlagSet("eval-recall", flag.ContinueOnError)
+	modelFlag := fs.String("model", "deepseek-v4-flash", "DeepSeek model ID")
+	thinkingFlag := fs.String("thinking", "low", "thinking level")
+	outPath := fs.String("out", "", "optional JSON report output path")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	mygo.App.SetName("Agent Lite")
+	key := resolveEvalAPIKey()
+	if key == "" {
+		fmt.Fprintf(os.Stderr, "eval-recall: API key missing\n")
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "=== Agent Lite 4-Topic Cross-Change + Archive Zero-History Recall Stress ===\n")
+	rep := eval.RunRecallStress(context.Background(), eval.LongHorizonOptions{
+		APIKey:              key,
+		ProgressiveSystemMD: systemPrompt,
+		Model:               *modelFlag,
+		Thinking:            *thinkingFlag,
+		ProgressFn: func(msg string) {
+			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().Format("15:04:05"), msg)
+		},
+	})
+	fmt.Fprintf(os.Stderr, "\n=== RECALL STRESS RESULT: %d/%d | hits=%d/%d | mixups=%d | avg_ms=%dms | avg_mem_hops=%.2f | cache=%d%% | $%.4f ===\n",
+		rep.Score, rep.MaxScore, rep.RecallHits, rep.RecallTotal, rep.CrossTopicMixups, rep.AvgRecallMs, rep.AvgMemoryHops, rep.OverallCachePct, rep.TotalCostUSD)
+	for _, ch := range rep.Checks {
+		mark := "FAIL"
+		if ch.Pass {
+			mark = "PASS"
+		}
+		fmt.Fprintf(os.Stderr, "  [%s] (%2d) %-16s %s — %s\n", mark, ch.Weight, ch.Category, ch.Name, ch.Detail)
+	}
+	if *outPath != "" {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		_ = os.WriteFile(*outPath, b, 0o600)
 	}
 	return 0
 }

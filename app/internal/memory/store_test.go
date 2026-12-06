@@ -281,3 +281,61 @@ func TestSlugHygieneAndOverviewLineCap(t *testing.T) {
 		t.Fatalf("expected archived notes readable, got %q err=%v", arNotes, err)
 	}
 }
+
+func TestL0KeyEntitiesAndRichPreview(t *testing.T) {
+	st := Open(t.TempDir())
+
+	// 1. Explicit key-entity line is hoisted into Entry.Entities, INDEX.md, and ActiveIndexDigest,
+	//    while boilerplate metadata (状态/创建时间/更新时间) is skipped.
+	kyotoOV := strings.Join([]string{
+		"# 春节京都家庭行",
+		"",
+		"- 创建时间：2026-12-01",
+		"- **状态**: 筹备中",
+		"- 关键实体：父母、京都、关西机场、柏悦酒店",
+		"- 去程：2/10 10:20 浦东→关西",
+		"- 住宿：京都柏悦 ¥14,800",
+	}, "\n")
+	if _, err := st.Write("event", "kyoto-family-trip", kyotoOV); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Without an explicit entity line, multi-fact synthesis skips noise and merges top facts.
+	tokyoOV := strings.Join([]string{
+		"# 1月东京商务出差",
+		"",
+		"- Status: active",
+		"- 更新时间: 2026-12-06",
+		"---",
+		"- 客户：三井物产（丸之内总部）",
+		"- 报销上限：¥18,000",
+	}, "\n")
+	if _, err := st.Write("event", "tokyo-biz-trip", tokyoOV); err != nil {
+		t.Fatal(err)
+	}
+
+	idxTxt, _, err := st.Read("index", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(idxTxt, "[父母、京都、关西机场、柏悦酒店]") || !strings.Contains(idxTxt, "浦东→关西") {
+		t.Errorf("INDEX.md should include extracted key entities + core fact, got:\n%s", idxTxt)
+	}
+	if strings.Contains(idxTxt, "状态: 筹备中") || strings.Contains(idxTxt, "Status: active") {
+		t.Errorf("INDEX.md should skip low-signal status boilerplate, got:\n%s", idxTxt)
+	}
+	if !strings.Contains(idxTxt, "三井物产") || !strings.Contains(idxTxt, "¥18,000") {
+		t.Errorf("INDEX.md should synthesize multi-fact preview when no entity tag is present, got:\n%s", idxTxt)
+	}
+
+	digest := st.ActiveIndexDigest(10)
+	if !strings.Contains(digest, "[父母、京都、关西机场、柏悦酒店]") || !strings.Contains(digest, "三井物产") {
+		t.Errorf("ActiveIndexDigest missing enriched L0 preview:\n%s", digest)
+	}
+
+	// 3. Entity-boosted Search cleanly disambiguates two Japan trips by entity clue.
+	hits := st.Search("柏悦酒店 父母", 5)
+	if len(hits) == 0 || hits[0].Name != "kyoto-family-trip" {
+		t.Fatalf("expected kyoto-family-trip ranked #1 for entity query, got %+v", hits)
+	}
+}

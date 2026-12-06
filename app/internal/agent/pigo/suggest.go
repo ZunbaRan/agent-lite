@@ -407,6 +407,7 @@ Return ONLY valid JSON matching:
 Strict Read-Modify-Merge & anti-sprawl rules:
 1. Prefer "update_event" when the transcript clearly belongs to an existing slug in ActiveEvents (or BoundEvent). NEVER create a synonym duplicate folder!
 2. CRITICAL MERGE RULE: When updating an existing event AND ExistingOverview is provided, "overview_update" MUST **preserve** the original "# <Title>", creation date, existing phases/timeline, and prior decisions — ONLY merge/add the new decisions or update explicitly superseded items (e.g. updated budget). NEVER discard prior sections! If ExistingOverview is NOT provided, leave "overview_update" empty and put the new points in "note".
+2a. L0 ENTITY LINE: Keep a concise "- 关键实体：<人物/地点/关键对象>" bullet near the top of "overview_update" (e.g. "- 关键实体：父母、京都、柏悦酒店") so L0 index disambiguation stays sharp when many events run concurrently.
 2b. DEDUP RULE: Check ExistingNotesTail (if provided). If the key conclusions from Transcript were ALREADY saved in ExistingNotesTail during the chat, set "note" to "" (empty) so we do NOT duplicate L2 entries! Also never start "note" with a redundant "### YYYY-MM-DD" timestamp header (the store adds timestamps automatically).
 3. Prefer "daily" for transient, miscellaneous, or one-off tasks/questions that do not warrant a long-lived event folder.
 4. Use "discard" for pure small talk, simple calculations, or empty noise.

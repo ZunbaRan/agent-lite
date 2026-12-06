@@ -35,6 +35,7 @@ type Entry struct {
 	Scope     string    `json:"scope"` // "user" | "index" | "event" | "daily" | "archive"
 	Name      string    `json:"name"`  // event slug or YYYY-MM-DD; empty for user/index
 	Title     string    `json:"title"`
+	Entities  string    `json:"entities,omitempty"` // optional key entities/tags extracted for L0 disambiguation
 	Path      string    `json:"path"`
 	Preview   string    `json:"preview"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -864,7 +865,8 @@ func (s *Store) readFlatEntryLocked(scope, name, path string) Entry {
 	if e.Title == "" {
 		e.Title = filepath.Base(path)
 	}
-	e.Preview = firstMeaningfulLine(txt)
+	e.Entities = extractKeyEntities(txt)
+	e.Preview = buildOverviewPreview(txt, e.Entities, 104)
 	return e
 }
 
@@ -898,7 +900,8 @@ func (s *Store) Search(query string, limit int) []SearchHit {
 			title = firstHeading(txt, name)
 		}
 		lower := strings.ToLower(txt)
-		titleLow := strings.ToLower(title + " " + name)
+		entities := extractKeyEntities(txt)
+		titleLow := strings.ToLower(title + " " + name + " " + entities)
 
 		matchedTokens := 0
 		score := 0
@@ -1027,7 +1030,7 @@ func (s *Store) ActiveIndexDigest(maxItems int) string {
 	for _, ev := range events {
 		line := fmt.Sprintf("- [%s] %s", ev.Name, ev.Title)
 		if ev.Preview != "" {
-			line += " — " + firstLineShort(ev.Preview, 64)
+			line += " — " + firstLineShort(ev.Preview, 96)
 		}
 		lines = append(lines, line)
 	}
@@ -1101,21 +1104,132 @@ func firstHeading(md, fallback string) string {
 	return fallback
 }
 
-func firstMeaningfulLine(md string) string {
+var entityLinePrefixes = []string{
+	"关键实体：", "关键实体:",
+	"核心实体：", "核心实体:",
+	"关键词：", "关键词:",
+	"实体：", "实体:",
+	"标签：", "标签:",
+	"相关人员：", "相关人员:",
+	"entities:", "keywords:", "tags:",
+}
+
+var lowSignalMetaPrefixes = []string{
+	"创建时间：", "创建时间:",
+	"更新时间：", "更新时间:",
+	"最后更新：", "最后更新:",
+	"归档时间：", "归档时间:",
+	"状态：", "状态:",
+	"status:", "created:", "updated:", "slug:",
+}
+
+func cleanMarkdownLine(ln string) string {
+	t := strings.TrimSpace(ln)
+	for _, p := range []string{"- ", "* ", "• "} {
+		if strings.HasPrefix(t, p) {
+			t = strings.TrimSpace(strings.TrimPrefix(t, p))
+			break
+		}
+	}
+	t = strings.ReplaceAll(t, "**", "")
+	t = strings.ReplaceAll(t, "__", "")
+	return strings.TrimSpace(t)
+}
+
+func matchPrefixValue(clean string, prefixes []string) (string, bool) {
+	low := strings.ToLower(clean)
+	for _, p := range prefixes {
+		if strings.HasPrefix(low, p) {
+			val := strings.TrimSpace(clean[len(p):])
+			return val, true
+		}
+	}
+	return "", false
+}
+
+// extractKeyEntities extracts an explicit key-entity/tag line (e.g. "- 关键实体：父母、京都、柏悦")
+// from an OVERVIEW.md file so L0 INDEX and search can disambiguate similar cases sharply.
+func extractKeyEntities(md string) string {
 	for _, ln := range strings.Split(md, "\n") {
-		t := strings.TrimSpace(ln)
-		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, ">") ||
-			strings.HasPrefix(t, "- 创建时间：") || strings.HasPrefix(t, "- 状态：") {
+		raw := strings.TrimSpace(ln)
+		if raw == "" || strings.HasPrefix(raw, "#") || strings.HasPrefix(raw, ">") {
 			continue
 		}
-		t = strings.TrimPrefix(strings.TrimPrefix(t, "- "), "* ")
-		t = strings.TrimPrefix(t, "目标：")
-		if r := []rune(t); len(r) > 84 {
-			return string(r[:84]) + "…"
+		clean := cleanMarkdownLine(raw)
+		if val, ok := matchPrefixValue(clean, entityLinePrefixes); ok {
+			if val == "" || val == "无" || val == "暂无" || val == "-" {
+				continue
+			}
+			return firstLineShort(val, 48)
 		}
-		return t
 	}
 	return ""
+}
+
+func isDividerLine(t string) bool {
+	if t == "" {
+		return true
+	}
+	trimmed := strings.Trim(t, "-*_ |=:")
+	return trimmed == ""
+}
+
+// buildOverviewPreview synthesizes a dense, single-line L0 preview combining
+// explicit key entities (if present) with up to 3 high-signal fact lines while
+// skipping boilerplate metadata (状态/创建时间/更新时间/分隔线).
+func buildOverviewPreview(md, entities string, maxRunes int) string {
+	if maxRunes <= 0 {
+		maxRunes = 104
+	}
+	var parts []string
+	var fallback string
+	for _, ln := range strings.Split(md, "\n") {
+		raw := strings.TrimSpace(ln)
+		if raw == "" || strings.HasPrefix(raw, "#") || strings.HasPrefix(raw, ">") || isDividerLine(raw) {
+			continue
+		}
+		clean := cleanMarkdownLine(raw)
+		if clean == "" {
+			continue
+		}
+		if _, isEnt := matchPrefixValue(clean, entityLinePrefixes); isEnt {
+			continue
+		}
+		if _, isMeta := matchPrefixValue(clean, lowSignalMetaPrefixes); isMeta {
+			if fallback == "" {
+				fallback = clean
+			}
+			continue
+		}
+		clean = strings.TrimPrefix(clean, "目标：")
+		clean = strings.TrimPrefix(clean, "目标:")
+		clean = strings.TrimSpace(clean)
+		if clean == "" {
+			continue
+		}
+		parts = append(parts, clean)
+		if len(parts) >= 3 || len([]rune(strings.Join(parts, " · "))) >= maxRunes {
+			break
+		}
+	}
+	summary := strings.Join(parts, " · ")
+	if summary == "" {
+		summary = fallback
+	}
+	var combined string
+	switch {
+	case entities != "" && summary != "":
+		combined = "[" + entities + "] " + summary
+	case entities != "":
+		combined = "[" + entities + "]"
+	default:
+		combined = summary
+	}
+	return firstLineShort(combined, maxRunes)
+}
+
+func firstMeaningfulLine(md string) string {
+	return buildOverviewPreview(md, extractKeyEntities(md), 84)
 }
 
 func searchTokens(query string) []string {

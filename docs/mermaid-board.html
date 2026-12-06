@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Agent Lite · Mermaid 架构画板</title>
+<style>
+  :root {
+    --bg: #F6F7F9;
+    --panel: #FFFFFF;
+    --border: #E2E6EC;
+    --ink: #111827;
+    --muted: #4B5563;
+    --subtle: #6B7280;
+    --accent: #2563EB;
+    --accent-soft: #EFF6FF;
+    --green: #059669;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font-family: var(--sans); color: var(--ink); background: var(--bg); overflow: hidden; }
+
+  .app { display: grid; grid-template-columns: 290px 1fr; height: 100vh; }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .sb-head {
+    padding: 18px 18px 14px; border-bottom: 1px solid var(--border);
+  }
+  .sb-head h1 { margin: 0; font-size: 15.5px; font-weight: 700; }
+  .sb-head p { margin: 5px 0 0; font-size: 12px; color: var(--subtle); line-height: 1.5; }
+  .sb-list { flex: 1; overflow-y: auto; padding: 12px 10px 24px; }
+  .sb-group {
+    font-size: 11px; font-weight: 700; color: var(--subtle); text-transform: uppercase;
+    letter-spacing: .06em; padding: 12px 10px 6px;
+  }
+  .sb-item {
+    display: block; width: 100%; text-align: left; border: 1px solid transparent;
+    background: transparent; border-radius: 9px; padding: 9px 11px; margin-bottom: 3px;
+    cursor: pointer; font-family: var(--sans); transition: all .15s;
+  }
+  .sb-item:hover { background: #F3F4F6; }
+  .sb-item.active { background: var(--accent-soft); border-color: #BFDBFE; }
+  .sb-item .t { font-size: 13px; font-weight: 600; color: var(--ink); display: block; }
+  .sb-item.active .t { color: var(--accent); }
+  .sb-item .d { font-size: 11.5px; color: var(--subtle); display: block; margin-top: 2px; line-height: 1.4; }
+  .sb-foot {
+    padding: 12px 14px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--subtle);
+    background: #FAFAFB;
+  }
+
+  /* Main board area */
+  .main { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .toolbar {
+    height: 54px; background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 0 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-shrink: 0;
+  }
+  .tb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .tb-title { font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tb-tag {
+    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    background: #F3F4F6; color: var(--muted); font-family: var(--mono); flex-shrink: 0;
+  }
+  .tb-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .btn {
+    border: 1px solid var(--border); background: #fff; color: var(--ink);
+    font-size: 12.5px; font-weight: 600; padding: 6px 11px; border-radius: 7px;
+    cursor: pointer; font-family: var(--sans); transition: all .15s;
+  }
+  .btn:hover { background: #F3F4F6; }
+  .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .btn.primary:hover { background: #27272A; }
+  .btn.active { background: var(--accent-soft); color: var(--accent); border-color: #93C5FD; }
+  .zoom-val { font-size: 12px; font-family: var(--mono); color: var(--muted); min-width: 44px; text-align: center; }
+
+  /* Workspace split: canvas + optional source editor */
+  .workspace { flex: 1; display: flex; overflow: hidden; position: relative; }
+  .board {
+    flex: 1; position: relative; overflow: hidden; cursor: grab;
+    background-color: #FAFBFD;
+    background-image: radial-gradient(#D5DBE5 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+  .board.grabbing { cursor: grabbing; }
+  .stage {
+    position: absolute; left: 0; top: 0; transform-origin: 0 0;
+    padding: 40px;
+  }
+  .diagram-note {
+    position: absolute; left: 16px; bottom: 16px; max-width: 560px;
+    background: rgba(255,255,255,0.94); backdrop-filter: blur(8px);
+    border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px;
+    font-size: 12.5px; color: var(--muted); line-height: 1.55;
+    box-shadow: 0 4px 16px rgba(17,24,39,0.06); pointer-events: none;
+  }
+  .diagram-note strong { color: var(--ink); }
+
+  /* Editor drawer */
+  .editor-pane {
+    width: 420px; background: #18181B; border-left: 1px solid #27272A;
+    display: none; flex-direction: column; flex-shrink: 0;
+  }
+  .editor-pane.open { display: flex; }
+  .editor-head {
+    padding: 10px 14px; color: #D4D4D8; font-size: 12px; font-weight: 600;
+    border-bottom: 1px solid #27272A; display: flex; justify-content: space-between; align-items: center;
+  }
+  .editor-pane textarea {
+    flex: 1; background: #18181B; color: #E4E4E7; border: none; outline: none;
+    padding: 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; resize: none;
+  }
+  .editor-err {
+    padding: 8px 14px; font-size: 12px; color: #FCA5A5; background: #450A0A;
+    font-family: var(--mono); display: none;
+  }
+
+  /* Overview grid mode */
+  .overview-grid {
+    display: none; flex: 1; overflow-y: auto; padding: 24px;
+    background: var(--bg);
+  }
+  .overview-grid.open { display: block; }
+  .ov-item {
+    background: #fff; border: 1px solid var(--border); border-radius: 12px;
+    margin-bottom: 22px; overflow: hidden;
+  }
+  .ov-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border); background: #FAFAFB;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .ov-body { padding: 20px; overflow-x: auto; text-align: center; }
+
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; background: var(--ink); color: #fff;
+    padding: 9px 14px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+    opacity: 0; transform: translateY(8px); transition: all .2s; pointer-events: none; z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="sb-head">
+      <h1>Agent Lite · Mermaid 画板</h1>
+      <p>纯架构视角（无语言底层 · 无界面卡片样式）<br/>支持滚轮缩放、拖拽、源码微调、导出 SVG</p>
+    </div>
+    <div class="sb-list" id="sb-list"></div>
+    <div class="sb-foot">
+      滚轮缩放 · 左键拖动画布 · 源码同源于 <code>docs/AGENT_MEMORY_ARCHITECTURE.md</code>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="toolbar">
+      <div class="tb-left">
+        <span class="tb-title" id="tb-title">加载中…</span>
+        <span class="tb-tag" id="tb-type">flowchart</span>
+      </div>
+      <div class="tb-actions">
+        <button class="btn" id="btn-zoom-out">－</button>
+        <span class="zoom-val" id="zoom-val">100%</span>
+        <button class="btn" id="btn-zoom-in">＋</button>
+        <button class="btn" id="btn-fit">自适应</button>
+        <button class="btn" id="btn-overview">全部铺开</button>
+        <button class="btn" id="btn-editor">编辑源码</button>
+        <button class="btn" id="btn-copy">复制 Mermaid</button>
+        <button class="btn primary" id="btn-svg">导出 SVG</button>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <div class="board" id="board">
+        <div class="stage" id="stage"></div>
+        <div class="diagram-note" id="diagram-note"></div>
+      </div>
+
+      <div class="overview-grid" id="overview-grid"></div>
+
+      <div class="editor-pane" id="editor-pane">
+        <div class="editor-head">
+          <span>实时 Mermaid 源码（改完自动重绘）</span>
+          <button class="btn" id="btn-reset-src" style="padding:3px 8px;font-size:11px;">还原默认</button>
+        </div>
+        <textarea id="src-editor" spellcheck="false"></textarea>
+        <div class="editor-err" id="editor-err"></div>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+const DIAGRAMS = [
+  {
+    group: "一、记忆与文件归档一体化框架",
+    id: "unified-memory",
+    title: "图 1 · 记忆、整理与归档一体化全景",
+    type: "flowchart TD",
+    desc: "回答核心问题：在线记忆与后台文件整理/归档是同一套 Workspace-as-Memory 架构的上下半场，共享唯一文件真相源。",
+    note: "<strong>核心判断：</strong>记忆与文件整理/归档不是两套系统——上半场负责对话中 L0→L1→L2 三跳读写，下半场在 4 个低频边界做提炼、融合、去重与归档，共同操作同一份本地工作区目录。",
+    code: `flowchart TD
+    subgraph Online["上半场 · 在线记忆读写闭环（对话中实时发生）"]
+        U["用户输入 / 决策 / 变更"]
+        R3["渐进式三跳检索\\n1. L0 定位事项 -> 2. L1 读总览 -> 3. 按需读 L2 明细"]
+        W["实时更新写入\\n覆盖 L1 现态 / 追加 L2 过程 / 兜底进 daily"]
+        U --> R3 --> W
+    end
+
+    subgraph Workspace["唯一真相源 · 本地工作区文件系统（人类与 AI 共享）"]
+        USER["USER.md\\n跨项目个人画像与长期红线（<=40行）"]
+        IDX["INDEX.md（L0 导航目录）\\n程序确定性自动重建，禁止模型手改"]
+        L1["events/slug/OVERVIEW.md（L1 现态总览）\\n最新有效目标/日期/预算/结论（<=60行）"]
+        L2["events/slug/notes.md（L2 过程明细）\\n只追加的时间线决策、供应商与细节"]
+        DAILY["daily/YYYY-MM-DD.md\\n零阻力杂事与临时结论兜底池"]
+        ARCH["archive/slug/\\n已完结历史档案（移出活跃索引，仍可检索）"]
+    end
+
+    subgraph Offline["下半场 · 低频边界整理与归档闭环（不阻塞主对话）"]
+        B1["边界 1：旁聊手动沉淀\\nAllowNewEvent = true"]
+        B2["边界 2：关闭未绑定旁聊\\nAllowNewEvent = false"]
+        B3["边界 3：长对话触发压缩\\nAllowNewEvent = false"]
+        B4["边界 4：事项确认完结\\n执行归档迁移"]
+        DIST["轻量边界提炼器（Distiller）\\n分类路由 + Read-Modify-Merge + 语义去重"]
+        GUARD["确定性硬护栏\\n隐私密钥拦截 / 路径拦截 / 行数上限 / 缩水保护 / 编辑锁"]
+        B1 & B2 & B3 --> DIST --> GUARD
+    end
+
+    W --> USER & L1 & L2 & DAILY
+    R3 -. "按需读取" .-> USER & IDX & L1 & L2 & DAILY
+    GUARD --> USER & L1 & L2 & DAILY
+    L1 & L2 --> IDX
+    B4 --> ARCH
+    ARCH -. "移出活跃列表" .-> IDX`
+  },
+  {
+    group: "一、记忆与文件归档一体化框架",
+    id: "event-decision",
+    title: "图 2 · Event / Case 四维抽取决策树",
+    type: "flowchart TD",
+    desc: "最关键机制：什么维度能抽成独立 Event/Case？如何防止目录爆炸与误覆盖？",
+    note: "<strong>四维准入标尺：</strong>①跨天持续推进 ②有可变状态需维护 L1 现态 ③有高密度专属明细 ④满足权限闸门（AllowNewEvent=true 且非后台 Worker）。任一不满足均路由进 daily/ 或 discard。",
+    code: `flowchart TD
+    IN["输入信息\\n（在线对话结论 / 旁聊记录 / 压缩摘要）"] --> G0{"硬护栏 1：隐私红线\\n是否含 API Key / 密钥 / 私钥？"}
+    G0 -- "是" --> BLK["直接拦截拒绝落盘\\n绝不写入任何记忆文件"]
+    G0 -- "否" --> Q1{"价值初筛：\\n是否纯闲聊 / 一次性算术 / 无持久结论？"}
+    Q1 -- "是" --> DISC["Action: discard\\n直接丢弃，不留痕迹"]
+    Q1 -- "否" --> Q2{"维度判断 A（人的维度）：\\n是否跨所有项目、长期不变的个人习惯或红线？"}
+    Q2 -- "是（且非旁聊越权）" --> WUSER["写入 USER.md\\n去重 + <=40 行上限 + 避开编辑锁"]
+    Q2 -- "否" --> Q3{"归属匹配（查 L0 INDEX / 绑定事项）：\\n是否明显归属于某个已有活跃 Event？"}
+
+    Q3 -- "是（优先复用，严禁建同义重复目录）" --> UPD["Action: update_event"]
+    UPD --> U1{"是否提供了原 L1 OVERVIEW\\n且存在状态变更？"}
+    U1 -- "是" --> MERGE["Read-Modify-Merge 融合 L1\\n保留原主标题与旧章节 + 覆盖过期事实\\n硬护栏：若正文缩水超 30% 自动降级为追加"]
+    U1 -- "否" --> L2ONLY["仅追加 L2 notes.md\\n先比对尾部 + 语义相似度去重"]
+    MERGE --> L2CHK["增量细节去重后追加 L2 notes.md"]
+
+    Q3 -- "否（全新主题）" --> Q4{"四维准入评估：\\n1. 跨天持续推进？\\n2. 有可变状态需维护 L1？\\n3. 有高密度专属细节？"}
+    Q4 -- "任一不满足（零散/一次性结论）" --> DAILY["Action: daily\\n写入 daily/YYYY-MM-DD.md 兜底日志"]
+    Q4 -- "三项均满足" --> G2{"硬护栏 2：权限闸门\\nAllowNewEvent == true 且来源非后台 Worker？"}
+    G2 -- "否（关旁聊自动提炼 / 压缩边界 / 后台任务）" --> DAILY
+    G2 -- "是（主聊立项 / 旁聊手动沉淀）" --> G3{"硬护栏 3：命名与体积校验\\n非文件路径 / 规范单段 slug / L1 <= 60行？"}
+    G3 -- "不合法" --> REJ["返回报错引导修正\\n阻止路径污染与超长倾倒"]
+    G3 -- "通过" --> CRT["Action: create_event\\n创建 events/slug/OVERVIEW.md + notes.md\\n程序自动重建 L0 INDEX.md"]`
+  },
+  {
+    group: "一、记忆与文件归档一体化框架",
+    id: "event-lifecycle",
+    title: "图 3 · Event / Case 生命周期状态机",
+    type: "stateDiagram-v2",
+    desc: "从候选主题到活跃演进、日期校验归档与历史回溯的完整状态迁移。",
+    note: "<strong>归档守护：</strong>当用户提出归档但事项日期仍在未来时，系统会先核对日期并向用户二次确认，确认完结后才迁入 archive/ 并从活跃 INDEX.md 移除。",
+    code: `stateDiagram-v2
+    [*] --> Candidate: 对话中出现新主题
+    Candidate --> Discarded: 纯闲聊/一次性计算
+    Candidate --> DailyLog: 有用但不够格建长期事项\\n或 AllowNewEvent=false
+    Candidate --> Active: 满足四维标准 + 权限闸门通过\\n生成 L1 OVERVIEW + L2 notes\\n自动注册进 L0 INDEX
+
+    state Active {
+        [*] --> Steady: L0 索引可见（1行导航）
+        Steady --> MergedL1: 主聊/旁聊状态变更\\nRead-Modify-Merge 覆盖最新口径
+        Steady --> AppendedL2: 新增明细/压缩边界补录\\n语义去重追加 notes.md
+        MergedL1 --> Steady: 行数<=60 & 重建 INDEX
+        AppendedL2 --> Steady: 避免重复标题与重复事实
+    }
+
+    Active --> ConfirmCheck: 用户提出归档请求
+    ConfirmCheck --> Active: 发现日程仍在未来/尚未结束\\n主动向用户二次确认
+    ConfirmCheck --> Archived: 确认事项已完结\\n整目录迁入 archive/slug/\\n从 L0 INDEX 移出
+
+    Archived --> Active: 用户后续重启该事项\\n随时可检索或恢复活跃`
+  },
+  {
+    group: "二、主 Agent 与侧 Agent 协同架构",
+    id: "main-side-topo",
+    title: "图 4 · 主 Agent 与侧 Agent 协同拓扑",
+    type: "flowchart LR",
+    desc: "共享冻结前缀、隔离上下文水位、区分绑定旁聊与自由旁聊的回流规则。",
+    note: "<strong>协同要点：</strong>主聊与旁聊共享 100% 字节一致的静态前缀底座（旁聊首轮即享 97%+ 缓存复用），但会话历史彻底隔离，不互相污染 token 水位与全局 USER.md。",
+    code: `flowchart LR
+    subgraph Prefix["共享冻结静态前缀底座（跨会话缓存复用 97%+）"]
+        BASE["统一 SYSTEM 规则 + 静态 USER.md + 固定核心工具表"]
+    end
+
+    subgraph MainLane["主 Agent（Main Chat · 唯一连续主线）"]
+        MCTX["[chat_scope: main]\\n持续多日主线上下文\\n高水位触发 Compaction 压缩"]
+        MHOOK["压缩边界自动提炼\\nAllowNewEvent = false"]
+        MCTX --> MHOOK
+    end
+
+    subgraph SideBound["侧 Agent A（绑定事项旁聊）"]
+        SBCTX["[chat_scope: side | event:slug]\\n独立上下文：算账/比价/方案深挖\\n不占用主聊 token 水位"]
+        SBPROM["手动「沉淀到记忆」\\n携带 ExistingOverview + NotesTail\\nAllowNewEvent = true"]
+        SBCTX --> SBPROM
+    end
+
+    subgraph SideFree["侧 Agent B（未绑定临时旁聊）"]
+        SFCTX["[chat_scope: side]\\n临时杂事/百科问答\\n不污染主聊"]
+        SFCLOSE["关闭/删除旁聊自动触发\\nAllowNewEvent = false\\n绝不创建垃圾事项目录"]
+        SFCTX --> SFCLOSE
+    end
+
+    subgraph SharedWS["共享工作区记忆（唯一真相源）"]
+        WS_E["events/slug/（L1 + L2）"]
+        WS_D["daily/YYYY-MM-DD.md"]
+        WS_U["USER.md（主聊优先维护）"]
+    end
+
+    BASE --> MCTX & SBCTX & SFCTX
+    MCTX <--> WS_E & WS_U
+    MHOOK --> WS_E & WS_D
+    SBCTX -. "只读参考" .-> WS_E
+    SBPROM -- "Read-Modify-Merge 融合回流" --> WS_E
+    SFCLOSE -- "有价值则兜底 / 无价值丢弃" --> WS_D`
+  },
+  {
+    group: "二、主 Agent 与侧 Agent 协同架构",
+    id: "main-side-seq",
+    title: "图 5 · 旁聊深挖→沉淀→销毁→主聊召回时序",
+    type: "sequenceDiagram",
+    desc: "展示一个专题旁聊如何承接脏活草稿、精准回流结论、销毁自身且不影响次日主聊召回。",
+    note: "<strong>轻装秘诀：</strong>旁聊的比价试错过程随旁聊删除而彻底释放，只有结构化定案经 Read-Modify-Merge 融合进主事项的 L1/L2，主聊零负担。",
+    code: `sequenceDiagram
+    actor User as 用户
+    participant Main as 主 Agent（Main）
+    participant Side as 侧 Agent（Side Chat）
+    participant Distill as 边界提炼器（Flash）
+    participant WS as 共享工作区记忆
+
+    User->>Main: 推进长期事项（如发布会改期、预算上调）
+    Main->>WS: 融合更新 events/launch/OVERVIEW.md + notes.md
+    User->>Side: 新建绑定旁聊（共享冻结前缀，首轮即命中缓存）
+    User->>Side: 反复比价、算差额、最终敲定伴手礼与供应商
+    Side->>WS: 写入过程决策（不污染主聊历史）
+    User->>Side: 点击「沉淀到记忆」并删除该旁聊
+    Side->>Distill: 传入对话记录 + 原 OVERVIEW + 原 notes 尾部
+    Distill->>WS: Read-Modify-Merge 融合 L1 + 去重补录 L2
+    User->>Main: 次日/重启后在主聊追问伴手礼细节与供应商
+    Main->>WS: 经 L0 索引读取 L1/L2
+    Main-->>User: 精准报出最终方案、数量、单列预算与供应商`
+  },
+  {
+    group: "三、主 Agent 与 background_tasks 架构",
+    id: "main-bg-arch",
+    title: "图 6 · 主 Agent 与后台分身隔离调度架构",
+    type: "flowchart TB",
+    desc: "前台总控、并发调度队列、持久化账本、只读记忆沙盒与前缀冻结守卫。",
+    note: "<strong>两条硬红线：</strong>①后台分身记忆严格只读，绝不允许写 events/ 污染目录；②后台运行态变更被前缀冻结守卫改道为尾部追加，保住主聊 98%–99% 缓存。",
+    code: `flowchart TB
+    subgraph MainAgent["主 Agent（前台总控 · 永远非阻塞）"]
+        M_IN["接收用户重任务请求\\n（如：整理 14 天倒排风险清单）"]
+        M_DISP["dispatch 派发器\\n选择模式：fresh（轻装） / fork（带近期快照）"]
+        M_FREEZE["KV-Cache 前缀冻结守卫\\n拦截后台状态变更，改道为尾部追加摘要\\n保住顶部 System Prompt 0 突变"]
+        M_WAKE["礼貌唤醒分级决策\\n静默 NO_REPLY / 轻提示 AMBIENT / 正式交付"]
+        M_READ["bg_task_read 取件器\\n按持久化任务账本解析真实交付路径（跨重启有效）"]
+    end
+
+    subgraph Controller["后台任务控制器与持久化账本"]
+        Q["并发调度队列（限流 + 超时/卡死看门狗）"]
+        LEDGER["持久化任务账本（Ledger）\\n记录 task_id / status / output_file\\n进程重启后自动恢复映射"]
+    end
+
+    subgraph Worker["后台异步分身（Background Worker · 沙盒隔离）"]
+        W_RUN["独立多步执行循环\\n支持中途 steer 纠偏 / cancel 取消"]
+        W_TOOL["Worker 专用工具集\\n允许：联网 / 计算 / 技能 / 只读记忆\\n禁止：写记忆 / 改归档 / 干扰前台"]
+        W_OUT["完整长报告落盘\\n自定义 deliverables/*.md 或默认 result.md"]
+    end
+
+    subgraph WS["共享工作区记忆"]
+        WS_RO["USER / INDEX / OVERVIEW / notes"]
+    end
+
+    M_IN --> M_DISP --> Q --> W_RUN
+    Q <--> LEDGER
+    W_RUN --> W_TOOL
+    W_TOOL -. "仅允许只读查询（写操作硬拦截）" .-> WS_RO
+    W_RUN --> W_OUT
+    W_OUT -. "记录最终路径" .-> LEDGER
+    Q -. "状态变更事件" .-> M_FREEZE
+    Q -- "完成回执通知" --> M_WAKE
+    M_READ --> LEDGER
+    M_READ --> W_OUT`
+  },
+  {
+    group: "三、主 Agent 与 background_tasks 架构",
+    id: "main-bg-seq",
+    title: "图 7 · 异步派活、前台并发与跨重启取件时序",
+    type: "sequenceDiagram",
+    desc: "展示派活即时返回、前后台并行、前缀零突变与进程重启后 1 次精准取件闭环。",
+    note: "<strong>跨重启闭环：</strong>任务账本随会话持久化，重启后自动恢复 task_id 到交付文件路径的映射，主 Agent 只需 1 次 bg_task_read 即可取回完整长报告。",
+    code: `sequenceDiagram
+    actor User as 用户
+    participant Main as 主 Agent（Main）
+    participant Guard as 前缀冻结守卫
+    participant Ctrl as 后台控制器 & 账本
+    participant Worker as 后台分身（Worker）
+    participant Disk as 交付产物文件
+
+    User->>Main: 派一个重任务（整理 14 天发布会风险清单），放后台跑
+    Main->>Ctrl: bg_task_dispatch（mode=fresh/fork, title, prompt）
+    Ctrl-->>Main: 立即返回 task_id = bg-1（状态：queued）
+    Main-->>User: 1 句话确认已放后台，输入框立刻释放！
+
+    par 后台异步深挖
+        Ctrl->>Worker: 启动独立沙盒 Worker
+        Worker->>Worker: 只读查阅记忆 + 联网/计算 + 生成完整长清单
+        Worker->>Disk: 自动将完整报告落盘（如 deliverables/risk.md）
+        Worker-->>Ctrl: 任务完成 + 更新持久化账本（status=completed, output_file）
+    and 前台丝滑并发
+        User->>Main: 趁后台跑着，顺手记条普通笔记
+        Ctrl-->>Guard: 提供 bg-1 运行态摘要
+        Guard->>Main: 禁止改写 System Prompt，改为尾部追加 [background_tasks]
+        Main-->>User: 秒回完成（前缀 0 突变，KV-Cache 保持 99%！）
+    end
+
+    Ctrl-->>Main: 发送任务完成自主唤醒回执
+    Main->>Main: 分级判断：静默 / 轻提示 / 主动汇报
+
+    Ctrl->>Ctrl: 进程重启后从会话账本自动恢复 bg-1 -> output_file 映射
+    User->>Main: 前天派的风险清单产出了吗？提炼最关键 3 条
+    Main->>Ctrl: bg_task_read(bg-1) 查真实交付路径
+    Ctrl->>Disk: 一次读取完整报告原文
+    Disk-->>Main: 返回完整交付正文
+    Main-->>User: 精准提炼 3 条核心预案（1 次工具调用，0 报错）`
+  }
+];
+
+let mermaidLib = null;
+async function loadMermaid() {
+  const urls = [
+    "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs",
+    "https://unpkg.com/mermaid@11/dist/mermaid.esm.min.mjs"
+  ];
+  for (const u of urls) {
+    try {
+      const mod = await import(u);
+      mermaidLib = mod.default;
+      mermaidLib.initialize({
+        startOnLoad: false,
+        theme: "base",
+        securityLevel: "loose",
+        themeVariables: {
+          fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
+          fontSize: "14px",
+          primaryColor: "#EFF6FF",
+          primaryTextColor: "#111827",
+          primaryBorderColor: "#3B82F6",
+          lineColor: "#4B5563",
+          secondaryColor: "#ECFDF5",
+          tertiaryColor: "#FEF3C7",
+          clusterBkg: "#F8FAFC",
+          clusterBorder: "#CBD5E1"
+        },
+        flowchart: { curve: "basis", padding: 16, htmlLabels: false },
+        sequence: { actorMargin: 50, messageMargin: 36, mirrorActors: false }
+      });
+      return true;
+    } catch (e) {}
+  }
+  return false;
+}
+
+const state = {
+  idx: 0,
+  scale: 1,
+  tx: 24,
+  ty: 24,
+  overview: false,
+  customCodes: {}
+};
+
+const sbList = document.getElementById("sb-list");
+const stage = document.getElementById("stage");
+const board = document.getElementById("board");
+const overviewGrid = document.getElementById("overview-grid");
+const editorPane = document.getElementById("editor-pane");
+const srcEditor = document.getElementById("src-editor");
+const editorErr = document.getElementById("editor-err");
+const tbTitle = document.getElementById("tb-title");
+const tbType = document.getElementById("tb-type");
+const zoomVal = document.getElementById("zoom-val");
+const diagramNote = document.getElementById("diagram-note");
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), 2000);
+}
+
+function curDiagram() { return DIAGRAMS[state.idx]; }
+function curCode() {
+  const d = curDiagram();
+  return state.customCodes[d.id] ?? d.code;
+}
+
+function renderSidebar() {
+  let lastGroup = "";
+  sbList.innerHTML = "";
+  DIAGRAMS.forEach((d, i) => {
+    if (d.group !== lastGroup) {
+      const g = document.createElement("div");
+      g.className = "sb-group";
+      g.textContent = d.group;
+      sbList.appendChild(g);
+      lastGroup = d.group;
+    }
+    const b = document.createElement("button");
+    b.className = "sb-item" + (i === state.idx ? " active" : "");
+    b.innerHTML = `<span class="t">${d.title}</span><span class="d">${d.desc}</span>`;
+    b.onclick = () => {
+      state.idx = i;
+      if (state.overview) toggleOverview(false);
+      renderSidebar();
+      renderCurrent(true);
+    };
+    sbList.appendChild(b);
+  });
+}
+
+function applyTransform() {
+  stage.style.transform = `translate(${state.tx}px, ${state.ty}px) scale(${state.scale})`;
+  zoomVal.textContent = Math.round(state.scale * 100) + "%";
+}
+
+function fitToBoard() {
+  const svg = stage.querySelector("svg");
+  if (!svg) return;
+  const bw = board.clientWidth - 64;
+  const bh = board.clientHeight - 120;
+  const rect = svg.getBBox ? svg.getBBox() : { width: 800, height: 500 };
+  const sw = Math.max(svg.viewBox?.baseVal?.width || rect.width || 800, 200);
+  const sh = Math.max(svg.viewBox?.baseVal?.height || rect.height || 500, 150);
+  const s = Math.min(bw / sw, bh / sh, 1.15);
+  state.scale = Math.max(0.35, Math.min(s, 1.5));
+  state.tx = Math.max(16, (board.clientWidth - sw * state.scale) / 2 - 40 * state.scale);
+  state.ty = Math.max(12, (board.clientHeight - 80 - sh * state.scale) / 2 - 40 * state.scale);
+  applyTransform();
+}
+
+let renderSeq = 0;
+async function renderCurrent(autoFit = false) {
+  const d = curDiagram();
+  tbTitle.textContent = d.title;
+  tbType.textContent = d.type;
+  diagramNote.innerHTML = d.note;
+  srcEditor.value = curCode();
+  editorErr.style.display = "none";
+
+  if (!mermaidLib) {
+    stage.innerHTML = `<pre style="background:#fff;padding:20px;border:1px solid #ddd;border-radius:10px;font-family:var(--mono);font-size:12.5px;">${curCode().replace(/</g,"&lt;")}</pre>`;
+    return;
+  }
+  try {
+    const { svg } = await mermaidLib.render("mmd-" + (++renderSeq), curCode());
+    stage.innerHTML = svg;
+    if (autoFit) requestAnimationFrame(fitToBoard);
+  } catch (err) {
+    editorErr.textContent = "Mermaid 语法错误: " + (err?.message || err);
+    editorErr.style.display = "block";
+  }
+}
+
+async function renderOverviewAll() {
+  overviewGrid.innerHTML = "";
+  for (let i = 0; i < DIAGRAMS.length; i++) {
+    const d = DIAGRAMS[i];
+    const card = document.createElement("div");
+    card.className = "ov-item";
+    card.innerHTML = `<div class="ov-head"><strong>${d.title}</strong><span class="tb-tag">${d.type}</span></div><div class="ov-body" id="ov-b-${i}">渲染中…</div>`;
+    overviewGrid.appendChild(card);
+    const body = card.querySelector(`#ov-b-${i}`);
+    if (mermaidLib) {
+      try {
+        const { svg } = await mermaidLib.render("ov-svg-" + (++renderSeq), state.customCodes[d.id] ?? d.code);
+        body.innerHTML = svg;
+      } catch (e) {
+        body.textContent = "渲染失败: " + e;
+      }
+    } else {
+      body.innerHTML = `<pre style="text-align:left;font-size:12px;">${d.code.replace(/</g,"&lt;")}</pre>`;
+    }
+  }
+}
+
+function toggleOverview(force) {
+  state.overview = force !== undefined ? force : !state.overview;
+  document.getElementById("btn-overview").classList.toggle("active", state.overview);
+  board.style.display = state.overview ? "none" : "block";
+  overviewGrid.classList.toggle("open", state.overview);
+  if (state.overview) renderOverviewAll();
+}
+
+// Pan & Zoom
+let dragging = false, sx = 0, sy = 0, stx = 0, sty = 0;
+board.addEventListener("mousedown", e => {
+  dragging = true; sx = e.clientX; sy = e.clientY; stx = state.tx; sty = state.ty;
+  board.classList.add("grabbing");
+});
+window.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  state.tx = stx + (e.clientX - sx);
+  state.ty = sty + (e.clientY - sy);
+  applyTransform();
+});
+window.addEventListener("mouseup", () => { dragging = false; board.classList.remove("grabbing"); });
+board.addEventListener("wheel", e => {
+  e.preventDefault();
+  const rect = board.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const factor = e.deltaY < 0 ? 1.1 : 0.9;
+  const next = Math.max(0.25, Math.min(3, state.scale * factor));
+  state.tx = mx - (mx - state.tx) * (next / state.scale);
+  state.ty = my - (my - state.ty) * (next / state.scale);
+  state.scale = next;
+  applyTransform();
+}, { passive: false });
+
+// Toolbar actions
+document.getElementById("btn-zoom-in").onclick = () => { state.scale = Math.min(3, state.scale * 1.18); applyTransform(); };
+document.getElementById("btn-zoom-out").onclick = () => { state.scale = Math.max(0.25, state.scale / 1.18); applyTransform(); };
+document.getElementById("btn-fit").onclick = fitToBoard;
+document.getElementById("btn-overview").onclick = () => toggleOverview();
+document.getElementById("btn-editor").onclick = () => {
+  editorPane.classList.toggle("open");
+  document.getElementById("btn-editor").classList.toggle("active", editorPane.classList.contains("open"));
+  requestAnimationFrame(fitToBoard);
+};
+document.getElementById("btn-reset-src").onclick = () => {
+  delete state.customCodes[curDiagram().id];
+  renderCurrent(true);
+  toast("已还原默认 Mermaid 源码");
+};
+let editTimer = null;
+srcEditor.addEventListener("input", () => {
+  state.customCodes[curDiagram().id] = srcEditor.value;
+  clearTimeout(editTimer);
+  editTimer = setTimeout(() => renderCurrent(false), 300);
+});
+document.getElementById("btn-copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(curCode());
+    toast("已复制 Mermaid 源码（可直接粘贴到飞书 / Notion / Excalidraw）");
+  } catch {
+    toast("请打开「编辑源码」手动全选复制");
+  }
+};
+document.getElementById("btn-svg").onclick = () => {
+  const svg = stage.querySelector("svg");
+  if (!svg) return toast("当前尚未渲染 SVG");
+  const blob = new Blob([svg.outerHTML], { type: "image/svg+xml;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `agent-lite-${curDiagram().id}.svg`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("已导出高清矢量图 SVG");
+};
+
+const ok = await loadMermaid();
+if (!ok) toast("离线模式：无法加载 Mermaid CDN，已显示源码供复制");
+renderSidebar();
+await renderCurrent(true);
+</script>
+</body>
+</html>

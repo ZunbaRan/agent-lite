@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/macos"
@@ -178,7 +179,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 		s.ballActiveAt = time.Now()
 		if s.ballDimmed {
 			s.ballDimmed = false
-			s.ball.Invalidate()
+			s.invalidate()
 		}
 	}
 	// While Panel or Lite is actively open, the ball is in use: keep petals hidden and ball awake.
@@ -189,7 +190,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 		}
 		if s.ballIn {
 			s.ballIn = false
-			s.ball.Invalidate()
+			s.invalidate()
 		}
 		s.ballHoverSince = time.Time{}
 		return down || s.ballDragging
@@ -201,7 +202,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 
 	if inBall != s.ballIn {
 		s.ballIn = inBall
-		s.ball.Invalidate()
+		s.invalidate()
 	}
 
 	petalsOpen := s.petals != nil && s.petals.IsVisible() && !s.petalsClosing
@@ -230,7 +231,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 		}
 		if !s.ballDimmed && time.Since(s.ballActiveAt) >= 2*time.Second {
 			s.ballDimmed = true
-			s.ball.Invalidate()
+			s.invalidate()
 		}
 	}
 
@@ -291,7 +292,7 @@ func (s *Shell) showPetals() {
 			s.petalsGen++
 			s.petalsRun++
 			s.petalsShownAt = time.Now()
-			s.petals.Invalidate()
+			s.invalidate()
 		}
 		return
 	}
@@ -304,7 +305,7 @@ func (s *Shell) showPetals() {
 	// Their right edges line up with the ball's, just above it.
 	s.petals.SetBounds(rect{X: b.X + b.Width + 10 - petalsW, Y: b.Y - ph + 2, Width: petalsW, Height: ph})
 	s.petals.ShowInactive()
-	s.petals.Invalidate()
+	s.invalidate()
 }
 
 func (s *Shell) hidePetals() {
@@ -324,7 +325,7 @@ func (s *Shell) hidePetals() {
 	s.petalsGen++
 	s.petalsRun++
 	gen := s.petalsGen
-	s.petals.Invalidate()
+	s.invalidate()
 	n := len(s.petalList())
 	wait := time.Duration(max(0, n-1))*36*time.Millisecond + 165*time.Millisecond
 	go func() {
@@ -347,60 +348,98 @@ func (s *Shell) hidePetals() {
 	}()
 }
 
-func (s *Shell) petalsView(c *ui.Context) {
+func (s *Shell) petalsView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	ps := s.petalList()
-	col := ui.Column(c.Key("petals")).Fill().Padding(6, 10, 6, 6).Gap(8).Justify(ui.End).AlignItems(ui.End)
-	col.Children(func() {
-		for i, p := range ps {
-			p := p
-			// Outer slot owns ONLY deterministic enter/exit Keyframes on
-			// s.petalsRun, so hovering inner buttons can never replay entrance.
-			slot := ui.Box(c.Key("slot-" + p.label)).TransformOrigin(1, 1)
-			if s.petalsRun > 0 {
-				if s.petalsClosing {
-					// Reverse sequential zip-in (top → bottom), faster & crisper than entrance.
-					k := slot.Keyframes("petal", []ui.Keyframe{
-						{Value: 1},
-						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
-					}, ui.KeyframeOptions{Run: s.petalsRun, Delay: time.Duration(i) * 36 * time.Millisecond})
-					slot.Translate(0, 38*(1-k)).Scale(0.45+0.55*k, 0.45+0.55*k).Opacity(k)
-				} else {
-					k := slot.Keyframes("petal", []ui.Keyframe{
-						{Value: 0},
-						{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
-					}, ui.KeyframeOptions{Run: s.petalsRun, Delay: time.Duration(len(ps)-1-i) * 38 * time.Millisecond})
-					op := min(float32(1), max(float32(0), k*2.2))
-					slot.Translate(0, 38*(1-k)).Scale(0.45+0.55*k, 0.45+0.55*k).Opacity(op)
-				}
-			}
-			slot.Children(func() {
-				b := ui.Row(c.Key(p.label)).Height(38).Padding(0, 14, 0, 11).Gap(8).Radius(14).Background(p.tone.Fill).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(p.label).TransformOrigin(1, 0.5).
-					Shadow(0, 14, 26, -12, ui.RGBA(0, 0, 0, 0.9))
-				to := ui.Pose{}
-				if !s.petalsClosing {
-					if b.Hovered() {
-						to = ui.Pose{X: -6, Scale: 1.05}
-					}
-					if b.Pressed() {
-						to = ui.Pose{Scale: 0.92}
-					}
-				}
-				b.AnimatePose(to, snap)
-				if b.Children(func() {
-					ui.Text(c, p.label).FontWeight(700).TextColor(p.tone.On).SingleLine()
-					if p.sub != "" {
-						ui.Text(c, p.sub).FontSize(11.5).FontWeight(600).TextColor(p.tone.On).Opacity(0.75).SingleLine()
-					}
-				}).Clicked() && !s.petalsClosing {
-					s.hidePetals()
-					s.usage.log("petal", map[string]any{"label": p.label})
-					p.run()
-				}
-			})
+	c.Root().Style(style.Background(style.Transparent))
+	type petalsKey struct {
+		run     uint64
+		closing bool
+		count   int
+		stowed  int
+		skin    string
+	}
+	pk := ui.NewMemo(func() petalsKey {
+		_ = s.revSig().Get()
+		_ = s.themeSig().Get()
+		return petalsKey{
+			run:     s.petalsRun,
+			closing: s.petalsClosing,
+			count:   len(s.petalList()),
+			stowed:  s.stowedCount(),
+			skin:    theme.Skin(),
 		}
 	})
-	s.petalsIn = col.Hovered()
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = pk.Get()
+			ps := s.petalList()
+			col := ui.Column().Key("petals").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(6, 10, 6, 6), style.Gap(8), style.Justify(style.End), style.Align(style.End))
+			col.OnHover(func(in bool) { s.petalsIn = in })
+			col.Children(func() {
+				for i, p := range ps {
+					p := p
+					slot := ui.Box().Key(fmt.Sprintf("slot-%d-%s", s.petalsRun, p.label)).Style(style.Origin(1, 1))
+					if s.petalsRun > 0 {
+						if s.petalsClosing {
+							k := ui.Keyframes([]ui.Keyframe{
+								{Value: 1},
+								{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
+							}, ui.KeyframeOptions{Delay: time.Duration(i) * 36 * time.Millisecond})
+							slot.Style(
+								ui.LivePose(func() style.Transform {
+									v := k.Get()
+									return style.Transform{Y: 38 * (1 - v), Scale: 0.45 + 0.55*v}
+								}),
+								ui.LiveOpacity(k),
+							)
+						} else {
+							k := ui.Keyframes([]ui.Keyframe{
+								{Value: 0},
+								{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
+							}, ui.KeyframeOptions{Delay: time.Duration(len(ps)-1-i) * 38 * time.Millisecond})
+							slot.Style(
+								ui.LivePose(func() style.Transform {
+									v := k.Get()
+									return style.Transform{Y: 38 * (1 - v), Scale: 0.45 + 0.55*v}
+								}),
+								ui.LiveOpacity(func() float32 {
+									return min(float32(1), max(float32(0), k.Get()*2.2))
+								}),
+							)
+						}
+					}
+					slot.Children(func() {
+						st := style.Of(
+							style.Height(38), style.Padding(0, 14, 0, 11), style.Gap(8), style.Radius(14),
+							style.Background(p.tone.Fill), style.Align(style.Center), style.Cursor(style.CursorPointer),
+							style.Origin(1, 0.5),
+							style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 26, Spread: -12, Color: style.RGBA(0, 0, 0, 0.9)}),
+						)
+						if !s.petalsClosing {
+							st = style.Of(st,
+								style.Hover(style.X(-6), style.Scale(1.05)),
+								style.Pressed(style.Scale(0.92)),
+								ui.Animate(&ui.Transition{Pose: true, Animation: snap}),
+							)
+						}
+						b := ui.Row().Key(p.label).Style(st).Label(p.label).Role(ui.RoleButton)
+						b.Children(func() {
+							ui.Text(p.label).Style(style.FontWeight(700), style.TextColor(p.tone.On), style.SingleLine(true))
+							if p.sub != "" {
+								ui.Text(p.sub).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.tone.On), style.Opacity(0.75), style.SingleLine(true))
+							}
+						}).OnClick(func() {
+							if !s.petalsClosing {
+								s.hidePetals()
+								s.usage.log("petal", map[string]any{"label": p.label})
+								p.run()
+							}
+						})
+					})
+				}
+			})
+		})
+	})
 }

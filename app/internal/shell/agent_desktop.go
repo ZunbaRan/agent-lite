@@ -168,9 +168,7 @@ func (s *Shell) MoveCard(ctx context.Context, target string, x, y *int, dx, dy i
 		s.frags.z++
 		f.z = s.frags.z
 		s.setInstWork(f.inst, "dragging", "header", true, 1600*time.Millisecond)
-		if f.win != nil {
-			f.win.Invalidate()
-		}
+		s.invalidate()
 	})
 	if findErr != nil {
 		return mcpserver.WindowInfo{}, findErr
@@ -244,10 +242,10 @@ func (s *Shell) MoveCard(ctx context.Context, target string, x, y *int, dx, dy i
 			}
 			f.win.ShowInactive()
 			s.toLayer(f.win)
-			f.win.Invalidate()
 		}
 		s.followCardHandle(f, dst)
 		s.setInstWork(f.inst, "dragging", "header", false, 1100*time.Millisecond)
+		s.invalidate()
 		info = s.windowInfoOf(f, s.frags.z)
 	})
 	return info, nil
@@ -271,9 +269,7 @@ func (s *Shell) ResizeCard(ctx context.Context, target string, width, height int
 		s.frags.z++
 		f.z = s.frags.z
 		s.setInstWork(f.inst, "resizing", "resize", true, 1400*time.Millisecond)
-		if f.win != nil {
-			f.win.Invalidate()
-		}
+		s.invalidate()
 	})
 	if findErr != nil {
 		return mcpserver.WindowInfo{}, findErr
@@ -333,10 +329,10 @@ func (s *Shell) ResizeCard(ctx context.Context, target string, width, height int
 			f.moving = false
 			f.win.ShowInactive()
 			s.toLayer(f.win)
-			f.win.Invalidate()
 		}
 		s.followCardHandle(f, dst)
 		s.setInstWork(f.inst, "resizing", "resize", false, 1100*time.Millisecond)
+		s.invalidate()
 		info = s.windowInfoOf(f, s.frags.z)
 	})
 	return info, nil

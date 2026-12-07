@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/theme"
@@ -24,81 +25,70 @@ const (
 )
 
 // btnEl is a .btn pill; sm makes it .btn.sm.
-func btnEl(c *ui.Context, label string, kind btnKind, sm bool) ui.Element {
-	b := ui.Button(c, label).Radius(999).FontWeight(650).Border(0, ui.Transparent).Shadow(0, 0, 0, 0, ui.Transparent)
+func btnEl(label string, kind btnKind, sm bool) ui.Element {
+	sizeAttr := style.Of(style.Padding(6, 15), style.MinHeight(32))
 	if sm {
-		b.Padding(3, 12).MinHeight(28).FontSize(12)
-	} else {
-		b.Padding(6, 15).MinHeight(32)
+		sizeAttr = style.Of(style.Padding(3, 12), style.MinHeight(28), style.FontSize(12))
 	}
-	hov := b.Hovered()
-	bg, fg := theme.Paper2, theme.Ink
+	bg, hoverBg, fg := theme.Paper2, theme.Paper3, theme.Ink
+	var extra style.Attr
 	switch kind {
 	case btnPrimary:
 		bg, fg = theme.InvBg, theme.InvFg
-		if hov {
-			if theme.Skin() == theme.SkinDark {
-				bg = ui.Hex("#E3DED2")
-			} else {
-				bg = ui.Hex("#2C2933")
-			}
+		if theme.Skin() == theme.SkinDark {
+			hoverBg = style.Hex("#E3DED2")
+		} else {
+			hoverBg = style.Hex("#2C2933")
 		}
 	case btnDanger:
-		bg, fg = theme.TomatoD, theme.PureWhite
-		if hov {
-			bg = ui.Hex("#A9260A")
-		}
+		bg, hoverBg, fg = theme.TomatoD, style.Hex("#A9260A"), theme.PureWhite
 	case btnGhost:
-		bg = ui.Transparent
-		b.Border(1.5, theme.Line)
-	default:
-		if hov {
-			bg = theme.Paper3
-		}
+		bg, hoverBg = style.Transparent, theme.Paper2
+		extra = style.Of(style.BorderWidth(1.5), style.BorderColor(theme.Line))
 	}
-	b.Background(bg).TextColor(fg)
-	pose := ui.Pose{}
-	switch {
-	case b.Pressed():
-		pose = ui.Pose{Scale: 0.9}
-	case hov:
-		pose = ui.Pose{Y: -1}
-	}
-	b.AnimatePose(pose, snap)
-	return b
+	return ui.Button(label).Style(
+		style.Radius(999), style.FontWeight(650),
+		style.BorderWidth(0), style.BorderColor(style.Transparent),
+		style.Shadow(style.BoxShadow{}),
+		sizeAttr,
+		style.Background(bg), style.TextColor(fg),
+		extra,
+		style.Hover(style.Background(hoverBg), style.Y(-1)),
+		style.Pressed(style.Scale(0.9)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+	)
 }
 
 // button is a paper pill.
-func button(c *ui.Context, label string) ui.Element { return btnEl(c, label, btnPlain, false) }
+func button(label string) ui.Element { return btnEl(label, btnPlain, false) }
 
 // primaryButton is an ink pill, for the main action.
-func primaryButton(c *ui.Context, label string) ui.Element { return btnEl(c, label, btnPrimary, false) }
+func primaryButton(label string) ui.Element { return btnEl(label, btnPrimary, false) }
 
 // dangerButton is a tomato pill, for deletes.
-func dangerButton(c *ui.Context, label string) ui.Element { return btnEl(c, label, btnDanger, false) }
+func dangerButton(label string) ui.Element { return btnEl(label, btnDanger, false) }
 
 // ghostButton is a pill with only a line around it.
-func ghostButton(c *ui.Context, label string) ui.Element { return btnEl(c, label, btnGhost, false) }
+func ghostButton(label string) ui.Element { return btnEl(label, btnGhost, false) }
 
 // mini is the prototype's .mini: a crisp small pill that contrasts cleanly on
 // both Paper and Paper2 surfaces and turns inverted on hover.
-func mini(c *ui.Context, key any, label string) bool {
-	b := ui.Box(c.Key(key)).Padding(2, 11).MinHeight(26).Radius(999).Label(label).Cursor(ui.CursorPointer).Focusable().Shrink(0)
-	bg, fg := theme.Elevated, theme.Ink
-	if b.Hovered() {
-		bg, fg = theme.InvBg, theme.InvFg
-		b.Border(1, ui.Transparent)
-	} else {
-		b.Border(1, theme.Line)
-	}
-	if b.Pressed() {
-		b.AnimatePose(ui.Pose{Scale: 0.88}, snap)
-	} else {
-		b.AnimatePose(ui.Pose{}, snap)
-	}
-	return b.Background(bg).Children(func() {
-		ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(fg).Margin(ui.Auto).SingleLine()
-	}).Clicked()
+func mini(key any, label string) ui.Element {
+	return ui.Box().Key(key).Group().Style(
+		style.Padding(2, 11), style.MinHeight(26), style.Radius(999),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+		style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Hover(style.Background(theme.InvBg), style.BorderColor(style.Transparent)),
+		style.Pressed(style.Scale(0.88)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+	).Label(label).Role(ui.RoleButton).Focusable().Children(func() {
+		ui.Text(label).Style(
+			style.FontSize(11.5), style.FontWeight(650),
+			style.TextColor(theme.Ink),
+			style.GroupHover(style.TextColor(theme.InvFg)),
+			style.Margin(style.AutoMargin), style.SingleLine(true),
+		)
+	})
 }
 
 // iconBtn is the prototype's .icon-btn: a round, borderless button with an
@@ -106,219 +96,212 @@ func mini(c *ui.Context, key any, label string) bool {
 // pressed. size is 34 in the panel's header, 30 in a card's.
 type iconStyle struct {
 	size        float32
-	fg, hover   ui.Color
+	fg, hover   style.Color
 	turn        float32 // degrees on hover; 0 scales instead
-	on, onFg    ui.Color
+	on, onFg    style.Color
 	isOn        bool
 	iconPx      float32
 	tooltipless bool
 }
 
-func iconBtn(c *ui.Context, key any, label string, icon *ui.SVG, st iconStyle) bool {
+func iconBtn(key any, label string, icon *ui.SVG, st iconStyle) ui.Element {
 	if st.size == 0 {
 		st.size = 34
 	}
 	if st.iconPx == 0 {
 		st.iconPx = 16
 	}
-	b := ui.Box(c.Key(key)).Size(st.size, st.size).Radius(st.size / 2).Label(label).Cursor(ui.CursorPointer).Focusable()
+	fg := st.fg
+	var baseBg style.Attr
+	if st.isOn {
+		baseBg = style.Background(st.on)
+		fg = st.onFg
+	}
+	hoverPose := style.Scale(1.12)
+	if st.turn != 0 {
+		hoverPose = style.Rotate(st.turn)
+	}
+	hoverAttr := style.Hover(hoverPose)
+	if !st.isOn {
+		hoverAttr = style.Hover(style.Background(st.hover), hoverPose)
+	}
+	b := ui.Box().Key(key).Style(
+		style.Width(st.size), style.Height(st.size), style.Radius(st.size/2),
+		style.Cursor(style.CursorPointer), style.Origin(0.5, 0.5),
+		baseBg,
+		hoverAttr,
+		style.Pressed(style.Scale(0.85)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: curve(curveSpring, 450)}),
+	).Label(label).Role(ui.RoleButton).Focusable()
 	if !st.tooltipless {
 		b.Tooltip(label)
 	}
-	fg := st.fg
-	hov := b.Hovered()
-	switch {
-	case st.isOn:
-		b.Background(st.on)
-		fg = st.onFg
-	case hov:
-		b.Background(st.hover)
-	}
-	pose := ui.Pose{}
-	switch {
-	case b.Pressed():
-		pose = ui.Pose{Scale: 0.85}
-	case hov && st.turn != 0:
-		pose = ui.Pose{Rotate: st.turn}
-	case hov:
-		pose = ui.Pose{Scale: 1.12}
-	}
-	b.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 450))
 	return b.Children(func() {
-		ui.Icon(c, icon).FontSize(st.iconPx).TextColor(fg).Margin(ui.Auto)
-	}).Clicked()
+		ui.Icon(icon).Style(style.FontSize(st.iconPx), style.TextColor(fg), style.Margin(style.AutoMargin))
+	})
 }
 
 // roundButton is an icon button with a text glyph, for the few places
 // without an icon.
-func roundButton(c *ui.Context, key any, label, glyph string, size float32, fg, hover ui.Color) bool {
-	b := ui.Box(c.Key(key)).Size(size, size).Radius(size / 2).Label(label).Tooltip(label).Cursor(ui.CursorPointer)
-	if b.Hovered() {
-		b.Background(hover)
-	}
-	if b.Pressed() {
-		b.AnimatePose(ui.Pose{Scale: 0.85}, snap)
-	} else {
-		b.AnimatePose(ui.Pose{}, snap)
-	}
-	return b.Children(func() {
-		ui.Text(c, glyph).FontSize(size * 0.42).TextColor(fg).Margin(ui.Auto)
-	}).Clicked()
+func roundButton(key any, label, glyph string, size float32, fg, hover style.Color) ui.Element {
+	return ui.Box().Key(key).Style(
+		style.Width(size), style.Height(size), style.Radius(size/2),
+		style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(hover)),
+		style.Pressed(style.Scale(0.85)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+	).Label(label).Role(ui.RoleButton).Tooltip(label).Children(func() {
+		ui.Text(glyph).Style(style.FontSize(size*0.42), style.TextColor(fg), style.Margin(style.AutoMargin))
+	})
 }
 
-// field styles a text input as the prototype's .txt: paper2, white with an
-// ink ring when focused.
+// fieldStyle returns the prototype's .txt input style attribute: paper2, white
+// with an ink ring when focused.
+func fieldStyle() style.Attr {
+	return style.Of(
+		style.Radius(12), style.Padding(7, 12), style.MinHeight(34),
+		style.BorderWidth(1.5), style.BorderColor(style.Transparent),
+		style.Background(theme.Paper2), style.PlaceholderColor(theme.Ink3),
+		style.Focused(style.Background(theme.White), style.BorderColor(theme.Ink)),
+	)
+}
+
+// field styles a text input or area as the prototype's .txt.
 func field(in ui.Element) ui.Element {
-	in.Radius(12).Padding(7, 12).MinHeight(34).Border(1.5, ui.Transparent).Background(theme.Paper2).PlaceholderColor(theme.Ink3)
-	if in.Focused() {
-		in.Background(theme.White).Border(1.5, theme.Ink)
-	}
-	return in
+	return in.Style(fieldStyle())
 }
 
 // tabsSeed renders a V6 Material 3 Expressive Connected Button Group tinted
 // with the App's SeedPalette: unselected items use soft rounded rectangles
 // (Radius 10) while the active item morphs into a full pill in seed.Primary.
-func tabsSeed(c *ui.Context, key any, seed theme.SeedPalette, sel *int, labels ...string) bool {
-	changed := false
-	ui.Row(c.Key(key)).Gap(4).Role(ui.RoleTabList).Children(func() {
+func tabsSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labels ...string) {
+	ui.Row().Key(key).Style(style.Gap(4)).Role(ui.RoleTabList).Children(func() {
 		for i, l := range labels {
-			active := i == *sel
-			t := ui.Box(c.Key(i)).Basis(0).MinWidth(0).MinHeight(30).Padding(0, 8).Label(l).
-				Cursor(ui.CursorPointer).Focusable().Role(ui.RoleTab)
+			i, l := i, l
+			active := i == sel
 			fg := theme.Ink2
+			st := style.Of(
+				style.Basis(0), style.MinWidth(0), style.MinHeight(30), style.Padding(0, 8),
+				style.Cursor(style.CursorPointer),
+				style.Pressed(style.Scale(0.94)),
+				ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+			)
 			if active {
-				t.Grow(1.22).Radius(999).Background(seed.Primary)
+				st = style.Of(st, style.Grow(1.22), style.Radius(999), style.Background(seed.Primary))
 				fg = seed.OnPrimary
 			} else {
-				t.Grow(1).Radius(10).Background(theme.Paper2)
-				if t.Hovered() {
-					t.Background(theme.Paper3)
-				}
+				st = style.Of(st, style.Grow(1), style.Radius(10), style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)))
 			}
-			if t.Pressed() {
-				t.AnimatePose(ui.Pose{Scale: 0.94}, snap)
-			} else {
-				t.AnimatePose(ui.Pose{}, snap)
-			}
-			if t.Children(func() {
-				ui.Text(c, l).FontSize(12).FontWeight(650).TextColor(fg).Margin(ui.Auto).SingleLine()
-			}).Clicked() && !active {
-				*sel, changed = i, true
+			t := ui.Box().Key(i).Style(st).Label(l).Focusable().Role(ui.RoleTab).Children(func() {
+				ui.Text(l).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
+			})
+			if !active && onChange != nil {
+				t.OnClick(func() { onChange(i) })
 			}
 		}
 	})
-	return changed
 }
 
 // tabs renders a V6 Connected Button Group using the default Slate Seed.
-func tabs(c *ui.Context, key any, sel *int, labels ...string) bool {
-	return tabsSeed(c, key, theme.Seed(theme.SeedSlate), sel, labels...)
+func tabs(key any, sel int, onChange func(int), labels ...string) {
+	tabsSeed(key, theme.Seed(theme.SeedSlate), sel, onChange, labels...)
 }
 
 // segSeed renders a compact V6 Connected Button Group for settings rows.
-func segSeed(c *ui.Context, key any, seed theme.SeedPalette, sel int, labels ...string) (int, bool) {
-	out, changed := sel, false
-	ui.Row(c.Key(key)).Gap(3).AlignSelf(ui.Start).Children(func() {
+func segSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labels ...string) {
+	ui.Row().Key(key).Style(style.Gap(3), style.AlignSelf(style.Start)).Children(func() {
 		for i, l := range labels {
+			i, l := i, l
 			active := i == sel
-			b := ui.Box(c.Key(i)).Padding(2, 10).MinHeight(26).Label(l).Cursor(ui.CursorPointer).Focusable().Shrink(0)
-			fg, w := theme.Ink2, 550
+			fg, w := theme.Ink2, style.Weight(550)
+			st := style.Of(style.Padding(2, 10), style.MinHeight(26), style.Cursor(style.CursorPointer), style.NoShrink(true))
 			if active {
-				b.Radius(999).Background(seed.Primary)
+				st = style.Of(st, style.Radius(999), style.Background(seed.Primary))
 				fg, w = seed.OnPrimary, 700
 			} else {
-				b.Radius(9).Background(theme.Paper2)
-				if b.Hovered() {
-					b.Background(theme.Paper3)
-				}
+				st = style.Of(st, style.Radius(9), style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)))
 			}
-			if b.Children(func() {
-				ui.Text(c, l).FontSize(11.5).FontWeight(w).TextColor(fg).Margin(ui.Auto).SingleLine()
-			}).Clicked() && !active {
-				out, changed = i, true
+			b := ui.Box().Key(i).Style(st).Label(l).Role(ui.RoleButton).Focusable().Children(func() {
+				ui.Text(l).Style(style.FontSize(11.5), style.FontWeight(w), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
+			})
+			if !active && onChange != nil {
+				b.OnClick(func() { onChange(i) })
 			}
 		}
 	})
-	return out, changed
 }
 
 // seg is the compact settings connected selector (Slate Seed).
-func seg(c *ui.Context, key any, sel int, labels ...string) (int, bool) {
-	return segSeed(c, key, theme.Seed(theme.SeedSlate), sel, labels...)
+func seg(key any, sel int, onChange func(int), labels ...string) {
+	segSeed(key, theme.Seed(theme.SeedSlate), sel, onChange, labels...)
 }
 
-// sw is the prototype's .sw switch: sand when off, ink with a sun knob
-// when on. It reports whether it was flipped.
-func sw(c *ui.Context, key any, label string, on *bool) bool {
-	b := ui.Box(c.Key(key)).Size(44, 26).Radius(13).Label(label).Role(ui.RoleSwitch).Checked(*on).Cursor(ui.CursorPointer).Focusable()
-	bg, knob := ui.Hex("#D6CFC2"), theme.PureWhite
+// sw is the prototype's .sw switch: sand when off, blue with a white knob when on.
+func sw(key any, label string, on bool, onToggle func(bool)) {
+	bg, knob := style.Hex("#D6CFC2"), theme.PureWhite
 	if theme.Skin() == theme.SkinDark {
-		bg = ui.Hex("#3A3548")
+		bg = style.Hex("#3A3548")
 	}
 	x := float32(3)
-	if *on {
+	if on {
 		bg, knob, x = theme.Blue, theme.PureWhite, 21
 	}
-	w := float32(20)
-	if b.Pressed() {
-		w = 26
-		if *on {
-			x = 15
-		}
+	b := ui.Box().Key(key).Style(
+		style.Width(44), style.Height(26), style.Radius(13),
+		style.Cursor(style.CursorPointer), style.Background(bg),
+		ui.Animate(&ui.Transition{Colors: true, Animation: curve(curveOut, 200)}),
+	).Label(label).Role(ui.RoleSwitch).Checked(on).Focusable().Children(func() {
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Top(3), style.Left(x),
+			style.Width(20), style.Height(20), style.Radius(10),
+			style.Background(knob),
+			style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 4, Spread: 0, Color: style.RGBA(0, 0, 0, 0.2)}),
+			ui.Animate(&ui.Transition{Position: true, Size: true, Animation: curve(curveSpring, 500)}),
+		)
+	})
+	if onToggle != nil {
+		b.OnClick(func() { onToggle(!on) })
 	}
-	b.Background(bg)
-	left := b.AnimateTo("knob", x, curve(curveSpring, 500))
-	width := b.AnimateTo("knobw", w, curve(curveOut, 200))
-	clicked := b.Children(func() {
-		ui.Box(c).Absolute().Top(3).Left(left).Size(width, 20).Radius(10).Background(knob).Shadow(0, 2, 4, 0, ui.RGBA(0, 0, 0, 0.2))
-	}).Clicked()
-	if clicked {
-		*on = !*on
-	}
-	return clicked
 }
 
 // kbd is a key cap, as the prototype's .kbd.
-func kbd(c *ui.Context, s string) ui.Element {
-	return ui.Text(c, s).Font("ui-monospace, SF Mono, Menlo").FontSize(11.5).Background(theme.White).Radius(7).Padding(3, 8).
-		Border(1, theme.Line).Shadow(0, 2, 0, 0, theme.Line)
+func kbd(s string) ui.Element {
+	return ui.Text(s).Style(style.Font("ui-monospace, SF Mono, Menlo"), style.FontSize(11.5), style.Background(theme.White), style.Radius(7), style.Padding(3, 8), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 0, Spread: 0, Color: theme.Line}))
 }
 
 // lab is the prototype's .lab: a small upper-case label.
-func lab(c *ui.Context, s string) ui.Element {
-	return ui.Text(c, strings.ToUpper(s)).FontSize(11).FontWeight(700).LetterSpacing(0.66).TextColor(theme.Ink3)
+func lab(s string) ui.Element {
+	return ui.Text(strings.ToUpper(s)).Style(style.FontSize(11), style.FontWeight(700), style.LetterSpacing(0.66), style.TextColor(theme.Ink3))
 }
 
 // fine is the prototype's .fine: small, muted text.
-func fine(c *ui.Context, s string) ui.Element {
-	return ui.Text(c, s).FontSize(11.5).TextColor(theme.Ink3)
+func fine(s string) ui.Element {
+	return ui.Text(s).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 }
 
 // mono is the monospace face of trace ids and tool names.
 const mono = "ui-monospace, SF Mono, Menlo"
 
 // cardBox is the prototype's .card: white, a line ring and a soft shadow.
-func cardBox(c *ui.Context) ui.Element {
-	return ui.Column(c).Padding(14).Gap(10).Radius(18).Background(theme.White).
-		Border(1, theme.Line).Shadow(0, 8, 20, -14, ui.RGBA(0, 0, 0, 0.3))
+func cardBox() ui.Element {
+	return ui.Column().Style(style.Padding(14), style.Gap(10), style.Radius(18), style.Background(theme.White), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: -14, Color: style.RGBA(0, 0, 0, 0.3)}))
 }
 
 // cardTitle is a card's display line (.card-title).
-func cardTitle(c *ui.Context, s string) ui.Element {
-	return ui.Text(c, s).Font(theme.Display).FontSize(16).FontWeight(800).LetterSpacing(-0.24)
+func cardTitle(s string) ui.Element {
+	return ui.Text(s).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800), style.LetterSpacing(-0.24))
 }
 
 // statusPill is the prototype's .pill: ok, run, wait or err.
-func statusPill(c *ui.Context, s string, bg, fg ui.Color) ui.Element {
-	return ui.Text(c, s).FontSize(11).FontWeight(700).TextColor(fg).Background(bg).Radius(999).Padding(1, 9).SingleLine()
+func statusPill(s string, bg, fg style.Color) ui.Element {
+	return ui.Text(s).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(fg), style.Background(bg), style.Radius(999), style.Padding(1, 9), style.SingleLine(true))
 }
 
 // eyebrow is a card's small upper-case heading with a dot (.eyebrow).
-func eyebrow(c *ui.Context, s string, dot ui.Color) {
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(8, 8).Radius(4).Background(dot)
-		ui.Text(c, strings.ToUpper(s)).FontSize(11).FontWeight(700).LetterSpacing(0.66).TextColor(theme.Ink2).SingleLine()
+func eyebrow(s string, dot style.Color) {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(dot))
+		ui.Text(strings.ToUpper(s)).Style(style.FontSize(11), style.FontWeight(700), style.LetterSpacing(0.66), style.TextColor(theme.Ink2), style.SingleLine(true))
 	})
 }
 
@@ -334,30 +317,30 @@ func toneOf(id string) theme.Tone {
 
 // sunInk is the spark color on white for sun-toned chips: sun itself is
 // too light there (the prototype darkens it with a filter).
-func sparkColor(t theme.Tone) ui.Color {
+func sparkColor(t theme.Tone) style.Color {
 	switch t.Fill {
 	case theme.Sun:
-		return ui.Hex("#9C7600")
+		return style.Hex("#9C7600")
 	case theme.Lime:
-		return ui.Hex("#6E9A12")
+		return style.Hex("#6E9A12")
 	case theme.Mint:
-		return ui.Hex("#189E73")
+		return style.Hex("#189E73")
 	case theme.Teal:
-		return ui.Hex("#0F8C7E")
+		return style.Hex("#0F8C7E")
 	case theme.Pink:
-		return ui.Hex("#C25E8A")
+		return style.Hex("#C25E8A")
 	case theme.Lilac:
-		return ui.Hex("#7E66C4")
+		return style.Hex("#7E66C4")
 	case theme.Tomato:
-		return ui.Hex("#C04428")
+		return style.Hex("#C04428")
 	case theme.Blue:
-		return ui.Hex("#2E4ABF")
+		return style.Hex("#2E4ABF")
 	}
 	return t.Fill
 }
 
 // caretColor cycles the prototype's streaming caret through the mark's
 // four colors (steps of 300 ms).
-func caretColor(now time.Time) ui.Color {
-	return [4]ui.Color{theme.Tomato, theme.Sun, theme.Blue, theme.Mint}[(now.UnixMilli()/300)%4]
+func caretColor(now time.Time) style.Color {
+	return [4]style.Color{theme.Tomato, theme.Sun, theme.Blue, theme.Mint}[(now.UnixMilli()/300)%4]
 }

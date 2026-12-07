@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/macos"
@@ -394,9 +395,11 @@ func (s *Shell) arrange() {
 	s.frags.mode = mode
 
 	if s.panel == nil {
+		s.invalidate()
 		return // tests: no windows
 	}
 	var glides []cardGlide
+	needInv := false
 	for _, f := range s.frags.open {
 		if f.win == nil {
 			continue
@@ -411,11 +414,14 @@ func (s *Shell) arrange() {
 			}
 		}
 		if oldRots[f.inst] != f.rot || prevMode != mode {
-			f.win.Invalidate()
+			needInv = true
 		}
 		if !f.stowed && !f.autoStow {
 			f.home = nil
 		}
+	}
+	if needInv {
+		s.invalidate()
 	}
 	// Show back to front so the front card ends on top.
 	for _, f := range byZ {
@@ -602,7 +608,7 @@ func (s *Shell) cardResized(f *fragment) {
 		s.switchToFreeKeepingOthers(f)
 	} else if f.rot != 0 {
 		f.rot = 0
-		f.win.Invalidate()
+		s.invalidate()
 	}
 }
 
@@ -612,6 +618,7 @@ func (s *Shell) cardResized(f *fragment) {
 func (s *Shell) switchToFreeKeepingOthers(skip *fragment) {
 	wasStack := s.frags.mode == "stack" || s.settings.get().Arrange == "stack"
 	s.frags.mode = "free"
+	needInv := false
 	for _, g := range s.frags.open {
 		if g.win == nil || !s.showing(g) {
 			continue
@@ -624,8 +631,11 @@ func (s *Shell) switchToFreeKeepingOthers(skip *fragment) {
 		}
 		if g.rot != 0 || wasStack {
 			g.rot = 0
-			g.win.Invalidate()
+			needInv = true
 		}
+	}
+	if needInv {
+		s.invalidate()
 	}
 	s.settings.update(func(x *Settings) { x.Arrange = "free" })
 	s.updateDock()
@@ -696,7 +706,7 @@ func (s *Shell) cardMoved(f *fragment) {
 		}
 	} else if f.rot != 0 {
 		f.rot = 0
-		f.win.Invalidate()
+		s.invalidate()
 	}
 	// Keep the unified deck handle riding smoothly right above the focused/dragged card.
 	s.followCardHandle(f, b)
@@ -1098,7 +1108,7 @@ func (s *Shell) pillRunning(f *fragment) bool {
 
 // pillView is a stowed card: its colored header shrunk to a pill on the
 // shelf, saying what is happening on it. A click brings it back.
-func (f *fragment) pillView(c *ui.Context) {
+func (f *fragment) pillView() {
 	s := f.s
 	tone := f.tone()
 	running := s.pillRunning(f)
@@ -1119,39 +1129,48 @@ func (f *fragment) pillView(c *ui.Context) {
 	if s.panel != nil {
 		pad = cardPad
 	}
-	wrap := ui.Box(c.Key("pwrap")).Fill().Padding(pad)
-	wrap.Children(func() {
-		p := ui.Row(c.Key("pill")).Fill().Radius(17).Background(tone.Fill).Padding(0, 10, 0, 13).Gap(8).
-			AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(f.title() + ", " + status).Role(ui.RoleButton).ClipX().
-			Border(1, ui.RGBA(255, 255, 255, 0.14)).
-			Shadow(0, 10, 20, -8, ui.RGBA(0, 0, 0, 0.55))
-		to := ui.Pose{}
-		if p.Hovered() {
-			to = ui.Pose{X: 4}
-		}
-		s.enter(c, p, "f:"+f.inst+":pill", ui.Pose{Y: 6, Scale: 0.96, Fade: 1}, to, stagger(curve(curveSpring, 450), 0, 45*time.Millisecond, f.shelfIdx))
-		if p.Children(func() {
+	ui.Box().Key("pwrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
+		p := ui.Row().Key("pill").Style(
+			style.Width(style.Fill), style.Height(style.Fill), style.Radius(17),
+			style.Background(tone.Fill), style.Padding(0, 10, 0, 13), style.Gap(8),
+			style.Align(style.Center), style.Cursor(style.CursorPointer), style.Overflow(style.ClipX),
+			style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.14)),
+			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 20, Spread: -8, Color: style.RGBA(0, 0, 0, 0.55)}),
+			style.Hover(style.X(4)),
+		).Label(f.title() + ", " + status).Role(ui.RoleButton)
+		s.enter(p, "f:"+f.inst+":pill", style.Transform{Y: 6, Scale: 0.96}, style.Transform{}, stagger(curve(curveSpring, 450), 0, 45*time.Millisecond, f.shelfIdx))
+		p.Children(func() {
 			if running {
 				// A shimmer runs across a pill while something runs on it.
-				k := p.Loop("sweep", 1500*time.Millisecond, ui.Linear)
-				ui.Box(c.Key("shine")).Absolute().Top(0).Bottom(0).Left(-120 + 400*k).Width(90).PassThrough().
-					LinearGradient(ui.LinearGradient{From: ui.RGBA(255, 255, 255, 0), To: ui.RGBA(255, 255, 255, 0.5), Angle: 100})
+				k := ui.Loop(1500*time.Millisecond, ui.Linear)
+				ui.Box().Key("shine").Style(
+					style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Width(90),
+					ui.GradientFill(ui.LinearGradient{From: style.RGBA(255, 255, 255, 0), To: style.RGBA(255, 255, 255, 0.5), Angle: 100}),
+					ui.LivePose(func() style.Transform { return style.Transform{X: -120 + 400*k.Get()} }),
+				).PassThrough(true)
 			}
-			ui.Text(c, f.title()).Font(theme.Display).FontSize(12.5).FontWeight(800).TextColor(tone.On).SingleLine().Grow(1)
-			chip := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(2, 8, 2, 6).Radius(999).Background(ui.RGBA(0, 0, 0, 0.14))
-			chip.Children(func() {
-				dot := ui.Box(c.Key("dot")).Size(6, 6).Radius(3).Background(tone.On)
+			ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(12.5), style.FontWeight(800), style.TextColor(tone.On), style.SingleLine(true), style.Grow(1))
+			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Padding(2, 8, 2, 6), style.Radius(999), style.Background(style.RGBA(0, 0, 0, 0.14))).Children(func() {
+				dotSt := style.Of(style.Width(6), style.Height(6), style.Radius(3), style.Background(tone.On), style.Origin(0.5, 0.5))
 				if running {
-					k := dot.Loop("livep", time.Second, ui.Bounce(ui.EaseInOut))
-					dot.Opacity(1-0.5*k).Scale(1-0.5*k, 1-0.5*k)
+					k := ui.Loop(time.Second, ui.Bounce(ui.EaseInOut))
+					dotSt = style.Of(
+						dotSt,
+						ui.LiveOpacity(func() float32 { return 1 - 0.5*k.Get() }),
+						ui.LivePose(func() style.Transform {
+							v := 1 - 0.5*k.Get()
+							return style.Transform{Scale: v}
+						}),
+					)
 				} else {
-					dot.Opacity(0.45)
+					dotSt = style.Of(dotSt, style.Opacity(0.45))
 				}
-				ui.Text(c, status).FontSize(10.5).FontWeight(700).TextColor(tone.On).NoWrap()
+				ui.Box().Key("dot").Style(dotSt)
+				ui.Text(status).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(tone.On), style.NoWrap(true))
 			})
-		}).Clicked() {
+		}).OnClick(func() {
 			s.restoreCard(f)
-		}
+		})
 	})
 }
 
@@ -1193,9 +1212,8 @@ func (s *Shell) updateShelf() {
 	if !s.shelf.IsVisible() {
 		s.replay("s:open")
 		s.shelf.ShowInactive()
-	} else {
-		s.shelf.Invalidate()
 	}
+	s.invalidate()
 }
 
 func (s *Shell) autoStowedCount() int {
@@ -1208,40 +1226,53 @@ func (s *Shell) autoStowedCount() int {
 	return n
 }
 
-func (s *Shell) shelfView(c *ui.Context) {
+func (s *Shell) shelfView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	running := 0
-	for _, f := range s.frags.open {
-		if (f.stowed || f.autoStow) && s.pillRunning(f) {
-			running++
-		}
-	}
-	if s.panelStowed && s.chat.running {
-		running++
-	}
-	n := s.stowedCount() + s.autoStowedCount()
-	label := fmt.Sprintf("%d in the background", n)
-	if running > 0 {
-		label += fmt.Sprintf(" · %d running", running)
-	}
-	h := ui.Row(c.Key("shelf-h")).Margin(shelfPad).Height(30).Radius(15).Background(ui.RGBA(23, 21, 28, 0.92)).Border(1, ui.RGBA(255, 255, 255, 0.12)).
-		Padding(0, 4, 0, 11).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Start).Shadow(0, 8, 18, -8, ui.RGBA(0, 0, 0, 0.55))
-	s.enter(c, h, "s:open", poseDealIn, ui.Pose{}, curve(curveSpring, 500))
-	h.Children(func() {
-		dot := ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(theme.Hook)
-		if running > 0 {
-			dot.Background(theme.Lime)
-			k := dot.Loop("livep", time.Second, ui.Bounce(ui.EaseInOut))
-			dot.Opacity(1-0.5*k).Scale(1-0.5*k, 1-0.5*k)
-		}
-		ui.Text(c, label).FontSize(11.5).FontWeight(700).TextColor(theme.White).SingleLine()
-		b := ui.Box(c.Key("restore")).Height(22).Padding(0, 11).Radius(11).Background(theme.Sun).Label("Restore").Cursor(ui.CursorPointer)
-		if b.Children(func() {
-			ui.Text(c, "Restore").FontSize(11).FontWeight(750).TextColor(theme.Ink).Margin(ui.Auto)
-		}).Clicked() {
-			s.restoreAll()
-		}
+	c.Root().Style(style.Background(style.Transparent))
+	ui.Themed(s.themeSig()).Style(style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			running := 0
+			for _, f := range s.frags.open {
+				if (f.stowed || f.autoStow) && s.pillRunning(f) {
+					running++
+				}
+			}
+			if s.panelStowed && s.chat.running {
+				running++
+			}
+			n := s.stowedCount() + s.autoStowedCount()
+			label := fmt.Sprintf("%d in the background", n)
+			if running > 0 {
+				label += fmt.Sprintf(" · %d running", running)
+			}
+			h := ui.Row().Key("shelf-h").Style(style.Margin(shelfPad), style.Height(30), style.Radius(15), style.Background(style.RGBA(23, 21, 28, 0.92)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.12)), style.Padding(0, 4, 0, 11), style.Gap(8), style.Align(style.Center), style.AlignSelf(style.Start), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 18, Spread: -8, Color: style.RGBA(0, 0, 0, 0.55)}))
+			s.enter(h, "s:open", poseDealIn, style.Transform{}, curve(curveSpring, 500))
+			h.Children(func() {
+				dotSt := style.Of(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(theme.Hook), style.Origin(0.5, 0.5))
+				if running > 0 {
+					k := ui.Loop(time.Second, ui.Bounce(ui.EaseInOut))
+					dotSt = style.Of(
+						dotSt,
+						style.Background(theme.Lime),
+						ui.LiveOpacity(func() float32 { return 1 - 0.5*k.Get() }),
+						ui.LivePose(func() style.Transform {
+							v := 1 - 0.5*k.Get()
+							return style.Transform{Scale: v}
+						}),
+					)
+				}
+				ui.Box().Key("dot").Style(dotSt)
+				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.White), style.SingleLine(true))
+				ui.Box().Key("restore").Style(style.Height(22), style.Padding(0, 11), style.Radius(11), style.Background(theme.Sun), style.Cursor(style.CursorPointer)).Label("Restore").Role(ui.RoleButton).Children(func() {
+					ui.Text("Restore").Style(style.FontSize(11), style.FontWeight(750), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					s.restoreAll()
+				})
+			})
+		})
 	})
 }
 
@@ -1263,8 +1294,8 @@ func (s *Shell) openDock() {
 	s.frags.dockRun++
 	if s.dock != nil {
 		s.placeDock()
-		s.dock.Invalidate()
 	}
+	s.invalidate()
 }
 
 func (s *Shell) collapseDock() {
@@ -1274,6 +1305,7 @@ func (s *Shell) collapseDock() {
 	}
 	s.frags.dockOpen = false
 	s.frags.dockClosing = false
+	s.invalidate()
 }
 
 // shouldShowDock reports whether desktop card controls are active (at least one
@@ -1298,9 +1330,7 @@ func (s *Shell) updateDock() {
 		s.frags.dockClosing = false
 		w.Destroy()
 	}
-	if s.ball != nil {
-		s.ball.Invalidate()
-	}
+	s.invalidate()
 }
 
 // dockDotPos returns the collapsed dock dot's top-left screen position:
@@ -1372,205 +1402,233 @@ func (s *Shell) placeDock() {
 	s.frags.dockMoving = false
 }
 
-func (s *Shell) dockView(c *ui.Context) {
+func (s *Shell) dockView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	n := len(s.frags.open)
+	c.Root().Style(style.Background(style.Transparent))
 
-	// Default collapsed state: a compact draggable dark circle dot with a
-	// window-count badge so it never crowds the desktop. Holding & dragging
-	// moves the dot anywhere; a normal click expands the full control bar.
-	if !s.frags.dockOpen && !s.frags.dockClosing {
-		ui.Box(c.Key("dock-dot-wrap")).Fill().Padding(dockPad).Children(func() {
-			dot := ui.Box(c.Key("dock-dot")).Size(dockDotSize, dockDotSize).Margin(ui.Auto).Radius(dockDotSize/2).
-				Background(ui.RGBA(23, 21, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.14)).
-				Shadow(0, 14, 28, -10, ui.RGBA(0, 0, 0, 0.78)).Cursor(ui.CursorPointer).
-				Role(ui.RoleButton).Label("Expand window controls").Tooltip("Click to expand · Drag to move").TransformOrigin(0.5, 0.5)
-			_, _, held := dot.Dragged()
-			if held && s.dock != nil && s.panel != nil {
-				p := mygo.Screen.CursorScreenPoint()
-				if !s.frags.dockDragging {
-					x, y := s.dock.Position()
-					s.frags.dockDragging = true
-					s.frags.dockDragMoved = false
-					s.frags.dockDragCursor = p
-					s.frags.dockDragWin = mygo.Point{X: x, Y: y}
-				}
-				ddx := p.X - s.frags.dockDragCursor.X
-				ddy := p.Y - s.frags.dockDragCursor.Y
-				if ddx*ddx+ddy*ddy >= 16 {
-					s.frags.dockDragMoved = true
-					s.frags.dockDraggedAt = time.Now()
-					nx, ny := s.frags.dockDragWin.X+ddx, s.frags.dockDragWin.Y+ddy
-					s.frags.dockDragGen++
-					gen := s.frags.dockDragGen
-					go mygo.RunOnMain(func() {
-						if s.dock == nil || s.frags.dockDragGen != gen || s.quitting {
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			n := len(s.frags.open)
+
+			// Default collapsed state: a compact draggable dark circle dot with a
+			// window-count badge so it never crowds the desktop. Holding & dragging
+			// moves the dot anywhere; a normal click expands the full control bar.
+			if !s.frags.dockOpen && !s.frags.dockClosing {
+				ui.Box().Key("dock-dot-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(dockPad)).Children(func() {
+					dot := ui.Box().Key("dock-dot").Style(
+						style.Width(dockDotSize), style.Height(dockDotSize),
+						style.Margin(style.AutoMargin), style.Radius(dockDotSize/2),
+						style.Background(style.RGBA(23, 21, 28, 0.94)),
+						style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.14)),
+						style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 28, Spread: -10, Color: style.RGBA(0, 0, 0, 0.78)}),
+						style.Cursor(style.CursorPointer), style.Origin(0.5, 0.5),
+						style.Hover(style.Scale(1.1)),
+						style.Pressed(style.Scale(0.92)),
+						ui.Animate(&ui.Transition{Pose: true, Animation: curve(curveSpring, 420)}),
+					).Role(ui.RoleButton).Label("Expand window controls").Tooltip("Click to expand · Drag to move")
+
+					dot.OnPointer(func(ev ui.PointerEvent) {
+						if s.dock == nil || s.panel == nil {
 							return
 						}
-						s.frags.dockMoving = true
-						primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
-						if !macos.MoveWindow(s.dock.NativeHandle(), nx, ny, dockH+2*dockPad, primaryH) {
-							s.dock.SetPosition(nx, ny)
-						}
-						s.frags.dockMoving = false
-						dx, dy := nx+dockPad, ny+dockPad
-						if cur := s.settings.get().DockPos; cur == nil || cur.X != dx || cur.Y != dy {
-							s.settings.update(func(st *Settings) { st.DockPos = &Point{dx, dy} })
+						switch ev.Kind {
+						case ui.PointerPress:
+							x, y := s.dock.Position()
+							s.frags.dockDragging = true
+							s.frags.dockDragMoved = false
+							s.frags.dockDragCursor = mygo.Screen.CursorScreenPoint()
+							s.frags.dockDragWin = mygo.Point{X: x, Y: y}
+						case ui.PointerMove:
+							if !s.frags.dockDragging {
+								return
+							}
+							p := mygo.Screen.CursorScreenPoint()
+							ddx := p.X - s.frags.dockDragCursor.X
+							ddy := p.Y - s.frags.dockDragCursor.Y
+							if ddx*ddx+ddy*ddy >= 16 {
+								s.frags.dockDragMoved = true
+								s.frags.dockDraggedAt = time.Now()
+								nx, ny := s.frags.dockDragWin.X+ddx, s.frags.dockDragWin.Y+ddy
+								s.frags.dockDragGen++
+								gen := s.frags.dockDragGen
+								go mygo.RunOnMain(func() {
+									if s.dock == nil || s.frags.dockDragGen != gen || s.quitting {
+										return
+									}
+									s.frags.dockMoving = true
+									primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
+									if !macos.MoveWindow(s.dock.NativeHandle(), nx, ny, dockH+2*dockPad, primaryH) {
+										s.dock.SetPosition(nx, ny)
+									}
+									s.frags.dockMoving = false
+									dx, dy := nx+dockPad, ny+dockPad
+									if cur := s.settings.get().DockPos; cur == nil || cur.X != dx || cur.Y != dy {
+										s.settings.update(func(st *Settings) { st.DockPos = &Point{dx, dy} })
+									}
+								})
+							}
+						case ui.PointerRelease, ui.PointerCancel:
+							if s.frags.dockDragging {
+								moved := s.frags.dockDragMoved
+								s.frags.dockDragging = false
+								s.frags.dockDragMoved = false
+								if moved {
+									s.frags.dockDraggedAt = time.Now()
+								}
+							}
 						}
 					})
-				}
-				c.After(16 * time.Millisecond)
-			} else if s.frags.dockDragging {
-				moved := s.frags.dockDragMoved
-				s.frags.dockDragging = false
-				s.frags.dockDragMoved = false
-				if moved {
-					s.frags.dockDraggedAt = time.Now()
-				}
-			}
-			pose := ui.Pose{}
-			switch {
-			case held:
-				pose = ui.Pose{Scale: 0.92}
-			case dot.Hovered():
-				pose = ui.Pose{Scale: 1.1}
-			}
-			dot.AnimatePose(pose, curve(curveSpring, 420))
-			if dot.Children(func() {
-				ui.Icon(c, iconTidy).FontSize(17).TextColor(theme.PureWhite).Margin(ui.Auto)
-				if n > 0 {
-					ui.Box(c.Key("dock-cnt")).Absolute().Top(-3).Right(-3).MinWidth(19).Height(19).Radius(9.5).Padding(0, 5).
-						Background(theme.Sun).Border(2, ui.Hex("#1D1B22")).Children(func() {
-						ui.Text(c, fmt.Sprint(n)).FontSize(10.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.PureInk).Margin(ui.Auto)
+					dot.Children(func() {
+						ui.Icon(iconTidy).Style(style.FontSize(17), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
+						if n > 0 {
+							ui.Box().Key("dock-cnt").Style(style.Position(style.Absolute), style.Top(-3), style.Right(-3), style.MinWidth(19), style.Height(19), style.Radius(9.5), style.Padding(0, 5), style.Background(theme.Sun), style.BorderWidth(2), style.BorderColor(style.Hex("#1D1B22"))).Children(func() {
+								ui.Text(fmt.Sprint(n)).Style(style.FontSize(10.5), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
+							})
+						}
+					}).OnClick(func() {
+						if !s.frags.dockDragMoved && time.Since(s.frags.dockDraggedAt) > 150*time.Millisecond {
+							s.openDock()
+						}
 					})
-				}
-			}).Clicked() && !s.frags.dockDragMoved && time.Since(s.frags.dockDraggedAt) > 150*time.Millisecond {
-				s.openDock()
+				})
+				return
 			}
-		})
-		return
-	}
 
-	mode := s.settings.get().Arrange
-	originX := s.frags.dockOriginX
-	if originX == 0 {
-		originX = 0.5
-	}
-	outer := ui.Box(c.Key("dock-bar-wrap")).Fill().Padding(dockPad)
-	var row ui.Element
-	outer.Children(func() {
-		row = ui.Row(c.Key("dock")).Height(dockH).Margin(0, ui.Auto).Padding(5).Gap(4).AlignItems(ui.Center).
-			Radius(18).Background(ui.RGBA(23, 21, 28, 0.92)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
-			Shadow(0, 20, 40, -16, ui.RGBA(0, 0, 0, 0.8)).Role(ui.RoleToolbar).Label("Arrange windows").
-			TransformOrigin(originX, 0.5)
-		if s.frags.dockRun > 0 {
-			if s.frags.dockClosing {
-				k := row.Keyframes("dockMotion", []ui.Keyframe{
-					{Value: 1},
-					{At: 170 * time.Millisecond, Value: 0, Ease: curveIn},
-				}, ui.KeyframeOptions{Run: s.frags.dockRun})
-				row.Scale(0.25+0.75*k, 0.78+0.22*k).Opacity(k)
-			} else {
-				k := row.Keyframes("dockMotion", []ui.Keyframe{
-					{Value: 0},
-					{At: 360 * time.Millisecond, Value: 1, Ease: curveSpring},
-				}, ui.KeyframeOptions{Run: s.frags.dockRun})
-				op := min(float32(1), max(float32(0), k*2.2))
-				row.Scale(0.25+0.75*k, 0.78+0.22*k).Opacity(op)
+			mode := s.settings.get().Arrange
+			originX := s.frags.dockOriginX
+			if originX == 0 {
+				originX = 0.5
 			}
-		}
-		row.Children(func() {
-			ui.Text(c, countWord(n, "window", "windows")).FontSize(12).FontFeatures("tnum").TextColor(ui.Hex("#C9C4D2")).Padding(0, 10, 0, 8).NoWrap()
-			dockButton(c, "Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
-			dockButton(c, "Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
-			dockButton(c, "By group", iconGroup, mode == "group", func() { s.setArrange("group") })
-			dockButton(c, "Manage", iconManage, s.manageOpen(), s.openManage)
-			if k := s.stowedCount(); k > 0 {
-				dockButton(c, fmt.Sprintf("Restore %d", k), iconStow, true, s.restoreAll)
-			} else {
-				dockButton(c, "Stow", iconStow, false, s.stowAll)
-			}
-			for _, g := range s.groups() {
-				if !s.groupHidden(g.ID) {
-					continue
-				}
-				k := 0
-				for _, f := range s.frags.open {
-					if s.groupOf(f) == g.ID {
-						k++
+			var row ui.Element
+			ui.Box().Key("dock-bar-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(dockPad)).Children(func() {
+				rowSt := style.Of(
+					style.Height(dockH), style.Margin(0, style.AutoMargin), style.Padding(5), style.Gap(4),
+					style.Align(style.Center), style.Radius(18),
+					style.Background(style.RGBA(23, 21, 28, 0.92)),
+					style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.08)),
+					style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 40, Spread: -16, Color: style.RGBA(0, 0, 0, 0.8)}),
+					style.Origin(originX, 0.5),
+				)
+				if s.frags.dockRun > 0 {
+					if s.frags.dockClosing {
+						k := ui.Keyframes([]ui.Keyframe{{Value: 1}, {At: 170 * time.Millisecond, Value: 0, Ease: curveIn}})
+						rowSt = style.Of(
+							rowSt,
+							ui.LivePose(func() style.Transform {
+								v := k.Get()
+								return style.Transform{ScaleX: 0.25 + 0.75*v, ScaleY: 0.78 + 0.22*v}
+							}),
+							ui.LiveOpacity(k),
+						)
+					} else {
+						k := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 360 * time.Millisecond, Value: 1, Ease: curveSpring}})
+						rowSt = style.Of(
+							rowSt,
+							ui.LivePose(func() style.Transform {
+								v := k.Get()
+								return style.Transform{ScaleX: 0.25 + 0.75*v, ScaleY: 0.78 + 0.22*v}
+							}),
+							ui.LiveOpacity(func() float32 { return min(float32(1), max(float32(0), k.Get()*2.2)) }),
+						)
 					}
 				}
-				if k == 0 {
-					continue
-				}
-				g := g
-				b := ui.Box(c.Key("g"+g.ID)).Height(34).Padding(0, 12).Radius(13).Background(ui.RGBA(255, 255, 255, 0.1)).
-					Label("Show group " + g.Name).Cursor(ui.CursorPointer)
-				if b.Hovered() {
-					b.Background(ui.RGBA(255, 255, 255, 0.16))
-				}
-				if b.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Fill().Children(func() {
-						ui.Box(c).Size(8, 8).Radius(3).Background(g.Tone.Fill)
-						ui.Text(c, fmt.Sprintf("%s · %d", g.Name, k)).FontSize(12.5).FontWeight(600).TextColor(theme.White).NoWrap()
+				row = ui.Row().Key(fmt.Sprintf("dock-%d-%v", s.frags.dockRun, s.frags.dockClosing)).Style(rowSt).Role(ui.RoleToolbar).Label("Arrange windows")
+				row.Children(func() {
+					ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(style.Hex("#C9C4D2")), style.Padding(0, 10, 0, 8), style.NoWrap(true))
+					dockButton("Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
+					dockButton("Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
+					dockButton("By group", iconGroup, mode == "group", func() { s.setArrange("group") })
+					dockButton("Manage", iconManage, s.manageOpen(), s.openManage)
+					if k := s.stowedCount(); k > 0 {
+						dockButton(fmt.Sprintf("Restore %d", k), iconStow, true, s.restoreAll)
+					} else {
+						dockButton("Stow", iconStow, false, s.stowAll)
+					}
+					for _, g := range s.groups() {
+						if !s.groupHidden(g.ID) {
+							continue
+						}
+						k := 0
+						for _, f := range s.frags.open {
+							if s.groupOf(f) == g.ID {
+								k++
+							}
+						}
+						if k == 0 {
+							continue
+						}
+						g := g
+						ui.Box().Key("g"+g.ID).Style(
+							style.Height(34), style.Padding(0, 12), style.Radius(13),
+							style.Background(style.RGBA(255, 255, 255, 0.1)),
+							style.Hover(style.Background(style.RGBA(255, 255, 255, 0.16))),
+							style.Cursor(style.CursorPointer),
+						).Label("Show group "+g.Name).Role(ui.RoleButton).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+								ui.Box().Style(style.Width(8), style.Height(8), style.Radius(3), style.Background(g.Tone.Fill))
+								ui.Textf("%s · %d", g.Name, k).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.White), style.NoWrap(true))
+							})
+						}).OnClick(func() {
+							s.setGroupHidden(g.ID, false)
+						})
+					}
+					ui.Box().Style(style.Width(1), style.Height(20), style.Background(style.RGBA(255, 255, 255, 0.14)), style.Margin(0, 2))
+					dockButton("Close all", nil, false, s.closeAllCards)
+					// Compact collapse button to tuck the bar back into a circle dot.
+					ui.Box().Key("dock-collapse").Style(
+						style.Width(28), style.Height(28), style.Radius(14),
+						style.Hover(style.Background(style.RGBA(255, 255, 255, 0.14))),
+						style.Cursor(style.CursorPointer),
+					).Label("Collapse window controls").Role(ui.RoleButton).Children(func() {
+						ui.Icon(iconClose).Style(style.FontSize(12), style.TextColor(style.Hex("#C9C4D2")), style.Margin(style.AutoMargin))
+					}).OnClick(func() {
+						s.collapseDock()
 					})
-				}).Clicked() {
-					s.setGroupHidden(g.ID, false)
-				}
-			}
-			ui.Box(c).Size(1, 20).Background(ui.RGBA(255, 255, 255, 0.14)).Margin(0, 2)
-			dockButton(c, "Close all", nil, false, s.closeAllCards)
-			// Compact collapse button to tuck the bar back into a circle dot.
-			cb := ui.Box(c.Key("dock-collapse")).Size(28, 28).Radius(14).Label("Collapse window controls").Cursor(ui.CursorPointer).Role(ui.RoleButton)
-			if cb.Hovered() {
-				cb.Background(ui.RGBA(255, 255, 255, 0.14))
-			}
-			if cb.Children(func() {
-				ui.Icon(c, iconClose).FontSize(12).TextColor(ui.Hex("#C9C4D2")).Margin(ui.Auto)
-			}).Clicked() {
-				s.collapseDock()
-			}
-		})
-	})
-	// The window takes the row's width while expanded.
-	if !s.frags.dockClosing {
-		if w := int(row.LayoutBounds().W + 0.5); w > 0 && w != s.frags.dockW {
-			s.frags.dockW = w
-			go mygo.RunOnMain(func() {
-				if s.dock != nil && s.frags.dockOpen {
-					s.placeDock()
+				})
+			})
+			// The window takes the row's width while expanded.
+			sz := row.Size()
+			ui.Effect(func() {
+				w := int(sz.Get().Width + 0.5)
+				if !s.frags.dockClosing && w > 0 && w != s.frags.dockW {
+					s.frags.dockW = w
+					go mygo.RunOnMain(func() {
+						if s.dock != nil && s.frags.dockOpen {
+							s.placeDock()
+						}
+					})
 				}
 			})
-		}
-	}
+		})
+	})
 }
 
-func dockButton(c *ui.Context, label string, icon *ui.SVG, sel bool, fn func()) {
-	b := ui.Box(c.Key(label)).Height(34).Padding(0, 12).Radius(13).Label(label).Cursor(ui.CursorPointer).Role(ui.RoleButton)
+func dockButton(label string, icon *ui.SVG, sel bool, fn func()) {
 	fg := theme.White
-	switch {
-	case sel:
-		b.Background(theme.Sun)
+	st := style.Of(
+		style.Height(34), style.Padding(0, 12), style.Radius(13), style.Cursor(style.CursorPointer),
+		style.Pressed(style.Scale(0.9)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: curve(curveSpring, 400)}),
+	)
+	if sel {
+		st = style.Of(st, style.Background(theme.Sun))
 		fg = theme.Ink
-	case b.Hovered():
-		b.Background(ui.RGBA(255, 255, 255, 0.12))
-	}
-	if b.Pressed() {
-		b.AnimatePose(ui.Pose{Scale: 0.9}, curve(curveSpring, 400))
 	} else {
-		b.AnimatePose(ui.Pose{}, curve(curveSpring, 400))
+		st = style.Of(st, style.Hover(style.Background(style.RGBA(255, 255, 255, 0.12))))
 	}
-	if b.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Fill().Children(func() {
+	ui.Box().Key(label).Style(st).Label(label).Role(ui.RoleButton).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			if icon != nil {
-				ui.Icon(c, icon).FontSize(14).TextColor(fg)
+				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(fg))
 			}
-			ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(fg).NoWrap()
+			ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(fg), style.NoWrap(true))
 		})
-	}).Clicked() {
+	}).OnClick(func() {
 		fn()
-	}
+	})
 }
 
 // groupNames lists the groups' names, for messages.

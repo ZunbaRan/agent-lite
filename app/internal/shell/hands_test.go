@@ -16,7 +16,7 @@ func TestHandsOnCards(t *testing.T) {
 	open := func(id string) (*fragment, *ui.Tester) {
 		f := e.s.openFragment(id, nil, "user")
 		w, h := cardSize(id)
-		tt := ui.NewTester(f.view, w, h)
+		tt := ui.NewTester(f.view, float32(w), float32(h))
 		settle(tt)
 		return f, tt
 	}
@@ -51,7 +51,7 @@ func TestHandsOnCards(t *testing.T) {
 	if !ok {
 		t.Fatalf("no row: %q", tt.Texts())
 	}
-	tt.Move(r.X+4, r.Y+4) // the trash shows on hover
+	tt.MoveTo(ui.Point{X: r.X + 4, Y: r.Y + 4}) // the trash shows on hover
 	settle(tt)
 	click(tt, "Delete water plants")
 	if l := e.data.Todos.List(apps.FilterAll); len(l) != 0 {

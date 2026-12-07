@@ -446,6 +446,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.chat.msgs = nil
 	s.chat.chips = nil
 	s.chat.sessionLang = ""
+	s.chat.sel = -1
 	s.uiChinese = s.preferredLanguage() == LangZH
 	s.resetProactive()
 	s.addSetupCards()
@@ -510,6 +511,7 @@ func (s *Shell) switchSession(id string) {
 		s.chat.sessionLang = ""
 		s.sess.scopeSent = target.MsgCount > 0
 	}
+	s.chat.sel = -1
 	if s.chat.sessionLang != "" {
 		s.uiChinese = s.chat.sessionLang == LangZH
 	} else {

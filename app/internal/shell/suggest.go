@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
@@ -755,20 +756,23 @@ func (s *Shell) pickSuggestion(x suggestion) {
 			if val == "" {
 				val = x.label
 			}
-			s.chat.input = prefix + val
+			s.setChatInput(prefix + val)
 		} else {
-			s.chat.input = x.label
+			s.setChatInput(x.label)
 		}
 		s.clearSmartSuggestions(false)
 		s.focusInput, s.lite.focus = true, true
+		s.invalidate()
 		return
 	}
-	s.chat.input, s.chat.hasAnswer = "", false
+	s.setChatInput("")
+	s.chat.hasAnswer = false
 	if x.prompt != "" {
 		s.send(x.prompt, "suggestion")
 		return
 	}
 	s.runChip(x.chip)
+	s.invalidate()
 }
 
 // sugsOpen reports whether the suggestions show: the input has (or just
@@ -781,7 +785,7 @@ func (s *Shell) sugsOpen() bool {
 // nextStepBubbles renders contextual follow-up suggestions as colorful M3E pill
 // bubbles flowing naturally right underneath the last message (or empty greeting)
 // inside the scrollable Chat stream, freeing vertical space above the composer.
-func (s *Shell) nextStepBubbles(c *ui.Context, list []suggestion, emptyState bool) {
+func (s *Shell) nextStepBubbles(list []suggestion, emptyState bool) {
 	if len(list) == 0 {
 		return
 	}
@@ -809,20 +813,20 @@ func (s *Shell) nextStepBubbles(c *ui.Context, list []suggestion, emptyState boo
 		return theme.Seed(cand)
 	}
 
-	col := ui.Column(c.Key("nsbub-col")).Gap(7).Padding(2, 0, 2, 0)
+	colSt := style.Of(style.Gap(7), style.Padding(2, 0, 2, 0))
 	if emptyState {
-		col.AlignItems(ui.Center).Margin(6, 0, 0, 0)
+		colSt = style.Of(colSt, style.Align(style.Center), style.Margin(6, 0, 0, 0))
 	}
-	col.Children(func() {
+	ui.Column().Key("nsbub-col").Style(colSt).Children(func() {
 		if emptyState {
-			h := ui.Text(c.Key("ns-h"), s.tr("现在可以试试", "SUGGESTED FOR RIGHT NOW")).FontSize(10).FontWeight(700).LetterSpacing(0.6).TextColor(theme.Ink3)
-			s.enter(c, h, "p:ns:h:empty", poseFadeUp, ui.Pose{}, curve(curveOut, 260))
+			h := ui.Text(s.tr("现在可以试试", "SUGGESTED FOR RIGHT NOW")).Key("ns-h").Style(style.FontSize(10), style.FontWeight(700), style.LetterSpacing(0.6), style.TextColor(theme.Ink3))
+			s.enter(h, "p:ns:h:empty", poseFadeUp, style.Transform{}, curve(curveOut, 260))
 		}
-		row := ui.Row(c.Key("nswrap")).Wrap().Gap(7)
+		rowSt := style.Of(style.Wrap(true), style.Gap(7))
 		if emptyState {
-			row.Justify(ui.Center)
+			rowSt = style.Of(rowSt, style.Justify(style.Center))
 		}
-		row.Children(func() {
+		ui.Row().Key("nswrap").Style(rowSt).Children(func() {
 			for i, x := range list {
 				x := x
 				isOpen := x.prompt == "" && x.chip.Kind == capability.Open
@@ -831,39 +835,44 @@ func (s *Shell) nextStepBubbles(c *ui.Context, list []suggestion, emptyState boo
 					seedKey = x.chip.ID
 				}
 				seed := pickSeed(seedKey, i)
+				sel := i == s.chat.sel
 
-				pill := ui.Row(c.Key("nsb-"+x.label)).Gap(6).Padding(7, 13, 7, 10).Radius(999).
-					Background(seed.Container).Border(1, seed.Primary.Alpha(0.28)).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(x.label).Role(ui.RoleButton)
-
+				pillSt := style.Of(
+					style.Gap(6), style.Padding(7, 13, 7, 10), style.Radius(999),
+					style.Background(seed.Container), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.28)),
+					style.Align(style.Center), style.Cursor(style.CursorPointer),
+					style.Hover(
+						style.Background(seed.Primary), style.BorderColor(seed.Primary),
+						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 14, Spread: -8, Color: seed.Primary.Alpha(0.55)}),
+						style.Y(-1.5),
+					),
+					style.Pressed(style.Scale(0.96)),
+				)
 				fg := seed.OnContainer
 				icoFg := seed.Primary
-				to := ui.Pose{}
-				hovered := pill.Hovered() || i == s.chat.sel
-				if hovered {
-					pill.Background(seed.Primary).Border(1, seed.Primary).Shadow(0, 6, 14, -8, seed.Primary.Alpha(0.55))
+				to := style.Transform{}
+				if sel {
+					pillSt = style.Of(
+						pillSt,
+						style.Background(seed.Primary), style.BorderColor(seed.Primary),
+						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 14, Spread: -8, Color: seed.Primary.Alpha(0.55)}),
+					)
 					fg = seed.OnPrimary
 					icoFg = seed.OnPrimary
-					to = ui.Pose{Y: -1.5}
+					to = style.Transform{Y: -1.5}
 				}
-				if pill.Pressed() {
-					to = ui.Pose{Scale: 0.96}
-				}
-				if !hovered {
-					s.enter(c, pill, fmt.Sprintf("p:nsb:%d:%s", s.chipsRound, x.label), poseSugIn, to, stagger(curve(curveSpring, 420), 20*time.Millisecond, 38*time.Millisecond, i))
-				} else {
-					pill.AnimatePose(to, snap)
-				}
-				if pill.Children(func() {
+				pill := ui.Row().Key("nsb-" + x.label).Group().Style(pillSt).Label(x.label).Role(ui.RoleButton)
+				s.enter(pill, fmt.Sprintf("p:nsb:%d:%s", s.chipsRound, x.label), poseSugIn, to, stagger(curve(curveSpring, 420), 20*time.Millisecond, 38*time.Millisecond, i))
+				pill.Children(func() {
 					ico := iconSpark
 					if isOpen {
 						ico = s.appIcon(x.chip.ID)
 					}
-					ui.Icon(c, ico).FontSize(12).TextColor(icoFg)
-					ui.Text(c, x.label).FontSize(12).FontWeight(650).TextColor(fg).SingleLine()
-				}).Clicked() {
+					ui.Icon(ico).Style(style.FontSize(12), style.TextColor(icoFg), style.GroupHover(style.TextColor(seed.OnPrimary)))
+					ui.Text(x.label).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.GroupHover(style.TextColor(seed.OnPrimary)), style.SingleLine(true))
+				}).OnClick(func() {
 					s.pickSuggestion(x)
-				}
+				})
 			}
 		})
 	})
@@ -872,7 +881,7 @@ func (s *Shell) nextStepBubbles(c *ui.Context, list []suggestion, emptyState boo
 // sugsView draws the list: a heading, then white rows that turn ink when
 // hovered or picked with the arrow keys. onDesk is the heading's color on
 // the desktop (Lite mode).
-func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost string, onDesk bool) {
+func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk bool) {
 	typing := strings.TrimSpace(s.chat.input) != ""
 	compact := !onDesk && len(s.chat.msgs) > 0
 	head := s.tr("现在可以试试", "Suggested for right now")
@@ -893,23 +902,33 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 	if compact {
 		gap = 4
 	}
-	ui.Column(c.Key(key)).Gap(gap).Children(func() {
-		hc := theme.Ink3
-		h := ui.Text(c.Key("sugs-h"), strings.ToUpper(head)).FontSize(10.5).FontWeight(700).LetterSpacing(0.63).TextColor(hc).Padding(0, 0, 0, 4)
+	ui.Column().Key(key).Style(style.Gap(gap)).Children(func() {
+		hSt := style.Of(style.FontSize(10.5), style.FontWeight(700), style.LetterSpacing(0.63), style.TextColor(theme.Ink3), style.Padding(0, 0, 0, 4))
 		if onDesk {
-			h.TextColor(ui.Hex("#F3F0FA")).Background(ui.RGBA(23, 21, 28, 0.76)).Radius(999).Padding(2, 10).AlignSelf(ui.Start)
+			hSt = style.Of(hSt, style.TextColor(style.Hex("#F3F0FA")), style.Background(style.RGBA(23, 21, 28, 0.76)), style.Radius(999), style.Padding(2, 10), style.AlignSelf(style.Start))
 		}
+		hKey := "sugs-h"
+		if onDesk && s.lite.run > 0 {
+			hKey = fmt.Sprintf("sugs-h-%d-%v", s.lite.run, s.lite.closing)
+		}
+		h := ui.Text(strings.ToUpper(head)).Key(hKey).Style(hSt)
 		if onDesk && s.lite.run > 0 {
 			if s.lite.closing {
-				k := h.Keyframes("sugh", []ui.Keyframe{{Value: 1}, {At: 105 * time.Millisecond, Value: 0, Ease: curveIn}}, ui.KeyframeOptions{Run: s.lite.run})
-				h.Translate(0, 14*(1-k)).Opacity(k)
+				k := ui.Keyframes([]ui.Keyframe{{Value: 1}, {At: 105 * time.Millisecond, Value: 0, Ease: curveIn}})
+				h.Style(
+					ui.LivePose(func() style.Transform { return style.Transform{Y: 14 * (1 - k.Get())} }),
+					ui.LiveOpacity(k),
+				)
 			} else {
 				hDelay := time.Duration(len(list))*30*time.Millisecond + 30*time.Millisecond
-				k := h.Keyframes("sugh", []ui.Keyframe{{Value: 0}, {At: 260 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Run: s.lite.run, Delay: hDelay})
-				h.Translate(0, 10*(1-k)).Opacity(k)
+				k := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 260 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Delay: hDelay})
+				h.Style(
+					ui.LivePose(func() style.Transform { return style.Transform{Y: 10 * (1 - k.Get())} }),
+					ui.LiveOpacity(k),
+				)
 			}
 		} else if !onDesk && !typing {
-			s.enter(c, h, key+":h:"+head, poseFadeUp, ui.Pose{}, curve(curveOut, 260))
+			s.enter(h, key+":h:"+head, poseFadeUp, style.Transform{}, curve(curveOut, 260))
 		}
 		for i, x := range list {
 			x := x
@@ -924,126 +943,151 @@ func (s *Shell) sugsView(c *ui.Context, key string, list []suggestion, ghost str
 			}
 			appSeed := theme.Seed(appSeedKey)
 			bg := theme.Paper2
-			border := ui.Transparent
+			border := style.Transparent
 			if onDesk {
 				bg = theme.Elevated
 				border = theme.Line
 			}
-			slot := ui.Box(c.Key("sugslot-" + x.label)).TransformOrigin(0.92, 1)
+			slotKey := "sugslot-" + x.label
+			if onDesk && s.lite.run > 0 {
+				slotKey = fmt.Sprintf("sugslot-%d-%v-%s", s.lite.run, s.lite.closing, x.label)
+			}
+			slotSt := style.Of(style.Origin(0.92, 1))
 			if onDesk && s.lite.run > 0 {
 				if s.lite.closing {
-					k := slot.Keyframes("sugm", []ui.Keyframe{
+					k := ui.Keyframes([]ui.Keyframe{
 						{Value: 1},
 						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
-					}, ui.KeyframeOptions{Run: s.lite.run, Delay: 15*time.Millisecond + time.Duration(i)*34*time.Millisecond})
-					slot.Translate(0, 38*(1-k)).Scale(0.76+0.24*k, 0.76+0.24*k).Opacity(k)
+					}, ui.KeyframeOptions{Delay: 15*time.Millisecond + time.Duration(i)*34*time.Millisecond})
+					slotSt = style.Of(
+						slotSt,
+						ui.LivePose(func() style.Transform {
+							v := k.Get()
+							return style.Transform{Y: 38 * (1 - v), Scale: 0.76 + 0.24*v}
+						}),
+						ui.LiveOpacity(k),
+					)
 				} else {
 					step := len(list) - 1 - i
-					k := slot.Keyframes("sugm", []ui.Keyframe{
+					k := ui.Keyframes([]ui.Keyframe{
 						{Value: 0},
 						{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
-					}, ui.KeyframeOptions{Run: s.lite.run, Delay: 35*time.Millisecond + time.Duration(step)*32*time.Millisecond})
-					op := min(float32(1), max(float32(0), k*2.2))
-					slot.Translate(0, 32*(1-k)).Scale(0.78+0.22*k, 0.78+0.22*k).Opacity(op)
+					}, ui.KeyframeOptions{Delay: 35*time.Millisecond + time.Duration(step)*32*time.Millisecond})
+					slotSt = style.Of(
+						slotSt,
+						ui.LivePose(func() style.Transform {
+							v := k.Get()
+							return style.Transform{Y: 32 * (1 - v), Scale: 0.78 + 0.22*v}
+						}),
+						ui.LiveOpacity(func() float32 { return min(float32(1), max(float32(0), k.Get()*2.2)) }),
+					)
 				}
 			}
-			slot.Children(func() {
+			ui.Box().Key(slotKey).Style(slotSt).Children(func() {
 				padV, padR, padL, rad, icoSize, fontSize := float32(7), float32(10), float32(8), float32(15), float32(26), float32(13)
 				if compact {
 					padV, padR, padL, rad, icoSize, fontSize = 5, 8, 6, 12, 22, 12
 				}
-				row := ui.Row(c.Key("sug"+x.label)).Gap(9).Padding(padV, padR, padV, padL).Radius(rad).Background(bg).
-					Border(1, border).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(x.label).Role(ui.RoleButton)
+				sel := !s.lite.closing && i == s.chat.sel
+				rowSt := style.Of(
+					style.Gap(9), style.Padding(padV, padR, padV, padL), style.Radius(rad),
+					style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+					style.Align(style.Center), style.Cursor(style.CursorPointer),
+				)
 				if onDesk {
-					row.Shadow(0, 8, 20, -12, ui.RGBA(0, 0, 0, 0.28))
+					rowSt = style.Of(rowSt, style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: -12, Color: style.RGBA(0, 0, 0, 0.28)}))
 				}
-				fg := theme.Ink
-				tagBg, tagFg := theme.Elevated, theme.Ink2
-				to := ui.Pose{}
-				hovered := !s.lite.closing && (row.Hovered() || i == s.chat.sel)
-				if hovered {
-					row.Background(agentSeed.Container).Border(1, agentSeed.Primary.Alpha(0.28))
-					to = ui.Pose{X: 3}
+				to := style.Transform{}
+				tagFg := theme.Ink2
+				if sel {
+					rowSt = style.Of(rowSt, style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.28)))
+					to = style.Transform{X: 3}
 					tagFg = agentSeed.Primary
 				}
-				if row.Pressed() && !s.lite.closing {
-					to = ui.Pose{Scale: 0.97}
+				if !s.lite.closing {
+					rowSt = style.Of(
+						rowSt,
+						style.Hover(style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.28)), style.X(3)),
+						style.Pressed(style.Scale(0.97)),
+					)
 				}
-				if onDesk || typing {
-					row.AnimatePose(to, snap)
-				} else if !hovered {
-					s.enter(c, row, key+":"+x.label, poseSugIn, to, stagger(curve(curveSpring, 420), 0, 32*time.Millisecond, i))
+				row := ui.Row().Key("sug" + x.label).Group().Style(rowSt).Label(x.label).Role(ui.RoleButton)
+				if !onDesk && !typing && !sel {
+					s.enter(row, key+":"+x.label, poseSugIn, to, stagger(curve(curveSpring, 420), 0, 32*time.Millisecond, i))
 				} else {
-					row.AnimatePose(to, snap)
+					row.Style(style.Pose(to), ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}))
 				}
-				if row.Children(func() {
+				row.Children(func() {
 					ico := iconSpark
 					if isOpen {
 						ico = s.appIcon(x.chip.ID)
 					}
-					kit.CloverIcon(c, "ico", appSeed, ico, icoSize)
-					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					kit.CloverIcon("ico", appSeed, ico, icoSize)
+					ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 						if x.pre != "" {
-							ui.Text(c, x.pre).FontSize(fontSize).FontWeight(550).TextColor(fg).SingleLine()
+							ui.Text(x.pre).Style(style.FontSize(fontSize), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true))
 						}
 						if x.hit != "" {
-							ui.Text(c, x.hit).FontSize(fontSize).FontWeight(800).TextColor(fg).Underline().DecorationColor(agentSeed.Primary).DecorationThickness(2).SingleLine()
+							ui.Text(x.hit).Style(style.FontSize(fontSize), style.FontWeight(800), style.TextColor(theme.Ink), style.Underline(true), style.DecorationColor(agentSeed.Primary), style.DecorationThickness(2), style.SingleLine(true))
 						}
-						ui.Text(c, x.post).FontSize(fontSize).FontWeight(550).TextColor(fg).SingleLine().Shrink(1)
+						ui.Text(x.post).Style(style.FontSize(fontSize), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true), style.Shrink(1))
 					})
 					if x.why != "" {
-						ui.Box(c.Key("why")).Padding(2, 8).Radius(999).Background(tagBg).Children(func() {
-							ui.Text(c, x.why).FontSize(10).FontWeight(700).TextColor(tagFg).SingleLine()
+						ui.Box().Key("why").Style(style.Padding(2, 8), style.Radius(999), style.Background(theme.Elevated)).Children(func() {
+							ui.Text(x.why).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(tagFg), style.GroupHover(style.TextColor(agentSeed.Primary)), style.SingleLine(true))
 						})
 					}
-				}).Clicked() && !s.lite.closing {
+				}).OnClick(func() {
+					if s.lite.closing {
+						return
+					}
 					s.pickSuggestion(x)
 					if !x.fill && s.liteVisible() && x.prompt == "" && x.chip.Kind == capability.Open {
 						s.hideLite()
 					}
-				}
+				})
 			})
 		}
 	})
 }
 
-// sugKeys handles ↑ ↓ list navigation and Tab completion (works for Layer 0,
-// Layer 1 empty-box ghost prompts, and Layer 2 inline ghost text even when the
-// dropdown list is empty).
-func (s *Shell) sugKeys(c *ui.Context, list []suggestion, ghost string) {
-	if len(list) > 0 {
-		c.OnShortcut(0, ui.KeyDown, func() { s.chat.sel = min(s.chat.sel+1, len(list)-1) })
-		c.OnShortcut(0, ui.KeyUp, func() { s.chat.sel = max(s.chat.sel-1, -1) })
+// acceptGhost appends the current inline ghost completion (Layer 0, 1, or 2)
+// into s.chat.input and clears pending completion state.
+func (s *Shell) acceptGhost() bool {
+	if s.chat.running || s.needsSetup() {
+		return false
 	}
-	if ghost != "" {
-		c.OnShortcut(0, ui.KeyTab, func() {
-			s.chat.input += ghost
-			s.chat.sel = -1
-			s.clearSmartSuggestions(false)
-			if strings.TrimSpace(s.chat.input) == s.sug.nextGhost {
-				s.sug.nextGhost = ""
-			}
-		})
+	_, ghost := s.suggestions()
+	if ghost == "" {
+		return false
 	}
+	next := s.chat.input + ghost
+	s.setChatInput(next)
+	s.chat.sel = -1
+	s.clearSmartSuggestions(false)
+	if strings.TrimSpace(next) == s.sug.nextGhost {
+		s.sug.nextGhost = ""
+	}
+	s.invalidate()
+	return true
 }
 
 // ghostOver draws the ghost completion behind an input: when draft is non-empty
 // it aligns directly after the typed prefix; when draft is empty (Layer 1) it
 // displays the predicted next prompt right inside the empty input box.
-func ghostOver(c *ui.Context, draft, ghost string, size float32, left float32) {
+func ghostOver(draft, ghost string, size float32, left float32) {
 	if ghost == "" {
 		return
 	}
-	ui.Row(c.Key("ghost")).Absolute().Top(0).Bottom(0).Left(left).Right(0).AlignItems(ui.Center).PassThrough().ClipX().Children(func() {
+	ui.Row().Key("ghost").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(left), style.Right(0), style.Align(style.Center), style.Overflow(style.ClipX)).PassThrough(true).Children(func() {
 		if draft != "" {
-			ui.Text(c, draft).FontSize(size).TextColor(ui.Transparent).NoWrap()
+			ui.Text(draft).Style(style.FontSize(size), style.TextColor(style.Transparent), style.NoWrap(true))
 		}
-		ui.Text(c, ghost).FontSize(size).TextColor(ui.Hex("#A09AAA")).NoWrap()
+		ui.Text(ghost).Style(style.FontSize(size), style.TextColor(style.Hex("#A09AAA")), style.NoWrap(true))
 	})
 }
 
 // tabKey is the small "Tab" key next to a ghost completion.
-func tabKey(c *ui.Context) {
-	k := ui.Text(c.Key("tabk"), "Tab").Font(mono).FontSize(10).FontWeight(700).Background(theme.Paper2).Radius(5).Padding(1, 5).TextColor(theme.Ink2)
-	k.AnimatePose(ui.Pose{}, curve(curveSpring, 300))
+func tabKey() {
+	ui.Text("Tab").Key("tabk").Style(style.Font(mono), style.FontSize(10), style.FontWeight(700), style.Background(theme.Paper2), style.Radius(5), style.Padding(1, 5), style.TextColor(theme.Ink2))
 }

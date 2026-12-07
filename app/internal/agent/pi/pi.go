@@ -109,7 +109,7 @@ func (b *Backend) Start() error {
 func (b *Backend) args() []string {
 	return []string{"--mode", "rpc",
 		"--provider", b.cfg.Provider, "--model", b.cfg.Model, "--thinking", b.cfg.Thinking,
-		"--no-builtin-tools", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes",
+		"--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes",
 		"--session-dir", b.cfg.SessionDir, "--offline"}
 }
 

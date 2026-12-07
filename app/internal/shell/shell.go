@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
@@ -31,20 +32,20 @@ import (
 
 // Shell holds the app's state and windows.
 type Shell struct {
-	data      *apps.Data
-	reg       *capability.Registry
-	bus       *bus.Bus
-	backend   agent.Backend
-	suggester agent.Suggester
-	distiller memory.Distiller
-	settings  *settingsStore
-	usage    *usageLog
+	data       *apps.Data
+	reg        *capability.Registry
+	bus        *bus.Bus
+	backend    agent.Backend
+	suggester  agent.Suggester
+	distiller  memory.Distiller
+	settings   *settingsStore
+	usage      *usageLog
 	dir        *store.Dir
 	sessionDir string
 	mcpStore   *sysmgr.MCPStore
-	skStore  *sysmgr.SkillStore
-	plugins  *plugin.Registry
-	pb       *pbhost.Host
+	skStore    *sysmgr.SkillStore
+	plugins    *plugin.Registry
+	pb         *pbhost.Host
 
 	chat      chat
 	frags     fragments
@@ -143,7 +144,7 @@ type Shell struct {
 	rowFx      map[string]*rowEffect
 	clipThumbs map[string]ui.ImageSource
 	upd        updateState
-	trace traceState
+	trace      traceState
 
 	clip clipWatch
 	ps   panelState
@@ -166,13 +167,20 @@ type Shell struct {
 
 	seen map[string]bool // entrances that played (anim.go)
 
+	// MyGo 1.0 reactive signals & context tracking
+	rev         *ui.Signal[uint64]
+	themeS      *ui.Signal[*ui.Theme]
+	strSigs     map[string]*ui.Signal[string]
+	uiCtxs      []*ui.Context
+	suppressInv int
+
 	queueMu sync.Mutex
 	queue   []func()
 	testMu  sync.Mutex // tests: mainWait's stand-in for the main thread
 }
 
-// runQueued runs what onMain queued (tests only).
-func (s *Shell) runQueued() {
+// runQueued runs what onMain queued (tests only) and returns how many ran.
+func (s *Shell) runQueued() int {
 	s.queueMu.Lock()
 	q := s.queue
 	s.queue = nil
@@ -180,13 +188,110 @@ func (s *Shell) runQueued() {
 	for _, fn := range q {
 		fn()
 	}
+	return len(q)
+}
+
+func (s *Shell) revSig() *ui.Signal[uint64] {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(0))
+	}
+	return s.rev
+}
+
+func (s *Shell) themeSig() *ui.Signal[*ui.Theme] {
+	if s.themeS == nil {
+		s.themeS = ui.NewSignal(theme.Pieces())
+	}
+	return s.themeS
+}
+
+// attachView binds a window or Tester *ui.Context so queued onMain callbacks
+// drain cleanly and background goroutines can post updates via c.Post.
+func (s *Shell) attachView(c *ui.Context) {
+	s.suppressInv++
+	s.runQueued()
+	s.suppressInv--
+	s.queueMu.Lock()
+	s.uiCtxs = append(s.uiCtxs, c)
+	s.queueMu.Unlock()
+	ui.OnCleanup(func() {
+		s.queueMu.Lock()
+		for i, x := range s.uiCtxs {
+			if x == c {
+				s.uiCtxs = append(s.uiCtxs[:i], s.uiCtxs[i+1:]...)
+				break
+			}
+		}
+		s.queueMu.Unlock()
+	})
+}
+
+// strSig returns a stable *ui.Signal[string] keyed by id, initialized from *ptr.
+func (s *Shell) strSig(key string, ptr *string) *ui.Signal[string] {
+	if s.strSigs == nil {
+		s.strSigs = map[string]*ui.Signal[string]{}
+	}
+	sig, ok := s.strSigs[key]
+	if !ok {
+		v := ""
+		if ptr != nil {
+			v = *ptr
+		}
+		sig = ui.NewSignal(v)
+		s.strSigs[key] = sig
+	}
+	return sig
+}
+
+// setStr updates both *ptr and its bound *ui.Signal[string] (if created).
+func (s *Shell) setStr(key string, ptr *string, val string) {
+	if ptr != nil {
+		*ptr = val
+	}
+	if s.strSigs != nil {
+		if sig, ok := s.strSigs[key]; ok && sig.Peek() != val {
+			sig.Set(val)
+		}
+	}
+}
+
+// bindInput wires a TextInputElement to a stable string signal backed by *ptr.
+func (s *Shell) bindInput(key string, ptr *string, onEdit func(string)) *ui.TextInputElement {
+	sig := s.strSig(key, ptr)
+	in := ui.TextInput(sig)
+	in.OnChange(func() {
+		v := sig.Peek()
+		if ptr != nil {
+			*ptr = v
+		}
+		if onEdit != nil {
+			onEdit(v)
+		}
+	})
+	return in
+}
+
+// bindArea wires a TextAreaElement to a stable string signal backed by *ptr.
+func (s *Shell) bindArea(key string, ptr *string, onEdit func(string)) *ui.TextAreaElement {
+	sig := s.strSig(key, ptr)
+	ta := ui.TextArea(sig)
+	ta.OnChange(func() {
+		v := sig.Peek()
+		if ptr != nil {
+			*ptr = v
+		}
+		if onEdit != nil {
+			onEdit(v)
+		}
+	})
+	return ta
 }
 
 // Options are what the shell needs.
 type Options struct {
-	Data       *apps.Data
-	Registry   *capability.Registry
-	Bus        *bus.Bus
+	Data         *apps.Data
+	Registry     *capability.Registry
+	Bus          *bus.Bus
 	Backend      agent.Backend
 	Suggester    agent.Suggester
 	Distiller    memory.Distiller
@@ -197,12 +302,12 @@ type Options struct {
 	SessionDir   string
 	Memory       *memory.Store
 	PB           *pbhost.Host
-	UIChinese  bool
-	HasKey     bool
-	PiOK       bool
-	PiErr      string
-	OnKey      func(key string) error
-	OnInstall  func() error
+	UIChinese    bool
+	HasKey       bool
+	PiOK         bool
+	PiErr        string
+	OnKey        func(key string) error
+	OnInstall    func() error
 }
 
 // New makes a shell without windows (tests use it as is).
@@ -236,8 +341,14 @@ func New(o Options) (*Shell, error) {
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
 		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
-		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{}}
+		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{},
+		rev: ui.NewSignal(uint64(0)), themeS: ui.NewSignal(theme.Pieces()),
+		strSigs: map[string]*ui.Signal[string]{}}
+	if o.Data != nil {
+		o.Data.OnChange(func(string) { s.onMain(func() {}) })
+	}
 	s.frags.s = s
+	s.chat.sel = -1
 	s.initSessions()
 	s.clip.self = macos.SelfBundleID()
 	s.chat.status = agent.Starting
@@ -276,12 +387,20 @@ func (s *Shell) ReloadPlugins() {
 }
 
 // onMain runs fn on the main thread and redraws. Without windows (tests)
-// it queues fn for the next frame, which runs on the tester's goroutine.
+// it queues fn and posts a drain to every active ui.Context so tt.Frame() runs it.
 func (s *Shell) onMain(fn func()) {
 	if s.panel == nil {
 		s.queueMu.Lock()
 		s.queue = append(s.queue, fn)
+		ctxs := append([]*ui.Context(nil), s.uiCtxs...)
 		s.queueMu.Unlock()
+		for _, ctx := range ctxs {
+			ctx.Post(func() {
+				if s.runQueued() > 0 {
+					s.invalidate()
+				}
+			})
+		}
 		return
 	}
 	s.panel.Update(func() {
@@ -290,25 +409,16 @@ func (s *Shell) onMain(fn func()) {
 	})
 }
 
-// invalidate redraws every window.
+// invalidate notifies all reactive views via s.rev (and updates theme if skin changed).
 func (s *Shell) invalidate() {
-	if s.panel != nil {
-		s.panel.Invalidate()
+	if s.suppressInv > 0 {
+		return
 	}
-	for _, w := range []*mygo.Window{s.ball, s.lite.win, s.dock, s.shelf, s.chipsWin, s.manage, s.petals, s.board.win, s.side.win} {
-		if w != nil {
-			w.Invalidate()
-		}
+	if ts := s.themeSig(); ts.Peek() != theme.Pieces() {
+		ts.Set(theme.Pieces())
 	}
-	for _, f := range s.frags.open {
-		if f.win != nil {
-			f.win.Invalidate()
-		}
-	}
-	for _, w := range s.pileWs {
-		w.Invalidate()
-	}
-	s.updateChips()
+	r := s.revSig()
+	r.Set(r.Peek() + 1)
 }
 
 func (s *Shell) copyText(text string) {
@@ -464,4 +574,4 @@ func errNoFragment(inst string, valid []string) error {
 
 func quote(s string) string { return "\"" + s + "\"" }
 
-var _ = ui.Transparent
+var _ = style.Transparent

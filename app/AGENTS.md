@@ -81,5 +81,5 @@ Development overrides (environment):
   `s.quitting` is set in `OnBeforeQuit`.
 - **Testing.** Follow `../mygo-cloudmusic/AGENTS.md`: test behavior, not
   labels or defaults. Don't copy code from mygo-cloudmusic (AGPL).
-- **Pins.** MyGo v0.7.4, Pi 1.4.0, go-sdk v1.8.0. A new dependency version
+- **Pins.** MyGo v1.0.0-beta.2, Pi 1.4.0, go-sdk v1.8.0. A new dependency version
   must be at least 7 days old.

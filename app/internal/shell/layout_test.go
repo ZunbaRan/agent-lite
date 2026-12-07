@@ -199,7 +199,7 @@ func TestRememberUserSizeAndRestoreGroupOriginalSizes(t *testing.T) {
 	}
 
 	// Pile label exposes one-click "Original" button alongside Spread.
-	pt := ui.NewTester(func(c *ui.Context) { e.s.pileView(c, "personal") }, 340, 44)
+	pt := ui.NewTester(func() { e.s.pileView("personal") }, 340, 44)
 	settle(pt)
 	if !pt.HasText("Original") {
 		t.Fatalf("pileView missing Original button; texts=%q", pt.Texts())
@@ -251,7 +251,7 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 	}
 
 	// Compact deck handle shows count, mode, Stow, and Layout expand button.
-	ht := ui.NewTester(func(c *ui.Context) { e.s.pileView(c, deckHandleKey) }, 780, 64)
+	ht := ui.NewTester(func() { e.s.pileView(deckHandleKey) }, 780, 64)
 	settle(ht)
 	for _, want := range []string{"2 windows", "Tidy", "Stow", "Layout"} {
 		if !ht.HasText(want) {

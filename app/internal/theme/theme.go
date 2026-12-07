@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,45 +54,45 @@ func RegisterFonts() {
 
 // Fixed ink/white constants used on saturated semantic fills regardless of skin.
 var (
-	PureInk   = ui.Hex("#17151C")
-	PureWhite = ui.Hex("#FFFFFF")
+	PureInk   = style.Hex("#17151C")
+	PureWhite = style.Hex("#FFFFFF")
 )
 
 // Active skin tokens (updated by SetSkin on the main thread).
 var (
-	Ink      = ui.Hex("#16181D")
-	Ink2     = ui.Hex("#525866")
-	Ink3     = ui.Hex("#7D8391")
-	Paper    = ui.Hex("#FFFFFF")
-	Paper2   = ui.Hex("#F2F3F5")
-	Paper3   = ui.Hex("#E9EBEF") // paper2 hovered
-	Line     = ui.RGBA(22, 24, 29, 0.08)
-	White    = ui.Hex("#FFFFFF") // card elevated surface in Paper; dark surface in Dark
-	Elevated = ui.Hex("#FFFFFF")
-	InvBg    = ui.Hex("#16181D")
-	InvFg    = ui.Hex("#FFFFFF")
+	Ink      = style.Hex("#16181D")
+	Ink2     = style.Hex("#525866")
+	Ink3     = style.Hex("#7D8391")
+	Paper    = style.Hex("#FFFFFF")
+	Paper2   = style.Hex("#F2F3F5")
+	Paper3   = style.Hex("#E9EBEF") // paper2 hovered
+	Line     = style.RGBA(22, 24, 29, 0.08)
+	White    = style.Hex("#FFFFFF") // card elevated surface in Paper; dark surface in Dark
+	Elevated = style.Hex("#FFFFFF")
+	InvBg    = style.Hex("#16181D")
+	InvFg    = style.Hex("#FFFFFF")
 
-	Tomato  = ui.Hex("#B8563A") // V6 Terracotta
-	TomatoD = ui.Hex("#9B4229")
-	Sun     = ui.Hex("#9A7228") // V6 Ochre
-	Blue    = ui.Hex("#435B8C") // V6 Slate
-	Mint    = ui.Hex("#55612E") // V6 Moss
-	Lilac   = ui.Hex("#6D5A9E") // V6 Iris
-	Teal    = ui.Hex("#2D7278") // V6 Teal
-	Pink    = ui.Hex("#9E5263") // V6 Rose
-	Lime    = ui.Hex("#55612E")
-	Graph   = ui.Hex("#2A2733")
-	Hook    = ui.Hex("#8C86A0")
+	Tomato  = style.Hex("#B8563A") // V6 Terracotta
+	TomatoD = style.Hex("#9B4229")
+	Sun     = style.Hex("#9A7228") // V6 Ochre
+	Blue    = style.Hex("#435B8C") // V6 Slate
+	Mint    = style.Hex("#55612E") // V6 Moss
+	Lilac   = style.Hex("#6D5A9E") // V6 Iris
+	Teal    = style.Hex("#2D7278") // V6 Teal
+	Pink    = style.Hex("#9E5263") // V6 Rose
+	Lime    = style.Hex("#55612E")
+	Graph   = style.Hex("#2A2733")
+	Hook    = style.Hex("#8C86A0")
 
 	// Status pills.
-	OkBg, OkFg     = ui.Hex("#DDF3E4"), ui.Hex("#1F6E3D")
-	RunBg, RunFg   = ui.Hex("#ECE7F8"), ui.Hex("#3F3166")
-	WaitBg, WaitFg = ui.Hex("#FDECC8"), ui.Hex("#8C5311")
-	ErrBg, ErrFg   = ui.Hex("#F9E6DF"), ui.Hex("#6E2B19")
+	OkBg, OkFg     = style.Hex("#DDF3E4"), style.Hex("#1F6E3D")
+	RunBg, RunFg   = style.Hex("#ECE7F8"), style.Hex("#3F3166")
+	WaitBg, WaitFg = style.Hex("#FDECC8"), style.Hex("#8C5311")
+	ErrBg, ErrFg   = style.Hex("#F9E6DF"), style.Hex("#6E2B19")
 )
 
 // Tone is a mini-app's color and the text color on it.
-type Tone struct{ Fill, On ui.Color }
+type Tone struct{ Fill, On style.Color }
 
 var tones = map[string]Tone{
 	"todo":     {Tomato, PureInk},
@@ -143,64 +144,64 @@ func SetSkin(skin string) {
 	currentSkin = skin
 	switch skin {
 	case SkinDark:
-		Ink = ui.Hex("#F2F3F7")
-		Ink2 = ui.Hex("#A6ACBC")
-		Ink3 = ui.Hex("#788092")
-		Paper = ui.Hex("#1B1C22")
-		Paper2 = ui.Hex("#252730")
-		Paper3 = ui.Hex("#2E313D")
-		Line = ui.RGBA(255, 255, 255, 0.085)
-		White = ui.Hex("#1B1C22")
-		Elevated = ui.Hex("#252730")
-		InvBg = ui.Hex("#F2F3F7")
-		InvFg = ui.Hex("#16181D")
-		Blue = ui.Hex("#8FAEE6") // AAA 7.4:1 contrast on dark #252730 for links & badges
-		TomatoD = ui.Hex("#F09C82")
+		Ink = style.Hex("#F2F3F7")
+		Ink2 = style.Hex("#A6ACBC")
+		Ink3 = style.Hex("#788092")
+		Paper = style.Hex("#1B1C22")
+		Paper2 = style.Hex("#252730")
+		Paper3 = style.Hex("#2E313D")
+		Line = style.RGBA(255, 255, 255, 0.085)
+		White = style.Hex("#1B1C22")
+		Elevated = style.Hex("#252730")
+		InvBg = style.Hex("#F2F3F7")
+		InvFg = style.Hex("#16181D")
+		Blue = style.Hex("#8FAEE6") // AAA 7.4:1 contrast on dark #252730 for links & badges
+		TomatoD = style.Hex("#F09C82")
 
-		OkBg, OkFg = ui.RGBA(52, 211, 153, 0.16), ui.Hex("#7EE7B8")
-		RunBg, RunFg = ui.RGBA(196, 179, 242, 0.18), ui.Hex("#E0D5FA")
-		WaitBg, WaitFg = ui.RGBA(251, 191, 36, 0.16), ui.Hex("#FCD34D")
-		ErrBg, ErrFg = ui.RGBA(240, 156, 130, 0.18), ui.Hex("#FAD0C3")
+		OkBg, OkFg = style.RGBA(52, 211, 153, 0.16), style.Hex("#7EE7B8")
+		RunBg, RunFg = style.RGBA(196, 179, 242, 0.18), style.Hex("#E0D5FA")
+		WaitBg, WaitFg = style.RGBA(251, 191, 36, 0.16), style.Hex("#FCD34D")
+		ErrBg, ErrFg = style.RGBA(240, 156, 130, 0.18), style.Hex("#FAD0C3")
 
 	case SkinGlass:
-		Ink = ui.Hex("#16181D")
-		Ink2 = ui.Hex("#474D5C")
-		Ink3 = ui.Hex("#6C7383")
-		Paper = ui.RGBA(255, 255, 255, 0.78)
-		Paper2 = ui.RGBA(242, 244, 248, 0.64)
-		Paper3 = ui.RGBA(255, 255, 255, 0.84)
-		Line = ui.RGBA(255, 255, 255, 0.76)
-		White = ui.RGBA(255, 255, 255, 0.82)
-		Elevated = ui.RGBA(255, 255, 255, 0.86)
-		InvBg = ui.Hex("#435B8C")
-		InvFg = ui.Hex("#FFFFFF")
-		Blue = ui.Hex("#435B8C")
-		TomatoD = ui.Hex("#B8563A")
+		Ink = style.Hex("#16181D")
+		Ink2 = style.Hex("#474D5C")
+		Ink3 = style.Hex("#6C7383")
+		Paper = style.RGBA(255, 255, 255, 0.78)
+		Paper2 = style.RGBA(242, 244, 248, 0.64)
+		Paper3 = style.RGBA(255, 255, 255, 0.84)
+		Line = style.RGBA(255, 255, 255, 0.76)
+		White = style.RGBA(255, 255, 255, 0.82)
+		Elevated = style.RGBA(255, 255, 255, 0.86)
+		InvBg = style.Hex("#435B8C")
+		InvFg = style.Hex("#FFFFFF")
+		Blue = style.Hex("#435B8C")
+		TomatoD = style.Hex("#B8563A")
 
-		OkBg, OkFg = ui.RGBA(221, 243, 228, 0.90), ui.Hex("#1F6E3D")
-		RunBg, RunFg = ui.RGBA(236, 231, 248, 0.90), ui.Hex("#3F3166")
-		WaitBg, WaitFg = ui.RGBA(253, 236, 200, 0.90), ui.Hex("#8C5311")
-		ErrBg, ErrFg = ui.RGBA(249, 230, 223, 0.90), ui.Hex("#6E2B19")
+		OkBg, OkFg = style.RGBA(221, 243, 228, 0.90), style.Hex("#1F6E3D")
+		RunBg, RunFg = style.RGBA(236, 231, 248, 0.90), style.Hex("#3F3166")
+		WaitBg, WaitFg = style.RGBA(253, 236, 200, 0.90), style.Hex("#8C5311")
+		ErrBg, ErrFg = style.RGBA(249, 230, 223, 0.90), style.Hex("#6E2B19")
 
 	default: // SkinPaper (V6 Clean M3E Paper)
-		Ink = ui.Hex("#16181D")
-		Ink2 = ui.Hex("#525866")
-		Ink3 = ui.Hex("#7D8391")
-		Paper = ui.Hex("#FFFFFF")
-		Paper2 = ui.Hex("#F2F3F5")
-		Paper3 = ui.Hex("#E9EBEF")
-		Line = ui.RGBA(22, 24, 29, 0.08)
-		White = ui.Hex("#FFFFFF")
-		Elevated = ui.Hex("#FFFFFF")
-		InvBg = ui.Hex("#16181D")
-		InvFg = ui.Hex("#FFFFFF")
-		Blue = ui.Hex("#435B8C")
-		TomatoD = ui.Hex("#B8563A")
+		Ink = style.Hex("#16181D")
+		Ink2 = style.Hex("#525866")
+		Ink3 = style.Hex("#7D8391")
+		Paper = style.Hex("#FFFFFF")
+		Paper2 = style.Hex("#F2F3F5")
+		Paper3 = style.Hex("#E9EBEF")
+		Line = style.RGBA(22, 24, 29, 0.08)
+		White = style.Hex("#FFFFFF")
+		Elevated = style.Hex("#FFFFFF")
+		InvBg = style.Hex("#16181D")
+		InvFg = style.Hex("#FFFFFF")
+		Blue = style.Hex("#435B8C")
+		TomatoD = style.Hex("#B8563A")
 
-		OkBg, OkFg = ui.Hex("#DDF3E4"), ui.Hex("#1F6E3D")
-		RunBg, RunFg = ui.Hex("#ECE7F8"), ui.Hex("#3F3166")
-		WaitBg, WaitFg = ui.Hex("#FDECC8"), ui.Hex("#8C5311")
-		ErrBg, ErrFg = ui.Hex("#F9E6DF"), ui.Hex("#6E2B19")
+		OkBg, OkFg = style.Hex("#DDF3E4"), style.Hex("#1F6E3D")
+		RunBg, RunFg = style.Hex("#ECE7F8"), style.Hex("#3F3166")
+		WaitBg, WaitFg = style.Hex("#FDECC8"), style.Hex("#8C5311")
+		ErrBg, ErrFg = style.Hex("#F9E6DF"), style.Hex("#6E2B19")
 	}
 	cachedTheme = buildThemeLocked(skin)
 }
@@ -216,13 +217,13 @@ func buildThemeLocked(skin string) *ui.Theme {
 	t.Surface = Paper2
 	t.SurfaceHover = Paper3
 	if skin == SkinDark {
-		t.SurfacePressed = ui.Hex("#383447")
-		t.AccentHover = ui.Hex("#E4DFD4")
-		t.AccentPressed = ui.Hex("#CFC9BC")
+		t.SurfacePressed = style.Hex("#383447")
+		t.AccentHover = style.Hex("#E4DFD4")
+		t.AccentPressed = style.Hex("#CFC9BC")
 	} else {
-		t.SurfacePressed = ui.Hex("#E0D8CA")
-		t.AccentHover = ui.Hex("#2C2933")
-		t.AccentPressed = ui.Hex("#000000")
+		t.SurfacePressed = style.Hex("#E0D8CA")
+		t.AccentHover = style.Hex("#2C2933")
+		t.AccentPressed = style.Hex("#000000")
 	}
 	t.Border = Line
 	t.Text = Ink
@@ -230,7 +231,7 @@ func buildThemeLocked(skin string) *ui.Theme {
 	t.Accent = InvBg
 	t.AccentText = InvFg
 	t.Danger = TomatoD
-	t.Warning = ui.Hex("#D99A00")
+	t.Warning = style.Hex("#D99A00")
 	t.Success = Mint
 	t.Selection = Blue.Alpha(0.24)
 	t.Focus = Ink.Alpha(0.55)
@@ -261,40 +262,44 @@ func Pieces() *ui.Theme {
 // Shadow is the prototype's --sh for floating things.
 func Shadow(e ui.Element) ui.Element {
 	if Skin() == SkinDark {
-		return e.Shadow(0, 14, 30, -10, ui.RGBA(0, 0, 0, 0.58))
+		return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 30, Spread: -10, Color: style.RGBA(0, 0, 0, 0.58)}))
 	}
-	return e.Shadow(0, 12, 24, -12, ui.RGBA(0, 0, 0, 0.35))
+	return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(0, 0, 0, 0.35)}))
 }
 
 // Mark draws the four-dot mark (tomato, sun, blue, mint). dot is a dot's
-// size. busy hops the dots and turns the mark; the caller keeps frames
-// coming while it does.
-func Mark(c *ui.Context, dot float32, busy bool, now time.Time) ui.Element {
-	return MarkGap(c, dot, max(2, dot*0.38), busy, now)
+// size. busy hops the dots and turns the mark; idle marks request zero frames.
+func Mark(dot float32, busy bool, now time.Time) ui.Element {
+	return MarkGap(dot, max(2, dot*0.38), busy, now)
 }
 
 // MarkGap draws the four-dot mark with the given dot spacing. When busy, it
-// uses GPU-composited ui.Loop animations so callers NEVER need c.After(33ms)
-// full view-tree rebuilds while streaming!
-func MarkGap(c *ui.Context, dot, gap float32, busy bool, _ time.Time) ui.Element {
-	colors := [4]ui.Color{ui.Hex("#F09C82"), ui.Hex("#E4BD73"), ui.Hex("#8FAEE6"), ui.Hex("#79C7CE")}
-	box := ui.Column(c).Gap(gap).Size(dot*2+gap, dot*2+gap)
+// uses GPU-composited ui.Loop + ui.LivePose animations so callers NEVER trigger
+// view-tree rebuilds while streaming!
+func MarkGap(dot, gap float32, busy bool, _ time.Time) ui.Element {
+	colors := [4]style.Color{style.Hex("#F09C82"), style.Hex("#E4BD73"), style.Hex("#8FAEE6"), style.Hex("#79C7CE")}
+	sz := dot*2 + gap
+	box := ui.Column().Style(style.Gap(gap), style.Width(sz), style.Height(sz))
 	if busy {
-		turn := box.Loop("mrot", 4400*time.Millisecond, ui.Linear) * 360
-		box.TransformOrigin(0.5, 0.5).Rotate(turn)
+		rot := ui.Loop(4400*time.Millisecond, ui.Linear)
+		box.Style(style.Origin(0.5, 0.5), ui.LivePose(func() style.Transform {
+			return style.Transform{Rotate: rot.Get() * 360}
+		}))
 	}
 	return box.Children(func() {
 		for r := range 2 {
-			ui.Row(c.Key(r)).Gap(gap).Children(func() {
+			ui.Row().Key(r).Style(style.Gap(gap)).Children(func() {
 				for col := range 2 {
 					i := r*2 + col
-					b := ui.Box(c.Key(col)).Size(dot, dot).Radius(dot / 2).Background(colors[i])
+					b := ui.Box().Key(col).Style(style.Width(dot), style.Height(dot), style.Radius(dot/2), style.Background(colors[i]))
 					if busy {
 						// Staggered period per dot gives organic breathing motion purely on GPU.
 						dur := time.Duration(920+i*140) * time.Millisecond
-						k := b.Loop("mhop", dur, ui.Bounce(ui.EaseInOut))
-						sc := 0.62 + 0.38*k
-						b.TransformOrigin(0.5, 0.5).Scale(sc, sc)
+						hop := ui.Loop(dur, ui.Bounce(ui.EaseInOut))
+						b.Style(style.Origin(0.5, 0.5), ui.LivePose(func() style.Transform {
+							sc := 0.62 + 0.38*hop.Get()
+							return style.Transform{Scale: sc}
+						}))
 					}
 				}
 			})

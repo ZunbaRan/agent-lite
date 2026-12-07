@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/card"
@@ -19,28 +20,28 @@ import (
 
 // l2PluginView renders a declarative L2 self-built App backed by views.json,
 // schema.pb.json, and pbhost (on-demand PocketBase / atomic local store).
-func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
+func (f *fragment) l2PluginView(p plugin.Plugin) bool {
 	if p.ViewsPath == "" || p.SchemaPath == "" || f.s.pb == nil {
 		return false
 	}
 	viewsSpec, err := plugindsl.LoadViews(p.ViewsPath)
 	if err != nil {
-		fine(c, "views.json error: "+err.Error())
+		fine("views.json error: " + err.Error())
 		return true
 	}
 	schema, err := plugindsl.LoadSchema(p.SchemaPath)
 	if err != nil {
-		fine(c, "schema.pb.json error: "+err.Error())
+		fine("schema.pb.json error: " + err.Error())
 		return true
 	}
 	vw, ok := viewsSpec.View(f.id)
 	if !ok {
-		fine(c, "No view defined for "+f.id)
+		fine("No view defined for " + f.id)
 		return true
 	}
 	col, ok := schema.Collection(vw.Collection)
 	if !ok {
-		fine(c, "Unknown collection "+vw.Collection)
+		fine("Unknown collection " + vw.Collection)
 		return true
 	}
 
@@ -49,7 +50,7 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 	_ = s.pb.EnsureSchema(ctx, schema)
 	allRecs, err := s.pb.List(ctx, vw.Collection)
 	if err != nil {
-		fine(c, "Load failed: "+err.Error())
+		fine("Load failed: " + err.Error())
 		return true
 	}
 
@@ -68,23 +69,23 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 		if len(series) < 2 {
 			series = []float32{1, 1.4, 1.2, 1.8}
 		}
-		ui.Row(c.Key("kpis")).Gap(7).Children(func() {
+		ui.Row().Key("kpis").Style(style.Gap(7)).Children(func() {
 			for i, kpi := range vw.SummaryKPIs {
 				pts := series
 				if kpi.Op == "count" {
 					pts = []float32{1, 2, float32(max(2, len(allRecs)))}
 				}
-				kit.SparklineKPI(c, i, pluginSeed, kpi.Label, plugindsl.EvalKPI(kpi, allRecs), "", "", pts)
+				kit.SparklineKPI(i, pluginSeed, kpi.Label, plugindsl.EvalKPI(kpi, allRecs), "", "", pts)
 			}
 		})
 	}
 
 	if vw.Template == "summary" {
-		ui.Scroll(c.Key("sum")).Grow(1).Children(func() {
-			ui.Column(c).Gap(8).Children(func() {
-				kit.SectionLabel(c, "Recent Activity")
+		ui.ScrollView().Key("sum").Style(style.Grow(1)).Children(func() {
+			ui.Column().Style(style.Gap(8)).Children(func() {
+				kit.SectionLabel("Recent Activity")
 				if len(allRecs) == 0 {
-					kit.EmptyState(c, "No records yet.")
+					kit.EmptyState("No records yet.")
 					return
 				}
 				for i, rec := range allRecs {
@@ -92,8 +93,8 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 						break
 					}
 					title := firstNonEmptyField(rec.Data, col)
-					kit.SurfaceCard(c.Key(rec.ID)).Children(func() {
-						ui.Text(c, title).FontSize(12.5).FontWeight(650).SingleLine()
+					kit.SurfaceCard().Key(rec.ID).Children(func() {
+						ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(650), style.SingleLine(true))
 					})
 				}
 			})
@@ -109,7 +110,10 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 			if f.filter < 0 || f.filter >= len(filterOptions) {
 				f.filter = 0
 			}
-			tabsSeed(c, "l2filt", pluginSeed, &f.filter, filterOptions...)
+			tabsSeed("l2filt", pluginSeed, f.filter, func(idx int) {
+				f.filter = idx
+				s.invalidate()
+			}, filterOptions...)
 		}
 	}
 
@@ -118,31 +122,21 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 		if f.l2Drafts == nil {
 			f.l2Drafts = map[string]string{}
 		}
-		ui.Row(c.Key("qadd")).Gap(6).AlignItems(ui.Center).Children(func() {
-			submitted := false
+		ui.Row().Key("qadd").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			sigs := make([]*ui.Signal[string], len(vw.QuickAdd))
 			for i, qa := range vw.QuickAdd {
-				qa := qa
-				draft := f.l2Drafts[qa.Field]
-				ph := qa.Placeholder
-				if ph == "" {
-					ph = qa.Field
-				}
-				in := field(ui.TextInput(c.Key(qa.Field), &draft).Placeholder(ph).Label("Quick add " + qa.Field)).MinWidth(0)
-				if i == 0 {
-					in.Grow(2)
-				} else {
-					in.Grow(1)
-				}
-				f.l2Drafts[qa.Field] = draft
-				if in.Submitted() {
-					submitted = true
-				}
+				val := f.l2Drafts[qa.Field]
+				sigs[i] = s.strSig(f.inst+":l2:"+qa.Field, &val)
 			}
-			primaryVal := strings.TrimSpace(f.l2Drafts[vw.QuickAdd[0].Field])
-			if (btnEl(c, "+", btnPrimary, true).Disabled(primaryVal == "").Clicked() || (submitted && primaryVal != "")) {
+			submit := func() {
+				primaryVal := strings.TrimSpace(sigs[0].Peek())
+				if primaryVal == "" {
+					return
+				}
 				payload := map[string]any{}
-				for _, qa := range vw.QuickAdd {
-					raw := strings.TrimSpace(f.l2Drafts[qa.Field])
+				for i, qa := range vw.QuickAdd {
+					raw := strings.TrimSpace(sigs[i].Peek())
+					f.l2Drafts[qa.Field] = raw
 					if raw == "" {
 						continue
 					}
@@ -159,19 +153,40 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 					}
 				}
 				if rec, err := s.pb.Create(ctx, vw.Collection, payload); err == nil {
-					for _, qa := range vw.QuickAdd {
+					for i, qa := range vw.QuickAdd {
 						f.l2Drafts[qa.Field] = ""
+						sigs[i].Set("")
 					}
 					f.err = ""
 					s.action(f, p.Manifest.ID+":record:created", fmt.Sprintf("user added %q to %s", fmt.Sprint(rec.Data[vw.TitleField]), p.Manifest.Name))
+					s.invalidate()
 				} else {
 					f.err = err.Error()
+					s.invalidate()
 				}
 			}
+			for i, qa := range vw.QuickAdd {
+				i, qa := i, qa
+				ph := qa.Placeholder
+				if ph == "" {
+					ph = qa.Field
+				}
+				grow := float32(1)
+				if i == 0 {
+					grow = 2
+				}
+				sig := sigs[i]
+				field(ui.TextInput(sig).Placeholder(ph).OnSubmit(submit).Key(qa.Field).Label("Quick add "+qa.Field).OnChange(func() {
+					f.l2Drafts[qa.Field] = sig.Peek()
+				})).Style(style.MinWidth(0), style.Grow(grow))
+			}
+			btnEl("+", btnPrimary, true).Disabled(func() bool {
+				return strings.TrimSpace(sigs[0].Get()) == ""
+			}).OnClick(submit)
 		})
 	}
 	if f.err != "" {
-		ui.Text(c.Key("err"), f.err).FontSize(11.5).FontWeight(600).TextColor(theme.TomatoD)
+		ui.Text(f.err).Key("err").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
 	}
 
 	// Filter records
@@ -186,10 +201,10 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 	}
 
 	// 4. Master-Detail list rows (locked to pluginSeed)
-	ui.Scroll(c.Key("rows")).Grow(1).Children(func() {
-		ui.Column(c).Gap(6).Children(func() {
+	ui.ScrollView().Key("rows").Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(6)).Children(func() {
 			if len(recs) == 0 {
-				kit.EmptyState(c, "No items yet. Add one above.")
+				kit.EmptyState("No items yet. Add one above.")
 				return
 			}
 			for _, rec := range recs {
@@ -209,40 +224,40 @@ func (f *fragment) l2PluginView(c *ui.Context, p plugin.Plugin) bool {
 					valTxt = vw.ValuePrefix + formatVal(rec.Data[vw.ValueField])
 				}
 
-				row := ui.Row(c.Key(rec.ID)).Gap(8).Padding(8, 10).Radius(14).Background(theme.Paper2).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer)
-				switch {
-				case selected:
-					row.Background(pluginSeed.Container).Border(1.5, pluginSeed.Primary.Alpha(0.42))
-				case row.Hovered():
-					row.Background(theme.Paper3)
+				rowSt := style.Of(style.Gap(8), style.Padding(8, 10), style.Radius(14), style.Background(theme.Paper2), style.Align(style.Center), style.Cursor(style.CursorPointer))
+				if selected {
+					rowSt = style.Of(rowSt, style.Background(pluginSeed.Container), style.BorderWidth(1.5), style.BorderColor(pluginSeed.Primary.Alpha(0.42)))
+				} else {
+					rowSt = style.Of(rowSt, style.Hover(style.Background(theme.Paper3)))
 				}
+				row := ui.Row().Key(rec.ID).Style(rowSt)
 				row.Children(func() {
 					if vw.CheckField != "" {
 						done := plugindsl.AsBool(rec.Data[vw.CheckField])
-						if f.checkbox(c, "ck"+rec.ID, "Toggle "+title, done) {
+						f.checkbox("ck"+rec.ID, "Toggle "+title, done).OnClick(func() {
 							_, _ = s.pb.Update(ctx, vw.Collection, rec.ID, map[string]any{vw.CheckField: !done})
 							s.action(f, p.Manifest.ID+":record:toggled", fmt.Sprintf("user toggled %q in %s", title, p.Manifest.Name))
-						}
+							s.invalidate()
+						})
 					}
-					body := ui.Column(c.Key("b"+rec.ID)).Grow(1).MinWidth(0).Gap(2).Label(title).Role(ui.RoleButton)
-					if body.Children(func() {
-						ui.Text(c, title).FontSize(12.8).FontWeight(650).SingleLine()
+					body := ui.Column().Key("b"+rec.ID).Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Label(title).Role(ui.RoleButton)
+					body.Children(func() {
+						ui.Text(title).Style(style.FontSize(12.8), style.FontWeight(650), style.SingleLine(true))
 						if badge != "" || sub != "" {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 								if badge != "" {
-									kit.Pill(c, badge, "")
+									kit.Pill(badge, "")
 								}
 								if sub != "" {
-									kit.Muted(c, sub).SingleLine().Shrink(1)
+									kit.Muted(sub).Style(style.SingleLine(true), style.Shrink(1))
 								}
 							})
 						}
-					}).Clicked() {
+					}).OnClick(func() {
 						s.openL2Sidecar(f, p, vw, rec)
-					}
+					})
 					if valTxt != "" {
-						ui.Text(c, valTxt).Font(theme.Display).FontSize(13.5).FontWeight(800).FontFeatures("tnum").SingleLine()
+						ui.Text(valTxt).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.FontFeatures("tnum"), style.SingleLine(true))
 					}
 				})
 			}
@@ -258,35 +273,37 @@ func (s *Shell) openL2Sidecar(master *fragment, p plugin.Plugin, vw plugindsl.Vi
 	s.side.l2Drafts = map[string]string{}
 	for k, v := range rec.Data {
 		if v != nil {
-			s.side.l2Drafts[k] = fmt.Sprint(v)
+			val := fmt.Sprint(v)
+			s.side.l2Drafts[k] = val
+			s.setStr("side:l2:"+k, nil, val)
 		}
 	}
 	s.openSidecar(master, "l2", rec.ID)
 }
 
-func (s *Shell) sidecarL2Body(c *ui.Context) {
+func (s *Shell) sidecarL2Body() {
 	if s.pb == nil {
 		return
 	}
 	p, ok := s.plugins.Get(s.side.l2Plugin)
 	if !ok || p.SchemaPath == "" {
-		kit.EmptyState(c, "Plugin unavailable.")
+		kit.EmptyState("Plugin unavailable.")
 		return
 	}
 	schema, err := plugindsl.LoadSchema(p.SchemaPath)
 	if err != nil {
-		kit.EmptyState(c, err.Error())
+		kit.EmptyState(err.Error())
 		return
 	}
 	col, ok := schema.Collection(s.side.l2Collection)
 	if !ok {
-		kit.EmptyState(c, "Collection not found.")
+		kit.EmptyState("Collection not found.")
 		return
 	}
 	ctx := context.Background()
 	recs, err := s.pb.List(ctx, col.Name)
 	if err != nil {
-		kit.EmptyState(c, err.Error())
+		kit.EmptyState(err.Error())
 		return
 	}
 	var cur *pbhost.Record
@@ -297,7 +314,7 @@ func (s *Shell) sidecarL2Body(c *ui.Context) {
 		}
 	}
 	if cur == nil {
-		kit.EmptyState(c, "This record was deleted.")
+		kit.EmptyState("This record was deleted.")
 		return
 	}
 
@@ -318,37 +335,41 @@ func (s *Shell) sidecarL2Body(c *ui.Context) {
 		s.side.l2Drafts = map[string]string{}
 	}
 
-	ui.Scroll(c.Key("l2ed")).Grow(1).Children(func() {
-		ui.Column(c).Gap(9).Children(func() {
+	ui.ScrollView().Key("l2ed").Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(9)).Children(func() {
 			for _, fld := range fields {
 				fld := fld
 				lbl := fld.Label
 				if lbl == "" {
 					lbl = fld.Name
 				}
-				kit.SectionLabel(c, lbl)
+				kit.SectionLabel(lbl)
 				switch fld.Type {
 				case "bool":
 					on := plugindsl.AsBool(s.side.l2Drafts[fld.Name])
-					if sw(c, "l2b-"+fld.Name, lbl, &on) {
-						s.side.l2Drafts[fld.Name] = strconv.FormatBool(on)
-					}
+					sw("l2b-"+fld.Name, lbl, on, func(next bool) {
+						s.side.l2Drafts[fld.Name] = strconv.FormatBool(next)
+						s.invalidate()
+					})
 				case "select":
 					idx := max(0, slices.Index(fld.Options, s.side.l2Drafts[fld.Name]))
-					if v, changed := seg(c, "l2s-"+fld.Name, idx, fld.Options...); changed {
+					seg("l2s-"+fld.Name, idx, func(v int) {
 						s.side.l2Drafts[fld.Name] = fld.Options[v]
-					}
+						s.invalidate()
+					}, fld.Options...)
 				default:
 					val := s.side.l2Drafts[fld.Name]
-					field(ui.TextInput(c.Key("l2i-"+fld.Name), &val).Label("Edit " + lbl))
-					s.side.l2Drafts[fld.Name] = val
+					sig := s.strSig("side:l2:"+fld.Name, &val)
+					field(ui.TextInput(sig).Key("l2i-" + fld.Name).Label("Edit " + lbl).OnChange(func() {
+						s.side.l2Drafts[fld.Name] = sig.Peek()
+					}))
 				}
 			}
 		})
 	})
 
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		if btnEl(c, "Save", btnPrimary, true).Clicked() {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		btnEl("Save", btnPrimary, true).OnClick(func() {
 			patch := map[string]any{}
 			for _, fld := range fields {
 				raw := s.side.l2Drafts[fld.Name]
@@ -365,14 +386,14 @@ func (s *Shell) sidecarL2Body(c *ui.Context) {
 				s.toast("Saved changes")
 				s.invalidate()
 			}
-		}
-		ui.Spacer(c)
-		if btnEl(c, "Delete", btnGhost, true).Clicked() {
+		})
+		ui.Spacer()
+		btnEl("Delete", btnGhost, true).OnClick(func() {
 			if err := s.pb.Delete(ctx, col.Name, cur.ID); err == nil {
 				s.toast("Deleted record")
 				s.closeSidecar()
 			}
-		}
+		})
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/theme"
@@ -55,6 +56,7 @@ func (s *Shell) collapseHandle() {
 }
 
 func (s *Shell) updatePiles() {
+	s.invalidate()
 	if s.panel == nil {
 		return
 	}
@@ -107,7 +109,7 @@ func (s *Shell) updatePiles() {
 			w = mygo.NewWindow(mygo.WindowOptions{
 				Title: "Agent Lite Pile", Panel: true, Hidden: true, Frameless: true, Transparent: true,
 				DisableShadow: true, DisableResize: true, Width: initW + 2*pilePad, Height: initH + 2*pilePad,
-				Content: ui.View(func(c *ui.Context) { s.pileView(c, g) }),
+				Content: ui.View(func() { s.pileView(g) }),
 			})
 			w.OnMove(func() { s.pileMoved(g) })
 			s.pileWs[g] = w
@@ -142,8 +144,8 @@ func (s *Shell) updatePiles() {
 		s.placePile(g)
 		w.ShowInactive()
 		s.toLayer(w)
-		w.Invalidate()
 	}
+	s.invalidate()
 }
 
 func (s *Shell) hiddenGroupCount() int {
@@ -239,145 +241,167 @@ func arrangeModeLabel(mode string) (string, *ui.SVG) {
 	}
 }
 
-func (s *Shell) pileView(c *ui.Context, g string) {
+func (s *Shell) pileView(g string) {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	c.OnShortcut(0, ui.KeyEscape, func() { s.collapseHandle() })
+	c.Root().Style(style.Background(style.Transparent))
+	ui.Shortcut(0, ui.KeyEscape, func() { s.collapseHandle() })
 
-	expanded := s.frags.pileExpanded == g
-	var p ui.Element
-	if expanded {
-		p = s.expandedHandleView(c, g)
-	} else if g == deckHandleKey {
-		p = s.compactDeckHandleView(c)
-	} else {
-		p = s.compactGroupHandleView(c, g)
-	}
-
-	if w := int(p.LayoutBounds().W + 0.5); w > 0 {
-		want := w + 4 // safety cushion against subpixel rounding clip
-		if want != s.frags.pileW[g] {
-			if s.frags.pileW == nil {
-				s.frags.pileW = map[string]int{}
+	ui.Themed(s.themeSig()).Style(style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			expanded := s.frags.pileExpanded == g
+			var p ui.Element
+			if expanded {
+				p = s.expandedHandleView(g)
+			} else if g == deckHandleKey {
+				p = s.compactDeckHandleView()
+			} else {
+				p = s.compactGroupHandleView(g)
 			}
-			s.frags.pileW[g] = want
-			go mygo.RunOnMain(func() { s.placePile(g) })
-		}
-	}
+			sz := p.Size()
+			ui.Effect(func() {
+				w := int(sz.Get().Width + 0.5)
+				if w > 0 {
+					want := w + 4 // safety cushion against subpixel rounding clip
+					if want != s.frags.pileW[g] {
+						if s.frags.pileW == nil {
+							s.frags.pileW = map[string]int{}
+						}
+						s.frags.pileW[g] = want
+						go mygo.RunOnMain(func() { s.placePile(g) })
+					}
+				}
+			})
+		})
+	})
 }
 
-func (s *Shell) compactGroupHandleView(c *ui.Context, g string) ui.Element {
+func (s *Shell) compactGroupHandleView(g string) ui.Element {
 	grp := s.groupByID(g)
 	cards := s.pileCards(g)
-	p := ui.Row(c.Key("pilet")).Margin(pilePad).Height(pileCompactH).Padding(0, 5, 0, 7).Gap(6).Radius(999).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Background(ui.RGBA(23, 21, 28, 0.90)).Border(1, ui.RGBA(255, 255, 255, 0.11)).
-		Shadow(0, 10, 22, -10, ui.RGBA(0, 0, 0, 0.65)).DragWindow().Cursor(ui.CursorGrab).
+	p := ui.Row().Key("pilet").Style(style.Margin(pilePad), style.Height(pileCompactH), style.Padding(0, 5, 0, 7), style.Gap(6), style.Radius(999), style.Align(style.Center), style.AlignSelf(style.Start), style.Background(style.RGBA(23, 21, 28, 0.90)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.11)), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 22, Spread: -10, Color: style.RGBA(0, 0, 0, 0.65)}), style.Cursor(style.CursorGrab)).DragWindow().
 		Tooltip("Drag to move the whole pile")
-	s.enter(c, p, "pl:"+g, poseDealIn, ui.Pose{}, curve(curveSpring, 550))
+	s.enter(p, "pl:"+g, poseDealIn, style.Transform{}, curve(curveSpring, 550))
 	p.Children(func() {
-		ui.Column(c.Key("grip")).Gap(2).Margin(0, 2, 0, 0).Opacity(0.55).Children(func() {
+		ui.Column().Key("grip").Style(style.Gap(2), style.Margin(0, 2, 0, 0), style.Opacity(0.55)).Children(func() {
 			for r := range 3 {
-				ui.Row(c.Key(r)).Gap(2).Children(func() {
-					ui.Box(c.Key(0)).Size(3, 3).Radius(1.5).Background(theme.White)
-					ui.Box(c.Key(1)).Size(3, 3).Radius(1.5).Background(theme.White)
+				ui.Row().Key(r).Style(style.Gap(2)).Children(func() {
+					ui.Box().Key(0).Style(style.Width(3), style.Height(3), style.Radius(1.5), style.Background(theme.White))
+					ui.Box().Key(1).Style(style.Width(3), style.Height(3), style.Radius(1.5), style.Background(theme.White))
 				})
 			}
 		})
-		ui.Box(c).Size(8, 8).Radius(3).Background(grp.Tone.Fill)
-		ui.Text(c, grp.Name).FontSize(11.5).FontWeight(700).TextColor(theme.White).NoWrap()
-		ui.Text(c, fmt.Sprint(len(cards))).FontSize(10.5).FontWeight(700).TextColor(grp.Tone.On).Background(grp.Tone.Fill).Radius(999).Padding(0, 7).LineHeight(1.6)
-		if len(cards) > 1 && pileButton(c, "Next", "Bring the next window in "+grp.Name+" forward") {
-			back := cards[0]
-			s.frags.z++
-			back.z = s.frags.z
-			s.arrange()
+		ui.Box().Style(style.Width(8), style.Height(8), style.Radius(3), style.Background(grp.Tone.Fill))
+		ui.Text(grp.Name).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.White), style.NoWrap(true))
+		ui.Text(fmt.Sprint(len(cards))).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(grp.Tone.On), style.Background(grp.Tone.Fill), style.Radius(999), style.Padding(0, 7), style.LineHeight(1.6))
+		if len(cards) > 1 {
+			pileButton("Next", "Bring the next window in "+grp.Name+" forward").OnClick(func() {
+				back := cards[0]
+				s.frags.z++
+				back.z = s.frags.z
+				s.arrange()
+			})
 		}
-		if pileButton(c, "Spread", "Tidy just "+grp.Name) {
+		pileButton("Spread", "Tidy just "+grp.Name).OnClick(func() {
 			s.focusGroup(g)
 			s.setArrange("tidy")
-		}
-		if pileButton(c, "Original", "Restore original sizes for "+grp.Name) {
+		})
+		pileButton("Original", "Restore original sizes for "+grp.Name).OnClick(func() {
 			s.restoreGroupSizes(g)
-		}
-		ui.Box(c).Size(1, 13).Background(ui.RGBA(255, 255, 255, 0.16)).Margin(0, 1)
-		if pileExpandButton(c, "Expand window controls") {
+		})
+		ui.Box().Style(style.Width(1), style.Height(13), style.Background(style.RGBA(255, 255, 255, 0.16)), style.Margin(0, 1))
+		pileExpandButton("Expand window controls").OnClick(func() {
 			s.expandHandle(g)
-		}
+		})
 	})
 	return p
 }
 
-func (s *Shell) compactDeckHandleView(c *ui.Context) ui.Element {
+func (s *Shell) compactDeckHandleView() ui.Element {
 	mode := s.settings.get().Arrange
 	modeName, modeIcon := arrangeModeLabel(mode)
 	n := len(s.frags.open)
-	p := ui.Row(c.Key("decklet")).Margin(pilePad).Height(pileCompactH).Padding(0, 5, 0, 9).Gap(7).Radius(999).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Background(ui.RGBA(23, 21, 28, 0.90)).Border(1, ui.RGBA(255, 255, 255, 0.11)).
-		Shadow(0, 10, 22, -10, ui.RGBA(0, 0, 0, 0.65)).Role(ui.RoleToolbar).Label("Window controls")
-	s.enter(c, p, "pl:"+deckHandleKey, poseDealIn, ui.Pose{}, curve(curveSpring, 550))
+	p := ui.Row().Key("decklet").Style(style.Margin(pilePad), style.Height(pileCompactH), style.Padding(0, 5, 0, 9), style.Gap(7), style.Radius(999), style.Align(style.Center), style.AlignSelf(style.Start), style.Background(style.RGBA(23, 21, 28, 0.90)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.11)), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 22, Spread: -10, Color: style.RGBA(0, 0, 0, 0.65)})).Role(ui.RoleToolbar).Label("Window controls")
+	s.enter(p, "pl:"+deckHandleKey, poseDealIn, style.Transform{}, curve(curveSpring, 550))
 	p.Children(func() {
-		ui.Icon(c, modeIcon).FontSize(12.5).TextColor(theme.Sun)
-		ui.Text(c, countWord(n, "window", "windows")).FontSize(11.5).FontWeight(700).FontFeatures("tnum").TextColor(theme.White).NoWrap()
-		ui.Text(c, "· "+modeName).FontSize(11).FontWeight(600).TextColor(ui.Hex("#B8B2C4")).NoWrap()
+		ui.Icon(modeIcon).Style(style.FontSize(12.5), style.TextColor(theme.Sun))
+		ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11.5), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(theme.White), style.NoWrap(true))
+		ui.Text("· "+modeName).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.Hex("#B8B2C4")), style.NoWrap(true))
 		if k := s.stowedCount(); k > 0 {
-			if pileButton(c, fmt.Sprintf("Restore %d", k), "Restore stowed windows") {
+			pileButton(fmt.Sprintf("Restore %d", k), "Restore stowed windows").OnClick(func() {
 				s.restoreAll()
-			}
-		} else if pileButton(c, "Stow", "Stow all windows") {
-			s.stowAll()
+			})
+		} else {
+			pileButton("Stow", "Stow all windows").OnClick(func() {
+				s.stowAll()
+			})
 		}
-		ui.Box(c).Size(1, 13).Background(ui.RGBA(255, 255, 255, 0.16)).Margin(0, 1)
-		if pileExpandButton(c, "Expand window controls") {
+		ui.Box().Style(style.Width(1), style.Height(13), style.Background(style.RGBA(255, 255, 255, 0.16)), style.Margin(0, 1))
+		pileExpandButton("Expand window controls").OnClick(func() {
 			s.expandHandle(deckHandleKey)
-		}
+		})
 	})
 	return p
 }
 
-func (s *Shell) expandedHandleView(c *ui.Context, g string) ui.Element {
+func (s *Shell) expandedHandleView(g string) ui.Element {
 	mode := s.settings.get().Arrange
 	n := len(s.frags.open)
 	// Match the compact handle's exact sleek pill DNA: slim 30px height,
 	// full-pill Radius(999), matching dark glass surface & compact pill chips.
-	row := ui.Row(c.Key("hexp")).Margin(pilePad).Height(pileExpandedH).Padding(0, 5, 0, 9).Gap(4).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Radius(999).Background(ui.RGBA(23, 21, 28, 0.92)).Border(1, ui.RGBA(255, 255, 255, 0.12)).
-		Shadow(0, 12, 26, -10, ui.RGBA(0, 0, 0, 0.72)).Role(ui.RoleToolbar).Label("Arrange windows").
-		TransformOrigin(0.08, 0.5)
+	rowSt := style.Of(
+		style.Margin(pilePad), style.Height(pileExpandedH), style.Padding(0, 5, 0, 9),
+		style.Gap(4), style.Align(style.Center), style.AlignSelf(style.Start),
+		style.Radius(999), style.Background(style.RGBA(23, 21, 28, 0.92)),
+		style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.12)),
+		style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 26, Spread: -10, Color: style.RGBA(0, 0, 0, 0.72)}),
+		style.Origin(0.08, 0.5),
+	)
 	if s.frags.pileExpandRun > 0 {
-		k := row.Keyframes("hexpMotion", []ui.Keyframe{
+		k := ui.Keyframes([]ui.Keyframe{
 			{Value: 0},
 			{At: 260 * time.Millisecond, Value: 1, Ease: curveSpring},
-		}, ui.KeyframeOptions{Run: s.frags.pileExpandRun})
-		row.Scale(0.84+0.16*k, 0.94+0.06*k).Opacity(min(float32(1), max(float32(0), k*2.5)))
+		})
+		rowSt = style.Of(
+			rowSt,
+			ui.LivePose(func() style.Transform {
+				v := k.Get()
+				return style.Transform{ScaleX: 0.84 + 0.16*v, ScaleY: 0.94 + 0.06*v}
+			}),
+			ui.LiveOpacity(func() float32 { return min(float32(1), max(float32(0), k.Get()*2.5)) }),
+		)
 	}
+	row := ui.Row().Key(fmt.Sprintf("hexp-%d", s.frags.pileExpandRun)).Style(rowSt).Role(ui.RoleToolbar).Label("Arrange windows")
 	row.Children(func() {
 		if g != deckHandleKey {
 			grp := s.groupByID(g)
 			cards := s.pileCards(g)
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(0, 4, 0, 0).Children(func() {
-				ui.Box(c).Size(7, 7).Radius(3.5).Background(grp.Tone.Fill)
-				ui.Text(c, grp.Name).FontSize(11).FontWeight(700).TextColor(theme.White).NoWrap()
-				ui.Text(c, fmt.Sprint(len(cards))).FontSize(10).FontWeight(700).TextColor(grp.Tone.On).Background(grp.Tone.Fill).Radius(999).Padding(0, 6).LineHeight(1.5)
+			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Padding(0, 4, 0, 0)).Children(func() {
+				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(grp.Tone.Fill))
+				ui.Text(grp.Name).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.White), style.NoWrap(true))
+				ui.Text(fmt.Sprint(len(cards))).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(grp.Tone.On), style.Background(grp.Tone.Fill), style.Radius(999), style.Padding(0, 6), style.LineHeight(1.5))
 			})
 		} else {
-			ui.Text(c, countWord(n, "window", "windows")).FontSize(11).FontWeight(650).FontFeatures("tnum").TextColor(ui.Hex("#C9C4D2")).Padding(0, 4, 0, 0).NoWrap()
+			ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11), style.FontWeight(650), style.FontFeatures("tnum"), style.TextColor(style.Hex("#C9C4D2")), style.Padding(0, 4, 0, 0), style.NoWrap(true))
 		}
-		ui.Box(c).Size(1, 13).Background(ui.RGBA(255, 255, 255, 0.14)).Margin(0, 1)
+		ui.Box().Style(style.Width(1), style.Height(13), style.Background(style.RGBA(255, 255, 255, 0.14)), style.Margin(0, 1))
 
-		handleBarButton(c, "Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
-		handleBarButton(c, "Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
-		handleBarButton(c, "By group", iconGroup, mode == "group", func() { s.setArrange("group") })
-		handleBarButton(c, "Manage", iconManage, s.manageOpen(), func() {
+		handleBarButton("Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
+		handleBarButton("Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
+		handleBarButton("By group", iconGroup, mode == "group", func() { s.setArrange("group") })
+		handleBarButton("Manage", iconManage, s.manageOpen(), func() {
 			s.collapseHandle()
 			s.openManage()
 		})
 		if k := s.stowedCount(); k > 0 {
-			handleBarButton(c, fmt.Sprintf("Restore %d", k), iconStow, true, func() {
+			handleBarButton(fmt.Sprintf("Restore %d", k), iconStow, true, func() {
 				s.collapseHandle()
 				s.restoreAll()
 			})
 		} else {
-			handleBarButton(c, "Stow", iconStow, false, func() {
+			handleBarButton("Stow", iconStow, false, func() {
 				s.collapseHandle()
 				s.stowAll()
 			})
@@ -396,100 +420,88 @@ func (s *Shell) expandedHandleView(c *ui.Context, g string) ui.Element {
 				continue
 			}
 			grp := grp
-			b := ui.Box(c.Key("g"+grp.ID)).Height(21).Padding(0, 8).Radius(999).Background(ui.RGBA(255, 255, 255, 0.12)).
-				Label("Show group " + grp.Name).Cursor(ui.CursorPointer)
-			if b.Hovered() {
-				b.Background(ui.RGBA(255, 255, 255, 0.22))
-			}
-			if b.Children(func() {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Fill().Children(func() {
-					ui.Box(c).Size(7, 7).Radius(3.5).Background(grp.Tone.Fill)
-					ui.Text(c, fmt.Sprintf("%s · %d", grp.Name, k)).FontSize(10.5).FontWeight(650).TextColor(theme.White).NoWrap()
+			ui.Box().Key("g"+grp.ID).Style(
+				style.Height(21), style.Padding(0, 8), style.Radius(999),
+				style.Background(style.RGBA(255, 255, 255, 0.12)),
+				style.Hover(style.Background(style.RGBA(255, 255, 255, 0.22))),
+				style.Cursor(style.CursorPointer),
+			).Label("Show group "+grp.Name).Role(ui.RoleButton).Children(func() {
+				ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(grp.Tone.Fill))
+					ui.Textf("%s · %d", grp.Name, k).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(theme.White), style.NoWrap(true))
 				})
-			}).Clicked() {
+			}).OnClick(func() {
 				s.setGroupHidden(grp.ID, false)
-			}
+			})
 		}
-		ui.Box(c).Size(1, 13).Background(ui.RGBA(255, 255, 255, 0.14)).Margin(0, 1)
-		handleBarButton(c, "Close all", nil, false, func() {
+		ui.Box().Style(style.Width(1), style.Height(13), style.Background(style.RGBA(255, 255, 255, 0.14)), style.Margin(0, 1))
+		handleBarButton("Close all", nil, false, func() {
 			s.collapseHandle()
 			s.closeAllCards()
 		})
-		cb := ui.Box(c.Key("handle-collapse")).Size(21, 21).Radius(10.5).Label("Collapse window controls").Cursor(ui.CursorPointer).Role(ui.RoleButton)
-		if cb.Hovered() {
-			cb.Background(ui.RGBA(255, 255, 255, 0.16))
-		}
-		if cb.Children(func() {
-			ui.Icon(c, iconClose).FontSize(11).TextColor(ui.Hex("#C9C4D2")).Margin(ui.Auto)
-		}).Clicked() {
+		ui.Box().Key("handle-collapse").Style(
+			style.Width(21), style.Height(21), style.Radius(10.5),
+			style.Hover(style.Background(style.RGBA(255, 255, 255, 0.16))),
+			style.Cursor(style.CursorPointer),
+		).Label("Collapse window controls").Role(ui.RoleButton).Children(func() {
+			ui.Icon(iconClose).Style(style.FontSize(11), style.TextColor(style.Hex("#C9C4D2")), style.Margin(style.AutoMargin))
+		}).OnClick(func() {
 			s.collapseHandle()
-		}
+		})
 	})
 	return row
 }
 
-func handleBarButton(c *ui.Context, label string, icon *ui.SVG, sel bool, fn func()) {
-	b := ui.Box(c.Key("hb-" + label)).Height(21).Padding(0, 8).Radius(999).Label(label).Cursor(ui.CursorPointer).Role(ui.RoleButton)
+func handleBarButton(label string, icon *ui.SVG, sel bool, fn func()) {
 	fg := theme.White
-	switch {
-	case sel:
-		b.Background(theme.Sun)
+	st := style.Of(
+		style.Height(21), style.Padding(0, 8), style.Radius(999), style.Cursor(style.CursorPointer),
+		style.Pressed(style.Scale(0.92)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+	)
+	if sel {
+		st = style.Of(st, style.Background(theme.Sun))
 		fg = theme.Ink
-	case b.Hovered():
-		b.Background(ui.RGBA(255, 255, 255, 0.18))
-	default:
-		b.Background(ui.RGBA(255, 255, 255, 0.08))
-	}
-	if b.Pressed() {
-		b.AnimatePose(ui.Pose{Scale: 0.92}, snap)
 	} else {
-		b.AnimatePose(ui.Pose{}, snap)
+		st = style.Of(st, style.Background(style.RGBA(255, 255, 255, 0.08)), style.Hover(style.Background(style.RGBA(255, 255, 255, 0.18))))
 	}
-	if b.Children(func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Fill().Children(func() {
+	ui.Box().Key("hb-"+label).Style(st).Label(label).Role(ui.RoleButton).Children(func() {
+		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			if icon != nil {
-				ui.Icon(c, icon).FontSize(11).TextColor(fg)
+				ui.Icon(icon).Style(style.FontSize(11), style.TextColor(fg))
 			}
-			ui.Text(c, label).FontSize(10.5).FontWeight(700).TextColor(fg).NoWrap()
+			ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(fg), style.NoWrap(true))
 		})
-	}).Clicked() {
+	}).OnClick(func() {
 		fn()
-	}
+	})
 }
 
-func pileExpandButton(c *ui.Context, label string) bool {
-	b := ui.Box(c.Key("hexpand")).Height(20).Padding(0, 8).Radius(999).
-		Background(ui.RGBA(255, 255, 255, 0.14)).Label(label).
-		Tooltip("Expand layout, stow, and manage controls").Cursor(ui.CursorPointer).Role(ui.RoleButton)
-	fg := theme.White
-	if b.Hovered() {
-		b.Background(theme.Sun)
-		fg = theme.Ink
-	}
-	if b.Pressed() {
-		b.AnimatePose(ui.Pose{Scale: 0.9}, snap)
-	} else {
-		b.AnimatePose(ui.Pose{}, snap)
-	}
-	return b.Children(func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Margin(ui.Auto).Children(func() {
-			ui.Icon(c, iconTidy).FontSize(10.5).TextColor(fg)
-			ui.Text(c, "Layout").FontSize(10.5).FontWeight(700).TextColor(fg).NoWrap()
+func pileExpandButton(label string) ui.Element {
+	return ui.Box().Key("hexpand").Group().Style(
+		style.Height(20), style.Padding(0, 8), style.Radius(999),
+		style.Background(style.RGBA(255, 255, 255, 0.14)),
+		style.Hover(style.Background(theme.Sun)),
+		style.Pressed(style.Scale(0.9)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+		style.Cursor(style.CursorPointer),
+	).Label(label).Tooltip("Expand layout, stow, and manage controls").Role(ui.RoleButton).Children(func() {
+		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Margin(style.AutoMargin)).Children(func() {
+			ui.Icon(iconTidy).Style(style.FontSize(10.5), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.Ink)))
+			ui.Text("Layout").Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.Ink)), style.NoWrap(true))
 		})
-	}).Clicked()
+	})
 }
 
-func pileButton(c *ui.Context, label, desc string) bool {
-	b := ui.Box(c.Key(label)).Height(20).Padding(0, 9).Radius(999).Background(ui.RGBA(255, 255, 255, 0.12)).Label(desc).Cursor(ui.CursorPointer)
-	if b.Hovered() {
-		b.Background(ui.RGBA(255, 255, 255, 0.26))
-	}
-	if b.Pressed() {
-		b.AnimatePose(ui.Pose{Scale: 0.9}, snap)
-	} else {
-		b.AnimatePose(ui.Pose{}, snap)
-	}
-	return b.Children(func() {
-		ui.Text(c, label).FontSize(10.5).FontWeight(700).TextColor(theme.White).Margin(ui.Auto)
-	}).Clicked()
+func pileButton(label, desc string) ui.Element {
+	return ui.Box().Key(label).Style(
+		style.Height(20), style.Padding(0, 9), style.Radius(999),
+		style.Background(style.RGBA(255, 255, 255, 0.12)),
+		style.Hover(style.Background(style.RGBA(255, 255, 255, 0.26))),
+		style.Pressed(style.Scale(0.9)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+		style.Cursor(style.CursorPointer),
+	).Label(desc).Role(ui.RoleButton).Children(func() {
+		ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.White), style.Margin(style.AutoMargin))
+	})
 }

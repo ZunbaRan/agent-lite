@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/theme"
@@ -38,7 +39,7 @@ func (s *Shell) showHint(text string) {
 	}
 	s.placeHint()
 	s.hintW.ShowInactive()
-	s.hintW.Invalidate()
+	s.invalidate()
 	n := s.hint.n
 	go func() {
 		time.Sleep(2800 * time.Millisecond)
@@ -61,22 +62,31 @@ func (s *Shell) placeHint() {
 	s.hintW.SetBounds(rect{X: w.X + (w.Width-width)/2, Y: w.Y + w.Height - 80 - hintH + hintPad, Width: width, Height: hintH})
 }
 
-func (s *Shell) hintView(c *ui.Context) {
+func (s *Shell) hintView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	pill := ui.Row(c.Key("hint")).AlignSelf(ui.Center).Margin(hintPad).Gap(10).AlignItems(ui.Center).Padding(10, 18, 10, 12).Radius(999).
-		Background(theme.Paper).Role(ui.RoleStatus).Shadow(0, 12, 24, -12, ui.RGBA(0, 0, 0, 0.45))
-	s.enter(c, pill, "h:"+s.hint.text+string(rune('0'+s.hint.n%10)), poseDealIn, ui.Pose{}, curve(curveSpring, 600))
-	pill.Children(func() {
-		theme.Mark(c, 5, false, c.Now())
-		ui.Text(c, s.hint.text).FontSize(12.5).FontWeight(600).NoWrap()
-	})
-	if w := int(pill.LayoutBounds().W + 0.5); w > 0 && w != s.hint.w {
-		s.hint.w = w
-		go mygo.RunOnMain(func() {
-			if s.hintW != nil {
-				s.placeHint()
-			}
+	c.Root().Style(style.Background(style.Transparent))
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			pill := ui.Row().Key("hint").Style(style.AlignSelf(style.Center), style.Margin(hintPad), style.Gap(10), style.Align(style.Center), style.Padding(10, 18, 10, 12), style.Radius(999), style.Background(theme.Paper), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(0, 0, 0, 0.45)})).Role(ui.RoleStatus)
+			s.enter(pill, "h:"+s.hint.text+string(rune('0'+s.hint.n%10)), poseDealIn, style.Transform{}, curve(curveSpring, 600))
+			pill.Children(func() {
+				theme.Mark(5, false, c.Now())
+				ui.Text(s.hint.text).Style(style.FontSize(12.5), style.FontWeight(600), style.NoWrap(true))
+			})
+			sz := pill.Size()
+			ui.Effect(func() {
+				if w := int(sz.Get().Width + 0.5); w > 0 && w != s.hint.w {
+					s.hint.w = w
+					go mygo.RunOnMain(func() {
+						if s.hintW != nil {
+							s.placeHint()
+						}
+					})
+				}
+			})
 		})
-	}
+	})
 }

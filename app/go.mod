@@ -6,7 +6,7 @@ tool github.com/egoist/mygo/cmd/mygo
 
 require (
 	github.com/ebitengine/purego v0.11.3
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v1.0.0-beta.2
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/oneo-me/onevra/source v0.2026.19
 	golang.org/x/image v0.48.0

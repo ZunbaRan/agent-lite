@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
@@ -27,116 +28,198 @@ const (
 )
 
 type panelState struct {
-	list  ui.ListState
 	md    markdown.Options
-	input ui.Handle
+	input ui.Element
+}
+
+func (s *Shell) panelSugState() (list []suggestion, ghost string, typing, explicitTrigger, open bool) {
+	list, ghost = s.suggestions()
+	trimmedIn := strings.TrimSpace(s.chat.input)
+	typing = trimmedIn != ""
+	explicitTrigger = strings.HasPrefix(trimmedIn, "/") || strings.Contains(s.chat.input, "@")
+	if len(s.chat.msgs) > 0 && len(list) > 3 {
+		list = list[:3]
+	}
+	open = !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0 && (!typing || explicitTrigger)
+	return list, ghost, typing, explicitTrigger, open
 }
 
 // PanelView builds the chat panel, as the prototype's: a header, the
 // conversation (or the morning greeting), the status line, suggestions
 // over the composer, and the composer. Chips float under the panel in a
 // window of their own (chipsView).
-func (s *Shell) PanelView(c *ui.Context) {
-	s.runQueued()
+func (s *Shell) PanelView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	s.drainToasts(c)
-	if s.focusInput && !s.panelClosing {
-		s.focusInput = false
-		s.ps.input.Focus(c)
-	}
-	c.OnShortcut(ui.Cmd, ui.KeyN, s.newChat)
-	c.OnShortcut(ui.Cmd, ui.KeyB, s.toggleWorkspaceCard)
-	c.OnShortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
+	c.Root().Style(style.Background(style.Transparent))
 
-	list, ghost := s.suggestions()
-	trimmedIn := strings.TrimSpace(s.chat.input)
-	typing := trimmedIn != ""
-	explicitTrigger := strings.HasPrefix(trimmedIn, "/") || strings.Contains(s.chat.input, "@")
-	// NEXT STEPS is strictly an empty-input suggestion block: the moment the
-	// user starts typing ordinary text, NEXT STEPS vanishes and typing shifts
-	// cleanly into inline ghost-text suggestion + bottom App launcher matching.
-	// Explicit `/` commands and `@` mentions still open their targeted picker.
-	if len(s.chat.msgs) > 0 && len(list) > 3 {
-		list = list[:3]
-	}
-	open := !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0 && (!typing || explicitTrigger)
-	if !open {
-		s.chat.sel = -1
-	}
-	if open || (ghost != "" && !s.chat.running && !s.needsSetup()) {
-		s.sugKeys(c, list, ghost)
-	}
-	// Esc closes the suggestions first, then the panel.
-	c.OnShortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyN, s.newChat)
+	ui.Shortcut(ui.Cmd, ui.KeyB, s.toggleWorkspaceCard)
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		_, _, _, _, open := s.panelSugState()
 		if open {
 			s.chat.sugClosed, s.chat.sel = true, -1
+			s.invalidate()
 			return
 		}
 		s.hidePanel()
 	})
+	ui.Shortcut(0, ui.KeyDown, func() {
+		list, _, _, _, open := s.panelSugState()
+		if open && len(list) > 0 {
+			s.chat.sel = min(s.chat.sel+1, len(list)-1)
+			s.invalidate()
+		}
+	})
+	ui.Shortcut(0, ui.KeyUp, func() {
+		list, _, _, _, open := s.panelSugState()
+		if open && len(list) > 0 {
+			s.chat.sel = max(s.chat.sel-1, -1)
+			s.invalidate()
+		}
+	})
+	ui.Shortcut(0, ui.KeyTab, func() {
+		s.acceptGhost()
+	})
 
-	dy := float32(28)
-	ox, oy := float32(0.88), float32(0.95)
-	if s.panelSource == "tray" {
-		dy = -18
-		ox, oy = 0.88, 0.05
-	}
+	inSig := s.strSig("chat:input", &s.chat.input)
+	focusSig := ui.NewSignal(s.chat.focusIn)
+	sugsOpenMemo := ui.NewMemo(func() bool {
+		_ = s.revSig().Get()
+		_ = focusSig.Get()
+		return s.sugsOpen()
+	})
+
+	ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
+		s.drainToasts()
+	})
+
 	buildCard := func(card ui.Element) {
-		inlineNextSteps := open && !typing
-		typingMenu := open && typing && explicitTrigger
 		card.Children(func() {
-			s.header(c)
-			s.sideChatBanner(c)
-			if s.chat.status == agent.Offline && !s.needsSetup() {
-				s.offlineBanner(c)
-			}
-			ui.Box(c.Key("body")).Grow(1).MinHeight(0).Children(func() {
-				s.messages(c, inlineNextSteps, list)
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				s.header()
+				s.sideChatBanner()
+				if s.chat.status == agent.Offline && !s.needsSetup() {
+					s.offlineBanner()
+				}
 			})
-			if typingMenu {
-				ui.Column(c.Key("sugwrap")).Padding(4, 14, 6, 14).Children(func() {
-					s.sugsView(c, "p:sugs", list, ghost, false)
-				})
-			}
-			s.bgStatusStrip(c, false)
-			s.statusLine(c)
-			s.composer(c, ghost)
+			ui.Box().Key("body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				s.messagesMount(inSig)
+			})
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				_ = inSig.Get()
+				_ = sugsOpenMemo.Get()
+				list, ghost, typing, explicitTrigger, open := s.panelSugState()
+				if !open {
+					s.chat.sel = -1
+				}
+				if open && typing && explicitTrigger {
+					ui.Column().Key("sugwrap").Style(style.Padding(4, 14, 6, 14)).Children(func() {
+						s.sugsView("p:sugs", list, ghost, false)
+					})
+				}
+			})
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				s.bgStatusStrip(false)
+				s.statusLine()
+			})
+			s.composerMount(inSig, focusSig)
 			if s.panel != nil {
-				s.panelResizeGrip(c)
+				s.panelResizeGrip()
 			}
 		})
 	}
-	if s.panel == nil {
-		// Headless tests render the bare 400×560 panel card.
-		root := ui.Column(c.Key("proot")).Fill().Radius(26).Background(theme.Paper).ClipX().ClipY()
-		buildCard(root)
-		return
-	}
-	shellCol := ui.Column(c.Key("pshell")).Fill().Padding(panelPad).Gap(12).TransformOrigin(ox, oy)
-	if s.panelRun > 0 {
-		if s.panelClosing {
-			k := shellCol.Keyframes("panelMotion", []ui.Keyframe{
-				{Value: 1},
-				{At: 220 * time.Millisecond, Value: 0, Ease: curveIn},
-			}, ui.KeyframeOptions{Run: s.panelRun})
-			shellCol.Translate(0, dy*(1-k)).Scale(0.90+0.10*k, 0.90+0.10*k).Opacity(k)
-		} else {
-			k := shellCol.Keyframes("panelMotion", []ui.Keyframe{
-				{Value: 0},
-				{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
-			}, ui.KeyframeOptions{Run: s.panelRun})
-			op := min(float32(1), max(float32(0), k*2.2))
-			shellCol.Translate(0, dy*(1-k)).Scale(0.92+0.08*k, 0.92+0.08*k).Opacity(op)
+
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		if s.panel == nil {
+			// Headless tests render the bare 400×560 panel card.
+			root := ui.Column().Key("proot").Style(
+				style.Width(style.Fill), style.Height(style.Fill), style.Radius(26),
+				style.Dynamic(func() style.Attr {
+					_ = s.themeSig().Get()
+					return style.Background(theme.Paper)
+				}),
+				style.Overflow(style.Clip),
+			)
+			buildCard(root)
+			return
 		}
-	}
-	shellCol.Children(func() {
-		card := ui.Column(c.Key("proot")).Height(float32(s.panelCardH())).Radius(26).Background(theme.Paper).ClipX().ClipY().
-			Shadow(0, 22, 42, -16, ui.RGBA(0, 0, 0, 0.52))
-		buildCard(card)
-		if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
-			s.chipsInline(c)
-		}
+		motion := ui.NewAnimated(1, ui.Smooth)
+		ui.Watch(func() uint64 {
+			_ = s.revSig().Get()
+			return s.panelRun
+		}, func(run, prev uint64) {
+			if run > 0 && run != prev {
+				if s.panelClosing {
+					motion.Play([]ui.Keyframe{
+						{Value: 1},
+						{At: 220 * time.Millisecond, Value: 0, Ease: curveIn},
+					})
+				} else {
+					motion.Play([]ui.Keyframe{
+						{Value: 0},
+						{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
+					})
+				}
+			}
+		})
+		shellCol := ui.Column().Key("pshell").Style(
+			style.Width(style.Fill), style.Height(style.Fill), style.Padding(panelPad), style.Gap(12),
+			style.Dynamic(func() style.Attr {
+				_ = s.revSig().Get()
+				if s.panelSource == "tray" {
+					return style.Origin(0.88, 0.05)
+				}
+				return style.Origin(0.88, 0.95)
+			}),
+			ui.LivePose(func() style.Transform {
+				k := motion.Get()
+				dy := float32(28)
+				if s.panelSource == "tray" {
+					dy = -18
+				}
+				sc := 0.92 + 0.08*k
+				if s.panelClosing {
+					sc = 0.90 + 0.10*k
+				}
+				return style.Transform{Y: dy * (1 - k), Scale: sc}
+			}),
+			ui.LiveOpacity(func() float32 {
+				k := motion.Get()
+				if s.panelClosing {
+					return k
+				}
+				return min(float32(1), max(float32(0), k*2.2))
+			}),
+		)
+		shellCol.Children(func() {
+			card := ui.Column().Key("proot").Style(
+				style.Height(func() float32 {
+					_ = s.revSig().Get()
+					return float32(s.panelCardH())
+				}),
+				style.Radius(26),
+				style.Dynamic(func() style.Attr {
+					_ = s.themeSig().Get()
+					return style.Background(theme.Paper)
+				}),
+				style.Overflow(style.Clip),
+				style.Shadow(style.BoxShadow{X: 0, Y: 22, Blur: 42, Spread: -16, Color: style.RGBA(0, 0, 0, 0.52)}),
+			)
+			buildCard(card)
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				_ = inSig.Get()
+				if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
+					s.chipsInline()
+				}
+			})
+		})
 	})
 }
 
@@ -156,44 +239,56 @@ func (s *Shell) panelCardH() int {
 
 // panelResizeGrip lets the user drag the bottom-right corner of the Chat card
 // to resize width & height smoothly, just like any other desktop App card.
-func (s *Shell) panelResizeGrip(c *ui.Context) {
-	g := ui.Box(c.Key("presize")).Absolute().Right(2).Bottom(2).Size(24, 24).Padding(0, 4, 4, 0).
-		Label(s.tr("调整 Agent Lite 大小", "Resize Agent Lite")).Role(ui.RoleButton).Cursor(ui.CursorResizeNWSE).Opacity(0.65)
-	dx, dy, held := g.Dragged()
-	if g.Hovered() || held {
-		g.Opacity(1)
-	}
-	if held && s.panel != nil {
-		if !s.panelResizing {
-			s.panelResizing = true
-			s.panelResizeW = float64(s.panelCardW())
-			s.panelResizeH = float64(s.panelCardH())
+func (s *Shell) panelResizeGrip() {
+	var startCursor mygo.Point
+	var startW, startH int
+	var startX, startY int
+	g := ui.Box().Key("presize").Style(
+		style.Position(style.Absolute), style.Right(2), style.Bottom(2),
+		style.Width(24), style.Height(24), style.Padding(0, 4, 4, 0),
+		style.Cursor(style.CursorResizeNWSE),
+		style.Opacity(0.65), style.Hover(style.Opacity(1)), style.Pressed(style.Opacity(1)),
+	).Label(s.tr("调整 Agent Lite 大小", "Resize Agent Lite")).Role(ui.RoleButton)
+
+	g.OnPointer(func(ev ui.PointerEvent) {
+		if s.panel == nil {
+			return
 		}
-		if dx != 0 || dy != 0 {
-			s.panelResizeW += float64(dx)
-			s.panelResizeH += float64(dy)
-			nw := clamp(int(s.panelResizeW+0.5), 340, 720)
-			nh := clamp(int(s.panelResizeH+0.5), 380, 820)
+		switch ev.Kind {
+		case ui.PointerPress:
+			s.panelResizing = true
+			b := s.panel.Bounds()
+			startX, startY = b.X, b.Y
+			startW, startH = s.panelCardW(), s.panelCardH()
+			s.panelResizeW, s.panelResizeH = float64(startW), float64(startH)
+			startCursor = mygo.Screen.CursorScreenPoint()
+		case ui.PointerMove:
+			if !s.panelResizing {
+				return
+			}
+			p := mygo.Screen.CursorScreenPoint()
+			nw := clamp(startW+(p.X-startCursor.X), 340, 720)
+			nh := clamp(startH+(p.Y-startCursor.Y), 380, 820)
+			s.panelResizeW, s.panelResizeH = float64(nw), float64(nh)
 			if nw != s.panelCardW() || nh != s.panelCardH() {
 				s.panelCurW, s.panelCurH = nw, nh
-				b := s.panel.Bounds()
 				s.panelResizeGen++
 				gen := s.panelResizeGen
-				next := rect{X: b.X, Y: b.Y, Width: nw + 2*panelPad, Height: nh + panelChipsH + 2*panelPad}
+				next := rect{X: startX, Y: startY, Width: nw + 2*panelPad, Height: nh + panelChipsH + 2*panelPad}
+				s.invalidate()
 				go mygo.RunOnMain(func() {
 					if s.panel == nil || s.panelResizeGen != gen || s.quitting {
 						return
 					}
 					s.panel.SetBounds(next)
-					s.panel.Invalidate()
 				})
 			}
+		case ui.PointerRelease, ui.PointerCancel:
+			s.panelResizing = false
 		}
-	} else if s.panelResizing {
-		s.panelResizing = false
-	}
+	})
 	g.Children(func() {
-		ui.Icon(c, iconGrow).FontSize(12).TextColor(theme.Ink3).Margin(ui.Auto, 0, 0, ui.Auto)
+		ui.Icon(iconGrow).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin, 0, 0, style.AutoMargin))
 	})
 }
 
@@ -242,31 +337,33 @@ func fmtShortTokens(n int) string {
 	}
 }
 
-func (s *Shell) header(c *ui.Context) {
+func (s *Shell) header() {
+	c := ui.Current()
 	busy := s.chat.running || s.chat.status == agent.Busy
-	hdr := ui.Row(c.Key("header")).Padding(16, 14, 12, 18).AlignItems(ui.Center).DragWindow()
-	s.enter(c, hdr, "p:open:hdr", poseFadeUp, ui.Pose{}, soft)
+	hdr := ui.Row().Key("header").Style(style.Padding(16, 14, 12, 18), style.Align(style.Center)).DragWindow()
+	s.enter(hdr, "p:open:hdr", poseFadeUp, style.Transform{}, soft)
 	hdr.Children(func() {
-		ui.Row(c).Gap(9).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+		ui.Row().Style(style.Gap(9), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 			wsOn := s.frags.byID("builtin:workspace") != nil
-			if iconBtn(c, "ws-drawer", s.tr("工作区与旁聊 (⌘B)", "Workspace & Side Chats (⌘B)"), iconSidebar, iconStyle{
+			iconBtn("ws-drawer", s.tr("工作区与旁聊 (⌘B)", "Workspace & Side Chats (⌘B)"), iconSidebar, iconStyle{
 				fg: theme.Ink2, hover: theme.Paper2, iconPx: 16,
 				on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).Primary, isOn: wsOn,
-			}) {
-				s.toggleWorkspaceCard()
-			}
-			theme.Mark(c, 8, busy, c.Now())
-			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-				ui.Text(c, "Agent Lite").Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.34).LineHeight(1).SingleLine()
+			}).OnClick(s.toggleWorkspaceCard)
+			theme.Mark(8, busy, c.Now())
+			ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				ui.Text("Agent Lite").Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.34), style.LineHeight(1), style.SingleLine(true))
 				st, warn := s.statusText()
 				u := s.sessionUsage()
 				devMode := s.settings.get().DeveloperMode
-				ui.Row(c).Margin(3, 0, 0, 0).Gap(5).AlignItems(ui.Center).Children(func() {
-					b := ui.Text(c, st).FontSize(11.5).FontWeight(600).TextColor(theme.Ink2).LineHeight(1).SingleLine()
+				ui.Row().Style(style.Margin(3, 0, 0, 0), style.Gap(5), style.Align(style.Center)).Children(func() {
+					stCol := theme.Ink2
 					if warn {
-						b.TextColor(theme.TomatoD)
+						stCol = theme.TomatoD
 					}
-					ui.Text(c, "· "+s.modelShort()).FontSize(11.5).TextColor(theme.Ink3).LineHeight(1).SingleLine()
+					ui.Text(st).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(stCol), style.LineHeight(1), style.NoWrap(true))
+					if !(devMode && u.Input+u.CacheRead > 0) {
+						ui.Text("· "+s.modelShort()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.LineHeight(1), style.SingleLine(true))
+					}
 					if devMode {
 						if pct, ok := u.CacheHitRate(); ok {
 							bg, fg := theme.Paper2, theme.Ink2
@@ -281,59 +378,51 @@ func (s *Shell) header(c *ui.Context) {
 							}
 							tip := fmt.Sprintf("Prompt cache hit: %d%% (%s cached / %s input · %s out · active ctx %s / 96k)",
 								pct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output), fmtShortTokens(u.ContextTokens))
-							cp := ui.Box(c.Key("cache-hit")).Padding(1, 6).Radius(999).Background(bg).Shrink(0).
-								Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(lbl).Tooltip(tip)
-							if cp.Children(func() {
-								ui.Text(c, lbl).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(fg).SingleLine()
-							}).Clicked() {
+							ui.Box().Key("cache-hit").Style(style.Padding(1, 6), style.Radius(999), style.Background(bg), style.NoShrink(true), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
+								ui.Text(lbl).Style(style.FontSize(10), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
+							}).OnClick(func() {
 								s.openTrace(0)
-							}
+							})
 						}
 					}
 				})
 			})
 		})
-		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			if s.upd.status == updReady {
-				rb := ui.Box(c.Key("upd-relaunch")).Padding(4, 10).MinHeight(26).Radius(999).
-					Background(theme.Blue).Cursor(ui.CursorPointer).Role(ui.RoleButton).
-					Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Shrink(0)
-				if rb.Children(func() {
-					ui.Text(c, s.tr("重启更新 →", "Restart →")).FontSize(11).FontWeight(700).TextColor(theme.PureWhite).Margin(ui.Auto).SingleLine()
-				}).Clicked() {
+				ui.Box().Key("upd-relaunch").Style(style.Padding(4, 10), style.MinHeight(26), style.Radius(999), style.Background(theme.Blue), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).
+					Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Children(func() {
+					ui.Text(s.tr("重启更新 →", "Restart →")).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin), style.SingleLine(true))
+				}).OnClick(func() {
 					s.relaunchForUpdate()
-				}
+				})
 			}
 			if s.settings.get().DeveloperMode {
 				traceOn := s.frags.byID("builtin:trace") != nil
-				if iconBtn(c, "trace", s.tr("查看执行轨迹", "Show agent trace"), iconPulse, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 17, on: theme.Graph, onFg: theme.White, isOn: traceOn}) {
+				iconBtn("trace", s.tr("查看执行轨迹", "Show agent trace"), iconPulse, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 17, on: theme.Graph, onFg: theme.White, isOn: traceOn}).OnClick(func() {
 					if f := s.frags.byID("builtin:trace"); f != nil {
 						s.closeFragment(f, "user")
 					} else {
 						s.openTrace(0)
 					}
-				}
+				})
 			}
 			catOn := s.frags.byID("builtin:catalog") != nil
-			if iconBtn(c, "catalog", s.tr("功能大全", "Everything"), iconTidy, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 16, on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).OnContainer, isOn: catOn}) {
+			iconBtn("catalog", s.tr("功能大全", "Everything"), iconTidy, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 16, on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).OnContainer, isOn: catOn}).OnClick(func() {
 				if f := s.frags.byID("builtin:catalog"); f != nil {
 					s.closeFragment(f, "user")
 				} else {
 					s.openFragment("builtin:catalog", nil, "user")
 				}
-			}
-			if iconBtn(c, "new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 90}) {
-				s.newChat()
-			}
-			if iconBtn(c, "tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 15}) {
+			})
+			iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 90}).OnClick(s.newChat)
+			iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 15}).OnClick(func() {
 				s.showLite("panel")
-			}
-			if iconBtn(c, "settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}) {
+			})
+			iconBtn("settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}).OnClick(func() {
 				s.openFragment("builtin:settings", nil, "user")
-			}
-			if iconBtn(c, "close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 13}) {
-				s.hidePanel()
-			}
+			})
+			iconBtn("close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 13}).OnClick(s.hidePanel)
 		})
 	})
 }
@@ -341,7 +430,7 @@ func (s *Shell) header(c *ui.Context) {
 // sideChatBanner renders a sleek slim bar ONLY when the user is currently in a
 // Side Chat, giving instant clarity + 1-click return to Main Workspace.
 // In Main Chat it renders nothing so the default panel stays completely clean.
-func (s *Shell) sideChatBanner(c *ui.Context) {
+func (s *Shell) sideChatBanner() {
 	if s.isMainSession() {
 		return
 	}
@@ -350,149 +439,215 @@ func (s *Shell) sideChatBanner(c *ui.Context) {
 		return
 	}
 	seed := theme.Seed(theme.SeedTeal)
-	ui.Row(c.Key("side-banner")).Margin(0, 14, 6, 14).Padding(6, 10).Radius(12).Gap(8).
-		Background(seed.Container.Alpha(0.7)).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary).Shrink(0)
+	ui.Row().Key("side-banner").Style(style.Margin(0, 14, 6, 14), style.Padding(6, 10), style.Radius(12), style.Gap(8), style.Background(seed.Container.Alpha(0.7)), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true))
 		label := s.tr("旁聊 · ", "Side · ") + rec.Title
 		tip := ""
 		if rec.Project != "" {
 			tip = s.tr("已关联事项：", "Linked event: ") + rec.Project
 		}
-		txt := ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(seed.OnContainer).Grow(1).MinWidth(0).SingleLine()
+		txt := ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(seed.OnContainer), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 		if tip != "" {
 			txt.Tooltip(tip)
 		}
-		back := ui.Box(c.Key("side-back-main")).Padding(3, 8).Radius(999).Background(theme.Elevated).
-			Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("回到主工作区", "Back to Main")).Shrink(0)
-		if back.Hovered() {
-			back.Background(theme.Paper2)
-		}
-		if back.Children(func() {
-			ui.Text(c, s.tr("← 主工作区", "← Main")).FontSize(10.5).FontWeight(700).TextColor(seed.Primary).SingleLine()
-		}).Clicked() {
+		ui.Box().Key("side-back-main").Style(
+			style.Padding(3, 8), style.Radius(999), style.Background(theme.Elevated),
+			style.Hover(style.Background(theme.Paper2)),
+			style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Role(ui.RoleButton).Label(s.tr("回到主工作区", "Back to Main")).Children(func() {
+			ui.Text(s.tr("← 主工作区", "← Main")).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+		}).OnClick(func() {
 			s.switchSession(mainSessionID)
-		}
+		})
 	})
 }
 
 // offlineBanner is the prototype's tomato banner when Pi stopped.
-func (s *Shell) offlineBanner(c *ui.Context) {
-	b := ui.Row(c.Key("banner")).Margin(0, 14, 6, 14).Background(theme.Tomato).Radius(16).Padding(10, 12).Gap(10).AlignItems(ui.Center)
-	s.enter(c, b, "p:banner", poseDealIn, ui.Pose{}, springy)
+func (s *Shell) offlineBanner() {
+	b := ui.Row().Key("banner").Style(style.Margin(0, 14, 6, 14), style.Background(theme.Tomato), style.Radius(16), style.Padding(10, 12), style.Gap(10), style.Align(style.Center))
+	s.enter(b, "p:banner", poseDealIn, style.Transform{}, springy)
 	b.Children(func() {
-		ui.Column(c).Grow(1).Children(func() {
-			ui.Text(c, "Agent offline").FontWeight(700)
-			ui.Text(c, "The agent process stopped. Your todos and notes still work.").FontSize(11.5).TextColor(theme.Ink)
+		ui.Column().Style(style.Grow(1)).Children(func() {
+			ui.Text("Agent offline").Style(style.FontWeight(700))
+			ui.Text("The agent process stopped. Your todos and notes still work.").Style(style.FontSize(11.5), style.TextColor(theme.Ink))
 		})
-		if btnEl(c, "Restart", btnPrimary, true).Clicked() {
+		btnEl("Restart", btnPrimary, true).Key("offline-restart").OnClick(func() {
 			go s.backend.Restart()
-		}
+		})
 	})
 }
 
-func (s *Shell) messages(c *ui.Context, showNextSteps bool, sugs []suggestion) {
-	msgs := s.chat.msgs
-	count := len(msgs)
-	hasInlineSugs := showNextSteps && len(sugs) > 0 && len(msgs) > 0
-	if hasInlineSugs {
-		count++
-	}
-	s.ps.list.Key = func(i int) any {
-		if i < len(msgs) {
-			return msgs[i].id
-		}
-		return "next-steps-inline"
-	}
-	s.ps.list.FollowEnd = true
-	ui.List(c.Key("messages"), &s.ps.list, count, func(i int) {
-		if i == len(msgs) {
-			s.nextStepBubbles(c, sugs, false)
+type chatListItem struct {
+	id   int // >0 for message id; -1 for inline next steps
+	msg  *message
+	rev  uint64 // non-zero only for id==-1 so inline next steps refresh when sugs change
+	skin string // active theme skin so bubbles and markdown refresh on theme switch
+}
+
+func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
+	hasMsgs := ui.NewMemo(func() bool {
+		_ = s.revSig().Get()
+		return len(s.chat.msgs) > 0
+	})
+	ui.Dynamic(func() {
+		if !hasMsgs.Get() {
+			ui.ScrollView().Key("messages").Style(style.Grow(1), style.Height(style.Fill), style.Padding(8, 18, 16, 18)).Children(func() {
+				ui.Dynamic(func() {
+					_ = s.revSig().Get()
+					_ = s.themeSig().Get()
+					_ = inSig.Get()
+					list, _, typing, _, open := s.panelSugState()
+					s.emptyMessagesView(open && !typing, list)
+				})
+			})
 			return
 		}
-		m := msgs[i]
-		w := ui.Column(c.Key(m.id))
-		from, a := poseDealIn, curve(curveSpring, 600)
-		switch {
-		case m.role == roleUser:
-			from, a = poseSendUp, curve(curveSpring, 500) // flies up from the composer
-			w.TransformOrigin(1, 1)
-		case m.role == roleAgent:
-			from, a = poseFadeUp, curve(curveOut, 450)
-		case m.role == roleNotice:
-			from = posePopIn
-		}
-		s.enter(c, w, "p:msg:"+fmt.Sprint(m.id), from, ui.Pose{}, a)
-		w.Children(func() {
-			s.message(c, m)
-			if t := s.traceEndingAt(i); t != nil {
-				s.traceLink(c, t)
+		itemsFn := func() []chatListItem {
+			rev := s.revSig().Get()
+			_ = s.themeSig().Get()
+			_ = inSig.Get()
+			skin := theme.Skin()
+			list, _, typing, _, open := s.panelSugState()
+			msgs := s.chat.msgs
+			out := make([]chatListItem, 0, len(msgs)+1)
+			for _, m := range msgs {
+				out = append(out, chatListItem{id: m.id, msg: m, skin: skin})
 			}
-		})
-	}).Grow(1).Padding(8, 18, 16, 18).Gap(14).Justify(ui.End).Children(func() {
-		if len(msgs) == 0 {
-			rec := s.activeSession()
-			if !s.isMainSession() && rec != nil && rec.Project != "" {
-				// Event-bound Side Chat empty state: show the linked Event title +
-				// L1 OVERVIEW.md preview instead of a generic time-of-day greeting.
-				evTitle := rec.Title
-				evPreview := ""
-				if s.mem != nil {
-					if raw, _, err := s.mem.Read("event", rec.Project); err == nil && strings.TrimSpace(raw) != "" {
-						var bodyLines []string
-						for _, ln := range strings.Split(raw, "\n") {
-							t := strings.TrimSpace(ln)
-							if t == "" || strings.HasPrefix(t, "<!--") {
-								continue
-							}
-							if strings.HasPrefix(t, "# ") {
-								if h := strings.TrimSpace(strings.TrimPrefix(t, "# ")); h != "" {
-									evTitle = h
-								}
-								continue
-							}
-							if strings.HasPrefix(t, "## ") {
-								continue
-							}
-							bodyLines = append(bodyLines, strings.TrimLeft(t, "-* "))
-							if len(bodyLines) >= 3 {
-								break
-							}
-						}
-						evPreview = strings.Join(bodyLines, "\n")
-					}
-				}
-				seed := theme.Seed(theme.SeedIris)
-				ui.Column(c).Margin(ui.Auto).Padding(16, 14, 12, 14).Gap(12).AlignItems(ui.Center).Children(func() {
-					kit.CloverIcon(c, "ev-ico", seed, iconSpark, 36)
-					ui.Box(c.Key("ev-badge")).Padding(3, 10).Radius(999).Background(seed.Container).Children(func() {
-						ui.Text(c, s.tr("事件旁聊 · 已关联长期记忆", "Event Side Chat · Memory Linked")).
-							FontSize(11).FontWeight(700).TextColor(seed.OnContainer).NoWrap()
-					})
-					ui.Text(c.Key("ev-title"), evTitle).Font(theme.Display).FontSize(22).FontWeight(800).
-						LetterSpacing(-0.5).LineHeight(1.25).TextAlign(ui.Center).MaxWidth(320)
-					if evPreview != "" {
-						ui.Column(c.Key("ev-ov")).WidthPercent(100).MaxWidth(320).Padding(10, 12).Gap(4).Radius(14).
-							Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-							ui.Text(c, s.tr("当前事件概览", "Current Event Overview")).FontSize(10.5).FontWeight(750).TextColor(theme.Ink3)
-							ui.Text(c, apps.Shorten(evPreview, 180)).FontSize(12).LineHeight(1.45).TextColor(theme.Ink2)
-						})
-					}
-					ui.Text(c.Key("ev-sub"), s.tr("这里的讨论不会打扰主线，关闭或切回时会自动沉淀到该事件记忆。", "Discussion stays focused here and automatically distills back into this event's memory.")).
-						FontSize(11.5).TextColor(theme.Ink3).TextAlign(ui.Center).MaxWidth(310)
-				})
+			if open && !typing && len(list) > 0 {
+				out = append(out, chatListItem{id: -1, rev: rev, skin: skin})
+			}
+			return out
+		}
+		ui.List(itemsFn, func(it chatListItem) int { return it.id }, func(it chatListItem, _ ui.ListRow) {
+			if it.id == -1 {
+				list, _, _, _, _ := s.panelSugState()
+				s.nextStepBubbles(list, false)
 				return
 			}
-			ui.Column(c).Margin(ui.Auto).Padding(16, 14, 12, 14).Gap(14).AlignItems(ui.Center).Children(func() {
-				mk := ui.Box(c.Key("emark")).Children(func() { theme.Mark(c, 18, false, c.Now()) })
-				s.enter(c, mk, "p:open:emark", posePopIn, ui.Pose{}, curve(curveSpring, 700))
-				h := ui.Text(c.Key("etitle"), s.greeting(s.data.Now())).Font(theme.Display).FontSize(34).FontWeight(800).LetterSpacing(-1.2).LineHeight(1).TextAlign(ui.Center)
-				s.enter(c, h, "p:open:etitle", poseDealIn, ui.Pose{}, delayed(curve(curveSpring, 700), 150*time.Millisecond))
-				sub := ui.Text(c.Key("esub"), s.tr("点选下方推荐，或直接告诉我你想做什么。", "Pick a piece below, or type what you need.")).TextColor(theme.Ink3).TextAlign(ui.Center)
-				s.enter(c, sub, "p:open:esub", poseFadeUp, ui.Pose{}, delayed(curve(curveOut, 600), 300*time.Millisecond))
-				if showNextSteps && len(sugs) > 0 {
-					s.nextStepBubbles(c, sugs, true)
+			m := it.msg
+			wSt := style.Of()
+			from, a := poseDealIn, curve(curveSpring, 600)
+			switch {
+			case m.role == roleUser:
+				from, a = poseSendUp, curve(curveSpring, 500) // flies up from the composer
+				wSt = style.Origin(1, 1)
+			case m.role == roleAgent:
+				from, a = poseFadeUp, curve(curveOut, 450)
+			case m.role == roleNotice:
+				from = posePopIn
+			}
+			w := ui.Column().Key(m.id).Style(wSt)
+			s.enter(w, "p:msg:"+fmt.Sprint(m.id), from, style.Transform{}, a)
+			w.Children(func() {
+				if m.role == roleAgent {
+					isProv := ui.NewMemo(func() bool {
+						_ = s.revSig().Get()
+						return m.provisional
+					})
+					ui.Dynamic(func() {
+						if isProv.Get() {
+							ui.Box().Key("awhisper").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(2, 6), style.Opacity(0.68)).Children(func() {
+								ui.Text(func() string {
+									_ = s.revSig().Get()
+									return oneLine(m.text, 120)
+								}).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+							})
+							return
+						}
+						ui.Box().Key("abub").Style(
+							style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14),
+							style.BorderWidth(1), style.Radius(18, 18, 18, 6),
+							style.Dynamic(func() style.Attr {
+								_ = s.themeSig().Get()
+								return style.Of(style.Background(theme.Paper2), style.BorderColor(theme.Line))
+							}),
+						).Children(func() {
+							s.agentText(m, 13.5)
+						})
+					})
+				} else {
+					ui.Dynamic(func() {
+						_ = s.revSig().Get()
+						s.message(m)
+					})
 				}
+				ui.Dynamic(func() {
+					_ = s.revSig().Get()
+					for idx, xm := range s.chat.msgs {
+						if xm == m {
+							if t := s.traceEndingAt(idx); t != nil {
+								s.traceLink(t)
+							}
+							break
+						}
+					}
+				})
 			})
+		}).FollowEnd().Style(style.Grow(1), style.Height(style.Fill), style.Padding(8, 18, 16, 18), style.Gap(14)).Key("messages")
+	})
+}
+
+func (s *Shell) emptyMessagesView(showNextSteps bool, sugs []suggestion) {
+	c := ui.Current()
+	rec := s.activeSession()
+	if !s.isMainSession() && rec != nil && rec.Project != "" {
+		// Event-bound Side Chat empty state: show the linked Event title +
+		// L1 OVERVIEW.md preview instead of a generic time-of-day greeting.
+		evTitle := rec.Title
+		evPreview := ""
+		if s.mem != nil {
+			if raw, _, err := s.mem.Read("event", rec.Project); err == nil && strings.TrimSpace(raw) != "" {
+				var bodyLines []string
+				for _, ln := range strings.Split(raw, "\n") {
+					t := strings.TrimSpace(ln)
+					if t == "" || strings.HasPrefix(t, "<!--") {
+						continue
+					}
+					if strings.HasPrefix(t, "# ") {
+						if h := strings.TrimSpace(strings.TrimPrefix(t, "# ")); h != "" {
+							evTitle = h
+						}
+						continue
+					}
+					if strings.HasPrefix(t, "## ") {
+						continue
+					}
+					bodyLines = append(bodyLines, strings.TrimLeft(t, "-* "))
+					if len(bodyLines) >= 3 {
+						break
+					}
+				}
+				evPreview = strings.Join(bodyLines, "\n")
+			}
+		}
+		seed := theme.Seed(theme.SeedIris)
+		ui.Column().Style(style.Margin(style.AutoMargin), style.Padding(16, 14, 12, 14), style.Gap(12), style.Align(style.Center)).Children(func() {
+			kit.CloverIcon("ev-ico", seed, iconSpark, 36)
+			ui.Box().Key("ev-badge").Style(style.Padding(3, 10), style.Radius(999), style.Background(seed.Container)).Children(func() {
+				ui.Text(s.tr("事件旁聊 · 已关联长期记忆", "Event Side Chat · Memory Linked")).
+					Style(style.FontSize(11), style.FontWeight(700), style.TextColor(seed.OnContainer), style.NoWrap(true))
+			})
+			ui.Text(evTitle).Key("ev-title").Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(800), style.LetterSpacing(-0.5), style.LineHeight(1.25), style.TextAlign(style.Center), style.MaxWidth(320))
+			if evPreview != "" {
+				ui.Column().Key("ev-ov").Style(style.Width(style.Percent(100)), style.MaxWidth(320), style.Padding(10, 12), style.Gap(4), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					ui.Text(s.tr("当前事件概览", "Current Event Overview")).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(theme.Ink3))
+					ui.Text(apps.Shorten(evPreview, 180)).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink2))
+				})
+			}
+			ui.Text(s.tr("这里的讨论不会打扰主线，关闭或切回时会自动沉淀到该事件记忆。", "Discussion stays focused here and automatically distills back into this event's memory.")).Key("ev-sub").
+				Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.TextAlign(style.Center), style.MaxWidth(310))
+		})
+		return
+	}
+	ui.Column().Style(style.Margin(style.AutoMargin), style.Padding(16, 14, 12, 14), style.Gap(14), style.Align(style.Center)).Children(func() {
+		mk := ui.Box().Key("emark").Children(func() { theme.Mark(18, false, c.Now()) })
+		s.enter(mk, "p:open:emark", posePopIn, style.Transform{}, curve(curveSpring, 700))
+		h := ui.Text(s.greeting(s.data.Now())).Key("etitle").Style(style.Font(theme.Display), style.FontSize(34), style.FontWeight(800), style.LetterSpacing(-1.2), style.LineHeight(1), style.TextAlign(style.Center))
+		s.enter(h, "p:open:etitle", poseDealIn, style.Transform{}, delayed(curve(curveSpring, 700), 150*time.Millisecond))
+		sub := ui.Text(s.tr("点选下方推荐，或直接告诉我你想做什么。", "Pick a piece below, or type what you need.")).Key("esub").Style(style.TextColor(theme.Ink3), style.TextAlign(style.Center))
+		s.enter(sub, "p:open:esub", poseFadeUp, style.Transform{}, delayed(curve(curveOut, 600), 300*time.Millisecond))
+		if showNextSteps && len(sugs) > 0 {
+			s.nextStepBubbles(sugs, true)
 		}
 	})
 }
@@ -526,43 +681,44 @@ func (s *Shell) traceEndingAt(i int) *traceTurn {
 
 // traceLink is a quiet 4-dot icon micro-button under a turn (no "12 steps · 7s"
 // technical text in the chat stream); clicking opens the full Trace inspector.
-func (s *Shell) traceLink(c *ui.Context, t *traceTurn) {
+func (s *Shell) traceLink(t *traceTurn) {
+	c := ui.Current()
 	if !s.settings.get().DeveloperMode {
 		return
 	}
-	b := ui.Box(c.Key("tl")).AlignSelf(ui.Start).Margin(4, 0, 0, 2).Size(24, 24).Radius(12).
-		Cursor(ui.CursorPointer).Label("Open trace for this turn").Tooltip("View trace").Role(ui.RoleButton).Opacity(0.55)
-	if b.Hovered() {
-		b.Background(theme.Paper2).Opacity(1)
-	}
-	if b.Children(func() {
-		ui.Box(c).Margin(ui.Auto).Children(func() {
-			theme.Mark(c, 5, false, c.Now())
+	ui.Box().Key("tl").Style(
+		style.Width(24), style.Height(24),
+		style.AlignSelf(style.Start), style.Margin(4, 0, 0, 2), style.Radius(12),
+		style.Cursor(style.CursorPointer), style.Opacity(0.55),
+		style.Hover(style.Background(theme.Paper2), style.Opacity(1)),
+	).Label("Open trace for this turn").Tooltip("View trace").Role(ui.RoleButton).Children(func() {
+		ui.Box().Style(style.Margin(style.AutoMargin)).Children(func() {
+			theme.Mark(5, false, c.Now())
 		})
-	}).Clicked() {
+	}).OnClick(func() {
 		s.openTrace(t.id)
-	}
+	})
 }
 
-func (s *Shell) message(c *ui.Context, m *message) {
+func (s *Shell) message(m *message) {
+	c := ui.Current()
 	switch m.role {
 	case roleUser:
 		agentSeed := theme.Seed(theme.SeedIris)
-		ui.Column(c).AlignItems(ui.End).Gap(5).Children(func() {
-			ui.Text(c, apps.Shorten(m.text, 600)).Selectable().Padding(9, 14).Radius(18, 18, 6, 18).
-				Background(agentSeed.Primary).TextColor(agentSeed.OnPrimary).MaxWidth(290)
+		ui.Column().Style(style.Align(style.End), style.Gap(5)).Children(func() {
+			ui.Text(apps.Shorten(m.text, 600)).Selectable().Style(style.Padding(9, 14), style.Background(agentSeed.Primary), style.TextColor(agentSeed.OnPrimary), style.MaxWidth(290), style.Radius(18, 18, 6, 18))
 			if len(m.ctx) > 0 && s.settings.get().DeveloperMode {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Gap(2).Children(func() {
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(2)).Children(func() {
 						for i, app := range m.ctx {
-							ui.Box(c.Key(i)).Size(6, 6).Radius(3).Background(theme.ToneFor(app).Fill)
+							ui.Box().Key(i).Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.ToneFor(app).Fill))
 						}
 					})
 					word := "events"
 					if len(m.ctx) == 1 {
 						word = "event"
 					}
-					ui.Text(c, fmt.Sprintf("Sent with %d app %s", len(m.ctx), word)).FontSize(11).TextColor(theme.Ink3)
+					ui.Textf("Sent with %d app %s", len(m.ctx), word).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 				})
 			}
 		})
@@ -570,15 +726,14 @@ func (s *Shell) message(c *ui.Context, m *message) {
 		if m.provisional {
 			// Soft borderless whisper while tools run; pruned into Trace once
 			// the final post-tool reply streams in (or promoted if it was final).
-			ui.Box(c.Key("awhisper")).AlignSelf(ui.Start).MaxWidth(344).Padding(2, 6).Opacity(0.68).Children(func() {
-				ui.Text(c, oneLine(m.text, 120)).FontSize(12).TextColor(theme.Ink3)
+			ui.Box().Key("awhisper").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(2, 6), style.Opacity(0.68)).Children(func() {
+				ui.Text(oneLine(m.text, 120)).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 			})
 			return
 		}
 		// Personal Agent speech bubble (supports full Markdown inside).
-		ui.Box(c.Key("abub")).AlignSelf(ui.Start).MaxWidth(344).Padding(10, 14).
-			Radius(18, 18, 18, 6).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-			s.agentText(c, m, 13.5)
+		ui.Box().Key("abub").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.Radius(18, 18, 18, 6)).Children(func() {
+			s.agentText(m, 13.5)
 		})
 	case roleStep:
 		// Tool execution steps stay hidden from the main conversation stream;
@@ -588,21 +743,21 @@ func (s *Shell) message(c *ui.Context, m *message) {
 		if m.isErr {
 			col = theme.TomatoD
 		}
-		ui.Row(c).AlignSelf(ui.Center).Gap(8).AlignItems(ui.Center).Padding(5, 12, 5, 9).Radius(999).Background(theme.Paper2).Children(func() {
-			theme.Mark(c, 5, false, c.Now())
-			ui.Text(c, m.text).FontSize(11.5).TextColor(col).Shrink(1)
-			if m.action != nil && btnEl(c, m.actionL, btnPrimary, true).Clicked() {
-				m.action()
+		ui.Row().Style(style.AlignSelf(style.Center), style.Gap(8), style.Align(style.Center), style.Padding(5, 12, 5, 9), style.Radius(999), style.Background(theme.Paper2)).Children(func() {
+			theme.Mark(5, false, c.Now())
+			ui.Text(m.text).Style(style.FontSize(11.5), style.TextColor(col), style.Shrink(1))
+			if m.action != nil {
+				btnEl(m.actionL, btnPrimary, true).Key("notice-act").OnClick(m.action)
 			}
 		})
 	case roleCard:
 		switch {
 		case m.setup != "":
-			s.setupCard(c, m)
+			s.setupCard(m)
 		case m.confirm != nil:
-			s.confirmView(c, m.confirm)
+			s.confirmView(m.confirm)
 		case m.card != nil:
-			s.cardView(c, m.card)
+			s.cardView(m.card)
 		}
 	}
 }
@@ -610,35 +765,42 @@ func (s *Shell) message(c *ui.Context, m *message) {
 // stepGroupView renders an inline Codex-style tool step line inside the chat
 // stream (e.g. "Searched todos · Checked reminders"), between intermediate
 // agent narrations and final output. Clicking opens the detailed Trace card.
-func (s *Shell) stepGroupView(c *ui.Context, m *message) {
+func (s *Shell) stepGroupView(m *message) {
 	summary, phase, live := stepGroupSummary(m.steps)
 	if summary == "" {
 		return
 	}
 	seed, ico, _ := litePhaseMeta(phase)
-	row := ui.Row(c.Key("step")).AlignSelf(ui.Start).Gap(7).Padding(3, 8, 3, 6).Radius(10).
-		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(summary).Role(ui.RoleButton)
 	fg := theme.Ink3
 	icoColor := theme.Ink3
+	rowSt := style.Of(
+		style.AlignSelf(style.Start), style.Gap(7), style.Padding(3, 8, 3, 6),
+		style.Radius(10), style.Align(style.Center), style.Cursor(style.CursorPointer),
+	)
 	if live {
 		fg = theme.Ink2
 		icoColor = seed.Primary
-		row.Background(seed.Container.Alpha(0.55))
-	} else if row.Hovered() {
-		row.Background(theme.Paper2)
-		fg = theme.Ink2
+		rowSt = style.Of(rowSt, style.Background(seed.Container.Alpha(0.55)))
+	} else {
+		rowSt = style.Of(rowSt, style.Hover(style.Background(theme.Paper2)))
 	}
-	if row.Children(func() {
-		ui.Icon(c, ico).FontSize(12).TextColor(icoColor)
-		ui.Text(c, summary).FontSize(12).FontWeight(600).TextColor(fg).SingleLine()
+	ui.Row().Key("step").Group().Style(rowSt).Label(summary).Role(ui.RoleButton).Children(func() {
+		ui.Icon(ico).Style(style.FontSize(12), style.TextColor(icoColor))
+		txtSt := style.Of(style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+		if !live {
+			txtSt = style.Of(txtSt, style.GroupHover(style.TextColor(theme.Ink2)))
+		}
+		ui.Text(summary).Style(txtSt)
 		if live && s.panel != nil {
-			ui.Box(c.Key("sw")).Width(32).Children(func() {
-				kit.WavyProgress(c, "w", seed, 1, true, s.liteNow())
+			ui.Box().Key("sw").Style(style.Width(32)).Children(func() {
+				kit.WavyProgress("w", seed, 1, true, s.liteNow())
 			})
 		}
-	}).Clicked() && m.turn > 0 {
-		s.openTrace(m.turn)
-	}
+	}).OnClick(func() {
+		if m.turn > 0 {
+			s.openTrace(m.turn)
+		}
+	})
 }
 
 // markdownOpts returns markdown rendering options with visible, high-contrast
@@ -651,27 +813,45 @@ func (s *Shell) markdownOpts() *markdown.Options {
 	return &s.ps.md
 }
 
-// agentText renders a reply as Markdown; while streaming, its caret pulses
-// purely on the GPU compositor (zero full-panel view rebuilds between tokens).
-func (s *Shell) agentText(c *ui.Context, m *message, size float32) {
+// agentText renders a reply as Markdown; while streaming, markdown.Stream
+// incrementally parses only appended tokens and the caret pulses purely on GPU.
+func (s *Shell) agentText(m *message, size float32) {
 	md := s.markdownOpts()
-	col := ui.Column(c).FontSize(size).LineHeight(1.5)
-	col.Children(func() {
+	ui.Column().Style(style.FontSize(size), style.LineHeight(1.5)).Children(func() {
 		if m.done {
-			markdown.View(c, m.text, md)
+			markdown.View(m.text, md)
 			return
 		}
-		markdown.Stream(c, m.text, md)
-		caret := ui.Box(c.Key("caret")).Size(9, 9).Radius(3).Background(theme.Seed(theme.SeedIris).Primary).Margin(2, 0, 0, 0)
-		k := caret.Loop("caret-pulse", 900*time.Millisecond, ui.Bounce(ui.EaseInOut))
-		caret.TransformOrigin(0.5, 0.5).Scale(0.72+0.28*k, 0.72+0.28*k).Opacity(0.45 + 0.55*k)
+		markdown.Stream(func() string {
+			_ = s.revSig().Get()
+			return m.text
+		}, func() bool {
+			_ = s.revSig().Get()
+			return m.done
+		}, md)
+		ui.Show(func() bool {
+			_ = s.revSig().Get()
+			return !m.done
+		}, func() {
+			k := ui.Loop(900*time.Millisecond, ui.Bounce(ui.EaseInOut))
+			ui.Box().Key("caret").Style(
+				style.Width(9), style.Height(9), style.Radius(3),
+				style.Background(theme.Seed(theme.SeedIris).Primary),
+				style.Margin(2, 0, 0, 0), style.Origin(0.5, 0.5),
+				ui.LivePose(func() style.Transform {
+					sc := 0.72 + 0.28*k.Get()
+					return style.Transform{Scale: sc}
+				}),
+				ui.LiveOpacity(func() float32 { return 0.45 + 0.55*k.Get() }),
+			)
+		})
 	})
 }
 
 // poppedCardStub renders a compact Artifact Reference pill inside Chat when an
 // Interactive UI card lives outside on the desktop, keeping Chat spacious while
 // showing exactly where the artifact was generated and letting 1 click focus/reopen it.
-func (s *Shell) poppedCardStub(c *ui.Context, cd *card.Card) {
+func (s *Shell) poppedCardStub(cd *card.Card) {
 	seed := theme.Seed(cd.Tone)
 	openNow := s.isCardPinned(cd)
 	sub := "已展开到桌面 · " + cardArtifactSummary(cd)
@@ -680,35 +860,34 @@ func (s *Shell) poppedCardStub(c *ui.Context, cd *card.Card) {
 		sub = "桌面卡片已关闭 · " + cardArtifactSummary(cd)
 		btnLbl = "重新打开"
 	}
-	stub := ui.Row(c.Key("popstub")).Padding(10, 12).Gap(10).Radius(16).Background(theme.Paper2).
-		Border(1, seed.Primary.Alpha(0.24)).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-		Role(ui.RoleButton).Label(cd.Title + " — " + btnLbl)
-	if stub.Hovered() {
-		stub.Background(seed.Container).Border(1, seed.Primary.Alpha(0.42))
-	}
-	if stub.Children(func() {
-		kit.CloverIcon(c, "ico", seed, iconWindow, 28)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, cd.Title).Font(theme.Display).FontSize(13).FontWeight(750).TextColor(theme.Ink).SingleLine()
-			ui.Text(c, sub).FontSize(11).TextColor(theme.Ink3).SingleLine()
+	ui.Row().Key("popstub").Style(
+		style.Padding(10, 12), style.Gap(10), style.Radius(16),
+		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.24)),
+		style.Hover(style.Background(seed.Container), style.BorderColor(seed.Primary.Alpha(0.42))),
+		style.Align(style.Center), style.Cursor(style.CursorPointer),
+	).Role(ui.RoleButton).Label(cd.Title + " — " + btnLbl).Children(func() {
+		kit.CloverIcon("ico", seed, iconWindow, 28)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(cd.Title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.SingleLine(true))
+			ui.Text(sub).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
 		})
-		ui.Box(c.Key("act")).Padding(4, 10).Radius(999).Background(seed.Primary).Children(func() {
-			ui.Text(c, btnLbl).FontSize(11).FontWeight(750).TextColor(seed.OnPrimary).NoWrap()
+		ui.Box().Key("act").Style(style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary)).Children(func() {
+			ui.Text(btnLbl).Style(style.FontSize(11), style.FontWeight(750), style.TextColor(seed.OnPrimary), style.NoWrap(true))
 		})
-	}).Clicked() {
+	}).OnClick(func() {
 		s.pinCard(cd)
-	}
+	})
 }
 
 // cardView is a card from the agent (show_card), as the prototype's:
 // a result with an eyebrow and Copy, an action with a check and Undo, or
 // a plain card with its blocks.
-func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
+func (s *Shell) cardView(cd *card.Card) {
 	// If this Interactive UI artifact was popped out onto the desktop (either
 	// automatically because it exceeded half the Chat height, or manually pinned),
 	// keep Chat clean with a sleek clickable Artifact Reference Stub.
 	if cd.PoppedOut || s.isCardPinned(cd) {
-		s.poppedCardStub(c, cd)
+		s.poppedCardStub(cd)
 		return
 	}
 	var copyAct *card.Action
@@ -717,21 +896,25 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 			copyAct = &cd.Actions[i]
 		}
 	}
-	box := cardBox(c)
+	box := cardBox()
 	dispTitle := s.localizeActionTitle(cd.Title)
 	switch {
 	case cd.Undo != nil && len(cd.Blocks) == 0:
 		// An action done: ✓ Added "x" · Undo.
 		box.Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ok := ui.Box(c.Key("ok")).Size(24, 24).Radius(12).Background(theme.Mint)
-				s.enter(c, ok, fmt.Sprintf("p:ok:%p", cd), posePopIn, ui.Pose{}, delayed(curve(curveSpring, 500), 150*time.Millisecond))
-				ok.Children(func() { ui.Icon(c, iconCheck).FontSize(13).TextColor(theme.Ink).Margin(ui.Auto) })
-				ui.Text(c, dispTitle).Grow(1)
+			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+				ok := ui.Box().Key("ok").Style(style.Width(24), style.Height(24), style.Radius(12), style.Background(theme.Mint))
+				s.enter(ok, fmt.Sprintf("p:ok:%p", cd), posePopIn, style.Transform{}, delayed(curve(curveSpring, 500), 150*time.Millisecond))
+				ok.Children(func() {
+					ui.Icon(iconCheck).Style(style.FontSize(13), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+				})
+				ui.Text(dispTitle).Style(style.Grow(1))
 				if cd.Faded {
-					fine(c, s.tr("已撤销", "Undone"))
-				} else if btnEl(c, s.tr("撤销", "Undo"), btnGhost, true).Clicked() {
-					s.undoCard(cd)
+					fine(s.tr("已撤销", "Undone"))
+				} else {
+					btnEl(s.tr("撤销", "Undo"), btnGhost, true).Key("card-undo").OnClick(func() {
+						s.undoCard(cd)
+					})
 				}
 			})
 		})
@@ -747,35 +930,36 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 			if pinned {
 				lbl = s.tr("已钉住", "Pinned")
 			}
-			if mini(c, "pin", lbl) {
+			mini("pin", lbl).OnClick(func() {
 				s.pinCard(cd)
-			}
+			})
 		}
 		if copyAct != nil {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				eyebrow(c, dispTitle, theme.Mint)
-				ui.Spacer(c)
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				eyebrow(dispTitle, theme.Mint)
+				ui.Spacer()
 				pinBtn()
 				label := s.tr("复制", "Copy")
 				if s.copiedCard == cd {
 					label = s.tr("已复制", "Copied")
 				}
-				if btnEl(c, label, btnPrimary, true).Clicked() {
+				btnEl(label, btnPrimary, true).Key("card-copy").OnClick(func() {
 					s.cardAction(cd, *copyAct)
 					s.copiedCard = cd
-				}
+					s.invalidate()
+				})
 			})
 		} else {
 			title := dispTitle
 			if cd.Faded {
 				title += s.tr(" · 已撤销", " · undone")
 			}
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				cardTitle(c, title).Grow(1).MinWidth(0)
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				cardTitle(title).Style(style.Grow(1), style.MinWidth(0))
 				pinBtn()
 			})
 		}
-		s.cardBlocksView(c, cd, true)
+		s.cardBlocksView(cd, true)
 		var rest []card.Action
 		for _, a := range cd.Actions {
 			if a.Kind != "copy" {
@@ -786,45 +970,40 @@ func (s *Shell) cardView(c *ui.Context, cd *card.Card) {
 		hasUndo := cd.Undo != nil && !cd.Faded
 		if len(rest) > 0 || hasUndo || showFooterPin {
 			seed := theme.Seed(cd.Tone)
-			ui.Row(c.Key("acts")).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row().Key("acts").Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 				for i, a := range rest {
 					a := a
 					actLabel := s.localizeActionLabel(a.Label)
-					pill := ui.Row(c.Key(i)).Padding(6, 12).Radius(999).Gap(5).AlignItems(ui.Center).
-						Background(seed.Container).Border(1, seed.Primary.Alpha(0.22)).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(actLabel)
-					if pill.Hovered() {
-						pill.Background(seed.Primary)
-					}
-					fg := seed.OnContainer
-					if pill.Hovered() {
-						fg = seed.OnPrimary
-					}
-					if pill.Children(func() {
+					ui.Row().Key(i).Group().Style(
+						style.Padding(6, 12), style.Radius(999), style.Gap(5), style.Align(style.Center),
+						style.Background(seed.Container), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.22)),
+						style.Hover(style.Background(seed.Primary)),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(actLabel).Children(func() {
 						if a.Kind == "open" {
-							ui.Icon(c, iconWindow).FontSize(11).TextColor(fg)
+							ui.Icon(iconWindow).Style(style.FontSize(11), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)))
 						} else if a.Kind == "ask" || a.Kind == "fill" {
-							ui.Icon(c, iconSpark).FontSize(11).TextColor(fg)
+							ui.Icon(iconSpark).Style(style.FontSize(11), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)))
 						}
-						ui.Text(c, actLabel).FontSize(12).FontWeight(700).TextColor(fg).SingleLine()
-					}).Clicked() {
+						ui.Text(actLabel).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)), style.SingleLine(true))
+					}).OnClick(func() {
 						s.cardAction(cd, a)
-					}
+					})
 				}
 				if showFooterPin {
 					lbl := s.tr("钉到桌面", "Pin to desktop")
 					if pinned {
 						lbl = s.tr("已钉住", "Pinned")
 					}
-					if mini(c, "pin-footer", lbl) {
+					mini("pin-footer", lbl).OnClick(func() {
 						s.pinCard(cd)
-					}
+					})
 				}
 				if hasUndo {
-					ui.Spacer(c)
-					if btnEl(c.Key("undo"), s.tr("撤销", "Undo"), btnGhost, true).Clicked() {
+					ui.Spacer()
+					btnEl(s.tr("撤销", "Undo"), btnGhost, true).Key("card-undo-foot").OnClick(func() {
 						s.undoCard(cd)
-					}
+					})
 				}
 			})
 		}
@@ -846,63 +1025,64 @@ func hasTallCardBlocks(cd *card.Card) bool {
 
 // confirmView is the prototype's confirm card: what will change, Cancel
 // and the red verb, and the promise that nothing changes until then.
-func (s *Shell) confirmView(c *ui.Context, cc *confirmCard) {
-	cardBox(c).Children(func() {
-		cardTitle(c, s.localizeConfirmTitle(cc.req.Title))
-		ui.Column(c).Gap(5).Children(func() {
+func (s *Shell) confirmView(cc *confirmCard) {
+	cardBox().Children(func() {
+		cardTitle(s.localizeConfirmTitle(cc.req.Title))
+		ui.Column().Style(style.Gap(5)).Children(func() {
 			for i, it := range cc.req.Items {
 				if i == 8 {
-					fine(c, fmt.Sprintf(s.tr("还有 %d 项", "and %d more"), len(cc.req.Items)-8))
+					fine(fmt.Sprintf(s.tr("还有 %d 项", "and %d more"), len(cc.req.Items)-8))
 					break
 				}
-				row := ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Center)
-				s.enter(c, row, fmt.Sprintf("p:cl:%p:%d", cc, i), poseDealIn, ui.Pose{}, stagger(curve(curveSpring, 500), 0, 70*time.Millisecond, i))
+				row := ui.Row().Key(i).Style(style.Gap(8), style.Align(style.Center))
+				s.enter(row, fmt.Sprintf("p:cl:%p:%d", cc, i), poseDealIn, style.Transform{}, stagger(curve(curveSpring, 500), 0, 70*time.Millisecond, i))
 				row.Children(func() {
-					ui.Box(c).Size(8, 8).Radius(2).Background(theme.Tomato).Rotate(45)
-					ui.Text(c, it).TextColor(theme.Ink2).Shrink(1)
+					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(2), style.Background(theme.Tomato), style.Rotate(45))
+					ui.Text(it).Style(style.TextColor(theme.Ink2), style.Shrink(1))
 				})
 			}
 		})
 		switch cc.state {
 		case confirmPending:
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ghostButton(c, s.tr("取消", "Cancel")).Clicked() {
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ghostButton(s.tr("取消", "Cancel")).Key("cf-no").OnClick(func() {
 					s.answerConfirm(cc, false)
-				}
-				if dangerButton(c, s.localizeConfirmVerb(cc.req.Verb)).Clicked() {
+				})
+				dangerButton(s.localizeConfirmVerb(cc.req.Verb)).Key("cf-yes").OnClick(func() {
 					s.answerConfirm(cc, true)
-				}
+				})
 			})
-			fine(c, s.tr("确认前不会做任何改动，2 分钟后自动取消。", "Nothing changes until you confirm. Cancels itself after 2 minutes."))
+			fine(s.tr("确认前不会做任何改动，2 分钟后自动取消。", "Nothing changes until you confirm. Cancels itself after 2 minutes."))
 		case confirmYes:
-			s.resolved(c, fmt.Sprintf("%p", cc), s.tr("已确认", "Confirmed"))
+			s.resolved(fmt.Sprintf("%p", cc), s.tr("已确认", "Confirmed"))
 		case confirmNo:
-			s.resolved(c, fmt.Sprintf("%p", cc), s.tr("已取消 · 未做任何改动", "Cancelled · nothing changed"))
+			s.resolved(fmt.Sprintf("%p", cc), s.tr("已取消 · 未做任何改动", "Cancelled · nothing changed"))
 		case confirmExpired:
-			s.resolved(c, fmt.Sprintf("%p", cc), s.tr("超时未确认 · 未做任何改动", "No answer · nothing changed"))
+			s.resolved(fmt.Sprintf("%p", cc), s.tr("超时未确认 · 未做任何改动", "No answer · nothing changed"))
 		}
 	})
 }
 
-func (s *Shell) resolved(c *ui.Context, id, text string) {
-	t := ui.Text(c.Key("resolved"), text).FontSize(12).FontWeight(700).TextColor(theme.Ink2)
-	s.enter(c, t, "p:res:"+id+text, posePopIn, ui.Pose{}, curve(curveSpring, 450))
+func (s *Shell) resolved(id, text string) {
+	t := ui.Text(text).Key("resolved").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink2))
+	s.enter(t, "p:res:"+id+text, posePopIn, style.Transform{}, curve(curveSpring, 450))
 }
 
 // statusLine is what the agent does now, over the composer.
-func (s *Shell) statusLine(c *ui.Context) {
+func (s *Shell) statusLine() {
+	c := ui.Current()
 	line := s.statusLineText()
 	if line == "" {
 		return
 	}
 	agentSeed := theme.Seed(theme.SeedIris)
-	ui.Column(c.Key("statusline")).Padding(0, 18, 8, 18).Gap(4).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			theme.Mark(c, 4.5, true, c.Now())
-			t := ui.Text(c.Key(line), line).FontSize(11.5).FontWeight(650).TextColor(agentSeed.Primary)
-			s.enter(c, t, "p:st:"+line, poseFadeUp, ui.Pose{}, curve(curveOut, 350))
+	ui.Column().Key("statusline").Style(style.Padding(0, 18, 8, 18), style.Gap(4)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			theme.Mark(4.5, true, c.Now())
+			t := ui.Text(line).Key(line).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(agentSeed.Primary))
+			s.enter(t, "p:st:"+line, poseFadeUp, style.Transform{}, curve(curveOut, 350))
 		})
-		kit.WavyProgress(c, "think-wave", agentSeed, 1.0, !s.pendingConfirm(), c.Now())
+		kit.WavyProgress("think-wave", agentSeed, 1.0, !s.pendingConfirm(), c.Now())
 	})
 }
 
@@ -920,111 +1100,195 @@ func (s *Shell) statusLineText() string {
 	return ""
 }
 
-func (s *Shell) composer(c *ui.Context, ghost string) {
-	comp := ui.Column(c.Key("composer")).Margin(2, 12, 12, 12).Gap(6)
-	s.enter(c, comp, "p:open:comp", poseFadeUp, ui.Pose{}, delayed(soft, 240*time.Millisecond))
+func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
+	c := ui.Current()
+	comp := ui.Column().Key("composer").Style(style.Margin(2, 12, 12, 12), style.Gap(6))
+	s.enter(comp, "p:open:comp", poseFadeUp, style.Transform{}, delayed(soft, 240*time.Millisecond))
 	comp.Children(func() {
-		if s.chat.attached != "" {
-			ui.Row(c.Key("attached")).Gap(8).Padding(6, 6, 6, 10).Radius(10).Background(theme.Paper2).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(8, 8).Radius(4).Background(theme.Mint)
-				ui.Text(c, apps.Shorten(strings.Join(strings.Fields(s.chat.attached), " "), 48)).FontSize(12).TextColor(theme.Ink2).Grow(1)
-				if iconBtn(c, "unattach", "Remove", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper3, iconPx: 12, turn: 90}) {
-					s.chat.attached = ""
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			if s.chat.attached != "" {
+				ui.Row().Key("attached").Style(style.Gap(8), style.Padding(6, 6, 6, 10), style.Radius(10), style.Background(theme.Paper2), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(theme.Mint))
+					ui.Text(apps.Shorten(strings.Join(strings.Fields(s.chat.attached), " "), 48)).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.Grow(1))
+					iconBtn("unattach", "Remove", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper3, iconPx: 12, turn: 90}).OnClick(func() {
+						s.chat.attached = ""
+						s.invalidate()
+					})
+				})
+			}
+		})
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			_ = inSig.Get()
+			if s.chat.hasAnswer {
+				a := s.chat.answer
+				ui.Row().Key("answer").Style(style.Gap(8), style.Padding(6, 6, 6, 12), style.Radius(14), style.Background(theme.White), style.BorderWidth(1), style.BorderColor(theme.Line), style.Align(style.Center)).Children(func() {
+					ui.Text("= "+a.Text).Style(style.Font(theme.Display), style.FontSize(15), style.FontWeight(800), style.Grow(1)).Selectable()
+					fine("↵ copy")
+					btnEl("Ask", btnGhost, true).Key("ans-ask").Tooltip("Send to the agent instead").OnClick(func() {
+						s.submit(true)
+					})
+				})
+			}
+		})
+		row := ui.Row().Key("inputrow").Style(
+			style.Gap(8), style.Align(style.End), style.Padding(5, 5, 5, 10), style.Radius(24),
+			style.Dynamic(func() style.Attr {
+				_ = s.revSig().Get()
+				_ = s.themeSig().Get()
+				if focusSig.Get() {
+					return style.Of(
+						style.Background(theme.White),
+						style.BorderWidth(2), style.BorderColor(theme.Ink),
+						style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: -12, Color: style.RGBA(0, 0, 0, 0.4)}),
+					)
 				}
-			})
-		}
-		if s.chat.hasAnswer {
-			a := s.chat.answer
-			ui.Row(c.Key("answer")).Gap(8).Padding(6, 6, 6, 12).Radius(14).Background(theme.White).Border(1, theme.Line).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "= "+a.Text).Font(theme.Display).FontSize(15).FontWeight(800).Selectable().Grow(1)
-				fine(c, "↵ copy")
-				if btnEl(c, "Ask", btnGhost, true).Tooltip("Send to the agent instead").Clicked() {
-					s.submit(true)
-				}
-			})
-		}
-		row := ui.Row(c.Key("inputrow")).Gap(8).AlignItems(ui.End).Padding(5, 5, 5, 10).Radius(24).Background(theme.White)
-		row.Border(1.5, theme.Line)
+				return style.Of(
+					style.Background(theme.White),
+					style.BorderWidth(1.5), style.BorderColor(theme.Line),
+					style.Shadow(style.BoxShadow{}),
+				)
+			}),
+		)
 		row.Children(func() {
-			if n := s.bus.Queued(); len(n) > 0 && s.settings.get().DeveloperMode {
-				cp := ui.Row(c.Key("qdots")).Gap(4).Padding(2, 7).Margin(0, 0, 7, 0).Radius(999).Background(theme.Paper2).AlignItems(ui.Center).Shrink(0).
-					Cursor(ui.CursorPointer).Tooltip(s.tr("已附带当前窗口状态（不含剪贴板）· 点击清除", "Window context queued (clipboard excluded) · click to clear"))
-				if cp.Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(theme.ToneFor(eventApp(n[len(n)-1])).Fill)
-					ui.Text(c, fmt.Sprint(len(n))).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(theme.Ink2).SingleLine()
-				}).Clicked() {
-					_ = s.bus.Take(s.data.Now())
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				if n := s.bus.Queued(); len(n) > 0 && s.settings.get().DeveloperMode {
+					ui.Row().Key("qdots").Style(style.Gap(4), style.Padding(2, 7), style.Margin(0, 0, 7, 0), style.Radius(999), style.Background(theme.Paper2), style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).Tooltip(s.tr("已附带当前窗口状态（不含剪贴板）· 点击清除", "Window context queued (clipboard excluded) · click to clear")).Children(func() {
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.ToneFor(eventApp(n[len(n)-1])).Fill))
+						ui.Text(fmt.Sprint(len(n))).Style(style.FontSize(10), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(theme.Ink2), style.SingleLine(true))
+					}).OnClick(func() {
+						_ = s.bus.Take(s.data.Now())
+						s.invalidate()
+					})
 				}
-			}
-			ph := s.tr("有什么想交给我的？Enter 发送 · Shift+Enter 换行", "Ask anything · Enter sends · Shift+Enter newline")
-			switch {
-			case s.needsSetup():
-				ph = s.tr("请先配置 DeepSeek API 密钥", "Connect DeepSeek first")
-			case s.chat.status == agent.Offline:
-				ph = s.tr("助理离线", "Agent offline")
-			case s.chat.attached != "":
-				ph = s.tr("要我怎么处理这段内容？（润色、翻译、建待办…）", "What should I do with it? (rewrite, translate, make todos…)")
-			case s.chat.input == "" && ghost != "" && s.chat.focusIn:
-				ph = "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
-			}
-			var in ui.Element
-			ui.Box(c.Key("inwrap")).Grow(1).MinWidth(0).Children(func() {
-				if s.chat.focusIn && !strings.Contains(s.chat.input, "\n") {
-					ghostOver(c, s.chat.input, ghost, 13, 6)
-				}
-				in = ui.TextArea(c.Key("input"), &s.chat.input).Lines(1, 4).Bind(&s.ps.input).Placeholder(ph).PlaceholderColor(theme.Ink3).Label(s.tr("输入消息", "Message")).
-					Padding(8, 6).MinHeight(36).Background(ui.Transparent).Border(0, ui.Transparent).FillWidth().
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyTab && k.Mods == 0 && ghost != "" {
+			})
+			ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				ui.Dynamic(func() {
+					_ = s.revSig().Get()
+					draft := inSig.Get()
+					focused := focusSig.Get()
+					if focused && !strings.Contains(draft, "\n") {
+						_, ghost, _, _, _ := s.panelSugState()
+						ghostOver(draft, ghost, 13, 6)
+					}
+				})
+				ta := ui.TextArea(inSig).Lines(1, 4).Placeholder(func() string {
+					_ = s.revSig().Get()
+					draft := inSig.Get()
+					focused := focusSig.Get()
+					_, ghost, _, _, _ := s.panelSugState()
+					switch {
+					case s.needsSetup():
+						return s.tr("请先配置 DeepSeek API 密钥", "Connect DeepSeek first")
+					case s.chat.status == agent.Offline:
+						return s.tr("助理离线", "Agent offline")
+					case s.chat.attached != "":
+						return s.tr("要我怎么处理这段内容？（润色、翻译、建待办…）", "What should I do with it? (rewrite, translate, make todos…)")
+					case draft == "" && ghost != "" && focused:
+						return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
+					default:
+						return s.tr("有什么想交给我的？Enter 发送 · Shift+Enter 换行", "Ask anything · Enter sends · Shift+Enter newline")
+					}
+				}).OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyTab && k.Mods == 0 {
+						s.chat.input = k.Text()
+						_, ghost, _, _, _ := s.panelSugState()
+						if ghost != "" && !s.chat.running && !s.needsSetup() {
 							next := k.Text() + ghost
-							s.chat.input = next
+							s.setChatInput(next)
 							k.SetText(next)
 							s.chat.sel = -1
 							s.clearSmartSuggestions(false)
-							if strings.TrimSpace(s.chat.input) == s.sug.nextGhost {
+							if strings.TrimSpace(next) == s.sug.nextGhost {
 								s.sug.nextGhost = ""
 							}
 							s.invalidate()
 							return true
 						}
-						if k.Key == ui.KeyEnter && k.Mods == 0 {
-							s.chat.input = k.Text()
-							s.updateAnswer()
-							s.enterPressed()
-							k.SetText(s.chat.input)
+					}
+					if k.Key == ui.KeyDown && k.Mods == 0 {
+						list, _, _, _, open := s.panelSugState()
+						if open && len(list) > 0 {
+							s.chat.sel = min(s.chat.sel+1, len(list)-1)
 							s.invalidate()
 							return true
 						}
-						return false // Shift+Enter inserts a newline cleanly
-					})
+					}
+					if k.Key == ui.KeyUp && k.Mods == 0 {
+						list, _, _, _, open := s.panelSugState()
+						if open && len(list) > 0 {
+							s.chat.sel = max(s.chat.sel-1, -1)
+							s.invalidate()
+							return true
+						}
+					}
+					if k.Key == ui.KeyEnter && k.Mods == 0 {
+						s.chat.input = k.Text()
+						s.updateAnswer()
+						s.enterPressed()
+						k.SetText(s.chat.input)
+						s.invalidate()
+						return true
+					}
+					return false // Shift+Enter inserts a newline cleanly
+				}).OnChange(func() {
+					s.chat.input = inSig.Peek()
+					s.updateAnswer()
+					s.chat.sel, s.chat.sugClosed = -1, false
+					s.onDraftChanged()
+				})
+				ta.Key("input").Ref(&s.ps.input).OnFocus(func(in bool) {
+					s.trackFocusBool(in)
+					focusSig.Set(in)
+					if !in && s.panel != nil {
+						c.After(220*time.Millisecond, func() { s.invalidate() })
+					}
+				}).Style(
+					style.Dynamic(func() style.Attr {
+						_ = s.themeSig().Get()
+						return style.PlaceholderColor(theme.Ink3)
+					}),
+					style.Padding(8, 6), style.MinHeight(36), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Width(style.Fill),
+				).Label(s.tr("输入消息", "Message"))
+				ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
+					if s.focusInput && !s.panelClosing {
+						s.focusInput = false
+						s.ps.input.Focus()
+					}
+				})
 			})
-			s.trackFocus(in)
-			if in.Focused() {
-				row.Border(2, theme.Ink).Shadow(0, 10, 24, -12, ui.RGBA(0, 0, 0, 0.4))
-			}
-			if in.Changed() {
-				s.updateAnswer()
-				s.chat.sel, s.chat.sugClosed = -1, false
-				s.onDraftChanged()
-			}
-			if ghost != "" && s.chat.focusIn && !strings.Contains(s.chat.input, "\n") {
-				ui.Box(c.Key("tabwrap")).Margin(0, 0, 9, 0).Children(func() { tabKey(c) })
-			}
-			if s.chat.running {
-				if sendButton(c, s.tr("停止", "Stop"), iconStop, false, 38) {
-					s.stop()
+			ui.Show(func() bool {
+				_ = s.revSig().Get()
+				draft := inSig.Get()
+				focused := focusSig.Get()
+				_, ghost, _, _, _ := s.panelSugState()
+				return ghost != "" && focused && !strings.Contains(draft, "\n")
+			}, func() {
+				ui.Box().Key("tabwrap").Style(style.Margin(0, 0, 9, 0)).Children(func() { tabKey() })
+			})
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				draft := inSig.Get()
+				if s.chat.running {
+					sendButton(s.tr("停止", "Stop"), iconStop, false, 38).OnClick(s.stop)
+				} else {
+					disabled := strings.TrimSpace(draft) == "" && s.chat.attached == "" && s.chat.sel < 0
+					sendButton(s.tr("发送", "Send"), iconSend, disabled, 38).OnClick(func() {
+						if !disabled {
+							s.enterPressed()
+						}
+					})
 				}
-			} else if sendButton(c, s.tr("发送", "Send"), iconSend, strings.TrimSpace(s.chat.input) == "" && s.chat.attached == "" && s.chat.sel < 0, 38) {
-				s.enterPressed()
-			}
+			})
 		})
 	})
 }
 
-// trackFocus remembers whether the input has focus, and when it lost it
+// trackFocusBool remembers whether the input has focus, and when it lost it
 // (a click on a suggestion blurs the input first).
-func (s *Shell) trackFocus(in ui.Element) {
-	f := in.Focused()
+func (s *Shell) trackFocusBool(f bool) {
 	if !f && s.chat.focusIn {
 		s.chat.blurAt = time.Now()
 	}
@@ -1060,35 +1324,36 @@ func eventApp(text string) string {
 
 // sendButton is the composer's round button: ink with an arrow, blue and
 // tilted on hover, tomato with a square while the agent runs.
-func sendButton(c *ui.Context, label string, icon *ui.SVG, disabled bool, size float32) bool {
+func sendButton(label string, icon *ui.SVG, disabled bool, size float32) ui.Element {
 	isStop := label == "Stop" || label == "停止"
-	b := ui.Box(c.Key(label)).Size(size, size).Radius(size / 2).Label(label).Tooltip(label).Role(ui.RoleButton)
 	bg, fg := theme.Ink, theme.White
-	pose := ui.Pose{}
+	st := style.Of(
+		style.Width(size), style.Height(size), style.Radius(size/2),
+		style.Origin(0.5, 0.5),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: curve(curveSpring, 500)}),
+	)
 	switch {
 	case isStop:
 		bg, fg = theme.Tomato, theme.Ink
-		b.Cursor(ui.CursorPointer)
+		st = style.Of(st, style.Background(bg), style.Cursor(style.CursorPointer), style.Pressed(style.Scale(0.82)))
 	case disabled:
-		bg, fg = ui.Hex("#E3DDD2"), ui.Hex("#8F8996")
-	case b.Hovered():
-		bg, pose = theme.Blue, ui.Pose{Y: -2, Rotate: -10}
-		b.Cursor(ui.CursorPointer)
+		bg, fg = style.Hex("#E3DDD2"), style.Hex("#8F8996")
+		st = style.Of(st, style.Background(bg))
 	default:
-		b.Cursor(ui.CursorPointer)
+		st = style.Of(
+			st,
+			style.Background(bg), style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(theme.Blue), style.Y(-2), style.Rotate(-10)),
+			style.Pressed(style.Scale(0.82)),
+		)
 	}
-	if !disabled && b.Pressed() {
-		pose = ui.Pose{Scale: 0.82}
-	}
-	b.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 500))
 	px := float32(16)
 	if isStop {
 		px = 12
 	}
-	clicked := b.Background(bg).Children(func() {
-		ui.Icon(c, icon).FontSize(px).TextColor(fg).Margin(ui.Auto)
-	}).Clicked()
-	return clicked && !disabled
+	return ui.Box().Key(label).Style(st).Label(label).Tooltip(label).Role(ui.RoleButton).Disabled(disabled).Children(func() {
+		ui.Icon(icon).Style(style.FontSize(px), style.TextColor(fg), style.Margin(style.AutoMargin))
+	})
 }
 
 // submit sends the input. With a quick answer showing, Enter copies it

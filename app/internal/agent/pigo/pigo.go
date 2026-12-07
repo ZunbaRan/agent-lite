@@ -148,7 +148,7 @@ func New(cfg Config) *Backend {
 				Source: "in-memory",
 			})
 		}
-		disableBuiltin := false
+		enableBuiltin := true
 		enableMCP := false
 		maxConc := cfg.MaxBGConcurrency
 		if maxConc <= 0 {
@@ -159,7 +159,7 @@ func New(cfg Config) *Backend {
 			DefaultTimeout:     10 * time.Minute,
 			ArtifactDir:        cfg.BGArtifactDir,
 			Env:                bgEnv,
-			EnableBuiltinTools: &disableBuiltin, // keep Agent Lite sandboxed to MCP tools
+			EnableBuiltinTools: &enableBuiltin, // enable read/bash/edit/write alongside MCP tools
 			NoMCP:              &enableMCP,
 			ExtraMCPEntries:    workerMCP,
 			StreamFn:           cfg.StreamFn,
@@ -264,7 +264,7 @@ func New(cfg Config) *Backend {
 		Model:              cfg.Model,
 		Thinking:           cfg.Thinking,
 		SystemPrompt:       cfg.SystemPrompt,
-		BuiltinTools:       false, // keep Agent Lite sandboxed to MCP tools
+		BuiltinTools:       true, // enable built-in read/bash/edit/write alongside MCP tools
 		NoContextFiles:     true,  // never read host AGENTS.md/CLAUDE.md
 		NoSkills:           true,  // Agent Lite uses its own progressive skill_read catalog
 		NoPromptTemplates:  true,

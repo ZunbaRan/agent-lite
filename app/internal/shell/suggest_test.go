@@ -139,7 +139,7 @@ func TestLayer1AndLayer2SmartSuggestionsAndToggle(t *testing.T) {
 
 	// Layer 2: typing unmatched free-form text triggers debounced inline ghost completion
 	// WITHOUT popping a dropdown list.
-	e.s.chat.input = "帮我看看明天下午"
+	e.s.setChatInput("帮我看看明天下午")
 	e.s.onDraftChanged()
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

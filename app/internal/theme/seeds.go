@@ -3,7 +3,7 @@ package theme
 import (
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 // SeedPalette is a Material 3 Expressive per-app HCT derived color family.
@@ -12,12 +12,12 @@ import (
 // different Seeds so the desktop stays lively, distinct, and calm.
 type SeedPalette struct {
 	Name        string
-	Primary     ui.Color // active pill, Cookie hero, sparkline stroke, wavy bar
-	OnPrimary   ui.Color // high-contrast text/icon on Primary (>= 4.5:1)
-	Container   ui.Color // Clover icon fill, hover/selected soft container
-	OnContainer ui.Color // text/icon on Container
-	Wash        ui.Color // optional Hero-only top-right organic wash (~8-10% alpha)
-	Spark       ui.Color // sparkline area fill (~22-28% alpha)
+	Primary     s.Color // active pill, Cookie hero, sparkline stroke, wavy bar
+	OnPrimary   s.Color // high-contrast text/icon on Primary (>= 4.5:1)
+	Container   s.Color // Clover icon fill, hover/selected soft container
+	OnContainer s.Color // text/icon on Container
+	Wash        s.Color // optional Hero-only top-right organic wash (~8-10% alpha)
+	Spark       s.Color // sparkline area fill (~22-28% alpha)
 }
 
 // Curated V6 HCT Seed IDs.
@@ -87,72 +87,72 @@ func lightSeed(id string) SeedPalette {
 	case SeedSlate:
 		return SeedPalette{
 			Name:        SeedSlate,
-			Primary:     ui.Hex("#435B8C"),
+			Primary:     s.Hex("#435B8C"),
 			OnPrimary:   PureWhite,
-			Container:   ui.Hex("#E6ECF7"),
-			OnContainer: ui.Hex("#27395E"),
-			Wash:        ui.RGBA(67, 91, 140, 0.085),
-			Spark:       ui.RGBA(67, 91, 140, 0.22),
+			Container:   s.Hex("#E6ECF7"),
+			OnContainer: s.Hex("#27395E"),
+			Wash:        s.RGBA(67, 91, 140, 0.085),
+			Spark:       s.RGBA(67, 91, 140, 0.22),
 		}
 	case SeedMoss:
 		return SeedPalette{
 			Name:        SeedMoss,
-			Primary:     ui.Hex("#55612E"),
+			Primary:     s.Hex("#55612E"),
 			OnPrimary:   PureWhite,
-			Container:   ui.Hex("#E7EDD6"),
-			OnContainer: ui.Hex("#333C19"),
-			Wash:        ui.RGBA(85, 97, 46, 0.09),
-			Spark:       ui.RGBA(85, 97, 46, 0.22),
+			Container:   s.Hex("#E7EDD6"),
+			OnContainer: s.Hex("#333C19"),
+			Wash:        s.RGBA(85, 97, 46, 0.09),
+			Spark:       s.RGBA(85, 97, 46, 0.22),
 		}
 	case SeedTerracotta:
 		return SeedPalette{
 			Name:        SeedTerracotta,
-			Primary:     ui.Hex("#B8563A"),
+			Primary:     s.Hex("#B8563A"),
 			OnPrimary:   PureWhite,
-			Container:   ui.Hex("#F9E6DF"),
-			OnContainer: ui.Hex("#6E2B19"),
-			Wash:        ui.RGBA(184, 86, 58, 0.085),
-			Spark:       ui.RGBA(184, 86, 58, 0.22),
+			Container:   s.Hex("#F9E6DF"),
+			OnContainer: s.Hex("#6E2B19"),
+			Wash:        s.RGBA(184, 86, 58, 0.085),
+			Spark:       s.RGBA(184, 86, 58, 0.22),
 		}
 	case SeedOchre:
 		return SeedPalette{
 			Name:        SeedOchre,
-			Primary:     ui.Hex("#9A7228"),
+			Primary:     s.Hex("#9A7228"),
 			OnPrimary:   PureWhite,
-			Container:   ui.Hex("#F6ECD6"),
-			OnContainer: ui.Hex("#5E4311"),
-			Wash:        ui.RGBA(154, 114, 40, 0.09),
-			Spark:       ui.RGBA(154, 114, 40, 0.22),
+			Container:   s.Hex("#F6ECD6"),
+			OnContainer: s.Hex("#5E4311"),
+			Wash:        s.RGBA(154, 114, 40, 0.09),
+			Spark:       s.RGBA(154, 114, 40, 0.22),
 		}
 	case SeedTeal:
 		return SeedPalette{
 			Name:        SeedTeal,
-			Primary:     ui.Hex("#2D7278"),
+			Primary:     s.Hex("#2D7278"),
 			OnPrimary:   PureWhite,
-			Container:   ui.Hex("#DFEFEF"),
-			OnContainer: ui.Hex("#17464A"),
-			Wash:        ui.RGBA(45, 114, 120, 0.085),
-			Spark:       ui.RGBA(45, 114, 120, 0.22),
+			Container:   s.Hex("#DFEFEF"),
+			OnContainer: s.Hex("#17464A"),
+			Wash:        s.RGBA(45, 114, 120, 0.085),
+			Spark:       s.RGBA(45, 114, 120, 0.22),
 		}
 	case SeedRose:
 		return SeedPalette{
 			Name:        SeedRose,
-			Primary:     ui.Hex("#9E5263"),
+			Primary:     s.Hex("#9E5263"),
 			OnPrimary:   PureWhite,
-			Container:   ui.Hex("#F6E5E9"),
-			OnContainer: ui.Hex("#602835"),
-			Wash:        ui.RGBA(158, 82, 99, 0.085),
-			Spark:       ui.RGBA(158, 82, 99, 0.22),
+			Container:   s.Hex("#F6E5E9"),
+			OnContainer: s.Hex("#602835"),
+			Wash:        s.RGBA(158, 82, 99, 0.085),
+			Spark:       s.RGBA(158, 82, 99, 0.22),
 		}
 	default: // SeedIris
 		return SeedPalette{
 			Name:        SeedIris,
-			Primary:     ui.Hex("#6D5A9E"),
+			Primary:     s.Hex("#6D5A9E"),
 			OnPrimary:   PureWhite,
-			Container:   ui.Hex("#ECE7F8"),
-			OnContainer: ui.Hex("#3F3166"),
-			Wash:        ui.RGBA(109, 90, 158, 0.085),
-			Spark:       ui.RGBA(109, 90, 158, 0.22),
+			Container:   s.Hex("#ECE7F8"),
+			OnContainer: s.Hex("#3F3166"),
+			Wash:        s.RGBA(109, 90, 158, 0.085),
+			Spark:       s.RGBA(109, 90, 158, 0.22),
 		}
 	}
 }
@@ -162,72 +162,72 @@ func darkSeed(id string) SeedPalette {
 	case SeedSlate:
 		return SeedPalette{
 			Name:        SeedSlate,
-			Primary:     ui.Hex("#8FAEE6"),
-			OnPrimary:   ui.Hex("#14223D"),
-			Container:   ui.RGBA(143, 174, 230, 0.16),
-			OnContainer: ui.Hex("#C6D8FA"),
-			Wash:        ui.RGBA(143, 174, 230, 0.10),
-			Spark:       ui.RGBA(143, 174, 230, 0.28),
+			Primary:     s.Hex("#8FAEE6"),
+			OnPrimary:   s.Hex("#14223D"),
+			Container:   s.RGBA(143, 174, 230, 0.16),
+			OnContainer: s.Hex("#C6D8FA"),
+			Wash:        s.RGBA(143, 174, 230, 0.10),
+			Spark:       s.RGBA(143, 174, 230, 0.28),
 		}
 	case SeedMoss:
 		return SeedPalette{
 			Name:        SeedMoss,
-			Primary:     ui.Hex("#B4C87B"),
-			OnPrimary:   ui.Hex("#212A0D"),
-			Container:   ui.RGBA(180, 200, 123, 0.16),
-			OnContainer: ui.Hex("#D8E6AF"),
-			Wash:        ui.RGBA(180, 200, 123, 0.10),
-			Spark:       ui.RGBA(180, 200, 123, 0.28),
+			Primary:     s.Hex("#B4C87B"),
+			OnPrimary:   s.Hex("#212A0D"),
+			Container:   s.RGBA(180, 200, 123, 0.16),
+			OnContainer: s.Hex("#D8E6AF"),
+			Wash:        s.RGBA(180, 200, 123, 0.10),
+			Spark:       s.RGBA(180, 200, 123, 0.28),
 		}
 	case SeedTerracotta:
 		return SeedPalette{
 			Name:        SeedTerracotta,
-			Primary:     ui.Hex("#F09C82"),
-			OnPrimary:   ui.Hex("#3D160B"),
-			Container:   ui.RGBA(240, 156, 130, 0.16),
-			OnContainer: ui.Hex("#FAD0C3"),
-			Wash:        ui.RGBA(240, 156, 130, 0.10),
-			Spark:       ui.RGBA(240, 156, 130, 0.28),
+			Primary:     s.Hex("#F09C82"),
+			OnPrimary:   s.Hex("#3D160B"),
+			Container:   s.RGBA(240, 156, 130, 0.16),
+			OnContainer: s.Hex("#FAD0C3"),
+			Wash:        s.RGBA(240, 156, 130, 0.10),
+			Spark:       s.RGBA(240, 156, 130, 0.28),
 		}
 	case SeedOchre:
 		return SeedPalette{
 			Name:        SeedOchre,
-			Primary:     ui.Hex("#E4BD73"),
-			OnPrimary:   ui.Hex("#362506"),
-			Container:   ui.RGBA(228, 189, 115, 0.16),
-			OnContainer: ui.Hex("#F5DFB0"),
-			Wash:        ui.RGBA(228, 189, 115, 0.10),
-			Spark:       ui.RGBA(228, 189, 115, 0.28),
+			Primary:     s.Hex("#E4BD73"),
+			OnPrimary:   s.Hex("#362506"),
+			Container:   s.RGBA(228, 189, 115, 0.16),
+			OnContainer: s.Hex("#F5DFB0"),
+			Wash:        s.RGBA(228, 189, 115, 0.10),
+			Spark:       s.RGBA(228, 189, 115, 0.28),
 		}
 	case SeedTeal:
 		return SeedPalette{
 			Name:        SeedTeal,
-			Primary:     ui.Hex("#79C7CE"),
-			OnPrimary:   ui.Hex("#0D2E31"),
-			Container:   ui.RGBA(121, 199, 206, 0.16),
-			OnContainer: ui.Hex("#BCE7EB"),
-			Wash:        ui.RGBA(121, 199, 206, 0.10),
-			Spark:       ui.RGBA(121, 199, 206, 0.28),
+			Primary:     s.Hex("#79C7CE"),
+			OnPrimary:   s.Hex("#0D2E31"),
+			Container:   s.RGBA(121, 199, 206, 0.16),
+			OnContainer: s.Hex("#BCE7EB"),
+			Wash:        s.RGBA(121, 199, 206, 0.10),
+			Spark:       s.RGBA(121, 199, 206, 0.28),
 		}
 	case SeedRose:
 		return SeedPalette{
 			Name:        SeedRose,
-			Primary:     ui.Hex("#E89CAD"),
-			OnPrimary:   ui.Hex("#3A141E"),
-			Container:   ui.RGBA(232, 156, 173, 0.16),
-			OnContainer: ui.Hex("#F8CBD5"),
-			Wash:        ui.RGBA(232, 156, 173, 0.10),
-			Spark:       ui.RGBA(232, 156, 173, 0.28),
+			Primary:     s.Hex("#E89CAD"),
+			OnPrimary:   s.Hex("#3A141E"),
+			Container:   s.RGBA(232, 156, 173, 0.16),
+			OnContainer: s.Hex("#F8CBD5"),
+			Wash:        s.RGBA(232, 156, 173, 0.10),
+			Spark:       s.RGBA(232, 156, 173, 0.28),
 		}
 	default: // SeedIris
 		return SeedPalette{
 			Name:        SeedIris,
-			Primary:     ui.Hex("#C4B3F2"),
-			OnPrimary:   ui.Hex("#241942"),
-			Container:   ui.RGBA(196, 179, 242, 0.16),
-			OnContainer: ui.Hex("#E0D5FA"),
-			Wash:        ui.RGBA(196, 179, 242, 0.10),
-			Spark:       ui.RGBA(196, 179, 242, 0.28),
+			Primary:     s.Hex("#C4B3F2"),
+			OnPrimary:   s.Hex("#241942"),
+			Container:   s.RGBA(196, 179, 242, 0.16),
+			OnContainer: s.Hex("#E0D5FA"),
+			Wash:        s.RGBA(196, 179, 242, 0.10),
+			Spark:       s.RGBA(196, 179, 242, 0.28),
 		}
 	}
 }

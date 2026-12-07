@@ -108,7 +108,7 @@ func TestSnapshots(t *testing.T) {
 	for _, id := range []string{"todo:list", "note:list", "reminder:list", "timer:list", "clip:history", "snippet:list", "today:brief", "builtin:catalog", "builtin:settings"} {
 		f := e.s.openFragment(id, nil, "user")
 		w, h := cardSize(id)
-		save("card-"+id[:indexColon(id)]+"-"+id[indexColon(id)+1:], ui.NewTester(f.view, w, h))
+		save("card-"+id[:indexColon(id)]+"-"+id[indexColon(id)+1:], ui.NewTester(f.view, float32(w), float32(h)))
 	}
 	// The agent at work on the todos.
 	todo := e.s.frags.byID("todo:list")
@@ -133,7 +133,7 @@ func TestSnapshots(t *testing.T) {
 	for _, id := range []string{"builtin:trace", "builtin:tools"} {
 		f := e.s.openFragment(id, nil, "user")
 		w, h := cardSize(id)
-		save("card-"+id[8:], ui.NewTester(f.view, w, h))
+		save("card-"+id[8:], ui.NewTester(f.view, float32(w), float32(h)))
 	}
 	tr := e.s.shownTurn()
 	e.s.openDetail(traceRef{turn: tr.id, ev: tr.events[1].id})

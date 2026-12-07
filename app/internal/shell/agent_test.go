@@ -166,12 +166,12 @@ func TestManageMovesACard(t *testing.T) {
 		t.Fatal("no Personal lane")
 	}
 	x, y := from.X+from.W/2, from.Y+from.H/2
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	for i := 1; i <= 10; i++ {
-		tt.Move(x+(to.X+40-x)*float32(i)/10, y+(to.Y+60-y)*float32(i)/10)
+		tt.MoveTo(ui.Point{X: x + (to.X+40-x)*float32(i)/10, Y: y + (to.Y+60-y)*float32(i)/10})
 		tt.Frame()
 	}
-	tt.Release(to.X+40, to.Y+60)
+	tt.Release(ui.Point{X: to.X + 40, Y: to.Y + 60})
 	tt.Frame()
 	if g := e.s.groupOf(clip); g != "personal" {
 		t.Errorf("clipboard in %q after the drop", g)
@@ -217,5 +217,80 @@ func TestPanelSuggestions(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("SUGGESTED FOR RIGHT NOW") {
 		t.Error("Esc should close the suggestions")
+	}
+}
+
+// Built-in tools (bash/read/edit/write) render cleanly as built-in calls in
+// trace detail and chat labels, and core views satisfy MyGo 1.0 reactive
+// invariants (no untracked reads, no owned writes, no static effects, idle zero frames).
+func TestBuiltinToolsTraceAndReactiveInvariants(t *testing.T) {
+	e := newEnv(t)
+	e.s.settings.update(func(x *Settings) { x.Language = LangEN; x.DeveloperMode = true })
+	e.fake.Reply = func(string) []agent.Event {
+		return []agent.Event{
+			{Kind: agent.ToolStart, Tool: "bash", ToolID: "b1", Args: `{"command":"sw_vers"}`},
+			{Kind: agent.ToolEnd, Tool: "bash", ToolID: "b1", Result: "ProductName: macOS"},
+			{Kind: agent.ToolStart, Tool: "read", ToolID: "r1", Args: `{"path":"README.md"}`},
+			{Kind: agent.ToolEnd, Tool: "read", ToolID: "r1", Result: "# Agent Lite"},
+			{Kind: agent.TextDelta, Text: "Checked system version and README."},
+		}
+	}
+	e.s.send("Check macOS version", "typed")
+	e.pump(t)
+
+	// Built-in tool labels and trace detail show "Built-in tool call" without mcp__lite__ prefix.
+	tr := e.s.shownTurn()
+	if tr == nil || len(tr.events) < 3 {
+		t.Fatalf("unexpected trace turn: %+v", tr)
+	}
+	var bashEv *traceEvent
+	for _, ev := range tr.events {
+		if ev.name == "bash" {
+			bashEv = ev
+			break
+		}
+	}
+	if bashEv == nil {
+		t.Fatalf("missing bash event in trace: %+v", tr.events)
+	}
+	e.s.openDetail(traceRef{turn: tr.id, ev: bashEv.id})
+	df := e.s.frags.byID("builtin:detail")
+	if df == nil {
+		t.Fatal("detail card not open")
+	}
+	dt := ui.NewTester(df.view, 340, 440)
+	settle(dt)
+	if !dt.HasText("Built-in tool call") || !dt.HasText("bash") {
+		t.Errorf("builtin detail texts = %q", dt.Texts())
+	}
+	if dt.HasText("mcp__lite__bash") {
+		t.Errorf("built-in bash should not have mcp__lite__ prefix: %q", dt.Texts())
+	}
+
+	// Verify runtime MyGo 1.0 reactive invariants and zero-frame idle on core views.
+	checkView := func(name string, view func(), w, h float32) {
+		t.Helper()
+		tt := ui.NewTester(view, w, h)
+		settle(tt)
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("%s untracked signal reads: %v", name, u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("%s owned writes: %v", name, ow)
+		}
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Errorf("%s static effects: %v", name, se)
+		}
+		if tt.Animating() || tt.FrameRequested() {
+			t.Errorf("%s still animating=%v frameRequested=%v when idle", name, tt.Animating(), tt.FrameRequested())
+		}
+	}
+	checkView("PanelView", e.s.PanelView, panelW, panelH)
+	checkView("LiteView", e.s.LiteView, liteW+2*litePad, 520)
+	checkView("ballView", e.s.ballView, ballWin, ballWin)
+	for _, id := range []string{"todo:list", "builtin:settings", "builtin:workspace", "builtin:trace"} {
+		f := e.s.openFragment(id, nil, "user")
+		w, h := cardSize(id)
+		checkView(id, f.view, float32(w), float32(h))
 	}
 }

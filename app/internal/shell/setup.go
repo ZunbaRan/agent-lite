@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -15,71 +16,81 @@ import (
 
 // setupCard is the first-run card, as the prototype's "Connect DeepSeek":
 // the API key, and the pinned Pi (installed, or a button to install it).
-func (s *Shell) setupCard(c *ui.Context, m *message) {
-	ui.Column(c).Gap(10).Children(func() {
+func (s *Shell) setupCard(m *message) {
+	c := ui.Current()
+	ui.Column().Style(style.Gap(10)).Children(func() {
 		if m.setup == "key" || !s.hasKey {
-			ui.Text(c, "Welcome. One step before we start.").FontSize(14).LineHeight(1.5)
+			ui.Text("Welcome. One step before we start.").Style(style.FontSize(14), style.LineHeight(1.5))
 		}
-		cardBox(c).Children(func() {
+		cardBox().Children(func() {
 			switch m.setup {
 			case "key":
-				cardTitle(c, "Connect DeepSeek")
-				ui.Text(c, "Agent Lite runs on the DeepSeek API. Paste your key to start.").LineHeight(1.45)
-				ui.Column(c).Gap(5).Children(func() {
-					ui.Text(c, "API key").FontSize(12).FontWeight(700)
-					ui.Row(c).Gap(6).Children(func() {
-						in := field(ui.TextInput(c, &s.chat.keyInput).Password().Placeholder("sk-…").Label("DeepSeek API key")).Grow(1)
-						save := btnEl(c, "Save", btnPrimary, false).Disabled(strings.TrimSpace(s.chat.keyInput) == "")
-						if save.Clicked() || in.Submitted() {
-							s.saveKey()
-						}
+				cardTitle("Connect DeepSeek")
+				ui.Text("Agent Lite runs on the DeepSeek API. Paste your key to start.").Style(style.LineHeight(1.45))
+				keySig := s.strSig("chat:keyInput", &s.chat.keyInput)
+				ui.Column().Style(style.Gap(5)).Children(func() {
+					ui.Text("API key").Style(style.FontSize(12), style.FontWeight(700))
+					ui.Row().Style(style.Gap(6)).Children(func() {
+						s.bindInput("chat:keyInput", &s.chat.keyInput, nil).
+							Password(true).Placeholder("sk-…").OnSubmit(s.saveKey).
+							Label("DeepSeek API key").
+							Style(fieldStyle(), style.Grow(1))
+						btnEl("Save", btnPrimary, false).Key("setup-key-save").
+							Disabled(func() bool { return strings.TrimSpace(keySig.Get()) == "" }).
+							OnClick(s.saveKey)
 					})
 				})
 				if s.chat.keyError != "" {
-					e := ui.Text(c.Key("err"), s.chat.keyError).FontSize(12).FontWeight(600).TextColor(theme.TomatoD)
-					k := e.Keyframes("shake"+s.chat.keyError, []ui.Keyframe{{Value: 0}, {At: 100 * time.Millisecond, Value: -5}, {At: 300 * time.Millisecond, Value: 5}, {At: 400 * time.Millisecond, Value: 0}})
-					e.Translate(k, 0)
+					k := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 100 * time.Millisecond, Value: -5}, {At: 300 * time.Millisecond, Value: 5}, {At: 400 * time.Millisecond, Value: 0}})
+					ui.Text(s.chat.keyError).Key("err-" + s.chat.keyError).Style(
+						style.FontSize(12), style.FontWeight(600), style.TextColor(theme.TomatoD),
+						ui.LivePose(func() style.Transform { return style.Transform{X: k.Get()} }),
+					)
 				}
 				if s.piOK {
 					label := "Pi " + piVersion + " found"
 					if strings.HasPrefix(piVersion, "pi-go") {
 						label = piVersion + " ready"
 					}
-					okLine(c, label)
+					okLine(label)
 				}
-				fine(c, s.tr("明文保存于 ~/.agent_lite/setting.json（仅发送至 api.deepseek.com，升级不弹钥匙串）。", "Saved in ~/.agent_lite/setting.json. Sent only to api.deepseek.com."))
-				ui.Link(c, "Get a key", "https://platform.deepseek.com/api_keys").FontSize(12)
+				fine(s.tr("明文保存于 ~/.agent_lite/setting.json（仅发送至 api.deepseek.com，升级不弹钥匙串）。", "Saved in ~/.agent_lite/setting.json. Sent only to api.deepseek.com."))
+				ui.Link("Get a key", "https://platform.deepseek.com/api_keys").Style(style.FontSize(12))
 			case "permissions":
-				s.permissionsBody(c, true, nil)
+				s.permissionsBody(true, nil)
 			case "pi":
-				cardTitle(c, "Install the agent runtime")
+				cardTitle("Install the agent runtime")
 				msg := "Agent Lite runs Pi " + piVersion + " in its own folder. It needs Node.js; installing takes about a minute."
 				if s.piErr != "" {
 					msg = s.piErr
 				}
-				ui.Text(c, msg).LineHeight(1.45)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(msg).Style(style.LineHeight(1.45))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					if s.chat.installing {
-						theme.Mark(c, 5, true, c.Now())
-						fine(c, "Installing…")
-						c.After(33 * time.Millisecond)
+						theme.Mark(5, true, c.Now())
+						fine("Installing…")
 						return
 					}
-					ui.Spacer(c)
-					if btnEl(c, "Install Pi "+piVersion, btnPrimary, false).Clicked() && s.onInstall != nil {
+					ui.Spacer()
+					btnEl("Install Pi "+piVersion, btnPrimary, false).Key("setup-install-pi").OnClick(func() {
+						if s.onInstall == nil {
+							return
+						}
 						s.chat.installing = true
+						s.invalidate()
 						go func() {
 							err := s.onInstall()
 							s.onMain(func() {
 								s.chat.installing = false
 								if err != nil {
 									s.piErr = "Install failed: " + err.Error()
+									s.invalidate()
 									return
 								}
 								s.SetupDone(false, true)
 							})
 						}()
-					}
+					})
 				})
 			}
 		})
@@ -87,10 +98,10 @@ func (s *Shell) setupCard(c *ui.Context, m *message) {
 }
 
 // okLine is the prototype's mint-dotted "found" line.
-func okLine(c *ui.Context, s string) {
-	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(8, 8).Radius(4).Background(theme.Mint)
-		ui.Text(c, s).FontSize(12).FontWeight(600).TextColor(theme.Ink2)
+func okLine(s string) {
+	ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(theme.Mint))
+		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
 	})
 }
 
@@ -99,12 +110,13 @@ func (s *Shell) saveKey() {
 	if key == "" {
 		return
 	}
-	s.chat.keyInput = ""
+	s.setStr("chat:keyInput", &s.chat.keyInput, "")
 	if s.onKey == nil {
 		return
 	}
 	if err := s.onKey(key); err != nil {
 		s.chat.keyError = err.Error()
+		s.invalidate()
 		return
 	}
 	s.chat.keyError = ""
@@ -119,122 +131,146 @@ func SetPiVersion(v string) { piVersion = v }
 
 // setRow is the prototype's .setrow: a label with a line under it, the
 // control on the right, a rule below.
-func setRow(c *ui.Context, key, label, desc string, control func()) {
-	ui.Row(c.Key(key)).Gap(8).Padding(10, 0).AlignItems(ui.Center).Border(0, ui.Transparent).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, label)
+func setRow(key, label, desc string, control func()) {
+	ui.Row().Key(key).Style(style.Gap(8), style.Padding(10, 0), style.Align(style.Center), style.BorderWidth(0), style.BorderColor(style.Transparent)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			ui.Text(label)
 			if desc != "" {
-				ui.Text(c, desc).FontSize(11.5).TextColor(theme.Ink3)
+				ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 			}
 		})
 		control()
 	})
-	ui.Box(c.Key(key + "-rule")).Height(1).Background(theme.Line)
+	ui.Box().Key(key+"-rule").Style(style.Height(1), style.Background(theme.Line))
 }
 
-// settingsView is the Settings card.
-func (f *fragment) settingsView(c *ui.Context) {
-	s := f.s
-	st := s.settings.get()
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Children(func() {
-			if f.inBoard != "system-console" {
-				setRow(c, "managers", s.tr("管理中心", "Manage"), s.tr("扩展工具、技能、我的应用与后台任务", "MCP, skills, apps, and background tasks"), func() {
-					ui.Row(c).Gap(4).Children(func() {
-						if mini(c, "m-mcp", s.tr("工具", "MCP")) {
-							s.openFragment("builtin:mcp", nil, "user")
-						}
-						if mini(c, "m-sk", s.tr("技能", "Skills")) {
-							s.openFragment("builtin:skills", nil, "user")
-						}
-						if mini(c, "m-app", s.tr("应用", "Apps")) {
-							s.openFragment("builtin:apps", nil, "user")
-						}
-						if mini(c, "m-bg", s.tr("任务", "Tasks")) {
-							s.openFragment("builtin:tasks", nil, "user")
-						}
-					})
-				})
+// setRowStacked lays label + description above a full-width control row, used
+// for multi-option controls (4-5 pills) inside compact floating cards so labels
+// never squeeze into a narrow vertical column.
+func setRowStacked(key, label, desc string, control func()) {
+	ui.Column().Key(key).Style(style.Gap(8), style.Padding(10, 0)).Children(func() {
+		ui.Column().Style(style.Gap(1)).Children(func() {
+			ui.Text(label)
+			if desc != "" {
+				ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 			}
+		})
+		control()
+	})
+	ui.Box().Key(key+"-rule").Style(style.Height(1), style.Background(theme.Line))
+}
+
+// settingsView is the Settings card. Keeps a single persistent ScrollView so
+// toggling switches or themes updates in-place without jumping back to top.
+func (f *fragment) settingsView() {
+	s := f.s
+	ui.ScrollView().Key("set-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			_ = s.themeSig().Get()
+			st := s.settings.get()
+			ui.Column().Children(func() {
+				if f.inBoard != "system-console" {
+					setRowStacked("managers", s.tr("管理中心", "Manage"), s.tr("扩展工具、技能、我的应用与后台任务", "MCP, skills, apps, and background tasks"), func() {
+						ui.Row().Style(style.Gap(5), style.Wrap(true)).Children(func() {
+							mini("m-mcp", s.tr("工具", "MCP")).OnClick(func() { s.openFragment("builtin:mcp", nil, "user") })
+							mini("m-sk", s.tr("技能", "Skills")).OnClick(func() { s.openFragment("builtin:skills", nil, "user") })
+							mini("m-app", s.tr("应用", "Apps")).OnClick(func() { s.openFragment("builtin:apps", nil, "user") })
+							mini("m-bg", s.tr("任务", "Tasks")).OnClick(func() { s.openFragment("builtin:tasks", nil, "user") })
+						})
+					})
+				}
 			keyStatus := s.tr("未配置 · ~/.agent_lite/setting.json", "Missing · ~/.agent_lite/setting.json")
 			if s.hasKey {
 				keyStatus = s.tr("明文保存于 ~/.agent_lite/setting.json", "Saved in ~/.agent_lite/setting.json")
 			}
-			setRow(c, "key", s.tr("DeepSeek API 密钥", "DeepSeek API key"), keyStatus, func() {
+			setRow("key", s.tr("DeepSeek API 密钥", "DeepSeek API key"), keyStatus, func() {
 				btnLbl := s.tr("更换", "Replace")
 				if f.replacing {
 					btnLbl = s.tr("取消", "Cancel")
 				}
-				if mini(c, "replace", btnLbl) {
+				mini("replace", btnLbl).OnClick(func() {
 					f.replacing = !f.replacing
-				}
+					s.invalidate()
+				})
 			})
 			if f.replacing {
-				ui.Row(c.Key("newkey")).Gap(6).Padding(8, 0).Children(func() {
-					in := field(ui.TextInput(c, &f.keyDraft).Password().Placeholder("sk-…").Label(s.tr("新 API 密钥", "New API key"))).Grow(1)
-					if (btnEl(c, s.tr("保存", "Save"), btnPrimary, true).Disabled(strings.TrimSpace(f.keyDraft) == "").Clicked() || in.Submitted()) && s.onKey != nil && strings.TrimSpace(f.keyDraft) != "" {
-						if err := s.onKey(strings.TrimSpace(f.keyDraft)); err != nil {
-							f.keyMsg = err.Error()
-						} else {
-							f.keyMsg, f.replacing = s.tr("已保存，助理已重启。", "Saved. The agent restarted."), false
-							s.SetupDone(true, false)
-						}
-						f.keyDraft = ""
+				keySig := s.strSig(f.inst+":keyDraft", &f.keyDraft)
+				saveKey := func() {
+					v := strings.TrimSpace(keySig.Peek())
+					if s.onKey == nil || v == "" {
+						return
 					}
+					if err := s.onKey(v); err != nil {
+						f.keyMsg = err.Error()
+					} else {
+						f.keyMsg, f.replacing = s.tr("已保存，助理已重启。", "Saved. The agent restarted."), false
+						s.SetupDone(true, false)
+					}
+					s.setStr(f.inst+":keyDraft", &f.keyDraft, "")
+					s.invalidate()
+				}
+				ui.Row().Key("newkey").Style(style.Gap(6), style.Padding(8, 0)).Children(func() {
+					s.bindInput(f.inst+":keyDraft", &f.keyDraft, nil).
+						Password(true).Placeholder("sk-…").OnSubmit(saveKey).
+						Label(s.tr("新 API 密钥", "New API key")).
+						Style(fieldStyle(), style.Grow(1))
+					btnEl(s.tr("保存", "Save"), btnPrimary, true).Key("set-key-save").
+						Disabled(func() bool { return strings.TrimSpace(keySig.Get()) == "" }).
+						OnClick(saveKey)
 				})
 			}
 			if f.keyMsg != "" {
-				fine(c, f.keyMsg).Padding(4, 0)
+				fine(f.keyMsg).Style(style.Padding(4, 0))
 			}
 			model := 0
 			if strings.Contains(st.Model, "pro") {
 				model = 1
 			}
-			setRow(c, "model", s.tr("模型", "Model"), st.Model, func() {
-				if v, ok := seg(c, "model", model, "Flash", "Pro"); ok {
+			setRow("model", s.tr("模型", "Model"), st.Model, func() {
+				seg("model", model, func(v int) {
 					m := Models[v]
 					s.settings.update(func(x *Settings) { x.Model = m })
 					go s.backend.SetModel(m, "")
-				}
+					s.invalidate()
+				}, "Flash", "Pro")
 			})
 			think := slices.Index(Thinkings, st.Thinking)
-			setRow(c, "thinking", s.tr("思考深度", "Thinking"), s.tr("默认低 · 关闭响应最快", "Default Low · Off is fastest"), func() {
-				if v, ok := seg(c, "thinking", think, s.tr("关闭", "Off"), s.tr("低", "Low"), s.tr("中", "Mid"), s.tr("高", "High")); ok {
+			setRow("thinking", s.tr("思考深度", "Thinking"), s.tr("默认低 · 关闭响应最快", "Default Low · Off is fastest"), func() {
+				seg("thinking", think, func(v int) {
 					t := Thinkings[v]
 					s.settings.update(func(x *Settings) { x.Thinking = t })
 					go s.backend.SetModel("", t)
-				}
+					s.invalidate()
+				}, s.tr("关闭", "Off"), s.tr("低", "Low"), s.tr("中", "Mid"), s.tr("高", "High"))
 			})
 			mode := 0
 			if st.Mode == ModeLite {
 				mode = 1
 			}
-			setRow(c, "mode", s.tr("默认展开方式", "Mode"), s.tr("点击悬浮球或菜单栏时打开", "What the ball and tray open"), func() {
-				if v, ok := seg(c, "mode", mode, s.tr("面板", "Panel"), s.tr("轻量", "Lite")); ok {
+			setRow("mode", s.tr("默认展开方式", "Mode"), s.tr("点击悬浮球或菜单栏时打开", "What the ball and tray open"), func() {
+				seg("mode", mode, func(v int) {
 					s.setMode(v == 1)
-				}
+				}, s.tr("面板", "Panel"), s.tr("轻量", "Lite"))
 			})
-			smartSug := st.smartSuggestEnabled()
-			setRow(c, "smart-sug", s.tr("智能建议与补全", "Smart suggestions"), s.tr("对话后推荐下一步 & 按 Tab 幽灵补全", "AI next-step prompts & Tab ghost completion"), func() {
-				if sw(c, "smart-sug", s.tr("智能建议与补全", "Smart suggestions"), &smartSug) {
-					v := smartSug
-					s.settings.update(func(x *Settings) { x.SmartSuggest = &v })
-					if !v {
+			setRow("smart-sug", s.tr("智能建议与补全", "Smart suggestions"), s.tr("对话后推荐下一步 & 按 Tab 幽灵补全", "AI next-step prompts & Tab ghost completion"), func() {
+				sw("smart-sug", s.tr("智能建议与补全", "Smart suggestions"), st.smartSuggestEnabled(), func(v bool) {
+					val := v
+					s.settings.update(func(x *Settings) { x.SmartSuggest = &val })
+					if !val {
 						s.clearSmartSuggestions(true)
 					}
-				}
+					s.invalidate()
+				})
 			})
-			skinIdx := slices.Index(theme.Skins, st.Theme)
-			if skinIdx < 0 {
-				skinIdx = 0
-			}
-			setRow(c, "theme", s.tr("外观主题", "Theme"), s.tr("暖纸、深墨或毛玻璃风格", "Warm Paper, Dark Ink, or Frosted Glass"), func() {
-				if v, ok := seg(c, "theme", skinIdx, s.tr("暖纸", "Paper"), s.tr("深墨", "Dark"), s.tr("毛玻璃", "Glass")); ok {
+			skinIdx := max(0, slices.Index(theme.Skins, st.Theme))
+			setRow("theme", s.tr("外观主题", "Theme"), s.tr("暖纸、深墨或毛玻璃风格", "Warm Paper, Dark Ink, or Frosted Glass"), func() {
+				seg("theme", skinIdx, func(v int) {
 					sk := theme.Skins[v]
 					s.settings.update(func(x *Settings) { x.Theme = sk })
 					theme.SetSkin(sk)
 					s.invalidate()
-				}
+				}, s.tr("暖纸", "Paper"), s.tr("深墨", "Dark"), s.tr("毛玻璃", "Glass"))
 			})
 			langIdx := 0
 			if st.Language == LangEN {
@@ -252,12 +288,12 @@ func (f *fragment) settingsView(c *ui.Context) {
 					fmt.Sprintf("Locked to %s for current session", langDisplayName(s.chat.sessionLang)),
 				)
 			}
-			setRow(c, "lang", s.tr("语言 / Language", "Language / 语言"), langDesc, func() {
-				if v, ok := seg(c, "lang", langIdx, "中文", "English"); ok {
+			setRow("lang", s.tr("语言 / Language", "Language / 语言"), langDesc, func() {
+				seg("lang", langIdx, func(v int) {
 					s.setLanguage(Languages[v])
-				}
+				}, "中文", "English")
 			})
-			setRow(c, "keys", s.tr("全局快捷键", "Shortcuts"), s.tr("轻量模式 / 完整面板快捷呼出", "Lite / Panel, whatever the mode"), func() {
+			setRow("keys", s.tr("全局快捷键", "Shortcuts"), s.tr("轻量模式 / 完整面板快捷呼出", "Lite / Panel, whatever the mode"), func() {
 				lite, panel := keysLabel(s.liteShortcut), keysLabel(s.shortcut)
 				if lite == "" {
 					lite = "—"
@@ -265,7 +301,7 @@ func (f *fragment) settingsView(c *ui.Context) {
 				if panel == "" {
 					panel = "—"
 				}
-				kbd(c, lite+" · "+panel).Tooltip(s.shortcutErr)
+				kbd(lite + " · " + panel).Tooltip(s.shortcutErr)
 			})
 			layer := 0
 			if st.CardsLayer == "floating" {
@@ -275,142 +311,157 @@ func (f *fragment) settingsView(c *ui.Context) {
 			if layer == 1 {
 				layerDesc = s.tr("始终悬浮在其他应用窗口之上", "Above your apps")
 			}
-			setRow(c, "layer", s.tr("卡片层级", "Cards layer"), layerDesc, func() {
-				if v, ok := seg(c, "layer", layer, s.tr("贴桌面", "Bottom"), s.tr("置顶悬浮", "Floating")); ok {
+			setRow("layer", s.tr("卡片层级", "Cards layer"), layerDesc, func() {
+				seg("layer", layer, func(v int) {
 					s.settings.update(func(x *Settings) {
 						x.CardsLayer = map[int]string{0: "bottom", 1: "floating"}[v]
 					})
 					s.relayer()
 					s.arrange()
-				}
+					s.invalidate()
+				}, s.tr("贴桌面", "Bottom"), s.tr("置顶悬浮", "Floating"))
 			})
 			motionIdx := max(0, slices.Index(CardMotions, st.CardMotion))
-			setRow(c, "motion", s.tr("卡片出现特效", "Card entrance"), s.tr("切换立即实时预览当前卡片的入场动效", "Switch to preview card entrance motion live"), func() {
-				if v, ok := seg(c, "motion", motionIdx,
+			motionRow := setRow
+			if f.inBoard != "system-console" {
+				motionRow = setRowStacked
+			}
+			motionRow("motion", s.tr("卡片出现特效", "Card entrance"), s.tr("切换立即实时预览当前卡片的入场动效", "Switch to preview card entrance motion live"), func() {
+				seg("motion", motionIdx, func(v int) {
+					s.setCardMotion(CardMotions[v])
+				},
 					s.tr("3D翻折", "Hinge"),
 					s.tr("反折", "Fold"),
 					s.tr("渐入", "Fade"),
 					s.tr("弹跳", "Pop"),
 					s.tr("侧滑", "Glide"),
-				); ok {
-					s.setCardMotion(CardMotions[v])
-				}
+				)
 			})
-			room := st.MakeRoom
-			setRow(c, "room", s.tr("自动避让其他窗口", "Make room around my apps"), s.tr("桌面卡片自动让出你正在用的应用区域", "Cards move out of your apps' way"), func() {
-				if sw(c, "room", s.tr("自动避让其他窗口", "Make room around my apps"), &room) {
+			setRow("room", s.tr("自动避让其他窗口", "Make room around my apps"), s.tr("桌面卡片自动让出你正在用的应用区域", "Cards move out of your apps' way"), func() {
+				sw("room", s.tr("自动避让其他窗口", "Make room around my apps"), st.MakeRoom, func(room bool) {
 					s.settings.update(func(x *Settings) { x.MakeRoom = room })
 					s.arrange()
-				}
+					s.invalidate()
+				})
 			})
-			ball := st.Ball
-			setRow(c, "ball", s.tr("桌面悬浮球", "Floating ball"), "", func() {
-				if sw(c, "ball", s.tr("桌面悬浮球", "Floating ball"), &ball) {
+			setRow("ball", s.tr("桌面悬浮球", "Floating ball"), "", func() {
+				sw("ball", s.tr("桌面悬浮球", "Floating ball"), st.Ball, func(ball bool) {
 					s.setBall(ball)
-				}
+				})
 			})
-			login := s.openAtLogin()
-			setRow(c, "login", s.tr("开机自动启动", "Launch at login"), "", func() {
-				if sw(c, "login", s.tr("开机自动启动", "Launch at login"), &login) {
+			setRow("login", s.tr("开机自动启动", "Launch at login"), "", func() {
+				sw("login", s.tr("开机自动启动", "Launch at login"), s.openAtLogin(), func(login bool) {
 					s.setOpenAtLogin(login)
-				}
+					s.invalidate()
+				})
 			})
 
-			section(c, s.tr("剪贴板历史", "Clipboard history"))
-			paused := st.clipPaused(s.data.Now())
-			setRow(c, "pause", s.tr("暂停记录剪贴板", "Pause history"), s.tr("暂停期间复制的内容不会被保存", "Copies aren't kept while paused"), func() {
-				if sw(c, "pause", s.tr("暂停记录剪贴板", "Pause history"), &paused) {
+			section(s.tr("剪贴板历史", "Clipboard history"))
+			setRow("pause", s.tr("暂停记录剪贴板", "Pause history"), s.tr("暂停期间复制的内容不会被保存", "Copies aren't kept while paused"), func() {
+				sw("pause", s.tr("暂停记录剪贴板", "Pause history"), st.clipPaused(s.data.Now()), func(paused bool) {
 					s.setClipPaused(paused, 0)
-				}
+				})
 			})
-			fine(c, s.tr("永不记录：密码管理器标记的敏感内容，以及以下应用的复制内容：", "Never kept: items password managers mark as concealed, and copies from these apps:")).Padding(8, 0, 4, 0)
+			fine(s.tr("永不记录：密码管理器标记的敏感内容，以及以下应用的复制内容：", "Never kept: items password managers mark as concealed, and copies from these apps:")).Style(style.Padding(8, 0, 4, 0))
 			for _, id := range st.ClipExclude {
 				id := id
-				ui.Row(c.Key(id)).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, id).Font(mono).FontSize(11.5).Grow(1).SingleLine()
-					if iconButton(c, "rm"+id, s.tr("移除", "Remove"), "✕") {
+				ui.Row().Key(id).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text(id).Style(style.Font(mono), style.FontSize(11.5), style.Grow(1), style.SingleLine(true))
+					iconButton("rm"+id, s.tr("移除", "Remove"), "✕").OnClick(func() {
 						s.settings.update(func(x *Settings) {
 							x.ClipExclude = slices.DeleteFunc(x.ClipExclude, func(v string) bool { return v == id })
 						})
-					}
+						s.invalidate()
+					})
 				})
 			}
-			ui.Row(c).Gap(6).Padding(6, 0).Children(func() {
-				f.input(c, "excl", &f.excludeDraft, s.tr("应用 Bundle ID，例如 com.example.App", "App bundle ID, as com.example.App"), s.tr("排除应用", "Exclude app")).Grow(1)
-				if btnEl(c, s.tr("添加", "Add"), btnPlain, true).Disabled(strings.TrimSpace(f.excludeDraft) == "").Clicked() {
-					id := strings.TrimSpace(f.excludeDraft)
-					s.settings.update(func(x *Settings) {
-						if !slices.Contains(x.ClipExclude, id) {
-							x.ClipExclude = append(x.ClipExclude, id)
-						}
-					})
-					f.excludeDraft = ""
+			exclSig := s.strSig(f.inst+":excl", &f.excludeDraft)
+			addExcl := func() {
+				id := strings.TrimSpace(exclSig.Peek())
+				if id == "" {
+					return
 				}
+				s.settings.update(func(x *Settings) {
+					if !slices.Contains(x.ClipExclude, id) {
+						x.ClipExclude = append(x.ClipExclude, id)
+					}
+				})
+				s.setStr(f.inst+":excl", &f.excludeDraft, "")
+				s.invalidate()
+			}
+			ui.Row().Style(style.Gap(6), style.Padding(6, 0)).Children(func() {
+				f.input("excl", &f.excludeDraft, s.tr("应用 Bundle ID，例如 com.example.App", "App bundle ID, as com.example.App"), s.tr("排除应用", "Exclude app")).
+					OnSubmit(addExcl).
+					Style(style.Grow(1))
+				btnEl(s.tr("添加", "Add"), btnPlain, true).Key("excl-add").
+					Disabled(func() bool { return strings.TrimSpace(exclSig.Get()) == "" }).
+					OnClick(addExcl)
 			})
 			if fr := s.clip.lastFront(); fr != "" {
-				fine(c, s.tr("上一个使用的应用：", "The app you were last in: ")+fr)
+				fine(s.tr("上一个使用的应用：", "The app you were last in: ") + fr)
 			}
 
-			section(c, s.tr("今日概览", "Today"))
-			brief, review := st.TodayBrief, st.TodayReview
-			setRow(c, "brief", s.tr("晨间简报", "Morning brief"), s.tr("每天早上首次打开时展示今日概览", "Opens Today the first time each morning"), func() {
-				if sw(c, "brief", s.tr("晨间简报", "Morning brief"), &brief) {
+			section(s.tr("今日概览", "Today"))
+			setRow("brief", s.tr("晨间简报", "Morning brief"), s.tr("每天早上首次打开时展示今日概览", "Opens Today the first time each morning"), func() {
+				sw("brief", s.tr("晨间简报", "Morning brief"), st.TodayBrief, func(brief bool) {
 					s.settings.update(func(x *Settings) { x.TodayBrief = brief })
-				}
+					s.invalidate()
+				})
 			})
-			setRow(c, "review", s.tr("晚间回顾", "Evening review"), s.tr("每天 18:00 后提示收尾当天事项", "Offers to wrap up the day after 6 pm"), func() {
-				if sw(c, "review", s.tr("晚间回顾", "Evening review"), &review) {
+			setRow("review", s.tr("晚间回顾", "Evening review"), s.tr("每天 18:00 后提示收尾当天事项", "Offers to wrap up the day after 6 pm"), func() {
+				sw("review", s.tr("晚间回顾", "Evening review"), st.TodayReview, func(review bool) {
 					s.settings.update(func(x *Settings) { x.TodayReview = review })
-				}
+					s.invalidate()
+				})
 			})
 
 			perms := s.currentPermissions()
-			setRow(c, "perms", s.tr("系统权限授权", "Mac permissions"), s.tr(
+			setRow("perms", s.tr("系统权限授权", "Mac permissions"), s.tr(
 				fmt.Sprintf("已授权 %d/3（屏幕录制 · 辅助功能 · 完全磁盘访问）", perms.GrantedCount()),
 				fmt.Sprintf("%d/3 granted (Screen Recording · Accessibility · Full Disk)", perms.GrantedCount()),
 			), func() {
-				if mini(c, "open-perms", s.tr("管理", "Manage")) {
+				mini("open-perms", s.tr("管理", "Manage")).OnClick(func() {
 					s.openFragment("builtin:permissions", nil, "user")
-				}
+				})
 			})
 
-			devMode := st.DeveloperMode
-			setRow(c, "devmode", s.tr("开发者模式", "Developer mode"), s.tr("在主界面显示执行轨迹入口、缓存命中率与底层诊断信息", "Show agent trace button, cache hit rate, and diagnostics"), func() {
-				if sw(c, "devmode", s.tr("开发者模式", "Developer mode"), &devMode) {
+			setRow("devmode", s.tr("开发者模式", "Developer mode"), s.tr("在主界面显示执行轨迹入口、缓存命中率与底层诊断信息", "Show agent trace button, cache hit rate, and diagnostics"), func() {
+				sw("devmode", s.tr("开发者模式", "Developer mode"), st.DeveloperMode, func(devMode bool) {
 					s.settings.update(func(x *Settings) { x.DeveloperMode = devMode })
 					s.invalidate()
-				}
+				})
 			})
 
-			section(c, s.tr("应用更新", "App updates"))
-			setRow(c, "updates", s.tr("原地自动更新", "In-place updates"), s.updateSummaryText(), func() {
+			section(s.tr("应用更新", "App updates"))
+			setRow("updates", s.tr("原地自动更新", "In-place updates"), s.updateSummaryText(), func() {
 				switch s.upd.status {
 				case updChecking, updDownloading:
-					fine(c, s.tr("检查中…", "Working…"))
+					fine(s.tr("检查中…", "Working…"))
 				case updAvailable:
-					if btnEl(c, s.tr("安装 v"+s.upd.version, "Install v"+s.upd.version), btnPrimary, true).Clicked() {
+					btnEl(s.tr("安装 v"+s.upd.version, "Install v"+s.upd.version), btnPrimary, true).Key("upd-install").OnClick(func() {
 						s.installUpdate()
-					}
+					})
 				case updReady:
-					if btnEl(c, s.tr("重启以完成更新 →", "Restart to Update →"), btnPrimary, true).Clicked() {
+					btnEl(s.tr("重启以完成更新 →", "Restart to Update →"), btnPrimary, true).Key("upd-relaunch").OnClick(func() {
 						s.relaunchForUpdate()
-					}
+					})
 				default:
-					if mini(c, "upd-chk", s.tr("检查更新", "Check")) {
+					mini("upd-chk", s.tr("检查更新", "Check")).OnClick(func() {
 						s.checkUpdates(true)
-					}
+					})
 				}
 			})
-			ui.Row(c).Gap(8).Padding(12, 0, 4, 0).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Padding(12, 0, 4, 0), style.Align(style.Center)).Children(func() {
 				rtLabel := "Pi " + piVersion
 				if strings.HasPrefix(piVersion, "pi-go") {
 					rtLabel = piVersion
 				}
-				fine(c, s.tr("Agent Lite · 你的个人数据保留在本机，仅对话内容会发送给 DeepSeek。", "Agent Lite · "+rtLabel+" · your data stays on this Mac, except what you send to DeepSeek.")).Grow(1)
-				if btnEl(c, s.tr("退出", "Quit"), btnGhost, true).Clicked() {
+				fine(s.tr("Agent Lite · 你的个人数据保留在本机，仅对话内容会发送给 DeepSeek。", "Agent Lite · "+rtLabel+" · your data stays on this Mac, except what you send to DeepSeek.")).Style(style.Grow(1))
+				btnEl(s.tr("退出", "Quit"), btnGhost, true).Key("set-quit").OnClick(func() {
 					mygo.App.Quit()
-				}
+				})
 			})
+		})
 		})
 	})
 }
@@ -429,7 +480,7 @@ type pendingToast struct {
 
 // drainToasts shows queued toasts in whichever window is building: in a
 // card, the card's own toast; elsewhere, a hint at the bottom.
-func (s *Shell) drainToasts(c *ui.Context) {
+func (s *Shell) drainToasts() {
 	if len(s.toasts) == 0 {
 		return
 	}

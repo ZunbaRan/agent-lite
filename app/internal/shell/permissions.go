@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
@@ -63,7 +64,7 @@ func (s *Shell) permissionItems() []permItem {
 
 // permissionsBody renders the interactive macOS permission authorization UI
 // (used both inside the standalone builtin:permissions card and inline in chat).
-func (s *Shell) permissionsBody(c *ui.Context, inline bool, onDone func()) {
+func (s *Shell) permissionsBody(inline bool, onDone func()) {
 	items := s.permissionItems()
 	granted := 0
 	for _, it := range items {
@@ -73,81 +74,80 @@ func (s *Shell) permissionsBody(c *ui.Context, inline bool, onDone func()) {
 	}
 	iris := theme.Seed(theme.SeedIris)
 
-	ui.Column(c.Key("perm-root")).Gap(10).Children(func() {
+	ui.Column().Key("perm-root").Style(style.Gap(10)).Children(func() {
 		// Hero strip
-		ui.Row(c.Key("perm-hero")).Padding(10, 12).Gap(10).Radius(16).Background(iris.Container).AlignItems(ui.Center).Children(func() {
-			kit.CloverIcon(c, "perm-ico", iris, lucide.ShieldCheck(), 30)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, s.tr(
+		ui.Row().Key("perm-hero").Style(style.Padding(10, 12), style.Gap(10), style.Radius(16), style.Background(iris.Container), style.Align(style.Center)).Children(func() {
+			kit.CloverIcon("perm-ico", iris, lucide.ShieldCheck(), 30)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(s.tr(
 					fmt.Sprintf("解锁 Mac 桌面感知与控制（%d/3）", granted),
 					fmt.Sprintf("Unlock Mac Desktop Control (%d/3)", granted),
-				)).Font(theme.Display).FontSize(13.5).FontWeight(800).TextColor(iris.OnContainer).SingleLine()
-				ui.Text(c, s.tr(
+				)).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.TextColor(iris.OnContainer), style.SingleLine(true))
+				ui.Text(s.tr(
 					"所有权限仅在本机运行生效；授权后立刻为你分析当前工作与本机磁盘",
 					"All permissions stay strictly local; unlock live workspace & disk analysis",
-				)).FontSize(11).TextColor(iris.OnContainer).Opacity(0.84)
+				)).Style(style.FontSize(11), style.TextColor(iris.OnContainer), style.Opacity(0.84))
 			})
 		})
 
 		for _, it := range items {
 			it := it
-			ui.Row(c.Key("pr-"+it.key)).Padding(10, 12).Gap(10).Radius(14).Background(theme.Paper2).
-				Border(1, theme.Line).AlignItems(ui.Center).Children(func() {
+			ui.Row().Key("pr-"+it.key).Style(style.Padding(10, 12), style.Gap(10), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.Align(style.Center)).Children(func() {
 				icBg, icFg := theme.WaitBg, theme.WaitFg
 				if it.granted {
 					icBg, icFg = theme.OkBg, theme.OkFg
 				}
-				ui.Box(c).Size(30, 30).Radius(10).Background(icBg).Shrink(0).Children(func() {
-					ui.Icon(c, it.icon).FontSize(15).TextColor(icFg).Margin(ui.Auto)
+				ui.Box().Style(style.Width(30), style.Height(30), style.Radius(10), style.Background(icBg), style.NoShrink(true)).Children(func() {
+					ui.Icon(it.icon).Style(style.FontSize(15), style.TextColor(icFg), style.Margin(style.AutoMargin))
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, it.title).Font(theme.Display).FontSize(13).FontWeight(750).TextColor(theme.Ink).SingleLine()
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(it.title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.SingleLine(true))
 						if it.granted {
-							statusPill(c, s.tr("已授权", "Granted"), theme.OkBg, theme.OkFg)
+							statusPill(s.tr("已授权", "Granted"), theme.OkBg, theme.OkFg)
 						} else {
-							statusPill(c, s.tr("未授权", "Needed"), theme.WaitBg, theme.WaitFg)
+							statusPill(s.tr("未授权", "Needed"), theme.WaitBg, theme.WaitFg)
 						}
 					})
-					ui.Text(c, it.desc).FontSize(11).TextColor(theme.Ink3)
+					ui.Text(it.desc).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 				})
 				if !it.granted {
-					if btnEl(c.Key("go-"+it.key), s.tr("前往授权", "Grant"), btnPrimary, true).Clicked() {
+					btnEl(s.tr("前往授权", "Grant"), btnPrimary, true).Key("grant-" + it.key).OnClick(func() {
 						macos.OpenPrivacyPane(it.key)
-					}
+					})
 				}
 			})
 		}
 
-		ui.Row(c.Key("perm-foot")).Gap(8).AlignItems(ui.Center).Children(func() {
-			if btnEl(c.Key("perm-refresh"), s.tr("刷新状态", "Refresh"), btnGhost, true).Clicked() {
+		ui.Row().Key("perm-foot").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			btnEl(s.tr("刷新状态", "Refresh"), btnGhost, true).Key("perm-refresh").OnClick(func() {
 				s.invalidate()
-			}
-			ui.Spacer(c)
+			})
+			ui.Spacer()
 			cta := s.tr("稍后再说，先体验 →", "Continue for now →")
 			if granted == 3 {
 				cta = s.tr("已全部授权，开始感知桌面 →", "All granted, start →")
 			} else if granted > 0 {
 				cta = s.tr("先按当前权限开始体验 →", "Continue with granted →")
 			}
-			if btnEl(c.Key("perm-go"), cta, btnPrimary, true).Clicked() {
+			btnEl(cta, btnPrimary, true).Key("perm-cta").OnClick(func() {
 				s.settings.update(func(x *Settings) { x.PermPromptSeen = true })
 				if onDone != nil {
 					onDone()
 				}
 				s.triggerContextAwareGreeting()
-			}
+			})
 		})
 		if inline {
-			fine(c, s.tr("提示：系统设置勾选后，如未立即生效可点「刷新状态」。", "Tip: click Refresh after toggling permissions in macOS System Settings."))
+			fine(s.tr("提示：系统设置勾选后，如未立即生效可点「刷新状态」。", "Tip: click Refresh after toggling permissions in macOS System Settings."))
 		}
 	})
 }
 
-func (f *fragment) permissionsView(c *ui.Context) {
+func (f *fragment) permissionsView() {
 	s := f.s
-	ui.Scroll(c.Key("perm-scroll")).Grow(1).Children(func() {
-		s.permissionsBody(c, false, func() {
+	ui.ScrollView().Key("perm-scroll").Style(style.Grow(1)).Children(func() {
+		s.permissionsBody(false, func() {
 			s.closeFragment(f, "user")
 		})
 	})
@@ -383,178 +383,189 @@ func normalizeSettingKey(raw string) string {
 
 // singleSettingView renders a focused one-item floating setting micro-card
 // containing ONLY the requested setting control (no 15-row clutter).
-func (f *fragment) singleSettingView(c *ui.Context) {
+func (f *fragment) singleSettingView() {
 	s := f.s
 	st := s.settings.get()
 	key := normalizeSettingKey(f.params["key"])
 
 	if key == "permissions" {
-		f.permissionsView(c)
+		f.permissionsView()
 		return
 	}
 
-	ui.Column(c.Key("ss-" + key)).Gap(10).Children(func() {
+	ui.Column().Key("ss-" + key).Style(style.Gap(10)).Children(func() {
 		switch key {
 		case "model":
 			model := 0
 			if strings.Contains(st.Model, "pro") {
 				model = 1
 			}
-			setRow(c, "ss-model", s.tr("模型", "Model"), st.Model, func() {
-				if v, ok := seg(c, "model", model, "Flash", "Pro"); ok {
+			setRow("ss-model", s.tr("模型", "Model"), st.Model, func() {
+				seg("model", model, func(v int) {
 					m := Models[v]
 					s.settings.update(func(x *Settings) { x.Model = m })
 					go s.backend.SetModel(m, "")
-				}
+					s.invalidate()
+				}, "Flash", "Pro")
 			})
 		case "thinking":
 			think := slices.Index(Thinkings, st.Thinking)
-			setRow(c, "ss-thinking", s.tr("思考深度", "Thinking"), s.tr("默认低 · 关闭响应最快", "Default Low · Off is fastest"), func() {
-				if v, ok := seg(c, "thinking", think, s.tr("关闭", "Off"), s.tr("低", "Low"), s.tr("中", "Mid"), s.tr("高", "High")); ok {
+			setRow("ss-thinking", s.tr("思考深度", "Thinking"), s.tr("默认低 · 关闭响应最快", "Default Low · Off is fastest"), func() {
+				seg("thinking", think, func(v int) {
 					t := Thinkings[v]
 					s.settings.update(func(x *Settings) { x.Thinking = t })
 					go s.backend.SetModel("", t)
-				}
+					s.invalidate()
+				}, s.tr("关闭", "Off"), s.tr("低", "Low"), s.tr("中", "Mid"), s.tr("高", "High"))
 			})
 		case "theme":
 			skinIdx := max(0, slices.Index(theme.Skins, st.Theme))
-			setRow(c, "ss-theme", s.tr("外观主题", "Theme"), s.tr("暖纸、深墨或毛玻璃风格", "Warm Paper, Dark Ink, or Frosted Glass"), func() {
-				if v, ok := seg(c, "theme", skinIdx, s.tr("暖纸", "Paper"), s.tr("深墨", "Dark"), s.tr("毛玻璃", "Glass")); ok {
+			setRow("ss-theme", s.tr("外观主题", "Theme"), s.tr("暖纸、深墨或毛玻璃风格", "Warm Paper, Dark Ink, or Frosted Glass"), func() {
+				seg("theme", skinIdx, func(v int) {
 					sk := theme.Skins[v]
 					s.settings.update(func(x *Settings) { x.Theme = sk })
 					theme.SetSkin(sk)
 					s.invalidate()
-				}
+				}, s.tr("暖纸", "Paper"), s.tr("深墨", "Dark"), s.tr("毛玻璃", "Glass"))
 			})
 		case "language":
 			langIdx := 0
 			if st.Language == LangEN {
 				langIdx = 1
 			}
-			setRow(c, "ss-lang", s.tr("语言 / Language", "Language / 语言"), s.tr("界面与新会话默认语言", "UI and new-session reply language"), func() {
-				if v, ok := seg(c, "lang", langIdx, "中文", "English"); ok {
+			setRow("ss-lang", s.tr("语言 / Language", "Language / 语言"), s.tr("界面与新会话默认语言", "UI and new-session reply language"), func() {
+				seg("lang", langIdx, func(v int) {
 					s.setLanguage(Languages[v])
-				}
+				}, "中文", "English")
 			})
 		case "mode":
 			mode := 0
 			if st.Mode == ModeLite {
 				mode = 1
 			}
-			setRow(c, "ss-mode", s.tr("默认展开方式", "Mode"), s.tr("点击悬浮球或菜单栏时打开", "What the ball and tray open"), func() {
-				if v, ok := seg(c, "mode", mode, s.tr("面板", "Panel"), s.tr("轻量", "Lite")); ok {
+			setRow("ss-mode", s.tr("默认展开方式", "Mode"), s.tr("点击悬浮球或菜单栏时打开", "What the ball and tray open"), func() {
+				seg("mode", mode, func(v int) {
 					s.setMode(v == 1)
-				}
+				}, s.tr("面板", "Panel"), s.tr("轻量", "Lite"))
 			})
 		case "smart_suggest":
-			v := st.smartSuggestEnabled()
-			setRow(c, "ss-sug", s.tr("智能建议与补全", "Smart suggestions"), s.tr("对话后推荐下一步 & Tab 补全", "Next-step prompts & Tab ghost completion"), func() {
-				if sw(c, "ss-sug", s.tr("智能建议与补全", "Smart suggestions"), &v) {
-					val := v
+			setRow("ss-sug", s.tr("智能建议与补全", "Smart suggestions"), s.tr("对话后推荐下一步 & Tab 补全", "Next-step prompts & Tab ghost completion"), func() {
+				sw("ss-sug", s.tr("智能建议与补全", "Smart suggestions"), st.smartSuggestEnabled(), func(val bool) {
 					s.settings.update(func(x *Settings) { x.SmartSuggest = &val })
 					if !val {
 						s.clearSmartSuggestions(true)
 					}
-				}
+					s.invalidate()
+				})
 			})
 		case "cards_layer":
 			layer := 0
 			if st.CardsLayer == "floating" {
 				layer = 1
 			}
-			setRow(c, "ss-layer", s.tr("卡片层级", "Cards layer"), s.tr("贴在桌面底层或始终悬浮置顶", "Under apps or always floating"), func() {
-				if v, ok := seg(c, "layer", layer, s.tr("贴桌面", "Bottom"), s.tr("置顶悬浮", "Floating")); ok {
+			setRow("ss-layer", s.tr("卡片层级", "Cards layer"), s.tr("贴在桌面底层或始终悬浮置顶", "Under apps or always floating"), func() {
+				seg("layer", layer, func(v int) {
 					s.settings.update(func(x *Settings) { x.CardsLayer = map[int]string{0: "bottom", 1: "floating"}[v] })
 					s.relayer()
 					s.arrange()
-				}
+					s.invalidate()
+				}, s.tr("贴桌面", "Bottom"), s.tr("置顶悬浮", "Floating"))
 			})
 		case "card_motion":
 			motionIdx := max(0, slices.Index(CardMotions, st.CardMotion))
-			setRow(c, "ss-motion", s.tr("卡片出现特效", "Card entrance"), s.tr("点击即时重放当前卡片动效", "Click any style to preview live"), func() {
-				if v, ok := seg(c, "motion", motionIdx,
+			setRow("ss-motion", s.tr("卡片出现特效", "Card entrance"), s.tr("点击即时重放当前卡片动效", "Click any style to preview live"), func() {
+				seg("motion", motionIdx, func(v int) {
+					s.setCardMotion(CardMotions[v])
+				},
 					s.tr("3D翻折", "Hinge"),
 					s.tr("反折", "Fold"),
 					s.tr("渐入", "Fade"),
 					s.tr("弹跳", "Pop"),
 					s.tr("侧滑", "Glide"),
-				); ok {
-					s.setCardMotion(CardMotions[v])
-				}
+				)
 			})
 		case "make_room":
-			v := st.MakeRoom
-			setRow(c, "ss-room", s.tr("自动避让其他窗口", "Make room around my apps"), s.tr("桌面卡片自动让出正在使用的应用", "Cards move out of active app windows"), func() {
-				if sw(c, "ss-room", s.tr("自动避让其他窗口", "Make room"), &v) {
+			setRow("ss-room", s.tr("自动避让其他窗口", "Make room around my apps"), s.tr("桌面卡片自动让出正在使用的应用", "Cards move out of active app windows"), func() {
+				sw("ss-room", s.tr("自动避让其他窗口", "Make room"), st.MakeRoom, func(v bool) {
 					s.settings.update(func(x *Settings) { x.MakeRoom = v })
 					s.arrange()
-				}
+					s.invalidate()
+				})
 			})
 		case "ball":
-			v := st.Ball
-			setRow(c, "ss-ball", s.tr("桌面悬浮球", "Floating ball"), s.tr("在屏幕角落显示常驻悬浮球", "Show floating orb on desktop"), func() {
-				if sw(c, "ss-ball", s.tr("桌面悬浮球", "Floating ball"), &v) {
+			setRow("ss-ball", s.tr("桌面悬浮球", "Floating ball"), s.tr("在屏幕角落显示常驻悬浮球", "Show floating orb on desktop"), func() {
+				sw("ss-ball", s.tr("桌面悬浮球", "Floating ball"), st.Ball, func(v bool) {
 					s.setBall(v)
-				}
+				})
 			})
 		case "clip_pause":
-			paused := st.clipPaused(s.data.Now())
-			setRow(c, "ss-clip", s.tr("暂停记录剪贴板", "Pause clipboard history"), s.tr("暂停期间复制内容不会入库", "Copies are not saved while paused"), func() {
-				if sw(c, "ss-clip", s.tr("暂停记录剪贴板", "Pause history"), &paused) {
+			setRow("ss-clip", s.tr("暂停记录剪贴板", "Pause clipboard history"), s.tr("暂停期间复制内容不会入库", "Copies are not saved while paused"), func() {
+				sw("ss-clip", s.tr("暂停记录剪贴板", "Pause history"), st.clipPaused(s.data.Now()), func(paused bool) {
 					s.setClipPaused(paused, 0)
-				}
+				})
 			})
 		case "dev_mode":
-			v := st.DeveloperMode
-			setRow(c, "ss-dev", s.tr("开发者模式", "Developer mode"), s.tr("显示执行轨迹、缓存命中率与底层状态", "Show trace, cache hit rate, and diagnostics"), func() {
-				if sw(c, "ss-dev", s.tr("开发者模式", "Developer mode"), &v) {
+			setRow("ss-dev", s.tr("开发者模式", "Developer mode"), s.tr("显示执行轨迹、缓存命中率与底层状态", "Show trace, cache hit rate, and diagnostics"), func() {
+				sw("ss-dev", s.tr("开发者模式", "Developer mode"), st.DeveloperMode, func(v bool) {
 					s.settings.update(func(x *Settings) { x.DeveloperMode = v })
 					s.invalidate()
-				}
+				})
 			})
 		case "today_brief":
-			v := st.TodayBrief
-			setRow(c, "ss-brief", s.tr("晨间简报", "Morning brief"), s.tr("每天早上首次打开时展示今日概览", "Opens Today on first morning launch"), func() {
-				if sw(c, "ss-brief", s.tr("晨间简报", "Morning brief"), &v) {
+			setRow("ss-brief", s.tr("晨间简报", "Morning brief"), s.tr("每天早上首次打开时展示今日概览", "Opens Today on first morning launch"), func() {
+				sw("ss-brief", s.tr("晨间简报", "Morning brief"), st.TodayBrief, func(v bool) {
 					s.settings.update(func(x *Settings) { x.TodayBrief = v })
-				}
+					s.invalidate()
+				})
 			})
 		case "today_review":
-			v := st.TodayReview
-			setRow(c, "ss-review", s.tr("晚间回顾", "Evening review"), s.tr("每天 18:00 后提示收尾当天事项", "Offers evening wrap-up after 6 pm"), func() {
-				if sw(c, "ss-review", s.tr("晚间回顾", "Evening review"), &v) {
+			setRow("ss-review", s.tr("晚间回顾", "Evening review"), s.tr("每天 18:00 后提示收尾当天事项", "Offers evening wrap-up after 6 pm"), func() {
+				sw("ss-review", s.tr("晚间回顾", "Evening review"), st.TodayReview, func(v bool) {
 					s.settings.update(func(x *Settings) { x.TodayReview = v })
-				}
+					s.invalidate()
+				})
 			})
 		case "api_key":
-			ui.Column(c).Gap(6).Children(func() {
-				fine(c, s.tr("保存位置：~/.agent_lite/setting.json（明文）", "Stored in ~/.agent_lite/setting.json"))
-				ui.Row(c.Key("ss-keyrow")).Gap(6).Children(func() {
-					in := field(ui.TextInput(c, &f.keyDraft).Password().Placeholder("sk-…").Label("DeepSeek API key")).Grow(1)
-					if (btnEl(c, s.tr("保存", "Save"), btnPrimary, true).Disabled(strings.TrimSpace(f.keyDraft) == "").Clicked() || in.Submitted()) && s.onKey != nil && strings.TrimSpace(f.keyDraft) != "" {
-						if err := s.onKey(strings.TrimSpace(f.keyDraft)); err != nil {
-							f.keyMsg = err.Error()
-						} else {
-							f.keyMsg = s.tr("已保存并重启助理。", "Saved and restarted.")
-							s.SetupDone(true, false)
-						}
-						f.keyDraft = ""
+			ui.Column().Style(style.Gap(6)).Children(func() {
+				fine(s.tr("保存位置：~/.agent_lite/setting.json（明文）", "Stored in ~/.agent_lite/setting.json"))
+				keySig := s.strSig(f.inst+":keyDraft", &f.keyDraft)
+				saveKey := func() {
+					v := strings.TrimSpace(keySig.Peek())
+					if s.onKey == nil || v == "" {
+						return
 					}
+					if err := s.onKey(v); err != nil {
+						f.keyMsg = err.Error()
+					} else {
+						f.keyMsg = s.tr("已保存并重启助理。", "Saved and restarted.")
+						s.SetupDone(true, false)
+					}
+					s.setStr(f.inst+":keyDraft", &f.keyDraft, "")
+					s.invalidate()
+				}
+				ui.Row().Key("ss-keyrow").Style(style.Gap(6)).Children(func() {
+					s.bindInput(f.inst+":keyDraft", &f.keyDraft, nil).
+						Password(true).Placeholder("sk-…").OnSubmit(saveKey).
+						Label("DeepSeek API key").
+						Style(fieldStyle(), style.Grow(1))
+					btnEl(s.tr("保存", "Save"), btnPrimary, true).Key("ss-key-save").
+						Disabled(func() bool { return strings.TrimSpace(keySig.Get()) == "" }).
+						OnClick(saveKey)
 				})
 				if f.keyMsg != "" {
-					fine(c, f.keyMsg)
+					fine(f.keyMsg)
 				}
 			})
 		default:
-			fine(c, s.tr("未指定具体设置项，点击下方打开完整偏好设置。", "Open full Settings below to configure this option."))
+			fine(s.tr("未指定具体设置项，点击下方打开完整偏好设置。", "Open full Settings below to configure this option."))
 		}
 
-		ui.Row(c.Key("ss-foot")).AlignItems(ui.Center).Children(func() {
-			fine(c, s.tr("~/.agent_lite/setting.json", "~/.agent_lite/setting.json")).Grow(1).SingleLine()
-			if mini(c, "ss-all", s.tr("全部设置 →", "All settings →")) {
+		ui.Row().Key("ss-foot").Style(style.Align(style.Center)).Children(func() {
+			fine(s.tr("~/.agent_lite/setting.json", "~/.agent_lite/setting.json")).Style(style.Grow(1), style.SingleLine(true))
+			mini("ss-all", s.tr("全部设置 →", "All settings →")).OnClick(func() {
 				s.openFragment("builtin:settings", nil, "user")
 				s.closeFragment(f, "user")
-			}
+			})
 		})
 	})
 }

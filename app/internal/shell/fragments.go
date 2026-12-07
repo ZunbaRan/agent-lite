@@ -32,19 +32,19 @@ type fragment struct {
 	err    string
 
 	// layout (cards.go)
-	z        int     // focus order: higher is in front
-	rot      float32 // tilt degrees in Stack mode (0 outside Stack)
-	placed   *rect   // the frame we gave the window last
+	z             int       // focus order: higher is in front
+	rot           float32   // tilt degrees in Stack mode (0 outside Stack)
+	placed        *rect     // the frame we gave the window last
 	moving        bool      // true while setFrame is moving the window programmatically
 	animGen       uint64    // cancels superseded window glide animations
 	dragGen       uint64    // debounces post-drag settle after native window dragging ends
 	draggedAt     time.Time // latest user window drag event (suppresses auto-fit resize mid-drag)
 	dragFromStack bool      // true when drag began from compacted Stack mode
-	home     *rect // where it was before it went to the shelf
-	stowed   bool  // the user stowed it: a pill on the shelf
-	autoStow bool  // no room for it: a pill until there is
-	fresh    bool  // the agent opened or changed it while stowed
-	inBoard  string // Paradigm A: non-empty while merged into this Blueprint Board's single GPU surface
+	home          *rect     // where it was before it went to the shelf
+	stowed        bool      // the user stowed it: a pill on the shelf
+	autoStow      bool      // no room for it: a pill until there is
+	fresh         bool      // the agent opened or changed it while stowed
+	inBoard       string    // Paradigm A: non-empty while merged into this Blueprint Board's single GPU surface
 
 	shelfIdx   int     // its place on the shelf, for the sweep
 	wasShelved bool    // shelved at the last layout
@@ -55,39 +55,38 @@ type fragment struct {
 	autoFitH   int     // last auto-fitted height applied to the OS window (prevents resize loops)
 
 	// the agent and the user on the card (agentfx.go, cardframe.go)
-	hovered    bool
-	typedAt    time.Time
-	rowPos     map[string]ui.Rect
-	ptrShown   bool
-	resizing   bool
-	resizeGen  uint64
-	resizeW    float64
-	resizeH    float64
-	toast      *cardToastState
-	loose      *rect // By group: dragged out of its pile, it stays here
-	copied     string
-	replacing  bool // Settings: replacing the API key
+	hovered   bool
+	typedAt   time.Time
+	rowPos    map[string]ui.Rect
+	ptrShown  bool
+	resizing  bool
+	resizeGen uint64
+	resizeW   float64
+	resizeH   float64
+	toast     *cardToastState
+	loose     *rect // By group: dragged out of its pile, it stays here
+	copied    string
+	replacing bool // Settings: replacing the API key
 
 	// view state
-	draft        string
-	query        string
-	filter       int
-	selected     string // drill-down item
-	list         ui.ListState
-	fields       map[string]string // snippet placeholders being filled
-	filling      string            // snippet ID being filled
-	editing      string            // snippet ID being edited ("new" for a new one)
-	editT        string
-	editX        string
+	draft         string
+	query         string
+	filter        int
+	selected      string // drill-down item
+	fields        map[string]string // snippet placeholders being filled
+	filling       string            // snippet ID being filled
+	editing       string            // snippet ID being edited ("new" for a new one)
+	editT         string
+	editX         string
 	confirmClear  bool
 	previewClipID string // Clipboard: image clip ID currently expanded for inline preview
 	keyDraft      string
-	keyMsg       string
-	excludeDraft string
-	mcpTarget    string
-	mcpExposure  int
-	l2Drafts     map[string]string // quick-add input drafts for L2 declarative cards
-	pinnedCard   *card.Card        // non-nil when this card was pinned from chat
+	keyMsg        string
+	excludeDraft  string
+	mcpTarget     string
+	mcpExposure   int
+	l2Drafts      map[string]string // quick-add input drafts for L2 declarative cards
+	pinnedCard    *card.Card        // non-nil when this card was pinned from chat
 }
 
 type fragments struct {
@@ -95,34 +94,34 @@ type fragments struct {
 	open []*fragment
 	n    int
 
-	z          int  // the last focus order given out
-	allStowed  bool // everything went to the shelf: new agent cards go there too
-	shelfTop    int
-	work        rect // the work area of the last layout
+	z              int  // the last focus order given out
+	allStowed      bool // everything went to the shelf: new agent cards go there too
+	shelfTop       int
+	work           rect // the work area of the last layout
 	dockW          int
-	dockOpen       bool       // expanded control bar vs compact circular dot
-	dockClosing    bool       // playing collapse animation back into the dot
-	dockMoving     bool       // true while placeDock moves/resizes the dock programmatically
-	dockDragging   bool       // true while the user holds & drags the collapsed dot
-	dockDragMoved  bool       // true once pointer moved past the click/drag threshold
-	dockDragCursor mygo.Point // screen cursor at press down
-	dockDragWin    mygo.Point // dock window origin at press down
-	dockDragGen    uint64     // latest async SetPosition generation during drag
-	dockDraggedAt  time.Time  // suppresses accidental Clicked() right after a drag
-	dockOriginX    float32    // TransformOrigin X fraction toward the dot's anchor
-	dockGen        uint64     // cancels superseded collapse timers
-	dockRun        uint64     // bidirectional Keyframes run for dock expand/collapse
-	apps       []rect                // other apps' windows the cards avoid (layer.go)
-	appNames   []string              // their apps, for the hint
-	tops          map[string]mygo.Point // By group: each pile's top-left; other modes: deckHandleKey top-left
-	pileAt        map[string]mygo.Point // By group: where the user dragged a pile
-	mode          string                // the arrangement of the last layout
-	pileW         map[string]int        // pile labels' widths
-	pileKey       map[string]string     // last rendered signature per handle (triggers unclipped re-measure)
-	pileExpanded  string                // key of handle currently expanded into the full toolbar ("" = all compact)
-	pileExpandRun uint64                // animation run counter for handle expand/collapse
-	pileMoving    bool                  // we move a pile label, not the user
-	pilePlaced    map[string]rect       // last programmatic bounds per handle (guards async OnMove feedback)
+	dockOpen       bool                  // expanded control bar vs compact circular dot
+	dockClosing    bool                  // playing collapse animation back into the dot
+	dockMoving     bool                  // true while placeDock moves/resizes the dock programmatically
+	dockDragging   bool                  // true while the user holds & drags the collapsed dot
+	dockDragMoved  bool                  // true once pointer moved past the click/drag threshold
+	dockDragCursor mygo.Point            // screen cursor at press down
+	dockDragWin    mygo.Point            // dock window origin at press down
+	dockDragGen    uint64                // latest async SetPosition generation during drag
+	dockDraggedAt  time.Time             // suppresses accidental Clicked() right after a drag
+	dockOriginX    float32               // TransformOrigin X fraction toward the dot's anchor
+	dockGen        uint64                // cancels superseded collapse timers
+	dockRun        uint64                // bidirectional Keyframes run for dock expand/collapse
+	apps           []rect                // other apps' windows the cards avoid (layer.go)
+	appNames       []string              // their apps, for the hint
+	tops           map[string]mygo.Point // By group: each pile's top-left; other modes: deckHandleKey top-left
+	pileAt         map[string]mygo.Point // By group: where the user dragged a pile
+	mode           string                // the arrangement of the last layout
+	pileW          map[string]int        // pile labels' widths
+	pileKey        map[string]string     // last rendered signature per handle (triggers unclipped re-measure)
+	pileExpanded   string                // key of handle currently expanded into the full toolbar ("" = all compact)
+	pileExpandRun  uint64                // animation run counter for handle expand/collapse
+	pileMoving     bool                  // we move a pile label, not the user
+	pilePlaced     map[string]rect       // last programmatic bounds per handle (guards async OnMove feedback)
 }
 
 func (fs *fragments) byInst(inst string) *fragment {
@@ -162,9 +161,7 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 		switch {
 		case (f.stowed || f.autoStow) && by == "agent":
 			f.fresh = true
-			if f.win != nil {
-				f.win.Invalidate()
-			}
+			s.invalidate()
 		case f.stowed || f.autoStow:
 			s.restoreCard(f)
 		default:
@@ -273,6 +270,8 @@ func (f *fragment) setParams(p map[string]string) {
 	}
 	if q, ok := p["query"]; ok {
 		f.query = q
+		f.s.setStr(f.inst+":q", &f.query, q)
+		f.s.setStr(f.inst+":search", &f.query, q)
 	}
 	switch f.id {
 	case "todo:list":

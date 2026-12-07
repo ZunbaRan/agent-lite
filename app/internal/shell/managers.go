@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/apps"
@@ -26,7 +27,7 @@ func (s *Shell) reloadAgentAsync(msg string) {
 
 // ---------- 1. MCP Servers Manager (builtin:mcp) ----------
 
-func (f *fragment) mcpManagerView(c *ui.Context) {
+func (f *fragment) mcpManagerView() {
 	s := f.s
 	servers, err := s.mcpStore.List()
 	if err != nil {
@@ -34,111 +35,125 @@ func (f *fragment) mcpManagerView(c *ui.Context) {
 	}
 	toolCount := len(mcpserver.Tools())
 
-	ui.Row(c.Key("top")).Gap(6).AlignItems(ui.Center).Children(func() {
-		fine(c, fmt.Sprintf("%d servers · %d built-in tools", len(servers), toolCount)).Grow(1)
-		if mini(c, "reload", "Reload") {
+	ui.Row().Key("top").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		fine(fmt.Sprintf("%d servers · %d built-in tools", len(servers), toolCount)).Style(style.Grow(1))
+		mini("reload", "Reload").OnClick(func() {
 			s.reloadAgentAsync("Reloading MCP servers…")
-		}
+		})
 		addLbl := "+ Add"
 		if f.editing == "new" {
 			addLbl = "Cancel"
 		}
-		if mini(c, "add", addLbl) {
+		mini("add", addLbl).OnClick(func() {
 			if f.editing == "new" {
 				f.editing, f.err = "", ""
 			} else {
-				f.editing, f.editT, f.mcpTarget, f.mcpExposure, f.err = "new", "", "", 1, ""
+				f.editing, f.mcpExposure, f.err = "new", 1, ""
+				s.setStr(f.inst+":name", &f.editT, "")
+				s.setStr(f.inst+":target", &f.mcpTarget, "")
 			}
-		}
+			s.invalidate()
+		})
 	})
 
 	if f.err != "" {
-		ui.Text(c.Key("err"), f.err).FontSize(11.5).FontWeight(600).TextColor(theme.TomatoD)
+		ui.Text(f.err).Key("err").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
 	}
 
 	if f.editing == "new" {
-		ui.Column(c.Key("addform")).Gap(7).Padding(10).Radius(14).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-			lab(c, "Add external MCP server")
-			f.input(c, "name", &f.editT, "Name, e.g. github or linear", "Server name")
-			f.input(c, "target", &f.mcpTarget, "https://… or command, e.g. npx -y @mcp/server", "URL or command")
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				fine(c, "Exposure").Grow(1)
-				if v, ok := seg(c, "exp", f.mcpExposure, "Direct", "Code", "Defer"); ok {
+		nameSig := s.strSig(f.inst+":name", &f.editT)
+		targetSig := s.strSig(f.inst+":target", &f.mcpTarget)
+		ui.Column().Key("addform").Style(style.Gap(7), style.Padding(10), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+			lab("Add external MCP server")
+			f.input("name", &f.editT, "Name, e.g. github or linear", "Server name")
+			f.input("target", &f.mcpTarget, "https://… or command, e.g. npx -y @mcp/server", "URL or command")
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				fine("Exposure").Style(style.Grow(1))
+				seg("exp", f.mcpExposure, func(v int) {
 					f.mcpExposure = v
-				}
+					s.invalidate()
+				}, "Direct", "Code", "Defer")
 			})
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-				if btnEl(c, "Save server", btnPrimary, true).Disabled(strings.TrimSpace(f.editT) == "" || strings.TrimSpace(f.mcpTarget) == "").Clicked() {
-					srv := buildMCPServer(f.editT, f.mcpTarget, f.mcpExposure)
+			ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+				btnEl("Save server", btnPrimary, true).Disabled(func() bool {
+					return strings.TrimSpace(nameSig.Get()) == "" || strings.TrimSpace(targetSig.Get()) == ""
+				}).OnClick(func() {
+					srv := buildMCPServer(nameSig.Peek(), targetSig.Peek(), f.mcpExposure)
 					if err := s.mcpStore.Upsert(srv); err != nil {
 						f.err = err.Error()
+						s.invalidate()
 					} else {
-						f.editing, f.editT, f.mcpTarget, f.err = "", "", "", ""
+						f.editing, f.err = "", ""
+						s.setStr(f.inst+":name", &f.editT, "")
+						s.setStr(f.inst+":target", &f.mcpTarget, "")
 						s.reloadAgentAsync("Saved MCP server " + srv.Name)
 					}
-				}
+				})
 			})
 		})
 	}
 
-	ui.Scroll(c.Key("list")).Grow(1).Children(func() {
-		ui.Column(c).Gap(8).Children(func() {
+	ui.ScrollView().Key("list").Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(8)).Children(func() {
 			for _, srv := range servers {
 				srv := srv
 				enabled := srv.IsEnabled()
-				ui.Column(c.Key(srv.Name)).Gap(7).Padding(11).Radius(15).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Column().Key(srv.Name).Style(style.Gap(7), style.Padding(11), style.Radius(15), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						dotCol := theme.Mint
 						if !enabled {
 							dotCol = theme.Ink3
 						}
-						ui.Box(c).Size(8, 8).Radius(4).Background(dotCol)
-						ui.Text(c, srv.Name).Font(theme.Display).FontSize(14.5).FontWeight(800).Grow(1).SingleLine()
+						ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(dotCol))
+						ui.Text(srv.Name).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
 						if srv.Builtin {
-							statusPill(c, "Built-in", theme.OkBg, theme.OkFg)
+							statusPill("Built-in", theme.OkBg, theme.OkFg)
 						} else {
-							if sw(c, "en-"+srv.Name, "Enable "+srv.Name, &enabled) {
-								if err := s.mcpStore.SetEnabled(srv.Name, enabled); err != nil {
+							sw("en-"+srv.Name, "Enable "+srv.Name, enabled, func(next bool) {
+								if err := s.mcpStore.SetEnabled(srv.Name, next); err != nil {
 									f.err = err.Error()
+									s.invalidate()
 								} else {
 									s.reloadAgentAsync("Updated " + srv.Name)
 								}
-							}
+							})
 						}
 					})
-					ui.Text(c, srv.TransportSummary()).Font(mono).FontSize(11).TextColor(theme.Ink3).SingleLine()
+					ui.Text(srv.TransportSummary()).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
 					if srv.Description != "" {
-						ui.Text(c, srv.Description).FontSize(12).TextColor(theme.Ink2)
+						ui.Text(srv.Description).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 					}
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						if srv.Builtin {
-							statusPill(c, fmt.Sprintf("%d tools · direct", toolCount), theme.RunBg, theme.RunFg)
-							ui.Spacer(c)
-							if mini(c, "tools", "Tools →") {
+							statusPill(fmt.Sprintf("%d tools · direct", toolCount), theme.RunBg, theme.RunFg)
+							ui.Spacer()
+							mini("tools", "Tools →").OnClick(func() {
 								s.openFragment("builtin:tools", nil, "user")
-							}
+							})
 						} else {
 							expIdx := max(0, slices.Index(sysmgr.Exposures, srv.EffectiveExposure()))
-							if v, ok := seg(c, "exp-"+srv.Name, expIdx, "Direct", "Code", "Defer", "Hide"); ok {
+							seg("exp-"+srv.Name, expIdx, func(v int) {
 								if err := s.mcpStore.SetExposure(srv.Name, sysmgr.Exposures[v]); err != nil {
 									f.err = err.Error()
+									s.invalidate()
 								} else {
 									s.reloadAgentAsync("Set " + srv.Name + " → " + sysmgr.Exposures[v])
 								}
-							}
-							ui.Spacer(c)
-							if iconButton(c, "del-"+srv.Name, "Delete "+srv.Name, "✕") {
+							}, "Direct", "Code", "Defer", "Hide")
+							ui.Spacer()
+							iconButton("del-"+srv.Name, "Delete "+srv.Name, "✕").OnClick(func() {
 								if err := s.mcpStore.Delete(srv.Name); err != nil {
 									f.err = err.Error()
+									s.invalidate()
 								} else {
 									s.reloadAgentAsync("Removed MCP server " + srv.Name)
 								}
-							}
+							})
 						}
 					})
 				})
 			}
-			fine(c, "External servers are stored in pi-agent/mcp.json and connect through pi-go automatically.").Padding(4, 2)
+			fine("External servers are stored in pi-agent/mcp.json and connect through pi-go automatically.").Style(style.Padding(4, 2))
 		})
 	})
 }
@@ -173,7 +188,7 @@ func buildMCPServer(name, target string, expIdx int) sysmgr.MCPServer {
 
 // ---------- 2. Skills Manager (builtin:skills) ----------
 
-func (f *fragment) skillsManagerView(c *ui.Context) {
+func (f *fragment) skillsManagerView() {
 	s := f.s
 	skills, err := s.skStore.List()
 	if err != nil {
@@ -193,116 +208,135 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 		}
 		readOnly := cur != nil && cur.Builtin
 
-		ui.Row(c.Key("edtop")).Gap(8).AlignItems(ui.Center).Children(func() {
-			if mini(c, "back", "← Back") {
+		ui.Row().Key("edtop").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			mini("back", "← Back").OnClick(func() {
 				f.editing, f.err = "", ""
-			}
+				s.invalidate()
+			})
 			title := "New skill"
 			if cur != nil {
 				title = cur.Name
 			}
-			ui.Text(c, title).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
+			ui.Text(title).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
 			if cur != nil && !cur.Builtin {
-				if iconButton(c, "delsk", "Delete skill", "✕") {
+				iconButton("delsk", "Delete skill", "✕").OnClick(func() {
 					if err := s.skStore.Delete(cur.ID); err != nil {
 						f.err = err.Error()
+						s.invalidate()
 					} else {
 						f.editing, f.err = "", ""
 						s.reloadAgentAsync("Deleted skill " + cur.Name)
 					}
-				}
+				})
 			}
 		})
 		if f.err != "" {
-			ui.Text(c.Key("err"), f.err).FontSize(11.5).FontWeight(600).TextColor(theme.TomatoD)
+			ui.Text(f.err).Key("err").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
 		}
 		if readOnly {
-			ui.Scroll(c.Key("ro")).Grow(1).Children(func() {
-				ui.Column(c).Gap(8).Padding(10).Radius(13).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-					statusPill(c, "Built-in · always active", theme.OkBg, theme.OkFg).AlignSelf(ui.Start)
-					ui.Text(c, cur.Content).Font(mono).FontSize(11.5).LineHeight(1.5).Selectable()
+			ui.ScrollView().Key("ro").Style(style.Grow(1)).Children(func() {
+				ui.Column().Style(style.Gap(8), style.Padding(10), style.Radius(13), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					statusPill("Built-in · always active", theme.OkBg, theme.OkFg).Style(style.AlignSelf(style.Start))
+					ui.Text(cur.Content).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.5)).Selectable()
 				})
 			})
 			return
 		}
+		idSig := s.strSig(f.inst+":skid", &f.editT)
+		bodySig := s.strSig(f.inst+":skbody", &f.editX)
 		if isNew {
-			f.input(c, "skid", &f.editT, "Skill name, e.g. weekly-report", "Skill name")
+			f.input("skid", &f.editT, "Skill name, e.g. weekly-report", "Skill name")
 		}
-		ui.Column(c.Key("body")).Grow(1).Gap(6).Children(func() {
-			field(ui.TextArea(c.Key("skbody"), &f.editX).Placeholder("Write instructions in Markdown (SKILL.md)…").Label("Skill instructions")).Grow(1)
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-				id := f.editing
-				if isNew {
-					id = f.editT
-				}
-				if btnEl(c, "Save skill", btnPrimary, true).Disabled(strings.TrimSpace(id) == "" || strings.TrimSpace(f.editX) == "").Clicked() {
-					saved, err := s.skStore.Save(id, f.editX)
+		ui.Column().Key("body").Style(style.Grow(1), style.Gap(6)).Children(func() {
+			field(s.bindArea(f.inst+":skbody", &f.editX, nil).Placeholder("Write instructions in Markdown (SKILL.md)…").Key("skbody").Label("Skill instructions")).Style(style.Grow(1))
+			ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+				btnEl("Save skill", btnPrimary, true).Disabled(func() bool {
+					id := f.editing
+					if isNew {
+						id = idSig.Get()
+					}
+					return strings.TrimSpace(id) == "" || strings.TrimSpace(bodySig.Get()) == ""
+				}).OnClick(func() {
+					id := f.editing
+					if isNew {
+						id = idSig.Peek()
+					}
+					saved, err := s.skStore.Save(id, bodySig.Peek())
 					if err != nil {
 						f.err = err.Error()
+						s.invalidate()
 					} else {
-						f.editing, f.editT, f.editX, f.err = "", "", "", ""
+						f.editing, f.err = "", ""
+						s.setStr(f.inst+":skid", &f.editT, "")
+						s.setStr(f.inst+":skbody", &f.editX, "")
 						s.reloadAgentAsync("Saved skill " + saved.Name)
 					}
-				}
+				})
 			})
 		})
 		return
 	}
 
 	// List view
-	ui.Row(c.Key("top")).Gap(6).AlignItems(ui.Center).Children(func() {
-		fine(c, fmt.Sprintf(s.tr("%d 项技能 · 按需渐进加载", "%d skills · progressive via skill_read"), len(skills))).Grow(1)
-		if mini(c, "new", s.tr("+ 新建", "+ New")) {
-			f.editing, f.editT, f.editX, f.err = "new", "", "# My Skill\n\n- ", ""
-		}
+	ui.Row().Key("top").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		fine(fmt.Sprintf(s.tr("%d 项技能 · 按需渐进加载", "%d skills · progressive via skill_read"), len(skills))).Style(style.Grow(1))
+		mini("new", s.tr("+ 新建", "+ New")).OnClick(func() {
+			f.editing, f.err = "new", ""
+			s.setStr(f.inst+":skid", &f.editT, "")
+			s.setStr(f.inst+":skbody", &f.editX, "# My Skill\n\n- ")
+			s.invalidate()
+		})
 	})
 	if f.err != "" {
-		ui.Text(c.Key("err"), f.err).FontSize(11.5).FontWeight(600).TextColor(theme.TomatoD)
+		ui.Text(f.err).Key("err").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
 	}
 
-	ui.Scroll(c.Key("list")).Grow(1).Children(func() {
-		ui.Column(c).Gap(8).Children(func() {
+	ui.ScrollView().Key("list").Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(8)).Children(func() {
 			for _, sk := range skills {
 				sk := sk
 				enabled := !slices.Contains(st.DisabledSkills, sk.ID)
 				skName, skDesc := s.skillDisplay(sk.ID, sk.Name, sk.Description)
-				ui.Column(c.Key(sk.ID)).Gap(6).Padding(11).Radius(15).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, skName).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
+				ui.Column().Key(sk.ID).Style(style.Gap(6), style.Padding(11), style.Radius(15), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Text(skName).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
 						if sk.Builtin {
-							statusPill(c, s.tr("内置", "Built-in"), theme.OkBg, theme.OkFg)
+							statusPill(s.tr("内置", "Built-in"), theme.OkBg, theme.OkFg)
 						} else {
-							statusPill(c, s.tr("自定义", "User"), theme.RunBg, theme.RunFg)
-							if sw(c, "sk-"+sk.ID, "Enable "+sk.Name, &enabled) {
+							statusPill(s.tr("自定义", "User"), theme.RunBg, theme.RunFg)
+							sw("sk-"+sk.ID, "Enable "+sk.Name, enabled, func(next bool) {
 								s.settings.update(func(x *Settings) {
 									x.DisabledSkills = slices.DeleteFunc(x.DisabledSkills, func(v string) bool { return v == sk.ID })
-									if !enabled {
+									if !next {
 										x.DisabledSkills = append(x.DisabledSkills, sk.ID)
 									}
 								})
 								s.reloadAgentAsync("Updated skill " + sk.Name)
-							}
+							})
 						}
 					})
-					ui.Text(c, skDesc).FontSize(12).TextColor(theme.Ink2)
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(skDesc).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						if s.settings.get().DeveloperMode {
-							ui.Text(c, sk.ID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
+							ui.Text(sk.ID).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
 						} else {
-							ui.Spacer(c)
+							ui.Spacer()
 						}
 						btnLbl := s.tr("编辑", "Edit")
 						if sk.Builtin {
 							btnLbl = s.tr("查看", "View")
 						}
-						if mini(c, "ed-"+sk.ID, btnLbl) {
-							f.editing, f.editT, f.editX, f.err = sk.ID, sk.Name, sk.Content, ""
-						}
+						mini("ed-"+sk.ID, btnLbl).OnClick(func() {
+							f.editing, f.err = sk.ID, ""
+							s.setStr(f.inst+":skid", &f.editT, sk.Name)
+							s.setStr(f.inst+":skbody", &f.editX, sk.Content)
+							s.invalidate()
+						})
 					})
 				})
 			}
 			if s.settings.get().DeveloperMode {
-				fine(c, "User skills live in pi-agent/skills/<id>/SKILL.md and reload on save.").Padding(4, 2)
+				fine("User skills live in pi-agent/skills/<id>/SKILL.md and reload on save.").Style(style.Padding(4, 2))
 			}
 		})
 	})
@@ -310,161 +344,173 @@ func (f *fragment) skillsManagerView(c *ui.Context) {
 
 // ---------- 3. Apps & Plugins Manager (builtin:apps) ----------
 
-func (f *fragment) appsManagerView(c *ui.Context) {
+func (f *fragment) appsManagerView() {
 	s := f.s
 	st := s.settings.get()
 	all := s.plugins.All()
 
-	ui.Row(c.Key("atop")).Gap(6).AlignItems(ui.Center).Children(func() {
-		fine(c, s.tr(fmt.Sprintf("%d 个桌面应用", len(all)), fmt.Sprintf("%d desktop apps", len(all)))).Grow(1)
-		if mini(c, "rescan", s.tr("刷新", "Refresh")) {
+	ui.Row().Key("atop").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		fine(s.tr(fmt.Sprintf("%d 个桌面应用", len(all)), fmt.Sprintf("%d desktop apps", len(all)))).Style(style.Grow(1))
+		mini("rescan", s.tr("刷新", "Refresh")).OnClick(func() {
 			s.plugins.Reload()
 			s.reloadAgentAsync(s.tr("已重新扫描应用", "Rescanned apps"))
-		}
+		})
 	})
 	tealSeed := theme.Seed(theme.SeedTeal)
-	tabsSeed(c, "apptabs", tealSeed, &f.filter, s.tr("全部", "All"), s.tr("个人", "Personal"), s.tr("系统", "System"), s.tr("自定义", "Custom"))
-	f.input(c, "appq", &f.query, s.tr("搜索应用（支持中英文）", "Search apps"), s.tr("搜索应用", "Search apps"))
+	tabsSeed("apptabs", tealSeed, f.filter, func(idx int) {
+		f.filter = idx
+		s.invalidate()
+	}, s.tr("全部", "All"), s.tr("个人", "Personal"), s.tr("系统", "System"), s.tr("自定义", "Custom"))
+	qSig := s.strSig(f.inst+":appq", &f.query)
+	f.input("appq", &f.query, s.tr("搜索应用（支持中英文）", "Search apps"), s.tr("搜索应用", "Search apps"))
 
-	ui.Scroll(c.Key("list")).Grow(1).Children(func() {
-		ui.Column(c).Gap(8).Children(func() {
-			shown := 0
-			for _, p := range all {
-				p := p
-				m := p.Manifest
-				if f.filter == 1 && m.Category != plugin.CategoryPersonal {
-					continue
-				}
-				if f.filter == 2 && m.Category != plugin.CategorySystem {
-					continue
-				}
-				if f.filter == 3 && m.Category != plugin.CategoryCustom {
-					continue
-				}
-				appName, appDesc := s.appDisplay(p)
-				if strings.TrimSpace(f.query) != "" {
-					hay := m.ID + " " + m.Name + " " + m.Description + " " + appName + " " + appDesc + " " + appMatchAliases(m.PrimaryView, m.Name)
-					if !apps.Matches(hay, f.query) {
+	ui.ScrollView().Key("list").Style(style.Grow(1)).Children(func() {
+		ui.Dynamic(func() {
+			q := qSig.Get()
+			if q == "" && f.query != "" {
+				q = f.query
+			}
+			ui.Column().Style(style.Gap(8)).Children(func() {
+				shown := 0
+				for _, p := range all {
+					p := p
+					m := p.Manifest
+					if f.filter == 1 && m.Category != plugin.CategoryPersonal {
 						continue
 					}
-				}
-				shown++
-				viewID := m.PrimaryView
-				isOpen := s.frags.byID(viewID) != nil
-				disabled := slices.Contains(st.DisabledApps, viewID)
-				expanded := f.selected == m.ID
-				appSeed := theme.Seed(m.Tone)
-				if m.Tone == "" {
-					appSeed = theme.Seed(m.PrimaryView)
-				}
-
-				var capLabels []string
-				for _, cp := range s.reg.All() {
-					if cp.ID == viewID || (cp.App == m.ID && m.Category != plugin.CategorySystem) {
-						capLabels = append(capLabels, cp.Label)
+					if f.filter == 2 && m.Category != plugin.CategorySystem {
+						continue
 					}
-				}
+					if f.filter == 3 && m.Category != plugin.CategoryCustom {
+						continue
+					}
+					appName, appDesc := s.appDisplay(p)
+					if strings.TrimSpace(q) != "" {
+						hay := m.ID + " " + m.Name + " " + m.Description + " " + appName + " " + appDesc + " " + appMatchAliases(m.PrimaryView, m.Name)
+						if !apps.Matches(hay, q) {
+							continue
+						}
+					}
+					shown++
+					viewID := m.PrimaryView
+					isOpen := s.frags.byID(viewID) != nil
+					disabled := slices.Contains(st.DisabledApps, viewID)
+					expanded := f.selected == m.ID
+					appSeed := theme.Seed(m.Tone)
+					if m.Tone == "" {
+						appSeed = theme.Seed(m.PrimaryView)
+					}
 
-				ui.Column(c.Key(m.ID)).Gap(6).Padding(11).Radius(16).Background(theme.Paper2).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						// V6 Option B rule: card stays locked to Teal/neutral; only the 26px App Clover shows target App Seed + Lucide icon.
-						kit.CloverIcon(c, "cl-"+m.ID, appSeed, s.appIcon(m.ID), 26)
-						ui.Text(c, appName).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).SingleLine()
-						if !p.Builtin {
-							kit.SeedPill(c, s.tr("自定义", "Custom"), tealSeed)
+					var capLabels []string
+					for _, cp := range s.reg.All() {
+						if cp.ID == viewID || (cp.App == m.ID && m.Category != plugin.CategorySystem) {
+							capLabels = append(capLabels, cp.Label)
 						}
-						if isOpen {
-							statusPill(c, s.tr("已打开", "Running"), theme.OkBg, theme.OkFg)
-						}
-						openLbl := s.tr("打开", "Open")
-						if isOpen {
-							openLbl = s.tr("切换", "Focus")
-						}
-						if mini(c, "open-"+m.ID, openLbl) {
-							s.openFragment(viewID, nil, "user")
-						}
-					})
-					ui.Text(c, appDesc).FontSize(12).TextColor(theme.Ink2)
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						if st.DeveloperMode {
-							ui.Text(c, viewID).Font(mono).FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
-						} else {
-							ui.Spacer(c)
-						}
-						if len(capLabels) > 0 {
-							lbl := s.tr(fmt.Sprintf("%d 项功能 ▾", len(capLabels)), fmt.Sprintf("%d abilities ▾", len(capLabels)))
-							if expanded {
-								lbl = s.tr("收起 ▴", "Hide ▴")
+					}
+
+					ui.Column().Key(m.ID).Style(style.Gap(6), style.Padding(11), style.Radius(16), style.Background(theme.Paper2)).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							// V6 Option B rule: card stays locked to Teal/neutral; only the 26px App Clover shows target App Seed + Lucide icon.
+							kit.CloverIcon("cl-"+m.ID, appSeed, s.appIcon(m.ID), 26)
+							ui.Text(appName).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
+							if !p.Builtin {
+								kit.SeedPill(s.tr("自定义", "Custom"), tealSeed)
 							}
-							if mini(c, "det-"+m.ID, lbl) {
+							if isOpen {
+								statusPill(s.tr("已打开", "Running"), theme.OkBg, theme.OkFg)
+							}
+							openLbl := s.tr("打开", "Open")
+							if isOpen {
+								openLbl = s.tr("切换", "Focus")
+							}
+							mini("open-"+m.ID, openLbl).OnClick(func() {
+								s.openFragment(viewID, nil, "user")
+							})
+						})
+						ui.Text(appDesc).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							if st.DeveloperMode {
+								ui.Text(viewID).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
+							} else {
+								ui.Spacer()
+							}
+							if len(capLabels) > 0 {
+								lbl := s.tr(fmt.Sprintf("%d 项功能 ▾", len(capLabels)), fmt.Sprintf("%d abilities ▾", len(capLabels)))
 								if expanded {
-									f.selected = ""
-								} else {
-									f.selected = m.ID
+									lbl = s.tr("收起 ▴", "Hide ▴")
 								}
-							}
-						}
-					})
-					if expanded {
-						ui.Column(c.Key("exp")).Gap(5).Padding(8, 0, 2, 0).Children(func() {
-							ui.Box(c).Height(1).Background(theme.Line)
-							for i, cl := range capLabels {
-								ui.Row(c.Key(i)).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Box(c).Size(5, 5).Radius(2.5).Background(tealSeed.Primary)
-									ui.Text(c, cl).FontSize(11.5).TextColor(theme.Ink2)
-								})
-							}
-							if m.Category != plugin.CategorySystem {
-								enabled := !disabled
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-									fine(c, "Show in suggestions").Grow(1)
-									if sw(c, "app-"+m.ID, "Enable "+m.Name, &enabled) {
-										s.settings.update(func(x *Settings) {
-											x.DisabledApps = slices.DeleteFunc(x.DisabledApps, func(v string) bool { return v == viewID })
-											if !enabled {
-												x.DisabledApps = append(x.DisabledApps, viewID)
-											}
-										})
+								mini("det-"+m.ID, lbl).OnClick(func() {
+									if expanded {
+										f.selected = ""
+									} else {
+										f.selected = m.ID
 									}
+									s.invalidate()
 								})
 							}
 						})
-					}
-				})
-			}
-			if shown == 0 {
-				kit.EmptyState(c, "No plugins in this category yet. Drop a plugin folder into plugins/ and click Rescan.")
-			}
+						if expanded {
+							ui.Column().Key("exp").Style(style.Gap(5), style.Padding(8, 0, 2, 0)).Children(func() {
+								ui.Box().Style(style.Height(1), style.Background(theme.Line))
+								for i, cl := range capLabels {
+									ui.Row().Key(i).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+										ui.Box().Style(style.Width(5), style.Height(5), style.Radius(2.5), style.Background(tealSeed.Primary))
+										ui.Text(cl).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+									})
+								}
+								if m.Category != plugin.CategorySystem {
+									enabled := !disabled
+									ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(4, 0, 0, 0)).Children(func() {
+										fine("Show in suggestions").Style(style.Grow(1))
+										sw("app-"+m.ID, "Enable "+m.Name, enabled, func(next bool) {
+											s.settings.update(func(x *Settings) {
+												x.DisabledApps = slices.DeleteFunc(x.DisabledApps, func(v string) bool { return v == viewID })
+												if !next {
+													x.DisabledApps = append(x.DisabledApps, viewID)
+												}
+											})
+											s.invalidate()
+										})
+									})
+								}
+							})
+						}
+					})
+				}
+				if shown == 0 {
+					kit.EmptyState("No plugins in this category yet. Drop a plugin folder into plugins/ and click Rescan.")
+				}
+			})
 		})
 	})
 }
 
 // externalPluginView renders a discovered external plugin card using pkg/kit
 // primitives (Phase 4 plugs the declarative L2 views.json engine right here).
-func (f *fragment) externalPluginView(c *ui.Context, p plugin.Plugin) {
-	if f.l2PluginView(c, p) {
+func (f *fragment) externalPluginView(p plugin.Plugin) {
+	if f.l2PluginView(p) {
 		return
 	}
 	m := p.Manifest
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(10).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				kit.Pill(c, strings.ToUpper(m.Kind), "run")
-				kit.Pill(c, m.PrimaryView, "ok")
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(10)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				kit.Pill(strings.ToUpper(m.Kind), "run")
+				kit.Pill(m.PrimaryView, "ok")
 			})
 			if m.Description != "" {
-				ui.Text(c, m.Description).FontSize(13).LineHeight(1.5)
+				ui.Text(m.Description).Style(style.FontSize(13), style.LineHeight(1.5))
 			}
 			if len(m.Collections) > 0 {
-				kit.SectionLabel(c, "Collections")
-				kit.SurfaceCard(c).Children(func() {
-					ui.Text(c, strings.Join(m.Collections, ", ")).Font(mono).FontSize(11.5)
+				kit.SectionLabel("Collections")
+				kit.SurfaceCard().Children(func() {
+					ui.Text(strings.Join(m.Collections, ", ")).Style(style.Font(mono), style.FontSize(11.5))
 				})
 			}
 			if p.SkillMD != "" {
-				kit.SectionLabel(c, "Skill Contract (skill.md)")
-				kit.SurfaceCard(c).Children(func() {
-					ui.Text(c, p.SkillMD).FontSize(12).LineHeight(1.5).TextColor(theme.Ink2)
+				kit.SectionLabel("Skill Contract (skill.md)")
+				kit.SurfaceCard().Children(func() {
+					ui.Text(p.SkillMD).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
 				})
 			}
 		})

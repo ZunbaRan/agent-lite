@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/mcpserver"
@@ -360,82 +361,86 @@ func (s *Shell) ensureBoardWindow(bp *BoardBlueprint) {
 	s.board.win.Show()
 	s.toLayer(s.board.win)
 	s.board.win.Focus()
-	s.board.win.Invalidate()
+	s.invalidate()
 }
 
 // boardView renders the assembled Blueprint Board inside a single GPU surface.
-func (s *Shell) boardView(c *ui.Context) {
-	s.runQueued()
+func (s *Shell) boardView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	bp := s.blueprintByID(s.board.activeID)
-	if bp == nil {
-		return
-	}
-	c.OnShortcut(0, ui.KeyEscape, func() { s.SplitBoard() })
+	c.Root().Style(style.Background(style.Transparent))
+	ui.Shortcut(0, ui.KeyEscape, func() { s.SplitBoard() })
 
-	pad := float32(0)
-	if s.panel != nil {
-		pad = cardPad
-	}
-
-	dockedN := 0
-	for _, sl := range bp.Slots {
-		if s.board.docked[sl.FragmentID] {
-			dockedN++
-		}
-	}
-	hydratedN := len(bp.Slots) - dockedN
-
-	var decoupled []string
-	for _, f := range s.frags.open {
-		if f.inBoard == "" {
-			decoupled = append(decoupled, f.title())
-		}
-	}
-
-	bpSeed := theme.Seed(bp.ID)
-	if len(bp.Slots) > 0 && bp.Slots[0].Tone != "" && bp.ID != "system-console" {
-		bpSeed = theme.Seed(bp.Slots[0].Tone)
-	}
-
-	ui.Box(c.Key("bwrap")).Fill().Padding(pad).Children(func() {
-		shell := ui.Column(c.Key("board")).Fill().Radius(24).Background(theme.Paper).ClipX().ClipY().
-			Border(1, theme.Line).Shadow(0, 18, 36, -12, ui.RGBA(0, 0, 0, 0.38))
-		shell.Children(func() {
-			// Clean V6 M3 Expressive board header row with Lucide Clover badge + Split back + Close ×.
-			headerIcon := s.appIcon("builtin:apps")
-			boardTitle := bp.Title
-			if bp.ID == "system-console" {
-				headerIcon = iconGear
-				boardTitle = s.tr("系统控制台", bp.Title)
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			bp := s.blueprintByID(s.board.activeID)
+			if bp == nil {
+				return
 			}
-			devMode := s.settings.get().DeveloperMode
-			ui.Row(c.Key("btop")).Padding(12, 16, 10, 16).Gap(10).AlignItems(ui.Center).
-				Background(ui.Transparent).DragWindow().Shrink(0).Children(func() {
-				kit.CloverIcon(c, "bclover", bpSeed, headerIcon, 34)
-				ui.Text(c, boardTitle).Font(theme.Display).FontSize(16).FontWeight(800).LetterSpacing(-0.25).SingleLine()
-				if devMode {
-					statusPill(c, fmt.Sprintf("1 GPU Surface · %d docked + %d hydrated", dockedN, hydratedN), theme.OkBg, theme.OkFg)
-					if len(decoupled) > 0 {
-						fine(c, fmt.Sprintf("Decoupled: %s", joinShort(decoupled, 3))).Grow(1).SingleLine()
-					} else {
-						ui.Spacer(c)
+			pad := float32(0)
+			if s.panel != nil {
+				pad = cardPad
+			}
+
+			dockedN := 0
+			for _, sl := range bp.Slots {
+				if s.board.docked[sl.FragmentID] {
+					dockedN++
+				}
+			}
+			hydratedN := len(bp.Slots) - dockedN
+
+			var decoupled []string
+			for _, f := range s.frags.open {
+				if f.inBoard == "" {
+					decoupled = append(decoupled, f.title())
+				}
+			}
+
+			bpSeed := theme.Seed(bp.ID)
+			if len(bp.Slots) > 0 && bp.Slots[0].Tone != "" && bp.ID != "system-console" {
+				bpSeed = theme.Seed(bp.Slots[0].Tone)
+			}
+
+			ui.Box().Key("bwrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
+				shell := ui.Column().Key("board").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(24), style.Background(theme.Paper), style.Overflow(style.ClipY), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 36, Spread: -12, Color: style.RGBA(0, 0, 0, 0.38)}))
+				shell.Children(func() {
+					// Clean V6 M3 Expressive board header row with Lucide Clover badge + Split back + Close ×.
+					headerIcon := s.appIcon("builtin:apps")
+					boardTitle := bp.Title
+					if bp.ID == "system-console" {
+						headerIcon = iconGear
+						boardTitle = s.tr("系统控制台", bp.Title)
 					}
-				} else {
-					ui.Spacer(c)
-				}
-				if iconBtn(c, "bclose", "Close "+bp.Title, iconClose, iconStyle{size: 30, fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 14}) {
-					s.CloseBoard()
-				}
-			})
-			ui.Box(c).Height(1).Background(theme.Line)
+					devMode := s.settings.get().DeveloperMode
+					ui.Row().Key("btop").Style(style.Padding(12, 16, 10, 16), style.Gap(10), style.Align(style.Center), style.Background(style.Transparent), style.NoShrink(true)).DragWindow().Children(func() {
+						kit.CloverIcon("bclover", bpSeed, headerIcon, 34)
+						ui.Text(boardTitle).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800), style.LetterSpacing(-0.25), style.SingleLine(true))
+						if devMode {
+							statusPill(fmt.Sprintf("1 GPU Surface · %d docked + %d hydrated", dockedN, hydratedN), theme.OkBg, theme.OkFg)
+							if len(decoupled) > 0 {
+								fine(fmt.Sprintf("Decoupled: %s", joinShort(decoupled, 3))).Style(style.Grow(1), style.SingleLine(true))
+							} else {
+								ui.Spacer()
+							}
+						} else {
+							ui.Spacer()
+						}
+						iconBtn("bclose", "Close "+bp.Title, iconClose, iconStyle{size: 30, fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 14}).OnClick(func() {
+							s.CloseBoard()
+						})
+					})
+					ui.Box().Style(style.Height(1), style.Background(theme.Line))
 
-			if bp.Layout == "console" {
-				s.boardConsoleView(c, bp, bpSeed)
-			} else {
-				s.boardBentoView(c, bp)
-			}
+					if bp.Layout == "console" {
+						s.boardConsoleView(bp, bpSeed)
+					} else {
+						s.boardBentoView(bp)
+					}
+				})
+			})
 		})
 	})
 }
@@ -443,7 +448,7 @@ func (s *Shell) boardView(c *ui.Context) {
 // boardConsoleView renders a genuine full-page console layout (Left Navigation
 // Rail + Right Full-Height Primary Stage) designed whole-page-first, where any
 // module can still be detached back out onto the desktop as a standalone card.
-func (s *Shell) boardConsoleView(c *ui.Context, bp *BoardBlueprint, _ theme.SeedPalette) {
+func (s *Shell) boardConsoleView(bp *BoardBlueprint, _ theme.SeedPalette) {
 	if len(bp.Slots) == 0 {
 		return
 	}
@@ -457,12 +462,12 @@ func (s *Shell) boardConsoleView(c *ui.Context, bp *BoardBlueprint, _ theme.Seed
 	activeSlot := bp.Slots[activeIdx]
 	activeFrag := s.board.slots[activeSlot.FragmentID]
 
-	ui.Row(c.Key("bconsole")).Grow(1).Basis(0).MinHeight(0).FillWidth().ClipX().ClipY().Children(func() {
+	ui.Row().Key("bconsole").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill), style.Overflow(style.ClipY)).Children(func() {
 		// Left Navigation Rail: pure module navigation (no noisy per-row Detach buttons).
 		devMode := s.settings.get().DeveloperMode
-		ui.Column(c.Key("brail")).Width(232).FillHeight().Background(theme.Paper2).Padding(14, 10, 12, 10).Gap(5).Shrink(0).ClipY().Children(func() {
-			ui.Box(c).Padding(0, 8, 4, 8).Children(func() {
-				lab(c, s.tr("功能模块", "Modules"))
+		ui.Column().Key("brail").Style(style.Width(232), style.Height(style.Fill), style.Background(theme.Paper2), style.Padding(14, 10, 12, 10), style.Gap(5), style.NoShrink(true), style.Overflow(style.ClipY)).Children(func() {
+			ui.Box().Style(style.Padding(0, 8, 4, 8)).Children(func() {
+				lab(s.tr("功能模块", "Modules"))
 			})
 			for _, sl := range bp.Slots {
 				sl := sl
@@ -471,126 +476,132 @@ func (s *Shell) boardConsoleView(c *ui.Context, bp *BoardBlueprint, _ theme.Seed
 				seed := theme.Seed(sl.FragmentID)
 				slTitle := s.consoleSlotLabel(sl)
 
-				row := ui.Row(c.Key("nav-" + sl.FragmentID)).Padding(9, 10).Gap(9).AlignItems(ui.Center).
-					Radius(14).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(sl.Label)
-				hov := row.Hovered()
-				switch {
-				case selected:
-					row.Background(theme.Paper).Border(1, theme.Line).Shadow(0, 4, 12, -8, ui.RGBA(0, 0, 0, 0.16))
-				case hov:
-					row.Background(theme.Paper.Alpha(0.72)).Border(1, theme.Line.Alpha(0.5))
-				default:
-					row.Border(1, ui.Transparent)
+				rowSt := style.Of(
+					style.Padding(9, 10), style.Gap(9), style.Align(style.Center),
+					style.Radius(14), style.Cursor(style.CursorPointer),
+					style.BorderWidth(1), style.BorderColor(style.Transparent),
+				)
+				if selected {
+					rowSt = style.Of(rowSt,
+						style.Background(theme.Paper), style.BorderColor(theme.Line),
+						style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -8, Color: style.RGBA(0, 0, 0, 0.16)}),
+					)
+				} else {
+					rowSt = style.Of(rowSt, style.Hover(style.Background(theme.Paper.Alpha(0.72)), style.BorderColor(theme.Line.Alpha(0.5))))
 				}
+				row := ui.Row().Key("nav-"+sl.FragmentID).Style(rowSt).Role(ui.RoleButton).Label(sl.Label)
 
-				if row.Children(func() {
+				row.Children(func() {
 					// Subtle 3px semantic left indicator on the selected module.
-					barCol := ui.Transparent
+					barCol := style.Transparent
 					if selected {
 						barCol = seed.Primary
 					}
-					ui.Box(c).Size(3, 22).Radius(2).Background(barCol).Shrink(0)
+					ui.Box().Style(style.Width(3), style.Height(22), style.Radius(2), style.Background(barCol), style.NoShrink(true))
 
 					iconBg, iconFg := seed.Container, seed.OnContainer
 					if selected {
 						iconBg, iconFg = seed.Primary, seed.OnPrimary
 					}
-					ui.Box(c).Size(28, 28).Radius(9).Background(iconBg).Shrink(0).Children(func() {
-						ui.Icon(c, s.appIcon(sl.FragmentID)).FontSize(14).TextColor(iconFg).Margin(ui.Auto)
+					ui.Box().Style(style.Width(28), style.Height(28), style.Radius(9), style.Background(iconBg), style.NoShrink(true)).Children(func() {
+						ui.Icon(s.appIcon(sl.FragmentID)).Style(style.FontSize(14), style.TextColor(iconFg), style.Margin(style.AutoMargin))
 					})
 
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							w := 650
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+							w := style.Weight(650)
 							tc := theme.Ink2
 							if selected {
 								w = 780
 								tc = theme.Ink
 							}
-							ui.Text(c, slTitle).Font(theme.Display).FontSize(13).FontWeight(w).TextColor(tc).SingleLine()
+							ui.Text(slTitle).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(w), style.TextColor(tc), style.SingleLine(true))
 							if devMode && docked {
-								ui.Box(c).Size(6, 6).Radius(3).Background(theme.OkFg).Shrink(0)
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.OkFg), style.NoShrink(true))
 							}
 						})
 						if sub := s.consoleSlotSummary(sl.FragmentID); sub != "" {
-							ui.Text(c, sub).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+							ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 						}
 					})
-				}).Clicked() {
+				}).OnClick(func() {
 					s.board.selectedID = sl.FragmentID
-				}
+					s.invalidate()
+				})
 			}
 
-			ui.Spacer(c)
+			ui.Spacer()
 
 			// Rail footer: quick jump to Background Tasks (detached utility card).
-			ui.Box(c).Height(1).Background(theme.Line).Margin(4, 6)
+			ui.Box().Style(style.Height(1), style.Background(theme.Line), style.Margin(4, 6))
 			tasksSub := s.tr("打开独立卡片", "Open standalone card")
 			if n := s.runningBGCount(); n > 0 {
 				tasksSub = s.tr(fmt.Sprintf("%d 个进行中", n), fmt.Sprintf("%d running", n))
 			}
-			tbtn := ui.Row(c.Key("nav-tasks")).Padding(8, 10).Gap(9).AlignItems(ui.Center).
-				Radius(12).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Open Background Tasks")
-			if tbtn.Hovered() {
-				tbtn.Background(theme.Paper.Alpha(0.8))
-			}
-			if tbtn.Children(func() {
-				ui.Box(c).Size(24, 24).Radius(8).Background(theme.Paper).Border(1, theme.Line).Shrink(0).Children(func() {
-					ui.Icon(c, s.appIcon("builtin:tasks")).FontSize(12).TextColor(theme.Ink2).Margin(ui.Auto)
+			tbtn := ui.Row().Key("nav-tasks").Style(
+				style.Padding(8, 10), style.Gap(9), style.Align(style.Center), style.Radius(12),
+				style.Hover(style.Background(theme.Paper.Alpha(0.8))),
+				style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label("Open Background Tasks")
+			tbtn.Children(func() {
+				ui.Box().Style(style.Width(24), style.Height(24), style.Radius(8), style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line), style.NoShrink(true)).Children(func() {
+					ui.Icon(s.appIcon("builtin:tasks")).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, s.tr("后台任务", "Background Tasks")).FontSize(12).FontWeight(650).TextColor(theme.Ink2).SingleLine()
-					ui.Text(c, tasksSub).FontSize(10).TextColor(theme.Ink3).SingleLine()
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+					ui.Text(s.tr("后台任务", "Background Tasks")).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(theme.Ink2), style.SingleLine(true))
+					ui.Text(tasksSub).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
-				ui.Text(c, "↗").FontSize(11).TextColor(theme.Ink3).Shrink(0)
-			}).Clicked() {
+				ui.Text("↗").Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
+			}).OnClick(func() {
 				s.openFragment("builtin:tasks", nil, "user")
-			}
+			})
 		})
 
-		ui.Box(c).Width(1).FillHeight().Background(theme.Line)
+		ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line))
 
 		// Right Primary Stage: full-height, generous spacing, cleanly clipped & scrollable.
-		ui.Column(c.Key("bstage")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).FillHeight().Background(theme.Paper).ClipX().ClipY().Children(func() {
+		ui.Column().Key("bstage").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MinHeight(0), style.Height(style.Fill), style.Background(theme.Paper), style.Overflow(style.ClipY)).Children(func() {
 			activeSeed := theme.Seed(activeSlot.FragmentID)
 			docked := s.board.docked[activeSlot.FragmentID]
 			devMode := s.settings.get().DeveloperMode
-			ui.Row(c.Key("shdr")).Padding(14, 22, 12, 22).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
-				kit.CloverIcon(c, "sicon-"+activeSlot.FragmentID, activeSeed, s.appIcon(activeSlot.FragmentID), 36)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, s.consoleSlotLabel(activeSlot)).Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.2).SingleLine()
+			ui.Row().Key("shdr").Style(style.Padding(14, 22, 12, 22), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				kit.CloverIcon("sicon-"+activeSlot.FragmentID, activeSeed, s.appIcon(activeSlot.FragmentID), 36)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Text(s.consoleSlotLabel(activeSlot)).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.2), style.SingleLine(true))
 						if devMode {
 							if docked {
-								statusPill(c, "Docked", theme.OkBg, theme.OkFg)
+								statusPill("Docked", theme.OkBg, theme.OkFg)
 							} else {
-								statusPill(c, "Hydrated", theme.Paper2, theme.Ink3)
+								statusPill("Hydrated", theme.Paper2, theme.Ink3)
 							}
 						}
 					})
 					if desc := s.consoleSlotDesc(activeSlot.FragmentID); desc != "" {
-						ui.Text(c, desc).FontSize(11.5).TextColor(theme.Ink3).SingleLine()
+						ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 					}
 				})
-				popBtn := ui.Box(c.Key("pop-" + activeSlot.FragmentID)).Padding(5, 11).MinHeight(28).Radius(999).
-					Background(theme.Paper2).Border(1, theme.Line).Cursor(ui.CursorPointer).Role(ui.RoleButton).
-					Label("Detach " + activeSlot.Label).Shrink(0)
-				popFg := theme.Ink2
-				if popBtn.Hovered() {
-					popBtn.Background(theme.InvBg).Border(1, theme.InvBg)
-					popFg = theme.InvFg
-				}
-				if popBtn.Children(func() {
-					ui.Text(c, s.tr("独立弹出 ↗", "Pop out ↗")).FontSize(11).FontWeight(650).TextColor(popFg).Margin(ui.Auto).SingleLine()
-				}).Clicked() {
+				popBtn := ui.Box().Key("pop-"+activeSlot.FragmentID).Group().Style(
+					style.Padding(5, 11), style.MinHeight(28), style.Radius(999),
+					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Hover(style.Background(theme.InvBg), style.BorderColor(theme.InvBg)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label("Detach " + activeSlot.Label)
+				popBtn.Children(func() {
+					ui.Text(s.tr("独立弹出 ↗", "Pop out ↗")).Style(
+						style.FontSize(11), style.FontWeight(650),
+						style.TextColor(theme.Ink2), style.GroupHover(style.TextColor(theme.InvFg)),
+						style.Margin(style.AutoMargin), style.SingleLine(true),
+					)
+				}).OnClick(func() {
 					s.DetachBoardSlot(bp.ID, activeSlot.FragmentID)
-				}
+				})
 			})
-			ui.Box(c).Height(1).Background(theme.Line)
+			ui.Box().Style(style.Height(1), style.Background(theme.Line))
 
 			if activeFrag != nil {
-				ui.Column(c.Key("sbody-"+activeSlot.FragmentID)).Grow(1).Basis(0).MinHeight(0).FillWidth().ClipX().ClipY().Padding(14, 22, 18, 22).Gap(10).Children(func() {
-					activeFrag.body(c)
+				ui.Column().Key("sbody-"+activeSlot.FragmentID).Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill), style.Overflow(style.ClipY), style.Padding(14, 22, 18, 22), style.Gap(10)).Children(func() {
+					activeFrag.body()
 				})
 			}
 		})
@@ -670,15 +681,15 @@ func (s *Shell) consoleSlotDesc(fragID string) string {
 
 // boardBentoView renders asymmetric multi-module dashboards (e.g., L2 apps)
 // with compact top summary rows and taller primary work rows.
-func (s *Shell) boardBentoView(c *ui.Context, bp *BoardBlueprint) {
+func (s *Shell) boardBentoView(bp *BoardBlueprint) {
 	maxRow := 0
 	for _, sl := range bp.Slots {
 		if sl.Row > maxRow {
 			maxRow = sl.Row
 		}
 	}
-	ui.Scroll(c.Key("bgrid")).Grow(1).Children(func() {
-		ui.Column(c).Padding(14).Gap(13).Children(func() {
+	ui.ScrollView().Key("bgrid").Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Padding(14), style.Gap(13)).Children(func() {
 			for r := 0; r <= maxRow; r++ {
 				var rowSlots []BoardSlot
 				for _, sl := range bp.Slots {
@@ -695,10 +706,10 @@ func (s *Shell) boardBentoView(c *ui.Context, bp *BoardBlueprint) {
 				} else if maxRow == 0 {
 					rowH = 540
 				}
-				ui.Row(c.Key(r)).Gap(13).Children(func() {
+				ui.Row().Key(r).Style(style.Gap(13)).Children(func() {
 					for _, sl := range rowSlots {
 						sl := sl
-						s.boardTileView(c, bp.ID, sl, rowH)
+						s.boardTileView(bp.ID, sl, rowH)
 					}
 				})
 			}
@@ -706,7 +717,7 @@ func (s *Shell) boardBentoView(c *ui.Context, bp *BoardBlueprint) {
 	})
 }
 
-func (s *Shell) boardTileView(c *ui.Context, boardID string, sl BoardSlot, tileH float32) {
+func (s *Shell) boardTileView(boardID string, sl BoardSlot, tileH float32) {
 	f := s.board.slots[sl.FragmentID]
 	if f == nil {
 		return
@@ -714,51 +725,45 @@ func (s *Shell) boardTileView(c *ui.Context, boardID string, sl BoardSlot, tileH
 	tone := theme.ToneByName(sl.Tone)
 	docked := s.board.docked[sl.FragmentID]
 
-	tile := ui.Column(c.Key(sl.FragmentID)).Grow(float32(max(1, sl.ColSpan))).Basis(0).MinWidth(0).Height(tileH).
-		Radius(18).Background(theme.Elevated).Border(1, theme.Line).ClipX().ClipY()
-	hov := tile.Hovered()
-	if hov {
-		tile.Border(1, theme.Ink3.Alpha(0.45))
-	}
+	tile := ui.Column().Key(sl.FragmentID).Group().Style(
+		style.Grow(float32(max(1, sl.ColSpan))), style.Basis(0), style.MinWidth(0), style.Height(tileH),
+		style.Radius(18), style.Background(theme.Elevated),
+		style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Hover(style.BorderColor(theme.Ink3.Alpha(0.45))),
+		style.Overflow(style.ClipY),
+	)
 
 	tile.Children(func() {
 		// 3px semantic top accent bar (replaces heavy floating colored header).
-		ui.Box(c.Key("bar")).Height(3).FillWidth().Background(tone.Fill)
+		ui.Box().Key("bar").Style(style.Height(3), style.Width(style.Fill), style.Background(tone.Fill))
 
 		// Clean single-row tile header (~38px): Lucide icon + title + origin badge + subtle Detach.
-		ui.Row(c.Key("th")).Padding(8, 12).Gap(7).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, s.appIcon(sl.FragmentID)).FontSize(13).TextColor(tone.Fill).Shrink(0)
-			ui.Text(c, sl.Label).Font(theme.Display).FontSize(13.5).FontWeight(750).SingleLine().Grow(1).MinWidth(0)
+		ui.Row().Key("th").Style(style.Padding(8, 12), style.Gap(7), style.Align(style.Center)).Children(func() {
+			ui.Icon(s.appIcon(sl.FragmentID)).Style(style.FontSize(13), style.TextColor(tone.Fill), style.NoShrink(true))
+			ui.Text(sl.Label).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			if docked {
-				statusPill(c, "Docked", theme.OkBg, theme.OkFg)
+				statusPill("Docked", theme.OkBg, theme.OkFg)
 			} else {
-				statusPill(c, "Hydrated", theme.Paper2, theme.Ink3)
+				statusPill("Hydrated", theme.Paper2, theme.Ink3)
 			}
-			det := ui.Box(c.Key("det")).Padding(2, 8).MinHeight(24).Radius(999).
-				Background(theme.Paper2).Cursor(ui.CursorPointer).Label("Detach " + sl.Label).Shrink(0)
-			if hov || det.Hovered() {
-				det.Opacity(1)
-			} else {
-				det.Opacity(0.58)
-			}
-			if det.Hovered() {
-				det.Background(theme.InvBg)
-			}
-			fg := theme.Ink2
-			if det.Hovered() {
-				fg = theme.InvFg
-			}
-			if det.Children(func() {
-				ui.Text(c, "Detach").FontSize(10.5).FontWeight(650).TextColor(fg).Margin(ui.Auto).SingleLine()
-			}).Clicked() {
+			det := ui.Box().Key("det").Style(
+				style.Padding(2, 8), style.MinHeight(24), style.Radius(999),
+				style.Background(theme.Paper2), style.Opacity(0.58),
+				style.GroupHover(style.Opacity(1)),
+				style.Hover(style.Opacity(1), style.Background(theme.InvBg)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label("Detach " + sl.Label)
+			det.Children(func() {
+				ui.Text("Detach").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin), style.SingleLine(true))
+			}).OnClick(func() {
 				s.DetachBoardSlot(boardID, sl.FragmentID)
-			}
+			})
 		})
-		ui.Box(c).Height(1).Background(theme.Line)
+		ui.Box().Style(style.Height(1), style.Background(theme.Line))
 
 		// Slot body reusing the exact same fragment view logic.
-		ui.Column(c.Key("tb")).Grow(1).MinHeight(0).Padding(10, 12, 12, 12).Gap(8).Children(func() {
-			f.body(c)
+		ui.Column().Key("tb").Style(style.Grow(1), style.MinHeight(0), style.Padding(10, 12, 12, 12), style.Gap(8)).Children(func() {
+			f.body()
 		})
 	})
 }

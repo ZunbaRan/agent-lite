@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/apps"
@@ -125,7 +126,7 @@ func (s *Shell) showPanel(source string) {
 	s.focusInput = true
 	s.panel.Show()
 	macos.SetFloatLayer(s.panel.NativeHandle())
-	s.panel.Invalidate()
+	s.invalidate()
 	if !wasOpen {
 		for i, ch := range s.chat.chips {
 			s.usage.log("chip_shown", map[string]any{"id": ch.ID, "source": "ranker", "rank": i})
@@ -216,7 +217,7 @@ func (s *Shell) hidePanelInternal(stowing bool) {
 	s.panelGen++
 	s.panelRun++
 	gen := s.panelGen
-	s.panel.Invalidate()
+	s.invalidate()
 	s.hideChipsAnimated()
 	s.updateDock()
 	go func() {
@@ -354,7 +355,7 @@ func (s *Shell) refreshBadge() {
 		}
 	}
 	if s.ball != nil {
-		s.ball.Invalidate()
+		s.invalidate()
 	}
 }
 
@@ -481,174 +482,210 @@ func (s *Shell) setBall(on bool) {
 // swells and squares off when hovered, and its dots spread; it wobbles and
 // sends out two waves when a reminder fires; a running timer draws a sun
 // ring; the badge counts what is due.
-func (s *Shell) ballView(c *ui.Context) {
+func (s *Shell) ballView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	now := s.data.Now()
-	running := s.data.Timers.Running()
-	bgRun := s.runningBGCount()
-	if len(running) > 0 {
-		c.After(time.Second)
-	}
-	ui.Box(c).Fill().Children(func() {
-		activeCookie := s.chat.running || len(running) > 0 || bgRun > 0
-		cookieSeed := theme.Seed(theme.SeedIris)
-		if !s.chat.running && bgRun == 0 && len(running) > 0 {
-			cookieSeed = theme.Seed(theme.SeedTerracotta)
-		}
-		orb := ui.Box(c.Key("orb")).Size(ballSize, ballSize).Margin(ui.Auto).
-			Label(s.tr("打开 Agent Lite · 悬停查看更多 · 拖拽移动", "Open Agent Lite. Hover for more · Drag to move")).
-			Tooltip(s.tr("点击打开 · 拖拽移动", "Click to open · Drag to move")).Cursor(ui.CursorPointer).Role(ui.RoleButton)
+	c.Root().Style(style.Background(style.Transparent))
 
-		// Pointer-captured press & drag: lets the user move the ball anywhere on
-		// screen while distinguishing drags from clicks cleanly.
-		_, _, held := orb.Dragged()
-		if held && s.ball != nil && s.panel != nil {
-			p := mygo.Screen.CursorScreenPoint()
-			if !s.ballDragging {
-				x, y := s.ball.Position()
-				s.ballDragging = true
-				s.ballDragMoved = false
-				s.ballDragCursor = p
-				s.ballDragWin = mygo.Point{X: x, Y: y}
-				s.ballActiveAt = time.Now()
-				s.ballDimmed = false
-				s.ballHoverSince = time.Time{}
-				s.hidePetals()
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		// Tick once a second while a timer is running so the sun ring advances.
+		var cancelTimer func()
+		ui.Effect(func() {
+			_ = s.revSig().Get()
+			if cancelTimer != nil {
+				cancelTimer()
+				cancelTimer = nil
 			}
-			ddx := p.X - s.ballDragCursor.X
-			ddy := p.Y - s.ballDragCursor.Y
-			if ddx*ddx+ddy*ddy >= 16 {
-				s.ballDragMoved = true
-				s.ballDraggedAt = time.Now()
-				nx, ny := s.ballDragWin.X+ddx, s.ballDragWin.Y+ddy
-				s.ballDragGen++
-				gen := s.ballDragGen
-				go mygo.RunOnMain(func() {
-					if s.ball == nil || s.ballDragGen != gen || s.quitting {
+			if s.data != nil && len(s.data.Timers.Running()) > 0 {
+				cancelTimer = c.After(time.Second, func() { s.invalidate() })
+			}
+		})
+		ui.OnCleanup(func() {
+			if cancelTimer != nil {
+				cancelTimer()
+			}
+		})
+
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			now := s.data.Now()
+			running := s.data.Timers.Running()
+			bgRun := s.runningBGCount()
+			activeCookie := s.chat.running || len(running) > 0 || bgRun > 0
+			cookieSeed := theme.Seed(theme.SeedIris)
+			if !s.chat.running && bgRun == 0 && len(running) > 0 {
+				cookieSeed = theme.Seed(theme.SeedTerracotta)
+			}
+			hov := s.ballIn
+			held := s.ballDragging
+			r := float32(ballSize) / 2
+			if hov && !held {
+				r = ballSize * 0.4
+			}
+			targetOp := float32(1.0)
+			if s.ballDimmed && !hov && !held && !activeCookie {
+				targetOp = 0.38
+			}
+
+			orbSt := style.Of(
+				style.Width(ballSize), style.Height(ballSize),
+				style.Margin(style.AutoMargin), style.Cursor(style.CursorPointer),
+				style.Origin(0.5, 0.5),
+				style.Opacity(targetOp),
+				style.Hover(style.Scale(1.1), style.Radius(ballSize*0.4)),
+				style.Pressed(style.Scale(0.9)),
+				ui.Animate(&ui.Transition{Pose: true, Opacity: true, Radius: true, Colors: true, Animation: curve(curveSpring, 550)}),
+			)
+			if activeCookie {
+				orbSt = style.Of(orbSt, style.Background(style.Transparent))
+			} else {
+				orbSt = style.Of(orbSt,
+					style.Radius(r),
+					style.Background(theme.Ink),
+					style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.08)),
+					style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 30, Spread: -12, Color: style.RGBA(0, 0, 0, 0.9)}),
+				)
+			}
+			if len(running) > 0 {
+				p := float32(running[0].Progress(now))
+				orbSt = style.Of(orbSt,
+					style.BorderWidth(3),
+					ui.BorderGradient(ui.ConicGradient{Stops: []ui.GradientStop{
+						{Color: theme.Sun, At: 0}, {Color: theme.Sun, At: p},
+						{Color: style.RGBA(255, 255, 255, 0.14), At: p}, {Color: style.RGBA(255, 255, 255, 0.14), At: 1},
+					}}),
+				)
+			}
+
+			orb := ui.Box().Key("orb").Style(orbSt).
+				Label(s.tr("打开 Agent Lite · 悬停查看更多 · 拖拽移动", "Open Agent Lite. Hover for more · Drag to move")).
+				Tooltip(s.tr("点击打开 · 拖拽移动", "Click to open · Drag to move")).
+				Role(ui.RoleButton)
+
+			// Pointer-captured press & drag: lets the user move the ball anywhere on
+			// screen while distinguishing drags from clicks cleanly.
+			orb.OnPointer(func(ev ui.PointerEvent) {
+				switch ev.Kind {
+				case ui.PointerPress:
+					s.ballClickAt = time.Now()
+					s.ballActiveAt = time.Now()
+					s.ballDimmed = false
+					s.ballHoverSince = time.Time{}
+					if s.ball != nil && s.panel != nil {
+						p := mygo.Screen.CursorScreenPoint()
+						x, y := s.ball.Position()
+						s.ballDragging = true
+						s.ballDragMoved = false
+						s.ballDragCursor = p
+						s.ballDragWin = mygo.Point{X: x, Y: y}
+						s.hidePetals()
+					}
+				case ui.PointerMove:
+					if !s.ballDragging || s.ball == nil || s.panel == nil {
 						return
 					}
-					primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
-					if !macos.MoveWindow(s.ball.NativeHandle(), nx, ny, ballWin, primaryH) {
-						s.ball.SetPosition(nx, ny)
+					p := mygo.Screen.CursorScreenPoint()
+					ddx := p.X - s.ballDragCursor.X
+					ddy := p.Y - s.ballDragCursor.Y
+					if ddx*ddx+ddy*ddy >= 16 {
+						s.ballDragMoved = true
+						s.ballDraggedAt = time.Now()
+						nx, ny := s.ballDragWin.X+ddx, s.ballDragWin.Y+ddy
+						s.ballDragGen++
+						gen := s.ballDragGen
+						go mygo.RunOnMain(func() {
+							if s.ball == nil || s.ballDragGen != gen || s.quitting {
+								return
+							}
+							primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
+							if !macos.MoveWindow(s.ball.NativeHandle(), nx, ny, ballWin, primaryH) {
+								s.ball.SetPosition(nx, ny)
+							}
+							bx, by := nx+ballPad, ny+ballPad
+							if cur := s.settings.get().BallPos; cur == nil || cur.X != bx || cur.Y != by {
+								s.settings.update(func(st *Settings) { st.BallPos = &Point{bx, by} })
+							}
+							if s.liteVisible() {
+								s.placeLite()
+							}
+						})
 					}
-					bx, by := nx+ballPad, ny+ballPad
-					if cur := s.settings.get().BallPos; cur == nil || cur.X != bx || cur.Y != by {
-						s.settings.update(func(st *Settings) { st.BallPos = &Point{bx, by} })
+				case ui.PointerRelease, ui.PointerCancel:
+					if s.ballDragging {
+						moved := s.ballDragMoved
+						s.ballDragging = false
+						s.ballDragMoved = false
+						s.ballActiveAt = time.Now()
+						if moved {
+							s.ballDraggedAt = time.Now()
+						}
 					}
-					if s.liteVisible() {
-						s.placeLite()
-					}
-				})
-			}
-			c.After(16 * time.Millisecond)
-		} else if s.ballDragging {
-			moved := s.ballDragMoved
-			s.ballDragging = false
-			s.ballDragMoved = false
-			s.ballActiveAt = time.Now()
-			if moved {
-				s.ballDraggedAt = time.Now()
-			}
-		}
-
-		if activeCookie {
-			angle := math.Mod(float64(now.UnixMilli())/8000.0, 1.0) * 2 * math.Pi
-			orb.Background(ui.Transparent).Draw(func(p *ui.Painter, r ui.Rect) {
-				cx, cy := r.X+r.W/2, r.Y+r.H/2
-				rad := min(r.W, r.H) / 2
-				p.FillPath(kit.SoftBlossomPath(cx, cy+3, rad, angle), cookieSeed.Primary.Alpha(0.30))
-				p.FillPath(kit.SoftBlossomPath(cx, cy, rad, angle), cookieSeed.Primary)
-			})
-			c.After(33 * time.Millisecond)
-		} else {
-			orb.Background(theme.Ink).Border(1, ui.RGBA(255, 255, 255, 0.08)).Shadow(0, 18, 30, -12, ui.RGBA(0, 0, 0, 0.9))
-		}
-		hov := s.ballIn || orb.Hovered()
-		if orb.Pressed() || held {
-			// Mouse down means the user intends to click/drag the ball:
-			// suppress any hover petal popup immediately and keep it fully opaque.
-			s.ballClickAt = time.Now()
-			s.ballActiveAt = time.Now()
-			s.ballDimmed = false
-			s.ballHoverSince = time.Time{}
-		}
-		r := float32(ballSize) / 2
-		if hov && !held {
-			r = ballSize * 0.4
-		}
-		if !activeCookie {
-			orb.Radius(orb.AnimateTo("r", r, curve(curveSpring, 550)))
-		}
-		pose := ui.Pose{}
-		switch {
-		case held || orb.Pressed():
-			pose = ui.Pose{Scale: 0.9}
-		case hov:
-			pose = ui.Pose{Scale: 1.1}
-		}
-		orb.TransformOrigin(0.5, 0.5).AnimatePose(pose, curve(curveSpring, 550))
-		// Fade softly to semi-transparent after 2s of inactivity.
-		targetOp := float32(1.0)
-		if s.ballDimmed && !hov && !held && !activeCookie {
-			targetOp = 0.38
-		}
-		orb.Opacity(orb.AnimateTo("idleOp", targetOp, curve(curveOut, 420)))
-		// wobble: a squash and stretch when a reminder fires.
-		run := s.pulseRun
-		sx := orb.Keyframes("wobx", []ui.Keyframe{{Value: 1}, {At: 180 * time.Millisecond, Value: 1.25}, {At: 360 * time.Millisecond, Value: 0.85}, {At: 540 * time.Millisecond, Value: 1.08}, {At: 900 * time.Millisecond, Value: 1, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
-		sy := orb.Keyframes("woby", []ui.Keyframe{{Value: 1}, {At: 180 * time.Millisecond, Value: 0.8}, {At: 360 * time.Millisecond, Value: 1.15}, {At: 540 * time.Millisecond, Value: 0.95}, {At: 900 * time.Millisecond, Value: 1, Ease: curveSpring}}, ui.KeyframeOptions{Run: run})
-		orb.Scale(sx, sy)
-		if len(running) > 0 {
-			p := float32(running[0].Progress(now))
-			orb.Border(3, ui.Color{}).BorderConicGradient(ui.ConicGradient{Stops: []ui.GradientStop{
-				{Color: theme.Sun, At: 0}, {Color: theme.Sun, At: p}, {Color: ui.RGBA(255, 255, 255, 0.14), At: p}, {Color: ui.RGBA(255, 255, 255, 0.14), At: 1}}})
-		}
-		if orb.Children(func() {
-			if run > 0 {
-				for i, col := range []ui.Color{theme.Blue, theme.Mint} {
-					w := ui.Box(c.Key(fmt.Sprint("wave", i))).Absolute().Left(0).Top(0).Size(ballSize, ballSize).Radius(ballSize/2).Border(3, col).PassThrough()
-					opts := ui.KeyframeOptions{Run: run, Delay: time.Duration(i) * 250 * time.Millisecond}
-					k := w.Keyframes("wave", []ui.Keyframe{{Value: 1}, {At: 1400 * time.Millisecond, Value: 2.4, Ease: curveOut}}, opts)
-					o := w.Keyframes("waveo", []ui.Keyframe{{Value: 0.9}, {At: 1400 * time.Millisecond, Value: 0, Ease: curveOut}}, opts)
-					w.Scale(k, k).Opacity(o)
 				}
-			}
-			gap := float32(3)
-			if hov {
-				gap = 7
-			}
-			ui.Box(c.Key("mark")).Margin(ui.Auto).Children(func() {
-				theme.MarkGap(c, 8, orb.AnimateTo("gap", gap, curve(curveSpring, 400)), s.chat.running || bgRun > 0, now)
 			})
-			if bgRun > 0 {
-				iris := theme.Seed(theme.SeedIris)
-				bgb := ui.Box(c.Key("bgbadge")).Absolute().Top(-3).Left(-3).MinWidth(22).Height(22).Radius(11).Padding(0, 6).
-					Background(iris.Primary).Border(3, ui.Hex("#1D1B22")).Tooltip(fmt.Sprintf("%d background task(s) running", bgRun))
-				s.enter(c, bgb, fmt.Sprint("b:bg:", bgRun), posePopIn, ui.Pose{}, curve(curveSpring, 500))
-				bgb.Children(func() {
-					ui.Text(c, fmt.Sprint(bgRun)).FontSize(11).FontWeight(800).FontFeatures("tnum").TextColor(iris.OnPrimary).Margin(ui.Auto)
+
+			if activeCookie {
+				orb.Draw(func(p *ui.Painter, r ui.Rect) {
+					angle := math.Mod(float64(p.Now().UnixMilli())/8000.0, 1.0) * 2 * math.Pi
+					p.RepaintAfter(33 * time.Millisecond)
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					rad := min(r.W, r.H) / 2
+					p.FillPath(kit.SoftBlossomPath(cx, cy+3, rad, angle), cookieSeed.Primary.Alpha(0.30))
+					p.FillPath(kit.SoftBlossomPath(cx, cy, rad, angle), cookieSeed.Primary)
 				})
 			}
-			if n := s.badgeCount(); n > 0 {
-				b := ui.Box(c.Key("badge")).Absolute().Top(-3).Right(-3).MinWidth(22).Height(22).Radius(11).Padding(0, 6).
-					Background(theme.Tomato).Border(3, ui.Hex("#1D1B22"))
-				s.enter(c, b, fmt.Sprint("b:badge:", n), posePopIn, ui.Pose{}, curve(curveSpring, 500))
-				b.Children(func() {
-					ui.Text(c, fmt.Sprint(n)).FontSize(11.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.Ink).Margin(ui.Auto)
+
+			run := s.pulseRun
+			orb.Children(func() {
+				if run > 0 && time.Now().Before(s.pulseUntil) {
+					for i, col := range []style.Color{theme.Blue, theme.Mint} {
+						opts := ui.KeyframeOptions{Delay: time.Duration(i) * 250 * time.Millisecond}
+						k := ui.Keyframes([]ui.Keyframe{{Value: 1}, {At: 1400 * time.Millisecond, Value: 2.4, Ease: curveOut}}, opts)
+						o := ui.Keyframes([]ui.Keyframe{{Value: 0.9}, {At: 1400 * time.Millisecond, Value: 0, Ease: curveOut}}, opts)
+						ui.Box().Key(fmt.Sprintf("wave-%d-%d", run, i)).Style(
+							style.Position(style.Absolute), style.Left(0), style.Top(0),
+							style.Width(ballSize), style.Height(ballSize), style.Radius(ballSize/2),
+							style.BorderWidth(3), style.BorderColor(col),
+							ui.LivePose(func() style.Transform { v := k.Get(); return style.Transform{Scale: v} }),
+							ui.LiveOpacity(o),
+						).PassThrough(true)
+					}
+				}
+				gap := float32(3)
+				if hov {
+					gap = 7
+				}
+				ui.Box().Key("mark").Style(style.Margin(style.AutoMargin)).Children(func() {
+					theme.MarkGap(8, gap, s.chat.running || bgRun > 0, now)
 				})
-			}
-			if stowed := s.stowedCount(); stowed > 0 {
-				sb := ui.Box(c.Key("stowed-badge")).Absolute().Bottom(-3).Left(-3).MinWidth(21).Height(21).Radius(10.5).Padding(0, 5).
-					Background(theme.Sun).Border(3, ui.Hex("#1D1B22")).Tooltip(fmt.Sprintf("%d stowed window(s) · hover to restore", stowed))
-				s.enter(c, sb, fmt.Sprint("b:stow:", stowed), posePopIn, ui.Pose{}, curve(curveSpring, 500))
-				sb.Children(func() {
-					ui.Text(c, fmt.Sprint(stowed)).FontSize(10.5).FontWeight(800).FontFeatures("tnum").TextColor(theme.PureInk).Margin(ui.Auto)
-				})
-			}
-		}).Clicked() && !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {
-			s.ballClicked()
-		}
+				if bgRun > 0 {
+					iris := theme.Seed(theme.SeedIris)
+					bgb := ui.Box().Key("bgbadge").Style(style.Position(style.Absolute), style.Top(-3), style.Left(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(iris.Primary), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22"))).Tooltip(fmt.Sprintf("%d background task(s) running", bgRun))
+					s.enter(bgb, fmt.Sprint("b:bg:", bgRun), posePopIn, style.Transform{}, curve(curveSpring, 500))
+					bgb.Children(func() {
+						ui.Text(fmt.Sprint(bgRun)).Style(style.FontSize(11), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(iris.OnPrimary), style.Margin(style.AutoMargin))
+					})
+				}
+				if n := s.badgeCount(); n > 0 {
+					b := ui.Box().Key("badge").Style(style.Position(style.Absolute), style.Top(-3), style.Right(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(theme.Tomato), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22")))
+					s.enter(b, fmt.Sprint("b:badge:", n), posePopIn, style.Transform{}, curve(curveSpring, 500))
+					b.Children(func() {
+						ui.Text(fmt.Sprint(n)).Style(style.FontSize(11.5), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+					})
+				}
+				if stowed := s.stowedCount(); stowed > 0 {
+					sb := ui.Box().Key("stowed-badge").Style(style.Position(style.Absolute), style.Bottom(-3), style.Left(-3), style.MinWidth(21), style.Height(21), style.Radius(10.5), style.Padding(0, 5), style.Background(theme.Sun), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22"))).Tooltip(fmt.Sprintf("%d stowed window(s) · hover to restore", stowed))
+					s.enter(sb, fmt.Sprint("b:stow:", stowed), posePopIn, style.Transform{}, curve(curveSpring, 500))
+					sb.Children(func() {
+						ui.Text(fmt.Sprint(stowed)).Style(style.FontSize(10.5), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
+					})
+				}
+			}).OnClick(func() {
+				if !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {
+					s.ballClicked()
+				}
+			})
+		})
 	})
 }
 

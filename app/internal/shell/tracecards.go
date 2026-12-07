@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/mcpserver"
@@ -39,47 +40,76 @@ func evTone(e *traceEvent) theme.Tone {
 
 var evTypeLabel = map[traceKind]string{evHook: "HOOK", evThink: "THINK", evTool: "TOOL CALL", evText: "REPLY", evSettle: "DONE"}
 
-// navb is the round previous / next button of the turn bar.
-func navb(c *ui.Context, key, label string, icon *ui.SVG, disabled bool) bool {
-	b := ui.Box(c.Key(key)).Size(28, 28).Radius(14).Background(theme.Paper2).Label(label).Tooltip(label)
-	fg := theme.Ink
-	switch {
-	case disabled:
-		b.Opacity(0.35)
-	case b.Hovered():
-		b.Background(theme.Ink).Cursor(ui.CursorPointer)
-		fg = theme.White
-	default:
-		b.Cursor(ui.CursorPointer)
-	}
-	if !disabled && b.Pressed() {
-		b.AnimatePose(ui.Pose{Scale: 0.85}, snap)
-	} else {
-		b.AnimatePose(ui.Pose{}, snap)
-	}
-	return b.Children(func() { ui.Icon(c, icon).FontSize(12).TextColor(fg).Margin(ui.Auto) }).Clicked() && !disabled
+var builtinToolInfo = []struct{ name, desc string }{
+	{"bash", "Run local shell commands in the workspace (non-interactive bash)."},
+	{"read", "Read local files and images from disk."},
+	{"edit", "Apply targeted search-and-replace edits to local files."},
+	{"write", "Create or overwrite local files on disk."},
 }
 
-// liveDot is the prototype's pulsing "LIVE".
-func liveDot(c *ui.Context, color ui.Color) {
-	ui.Row(c.Key("live")).Gap(5).AlignItems(ui.Center).Children(func() {
-		d := ui.Box(c.Key("dot")).Size(7, 7).Radius(3.5).Background(color)
-		k := d.Loop("livep", time.Second, ui.Bounce(ui.EaseInOut))
-		d.Scale(1-0.5*k, 1-0.5*k).Opacity(1 - 0.5*k)
-		ui.Text(c, "LIVE").FontSize(11).FontWeight(700).TextColor(theme.TomatoD)
+func isBuiltinTool(name string) bool {
+	switch name {
+	case "bash", "read", "edit", "write":
+		return true
+	}
+	return false
+}
+
+// navb is the round previous / next button of the turn bar.
+func navb(key, label string, icon *ui.SVG, disabled bool) ui.Element {
+	st := style.Of(
+		style.Width(28), style.Height(28), style.Radius(14),
+		style.Background(theme.Paper2),
+	)
+	if disabled {
+		st = style.Of(st, style.Opacity(0.35))
+	} else {
+		st = style.Of(
+			st,
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(theme.Ink)),
+			style.Pressed(style.Scale(0.85)),
+			ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+		)
+	}
+	b := ui.Box().Key(key).Group().Style(st).Label(label).Tooltip(label).Role(ui.RoleButton).Disabled(disabled)
+	return b.Children(func() {
+		icSt := style.Of(style.FontSize(12), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+		if !disabled {
+			icSt = style.Of(icSt, style.GroupHover(style.TextColor(theme.White)))
+		}
+		ui.Icon(icon).Style(icSt)
 	})
 }
 
-func (f *fragment) traceView(c *ui.Context) {
+// liveDot is the prototype's pulsing "LIVE".
+func liveDot(color style.Color) {
+	ui.Row().Key("live").Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+		k := ui.Loop(time.Second, ui.Bounce(ui.EaseInOut))
+		ui.Box().Key("dot").Style(
+			style.Width(7), style.Height(7), style.Radius(3.5), style.Background(color),
+			style.Origin(0.5, 0.5),
+			ui.LivePose(func() style.Transform {
+				v := 1 - 0.5*k.Get()
+				return style.Transform{Scale: v}
+			}),
+			ui.LiveOpacity(func() float32 { return 1 - 0.5*k.Get() }),
+		)
+		ui.Text("LIVE").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.TomatoD))
+	})
+}
+
+func (f *fragment) traceView() {
+	c := ui.Current()
 	s := f.s
 	t := s.shownTurn()
 	if t == nil {
-		ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(10).Padding(26, 10).Children(func() {
-			theme.Mark(c, 18, false, c.Now())
-			ui.Text(c, "Send a message. Every hook, thought and tool call shows up here as it happens.").TextColor(theme.Ink3).TextAlign(ui.Center)
-			if btnEl(c, "Browse tools & hooks →", btnPrimary, true).Clicked() {
+		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(26, 10)).Children(func() {
+			theme.Mark(18, false, c.Now())
+			ui.Text("Send a message. Every hook, thought and tool call shows up here as it happens.").Style(style.TextColor(theme.Ink3), style.TextAlign(style.Center))
+			btnEl("Browse tools & hooks →", btnPrimary, true).Key("trace-browse-empty").OnClick(func() {
 				s.openFragment("builtin:tools", nil, "user")
-			}
+			})
 		})
 		return
 	}
@@ -89,121 +119,139 @@ func (f *fragment) traceView(c *ui.Context) {
 			idx = i
 		}
 	}
-	ui.Row(c.Key("turnbar")).Gap(6).AlignItems(ui.Center).Children(func() {
-		if navb(c, "prev", "Previous turn", iconBack, idx <= 0) {
-			s.trace.shown = s.trace.turns[idx-1].id
-		}
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, fmt.Sprintf("Turn %d", t.n)).FontSize(12).FontWeight(700)
-			ui.Text(c, "“"+oneLine(t.prompt, 80)+"”").FontSize(12).TextColor(theme.Ink3).SingleLine()
+	ui.Row().Key("turnbar").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		navb("prev", "Previous turn", iconBack, idx <= 0).OnClick(func() {
+			if idx > 0 {
+				s.trace.shown = s.trace.turns[idx-1].id
+				s.invalidate()
+			}
+		})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			ui.Textf("Turn %d", t.n).Style(style.FontSize(12), style.FontWeight(700))
+			ui.Text("“"+oneLine(t.prompt, 80)+"”").Style(style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true))
 		})
 		if !t.done {
-			liveDot(c, theme.Tomato)
+			liveDot(theme.Tomato)
 		} else {
-			ui.Text(c, fmtDur(t.total)).Font(mono).FontSize(11.5).TextColor(theme.Ink3)
+			ui.Text(fmtDur(t.total)).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
 		}
-		if navb(c, "next", "Next turn", iconNext, idx < 0 || idx >= len(s.trace.turns)-1) {
-			s.trace.shown = s.trace.turns[idx+1].id
-		}
+		navb("next", "Next turn", iconNext, idx < 0 || idx >= len(s.trace.turns)-1).OnClick(func() {
+			if idx >= 0 && idx < len(s.trace.turns)-1 {
+				s.trace.shown = s.trace.turns[idx+1].id
+				s.invalidate()
+			}
+		})
 	})
 	if !t.done {
-		c.After(100 * time.Millisecond)
+		cancel := c.After(100*time.Millisecond, func() { s.invalidate() })
+		ui.OnCleanup(cancel)
 	}
 	if u := s.sessionUsage(); u.Input+u.CacheRead+u.Output > 0 {
 		pct, ok := u.CacheHitRate()
-		ui.Row(c.Key("cache-strip")).Padding(6, 10).Radius(12).Background(theme.Paper2).Border(1, theme.Line).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row().Key("cache-strip").Style(style.Padding(6, 10), style.Radius(12), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.Gap(8), style.Align(style.Center)).Children(func() {
 			if ok {
 				bg, fg := theme.Paper, theme.Ink2
 				if pct >= 50 {
 					bg, fg = theme.OkBg, theme.OkFg
 				}
-				statusPill(c, fmt.Sprintf("Cache %d%%", pct), bg, fg)
+				statusPill(fmt.Sprintf("Cache %d%%", pct), bg, fg)
 			}
-			fine(c, fmt.Sprintf("%s cached · %s miss · %s out",
-				fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input), fmtShortTokens(u.Output))).Grow(1).SingleLine()
+			fine(fmt.Sprintf("%s cached · %s miss · %s out",
+				fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input), fmtShortTokens(u.Output))).Style(style.Grow(1), style.SingleLine(true))
 		})
 	}
-	ui.Scroll(c.Key("tl")).Grow(1).Children(func() {
-		ui.Column(c).Children(func() {
+	ui.ScrollView().Key("tl").Style(style.Grow(1)).Children(func() {
+		ui.Column().Children(func() {
 			for i, e := range t.events {
-				f.evRow(c, t, e, i == 0, i == len(t.events)-1)
+				f.evRow(t, e, i == 0, i == len(t.events)-1)
 			}
 		})
 	})
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		if btnEl(c, "Tools & hooks →", btnPrimary, true).Clicked() {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		btnEl("Tools & hooks →", btnPrimary, true).Key("trace-browse").OnClick(func() {
 			s.openFragment("builtin:tools", nil, "user")
-		}
-		fine(c, "Click a step for details")
+		})
+		fine("Click a step for details")
 	})
 }
 
 // evRow is one step: a dot on the line, its type, its name, how long.
-func (f *fragment) evRow(c *ui.Context, t *traceTurn, e *traceEvent, first, last bool) {
+func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 	s := f.s
 	tone := evTone(e)
 	sel := s.trace.detail.turn == t.id && s.trace.detail.ev == e.id && s.frags.byID("builtin:detail") != nil
-	r := ui.Row(c.Key(e.id)).Gap(8).Padding(7, 8, 7, 4).Margin(0, -4).Radius(12).AlignItems(ui.Start).Cursor(ui.CursorPointer).
-		Label(e.name).Role(ui.RoleButton)
-	to := ui.Pose{}
-	switch {
-	case sel:
-		r.Background(theme.White).Border(1.5, tone.Fill)
-	case r.Hovered():
-		r.Background(theme.Paper2)
-		to = ui.Pose{X: 3}
+	rowSt := style.Of(
+		style.Gap(8), style.Padding(7, 8, 7, 4), style.Margin(0, -4), style.Radius(12),
+		style.Align(style.Start), style.Cursor(style.CursorPointer),
+	)
+	if sel {
+		rowSt = style.Of(rowSt, style.Background(theme.White), style.BorderWidth(1.5), style.BorderColor(tone.Fill))
+	} else {
+		rowSt = style.Of(rowSt, style.Hover(style.Background(theme.Paper2), style.X(3)))
 	}
-	s.enter(c, r, fmt.Sprint("f:", f.inst, ":ev:", e.id), poseEvIn, to, curve(curveSpring, 600))
-	if r.Children(func() {
+	r := ui.Row().Key(e.id).Style(rowSt).Label(e.name).Role(ui.RoleButton)
+	s.enter(r, fmt.Sprint("f:", f.inst, ":ev:", e.id), poseEvIn, style.Transform{}, curve(curveSpring, 600))
+	r.Children(func() {
 		// the line and the dot
-		ui.Box(c.Key("rail")).Width(22).AlignSelf(ui.Stretch).Children(func() {
-			line := ui.Box(c.Key("line")).Absolute().Left(10).Width(2).Background(theme.Line)
+		ui.Box().Key("rail").Style(style.Width(22), style.AlignSelf(style.Stretch)).Children(func() {
+			lineSt := style.Of(style.Position(style.Absolute), style.Left(10), style.Width(2), style.Background(theme.Line))
 			switch {
 			case first && last:
-				line.Height(0)
+				lineSt = style.Of(lineSt, style.Height(0))
 			case first:
-				line.Top(14).Bottom(-7)
+				lineSt = style.Of(lineSt, style.Top(14), style.Bottom(-7))
 			case last:
-				line.Top(-7).Height(21)
+				lineSt = style.Of(lineSt, style.Top(-7), style.Height(21))
 			default:
-				line.Top(-7).Bottom(-7)
+				lineSt = style.Of(lineSt, style.Top(-7), style.Bottom(-7))
 			}
+			ui.Box().Key("line").Style(lineSt)
 			// A dot on the line, with a paper ring that cuts the line.
 			// Positioned absolutely after line so it always paints on top.
-			d := ui.Box(c.Key("dot")).Absolute().Left(4).Top(2).Size(14, 14).Radius(7).Background(tone.Fill).Shadow(0, 0, 0, 3, theme.Paper)
+			dotBg := tone.Fill
+			if e.status == stErr && e.kind != evSettle {
+				dotBg = theme.TomatoD
+			}
+			dotSt := style.Of(
+				style.Position(style.Absolute), style.Left(4), style.Top(2),
+				style.Width(14), style.Height(14), style.Radius(7),
+				style.Background(dotBg),
+				style.Shadow(style.BoxShadow{Spread: 3, Color: theme.Paper}),
+			)
 			if e.kind == evHook {
-				d.Left(5.5).Top(4).Size(11, 11).Radius(2).Rotate(45)
+				dotSt = style.Of(dotSt, style.Left(5.5), style.Top(4), style.Width(11), style.Height(11), style.Radius(2), style.Rotate(45))
 			}
 			switch e.status {
 			case stRun:
-				k := d.Loop("evrun", 900*time.Millisecond, ui.Bounce(ui.EaseInOut))
-				d.Shadow(0, 0, 0, 3+4*k, tone.Fill.Alpha(0.35))
+				runLoop := ui.Loop(900*time.Millisecond, ui.Bounce(ui.EaseInOut))
+				dotSt = style.Of(dotSt, style.Shadow(func() []style.BoxShadow {
+					return []style.BoxShadow{{Spread: 3 + 4*runLoop.Get(), Color: tone.Fill.Alpha(0.35)}}
+				}))
 			case stWait:
-				w := float32(3)
-				if (time.Now().UnixMilli()/600)%2 == 1 {
-					w = 7
-				}
-				d.Background(theme.Paper).InsetShadow(0, 0, 0, w, tone.Fill)
-				c.After(200 * time.Millisecond)
-			case stErr:
-				if e.kind != evSettle {
-					d.Background(theme.TomatoD)
-				}
+				waitLoop := ui.Loop(1200*time.Millisecond, ui.Bounce(ui.EaseInOut))
+				dotSt = style.Of(dotSt, style.Background(theme.Paper), style.Shadow(func() []style.BoxShadow {
+					w := float32(3)
+					if waitLoop.Get() >= 0.5 {
+						w = 7
+					}
+					return []style.BoxShadow{{Spread: w, Color: tone.Fill, Inset: true}}
+				}))
 			}
+			ui.Box().Key("dot").Style(dotSt)
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 			typ := evTypeLabel[e.kind]
 			if e.kind == evSettle && e.status == stErr {
 				typ = "STOPPED"
 			}
-			ui.Text(c, typ).Font(mono).FontSize(9.5).FontWeight(700).LetterSpacing(0.76).TextColor(theme.Ink3)
+			ui.Text(typ).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(700), style.LetterSpacing(0.76), style.TextColor(theme.Ink3))
 			name := e.name
 			if e.kind == evTool {
 				name += "()"
 			}
-			ui.Text(c, name).Font(mono).FontSize(12).FontWeight(600).SingleLine()
+			ui.Text(name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.SingleLine(true))
 			if e.kind == evThink && strings.TrimSpace(e.text) != "" {
-				ui.Text(c, oneLine(e.text, 220)).FontSize(12).Italic().TextColor(theme.Ink2).LineHeight(1.45).Margin(2, 0, 0, 0)
+				ui.Text(oneLine(e.text, 220)).Style(style.FontSize(12), style.Italic(true), style.TextColor(theme.Ink2), style.LineHeight(1.45), style.Margin(2, 0, 0, 0))
 			}
 		})
 		dur := fmtDur(e.dur)
@@ -214,25 +262,26 @@ func (f *fragment) evRow(c *ui.Context, t *traceTurn, e *traceEvent, first, last
 		case stWait:
 			dur, col = "waiting", theme.TomatoD
 		}
-		dt := ui.Text(c, dur).Font(mono).FontSize(10.5).TextColor(col).Padding(12, 0, 0, 0)
+		durSt := style.Of(style.Font(mono), style.FontSize(10.5), style.TextColor(col), style.Padding(12, 0, 0, 0))
 		if e.status == stRun || e.status == stWait {
-			dt.FontWeight(700)
+			durSt = style.Of(durSt, style.FontWeight(700))
 		}
-	}).Clicked() {
+		ui.Text(dur).Style(durSt)
+	}).OnClick(func() {
 		s.openDetail(traceRef{turn: t.id, ev: e.id})
-	}
+	})
 }
 
-// toolsView lists every MCP tool and hook, with how often each ran.
-func (f *fragment) toolsView(c *ui.Context) {
+// toolsView lists every MCP tool, built-in tool, and hook, with how often each ran.
+func (f *fragment) toolsView() {
 	s := f.s
 	groups := []struct{ name, prefix string }{
 		{"MCP tools · UI · server “lite”", ""}, {"MCP tools · Todos", "todo_"}, {"MCP tools · Notes", "note_"},
 		{"MCP tools · Reminders", "reminder_"}, {"MCP tools · Timers", "timer_"}, {"MCP tools · Snippets", "snippet_"},
 	}
 	all := mcpserver.Tools()
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(10).Children(func() {
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(10)).Children(func() {
 			for _, g := range groups {
 				var rows []mcpserver.ToolInfo
 				for _, t := range all {
@@ -244,27 +293,36 @@ func (f *fragment) toolsView(c *ui.Context) {
 				if len(rows) == 0 {
 					continue
 				}
-				lab(c, g.name)
-				ui.Column(c.Key(g.name)).Gap(2).Children(func() {
+				lab(g.name)
+				ui.Column().Key(g.name).Style(style.Gap(2)).Children(func() {
 					for _, t := range rows {
 						t := t
 						tone := theme.ToneFor(toolApp(t.Name))
 						if toolApp(t.Name) == "" {
 							tone = theme.Tone{Fill: theme.Lilac}
 						}
-						if f.lrow(c, t.Name, tone.Fill, false, t.Name, t.Confirm, firstSentence(t.Desc), s.trace.counts[t.Name]) {
+						f.lrow(t.Name, tone.Fill, false, t.Name, t.Confirm, firstSentence(t.Desc), s.trace.counts[t.Name]).OnClick(func() {
 							s.openDetail(traceRef{tool: t.Name})
-						}
+						})
 					}
 				})
 			}
-			lab(c, "Hooks · run by Agent Lite")
-			ui.Column(c.Key("hooks")).Gap(2).Children(func() {
+			lab("Built-in tools · Local shell & files")
+			ui.Column().Key("builtin-tools").Style(style.Gap(2)).Children(func() {
+				for _, bt := range builtinToolInfo {
+					bt := bt
+					f.lrow("builtin:"+bt.name, theme.Seed(theme.SeedIris).Primary, false, bt.name, false, bt.desc, s.trace.counts[bt.name]).OnClick(func() {
+						s.openDetail(traceRef{tool: bt.name})
+					})
+				}
+			})
+			lab("Hooks · run by Agent Lite")
+			ui.Column().Key("hooks").Style(style.Gap(2)).Children(func() {
 				for _, h := range hooks {
 					h := h
-					if f.lrow(c, h.name, theme.Hook, true, h.name, false, h.desc, s.trace.counts[h.name]) {
+					f.lrow(h.name, theme.Hook, true, h.name, false, h.desc, s.trace.counts[h.name]).OnClick(func() {
 						s.openDetail(traceRef{hook: h.name})
-					}
+					})
 				}
 			})
 		})
@@ -279,51 +337,53 @@ func firstSentence(s string) string {
 }
 
 // lrow is a row of Tools & hooks.
-func (f *fragment) lrow(c *ui.Context, key string, dot ui.Color, hook bool, name string, confirm bool, desc string, n int) bool {
-	r := ui.Row(c.Key(key)).Gap(9).Padding(7, 8).Margin(0, -6).Radius(12).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(name).Role(ui.RoleButton)
-	to := ui.Pose{}
-	if r.Hovered() {
-		r.Background(theme.Paper2)
-		to = ui.Pose{X: 3}
-	}
-	f.s.enter(c, r, "f:"+f.inst+":l:"+key, poseDealIn, to, curve(curveSpring, 500))
+func (f *fragment) lrow(key string, dot style.Color, hook bool, name string, confirm bool, desc string, n int) ui.Element {
+	r := ui.Row().Key(key).Style(
+		style.Gap(9), style.Padding(7, 8), style.Margin(0, -6), style.Radius(12),
+		style.Align(style.Center), style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(theme.Paper2), style.X(3)),
+	).Label(name).Role(ui.RoleButton)
+	f.s.enter(r, "f:"+f.inst+":l:"+key, poseDealIn, style.Transform{}, curve(curveSpring, 500))
 	return r.Children(func() {
-		d := ui.Box(c).Size(10, 10).Radius(3).Background(dot)
+		dotSt := style.Of(style.Width(10), style.Height(10), style.Radius(3), style.Background(dot))
 		if hook {
-			d.Size(8, 8).Radius(1.5).Rotate(45)
+			dotSt = style.Of(style.Width(8), style.Height(8), style.Radius(1.5), style.Background(dot), style.Rotate(45))
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, name).Font(mono).FontSize(12).FontWeight(600).SingleLine().Shrink(1)
+		ui.Box().Style(dotSt)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+				ui.Text(name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.SingleLine(true), style.Shrink(1))
 				if confirm {
-					ui.Text(c, "CONFIRM").FontSize(10).FontWeight(800).LetterSpacing(0.4).TextColor(theme.White).Background(theme.TomatoD).Radius(5).Padding(0, 5)
+					ui.Text("CONFIRM").Style(style.FontSize(10), style.FontWeight(800), style.LetterSpacing(0.4), style.TextColor(theme.White), style.Background(theme.TomatoD), style.Radius(5), style.Padding(0, 5))
 				}
 			})
-			ui.Text(c, desc).FontSize(11.5).TextColor(theme.Ink3).MaxLines(2)
+			ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.MaxLines(2))
 		})
-		cnt := ui.Text(c, fmt.Sprint(n)).Font(mono).FontSize(11).Background(theme.Paper2).Radius(999).Padding(1, 8).MinWidth(12).TextAlign(ui.Center)
+		cntSt := style.Of(style.Font(mono), style.FontSize(11), style.Background(theme.Paper2), style.Radius(999), style.Padding(1, 8), style.MinWidth(12), style.TextAlign(style.Center))
 		if n > 0 {
-			cnt.Background(theme.Ink).TextColor(theme.White)
+			cntSt = style.Of(cntSt, style.Background(theme.Ink), style.TextColor(theme.White))
 		}
-	}).Clicked()
+		ui.Text(fmt.Sprint(n)).Style(cntSt)
+	})
 }
 
 // detailView is one step, tool or hook.
-func (f *fragment) detailView(c *ui.Context) {
+func (f *fragment) detailView() {
+	c := ui.Current()
 	s := f.s
 	r := s.trace.detail
 	kv := func(rows [][2]string, pill func()) {
-		ui.Column(c.Key("kv")).Gap(4).Children(func() {
+		ui.Column().Key("kv").Style(style.Gap(4)).Children(func() {
 			if pill != nil {
-				ui.Row(c.Key("status")).Gap(12).Children(func() {
-					ui.Text(c, "Status").FontSize(12).TextColor(theme.Ink3).Width(52)
+				ui.Row().Key("status").Style(style.Gap(12)).Children(func() {
+					ui.Text("Status").Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Width(52))
 					pill()
 				})
 			}
 			for i, p := range rows {
-				ui.Row(c.Key(i)).Gap(12).Children(func() {
-					ui.Text(c, p[0]).FontSize(12).TextColor(theme.Ink3).Width(52)
-					ui.Text(c, p[1]).Font(mono).FontSize(11.5).Grow(1).Selectable()
+				ui.Row().Key(i).Style(style.Gap(12)).Children(func() {
+					ui.Text(p[0]).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Width(52))
+					ui.Text(p[1]).Style(style.Font(mono), style.FontSize(11.5), style.Grow(1)).Selectable()
 				})
 			}
 		})
@@ -332,29 +392,42 @@ func (f *fragment) detailView(c *ui.Context) {
 		if body == "" {
 			return
 		}
-		lab(c, label)
-		ui.Text(c.Key(label), body).Font(mono).FontSize(11.5).LineHeight(1.55).Background(theme.Ink).TextColor(ui.Hex("#EDE9F5")).
-			Radius(12).Padding(10, 12).Selectable().MaxLines(40)
+		lab(label)
+		ui.Text(body).Key(label).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.Background(style.Hex("#1B1924")), style.BorderWidth(1), style.BorderColor(theme.Line), style.TextColor(style.Hex("#EDE9F5")), style.Radius(12), style.Padding(10, 12), style.MaxLines(40)).Selectable()
 	}
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(10).Children(func() {
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(10)).Children(func() {
 			switch {
 			case r.tool != "":
-				var info mcpserver.ToolInfo
-				for _, t := range mcpserver.Tools() {
-					if t.Name == r.tool {
-						info = t
+				kind := "MCP tool"
+				fullName := "mcp__lite__" + r.tool
+				desc := ""
+				if isBuiltinTool(r.tool) {
+					kind = "Built-in tool"
+					fullName = r.tool
+					for _, bt := range builtinToolInfo {
+						if bt.name == r.tool {
+							desc = bt.desc
+						}
+					}
+				} else {
+					for _, t := range mcpserver.Tools() {
+						if t.Name == r.tool {
+							desc = t.Desc
+							if t.Confirm {
+								kind += " · destructive"
+							}
+						}
 					}
 				}
-				kind := "MCP tool"
-				if info.Confirm {
-					kind += " · destructive"
-				}
-				kv([][2]string{{"Kind", kind}, {"Name", "mcp__lite__" + r.tool}, {"Calls", fmt.Sprint(s.trace.counts[r.tool])}},
-					func() { statusPill(c, "Registered", theme.OkBg, theme.OkFg) })
-				ui.Text(c, info.Desc).LineHeight(1.45)
-				if last := s.lastCall(r.tool); last.ev != 0 && btnEl(c, "Open last call →", btnPrimary, true).Clicked() {
-					s.trace.detail = last
+				kv([][2]string{{"Kind", kind}, {"Name", fullName}, {"Calls", fmt.Sprint(s.trace.counts[r.tool])}},
+					func() { statusPill("Registered", theme.OkBg, theme.OkFg) })
+				ui.Text(desc).Style(style.LineHeight(1.45))
+				if last := s.lastCall(r.tool); last.ev != 0 {
+					btnEl("Open last call →", btnPrimary, true).Key("detail-last-tool").OnClick(func() {
+						s.trace.detail = last
+						s.invalidate()
+					})
 				}
 			case r.hook != "":
 				desc := ""
@@ -364,67 +437,74 @@ func (f *fragment) detailView(c *ui.Context) {
 					}
 				}
 				kv([][2]string{{"Kind", "Host hook"}, {"Name", r.hook}, {"Calls", fmt.Sprint(s.trace.counts[r.hook])}},
-					func() { statusPill(c, "Active", theme.OkBg, theme.OkFg) })
-				ui.Text(c, desc).LineHeight(1.45)
-				if last := s.lastCall(r.hook); last.ev != 0 && btnEl(c, "Open last call →", btnPrimary, true).Clicked() {
-					s.trace.detail = last
+					func() { statusPill("Active", theme.OkBg, theme.OkFg) })
+				ui.Text(desc).Style(style.LineHeight(1.45))
+				if last := s.lastCall(r.hook); last.ev != 0 {
+					btnEl("Open last call →", btnPrimary, true).Key("detail-last-hook").OnClick(func() {
+						s.trace.detail = last
+						s.invalidate()
+					})
 				}
 			default:
 				e := s.findEv(r)
 				if e == nil {
-					fine(c, "That step is no longer in the trace.")
+					fine("That step is no longer in the trace.")
 					return
 				}
 				if e.status == stRun || e.status == stWait {
-					c.After(200 * time.Millisecond)
+					cancel := c.After(200*time.Millisecond, func() { s.invalidate() })
+					ui.OnCleanup(cancel)
 				}
 				kinds := map[traceKind]string{evHook: "Hook", evThink: "Thinking", evTool: "MCP tool call", evText: "Assistant text", evSettle: "Turn end"}
+				kindLabel := kinds[e.kind]
 				full := e.name
 				if e.kind == evTool {
-					full = "mcp__lite__" + e.name
+					if isBuiltinTool(e.name) {
+						kindLabel = "Built-in tool call"
+					} else {
+						full = "mcp__lite__" + e.name
+					}
 				}
-				rows := [][2]string{{"Kind", kinds[e.kind]}, {"Name", full}}
+				rows := [][2]string{{"Kind", kindLabel}, {"Name", full}}
 				if e.status != stRun && e.status != stWait {
 					rows = append(rows, [2]string{"Time", fmtDur(e.dur)})
 				}
 				kv(rows, func() {
 					switch e.status {
 					case stOK:
-						statusPill(c, "OK", theme.OkBg, theme.OkFg)
+						statusPill("OK", theme.OkBg, theme.OkFg)
 					case stRun:
-						statusPill(c, "Running", theme.RunBg, theme.RunFg)
+						statusPill("Running", theme.RunBg, theme.RunFg)
 					case stWait:
-						statusPill(c, "Waiting for user", theme.WaitBg, theme.WaitFg)
+						statusPill("Waiting for user", theme.WaitBg, theme.WaitFg)
 					case stErr:
-						statusPill(c, "Failed", theme.ErrBg, theme.ErrFg)
+						statusPill("Failed", theme.ErrBg, theme.ErrFg)
 					}
 				})
 				if e.kind == evThink {
-					lab(c, "Thought")
-					ui.Text(c, strings.TrimSpace(e.text)).Italic().LineHeight(1.55).Background(ui.Hex("#F1ECFF")).TextColor(ui.Hex("#3B2A7A")).Radius(12).Padding(10, 12).Selectable()
+					lab("Thought")
+					ui.Text(strings.TrimSpace(e.text)).Style(style.Italic(true), style.LineHeight(1.55), style.Background(style.Hex("#F1ECFF")), style.TextColor(style.Hex("#3B2A7A")), style.Radius(12), style.Padding(10, 12)).Selectable()
 				}
 				if e.kind == evText {
-					lab(c, "Text")
-					ui.Text(c, strings.TrimSpace(e.text)).LineHeight(1.55).Selectable()
+					lab("Text")
+					ui.Text(strings.TrimSpace(e.text)).Style(style.LineHeight(1.55)).Selectable()
 				}
 				code("Arguments", e.args)
 				code("Result", e.result)
 				if e.diff != nil {
 					tone := evTone(e)
-					b := ui.Row(c.Key("diffbtn")).Justify(ui.Center).AlignItems(ui.Center).MinHeight(40).Radius(14).Background(tone.Fill).Cursor(ui.CursorPointer).Label("Compare before / after")
-					to := ui.Pose{}
-					switch {
-					case b.Pressed():
-						to = ui.Pose{Scale: 0.94}
-					case b.Hovered():
-						to = ui.Pose{Y: -2, Rotate: -0.6}
-					}
-					b.AnimatePose(to, curve(curveSpring, 450))
-					if b.Children(func() {
-						ui.Text(c, "Compare before / after →").FontWeight(700).TextColor(tone.On)
-					}).Clicked() {
+					ui.Row().Key("diffbtn").Style(
+						style.Justify(style.Center), style.Align(style.Center),
+						style.MinHeight(40), style.Radius(14), style.Background(tone.Fill),
+						style.Cursor(style.CursorPointer),
+						style.Hover(style.Y(-2), style.Rotate(-0.6)),
+						style.Pressed(style.Scale(0.94)),
+						ui.Animate(&ui.Transition{Pose: true, Animation: curve(curveSpring, 450)}),
+					).Label("Compare before / after").Children(func() {
+						ui.Text("Compare before / after →").Style(style.FontWeight(700), style.TextColor(tone.On))
+					}).OnClick(func() {
 						s.openDiff(r)
-					}
+					})
 				}
 			}
 		})
@@ -445,11 +525,11 @@ func (s *Shell) lastCall(name string) traceRef {
 }
 
 // diffView compares the snapshots around a tool.
-func (f *fragment) diffView(c *ui.Context) {
+func (f *fragment) diffView() {
 	s := f.s
 	e := s.findEv(s.trace.diff)
 	if e == nil || e.diff == nil {
-		fine(c, "Nothing to compare.")
+		fine("Nothing to compare.")
 		return
 	}
 	d := e.diff
@@ -476,29 +556,30 @@ func (f *fragment) diffView(c *ui.Context) {
 			ad++
 		}
 	}
-	ui.Row(c).Gap(6).Children(func() {
-		statusPill(c, fmt.Sprintf("− %d removed", rm), theme.ErrBg, theme.ErrFg)
-		statusPill(c, fmt.Sprintf("+ %d added", ad), theme.OkBg, theme.OkFg)
+	ui.Row().Style(style.Gap(6)).Children(func() {
+		statusPill(fmt.Sprintf("− %d removed", rm), theme.ErrBg, theme.ErrFg)
+		statusPill(fmt.Sprintf("+ %d added", ad), theme.OkBg, theme.OkFg)
 		if ch > 0 {
-			statusPill(c, fmt.Sprintf("~ %d changed", ch), theme.WaitBg, theme.WaitFg)
+			statusPill(fmt.Sprintf("~ %d changed", ch), theme.WaitBg, theme.WaitFg)
 		}
 	})
 	drow := func(key, text, kind string, i int) {
-		t := ui.Text(c.Key(key), text).FontSize(12).Radius(8).Padding(5, 8).Background(theme.White).Border(1, theme.Line)
+		st := style.Of(style.FontSize(12), style.Radius(8), style.Padding(5, 8), style.Background(theme.White), style.BorderWidth(1), style.BorderColor(theme.Line))
 		switch kind {
 		case "rm":
-			t.Background(theme.ErrBg).TextColor(theme.ErrFg).Strikethrough().Border(0, ui.Transparent)
+			st = style.Of(st, style.Background(theme.ErrBg), style.TextColor(theme.ErrFg), style.Strikethrough(true), style.BorderWidth(0), style.BorderColor(style.Transparent))
 		case "add":
-			t.Background(theme.OkBg).TextColor(theme.OkFg).FontWeight(600).Border(0, ui.Transparent)
+			st = style.Of(st, style.Background(theme.OkBg), style.TextColor(theme.OkFg), style.FontWeight(600), style.BorderWidth(0), style.BorderColor(style.Transparent))
 		case "chg":
-			t.Background(theme.WaitBg).TextColor(ui.Hex("#5E4100")).Border(0, ui.Transparent)
+			st = style.Of(st, style.Background(theme.WaitBg), style.TextColor(style.Hex("#5E4100")), style.BorderWidth(0), style.BorderColor(style.Transparent))
 		}
-		s.enter(c, t, "f:"+f.inst+":d:"+key, poseDealIn, ui.Pose{}, stagger(curve(curveSpring, 450), 0, 50*time.Millisecond, min(i, 8)))
+		t := ui.Text(text).Key(key).Style(st)
+		s.enter(t, "f:"+f.inst+":d:"+key, poseDealIn, style.Transform{}, stagger(curve(curveSpring, 450), 0, 50*time.Millisecond, min(i, 8)))
 	}
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Start).Children(func() {
-			ui.Column(c.Key("b")).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-				lab(c, "Before").Margin(0, 0, 2, 0)
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		ui.Row().Style(style.Gap(10), style.Align(style.Start)).Children(func() {
+			ui.Column().Key("b").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(4)).Children(func() {
+				lab("Before").Style(style.Margin(0, 0, 2, 0))
 				for i, r := range d.before {
 					kind := ""
 					if a, ok := after[r.id]; !ok {
@@ -509,8 +590,8 @@ func (f *fragment) diffView(c *ui.Context) {
 					drow("b"+r.id, r.text, kind, i)
 				}
 			})
-			ui.Column(c.Key("a")).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
-				lab(c, "After").Margin(0, 0, 2, 0)
+			ui.Column().Key("a").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(4)).Children(func() {
+				lab("After").Style(style.Margin(0, 0, 2, 0))
 				for i, r := range d.after {
 					kind := ""
 					if b, ok := before[r.id]; !ok {
@@ -523,5 +604,9 @@ func (f *fragment) diffView(c *ui.Context) {
 			})
 		})
 	})
-	fine(c, "Snapshot of “"+d.scope+"” taken right before and right after mcp__lite__"+e.name+".")
+	toolFull := e.name
+	if !isBuiltinTool(e.name) {
+		toolFull = "mcp__lite__" + e.name
+	}
+	fine("Snapshot of “" + d.scope + "” taken right before and right after " + toolFull + ".")
 }

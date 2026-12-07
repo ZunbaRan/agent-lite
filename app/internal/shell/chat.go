@@ -108,11 +108,18 @@ func (s *Shell) addMsg(m *message) *message {
 	if len(s.chat.msgs) > 200 {
 		s.chat.msgs = s.chat.msgs[len(s.chat.msgs)-200:]
 	}
+	s.invalidate()
 	return m
 }
 
+func (s *Shell) setChatInput(v string) {
+	s.setStr("chat:input", &s.chat.input, v)
+}
+
 func (s *Shell) notice(text string, isErr bool) *message {
-	return s.addMsg(&message{role: roleNotice, text: text, isErr: isErr, done: true})
+	m := s.addMsg(&message{role: roleNotice, text: text, isErr: isErr, done: true})
+	s.invalidate()
+	return m
 }
 
 func (s *Shell) preferredLanguage() string {
@@ -190,7 +197,8 @@ func (s *Shell) send(text, origin string) {
 	s.cancelProactivePending()
 	s.settings.recordPrompt(text)
 	s.clearSmartSuggestions(true)
-	s.chat.input, s.chat.hasAnswer = "", false
+	s.setChatInput("")
+	s.chat.hasAnswer = false
 	s.chat.running = true
 	s.chat.turnHadChips = false
 	s.chat.sel = -1
@@ -199,6 +207,7 @@ func (s *Shell) send(text, origin string) {
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
+	s.invalidate()
 	go func() {
 		if err := s.backend.Prompt(ctx + langPrefix + scopePrefix + text); err != nil {
 			retryText := text
@@ -358,6 +367,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 		wasBGWakeup := s.bgWakeupTurn
 		s.bgWakeupTurn = false
 		c.running, c.tool = false, ""
+		if c.status == agent.Busy {
+			c.status = agent.Ready
+		}
 		c.sugClosed, c.sel = false, -1
 		s.liteFinishTurn()
 		s.workDone()
@@ -412,6 +424,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			s.maybeCompactMainSession()
 		}
 	}
+	s.invalidate()
 }
 
 func (s *Shell) appendToolStep(tool, phase, label string) {
@@ -457,6 +470,14 @@ func stepDoneLabel(tool string) string {
 		t = t[idx+2:]
 	}
 	switch {
+	case t == "bash":
+		return "Ran shell command"
+	case t == "read":
+		return "Read file"
+	case t == "edit":
+		return "Edited file"
+	case t == "write":
+		return "Wrote file"
 	case t == "show_card":
 		return "Rendered UI card"
 	case t == "bg_task_dispatch":
@@ -598,6 +619,14 @@ func dedupePostChipsRepeat(before, after string) string {
 func (s *Shell) classifyToolPhase(tool string) (phase, label string) {
 	t := normalizedToolName(tool)
 	switch {
+	case t == "bash":
+		return phaseTool, s.tr("执行本机命令…", "Running shell command…")
+	case t == "read":
+		return phaseSearch, s.tr("读取本地文件…", "Reading file…")
+	case t == "edit":
+		return phaseTool, s.tr("修改本地文件…", "Editing file…")
+	case t == "write":
+		return phaseTool, s.tr("写入本地文件…", "Writing file…")
 	case t == "show_chips":
 		return phaseOutput, s.tr("生成快捷建议…", "Choosing next steps…")
 	case t == "show_card":
@@ -752,6 +781,7 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 		cc.hook.finish(stErr, "rejected by user")
 	}
 	cc.answer <- yes
+	s.invalidate()
 }
 
 // ---------- cards ----------
@@ -765,6 +795,7 @@ func (s *Shell) showCard(c card.Card) {
 	if cc.CanPin() && (s.panel != nil || s.autoPopUI) {
 		s.pinCard(&cc)
 	}
+	s.invalidate()
 }
 
 func (s *Shell) undoCard(c *card.Card) {
@@ -774,6 +805,7 @@ func (s *Shell) undoCard(c *card.Card) {
 	c.Undo()
 	c.Faded = true
 	s.bus.Publish(bus.Event{Name: "card:undo", Text: "user undid: " + c.Title})
+	s.invalidate()
 }
 
 func (s *Shell) cardAction(c *card.Card, a card.Action) {
@@ -805,7 +837,7 @@ func (s *Shell) cardAction(c *card.Card, a card.Action) {
 				}
 			}
 		}
-		s.chat.input = a.Prompt
+		s.setChatInput(a.Prompt)
 		s.clearSmartSuggestions(false)
 		s.focusInput, s.lite.focus = true, true
 		if s.panel != nil && !s.panelShowing() && !s.liteVisible() {
@@ -826,5 +858,7 @@ func (s *Shell) useAnswer() {
 	s.copyText(a.Copy)
 	s.toast("Copied " + a.Copy)
 	s.usage.log("quick_answer", map[string]any{"type": string(a.Kind), "copied": true})
-	s.chat.input, s.chat.hasAnswer = "", false
+	s.setChatInput("")
+	s.chat.hasAnswer = false
+	s.invalidate()
 }

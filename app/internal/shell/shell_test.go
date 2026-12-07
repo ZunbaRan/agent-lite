@@ -326,7 +326,10 @@ func TestFreshCopyChip(t *testing.T) {
 	}
 	tt := ui.NewTester(e.s.chipsView, chipsW+2*chipsPad, 200)
 	settle(tt)
-	tt.Click("Make todos from copied text (3 lines)")
+	if err := tt.Click("Make todos from copied text (3 lines)"); err != nil {
+		t.Fatal(err)
+	}
+	e.pump(t)
 	if len(e.fake.Prompts) != 1 || !strings.Contains(e.fake.Prompts[0], "call bank") {
 		t.Errorf("prompt %v", e.fake.Prompts)
 	}
@@ -429,9 +432,14 @@ func TestSetupCardBlocksSend(t *testing.T) {
 	if len(fake.Prompts) != 0 {
 		t.Error("sent without a key")
 	}
-	tt.Click("DeepSeek API key")
+	tt.Frame()
+	if err := tt.Click("DeepSeek API key"); err != nil {
+		t.Fatalf("click api key input: %v", err)
+	}
 	tt.Type("sk-test-not-a-real-key-000000")
-	tt.Click("Save")
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click Save: %v", err)
+	}
 	tt.Frame()
 	if tt.HasText("Connect DeepSeek") || !s.hasKey {
 		t.Error("setup card stayed")
@@ -789,6 +797,7 @@ func TestLitePreviousBubbleDelayedFadeOut(t *testing.T) {
 	lt.Frame()
 
 	now = now.Add(500 * time.Millisecond)
+	e.s.invalidate()
 	lt.Frame()
 	if !lt.HasText("First answer stays readable") || !lt.HasText("Second answer arrives") {
 		t.Fatalf("expected previous bubble to remain visible during 1s hold; texts=%q", lt.Texts())
@@ -796,6 +805,7 @@ func TestLitePreviousBubbleDelayedFadeOut(t *testing.T) {
 
 	// At 1200ms (inside the 450ms fade-out window), Turn 1 is still mounted while fading out.
 	now = now.Add(700 * time.Millisecond)
+	e.s.invalidate()
 	lt.Frame()
 	if !lt.HasText("First answer stays readable") {
 		t.Fatalf("expected previous bubble still fading at 1.2s; texts=%q", lt.Texts())
@@ -803,6 +813,7 @@ func TestLitePreviousBubbleDelayedFadeOut(t *testing.T) {
 
 	// After 1s hold + 450ms fade-out (total 1.6s), Turn 1 is removed and Turn 2 stays.
 	now = now.Add(400 * time.Millisecond)
+	e.s.invalidate()
 	lt.Frame()
 	if lt.HasText("First answer stays readable") {
 		t.Fatalf("expected previous bubble to disappear after 1s hold + 450ms fade-out; texts=%q", lt.Texts())

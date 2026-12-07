@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
@@ -107,7 +108,7 @@ func fmtBGTokens(n int) string {
 	return fmt.Sprintf("%.1fk tok", float64(n)/1000.0)
 }
 
-func bgStatusMeta(status string) (label string, bg, fg ui.Color) {
+func bgStatusMeta(status string) (label string, bg, fg style.Color) {
 	switch status {
 	case "running":
 		return "Running", theme.RunBg, theme.RunFg
@@ -169,7 +170,8 @@ func (s *Shell) openBGDeliverable(t agent.BGTask) {
 // bgStatusStrip renders a compact, unobtrusive live status pill in the Chat
 // panel (or Lite mode when active) showing background workers in flight.
 // Renders nothing (0px, 0 idle frames) when no background tasks exist.
-func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
+func (s *Shell) bgStatusStrip(compact bool) {
+	c := ui.Current()
 	tasks := s.bgTasks()
 	ambient := s.activeAmbientNotes()
 	if len(tasks) == 0 && len(ambient) == 0 {
@@ -197,16 +199,15 @@ func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
 	}
 	seed := theme.Seed(theme.SeedIris)
 	if running > 0 && s.panel != nil {
-		c.After(700 * time.Millisecond)
+		cancel := c.After(700*time.Millisecond, func() { s.invalidate() })
+		ui.OnCleanup(cancel)
 	}
 
-	outer := ui.Box(c.Key("bgstrip"))
-	if !compact {
-		outer.Padding(0, 14, 6, 14)
-	} else {
-		outer.Margin(0, 8, 0, 0).AlignSelf(ui.End)
+	outerSt := style.Padding(0, 14, 6, 14)
+	if compact {
+		outerSt = style.Of(style.Margin(0, 8, 0, 0), style.AlignSelf(style.End))
 	}
-	outer.Children(func() {
+	ui.Box().Key("bgstrip").Style(outerSt).Children(func() {
 		if running > 0 {
 			title := strings.TrimSpace(primary.Title)
 			if title == "" {
@@ -220,22 +221,21 @@ func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
 			if running > 1 {
 				countLbl = fmt.Sprintf("BG %d", running)
 			}
-			pill := ui.Row(c.Key("bgrun")).Gap(8).AlignItems(ui.Center).Padding(6, 8, 6, 10).Radius(14).
-				Background(seed.Container).Border(1, seed.Primary.Alpha(0.26)).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Background tasks: " + title)
-			if pill.Hovered() {
-				pill.Border(1, seed.Primary.Alpha(0.5))
-			}
-			if pill.Children(func() {
-				theme.Mark(c, 4.5, true, c.Now())
-				ui.Text(c, countLbl).FontSize(10).FontWeight(800).FontFeatures("tnum").
-					TextColor(seed.OnPrimary).Background(seed.Primary).Radius(999).Padding(1, 6).NoWrap()
-				ui.Text(c, oneLine(title, 26)).FontSize(12).FontWeight(700).TextColor(seed.OnContainer).SingleLine().Grow(1).MinWidth(0)
-				ui.Text(c, detail).Font(mono).FontSize(10.5).TextColor(seed.OnContainer).Opacity(0.75).NoWrap()
-				ui.Text(c, "View").FontSize(11).FontWeight(750).TextColor(seed.Primary).Padding(2, 6).NoWrap()
-			}).Clicked() {
+			pill := ui.Row().Key("bgrun").Style(
+				style.Gap(8), style.Align(style.Center), style.Padding(6, 8, 6, 10), style.Radius(14),
+				style.Background(seed.Container), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.26)),
+				style.Hover(style.BorderColor(seed.Primary.Alpha(0.5))),
+				style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label("Background tasks: " + title)
+			pill.Children(func() {
+				theme.Mark(4.5, true, c.Now())
+				ui.Text(countLbl).Style(style.FontSize(10), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(seed.OnPrimary), style.Background(seed.Primary), style.Radius(999), style.Padding(1, 6), style.NoWrap(true))
+				ui.Text(oneLine(title, 26)).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(seed.OnContainer), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				ui.Text(detail).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(seed.OnContainer), style.Opacity(0.75), style.NoWrap(true))
+				ui.Text("View").Style(style.FontSize(11), style.FontWeight(750), style.TextColor(seed.Primary), style.Padding(2, 6), style.NoWrap(true))
+			}).OnClick(func() {
 				s.openFragment("builtin:tasks", nil, "user")
-			}
+			})
 			return
 		}
 
@@ -244,30 +244,30 @@ func (s *Shell) bgStatusStrip(c *ui.Context, compact bool) {
 		if len(ambient) > 0 {
 			label = oneLine(ambient[len(ambient)-1].Text, 44)
 		}
-		row := ui.Row(c.Key("bgdone")).Gap(6).AlignItems(ui.Center).Padding(5, 6, 5, 10).Radius(14).
-			Background(theme.Paper2).Border(1, theme.Line)
+		row := ui.Row().Key("bgdone").Style(style.Gap(6), style.Align(style.Center), style.Padding(5, 6, 5, 10), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line))
 		row.Children(func() {
-			ui.Box(c).Size(7, 7).Radius(4).Background(theme.Mint)
-			btn := ui.Row(c.Key("bgopen")).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(label)
-			if btn.Children(func() {
-				ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(theme.Ink2).SingleLine().Grow(1).MinWidth(0)
-				ui.Text(c, "View").FontSize(11).FontWeight(700).TextColor(seed.Primary).NoWrap()
-			}).Clicked() {
+			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(theme.Mint))
+			btn := ui.Row().Key("bgopen").Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(label)
+			btn.Children(func() {
+				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				ui.Text("View").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(seed.Primary), style.NoWrap(true))
+			}).OnClick(func() {
 				s.dismissAmbientNotes()
 				s.openFragment("builtin:tasks", nil, "user")
-			}
-			if iconBtn(c, "bgdismiss", "Dismiss background summary", iconClose, iconStyle{size: 22, fg: theme.Ink3, hover: theme.Paper3, iconPx: 10}) {
+			})
+			iconBtn("bgdismiss", "Dismiss background summary", iconClose, iconStyle{size: 22, fg: theme.Ink3, hover: theme.Paper3, iconPx: 10}).OnClick(func() {
 				s.bgDismissedSig = sig
 				s.dismissAmbientNotes()
-			}
+				s.invalidate()
+			})
 		})
 	})
 }
 
 // bgTasksView renders the `builtin:tasks` desktop card for monitoring,
 // inspecting deliverables, or cancelling background workers.
-func (f *fragment) bgTasksView(c *ui.Context) {
+func (f *fragment) bgTasksView() {
+	c := ui.Current()
 	s := f.s
 	seed := theme.Seed(theme.SeedIris)
 	ctrl := s.bgController()
@@ -283,7 +283,8 @@ func (f *fragment) bgTasksView(c *ui.Context) {
 		}
 	}
 	if running > 0 && s.panel != nil {
-		c.After(700 * time.Millisecond)
+		cancel := c.After(700*time.Millisecond, func() { s.invalidate() })
+		ui.OnCleanup(cancel)
 	}
 
 	summary := "No background tasks yet"
@@ -298,27 +299,29 @@ func (f *fragment) bgTasksView(c *ui.Context) {
 		}
 	}
 
-	ui.Row(c.Key("top")).Gap(6).AlignItems(ui.Center).Children(func() {
-		fine(c, summary).Grow(1)
-		if running > 0 && ctrl != nil && mini(c, "cancel-all", "Cancel all") {
-			ctrl.CancelBGTask("", true)
-			s.toast("Cancelled active background tasks")
-			s.invalidate()
+	ui.Row().Key("top").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		fine(summary).Style(style.Grow(1))
+		if running > 0 && ctrl != nil {
+			mini("cancel-all", "Cancel all").OnClick(func() {
+				ctrl.CancelBGTask("", true)
+				s.toast("Cancelled active background tasks")
+				s.invalidate()
+			})
 		}
 	})
 
 	if len(tasks) == 0 {
-		ui.Column(c.Key("empty")).Gap(8).Padding(16, 12).Radius(16).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-			ui.Text(c, "Main chat stays free while heavy jobs run here.").Font(theme.Display).FontSize(14).FontWeight(750).TextColor(theme.Ink)
-			ui.Text(c, "Long multi-step research, writing, or app-building tasks run asynchronously in isolated workers and report back automatically when finished.").FontSize(12).TextColor(theme.Ink2).LineHeight(1.45)
-			fine(c, "Example: ask Agent Lite to build a multi-module app or run a deep review in the background while you keep chatting.")
+		ui.Column().Key("empty").Style(style.Gap(8), style.Padding(16, 12), style.Radius(16), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+			ui.Text("Main chat stays free while heavy jobs run here.").Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(750), style.TextColor(theme.Ink))
+			ui.Text("Long multi-step research, writing, or app-building tasks run asynchronously in isolated workers and report back automatically when finished.").Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.45))
+			fine("Example: ask Agent Lite to build a multi-module app or run a deep review in the background while you keep chatting.")
 		})
 		return
 	}
 
 	var col ui.Element
-	ui.Scroll(c.Key("list")).Grow(1).Children(func() {
-		col = ui.Column(c.Key("rows")).FillWidth().MinWidth(0).Gap(8)
+	ui.ScrollView().Key("list").Style(style.Grow(1)).Children(func() {
+		col = ui.Column().Key("rows").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8))
 		col.Children(func() {
 			for _, t := range tasks {
 				t := t
@@ -328,10 +331,10 @@ func (f *fragment) bgTasksView(c *ui.Context) {
 				if title == "" {
 					title = t.ID
 				}
-				ui.Column(c.Key(t.ID)).Gap(7).Padding(11).Radius(15).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Column().Key(t.ID).Style(style.Gap(7), style.Padding(11), style.Radius(15), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						if active {
-							theme.Mark(c, 4.5, true, c.Now())
+							theme.Mark(4.5, true, c.Now())
 						} else {
 							dotCol := theme.Mint
 							if t.Status == "failed" {
@@ -339,10 +342,10 @@ func (f *fragment) bgTasksView(c *ui.Context) {
 							} else if t.Status == "cancelled" {
 								dotCol = theme.Ink3
 							}
-							ui.Box(c).Size(8, 8).Radius(4).Background(dotCol)
+							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(dotCol))
 						}
-						ui.Text(c, title).Font(theme.Display).FontSize(14).FontWeight(800).Grow(1).MinWidth(0).SingleLine()
-						statusPill(c, stLabel, stBg, stFg)
+						ui.Text(title).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+						statusPill(stLabel, stBg, stFg)
 					})
 
 					var meta []string
@@ -356,48 +359,51 @@ func (f *fragment) bgTasksView(c *ui.Context) {
 					if tok := fmtBGTokens(t.TotalTokens); tok != "" {
 						meta = append(meta, tok)
 					}
-					ui.Text(c, strings.Join(meta, " · ")).Font(mono).FontSize(11).FontFeatures("tnum").TextColor(theme.Ink3).SingleLine()
+					ui.Text(strings.Join(meta, " · ")).Style(style.Font(mono), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(theme.Ink3), style.SingleLine(true))
 
 					if active {
 						if t.ActiveTool != "" {
-							ui.Text(c, "Running "+t.ActiveTool+"…").FontSize(11.5).FontWeight(650).TextColor(seed.Primary).SingleLine()
+							ui.Text("Running "+t.ActiveTool+"…").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(seed.Primary), style.SingleLine(true))
 						}
-						kit.WavyProgress(c, "wave-"+t.ID, seed, 1.0, s.panel != nil, c.Now())
+						kit.WavyProgress("wave-"+t.ID, seed, 1.0, s.panel != nil, c.Now())
 					} else if t.Error != "" {
-						ui.Text(c, oneLine(t.Error, 140)).FontSize(11.5).TextColor(theme.TomatoD)
+						ui.Text(oneLine(t.Error, 140)).Style(style.FontSize(11.5), style.TextColor(theme.TomatoD))
 					} else if t.Summary != "" {
-						ui.Text(c, oneLine(t.Summary, 160)).FontSize(12).TextColor(theme.Ink2).LineHeight(1.4)
+						ui.Text(oneLine(t.Summary, 160)).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.4))
 					}
 
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						if t.Model != "" {
-							fine(c, t.Model).Grow(1).SingleLine()
+							fine(t.Model).Style(style.Grow(1), style.SingleLine(true))
 						} else {
-							ui.Spacer(c)
+							ui.Spacer()
 						}
 						if active && ctrl != nil {
-							if mini(c, "cancel-"+t.ID, "Cancel") {
+							mini("cancel-"+t.ID, "Cancel").OnClick(func() {
 								ctrl.CancelBGTask(t.ID, false)
 								s.toast("Cancelled " + title)
 								s.invalidate()
-							}
+							})
 						} else if ctrl != nil && (t.OutputFile != "" || t.Summary != "") {
-							if mini(c, "copy-"+t.ID, "Copy") {
+							mini("copy-"+t.ID, "Copy").OnClick(func() {
 								if out, err := ctrl.ReadBGOutput(t.ID); err == nil && out != "" {
 									s.copyText(out)
 									s.toast("Copied deliverable")
 								}
-							}
-							if mini(c, "open-"+t.ID, "Open report") {
+							})
+							mini("open-"+t.ID, "Open report").OnClick(func() {
 								s.openBGDeliverable(t)
-							}
+							})
 						}
 					})
 				})
 			}
 		})
 	})
-	if h := col.LayoutBounds().H; h > 0 {
-		f.noteContentHeight(h + 44)
-	}
+	sz := col.Size()
+	ui.Effect(func() {
+		if h := sz.Get().Height; h > 0 {
+			f.noteContentHeight(h + 44)
+		}
+	})
 }

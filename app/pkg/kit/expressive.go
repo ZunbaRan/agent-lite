@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/theme"
@@ -75,8 +76,8 @@ func SoftBlossomPath(cx, cy, r float32, angleRad float64) *ui.Path {
 // OrganicWashOverlay draws an optional, Hero-only subtle organic liquid blob in
 // the top-right corner of a card (V6 rule: use ONLY on Hero/Cookie anchor cards,
 // never on plain lists, editors, sidecars, or chat panels).
-func OrganicWashOverlay(c *ui.Context, key any, seed theme.SeedPalette) {
-	ui.Box(c.Key(key)).Absolute().Top(-24).Right(-24).Size(168, 148).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+func OrganicWashOverlay(key any, seed theme.SeedPalette) {
+	ui.Box().Key(key).Style(s.Position(s.Absolute), s.Top(-24), s.Right(-24), s.Width(168), s.Height(148)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 		var path ui.Path
 		cx := r.X + r.W*0.56
 		cy := r.Y + r.H*0.44
@@ -101,53 +102,52 @@ func OrganicWashOverlay(c *ui.Context, key any, seed theme.SeedPalette) {
 
 // CloverIcon renders a 4-leaf organic Clover badge containing an *ui.SVG icon
 // colored with the App's Seed Container / OnContainer tokens.
-func CloverIcon(c *ui.Context, key any, seed theme.SeedPalette, icon *ui.SVG, size float32) ui.Element {
+func CloverIcon(key any, seed theme.SeedPalette, icon *ui.SVG, size float32) ui.Element {
 	if size <= 0 {
 		size = 32
 	}
-	return ui.Box(c.Key(key)).Size(size, size).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
+	return ui.Box().Key(key).Style(s.Width(size), s.Height(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.FillPath(CloverPath(r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H)/2), seed.Container)
 	}).Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).FontSize(size * 0.48).TextColor(seed.OnContainer).Margin(ui.Auto)
+			ui.Icon(icon).Style(s.FontSize(size*0.48), s.TextColor(seed.OnContainer), s.Margin(s.AutoMargin))
 		}
 	})
 }
 
 // CloverGlyph renders a 4-leaf organic Clover badge containing a short text glyph
 // (e.g. "¥", "✓", "Aa") colored with the App's Seed Container / OnContainer tokens.
-func CloverGlyph(c *ui.Context, key any, seed theme.SeedPalette, glyph string, size float32) ui.Element {
+func CloverGlyph(key any, seed theme.SeedPalette, glyph string, size float32) ui.Element {
 	if size <= 0 {
 		size = 30
 	}
-	return ui.Box(c.Key(key)).Size(size, size).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
+	return ui.Box().Key(key).Style(s.Width(size), s.Height(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		p.FillPath(CloverPath(r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H)/2), seed.Container)
 	}).Children(func() {
-		ui.Text(c, glyph).Font(theme.Display).FontSize(size * 0.42).FontWeight(800).
-			TextColor(seed.OnContainer).Margin(ui.Auto)
+		ui.Text(glyph).Style(s.Font(theme.Display), s.FontSize(size*0.42), s.FontWeight(800), s.TextColor(seed.OnContainer), s.Margin(s.AutoMargin))
 	})
 }
 
 // CookieHero renders a 12-lobe Scalloped Cookie interactive hero button (V6
-// rule: max 1 per card). When spinning is true, it gently rotates and requests
-// animation frames; idle cookies request zero frames.
-func CookieHero(c *ui.Context, key any, seed theme.SeedPalette, size float32, label string, spinning bool, now time.Time, inner func()) bool {
+// rule: max 1 per card). When spinning is true, it gently rotates via painter
+// repaints; idle cookies request zero frames. Chain .OnClick(fn) to handle clicks.
+func CookieHero(key any, seed theme.SeedPalette, size float32, label string, spinning bool, _ time.Time, inner func()) ui.Element {
 	if size <= 0 {
 		size = 64
 	}
-	angle := 0.0
-	if spinning {
-		angle = math.Mod(float64(now.UnixMilli())/14000.0, 1.0) * 2 * math.Pi
-		c.After(33 * time.Millisecond)
-	}
-	btn := ui.Box(c.Key(key)).Size(size, size).Shrink(0).Cursor(ui.CursorPointer).
-		Role(ui.RoleButton).Label(label).TransformOrigin(0.5, 0.5)
-	if btn.Pressed() {
-		btn.Scale(0.92, 0.92)
-	} else if btn.Hovered() {
-		btn.Scale(1.06, 1.06)
-	}
+	btn := ui.Box().Key(key).Style(
+		s.Width(size), s.Height(size), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Origin(0.5, 0.5),
+		s.Hover(s.Scale(1.06)),
+		s.Pressed(s.Scale(0.92)),
+		ui.Animate(&ui.Transition{Pose: true}),
+	).Role(ui.RoleButton).Label(label)
 	btn.Draw(func(p *ui.Painter, r ui.Rect) {
+		angle := 0.0
+		if spinning {
+			angle = math.Mod(float64(p.Now().UnixMilli())/14000.0, 1.0) * 2 * math.Pi
+			p.RepaintAfter(33 * time.Millisecond)
+		}
 		cx, cy := r.X+r.W/2, r.Y+r.H/2
 		rad := min(r.W, r.H) / 2
 		// Soft physical drop shadow matching the Cookie silhouette.
@@ -156,9 +156,9 @@ func CookieHero(c *ui.Context, key any, seed theme.SeedPalette, size float32, la
 	})
 	return btn.Children(func() {
 		if inner != nil {
-			ui.Column(c).Margin(ui.Auto).AlignItems(ui.Center).Justify(ui.Center).Children(inner)
+			ui.Column().Style(s.Margin(s.AutoMargin), s.Align(s.Center), s.Justify(s.Center)).Children(inner)
 		}
-	}).Clicked()
+	})
 }
 
 // ConnectedOption is one segment inside an M3 Expressive Connected Button Group.
@@ -170,50 +170,47 @@ type ConnectedOption struct {
 // ConnectedGroup renders an M3 Expressive Connected Button Group (Fig 2
 // "规则 / 全局 / 直连"): unselected items use soft rounded rectangles while the
 // active item morphs into a full pill in seed.Primary.
-func ConnectedGroup(c *ui.Context, key any, seed theme.SeedPalette, opts []ConnectedOption, activeID string, onSelect func(string)) {
-	ui.Row(c.Key(key)).Gap(4).FillWidth().Children(func() {
+func ConnectedGroup(key any, seed theme.SeedPalette, opts []ConnectedOption, activeID string, onSelect func(string)) {
+	ui.Row().Key(key).Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 		for _, o := range opts {
 			o := o
 			active := o.ID == activeID
-			b := ui.Box(c.Key(o.ID)).Padding(6.5, 10).Cursor(ui.CursorPointer).
-				Role(ui.RoleButton).Label(o.Label).Basis(0).MinWidth(0)
+			st := s.Of(s.Padding(6.5, 10), s.Cursor(s.CursorPointer), s.Basis(0), s.MinWidth(0))
 			if active {
-				b.Grow(1.22).Radius(999).Background(seed.Primary)
+				st = s.Of(st, s.Grow(1.22), s.Radius(999), s.Background(seed.Primary))
 			} else {
-				b.Grow(1).Radius(10).Background(theme.Paper2)
-				if b.Hovered() {
-					b.Background(theme.Paper3)
-				}
+				st = s.Of(st, s.Grow(1), s.Radius(10), s.Background(theme.Paper2), s.Hover(s.Background(theme.Paper3)))
 			}
-			if b.Children(func() {
+			b := ui.Box().Key(o.ID).Style(st).Role(ui.RoleButton).Label(o.Label).Children(func() {
 				fg := theme.Ink2
 				if active {
 					fg = seed.OnPrimary
 				}
-				ui.Text(c, o.Label).FontSize(11.5).FontWeight(650).TextColor(fg).SingleLine().Margin(ui.Auto)
-			}).Clicked() && onSelect != nil {
-				onSelect(o.ID)
+				ui.Text(o.Label).Style(s.FontSize(11.5), s.FontWeight(650), s.TextColor(fg), s.SingleLine(true), s.Margin(s.AutoMargin))
+			})
+			if onSelect != nil {
+				b.OnClick(func() { onSelect(o.ID) })
 			}
 		}
 	})
 }
 
 // WavyProgress draws an M3 Expressive sine-wave progress indicator (Fig 3).
-// When flowing is true, the wave gently translates and requests animation frames;
+// When flowing is true, the wave gently translates via painter repaints;
 // idle bars request zero frames.
-func WavyProgress(c *ui.Context, key any, seed theme.SeedPalette, progress float32, flowing bool, now time.Time) {
+func WavyProgress(key any, seed theme.SeedPalette, progress float32, flowing bool, _ time.Time) {
 	if progress < 0 {
 		progress = 0
 	}
 	if progress > 1 {
 		progress = 1
 	}
-	phase := 0.0
-	if flowing {
-		phase = math.Mod(float64(now.UnixMilli())/650.0, 2*math.Pi)
-		c.After(33 * time.Millisecond)
-	}
-	ui.Box(c.Key(key)).Height(14).FillWidth().Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box().Key(key).Style(s.Height(14), s.Width(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+		phase := 0.0
+		if flowing {
+			phase = math.Mod(float64(p.Now().UnixMilli())/650.0, 2*math.Pi)
+			p.RepaintAfter(33 * time.Millisecond)
+		}
 		cy := r.Y + r.H/2
 		x0 := r.X + 2
 		x1 := r.X + r.W - 2
@@ -247,9 +244,8 @@ func WavyProgress(c *ui.Context, key any, seed theme.SeedPalette, progress float
 
 // SparklineKPI renders a Fig 2-inspired KPI sub-card with bold tabular numerals
 // and a soft bottom-right area sparkline curve derived from seed.
-func SparklineKPI(c *ui.Context, key any, seed theme.SeedPalette, label, value, suffix, meta string, points []float32) {
-	ui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(10, 12).Gap(3).
-		Radius(16).Background(theme.Paper2).ClipX().ClipY().Draw(func(p *ui.Painter, r ui.Rect) {
+func SparklineKPI(key any, seed theme.SeedPalette, label, value, suffix, meta string, points []float32) {
+	ui.Column().Key(key).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Padding(10, 12), s.Gap(3), s.Radius(16), s.Background(theme.Paper2), s.Overflow(s.ClipY)).Draw(func(p *ui.Painter, r ui.Rect) {
 		if len(points) < 2 {
 			return
 		}
@@ -293,22 +289,20 @@ func SparklineKPI(c *ui.Context, key any, seed theme.SeedPalette, label, value, 
 		p.FillPath(&area, seed.Spark)
 		p.StrokePath(&stroke, 2.0, seed.Primary)
 	}).Children(func() {
-		ui.Text(c, label).FontSize(10.5).FontWeight(650).TextColor(theme.Ink2).SingleLine()
-		ui.Row(c).AlignItems(ui.Baseline).Gap(2).Children(func() {
-			ui.Text(c, value).Font(theme.Display).FontSize(20).FontWeight(800).
-				LetterSpacing(-0.5).FontFeatures("tnum").TextColor(theme.Ink).SingleLine()
+		ui.Text(label).Style(s.FontSize(10.5), s.FontWeight(650), s.TextColor(theme.Ink2), s.SingleLine(true))
+		ui.Row().Style(s.Align(s.Baseline), s.Gap(2)).Children(func() {
+			ui.Text(value).Style(s.Font(theme.Display), s.FontSize(20), s.FontWeight(800), s.LetterSpacing(-0.5), s.FontFeatures("tnum"), s.TextColor(theme.Ink), s.SingleLine(true))
 			if suffix != "" {
-				ui.Text(c, suffix).FontSize(11).FontWeight(700).TextColor(theme.Ink2).SingleLine()
+				ui.Text(suffix).Style(s.FontSize(11), s.FontWeight(700), s.TextColor(theme.Ink2), s.SingleLine(true))
 			}
 		})
 		if meta != "" {
-			ui.Text(c, meta).FontSize(10).TextColor(theme.Ink3).SingleLine()
+			ui.Text(meta).Style(s.FontSize(10), s.TextColor(theme.Ink3), s.SingleLine(true))
 		}
 	})
 }
 
 // SeedPill renders a soft pill tinted with the App's Seed Container/OnContainer.
-func SeedPill(c *ui.Context, text string, seed theme.SeedPalette) ui.Element {
-	return ui.Text(c, text).FontSize(10.5).FontWeight(700).TextColor(seed.OnContainer).
-		Background(seed.Container).Radius(999).Padding(2, 8).SingleLine()
+func SeedPill(text string, seed theme.SeedPalette) ui.Element {
+	return ui.Text(text).Style(s.FontSize(10.5), s.FontWeight(700), s.TextColor(seed.OnContainer), s.Background(seed.Container), s.Radius(999), s.Padding(2, 8), s.SingleLine(true))
 }

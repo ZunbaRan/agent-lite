@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
@@ -281,7 +282,8 @@ func (s *Shell) cachedWorkSnapshot(force bool) DesktopContextSnapshot {
 	return snap
 }
 
-func (f *fragment) macPulseView(c *ui.Context) {
+func (f *fragment) macPulseView() {
+	c := ui.Current()
 	s := f.s
 	rep := s.ensureDiskScan(false)
 	teal := theme.Seed(theme.SeedTeal)
@@ -289,25 +291,25 @@ func (f *fragment) macPulseView(c *ui.Context) {
 	now := c.Now()
 
 	// Scrollable main content stage (Mobile-App-Mode) above the bottom tab bar.
-	ui.Scroll(c.Key("mp-body")).Grow(1).Children(func() {
-		ui.Column(c).Gap(12).Padding(0, 0, 12, 0).Children(func() {
+	ui.ScrollView().Key("mp-body").Style(style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Gap(12), style.Padding(0, 0, 12, 0)).Children(func() {
 			switch f.filter {
 			case 0:
 				// ---------- Tab 0: Visual-First Hero Landing Page ("空间全景") ----------
-				ui.Column(c.Key("mp-hero")).Padding(16).Gap(10).Radius(20).Background(teal.Container).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						kit.CloverIcon(c, "mp-ico", teal, lucide.HardDrive(), 32)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, s.tr("Mac 磁盘空间全景", "Mac Storage Overview")).Font(theme.Display).FontSize(13).FontWeight(800).TextColor(teal.OnContainer).SingleLine()
+				ui.Column().Key("mp-hero").Style(style.Padding(16), style.Gap(10), style.Radius(20), style.Background(teal.Container)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						kit.CloverIcon("mp-ico", teal, lucide.HardDrive(), 32)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(s.tr("Mac 磁盘空间全景", "Mac Storage Overview")).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.TextColor(teal.OnContainer), style.SingleLine(true))
 							statusSub := s.tr("实时本地体检 · 数据不上传", "Live local scan · stays on Mac")
 							if rep.Scanning {
 								statusSub = s.tr("正在深度扫描常用目录…", "Scanning local directories…")
 							}
-							ui.Text(c, statusSub).FontSize(10.5).TextColor(teal.OnContainer).Opacity(0.8).SingleLine()
+							ui.Text(statusSub).Style(style.FontSize(10.5), style.TextColor(teal.OnContainer), style.Opacity(0.8), style.SingleLine(true))
 						})
-						if mini(c, "mp-rescan", s.tr("重扫", "Rescan")) {
+						mini("mp-rescan", s.tr("重扫", "Rescan")).OnClick(func() {
 							s.ensureDiskScan(true)
-						}
+						})
 					})
 
 					freeLabel := "—"
@@ -319,9 +321,9 @@ func (f *fragment) macPulseView(c *ui.Context) {
 							fmt.Sprintf("Available · %d%% used of %.0f GB", rep.UsedPct, float64(rep.TotalBytes)/(1<<30)),
 						)
 					}
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, freeLabel).Font(theme.Display).FontSize(36).FontWeight(850).LetterSpacing(-1.2).FontFeatures("tnum").TextColor(teal.OnContainer).SingleLine()
-						ui.Text(c, totalSub).FontSize(11.5).FontWeight(600).TextColor(teal.OnContainer).Opacity(0.82).SingleLine()
+					ui.Column().Style(style.Gap(2)).Children(func() {
+						ui.Text(freeLabel).Style(style.Font(theme.Display), style.FontSize(36), style.FontWeight(850), style.LetterSpacing(-1.2), style.FontFeatures("tnum"), style.TextColor(teal.OnContainer), style.SingleLine(true))
+						ui.Text(totalSub).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(teal.OnContainer), style.Opacity(0.82), style.SingleLine(true))
 					})
 
 					// Expressive wavy storage progress bar
@@ -329,54 +331,54 @@ func (f *fragment) macPulseView(c *ui.Context) {
 					if frac < 0.05 {
 						frac = 0.05
 					}
-					kit.WavyProgress(c, "mp-wave", teal, frac, rep.Scanning && s.panel != nil, now)
+					kit.WavyProgress("mp-wave", teal, frac, rep.Scanning && s.panel != nil, now)
 				})
 
 				// Visual 2x2 Category Tiles (tappable to drill down!)
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					lab(c, s.tr("主要占用分类", "Storage Breakdown")).Grow(1)
+				ui.Row().Style(style.Align(style.Center)).Children(func() {
+					lab(s.tr("主要占用分类", "Storage Breakdown")).Style(style.Grow(1))
 					if !s.currentPermissions().FullDiskAccess {
-						if mini(c, "mp-fda", s.tr("授权全盘深度扫描", "Grant Full Disk")) {
+						mini("mp-fda", s.tr("授权全盘深度扫描", "Grant Full Disk")).OnClick(func() {
 							s.openFragment("builtin:permissions", nil, "user")
-						}
+						})
 					}
 				})
 				for rowIdx := 0; rowIdx < len(rep.Categories); rowIdx += 2 {
 					rowIdx := rowIdx
-					ui.Row(c.Key(fmt.Sprintf("catrow-%d", rowIdx))).Gap(8).Children(func() {
+					ui.Row().Key(fmt.Sprintf("catrow-%d", rowIdx)).Style(style.Gap(8)).Children(func() {
 						for j := rowIdx; j < min(rowIdx+2, len(rep.Categories)); j++ {
 							cat := rep.Categories[j]
 							cSeed := theme.Seed(cat.Seed)
-							tile := ui.Column(c.Key("tile-"+cat.ID)).Grow(1).Basis(0).Padding(12).Gap(5).Radius(16).
-								Background(theme.Paper2).Border(1, theme.Line).Cursor(ui.CursorPointer).Role(ui.RoleButton).
-								Label(s.tr(cat.NameZH, cat.NameEN))
-							if tile.Hovered() {
-								tile.Background(cSeed.Container).Border(1, cSeed.Primary.Alpha(0.32))
-							}
-							if tile.Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-									ui.Box(c).Size(8, 8).Radius(4).Background(cSeed.Primary)
-									ui.Text(c, s.tr(cat.NameZH, cat.NameEN)).FontSize(11.5).FontWeight(700).TextColor(theme.Ink2).SingleLine().Grow(1)
+							tile := ui.Column().Key("tile-"+cat.ID).Style(
+								style.Grow(1), style.Basis(0), style.Padding(12), style.Gap(5), style.Radius(16),
+								style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+								style.Hover(style.Background(cSeed.Container), style.BorderColor(cSeed.Primary.Alpha(0.32))),
+								style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(s.tr(cat.NameZH, cat.NameEN))
+							tile.Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+									ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(cSeed.Primary))
+									ui.Text(s.tr(cat.NameZH, cat.NameEN)).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1))
 								})
-								ui.Text(c, fmtBytes(cat.Bytes)).Font(theme.Display).FontSize(20).FontWeight(800).FontFeatures("tnum").TextColor(theme.Ink).SingleLine()
-								ui.Text(c, s.tr(cat.HintZH, cat.HintEN)).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
-							}).Clicked() {
+								ui.Text(fmtBytes(cat.Bytes)).Style(style.Font(theme.Display), style.FontSize(20), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.SingleLine(true))
+								ui.Text(s.tr(cat.HintZH, cat.HintEN)).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+							}).OnClick(func() {
 								f.selected = cat.ID
 								f.filter = 1
-							}
+								s.invalidate()
+							})
 						}
 					})
 				}
 
 				// 1-Click AI Cleanup / Insight CTA
-				cta := ui.Row(c.Key("mp-ai-clean")).Padding(11, 14).Gap(8).Radius(16).Background(iris.Primary).
-					AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleButton).
+				cta := ui.Row().Key("mp-ai-clean").Style(style.Padding(11, 14), style.Gap(8), style.Radius(16), style.Background(iris.Primary), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).
 					Label(s.tr("让助理分析可安全清理项", "Ask assistant for safe cleanup tips"))
-				if cta.Children(func() {
-					ui.Icon(c, iconSpark).FontSize(14).TextColor(iris.OnPrimary)
-					ui.Text(c, s.tr("让助理帮我分析哪些缓存可以安全清理", "Ask assistant what's safe to clean up")).
-						FontSize(12.5).FontWeight(750).TextColor(iris.OnPrimary).SingleLine()
-				}).Clicked() {
+				cta.Children(func() {
+					ui.Icon(iconSpark).Style(style.FontSize(14), style.TextColor(iris.OnPrimary))
+					ui.Text(s.tr("让助理帮我分析哪些缓存可以安全清理", "Ask assistant what's safe to clean up")).
+						Style(style.FontSize(12.5), style.FontWeight(750), style.TextColor(iris.OnPrimary), style.SingleLine(true))
+				}).OnClick(func() {
 					var lines []string
 					for _, cat := range rep.Categories {
 						lines = append(lines, fmt.Sprintf("%s: %s (%s)", s.tr(cat.NameZH, cat.NameEN), fmtBytes(cat.Bytes), cat.Path))
@@ -387,7 +389,7 @@ func (f *fragment) macPulseView(c *ui.Context) {
 					)
 					s.showMain("mac_pulse")
 					s.send(prompt, "mac_pulse")
-				}
+				})
 
 			case 1:
 				// ---------- Tab 1: Ranked Drill-Down ("占用排行") ----------
@@ -402,16 +404,17 @@ func (f *fragment) macPulseView(c *ui.Context) {
 						}
 					}
 				}
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 					if f.selected != "" {
-						if mini(c, "mp-back", s.tr("← 全部", "← All")) {
+						mini("mp-back", s.tr("← 全部", "← All")).OnClick(func() {
 							f.selected = ""
-						}
+							s.invalidate()
+						})
 					}
-					lab(c, heading).Grow(1)
+					lab(heading).Style(style.Grow(1))
 				})
 				if len(items) == 0 {
-					emptyState(c, s.tr("暂无超过 20 MB 的扫描结果，或点击下方重新扫描。", "No items over 20 MB found yet."))
+					emptyState(s.tr("暂无超过 20 MB 的扫描结果，或点击下方重新扫描。", "No items over 20 MB found yet."))
 				}
 				maxBytes := int64(1)
 				for _, it := range items {
@@ -422,30 +425,29 @@ func (f *fragment) macPulseView(c *ui.Context) {
 				for i, it := range items {
 					it := it
 					pct := max(float32(0.08), float32(it.Bytes)/float32(maxBytes))
-					ui.Column(c.Key(fmt.Sprintf("di-%d-%s", i, it.Name))).Padding(10, 12).Gap(6).Radius(14).
-						Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-							ui.Text(c, it.Name).FontSize(13).FontWeight(700).TextColor(theme.Ink).Grow(1).SingleLine()
-							ui.Text(c, fmtBytes(it.Bytes)).Font(theme.Display).FontSize(13).FontWeight(800).FontFeatures("tnum").TextColor(teal.Primary).Shrink(0)
+					ui.Column().Key(fmt.Sprintf("di-%d-%s", i, it.Name)).Style(style.Padding(10, 12), style.Gap(6), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+							ui.Text(it.Name).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+							ui.Text(fmtBytes(it.Bytes)).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(teal.Primary), style.NoShrink(true))
 						})
-						ui.Row(c).FillWidth().Height(5).Radius(3).Background(theme.Paper3).ClipX().Children(func() {
-							ui.Box(c).Grow(pct).Basis(0).FillHeight().Radius(3).Background(teal.Primary)
+						ui.Row().Style(style.Width(style.Fill), style.Height(5), style.Radius(3), style.Background(theme.Paper3), style.Overflow(style.ClipX)).Children(func() {
+							ui.Box().Style(style.Grow(pct), style.Basis(0), style.Height(style.Fill), style.Radius(3), style.Background(teal.Primary))
 							if pct < 1 {
-								ui.Box(c).Grow(1 - pct).Basis(0).FillHeight()
+								ui.Box().Style(style.Grow(1-pct), style.Basis(0), style.Height(style.Fill))
 							}
 						})
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							fine(c, shortenPath(it.Path)).Grow(1).SingleLine()
-							if mini(c, fmt.Sprintf("rev-%d", i), s.tr("访达", "Finder")) {
+						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+							fine(shortenPath(it.Path)).Style(style.Grow(1), style.SingleLine(true))
+							mini(fmt.Sprintf("rev-%d", i), s.tr("访达", "Finder")).OnClick(func() {
 								_ = exec.Command("open", "-R", it.Path).Start()
-							}
-							if mini(c, fmt.Sprintf("ask-%d", i), s.tr("问 AI", "Ask AI")) {
+							})
+							mini(fmt.Sprintf("ask-%d", i), s.tr("问 AI", "Ask AI")).OnClick(func() {
 								s.showMain("mac_pulse")
 								s.send(s.tr(
 									fmt.Sprintf("我 Mac 上这个路径占了 %s：`%s`。它是什么文件？能安全清理吗？", fmtBytes(it.Bytes), it.Path),
 									fmt.Sprintf("This path on my Mac takes %s: `%s`. What is it and is it safe to clean?", fmtBytes(it.Bytes), it.Path),
 								), "mac_pulse")
-							}
+							})
 						})
 					})
 				}
@@ -455,47 +457,48 @@ func (f *fragment) macPulseView(c *ui.Context) {
 				snap := s.cachedWorkSnapshot(false)
 				st := s.settings.get()
 
-				ui.Column(c.Key("mp-work-hero")).Padding(14).Gap(8).Radius(18).Background(iris.Container).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						kit.CloverIcon(c, "wk-ico", iris, lucide.Activity(), 28)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, s.tr("此刻桌面工作雷达", "Live Work Radar")).Font(theme.Display).FontSize(14).FontWeight(800).TextColor(iris.OnContainer).SingleLine()
-							ui.Text(c, s.tr(
+				ui.Column().Key("mp-work-hero").Style(style.Padding(14), style.Gap(8), style.Radius(18), style.Background(iris.Container)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						kit.CloverIcon("wk-ico", iris, lucide.Activity(), 28)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(s.tr("此刻桌面工作雷达", "Live Work Radar")).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.TextColor(iris.OnContainer), style.SingleLine(true))
+							ui.Text(s.tr(
 								fmt.Sprintf("%s · 识别到 %d 个活跃窗口", snap.TimeOfDay, len(snap.ActiveWindows)),
 								fmt.Sprintf("%s · %d active windows detected", snap.TimeOfDay, len(snap.ActiveWindows)),
-							)).FontSize(11).TextColor(iris.OnContainer).Opacity(0.84).SingleLine()
+							)).Style(style.FontSize(11), style.TextColor(iris.OnContainer), style.Opacity(0.84), style.SingleLine(true))
 						})
-						if mini(c, "wk-ref", s.tr("刷新", "Refresh")) {
+						mini("wk-ref", s.tr("刷新", "Refresh")).OnClick(func() {
 							s.cachedWorkSnapshot(true)
-						}
+							s.invalidate()
+						})
 					})
 					if len(snap.ActiveWindows) == 0 {
-						ui.Text(c, s.tr("授权「屏幕录制」后可自动识别你正在处理的窗口与项目。", "Grant Screen Recording to auto-detect your active projects.")).FontSize(11.5).TextColor(iris.OnContainer)
+						ui.Text(s.tr("授权「屏幕录制」后可自动识别你正在处理的窗口与项目。", "Grant Screen Recording to auto-detect your active projects.")).Style(style.FontSize(11.5), style.TextColor(iris.OnContainer))
 					} else {
 						for i, w := range snap.ActiveWindows {
 							if i >= 4 {
 								break
 							}
-							ui.Row(c.Key(fmt.Sprintf("aw-%d", i))).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Box(c).Size(6, 6).Radius(3).Background(iris.Primary).Shrink(0)
-								ui.Text(c, w).FontSize(12).FontWeight(600).TextColor(iris.OnContainer).SingleLine()
+							ui.Row().Key(fmt.Sprintf("aw-%d", i)).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(iris.Primary), style.NoShrink(true))
+								ui.Text(w).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(iris.OnContainer), style.SingleLine(true))
 							})
 						}
 					}
-					if btnEl(c.Key("wk-todo"), s.tr("✨ 分析当前工作并生成桌面待办", "✨ Analyze current work → Todos"), btnPrimary, true).Clicked() {
+					btnEl(s.tr("✨ 分析当前工作并生成桌面待办", "✨ Analyze current work → Todos"), btnPrimary, true).Key("wk-ai").OnClick(func() {
 						s.showMain("mac_pulse")
 						s.send(s.tr(
 							"根据我当前桌面上的活跃窗口，帮我分析我现在手头正在推进的工作，拆出 3 条最关键的下一步行动并问我要不要直接加入桌面待办：\n"+snap.PromptSummary(),
 							"Based on my active desktop windows, summarize what I'm currently working on and propose 3 crisp next-step todos:\n"+snap.PromptSummary(),
 						), "mac_pulse")
-					}
+					})
 				})
 
 				// Work message source selector (Feishu CLI vs WeChat desktop capture)
-				ui.Column(c.Key("wk-src")).Padding(12).Gap(8).Radius(16).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-					ui.Text(c, s.tr("把日常工作消息自动变成桌面待办", "Auto-turn daily work messages into desktop Todos")).
-						Font(theme.Display).FontSize(13).FontWeight(800).TextColor(theme.Ink)
-					fine(c, s.tr("告诉我你日常主要在哪里收工作消息，我来为你配好最省心的抓取方式：", "Pick where your daily work messages arrive:"))
+				ui.Column().Key("wk-src").Style(style.Padding(12), style.Gap(8), style.Radius(16), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					ui.Text(s.tr("把日常工作消息自动变成桌面待办", "Auto-turn daily work messages into desktop Todos")).
+						Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.TextColor(theme.Ink))
+					fine(s.tr("告诉我你日常主要在哪里收工作消息，我来为你配好最省心的抓取方式：", "Pick where your daily work messages arrive:"))
 
 					srcChoices := []struct {
 						id, titleZH, titleEN, descZH, descEN string
@@ -507,21 +510,26 @@ func (f *fragment) macPulseView(c *ui.Context) {
 					for _, ch := range srcChoices {
 						ch := ch
 						sel := st.WorkSource == ch.id
-						row := ui.Row(c.Key("src-"+ch.id)).Padding(9, 10).Gap(8).Radius(12).Background(theme.Paper).
-							Border(1, theme.Line).AlignItems(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr(ch.titleZH, ch.titleEN))
+						rowSt := style.Of(
+							style.Padding(9, 10), style.Gap(8), style.Radius(12),
+							style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line),
+							style.Align(style.Center), style.Cursor(style.CursorPointer),
+						)
 						if sel {
-							row.Background(iris.Container).Border(1.5, iris.Primary)
+							rowSt = style.Of(rowSt, style.Background(iris.Container), style.BorderWidth(1.5), style.BorderColor(iris.Primary))
 						}
-						if row.Children(func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, s.tr(ch.titleZH, ch.titleEN)).FontSize(12.5).FontWeight(750).TextColor(theme.Ink).SingleLine()
-								ui.Text(c, s.tr(ch.descZH, ch.descEN)).FontSize(10.5).TextColor(theme.Ink3)
+						row := ui.Row().Key("src-"+ch.id).Style(rowSt).Role(ui.RoleButton).Label(s.tr(ch.titleZH, ch.titleEN))
+						row.Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								ui.Text(s.tr(ch.titleZH, ch.titleEN)).Style(style.FontSize(12.5), style.FontWeight(750), style.TextColor(theme.Ink), style.SingleLine(true))
+								ui.Text(s.tr(ch.descZH, ch.descEN)).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
 							})
 							if sel {
-								statusPill(c, s.tr("已选", "Active"), theme.OkBg, theme.OkFg)
+								statusPill(s.tr("已选", "Active"), theme.OkBg, theme.OkFg)
 							}
-						}).Clicked() {
+						}).OnClick(func() {
 							s.settings.update(func(x *Settings) { x.WorkSource = ch.id })
+							s.invalidate()
 							s.showMain("mac_pulse")
 							var p string
 							switch ch.id {
@@ -533,7 +541,7 @@ func (f *fragment) macPulseView(c *ui.Context) {
 								p = s.tr("我平时在邮件/Slack 等工具里收工作消息，帮我设计一个自动汇总到桌面待办的方案。", "I receive work messages via Email/Slack. Help me design an automated work-to-todo workflow.")
 							}
 							s.send(p, "mac_pulse")
-						}
+						})
 					}
 				})
 			}
@@ -541,8 +549,8 @@ func (f *fragment) macPulseView(c *ui.Context) {
 	})
 
 	// Mobile-App-Mode Bottom Tab Bar (distinct from Split-Board paradigm).
-	ui.Box(c).Height(1).Background(theme.Line)
-	ui.Row(c.Key("mp-tabbar")).Padding(6, 4, 0, 4).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Box().Style(style.Height(1), style.Background(theme.Line))
+	ui.Row().Key("mp-tabbar").Style(style.Padding(6, 4, 0, 4), style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		tabs := []struct {
 			idx     int
 			labelZH string
@@ -556,25 +564,28 @@ func (f *fragment) macPulseView(c *ui.Context) {
 		for _, tb := range tabs {
 			tb := tb
 			active := f.filter == tb.idx
-			b := ui.Column(c.Key(fmt.Sprintf("mpt-%d", tb.idx))).Grow(1).Basis(0).Padding(6, 4).Gap(2).Radius(12).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleTab).Label(s.tr(tb.labelZH, tb.labelEN))
+			st := style.Of(
+				style.Grow(1), style.Basis(0), style.Padding(6, 4), style.Gap(2), style.Radius(12),
+				style.Align(style.Center), style.Cursor(style.CursorPointer),
+			)
 			fg := theme.Ink3
 			if active {
-				b.Background(teal.Container)
+				st = style.Of(st, style.Background(teal.Container))
 				fg = teal.OnContainer
-			} else if b.Hovered() {
-				b.Background(theme.Paper2)
-				fg = theme.Ink2
+			} else {
+				st = style.Of(st, style.Hover(style.Background(theme.Paper2)))
 			}
-			if b.Children(func() {
-				ui.Icon(c, tb.icon).FontSize(15).TextColor(fg)
-				ui.Text(c, s.tr(tb.labelZH, tb.labelEN)).FontSize(10.5).FontWeight(700).TextColor(fg).SingleLine()
-			}).Clicked() {
+			b := ui.Column().Key(fmt.Sprintf("mpt-%d", tb.idx)).Style(st).Role(ui.RoleTab).Label(s.tr(tb.labelZH, tb.labelEN))
+			b.Children(func() {
+				ui.Icon(tb.icon).Style(style.FontSize(15), style.TextColor(fg))
+				ui.Text(s.tr(tb.labelZH, tb.labelEN)).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(fg), style.SingleLine(true))
+			}).OnClick(func() {
 				f.filter = tb.idx
 				if tb.idx == 2 {
 					s.cachedWorkSnapshot(true)
 				}
-			}
+				s.invalidate()
+			})
 		}
 	})
 }

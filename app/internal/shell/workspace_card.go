@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
@@ -17,35 +18,50 @@ import (
 // (builtin:workspace): a prominent Main Workspace hero card at top, L0/L1/L2
 // Active Events in the middle, disposable Side Chats below, plus a second tab
 // for transparent local Markdown inspection & editing (with UI edit locks).
-func (f *fragment) workspaceCardView(c *ui.Context) {
+func (f *fragment) workspaceCardView() {
 	s := f.s
 	if f.fields == nil {
 		f.fields = map[string]string{}
 	}
-	tab := f.filter // 0 = 工作区 (Main + Events + Side Chats), 1 = 记忆库 (L0/L1/L2 Markdown)
-	if tab < 0 || tab > 1 {
-		tab = 0
-	}
-
-	ui.Column(c.Key("ws-root")).Gap(12).Children(func() {
-		if next, changed := segSeed(c, "ws-tabs", theme.Seed(theme.SeedIris), tab,
-			s.tr("工作区与旁聊", "Workspace"),
-			s.tr("本地记忆库", "Memory"),
-		); changed {
-			f.clearMemoryEditorLock(s)
-			f.filter = next
-			f.selected = ""
-		}
-
-		if tab == 0 {
-			f.workspaceSessionsTab(c)
-		} else {
-			f.workspaceMemoryTab(c)
-		}
+	ui.Column().Key("ws-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(12)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			_ = s.themeSig().Get()
+			tab := f.filter // 0 = 工作区 (Main + Events + Side Chats), 1 = 记忆库 (L0/L1/L2 Markdown)
+			if tab < 0 || tab > 1 {
+				tab = 0
+			}
+			segSeed("ws-tabs", theme.Seed(theme.SeedIris), tab, func(next int) {
+				f.clearMemoryEditorLock(s)
+				f.filter = next
+				f.selected = ""
+				s.invalidate()
+			},
+				s.tr("工作区与旁聊", "Workspace"),
+				s.tr("本地记忆库", "Memory"),
+			)
+		})
+		ui.ScrollView().Key("ws-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				_ = s.themeSig().Get()
+				tab := f.filter
+				if tab < 0 || tab > 1 {
+					tab = 0
+				}
+				ui.Column().Style(style.Gap(12), style.Padding(0, 0, 12, 0)).Children(func() {
+					if tab == 0 {
+						f.workspaceSessionsTab()
+					} else {
+						f.workspaceMemoryTab()
+					}
+				})
+			})
+		})
 	})
 }
 
-func (f *fragment) workspaceSessionsTab(c *ui.Context) {
+func (f *fragment) workspaceSessionsTab() {
 	s := f.s
 	seed := theme.Seed(theme.SeedIris)
 	var memSum memory.Summary
@@ -64,21 +80,23 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 		heroBg = seed.Container
 		heroBorder = seed.Primary
 	}
-	hero := ui.Column(c.Key("ws-main-hero")).Padding(15, 16).Radius(20).Gap(10).
-		Background(heroBg).Border(1.6, heroBorder).
-		Cursor(ui.CursorPointer).Role(ui.RoleButton).
-		Label(s.tr("主工作区默认主聊", "Main Workspace Chat"))
-	if hero.Hovered() && !inMain {
-		hero.Background(seed.Container.Alpha(0.82))
+	heroSt := style.Of(
+		style.Padding(15, 16), style.Radius(20), style.Gap(10),
+		style.Background(heroBg), style.BorderWidth(1.6), style.BorderColor(heroBorder),
+		style.Cursor(style.CursorPointer),
+	)
+	if !inMain {
+		heroSt = style.Of(heroSt, style.Hover(style.Background(seed.Container.Alpha(0.82))))
 	}
-	if hero.Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(36, 36).Radius(12).Background(seed.Primary).Shrink(0).Children(func() {
-				ui.Icon(c, lucide.Sparkles()).FontSize(17).TextColor(seed.OnPrimary).Margin(ui.Auto)
+	ui.Column().Key("ws-main-hero").Style(heroSt).Role(ui.RoleButton).
+		Label(s.tr("主工作区默认主聊", "Main Workspace Chat")).Children(func() {
+		ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(36), style.Height(36), style.Radius(12), style.Background(seed.Primary), style.NoShrink(true)).Children(func() {
+				ui.Icon(lucide.Sparkles()).Style(style.FontSize(17), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
 			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, s.tr("主工作区", "Main Workspace")).Font(theme.Display).FontSize(16).FontWeight(800).TextColor(theme.Ink).SingleLine()
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text(s.tr("主工作区", "Main Workspace")).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800), style.TextColor(theme.Ink), style.SingleLine(true))
 					badgeText := s.tr("默认主聊", "Main")
 					badgeBg := theme.Elevated.Alpha(0.85)
 					badgeFg := seed.Primary
@@ -87,12 +105,12 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 						badgeBg = seed.Primary
 						badgeFg = seed.OnPrimary
 					}
-					ui.Box(c).Padding(2, 7).Radius(999).Background(badgeBg).Shrink(0).Children(func() {
-						ui.Text(c, badgeText).FontSize(10).FontWeight(700).TextColor(badgeFg).SingleLine()
+					ui.Box().Style(style.Padding(2, 7), style.Radius(999), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
+						ui.Text(badgeText).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(badgeFg), style.SingleLine(true))
 					})
 				})
-				ui.Text(c, s.tr("永续连续对话 · L0/L1/L2 分层上下文", "Continuous thread · L0/L1/L2 context")).
-					FontSize(11).TextColor(seed.OnContainer.Alpha(0.78)).SingleLine()
+				ui.Text(s.tr("永续连续对话 · L0/L1/L2 分层上下文", "Continuous thread · L0/L1/L2 context")).
+					Style(style.FontSize(11), style.TextColor(seed.OnContainer.Alpha(0.78)), style.SingleLine(true))
 			})
 		})
 
@@ -100,149 +118,143 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 		if mainRec != nil && strings.TrimSpace(mainRec.Preview) != "" {
 			preview = mainRec.Preview
 		}
-		ui.Box(c).Padding(8, 10).Radius(12).Background(theme.Elevated.Alpha(0.72)).Children(func() {
-			ui.Text(c, preview).FontSize(12).TextColor(theme.Ink2).LineHeight(1.42)
+		ui.Box().Style(style.Padding(8, 10), style.Radius(12), style.Background(theme.Elevated.Alpha(0.72))).Children(func() {
+			ui.Text(preview).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.42))
 		})
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			stats := fmt.Sprintf(s.tr("%d 事项 · %d 日志 · %d 旁聊", "%d events · %d daily · %d side"),
 				len(memSum.Events), len(memSum.Daily), len(sides))
-			ui.Text(c, stats).FontSize(10.5).FontWeight(600).TextColor(seed.OnContainer.Alpha(0.75)).Grow(1).SingleLine()
-			memBtn := ui.Box(c.Key("ws-open-mem")).Padding(4, 9).Radius(999).Background(theme.Elevated).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("看记忆", "Memory")).Shrink(0)
-			if memBtn.Hovered() {
-				memBtn.Background(theme.Paper2)
-			}
-			if memBtn.Children(func() {
-				ui.Text(c, s.tr("记忆 →", "Memory →")).FontSize(10.5).FontWeight(700).TextColor(seed.Primary).SingleLine()
-			}).Clicked() {
+			ui.Text(stats).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.OnContainer.Alpha(0.75)), style.Grow(1), style.SingleLine(true))
+			ui.Box().Key("ws-open-mem").Style(
+				style.Padding(4, 9), style.Radius(999), style.Background(theme.Elevated),
+				style.Hover(style.Background(theme.Paper2)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("看记忆", "Memory")).Children(func() {
+				ui.Text(s.tr("记忆 →", "Memory →")).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+			}).OnClick(func() {
 				f.filter = 1
-			}
+				s.invalidate()
+			})
 		})
-	}).Clicked() {
+	}).OnClick(func() {
 		s.switchSession(mainSessionID)
-	}
+	})
 
 	// 2. ACTIVE EVENTS (L0/L1/L2 ongoing topics inside the unified workspace)
-	ui.Column(c.Key("ws-events")).Gap(6).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			lab(c, s.tr("活跃事项 · EVENTS", "ACTIVE EVENTS")).Grow(1)
+	ui.Column().Key("ws-events").Style(style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			lab(s.tr("活跃事项 · EVENTS", "ACTIVE EVENTS")).Style(style.Grow(1))
 			addingEv := f.fields["add_proj"] == "1"
-			addBtn := ui.Box(c.Key("ws-add-proj-toggle")).Padding(3, 8).Radius(999).Background(theme.Paper2).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("新建事项", "New event")).Shrink(0)
-			if addBtn.Hovered() {
-				addBtn.Background(theme.Ink.Alpha(0.1))
-			}
 			lbl := s.tr("+ 事项", "+ Event")
 			if addingEv {
 				lbl = s.tr("取消", "Cancel")
 			}
-			if addBtn.Children(func() {
-				ui.Text(c, lbl).FontSize(10.5).FontWeight(700).TextColor(theme.Ink2).SingleLine()
-			}).Clicked() {
+			ui.Box().Key("ws-add-proj-toggle").Style(
+				style.Padding(3, 8), style.Radius(999), style.Background(theme.Paper2),
+				style.Hover(style.Background(theme.Ink.Alpha(0.1))),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("新建事项", "New event")).Children(func() {
+				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+			}).OnClick(func() {
 				if addingEv {
 					f.fields["add_proj"] = ""
-					f.draft = ""
+					s.setStr(f.inst+":ws-proj-name", &f.draft, "")
 				} else {
 					f.fields["add_proj"] = "1"
 				}
-			}
+				s.invalidate()
+			})
 		})
 
 		if f.fields["add_proj"] == "1" {
-			ui.Row(c.Key("ws-new-proj-row")).Gap(6).AlignItems(ui.Center).Children(func() {
-				inp := f.input(c, "ws-proj-name", &f.draft, s.tr("输入事项名称，如 Q4发布…", "Event name…"), s.tr("事项名称", "Event name"))
-				inp.Grow(1)
-				if btnEl(c, s.tr("创建", "Create"), btnPrimary, true).Clicked() || inp.Submitted() {
-					name := strings.TrimSpace(f.draft)
+			ui.Row().Key("ws-new-proj-row").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				draftSig := s.strSig(f.inst+":ws-proj-name", &f.draft)
+				createEv := func() {
+					name := strings.TrimSpace(draftSig.Peek())
 					if name != "" && s.mem != nil {
 						if _, err := s.mem.CreateEvent(name, ""); err != nil {
 							s.toast(err.Error())
 						} else {
-							f.draft = ""
+							s.setStr(f.inst+":ws-proj-name", &f.draft, "")
 							f.fields["add_proj"] = ""
 							s.toast(s.tr("已创建事项：", "Created event: ") + name)
 						}
+						s.invalidate()
 					}
 				}
+				s.bindInput(f.inst+":ws-proj-name", &f.draft, nil).
+					Placeholder(s.tr("输入事项名称，如 Q4发布…", "Event name…")).
+					OnSubmit(createEv).
+					Key("ws-proj-name").
+					Label(s.tr("事项名称", "Event name")).
+					Style(fieldStyle(), style.Grow(1))
+				btnEl(s.tr("创建", "Create"), btnPrimary, true).Key("ws-proj-create").OnClick(createEv)
 			})
 		}
 
 		if len(memSum.Events) == 0 {
-			ui.Box(c).Padding(8, 10).Radius(12).Background(theme.Paper2.Alpha(0.65)).Children(func() {
-				ui.Text(c, s.tr("暂无活跃事项 · 点击「+ 事项」建立 L1 总览 + L2 笔记空间", "No active events yet — click + Event to organize ongoing work")).
-					FontSize(11).TextColor(theme.Ink3).LineHeight(1.38)
+			ui.Box().Style(style.Padding(8, 10), style.Radius(12), style.Background(theme.Paper2.Alpha(0.65))).Children(func() {
+				ui.Text(s.tr("暂无活跃事项 · 点击「+ 事项」建立 L1 总览 + L2 笔记空间", "No active events yet — click + Event to organize ongoing work")).
+					Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.38))
 			})
 		} else {
 			for i, ev := range memSum.Events {
 				item := ev
-				row := ui.Row(c.Key(fmt.Sprintf("ws-ev-%d-%s", i, item.Name))).Padding(7, 10).Radius(12).Gap(8).
-					AlignItems(ui.Center).Background(theme.Paper2.Alpha(0.55))
-				evPose := ui.Pose{}
-				if row.Hovered() {
-					row.Background(theme.Paper2)
-					evPose = ui.Pose{X: 2}
-				}
-				row.AnimatePose(evPose, snap)
-				var launchSide, openEv bool
-				row.Children(func() {
+				ui.Row().Key(fmt.Sprintf("ws-ev-%d-%s", i, item.Name)).Style(
+					style.Padding(7, 10), style.Radius(12), style.Gap(8), style.Align(style.Center),
+					style.Background(theme.Paper2.Alpha(0.55)),
+					style.Hover(style.Background(theme.Paper2), style.X(2)),
+					ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+				).Children(func() {
 					// Primary clickable region and secondary "+ 旁聊" button are sibling
 					// AXButtons so VoiceOver & keyboard navigation can reach both cleanly.
-					mainBtn := ui.Row(c.Key("ws-ev-open-"+item.Name)).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(item.Title)
-					if mainBtn.Children(func() {
-						ui.Icon(c, lucide.Folder()).FontSize(13).TextColor(seed.Primary).Shrink(0)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, item.Title).FontSize(12.5).FontWeight(650).TextColor(theme.Ink).SingleLine()
+					ui.Row().Key("ws-ev-open-"+item.Name).Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(item.Title).Children(func() {
+						ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(seed.Primary), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(item.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
 							if item.Preview != "" {
-								ui.Text(c, item.Preview).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+								ui.Text(item.Preview).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 							}
 						})
-					}).Clicked() {
-						openEv = true
-					}
-					sb := ui.Box(c.Key("ws-ev-chat-"+item.Name)).Padding(3, 8).Radius(999).Background(theme.Elevated).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("开旁聊："+item.Title, "Side chat: "+item.Title)).
-						Tooltip(s.tr("绑定此事项开启旁聊", "Start a side chat bound to this event")).Shrink(0)
-					if sb.Hovered() {
-						sb.Background(seed.Container)
-					}
-					if sb.Children(func() {
-						ui.Text(c, s.tr("+ 旁聊", "+ Chat")).FontSize(10).FontWeight(700).TextColor(seed.Primary).SingleLine()
-					}).Clicked() {
-						launchSide = true
-					}
+					}).OnClick(func() {
+						f.filter = 1
+						f.openMemoryEditor(s, "event", item.Name)
+					})
+					ui.Box().Key("ws-ev-chat-"+item.Name).Style(
+						style.Padding(3, 8), style.Radius(999), style.Background(theme.Elevated),
+						style.Hover(style.Background(seed.Container)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("开旁聊："+item.Title, "Side chat: "+item.Title)).
+						Tooltip(s.tr("绑定此事项开启旁聊", "Start a side chat bound to this event")).Children(func() {
+						ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+					}).OnClick(func() {
+						s.startSideChat(item.Title, item.Name)
+					})
 				})
-				if launchSide {
-					s.startSideChat(item.Title, item.Name)
-				} else if openEv {
-					f.filter = 1
-					f.openMemoryEditor(s, "event", item.Name)
-				}
 			}
 		}
 	})
 
 	// 3. SIDE CHATS (Isolated, disposable sub-sessions)
-	ui.Column(c.Key("ws-sides")).Gap(6).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			lab(c, s.tr("旁聊 · 临时会话", "SIDE CHATS")).Grow(1)
-			newSide := ui.Box(c.Key("ws-new-side")).Padding(4, 10).Radius(999).Background(theme.Ink).
-				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("新建旁聊", "New Side Chat")).Shrink(0)
-			if newSide.Hovered() {
-				newSide.Background(theme.Ink.Alpha(0.85))
-			}
-			if newSide.Children(func() {
-				ui.Text(c, s.tr("+ 新建旁聊", "+ Side Chat")).FontSize(10.5).FontWeight(700).TextColor(theme.White).SingleLine()
-			}).Clicked() {
+	ui.Column().Key("ws-sides").Style(style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			lab(s.tr("旁聊 · 临时会话", "SIDE CHATS")).Style(style.Grow(1))
+			ui.Box().Key("ws-new-side").Style(
+				style.Padding(4, 10), style.Radius(999), style.Background(theme.Ink),
+				style.Hover(style.Background(theme.Ink.Alpha(0.85))),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("新建旁聊", "New Side Chat")).Children(func() {
+				ui.Text(s.tr("+ 新建旁聊", "+ Side Chat")).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.White), style.SingleLine(true))
+			}).OnClick(func() {
 				s.startSideChat("", "")
-			}
+			})
 		})
 
 		if len(sides) == 0 {
-			ui.Box(c).Padding(10, 12).Radius(14).Background(theme.Paper2.Alpha(0.55)).Children(func() {
-				ui.Text(c, s.tr("旁聊用于临时深挖或专项实验，不污染主聊上下文；删掉或点沉淀时自动保留要点。", "Side chats isolate temporary deep-dives without cluttering Main Chat. Key insights can be distilled into events.")).
-					FontSize(11).TextColor(theme.Ink3).LineHeight(1.42)
+			ui.Box().Style(style.Padding(10, 12), style.Radius(14), style.Background(theme.Paper2.Alpha(0.55))).Children(func() {
+				ui.Text(s.tr("旁聊用于临时深挖或专项实验，不污染主聊上下文；删掉或点沉淀时自动保留要点。", "Side chats isolate temporary deep-dives without cluttering Main Chat. Key insights can be distilled into events.")).
+					Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.42))
 			})
 		} else {
 			// Map event slug -> human title so side chats display friendly Chinese names instead of raw slugs.
@@ -253,35 +265,35 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 			for i, rec := range sides {
 				r := rec
 				active := s.sess.activeID == r.ID
-				row := ui.Row(c.Key(fmt.Sprintf("ws-side-%d-%s", i, r.ID))).Padding(9, 10).Radius(14).Gap(6).
-					AlignItems(ui.Center)
-				sidePose := ui.Pose{}
+				hovered := ui.NewSignal(false)
+				rowSt := style.Of(
+					style.Padding(9, 10), style.Radius(14), style.Gap(6), style.Align(style.Center),
+					ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+				)
 				if active {
-					row.Background(theme.Seed(theme.SeedTeal).Container.Alpha(0.85)).
-						Border(1.2, theme.Seed(theme.SeedTeal).Primary.Alpha(0.55))
-				} else if row.Hovered() {
-					row.Background(theme.Paper2)
-					sidePose = ui.Pose{X: 2}
+					rowSt = style.Of(rowSt,
+						style.Background(theme.Seed(theme.SeedTeal).Container.Alpha(0.85)),
+						style.BorderWidth(1.2), style.BorderColor(theme.Seed(theme.SeedTeal).Primary.Alpha(0.55)),
+					)
+				} else {
+					rowSt = style.Of(rowSt, style.Hover(style.Background(theme.Paper2), style.X(2)))
 				}
-				row.AnimatePose(sidePose, snap)
-				var doPromote, doDelete, doSwitch bool
-				showActions := row.Hovered() || active
-				row.Children(func() {
+				ui.Row().Key(fmt.Sprintf("ws-side-%d-%s", i, r.ID)).Style(rowSt).OnHover(func(in bool) {
+					hovered.Set(in)
+				}).Children(func() {
 					// Primary switch button + sibling Promote/Delete buttons so macOS
 					// Accessibility never swallows secondary icon buttons under a parent button.
-					mainCol := ui.Column(c.Key("ws-side-open-"+r.ID)).Grow(1).MinWidth(0).Gap(5).
-						Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(r.Title)
-					if mainCol.Children(func() {
-						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Column().Key("ws-side-open-"+r.ID).Style(style.Grow(1), style.MinWidth(0), style.Gap(5), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(r.Title).Children(func() {
+						ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 							dotCol := theme.Ink3.Alpha(0.45)
 							if active {
 								dotCol = theme.Seed(theme.SeedTeal).Primary
 							}
-							ui.Box(c).Size(7, 7).Radius(4).Background(dotCol).Shrink(0)
-							ui.Text(c, r.Title).FontSize(12.5).FontWeight(700).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
+							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(dotCol), style.NoShrink(true))
+							ui.Text(r.Title).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 						})
 						// Line 2: human Event badge (not raw slug) + relative time + preview
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(0, 0, 0, 14).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 0, 0, 14)).Children(func() {
 							if r.Project != "" {
 								evLbl := evTitle[r.Project]
 								if evLbl == "" {
@@ -290,59 +302,48 @@ func (f *fragment) workspaceSessionsTab(c *ui.Context) {
 								if rs := []rune(evLbl); len(rs) > 12 {
 									evLbl = string(rs[:12]) + "…"
 								}
-								ui.Box(c).Padding(1, 7).Radius(999).Background(theme.Elevated.Alpha(0.85)).Shrink(0).Children(func() {
-									ui.Text(c, evLbl).FontSize(10).FontWeight(650).TextColor(theme.Ink2).SingleLine()
+								ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(theme.Elevated.Alpha(0.85)), style.NoShrink(true)).Children(func() {
+									ui.Text(evLbl).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(theme.Ink2), style.SingleLine(true))
 								})
 							}
 							if r.Preview != "" {
-								ui.Text(c, r.Preview).FontSize(11).TextColor(theme.Ink3).Grow(1).MinWidth(0).SingleLine()
+								ui.Text(r.Preview).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 							} else {
-								ui.Spacer(c)
+								ui.Spacer()
 							}
 							if ts := relativeTimeShort(r.UpdatedAt, now, s.uiChinese); ts != "" {
-								ui.Text(c, ts).FontSize(10).TextColor(theme.Ink3).Shrink(0).SingleLine()
+								ui.Text(ts).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.NoShrink(true), style.SingleLine(true))
 							}
 						})
-					}).Clicked() {
-						doSwitch = true
-					}
-					if showActions {
-						ui.Row(c.Key("ws-side-acts-"+r.ID)).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-							pb := ui.Box(c.Key("ws-prom-"+r.ID)).Size(24, 24).Radius(12).
-								Cursor(ui.CursorPointer).Role(ui.RoleButton).
-								Label(s.tr("沉淀到记忆", "Distill to memory")).Tooltip(s.tr("提炼要点并沉淀到事项/日志", "Distill highlights to event or daily log")).Shrink(0)
-							if pb.Hovered() {
-								pb.Background(theme.Elevated)
-							}
-							if pb.Children(func() {
-								ui.Icon(c, lucide.Bookmark()).FontSize(12).TextColor(seed.Primary).Margin(ui.Auto)
-							}).Clicked() {
-								doPromote = true
-							}
+					}).OnClick(func() {
+						s.switchSession(r.ID)
+					})
+					ui.Show(func() bool { return active || hovered.Get() }, func() {
+						ui.Row().Key("ws-side-acts-"+r.ID).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							ui.Box().Key("ws-prom-"+r.ID).Style(
+								style.Width(24), style.Height(24), style.Radius(12),
+								style.Hover(style.Background(theme.Elevated)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).
+								Label(s.tr("沉淀到记忆", "Distill to memory")).Tooltip(s.tr("提炼要点并沉淀到事项/日志", "Distill highlights to event or daily log")).Children(func() {
+								ui.Icon(lucide.Bookmark()).Style(style.FontSize(12), style.TextColor(seed.Primary), style.Margin(style.AutoMargin))
+							}).OnClick(func() {
+								s.promoteSideChatToMemory(r.ID)
+							})
 
-							db := ui.Box(c.Key("ws-del-"+r.ID)).Size(24, 24).Radius(12).
-								Cursor(ui.CursorPointer).Role(ui.RoleButton).
-								Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(s.tr("删除此旁聊（保留已沉淀记忆）", "Delete side chat (keeps saved memory)")).Shrink(0)
-							if db.Hovered() {
-								db.Background(theme.Elevated)
-							}
-							if db.Children(func() {
-								ui.Icon(c, iconTrash).FontSize(12).TextColor(theme.TomatoD).Margin(ui.Auto)
-							}).Clicked() {
-								doDelete = true
-							}
+							ui.Box().Key("ws-del-"+r.ID).Style(
+								style.Width(24), style.Height(24), style.Radius(12),
+								style.Hover(style.Background(theme.Elevated)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).
+								Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(s.tr("删除此旁聊（保留已沉淀记忆）", "Delete side chat (keeps saved memory)")).Children(func() {
+								ui.Icon(iconTrash).Style(style.FontSize(12), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin))
+							}).OnClick(func() {
+								s.deleteSideChat(r.ID)
+							})
 						})
-					}
+					})
 				})
-
-				switch {
-				case doDelete:
-					s.deleteSideChat(r.ID)
-				case doPromote:
-					s.promoteSideChatToMemory(r.ID)
-				case doSwitch:
-					s.switchSession(r.ID)
-				}
 			}
 		}
 	})
@@ -356,12 +357,13 @@ func (f *fragment) openMemoryEditor(s *Shell, scope, name string) {
 	if s.mem != nil {
 		txt, _, err := s.mem.Read(scope, name)
 		if err == nil {
-			f.editX = txt
+			s.setStr(f.inst+":ws-mem-txt", &f.editX, txt)
 		}
 		if scope != "index" {
 			s.mem.SetEditing(scope, name, true)
 		}
 	}
+	s.invalidate()
 }
 
 func (f *fragment) clearMemoryEditorLock(s *Shell) {
@@ -375,10 +377,10 @@ func (f *fragment) clearMemoryEditorLock(s *Shell) {
 	}
 }
 
-func (f *fragment) workspaceMemoryTab(c *ui.Context) {
+func (f *fragment) workspaceMemoryTab() {
 	s := f.s
 	if s.mem == nil {
-		emptyState(c, s.tr("记忆库未初始化", "Memory store unavailable"))
+		emptyState(s.tr("记忆库未初始化", "Memory store unavailable"))
 		return
 	}
 	sum := s.mem.List()
@@ -400,19 +402,18 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 		case "daily":
 			title = s.tr("杂事日志 · ", "Daily Log · ") + name
 		}
-		edCol := ui.Column(c.Key("ws-mem-editor")).Gap(8)
-		s.enter(c, edCol, "ws:ed:"+f.selected, poseFadeUp, ui.Pose{}, curve(curveOut, 240))
+		edCol := ui.Column().Key("ws-mem-editor").Style(style.Gap(8))
+		s.enter(edCol, "ws:ed:"+f.selected, poseFadeUp, style.Transform{}, curve(curveOut, 240))
 		edCol.Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				back := ui.Box(c.Key("ws-mem-back")).Padding(4, 9).Radius(999).Background(theme.Paper2).
-					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("返回", "Back")).Shrink(0)
-				if back.Children(func() {
-					ui.Text(c, s.tr("← 返回", "← Back")).FontSize(11).FontWeight(700).TextColor(theme.Ink2).SingleLine()
-				}).Clicked() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Box().Key("ws-mem-back").Style(style.Padding(4, 9), style.Radius(999), style.Background(theme.Paper2), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).Label(s.tr("返回", "Back")).Children(func() {
+					ui.Text(s.tr("← 返回", "← Back")).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+				}).OnClick(func() {
 					f.clearMemoryEditorLock(s)
 					f.selected = ""
-				}
-				ui.Text(c, title).FontSize(12).FontWeight(700).TextColor(theme.Ink).Grow(1).MinWidth(0).SingleLine()
+					s.invalidate()
+				})
+				ui.Text(title).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 			})
 
 			// For Events, offer 1-click switch between L1 OVERVIEW.md and L2 notes.md!
@@ -421,46 +422,47 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 				if scope == "event_notes" {
 					sel = 1
 				}
-				if next, changed := segSeed(c, "ws-ev-tier", theme.Seed(theme.SeedIris), sel,
-					s.tr("L1 总览 (OVERVIEW)", "L1 Overview"),
-					s.tr("L2 笔记 (notes)", "L2 Notes"),
-				); changed {
+				segSeed("ws-ev-tier", theme.Seed(theme.SeedIris), sel, func(next int) {
 					targetScope := "event"
 					if next == 1 {
 						targetScope = "event_notes"
 					}
 					f.openMemoryEditor(s, targetScope, name)
-				}
+				},
+					s.tr("L1 总览 (OVERVIEW)", "L1 Overview"),
+					s.tr("L2 笔记 (notes)", "L2 Notes"),
+				)
 			}
 
 			if readOnly {
-				ui.Scroll(c.Key("ws-ro-scroll")).Height(310).Children(func() {
-					ui.Box(c).Padding(10, 12).Radius(14).Background(theme.Paper2).Children(func() {
-						ui.Text(c, f.editX).FontSize(11.5).TextColor(theme.Ink2).LineHeight(1.48).Selectable()
+				ui.ScrollView().Key("ws-ro-scroll").Style(style.Height(310)).Children(func() {
+					ui.Box().Style(style.Padding(10, 12), style.Radius(14), style.Background(theme.Paper2)).Children(func() {
+						ui.Text(f.editX).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.LineHeight(1.48)).Selectable()
 					})
 				})
-				fine(c, s.tr("事项索引由 Agent Lite 自动维护，无需手动编辑。", "INDEX.md is automatically maintained by Agent Lite."))
+				fine(s.tr("事项索引由 Agent Lite 自动维护，无需手动编辑。", "INDEX.md is automatically maintained by Agent Lite."))
 			} else {
-				ed := field(ui.TextArea(c.Key("ws-mem-txt"), &f.editX).Placeholder(s.tr("输入 Markdown 内容…", "Write Markdown…")).Label(title)).Height(280)
-				if ed.Changed() {
+				s.bindArea(f.inst+":ws-mem-txt", &f.editX, func(string) {
 					f.typedAt = s.data.Now()
-				}
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if btnEl(c, s.tr("保存修改", "Save"), btnPrimary, true).Clicked() {
+				}).Placeholder(s.tr("输入 Markdown 内容…", "Write Markdown…")).Key("ws-mem-txt").Label(title).
+					Style(fieldStyle(), style.Height(280))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					btnEl(s.tr("保存修改", "Save"), btnPrimary, true).Key("ws-mem-save").OnClick(func() {
 						if _, err := s.mem.Write(scope, name, f.editX); err != nil {
 							f.cardToast(err.Error(), nil)
 						} else {
 							f.cardToast(s.tr("已保存到本地 Markdown ✓", "Saved to Markdown ✓"), nil)
 						}
-					}
+					})
 					if (scope == "event" || scope == "event_notes") && name != "" {
-						if btnEl(c, s.tr("归档事项", "Archive"), btnGhost, true).Clicked() {
+						btnEl(s.tr("归档事项", "Archive"), btnGhost, true).Key("ws-mem-archive").OnClick(func() {
 							f.clearMemoryEditorLock(s)
 							if err := s.mem.ArchiveEvent(name); err == nil {
 								f.selected = ""
 								f.cardToast(s.tr("已归档并自动更新索引", "Archived & index updated"), nil)
+								s.invalidate()
 							}
-						}
+						})
 					}
 				})
 			}
@@ -469,56 +471,52 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 	}
 
 	// Overview of L0 / L1 / L2 local Markdown files
-	ui.Column(c.Key("ws-mem-list")).Gap(8).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "~/.agent_lite/workspace").FontSize(10.5).TextColor(theme.Ink3).Grow(1).SingleLine()
+	ui.Column().Key("ws-mem-list").Style(style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			ui.Text("~/.agent_lite/workspace").Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
 			if runtime.GOOS == "darwin" {
-				ob := ui.Box(c.Key("ws-open-finder")).Padding(3, 8).Radius(999).Background(theme.Paper2).
-					Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(s.tr("在访达打开", "Reveal in Finder")).Shrink(0)
-				if ob.Hovered() {
-					ob.Background(theme.Ink.Alpha(0.1))
-				}
-				if ob.Children(func() {
-					ui.Text(c, s.tr("访达打开 ↗", "Finder ↗")).FontSize(10).FontWeight(700).TextColor(theme.Ink2).SingleLine()
-				}).Clicked() {
+				ui.Box().Key("ws-open-finder").Style(
+					style.Padding(3, 8), style.Radius(999), style.Background(theme.Paper2),
+					style.Hover(style.Background(theme.Ink.Alpha(0.1))),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("在访达打开", "Reveal in Finder")).Children(func() {
+					ui.Text(s.tr("访达打开 ↗", "Finder ↗")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+				}).OnClick(func() {
 					root := sum.Root
 					go func() { _ = exec.Command("open", root).Run() }()
-				}
+				})
 			}
 		})
 
 		memItem := func(key, scope, name, label, sub string, icon *ui.SVG) {
-			r := ui.Row(c.Key(key)).Padding(9, 10).Radius(13).Gap(9).AlignItems(ui.Center).
-				Background(theme.Paper2.Alpha(0.6)).Cursor(ui.CursorPointer).
-				Role(ui.RoleButton).Label(label)
-			to := ui.Pose{}
-			if r.Hovered() {
-				r.Background(theme.Paper2)
-				to = ui.Pose{X: 2.5}
-			}
-			r.AnimatePose(to, snap)
-			if r.Children(func() {
-				ui.Icon(c, icon).FontSize(14).TextColor(theme.Seed(theme.SeedIris).Primary).Shrink(0)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, label).FontSize(12.5).FontWeight(650).TextColor(theme.Ink).SingleLine()
+			ui.Row().Key(key).Style(
+				style.Padding(9, 10), style.Radius(13), style.Gap(9), style.Align(style.Center),
+				style.Background(theme.Paper2.Alpha(0.6)),
+				style.Hover(style.Background(theme.Paper2), style.X(2.5)),
+				ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+				style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(label).Children(func() {
+				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(theme.Seed(theme.SeedIris).Primary), style.NoShrink(true))
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+					ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
 					if sub != "" {
-						ui.Text(c, sub).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+						ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 					}
 				})
-				ui.Icon(c, iconNext).FontSize(12).TextColor(theme.Ink3).Shrink(0)
-			}).Clicked() {
+				ui.Icon(iconNext).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.NoShrink(true))
+			}).OnClick(func() {
 				f.openMemoryEditor(s, scope, name)
-			}
+			})
 		}
 
-		lab(c, s.tr("核心画像与自动路由", "CORE PROFILE & L0 INDEX"))
+		lab(s.tr("核心画像与自动路由", "CORE PROFILE & L0 INDEX"))
 		memItem("mem-user", "user", "", s.tr("用户画像 (USER.md)", "User Profile (USER.md)"),
 			firstNonEmpty(sum.User.Preview, s.tr("跨事项稳定偏好（唯一常驻提示词）", "Stable cross-event preferences")), lucide.Users())
 		memItem("mem-index", "index", "", s.tr("事项路由 (INDEX.md · L0)", "Event Router (INDEX.md · L0)"),
 			fmt.Sprintf(s.tr("自动维护 · %d 个活跃事项", "Auto-maintained · %d active events"), len(sum.Events)), lucide.BookOpen())
 
 		if len(sum.Events) > 0 {
-			lab(c, s.tr("L1/L2 活跃事项档案", "L1/L2 ACTIVE EVENTS"))
+			lab(s.tr("L1/L2 活跃事项档案", "L1/L2 ACTIVE EVENTS"))
 			for i, ev := range sum.Events {
 				sub := firstNonEmpty(ev.Preview, ev.Name)
 				if ev.NotesLen > 0 {
@@ -529,7 +527,7 @@ func (f *fragment) workspaceMemoryTab(c *ui.Context) {
 		}
 
 		if len(sum.Daily) > 0 {
-			lab(c, s.tr("杂事与压缩日志 (daily/)", "DAILY CATCH-ALL LOGS"))
+			lab(s.tr("杂事与压缩日志 (daily/)", "DAILY CATCH-ALL LOGS"))
 			limit := min(5, len(sum.Daily))
 			for i, d := range sum.Daily[:limit] {
 				memItem(fmt.Sprintf("mem-d-%d", i), "daily", d.Name, d.Name,

@@ -5,11 +5,11 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
-	ochart "github.com/oneo-me/onevra/source/components/chart"
 
 	"agentlite/internal/card"
 	"agentlite/internal/theme"
@@ -19,65 +19,64 @@ import (
 // inside chat messages when inChat=true, and when pinned onto the desktop).
 // All blocks inherit a single V6 HCT Seed derived from cd.Tone so dynamic
 // agent cards stay visually disciplined and never drift into rainbow chrome.
-func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card, inChat bool) {
+func (s *Shell) cardBlocksView(cd *card.Card, inChat bool) {
 	st := cd.EnsureState()
 	seed := theme.Seed(cd.Tone)
 	for i, b := range cd.Blocks {
 		b := b
 		switch b.Type {
 		case "markdown":
-			ui.Column(c.Key(i)).LineHeight(1.55).Children(func() { markdown.View(c, b.Text, s.markdownOpts()) })
+			ui.Column().Key(i).Style(style.LineHeight(1.55)).Children(func() { markdown.View(b.Text, s.markdownOpts()) })
 
 		case "list":
-			ui.Column(c.Key(i)).Gap(6).Children(func() {
+			ui.Column().Key(i).Style(style.Gap(6)).Children(func() {
 				for j, it := range b.Items {
-					ui.Row(c.Key(j)).Gap(10).AlignItems(ui.Baseline).Children(func() {
+					ui.Row().Key(j).Style(style.Gap(10), style.Align(style.Baseline)).Children(func() {
 						if it.Meta != "" {
-							ui.Text(c, s.localizeDayLabel(it.Meta)).Font(theme.Display).FontWeight(700).FontSize(12).
-								Background(seed.Container).TextColor(seed.OnContainer).Radius(6).Padding(0, 6).FontFeatures("tnum").Shrink(0)
+							ui.Text(s.localizeDayLabel(it.Meta)).Style(style.Font(theme.Display), style.FontWeight(700), style.FontSize(12), style.Background(seed.Container), style.TextColor(seed.OnContainer), style.Radius(6), style.Padding(0, 6), style.FontFeatures("tnum"), style.NoShrink(true))
 						} else {
-							ui.Box(c).Size(8, 8).Radius(2).Background(seed.Primary).Rotate(45).Shrink(0)
+							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(2), style.Background(seed.Primary), style.NoShrink(true), style.Rotate(45))
 						}
-						ui.Text(c, it.Title).Grow(1).MinWidth(0)
+						ui.Text(it.Title).Style(style.Grow(1), style.MinWidth(0))
 					})
 				}
 			})
 
 		case "kv":
-			ui.Column(c.Key(i)).Gap(4).Children(func() {
+			ui.Column().Key(i).Style(style.Gap(4)).Children(func() {
 				for j, p := range b.Pairs {
-					ui.Row(c.Key(j)).Gap(12).Children(func() {
-						ui.Text(c, p[0]).FontSize(12).TextColor(theme.Ink3).Width(84).Shrink(0)
-						ui.Text(c, p[1]).Grow(1).MinWidth(0)
+					ui.Row().Key(j).Style(style.Gap(12)).Children(func() {
+						ui.Text(p[0]).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Width(84), style.NoShrink(true))
+						ui.Text(p[1]).Style(style.Grow(1), style.MinWidth(0))
 					})
 				}
 			})
 
 		case "kpi_grid":
-			s.renderKPIGrid(c.Key(i), b.KPIs, seed)
+			s.renderKPIGrid(i, b.KPIs, seed)
 
 		case "chart":
 			if b.Chart != nil {
-				s.renderChartBlock(c.Key(i), b.Chart, seed, inChat)
+				s.renderChartBlock(i, b.Chart, seed, inChat)
 			}
 
 		case "compare":
 			if b.Compare != nil {
-				s.renderCompareBlock(c.Key(i), b.Compare, seed)
+				s.renderCompareBlock(i, b.Compare, seed)
 			}
 
 		case "timeline":
-			s.renderTimelineBlock(c.Key(i), b.Steps, seed)
+			s.renderTimelineBlock(i, b.Steps, seed)
 
 		case "tabs":
-			s.renderTabsBlock(c.Key(i), i, b.Tabs, st, seed)
+			s.renderTabsBlock(i, b.Tabs, st, seed)
 
 		case "checklist":
-			s.renderChecklistBlock(c.Key(i), i, b.Checks, st, seed)
+			s.renderChecklistBlock(i, b.Checks, st, seed)
 
 		case "simulator":
 			if b.Sim != nil {
-				s.renderSimulatorBlock(c.Key(i), i, b.Sim, st, seed)
+				s.renderSimulatorBlock(i, b.Sim, st, seed)
 			}
 		}
 	}
@@ -87,7 +86,7 @@ func (s *Shell) cardBlocksView(c *ui.Context, cd *card.Card, inChat bool) {
 // Only semantic status tones (ok/warn/danger/neutral) override the card's V6
 // single Seed; arbitrary per-KPI color names inherit the card Seed so models
 // cannot produce multi-color rainbow KPI rows inside one card.
-func kpiDeltaColors(tone string, seed theme.SeedPalette) (bg, fg ui.Color) {
+func kpiDeltaColors(tone string, seed theme.SeedPalette) (bg, fg style.Color) {
 	switch strings.ToLower(strings.TrimSpace(tone)) {
 	case "ok":
 		return theme.OkBg, theme.OkFg
@@ -130,28 +129,25 @@ func chartPlotHeight(requested float32, inChat bool) float32 {
 	return requested
 }
 
-func (s *Shell) renderKPIGrid(c *ui.Context, kpis []card.KPI, seed theme.SeedPalette) {
+func (s *Shell) renderKPIGrid(blockIdx int, kpis []card.KPI, seed theme.SeedPalette) {
 	// Lay out in balanced rows: 2×2 for 4 KPIs (and 2 for 2) so mobile-width cards
 	// stay crisp with zero awkward lonely single-tile rows; 3 cols for 3 or 5+.
 	cols := 3
 	if len(kpis) == 2 || len(kpis) == 4 {
 		cols = 2
 	}
-	ui.Column(c).Gap(7).Children(func() {
+	ui.Column().Key(blockIdx).Style(style.Gap(7)).Children(func() {
 		for start := 0; start < len(kpis); start += cols {
 			end := min(len(kpis), start+cols)
-			ui.Row(c.Key(start)).Gap(7).Children(func() {
+			ui.Row().Key(start).Style(style.Gap(7)).Children(func() {
 				for j := start; j < end; j++ {
 					k := kpis[j]
-					ui.Column(c.Key(j)).Grow(1).Basis(0).MinWidth(0).Padding(9, 10).Gap(3).
-						Radius(13).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-						ui.Text(c, k.Label).FontSize(10.5).FontWeight(650).TextColor(theme.Ink3).SingleLine()
-						ui.Text(c, k.Value).Font(theme.Display).FontSize(19).FontWeight(800).
-							LetterSpacing(-0.4).FontFeatures("tnum").SingleLine()
+					ui.Column().Key(j).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(9, 10), style.Gap(3), style.Radius(13), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+						ui.Text(k.Label).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(theme.Ink3), style.SingleLine(true))
+						ui.Text(k.Value).Style(style.Font(theme.Display), style.FontSize(19), style.FontWeight(800), style.LetterSpacing(-0.4), style.FontFeatures("tnum"), style.SingleLine(true))
 						if k.Delta != "" {
 							bg, fg := kpiDeltaColors(k.Tone, seed)
-							ui.Text(c, k.Delta).FontSize(10).FontWeight(700).TextColor(fg).
-								Background(bg).Radius(999).Padding(1, 6).AlignSelf(ui.Start).SingleLine()
+							ui.Text(k.Delta).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(fg), style.Background(bg), style.Radius(999), style.Padding(1, 6), style.AlignSelf(style.Start), style.SingleLine(true))
 						}
 					})
 				}
@@ -160,151 +156,255 @@ func (s *Shell) renderKPIGrid(c *ui.Context, kpis []card.KPI, seed theme.SeedPal
 	})
 }
 
-func (s *Shell) renderChartBlock(c *ui.Context, spec *card.ChartSpec, seed theme.SeedPalette, inChat bool) {
+func (s *Shell) renderChartBlock(blockIdx int, spec *card.ChartSpec, seed theme.SeedPalette, inChat bool) {
 	// Lead with the card's single Seed; add harmonious V6 Seed primaries only
 	// when multi-series or donut charts genuinely need series differentiation.
-	palette := []ui.Color{seed.Primary}
+	palette := []style.Color{seed.Primary}
 	for _, name := range theme.SeedNames {
 		if name != seed.Name {
 			palette = append(palette, theme.Seed(name).Primary)
 		}
 	}
 	plotH := chartPlotHeight(spec.Height, inChat)
-	animDur := 260 * time.Millisecond
-	if s.panel == nil {
-		// Headless UI tests: skip chart transition frames so ui.Tester settles immediately.
-		animDur = -1
-	}
 	fmtVal := func(v float64) string {
 		if spec.Unit != "" {
 			return formatNum(v) + spec.Unit
 		}
 		return formatNum(v)
 	}
-	opts := ochart.Options{
-		PlotHeight:        plotH,
-		HideLegend:        len(spec.Series) <= 1 && spec.Kind != "donut",
-		FormatValue:       fmtVal,
-		AnimationDuration: animDur,
-	}
 
-	ui.Column(c).Padding(10, 10, 8, 10).Radius(14).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
+	ui.Column().Key(blockIdx).Style(style.Padding(10, 10, 8, 10), style.Gap(8), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 		if spec.Kind == "donut" {
-			var slices []ochart.Slice
+			var vals []float64
+			var labels []string
+			var colors []style.Color
 			if len(spec.Series) > 0 {
-				vals := spec.Series[0].Values
-				for i, v := range vals {
+				for i, v := range spec.Series[0].Values {
+					if v <= 0 {
+						continue
+					}
 					lbl := fmt.Sprintf("#%d", i+1)
 					if i < len(spec.Labels) {
 						lbl = spec.Labels[i]
 					}
-					slices = append(slices, ochart.Slice{
-						ID:    strconv.Itoa(i),
-						Label: lbl,
-						Value: v,
-						Color: palette[i%len(palette)],
-					})
+					vals = append(vals, v)
+					labels = append(labels, lbl)
+					colors = append(colors, palette[i%len(palette)])
 				}
 			}
-			ochart.Donut(c.Key("donut"), nil, slices, opts)
+			if len(vals) == 0 {
+				fine("No chart data")
+				return
+			}
+			slices := chart.Pie(vals, 0.03)
+			size := min(plotH, float32(156))
+			outerR := size/2 - 4
+			innerR := outerR * 0.58
+			ui.Row().Key("donut").Style(style.Gap(14), style.Align(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true)).Label("Donut chart").Draw(func(p *ui.Painter, r ui.Rect) {
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					for i, sl := range slices {
+						p.FillPath(chart.Sector(cx, cy, innerR, outerR, sl), colors[i])
+					}
+				})
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					for i, lbl := range labels {
+						ui.Row().Key(i).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(colors[i]), style.NoShrink(true))
+							ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							ui.Text(fmtVal(vals[i])).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink), style.FontFeatures("tnum"), style.NoShrink(true))
+						})
+					}
+				})
+			})
 			return
 		}
 
-		data := ochart.Data{Labels: spec.Labels}
+		// Cartesian charts (bar / line / area) powered by MyGo 1.0 ui/chart.
 		singleSeries := len(spec.Series) <= 1
+		seriesColors := make([]style.Color, len(spec.Series))
+		var allVals []float64
+		nPts := len(spec.Labels)
 		for i, ser := range spec.Series {
 			col := palette[i%len(palette)]
-			// Single-series charts stay 100% locked to the card's V6 Seed;
-			// multi-series charts may use per-series Seed tones for clarity.
 			if !singleSeries && ser.Tone != "" {
 				col = theme.Seed(ser.Tone).Primary
 			}
-			id := ser.Name
-			if id == "" {
-				id = strconv.Itoa(i)
+			seriesColors[i] = col
+			allVals = append(allVals, ser.Values...)
+			if len(ser.Values) > nPts {
+				nPts = len(ser.Values)
 			}
-			data.Series = append(data.Series, ochart.Series{
-				ID:     id,
-				Label:  ser.Name,
-				Values: ser.Values,
-				Color:  col,
-			})
 		}
-		switch spec.Kind {
-		case "line":
-			ochart.Line(c.Key("line"), nil, data, opts)
-		case "area":
-			ochart.Area(c.Key("area"), nil, data, opts)
-		default:
-			ochart.Bar(c.Key("bar"), nil, data, opts)
+		if nPts == 0 || len(spec.Series) == 0 {
+			fine("No chart data")
+			return
+		}
+		labels := make([]string, nPts)
+		for i := range labels {
+			if i < len(spec.Labels) {
+				labels[i] = spec.Labels[i]
+			} else {
+				labels[i] = fmt.Sprintf("#%d", i+1)
+			}
+		}
+		lo, hi := chart.Extent(allVals...)
+		if lo > 0 {
+			lo = 0
+		}
+		if hi <= lo {
+			hi = lo + 1
+		}
+		xScale := chart.NewBand(labels...).Padding(0.28, 0.14)
+		yScale := chart.NewLinear(lo, hi).Nice(4)
+		yScale.Format = fmtVal
+		yTicks := yScale.Ticks(4)
+		xTicks := xScale.Ticks()
+		axisLabel := func(_ chart.Side, tick chart.Tick) {
+			ui.Text(tick.Label).Style(style.NoWrap(true), style.FontSize(10), style.TextColor(theme.Ink3))
+		}
+		chart.Plot(chart.Axes{Left: yTicks, Bottom: xTicks, Label: axisLabel, Gap: 6}, func(area ui.Element) {
+			area.Draw(func(p *ui.Painter, r ui.Rect) {
+				for _, tk := range yTicks {
+					py := chart.Y(r, tk.At)
+					p.Line(r.X, py, r.X+r.W, py, 1, theme.Line)
+				}
+				if spec.Kind == "line" || spec.Kind == "area" {
+					for si, ser := range spec.Series {
+						if len(ser.Values) == 0 {
+							continue
+						}
+						xs := make([]float32, len(ser.Values))
+						ys := make([]float32, len(ser.Values))
+						for j, v := range ser.Values {
+							xs[j] = xScale.At(j)
+							ys[j] = yScale.At(v)
+						}
+						col := seriesColors[si]
+						if spec.Kind == "area" {
+							p.FillPath(chart.Area(r, xs, nil, ys, chart.CurveMonotone), col.Alpha(0.18))
+						}
+						p.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 2.2, col)
+					}
+				}
+			})
+			if spec.Kind != "line" && spec.Kind != "area" {
+				sc := max(1, len(spec.Series))
+				for i := range labels {
+					band := xScale.Band(i)
+					subW := (band.Hi - band.Lo) / float32(sc)
+					for si, ser := range spec.Series {
+						if i >= len(ser.Values) {
+							continue
+						}
+						v := ser.Values[i]
+						xSpan := chart.Span{Lo: band.Lo + float32(si)*subW, Hi: band.Lo + float32(si+1)*subW}
+						if sc > 1 {
+							gap := subW * 0.08
+							xSpan.Lo += gap
+							xSpan.Hi -= gap
+						}
+						tip := fmt.Sprintf("%s: %s", labels[i], fmtVal(v))
+						if ser.Name != "" {
+							tip = fmt.Sprintf("%s · %s", ser.Name, tip)
+						}
+						chart.Rect(xSpan, yScale.Span(0, v)).
+							Style(style.Radius(4), style.Background(seriesColors[si])).
+							Tooltip(tip)
+					}
+				}
+			} else {
+				for si, ser := range spec.Series {
+					for j, v := range ser.Values {
+						tip := fmt.Sprintf("%s: %s", labels[j], fmtVal(v))
+						if ser.Name != "" {
+							tip = fmt.Sprintf("%s · %s", ser.Name, tip)
+						}
+						chart.Point(xScale.At(j), yScale.At(v), 7, 7).
+							Style(style.Radius(3.5), style.Background(seriesColors[si])).
+							Tooltip(tip)
+					}
+				}
+			}
+		}).Label("Chart").Style(style.Height(plotH))
+
+		if !singleSeries {
+			ui.Row().Key("legend").Style(style.Wrap(true), style.Gap(10), style.Align(style.Center)).Children(func() {
+				for i, ser := range spec.Series {
+					lbl := ser.Name
+					if lbl == "" {
+						lbl = fmt.Sprintf("Series %d", i+1)
+					}
+					ui.Row().Key(i).Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+						ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(seriesColors[i]))
+						ui.Text(lbl).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))
+					})
+				}
+			})
 		}
 	})
 }
 
-func (s *Shell) renderCompareBlock(c *ui.Context, cmp *card.CompareSpec, seed theme.SeedPalette) {
-	ui.Column(c).Radius(13).Border(1, theme.Line).Background(theme.Paper2).Clip().Children(func() {
+func (s *Shell) renderCompareBlock(blockIdx int, cmp *card.CompareSpec, seed theme.SeedPalette) {
+	ui.Column().Key(blockIdx).Style(style.Radius(13), style.BorderWidth(1), style.BorderColor(theme.Line), style.Background(theme.Paper2), style.Overflow(style.Clip)).Children(func() {
 		// Header row
-		ui.Row(c.Key("hdr")).Padding(7, 10).Gap(8).Background(theme.Paper3).Children(func() {
+		ui.Row().Key("hdr").Style(style.Padding(7, 10), style.Gap(8), style.Background(theme.Paper3)).Children(func() {
 			for colIdx, h := range cmp.Headers {
-				txt := ui.Text(c.Key(colIdx), h).FontSize(11).FontWeight(750).Grow(1).Basis(0).MinWidth(0).SingleLine()
+				col := theme.Ink2
 				if cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol {
-					txt.TextColor(seed.Primary)
-				} else {
-					txt.TextColor(theme.Ink2)
+					col = seed.Primary
 				}
+				ui.Text(h).Key(colIdx).Style(style.FontSize(11), style.FontWeight(750), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true))
 			}
 		})
 		for rIdx, row := range cmp.Rows {
-			ui.Box(c.Key(fmt.Sprintf("sep-%d", rIdx))).Height(1).Background(theme.Line)
-			ui.Row(c.Key(rIdx)).Padding(7, 10).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Box().Key(fmt.Sprintf("sep-%d", rIdx)).Style(style.Height(1), style.Background(theme.Line))
+			ui.Row().Key(rIdx).Style(style.Padding(7, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
 				for colIdx := range cmp.Headers {
 					val := ""
 					if colIdx < len(row) {
 						val = row[colIdx]
 					}
-					t := ui.Text(c.Key(colIdx), val).FontSize(11.5).Grow(1).Basis(0).MinWidth(0)
+					var col style.Color
+					var w style.Weight
 					switch {
 					case colIdx == 0:
-						t.FontWeight(650).TextColor(theme.Ink2)
+						w, col = 650, theme.Ink2
 					case cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol:
-						t.FontWeight(750).TextColor(theme.Ink)
+						w, col = 750, theme.Ink
 					default:
-						t.TextColor(theme.Ink3)
+						w, col = 400, theme.Ink3
 					}
+					ui.Text(val).Key(colIdx).Style(style.FontSize(11.5), style.FontWeight(w), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0))
 				}
 			})
 		}
 	})
 }
 
-func (s *Shell) renderTimelineBlock(c *ui.Context, steps []card.TimelineStep, seed theme.SeedPalette) {
-	ui.Column(c).Gap(8).Children(func() {
+func (s *Shell) renderTimelineBlock(blockIdx int, steps []card.TimelineStep, seed theme.SeedPalette) {
+	ui.Column().Key(blockIdx).Style(style.Gap(8)).Children(func() {
 		for i, st := range steps {
-			dotColor := theme.Line
-			switch st.Status {
-			case "done":
+			dotColor := theme.Ink3
+			if st.Status == "done" || st.Status == "active" {
 				dotColor = seed.Primary
-			case "active":
-				dotColor = seed.Primary
-			default:
-				dotColor = theme.Ink3
 			}
-			ui.Row(c.Key(i)).Gap(10).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).AlignItems(ui.Center).Width(14).Padding(4, 0, 0, 0).Children(func() {
-					ui.Box(c).Size(9, 9).Radius(4.5).Background(dotColor)
+			ui.Row().Key(i).Style(style.Gap(10), style.Align(style.Start)).Children(func() {
+				ui.Column().Style(style.Align(style.Center), style.Width(14), style.Padding(4, 0, 0, 0)).Children(func() {
+					ui.Box().Style(style.Width(9), style.Height(9), style.Radius(4.5), style.Background(dotColor))
 					if i < len(steps)-1 {
-						ui.Box(c).Width(2).Height(20).Background(theme.Line).Margin(3, 0, 0, 0)
+						ui.Box().Style(style.Width(2), style.Height(20), style.Background(theme.Line), style.Margin(3, 0, 0, 0))
 					}
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, st.Title).FontSize(12.5).FontWeight(700).Shrink(1)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(st.Title).Style(style.FontSize(12.5), style.FontWeight(700), style.Shrink(1))
 						if st.Time != "" {
-							ui.Text(c, st.Time).Font(mono).FontSize(10.5).TextColor(theme.Ink3).SingleLine()
+							ui.Text(st.Time).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 						}
 					})
 					if st.Detail != "" {
-						ui.Text(c, st.Detail).FontSize(11.5).TextColor(theme.Ink2)
+						ui.Text(st.Detail).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 					}
 				})
 			})
@@ -312,7 +412,7 @@ func (s *Shell) renderTimelineBlock(c *ui.Context, steps []card.TimelineStep, se
 	})
 }
 
-func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPane, st *card.UIState, seed theme.SeedPalette) {
+func (s *Shell) renderTabsBlock(blockIdx int, panes []card.TabPane, st *card.UIState, seed theme.SeedPalette) {
 	active := st.Tabs[blockIdx]
 	if active < 0 || active >= len(panes) {
 		active = 0
@@ -321,75 +421,74 @@ func (s *Shell) renderTabsBlock(c *ui.Context, blockIdx int, panes []card.TabPan
 	for i, p := range panes {
 		labels[i] = p.Label
 	}
-	ui.Column(c).Gap(8).Children(func() {
-		if tabsSeed(c, "tabbar", seed, &active, labels...) {
-			st.Tabs[blockIdx] = active
+	ui.Column().Key(blockIdx).Style(style.Gap(8)).Children(func() {
+		tabsSeed("tabbar", seed, active, func(idx int) {
+			st.Tabs[blockIdx] = idx
 			s.invalidate()
-		}
+		}, labels...)
 		p := panes[active]
-		ui.Column(c.Key(active)).Gap(6).Padding(8, 10).Radius(12).Background(theme.Paper2).Children(func() {
+		ui.Column().Key(active).Style(style.Gap(6), style.Padding(8, 10), style.Radius(12), style.Background(theme.Paper2)).Children(func() {
 			if strings.TrimSpace(p.Text) != "" {
-				markdown.View(c, p.Text, s.markdownOpts())
+				markdown.View(p.Text, s.markdownOpts())
 			}
 			for j, it := range p.Items {
-				ui.Row(c.Key(j)).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(seed.Primary).Shrink(0)
-					ui.Text(c, it.Title).FontSize(12.5).Grow(1).MinWidth(0)
+				ui.Row().Key(j).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true))
+					ui.Text(it.Title).Style(style.FontSize(12.5), style.Grow(1), style.MinWidth(0))
 					if it.Meta != "" {
-						fine(c, s.localizeDayLabel(it.Meta)).Shrink(0)
+						fine(s.localizeDayLabel(it.Meta)).Style(style.NoShrink(true))
 					}
 				})
 			}
 			for j, kv := range p.Pairs {
-				ui.Row(c.Key(fmt.Sprintf("kv-%d", j))).Gap(10).Children(func() {
-					ui.Text(c, kv[0]).FontSize(11.5).TextColor(theme.Ink3).Width(80).Shrink(0)
-					ui.Text(c, kv[1]).FontSize(12).Grow(1).MinWidth(0)
+				ui.Row().Key(fmt.Sprintf("kv-%d", j)).Style(style.Gap(10)).Children(func() {
+					ui.Text(kv[0]).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Width(80), style.NoShrink(true))
+					ui.Text(kv[1]).Style(style.FontSize(12), style.Grow(1), style.MinWidth(0))
 				})
 			}
 		})
 	})
 }
 
-func (s *Shell) renderChecklistBlock(c *ui.Context, blockIdx int, checks []card.CheckItem, st *card.UIState, seed theme.SeedPalette) {
-	ui.Column(c).Gap(6).Children(func() {
+func (s *Shell) renderChecklistBlock(blockIdx int, checks []card.CheckItem, st *card.UIState, seed theme.SeedPalette) {
+	ui.Column().Key(blockIdx).Style(style.Gap(6)).Children(func() {
 		for j, ch := range checks {
+			ch := ch
 			key := card.CheckKey(blockIdx, j)
 			done := st.Checks[key]
-			row := ui.Row(c.Key(j)).Gap(9).Padding(7, 9).Radius(11).Background(theme.Paper2).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(ch.Label)
-			if row.Hovered() {
-				row.Background(theme.Paper3)
-			}
-			if row.Children(func() {
+			row := ui.Row().Key(j).Style(
+				style.Gap(9), style.Padding(7, 9), style.Radius(11), style.Background(theme.Paper2),
+				style.Hover(style.Background(theme.Paper3)),
+				style.Align(style.Center), style.Cursor(style.CursorPointer),
+			).Label(ch.Label)
+			row.Children(func() {
 				r := float32(6)
+				boxSt := style.Of(style.Width(18), style.Height(18), style.Radius(r), style.BorderWidth(1.5), style.BorderColor(theme.Ink3), style.NoShrink(true))
 				if done {
-					r = 9
+					boxSt = style.Of(style.Width(18), style.Height(18), style.Radius(9), style.Background(seed.Primary), style.BorderWidth(1.5), style.BorderColor(seed.Primary), style.NoShrink(true))
 				}
-				box := ui.Box(c.Key("ck")).Size(18, 18).Radius(r).Border(1.5, theme.Ink3).Shrink(0)
-				if done {
-					box.Background(seed.Primary).Border(1.5, seed.Primary)
-				}
-				box.Children(func() {
+				ui.Box().Key("ck").Style(boxSt).Children(func() {
 					if done {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(seed.OnPrimary).Margin(ui.Auto)
+						ui.Icon(iconCheck).Style(style.FontSize(11), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
 					}
 				})
-				txt := ui.Text(c, ch.Label).FontSize(12.5).FontWeight(600).Grow(1).MinWidth(0)
+				txtSt := style.Of(style.FontSize(12.5), style.FontWeight(600), style.Grow(1), style.MinWidth(0))
 				if done {
-					txt.TextColor(theme.Ink3)
+					txtSt = style.Of(txtSt, style.TextColor(theme.Ink3))
 				}
+				ui.Text(ch.Label).Style(txtSt)
 				if ch.Meta != "" {
-					fine(c, ch.Meta).Shrink(0)
+					fine(ch.Meta).Style(style.NoShrink(true))
 				}
-			}).Clicked() {
+			}).OnClick(func() {
 				st.Checks[key] = !done
 				s.invalidate()
-			}
+			})
 		}
 	})
 }
 
-func (s *Shell) renderSimulatorBlock(c *ui.Context, blockIdx int, sim *card.SimSpec, st *card.UIState, seed theme.SeedPalette) {
+func (s *Shell) renderSimulatorBlock(blockIdx int, sim *card.SimSpec, st *card.UIState, seed theme.SeedPalette) {
 	val, ok := st.SimVal[blockIdx]
 	if !ok {
 		val = sim.Default
@@ -401,40 +500,39 @@ func (s *Shell) renderSimulatorBlock(c *ui.Context, blockIdx int, sim *card.SimS
 		pct = float32(math.Max(0, math.Min(1, (val-sim.Min)/(sim.Max-sim.Min))))
 	}
 
-	ui.Column(c).Gap(8).Padding(10, 11).Radius(13).Background(theme.Paper2).Border(1, theme.Line).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, fmt.Sprintf("%s %s%s", sim.Label, formatNum(val), sim.Unit)).
-				FontSize(12).FontWeight(700).Grow(1)
-			ui.Text(c, fmt.Sprintf("%s %s%s", sim.OutputLabel, formatNum(out), sim.OutputUnit)).
-				Font(theme.Display).FontSize(13.5).FontWeight(800).TextColor(seed.Primary).FontFeatures("tnum")
+	ui.Column().Key(blockIdx).Style(style.Gap(8), style.Padding(10, 11), style.Radius(13), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(fmt.Sprintf("%s %s%s", sim.Label, formatNum(val), sim.Unit)).
+				Style(style.FontSize(12), style.FontWeight(700), style.Grow(1))
+			ui.Text(fmt.Sprintf("%s %s%s", sim.OutputLabel, formatNum(out), sim.OutputUnit)).
+				Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.TextColor(seed.Primary), style.FontFeatures("tnum"))
 		})
 		// Progress track
-		ui.Box(c.Key("track")).Height(6).Radius(3).Background(theme.Paper3).Clip().Children(func() {
-			ui.Box(c).FillHeight().WidthPercent(pct * 100).Radius(3).Background(seed.Primary)
+		ui.Box().Key("track").Style(style.Height(6), style.Radius(3), style.Background(theme.Paper3), style.Overflow(style.Clip)).Children(func() {
+			ui.Box().Style(style.Height(style.Fill), style.Width(style.Percent(pct*100)), style.Radius(3), style.Background(seed.Primary))
 		})
 		// Interactive controls: - / preset stops / +
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			if mini(c, "dec", "−") {
-				val = math.Max(sim.Min, val-step)
-				st.SimVal[blockIdx] = val
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			mini("dec", "−").OnClick(func() {
+				st.SimVal[blockIdx] = math.Max(sim.Min, val-step)
 				s.invalidate()
-			}
+			})
 			for idx, frac := range []float64{0, 0.5, 1} {
 				preset := sim.Min + (sim.Max-sim.Min)*frac
 				if step >= 1 {
 					preset = math.Round(preset)
 				}
-				if mini(c, fmt.Sprintf("p-%d", idx), formatNum(preset)+sim.Unit) {
-					st.SimVal[blockIdx] = preset
+				presetVal := preset
+				mini(fmt.Sprintf("p-%d", idx), formatNum(presetVal)+sim.Unit).OnClick(func() {
+					st.SimVal[blockIdx] = presetVal
 					s.invalidate()
-				}
+				})
 			}
-			ui.Spacer(c)
-			if mini(c, "inc", "+") {
-				val = math.Min(sim.Max, val+step)
-				st.SimVal[blockIdx] = val
+			ui.Spacer()
+			mini("inc", "+").OnClick(func() {
+				st.SimVal[blockIdx] = math.Min(sim.Max, val+step)
 				s.invalidate()
-			}
+			})
 		})
 	})
 }
@@ -678,47 +776,49 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 	return f
 }
 
-func (f *fragment) pinnedCardView(c *ui.Context) {
+func (f *fragment) pinnedCardView() {
 	cd := f.pinnedCard
 	if cd == nil {
-		emptyState(c, "Empty card.")
+		emptyState("Empty card.")
 		return
 	}
 	s := f.s
 	var col ui.Element
-	ui.Scroll(c).Grow(1).Children(func() {
-		col = ui.Column(c.Key("pcol")).FillWidth().MinWidth(0).Gap(10)
+	ui.ScrollView().Style(style.Grow(1)).Children(func() {
+		col = ui.Column().Key("pcol").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10))
 		col.Children(func() {
-			s.cardBlocksView(c, cd, false)
+			s.cardBlocksView(cd, false)
 			if len(cd.Actions) > 0 {
 				seed := theme.Seed(cd.Tone)
-				ui.Row(c.Key("pacts")).Wrap().Gap(6).Children(func() {
+				ui.Row().Key("pacts").Style(style.Wrap(true), style.Gap(6)).Children(func() {
 					for i, a := range cd.Actions {
 						a := a
-						pill := ui.Row(c.Key(i)).Padding(6, 12).Radius(999).Gap(5).AlignItems(ui.Center).
-							Background(seed.Container).Border(1, seed.Primary.Alpha(0.24)).
-							Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.Label)
-						fg := seed.OnContainer
-						if pill.Hovered() {
-							pill.Background(seed.Primary)
-							fg = seed.OnPrimary
-						}
-						if pill.Children(func() {
+						pill := ui.Row().Key(i).Group().Style(
+							style.Padding(6, 12), style.Radius(999), style.Gap(5), style.Align(style.Center),
+							style.Background(seed.Container), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.24)),
+							style.Hover(style.Background(seed.Primary)),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(a.Label)
+						fgAttr := style.Of(style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)))
+						pill.Children(func() {
 							if a.Kind == "open" {
-								ui.Icon(c, iconWindow).FontSize(11).TextColor(fg)
+								ui.Icon(iconWindow).Style(style.FontSize(11), fgAttr)
 							} else if a.Kind == "ask" || a.Kind == "fill" {
-								ui.Icon(c, iconSpark).FontSize(11).TextColor(fg)
+								ui.Icon(iconSpark).Style(style.FontSize(11), fgAttr)
 							}
-							ui.Text(c, a.Label).FontSize(12).FontWeight(700).TextColor(fg).SingleLine()
-						}).Clicked() {
+							ui.Text(a.Label).Style(style.FontSize(12), style.FontWeight(700), fgAttr, style.SingleLine(true))
+						}).OnClick(func() {
 							s.cardAction(cd, a)
-						}
+						})
 					}
 				})
 			}
 		})
 	})
-	if h := col.LayoutBounds().H; h > 0 {
-		f.noteContentHeight(h)
-	}
+	sz := col.Size()
+	ui.Effect(func() {
+		if h := sz.Get().Height; h > 0 {
+			f.noteContentHeight(h)
+		}
+	})
 }

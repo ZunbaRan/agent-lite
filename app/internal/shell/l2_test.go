@@ -128,6 +128,7 @@ created:
 		t.Errorf("L2 sidecar missing expected controls; texts=%q", sct.Texts())
 	}
 	s.closeSidecar()
+	lt.Frame()
 
 	// 5. Assemble the L2 plugin's own Blueprint Board (ledger-board) -> 1 GPU Surface.
 	if err := lt.Click("Board"); err != nil {

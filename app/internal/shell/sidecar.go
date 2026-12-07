@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/apps"
@@ -100,20 +101,20 @@ func (s *Shell) closeSidecar() {
 }
 
 func (s *Shell) syncSidecarDrafts() {
-	s.side.draftTitle = ""
-	s.side.draftBody = ""
+	s.setStr("side:title", &s.side.draftTitle, "")
+	s.setStr("side:body", &s.side.draftBody, "")
 	switch s.side.kind {
 	case "note":
 		if n, ok := s.data.Notes.Get(s.side.itemID); ok {
-			s.side.draftBody = n.Text
+			s.setStr("side:body", &s.side.draftBody, n.Text)
 		}
 	case "todo":
 		if td, ok := s.data.Todos.Get(s.side.itemID); ok {
-			s.side.draftTitle = td.Title
+			s.setStr("side:title", &s.side.draftTitle, td.Title)
 		}
 	case "reminder":
 		if r, ok := s.data.Reminders.Get(s.side.itemID); ok {
-			s.side.draftTitle = r.Text
+			s.setStr("side:title", &s.side.draftTitle, r.Text)
 		}
 	}
 }
@@ -218,7 +219,7 @@ func (s *Shell) placeSidecar() {
 	s.side.win.SetSize(pos.Width+2*cardPad, pos.Height+2*cardPad)
 	s.side.win.Show()
 	s.toLayer(s.side.win)
-	s.side.win.Invalidate()
+	s.invalidate()
 }
 
 // tearOffSidecar detaches the active sidecar item into a standalone pinned desktop card.
@@ -276,196 +277,213 @@ func (s *Shell) tearOffSidecar() *fragment {
 	return s.pinCard(cd)
 }
 
-func (s *Shell) sidecarView(c *ui.Context) {
-	s.runQueued()
+func (s *Shell) sidecarView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	if s.side.master == nil {
-		return
-	}
-	c.OnShortcut(0, ui.KeyEscape, func() { s.closeSidecar() })
+	c.Root().Style(style.Background(style.Transparent))
+	ui.Shortcut(0, ui.KeyEscape, func() { s.closeSidecar() })
 
-	pad := float32(0)
-	if s.panel != nil {
-		pad = cardPad
-	}
-	seed := s.side.master.seed()
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			if s.side.master == nil {
+				return
+			}
+			pad := float32(0)
+			if s.panel != nil {
+				pad = cardPad
+			}
+			seed := s.side.master.seed()
 
-	ui.Box(c.Key("swrap")).Fill().Padding(pad).Children(func() {
-		from := ui.Pose{X: -20, Scale: 0.95}
-		if s.side.onLeft {
-			from = ui.Pose{X: 20, Scale: 0.95}
-		}
-		box := ui.Column(c.Key("scard")).Fill().Radius(22).Background(theme.Paper).ClipX().ClipY().
-			Border(1.5, seed.Primary.Alpha(0.38)).Shadow(0, 16, 32, -12, ui.RGBA(0, 0, 0, 0.36))
-		s.enter(c, box, fmt.Sprintf("sc:%d", s.side.run), from, ui.Pose{}, curve(curveSpring, 420))
-		box.Children(func() {
-			// V6 M3 Expressive pure-paper sidecar header (zero organic wash):
-			// inherits the master App's Seed via its 4-leaf Clover badge.
-			ui.Row(c.Key("sh")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Background(ui.Transparent).Children(func() {
-				kit.CloverGlyph(c, "sclover", seed, s.side.master.glyph(), 28)
-				ui.Text(c, s.side.master.title()+" › Detail").Font(theme.Display).FontSize(13).FontWeight(750).TextColor(theme.Ink).Grow(1).SingleLine()
-				if mini(c, "tear", "Tear off") {
-					s.tearOffSidecar()
+			ui.Box().Key("swrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
+				from := style.Transform{X: -20, Scale: 0.95}
+				if s.side.onLeft {
+					from = style.Transform{X: 20, Scale: 0.95}
 				}
-				if iconBtn(c, "sclose", "Close detail", iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}) {
-					s.closeSidecar()
-				}
-			})
-			ui.Box(c).Height(1).Background(theme.Line)
+				box := ui.Column().Key("scard").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(22), style.Background(theme.Paper), style.Overflow(style.ClipY), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.38)), style.Shadow(style.BoxShadow{X: 0, Y: 16, Blur: 32, Spread: -12, Color: style.RGBA(0, 0, 0, 0.36)}))
+				s.enter(box, fmt.Sprintf("sc:%d", s.side.run), from, style.Transform{}, curve(curveSpring, 420))
+				box.Children(func() {
+					// V6 M3 Expressive pure-paper sidecar header (zero organic wash):
+					// inherits the master App's Seed via its 4-leaf Clover badge.
+					ui.Row().Key("sh").Style(style.Padding(10, 12), style.Gap(8), style.Align(style.Center), style.Background(style.Transparent)).Children(func() {
+						kit.CloverGlyph("sclover", seed, s.side.master.glyph(), 28)
+						ui.Text(s.side.master.title()+" › Detail").Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						mini("tear", "Tear off").OnClick(func() {
+							s.tearOffSidecar()
+						})
+						iconBtn("sclose", "Close detail", iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}).OnClick(func() {
+							s.closeSidecar()
+						})
+					})
+					ui.Box().Style(style.Height(1), style.Background(theme.Line))
 
-			ui.Column(c.Key("sb")).Grow(1).MinHeight(0).Padding(13).Gap(10).Children(func() {
-				switch s.side.kind {
-				case "note":
-					s.sidecarNoteBody(c)
-				case "todo":
-					s.sidecarTodoBody(c)
-				case "reminder":
-					s.sidecarReminderBody(c)
-				case "l2":
-					s.sidecarL2Body(c)
-				}
+					ui.Column().Key("sb").Style(style.Grow(1), style.MinHeight(0), style.Padding(13), style.Gap(10)).Children(func() {
+						switch s.side.kind {
+						case "note":
+							s.sidecarNoteBody()
+						case "todo":
+							s.sidecarTodoBody()
+						case "reminder":
+							s.sidecarReminderBody()
+						case "l2":
+							s.sidecarL2Body()
+						}
+					})
+				})
 			})
 		})
 	})
 }
 
-func (s *Shell) sidecarNoteBody(c *ui.Context) {
+func (s *Shell) sidecarNoteBody() {
 	n, ok := s.data.Notes.Get(s.side.itemID)
 	if !ok {
-		emptyState(c, "This note was deleted.")
+		emptyState("This note was deleted.")
 		return
 	}
 	now := s.data.Now()
-	ui.Text(c, n.Title()).Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.3)
-	fine(c, apps.DayLabel(n.Created, true, now))
-	field(ui.TextArea(c.Key("nb"), &s.side.draftBody).Placeholder("Note text…").Label("Note body")).Grow(1)
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		dirty := strings.TrimSpace(s.side.draftBody) != strings.TrimSpace(n.Text) && strings.TrimSpace(s.side.draftBody) != ""
-		if btnEl(c, "Save", btnPrimary, true).Disabled(!dirty).Clicked() {
-			if updated, err := s.data.Notes.Update(n.ID, s.side.draftBody); err == nil {
-				s.side.draftBody = updated.Text
+	ui.Text(n.Title()).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.3))
+	fine(apps.DayLabel(n.Created, true, now))
+	bodySig := s.strSig("side:body", &s.side.draftBody)
+	field(s.bindArea("side:body", &s.side.draftBody, nil).Placeholder("Note text…").Key("nb").Label("Note body")).Style(style.Grow(1))
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		dirty := func() bool {
+			v := strings.TrimSpace(bodySig.Get())
+			return v != strings.TrimSpace(n.Text) && v != ""
+		}
+		btnEl("Save", btnPrimary, true).Disabled(func() bool { return !dirty() }).OnClick(func() {
+			if updated, err := s.data.Notes.Update(n.ID, bodySig.Peek()); err == nil {
+				s.setStr("side:body", &s.side.draftBody, updated.Text)
 				s.action(s.side.master, "note:item:updated", fmt.Sprintf("user updated note %q", updated.Title()))
 				s.toast("Saved note")
 			}
-		}
+		})
 		cpLbl := "Copy"
 		if s.side.copied {
 			cpLbl = "Copied"
 		}
-		if btnEl(c, cpLbl, btnPlain, true).Clicked() {
+		btnEl(cpLbl, btnPlain, true).OnClick(func() {
 			s.copyText(n.Text)
 			s.side.copied = true
-		}
-		ui.Spacer(c)
-		if btnEl(c, "Delete", btnGhost, true).Clicked() {
+			s.invalidate()
+		})
+		ui.Spacer()
+		btnEl("Delete", btnGhost, true).OnClick(func() {
 			if _, undo, err := s.data.Notes.Delete([]string{n.ID}); err == nil {
 				s.action(s.side.master, "note:item:deleted", fmt.Sprintf("user deleted note %q", n.Title()))
 				s.side.master.cardToast("Note deleted", undo)
 				s.closeSidecar()
 			}
-		}
+		})
 	})
 }
 
-func (s *Shell) sidecarTodoBody(c *ui.Context) {
+func (s *Shell) sidecarTodoBody() {
 	td, ok := s.data.Todos.Get(s.side.itemID)
 	if !ok {
-		emptyState(c, "This todo was deleted.")
+		emptyState("This todo was deleted.")
 		return
 	}
 	now := s.data.Now()
 	meta, od := todoMeta(td, now)
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		if td.Done {
-			statusPill(c, "Done", theme.OkBg, theme.OkFg)
+			statusPill("Done", theme.OkBg, theme.OkFg)
 		} else if od {
-			statusPill(c, meta, theme.ErrBg, theme.ErrFg)
+			statusPill(meta, theme.ErrBg, theme.ErrFg)
 		} else {
-			statusPill(c, meta, theme.RunBg, theme.RunFg)
+			statusPill(meta, theme.RunBg, theme.RunFg)
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		toggleLbl := "Mark done"
 		if td.Done {
 			toggleLbl = "Reopen"
 		}
-		if mini(c, "tdog", toggleLbl) {
+		mini("tdog", toggleLbl).OnClick(func() {
 			if _, _, err := s.data.Todos.SetDone([]string{td.ID}, !td.Done); err == nil {
 				s.action(s.side.master, "todo:item:updated", fmt.Sprintf("user toggled todo %q", td.Title))
 			}
-		}
+		})
 	})
-	lab(c, "Title")
-	in := field(ui.TextInput(c.Key("tdtitle"), &s.side.draftTitle).Label("Todo title"))
-	dirty := strings.TrimSpace(s.side.draftTitle) != "" && strings.TrimSpace(s.side.draftTitle) != td.Title
-	if (btnEl(c, "Save title", btnPrimary, true).Disabled(!dirty).Clicked() || (in.Submitted() && dirty)) {
-		title := strings.TrimSpace(s.side.draftTitle)
+	lab("Title")
+	titleSig := s.strSig("side:title", &s.side.draftTitle)
+	saveTitle := func() {
+		title := strings.TrimSpace(titleSig.Peek())
+		if title == "" || title == td.Title {
+			return
+		}
 		if _, _, err := s.data.Todos.Update([]string{td.ID}, apps.Update{Title: &title}); err == nil {
 			s.action(s.side.master, "todo:item:updated", fmt.Sprintf("user renamed todo to %q", title))
 			s.toast("Updated todo")
 		}
 	}
-	lab(c, "Quick schedule")
-	ui.Row(c).Gap(6).Children(func() {
-		if mini(c, "d-today", "Today") {
+	field(s.bindInput("side:title", &s.side.draftTitle, nil).OnSubmit(saveTitle).Key("tdtitle").Label("Todo title"))
+	btnEl("Save title", btnPrimary, true).Disabled(func() bool {
+		t := strings.TrimSpace(titleSig.Get())
+		return t == "" || t == td.Title
+	}).OnClick(saveTitle)
+	lab("Quick schedule")
+	ui.Row().Style(style.Gap(6)).Children(func() {
+		mini("d-today", "Today").OnClick(func() {
 			t := now
 			_, _, _ = s.data.Todos.Update([]string{td.ID}, apps.Update{Due: &t})
 			s.invalidate()
-		}
-		if mini(c, "d-tmw", "Tomorrow") {
+		})
+		mini("d-tmw", "Tomorrow").OnClick(func() {
 			t := now.AddDate(0, 0, 1)
 			_, _, _ = s.data.Todos.Update([]string{td.ID}, apps.Update{Due: &t})
 			s.invalidate()
-		}
-		if mini(c, "d-clr", "No due") {
+		})
+		mini("d-clr", "No due").OnClick(func() {
 			_, _, _ = s.data.Todos.Update([]string{td.ID}, apps.Update{ClearDue: true})
 			s.invalidate()
-		}
+		})
 	})
-	ui.Spacer(c)
-	ui.Row(c).Justify(ui.End).Children(func() {
-		if btnEl(c, "Delete", btnGhost, true).Clicked() {
+	ui.Spacer()
+	ui.Row().Style(style.Justify(style.End)).Children(func() {
+		btnEl("Delete", btnGhost, true).OnClick(func() {
 			if _, undo, err := s.data.Todos.Delete([]string{td.ID}); err == nil {
 				s.action(s.side.master, "todo:item:deleted", fmt.Sprintf("user deleted todo %q", td.Title))
 				s.side.master.cardToast("Deleted "+apps.Shorten(td.Title, 30), undo)
 				s.closeSidecar()
 			}
-		}
+		})
 	})
 }
 
-func (s *Shell) sidecarReminderBody(c *ui.Context) {
+func (s *Shell) sidecarReminderBody() {
 	r, ok := s.data.Reminders.Get(s.side.itemID)
 	if !ok {
-		emptyState(c, "This reminder was cancelled.")
+		emptyState("This reminder was cancelled.")
 		return
 	}
 	now := s.data.Now()
-	ui.Text(c, r.Text).Font(theme.Display).FontSize(17).FontWeight(800).LetterSpacing(-0.3)
-	statusPill(c, apps.DayLabel(r.At, true, now), theme.RunBg, theme.RunFg).AlignSelf(ui.Start)
-	lab(c, "Snooze")
-	ui.Row(c).Gap(6).Children(func() {
-		if mini(c, "s10", "+10 min") {
+	ui.Text(r.Text).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.3))
+	statusPill(apps.DayLabel(r.At, true, now), theme.RunBg, theme.RunFg).Style(style.AlignSelf(style.Start))
+	lab("Snooze")
+	ui.Row().Style(style.Gap(6)).Children(func() {
+		mini("s10", "+10 min").OnClick(func() {
 			s.data.Reminders.Snooze(r.ID, 10*time.Minute)
 			s.toast("Snoozed 10 min")
-		}
-		if mini(c, "s30", "+30 min") {
+		})
+		mini("s30", "+30 min").OnClick(func() {
 			s.data.Reminders.Snooze(r.ID, 30*time.Minute)
 			s.toast("Snoozed 30 min")
-		}
-		if mini(c, "s60", "+1 hour") {
+		})
+		mini("s60", "+1 hour").OnClick(func() {
 			s.data.Reminders.Snooze(r.ID, time.Hour)
 			s.toast("Snoozed 1 hour")
-		}
+		})
 	})
-	ui.Spacer(c)
-	ui.Row(c).Justify(ui.End).Children(func() {
-		if btnEl(c, "Cancel reminder", btnGhost, true).Clicked() {
+	ui.Spacer()
+	ui.Row().Style(style.Justify(style.End)).Children(func() {
+		btnEl("Cancel reminder", btnGhost, true).OnClick(func() {
 			if _, undo, err := s.data.Reminders.Cancel([]string{r.ID}); err == nil {
 				s.action(s.side.master, "reminder:item:cancelled", fmt.Sprintf("user cancelled reminder %q", r.Text))
 				s.side.master.cardToast("Reminder cancelled", undo)
 				s.closeSidecar()
 			}
-		}
+		})
 	})
 }

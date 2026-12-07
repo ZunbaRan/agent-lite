@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/theme"
@@ -37,30 +38,33 @@ func TestExpressivePrimitivesAndSeedDerivation(t *testing.T) {
 	}
 
 	// Render all M3 Expressive vector primitives inside ui.NewTester (idle = zero hangs).
-	active := "25m"
+	active := ui.NewSignal("25m")
 	cookieClicks := 0
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(Theme())
 		seed := Seed("terracotta")
-		ui.Column(c).Fill().Padding(16).Gap(10).Background(theme.Paper).Children(func() {
-			OrganicWashOverlay(c, "wash", seed)
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				CloverGlyph(c, "cl", seed, "✓", 32)
-				if CookieHero(c, "ck", seed, 60, "Start Focus", false, time.Now(), func() {
-					ui.Text(c, "▶").TextColor(seed.OnPrimary)
-				}) {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(10), style.Background(theme.Paper)).Children(func() {
+			OrganicWashOverlay("wash", seed)
+			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+				CloverGlyph("cl", seed, "✓", 32)
+				CookieHero("ck", seed, 60, "Start Focus", false, time.Now(), func() {
+					ui.Text("▶").Style(style.TextColor(seed.OnPrimary))
+				}).OnClick(func() {
 					cookieClicks++
-				}
+				})
 			})
-			WavyProgress(c, "wp", seed, 0.55, false, time.Now())
-			ConnectedGroup(c, "cg", seed, []ConnectedOption{
-				{ID: "15m", Label: "15m"},
-				{ID: "25m", Label: "25m"},
-				{ID: "45m", Label: "45m"},
-			}, active, func(id string) { active = id })
-			ui.Row(c).Gap(8).Children(func() {
-				SparklineKPI(c, "k1", Seed("teal"), "Focus", "2.4", "h", "+28%", []float32{1, 1.8, 1.4, 2.2, 2.4})
-				SparklineKPI(c, "k2", Seed("moss"), "Spent", "¥181", "", "3 entries", []float32{36, 136, 181})
+			WavyProgress("wp", seed, 0.55, false, time.Now())
+			ui.Dynamic(func() {
+				ConnectedGroup("cg", seed, []ConnectedOption{
+					{ID: "15m", Label: "15m"},
+					{ID: "25m", Label: "25m"},
+					{ID: "45m", Label: "45m"},
+				}, active.Get(), func(id string) { active.Set(id) })
+			})
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				SparklineKPI("k1", Seed("teal"), "Focus", "2.4", "h", "+28%", []float32{1, 1.8, 1.4, 2.2, 2.4})
+				SparklineKPI("k2", Seed("moss"), "Spent", "¥181", "", "3 entries", []float32{36, 136, 181})
 			})
 		})
 	}, 380, 320)
@@ -69,8 +73,8 @@ func TestExpressivePrimitivesAndSeedDerivation(t *testing.T) {
 		t.Fatalf("click ConnectedGroup 45m: %v", err)
 	}
 	tt.Frame()
-	if active != "45m" {
-		t.Fatalf("ConnectedGroup active = %q, want 45m", active)
+	if active.Peek() != "45m" {
+		t.Fatalf("ConnectedGroup active = %q, want 45m", active.Peek())
 	}
 	if err := tt.Click("Start Focus"); err != nil {
 		t.Fatalf("click CookieHero: %v", err)
@@ -78,5 +82,11 @@ func TestExpressivePrimitivesAndSeedDerivation(t *testing.T) {
 	tt.Frame()
 	if cookieClicks != 1 {
 		t.Fatalf("CookieHero clicks = %d, want 1", cookieClicks)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
 	}
 }

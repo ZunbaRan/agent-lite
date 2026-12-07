@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
@@ -34,18 +35,13 @@ func (s *Shell) chipsShown() bool {
 }
 
 func (s *Shell) hideChipsAnimated() {
-	if s.panel != nil {
-		s.panel.Invalidate()
-	}
+	s.invalidate()
 }
 
-// updateChips invalidates the panel so the bottom App launcher bar refreshes
+// updateChips notifies reactive views so the bottom App launcher bar refreshes
 // cleanly without replaying bouncy entrance animations on keystrokes.
 func (s *Shell) updateChips() {
-	if s.panel == nil {
-		return
-	}
-	s.panel.Invalidate()
+	s.invalidate()
 }
 
 // appMatchAliases maps app IDs to bilingual search hints so typing Chinese or
@@ -150,68 +146,80 @@ func (s *Shell) appLauncherChips() []capability.Chip {
 
 // chipsInline renders the bottom App Launcher buttons directly inside PanelView.
 // Stable keys ("appchip:" + ch.ID) prevent keystroke animation re-triggers.
-func (s *Shell) chipsInline(c *ui.Context) {
+func (s *Shell) chipsInline() {
 	list := s.appLauncherChips()
 	if len(list) == 0 {
 		return
 	}
-	ui.Row(c.Key("chips")).Wrap().Gap(8).Justify(ui.End).Children(func() {
+	ui.Row().Key("chips").Style(style.Wrap(true), style.Gap(8), style.Justify(style.End)).Children(func() {
 		for i, ch := range list {
 			ch := ch
-			if s.chipView(c, i, ch, "appchip:"+ch.ID) && !s.panelClosing {
-				s.runChip(ch)
-			}
+			s.chipView(i, ch, "appchip:"+ch.ID).OnClick(func() {
+				if !s.panelClosing {
+					s.runChip(ch)
+				}
+			})
 		}
 	})
 }
 
-func (s *Shell) chipsView(c *ui.Context) {
+func (s *Shell) chipsView() {
+	c := ui.Current()
+	s.attachView(c)
 	c.SetTheme(theme.Pieces())
-	c.Root().Background(ui.Transparent)
-	list := s.chat.chips
-	if len(list) == 0 {
-		list = s.appLauncherChips()
-	}
-	ui.Row(c.Key("chips")).Wrap().Gap(10).Justify(ui.End).Padding(chipsPad).Children(func() {
-		for i, ch := range list {
-			ch := ch
-			if s.chipView(c, i, ch, fmt.Sprintf("appchip:%s", ch.ID)) {
-				s.runChip(ch)
+	c.Root().Style(style.Background(style.Transparent))
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			list := s.chat.chips
+			if len(list) == 0 {
+				list = s.appLauncherChips()
 			}
-		}
+			ui.Row().Key("chips").Style(style.Wrap(true), style.Gap(10), style.Justify(style.End), style.Padding(chipsPad)).Children(func() {
+				for i, ch := range list {
+					ch := ch
+					s.chipView(i, ch, fmt.Sprintf("appchip:%s", ch.ID)).OnClick(func() {
+						s.runChip(ch)
+					})
+				}
+			})
+		})
 	})
 }
 
 // chipView renders one tactile App Launcher pill without replaying deal-in
 // animations on keystrokes.
-func (s *Shell) chipView(c *ui.Context, i int, ch capability.Chip, id string) bool {
+func (s *Shell) chipView(i int, ch capability.Chip, id string) ui.Element {
 	seed := theme.Seed(ch.ID)
 	if p, ok := s.plugins.ByView(ch.ID); ok && !p.Builtin && p.Manifest.Tone != "" {
 		seed = theme.Seed(p.Manifest.Tone)
 	}
-	chip := ui.Row(c.Key(id)).Height(38).Padding(0, 14, 0, 11).Gap(8).Radius(14).AlignItems(ui.Center).
-		Label(ch.Label).Role(ui.RoleButton).Cursor(ui.CursorPointer).Focusable()
 	bg, fg := seed.Primary, seed.OnPrimary
 	if ch.Kind == capability.Ask {
 		bg, fg = theme.Paper, theme.Ink
 	}
-	chip.Background(bg)
-	if chip.Hovered() {
-		chip.Shadow(0, 18, 28, -14, ui.RGBA(0, 0, 0, 0.78))
-	} else {
-		chip.Shadow(0, 12, 22, -14, ui.RGBA(0, 0, 0, 0.65))
+	r := float32(-2.5)
+	if i%2 == 1 {
+		r = 2.5
 	}
-	to := lift(chip, i)
-	if chip.Pressed() {
-		to = ui.Pose{Scale: 0.94}
-	}
-	chip.AnimatePose(to, snap)
+	chip := ui.Row().Key(id).Style(
+		style.Height(38), style.Padding(0, 14, 0, 11), style.Gap(8), style.Radius(14),
+		style.Align(style.Center), style.Cursor(style.CursorPointer),
+		style.Background(bg),
+		style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 22, Spread: -14, Color: style.RGBA(0, 0, 0, 0.65)}),
+		style.Hover(
+			style.Y(-4), style.Rotate(r),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 28, Spread: -14, Color: style.RGBA(0, 0, 0, 0.78)}),
+		),
+		style.Pressed(style.Scale(0.94)),
+		ui.Animate(&ui.Transition{Pose: true, Shadow: true, Animation: snap}),
+	).Label(ch.Label).Role(ui.RoleButton).Focusable()
 	return chip.Children(func() {
 		if ch.Kind == capability.Ask {
-			ui.Icon(c, iconSpark).FontSize(14).TextColor(seed.Primary)
+			ui.Icon(iconSpark).Style(style.FontSize(14), style.TextColor(seed.Primary))
 		} else {
-			ui.Icon(c, s.appIcon(ch.ID)).FontSize(14).TextColor(fg)
+			ui.Icon(s.appIcon(ch.ID)).Style(style.FontSize(14), style.TextColor(fg))
 		}
-		ui.Text(c, ch.Label).FontSize(13).FontWeight(650).TextColor(fg).SingleLine()
-	}).Clicked()
+		ui.Text(ch.Label).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+	})
 }

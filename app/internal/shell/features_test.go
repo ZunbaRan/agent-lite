@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
@@ -310,7 +311,7 @@ func TestChineseCoreUIAndActionCardLocalization(t *testing.T) {
 	// 1. Default Chinese Settings shows full Chinese labels (and no truncated Language row at natural height).
 	sf := e.s.openFragment("builtin:settings", nil, "test")
 	sw, sh := cardSize("builtin:settings")
-	st := ui.NewTester(sf.view, sw, sh)
+	st := ui.NewTester(sf.view, float32(sw), float32(sh))
 	settle(st)
 	for _, want := range []string{"偏好设置", "控制台", "模型", "思考深度", "外观主题", "语言 / Language"} {
 		if !st.HasText(want) {
@@ -503,6 +504,7 @@ func TestWorkspaceSessionsAndMemoryCard(t *testing.T) {
 	}
 
 	// 7. Switching Workspace card to Memory tab exposes L0/L1/L2 local Markdown files cleanly.
+	wt.Frame()
 	if err := wt.Click("本地记忆库"); err != nil {
 		t.Fatalf("click 本地记忆库 tab: %v", err)
 	}
@@ -629,11 +631,11 @@ func TestV050_DarkBlueContrastAndSmartScheduler(t *testing.T) {
 	// 1. Dark Ink skin lifts theme.Blue to AAA high-contrast sky-iris blue (#8FAEE6),
 	//    and Paper skin restores #435B8C.
 	theme.SetSkin(theme.SkinDark)
-	if theme.Blue != ui.Hex("#8FAEE6") {
+	if theme.Blue != style.Hex("#8FAEE6") {
 		t.Fatalf("Dark skin theme.Blue = %v, want #8FAEE6", theme.Blue)
 	}
 	theme.SetSkin(theme.SkinPaper)
-	if theme.Blue != ui.Hex("#435B8C") {
+	if theme.Blue != style.Hex("#435B8C") {
 		t.Fatalf("Paper skin theme.Blue = %v, want #435B8C", theme.Blue)
 	}
 
@@ -732,6 +734,7 @@ func TestV060_LiteOutsideClickKeepsReplyAndCardMotions(t *testing.T) {
 	e.s.chat.input = ""
 	// Collapse again, then manually click 关闭回复 (×) -> clears visible replies.
 	e.s.lite.barHidden = true
+	e.s.invalidate()
 	tt.Frame()
 	if err := tt.Click("关闭回复"); err != nil {
 		t.Fatalf("click 关闭回复: %v", err)

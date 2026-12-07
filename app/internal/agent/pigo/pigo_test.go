@@ -184,16 +184,33 @@ done:
 	if gotThink.String() != "adding todo" {
 		t.Errorf("think = %q, want %q", gotThink.String(), "adding todo")
 	}
-	// Verify sandbox: no built-in coding tools (read/bash/edit/write) and no clipboard-history reader.
+	// Verify built-in tools (read/bash/edit/write) and mcp__lite__* tools are exposed,
+	// while clipboard-history readers remain absent.
 	if len(seenTools) == 0 {
-		t.Fatalf("expected mcp__lite__* tools to be declared to model, got 0")
+		t.Fatalf("expected tools to be declared to model, got 0")
 	}
+	allowedBuiltins := map[string]bool{"read": true, "bash": true, "edit": true, "write": true}
+	seenBuiltins := map[string]bool{}
+	seenLite := 0
 	for _, name := range seenTools {
-		if !strings.HasPrefix(name, "mcp__lite__") {
-			t.Errorf("unexpected non-lite tool exposed to model: %q", name)
+		if allowedBuiltins[name] {
+			seenBuiltins[name] = true
+			continue
 		}
+		if !strings.HasPrefix(name, "mcp__lite__") {
+			t.Errorf("unexpected tool exposed to model: %q", name)
+		}
+		seenLite++
 		if name != "mcp__lite__clip_copy" && strings.Contains(name, "clip") {
 			t.Errorf("clipboard history reader must never be exposed to model: %q", name)
+		}
+	}
+	if seenLite == 0 {
+		t.Errorf("expected mcp__lite__* tools to be declared to model")
+	}
+	for req := range allowedBuiltins {
+		if !seenBuiltins[req] {
+			t.Errorf("expected built-in tool %q to be exposed to model, saw %v", req, seenTools)
 		}
 	}
 	// Verify prefix stripping on emitted events.
@@ -371,10 +388,11 @@ func TestBackgroundDelegationConcurrentChatAndWakeup(t *testing.T) {
 
 			if isWorker {
 				workerOnce.Do(func() { close(workerStarted) })
-				// Verify worker has NO built-in coding tools (read/bash/write/edit).
+				// Verify worker exposes built-in tools (read/bash/edit/write) and mcp__lite__* tools only.
+				workerBuiltins := map[string]bool{"read": true, "bash": true, "edit": true, "write": true}
 				for _, m := range tx.Messages {
 					for _, tl := range m.ToolsAdded {
-						if !strings.HasPrefix(tl.Name, "mcp__lite__") {
+						if !strings.HasPrefix(tl.Name, "mcp__lite__") && !workerBuiltins[tl.Name] {
 							workerSawNonLiteTool.Store(true)
 						}
 					}

@@ -11,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/apps"
+	"agentlite/internal/bgmgr"
 	"agentlite/internal/card"
 	"agentlite/internal/theme"
 	"agentlite/pkg/kit"
@@ -26,14 +28,10 @@ func (s *Shell) bgController() agent.BackgroundController {
 	return ctrl
 }
 
-// bgTasks returns all background worker snapshots ordered with active tasks
-// first (running/queued), then newest tasks first.
+// bgTasks returns all background worker snapshots across Main Chat and all
+// active Side Chat runtimes, ordered with active tasks first, then newest first.
 func (s *Shell) bgTasks() []agent.BGTask {
-	ctrl := s.bgController()
-	if ctrl == nil {
-		return nil
-	}
-	tasks := ctrl.BGTasks()
+	tasks := s.allBGTasks()
 	if len(tasks) <= 1 {
 		return tasks
 	}
@@ -74,12 +72,8 @@ func isBGActive(st string) bool {
 
 // runningBGCount returns how many background tasks are currently queued or running.
 func (s *Shell) runningBGCount() int {
-	ctrl := s.bgController()
-	if ctrl == nil {
-		return 0
-	}
 	n := 0
-	for _, t := range ctrl.BGTasks() {
+	for _, t := range s.allBGTasks() {
 		if isBGActive(t.Status) {
 			n++
 		}
@@ -133,10 +127,14 @@ func bgSignature(tasks []agent.BGTask) string {
 	return b.String()
 }
 
-// openBGDeliverable reads a background task's full markdown output and opens
-// it as a standalone auto-sized desktop card with Copy support.
+// openBGDeliverable reads a background task's full markdown output from its
+// originating session's backend and opens it as a standalone desktop card.
 func (s *Shell) openBGDeliverable(t agent.BGTask) {
-	ctrl := s.bgController()
+	b := s.backendForSession(t.OriginSessionID)
+	ctrl, _ := b.(agent.BackgroundController)
+	if ctrl == nil {
+		ctrl = s.bgController()
+	}
 	if ctrl == nil {
 		return
 	}
@@ -270,7 +268,6 @@ func (f *fragment) bgTasksView() {
 	c := ui.Current()
 	s := f.s
 	seed := theme.Seed(theme.SeedIris)
-	ctrl := s.bgController()
 	tasks := s.bgTasks()
 
 	running := 0
@@ -301,20 +298,29 @@ func (f *fragment) bgTasksView() {
 
 	ui.Row().Key("top").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		fine(summary).Style(style.Grow(1))
-		if running > 0 && ctrl != nil {
+		if running > 0 {
 			mini("cancel-all", "Cancel all").OnClick(func() {
-				ctrl.CancelBGTask("", true)
+				s.cancelBGTaskInSession("", "", true)
 				s.toast("Cancelled active background tasks")
 				s.invalidate()
 			})
 		}
 	})
 
-	if len(tasks) == 0 {
+	var suspended []bgmgr.Checkpoint
+	if s.bgStore != nil {
+		suspended = s.bgStore.Suspended()
+	}
+	var scheds []apps.ScheduledTask
+	if s.data != nil && s.data.Schedules != nil {
+		scheds = s.data.Schedules.List(false)
+	}
+
+	if len(tasks) == 0 && len(suspended) == 0 && len(scheds) == 0 {
 		ui.Column().Key("empty").Style(style.Gap(8), style.Padding(16, 12), style.Radius(16), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-			ui.Text("Main chat stays free while heavy jobs run here.").Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(750), style.TextColor(theme.Ink))
-			ui.Text("Long multi-step research, writing, or app-building tasks run asynchronously in isolated workers and report back automatically when finished.").Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.45))
-			fine("Example: ask Agent Lite to build a multi-module app or run a deep review in the background while you keep chatting.")
+			ui.Text("Main chat stays free while heavy jobs & schedules run here.").Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(750), style.TextColor(theme.Ink))
+			ui.Text("Long multi-step tasks run asynchronously in their originating session, persist resumable checkpoints across restarts, and scheduled tasks (one-shot / interval / cron) fire automatically.").Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.45))
+			fine("Example: ask Agent Lite to schedule a nightly wiki dream or run a deep review in the background.")
 		})
 		return
 	}
@@ -323,6 +329,28 @@ func (f *fragment) bgTasksView() {
 	ui.ScrollView().Key("list").Style(style.Grow(1)).Children(func() {
 		col = ui.Column().Key("rows").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8))
 		col.Children(func() {
+			for _, cp := range suspended {
+				cp := cp
+				ui.Column().Key("cp-"+cp.TaskID).Style(style.Gap(6), style.Padding(11), style.Radius(15), style.Background(theme.WaitBg), style.BorderWidth(1), style.BorderColor(theme.WaitFg.Alpha(0.35))).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(cp.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+						statusPill("Suspended", theme.Elevated, theme.WaitFg)
+					})
+					if cp.PendingQuestion != "" {
+						ui.Text(oneLine(cp.PendingQuestion, 150)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.LineHeight(1.4))
+					}
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						fine("origin: "+cp.OriginSessionID+" · "+cp.SuspendReason).Style(style.Grow(1), style.SingleLine(true))
+						mini("resume-"+cp.TaskID, s.tr("恢复续跑", "Resume")).OnClick(func() {
+							if err := s.resumeBGCheckpoint(cp.TaskID, "Approved — resume from saved draft."); err != nil {
+								s.toast(err.Error())
+							}
+							s.invalidate()
+						})
+					})
+				})
+			}
+
 			for _, t := range tasks {
 				t := t
 				active := isBGActive(t.Status)
@@ -350,6 +378,9 @@ func (f *fragment) bgTasksView() {
 
 					var meta []string
 					meta = append(meta, t.ID, fmtBGElapsed(t.ElapsedMs))
+					if t.OriginSessionID != "" {
+						meta = append(meta, "sess:"+t.OriginSessionID)
+					}
 					if t.TurnCount > 0 {
 						meta = append(meta, countWord(t.TurnCount, "turn", "turns"))
 					}
@@ -378,17 +409,25 @@ func (f *fragment) bgTasksView() {
 						} else {
 							ui.Spacer()
 						}
-						if active && ctrl != nil {
+						if active {
 							mini("cancel-"+t.ID, "Cancel").OnClick(func() {
-								ctrl.CancelBGTask(t.ID, false)
+								s.cancelBGTaskInSession(t.ID, t.OriginSessionID, false)
 								s.toast("Cancelled " + title)
 								s.invalidate()
 							})
-						} else if ctrl != nil && (t.OutputFile != "" || t.Summary != "") {
+						} else if t.OutputFile != "" || t.Summary != "" {
+							if t.OriginSessionID != "" && t.OriginSessionID != s.sess.activeID {
+								mini("jump-"+t.ID, s.tr("回原会话", "Go to session")).OnClick(func() {
+									s.switchSession(t.OriginSessionID)
+								})
+							}
 							mini("copy-"+t.ID, "Copy").OnClick(func() {
-								if out, err := ctrl.ReadBGOutput(t.ID); err == nil && out != "" {
-									s.copyText(out)
-									s.toast("Copied deliverable")
+								b := s.backendForSession(t.OriginSessionID)
+								if bc, ok := b.(agent.BackgroundController); ok && bc != nil {
+									if out, err := bc.ReadBGOutput(t.ID); err == nil && out != "" {
+										s.copyText(out)
+										s.toast("Copied deliverable")
+									}
 								}
 							})
 							mini("open-"+t.ID, "Open report").OnClick(func() {
@@ -397,6 +436,61 @@ func (f *fragment) bgTasksView() {
 						}
 					})
 				})
+			}
+
+			if len(scheds) > 0 {
+				lab(s.tr("定时任务 · SCHEDULES", "SCHEDULED TASKS"))
+				for _, sc := range scheds {
+					sc := sc
+					cadence := string(sc.Kind)
+					if sc.CronExpr != "" {
+						cadence = "cron " + sc.CronExpr
+					} else if sc.IntervalSeconds > 0 {
+						cadence = fmt.Sprintf("every %ds", sc.IntervalSeconds)
+					}
+					nextLbl := "-"
+					if sc.NextRunAt != nil {
+						nextLbl = sc.NextRunAt.Format("01-02 15:04")
+					}
+					stText := s.tr("运行中", "Active")
+					stBg, stFg := theme.OkBg, theme.OkFg
+					if sc.Paused {
+						stText = s.tr("已暂停", "Paused")
+						stBg, stFg = theme.Paper3, theme.Ink2
+					}
+					ui.Column().Key("sc-"+sc.ID).Style(style.Gap(6), style.Padding(11), style.Radius(15), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(sc.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							statusPill(stText, stBg, stFg)
+						})
+						ui.Text(fmt.Sprintf("%s · %s · next %s · runs %d", cadence, sc.Action, nextLbl, sc.RunCount)).
+							Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Spacer()
+							mini("run-"+sc.ID, s.tr("立即跑", "Run now")).OnClick(func() {
+								if fired, err := s.data.Schedules.TriggerNow(sc.ID); err == nil {
+									s.scheduleFired(fired)
+								}
+								s.invalidate()
+							})
+							if sc.Paused {
+								mini("unpause-"+sc.ID, s.tr("恢复", "Resume")).OnClick(func() {
+									_, _ = s.data.Schedules.SetPaused(sc.ID, false)
+									s.invalidate()
+								})
+							} else {
+								mini("pause-"+sc.ID, s.tr("暂停", "Pause")).OnClick(func() {
+									_, _ = s.data.Schedules.SetPaused(sc.ID, true)
+									s.invalidate()
+								})
+							}
+							mini("del-"+sc.ID, s.tr("删除", "Delete")).OnClick(func() {
+								_ = s.data.Schedules.Delete(sc.ID)
+								s.invalidate()
+							})
+						})
+					})
+				}
 			}
 		})
 	})

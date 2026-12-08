@@ -149,6 +149,9 @@ type Server struct {
 	webCacheMu     sync.Mutex
 	webCache       map[string]webCacheEntry
 	memStore       *memory.Store
+	sessDB         *memory.SessionDB
+	wikiLLM        memory.LLMFunc
+	projectMounter func(action, projectID string) ([]string, error)
 }
 
 // New makes a server with every tool. Start listens.
@@ -166,6 +169,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addUITools()
 	s.addSkillTools()
 	s.addMemoryTools()
+	s.addWikiAndScheduleTools()
 	s.addWebTools()
 	s.addAppTools()
 	s.addPluginTools()
@@ -354,7 +358,10 @@ func addOn[In any](s *Server, name, desc string, h func(ctx context.Context, in 
 	toolsMu.Unlock()
 	wrapped := func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		args, _ := json.Marshal(in)
-		after := s.UI.BeforeTool(ctx, name, args)
+		var after func(string, bool)
+		if s.UI != nil {
+			after = s.UI.BeforeTool(ctx, name, args)
+		}
 		res, out, err := h(ctx, in)
 		text, isErr := "", err != nil
 		if err != nil {
@@ -368,7 +375,9 @@ func addOn[In any](s *Server, name, desc string, h func(ctx context.Context, in 
 				}
 			}
 		}
-		after(text, isErr)
+		if after != nil {
+			after(text, isErr)
+		}
 		return res, out, err
 	}
 	workerWrapped := func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {

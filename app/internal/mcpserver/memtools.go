@@ -170,8 +170,30 @@ func (s *Server) addMemoryTools() {
 			res, _, _ := textResult(fmt.Sprintf("archived event %q (INDEX.md updated)", in.Name), map[string]any{"archived": in.Name})
 			return res, nil
 
+		case "session_search":
+			res, _, err := s.handleSessionSearch(in.Query, in.Scope, in.Name, 8)
+			return res, err
+
+		case "wiki_index", "wiki_read", "wiki_search", "wiki_write", "wiki_append", "wiki_compile":
+			sub := strings.TrimPrefix(action, "wiki_")
+			if isBGWorker(ctx) && (sub == "write" || sub == "append" || sub == "compile") {
+				res, _, _ := fail("background workers have read-only access to wiki (action=%q blocked)", action)
+				return res, nil
+			}
+			res, _, err := s.handleWikiAction(ctx, sub, in.Scope, in.Name, "", "", in.Content, in.Query, "")
+			return res, err
+
+		case "project_list", "project_create", "project_mount", "project_unmount", "project_archive":
+			sub := strings.TrimPrefix(action, "project_")
+			if isBGWorker(ctx) && sub != "list" {
+				res, _, _ := fail("background workers can only list projects (action=%q blocked)", action)
+				return res, nil
+			}
+			res, _, err := s.handleProjectAction(sub, in.Name, in.Content, in.Scope, in.Query, "")
+			return res, err
+
 		default:
-			res, _, _ := fail("action must be list, read, write, append, search, or archive; got %q", in.Action)
+			res, _, _ := fail("action must be list, read, write, append, search, archive, session_search, wiki_*, or project_*; got %q", in.Action)
 			return res, nil
 		}
 	}

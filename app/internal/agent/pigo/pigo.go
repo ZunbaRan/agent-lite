@@ -442,6 +442,14 @@ func (b *Backend) CancelBGTask(id string, all bool) []string {
 	return b.bgCtrl.Cancel(id, all, false)
 }
 
+// SteerBGTask injects mid-flight steering or follow-up guidance into a running worker.
+func (b *Backend) SteerBGTask(id, message, delivery string) error {
+	if b.bgCtrl == nil {
+		return fmt.Errorf("background tasks are not enabled")
+	}
+	return b.bgCtrl.SteerTask(id, message, delivery)
+}
+
 // ReadBGOutput reads a completed background task's full deliverable file.
 func (b *Backend) ReadBGOutput(id string) (string, error) {
 	if b.bgCtrl == nil {
@@ -649,6 +657,8 @@ func stripInternalDirectives(txt string) string {
 		before := txt
 		txt = stripPaired(txt, "[context]", "[/context]")
 		txt = stripPaired(txt, "[active_events_l0]", "[/active_events_l0]")
+		txt = stripPaired(txt, "[session_context]", "[/session_context]")
+		txt = stripPaired(txt, "[auto_recall]", "[/auto_recall]")
 		txt = stripPaired(txt, "[proactive_hook", "[/proactive_hook]")
 		lines := strings.Split(txt, "\n")
 		i := 0

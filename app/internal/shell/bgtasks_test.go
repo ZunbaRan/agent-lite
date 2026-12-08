@@ -47,6 +47,10 @@ func (f *fakeBGBackend) CancelBGTask(id string, all bool) []string {
 	return ids
 }
 
+func (f *fakeBGBackend) SteerBGTask(id, message, delivery string) error {
+	return nil
+}
+
 func (f *fakeBGBackend) ReadBGOutput(id string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

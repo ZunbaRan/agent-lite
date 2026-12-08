@@ -190,6 +190,7 @@ func (s *Shell) send(text, origin string) {
 	ctx := s.bus.Take(s.data.Now())
 	langPrefix := s.lockSessionLangPrefix()
 	scopePrefix := s.chatScopePrefix()
+	autoRecall := s.autoRecallPrefix(text)
 	t := s.traceBegin(text, ctx)
 	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
 	s.recordSessionActivity(true, text)
@@ -208,17 +209,21 @@ func (s *Shell) send(text, origin string) {
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	s.invalidate()
+	activeSessID := s.sess.activeID
+	targetBackend := s.backendForSession(activeSessID)
 	go func() {
-		if err := s.backend.Prompt(ctx + langPrefix + scopePrefix + text); err != nil {
+		if err := targetBackend.Prompt(ctx + langPrefix + scopePrefix + autoRecall + text); err != nil {
 			retryText := text
 			s.onMain(func() {
-				s.chat.running = false
-				s.liteFinishTurn()
-				m := s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
-				m.actionL = s.tr("重试", "Retry")
-				m.action = func() {
-					if !s.chat.running {
-						s.send(retryText, "retry")
+				if s.sess.activeID == activeSessID {
+					s.chat.running = false
+					s.liteFinishTurn()
+					m := s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
+					m.actionL = s.tr("重试", "Retry")
+					m.action = func() {
+						if !s.chat.running {
+							s.send(retryText, "retry")
+						}
 					}
 				}
 			})

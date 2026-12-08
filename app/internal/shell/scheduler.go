@@ -24,7 +24,11 @@ func (s *Shell) scheduler() {
 		}
 		rems := s.data.Reminders.Due()
 		tms := s.data.Timers.Due()
-		if len(rems) > 0 || len(tms) > 0 {
+		var scheds []apps.ScheduledTask
+		if s.data.Schedules != nil {
+			scheds = s.data.Schedules.Due()
+		}
+		if len(rems) > 0 || len(tms) > 0 || len(scheds) > 0 {
 			s.panel.Update(func() {
 				for _, r := range rems {
 					s.reminderFired(r)
@@ -32,11 +36,20 @@ func (s *Shell) scheduler() {
 				for _, t := range tms {
 					s.timerDone(t)
 				}
+				for _, sc := range scheds {
+					s.scheduleFired(sc)
+				}
 				s.rankChips()
 				s.refreshBadge()
 				s.invalidate()
 			})
 		}
+		if s.bgStore != nil {
+			s.panel.Update(func() {
+				s.checkBGWatchdog()
+			})
+		}
+		s.maybeAutoCompileProjectsAsync()
 		timer.Reset(s.nextScheduleWait())
 	}
 }
@@ -60,6 +73,15 @@ func (s *Shell) nextScheduleWait() time.Duration {
 			return 500 * time.Millisecond
 		} else if d < wait {
 			wait = d
+		}
+	}
+	if s.data.Schedules != nil {
+		if next := s.data.Schedules.NextUpcoming(); next != nil {
+			if d := next.Sub(now); d <= 2*time.Second {
+				return 500 * time.Millisecond
+			} else if d < wait {
+				wait = d
+			}
 		}
 	}
 	if wait < 500*time.Millisecond {

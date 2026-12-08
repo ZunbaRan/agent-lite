@@ -75,8 +75,9 @@ type BGTask struct {
 	TurnCount     int
 	TotalTokens   int
 	ElapsedMs     int64
-	Summary       string
-	Error         string
+	Summary         string
+	Error           string
+	OriginSessionID string
 }
 
 // BackgroundController is optionally implemented by a Backend that supports
@@ -84,6 +85,7 @@ type BGTask struct {
 type BackgroundController interface {
 	BGTasks() []BGTask
 	CancelBGTask(id string, all bool) []string
+	SteerBGTask(id, message, delivery string) error
 	ReadBGOutput(id string) (string, error)
 }
 

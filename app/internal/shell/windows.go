@@ -84,7 +84,11 @@ func (s *Shell) eventLoop() {
 	for e := range s.backend.Events() {
 		e := e
 		s.panel.Update(func() {
-			s.applyEvent(e)
+			if s.backendFactory != nil {
+				s.applySessionEvent(mainSessionID, e)
+			} else {
+				s.applyEvent(e)
+			}
 			s.invalidate()
 		})
 	}

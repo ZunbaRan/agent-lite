@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -141,7 +142,126 @@ func (f *fragment) workspaceSessionsTab() {
 		s.switchSession(mainSessionID)
 	})
 
-	// 2. ACTIVE EVENTS (L0/L1/L2 ongoing topics inside the unified workspace)
+	// 2. MOUNTABLE PROJECTS (Top-level projects/<id>/ with independent Knowledge-Wiki)
+	var projects []memory.ProjectMeta
+	if s.mem != nil {
+		projects = s.mem.ListProjects(false)
+	}
+	activeMounts := s.SessionMountedProjects(s.sess.activeID)
+	ui.Column().Key("ws-projects").Style(style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			lab(s.tr("项目目录 · PROJECTS（可挂载）", "PROJECTS (MOUNTABLE)")).Style(style.Grow(1))
+			addingPrj := f.fields["add_project_space"] == "1"
+			lbl := s.tr("+ 项目", "+ Project")
+			if addingPrj {
+				lbl = s.tr("取消", "Cancel")
+			}
+			ui.Box().Key("ws-add-prjspace-toggle").Style(
+				style.Padding(3, 8), style.Radius(999), style.Background(theme.Paper2),
+				style.Hover(style.Background(theme.Ink.Alpha(0.1))),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("新建项目目录", "New project")).Children(func() {
+				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+			}).OnClick(func() {
+				if addingPrj {
+					f.fields["add_project_space"] = ""
+				} else {
+					f.fields["add_project_space"] = "1"
+				}
+				s.invalidate()
+			})
+		})
+
+		if f.fields["add_project_space"] == "1" {
+			ui.Row().Key("ws-new-prjspace-row").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				prjDraft := f.fields["prjspace_draft"]
+				prjSig := s.strSig(f.inst+":ws-prjspace-name", &prjDraft)
+				createPrj := func() {
+					name := strings.TrimSpace(prjSig.Peek())
+					if name != "" && s.mem != nil {
+						meta, err := s.mem.CreateProjectSpace("", name, "general", "")
+						if err != nil {
+							s.toast(err.Error())
+						} else {
+							_ = s.MountProject(s.sess.activeID, meta.ID)
+							f.fields["prjspace_draft"] = ""
+							prjSig.Set("")
+							f.fields["add_project_space"] = ""
+							s.toast(s.tr("已创建并挂载项目：", "Created & mounted project: ") + meta.Title)
+						}
+						s.invalidate()
+					}
+				}
+				s.bindInput(f.inst+":ws-prjspace-name", &prjDraft, func(v string) {
+					f.fields["prjspace_draft"] = v
+				}).
+					Placeholder(s.tr("输入项目名，如 星海并购…", "Project name…")).
+					OnSubmit(createPrj).
+					Key("ws-prjspace-name").
+					Label(s.tr("项目名称", "Project name")).
+					Style(fieldStyle(), style.Grow(1))
+				btnEl(s.tr("创建", "Create"), btnPrimary, true).Key("ws-prjspace-create").OnClick(createPrj)
+			})
+		}
+
+		if len(projects) == 0 {
+			ui.Box().Style(style.Padding(8, 10), style.Radius(12), style.Background(theme.Paper2.Alpha(0.65))).Children(func() {
+				ui.Text(s.tr("暂无项目目录 · 点击「+ 项目」建立独立目录（sources/ + wiki/ + deliverables/），可随时挂载到主聊或旁聊", "No projects yet — create a mountable project directory (sources/ + wiki/ + deliverables/)")).
+					Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.38))
+			})
+		} else {
+			for i, prj := range projects {
+				p := prj
+				mounted := slices.Contains(activeMounts, p.ID)
+				rowBg := theme.Paper2.Alpha(0.55)
+				if mounted {
+					rowBg = seed.Container.Alpha(0.65)
+				}
+				ui.Row().Key(fmt.Sprintf("ws-prj-%d-%s", i, p.ID)).Style(
+					style.Padding(7, 10), style.Radius(12), style.Gap(6), style.Align(style.Center),
+					style.Background(rowBg),
+				).Children(func() {
+					ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(seed.Primary), style.NoShrink(true))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						ui.Text(p.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(fmt.Sprintf(s.tr("原件 %d · Wiki %d 页", "%d sources · %d wiki"), p.SourceCount, p.WikiPages)).
+							Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
+					})
+					mountLbl := s.tr("挂载", "Mount")
+					mountBg, mountFg := theme.Elevated, theme.Ink2
+					if mounted {
+						mountLbl = s.tr("已挂载 ✓", "Mounted ✓")
+						mountBg, mountFg = seed.Primary, seed.OnPrimary
+					}
+					ui.Box().Key("ws-prj-mount-"+p.ID).Style(
+						style.Padding(3, 8), style.Radius(999), style.Background(mountBg),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(mountLbl + " " + p.Title).Children(func() {
+						ui.Text(mountLbl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(mountFg), style.SingleLine(true))
+					}).OnClick(func() {
+						if mounted {
+							_ = s.UnmountProject(s.sess.activeID, p.ID)
+							s.toast(s.tr("已卸载项目：", "Unmounted: ") + p.Title)
+						} else {
+							_ = s.MountProject(s.sess.activeID, p.ID)
+							s.toast(s.tr("已挂载到当前会话：", "Mounted: ") + p.Title)
+						}
+					})
+					ui.Box().Key("ws-prj-chat-"+p.ID).Style(
+						style.Padding(3, 8), style.Radius(999), style.Background(theme.Elevated),
+						style.Hover(style.Background(seed.Container)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("开旁聊："+p.Title, "Side chat: "+p.Title)).Children(func() {
+						ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+					}).OnClick(func() {
+						s.startSideChat(p.Title, p.ID)
+					})
+				})
+			}
+		}
+	})
+
+	// 2b. ACTIVE EVENTS (Legacy L0/L1/L2 ongoing topics inside the unified workspace)
 	ui.Column().Key("ws-events").Style(style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
 			lab(s.tr("活跃事项 · EVENTS", "ACTIVE EVENTS")).Style(style.Grow(1))

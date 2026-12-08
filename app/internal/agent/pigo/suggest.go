@@ -52,6 +52,12 @@ func (s *Suggester) SetAPIKey(key string) {
 	s.mu.Unlock()
 }
 
+// CallModel exposes the lightweight DeepSeek Flash runner for Knowledge-Wiki
+// Analyzer->Organizer compilation and Dreaming passes.
+func (s *Suggester) CallModel(ctx context.Context, sysPrompt, userPrompt string, maxTokens int) (string, error) {
+	return s.call(ctx, sysPrompt, userPrompt, maxTokens)
+}
+
 func (s *Suggester) call(ctx context.Context, sysPrompt, userPrompt string, maxTokens int) (string, error) {
 	s.mu.RLock()
 	key := s.apiKey

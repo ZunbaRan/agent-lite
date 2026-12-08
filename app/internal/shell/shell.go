@@ -17,6 +17,7 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
+	"agentlite/internal/bgmgr"
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
@@ -150,8 +151,17 @@ type Shell struct {
 	ps   panelState
 	sug  smartSuggestState
 	pro  proactiveState
-	mem  *memory.Store
-	sess sessionsState
+	mem      *memory.Store
+	sessDB   *memory.SessionDB
+	autoWiki *memory.AutoWikiEngine
+	bgStore  *bgmgr.Store
+	wikiLLM memory.LLMFunc
+	sess    sessionsState
+	sessRT  struct {
+		mu       sync.Mutex
+		backends map[string]agent.Backend
+	}
+	backendFactory BackendFactory
 
 	// background task delegation (bgtasks.go) & message routing (routing.go)
 	bgWakeupTurn   bool
@@ -300,8 +310,12 @@ type Options struct {
 	AgentDir     string
 	PluginsDir   string
 	SessionDir   string
-	Memory       *memory.Store
-	PB           *pbhost.Host
+	Memory         *memory.Store
+	SessionDB      *memory.SessionDB
+	BGStore        *bgmgr.Store
+	WikiLLM        memory.LLMFunc
+	BackendFactory BackendFactory
+	PB             *pbhost.Host
 	UIChinese    bool
 	HasKey       bool
 	PiOK         bool
@@ -337,9 +351,24 @@ func New(o Options) (*Shell, error) {
 	if mem == nil && o.Dir != nil {
 		mem = memory.Open(o.Dir.Path() + "/workspace")
 	}
+	sessDB := o.SessionDB
+	if sessDB == nil && mem != nil {
+		sessDB, _ = memory.OpenSessionDB(mem.Root() + "/state.db")
+	}
+	bgStore := o.BGStore
+	if bgStore == nil && mem != nil {
+		bgStore, _ = bgmgr.Open(mem.Root()+"/bg_checkpoints", bgmgr.WatchdogConfig{})
+	}
+	var autoWiki *memory.AutoWikiEngine
+	if mem != nil {
+		autoWiki = memory.NewAutoWikiEngine(mem, sessDB, memory.AutoWikiConfig{})
+		if o.Data != nil {
+			autoWiki.SetClock(o.Data.Now)
+		}
+	}
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, distiller: o.Distiller, dir: o.Dir, sessionDir: o.SessionDir, settings: st,
 		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
-		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem,
+		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, backendFactory: o.BackendFactory,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{},
 		rev: ui.NewSignal(uint64(0)), themeS: ui.NewSignal(theme.Pieces()),

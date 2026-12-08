@@ -28,6 +28,7 @@ import (
 	"agentlite/internal/agent/pi"
 	"agentlite/internal/agent/pigo"
 	"agentlite/internal/apps"
+	"agentlite/internal/bgmgr"
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
@@ -136,6 +137,8 @@ func start() error {
 		workspaceDir = filepath.Join(userData, "workspace")
 	}
 	memStore := memory.Open(workspaceDir)
+	sessDB, _ := memory.OpenSessionDB(filepath.Join(workspaceDir, "state.db"))
+	bgStore, _ := bgmgr.Open(filepath.Join(workspaceDir, "bg_checkpoints"), bgmgr.WatchdogConfig{})
 	cfg := shell.LoadSettingsFile(settingPath, dir)
 
 	var key []byte
@@ -168,6 +171,7 @@ func start() error {
 	mcp := mcpserver.New(data, reg, ui)
 	mcp.SetWebSearch(getAPIKey)
 	mcp.SetMemoryStore(memStore)
+	mcp.SetSessionDB(sessDB)
 	if legacyPi {
 		if err := mcp.Start(); err != nil {
 			return fmt.Errorf("MCP server: %w", err)
@@ -192,10 +196,14 @@ func start() error {
 	var suggester *pigo.Suggester
 	var sugIface agent.Suggester
 	var distiller memory.Distiller
+	var wikiLLM memory.LLMFunc
+	var backendFactory shell.BackendFactory
 	if !fake {
 		suggester = pigo.NewSuggester(string(key))
 		sugIface = suggester
 		distiller = suggester
+		wikiLLM = suggester.CallModel
+		mcp.SetWikiLLM(wikiLLM)
 	}
 
 	var backend agent.Backend
@@ -266,6 +274,15 @@ func start() error {
 								}
 							}
 						}
+						if wikiLLM != nil && strings.TrimSpace(summary) != "" {
+							wctx, wcancel := context.WithTimeout(context.Background(), 45*time.Second)
+							_, _ = memory.CompileWiki(wctx, memStore.PersonalWiki(), wikiLLM, memory.CompileInput{
+								Kind:        memory.CompileKindTranscript,
+								SourceLabel: "compact:" + sessionLabel,
+								Sources:     map[string]string{"compaction_summary.md": summary},
+							})
+							wcancel()
+						}
 						_ = memStore.FlushCompactionSummary(sessionLabel, summary)
 					}()
 				},
@@ -274,6 +291,32 @@ func start() error {
 				},
 			})
 			managed, backend = pg, pg
+			backendFactory = func(sessID, sDir, sBGDir string) (agent.Backend, error) {
+				if sDir == "" {
+					sDir = filepath.Join(workspaceDir, "sessions", sessID)
+				}
+				if sBGDir == "" {
+					sBGDir = filepath.Join(sDir, "bg_artifacts")
+				}
+				spg := pigo.New(pigo.Config{
+					AgentDir: agentDir, Cwd: cwdDir, SessionDir: sDir,
+					Provider: "deepseek", Model: model, Thinking: thinking,
+					Env:                   map[string]string{"DEEPSEEK_API_KEY": getAPIKey()},
+					LiteServer:            mcp.CoreMCP(),
+					StudioServer:          mcp.StudioMCP(),
+					EnableBackgroundTasks: true,
+					BGArtifactDir:         sBGDir,
+					MaxBGConcurrency:      2,
+					WorkerServer:          mcp.WorkerMCP(),
+					BeforeStart: func() error {
+						return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
+					},
+				})
+				if err := spg.Start(); err != nil {
+					return nil, err
+				}
+				return spg, nil
+			}
 			mcp.SetBGTaskLookup(func(taskID string) (string, bool) {
 				for _, t := range pg.BGTasks() {
 					if t.ID == taskID && strings.TrimSpace(t.OutputFile) != "" {
@@ -304,7 +347,7 @@ func start() error {
 	}
 
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Distiller: distiller, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, SessionDir: sessionDir, Memory: memStore, PB: pb,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Distiller: distiller, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, SessionDir: sessionDir, Memory: memStore, SessionDB: sessDB, BGStore: bgStore, WikiLLM: wikiLLM, BackendFactory: backendFactory, PB: pb,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
@@ -331,6 +374,19 @@ func start() error {
 		return err
 	}
 	ui.set(sh.UI())
+	mcp.SetProjectMounter(func(action, projectID string) ([]string, error) {
+		switch action {
+		case "mount":
+			if err := sh.MountProject("", projectID); err != nil {
+				return nil, err
+			}
+		case "unmount":
+			if err := sh.UnmountProject("", projectID); err != nil {
+				return nil, err
+			}
+		}
+		return sh.SessionMountedProjects(""), nil
+	})
 	mcp.SetPluginRuntime(pluginsDir, pb, func() {
 		sh.ReloadPlugins()
 	})

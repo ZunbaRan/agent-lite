@@ -24,16 +24,18 @@ const (
 // personal workspace: one permanent Main Chat ("main") plus zero or more
 // isolated, disposable Side Chats ("side-*").
 type SessionRecord struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"` // "main" | "side"
-	Title       string    `json:"title"`
-	Project     string    `json:"project,omitempty"` // bound event slug (if any)
-	SessionFile string    `json:"session_file,omitempty"`
-	Preview     string    `json:"preview,omitempty"`
-	MsgCount    int       `json:"msg_count"`
-	Promoted    bool      `json:"promoted,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              string    `json:"id"`
+	Kind            string    `json:"kind"` // "main" | "side"
+	Title           string    `json:"title"`
+	Project         string    `json:"project,omitempty"`          // legacy single bound slug (synced with MountedProjects)
+	MountedProjects []string  `json:"mounted_projects,omitempty"` // dynamically mounted top-level Project directories
+	SessionFile     string    `json:"session_file,omitempty"`
+	Preview         string    `json:"preview,omitempty"`
+	MsgCount        int       `json:"msg_count"`
+	Promoted        bool      `json:"promoted,omitempty"`
+	Unread          bool      `json:"unread,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type sessionsDisk struct {
@@ -46,6 +48,9 @@ type cachedChatState struct {
 	chips       []capability.Chip
 	sessionLang string
 	scopeSent   bool
+	running     bool
+	tool        string
+	mountedSig  string
 }
 
 type sessionsState struct {
@@ -53,6 +58,7 @@ type sessionsState struct {
 	records        []SessionRecord
 	cache          map[string]*cachedChatState
 	scopeSent      bool      // whether [chat_scope: ...] has been sent in the active session
+	mountedSig     string    // signature of mounted projects sent to active session (triggers tail refresh on change)
 	restoring      bool      // true while RestoreMainSession is hydrating persisted JSONL history
 	postCompaction bool      // true right after compaction: inject fresh L0 INDEX digest on next turn
 	compacting     bool      // guards concurrent proactive sweet-spot compaction
@@ -310,40 +316,90 @@ func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
 	}
 }
 
-// chatScopePrefix emits a one-time scope tag on Turn 1 of a session (plus a
-// compact L0 INDEX digest on Turn 1 or right after Compaction) WITHOUT mutating
-// static SYSTEM.md, preserving DeepSeek's 50x KV-Cache prefix hit rate.
+// chatScopePrefix emits a KV-Cache-safe tail context block on Turn 1, after
+// Compaction, or whenever mounted Project directories change — NEVER mutating
+// static SYSTEM.md so prompt-cache hit rates remain near 98%.
 func (s *Shell) chatScopePrefix() string {
 	var sb strings.Builder
 	needIndex := false
+	rec := s.activeSession()
+	sessID := mainSessionID
+	if rec != nil && rec.ID != "" {
+		sessID = rec.ID
+	}
+	mounts := normalizedMounts(rec)
+	mountSig := strings.Join(mounts, ",")
+
 	if !s.sess.scopeSent {
 		s.sess.scopeSent = true
 		needIndex = true
-		rec := s.activeSession()
 		if rec == nil || rec.ID == mainSessionID {
 			sb.WriteString("[chat_scope: main]\n")
-		} else if rec.Project != "" {
-			fmt.Fprintf(&sb, "[chat_scope: side | event:%s | title:%s]\n", rec.Project, rec.Title)
+		} else if len(mounts) > 0 {
+			fmt.Fprintf(&sb, "[chat_scope: side | event:%s | projects:%s | title:%s]\n", mounts[0], mountSig, rec.Title)
 		} else {
-			fmt.Fprintf(&sb, "[chat_scope: side | title:%s]\n", rec.Title)
+			fmt.Fprintf(&sb, "[chat_scope: side | unbound | title:%s]\n", rec.Title)
 		}
 	}
 	if s.sess.postCompaction {
 		s.sess.postCompaction = false
 		needIndex = true
 	}
-	if needIndex && s.mem != nil {
-		if digest := s.mem.ActiveIndexDigest(memory.DefaultDigestItems); digest != "" {
-			sb.WriteString("[active_events_l0]\n")
-			sb.WriteString(digest)
-			sb.WriteString("\n[/active_events_l0]\n")
+	mountChanged := mountSig != s.sess.mountedSig
+	if needIndex || mountChanged {
+		s.sess.mountedSig = mountSig
+		if s.mem != nil {
+			sb.WriteString("[session_context]\n")
+			kind := "main"
+			if rec != nil && rec.Kind == "side" {
+				kind = "side"
+			}
+			sessDir, _ := s.mem.SessionDir(sessID)
+			fmt.Fprintf(&sb, "session_id: %s | kind: %s | session_dir: %s\n", sessID, kind, sessDir)
+			if kind == "side" && len(mounts) == 0 {
+				sb.WriteString("rule: unbound side chat — keep drafts in session_dir only; do NOT precipitate into any Project unless mounted.\n")
+			}
+			if pw := s.mem.PersonalWiki(); pw != nil {
+				if nav := strings.TrimSpace(pw.ReadNavigationDigest(20)); nav != "" {
+					fmt.Fprintf(&sb, "personal_wiki_dir: %s\n%s\n", pw.Root(), nav)
+				}
+			}
+			if len(mounts) > 0 {
+				sb.WriteString("mounted_projects:\n")
+				for _, pid := range mounts {
+					if pd := s.mem.ReadProjectContextDigest(pid); pd != "" {
+						sb.WriteString(pd + "\n")
+					}
+				}
+			}
+			sb.WriteString("[/session_context]\n")
+			if needIndex {
+				if digest := s.mem.ActiveIndexDigest(memory.DefaultDigestItems); digest != "" {
+					sb.WriteString("[active_events_l0]\n")
+					sb.WriteString(digest)
+					sb.WriteString("\n[/active_events_l0]\n")
+				}
+			}
 		}
 	}
 	return sb.String()
 }
 
 func (s *Shell) recordSessionActivity(isUser bool, text string) {
-	rec := s.activeSession()
+	s.recordSessionActivityFor(s.sess.activeID, isUser, text)
+}
+
+func (s *Shell) recordSessionActivityFor(sessionID string, isUser bool, text string) {
+	if sessionID == "" {
+		sessionID = mainSessionID
+	}
+	var rec *SessionRecord
+	for i := range s.sess.records {
+		if s.sess.records[i].ID == sessionID {
+			rec = &s.sess.records[i]
+			break
+		}
+	}
 	if rec == nil {
 		return
 	}
@@ -363,15 +419,35 @@ func (s *Shell) recordSessionActivity(isUser bool, text string) {
 		}
 		if title != "" {
 			rec.Title = title
-			if sc, ok := s.backend.(agent.SessionController); ok {
+			if sc, ok := s.backendForSession(sessionID).(agent.SessionController); ok {
 				t := title
 				go sc.SetSessionName(t)
 			}
 		}
 	}
-	if sc, ok := s.backend.(agent.SessionController); ok {
+	if sc, ok := s.backendForSession(sessionID).(agent.SessionController); ok {
 		if f := sc.CurrentSessionFile(); f != "" && f != rec.SessionFile {
 			rec.SessionFile = f
+		}
+	}
+	// Record 100% verbatim turn into pure-Go SQLite FTS5 state.db for ~20ms session_search.
+	if s.sessDB != nil && strings.TrimSpace(text) != "" {
+		roleStr := "assistant"
+		if isUser {
+			roleStr = "user"
+		}
+		_, _ = s.sessDB.RecordMessage(memory.SessionLogEntry{
+			SessionID:     rec.ID,
+			SessionKind:   rec.Kind,
+			SessionTitle:  rec.Title,
+			BoundProjects: normalizedMounts(rec),
+			Promoted:      rec.Promoted,
+			Role:          roleStr,
+			Content:       text,
+			CreatedAt:     rec.UpdatedAt,
+		})
+		if !isUser && rec.ID == mainSessionID {
+			s.maybeAutoDreamAsync()
 		}
 	}
 	s.saveSessions()
@@ -390,9 +466,12 @@ func (s *Shell) stashCurrentSession() {
 		chips:       slices.Clone(s.chat.chips),
 		sessionLang: s.chat.sessionLang,
 		scopeSent:   s.sess.scopeSent,
+		running:     s.chat.running,
+		tool:        s.chat.tool,
+		mountedSig:  s.sess.mountedSig,
 	}
 	if rec := s.activeSession(); rec != nil && rec.SessionFile == "" {
-		if sc, ok := s.backend.(agent.SessionController); ok {
+		if sc, ok := s.backendForSession(id).(agent.SessionController); ok {
 			if f := sc.CurrentSessionFile(); f != "" {
 				rec.SessionFile = f
 			}
@@ -416,10 +495,12 @@ func (s *Shell) abortActiveTurnForSwitch() {
 	s.cancelProactivePending()
 }
 
-// startSideChat opens a brand-new isolated Side Chat (optionally bound to an
-// event slug) without disturbing the permanent Main Chat.
+// startSideChat opens a brand-new isolated Side Chat (optionally mounted to a
+// Project) without disturbing or aborting any running Main Chat turn.
 func (s *Shell) startSideChat(title, eventSlug string) {
-	s.abortActiveTurnForSwitch()
+	if s.backendFactory == nil {
+		s.abortActiveTurnForSwitch()
+	}
 	s.stashCurrentSession()
 
 	now := s.data.Now()
@@ -432,19 +513,31 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 		}
 	}
 	id := fmt.Sprintf("side-%d", now.UnixNano()%1e9)
+	slug := memory.SanitizeSlug(eventSlug)
+	var mounts []string
+	if slug != "" {
+		mounts = []string{slug}
+	}
 	rec := SessionRecord{
-		ID:        id,
-		Kind:      "side",
-		Title:     title,
-		Project:   memory.SanitizeSlug(eventSlug),
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:              id,
+		Kind:            "side",
+		Title:           title,
+		Project:         slug,
+		MountedProjects: mounts,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if s.mem != nil {
+		_, _ = s.mem.SessionDir(id)
 	}
 	s.sess.records = append(s.sess.records, rec)
 	s.sess.activeID = id
 	s.sess.scopeSent = false
+	s.sess.mountedSig = ""
 	s.chat.msgs = nil
 	s.chat.chips = nil
+	s.chat.running = false
+	s.chat.tool = ""
 	s.chat.sessionLang = ""
 	s.chat.sel = -1
 	s.uiChinese = s.preferredLanguage() == LangZH
@@ -453,7 +546,8 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.rankChips()
 	s.saveSessions()
 
-	if sc, ok := s.backend.(agent.SessionController); ok {
+	targetBackend := s.backendForSession(id)
+	if sc, ok := targetBackend.(agent.SessionController); ok {
 		go func() {
 			if f, err := sc.NewSessionFile(title); err == nil && f != "" {
 				s.onMain(func() {
@@ -467,15 +561,15 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 				})
 			}
 		}()
-	} else {
-		go s.backend.NewSession()
+	} else if s.backendFactory == nil && targetBackend != nil {
+		go targetBackend.NewSession()
 	}
 	s.focusInput = true
 	s.invalidate()
 }
 
 // switchSession switches the active chat panel to the permanent Main Chat or
-// any existing Side Chat, restoring its live history & backend session context.
+// any existing Side Chat WITHOUT aborting running turns in concurrent mode.
 func (s *Shell) switchSession(id string) {
 	if id == "" {
 		id = mainSessionID
@@ -495,9 +589,12 @@ func (s *Shell) switchSession(id string) {
 	if target == nil {
 		return
 	}
-	s.abortActiveTurnForSwitch()
+	if s.backendFactory == nil {
+		s.abortActiveTurnForSwitch()
+	}
 	s.stashCurrentSession()
 
+	target.Unread = false
 	s.sess.activeID = target.ID
 	cached := s.sess.cache[target.ID]
 	if cached != nil {
@@ -505,11 +602,17 @@ func (s *Shell) switchSession(id string) {
 		s.chat.chips = slices.Clone(cached.chips)
 		s.chat.sessionLang = cached.sessionLang
 		s.sess.scopeSent = cached.scopeSent
+		s.chat.running = cached.running
+		s.chat.tool = cached.tool
+		s.sess.mountedSig = cached.mountedSig
 	} else {
 		s.chat.msgs = nil
 		s.chat.chips = nil
 		s.chat.sessionLang = ""
 		s.sess.scopeSent = target.MsgCount > 0
+		s.chat.running = false
+		s.chat.tool = ""
+		s.sess.mountedSig = ""
 	}
 	s.chat.sel = -1
 	if s.chat.sessionLang != "" {
@@ -519,7 +622,8 @@ func (s *Shell) switchSession(id string) {
 	}
 	s.saveSessions()
 
-	if sc, ok := s.backend.(agent.SessionController); ok {
+	targetBackend := s.backendForSession(target.ID)
+	if sc, ok := targetBackend.(agent.SessionController); ok {
 		file := target.SessionFile
 		targetID := target.ID
 		needHydrate := cached == nil
@@ -557,10 +661,9 @@ func (s *Shell) switchSession(id string) {
 	s.invalidate()
 }
 
-// deleteSideChat deletes a Side Chat thread without touching any workspace
-// memory. If the thread had >= 4 turns and was not yet promoted, a quiet
-// background boundary distillation saves durable takeaways to the bound Event
-// or daily catch-all (never creating random new folders).
+// deleteSideChat deletes a Side Chat thread and closes its dedicated runtime.
+// Unbound side chats NEVER precipitate into any Project; bound side chats with
+// >= 4 turns may quietly distill takeaways into their mounted Project.
 func (s *Shell) deleteSideChat(id string) {
 	if id == "" || id == mainSessionID {
 		return
@@ -570,26 +673,26 @@ func (s *Shell) deleteSideChat(id string) {
 		return
 	}
 	rec := s.sess.records[idx]
+	mounts := normalizedMounts(&rec)
 	transcript := s.collectSessionTranscript(id, rec)
-	if !rec.Promoted && rec.MsgCount >= 4 && s.mem != nil && s.distiller != nil && transcript != "" {
-		go func(r SessionRecord, tr string) {
+	if !rec.Promoted && len(mounts) > 0 && rec.MsgCount >= 4 && s.mem != nil && s.distiller != nil && transcript != "" {
+		boundSlug := mounts[0]
+		go func(r SessionRecord, tr, targetSlug string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			existingOV := ""
 			existingNotesTail := ""
-			if r.Project != "" {
-				existingOV, _, _ = s.mem.Read("event", r.Project)
-				if rawNotes, _, err := s.mem.Read("event_notes", r.Project); err == nil {
-					if rs := []rune(strings.TrimSpace(rawNotes)); len(rs) > 700 {
-						existingNotesTail = string(rs[len(rs)-700:])
-					} else {
-						existingNotesTail = strings.TrimSpace(rawNotes)
-					}
+			existingOV, _, _ = s.mem.Read("event", targetSlug)
+			if rawNotes, _, err := s.mem.Read("event_notes", targetSlug); err == nil {
+				if rs := []rune(strings.TrimSpace(rawNotes)); len(rs) > 700 {
+					existingNotesTail = string(rs[len(rs)-700:])
+				} else {
+					existingNotesTail = strings.TrimSpace(rawNotes)
 				}
 			}
 			plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
 				SourceLabel:       "关闭旁聊自动提炼 · " + r.Title,
-				BoundEvent:        r.Project,
+				BoundEvent:        targetSlug,
 				ExistingOverview:  existingOV,
 				ExistingNotesTail: existingNotesTail,
 				AllowNewEvent:     false,
@@ -598,12 +701,13 @@ func (s *Shell) deleteSideChat(id string) {
 				Transcript:        tr,
 			})
 			if err == nil {
-				allowMerge := existingOV != "" && memory.SanitizeSlug(plan.EventSlug) == r.Project
+				allowMerge := existingOV != "" && memory.SanitizeSlug(plan.EventSlug) == targetSlug
 				_, _ = s.mem.ApplyDistillPlanWithMerge(plan, false, allowMerge)
 			}
-		}(rec, transcript)
+		}(rec, transcript, boundSlug)
 	}
 
+	s.closeSessionRuntime(id)
 	wasActive := s.sess.activeID == id
 	if wasActive {
 		s.switchSession(mainSessionID)
@@ -686,6 +790,9 @@ func (s *Shell) promoteSideChatToMemory(id string) {
 		return
 	}
 	rec.Promoted = true
+	if s.sessDB != nil {
+		_ = s.sessDB.MarkSessionPromoted(rec.ID, normalizedMounts(rec))
+	}
 	s.saveSessions()
 
 	if s.distiller != nil {

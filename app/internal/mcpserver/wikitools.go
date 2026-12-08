@@ -54,34 +54,54 @@ func (s *Server) addWikiAndScheduleTools() {
 	}
 	addOn(s, "wiki_manage", "Read, search, update (with CAS lock & conflict protocol), or compile (Analyzer->Organizer) personal wiki/ or projects/<id>/wiki/.", wikiHandler, s.srv, s.studioSrv, s.workerSrv)
 
-	// 3. project_space (top-level mountable Project directories)
+	// 3. project_space (top-level mountable Project directories — PRD Chapter 5)
 	projectHandler := func(ctx context.Context, in struct {
-		Action      string `json:"action" jsonschema:"list, create, mount, unmount, add_source, or archive"`
-		ID          string `json:"id,omitempty" jsonschema:"project slug ID"`
-		Title       string `json:"title,omitempty" jsonschema:"human title (for create)"`
-		Kind        string `json:"kind,omitempty" jsonschema:"matter, deal, research, or general"`
-		Description string `json:"description,omitempty" jsonschema:"short description or source file content"`
-		Filename    string `json:"filename,omitempty" jsonschema:"source filename (for add_source)"`
+		Action        string `json:"action" jsonschema:"list, create, mount, unmount, add_source, update_overview, append_note, read_notes, set_rules, read_rules, write_subpage, read_subpage, bind_folder, unbind_folder, link_source, archive, or purge"`
+		ID            string `json:"id,omitempty" jsonschema:"project slug ID"`
+		Title         string `json:"title,omitempty" jsonschema:"human title (for create) or label (for bind_folder/link_source)"`
+		Kind          string `json:"kind,omitempty" jsonschema:"matter, deal, research, or general"`
+		Description   string `json:"description,omitempty" jsonschema:"short description, markdown content, note text, or rules body"`
+		Filename      string `json:"filename,omitempty" jsonschema:"source filename, subpage name (issues/parties), or source rel_path"`
+		FolderPath    string `json:"folder_path,omitempty" jsonschema:"absolute local Mac folder path (for bind_folder/unbind_folder)"`
+		SourceProject string `json:"source_project,omitempty" jsonschema:"source project ID (for link_source cross-project reference)"`
+		Query         string `json:"query,omitempty" jsonschema:"optional keyword filter (for read_notes)"`
+		Hash          string `json:"hash,omitempty" jsonschema:"optional SHA-256 hash for CAS optimistic lock"`
+		Limit         int    `json:"limit,omitempty" jsonschema:"max tail entries to return (for read_notes, default 20)"`
 	}) (*Result, any, error) {
 		act := strings.ToLower(strings.TrimSpace(in.Action))
-		if isBGWorker(ctx) && act != "list" {
-			return fail("background workers can only list projects (action=%q blocked)", act)
+		if isBGWorker(ctx) && act != "list" && act != "read_notes" && act != "read_rules" && act != "read_subpage" {
+			return fail("background workers have read-only access to project_space (action=%q blocked)", act)
 		}
-		return s.handleProjectAction(act, in.ID, in.Title, in.Kind, in.Description, in.Filename)
+		return s.handleProjectAction(ctx, projectActionReq{
+			Action:        act,
+			ID:            in.ID,
+			Title:         in.Title,
+			Kind:          in.Kind,
+			Content:       in.Description,
+			Filename:      in.Filename,
+			FolderPath:    in.FolderPath,
+			SourceProject: in.SourceProject,
+			Query:         in.Query,
+			Hash:          in.Hash,
+			Limit:         in.Limit,
+		})
 	}
-	addOn(s, "project_space", "Manage top-level mountable Project directories (projects/<id>/ with sources/, wiki/, deliverables/) and dynamically mount/unmount them onto the active session.", projectHandler, s.srv, s.studioSrv, s.workerSrv)
+	addOn(s, "project_space", "Manage top-level mountable Project directories (projects/<id>/ with OVERVIEW.md, AGENTS.md, issues/parties subpages, tail-first notes.md, sources/, _links.json, external folder mounts, wiki/, deliverables/) and compliance purge. Create and purge require user confirmation.", projectHandler, s.srv, s.studioSrv, s.workerSrv)
 
-	// 4. schedule_manage (one-shot, interval, and 5-field cron scheduled tasks)
+	// 4. schedule_manage (Automations: one-shot watches, Prompt-driven web monitoring, recurring cron/interval, wiki_dream, ideas_scan)
 	scheduleHandler := func(ctx context.Context, in struct {
-		Action          string   `json:"action" jsonschema:"list, create, pause, resume, run_now, or delete"`
-		ID              string   `json:"id,omitempty" jsonschema:"schedule ID (for pause/resume/run_now/delete)"`
+		Action          string   `json:"action" jsonschema:"list, create, pause, resume, run_now, complete_watch, history, or delete"`
+		ID              string   `json:"id,omitempty" jsonschema:"schedule ID (for pause/resume/run_now/complete_watch/history/delete)"`
 		Title           string   `json:"title,omitempty" jsonschema:"short title (for create)"`
 		Kind            string   `json:"kind,omitempty" jsonschema:"once, interval, or cron"`
-		TaskAction      string   `json:"task_action,omitempty" jsonschema:"notify, prompt, or wiki_dream"`
+		TaskAction      string   `json:"task_action,omitempty" jsonschema:"notify, prompt, wiki_dream, or ideas_scan"`
+		Category        string   `json:"category,omitempty" jsonschema:"watch (one-shot condition), monitor (Prompt-driven web monitoring), recurring, or system"`
+		Condition       string   `json:"condition,omitempty" jsonschema:"completion condition for watch automations (auto-completes once satisfied)"`
+		DeliveryMode    string   `json:"delivery_mode,omitempty" jsonschema:"inbox (quiet), notify, or both"`
 		RunAt           string   `json:"run_at,omitempty" jsonschema:"for once: ISO time (2026-12-09T09:00) or relative (+30m, +2h)"`
 		IntervalSeconds int      `json:"interval_seconds,omitempty" jsonschema:"for interval: repeat interval in seconds (>=10)"`
-		CronExpr        string   `json:"cron_expr,omitempty" jsonschema:"for cron: 5-field cron (min hour dom month dow), e.g. '0 23 * * *'"`
-		Prompt          string   `json:"prompt,omitempty" jsonschema:"notification body or agent prompt to execute"`
+		CronExpr        string   `json:"cron_expr,omitempty" jsonschema:"for cron: 5-field cron (min hour dom month dow), e.g. '30 8 * * 1-5'"`
+		Prompt          string   `json:"prompt,omitempty" jsonschema:"notification body or agent prompt (for monitor: natural language instructions on which websites/topics to check)"`
 		TargetSession   string   `json:"target_session,omitempty" jsonschema:"target session ID (default main)"`
 		MountedProjects []string `json:"mounted_projects,omitempty" jsonschema:"project slugs to mount/compile when firing"`
 		MaxRuns         int      `json:"max_runs,omitempty" jsonschema:"optional max executions for recurring task"`
@@ -112,7 +132,11 @@ func (s *Server) addWikiAndScheduleTools() {
 				if sc.NextRunAt != nil {
 					nextStr = sc.NextRunAt.Format("2006-01-02 15:04")
 				}
-				fmt.Fprintf(&sb, "- [%s] %s (%s/%s, %s, next=%s, runs=%d)\n", sc.ID, sc.Title, sc.Kind, sc.Action, status, nextStr, sc.RunCount)
+				cat := sc.Category
+				if cat == "" {
+					cat = string(sc.Kind)
+				}
+				fmt.Fprintf(&sb, "- [%s] %s (%s/%s/%s, %s, next=%s, runs=%d)\n", sc.ID, sc.Title, cat, sc.Kind, sc.Action, status, nextStr, sc.RunCount)
 			}
 			return textResult(strings.TrimSpace(sb.String()), map[string]any{"schedules": list})
 
@@ -125,6 +149,9 @@ func (s *Server) addWikiAndScheduleTools() {
 				Title:           in.Title,
 				Kind:            kind,
 				Action:          apps.ScheduleAction(strings.ToLower(strings.TrimSpace(in.TaskAction))),
+				Category:        in.Category,
+				Condition:       in.Condition,
+				DeliveryMode:    in.DeliveryMode,
 				CronExpr:        in.CronExpr,
 				Prompt:          in.Prompt,
 				TargetSession:   in.TargetSession,
@@ -148,7 +175,30 @@ func (s *Server) addWikiAndScheduleTools() {
 			if created.NextRunAt != nil {
 				nextStr = created.NextRunAt.Format("2006-01-02 15:04")
 			}
-			return textResult(fmt.Sprintf("Created schedule [%s] %q (%s/%s, next=%s).", created.ID, created.Title, created.Kind, created.Action, nextStr), created)
+			return textResult(fmt.Sprintf("Created schedule [%s] %q (%s/%s/%s, next=%s).", created.ID, created.Title, created.Category, created.Kind, created.Action, nextStr), created)
+
+		case "complete_watch":
+			sc, err := s.Data.Schedules.CompleteWatch(in.ID, in.Prompt)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(fmt.Sprintf("Completed watch automation [%s] %q.", sc.ID, sc.Title), sc)
+
+		case "history":
+			for _, sc := range s.Data.Schedules.List(true) {
+				if sc.ID == in.ID {
+					if len(sc.History) == 0 {
+						return textResult(fmt.Sprintf("No execution history yet for [%s] %q.", sc.ID, sc.Title), map[string]any{"history": []any{}})
+					}
+					var sb strings.Builder
+					fmt.Fprintf(&sb, "History for [%s] %s (%d runs):\n", sc.ID, sc.Title, len(sc.History))
+					for _, h := range sc.History {
+						fmt.Fprintf(&sb, "- %s [%s] %s\n", h.At.Format("01-02 15:04"), h.Status, h.Summary)
+					}
+					return textResult(strings.TrimSpace(sb.String()), map[string]any{"history": sc.History})
+				}
+			}
+			return fail("schedule %q not found", in.ID)
 
 		case "pause":
 			sc, err := s.Data.Schedules.SetPaused(in.ID, true)
@@ -178,10 +228,10 @@ func (s *Server) addWikiAndScheduleTools() {
 			return textResult(fmt.Sprintf("Deleted schedule %s.", in.ID), map[string]any{"deleted": in.ID})
 
 		default:
-			return fail("action must be list, create, pause, resume, run_now, or delete; got %q", in.Action)
+			return fail("action must be list, create, pause, resume, run_now, complete_watch, history, or delete; got %q", in.Action)
 		}
 	}
-	addOn(s, "schedule_manage", "Create and manage one-shot (once) and recurring (interval or 5-field cron) scheduled tasks supporting notify, prompt, and wiki_dream actions.", scheduleHandler, s.srv, s.studioSrv, s.workerSrv)
+	addOn(s, "schedule_manage", "Create and manage Automations: one-shot condition watches (PRO-01), Prompt-driven web monitoring (PRO-02), recurring cron/interval tasks, wiki_dream, and ideas_scan.", scheduleHandler, s.srv, s.studioSrv, s.workerSrv)
 }
 
 func (s *Server) handleSessionSearch(query, sessionKind, project string, limit int) (*Result, any, error) {
@@ -337,10 +387,34 @@ func (s *Server) handleWikiAction(ctx context.Context, act, target, slug, domain
 	}
 }
 
-func (s *Server) handleProjectAction(act, id, title, kind, desc, filename string) (*Result, any, error) {
+type projectActionReq struct {
+	Action        string
+	ID            string
+	Title         string
+	Kind          string
+	Content       string
+	Filename      string
+	FolderPath    string
+	SourceProject string
+	Query         string
+	Hash          string
+	Limit         int
+}
+
+func (s *Server) projectTitle(id string) string {
+	if s.memStore != nil {
+		if meta, err := s.memStore.GetProject(id); err == nil && strings.TrimSpace(meta.Title) != "" {
+			return meta.Title
+		}
+	}
+	return memory.SanitizeSlug(id)
+}
+
+func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) (*Result, any, error) {
 	if s.memStore == nil {
 		return fail("workspace store is not configured")
 	}
+	act := strings.ToLower(strings.TrimSpace(req.Action))
 	switch act {
 	case "list", "":
 		list := s.memStore.ListProjects(false)
@@ -351,58 +425,219 @@ func (s *Server) handleProjectAction(act, id, title, kind, desc, filename string
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "Projects (%d) | Mounted on active session: %v\n", len(list), mounted)
 		for _, p := range list {
-			fmt.Fprintf(&sb, "- [%s] %s (%s) — sources:%d wiki_pages:%d dir:%s\n", p.ID, p.Title, p.Kind, p.SourceCount, p.WikiPages, p.Dir)
+			extra := ""
+			if p.ExternalMounts > 0 {
+				extra += fmt.Sprintf(" ext_folders:%d", p.ExternalMounts)
+			}
+			if p.LinkedSources > 0 {
+				extra += fmt.Sprintf(" links:%d", p.LinkedSources)
+			}
+			if p.HasRules {
+				extra += " rules:AGENTS.md"
+			}
+			fmt.Fprintf(&sb, "- [%s] %s (%s) — sources:%d wiki_pages:%d%s dir:%s\n", p.ID, p.Title, p.Kind, p.SourceCount, p.WikiPages, extra, p.Dir)
 		}
 		return textResult(strings.TrimSpace(sb.String()), map[string]any{"projects": list, "mounted": mounted})
 
 	case "create":
-		meta, err := s.memStore.CreateProjectSpace(id, title, kind, desc)
+		title := strings.TrimSpace(req.Title)
+		if title == "" {
+			title = strings.TrimSpace(req.ID)
+		}
+		if title == "" {
+			return fail("project title or id is required")
+		}
+		slug := memory.SanitizeSlug(req.ID)
+		if slug == "" {
+			slug = memory.SanitizeSlug(title)
+		}
+		// PRD 5.2: 100% human-confirmed Project creation — never silently create zombie folders.
+		kind := strings.TrimSpace(req.Kind)
+		if kind == "" {
+			kind = "general"
+		}
+		items := []string{
+			fmt.Sprintf("Project: %s (%s, kind=%s)", title, slug, kind),
+			fmt.Sprintf("Directory: projects/%s/ (OVERVIEW.md, notes.md, sources/, wiki/, deliverables/)", slug),
+			"Will mount onto current session (sessions & projects remain 1:N decoupled)",
+		}
+		if !s.confirm(ctx, ConfirmRequest{
+			Title:  fmt.Sprintf("Create Project %q?", title),
+			Items:  items,
+			Verb:   "Create Project",
+			Detail: "New Projects are always user-confirmed. Declining activates a 7-day anti-nag cooldown.",
+		}) {
+			s.memStore.RecordProjectSuggestionDismissed(title)
+			if slug != "" {
+				s.memStore.RecordProjectSuggestionDismissed(slug)
+			}
+			return textResult("rejected by user (7-day anti-nag cooldown recorded; do not ask again unless user explicitly asks or attaches formal project files)", map[string]any{
+				"rejected": true,
+				"cooldown": "7d",
+			})
+		}
+		meta, err := s.memStore.CreateProjectSpace(req.ID, title, kind, req.Content)
 		if err != nil {
 			return fail("%v", err)
 		}
 		if s.projectMounter != nil {
 			_, _ = s.projectMounter("mount", meta.ID)
 		}
-		return textResult(fmt.Sprintf("Created and mounted Project [%s] %q at %s.", meta.ID, meta.Title, meta.Dir), meta)
+		return textResult(fmt.Sprintf("已创建并挂载项目 #%s（id:%s, dir:%s）", meta.Title, meta.ID, meta.Dir), meta)
 
 	case "mount":
 		if s.projectMounter == nil {
 			return fail("project mounting is not wired")
 		}
-		mounted, err := s.projectMounter("mount", id)
+		mounted, err := s.projectMounter("mount", req.ID)
 		if err != nil {
 			return fail("%v", err)
 		}
-		return textResult(fmt.Sprintf("Mounted project %q. Active mounts: %v", id, mounted), map[string]any{"mounted": mounted})
+		return textResult(fmt.Sprintf("已挂载项目 #%s 到当前会话。当前挂载：%v", s.projectTitle(req.ID), mounted), map[string]any{"mounted": mounted})
 
 	case "unmount":
 		if s.projectMounter == nil {
 			return fail("project mounting is not wired")
 		}
-		mounted, err := s.projectMounter("unmount", id)
+		mounted, err := s.projectMounter("unmount", req.ID)
 		if err != nil {
 			return fail("%v", err)
 		}
-		return textResult(fmt.Sprintf("Unmounted project %q. Active mounts: %v", id, mounted), map[string]any{"mounted": mounted})
+		return textResult(fmt.Sprintf("已从当前会话卸载项目 #%s（会话不中断，仅下轮起不再读取该项目目录）。当前挂载：%v", s.projectTitle(req.ID), mounted), map[string]any{"mounted": mounted})
 
 	case "add_source":
-		p, err := s.memStore.AddProjectSource(id, filename, []byte(desc))
+		p, err := s.memStore.AddProjectSource(req.ID, req.Filename, []byte(req.Content))
 		if err != nil {
 			return fail("%v", err)
 		}
-		return textResult(fmt.Sprintf("Saved immutable source into project %q -> %s", id, p), map[string]any{"path": p})
+		return textResult(fmt.Sprintf("已同步写入 #%s（更新：sources/%s -> %s）", s.projectTitle(req.ID), req.Filename, p), map[string]any{"path": p})
+
+	case "update_overview":
+		h, err := s.memStore.UpdateProjectOverview(req.ID, req.Content, req.Hash)
+		if err != nil {
+			return fail("%v", err)
+		}
+		lines := len(strings.Split(strings.TrimSpace(req.Content), "\n"))
+		warn := ""
+		if lines > memory.MaxOverviewLines {
+			warn = fmt.Sprintf(" (note: %d lines exceeds recommended %d-line OVERVIEW budget; consider moving detail to issues.md/parties.md)", lines, memory.MaxOverviewLines)
+		}
+		return textResult(fmt.Sprintf("已同步写入 #%s（更新：OVERVIEW.md, hash=%s）%s", s.projectTitle(req.ID), h[:12], warn), map[string]any{"hash": h, "lines": lines})
+
+	case "append_note":
+		if err := s.memStore.AppendProjectNote(req.ID, "agent", "session", req.Content); err != nil {
+			return fail("%v", err)
+		}
+		return textResult(fmt.Sprintf("已同步写入 #%s（更新：notes.md）", s.projectTitle(req.ID)), map[string]any{"project": req.ID, "target": "notes.md"})
+
+	case "read_notes":
+		txt, err := s.memStore.ReadRecentNotes(req.ID, req.Limit, req.Query)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(txt, map[string]any{"project": req.ID})
+
+	case "set_rules":
+		p, err := s.memStore.SetProjectRules(req.ID, req.Content)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if p == "" {
+			return textResult(fmt.Sprintf("已清空 #%s 的项目规则（AGENTS.md）", s.projectTitle(req.ID)), map[string]any{"project": req.ID, "cleared": true})
+		}
+		return textResult(fmt.Sprintf("已同步写入 #%s（更新：AGENTS.md，优先级低于全局安全规则）", s.projectTitle(req.ID)), map[string]any{"path": p})
+
+	case "read_rules":
+		rules := s.memStore.ReadProjectRules(req.ID)
+		if rules == "" {
+			return textResult(fmt.Sprintf("项目 #%s 未配置 AGENTS.md 项目级规则。", s.projectTitle(req.ID)), map[string]any{"rules": ""})
+		}
+		return textResult(rules, map[string]any{"rules": rules})
+
+	case "write_subpage":
+		h, err := s.memStore.WriteProjectSubpage(req.ID, req.Filename, req.Content, req.Hash)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(fmt.Sprintf("已同步写入 #%s（更新：%s, hash=%s）", s.projectTitle(req.ID), req.Filename, h[:12]), map[string]any{"hash": h, "subpage": req.Filename})
+
+	case "read_subpage":
+		txt, h, err := s.memStore.ReadProjectSubpage(req.ID, req.Filename)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(txt, map[string]any{"hash": h, "subpage": req.Filename})
+
+	case "bind_folder":
+		mounts, err := s.memStore.BindExternalFolder(req.ID, req.FolderPath, req.Title)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(fmt.Sprintf("已同步写入 #%s（更新：_meta/mounts.json，外部本地目录就地挂载，零文件拷贝；共 %d 个挂载目录）", s.projectTitle(req.ID), len(mounts)), map[string]any{"mounts": mounts})
+
+	case "unbind_folder":
+		mounts, err := s.memStore.UnbindExternalFolder(req.ID, req.FolderPath)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(fmt.Sprintf("已从 #%s 解除外部目录挂载（剩余 %d 个）", s.projectTitle(req.ID), len(mounts)), map[string]any{"mounts": mounts})
+
+	case "link_source":
+		links, err := s.memStore.LinkProjectSource(req.ID, req.SourceProject, req.Filename, req.Title)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(fmt.Sprintf("已同步写入 #%s（更新：sources/_links.json，单份原件引用 projects/%s/%s）", s.projectTitle(req.ID), memory.SanitizeSlug(req.SourceProject), req.Filename), map[string]any{"links": links})
 
 	case "archive":
-		if err := s.memStore.ArchiveProjectSpace(id); err != nil {
+		title := s.projectTitle(req.ID)
+		if err := s.memStore.ArchiveProjectSpace(req.ID); err != nil {
 			return fail("%v", err)
 		}
 		if s.projectMounter != nil {
-			_, _ = s.projectMounter("unmount", id)
+			_, _ = s.projectMounter("unmount_all", req.ID)
 		}
-		return textResult(fmt.Sprintf("Archived project %q.", id), map[string]any{"archived": id})
+		return textResult(fmt.Sprintf("已归档项目 #%s（移入 projects_archive/，并已从各会话自动卸载且不中断会话）。", title), map[string]any{"archived": req.ID})
+
+	case "purge":
+		slug := memory.SanitizeSlug(req.ID)
+		if slug == "" {
+			return fail("project id is required for purge")
+		}
+		meta, err := s.memStore.GetProject(slug)
+		if err != nil {
+			return fail("%v", err)
+		}
+		// PRD 5.7: Compliance One-Click Purge MUST be confirmed by user.
+		if !s.confirm(ctx, ConfirmRequest{
+			Title: fmt.Sprintf("彻底遗忘并清除项目 %q？", meta.Title),
+			Items: []string{
+				fmt.Sprintf("永久删除目录：%s", meta.Dir),
+				"清理其他项目中指向该项目的跨项目引用（sources/_links.json）",
+				"从 state.db 历史会话检索库中脱敏清除相关记录",
+				"从个人 wiki/ 中剥离该项目残留（绝不动 USER.md）",
+				"自动从所有会话卸载该项目目录（不会中断当前或旁聊会话）",
+			},
+			Verb:   "彻底清除",
+			Detail: "不可逆操作，将生成合规清除审计回执（purge_audit.jsonl）。",
+		}) {
+			return textResult("rejected by user", map[string]any{"rejected": true})
+		}
+		receipt, err := s.memStore.PurgeProject(slug, s.sessDB)
+		if err != nil {
+			return fail("purge project: %v", err)
+		}
+		if s.projectMounter != nil {
+			_, _ = s.projectMounter("unmount_all", slug)
+		}
+		return textResult(
+			fmt.Sprintf("合规清除完成 #%s（id:%s）：删除目录 %d 个，脱敏 state.db %d 条，清理个人 Wiki %d 页，清理失效跨项目引用 %d 条，已从各会话卸载（会话未中断）。审计日志：%s",
+				meta.Title, receipt.ProjectID, len(receipt.RemovedDirs), receipt.RedactedDBRows, receipt.CleanedWikiPages, receipt.CleanedSourceLinks, receipt.AuditLogPath),
+			receipt,
+		)
 
 	default:
-		return fail("project action must be list, create, mount, unmount, add_source, or archive; got %q", act)
+		return fail("project action must be list, create, mount, unmount, add_source, update_overview, append_note, read_notes, set_rules, read_rules, write_subpage, read_subpage, bind_folder, unbind_folder, link_source, archive, or purge; got %q", act)
 	}
 }
 

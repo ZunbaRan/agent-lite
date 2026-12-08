@@ -29,26 +29,53 @@ func (s *Shell) cardBlocksView(cd *card.Card, inChat bool) {
 			ui.Column().Key(i).Style(style.LineHeight(1.55)).Children(func() { markdown.View(b.Text, s.markdownOpts()) })
 
 		case "list":
-			ui.Column().Key(i).Style(style.Gap(6)).Children(func() {
+			ui.Column().Key(i).Style(style.Gap(8)).Children(func() {
 				for j, it := range b.Items {
-					ui.Row().Key(j).Style(style.Gap(10), style.Align(style.Baseline)).Children(func() {
-						if it.Meta != "" {
-							ui.Text(s.localizeDayLabel(it.Meta)).Style(style.Font(theme.Display), style.FontWeight(700), style.FontSize(12), style.Background(seed.Container), style.TextColor(seed.OnContainer), style.Radius(6), style.Padding(0, 6), style.FontFeatures("tnum"), style.NoShrink(true))
-						} else {
-							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(2), style.Background(seed.Primary), style.NoShrink(true), style.Rotate(45))
-						}
-						ui.Text(it.Title).Style(style.Grow(1), style.MinWidth(0))
-					})
+					meta := s.localizeDayLabel(strings.TrimSpace(it.Meta))
+					title := strings.TrimSpace(it.Title)
+					longMeta := len([]rune(meta)) > 6 || strings.Contains(meta, "\n")
+					if longMeta {
+						// Two-row vertical stack: keeps short titles & inline ①②③ numbering
+						// intact on Row 1 and wraps long summaries cleanly on Row 2 (fixes P1/P5/P6).
+						ui.Column().Key(j).Style(style.Gap(3)).Children(func() {
+							ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
+								ui.Box().Style(style.Width(7), style.Height(7), style.Radius(2), style.Background(seed.Primary), style.NoShrink(true), style.Rotate(45), style.Margin(5, 0, 0, 0))
+								if title != "" {
+									ui.Text(title).Selectable().Style(style.FontWeight(700), style.TextColor(theme.Ink), style.LineHeight(1.42), style.Grow(1), style.MinWidth(0))
+								} else {
+									ui.Text(meta).Selectable().Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.LineHeight(1.48), style.Grow(1), style.MinWidth(0))
+								}
+							})
+							if title != "" {
+								ui.Text(meta).Selectable().Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.48), style.Padding(0, 0, 0, 15))
+							}
+						})
+					} else {
+						ui.Row().Key(j).Style(style.Gap(8), style.Align(style.Start)).Children(func() {
+							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(2), style.Background(seed.Primary), style.NoShrink(true), style.Rotate(45), style.Margin(5, 0, 0, 0))
+							ui.Text(title).Selectable().Style(style.Grow(1), style.MinWidth(0), style.LineHeight(1.42))
+							if meta != "" {
+								ui.Text(meta).Selectable().Style(style.Font(theme.Display), style.FontWeight(700), style.FontSize(11.5), style.Background(seed.Container), style.TextColor(seed.OnContainer), style.Radius(6), style.Padding(1, 6), style.FontFeatures("tnum"), style.MaxWidth(116), style.SingleLine(true), style.NoShrink(true))
+							}
+						})
+					}
 				}
 			})
 
 		case "kv":
-			ui.Column().Key(i).Style(style.Gap(4)).Children(func() {
+			ui.Column().Key(i).Style(style.Gap(5)).Children(func() {
 				for j, p := range b.Pairs {
-					ui.Row().Key(j).Style(style.Gap(12)).Children(func() {
-						ui.Text(p[0]).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Width(84), style.NoShrink(true))
-						ui.Text(p[1]).Style(style.Grow(1), style.MinWidth(0))
-					})
+					if len([]rune(strings.TrimSpace(p[0]))) > 10 {
+						ui.Column().Key(j).Style(style.Gap(2)).Children(func() {
+							ui.Text(p[0]).Selectable().Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink3))
+							ui.Text(p[1]).Selectable().Style(style.LineHeight(1.45))
+						})
+					} else {
+						ui.Row().Key(j).Style(style.Gap(12), style.Align(style.Start)).Children(func() {
+							ui.Text(p[0]).Selectable().Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Width(84), style.NoShrink(true))
+							ui.Text(p[1]).Selectable().Style(style.Grow(1), style.MinWidth(0), style.LineHeight(1.45))
+						})
+					}
 				}
 			})
 
@@ -354,12 +381,12 @@ func (s *Shell) renderCompareBlock(blockIdx int, cmp *card.CompareSpec, seed the
 				if cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol {
 					col = seed.Primary
 				}
-				ui.Text(h).Key(colIdx).Style(style.FontSize(11), style.FontWeight(750), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true))
+				ui.Text(h).Key(colIdx).Selectable().Style(style.FontSize(11), style.FontWeight(750), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.3))
 			}
 		})
 		for rIdx, row := range cmp.Rows {
 			ui.Box().Key(fmt.Sprintf("sep-%d", rIdx)).Style(style.Height(1), style.Background(theme.Line))
-			ui.Row().Key(rIdx).Style(style.Padding(7, 10), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Row().Key(rIdx).Style(style.Padding(7, 10), style.Gap(8), style.Align(style.Start)).Children(func() {
 				for colIdx := range cmp.Headers {
 					val := ""
 					if colIdx < len(row) {
@@ -375,7 +402,7 @@ func (s *Shell) renderCompareBlock(blockIdx int, cmp *card.CompareSpec, seed the
 					default:
 						w, col = 400, theme.Ink3
 					}
-					ui.Text(val).Key(colIdx).Style(style.FontSize(11.5), style.FontWeight(w), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0))
+					ui.Text(val).Key(colIdx).Selectable().Style(style.FontSize(11.5), style.FontWeight(w), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.38))
 				}
 			})
 		}
@@ -398,13 +425,13 @@ func (s *Shell) renderTimelineBlock(blockIdx int, steps []card.TimelineStep, see
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(st.Title).Style(style.FontSize(12.5), style.FontWeight(700), style.Shrink(1))
+						ui.Text(st.Title).Selectable().Style(style.FontSize(12.5), style.FontWeight(700), style.Grow(1), style.MinWidth(0), style.LineHeight(1.38))
 						if st.Time != "" {
-							ui.Text(st.Time).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+							ui.Text(st.Time).Selectable().Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true), style.NoShrink(true))
 						}
 					})
 					if st.Detail != "" {
-						ui.Text(st.Detail).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+						ui.Text(st.Detail).Selectable().Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.LineHeight(1.45))
 					}
 				})
 			})
@@ -432,19 +459,40 @@ func (s *Shell) renderTabsBlock(blockIdx int, panes []card.TabPane, st *card.UIS
 				markdown.View(p.Text, s.markdownOpts())
 			}
 			for j, it := range p.Items {
-				ui.Row().Key(j).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true))
-					ui.Text(it.Title).Style(style.FontSize(12.5), style.Grow(1), style.MinWidth(0))
-					if it.Meta != "" {
-						fine(s.localizeDayLabel(it.Meta)).Style(style.NoShrink(true))
-					}
-				})
+				title := strings.TrimSpace(it.Title)
+				meta := s.localizeDayLabel(strings.TrimSpace(it.Meta))
+				stack := meta != "" && (len([]rune(meta)) > 14 || len([]rune(title)) > 8 || strings.Contains(meta, "\n"))
+				if stack {
+					// Stack label above wrapping body so long labels never collapse into 1-char vertical columns (fixes P4/P8).
+					ui.Column().Key(j).Style(style.Gap(3)).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true), style.Margin(5, 0, 0, 0))
+							ui.Text(title).Selectable().Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink), style.LineHeight(1.4), style.Grow(1), style.MinWidth(0))
+						})
+						ui.Text(meta).Selectable().Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.48), style.Padding(0, 0, 0, 14))
+					})
+				} else {
+					ui.Row().Key(j).Style(style.Gap(8), style.Align(style.Start)).Children(func() {
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true), style.Margin(5, 0, 0, 0))
+						ui.Text(title).Selectable().Style(style.FontSize(12.5), style.FontWeight(650), style.Grow(1), style.MinWidth(0), style.LineHeight(1.4))
+						if meta != "" {
+							ui.Text(meta).Selectable().Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+						}
+					})
+				}
 			}
 			for j, kv := range p.Pairs {
-				ui.Row().Key(fmt.Sprintf("kv-%d", j)).Style(style.Gap(10)).Children(func() {
-					ui.Text(kv[0]).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Width(80), style.NoShrink(true))
-					ui.Text(kv[1]).Style(style.FontSize(12), style.Grow(1), style.MinWidth(0))
-				})
+				if len([]rune(strings.TrimSpace(kv[0]))) > 10 {
+					ui.Column().Key(fmt.Sprintf("kv-%d", j)).Style(style.Gap(2)).Children(func() {
+						ui.Text(kv[0]).Selectable().Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink3))
+						ui.Text(kv[1]).Selectable().Style(style.FontSize(12), style.LineHeight(1.45))
+					})
+				} else {
+					ui.Row().Key(fmt.Sprintf("kv-%d", j)).Style(style.Gap(10), style.Align(style.Start)).Children(func() {
+						ui.Text(kv[0]).Selectable().Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Width(80), style.NoShrink(true))
+						ui.Text(kv[1]).Selectable().Style(style.FontSize(12), style.Grow(1), style.MinWidth(0), style.LineHeight(1.45))
+					})
+				}
 			}
 		})
 	})
@@ -476,9 +524,9 @@ func (s *Shell) renderChecklistBlock(blockIdx int, checks []card.CheckItem, st *
 				if done {
 					txtSt = style.Of(txtSt, style.TextColor(theme.Ink3))
 				}
-				ui.Text(ch.Label).Style(txtSt)
+				ui.Text(ch.Label).Selectable().Style(txtSt)
 				if ch.Meta != "" {
-					fine(ch.Meta).Style(style.NoShrink(true))
+					ui.Text(ch.Meta).Selectable().Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
 				}
 			}).OnClick(func() {
 				st.Checks[key] = !done
@@ -821,4 +869,96 @@ func (f *fragment) pinnedCardView() {
 			f.noteContentHeight(h)
 		}
 	})
+}
+
+// formatCardPlainText serializes any Interactive UI v2 card into clean copyable text.
+func formatCardPlainText(cd *card.Card) string {
+	if cd == nil {
+		return ""
+	}
+	var sb strings.Builder
+	if strings.TrimSpace(cd.Title) != "" {
+		sb.WriteString("# " + strings.TrimSpace(cd.Title) + "\n\n")
+	}
+	for _, b := range cd.Blocks {
+		switch b.Type {
+		case "markdown":
+			if t := strings.TrimSpace(b.Text); t != "" {
+				sb.WriteString(t + "\n\n")
+			}
+		case "list":
+			for _, it := range b.Items {
+				if it.Title != "" && it.Meta != "" {
+					fmt.Fprintf(&sb, "- %s: %s\n", strings.TrimSpace(it.Title), strings.TrimSpace(it.Meta))
+				} else if it.Title != "" {
+					fmt.Fprintf(&sb, "- %s\n", strings.TrimSpace(it.Title))
+				} else if it.Meta != "" {
+					fmt.Fprintf(&sb, "- %s\n", strings.TrimSpace(it.Meta))
+				}
+			}
+			sb.WriteByte('\n')
+		case "kv":
+			for _, p := range b.Pairs {
+				fmt.Fprintf(&sb, "%s: %s\n", strings.TrimSpace(p[0]), strings.TrimSpace(p[1]))
+			}
+			sb.WriteByte('\n')
+		case "kpi_grid":
+			for _, k := range b.KPIs {
+				fmt.Fprintf(&sb, "- %s: %s", k.Label, k.Value)
+				if k.Delta != "" {
+					fmt.Fprintf(&sb, " (%s)", k.Delta)
+				}
+				sb.WriteByte('\n')
+			}
+			sb.WriteByte('\n')
+		case "compare":
+			if b.Compare != nil {
+				sb.WriteString(strings.Join(b.Compare.Headers, " | ") + "\n")
+				for _, r := range b.Compare.Rows {
+					sb.WriteString(strings.Join(r, " | ") + "\n")
+				}
+				sb.WriteByte('\n')
+			}
+		case "timeline":
+			for _, st := range b.Steps {
+				fmt.Fprintf(&sb, "- %s", st.Title)
+				if st.Time != "" {
+					fmt.Fprintf(&sb, " (%s)", st.Time)
+				}
+				sb.WriteByte('\n')
+				if st.Detail != "" {
+					fmt.Fprintf(&sb, "  %s\n", st.Detail)
+				}
+			}
+			sb.WriteByte('\n')
+		case "tabs":
+			for _, p := range b.Tabs {
+				fmt.Fprintf(&sb, "## %s\n", p.Label)
+				if strings.TrimSpace(p.Text) != "" {
+					sb.WriteString(strings.TrimSpace(p.Text) + "\n")
+				}
+				for _, it := range p.Items {
+					if it.Meta != "" {
+						fmt.Fprintf(&sb, "- %s: %s\n", strings.TrimSpace(it.Title), strings.TrimSpace(it.Meta))
+					} else {
+						fmt.Fprintf(&sb, "- %s\n", strings.TrimSpace(it.Title))
+					}
+				}
+				for _, kv := range p.Pairs {
+					fmt.Fprintf(&sb, "%s: %s\n", strings.TrimSpace(kv[0]), strings.TrimSpace(kv[1]))
+				}
+				sb.WriteByte('\n')
+			}
+		case "checklist":
+			for _, ch := range b.Checks {
+				fmt.Fprintf(&sb, "- [ ] %s", ch.Label)
+				if ch.Meta != "" {
+					fmt.Fprintf(&sb, " (%s)", ch.Meta)
+				}
+				sb.WriteByte('\n')
+			}
+			sb.WriteByte('\n')
+		}
+	}
+	return strings.TrimSpace(sb.String())
 }

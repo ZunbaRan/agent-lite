@@ -206,10 +206,10 @@ func (s *Shell) chipView(i int, ch capability.Chip, id string) ui.Element {
 		style.Height(38), style.Padding(0, 14, 0, 11), style.Gap(8), style.Radius(14),
 		style.Align(style.Center), style.Cursor(style.CursorPointer),
 		style.Background(bg),
-		style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 22, Spread: -14, Color: style.RGBA(0, 0, 0, 0.65)}),
+		style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.14)}),
 		style.Hover(
-			style.Y(-4), style.Rotate(r),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 28, Spread: -14, Color: style.RGBA(0, 0, 0, 0.78)}),
+			style.Y(-3), style.Rotate(r),
+			style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 12, Spread: -3, Color: style.RGBA(0, 0, 0, 0.20)}),
 		),
 		style.Pressed(style.Scale(0.94)),
 		ui.Animate(&ui.Transition{Pose: true, Shadow: true, Animation: snap}),

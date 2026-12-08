@@ -189,6 +189,7 @@ func (f *fragment) catalog() {
 	groups := []catGroup{
 		{"disk", s.tr("本机雷达", "Mac Pulse"), theme.SeedTeal},
 		{"today", s.tr("今日", "Today"), theme.SeedTeal},
+		{"calendar", s.tr("日程与甘特图", "Calendar & Gantt"), theme.SeedIris},
 		{"todo", s.tr("待办", "Todos"), theme.SeedTerracotta},
 		{"note", s.tr("笔记", "Notes"), theme.SeedOchre},
 		{"reminder", s.tr("提醒", "Reminders"), theme.SeedIris},
@@ -276,6 +277,14 @@ func (f *fragment) catalog() {
 								ui.Text(kind).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(badgeFg), style.NoWrap(true))
 							})
 						}).OnClick(func() {
+							if cp.Kind == capability.Open && cp.Fragment != "" {
+								if sid := s.splashIDFor(cp.Fragment); sid != "" {
+									s.usage.log("chip_click", map[string]any{"id": cp.ID, "kind": string(cp.Kind), "source": "catalog"})
+									s.settings.used(cp.ID)
+									s.openFragment(sid, nil, "catalog")
+									return
+								}
+							}
 							ch, err := s.reg.Chip(cp.ID, "", nil, "catalog")
 							if err == nil {
 								s.runChip(ch)
@@ -306,6 +315,18 @@ func (f *fragment) todos() {
 		f.params["filter"] = string(todoFilters[f.filter])
 		s.invalidate()
 	}, labels...)
+	ui.Row().Key("todo-links").Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+		fine(s.tr("联动视图：", "Linked:")).Style(style.Grow(1))
+		mini("td-open-cal", s.tr("日程", "Calendar")).OnClick(func() {
+			s.openFragment("calendar:view", nil, "user")
+		})
+		mini("td-open-gantt", s.tr("甘特图", "Gantt")).OnClick(func() {
+			s.openFragment("calendar:gantt", nil, "user")
+		})
+		mini("td-open-rem", s.tr("提醒", "Reminders")).OnClick(func() {
+			s.openFragment("reminder:list", nil, "user")
+		})
+	})
 	addSig := s.strSig(f.inst+":add", &f.draft)
 	f.input("add", &f.draft, s.tr("添加一条待办，按回车保存", "Add a todo, press Enter"), s.tr("添加待办", "Add a todo")).OnSubmit(func() {
 		draft := addSig.Peek()
@@ -398,6 +419,15 @@ func (f *fragment) todoRow(td apps.Todo, i int, now time.Time) {
 				f.typingCaret(fx)
 			})
 			meta, od := s.todoMetaDisplay(td, now)
+			if td.ProjectID != "" {
+				meta += " · #" + td.ProjectID
+			}
+			if td.CalendarEventID != "" {
+				meta += s.tr(" · 📅日程", " · 📅Event")
+			}
+			if td.ReminderID != "" {
+				meta += s.tr(" · 🔔提醒", " · 🔔Alert")
+			}
 			metaSt := style.Of(style.FontSize(11), style.TextColor(theme.Ink3))
 			if od {
 				metaSt = style.Of(metaSt, style.TextColor(theme.TomatoD), style.FontWeight(700))
@@ -483,6 +513,18 @@ func (f *fragment) notes() {
 func (f *fragment) reminders() {
 	s := f.s
 	now := s.data.Now()
+	ui.Row().Key("rem-links").Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+		fine(s.tr("联动视图：", "Linked:")).Style(style.Grow(1))
+		mini("rm-open-cal", s.tr("日程", "Calendar")).OnClick(func() {
+			s.openFragment("calendar:view", nil, "user")
+		})
+		mini("rm-open-gantt", s.tr("甘特图", "Gantt")).OnClick(func() {
+			s.openFragment("calendar:gantt", nil, "user")
+		})
+		mini("rm-open-todo", s.tr("待办", "Todos")).OnClick(func() {
+			s.openFragment("todo:list", nil, "user")
+		})
+	})
 	addSig := s.strSig(f.inst+":add", &f.draft)
 	f.input("add", &f.draft, s.tr("提醒我… 例如“30 分钟后休息”", "Remind me… “stretch in 30 min”"), s.tr("新建提醒", "New reminder")).OnSubmit(func() {
 		draft := addSig.Peek()
@@ -530,6 +572,15 @@ func (f *fragment) reminders() {
 						disp := s.localizeDayLabel(l)
 						if !s.isZH() && len(disp) > 0 {
 							disp = strings.ToUpper(disp[:1]) + disp[1:]
+						}
+						if r.ProjectID != "" {
+							disp += " · #" + r.ProjectID
+						}
+						if r.LinkedEventID != "" {
+							disp += s.tr(" · 📅日程", " · 📅Event")
+						}
+						if r.LinkedTodoID != "" {
+							disp += s.tr(" · ✓待办", " · ✓Todo")
 						}
 						ui.Text(disp).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 					}).OnClick(func() {
@@ -1046,88 +1097,11 @@ func (s *Shell) attachClip(cl apps.Clip) {
 
 func (f *fragment) snippets() {
 	s := f.s
-	if f.editing != "" {
-		label := "New snippet"
-		if f.editing != "new" {
-			label = "Edit snippet"
-		}
-		ui.Text(label).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800))
-		f.input("t", &f.editT, "Title, as Home address", "Title")
-		editXSig := s.strSig(f.inst+":editX", &f.editX)
-		s.bindArea(f.inst+":editX", &f.editX, func(string) {
-			f.typedAt = time.Now()
-		}).Placeholder("Text. Use {name} for parts that change.").Key("editX").Label("Text").Style(fieldStyle(), style.Height(160))
-		ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
-			btnEl("Cancel", btnGhost, true).Key("sn-cancel").OnClick(func() {
-				f.editing = ""
-				s.invalidate()
-			})
-			btnEl("Save", btnPrimary, true).Key("sn-save").Disabled(func() bool { return strings.TrimSpace(editXSig.Get()) == "" }).OnClick(func() {
-				var err error
-				if f.editing == "new" {
-					_, err = s.data.Snippets.Add(f.editT, f.editX)
-				} else {
-					_, err = s.data.Snippets.Edit(f.editing, f.editT, f.editX)
-				}
-				if err == nil {
-					s.action(f, "snippet:item:saved", fmt.Sprintf("user saved snippet %q", f.editT))
-					f.editing = ""
-					s.invalidate()
-				}
-			})
-		})
-		return
-	}
-	if f.filling != "" {
-		sn, ok := s.data.Snippets.Get(f.filling)
-		if !ok {
-			f.filling = ""
-			return
-		}
-		ui.Text(sn.Title).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800))
-		fields := sn.Fields()
-		fieldSigs := make([]*ui.Signal[string], len(fields))
-		for i, name := range fields {
-			name := name
-			sig := s.strSig(f.inst+":fld:"+name, nil)
-			fieldSigs[i] = sig
-			in := ui.TextInput(sig).Placeholder(name)
-			in.OnChange(func() {
-				f.fields[name] = sig.Peek()
-				f.typedAt = time.Now()
-			})
-			in.Key("fld" + name).Label(name).Style(fieldStyle())
-		}
-		ui.Text(func() string {
-			vals := make(map[string]string, len(fields))
-			for i, name := range fields {
-				vals[name] = fieldSigs[i].Get()
-			}
-			return sn.Fill(vals)
-		}).Style(style.LineHeight(1.55), style.Background(theme.White), style.Radius(12), style.Padding(10, 12), style.BorderWidth(1), style.BorderColor(theme.Line))
-		ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
-			btnEl("Cancel", btnGhost, true).Key("sn-fill-cancel").OnClick(func() {
-				f.filling = ""
-				s.invalidate()
-			})
-			btnEl("Copy", btnPrimary, true).Key("sn-fill-copy").OnClick(func() {
-				s.copyText(sn.Fill(f.fields))
-				s.data.Snippets.Used(sn.ID)
-				f.cardToast("Copied", nil)
-				f.filling = ""
-				s.invalidate()
-			})
-		})
-		return
-	}
 	qSig := s.strSig(f.inst+":q", &f.query)
 	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-		f.input("q", &f.query, "Search snippets", "Search snippets").Style(style.Grow(1))
-		btnEl("New", btnPrimary, true).Key("sn-new").OnClick(func() {
-			f.editing = "new"
-			s.setStr(f.inst+":t", &f.editT, "")
-			s.setStr(f.inst+":editX", &f.editX, "")
-			s.invalidate()
+		f.input("q", &f.query, s.tr("搜索常用片段", "Search snippets"), s.tr("搜索常用片段", "Search snippets")).Style(style.Grow(1))
+		btnEl(s.tr("新建", "New"), btnPrimary, true).Key("sn-new").OnClick(func() {
+			s.openSidecar(f, "snippet_edit", "new")
 		})
 	})
 	ui.ScrollView().Key("rows").Style(style.Grow(1)).Children(func() {
@@ -1139,7 +1113,7 @@ func (f *fragment) snippets() {
 			list := s.data.Snippets.List(q)
 			ui.Column().Style(style.Gap(2)).Children(func() {
 				if len(list) == 0 {
-					emptyState("Save texts you paste often: an address, a signature, a standard reply.")
+					emptyState(s.tr("保存你经常粘贴的文本：地址、签名、常用回复模板。", "Save texts you paste often: an address, a signature, a standard reply."))
 				}
 				for i, sn := range list {
 					sn := sn
@@ -1148,37 +1122,27 @@ func (f *fragment) snippets() {
 					f.rowFxStyle(r, sn.ID)
 					r.Children(func() {
 						ui.Column().Key("sn-cp-"+sn.ID).Style(style.Grow(1), style.MinWidth(0), style.Gap(1), style.Cursor(style.CursorPointer)).
-							Tooltip("Click to copy").Label(sn.Title).Role(ui.RoleButton).Children(func() {
+							Tooltip(s.tr("点击复制或打开填写卡", "Click to copy or fill")).Label(sn.Title).Role(ui.RoleButton).Children(func() {
 							ui.Text(sn.Title).Style(style.FontWeight(700), style.SingleLine(true))
 							ui.Text(apps.Shorten(strings.Join(strings.Fields(sn.Text), " "), 60)).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true))
 						}).OnClick(func() {
-							if f.editing != "" {
-								return
-							}
 							if flds := sn.Fields(); len(flds) > 0 {
-								f.filling, f.fields = sn.ID, map[string]string{}
-								for _, name := range flds {
-									s.setStr(f.inst+":fld:"+name, nil, "")
-								}
-								s.invalidate()
+								s.openSidecar(f, "snippet_fill", sn.ID)
 								return
 							}
 							s.copyText(sn.Text)
 							s.data.Snippets.Used(sn.ID)
-							f.cardToast("Copied", nil)
+							f.cardToast(s.tr("已复制", "Copied"), nil)
 							s.action(f, "snippet:item:copied", fmt.Sprintf("user copied snippet %q", sn.Title))
 						})
 						ui.Show(hovered.Get, func() {
 							ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								iconButton("ed"+sn.ID, "Edit", "✎").OnClick(func() {
-									f.editing = sn.ID
-									s.setStr(f.inst+":t", &f.editT, sn.Title)
-									s.setStr(f.inst+":editX", &f.editX, sn.Text)
-									s.invalidate()
+									s.openSidecar(f, "snippet_edit", sn.ID)
 								})
 								iconButton("del"+sn.ID, "Delete", "✕").OnClick(func() {
 									_, undo := s.data.Snippets.Delete([]string{sn.ID})
-									f.cardToast("Snippet deleted", undo)
+									f.cardToast(s.tr("已删除片段", "Snippet deleted"), undo)
 								})
 							})
 						})

@@ -21,9 +21,9 @@ import (
 // and fade away smoothly once each step finishes.
 
 const (
-	liteW    = 490
-	litePad  = 18 // room around the content for its shadows
-	liteBarH = 60
+	liteW    = 400
+	litePad  = 18 // room around the content for light unclipped shadows
+	liteBarH = 48
 	liteMaxH = 720
 
 	phaseThinking = "thinking"
@@ -51,6 +51,7 @@ type liteBubble struct {
 type liteState struct {
 	win            *mygo.Window
 	input          ui.Element
+	inputCtrl      *ui.TextInputElement
 	from           int // messages after this id show; each opening starts empty
 	h              int // the window's height
 	focus          bool
@@ -689,7 +690,7 @@ func (s *Shell) LiteView() {
 					}
 					if barVisible && !s.lite.barClosing && s.chat.hasAnswer {
 						a := s.chat.answer
-						ui.Row().Key("answer").Style(style.Gap(8), style.Padding(8, 8, 8, 16), style.Radius(18), style.Background(theme.Paper), style.Align(style.Center), style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 28, Spread: -14, Color: style.RGBA(0, 0, 0, 0.55)})).Children(func() {
+						ui.Row().Key("answer").Style(style.Gap(8), style.Padding(7, 8, 7, 14), style.Radius(16), style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line), style.Align(style.Center), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)})).Children(func() {
 							ui.Text("= "+a.Text).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800), style.Grow(1)).Selectable()
 							fine("↵ copy")
 							btnEl("Ask", btnGhost, true).Key("lite-ans-ask").Tooltip("Send to the agent instead").OnClick(func() {
@@ -774,20 +775,27 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 	needTick := false
 	start := max(0, len(turns)-3)
 	cardsSt := style.Of(style.Gap(8), style.Padding(6, 2, 2, 2))
-	if s.lite.cardShiftRun > 0 && s.lite.cardShiftFromY != 0 {
-		dur := 320 * time.Millisecond
-		ease := curveOut
-		if s.lite.cardShiftFromY > 0 {
-			dur = 420 * time.Millisecond
-			ease = curveSpring
-		}
-		gy := ui.Keyframes([]ui.Keyframe{
-			{Value: s.lite.cardShiftFromY},
-			{At: dur, Value: 0, Ease: ease},
-		})
-		cardsSt = style.Of(cardsSt, ui.LivePose(func() style.Transform { return style.Transform{Y: gy.Get()} }))
-	}
 	cardsCol := ui.Column().Key(fmt.Sprintf("lcards-%d", s.lite.cardShiftRun)).Style(cardsSt)
+	if s.lite.cardShiftRun > 0 && s.lite.cardShiftFromY != 0 {
+		shiftKey := fmt.Sprintf("l:shift:%d", s.lite.cardShiftRun)
+		if s.seen == nil {
+			s.seen = map[string]bool{}
+		}
+		if !s.seen[shiftKey] {
+			s.seen[shiftKey] = true
+			dur := 320 * time.Millisecond
+			ease := curveOut
+			if s.lite.cardShiftFromY > 0 {
+				dur = 420 * time.Millisecond
+				ease = curveSpring
+			}
+			gy := ui.Keyframes([]ui.Keyframe{
+				{Value: s.lite.cardShiftFromY},
+				{At: dur, Value: 0, Ease: ease},
+			})
+			cardsCol.Style(ui.LivePose(func() style.Transform { return style.Transform{Y: gy.Get()} }))
+		}
+	}
 	cardsCol.Children(func() {
 		for i := start; i < len(turns); i++ {
 			t := turns[i]
@@ -865,9 +873,10 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 				if !newest {
 					// Stay crisp & readable during the 1s hold, then fade smoothly away.
 					ui.Column().Key(key).Style(
-						style.Radius(24), style.Background(theme.Paper),
-						style.Shadow(style.BoxShadow{X: 0, Y: 30, Blur: 60, Spread: -24, Color: style.RGBA(0, 0, 0, 0.6)}),
-						style.Origin(0.85, 1), style.Padding(12, 16), style.Gap(6),
+						style.Radius(20), style.Background(theme.Paper),
+						style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
+						style.Origin(0.85, 1), style.Padding(12, 14), style.Gap(6),
 					).OnHover(func(in bool) {
 						s.lite.turnHovered[tkey] = in
 					}).Children(func() {
@@ -884,9 +893,10 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 					return
 				}
 				card := ui.Column().Key(key).Style(
-					style.Radius(24), style.Background(theme.Paper),
-					style.Shadow(style.BoxShadow{X: 0, Y: 30, Blur: 60, Spread: -24, Color: style.RGBA(0, 0, 0, 0.6)}),
-					style.Origin(0.85, 1), style.Padding(14, 16), style.Gap(10),
+					style.Radius(20), style.Background(theme.Paper),
+					style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
+					style.Origin(0.85, 1), style.Padding(13, 15), style.Gap(9),
 				)
 				s.enter(card, "l:card:"+key, posePop, style.Transform{}, curve(curveSpring, 650))
 				card.Children(func() {
@@ -899,21 +909,28 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 					if len(t.msgs) == 0 && s.chat.running {
 						fine(s.tr("思考中…", "Thinking…"))
 					}
-					for _, m := range t.msgs {
-						if (m.role == roleAgent && m.provisional) || m.role == roleStep {
-							continue
-						}
-						ui.Column().Key(m.id).Children(func() {
-							if m.role == roleAgent {
-								s.agentText(m, 14.5)
-							} else {
-								s.message(m)
-							}
-							if tr := s.liteTraceAt(t, m); tr != nil {
-								s.traceLink(tr)
+					// Cap tall Lite reply bubbles in a scrollable container so long
+					// answers NEVER push the follow-up chips or 48px input bar off
+					// the bottom of the Lite window.
+					ui.ScrollView().Key("lcard-scroll-"+key).Style(style.MaxHeight(420), style.MinHeight(0)).Children(func() {
+						ui.Column().Style(style.Gap(8), style.Padding(0, 2, 2, 0)).Children(func() {
+							for _, m := range t.msgs {
+								if (m.role == roleAgent && m.provisional) || m.role == roleStep {
+									continue
+								}
+								ui.Column().Key(m.id).Children(func() {
+									if m.role == roleAgent {
+										s.agentText(m, 14)
+									} else {
+										s.message(m)
+									}
+									if tr := s.liteTraceAt(t, m); tr != nil {
+										s.traceLink(tr)
+									}
+								})
 							}
 						})
-					}
+					})
 					ui.Box().Key("x").Style(style.Position(style.Absolute), style.Top(8), style.Right(8)).Children(func() {
 						ui.Box().Key("dismiss").Style(
 							style.Width(24), style.Height(24), style.Radius(12),
@@ -957,7 +974,7 @@ func (s *Shell) liteBubblesView(now time.Time) {
 			pillSt := style.Of(
 				style.Gap(8), style.Align(style.Center), style.Padding(5, 11, 5, 6), style.Radius(999),
 				style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(seed.Container),
-				style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(0, 0, 0, 0.36)}),
+				style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.14)}),
 				style.Origin(0.92, 1),
 			)
 			if op < 1 {
@@ -1033,42 +1050,33 @@ func (s *Shell) liteChips() {
 	chipRun := s.lite.run + s.lite.barRun
 	rowSt := style.Of(style.Wrap(true), style.Gap(6), style.Justify(style.End), style.Origin(0.92, 1))
 	rowKey := "lchips"
-	if chipRun > 0 {
-		if s.lite.closing || s.lite.barClosing {
-			rowKey = fmt.Sprintf("lchips-out-%d", chipRun)
-			delay := time.Duration(s.lite.hadCardCount) * 34 * time.Millisecond
-			if s.lite.barClosing && !s.lite.closing {
-				delay = 0
-			}
-			k := ui.Keyframes([]ui.Keyframe{
-				{Value: 1},
-				{At: 130 * time.Millisecond, Value: 0, Ease: curveIn},
-			}, ui.KeyframeOptions{Delay: delay})
-			rowSt = style.Of(
-				rowSt,
-				ui.LivePose(func() style.Transform {
-					v := k.Get()
-					return style.Transform{Y: 26 * (1 - v), Scale: 0.82 + 0.18*v}
-				}),
-				ui.LiveOpacity(k),
-			)
-		} else if s.lite.barRun > 0 {
-			rowKey = fmt.Sprintf("lchips-in-%d", chipRun)
-			k := ui.Keyframes([]ui.Keyframe{
-				{Value: 0},
-				{At: 360 * time.Millisecond, Value: 1, Ease: curveSpring},
-			}, ui.KeyframeOptions{Delay: 70 * time.Millisecond})
-			rowSt = style.Of(
-				rowSt,
-				ui.LivePose(func() style.Transform {
-					v := k.Get()
-					return style.Transform{Y: 22 * (1 - v), Scale: 0.86 + 0.14*v}
-				}),
-				ui.LiveOpacity(func() float32 { return min(float32(1), max(float32(0), k.Get()*2.2)) }),
-			)
+	closing := s.lite.closing || s.lite.barClosing
+	if chipRun > 0 && closing {
+		rowKey = fmt.Sprintf("lchips-out-%d", chipRun)
+		delay := time.Duration(s.lite.hadCardCount) * 34 * time.Millisecond
+		if s.lite.barClosing && !s.lite.closing {
+			delay = 0
 		}
+		k := ui.Keyframes([]ui.Keyframe{
+			{Value: 1},
+			{At: 130 * time.Millisecond, Value: 0, Ease: curveIn},
+		}, ui.KeyframeOptions{Delay: delay})
+		rowSt = style.Of(
+			rowSt,
+			ui.LivePose(func() style.Transform {
+				v := k.Get()
+				return style.Transform{Y: 26 * (1 - v), Scale: 0.82 + 0.18*v}
+			}),
+			ui.LiveOpacity(k),
+		)
 	}
-	ui.Row().Key(rowKey).Style(rowSt).Children(func() {
+	row := ui.Row().Key(rowKey).Style(rowSt)
+	if chipRun > 0 && !closing && s.lite.barRun > 0 {
+		// Play follow-up chips entrance strictly ONCE per barRun so hover or
+		// background invalidations never replay the pop-in animation.
+		s.enter(row, fmt.Sprintf("l:chips:%d", chipRun), style.Transform{Y: 22, Scale: 0.86}, style.Transform{}, delayed(curve(curveSpring, 360), 70*time.Millisecond))
+	}
+	row.Children(func() {
 		// Prefer LLM context-aware next steps in the active session's language
 		// (avoiding mismatched static English chips like "Remind me in 10 minutes").
 		if s.settings.get().smartSuggestEnabled() && len(s.sug.nextItems) > 0 {
@@ -1080,14 +1088,14 @@ func (s *Shell) liteChips() {
 				it := it
 				seed := theme.Seed(palette[i%len(palette)])
 				ui.Row().Key(fmt.Sprint("lns-", i, it.Prompt)).Group().Style(
-					style.Height(30), style.Padding(0, 11, 0, 9), style.Gap(5), style.Radius(999),
+					style.Height(30), style.MaxWidth(liteW-8), style.Padding(0, 11, 0, 9), style.Gap(5), style.Radius(999),
 					style.Background(seed.Container), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.28)),
 					style.Hover(style.Background(seed.Primary), style.BorderColor(seed.Primary)),
 					style.Align(style.Center), style.Cursor(style.CursorPointer),
-					style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 20, Spread: -12, Color: style.RGBA(0, 0, 0, 0.45)}),
+					style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.14)}),
 				).Label(it.Prompt).Role(ui.RoleButton).Children(func() {
-					ui.Icon(iconSpark).Style(style.FontSize(11), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)))
-					ui.Text(oneLine(it.Prompt, 36)).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)), style.NoWrap(true))
+					ui.Icon(iconSpark).Style(style.FontSize(11), style.NoShrink(true), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)))
+					ui.Text(oneLine(it.Prompt, 24)).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)), style.SingleLine(true), style.Shrink(1))
 				}).OnClick(func() {
 					s.send(it.Prompt, "lite_next")
 				})
@@ -1108,7 +1116,8 @@ func (s *Shell) liteChips() {
 			b := ui.Box().Key(fmt.Sprint(i, ch.ID, lbl)).Style(
 				style.Height(32), style.Padding(0, 11, 0, 9), style.Radius(11),
 				style.Background(bg), style.Cursor(style.CursorPointer),
-				style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 26, Spread: -14, Color: style.RGBA(0, 0, 0, 0.8)}),
+				style.BorderWidth(1), style.BorderColor(theme.Line),
+				style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.15)}),
 				hoverLift(i),
 				style.Pressed(style.Scale(0.9)),
 			).Label(lbl).Role(ui.RoleButton)
@@ -1160,41 +1169,38 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 	}
 
 	bar := ui.Row().Key("lbar").Style(
-		style.Height(liteBarH), style.Radius(liteBarH/2),
+		style.Height(liteBarH), style.NoShrink(true), style.Radius(liteBarH/2),
 		style.Dynamic(func() style.Attr {
 			_ = s.themeSig().Get()
 			return style.Background(theme.Paper)
 		}),
-		style.Padding(0, 8, 0, 16), style.Gap(8), style.Align(style.Center),
-		style.Shadow(style.BoxShadow{X: 0, Y: 26, Blur: 50, Spread: -18, Color: style.RGBA(0, 0, 0, 0.85)}),
+		style.Padding(0, 7, 0, 14), style.Gap(6), style.Align(style.Center),
+		style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.18)}),
 		style.Origin(0.92, 1),
-		style.BorderWidth(3),
 		style.Dynamic(func() style.Attr {
 			_ = s.revSig().Get()
+			_ = s.themeSig().Get()
 			wait := s.pendingConfirm()
 			live := s.chat.running
+			if !wait && !live {
+				// Crisp 1px resting hairline border — never a thick muddy rainbow ring at idle.
+				return style.Of(style.BorderWidth(1), style.BorderColor(theme.Line))
+			}
 			var stops []ui.GradientStop
 			if wait {
 				amber, pale := theme.Sun, style.Hex("#FFF3C4")
 				stops = []ui.GradientStop{{Color: amber, At: 0}, {Color: pale, At: 0.25}, {Color: amber, At: 0.5}, {Color: pale, At: 0.75}, {Color: amber, At: 1}}
 			} else {
-				a := float32(0.4)
-				if live {
-					a = 1
-				}
 				cols := []style.Color{theme.Tomato, theme.Sun, theme.Mint, theme.Blue, theme.Lilac, theme.Tomato}
 				for i, col := range cols {
-					stops = append(stops, ui.GradientStop{Color: col.Alpha(a), At: float32(i) / float32(len(cols)-1)})
+					stops = append(stops, ui.GradientStop{Color: col.Alpha(0.88), At: float32(i) / float32(len(cols)-1)})
 				}
 			}
 			angle := float32(0)
 			if slowRing != nil && !wait {
-				angle = slowRing.Get() * 360
-				if live {
-					angle = slowRing.Get() * 1080
-				}
+				angle = slowRing.Get() * 1080
 			}
-			return ui.BorderGradient(ui.ConicGradient{Angle: angle, Oklab: true, Stops: stops})
+			return style.Of(style.BorderWidth(1.5), ui.BorderGradient(ui.ConicGradient{Angle: angle, Oklab: true, Stops: stops}))
 		}),
 		ui.LivePose(func() style.Transform {
 			k := motion.Get()
@@ -1220,18 +1226,19 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 			active := s.liteActivePhase()
 			if live && active != nil {
 				seed, icon, _ := litePhaseMeta(active.phase)
-				kit.CloverIcon("lmark", seed, icon, 28)
+				kit.CloverIcon("lmark", seed, icon, 24)
 			} else {
-				theme.Mark(6, live, c.Now())
+				theme.Mark(5, live, c.Now())
 			}
 		})
-		ui.Box().Key("inwrap").Style(style.Grow(1)).Children(func() {
+		ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 			ui.Dynamic(func() {
 				_ = s.revSig().Get()
 				draft := inSig.Get()
-				if focusSig.Get() {
+				composing := s.lite.inputCtrl != nil && s.lite.inputCtrl.Composing()
+				if focusSig.Get() && !composing {
 					_, ghost := s.suggestions()
-					ghostOver(draft, ghost, 15, 2)
+					ghostOver(draft, ghost, 13.5, 6)
 				}
 			})
 			in := ui.TextInput(inSig).Placeholder(func() string {
@@ -1298,6 +1305,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 				s.chat.sel, s.chat.sugClosed = -1, false
 				s.onDraftChanged()
 			})
+			s.lite.inputCtrl = in
 			in.Key("input").Ref(&s.lite.input).OnFocus(func(foc bool) {
 				s.trackFocusBool(foc)
 				focusSig.Set(foc)
@@ -1309,7 +1317,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 					_ = s.themeSig().Get()
 					return style.PlaceholderColor(theme.Ink3)
 				}),
-				style.FontSize(15), style.Padding(8, 2), style.MinHeight(38), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Width(style.Fill), style.Height(style.Fill),
+				style.FontSize(13.5), style.Padding(8, 6), style.MinHeight(34), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Width(style.Fill), style.Height(style.Fill),
 			).Label(s.tr("向 Agent Lite 提问", "Ask Agent Lite"))
 			ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
 				if s.lite.focus {
@@ -1321,7 +1329,8 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 		ui.Show(func() bool {
 			_ = s.revSig().Get()
 			_ = inSig.Get()
-			if !focusSig.Get() {
+			composing := s.lite.inputCtrl != nil && s.lite.inputCtrl.Composing()
+			if !focusSig.Get() || composing {
 				return false
 			}
 			_, ghost := s.suggestions()
@@ -1331,16 +1340,16 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 		})
 		ui.Dynamic(func() {
 			_ = s.themeSig().Get()
-			iconBtn("expand", s.tr("展开完整对话面板", "Open in Panel mode, with the full chat"), iconExpand, iconStyle{size: 34, fg: theme.Ink, hover: theme.Paper2, iconPx: 15}).OnClick(s.liteToPanel)
+			iconBtn("expand", s.tr("展开完整对话面板", "Open in Panel mode, with the full chat"), iconExpand, iconStyle{size: 28, fg: theme.Ink2, hover: theme.Paper2, iconPx: 13}).OnClick(s.liteToPanel)
 		})
 		ui.Dynamic(func() {
 			_ = s.revSig().Get()
 			draft := inSig.Get()
 			if s.chat.running {
-				sendButton(s.tr("停止", "Stop"), iconStop, false, 44).OnClick(s.stop)
+				sendButton(s.tr("停止", "Stop"), iconStop, false, 32).OnClick(s.stop)
 			} else {
 				disabled := strings.TrimSpace(draft) == "" && s.chat.sel < 0
-				sendButton(s.tr("发送", "Send"), iconSend, disabled, 44).OnClick(func() {
+				sendButton(s.tr("发送", "Send"), iconSend, disabled, 32).OnClick(func() {
 					if !disabled {
 						s.enterPressed()
 					}

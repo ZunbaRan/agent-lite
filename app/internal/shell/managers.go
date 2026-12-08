@@ -196,95 +196,12 @@ func (f *fragment) skillsManagerView() {
 	}
 	st := s.settings.get()
 
-	// Editor / Preview subview
-	if f.editing != "" {
-		isNew := f.editing == "new"
-		var cur *sysmgr.Skill
-		for i := range skills {
-			if skills[i].ID == f.editing {
-				cur = &skills[i]
-				break
-			}
-		}
-		readOnly := cur != nil && cur.Builtin
-
-		ui.Row().Key("edtop").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			mini("back", "← Back").OnClick(func() {
-				f.editing, f.err = "", ""
-				s.invalidate()
-			})
-			title := "New skill"
-			if cur != nil {
-				title = cur.Name
-			}
-			ui.Text(title).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
-			if cur != nil && !cur.Builtin {
-				iconButton("delsk", "Delete skill", "✕").OnClick(func() {
-					if err := s.skStore.Delete(cur.ID); err != nil {
-						f.err = err.Error()
-						s.invalidate()
-					} else {
-						f.editing, f.err = "", ""
-						s.reloadAgentAsync("Deleted skill " + cur.Name)
-					}
-				})
-			}
-		})
-		if f.err != "" {
-			ui.Text(f.err).Key("err").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
-		}
-		if readOnly {
-			ui.ScrollView().Key("ro").Style(style.Grow(1)).Children(func() {
-				ui.Column().Style(style.Gap(8), style.Padding(10), style.Radius(13), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-					statusPill("Built-in · always active", theme.OkBg, theme.OkFg).Style(style.AlignSelf(style.Start))
-					ui.Text(cur.Content).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.5)).Selectable()
-				})
-			})
-			return
-		}
-		idSig := s.strSig(f.inst+":skid", &f.editT)
-		bodySig := s.strSig(f.inst+":skbody", &f.editX)
-		if isNew {
-			f.input("skid", &f.editT, "Skill name, e.g. weekly-report", "Skill name")
-		}
-		ui.Column().Key("body").Style(style.Grow(1), style.Gap(6)).Children(func() {
-			field(s.bindArea(f.inst+":skbody", &f.editX, nil).Placeholder("Write instructions in Markdown (SKILL.md)…").Key("skbody").Label("Skill instructions")).Style(style.Grow(1))
-			ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
-				btnEl("Save skill", btnPrimary, true).Disabled(func() bool {
-					id := f.editing
-					if isNew {
-						id = idSig.Get()
-					}
-					return strings.TrimSpace(id) == "" || strings.TrimSpace(bodySig.Get()) == ""
-				}).OnClick(func() {
-					id := f.editing
-					if isNew {
-						id = idSig.Peek()
-					}
-					saved, err := s.skStore.Save(id, bodySig.Peek())
-					if err != nil {
-						f.err = err.Error()
-						s.invalidate()
-					} else {
-						f.editing, f.err = "", ""
-						s.setStr(f.inst+":skid", &f.editT, "")
-						s.setStr(f.inst+":skbody", &f.editX, "")
-						s.reloadAgentAsync("Saved skill " + saved.Name)
-					}
-				})
-			})
-		})
-		return
-	}
-
-	// List view
+	// List view — clicking "+ New" or any skill opens Card 3 (independent detail sidecar),
+	// never replacing the list card in-place.
 	ui.Row().Key("top").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		fine(fmt.Sprintf(s.tr("%d 项技能 · 按需渐进加载", "%d skills · progressive via skill_read"), len(skills))).Style(style.Grow(1))
 		mini("new", s.tr("+ 新建", "+ New")).OnClick(func() {
-			f.editing, f.err = "new", ""
-			s.setStr(f.inst+":skid", &f.editT, "")
-			s.setStr(f.inst+":skbody", &f.editX, "# My Skill\n\n- ")
-			s.invalidate()
+			s.openSidecar(f, "skill", "new")
 		})
 	})
 	if f.err != "" {
@@ -327,10 +244,7 @@ func (f *fragment) skillsManagerView() {
 							btnLbl = s.tr("查看", "View")
 						}
 						mini("ed-"+sk.ID, btnLbl).OnClick(func() {
-							f.editing, f.err = sk.ID, ""
-							s.setStr(f.inst+":skid", &f.editT, sk.Name)
-							s.setStr(f.inst+":skbody", &f.editX, sk.Content)
-							s.invalidate()
+							s.openSidecar(f, "skill", sk.ID)
 						})
 					})
 				})
@@ -424,7 +338,7 @@ func (f *fragment) appsManagerView() {
 								openLbl = s.tr("切换", "Focus")
 							}
 							mini("open-"+m.ID, openLbl).OnClick(func() {
-								s.openFragment(viewID, nil, "user")
+								s.openAppManual(m.ID, "user")
 							})
 						})
 						ui.Text(appDesc).Style(style.FontSize(12), style.TextColor(theme.Ink2))

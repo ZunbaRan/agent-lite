@@ -33,6 +33,7 @@ var (
 	iconPulse   = lucide.Activity()
 	iconPlus    = lucide.Plus()
 	iconGear    = lucide.Settings()
+	iconCopy    = lucide.Copy()
 
 	// composer
 	iconSend = lucide.ArrowUp()
@@ -172,6 +173,9 @@ func lucideIconByName(name string) *ui.SVG {
 // (e.g. "todo:list", "ledger:main", "builtin:settings"), or pinned card.
 func (s *Shell) appIcon(idOrView string) *ui.SVG {
 	low := strings.ToLower(strings.TrimSpace(idOrView))
+	if strings.HasPrefix(low, "splash:") {
+		return s.splashIcon(idOrView)
+	}
 	if low == "today:review" {
 		return lucide.Moon()
 	}
@@ -208,6 +212,16 @@ func (s *Shell) appIcon(idOrView string) *ui.SVG {
 		return lucide.Sparkles()
 	case low == "builtin:tasks":
 		return lucide.Cpu()
+	case low == "builtin:ideas":
+		return lucide.Lightbulb()
+	case low == "builtin:rules":
+		return lucide.Shield()
+	case low == "builtin:connectors":
+		return lucide.Cable()
+	case low == "builtin:artifacts":
+		return lucide.Layers()
+	case strings.HasPrefix(low, "calendar"):
+		return lucide.Calendar()
 	case low == "builtin:trace" || low == "builtin:tools" || low == "builtin:detail" || low == "builtin:diff":
 		return lucide.Activity()
 	case strings.HasPrefix(low, "pinned:"):

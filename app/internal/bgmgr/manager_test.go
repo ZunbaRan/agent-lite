@@ -50,6 +50,7 @@ func TestStore_Watchdog_RestartCheckpoint_Resume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
+	s2.SetClock(func() time.Time { return now })
 	susp := s2.Suspended()
 	if len(susp) != 2 {
 		t.Fatalf("expected 2 suspended checkpoints after restart, got %d", len(susp))

@@ -24,6 +24,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
 	"agentlite/internal/pbhost"
+	"agentlite/internal/sysmgr"
 )
 
 // ConfirmRequest is what a confirm card shows.
@@ -151,7 +152,10 @@ type Server struct {
 	memStore       *memory.Store
 	sessDB         *memory.SessionDB
 	wikiLLM        memory.LLMFunc
-	projectMounter func(action, projectID string) ([]string, error)
+	projectMounter     func(action, projectID string) ([]string, error)
+	ideasScanner       func(ctx context.Context) (string, error)
+	connStore          *sysmgr.ConnectorStore
+	artifactCardOpener func(c card.Card)
 }
 
 // New makes a server with every tool. Start listens.
@@ -170,6 +174,9 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addSkillTools()
 	s.addMemoryTools()
 	s.addWikiAndScheduleTools()
+	s.addCalendarIdeasRulesTools()
+	s.addConnectorTools()
+	s.addArtifactTools()
 	s.addWebTools()
 	s.addAppTools()
 	s.addPluginTools()
@@ -266,6 +273,12 @@ func addUI[In any](s *Server, name, desc string, h func(ctx context.Context, in 
 
 func addStudio[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error)) {
 	addOn(s, name, desc, h, s.srv, s.studioSrv, s.workerSrv)
+}
+
+// addStudioUI registers a foreground-only deferred studio tool (never exposed
+// to background workers, e.g. confirm-gated user app uninstallation).
+func addStudioUI[In any](s *Server, name, desc string, h func(ctx context.Context, in In) (*mcp.CallToolResult, any, error)) {
+	addOn(s, name, desc, h, s.srv, s.studioSrv)
 }
 
 // addRaw registers a foreground-only tool with a hand-crafted compact JSON Schema

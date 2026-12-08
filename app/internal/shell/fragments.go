@@ -294,6 +294,12 @@ func (f *fragment) setParams(p map[string]string) {
 		if k, ok := p["kind"]; ok {
 			f.filter = max(0, slices.Index(clipFilterIDs, k))
 		}
+	case "disk:analyzer":
+		if tb, ok := p["tab"]; ok {
+			if n, err := strconv.Atoi(tb); err == nil && n >= 0 && n <= 2 {
+				f.filter = n
+			}
+		}
 	}
 }
 
@@ -307,6 +313,45 @@ func (f *fragment) summary() string {
 	switch f.id {
 	case "todo:list":
 		return d.Todos.Summary()
+	case "calendar:view", "calendar:gantt":
+		if d.Calendar != nil {
+			return d.Calendar.Summary()
+		}
+		return "calendar open"
+	case "builtin:ideas":
+		if d.Ideas != nil {
+			return fmt.Sprintf("%d active ideas", d.Ideas.ActiveCount())
+		}
+		return "ideas open"
+	case "builtin:rules":
+		if f.s.mem != nil {
+			snap := f.s.mem.ListRules()
+			return fmt.Sprintf("1 mandatory, %d optional rules", len(snap.Optional))
+		}
+		return "rules open"
+	case "builtin:connectors":
+		if f.s.connStore != nil {
+			all := f.s.connStore.List()
+			active := 0
+			for _, c := range all {
+				if c.Status == "connected" {
+					active++
+				}
+			}
+			return fmt.Sprintf("%d connected, %d available connectors", active, len(all))
+		}
+		return "connectors open"
+	case "builtin:artifacts":
+		if d.Artifacts != nil {
+			cards := len(d.Artifacts.ListCards("", ""))
+			wsRoot := ""
+			if f.s.mem != nil {
+				wsRoot = f.s.mem.Root()
+			}
+			files := len(d.Artifacts.ListFiles(wsRoot, "", ""))
+			return fmt.Sprintf("%d standalone cards, %d deliverable files", cards, files)
+		}
+		return "artifacts open"
 	case "note:list":
 		if f.query != "" {
 			return fmt.Sprintf("%d notes match", len(d.Notes.Recent(f.query, 0)))
@@ -355,6 +400,9 @@ func countWord(n int, one, many string) string {
 
 // title is the fragment's header.
 func (f *fragment) title() string {
+	if isSplashID(f.id) {
+		return f.s.splashTitle(f.id)
+	}
 	if f.pinnedCard != nil {
 		return f.pinnedCard.Title
 	}
@@ -364,6 +412,18 @@ func (f *fragment) title() string {
 		return s.tr("功能大全", "Everything")
 	case "todo:list":
 		return s.tr("待办清单", "Todos")
+	case "calendar:view":
+		return s.tr("日程日历", "Calendar")
+	case "calendar:gantt":
+		return s.tr("甘特图日程", "Gantt Timeline")
+	case "builtin:ideas":
+		return s.tr("主动洞察 · Ideas", "Ideas Inbox")
+	case "builtin:rules":
+		return s.tr("三层规则中心", "Rules Center")
+	case "builtin:connectors":
+		return s.tr("连接器 · Connectors", "Connectors")
+	case "builtin:artifacts":
+		return s.tr("成果库 · Artifacts", "Artifacts")
 	case "note:list":
 		return s.tr("笔记", "Notes")
 	case "reminder:list":

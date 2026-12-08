@@ -25,6 +25,9 @@ type Data struct {
 	Clips     *Clips
 	Snippets  *Snippets
 	Schedules *Schedules
+	Calendar  *CalendarEvents
+	Ideas     *Ideas
+	Artifacts *Artifacts
 
 	now      Clock
 	mu       sync.Mutex
@@ -57,6 +60,15 @@ func Open(dir *store.Dir, now Clock) (*Data, error) {
 		return nil, err
 	}
 	if d.Schedules, err = openSchedules(d, dir); err != nil {
+		return nil, err
+	}
+	if d.Calendar, err = openCalendar(d, dir); err != nil {
+		return nil, err
+	}
+	if d.Ideas, err = openIdeas(d, dir); err != nil {
+		return nil, err
+	}
+	if d.Artifacts, err = openArtifacts(d, dir); err != nil {
 		return nil, err
 	}
 	return d, nil

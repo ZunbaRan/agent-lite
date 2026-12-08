@@ -10,15 +10,21 @@ import (
 	"agentlite/internal/store"
 )
 
-// Todo is one task.
+// Todo is one task. It can stand alone or link to a CalendarEvent, Reminder, and Project.
 type Todo struct {
-	ID      string     `json:"id"`
-	Title   string     `json:"title"`
-	Due     *time.Time `json:"due,omitempty"`
-	DueTime bool       `json:"due_time,omitempty"` // Due has a time of day, not just a date
-	Done    bool       `json:"done"`
-	DoneAt  *time.Time `json:"done_at,omitempty"`
-	Created time.Time  `json:"created"`
+	ID              string     `json:"id"`
+	Title           string     `json:"title"`
+	StartAt         *time.Time `json:"start_at,omitempty"`
+	Due             *time.Time `json:"due,omitempty"`
+	DueTime         bool       `json:"due_time,omitempty"` // Due has a time of day, not just a date
+	Done            bool       `json:"done"`
+	DoneAt          *time.Time `json:"done_at,omitempty"`
+	Progress        int        `json:"progress,omitempty"` // 0..100 (for Gantt timeline bar)
+	Priority        string     `json:"priority,omitempty"` // "high" | "normal" | "low"
+	ProjectID       string     `json:"project_id,omitempty"`
+	CalendarEventID string     `json:"calendar_event_id,omitempty"`
+	ReminderID      string     `json:"reminder_id,omitempty"`
+	Created         time.Time  `json:"created"`
 }
 
 // Overdue reports whether the todo is open and past due at now.
@@ -313,4 +319,97 @@ func (t *Todos) Summary() string {
 		s += fmt.Sprintf(", %d due today", today)
 	}
 	return s
+}
+
+// LinkCalendar associates a Todo with a CalendarEvent ID.
+func (t *Todos) LinkCalendar(todoID, eventID string) error {
+	t.mu.Lock()
+	found := false
+	for i := range t.items {
+		if t.items[i].ID == todoID {
+			t.items[i].CalendarEventID = strings.TrimSpace(eventID)
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.mu.Unlock()
+		return fmt.Errorf("todo %q not found", todoID)
+	}
+	err := t.saveLocked()
+	t.mu.Unlock()
+	if err == nil {
+		t.d.changed("todo")
+	}
+	return err
+}
+
+// LinkReminder associates a Todo with a Reminder ID.
+func (t *Todos) LinkReminder(todoID, remID string) error {
+	t.mu.Lock()
+	found := false
+	for i := range t.items {
+		if t.items[i].ID == todoID {
+			t.items[i].ReminderID = strings.TrimSpace(remID)
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.mu.Unlock()
+		return fmt.Errorf("todo %q not found", todoID)
+	}
+	err := t.saveLocked()
+	t.mu.Unlock()
+	if err == nil {
+		t.d.changed("todo")
+	}
+	return err
+}
+
+// SetScheduleMeta updates optional Gantt start/due dates, project, priority, and progress on a Todo.
+func (t *Todos) SetScheduleMeta(todoID string, startAt, dueAt *time.Time, projectID, priority string, progress *int) (Todo, error) {
+	t.mu.Lock()
+	var out *Todo
+	for i := range t.items {
+		if t.items[i].ID == todoID {
+			if startAt != nil {
+				cp := *startAt
+				t.items[i].StartAt = &cp
+			}
+			if dueAt != nil {
+				cp := *dueAt
+				t.items[i].Due = &cp
+			}
+			if projectID != "" {
+				t.items[i].ProjectID = strings.TrimSpace(projectID)
+			}
+			if priority != "" {
+				t.items[i].Priority = strings.TrimSpace(strings.ToLower(priority))
+			}
+			if progress != nil {
+				p := *progress
+				if p < 0 {
+					p = 0
+				}
+				if p > 100 {
+					p = 100
+				}
+				t.items[i].Progress = p
+			}
+			cp := t.items[i]
+			out = &cp
+			break
+		}
+	}
+	if out == nil {
+		t.mu.Unlock()
+		return Todo{}, fmt.Errorf("todo %q not found", todoID)
+	}
+	err := t.saveLocked()
+	t.mu.Unlock()
+	if err == nil {
+		t.d.changed("todo")
+	}
+	return *out, err
 }

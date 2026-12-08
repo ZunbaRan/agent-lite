@@ -5,10 +5,12 @@ package plugindsl
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -24,21 +26,36 @@ type ViewsSpec struct {
 
 // ViewSpec defines one renderable L2 card view (addressed by plugin:view ID).
 type ViewSpec struct {
-	ID             string         `json:"id"`                         // e.g. "ledger:main"
+	ID             string         `json:"id"`                         // e.g. "ledger:main" or "ledger:home"
 	Title          string         `json:"title,omitempty"`            // card title
-	Template       string         `json:"template,omitempty"`         // "master_detail" | "summary"
-	Collection     string         `json:"collection"`                 // collection name in schema.pb.json
+	Template       string         `json:"template,omitempty"`         // "splash" | "master_detail" | "summary"
+	Collection     string         `json:"collection,omitempty"`       // collection name in schema.pb.json (optional for "splash")
 	PreferredWidth int            `json:"preferred_width,omitempty"`  // optional desktop card width in px (omit for mobile-friendly ~360px; 460-680 for wide PC split modules)
 	TitleField     string         `json:"title_field,omitempty"`      // primary row text field
-	SubtitleField string         `json:"subtitle_field,omitempty"` // secondary row field
-	BadgeField    string         `json:"badge_field,omitempty"`    // tag/select badge field
-	ValueField    string         `json:"value_field,omitempty"`    // numeric/amount field shown on right
-	ValuePrefix   string         `json:"value_prefix,omitempty"`   // e.g. "¥" or "$"
-	CheckField    string         `json:"check_field,omitempty"`    // optional bool field for one-click checkbox
-	FilterField   string         `json:"filter_field,omitempty"`   // optional select field rendered as filter pills
-	SummaryKPIs   []SummaryKPI   `json:"summary_kpis,omitempty"`   // live computed KPI strip at top of card
-	QuickAdd      []QuickAddItem `json:"quick_add,omitempty"`      // inline quick-create fields
-	DetailFields  []string       `json:"detail_fields,omitempty"`  // fields editable in horizontal Master-Detail sidecar
+	SubtitleField  string         `json:"subtitle_field,omitempty"`   // secondary row field
+	BadgeField     string         `json:"badge_field,omitempty"`      // tag/select badge field
+	ValueField     string         `json:"value_field,omitempty"`      // numeric/amount field shown on right
+	ValuePrefix    string         `json:"value_prefix,omitempty"`     // e.g. "¥" or "$"
+	CheckField     string         `json:"check_field,omitempty"`      // optional bool field for one-click checkbox
+	FilterField    string         `json:"filter_field,omitempty"`     // optional select field rendered as filter pills
+	SummaryKPIs    []SummaryKPI   `json:"summary_kpis,omitempty"`     // live computed KPI strip at top of card
+	QuickAdd       []QuickAddItem `json:"quick_add,omitempty"`        // inline quick-create fields
+	DetailFields   []string       `json:"detail_fields,omitempty"`    // fields editable in horizontal Master-Detail sidecar (Card 3)
+	// Poster-grade Splash Landing Page (Card 1) fields when template == "splash".
+	Kicker     string       `json:"kicker,omitempty"`      // short uppercase eyebrow
+	Headline   string       `json:"headline,omitempty"`    // captivating 4-10 word headline
+	Subtitle   string       `json:"subtitle,omitempty"`    // one calm line of context
+	CTALabel   string       `json:"cta_label,omitempty"`   // single primary pill CTA opening Card 2
+	TargetView string       `json:"target_view,omitempty"` // Card 2 view ID opened as a NEW card
+	ArtKind    string       `json:"art_kind,omitempty"`    // ring|sun|calendar|check|note|ripple|dial|stack|braces|deck|orb|nodes|grid|star|tiles|pyramid|orbit|wave|switches|shield
+	QuickLinks []SplashLink `json:"quick_links,omitempty"` // 1-3 whisper text links opening secondary cards
+}
+
+// SplashLink is one whisper-quiet text link below the splash screen's main CTA.
+type SplashLink struct {
+	Label      string            `json:"label"`
+	TargetView string            `json:"target_view"`
+	Params     map[string]string `json:"params,omitempty"`
 }
 
 // SummaryKPI defines one live-aggregated KPI tile over a collection's records.
@@ -206,9 +223,35 @@ func NormalizeBundle(b *Bundle) []string {
 		if vw.Template == "" {
 			vw.Template = "master_detail"
 		}
+		if vw.TargetView != "" {
+			vw.TargetView = prefixViewID(vw.TargetView)
+		}
+		for j := range vw.QuickLinks {
+			if vw.QuickLinks[j].TargetView != "" {
+				vw.QuickLinks[j].TargetView = prefixViewID(vw.QuickLinks[j].TargetView)
+			}
+		}
+	}
+	if b.Manifest.SplashView != "" {
+		b.Manifest.SplashView = prefixViewID(b.Manifest.SplashView)
+	} else {
+		for _, vw := range b.Views.Views {
+			if vw.Template == "splash" && vw.ID != "" {
+				b.Manifest.SplashView = vw.ID
+				fixes = append(fixes, "inferred splash_view")
+				break
+			}
+		}
 	}
 	if b.Manifest.PrimaryView == "" && len(b.Views.Views) > 0 {
-		b.Manifest.PrimaryView = b.Views.Views[0].ID
+		chosen := b.Views.Views[0].ID
+		for _, vw := range b.Views.Views {
+			if vw.Template != "splash" && vw.ID != "" {
+				chosen = vw.ID
+				break
+			}
+		}
+		b.Manifest.PrimaryView = chosen
 		fixes = append(fixes, "inferred primary_view")
 	} else {
 		b.Manifest.PrimaryView = prefixViewID(b.Manifest.PrimaryView)
@@ -242,7 +285,7 @@ func NormalizeBundle(b *Bundle) []string {
 		haveCap[c.ID] = true
 	}
 	for _, vw := range b.Views.Views {
-		if vw.ID == "" || haveCap[vw.ID] {
+		if vw.ID == "" || haveCap[vw.ID] || vw.Template == "splash" {
 			continue
 		}
 		haveCap[vw.ID] = true
@@ -307,10 +350,27 @@ func ValidateBundle(b Bundle) error {
 			errs = append(errs, fmt.Sprintf("views[%d].id must use app:view format, got %q", i, vw.ID))
 		}
 		viewIDs[vw.ID] = true
+	}
+	for i, vw := range b.Views.Views {
 		switch vw.Template {
+		case "splash":
+			if vw.TargetView != "" && !viewIDs[vw.TargetView] {
+				errs = append(errs, fmt.Sprintf("views[%d].target_view %q does not exist in views.json", i, vw.TargetView))
+			}
+			for j, lk := range vw.QuickLinks {
+				if lk.TargetView != "" && !viewIDs[lk.TargetView] {
+					errs = append(errs, fmt.Sprintf("views[%d].quick_links[%d].target_view %q does not exist in views.json", i, j, lk.TargetView))
+				}
+			}
+			if vw.Collection != "" {
+				if _, ok := b.Schema.Collection(vw.Collection); !ok {
+					errs = append(errs, fmt.Sprintf("views[%d].collection %q does not exist in schema.pb.json", i, vw.Collection))
+				}
+			}
+			continue
 		case "master_detail", "summary":
 		default:
-			errs = append(errs, fmt.Sprintf("views[%d].template must be master_detail|summary, got %q", i, vw.Template))
+			errs = append(errs, fmt.Sprintf("views[%d].template must be splash|master_detail|summary, got %q", i, vw.Template))
 		}
 		col, ok := b.Schema.Collection(vw.Collection)
 		if !ok {
@@ -433,6 +493,172 @@ func InstallBundle(pluginsDir string, b Bundle) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// InstalledPluginInfo summarizes a user-created L2 plugin on disk before uninstall.
+type InstalledPluginInfo struct {
+	ID                   string
+	Name                 string
+	Dir                  string
+	PrimaryView          string
+	AllCollections       []string
+	ExclusiveCollections []string // collections NOT referenced by any other installed user plugin
+}
+
+// ListInstalledUserApps returns the IDs of all user-created external plugins in pluginsDir.
+func ListInstalledUserApps(pluginsDir string) []string {
+	if strings.TrimSpace(pluginsDir) == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(pluginsDir)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, de := range entries {
+		if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+			continue
+		}
+		if p, err := plugin.LoadDir(filepath.Join(pluginsDir, de.Name())); err == nil && !p.Builtin && !plugin.IsBuiltin(p.Manifest.ID) {
+			ids = append(ids, p.Manifest.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// InspectInstalledBundle locates a user-created plugin inside pluginsDir (by ID,
+// "plugin:<id>", or PrimaryView) and computes its exclusive data collections.
+// Built-in first-party apps are strictly rejected.
+func InspectInstalledBundle(pluginsDir, idOrView string) (InstalledPluginInfo, error) {
+	q := strings.TrimSpace(idOrView)
+	if q == "" {
+		return InstalledPluginInfo{}, errors.New("plugin id is required")
+	}
+	if plugin.IsBuiltin(q) {
+		return InstalledPluginInfo{}, fmt.Errorf("cannot uninstall built-in app %q: only user-created custom apps can be uninstalled", q)
+	}
+	q = strings.TrimPrefix(q, "plugin:")
+	if strings.ContainsAny(q, `/\`) || strings.Contains(q, "..") {
+		return InstalledPluginInfo{}, fmt.Errorf("invalid plugin id %q", idOrView)
+	}
+	if strings.TrimSpace(pluginsDir) == "" {
+		return InstalledPluginInfo{}, errors.New("plugins directory is not configured")
+	}
+	root := filepath.Clean(pluginsDir)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return InstalledPluginInfo{}, fmt.Errorf("custom app %q is not installed", q)
+		}
+		return InstalledPluginInfo{}, err
+	}
+
+	var matched *plugin.Plugin
+	var others []plugin.Plugin
+	for _, de := range entries {
+		if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+			continue
+		}
+		dir := filepath.Join(root, de.Name())
+		p, lerr := plugin.LoadDir(dir)
+		if lerr != nil {
+			continue
+		}
+		if matched == nil && (strings.EqualFold(p.Manifest.ID, q) || strings.EqualFold(p.Manifest.PrimaryView, q) || strings.EqualFold(de.Name(), q)) {
+			cp := p
+			matched = &cp
+		} else {
+			others = append(others, p)
+		}
+	}
+	if matched == nil {
+		installed := ListInstalledUserApps(root)
+		if len(installed) == 0 {
+			return InstalledPluginInfo{}, fmt.Errorf("custom app %q not found (no user-created apps are currently installed)", q)
+		}
+		return InstalledPluginInfo{}, fmt.Errorf("custom app %q not found (installed user apps: %s)", q, strings.Join(installed, ", "))
+	}
+	if matched.Builtin || plugin.IsBuiltin(matched.Manifest.ID) || plugin.IsBuiltin(matched.Manifest.PrimaryView) {
+		return InstalledPluginInfo{}, fmt.Errorf("cannot uninstall built-in app %q: only user-created custom apps can be uninstalled", matched.Manifest.ID)
+	}
+	cleanDir := filepath.Clean(matched.Dir)
+	if !strings.HasPrefix(cleanDir, root+string(filepath.Separator)) {
+		return InstalledPluginInfo{}, fmt.Errorf("refusing to remove directory outside plugins root: %s", cleanDir)
+	}
+
+	collectCols := func(p plugin.Plugin) []string {
+		seen := map[string]bool{}
+		var out []string
+		add := func(name string) {
+			name = strings.TrimSpace(name)
+			if name != "" && !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+		for _, c := range p.Manifest.Collections {
+			add(c)
+		}
+		if p.SchemaPath != "" {
+			if raw, rerr := os.ReadFile(p.SchemaPath); rerr == nil {
+				var sc pbhost.Schema
+				if json.Unmarshal(raw, &sc) == nil {
+					for _, c := range sc.Collections {
+						add(c.Name)
+					}
+				}
+			}
+		}
+		if p.ViewsPath != "" {
+			if raw, rerr := os.ReadFile(p.ViewsPath); rerr == nil {
+				var vd ViewsSpec
+				if json.Unmarshal(raw, &vd) == nil {
+					for _, v := range vd.Views {
+						add(v.Collection)
+					}
+				}
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	otherCols := map[string]bool{}
+	for _, op := range others {
+		for _, c := range collectCols(op) {
+			otherCols[c] = true
+		}
+	}
+	allCols := collectCols(*matched)
+	var exclusive []string
+	for _, c := range allCols {
+		if !otherCols[c] {
+			exclusive = append(exclusive, c)
+		}
+	}
+	return InstalledPluginInfo{
+		ID:                   matched.Manifest.ID,
+		Name:                 matched.Manifest.Name,
+		Dir:                  cleanDir,
+		PrimaryView:          matched.Manifest.PrimaryView,
+		AllCollections:       allCols,
+		ExclusiveCollections: exclusive,
+	}, nil
+}
+
+// UninstallBundle removes a user-created L2 plugin directory from pluginsDir.
+// Built-in apps are strictly rejected; data collection deletion is handled
+// separately by the caller according to user choice.
+func UninstallBundle(pluginsDir, idOrView string) (InstalledPluginInfo, error) {
+	info, err := InspectInstalledBundle(pluginsDir, idOrView)
+	if err != nil {
+		return InstalledPluginInfo{}, err
+	}
+	if err := os.RemoveAll(info.Dir); err != nil {
+		return InstalledPluginInfo{}, fmt.Errorf("remove plugin directory %s: %w", info.Dir, err)
+	}
+	return info, nil
 }
 
 // EvalKPI computes the formatted value of a SummaryKPI over records.

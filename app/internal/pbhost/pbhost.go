@@ -402,6 +402,33 @@ func (h *Host) Delete(ctx context.Context, collection, id string) error {
 	return h.saveCollectionLocked(collection)
 }
 
+// DeleteCollection removes an entire L2 plugin collection (in-memory cache,
+// local JSON data/schema files, and PocketBase collection if running).
+func (h *Host) DeleteCollection(ctx context.Context, collection string) error {
+	collection = strings.TrimSpace(collection)
+	if !identRe.MatchString(collection) {
+		return fmt.Errorf("invalid collection name %q", collection)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.schemas, collection)
+	delete(h.records, collection)
+	for _, p := range []string{h.colPath(collection), h.schemaPath(collection)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if h.mode == "pocketbase" && h.baseURL != "" && h.client != nil {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, h.baseURL+"/api/collections/"+collection, nil)
+		if err == nil {
+			if resp, rerr := h.client.Do(req); rerr == nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}
+	return nil
+}
+
 // Close stops the PocketBase subprocess if one was started.
 func (h *Host) Close() error {
 	h.mu.Lock()

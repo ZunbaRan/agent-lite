@@ -67,20 +67,27 @@ func TestSkillsManagerCardCreateAndView(t *testing.T) {
 	}
 	tt.Frame()
 
-	if err := tt.Click("Skill name"); err != nil {
-		t.Fatalf("focus Skill name: %v", err)
+	// Spatial Card-Chain: clicking "+ 新建" opens Card 3 (independent detail sidecar)
+	// without replacing the Skills list card in-place.
+	if kind, itemID, _ := e.s.SidecarOpen(); kind != "skill" || itemID != "new" {
+		t.Fatalf("expected skill sidecar to open for new skill, got kind=%q itemID=%q", kind, itemID)
 	}
-	tt.Type("standup-notes")
-	if err := tt.Click("Skill instructions"); err != nil {
-		t.Fatalf("focus Skill instructions: %v", err)
+	st := ui.NewTester(e.s.sidecarView, sidecarW, sidecarH)
+	settle(st)
+	if err := st.Click("Skill name"); err != nil {
+		t.Fatalf("focus Skill name in sidecar: %v", err)
 	}
-	tt.Type("Summarize yesterday, today, and blockers.")
-	tt.Frame()
+	st.Type("standup-notes")
+	if err := st.Click("Skill instructions"); err != nil {
+		t.Fatalf("focus Skill instructions in sidecar: %v", err)
+	}
+	st.Type("Summarize yesterday, today, and blockers.")
+	st.Frame()
 
-	if err := tt.Click("Save skill"); err != nil {
-		t.Fatalf("click Save skill: %v", err)
+	if err := st.Click("Save skill"); err != nil {
+		t.Fatalf("click Save skill in sidecar: %v", err)
 	}
-	tt.Frame()
+	st.Frame()
 
 	skills, err := e.s.skStore.List()
 	if err != nil {
@@ -119,8 +126,19 @@ func TestAppsManagerCardOpensTargetApp(t *testing.T) {
 		t.Fatalf("click Open: %v", err)
 	}
 	tt.Frame()
+	// Manual click opens Card 1 (Splash Landing Page); clicking its CTA spawns Card 2 (builtin:mcp).
+	sp := e.s.frags.byID("splash:mcp-manager")
+	if sp == nil {
+		t.Fatalf("expected MCP Servers splash card (Card 1) to open from Apps Manager")
+	}
+	spt := ui.NewTester(sp.view, 376, 536)
+	settle(spt)
+	if err := spt.Click("Open MCP Servers"); err != nil {
+		t.Fatalf("click splash CTA: %v (texts=%q)", err, spt.Texts())
+	}
+	spt.Frame()
 	if e.s.frags.byID("builtin:mcp") == nil {
-		t.Fatalf("expected MCP Servers card to open from Apps Manager")
+		t.Fatalf("expected MCP Servers functional card (Card 2) to open from Splash CTA")
 	}
 }
 
@@ -158,6 +176,17 @@ func TestExternalPluginAutoDiscoveredAndOpenedInShell(t *testing.T) {
 		t.Fatalf("click Open on custom plugin: %v", err)
 	}
 	at.Frame()
+	// Manual click on a custom plugin opens Card 1 (splash:habits); clicking CTA spawns Card 2 (habits:main).
+	sp := e.s.frags.byID("splash:habits")
+	if sp == nil {
+		t.Fatalf("expected splash:habits (Card 1) to open on manual click")
+	}
+	spt := ui.NewTester(sp.view, 376, 536)
+	settle(spt)
+	if err := spt.Click("Open Habit Tracker"); err != nil {
+		t.Fatalf("click custom splash CTA: %v (texts=%q)", err, spt.Texts())
+	}
+	spt.Frame()
 
 	pf := e.s.frags.byID("habits:main")
 	if pf == nil {

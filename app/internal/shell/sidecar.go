@@ -11,6 +11,7 @@ import (
 
 	"agentlite/internal/apps"
 	"agentlite/internal/card"
+	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 	"agentlite/pkg/kit"
 )
@@ -40,6 +41,8 @@ type sidecarState struct {
 	// Local edit drafts synced when switching items.
 	draftTitle string
 	draftBody  string
+	draftErr   string
+	fillFields map[string]string
 	copied     bool
 
 	// L2 plugin record sidecar state (l2view.go).
@@ -62,15 +65,12 @@ func (s *Shell) openSidecar(master *fragment, kind, itemID string) {
 	if master == nil || itemID == "" {
 		return
 	}
-	if s.board.activeID != "" && master.inBoard != "" {
-		// Inside a board, detach or ignore separate floating sidecar.
-		return
-	}
 	changed := s.side.master != master || s.side.kind != kind || s.side.itemID != itemID
 	s.side.master = master
 	s.side.kind = kind
 	s.side.itemID = itemID
 	s.side.copied = false
+	s.side.draftErr = ""
 	if changed {
 		s.side.run++
 		s.syncSidecarDrafts()
@@ -90,6 +90,8 @@ func (s *Shell) closeSidecar() {
 	s.side.itemID = ""
 	s.side.draftTitle = ""
 	s.side.draftBody = ""
+	s.side.draftErr = ""
+	s.side.fillFields = nil
 	s.side.copied = false
 	if s.side.win != nil {
 		w := s.side.win
@@ -115,6 +117,35 @@ func (s *Shell) syncSidecarDrafts() {
 	case "reminder":
 		if r, ok := s.data.Reminders.Get(s.side.itemID); ok {
 			s.setStr("side:title", &s.side.draftTitle, r.Text)
+		}
+	case "snippet_edit":
+		if s.side.itemID != "new" {
+			if sn, ok := s.data.Snippets.Get(s.side.itemID); ok {
+				s.setStr("side:title", &s.side.draftTitle, sn.Title)
+				s.setStr("side:body", &s.side.draftBody, sn.Text)
+			}
+		}
+	case "snippet_fill":
+		s.side.fillFields = map[string]string{}
+		if sn, ok := s.data.Snippets.Get(s.side.itemID); ok {
+			for _, name := range sn.Fields() {
+				s.setStr("side:fld:"+name, nil, "")
+			}
+		}
+	case "skill":
+		if s.side.itemID == "new" {
+			s.setStr("side:title", &s.side.draftTitle, "")
+			s.setStr("side:body", &s.side.draftBody, "# My Skill\n\n- ")
+		} else if s.skStore != nil {
+			if list, err := s.skStore.List(); err == nil {
+				for _, sk := range list {
+					if sk.ID == s.side.itemID {
+						s.setStr("side:title", &s.side.draftTitle, sk.Name)
+						s.setStr("side:body", &s.side.draftBody, sk.Content)
+						break
+					}
+				}
+			}
 		}
 	}
 }
@@ -176,6 +207,9 @@ func (s *Shell) placeSidecar() {
 	}
 	if s.panel != nil && s.side.master.win != nil {
 		b := s.side.master.win.Bounds()
+		mr = rect{X: b.X + cardPad, Y: b.Y + cardPad, Width: b.Width - 2*cardPad, Height: b.Height - 2*cardPad}
+	} else if s.panel != nil && s.side.master.inBoard != "" && s.board.win != nil {
+		b := s.board.win.Bounds()
 		mr = rect{X: b.X + cardPad, Y: b.Y + cardPad, Width: b.Width - 2*cardPad, Height: b.Height - 2*cardPad}
 	}
 	var others []rect
@@ -269,6 +303,31 @@ func (s *Shell) tearOffSidecar() *fragment {
 		}
 	case "l2":
 		cd = s.l2SidecarTearOffCard()
+	case "snippet_edit", "snippet_fill":
+		if sn, ok := s.data.Snippets.Get(s.side.itemID); ok {
+			cd = &card.Card{
+				Title:   sn.Title,
+				Tone:    "rose",
+				Blocks:  []card.Block{{Type: "markdown", Text: sn.Text}},
+				Actions: []card.Action{{ID: "copy", Label: "Copy", Kind: "copy", Value: sn.Text}},
+			}
+		}
+	case "calendar_event":
+		if s.data.Calendar != nil {
+			if ev, ok := s.data.Calendar.Get(s.side.itemID); ok {
+				cd = &card.Card{
+					Title: ev.Title,
+					Tone:  "iris",
+					Blocks: []card.Block{{
+						Type: "kv",
+						Pairs: [][2]string{
+							{"Time", fmt.Sprintf("%s → %s", ev.StartAt.Format("2006-01-02 15:04"), ev.EndAt.Format("15:04"))},
+							{"Category", ev.Category},
+						},
+					}},
+				}
+			}
+		}
 	}
 	if cd == nil {
 		return nil
@@ -301,7 +360,7 @@ func (s *Shell) sidecarView() {
 				if s.side.onLeft {
 					from = style.Transform{X: 20, Scale: 0.95}
 				}
-				box := ui.Column().Key("scard").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(22), style.Background(theme.Paper), style.Overflow(style.ClipY), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.38)), style.Shadow(style.BoxShadow{X: 0, Y: 16, Blur: 32, Spread: -12, Color: style.RGBA(0, 0, 0, 0.36)}))
+				box := ui.Column().Key("scard").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(22), style.Background(theme.Paper), style.Overflow(style.Clip), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.38)), style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}))
 				s.enter(box, fmt.Sprintf("sc:%d", s.side.run), from, style.Transform{}, curve(curveSpring, 420))
 				box.Children(func() {
 					// V6 M3 Expressive pure-paper sidecar header (zero organic wash):
@@ -326,6 +385,14 @@ func (s *Shell) sidecarView() {
 							s.sidecarTodoBody()
 						case "reminder":
 							s.sidecarReminderBody()
+						case "snippet_edit":
+							s.sidecarSnippetEditBody()
+						case "snippet_fill":
+							s.sidecarSnippetFillBody()
+						case "skill":
+							s.sidecarSkillBody()
+						case "calendar_event":
+							s.sidecarCalendarEventBody()
 						case "l2":
 							s.sidecarL2Body()
 						}
@@ -484,6 +551,221 @@ func (s *Shell) sidecarReminderBody() {
 				s.side.master.cardToast("Reminder cancelled", undo)
 				s.closeSidecar()
 			}
+		})
+	})
+}
+
+func (s *Shell) sidecarSnippetEditBody() {
+	isNew := s.side.itemID == "new"
+	label := s.tr("新建常用片段", "New snippet")
+	if !isNew {
+		label = s.tr("编辑常用片段", "Edit snippet")
+	}
+	ui.Text(label).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800))
+	titleSig := s.strSig("side:title", &s.side.draftTitle)
+	bodySig := s.strSig("side:body", &s.side.draftBody)
+	field(s.bindInput("side:title", &s.side.draftTitle, nil).Placeholder(s.tr("标题，例如：收货地址", "Title, as Home address")).Key("snt").Label("Title"))
+	field(s.bindArea("side:body", &s.side.draftBody, nil).Placeholder(s.tr("正文内容，可用 {变量名} 表示需要填空的位置", "Text. Use {name} for parts that change.")).Key("snb").Label("Text")).Style(style.Grow(1))
+	ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+		btnEl(s.tr("取消", "Cancel"), btnGhost, true).Key("sn-cancel").OnClick(func() {
+			s.closeSidecar()
+		})
+		btnEl(s.tr("保存", "Save"), btnPrimary, true).Key("sn-save").Disabled(func() bool { return strings.TrimSpace(bodySig.Get()) == "" }).OnClick(func() {
+			var err error
+			if isNew {
+				_, err = s.data.Snippets.Add(titleSig.Peek(), bodySig.Peek())
+			} else {
+				_, err = s.data.Snippets.Edit(s.side.itemID, titleSig.Peek(), bodySig.Peek())
+			}
+			if err == nil {
+				s.action(s.side.master, "snippet:item:saved", fmt.Sprintf("user saved snippet %q", titleSig.Peek()))
+				s.toast(s.tr("已保存片段", "Saved snippet"))
+				s.closeSidecar()
+			}
+		})
+	})
+}
+
+func (s *Shell) sidecarSnippetFillBody() {
+	sn, ok := s.data.Snippets.Get(s.side.itemID)
+	if !ok {
+		emptyState(s.tr("该片段已删除。", "This snippet was deleted."))
+		return
+	}
+	if s.side.fillFields == nil {
+		s.side.fillFields = map[string]string{}
+	}
+	ui.Text(sn.Title).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800))
+	fields := sn.Fields()
+	fieldSigs := make([]*ui.Signal[string], len(fields))
+	for i, name := range fields {
+		name := name
+		sig := s.strSig("side:fld:"+name, nil)
+		fieldSigs[i] = sig
+		in := ui.TextInput(sig).Placeholder(name)
+		in.OnChange(func() {
+			s.side.fillFields[name] = sig.Peek()
+		})
+		in.Key("fld-" + name).Label(name).Style(fieldStyle())
+	}
+	ui.Text(func() string {
+		vals := make(map[string]string, len(fields))
+		for i, name := range fields {
+			vals[name] = fieldSigs[i].Get()
+		}
+		return sn.Fill(vals)
+	}).Style(style.LineHeight(1.55), style.Background(theme.Paper2), style.Radius(12), style.Padding(10, 12), style.BorderWidth(1), style.BorderColor(theme.Line))
+	ui.Spacer()
+	ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+		btnEl(s.tr("取消", "Cancel"), btnGhost, true).Key("sn-fill-cancel").OnClick(func() {
+			s.closeSidecar()
+		})
+		btnEl("Copy", btnPrimary, true).Key("sn-fill-copy").OnClick(func() {
+			vals := make(map[string]string, len(fields))
+			for i, name := range fields {
+				vals[name] = fieldSigs[i].Peek()
+			}
+			s.copyText(sn.Fill(vals))
+			s.data.Snippets.Used(sn.ID)
+			if s.side.master != nil {
+				s.side.master.cardToast(s.tr("已复制", "Copied"), nil)
+			}
+			s.closeSidecar()
+		})
+	})
+}
+
+func (s *Shell) sidecarSkillBody() {
+	isNew := s.side.itemID == "new"
+	var cur *sysmgr.Skill
+	if !isNew && s.skStore != nil {
+		if list, err := s.skStore.List(); err == nil {
+			for i := range list {
+				if list[i].ID == s.side.itemID {
+					cur = &list[i]
+					break
+				}
+			}
+		}
+	}
+	readOnly := cur != nil && cur.Builtin
+	title := s.tr("新建技能", "New skill")
+	if cur != nil {
+		title = cur.Name
+	}
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Text(title).Style(style.Font(theme.Display), style.FontSize(15), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
+		if cur != nil && !cur.Builtin {
+			iconButton("delsk", "Delete skill", "✕").OnClick(func() {
+				if err := s.skStore.Delete(cur.ID); err != nil {
+					s.side.draftErr = err.Error()
+					s.invalidate()
+				} else {
+					s.closeSidecar()
+					s.reloadAgentAsync("Deleted skill " + cur.Name)
+				}
+			})
+		}
+	})
+	if s.side.draftErr != "" {
+		ui.Text(s.side.draftErr).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
+	}
+	if readOnly {
+		ui.ScrollView().Key("sk-ro").Style(style.Grow(1)).Children(func() {
+			ui.Column().Style(style.Gap(8), style.Padding(10), style.Radius(13), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+				statusPill(s.tr("内置技能 · 始终生效", "Built-in · always active"), theme.OkBg, theme.OkFg).Style(style.AlignSelf(style.Start))
+				ui.Text(cur.Content).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.5)).Selectable()
+			})
+		})
+		return
+	}
+	idSig := s.strSig("side:title", &s.side.draftTitle)
+	bodySig := s.strSig("side:body", &s.side.draftBody)
+	if isNew {
+		field(s.bindInput("side:title", &s.side.draftTitle, nil).Placeholder("Skill name, e.g. weekly-report").Key("skid").Label("Skill name"))
+	}
+	field(s.bindArea("side:body", &s.side.draftBody, nil).Placeholder("Write instructions in Markdown (SKILL.md)…").Key("skbody").Label("Skill instructions")).Style(style.Grow(1))
+	ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+		btnEl("Save skill", btnPrimary, true).Disabled(func() bool {
+			id := s.side.itemID
+			if isNew {
+				id = idSig.Get()
+			}
+			return strings.TrimSpace(id) == "" || strings.TrimSpace(bodySig.Get()) == ""
+		}).OnClick(func() {
+			id := s.side.itemID
+			if isNew {
+				id = idSig.Peek()
+			}
+			saved, err := s.skStore.Save(id, bodySig.Peek())
+			if err != nil {
+				s.side.draftErr = err.Error()
+				s.invalidate()
+			} else {
+				s.closeSidecar()
+				s.reloadAgentAsync("Saved skill " + saved.Name)
+			}
+		})
+	})
+}
+
+func (s *Shell) sidecarCalendarEventBody() {
+	if s.data.Calendar == nil {
+		return
+	}
+	ev, ok := s.data.Calendar.Get(s.side.itemID)
+	if !ok {
+		emptyState(s.tr("该日程已删除。", "This event was deleted."))
+		return
+	}
+	now := s.data.Now()
+	seed := theme.Seed(ev.Seed)
+	ui.Text(ev.Title).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.3))
+	timeStr := fmt.Sprintf("%s → %s", ev.StartAt.Format("2006-01-02 15:04"), ev.EndAt.Format("15:04"))
+	if ev.AllDay || ev.EndAt.Sub(ev.StartAt) >= 20*time.Hour {
+		timeStr = fmt.Sprintf("%s → %s", ev.StartAt.Format("2006-01-02"), ev.EndAt.Format("2006-01-02"))
+	}
+	statusPill(timeStr, seed.Container, seed.Primary).Style(style.AlignSelf(style.Start))
+	if ev.ProjectID != "" {
+		fine(s.tr("所属项目：", "Project: ") + "#" + ev.ProjectID)
+	}
+	if ev.Location != "" {
+		fine(s.tr("地点：", "Location: ") + ev.Location)
+	}
+	if ev.Notes != "" {
+		ui.Text(ev.Notes).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.45))
+	}
+	lab(s.tr("联动事项", "Linked items"))
+	ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+		mini("sce-todo", s.tr("+ 关联待办", "+ Todo")).OnClick(func() {
+			st := ev.StartAt
+			if added, _, err := s.data.Todos.Add(apps.NewTodo{Title: s.tr("准备：", "Prep: ") + ev.Title, Due: &st, DueTime: !ev.AllDay}); err == nil && len(added) > 0 {
+				_ = s.data.Calendar.LinkTodo(ev.ID, added[0].ID)
+				s.toast(s.tr("已生成关联待办", "Created linked todo"))
+				s.invalidate()
+			}
+		})
+		mini("sce-rem", s.tr("+ 15分前提醒", "+ Alert")).OnClick(func() {
+			at := ev.StartAt.Add(-15 * time.Minute)
+			if at.Before(now) {
+				at = now.Add(5 * time.Minute)
+			}
+			if rem, _, err := s.data.Reminders.SetLinked(ev.Title, at, ev.ProjectID, "", ev.ID); err == nil {
+				_ = s.data.Calendar.LinkReminder(ev.ID, rem.ID)
+				s.toast(s.tr("已创建关联提醒：", "Linked reminder: ") + rem.At.Format("01-02 15:04"))
+				s.invalidate()
+			}
+		})
+		mini("sce-gantt", s.tr("甘特图 ↗", "Gantt ↗")).OnClick(func() {
+			s.openFragment("calendar:gantt", nil, "user")
+		})
+	})
+	ui.Spacer()
+	ui.Row().Style(style.Justify(style.End)).Children(func() {
+		btnEl(s.tr("删除日程", "Delete event"), btnGhost, true).OnClick(func() {
+			_, _ = s.data.Calendar.Delete([]string{ev.ID})
+			s.closeSidecar()
+			s.invalidate()
 		})
 	})
 }

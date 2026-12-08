@@ -73,7 +73,7 @@ func defaultGroup(cardID string) string {
 	switch cardID {
 	case "timer:list", "snippet:list", "clip:history":
 		return "tools"
-	case "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff", "builtin:tasks":
+	case "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff", "builtin:tasks", "builtin:ideas", "builtin:rules", "builtin:connectors", "builtin:artifacts":
 		return "agent"
 	}
 	return "personal"
@@ -1135,7 +1135,7 @@ func (f *fragment) pillView() {
 			style.Background(tone.Fill), style.Padding(0, 10, 0, 13), style.Gap(8),
 			style.Align(style.Center), style.Cursor(style.CursorPointer), style.Overflow(style.ClipX),
 			style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.14)),
-			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 20, Spread: -8, Color: style.RGBA(0, 0, 0, 0.55)}),
+			style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
 			style.Hover(style.X(4)),
 		).Label(f.title() + ", " + status).Role(ui.RoleButton)
 		s.enter(p, "f:"+f.inst+":pill", style.Transform{Y: 6, Scale: 0.96}, style.Transform{}, stagger(curve(curveSpring, 450), 0, 45*time.Millisecond, f.shelfIdx))

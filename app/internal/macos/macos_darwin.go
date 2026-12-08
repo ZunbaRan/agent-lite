@@ -7,10 +7,12 @@ package macos
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -428,4 +430,87 @@ func WindowBounds() (out []Frame) {
 		}
 	})
 	return out
+}
+
+// BrowserPage holds the active tab title and privacy-sanitized URL of an open
+// macOS browser window.
+type BrowserPage struct {
+	Browser string
+	Title   string
+	URL     string
+}
+
+// ActiveBrowserPage queries the frontmost running browser listed in
+// candidateOwners (never launching closed browsers) with a short 800ms timeout
+// and returns its active tab title + query-stripped URL.
+func ActiveBrowserPage(candidateOwners []string) BrowserPage {
+	for _, owner := range candidateOwners {
+		browser, script := browserActiveTabScript(owner)
+		if script == "" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		out, err := exec.CommandContext(ctx, "osascript", "-e", script).Output()
+		cancel()
+		if err != nil {
+			continue
+		}
+		lines := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)
+		title := ""
+		rawURL := ""
+		if len(lines) > 0 {
+			title = strings.TrimSpace(lines[0])
+		}
+		if len(lines) > 1 {
+			rawURL = strings.TrimSpace(lines[1])
+		}
+		if title == "" && rawURL == "" {
+			continue
+		}
+		return BrowserPage{
+			Browser: browser,
+			Title:   title,
+			URL:     sanitizeBrowserURL(rawURL),
+		}
+	}
+	return BrowserPage{}
+}
+
+func browserActiveTabScript(owner string) (string, string) {
+	low := strings.ToLower(strings.TrimSpace(owner))
+	switch {
+	case strings.Contains(low, "google chrome") || low == "chrome":
+		return "Google Chrome", `tell application "Google Chrome" to if (count of windows) > 0 then return (title of active tab of front window) & "\n" & (URL of active tab of front window)`
+	case low == "arc":
+		return "Arc", `tell application "Arc" to if (count of windows) > 0 then return (title of active tab of front window) & "\n" & (URL of active tab of front window)`
+	case low == "safari":
+		return "Safari", `tell application "Safari" to if (count of windows) > 0 then return (name of current tab of front window) & "\n" & (URL of current tab of front window)`
+	case strings.Contains(low, "microsoft edge") || low == "edge":
+		return "Microsoft Edge", `tell application "Microsoft Edge" to if (count of windows) > 0 then return (title of active tab of front window) & "\n" & (URL of active tab of front window)`
+	case strings.Contains(low, "brave"):
+		return "Brave Browser", `tell application "Brave Browser" to if (count of windows) > 0 then return (title of active tab of front window) & "\n" & (URL of active tab of front window)`
+	case low == "chromium":
+		return "Chromium", `tell application "Chromium" to if (count of windows) > 0 then return (title of active tab of front window) & "\n" & (URL of active tab of front window)`
+	default:
+		return "", ""
+	}
+}
+
+func sanitizeBrowserURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	clean := u.Scheme + "://" + u.Host + u.Path
+	if r := []rune(clean); len(r) > 96 {
+		clean = string(r[:96]) + "…"
+	}
+	return clean
 }

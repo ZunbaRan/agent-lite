@@ -27,32 +27,45 @@ type ScheduleAction string
 
 const (
 	ActionNotify    ScheduleAction = "notify"     // lightweight desktop notification + card (0 LLM cost)
-	ActionPrompt    ScheduleAction = "prompt"     // run an agent prompt in target session / background
+	ActionPrompt    ScheduleAction = "prompt"     // run an agent prompt (also drives Prompt-based web monitoring & watches)
 	ActionWikiDream ScheduleAction = "wiki_dream" // run Knowledge-Wiki Analyzer->Organizer dreaming pass
+	ActionIdeasScan ScheduleAction = "ideas_scan" // built-in hourly read-all / write-ideas-only background analyzer
 )
+
+// ScheduleRunRecord records one execution outcome for Prompt-driven monitors & automations.
+type ScheduleRunRecord struct {
+	At      time.Time `json:"at"`
+	Status  string    `json:"status"`
+	Summary string    `json:"summary,omitempty"`
+}
 
 // ScheduledTask is one persisted one-shot or recurring task in schedules.json.
 type ScheduledTask struct {
-	ID              string         `json:"id"`
-	Title           string         `json:"title"`
-	Kind            ScheduleKind   `json:"kind"`                        // "once" | "interval" | "cron"
-	Action          ScheduleAction `json:"action"`                      // "notify" | "prompt" | "wiki_dream"
-	RunAt           *time.Time     `json:"run_at,omitempty"`            // for "once"
-	IntervalSeconds int            `json:"interval_seconds,omitempty"`  // for "interval"
-	CronExpr        string         `json:"cron_expr,omitempty"`         // 5-field cron: min hour dom month dow
-	Prompt          string         `json:"prompt,omitempty"`            // message for notify/prompt
-	TargetSession   string         `json:"target_session,omitempty"`    // default "main"
-	MountedProjects []string       `json:"mounted_projects,omitempty"`  // projects in scope when firing
-	Enabled         bool           `json:"enabled"`
-	Paused          bool           `json:"paused,omitempty"`
-	Completed       bool           `json:"completed,omitempty"`
-	MaxRuns         int            `json:"max_runs,omitempty"` // 0 = unlimited for recurring
-	RunCount        int            `json:"run_count"`
-	NextRunAt       *time.Time     `json:"next_run_at,omitempty"`
-	LastRunAt       *time.Time     `json:"last_run_at,omitempty"`
-	LastStatus      string         `json:"last_status,omitempty"`
-	LastError       string         `json:"last_error,omitempty"`
-	CreatedAt       time.Time      `json:"created_at"`
+	ID              string              `json:"id"`
+	Title           string              `json:"title"`
+	Kind            ScheduleKind        `json:"kind"`                        // "once" | "interval" | "cron"
+	Action          ScheduleAction      `json:"action"`                      // "notify" | "prompt" | "wiki_dream" | "ideas_scan"
+	Category        string              `json:"category,omitempty"`          // "watch" | "monitor" | "recurring" | "system"
+	Condition       string              `json:"condition,omitempty"`         // for one-shot condition watch (PRO-01): auto-complete when met
+	DeliveryMode    string              `json:"delivery_mode,omitempty"`     // "inbox" | "notify" | "both"
+	RunAt           *time.Time          `json:"run_at,omitempty"`            // for "once"
+	IntervalSeconds int                 `json:"interval_seconds,omitempty"`  // for "interval"
+	CronExpr        string              `json:"cron_expr,omitempty"`         // 5-field cron: min hour dom month dow
+	Prompt          string              `json:"prompt,omitempty"`            // message or web-monitoring prompt
+	TargetSession   string              `json:"target_session,omitempty"`    // default "main"
+	MountedProjects []string            `json:"mounted_projects,omitempty"`  // projects in scope when firing
+	Enabled         bool                `json:"enabled"`
+	Paused          bool                `json:"paused,omitempty"`
+	Completed       bool                `json:"completed,omitempty"`
+	MaxRuns         int                 `json:"max_runs,omitempty"` // 0 = unlimited for recurring
+	RunCount        int                 `json:"run_count"`
+	NextRunAt       *time.Time          `json:"next_run_at,omitempty"`
+	LastRunAt       *time.Time          `json:"last_run_at,omitempty"`
+	LastStatus      string              `json:"last_status,omitempty"`
+	LastSummary     string              `json:"last_summary,omitempty"`
+	LastError       string              `json:"last_error,omitempty"`
+	History         []ScheduleRunRecord `json:"history,omitempty"`
+	CreatedAt       time.Time           `json:"created_at"`
 }
 
 // NewSchedule is the input to Schedules.Add.
@@ -60,6 +73,9 @@ type NewSchedule struct {
 	Title           string
 	Kind            ScheduleKind
 	Action          ScheduleAction
+	Category        string
+	Condition       string
+	DeliveryMode    string
 	RunAt           *time.Time
 	Interval        time.Duration
 	CronExpr        string
@@ -113,11 +129,31 @@ func (s *Schedules) Add(in NewSchedule) (ScheduledTask, error) {
 		}
 	}
 	now := s.data.Now()
+	cat := strings.TrimSpace(strings.ToLower(in.Category))
+	if cat == "" {
+		switch {
+		case in.Action == ActionIdeasScan || in.Action == ActionWikiDream:
+			cat = "system"
+		case strings.TrimSpace(in.Condition) != "":
+			cat = "watch"
+		case in.Kind == ScheduleOnce:
+			cat = "watch"
+		default:
+			cat = "recurring"
+		}
+	}
+	delivery := strings.TrimSpace(strings.ToLower(in.DeliveryMode))
+	if delivery == "" {
+		delivery = "inbox"
+	}
 	task := ScheduledTask{
 		ID:              NewID("sc"),
 		Title:           title,
 		Kind:            in.Kind,
 		Action:          in.Action,
+		Category:        cat,
+		Condition:       strings.TrimSpace(in.Condition),
+		DeliveryMode:    delivery,
 		Prompt:          strings.TrimSpace(in.Prompt),
 		TargetSession:   strings.TrimSpace(in.TargetSession),
 		MountedProjects: slices.Clone(in.MountedProjects),
@@ -322,12 +358,29 @@ func (s *Schedules) TriggerNow(id string) (ScheduledTask, error) {
 
 // RecordOutcome stores the result of executing a scheduled task.
 func (s *Schedules) RecordOutcome(id, status, errMsg string) {
+	s.RecordRunSummary(id, status, "", errMsg)
+}
+
+// RecordRunSummary records execution status + human-readable summary into History.
+func (s *Schedules) RecordRunSummary(id, status, summary, errMsg string) {
+	now := s.data.Now()
 	s.mu.Lock()
 	changed := false
 	for i := range s.items {
 		if s.items[i].ID == id {
 			s.items[i].LastStatus = status
 			s.items[i].LastError = errMsg
+			if strings.TrimSpace(summary) != "" {
+				s.items[i].LastSummary = strings.TrimSpace(summary)
+			}
+			rec := ScheduleRunRecord{At: now, Status: status, Summary: strings.TrimSpace(summary)}
+			if rec.Summary == "" && errMsg != "" {
+				rec.Summary = errMsg
+			}
+			s.items[i].History = append([]ScheduleRunRecord{rec}, s.items[i].History...)
+			if len(s.items[i].History) > 20 {
+				s.items[i].History = s.items[i].History[:20]
+			}
 			changed = true
 			break
 		}
@@ -339,6 +392,63 @@ func (s *Schedules) RecordOutcome(id, status, errMsg string) {
 	if changed {
 		s.data.changed("schedule")
 	}
+}
+
+// CompleteWatch marks a condition-watch automation as completed once its target
+// condition is met (PRD PRO-01).
+func (s *Schedules) CompleteWatch(id, summary string) (ScheduledTask, error) {
+	now := s.data.Now()
+	s.mu.Lock()
+	var found *ScheduledTask
+	for i := range s.items {
+		if s.items[i].ID == id {
+			s.items[i].Completed = true
+			s.items[i].NextRunAt = nil
+			s.items[i].LastStatus = "completed"
+			s.items[i].LastSummary = strings.TrimSpace(summary)
+			s.items[i].History = append([]ScheduleRunRecord{{At: now, Status: "completed", Summary: strings.TrimSpace(summary)}}, s.items[i].History...)
+			if len(s.items[i].History) > 20 {
+				s.items[i].History = s.items[i].History[:20]
+			}
+			cp := s.items[i]
+			found = &cp
+			break
+		}
+	}
+	if found == nil {
+		s.mu.Unlock()
+		return ScheduledTask{}, fmt.Errorf("schedule %q not found", id)
+	}
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return ScheduledTask{}, err
+	}
+	s.data.changed("schedule")
+	return *found, nil
+}
+
+// EnsureBuiltinIdeasSchedule ensures the built-in hourly Ideas background
+// analysis task exists (never duplicates; preserves user pause state).
+func (s *Schedules) EnsureBuiltinIdeasSchedule() (ScheduledTask, error) {
+	s.mu.RLock()
+	for _, it := range s.items {
+		if it.Action == ActionIdeasScan {
+			cp := it
+			s.mu.RUnlock()
+			return cp, nil
+		}
+	}
+	s.mu.RUnlock()
+	return s.Add(NewSchedule{
+		Title:        "Ideas 主动洞察扫描",
+		Kind:         ScheduleInterval,
+		Action:       ActionIdeasScan,
+		Category:     "system",
+		DeliveryMode: "inbox",
+		Interval:     time.Hour,
+		Prompt:       "Hourly read-all / write-ideas-only background scan (zero-noise: emit nothing if no genuine high-signal idea exists).",
+	})
 }
 
 // NextUpcoming returns the soonest active NextRunAt across all schedules.

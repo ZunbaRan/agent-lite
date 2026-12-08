@@ -217,44 +217,114 @@ func (f *fragment) workspaceSessionsTab() {
 				if mounted {
 					rowBg = seed.Container.Alpha(0.65)
 				}
-				ui.Row().Key(fmt.Sprintf("ws-prj-%d-%s", i, p.ID)).Style(
-					style.Padding(7, 10), style.Radius(12), style.Gap(6), style.Align(style.Center),
+				ui.Column().Key(fmt.Sprintf("ws-prj-%d-%s", i, p.ID)).Style(
+					style.Padding(7, 10), style.Radius(12), style.Gap(5),
 					style.Background(rowBg),
 				).Children(func() {
-					ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(seed.Primary), style.NoShrink(true))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-						ui.Text(p.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
-						ui.Text(fmt.Sprintf(s.tr("原件 %d · Wiki %d 页", "%d sources · %d wiki"), p.SourceCount, p.WikiPages)).
-							Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
-					})
-					mountLbl := s.tr("挂载", "Mount")
-					mountBg, mountFg := theme.Elevated, theme.Ink2
-					if mounted {
-						mountLbl = s.tr("已挂载 ✓", "Mounted ✓")
-						mountBg, mountFg = seed.Primary, seed.OnPrimary
-					}
-					ui.Box().Key("ws-prj-mount-"+p.ID).Style(
-						style.Padding(3, 8), style.Radius(999), style.Background(mountBg),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(mountLbl + " " + p.Title).Children(func() {
-						ui.Text(mountLbl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(mountFg), style.SingleLine(true))
-					}).OnClick(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(seed.Primary), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(p.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+							sub := fmt.Sprintf(s.tr("原件 %d · Wiki %d 页", "%d sources · %d wiki"), p.SourceCount, p.WikiPages)
+							if p.ExternalMounts > 0 {
+								sub += fmt.Sprintf(s.tr(" · 外部目录 %d", " · %d ext"), p.ExternalMounts)
+							}
+							if p.HasRules {
+								sub += s.tr(" · 含规则", " · rules")
+							}
+							ui.Text(sub).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
+						})
+						mountLbl := s.tr("挂载", "Mount")
+						mountBg, mountFg := theme.Elevated, theme.Ink2
 						if mounted {
-							_ = s.UnmountProject(s.sess.activeID, p.ID)
-							s.toast(s.tr("已卸载项目：", "Unmounted: ") + p.Title)
-						} else {
-							_ = s.MountProject(s.sess.activeID, p.ID)
-							s.toast(s.tr("已挂载到当前会话：", "Mounted: ") + p.Title)
+							mountLbl = s.tr("已挂载 ✓", "Mounted ✓")
+							mountBg, mountFg = seed.Primary, seed.OnPrimary
 						}
+						ui.Box().Key("ws-prj-mount-"+p.ID).Style(
+							style.Padding(3, 8), style.Radius(999), style.Background(mountBg),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(mountLbl + " " + p.Title).Children(func() {
+							ui.Text(mountLbl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(mountFg), style.SingleLine(true))
+						}).OnClick(func() {
+							if mounted {
+								_ = s.UnmountProject(s.sess.activeID, p.ID)
+								s.toast(s.tr("已卸载项目（会话不中断）：", "Unmounted (session stays active): ") + p.Title)
+							} else {
+								_ = s.MountProject(s.sess.activeID, p.ID)
+								s.toast(s.tr("已挂载到当前会话：", "Mounted: ") + p.Title)
+							}
+						})
+						ui.Box().Key("ws-prj-chat-"+p.ID).Style(
+							style.Padding(3, 8), style.Radius(999), style.Background(theme.Elevated),
+							style.Hover(style.Background(seed.Container)),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(s.tr("开旁聊："+p.Title, "Side chat: "+p.Title)).Children(func() {
+							ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+						}).OnClick(func() {
+							s.startSideChat(p.Title, p.ID)
+						})
 					})
-					ui.Box().Key("ws-prj-chat-"+p.ID).Style(
-						style.Padding(3, 8), style.Radius(999), style.Background(theme.Elevated),
-						style.Hover(style.Background(seed.Container)),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("开旁聊："+p.Title, "Side chat: "+p.Title)).Children(func() {
-						ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
-					}).OnClick(func() {
-						s.startSideChat(p.Title, p.ID)
+					confirmingPurge := f.fields["confirm_purge_prj"] == p.ID
+					roseSeed := theme.Seed(theme.SeedRose)
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Box().Style(style.Grow(1))
+						if confirmingPurge {
+							ui.Text(s.tr("彻底清除目录与索引？", "Purge files & index?")).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(theme.ErrFg), style.SingleLine(true))
+							ui.Box().Key("ws-prj-purge-yes-"+p.ID).Style(
+								style.Padding(2, 7), style.Radius(999), style.Background(roseSeed.Primary),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(s.tr("确认清除", "Confirm purge")).Children(func() {
+								ui.Text(s.tr("确认遗忘", "Purge")).Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(roseSeed.OnPrimary), style.SingleLine(true))
+							}).OnClick(func() {
+								f.fields["confirm_purge_prj"] = ""
+								if s.mem != nil {
+									if rec, err := s.mem.PurgeProject(p.ID, s.sessDB); err != nil {
+										s.toast(err.Error())
+									} else {
+										s.UnmountProjectFromAllSessions(p.ID)
+										s.toast(fmt.Sprintf(s.tr("已合规清除 #%s（脱敏 %d 条记录，会话未中断）", "Purged %s (%d rows redacted)"), p.Title, rec.RedactedDBRows))
+									}
+									s.invalidate()
+								}
+							})
+							ui.Box().Key("ws-prj-purge-no-"+p.ID).Style(
+								style.Padding(2, 7), style.Radius(999), style.Background(theme.Elevated),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(s.tr("取消清除", "Cancel purge")).Children(func() {
+								ui.Text(s.tr("取消", "Cancel")).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+							}).OnClick(func() {
+								f.fields["confirm_purge_prj"] = ""
+								s.invalidate()
+							})
+						} else {
+							ui.Box().Key("ws-prj-arch-"+p.ID).Style(
+								style.Padding(2, 7), style.Radius(999), style.Background(theme.Elevated.Alpha(0.75)),
+								style.Hover(style.Background(theme.Elevated)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(s.tr("归档项目："+p.Title, "Archive: "+p.Title)).Children(func() {
+								ui.Text(s.tr("归档", "Archive")).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink3), style.SingleLine(true))
+							}).OnClick(func() {
+								if s.mem != nil {
+									if err := s.mem.ArchiveProjectSpace(p.ID); err != nil {
+										s.toast(err.Error())
+									} else {
+										s.UnmountProjectFromAllSessions(p.ID)
+										s.toast(s.tr("已归档项目（会话未中断）：", "Archived (sessions kept): ") + p.Title)
+									}
+									s.invalidate()
+								}
+							})
+							ui.Box().Key("ws-prj-purge-"+p.ID).Style(
+								style.Padding(2, 7), style.Radius(999), style.Background(theme.Elevated.Alpha(0.75)),
+								style.Hover(style.Background(theme.ErrBg)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(s.tr("合规清除："+p.Title, "Purge: "+p.Title)).Children(func() {
+								ui.Text(s.tr("彻底遗忘", "Purge")).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
+							}).OnClick(func() {
+								f.fields["confirm_purge_prj"] = p.ID
+								s.invalidate()
+							})
+						}
 					})
 				})
 			}

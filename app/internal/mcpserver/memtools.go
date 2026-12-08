@@ -170,6 +170,21 @@ func (s *Server) addMemoryTools() {
 			res, _, _ := textResult(fmt.Sprintf("archived event %q (INDEX.md updated)", in.Name), map[string]any{"archived": in.Name})
 			return res, nil
 
+		case "receipts":
+			recs := s.memStore.RecentContextReceipts(10)
+			if len(recs) == 0 {
+				res, _, _ := textResult("No CTX-05 context assembly receipts recorded yet.", map[string]any{"receipts": []any{}})
+				return res, nil
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Recent CTX-05 context assembly receipts (%d):\n", len(recs))
+			for _, r := range recs {
+				fmt.Fprintf(&sb, "- %s [%s/%s] rules=%v mounted=%v passive=%q recall=%d excluded=%v | %s\n",
+					r.Timestamp.Format("01-02 15:04"), r.SessionID, r.SessionKind, r.ActiveRules, r.MountedProjects, r.PassiveProjectHit, len(r.AutoRecallSources), r.ExcludedProjects, r.PromptPreview)
+			}
+			res, _, _ := textResult(strings.TrimSpace(sb.String()), map[string]any{"receipts": recs})
+			return res, nil
+
 		case "session_search":
 			res, _, err := s.handleSessionSearch(in.Query, in.Scope, in.Name, 8)
 			return res, err
@@ -183,13 +198,39 @@ func (s *Server) addMemoryTools() {
 			res, _, err := s.handleWikiAction(ctx, sub, in.Scope, in.Name, "", "", in.Content, in.Query, "")
 			return res, err
 
-		case "project_list", "project_create", "project_mount", "project_unmount", "project_archive":
+		case "project_list", "project_create", "project_mount", "project_unmount", "project_archive", "project_purge", "project_overview", "project_note", "project_notes", "project_rules":
 			sub := strings.TrimPrefix(action, "project_")
-			if isBGWorker(ctx) && sub != "list" {
-				res, _, _ := fail("background workers can only list projects (action=%q blocked)", action)
+			if isBGWorker(ctx) && sub != "list" && sub != "notes" {
+				res, _, _ := fail("background workers have read-only access to projects (action=%q blocked)", action)
 				return res, nil
 			}
-			res, _, err := s.handleProjectAction(sub, in.Name, in.Content, in.Scope, in.Query, "")
+			req := projectActionReq{
+				Action:  sub,
+				ID:      in.Name,
+				Title:   in.Content,
+				Kind:    in.Scope,
+				Content: in.Query,
+				Query:   in.Query,
+			}
+			switch sub {
+			case "overview":
+				req.Action = "update_overview"
+				req.Content = in.Content
+			case "note":
+				req.Action = "append_note"
+				req.Content = in.Content
+			case "notes":
+				req.Action = "read_notes"
+				req.Query = in.Query
+			case "rules":
+				if strings.TrimSpace(in.Content) != "" {
+					req.Action = "set_rules"
+					req.Content = in.Content
+				} else {
+					req.Action = "read_rules"
+				}
+			}
+			res, _, err := s.handleProjectAction(ctx, req)
 			return res, err
 
 		default:

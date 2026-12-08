@@ -35,7 +35,8 @@ type Manifest struct {
 	Category     string          `json:"category,omitempty"`     // personal | system | custom
 	Tone         string          `json:"tone,omitempty"`         // V6 HCT Seed: slate|moss|iris|terracotta|ochre|teal|rose
 	Icon         string          `json:"icon,omitempty"`         // Lucide icon name (see ValidIcons); every App has its own icon
-	PrimaryView  string          `json:"primary_view,omitempty"` // default app:view fragment ID to open (auto-inferred if omitted)
+	PrimaryView  string          `json:"primary_view,omitempty"` // default functional app:view fragment ID (Card 2, used for direct/intent launch)
+	SplashView   string          `json:"splash_view,omitempty"`  // optional visual-first splash landing view ID (Card 1, opened on manual click)
 	Capabilities []CapabilityDef `json:"capabilities,omitempty"`
 	Collections  []string        `json:"collections,omitempty"` // PocketBase collection names (L2)
 	Board        *BoardSpec      `json:"board,omitempty"`       // optional pre-designed Paradigm A blueprint

@@ -493,24 +493,6 @@ func (s *Shell) ballView() {
 	c.Root().Style(style.Background(style.Transparent))
 
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
-		// Tick once a second while a timer is running so the sun ring advances.
-		var cancelTimer func()
-		ui.Effect(func() {
-			_ = s.revSig().Get()
-			if cancelTimer != nil {
-				cancelTimer()
-				cancelTimer = nil
-			}
-			if s.data != nil && len(s.data.Timers.Running()) > 0 {
-				cancelTimer = c.After(time.Second, func() { s.invalidate() })
-			}
-		})
-		ui.OnCleanup(func() {
-			if cancelTimer != nil {
-				cancelTimer()
-			}
-		})
-
 		ui.Dynamic(func() {
 			_ = s.revSig().Get()
 			now := s.data.Now()
@@ -542,6 +524,7 @@ func (s *Shell) ballView() {
 				ui.Animate(&ui.Transition{Pose: true, Opacity: true, Radius: true, Colors: true, Animation: curve(curveSpring, 550)}),
 			)
 			if activeCookie {
+				// Pure Material Design 3 Expressive organic blossom — no rigid ring border.
 				orbSt = style.Of(orbSt, style.Background(style.Transparent))
 			} else {
 				orbSt = style.Of(orbSt,
@@ -551,20 +534,9 @@ func (s *Shell) ballView() {
 					style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 30, Spread: -12, Color: style.RGBA(0, 0, 0, 0.9)}),
 				)
 			}
-			if len(running) > 0 {
-				p := float32(running[0].Progress(now))
-				orbSt = style.Of(orbSt,
-					style.BorderWidth(3),
-					ui.BorderGradient(ui.ConicGradient{Stops: []ui.GradientStop{
-						{Color: theme.Sun, At: 0}, {Color: theme.Sun, At: p},
-						{Color: style.RGBA(255, 255, 255, 0.14), At: p}, {Color: style.RGBA(255, 255, 255, 0.14), At: 1},
-					}}),
-				)
-			}
 
 			orb := ui.Box().Key("orb").Style(orbSt).
 				Label(s.tr("打开 Agent Lite · 悬停查看更多 · 拖拽移动", "Open Agent Lite. Hover for more · Drag to move")).
-				Tooltip(s.tr("点击打开 · 拖拽移动", "Click to open · Drag to move")).
 				Role(ui.RoleButton)
 
 			// Pointer-captured press & drag: lets the user move the ball anywhere on
@@ -583,7 +555,6 @@ func (s *Shell) ballView() {
 						s.ballDragMoved = false
 						s.ballDragCursor = p
 						s.ballDragWin = mygo.Point{X: x, Y: y}
-						s.hidePetals()
 					}
 				case ui.PointerMove:
 					if !s.ballDragging || s.ball == nil || s.panel == nil {
@@ -593,6 +564,9 @@ func (s *Shell) ballView() {
 					ddx := p.X - s.ballDragCursor.X
 					ddy := p.Y - s.ballDragCursor.Y
 					if ddx*ddx+ddy*ddy >= 16 {
+						if !s.ballDragMoved {
+							s.hidePetals()
+						}
 						s.ballDragMoved = true
 						s.ballDraggedAt = time.Now()
 						nx, ny := s.ballDragWin.X+ddx, s.ballDragWin.Y+ddy
@@ -615,7 +589,7 @@ func (s *Shell) ballView() {
 							}
 						})
 					}
-				case ui.PointerRelease, ui.PointerCancel:
+				case ui.PointerRelease:
 					if s.ballDragging {
 						moved := s.ballDragMoved
 						s.ballDragging = false
@@ -623,7 +597,17 @@ func (s *Shell) ballView() {
 						s.ballActiveAt = time.Now()
 						if moved {
 							s.ballDraggedAt = time.Now()
+						} else {
+							// Fire click reliably on pointer release so clicking
+							// the ball while petals are visible ALWAYS opens Lite.
+							s.ballClicked()
 						}
+					}
+				case ui.PointerCancel:
+					if s.ballDragging {
+						s.ballDragging = false
+						s.ballDragMoved = false
+						s.ballActiveAt = time.Now()
 					}
 				}
 			})
@@ -664,7 +648,7 @@ func (s *Shell) ballView() {
 				})
 				if bgRun > 0 {
 					iris := theme.Seed(theme.SeedIris)
-					bgb := ui.Box().Key("bgbadge").Style(style.Position(style.Absolute), style.Top(-3), style.Left(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(iris.Primary), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22"))).Tooltip(fmt.Sprintf("%d background task(s) running", bgRun))
+					bgb := ui.Box().Key("bgbadge").Style(style.Position(style.Absolute), style.Top(-3), style.Left(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(iris.Primary), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22")))
 					s.enter(bgb, fmt.Sprint("b:bg:", bgRun), posePopIn, style.Transform{}, curve(curveSpring, 500))
 					bgb.Children(func() {
 						ui.Text(fmt.Sprint(bgRun)).Style(style.FontSize(11), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(iris.OnPrimary), style.Margin(style.AutoMargin))
@@ -678,14 +662,16 @@ func (s *Shell) ballView() {
 					})
 				}
 				if stowed := s.stowedCount(); stowed > 0 {
-					sb := ui.Box().Key("stowed-badge").Style(style.Position(style.Absolute), style.Bottom(-3), style.Left(-3), style.MinWidth(21), style.Height(21), style.Radius(10.5), style.Padding(0, 5), style.Background(theme.Sun), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22"))).Tooltip(fmt.Sprintf("%d stowed window(s) · hover to restore", stowed))
+					sb := ui.Box().Key("stowed-badge").Style(style.Position(style.Absolute), style.Bottom(-3), style.Left(-3), style.MinWidth(21), style.Height(21), style.Radius(10.5), style.Padding(0, 5), style.Background(theme.Sun), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22")))
 					s.enter(sb, fmt.Sprint("b:stow:", stowed), posePopIn, style.Transform{}, curve(curveSpring, 500))
 					sb.Children(func() {
 						ui.Text(fmt.Sprint(stowed)).Style(style.FontSize(10.5), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
 					})
 				}
 			}).OnClick(func() {
-				if !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {
+				// On real macOS windows, PointerRelease already handles non-drag clicks;
+				// keep OnClick for headless tests where s.panel == nil.
+				if s.panel == nil && !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {
 					s.ballClicked()
 				}
 			})

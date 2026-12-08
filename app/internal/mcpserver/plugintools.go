@@ -29,6 +29,11 @@ type pluginRecordsIn struct {
 	Data       map[string]any `json:"data,omitempty" jsonschema:"field values"`
 }
 
+type pluginUninstallIn struct {
+	ID         string `json:"id" jsonschema:"user-created custom app ID to uninstall (e.g. reading-list, ledger); built-in apps are rejected"`
+	DeleteData *bool  `json:"delete_data,omitempty" jsonschema:"also delete this app's exclusive local data collections (default true)"`
+}
+
 // Compact forgiving schemas for plugin_validate and plugin_create (zero
 // additionalProperties:false rejection on harmless extra fields like view.label).
 var pluginValidateSchema = json.RawMessage(`{
@@ -45,7 +50,7 @@ var pluginCreateSchema = json.RawMessage(`{
     "template": {"type": "string", "description": "optional golden template shortcut: ledger|habits|crm"},
     "bundle": {
       "type": "object",
-      "description": "custom L2 bundle: {manifest:{id,name,description?,tone(V6 Seed),icon(Lucide icon: wallet|flame|book-open|droplet|briefcase|calendar|chart-bar|heart|shopping-cart|utensils|dumbbell|plane|music|camera|bookmark|target|lightbulb|coffee|folder|star|zap|users|clock|tag|layers),primary_view?,board?:{id,title,desc?,slots:[{fragment_id,label,row,col_span}]}}, schema:{collections:[{name,fields:[{name,type:text|number|bool|date|select,options?}]}]}, views:{views:[{id,title,template:master_detail|summary,collection,preferred_width?(360 mobile or 480-620 wide),title_field,subtitle_field?,badge_field?,value_field?,value_prefix?,check_field?,filter_field?,summary_kpis?:[{label,op:count|sum|avg|count_true|max|min,field?,prefix?,suffix?}],quick_add?:[{field,placeholder?}],detail_fields?:[]}]}, skill_md?, seed_records?:{<collection>:[{...}]}}"
+      "description": "custom L2 bundle: {manifest:{id,name,description?,tone(V6 Seed),icon(Lucide icon: wallet|flame|book-open|droplet|briefcase|calendar|chart-bar|heart|shopping-cart|utensils|dumbbell|plane|music|camera|bookmark|target|lightbulb|coffee|folder|star|zap|users|clock|tag|layers),primary_view?(Card 2 functional view),splash_view?(Card 1 poster splash view, e.g. <id>:home),board?:{id,title,desc?,slots:[{fragment_id,label,row,col_span}]}}, schema:{collections:[{name,fields:[{name,type:text|number|bool|date|select,options?}]}]}, views:{views:[{id,title,template:splash|master_detail|summary,collection?,preferred_width?(360 mobile or 480-620 wide),kicker?,headline?,subtitle?,cta_label?,target_view?,art_kind?,quick_links?:[{label,target_view}],title_field?,subtitle_field?,badge_field?,value_field?,value_prefix?,check_field?,filter_field?,summary_kpis?:[{label,op:count|sum|avg|count_true|max|min,field?,prefix?,suffix?}],quick_add?:[{field,placeholder?}],detail_fields?:[]}]}, skill_md?, seed_records?:{<collection>:[{...}]}}"
     },
     "open": {"type": "boolean", "description": "open primary view after install (default true)"},
     "dry_run": {"type": "boolean", "description": "if true, only normalize & validate without installing"}
@@ -198,6 +203,67 @@ func (s *Server) addPluginTools() {
 	}
 	addStudioRaw(s, "plugin_create", "Create or update an L2 self-built App (manifest.json + schema.pb.json + views.json + skill.md), create its PocketBase collections, seed sample data, and open its native desktop card immediately.", pluginCreateSchema, makeCreateHandler(true))
 	addWorkerRaw(s, "plugin_create", "Create or update an L2 self-built App in the background (manifest.json + schema.pb.json + views.json + skill.md), set up PocketBase collections, and seed sample data without stealing foreground focus.", pluginCreateSchema, makeCreateHandler(false))
+
+	addStudioUI(s, "plugin_uninstall", "Uninstall a user-created custom L2 App cleanly (removes plugin files, unregisters capabilities, closes open windows, and optionally removes its exclusive data collections). Strictly refuses built-in first-party apps; asks the user to confirm.",
+		func(ctx context.Context, in pluginUninstallIn) (*Result, any, error) {
+			if strings.TrimSpace(in.ID) == "" {
+				return fail("id is required")
+			}
+			if s.pluginsDir == "" {
+				return fail("L2 plugin runtime is not configured in this session")
+			}
+			info, err := plugindsl.InspectInstalledBundle(s.pluginsDir, in.ID)
+			if err != nil {
+				return fail("%v", err)
+			}
+			deleteData := true
+			if in.DeleteData != nil {
+				deleteData = *in.DeleteData
+			}
+			items := []string{
+				fmt.Sprintf("Custom app: %s (%s)", info.Name, info.ID),
+			}
+			if deleteData && len(info.ExclusiveCollections) > 0 {
+				items = append(items, "Delete data collections: "+strings.Join(info.ExclusiveCollections, ", "))
+			} else if len(info.AllCollections) > 0 {
+				items = append(items, "Keep data collections on disk: "+strings.Join(info.AllCollections, ", "))
+			}
+			if !s.confirm(ctx, ConfirmRequest{
+				Title: fmt.Sprintf("Uninstall custom app %q?", info.Name),
+				Items: items,
+				Verb:  "Uninstall",
+			}) {
+				return textResult("rejected by user", nil)
+			}
+			removed, err := plugindsl.UninstallBundle(s.pluginsDir, info.ID)
+			if err != nil {
+				return fail("%v", err)
+			}
+			var deletedCols []string
+			if deleteData && s.pb != nil {
+				for _, col := range removed.ExclusiveCollections {
+					if err := s.pb.DeleteCollection(ctx, col); err != nil {
+						return fail("plugin files removed, but failed to delete collection %q: %v", col, err)
+					}
+					deletedCols = append(deletedCols, col)
+				}
+			}
+			if s.onPluginReload != nil {
+				s.onPluginReload()
+			}
+			msg := fmt.Sprintf("uninstalled custom app %q (%s)", removed.Name, removed.ID)
+			if len(deletedCols) > 0 {
+				msg += fmt.Sprintf(" and deleted collections: %s", strings.Join(deletedCols, ", "))
+			} else if !deleteData && len(removed.AllCollections) > 0 {
+				msg += " (data collections kept on disk)"
+			}
+			return textResult(msg, map[string]any{
+				"id":                  removed.ID,
+				"name":                removed.Name,
+				"deleted_collections": deletedCols,
+				"data_deleted":        deleteData,
+			})
+		})
 
 	add(s, "plugin_records", "List, create, update, or delete records in an L2 plugin's collection. Delete asks the user to confirm.",
 		func(ctx context.Context, in pluginRecordsIn) (*Result, any, error) {

@@ -284,20 +284,31 @@ func (f *fragment) bgTasksView() {
 		ui.OnCleanup(cancel)
 	}
 
-	summary := "No background tasks yet"
+	summary := s.tr("暂无后台任务", "No background tasks yet")
 	if len(tasks) > 0 {
 		switch {
 		case running > 0 && done > 0:
-			summary = fmt.Sprintf("%d running · %d finished", running, done)
+			summary = fmt.Sprintf(s.tr("%d 运行中 · %d 已完成", "%d running · %d finished"), running, done)
 		case running > 0:
-			summary = fmt.Sprintf("%d running in background", running)
+			summary = fmt.Sprintf(s.tr("%d 个任务后台运行中", "%d running in background"), running)
 		default:
-			summary = fmt.Sprintf("%d finished", done)
+			summary = fmt.Sprintf(s.tr("%d 个已完成", "%d finished"), done)
 		}
 	}
 
 	ui.Row().Key("top").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		fine(summary).Style(style.Grow(1))
+		ideasCnt := 0
+		if s.data != nil && s.data.Ideas != nil {
+			ideasCnt = s.data.Ideas.ActiveCount()
+		}
+		ideasLbl := s.tr("Ideas", "Ideas")
+		if ideasCnt > 0 {
+			ideasLbl = fmt.Sprintf("Ideas (%d)", ideasCnt)
+		}
+		mini("open-ideas", ideasLbl).OnClick(func() {
+			s.openFragment("builtin:ideas", nil, "user")
+		})
 		if running > 0 {
 			mini("cancel-all", "Cancel all").OnClick(func() {
 				s.cancelBGTaskInSession("", "", true)
@@ -458,13 +469,33 @@ func (f *fragment) bgTasksView() {
 						stText = s.tr("已暂停", "Paused")
 						stBg, stFg = theme.Paper3, theme.Ink2
 					}
+					catLbl := ""
+					switch sc.Category {
+					case "watch":
+						catLbl = s.tr("条件盯守", "Watch")
+					case "monitor":
+						catLbl = s.tr("资讯监控", "Monitor")
+					case "system":
+						catLbl = s.tr("系统内置", "System")
+					default:
+						catLbl = s.tr("周期任务", "Recurring")
+					}
 					ui.Column().Key("sc-"+sc.ID).Style(style.Gap(6), style.Padding(11), style.Radius(15), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Text(sc.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							statusPill(catLbl, theme.Elevated, theme.Ink2)
 							statusPill(stText, stBg, stFg)
 						})
-						ui.Text(fmt.Sprintf("%s · %s · next %s · runs %d", cadence, sc.Action, nextLbl, sc.RunCount)).
+						if sc.IntervalSeconds >= 3600 && sc.IntervalSeconds%3600 == 0 {
+							cadence = fmt.Sprintf(s.tr("每 %d 小时", "every %dh"), sc.IntervalSeconds/3600)
+						} else if sc.IntervalSeconds >= 60 && sc.IntervalSeconds%60 == 0 {
+							cadence = fmt.Sprintf(s.tr("每 %d 分钟", "every %dm"), sc.IntervalSeconds/60)
+						}
+						ui.Text(fmt.Sprintf("%s · %s · %d次", cadence, nextLbl, sc.RunCount)).
 							Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+						if sc.LastSummary != "" {
+							ui.Text(oneLine(sc.LastSummary, 140)).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.LineHeight(1.35))
+						}
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Spacer()
 							mini("run-"+sc.ID, s.tr("立即跑", "Run now")).OnClick(func() {

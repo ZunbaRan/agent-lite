@@ -18,8 +18,15 @@ func WindowNumber(handle uintptr) int { return 0 }
 func LeftMouseDown() bool                               { return false }
 func WatchOutsideClick(func()) func()                   { return func() {} }
 func MoveWindow(uintptr, int, int, int, int) bool       { return false }
-func WindowBounds() []Frame { return nil }
-func FrontAppName() string  { return "" }
+func WindowBounds() []Frame                  { return nil }
+func FrontAppName() string                   { return "" }
+func ActiveBrowserPage([]string) BrowserPage { return BrowserPage{} }
+
+type BrowserPage struct {
+	Browser string
+	Title   string
+	URL     string
+}
 
 type PermissionStatus struct {
 	ScreenRecording bool

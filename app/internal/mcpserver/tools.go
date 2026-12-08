@@ -202,11 +202,19 @@ func (s *Server) addUITools() {
 			}
 		})
 
-	addRaw(s, "show_card", "Show an Interactive UI v2 card (auto-pops beside Chat when tall). Call skill_read('agent-lite-design') for rich/multi-page layouts.", showCardSchema,
+	addRaw(s, "show_card", "Show an Interactive UI v2 card (keep <= 6 blocks and <= 8KB JSON; split larger outputs into 2 cards). Call skill_read('agent-lite-design') for rich layouts.", showCardSchema,
 		func(ctx context.Context, raw json.RawMessage) (*Result, error) {
+			if len(raw) > 10*1024 {
+				res, _, _ := fail("show_card JSON is too large (%d bytes > 10KB limit); split this output into 2 smaller cards with <= 6 blocks each and retry", len(raw))
+				return res, nil
+			}
 			cd, _, err := card.ParseFlexible(raw)
 			if err != nil {
-				res, _, _ := fail("%v", err)
+				res, _, _ := fail("show_card JSON invalid or truncated (%v); keep each card under 6 blocks and 8KB, or split into 2 cards and retry", err)
+				return res, nil
+			}
+			if len(cd.Blocks) > 8 {
+				res, _, _ := fail("show_card has too many blocks (%d > 8); split into 2 focused cards for crisp readability", len(cd.Blocks))
 				return res, nil
 			}
 			if err := cd.Validate(func(id string) bool {

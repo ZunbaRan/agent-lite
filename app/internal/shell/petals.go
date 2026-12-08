@@ -46,21 +46,19 @@ func (s *Shell) petalList() []petal {
 		})
 	}
 	list = append(list,
-		petal{"Today", "", theme.ToneFor("today"), func() { s.openFragment("today:brief", nil, "petal") }},
-		petal{"Clipboard", clips, theme.ToneFor("clip"), func() { s.openFragment("clip:history", nil, "petal") }},
+		petal{"Today", "", theme.ToneFor("today"), func() { s.openAppManual("today", "petal") }},
+		petal{"Clipboard", clips, theme.ToneFor("clip"), func() { s.openAppManual("clip", "petal") }},
 		petal{"Windows", sub, theme.Tone{Fill: theme.Sun, On: theme.Ink}, s.openManage},
 		petal{"Chat", "", theme.ToneFor("agent"), func() { s.hideLite(); s.showPanel("ball") }},
 	)
 	return list
 }
 
-// ballClicked opens the capsule without relocating existing cards or the dock.
-// If the hover petals are open, they fold smoothly down into the ball as the
-// Lite capsule blooms upward out of the same spot.
+// ballClicked ALWAYS opens Lite mode (closing any open hover petals first).
+// Clicking the ball never merely dismisses petals without opening Lite.
 func (s *Shell) ballClicked() {
 	s.ballClickAt = time.Now()
 	s.ballHoverSince = time.Time{}
-	hadPetals := s.petals != nil && s.petals.IsVisible() && !s.petalsClosing
 	s.hidePetals()
 	if s.liteVisible() && !s.lite.closing && (s.lite.barHidden || s.lite.barClosing) {
 		// Reply bubble is floating with input bar collapsed: clicking the ball
@@ -74,18 +72,6 @@ func (s *Shell) ballClicked() {
 		} else {
 			s.hideLite()
 		}
-		return
-	}
-	if hadPetals && s.panel != nil {
-		clickedAt := s.ballClickAt
-		go func() {
-			time.Sleep(45 * time.Millisecond)
-			mygo.RunOnMain(func() {
-				if s.ballClickAt.Equal(clickedAt) && !s.quitting {
-					s.showLite("ball")
-				}
-			})
-		}()
 		return
 	}
 	s.showLite("ball")
@@ -249,17 +235,11 @@ func (s *Shell) pollBallHover() (hot bool) {
 		s.ballHoverSince = time.Time{}
 	}
 
+	// Petals stay open once hovered until the user clicks an item, clicks the
+	// floating ball (which opens Lite), or clicks external desktop space.
+	// Moving the mouse away from the ball/petals does NOT auto-dismiss them.
 	if petalsOpen {
-		if inBall || inPetals {
-			s.petalsLeftAt = time.Time{}
-		} else {
-			if s.petalsLeftAt.IsZero() {
-				s.petalsLeftAt = time.Now()
-			}
-			if time.Since(s.petalsLeftAt) >= 180*time.Millisecond {
-				s.hidePetals()
-			}
-		}
+		s.petalsLeftAt = time.Time{}
 	}
 	return nearBall || inBall || petalsOpen || s.ballDragging || down || !s.ballDimmed
 }
@@ -269,8 +249,6 @@ func (s *Shell) ballHover(in bool) {
 	s.ballIn = in
 	if in && !s.liteVisible() && (s.panel == nil || !s.panel.IsVisible()) {
 		s.showPetals()
-	} else if !in && !s.petalsIn {
-		s.hidePetals()
 	}
 }
 
@@ -297,13 +275,14 @@ func (s *Shell) showPetals() {
 		return
 	}
 	b := s.ballDisc()
-	ph := len(s.petalList())*46 + 12
+	ph := len(s.petalList())*46 + 22
 	s.petalsClosing = false
 	s.petalsGen++
 	s.petalsRun++
 	s.petalsShownAt = time.Now()
-	// Their right edges line up with the ball's, just above it.
-	s.petals.SetBounds(rect{X: b.X + b.Width + 10 - petalsW, Y: b.Y - ph + 2, Width: petalsW, Height: ph})
+	// Sit cleanly above the ball with room for shadows so the petals window
+	// never overlaps or clips a hard shadow edge across the top of the ball.
+	s.petals.SetBounds(rect{X: b.X + b.Width + 10 - petalsW, Y: b.Y - ph - 4, Width: petalsW, Height: ph})
 	s.petals.ShowInactive()
 	s.invalidate()
 }
@@ -375,7 +354,7 @@ func (s *Shell) petalsView() {
 		ui.Dynamic(func() {
 			_ = pk.Get()
 			ps := s.petalList()
-			col := ui.Column().Key("petals").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(6, 10, 6, 6), style.Gap(8), style.Justify(style.End), style.Align(style.End))
+			col := ui.Column().Key("petals").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(6, 10, 14, 6), style.Gap(8), style.Justify(style.End), style.Align(style.End))
 			col.OnHover(func(in bool) { s.petalsIn = in })
 			col.Children(func() {
 				for i, p := range ps {
@@ -415,7 +394,7 @@ func (s *Shell) petalsView() {
 							style.Height(38), style.Padding(0, 14, 0, 11), style.Gap(8), style.Radius(14),
 							style.Background(p.tone.Fill), style.Align(style.Center), style.Cursor(style.CursorPointer),
 							style.Origin(1, 0.5),
-							style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 26, Spread: -12, Color: style.RGBA(0, 0, 0, 0.9)}),
+							style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.28)}),
 						)
 						if !s.petalsClosing {
 							st = style.Of(st,

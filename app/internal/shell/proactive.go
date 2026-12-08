@@ -20,13 +20,15 @@ import (
 // their own simple real need — zero hardcoded demo cards.
 
 type proactiveState struct {
-	guidedThisSession bool
-	openChecked       bool
-	pendingGreeting   bool // true while async desktop observation is preparing the opening greeting (prevents empty-suggestions flash)
-	userTurns         int
-	activeTurn        bool // true while a proactive agent turn is currently streaming
-	gen               uint64
-	cancel            context.CancelFunc
+	guidedThisSession   bool
+	openChecked         bool
+	pendingGreeting     bool   // true while async desktop observation is preparing the opening greeting (prevents empty-suggestions flash)
+	pendingUserGreeting string // user greeting ("hello" / "你好") held while waiting for first-time permission guidance
+	permWatchGen        uint64
+	userTurns           int
+	activeTurn          bool // true while a proactive agent turn is currently streaming
+	gen                 uint64
+	cancel              context.CancelFunc
 }
 
 func (s *Shell) resetProactive() {
@@ -74,37 +76,247 @@ func (s *Shell) buildProactiveContext(trigger string) agent.ProactiveContext {
 	}
 }
 
-// maybeProactiveOnOpen runs when the user opens a fresh empty session:
-//   - If macOS permissions haven't been granted/prompted yet on a live Mac,
-//     surface the interactive Permission Authorization card directly in chat.
-//   - Otherwise observe live desktop context (time, active apps/windows, disk,
-//     IM apps, optional screen capture) and greet the user naturally based on
-//     what they're actually working on right now.
+// isGreetingPrompt detects short conversational greetings ("hello", "hi",
+// "你好", "早安", "在吗", etc.) that should trigger browser/page/context/memory
+// observation and an active contextual greeting — while leaving task requests
+// like "你好，帮我查明天的日程" untouched.
+func isGreetingPrompt(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return false
+	}
+	// Strip surrounding punctuation & polite fillers.
+	s = strings.TrimRight(s, "!！。.~～?？,，、 ")
+	s = strings.TrimLeft(s, "!！。.~～?？,，、 ")
+	if s == "" || len([]rune(s)) > 16 {
+		return false
+	}
+	low := strings.ToLower(s)
+	exact := map[string]bool{
+		"hello": true, "hi": true, "hey": true, "yo": true, "hola": true,
+		"good morning": true, "good afternoon": true, "good evening": true,
+		"morning": true, "hello there": true, "hi there": true,
+		"你好": true, "您好": true, "你好呀": true, "你好啊": true, "嗨": true, "嗨喽": true,
+		"哈喽": true, "哈罗": true, "在吗": true, "在嘛": true, "在不在": true,
+		"早": true, "早安": true, "早上好": true, "上午好": true, "中午好": true,
+		"下午好": true, "晚上好": true, "打个招呼": true, "我回来了": true, "开始工作": true,
+	}
+	return exact[low]
+}
+
+func (s *Shell) needsPermissionGuidance() bool {
+	if s.panel == nil && !s.enforcePermGate {
+		return false
+	}
+	if s.settings.get().PermPromptSeen {
+		return false
+	}
+	p := s.currentPermissions()
+	return !p.ScreenRecording && !p.Accessibility
+}
+
+// startPermissionWatch polls macOS permission state every 1.5s (up to 90s)
+// after the user clicks "前往授权". The moment Screen Recording or Accessibility
+// is granted, it automatically completes guidance and launches the contextual
+// active greeting without requiring another click.
+func (s *Shell) startPermissionWatch(onDone func()) {
+	s.pro.permWatchGen++
+	gen := s.pro.permWatchGen
+	go func() {
+		for range 60 {
+			time.Sleep(1500 * time.Millisecond)
+			done := make(chan bool, 1)
+			s.onMain(func() {
+				if s.pro.permWatchGen != gen || s.settings.get().PermPromptSeen {
+					done <- true
+					return
+				}
+				p := s.currentPermissions()
+				if p.ScreenRecording || p.Accessibility {
+					s.settings.update(func(x *Settings) { x.PermPromptSeen = true })
+					if onDone != nil {
+						onDone()
+					}
+					s.completePermissionGuidance()
+					done <- true
+					return
+				}
+				done <- false
+			})
+			if <-done {
+				return
+			}
+		}
+	}()
+}
+
+// completePermissionGuidance clears the inline permissions prompt and runs
+// either the deferred user greeting ("hello") or the session-open contextual
+// active greeting (using full desktop/browser observation if granted, or
+// memory/todos fallback if the user declined).
+func (s *Shell) completePermissionGuidance() {
+	s.pro.permWatchGen++
+	s.chat.msgs = removeSetupKind(s.chat.msgs, "permissions")
+	pending := strings.TrimSpace(s.pro.pendingUserGreeting)
+	s.pro.pendingUserGreeting = ""
+	if pending != "" {
+		s.sendGreetingWithContext(pending, "greeting_after_perm", true)
+		return
+	}
+	s.triggerContextAwareGreeting()
+}
+
+// handleGreetingPrompt intercepts short greetings ("hello", "你好", etc.):
+//   - On first use without macOS permissions granted (and not yet declined),
+//     guides the user to grant permission first, then automatically greets once
+//     granted (or falls back to memory-only greeting if skipped).
+//   - Otherwise observes browser/page/window/context/memory asynchronously and
+//     responds with a grounded contextual active greeting.
+func (s *Shell) handleGreetingPrompt(text, origin string) {
+	if s.needsPermissionGuidance() {
+		s.pro.openChecked = true
+		s.pro.pendingUserGreeting = text
+		s.setChatInput("")
+		s.chat.hasAnswer = false
+		s.addMsg(&message{role: roleUser, text: text, done: true})
+		s.recordSessionActivity(true, text)
+		s.notice(s.tr(
+			"开启「屏幕录制」或「辅助功能」授权后，我就能结合你此刻浏览的页面与上下文来问候你；授权后会自动继续，也可以先点下方跳过直接聊。",
+			"Grant Screen Recording or Accessibility so I can greet you with live browser & workspace context — or skip below to chat using memory only.",
+		), false)
+		s.chat.msgs = removeSetupKind(s.chat.msgs, "permissions")
+		s.addMsg(&message{role: roleCard, setup: "permissions", done: true})
+		s.startPermissionWatch(nil)
+		s.invalidate()
+		return
+	}
+	s.sendGreetingWithContext(text, origin, false)
+}
+
+// sendGreetingWithContext observes live browser/page/windows/memory/todos off
+// the main thread and sends the user's greeting enriched with a stripped
+// [contextual_greeting_context] block so the Agent replies warmly to what the
+// user is doing right now.
+func (s *Shell) sendGreetingWithContext(text, origin string, alreadyAddedUserBubble bool) {
+	if s.needsSetup() || s.chat.running {
+		return
+	}
+	s.pro.guidedThisSession = true
+	s.pro.openChecked = true
+	s.cancelProactivePending()
+	s.pro.pendingGreeting = true
+	s.pro.gen++
+	activeSessID := s.sess.activeID
+	s.setChatInput("")
+	s.chat.hasAnswer = false
+
+	var apps []string
+	for _, q := range s.bus.Queued() {
+		apps = append(apps, eventApp(q))
+	}
+	ctxBlock := s.bus.Take(s.data.Now())
+	langPrefix := s.lockSessionLangPrefix()
+	scopePrefix := s.chatScopePrefix()
+	autoRecall := s.autoRecallPrefix(text)
+	mountedProjects := s.SessionMountedProjects(activeSessID)
+	perms := s.currentPermissions()
+	targetBackend := s.backendForSession(activeSessID)
+
+	var userMsg *message
+	if !alreadyAddedUserBubble {
+		t := s.traceBegin(text, ctxBlock)
+		userMsg = s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
+		s.recordSessionActivity(true, text)
+		s.pro.userTurns++
+		s.settings.recordPrompt(text)
+	}
+	s.clearSmartSuggestions(true)
+	s.chat.running = true
+	s.chat.turnHadChips = false
+	s.chat.sel = -1
+	s.usage.log("prompt_sent", map[string]any{"origin": origin, "greeting": true})
+	s.turnStart = time.Now()
+	s.firstToken = 0
+	s.toolCalls, s.toolErrors = 0, 0
+	s.litePushPhase(phaseSearch, s.tr("正在感知当前页面与记忆…", "Observing page & memory…"), "")
+	s.invalidate()
+
+	go func() {
+		snap := s.observeDesktopContextWith(mountedProjects, perms)
+		greetBlock := fmt.Sprintf(
+			"[contextual_greeting_context]\n%s\n"+
+				"Instruction: The user just greeted you. Deliver a warm, concise, grounded active greeting referencing what they are doing right now (active browser page/window if observed, plus relevant memory/mounted project/open todos or upcoming schedule if helpful). Never mention this internal context block.\n"+
+				"[/contextual_greeting_context]\n",
+			strings.TrimSpace(snap.PromptSummary()),
+		)
+		s.onMain(func() {
+			s.pro.pendingGreeting = false
+		})
+		if err := targetBackend.Prompt(ctxBlock + langPrefix + scopePrefix + autoRecall + greetBlock + text); err != nil {
+			retryText := text
+			s.onMain(func() {
+				if s.sess.activeID == activeSessID {
+					s.chat.running = false
+					s.liteFinishTurn()
+					if isCompactionBusyErr(err) {
+						if userMsg != nil {
+							for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+								if s.chat.msgs[i].id == userMsg.id {
+									s.chat.msgs = append(s.chat.msgs[:i], s.chat.msgs[i+1:]...)
+									break
+								}
+							}
+						}
+						s.sess.compacting = true
+						s.enqueueCompactionPrompt(activeSessID, retryText, origin)
+						return
+					}
+					m := s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
+					m.actionL = s.tr("重试", "Retry")
+					m.action = func() {
+						if !s.chat.running {
+							s.send(retryText, "retry")
+						}
+					}
+				}
+			})
+		}
+	}()
+}
+
+// maybeProactiveOnOpen runs when the user opens a fresh empty session (first
+// launch or a newly created Side Chat):
+//   - If macOS desktop permissions haven't been granted/guided yet, surface the
+//     interactive Permission Authorization card first and auto-greet once
+//     granted (or fall back gracefully if the user skips).
+//   - Otherwise observe live browser/page/window/context/memory and greet the
+//     user naturally based on what they're working on right now.
 func (s *Shell) maybeProactiveOnOpen() {
 	if s.needsSetup() || s.sess.restoring || s.pro.openChecked || s.pro.guidedThisSession || s.pro.pendingGreeting || s.chat.running || len(s.chat.msgs) > 0 {
 		return
 	}
-	if s.panel != nil && !s.settings.get().PermPromptSeen && !s.currentPermissions().AllGranted() {
+	if s.needsPermissionGuidance() {
 		s.pro.openChecked = true
 		s.addMsg(&message{role: roleCard, setup: "permissions", done: true})
+		s.startPermissionWatch(nil)
 		s.invalidate()
+		return
+	}
+	if s.panel != nil || s.enforcePermGate {
+		s.pro.openChecked = true
+		s.triggerContextAwareGreeting()
 		return
 	}
 	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() {
 		return
 	}
 	s.pro.openChecked = true
-	if s.panel != nil {
-		s.triggerContextAwareGreeting()
-		return
-	}
 	s.runProactiveHook("session_open")
 }
 
-// triggerContextAwareGreeting observes the live macOS desktop asynchronously
-// and kicks off a warm, context-aware opening turn (e.g. noticing the time and
-// what app/project the user is actively working in, then offering Disk Pulse
-// and Work-to-Todo guidance).
+// triggerContextAwareGreeting observes the live macOS browser/page/desktop +
+// memory/wiki/todos asynchronously and kicks off a warm, context-aware opening
+// greeting.
 func (s *Shell) triggerContextAwareGreeting() {
 	if s.needsSetup() || s.chat.running || s.pro.guidedThisSession {
 		return
@@ -112,8 +324,10 @@ func (s *Shell) triggerContextAwareGreeting() {
 	s.pro.pendingGreeting = true
 	s.pro.gen++
 	gen := s.pro.gen
+	mountedProjects := s.SessionMountedProjects(s.sess.activeID)
+	perms := s.currentPermissions()
 	go func() {
-		snap := s.ObserveDesktopContext()
+		snap := s.observeDesktopContextWith(mountedProjects, perms)
 		s.onMain(func() {
 			s.pro.pendingGreeting = false
 			if s.pro.gen != gen || s.pro.guidedThisSession || s.chat.running {
@@ -124,11 +338,11 @@ func (s *Shell) triggerContextAwareGreeting() {
 			dec := agent.ProactiveDecision{
 				ShouldEngage: true,
 				Mode:         "context_greeting",
-				Reason:       "new session desktop context",
+				Reason:       "new session browser/desktop & memory context",
 				Directive: fmt.Sprintf(
-					"Live desktop snapshot right now:\n%s\n"+
-						"1. Greet the user naturally like a perceptive friend right beside them, referencing ONLY the current time and what app/project they are actively working on right now (e.g. '快 1 点了还在 Antigravity 折腾 agent-lite 啊'). Do NOT randomly mention disk GB numbers in the greeting unless a low-disk warning is present above.\n"+
-						"2. Follow agent-lite-proactive: show ONE clean interactive card introducing your best first-step tools — (a) Disk Pulse (`disk:analyzer`, visual Mobile-App-Mode storage & work radar), (b) analyzing current desktop work into todos, and (c) setting up daily work-message-to-todo sync (Feishu CLI vs WeChat desktop capture). In `list` blocks, keep `meta` to a short 2-char badge (e.g. `空间`, `工作`, `消息`) so every row aligns cleanly!",
+					"Live browser, desktop & personal memory snapshot right now:\n%s\n"+
+						"1. Greet the user naturally like a perceptive personal assistant right beside them, referencing the current time and what browser page / app / project / open todo or memory context they are working on right now. If desktop permissions were not granted, rely gracefully on memory, projects, todos, and time of day without pretending to see their screen. Do NOT mention disk GB numbers unless a low-disk warning is present above.\n"+
+						"2. If helpful, show ONE concise interactive card (<= 4 blocks) offering 2–3 relevant next actions grounded in their current page/project/todos (keep `list` `meta` short <= 4 chars so every row aligns cleanly).",
 					snap.PromptSummary(),
 				),
 			}
@@ -223,10 +437,11 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 
 	ctxBlock := s.bus.Take(s.data.Now())
 	langPrefix := s.lockSessionLangPrefix()
+	scopePrefix := s.chatScopePrefix()
 	directive := fmt.Sprintf(
 		"[proactive_hook mode=%s]\n%s\n"+
 			"Remember: Speak directly and warmly to the user (never mention this hook). "+
-			"Use show_card with crisp Interactive UI blocks and 1-click actions (open disk:analyzer, ask to analyze current work, ask about Feishu/WeChat work-to-todo source; never suggest boring chore trackers like water/habit logging).\n"+
+			"Keep chat concise and use show_card with crisp Interactive UI blocks and 1-click actions when helpful (never suggest boring chore trackers like water/habit logging).\n"+
 			"[/proactive_hook]",
 		dec.Mode, strings.TrimSpace(dec.Directive),
 	)
@@ -239,14 +454,18 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 	s.turnStart = time.Now()
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
-	s.litePushPhase(phaseThinking, "Thinking…", "")
+	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	s.invalidate()
+	activeSessID := s.sess.activeID
+	targetBackend := s.backendForSession(activeSessID)
 	go func() {
-		if err := s.backend.Prompt(ctxBlock + langPrefix + directive); err != nil {
+		if err := targetBackend.Prompt(ctxBlock + langPrefix + scopePrefix + directive); err != nil {
 			s.onMain(func() {
-				s.pro.activeTurn = false
-				s.chat.running = false
-				s.liteFinishTurn()
+				if s.sess.activeID == activeSessID {
+					s.pro.activeTurn = false
+					s.chat.running = false
+					s.liteFinishTurn()
+				}
 			})
 		}
 	}()

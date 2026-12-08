@@ -405,7 +405,7 @@ func (s *Shell) boardView() {
 			}
 
 			ui.Box().Key("bwrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
-				shell := ui.Column().Key("board").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(24), style.Background(theme.Paper), style.Overflow(style.ClipY), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 36, Spread: -12, Color: style.RGBA(0, 0, 0, 0.38)}))
+				shell := ui.Column().Key("board").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(24), style.Background(theme.Paper), style.Overflow(style.Clip), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: -6, Color: style.RGBA(0, 0, 0, 0.16)}))
 				shell.Children(func() {
 					// Clean V6 M3 Expressive board header row with Lucide Clover badge + Split back + Close ×.
 					headerIcon := s.appIcon("builtin:apps")

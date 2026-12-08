@@ -183,6 +183,26 @@ func (s *Shell) send(text, origin string) {
 		s.notice("Finish setup first: the agent needs an API key and Pi.", true)
 		return
 	}
+	if s.sess.compacting {
+		s.setChatInput("")
+		s.chat.hasAnswer = false
+		s.enqueueCompactionPrompt(s.sess.activeID, text, origin)
+		return
+	}
+	if origin != "retry" && isGreetingPrompt(text) {
+		s.handleGreetingPrompt(text, origin)
+		return
+	}
+	// If user bypassed the inline permission card with a normal task, stop nagging.
+	if s.pro.pendingUserGreeting != "" || len(s.chat.msgs) > 0 {
+		before := len(s.chat.msgs)
+		s.chat.msgs = removeSetupKind(s.chat.msgs, "permissions")
+		if len(s.chat.msgs) != before {
+			s.pro.permWatchGen++
+			s.pro.pendingUserGreeting = ""
+			s.settings.update(func(x *Settings) { x.PermPromptSeen = true })
+		}
+	}
 	var apps []string
 	for _, q := range s.bus.Queued() {
 		apps = append(apps, eventApp(q))
@@ -192,7 +212,7 @@ func (s *Shell) send(text, origin string) {
 	scopePrefix := s.chatScopePrefix()
 	autoRecall := s.autoRecallPrefix(text)
 	t := s.traceBegin(text, ctx)
-	s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
+	userMsg := s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
 	s.recordSessionActivity(true, text)
 	s.pro.userTurns++
 	s.cancelProactivePending()
@@ -218,6 +238,18 @@ func (s *Shell) send(text, origin string) {
 				if s.sess.activeID == activeSessID {
 					s.chat.running = false
 					s.liteFinishTurn()
+					if isCompactionBusyErr(err) {
+						// Roll back the optimistic user bubble so auto-flush doesn't duplicate it.
+						for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+							if s.chat.msgs[i].id == userMsg.id {
+								s.chat.msgs = append(s.chat.msgs[:i], s.chat.msgs[i+1:]...)
+								break
+							}
+						}
+						s.sess.compacting = true
+						s.enqueueCompactionPrompt(activeSessID, retryText, origin)
+						return
+					}
 					m := s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
 					m.actionL = s.tr("重试", "Retry")
 					m.action = func() {
@@ -395,7 +427,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		tier, _ := s.settleTurnMessages(turnID, wasBGWakeup || wasProactive)
 		if !e.Aborted {
-			if last := s.lastAgentMsg(); last != nil && strings.TrimSpace(last.text) != "" {
+			if last := s.lastCompletedAgentMsg(turnID); last != nil && strings.TrimSpace(last.text) != "" {
 				s.recordSessionActivity(false, last.text)
 			}
 		}
@@ -427,6 +459,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if !wasProactive && !wasBGWakeup && !e.Aborted {
 			s.maybeProactiveAfterTurn()
 			s.maybeCompactMainSession()
+		}
+		if len(s.sess.compactionQueue) > 0 && !s.sess.compacting {
+			s.flushCompactionQueue()
 		}
 	}
 	s.invalidate()
@@ -509,6 +544,8 @@ func stepDoneLabel(tool string) string {
 		return "Updated workspace memory"
 	case strings.Contains(t, "plugin_create") || strings.Contains(t, "create_l2_app"):
 		return "Built custom app"
+	case strings.Contains(t, "plugin_uninstall"):
+		return "Uninstalled custom app"
 	case strings.HasPrefix(t, "todo_list"):
 		return "Checked todos"
 	case strings.HasPrefix(t, "todo_"):
@@ -574,6 +611,26 @@ func (s *Shell) lastAgentMsg() *message {
 		if m := s.chat.msgs[n-1]; m.role == roleAgent && !m.done {
 			return m
 		}
+	}
+	return nil
+}
+
+// lastCompletedAgentMsg returns the final non-empty assistant bubble from the
+// just-finished turn (after m.done has been flipped to true) so TurnDone
+// reliably indexes assistant replies into state.db and feeds auto-dreaming.
+func (s *Shell) lastCompletedAgentMsg(turnID int) *message {
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		m := s.chat.msgs[i]
+		if m.role != roleAgent || strings.TrimSpace(m.text) == "" {
+			continue
+		}
+		if turnID > 0 && m.turn > 0 && m.turn != turnID {
+			if m.turn < turnID {
+				break
+			}
+			continue
+		}
+		return m
 	}
 	return nil
 }
@@ -794,6 +851,15 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 func (s *Shell) showCard(c card.Card) {
 	cc := c
 	s.addMsg(&message{role: roleCard, card: &cc, done: true})
+	// Persist substantive standalone Interactive UI cards into the unified
+	// Artifacts library (excluding Undo-only operational receipts & confirm/setup).
+	if cc.CanPin() && s.data != nil && s.data.Artifacts != nil {
+		var projID string
+		if mounts := s.SessionMountedProjects(s.sess.activeID); len(mounts) > 0 {
+			projID = mounts[0]
+		}
+		_, _ = s.data.Artifacts.RecordCard(cc, s.sess.activeID, projID)
+	}
 	// Every Artifact card (CanPin() == true; excludes Undo-only acks and confirm/setup)
 	// pops out onto the desktop by default, leaving a compact Artifact stub in Chat
 	// so the conversation stream stays spacious and uncramped.

@@ -398,6 +398,9 @@ func (s *Server) addAppTools() {
 
 // confirm blocks on the user's answer, up to ConfirmTimeout.
 func (s *Server) confirm(ctx context.Context, req ConfirmRequest) bool {
+	if s.UI == nil {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, ConfirmTimeout)
 	defer cancel()
 	return s.UI.Confirm(ctx, req)

@@ -123,7 +123,7 @@ func TestBGStatusStripAndTasksCard(t *testing.T) {
 	// 2. builtin:tasks card renders running + completed tasks, supports Open report and Cancel.
 	ft := ui.NewTester(f.view, 368, 490)
 	settle(ft)
-	for _, want := range []string{"1 running · 1 finished", "Build Habit Tracker App", "Q4 Competitor Audit", "Open report", "Cancel"} {
+	for _, want := range []string{"1 运行中 · 1 已完成", "Build Habit Tracker App", "Q4 Competitor Audit", "Open report", "Cancel"} {
 		if !ft.HasText(want) {
 			t.Errorf("builtin:tasks missing %q; texts=%q", want, ft.Texts())
 		}

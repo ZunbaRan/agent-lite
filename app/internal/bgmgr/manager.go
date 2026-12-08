@@ -58,6 +58,8 @@ type Checkpoint struct {
 	SuspendReason       string           `json:"suspend_reason,omitempty"` // "approval" | "missing_material" | "stall" | "tool_errors"
 	HumanResponse       string           `json:"human_response,omitempty"`
 	LastTool            string           `json:"last_tool,omitempty"`
+	LastStepSig         string           `json:"last_step_sig,omitempty"`
+	RepeatedSteps       int              `json:"repeated_steps,omitempty"`
 	ToolCalls           int              `json:"tool_calls"`
 	ConsecutiveErrors   int              `json:"consecutive_errors"`
 	LastProgressAt      time.Time        `json:"last_progress_at"`
@@ -70,6 +72,7 @@ type Checkpoint struct {
 type WatchdogConfig struct {
 	StallTimeout       time.Duration // default 2m
 	MaxConsecutiveErrs int           // default 3
+	MaxRepeatedSteps   int           // default 4 (same tool+args spin-loop)
 }
 
 // WatchdogAlert is emitted when the pure-code watchdog trips on a running task.
@@ -77,7 +80,7 @@ type WatchdogAlert struct {
 	TaskID          string
 	OriginSessionID string
 	Title           string
-	Reason          string // "stall" | "tool_errors"
+	Reason          string // "stall" | "tool_errors" | "spin_loop"
 	Detail          string
 }
 
@@ -103,6 +106,9 @@ func Open(dir string, cfg WatchdogConfig) (*Store, error) {
 	}
 	if cfg.MaxConsecutiveErrs <= 0 {
 		cfg.MaxConsecutiveErrs = 3
+	}
+	if cfg.MaxRepeatedSteps <= 0 {
+		cfg.MaxRepeatedSteps = 4
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -191,6 +197,12 @@ func (s *Store) Register(cp Checkpoint) error {
 
 // RecordProgress updates pure-code passive telemetry (0 LLM calls).
 func (s *Store) RecordProgress(taskID, activeTool string, toolCalls int, isError bool) {
+	s.RecordProgressWithSig(taskID, activeTool, "", toolCalls, isError)
+}
+
+// RecordProgressWithSig extends RecordProgress with an optional step signature
+// (e.g. tool+args hash) so the unified loop detects same-parameter spin loops.
+func (s *Store) RecordProgressWithSig(taskID, activeTool, stepSig string, toolCalls int, isError bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp, ok := s.items[taskID]
@@ -198,16 +210,30 @@ func (s *Store) RecordProgress(taskID, activeTool string, toolCalls int, isError
 		return
 	}
 	now := s.now()
-	if toolCalls > cp.ToolCalls || (activeTool != "" && activeTool != cp.LastTool) {
+	newCall := toolCalls > cp.ToolCalls
+	if newCall || (activeTool != "" && activeTool != cp.LastTool) {
 		cp.LastProgressAt = now
 	}
-	cp.LastTool = activeTool
-	if toolCalls > cp.ToolCalls {
+	if newCall {
+		if stepSig != "" {
+			if stepSig == cp.LastStepSig {
+				cp.RepeatedSteps++
+			} else {
+				cp.LastStepSig = stepSig
+				cp.RepeatedSteps = 1
+			}
+		} else if activeTool != "" && activeTool == cp.LastTool {
+			// Without explicit args sig, don't false-positive on normal multi-read calls; reset.
+			cp.RepeatedSteps = 0
+		} else {
+			cp.RepeatedSteps = 0
+		}
 		cp.ToolCalls = toolCalls
 	}
+	cp.LastTool = activeTool
 	if isError {
 		cp.ConsecutiveErrors++
-	} else if activeTool != "" {
+	} else if newCall {
 		cp.ConsecutiveErrors = 0
 	}
 	cp.UpdatedAt = now
@@ -296,6 +322,22 @@ func (s *Store) CheckWatchdog() []WatchdogAlert {
 				OriginSessionID: cp.OriginSessionID,
 				Title:           cp.Title,
 				Reason:          "tool_errors",
+				Detail:          detail,
+			})
+			changed = true
+			continue
+		}
+		if s.watchdog.MaxRepeatedSteps > 0 && cp.RepeatedSteps >= s.watchdog.MaxRepeatedSteps {
+			detail := fmt.Sprintf("repeated identical step %d times (tool: %s)", cp.RepeatedSteps, cp.LastTool)
+			cp.Status = StatusSuspendedWaitingHuman
+			cp.SuspendReason = "spin_loop"
+			cp.PendingQuestion = "Background worker appears stuck in a loop: " + detail + ". Steer with new instructions or cancel?"
+			cp.UpdatedAt = now
+			alerts = append(alerts, WatchdogAlert{
+				TaskID:          cp.TaskID,
+				OriginSessionID: cp.OriginSessionID,
+				Title:           cp.Title,
+				Reason:          "spin_loop",
 				Detail:          detail,
 			})
 			changed = true
@@ -402,4 +444,17 @@ func FormatHandoff(h HandoffPacket) string {
 		fmt.Fprintf(&sb, "4. Proposed updates: %s\n", strings.Join(h.ProposedUpdates, "; "))
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+// FormatAnomalyWakeup formats an anomaly alert from the unified progress+watchdog
+// loop to wake up the originating session's main agent thread (PRD MON-03).
+func FormatAnomalyWakeup(a WatchdogAlert, cp Checkpoint) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[Background Task %s ANOMALY | origin:%s | reason:%s] %s\n", a.TaskID, a.OriginSessionID, a.Reason, a.Title)
+	fmt.Fprintf(&sb, "Detail: %s\n", a.Detail)
+	if cp.ArtifactPath != "" {
+		fmt.Fprintf(&sb, "Partial draft on disk: %s\n", cp.ArtifactPath)
+	}
+	sb.WriteString("Action: This background worker has been checkpoint-suspended. Decide whether to (a) call bg_task_steer to redirect it if you can self-recover, or (b) present a crisp decision card to the user (resume / redirect / cancel) following NO_REPLY / [AMBIENT] / push discipline.")
+	return sb.String()
 }

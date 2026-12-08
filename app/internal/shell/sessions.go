@@ -53,16 +53,24 @@ type cachedChatState struct {
 	mountedSig  string
 }
 
+type queuedPrompt struct {
+	sessID string
+	text   string
+	origin string
+}
+
 type sessionsState struct {
-	activeID       string
-	records        []SessionRecord
-	cache          map[string]*cachedChatState
-	scopeSent      bool      // whether [chat_scope: ...] has been sent in the active session
-	mountedSig     string    // signature of mounted projects sent to active session (triggers tail refresh on change)
-	restoring      bool      // true while RestoreMainSession is hydrating persisted JSONL history
-	postCompaction bool      // true right after compaction: inject fresh L0 INDEX digest on next turn
-	compacting     bool      // guards concurrent proactive sweet-spot compaction
-	lastCompactAt  time.Time // cooldown for proactive sweet-spot compaction
+	activeID        string
+	records         []SessionRecord
+	cache           map[string]*cachedChatState
+	scopeSent       bool           // whether [chat_scope: ...] has been sent in the active session
+	mountedSig      string         // signature of mounted projects sent to active session (triggers tail refresh on change)
+	restoring       bool           // true while RestoreMainSession is hydrating persisted JSONL history
+	postCompaction  bool           // true right after compaction: inject fresh L0 INDEX digest on next turn
+	compacting      bool           // guards concurrent proactive sweet-spot compaction
+	lastCompactAt   time.Time      // cooldown for proactive sweet-spot compaction
+	compactionQueue []queuedPrompt // prompts buffered while compaction is in progress; auto-flushed when ready
+	compactFlushGen uint64
 }
 
 func (s *Shell) initSessions() {
@@ -152,7 +160,85 @@ func (s *Shell) MarkPostCompaction() {
 		s.sess.postCompaction = true
 		s.sess.compacting = false
 		s.sess.lastCompactAt = s.data.Now()
+		s.flushCompactionQueue()
 	})
+}
+
+func isCompactionBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "compaction is in progress") ||
+		strings.Contains(low, "compaction in progress")
+}
+
+// enqueueCompactionPrompt buffers a user message sent while context compaction
+// is running, displays a calm localized status notice instead of a raw error,
+// and schedules an automatic flush as soon as compaction completes.
+func (s *Shell) enqueueCompactionPrompt(sessID, text, origin string) {
+	if sessID == "" {
+		sessID = s.sess.activeID
+		if sessID == "" {
+			sessID = mainSessionID
+		}
+	}
+	wasEmpty := len(s.sess.compactionQueue) == 0
+	s.sess.compactionQueue = append(s.sess.compactionQueue, queuedPrompt{
+		sessID: sessID,
+		text:   text,
+		origin: origin,
+	})
+	if wasEmpty {
+		s.notice(s.tr("正在整理上下文，完成后自动发送…", "Organizing context — your message will send automatically once ready…"), false)
+	}
+	s.scheduleCompactionQueueRetry()
+	s.invalidate()
+}
+
+// scheduleCompactionQueueRetry runs a gentle background backoff (up to 30s) in
+// case compaction was initiated internally by pi-go without setting s.sess.compacting.
+func (s *Shell) scheduleCompactionQueueRetry() {
+	s.sess.compactFlushGen++
+	gen := s.sess.compactFlushGen
+	go func() {
+		for attempt := 0; attempt < 20; attempt++ {
+			time.Sleep(1500 * time.Millisecond)
+			done := make(chan bool, 1)
+			s.onMain(func() {
+				if s.sess.compactFlushGen != gen || len(s.sess.compactionQueue) == 0 {
+					done <- true
+					return
+				}
+				if s.chat.running {
+					done <- false
+					return
+				}
+				// Clear compacting flag and try flushing the head item; if pi-go
+				// is still compacting, send() will re-enqueue it seamlessly.
+				s.sess.compacting = false
+				s.flushCompactionQueue()
+				done <- len(s.sess.compactionQueue) == 0
+			})
+			if <-done {
+				return
+			}
+		}
+	}()
+}
+
+// flushCompactionQueue pops and dispatches the next buffered prompt once
+// compaction finishes and the active session is idle.
+func (s *Shell) flushCompactionQueue() {
+	if s.sess.compacting || s.chat.running || len(s.sess.compactionQueue) == 0 {
+		return
+	}
+	next := s.sess.compactionQueue[0]
+	s.sess.compactionQueue = s.sess.compactionQueue[1:]
+	if next.sessID != "" && next.sessID != s.sess.activeID {
+		s.switchSession(next.sessID)
+	}
+	s.send(next.text, next.origin)
 }
 
 // maybeCompactMainSession triggers proactive sweet-spot compaction on Main Chat
@@ -185,6 +271,7 @@ func (s *Shell) maybeCompactMainSession() {
 			if err == nil {
 				s.sess.postCompaction = true
 			}
+			s.flushCompactionQueue()
 		})
 	}()
 }
@@ -356,6 +443,19 @@ func (s *Shell) chatScopePrefix() string {
 			}
 			sessDir, _ := s.mem.SessionDir(sessID)
 			fmt.Fprintf(&sb, "session_id: %s | kind: %s | session_dir: %s\n", sessID, kind, sessDir)
+			sb.WriteString("dir_model: 1:N decoupled — session_dir owns this chat's temp drafts/artifacts; projects/<id>/ are separate directories. Unmounting/archiving/revoking a project never interrupts this session.\n")
+			if rulesBlock, _ := s.mem.RenderActiveRulesBlock(); rulesBlock != "" {
+				sb.WriteString("[active_rules]\n")
+				sb.WriteString(rulesBlock)
+				sb.WriteString("\n[/active_rules]\n")
+			}
+			if s.connStore != nil {
+				if connSum := s.connStore.ActiveSummaryForPrompt(); connSum != "" {
+					sb.WriteString("[connected_connectors]\n")
+					sb.WriteString(connSum)
+					sb.WriteString("\n[/connected_connectors]\n")
+				}
+			}
 			if kind == "side" && len(mounts) == 0 {
 				sb.WriteString("rule: unbound side chat — keep drafts in session_dir only; do NOT precipitate into any Project unless mounted.\n")
 			}
@@ -566,6 +666,9 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	}
 	s.focusInput = true
 	s.invalidate()
+	if s.panel != nil || s.enforcePermGate {
+		s.maybeProactiveOnOpen()
+	}
 }
 
 // switchSession switches the active chat panel to the permanent Main Chat or

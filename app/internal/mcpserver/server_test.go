@@ -118,7 +118,7 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	want := "show_chips open_fragment update_fragment close_fragment show_card bg_task_read skill_read memory web_search catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_records"
+	want := "show_chips open_fragment update_fragment close_fragment show_card bg_task_read skill_read memory web_search catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_uninstall plugin_records"
 	for _, w := range strings.Fields(want) {
 		if !strings.Contains(" "+strings.Join(names, " ")+" ", " "+w+" ") {
 			t.Errorf("missing tool %s", w)

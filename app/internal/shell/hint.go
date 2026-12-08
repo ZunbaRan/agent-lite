@@ -24,16 +24,29 @@ type hintState struct {
 const hintH = 40 + 2*hintPad
 const hintPad = 18
 
+func estimateHintPillWidth(text string) int {
+	w := 76.0 // mark + gaps + pill horizontal padding
+	for _, r := range text {
+		if r > 0x7f {
+			w += 13.5
+		} else {
+			w += 7.5
+		}
+	}
+	return clamp(int(w+0.5), 220, 620)
+}
+
 func (s *Shell) showHint(text string) {
 	s.hint.text, s.hint.n = text, s.hint.n+1
 	s.hint.until = time.Now().Add(2800 * time.Millisecond)
+	s.hint.w = estimateHintPillWidth(text)
 	if s.panel == nil {
 		return
 	}
 	if s.hintW == nil {
 		s.hintW = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Agent Lite Hint", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, DisableResize: true, Width: 420, Height: hintH, Content: ui.View(s.hintView),
+			DisableShadow: true, DisableResize: true, Width: s.hint.w + 2*hintPad, Height: hintH, Content: ui.View(s.hintView),
 		})
 		s.hintW.SetIgnoreMouseEvents(true)
 	}

@@ -45,13 +45,16 @@ type Shell struct {
 	sessionDir string
 	mcpStore   *sysmgr.MCPStore
 	skStore    *sysmgr.SkillStore
+	connStore  *sysmgr.ConnectorStore
 	plugins    *plugin.Registry
 	pb         *pbhost.Host
 
-	chat      chat
-	frags     fragments
-	pulse     pulseState
-	testPerms macos.PermissionStatus
+	chat             chat
+	frags            fragments
+	pulse            pulseState
+	testPerms        macos.PermissionStatus
+	enforcePermGate  bool
+	observeContextFn func() DesktopContextSnapshot
 
 	panel *mygo.Window
 	ball  *mygo.Window
@@ -366,8 +369,10 @@ func New(o Options) (*Shell, error) {
 			autoWiki.SetClock(o.Data.Now)
 		}
 	}
+	mcpSt := sysmgr.NewMCPStore(agentDir)
+	skSt := sysmgr.NewSkillStore(agentDir)
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, distiller: o.Distiller, dir: o.Dir, sessionDir: o.SessionDir, settings: st,
-		mcpStore: sysmgr.NewMCPStore(agentDir), skStore: sysmgr.NewSkillStore(agentDir),
+		mcpStore: mcpSt, skStore: skSt, connStore: sysmgr.NewConnectorStore(agentDir, mcpSt, skSt),
 		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, backendFactory: o.BackendFactory,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{},
@@ -389,6 +394,9 @@ func New(o Options) (*Shell, error) {
 	return s, nil
 }
 
+// ConnectorStore returns the independent Just-in-Time Connector store.
+func (s *Shell) ConnectorStore() *sysmgr.ConnectorStore { return s.connStore }
+
 // Settings returns a copy of the settings.
 func (s *Shell) Settings() Settings { return s.settings.get() }
 
@@ -405,12 +413,52 @@ func (s *Shell) SettingsPath() string {
 	return s.settings.path
 }
 
-// ReloadPlugins rescans external L2 plugins on the main thread and refreshes UI.
+// ReloadPlugins rescans external L2 plugins on the main thread, closes any
+// open desktop windows belonging to uninstalled plugins, and refreshes UI.
 func (s *Shell) ReloadPlugins() {
 	s.onMain(func() {
 		if s.plugins != nil {
 			s.plugins.Reload()
 		}
+		// Close any open desktop fragment whose external plugin was uninstalled.
+		var stale []*fragment
+		for _, f := range s.frags.open {
+			if f == nil || f.pinnedCard != nil || strings.HasPrefix(f.id, "builtin:") || plugin.IsBuiltin(f.id) {
+				continue
+			}
+			if s.plugins != nil {
+				if _, ok := s.plugins.ByView(f.id); !ok {
+					stale = append(stale, f)
+				}
+			}
+		}
+		for _, f := range stale {
+			s.closeFragment(f, "uninstall")
+		}
+		if s.board.activeID != "" && s.blueprintByID(s.board.activeID) == nil {
+			s.CloseBoard()
+		}
+		if s.plugins != nil && s.settings != nil {
+			s.settings.update(func(x *Settings) {
+				if len(x.DisabledApps) == 0 {
+					return
+				}
+				var kept []string
+				for _, id := range x.DisabledApps {
+					if plugin.IsBuiltin(id) {
+						kept = append(kept, id)
+						continue
+					}
+					if _, ok := s.plugins.Get(id); ok {
+						kept = append(kept, id)
+					} else if _, ok := s.plugins.ByView(id); ok {
+						kept = append(kept, id)
+					}
+				}
+				x.DisabledApps = kept
+			})
+		}
+		s.rankChips()
 		s.invalidate()
 	})
 }

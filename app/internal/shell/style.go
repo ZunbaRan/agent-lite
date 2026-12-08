@@ -284,7 +284,7 @@ const mono = "ui-monospace, SF Mono, Menlo"
 
 // cardBox is the prototype's .card: white, a line ring and a soft shadow.
 func cardBox() ui.Element {
-	return ui.Column().Style(style.Padding(14), style.Gap(10), style.Radius(18), style.Background(theme.White), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: -14, Color: style.RGBA(0, 0, 0, 0.3)}))
+	return ui.Column().Style(style.Padding(14), style.Gap(10), style.Radius(18), style.Background(theme.White), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -4, Color: style.RGBA(0, 0, 0, 0.10)}))
 }
 
 // cardTitle is a card's display line (.card-title).

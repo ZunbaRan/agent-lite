@@ -26,6 +26,18 @@ func cardSize(id string) (int, int) {
 	switch id {
 	case "todo:list":
 		return 356, 460
+	case "calendar:view":
+		return 396, 570
+	case "calendar:gantt":
+		return 620, 490
+	case "builtin:ideas":
+		return 384, 500
+	case "builtin:rules":
+		return 404, 530
+	case "builtin:connectors":
+		return 404, 520
+	case "builtin:artifacts":
+		return 424, 540
 	case "builtin:catalog":
 		return 372, 540
 	case "note:list", "snippet:list":
@@ -59,6 +71,9 @@ func cardSize(id string) (int, int) {
 	}
 	if strings.HasPrefix(id, "pinned:") {
 		return 376, 460
+	}
+	if isSplashID(id) {
+		return 376, 536
 	}
 	return fragW, fragH
 }
@@ -96,17 +111,32 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 		if f.pinnedCard.Width > 0 {
 			w = clamp(f.pinnedCard.Width, 320, maxW)
 		} else {
-			// Give comparison tables generous breathing room so titles & columns don't truncate.
+			// Give comparison tables, tabs, and rich list/timeline cards generous width so text wraps cleanly.
+			want := w
 			for _, b := range f.pinnedCard.Blocks {
-				if b.Type == "compare" && b.Compare != nil {
-					want := 480
-					if len(b.Compare.Headers) >= 4 {
-						want = 560
+				switch b.Type {
+				case "compare":
+					if b.Compare != nil {
+						cw := 480
+						if len(b.Compare.Headers) >= 4 {
+							cw = 560
+						}
+						want = max(want, cw)
 					}
-					w = clamp(want, w, maxW)
-					break
+				case "tabs":
+					want = max(want, 520)
+				case "list":
+					for _, it := range b.Items {
+						if len([]rune(it.Title))+len([]rune(it.Meta)) > 40 {
+							want = max(want, 520)
+							break
+						}
+					}
+				case "timeline":
+					want = max(want, 480)
 				}
 			}
+			w = clamp(want, w, maxW)
 		}
 		if f.measuredH > 0 {
 			h = clamp(f.measuredH, 240, maxH)
@@ -116,10 +146,13 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 		return w, h
 	}
 
-	// L2 self-built apps: honor explicit view preferred_width (split PC modules)
-	// or wide Blueprint Board slot col_span (>= 7 of 12 cols).
+	// L2 self-built apps: honor explicit view preferred_width (split PC modules),
+	// poster splash dimensions, or wide Blueprint Board slot col_span (>= 7 of 12 cols).
 	if s.plugins != nil {
 		if p, ok := s.plugins.ByView(f.id); ok && !p.Builtin {
+			if p.Manifest.SplashView != "" && p.Manifest.SplashView == f.id {
+				return 376, min(536, maxH)
+			}
 			if p.ViewsPath != "" {
 				if spec, err := plugindsl.LoadViews(p.ViewsPath); err == nil {
 					if vw, ok := spec.View(f.id); ok && vw.PreferredWidth > 0 {
@@ -239,7 +272,7 @@ func (f *fragment) tone() theme.Tone {
 		return theme.ToneByName(f.pinnedCard.Tone)
 	}
 	switch f.id {
-	case "builtin:catalog", "builtin:settings", "builtin:skills", "builtin:tasks", "builtin:workspace":
+	case "builtin:catalog", "builtin:settings", "builtin:skills", "builtin:tasks", "builtin:workspace", "builtin:ideas", "builtin:rules", "builtin:connectors", "builtin:artifacts":
 		return theme.ToneFor("agent")
 	case "builtin:mcp":
 		return theme.Tone{Fill: theme.Blue, On: theme.PureWhite}
@@ -267,6 +300,9 @@ func (f *fragment) seed() theme.SeedPalette {
 	if f.pinnedCard != nil && f.pinnedCard.Tone != "" {
 		return theme.Seed(f.pinnedCard.Tone)
 	}
+	if isSplashID(f.id) {
+		return theme.Seed(f.s.splashSeed(f.id))
+	}
 	if f.id == "builtin:catalog" {
 		return theme.Seed(theme.SeedIris)
 	}
@@ -283,6 +319,16 @@ func (f *fragment) glyph() string {
 		return "☀"
 	case "todo:list":
 		return "✓"
+	case "calendar:view", "calendar:gantt":
+		return "▦"
+	case "builtin:ideas":
+		return "✦"
+	case "builtin:rules":
+		return "§"
+	case "builtin:connectors":
+		return "⛓"
+	case "builtin:artifacts":
+		return "◈"
 	case "note:list":
 		return "✎"
 	case "reminder:list":
@@ -314,6 +360,9 @@ func (f *fragment) glyph() string {
 // V6 Hero-only top-right organic corner wash (strictly limited to hero status
 // cards and active running timers).
 func (f *fragment) hasHeroWash() bool {
+	if f.isSplashCard() {
+		return true
+	}
 	if f.id == "today:brief" || f.id == "builtin:catalog" {
 		return true
 	}
@@ -445,7 +494,7 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 						return style.Of(
 							style.Background(theme.Paper),
 							style.BorderWidth(1.5), style.BorderColor(stackBorder),
-							style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 30, Spread: -12, Color: style.RGBA(0, 0, 0, 0.6)}),
+							style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
 						)
 					case grouped:
 						groupBorder := style.RGBA(255, 255, 255, 0.72)
@@ -455,13 +504,13 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 						return style.Of(
 							style.Background(theme.Paper),
 							style.BorderWidth(1.5), style.BorderColor(groupBorder),
-							style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 34, Spread: -12, Color: style.RGBA(0, 0, 0, 0.62)}),
+							style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
 						)
 					default:
 						return style.Of(
 							style.Background(theme.Paper),
 							style.BorderWidth(1), style.BorderColor(theme.Line),
-							style.Shadow(style.BoxShadow{X: 0, Y: 16, Blur: 30, Spread: -14, Color: style.RGBA(0, 0, 0, 0.55)}),
+							style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.14)}),
 						)
 					}
 				}),
@@ -641,6 +690,16 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				)
 			}).OnClick(func() {
 				s.AssembleBoardFocused(bp.ID, f.id)
+			})
+		}
+		if f.pinnedCard != nil {
+			cdCopy := f.pinnedCard
+			iconBtn("copy-card", s.tr("复制整张卡片内容", "Copy card content"), iconCopy, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
+				txt := formatCardPlainText(cdCopy)
+				if txt != "" {
+					s.copyText(txt)
+					s.toast(s.tr("已复制卡片内容", "Copied card content"))
+				}
 			})
 		}
 		iconBtn("close", s.tr("关闭 "+f.title(), "Close "+f.title()), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}).OnClick(func() {
@@ -892,7 +951,7 @@ func (f *fragment) toastView() {
 		cancel := c.After(d, func() { f.s.invalidate() })
 		ui.OnCleanup(cancel)
 	}
-	bar := ui.Row().Key(fmt.Sprint("toast", t.n)).Style(style.Position(style.Absolute), style.Left(12), style.Right(12), style.Bottom(12), style.Background(theme.Ink), style.Radius(14), style.Padding(7, 8, 7, 14), style.Gap(8), style.Align(style.Center), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 22, Spread: -10, Color: style.RGBA(0, 0, 0, 0.45)})).Role(ui.RoleStatus)
+	bar := ui.Row().Key(fmt.Sprint("toast", t.n)).Style(style.Position(style.Absolute), style.Left(12), style.Right(12), style.Bottom(12), style.Background(theme.Ink), style.Radius(14), style.Padding(7, 8, 7, 14), style.Gap(8), style.Align(style.Center), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.22)})).Role(ui.RoleStatus)
 	f.s.enter(bar, fmt.Sprint("f:", f.inst, ":toast:", t.n), poseDealIn, style.Transform{}, curve(curveSpring, 550))
 	bar.Children(func() {
 		ui.Text(t.msg).Style(style.FontSize(12), style.TextColor(theme.White), style.Grow(1))
@@ -938,6 +997,18 @@ func (f *fragment) body() {
 		f.catalog()
 	case "todo:list":
 		f.todos()
+	case "calendar:view":
+		f.calendarView()
+	case "calendar:gantt":
+		f.calendarGanttView()
+	case "builtin:ideas":
+		f.ideasCardView()
+	case "builtin:rules":
+		f.rulesCardView()
+	case "builtin:connectors":
+		f.connectorsCardView()
+	case "builtin:artifacts":
+		f.artifactsCardView()
 	case "note:list":
 		f.notes()
 	case "reminder:list":
@@ -977,6 +1048,10 @@ func (f *fragment) body() {
 	case "builtin:diff":
 		f.diffView()
 	default:
+		if isSplashID(f.id) {
+			f.splashCardView()
+			return
+		}
 		if f.pinnedCard != nil {
 			f.pinnedCardView()
 			return

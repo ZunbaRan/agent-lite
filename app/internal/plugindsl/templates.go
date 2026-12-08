@@ -22,7 +22,7 @@ func LedgerTemplate() Bundle {
 		Manifest: plugin.Manifest{
 			ID: "ledger", Name: "Quick Ledger", Description: "Personal expense tracker with category filters and live totals",
 			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "moss", Icon: "wallet",
-			PrimaryView: "ledger:main",
+			PrimaryView: "ledger:main", SplashView: "ledger:home",
 			Collections: []string{"ledger_entries"},
 			Capabilities: []plugin.CapabilityDef{
 				{ID: "ledger:main", Kind: "open", Label: "Quick Ledger", When: "the user wants to log or review expenses"},
@@ -74,6 +74,13 @@ func LedgerTemplate() Bundle {
 						{Label: "Average Ticket", Op: "avg", Field: "amount", Prefix: "¥", Tone: "warn"},
 					},
 				},
+				{
+					ID: "ledger:home", Title: "Quick Ledger", Template: "splash", Collection: "ledger_entries",
+					Kicker: "PERSONAL FINANCE", Headline: "每一笔花销，心里有数",
+					Subtitle: "轻量记账与分类汇总，点按进入完整账单。",
+					CTALabel: "打开记账本", TargetView: "ledger:main", ArtKind: "ring",
+					QuickLinks: []SplashLink{{Label: "消费概览", TargetView: "ledger:summary"}},
+				},
 			},
 		},
 		SkillMD: "# Quick Ledger\n\n- Open `ledger:main` whenever the user logs spending or asks about expenses.\n- Use `plugin_records` on collection `ledger_entries` to add or update items.",
@@ -92,7 +99,7 @@ func HabitsTemplate() Bundle {
 		Manifest: plugin.Manifest{
 			ID: "habits", Name: "Habit Check-in", Description: "Daily habit tracker with one-click check-ins and completion KPIs",
 			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "terracotta", Icon: "flame",
-			PrimaryView: "habits:main",
+			PrimaryView: "habits:main", SplashView: "habits:home",
 			Collections: []string{"habits"},
 			Capabilities: []plugin.CapabilityDef{
 				{ID: "habits:main", Kind: "open", Label: "Habit Check-in", When: "the user wants to track or check off daily habits"},
@@ -110,17 +117,25 @@ func HabitsTemplate() Bundle {
 			}},
 		},
 		Views: ViewsSpec{
-			Views: []ViewSpec{{
-				ID: "habits:main", Title: "Habit Check-in", Template: "master_detail",
-				Collection: "habits", TitleField: "title", SubtitleField: "note",
-				BadgeField: "cadence", CheckField: "done", FilterField: "cadence",
-				SummaryKPIs: []SummaryKPI{
-					{Label: "Done Today", Op: "count_true", Field: "done", Tone: "ok"},
-					{Label: "Total Habits", Op: "count", Tone: "neutral"},
+			Views: []ViewSpec{
+				{
+					ID: "habits:main", Title: "Habit Check-in", Template: "master_detail",
+					Collection: "habits", TitleField: "title", SubtitleField: "note",
+					BadgeField: "cadence", CheckField: "done", FilterField: "cadence",
+					SummaryKPIs: []SummaryKPI{
+						{Label: "Done Today", Op: "count_true", Field: "done", Tone: "ok"},
+						{Label: "Total Habits", Op: "count", Tone: "neutral"},
+					},
+					QuickAdd:     []QuickAddItem{{Field: "title", Placeholder: "New habit, e.g. Read 20 min"}},
+					DetailFields: []string{"title", "cadence", "done", "note"},
 				},
-				QuickAdd:     []QuickAddItem{{Field: "title", Placeholder: "New habit, e.g. Read 20 min"}},
-				DetailFields: []string{"title", "cadence", "done", "note"},
-			}},
+				{
+					ID: "habits:home", Title: "Habit Check-in", Template: "splash", Collection: "habits",
+					Kicker: "DAILY RHYTHM", Headline: "每天一点点，保持好节奏",
+					Subtitle: "轻点打卡，专注你真正在意的小习惯。",
+					CTALabel: "开始今日打卡", TargetView: "habits:main", ArtKind: "check",
+				},
+			},
 		},
 		SkillMD: "# Habit Check-in\n\n- Open `habits:main` when the user checks off or reviews daily habits.",
 		SeedRecords: map[string][]map[string]any{
@@ -138,7 +153,7 @@ func CRMTemplate() Bundle {
 		Manifest: plugin.Manifest{
 			ID: "crm", Name: "Deal Tracker", Description: "Lightweight CRM pipeline with stage filters and deal values",
 			Version: "1.0.0", Kind: plugin.KindL2, Category: plugin.CategoryCustom, Tone: "rose", Icon: "briefcase",
-			PrimaryView: "crm:main",
+			PrimaryView: "crm:main", SplashView: "crm:home",
 			Collections: []string{"crm_deals"},
 			Capabilities: []plugin.CapabilityDef{
 				{ID: "crm:main", Kind: "open", Label: "Deal Tracker", When: "the user wants to track leads, clients, or project deals"},
@@ -156,20 +171,28 @@ func CRMTemplate() Bundle {
 			}},
 		},
 		Views: ViewsSpec{
-			Views: []ViewSpec{{
-				ID: "crm:main", Title: "Deal Tracker", Template: "master_detail",
-				Collection: "crm_deals", TitleField: "name", SubtitleField: "next_step",
-				BadgeField: "stage", ValueField: "value", ValuePrefix: "$", FilterField: "stage",
-				SummaryKPIs: []SummaryKPI{
-					{Label: "Pipeline", Op: "sum", Field: "value", Prefix: "$", Suffix: "K", Tone: "ok"},
-					{Label: "Deals", Op: "count", Tone: "neutral"},
+			Views: []ViewSpec{
+				{
+					ID: "crm:main", Title: "Deal Tracker", Template: "master_detail",
+					Collection: "crm_deals", TitleField: "name", SubtitleField: "next_step",
+					BadgeField: "stage", ValueField: "value", ValuePrefix: "$", FilterField: "stage",
+					SummaryKPIs: []SummaryKPI{
+						{Label: "Pipeline", Op: "sum", Field: "value", Prefix: "$", Suffix: "K", Tone: "ok"},
+						{Label: "Deals", Op: "count", Tone: "neutral"},
+					},
+					QuickAdd: []QuickAddItem{
+						{Field: "name", Placeholder: "Account or project name"},
+						{Field: "value", Placeholder: "Value (K)"},
+					},
+					DetailFields: []string{"name", "stage", "value", "next_step"},
 				},
-				QuickAdd: []QuickAddItem{
-					{Field: "name", Placeholder: "Account or project name"},
-					{Field: "value", Placeholder: "Value (K)"},
+				{
+					ID: "crm:home", Title: "Deal Tracker", Template: "splash", Collection: "crm_deals",
+					Kicker: "PIPELINE", Headline: "关键商机，一步不漏",
+					Subtitle: "按阶段推进跟进事项，点击条目独立展开详情卡。",
+					CTALabel: "进入商机看板", TargetView: "crm:main", ArtKind: "deck",
 				},
-				DetailFields: []string{"name", "stage", "value", "next_step"},
-			}},
+			},
 		},
 		SkillMD: "# Deal Tracker\n\n- Open `crm:main` to review deals or update pipeline stages.",
 	}

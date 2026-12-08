@@ -34,15 +34,20 @@ func TestWiki_SessionSearch_ProjectSpace_Schedule_MCPTools(t *testing.T) {
 		Content: "试探方案：违约金比例定 15%。", CreatedAt: now,
 	})
 
-	srv := New(data, capability.New(), nil)
+	ui := &fakeUI{}
+	srv := New(data, capability.New(), ui)
 	srv.SetMemoryStore(mem)
 	srv.SetSessionDB(sdb)
 	var mounted []string
+	var unmountedAll []string
 	srv.SetProjectMounter(func(action, projectID string) ([]string, error) {
 		switch action {
 		case "mount":
 			mounted = append(mounted, projectID)
 		case "unmount":
+			mounted = nil
+		case "unmount_all":
+			unmountedAll = append(unmountedAll, projectID)
 			mounted = nil
 		}
 		return mounted, nil
@@ -86,15 +91,57 @@ func TestWiki_SessionSearch_ProjectSpace_Schedule_MCPTools(t *testing.T) {
 		t.Fatalf("unexpected session_search result: isErr=%v out=%s", isErr, out)
 	}
 
-	// 2. project_space create + add_source.
+	// 2. project_space create requires confirm; declining triggers 7-day cooldown & creates nothing.
+	ui.answer = func(ConfirmRequest) bool { return false }
+	out, isErr = call("project_space", map[string]any{"action": "create", "id": "denied-deal", "title": "Denied Deal", "kind": "deal"})
+	if isErr || !strings.Contains(out, "rejected by user") {
+		t.Fatalf("expected confirm rejection, got isErr=%v out=%s", isErr, out)
+	}
+	if _, err := mem.GetProject("denied-deal"); err == nil {
+		t.Fatalf("denied project must NOT be created on disk")
+	}
+	if cooling, _ := mem.IsProjectSuggestionCoolingDown("denied-deal"); !cooling {
+		t.Fatalf("expected 7-day cooldown recorded after rejection")
+	}
+
+	// Approving creates + mounts + supports Chapter 5 actions & write receipts.
+	ui.answer = func(ConfirmRequest) bool { return true }
 	out, isErr = call("project_space", map[string]any{"action": "create", "id": "alpha-deal", "title": "Alpha Deal", "kind": "deal"})
 	if isErr || !strings.Contains(out, "alpha-deal") {
 		t.Fatalf("project_space create failed: isErr=%v out=%s", isErr, out)
 	}
 	out, isErr = call("project_space", map[string]any{"action": "add_source", "id": "alpha-deal", "filename": "spa.md", "description": "Penalty is 10%."})
-	if isErr || !strings.Contains(out, "spa.md") {
+	if isErr || !strings.Contains(out, "已同步写入") || !strings.Contains(out, "spa.md") {
 		t.Fatalf("project_space add_source failed: isErr=%v out=%s", isErr, out)
 	}
+	out, isErr = call("project_space", map[string]any{"action": "set_rules", "id": "alpha-deal", "description": "Use Hong Kong law & Traditional Chinese."})
+	if isErr || !strings.Contains(out, "AGENTS.md") {
+		t.Fatalf("project_space set_rules failed: isErr=%v out=%s", isErr, out)
+	}
+	out, isErr = call("project_space", map[string]any{"action": "write_subpage", "id": "alpha-deal", "filename": "issues", "description": "- Cap at 20%"})
+	if isErr || !strings.Contains(out, "已同步写入") {
+		t.Fatalf("project_space write_subpage failed: isErr=%v out=%s", isErr, out)
+	}
+	out, isErr = call("project_space", map[string]any{"action": "append_note", "id": "alpha-deal", "description": "Counterparty agreed to 10%."})
+	if isErr || !strings.Contains(out, "notes.md") {
+		t.Fatalf("project_space append_note failed: isErr=%v out=%s", isErr, out)
+	}
+	out, isErr = call("project_space", map[string]any{"action": "read_notes", "id": "alpha-deal", "limit": 5})
+	if isErr || !strings.Contains(out, "Counterparty agreed") {
+		t.Fatalf("project_space read_notes failed: isErr=%v out=%s", isErr, out)
+	}
+
+	// Compliance purge requires confirm; declining keeps project intact.
+	ui.answer = func(ConfirmRequest) bool { return false }
+	out, isErr = call("project_space", map[string]any{"action": "purge", "id": "alpha-deal"})
+	if isErr || !strings.Contains(out, "rejected by user") {
+		t.Fatalf("expected purge confirm rejection, got isErr=%v out=%s", isErr, out)
+	}
+	if _, err := mem.GetProject("alpha-deal"); err != nil {
+		t.Fatalf("alpha-deal should still exist after rejected purge")
+	}
+	ui.answer = func(ConfirmRequest) bool { return true }
+	_ = unmountedAll
 
 	// 3. wiki_manage compile + index + read.
 	out, isErr = call("wiki_manage", map[string]any{"action": "compile", "target": "project:alpha-deal"})
@@ -142,5 +189,18 @@ func TestWiki_SessionSearch_ProjectSpace_Schedule_MCPTools(t *testing.T) {
 	if err != nil || !wres.IsError {
 		b, _ := json.Marshal(wres)
 		t.Fatalf("expected worker write blocked, got err=%v res=%s", err, string(b))
+	}
+
+	// 6. Approved compliance purge removes project and calls unmount_all without error.
+	ui.answer = func(ConfirmRequest) bool { return true }
+	out, isErr = call("project_space", map[string]any{"action": "purge", "id": "alpha-deal"})
+	if isErr || !strings.Contains(out, "合规清除完成") {
+		t.Fatalf("approved purge failed: isErr=%v out=%s", isErr, out)
+	}
+	if _, err := mem.GetProject("alpha-deal"); err == nil {
+		t.Fatalf("expected alpha-deal removed after approved purge")
+	}
+	if len(unmountedAll) == 0 || unmountedAll[0] != "alpha-deal" {
+		t.Fatalf("expected unmount_all called for alpha-deal, got %v", unmountedAll)
 	}
 }

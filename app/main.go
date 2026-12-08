@@ -384,12 +384,20 @@ func start() error {
 			if err := sh.UnmountProject("", projectID); err != nil {
 				return nil, err
 			}
+		case "unmount_all":
+			sh.UnmountProjectFromAllSessions(projectID)
 		}
 		return sh.SessionMountedProjects(""), nil
 	})
 	mcp.SetPluginRuntime(pluginsDir, pb, func() {
 		sh.ReloadPlugins()
 	})
+	mcp.SetIdeasScanner(sh.RunIdeasScanNow)
+	mcp.SetConnectorStore(sh.ConnectorStore())
+	mcp.SetArtifactCardOpener(sh.ReopenArtifactCard)
+	if data.Schedules != nil {
+		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
+	}
 	sh.Run()
 	if managed != nil && hasKey && piOK {
 		if err := managed.Start(); err != nil {

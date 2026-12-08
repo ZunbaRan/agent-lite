@@ -383,6 +383,45 @@ func (s *Shell) UnmountProject(sessionID, projectID string) error {
 	return fmt.Errorf("session %q not found", sessionID)
 }
 
+// UnmountProjectFromAllSessions detaches projectID from Main Chat and every
+// Side Chat WITHOUT interrupting, aborting, or closing any active session
+// (PRD 5.4 & 5.5: Session ∥ Project 1:N decoupled directory model).
+// Returns the IDs of sessions from which projectID was detached.
+func (s *Shell) UnmountProjectFromAllSessions(projectID string) []string {
+	slug := memory.SanitizeSlug(projectID)
+	if slug == "" {
+		return nil
+	}
+	var affected []string
+	for i := range s.sess.records {
+		rec := &s.sess.records[i]
+		cur := normalizedMounts(rec)
+		if !slices.Contains(cur, slug) {
+			continue
+		}
+		var next []string
+		for _, p := range cur {
+			if p != slug {
+				next = append(next, p)
+			}
+		}
+		rec.MountedProjects = next
+		if memory.SanitizeSlug(rec.Project) == slug {
+			if len(next) > 0 {
+				rec.Project = next[0]
+			} else {
+				rec.Project = ""
+			}
+		}
+		affected = append(affected, rec.ID)
+	}
+	if len(affected) > 0 {
+		s.saveSessions()
+		s.invalidate()
+	}
+	return affected
+}
+
 // ---------- Scheduled Task Execution & Knowledge-Wiki Dreaming ----------
 
 func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
@@ -415,6 +454,20 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 	case apps.ActionWikiDream:
 		go s.runWikiDreamForSchedule(sc)
 
+	case apps.ActionIdeasScan:
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			summary, err := s.RunIdeasScanNow(ctx)
+			if s.data != nil && s.data.Schedules != nil {
+				if err != nil {
+					s.data.Schedules.RecordRunSummary(sc.ID, "error", "", err.Error())
+				} else {
+					s.data.Schedules.RecordRunSummary(sc.ID, "ok", summary, "")
+				}
+			}
+		}()
+
 	case apps.ActionPrompt:
 		targetSess := sc.TargetSession
 		if targetSess == "" {
@@ -428,22 +481,127 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 		for _, p := range sc.MountedProjects {
 			_ = s.MountProject(targetSess, p)
 		}
-		msg := fmt.Sprintf("[scheduled_task: %s | id:%s | kind:%s]\n%s", sc.Title, sc.ID, sc.Kind, prompt)
+		extra := ""
+		if sc.Category == "watch" && sc.Condition != "" {
+			extra = fmt.Sprintf("\n[Watch condition: %s — if satisfied, call schedule_manage(action:\"complete_watch\", id:%q) and report concisely; if NOT satisfied yet, output NO_REPLY so the user is never disturbed.]", sc.Condition, sc.ID)
+		} else if sc.Category == "monitor" {
+			extra = "\n[Prompt-driven web monitoring: check the requested websites/topics via web_search; if nothing genuinely new changed, output NO_REPLY; if notable updates exist, summarize with exact links.]"
+		}
+		msg := fmt.Sprintf("[scheduled_task: %s | id:%s | kind:%s | category:%s]\n%s%s", sc.Title, sc.ID, sc.Kind, sc.Category, prompt, extra)
 		b := s.backendForSession(targetSess)
 		if b != nil {
 			go func() {
 				if err := b.Prompt(msg); err != nil {
 					if s.data != nil && s.data.Schedules != nil {
-						s.data.Schedules.RecordOutcome(sc.ID, "error", err.Error())
+						s.data.Schedules.RecordRunSummary(sc.ID, "error", "", err.Error())
 					}
 					return
 				}
 				if s.data != nil && s.data.Schedules != nil {
-					s.data.Schedules.RecordOutcome(sc.ID, "ok", "")
+					s.data.Schedules.RecordRunSummary(sc.ID, "ok", "dispatched to "+targetSess, "")
 				}
 			}()
 		}
 	}
+}
+
+// BuildReadOnlyIdeasSnapshot compiles a compact, strictly READ-ONLY snapshot of
+// the user's workspace (USER.md, Personal Wiki index, active Projects, Calendar,
+// Todos, Reminders, Automations, recent main transcript) for the built-in hourly
+// Ideas background analyzer.
+func (s *Shell) BuildReadOnlyIdeasSnapshot() string {
+	var sb strings.Builder
+	if s.mem != nil {
+		if u, _, err := s.mem.Read("user", ""); err == nil && strings.TrimSpace(u) != "" {
+			sb.WriteString("[USER.md]\n" + strings.TrimSpace(u) + "\n\n")
+		}
+		if pw := s.mem.PersonalWiki(); pw != nil {
+			if nav := strings.TrimSpace(pw.ReadNavigationDigest(12)); nav != "" {
+				sb.WriteString("[personal_wiki]\n" + nav + "\n\n")
+			}
+		}
+		if projs := s.mem.ListProjects(false); len(projs) > 0 {
+			sb.WriteString("[active_projects]\n")
+			for i, p := range projs {
+				if i >= 6 {
+					break
+				}
+				fmt.Fprintf(&sb, "- #%s (%s): %s\n", p.ID, p.Title, p.Description)
+				if notes, err := s.mem.ReadRecentNotes(p.ID, 3, ""); err == nil && !strings.Contains(notes, "no timeline notes") {
+					sb.WriteString("  " + oneLine(notes, 180) + "\n")
+				}
+			}
+			sb.WriteString("\n")
+		}
+	}
+	if s.data != nil {
+		if s.data.Calendar != nil {
+			if evs := s.data.Calendar.Upcoming(7); len(evs) > 0 {
+				sb.WriteString("[upcoming_calendar_7d]\n")
+				for _, ev := range evs {
+					fmt.Fprintf(&sb, "- %s (%s → %s, #%s)\n", ev.Title, ev.StartAt.Format("01-02 15:04"), ev.EndAt.Format("15:04"), ev.ProjectID)
+				}
+				sb.WriteString("\n")
+			}
+		}
+		if s.data.Todos != nil {
+			if tds := s.data.Todos.List(apps.FilterOpen); len(tds) > 0 {
+				sb.WriteString("[open_todos]\n")
+				for i, td := range tds {
+					if i >= 10 {
+						break
+					}
+					due := ""
+					if td.Due != nil {
+						due = " due:" + td.Due.Format("01-02")
+					}
+					fmt.Fprintf(&sb, "- %s%s #%s\n", td.Title, due, td.ProjectID)
+				}
+				sb.WriteString("\n")
+			}
+		}
+		if s.data.Reminders != nil {
+			if rems := s.data.Reminders.Upcoming(); len(rems) > 0 {
+				sb.WriteString("[upcoming_reminders]\n")
+				for i, rm := range rems {
+					if i >= 6 {
+						break
+					}
+					fmt.Fprintf(&sb, "- %s @ %s\n", rm.Text, rm.At.Format("01-02 15:04"))
+				}
+				sb.WriteString("\n")
+			}
+		}
+	}
+	if s.sessDB != nil {
+		if tr, err := s.sessDB.RecentTranscript(mainSessionID, 12); err == nil && strings.TrimSpace(tr) != "" {
+			if len(tr) > 1600 {
+				tr = tr[len(tr)-1600:]
+			}
+			sb.WriteString("[recent_main_transcript]\n" + tr + "\n")
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// RunIdeasScanNow executes one read-all / write-ideas-only Ideas analysis pass.
+// Never modifies projects, memory, calendar, or todos; stays quiet if 0 ideas qualify.
+func (s *Shell) RunIdeasScanNow(ctx context.Context) (string, error) {
+	if s.data == nil || s.data.Ideas == nil {
+		return "", fmt.Errorf("ideas store is not configured")
+	}
+	if s.wikiLLM == nil {
+		return "Ideas scan skipped: model not configured", nil
+	}
+	snap := s.BuildReadOnlyIdeasSnapshot()
+	added, err := s.data.Ideas.RunAnalysis(ctx, apps.IdeasLLMFunc(s.wikiLLM), snap)
+	if err != nil {
+		return "", err
+	}
+	if len(added) == 0 {
+		return "Ideas 扫描完成：无新增高价值建议（保持安静）", nil
+	}
+	return fmt.Sprintf("Ideas 扫描完成：静默新增 %d 条建议（可在 Ideas 卡片查看）", len(added)), nil
 }
 
 func (s *Shell) runWikiDreamForSchedule(sc apps.ScheduledTask) {
@@ -524,7 +682,11 @@ func (s *Shell) checkBGWatchdog() {
 					Status:          bgmgr.StatusRunning,
 				})
 			}
-			s.bgStore.RecordProgress(t.ID, t.ActiveTool, t.ToolCallCount, false)
+			stepSig := ""
+			if t.ActiveTool != "" {
+				stepSig = fmt.Sprintf("%s#%d", t.ActiveTool, t.TurnCount)
+			}
+			s.bgStore.RecordProgressWithSig(t.ID, t.ActiveTool, stepSig, t.ToolCallCount, t.Error != "")
 		} else if t.Status == "completed" || t.Status == "failed" || t.Status == "cancelled" {
 			if cp, ok := s.bgStore.Get(t.ID); ok && cp.Status == bgmgr.StatusRunning {
 				st := bgmgr.StatusCompleted
@@ -546,8 +708,19 @@ func (s *Shell) checkBGWatchdog() {
 	}
 	alerts := s.bgStore.CheckWatchdog()
 	for _, a := range alerts {
+		// PRD MON-03: Unified progress+watchdog loop pushes anomalies straight to
+		// the originating session's main thread (reusing the completion wakeup channel)
+		// so the main agent can self-steer or present a decision card to the user.
+		cp, _ := s.bgStore.Get(a.TaskID)
+		wakeup := bgmgr.FormatAnomalyWakeup(a, cp)
+		if b := s.backendForSession(a.OriginSessionID); b != nil {
+			b := b
+			go func() {
+				_ = b.Prompt(wakeup)
+			}()
+		}
 		s.notify("bg-wd-"+a.TaskID, s.tr("后台任务异常挂起", "Background Task Suspended"), a.Title+": "+a.Detail)
-		s.toast(fmt.Sprintf(s.tr("后台任务「%s」已挂起（%s），可在任务面板恢复", "Background task %q suspended (%s)"), a.Title, a.Reason))
+		s.toast(fmt.Sprintf(s.tr("后台任务「%s」已挂起（%s），已通知发起会话主线程", "Background task %q suspended (%s); origin thread notified"), a.Title, a.Reason))
 	}
 }
 
@@ -574,12 +747,94 @@ func (s *Shell) resumeBGCheckpoint(taskID, decision string) error {
 // ---------- OpenViking-inspired Auto-Recall & Auto-Compile Hooks ----------
 
 // autoRecallPrefix runs fast (~3ms, 0 LLM cost) automatic Knowledge-Wiki + FTS5
-// recall right before the user's message, preserving static System Prompt KV-Cache.
+// recall plus Main Chat passive Project hit / ambiguity guard (PRD 5.4) right
+// before the user's message, preserving static System Prompt KV-Cache.
+// Everything is wrapped inside [auto_recall]...[/auto_recall] so restored chat
+// history automatically strips it cleanly.
 func (s *Shell) autoRecallPrefix(userText string) string {
-	if s.autoWiki == nil {
+	mounts := s.SessionMountedProjects(s.sess.activeID)
+	var innerParts []string
+	var recallSources []string
+	var passiveHit string
+	var ambiguityCands []string
+
+	if s.autoWiki != nil {
+		if raw := s.autoWiki.BuildAutoRecall(userText, mounts); raw != "" {
+			body := strings.TrimPrefix(raw, "[auto_recall]\n")
+			body = strings.TrimSuffix(body, "\n[/auto_recall]\n")
+			body = strings.TrimSpace(body)
+			if body != "" {
+				innerParts = append(innerParts, body)
+				for _, l := range strings.Split(body, "\n") {
+					if strings.HasPrefix(l, "- ") {
+						recallSources = append(recallSources, oneLine(strings.TrimPrefix(l, "- "), 64))
+					}
+				}
+			}
+		}
+	}
+
+	// PRD 5.4: Passive Project hit & ambiguity hard guard in Main Chat.
+	if s.mem != nil && s.isMainSession() {
+		matches := s.mem.MatchPassiveProjects(userText, mounts)
+		switch len(matches) {
+		case 1:
+			p := matches[0]
+			passiveHit = p.ID
+			if digest := s.mem.ReadProjectContextDigest(p.ID); digest != "" {
+				innerParts = append(innerParts, fmt.Sprintf(
+					"passive_project_hit (auto-matched existing active project; NOT permanently mounted — include a clear write receipt `已同步写入 #%s（更新：...）` if you update it):\n%s",
+					p.Title, digest,
+				))
+			}
+		default:
+			if len(matches) >= 2 {
+				var cands []string
+				for _, p := range matches {
+					cands = append(cands, fmt.Sprintf("- [%s] %s", p.ID, p.Title))
+					ambiguityCands = append(ambiguityCands, p.ID)
+				}
+				innerParts = append(innerParts,
+					"project_ambiguity (HARD GUARD — multiple active projects match this message; do NOT guess or silently write into any project. Ask the user which project they mean, or hold files in inbox/):\n"+strings.Join(cands, "\n"),
+				)
+			}
+		}
+	}
+
+	// PRD CTX-05: Record append-only context assembly evidence receipt.
+	if s.mem != nil && strings.TrimSpace(userText) != "" {
+		_, activeRules := s.mem.RenderActiveRulesBlock()
+		var excluded []string
+		for _, p := range s.mem.ListProjects(true) {
+			if p.Archived || (!slices.Contains(mounts, p.ID) && p.ID != passiveHit) {
+				excluded = append(excluded, p.ID)
+			}
+		}
+		sessID := s.sess.activeID
+		if sessID == "" {
+			sessID = mainSessionID
+		}
+		kind := "main"
+		if !s.isMainSession() {
+			kind = "side"
+		}
+		_ = s.mem.RecordContextReceipt(memory.ContextReceipt{
+			SessionID:           sessID,
+			SessionKind:         kind,
+			PromptPreview:       userText,
+			ActiveRules:         activeRules,
+			MountedProjects:     slices.Clone(mounts),
+			PassiveProjectHit:   passiveHit,
+			AmbiguityCandidates: ambiguityCands,
+			AutoRecallSources:   recallSources,
+			ExcludedProjects:    excluded,
+		})
+	}
+
+	if len(innerParts) == 0 {
 		return ""
 	}
-	return s.autoWiki.BuildAutoRecall(userText, s.SessionMountedProjects(s.sess.activeID))
+	return "[auto_recall]\n" + strings.Join(innerParts, "\n") + "\n[/auto_recall]\n"
 }
 
 // maybeAutoDreamAsync checks the main-session watermark (with tail protection)

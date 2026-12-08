@@ -29,7 +29,8 @@ const (
 
 type panelState struct {
 	md    markdown.Options
-	input ui.Element
+	input     ui.Element
+	inputArea *ui.TextAreaElement
 }
 
 func (s *Shell) panelSugState() (list []suggestion, ghost string, typing, explicitTrigger, open bool) {
@@ -206,10 +207,10 @@ func (s *Shell) PanelView() {
 				style.Radius(26),
 				style.Dynamic(func() style.Attr {
 					_ = s.themeSig().Get()
-					return style.Background(theme.Paper)
+					return style.Of(style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line))
 				}),
 				style.Overflow(style.Clip),
-				style.Shadow(style.BoxShadow{X: 0, Y: 22, Blur: 42, Spread: -16, Color: style.RGBA(0, 0, 0, 0.52)}),
+				style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -6, Color: style.RGBA(0, 0, 0, 0.18)}),
 			)
 			buildCard(card)
 			ui.Dynamic(func() {
@@ -420,7 +421,7 @@ func (s *Shell) header() {
 				s.showLite("panel")
 			})
 			iconBtn("settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}).OnClick(func() {
-				s.openFragment("builtin:settings", nil, "user")
+				s.openAppManual("settings", "user")
 			})
 			iconBtn("close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 13}).OnClick(s.hidePanel)
 		})
@@ -1141,7 +1142,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					return style.Of(
 						style.Background(theme.White),
 						style.BorderWidth(2), style.BorderColor(theme.Ink),
-						style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: -12, Color: style.RGBA(0, 0, 0, 0.4)}),
+						style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.12)}),
 					)
 				}
 				return style.Of(
@@ -1169,7 +1170,8 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					_ = s.revSig().Get()
 					draft := inSig.Get()
 					focused := focusSig.Get()
-					if focused && !strings.Contains(draft, "\n") {
+					composing := s.ps.inputArea != nil && s.ps.inputArea.Composing()
+					if focused && !composing && !strings.Contains(draft, "\n") {
 						_, ghost, _, _, _ := s.panelSugState()
 						ghostOver(draft, ghost, 13, 6)
 					}
@@ -1239,6 +1241,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					s.chat.sel, s.chat.sugClosed = -1, false
 					s.onDraftChanged()
 				})
+				s.ps.inputArea = ta
 				ta.Key("input").Ref(&s.ps.input).OnFocus(func(in bool) {
 					s.trackFocusBool(in)
 					focusSig.Set(in)
@@ -1263,8 +1266,9 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 				_ = s.revSig().Get()
 				draft := inSig.Get()
 				focused := focusSig.Get()
+				composing := s.ps.inputArea != nil && s.ps.inputArea.Composing()
 				_, ghost, _, _, _ := s.panelSugState()
-				return ghost != "" && focused && !strings.Contains(draft, "\n")
+				return ghost != "" && focused && !composing && !strings.Contains(draft, "\n")
 			}, func() {
 				ui.Box().Key("tabwrap").Style(style.Margin(0, 0, 9, 0)).Children(func() { tabKey() })
 			})

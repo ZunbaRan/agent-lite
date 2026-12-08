@@ -6,6 +6,12 @@ var builtins = []Capability{
 	{ID: "builtin:catalog", Kind: Open, App: "builtin", Label: "What can you do?",
 		When: "the user asks what you can do or seems unsure where to start"},
 
+	// Calendar & Gantt (linked with Todos & Reminders, also independently openable)
+	{ID: "calendar:view", Kind: Open, App: "calendar", Label: "Calendar & schedule",
+		When: "the user wants to view or manage calendar events, meetings, or schedule linked with todos and reminders"},
+	{ID: "calendar:gantt", Kind: Open, App: "calendar", Label: "Gantt timeline",
+		When: "the user wants to view a Gantt chart timeline across calendar events, todos, reminders, and projects"},
+
 	// Todos
 	{ID: "todo:list", Kind: Open, App: "todo", Label: "Review open todos",
 		When: "the user wants to see their todos"},
@@ -79,8 +85,16 @@ var builtins = []Capability{
 		When: "the user wants to view, create, edit, or toggle agent skills"},
 	{ID: "builtin:apps", Kind: Open, App: "builtin", Label: "Apps",
 		When: "the user wants to browse, open, or manage built-in apps and cards"},
-	{ID: "builtin:tasks", Kind: Open, App: "builtin", Label: "Background tasks",
-		When: "the user wants to view, monitor, inspect reports of, or cancel running background tasks"},
+	{ID: "builtin:tasks", Kind: Open, App: "builtin", Label: "Background tasks & automations",
+		When: "the user wants to view, monitor, inspect reports of, or cancel running background tasks, condition watches, or Prompt-driven web monitoring"},
+	{ID: "builtin:ideas", Kind: Open, App: "builtin", Label: "Ideas inbox",
+		When: "the user wants to view quiet proactive Ideas from the hourly read-only background analyzer"},
+	{ID: "builtin:rules", Kind: Open, App: "builtin", Label: "Rules & evidence receipts",
+		When: "the user wants to view or manage 3-tier Rules (Global Mandatory, Optional Domain Rules, Personal/Project) or inspect CTX-05 context assembly receipts"},
+	{ID: "builtin:connectors", Kind: Open, App: "builtin", Label: "Connectors (Plugin / MCP)",
+		When: "the user wants to view, connect, pause, disconnect, or import Just-in-Time Connectors (compatible with Claude Code / Codex / MCP Plugin packages; independent of Apps and Artifacts)"},
+	{ID: "builtin:artifacts", Kind: Open, App: "builtin", Label: "Artifacts library",
+		When: "the user wants to browse, filter, reopen, or manage formal Artifacts across Apps/Boards, Standalone Interactive UI cards, and deliverable files (excluding bg_artifacts/ scratch drafts)"},
 	{ID: "builtin:permissions", Kind: Open, App: "builtin", Label: "Mac permissions",
 		When: "the user wants to check or grant macOS Screen Recording, Accessibility, or Full Disk Access permissions"},
 	{ID: "builtin:setting", Kind: Open, App: "builtin", Label: "Quick setting",

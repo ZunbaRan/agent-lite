@@ -39,13 +39,60 @@ func (f *fragment) l2PluginView(p plugin.Plugin) bool {
 		fine("No view defined for " + f.id)
 		return true
 	}
+	s := f.s
+	if vw.Template == "splash" {
+		ctx := context.Background()
+		_ = s.pb.EnsureSchema(ctx, schema)
+		heroNum := ""
+		heroCap := ""
+		if vw.Collection != "" {
+			if recs, err := s.pb.List(ctx, vw.Collection); err == nil {
+				heroNum = fmt.Sprintf("%d", len(recs))
+				heroCap = "ITEMS"
+			}
+		}
+		targetView := vw.TargetView
+		if targetView == "" {
+			targetView = p.Manifest.PrimaryView
+		}
+		cta := vw.CTALabel
+		if cta == "" {
+			cta = fmt.Sprintf(s.tr("打开 %s", "Open %s"), p.Manifest.Name)
+		}
+		hl := vw.Headline
+		if hl == "" {
+			hl = p.Manifest.Name
+		}
+		sub := vw.Subtitle
+		if sub == "" {
+			sub = p.Manifest.Description
+		}
+		seedName := p.Manifest.Tone
+		if seedName == "" {
+			seedName = theme.SeedTeal
+		}
+		artKind := vw.ArtKind
+		if artKind == "" {
+			artKind = "ring"
+		}
+		var links []splashLink
+		for _, lk := range vw.QuickLinks {
+			links = append(links, splashLink{Label: lk.Label, TargetView: lk.TargetView, Params: lk.Params})
+		}
+		f.renderSplashSurface(splashSpec{
+			AppID: p.Manifest.ID, Title: p.Manifest.Name, Kicker: vw.Kicker,
+			Headline: hl, Subtitle: sub, HeroNum: heroNum, HeroCaption: heroCap,
+			ArtKind: artKind, Seed: seedName, IconName: p.Manifest.Icon,
+			CTALabel: cta, TargetView: targetView, Links: links,
+		})
+		return true
+	}
 	col, ok := schema.Collection(vw.Collection)
 	if !ok {
 		fine("Unknown collection " + vw.Collection)
 		return true
 	}
 
-	s := f.s
 	ctx := context.Background()
 	_ = s.pb.EnsureSchema(ctx, schema)
 	allRecs, err := s.pb.List(ctx, vw.Collection)

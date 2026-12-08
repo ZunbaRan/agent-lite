@@ -172,9 +172,9 @@ func TestLiteSuggestionsThenCards(t *testing.T) {
 	e.s.lite.focus = true // the capsule opens focused
 	tt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 640)
 	settle(tt) // the capsule springs out of the ball first
-	// Empty: the suggestions, each with its reason.
-	if !tt.HasText("Add a todo") || !tt.HasText("try it") || !tt.HasText("SUGGESTED FOR RIGHT NOW") {
-		t.Fatalf("suggestions missing: %q", tt.Texts())
+	// Empty: compact Option A suggestion chips (without noisy reason tags or floating black heading).
+	if !tt.HasText("Add a todo") || !tt.HasText("What can you do?") || tt.HasText("SUGGESTED FOR RIGHT NOW") {
+		t.Fatalf("suggestions unexpected: %q", tt.Texts())
 	}
 	// Typing narrows them, and offers to complete the first match.
 	tt.Type("Remind")
@@ -385,10 +385,16 @@ func TestSnippetPlaceholders(t *testing.T) {
 	settle(tt)
 	tt.Click("Delivery")
 	settle(tt)
-	tt.Click("name")
-	tt.Type("Wang")
-	tt.Frame()
-	tt.Click("Copy")
+	// Clicking a snippet with placeholders opens Card 3 (independent sidecar), never mutating Card 2 in-place.
+	if kind, _, _ := e.s.SidecarOpen(); kind != "snippet_fill" {
+		t.Fatalf("expected snippet_fill sidecar to open, got %q", kind)
+	}
+	st := ui.NewTester(e.s.sidecarView, sidecarW, sidecarH)
+	settle(st)
+	st.Click("name")
+	st.Type("Wang")
+	st.Frame()
+	st.Click("Copy")
 	if e.s.testClipboard != "Hi Wang, it ships today." {
 		t.Errorf("copied %q", e.s.testClipboard)
 	}

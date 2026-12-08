@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"agentlite/internal/apps"
 	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 	"agentlite/pkg/kit"
@@ -114,6 +115,7 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 				if !it.granted {
 					btnEl(s.tr("前往授权", "Grant"), btnPrimary, true).Key("grant-" + it.key).OnClick(func() {
 						macos.OpenPrivacyPane(it.key)
+						s.startPermissionWatch(onDone)
 					})
 				}
 			})
@@ -121,25 +123,33 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 
 		ui.Row().Key("perm-foot").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			btnEl(s.tr("刷新状态", "Refresh"), btnGhost, true).Key("perm-refresh").OnClick(func() {
+				if p := s.currentPermissions(); p.ScreenRecording || p.Accessibility {
+					s.settings.update(func(x *Settings) { x.PermPromptSeen = true })
+					if onDone != nil {
+						onDone()
+					}
+					s.completePermissionGuidance()
+					return
+				}
 				s.invalidate()
 			})
 			ui.Spacer()
-			cta := s.tr("稍后再说，先体验 →", "Continue for now →")
+			cta := s.tr("暂不开启，直接问候 →", "Skip for now, greet me →")
 			if granted == 3 {
-				cta = s.tr("已全部授权，开始感知桌面 →", "All granted, start →")
+				cta = s.tr("已全部授权，开始问候 →", "All granted, start →")
 			} else if granted > 0 {
-				cta = s.tr("先按当前权限开始体验 →", "Continue with granted →")
+				cta = s.tr("已开启授权，开始问候 →", "Continue with granted →")
 			}
 			btnEl(cta, btnPrimary, true).Key("perm-cta").OnClick(func() {
 				s.settings.update(func(x *Settings) { x.PermPromptSeen = true })
 				if onDone != nil {
 					onDone()
 				}
-				s.triggerContextAwareGreeting()
+				s.completePermissionGuidance()
 			})
 		})
 		if inline {
-			fine(s.tr("提示：系统设置勾选后，如未立即生效可点「刷新状态」。", "Tip: click Refresh after toggling permissions in macOS System Settings."))
+			fine(s.tr("提示：系统设置勾选「屏幕录制」或「辅助功能」后会自动感知并开始问候，也可点「刷新状态」或先跳过。", "Tip: once Screen Recording or Accessibility is toggled on in System Settings, greeting starts automatically."))
 		}
 	})
 }
@@ -156,12 +166,18 @@ func (f *fragment) permissionsView() {
 // ---------- Live Desktop Observation Snapshot (Context-Aware Greeting) ----------
 
 // DesktopContextSnapshot captures what the user is actively doing on their Mac
-// right now (time, frontmost & visible apps/windows, disk free space, screen capture path).
+// right now (time, active browser page, frontmost & visible apps/windows,
+// personal memory/wiki/projects, open todos & upcoming reminders/schedules).
 type DesktopContextSnapshot struct {
 	CapturedAt      time.Time
 	TimeOfDay       string
 	FrontApp        string
+	BrowserPage     macos.BrowserPage
 	ActiveWindows   []string // e.g. "Antigravity — agent-lite", "Google Chrome — DeepSeek"
+	MemoryBrief     string
+	MountedProjects []string
+	OpenTodos       []string
+	UpcomingItems   []string
 	HasFeishu       bool
 	HasWeChat       bool
 	DiskUsedGB      float64
@@ -173,13 +189,64 @@ type DesktopContextSnapshot struct {
 }
 
 // ObserveDesktopContext collects a fast, privacy-local snapshot of the user's
-// current desktop environment (runs off the UI thread when invoked asynchronously).
+// current browser/window environment, memory/wiki, projects, todos & schedules
+// (runs off the UI thread when invoked asynchronously; NEVER reads clipboard).
 func (s *Shell) ObserveDesktopContext() DesktopContextSnapshot {
+	return s.observeDesktopContextWith(s.SessionMountedProjects(s.sess.activeID), s.currentPermissions())
+}
+
+func (s *Shell) observeDesktopContextWith(mountedProjects []string, perms macos.PermissionStatus) DesktopContextSnapshot {
+	if s.observeContextFn != nil {
+		return s.observeContextFn()
+	}
 	now := s.data.Now()
 	snap := DesktopContextSnapshot{
-		CapturedAt: now,
-		TimeOfDay:  now.Format("15:04"),
-		Perms:      s.currentPermissions(),
+		CapturedAt:      now,
+		TimeOfDay:       now.Format("15:04"),
+		Perms:           perms,
+		MountedProjects: mountedProjects,
+	}
+	// Always gather local memory, mounted projects, open todos & upcoming schedules
+	// so greetings stay grounded even when macOS desktop permissions were declined.
+	snap.MemoryBrief = s.buildGreetingMemoryBrief()
+	if s.data != nil {
+		if s.data.Todos != nil {
+			for i, td := range s.data.Todos.List(apps.FilterOpen) {
+				if i >= 4 {
+					break
+				}
+				line := oneLine(td.Title, 48)
+				if td.Due != nil && !td.Due.IsZero() {
+					line += " (" + td.Due.Format("01-02 15:04") + ")"
+				}
+				snap.OpenTodos = append(snap.OpenTodos, line)
+			}
+		}
+		if s.data.Reminders != nil {
+			for i, rm := range s.data.Reminders.Upcoming() {
+				if i >= 3 {
+					break
+				}
+				snap.UpcomingItems = append(snap.UpcomingItems, fmt.Sprintf("%s @ %s", oneLine(rm.Text, 40), rm.At.Format("01-02 15:04")))
+			}
+		}
+		if s.data.Schedules != nil {
+			for i, sc := range s.data.Schedules.List(false) {
+				if i >= 2 {
+					break
+				}
+				if !sc.Enabled {
+					continue
+				}
+				spec := string(sc.Kind)
+				if sc.CronExpr != "" {
+					spec = sc.CronExpr
+				} else if sc.RunAt != nil && !sc.RunAt.IsZero() {
+					spec = sc.RunAt.Format("01-02 15:04")
+				}
+				snap.UpcomingItems = append(snap.UpcomingItems, fmt.Sprintf("Schedule: %s (%s)", oneLine(sc.Title, 36), spec))
+			}
+		}
 	}
 	if total, free, ok := diskVolumeUsage("/"); ok && total > 0 {
 		snap.DiskTotalGB = float64(total) / (1 << 30)
@@ -191,13 +258,24 @@ func (s *Shell) ObserveDesktopContext() DesktopContextSnapshot {
 		return snap
 	}
 
+	// Only observe live macOS desktop windows / browser tabs when permitted.
+	if !snap.Perms.ScreenRecording && !snap.Perms.Accessibility {
+		return snap
+	}
+
 	snap.FrontApp = macos.FrontAppName()
 	frames := macos.WindowBounds()
 	seen := map[string]bool{}
+	var browserOwners []string
+	seenBrowser := map[string]bool{}
 	ignoreOwners := map[string]bool{
 		"Agent Lite": true, "agent-lite-v6": true, "Window Server": true,
 		"Dock": true, "SystemUIServer": true, "Control Center": true,
 		"Notification Center": true, "Spotlight": true,
+	}
+	if snap.FrontApp != "" && !ignoreOwners[snap.FrontApp] {
+		browserOwners = append(browserOwners, snap.FrontApp)
+		seenBrowser[strings.ToLower(snap.FrontApp)] = true
 	}
 	for _, fr := range frames {
 		if fr.Layer != 0 || fr.W < 180 || fr.H < 120 {
@@ -208,6 +286,10 @@ func (s *Shell) ObserveDesktopContext() DesktopContextSnapshot {
 			continue
 		}
 		low := strings.ToLower(owner)
+		if !seenBrowser[low] {
+			seenBrowser[low] = true
+			browserOwners = append(browserOwners, owner)
+		}
 		if strings.Contains(low, "feishu") || strings.Contains(low, "lark") || strings.Contains(owner, "飞书") {
 			snap.HasFeishu = true
 		}
@@ -239,6 +321,9 @@ func (s *Shell) ObserveDesktopContext() DesktopContextSnapshot {
 			}
 		}
 	}
+	// Observe active browser tab (frontmost running browser only, 800ms timeout, query-stripped URL).
+	snap.BrowserPage = macos.ActiveBrowserPage(browserOwners)
+
 	// Check installed IM apps even if not frontmost right now.
 	if !snap.HasFeishu {
 		if _, err := os.Stat("/Applications/Feishu.app"); err == nil {
@@ -261,16 +346,78 @@ func (s *Shell) ObserveDesktopContext() DesktopContextSnapshot {
 	return snap
 }
 
+func (s *Shell) buildGreetingMemoryBrief() string {
+	if s.mem == nil {
+		return ""
+	}
+	var parts []string
+	if u := strings.TrimSpace(s.mem.StaticUserPrompt()); u != "" {
+		parts = append(parts, "USER.md: "+oneLine(u, 180))
+	}
+	if w := s.mem.PersonalWiki(); w != nil {
+		if idx := strings.TrimSpace(w.ReadNavigationDigest(6)); idx != "" {
+			lines := strings.Split(idx, "\n")
+			var kept []string
+			for _, ln := range lines {
+				ln = strings.TrimSpace(ln)
+				if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "<!--") {
+					continue
+				}
+				kept = append(kept, oneLine(ln, 72))
+				if len(kept) >= 4 {
+					break
+				}
+			}
+			if len(kept) > 0 {
+				parts = append(parts, "Personal Wiki: "+strings.Join(kept, " ; "))
+			}
+		}
+	}
+	if projs := s.mem.ListProjects(false); len(projs) > 0 {
+		var names []string
+		for i, p := range projs {
+			if i >= 4 {
+				break
+			}
+			names = append(names, p.Title+" ("+p.ID+")")
+		}
+		parts = append(parts, "Projects: "+strings.Join(names, ", "))
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (snap DesktopContextSnapshot) PromptSummary() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Local time: %s (%s)\n", snap.TimeOfDay, timePeriodLabel(snap.CapturedAt))
 	fmt.Fprintf(&b, "Permissions granted: screen_recording=%v, accessibility=%v, full_disk_access=%v\n",
 		snap.Perms.ScreenRecording, snap.Perms.Accessibility, snap.Perms.FullDiskAccess)
+	if !snap.Perms.ScreenRecording && !snap.Perms.Accessibility {
+		b.WriteString("Desktop observation status: macOS Screen Recording/Accessibility not granted; greet warmly using available memory, todos, projects, and time of day without claiming to see their screen.\n")
+	}
+	if snap.BrowserPage.Title != "" || snap.BrowserPage.URL != "" {
+		fmt.Fprintf(&b, "Active browser page: %s — %s", snap.BrowserPage.Browser, oneLine(snap.BrowserPage.Title, 80))
+		if snap.BrowserPage.URL != "" {
+			fmt.Fprintf(&b, " (%s)", snap.BrowserPage.URL)
+		}
+		b.WriteString("\n")
+	}
 	if snap.FrontApp != "" {
 		fmt.Fprintf(&b, "Frontmost app: %s\n", snap.FrontApp)
 	}
 	if len(snap.ActiveWindows) > 0 {
 		fmt.Fprintf(&b, "Visible desktop windows: %s\n", strings.Join(snap.ActiveWindows, " | "))
+	}
+	if len(snap.MountedProjects) > 0 {
+		fmt.Fprintf(&b, "Mounted projects in this session: %s\n", strings.Join(snap.MountedProjects, ", "))
+	}
+	if snap.MemoryBrief != "" {
+		fmt.Fprintf(&b, "Personal memory & wiki snapshot:\n%s\n", snap.MemoryBrief)
+	}
+	if len(snap.OpenTodos) > 0 {
+		fmt.Fprintf(&b, "Open todos: %s\n", strings.Join(snap.OpenTodos, " | "))
+	}
+	if len(snap.UpcomingItems) > 0 {
+		fmt.Fprintf(&b, "Upcoming reminders & schedules: %s\n", strings.Join(snap.UpcomingItems, " | "))
 	}
 	if snap.DiskTotalGB > 0 && (snap.DiskUsedPct >= 82 || snap.DiskFreeGB < 30) {
 		fmt.Fprintf(&b, "Mac disk space warning (low!): %.1f GB free / %.0f GB total (%d%% used)\n",

@@ -878,12 +878,22 @@ func (s *Shell) nextStepBubbles(list []suggestion, emptyState bool) {
 	})
 }
 
-// sugsView draws the list: a heading, then white rows that turn ink when
-// hovered or picked with the arrow keys. onDesk is the heading's color on
-// the desktop (Lite mode).
+// sugsView draws the suggestion list. On the desktop (Lite mode), idle
+// suggestions use Option A's ultra-light right-aligned wrapping pill chips
+// (no floating black header tag, no 490px wide strips, no noisy right tags);
+// while typing in Lite mode, matches collapse into a single unified compact
+// card sharing one light ground shadow.
 func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk bool) {
 	typing := strings.TrimSpace(s.chat.input) != ""
-	compact := !onDesk && len(s.chat.msgs) > 0
+	if onDesk && !typing {
+		s.liteChipSugsView(key, list)
+		return
+	}
+	if onDesk && typing {
+		s.liteTypingSugsView(key, list, ghost)
+		return
+	}
+	compact := len(s.chat.msgs) > 0
 	head := s.tr("现在可以试试", "Suggested for right now")
 	switch {
 	case typing && strings.HasPrefix(strings.TrimSpace(s.chat.input), "/"):
@@ -904,38 +914,13 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 	}
 	ui.Column().Key(key).Style(style.Gap(gap)).Children(func() {
 		hSt := style.Of(style.FontSize(10.5), style.FontWeight(700), style.LetterSpacing(0.63), style.TextColor(theme.Ink3), style.Padding(0, 0, 0, 4))
-		if onDesk {
-			hSt = style.Of(hSt, style.TextColor(style.Hex("#F3F0FA")), style.Background(style.RGBA(23, 21, 28, 0.76)), style.Radius(999), style.Padding(2, 10), style.AlignSelf(style.Start))
-		}
-		hKey := "sugs-h"
-		if onDesk && s.lite.run > 0 {
-			hKey = fmt.Sprintf("sugs-h-%d-%v", s.lite.run, s.lite.closing)
-		}
-		h := ui.Text(strings.ToUpper(head)).Key(hKey).Style(hSt)
-		if onDesk && s.lite.run > 0 {
-			if s.lite.closing {
-				k := ui.Keyframes([]ui.Keyframe{{Value: 1}, {At: 105 * time.Millisecond, Value: 0, Ease: curveIn}})
-				h.Style(
-					ui.LivePose(func() style.Transform { return style.Transform{Y: 14 * (1 - k.Get())} }),
-					ui.LiveOpacity(k),
-				)
-			} else {
-				hDelay := time.Duration(len(list))*30*time.Millisecond + 30*time.Millisecond
-				k := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 260 * time.Millisecond, Value: 1, Ease: curveOut}}, ui.KeyframeOptions{Delay: hDelay})
-				h.Style(
-					ui.LivePose(func() style.Transform { return style.Transform{Y: 10 * (1 - k.Get())} }),
-					ui.LiveOpacity(k),
-				)
-			}
-		} else if !onDesk && !typing {
+		h := ui.Text(strings.ToUpper(head)).Key("sugs-h").Style(hSt)
+		if !typing {
 			s.enter(h, key+":h:"+head, poseFadeUp, style.Transform{}, curve(curveOut, 260))
 		}
 		for i, x := range list {
 			x := x
 			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
-			// V6 Option B rule: Row surface, hover, border, and tags stay 100% locked
-			// to Agent Lite's own Iris Seed; ONLY the 26px left Clover badge carries
-			// the target App's Seed color (Raycast / Spotlight launcher discipline).
 			agentSeed := theme.Seed(theme.SeedIris)
 			appSeedKey := x.seed
 			if appSeedKey == "" {
@@ -944,59 +929,17 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 			appSeed := theme.Seed(appSeedKey)
 			bg := theme.Paper2
 			border := style.Transparent
-			if onDesk {
-				bg = theme.Elevated
-				border = theme.Line
-			}
-			slotKey := "sugslot-" + x.label
-			if onDesk && s.lite.run > 0 {
-				slotKey = fmt.Sprintf("sugslot-%d-%v-%s", s.lite.run, s.lite.closing, x.label)
-			}
-			slotSt := style.Of(style.Origin(0.92, 1))
-			if onDesk && s.lite.run > 0 {
-				if s.lite.closing {
-					k := ui.Keyframes([]ui.Keyframe{
-						{Value: 1},
-						{At: 135 * time.Millisecond, Value: 0, Ease: curveIn},
-					}, ui.KeyframeOptions{Delay: 15*time.Millisecond + time.Duration(i)*34*time.Millisecond})
-					slotSt = style.Of(
-						slotSt,
-						ui.LivePose(func() style.Transform {
-							v := k.Get()
-							return style.Transform{Y: 38 * (1 - v), Scale: 0.76 + 0.24*v}
-						}),
-						ui.LiveOpacity(k),
-					)
-				} else {
-					step := len(list) - 1 - i
-					k := ui.Keyframes([]ui.Keyframe{
-						{Value: 0},
-						{At: 420 * time.Millisecond, Value: 1, Ease: curveSpring},
-					}, ui.KeyframeOptions{Delay: 35*time.Millisecond + time.Duration(step)*32*time.Millisecond})
-					slotSt = style.Of(
-						slotSt,
-						ui.LivePose(func() style.Transform {
-							v := k.Get()
-							return style.Transform{Y: 32 * (1 - v), Scale: 0.78 + 0.22*v}
-						}),
-						ui.LiveOpacity(func() float32 { return min(float32(1), max(float32(0), k.Get()*2.2)) }),
-					)
-				}
-			}
-			ui.Box().Key(slotKey).Style(slotSt).Children(func() {
+			ui.Box().Key("sugslot-" + x.label).Children(func() {
 				padV, padR, padL, rad, icoSize, fontSize := float32(7), float32(10), float32(8), float32(15), float32(26), float32(13)
 				if compact {
 					padV, padR, padL, rad, icoSize, fontSize = 5, 8, 6, 12, 22, 12
 				}
-				sel := !s.lite.closing && i == s.chat.sel
+				sel := i == s.chat.sel
 				rowSt := style.Of(
 					style.Gap(9), style.Padding(padV, padR, padV, padL), style.Radius(rad),
 					style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
 					style.Align(style.Center), style.Cursor(style.CursorPointer),
 				)
-				if onDesk {
-					rowSt = style.Of(rowSt, style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: -12, Color: style.RGBA(0, 0, 0, 0.28)}))
-				}
 				to := style.Transform{}
 				tagFg := theme.Ink2
 				if sel {
@@ -1004,15 +947,13 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 					to = style.Transform{X: 3}
 					tagFg = agentSeed.Primary
 				}
-				if !s.lite.closing {
-					rowSt = style.Of(
-						rowSt,
-						style.Hover(style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.28)), style.X(3)),
-						style.Pressed(style.Scale(0.97)),
-					)
-				}
+				rowSt = style.Of(
+					rowSt,
+					style.Hover(style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.28)), style.X(3)),
+					style.Pressed(style.Scale(0.97)),
+				)
 				row := ui.Row().Key("sug" + x.label).Group().Style(rowSt).Label(x.label).Role(ui.RoleButton)
-				if !onDesk && !typing && !sel {
+				if !typing && !sel {
 					s.enter(row, key+":"+x.label, poseSugIn, to, stagger(curve(curveSpring, 420), 0, 32*time.Millisecond, i))
 				} else {
 					row.Style(style.Pose(to), ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}))
@@ -1038,6 +979,82 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 						})
 					}
 				}).OnClick(func() {
+					s.pickSuggestion(x)
+				})
+			})
+		}
+	})
+}
+
+// liteChipSugsView renders Option A idle Lite suggestions: right-aligned,
+// content-sized compact pill chips with soft ground shadows and zero noisy
+// metadata tags, minimizing desktop occlusion.
+func (s *Shell) liteChipSugsView(key string, list []suggestion) {
+	agentSeed := theme.Seed(theme.SeedIris)
+	ui.Row().Key(key).Style(style.Wrap(true), style.Justify(style.End), style.Gap(6), style.Origin(0.92, 1)).Children(func() {
+		for i, x := range list {
+			x := x
+			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
+			appSeedKey := x.seed
+			if appSeedKey == "" {
+				appSeedKey = x.chip.ID
+			}
+			appSeed := theme.Seed(appSeedKey)
+			slotKey := "lchip-" + x.label
+			if s.lite.run > 0 && s.lite.closing {
+				slotKey = fmt.Sprintf("lchip-%d-out-%s", s.lite.run, x.label)
+			}
+			slotSt := style.Of(style.Origin(0.92, 1))
+			if s.lite.run > 0 && s.lite.closing {
+				k := ui.Keyframes([]ui.Keyframe{
+					{Value: 1},
+					{At: 130 * time.Millisecond, Value: 0, Ease: curveIn},
+				}, ui.KeyframeOptions{Delay: 12*time.Millisecond + time.Duration(i)*28*time.Millisecond})
+				slotSt = style.Of(
+					slotSt,
+					ui.LivePose(func() style.Transform {
+						v := k.Get()
+						return style.Transform{Y: 28 * (1 - v), Scale: 0.78 + 0.22*v}
+					}),
+					ui.LiveOpacity(k),
+				)
+			}
+			slot := ui.Box().Key(slotKey).Style(slotSt)
+			if s.lite.run > 0 && !s.lite.closing {
+				step := len(list) - 1 - i
+				// Play entrance strictly ONCE per Lite open run so hover or unrelated
+				// invalidations never replay the chip pop-in animation.
+				s.enter(slot, fmt.Sprintf("l:sugchip:%d:%s", s.lite.run, x.label), style.Transform{Y: 24, Scale: 0.82}, style.Transform{}, stagger(curve(curveSpring, 380), 28*time.Millisecond, 26*time.Millisecond, step))
+			}
+			slot.Children(func() {
+				sel := !s.lite.closing && i == s.chat.sel
+				chipSt := style.Of(
+					style.Height(32), style.Padding(0, 11, 0, 7), style.Gap(6), style.Radius(999),
+					style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Align(style.Center), style.Cursor(style.CursorPointer),
+					style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.13)}),
+				)
+				if sel {
+					chipSt = style.Of(chipSt, style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.32)))
+				}
+				if !s.lite.closing {
+					chipSt = style.Of(
+						chipSt,
+						style.Hover(style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.32)), style.Y(-1.5)),
+						style.Pressed(style.Scale(0.96)),
+						ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+					)
+				}
+				ui.Row().Key("sug" + x.label).Group().Style(chipSt).Label(x.label).Role(ui.RoleButton).Children(func() {
+					ico := iconSpark
+					if isOpen {
+						ico = s.appIcon(x.chip.ID)
+					}
+					ui.Box().Style(style.Width(19), style.Height(19), style.Radius(9.5), style.Background(appSeed.Container), style.NoShrink(true)).Children(func() {
+						ui.Icon(ico).Style(style.FontSize(10.5), style.TextColor(appSeed.Primary), style.Margin(style.AutoMargin))
+					})
+					ui.Text(x.label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+				}).OnClick(func() {
 					if s.lite.closing {
 						return
 					}
@@ -1046,6 +1063,69 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 						s.hideLite()
 					}
 				})
+			})
+		}
+	})
+}
+
+// liteTypingSugsView renders a single unified compact suggestion panel above
+// the Lite capsule while the user is actively typing.
+func (s *Shell) liteTypingSugsView(key string, list []suggestion, ghost string) {
+	agentSeed := theme.Seed(theme.SeedIris)
+	ui.Column().Key(key).Style(
+		style.Radius(16), style.Background(theme.Paper),
+		style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
+		style.Padding(5), style.Gap(2),
+	).Children(func() {
+		for i, x := range list {
+			x := x
+			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
+			appSeedKey := x.seed
+			if appSeedKey == "" {
+				appSeedKey = x.chip.ID
+			}
+			appSeed := theme.Seed(appSeedKey)
+			sel := !s.lite.closing && i == s.chat.sel
+			rowSt := style.Of(
+				style.Gap(8), style.Padding(6, 9, 6, 7), style.Radius(11),
+				style.Background(style.Transparent),
+				style.Align(style.Center), style.Cursor(style.CursorPointer),
+			)
+			if sel {
+				rowSt = style.Of(rowSt, style.Background(agentSeed.Container))
+			}
+			if !s.lite.closing {
+				rowSt = style.Of(rowSt, style.Hover(style.Background(agentSeed.Container)), style.Pressed(style.Scale(0.98)))
+			}
+			ui.Row().Key("sug" + x.label).Group().Style(rowSt).Label(x.label).Role(ui.RoleButton).Children(func() {
+				ico := iconSpark
+				if isOpen {
+					ico = s.appIcon(x.chip.ID)
+				}
+				ui.Box().Style(style.Width(20), style.Height(20), style.Radius(6), style.Background(appSeed.Container), style.NoShrink(true)).Children(func() {
+					ui.Icon(ico).Style(style.FontSize(11), style.TextColor(appSeed.Primary), style.Margin(style.AutoMargin))
+				})
+				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+					if x.pre != "" {
+						ui.Text(x.pre).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true))
+					}
+					if x.hit != "" {
+						ui.Text(x.hit).Style(style.FontSize(12.5), style.FontWeight(800), style.TextColor(theme.Ink), style.Underline(true), style.DecorationColor(agentSeed.Primary), style.DecorationThickness(2), style.SingleLine(true))
+					}
+					ui.Text(x.post).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true), style.Shrink(1))
+				})
+				if i == 0 && ghost != "" {
+					tabKey()
+				}
+			}).OnClick(func() {
+				if s.lite.closing {
+					return
+				}
+				s.pickSuggestion(x)
+				if !x.fill && s.liteVisible() && x.prompt == "" && x.chip.Kind == capability.Open {
+					s.hideLite()
+				}
 			})
 		}
 	})
@@ -1072,14 +1152,13 @@ func (s *Shell) acceptGhost() bool {
 	return true
 }
 
-// ghostOver draws the ghost completion behind an input: when draft is non-empty
-// it aligns directly after the typed prefix; when draft is empty (Layer 1) it
-// displays the predicted next prompt right inside the empty input box.
+// ghostOver draws the ghost completion behind an input using the exact top/left
+// padding (8px top) and font size of the TextArea so baselines align pixel-for-pixel.
 func ghostOver(draft, ghost string, size float32, left float32) {
 	if ghost == "" {
 		return
 	}
-	ui.Row().Key("ghost").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(left), style.Right(0), style.Align(style.Center), style.Overflow(style.ClipX)).PassThrough(true).Children(func() {
+	ui.Row().Key("ghost").Style(style.Position(style.Absolute), style.Top(8), style.Left(left), style.Right(0), style.Align(style.Baseline), style.Overflow(style.ClipX)).PassThrough(true).Children(func() {
 		if draft != "" {
 			ui.Text(draft).Style(style.FontSize(size), style.TextColor(style.Transparent), style.NoWrap(true))
 		}

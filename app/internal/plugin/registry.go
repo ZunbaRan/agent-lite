@@ -122,6 +122,9 @@ func (r *Registry) addLocked(p Plugin) {
 	if p.Manifest.PrimaryView != "" {
 		r.byView[p.Manifest.PrimaryView] = p
 	}
+	if p.Manifest.SplashView != "" {
+		r.byView[p.Manifest.SplashView] = p
+	}
 	for _, c := range p.Manifest.ToCapabilities() {
 		if c.Fragment != "" {
 			r.byView[c.Fragment] = p

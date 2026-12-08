@@ -15,6 +15,8 @@ type Fake struct {
 	// Reply runs for each prompt and returns the events to emit, before
 	// the final TurnDone. It may block (a tool waiting for the user).
 	Reply func(prompt string) []Event
+	// PromptErr optionally returns an immediate error from Prompt (e.g. compaction busy).
+	PromptErr func(prompt string) error
 }
 
 // NewFake returns a ready fake backend.
@@ -24,8 +26,25 @@ func NewFake() *Fake {
 
 func (f *Fake) emit(e Event) { f.events <- e }
 
+// PromptsCopy returns a race-safe snapshot of recorded prompts.
+func (f *Fake) PromptsCopy() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.Prompts))
+	copy(out, f.Prompts)
+	return out
+}
+
 // Prompt records the prompt and plays the reply on a goroutine.
 func (f *Fake) Prompt(text string) error {
+	f.mu.Lock()
+	perr := f.PromptErr
+	f.mu.Unlock()
+	if perr != nil {
+		if err := perr(text); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	f.Prompts = append(f.Prompts, text)
 	reply := f.Reply

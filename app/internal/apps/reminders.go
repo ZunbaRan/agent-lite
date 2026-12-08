@@ -10,14 +10,18 @@ import (
 	"agentlite/internal/store"
 )
 
-// Reminder fires a notification at a time.
+// Reminder fires a notification at a time. It can stand alone or link to a
+// Todo, a CalendarEvent, and a Project.
 type Reminder struct {
-	ID      string     `json:"id"`
-	Text    string     `json:"text"`
-	At      time.Time  `json:"at"`
-	Fired   bool       `json:"fired"`
-	FiredAt *time.Time `json:"fired_at,omitempty"`
-	Seen    bool       `json:"seen"` // the user opened the panel after it fired
+	ID            string     `json:"id"`
+	Text          string     `json:"text"`
+	At            time.Time  `json:"at"`
+	Fired         bool       `json:"fired"`
+	FiredAt       *time.Time `json:"fired_at,omitempty"`
+	Seen          bool       `json:"seen"` // the user opened the panel after it fired
+	ProjectID     string     `json:"project_id,omitempty"`
+	LinkedTodoID  string     `json:"linked_todo_id,omitempty"`
+	LinkedEventID string     `json:"linked_event_id,omitempty"`
 }
 
 // Reminders is the reminder list.
@@ -217,4 +221,67 @@ func (r *Reminders) Summary() string {
 		return "no upcoming reminders"
 	}
 	return fmt.Sprintf("%d upcoming, next %s", len(up), DayLabel(up[0].At, true, r.d.Now()))
+}
+
+// All returns every reminder sorted by time ascending.
+func (r *Reminders) All() []Reminder {
+	r.mu.Lock()
+	out := slices.Clone(r.items)
+	r.mu.Unlock()
+	slices.SortFunc(out, func(a, b Reminder) int { return a.At.Compare(b.At) })
+	return out
+}
+
+// SetLinked creates a reminder optionally linked to a Project, Todo, and/or CalendarEvent.
+func (r *Reminders) SetLinked(text string, at time.Time, projectID, todoID, eventID string) (Reminder, func(), error) {
+	rem, undo, err := r.Set(text, at)
+	if err != nil {
+		return Reminder{}, nil, err
+	}
+	if projectID != "" || todoID != "" || eventID != "" {
+		_ = r.LinkWithProject(rem.ID, projectID, todoID, eventID)
+		if updated, ok := r.Get(rem.ID); ok {
+			rem = updated
+		}
+	}
+	return rem, undo, nil
+}
+
+// Link updates linked Todo/CalendarEvent IDs on a reminder.
+func (r *Reminders) Link(remID, todoID, eventID string) error {
+	return r.LinkWithProject(remID, "", todoID, eventID)
+}
+
+// LinkWithProject updates Project, Todo, and CalendarEvent links on a reminder.
+func (r *Reminders) LinkWithProject(remID, projectID, todoID, eventID string) error {
+	r.mu.Lock()
+	found := false
+	for i := range r.items {
+		if r.items[i].ID == remID {
+			if projectID != "" {
+				r.items[i].ProjectID = strings.TrimSpace(projectID)
+			}
+			if todoID != "" {
+				r.items[i].LinkedTodoID = strings.TrimSpace(todoID)
+			}
+			if eventID != "" {
+				r.items[i].LinkedEventID = strings.TrimSpace(eventID)
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		r.mu.Unlock()
+		return fmt.Errorf("reminder %q not found", remID)
+	}
+	err := r.saveLocked()
+	r.mu.Unlock()
+	if err == nil {
+		r.d.changed("reminder")
+		if todoID != "" && r.d != nil && r.d.Todos != nil {
+			_ = r.d.Todos.LinkReminder(todoID, remID)
+		}
+	}
+	return err
 }

@@ -1,5 +1,31 @@
 package plugin
 
+import "strings"
+
+// IsBuiltin reports whether idOrView refers to a first-party built-in Agent
+// Lite app or system card that must NEVER be uninstalled by plugin_uninstall.
+func IsBuiltin(idOrView string) bool {
+	s := strings.ToLower(strings.TrimSpace(idOrView))
+	if s == "" {
+		return false
+	}
+	s = strings.TrimPrefix(s, "plugin:")
+	if strings.HasPrefix(s, "builtin:") {
+		return true
+	}
+	for _, p := range firstPartyPlugins {
+		if strings.EqualFold(p.Manifest.ID, s) || strings.EqualFold(p.Manifest.PrimaryView, s) {
+			return true
+		}
+		if prefix, _, ok := strings.Cut(strings.ToLower(p.Manifest.PrimaryView), ":"); ok && prefix != "" && prefix != "builtin" {
+			if s == prefix || strings.HasPrefix(s, prefix+":") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // firstPartyPlugins registers every built-in Agent Lite app and system card
 // through the exact same Manifest protocol as external L2/L3 plugins.
 var firstPartyPlugins = []Plugin{
@@ -105,6 +131,46 @@ var firstPartyPlugins = []Plugin{
 			ID: "bg-tasks", Name: "Background Tasks", Description: "Monitor, inspect deliverables, or cancel non-blocking background workers",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris", Icon: "cpu",
 			PrimaryView: "builtin:tasks",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "calendar", Name: "Calendar & Gantt", Description: "Calendar schedule, Gantt timeline, and linked todos & reminders",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "iris", Icon: "calendar",
+			PrimaryView: "calendar:view",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "ideas", Name: "Ideas", Description: "Quiet hourly read-only proactive suggestions inbox",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "ochre", Icon: "lightbulb",
+			PrimaryView: "builtin:ideas",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "rules", Name: "Rules Center", Description: "3-tier Rules governance (Mandatory, Optional, Personal) and CTX-05 receipts",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "slate", Icon: "shield-check",
+			PrimaryView: "builtin:rules",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "connectors", Name: "Connectors", Description: "Independent external data/service pipelines (Claude Code / Codex / MCP Plugin standard, Read-only JIT)",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "teal", Icon: "plug",
+			PrimaryView: "builtin:connectors",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "artifacts", Name: "Artifacts", Description: "Unified library of Apps & Boards, Standalone Interactive UI cards, and formal deliverables",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris", Icon: "layers",
+			PrimaryView: "builtin:artifacts",
 		},
 	},
 	{

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"pi-go/ext/bgproc"
 	"pi-go/ext/bgworker"
 	piagent "pi-go/pkg/agent"
 	"pi-go/pkg/ai"
@@ -31,7 +33,7 @@ import (
 )
 
 // Version is shown in Setup/Settings to identify the built-in runtime.
-const Version = "pi-go 1.7.0 (built-in)"
+const Version = "pi-go 1.7.2 (built-in)"
 
 // Config configures an in-process pi-go backend.
 type Config struct {
@@ -69,15 +71,17 @@ type Config struct {
 	StreamFn           ai.StreamFn
 	Registry           *ai.Registry
 	BeforeStart        func() error
+	BeforeToolCall     func(toolName string, input map[string]any) (block bool, reason string)
 	OnCompact          func(sessionLabel, summary string)
 	Logf               func(format string, args ...any)
 }
 
 // Backend implements agent.Backend using pi-go/pkg/sdk completely in-process.
 type Backend struct {
-	cfg    Config
-	inner  *sdk.Backend
+	cfg             Config
+	inner           *sdk.Backend
 	bgCtrl          *bgworker.Controller
+	bgProcMgr       *bgproc.Manager
 	bgEnv           map[string]string
 	prefixMutations *atomic.Int64
 	events          chan agent.Event
@@ -127,6 +131,25 @@ func New(cfg Config) *Backend {
 	var inlineExts []extensions.InlineExtension
 	var bgCtrl *bgworker.Controller
 	var bgEnv map[string]string
+
+	// Managed background OS process supervision (pi-go ext/bgproc):
+	// replaces `nohup ... & disown` inside synchronous bash with isolated
+	// process groups, bounded rolling logs, and clean SIGTERM->SIGKILL teardown.
+	bgProcEnv := make(map[string]string, len(cfg.Env))
+	for k, v := range cfg.Env {
+		bgProcEnv[k] = v
+	}
+	var bgProcLogDir string
+	if cfg.AgentDir != "" {
+		bgProcLogDir = filepath.Join(cfg.AgentDir, "bgproc_logs")
+	}
+	bgProcExt, bgProcMgr := bgproc.NewWithManager(bgproc.Options{
+		LogDir:              bgProcLogDir,
+		KeepOnSessionSwitch: true,
+		Env:                 bgProcEnv,
+	})
+	inlineExts = append(inlineExts, bgProcExt)
+
 	if cfg.EnableBackgroundTasks {
 		bgEnv = make(map[string]string, len(cfg.Env)+1)
 		for k, v := range cfg.Env {
@@ -226,6 +249,18 @@ func New(cfg Config) *Backend {
 			return nil
 		}))
 	}
+	if cfg.BeforeToolCall != nil {
+		beforeTool := cfg.BeforeToolCall
+		inlineExts = append(inlineExts, extensions.NewExtension("a2a-tool-guard", func(api extensions.API) error {
+			api.OnToolCall(func(_ extensions.Context, ev extensions.ToolCallEvent) (*extensions.ToolCallResult, error) {
+				if block, reason := beforeTool(ev.ToolName, ev.Input); block {
+					return &extensions.ToolCallResult{Block: true, Reason: reason}, nil
+				}
+				return nil, nil
+			})
+			return nil
+		}))
+	}
 	if cfg.OnCompact != nil {
 		onCompact := cfg.OnCompact
 		inlineExts = append(inlineExts, extensions.NewExtension("memory-compaction-flush", func(api extensions.API) error {
@@ -242,7 +277,7 @@ func New(cfg Config) *Backend {
 	}
 
 	beforeStart := func() error {
-		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir, cfg.BGArtifactDir} {
+		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir, cfg.BGArtifactDir, bgProcLogDir} {
 			if d != "" {
 				if err := os.MkdirAll(d, 0o700); err != nil {
 					return err
@@ -283,6 +318,7 @@ func New(cfg Config) *Backend {
 		cfg:             cfg,
 		inner:           inner,
 		bgCtrl:          bgCtrl,
+		bgProcMgr:       bgProcMgr,
 		bgEnv:           bgEnv,
 		prefixMutations: prefixMutations,
 		events:          make(chan agent.Event, 1024),

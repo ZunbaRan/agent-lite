@@ -61,9 +61,11 @@ func RequestScreenRecording() bool  { return false }
 func AccessibilityGranted() bool    { return false }
 func FullDiskAccessGranted() bool   { return false }
 func NotificationsGranted() bool    { return false }
+func RefreshNotificationsGranted()  {}
 func RequestNotifications()         {}
 func Permissions() PermissionStatus { return PermissionStatus{} }
 func OpenPrivacyPane(string)        {}
+func ResetPermissions(string) error { return nil }
 func CaptureScreen(string) error    { return nil }
 
 type Frame struct {

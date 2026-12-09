@@ -97,7 +97,7 @@ func (s *Shell) closeSidecar() {
 		w := s.side.win
 		s.side.win = nil
 		w.Hide()
-		mygo.RunOnMain(w.Destroy)
+		go mygo.RunOnMain(w.Destroy)
 	}
 	s.invalidate()
 }

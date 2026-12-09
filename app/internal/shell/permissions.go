@@ -33,7 +33,20 @@ func (s *Shell) currentPermissions() macos.PermissionStatus {
 		// Headless unit tests: return deterministic status unless overridden.
 		return s.testPerms
 	}
-	return macos.Permissions()
+	// Cache TCC probes for 3 seconds so render loops (Settings, Splash, Petals,
+	// Mac Pulse) never repeat filesystem/TCC checks on every frame.
+	if !s.permCachedAt.IsZero() && time.Since(s.permCachedAt) < 3*time.Second {
+		return s.permCache
+	}
+	s.permCache = macos.Permissions()
+	s.permCachedAt = time.Now()
+	return s.permCache
+}
+
+func (s *Shell) refreshPermissionsNow() {
+	s.permCachedAt = time.Time{}
+	_ = s.currentPermissions()
+	s.invalidate()
 }
 
 func (s *Shell) permissionItems() []permItem {
@@ -130,6 +143,9 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 
 		ui.Row().Key("perm-foot").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			btnEl(s.tr("刷新状态", "Refresh"), btnGhost, true).Key("perm-refresh").OnClick(func() {
+				macos.RefreshNotificationsGranted()
+				s.permResetNote = ""
+				s.permCachedAt = time.Time{}
 				if p := s.currentPermissions(); p.ScreenRecording || p.Accessibility {
 					s.settings.update(func(x *Settings) { x.PermPromptSeen = true })
 					if onDone != nil {
@@ -139,6 +155,42 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 					return
 				}
 				s.invalidate()
+			})
+			resetLbl := s.tr("重置旧授权", "Reset Stale")
+			if s.permResetting {
+				resetLbl = s.tr("重置中…", "Resetting…")
+			}
+			btnEl(resetLbl, btnGhost, true).Key("perm-reset").Tooltip(s.tr(
+				"更新版本后若系统设置已勾选但仍显示未授权，点击清理旧签名残留后重新授权",
+				"Clear stale macOS TCC records after an app update when System Settings shows ON but access is still denied",
+			)).OnClick(func() {
+				if s.permResetting {
+					return
+				}
+				s.permResetting = true
+				s.permResetNote = ""
+				s.invalidate()
+				go func() {
+					err := macos.ResetPermissions("all")
+					s.onMain(func() {
+						s.permResetting = false
+						s.permCachedAt = time.Time{}
+						_ = s.currentPermissions()
+						if err != nil {
+							s.permResetNote = s.tr(
+								"部分权限受系统保护，请在系统设置中选中旧的 Agent Lite 点左下角「-」移除后再重新勾选。",
+								"Some macOS TCC records are system-protected: select Agent Lite in System Settings, click '-' to remove the stale entry, then re-add.",
+							)
+						} else {
+							s.permResetNote = s.tr(
+								"已清理旧授权残留。请点上方「前往授权」重新勾选（若系统设置里仍有旧条目，请先点左下角「-」删掉再勾选）。",
+								"Cleared stale TCC entries. Click Grant above to re-authorize (if a stale row remains in System Settings, remove it with '-' first).",
+							)
+						}
+						s.invalidate()
+						s.startPermissionWatch(onDone)
+					})
+				}()
 			})
 			ui.Spacer()
 			cta := s.tr("暂不开启，直接问候 →", "Skip for now, greet me →")
@@ -155,6 +207,12 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 				s.completePermissionGuidance()
 			})
 		})
+		if s.permResetNote != "" {
+			ui.Row().Key("perm-reset-note").Style(style.Padding(8, 10), style.Radius(12), style.Background(theme.WaitBg), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(lucide.RotateCcw()).Style(style.FontSize(12), style.TextColor(theme.WaitFg), style.NoShrink(true))
+				ui.Text(s.permResetNote).Style(style.FontSize(11), style.TextColor(theme.WaitFg), style.Grow(1))
+			})
+		}
 		if inline {
 			fine(s.tr("提示：系统设置勾选「屏幕录制」或「辅助功能」后会自动感知并开始问候，也可点「刷新状态」或先跳过。", "Tip: once Screen Recording or Accessibility is toggled on in System Settings, greeting starts automatically."))
 		}

@@ -326,17 +326,23 @@ func (s *Shell) applyEvent(e agent.Event) {
 			c.tool = ""
 		}
 		s.invalidate()
+	case agent.ThinkDelta:
+		// Thinking tokens are recorded in trace above; avoid triggering UI tree
+		// invalidations on every single reasoning delta.
+		return
 	case agent.TextDelta:
 		if s.firstToken == 0 {
 			s.firstToken = time.Since(s.turnStart)
 		}
 		last := s.lastAgentMsg()
+		created := false
 		if last == nil {
 			// A fresh post-tool reply has started: collapse any earlier
 			// provisional pre-tool narration bubbles from this turn into Trace.
 			s.pruneProvisionalMsgs(turnID, false)
 			last = s.addMsg(&message{role: roleAgent})
-			s.litePushPhase(phaseOutput, s.tr("回复中…", "Writing…"), "")
+			created = true
+			s.litePushPhase(phaseOutput, s.tr("组织回复中…", "Drafting reply…"), "")
 		} else if last.needBreak && strings.TrimSpace(e.Text) != "" {
 			if strings.TrimSpace(last.text) != "" && !strings.HasSuffix(last.text, "\n") {
 				last.text += "\n\n"
@@ -344,7 +350,13 @@ func (s *Shell) applyEvent(e agent.Event) {
 			last.needBreak = false
 		}
 		last.text += e.Text
+		toolCleared := c.tool != ""
 		c.tool = ""
+		// Replies pop in as complete bubbles on completion (no mid-stream text
+		// reflow), so only invalidate on the first token or status transition.
+		if !created && !toolCleared {
+			return
+		}
 	case agent.ToolStart:
 		s.toolCalls++
 		phase, label := s.classifyToolPhase(e.Tool)
@@ -463,6 +475,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if len(s.sess.compactionQueue) > 0 && !s.sess.compacting {
 			s.flushCompactionQueue()
 		}
+		s.finishA2ATurn()
 	}
 	s.invalidate()
 }

@@ -87,6 +87,7 @@ type Message struct {
 	Kind        string    `json:"kind,omitempty"` // "chat" | "question" | "reply" | "ping"
 	ThreadID    string    `json:"thread_id,omitempty"`
 	ReplyTo     string    `json:"reply_to,omitempty"`
+	Hop         int       `json:"hop,omitempty"` // autonomous reply hop depth (anti-loop guard)
 	SentAt      time.Time `json:"sent_at"`
 }
 
@@ -474,11 +475,20 @@ func (n *Node) Discover(ctx context.Context, scanPort int) []Peer {
 }
 
 // Send dispatches an A2A message to target (matching peer AgentID, AgentName,
-// or direct ip:port) via HTTP POST /a2a/receive.
+// or direct ip:port) via HTTP POST /a2a/receive with hop 0.
 func (n *Node) Send(ctx context.Context, target, subject, body, kind, threadID, replyTo string) (Message, ReceiveAck, error) {
+	return n.SendWithHop(ctx, target, subject, body, kind, threadID, replyTo, 0)
+}
+
+// SendWithHop dispatches an A2A message carrying an explicit autonomous reply
+// hop depth (used by the receiver to prevent infinite agent-to-agent ping-pong).
+func (n *Node) SendWithHop(ctx context.Context, target, subject, body, kind, threadID, replyTo string, hop int) (Message, ReceiveAck, error) {
 	body = strings.TrimSpace(body)
 	if body == "" {
 		return Message{}, ReceiveAck{}, errors.New("message body is required")
+	}
+	if hop < 0 {
+		hop = 0
 	}
 	peer, err := n.resolveTarget(ctx, target)
 	if err != nil {
@@ -505,6 +515,7 @@ func (n *Node) Send(ctx context.Context, target, subject, body, kind, threadID, 
 		Kind:        kind,
 		ThreadID:    threadID,
 		ReplyTo:     strings.TrimSpace(replyTo),
+		Hop:         hop,
 		SentAt:      time.Now(),
 	}
 
@@ -670,12 +681,13 @@ func (n *Node) handleSend(w http.ResponseWriter, r *http.Request) {
 		Kind     string `json:"kind,omitempty"`
 		ThreadID string `json:"thread_id,omitempty"`
 		ReplyTo  string `json:"reply_to,omitempty"`
+		Hop      int    `json:"hop,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	msg, ack, err := n.Send(r.Context(), req.Target, req.Subject, req.Body, req.Kind, req.ThreadID, req.ReplyTo)
+	msg, ack, err := n.SendWithHop(r.Context(), req.Target, req.Subject, req.Body, req.Kind, req.ThreadID, req.ReplyTo, req.Hop)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return

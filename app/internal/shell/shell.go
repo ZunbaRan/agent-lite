@@ -48,6 +48,10 @@ type Shell struct {
 	skStore    *sysmgr.SkillStore
 	connStore  *sysmgr.ConnectorStore
 	a2aNode    *a2a.Node
+	a2aMu      sync.Mutex
+	a2aTurn    a2aTurnState
+	a2aQueue   []a2aQueuedWakeup
+	a2aConfirm func(ctx context.Context, req mcpserver.ConfirmRequest) bool
 	plugins    *plugin.Registry
 	pb         *pbhost.Host
 
@@ -55,6 +59,10 @@ type Shell struct {
 	frags            fragments
 	pulse            pulseState
 	testPerms        macos.PermissionStatus
+	permCache        macos.PermissionStatus
+	permCachedAt     time.Time
+	permResetting    bool
+	permResetNote    string
 	enforcePermGate  bool
 	observeContextFn func() DesktopContextSnapshot
 

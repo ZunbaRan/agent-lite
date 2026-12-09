@@ -198,7 +198,7 @@ func (s *Shell) AssembleBoardFocused(boardID, focusFragID string) {
 				existing.win.Hide()
 				w := existing.win
 				existing.win = nil
-				mygo.RunOnMain(w.Destroy)
+				go mygo.RunOnMain(w.Destroy)
 			}
 			s.board.slots[sl.FragmentID] = existing
 		} else {
@@ -248,7 +248,7 @@ func (s *Shell) SplitBoard() {
 		w := s.board.win
 		s.board.win = nil
 		w.Hide()
-		mygo.RunOnMain(w.Destroy)
+		go mygo.RunOnMain(w.Destroy)
 	}
 
 	for _, f := range s.frags.open {
@@ -280,7 +280,7 @@ func (s *Shell) CloseBoard() {
 		w := s.board.win
 		s.board.win = nil
 		w.Hide()
-		mygo.RunOnMain(w.Destroy)
+		go mygo.RunOnMain(w.Destroy)
 	}
 
 	var toClose []*fragment

@@ -56,9 +56,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--eval-recall" {
 		os.Exit(runEvalRecallCLI(os.Args[2:]))
 	}
-	// Keep resident Go heap tight for a background desktop accessory app.
-	debug.SetGCPercent(50)
-	debug.SetMemoryLimit(128 << 20)
+	// Keep a realistic soft memory ceiling well above the normal Metal + font +
+	// SQLite + pi-go live working set (~150-300 MiB) so Go GC never enters a
+	// continuous GOMEMLIMIT thrashing spiral that stalls the AppKit main thread.
+	debug.SetMemoryLimit(1024 << 20)
 
 	mygo.App.SetName("Agent Lite")
 	if !mygo.App.RequestSingleInstanceLock() {
@@ -289,6 +290,12 @@ func start() error {
 				BeforeStart: func() error {
 					return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
 				},
+				BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
+					if sh != nil {
+						return sh.CheckA2AToolPrivacy(toolName, input)
+					}
+					return false, ""
+				},
 			})
 			managed, backend = pg, pg
 			backendFactory = func(sessID, sDir, sBGDir string) (agent.Backend, error) {
@@ -310,6 +317,12 @@ func start() error {
 					WorkerServer:          mcp.WorkerMCP(),
 					BeforeStart: func() error {
 						return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
+					},
+					BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
+						if sh != nil {
+							return sh.CheckA2AToolPrivacy(toolName, input)
+						}
+						return false, ""
 					},
 				})
 				if err := spg.Start(); err != nil {
@@ -396,6 +409,7 @@ func start() error {
 	mcp.SetConnectorStore(sh.ConnectorStore())
 	mcp.SetArtifactCardOpener(sh.ReopenArtifactCard)
 	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)
+	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	if data.Schedules != nil {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}

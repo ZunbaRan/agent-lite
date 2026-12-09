@@ -67,6 +67,7 @@ func (s *Shell) Run() {
 		}
 	})
 	s.refreshBadge()
+	macos.RefreshNotificationsGranted()
 	s.startAutoUpdateCheck()
 	s.initA2A()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { s.stopA2A() })

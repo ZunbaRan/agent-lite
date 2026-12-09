@@ -236,7 +236,13 @@ func (s *Shell) petalList() []petal {
 	list = append(list, petal{
 		id: "chat", label: "Chat", sub: "",
 		tone: theme.ToneFor("agent"),
-		run:  func() { s.hideLite(); s.showPanel("ball") },
+		run: func() {
+			if s.liteVisible() {
+				s.liteToPanel()
+				return
+			}
+			s.showPanel("ball")
+		},
 	})
 	return list
 }
@@ -355,8 +361,11 @@ func (s *Shell) pollBallHover() (hot bool) {
 			s.invalidate()
 		}
 	}
-	// While Panel or Lite is actively open, the ball is in use: keep petals hidden and ball awake.
-	if (s.liteVisible() && !s.lite.closing) || (s.panel != nil && s.panel.IsVisible() && !s.panelClosing) {
+	// While Panel or the Lite input capsule is actively open, the ball is in use:
+	// keep petals hidden and ball awake. When ONLY a floating Lite reply bubble
+	// remains (barHidden), hovering the ball still opens petals so Chat and
+	// recent apps stay reachable.
+	if s.petalsBlocked() {
 		wakeBall()
 		if s.petals != nil && s.petals.IsVisible() && !s.petalsClosing {
 			s.hidePetals()
@@ -428,19 +437,28 @@ func (s *Shell) pollBallHover() (hot bool) {
 	if petalsOpen {
 		s.petalsLeftAt = time.Time{}
 	}
-	return nearBall || inBall || petalsOpen || s.ballDragging || down || !s.ballDimmed
+	return nearBall || inBall || petalsOpen || s.ballDragging || down
+}
+
+// petalsBlocked reports whether the floating ball is actively paired with an
+// open Chat panel or an expanded Lite input capsule. Floating Lite reply cards
+// with the input bar tucked away (barHidden) do NOT block hover petals.
+func (s *Shell) petalsBlocked() bool {
+	liteBarOpen := s.liteVisible() && !s.lite.closing && !s.lite.barHidden && !s.lite.barClosing
+	panelOpen := s.panel != nil && s.panel.IsVisible() && !s.panelClosing
+	return liteBarOpen || panelOpen
 }
 
 // ballHover is kept for non-windowed tests.
 func (s *Shell) ballHover(in bool) {
 	s.ballIn = in
-	if in && !s.liteVisible() && (s.panel == nil || !s.panel.IsVisible()) {
+	if in && !s.petalsBlocked() {
 		s.showPetals()
 	}
 }
 
 func (s *Shell) showPetals() {
-	if (s.liteVisible() && !s.lite.closing) || (s.panel != nil && s.panel.IsVisible() && !s.panelClosing) {
+	if s.petalsBlocked() {
 		return // the ball is in use
 	}
 	if s.petals == nil {

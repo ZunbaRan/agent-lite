@@ -238,3 +238,39 @@ func TestAttentionItemsPriorityOrder(t *testing.T) {
 		t.Fatalf("expected second attention item to be ready, got %+v", items[1])
 	}
 }
+
+func TestOneShotPopInNoMidStreamBubbles(t *testing.T) {
+	e := newEnv(t)
+	e.s.send("帮我总结一下进度", "test")
+
+	// While streaming tokens, neither Lite nor Chat renders a half-typed agent bubble;
+	// instead statusLineText reports drafting progress.
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "第一段进度"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "，以及第二段结论。"})
+
+	last := e.s.lastAgentMsg()
+	if last == nil || last.done {
+		t.Fatalf("expected in-flight agent message before TurnDone, got %+v", last)
+	}
+	if e.s.messageVisible(last) {
+		t.Fatalf("in-flight agent message must stay hidden until complete")
+	}
+	if replyTurns, _, _, _, showCards, _ := e.s.liteViewState(); showCards || len(replyTurns) != 0 {
+		t.Fatalf("Lite must not show partial streaming card before TurnDone, got %d turns", len(replyTurns))
+	}
+	if st := e.s.statusLineText(); st == "" {
+		t.Fatalf("expected active drafting status line while buffering reply")
+	}
+
+	// Once TurnDone fires, both Lite and Chat expose the finished bubble in one shot.
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	if !last.done || !e.s.messageVisible(last) {
+		t.Fatalf("expected completed agent message to become visible on TurnDone")
+	}
+	if replyTurns, _, _, _, showCards, _ := e.s.liteViewState(); !showCards || len(replyTurns) != 1 {
+		t.Fatalf("expected Lite to pop in 1 complete reply card on TurnDone, got showCards=%v turns=%d", showCards, len(replyTurns))
+	}
+	if st := e.s.statusLineText(); st != "" {
+		t.Fatalf("expected empty status line after TurnDone, got %q", st)
+	}
+}

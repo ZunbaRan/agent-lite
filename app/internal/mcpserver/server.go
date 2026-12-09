@@ -159,6 +159,7 @@ type Server struct {
 	artifactCardOpener func(c card.Card)
 	a2aNode            *a2a.Node
 	a2aToggle          func(on bool, port int) (a2a.StatusSnapshot, error)
+	a2aPrivacyApproved func()
 }
 
 // New makes a server with every tool. Start listens.

@@ -184,12 +184,15 @@ done:
 	if gotThink.String() != "adding todo" {
 		t.Errorf("think = %q, want %q", gotThink.String(), "adding todo")
 	}
-	// Verify built-in tools (read/bash/edit/write) and mcp__lite__* tools are exposed,
-	// while clipboard-history readers remain absent.
+	// Verify built-in tools (read/bash/edit/write), ext/bgproc tools, and mcp__lite__*
+	// tools are exposed, while clipboard-history readers remain absent.
 	if len(seenTools) == 0 {
 		t.Fatalf("expected tools to be declared to model, got 0")
 	}
-	allowedBuiltins := map[string]bool{"read": true, "bash": true, "edit": true, "write": true}
+	allowedBuiltins := map[string]bool{
+		"read": true, "bash": true, "edit": true, "write": true,
+		"bg_proc_start": true, "bg_proc_status": true, "bg_proc_logs": true, "bg_proc_stop": true,
+	}
 	seenBuiltins := map[string]bool{}
 	seenLite := 0
 	for _, name := range seenTools {
@@ -626,6 +629,119 @@ func TestBackgroundDelegationConcurrentChatAndWakeup(t *testing.T) {
 	}
 	if muts := b.PrefixMutations(); muts != 0 {
 		t.Fatalf("expected 0 mid-session system prompt prefix mutations across bg dispatch + foreground chat + wakeup, got %d", muts)
+	}
+}
+
+// TestBGProcExtensionWired verifies that pi-go v1.7.2's ext/bgproc tools are
+// registered on every Backend, can launch/inspect/stop a real background OS
+// process cleanly, and keep PrefixMutations() == 0.
+func TestBGProcExtensionWired(t *testing.T) {
+	var seenTools map[string]bool
+	var mu sync.Mutex
+	var step atomic.Int32
+
+	streamFn := func(_ context.Context, model ai.Model, tx ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		s := ai.NewEventStream(16)
+		go func() {
+			mu.Lock()
+			if seenTools == nil {
+				seenTools = make(map[string]bool)
+				for _, m := range tx.Messages {
+					for _, tool := range m.ToolsAdded {
+						seenTools[tool.Name] = true
+					}
+				}
+			}
+			mu.Unlock()
+
+			switch step.Add(1) {
+			case 1:
+				tc := ai.ToolCallBlock("tc_bg_start", "bg_proc_start", map[string]any{
+					"name":    "test-sleeper",
+					"command": "echo bgproc-hello && sleep 30",
+				})
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{tc}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopToolUse, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+			case 2:
+				tc := ai.ToolCallBlock("tc_bg_stop", "bg_proc_stop", map[string]any{
+					"target": "test-sleeper",
+				})
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{tc}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopToolUse, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+			default:
+				reply := "bgproc ok"
+				msg := ai.Message{
+					Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(reply)}, ContentIsBlocks: true,
+					API: model.API, Provider: model.Provider, Model: model.ID,
+					StopReason: ai.StopComplete, Timestamp: ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: reply, Partial: &msg})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+				s.End(&msg)
+			}
+		}()
+		return s
+	}
+
+	b := pigo.New(pigo.Config{
+		AgentDir:     t.TempDir(),
+		Cwd:          t.TempDir(),
+		NoSession:    true,
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "off",
+		SystemPrompt: "bgproc test",
+		StreamFn:     streamFn,
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	if err := b.Prompt("start and stop a managed background process"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	deadline := time.After(8 * time.Second)
+	var toolResults []string
+	for {
+		select {
+		case ev := <-b.Events():
+			if ev.Kind == agent.ToolEnd {
+				if ev.IsError {
+					t.Fatalf("tool %s failed: %s", ev.Tool, ev.Result)
+				}
+				toolResults = append(toolResults, ev.Tool+":"+ev.Result)
+			}
+			if ev.Kind == agent.TurnDone {
+				goto done
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for TurnDone")
+		}
+	}
+done:
+	mu.Lock()
+	defer mu.Unlock()
+	for _, name := range []string{"bg_proc_start", "bg_proc_status", "bg_proc_logs", "bg_proc_stop"} {
+		if !seenTools[name] {
+			t.Errorf("expected tool %q to be registered via ext/bgproc", name)
+		}
+	}
+	if len(toolResults) != 2 || !strings.Contains(toolResults[0], "bgproc-hello") {
+		t.Fatalf("unexpected bgproc tool results: %v", toolResults)
+	}
+	if muts := b.PrefixMutations(); muts != 0 {
+		t.Fatalf("expected 0 prefix mutations with ext/bgproc, got %d", muts)
 	}
 }
 

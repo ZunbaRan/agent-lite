@@ -13,6 +13,7 @@ import (
 
 	"agentlite/internal/a2a"
 	"agentlite/internal/apps"
+	"agentlite/internal/mcpserver"
 	"agentlite/internal/theme"
 )
 
@@ -94,13 +95,34 @@ func (s *Shell) A2ANode() *a2a.Node {
 	return s.a2aNode
 }
 
+// ---------- Autonomous A2A Inbox Wakeup & Runtime Privacy Guard ----------
+
+const a2aMaxAutoReplyHops = 2
+
+type a2aTurnState struct {
+	active          bool
+	inboxID         string
+	fromName        string
+	fromAddr        string
+	subject         string
+	kind            string
+	hop             int
+	privacyApproved bool
+}
+
+type a2aQueuedWakeup struct {
+	item apps.InboxItem
+	msg  a2a.Message
+}
+
 func (s *Shell) handleIncomingA2AMessage(msg a2a.Message) {
 	title := strings.TrimSpace(msg.Subject)
 	if title == "" {
 		title = fmt.Sprintf(s.tr("来自 %s 的消息", "Message from %s"), msg.FromName)
 	}
+	var item apps.InboxItem
 	if s.data != nil && s.data.Inbox != nil {
-		_, _ = s.data.Inbox.Add(apps.NewInboxItem{
+		added, err := s.data.Inbox.Add(apps.NewInboxItem{
 			ExternalID:  msg.ID,
 			Kind:        apps.InboxA2A,
 			Title:       title,
@@ -110,11 +132,18 @@ func (s *Shell) handleIncomingA2AMessage(msg a2a.Message) {
 			FromName:    msg.FromName,
 			FromAddr:    msg.FromAddr,
 			ThreadID:    msg.ThreadID,
+			MessageKind: msg.Kind,
+			Hop:         msg.Hop,
 		})
+		if err == nil {
+			item = added
+		}
 	}
 	if s.panel != nil {
 		s.onMain(func() {
-			s.toast(fmt.Sprintf(s.tr("收到 %s 发来的 A2A 消息", "A2A message from %s"), msg.FromName))
+			s.pulseUntil = time.Now().Add(4 * time.Second)
+			s.pulseRun++
+			s.toast(fmt.Sprintf(s.tr("收到 %s 发来的 A2A 消息，已存入收件箱", "A2A message from %s saved to Inbox"), msg.FromName))
 			s.invalidate()
 			if mygo.NotificationsSupported() {
 				n := mygo.NewNotification(mygo.NotificationOptions{
@@ -130,6 +159,252 @@ func (s *Shell) handleIncomingA2AMessage(msg a2a.Message) {
 				_ = n.Show()
 			}
 		})
+	}
+	if item.ID != "" && s.settings != nil && s.settings.get().EffectiveA2AAutoHandle() {
+		s.enqueueA2AWakeup(item, msg)
+	}
+}
+
+func (s *Shell) enqueueA2AWakeup(item apps.InboxItem, msg a2a.Message) {
+	s.a2aMu.Lock()
+	s.a2aQueue = append(s.a2aQueue, a2aQueuedWakeup{item: item, msg: msg})
+	s.a2aMu.Unlock()
+	if s.panel != nil {
+		s.onMain(s.maybeDispatchNextA2AWakeup)
+	} else {
+		s.maybeDispatchNextA2AWakeup()
+	}
+}
+
+func (s *Shell) maybeDispatchNextA2AWakeup() {
+	if s.quitting || s.backend == nil || (!s.hasKey && s.panel != nil) {
+		return
+	}
+	if s.chat.running {
+		return
+	}
+	s.a2aMu.Lock()
+	if s.a2aTurn.active || len(s.a2aQueue) == 0 {
+		s.a2aMu.Unlock()
+		return
+	}
+	next := s.a2aQueue[0]
+	s.a2aQueue = s.a2aQueue[1:]
+	s.a2aTurn = a2aTurnState{
+		active:   true,
+		inboxID:  next.item.ID,
+		fromName: next.msg.FromName,
+		fromAddr: next.msg.FromAddr,
+		subject:  next.item.Title,
+		kind:     next.msg.Kind,
+		hop:      next.msg.Hop,
+	}
+	s.a2aMu.Unlock()
+
+	prompt := s.buildA2AWakeupPrompt(next.item, next.msg)
+	s.bgWakeupTurn = true
+	b := s.backendForSession(mainSessionID)
+	if b == nil {
+		b = s.backend
+	}
+	go func() {
+		if err := b.Prompt(prompt); err != nil {
+			s.a2aMu.Lock()
+			s.a2aTurn = a2aTurnState{}
+			s.a2aMu.Unlock()
+		}
+	}()
+}
+
+func (s *Shell) finishA2ATurn() {
+	s.a2aMu.Lock()
+	wasA2A := s.a2aTurn.active
+	s.a2aTurn = a2aTurnState{}
+	hasQueued := len(s.a2aQueue) > 0
+	s.a2aMu.Unlock()
+	if wasA2A || hasQueued {
+		s.maybeDispatchNextA2AWakeup()
+	}
+}
+
+// ApproveA2ATurnPrivacy unlocks local privacy tool access for the currently
+// active autonomous A2A wakeup turn after the owner approves a confirm card.
+func (s *Shell) ApproveA2ATurnPrivacy() {
+	s.a2aMu.Lock()
+	if s.a2aTurn.active {
+		s.a2aTurn.privacyApproved = true
+	}
+	s.a2aMu.Unlock()
+}
+
+func (s *Shell) buildA2AWakeupPrompt(item apps.InboxItem, msg a2a.Message) string {
+	kind := strings.TrimSpace(msg.Kind)
+	if kind == "" {
+		kind = "chat"
+	}
+	nextHop := msg.Hop + 1
+	isReplyOrCapped := strings.EqualFold(kind, "reply") || msg.Hop >= a2aMaxAutoReplyHops
+	if isReplyOrCapped {
+		return fmt.Sprintf(
+			"[A2A Inbox Wakeup]\n"+
+				"收到局域网对方助理「%s」(%s) 发来的回复通知（inbox_id: %s，类型: %s，hop: %d，thread_id: %s）。\n"+
+				"请按以下流程自主处理：\n"+
+				"1. 先通过 tool_search 加载并调用 inbox_manage(action:\"get\", id:%q) 从收件箱拉取完整内容。\n"+
+				"2. 这是对方助理的回信（或已达自动交互上限），**不要**再自动回发客套消息以免死循环。\n"+
+				"3. 调用 inbox_manage(action:\"resolve\", id:%q, resolution:\"已读取对方回复并转告主人\") 将收件箱条目标记完成。\n"+
+				"4. 用 1–2 句简洁的话把对方助理的回复要点转告给主人（如果是纯客套确认可用 `[AMBIENT]` 静默提示）。",
+			msg.FromName, msg.FromAddr, item.ID, kind, msg.Hop, msg.ThreadID, item.ID, item.ID,
+		)
+	}
+	return fmt.Sprintf(
+		"[A2A Inbox Wakeup]\n"+
+			"收到局域网对方助理「%s」(%s) 推入收件箱的新消息（inbox_id: %s，主题: %s，类型: %s，hop: %d，thread_id: %s，msg_id: %s）。\n"+
+			"请按以下流程自主处理：\n"+
+			"1. 先通过 tool_search 加载并调用 inbox_manage(action:\"get\", id:%q) 自主从收件箱取出完整消息内容。\n"+
+			"2. 判断该消息是否需要读取主人的本机隐私信息（本地文件、代码、笔记、待办、日程、项目资料、记忆、剪贴板或执行本机命令）：\n"+
+			"   - 若**不涉及**本机隐私（如打招呼、状态确认、一般咨询或公开协作讨论）：直接组织回复，加载并调用 a2a_manage(action:\"send\", target:%q, subject:%q, body:\"...\", kind:\"reply\", thread_id:%q, reply_to:%q, hop:%d) 推回给对方。\n"+
+			"   - 若**涉及**读取或透露主人任何本机隐私信息：**必须先调用** a2a_manage(action:\"request_privacy_consent\", target:%q, subject:%q, body:\"具体需要读取的文件/数据范围\") 弹出主人授权确认卡。只有主人确认同意后才可读取并回复；若主人拒绝，请礼貌通过 a2a_manage 回复对方「主人未授权分享该项本机信息」。\n"+
+			"3. 推回回复后，调用 inbox_manage(action:\"resolve\", id:%q, resolution:\"已自主回复：...\") 将该收件箱条目标记已处理。\n"+
+			"4. 最后向主人简短汇报处理结果（纯打招呼/心跳可用 `[AMBIENT]` 轻提示，重要来信或已授权分享用 1–2 句清晰汇报）。",
+		msg.FromName, msg.FromAddr, item.ID, item.Title, kind, msg.Hop, msg.ThreadID, msg.ID,
+		item.ID,
+		msg.FromAddr, "Re: "+item.Title, msg.ThreadID, msg.ID, nextHop,
+		msg.FromName, item.Title,
+		item.ID,
+	)
+}
+
+// CheckA2AToolPrivacy enforces the runtime privacy authorization gate during an
+// active autonomous A2A wakeup turn. Outside A2A wakeups, it returns immediately
+// with (false, ""). When an incoming peer request causes the agent to access
+// local files, shell commands, personal notes/todos/calendar/memory/projects,
+// or external connectors without prior owner approval, it pops a native Confirm
+// Card and blocks execution if the owner declines.
+func (s *Shell) CheckA2AToolPrivacy(toolName string, input map[string]any) (block bool, reason string) {
+	s.a2aMu.Lock()
+	turn := s.a2aTurn
+	s.a2aMu.Unlock()
+	if !turn.active {
+		return false, ""
+	}
+
+	base := a2aNormalizedTool(toolName)
+	// Hard anti-loop guard: never auto-send past hop cap.
+	if base == "a2a_manage" {
+		if act, _ := input["action"].(string); strings.EqualFold(strings.TrimSpace(act), "send") && turn.hop > a2aMaxAutoReplyHops {
+			return true, "Blocked: autonomous A2A hop limit reached to prevent infinite agent-to-agent reply loops. Summarize to the owner instead."
+		}
+		return false, ""
+	}
+	if turn.privacyApproved || !isA2APrivacySensitiveTool(toolName, base) {
+		return false, ""
+	}
+
+	items := []string{
+		fmt.Sprintf("对方助理：%s (%s)", turn.fromName, turn.fromAddr),
+	}
+	if turn.subject != "" {
+		items = append(items, "来信主题："+apps.Shorten(turn.subject, 64))
+	}
+	items = append(items, "拟执行操作："+describeA2APrivacyToolCall(base, input))
+
+	confirmFn := s.confirm
+	if s.a2aConfirm != nil {
+		confirmFn = s.a2aConfirm
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mcpserver.ConfirmTimeout)
+	defer cancel()
+	approved := confirmFn(ctx, mcpserver.ConfirmRequest{
+		Title: fmt.Sprintf("允许向「%s」共享本机隐私信息？", turn.fromName),
+		Items: items,
+		Verb:  "允许读取并回复",
+	})
+	if !approved {
+		return true, fmt.Sprintf("Owner declined privacy authorization for A2A peer %s. Do NOT access local files or private workspace data; politely reply via a2a_manage(action:\"send\", kind:\"reply\") that the owner declined to share this local information, then resolve the inbox item.", turn.fromName)
+	}
+	s.ApproveA2ATurnPrivacy()
+	return false, ""
+}
+
+func a2aNormalizedTool(toolName string) string {
+	t := strings.TrimSpace(toolName)
+	t = strings.TrimPrefix(t, "mcp__lite__")
+	t = strings.TrimPrefix(t, "mcp__studio__")
+	t = strings.TrimPrefix(t, "mcp__worker__")
+	return strings.ToLower(t)
+}
+
+func isA2APrivacySensitiveTool(rawName, base string) bool {
+	// Safe tools allowed autonomously during A2A handling without owner popup:
+	switch base {
+	case "inbox_manage", "a2a_manage", "tool_search", "quick_calc", "web_search",
+		"show_card", "show_chips", "skill_read", "catalog_list",
+		"open_fragment", "update_fragment", "close_fragment":
+		return false
+	}
+	// Built-in filesystem / shell / background process tools:
+	switch base {
+	case "read", "bash", "edit", "write",
+		"bg_proc_start", "bg_proc_logs", "bg_proc_status", "bg_proc_stop",
+		"bg_task_dispatch", "bg_task_read", "bg_task_status",
+		"memory", "project_space", "wiki_manage", "artifact_manage",
+		"calendar_manage", "connector_manage", "rules_manage", "ideas_manage",
+		"schedule_manage", "session_search", "plugin_records":
+		return true
+	}
+	// Personal app data tools (notes, todos, reminders, snippets, clipboard):
+	for _, pfx := range []string{"note_", "todo_", "reminder_", "snippet_", "clip_", "timer_", "pb_"} {
+		if strings.HasPrefix(base, pfx) {
+			return true
+		}
+	}
+	// Any external MCP connector (e.g. mcp__feishu__*, mcp__gmail__*, mcp__github__*):
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawName)), "mcp__") {
+		return true
+	}
+	return false
+}
+
+func describeA2APrivacyToolCall(base string, input map[string]any) string {
+	str := func(k string) string {
+		if input == nil {
+			return ""
+		}
+		v, _ := input[k].(string)
+		return strings.TrimSpace(v)
+	}
+	switch base {
+	case "read":
+		if p := str("path"); p != "" {
+			return "读取本机文件：" + apps.Shorten(p, 72)
+		}
+		return "读取本机文件"
+	case "bash":
+		if cmd := str("command"); cmd != "" {
+			return "执行本机命令：" + apps.Shorten(cmd, 72)
+		}
+		return "执行本机 Shell 命令"
+	case "edit", "write":
+		if p := str("path"); p != "" {
+			return "修改本机文件：" + apps.Shorten(p, 72)
+		}
+		return "写入/修改本机文件"
+	case "memory":
+		return "检索或读取个人记忆 / 工作区知识库"
+	case "project_space", "wiki_manage":
+		return "读取个人项目空间 / Wiki 资料"
+	case "calendar_manage":
+		return "读取本机日程安排"
+	case "note_search", "note_add":
+		return "访问个人笔记"
+	case "todo_list", "todo_add":
+		return "访问个人待办清单"
+	case "reminder_list", "reminder_set":
+		return "访问个人提醒事项"
+	case "artifact_manage":
+		return "访问本地成果库文件"
+	default:
+		return "调用本地隐私工具：" + base
 	}
 }
 
@@ -318,6 +593,20 @@ func (f *fragment) a2aCardView() {
 					})
 				})
 				if st.Running {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(s.tr("来信自动读取并回复", "Auto-handle Inbox & Reply")).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink))
+							ui.Text(s.tr("收到消息自动唤醒助理查收并回复；涉及本机文件/笔记等隐私时自动弹出授权确认", "Autonomously fetch Inbox & reply; pop confirmation before accessing local files or private data")).Style(style.FontSize(10), style.TextColor(theme.Ink3))
+						})
+						autoOn := s.settings.get().EffectiveA2AAutoHandle()
+						sw("a2a-auto-toggle", s.tr("来信自动读取并回复", "Auto-handle incoming A2A"), autoOn, func(next bool) {
+							s.settings.update(func(x *Settings) {
+								v := next
+								x.A2AAutoHandle = &v
+							})
+							s.invalidate()
+						})
+					})
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						statusPill("GET /a2a/identity", seed.Container, seed.Primary)
 						statusPill("POST /a2a/receive", theme.OkBg, theme.OkFg)

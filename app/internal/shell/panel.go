@@ -517,10 +517,35 @@ type chatListItem struct {
 	skin string // active theme skin so bubbles and markdown refresh on theme switch
 }
 
+// messageVisible reports whether a chat message should appear in the visible
+// conversation stream. Agent text replies stay buffered until complete (m.done)
+// so both Chat and Lite pop in finished bubbles smoothly in one shot instead of
+// jittering token-by-token.
+func (s *Shell) messageVisible(m *message) bool {
+	if m == nil || m.role == roleStep {
+		return false
+	}
+	if m.role == roleAgent {
+		if !m.done || m.provisional || strings.TrimSpace(m.text) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Shell) hasVisibleChatMsgs() bool {
+	for _, m := range s.chat.msgs {
+		if s.messageVisible(m) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 	hasMsgs := ui.NewMemo(func() bool {
 		_ = s.revSig().Get()
-		return len(s.chat.msgs) > 0
+		return s.hasVisibleChatMsgs()
 	})
 	ui.Dynamic(func() {
 		if !hasMsgs.Get() {
@@ -544,6 +569,9 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 			msgs := s.chat.msgs
 			out := make([]chatListItem, 0, len(msgs)+1)
 			for _, m := range msgs {
+				if !s.messageVisible(m) {
+					continue
+				}
 				out = append(out, chatListItem{id: m.id, msg: m, skin: skin})
 			}
 			if open && !typing && len(list) > 0 {
@@ -565,7 +593,8 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 				from, a = poseSendUp, curve(curveSpring, 500) // flies up from the composer
 				wSt = style.Origin(1, 1)
 			case m.role == roleAgent:
-				from, a = poseFadeUp, curve(curveOut, 450)
+				from, a = style.Transform{Y: 16, Scale: 0.94}, curve(curveSpring, 480)
+				wSt = style.Origin(0, 1)
 			case m.role == roleNotice:
 				from = posePopIn
 			}
@@ -846,38 +875,11 @@ func (s *Shell) markdownOpts() *markdown.Options {
 	return &s.ps.md
 }
 
-// agentText renders a reply as Markdown; while streaming, markdown.Stream
-// incrementally parses only appended tokens and the caret pulses purely on GPU.
+// agentText renders a completed agent reply as Markdown in one clean shot.
 func (s *Shell) agentText(m *message, size float32) {
 	md := s.markdownOpts()
 	ui.Column().Style(style.FontSize(size), style.LineHeight(1.5)).Children(func() {
-		if m.done {
-			markdown.View(m.text, md)
-			return
-		}
-		markdown.Stream(func() string {
-			_ = s.revSig().Get()
-			return m.text
-		}, func() bool {
-			_ = s.revSig().Get()
-			return m.done
-		}, md)
-		ui.Show(func() bool {
-			_ = s.revSig().Get()
-			return !m.done
-		}, func() {
-			k := ui.Loop(900*time.Millisecond, ui.Bounce(ui.EaseInOut))
-			ui.Box().Key("caret").Style(
-				style.Width(9), style.Height(9), style.Radius(3),
-				style.Background(theme.Seed(theme.SeedIris).Primary),
-				style.Margin(2, 0, 0, 0), style.Origin(0.5, 0.5),
-				ui.LivePose(func() style.Transform {
-					sc := 0.72 + 0.28*k.Get()
-					return style.Transform{Scale: sc}
-				}),
-				ui.LiveOpacity(func() float32 { return 0.45 + 0.55*k.Get() }),
-			)
-		})
+		markdown.View(m.text, md)
 	})
 }
 
@@ -1127,10 +1129,11 @@ func (s *Shell) statusLineText() string {
 		return s.tr("等待你的确认…", "Waiting for your confirmation…")
 	case s.chat.tool != "":
 		return s.chat.tool
-	case s.lastAgentMsg() == nil:
+	case s.lastAgentMsg() != nil && !s.lastAgentMsg().done:
+		return s.tr("组织回复中…", "Drafting reply…")
+	default:
 		return s.tr("思考中…", "Thinking…")
 	}
-	return ""
 }
 
 func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {

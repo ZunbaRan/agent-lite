@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build Agent Lite for macOS with a stable local or Developer ID code-signing
+# identity when present in Keychain (so macOS TCC permissions persist across
+# in-place updates instead of resetting on every rebuild).
+#
+# Usage:
+#   ./scripts/build-macos.sh            # build signed .app + .dmg
+#   ./scripts/build-macos.sh --install  # build + in-place ditto update + relaunch
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_DIR="$ROOT_DIR/app"
+INSTALL=0
+for arg in "$@"; do
+  case "$arg" in
+    --install) INSTALL=1 ;;
+  esac
+done
+
+IDENT="${AGENT_LITE_SIGN_IDENTITY:-}"
+if [[ -z "$IDENT" ]]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"Developer ID Application:'; then
+    IDENT="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/ {print $2; exit}')"
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"Agent Lite Dev"'; then
+    IDENT="Agent Lite Dev"
+  fi
+fi
+
+cd "$APP_DIR"
+if [[ -n "$IDENT" ]]; then
+  echo "→ Signing with identity: $IDENT"
+  go tool mygo build -sign "$IDENT"
+else
+  echo "→ No valid Code Signing identity found; falling back to ad-hoc signing"
+  go tool mygo build
+fi
+
+if [[ "$INSTALL" == "1" ]]; then
+  echo "→ Updating /Applications/Agent Lite.app in-place via ditto..."
+  pkill -x "Agent Lite" || true
+  sleep 1
+  ditto "$APP_DIR/build/darwin-arm64/Agent Lite.app" "/Applications/Agent Lite.app"
+  open "/Applications/Agent Lite.app"
+fi

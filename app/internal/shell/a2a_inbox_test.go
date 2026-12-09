@@ -3,13 +3,16 @@ package shell
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/a2a"
+	"agentlite/internal/agent"
 	"agentlite/internal/apps"
+	"agentlite/internal/mcpserver"
 )
 
 func TestAgentNameNotificationsPermissionAndLAN_A2A_Inbox(t *testing.T) {
@@ -67,11 +70,11 @@ func TestAgentNameNotificationsPermissionAndLAN_A2A_Inbox(t *testing.T) {
 		}
 	}
 
-	// 4. Live LAN A2A: defaults to enabled, starts cleanly on ephemeral port + peer node sends message -> lands in Inbox -> opens Card 3 sidecar!
+	// 4. Live LAN A2A: defaults to enabled, starts cleanly on an isolated test port + peer node sends message -> lands in Inbox -> opens Card 3 sidecar!
 	if !e.s.settings.get().EffectiveA2AEnabled() {
 		t.Fatalf("expected LAN A2A to default to enabled")
 	}
-	status, err := e.s.SetA2AEnabled(true, 0)
+	status, err := e.s.SetA2AEnabled(true, 29820)
 	if err != nil {
 		t.Fatalf("SetA2AEnabled: %v", err)
 	}
@@ -120,5 +123,137 @@ func TestAgentNameNotificationsPermissionAndLAN_A2A_Inbox(t *testing.T) {
 	at.Frame()
 	if kind, _, _ := e.s.SidecarOpen(); kind != "a2a_peer" {
 		t.Fatalf("expected a2a_peer sidecar, got %q", kind)
+	}
+}
+
+func TestAutonomousA2AWakeupPrivacyGateAndAntiLoop(t *testing.T) {
+	e := newEnv(t)
+
+	var promptMu sync.Mutex
+	var prompts []string
+	promptCh := make(chan string, 4)
+	e.fake.Reply = func(prompt string) []agent.Event {
+		promptMu.Lock()
+		prompts = append(prompts, prompt)
+		promptMu.Unlock()
+		promptCh <- prompt
+		return nil // hold turn open so we can inspect active A2A privacy gate
+	}
+
+	// 1. Incoming A2A question lands in Inbox AND autonomously wakes up the agent.
+	e.s.handleIncomingA2AMessage(a2a.Message{
+		ID:          "msg-priv-1",
+		FromAgentID: "ag-peer",
+		FromName:    "同事小明的助理",
+		FromAddr:    "10.0.0.88:19820",
+		Subject:     "发我一下 Q4 报价单",
+		Body:        "请问你主人桌面上的 Q4报价单.pdf 里总价是多少？",
+		Kind:        "question",
+		ThreadID:    "thr-1",
+		Hop:         0,
+	})
+
+	var gotPrompt string
+	select {
+	case gotPrompt = <-promptCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected autonomous A2A wakeup prompt to be dispatched")
+	}
+	if !strings.Contains(gotPrompt, "[A2A Inbox Wakeup]") || !strings.Contains(gotPrompt, `inbox_manage(action:"get"`) {
+		t.Fatalf("unexpected wakeup prompt: %q", gotPrompt)
+	}
+
+	// 2. Non-private tools (inbox_manage, a2a_manage, quick_calc, web_search) MUST NOT trigger confirm popup.
+	confirmCalls := 0
+	var lastConfirm mcpserver.ConfirmRequest
+	allowPrivacy := false
+	e.s.a2aConfirm = func(_ context.Context, req mcpserver.ConfirmRequest) bool {
+		confirmCalls++
+		lastConfirm = req
+		return allowPrivacy
+	}
+
+	for _, safe := range []string{"mcp__studio__inbox_manage", "mcp__studio__a2a_manage", "mcp__lite__quick_calc", "mcp__lite__web_search", "tool_search"} {
+		if block, reason := e.s.CheckA2AToolPrivacy(safe, map[string]any{"action": "get"}); block {
+			t.Fatalf("safe tool %q should not be blocked: %s", safe, reason)
+		}
+	}
+	if confirmCalls != 0 {
+		t.Fatalf("safe tools must not trigger privacy confirm popup, got %d calls", confirmCalls)
+	}
+
+	// 3. Private local file access (`read`) triggers confirm popup; when owner declines, tool is blocked!
+	block, reason := e.s.CheckA2AToolPrivacy("read", map[string]any{"path": "/Users/lu/Desktop/Q4报价单.pdf"})
+	if !block || !strings.Contains(reason, "declined") {
+		t.Fatalf("expected read to be blocked when owner rejects, got block=%v reason=%q", block, reason)
+	}
+	if confirmCalls != 1 || !strings.Contains(lastConfirm.Title, "同事小明的助理") || !strings.Contains(strings.Join(lastConfirm.Items, " "), "Q4报价单.pdf") {
+		t.Fatalf("unexpected confirm request: calls=%d req=%+v", confirmCalls, lastConfirm)
+	}
+
+	// 4. When owner approves, private tool executes AND subsequent private calls in the same A2A turn pass without re-prompting.
+	allowPrivacy = true
+	if block, reason := e.s.CheckA2AToolPrivacy("mcp__lite__memory", map[string]any{"action": "search"}); block {
+		t.Fatalf("expected memory tool to pass after owner approval, got blocked: %s", reason)
+	}
+	if confirmCalls != 2 {
+		t.Fatalf("expected 2nd confirm call for approval, got %d", confirmCalls)
+	}
+	if block, reason := e.s.CheckA2AToolPrivacy("read", map[string]any{"path": "/Users/lu/Desktop/Q4报价单.pdf"}); block {
+		t.Fatalf("subsequent read in same approved A2A turn should not be blocked: %s", reason)
+	}
+	if confirmCalls != 2 {
+		t.Fatalf("expected no duplicate confirm popup after approval in same A2A turn, got %d", confirmCalls)
+	}
+
+	// 5. After TurnDone, A2A turn resets cleanly and normal user turns never trigger A2A popups.
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	allowPrivacy = false
+	if block, reason := e.s.CheckA2AToolPrivacy("bash", map[string]any{"command": "ls"}); block {
+		t.Fatalf("normal user turn should not be gated by A2A privacy guard: %s", reason)
+	}
+	if confirmCalls != 2 {
+		t.Fatalf("normal user turn triggered unexpected A2A confirm popup: %d", confirmCalls)
+	}
+
+	// 6. Anti-loop: incoming kind="reply" wakes up in summarize-only mode (no unsolicited ping-pong).
+	e.s.handleIncomingA2AMessage(a2a.Message{
+		ID:       "msg-reply-1",
+		FromName: "同事小明的助理",
+		FromAddr: "10.0.0.88:19820",
+		Subject:  "Re: 周会同步",
+		Body:     "收到，明天 10 点见！",
+		Kind:     "reply",
+		ThreadID: "thr-1",
+		Hop:      1,
+	})
+	select {
+	case repPrompt := <-promptCh:
+		if !strings.Contains(repPrompt, "不要") || !strings.Contains(repPrompt, "死循环") {
+			t.Fatalf("expected anti-loop summarize-only prompt for reply, got %q", repPrompt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected wakeup prompt for incoming reply summary")
+	}
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	// 7. Disabling A2AAutoHandle stops autonomous wakeup while still persisting to Inbox.
+	off := false
+	e.s.settings.update(func(x *Settings) { x.A2AAutoHandle = &off })
+	e.s.handleIncomingA2AMessage(a2a.Message{
+		ID:       "msg-manual-1",
+		FromName: "老王的助理",
+		FromAddr: "10.0.0.99:19820",
+		Subject:  "手动模式测试",
+		Body:     "这条不应自动唤醒",
+		Kind:     "chat",
+	})
+	select {
+	case p := <-promptCh:
+		t.Fatalf("expected no autonomous wakeup when A2AAutoHandle=false, got %q", p)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if items := e.data.Inbox.List(apps.InboxA2A, apps.InboxPending); len(items) < 3 {
+		t.Fatalf("expected manual-mode message to still land in Inbox, got %d items", len(items))
 	}
 }

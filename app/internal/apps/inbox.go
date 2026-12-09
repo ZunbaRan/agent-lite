@@ -44,6 +44,8 @@ type InboxItem struct {
 	FromName    string    `json:"from_name,omitempty"`     // A2A sender display name
 	FromAddr    string    `json:"from_addr,omitempty"`     // A2A sender ip:port
 	ThreadID    string    `json:"thread_id,omitempty"`     // A2A thread correlation
+	MessageKind string    `json:"message_kind,omitempty"`  // A2A message kind: chat | question | reply | ping
+	Hop         int       `json:"hop,omitempty"`           // A2A autonomous reply hop depth
 	ProjectID   string    `json:"project_id,omitempty"`    // optional triaged Project ID
 	Resolution  string    `json:"resolution,omitempty"`    // short note on how it was resolved
 	CreatedAt   time.Time `json:"created_at"`
@@ -61,6 +63,8 @@ type NewInboxItem struct {
 	FromName    string
 	FromAddr    string
 	ThreadID    string
+	MessageKind string
+	Hop         int
 	ProjectID   string
 }
 
@@ -135,6 +139,8 @@ func (ib *Inbox) Add(in NewInboxItem) (InboxItem, error) {
 		FromName:    strings.TrimSpace(in.FromName),
 		FromAddr:    strings.TrimSpace(in.FromAddr),
 		ThreadID:    strings.TrimSpace(in.ThreadID),
+		MessageKind: strings.TrimSpace(in.MessageKind),
+		Hop:         in.Hop,
 		ProjectID:   strings.TrimSpace(in.ProjectID),
 		CreatedAt:   now,
 		UpdatedAt:   now,

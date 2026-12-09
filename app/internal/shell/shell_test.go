@@ -563,11 +563,11 @@ func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
 	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "quick_calc"})
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "Second session answer"})
 	tt.Frame()
-	if slices.Contains(tt.Texts(), "Output") || !tt.HasText("Second") {
-		t.Fatalf("expected clean streamed reply without Output bubble tag: %q", tt.Texts())
+	if slices.Contains(tt.Texts(), "Output") || !tt.HasText("Drafting reply…") || tt.HasText("Second session answer") {
+		t.Fatalf("expected quiet Drafting status pill with buffered one-shot reply before TurnDone: %q", tt.Texts())
 	}
 
-	// Finish Turn 2 and verify clean reply stays visible.
+	// Finish Turn 2 and verify the complete reply pops in all at once.
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	now = now.Add(4 * time.Second)
 	settle(tt)

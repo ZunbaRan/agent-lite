@@ -256,7 +256,10 @@ func (s *Shell) closeFragment(f *fragment, by string) {
 		f.win.Hide()
 		w := f.win
 		f.win = nil
-		mygo.RunOnMain(w.Destroy)
+		// Defer native NSWindow teardown to the next runloop turn so closing a
+		// card from inside its own OnClick handler never destroys AppKit state
+		// re-entrantly during mouseUp dispatch.
+		go mygo.RunOnMain(w.Destroy)
 	}
 	s.replay("f:" + f.inst + ":")
 	s.usage.log("fragment_close", map[string]any{"id": f.id, "by": by})

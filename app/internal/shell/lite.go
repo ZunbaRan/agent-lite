@@ -557,10 +557,7 @@ func (s *Shell) liteViewState() (replyTurns []liteTurn, list []suggestion, ghost
 	for _, t := range turns {
 		hasVisible := false
 		for _, m := range t.msgs {
-			if m.role == roleAgent && m.provisional {
-				continue
-			}
-			if m.role == roleStep {
+			if !s.messageVisible(m) {
 				continue
 			}
 			hasVisible = true
@@ -772,7 +769,15 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 		s.lite.prevNewestKey = newestKey
 	}
 
-	needTick := false
+	nextTickDelay := time.Duration(0)
+	scheduleTick := func(d time.Duration) {
+		if d < 50*time.Millisecond {
+			d = 50 * time.Millisecond
+		}
+		if nextTickDelay == 0 || d < nextTickDelay {
+			nextTickDelay = d
+		}
+	}
 	start := max(0, len(turns)-3)
 	cardsSt := style.Of(style.Gap(8), style.Padding(6, 2, 2, 2))
 	cardsCol := ui.Column().Key(fmt.Sprintf("lcards-%d", s.lite.cardShiftRun)).Style(cardsSt)
@@ -816,9 +821,10 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 					continue // previous bubble finished its 1s hold + fade-out
 				}
 				if !hovered {
-					needTick = true
 					if elapsed < litePrevHoldDur {
 						prevOp, prevDy, prevScale = 1, 0, 0.98
+						// Sleep cleanly until the 1s hold ends instead of 30Hz global invalidation.
+						scheduleTick(litePrevHoldDur - elapsed)
 					} else {
 						p := float32(elapsed-litePrevHoldDur) / float32(litePrevFadeDur)
 						if p > 1 {
@@ -828,6 +834,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 						prevOp = max(0, 1-ease)
 						prevDy = -10 * ease
 						prevScale = 0.98 - 0.05*ease
+						scheduleTick(66 * time.Millisecond)
 					}
 				}
 			}
@@ -898,16 +905,13 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 					style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
 					style.Origin(0.85, 1), style.Padding(13, 15), style.Gap(9),
 				)
-				s.enter(card, "l:card:"+key, posePop, style.Transform{}, curve(curveSpring, 650))
+				s.enter(card, "l:card:"+key, posePop, style.Transform{}, curve(curveSpring, 520))
 				card.Children(func() {
 					if t.prompt != "" {
-						ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Padding(0, 28, 0, 0)).Children(func() {
+						ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Padding(0, 58, 0, 0)).Children(func() {
 							theme.Mark(5, false, c.Now())
 							ui.Text(oneLine(t.prompt, 70)).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink2), style.SingleLine(true))
 						})
-					}
-					if len(t.msgs) == 0 && s.chat.running {
-						fine(s.tr("思考中…", "Thinking…"))
 					}
 					// Cap tall Lite reply bubbles in a scrollable container so long
 					// answers NEVER push the follow-up chips or 48px input bar off
@@ -915,10 +919,12 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 					ui.ScrollView().Key("lcard-scroll-"+key).Style(style.MaxHeight(420), style.MinHeight(0)).Children(func() {
 						ui.Column().Style(style.Gap(8), style.Padding(0, 2, 2, 0)).Children(func() {
 							for _, m := range t.msgs {
-								if (m.role == roleAgent && m.provisional) || m.role == roleStep {
+								if !s.messageVisible(m) {
 									continue
 								}
-								ui.Column().Key(m.id).Children(func() {
+								mc := ui.Column().Key(m.id)
+								s.enter(mc, fmt.Sprintf("l:msg:%d", m.id), style.Transform{Y: 10, Scale: 0.96}, style.Transform{}, curve(curveSpring, 400))
+								mc.Children(func() {
 									if m.role == roleAgent {
 										s.agentText(m, 14)
 									} else {
@@ -931,7 +937,15 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 							}
 						})
 					})
-					ui.Box().Key("x").Style(style.Position(style.Absolute), style.Top(8), style.Right(8)).Children(func() {
+					ui.Row().Key("x").Style(style.Position(style.Absolute), style.Top(8), style.Right(8), style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Box().Key("expand-chat").Style(
+							style.Width(24), style.Height(24), style.Radius(12),
+							style.Background(theme.Paper2.Alpha(0.85)),
+							style.Hover(style.Background(theme.Paper3)),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(s.tr("展开完整对话", "Open in Chat")).Tooltip(s.tr("展开完整对话", "Open in Chat")).Children(func() {
+							ui.Icon(iconExpand).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
+						}).OnClick(s.liteToPanel)
 						ui.Box().Key("dismiss").Style(
 							style.Width(24), style.Height(24), style.Radius(12),
 							style.Background(theme.Paper2.Alpha(0.85)),
@@ -945,8 +959,8 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 			})
 		}
 	})
-	if needTick && s.panel != nil {
-		cancel := c.After(33*time.Millisecond, func() { s.invalidate() })
+	if nextTickDelay > 0 && s.panel != nil {
+		cancel := c.After(nextTickDelay, func() { s.invalidate() })
 		ui.OnCleanup(cancel)
 	}
 }
@@ -958,15 +972,36 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 // session reply cards.
 func (s *Shell) liteBubblesView(now time.Time) {
 	c := ui.Current()
-	needTick := false
+	nextTickDelay := time.Duration(0)
+	scheduleTick := func(d time.Duration) {
+		if d < 50*time.Millisecond {
+			d = 50 * time.Millisecond
+		}
+		if nextTickDelay == 0 || d < nextTickDelay {
+			nextTickDelay = d
+		}
+	}
 	ui.Column().Key("lbubbles").Style(style.Gap(6), style.Align(style.End), style.Margin(0, 8, 0, 0)).Children(func() {
 		for _, b := range s.lite.bubbles {
 			b := b
 			seed, icon, tag := litePhaseMeta(b.phase)
 			live := b.doneAt.IsZero()
 			op, dy, sc := liteBubbleVisual(b, now)
-			if live || (!b.doneAt.IsZero() && !b.hovered) {
-				needTick = true
+			// Live bubbles animate via GPU-local WavyProgress (p.RepaintAfter) and
+			// MUST NOT trigger 30Hz global s.invalidate() tree rebuilds!
+			if !live && !b.hovered {
+				elapsed := now.Sub(b.doneAt)
+				fadeStart := b.ttl - 450*time.Millisecond
+				if fadeStart < 0 {
+					fadeStart = 0
+				}
+				if elapsed < fadeStart {
+					scheduleTick(fadeStart - elapsed)
+				} else if elapsed < b.ttl {
+					scheduleTick(80 * time.Millisecond)
+				} else {
+					scheduleTick(50 * time.Millisecond)
+				}
 			}
 			if b.hovered && !live {
 				op, dy, sc = 1, 0, 1
@@ -999,8 +1034,8 @@ func (s *Shell) liteBubblesView(now time.Time) {
 			})
 		}
 	})
-	if needTick && s.panel != nil {
-		cancel := c.After(33*time.Millisecond, func() { s.invalidate() })
+	if nextTickDelay > 0 && s.panel != nil {
+		cancel := c.After(nextTickDelay, func() { s.invalidate() })
 		ui.OnCleanup(cancel)
 	}
 }
@@ -1387,6 +1422,9 @@ func (s *Shell) liteToPanel() {
 	if s.lite.win != nil {
 		s.lite.win.Hide()
 	}
+	s.lite.closing = false
+	s.lite.barHidden = false
+	s.lite.barClosing = false
 	s.usage.log("lite_expand", nil)
 	s.showPanel("lite")
 }

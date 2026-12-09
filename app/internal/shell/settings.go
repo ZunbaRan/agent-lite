@@ -22,6 +22,7 @@ type Settings struct {
 	AgentName            string            `json:"agent_name,omitempty"`             // customizable display name for this Agent (default "Agent Lite")
 	AgentID              string            `json:"agent_id,omitempty"`               // stable local node ID for LAN A2A discovery
 	A2AEnabled           *bool             `json:"a2a_enabled,omitempty"`            // nil = enabled by default (LAN A2A auto-starts)
+	A2AAutoHandle        *bool             `json:"a2a_auto_handle,omitempty"`        // nil = enabled by default (autonomously wake agent to read Inbox & reply)
 	A2APort              int               `json:"a2a_port,omitempty"`               // default 19820
 	UpdateAlerts         *bool             `json:"update_alerts,omitempty"`          // nil = enabled by default (auto-pop upgrade card on new version)
 	SkippedUpdateVersion string            `json:"skipped_update_version,omitempty"` // version the user chose to skip reminding about
@@ -184,6 +185,16 @@ func (s Settings) EffectiveA2AEnabled() bool {
 		return true
 	}
 	return *s.A2AEnabled
+}
+
+// EffectiveA2AAutoHandle reports whether incoming LAN A2A messages automatically
+// wake the agent to fetch from Inbox, decide how to reply, and push responses
+// back (gating local private data behind an owner confirm card). Defaults to true.
+func (s Settings) EffectiveA2AAutoHandle() bool {
+	if s.A2AAutoHandle == nil {
+		return true
+	}
+	return *s.A2AAutoHandle
 }
 
 // EffectiveUpdateAlerts reports whether new-version upgrade popup cards are

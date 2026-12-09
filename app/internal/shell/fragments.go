@@ -469,6 +469,8 @@ func (f *fragment) title() string {
 		return s.singleSettingTitle(f.params["key"])
 	case "builtin:permissions":
 		return s.tr("系统权限授权", "Mac Permissions")
+	case "builtin:update":
+		return s.tr("新版本升级", "App Update")
 	case "builtin:workspace":
 		return s.tr("工作区与旁聊", "Workspace & Chats")
 	case "disk:analyzer":

@@ -42,7 +42,7 @@ func (s *Shell) canonicalAppID(viewOrID string) string {
 		return strings.TrimPrefix(id, "splash:")
 	}
 	switch strings.ToLower(id) {
-	case "builtin:detail", "builtin:setting", "builtin:workspace", "builtin:tools":
+	case "builtin:detail", "builtin:setting", "builtin:workspace", "builtin:tools", "builtin:update":
 		return ""
 	case "windows", "manage":
 		return "windows"

@@ -56,6 +56,8 @@ func cardSize(id string) (int, int) {
 		return 364, 184
 	case "builtin:permissions":
 		return 392, 470
+	case "builtin:update":
+		return 384, 480
 	case "builtin:workspace":
 		return 324, 620
 	case "disk:analyzer":
@@ -1047,6 +1049,8 @@ func (f *fragment) body() {
 		f.singleSettingView()
 	case "builtin:permissions":
 		f.permissionsView()
+	case "builtin:update":
+		f.updateCardView()
 	case "builtin:workspace":
 		f.workspaceCardView()
 	case "disk:analyzer":

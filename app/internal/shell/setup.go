@@ -450,8 +450,8 @@ func (f *fragment) settingsView() {
 
 			perms := s.currentPermissions()
 			setRow("perms", s.tr("系统权限授权", "Mac permissions"), s.tr(
-				fmt.Sprintf("已授权 %d/3（屏幕录制 · 辅助功能 · 完全磁盘访问）", perms.GrantedCount()),
-				fmt.Sprintf("%d/3 granted (Screen Recording · Accessibility · Full Disk)", perms.GrantedCount()),
+				fmt.Sprintf("已授权 %d/4（屏幕录制 · 辅助功能 · 完全磁盘访问 · 通知）", perms.GrantedCount()),
+				fmt.Sprintf("%d/4 granted (Screen · Accessibility · Full Disk · Notifications)", perms.GrantedCount()),
 			), func() {
 				mini("open-perms", s.tr("管理", "Manage")).OnClick(func() {
 					s.openFragment("builtin:permissions", nil, "user")
@@ -466,13 +466,22 @@ func (f *fragment) settingsView() {
 			})
 
 			section(s.tr("应用更新", "App updates"))
+			setRow("update-alerts", s.tr("新版本提醒", "Update alerts"), s.tr("检测到新版本发布时自动弹出升级卡片", "Automatically pop up an upgrade card when a new version is available"), func() {
+				sw("update-alerts", s.tr("新版本提醒", "Update alerts"), st.EffectiveUpdateAlerts(), func(on bool) {
+					s.settings.update(func(x *Settings) {
+						v := on
+						x.UpdateAlerts = &v
+					})
+					s.invalidate()
+				})
+			})
 			setRow("updates", s.tr("原地自动更新", "In-place updates"), s.updateSummaryText(), func() {
 				switch s.upd.status {
 				case updChecking, updDownloading:
 					fine(s.tr("检查中…", "Working…"))
 				case updAvailable:
-					btnEl(s.tr("安装 v"+s.upd.version, "Install v"+s.upd.version), btnPrimary, true).Key("upd-install").OnClick(func() {
-						s.installUpdate()
+					btnEl(s.tr("升级 v"+s.upd.version, "Update v"+s.upd.version), btnPrimary, true).Key("upd-install").OnClick(func() {
+						s.openFragment("builtin:update", nil, "user")
 					})
 				case updReady:
 					btnEl(s.tr("重启以完成更新 →", "Restart to Update →"), btnPrimary, true).Key("upd-relaunch").OnClick(func() {

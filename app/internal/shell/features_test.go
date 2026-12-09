@@ -191,6 +191,102 @@ func TestInPlaceUpdaterFlow(t *testing.T) {
 	}
 }
 
+func TestUpdatePopupCardAndAlertToggle(t *testing.T) {
+	// 1. Semver comparison accuracy
+	for _, tc := range []struct {
+		latest, cur string
+		want        bool
+	}{
+		{"0.8.4", "0.8.3", true},
+		{"v0.10.0", "0.9.9", true},
+		{"0.8.4", "0.8.4-dev", true},
+		{"0.8.4", "0.8.4", false},
+		{"0.8.3", "0.8.4", false},
+	} {
+		if got := isNewerSemver(tc.latest, tc.cur); got != tc.want {
+			t.Fatalf("isNewerSemver(%q, %q) = %v, want %v", tc.latest, tc.cur, got, tc.want)
+		}
+	}
+
+	e := newEnv(t)
+	if !e.s.settings.get().EffectiveUpdateAlerts() {
+		t.Fatalf("expected EffectiveUpdateAlerts to default to true")
+	}
+	e.s.upd.enabledFn = func() bool { return true }
+	e.s.upd.checkFn = func(context.Context) (*mygo.Update, error) {
+		return &mygo.Update{Version: "0.9.0", Notes: "### Highlights\n- Faster LAN A2A\n- Native upgrade popup"}, nil
+	}
+
+	// 2. Background auto-check with UpdateAlerts=true automatically opens builtin:update popup card.
+	e.s.checkUpdates(false)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		e.s.runQueued()
+		if e.s.upd.status == updAvailable {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	uf := e.s.frags.byID("builtin:update")
+	if uf == nil {
+		t.Fatalf("expected builtin:update popup card to auto-open when UpdateAlerts=true")
+	}
+	ut := ui.NewTester(uf.view, 384, 480)
+	settle(ut)
+	joined := strings.Join(ut.Texts(), " | ")
+	if !strings.Contains(joined, "0.9.0") || !strings.Contains(joined, "Faster LAN A2A") {
+		t.Fatalf("update card missing version or release notes; texts=%q", joined)
+	}
+
+	// 3. Clicking Skip persists SkippedUpdateVersion and closes the popup card.
+	if err := ut.Click("跳过此版本"); err != nil {
+		t.Fatalf("click skip version: %v (texts=%q)", err, ut.Texts())
+	}
+	ut.Frame()
+	if e.s.frags.byID("builtin:update") != nil {
+		t.Fatalf("expected builtin:update popup to close after Skip")
+	}
+	if got := e.s.settings.get().SkippedUpdateVersion; got != "0.9.0" {
+		t.Fatalf("SkippedUpdateVersion = %q, want 0.9.0", got)
+	}
+
+	// 4. Re-running auto-check for the skipped version does NOT re-pop the card.
+	e.s.upd.status = updIdle
+	e.s.upd.popupShownVersion = ""
+	e.s.checkUpdates(false)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		e.s.runQueued()
+		if e.s.upd.status == updAvailable {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if e.s.frags.byID("builtin:update") != nil {
+		t.Fatalf("expected skipped version 0.9.0 not to re-open builtin:update on auto-check")
+	}
+
+	// 5. Disabling UpdateAlerts suppresses auto-popup even for a brand-new version (0.9.1).
+	vFalse := false
+	e.s.settings.update(func(x *Settings) { x.UpdateAlerts = &vFalse })
+	e.s.upd.status = updIdle
+	e.s.upd.checkFn = func(context.Context) (*mygo.Update, error) {
+		return &mygo.Update{Version: "0.9.1", Notes: "- Quiet release"}, nil
+	}
+	e.s.checkUpdates(false)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		e.s.runQueued()
+		if e.s.upd.status == updAvailable {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if e.s.frags.byID("builtin:update") != nil {
+		t.Fatalf("expected UpdateAlerts=false to suppress auto-popup for v0.9.1")
+	}
+}
+
 func TestAgentSimulatedUIDesktopControlAndFocusedHandle(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()

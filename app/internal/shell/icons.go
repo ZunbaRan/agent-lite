@@ -201,6 +201,8 @@ func (s *Shell) appIcon(idOrView string) *ui.SVG {
 		return lucide.Layers()
 	case low == "builtin:settings" || low == "builtin:setting":
 		return lucide.Settings()
+	case low == "builtin:update":
+		return lucide.Sparkles()
 	case low == "builtin:permissions" || low == "permissions":
 		return lucide.ShieldCheck()
 	case low == "builtin:workspace":

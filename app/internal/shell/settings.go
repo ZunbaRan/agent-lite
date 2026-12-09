@@ -19,10 +19,12 @@ import (
 // (Claude Code style, zero macOS Keychain prompts across in-place upgrades).
 type Settings struct {
 	DeepSeekAPIKey string            `json:"deepseek_api_key,omitempty"`
-	AgentName      string            `json:"agent_name,omitempty"`  // customizable display name for this Agent (default "Agent Lite")
-	AgentID        string            `json:"agent_id,omitempty"`    // stable local node ID for LAN A2A discovery
-	A2AEnabled     *bool             `json:"a2a_enabled,omitempty"` // nil = enabled by default (LAN A2A auto-starts)
-	A2APort        int               `json:"a2a_port,omitempty"`    // default 19820
+	AgentName            string            `json:"agent_name,omitempty"`             // customizable display name for this Agent (default "Agent Lite")
+	AgentID              string            `json:"agent_id,omitempty"`               // stable local node ID for LAN A2A discovery
+	A2AEnabled           *bool             `json:"a2a_enabled,omitempty"`            // nil = enabled by default (LAN A2A auto-starts)
+	A2APort              int               `json:"a2a_port,omitempty"`               // default 19820
+	UpdateAlerts         *bool             `json:"update_alerts,omitempty"`          // nil = enabled by default (auto-pop upgrade card on new version)
+	SkippedUpdateVersion string            `json:"skipped_update_version,omitempty"` // version the user chose to skip reminding about
 	Model          string            `json:"model"`
 	Thinking       string            `json:"thinking"`
 	Language       string            `json:"language,omitempty"` // "zh" (default) or "en"
@@ -184,6 +186,15 @@ func (s Settings) EffectiveA2AEnabled() bool {
 	return *s.A2AEnabled
 }
 
+// EffectiveUpdateAlerts reports whether new-version upgrade popup cards are
+// enabled (defaults to true when unset).
+func (s Settings) EffectiveUpdateAlerts() bool {
+	if s.UpdateAlerts == nil {
+		return true
+	}
+	return *s.UpdateAlerts
+}
+
 // EffectiveA2APort returns the configured LAN A2A HTTP port (default 19820).
 func (s Settings) EffectiveA2APort() int {
 	if s.A2APort >= 1024 && s.A2APort <= 65535 {
@@ -312,6 +323,10 @@ func (st *settingsStore) get() Settings {
 	if st.s.A2AEnabled != nil {
 		v := *st.s.A2AEnabled
 		s.A2AEnabled = &v
+	}
+	if st.s.UpdateAlerts != nil {
+		v := *st.s.UpdateAlerts
+		s.UpdateAlerts = &v
 	}
 	s.CardGroups = map[string]string{}
 	for k, v := range st.s.CardGroups {

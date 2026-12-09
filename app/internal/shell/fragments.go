@@ -156,6 +156,7 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	if id == "today:review" {
 		id, params = "today:brief", merge(params, map[string]string{"mode": "review"})
 	}
+	s.recordRecentApp(id)
 	if f := s.frags.byID(id); f != nil {
 		f.setParams(params)
 		switch {

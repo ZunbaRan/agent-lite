@@ -32,7 +32,7 @@ func (s *Shell) initA2A() {
 		},
 	)
 	s.a2aNode = node
-	if st.A2AEnabled && s.panel != nil {
+	if st.EffectiveA2AEnabled() && s.panel != nil {
 		if err := node.Start(st.EffectiveA2APort()); err != nil {
 			s.toast(s.tr("局域网 A2A 启动失败：", "LAN A2A failed to start: ") + err.Error())
 		}
@@ -68,14 +68,18 @@ func (s *Shell) SetA2AEnabled(on bool, port int) (a2a.StatusSnapshot, error) {
 			return s.a2aNode.Status(), err
 		}
 		s.settings.update(func(x *Settings) {
-			x.A2AEnabled = true
+			v := true
+			x.A2AEnabled = &v
 			if port > 0 {
 				x.A2APort = port
 			}
 		})
 	} else {
 		s.a2aNode.Stop()
-		s.settings.update(func(x *Settings) { x.A2AEnabled = false })
+		s.settings.update(func(x *Settings) {
+			v := false
+			x.A2AEnabled = &v
+		})
 	}
 	s.sess.scopeSent = false
 	s.invalidate()

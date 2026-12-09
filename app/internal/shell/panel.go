@@ -366,7 +366,7 @@ func (s *Shell) header() {
 						ui.Text("· "+s.modelShort()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.LineHeight(1), style.SingleLine(true))
 					}
 					if devMode {
-						if pct, ok := u.CacheHitRate(); ok {
+						if pct, ok := u.LastCacheHitRate(); ok {
 							bg, fg := theme.Paper2, theme.Ink2
 							if u.ContextTokens >= sweetSpotCompactTokens*85/100 {
 								bg, fg = theme.WaitBg, theme.WaitFg
@@ -377,8 +377,16 @@ func (s *Shell) header() {
 							if u.ContextTokens > 0 {
 								lbl = fmt.Sprintf("%d%% · %s/96k", pct, fmtShortTokens(u.ContextTokens))
 							}
-							tip := fmt.Sprintf("Prompt cache hit: %d%% (%s cached / %s input · %s out · active ctx %s / 96k)",
-								pct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output), fmtShortTokens(u.ContextTokens))
+							cumPct, _ := u.CacheHitRate()
+							coldTag := ""
+							if u.LastColdStart {
+								coldTag = s.tr(" (冷启动/TTL重热)", " (cold start / TTL re-warm)")
+							}
+							tip := fmt.Sprintf(
+								s.tr("本轮缓存命中: %d%%%s · 会话累计: %d%% (%s cached / %s input · %s out · 上下文 %s / 96k)",
+									"Last turn cache hit: %d%%%s · Session avg: %d%% (%s cached / %s input · %s out · active ctx %s / 96k)"),
+								pct, coldTag, cumPct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output), fmtShortTokens(u.ContextTokens),
+							)
 							ui.Box().Key("cache-hit").Style(style.Padding(1, 6), style.Radius(999), style.Background(bg), style.NoShrink(true), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
 								ui.Text(lbl).Style(style.FontSize(10), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
 							}).OnClick(func() {

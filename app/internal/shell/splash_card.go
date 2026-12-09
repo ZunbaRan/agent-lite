@@ -15,8 +15,9 @@ import (
 )
 
 // splashLink is a whisper-quiet borderless quick-entry link shown below the
-// splash screen's primary pill CTA. Clicking it ALWAYS opens a new independent
-// card (Card 2) rather than navigating in-place inside Card 1.
+// splash screen's primary pill CTA. Clicking it opens the functional Card 2
+// and immediately dismisses this transient Card 1 splash so it never lingers
+// on the desktop.
 type splashLink struct {
 	Label      string
 	TargetView string
@@ -603,7 +604,7 @@ func (f *fragment) renderSplashSurface(spec splashSpec) {
 			}
 		})
 
-		// 3. Single Primary Pill CTA + Whisper Text Links (each opens Card 2!)
+		// 3. Single Primary Pill CTA + Whisper Text Links (opens Card 2 & dismisses Splash)
 		ui.Column().Key("sp-act").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
 			cta := ui.Box().Key("sp-cta-"+spec.AppID).Style(
 				style.Width(248), style.Padding(12, 20), style.Radius(999),
@@ -619,6 +620,7 @@ func (f *fragment) renderSplashSurface(spec splashSpec) {
 				)
 			}).OnClick(func() {
 				if spec.TargetView != "" {
+					s.closeFragment(f, "splash-enter")
 					s.openFragment(spec.TargetView, spec.TargetParams, "splash")
 				}
 			})
@@ -637,6 +639,7 @@ func (f *fragment) renderSplashSurface(spec splashSpec) {
 							)
 						}).OnClick(func() {
 							if lk.TargetView != "" {
+								s.closeFragment(f, "splash-enter")
 								s.openFragment(lk.TargetView, lk.Params, "splash")
 							}
 						})

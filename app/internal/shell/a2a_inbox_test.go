@@ -67,7 +67,10 @@ func TestAgentNameNotificationsPermissionAndLAN_A2A_Inbox(t *testing.T) {
 		}
 	}
 
-	// 4. Live LAN A2A: enable local node on ephemeral port + peer node sends message -> lands in Inbox -> opens Card 3 sidecar!
+	// 4. Live LAN A2A: defaults to enabled, starts cleanly on ephemeral port + peer node sends message -> lands in Inbox -> opens Card 3 sidecar!
+	if !e.s.settings.get().EffectiveA2AEnabled() {
+		t.Fatalf("expected LAN A2A to default to enabled")
+	}
 	status, err := e.s.SetA2AEnabled(true, 0)
 	if err != nil {
 		t.Fatalf("SetA2AEnabled: %v", err)

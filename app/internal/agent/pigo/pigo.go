@@ -494,13 +494,33 @@ func (b *Backend) SessionStats() agent.SessionUsage {
 	}
 	st := rt.GetSessionStats()
 	ctxTokens := 0
+	lastInput := 0
+	lastCacheRead := 0
+	lastColdStart := false
 	if sm := rt.SessionManager(); sm != nil {
 		msgs := sm.BuildContext().Messages
+		var lastTS, prevTS int64
+		foundLast := false
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]
 			if m.Role == ai.RoleAssistant && m.Usage != nil {
-				ctxTokens = m.Usage.Input + m.Usage.CacheRead + m.Usage.Output
-				break
+				if !foundLast {
+					ctxTokens = m.Usage.Input + m.Usage.CacheRead + m.Usage.Output
+					lastInput = m.Usage.Input
+					lastCacheRead = m.Usage.CacheRead
+					lastTS = m.Timestamp
+					foundLast = true
+				} else {
+					prevTS = m.Timestamp
+					break
+				}
+			}
+		}
+		if foundLast && lastInput+lastCacheRead > 0 {
+			lastPct := (lastCacheRead * 100) / (lastInput + lastCacheRead)
+			const idleTTLMs = int64(30 * 60 * 1000) // 30 min idle gap -> expected cold start / TTL re-warm
+			if lastPct < 50 && (prevTS == 0 || (lastTS > prevTS && lastTS-prevTS >= idleTTLMs)) {
+				lastColdStart = true
 			}
 		}
 	}
@@ -512,6 +532,9 @@ func (b *Backend) SessionStats() agent.SessionUsage {
 		Total:         st.Tokens.Total,
 		ContextTokens: ctxTokens,
 		Cost:          st.Cost,
+		LastInput:     lastInput,
+		LastCacheRead: lastCacheRead,
+		LastColdStart: lastColdStart,
 	}
 }
 

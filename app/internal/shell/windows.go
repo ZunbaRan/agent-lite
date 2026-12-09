@@ -533,7 +533,6 @@ func (s *Shell) ballView() {
 					style.Radius(r),
 					style.Background(theme.Ink),
 					style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.08)),
-					style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 30, Spread: -12, Color: style.RGBA(0, 0, 0, 0.9)}),
 				)
 			}
 
@@ -620,7 +619,6 @@ func (s *Shell) ballView() {
 					p.RepaintAfter(33 * time.Millisecond)
 					cx, cy := r.X+r.W/2, r.Y+r.H/2
 					rad := min(r.W, r.H) / 2
-					p.FillPath(kit.SoftBlossomPath(cx, cy+3, rad, angle), cookieSeed.Primary.Alpha(0.30))
 					p.FillPath(kit.SoftBlossomPath(cx, cy, rad, angle), cookieSeed.Primary)
 				})
 			}

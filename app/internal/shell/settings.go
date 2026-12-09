@@ -19,10 +19,10 @@ import (
 // (Claude Code style, zero macOS Keychain prompts across in-place upgrades).
 type Settings struct {
 	DeepSeekAPIKey string            `json:"deepseek_api_key,omitempty"`
-	AgentName      string            `json:"agent_name,omitempty"` // customizable display name for this Agent (default "Agent Lite")
-	AgentID        string            `json:"agent_id,omitempty"`   // stable local node ID for LAN A2A discovery
-	A2AEnabled     bool              `json:"a2a_enabled,omitempty"`
-	A2APort        int               `json:"a2a_port,omitempty"` // default 19820
+	AgentName      string            `json:"agent_name,omitempty"`  // customizable display name for this Agent (default "Agent Lite")
+	AgentID        string            `json:"agent_id,omitempty"`    // stable local node ID for LAN A2A discovery
+	A2AEnabled     *bool             `json:"a2a_enabled,omitempty"` // nil = enabled by default (LAN A2A auto-starts)
+	A2APort        int               `json:"a2a_port,omitempty"`    // default 19820
 	Model          string            `json:"model"`
 	Thinking       string            `json:"thinking"`
 	Language       string            `json:"language,omitempty"` // "zh" (default) or "en"
@@ -58,8 +58,9 @@ type Settings struct {
 	TourSeen       bool              `json:"tour_seen,omitempty"` // proactive first-run guided demo dismissed/completed
 	Onboarded      bool              `json:"onboarded"`
 	// Usage counts, for the ranker's recent and discovery slots.
-	Used   map[string]int `json:"used"`
-	Recent []string       `json:"recent"`
+	Used       map[string]int `json:"used"`
+	Recent     []string       `json:"recent"`
+	RecentApps []string       `json:"recent_apps,omitempty"` // MRU opened desktop apps/features for floating-ball petals
 }
 
 // Point is a screen position.
@@ -172,6 +173,15 @@ func (s Settings) EffectiveAgentName() string {
 		return n
 	}
 	return "Agent Lite"
+}
+
+// EffectiveA2AEnabled reports whether LAN A2A should start automatically.
+// Defaults to true when unset (nil) so LAN testing works out of the box.
+func (s Settings) EffectiveA2AEnabled() bool {
+	if s.A2AEnabled == nil {
+		return true
+	}
+	return *s.A2AEnabled
 }
 
 // EffectiveA2APort returns the configured LAN A2A HTTP port (default 19820).
@@ -289,6 +299,7 @@ func (st *settingsStore) get() Settings {
 		s.Used[k] = v
 	}
 	s.Recent = slices.Clone(st.s.Recent)
+	s.RecentApps = slices.Clone(st.s.RecentApps)
 	s.ClipExclude = slices.Clone(st.s.ClipExclude)
 	s.HiddenGroups = slices.Clone(st.s.HiddenGroups)
 	s.DisabledSkills = slices.Clone(st.s.DisabledSkills)
@@ -297,6 +308,10 @@ func (st *settingsStore) get() Settings {
 	if st.s.SmartSuggest != nil {
 		v := *st.s.SmartSuggest
 		s.SmartSuggest = &v
+	}
+	if st.s.A2AEnabled != nil {
+		v := *st.s.A2AEnabled
+		s.A2AEnabled = &v
 	}
 	s.CardGroups = map[string]string{}
 	for k, v := range st.s.CardGroups {
@@ -359,6 +374,23 @@ func (st *settingsStore) used(id string) {
 		s.Recent = append([]string{id}, slices.DeleteFunc(s.Recent, func(x string) bool { return x == id })...)
 		if len(s.Recent) > 8 {
 			s.Recent = s.Recent[:8]
+		}
+	})
+}
+
+// usedApp records a desktop app/feature launch in MRU order (persisted for
+// dynamic floating-ball hover petals).
+func (st *settingsStore) usedApp(appID string) {
+	if appID == "" {
+		return
+	}
+	st.update(func(s *Settings) {
+		if len(s.RecentApps) > 0 && s.RecentApps[0] == appID {
+			return
+		}
+		s.RecentApps = append([]string{appID}, slices.DeleteFunc(s.RecentApps, func(x string) bool { return x == appID })...)
+		if len(s.RecentApps) > 12 {
+			s.RecentApps = s.RecentApps[:12]
 		}
 	})
 }

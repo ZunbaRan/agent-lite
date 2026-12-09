@@ -2,55 +2,242 @@ package shell
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/apps"
 	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 )
 
-// The ball: a click opens the capsule on top and puts the cards out on
-// the bottom layer with the dock (the owner's call, 2026-11-10). Hovering
-// it fans out petals (PROTOTYPE_V2 §2.1): Chat opens the full panel,
-// Windows opens Manage. The prototype's "Contract review" and "Build an
-// app" petals are not in the MVP; Clipboard and Today take their places.
+// The ball: a click opens Lite mode; hovering fans out vertical petals:
+// Chat is always anchored at the bottom right above the ball, while the 4
+// slots above Chat are dynamic based on the user's most recently used apps
+// (with Restore promoted to slot 0 whenever cards are stowed).
 
-const petalsW, petalsH = 240, 4*46 + 12
+const petalsW, petalsH = 240, 5*46 + 12
 
 type petal struct {
+	id         string
 	label, sub string
 	tone       theme.Tone
 	run        func()
 }
 
+var defaultRecentPetalApps = []string{"today", "todo", "calendar", "clip", "inbox", "note"}
+
+// canonicalAppID normalizes any fragment/view/splash/plugin ID to the stable
+// app ID tracked in Settings.RecentApps for dynamic floating-ball petals.
+func (s *Shell) canonicalAppID(viewOrID string) string {
+	id := strings.TrimSpace(viewOrID)
+	if id == "" || strings.HasPrefix(id, "card:") {
+		return ""
+	}
+	if strings.HasPrefix(id, "splash:") {
+		return strings.TrimPrefix(id, "splash:")
+	}
+	switch strings.ToLower(id) {
+	case "builtin:detail", "builtin:setting", "builtin:workspace", "builtin:tools":
+		return ""
+	case "windows", "manage":
+		return "windows"
+	case "mac-pulse", "disk:analyzer":
+		return "mac-pulse"
+	case "today", "today:brief":
+		return "today"
+	case "calendar", "calendar:view", "calendar:gantt":
+		return "calendar"
+	case "todo", "todo:list":
+		return "todo"
+	case "note", "note:list":
+		return "note"
+	case "reminder", "reminder:list":
+		return "reminder"
+	case "timer", "timer:list":
+		return "timer"
+	case "clip", "clip:history":
+		return "clip"
+	case "snippet", "snippet:list":
+		return "snippet"
+	case "artifacts", "builtin:artifacts":
+		return "artifacts"
+	case "ideas", "builtin:ideas":
+		return "ideas"
+	case "connectors", "builtin:connectors":
+		return "connectors"
+	case "mcp-manager", "mcp", "builtin:mcp":
+		return "mcp-manager"
+	case "skills-manager", "skills", "builtin:skills":
+		return "skills-manager"
+	case "apps", "builtin:apps":
+		return "apps"
+	case "rules", "builtin:rules":
+		return "rules"
+	case "bg-tasks", "tasks", "builtin:tasks":
+		return "bg-tasks"
+	case "trace", "builtin:trace":
+		return "trace"
+	case "settings", "builtin:settings":
+		return "settings"
+	case "permissions", "builtin:permissions":
+		return "permissions"
+	case "inbox", "builtin:inbox":
+		return "inbox"
+	case "a2a", "builtin:a2a":
+		return "a2a"
+	}
+	if s.plugins != nil {
+		if p, ok := s.plugins.Get(id); ok && !p.Builtin {
+			return p.Manifest.ID
+		}
+		if p, ok := s.plugins.ByView(id); ok && !p.Builtin {
+			return p.Manifest.ID
+		}
+	}
+	return ""
+}
+
+func (s *Shell) recordRecentApp(viewOrID string) {
+	if s == nil || s.settings == nil {
+		return
+	}
+	if appID := s.canonicalAppID(viewOrID); appID != "" {
+		s.settings.usedApp(appID)
+	}
+}
+
+func seedTone(seed string) theme.Tone {
+	p := theme.Seed(seed)
+	return theme.Tone{Fill: p.Primary, On: p.OnPrimary}
+}
+
+func (s *Shell) petalForApp(appID string) (petal, bool) {
+	if s.settings != nil && slices.Contains(s.settings.get().DisabledApps, appID) {
+		return petal{}, false
+	}
+	if appID == "windows" {
+		sub := ""
+		if n := len(s.frags.open); n > 0 {
+			sub = fmt.Sprintf("· %d", n)
+		}
+		return petal{
+			id: "windows", label: s.tr("窗口", "Windows"), sub: sub,
+			tone: theme.Tone{Fill: theme.Sun, On: theme.Ink},
+			run:  s.openManage,
+		}, true
+	}
+	// Resolve live badge count for apps that benefit from a glanceable count.
+	badge := ""
+	switch appID {
+	case "clip":
+		if k := len(s.data.Clips.Search("", "", 0)); k > 0 {
+			badge = fmt.Sprintf("· %d", k)
+		}
+	case "todo":
+		if k := len(s.data.Todos.List(apps.FilterOpen)); k > 0 {
+			badge = fmt.Sprintf("· %d", k)
+		}
+	case "note":
+		if k := len(s.data.Notes.Recent("", 0)); k > 0 {
+			badge = fmt.Sprintf("· %d", k)
+		}
+	case "reminder":
+		if k := len(s.data.Reminders.All()); k > 0 {
+			badge = fmt.Sprintf("· %d", k)
+		}
+	case "timer":
+		if k := len(s.data.Timers.Running()); k > 0 {
+			badge = fmt.Sprintf("· %d", k)
+		}
+	case "inbox":
+		if s.data.Inbox != nil {
+			if k := s.data.Inbox.UnreadCount(); k > 0 {
+				badge = fmt.Sprintf("· %d", k)
+			}
+		}
+	case "bg-tasks":
+		if k := s.runningBGCount(); k > 0 {
+			badge = fmt.Sprintf("· %d", k)
+		}
+	case "a2a":
+		if s.a2aNode != nil {
+			if snap := s.a2aNode.Status(); snap.Running && snap.OnlinePeers > 0 {
+				badge = fmt.Sprintf("· %d", snap.OnlinePeers)
+			}
+		}
+	}
+
+	// Built-in splash-backed apps (all 22 built-ins share splashSpecFor for consistent title & Seed color).
+	if spec, ok := s.splashSpecFor("splash:" + appID); ok {
+		id := appID
+		return petal{
+			id: id, label: spec.Title, sub: badge,
+			tone: seedTone(spec.Seed),
+			run:  func() { s.openAppManual(id, "petal") },
+		}, true
+	}
+
+	// Installed custom L2/L3 plugin.
+	if s.plugins != nil {
+		if p, ok := s.plugins.Get(appID); ok && !p.Builtin {
+			seed := p.Manifest.Tone
+			if seed == "" {
+				seed = theme.SeedTeal
+			}
+			id := p.Manifest.ID
+			return petal{
+				id: id, label: p.Manifest.Name, sub: badge,
+				tone: seedTone(seed),
+				run:  func() { s.openAppManual(id, "petal") },
+			}, true
+		}
+	}
+	return petal{}, false
+}
+
 func (s *Shell) petalList() []petal {
-	n := len(s.frags.open)
-	sub := ""
-	if n > 0 {
-		sub = fmt.Sprintf("· %d", n)
-	}
-	clips := ""
-	if k := len(s.data.Clips.Search("", "", 0)); k > 0 {
-		clips = fmt.Sprintf("· %d", k)
-	}
+	const dynamicSlots = 4
 	var list []petal
 	if k := s.stowedCount(); k > 0 {
 		list = append(list, petal{
+			id:    "restore",
 			label: "Restore",
 			sub:   fmt.Sprintf("· %d", k),
 			tone:  theme.Tone{Fill: theme.Sun, On: theme.Ink},
 			run:   s.restoreAll,
 		})
 	}
-	list = append(list,
-		petal{"Today", "", theme.ToneFor("today"), func() { s.openAppManual("today", "petal") }},
-		petal{"Clipboard", clips, theme.ToneFor("clip"), func() { s.openAppManual("clip", "petal") }},
-		petal{"Windows", sub, theme.Tone{Fill: theme.Sun, On: theme.Ink}, s.openManage},
-		petal{"Chat", "", theme.ToneFor("agent"), func() { s.hideLite(); s.showPanel("ball") }},
-	)
+
+	seen := map[string]bool{}
+	var candidates []string
+	if s.settings != nil {
+		candidates = append(candidates, s.settings.get().RecentApps...)
+	}
+	candidates = append(candidates, defaultRecentPetalApps...)
+	for _, appID := range candidates {
+		if len(list) >= dynamicSlots {
+			break
+		}
+		if seen[appID] {
+			continue
+		}
+		seen[appID] = true
+		if p, ok := s.petalForApp(appID); ok {
+			list = append(list, p)
+		}
+	}
+
+	// Chat is always anchored last (closest to the floating ball).
+	list = append(list, petal{
+		id: "chat", label: "Chat", sub: "",
+		tone: theme.ToneFor("agent"),
+		run:  func() { s.hideLite(); s.showPanel("ball") },
+	})
 	return list
 }
 
@@ -338,16 +525,27 @@ func (s *Shell) petalsView() {
 		count   int
 		stowed  int
 		skin    string
+		sig     string
 	}
 	pk := ui.NewMemo(func() petalsKey {
 		_ = s.revSig().Get()
 		_ = s.themeSig().Get()
+		ps := s.petalList()
+		var sb strings.Builder
+		for _, p := range ps {
+			sb.WriteString(p.id)
+			sb.WriteByte(':')
+			sb.WriteString(p.label)
+			sb.WriteString(p.sub)
+			sb.WriteByte('|')
+		}
 		return petalsKey{
 			run:     s.petalsRun,
 			closing: s.petalsClosing,
-			count:   len(s.petalList()),
+			count:   len(ps),
 			stowed:  s.stowedCount(),
 			skin:    theme.Skin(),
+			sig:     sb.String(),
 		}
 	})
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {

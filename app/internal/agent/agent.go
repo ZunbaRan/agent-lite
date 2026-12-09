@@ -90,8 +90,9 @@ type BackgroundController interface {
 }
 
 // SessionUsage holds aggregate token & prompt-cache statistics for the active
-// session (reported from provider usage chunks), plus ContextTokens for the
-// true active context window size of the latest turn (post-compaction).
+// session (reported from provider usage chunks), plus ContextTokens and
+// latest-turn cache metrics (LastInput / LastCacheRead / LastColdStart) so the
+// UI can display live prefix-cache health alongside cumulative session savings.
 type SessionUsage struct {
 	Input         int
 	Output        int
@@ -100,16 +101,34 @@ type SessionUsage struct {
 	Total         int
 	ContextTokens int
 	Cost          float64
+
+	LastInput     int
+	LastCacheRead int
+	LastColdStart bool
 }
 
-// CacheHitRate returns the prompt-cache hit percentage (0–100) across the
-// active session, or (0, false) before any prompt tokens are accounted for.
+// CacheHitRate returns the cumulative prompt-cache hit percentage (0–100) across
+// the active session, or (0, false) before any prompt tokens are accounted for.
 func (u SessionUsage) CacheHitRate() (int, bool) {
-	denom := u.Input + u.CacheRead
+	return cacheHitPct(u.Input, u.CacheRead)
+}
+
+// LastCacheHitRate returns the latest assistant turn's prompt-cache hit
+// percentage (0–100) for real-time harness health diagnostics, falling back to
+// the cumulative CacheHitRate when per-turn stats are unavailable.
+func (u SessionUsage) LastCacheHitRate() (int, bool) {
+	if u.LastInput+u.LastCacheRead > 0 {
+		return cacheHitPct(u.LastInput, u.LastCacheRead)
+	}
+	return u.CacheHitRate()
+}
+
+func cacheHitPct(uncached, cached int) (int, bool) {
+	denom := uncached + cached
 	if denom <= 0 {
 		return 0, false
 	}
-	pct := (u.CacheRead*100 + denom/2) / denom
+	pct := (cached*100 + denom/2) / denom
 	if pct < 0 {
 		pct = 0
 	}

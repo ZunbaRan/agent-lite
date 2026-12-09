@@ -103,6 +103,39 @@ func TestPromptCacheHitDisplay(t *testing.T) {
 	if !pt.HasText("Cache 80%") {
 		t.Fatalf("Panel header missing Cache 80%% badge in DeveloperMode; texts=%q", pt.Texts())
 	}
+
+	// Dual-tier display: when latest turn hits 98% while cumulative avg is 76%,
+	// Panel pill & Trace pill show live 98% while Trace detail preserves cumulative 76%.
+	sb.usage = agent.SessionUsage{
+		Input: 29865, CacheRead: 92416, Output: 900, Total: 123181, ContextTokens: 12000,
+		LastInput: 200, LastCacheRead: 11776, LastColdStart: false,
+	}
+	if pct, ok := sb.usage.LastCacheHitRate(); !ok || pct != 98 {
+		t.Fatalf("LastCacheHitRate = (%d, %v), want (98, true)", pct, ok)
+	}
+	if cum, ok := sb.usage.CacheHitRate(); !ok || cum != 76 {
+		t.Fatalf("CacheHitRate = (%d, %v), want (76, true)", cum, ok)
+	}
+	pt2 := ui.NewTester(e.s.PanelView, panelW, 640)
+	settle(pt2)
+	if !pt2.HasText("98% · 12.0k/96k") {
+		t.Fatalf("Panel header expected live 98%% pill; texts=%q", pt2.Texts())
+	}
+	tt2 := ui.NewTester(tf.view, 420, 480)
+	settle(tt2)
+	if !tt2.HasText("Cache 98%") || !tt2.HasText("累计 76%") {
+		t.Fatalf("Trace card expected both live 98%% and cumulative 76%%; texts=%q", tt2.Texts())
+	}
+
+	// Cold-start / TTL re-warm tag appears when LastColdStart is true.
+	sb.usage.LastInput = 11422
+	sb.usage.LastCacheRead = 512
+	sb.usage.LastColdStart = true
+	tt3 := ui.NewTester(tf.view, 420, 480)
+	settle(tt3)
+	if !tt3.HasText("冷启动/TTL重热") {
+		t.Fatalf("Trace card missing cold-start tag; texts=%q", tt3.Texts())
+	}
 }
 
 func TestInPlaceUpdaterFlow(t *testing.T) {

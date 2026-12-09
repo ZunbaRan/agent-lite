@@ -301,3 +301,40 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 		t.Fatalf("expected Restore petal to bring all cards back, stowedCount=%d", e.s.stowedCount())
 	}
 }
+
+func TestDynamicRecentPetals(t *testing.T) {
+	e := newEnv(t)
+
+	// Default state: 4 fallback apps + Chat anchored at bottom.
+	ps := e.s.petalList()
+	if len(ps) != 5 || ps[len(ps)-1].id != "chat" {
+		t.Fatalf("expected 4 dynamic petals + Chat, got %+v", ps)
+	}
+
+	// Open 5 distinct apps -> petals dynamically list the 4 most recently used + Chat.
+	for _, view := range []string{"builtin:inbox", "builtin:a2a", "disk:analyzer", "note:list", "calendar:view"} {
+		f := e.s.openFragment(view, nil, "user")
+		e.s.closeFragment(f, "test")
+	}
+	ps = e.s.petalList()
+	if len(ps) != 5 {
+		t.Fatalf("expected 5 petals, got %d (%+v)", len(ps), ps)
+	}
+	wantIDs := []string{"calendar", "note", "mac-pulse", "a2a", "chat"}
+	for i, want := range wantIDs {
+		if ps[i].id != want {
+			t.Fatalf("petal[%d].id = %q, want %q (all=%+v)", i, ps[i].id, want, ps)
+		}
+	}
+
+	// Re-opening an older app bumps it to #1 most recent without duplicating.
+	f := e.s.openAppManual("inbox", "user")
+	e.s.closeFragment(f, "test")
+	ps = e.s.petalList()
+	wantIDs2 := []string{"inbox", "calendar", "note", "mac-pulse", "chat"}
+	for i, want := range wantIDs2 {
+		if ps[i].id != want {
+			t.Fatalf("after reopen inbox: petal[%d].id = %q, want %q", i, ps[i].id, want)
+		}
+	}
+}

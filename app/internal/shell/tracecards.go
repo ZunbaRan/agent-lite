@@ -147,7 +147,8 @@ func (f *fragment) traceView() {
 		ui.OnCleanup(cancel)
 	}
 	if u := s.sessionUsage(); u.Input+u.CacheRead+u.Output > 0 {
-		pct, ok := u.CacheHitRate()
+		pct, ok := u.LastCacheHitRate()
+		cumPct, cumOK := u.CacheHitRate()
 		ui.Row().Key("cache-strip").Style(style.Padding(6, 10), style.Radius(12), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.Gap(8), style.Align(style.Center)).Children(func() {
 			if ok {
 				bg, fg := theme.Paper, theme.Ink2
@@ -156,8 +157,15 @@ func (f *fragment) traceView() {
 				}
 				statusPill(fmt.Sprintf("Cache %d%%", pct), bg, fg)
 			}
-			fine(fmt.Sprintf("%s cached · %s miss · %s out",
-				fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input), fmtShortTokens(u.Output))).Style(style.Grow(1), style.SingleLine(true))
+			if u.LastColdStart {
+				statusPill(s.tr("冷启动/TTL重热", "Cold / TTL"), theme.Paper, theme.Ink2)
+			}
+			detail := fmt.Sprintf("%s cached · %s miss · %s out",
+				fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input), fmtShortTokens(u.Output))
+			if cumOK && u.LastInput+u.LastCacheRead > 0 {
+				detail = fmt.Sprintf(s.tr("累计 %d%% · %s", "Avg %d%% · %s"), cumPct, detail)
+			}
+			fine(detail).Style(style.Grow(1), style.SingleLine(true))
 		})
 	}
 	ui.ScrollView().Key("tl").Style(style.Grow(1)).Children(func() {

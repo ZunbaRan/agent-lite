@@ -61,7 +61,7 @@ func TestAll20BuiltinSplashCardsAndCardChain(t *testing.T) {
 		if strings.Contains(joined, "开屏首页") {
 			t.Fatalf("%s must not render a back-to-splash button; texts=%q", sid, joined)
 		}
-		// Clicking CTA opens Card 2 as a SEPARATE card while Card 1 stays intact.
+		// Clicking CTA opens Card 2 AND immediately dismisses the transient Card 1 Splash.
 		if err := tt.Click(spec.CTALabel); err != nil {
 			t.Fatalf("click CTA on %s: %v", sid, err)
 		}
@@ -70,8 +70,8 @@ func TestAll20BuiltinSplashCardsAndCardChain(t *testing.T) {
 		if card2 == nil {
 			t.Fatalf("%s CTA failed to open Card 2 (%s)", sid, tc.targetView)
 		}
-		if e.s.frags.byID(sid) == nil {
-			t.Fatalf("%s Card 1 disappeared when opening Card 2 (must stay spatial multi-card)", sid)
+		if e.s.frags.byID(sid) != nil {
+			t.Fatalf("%s Card 1 splash must auto-dismiss once user enters Card 2", sid)
 		}
 		// Verify Card 2 also has ZERO "<- 开屏首页" back button.
 		t2 := ui.NewTester(card2.view, 396, 540)
@@ -80,7 +80,6 @@ func TestAll20BuiltinSplashCardsAndCardChain(t *testing.T) {
 			t.Fatalf("Card 2 (%s) must NEVER show a '<- 开屏首页' back button", tc.targetView)
 		}
 		e.s.closeFragment(card2, "test")
-		e.s.closeFragment(f, "test")
 	}
 }
 
@@ -104,17 +103,16 @@ func TestCustomL2SplashToListToDetailThreeCardChain(t *testing.T) {
 	}
 	t1.Frame()
 
-	// Card 2 (ledger:main) opens alongside Card 1!
+	// Card 2 (ledger:main) opens and transient Card 1 Splash (ledger:home) auto-dismisses!
 	card2 := e.s.frags.byID("ledger:main")
 	if card2 == nil {
 		t.Fatalf("expected Card 2 ledger:main to open from ledger:home")
 	}
-	if e.s.frags.byID("ledger:home") == nil {
-		t.Fatalf("expected Card 1 ledger:home to remain open beside Card 2")
+	if e.s.frags.byID("ledger:home") != nil {
+		t.Fatalf("expected Card 1 splash ledger:home to auto-dismiss when opening Card 2")
 	}
 
 	// Direct functional launch skips splash entirely
-	e.s.closeFragment(card1, "test")
 	e.s.closeFragment(card2, "test")
 	direct := e.s.openFragment("ledger:main", nil, "agent")
 	if direct.id != "ledger:main" || e.s.frags.byID("ledger:home") != nil {

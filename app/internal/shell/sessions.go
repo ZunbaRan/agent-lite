@@ -457,7 +457,7 @@ func (s *Shell) chatScopePrefix() string {
 				}
 			}
 			if st := s.settings.get(); st.EffectiveAgentName() != "" {
-				fmt.Fprintf(&sb, "[agent_identity: name=%q id=%q lan_a2a=%v]\n", st.EffectiveAgentName(), st.AgentID, st.A2AEnabled)
+				fmt.Fprintf(&sb, "[agent_identity: name=%q id=%q lan_a2a=%v]\n", st.EffectiveAgentName(), st.AgentID, st.EffectiveA2AEnabled())
 			}
 			if kind == "side" && len(mounts) == 0 {
 				sb.WriteString("rule: unbound side chat — keep drafts in session_dir only; do NOT precipitate into any Project unless mounted.\n")

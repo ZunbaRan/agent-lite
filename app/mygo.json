@@ -2,7 +2,7 @@
   "name": "Agent Lite",
   "slug": "agent-lite",
   "identifier": "dev.agentlite.app",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "copyright": "© 2026 Agent Lite",
   "out": "build",
   "macos": {

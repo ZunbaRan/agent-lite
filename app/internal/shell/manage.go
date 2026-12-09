@@ -32,6 +32,7 @@ func (s *Shell) manageOpen() bool {
 func (s *Shell) openManage() {
 	s.mg.open = true
 	s.mg.names = map[string]string{}
+	s.recordRecentApp("windows")
 	s.usage.log("manage_open", nil)
 	if s.panel == nil {
 		return

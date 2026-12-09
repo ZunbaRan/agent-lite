@@ -38,6 +38,8 @@ var capLabels = map[string]biCopy{
 	"builtin:rules":    {"三层规则中心", "Rules center"},
 	"builtin:connectors": {"连接器 · Connectors", "Connectors"},
 	"builtin:artifacts":  {"成果库 · Artifacts", "Artifacts"},
+	"builtin:inbox":      {"收件箱 · Inbox", "Inbox"},
+	"builtin:a2a":        {"局域网 A2A 通信", "LAN A2A"},
 	"todo:add":         {"记一条待办", "Add a todo"},
 	"todo:plan-day":    {"帮我规划今天", "Plan my day"},
 	"todo:clean-done":  {"清理已完成待办", "Clear finished todos"},
@@ -81,6 +83,8 @@ var capUserDescs = map[string]biCopy{
 	"builtin:rules":    {"管理全局强制/可选/个人三层规则与 CTX-05 参考依据底单", "Manage 3-tier Rules governance and CTX-05 context assembly receipts"},
 	"builtin:connectors": {"独立外部能力与数据管道（兼容 Claude Code / Codex / MCP 标准包，默认仅只读）", "Independent external data/service pipelines (standard Plugin+MCP packages, Read-only JIT)"},
 	"builtin:artifacts":  {"统一浏览应用/看板、独立交互卡片与正式交付产物（不含后台过程稿）", "Browse Apps & Boards, Standalone Interactive UI cards, and formal deliverables"},
+	"builtin:inbox":      {"集中处理局域网 A2A 来信、对外审批、待确认期限草稿与未归档收件", "Actionable inbox for LAN A2A messages, approvals, deadline drafts & triage"},
+	"builtin:a2a":        {"手动开启后暴露本机身份与收发接口，扫描并直连局域网内其他 Agent Lite 通信", "Manually enable LAN A2A to expose identity & send/receive messages with peer Agent Lite nodes"},
 	"todo:add":         {"一句话记下新待办，自动识别时间", "Capture a new task with natural due dates"},
 	"todo:plan-day":    {"根据今天的待办和提醒，排一份轻松可执行的计划", "Turn your open tasks into a clear plan for today"},
 	"todo:clean-done":  {"一键清理已经勾选完成的待办事项，保持列表清爽", "Clear out finished tasks to keep your list tidy"},
@@ -175,7 +179,7 @@ var builtinAppCopy = map[string][2]biCopy{
 	"skills-manager": {{"助理技能", "Skills"}, {"查看、开关或编写助理的专项能力规范", "View, create, and toggle assistant skills"}},
 	"settings":       {{"偏好设置", "Settings"}, {"模型、语言、外观主题、快捷键与隐私设置", "Model, language, theme, shortcuts, and privacy"}},
 	"mac-pulse":      {{"空间与工作雷达", "Mac Pulse"}, {"手机 App 视觉模式：本机磁盘空间体检、大目录排行与当前工作分析", "Mobile-App-Mode: Mac storage scan, top space items, and live work radar"}},
-	"permissions":    {{"系统权限授权", "Mac Permissions"}, {"一站式查看并引导授权屏幕录制、辅助功能与完全磁盘访问", "Check and grant Screen Recording, Accessibility, and Full Disk Access"}},
+	"permissions":    {{"系统权限授权", "Mac Permissions"}, {"一站式查看并引导授权屏幕录制、辅助功能、完全磁盘访问与通知权限", "Check and grant Screen Recording, Accessibility, Full Disk Access, and Notifications"}},
 	"trace":          {{"执行轨迹", "Agent Trace"}, {"实时查看思考步骤、工具调用与缓存命中", "Live timeline of thoughts, tool calls, and cache stats"}},
 	"bg-tasks":       {{"后台任务", "Background Tasks"}, {"监控耗时后台任务的执行进度与产出结果", "Monitor and inspect background task progress"}},
 	"calendar":       {{"日程与甘特图", "Calendar & Gantt"}, {"日程排期、甘特图时间轴，并与待办、提醒、项目双向联动", "Calendar schedule, Gantt timeline, and linked todos & reminders"}},
@@ -183,6 +187,8 @@ var builtinAppCopy = map[string][2]biCopy{
 	"rules":          {{"三层规则中心", "Rules Center"}, {"管理全局强制/可选/个人三层规则与 CTX-05 参考底单", "3-tier Rules governance (Mandatory, Optional, Personal) and CTX-05 receipts"}},
 	"connectors":     {{"连接器 · Connectors", "Connectors"}, {"独立外部能力管道（兼容 Claude Code / Codex / MCP 标准包，默认只读）", "Independent external data/service pipelines (standard Plugin+MCP, Read-only JIT)"}},
 	"artifacts":      {{"成果库 · Artifacts", "Artifacts"}, {"统一浏览应用/看板、独立交互卡片与正式交付文件", "Unified library of Apps & Boards, Standalone Interactive UI cards, and formal deliverables"}},
+	"inbox":          {{"收件箱 · Inbox", "Inbox"}, {"统一处理局域网 A2A 来信、对外审批、待确认期限草稿与未归档事项", "Unified actionable inbox for LAN A2A messages, approvals, deadline drafts & triage"}},
+	"a2a":            {{"局域网 A2A 通信", "LAN A2A"}, {"手动开启局域网 A2A 暴露本机身份与收发接口，扫描并直连同事的 Agent Lite", "Manual local-network Agent-to-Agent discovery, identity exposure, and direct messaging"}},
 }
 
 func (s *Shell) appDisplay(p plugin.Plugin) (name, desc string) {

@@ -32,10 +32,11 @@ type PermissionStatus struct {
 	ScreenRecording bool
 	Accessibility   bool
 	FullDiskAccess  bool
+	Notifications   bool
 }
 
 func (p PermissionStatus) AllGranted() bool {
-	return p.ScreenRecording && p.Accessibility && p.FullDiskAccess
+	return p.ScreenRecording && p.Accessibility && p.FullDiskAccess && p.Notifications
 }
 
 func (p PermissionStatus) GrantedCount() int {
@@ -49,6 +50,9 @@ func (p PermissionStatus) GrantedCount() int {
 	if p.FullDiskAccess {
 		n++
 	}
+	if p.Notifications {
+		n++
+	}
 	return n
 }
 
@@ -56,6 +60,8 @@ func ScreenRecordingGranted() bool  { return false }
 func RequestScreenRecording() bool  { return false }
 func AccessibilityGranted() bool    { return false }
 func FullDiskAccessGranted() bool   { return false }
+func NotificationsGranted() bool    { return false }
+func RequestNotifications()         {}
 func Permissions() PermissionStatus { return PermissionStatus{} }
 func OpenPrivacyPane(string)        {}
 func CaptureScreen(string) error    { return nil }

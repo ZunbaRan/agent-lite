@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/a2a"
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
 	"agentlite/internal/bgmgr"
@@ -46,6 +47,7 @@ type Shell struct {
 	mcpStore   *sysmgr.MCPStore
 	skStore    *sysmgr.SkillStore
 	connStore  *sysmgr.ConnectorStore
+	a2aNode    *a2a.Node
 	plugins    *plugin.Registry
 	pb         *pbhost.Host
 

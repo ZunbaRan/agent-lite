@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -17,6 +19,10 @@ import (
 // (Claude Code style, zero macOS Keychain prompts across in-place upgrades).
 type Settings struct {
 	DeepSeekAPIKey string            `json:"deepseek_api_key,omitempty"`
+	AgentName      string            `json:"agent_name,omitempty"` // customizable display name for this Agent (default "Agent Lite")
+	AgentID        string            `json:"agent_id,omitempty"`   // stable local node ID for LAN A2A discovery
+	A2AEnabled     bool              `json:"a2a_enabled,omitempty"`
+	A2APort        int               `json:"a2a_port,omitempty"` // default 19820
 	Model          string            `json:"model"`
 	Thinking       string            `json:"thinking"`
 	Language       string            `json:"language,omitempty"` // "zh" (default) or "en"
@@ -159,7 +165,36 @@ func LoadSettingsFile(path string, legacyDir *store.Dir) Settings {
 	return s
 }
 
+// EffectiveAgentName returns the user-configured agent display name,
+// falling back to "Agent Lite" when unset.
+func (s Settings) EffectiveAgentName() string {
+	if n := strings.TrimSpace(s.AgentName); n != "" {
+		return n
+	}
+	return "Agent Lite"
+}
+
+// EffectiveA2APort returns the configured LAN A2A HTTP port (default 19820).
+func (s Settings) EffectiveA2APort() int {
+	if s.A2APort >= 1024 && s.A2APort <= 65535 {
+		return s.A2APort
+	}
+	return 19820
+}
+
+func newAgentNodeID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return "ag-" + hex.EncodeToString(b[:])
+}
+
 func normalizeSettings(s *Settings) {
+	if strings.TrimSpace(s.AgentID) == "" {
+		s.AgentID = newAgentNodeID()
+	}
+	if s.A2APort < 1024 || s.A2APort > 65535 {
+		s.A2APort = 19820
+	}
 	if s.Used == nil {
 		s.Used = map[string]int{}
 	}

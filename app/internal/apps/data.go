@@ -28,6 +28,7 @@ type Data struct {
 	Calendar  *CalendarEvents
 	Ideas     *Ideas
 	Artifacts *Artifacts
+	Inbox     *Inbox
 
 	now      Clock
 	mu       sync.Mutex
@@ -69,6 +70,9 @@ func Open(dir *store.Dir, now Clock) (*Data, error) {
 		return nil, err
 	}
 	if d.Artifacts, err = openArtifacts(d, dir); err != nil {
+		return nil, err
+	}
+	if d.Inbox, err = openInbox(d, dir); err != nil {
 		return nil, err
 	}
 	return d, nil

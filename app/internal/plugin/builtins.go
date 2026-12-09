@@ -176,9 +176,25 @@ var firstPartyPlugins = []Plugin{
 	{
 		Builtin: true,
 		Manifest: Manifest{
-			ID: "permissions", Name: "Mac Permissions", Description: "Guide macOS Screen Recording, Accessibility, and Full Disk Access permissions",
+			ID: "permissions", Name: "Mac Permissions", Description: "Guide macOS Screen Recording, Accessibility, Full Disk Access, and Notifications permissions",
 			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "iris", Icon: "shield-check",
 			PrimaryView: "builtin:permissions",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "inbox", Name: "Inbox", Description: "Unified actionable inbox for LAN A2A messages, approvals, deadline drafts, and triage",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategoryPersonal, Tone: "terracotta", Icon: "inbox",
+			PrimaryView: "builtin:inbox",
+		},
+	},
+	{
+		Builtin: true,
+		Manifest: Manifest{
+			ID: "a2a", Name: "LAN A2A", Description: "Manual local-network Agent-to-Agent discovery, identity exposure, and direct messaging",
+			Version: "1.0.0", Kind: KindFirstParty, Category: CategorySystem, Tone: "teal", Icon: "globe",
+			PrimaryView: "builtin:a2a",
 		},
 	},
 }

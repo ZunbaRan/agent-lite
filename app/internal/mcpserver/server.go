@@ -19,6 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"agentlite/internal/a2a"
 	"agentlite/internal/apps"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
@@ -156,6 +157,8 @@ type Server struct {
 	ideasScanner       func(ctx context.Context) (string, error)
 	connStore          *sysmgr.ConnectorStore
 	artifactCardOpener func(c card.Card)
+	a2aNode            *a2a.Node
+	a2aToggle          func(on bool, port int) (a2a.StatusSnapshot, error)
 }
 
 // New makes a server with every tool. Start listens.
@@ -177,6 +180,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addCalendarIdeasRulesTools()
 	s.addConnectorTools()
 	s.addArtifactTools()
+	s.addA2AAndInboxTools()
 	s.addWebTools()
 	s.addAppTools()
 	s.addPluginTools()

@@ -395,6 +395,7 @@ func start() error {
 	mcp.SetIdeasScanner(sh.RunIdeasScanNow)
 	mcp.SetConnectorStore(sh.ConnectorStore())
 	mcp.SetArtifactCardOpener(sh.ReopenArtifactCard)
+	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)
 	if data.Schedules != nil {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}

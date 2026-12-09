@@ -68,6 +68,8 @@ func (s *Shell) Run() {
 	})
 	s.refreshBadge()
 	s.startAutoUpdateCheck()
+	s.initA2A()
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { s.stopA2A() })
 
 	if s.needsSetup() {
 		s.settings.update(func(x *Settings) { x.Onboarded = true })

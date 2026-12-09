@@ -30,6 +30,7 @@ var (
 
 	// panel header
 	iconSidebar = lucide.PanelLeft()
+	iconInbox   = lucide.Inbox()
 	iconPulse   = lucide.Activity()
 	iconPlus    = lucide.Plus()
 	iconGear    = lucide.Settings()
@@ -220,6 +221,10 @@ func (s *Shell) appIcon(idOrView string) *ui.SVG {
 		return lucide.Cable()
 	case low == "builtin:artifacts":
 		return lucide.Layers()
+	case low == "builtin:inbox":
+		return lucide.Inbox()
+	case low == "builtin:a2a":
+		return lucide.Globe()
 	case strings.HasPrefix(low, "calendar"):
 		return lucide.Calendar()
 	case low == "builtin:trace" || low == "builtin:tools" || low == "builtin:detail" || low == "builtin:diff":

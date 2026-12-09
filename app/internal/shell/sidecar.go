@@ -393,6 +393,10 @@ func (s *Shell) sidecarView() {
 							s.sidecarSkillBody()
 						case "calendar_event":
 							s.sidecarCalendarEventBody()
+						case "inbox_item":
+							s.sidecarInboxBody()
+						case "a2a_peer":
+							s.sidecarA2APeerBody()
 						case "l2":
 							s.sidecarL2Body()
 						}

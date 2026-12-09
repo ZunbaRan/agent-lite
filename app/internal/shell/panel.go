@@ -344,15 +344,15 @@ func (s *Shell) header() {
 	hdr := ui.Row().Key("header").Style(style.Padding(16, 14, 12, 18), style.Align(style.Center)).DragWindow()
 	s.enter(hdr, "p:open:hdr", poseFadeUp, style.Transform{}, soft)
 	hdr.Children(func() {
-		ui.Row().Style(style.Gap(9), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
 			wsOn := s.frags.byID("builtin:workspace") != nil
 			iconBtn("ws-drawer", s.tr("工作区与旁聊 (⌘B)", "Workspace & Side Chats (⌘B)"), iconSidebar, iconStyle{
-				fg: theme.Ink2, hover: theme.Paper2, iconPx: 16,
+				size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 15,
 				on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).Primary, isOn: wsOn,
 			}).OnClick(s.toggleWorkspaceCard)
-			theme.Mark(8, busy, c.Now())
-			ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-				ui.Text("Agent Lite").Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.34), style.LineHeight(1), style.SingleLine(true))
+			theme.Mark(7, busy, c.Now())
+			ui.Column().Style(style.Grow(1), style.MinWidth(96), style.Overflow(style.Clip)).Children(func() {
+				ui.Text(s.settings.get().EffectiveAgentName()).Style(style.Font(theme.Display), style.FontSize(15.5), style.FontWeight(800), style.LetterSpacing(-0.3), style.LineHeight(1.05), style.SingleLine(true))
 				st, warn := s.statusText()
 				u := s.sessionUsage()
 				devMode := s.settings.get().DeveloperMode
@@ -389,7 +389,7 @@ func (s *Shell) header() {
 				})
 			})
 		})
-		ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Gap(1), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			if s.upd.status == updReady {
 				ui.Box().Key("upd-relaunch").Style(style.Padding(4, 10), style.MinHeight(26), style.Radius(999), style.Background(theme.Blue), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).
 					Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Children(func() {
@@ -400,7 +400,7 @@ func (s *Shell) header() {
 			}
 			if s.settings.get().DeveloperMode {
 				traceOn := s.frags.byID("builtin:trace") != nil
-				iconBtn("trace", s.tr("查看执行轨迹", "Show agent trace"), iconPulse, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 17, on: theme.Graph, onFg: theme.White, isOn: traceOn}).OnClick(func() {
+				iconBtn("trace", s.tr("查看执行轨迹", "Show agent trace"), iconPulse, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 14, on: theme.Graph, onFg: theme.White, isOn: traceOn}).OnClick(func() {
 					if f := s.frags.byID("builtin:trace"); f != nil {
 						s.closeFragment(f, "user")
 					} else {
@@ -408,22 +408,46 @@ func (s *Shell) header() {
 					}
 				})
 			}
+			ibxPending := 0
+			if s.data != nil && s.data.Inbox != nil {
+				ibxPending = s.data.Inbox.PendingCount()
+			}
+			ibxOn := s.frags.byID("builtin:inbox") != nil
+			ui.Box().Key("hdr-ibx-wrap").Style(style.Position(style.Relative), style.NoShrink(true)).Children(func() {
+				iconBtn("inbox-hdr", s.tr("待处理收件箱", "Inbox"), iconInbox, iconStyle{
+					size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 14,
+					on: theme.Seed(theme.SeedTerracotta).Container, onFg: theme.Seed(theme.SeedTerracotta).Primary, isOn: ibxOn,
+				}).OnClick(func() {
+					if f := s.frags.byID("builtin:inbox"); f != nil {
+						s.closeFragment(f, "user")
+					} else {
+						s.openFragment("builtin:inbox", nil, "user")
+					}
+				})
+				if ibxPending > 0 {
+					ui.Box().Key("ibx-dot").Style(
+						style.Position(style.Absolute), style.Top(2), style.Right(2),
+						style.Width(7), style.Height(7), style.Radius(4),
+						style.Background(theme.Tomato),
+					).PassThrough(true)
+				}
+			})
 			catOn := s.frags.byID("builtin:catalog") != nil
-			iconBtn("catalog", s.tr("功能大全", "Everything"), iconTidy, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 16, on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).OnContainer, isOn: catOn}).OnClick(func() {
+			iconBtn("catalog", s.tr("功能大全", "Everything"), iconTidy, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 14, on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).OnContainer, isOn: catOn}).OnClick(func() {
 				if f := s.frags.byID("builtin:catalog"); f != nil {
 					s.closeFragment(f, "user")
 				} else {
 					s.openFragment("builtin:catalog", nil, "user")
 				}
 			})
-			iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 90}).OnClick(s.newChat)
-			iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{fg: theme.Ink, hover: theme.Paper2, iconPx: 15}).OnClick(func() {
+			iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, turn: 90, iconPx: 14}).OnClick(s.newChat)
+			iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
 				s.showLite("panel")
 			})
-			iconBtn("settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 17}).OnClick(func() {
+			iconBtn("settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 14}).OnClick(func() {
 				s.openAppManual("settings", "user")
 			})
-			iconBtn("close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 13}).OnClick(s.hidePanel)
+			iconBtn("close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 12}).OnClick(s.hidePanel)
 		})
 	})
 }

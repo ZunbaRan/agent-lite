@@ -60,6 +60,13 @@ func (s *Shell) permissionItems() []permItem {
 			granted: p.FullDiskAccess,
 			icon:    lucide.HardDrive(),
 		},
+		{
+			key:     "notifications",
+			title:   s.tr("通知权限", "Notifications"),
+			desc:    s.tr("用于定时提醒、后台任务完成、收件箱与局域网 A2A 新消息提醒", "Deliver reminders, background completions, Inbox alerts, and LAN A2A messages"),
+			granted: p.Notifications,
+			icon:    lucide.Bell(),
+		},
 	}
 }
 
@@ -81,8 +88,8 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 			kit.CloverIcon("perm-ico", iris, lucide.ShieldCheck(), 30)
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(s.tr(
-					fmt.Sprintf("解锁 Mac 桌面感知与控制（%d/3）", granted),
-					fmt.Sprintf("Unlock Mac Desktop Control (%d/3)", granted),
+					fmt.Sprintf("解锁 Mac 桌面感知与控制（%d/%d）", granted, len(items)),
+					fmt.Sprintf("Unlock Mac Desktop Control (%d/%d)", granted, len(items)),
 				)).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.TextColor(iris.OnContainer), style.SingleLine(true))
 				ui.Text(s.tr(
 					"所有权限仅在本机运行生效；授权后立刻为你分析当前工作与本机磁盘",
@@ -135,7 +142,7 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 			})
 			ui.Spacer()
 			cta := s.tr("暂不开启，直接问候 →", "Skip for now, greet me →")
-			if granted == 3 {
+			if granted == len(items) {
 				cta = s.tr("已全部授权，开始问候 →", "All granted, start →")
 			} else if granted > 0 {
 				cta = s.tr("已开启授权，开始问候 →", "Continue with granted →")

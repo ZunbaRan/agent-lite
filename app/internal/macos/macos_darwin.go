@@ -68,6 +68,7 @@ func load() {
 		if appSvc, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_GLOBAL); err == nil {
 			purego.RegisterLibFunc(&axIsProcessTrusted, appSvc, "AXIsProcessTrusted")
 		}
+		_, _ = purego.Dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications", purego.RTLD_GLOBAL)
 		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
 		purego.RegisterFunc(&objcMsgSetPoint, msgSend)
 	})
@@ -266,15 +267,16 @@ type Frame struct {
 	Name               string // the window title (empty unless Screen Recording granted)
 }
 
-// PermissionStatus reports live macOS TCC privacy grants for Agent Lite.
+// PermissionStatus reports live macOS TCC & notification privacy grants for Agent Lite.
 type PermissionStatus struct {
 	ScreenRecording bool
 	Accessibility   bool
 	FullDiskAccess  bool
+	Notifications   bool
 }
 
 func (p PermissionStatus) AllGranted() bool {
-	return p.ScreenRecording && p.Accessibility && p.FullDiskAccess
+	return p.ScreenRecording && p.Accessibility && p.FullDiskAccess && p.Notifications
 }
 
 func (p PermissionStatus) GrantedCount() int {
@@ -286,6 +288,9 @@ func (p PermissionStatus) GrantedCount() int {
 		n++
 	}
 	if p.FullDiskAccess {
+		n++
+	}
+	if p.Notifications {
 		n++
 	}
 	return n
@@ -339,12 +344,90 @@ func FullDiskAccessGranted() bool {
 	return false
 }
 
-// Permissions returns the current macOS TCC status across all three capabilities.
+// NotificationsGranted checks macOS UNUserNotificationCenter authorization status.
+// Safe in headless/CLI test runs where no .app bundle identifier exists.
+func NotificationsGranted() bool {
+	if SelfBundleID() == "" {
+		return false
+	}
+	ch := make(chan bool, 1)
+	go func() {
+		pool(func() {
+			cls := objc.GetClass("UNUserNotificationCenter")
+			if cls == 0 {
+				ch <- false
+				return
+			}
+			center := objc.ID(cls).Send(sel("currentNotificationCenter"))
+			if center == 0 {
+				ch <- false
+				return
+			}
+			done := make(chan bool, 1)
+			blk := objc.NewBlock(func(_ objc.Block, settings objc.ID) {
+				if settings == 0 {
+					done <- false
+					return
+				}
+				// UNAuthorizationStatus: 0=NotDetermined, 1=Denied, 2=Authorized, 3=Provisional, 4=Ephemeral
+				st := int64(settings.Send(sel("authorizationStatus")))
+				done <- (st == 2 || st == 3 || st == 4)
+			})
+			defer blk.Release()
+			center.Send(sel("getNotificationSettingsWithCompletionHandler:"), blk)
+			select {
+			case ok := <-done:
+				ch <- ok
+			case <-time.After(150 * time.Millisecond):
+				ch <- false
+			}
+		})
+	}()
+	select {
+	case ok := <-ch:
+		return ok
+	case <-time.After(200 * time.Millisecond):
+		return false
+	}
+}
+
+// RequestNotifications triggers the native macOS notification authorization prompt.
+func RequestNotifications() {
+	if SelfBundleID() == "" {
+		return
+	}
+	go func() {
+		pool(func() {
+			cls := objc.GetClass("UNUserNotificationCenter")
+			if cls == 0 {
+				return
+			}
+			center := objc.ID(cls).Send(sel("currentNotificationCenter"))
+			if center == 0 {
+				return
+			}
+			done := make(chan struct{}, 1)
+			blk := objc.NewBlock(func(_ objc.Block, _ bool, _ objc.ID) {
+				done <- struct{}{}
+			})
+			defer blk.Release()
+			// UNAuthorizationOptionBadge(1) | Sound(2) | Alert(4) = 7
+			center.Send(sel("requestAuthorizationWithOptions:completionHandler:"), uint64(7), blk)
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+			}
+		})
+	}()
+}
+
+// Permissions returns the current macOS privacy status across all four capabilities.
 func Permissions() PermissionStatus {
 	return PermissionStatus{
 		ScreenRecording: ScreenRecordingGranted(),
 		Accessibility:   AccessibilityGranted(),
 		FullDiskAccess:  FullDiskAccessGranted(),
+		Notifications:   NotificationsGranted(),
 	}
 }
 
@@ -359,6 +442,9 @@ func OpenPrivacyPane(kind string) {
 		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 	case "disk":
 		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+	case "notifications":
+		RequestNotifications()
+		url = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
 	}
 	_ = exec.Command("open", url).Start()
 }

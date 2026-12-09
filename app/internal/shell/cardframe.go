@@ -38,6 +38,10 @@ func cardSize(id string) (int, int) {
 		return 404, 520
 	case "builtin:artifacts":
 		return 424, 540
+	case "builtin:inbox":
+		return 408, 540
+	case "builtin:a2a":
+		return 418, 560
 	case "builtin:catalog":
 		return 372, 540
 	case "note:list", "snippet:list":
@@ -329,6 +333,10 @@ func (f *fragment) glyph() string {
 		return "⛓"
 	case "builtin:artifacts":
 		return "◈"
+	case "builtin:inbox":
+		return "✉"
+	case "builtin:a2a":
+		return "◎"
 	case "note:list":
 		return "✎"
 	case "reminder:list":
@@ -1009,6 +1017,10 @@ func (f *fragment) body() {
 		f.connectorsCardView()
 	case "builtin:artifacts":
 		f.artifactsCardView()
+	case "builtin:inbox":
+		f.inboxCardView()
+	case "builtin:a2a":
+		f.a2aCardView()
 	case "note:list":
 		f.notes()
 	case "reminder:list":

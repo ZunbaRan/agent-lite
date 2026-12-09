@@ -177,6 +177,8 @@ func (f *fragment) settingsView() {
 							mini("m-sk", s.tr("技能", "Skills")).OnClick(func() { s.openFragment("builtin:skills", nil, "user") })
 							mini("m-app", s.tr("应用", "Apps")).OnClick(func() { s.openFragment("builtin:apps", nil, "user") })
 							mini("m-bg", s.tr("任务", "Tasks")).OnClick(func() { s.openFragment("builtin:tasks", nil, "user") })
+							mini("m-a2a", s.tr("A2A", "A2A")).OnClick(func() { s.openFragment("builtin:a2a", nil, "user") })
+							mini("m-ibx", s.tr("收件箱", "Inbox")).OnClick(func() { s.openFragment("builtin:inbox", nil, "user") })
 						})
 					})
 				}
@@ -271,6 +273,37 @@ func (f *fragment) settingsView() {
 					theme.SetSkin(sk)
 					s.invalidate()
 				}, s.tr("暖纸", "Paper"), s.tr("深墨", "Dark"), s.tr("毛玻璃", "Glass"))
+			})
+			setRow("agent-name", s.tr("助理名称", "Agent name"), s.tr("显示在主界面与局域网 A2A", "Header & LAN A2A name"), func() {
+				if f.fields == nil {
+					f.fields = map[string]string{}
+				}
+				if _, ok := f.fields["agent_name_init"]; !ok {
+					f.fields["agent_name"] = st.EffectiveAgentName()
+					f.fields["agent_name_init"] = "1"
+				}
+				nameDraft := f.fields["agent_name"]
+				nameSig := s.strSig(f.inst+":agentname", &nameDraft)
+				saveName := func() {
+					n := strings.TrimSpace(nameSig.Peek())
+					if n == "" {
+						n = "Agent Lite"
+					}
+					s.settings.update(func(x *Settings) { x.AgentName = n })
+					f.fields["agent_name"] = n
+					nameSig.Set(n)
+					s.sess.scopeSent = false
+					s.syncA2AIdentity()
+					s.toast(s.tr("助理名称已更新为：", "Agent renamed to: ") + n)
+					s.invalidate()
+				}
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					s.bindInput(f.inst+":agentname", &nameDraft, func(v string) {
+						f.fields["agent_name"] = v
+					}).Placeholder(s.tr("例如：小陆 / Jarvis", "e.g. Jarvis")).OnSubmit(saveName).
+						Key("set-agent-name").Label(s.tr("助理名称", "Agent name")).Style(fieldStyle(), style.Width(122))
+					mini("set-agent-name-save", s.tr("保存", "Save")).OnClick(saveName)
+				})
 			})
 			langIdx := 0
 			if st.Language == LangEN {

@@ -106,6 +106,10 @@ func (s *Shell) splashIDFor(viewOrID string) string {
 		return "splash:settings"
 	case "permissions", "builtin:permissions":
 		return "splash:permissions"
+	case "inbox", "builtin:inbox":
+		return "splash:inbox"
+	case "a2a", "builtin:a2a":
+		return "splash:a2a"
 	}
 	return ""
 }
@@ -464,27 +468,64 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 
 	case "permissions":
 		st := s.currentPermissions()
-		granted := 0
-		if st.ScreenRecording {
-			granted++
-		}
-		if st.Accessibility {
-			granted++
-		}
-		if st.FullDiskAccess {
-			granted++
-		}
-		hl := s.tr("本机感知权限已全部就绪", "All Mac permissions ready")
+		granted := st.GrantedCount()
+		total := 4
+		hl := s.tr("本机感知与通知权限已就绪", "All Mac permissions ready")
 		sub := s.tr("所有感知仅在本地运行生效，绝不外泄", "All permissions stay strictly on your Mac")
-		if granted < 3 {
-			hl = fmt.Sprintf(s.tr("再点亮 %d 项，完整解锁", "%d more to unlock full perception"), 3-granted)
+		if granted < total {
+			hl = fmt.Sprintf(s.tr("再点亮 %d 项，完整解锁", "%d more to unlock full perception"), total-granted)
 		}
 		return splashSpec{
 			AppID: appID, Title: s.tr("系统权限授权", "Mac Permissions"), Kicker: "MACOS PRIVACY",
 			Headline: hl, Subtitle: sub,
-			HeroNum:  fmt.Sprintf("%d / 3", granted), HeroCaption: "GRANTED",
+			HeroNum:  fmt.Sprintf("%d / %d", granted, total), HeroCaption: "GRANTED",
 			ArtKind: "shield", Seed: theme.SeedIris, IconName: "shield-check",
 			CTALabel: s.tr("查看权限状态", "Open Permissions"), TargetView: "builtin:permissions",
+		}, true
+
+	case "inbox":
+		pending := 0
+		if s.data != nil && s.data.Inbox != nil {
+			pending = s.data.Inbox.PendingCount()
+		}
+		hl := s.tr("收件箱很安静，暂无待拍板", "Inbox zero, all clear")
+		sub := s.tr("A2A 来信、对外审批、期限草稿与未归档事项都会汇入这里", "A2A messages, approvals, deadline drafts & triage")
+		if pending > 0 {
+			hl = fmt.Sprintf(s.tr("%d 件事项等你拍板", "%d items waiting for you"), pending)
+		}
+		return splashSpec{
+			AppID: appID, Title: s.tr("收件箱 · Inbox", "Inbox"), Kicker: "ACTIONABLE INBOX",
+			Headline: hl, Subtitle: sub,
+			HeroNum:  fmt.Sprintf("%d", pending), HeroCaption: "PENDING",
+			ArtKind: "stack", Seed: theme.SeedTerracotta, IconName: "inbox",
+			CTALabel: s.tr("打开收件箱", "Open Inbox"), TargetView: "builtin:inbox",
+			Links: []splashLink{
+				{Label: s.tr("局域网 A2A ↗", "LAN A2A ↗"), TargetView: "builtin:a2a"},
+			},
+		}, true
+
+	case "a2a":
+		node := s.A2ANode()
+		st := node.Status()
+		hl := s.tr("开启局域网 A2A，让助理互通", "Connect with teammate agents on LAN")
+		sub := s.tr("手动开启后暴露身份与收发接口，扫描局域网即可直接通信", "Expose identity & message endpoints on your local network")
+		heroNum := "OFF"
+		heroCap := "LAN A2A"
+		if st.Running {
+			hl = fmt.Sprintf(s.tr("%s 在线 · %d 位局域网节点", "%s online · %d LAN peers"), st.Identity.AgentName, st.OnlinePeers)
+			sub = fmt.Sprintf(s.tr("本机暴露地址：%s", "Listening on %s"), st.ListenAddr)
+			heroNum = fmt.Sprintf("%d", st.OnlinePeers)
+			heroCap = "PEERS"
+		}
+		return splashSpec{
+			AppID: appID, Title: s.tr("局域网 A2A 通信", "LAN A2A"), Kicker: "AGENT-TO-AGENT MESH",
+			Headline: hl, Subtitle: sub,
+			HeroNum:  heroNum, HeroCaption: heroCap,
+			ArtKind: "nodes", Seed: theme.SeedTeal, IconName: "globe",
+			CTALabel: s.tr("打开局域网通信", "Open LAN A2A"), TargetView: "builtin:a2a",
+			Links: []splashLink{
+				{Label: s.tr("收件箱 ↗", "Inbox ↗"), TargetView: "builtin:inbox"},
+			},
 		}, true
 	}
 

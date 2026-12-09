@@ -774,29 +774,31 @@ func (s *Shell) autoRecallPrefix(userText string) string {
 		}
 	}
 
-	// PRD 5.4: Passive Project hit & ambiguity hard guard in Main Chat.
-	if s.mem != nil && s.isMainSession() {
-		matches := s.mem.MatchPassiveProjects(userText, mounts)
-		switch len(matches) {
-		case 1:
-			p := matches[0]
-			passiveHit = p.ID
-			if digest := s.mem.ReadProjectContextDigest(p.ID); digest != "" {
-				innerParts = append(innerParts, fmt.Sprintf(
-					"passive_project_hit (auto-matched existing active project; NOT permanently mounted — include a clear write receipt `已同步写入 #%s（更新：...）` if you update it):\n%s",
-					p.Title, digest,
-				))
+	// Deterministic Project routing engine (PRD 5.1 / 5.4): handles project creation
+	// signals, 7-day cooldowns, off-topic/switch hints (Main Chat & Side Chat),
+	// passive hits, multi-project disambiguation, explicit multi-project reads,
+	// and unbound Side Chat isolation in ~1ms with zero extra LLM calls.
+	sessKind := "main"
+	if !s.isMainSession() {
+		sessKind = "side"
+	}
+	if s.mem != nil && strings.TrimSpace(userText) != "" {
+		dec := s.mem.AnalyzeProjectRouting(memory.ProjectRoutingRequest{
+			UserText:        userText,
+			SessionKind:     sessKind,
+			MountedProjects: mounts,
+		})
+		if hint := s.mem.FormatRoutingHint(dec); hint != "" {
+			innerParts = append(innerParts, hint)
+		}
+		switch dec.Kind {
+		case memory.RoutePassiveHit, memory.RouteSwitchHint:
+			if len(dec.MatchedProjects) > 0 {
+				passiveHit = dec.MatchedProjects[0].ID
 			}
-		default:
-			if len(matches) >= 2 {
-				var cands []string
-				for _, p := range matches {
-					cands = append(cands, fmt.Sprintf("- [%s] %s", p.ID, p.Title))
-					ambiguityCands = append(ambiguityCands, p.ID)
-				}
-				innerParts = append(innerParts,
-					"project_ambiguity (HARD GUARD — multiple active projects match this message; do NOT guess or silently write into any project. Ask the user which project they mean, or hold files in inbox/):\n"+strings.Join(cands, "\n"),
-				)
+		case memory.RouteAmbiguity:
+			for _, p := range dec.MatchedProjects {
+				ambiguityCands = append(ambiguityCands, p.ID)
 			}
 		}
 	}
@@ -814,13 +816,9 @@ func (s *Shell) autoRecallPrefix(userText string) string {
 		if sessID == "" {
 			sessID = mainSessionID
 		}
-		kind := "main"
-		if !s.isMainSession() {
-			kind = "side"
-		}
 		_ = s.mem.RecordContextReceipt(memory.ContextReceipt{
 			SessionID:           sessID,
-			SessionKind:         kind,
+			SessionKind:         sessKind,
 			PromptPreview:       userText,
 			ActiveRules:         activeRules,
 			MountedProjects:     slices.Clone(mounts),

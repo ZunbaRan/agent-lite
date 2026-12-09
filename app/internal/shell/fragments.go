@@ -352,6 +352,17 @@ func (f *fragment) summary() string {
 			return fmt.Sprintf("%d standalone cards, %d deliverable files", cards, files)
 		}
 		return "artifacts open"
+	case "builtin:inbox":
+		if d.Inbox != nil {
+			return d.Inbox.Summary()
+		}
+		return "inbox open"
+	case "builtin:a2a":
+		st := f.s.A2ANode().Status()
+		if !st.Running {
+			return "LAN A2A offline"
+		}
+		return fmt.Sprintf("LAN A2A online (%s), %d peers", st.ListenAddr, st.OnlinePeers)
 	case "note:list":
 		if f.query != "" {
 			return fmt.Sprintf("%d notes match", len(d.Notes.Recent(f.query, 0)))
@@ -424,6 +435,10 @@ func (f *fragment) title() string {
 		return s.tr("连接器 · Connectors", "Connectors")
 	case "builtin:artifacts":
 		return s.tr("成果库 · Artifacts", "Artifacts")
+	case "builtin:inbox":
+		return s.tr("收件箱 · Inbox", "Inbox")
+	case "builtin:a2a":
+		return s.tr("局域网 A2A 通信", "LAN A2A")
 	case "note:list":
 		return s.tr("笔记", "Notes")
 	case "reminder:list":

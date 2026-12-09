@@ -16,6 +16,11 @@ GOOS=windows go build ./...           # Windows must compile
 go tool mygo build                    # build/darwin-arm64: Agent Lite.app and a DMG
 ```
 
+### In-Place App Update Rule (CRITICAL — macOS TCC Preservation)
+- **NEVER** update `/Applications/Agent Lite.app` by deleting the bundle (`rm -rf "/Applications/Agent Lite.app" && cp -R ...`). Replacing the whole bundle resets LaunchServices/TCC state and forces re-granting permissions.
+- For end-user updates, prefer the native `mygo.Updater` (`Check` → `Install` → `mygo.App.Relaunch()`) in-place updater.
+- For local developer builds, update `/Applications/Agent Lite.app` **in-place** using `ditto "build/darwin-arm64/Agent Lite.app" "/Applications/Agent Lite.app"` (overlaying updated files inside the existing bundle) and relaunch cleanly.
+
 Development overrides (environment):
 
 - `AGENT_LITE_DATA=<dir>`: keep data, logs, Pi runtime and sessions in `<dir>` instead of `~/Library/Application Support/Agent Lite`.

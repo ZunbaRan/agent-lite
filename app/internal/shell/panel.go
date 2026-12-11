@@ -38,7 +38,7 @@ func (s *Shell) panelSugState() (list []suggestion, ghost string, typing, explic
 	trimmedIn := strings.TrimSpace(s.chat.input)
 	typing = trimmedIn != ""
 	explicitTrigger = strings.HasPrefix(trimmedIn, "/") || strings.Contains(s.chat.input, "@")
-	if len(s.chat.msgs) > 0 && len(list) > 3 {
+	if !explicitTrigger && len(s.chat.msgs) > 0 && len(list) > 3 {
 		list = list[:3]
 	}
 	open = !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0 && (!typing || explicitTrigger)
@@ -57,6 +57,7 @@ func (s *Shell) PanelView() {
 
 	ui.Shortcut(ui.Cmd, ui.KeyN, s.newChat)
 	ui.Shortcut(ui.Cmd, ui.KeyB, s.toggleWorkspaceCard)
+	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		_, _, _, _, open := s.panelSugState()
@@ -440,14 +441,20 @@ func (s *Shell) header() {
 					).PassThrough(true)
 				}
 			})
-			catOn := s.frags.byID("builtin:catalog") != nil
-			iconBtn("catalog", s.tr("功能大全", "Everything"), iconTidy, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 14, on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).OnContainer, isOn: catOn}).OnClick(func() {
-				if f := s.frags.byID("builtin:catalog"); f != nil {
-					s.closeFragment(f, "user")
-				} else {
-					s.openFragment("builtin:catalog", nil, "user")
-				}
-			})
+			expOn := s.exploreOpen()
+			expSeed := theme.Seed(theme.SeedIris)
+			expBg, expFg := theme.Paper2, theme.Ink
+			if expOn {
+				expBg, expFg = expSeed.Container, expSeed.Primary
+			}
+			ui.Row().Key("catalog").Style(
+				style.Height(26), style.Padding(0, 8, 0, 7), style.Radius(999), style.Gap(4), style.Align(style.Center),
+				style.Background(expBg), style.Hover(style.Background(expSeed.Container)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("探索", "Explore")).Tooltip(s.tr("探索应用、历史聊天与本机文件 (⌘K)", "Explore apps, history & local files (⌘K)")).Children(func() {
+				ui.Icon(iconSearch).Style(style.FontSize(12), style.TextColor(expFg), style.NoShrink(true))
+				ui.Text(s.tr("探索", "Explore")).Style(style.FontSize(11), style.FontWeight(750), style.TextColor(expFg), style.NoWrap(true))
+			}).OnClick(s.toggleExplore)
 			iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, turn: 90, iconPx: 14}).OnClick(s.newChat)
 			iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
 				s.showLite("panel")
@@ -1200,6 +1207,33 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					})
 				}
 			})
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
+				iris := theme.Seed(theme.SeedIris)
+				bg, fg := theme.Paper2, theme.Ink2
+				if slashOn {
+					bg, fg = iris.Container, iris.Primary
+				}
+				ui.Box().Key("slash-btn").Style(
+					style.Width(24), style.Height(24), style.Radius(12), style.Margin(0, 2, 5, 0),
+					style.Background(bg), style.Hover(style.Background(iris.Container)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("玩法与快捷指令", "Playbooks & Slash Commands")).Tooltip(s.tr("打开玩法与快捷指令菜单 (/)", "Open playbooks & slash menu (/)")).Children(func() {
+					ui.Text("/").Style(style.Font(mono), style.FontSize(12), style.FontWeight(800), style.TextColor(fg), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					if strings.TrimSpace(s.chat.input) == "/" {
+						s.setChatInput("")
+						s.chat.sugClosed = true
+					} else {
+						s.setChatInput("/")
+						s.chat.sugClosed = false
+						s.chat.sel = -1
+					}
+					s.focusInput = true
+					s.invalidate()
+				})
+			})
 			ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
@@ -1226,7 +1260,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					case draft == "" && ghost != "" && focused:
 						return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 					default:
-						return s.tr("有什么想交给我的？Enter 发送 · Shift+Enter 换行", "Ask anything · Enter sends · Shift+Enter newline")
+						return s.tr("有什么想交给我的？/ 玩法 · ⌘K 探索 · Enter 发送", "Ask anything · / playbooks · ⌘K explore")
 					}
 				}).OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyTab && k.Mods == 0 {

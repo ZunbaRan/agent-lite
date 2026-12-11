@@ -314,6 +314,7 @@ func (s *Shell) trayMenu() *mygo.Menu {
 		cards = append(cards, &mygo.MenuItem{Label: "Close All Cards", Click: func(*mygo.MenuItem, *mygo.Window) { s.closeAllCards() }}, mygo.Separator())
 	}
 	items := []*mygo.MenuItem{
+		{Label: s.tr("探索 (⌘K)", "Explore (⌘K)"), Click: func(*mygo.MenuItem, *mygo.Window) { s.openExplore() }},
 		{Label: "Open Panel", Accelerator: s.shortcut, Click: func(*mygo.MenuItem, *mygo.Window) { s.showPanel("tray") }},
 		{Label: "Open Lite", Accelerator: s.liteShortcut, Click: func(*mygo.MenuItem, *mygo.Window) { s.showLite("tray") }},
 		{Label: "New Chat", Click: func(*mygo.MenuItem, *mygo.Window) { s.newChat(); s.showMain("tray") }},

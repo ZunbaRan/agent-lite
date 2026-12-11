@@ -64,6 +64,7 @@ type Settings struct {
 	Used       map[string]int `json:"used"`
 	Recent     []string       `json:"recent"`
 	RecentApps []string       `json:"recent_apps,omitempty"` // MRU opened desktop apps/features for floating-ball petals
+	PinnedApps []string       `json:"pinned_apps,omitempty"` // user-pinned apps anchored on floating-ball petals (max 3)
 }
 
 // Point is a screen position.
@@ -419,6 +420,35 @@ func (st *settingsStore) usedApp(appID string) {
 			s.RecentApps = s.RecentApps[:12]
 		}
 	})
+}
+
+// togglePinnedApp pins or unpins appID on the floating-ball petals (up to 3).
+// Returns true if appID is pinned after toggling.
+func (st *settingsStore) togglePinnedApp(appID string) bool {
+	if appID == "" {
+		return false
+	}
+	pinned := false
+	st.update(func(s *Settings) {
+		if slices.Contains(s.PinnedApps, appID) {
+			s.PinnedApps = slices.DeleteFunc(s.PinnedApps, func(x string) bool { return x == appID })
+			pinned = false
+			return
+		}
+		s.PinnedApps = append([]string{appID}, s.PinnedApps...)
+		if len(s.PinnedApps) > 3 {
+			s.PinnedApps = s.PinnedApps[:3]
+		}
+		pinned = true
+	})
+	return pinned
+}
+
+func (st *settingsStore) isAppPinned(appID string) bool {
+	if st == nil || appID == "" {
+		return false
+	}
+	return slices.Contains(st.get().PinnedApps, appID)
 }
 
 // clipPaused reports whether the history is paused now.

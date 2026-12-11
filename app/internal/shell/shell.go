@@ -115,9 +115,10 @@ type Shell struct {
 	panelResizeGen uint64
 	autoPopUI      bool // tests may enable to verify tall Interactive UI auto-pop without real windows
 
-	manage *mygo.Window // the window manager sheet (manage.go)
-	mg     manageState
-	board  boardState   // Paradigm A: unified Blueprint Board window (board.go)
+	manage  *mygo.Window // the window manager sheet (manage.go)
+	mg      manageState
+	explore exploreState // Material Design 3 Expressive Spotlight "探索" hub (explore.go)
+	board   boardState   // Paradigm A: unified Blueprint Board window (board.go)
 	side   sidecarState // Paradigm B: horizontal Master-Detail sidecar (sidecar.go)
 	hintW  *mygo.Window // a short hint at the bottom (hint.go)
 	hint   hintState

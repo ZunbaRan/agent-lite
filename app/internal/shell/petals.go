@@ -201,7 +201,7 @@ func (s *Shell) petalForApp(appID string) (petal, bool) {
 }
 
 func (s *Shell) petalList() []petal {
-	const dynamicSlots = 4
+	const totalBeforeChat = 4
 	var list []petal
 	if k := s.stowedCount(); k > 0 {
 		list = append(list, petal{
@@ -213,14 +213,30 @@ func (s *Shell) petalList() []petal {
 		})
 	}
 
+	// Explore (探索) is ALWAYS anchored at the top of the floating-ball petals
+	// (right beneath Restore when cards are stowed) so users always have one
+	// permanent muscle-memory entry to discover every App & search everything.
+	list = append(list, petal{
+		id:    "explore",
+		label: s.tr("探索", "Explore"),
+		sub:   "⌘K",
+		tone:  seedTone(theme.SeedIris),
+		run:   s.openExplore,
+	})
+
+	// Pinned apps take priority over dynamic MRU recent apps (never bumped out!).
 	seen := map[string]bool{}
+	var pinnedIDs []string
 	var candidates []string
 	if s.settings != nil {
-		candidates = append(candidates, s.settings.get().RecentApps...)
+		st := s.settings.get()
+		pinnedIDs = st.PinnedApps
+		candidates = append(candidates, st.PinnedApps...)
+		candidates = append(candidates, st.RecentApps...)
 	}
 	candidates = append(candidates, defaultRecentPetalApps...)
 	for _, appID := range candidates {
-		if len(list) >= dynamicSlots {
+		if len(list) >= totalBeforeChat {
 			break
 		}
 		if seen[appID] {
@@ -228,6 +244,13 @@ func (s *Shell) petalList() []petal {
 		}
 		seen[appID] = true
 		if p, ok := s.petalForApp(appID); ok {
+			if slices.Contains(pinnedIDs, appID) {
+				if p.sub == "" {
+					p.sub = "📌"
+				} else {
+					p.sub = "📌 " + p.sub
+				}
+			}
 			list = append(list, p)
 		}
 	}
@@ -283,6 +306,7 @@ func (s *Shell) watchBallHover() {
 			return
 		}
 		s.hidePetals()
+		s.hideExplore()
 		s.dismissLiteOnOutsideClick()
 		// Main Chat panel behaves like a persistent App card: never auto-hide on desktop click.
 		s.collapseDock()
@@ -317,7 +341,7 @@ func ptInRect(p mygo.Point, r rect) bool {
 // pointInOwnWindow reports whether screen point pt lands inside any
 // currently visible Agent Lite window.
 func (s *Shell) pointInOwnWindow(pt mygo.Point) bool {
-	wins := []*mygo.Window{s.panel, s.chipsWin, s.lite.win, s.petals, s.ball, s.dock, s.shelf, s.manage, s.hintW, s.board.win, s.side.win}
+	wins := []*mygo.Window{s.panel, s.chipsWin, s.lite.win, s.petals, s.ball, s.dock, s.shelf, s.manage, s.explore.win, s.hintW, s.board.win, s.side.win}
 	for _, w := range s.pileWs {
 		wins = append(wins, w)
 	}
@@ -345,6 +369,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 	down := macos.LeftMouseDown()
 	if down && !s.mouseWasDown && !s.pointInOwnWindow(pt) {
 		s.hidePetals()
+		s.hideExplore()
 		s.dismissLiteOnOutsideClick()
 		// Main Chat panel stays open until explicitly closed or stowed by the user.
 		s.collapseDock()

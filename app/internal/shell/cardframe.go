@@ -425,6 +425,7 @@ func (f *fragment) view() {
 	s.attachView(c)
 	c.SetTheme(theme.Pieces())
 	c.Root().Style(style.Background(style.Transparent))
+	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
 	ui.Shortcut(0, ui.KeyEscape, func() { s.closeFragment(f, "user") })
 
 	type frameKey struct {

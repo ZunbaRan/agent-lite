@@ -477,7 +477,7 @@ func TestChineseCoreUIAndActionCardLocalization(t *testing.T) {
 	})
 	pt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	settle(pt)
-	for _, want := range []string{"已添加待办", "明天 10:00", "打开待办", "撤销", "功能大全"} {
+	for _, want := range []string{"已添加待办", "明天 10:00", "打开待办", "撤销", "探索"} {
 		if !pt.HasText(want) {
 			t.Errorf("Chinese Panel / Action Card missing %q; texts=%q", want, pt.Texts())
 		}

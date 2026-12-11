@@ -588,6 +588,7 @@ func (s *Shell) LiteView() {
 	c.SetTheme(theme.Pieces())
 	c.Root().Style(style.Background(style.Transparent))
 
+	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		_, _, _, typing, _, showSugs := s.liteViewState()
 		if showSugs && typing {
@@ -1266,6 +1267,33 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 				theme.Mark(5, live, c.Now())
 			}
 		})
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
+			iris := theme.Seed(theme.SeedIris)
+			bg, fg := theme.Paper2, theme.Ink2
+			if slashOn {
+				bg, fg = iris.Container, iris.Primary
+			}
+			ui.Box().Key("lslash").Style(
+				style.Width(24), style.Height(24), style.Radius(12),
+				style.Background(bg), style.Hover(style.Background(iris.Container)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("玩法与快捷指令", "Playbooks & Slash Commands")).Tooltip(s.tr("玩法与快捷指令 (/) · ⌘K 探索", "Playbooks (/) · ⌘K Explore")).Children(func() {
+				ui.Text("/").Style(style.Font(mono), style.FontSize(12), style.FontWeight(800), style.TextColor(fg), style.Margin(style.AutoMargin))
+			}).OnClick(func() {
+				if strings.TrimSpace(s.chat.input) == "/" {
+					s.setChatInput("")
+					s.chat.sugClosed = true
+				} else {
+					s.setChatInput("/")
+					s.chat.sugClosed = false
+					s.chat.sel = -1
+				}
+				s.lite.focus = true
+				s.invalidate()
+			})
+		})
 		ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 			ui.Dynamic(func() {
 				_ = s.revSig().Get()
@@ -1291,7 +1319,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 				case draft == "" && ghost != "" && focused:
 					return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 				default:
-					return s.tr("问点什么，或直接交代任务…", "Ask Agent Lite")
+					return s.tr("问点什么，或输入 / 玩法 · ⌘K 探索…", "Ask Agent Lite · / playbooks · ⌘K explore")
 				}
 			}).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyTab && k.Mods == 0 {

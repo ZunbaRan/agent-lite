@@ -481,6 +481,24 @@ func (s *Shell) slashSuggestions(draft string) ([]suggestion, string) {
 		seen[k] = true
 		pool = append(pool, x)
 	}
+	// Top slash item: jump straight into Spotlight "探索" hub (⌘K).
+	add(suggestion{
+		chip:  capability.Chip{ID: "explore", Kind: capability.Open, Label: s.tr("探索", "Explore")},
+		label: s.tr("/explore · 探索应用、历史聊天与本机文件 (⌘K)", "/explore · Explore apps, history & local files (⌘K)"),
+		why:   "explore",
+		tone:  seedTone(theme.SeedIris),
+		seed:  theme.SeedIris,
+	})
+	// Curated 1-click playbooks so clicking `/` solves blank-canvas anxiety.
+	for _, pb := range s.explorePlaybooks() {
+		add(suggestion{
+			prompt: pb.Prompt,
+			label:  "/" + pb.Tag + " · " + pb.Title,
+			why:    "playbook",
+			tone:   seedTone(pb.Seed),
+			seed:   pb.Seed,
+		})
+	}
 	if s.plugins != nil {
 		for _, p := range s.plugins.All() {
 			if p.Manifest.PrimaryView == "" {
@@ -529,7 +547,7 @@ func (s *Shell) slashSuggestions(draft string) ([]suggestion, string) {
 			}
 		}
 	}
-	return rankSuggestions(pool, q, draft, 4)
+	return rankSuggestions(pool, q, draft, 6)
 }
 
 // mentionSuggestions handles `@` desktop card & installed app context mentions.
@@ -719,7 +737,7 @@ func (s *Shell) localSuggestions(draft string) ([]suggestion, string) {
 		add(suggestion{prompt: strings.TrimSpace(cm.text), fill: cm.fill, label: cm.text, why: cm.why, tone: theme.ToneFor(cm.app), seed: cm.app})
 	}
 
-	return rankSuggestions(pool, q, draft, 4)
+	return rankSuggestions(pool, q, draft, 6)
 }
 
 // suggestions combines Layer 0 (local deterministic), Layer 1 (turn-end LLM
@@ -767,6 +785,10 @@ func (s *Shell) pickSuggestion(x suggestion) {
 	}
 	s.setChatInput("")
 	s.chat.hasAnswer = false
+	if x.chip.ID == "explore" {
+		s.openExplore()
+		return
+	}
 	if x.prompt != "" {
 		s.send(x.prompt, "suggestion")
 		return

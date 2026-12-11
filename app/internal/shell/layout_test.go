@@ -305,13 +305,13 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 func TestDynamicRecentPetals(t *testing.T) {
 	e := newEnv(t)
 
-	// Default state: 4 fallback apps + Chat anchored at bottom.
+	// Default state: Explore anchored at top + 3 fallback apps + Chat anchored at bottom.
 	ps := e.s.petalList()
-	if len(ps) != 5 || ps[len(ps)-1].id != "chat" {
-		t.Fatalf("expected 4 dynamic petals + Chat, got %+v", ps)
+	if len(ps) != 5 || ps[0].id != "explore" || ps[len(ps)-1].id != "chat" {
+		t.Fatalf("expected Explore + 3 dynamic petals + Chat, got %+v", ps)
 	}
 
-	// Open 5 distinct apps -> petals dynamically list the 4 most recently used + Chat.
+	// Open 5 distinct apps -> petals keep Explore at top, then 3 most recently used, then Chat.
 	for _, view := range []string{"builtin:inbox", "builtin:a2a", "disk:analyzer", "note:list", "calendar:view"} {
 		f := e.s.openFragment(view, nil, "user")
 		e.s.closeFragment(f, "test")
@@ -320,21 +320,24 @@ func TestDynamicRecentPetals(t *testing.T) {
 	if len(ps) != 5 {
 		t.Fatalf("expected 5 petals, got %d (%+v)", len(ps), ps)
 	}
-	wantIDs := []string{"calendar", "note", "mac-pulse", "a2a", "chat"}
+	wantIDs := []string{"explore", "calendar", "note", "mac-pulse", "chat"}
 	for i, want := range wantIDs {
 		if ps[i].id != want {
 			t.Fatalf("petal[%d].id = %q, want %q (all=%+v)", i, ps[i].id, want, ps)
 		}
 	}
 
-	// Re-opening an older app bumps it to #1 most recent without duplicating.
+	// Pinning an app keeps it anchored right after Explore even as other apps are opened.
+	if !e.s.settings.togglePinnedApp("a2a") {
+		t.Fatalf("expected togglePinnedApp(a2a) to pin")
+	}
 	f := e.s.openAppManual("inbox", "user")
 	e.s.closeFragment(f, "test")
 	ps = e.s.petalList()
-	wantIDs2 := []string{"inbox", "calendar", "note", "mac-pulse", "chat"}
+	wantIDs2 := []string{"explore", "a2a", "inbox", "calendar", "chat"}
 	for i, want := range wantIDs2 {
 		if ps[i].id != want {
-			t.Fatalf("after reopen inbox: petal[%d].id = %q, want %q", i, ps[i].id, want)
+			t.Fatalf("after pin a2a + reopen inbox: petal[%d].id = %q, want %q", i, ps[i].id, want)
 		}
 	}
 }

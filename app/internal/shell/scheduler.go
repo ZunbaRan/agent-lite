@@ -2,10 +2,7 @@ package shell
 
 import (
 	"fmt"
-	"log"
 	"time"
-
-	"github.com/egoist/mygo"
 
 	"agentlite/internal/apps"
 	"agentlite/internal/bus"
@@ -91,23 +88,28 @@ func (s *Shell) nextScheduleWait() time.Duration {
 }
 
 func (s *Shell) reminderFired(r apps.Reminder) {
-	s.pulseUntil = time.Now().Add(4 * time.Second)
-	s.pulseRun++
 	s.bus.Publish(bus.Event{Name: "reminder:item:fired", Text: fmt.Sprintf("reminder %q went off", r.Text)})
-	s.notify("rem-"+r.ID, "Reminder", r.Text)
+	nmsg := s.notice(s.tr("提醒到了：", "Reminder: ")+r.Text, false)
+	s.surfaceHITL(hitlNotice{
+		ID:         "rem-" + r.ID,
+		Title:      s.tr("定时提醒", "Reminder"),
+		Body:       r.Text,
+		Group:      "hitl-reminder",
+		MsgID:      nmsg.id,
+		TargetCard: "reminder:list",
+		PopLite:    true,
+	})
 	s.usage.log("reminder_fired", nil)
 }
 
 func (s *Shell) timerDone(t apps.Timer) {
-	s.pulseUntil = time.Now().Add(4 * time.Second)
-	s.pulseRun++
 	title := t.Title() + " is done"
 	body := apps.FormatClock(t.Length)
 	s.usage.log("timer", map[string]any{"kind": string(t.Kind), "minutes": int(t.Length.Minutes()), "completed": true})
 	s.bus.Publish(bus.Event{Name: "timer:item:done", Text: fmt.Sprintf("%s %q finished", t.Kind, t.Title())})
 	switch t.Kind {
 	case apps.KindFocus:
-		title = "Focus session done"
+		title = s.tr("专注计时结束", "Focus session done")
 		body = t.Title() + " · " + apps.FormatClock(t.Length)
 		s.showCard(card.Card{
 			Title:  "Focus done: " + t.Title(),
@@ -120,20 +122,23 @@ func (s *Shell) timerDone(t apps.Timer) {
 	default:
 		s.showCard(card.Card{Title: t.Title() + " is done", Blocks: []card.Block{{Type: "kv", Pairs: [][2]string{{"Length", apps.FormatClock(t.Length)}}}}})
 	}
-	s.notify("tm-"+t.ID, title, body)
+	s.surfaceHITL(hitlNotice{
+		ID:         "tm-" + t.ID,
+		Title:      title,
+		Body:       body,
+		Group:      "hitl-timer",
+		MsgID:      s.chat.next,
+		TargetCard: "timer:list",
+		PopLite:    true,
+	})
 }
 
 func (s *Shell) notify(id, title, body string) {
-	if s.panel == nil {
-		return
-	}
-	n := mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Body: body})
-	n.OnClick(func() { s.panel.Update(func() { s.showPanel("notification") }) })
-	go func() {
-		if err := n.Show(); err != nil {
-			log.Printf("notification: %v", err)
-		}
-	}()
+	s.sendLinkedNotification(hitlNotice{
+		ID:    id,
+		Title: title,
+		Body:  body,
+	})
 }
 
 // maybeBrief opens the Today card on the first panel open after 6:00, once

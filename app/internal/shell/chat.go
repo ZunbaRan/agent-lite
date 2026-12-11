@@ -183,6 +183,8 @@ func (s *Shell) send(text, origin string) {
 		s.notice("Finish setup first: the agent needs an API key and Pi.", true)
 		return
 	}
+	// A user-initiated message is never an incoming A2A peer privacy turn.
+	s.clearA2ATurn()
 	if s.sess.compacting {
 		s.setChatInput("")
 		s.chat.hasAnswer = false
@@ -400,6 +402,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		c.tool = s.tr("重试中：", "Retrying: ") + e.Text
 		s.litePushPhase(phaseTool, c.tool, "retry")
 	case agent.Error:
+		s.clearA2ATurn()
 		m := s.notice(e.Text, true)
 		if uText, _ := s.latestTurnText(); uText != "" {
 			retryText := uText
@@ -448,10 +451,21 @@ func (s *Shell) applyEvent(e agent.Event) {
 		} else if wasBGWakeup && !s.panelShowing() && !s.liteVisible() {
 			switch tier {
 			case DeliveryBubble:
-				s.pulseUntil = time.Now().Add(4 * time.Second)
-				s.pulseRun++
-				// Privacy-safe OS notification: never leak raw model/private text to banners.
-				s.notify("bg-done-"+fmt.Sprint(time.Now().Unix()), "Agent Lite · Background Ready", "A background task finished. Open Agent Lite to view.")
+				var lastID int
+				if last := s.lastCompletedAgentMsg(turnID); last != nil {
+					lastID = last.id
+				}
+				// Proactively pop in Lite mode + send privacy-safe linked OS notification
+				// (clicking jumps straight to Chat mode + Background Tasks card).
+				s.surfaceHITL(hitlNotice{
+					ID:         "bg-done-" + fmt.Sprint(time.Now().Unix()),
+					Title:      s.tr("后台任务已完成", "Agent Lite · Background Ready"),
+					Body:       s.tr("点击在 Chat 模式查看结果卡片", "A background task finished. Click to view in Chat mode."),
+					Group:      "hitl-bg",
+					MsgID:      lastID,
+					TargetCard: "builtin:tasks",
+					PopLite:    true,
+				})
 			case DeliveryAmbient:
 				s.pulseUntil = time.Now().Add(2 * time.Second)
 				s.pulseRun++
@@ -817,18 +831,28 @@ func (s *Shell) stop() {
 // ---------- confirm ----------
 
 // confirm shows a confirm card and blocks the calling goroutine until the
-// user answers or ctx ends (called from MCP handlers).
+// user answers or ctx ends (called from MCP handlers and runtime HITL gates).
 func (s *Shell) confirm(ctx context.Context, req mcpserver.ConfirmRequest) bool {
 	cc := &confirmCard{req: req, answer: make(chan bool, 1)}
 	s.onMain(func() {
 		cc.hook = s.traceHook("before_tool · confirm_gate", stWait, fmt.Sprintf("{\n  \"title\": %q,\n  \"items\": %d\n}", req.Title, len(req.Items)))
-		s.addMsg(&message{role: roleCard, confirm: cc, done: true})
-		// The question shows where the user is: the capsule or the panel.
-		if s.liteVisible() || (s.panel != nil && !s.panel.IsVisible()) {
-			s.showMain("confirm")
-		} else {
-			s.showPanel("confirm")
+		msg := s.addMsg(&message{role: roleCard, confirm: cc, done: true})
+		// Human-in-the-Loop: proactively pop up in Lite mode (unless already in
+		// Chat Panel) AND fire a linked macOS system notification that jumps
+		// directly into Chat mode on click.
+		body := strings.Join(req.Items, " · ")
+		if body == "" {
+			body = s.tr("点击前往 Chat 模式确认或拒绝该操作", "Click to approve or reject in Chat mode")
 		}
+		s.surfaceHITL(hitlNotice{
+			ID:       fmt.Sprintf("confirm-%d", msg.id),
+			Title:    s.tr("需要你的授权确认", "Confirmation Needed"),
+			Subtitle: req.Title,
+			Body:     body,
+			Group:    "hitl-confirm",
+			MsgID:    msg.id,
+			PopLite:  true,
+		})
 	})
 	select {
 	case ok := <-cc.answer:
@@ -863,7 +887,7 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 
 func (s *Shell) showCard(c card.Card) {
 	cc := c
-	s.addMsg(&message{role: roleCard, card: &cc, done: true})
+	msg := s.addMsg(&message{role: roleCard, card: &cc, done: true})
 	// Persist substantive standalone Interactive UI cards into the unified
 	// Artifacts library (excluding Undo-only operational receipts & confirm/setup).
 	if cc.CanPin() && s.data != nil && s.data.Artifacts != nil {
@@ -876,8 +900,26 @@ func (s *Shell) showCard(c card.Card) {
 	// Every Artifact card (CanPin() == true; excludes Undo-only acks and confirm/setup)
 	// pops out onto the desktop by default, leaving a compact Artifact stub in Chat
 	// so the conversation stream stays spacious and uncramped.
+	var pinned *fragment
 	if cc.CanPin() && (s.panel != nil || s.autoPopUI) {
-		s.pinCard(&cc)
+		pinned = s.pinCard(&cc)
+	}
+	// If an interactive decision card arrives while neither Chat nor Lite is open,
+	// surface it proactively in Lite mode + send a linked notification jumping to Chat + card.
+	if cc.CanPin() && len(cc.Actions) > 0 && !s.panelShowing() && !s.liteVisible() {
+		target := ""
+		if pinned != nil {
+			target = pinned.id
+		}
+		s.surfaceHITL(hitlNotice{
+			ID:         fmt.Sprintf("card-%d", msg.id),
+			Title:      cc.Title,
+			Body:       s.tr("有待你查看或操作的交互卡片，点击跳到 Chat 模式", "Interactive card ready — click to open in Chat mode"),
+			Group:      "hitl-card",
+			MsgID:      msg.id,
+			TargetCard: target,
+			PopLite:    true,
+		})
 	}
 	s.invalidate()
 }

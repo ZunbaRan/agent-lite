@@ -211,6 +211,13 @@ func (s *Shell) checkUpdates(manual bool) {
 			if shouldPop {
 				s.upd.popupShownVersion = res.version
 				s.openFragment("builtin:update", nil, "update")
+				s.sendLinkedNotification(hitlNotice{
+					ID:         "upd-" + res.version,
+					Title:      fmt.Sprintf(s.tr("发现新版本 v%s", "Update v%s Available"), res.version),
+					Body:       s.tr("点击在 Chat 模式打开升级卡片，一键原地更新", "Click to open Upgrade card in Chat mode"),
+					Group:      "hitl-update",
+					TargetCard: "builtin:update",
+				})
 			}
 			s.invalidate()
 		})

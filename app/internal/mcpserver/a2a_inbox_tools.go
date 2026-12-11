@@ -110,6 +110,9 @@ func (s *Server) addA2AAndInboxTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
+			if s.Data != nil && s.Data.Inbox != nil {
+				s.Data.Inbox.RecordReply(msg.ThreadID, msg.ReplyTo, msg.Body)
+			}
 			return textResult(fmt.Sprintf("Sent A2A message to %s (%s): %q", ack.ReceiverName, msg.ToAddr, apps.Shorten(msg.Body, 80)), map[string]any{
 				"message": msg,
 				"ack":     ack,

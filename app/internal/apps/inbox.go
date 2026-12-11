@@ -47,9 +47,11 @@ type InboxItem struct {
 	MessageKind string    `json:"message_kind,omitempty"`  // A2A message kind: chat | question | reply | ping
 	Hop         int       `json:"hop,omitempty"`           // A2A autonomous reply hop depth
 	ProjectID   string    `json:"project_id,omitempty"`    // optional triaged Project ID
-	Resolution  string    `json:"resolution,omitempty"`    // short note on how it was resolved
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	Resolution  string     `json:"resolution,omitempty"`    // short note on how it was resolved
+	ReplyBody   string     `json:"reply_body,omitempty"`    // full text replied by our Agent / user via A2A
+	RepliedAt   *time.Time `json:"replied_at,omitempty"`    // timestamp of last outbound A2A reply
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 // NewInboxItem specifies fields when creating an Inbox item.
@@ -254,6 +256,51 @@ func (ib *Inbox) SetStatus(id, status, resolution string) (InboxItem, error) {
 		ib.d.changed("inbox")
 	}
 	return *found, err
+}
+
+// RecordReply attaches an outbound A2A reply body to the matching Inbox item
+// (matching by ExternalID == replyTo or by ThreadID) so the user can always
+// inspect the full text their Agent sent back, even across app restarts.
+func (ib *Inbox) RecordReply(threadID, replyTo, replyBody string) {
+	body := strings.TrimSpace(replyBody)
+	if body == "" {
+		return
+	}
+	rt := strings.TrimSpace(replyTo)
+	th := strings.TrimSpace(threadID)
+	if rt == "" && th == "" {
+		return
+	}
+	now := ib.d.Now()
+	ib.mu.Lock()
+	matched := -1
+	for i := range ib.disk.Items {
+		if rt != "" && ib.disk.Items[i].ExternalID == rt {
+			matched = i
+			break
+		}
+	}
+	if matched < 0 && th != "" {
+		for i := range ib.disk.Items {
+			if ib.disk.Items[i].ThreadID == th && ib.disk.Items[i].Kind == InboxA2A {
+				matched = i
+				break
+			}
+		}
+	}
+	changed := false
+	if matched >= 0 {
+		t := now
+		ib.disk.Items[matched].ReplyBody = body
+		ib.disk.Items[matched].RepliedAt = &t
+		ib.disk.Items[matched].UpdatedAt = now
+		_ = ib.saveLocked()
+		changed = true
+	}
+	ib.mu.Unlock()
+	if changed {
+		ib.d.changed("inbox")
+	}
 }
 
 // AssignProject links an Inbox item to a Project directory.

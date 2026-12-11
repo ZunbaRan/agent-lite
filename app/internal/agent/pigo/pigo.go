@@ -33,7 +33,7 @@ import (
 )
 
 // Version is shown in Setup/Settings to identify the built-in runtime.
-const Version = "pi-go 1.7.2 (built-in)"
+const Version = "pi-go 1.9.0 (built-in)"
 
 // Config configures an in-process pi-go backend.
 type Config struct {

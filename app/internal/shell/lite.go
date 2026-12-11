@@ -389,8 +389,8 @@ func (s *Shell) showLite(source string) {
 			s.panel.Hide()
 			s.updateChips()
 		}
-		// Each opening starts empty, unless a turn is still running.
-		if !s.chat.running {
+		// Each opening starts empty, unless a turn is still running or a HITL/confirm card needs attention.
+		if !s.chat.running && !s.pendingConfirm() && source != "hitl" && source != "confirm" {
 			s.lite.from = s.chat.next
 			s.lite.bubbles = nil
 			s.resetLiteTurnFade()

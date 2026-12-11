@@ -181,6 +181,8 @@ type Shell struct {
 	bgDismissedSig string
 	ambientNotes   []AmbientNote
 	ambientSeq     int
+	hitlLitePops   int
+	hitlNotifyHook func(hitlNotice)
 
 	toasts        []pendingToast
 	focusInput    bool

@@ -25,8 +25,8 @@ import (
 // sidecar in place; "Tear off" converts it into a standalone desktop card.
 
 const (
-	sidecarW   = 332
-	sidecarH   = 410
+	sidecarW   = 372
+	sidecarH   = 540
 	sidecarGap = 12
 )
 
@@ -37,6 +37,12 @@ type sidecarState struct {
 	onLeft bool // true when placed to the left of master near right screen edge
 	win    *mygo.Window
 	run    uint64
+
+	// Manual drag-resize dimensions preserved while sidecar stays open.
+	userW     int
+	userH     int
+	resizing  bool
+	resizeGen uint64
 
 	// Local edit drafts synced when switching items.
 	draftTitle string
@@ -93,6 +99,9 @@ func (s *Shell) closeSidecar() {
 	s.side.draftErr = ""
 	s.side.fillFields = nil
 	s.side.copied = false
+	s.side.userW = 0
+	s.side.userH = 0
+	s.side.resizing = false
 	if s.side.win != nil {
 		w := s.side.win
 		s.side.win = nil
@@ -229,6 +238,12 @@ func (s *Shell) placeSidecar() {
 		others = append(others, rect{X: b.X + panelPad, Y: b.Y + panelPad, Width: b.Width - 2*panelPad, Height: b.Height - 2*panelPad})
 	}
 	pos, onLeft := sidecarPlacementAvoiding(mr, work, others)
+	if s.side.userW > 0 {
+		pos.Width = clamp(s.side.userW, 300, max(360, work.Width-40))
+	}
+	if s.side.userH > 0 {
+		pos.Height = clamp(s.side.userH, 320, max(360, work.Height-40))
+	}
 	s.side.onLeft = onLeft
 
 	if s.panel == nil {
@@ -312,6 +327,27 @@ func (s *Shell) tearOffSidecar() *fragment {
 				Actions: []card.Action{{ID: "copy", Label: "Copy", Kind: "copy", Value: sn.Text}},
 			}
 		}
+	case "inbox_item":
+		if s.data.Inbox != nil {
+			if it, ok := s.data.Inbox.Get(s.side.itemID); ok {
+				var md strings.Builder
+				if it.Source != "" {
+					md.WriteString("*" + it.Source + "*\n\n")
+				}
+				md.WriteString(it.Body)
+				if strings.TrimSpace(it.ReplyBody) != "" {
+					md.WriteString("\n\n---\n\n**我的助理已回复**\n\n" + it.ReplyBody)
+				}
+				if strings.TrimSpace(it.Resolution) != "" {
+					md.WriteString("\n\n> " + it.Resolution)
+				}
+				cd = &card.Card{
+					Title:  it.Title,
+					Tone:   "teal",
+					Blocks: []card.Block{{Type: "markdown", Text: md.String()}},
+				}
+			}
+		}
 	case "calendar_event":
 		if s.data.Calendar != nil {
 			if ev, ok := s.data.Calendar.Get(s.side.itemID); ok {
@@ -365,7 +401,7 @@ func (s *Shell) sidecarView() {
 				box.Children(func() {
 					// V6 M3 Expressive pure-paper sidecar header (zero organic wash):
 					// inherits the master App's Seed via its 4-leaf Clover badge.
-					ui.Row().Key("sh").Style(style.Padding(10, 12), style.Gap(8), style.Align(style.Center), style.Background(style.Transparent)).Children(func() {
+					ui.Row().Key("sh").Style(style.Padding(10, 12), style.Gap(8), style.Align(style.Center), style.Background(style.Transparent)).DragWindow().Children(func() {
 						kit.CloverGlyph("sclover", seed, s.side.master.glyph(), 28)
 						ui.Text(s.side.master.title()+" › Detail").Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 						mini("tear", "Tear off").OnClick(func() {
@@ -401,9 +437,59 @@ func (s *Shell) sidecarView() {
 							s.sidecarL2Body()
 						}
 					})
+					s.sidecarResizeGrip()
 				})
 			})
 		})
+	})
+}
+
+func (s *Shell) sidecarResizeGrip() {
+	var startCursor mygo.Point
+	var startX, startY, startW, startH int
+	g := ui.Box().Key("side-resize").Style(
+		style.Position(style.Absolute), style.Right(0), style.Bottom(0),
+		style.Width(26), style.Height(26), style.Padding(0, 4, 4, 0),
+		style.Cursor(style.CursorResizeNWSE),
+		style.Opacity(0.7), style.Hover(style.Opacity(1)), style.Pressed(style.Opacity(1)),
+	).Label(s.tr("调整详情卡片大小", "Resize detail card")).Role(ui.RoleButton)
+	g.OnPointer(func(ev ui.PointerEvent) {
+		if s.side.win == nil || s.panel == nil {
+			return
+		}
+		switch ev.Kind {
+		case ui.PointerPress:
+			s.side.resizing = true
+			b := s.side.win.Bounds()
+			startX, startY, startW, startH = b.X, b.Y, b.Width, b.Height
+			startCursor = mygo.Screen.CursorScreenPoint()
+		case ui.PointerMove:
+			if !s.side.resizing {
+				return
+			}
+			p := mygo.Screen.CursorScreenPoint()
+			nw := max(300+2*cardPad, startW+(p.X-startCursor.X))
+			nh := max(320+2*cardPad, startH+(p.Y-startCursor.Y))
+			b := s.side.win.Bounds()
+			if nw != b.Width || nh != b.Height {
+				s.side.resizeGen++
+				gen := s.side.resizeGen
+				s.side.userW = nw - 2*cardPad
+				s.side.userH = nh - 2*cardPad
+				next := rect{X: startX, Y: startY, Width: nw, Height: nh}
+				go mygo.RunOnMain(func() {
+					if s.side.win == nil || s.side.resizeGen != gen || s.quitting {
+						return
+					}
+					s.side.win.SetBounds(next)
+				})
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			s.side.resizing = false
+		}
+	})
+	g.Children(func() {
+		ui.Icon(iconGrow).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin, 0, 0, style.AutoMargin))
 	})
 }
 

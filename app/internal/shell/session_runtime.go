@@ -439,13 +439,20 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 		if body == "" {
 			body = sc.Title
 		}
-		s.notify("sc-"+sc.ID, sc.Title, body)
 		s.showCard(card.Card{
 			Title: sc.Title,
 			Tone:  theme.SeedIris,
 			Blocks: []card.Block{
 				{Type: "markdown", Text: body},
 			},
+		})
+		s.surfaceHITL(hitlNotice{
+			ID:      "sc-" + sc.ID,
+			Title:   sc.Title,
+			Body:    body,
+			Group:   "hitl-schedule",
+			MsgID:   s.chat.next,
+			PopLite: true,
 		})
 		if s.data != nil && s.data.Schedules != nil {
 			s.data.Schedules.RecordOutcome(sc.ID, "ok", "")
@@ -719,7 +726,15 @@ func (s *Shell) checkBGWatchdog() {
 				_ = b.Prompt(wakeup)
 			}()
 		}
-		s.notify("bg-wd-"+a.TaskID, s.tr("后台任务异常挂起", "Background Task Suspended"), a.Title+": "+a.Detail)
+		s.surfaceHITL(hitlNotice{
+			ID:         "bg-wd-" + a.TaskID,
+			Title:      s.tr("后台任务异常挂起，需要介入", "Background Task Needs Input"),
+			Subtitle:   a.Title,
+			Body:       a.Detail,
+			Group:      "hitl-bg",
+			TargetCard: "builtin:tasks",
+			PopLite:    true,
+		})
 		s.toast(fmt.Sprintf(s.tr("后台任务「%s」已挂起（%s），已通知发起会话主线程", "Background task %q suspended (%s); origin thread notified"), a.Title, a.Reason))
 	}
 }

@@ -559,6 +559,17 @@ func FrontAppName() (name string) {
 	return name
 }
 
+// ActivateApp brings Agent Lite to the front above other macOS applications
+// (essential when the user clicks a system notification for an LSUIElement app).
+// Must be called on the main thread.
+func ActivateApp() {
+	load()
+	app := objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
+	if app != 0 {
+		app.Send(sel("activateIgnoringOtherApps:"), true)
+	}
+}
+
 // WindowBounds lists the on-screen windows of all apps, front to back:
 // bounds, layer, owner, and (when Screen Recording is granted) window title.
 func WindowBounds() (out []Frame) {

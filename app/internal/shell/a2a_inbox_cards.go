@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
@@ -145,19 +144,16 @@ func (s *Shell) handleIncomingA2AMessage(msg a2a.Message) {
 			s.pulseRun++
 			s.toast(fmt.Sprintf(s.tr("收到 %s 发来的 A2A 消息，已存入收件箱", "A2A message from %s saved to Inbox"), msg.FromName))
 			s.invalidate()
-			if mygo.NotificationsSupported() {
-				n := mygo.NewNotification(mygo.NotificationOptions{
-					ID:       "a2a-" + msg.ID,
-					Title:    fmt.Sprintf(s.tr("A2A 来信 · %s", "A2A · %s"), msg.FromName),
-					Subtitle: title,
-					Body:     apps.Shorten(msg.Body, 120),
-					Group:    "a2a-inbox",
-				})
-				n.OnClick(func() {
-					s.onMain(func() { s.openFragment("builtin:inbox", nil, "notification") })
-				})
-				_ = n.Show()
-			}
+			s.sendLinkedNotification(hitlNotice{
+				ID:          "a2a-" + msg.ID,
+				Title:       fmt.Sprintf(s.tr("A2A 来信 · %s", "A2A · %s"), msg.FromName),
+				Subtitle:    title,
+				Body:        apps.Shorten(msg.Body, 120),
+				Group:       "a2a-inbox",
+				TargetCard:  "builtin:inbox",
+				SidecarKind: "inbox_item",
+				SidecarID:   item.ID,
+			})
 		})
 	}
 	if item.ID != "" && s.settings != nil && s.settings.get().EffectiveA2AAutoHandle() {
@@ -216,6 +212,12 @@ func (s *Shell) maybeDispatchNextA2AWakeup() {
 	}()
 }
 
+func (s *Shell) clearA2ATurn() {
+	s.a2aMu.Lock()
+	s.a2aTurn = a2aTurnState{}
+	s.a2aMu.Unlock()
+}
+
 func (s *Shell) finishA2ATurn() {
 	s.a2aMu.Lock()
 	wasA2A := s.a2aTurn.active
@@ -249,10 +251,10 @@ func (s *Shell) buildA2AWakeupPrompt(item apps.InboxItem, msg a2a.Message) strin
 			"[A2A Inbox Wakeup]\n"+
 				"收到局域网对方助理「%s」(%s) 发来的回复通知（inbox_id: %s，类型: %s，hop: %d，thread_id: %s）。\n"+
 				"请按以下流程自主处理：\n"+
-				"1. 先通过 tool_search 加载并调用 inbox_manage(action:\"get\", id:%q) 从收件箱拉取完整内容。\n"+
-				"2. 这是对方助理的回信（或已达自动交互上限），**不要**再自动回发客套消息以免死循环。\n"+
+				"1. 先通过 tool_search 加载并调用 inbox_manage(action:\"get\", id:%q) 从收件箱拉取完整回复内容（不要截屏或执行本机命令）。\n"+
+				"2. 这是对方助理对你方之前发问的回信（或已达自动交互上限），**不要**再自动回发消息以免死循环。\n"+
 				"3. 调用 inbox_manage(action:\"resolve\", id:%q, resolution:\"已读取对方回复并转告主人\") 将收件箱条目标记完成。\n"+
-				"4. 用 1–2 句简洁的话把对方助理的回复要点转告给主人（如果是纯客套确认可用 `[AMBIENT]` 静默提示）。",
+				"4. 直接用 1–3 句清晰的话把对方助理的回复要点完整转告给主人。",
 			msg.FromName, msg.FromAddr, item.ID, kind, msg.Hop, msg.ThreadID, item.ID, item.ID,
 		)
 	}
@@ -264,8 +266,8 @@ func (s *Shell) buildA2AWakeupPrompt(item apps.InboxItem, msg a2a.Message) strin
 			"2. 判断该消息是否需要读取主人的本机隐私信息（本地文件、代码、笔记、待办、日程、项目资料、记忆、剪贴板或执行本机命令）：\n"+
 			"   - 若**不涉及**本机隐私（如打招呼、状态确认、一般咨询或公开协作讨论）：直接组织回复，加载并调用 a2a_manage(action:\"send\", target:%q, subject:%q, body:\"...\", kind:\"reply\", thread_id:%q, reply_to:%q, hop:%d) 推回给对方。\n"+
 			"   - 若**涉及**读取或透露主人任何本机隐私信息：**必须先调用** a2a_manage(action:\"request_privacy_consent\", target:%q, subject:%q, body:\"具体需要读取的文件/数据范围\") 弹出主人授权确认卡。只有主人确认同意后才可读取并回复；若主人拒绝，请礼貌通过 a2a_manage 回复对方「主人未授权分享该项本机信息」。\n"+
-			"3. 推回回复后，调用 inbox_manage(action:\"resolve\", id:%q, resolution:\"已自主回复：...\") 将该收件箱条目标记已处理。\n"+
-			"4. 最后向主人简短汇报处理结果（纯打招呼/心跳可用 `[AMBIENT]` 轻提示，重要来信或已授权分享用 1–2 句清晰汇报）。",
+			"3. 推回回复后，调用 inbox_manage(action:\"resolve\", id:%q, resolution:\"已自主回复：<简要写出你回复的核心内容>\") 将该收件箱条目标记已处理。\n"+
+			"4. 最后务必用 1–2 句清晰汇报给主人：对方问了什么 + 你刚替主人回复了什么核心内容（让主人随时知情）。",
 		msg.FromName, msg.FromAddr, item.ID, item.Title, kind, msg.Hop, msg.ThreadID, msg.ID,
 		item.ID,
 		msg.FromAddr, "Re: "+item.Title, msg.ThreadID, msg.ID, nextHop,
@@ -289,14 +291,17 @@ func (s *Shell) CheckA2AToolPrivacy(toolName string, input map[string]any) (bloc
 	}
 
 	base := a2aNormalizedTool(toolName)
-	// Hard anti-loop guard: never auto-send past hop cap.
+	isReplyOnly := strings.EqualFold(turn.kind, "reply") || turn.hop >= a2aMaxAutoReplyHops
+	// Hard anti-loop guard: never auto-send on a reply-summary turn or past hop cap.
 	if base == "a2a_manage" {
-		if act, _ := input["action"].(string); strings.EqualFold(strings.TrimSpace(act), "send") && turn.hop > a2aMaxAutoReplyHops {
-			return true, "Blocked: autonomous A2A hop limit reached to prevent infinite agent-to-agent reply loops. Summarize to the owner instead."
+		if act, _ := input["action"].(string); strings.EqualFold(strings.TrimSpace(act), "send") && (isReplyOnly || turn.hop > a2aMaxAutoReplyHops) {
+			return true, "Blocked: this is an incoming reply summary (or hop limit reached) — do not send another outbound A2A message; summarize to the owner instead."
 		}
 		return false, ""
 	}
-	if turn.privacyApproved || !isA2APrivacySensitiveTool(toolName, base) {
+	// On an incoming reply turn, outbound A2A send is blocked above so nothing
+	// can be shared back to the peer; never pop a misleading peer-sharing prompt.
+	if isReplyOnly || turn.privacyApproved || !isA2APrivacySensitiveTool(toolName, base) {
 		return false, ""
 	}
 
@@ -511,6 +516,10 @@ func (f *fragment) inboxCardView() {
 							if it.Body != "" {
 								ui.Text(apps.Shorten(strings.Join(strings.Fields(it.Body), " "), 90)).
 									Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true))
+							}
+							if strings.TrimSpace(it.ReplyBody) != "" {
+								ui.Text(s.tr("↳ 我的助理已回复：", "↳ Agent replied: ") + apps.Shorten(strings.Join(strings.Fields(it.ReplyBody), " "), 72)).
+									Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.OkFg), style.SingleLine(true))
 							}
 							meta := it.Source
 							if it.ProjectID != "" {
@@ -804,93 +813,163 @@ func (s *Shell) sidecarInboxBody() {
 		return
 	}
 	kLabel, kBg, kFg := inboxKindBadge(s, it.Kind)
-	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+	teal := theme.Seed(theme.SeedTeal)
+	iris := theme.Seed(theme.SeedIris)
+
+	// Top metadata header (compact, non-shrinking).
+	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		statusPill(kLabel, kBg, kFg)
 		if it.Status == apps.InboxDone {
 			statusPill(s.tr("已处理", "Done"), theme.OkBg, theme.OkFg)
 		} else if it.Status == apps.InboxSnoozed {
 			statusPill(s.tr("已搁置", "Snoozed"), theme.Paper3, theme.Ink3)
 		}
+		if strings.TrimSpace(it.ReplyBody) != "" {
+			statusPill(s.tr("已回复", "Replied"), iris.Container, iris.Primary)
+		}
 		ui.Spacer()
 		fine(it.CreatedAt.Format("01-02 15:04"))
 	})
-	ui.Text(it.Title).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800))
+	ui.Text(it.Title).Style(style.Font(theme.Display), style.FontSize(15.5), style.FontWeight(800), style.NoShrink(true))
 	if it.Source != "" {
 		fine(it.Source)
 	}
-	if it.Body != "" {
-		ui.ScrollView().Key("ibx-body-sc").Style(style.MaxHeight(150)).Children(func() {
-			ui.Box().Style(style.Padding(10), style.Radius(12), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-				ui.Text(it.Body).Style(style.FontSize(12), style.TextColor(theme.Ink), style.LineHeight(1.5)).Selectable()
-			})
-		})
+
+	// Collect correlated A2A thread messages (both outbound replies & inbound follow-ups).
+	var threadMsgs []a2a.Message
+	if it.Kind == apps.InboxA2A && s.a2aNode != nil {
+		for _, m := range s.a2aNode.Messages("", 60) {
+			if (it.ThreadID != "" && m.ThreadID == it.ThreadID) ||
+				(it.ExternalID != "" && (m.ID == it.ExternalID || m.ReplyTo == it.ExternalID)) {
+				threadMsgs = append(threadMsgs, m)
+			}
+		}
 	}
 
-	// Direct A2A reply inside Card 3 when item came from another Agent Lite!
-	if it.Kind == apps.InboxA2A && it.FromAddr != "" {
-		lab(s.tr("直接回复给 ", "Reply directly to ") + it.FromName)
-		replySig := s.strSig("side:body", &s.side.draftBody)
-		sendReply := func() {
-			txt := strings.TrimSpace(replySig.Peek())
-			if txt == "" {
-				return
-			}
-			node := s.A2ANode()
-			target := it.FromAddr
-			subj := "Re: " + it.Title
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_, _, err := node.Send(ctx, target, subj, txt, "reply", it.ThreadID, it.ExternalID)
-				s.onMain(func() {
-					if err != nil {
-						s.toast(s.tr("发送回复失败：", "Reply failed: ") + err.Error())
-						return
+	// Primary scrollable content area (grows to fill card & resizes smoothly when user drags corner).
+	ui.ScrollView().Key("ibx-body-sc-"+it.ID).Style(style.Grow(1), style.MinHeight(140)).Children(func() {
+		ui.Column().Style(style.Gap(10), style.Padding(0, 4, 8, 0)).Children(func() {
+			if it.Body != "" {
+				ui.Column().Style(style.Padding(11, 12), style.Radius(14), style.Gap(5), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					senderLbl := s.tr("来信全文", "Message")
+					if it.FromName != "" {
+						senderLbl = it.FromName + s.tr(" 发来", " wrote")
 					}
-					_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxDone, s.tr("已回复对方 Agent", "Replied via A2A"))
-					s.setStr("side:body", &s.side.draftBody, "")
-					s.toast(s.tr("已回复 ", "Replied to ") + it.FromName)
+					ui.Text(senderLbl).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(teal.Primary))
+					ui.Text(it.Body).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.LineHeight(1.55)).Selectable()
+				})
+			}
+
+			// Show persisted Agent / user reply clearly even across app restarts!
+			if strings.TrimSpace(it.ReplyBody) != "" {
+				ui.Column().Style(style.Padding(11, 12), style.Radius(14), style.Gap(5), style.Background(iris.Container.Alpha(0.65)), style.BorderWidth(1), style.BorderColor(iris.Primary.Alpha(0.28))).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(s.tr("我的助理已回复", "My Agent Replied")).Style(style.FontSize(10.5), style.FontWeight(800), style.TextColor(iris.Primary), style.Grow(1))
+						if it.RepliedAt != nil {
+							ui.Text(it.RepliedAt.Format("01-02 15:04")).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3))
+						}
+					})
+					ui.Text(it.ReplyBody).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.LineHeight(1.55)).Selectable()
+				})
+			}
+
+			// Show full thread history if multiple back-and-forth A2A messages exist.
+			if len(threadMsgs) > 1 {
+				lab(fmt.Sprintf(s.tr("完整往来记录（%d 条）", "Conversation Thread (%d)"), len(threadMsgs)))
+				for i := len(threadMsgs) - 1; i >= 0; i-- {
+					m := threadMsgs[i]
+					who := m.FromName
+					bg := theme.Paper2
+					tagCol := teal.Primary
+					if m.Direction == "out" {
+						who = s.tr("我方助理", "My Agent")
+						bg = iris.Container.Alpha(0.45)
+						tagCol = iris.Primary
+					}
+					ui.Column().Key("ibx-thr-"+m.ID).Style(style.Padding(9, 10), style.Radius(12), style.Gap(3), style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(who).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(tagCol), style.Grow(1))
+							ui.Text(m.SentAt.Format("15:04:05")).Style(style.Font(mono), style.FontSize(9.5), style.TextColor(theme.Ink3))
+						})
+						ui.Text(m.Body).Style(style.FontSize(12), style.TextColor(theme.Ink), style.LineHeight(1.45)).Selectable()
+					})
+				}
+			}
+
+			if strings.TrimSpace(it.Resolution) != "" {
+				ui.Row().Style(style.Padding(8, 10), style.Radius(10), style.Background(theme.OkBg), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text(s.tr("处理记录：", "Resolution: ")+it.Resolution).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(theme.OkFg), style.Grow(1)).Selectable()
+				})
+			}
+		})
+	})
+
+	// Compact bottom actions & direct reply bar (never steals vertical space from message body).
+	ui.Column().Style(style.Gap(8), style.NoShrink(true)).Children(func() {
+		if it.Kind == apps.InboxA2A && it.FromAddr != "" {
+			lab(s.tr("直接回复给 ", "Reply directly to ") + it.FromName)
+			replySig := s.strSig("side:body", &s.side.draftBody)
+			sendReply := func() {
+				txt := strings.TrimSpace(replySig.Peek())
+				if txt == "" {
+					return
+				}
+				node := s.A2ANode()
+				target := it.FromAddr
+				subj := "Re: " + it.Title
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					_, _, err := node.Send(ctx, target, subj, txt, "reply", it.ThreadID, it.ExternalID)
+					s.onMain(func() {
+						if err != nil {
+							s.toast(s.tr("发送回复失败：", "Reply failed: ") + err.Error())
+							return
+						}
+						s.data.Inbox.RecordReply(it.ThreadID, it.ExternalID, txt)
+						_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxDone, s.tr("已回复对方 Agent", "Replied via A2A"))
+						s.setStr("side:body", &s.side.draftBody, "")
+						s.toast(s.tr("已回复 ", "Replied to ") + it.FromName)
+						s.invalidate()
+					})
+				}()
+			}
+			field(s.bindInput("side:body", &s.side.draftBody, nil).Placeholder(s.tr("输入回复内容，回车发送…", "Type reply, press Enter…")).OnSubmit(sendReply).Key("ibx-rep").Label("Reply message"))
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				btnEl(s.tr("发送回复", "Send reply"), btnPrimary, true).Key("ibx-rep-send").Disabled(func() bool { return strings.TrimSpace(replySig.Get()) == "" }).OnClick(sendReply)
+				mini("ibx-ask-ai", s.tr("让助理起草", "Ask AI")).OnClick(func() {
+					s.showPanel("inbox")
+					s.send(fmt.Sprintf(s.tr("收到局域网同事助理「%s」发来的消息《%s》：%s\n请帮我起草一条简洁回复，并问我要不要用 a2a_manage 直接发回给 %s。", "Received A2A message from %s (%s): %s\nDraft a concise reply and ask whether to send it back to %s."), it.FromName, it.Title, it.Body, it.FromAddr), "inbox")
+				})
+			})
+		}
+
+		// Quick triage / deadline actions + Delete in one compact row.
+		ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+			mini("ibx-to-todo", s.tr("转成待办", "→ Todo")).OnClick(func() {
+				if _, _, err := s.data.Todos.Add(apps.NewTodo{Title: it.Title}); err == nil {
+					_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxDone, s.tr("已转待办", "Moved to Todos"))
+					s.toast(s.tr("已加入待办清单", "Added to Todos"))
+					s.closeSidecar()
+				}
+			})
+			if it.Status != apps.InboxDone {
+				mini("ibx-done", s.tr("标记已处理", "Mark done")).OnClick(func() {
+					_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxDone, s.tr("已处理", "Done"))
 					s.closeSidecar()
 				})
-			}()
-		}
-		field(s.bindInput("side:body", &s.side.draftBody, nil).Placeholder(s.tr("输入回复内容，回车发送…", "Type reply, press Enter…")).OnSubmit(sendReply).Key("ibx-rep").Label("Reply message"))
-		ui.Row().Style(style.Gap(6)).Children(func() {
-			btnEl(s.tr("发送回复", "Send reply"), btnPrimary, true).Key("ibx-rep-send").Disabled(func() bool { return strings.TrimSpace(replySig.Get()) == "" }).OnClick(sendReply)
-			mini("ibx-ask-ai", s.tr("让助理起草", "Ask AI")).OnClick(func() {
-				s.showPanel("inbox")
-				s.send(fmt.Sprintf(s.tr("收到局域网同事助理「%s」发来的消息《%s》：%s\n请帮我起草一条简洁回复，并问我要不要用 a2a_manage 直接发回给 %s。", "Received A2A message from %s (%s): %s\nDraft a concise reply and ask whether to send it back to %s."), it.FromName, it.Title, it.Body, it.FromAddr), "inbox")
-			})
-		})
-	}
-
-	// Quick triage / deadline actions
-	ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-		mini("ibx-to-todo", s.tr("转成待办", "→ Todo")).OnClick(func() {
-			if _, _, err := s.data.Todos.Add(apps.NewTodo{Title: it.Title}); err == nil {
-				_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxDone, s.tr("已转待办", "Moved to Todos"))
-				s.toast(s.tr("已加入待办清单", "Added to Todos"))
-				s.closeSidecar()
 			}
-		})
-		if it.Status != apps.InboxDone {
-			mini("ibx-done", s.tr("标记已处理", "Mark done")).OnClick(func() {
-				_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxDone, s.tr("已处理", "Done"))
+			if it.Status == apps.InboxPending {
+				mini("ibx-snooze", s.tr("搁置", "Snooze")).OnClick(func() {
+					_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxSnoozed, s.tr("已搁置", "Snoozed"))
+					s.closeSidecar()
+				})
+			}
+			ui.Spacer()
+			mini("ibx-del", s.tr("删除", "Delete")).OnClick(func() {
+				_ = s.data.Inbox.Delete(it.ID)
 				s.closeSidecar()
 			})
-		}
-		if it.Status == apps.InboxPending {
-			mini("ibx-snooze", s.tr("搁置", "Snooze")).OnClick(func() {
-				_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxSnoozed, s.tr("已搁置", "Snoozed"))
-				s.closeSidecar()
-			})
-		}
-	})
-	ui.Spacer()
-	ui.Row().Style(style.Justify(style.End)).Children(func() {
-		btnEl(s.tr("删除", "Delete"), btnGhost, true).OnClick(func() {
-			_ = s.data.Inbox.Delete(it.ID)
-			s.closeSidecar()
 		})
 	})
 }

@@ -185,8 +185,18 @@ func (s *Shell) handleGreetingPrompt(text, origin string) {
 			"Grant Screen Recording or Accessibility so I can greet you with live browser & workspace context — or skip below to chat using memory only.",
 		), false)
 		s.chat.msgs = removeSetupKind(s.chat.msgs, "permissions")
-		s.addMsg(&message{role: roleCard, setup: "permissions", done: true})
+		pmsg := s.addMsg(&message{role: roleCard, setup: "permissions", done: true})
 		s.startPermissionWatch(nil)
+		s.surfaceHITL(hitlNotice{
+			ID:         fmt.Sprintf("perm-%d", pmsg.id),
+			Title:      s.tr("需要系统权限授权", "Mac Permissions Needed"),
+			Subtitle:   s.tr("开启屏幕录制 / 辅助功能以解锁桌面感知", "Grant Screen Recording or Accessibility"),
+			Body:       s.tr("点击前往 Chat 模式并打开权限授权卡片", "Click to open Permissions in Chat mode"),
+			Group:      "hitl-perm",
+			MsgID:      pmsg.id,
+			TargetCard: "builtin:permissions",
+			PopLite:    !s.panelShowing(),
+		})
 		s.invalidate()
 		return
 	}
@@ -297,8 +307,18 @@ func (s *Shell) maybeProactiveOnOpen() {
 	}
 	if s.needsPermissionGuidance() {
 		s.pro.openChecked = true
-		s.addMsg(&message{role: roleCard, setup: "permissions", done: true})
+		pmsg := s.addMsg(&message{role: roleCard, setup: "permissions", done: true})
 		s.startPermissionWatch(nil)
+		s.surfaceHITL(hitlNotice{
+			ID:         fmt.Sprintf("perm-%d", pmsg.id),
+			Title:      s.tr("需要系统权限授权", "Mac Permissions Needed"),
+			Subtitle:   s.tr("开启屏幕录制 / 辅助功能以解锁桌面感知", "Grant Screen Recording or Accessibility"),
+			Body:       s.tr("点击前往 Chat 模式并打开权限授权卡片", "Click to open Permissions in Chat mode"),
+			Group:      "hitl-perm",
+			MsgID:      pmsg.id,
+			TargetCard: "builtin:permissions",
+			PopLite:    !s.panelShowing(),
+		})
 		s.invalidate()
 		return
 	}

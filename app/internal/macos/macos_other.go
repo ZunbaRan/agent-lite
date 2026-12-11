@@ -20,6 +20,7 @@ func WatchOutsideClick(func()) func()                   { return func() {} }
 func MoveWindow(uintptr, int, int, int, int) bool       { return false }
 func WindowBounds() []Frame                  { return nil }
 func FrontAppName() string                   { return "" }
+func ActivateApp()                           {}
 func ActiveBrowserPage([]string) BrowserPage { return BrowserPage{} }
 
 type BrowserPage struct {

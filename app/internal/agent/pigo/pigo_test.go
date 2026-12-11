@@ -829,7 +829,7 @@ func TestLiveDeepSeekEndToEnd(t *testing.T) {
 				}
 			}
 
-			// 1) Scenario 2: "hello" -> short reply + show_chips
+			// 1) Greeting: fast short reply (show_chips is optional in SYSTEM.md).
 			reply1, ttft1, total1, tools1, errs1 := runTurn("[context]\nnow: 2026-12-02T10:50\n[/context]\nhello")
 			ui.mu.Lock()
 			chips1 := append([]capability.Chip(nil), ui.chips...)
@@ -841,9 +841,6 @@ func TestLiveDeepSeekEndToEnd(t *testing.T) {
 			if reply1 == "" {
 				t.Errorf("turn1 empty reply")
 			}
-			if len(chips1) == 0 {
-				t.Errorf("turn1 expected show_chips to be called, got 0 chips (tools=%v)", tools1)
-			}
 
 			// 2) Write action: add a real todo via in-memory MCP
 			reply2, ttft2, total2, tools2, errs2 := runTurn("[context]\nnow: 2026-12-02T10:51\n[/context]\n帮我加一条待办：验收 pi-go 真实 DeepSeek 联调")
@@ -854,6 +851,16 @@ func TestLiveDeepSeekEndToEnd(t *testing.T) {
 			}
 			if len(todos) == 0 {
 				t.Errorf("turn2 expected todo to be created via todo_add, got 0 todos (tools=%v)", tools2)
+			}
+
+			// 3) Managed background OS process via pi-go ext/bgproc (start -> stop) + KV-Cache prefix freeze check
+			reply3, ttft3, total3, tools3, errs3 := runTurn("[context]\nnow: 2026-12-02T10:52\n[/context]\n请用 bg_proc_start 启动一个名为 demo-echo 的后台进程执行 `echo v190-ok && sleep 15`，启动后立刻用 bg_proc_stop 停掉它，并用一句话回复结果。")
+			t.Logf("turn3(bg_proc): ttft=%v total=%v tools=%v errs=%v prefixMutations=%d reply=%q", ttft3, total3, tools3, errs3, b.PrefixMutations(), reply3)
+			if len(errs3) > 0 {
+				t.Errorf("turn3 errors: %v", errs3)
+			}
+			if b.PrefixMutations() != 0 {
+				t.Errorf("expected 0 mid-session prefix mutations across 3 live turns, got %d", b.PrefixMutations())
 			}
 		})
 	}

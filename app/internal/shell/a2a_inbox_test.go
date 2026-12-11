@@ -216,7 +216,9 @@ func TestAutonomousA2AWakeupPrivacyGateAndAntiLoop(t *testing.T) {
 		t.Fatalf("normal user turn triggered unexpected A2A confirm popup: %d", confirmCalls)
 	}
 
-	// 6. Anti-loop: incoming kind="reply" wakes up in summarize-only mode (no unsolicited ping-pong).
+	// 6. Anti-loop: incoming kind="reply" wakes up in summarize-only mode:
+	//    - MUST NOT pop a misleading peer-sharing privacy prompt for local tools
+	//    - MUST hard-block outbound a2a_manage(action:"send") to prevent ping-pong!
 	e.s.handleIncomingA2AMessage(a2a.Message{
 		ID:       "msg-reply-1",
 		FromName: "同事小明的助理",
@@ -235,7 +237,38 @@ func TestAutonomousA2AWakeupPrivacyGateAndAntiLoop(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected wakeup prompt for incoming reply summary")
 	}
+	if block, reason := e.s.CheckA2AToolPrivacy("bash", map[string]any{"command": "ls"}); block {
+		t.Fatalf("incoming reply summary must NOT pop peer-sharing privacy gate: %s", reason)
+	}
+	if confirmCalls != 2 {
+		t.Fatalf("incoming reply summary triggered unexpected privacy confirm popup: %d", confirmCalls)
+	}
+	if block, _ := e.s.CheckA2AToolPrivacy("mcp__studio__a2a_manage", map[string]any{"action": "send", "body": "ok"}); !block {
+		t.Fatalf("incoming reply summary must block outbound a2a_manage send to prevent ping-pong")
+	}
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	// 6b. Persisted Agent reply shows cleanly in Inbox Card 3 Detail sidecar!
+	e.data.Inbox.RecordReply("thr-1", "msg-priv-1", "已确认主人同意，Q4 报价单总价为 128 万。")
+	ibx := e.s.openFragment("builtin:inbox", nil, "test")
+	items := e.data.Inbox.List(apps.InboxA2A, "")
+	var privItem apps.InboxItem
+	for _, it := range items {
+		if it.ExternalID == "msg-priv-1" {
+			privItem = it
+			break
+		}
+	}
+	if privItem.ReplyBody == "" {
+		t.Fatalf("expected RecordReply to persist ReplyBody on inbox item, got %+v", privItem)
+	}
+	e.s.openSidecar(ibx, "inbox_item", privItem.ID)
+	st := ui.NewTester(e.s.sidecarView, sidecarW, sidecarH)
+	settle(st)
+	joined := strings.Join(st.Texts(), " | ")
+	if !strings.Contains(joined, "我的助理已回复") || !strings.Contains(joined, "128 万") {
+		t.Fatalf("expected Inbox Detail sidecar to display Agent's reply, got %q", joined)
+	}
 
 	// 7. Disabling A2AAutoHandle stops autonomous wakeup while still persisting to Inbox.
 	off := false

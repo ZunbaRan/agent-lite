@@ -215,6 +215,10 @@ func (s *Shell) liteVisible() bool { return s.lite.win != nil && s.lite.win.IsVi
 
 // showMain opens what the ball and tray open: the panel or the capsule.
 func (s *Shell) showMain(source string) {
+	if s.settings.get().Mode == ModeConsole && !s.needsSetup() {
+		s.ShowConsole(source)
+		return
+	}
 	if s.settings.get().Mode == ModeLite && !s.needsSetup() {
 		s.showLite(source)
 		return
@@ -223,6 +227,10 @@ func (s *Shell) showMain(source string) {
 }
 
 func (s *Shell) toggleMain(source string) {
+	if s.settings.get().Mode == ModeConsole && !s.needsSetup() {
+		s.ToggleConsole(source)
+		return
+	}
 	if s.settings.get().Mode == ModeLite && !s.needsSetup() {
 		s.toggleLite(source)
 		return

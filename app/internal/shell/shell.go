@@ -118,6 +118,7 @@ type Shell struct {
 	manage  *mygo.Window // the window manager sheet (manage.go)
 	mg      manageState
 	explore exploreState // Material Design 3 Expressive Spotlight "探索" hub (explore.go)
+	console consoleState // Unified Quiet-M3E Desktop Console & T3 Workbench (console.go)
 	board   boardState   // Paradigm A: unified Blueprint Board window (board.go)
 	side   sidecarState // Paradigm B: horizontal Master-Detail sidecar (sidecar.go)
 	hintW  *mygo.Window // a short hint at the bottom (hint.go)

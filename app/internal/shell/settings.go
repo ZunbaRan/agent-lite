@@ -86,10 +86,11 @@ var defaultGroups = []GroupDef{
 
 // Modes, languages, and arrangements.
 const (
-	ModePanel = "panel"
-	ModeLite  = "lite"
-	LangZH    = "zh"
-	LangEN    = "en"
+	ModePanel   = "panel"
+	ModeLite    = "lite"
+	ModeConsole = "console"
+	LangZH      = "zh"
+	LangEN      = "en"
 
 	MotionHinge = "hinge" // 3D side flip (classic)
 	MotionFold  = "fold"  // 3D top-edge paper unfold (反折展开)

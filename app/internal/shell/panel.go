@@ -456,6 +456,9 @@ func (s *Shell) header() {
 				ui.Text(s.tr("探索", "Explore")).Style(style.FontSize(11), style.FontWeight(750), style.TextColor(expFg), style.NoWrap(true))
 			}).OnClick(s.toggleExplore)
 			iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, turn: 90, iconPx: 14}).OnClick(s.newChat)
+			iconBtn("toconsole", s.tr("展开至桌面控制台", "Expand to Console"), iconExpand, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
+				s.ShowConsole("panel")
+			})
 			iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
 				s.showLite("panel")
 			})

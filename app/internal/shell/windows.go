@@ -72,12 +72,16 @@ func (s *Shell) Run() {
 	s.initA2A()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { s.stopA2A() })
 
-	if s.needsSetup() {
+	if os.Getenv("AGENT_LITE_CONSOLE") == "1" {
+		s.ShowConsole("startup-env")
+	} else if s.needsSetup() {
 		s.settings.update(func(x *Settings) { x.Onboarded = true })
 		s.showPanel("first-run")
 	} else if !s.settings.get().Onboarded {
 		s.settings.update(func(x *Settings) { x.Onboarded = true })
 		s.showMain("first-run")
+	} else if s.settings.get().Mode == ModeConsole {
+		s.ShowConsole("startup")
 	}
 	s.demo()
 }
@@ -259,7 +263,7 @@ func (s *Shell) blurred() {
 	go func() {
 		time.Sleep(120 * time.Millisecond)
 		s.panel.Update(func() {
-			own := []*mygo.Window{s.panel, s.lite.win, s.ball, s.dock, s.shelf, s.chipsWin, s.manage, s.petals, s.hintW, s.board.win, s.side.win}
+			own := []*mygo.Window{s.panel, s.lite.win, s.ball, s.dock, s.shelf, s.chipsWin, s.manage, s.petals, s.hintW, s.board.win, s.side.win, s.console.win}
 			for _, w := range s.pileWs {
 				own = append(own, w)
 			}
@@ -272,6 +276,10 @@ func (s *Shell) blurred() {
 				if f.win != nil && f.win.IsFocused() {
 					return
 				}
+			}
+			// Ignore transient focus handoff right after Console -> Lite mode switch.
+			if time.Since(s.console.lastModeSwitchAt) < 700*time.Millisecond {
+				return
 			}
 			// Outside click / app switch: collapse only the Lite input bar when
 			// reply bubbles are visible or streaming so the user never loses replies.
@@ -314,6 +322,7 @@ func (s *Shell) trayMenu() *mygo.Menu {
 		cards = append(cards, &mygo.MenuItem{Label: "Close All Cards", Click: func(*mygo.MenuItem, *mygo.Window) { s.closeAllCards() }}, mygo.Separator())
 	}
 	items := []*mygo.MenuItem{
+		{Label: s.tr("打开控制台 (Console)", "Open Console"), Click: func(*mygo.MenuItem, *mygo.Window) { s.ShowConsole("tray") }},
 		{Label: s.tr("探索 (⌘K)", "Explore (⌘K)"), Click: func(*mygo.MenuItem, *mygo.Window) { s.openExplore() }},
 		{Label: "Open Panel", Accelerator: s.shortcut, Click: func(*mygo.MenuItem, *mygo.Window) { s.showPanel("tray") }},
 		{Label: "Open Lite", Accelerator: s.liteShortcut, Click: func(*mygo.MenuItem, *mygo.Window) { s.showLite("tray") }},

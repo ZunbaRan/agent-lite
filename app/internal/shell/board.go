@@ -405,7 +405,7 @@ func (s *Shell) boardView() {
 			}
 
 			ui.Box().Key("bwrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
-				shell := ui.Column().Key("board").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(24), style.Background(theme.Paper), style.Overflow(style.Clip), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: -6, Color: style.RGBA(0, 0, 0, 0.16)}))
+				shell := ui.Column().Key("board").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(24), style.Background(theme.SurfaceLowest), style.Overflow(style.Clip), style.BorderWidth(1), style.BorderColor(theme.Line), style.Shadow(theme.Elev3))
 				shell.Children(func() {
 					// Clean V6 M3 Expressive board header row with Lucide Clover badge + Split back + Close ×.
 					headerIcon := s.appIcon("builtin:apps")
@@ -417,7 +417,7 @@ func (s *Shell) boardView() {
 					devMode := s.settings.get().DeveloperMode
 					ui.Row().Key("btop").Style(style.Padding(12, 16, 10, 16), style.Gap(10), style.Align(style.Center), style.Background(style.Transparent), style.NoShrink(true)).DragWindow().Children(func() {
 						kit.CloverIcon("bclover", bpSeed, headerIcon, 34)
-						ui.Text(boardTitle).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800), style.LetterSpacing(-0.25), style.SingleLine(true))
+						ui.Text(boardTitle).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(600), style.LetterSpacing(-0.25), style.SingleLine(true))
 						if devMode {
 							statusPill(fmt.Sprintf("1 GPU Surface · %d docked + %d hydrated", dockedN, hydratedN), theme.OkBg, theme.OkFg)
 							if len(decoupled) > 0 {
@@ -465,7 +465,7 @@ func (s *Shell) boardConsoleView(bp *BoardBlueprint, _ theme.SeedPalette) {
 	ui.Row().Key("bconsole").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Width(style.Fill), style.Overflow(style.ClipY)).Children(func() {
 		// Left Navigation Rail: pure module navigation (no noisy per-row Detach buttons).
 		devMode := s.settings.get().DeveloperMode
-		ui.Column().Key("brail").Style(style.Width(232), style.Height(style.Fill), style.Background(theme.Paper2), style.Padding(14, 10, 12, 10), style.Gap(5), style.NoShrink(true), style.Overflow(style.ClipY)).Children(func() {
+		ui.Column().Key("brail").Style(style.Width(232), style.Height(style.Fill), style.Background(theme.Surface), style.Padding(14, 10, 12, 10), style.Gap(5), style.NoShrink(true), style.Overflow(style.ClipY)).Children(func() {
 			ui.Box().Style(style.Padding(0, 8, 4, 8)).Children(func() {
 				lab(s.tr("功能模块", "Modules"))
 			})
@@ -477,31 +477,20 @@ func (s *Shell) boardConsoleView(bp *BoardBlueprint, _ theme.SeedPalette) {
 				slTitle := s.consoleSlotLabel(sl)
 
 				rowSt := style.Of(
-					style.Padding(9, 10), style.Gap(9), style.Align(style.Center),
-					style.Radius(14), style.Cursor(style.CursorPointer),
-					style.BorderWidth(1), style.BorderColor(style.Transparent),
+					style.Padding(8, 10), style.Gap(9), style.Align(style.Center),
+					style.Radius(999), style.Cursor(style.CursorPointer),
 				)
 				if selected {
-					rowSt = style.Of(rowSt,
-						style.Background(theme.Paper), style.BorderColor(theme.Line),
-						style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -8, Color: style.RGBA(0, 0, 0, 0.16)}),
-					)
+					rowSt = style.Of(rowSt, style.Background(theme.SecContainer))
 				} else {
-					rowSt = style.Of(rowSt, style.Hover(style.Background(theme.Paper.Alpha(0.72)), style.BorderColor(theme.Line.Alpha(0.5))))
+					rowSt = style.Of(rowSt, style.Hover(style.Background(theme.SurfaceHigh)))
 				}
 				row := ui.Row().Key("nav-"+sl.FragmentID).Style(rowSt).Role(ui.RoleButton).Label(sl.Label)
 
 				row.Children(func() {
-					// Subtle 3px semantic left indicator on the selected module.
-					barCol := style.Transparent
+					iconBg, iconFg := theme.SurfaceContainer, theme.Ink2
 					if selected {
-						barCol = seed.Primary
-					}
-					ui.Box().Style(style.Width(3), style.Height(22), style.Radius(2), style.Background(barCol), style.NoShrink(true))
-
-					iconBg, iconFg := seed.Container, seed.OnContainer
-					if selected {
-						iconBg, iconFg = seed.Primary, seed.OnPrimary
+						iconBg, iconFg = seed.Container, seed.Primary
 					}
 					ui.Box().Style(style.Width(28), style.Height(28), style.Radius(9), style.Background(iconBg), style.NoShrink(true)).Children(func() {
 						ui.Icon(s.appIcon(sl.FragmentID)).Style(style.FontSize(14), style.TextColor(iconFg), style.Margin(style.AutoMargin))
@@ -548,7 +537,7 @@ func (s *Shell) boardConsoleView(bp *BoardBlueprint, _ theme.SeedPalette) {
 					ui.Icon(s.appIcon("builtin:tasks")).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					ui.Text(s.tr("后台任务", "Background Tasks")).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(theme.Ink2), style.SingleLine(true))
+					ui.Text(s.tr("后台任务", "Background Tasks")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 					ui.Text(tasksSub).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
 				ui.Text("↗").Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
@@ -568,7 +557,7 @@ func (s *Shell) boardConsoleView(bp *BoardBlueprint, _ theme.SeedPalette) {
 				kit.CloverIcon("sicon-"+activeSlot.FragmentID, activeSeed, s.appIcon(activeSlot.FragmentID), 36)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(s.consoleSlotLabel(activeSlot)).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.2), style.SingleLine(true))
+						ui.Text(s.consoleSlotLabel(activeSlot)).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(600), style.LetterSpacing(-0.2), style.SingleLine(true))
 						if devMode {
 							if docked {
 								statusPill("Docked", theme.OkBg, theme.OkFg)
@@ -583,14 +572,14 @@ func (s *Shell) boardConsoleView(bp *BoardBlueprint, _ theme.SeedPalette) {
 				})
 				popBtn := ui.Box().Key("pop-"+activeSlot.FragmentID).Group().Style(
 					style.Padding(5, 11), style.MinHeight(28), style.Radius(999),
-					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-					style.Hover(style.Background(theme.InvBg), style.BorderColor(theme.InvBg)),
+					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+					style.Hover(style.Background(theme.SurfaceHigh), style.BorderColor(theme.Outline)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label("Detach " + activeSlot.Label)
 				popBtn.Children(func() {
 					ui.Text(s.tr("独立弹出 ↗", "Pop out ↗")).Style(
-						style.FontSize(11), style.FontWeight(650),
-						style.TextColor(theme.Ink2), style.GroupHover(style.TextColor(theme.InvFg)),
+						style.FontSize(11), style.FontWeight(500),
+						style.TextColor(theme.Ink2), style.GroupHover(style.TextColor(theme.Ink)),
 						style.Margin(style.AutoMargin), style.SingleLine(true),
 					)
 				}).OnClick(func() {
@@ -727,34 +716,30 @@ func (s *Shell) boardTileView(boardID string, sl BoardSlot, tileH float32) {
 
 	tile := ui.Column().Key(sl.FragmentID).Group().Style(
 		style.Grow(float32(max(1, sl.ColSpan))), style.Basis(0), style.MinWidth(0), style.Height(tileH),
-		style.Radius(18), style.Background(theme.Elevated),
-		style.BorderWidth(1), style.BorderColor(theme.Line),
-		style.Hover(style.BorderColor(theme.Ink3.Alpha(0.45))),
+		style.Radius(16), style.Background(theme.SurfaceLowest),
+		style.BorderWidth(1), style.BorderColor(theme.Outline),
 		style.Overflow(style.ClipY),
 	)
 
 	tile.Children(func() {
-		// 3px semantic top accent bar (replaces heavy floating colored header).
-		ui.Box().Key("bar").Style(style.Height(3), style.Width(style.Fill), style.Background(tone.Fill))
-
 		// Clean single-row tile header (~38px): Lucide icon + title + origin badge + subtle Detach.
-		ui.Row().Key("th").Style(style.Padding(8, 12), style.Gap(7), style.Align(style.Center)).Children(func() {
+		ui.Row().Key("th").Style(style.Padding(10, 12), style.Gap(7), style.Align(style.Center)).Children(func() {
 			ui.Icon(s.appIcon(sl.FragmentID)).Style(style.FontSize(13), style.TextColor(tone.Fill), style.NoShrink(true))
-			ui.Text(sl.Label).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+			ui.Text(sl.Label).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			if docked {
 				statusPill("Docked", theme.OkBg, theme.OkFg)
 			} else {
-				statusPill("Hydrated", theme.Paper2, theme.Ink3)
+				statusPill("Hydrated", theme.SurfaceContainer, theme.Ink3)
 			}
 			det := ui.Box().Key("det").Style(
 				style.Padding(2, 8), style.MinHeight(24), style.Radius(999),
-				style.Background(theme.Paper2), style.Opacity(0.58),
+				style.Background(theme.SurfaceContainer), style.Opacity(0.72),
 				style.GroupHover(style.Opacity(1)),
-				style.Hover(style.Opacity(1), style.Background(theme.InvBg)),
+				style.Hover(style.Opacity(1), style.Background(theme.SurfaceHigh)),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label("Detach " + sl.Label)
 			det.Children(func() {
-				ui.Text("Detach").Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin), style.SingleLine(true))
+				ui.Text("Detach").Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.GroupHover(style.TextColor(theme.Ink)), style.Margin(style.AutoMargin), style.SingleLine(true))
 			}).OnClick(func() {
 				s.DetachBoardSlot(boardID, sl.FragmentID)
 			})

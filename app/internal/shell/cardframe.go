@@ -498,30 +498,22 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 					grouped := s.frags.mode == "group" && f.loose == nil
 					switch {
 					case stacked:
-						stackBorder := style.Hex("#E9E2D5")
-						if theme.Skin() == theme.SkinDark {
-							stackBorder = theme.Line
-						}
 						return style.Of(
-							style.Background(theme.Paper),
-							style.BorderWidth(1.5), style.BorderColor(stackBorder),
-							style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
+							style.Background(theme.SurfaceLowest),
+							style.BorderWidth(1), style.BorderColor(theme.Outline),
+							style.Shadow(theme.Elev3),
 						)
 					case grouped:
-						groupBorder := style.RGBA(255, 255, 255, 0.72)
-						if theme.Skin() == theme.SkinDark {
-							groupBorder = theme.Line
-						}
 						return style.Of(
-							style.Background(theme.Paper),
-							style.BorderWidth(1.5), style.BorderColor(groupBorder),
-							style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
+							style.Background(theme.SurfaceLowest),
+							style.BorderWidth(1), style.BorderColor(theme.Outline),
+							style.Shadow(theme.Elev3),
 						)
 					default:
 						return style.Of(
-							style.Background(theme.Paper),
+							style.Background(theme.SurfaceLowest),
 							style.BorderWidth(1), style.BorderColor(theme.Line),
-							style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.14)}),
+							style.Shadow(theme.Elev3),
 						)
 					}
 				}),
@@ -565,36 +557,26 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 					s.drainToasts()
 				})
 
-				// Agent activity border ring overlay (only mounted while agent is working on f).
+				// Agent activity border ring overlay (clean Primary / Sun pulse — zero rainbow conic gradient).
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
 					return s.working(f) != nil
 				}, func() {
-					ringLoop := ui.Loop(1600*time.Millisecond, ui.Linear)
 					waitLoop := ui.Loop(1200*time.Millisecond, ui.Bounce(ui.EaseInOut))
 					ui.Box().Key("agring").Style(
 						style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
-						style.Radius(22), style.BorderWidth(3),
+						style.Radius(22), style.BorderWidth(2),
 						style.Dynamic(func() style.Attr {
 							_ = s.revSig().Get()
 							w := s.working(f)
 							if w == nil {
 								return style.BorderWidth(0)
 							}
+							a := 0.45 + 0.55*(0.5+0.5*waitLoop.Get())
 							if w.wait {
-								a := 0.35 + 0.65*(0.5+0.5*waitLoop.Get())
 								return style.BorderColor(theme.Sun.Alpha(a))
 							}
-							return ui.BorderGradient(ui.ConicGradient{
-								Angle: ringLoop.Get() * 360,
-								Oklab: true,
-								Stops: []ui.GradientStop{
-									{Color: theme.Lime, At: 0},
-									{Color: theme.Lilac, At: 0.33},
-									{Color: theme.Mint, At: 0.66},
-									{Color: theme.Lime, At: 1},
-								},
-							})
+							return style.BorderColor(theme.Blue.Alpha(a))
 						}),
 					).PassThrough(true)
 					var cancelWork func()
@@ -638,8 +620,8 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 					t := ui.Box().Key("strip").Style(
 						style.Width(84), style.Height(20),
 						style.Margin(0, style.AutoMargin), style.Radius(2),
-						style.Background(style.RGBA(255, 255, 255, 0.6)),
-						style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 4, Spread: 0, Color: style.RGBA(0, 0, 0, 0.14)}),
+						style.Background(theme.SurfaceLowest.Alpha(0.75)),
+						style.Shadow(theme.Elev1),
 						style.Rotate(-3),
 					)
 					s.enter(t, fmt.Sprint("f:", f.inst, ":tape"), posePopIn, style.Transform{Rotate: -3}, delayed(curve(curveSpring, 450), 120*time.Millisecond))
@@ -662,13 +644,13 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 	}
 	hdrRow.Children(func() {
 		kit.CloverIcon("clover", seed, s.appIcon(f.id), 30)
-		ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(800), style.LetterSpacing(-0.22), style.LineHeight(1.1), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+		ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(600), style.LetterSpacing(-0.2), style.LineHeight(1.1), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 		if w != nil {
-			label, fg := "Agent · "+w.verb, seed.OnPrimary
+			label, fg := "Agent · "+w.verb, theme.OnSecContainer
 			if w.wait {
 				label, fg = "Agent · waiting for you", theme.WaitFg
 			}
-			bg := seed.Primary
+			bg := theme.SecContainer
 			if w.wait {
 				bg = theme.WaitBg
 			}
@@ -676,7 +658,7 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 			s.enter(b, "f:"+f.inst+":agb", posePopIn, style.Transform{}, curve(curveSpring, 400))
 			b.Children(func() {
 				theme.Mark(4.5, true, c.Now())
-				ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(fg), style.SingleLine(true))
+				ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 			})
 		}
 		if bp != nil {
@@ -687,16 +669,15 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				boardTip = s.tr("合体展开为完整系统控制台", "Open full System Console")
 			}
 			ui.Box().Key("bp").Group().Style(
-				style.Padding(3, 10), style.MinHeight(26), style.Radius(10),
-				style.Background(seed.Container),
-				style.Hover(style.Background(seed.Primary), style.Radius(999)),
+				style.Padding(3, 10), style.MinHeight(26), style.Radius(999),
+				style.Background(theme.SecContainer),
+				style.Hover(style.Background(theme.SurfaceHigh)),
 				ui.Animate(&ui.Transition{Colors: true, Radius: true, Animation: snap}),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Label(s.tr("展开 "+boardLabel, "Assemble "+bp.Title)).Tooltip(boardTip).Role(ui.RoleButton).Children(func() {
 				ui.Text(boardLabel).Style(
-					style.FontSize(11), style.FontWeight(700),
-					style.TextColor(seed.OnContainer),
-					style.GroupHover(style.TextColor(seed.OnPrimary)),
+					style.FontSize(11), style.FontWeight(500),
+					style.TextColor(theme.OnSecContainer),
 					style.Margin(style.AutoMargin), style.SingleLine(true),
 				)
 			}).OnClick(func() {
@@ -705,7 +686,7 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 		}
 		if f.pinnedCard != nil {
 			cdCopy := f.pinnedCard
-			iconBtn("copy-card", s.tr("复制整张卡片内容", "Copy card content"), iconCopy, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
+			iconBtn("copy-card", s.tr("复制整张卡片内容", "Copy card content"), iconCopy, iconStyle{size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 13}).OnClick(func() {
 				txt := formatCardPlainText(cdCopy)
 				if txt != "" {
 					s.copyText(txt)
@@ -713,7 +694,7 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				}
 			})
 		}
-		iconBtn("close", s.tr("关闭 "+f.title(), "Close "+f.title()), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}).OnClick(func() {
+		iconBtn("close", s.tr("关闭 "+f.title(), "Close "+f.title()), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(func() {
 			s.closeFragment(f, "user")
 		})
 	})
@@ -839,7 +820,7 @@ func (f *fragment) pointerMount() {
 
 	ui.Box().Key("acur").Style(
 		style.Position(style.Absolute), style.Left(0), style.Top(0),
-		style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 8, Color: style.RGBA(0, 0, 0, 0.45)}),
+		style.Shadow(theme.Elev2),
 		ui.LivePose(func() style.Transform {
 			return style.Transform{X: ax.Get(), Y: ay.Get()}
 		}),
@@ -852,9 +833,9 @@ func (f *fragment) pointerMount() {
 				return
 			}
 			arrow := iconAgentArrow
-			label, fg := "Agent · "+w.verb, theme.Lime
+			label := "Agent · " + w.verb
 			if w.wait {
-				arrow, label, fg = iconAgentWait, "Agent · waiting for you", theme.Sun
+				arrow, label = iconAgentWait, "Agent · waiting for you"
 			}
 			press := ui.Keyframes([]ui.Keyframe{{Value: 1}, {At: 175 * time.Millisecond, Value: 0.8}, {At: 350 * time.Millisecond, Value: 1, Ease: curveSpring}})
 			ui.Box().Key(fmt.Sprintf("arrow-%d", w.click)).Style(
@@ -866,9 +847,9 @@ func (f *fragment) pointerMount() {
 			).Children(func() {
 				ui.Image(arrow).Style(style.Width(22), style.Height(24))
 			})
-			ui.Row().Key("acur-l").Style(style.Position(style.Absolute), style.Left(16), style.Top(18), style.Gap(6), style.Align(style.Center), style.Padding(3, 8, 3, 6), style.Radius(8), style.Background(theme.Ink)).Children(func() {
+			ui.Row().Key("acur-l").Style(style.Position(style.Absolute), style.Left(16), style.Top(18), style.Gap(6), style.Align(style.Center), style.Padding(3, 8, 3, 6), style.Radius(8), style.Background(theme.InvBg)).Children(func() {
 				theme.Mark(5, true, c.Now())
-				ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(fg), style.NoWrap(true))
+				ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.InvFg), style.NoWrap(true))
 			})
 			// A click ripples out from the tip.
 			if w.click > 0 {
@@ -877,7 +858,7 @@ func (f *fragment) pointerMount() {
 				ui.Box().Key(fmt.Sprintf("ripple-%d", w.click)).Style(
 					style.Position(style.Absolute), style.Left(-15), style.Top(-15),
 					style.Width(36), style.Height(36), style.Radius(18),
-					style.BorderWidth(2.5), style.BorderColor(style.Hex("#9BD62A")),
+					style.BorderWidth(2), style.BorderColor(theme.Blue),
 					style.Origin(0.5, 0.5),
 					ui.LivePose(func() style.Transform {
 						sc := rk.Get()
@@ -890,8 +871,7 @@ func (f *fragment) pointerMount() {
 	})
 }
 
-// rowFxStyle gives a row the agent's effect: lime for what it wrote,
-// tomato for what it flagged.
+// rowFxStyle gives a row a tonal highlight when the agent updates or flags it.
 func (f *fragment) rowFxStyle(row ui.Element, id string) *rowEffect {
 	c := ui.Current()
 	if f.rowPos == nil {
@@ -904,20 +884,9 @@ func (f *fragment) rowFxStyle(row ui.Element, id string) *rowEffect {
 	}
 	switch e.kind {
 	case "ag":
-		row.Style(
-			style.Radius(10),
-			ui.GradientFill(ui.LinearGradient{From: theme.Lime.Alpha(0.28), To: theme.Lime.Alpha(0.05), Angle: 90}),
-		)
+		row.Style(style.Radius(10), style.Background(theme.OkBg))
 	case "flag":
-		k := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 700 * time.Millisecond, Value: 1, Ease: curveOut}})
-		row.Style(
-			style.Radius(10),
-			ui.GradientFill(ui.LinearGradient{From: theme.Tomato.Alpha(0.14), To: theme.Tomato.Alpha(0), Angle: 90}),
-			style.Shadow(func() []style.BoxShadow {
-				v := k.Get()
-				return []style.BoxShadow{{Spread: 10 * v, Color: theme.Tomato.Alpha(0.6 * (1 - v))}}
-			}),
-		)
+		row.Style(style.Radius(10), style.Background(theme.ErrBg))
 	}
 	if d := time.Until(e.until) + 30*time.Millisecond; d > 0 {
 		cancel := c.After(d, func() { f.s.invalidate() })
@@ -935,7 +904,7 @@ func (f *fragment) typingCaret(e *rowEffect) {
 	blink := ui.Loop(800*time.Millisecond, ui.Linear)
 	ui.Box().Key("typing").Style(
 		style.Width(2), style.Height(14),
-		style.Background(style.Hex("#6E9A12")), style.Margin(0, 0, 0, 2),
+		style.Background(theme.Blue), style.Margin(0, 0, 0, 2),
 		ui.LiveOpacity(func() float32 {
 			if blink.Get() >= 0.5 {
 				return 0
@@ -949,8 +918,7 @@ func (f *fragment) typingCaret(e *rowEffect) {
 	}
 }
 
-// toastView is a card's toast, as the prototype's: an ink bar at the
-// bottom with a sun Undo.
+// toastView is a card's toast pill (§7.6: InvBg + InvFg, Radius 999, Elev3).
 func (f *fragment) toastView() {
 	c := ui.Current()
 	t := f.toast
@@ -962,19 +930,19 @@ func (f *fragment) toastView() {
 		cancel := c.After(d, func() { f.s.invalidate() })
 		ui.OnCleanup(cancel)
 	}
-	bar := ui.Row().Key(fmt.Sprint("toast", t.n)).Style(style.Position(style.Absolute), style.Left(12), style.Right(12), style.Bottom(12), style.Background(theme.Ink), style.Radius(14), style.Padding(7, 8, 7, 14), style.Gap(8), style.Align(style.Center), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.22)})).Role(ui.RoleStatus)
+	bar := ui.Row().Key(fmt.Sprint("toast", t.n)).Style(style.Position(style.Absolute), style.Left(12), style.Right(12), style.Bottom(12), style.Background(theme.InvBg), style.Radius(999), style.Padding(7, 8, 7, 14), style.Gap(8), style.Align(style.Center), style.Shadow(theme.Elev3)).Role(ui.RoleStatus)
 	f.s.enter(bar, fmt.Sprint("f:", f.inst, ":toast:", t.n), poseDealIn, style.Transform{}, curve(curveSpring, 550))
 	bar.Children(func() {
-		ui.Text(t.msg).Style(style.FontSize(12), style.TextColor(theme.White), style.Grow(1))
+		ui.Text(t.msg).Style(style.FontSize(12), style.TextColor(theme.InvFg), style.Grow(1))
 		if t.undo != nil {
 			undoLbl := f.s.tr("撤销", "Undo")
 			ui.Box().Key("undo").Style(
 				style.Padding(2, 11), style.MinHeight(24), style.Radius(999),
 				style.Background(theme.Sun), style.Cursor(style.CursorPointer),
-				style.Hover(style.Scale(1.08)),
+				style.Hover(style.Scale(1.06)),
 				ui.Animate(&ui.Transition{Pose: true, Animation: snap}),
 			).Label(undoLbl).Role(ui.RoleButton).Children(func() {
-				ui.Text(undoLbl).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+				ui.Text(undoLbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
 			}).OnClick(func() {
 				t.undo()
 				f.toast = nil

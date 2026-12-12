@@ -31,7 +31,7 @@ func (f *fragment) connectorsCardView() {
 
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("独立外部管道 · CONNECTORS", "CONNECTORS · PLUGIN/MCP")).Style(style.FontSize(10.5), style.FontWeight(800), style.TextColor(seed.Primary))
+					ui.Text(s.tr("独立外部管道 · CONNECTORS", "CONNECTORS · PLUGIN/MCP")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.Primary))
 					ui.Text(s.tr("兼容 Claude Code / Codex / MCP 标准包 · 默认仅只读", "Compatible with standard Plugin+MCP packages · Read-only default")).
 						Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
@@ -44,7 +44,7 @@ func (f *fragment) connectorsCardView() {
 					style.Padding(4, 9), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(btnLbl).Children(func() {
-					ui.Text(btnLbl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+					ui.Text(btnLbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					if importing {
 						f.fields["import_plugin"] = ""
@@ -147,7 +147,7 @@ func (f *fragment) connectorRow(c sysmgr.Connector, seed, iris theme.SeedPalette
 			ui.Icon(lucide.Cable()).Style(style.FontSize(14), style.TextColor(iconCol), style.NoShrink(true))
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-					ui.Text(c.Name).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(c.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					if c.Source == "plugin" {
 						statusPill("Plugin", iris.Container, iris.Primary)
 					}
@@ -186,7 +186,7 @@ func (f *fragment) connectorRow(c sysmgr.Connector, seed, iris theme.SeedPalette
 					style.Padding(3, 8), style.Radius(999), style.Background(permBg),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(permLbl).Children(func() {
-					ui.Text(permLbl).Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(permFg), style.SingleLine(true))
+					ui.Text(permLbl).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(permFg), style.SingleLine(true))
 				}).OnClick(func() {
 					next := sysmgr.PermReadWrite
 					if c.Permission == sysmgr.PermReadWrite {
@@ -224,7 +224,7 @@ func (f *fragment) connectorRow(c sysmgr.Connector, seed, iris theme.SeedPalette
 					style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("1-Click 连接（只读）", "Connect (Read-only)")).Children(func() {
-					ui.Text(s.tr("1-Click 连接（只读）", "Connect (Read-only)")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+					ui.Text(s.tr("1-Click 连接（只读）", "Connect (Read-only)")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					if _, err := s.connStore.Connect(c.ID, nil); err != nil {
 						s.toast(err.Error())

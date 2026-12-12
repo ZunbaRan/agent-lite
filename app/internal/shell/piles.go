@@ -294,8 +294,8 @@ func (s *Shell) compactGroupHandleView(g string) ui.Element {
 			}
 		})
 		ui.Box().Style(style.Width(8), style.Height(8), style.Radius(3), style.Background(grp.Tone.Fill))
-		ui.Text(grp.Name).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.White), style.NoWrap(true))
-		ui.Text(fmt.Sprint(len(cards))).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(grp.Tone.On), style.Background(grp.Tone.Fill), style.Radius(999), style.Padding(0, 7), style.LineHeight(1.6))
+		ui.Text(grp.Name).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.White), style.NoWrap(true))
+		ui.Text(fmt.Sprint(len(cards))).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(grp.Tone.On), style.Background(grp.Tone.Fill), style.Radius(999), style.Padding(0, 7), style.LineHeight(1.6))
 		if len(cards) > 1 {
 			pileButton("Next", "Bring the next window in "+grp.Name+" forward").OnClick(func() {
 				back := cards[0]
@@ -327,7 +327,7 @@ func (s *Shell) compactDeckHandleView() ui.Element {
 	s.enter(p, "pl:"+deckHandleKey, poseDealIn, style.Transform{}, curve(curveSpring, 550))
 	p.Children(func() {
 		ui.Icon(modeIcon).Style(style.FontSize(12.5), style.TextColor(theme.Sun))
-		ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11.5), style.FontWeight(700), style.FontFeatures("tnum"), style.TextColor(theme.White), style.NoWrap(true))
+		ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.White), style.NoWrap(true))
 		ui.Text("· "+modeName).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.Hex("#B8B2C4")), style.NoWrap(true))
 		if k := s.stowedCount(); k > 0 {
 			pileButton(fmt.Sprintf("Restore %d", k), "Restore stowed windows").OnClick(func() {
@@ -380,11 +380,11 @@ func (s *Shell) expandedHandleView(g string) ui.Element {
 			cards := s.pileCards(g)
 			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Padding(0, 4, 0, 0)).Children(func() {
 				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(grp.Tone.Fill))
-				ui.Text(grp.Name).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.White), style.NoWrap(true))
-				ui.Text(fmt.Sprint(len(cards))).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(grp.Tone.On), style.Background(grp.Tone.Fill), style.Radius(999), style.Padding(0, 6), style.LineHeight(1.5))
+				ui.Text(grp.Name).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.White), style.NoWrap(true))
+				ui.Text(fmt.Sprint(len(cards))).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(grp.Tone.On), style.Background(grp.Tone.Fill), style.Radius(999), style.Padding(0, 6), style.LineHeight(1.5))
 			})
 		} else {
-			ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11), style.FontWeight(650), style.FontFeatures("tnum"), style.TextColor(style.Hex("#C9C4D2")), style.Padding(0, 4, 0, 0), style.NoWrap(true))
+			ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Hex("#C9C4D2")), style.Padding(0, 4, 0, 0), style.NoWrap(true))
 		}
 		ui.Box().Style(style.Width(1), style.Height(13), style.Background(style.RGBA(255, 255, 255, 0.14)), style.Margin(0, 1))
 
@@ -428,7 +428,7 @@ func (s *Shell) expandedHandleView(g string) ui.Element {
 			).Label("Show group "+grp.Name).Role(ui.RoleButton).Children(func() {
 				ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(grp.Tone.Fill))
-					ui.Textf("%s · %d", grp.Name, k).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(theme.White), style.NoWrap(true))
+					ui.Textf("%s · %d", grp.Name, k).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White), style.NoWrap(true))
 				})
 			}).OnClick(func() {
 				s.setGroupHidden(grp.ID, false)
@@ -470,7 +470,7 @@ func handleBarButton(label string, icon *ui.SVG, sel bool, fn func()) {
 			if icon != nil {
 				ui.Icon(icon).Style(style.FontSize(11), style.TextColor(fg))
 			}
-			ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(fg), style.NoWrap(true))
+			ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(fg), style.NoWrap(true))
 		})
 	}).OnClick(func() {
 		fn()
@@ -488,7 +488,7 @@ func pileExpandButton(label string) ui.Element {
 	).Label(label).Tooltip("Expand layout, stow, and manage controls").Role(ui.RoleButton).Children(func() {
 		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Margin(style.AutoMargin)).Children(func() {
 			ui.Icon(iconTidy).Style(style.FontSize(10.5), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.Ink)))
-			ui.Text("Layout").Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.Ink)), style.NoWrap(true))
+			ui.Text("Layout").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.Ink)), style.NoWrap(true))
 		})
 	})
 }
@@ -502,6 +502,6 @@ func pileButton(label, desc string) ui.Element {
 		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
 		style.Cursor(style.CursorPointer),
 	).Label(desc).Role(ui.RoleButton).Children(func() {
-		ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.White), style.Margin(style.AutoMargin))
+		ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White), style.Margin(style.AutoMargin))
 	})
 }

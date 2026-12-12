@@ -41,7 +41,7 @@ func (s *Shell) cardBlocksView(cd *card.Card, inChat bool) {
 							ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
 								ui.Box().Style(style.Width(7), style.Height(7), style.Radius(2), style.Background(seed.Primary), style.NoShrink(true), style.Rotate(45), style.Margin(5, 0, 0, 0))
 								if title != "" {
-									ui.Text(title).Selectable().Style(style.FontWeight(700), style.TextColor(theme.Ink), style.LineHeight(1.42), style.Grow(1), style.MinWidth(0))
+									ui.Text(title).Selectable().Style(style.FontWeight(600), style.TextColor(theme.Ink), style.LineHeight(1.42), style.Grow(1), style.MinWidth(0))
 								} else {
 									ui.Text(meta).Selectable().Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.LineHeight(1.48), style.Grow(1), style.MinWidth(0))
 								}
@@ -55,7 +55,7 @@ func (s *Shell) cardBlocksView(cd *card.Card, inChat bool) {
 							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(2), style.Background(seed.Primary), style.NoShrink(true), style.Rotate(45), style.Margin(5, 0, 0, 0))
 							ui.Text(title).Selectable().Style(style.Grow(1), style.MinWidth(0), style.LineHeight(1.42))
 							if meta != "" {
-								ui.Text(meta).Selectable().Style(style.Font(theme.Display), style.FontWeight(700), style.FontSize(11.5), style.Background(seed.Container), style.TextColor(seed.OnContainer), style.Radius(6), style.Padding(1, 6), style.FontFeatures("tnum"), style.MaxWidth(116), style.SingleLine(true), style.NoShrink(true))
+								ui.Text(meta).Selectable().Style(style.Font(theme.Display), style.FontWeight(600), style.FontSize(11.5), style.Background(seed.Container), style.TextColor(seed.OnContainer), style.Radius(6), style.Padding(1, 6), style.FontFeatures("tnum"), style.MaxWidth(116), style.SingleLine(true), style.NoShrink(true))
 							}
 						})
 					}
@@ -67,7 +67,7 @@ func (s *Shell) cardBlocksView(cd *card.Card, inChat bool) {
 				for j, p := range b.Pairs {
 					if len([]rune(strings.TrimSpace(p[0]))) > 10 {
 						ui.Column().Key(j).Style(style.Gap(2)).Children(func() {
-							ui.Text(p[0]).Selectable().Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink3))
+							ui.Text(p[0]).Selectable().Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink3))
 							ui.Text(p[1]).Selectable().Style(style.LineHeight(1.45))
 						})
 					} else {
@@ -170,11 +170,11 @@ func (s *Shell) renderKPIGrid(blockIdx int, kpis []card.KPI, seed theme.SeedPale
 				for j := start; j < end; j++ {
 					k := kpis[j]
 					ui.Column().Key(j).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(9, 10), style.Gap(3), style.Radius(13), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-						ui.Text(k.Label).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(theme.Ink3), style.SingleLine(true))
-						ui.Text(k.Value).Style(style.Font(theme.Display), style.FontSize(19), style.FontWeight(800), style.LetterSpacing(-0.4), style.FontFeatures("tnum"), style.SingleLine(true))
+						ui.Text(k.Label).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3), style.SingleLine(true))
+						ui.Text(k.Value).Style(style.Font(theme.Display), style.FontSize(19), style.FontWeight(600), style.LetterSpacing(-0.4), style.FontFeatures("tnum"), style.SingleLine(true))
 						if k.Delta != "" {
 							bg, fg := kpiDeltaColors(k.Tone, seed)
-							ui.Text(k.Delta).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(fg), style.Background(bg), style.Radius(999), style.Padding(1, 6), style.AlignSelf(style.Start), style.SingleLine(true))
+							ui.Text(k.Delta).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(fg), style.Background(bg), style.Radius(999), style.Padding(1, 6), style.AlignSelf(style.Start), style.SingleLine(true))
 						}
 					})
 				}
@@ -239,7 +239,7 @@ func (s *Shell) renderChartBlock(blockIdx int, spec *card.ChartSpec, seed theme.
 						ui.Row().Key(i).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(colors[i]), style.NoShrink(true))
 							ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
-							ui.Text(fmtVal(vals[i])).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink), style.FontFeatures("tnum"), style.NoShrink(true))
+							ui.Text(fmtVal(vals[i])).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink), style.FontFeatures("tnum"), style.NoShrink(true))
 						})
 					}
 				})
@@ -381,7 +381,7 @@ func (s *Shell) renderCompareBlock(blockIdx int, cmp *card.CompareSpec, seed the
 				if cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol {
 					col = seed.Primary
 				}
-				ui.Text(h).Key(colIdx).Selectable().Style(style.FontSize(11), style.FontWeight(750), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.3))
+				ui.Text(h).Key(colIdx).Selectable().Style(style.FontSize(11), style.FontWeight(600), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.3))
 			}
 		})
 		for rIdx, row := range cmp.Rows {
@@ -425,7 +425,7 @@ func (s *Shell) renderTimelineBlock(blockIdx int, steps []card.TimelineStep, see
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(st.Title).Selectable().Style(style.FontSize(12.5), style.FontWeight(700), style.Grow(1), style.MinWidth(0), style.LineHeight(1.38))
+						ui.Text(st.Title).Selectable().Style(style.FontSize(12.5), style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.LineHeight(1.38))
 						if st.Time != "" {
 							ui.Text(st.Time).Selectable().Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true), style.NoShrink(true))
 						}
@@ -467,14 +467,14 @@ func (s *Shell) renderTabsBlock(blockIdx int, panes []card.TabPane, st *card.UIS
 					ui.Column().Key(j).Style(style.Gap(3)).Children(func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Start)).Children(func() {
 							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true), style.Margin(5, 0, 0, 0))
-							ui.Text(title).Selectable().Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink), style.LineHeight(1.4), style.Grow(1), style.MinWidth(0))
+							ui.Text(title).Selectable().Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.LineHeight(1.4), style.Grow(1), style.MinWidth(0))
 						})
 						ui.Text(meta).Selectable().Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.48), style.Padding(0, 0, 0, 14))
 					})
 				} else {
 					ui.Row().Key(j).Style(style.Gap(8), style.Align(style.Start)).Children(func() {
 						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true), style.Margin(5, 0, 0, 0))
-						ui.Text(title).Selectable().Style(style.FontSize(12.5), style.FontWeight(650), style.Grow(1), style.MinWidth(0), style.LineHeight(1.4))
+						ui.Text(title).Selectable().Style(style.FontSize(12.5), style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.LineHeight(1.4))
 						if meta != "" {
 							ui.Text(meta).Selectable().Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 						}
@@ -484,7 +484,7 @@ func (s *Shell) renderTabsBlock(blockIdx int, panes []card.TabPane, st *card.UIS
 			for j, kv := range p.Pairs {
 				if len([]rune(strings.TrimSpace(kv[0]))) > 10 {
 					ui.Column().Key(fmt.Sprintf("kv-%d", j)).Style(style.Gap(2)).Children(func() {
-						ui.Text(kv[0]).Selectable().Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink3))
+						ui.Text(kv[0]).Selectable().Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink3))
 						ui.Text(kv[1]).Selectable().Style(style.FontSize(12), style.LineHeight(1.45))
 					})
 				} else {
@@ -551,9 +551,9 @@ func (s *Shell) renderSimulatorBlock(blockIdx int, sim *card.SimSpec, st *card.U
 	ui.Column().Key(blockIdx).Style(style.Gap(8), style.Padding(10, 11), style.Radius(13), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Text(fmt.Sprintf("%s %s%s", sim.Label, formatNum(val), sim.Unit)).
-				Style(style.FontSize(12), style.FontWeight(700), style.Grow(1))
+				Style(style.FontSize(12), style.FontWeight(600), style.Grow(1))
 			ui.Text(fmt.Sprintf("%s %s%s", sim.OutputLabel, formatNum(out), sim.OutputUnit)).
-				Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.TextColor(seed.Primary), style.FontFeatures("tnum"))
+				Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(seed.Primary), style.FontFeatures("tnum"))
 		})
 		// Progress track
 		ui.Box().Key("track").Style(style.Height(6), style.Radius(3), style.Background(theme.Paper3), style.Overflow(style.Clip)).Children(func() {
@@ -854,7 +854,7 @@ func (f *fragment) pinnedCardView() {
 							} else if a.Kind == "ask" || a.Kind == "fill" {
 								ui.Icon(iconSpark).Style(style.FontSize(11), fgAttr)
 							}
-							ui.Text(a.Label).Style(style.FontSize(12), style.FontWeight(700), fgAttr, style.SingleLine(true))
+							ui.Text(a.Label).Style(style.FontSize(12), style.FontWeight(600), fgAttr, style.SingleLine(true))
 						}).OnClick(func() {
 							s.cardAction(cd, a)
 						})

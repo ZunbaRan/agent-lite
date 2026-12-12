@@ -103,7 +103,7 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 				ui.Text(s.tr(
 					fmt.Sprintf("解锁 Mac 桌面感知与控制（%d/%d）", granted, len(items)),
 					fmt.Sprintf("Unlock Mac Desktop Control (%d/%d)", granted, len(items)),
-				)).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.TextColor(iris.OnContainer), style.SingleLine(true))
+				)).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(iris.OnContainer), style.SingleLine(true))
 				ui.Text(s.tr(
 					"所有权限仅在本机运行生效；授权后立刻为你分析当前工作与本机磁盘",
 					"All permissions stay strictly local; unlock live workspace & disk analysis",
@@ -123,7 +123,7 @@ func (s *Shell) permissionsBody(inline bool, onDone func()) {
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(it.title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(it.title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 						if it.granted {
 							statusPill(s.tr("已授权", "Granted"), theme.OkBg, theme.OkFg)
 						} else {

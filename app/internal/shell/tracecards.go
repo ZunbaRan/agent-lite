@@ -59,7 +59,7 @@ func isBuiltinTool(name string) bool {
 func navb(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 	st := style.Of(
 		style.Width(28), style.Height(28), style.Radius(14),
-		style.Background(theme.Paper2),
+		style.Background(theme.SurfaceContainer),
 	)
 	if disabled {
 		st = style.Of(st, style.Opacity(0.35))
@@ -67,16 +67,16 @@ func navb(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 		st = style.Of(
 			st,
 			style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(theme.Ink)),
-			style.Pressed(style.Scale(0.85)),
+			style.Hover(style.Background(theme.SecContainer)),
+			style.Pressed(style.Scale(0.92)),
 			ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
 		)
 	}
 	b := ui.Box().Key(key).Group().Style(st).Label(label).Tooltip(label).Role(ui.RoleButton).Disabled(disabled)
 	return b.Children(func() {
-		icSt := style.Of(style.FontSize(12), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+		icSt := style.Of(style.FontSize(12), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
 		if !disabled {
-			icSt = style.Of(icSt, style.GroupHover(style.TextColor(theme.White)))
+			icSt = style.Of(icSt, style.GroupHover(style.TextColor(theme.OnSecContainer)))
 		}
 		ui.Icon(icon).Style(icSt)
 	})
@@ -95,7 +95,7 @@ func liveDot(color style.Color) {
 			}),
 			ui.LiveOpacity(func() float32 { return 1 - 0.5*k.Get() }),
 		)
-		ui.Text("LIVE").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.TomatoD))
+		ui.Text("LIVE").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.TomatoD))
 	})
 }
 
@@ -127,7 +127,7 @@ func (f *fragment) traceView() {
 			}
 		})
 		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-			ui.Textf("Turn %d", t.n).Style(style.FontSize(12), style.FontWeight(700))
+			ui.Textf("Turn %d", t.n).Style(style.FontSize(12), style.FontWeight(600))
 			ui.Text("“"+oneLine(t.prompt, 80)+"”").Style(style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true))
 		})
 		if !t.done {
@@ -193,9 +193,9 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 		style.Align(style.Start), style.Cursor(style.CursorPointer),
 	)
 	if sel {
-		rowSt = style.Of(rowSt, style.Background(theme.White), style.BorderWidth(1.5), style.BorderColor(tone.Fill))
+		rowSt = style.Of(rowSt, style.Background(theme.SecContainer))
 	} else {
-		rowSt = style.Of(rowSt, style.Hover(style.Background(theme.Paper2), style.X(3)))
+		rowSt = style.Of(rowSt, style.Hover(style.Background(theme.SurfaceLow), style.X(2)))
 	}
 	r := ui.Row().Key(e.id).Style(rowSt).Label(e.name).Role(ui.RoleButton)
 	s.enter(r, fmt.Sprint("f:", f.inst, ":ev:", e.id), poseEvIn, style.Transform{}, curve(curveSpring, 600))
@@ -224,7 +224,7 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 				style.Position(style.Absolute), style.Left(4), style.Top(2),
 				style.Width(14), style.Height(14), style.Radius(7),
 				style.Background(dotBg),
-				style.Shadow(style.BoxShadow{Spread: 3, Color: theme.Paper}),
+				style.BorderWidth(2), style.BorderColor(theme.SurfaceLowest),
 			)
 			if e.kind == evHook {
 				dotSt = style.Of(dotSt, style.Left(5.5), style.Top(4), style.Width(11), style.Height(11), style.Radius(2), style.Rotate(45))
@@ -232,18 +232,11 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 			switch e.status {
 			case stRun:
 				runLoop := ui.Loop(900*time.Millisecond, ui.Bounce(ui.EaseInOut))
-				dotSt = style.Of(dotSt, style.Shadow(func() []style.BoxShadow {
-					return []style.BoxShadow{{Spread: 3 + 4*runLoop.Get(), Color: tone.Fill.Alpha(0.35)}}
+				dotSt = style.Of(dotSt, ui.LiveOpacity(func() float32 {
+					return 0.45 + 0.55*runLoop.Get()
 				}))
 			case stWait:
-				waitLoop := ui.Loop(1200*time.Millisecond, ui.Bounce(ui.EaseInOut))
-				dotSt = style.Of(dotSt, style.Background(theme.Paper), style.Shadow(func() []style.BoxShadow {
-					w := float32(3)
-					if waitLoop.Get() >= 0.5 {
-						w = 7
-					}
-					return []style.BoxShadow{{Spread: w, Color: tone.Fill, Inset: true}}
-				}))
+				dotSt = style.Of(dotSt, style.Background(theme.SurfaceLowest), style.BorderWidth(2.5), style.BorderColor(tone.Fill))
 			}
 			ui.Box().Key("dot").Style(dotSt)
 		})
@@ -252,7 +245,7 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 			if e.kind == evSettle && e.status == stErr {
 				typ = "STOPPED"
 			}
-			ui.Text(typ).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(700), style.LetterSpacing(0.76), style.TextColor(theme.Ink3))
+			ui.Text(typ).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(600), style.LetterSpacing(0.76), style.TextColor(theme.Ink3))
 			name := e.name
 			if e.kind == evTool {
 				name += "()"
@@ -272,7 +265,7 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 		}
 		durSt := style.Of(style.Font(mono), style.FontSize(10.5), style.TextColor(col), style.Padding(12, 0, 0, 0))
 		if e.status == stRun || e.status == stWait {
-			durSt = style.Of(durSt, style.FontWeight(700))
+			durSt = style.Of(durSt, style.FontWeight(600))
 		}
 		ui.Text(dur).Style(durSt)
 	}).OnClick(func() {
@@ -362,14 +355,15 @@ func (f *fragment) lrow(key string, dot style.Color, hook bool, name string, con
 			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 				ui.Text(name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.SingleLine(true), style.Shrink(1))
 				if confirm {
-					ui.Text("CONFIRM").Style(style.FontSize(10), style.FontWeight(800), style.LetterSpacing(0.4), style.TextColor(theme.White), style.Background(theme.TomatoD), style.Radius(5), style.Padding(0, 5))
+					ui.Text("CONFIRM").Style(style.FontSize(10), style.FontWeight(600), style.LetterSpacing(0.4), style.TextColor(theme.White), style.Background(theme.TomatoD), style.Radius(5), style.Padding(0, 5))
 				}
 			})
 			ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.MaxLines(2))
 		})
-		cntSt := style.Of(style.Font(mono), style.FontSize(11), style.Background(theme.Paper2), style.Radius(999), style.Padding(1, 8), style.MinWidth(12), style.TextAlign(style.Center))
+		slate := theme.Seed(theme.SeedSlate)
+		cntSt := style.Of(style.Font(mono), style.FontSize(11), style.Background(theme.SurfaceContainer), style.TextColor(theme.Ink2), style.Radius(999), style.Padding(1, 8), style.MinWidth(12), style.TextAlign(style.Center))
 		if n > 0 {
-			cntSt = style.Of(cntSt, style.Background(theme.Ink), style.TextColor(theme.White))
+			cntSt = style.Of(cntSt, style.Background(slate.Container), style.TextColor(slate.OnContainer))
 		}
 		ui.Text(fmt.Sprint(n)).Style(cntSt)
 	})
@@ -401,7 +395,7 @@ func (f *fragment) detailView() {
 			return
 		}
 		lab(label)
-		ui.Text(body).Key(label).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.Background(style.Hex("#1B1924")), style.BorderWidth(1), style.BorderColor(theme.Line), style.TextColor(style.Hex("#EDE9F5")), style.Radius(12), style.Padding(10, 12), style.MaxLines(40)).Selectable()
+		ui.Text(body).Key(label).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.Background(theme.SurfaceLow), style.TextColor(theme.Ink), style.Radius(12), style.Padding(10, 12), style.MaxLines(40)).Selectable()
 	}
 	ui.ScrollView().Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Gap(10)).Children(func() {
@@ -491,7 +485,7 @@ func (f *fragment) detailView() {
 				})
 				if e.kind == evThink {
 					lab("Thought")
-					ui.Text(strings.TrimSpace(e.text)).Style(style.Italic(true), style.LineHeight(1.55), style.Background(style.Hex("#F1ECFF")), style.TextColor(style.Hex("#3B2A7A")), style.Radius(12), style.Padding(10, 12)).Selectable()
+					ui.Text(strings.TrimSpace(e.text)).Style(style.Italic(true), style.LineHeight(1.55), style.Background(theme.SurfaceLow), style.TextColor(theme.Ink2), style.Radius(12), style.Padding(10, 12)).Selectable()
 				}
 				if e.kind == evText {
 					lab("Text")
@@ -509,7 +503,7 @@ func (f *fragment) detailView() {
 						style.Pressed(style.Scale(0.94)),
 						ui.Animate(&ui.Transition{Pose: true, Animation: curve(curveSpring, 450)}),
 					).Label("Compare before / after").Children(func() {
-						ui.Text("Compare before / after →").Style(style.FontWeight(700), style.TextColor(tone.On))
+						ui.Text("Compare before / after →").Style(style.FontWeight(600), style.TextColor(tone.On))
 					}).OnClick(func() {
 						s.openDiff(r)
 					})
@@ -579,7 +573,7 @@ func (f *fragment) diffView() {
 		case "add":
 			st = style.Of(st, style.Background(theme.OkBg), style.TextColor(theme.OkFg), style.FontWeight(600), style.BorderWidth(0), style.BorderColor(style.Transparent))
 		case "chg":
-			st = style.Of(st, style.Background(theme.WaitBg), style.TextColor(style.Hex("#5E4100")), style.BorderWidth(0), style.BorderColor(style.Transparent))
+			st = style.Of(st, style.Background(theme.WaitBg), style.TextColor(theme.WaitFg), style.BorderWidth(0), style.BorderColor(style.Transparent))
 		}
 		t := ui.Text(text).Key(key).Style(st)
 		s.enter(t, "f:"+f.inst+":d:"+key, poseDealIn, style.Transform{}, stagger(curve(curveSpring, 450), 0, 50*time.Millisecond, min(i, 8)))

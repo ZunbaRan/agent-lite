@@ -300,7 +300,7 @@ func (f *fragment) macPulseView() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 						kit.CloverIcon("mp-ico", teal, lucide.HardDrive(), 32)
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-							ui.Text(s.tr("Mac 磁盘空间全景", "Mac Storage Overview")).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.TextColor(teal.OnContainer), style.SingleLine(true))
+							ui.Text(s.tr("Mac 磁盘空间全景", "Mac Storage Overview")).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(teal.OnContainer), style.SingleLine(true))
 							statusSub := s.tr("实时本地体检 · 数据不上传", "Live local scan · stays on Mac")
 							if rep.Scanning {
 								statusSub = s.tr("正在深度扫描常用目录…", "Scanning local directories…")
@@ -322,7 +322,7 @@ func (f *fragment) macPulseView() {
 						)
 					}
 					ui.Column().Style(style.Gap(2)).Children(func() {
-						ui.Text(freeLabel).Style(style.Font(theme.Display), style.FontSize(36), style.FontWeight(850), style.LetterSpacing(-1.2), style.FontFeatures("tnum"), style.TextColor(teal.OnContainer), style.SingleLine(true))
+						ui.Text(freeLabel).Style(style.Font(theme.Display), style.FontSize(36), style.FontWeight(600), style.LetterSpacing(-1.2), style.FontFeatures("tnum"), style.TextColor(teal.OnContainer), style.SingleLine(true))
 						ui.Text(totalSub).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(teal.OnContainer), style.Opacity(0.82), style.SingleLine(true))
 					})
 
@@ -358,9 +358,9 @@ func (f *fragment) macPulseView() {
 							tile.Children(func() {
 								ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 									ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(cSeed.Primary))
-									ui.Text(s.tr(cat.NameZH, cat.NameEN)).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1))
+									ui.Text(s.tr(cat.NameZH, cat.NameEN)).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1))
 								})
-								ui.Text(fmtBytes(cat.Bytes)).Style(style.Font(theme.Display), style.FontSize(20), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.SingleLine(true))
+								ui.Text(fmtBytes(cat.Bytes)).Style(style.Font(theme.Display), style.FontSize(20), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.SingleLine(true))
 								ui.Text(s.tr(cat.HintZH, cat.HintEN)).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 							}).OnClick(func() {
 								f.selected = cat.ID
@@ -377,7 +377,7 @@ func (f *fragment) macPulseView() {
 				cta.Children(func() {
 					ui.Icon(iconSpark).Style(style.FontSize(14), style.TextColor(iris.OnPrimary))
 					ui.Text(s.tr("让助理帮我分析哪些缓存可以安全清理", "Ask assistant what's safe to clean up")).
-						Style(style.FontSize(12.5), style.FontWeight(750), style.TextColor(iris.OnPrimary), style.SingleLine(true))
+						Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(iris.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					var lines []string
 					for _, cat := range rep.Categories {
@@ -427,8 +427,8 @@ func (f *fragment) macPulseView() {
 					pct := max(float32(0.08), float32(it.Bytes)/float32(maxBytes))
 					ui.Column().Key(fmt.Sprintf("di-%d-%s", i, it.Name)).Style(style.Padding(10, 12), style.Gap(6), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Text(it.Name).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-							ui.Text(fmtBytes(it.Bytes)).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(teal.Primary), style.NoShrink(true))
+							ui.Text(it.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+							ui.Text(fmtBytes(it.Bytes)).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(teal.Primary), style.NoShrink(true))
 						})
 						ui.Row().Style(style.Width(style.Fill), style.Height(5), style.Radius(3), style.Background(theme.Paper3), style.Overflow(style.ClipX)).Children(func() {
 							ui.Box().Style(style.Grow(pct), style.Basis(0), style.Height(style.Fill), style.Radius(3), style.Background(teal.Primary))
@@ -461,7 +461,7 @@ func (f *fragment) macPulseView() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 						kit.CloverIcon("wk-ico", iris, lucide.Activity(), 28)
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-							ui.Text(s.tr("此刻桌面工作雷达", "Live Work Radar")).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.TextColor(iris.OnContainer), style.SingleLine(true))
+							ui.Text(s.tr("此刻桌面工作雷达", "Live Work Radar")).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.TextColor(iris.OnContainer), style.SingleLine(true))
 							ui.Text(s.tr(
 								fmt.Sprintf("%s · 识别到 %d 个活跃窗口", snap.TimeOfDay, len(snap.ActiveWindows)),
 								fmt.Sprintf("%s · %d active windows detected", snap.TimeOfDay, len(snap.ActiveWindows)),
@@ -497,7 +497,7 @@ func (f *fragment) macPulseView() {
 				// Work message source selector (Feishu CLI vs WeChat desktop capture)
 				ui.Column().Key("wk-src").Style(style.Padding(12), style.Gap(8), style.Radius(16), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 					ui.Text(s.tr("把日常工作消息自动变成桌面待办", "Auto-turn daily work messages into desktop Todos")).
-						Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.TextColor(theme.Ink))
+						Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 					fine(s.tr("告诉我你日常主要在哪里收工作消息，我来为你配好最省心的抓取方式：", "Pick where your daily work messages arrive:"))
 
 					srcChoices := []struct {
@@ -521,7 +521,7 @@ func (f *fragment) macPulseView() {
 						row := ui.Row().Key("src-"+ch.id).Style(rowSt).Role(ui.RoleButton).Label(s.tr(ch.titleZH, ch.titleEN))
 						row.Children(func() {
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								ui.Text(s.tr(ch.titleZH, ch.titleEN)).Style(style.FontSize(12.5), style.FontWeight(750), style.TextColor(theme.Ink), style.SingleLine(true))
+								ui.Text(s.tr(ch.titleZH, ch.titleEN)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 								ui.Text(s.tr(ch.descZH, ch.descEN)).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
 							})
 							if sel {
@@ -578,7 +578,7 @@ func (f *fragment) macPulseView() {
 			b := ui.Column().Key(fmt.Sprintf("mpt-%d", tb.idx)).Style(st).Role(ui.RoleTab).Label(s.tr(tb.labelZH, tb.labelEN))
 			b.Children(func() {
 				ui.Icon(tb.icon).Style(style.FontSize(15), style.TextColor(fg))
-				ui.Text(s.tr(tb.labelZH, tb.labelEN)).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(fg), style.SingleLine(true))
+				ui.Text(s.tr(tb.labelZH, tb.labelEN)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 			}).OnClick(func() {
 				f.filter = tb.idx
 				if tb.idx == 2 {

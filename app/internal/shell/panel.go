@@ -141,10 +141,10 @@ func (s *Shell) PanelView() {
 		if s.panel == nil {
 			// Headless tests render the bare 400×560 panel card.
 			root := ui.Column().Key("proot").Style(
-				style.Width(style.Fill), style.Height(style.Fill), style.Radius(26),
+				style.Width(style.Fill), style.Height(style.Fill), style.Radius(24),
 				style.Dynamic(func() style.Attr {
 					_ = s.themeSig().Get()
-					return style.Background(theme.Paper)
+					return style.Background(theme.SurfaceLowest)
 				}),
 				style.Overflow(style.Clip),
 			)
@@ -205,13 +205,16 @@ func (s *Shell) PanelView() {
 					_ = s.revSig().Get()
 					return float32(s.panelCardH())
 				}),
-				style.Radius(26),
+				style.Radius(24),
 				style.Dynamic(func() style.Attr {
 					_ = s.themeSig().Get()
-					return style.Of(style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line))
+					return style.Of(
+						style.Background(theme.SurfaceLowest),
+						style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Shadow(theme.Elev3),
+					)
 				}),
 				style.Overflow(style.Clip),
-				style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -6, Color: style.RGBA(0, 0, 0, 0.18)}),
 			)
 			buildCard(card)
 			ui.Dynamic(func() {
@@ -342,131 +345,127 @@ func fmtShortTokens(n int) string {
 func (s *Shell) header() {
 	c := ui.Current()
 	busy := s.chat.running || s.chat.status == agent.Busy
-	hdr := ui.Row().Key("header").Style(style.Padding(16, 14, 12, 18), style.Align(style.Center)).DragWindow()
+	hdr := ui.Column().Key("header").Style(
+		style.Background(theme.Surface), style.NoShrink(true),
+	).DragWindow()
 	s.enter(hdr, "p:open:hdr", poseFadeUp, style.Transform{}, soft)
 	hdr.Children(func() {
-		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
-			wsOn := s.frags.byID("builtin:workspace") != nil
-			iconBtn("ws-drawer", s.tr("工作区与旁聊 (⌘B)", "Workspace & Side Chats (⌘B)"), iconSidebar, iconStyle{
-				size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 15,
-				on: theme.Seed(theme.SeedIris).Container, onFg: theme.Seed(theme.SeedIris).Primary, isOn: wsOn,
-			}).OnClick(s.toggleWorkspaceCard)
-			theme.Mark(7, busy, c.Now())
-			ui.Column().Style(style.Grow(1), style.MinWidth(96), style.Overflow(style.Clip)).Children(func() {
-				ui.Text(s.settings.get().EffectiveAgentName()).Style(style.Font(theme.Display), style.FontSize(15.5), style.FontWeight(600), style.LetterSpacing(-0.3), style.LineHeight(1.05), style.SingleLine(true))
-				st, warn := s.statusText()
-				u := s.sessionUsage()
-				devMode := s.settings.get().DeveloperMode
-				ui.Row().Style(style.Margin(3, 0, 0, 0), style.Gap(5), style.Align(style.Center)).Children(func() {
-					stCol := theme.Ink2
-					if warn {
-						stCol = theme.TomatoD
-					}
-					ui.Text(st).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(stCol), style.LineHeight(1), style.NoWrap(true))
-					if !(devMode && u.Input+u.CacheRead > 0) {
-						ui.Text("· "+s.modelShort()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.LineHeight(1), style.SingleLine(true))
-					}
-					if devMode {
-						if pct, ok := u.LastCacheHitRate(); ok {
-							bg, fg := theme.Paper2, theme.Ink2
-							if u.ContextTokens >= sweetSpotCompactTokens*85/100 {
-								bg, fg = theme.WaitBg, theme.WaitFg
-							} else if pct >= 50 {
-								bg, fg = theme.OkBg, theme.OkFg
-							}
-							lbl := fmt.Sprintf("Cache %d%%", pct)
-							if u.ContextTokens > 0 {
-								lbl = fmt.Sprintf("%d%% · %s/96k", pct, fmtShortTokens(u.ContextTokens))
-							}
-							cumPct, _ := u.CacheHitRate()
-							coldTag := ""
-							if u.LastColdStart {
-								coldTag = s.tr(" (冷启动/TTL重热)", " (cold start / TTL re-warm)")
-							}
-							tip := fmt.Sprintf(
-								s.tr("本轮缓存命中: %d%%%s · 会话累计: %d%% (%s cached / %s input · %s out · 上下文 %s / 96k)",
-									"Last turn cache hit: %d%%%s · Session avg: %d%% (%s cached / %s input · %s out · active ctx %s / 96k)"),
-								pct, coldTag, cumPct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output), fmtShortTokens(u.ContextTokens),
-							)
-							ui.Box().Key("cache-hit").Style(style.Padding(1, 6), style.Radius(999), style.Background(bg), style.NoShrink(true), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
-								ui.Text(lbl).Style(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
-							}).OnClick(func() {
-								s.openTrace(0)
-							})
+		ui.Row().Style(style.Padding(11, 10, 10, 12), style.Gap(4), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+				wsOn := s.frags.byID("builtin:workspace") != nil
+				iconBtn("ws-drawer", s.tr("工作区与旁聊 (⌘B)", "Workspace & Side Chats (⌘B)"), iconSidebar, iconStyle{
+					size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
+					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: wsOn,
+				}).OnClick(s.toggleWorkspaceCard)
+				theme.Mark(6, busy, c.Now())
+				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.Text(s.settings.get().EffectiveAgentName()).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.LetterSpacing(-0.2), style.LineHeight(1.05), style.SingleLine(true))
+					st, warn := s.statusText()
+					u := s.sessionUsage()
+					devMode := s.settings.get().DeveloperMode
+					ui.Row().Style(style.Margin(3, 0, 0, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
+						stCol := theme.Ink2
+						if warn {
+							stCol = theme.TomatoD
 						}
-					}
+						ui.Text(st).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stCol), style.LineHeight(1), style.NoWrap(true))
+						if !(devMode && u.Input+u.CacheRead > 0) {
+							ui.Text("· "+s.modelShort()).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.LineHeight(1), style.SingleLine(true))
+						}
+						if devMode {
+							if pct, ok := u.LastCacheHitRate(); ok {
+								bg, fg := theme.SurfaceContainer, theme.Ink2
+								if u.ContextTokens >= sweetSpotCompactTokens*85/100 {
+									bg, fg = theme.WaitBg, theme.WaitFg
+								} else if pct >= 50 {
+									bg, fg = theme.OkBg, theme.OkFg
+								}
+								lbl := fmt.Sprintf("Cache %d%%", pct)
+								if u.ContextTokens > 0 {
+									lbl = fmt.Sprintf("%d%% · %s/96k", pct, fmtShortTokens(u.ContextTokens))
+								}
+								cumPct, _ := u.CacheHitRate()
+								coldTag := ""
+								if u.LastColdStart {
+									coldTag = s.tr(" (冷启动/TTL重热)", " (cold start / TTL re-warm)")
+								}
+								tip := fmt.Sprintf(
+									s.tr("本轮缓存命中: %d%%%s · 会话累计: %d%% (%s cached / %s input · %s out · 上下文 %s / 96k)",
+										"Last turn cache hit: %d%%%s · Session avg: %d%% (%s cached / %s input · %s out · active ctx %s / 96k)"),
+									pct, coldTag, cumPct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output), fmtShortTokens(u.ContextTokens),
+								)
+								ui.Box().Key("cache-hit").Style(style.Padding(1, 5), style.Radius(999), style.Background(bg), style.NoShrink(true), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
+									ui.Text(lbl).Style(style.FontSize(9.5), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
+								}).OnClick(func() {
+									s.openTrace(0)
+								})
+							}
+						}
+					})
 				})
 			})
-		})
-		ui.Row().Style(style.Gap(1), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			if s.upd.status == updReady {
-				ui.Box().Key("upd-relaunch").Style(style.Padding(4, 10), style.MinHeight(26), style.Radius(999), style.Background(theme.Blue), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).
-					Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Children(func() {
-					ui.Text(s.tr("重启更新 →", "Restart →")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin), style.SingleLine(true))
-				}).OnClick(func() {
-					s.relaunchForUpdate()
-				})
-			}
-			if s.settings.get().DeveloperMode {
-				traceOn := s.frags.byID("builtin:trace") != nil
-				iconBtn("trace", s.tr("查看执行轨迹", "Show agent trace"), iconPulse, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 14, on: theme.Graph, onFg: theme.White, isOn: traceOn}).OnClick(func() {
-					if f := s.frags.byID("builtin:trace"); f != nil {
-						s.closeFragment(f, "user")
-					} else {
-						s.openTrace(0)
-					}
-				})
-			}
-			ibxPending := 0
-			if s.data != nil && s.data.Inbox != nil {
-				ibxPending = s.data.Inbox.PendingCount()
-			}
-			ibxOn := s.frags.byID("builtin:inbox") != nil
-			ui.Box().Key("hdr-ibx-wrap").Style(style.Position(style.Relative), style.NoShrink(true)).Children(func() {
-				iconBtn("inbox-hdr", s.tr("待处理收件箱", "Inbox"), iconInbox, iconStyle{
-					size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 14,
-					on: theme.Seed(theme.SeedTerracotta).Container, onFg: theme.Seed(theme.SeedTerracotta).Primary, isOn: ibxOn,
-				}).OnClick(func() {
-					if f := s.frags.byID("builtin:inbox"); f != nil {
-						s.closeFragment(f, "user")
-					} else {
-						s.openFragment("builtin:inbox", nil, "user")
-					}
-				})
-				if ibxPending > 0 {
-					ui.Box().Key("ibx-dot").Style(
-						style.Position(style.Absolute), style.Top(2), style.Right(2),
-						style.Width(7), style.Height(7), style.Radius(4),
-						style.Background(theme.Tomato),
-					).PassThrough(true)
+			ui.Row().Style(style.Gap(0), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				if s.upd.status == updReady {
+					ui.Box().Key("upd-relaunch").Style(style.Padding(4, 10), style.MinHeight(24), style.Radius(999), style.Background(theme.Blue), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).
+						Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Children(func() {
+						ui.Text(s.tr("重启更新 →", "Restart →")).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin), style.SingleLine(true))
+					}).OnClick(func() {
+						s.relaunchForUpdate()
+					})
 				}
+				if s.settings.get().DeveloperMode {
+					traceOn := s.frags.byID("builtin:trace") != nil
+					iconBtn("trace", s.tr("查看执行轨迹", "Show agent trace"), iconPulse, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13.5, on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: traceOn}).OnClick(func() {
+						if f := s.frags.byID("builtin:trace"); f != nil {
+							s.closeFragment(f, "user")
+						} else {
+							s.openTrace(0)
+						}
+					})
+				}
+				ibxPending := 0
+				if s.data != nil && s.data.Inbox != nil {
+					ibxPending = s.data.Inbox.PendingCount()
+				}
+				ibxOn := s.frags.byID("builtin:inbox") != nil
+				ui.Box().Key("hdr-ibx-wrap").Style(style.Position(style.Relative), style.NoShrink(true)).Children(func() {
+					iconBtn("inbox-hdr", s.tr("待处理收件箱", "Inbox"), iconInbox, iconStyle{
+						size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13.5,
+						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: ibxOn,
+					}).OnClick(func() {
+						if f := s.frags.byID("builtin:inbox"); f != nil {
+							s.closeFragment(f, "user")
+						} else {
+							s.openFragment("builtin:inbox", nil, "user")
+						}
+					})
+					if ibxPending > 0 {
+						ui.Box().Key("ibx-dot").Style(
+							style.Position(style.Absolute), style.Top(2), style.Right(2),
+							style.Width(6), style.Height(6), style.Radius(3),
+							style.Background(theme.TomatoD),
+						).PassThrough(true)
+					}
+				})
+				expOn := s.exploreOpen()
+				iconBtn("catalog", s.tr("探索应用、历史聊天与本机文件 (⌘K)", "Explore apps, history & local files (⌘K)"), iconSearch, iconStyle{
+					size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13.5,
+					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: expOn,
+				}).OnClick(s.toggleExplore)
+				iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, turn: 90, iconPx: 13.5}).OnClick(s.newChat)
+				iconBtn("toconsole", s.tr("展开至桌面控制台", "Expand to Console"), iconExpand, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 12.5}).OnClick(func() {
+					s.ShowConsole("panel")
+				})
+				iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 12.5}).OnClick(func() {
+					s.showLite("panel")
+				})
+				iconBtn("settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, turn: 120, iconPx: 13.5}).OnClick(func() {
+					s.openAppManual("settings", "user")
+				})
+				iconBtn("close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 12}).OnClick(s.hidePanel)
 			})
-			expOn := s.exploreOpen()
-			expSeed := theme.Seed(theme.SeedIris)
-			expBg, expFg := theme.Paper2, theme.Ink
-			if expOn {
-				expBg, expFg = expSeed.Container, expSeed.Primary
-			}
-			ui.Row().Key("catalog").Style(
-				style.Height(26), style.Padding(0, 8, 0, 7), style.Radius(999), style.Gap(4), style.Align(style.Center),
-				style.Background(expBg), style.Hover(style.Background(expSeed.Container)),
-				style.Cursor(style.CursorPointer), style.NoShrink(true),
-			).Role(ui.RoleButton).Label(s.tr("探索", "Explore")).Tooltip(s.tr("探索应用、历史聊天与本机文件 (⌘K)", "Explore apps, history & local files (⌘K)")).Children(func() {
-				ui.Icon(iconSearch).Style(style.FontSize(12), style.TextColor(expFg), style.NoShrink(true))
-				ui.Text(s.tr("探索", "Explore")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(expFg), style.NoWrap(true))
-			}).OnClick(s.toggleExplore)
-			iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, turn: 90, iconPx: 14}).OnClick(s.newChat)
-			iconBtn("toconsole", s.tr("展开至桌面控制台", "Expand to Console"), iconExpand, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
-				s.ShowConsole("panel")
-			})
-			iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
-				s.showLite("panel")
-			})
-			iconBtn("settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{size: 26, fg: theme.Ink, hover: theme.Paper2, turn: 120, iconPx: 14}).OnClick(func() {
-				s.openAppManual("settings", "user")
-			})
-			iconBtn("close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 12}).OnClick(s.hidePanel)
 		})
+		ui.Box().Key("hdr-line").Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 	})
 }
 
@@ -481,38 +480,38 @@ func (s *Shell) sideChatBanner() {
 	if rec == nil {
 		return
 	}
-	seed := theme.Seed(theme.SeedTeal)
-	ui.Row().Key("side-banner").Style(style.Margin(0, 14, 6, 14), style.Padding(6, 10), style.Radius(12), style.Gap(8), style.Background(seed.Container.Alpha(0.7)), style.Align(style.Center)).Children(func() {
-		ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary), style.NoShrink(true))
+	slate := theme.Seed(theme.SeedSlate)
+	ui.Row().Key("side-banner").Style(style.Margin(6, 14, 4, 14), style.Padding(6, 10), style.Radius(12), style.Gap(8), style.Background(theme.SurfaceLow), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(slate.Primary), style.NoShrink(true))
 		label := s.tr("旁聊 · ", "Side · ") + rec.Title
 		tip := ""
 		if rec.Project != "" {
 			tip = s.tr("已关联事项：", "Linked event: ") + rec.Project
 		}
-		txt := ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(seed.OnContainer), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+		txt := ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 		if tip != "" {
 			txt.Tooltip(tip)
 		}
 		ui.Box().Key("side-back-main").Style(
-			style.Padding(3, 8), style.Radius(999), style.Background(theme.Elevated),
-			style.Hover(style.Background(theme.Paper2)),
+			style.Padding(3, 9), style.Radius(999), style.Background(theme.SecContainer),
+			style.Hover(style.Background(theme.SurfaceHigh)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Role(ui.RoleButton).Label(s.tr("回到主工作区", "Back to Main")).Children(func() {
-			ui.Text(s.tr("← 主工作区", "← Main")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.Primary), style.SingleLine(true))
+			ui.Text(s.tr("← 主工作区", "← Main")).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.SingleLine(true))
 		}).OnClick(func() {
 			s.switchSession(mainSessionID)
 		})
 	})
 }
 
-// offlineBanner is the prototype's tomato banner when Pi stopped.
+// offlineBanner is a tonal error banner when Pi stopped.
 func (s *Shell) offlineBanner() {
-	b := ui.Row().Key("banner").Style(style.Margin(0, 14, 6, 14), style.Background(theme.Tomato), style.Radius(16), style.Padding(10, 12), style.Gap(10), style.Align(style.Center))
+	b := ui.Row().Key("banner").Style(style.Margin(6, 14, 4, 14), style.Background(theme.ErrBg), style.Radius(14), style.Padding(10, 12), style.Gap(10), style.Align(style.Center))
 	s.enter(b, "p:banner", poseDealIn, style.Transform{}, springy)
 	b.Children(func() {
-		ui.Column().Style(style.Grow(1)).Children(func() {
-			ui.Text("Agent offline").Style(style.FontWeight(600))
-			ui.Text("The agent process stopped. Your todos and notes still work.").Style(style.FontSize(11.5), style.TextColor(theme.Ink))
+		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+			ui.Text("Agent offline").Style(style.FontWeight(600), style.TextColor(theme.ErrFg))
+			ui.Text("The agent process stopped. Your todos and notes still work.").Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 		})
 		btnEl("Restart", btnPrimary, true).Key("offline-restart").OnClick(func() {
 			go s.backend.Restart()
@@ -628,10 +627,10 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 						}
 						ui.Box().Key("abub").Style(
 							style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14),
-							style.BorderWidth(1), style.Radius(18, 18, 18, 6),
+							style.Radius(18, 18, 18, 6),
 							style.Dynamic(func() style.Attr {
 								_ = s.themeSig().Get()
-								return style.Of(style.Background(theme.Paper2), style.BorderColor(theme.Line))
+								return style.Background(theme.SurfaceLow)
 							}),
 						).Children(func() {
 							s.agentText(m, 13.5)
@@ -692,16 +691,16 @@ func (s *Shell) emptyMessagesView(showNextSteps bool, sugs []suggestion) {
 				evPreview = strings.Join(bodyLines, "\n")
 			}
 		}
-		seed := theme.Seed(theme.SeedIris)
+		seed := theme.Seed(theme.SeedSlate)
 		ui.Column().Style(style.Margin(style.AutoMargin), style.Padding(16, 14, 12, 14), style.Gap(12), style.Align(style.Center)).Children(func() {
 			kit.CloverIcon("ev-ico", seed, iconSpark, 36)
-			ui.Box().Key("ev-badge").Style(style.Padding(3, 10), style.Radius(999), style.Background(seed.Container)).Children(func() {
+			ui.Box().Key("ev-badge").Style(style.Padding(3, 10), style.Radius(999), style.Background(theme.SecContainer)).Children(func() {
 				ui.Text(s.tr("事件旁聊 · 已关联长期记忆", "Event Side Chat · Memory Linked")).
-					Style(style.FontSize(11), style.FontWeight(600), style.TextColor(seed.OnContainer), style.NoWrap(true))
+					Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.NoWrap(true))
 			})
 			ui.Text(evTitle).Key("ev-title").Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.LetterSpacing(-0.5), style.LineHeight(1.25), style.TextAlign(style.Center), style.MaxWidth(320))
 			if evPreview != "" {
-				ui.Column().Key("ev-ov").Style(style.Width(style.Percent(100)), style.MaxWidth(320), style.Padding(10, 12), style.Gap(4), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+				ui.Column().Key("ev-ov").Style(style.Width(style.Percent(100)), style.MaxWidth(320), style.Padding(10, 12), style.Gap(4), style.Radius(14), style.Background(theme.SurfaceLow)).Children(func() {
 					ui.Text(s.tr("当前事件概览", "Current Event Overview")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3))
 					ui.Text(apps.Shorten(evPreview, 180)).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink2))
 				})
@@ -776,9 +775,9 @@ func (s *Shell) message(m *message) {
 	c := ui.Current()
 	switch m.role {
 	case roleUser:
-		agentSeed := theme.Seed(theme.SeedIris)
+		slate := theme.Seed(theme.SeedSlate)
 		ui.Column().Style(style.Align(style.End), style.Gap(5)).Children(func() {
-			ui.Text(apps.Shorten(m.text, 600)).Selectable().Style(style.Padding(9, 14), style.Background(agentSeed.Primary), style.TextColor(agentSeed.OnPrimary), style.MaxWidth(290), style.Radius(18, 18, 6, 18))
+			ui.Text(apps.Shorten(m.text, 600)).Selectable().Style(style.Padding(9, 14), style.Background(slate.Container), style.TextColor(slate.OnContainer), style.FontSize(13.5), style.LineHeight(1.6), style.MaxWidth(290), style.Radius(18, 18, 6, 18))
 			if len(m.ctx) > 0 && s.settings.get().DeveloperMode {
 				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 					ui.Row().Style(style.Gap(2)).Children(func() {
@@ -803,8 +802,8 @@ func (s *Shell) message(m *message) {
 			})
 			return
 		}
-		// Personal Agent speech bubble (supports full Markdown inside).
-		ui.Box().Key("abub").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.Radius(18, 18, 18, 6)).Children(func() {
+		// Personal Agent speech bubble (tonal SurfaceLow, zero border/shadow).
+		ui.Box().Key("abub").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14), style.Background(theme.SurfaceLow), style.Radius(18, 18, 18, 6)).Children(func() {
 			s.agentText(m, 13.5)
 		})
 	case roleStep:
@@ -815,7 +814,7 @@ func (s *Shell) message(m *message) {
 		if m.isErr {
 			col = theme.TomatoD
 		}
-		ui.Row().Style(style.AlignSelf(style.Center), style.Gap(8), style.Align(style.Center), style.Padding(5, 12, 5, 9), style.Radius(999), style.Background(theme.Paper2)).Children(func() {
+		ui.Row().Style(style.AlignSelf(style.Center), style.Gap(8), style.Align(style.Center), style.Padding(5, 12, 5, 9), style.Radius(999), style.Background(theme.SurfaceContainer)).Children(func() {
 			theme.Mark(5, false, c.Now())
 			ui.Text(m.text).Style(style.FontSize(11.5), style.TextColor(col), style.Shrink(1))
 			if m.action != nil {
@@ -875,20 +874,22 @@ func (s *Shell) stepGroupView(m *message) {
 	})
 }
 
-// markdownOpts returns markdown rendering options with visible, high-contrast
-// clickable link styling that adapts dynamically to the active Light/Dark skin.
+// markdownOpts returns markdown rendering options aligned with Quiet M3E Bright
+// typography (capped at 600 weight, clean tonal inline code chips).
 func (s *Shell) markdownOpts() *markdown.Options {
 	s.ps.md.Theme = &markdown.Theme{
-		Link:       theme.Blue,
-		LinkWeight: 600,
+		Link:           theme.Blue,
+		LinkWeight:     500,
+		StrongWeight:   600,
+		CodeBackground: theme.SurfaceContainer,
 	}
 	return &s.ps.md
 }
 
 // agentText renders a completed agent reply as Markdown in one clean shot.
 func (s *Shell) agentText(m *message, size float32) {
-	md := s.markdownOpts()
-	ui.Column().Style(style.FontSize(size), style.LineHeight(1.5)).Children(func() {
+	md := s.imMarkdownOpts()
+	ui.Column().Style(style.FontSize(size), style.LineHeight(1.68)).Children(func() {
 		markdown.View(m.text, md)
 	})
 }
@@ -907,8 +908,8 @@ func (s *Shell) poppedCardStub(cd *card.Card) {
 	}
 	ui.Row().Key("popstub").Style(
 		style.Padding(10, 12), style.Gap(10), style.Radius(16),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.24)),
-		style.Hover(style.Background(seed.Container), style.BorderColor(seed.Primary.Alpha(0.42))),
+		style.Background(theme.SurfaceLow),
+		style.Hover(style.Background(theme.SurfaceHigh)),
 		style.Align(style.Center), style.Cursor(style.CursorPointer),
 	).Role(ui.RoleButton).Label(cd.Title + " — " + btnLbl).Children(func() {
 		kit.CloverIcon("ico", seed, iconWindow, 28)
@@ -916,8 +917,8 @@ func (s *Shell) poppedCardStub(cd *card.Card) {
 			ui.Text(cd.Title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 			ui.Text(sub).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
 		})
-		ui.Box().Key("act").Style(style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary)).Children(func() {
-			ui.Text(btnLbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.NoWrap(true))
+		ui.Box().Key("act").Style(style.Padding(4, 10), style.Radius(999), style.Background(theme.SecContainer)).Children(func() {
+			ui.Text(btnLbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.NoWrap(true))
 		})
 	}).OnClick(func() {
 		s.pinCard(cd)
@@ -948,10 +949,10 @@ func (s *Shell) cardView(cd *card.Card) {
 		// An action done: ✓ Added "x" · Undo.
 		box.Children(func() {
 			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-				ok := ui.Box().Key("ok").Style(style.Width(24), style.Height(24), style.Radius(12), style.Background(theme.Mint))
+				ok := ui.Box().Key("ok").Style(style.Width(24), style.Height(24), style.Radius(12), style.Background(theme.OkBg))
 				s.enter(ok, fmt.Sprintf("p:ok:%p", cd), posePopIn, style.Transform{}, delayed(curve(curveSpring, 500), 150*time.Millisecond))
 				ok.Children(func() {
-					ui.Icon(iconCheck).Style(style.FontSize(13), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+					ui.Icon(iconCheck).Style(style.FontSize(13), style.TextColor(theme.OkFg), style.Margin(style.AutoMargin))
 				})
 				ui.Text(dispTitle).Style(style.Grow(1))
 				if cd.Faded {
@@ -1014,23 +1015,22 @@ func (s *Shell) cardView(cd *card.Card) {
 		showFooterPin := cd.CanPin() && hasTallCardBlocks(cd)
 		hasUndo := cd.Undo != nil && !cd.Faded
 		if len(rest) > 0 || hasUndo || showFooterPin {
-			seed := theme.Seed(cd.Tone)
 			ui.Row().Key("acts").Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
 				for i, a := range rest {
 					a := a
 					actLabel := s.localizeActionLabel(a.Label)
 					ui.Row().Key(i).Group().Style(
 						style.Padding(6, 12), style.Radius(999), style.Gap(5), style.Align(style.Center),
-						style.Background(seed.Container), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.22)),
-						style.Hover(style.Background(seed.Primary)),
+						style.Background(theme.SecContainer),
+						style.Hover(style.Background(theme.SurfaceHigh)),
 						style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(actLabel).Children(func() {
 						if a.Kind == "open" {
-							ui.Icon(iconWindow).Style(style.FontSize(11), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)))
+							ui.Icon(iconWindow).Style(style.FontSize(11), style.TextColor(theme.OnSecContainer))
 						} else if a.Kind == "ask" || a.Kind == "fill" {
-							ui.Icon(iconSpark).Style(style.FontSize(11), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)))
+							ui.Icon(iconSpark).Style(style.FontSize(11), style.TextColor(theme.OnSecContainer))
 						}
-						ui.Text(actLabel).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(seed.OnContainer), style.GroupHover(style.TextColor(seed.OnPrimary)), style.SingleLine(true))
+						ui.Text(actLabel).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.SingleLine(true))
 					}).OnClick(func() {
 						s.cardAction(cd, a)
 					})
@@ -1120,14 +1120,14 @@ func (s *Shell) statusLine() {
 	if line == "" {
 		return
 	}
-	agentSeed := theme.Seed(theme.SeedIris)
+	slate := theme.Seed(theme.SeedSlate)
 	ui.Column().Key("statusline").Style(style.Padding(0, 18, 8, 18), style.Gap(4)).Children(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			theme.Mark(4.5, true, c.Now())
-			t := ui.Text(line).Key(line).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(agentSeed.Primary))
+			t := ui.Text(line).Key(line).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(slate.Primary))
 			s.enter(t, "p:st:"+line, poseFadeUp, style.Transform{}, curve(curveOut, 350))
 		})
-		kit.WavyProgress("think-wave", agentSeed, 1.0, !s.pendingConfirm(), c.Now())
+		kit.WavyProgress("think-wave", slate, 1.0, !s.pendingConfirm(), c.Now())
 	})
 }
 
@@ -1179,21 +1179,18 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 			}
 		})
 		row := ui.Row().Key("inputrow").Style(
-			style.Gap(8), style.Align(style.End), style.Padding(5, 5, 5, 10), style.Radius(24),
+			style.Gap(8), style.Align(style.End), style.Padding(5, 5, 5, 10), style.Radius(28),
 			style.Dynamic(func() style.Attr {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
+				bd := theme.Outline
 				if focusSig.Get() {
-					return style.Of(
-						style.Background(theme.White),
-						style.BorderWidth(2), style.BorderColor(theme.Ink),
-						style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: -4, Color: style.RGBA(0, 0, 0, 0.12)}),
-					)
+					bd = theme.Blue
 				}
 				return style.Of(
-					style.Background(theme.White),
-					style.BorderWidth(1.5), style.BorderColor(theme.Line),
-					style.Shadow(style.BoxShadow{}),
+					style.Background(theme.SurfaceLowest),
+					style.BorderWidth(1), style.BorderColor(bd),
+					style.Shadow(theme.Elev1),
 				)
 			}),
 		)
@@ -1201,9 +1198,9 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 			ui.Dynamic(func() {
 				_ = s.revSig().Get()
 				if n := s.bus.Queued(); len(n) > 0 && s.settings.get().DeveloperMode {
-					ui.Row().Key("qdots").Style(style.Gap(4), style.Padding(2, 7), style.Margin(0, 0, 7, 0), style.Radius(999), style.Background(theme.Paper2), style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).Tooltip(s.tr("已附带当前窗口状态（不含剪贴板）· 点击清除", "Window context queued (clipboard excluded) · click to clear")).Children(func() {
+					ui.Row().Key("qdots").Style(style.Gap(4), style.Padding(2, 7), style.Margin(0, 0, 7, 0), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).Tooltip(s.tr("已附带当前窗口状态（不含剪贴板）· 点击清除", "Window context queued (clipboard excluded) · click to clear")).Children(func() {
 						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.ToneFor(eventApp(n[len(n)-1])).Fill))
-						ui.Text(fmt.Sprint(len(n))).Style(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.Ink2), style.SingleLine(true))
+						ui.Text(fmt.Sprint(len(n))).Style(style.FontSize(10), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(theme.Ink2), style.SingleLine(true))
 					}).OnClick(func() {
 						_ = s.bus.Take(s.data.Now())
 						s.invalidate()
@@ -1213,14 +1210,13 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 			ui.Dynamic(func() {
 				_ = s.revSig().Get()
 				slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
-				iris := theme.Seed(theme.SeedIris)
-				bg, fg := theme.Paper2, theme.Ink2
+				bg, fg := theme.SurfaceContainer, theme.Ink2
 				if slashOn {
-					bg, fg = iris.Container, iris.Primary
+					bg, fg = theme.SecContainer, theme.OnSecContainer
 				}
 				ui.Box().Key("slash-btn").Style(
-					style.Width(24), style.Height(24), style.Radius(12), style.Margin(0, 2, 5, 0),
-					style.Background(bg), style.Hover(style.Background(iris.Container)),
+					style.Width(26), style.Height(26), style.Radius(13), style.Margin(0, 2, 5, 0),
+					style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("玩法与快捷指令", "Playbooks & Slash Commands")).Tooltip(s.tr("打开玩法与快捷指令菜单 (/)", "Open playbooks & slash menu (/)")).Children(func() {
 					ui.Text("/").Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.Margin(style.AutoMargin))
@@ -1263,7 +1259,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					case draft == "" && ghost != "" && focused:
 						return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 					default:
-						return s.tr("有什么想交给我的？/ 玩法 · ⌘K 探索 · Enter 发送", "Ask anything · / playbooks · ⌘K explore")
+						return s.tr("有什么想交给我的？/ 玩法 · ⌘K 探索", "Ask anything · / playbooks · ⌘K explore")
 					}
 				}).OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyTab && k.Mods == 0 {
@@ -1398,11 +1394,12 @@ func eventApp(text string) string {
 	return "agent"
 }
 
-// sendButton is the composer's round button: ink with an arrow, blue and
-// tilted on hover, tomato with a square while the agent runs.
+// sendButton is the composer's round MD3 primary button: Slate Primary when
+// ready, translucent disabled chip when empty, TomatoD stop square while running.
 func sendButton(label string, icon *ui.SVG, disabled bool, size float32) ui.Element {
 	isStop := label == "Stop" || label == "停止"
-	bg, fg := theme.Ink, theme.White
+	slate := theme.Seed(theme.SeedSlate)
+	bg, fg := slate.Primary, slate.OnPrimary
 	st := style.Of(
 		style.Width(size), style.Height(size), style.Radius(size/2),
 		style.Origin(0.5, 0.5),
@@ -1410,8 +1407,8 @@ func sendButton(label string, icon *ui.SVG, disabled bool, size float32) ui.Elem
 	)
 	switch {
 	case isStop:
-		bg, fg = theme.Tomato, theme.Ink
-		st = style.Of(st, style.Background(bg), style.Cursor(style.CursorPointer), style.Pressed(style.Scale(0.82)))
+		bg, fg = theme.TomatoD, theme.PureWhite
+		st = style.Of(st, style.Background(bg), style.Cursor(style.CursorPointer), style.Pressed(style.Scale(0.88)))
 	case disabled:
 		bg, fg = theme.Ink.Alpha(0.08), theme.Ink.Alpha(0.38)
 		st = style.Of(st, style.Background(bg))
@@ -1419,8 +1416,8 @@ func sendButton(label string, icon *ui.SVG, disabled bool, size float32) ui.Elem
 		st = style.Of(
 			st,
 			style.Background(bg), style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(theme.Blue), style.Y(-2), style.Rotate(-10)),
-			style.Pressed(style.Scale(0.82)),
+			style.Hover(style.Background(slate.Primary.Alpha(0.90)), style.Y(-1)),
+			style.Pressed(style.Scale(0.88)),
 		)
 	}
 	px := float32(16)

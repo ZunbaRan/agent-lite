@@ -632,23 +632,25 @@ func (s *Shell) petalsView() {
 					}
 					slot.Children(func() {
 						st := style.Of(
-							style.Height(38), style.Padding(0, 14, 0, 11), style.Gap(8), style.Radius(14),
-							style.Background(p.tone.Fill), style.Align(style.Center), style.Cursor(style.CursorPointer),
+							style.Height(36), style.Padding(0, 14, 0, 11), style.Gap(8), style.Radius(999),
+							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+							style.Align(style.Center), style.Cursor(style.CursorPointer),
 							style.Origin(1, 0.5),
-							style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.28)}),
+							style.Shadow(theme.Elev2),
 						)
 						if !s.petalsClosing {
 							st = style.Of(st,
-								style.Hover(style.X(-6), style.Scale(1.05)),
-								style.Pressed(style.Scale(0.92)),
-								ui.Animate(&ui.Transition{Pose: true, Animation: snap}),
+								style.Hover(style.Background(theme.SecContainer), style.X(-4), style.Scale(1.03)),
+								style.Pressed(style.Scale(0.94)),
+								ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
 							)
 						}
-						b := ui.Row().Key(p.label).Style(st).Label(p.label).Role(ui.RoleButton)
+						b := ui.Row().Key(p.label).Group().Style(st).Label(p.label).Role(ui.RoleButton)
 						b.Children(func() {
-							ui.Text(p.label).Style(style.FontWeight(700), style.TextColor(p.tone.On), style.SingleLine(true))
+							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(p.tone.Fill), style.NoShrink(true))
+							ui.Text(p.label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.SingleLine(true))
 							if p.sub != "" {
-								ui.Text(p.sub).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.tone.On), style.Opacity(0.75), style.SingleLine(true))
+								ui.Text(p.sub).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true))
 							}
 						}).OnClick(func() {
 							if !s.petalsClosing {

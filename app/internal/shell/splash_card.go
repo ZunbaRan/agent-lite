@@ -589,12 +589,12 @@ func (f *fragment) renderSplashSurface(spec splashSpec) {
 		ui.Column().Key("sp-copy").Style(style.Align(style.Center), style.Gap(6), style.Padding(0, 6)).Children(func() {
 			if spec.Kicker != "" {
 				ui.Text(spec.Kicker).Style(
-					style.Font(mono), style.FontSize(10), style.FontWeight(750),
+					style.Font(mono), style.FontSize(10), style.FontWeight(600),
 					style.LetterSpacing(0.8), style.TextColor(seed.Primary), style.SingleLine(true),
 				)
 			}
 			ui.Text(spec.Headline).Style(
-				style.Font(theme.Display), style.FontSize(20), style.FontWeight(850),
+				style.Font(theme.Display), style.FontSize(20), style.FontWeight(600),
 				style.LetterSpacing(-0.35), style.TextColor(theme.Ink),
 			)
 			if spec.Subtitle != "" {
@@ -610,12 +610,11 @@ func (f *fragment) renderSplashSurface(spec splashSpec) {
 				style.Width(248), style.Padding(12, 20), style.Radius(999),
 				style.Background(seed.Primary), style.Cursor(style.CursorPointer),
 				style.Hover(style.Scale(1.02)), style.Pressed(style.Scale(0.97)),
-				style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: -8, Color: seed.Primary.Alpha(0.55)}),
 				ui.Animate(&ui.Transition{Pose: true, Animation: curve(curveSpring, 380)}),
 			).Role(ui.RoleButton).Label(spec.CTALabel)
 			cta.Children(func() {
 				ui.Text(spec.CTALabel).Style(
-					style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750),
+					style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600),
 					style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin), style.SingleLine(true),
 				)
 			}).OnClick(func() {
@@ -633,7 +632,7 @@ func (f *fragment) renderSplashSurface(spec splashSpec) {
 							style.Padding(2, 4), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(lk.Label).Children(func() {
 							ui.Text(lk.Label).Style(
-								style.FontSize(12), style.FontWeight(650),
+								style.FontSize(12), style.FontWeight(600),
 								style.TextColor(theme.Ink3), style.Hover(style.TextColor(seed.Primary)),
 								style.SingleLine(true),
 							)
@@ -659,15 +658,14 @@ func renderSplashArtwork(spec splashSpec, seed theme.SeedPalette) {
 		// Tear-off physical desk calendar sculpture.
 		ui.Column().Style(
 			style.Width(134), style.Height(144), style.Radius(24),
-			style.Background(theme.Paper), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.28)),
+			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 			style.Overflow(style.Clip),
-			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: -10, Color: seed.Primary.Alpha(0.32)}),
 		).Children(func() {
 			ui.Box().Style(style.Width(style.Fill), style.Height(36), style.Background(seed.Primary), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Text(spec.HeroCaption).Style(style.Font(mono), style.FontSize(11), style.FontWeight(800), style.LetterSpacing(1.4), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
+				ui.Text(spec.HeroCaption).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.LetterSpacing(1.4), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
 			})
 			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(4)).Children(func() {
-				ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(46), style.FontWeight(850), style.LetterSpacing(-1.5), style.TextColor(theme.Ink))
+				ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(46), style.FontWeight(600), style.LetterSpacing(-1.5), style.TextColor(theme.Ink))
 				ui.Row().Style(style.Gap(5)).Children(func() {
 					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary))
 					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seed.Primary.Alpha(0.5)))
@@ -680,13 +678,13 @@ func renderSplashArtwork(spec splashSpec, seed theme.SeedPalette) {
 		// 3-tier Rules governance pyramid.
 		ui.Column().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Box().Style(style.Width(92), style.Height(30), style.Radius(12), style.Background(seed.Primary), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Text("L1 LOCKED").Style(style.Font(mono), style.FontSize(10), style.FontWeight(800), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
+				ui.Text("L1 LOCKED").Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
 			})
 			ui.Box().Style(style.Width(134), style.Height(30), style.Radius(12), style.Background(seed.Primary.Alpha(0.56)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Text("L2 OPTIONAL").Style(style.Font(mono), style.FontSize(10), style.FontWeight(750), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
+				ui.Text("L2 OPTIONAL").Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
 			})
 			ui.Box().Style(style.Width(176), style.Height(30), style.Radius(12), style.Background(seed.Primary.Alpha(0.24)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Text("L3 PERSONAL").Style(style.Font(mono), style.FontSize(10), style.FontWeight(750), style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin))
+				ui.Text("L3 PERSONAL").Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin))
 			})
 		})
 
@@ -709,7 +707,7 @@ func renderSplashArtwork(spec splashSpec, seed theme.SeedPalette) {
 					ui.Icon(ico).Style(style.FontSize(22), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
 				})
 				ui.Box().Style(style.Width(54), style.Height(54), style.Radius(16), style.Background(theme.Paper), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.3)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(18), style.FontWeight(850), style.TextColor(seed.Primary), style.Margin(style.AutoMargin))
+					ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(18), style.FontWeight(600), style.TextColor(seed.Primary), style.Margin(style.AutoMargin))
 				})
 			})
 			ui.Row().Style(style.Gap(10)).Children(func() {
@@ -725,8 +723,8 @@ func renderSplashArtwork(spec splashSpec, seed theme.SeedPalette) {
 			style.Background(theme.Paper), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.28)),
 			style.Align(style.Center), style.Justify(style.Center), style.Gap(2),
 		).Children(func() {
-			ui.Text("{ }").Style(style.Font(mono), style.FontSize(42), style.FontWeight(850), style.TextColor(seed.Primary))
-			ui.Text(spec.HeroCaption).Style(style.Font(mono), style.FontSize(10), style.FontWeight(750), style.TextColor(theme.Ink3))
+			ui.Text("{ }").Style(style.Font(mono), style.FontSize(42), style.FontWeight(600), style.TextColor(seed.Primary))
+			ui.Text(spec.HeroCaption).Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink3))
 		})
 
 	case "wave":
@@ -751,15 +749,14 @@ func renderSplashArtwork(spec splashSpec, seed theme.SeedPalette) {
 		// Layered paper / artifact card stack sculpture.
 		ui.Column().Style(
 			style.Width(136), style.Height(144), style.Radius(24),
-			style.Background(theme.Paper), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.32)),
+			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 			style.Padding(16), style.Gap(10), style.Justify(style.SpaceBetween),
-			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: -10, Color: seed.Primary.Alpha(0.30)}),
 		).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 				ui.Box().Style(style.Width(34), style.Height(34), style.Radius(11), style.Background(seed.Primary), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					ui.Icon(ico).Style(style.FontSize(17), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))
 				})
-				ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(850), style.TextColor(theme.Ink))
+				ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.TextColor(theme.Ink))
 			})
 			ui.Column().Style(style.Gap(7)).Children(func() {
 				ui.Box().Style(style.Width(style.Fill), style.Height(7), style.Radius(4), style.Background(seed.Primary.Alpha(0.42)))
@@ -780,12 +777,11 @@ func renderSplashArtwork(spec splashSpec, seed theme.SeedPalette) {
 				style.Width(112), style.Height(112), style.Radius(56),
 				style.Background(seed.Primary), style.Margin(style.AutoMargin),
 				style.Align(style.Center), style.Justify(style.Center), style.Gap(2),
-				style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 22, Spread: -8, Color: seed.Primary.Alpha(0.5)}),
 			).Children(func() {
 				if spec.HeroNum != "" && len([]rune(spec.HeroNum)) <= 6 {
-					ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(24), style.FontWeight(850), style.LetterSpacing(-0.5), style.TextColor(seed.OnPrimary))
+					ui.Text(spec.HeroNum).Style(style.Font(theme.Display), style.FontSize(24), style.FontWeight(600), style.LetterSpacing(-0.5), style.TextColor(seed.OnPrimary))
 					if spec.HeroCaption != "" {
-						ui.Text(spec.HeroCaption).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(750), style.LetterSpacing(1.0), style.TextColor(seed.OnPrimary.Alpha(0.84)))
+						ui.Text(spec.HeroCaption).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(600), style.LetterSpacing(1.0), style.TextColor(seed.OnPrimary.Alpha(0.84)))
 					}
 				} else {
 					ui.Icon(ico).Style(style.FontSize(34), style.TextColor(seed.OnPrimary), style.Margin(style.AutoMargin))

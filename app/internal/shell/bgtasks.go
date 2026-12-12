@@ -227,10 +227,10 @@ func (s *Shell) bgStatusStrip(compact bool) {
 			).Role(ui.RoleButton).Label("Background tasks: " + title)
 			pill.Children(func() {
 				theme.Mark(4.5, true, c.Now())
-				ui.Text(countLbl).Style(style.FontSize(10), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(seed.OnPrimary), style.Background(seed.Primary), style.Radius(999), style.Padding(1, 6), style.NoWrap(true))
-				ui.Text(oneLine(title, 26)).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(seed.OnContainer), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				ui.Text(countLbl).Style(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(seed.OnPrimary), style.Background(seed.Primary), style.Radius(999), style.Padding(1, 6), style.NoWrap(true))
+				ui.Text(oneLine(title, 26)).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(seed.OnContainer), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				ui.Text(detail).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(seed.OnContainer), style.Opacity(0.75), style.NoWrap(true))
-				ui.Text("View").Style(style.FontSize(11), style.FontWeight(750), style.TextColor(seed.Primary), style.Padding(2, 6), style.NoWrap(true))
+				ui.Text("View").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(seed.Primary), style.Padding(2, 6), style.NoWrap(true))
 			}).OnClick(func() {
 				s.openFragment("builtin:tasks", nil, "user")
 			})
@@ -247,8 +247,8 @@ func (s *Shell) bgStatusStrip(compact bool) {
 			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(theme.Mint))
 			btn := ui.Row().Key("bgopen").Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(label)
 			btn.Children(func() {
-				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-				ui.Text("View").Style(style.FontSize(11), style.FontWeight(700), style.TextColor(seed.Primary), style.NoWrap(true))
+				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				ui.Text("View").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(seed.Primary), style.NoWrap(true))
 			}).OnClick(func() {
 				s.dismissAmbientNotes()
 				s.openFragment("builtin:tasks", nil, "user")
@@ -329,7 +329,7 @@ func (f *fragment) bgTasksView() {
 
 	if len(tasks) == 0 && len(suspended) == 0 && len(scheds) == 0 {
 		ui.Column().Key("empty").Style(style.Gap(8), style.Padding(16, 12), style.Radius(16), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-			ui.Text("Main chat stays free while heavy jobs & schedules run here.").Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(750), style.TextColor(theme.Ink))
+			ui.Text("Main chat stays free while heavy jobs & schedules run here.").Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Text("Long multi-step tasks run asynchronously in their originating session, persist resumable checkpoints across restarts, and scheduled tasks (one-shot / interval / cron) fire automatically.").Style(style.FontSize(12), style.TextColor(theme.Ink2), style.LineHeight(1.45))
 			fine("Example: ask Agent Lite to schedule a nightly wiki dream or run a deep review in the background.")
 		})
@@ -344,7 +344,7 @@ func (f *fragment) bgTasksView() {
 				cp := cp
 				ui.Column().Key("cp-"+cp.TaskID).Style(style.Gap(6), style.Padding(11), style.Radius(15), style.Background(theme.WaitBg), style.BorderWidth(1), style.BorderColor(theme.WaitFg.Alpha(0.35))).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(cp.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+						ui.Text(cp.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 						statusPill("Suspended", theme.Elevated, theme.WaitFg)
 					})
 					if cp.PendingQuestion != "" {
@@ -383,7 +383,7 @@ func (f *fragment) bgTasksView() {
 							}
 							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(dotCol))
 						}
-						ui.Text(title).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+						ui.Text(title).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 						statusPill(stLabel, stBg, stFg)
 					})
 
@@ -405,7 +405,7 @@ func (f *fragment) bgTasksView() {
 
 					if active {
 						if t.ActiveTool != "" {
-							ui.Text("Running "+t.ActiveTool+"…").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(seed.Primary), style.SingleLine(true))
+							ui.Text("Running "+t.ActiveTool+"…").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(seed.Primary), style.SingleLine(true))
 						}
 						kit.WavyProgress("wave-"+t.ID, seed, 1.0, s.panel != nil, c.Now())
 					} else if t.Error != "" {
@@ -482,7 +482,7 @@ func (f *fragment) bgTasksView() {
 					}
 					ui.Column().Key("sc-"+sc.ID).Style(style.Gap(6), style.Padding(11), style.Radius(15), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(sc.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							ui.Text(sc.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 							statusPill(catLbl, theme.Elevated, theme.Ink2)
 							statusPill(stText, stBg, stFg)
 						})

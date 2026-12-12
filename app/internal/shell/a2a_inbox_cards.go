@@ -433,7 +433,7 @@ func (f *fragment) inboxCardView() {
 
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("待处理收件箱 · INBOX", "UNIFIED INBOX")).Style(style.FontSize(10.5), style.FontWeight(800), style.TextColor(seed.Primary))
+					ui.Text(s.tr("待处理收件箱 · INBOX", "UNIFIED INBOX")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.Primary))
 					sub := s.tr("全部清空 · 无待拍板事项", "Inbox zero · nothing pending")
 					if pending > 0 {
 						sub = fmt.Sprintf(s.tr("%d 项待处理 · 点击条目在右侧独立详情卡回复或归档", "%d pending · click any item to open detail card"), pending)
@@ -490,7 +490,7 @@ func (f *fragment) inboxCardView() {
 							style.Padding(16, 14), style.Radius(16), style.Gap(6),
 							style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 						).Children(func() {
-							ui.Text(s.tr("收件箱很安静", "All clear in Inbox")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.TextColor(theme.Ink))
+							ui.Text(s.tr("收件箱很安静", "All clear in Inbox")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 							ui.Text(s.tr("局域网 A2A 同事助理来信、待确认期限草稿、对外审批与未归档附件都会汇入这里，点击条目独立展开处理卡。", "Incoming LAN A2A messages, deadline drafts, approvals, and unfiled items land here cleanly.")).
 								Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.LineHeight(1.45))
 						})
@@ -510,7 +510,7 @@ func (f *fragment) inboxCardView() {
 									ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(seed.Primary), style.NoShrink(true))
 								}
 								statusPill(kLabel, kBg, kFg)
-								ui.Text(it.Title).Style(style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+								ui.Text(it.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 								ui.Text(it.CreatedAt.Format("01-02 15:04")).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoShrink(true))
 							})
 							if it.Body != "" {
@@ -584,7 +584,7 @@ func (f *fragment) a2aCardView() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Icon(lucide.Globe()).Style(style.FontSize(15), style.TextColor(seed.Primary), style.NoShrink(true))
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-						ui.Text(s.tr("局域网 A2A 通信", "LAN A2A Mesh")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(s.tr("局域网 A2A 通信", "LAN A2A Mesh")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 						statusLine := s.tr("已关闭 · 手动开启后暴露本机收发接口", "Off · enable manually to expose LAN endpoints")
 						if st.Running {
 							statusLine = fmt.Sprintf(s.tr("运行中 · %s (%s)", "Online · %s (%s)"), st.Identity.AgentName, st.ListenAddr)
@@ -604,7 +604,7 @@ func (f *fragment) a2aCardView() {
 				if st.Running {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-							ui.Text(s.tr("来信自动读取并回复", "Auto-handle Inbox & Reply")).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink))
+							ui.Text(s.tr("来信自动读取并回复", "Auto-handle Inbox & Reply")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
 							ui.Text(s.tr("收到消息自动唤醒助理查收并回复；涉及本机文件/笔记等隐私时自动弹出授权确认", "Autonomously fetch Inbox & reply; pop confirmation before accessing local files or private data")).Style(style.FontSize(10), style.TextColor(theme.Ink3))
 						})
 						autoOn := s.settings.get().EffectiveA2AAutoHandle()
@@ -663,7 +663,7 @@ func (f *fragment) a2aCardView() {
 					style.Padding(5, 10), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("扫描局域网", "Scan LAN")).Children(func() {
-					ui.Text(s.tr("扫描局域网", "Scan LAN")).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+					ui.Text(s.tr("扫描局域网", "Scan LAN")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					s.toast(s.tr("正在扫描局域网中的 Agent Lite…", "Scanning LAN for Agent Lite peers…"))
 					go func() {
@@ -719,11 +719,11 @@ func (f *fragment) a2aCardView() {
 							).Children(func() {
 								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 									statusPill(dirLbl, bg, fg)
-									ui.Text(peerLabel).Style(style.FontSize(12.5), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+									ui.Text(peerLabel).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 									ui.Text(m.SentAt.Format("15:04:05")).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3))
 								})
 								if m.Subject != "" {
-									ui.Text(m.Subject).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.Ink))
+									ui.Text(m.Subject).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
 								}
 								ui.Text(m.Body).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.LineHeight(1.4))
 							})
@@ -739,7 +739,7 @@ func (f *fragment) a2aCardView() {
 							style.Padding(16, 14), style.Radius(16), style.Gap(6),
 							style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 						).Children(func() {
-							ui.Text(s.tr("尚未发现其他局域网 Agent", "No LAN peers discovered yet")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.TextColor(theme.Ink))
+							ui.Text(s.tr("尚未发现其他局域网 Agent", "No LAN peers discovered yet")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 							ui.Text(s.tr("在两台电脑上都打开「局域网 A2A 通信」，点「扫描局域网」或直接输入对方的 IP:19820 即可确认名字与在线状态并互发消息。", "Enable LAN A2A on both Macs, click Scan LAN or enter a teammate's IP:19820 to verify their agent name and message them.")).
 								Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.LineHeight(1.45))
 						})
@@ -762,7 +762,7 @@ func (f *fragment) a2aCardView() {
 						).Role(ui.RoleButton).Label(p.AgentName).Children(func() {
 							ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 								ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(dotCol), style.NoShrink(true))
-								ui.Text(p.AgentName).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+								ui.Text(p.AgentName).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 								statusPill(stLbl, stBg, stFg)
 							})
 							meta := p.Addr
@@ -830,7 +830,7 @@ func (s *Shell) sidecarInboxBody() {
 		ui.Spacer()
 		fine(it.CreatedAt.Format("01-02 15:04"))
 	})
-	ui.Text(it.Title).Style(style.Font(theme.Display), style.FontSize(15.5), style.FontWeight(800), style.NoShrink(true))
+	ui.Text(it.Title).Style(style.Font(theme.Display), style.FontSize(15.5), style.FontWeight(600), style.NoShrink(true))
 	if it.Source != "" {
 		fine(it.Source)
 	}
@@ -855,7 +855,7 @@ func (s *Shell) sidecarInboxBody() {
 					if it.FromName != "" {
 						senderLbl = it.FromName + s.tr(" 发来", " wrote")
 					}
-					ui.Text(senderLbl).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(teal.Primary))
+					ui.Text(senderLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(teal.Primary))
 					ui.Text(it.Body).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.LineHeight(1.55)).Selectable()
 				})
 			}
@@ -864,7 +864,7 @@ func (s *Shell) sidecarInboxBody() {
 			if strings.TrimSpace(it.ReplyBody) != "" {
 				ui.Column().Style(style.Padding(11, 12), style.Radius(14), style.Gap(5), style.Background(iris.Container.Alpha(0.65)), style.BorderWidth(1), style.BorderColor(iris.Primary.Alpha(0.28))).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("我的助理已回复", "My Agent Replied")).Style(style.FontSize(10.5), style.FontWeight(800), style.TextColor(iris.Primary), style.Grow(1))
+						ui.Text(s.tr("我的助理已回复", "My Agent Replied")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(iris.Primary), style.Grow(1))
 						if it.RepliedAt != nil {
 							ui.Text(it.RepliedAt.Format("01-02 15:04")).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3))
 						}
@@ -888,7 +888,7 @@ func (s *Shell) sidecarInboxBody() {
 					}
 					ui.Column().Key("ibx-thr-"+m.ID).Style(style.Padding(9, 10), style.Radius(12), style.Gap(3), style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(who).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(tagCol), style.Grow(1))
+							ui.Text(who).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(tagCol), style.Grow(1))
 							ui.Text(m.SentAt.Format("15:04:05")).Style(style.Font(mono), style.FontSize(9.5), style.TextColor(theme.Ink3))
 						})
 						ui.Text(m.Body).Style(style.FontSize(12), style.TextColor(theme.Ink), style.LineHeight(1.45)).Selectable()
@@ -898,7 +898,7 @@ func (s *Shell) sidecarInboxBody() {
 
 			if strings.TrimSpace(it.Resolution) != "" {
 				ui.Row().Style(style.Padding(8, 10), style.Radius(10), style.Background(theme.OkBg), style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("处理记录：", "Resolution: ")+it.Resolution).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(theme.OkFg), style.Grow(1)).Selectable()
+					ui.Text(s.tr("处理记录：", "Resolution: ")+it.Resolution).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.OkFg), style.Grow(1)).Selectable()
 				})
 			}
 		})
@@ -990,7 +990,7 @@ func (s *Shell) sidecarA2APeerBody() {
 	}
 	seed := theme.Seed(theme.SeedTeal)
 	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-		ui.Text(peer.AgentName).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
+		ui.Text(peer.AgentName).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(600), style.Grow(1), style.SingleLine(true))
 		if peer.Status == "online" {
 			statusPill(s.tr("在线", "Online"), theme.OkBg, theme.OkFg)
 		} else {
@@ -1015,7 +1015,7 @@ func (s *Shell) sidecarA2APeerBody() {
 				}
 				ui.Column().Key("pm-"+m.ID).Style(style.Padding(8, 10), style.Radius(12), style.Gap(2), style.Background(bg)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(who).Style(style.FontSize(10.5), style.FontWeight(750), style.TextColor(theme.Ink2), style.Grow(1))
+						ui.Text(who).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1))
 						ui.Text(m.SentAt.Format("15:04")).Style(style.Font(mono), style.FontSize(9.5), style.TextColor(theme.Ink3))
 					})
 					ui.Text(m.Body).Style(style.FontSize(12), style.TextColor(theme.Ink), style.LineHeight(1.4))

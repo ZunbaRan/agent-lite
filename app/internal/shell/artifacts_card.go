@@ -88,7 +88,7 @@ func (f *fragment) artifactsCardView() {
 					}
 					ui.Box().Key("art-p-all").Style(style.Padding(2, 8), style.Radius(999), style.Background(allBg), style.Cursor(style.CursorPointer)).
 						Role(ui.RoleButton).Label("All projects").Children(func() {
-						ui.Text(s.tr("全部项目", "All")).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(allFg), style.SingleLine(true))
+						ui.Text(s.tr("全部项目", "All")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(allFg), style.SingleLine(true))
 					}).OnClick(func() {
 						f.fields["art_proj"] = ""
 						s.invalidate()
@@ -101,7 +101,7 @@ func (f *fragment) artifactsCardView() {
 						}
 						ui.Box().Key("art-p-"+pid).Style(style.Padding(2, 8), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer)).
 							Role(ui.RoleButton).Label(pid).Children(func() {
-							ui.Text("#"+pid).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+							ui.Text("#"+pid).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 						}).OnClick(func() {
 							f.fields["art_proj"] = pid
 							s.invalidate()
@@ -227,7 +227,7 @@ func (f *fragment) artifactAppsSection(projFilter, q, activeProj string, seed, t
 				ui.Icon(s.appIcon(p.Manifest.PrimaryView)).Style(style.FontSize(14), style.TextColor(seed.Primary), style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						ui.Text(appName).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(appName).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 						statusPill(formLbl, formBg, formFg)
 						statusPill(ownerLbl, ownerBg, ownerFg)
 						if taggedProj != "" {
@@ -281,7 +281,7 @@ func (f *fragment) artifactCardsSection(projFilter, q, activeProj string, seed t
 				ui.Box().Style(style.Width(4), style.Height(26), style.Radius(2), style.Background(cSeed.Primary), style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-						ui.Text(ca.Title).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						ui.Text(ca.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 						if ca.ProjectID != "" {
 							statusPill("#"+ca.ProjectID, cSeed.Container, cSeed.Primary)
 						}
@@ -309,7 +309,7 @@ func (f *fragment) artifactCardsSection(projFilter, q, activeProj string, seed t
 					style.Padding(3, 9), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("重新弹出", "Reopen")).Children(func() {
-					ui.Text(s.tr("弹出卡片", "Pop out")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+					ui.Text(s.tr("弹出卡片", "Pop out")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					cp := ca.Card
 					cp.PoppedOut = false
@@ -346,7 +346,7 @@ func (f *fragment) artifactFilesSection(wsRoot, projFilter, q string, moss theme
 				ui.Icon(lucide.FileText()).Style(style.FontSize(14), style.TextColor(moss.Primary), style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 					ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-						ui.Text(fa.Name).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						ui.Text(fa.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 						if fa.ProjectID != "" {
 							statusPill("#"+fa.ProjectID, moss.Container, moss.Primary)
 						}

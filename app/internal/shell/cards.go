@@ -1149,7 +1149,7 @@ func (f *fragment) pillView() {
 					ui.LivePose(func() style.Transform { return style.Transform{X: -120 + 400*k.Get()} }),
 				).PassThrough(true)
 			}
-			ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(12.5), style.FontWeight(800), style.TextColor(tone.On), style.SingleLine(true), style.Grow(1))
+			ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(12.5), style.FontWeight(600), style.TextColor(tone.On), style.SingleLine(true), style.Grow(1))
 			ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Padding(2, 8, 2, 6), style.Radius(999), style.Background(style.RGBA(0, 0, 0, 0.14))).Children(func() {
 				dotSt := style.Of(style.Width(6), style.Height(6), style.Radius(3), style.Background(tone.On), style.Origin(0.5, 0.5))
 				if running {
@@ -1166,7 +1166,7 @@ func (f *fragment) pillView() {
 					dotSt = style.Of(dotSt, style.Opacity(0.45))
 				}
 				ui.Box().Key("dot").Style(dotSt)
-				ui.Text(status).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(tone.On), style.NoWrap(true))
+				ui.Text(status).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(tone.On), style.NoWrap(true))
 			})
 		}).OnClick(func() {
 			s.restoreCard(f)
@@ -1265,9 +1265,9 @@ func (s *Shell) shelfView() {
 					)
 				}
 				ui.Box().Key("dot").Style(dotSt)
-				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.White), style.SingleLine(true))
+				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.White), style.SingleLine(true))
 				ui.Box().Key("restore").Style(style.Height(22), style.Padding(0, 11), style.Radius(11), style.Background(theme.Sun), style.Cursor(style.CursorPointer)).Label("Restore").Role(ui.RoleButton).Children(func() {
-					ui.Text("Restore").Style(style.FontSize(11), style.FontWeight(750), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+					ui.Text("Restore").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
 				}).OnClick(func() {
 					s.restoreAll()
 				})
@@ -1485,7 +1485,7 @@ func (s *Shell) dockView() {
 						ui.Icon(iconTidy).Style(style.FontSize(17), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
 						if n > 0 {
 							ui.Box().Key("dock-cnt").Style(style.Position(style.Absolute), style.Top(-3), style.Right(-3), style.MinWidth(19), style.Height(19), style.Radius(9.5), style.Padding(0, 5), style.Background(theme.Sun), style.BorderWidth(2), style.BorderColor(style.Hex("#1D1B22"))).Children(func() {
-								ui.Text(fmt.Sprint(n)).Style(style.FontSize(10.5), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
+								ui.Text(fmt.Sprint(n)).Style(style.FontSize(10.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
 							})
 						}
 					}).OnClick(func() {

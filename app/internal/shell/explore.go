@@ -957,7 +957,7 @@ func (s *Shell) exploreView() {
 			_ = s.themeSig().Get()
 			q := qSig.Get()
 			trimmed := strings.TrimSpace(q)
-			iris := theme.Seed(theme.SeedIris)
+			slate := theme.Seed(theme.SeedSlate)
 			items := s.collectExploreResults(trimmed, s.explore.tab)
 
 			pad := float32(0)
@@ -966,19 +966,19 @@ func (s *Shell) exploreView() {
 			}
 
 			ui.Box().Key("exp-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
-				// Pure Material Design 3 Expressive elevated Paper surface — zero glassmorphism.
 				cardBox := ui.Column().Key("exp-card").Style(
 					style.Width(style.Fill), style.Height(style.Fill),
-					style.Radius(28), style.Background(theme.Paper), style.Overflow(style.Clip),
-					style.BorderWidth(1.5), style.BorderColor(theme.Line),
-					style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -6, Color: style.RGBA(0, 0, 0, 0.20)}),
+					style.Radius(28), style.Background(theme.SurfaceLow), style.Overflow(style.Clip),
+					style.Shadow(theme.Elev3),
 				)
 				s.enter(cardBox, fmt.Sprintf("exp:%d", s.explore.run), style.Transform{Y: -12, Scale: 0.97}, style.Transform{}, curve(curveSpring, 340))
 
 				cardBox.Children(func() {
 					// 1. Spotlight Search Input Header
 					ui.Row().Key("exp-hdr").Style(style.Padding(14, 16, 10, 18), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).DragWindow().Children(func() {
-						kit.CloverIcon("exp-ico", iris, lucide.Search(), 30)
+						ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(theme.SecContainer), style.NoShrink(true)).Children(func() {
+							ui.Icon(lucide.Search()).Style(style.FontSize(14), style.TextColor(slate.Primary), style.Margin(style.AutoMargin))
+						})
 						in := ui.TextInput(qSig).
 							Placeholder(s.tr("探索应用、历史聊天、笔记、项目、本机文件，或回车问助理…", "Explore apps, chat history, notes, projects, files, or press Enter to ask…")).
 							OnChange(func() {
@@ -1031,18 +1031,18 @@ func (s *Shell) exploreView() {
 								s.setExploreQuery("")
 							})
 							ui.Box().Key("exp-ask-pill").Style(
-								style.Padding(5, 11), style.Radius(999), style.Background(iris.Primary),
+								style.Padding(5, 11), style.Radius(999), style.Background(slate.Primary),
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).Label(s.tr("问助理", "Ask Agent")).Children(func() {
-								ui.Text(s.tr("↵ 问助理", "↵ Ask")).Style(style.FontSize(11.5), style.FontWeight(750), style.TextColor(iris.OnPrimary), style.NoWrap(true))
+								ui.Text(s.tr("↵ 问助理", "↵ Ask")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(slate.OnPrimary), style.NoWrap(true))
 							}).OnClick(func() {
 								s.triggerExploreAIAnswer(trimmed, items)
 							})
 						}
-						iconBtn("exp-close", s.tr("关闭探索", "Close Explore"), iconClose, iconStyle{size: 28, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 13}).OnClick(s.hideExplore)
+						iconBtn("exp-close", s.tr("关闭探索", "Close Explore"), iconClose, iconStyle{size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(s.hideExplore)
 					})
 
-					// 2. Scope Filter Pills Row (M3 Expressive tonal chips)
+					// 2. Scope Filter Pills Row (Quiet M3E tonal chips)
 					tabs := []string{
 						s.tr("全部", "All"),
 						s.tr("应用", "Apps"),
@@ -1056,15 +1056,16 @@ func (s *Shell) exploreView() {
 						for idx, lbl := range tabs {
 							idx, lbl := idx, lbl
 							active := s.explore.tab == idx
-							bg, fg, bd := theme.Paper2, theme.Ink2, theme.Line
+							bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
 							if active {
-								bg, fg, bd = iris.Container, iris.OnContainer, iris.Primary.Alpha(0.35)
+								bg, fg, fw = theme.SecContainer, theme.OnSecContainer, 600
 							}
 							ui.Box().Key(fmt.Sprintf("exp-tab-%d", idx)).Style(
 								style.Padding(5, 11), style.Radius(999), style.Background(bg),
-								style.BorderWidth(1), style.BorderColor(bd), style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(lbl).Children(func() {
-								ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(fg), style.NoWrap(true))
+								ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.NoWrap(true))
 							}).OnClick(func() {
 								s.explore.tab = idx
 								s.explore.sel = 0
@@ -1085,9 +1086,9 @@ func (s *Shell) exploreView() {
 						})
 					})
 
-					// 4. Bottom M3 Expressive Keyboard Hint Footer
+					// 4. Bottom Keyboard Hint Footer
 					ui.Box().Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
-					ui.Row().Key("exp-foot").Style(style.Padding(8, 18), style.Background(theme.Paper2), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Row().Key("exp-foot").Style(style.Padding(8, 18), style.Background(theme.Surface), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						ui.Text(s.tr("探索 · 固定常用应用到悬浮球，或直接搜索全局历史与本机文件", "Explore · Pin favorite apps to the orb, or search history & local files")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
 						ui.Text("↑↓ · ↵ · Tab · Esc").Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoWrap(true))
 					})
@@ -1098,36 +1099,35 @@ func (s *Shell) exploreView() {
 }
 
 func (s *Shell) exploreEmptyBody() {
-	iris := theme.Seed(theme.SeedIris)
+	slate := theme.Seed(theme.SeedSlate)
 	pinned := s.settings.get().PinnedApps
 
 	// Pinned-on-ball strip (if any).
 	if len(pinned) > 0 {
 		ui.Column().Key("exp-pinned").Style(style.Gap(7)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Icon(lucide.Pin()).Style(style.FontSize(12), style.TextColor(iris.Primary))
-				ui.Text(s.tr("已固定到悬浮球（最多 3 个）", "Pinned to Floating Ball (max 3)")).Style(style.FontSize(11), style.FontWeight(800), style.TextColor(iris.Primary))
+				ui.Icon(lucide.Pin()).Style(style.FontSize(12), style.TextColor(slate.Primary))
+				ui.Text(s.tr("已固定到悬浮球（最多 3 个）", "Pinned to Floating Ball (max 3)")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2))
 			})
 			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 				catalog := s.exploreAppCatalog()
 				for _, pid := range pinned {
 					pid := pid
-					title, seed := pid, theme.SeedIris
+					title := pid
 					for _, ap := range catalog {
 						if ap.ID == pid {
-							title, seed = ap.Title, ap.Seed
+							title = ap.Title
 							break
 						}
 					}
-					sp := theme.Seed(seed)
 					ui.Row().Key("pin-chip-"+pid).Style(
 						style.Padding(5, 8, 5, 10), style.Radius(999), style.Gap(6), style.Align(style.Center),
-						style.Background(sp.Container), style.BorderWidth(1), style.BorderColor(sp.Primary.Alpha(0.32)),
+						style.Background(theme.SecContainer),
 						style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(title).Children(func() {
-						ui.Text(title).Style(style.FontSize(12), style.FontWeight(750), style.TextColor(sp.OnContainer), style.NoWrap(true))
-						ui.Box().Key("unpin-"+pid).Style(style.Width(18), style.Height(18), style.Radius(9), style.Hover(style.Background(sp.Primary.Alpha(0.18)))).Role(ui.RoleButton).Label("Unpin "+title).Children(func() {
-							ui.Icon(lucide.X()).Style(style.FontSize(10), style.TextColor(sp.OnContainer), style.Margin(style.AutoMargin))
+						ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.NoWrap(true))
+						ui.Box().Key("unpin-"+pid).Style(style.Width(18), style.Height(18), style.Radius(9), style.Hover(style.Background(theme.SurfaceHigh))).Role(ui.RoleButton).Label("Unpin "+title).Children(func() {
+							ui.Icon(lucide.X()).Style(style.FontSize(10), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin))
 						}).OnClick(func() {
 							s.settings.togglePinnedApp(pid)
 							s.toast(s.tr("已取消悬浮球固定：", "Unpinned: ") + title)
@@ -1141,25 +1141,24 @@ func (s *Shell) exploreEmptyBody() {
 		})
 	}
 
-	// Curated "Try it" starter playbooks (zero blank-canvas anxiety).
+	// Curated "Try it" starter playbooks (calm Quiet M3E outlined pills).
 	if s.explore.tab == 0 || s.explore.tab == 1 {
 		ui.Column().Key("exp-try").Style(style.Gap(7)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				ui.Icon(lucide.Sparkles()).Style(style.FontSize(12), style.TextColor(iris.Primary))
-				ui.Text(s.tr("一句话试试看 · 点击直接交给助理", "Try asking Agent Lite")).Style(style.FontSize(11), style.FontWeight(800), style.TextColor(theme.Ink2))
+				ui.Icon(lucide.Sparkles()).Style(style.FontSize(12), style.TextColor(slate.Primary))
+				ui.Text(s.tr("一句话试试看 · 点击直接交给助理", "Try asking Agent Lite")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2))
 			})
 			ui.Row().Style(style.Gap(7), style.Wrap(true)).Children(func() {
 				for i, pb := range s.explorePlaybooks() {
 					pb := pb
-					sp := theme.Seed(pb.Seed)
 					ui.Row().Key(fmt.Sprintf("try-%d", i)).Group().Style(
-						style.Padding(6, 11, 6, 9), style.Radius(999), style.Gap(6), style.Align(style.Center),
-						style.Background(sp.Container), style.BorderWidth(1), style.BorderColor(sp.Primary.Alpha(0.28)),
-						style.Hover(style.Background(sp.Primary), style.BorderColor(sp.Primary)),
+						style.Padding(6, 12, 6, 10), style.Radius(999), style.Gap(6), style.Align(style.Center),
+						style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+						style.Hover(style.Background(theme.SecContainer), style.BorderColor(slate.Primary.Alpha(0.28))),
 						style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(pb.Title).Tooltip(pb.Prompt).Children(func() {
-						ui.Text(pb.Tag).Style(style.FontSize(10), style.FontWeight(800), style.TextColor(sp.Primary), style.GroupHover(style.TextColor(sp.OnPrimary)), style.NoWrap(true))
-						ui.Text(pb.Title).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(sp.OnContainer), style.GroupHover(style.TextColor(sp.OnPrimary)), style.NoWrap(true))
+						ui.Text(pb.Tag).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(slate.Primary), style.NoWrap(true))
+						ui.Text(pb.Title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.NoWrap(true))
 					}).OnClick(func() {
 						s.runExploreInChat(pb.Prompt)
 					})
@@ -1190,7 +1189,7 @@ func (s *Shell) exploreEmptyBody() {
 			continue
 		}
 		ui.Column().Key("exp-grp-"+g.key).Style(style.Gap(8)).Children(func() {
-			ui.Text(g.title).Style(style.FontSize(11), style.FontWeight(800), style.TextColor(theme.Ink3), style.LetterSpacing(0.3))
+			ui.Text(g.title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3), style.LetterSpacing(0.3))
 			for i := 0; i < len(list); i += 2 {
 				ui.Row().Key(fmt.Sprintf("eg-%s-%d", g.key, i)).Style(style.Gap(8)).Children(func() {
 					s.exploreAppTile(list[i])
@@ -1207,29 +1206,30 @@ func (s *Shell) exploreEmptyBody() {
 
 func (s *Shell) exploreAppTile(ap exploreAppEntry) {
 	sp := theme.Seed(ap.Seed)
+	slate := theme.Seed(theme.SeedSlate)
 	isPinned := s.settings != nil && s.settings.isAppPinned(ap.ID)
 	ui.Row().Key("app-tile-"+ap.ID).Style(
 		style.Grow(1), style.MinWidth(0), style.Padding(10, 10, 10, 12), style.Radius(16), style.Gap(10), style.Align(style.Center),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-		style.Hover(style.Background(sp.Container.Alpha(0.55)), style.BorderColor(sp.Primary.Alpha(0.35))),
+		style.Background(theme.SurfaceLowest),
+		style.Hover(style.Background(theme.SurfaceHigh)),
 		style.Cursor(style.CursorPointer),
 	).Role(ui.RoleButton).Label(ap.Title).Children(func() {
 		kit.CloverIcon("ap-ico-"+ap.ID, sp, s.appIcon(ap.ID), 28)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(ap.Title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.SingleLine(true))
+			ui.Text(ap.Title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 			ui.Text(ap.Sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 		})
-		pinBg, pinFg := theme.Paper, theme.Ink3
+		pinBg, pinFg := theme.SurfaceLow, theme.Ink3
 		pinIcon := lucide.Pin()
 		pinTip := s.tr("固定到悬浮球", "Pin to floating ball")
 		if isPinned {
-			pinBg, pinFg = sp.Container, sp.Primary
+			pinBg, pinFg = theme.SecContainer, slate.Primary
 			pinTip = s.tr("已固定到悬浮球（点击取消）", "Pinned to ball (click to unpin)")
 		}
 		ui.Box().Key("tile-pin-"+ap.ID).Style(
 			style.Width(26), style.Height(26), style.Radius(13), style.Background(pinBg),
-			style.BorderWidth(1), style.BorderColor(theme.Line), style.NoShrink(true),
-			style.Hover(style.Background(sp.Container)),
+			style.NoShrink(true),
+			style.Hover(style.Background(theme.SecContainer)),
 		).Role(ui.RoleButton).Label(pinTip).Tooltip(pinTip).Children(func() {
 			ui.Icon(pinIcon).Style(style.FontSize(12), style.TextColor(pinFg), style.Margin(style.AutoMargin))
 		}).OnClick(func() {
@@ -1247,7 +1247,7 @@ func (s *Shell) exploreAppTile(ap exploreAppEntry) {
 }
 
 func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
-	iris := theme.Seed(theme.SeedIris)
+	slate := theme.Seed(theme.SeedSlate)
 
 	// Collect non-app references for the top Agent Lite Q&A card.
 	var refs []exploreActionItem
@@ -1257,22 +1257,23 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 		}
 	}
 
-	// 1. Top M3 Expressive "Agent Lite 探索问答" Card (pure tonal surface, zero glass).
+	// 1. Top Quiet M3E "Agent Lite 探索问答" Card (pure tonal surface, zero double border).
 	if s.explore.tab == 0 || s.explore.aiLoading || s.explore.aiAnswer != "" {
 		ui.Column().Key("exp-ai-card").Style(
-			style.Padding(13, 15), style.Radius(20), style.Gap(10),
-			style.Background(iris.Container.Alpha(0.48)),
-			style.BorderWidth(1), style.BorderColor(iris.Primary.Alpha(0.28)),
+			style.Padding(13, 15), style.Radius(18), style.Gap(10),
+			style.Background(theme.SurfaceLowest),
 		).Children(func() {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				kit.CloverIcon("exp-ai-ico", iris, lucide.Sparkles(), 26)
+				ui.Box().Style(style.Width(26), style.Height(26), style.Radius(13), style.Background(theme.SecContainer), style.NoShrink(true)).Children(func() {
+					ui.Icon(lucide.Sparkles()).Style(style.FontSize(13), style.TextColor(slate.Primary), style.Margin(style.AutoMargin))
+				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					ui.Text(s.tr("Agent Lite 探索问答", "Agent Lite Instant Answer")).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.TextColor(iris.OnContainer))
+					ui.Text(s.tr("Agent Lite 探索问答", "Agent Lite Instant Answer")).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 					refSub := s.tr("回车或点击右侧按钮，结合本机记录即时回答", "Press Enter to synthesize an instant answer from local context")
 					if len(refs) > 0 {
 						refSub = fmt.Sprintf(s.tr("已检索到 %d 条相关本机参考资料", "Found %d local references"), len(refs))
 					}
-					ui.Text(refSub).Style(style.FontSize(10.5), style.TextColor(iris.OnContainer), style.Opacity(0.78), style.SingleLine(true))
+					ui.Text(refSub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
 				if !s.explore.aiLoading && (s.explore.aiAnswer == "" || s.explore.aiQuery != query) {
 					btnEl(s.tr("综合回答", "Synthesize"), btnPrimary, true).Key("exp-ai-run").OnClick(func() {
@@ -1286,14 +1287,14 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 
 			if s.explore.aiLoading {
 				ui.Column().Style(style.Gap(6)).Children(func() {
-					ui.Text(s.tr("正在综合本机资料为你整理答案…", "Synthesizing answer from local references…")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(iris.Primary))
-					kit.WavyProgress("exp-ai-wave", iris, 1, s.panel != nil, s.liteNow())
+					ui.Text(s.tr("正在综合本机资料为你整理答案…", "Synthesizing answer from local references…")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(slate.Primary))
+					kit.WavyProgress("exp-ai-wave", slate, 1, s.panel != nil, s.liteNow())
 				})
 			} else if s.explore.aiErr != "" {
 				ui.Text(s.tr("速答暂不可用：", "Quick answer unavailable: ")+s.explore.aiErr).Style(style.FontSize(11.5), style.TextColor(theme.TomatoD))
 			} else if s.explore.aiAnswer != "" && s.explore.aiQuery == query {
-				ui.Box().Style(style.Padding(10, 12), style.Radius(14), style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-					ui.Text(s.explore.aiAnswer).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.LineHeight(1.55)).Selectable()
+				ui.Box().Style(style.Padding(10, 12), style.Radius(14), style.Background(theme.SurfaceLow)).Children(func() {
+					ui.Text(s.explore.aiAnswer).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.LineHeight(1.6)).Selectable()
 				})
 				if len(s.explore.aiFollowUps) > 0 {
 					ui.Column().Style(style.Gap(5)).Children(func() {
@@ -1301,11 +1302,11 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 							fq := fq
 							ui.Row().Key(fmt.Sprintf("exp-fq-%d", i)).Style(
 								style.Padding(6, 10), style.Radius(12), style.Gap(7), style.Align(style.Center),
-								style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line),
-								style.Hover(style.Background(iris.Container)), style.Cursor(style.CursorPointer),
+								style.Background(theme.SurfaceLow),
+								style.Hover(style.Background(theme.SecContainer)), style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(fq).Children(func() {
-								ui.Icon(lucide.Search()).Style(style.FontSize(11), style.TextColor(iris.Primary), style.NoShrink(true))
-								ui.Text(fq).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+								ui.Icon(lucide.Search()).Style(style.FontSize(11), style.TextColor(slate.Primary), style.NoShrink(true))
+								ui.Text(fq).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 								ui.Icon(lucide.ChevronRight()).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.NoShrink(true))
 							}).OnClick(func() {
 								s.runExploreInChat(fq)
@@ -1315,7 +1316,7 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 				}
 			}
 
-			// Compact numbered reference strip (clickable, like Doubao/Spotlight top refs).
+			// Compact numbered reference strip (clickable, Slate primaryContainer pills).
 			if len(refs) > 0 {
 				maxRefs := min(3, len(refs))
 				ui.Column().Style(style.Gap(4)).Children(func() {
@@ -1323,14 +1324,14 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 						r := refs[i]
 						ui.Row().Key(fmt.Sprintf("exp-ref-%d-%s", i, r.key)).Style(
 							style.Padding(5, 9), style.Radius(10), style.Gap(7), style.Align(style.Center),
-							style.Background(theme.Paper.Alpha(0.85)), style.Hover(style.Background(theme.Paper)),
+							style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
 							style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(r.title).Children(func() {
-							ui.Box().Style(style.Width(18), style.Height(18), style.Radius(9), style.Background(iris.Container), style.NoShrink(true)).Children(func() {
-								ui.Text(fmt.Sprint(i + 1)).Style(style.FontSize(10), style.FontWeight(800), style.TextColor(iris.Primary), style.Margin(style.AutoMargin))
+							ui.Box().Style(style.Width(18), style.Height(18), style.Radius(9), style.Background(slate.Container), style.NoShrink(true)).Children(func() {
+								ui.Text(fmt.Sprint(i + 1)).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(slate.OnContainer), style.Margin(style.AutoMargin))
 							})
-							ui.Text(r.badge).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(theme.Ink3), style.NoWrap(true))
-							ui.Text(r.title).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+							ui.Text(r.badge).Style(style.FontSize(10), style.FontWeight(500), style.TextColor(theme.Ink3), style.NoWrap(true))
+							ui.Text(r.title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 						}).OnClick(r.run)
 					}
 				})
@@ -1347,9 +1348,9 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 	if len(items) == 0 && !s.explore.fileLoading {
 		ui.Column().Style(
 			style.Padding(18), style.Radius(16), style.Gap(6), style.Align(style.Center),
-			style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+			style.Background(theme.SurfaceLowest),
 		).Children(func() {
-			ui.Text(s.tr("本地暂未直接命中「"+query+"」", "No direct local match for "+query)).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.TextColor(theme.Ink))
+			ui.Text(s.tr("本地暂未直接命中「"+query+"」", "No direct local match for "+query)).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Text(s.tr("按回车或点上方按钮，直接让 Agent Lite 帮你联网搜索或综合回答。", "Press Enter to let Agent Lite answer or search the web for you.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 		})
 		return
@@ -1385,26 +1386,26 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 			continue
 		}
 		ui.Column().Key("exp-sec-"+sec.cats[0]).Style(style.Gap(6)).Children(func() {
-			ui.Text(fmt.Sprintf("%s (%d)", sec.title, len(secItems))).Style(style.FontSize(11), style.FontWeight(800), style.TextColor(theme.Ink3))
+			ui.Text(fmt.Sprintf("%s (%d)", sec.title, len(secItems))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
 			for _, entry := range secItems {
 				it := entry.it
 				selected := entry.idx == s.explore.sel
 				sp := theme.Seed(it.seed)
-				bg, bd := theme.Paper2, theme.Line
+				bg := theme.SurfaceLowest
 				if selected {
-					bg, bd = sp.Container.Alpha(0.65), sp.Primary.Alpha(0.45)
+					bg = theme.SecContainer
 				}
 				ui.Row().Key("exp-it-"+it.key).Style(
 					style.Padding(9, 12), style.Radius(14), style.Gap(10), style.Align(style.Center),
-					style.Background(bg), style.BorderWidth(1), style.BorderColor(bd),
-					style.Hover(style.Background(sp.Container.Alpha(0.55)), style.BorderColor(sp.Primary.Alpha(0.38))),
+					style.Background(bg),
+					style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(it.title).Children(func() {
 					kit.CloverIcon("exp-it-ico-"+it.key, sp, it.icon, 26)
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(it.title).Style(style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-							statusPill(it.badge, sp.Container, sp.Primary)
+							ui.Text(it.title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+							statusPill(it.badge, theme.SurfaceContainer, theme.Ink2)
 						})
 						if it.sub != "" {
 							ui.Text(it.sub).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))

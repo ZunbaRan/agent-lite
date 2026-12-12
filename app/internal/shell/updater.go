@@ -574,7 +574,7 @@ func (f *fragment) updateCardView() {
 					} else if s.upd.status == updReady {
 						kicker = s.tr("升级已就绪", "READY TO RESTART")
 					}
-					ui.Text(kicker).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(800), style.LetterSpacing(0.8), style.TextColor(seed.Primary))
+					ui.Text(kicker).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.LetterSpacing(0.8), style.TextColor(seed.Primary))
 				})
 				verBadge := "v" + curVer
 				if newVer != "" {
@@ -596,7 +596,7 @@ func (f *fragment) updateCardView() {
 			case updError:
 				headline = s.tr("更新遇到一点小问题", "Update couldn't complete")
 			}
-			ui.Text(headline).Style(style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(850), style.LetterSpacing(-0.3), style.TextColor(theme.Ink))
+			ui.Text(headline).Style(style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600), style.LetterSpacing(-0.3), style.TextColor(theme.Ink))
 			ui.Text(s.tr("原地更新会保留已授予的 macOS 系统权限与本机数据。", "In-place updates preserve your macOS permissions and local data.")).
 				Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(theme.Ink2))
 		})
@@ -612,8 +612,8 @@ func (f *fragment) updateCardView() {
 			}
 			ui.Column().Key("upd-prog").Style(style.Padding(12, 14), style.Radius(14), style.Background(theme.Paper2), style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("正在下载并应用更新包", "Downloading and applying update")).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink))
-					ui.Textf("%d%%", pct).Style(style.Font(mono), style.FontSize(12), style.FontWeight(800), style.TextColor(seed.Primary))
+					ui.Text(s.tr("正在下载并应用更新包", "Downloading and applying update")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Textf("%d%%", pct).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(seed.Primary))
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(8), style.Radius(999), style.Background(theme.Line), style.Overflow(style.Clip)).Children(func() {
 					fillW := float32(max(8, pct*3))
@@ -632,7 +632,7 @@ func (f *fragment) updateCardView() {
 		lines := formatReleaseNotesLines(s.upd.notes)
 		ui.ScrollView().Key("upd-notes-scroll").Style(style.Grow(1), style.MinHeight(80), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 			ui.Column().Style(style.Padding(10, 12), style.Gap(5)).Children(func() {
-				ui.Text(s.tr("更新内容", "WHAT'S NEW")).Style(style.Font(mono), style.FontSize(10), style.FontWeight(750), style.LetterSpacing(0.8), style.TextColor(theme.Ink3))
+				ui.Text(s.tr("更新内容", "WHAT'S NEW")).Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.LetterSpacing(0.8), style.TextColor(theme.Ink3))
 				if len(lines) == 0 {
 					ui.Text(s.tr("包含稳定性优化、性能提升与新功能改进。", "Includes stability improvements, refinements, and new features.")).
 						Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink2))
@@ -642,7 +642,7 @@ func (f *fragment) updateCardView() {
 						if isBullet {
 							ui.Text("• "+strings.TrimSpace(l[2:])).Style(style.FontSize(11.8), style.LineHeight(1.45), style.TextColor(theme.Ink2)).Key(fmt.Sprintf("un-%d", i))
 						} else {
-							ui.Text(l).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink), style.Margin(4, 0, 0, 0)).Key(fmt.Sprintf("un-%d", i))
+							ui.Text(l).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.Margin(4, 0, 0, 0)).Key(fmt.Sprintf("un-%d", i))
 						}
 					}
 				}

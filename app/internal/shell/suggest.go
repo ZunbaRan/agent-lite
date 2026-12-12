@@ -14,7 +14,6 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
-	"agentlite/pkg/kit"
 )
 
 // Three-layer hybrid Suggestion Engine:
@@ -804,44 +803,21 @@ func (s *Shell) sugsOpen() bool {
 	return focus && !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline"
 }
 
-// nextStepBubbles renders contextual follow-up suggestions as colorful M3E pill
-// bubbles flowing naturally right underneath the last message (or empty greeting)
-// inside the scrollable Chat stream, freeing vertical space above the composer.
+// nextStepBubbles renders contextual follow-up suggestions as calm Quiet M3E
+// outlined pills flowing naturally right underneath the last message (or empty
+// greeting) inside the scrollable Chat stream.
 func (s *Shell) nextStepBubbles(list []suggestion, emptyState bool) {
 	if len(list) == 0 {
 		return
 	}
-	paletteCycle := []string{
-		theme.SeedIris,
-		theme.SeedTerracotta,
-		theme.SeedTeal,
-		theme.SeedOchre,
-		theme.SeedMoss,
-		theme.SeedRose,
-	}
-	usedSeed := map[string]bool{}
-	pickSeed := func(raw string, idx int) theme.SeedPalette {
-		cand := theme.CanonicalSeed(raw)
-		if raw == "" || usedSeed[cand] {
-			for k := 0; k < len(paletteCycle); k++ {
-				alt := paletteCycle[(idx+k)%len(paletteCycle)]
-				if !usedSeed[alt] {
-					cand = alt
-					break
-				}
-			}
-		}
-		usedSeed[cand] = true
-		return theme.Seed(cand)
-	}
-
-	colSt := style.Of(style.Gap(7), style.Padding(2, 0, 2, 0))
+	slate := theme.Seed(theme.SeedSlate)
+	colSt := style.Of(style.Gap(8), style.Padding(2, 0, 2, 0))
 	if emptyState {
 		colSt = style.Of(colSt, style.Align(style.Center), style.Margin(6, 0, 0, 0))
 	}
 	ui.Column().Key("nsbub-col").Style(colSt).Children(func() {
 		if emptyState {
-			h := ui.Text(s.tr("现在可以试试", "SUGGESTED FOR RIGHT NOW")).Key("ns-h").Style(style.FontSize(10), style.FontWeight(700), style.LetterSpacing(0.6), style.TextColor(theme.Ink3))
+			h := ui.Text(s.tr("现在可以试试", "SUGGESTED FOR RIGHT NOW")).Key("ns-h").Style(style.FontSize(10.5), style.FontWeight(600), style.LetterSpacing(0.5), style.TextColor(theme.Ink3))
 			s.enter(h, "p:ns:h:empty", poseFadeUp, style.Transform{}, curve(curveOut, 260))
 		}
 		rowSt := style.Of(style.Wrap(true), style.Gap(7))
@@ -852,46 +828,37 @@ func (s *Shell) nextStepBubbles(list []suggestion, emptyState bool) {
 			for i, x := range list {
 				x := x
 				isOpen := x.prompt == "" && x.chip.Kind == capability.Open
-				seedKey := x.seed
-				if seedKey == "" {
-					seedKey = x.chip.ID
-				}
-				seed := pickSeed(seedKey, i)
 				sel := i == s.chat.sel
 
 				pillSt := style.Of(
 					style.Gap(6), style.Padding(7, 13, 7, 10), style.Radius(999),
-					style.Background(seed.Container), style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.28)),
+					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 					style.Align(style.Center), style.Cursor(style.CursorPointer),
-					style.Hover(
-						style.Background(seed.Primary), style.BorderColor(seed.Primary),
-						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 14, Spread: -8, Color: seed.Primary.Alpha(0.55)}),
-						style.Y(-1.5),
-					),
+					style.Hover(style.Background(theme.SecContainer), style.BorderColor(slate.Primary.Alpha(0.28))),
 					style.Pressed(style.Scale(0.96)),
 				)
-				fg := seed.OnContainer
-				icoFg := seed.Primary
-				to := style.Transform{}
+				fg := theme.Ink
+				icoFg := theme.Ink3
+				if !isOpen {
+					icoFg = slate.Primary
+				}
 				if sel {
 					pillSt = style.Of(
 						pillSt,
-						style.Background(seed.Primary), style.BorderColor(seed.Primary),
-						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 14, Spread: -8, Color: seed.Primary.Alpha(0.55)}),
+						style.Background(theme.SecContainer), style.BorderColor(slate.Primary.Alpha(0.32)),
 					)
-					fg = seed.OnPrimary
-					icoFg = seed.OnPrimary
-					to = style.Transform{Y: -1.5}
+					fg = theme.OnSecContainer
+					icoFg = slate.Primary
 				}
 				pill := ui.Row().Key("nsb-" + x.label).Group().Style(pillSt).Label(x.label).Role(ui.RoleButton)
-				s.enter(pill, fmt.Sprintf("p:nsb:%d:%s", s.chipsRound, x.label), poseSugIn, to, stagger(curve(curveSpring, 420), 20*time.Millisecond, 38*time.Millisecond, i))
+				s.enter(pill, fmt.Sprintf("p:nsb:%d:%s", s.chipsRound, x.label), poseSugIn, style.Transform{}, stagger(curve(curveSpring, 420), 20*time.Millisecond, 38*time.Millisecond, i))
 				pill.Children(func() {
 					ico := iconSpark
 					if isOpen {
 						ico = s.appIcon(x.chip.ID)
 					}
-					ui.Icon(ico).Style(style.FontSize(12), style.TextColor(icoFg), style.GroupHover(style.TextColor(seed.OnPrimary)))
-					ui.Text(x.label).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.GroupHover(style.TextColor(seed.OnPrimary)), style.SingleLine(true))
+					ui.Icon(ico).Style(style.FontSize(12), style.TextColor(icoFg), style.GroupHover(style.TextColor(slate.Primary)))
+					ui.Text(x.label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(fg), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.SingleLine(true))
 				}).OnClick(func() {
 					s.pickSuggestion(x)
 				})
@@ -935,7 +902,8 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 		gap = 4
 	}
 	ui.Column().Key(key).Style(style.Gap(gap)).Children(func() {
-		hSt := style.Of(style.FontSize(10.5), style.FontWeight(700), style.LetterSpacing(0.63), style.TextColor(theme.Ink3), style.Padding(0, 0, 0, 4))
+		slate := theme.Seed(theme.SeedSlate)
+		hSt := style.Of(style.FontSize(10.5), style.FontWeight(600), style.LetterSpacing(0.55), style.TextColor(theme.Ink3), style.Padding(0, 0, 0, 4))
 		h := ui.Text(strings.ToUpper(head)).Key("sugs-h").Style(hSt)
 		if !typing {
 			s.enter(h, key+":h:"+head, poseFadeUp, style.Transform{}, curve(curveOut, 260))
@@ -943,36 +911,28 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 		for i, x := range list {
 			x := x
 			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
-			agentSeed := theme.Seed(theme.SeedIris)
-			appSeedKey := x.seed
-			if appSeedKey == "" {
-				appSeedKey = x.chip.ID
-			}
-			appSeed := theme.Seed(appSeedKey)
-			bg := theme.Paper2
-			border := style.Transparent
 			ui.Box().Key("sugslot-" + x.label).Children(func() {
-				padV, padR, padL, rad, icoSize, fontSize := float32(7), float32(10), float32(8), float32(15), float32(26), float32(13)
+				padV, padR, padL, rad, icoSize, fontSize := float32(7), float32(10), float32(8), float32(12), float32(24), float32(13)
 				if compact {
-					padV, padR, padL, rad, icoSize, fontSize = 5, 8, 6, 12, 22, 12
+					padV, padR, padL, rad, icoSize, fontSize = 5, 8, 6, 10, 22, 12
 				}
 				sel := i == s.chat.sel
 				rowSt := style.Of(
 					style.Gap(9), style.Padding(padV, padR, padV, padL), style.Radius(rad),
-					style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+					style.Background(theme.SurfaceLow),
 					style.Align(style.Center), style.Cursor(style.CursorPointer),
 				)
 				to := style.Transform{}
 				tagFg := theme.Ink2
 				if sel {
-					rowSt = style.Of(rowSt, style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.28)))
-					to = style.Transform{X: 3}
-					tagFg = agentSeed.Primary
+					rowSt = style.Of(rowSt, style.Background(theme.SecContainer))
+					to = style.Transform{X: 2}
+					tagFg = theme.OnSecContainer
 				}
 				rowSt = style.Of(
 					rowSt,
-					style.Hover(style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.28)), style.X(3)),
-					style.Pressed(style.Scale(0.97)),
+					style.Hover(style.Background(theme.SecContainer), style.X(2)),
+					style.Pressed(style.Scale(0.98)),
 				)
 				row := ui.Row().Key("sug" + x.label).Group().Style(rowSt).Label(x.label).Role(ui.RoleButton)
 				if !typing && !sel {
@@ -982,22 +942,29 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 				}
 				row.Children(func() {
 					ico := iconSpark
+					icoBg, icoFg := theme.SecContainer, slate.Primary
+					if sel {
+						icoBg = theme.SurfaceLowest
+					}
 					if isOpen {
 						ico = s.appIcon(x.chip.ID)
+						icoBg, icoFg = theme.SurfaceContainer, theme.Ink2
 					}
-					kit.CloverIcon("ico", appSeed, ico, icoSize)
+					ui.Box().Style(style.Width(icoSize), style.Height(icoSize), style.Radius(icoSize/2), style.Background(icoBg), style.NoShrink(true)).Children(func() {
+						ui.Icon(ico).Style(style.FontSize(12), style.TextColor(icoFg), style.Margin(style.AutoMargin))
+					})
 					ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 						if x.pre != "" {
-							ui.Text(x.pre).Style(style.FontSize(fontSize), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true))
+							ui.Text(x.pre).Style(style.FontSize(fontSize), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
 						}
 						if x.hit != "" {
-							ui.Text(x.hit).Style(style.FontSize(fontSize), style.FontWeight(800), style.TextColor(theme.Ink), style.Underline(true), style.DecorationColor(agentSeed.Primary), style.DecorationThickness(2), style.SingleLine(true))
+							ui.Text(x.hit).Style(style.FontSize(fontSize), style.FontWeight(600), style.TextColor(theme.Ink), style.Underline(true), style.DecorationColor(slate.Primary), style.DecorationThickness(1.5), style.SingleLine(true))
 						}
-						ui.Text(x.post).Style(style.FontSize(fontSize), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true), style.Shrink(1))
+						ui.Text(x.post).Style(style.FontSize(fontSize), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.Shrink(1))
 					})
 					if x.why != "" {
-						ui.Box().Key("why").Style(style.Padding(2, 8), style.Radius(999), style.Background(theme.Elevated)).Children(func() {
-							ui.Text(x.why).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(tagFg), style.GroupHover(style.TextColor(agentSeed.Primary)), style.SingleLine(true))
+						ui.Box().Key("why").Style(style.Padding(2, 8), style.Radius(999), style.Background(theme.SurfaceContainer)).Children(func() {
+							ui.Text(x.why).Style(style.FontSize(10), style.FontWeight(500), style.TextColor(tagFg), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.SingleLine(true))
 						})
 					}
 				}).OnClick(func() {
@@ -1009,19 +976,13 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 }
 
 // liteChipSugsView renders Option A idle Lite suggestions: right-aligned,
-// content-sized compact pill chips with soft ground shadows and zero noisy
-// metadata tags, minimizing desktop occlusion.
+// content-sized compact Quiet M3E pill chips with subtle Elev1 shadow.
 func (s *Shell) liteChipSugsView(key string, list []suggestion) {
-	agentSeed := theme.Seed(theme.SeedIris)
+	slate := theme.Seed(theme.SeedSlate)
 	ui.Row().Key(key).Style(style.Wrap(true), style.Justify(style.End), style.Gap(6), style.Origin(0.92, 1)).Children(func() {
 		for i, x := range list {
 			x := x
 			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
-			appSeedKey := x.seed
-			if appSeedKey == "" {
-				appSeedKey = x.chip.ID
-			}
-			appSeed := theme.Seed(appSeedKey)
 			slotKey := "lchip-" + x.label
 			if s.lite.run > 0 && s.lite.closing {
 				slotKey = fmt.Sprintf("lchip-%d-out-%s", s.lite.run, x.label)
@@ -1052,30 +1013,35 @@ func (s *Shell) liteChipSugsView(key string, list []suggestion) {
 				sel := !s.lite.closing && i == s.chat.sel
 				chipSt := style.Of(
 					style.Height(32), style.Padding(0, 11, 0, 7), style.Gap(6), style.Radius(999),
-					style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 					style.Align(style.Center), style.Cursor(style.CursorPointer),
-					style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.13)}),
+					style.Shadow(theme.Elev1),
 				)
 				if sel {
-					chipSt = style.Of(chipSt, style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.32)))
+					chipSt = style.Of(chipSt, style.Background(theme.SecContainer), style.BorderColor(slate.Primary.Alpha(0.32)))
 				}
 				if !s.lite.closing {
 					chipSt = style.Of(
 						chipSt,
-						style.Hover(style.Background(agentSeed.Container), style.BorderColor(agentSeed.Primary.Alpha(0.32)), style.Y(-1.5)),
+						style.Hover(style.Background(theme.SecContainer), style.BorderColor(slate.Primary.Alpha(0.32)), style.Y(-1)),
 						style.Pressed(style.Scale(0.96)),
 						ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
 					)
 				}
 				ui.Row().Key("sug" + x.label).Group().Style(chipSt).Label(x.label).Role(ui.RoleButton).Children(func() {
 					ico := iconSpark
+					icoBg, icoFg := theme.SecContainer, slate.Primary
+					if sel {
+						icoBg = theme.SurfaceLowest
+					}
 					if isOpen {
 						ico = s.appIcon(x.chip.ID)
+						icoBg, icoFg = theme.SurfaceContainer, theme.Ink2
 					}
-					ui.Box().Style(style.Width(19), style.Height(19), style.Radius(9.5), style.Background(appSeed.Container), style.NoShrink(true)).Children(func() {
-						ui.Icon(ico).Style(style.FontSize(10.5), style.TextColor(appSeed.Primary), style.Margin(style.AutoMargin))
+					ui.Box().Style(style.Width(19), style.Height(19), style.Radius(9.5), style.Background(icoBg), style.NoShrink(true)).Children(func() {
+						ui.Icon(ico).Style(style.FontSize(10.5), style.TextColor(icoFg), style.Margin(style.AutoMargin))
 					})
-					ui.Text(x.label).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(x.label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.SingleLine(true))
 				}).OnClick(func() {
 					if s.lite.closing {
 						return
@@ -1090,52 +1056,49 @@ func (s *Shell) liteChipSugsView(key string, list []suggestion) {
 	})
 }
 
-// liteTypingSugsView renders a single unified compact suggestion panel above
-// the Lite capsule while the user is actively typing.
+// liteTypingSugsView renders a single unified compact Quiet M3E popover above
+// the Lite capsule while the user is actively typing (§7.6: SurfaceContainer,
+// Radius 16, Elev2, zero border).
 func (s *Shell) liteTypingSugsView(key string, list []suggestion, ghost string) {
-	agentSeed := theme.Seed(theme.SeedIris)
+	slate := theme.Seed(theme.SeedSlate)
 	ui.Column().Key(key).Style(
-		style.Radius(16), style.Background(theme.Paper),
-		style.BorderWidth(1), style.BorderColor(theme.Line),
-		style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}),
+		style.Radius(16), style.Background(theme.SurfaceContainer),
+		style.Shadow(theme.Elev2),
 		style.Padding(5), style.Gap(2),
 	).Children(func() {
 		for i, x := range list {
 			x := x
 			isOpen := x.prompt == "" && x.chip.Kind == capability.Open
-			appSeedKey := x.seed
-			if appSeedKey == "" {
-				appSeedKey = x.chip.ID
-			}
-			appSeed := theme.Seed(appSeedKey)
 			sel := !s.lite.closing && i == s.chat.sel
 			rowSt := style.Of(
-				style.Gap(8), style.Padding(6, 9, 6, 7), style.Radius(11),
+				style.Gap(8), style.Padding(6, 9, 6, 7), style.Radius(10),
 				style.Background(style.Transparent),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
 			)
 			if sel {
-				rowSt = style.Of(rowSt, style.Background(agentSeed.Container))
+				rowSt = style.Of(rowSt, style.Background(theme.SecContainer))
 			}
 			if !s.lite.closing {
-				rowSt = style.Of(rowSt, style.Hover(style.Background(agentSeed.Container)), style.Pressed(style.Scale(0.98)))
+				rowSt = style.Of(rowSt, style.Hover(style.Background(theme.SurfaceHigh)), style.Pressed(style.Scale(0.98)))
 			}
 			ui.Row().Key("sug" + x.label).Group().Style(rowSt).Label(x.label).Role(ui.RoleButton).Children(func() {
 				ico := iconSpark
+				icoBg, icoFg := theme.SurfaceLowest, slate.Primary
 				if isOpen {
 					ico = s.appIcon(x.chip.ID)
+					icoBg, icoFg = theme.SurfaceLowest, theme.Ink2
 				}
-				ui.Box().Style(style.Width(20), style.Height(20), style.Radius(6), style.Background(appSeed.Container), style.NoShrink(true)).Children(func() {
-					ui.Icon(ico).Style(style.FontSize(11), style.TextColor(appSeed.Primary), style.Margin(style.AutoMargin))
+				ui.Box().Style(style.Width(20), style.Height(20), style.Radius(6), style.Background(icoBg), style.NoShrink(true)).Children(func() {
+					ui.Icon(ico).Style(style.FontSize(11), style.TextColor(icoFg), style.Margin(style.AutoMargin))
 				})
 				ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
 					if x.pre != "" {
-						ui.Text(x.pre).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(x.pre).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
 					}
 					if x.hit != "" {
-						ui.Text(x.hit).Style(style.FontSize(12.5), style.FontWeight(800), style.TextColor(theme.Ink), style.Underline(true), style.DecorationColor(agentSeed.Primary), style.DecorationThickness(2), style.SingleLine(true))
+						ui.Text(x.hit).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Underline(true), style.DecorationColor(slate.Primary), style.DecorationThickness(1.5), style.SingleLine(true))
 					}
-					ui.Text(x.post).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true), style.Shrink(1))
+					ui.Text(x.post).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.Shrink(1))
 				})
 				if i == 0 && ghost != "" {
 					tabKey()
@@ -1184,11 +1147,11 @@ func ghostOver(draft, ghost string, size float32, left float32) {
 		if draft != "" {
 			ui.Text(draft).Style(style.FontSize(size), style.TextColor(style.Transparent), style.NoWrap(true))
 		}
-		ui.Text(ghost).Style(style.FontSize(size), style.TextColor(style.Hex("#A09AAA")), style.NoWrap(true))
+		ui.Text(ghost).Style(style.FontSize(size), style.TextColor(theme.Ink3), style.NoWrap(true))
 	})
 }
 
 // tabKey is the small "Tab" key next to a ghost completion.
 func tabKey() {
-	ui.Text("Tab").Key("tabk").Style(style.Font(mono), style.FontSize(10), style.FontWeight(700), style.Background(theme.Paper2), style.Radius(5), style.Padding(1, 5), style.TextColor(theme.Ink2))
+	ui.Text("Tab").Key("tabk").Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.Background(theme.SurfaceContainer), style.Radius(5), style.Padding(1, 5), style.TextColor(theme.Ink2))
 }

@@ -53,7 +53,7 @@ func (f *fragment) calendarView() {
 					style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(addLbl).Children(func() {
-					ui.Text(addLbl).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+					ui.Text(addLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					if adding {
 						f.fields["add_ev"] = ""
@@ -122,7 +122,7 @@ func (f *fragment) calendarGanttView() {
 					style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(addLbl).Children(func() {
-					ui.Text(addLbl).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+					ui.Text(addLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					if adding {
 						f.fields["add_ev"] = ""
@@ -271,7 +271,7 @@ func (f *fragment) calendarMonthGrid(now time.Time, seed theme.SeedPalette) {
 				s.invalidate()
 			})
 			ui.Box().Style(style.Grow(1)).Children(func() {
-				ui.Text(monthTitle).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+				ui.Text(monthTitle).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
 			})
 			mini("cal-today-btn", s.tr("今天", "Today")).OnClick(func() {
 				f.fields["cal_ym"] = now.Format("2006-01")
@@ -302,7 +302,7 @@ func (f *fragment) calendarMonthGrid(now time.Time, seed theme.SeedPalette) {
 					col = theme.Ink3.Alpha(0.7)
 				}
 				ui.Box().Style(style.Grow(1), style.Height(18)).Children(func() {
-					ui.Text(wl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(col), style.Margin(style.AutoMargin))
+					ui.Text(wl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(col), style.Margin(style.AutoMargin))
 				})
 			}
 		})
@@ -328,11 +328,11 @@ func (f *fragment) calendarMonthGrid(now time.Time, seed theme.SeedPalette) {
 					if isSel {
 						cellBg = seed.Primary
 						txtCol = seed.OnPrimary
-						fw = style.FontWeight(800)
+						fw = style.FontWeight(600)
 					} else if isToday {
 						cellBg = seed.Container
 						txtCol = seed.Primary
-						fw = style.FontWeight(800)
+						fw = style.FontWeight(600)
 					}
 
 					cellSt := style.Of(
@@ -571,7 +571,7 @@ func (f *fragment) calendarLinkedAgenda(now time.Time, seed theme.SeedPalette) {
 				s.invalidate()
 			})
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-				tSt := style.Of(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+				tSt := style.Of(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 				if td.Done {
 					tSt = style.Of(tSt, style.TextColor(theme.Ink3), style.Strikethrough(true))
 				}
@@ -589,7 +589,7 @@ func (f *fragment) calendarLinkedAgenda(now time.Time, seed theme.SeedPalette) {
 		).Children(func() {
 			ui.Icon(lucide.Bell()).Style(style.FontSize(13), style.TextColor(ochre.Primary), style.NoShrink(true))
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-				ui.Text(rm.Text).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+				ui.Text(rm.Text).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 				ui.Text(fmt.Sprintf(s.tr("提醒 · %s", "Alert · %s"), rm.At.Format("15:04"))).Style(style.FontSize(10), style.TextColor(ochre.Primary))
 			})
 		})
@@ -606,7 +606,7 @@ func (f *fragment) renderCalendarEventCard(ev apps.CalendarEvent, now time.Time)
 		ui.Row().Key("ag-ev-hdr-"+ev.ID).Style(style.Gap(8), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(ev.Title).Children(func() {
 			ui.Box().Style(style.Width(4), style.Height(28), style.Radius(2), style.Background(evSeed.Primary), style.NoShrink(true))
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(ev.Title).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink), style.SingleLine(true))
+				ui.Text(ev.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 				timeStr := fmt.Sprintf("%s → %s", ev.StartAt.Format("01-02 15:04"), ev.EndAt.Format("15:04"))
 				if ev.AllDay || ev.EndAt.Sub(ev.StartAt) >= 20*time.Hour {
 					timeStr = fmt.Sprintf("%s → %s", ev.StartAt.Format("01-02"), ev.EndAt.Format("01-02"))
@@ -733,7 +733,7 @@ func (f *fragment) calendarGanttBody() {
 					style.Padding(3, 8), style.Radius(999), style.Background(bg),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(z.lbl).Children(func() {
-					ui.Text(z.lbl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(fg), style.SingleLine(true))
+					ui.Text(z.lbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 				}).OnClick(func() {
 					f.fields["gantt_zoom"] = z.val
 					s.invalidate()
@@ -751,7 +751,7 @@ func (f *fragment) calendarGanttBody() {
 				}
 				ui.Box().Key("gp-all").Style(style.Padding(2, 8), style.Radius(999), style.Background(abg), style.Cursor(style.CursorPointer)).
 					Role(ui.RoleButton).Label("All projects").Children(func() {
-					ui.Text(s.tr("全部项目", "All")).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(afg), style.SingleLine(true))
+					ui.Text(s.tr("全部项目", "All")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(afg), style.SingleLine(true))
 				}).OnClick(func() {
 					f.fields["gantt_proj"] = ""
 					s.invalidate()
@@ -764,7 +764,7 @@ func (f *fragment) calendarGanttBody() {
 					}
 					ui.Box().Key("gp-"+pid).Style(style.Padding(2, 8), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer)).
 						Role(ui.RoleButton).Label(pid).Children(func() {
-						ui.Text("#"+pid).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+						ui.Text("#"+pid).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						f.fields["gantt_proj"] = pid
 						s.invalidate()
@@ -782,13 +782,13 @@ func (f *fragment) calendarGanttBody() {
 			style.Padding(6, 8), style.Radius(10), style.Background(theme.Paper2),
 			style.Gap(8), style.Align(style.Center),
 		).Children(func() {
-			ui.Text(s.tr("事项 / 项目", "Item / Project")).Style(style.Width(float32(labelW)), style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink3), style.NoShrink(true))
+			ui.Text(s.tr("事项 / 项目", "Item / Project")).Style(style.Width(float32(labelW)), style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3), style.NoShrink(true))
 			ui.Box().Style(style.Width(float32(trackW)), style.Height(18), style.NoShrink(true)).Children(func() {
 				if todayFrac >= 0 && todayFrac <= 0.92 {
 					lx := clampFloat(todayFrac*trackW-10, 0, trackW-28)
 					ui.Text(s.tr("今天", "Today")).Style(
 						style.Position(style.Absolute), style.Left(float32(lx)), style.Top(2),
-						style.FontSize(10), style.FontWeight(800), style.TextColor(seed.Primary), style.SingleLine(true),
+						style.FontSize(10), style.FontWeight(600), style.TextColor(seed.Primary), style.SingleLine(true),
 					)
 				}
 				step := float64(days) / float64(tickCount)
@@ -854,7 +854,7 @@ func (f *fragment) calendarGanttBody() {
 					ui.Column().Style(style.Width(float32(labelW)), style.MinWidth(0), style.Gap(1), style.NoShrink(true)).Children(func() {
 						ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
 							ui.Text(kindGlyph).Style(style.FontSize(9), style.TextColor(itSeed.Primary), style.NoShrink(true))
-							titleSt := style.Of(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1))
+							titleSt := style.Of(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1))
 							if it.Done {
 								titleSt = style.Of(titleSt, style.TextColor(theme.Ink3), style.Strikethrough(true))
 							}

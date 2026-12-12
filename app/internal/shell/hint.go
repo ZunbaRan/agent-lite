@@ -83,11 +83,11 @@ func (s *Shell) hintView() {
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
 		ui.Dynamic(func() {
 			_ = s.revSig().Get()
-			pill := ui.Row().Key("hint").Style(style.AlignSelf(style.Center), style.Margin(hintPad), style.Gap(10), style.Align(style.Center), style.Padding(10, 18, 10, 12), style.Radius(999), style.Background(theme.Paper), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(0, 0, 0, 0.45)})).Role(ui.RoleStatus)
+			pill := ui.Row().Key("hint").Style(style.AlignSelf(style.Center), style.Margin(hintPad), style.Gap(10), style.Align(style.Center), style.Padding(10, 18, 10, 12), style.Radius(999), style.Background(theme.InvBg), style.Shadow(theme.Elev3)).Role(ui.RoleStatus)
 			s.enter(pill, "h:"+s.hint.text+string(rune('0'+s.hint.n%10)), poseDealIn, style.Transform{}, curve(curveSpring, 600))
 			pill.Children(func() {
 				theme.Mark(5, false, c.Now())
-				ui.Text(s.hint.text).Style(style.FontSize(12.5), style.FontWeight(600), style.NoWrap(true))
+				ui.Text(s.hint.text).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.InvFg), style.NoWrap(true))
 			})
 			sz := pill.Size()
 			ui.Effect(func() {

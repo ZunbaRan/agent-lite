@@ -97,7 +97,7 @@ func (f *fragment) workspaceSessionsTab() {
 			})
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("主工作区", "Main Workspace")).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(s.tr("主工作区", "Main Workspace")).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					badgeText := s.tr("默认主聊", "Main")
 					badgeBg := theme.Elevated.Alpha(0.85)
 					badgeFg := seed.Primary
@@ -107,7 +107,7 @@ func (f *fragment) workspaceSessionsTab() {
 						badgeFg = seed.OnPrimary
 					}
 					ui.Box().Style(style.Padding(2, 7), style.Radius(999), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
-						ui.Text(badgeText).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(badgeFg), style.SingleLine(true))
+						ui.Text(badgeText).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(badgeFg), style.SingleLine(true))
 					})
 				})
 				ui.Text(s.tr("永续连续对话 · L0/L1/L2 分层上下文", "Continuous thread · L0/L1/L2 context")).
@@ -132,7 +132,7 @@ func (f *fragment) workspaceSessionsTab() {
 				style.Hover(style.Background(theme.Paper2)),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label(s.tr("看记忆", "Memory")).Children(func() {
-				ui.Text(s.tr("记忆 →", "Memory →")).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+				ui.Text(s.tr("记忆 →", "Memory →")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.Primary), style.SingleLine(true))
 			}).OnClick(func() {
 				f.filter = 1
 				s.invalidate()
@@ -161,7 +161,7 @@ func (f *fragment) workspaceSessionsTab() {
 				style.Hover(style.Background(theme.Ink.Alpha(0.1))),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label(s.tr("新建项目目录", "New project")).Children(func() {
-				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 			}).OnClick(func() {
 				if addingPrj {
 					f.fields["add_project_space"] = ""
@@ -224,7 +224,7 @@ func (f *fragment) workspaceSessionsTab() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(seed.Primary), style.NoShrink(true))
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-							ui.Text(p.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+							ui.Text(p.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 							sub := fmt.Sprintf(s.tr("原件 %d · Wiki %d 页", "%d sources · %d wiki"), p.SourceCount, p.WikiPages)
 							if p.ExternalMounts > 0 {
 								sub += fmt.Sprintf(s.tr(" · 外部目录 %d", " · %d ext"), p.ExternalMounts)
@@ -244,7 +244,7 @@ func (f *fragment) workspaceSessionsTab() {
 							style.Padding(3, 8), style.Radius(999), style.Background(mountBg),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						).Role(ui.RoleButton).Label(mountLbl + " " + p.Title).Children(func() {
-							ui.Text(mountLbl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(mountFg), style.SingleLine(true))
+							ui.Text(mountLbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(mountFg), style.SingleLine(true))
 						}).OnClick(func() {
 							if mounted {
 								_ = s.UnmountProject(s.sess.activeID, p.ID)
@@ -259,7 +259,7 @@ func (f *fragment) workspaceSessionsTab() {
 							style.Hover(style.Background(seed.Container)),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						).Role(ui.RoleButton).Label(s.tr("开旁聊："+p.Title, "Side chat: "+p.Title)).Children(func() {
-							ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+							ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.Primary), style.SingleLine(true))
 						}).OnClick(func() {
 							s.startSideChat(p.Title, p.ID)
 						})
@@ -269,12 +269,12 @@ func (f *fragment) workspaceSessionsTab() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						ui.Box().Style(style.Grow(1))
 						if confirmingPurge {
-							ui.Text(s.tr("彻底清除目录与索引？", "Purge files & index?")).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(theme.ErrFg), style.SingleLine(true))
+							ui.Text(s.tr("彻底清除目录与索引？", "Purge files & index?")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
 							ui.Box().Key("ws-prj-purge-yes-"+p.ID).Style(
 								style.Padding(2, 7), style.Radius(999), style.Background(roseSeed.Primary),
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).Label(s.tr("确认清除", "Confirm purge")).Children(func() {
-								ui.Text(s.tr("确认遗忘", "Purge")).Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(roseSeed.OnPrimary), style.SingleLine(true))
+								ui.Text(s.tr("确认遗忘", "Purge")).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(roseSeed.OnPrimary), style.SingleLine(true))
 							}).OnClick(func() {
 								f.fields["confirm_purge_prj"] = ""
 								if s.mem != nil {
@@ -345,7 +345,7 @@ func (f *fragment) workspaceSessionsTab() {
 				style.Hover(style.Background(theme.Ink.Alpha(0.1))),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label(s.tr("新建事项", "New event")).Children(func() {
-				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 			}).OnClick(func() {
 				if addingEv {
 					f.fields["add_proj"] = ""
@@ -402,7 +402,7 @@ func (f *fragment) workspaceSessionsTab() {
 					ui.Row().Key("ws-ev-open-"+item.Name).Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(item.Title).Children(func() {
 						ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(seed.Primary), style.NoShrink(true))
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-							ui.Text(item.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+							ui.Text(item.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 							if item.Preview != "" {
 								ui.Text(item.Preview).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 							}
@@ -417,7 +417,7 @@ func (f *fragment) workspaceSessionsTab() {
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					).Role(ui.RoleButton).Label(s.tr("开旁聊："+item.Title, "Side chat: "+item.Title)).
 						Tooltip(s.tr("绑定此事项开启旁聊", "Start a side chat bound to this event")).Children(func() {
-						ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.Primary), style.SingleLine(true))
+						ui.Text(s.tr("+ 旁聊", "+ Chat")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.Primary), style.SingleLine(true))
 					}).OnClick(func() {
 						s.startSideChat(item.Title, item.Name)
 					})
@@ -435,7 +435,7 @@ func (f *fragment) workspaceSessionsTab() {
 				style.Hover(style.Background(theme.Ink.Alpha(0.85))),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label(s.tr("新建旁聊", "New Side Chat")).Children(func() {
-				ui.Text(s.tr("+ 新建旁聊", "+ Side Chat")).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.White), style.SingleLine(true))
+				ui.Text(s.tr("+ 新建旁聊", "+ Side Chat")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White), style.SingleLine(true))
 			}).OnClick(func() {
 				s.startSideChat("", "")
 			})
@@ -480,7 +480,7 @@ func (f *fragment) workspaceSessionsTab() {
 								dotCol = theme.Seed(theme.SeedTeal).Primary
 							}
 							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(dotCol), style.NoShrink(true))
-							ui.Text(r.Title).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							ui.Text(r.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 						})
 						// Line 2: human Event badge (not raw slug) + relative time + preview
 						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 0, 0, 14)).Children(func() {
@@ -493,7 +493,7 @@ func (f *fragment) workspaceSessionsTab() {
 									evLbl = string(rs[:12]) + "…"
 								}
 								ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(theme.Elevated.Alpha(0.85)), style.NoShrink(true)).Children(func() {
-									ui.Text(evLbl).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(theme.Ink2), style.SingleLine(true))
+									ui.Text(evLbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 								})
 							}
 							if r.Preview != "" {
@@ -597,13 +597,13 @@ func (f *fragment) workspaceMemoryTab() {
 		edCol.Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Box().Key("ws-mem-back").Style(style.Padding(4, 9), style.Radius(999), style.Background(theme.Paper2), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).Label(s.tr("返回", "Back")).Children(func() {
-					ui.Text(s.tr("← 返回", "← Back")).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+					ui.Text(s.tr("← 返回", "← Back")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 				}).OnClick(func() {
 					f.clearMemoryEditorLock(s)
 					f.selected = ""
 					s.invalidate()
 				})
-				ui.Text(title).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+				ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 			})
 
 			// For Events, offer 1-click switch between L1 OVERVIEW.md and L2 notes.md!
@@ -670,7 +670,7 @@ func (f *fragment) workspaceMemoryTab() {
 					style.Hover(style.Background(theme.Ink.Alpha(0.1))),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("在访达打开", "Reveal in Finder")).Children(func() {
-					ui.Text(s.tr("访达打开 ↗", "Finder ↗")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(theme.Ink2), style.SingleLine(true))
+					ui.Text(s.tr("访达打开 ↗", "Finder ↗")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 				}).OnClick(func() {
 					root := sum.Root
 					go func() { _ = exec.Command("open", root).Run() }()
@@ -688,7 +688,7 @@ func (f *fragment) workspaceMemoryTab() {
 			).Role(ui.RoleButton).Label(label).Children(func() {
 				ui.Icon(icon).Style(style.FontSize(14), style.TextColor(theme.Seed(theme.SeedIris).Primary), style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					if sub != "" {
 						ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 					}

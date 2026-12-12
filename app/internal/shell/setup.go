@@ -29,7 +29,7 @@ func (s *Shell) setupCard(m *message) {
 				ui.Text("Agent Lite runs on the DeepSeek API. Paste your key to start.").Style(style.LineHeight(1.45))
 				keySig := s.strSig("chat:keyInput", &s.chat.keyInput)
 				ui.Column().Style(style.Gap(5)).Children(func() {
-					ui.Text("API key").Style(style.FontSize(12), style.FontWeight(700))
+					ui.Text("API key").Style(style.FontSize(12), style.FontWeight(600))
 					ui.Row().Style(style.Gap(6)).Children(func() {
 						s.bindInput("chat:keyInput", &s.chat.keyInput, nil).
 							Password(true).Placeholder("sk-…").OnSubmit(s.saveKey).

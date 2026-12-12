@@ -166,7 +166,7 @@ func (f *fragment) catalog() {
 		kit.CloverIcon("cat-ico", iris, iconSpark, 28)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(s.tr(fmt.Sprintf("%d 项能力 · %d 个桌面应用", totalCaps, totalApps), fmt.Sprintf("%d abilities · %d desktop apps", totalCaps, totalApps))).
-				Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(800), style.TextColor(iris.OnContainer), style.SingleLine(true))
+				Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(iris.OnContainer), style.SingleLine(true))
 			ui.Text(s.tr("点击任意项立即打开，或在对话里定制专属小应用", "Click any item to launch, or ask in chat to build your own mini-app")).
 				Style(style.FontSize(11), style.TextColor(iris.OnContainer), style.Opacity(0.82), style.SingleLine(true))
 		})
@@ -247,7 +247,7 @@ func (f *fragment) catalog() {
 						ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(gSeed.Primary))
 						lab(g.name)
 						ui.Spacer()
-						ui.Text(fmt.Sprint(len(caps))).Style(style.Font(mono), style.FontSize(10), style.FontWeight(700), style.TextColor(theme.Ink3))
+						ui.Text(fmt.Sprint(len(caps))).Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink3))
 					})
 					for _, cp := range caps {
 						cp := cp
@@ -268,13 +268,13 @@ func (f *fragment) catalog() {
 							}
 							kit.CloverIcon("ico", gSeed, icon, 26)
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-								ui.Text(dispLabel).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+								ui.Text(dispLabel).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 								if strings.TrimSpace(dispDesc) != "" {
 									ui.Text(dispDesc).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 								}
 							})
 							ui.Box().Key("tag").Style(style.Padding(2, 8), style.Radius(999), style.Background(badgeBg)).Children(func() {
-								ui.Text(kind).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(badgeFg), style.NoWrap(true))
+								ui.Text(kind).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(badgeFg), style.NoWrap(true))
 							})
 						}).OnClick(func() {
 							if cp.Kind == capability.Open && cp.Fragment != "" {
@@ -430,7 +430,7 @@ func (f *fragment) todoRow(td apps.Todo, i int, now time.Time) {
 			}
 			metaSt := style.Of(style.FontSize(11), style.TextColor(theme.Ink3))
 			if od {
-				metaSt = style.Of(metaSt, style.TextColor(theme.TomatoD), style.FontWeight(700))
+				metaSt = style.Of(metaSt, style.TextColor(theme.TomatoD), style.FontWeight(600))
 			}
 			ui.Text(meta).Style(metaSt)
 		}).OnClick(func() {
@@ -492,7 +492,7 @@ func (f *fragment) notes() {
 					fx := f.rowFxStyle(r, n.ID)
 					f.s.enter(r, "f:"+f.inst+":row:"+n.ID, poseDealIn, style.Transform{}, stagger(curve(curveSpring, 500), 0, 40*time.Millisecond, min(i, 5)))
 					r.Children(func() {
-						ui.Text(n.Title()).Style(style.FontWeight(700), style.SingleLine(true))
+						ui.Text(n.Title()).Style(style.FontWeight(600), style.SingleLine(true))
 						ui.Row().Style(style.Align(style.Center)).Children(func() {
 							rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(n.Text), n.Title()))
 							ui.Text(s.localizeDayLabel(apps.DayLabel(n.Created, false, now))+" · "+strings.Join(strings.Fields(rest), " ")).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true), style.Shrink(1))
@@ -589,7 +589,7 @@ func (f *fragment) reminders() {
 					if due {
 						k := ui.Loop(1400*time.Millisecond, ui.Linear)
 						ui.Text(s.tr("已到点", "Due now")).Key("due").Style(
-							style.FontSize(10.5), style.FontWeight(800), style.TextColor(theme.White),
+							style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White),
 							style.Background(theme.Blue), style.Radius(999), style.Padding(2, 8),
 							style.Origin(0.5, 0.5),
 							ui.LivePose(func() style.Transform {
@@ -690,7 +690,7 @@ func (f *fragment) timers() {
 				st = style.Of(st, style.Radius(10), style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)))
 			}
 			ui.Box().Key(q.key).Style(st).Role(ui.RoleButton).Label(q.label).Children(func() {
-				ui.Text(q.label).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
+				ui.Text(q.label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
 			}).OnClick(func() {
 				if tm, err := s.data.Timers.Start(q.d, "", q.kind); err == nil {
 					s.action(f, "timer:item:started", fmt.Sprintf("user started a %s %s", apps.FormatClock(tm.Length), tm.Kind))
@@ -722,11 +722,11 @@ func (f *fragment) timers() {
 				ui.Column().Key("idle-hero").Style(style.Padding(12), style.Gap(10), style.Radius(18), style.Background(theme.Paper2)).Children(func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
-							ui.Text("25:00").Style(style.Font(theme.Display), style.FontSize(34), style.FontWeight(800), style.LetterSpacing(-1), style.FontFeatures("tnum"))
+							ui.Text("25:00").Style(style.Font(theme.Display), style.FontSize(34), style.FontWeight(600), style.LetterSpacing(-1), style.FontFeatures("tnum"))
 							fine(s.tr("点击右侧按钮开启一轮专注", "Tap cookie to start a focus session"))
 						})
 						kit.CookieHero("start-cookie", seed, 62, s.tr("开始专注", "Start Focus"), false, now, func() {
-							ui.Text("▶").Style(style.FontSize(18), style.FontWeight(800), style.TextColor(seed.OnPrimary))
+							ui.Text("▶").Style(style.FontSize(18), style.FontWeight(600), style.TextColor(seed.OnPrimary))
 						}).OnClick(func() {
 							if tm, err := s.data.Timers.Start(apps.DefaultFocus, s.tr("专注", "Focus"), apps.KindFocus); err == nil {
 								s.action(f, "timer:item:started", fmt.Sprintf("user started a %s %s", apps.FormatClock(tm.Length), tm.Kind))
@@ -761,12 +761,12 @@ func (f *fragment) timers() {
 										}
 									}
 								}
-								ui.Text(title).Style(style.FontWeight(750), style.SingleLine(true))
+								ui.Text(title).Style(style.FontWeight(600), style.SingleLine(true))
 								if !strings.EqualFold(title, kindLbl) {
 									kit.SeedPill(kindLbl, seed)
 								}
 							})
-							clockSt := style.Of(style.Font(theme.Display), style.FontSize(34), style.FontWeight(800), style.LetterSpacing(-1), style.FontFeatures("tnum"))
+							clockSt := style.Of(style.Font(theme.Display), style.FontSize(34), style.FontWeight(600), style.LetterSpacing(-1), style.FontFeatures("tnum"))
 							if tm.Paused {
 								clockSt = style.Of(clockSt, style.TextColor(theme.Ink3))
 							}
@@ -780,7 +780,7 @@ func (f *fragment) timers() {
 							glyph = "▶"
 						}
 						kit.CookieHero("p"+tm.ID, seed, 60, lbl, !tm.Paused, now, func() {
-							ui.Text(glyph).Style(style.FontSize(14), style.FontWeight(800), style.TextColor(seed.OnPrimary))
+							ui.Text(glyph).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(seed.OnPrimary))
 						}).OnClick(func() {
 							s.data.Timers.Pause(tm.ID, !tm.Paused)
 						})
@@ -944,11 +944,11 @@ func (f *fragment) clips() {
 									s.invalidate()
 								})
 							} else {
-								ui.Text("▣").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink3), style.Width(14))
+								ui.Text("▣").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink3), style.Width(14))
 							}
 						} else {
 							glyph := map[apps.ClipKind]string{apps.ClipText: "¶", apps.ClipLink: "↗", apps.ClipImage: "▣", apps.ClipFile: "▤"}[cl.Kind]
-							ui.Text(glyph).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink3), style.Width(14))
+							ui.Text(glyph).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink3), style.Width(14))
 						}
 						ui.Column().Key("cp-"+cl.ID).Style(style.Grow(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).
 							Tooltip(s.tr("点击复制（图片点缩略图可放大预览）", "Click to copy (click thumbnail to preview)")).
@@ -1123,7 +1123,7 @@ func (f *fragment) snippets() {
 					r.Children(func() {
 						ui.Column().Key("sn-cp-"+sn.ID).Style(style.Grow(1), style.MinWidth(0), style.Gap(1), style.Cursor(style.CursorPointer)).
 							Tooltip(s.tr("点击复制或打开填写卡", "Click to copy or fill")).Label(sn.Title).Role(ui.RoleButton).Children(func() {
-							ui.Text(sn.Title).Style(style.FontWeight(700), style.SingleLine(true))
+							ui.Text(sn.Title).Style(style.FontWeight(600), style.SingleLine(true))
 							ui.Text(apps.Shorten(strings.Join(strings.Fields(sn.Text), " "), 60)).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true))
 						}).OnClick(func() {
 							if flds := sn.Fields(); len(flds) > 0 {
@@ -1215,11 +1215,11 @@ func (f *fragment) today() {
 	// V6 Fig 2-inspired Today Hero row: date + status pill + 12-lobe completion Cookie.
 	ui.Row().Key("today-hero").Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
-			ui.Text(now.Format("Monday, Jan 2")).Style(style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(800), style.LetterSpacing(-0.32))
+			ui.Text(now.Format("Monday, Jan 2")).Style(style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600), style.LetterSpacing(-0.32))
 			statusPill(fmt.Sprintf("%d open · %d upcoming", openN, len(b.Reminders)), theme.OkBg, theme.OkFg).Style(style.AlignSelf(style.Start))
 		})
 		kit.CookieHero("today-cookie", tealSeed, 52, "Daily completion", false, now, func() {
-			ui.Textf("%d%%", pct).Style(style.Font(theme.Display), style.FontSize(12.5), style.FontWeight(800), style.TextColor(tealSeed.OnPrimary), style.FontFeatures("tnum"))
+			ui.Textf("%d%%", pct).Style(style.Font(theme.Display), style.FontSize(12.5), style.FontWeight(600), style.TextColor(tealSeed.OnPrimary), style.FontFeatures("tnum"))
 		})
 	})
 	// Two Fig 2-style SparklineKPI tiles (Teal Seed).

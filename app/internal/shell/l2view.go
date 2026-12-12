@@ -141,7 +141,7 @@ func (f *fragment) l2PluginView(p plugin.Plugin) bool {
 					}
 					title := firstNonEmptyField(rec.Data, col)
 					kit.SurfaceCard().Key(rec.ID).Children(func() {
-						ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(650), style.SingleLine(true))
+						ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true))
 					})
 				}
 			})
@@ -289,7 +289,7 @@ func (f *fragment) l2PluginView(p plugin.Plugin) bool {
 					}
 					body := ui.Column().Key("b"+rec.ID).Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Label(title).Role(ui.RoleButton)
 					body.Children(func() {
-						ui.Text(title).Style(style.FontSize(12.8), style.FontWeight(650), style.SingleLine(true))
+						ui.Text(title).Style(style.FontSize(12.8), style.FontWeight(600), style.SingleLine(true))
 						if badge != "" || sub != "" {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 								if badge != "" {
@@ -304,7 +304,7 @@ func (f *fragment) l2PluginView(p plugin.Plugin) bool {
 						s.openL2Sidecar(f, p, vw, rec)
 					})
 					if valTxt != "" {
-						ui.Text(valTxt).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(800), style.FontFeatures("tnum"), style.SingleLine(true))
+						ui.Text(valTxt).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true))
 					}
 				})
 			}

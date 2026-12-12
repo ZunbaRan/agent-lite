@@ -396,14 +396,14 @@ func (s *Shell) sidecarView() {
 				if s.side.onLeft {
 					from = style.Transform{X: 20, Scale: 0.95}
 				}
-				box := ui.Column().Key("scard").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(22), style.Background(theme.Paper), style.Overflow(style.Clip), style.BorderWidth(1.5), style.BorderColor(seed.Primary.Alpha(0.38)), style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 14, Spread: -4, Color: style.RGBA(0, 0, 0, 0.16)}))
+				box := ui.Column().Key("scard").Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(22), style.Background(theme.SurfaceLowest), style.Overflow(style.Clip), style.BorderWidth(1), style.BorderColor(theme.Outline), style.Shadow(theme.Elev3))
 				s.enter(box, fmt.Sprintf("sc:%d", s.side.run), from, style.Transform{}, curve(curveSpring, 420))
 				box.Children(func() {
 					// V6 M3 Expressive pure-paper sidecar header (zero organic wash):
 					// inherits the master App's Seed via its 4-leaf Clover badge.
 					ui.Row().Key("sh").Style(style.Padding(10, 12), style.Gap(8), style.Align(style.Center), style.Background(style.Transparent)).DragWindow().Children(func() {
 						kit.CloverGlyph("sclover", seed, s.side.master.glyph(), 28)
-						ui.Text(s.side.master.title()+" › Detail").Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						ui.Text(s.side.master.title()+" › Detail").Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 						mini("tear", "Tear off").OnClick(func() {
 							s.tearOffSidecar()
 						})
@@ -500,7 +500,7 @@ func (s *Shell) sidecarNoteBody() {
 		return
 	}
 	now := s.data.Now()
-	ui.Text(n.Title()).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.3))
+	ui.Text(n.Title()).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(600), style.LetterSpacing(-0.3))
 	fine(apps.DayLabel(n.Created, true, now))
 	bodySig := s.strSig("side:body", &s.side.draftBody)
 	field(s.bindArea("side:body", &s.side.draftBody, nil).Placeholder("Note text…").Key("nb").Label("Note body")).Style(style.Grow(1))
@@ -616,7 +616,7 @@ func (s *Shell) sidecarReminderBody() {
 		return
 	}
 	now := s.data.Now()
-	ui.Text(r.Text).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.3))
+	ui.Text(r.Text).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(600), style.LetterSpacing(-0.3))
 	statusPill(apps.DayLabel(r.At, true, now), theme.RunBg, theme.RunFg).Style(style.AlignSelf(style.Start))
 	lab("Snooze")
 	ui.Row().Style(style.Gap(6)).Children(func() {
@@ -651,7 +651,7 @@ func (s *Shell) sidecarSnippetEditBody() {
 	if !isNew {
 		label = s.tr("编辑常用片段", "Edit snippet")
 	}
-	ui.Text(label).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800))
+	ui.Text(label).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(600))
 	titleSig := s.strSig("side:title", &s.side.draftTitle)
 	bodySig := s.strSig("side:body", &s.side.draftBody)
 	field(s.bindInput("side:title", &s.side.draftTitle, nil).Placeholder(s.tr("标题，例如：收货地址", "Title, as Home address")).Key("snt").Label("Title"))
@@ -685,7 +685,7 @@ func (s *Shell) sidecarSnippetFillBody() {
 	if s.side.fillFields == nil {
 		s.side.fillFields = map[string]string{}
 	}
-	ui.Text(sn.Title).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(800))
+	ui.Text(sn.Title).Style(style.Font(theme.Display), style.FontSize(16), style.FontWeight(600))
 	fields := sn.Fields()
 	fieldSigs := make([]*ui.Signal[string], len(fields))
 	for i, name := range fields {
@@ -744,7 +744,7 @@ func (s *Shell) sidecarSkillBody() {
 		title = cur.Name
 	}
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Text(title).Style(style.Font(theme.Display), style.FontSize(15), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
+		ui.Text(title).Style(style.Font(theme.Display), style.FontSize(15), style.FontWeight(600), style.Grow(1), style.SingleLine(true))
 		if cur != nil && !cur.Builtin {
 			iconButton("delsk", "Delete skill", "✕").OnClick(func() {
 				if err := s.skStore.Delete(cur.ID); err != nil {
@@ -810,7 +810,7 @@ func (s *Shell) sidecarCalendarEventBody() {
 	}
 	now := s.data.Now()
 	seed := theme.Seed(ev.Seed)
-	ui.Text(ev.Title).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(800), style.LetterSpacing(-0.3))
+	ui.Text(ev.Title).Style(style.Font(theme.Display), style.FontSize(17), style.FontWeight(600), style.LetterSpacing(-0.3))
 	timeStr := fmt.Sprintf("%s → %s", ev.StartAt.Format("2006-01-02 15:04"), ev.EndAt.Format("15:04"))
 	if ev.AllDay || ev.EndAt.Sub(ev.StartAt) >= 20*time.Hour {
 		timeStr = fmt.Sprintf("%s → %s", ev.StartAt.Format("2006-01-02"), ev.EndAt.Format("2006-01-02"))

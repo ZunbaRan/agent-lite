@@ -659,10 +659,15 @@ func (s *Shell) ballView() {
 				// Pure Material Design 3 Expressive organic blossom — no rigid ring border.
 				orbSt = style.Of(orbSt, style.Background(style.Transparent))
 			} else {
+				orbBg := theme.PureInk
+				if theme.Skin() == theme.SkinDark {
+					orbBg = theme.SurfaceContainer
+				}
 				orbSt = style.Of(orbSt,
 					style.Radius(r),
-					style.Background(theme.Ink),
-					style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.08)),
+					style.Background(orbBg),
+					style.BorderWidth(1), style.BorderColor(theme.Outline),
+					style.Shadow(theme.Elev2),
 				)
 			}
 
@@ -777,25 +782,25 @@ func (s *Shell) ballView() {
 					theme.MarkGap(8, gap, s.chat.running || bgRun > 0, now)
 				})
 				if bgRun > 0 {
-					iris := theme.Seed(theme.SeedIris)
-					bgb := ui.Box().Key("bgbadge").Style(style.Position(style.Absolute), style.Top(-3), style.Left(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(iris.Primary), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22")))
+					slate := theme.Seed(theme.SeedSlate)
+					bgb := ui.Box().Key("bgbadge").Style(style.Position(style.Absolute), style.Top(-3), style.Left(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(slate.Primary), style.BorderWidth(2), style.BorderColor(theme.InvBg))
 					s.enter(bgb, fmt.Sprint("b:bg:", bgRun), posePopIn, style.Transform{}, curve(curveSpring, 500))
 					bgb.Children(func() {
-						ui.Text(fmt.Sprint(bgRun)).Style(style.FontSize(11), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(iris.OnPrimary), style.Margin(style.AutoMargin))
+						ui.Text(fmt.Sprint(bgRun)).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(slate.OnPrimary), style.Margin(style.AutoMargin))
 					})
 				}
 				if n := s.badgeCount(); n > 0 {
-					b := ui.Box().Key("badge").Style(style.Position(style.Absolute), style.Top(-3), style.Right(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(theme.Tomato), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22")))
+					b := ui.Box().Key("badge").Style(style.Position(style.Absolute), style.Top(-3), style.Right(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(theme.TomatoD), style.BorderWidth(2), style.BorderColor(theme.InvBg))
 					s.enter(b, fmt.Sprint("b:badge:", n), posePopIn, style.Transform{}, curve(curveSpring, 500))
 					b.Children(func() {
-						ui.Text(fmt.Sprint(n)).Style(style.FontSize(11.5), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+						ui.Text(fmt.Sprint(n)).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
 					})
 				}
 				if stowed := s.stowedCount(); stowed > 0 {
-					sb := ui.Box().Key("stowed-badge").Style(style.Position(style.Absolute), style.Bottom(-3), style.Left(-3), style.MinWidth(21), style.Height(21), style.Radius(10.5), style.Padding(0, 5), style.Background(theme.Sun), style.BorderWidth(3), style.BorderColor(style.Hex("#1D1B22")))
+					sb := ui.Box().Key("stowed-badge").Style(style.Position(style.Absolute), style.Bottom(-3), style.Left(-3), style.MinWidth(21), style.Height(21), style.Radius(10.5), style.Padding(0, 5), style.Background(theme.Sun), style.BorderWidth(2), style.BorderColor(theme.InvBg))
 					s.enter(sb, fmt.Sprint("b:stow:", stowed), posePopIn, style.Transform{}, curve(curveSpring, 500))
 					sb.Children(func() {
-						ui.Text(fmt.Sprint(stowed)).Style(style.FontSize(10.5), style.FontWeight(800), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
+						ui.Text(fmt.Sprint(stowed)).Style(style.FontSize(10.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
 					})
 				}
 			}).OnClick(func() {

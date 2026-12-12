@@ -187,39 +187,37 @@ func (s *Shell) chipsView() {
 	})
 }
 
-// chipView renders one tactile App Launcher pill without replaying deal-in
-// animations on keystrokes.
+// chipView renders one tactile Quiet M3E App Launcher pill without replaying
+// deal-in animations on keystrokes.
 func (s *Shell) chipView(i int, ch capability.Chip, id string) ui.Element {
 	seed := theme.Seed(ch.ID)
 	if p, ok := s.plugins.ByView(ch.ID); ok && !p.Builtin && p.Manifest.Tone != "" {
 		seed = theme.Seed(p.Manifest.Tone)
 	}
-	bg, fg := seed.Primary, seed.OnPrimary
+	slate := theme.Seed(theme.SeedSlate)
+	icoFg := seed.Primary
 	if ch.Kind == capability.Ask {
-		bg, fg = theme.Paper, theme.Ink
+		icoFg = slate.Primary
 	}
-	r := float32(-2.5)
-	if i%2 == 1 {
-		r = 2.5
-	}
-	chip := ui.Row().Key(id).Style(
-		style.Height(38), style.Padding(0, 14, 0, 11), style.Gap(8), style.Radius(14),
+	chip := ui.Row().Key(id).Group().Style(
+		style.Height(36), style.Padding(0, 13, 0, 10), style.Gap(7), style.Radius(999),
 		style.Align(style.Center), style.Cursor(style.CursorPointer),
-		style.Background(bg),
-		style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: -3, Color: style.RGBA(0, 0, 0, 0.14)}),
+		style.Background(theme.SurfaceLowest),
+		style.Shadow(theme.Elev1),
 		style.Hover(
-			style.Y(-3), style.Rotate(r),
-			style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 12, Spread: -3, Color: style.RGBA(0, 0, 0, 0.20)}),
+			style.Y(-1.5),
+			style.Background(theme.SecContainer),
+			style.Shadow(theme.Elev2),
 		),
-		style.Pressed(style.Scale(0.94)),
-		ui.Animate(&ui.Transition{Pose: true, Shadow: true, Animation: snap}),
+		style.Pressed(style.Scale(0.95)),
+		ui.Animate(&ui.Transition{Pose: true, Colors: true, Shadow: true, Animation: snap}),
 	).Label(ch.Label).Role(ui.RoleButton).Focusable()
 	return chip.Children(func() {
 		if ch.Kind == capability.Ask {
-			ui.Icon(iconSpark).Style(style.FontSize(14), style.TextColor(seed.Primary))
+			ui.Icon(iconSpark).Style(style.FontSize(13), style.TextColor(icoFg))
 		} else {
-			ui.Icon(s.appIcon(ch.ID)).Style(style.FontSize(14), style.TextColor(fg))
+			ui.Icon(s.appIcon(ch.ID)).Style(style.FontSize(13), style.TextColor(icoFg))
 		}
-		ui.Text(ch.Label).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+		ui.Text(ch.Label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.SingleLine(true))
 	})
 }

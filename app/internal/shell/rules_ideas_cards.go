@@ -31,14 +31,14 @@ func (f *fragment) ideasCardView() {
 			}
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("静默主动洞察 · IDEAS", "QUIET PROACTIVE IDEAS")).Style(style.FontSize(10.5), style.FontWeight(800), style.TextColor(seed.Primary))
+					ui.Text(s.tr("静默主动洞察 · IDEAS", "QUIET PROACTIVE IDEAS")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.Primary))
 					ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
 				ui.Box().Key("ideas-scan-now").Style(
 					style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("立即扫描", "Scan now")).Children(func() {
-					ui.Text(s.tr("立即扫描", "Scan now")).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+					ui.Text(s.tr("立即扫描", "Scan now")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
 					s.toast(s.tr("正在后台只读分析工作区…", "Running quiet Ideas analysis…"))
 					go func() {
@@ -69,7 +69,7 @@ func (f *fragment) ideasCardView() {
 							style.Padding(16, 14), style.Radius(16), style.Gap(6),
 							style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 						).Children(func() {
-							ui.Text(s.tr("当前没有新的高价值建议", "No new high-signal ideas right now")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.TextColor(theme.Ink))
+							ui.Text(s.tr("当前没有新的高价值建议", "No new high-signal ideas right now")).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 							ui.Text(s.tr("内置每小时扫描只读取项目、记忆、日历和待办，绝不强行硬凑建议，也绝不修改你的任何文件。有真正值得提醒的遗漏或机会才会安静停在这里。", "The built-in hourly analyzer reads projects, wiki, calendar & todos read-only and never invents filler. Real high-signal suggestions appear here quietly.")).
 								Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.LineHeight(1.45))
 						})
@@ -83,7 +83,7 @@ func (f *fragment) ideasCardView() {
 						).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 								ui.Icon(lucide.Lightbulb()).Style(style.FontSize(13), style.TextColor(seed.Primary), style.NoShrink(true))
-								ui.Text(it.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1))
+								ui.Text(it.Title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
 								if it.ProjectID != "" {
 									statusPill("#"+it.ProjectID, seed.Container, seed.Primary)
 								}
@@ -99,7 +99,7 @@ func (f *fragment) ideasCardView() {
 									style.Padding(4, 9), style.Radius(999), style.Background(seed.Primary),
 									style.Cursor(style.CursorPointer), style.NoShrink(true),
 								).Role(ui.RoleButton).Label(s.tr("执行", "Execute")).Children(func() {
-									ui.Text(s.tr("执行 / 生成草稿", "Run")).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+									ui.Text(s.tr("执行 / 生成草稿", "Run")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 								}).OnClick(func() {
 									_, _ = s.data.Ideas.SetStatus(it.ID, apps.IdeaActed)
 									if it.ProjectID != "" {
@@ -199,7 +199,7 @@ func (f *fragment) rulesCardView() {
 					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(iris.Primary.Alpha(0.35)),
 				).Children(func() {
 					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("新增 L2 可选规则", "New L2 Optional Rule")).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(iris.Primary), style.Grow(1))
+						ui.Text(s.tr("新增 L2 可选规则", "New L2 Optional Rule")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(iris.Primary), style.Grow(1))
 						mini("opt-form-cancel", s.tr("取消", "Cancel")).OnClick(func() {
 							f.fields["add_opt_rule"] = ""
 							s.invalidate()
@@ -240,7 +240,7 @@ func (f *fragment) threeTierRulesTab(seed, iris theme.SeedPalette) {
 		// Priority banner
 		ui.Box().Style(style.Padding(8, 10), style.Radius(12), style.Background(iris.Container.Alpha(0.6))).Children(func() {
 			ui.Text(s.tr("生效优先级：L1 全局强制（锁定） > L2 全局可选（按条线开关） > L3 个人规则（USER.md） > 项目规则（AGENTS.md）", "Priority: L1 Mandatory (Locked) > L2 Optional (Toggleable) > L3 Personal (USER.md) > Project (AGENTS.md)")).
-				Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(iris.OnContainer), style.LineHeight(1.38))
+				Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(iris.OnContainer), style.LineHeight(1.38))
 		})
 
 		// Tier 1: Mandatory (Locked)
@@ -251,7 +251,7 @@ func (f *fragment) threeTierRulesTab(seed, iris theme.SeedPalette) {
 		).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Icon(lucide.Lock()).Style(style.FontSize(12), style.TextColor(seed.Primary))
-				ui.Text(snap.Mandatory.Title).Style(style.FontSize(12.5), style.FontWeight(750), style.TextColor(theme.Ink), style.Grow(1))
+				ui.Text(snap.Mandatory.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
 				statusPill("LOCKED", seed.Container, seed.Primary)
 			})
 			ui.Text(snap.Mandatory.Content).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.LineHeight(1.42))
@@ -288,7 +288,7 @@ func (f *fragment) threeTierRulesTab(seed, iris theme.SeedPalette) {
 					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 				).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(opt.Title).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						ui.Text(opt.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 						bg, fg, lbl := theme.Elevated, theme.Ink3, s.tr("已关闭", "OFF")
 						if opt.Enabled {
 							bg, fg, lbl = iris.Primary, iris.OnPrimary, s.tr("已启用", "ON")
@@ -297,7 +297,7 @@ func (f *fragment) threeTierRulesTab(seed, iris theme.SeedPalette) {
 							style.Padding(3, 9), style.Radius(999), style.Background(bg),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						).Role(ui.RoleButton).Label(lbl).Children(func() {
-							ui.Text(lbl).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(fg), style.SingleLine(true))
+							ui.Text(lbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 						}).OnClick(func() {
 							_, _ = s.mem.ToggleOptionalRule(opt.Slug, !opt.Enabled)
 							s.sess.scopeSent = false // refresh session context next turn
@@ -312,7 +312,7 @@ func (f *fragment) threeTierRulesTab(seed, iris theme.SeedPalette) {
 		// Tier 3: Personal & Active Mounted Project Rules
 		lab(s.tr("L3 · 个人规则（USER.md）与当前项目规则", "L3 · PERSONAL & PROJECT RULES"))
 		ui.Column().Style(style.Padding(10), style.Radius(13), style.Gap(5), style.Background(theme.Paper2)).Children(func() {
-			ui.Text(s.tr("个人规则（USER.md，私有且服从 L1 红线）", "Personal (USER.md)")).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(s.tr("个人规则（USER.md，私有且服从 L1 红线）", "Personal (USER.md)")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
 			body := snap.Personal.Content
 			if body == "" {
 				body = s.tr("（尚未配置个人偏好）", "(Empty)")
@@ -352,7 +352,7 @@ func (f *fragment) contextReceiptsTab() {
 					ui.Box().Style(style.Grow(1))
 				})
 				if r.PromptPreview != "" {
-					ui.Text("“"+r.PromptPreview+"”").Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(theme.Ink))
+					ui.Text("“"+r.PromptPreview+"”").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
 				}
 				if len(r.ActiveRules) > 0 {
 					ui.Text(s.tr("生效规则：", "Rules: ")+strings.Join(r.ActiveRules, ", ")).Style(style.FontSize(10), style.TextColor(theme.Ink2))

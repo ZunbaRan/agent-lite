@@ -105,7 +105,7 @@ func (f *fragment) mcpManagerView() {
 							dotCol = theme.Ink3
 						}
 						ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(dotCol))
-						ui.Text(srv.Name).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
+						ui.Text(srv.Name).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(600), style.Grow(1), style.SingleLine(true))
 						if srv.Builtin {
 							statusPill("Built-in", theme.OkBg, theme.OkFg)
 						} else {
@@ -216,7 +216,7 @@ func (f *fragment) skillsManagerView() {
 				skName, skDesc := s.skillDisplay(sk.ID, sk.Name, sk.Description)
 				ui.Column().Key(sk.ID).Style(style.Gap(6), style.Padding(11), style.Radius(15), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(skName).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
+						ui.Text(skName).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.Grow(1), style.SingleLine(true))
 						if sk.Builtin {
 							statusPill(s.tr("内置", "Built-in"), theme.OkBg, theme.OkFg)
 						} else {
@@ -326,7 +326,7 @@ func (f *fragment) appsManagerView() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 							// V6 Option B rule: card stays locked to Teal/neutral; only the 26px App Clover shows target App Seed + Lucide icon.
 							kit.CloverIcon("cl-"+m.ID, appSeed, s.appIcon(m.ID), 26)
-							ui.Text(appName).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(800), style.Grow(1), style.SingleLine(true))
+							ui.Text(appName).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.Grow(1), style.SingleLine(true))
 							if !p.Builtin {
 								kit.SeedPill(s.tr("自定义", "Custom"), tealSeed)
 							}

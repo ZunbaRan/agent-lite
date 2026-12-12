@@ -81,7 +81,7 @@ func (s *Shell) manageView() {
 		s.enter(sheet, "m:open", poseMgrIn, style.Transform{}, curve(curveOut, 450))
 		sheet.Children(func() {
 			ui.Row().Key("mgr-h").Style(style.Gap(16), style.Align(style.End)).Children(func() {
-				ui.Text("Windows").Style(style.Font(theme.Display), style.FontSize(32), style.FontWeight(800), style.LetterSpacing(-1), style.LineHeight(1), style.TextColor(theme.White))
+				ui.Text("Windows").Style(style.Font(theme.Display), style.FontSize(32), style.FontWeight(600), style.LetterSpacing(-1), style.LineHeight(1), style.TextColor(theme.White))
 				ui.Text("Drag cards between groups. A group hides, focuses and tidies as one. Rename a group by typing in its name.").
 					Style(style.FontSize(11.5), style.TextColor(style.Hex("#C9C4D2")), style.Grow(1))
 				b := btnEl("Done", btnPrimary, false).Style(style.Background(theme.Sun), style.TextColor(theme.Ink))
@@ -169,7 +169,7 @@ func (s *Shell) lane(g cardGroup, i int) {
 					s.renameGroup(g.ID, v)
 				}
 			}).Style(
-				style.Font(theme.Display), style.FontSize(16), style.FontWeight(800),
+				style.Font(theme.Display), style.FontSize(16), style.FontWeight(600),
 				style.Padding(2, 4), style.Radius(6), style.Background(style.Transparent),
 				style.Focused(style.Background(theme.Paper2)),
 				style.BorderWidth(0), style.BorderColor(style.Transparent),
@@ -246,7 +246,7 @@ func (s *Shell) miniCard(f *fragment, i int) {
 	})
 	s.enter(m, "m:card:"+f.inst, poseDealIn, style.Transform{}, stagger(curve(curveSpring, 500), 0, 40*time.Millisecond, i))
 	m.Children(func() {
-		ui.Text(f.title()).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(tone.On), style.Background(tone.Fill), style.Padding(6, 8), style.SingleLine(true))
+		ui.Text(f.title()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(tone.On), style.Background(tone.Fill), style.Padding(6, 8), style.SingleLine(true))
 		ui.Text(f.sub()).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.Padding(4, 8, 0, 8), style.SingleLine(true))
 		ui.Column().Style(style.Gap(4), style.Padding(4, 8, 0, 8)).Children(func() {
 			for k, w := range []float32{100, 70, 45} {
@@ -285,7 +285,7 @@ func (s *Shell) newLane(i int) {
 	})
 	s.enter(l, "m:newlane", poseDealIn, style.Transform{}, stagger(curve(curveSpring, 550), 0, 50*time.Millisecond, i))
 	l.Children(func() {
-		ui.Text("+ New group").Style(style.FontWeight(700), style.TextColor(theme.White))
+		ui.Text("+ New group").Style(style.FontWeight(600), style.TextColor(theme.White))
 		ui.Text("Drop a window here").Style(style.FontSize(11.5), style.TextColor(style.Hex("#C9C4D2")))
 	}).OnClick(func() {
 		s.addGroup()

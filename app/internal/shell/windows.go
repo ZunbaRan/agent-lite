@@ -40,8 +40,11 @@ func (s *Shell) Run() {
 	})
 	// Quitting closes every window: let it. Otherwise closing hides.
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { s.quitting = true })
-	// Opening the app again shows the panel of the one running.
-	mygo.App.OnSecondInstance(func([]string, string) { s.showMain("reopen") })
+	// Clicking the macOS Dock icon (applicationShouldHandleReopen:) or opening
+	// the app again brings forward the active surface or opens Console.
+	mygo.App.OnActivate(func(hasVisibleWindows bool) { s.handleDockActivate(hasVisibleWindows) })
+	mygo.App.OnSecondInstance(func([]string, string) { s.handleDockActivate(false) })
+	s.setUpDock()
 	s.panel.OnClose(func(e *mygo.CloseEvent) {
 		if s.quitting {
 			return
@@ -341,6 +344,7 @@ func (s *Shell) trayMenu() *mygo.Menu {
 		{Label: pauseLabel, Click: func(*mygo.MenuItem, *mygo.Window) { s.setClipPaused(!paused, time.Hour) }},
 		mygo.Separator(),
 		{Label: "Floating Ball", Type: mygo.MenuItemCheckbox, Checked: st.Ball, Click: func(it *mygo.MenuItem, _ *mygo.Window) { s.setBall(it.Checked) }},
+		{Label: s.tr("显示程序坞图标", "Show Dock Icon"), Type: mygo.MenuItemCheckbox, Checked: st.EffectiveDockIcon(), Click: func(it *mygo.MenuItem, _ *mygo.Window) { s.SetDockIcon(it.Checked) }},
 		{Label: "Settings…", Click: func(*mygo.MenuItem, *mygo.Window) { s.openFragment("builtin:settings", nil, "tray") }},
 		mygo.Separator(),
 		{Role: mygo.RoleQuit},
@@ -361,7 +365,7 @@ func (s *Shell) setMode(lite bool) {
 	}
 }
 
-// refreshBadge shows due reminders plus overdue todos on the tray and ball.
+// refreshBadge shows due reminders plus overdue todos on the tray, Dock icon and ball.
 func (s *Shell) refreshBadge() {
 	n := s.badgeCount()
 	if s.tray != nil {
@@ -371,8 +375,123 @@ func (s *Shell) refreshBadge() {
 			s.tray.SetTitle("")
 		}
 	}
+	if s.panel != nil {
+		if s.settings != nil && s.settings.get().EffectiveDockIcon() {
+			mygo.App.SetBadgeCount(n)
+		} else {
+			mygo.App.SetBadgeCount(0)
+		}
+	}
 	if s.ball != nil {
 		s.invalidate()
+	}
+}
+
+// ---------- macOS Dock ----------
+
+// DockActivationPolicy maps the Dock icon preference to a macOS activation policy.
+func DockActivationPolicy(show bool) mygo.ActivationPolicy {
+	if show {
+		return mygo.ActivationPolicyRegular
+	}
+	return mygo.ActivationPolicyAccessory
+}
+
+func (s *Shell) setUpDock() {
+	if s.panel == nil {
+		return
+	}
+	on := s.settings.get().EffectiveDockIcon()
+	want := DockActivationPolicy(on)
+	if mygo.App.ActivationPolicy() != want {
+		mygo.App.SetActivationPolicy(want)
+	}
+	if on {
+		s.refreshDockMenu()
+	}
+}
+
+func (s *Shell) refreshDockMenu() {
+	if s.panel == nil {
+		return
+	}
+	mygo.App.Dock.SetMenu(s.dockMenu())
+}
+
+func (s *Shell) dockMenu() *mygo.Menu {
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{Label: s.tr("打开控制台 (Console)", "Open Console"), Click: func(*mygo.MenuItem, *mygo.Window) { s.ShowConsole("dock-menu") }},
+		{Label: s.tr("打开轻浮窗 (Lite)", "Open Lite"), Click: func(*mygo.MenuItem, *mygo.Window) { s.showLite("dock-menu") }},
+		{Label: s.tr("打开侧边面板 (Panel)", "Open Panel"), Click: func(*mygo.MenuItem, *mygo.Window) { s.showPanel("dock-menu") }},
+		mygo.Separator(),
+		{Label: s.tr("新建对话", "New Chat"), Click: func(*mygo.MenuItem, *mygo.Window) { s.newChat(); s.handleDockActivate(false) }},
+	})
+}
+
+// SetDockIcon persists and applies the macOS Dock icon visibility preference
+// at runtime, switching between ActivationPolicyRegular and ActivationPolicyAccessory.
+func (s *Shell) SetDockIcon(on bool) {
+	v := on
+	s.settings.update(func(x *Settings) { x.DockIcon = &v })
+	if s.panel != nil {
+		if on {
+			mygo.App.Dock.Show()
+			s.refreshDockMenu()
+		} else {
+			mygo.App.Dock.Hide()
+		}
+		s.refreshBadge()
+	}
+	s.usage.log("dock_icon_toggle", map[string]any{"on": on})
+	s.invalidate()
+}
+
+// handleDockActivate handles macOS Dock icon clicks and app reopen events
+// (applicationShouldHandleReopen:hasVisibleWindows:). Even when the floating
+// ball keeps hasVisibleWindows true, clicking the Dock icon focuses whichever
+// main window is visible, or opens Console (or setup/Panel) when none are open.
+func (s *Shell) handleDockActivate(_ bool) {
+	if s.quitting {
+		return
+	}
+	if s.panel != nil && mygo.App.IsHidden() {
+		mygo.App.Show()
+	}
+	if s.needsSetup() {
+		s.showPanel("dock")
+		if s.panel != nil {
+			s.panel.Focus()
+			mygo.App.Focus()
+		}
+		return
+	}
+	switch {
+	case s.IsConsoleVisible():
+		s.ShowConsole("dock")
+	case s.panelShowing():
+		s.showPanel("dock")
+		if s.panel != nil {
+			s.panel.Focus()
+			mygo.App.Focus()
+		}
+	case s.liteVisible():
+		s.showLite("dock")
+		if s.lite.win != nil {
+			s.lite.win.Focus()
+		}
+		if s.panel != nil {
+			mygo.App.Focus()
+		}
+	default:
+		if s.settings != nil && s.settings.get().Mode == ModePanel {
+			s.showPanel("dock")
+			if s.panel != nil {
+				s.panel.Focus()
+				mygo.App.Focus()
+			}
+			return
+		}
+		s.ShowConsole("dock")
 	}
 }
 

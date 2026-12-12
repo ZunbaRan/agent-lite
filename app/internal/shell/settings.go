@@ -32,6 +32,7 @@ type Settings struct {
 	Theme          string            `json:"theme,omitempty"`    // "paper", "dark", or "glass"
 	Shortcut       string            `json:"shortcut"`
 	Ball           bool              `json:"ball"`
+	DockIcon       *bool             `json:"dock_icon,omitempty"`   // nil = enabled by default (show icon in macOS Dock & Cmd+Tab)
 	BallPos        *Point            `json:"ball_pos,omitempty"`    // top-left; nil = the bottom-right corner
 	DockPos        *Point            `json:"dock_pos,omitempty"`    // dock dot top-left; nil = bottom-right beside ball
 	Mode           string            `json:"mode"`                  // what the ball and tray open: "panel" or "lite"
@@ -208,6 +209,15 @@ func (s Settings) EffectiveUpdateAlerts() bool {
 	return *s.UpdateAlerts
 }
 
+// EffectiveDockIcon reports whether Agent Lite should display an icon in the
+// macOS Dock and Cmd+Tab switcher (defaults to true when unset).
+func (s Settings) EffectiveDockIcon() bool {
+	if s.DockIcon == nil {
+		return true
+	}
+	return *s.DockIcon
+}
+
 // EffectiveA2APort returns the configured LAN A2A HTTP port (default 19820).
 func (s Settings) EffectiveA2APort() int {
 	if s.A2APort >= 1024 && s.A2APort <= 65535 {
@@ -247,7 +257,7 @@ func normalizeSettings(s *Settings) {
 	if !slices.Contains(theme.Skins, s.Theme) {
 		s.Theme = theme.SkinPaper
 	}
-	if s.Mode != ModeLite && s.Mode != ModePanel {
+	if s.Mode != ModeLite && s.Mode != ModePanel && s.Mode != ModeConsole {
 		s.Mode = ModeLite
 	}
 	if s.CardsLayer != "floating" && s.CardsLayer != "bottom" {
@@ -340,6 +350,10 @@ func (st *settingsStore) get() Settings {
 	if st.s.UpdateAlerts != nil {
 		v := *st.s.UpdateAlerts
 		s.UpdateAlerts = &v
+	}
+	if st.s.DockIcon != nil {
+		v := *st.s.DockIcon
+		s.DockIcon = &v
 	}
 	s.CardGroups = map[string]string{}
 	for k, v := range st.s.CardGroups {

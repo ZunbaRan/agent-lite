@@ -8,7 +8,6 @@
   "macos": {
     "minimumSystemVersion": "13.0",
     "infoPlist": {
-      "LSUIElement": true,
       "NSHumanReadableCopyright": "© 2026 Agent Lite"
     }
   }

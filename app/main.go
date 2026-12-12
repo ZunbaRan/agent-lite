@@ -46,6 +46,16 @@ import (
 //go:embed SYSTEM.md
 var systemPrompt string
 
+//go:embed resources/icon.png
+var appIconPNG []byte
+
+func initialSettingPath() string {
+	if d := strings.TrimSpace(os.Getenv("AGENT_LITE_DATA")); d != "" {
+		return filepath.Join(d, "setting.json")
+	}
+	return shell.DefaultSettingPath()
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--eval" {
 		os.Exit(runEvalCLI(os.Args[2:]))
@@ -65,7 +75,8 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	bootCfg := shell.LoadSettingsFile(initialSettingPath(), nil)
+	mygo.App.SetActivationPolicy(shell.DockActivationPolicy(bootCfg.EffectiveDockIcon()))
 	mygo.App.OnWindowAllClosed(func() {})
 	theme.RegisterFonts()
 
@@ -94,6 +105,12 @@ func start() error {
 	if d := os.Getenv("AGENT_LITE_DATA"); d != "" {
 		mygo.App.SetPath(mygo.PathUserData, d)
 		mygo.App.SetPath(mygo.PathLogs, filepath.Join(d, "logs"))
+	}
+	// When running unpackaged (e.g. `go run .` or a raw binary), give the macOS
+	// Dock tile the embedded Agent Lite icon; packaged `.app` bundles use their
+	// native `.icns` icon.
+	if !mygo.App.IsPackaged() && len(appIconPNG) > 0 {
+		_ = mygo.App.Dock.SetIcon(appIconPNG)
 	}
 	userData, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {

@@ -596,9 +596,9 @@ func (s *Shell) consoleSideTaskPane() {
 					ui.Row().Key("c-stask-empty-new").Style(
 						style.Height(34), style.Padding(0, 14), style.Radius(999), style.Gap(6), style.Align(style.Center),
 						style.Background(accent.Primary), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(s.tr("+ 新建侧边任务", "+ New Side Task")).Children(func() {
+					).Role(ui.RoleButton).Label(s.tr("新建侧边任务", "New Side Task")).Children(func() {
 						ui.Icon(iconPlus).Style(style.FontSize(13), style.TextColor(accent.OnPrimary))
-						ui.Text(s.tr("+ 新建侧边任务", "+ New Side Task")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(accent.OnPrimary))
+						ui.Text(s.tr("新建侧边任务", "New Side Task")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(accent.OnPrimary))
 					}).OnClick(func() {
 						if _, err := s.StartSideTask(parentID, ""); err != nil {
 							s.consoleToast(err.Error())

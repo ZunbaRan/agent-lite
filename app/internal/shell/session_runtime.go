@@ -87,6 +87,7 @@ func (s *Shell) closeSessionRuntime(sessionID string) {
 	if sessionID == "" || sessionID == mainSessionID {
 		return
 	}
+	s.closeSessionPTY(sessionID)
 	s.sessRT.mu.Lock()
 	b, ok := s.sessRT.backends[sessionID]
 	delete(s.sessRT.backends, sessionID)
@@ -98,6 +99,7 @@ func (s *Shell) closeSessionRuntime(sessionID string) {
 
 // closeAllSessionRuntimes cleans up all spawned side-chat runtimes on app quit.
 func (s *Shell) closeAllSessionRuntimes() {
+	s.closeAllPTYSessions()
 	s.sessRT.mu.Lock()
 	all := s.sessRT.backends
 	s.sessRT.backends = nil

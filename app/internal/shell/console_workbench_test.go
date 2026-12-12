@@ -503,14 +503,27 @@ func TestWorkbenchFilesGroupingMarkdownPreviewCiteAndTerminalLog(t *testing.T) {
 	e.s.console.wbRightOpen = true
 	e.s.console.wbRightTab = "files"
 	e.s.console.wbTermOpen = true
+	defer e.s.closeAllSessionRuntimes()
 	e.s.wbAppendLog("info", "custom-terminal-event-123")
 	e.s.invalidate()
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Diff", "Files", "Preview", "Skills", "docs/", "src/", "guide.md", "main.go", "空闲 · 就绪", "custom-terminal-event-123"} {
+	for _, want := range []string{"Diff", "Files", "Preview", "Skills", "docs/", "src/", "guide.md", "main.go", "交互终端", "执行日志"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Files/Terminal view missing %q in: %s", want, joined)
+		}
+	}
+
+	// Switch bottom terminal drawer to 执行日志 tab to verify trace logs & status badge
+	if err := ct.Click("执行日志"); err != nil {
+		t.Fatalf("click 执行日志 tab: %v", err)
+	}
+	settle(ct)
+	joined = strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"空闲 · 就绪", "custom-terminal-event-123"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Trace logs tab missing %q in: %s", want, joined)
 		}
 	}
 

@@ -42,6 +42,7 @@ const (
 
 const (
 	cViewChat          = "chat"
+	cViewAttention     = "attention"
 	cViewProjects      = "projects"
 	cViewProjectDetail = "project-detail"
 	cViewFiles         = "files"
@@ -520,6 +521,8 @@ func (s *Shell) ConsoleView() {
 							style.Overflow(style.Clip), paneMargin,
 						).Children(func() {
 							switch s.console.view {
+							case cViewAttention:
+								s.consoleAttentionView()
 							case cViewProjects:
 								s.consoleProjectsView()
 							case cViewProjectDetail:
@@ -580,7 +583,7 @@ func (s *Shell) consoleTopBar() {
 			bg, fg = theme.SecContainer, theme.OnSecContainer
 		}
 		ui.Box().Key(key).Style(
-			style.Width(32), style.Height(32), style.Radius(999),
+			style.Width(30), style.Height(30), style.Radius(999),
 			style.Background(bg), style.Hover(style.Background(func() style.Color {
 				if active {
 					return bg
@@ -589,7 +592,7 @@ func (s *Shell) consoleTopBar() {
 			}())),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
-			ist := style.Of(style.FontSize(15), style.TextColor(fg), style.Margin(style.AutoMargin))
+			ist := style.Of(style.FontSize(14.5), style.TextColor(fg), style.Margin(style.AutoMargin))
 			if turn != 0 {
 				ist = style.Of(ist, style.Hover(style.Rotate(turn)))
 			}
@@ -599,11 +602,11 @@ func (s *Shell) consoleTopBar() {
 
 	ui.Column().Key("c-topbar-wrap").Style(style.Width(style.Fill), style.NoShrink(true), style.ZIndex(30)).Children(func() {
 		ui.Row().Key("c-topbar").Style(
-			style.Height(56), style.Padding(0, 18), style.Align(style.Center),
+			style.Height(56), style.Padding(0, 14), style.Align(style.Center),
 			style.Background(style.Transparent), style.NoShrink(true),
 		).DragWindow().Children(func() {
-			// Left cluster (Basis(0) balances Right cluster so Center Nav stays dead-center!)
-			ui.Row().Key("c-top-left").Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			// Left cluster (natural width, capped title so it never squeezes center/right clusters)
+			ui.Row().Key("c-top-left").Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				// Traffic lights
 				ui.Row().Key("c-dots").Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 4, 0, 0)).Children(func() {
 					dot := func(k, lbl string, col style.Color, fn func()) {
@@ -619,7 +622,7 @@ func (s *Shell) consoleTopBar() {
 
 				// Agent Lite 4-Dot Mark (Full circular button)
 				ui.Box().Key("c-brand").Style(
-					style.Width(32), style.Height(32), style.Radius(999),
+					style.Width(30), style.Height(30), style.Radius(999),
 					style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label("Agent Lite").Tooltip(s.tr("返回主聊天", "Back to Main Chat")).Children(func() {
@@ -648,10 +651,12 @@ func (s *Shell) consoleTopBar() {
 				if titleTxt != "" && !(s.console.view == cViewChat && s.isWorkbenchSessionActive()) {
 					ui.Text(titleTxt).Style(
 						style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink2),
-						style.SingleLine(true), style.Grow(1), style.MinWidth(0),
+						style.SingleLine(true), style.MaxWidth(150),
 					)
 				}
 			})
+
+			ui.Spacer()
 
 			// Center Navigation: transparent track + MD3 secondaryContainer active pill
 			ui.Box().Key("c-center-nav-wrap").Style(style.Position(style.Relative), style.NoShrink(true), style.ZIndex(40)).Children(func() {
@@ -666,7 +671,7 @@ func (s *Shell) consoleTopBar() {
 							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 						}
 						st := style.Of(
-							style.Height(30), style.Padding(0, 15), style.Radius(999), style.Gap(5),
+							style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5),
 							style.Align(style.Center), style.Background(bg),
 							style.Hover(style.Background(func() style.Color {
 								if active {
@@ -700,7 +705,7 @@ func (s *Shell) consoleTopBar() {
 						hubBg, hubFg = theme.SurfaceHigh, theme.Ink
 					}
 					hubSt := style.Of(
-						style.Height(30), style.Padding(0, 10), style.Radius(999), style.Gap(4),
+						style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(4),
 						style.Align(style.Center), style.Background(hubBg),
 						style.Hover(style.Background(func() style.Color {
 							if hubActive {
@@ -728,15 +733,54 @@ func (s *Shell) consoleTopBar() {
 				}
 			})
 
-			// Right cluster (Basis(0) balances Left cluster; Full-radius buttons on Surface)
-			ui.Row().Key("c-top-right").Style(style.Gap(2), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Justify(style.End)).Children(func() {
+			ui.Spacer()
+
+			// Right cluster (Full-radius Quiet M3E buttons on Surface, never clipped)
+			ui.Row().Key("c-top-right").Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true), style.Justify(style.End)).Children(func() {
+				// 「需要我」 (My Attention) — unified 1-click inbox with live count badge
+				attnActive := s.console.view == cViewAttention
+				attnCount := s.attentionCount()
+				attnBg, attnFg, attnFw := style.Transparent, theme.Ink2, style.Weight(500)
+				if attnActive {
+					attnBg, attnFg, attnFw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+				}
+				ui.Row().Key("c-attn-btn").Style(
+					style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
+					style.Align(style.Center), style.Background(attnBg),
+					style.Hover(style.Background(func() style.Color {
+						if attnActive {
+							return attnBg
+						}
+						return theme.SurfaceHigh
+					}())),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("需要我", "My Attention")).Tooltip(s.tr("需要我处理的确认、待办与异常提醒", "My Attention: approvals, inbox & alerts")).Children(func() {
+					ui.Icon(lucide.Bell()).Style(style.FontSize(13), style.TextColor(attnFg))
+					ui.Text(s.tr("需要我", "Attention")).Style(style.FontSize(12), style.FontWeight(attnFw), style.TextColor(attnFg), style.SingleLine(true))
+					if attnCount > 0 {
+						badgeBg, badgeFg := theme.SecContainer, theme.OnSecContainer
+						if attnActive {
+							badgeBg, badgeFg = accent.Primary, accent.OnPrimary
+						}
+						ui.Box().Key("c-attn-badge").Style(style.Padding(0, 5), style.Radius(999), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
+							ui.Text(fmt.Sprint(attnCount)).Style(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(badgeFg))
+						})
+					}
+				}).OnClick(func() {
+					if s.console.view == cViewAttention {
+						s.consoleSwitchView(cViewChat)
+					} else {
+						s.consoleSwitchView(cViewAttention)
+					}
+				})
+
 				// 「动态」 (Feed) — quiet transparent pill button
 				feedBg, feedFg := style.Transparent, theme.Ink2
 				if s.console.feedOpen {
 					feedBg, feedFg = theme.SecContainer, theme.OnSecContainer
 				}
 				ui.Row().Key("c-feed-btn").Style(
-					style.Height(32), style.Padding(0, 10), style.Radius(999), style.Gap(5),
+					style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
 					style.Align(style.Center), style.Background(feedBg),
 					style.Hover(style.Background(func() style.Color {
 						if s.console.feedOpen {
@@ -746,8 +790,8 @@ func (s *Shell) consoleTopBar() {
 					}())),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("动态", "Feed")).Tooltip(s.tr("团队与工作区实时动态", "Workspace & Team Feed")).Children(func() {
-					ui.Icon(lucide.Rss()).Style(style.FontSize(13.5), style.TextColor(feedFg))
-					ui.Text(s.tr("动态", "Feed")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(feedFg), style.SingleLine(true))
+					ui.Icon(lucide.Rss()).Style(style.FontSize(13), style.TextColor(feedFg))
+					ui.Text(s.tr("动态", "Feed")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(feedFg), style.SingleLine(true))
 				}).OnClick(func() {
 					s.console.feedOpen = !s.console.feedOpen
 					s.console.hubMenuOpen = false
@@ -764,7 +808,7 @@ func (s *Shell) consoleTopBar() {
 						stBg, stFg = theme.SecContainer, theme.OnSecContainer
 					}
 					ui.Row().Key("c-stask-btn").Style(
-						style.Height(32), style.Padding(0, 10), style.Radius(999), style.Gap(5),
+						style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
 						style.Align(style.Center), style.Background(stBg),
 						style.Hover(style.Background(func() style.Color {
 							if s.console.sideTaskPaneOpen {
@@ -774,11 +818,11 @@ func (s *Shell) consoleTopBar() {
 						}())),
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					).Role(ui.RoleButton).Label(s.tr("侧边子会话", "Side Tasks")).Tooltip(s.tr("展开 / 收起侧边子会话分栏", "Toggle Side Task Split Pane")).Children(func() {
-						ui.Icon(lucide.Columns2()).Style(style.FontSize(13.5), style.TextColor(stFg))
-						ui.Text(s.tr("侧边子会话", "Side Tasks")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(stFg), style.SingleLine(true))
+						ui.Icon(lucide.Columns2()).Style(style.FontSize(13), style.TextColor(stFg))
+						ui.Text(s.tr("侧边子会话", "Side Tasks")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(stFg), style.SingleLine(true))
 						if stCount > 0 {
 							ui.Box().Style(style.Padding(0, 5), style.Radius(999), style.Background(accent.Container)).Children(func() {
-								ui.Text(fmt.Sprint(stCount)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
+								ui.Text(fmt.Sprint(stCount)).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(accent.OnContainer))
 							})
 						}
 					}).OnClick(func() {
@@ -803,13 +847,13 @@ func (s *Shell) consoleTopBar() {
 
 				// Collapse to Mode 1: Agent Lite floating companion
 				ui.Row().Key("c-tolite").Style(
-					style.Height(32), style.Padding(0, 10), style.Radius(999), style.Gap(5),
+					style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
 					style.Align(style.Center), style.Background(style.Transparent),
 					style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("轻浮窗", "Lite Mode")).Tooltip(s.tr("收起为 Agent Lite 桌面轻浮窗", "Switch to Agent Lite floating companion")).Children(func() {
-					ui.Icon(iconWindow).Style(style.FontSize(13.5), style.TextColor(theme.Ink2))
-					ui.Text(s.tr("轻浮窗", "Lite")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+					ui.Icon(iconWindow).Style(style.FontSize(13), style.TextColor(theme.Ink2))
+					ui.Text(s.tr("轻浮窗", "Lite")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
 				}).OnClick(s.SwitchToLiteFromConsole)
 
 				// Quick Skin Toggle (Paper <-> Dark)

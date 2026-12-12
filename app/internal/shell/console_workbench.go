@@ -830,7 +830,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string]) {
 						s.console.wbDetailsOpen = !s.console.wbDetailsOpen
 						s.invalidate()
 					})
-					iconBtn("wb-term-btn", s.tr("展开 / 收起执行终端", "Toggle Terminal Drawer"), lucide.PanelBottom(), iconStyle{
+					iconBtn("wb-term-btn", s.tr("展开 / 收起执行终端", "Toggle Terminal Drawer"), lucide.Terminal(), iconStyle{
 						size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
 						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.wbTermOpen,
 					}).OnClick(func() {
@@ -2030,15 +2030,15 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 		}
 	}
 
-	// Absolute-positioned floating 416px 2-column popover (MD3 SurfaceContainer + Elev2)
+	// Absolute-positioned floating 456px 2-column popover (MD3 SurfaceContainer + Elev2)
 	ui.Column().Key("c-wb-model-pop").Style(
 		style.Position(style.Absolute), style.Bottom(bottomOff), style.Right(36), style.ZIndex(40),
-		style.Width(416), style.Radius(16), style.Overflow(style.Clip),
+		style.Width(456), style.Radius(16), style.Overflow(style.Clip),
 		style.Background(theme.SurfaceContainer),
 		style.Shadow(theme.Elev2),
 	).OnClick(func() {}).Children(func() {
 		ui.Row().Style(style.Align(style.Stretch)).Children(func() {
-			// LEFT COLUMN: DeepSeek-only models (100% real, zero fake providers)
+			// LEFT COLUMN: DeepSeek-only models + Git Worktree isolation toggle
 			ui.Column().Key("wb-mp-left").Style(style.Width(226), style.Padding(8), style.Gap(4), style.NoShrink(true)).Children(func() {
 				s.bindInput("wb:model-search", &ext.modelQuery, func(string) { s.invalidate() }).
 					Placeholder(s.tr("搜索 DeepSeek 模型…", "Filter DeepSeek models…")).
@@ -2084,6 +2084,45 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 				if shown == 0 {
 					ui.Text(s.tr("无匹配模型", "No matching models")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(8, 6))
 				}
+
+				ui.Spacer()
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+				// Git Worktree isolation toggle right inside the Model/Mode popover
+				wtActive := rec != nil && strings.TrimSpace(rec.WorktreePath) != ""
+				wtHasRepo := wtActive || s.wbActiveGitDir() != ""
+				wtStateLbl := s.tr("关闭", "Off")
+				wtStateBg, wtStateFg := theme.SurfaceLowest, theme.Ink3
+				if wtActive {
+					wtStateLbl = strings.TrimPrefix(rec.WorktreeBranch, "agentlite/")
+					if wtStateLbl == "" {
+						wtStateLbl = s.tr("已隔离", "On")
+					}
+					wtStateBg, wtStateFg = theme.SecContainer, theme.OnSecContainer
+				} else if !wtHasRepo {
+					wtStateLbl = s.tr("未关联", "No Git")
+				}
+				ui.Row().Key("wb-pop-wt").Style(
+					style.Padding(6, 8), style.Radius(10), style.Gap(6), style.Align(style.Center),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("Git Worktree 隔离", "Git Worktree Isolation")).Children(func() {
+					ui.Icon(lucide.GitBranch()).Style(style.FontSize(12.5), style.TextColor(func() style.Color {
+						if wtActive {
+							return accent.Primary
+						}
+						return theme.Ink2
+					}()), style.NoShrink(true))
+					ui.Text(s.tr("Git Worktree", "Git Worktree")).Style(
+						style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink),
+						style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+					)
+					ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(wtStateBg), style.NoShrink(true)).Children(func() {
+						ui.Text(wtStateLbl).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.TextColor(wtStateFg))
+					})
+				}).OnClick(func() {
+					s.wbToggleWorktree()
+					ext.modelPopOpen = false
+					s.invalidate()
+				})
 			})
 
 			ui.Box().Style(style.Width(1), style.Background(theme.Line), style.NoShrink(true))
@@ -2550,14 +2589,16 @@ func (s *Shell) consoleWbScriptModal() {
 // ---------------------------------------------------------------------------
 
 func (s *Shell) consoleWbTerminalDrawer() {
+	s.consolePTYTerminalDrawer(220, s.consoleWbTraceLogsView)
+}
+
+func (s *Shell) consoleWbTraceLogsView() {
 	ext := wbExt(s)
 	ui.Column().Key("c-wb-term").Style(
-		style.Height(148), style.Width(style.Fill), style.Background(theme.SurfaceLow),
-		style.NoShrink(true),
+		style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLow),
 	).Children(func() {
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-		ui.Row().Style(style.Height(30), style.Padding(0, 14), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			ui.Text(s.tr("执行轨迹与终端输出 · pi-go", "Execution Trace & Terminal · pi-go")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+		ui.Row().Style(style.Height(28), style.Padding(0, 14), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Text(s.tr("执行轨迹 · pi-go", "Execution Trace · pi-go")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
 			// Idle / Running status badge
 			stLbl := s.tr("空闲 · 就绪", "Idle · Ready")
 			stBg, stFg := theme.OkBg, theme.OkFg
@@ -2568,26 +2609,22 @@ func (s *Shell) consoleWbTerminalDrawer() {
 				}
 				stBg, stFg = theme.RunBg, theme.RunFg
 			}
-			ui.Box().Key("wb-term-status").Style(style.Padding(2, 7), style.Radius(999), style.Background(stBg)).Children(func() {
-				ui.Text(stLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(stFg))
+			ui.Box().Key("wb-term-status").Style(style.Padding(1, 7), style.Radius(999), style.Background(stBg)).Children(func() {
+				ui.Text(stLbl).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stFg))
 			})
 			ui.Spacer()
 			ui.Box().Key("wb-term-clear").Style(
-				style.Padding(2, 8), style.Radius(6), style.Hover(style.Background(theme.Paper3)),
+				style.Padding(2, 8), style.Radius(999), style.Hover(style.Background(theme.SurfaceHigh)),
 				style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(s.tr("清空日志", "Clear")).Children(func() {
-				ui.Text(s.tr("清空", "Clear")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+				ui.Text(s.tr("清空日志", "Clear Logs")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2))
 			}).OnClick(func() {
 				ext.logs = nil
 				ext.logsClearedAt = time.Now()
 				s.invalidate()
 			})
-			iconBtn("wb-term-x", s.tr("收起终端", "Close Terminal"), iconClose, iconStyle{size: 20, fg: theme.Ink3, hover: theme.Paper3, iconPx: 11}).OnClick(func() {
-				s.console.wbTermOpen = false
-				s.invalidate()
-			})
 		})
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 		ui.ScrollView().Key("c-wb-term-body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Padding(8, 14), style.Gap(3)).Children(func() {
 				type termLine struct {

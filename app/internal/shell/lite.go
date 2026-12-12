@@ -705,6 +705,7 @@ func (s *Shell) LiteView() {
 						})
 					}
 					s.bgStatusStrip(true)
+					s.liteAttentionPill()
 				})
 				ui.Show(func() bool {
 					_ = s.revSig().Get()

@@ -39,7 +39,10 @@ func (s *Shell) Run() {
 		StateKey: "panel", Content: ui.View(s.PanelView),
 	})
 	// Quitting closes every window: let it. Otherwise closing hides.
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { s.quitting = true })
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		s.quitting = true
+		s.closeAllSessionRuntimes()
+	})
 	// Clicking the macOS Dock icon (applicationShouldHandleReopen:) or opening
 	// the app again brings forward the active surface or opens Console.
 	mygo.App.OnActivate(func(hasVisibleWindows bool) { s.handleDockActivate(hasVisibleWindows) })

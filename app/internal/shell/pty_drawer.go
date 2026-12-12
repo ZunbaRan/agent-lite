@@ -470,51 +470,56 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 
 		// Live PTY output viewport (SurfaceLowest inset card, 1px Outline, zero shadow)
 		lines := s.visiblePTYLines(sessID, sess, 300)
-		ui.Box().Key("pty-viewport-frame").Style(
+		ui.Box().Key("pty-viewport-pad").Style(
 			style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
-			style.Margin(6, 10, 4, 10), style.Radius(10),
-			style.Background(theme.SurfaceLowest),
-			style.BorderWidth(1), style.BorderColor(theme.Outline),
+			style.Padding(6, 10, 4, 10),
 		).Children(func() {
-			sv := ui.ScrollView().Key("pty-viewport").Style(style.Width(style.Fill), style.Height(style.Fill))
-			var inner ui.Element
-			sv.Children(func() {
-				inner = ui.Column().Key("pty-lines").Style(
-					style.Width(style.Fill), style.Padding(8, 10), style.Gap(2),
-				)
-				inner.Children(func() {
-					if lastErr != "" {
-						ui.Text(s.tr("终端启动失败：", "PTY failed to start: ")+lastErr).Style(
-							style.Font(mono), style.FontSize(11.5), style.TextColor(theme.ErrFg),
-						)
-						return
-					}
-					if len(lines) == 0 {
-						ui.Text(s.tr("$ 终端已就绪，输入命令并按回车执行…", "$ Shell ready — type a command and press Enter…")).Style(
-							style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3),
-						)
-						return
-					}
-					for i, ln := range lines {
-						display := ln
-						if display == "" {
-							display = " "
+			ui.Box().Key("pty-viewport-frame").Style(
+				style.Width(style.Fill), style.Height(style.Fill), style.Radius(10),
+				style.Background(theme.SurfaceLowest),
+				style.BorderWidth(1), style.BorderColor(theme.Outline),
+				style.Overflow(style.Clip),
+			).Children(func() {
+				sv := ui.ScrollView().Key("pty-viewport").Style(style.Width(style.Fill), style.Height(style.Fill))
+				var inner ui.Element
+				sv.Children(func() {
+					inner = ui.Column().Key("pty-lines").Style(
+						style.Width(style.Fill), style.Padding(8, 10), style.Gap(2),
+					)
+					inner.Children(func() {
+						if lastErr != "" {
+							ui.Text(s.tr("终端启动失败：", "PTY failed to start: ")+lastErr).Style(
+								style.Font(mono), style.FontSize(11.5), style.TextColor(theme.ErrFg),
+							)
+							return
 						}
-						ui.Text(display).Key(fmt.Sprintf("pty-ln-%d", i)).Style(
-							style.Font(mono), style.FontSize(11.5), style.LineHeight(1.42),
-							style.TextColor(theme.Ink),
-						)
+						if len(lines) == 0 {
+							ui.Text(s.tr("$ 终端已就绪，输入命令并按回车执行…", "$ Shell ready — type a command and press Enter…")).Style(
+								style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3),
+							)
+							return
+						}
+						for i, ln := range lines {
+							display := ln
+							if display == "" {
+								display = " "
+							}
+							ui.Text(display).Key(fmt.Sprintf("pty-ln-%d", i)).Style(
+								style.Font(mono), style.FontSize(11.5), style.LineHeight(1.42),
+								style.TextColor(theme.Ink),
+							)
+						}
+					})
+				})
+				svSz := sv.Size()
+				inSz := inner.Size()
+				ui.Effect(func() {
+					sh := svSz.Get().Height
+					ih := inSz.Get().Height
+					if sh > 0 && ih > sh {
+						sv.ScrollTo(0, ih-sh)
 					}
 				})
-			})
-			svSz := sv.Size()
-			inSz := inner.Size()
-			ui.Effect(func() {
-				sh := svSz.Get().Height
-				ih := inSz.Get().Height
-				if sh > 0 && ih > sh {
-					sv.ScrollTo(0, ih-sh)
-				}
 			})
 		})
 

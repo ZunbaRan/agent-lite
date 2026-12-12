@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,7 @@ import (
 const (
 	DefaultHTTPPort      = 19820
 	DefaultDiscoveryPort = 19821
+	HeaderPairingToken   = "X-AgentLite-Token"
 	discoverMagic        = "AGENTLITE_A2A_DISCOVER"
 )
 
@@ -102,15 +104,24 @@ type ReceiveAck struct {
 
 // StatusSnapshot summarizes the local A2A node state for UI & tools.
 type StatusSnapshot struct {
-	Running       bool      `json:"running"`
-	Identity      Identity  `json:"identity"`
-	ListenAddr    string    `json:"listen_addr,omitempty"`
-	OnlinePeers   int       `json:"online_peers"`
-	TotalPeers    int       `json:"total_peers"`
-	MessageCount  int       `json:"message_count"`
-	LastError     string    `json:"last_error,omitempty"`
-	DiscoveryPort int       `json:"discovery_port"`
-	LastScanAt    time.Time `json:"last_scan_at,omitempty"`
+	Running        bool      `json:"running"`
+	Identity       Identity  `json:"identity"`
+	ListenAddr     string    `json:"listen_addr,omitempty"`
+	OnlinePeers    int       `json:"online_peers"`
+	TotalPeers     int       `json:"total_peers"`
+	MessageCount   int       `json:"message_count"`
+	LastError      string    `json:"last_error,omitempty"`
+	DiscoveryPort  int       `json:"discovery_port"`
+	LastScanAt     time.Time `json:"last_scan_at,omitempty"`
+	PairingEnabled bool      `json:"pairing_enabled,omitempty"`
+}
+
+// NodeConfig configures a LAN A2A Node with optional pairing token authentication.
+type NodeConfig struct {
+	AgentID      string
+	AgentName    string
+	Version      string
+	PairingToken string
 }
 
 // Node hosts the local LAN A2A HTTP endpoints, UDP discovery responder, peer
@@ -124,6 +135,7 @@ type Node struct {
 	lastScanAt    time.Time
 	discoveryPort int
 	disableUDP    bool
+	pairingToken  string
 
 	httpSrv   *http.Server
 	httpLn    net.Listener
@@ -157,6 +169,48 @@ func NewNode(agentID, agentName, version string) *Node {
 		},
 		discoveryPort: DefaultDiscoveryPort,
 		peers:         map[string]*Peer{},
+	}
+}
+
+// NewNodeWithConfig creates an initially stopped LAN A2A node using cfg.
+func NewNodeWithConfig(cfg NodeConfig) *Node {
+	n := NewNode(cfg.AgentID, cfg.AgentName, cfg.Version)
+	n.SetPairingToken(cfg.PairingToken)
+	return n
+}
+
+// SetPairingToken configures the shared pairing token required on protected
+// incoming A2A endpoints and attached to outbound A2A requests. An empty token
+// disables pairing-token enforcement for backward compatibility.
+func (n *Node) SetPairingToken(token string) {
+	n.mu.Lock()
+	n.pairingToken = strings.TrimSpace(token)
+	cb := n.onChange
+	n.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+// PairingToken returns the currently configured pairing token.
+func (n *Node) PairingToken() string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.pairingToken
+}
+
+func (n *Node) verifyPairingToken(r *http.Request) bool {
+	tok := n.PairingToken()
+	if tok == "" {
+		return true
+	}
+	got := strings.TrimSpace(r.Header.Get(HeaderPairingToken))
+	return subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1
+}
+
+func (n *Node) attachPairingHeader(req *http.Request) {
+	if tok := n.PairingToken(); tok != "" {
+		req.Header.Set(HeaderPairingToken, tok)
 	}
 }
 
@@ -295,15 +349,16 @@ func (n *Node) Status() StatusSnapshot {
 		}
 	}
 	return StatusSnapshot{
-		Running:       n.running,
-		Identity:      n.id,
-		ListenAddr:    n.listenAddr,
-		OnlinePeers:   online,
-		TotalPeers:    len(n.peers),
-		MessageCount:  len(n.messages),
-		LastError:     n.lastErr,
-		DiscoveryPort: n.discoveryPort,
-		LastScanAt:    n.lastScanAt,
+		Running:        n.running,
+		Identity:       n.id,
+		ListenAddr:     n.listenAddr,
+		OnlinePeers:    online,
+		TotalPeers:     len(n.peers),
+		MessageCount:   len(n.messages),
+		LastError:      n.lastErr,
+		DiscoveryPort:  n.discoveryPort,
+		LastScanAt:     n.lastScanAt,
+		PairingEnabled: n.pairingToken != "",
 	}
 }
 
@@ -374,6 +429,7 @@ func (n *Node) ProbePeer(ctx context.Context, rawAddr string, manual bool) (Peer
 	if err != nil {
 		return Peer{}, err
 	}
+	n.attachPairingHeader(req)
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -529,6 +585,7 @@ func (n *Node) SendWithHop(ctx context.Context, target, subject, body, kind, thr
 		return Message{}, ReceiveAck{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	n.attachPairingHeader(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		n.markPeerOffline(peer.Addr)
@@ -588,6 +645,10 @@ func (n *Node) handlePeers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !n.verifyPairingToken(r) {
+		http.Error(w, "unauthorized: invalid or missing pairing token", http.StatusUnauthorized)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"self":  n.Status().Identity,
@@ -598,6 +659,10 @@ func (n *Node) handlePeers(w http.ResponseWriter, r *http.Request) {
 func (n *Node) handleReceive(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !n.verifyPairingToken(r) {
+		http.Error(w, "unauthorized: invalid or missing pairing token", http.StatusUnauthorized)
 		return
 	}
 	var msg Message
@@ -672,6 +737,10 @@ func (n *Node) handleReceive(w http.ResponseWriter, r *http.Request) {
 func (n *Node) handleSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !n.verifyPairingToken(r) {
+		http.Error(w, "unauthorized: invalid or missing pairing token", http.StatusUnauthorized)
 		return
 	}
 	var req struct {
@@ -817,6 +886,7 @@ func (n *Node) scanLocalSubnets(ctx context.Context, port int) {
 			if err != nil {
 				return
 			}
+			n.attachPairingHeader(req)
 			start := time.Now()
 			resp, err := client.Do(req)
 			if err != nil {

@@ -5,8 +5,10 @@
 // an L2 plugin actually accesses a collection. If a `pocketbase` binary is
 // installed on PATH or in <dataDir>/bin, pbhost starts a single local
 // subprocess on 127.0.0.1:<random> backed by <dataDir>/pb_data; otherwise it
-// transparently uses an atomic JSON collection store under the same directory
-// so self-built L2 apps always work out of the box with zero extra setup.
+// transparently uses an embedded pure-Go SQLite collection engine
+// (<dataDir>/l2_collections.db in WAL mode with FTS5 + JSON query support) and
+// automatically migrates any legacy local-json collection files on first start
+// so self-built L2 apps work out of the box with zero extra setup.
 package pbhost
 
 import (
@@ -25,12 +27,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"agentlite/internal/store"
 )
 
 // FieldTypes lists supported L2 schema field types.
@@ -118,22 +117,22 @@ type Record struct {
 	Data    map[string]any `json:"data"`
 }
 
-// Host manages on-demand PocketBase startup (or local atomic JSON fallback)
-// and thread-safe collection CRUD operations.
+// Host manages on-demand PocketBase startup (or embedded pure-Go SQLite
+// collection engine) and thread-safe collection CRUD operations.
 type Host struct {
 	mu          sync.Mutex
 	dataDir     string // <userData>/pb_data
 	binPath     string // optional explicit pocketbase binary path
-	disableSubp bool   // tests can force pure-Go local store
+	disableSubp bool   // tests can force pure-Go SQLite store
 
 	started bool
-	mode    string // "" (idle) | "pocketbase" | "local-json"
+	mode    string // "" (idle) | "pocketbase" | "sqlite"
 	baseURL string
 	cmd     *exec.Cmd
 	client  *http.Client
 
+	sql     *sqliteEngine
 	schemas map[string]CollectionSpec
-	records map[string][]Record
 }
 
 // NewHost creates an idle Host bound to dataDir (zero memory/processes until used).
@@ -142,16 +141,21 @@ func NewHost(dataDir string) *Host {
 		dataDir: dataDir,
 		client:  &http.Client{Timeout: 8 * time.Second},
 		schemas: map[string]CollectionSpec{},
-		records: map[string][]Record{},
 	}
 }
 
-// Mode returns "" while idle, "pocketbase" when backed by a subprocess, or
-// "local-json" when using the embedded atomic JSON collection store.
+// Mode returns "" while idle, "pocketbase" when backed by an external
+// pocketbase subprocess, or "sqlite" when using the embedded pure-Go SQLite
+// collection engine.
 func (h *Host) Mode() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.mode
+}
+
+// DBPath returns the filesystem path of the embedded SQLite database.
+func (h *Host) DBPath() string {
+	return filepath.Join(h.dataDir, sqliteDBFilename)
 }
 
 // EnsureStarted lazily initializes the host on first L2 plugin access.
@@ -165,9 +169,26 @@ func (h *Host) ensureStartedLocked(ctx context.Context) error {
 	if h.started {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Join(h.dataDir, "collections"), 0o700); err != nil {
+	if err := os.MkdirAll(h.dataDir, 0o700); err != nil {
 		return err
 	}
+	eng, err := openSQLiteEngine(h.DBPath())
+	if err != nil {
+		return err
+	}
+	if _, _, merr := eng.migrateLegacyJSON(ctx, filepath.Join(h.dataDir, "collections")); merr != nil {
+		_ = eng.close()
+		return fmt.Errorf("migrate legacy local-json collections: %w", merr)
+	}
+	if persistedSchemas, serr := eng.loadSchemas(ctx); serr == nil {
+		for k, v := range persistedSchemas {
+			if _, exists := h.schemas[k]; !exists {
+				h.schemas[k] = v
+			}
+		}
+	}
+	h.sql = eng
+
 	if !h.disableSubp {
 		if bin := h.findBinary(); bin != "" {
 			if err := h.startPocketBaseLocked(ctx, bin); err == nil {
@@ -178,7 +199,7 @@ func (h *Host) ensureStartedLocked(ctx context.Context) error {
 		}
 	}
 	h.started = true
-	h.mode = "local-json"
+	h.mode = "sqlite"
 	return nil
 }
 
@@ -247,12 +268,9 @@ func (h *Host) EnsureSchema(ctx context.Context, s Schema) error {
 	}
 	for _, col := range s.Collections {
 		h.schemas[col.Name] = col
-		if _, loaded := h.records[col.Name]; !loaded {
-			_ = h.loadCollectionLocked(col.Name)
+		if err := h.sql.upsertSchema(ctx, col); err != nil {
+			return err
 		}
-		// Persist schema metadata beside collection data for inspection & migration.
-		b, _ := json.MarshalIndent(col, "", "  ")
-		_ = store.WriteAtomic(h.schemaPath(col.Name), append(b, '\n'))
 		if h.mode == "pocketbase" {
 			_ = h.syncPBCollectionLocked(ctx, col)
 		}
@@ -301,17 +319,38 @@ func (h *Host) List(ctx context.Context, collection string) ([]Record, error) {
 	if err := h.ensureStartedLocked(ctx); err != nil {
 		return nil, err
 	}
-	if _, loaded := h.records[collection]; !loaded {
-		if err := h.loadCollectionLocked(collection); err != nil {
-			return nil, err
-		}
+	return h.sql.list(ctx, collection)
+}
+
+// Get returns a single record by ID from collection.
+func (h *Host) Get(ctx context.Context, collection, id string) (Record, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return Record{}, err
 	}
-	out := make([]Record, len(h.records[collection]))
-	for i, r := range h.records[collection] {
-		out[i] = cloneRecord(r)
+	return h.sql.get(ctx, collection, id)
+}
+
+// Query filters and searches records in collection using SQLite FTS5 and
+// json_extract predicates, ordered newest-first.
+func (h *Host) Query(ctx context.Context, collection string, opts QueryOpts) ([]Record, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
-	return out, nil
+	return h.sql.query(ctx, collection, opts)
+}
+
+// Count returns the total number of records in collection.
+func (h *Host) Count(ctx context.Context, collection string) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return 0, err
+	}
+	return h.sql.count(ctx, collection)
 }
 
 // Create validates and inserts a new record into collection.
@@ -320,11 +359,6 @@ func (h *Host) Create(ctx context.Context, collection string, data map[string]an
 	defer h.mu.Unlock()
 	if err := h.ensureStartedLocked(ctx); err != nil {
 		return Record{}, err
-	}
-	if _, loaded := h.records[collection]; !loaded {
-		if err := h.loadCollectionLocked(collection); err != nil {
-			return Record{}, err
-		}
 	}
 	clean, err := h.validateDataLocked(collection, data, false)
 	if err != nil {
@@ -337,8 +371,7 @@ func (h *Host) Create(ctx context.Context, collection string, data map[string]an
 		Updated: now,
 		Data:    clean,
 	}
-	h.records[collection] = append(h.records[collection], rec)
-	if err := h.saveCollectionLocked(collection); err != nil {
+	if err := h.sql.insert(ctx, collection, rec); err != nil {
 		return Record{}, err
 	}
 	return cloneRecord(rec), nil
@@ -351,22 +384,11 @@ func (h *Host) Update(ctx context.Context, collection, id string, patch map[stri
 	if err := h.ensureStartedLocked(ctx); err != nil {
 		return Record{}, err
 	}
-	if _, loaded := h.records[collection]; !loaded {
-		if err := h.loadCollectionLocked(collection); err != nil {
-			return Record{}, err
-		}
+	cur, err := h.sql.get(ctx, collection, id)
+	if err != nil {
+		return Record{}, err
 	}
-	idx := -1
-	for i, r := range h.records[collection] {
-		if r.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return Record{}, fmt.Errorf("record %q not found in %q", id, collection)
-	}
-	merged := cloneMap(h.records[collection][idx].Data)
+	merged := cloneMap(cur.Data)
 	for k, v := range patch {
 		merged[k] = v
 	}
@@ -374,12 +396,12 @@ func (h *Host) Update(ctx context.Context, collection, id string, patch map[stri
 	if err != nil {
 		return Record{}, err
 	}
-	h.records[collection][idx].Data = clean
-	h.records[collection][idx].Updated = time.Now().UTC()
-	if err := h.saveCollectionLocked(collection); err != nil {
+	cur.Data = clean
+	cur.Updated = time.Now().UTC()
+	if err := h.sql.update(ctx, collection, cur); err != nil {
 		return Record{}, err
 	}
-	return cloneRecord(h.records[collection][idx]), nil
+	return cloneRecord(cur), nil
 }
 
 // Delete removes a record by ID from collection.
@@ -389,21 +411,11 @@ func (h *Host) Delete(ctx context.Context, collection, id string) error {
 	if err := h.ensureStartedLocked(ctx); err != nil {
 		return err
 	}
-	if _, loaded := h.records[collection]; !loaded {
-		if err := h.loadCollectionLocked(collection); err != nil {
-			return err
-		}
-	}
-	before := len(h.records[collection])
-	h.records[collection] = slices.DeleteFunc(h.records[collection], func(r Record) bool { return r.ID == id })
-	if len(h.records[collection]) == before {
-		return fmt.Errorf("record %q not found in %q", id, collection)
-	}
-	return h.saveCollectionLocked(collection)
+	return h.sql.delete(ctx, collection, id)
 }
 
 // DeleteCollection removes an entire L2 plugin collection (in-memory cache,
-// local JSON data/schema files, and PocketBase collection if running).
+// SQLite rows/schema, any legacy local JSON files, and PocketBase collection if running).
 func (h *Host) DeleteCollection(ctx context.Context, collection string) error {
 	collection = strings.TrimSpace(collection)
 	if !identRe.MatchString(collection) {
@@ -412,7 +424,19 @@ func (h *Host) DeleteCollection(ctx context.Context, collection string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.schemas, collection)
-	delete(h.records, collection)
+
+	if h.sql == nil {
+		if _, err := os.Stat(h.DBPath()); err == nil {
+			if err := h.ensureStartedLocked(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	if h.sql != nil {
+		if err := h.sql.deleteCollection(ctx, collection); err != nil {
+			return err
+		}
+	}
 	for _, p := range []string{h.colPath(collection), h.schemaPath(collection)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -429,14 +453,22 @@ func (h *Host) DeleteCollection(ctx context.Context, collection string) error {
 	return nil
 }
 
-// Close stops the PocketBase subprocess if one was started.
+// Close closes the embedded SQLite engine and stops the PocketBase subprocess
+// if one was started.
 func (h *Host) Close() error {
 	h.mu.Lock()
 	cmd := h.cmd
+	eng := h.sql
 	h.cmd = nil
+	h.sql = nil
 	h.started = false
 	h.mode = ""
 	h.mu.Unlock()
+
+	var closeErr error
+	if eng != nil {
+		closeErr = eng.close()
+	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Signal(os.Interrupt)
 		done := make(chan struct{})
@@ -450,7 +482,7 @@ func (h *Host) Close() error {
 			_ = cmd.Process.Kill()
 		}
 	}
-	return nil
+	return closeErr
 }
 
 func (h *Host) validateDataLocked(collection string, in map[string]any, _ bool) (map[string]any, error) {
@@ -487,31 +519,6 @@ func (h *Host) colPath(collection string) string {
 
 func (h *Host) schemaPath(collection string) string {
 	return filepath.Join(h.dataDir, "collections", collection+".schema.json")
-}
-
-func (h *Host) loadCollectionLocked(collection string) error {
-	b, err := os.ReadFile(h.colPath(collection))
-	if errors.Is(err, os.ErrNotExist) {
-		h.records[collection] = []Record{}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var recs []Record
-	if err := json.Unmarshal(b, &recs); err != nil {
-		return err
-	}
-	h.records[collection] = recs
-	return nil
-}
-
-func (h *Host) saveCollectionLocked(collection string) error {
-	b, err := json.MarshalIndent(h.records[collection], "", "  ")
-	if err != nil {
-		return err
-	}
-	return store.WriteAtomic(h.colPath(collection), append(b, '\n'))
 }
 
 func newRecID() string {

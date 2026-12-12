@@ -38,6 +38,7 @@ type Event struct {
 	IsError bool
 	Aborted bool
 	Status  Status
+	EntryID string // active session leaf entry ID (e.g. on TurnDone)
 }
 
 // Backend runs the agent. Methods may be called from any goroutine; events
@@ -162,6 +163,7 @@ type SessionStep struct {
 // persisted session file when switching between Main Chat, Side Chats, and
 // Workbench sessions.
 type SessionMessage struct {
+	EntryID   string        // pi-go session.Entry.ID (final leaf Entry.ID for multi-step assistant turns)
 	Role      string        // "user" | "assistant"
 	Text      string
 	Steps     []SessionStep // ordered thinking & tool-call steps for Role=="assistant"
@@ -180,4 +182,60 @@ type SessionController interface {
 	SetSessionName(name string)
 	SessionMessages() []SessionMessage
 	Compact(customInstructions string) error
+}
+
+// SessionTreeController is optionally implemented by a Backend that supports
+// non-destructive session forking (preserving KV-Cache prefix hits) and true
+// session tree rewinding.
+type SessionTreeController interface {
+	// ForkSessionAt creates a new persistent JSONL session file branching from
+	// targetEntryID (or the current leaf when targetEntryID == "") WITHOUT
+	// mutating the parent runtime's active session. The child JSONL preserves
+	// byte-identical prior message entries so KV-Cache prefix hits carry over.
+	ForkSessionAt(targetEntryID, name string) (newSessionPath string, err error)
+
+	// RewindSessionTo truly rewinds the live pi-go session tree so its leaf
+	// points to the entry immediately BEFORE beforeEntryID (removing the target
+	// turn and everything after it from active LLM context), returning the
+	// updated reconstructed SessionMessages.
+	RewindSessionTo(beforeEntryID string) ([]SessionMessage, error)
+
+	// CurrentLeafEntryID returns the active pi-go session's current leaf entry ID.
+	CurrentLeafEntryID() string
+}
+
+// ImageAttachment is a base64-encoded image attached to a prompt, steer, or follow-up.
+type ImageAttachment struct {
+	Data     string // base64-encoded image bytes
+	MimeType string // e.g. "image/png", "image/jpeg"
+	Label    string // optional filename or "AppShot"
+}
+
+// SteeringController is optionally implemented by a Backend that supports
+// mid-flight steering, queued follow-ups, and multimodal image attachments.
+type SteeringController interface {
+	// Steer injects mid-flight guidance into a running turn (interrupting at next tool boundary).
+	Steer(text string, images []ImageAttachment) error
+	// FollowUp queues a message to run right after the current turn finishes.
+	FollowUp(text string, images []ImageAttachment) error
+	// PromptWithImages starts a turn (or queues follow-up if busy) with optional images.
+	PromptWithImages(text string, images []ImageAttachment) error
+}
+
+// HookExecution records a single lifecycle hook invocation during a turn.
+type HookExecution struct {
+	Event      string // "SessionStart" | "PreToolUse" | "PostToolUse" | "Stop" | "PreCompact"
+	Name       string
+	Command    string
+	DurationMs int64
+	Blocked    bool
+	Error      string
+	Timestamp  int64 // unix milliseconds
+}
+
+// HookController is optionally implemented by a Backend that executes and
+// records user-configured lifecycle hooks from <AgentDir>/hooks.json.
+type HookController interface {
+	LastTurnHooks() []HookExecution
+	HookConfigPath() string
 }

@@ -1,7 +1,9 @@
 package pigo_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"pi-go/pkg/ai"
+	"pi-go/pkg/session"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pigo"
@@ -863,5 +866,771 @@ func TestLiveDeepSeekEndToEnd(t *testing.T) {
 				t.Errorf("expected 0 mid-session prefix mutations across 3 live turns, got %d", b.PrefixMutations())
 			}
 		})
+	}
+}
+
+func waitForTurnDone(t *testing.T, b *pigo.Backend, label string) (text string, doneEv agent.Event, toolEnds []agent.Event) {
+	t.Helper()
+	var sb strings.Builder
+	deadline := time.After(8 * time.Second)
+	for {
+		select {
+		case ev := <-b.Events():
+			switch ev.Kind {
+			case agent.TextDelta:
+				sb.WriteString(ev.Text)
+			case agent.ToolEnd:
+				toolEnds = append(toolEnds, ev)
+			case agent.TurnDone:
+				return sb.String(), ev, toolEnds
+			}
+		case <-deadline:
+			t.Fatalf("%s: timed out waiting for TurnDone", label)
+		}
+	}
+}
+
+func textReplyStream(model ai.Model, reply string) *ai.EventStream {
+	s := ai.NewEventStream(8)
+	go func() {
+		msg := ai.Message{
+			Role:            ai.RoleAssistant,
+			Content:         []ai.ContentBlock{ai.TextBlock(reply)},
+			ContentIsBlocks: true,
+			API:             model.API,
+			Provider:        model.Provider,
+			Model:           model.ID,
+			StopReason:      ai.StopComplete,
+			Timestamp:       ai.NowMillis(),
+		}
+		s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: reply, Partial: &msg})
+		s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+		s.End(&msg)
+	}()
+	return s
+}
+
+func TestForkSessionAtPreservesParentAndKVCachePrefix(t *testing.T) {
+	_, _, _, srv := newTestMCP(t)
+	sessDir := t.TempDir()
+
+	var mu sync.Mutex
+	var capturedTurns [][]ai.Message
+	var turn1ToolDone atomic.Bool
+
+	streamFn := func(_ context.Context, model ai.Model, tx ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		snap := make([]ai.Message, len(tx.Messages))
+		for i, m := range tx.Messages {
+			snap[i] = m.Clone()
+		}
+		mu.Lock()
+		capturedTurns = append(capturedTurns, snap)
+		mu.Unlock()
+
+		last := tx.Messages[len(tx.Messages)-1]
+		lastTxt := last.TextContent()
+
+		if last.Role == ai.RoleUser && strings.Contains(lastTxt, "turn-1") && !turn1ToolDone.Swap(true) {
+			s := ai.NewEventStream(8)
+			go func() {
+				tc := ai.ToolCallBlock("tc_t1", "mcp__lite__todo_add", map[string]any{
+					"items": []any{map[string]any{"title": "Turn 1 task"}},
+				})
+				msg := ai.Message{
+					Role:            ai.RoleAssistant,
+					Content:         []ai.ContentBlock{tc},
+					ContentIsBlocks: true,
+					API:             model.API,
+					Provider:        model.Provider,
+					Model:           model.ID,
+					StopReason:      ai.StopToolUse,
+					Timestamp:       ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+			}()
+			return s
+		}
+		if last.Role == ai.RoleToolResult && last.ToolName == "mcp__lite__todo_add" {
+			return textReplyStream(model, "reply-1")
+		}
+		if last.Role == ai.RoleUser && strings.Contains(lastTxt, "child-turn-2") {
+			return textReplyStream(model, "child-reply-2")
+		}
+		if last.Role == ai.RoleUser && strings.Contains(lastTxt, "turn-2") {
+			return textReplyStream(model, "reply-2")
+		}
+		return textReplyStream(model, "ok")
+	}
+
+	b := pigo.New(pigo.Config{
+		AgentDir:     t.TempDir(),
+		Cwd:          t.TempDir(),
+		SessionDir:   sessDir,
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "off",
+		SystemPrompt: "Fork test prompt.",
+		LiteServer:   srv.MCP(),
+		StreamFn:     streamFn,
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	// Empty session fork before any turns must succeed without mutating parent.
+	parentFile := b.CurrentSessionFile()
+	emptyForkPath, err := b.ForkSessionAt("", "Empty Fork")
+	if err != nil {
+		t.Fatalf("ForkSessionAt(empty): %v", err)
+	}
+	if emptyForkPath == "" || emptyForkPath == parentFile {
+		t.Fatalf("expected distinct empty fork path, got %q (parent %q)", emptyForkPath, parentFile)
+	}
+	if _, err := os.Stat(emptyForkPath); err != nil {
+		t.Fatalf("empty fork file missing on disk: %v", err)
+	}
+	if b.CurrentSessionFile() != parentFile {
+		t.Fatalf("empty fork mutated parent session file: got %q, want %q", b.CurrentSessionFile(), parentFile)
+	}
+
+	// Turn 1 (multi-step tool call + final text reply).
+	if err := b.Prompt("turn-1"); err != nil {
+		t.Fatalf("Prompt turn-1: %v", err)
+	}
+	r1, done1, _ := waitForTurnDone(t, b, "turn-1")
+	if r1 != "reply-1" {
+		t.Fatalf("turn-1 reply = %q, want reply-1", r1)
+	}
+	turn1Leaf := b.CurrentLeafEntryID()
+	if turn1Leaf == "" || done1.EntryID != turn1Leaf {
+		t.Fatalf("expected TurnDone.EntryID (%q) == CurrentLeafEntryID (%q)", done1.EntryID, turn1Leaf)
+	}
+
+	// Turn 2 on parent.
+	if err := b.Prompt("turn-2"); err != nil {
+		t.Fatalf("Prompt turn-2: %v", err)
+	}
+	r2, done2, _ := waitForTurnDone(t, b, "turn-2")
+	if r2 != "reply-2" {
+		t.Fatalf("turn-2 reply = %q, want reply-2", r2)
+	}
+	parentLeaf := b.CurrentLeafEntryID()
+	if done2.EntryID != parentLeaf {
+		t.Fatalf("TurnDone.EntryID = %q, want %q", done2.EntryID, parentLeaf)
+	}
+
+	parentMsgs := b.SessionMessages()
+	if len(parentMsgs) != 4 {
+		t.Fatalf("expected 4 parent messages, got %d: %+v", len(parentMsgs), parentMsgs)
+	}
+	for i, m := range parentMsgs {
+		if m.EntryID == "" {
+			t.Fatalf("parentMsgs[%d] (%s) missing EntryID", i, m.Role)
+		}
+	}
+	// Multi-step assistant turn 1 must carry the final/leaf EntryID of turn 1.
+	if parentMsgs[1].EntryID != turn1Leaf {
+		t.Fatalf("turn-1 assistant EntryID = %q, want final leaf %q", parentMsgs[1].EntryID, turn1Leaf)
+	}
+
+	// Fork from Turn 1's assistant leaf WITHOUT mutating parent!
+	childPath, err := b.ForkSessionAt(parentMsgs[1].EntryID, "Branch From Turn 1")
+	if err != nil {
+		t.Fatalf("ForkSessionAt(turn1): %v", err)
+	}
+	if childPath == "" || childPath == parentFile {
+		t.Fatalf("expected distinct childPath, got %q (parent %q)", childPath, parentFile)
+	}
+	// Parent runtime must remain 100% untouched.
+	if b.CurrentSessionFile() != parentFile {
+		t.Fatalf("ForkSessionAt mutated parent SessionFile: got %q, want %q", b.CurrentSessionFile(), parentFile)
+	}
+	if b.CurrentLeafEntryID() != parentLeaf {
+		t.Fatalf("ForkSessionAt mutated parent LeafID: got %q, want %q", b.CurrentLeafEntryID(), parentLeaf)
+	}
+	if got := b.SessionMessages(); len(got) != 4 {
+		t.Fatalf("ForkSessionAt mutated parent messages: got %d, want 4", len(got))
+	}
+
+	// Fork from current leaf (targetEntryID == "").
+	leafForkPath, err := b.ForkSessionAt("", "Branch From Leaf")
+	if err != nil {
+		t.Fatalf("ForkSessionAt(leaf): %v", err)
+	}
+	if leafMgr, err := session.Open(leafForkPath, sessDir, ""); err != nil {
+		t.Fatalf("open leaf fork: %v", err)
+	} else if leafMgr.SessionName() != "Branch From Leaf" {
+		t.Fatalf("leaf fork SessionName = %q, want %q", leafMgr.SessionName(), "Branch From Leaf")
+	}
+
+	// Switch to Turn-1 child fork and verify prefix inheritance + isolation.
+	childMsgs, err := b.SwitchSession(childPath)
+	if err != nil {
+		t.Fatalf("SwitchSession(child): %v", err)
+	}
+	if len(childMsgs) != 2 || childMsgs[0].Text != "turn-1" || childMsgs[1].Text != "reply-1" {
+		t.Fatalf("unexpected child messages after switch: %+v", childMsgs)
+	}
+	if name := b.Runtime().SessionManager().SessionName(); name != "Branch From Turn 1" {
+		t.Fatalf("child SessionName = %q, want %q", name, "Branch From Turn 1")
+	}
+
+	if err := b.Prompt("child-turn-2"); err != nil {
+		t.Fatalf("Prompt child-turn-2: %v", err)
+	}
+	rc2, _, _ := waitForTurnDone(t, b, "child-turn-2")
+	if rc2 != "child-reply-2" {
+		t.Fatalf("child-turn-2 reply = %q, want child-reply-2", rc2)
+	}
+
+	// Verify byte-identical prefix between Parent Turn 2's LLM request and Child Turn 2's LLM request!
+	// capturedTurns: [0]=t1(user), [1]=t1(post-tool), [2]=parent t2(user), [3]=child t2(user)
+	mu.Lock()
+	if len(capturedTurns) < 4 {
+		mu.Unlock()
+		t.Fatalf("expected at least 4 LLM calls, got %d", len(capturedTurns))
+	}
+	parentT2 := capturedTurns[2]
+	childT2 := capturedTurns[3]
+	mu.Unlock()
+
+	if len(parentT2) != len(childT2) || len(parentT2) < 5 {
+		t.Fatalf("expected matching prefix length >= 5, got parent=%d child=%d", len(parentT2), len(childT2))
+	}
+	// All messages BEFORE the final new user message must be byte-identical!
+	prefixLen := len(parentT2) - 1
+	pBytes, err := json.Marshal(parentT2[:prefixLen])
+	if err != nil {
+		t.Fatalf("marshal parent prefix: %v", err)
+	}
+	cBytes, err := json.Marshal(childT2[:prefixLen])
+	if err != nil {
+		t.Fatalf("marshal child prefix: %v", err)
+	}
+	if !bytes.Equal(pBytes, cBytes) {
+		t.Fatalf("KV-Cache prefix mismatch between parent and forked child!\nparent: %s\nchild:  %s", string(pBytes), string(cBytes))
+	}
+	if muts := b.PrefixMutations(); muts != 0 {
+		t.Fatalf("expected PrefixMutations() == 0, got %d", muts)
+	}
+
+	// Switch back to parent and verify child turn never leaked into parent.
+	reloadedParent, err := b.SwitchSession(parentFile)
+	if err != nil {
+		t.Fatalf("SwitchSession(parent): %v", err)
+	}
+	if len(reloadedParent) != 4 || reloadedParent[2].Text != "turn-2" || reloadedParent[3].Text != "reply-2" {
+		t.Fatalf("parent session polluted by child: %+v", reloadedParent)
+	}
+}
+
+func TestRewindSessionToDropsTurnsFromLiveLLMContext(t *testing.T) {
+	sessDir := t.TempDir()
+
+	var mu sync.Mutex
+	var lastPromptContext []ai.Message
+
+	streamFn := func(_ context.Context, model ai.Model, tx ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		snap := make([]ai.Message, len(tx.Messages))
+		for i, m := range tx.Messages {
+			snap[i] = m.Clone()
+		}
+		mu.Lock()
+		lastPromptContext = snap
+		mu.Unlock()
+
+		txt := tx.Messages[len(tx.Messages)-1].TextContent()
+		return textReplyStream(model, "reply-"+txt)
+	}
+
+	b := pigo.New(pigo.Config{
+		AgentDir:     t.TempDir(),
+		Cwd:          t.TempDir(),
+		SessionDir:   sessDir,
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "off",
+		SystemPrompt: "Rewind test prompt.",
+		StreamFn:     streamFn,
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	for _, prompt := range []string{"alpha", "beta", "gamma"} {
+		if err := b.Prompt(prompt); err != nil {
+			t.Fatalf("Prompt(%q): %v", prompt, err)
+		}
+		reply, _, _ := waitForTurnDone(t, b, prompt)
+		if reply != "reply-"+prompt {
+			t.Fatalf("reply(%q) = %q", prompt, reply)
+		}
+	}
+
+	msgs := b.SessionMessages()
+	if len(msgs) != 6 {
+		t.Fatalf("expected 6 messages across 3 turns, got %d", len(msgs))
+	}
+
+	// Rewind to immediately BEFORE Turn 2 ("beta").
+	after, err := b.RewindSessionTo(msgs[2].EntryID)
+	if err != nil {
+		t.Fatalf("RewindSessionTo(beta): %v", err)
+	}
+	if len(after) != 2 || after[0].Text != "alpha" || after[1].Text != "reply-alpha" {
+		t.Fatalf("unexpected messages after rewind: %+v", after)
+	}
+	if leaf := b.CurrentLeafEntryID(); leaf != msgs[1].EntryID {
+		t.Fatalf("CurrentLeafEntryID after rewind = %q, want %q", leaf, msgs[1].EntryID)
+	}
+
+	// Verify SessionManager.BuildContext().Messages no longer contains beta/gamma.
+	ctxMsgs := b.Runtime().SessionManager().BuildContext().Messages
+	for _, m := range ctxMsgs {
+		txt := m.TextContent()
+		if strings.Contains(txt, "beta") || strings.Contains(txt, "gamma") {
+			t.Fatalf("rewound message still present in BuildContext: role=%s text=%q", m.Role, txt)
+		}
+	}
+
+	// Send a new prompt "delta" and verify the LIVE LLM context genuinely excludes beta/gamma!
+	if err := b.Prompt("delta"); err != nil {
+		t.Fatalf("Prompt(delta): %v", err)
+	}
+	replyDelta, _, _ := waitForTurnDone(t, b, "delta")
+	if replyDelta != "reply-delta" {
+		t.Fatalf("reply-delta = %q", replyDelta)
+	}
+
+	mu.Lock()
+	seen := append([]ai.Message(nil), lastPromptContext...)
+	mu.Unlock()
+
+	sawAlpha, sawDelta := false, false
+	for _, m := range seen {
+		txt := m.TextContent()
+		if strings.Contains(txt, "beta") || strings.Contains(txt, "gamma") {
+			t.Fatalf("rewound turn leaked into live LLM transcript: role=%s text=%q", m.Role, txt)
+		}
+		if strings.Contains(txt, "alpha") {
+			sawAlpha = true
+		}
+		if strings.Contains(txt, "delta") {
+			sawDelta = true
+		}
+	}
+	if !sawAlpha || !sawDelta {
+		t.Fatalf("expected live LLM transcript to include alpha and delta; sawAlpha=%v sawDelta=%v", sawAlpha, sawDelta)
+	}
+	if muts := b.PrefixMutations(); muts != 0 {
+		t.Fatalf("expected 0 prefix mutations across rewind, got %d", muts)
+	}
+
+	// Rewind before Turn 1 ("alpha") -> 0 visible dialogue messages remain.
+	afterRoot, err := b.RewindSessionTo(msgs[0].EntryID)
+	if err != nil {
+		t.Fatalf("RewindSessionTo(alpha): %v", err)
+	}
+	if len(afterRoot) != 0 {
+		t.Fatalf("expected 0 messages after rewinding before Turn 1, got %+v", afterRoot)
+	}
+	for _, m := range b.Runtime().SessionManager().BuildContext().Messages {
+		if m.Role == ai.RoleUser || m.Role == ai.RoleAssistant {
+			t.Fatalf("expected no user/assistant messages in BuildContext after root rewind, got %s: %q", m.Role, m.TextContent())
+		}
+	}
+
+	// Unknown entry ID returns an error.
+	if _, err := b.RewindSessionTo("nonexistent-entry-id"); err == nil {
+		t.Fatalf("expected error for unknown beforeEntryID")
+	}
+}
+
+func TestSteeringFollowUpAndPromptWithImages(t *testing.T) {
+	_, _, _, srv := newTestMCP(t)
+
+	toolEntered := make(chan struct{})
+	releaseTool := make(chan struct{})
+	var toolGateOnce sync.Once
+
+	followUpGate := make(chan struct{})
+	releaseFollowUp := make(chan struct{})
+	var followUpOnce sync.Once
+
+	var sawPromptImg atomic.Bool
+	var sawSteerMsg atomic.Bool
+	var sawSteerImg atomic.Bool
+	var sawFollowUp atomic.Bool
+	var steerToolIssued atomic.Bool
+
+	streamFn := func(_ context.Context, model ai.Model, tx ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		last := tx.Messages[len(tx.Messages)-1]
+		lastTxt := last.TextContent()
+
+		hasImage := func(m ai.Message, data, mime string) bool {
+			for _, blk := range m.Content {
+				if blk.Type == ai.ContentImage && blk.Data == data && blk.MimeType == mime {
+					return true
+				}
+			}
+			return false
+		}
+
+		switch {
+		case last.Role == ai.RoleUser && strings.Contains(lastTxt, "describe appshot"):
+			if hasImage(last, "iVBORw0KGgo=", "image/png") {
+				sawPromptImg.Store(true)
+			}
+			return textReplyStream(model, "saw appshot")
+
+		case last.Role == ai.RoleUser && strings.Contains(lastTxt, "run slow tool") && !steerToolIssued.Swap(true):
+			s := ai.NewEventStream(8)
+			go func() {
+				tc := ai.ToolCallBlock("tc_steer", "mcp__lite__todo_add", map[string]any{
+					"items": []any{map[string]any{"title": "Slow step"}},
+				})
+				msg := ai.Message{
+					Role:            ai.RoleAssistant,
+					Content:         []ai.ContentBlock{tc},
+					ContentIsBlocks: true,
+					API:             model.API,
+					Provider:        model.Provider,
+					Model:           model.ID,
+					StopReason:      ai.StopToolUse,
+					Timestamp:       ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+			}()
+			return s
+
+		case last.Role == ai.RoleUser && strings.Contains(lastTxt, "pivot mid-flight"):
+			sawSteerMsg.Store(true)
+			if hasImage(last, "U1RFRVI=", "image/jpeg") {
+				sawSteerImg.Store(true)
+			}
+			return textReplyStream(model, "steered ok")
+
+		case last.Role == ai.RoleUser && strings.Contains(lastTxt, "hold turn for followup"):
+			s := ai.NewEventStream(8)
+			go func() {
+				followUpOnce.Do(func() { close(followUpGate) })
+				<-releaseFollowUp
+				msg := ai.Message{
+					Role:            ai.RoleAssistant,
+					Content:         []ai.ContentBlock{ai.TextBlock("first part;")},
+					ContentIsBlocks: true,
+					API:             model.API,
+					Provider:        model.Provider,
+					Model:           model.ID,
+					StopReason:      ai.StopComplete,
+					Timestamp:       ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: "first part;", Partial: &msg})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+				s.End(&msg)
+			}()
+			return s
+
+		case last.Role == ai.RoleUser && strings.Contains(lastTxt, "queued second step"):
+			sawFollowUp.Store(true)
+			return textReplyStream(model, "followup part")
+
+		default:
+			return textReplyStream(model, "done")
+		}
+	}
+
+	b := pigo.New(pigo.Config{
+		AgentDir:     t.TempDir(),
+		Cwd:          t.TempDir(),
+		NoSession:    true,
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "off",
+		SystemPrompt: "Steering test.",
+		LiteServer:   srv.MCP(),
+		StreamFn:     streamFn,
+		BeforeToolCall: func(toolName string, _ map[string]any) (bool, string) {
+			if strings.Contains(toolName, "todo_add") {
+				toolGateOnce.Do(func() { close(toolEntered) })
+				<-releaseTool
+			}
+			return false, ""
+		},
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	// 1. PromptWithImages delivers text + image ContentBlock to LLM.
+	err := b.PromptWithImages("describe appshot", []agent.ImageAttachment{
+		{Data: "iVBORw0KGgo=", MimeType: "image/png", Label: "AppShot"},
+	})
+	if err != nil {
+		t.Fatalf("PromptWithImages: %v", err)
+	}
+	r1, _, _ := waitForTurnDone(t, b, "prompt-with-images")
+	if r1 != "saw appshot" || !sawPromptImg.Load() {
+		t.Fatalf("PromptWithImages failed: reply=%q sawImg=%v", r1, sawPromptImg.Load())
+	}
+
+	// 2. Steer injects mid-flight guidance + image at the tool boundary.
+	if err := b.Prompt("run slow tool"); err != nil {
+		t.Fatalf("Prompt(slow): %v", err)
+	}
+	select {
+	case <-toolEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for tool to enter")
+	}
+	if err := b.Steer("pivot mid-flight", []agent.ImageAttachment{
+		{Data: "U1RFRVI=", MimeType: "image/jpeg", Label: "SteerShot"},
+	}); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	close(releaseTool)
+	r2, _, _ := waitForTurnDone(t, b, "steer")
+	if !sawSteerMsg.Load() || !sawSteerImg.Load() || !strings.Contains(r2, "steered ok") {
+		t.Fatalf("Steer failed: reply=%q sawSteer=%v sawImg=%v", r2, sawSteerMsg.Load(), sawSteerImg.Load())
+	}
+
+	// 3. FollowUp queues a message while busy and runs immediately after first response settles.
+	if err := b.Prompt("hold turn for followup"); err != nil {
+		t.Fatalf("Prompt(followup): %v", err)
+	}
+	select {
+	case <-followUpGate:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for followUpGate")
+	}
+	if err := b.FollowUp("queued second step", nil); err != nil {
+		t.Fatalf("FollowUp: %v", err)
+	}
+	close(releaseFollowUp)
+	r3, _, _ := waitForTurnDone(t, b, "followup")
+	if !sawFollowUp.Load() || !strings.Contains(r3, "first part;") || !strings.Contains(r3, "followup part") {
+		t.Fatalf("FollowUp failed: reply=%q sawFollowUp=%v", r3, sawFollowUp.Load())
+	}
+}
+
+func TestLifecycleHooksPreToolBlockPostToolTimingAndZeroOverhead(t *testing.T) {
+	data, _, _, srv := newTestMCP(t)
+	added, _, err := data.Todos.Add(apps.NewTodo{Title: "Protected Todo"})
+	if err != nil || len(added) != 1 {
+		t.Fatalf("seed todo: %v", err)
+	}
+
+	// Part 1: No hooks.json -> zero overhead, zero errors, empty LastTurnHooks.
+	emptyAgentDir := t.TempDir()
+	noHookB := pigo.New(pigo.Config{
+		AgentDir:     emptyAgentDir,
+		Cwd:          t.TempDir(),
+		NoSession:    true,
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "off",
+		SystemPrompt: "No hooks test.",
+		StreamFn: func(_ context.Context, model ai.Model, _ ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+			return textReplyStream(model, "clean")
+		},
+	})
+	if err := noHookB.Start(); err != nil {
+		t.Fatalf("noHookB Start: %v", err)
+	}
+	if got := noHookB.HookConfigPath(); got != filepath.Join(emptyAgentDir, "hooks.json") {
+		t.Fatalf("HookConfigPath = %q, want %q", got, filepath.Join(emptyAgentDir, "hooks.json"))
+	}
+	if err := noHookB.Prompt("hello"); err != nil {
+		t.Fatalf("noHookB Prompt: %v", err)
+	}
+	waitForTurnDone(t, noHookB, "no-hooks")
+	if hooks := noHookB.LastTurnHooks(); len(hooks) != 0 {
+		t.Fatalf("expected 0 hooks without hooks.json, got %+v", hooks)
+	}
+	noHookB.Close()
+
+	// Part 2: Active hooks.json testing SessionStart, PreToolUse block (exit 2), PostToolUse timing + JSON stdin, Stop, and per-turn clearing.
+	agentDir := t.TempDir()
+	captureFile := filepath.Join(t.TempDir(), "post_tool_payload.json")
+	hooksJSON := map[string]any{
+		"hooks": []map[string]any{
+			{
+				"event":      "SessionStart",
+				"name":       "on-start",
+				"command":    "cat >/dev/null",
+				"timeout_ms": 3000,
+				"enabled":    true,
+			},
+			{
+				"event":      "PreToolUse",
+				"name":       "block-delete",
+				"tool_match": "todo_delete",
+				"command":    `payload=$(cat); echo "destructive delete blocked by policy" >&2; exit 2`,
+				"timeout_ms": 3000,
+				"enabled":    true,
+			},
+			{
+				"event":      "PreToolUse",
+				"name":       "disabled-rule",
+				"tool_match": "todo_add",
+				"command":    "exit 2",
+				"enabled":    false,
+			},
+			{
+				"event":      "PostToolUse",
+				"name":       "audit-add",
+				"tool_match": "todo_add",
+				"command":    `cat > "` + captureFile + `"; sleep 0.02`,
+				"timeout_ms": 3000,
+				"enabled":    true,
+			},
+			{
+				"event":      "Stop",
+				"name":       "on-stop",
+				"command":    "cat >/dev/null",
+				"timeout_ms": 3000,
+				"enabled":    true,
+			},
+		},
+	}
+	rawCfg, err := json.MarshalIndent(hooksJSON, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal hooks.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "hooks.json"), rawCfg, 0o600); err != nil {
+		t.Fatalf("write hooks.json: %v", err)
+	}
+
+	var turn1ToolPhase atomic.Bool
+	streamFn := func(_ context.Context, model ai.Model, tx ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		last := tx.Messages[len(tx.Messages)-1]
+		lastTxt := last.TextContent()
+		if last.Role == ai.RoleUser && strings.Contains(lastTxt, "run tools") && !turn1ToolPhase.Swap(true) {
+			s := ai.NewEventStream(8)
+			go func() {
+				tcDel := ai.ToolCallBlock("tc_del", "mcp__lite__todo_delete", map[string]any{
+					"ids": []any{added[0].ID},
+				})
+				tcAdd := ai.ToolCallBlock("tc_add", "mcp__lite__todo_add", map[string]any{
+					"items": []any{map[string]any{"title": "Allowed Todo"}},
+				})
+				msg := ai.Message{
+					Role:            ai.RoleAssistant,
+					Content:         []ai.ContentBlock{tcDel, tcAdd},
+					ContentIsBlocks: true,
+					API:             model.API,
+					Provider:        model.Provider,
+					Model:           model.ID,
+					StopReason:      ai.StopToolUse,
+					Timestamp:       ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+				s.End(&msg)
+			}()
+			return s
+		}
+		return textReplyStream(model, "turn complete")
+	}
+
+	b := pigo.New(pigo.Config{
+		AgentDir:     agentDir,
+		Cwd:          t.TempDir(),
+		SessionDir:   t.TempDir(),
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "off",
+		SystemPrompt: "Hooks test.",
+		LiteServer:   srv.MCP(),
+		StreamFn:     streamFn,
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	// SessionStart hook should have executed on Start().
+	startHooks := b.LastTurnHooks()
+	if len(startHooks) != 1 || startHooks[0].Event != "SessionStart" || startHooks[0].Name != "on-start" {
+		t.Fatalf("expected SessionStart hook after Start, got %+v", startHooks)
+	}
+
+	// Turn 1: todo_delete blocked by PreToolUse (exit 2), todo_add allowed + PostToolUse timed, Stop recorded.
+	if err := b.Prompt("run tools"); err != nil {
+		t.Fatalf("Prompt(run tools): %v", err)
+	}
+	_, _, toolEnds := waitForTurnDone(t, b, "hooks-turn-1")
+
+	var sawBlockedDelete, sawAllowedAdd bool
+	for _, te := range toolEnds {
+		if te.Tool == "todo_delete" && te.IsError && strings.Contains(te.Result, "destructive delete blocked by policy") {
+			sawBlockedDelete = true
+		}
+		if te.Tool == "todo_add" && !te.IsError {
+			sawAllowedAdd = true
+		}
+	}
+	if !sawBlockedDelete || !sawAllowedAdd {
+		t.Fatalf("unexpected tool ends: blockedDelete=%v allowedAdd=%v ends=%+v", sawBlockedDelete, sawAllowedAdd, toolEnds)
+	}
+
+	// Verify real data side-effects: Protected Todo still exists AND Allowed Todo was added.
+	todos := data.Todos.List("open")
+	if len(todos) != 2 {
+		t.Fatalf("expected 2 open todos (Protected + Allowed), got %+v", todos)
+	}
+
+	// Verify PostToolUse received valid JSON stdin payload.
+	payloadRaw, err := os.ReadFile(captureFile)
+	if err != nil {
+		t.Fatalf("read PostToolUse capture file: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
+		t.Fatalf("invalid PostToolUse JSON payload %q: %v", string(payloadRaw), err)
+	}
+	if payload["event"] != "PostToolUse" || payload["tool"] != "mcp__lite__todo_add" || payload["session_id"] == "" {
+		t.Fatalf("unexpected PostToolUse stdin payload: %+v", payload)
+	}
+
+	// Inspect LastTurnHooks() for Turn 1.
+	t1Hooks := b.LastTurnHooks()
+	var foundPre, foundPost, foundStop bool
+	for _, h := range t1Hooks {
+		if h.Event == "SessionStart" {
+			t.Errorf("SessionStart should have been cleared at start of Turn 1: %+v", t1Hooks)
+		}
+		if h.Event == "PreToolUse" && h.Name == "block-delete" {
+			foundPre = true
+			if !h.Blocked || !strings.Contains(h.Error, "destructive delete blocked by policy") {
+				t.Errorf("unexpected PreToolUse record: %+v", h)
+			}
+		}
+		if h.Event == "PostToolUse" && h.Name == "audit-add" {
+			foundPost = true
+			if h.Blocked || h.Error != "" || h.DurationMs < 10 || h.Timestamp == 0 {
+				t.Errorf("unexpected PostToolUse record (expected timing >=10ms, no error): %+v", h)
+			}
+		}
+		if h.Event == "Stop" && h.Name == "on-stop" {
+			foundStop = true
+		}
+	}
+	if !foundPre || !foundPost || !foundStop {
+		t.Fatalf("missing expected hook records (pre=%v post=%v stop=%v): %+v", foundPre, foundPost, foundStop, t1Hooks)
+	}
+
+	// Turn 2 (no tools): LastTurnHooks must be reset and only contain Stop.
+	if err := b.Prompt("plain chat"); err != nil {
+		t.Fatalf("Prompt(plain chat): %v", err)
+	}
+	waitForTurnDone(t, b, "hooks-turn-2")
+	t2Hooks := b.LastTurnHooks()
+	if len(t2Hooks) != 1 || t2Hooks[0].Event != "Stop" {
+		t.Fatalf("expected only Stop hook in Turn 2 after reset, got %+v", t2Hooks)
 	}
 }

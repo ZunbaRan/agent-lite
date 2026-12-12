@@ -148,25 +148,96 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			st.running = false
 			st.tool = ""
 		}
+	case agent.ThinkDelta:
+		st.running = true
+		if e.Text != "" {
+			if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleStep {
+				stepMsg := st.msgs[n-1]
+				if k := len(stepMsg.steps); k > 0 && stepMsg.steps[k-1].kind == "think" && !stepMsg.steps[k-1].done {
+					stepMsg.steps[k-1].text += e.Text
+					ex := thinkingOneLineSummary(stepMsg.steps[k-1].text)
+					stepMsg.steps[k-1].label = ex
+					stepMsg.steps[k-1].doneL = ex
+				} else {
+					ex := thinkingOneLineSummary(e.Text)
+					stepMsg.steps = append(stepMsg.steps, stepItem{
+						kind: "think", tool: "reasoning", phase: "thinking",
+						label: ex, doneL: ex, text: e.Text, startedAt: time.Now(),
+					})
+				}
+			} else {
+				ex := thinkingOneLineSummary(e.Text)
+				st.msgs = append(st.msgs, &message{
+					role: roleStep, done: true, createdAt: time.Now(),
+					steps: []stepItem{{
+						kind: "think", tool: "reasoning", phase: "thinking",
+						label: ex, doneL: ex, text: e.Text, startedAt: time.Now(),
+					}},
+				})
+			}
+		}
 	case agent.TextDelta:
 		st.running = true
+		for i := len(st.msgs) - 1; i >= 0; i-- {
+			if st.msgs[i].role == roleUser {
+				break
+			}
+			if st.msgs[i].role == roleStep {
+				for j := range st.msgs[i].steps {
+					if st.msgs[i].steps[j].kind == "think" && !st.msgs[i].steps[j].done {
+						st.msgs[i].steps[j].done = true
+					}
+				}
+			}
+		}
 		var last *message
 		if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleAgent && !st.msgs[n-1].done {
 			last = st.msgs[n-1]
 		} else {
-			last = &message{role: roleAgent}
+			last = &message{role: roleAgent, createdAt: time.Now()}
 			st.msgs = append(st.msgs, last)
 		}
 		last.text += e.Text
 		st.tool = ""
 	case agent.ToolStart:
 		st.running = true
-		_, lbl := s.classifyToolPhase(e.Tool)
+		phase, lbl := s.classifyToolPhase(e.Tool)
 		st.tool = lbl
+		if normalizedToolName(e.Tool) != "show_chips" {
+			item := buildRichToolStep(e.Tool, e.ToolID, e.Args, phase, lbl, time.Now())
+			if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleStep {
+				st.msgs[n-1].steps = append(st.msgs[n-1].steps, item)
+			} else {
+				st.msgs = append(st.msgs, &message{role: roleStep, done: true, createdAt: time.Now(), steps: []stepItem{item}})
+			}
+		}
 	case agent.ToolEnd:
 		st.tool = ""
+		for i := len(st.msgs) - 1; i >= 0; i-- {
+			if st.msgs[i].role == roleUser {
+				break
+			}
+			if st.msgs[i].role != roleStep {
+				continue
+			}
+			for j := len(st.msgs[i].steps) - 1; j >= 0; j-- {
+				item := &st.msgs[i].steps[j]
+				if item.kind == "think" || item.done {
+					continue
+				}
+				if (e.ToolID != "" && item.toolID == e.ToolID) || (e.ToolID == "" && (e.Tool == "" || item.tool == e.Tool)) {
+					item.done = true
+					item.isErr = e.IsError
+					item.result = e.Result
+					if !item.startedAt.IsZero() && item.dur == 0 {
+						item.dur = time.Since(item.startedAt)
+					}
+					break
+				}
+			}
+		}
 	case agent.Error:
-		st.msgs = append(st.msgs, &message{role: roleNotice, text: e.Text, isErr: true, done: true})
+		st.msgs = append(st.msgs, &message{role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})
 	case agent.TurnDone:
 		st.running = false
 		st.tool = ""
@@ -176,6 +247,11 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				m.done = true
 				if strings.TrimSpace(m.text) != "" {
 					replyText = m.text
+				}
+			}
+			if m.role == roleStep {
+				for i := range m.steps {
+					m.steps[i].done = true
 				}
 			}
 		}

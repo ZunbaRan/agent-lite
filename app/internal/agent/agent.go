@@ -144,11 +144,30 @@ type StatsProvider interface {
 	SessionStats() SessionUsage
 }
 
+// SessionStep represents a single reasoning block or tool execution captured
+// inside an assistant turn when reconstructing persisted JSONL sessions.
+type SessionStep struct {
+	Kind       string // "think" | "tool"
+	Tool       string // tool name for Kind=="tool"
+	ToolID     string
+	Args       string // JSON-encoded tool arguments
+	Result     string // trimmed tool output / stdout
+	Text       string // full reasoning text for Kind=="think"
+	IsError    bool
+	DurationMs int64
+	Timestamp  int64 // unix milliseconds
+}
+
 // SessionMessage is a single user or assistant message reconstructed from a
-// persisted session file when switching between Main Chat and Side Chats.
+// persisted session file when switching between Main Chat, Side Chats, and
+// Workbench sessions.
 type SessionMessage struct {
-	Role string // "user" | "assistant"
-	Text string
+	Role      string        // "user" | "assistant"
+	Text      string
+	Steps     []SessionStep // ordered thinking & tool-call steps for Role=="assistant"
+	Model     string
+	Timestamp int64         // unix milliseconds
+	ElapsedMs int64         // total turn duration in milliseconds if known
 }
 
 // SessionController is optionally implemented by a Backend that supports

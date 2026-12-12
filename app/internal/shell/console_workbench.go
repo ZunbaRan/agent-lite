@@ -755,8 +755,30 @@ func fmtWbDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm%02ds", mins, secs)
 }
 
+func isThinkStep(st stepItem) bool {
+	return st.kind == "think" || st.phase == "thinking" || st.tool == "reasoning"
+}
+
+func isCmdStep(st stepItem) bool {
+	if st.kind == "cmd" {
+		return true
+	}
+	low := strings.ToLower(st.tool)
+	if idx := strings.LastIndex(low, "__"); idx >= 0 {
+		low = low[idx+2:]
+	}
+	switch low {
+	case "bash", "run_cmd", "shell", "exec", "terminal":
+		return true
+	}
+	return false
+}
+
 func isReadLikeStep(st stepItem) bool {
-	if st.phase == "search" {
+	if isThinkStep(st) {
+		return false
+	}
+	if st.kind == "read" || st.phase == "search" {
 		return true
 	}
 	low := strings.ToLower(st.tool + " " + st.doneL + " " + st.label)
@@ -777,7 +799,51 @@ func (s *Shell) wbFindTraceTurn(turnID int) *traceTurn {
 	return nil
 }
 
-func (s *Shell) wbTurnDurationStr(turnID int, steps []stepItem) string {
+func (s *Shell) wbStepsFromTrace(turnID int) []stepItem {
+	t := s.wbFindTraceTurn(turnID)
+	if t == nil {
+		return nil
+	}
+	var out []stepItem
+	for _, ev := range t.events {
+		switch ev.kind {
+		case evThink:
+			txt := strings.TrimSpace(ev.text)
+			if txt == "" {
+				continue
+			}
+			ex := thinkingOneLineSummary(txt)
+			out = append(out, stepItem{
+				kind:      "think",
+				tool:      "reasoning",
+				phase:     "thinking",
+				label:     ex,
+				doneL:     ex,
+				text:      txt,
+				startedAt: ev.start,
+				dur:       ev.dur,
+				done:      ev.status != stRun,
+			})
+		case evTool:
+			if normalizedToolName(ev.name) == "show_chips" {
+				continue
+			}
+			phase, lbl := s.classifyToolPhase(ev.name)
+			st := buildRichToolStep(ev.name, ev.toolID, ev.args, phase, lbl, ev.start)
+			st.result = ev.result
+			st.dur = ev.dur
+			st.done = ev.status != stRun
+			st.isErr = ev.status == stErr
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func (s *Shell) wbTurnDurationStr(turnID int, msgElapsed time.Duration, steps []stepItem) string {
+	if msgElapsed > 0 {
+		return fmtWbDuration(msgElapsed)
+	}
 	if t := s.wbFindTraceTurn(turnID); t != nil {
 		if t.total > 0 {
 			return fmtWbDuration(t.total)
@@ -793,10 +859,18 @@ func (s *Shell) wbTurnDurationStr(turnID int, steps []stepItem) string {
 			return fmtWbDuration(sum)
 		}
 	}
+	var sum time.Duration
 	for _, st := range steps {
+		sum += st.dur
 		if !st.done {
+			if !st.startedAt.IsZero() {
+				return fmtWbDuration(time.Since(st.startedAt))
+			}
 			return s.tr("进行中", "running")
 		}
+	}
+	if sum > 0 {
+		return fmtWbDuration(sum)
 	}
 	return "<1s"
 }
@@ -810,6 +884,13 @@ func (s *Shell) wbMatchTraceEvent(turnID int, st stepItem, stepIdx int) *traceEv
 	for _, ev := range t.events {
 		if ev.kind == evTool || ev.kind == evThink {
 			toolEvs = append(toolEvs, ev)
+		}
+	}
+	if st.toolID != "" {
+		for _, ev := range toolEvs {
+			if ev.toolID == st.toolID {
+				return ev
+			}
 		}
 	}
 	if stepIdx >= 0 && stepIdx < len(toolEvs) && (toolEvs[stepIdx].name == st.tool || st.tool == "") {
@@ -826,17 +907,63 @@ func (s *Shell) wbMatchTraceEvent(turnID int, st stepItem, stepIdx int) *traceEv
 	return nil
 }
 
-func (s *Shell) wbTurnTimestamp(turnID int) string {
-	if t := s.wbFindTraceTurn(turnID); t != nil && !t.start.IsZero() {
-		return t.start.Format("15:04:05")
+func (s *Shell) wbMsgTimestamp(m *message) string {
+	if m != nil {
+		if t := s.wbFindTraceTurn(m.turn); t != nil && !t.start.IsZero() {
+			return t.start.Format("15:04:05")
+		}
+		if !m.createdAt.IsZero() {
+			return m.createdAt.Format("15:04:05")
+		}
 	}
 	return s.wbNow().Format("15:04")
 }
 
+func (s *Shell) wbWorklogSummary(steps []stepItem) (summary string, ico *ui.SVG) {
+	thinkCount, cmdCount, readCount, otherCount := 0, 0, 0, 0
+	for _, st := range steps {
+		switch {
+		case isThinkStep(st):
+			thinkCount++
+		case isReadLikeStep(st):
+			readCount++
+		case isCmdStep(st):
+			cmdCount++
+		default:
+			otherCount++
+		}
+	}
+	if cmdCount == 0 && readCount == 0 && otherCount == 0 && thinkCount > 0 {
+		return fmt.Sprintf(s.tr("深度思考 · %d 段推理过程", "Thought through %d reasoning blocks"), thinkCount), iconThink
+	}
+	if cmdCount > 0 || readCount > 0 {
+		base := fmt.Sprintf(s.tr("执行了 %d 条命令，读取了 %d 个文件", "Ran %d commands, read %d files"), cmdCount, readCount)
+		var extras []string
+		if otherCount > 0 {
+			extras = append(extras, fmt.Sprintf(s.tr("%d 项工具", "%d tools"), otherCount))
+		}
+		if thinkCount > 0 {
+			extras = append(extras, fmt.Sprintf(s.tr("%d 段思考", "%d thoughts"), thinkCount))
+		}
+		if len(extras) > 0 {
+			base += " · " + strings.Join(extras, " · ")
+		}
+		return base, iconTool
+	}
+	if otherCount > 0 {
+		base := fmt.Sprintf(s.tr("调用了 %d 项工具", "Called %d tools"), otherCount)
+		if thinkCount > 0 {
+			base += fmt.Sprintf(s.tr(" · %d 段思考", " · %d thoughts"), thinkCount)
+		}
+		return base, iconTool
+	}
+	return fmt.Sprintf(s.tr("执行了 %d 个步骤", "Completed %d steps"), len(steps)), iconTool
+}
+
 // consoleWbTimeline renders messages using T3 Code's signature borderless layout:
 // right-aligned tonal user pill + footer -> borderless "执行用时 ⌄" + summary +
-// hairline + flat clickable tool rows with real trace output -> crisp editorial
-// Markdown directly on canvas + per-turn actions & Settled bar.
+// hairline + flat clickable thinking/command/read/tool rows with inline output ->
+// crisp editorial Markdown directly on canvas + per-turn actions & Settled bar.
 func (s *Shell) consoleWbTimeline() {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
@@ -855,38 +982,40 @@ func (s *Shell) consoleWbTimeline() {
 	lastUserMsgID := 0
 	lastUserPrompt := ""
 
-	flushSteps := func(idx int, turnID int) {
-		if len(pendingSteps) == 0 {
-			return
-		}
-		steps := append([]stepItem(nil), pendingSteps...)
+	flushSteps := func(idx int, turnID int, msgElapsed time.Duration, live bool) {
 		tID := turnID
 		if tID == 0 {
 			tID = pendingTurnID
 		}
+		steps := append([]stepItem(nil), pendingSteps...)
 		pendingSteps = nil
 		pendingTurnID = 0
-		folded := s.console.wbWorklogFolded[idx]
-		elapsed := s.wbTurnDurationStr(tID, steps)
-
-		cmdCount, readCount := 0, 0
-		for _, st := range steps {
-			if isReadLikeStep(st) {
-				readCount++
-			} else {
-				cmdCount++
-			}
+		if len(steps) == 0 && tID > 0 {
+			steps = s.wbStepsFromTrace(tID)
 		}
+		if len(steps) == 0 {
+			return
+		}
+		folded := s.console.wbWorklogFolded[idx]
+		elapsed := s.wbTurnDurationStr(tID, msgElapsed, steps)
+		summaryText, summaryIcon := s.wbWorklogSummary(steps)
 
 		ui.Column().Key(fmt.Sprintf("wb-wl-%d", idx)).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-			// Plain quiet trigger: "执行用时 1.2s · 3 个步骤 ⌄"
+			// Plain quiet trigger: "执行用时 1.4s · 3 个步骤 ⌄" (or "执行中 …" while live)
 			ui.Row().Key(fmt.Sprintf("wb-wlt-%d", idx)).Style(
 				style.Gap(5), style.Align(style.Center), style.Padding(2, 0),
 				style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(s.tr("折叠或展开执行步骤", "Toggle work log")).Children(func() {
-				ui.Text(fmt.Sprintf(s.tr("执行用时 %s · %d 个步骤", "Worked for %s · %d steps"), elapsed, len(steps))).Style(
-					style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3),
-				)
+				if live {
+					theme.Mark(4, true, ui.Current().Now())
+					ui.Text(fmt.Sprintf(s.tr("执行中 %s · %d 个步骤", "Working %s · %d steps"), elapsed, len(steps))).Style(
+						style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2),
+					)
+				} else {
+					ui.Text(fmt.Sprintf(s.tr("执行用时 %s · %d 个步骤", "Worked for %s · %d steps"), elapsed, len(steps))).Style(
+						style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3),
+					)
+				}
 				chev := lucide.ChevronDown()
 				if folded {
 					chev = iconNext
@@ -898,25 +1027,34 @@ func (s *Shell) consoleWbTimeline() {
 			})
 
 			if !folded {
-				// Summary row: "执行了 X 条命令，读取了 Y 个文件"
-				ui.Text(fmt.Sprintf(
-					s.tr("执行了 %d 条命令，读取了 %d 个文件", "Ran %d commands, read %d files"),
-					cmdCount, readCount,
-				)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(0, 2))
-
 				// Full-width subtle 1px hairline — ZERO box wrapper!
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.Margin(2, 0, 4, 0))
+
+				// T3 Summary row with wrench/brain icon: "执行了 X 条命令，读取了 Y 个文件"
+				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Padding(1, 2, 3, 2)).Children(func() {
+					ui.Icon(summaryIcon).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.NoShrink(true))
+					ui.Text(summaryText).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3))
+				})
+
 				for si, st := range steps {
 					st := st
 					si := si
 					stepKey := fmt.Sprintf("%d:%d", idx, si)
 					open := s.console.wbStepOpen[stepKey]
+					isThink := isThinkStep(st)
+					isCmd := isCmdStep(st)
+					isRead := isReadLikeStep(st)
+
 					ico := iconTool
-					if st.phase == "search" {
-						ico = lucide.Eye()
-					} else if st.phase == "thinking" {
+					switch {
+					case isThink:
 						ico = iconThink
+					case isCmd:
+						ico = lucide.Terminal()
+					case isRead:
+						ico = lucide.Eye()
 					}
+
 					rowLbl := st.doneL
 					if rowLbl == "" {
 						rowLbl = st.label
@@ -926,9 +1064,25 @@ func (s *Shell) consoleWbTimeline() {
 					}
 
 					ev := s.wbMatchTraceEvent(tID, st, si)
-					stepTS := fmt.Sprintf("#%d", si+1)
+					stepTS := ""
 					if ev != nil && !ev.start.IsZero() {
 						stepTS = ev.start.Format("15:04:05")
+					} else if !st.startedAt.IsZero() {
+						stepTS = st.startedAt.Format("15:04:05")
+					} else if st.dur > 0 {
+						stepTS = fmtWbDuration(st.dur)
+					} else {
+						stepTS = fmt.Sprintf("#%d", si+1)
+					}
+
+					rowFont := mono
+					rowColor := theme.Ink2
+					if isThink {
+						rowFont = ""
+						rowColor = theme.Ink3
+					}
+					if st.isErr {
+						rowColor = theme.TomatoD
 					}
 
 					ui.Column().Key("wbst-" + stepKey).Style(style.Width(style.Fill)).Children(func() {
@@ -936,8 +1090,23 @@ func (s *Shell) consoleWbTimeline() {
 							style.Padding(4, 4), style.Radius(6), style.Gap(8), style.Align(style.Center),
 							style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(rowLbl).Children(func() {
-							ui.Icon(ico).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.NoShrink(true))
-							ui.Text(rowLbl).Style(style.Font(mono), style.FontSize(12), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							icoCol := theme.Ink3
+							if st.isErr {
+								icoCol = theme.TomatoD
+							} else if !st.done {
+								icoCol = accent.Primary
+							}
+							ui.Icon(ico).Style(style.FontSize(12.5), style.TextColor(icoCol), style.NoShrink(true))
+							rowTxtSt := style.Of(style.FontSize(12), style.TextColor(rowColor), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							if rowFont != "" {
+								rowTxtSt = style.Of(rowTxtSt, style.Font(rowFont))
+							}
+							ui.Text(rowLbl).Style(rowTxtSt)
+							if !st.done {
+								ui.Text(s.tr("执行中", "running")).Style(style.Font(mono), style.FontSize(10), style.TextColor(accent.Primary), style.NoShrink(true))
+							} else if st.isErr {
+								ui.Text("err").Style(style.Font(mono), style.FontSize(10), style.FontWeight(700), style.TextColor(theme.TomatoD), style.NoShrink(true))
+							}
 							ui.Text(stepTS).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 							chev := iconNext
 							if open {
@@ -949,39 +1118,69 @@ func (s *Shell) consoleWbTimeline() {
 							s.invalidate()
 						})
 
-						// Borderless inline monospace output expansion with real trace args/result
+						// Borderless inline expansion: full reasoning text OR command/args/stdout
 						if open {
-							statusStr := "running"
-							if st.isErr {
-								statusStr = "error"
-							} else if st.done {
-								statusStr = "completed"
-							}
-							var out strings.Builder
-							out.WriteString(fmt.Sprintf("tool: %s  status: %s", st.tool, statusStr))
-							if ev != nil {
-								if ev.dur > 0 {
-									out.WriteString(fmt.Sprintf("  dur: %s", fmtWbDuration(ev.dur)))
+							if isThink {
+								body := strings.TrimSpace(st.text)
+								if body == "" && ev != nil {
+									body = strings.TrimSpace(ev.text)
 								}
-								if strings.TrimSpace(ev.args) != "" {
-									a := strings.TrimSpace(ev.args)
-									if len(a) > 360 {
-										a = a[:360] + "…"
+								if body == "" {
+									body = rowLbl
+								}
+								if len(body) > 2400 {
+									body = body[:2400] + "\n…"
+								}
+								ui.Column().Style(style.Padding(4, 10, 10, 24), style.Gap(4)).Children(func() {
+									ui.Text(body).Style(style.FontSize(12), style.LineHeight(1.6), style.TextColor(theme.Ink2))
+								})
+							} else {
+								statusStr := "running"
+								if st.isErr {
+									statusStr = "error"
+								} else if st.done {
+									statusStr = "completed"
+								}
+								dur := st.dur
+								if dur == 0 && ev != nil {
+									dur = ev.dur
+								}
+								argsStr := strings.TrimSpace(st.args)
+								if argsStr == "" && ev != nil {
+									argsStr = strings.TrimSpace(ev.args)
+								}
+								resStr := strings.TrimSpace(st.result)
+								if resStr == "" && ev != nil {
+									resStr = strings.TrimSpace(ev.result)
+								}
+								headerLine := "$ " + st.tool
+								if isCmd && rowLbl != "" && rowLbl != st.tool {
+									headerLine = "$ " + rowLbl
+								}
+								var out strings.Builder
+								out.WriteString(fmt.Sprintf("tool: %s  status: %s", st.tool, statusStr))
+								if dur > 0 {
+									out.WriteString(fmt.Sprintf("  dur: %s", fmtWbDuration(dur)))
+								}
+								if argsStr != "" {
+									a := argsStr
+									if len(a) > 600 {
+										a = a[:600] + "…"
 									}
 									out.WriteString("\nargs:\n" + a)
 								}
-								if strings.TrimSpace(ev.result) != "" {
-									r := strings.TrimSpace(ev.result)
-									if len(r) > 520 {
-										r = r[:520] + "…"
+								if resStr != "" {
+									r := resStr
+									if len(r) > 1400 {
+										r = r[:1400] + "\n…"
 									}
 									out.WriteString("\nresult:\n" + r)
 								}
+								ui.Column().Style(style.Padding(4, 8, 10, 24), style.Gap(3)).Children(func() {
+									ui.Text(headerLine).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+									ui.Text(out.String()).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+								})
 							}
-							ui.Column().Style(style.Padding(4, 8, 8, 24), style.Gap(2)).Children(func() {
-								ui.Text("$ "+st.tool).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
-								ui.Text(out.String()).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
-							})
 						}
 					})
 				}
@@ -1025,26 +1224,24 @@ func (s *Shell) consoleWbTimeline() {
 
 			ui.Column().Key(fmt.Sprintf("wbu-%d", m.id)).Style(style.Width(style.Fill), style.Align(style.End), style.Gap(4)).Children(func() {
 				if isFocused {
-					ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(accent.Container)).Children(func() {
-						ui.Text(fmt.Sprintf(s.tr("当前聚焦 · 轮次 #%d", "Focused · Turn #%d"), curTurn)).Style(
-							style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.OnContainer),
-						)
-					})
+					ui.Text(fmt.Sprintf(s.tr("当前聚焦 · 轮次 #%d", "Focused · Turn #%d"), curTurn)).Style(
+						style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.Primary), style.Padding(0, 4),
+					)
 				}
 				pillBg := theme.Paper2
-				pillBorder := style.Transparent
+				pillSt := style.Of(
+					style.MaxWidth(540), style.Padding(9, 14), style.Radius(14),
+					style.Background(pillBg),
+				)
 				if isFocused {
-					pillBorder = accent.Primary
+					pillSt = style.Of(pillSt, style.BorderWidth(1), style.BorderColor(accent.Primary.Alpha(0.45)))
 				}
-				ui.Box().Style(
-					style.MaxWidth(520), style.Padding(9, 14), style.Radius(14),
-					style.Background(pillBg), style.BorderWidth(1), style.BorderColor(pillBorder),
-				).Children(func() {
+				ui.Box().Style(pillSt).Children(func() {
 					ui.Text(uMsg.text).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
 				})
 				// User turn footer: timestamp + Copy + Rewind (↺)
 				ui.Row().Key(fmt.Sprintf("wbu-foot-%d", uMsg.id)).Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
-					ui.Text(s.wbTurnTimestamp(uMsg.turn)).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+					ui.Text(s.wbMsgTimestamp(uMsg)).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
 					quietAct(fmt.Sprintf("wbu-copy-%d", uMsg.id), s.tr("复制", "Copy"), fmt.Sprintf(s.tr("复制轮次 #%d 输入", "Copy turn #%d prompt"), curTurn), iconCopy, func() {
 						s.copyText(uMsg.text)
 						s.wbNotify(s.tr("已复制用户输入", "Copied prompt"))
@@ -1066,13 +1263,13 @@ func (s *Shell) consoleWbTimeline() {
 			curTurn := max(1, turnSeq)
 			uIDForTurn := lastUserMsgID
 			uPromptForTurn := lastUserPrompt
-			flushSteps(aMsg.id, aMsg.turn)
+			flushSteps(aMsg.id, aMsg.turn, aMsg.elapsed, false)
 
 			// Pure editorial Markdown directly on canvas — ZERO bubble box!
 			ui.Column().Key(fmt.Sprintf("wba-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 				markdown.View(aMsg.text, s.markdownOpts())
 
-				// AI turn footer: Copy + Fork new workbench session + Reply/focus
+				// AI turn footer: Copy + Fork new workbench session + Reply/focus + quiet metadata
 				ui.Row().Key(fmt.Sprintf("wba-foot-%d", aMsg.id)).Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
 					quietAct(fmt.Sprintf("wba-copy-%d", aMsg.id), s.tr("复制", "Copy"), fmt.Sprintf(s.tr("复制轮次 #%d 回复", "Copy turn #%d reply"), curTurn), iconCopy, func() {
 						s.copyText(aMsg.text)
@@ -1091,9 +1288,19 @@ func (s *Shell) consoleWbTimeline() {
 						s.wbNotify(fmt.Sprintf(s.tr("已聚焦轮次 #%d", "Focused turn #%d"), curTurn))
 						s.invalidate()
 					})
-					if aMsg.id != lastAgentMsgID {
-						ui.Spacer()
-						ui.Text(fmt.Sprintf(s.tr("轮次 #%d", "Turn #%d"), curTurn)).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+					ui.Spacer()
+					var metaParts []string
+					if aMsg.model != "" {
+						metaParts = append(metaParts, aMsg.model)
+					}
+					if aMsg.elapsed > 0 {
+						metaParts = append(metaParts, fmtWbDuration(aMsg.elapsed))
+					}
+					if len(metaParts) == 0 && aMsg.id != lastAgentMsgID {
+						metaParts = append(metaParts, fmt.Sprintf(s.tr("轮次 #%d", "Turn #%d"), curTurn))
+					}
+					if len(metaParts) > 0 {
+						ui.Text(strings.Join(metaParts, " · ")).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
 					}
 				})
 
@@ -1174,7 +1381,7 @@ func (s *Shell) consoleWbTimeline() {
 		}
 	}
 	if len(pendingSteps) > 0 {
-		flushSteps(99999, pendingTurnID)
+		flushSteps(99999, pendingTurnID, 0, s.chat.running)
 	}
 }
 

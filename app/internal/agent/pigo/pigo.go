@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -652,25 +653,193 @@ func extractSessionMessages(rt *runtime.SessionRuntime) []agent.SessionMessage {
 	if sm == nil {
 		return nil
 	}
-	ctx := sm.BuildContext()
+	return extractMessagesFromSlice(sm.BuildContext().Messages)
+}
+
+func isPresentationOnlyTool(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if idx := strings.LastIndex(low, "__"); idx >= 0 {
+		low = low[idx+2:]
+	}
+	return low == "show_chips"
+}
+
+func extractMessagesFromSlice(msgs []ai.Message) []agent.SessionMessage {
 	var out []agent.SessionMessage
-	for _, m := range ctx.Messages {
+	var pending *agent.SessionMessage
+	var turnStartTS int64
+	var lastTS int64
+	var userStartTS int64
+
+	flushPending := func() {
+		if pending == nil {
+			return
+		}
+		if strings.TrimSpace(pending.Text) == "" && len(pending.Steps) == 0 {
+			pending = nil
+			turnStartTS, lastTS = 0, 0
+			return
+		}
+		if pending.ElapsedMs == 0 {
+			start := turnStartTS
+			if userStartTS > 0 && (start == 0 || userStartTS < start) {
+				start = userStartTS
+			}
+			if start > 0 && lastTS > start {
+				pending.ElapsedMs = lastTS - start
+			} else {
+				var sum int64
+				for _, st := range pending.Steps {
+					sum += st.DurationMs
+				}
+				pending.ElapsedMs = sum
+			}
+		}
+		out = append(out, *pending)
+		pending = nil
+		turnStartTS, lastTS = 0, 0
+	}
+
+	for _, m := range msgs {
 		switch m.Role {
 		case ai.RoleUser:
-			txt := messagePlainText(m)
-			txt = stripInternalDirectives(txt)
+			raw := messagePlainText(m)
+			txt := stripInternalDirectives(raw)
 			if txt == "" {
+				// Synthetic internal hook (e.g. proactive_hook / Background Task):
+				// keep any assistant reply separate only if there was already a user turn.
 				continue
 			}
-			out = append(out, agent.SessionMessage{Role: "user", Text: txt})
+			flushPending()
+			userStartTS = m.Timestamp
+			out = append(out, agent.SessionMessage{
+				Role:      "user",
+				Text:      txt,
+				Timestamp: m.Timestamp,
+			})
+
 		case ai.RoleAssistant:
-			txt := messagePlainText(m)
-			if txt == "" {
+			if pending == nil {
+				pending = &agent.SessionMessage{
+					Role:      "assistant",
+					Model:     m.Model,
+					Timestamp: m.Timestamp,
+				}
+				turnStartTS = m.Timestamp
+			}
+			if pending.Model == "" && m.Model != "" {
+				pending.Model = m.Model
+			}
+			if m.Timestamp > 0 {
+				if turnStartTS == 0 {
+					turnStartTS = m.Timestamp
+				}
+				if m.Timestamp > lastTS {
+					lastTS = m.Timestamp
+				}
+				if pending.Timestamp == 0 {
+					pending.Timestamp = m.Timestamp
+				}
+			}
+
+			var stepTextParts []string
+			hasWorkTool := false
+			if m.ContentIsBlocks {
+				for _, blk := range m.Content {
+					switch blk.Type {
+					case ai.ContentThinking:
+						th := strings.TrimSpace(blk.Thinking)
+						if th != "" {
+							pending.Steps = append(pending.Steps, agent.SessionStep{
+								Kind:      "think",
+								Text:      th,
+								Timestamp: m.Timestamp,
+							})
+						}
+					case ai.ContentToolCall:
+						if isPresentationOnlyTool(blk.Name) {
+							continue
+						}
+						hasWorkTool = true
+						argsStr := ""
+						if len(blk.Arguments) > 0 {
+							if raw, err := json.Marshal(blk.Arguments); err == nil {
+								argsStr = string(raw)
+							}
+						}
+						pending.Steps = append(pending.Steps, agent.SessionStep{
+							Kind:      "tool",
+							Tool:      blk.Name,
+							ToolID:    blk.ID,
+							Args:      argsStr,
+							Timestamp: m.Timestamp,
+						})
+					case ai.ContentText:
+						if t := strings.TrimSpace(blk.Text); t != "" {
+							stepTextParts = append(stepTextParts, t)
+						}
+					}
+				}
+			} else if t := strings.TrimSpace(m.RawText); t != "" {
+				stepTextParts = append(stepTextParts, t)
+			}
+
+			msgText := strings.TrimSpace(strings.Join(stepTextParts, "\n\n"))
+			if msgText != "" {
+				// If a later post-tool answer arrives, replace provisional pre-tool narration;
+				// if no prior text existed, store it so pre-tool-only turns still show text.
+				if !hasWorkTool || strings.TrimSpace(pending.Text) == "" {
+					pending.Text = msgText
+				}
+			}
+
+		case ai.RoleToolResult:
+			if pending == nil || isPresentationOnlyTool(m.ToolName) {
 				continue
 			}
-			out = append(out, agent.SessionMessage{Role: "assistant", Text: txt})
+			if m.Timestamp > lastTS {
+				lastTS = m.Timestamp
+			}
+			resText := strings.TrimSpace(m.TextContent())
+			if len(resText) > 2000 {
+				resText = resText[:2000] + "\n… (truncated)"
+			}
+			var durMs int64
+			if m.DurationMs != nil {
+				durMs = *m.DurationMs
+			}
+			matched := false
+			for i := len(pending.Steps) - 1; i >= 0; i-- {
+				st := &pending.Steps[i]
+				if st.Kind != "tool" {
+					continue
+				}
+				if (m.ToolCallID != "" && st.ToolID == m.ToolCallID) || (m.ToolCallID == "" && st.Tool == m.ToolName && st.Result == "") {
+					st.Result = resText
+					st.IsError = m.IsError
+					if durMs > 0 {
+						st.DurationMs = durMs
+					} else if m.Timestamp > 0 && st.Timestamp > 0 && m.Timestamp >= st.Timestamp {
+						st.DurationMs = m.Timestamp - st.Timestamp
+					}
+					matched = true
+					break
+				}
+			}
+			if !matched && m.ToolName != "" {
+				pending.Steps = append(pending.Steps, agent.SessionStep{
+					Kind:       "tool",
+					Tool:       m.ToolName,
+					ToolID:     m.ToolCallID,
+					Result:     resText,
+					IsError:    m.IsError,
+					DurationMs: durMs,
+					Timestamp:  m.Timestamp,
+				})
+			}
 		}
 	}
+	flushPending()
 	return out
 }
 

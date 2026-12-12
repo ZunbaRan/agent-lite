@@ -333,6 +333,29 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 	s.console.reviewConfirmID = 0
 	s.console.wbRightOpen = false
 	s.console.wbDetailsOpen = false
+	if s.mem != nil {
+		_, _ = s.mem.SessionDir(rec.ID)
+	}
+	targetBackend := s.backendForSession(rec.ID)
+	if sc, ok := targetBackend.(agent.SessionController); ok {
+		id := rec.ID
+		sessTitle := rec.Title
+		go func() {
+			if f, err := sc.NewSessionFile(sessTitle); err == nil && f != "" {
+				s.onMain(func() {
+					for i := range s.sess.records {
+						if s.sess.records[i].ID == id {
+							s.sess.records[i].SessionFile = f
+							s.saveSessions()
+							break
+						}
+					}
+				})
+			}
+		}()
+	} else if s.backendFactory == nil && targetBackend != nil {
+		go targetBackend.NewSession()
+	}
 	s.refreshWorkbenchDiff()
 	s.invalidate()
 	return rec
@@ -651,7 +674,7 @@ func (s *Shell) consoleTopBar() {
 				})
 			})
 
-			// Right cluster: 动态 Feed + X-Ray Slot Highlight + IM Right Drawer toggle + Mode 1 轻浮窗 + Skin + Settings
+			// Right cluster: 动态 Feed + IM Right Drawer toggle + Mode 1 轻浮窗 + Skin + Settings
 			ui.Row().Key("c-top-right").Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.Justify(style.End), style.NoShrink(true)).Children(func() {
 				// 「动态」 (Feed) button
 				feedBg, feedFg := theme.Paper2, theme.Ink2
@@ -680,20 +703,6 @@ func (s *Shell) consoleTopBar() {
 					s.console.hubMenuOpen = false
 					s.console.addMenuOpen = false
 					s.console.attachMenuOpen = false
-					s.invalidate()
-				})
-
-				// X-Ray Slot Highlight toggle (扩展边界透视)
-				iconBtn("c-xray-btn", s.tr("扩展边界透视", "X-Ray Slot Highlight"), lucide.ScanEye(), iconStyle{
-					size: 28, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14,
-					on: accent.Container, onFg: accent.OnContainer, isOn: s.console.xrayMode,
-				}).OnClick(func() {
-					s.console.xrayMode = !s.console.xrayMode
-					if s.console.xrayMode {
-						s.consoleToast(s.tr("已开启架构透视 · 虚线标出业务扩展槽位", "X-Ray enabled · extension slots highlighted"))
-					} else {
-						s.consoleToast(s.tr("已关闭架构透视", "X-Ray disabled"))
-					}
 					s.invalidate()
 				})
 

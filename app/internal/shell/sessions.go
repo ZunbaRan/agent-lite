@@ -395,11 +395,57 @@ func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
 		msgs = msgs[len(msgs)-80:]
 	}
 	for _, m := range msgs {
-		r := roleAgent
-		if m.Role == "user" {
-			r = roleUser
+		var ts time.Time
+		if m.Timestamp > 0 {
+			ts = time.UnixMilli(m.Timestamp)
 		}
-		s.addMsg(&message{role: r, text: m.Text, done: true})
+		if m.Role == "user" {
+			s.addMsg(&message{role: roleUser, text: m.Text, done: true, createdAt: ts})
+			continue
+		}
+		if len(m.Steps) > 0 {
+			steps := make([]stepItem, 0, len(m.Steps))
+			for _, st := range m.Steps {
+				var stTime time.Time
+				if st.Timestamp > 0 {
+					stTime = time.UnixMilli(st.Timestamp)
+				}
+				dur := time.Duration(st.DurationMs) * time.Millisecond
+				if st.Kind == "think" {
+					ex := thinkingOneLineSummary(st.Text)
+					steps = append(steps, stepItem{
+						kind:      "think",
+						tool:      "reasoning",
+						phase:     "thinking",
+						label:     ex,
+						doneL:     ex,
+						text:      st.Text,
+						startedAt: stTime,
+						dur:       dur,
+						done:      true,
+					})
+					continue
+				}
+				phase, lbl := s.classifyToolPhase(st.Tool)
+				item := buildRichToolStep(st.Tool, st.ToolID, st.Args, phase, lbl, stTime)
+				item.result = st.Result
+				item.isErr = st.IsError
+				item.dur = dur
+				item.done = true
+				steps = append(steps, item)
+			}
+			s.addMsg(&message{role: roleStep, done: true, steps: steps, createdAt: ts})
+		}
+		if strings.TrimSpace(m.Text) != "" {
+			s.addMsg(&message{
+				role:      roleAgent,
+				text:      m.Text,
+				done:      true,
+				createdAt: ts,
+				elapsed:   time.Duration(m.ElapsedMs) * time.Millisecond,
+				model:     m.Model,
+			})
+		}
 	}
 }
 

@@ -3308,7 +3308,30 @@ func (s *Shell) consoleSettingsDomainsTab() {
 
 	// Developer-Owned Business Extension Slot Registry
 	s.consoleCard("c-set-slots", func() {
-		ui.Text(s.tr("开发者业务扩展边界注册表（Extension Slots）", "Business Extension Slot Registry")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+			ui.Text(s.tr("开发者业务扩展边界注册表（Extension Slots）", "Business Extension Slot Registry")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Spacer()
+			xrayBg, xrayFg := theme.Paper2, theme.Ink2
+			xrayLbl := s.tr("扩展边界透视", "X-Ray Slot Highlight")
+			if s.console.xrayMode {
+				xrayBg, xrayFg = accent.Container, accent.OnContainer
+			}
+			ui.Row().Key("set-xray-toggle").Style(
+				style.Padding(4, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
+				style.Background(xrayBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(xrayLbl).Children(func() {
+				ui.Icon(lucide.ScanEye()).Style(style.FontSize(13), style.TextColor(xrayFg))
+				ui.Text(xrayLbl).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(xrayFg))
+			}).OnClick(func() {
+				s.console.xrayMode = !s.console.xrayMode
+				if s.console.xrayMode {
+					s.consoleToast(s.tr("已开启架构透视 · 虚线标出业务扩展槽位", "X-Ray enabled · extension slots highlighted"))
+				} else {
+					s.consoleToast(s.tr("已关闭架构透视", "X-Ray disabled"))
+				}
+				s.invalidate()
+			})
+		})
 		for _, sl := range []struct{ id, desc string }{
 			{"project.businessPanel", s.tr("项目详情业务面板槽（产品研发 / 客户交付 / 增长与内容 / 通用底座）", "Domain-specific Project Detail panel")},
 			{"files.businessFolders", s.tr("文件空间业务指引目录槽（给人看的上传指引 + 给 Agent 看的调用约束）", "Guided folders in File Space")},

@@ -140,11 +140,19 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 		t.Fatalf("right drawer toggle should be hidden in project detail view")
 	}
 
-	// Switch back to chat and toggle X-Ray Slot Highlight.
+	// Switch back to chat: X-Ray toggle must NOT clutter the main topbar.
 	e.s.consoleSwitchView(cViewChat)
 	settle(ct)
+	if err := ct.Click("扩展边界透视"); err == nil {
+		t.Fatalf("X-Ray toggle should be removed from Console main topbar")
+	}
+	// X-Ray toggle lives cleanly inside Settings -> 业务模块边界.
+	if err := ct.Click("系统设置与业务扩展边界"); err != nil {
+		t.Fatalf("click settings button: %v", err)
+	}
+	settle(ct)
 	if err := ct.Click("扩展边界透视"); err != nil {
-		t.Fatalf("click X-Ray toggle: %v", err)
+		t.Fatalf("click X-Ray toggle in Settings: %v", err)
 	}
 	settle(ct)
 	if !e.s.isConsoleXray() {
@@ -163,6 +171,8 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 			t.Fatalf("X-Ray banner missing %q in %s", want, xrayTxt)
 		}
 	}
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
 
 	// Right drawer toggle must also be hidden in Workbench mode.
 	_ = e.s.StartWorkbenchSession("架构深审")

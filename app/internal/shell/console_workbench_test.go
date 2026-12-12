@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/memory"
 	"agentlite/internal/theme"
 )
@@ -541,5 +542,85 @@ func TestWorkbenchFilesGroupingMarkdownPreviewCiteAndTerminalLog(t *testing.T) {
 	joined = strings.Join(ct.Texts(), " | ")
 	if strings.Contains(joined, "custom-terminal-event-123") || !strings.Contains(joined, "等待新的工作台事件") {
 		t.Fatalf("expected terminal log cleared, got: %s", joined)
+	}
+}
+
+func TestWorkbenchLiveEventsAndSessionRestoreRenderT3Worklog(t *testing.T) {
+	e, ct := setupWorkbenchTestEnv(t)
+
+	// 1. Simulate a REAL live pi-go event stream: user prompt -> ThinkDelta -> bash ToolStart/ToolEnd -> read ToolStart/ToolEnd -> TextDelta -> TurnDone
+	e.s.traceBegin("检查仓库状态并阅读 console.go", "")
+	e.s.addMsg(&message{role: roleUser, text: "检查仓库状态并阅读 console.go", done: true})
+	e.s.chat.running = true
+	e.s.turnStart = time.Now().Add(-1500 * time.Millisecond)
+
+	e.s.applyEvent(agent.Event{Kind: agent.ThinkDelta, Text: "First check git status and inspect console.go topbar."})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "bash", ToolID: "tc-1", Args: `{"command":"git status -sb"}`})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "bash", ToolID: "tc-1", Result: "## main...origin/main\n M app/internal/shell/console.go"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "read", ToolID: "tc-2", Args: `{"path":"app/internal/shell/console.go"}`})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "read", ToolID: "tc-2", Result: "package shell\n// Console topbar"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "已检查完毕：当前分支为 `main`，`console.go` 已就绪。"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	settle(ct)
+
+	joined := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{
+		"执行用时",
+		"3 个步骤",
+		"执行了 1 条命令，读取了 1 个文件 · 1 段思考",
+		"First check git status and inspect console.go topbar.",
+		"git status -sb",
+		"Read internal/shell/console.go",
+		"已检查完毕",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("live T3 worklog missing %q in: %s", want, joined)
+		}
+	}
+
+	// Click bash command row -> inline stdout expansion must show real command & stdout
+	if err := ct.Click("git status -sb"); err != nil {
+		t.Fatalf("click bash step row: %v", err)
+	}
+	settle(ct)
+	expanded := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(expanded, "$ git status -sb") || !strings.Contains(expanded, "## main...origin/main") {
+		t.Fatalf("expected expanded bash command and stdout, got: %s", expanded)
+	}
+
+	// 2. Simulate persisted JSONL session restore via hydrateRestoredMessages
+	e.s.chat.msgs = nil
+	e.s.console.wbStepOpen = map[string]bool{}
+	ts := time.Date(2026, 12, 12, 11, 30, 0, 0, time.UTC).UnixMilli()
+	e.s.hydrateRestoredMessages([]agent.SessionMessage{
+		{Role: "user", Text: "重启后的历史轮次", Timestamp: ts},
+		{
+			Role:      "assistant",
+			Text:      "历史分析结果已完整恢复。",
+			Model:     "deepseek-v4-flash",
+			Timestamp: ts + 2200,
+			ElapsedMs: 2200,
+			Steps: []agent.SessionStep{
+				{Kind: "think", Text: "Review restored thinking block for verification.", Timestamp: ts + 100},
+				{Kind: "tool", Tool: "bash", ToolID: "r1", Args: `{"command":"go test ./..."}`, Result: "PASS ok 1.1s", DurationMs: 1100, Timestamp: ts + 300},
+				{Kind: "tool", Tool: "mcp__lite__project_space", ToolID: "r2", Args: `{"action":"list"}`, Result: `["proj-alpha"]`, DurationMs: 200, Timestamp: ts + 1500},
+			},
+		},
+	})
+	e.s.invalidate()
+	settle(ct)
+
+	restored := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{
+		"执行用时 2.2s · 3 个步骤",
+		"go test ./...",
+		"project_space · list",
+		"Review restored thinking block for verification.",
+		"deepseek-v4-flash",
+		"历史分析结果已完整恢复。",
+	} {
+		if !strings.Contains(restored, want) {
+			t.Fatalf("restored T3 worklog missing %q in: %s", want, restored)
+		}
 	}
 }

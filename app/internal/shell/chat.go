@@ -2,7 +2,9 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -26,12 +28,19 @@ const (
 )
 
 type stepItem struct {
-	tool  string
-	phase string // "search" | "tool" | "output"
-	label string // live status e.g. "Searching todos…"
-	doneL string // finished summary e.g. "Searched todos"
-	done  bool
-	isErr bool
+	kind      string        // "think" | "cmd" | "read" | "tool"
+	tool      string
+	toolID    string
+	phase     string        // "thinking" | "search" | "tool" | "output"
+	label     string        // live status e.g. "git status -sb" or "Searching todos…"
+	doneL     string        // finished T3 1-line summary e.g. "git status -sb", "Read console.go"
+	text      string        // full reasoning text when kind == "think"
+	args      string        // JSON tool arguments
+	result    string        // raw tool result / stdout
+	startedAt time.Time
+	dur       time.Duration
+	done      bool
+	isErr     bool
 }
 
 type confirmState int
@@ -65,8 +74,11 @@ type message struct {
 	action      func() // a notice's button, as Restart
 	actionL     string
 	setup       string   // "key" or "pi": a setup card
-	turn        int      // the trace turn it belongs to
-	ctx         []string // a user message: the apps of the events sent with it
+	turn        int           // the trace turn it belongs to
+	ctx         []string      // a user message: the apps of the events sent with it
+	createdAt   time.Time     // timestamp for T3 worklog & turn footer
+	elapsed     time.Duration // completed assistant turn elapsed time
+	model       string        // model ID that produced this assistant message
 }
 
 // chat is the conversation in the panel. It is read and changed on the
@@ -101,6 +113,13 @@ type chat struct {
 func (s *Shell) addMsg(m *message) *message {
 	s.chat.next++
 	m.id = s.chat.next
+	if m.createdAt.IsZero() {
+		if s.data != nil {
+			m.createdAt = s.data.Now()
+		} else {
+			m.createdAt = time.Now()
+		}
+	}
 	if t := s.curTurn(); t != nil && m.turn == 0 {
 		m.turn = t.id
 	}
@@ -329,10 +348,16 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		s.invalidate()
 	case agent.ThinkDelta:
-		// Thinking tokens are recorded in trace above; avoid triggering UI tree
-		// invalidations on every single reasoning delta.
-		return
+		if !s.isWorkbenchSessionActive() {
+			// Thinking tokens are recorded in trace above; avoid triggering UI tree
+			// invalidations on every single reasoning delta in IM/Lite modes.
+			return
+		}
+		s.appendThinkStep(e.Text)
 	case agent.TextDelta:
+		if s.isWorkbenchSessionActive() {
+			s.finishOpenThinkSteps()
+		}
 		if s.firstToken == 0 {
 			s.firstToken = time.Since(s.turnStart)
 		}
@@ -361,6 +386,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 	case agent.ToolStart:
 		s.toolCalls++
+		if s.isWorkbenchSessionActive() {
+			s.finishOpenThinkSteps()
+		}
 		phase, label := s.classifyToolPhase(e.Tool)
 		c.tool = label
 		s.litePushPhase(phase, label, e.Tool)
@@ -388,12 +416,17 @@ func (s *Shell) applyEvent(e agent.Event) {
 				last.provisional = true
 			}
 		}
+		if s.isWorkbenchSessionActive() && toolBase != "show_chips" {
+			st := buildRichToolStep(e.Tool, e.ToolID, e.Args, phase, label, time.Now())
+			s.appendRichStep(st)
+			s.wbAppendLog("tool", fmt.Sprintf("%s · %s", st.tool, st.doneL))
+		}
 	case agent.ToolEnd:
 		if e.IsError {
 			s.toolErrors++
 		}
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
-		s.finishToolStep(e.Tool, e.IsError)
+		s.finishToolStepRich(e.Tool, e.ToolID, e.Result, e.IsError)
 		c.tool = ""
 		if c.running && normalizedToolName(e.Tool) != "show_chips" {
 			s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
@@ -426,8 +459,24 @@ func (s *Shell) applyEvent(e agent.Event) {
 		s.liteFinishTurn()
 		s.workDone()
 		s.chipsRound++
+		turnElapsed := time.Duration(0)
+		if !s.turnStart.IsZero() {
+			turnElapsed = time.Since(s.turnStart)
+		}
+		activeModel := ""
+		if s.settings != nil {
+			activeModel = s.settings.get().Model
+		}
 		for _, m := range c.msgs {
 			if m.role == roleAgent {
+				if !m.done {
+					if m.elapsed == 0 && turnElapsed > 0 {
+						m.elapsed = turnElapsed
+					}
+					if m.model == "" {
+						m.model = activeModel
+					}
+				}
 				m.done = true
 				if m.preChipsLen > 0 && m.preChipsLen < len(m.text) {
 					m.text = dedupePostChipsRepeat(m.text[:m.preChipsLen], m.text[m.preChipsLen:])
@@ -436,7 +485,12 @@ func (s *Shell) applyEvent(e agent.Event) {
 			}
 			if m.role == roleStep {
 				for i := range m.steps {
-					m.steps[i].done = true
+					if !m.steps[i].done {
+						if !m.steps[i].startedAt.IsZero() && m.steps[i].dur == 0 {
+							m.steps[i].dur = time.Since(m.steps[i].startedAt)
+						}
+						m.steps[i].done = true
+					}
 				}
 			}
 		}
@@ -495,12 +549,11 @@ func (s *Shell) applyEvent(e agent.Event) {
 }
 
 func (s *Shell) appendToolStep(tool, phase, label string) {
-	item := stepItem{
-		tool:  tool,
-		phase: phase,
-		label: label,
-		doneL: stepDoneLabel(tool),
-	}
+	st := buildRichToolStep(tool, "", "", phase, label, time.Now())
+	s.appendRichStep(st)
+}
+
+func (s *Shell) appendRichStep(item stepItem) {
 	curTurn := 0
 	if t := s.curTurn(); t != nil {
 		curTurn = t.id
@@ -514,20 +567,240 @@ func (s *Shell) appendToolStep(tool, phase, label string) {
 	s.addMsg(&message{role: roleStep, done: true, turn: curTurn, steps: []stepItem{item}})
 }
 
-func (s *Shell) finishToolStep(tool string, isErr bool) {
+func (s *Shell) appendThinkStep(delta string) bool {
+	if delta == "" {
+		return false
+	}
+	curTurn := 0
+	if t := s.curTurn(); t != nil {
+		curTurn = t.id
+	}
+	if n := len(s.chat.msgs); n > 0 {
+		if last := s.chat.msgs[n-1]; last.role == roleStep && (curTurn == 0 || last.turn == curTurn) {
+			if k := len(last.steps); k > 0 && last.steps[k-1].kind == "think" && !last.steps[k-1].done {
+				last.steps[k-1].text += delta
+				excerpt := thinkingOneLineSummary(last.steps[k-1].text)
+				last.steps[k-1].label = excerpt
+				last.steps[k-1].doneL = excerpt
+				return false
+			}
+			excerpt := thinkingOneLineSummary(delta)
+			last.steps = append(last.steps, stepItem{
+				kind:      "think",
+				tool:      "reasoning",
+				phase:     "thinking",
+				label:     excerpt,
+				doneL:     excerpt,
+				text:      delta,
+				startedAt: time.Now(),
+			})
+			return true
+		}
+	}
+	excerpt := thinkingOneLineSummary(delta)
+	s.addMsg(&message{
+		role: roleStep,
+		done: true,
+		turn: curTurn,
+		steps: []stepItem{{
+			kind:      "think",
+			tool:      "reasoning",
+			phase:     "thinking",
+			label:     excerpt,
+			doneL:     excerpt,
+			text:      delta,
+			startedAt: time.Now(),
+		}},
+	})
+	return true
+}
+
+func (s *Shell) finishOpenThinkSteps() {
 	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
 		m := s.chat.msgs[i]
+		if m.role == roleUser {
+			break
+		}
 		if m.role != roleStep {
 			continue
 		}
 		for j := len(m.steps) - 1; j >= 0; j-- {
-			if !m.steps[j].done && (tool == "" || m.steps[j].tool == tool) {
+			if m.steps[j].kind == "think" && !m.steps[j].done {
 				m.steps[j].done = true
-				m.steps[j].isErr = isErr
+				if !m.steps[j].startedAt.IsZero() && m.steps[j].dur == 0 {
+					m.steps[j].dur = time.Since(m.steps[j].startedAt)
+				}
+			}
+		}
+	}
+}
+
+func (s *Shell) finishToolStep(tool string, isErr bool) {
+	s.finishToolStepRich(tool, "", "", isErr)
+}
+
+func (s *Shell) finishToolStepRich(tool, toolID, result string, isErr bool) {
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		m := s.chat.msgs[i]
+		if m.role == roleUser {
+			break
+		}
+		if m.role != roleStep {
+			continue
+		}
+		for j := len(m.steps) - 1; j >= 0; j-- {
+			st := &m.steps[j]
+			if st.kind == "think" || st.done {
+				continue
+			}
+			idMatch := toolID != "" && st.toolID == toolID
+			nameMatch := toolID == "" && (tool == "" || st.tool == tool)
+			if idMatch || nameMatch {
+				st.done = true
+				st.isErr = isErr
+				if result != "" {
+					st.result = result
+				}
+				if !st.startedAt.IsZero() && st.dur == 0 {
+					st.dur = time.Since(st.startedAt)
+				}
 				return
 			}
 		}
-		return
+	}
+}
+
+func thinkingOneLineSummary(txt string) string {
+	s := strings.TrimSpace(txt)
+	if s == "" {
+		return "Thinking…"
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > 96 {
+		return string(runes[:96]) + "…"
+	}
+	return s
+}
+
+func buildRichToolStep(tool, toolID, argsJSON, phase, liveLabel string, startedAt time.Time) stepItem {
+	kind, inferredPhase, summary := formatToolStepMeta(tool, argsJSON)
+	if inferredPhase != "" {
+		phase = inferredPhase
+	}
+	doneL := summary
+	if doneL == "" {
+		doneL = stepDoneLabel(tool)
+	}
+	lbl := doneL
+	if lbl == "" {
+		lbl = liveLabel
+	}
+	return stepItem{
+		kind:      kind,
+		tool:      tool,
+		toolID:    toolID,
+		phase:     phase,
+		label:     lbl,
+		doneL:     doneL,
+		args:      prettyJSON(argsJSON),
+		startedAt: startedAt,
+	}
+}
+
+func formatToolStepMeta(tool, argsJSON string) (kind, phase, summary string) {
+	base := strings.ToLower(strings.TrimSpace(tool))
+	if idx := strings.LastIndex(base, "__"); idx >= 0 {
+		base = base[idx+2:]
+	}
+	argsMap := map[string]any{}
+	if strings.TrimSpace(argsJSON) != "" {
+		_ = json.Unmarshal([]byte(argsJSON), &argsMap)
+	}
+	strArg := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := argsMap[k]; ok {
+				switch x := v.(type) {
+				case string:
+					if t := strings.TrimSpace(x); t != "" {
+						return t
+					}
+				}
+			}
+		}
+		return ""
+	}
+	compactLine := func(s string, maxRunes int) string {
+		s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+		r := []rune(s)
+		if len(r) > maxRunes {
+			return string(r[:maxRunes]) + "…"
+		}
+		return s
+	}
+	shortPath := func(p string) string {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return ""
+		}
+		parts := strings.Split(filepath.ToSlash(p), "/")
+		if len(parts) > 3 {
+			return strings.Join(parts[len(parts)-3:], "/")
+		}
+		return p
+	}
+
+	switch base {
+	case "bash", "run_cmd", "shell", "exec", "terminal":
+		cmd := strArg("command", "cmd", "script")
+		if cmd != "" {
+			return "cmd", "tool", compactLine(cmd, 92)
+		}
+		return "cmd", "tool", stepDoneLabel(tool)
+	case "read", "read_file", "view_file", "cat":
+		p := strArg("path", "file_path", "file")
+		if p != "" {
+			return "read", "search", "Read " + shortPath(p)
+		}
+		return "read", "search", "Read file"
+	case "grep", "search", "find", "glob", "list_dir", "ls":
+		q := strArg("pattern", "query", "path", "dir")
+		if q != "" {
+			return "read", "search", fmt.Sprintf("%s %s", base, compactLine(q, 72))
+		}
+		return "read", "search", stepDoneLabel(tool)
+	case "edit", "edit_file", "write", "write_file":
+		p := strArg("path", "file_path", "file")
+		verb := "Edit"
+		if strings.HasPrefix(base, "write") {
+			verb = "Write"
+		}
+		if p != "" {
+			return "tool", "tool", verb + " " + shortPath(p)
+		}
+		return "tool", "tool", stepDoneLabel(tool)
+	case "skill_read":
+		name := strArg("name", "skill")
+		if name != "" {
+			return "read", "search", "Read skill/" + name
+		}
+		return "read", "search", "Read skill"
+	default:
+		action := strArg("action", "op", "mode", "command")
+		target := strArg("query", "path", "slug", "project", "title", "name", "url", "id")
+		if action != "" && target != "" {
+			return "tool", "", fmt.Sprintf("%s · %s %s", base, action, compactLine(target, 56))
+		}
+		if action != "" {
+			return "tool", "", fmt.Sprintf("%s · %s", base, action)
+		}
+		if target != "" {
+			return "tool", "", fmt.Sprintf("%s · %s", base, compactLine(target, 64))
+		}
+		if base != "" {
+			return "tool", "", base
+		}
+		return "tool", "", stepDoneLabel(tool)
 	}
 }
 

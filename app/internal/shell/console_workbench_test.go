@@ -88,44 +88,53 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "claude-sonnet-4", "claude-opus-4", "deepseek-r1", "gemini-2.5-pro", "Mode", "Thought_level", "Speed", "Auto", "⌘1"} {
+	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "Thought_level", "auto-safe", "⌘1"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("model popover missing %q in %s", want, joined)
 		}
 	}
+	// Strictly NO fake/unwired non-DeepSeek entries
+	for _, forbidden := range []string{"claude-sonnet-4", "claude-opus-4", "gemini-2.5-pro"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("model popover must not include unwired model %q, got: %s", forbidden, joined)
+		}
+	}
 
-	// Select model claude-sonnet-4 -> persists in settings and auto-closes popover
-	if err := ct.Click("claude-sonnet-4"); err != nil {
-		t.Fatalf("click claude-sonnet-4: %v", err)
+	// Select model deepseek-v4-pro -> persists in settings & SessionRecord and auto-closes popover
+	if err := ct.Click("deepseek-v4-pro"); err != nil {
+		t.Fatalf("click deepseek-v4-pro: %v", err)
 	}
 	settle(ct)
-	if got := e.s.settings.get().Model; got != "claude-sonnet-4" {
-		t.Fatalf("expected Model=claude-sonnet-4, got %q", got)
+	if got := e.s.settings.get().Model; got != "deepseek-v4-pro" {
+		t.Fatalf("expected Model=deepseek-v4-pro, got %q", got)
+	}
+	if rec := e.s.activeSession(); rec == nil || rec.Model != "deepseek-v4-pro" {
+		t.Fatalf("expected SessionRecord.Model=deepseek-v4-pro, got %+v", rec)
 	}
 	if wbExt(e.s).modelPopOpen {
 		t.Fatalf("expected model popover to auto-close after selecting model")
 	}
 
-	// Re-open popover to adjust Mode / Thought_level / Speed
-	if err := ct.Click("claude-sonnet-4 low"); err != nil {
+	// Re-open popover to adjust Permission Mode & Thought_level
+	if err := ct.Click("deepseek-v4-pro low"); err != nil {
 		t.Fatalf("re-open model popover: %v", err)
 	}
 	settle(ct)
 
-	// Switch Mode -> plan (permission badge becomes Ask, trigger shows · plan)
-	if err := ct.Click("plan"); err != nil {
-		t.Fatalf("click mode plan: %v", err)
+	// Switch Permission Mode -> ask (persists on SessionRecord, trigger shows · ask)
+	if err := ct.Click("ask"); err != nil {
+		t.Fatalf("click permission ask: %v", err)
 	}
 	settle(ct)
-	if wbExt(e.s).mode != "plan" {
-		t.Fatalf("expected mode=plan, got %q", wbExt(e.s).mode)
+	if rec := e.s.activeSession(); rec == nil || rec.PermissionMode != "ask" {
+		t.Fatalf("expected PermissionMode=ask, got %+v", rec)
 	}
 	joined = strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "Ask") || !strings.Contains(joined, "· plan") {
-		t.Fatalf("expected Ask badge and · plan trigger text, got: %s", joined)
+	if !strings.Contains(joined, "· ask") {
+		t.Fatalf("expected · ask trigger text, got: %s", joined)
 	}
 
-	// Switch Thought_level -> high (persists in settings)
+	// Switch Thought_level -> high (persists in settings & SessionRecord)
 	if err := ct.Click("Thought high"); err != nil {
 		t.Fatalf("click thought high: %v", err)
 	}
@@ -133,23 +142,17 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 	if got := e.s.settings.get().Thinking; got != "high" {
 		t.Fatalf("expected Thinking=high, got %q", got)
 	}
-
-	// Switch Speed -> fast
-	if err := ct.Click("Speed fast"); err != nil {
-		t.Fatalf("click speed fast: %v", err)
-	}
-	settle(ct)
-	if wbExt(e.s).speed != "fast" {
-		t.Fatalf("expected speed=fast, got %q", wbExt(e.s).speed)
+	if rec := e.s.activeSession(); rec == nil || rec.Thinking != "high" {
+		t.Fatalf("expected SessionRecord.Thinking=high, got %+v", rec)
 	}
 
 	// Filter models via modelQuery
-	wbExt(e.s).modelQuery = "gemini"
+	wbExt(e.s).modelQuery = "pro"
 	e.s.invalidate()
 	settle(ct)
 	joined = strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "gemini-2.5-pro") || strings.Contains(joined, "claude-opus-4") {
-		t.Fatalf("expected filtered model list to include gemini-2.5-pro and exclude claude-opus-4, got: %s", joined)
+	if !strings.Contains(joined, "deepseek-v4-pro") || strings.Contains(joined, "deepseek-v4-flash") {
+		t.Fatalf("expected filtered model list to include deepseek-v4-pro and exclude deepseek-v4-flash, got: %s", joined)
 	}
 }
 

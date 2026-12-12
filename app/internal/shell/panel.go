@@ -1294,10 +1294,14 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 							return true
 						}
 					}
-					if k.Key == ui.KeyEnter && k.Mods == 0 {
+					if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
 						s.chat.input = k.Text()
 						s.updateAnswer()
-						s.enterPressed()
+						if k.Mods == ui.Cmd && s.chat.running {
+							s.submitSteer()
+						} else {
+							s.enterPressed()
+						}
 						k.SetText(s.chat.input)
 						s.invalidate()
 						return true
@@ -1344,9 +1348,22 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 				_ = s.revSig().Get()
 				draft := inSig.Get()
 				if s.chat.running {
-					sendButton(s.tr("停止", "Stop"), iconStop, false, 38).OnClick(s.stop)
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						if strings.TrimSpace(draft) != "" {
+							ui.Box().Key("panel-steer").Style(
+								style.Height(28), style.Padding(0, 9), style.Radius(999),
+								style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer), style.Align(style.Center),
+							).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 插话纠偏", "⌘Enter · Steer running turn")).Children(func() {
+								ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
+							}).OnClick(func() {
+								s.submitSteer()
+							})
+						}
+						sendButton(s.tr("停止", "Stop"), iconStop, false, 38).OnClick(s.stop)
+					})
 				} else {
-					disabled := strings.TrimSpace(draft) == "" && s.chat.attached == "" && s.chat.sel < 0
+					disabled := strings.TrimSpace(draft) == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
 					sendButton(s.tr("发送", "Send"), iconSend, disabled, 38).OnClick(func() {
 						if !disabled {
 							s.enterPressed()
@@ -1445,4 +1462,13 @@ func (s *Shell) submit(force bool) {
 		s.chat.attached = ""
 	}
 	s.send(text, "typed")
+}
+
+// submitSteer dispatches mid-flight steering guidance from the Panel composer.
+func (s *Shell) submitSteer() {
+	text := strings.TrimSpace(s.chat.input)
+	if text == "" && len(s.chat.pendingImages) == 0 {
+		return
+	}
+	s.sendSteer(text, "typed")
 }

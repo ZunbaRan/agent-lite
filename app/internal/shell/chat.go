@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -76,9 +77,20 @@ type message struct {
 	setup       string   // "key" or "pi": a setup card
 	turn        int           // the trace turn it belongs to
 	ctx         []string      // a user message: the apps of the events sent with it
-	createdAt   time.Time     // timestamp for T3 worklog & turn footer
-	elapsed     time.Duration // completed assistant turn elapsed time
-	model       string        // model ID that produced this assistant message
+	createdAt   time.Time             // timestamp for T3 worklog & turn footer
+	elapsed     time.Duration         // completed assistant turn elapsed time
+	model       string                // model ID that produced this assistant message
+	entryID     string                // pi-go session tree entry ID for true Fork & Rewind
+	hooks       []agent.HookExecution // lifecycle hooks executed during this assistant turn
+}
+
+// sideTaskAnnotation is a numbered quote attached from a child Side Task back
+// into its parent session's composer.
+type sideTaskAnnotation struct {
+	ID            string
+	SideSessionID string
+	Title         string
+	Excerpt       string
 }
 
 // chat is the conversation in the panel. It is read and changed on the
@@ -97,7 +109,10 @@ type chat struct {
 	answer    quick.Answer
 	hasAnswer bool
 
-	attached string // clipboard text the user attached, sent with the next message
+	attached            string                  // clipboard text the user attached, sent with the next message
+	pendingImages       []agent.ImageAttachment // AppShot / multimodal images queued for next prompt/steer/follow-up
+	queuedCount         int                     // number of follow-up messages queued behind an active running turn
+	sideTaskAnnotations []sideTaskAnnotation    // numbered Side Task excerpts quoted back into parent composer
 
 	keyInput   string
 	keyError   string
@@ -193,10 +208,44 @@ func (s *Shell) lockSessionLangPrefix() string {
 }
 
 // send sends text to the agent with the context block in front.
+// When the active session is already running, send routes through
+// SteeringController.FollowUp (queueing behind the running turn) cleanly.
 func (s *Shell) send(text, origin string) {
+	s.dispatchUserMessage(text, origin, false)
+}
+
+// sendSteer sends mid-flight steering guidance into an already running turn via
+// SteeringController.Steer (or dispatches normally if idle).
+func (s *Shell) sendSteer(text, origin string) {
+	s.dispatchUserMessage(text, origin, true)
+}
+
+// buildAnnotationsPrefix formats any attached Side Task reference pills cleanly
+// and clears them once consumed into an outgoing user prompt.
+func (s *Shell) consumeSideTaskAnnotationsPrefix() string {
+	if len(s.chat.sideTaskAnnotations) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for i, ann := range s.chat.sideTaskAnnotations {
+		title := strings.TrimSpace(ann.Title)
+		if title == "" {
+			title = s.tr("侧边任务", "Side Task")
+		}
+		fmt.Fprintf(&sb, "[Side Task Reference #%d: %s]\n%s\n\n", i+1, title, strings.TrimSpace(ann.Excerpt))
+	}
+	s.chat.sideTaskAnnotations = nil
+	return sb.String()
+}
+
+func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	imgs := slices.Clone(s.chat.pendingImages)
+	if text == "" && len(imgs) == 0 {
 		return
+	}
+	if text == "" && len(imgs) > 0 {
+		text = s.tr("请结合这张截图帮我分析处理。", "Please analyze the attached screenshot.")
 	}
 	if s.needsSetup() {
 		s.notice("Finish setup first: the agent needs an API key and Pi.", true)
@@ -204,13 +253,73 @@ func (s *Shell) send(text, origin string) {
 	}
 	// A user-initiated message is never an incoming A2A peer privacy turn.
 	s.clearA2ATurn()
+
+	// Prepend any attached Side Task reference annotations cleanly.
+	annPrefix := s.consumeSideTaskAnnotationsPrefix()
+	fullDisplayText := text
+	if annPrefix != "" {
+		fullDisplayText = annPrefix + text
+	}
+
+	// Queue (Enter) or Steer (⌘Enter) when a turn is already running!
+	if s.chat.running {
+		s.chat.pendingImages = nil
+		activeSessID := s.sess.activeID
+		targetBackend := s.backendForSession(activeSessID)
+		s.setChatInput("")
+		s.chat.hasAnswer = false
+		s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true})
+		s.recordSessionActivity(true, fullDisplayText)
+		if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
+			if steer {
+				s.notice(s.tr("已发送插话纠偏指令，将在当前步骤边界生效", "Steering guidance sent — applies at next tool boundary"), false)
+				s.invalidate()
+				go func() {
+					if err := sc.Steer(fullDisplayText, imgs); err != nil {
+						s.onMain(func() {
+							s.notice(s.tr("插话失败：", "Steer failed: ")+err.Error(), true)
+						})
+					}
+				}()
+			} else {
+				s.chat.queuedCount++
+				s.invalidate()
+				go func() {
+					if err := sc.FollowUp(fullDisplayText, imgs); err != nil {
+						s.onMain(func() {
+							if s.chat.queuedCount > 0 {
+								s.chat.queuedCount--
+							}
+							s.notice(s.tr("排队发送失败：", "Queue failed: ")+err.Error(), true)
+						})
+					}
+				}()
+			}
+			return
+		}
+		// Fallback for backends without SteeringController: Backend.Prompt queues follow-ups.
+		s.chat.queuedCount++
+		s.invalidate()
+		go func() {
+			if err := targetBackend.Prompt(fullDisplayText); err != nil {
+				s.onMain(func() {
+					if s.chat.queuedCount > 0 {
+						s.chat.queuedCount--
+					}
+					s.notice(s.tr("排队发送失败：", "Queue failed: ")+err.Error(), true)
+				})
+			}
+		}()
+		return
+	}
+
 	if s.sess.compacting {
 		s.setChatInput("")
 		s.chat.hasAnswer = false
-		s.enqueueCompactionPrompt(s.sess.activeID, text, origin)
+		s.enqueueCompactionPrompt(s.sess.activeID, fullDisplayText, origin)
 		return
 	}
-	if origin != "retry" && isGreetingPrompt(text) {
+	if origin != "retry" && len(imgs) == 0 && annPrefix == "" && isGreetingPrompt(text) {
 		s.handleGreetingPrompt(text, origin)
 		return
 	}
@@ -224,6 +333,7 @@ func (s *Shell) send(text, origin string) {
 			s.settings.update(func(x *Settings) { x.PermPromptSeen = true })
 		}
 	}
+	s.chat.pendingImages = nil
 	var apps []string
 	for _, q := range s.bus.Queued() {
 		apps = append(apps, eventApp(q))
@@ -232,9 +342,9 @@ func (s *Shell) send(text, origin string) {
 	langPrefix := s.lockSessionLangPrefix()
 	scopePrefix := s.chatScopePrefix()
 	autoRecall := s.autoRecallPrefix(text)
-	t := s.traceBegin(text, ctx)
-	userMsg := s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
-	s.recordSessionActivity(true, text)
+	t := s.traceBegin(fullDisplayText, ctx)
+	userMsg := s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true, turn: t.id, ctx: apps})
+	s.recordSessionActivity(true, fullDisplayText)
 	s.pro.userTurns++
 	s.cancelProactivePending()
 	s.settings.recordPrompt(text)
@@ -252,9 +362,20 @@ func (s *Shell) send(text, origin string) {
 	s.invalidate()
 	activeSessID := s.sess.activeID
 	targetBackend := s.backendForSession(activeSessID)
+	wirePayload := ctx + langPrefix + scopePrefix + autoRecall + fullDisplayText
 	go func() {
-		if err := targetBackend.Prompt(ctx + langPrefix + scopePrefix + autoRecall + text); err != nil {
-			retryText := text
+		var err error
+		if len(imgs) > 0 {
+			if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
+				err = sc.PromptWithImages(wirePayload, imgs)
+			} else {
+				err = targetBackend.Prompt(wirePayload)
+			}
+		} else {
+			err = targetBackend.Prompt(wirePayload)
+		}
+		if err != nil {
+			retryText := fullDisplayText
 			s.onMain(func() {
 				if s.sess.activeID == activeSessID {
 					s.chat.running = false
@@ -452,6 +573,11 @@ func (s *Shell) applyEvent(e agent.Event) {
 		wasBGWakeup := s.bgWakeupTurn
 		s.bgWakeupTurn = false
 		c.running, c.tool = false, ""
+		if e.Aborted {
+			c.queuedCount = 0
+		} else if c.queuedCount > 0 {
+			c.queuedCount--
+		}
 		if c.status == agent.Busy {
 			c.status = agent.Ready
 		}
@@ -495,8 +621,16 @@ func (s *Shell) applyEvent(e agent.Event) {
 			}
 		}
 		tier, _ := s.settleTurnMessages(turnID, wasBGWakeup || wasProactive)
-		if !e.Aborted {
-			if last := s.lastCompletedAgentMsg(turnID); last != nil && strings.TrimSpace(last.text) != "" {
+		if last := s.lastCompletedAgentMsg(turnID); last != nil {
+			if e.EntryID != "" {
+				last.entryID = e.EntryID
+			}
+			if hc, ok := s.backendForSession(s.sess.activeID).(agent.HookController); ok && hc != nil {
+				if hooks := hc.LastTurnHooks(); len(hooks) > 0 {
+					last.hooks = slices.Clone(hooks)
+				}
+			}
+			if !e.Aborted && strings.TrimSpace(last.text) != "" {
 				s.recordSessionActivity(false, last.text)
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -13,7 +14,9 @@ import (
 	"agentlite/internal/bgmgr"
 	"agentlite/internal/bus"
 	"agentlite/internal/card"
+	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
+	"agentlite/internal/sandbox"
 	"agentlite/internal/theme"
 )
 
@@ -241,10 +244,17 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 	case agent.TurnDone:
 		st.running = false
 		st.tool = ""
+		if e.Aborted {
+			st.queuedCount = 0
+		} else if st.queuedCount > 0 {
+			st.queuedCount--
+		}
 		var replyText string
+		var lastAgent *message
 		for _, m := range st.msgs {
 			if m.role == roleAgent {
 				m.done = true
+				lastAgent = m
 				if strings.TrimSpace(m.text) != "" {
 					replyText = m.text
 				}
@@ -255,14 +265,30 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				}
 			}
 		}
+		if lastAgent != nil {
+			if e.EntryID != "" {
+				lastAgent.entryID = e.EntryID
+			}
+			if hc, ok := s.backendForSession(sessionID).(agent.HookController); ok && hc != nil {
+				if hooks := hc.LastTurnHooks(); len(hooks) > 0 {
+					lastAgent.hooks = slices.Clone(hooks)
+				}
+			}
+		}
 		if !e.Aborted && strings.TrimSpace(replyText) != "" {
 			s.recordSessionActivityFor(sessionID, false, replyText)
 		}
 		// Mark unread and surface a lightweight notification linking back to this session.
+		// Side Tasks currently visible in the right-hand split pane stay quiet without background toasts.
 		title := sessionID
+		isVisibleSideTask := false
 		for i := range s.sess.records {
 			if s.sess.records[i].ID == sessionID {
-				s.sess.records[i].Unread = true
+				if s.sess.records[i].RelationKind == "side_task" && s.console.sideTaskPaneOpen && s.console.activeSideTaskID == sessionID {
+					isVisibleSideTask = true
+				} else {
+					s.sess.records[i].Unread = true
+				}
 				if s.sess.records[i].Title != "" {
 					title = s.sess.records[i].Title
 				}
@@ -270,11 +296,92 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			}
 		}
 		s.saveSessions()
-		if !e.Aborted {
+		if !e.Aborted && !isVisibleSideTask {
 			s.toast(fmt.Sprintf(s.tr("后台会话「%s」已回复，可在工作区切换查看", "Session %q finished in background"), title))
 		}
 	}
 	s.invalidate()
+}
+
+// SessionSandboxPolicy returns the effective sandbox.Mode (defaulting to
+// ModeAutoSafe) and mounted/worktree root paths for sessionID.
+func (s *Shell) SessionSandboxPolicy(sessionID string) (sandbox.Mode, []string) {
+	mode := sandbox.ModeAutoSafe
+	var roots []string
+	if s == nil {
+		return mode, nil
+	}
+	wsRoot := ""
+	if s.mem != nil {
+		wsRoot = s.mem.Root()
+	}
+	if rec := s.sessionByID(sessionID); rec != nil {
+		if strings.TrimSpace(rec.PermissionMode) != "" {
+			mode = sandbox.ParseMode(rec.PermissionMode)
+		}
+		if strings.TrimSpace(rec.WorktreePath) != "" {
+			roots = append(roots, rec.WorktreePath)
+		}
+		if wsRoot != "" {
+			for _, pid := range normalizedMounts(rec) {
+				roots = append(roots, filepath.Join(wsRoot, "projects", pid))
+			}
+		}
+	}
+	return mode, roots
+}
+
+// ConfirmSandboxTool prompts the user when sandbox classification returns Ask
+// in interactive UI mode, or falls back to fail-closed blocking in headless mode.
+func (s *Shell) ConfirmSandboxTool(mode sandbox.Mode, toolName string, dec sandbox.Decision) (block bool, reason string) {
+	if s == nil {
+		return false, ""
+	}
+	if s.panel != nil || s.IsConsoleVisible() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		ok := s.confirm(ctx, mcpserver.ConfirmRequest{
+			Verb:   toolName,
+			Title:  fmt.Sprintf(s.tr("权限确认 · %s (%s)", "Permission Check · %s (%s)"), toolName, string(mode)),
+			Detail: dec.Reason,
+		})
+		if !ok {
+			return true, dec.Reason
+		}
+		return false, ""
+	}
+	if mode == sandbox.ModeAsk || dec.RiskLevel == sandbox.RiskHigh || dec.RiskLevel == sandbox.RiskCritical {
+		return true, dec.Reason
+	}
+	return false, ""
+}
+
+// CheckSessionToolPolicy enforces the active session's 3-tier PermissionMode
+// ("ask" | "auto-safe" | "full", defaulting to ModeAutoSafe) via sandbox
+// classification inside pi-go's BeforeToolCall hook.
+func (s *Shell) CheckSessionToolPolicy(sessionID, toolName string, input map[string]any) (bool, string) {
+	if s == nil {
+		return false, ""
+	}
+	workspaceRoot := ""
+	if s.mem != nil {
+		workspaceRoot = s.mem.Root()
+	}
+	mode, mountedRoots := s.SessionSandboxPolicy(sessionID)
+	dec := sandbox.ClassifyToolCallWithRoots(mode, workspaceRoot, mountedRoots, toolName, input)
+	if dec.Deny {
+		return true, dec.Reason
+	}
+	if dec.Allow {
+		return false, ""
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(toolName)), "mcp__") {
+		return false, ""
+	}
+	if dec.Ask {
+		return s.ConfirmSandboxTool(mode, toolName, dec)
+	}
+	return false, ""
 }
 
 // allBGTasks aggregates background worker tasks across Main Chat and every

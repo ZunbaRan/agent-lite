@@ -77,7 +77,12 @@ type bizProjectData struct {
 }
 
 type bizStoreDisk struct {
-	Projects map[string]*bizProjectData `json:"projects"`
+	Projects              map[string]*bizProjectData `json:"projects"`
+	DomainEnabled         map[string]bool            `json:"domain_enabled,omitempty"`
+	ProjectScopes         map[string]string          `json:"project_scopes,omitempty"`
+	ProjectDomainOverride map[string]string          `json:"project_domain_override,omitempty"`
+	ProjectMembers        map[string][]string        `json:"project_members,omitempty"`
+	WorkbenchDirs         map[string]string          `json:"workbench_dirs,omitempty"`
 }
 
 // ==================== MERGE-SAFE PER-SHELL BIZ CACHE & FORM STATE ====================
@@ -162,7 +167,10 @@ func (s *Shell) bizLoadLocked(st *bizExtState) {
 	}
 	var disk bizStoreDisk
 	if s.dir != nil {
-		if err := s.dir.Load(bizStoreFilename, &disk); err == nil && disk.Projects != nil {
+		if err := s.dir.Load(bizStoreFilename, &disk); err == nil {
+			if disk.Projects == nil {
+				disk.Projects = map[string]*bizProjectData{}
+			}
 			st.disk = disk
 		}
 		return
@@ -170,13 +178,150 @@ func (s *Shell) bizLoadLocked(st *bizExtState) {
 	if p := s.bizDiskPath(); p != "" {
 		b, err := os.ReadFile(p)
 		if err == nil {
-			if err := json.Unmarshal(b, &disk); err == nil && disk.Projects != nil {
+			if err := json.Unmarshal(b, &disk); err == nil {
+				if disk.Projects == nil {
+					disk.Projects = map[string]*bizProjectData{}
+				}
 				st.disk = disk
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return
 		}
 	}
+}
+
+// ==================== PERSISTED DOMAIN / PROJECT / WORKBENCH META ====================
+
+func (s *Shell) bizLoadMetaMaps() (domainEnabled map[string]bool, scopes map[string]string, domainOverrides map[string]string, members map[string][]string) {
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+
+	domainEnabled = map[string]bool{
+		"product-dev":     true,
+		"client-delivery": true,
+		"growth-campaign": true,
+		"general":         true,
+	}
+	for k, v := range st.disk.DomainEnabled {
+		if k != "general" {
+			domainEnabled[k] = v
+		}
+	}
+	scopes = map[string]string{}
+	for k, v := range st.disk.ProjectScopes {
+		scopes[k] = v
+	}
+	domainOverrides = map[string]string{}
+	for k, v := range st.disk.ProjectDomainOverride {
+		domainOverrides[k] = v
+	}
+	members = map[string][]string{}
+	for k, v := range st.disk.ProjectMembers {
+		members[k] = slices.Clone(v)
+	}
+	return domainEnabled, scopes, domainOverrides, members
+}
+
+func (s *Shell) bizSetDomainEnabled(domainID string, enabled bool) error {
+	if domainID == "" || domainID == "general" {
+		return nil
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	if st.disk.DomainEnabled == nil {
+		st.disk.DomainEnabled = map[string]bool{}
+	}
+	st.disk.DomainEnabled[domainID] = enabled
+	return s.bizSaveLocked(st)
+}
+
+func (s *Shell) bizSetProjectScope(projID, scope string) error {
+	projID = strings.TrimSpace(projID)
+	if projID == "" {
+		return nil
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	if st.disk.ProjectScopes == nil {
+		st.disk.ProjectScopes = map[string]string{}
+	}
+	st.disk.ProjectScopes[projID] = scope
+	return s.bizSaveLocked(st)
+}
+
+func (s *Shell) bizSetProjectDomainOverride(projID, domainID string) error {
+	projID = strings.TrimSpace(projID)
+	if projID == "" {
+		return nil
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	if st.disk.ProjectDomainOverride == nil {
+		st.disk.ProjectDomainOverride = map[string]string{}
+	}
+	st.disk.ProjectDomainOverride[projID] = domainID
+	return s.bizSaveLocked(st)
+}
+
+func (s *Shell) bizSetProjectMembers(projID string, list []string) error {
+	projID = strings.TrimSpace(projID)
+	if projID == "" {
+		return nil
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	if st.disk.ProjectMembers == nil {
+		st.disk.ProjectMembers = map[string][]string{}
+	}
+	st.disk.ProjectMembers[projID] = slices.Clone(list)
+	return s.bizSaveLocked(st)
+}
+
+func (s *Shell) bizWorkbenchDir(sessID string) string {
+	sessID = strings.TrimSpace(sessID)
+	if sessID == "" {
+		return ""
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	return strings.TrimSpace(st.disk.WorkbenchDirs[sessID])
+}
+
+func (s *Shell) bizSetWorkbenchDir(sessID, dir string) error {
+	sessID = strings.TrimSpace(sessID)
+	dir = strings.TrimSpace(dir)
+	if sessID == "" {
+		return nil
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	if st.disk.WorkbenchDirs == nil {
+		st.disk.WorkbenchDirs = map[string]string{}
+	}
+	if dir == "" {
+		delete(st.disk.WorkbenchDirs, sessID)
+	} else {
+		st.disk.WorkbenchDirs[sessID] = dir
+	}
+	return s.bizSaveLocked(st)
+}
+
+func (s *Shell) bizDeleteWorkbenchDir(sessID string) error {
+	return s.bizSetWorkbenchDir(sessID, "")
 }
 
 func (s *Shell) bizSaveLocked(st *bizExtState) error {
@@ -1034,7 +1179,7 @@ func (s *Shell) consoleBizClientDeliveryPersisted(p memory.ProjectMeta) {
 				s.consoleQuietBtn("dl-nudge-"+d.ID, s.tr("起草催签", "Draft Sign-off"), func() {
 					prompt := fmt.Sprintf(s.tr("请基于项目「%s」的标准验收模板，为交付物《%s》起草一封礼貌、清晰的客户签字确认催签邮件。", "Draft a polite sign-off reminder for deliverable %q in project %q."), p.Title, d.Title)
 					s.switchSession(mainSessionID)
-					s.setStr("console:input", &s.console.inputDraft, prompt)
+					s.setConsoleDraftFor(mainSessionID, prompt)
 					s.consoleSwitchView(cViewChat)
 				})
 				s.consoleGhostBtn("dl-del-"+d.ID, s.tr("删除", "Delete"), func() {

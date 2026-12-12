@@ -704,18 +704,24 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 				}
 				cd.dreamBusy = true
 				cd.dreamErr = false
+				cd.dreamFeedback = ""
 				s.invalidate()
-				prop, err := s.mem.BuildDreamProposal()
-				cd.dreamBusy = false
-				if err != nil {
-					cd.dreamErr = true
-					cd.dreamFeedback = s.tr("生成提案失败：", "Build proposal failed: ") + err.Error()
-				} else {
-					cd.dreamErr = false
-					cd.dreamExpandedID = prop.ID
-					cd.dreamFeedback = s.tr("已生成安全整理提案（未改动任何原记忆文件）：", "Built non-destructive proposal: ") + prop.Summary
-				}
-				s.invalidate()
+				mem := s.mem
+				go func() {
+					prop, err := mem.BuildDreamProposal()
+					s.onMain(func() {
+						cd.dreamBusy = false
+						if err != nil {
+							cd.dreamErr = true
+							cd.dreamFeedback = s.tr("生成提案失败：", "Build proposal failed: ") + err.Error()
+						} else {
+							cd.dreamErr = false
+							cd.dreamExpandedID = prop.ID
+							cd.dreamFeedback = s.tr("已生成安全整理提案（未改动任何原记忆文件）：", "Built non-destructive proposal: ") + prop.Summary
+						}
+						s.invalidate()
+					})
+				}()
 			})
 		})
 

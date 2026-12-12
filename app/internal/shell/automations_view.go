@@ -143,6 +143,12 @@ func (s *Shell) automationsRunNow(id string) (apps.ScheduledTask, error) {
 	return fired, nil
 }
 
+// triggerAutomationNow triggers a scheduled task and dispatches its real
+// execution handler (s.scheduleFired), shared by both Automations and Tasks views.
+func (s *Shell) triggerAutomationNow(id string) (apps.ScheduledTask, error) {
+	return s.automationsRunNow(id)
+}
+
 func (s *Shell) automationsDelete(id string) error {
 	if s.data == nil || s.data.Schedules == nil {
 		return errors.New("scheduler unavailable")

@@ -88,7 +88,7 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "Thought_level", "auto-safe", "⌘1"} {
+	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "思考深度", "auto-safe", "⌘1"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("model popover missing %q in %s", want, joined)
 		}
@@ -100,13 +100,14 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 		}
 	}
 
-	// Select model deepseek-v4-pro -> persists in settings & SessionRecord and auto-closes popover
+	// Select model deepseek-v4-pro -> persists ONLY on SessionRecord (does NOT pollute global settings) and auto-closes popover
+	origGlobalModel := e.s.settings.get().Model
 	if err := ct.Click("deepseek-v4-pro"); err != nil {
 		t.Fatalf("click deepseek-v4-pro: %v", err)
 	}
 	settle(ct)
-	if got := e.s.settings.get().Model; got != "deepseek-v4-pro" {
-		t.Fatalf("expected Model=deepseek-v4-pro, got %q", got)
+	if got := e.s.settings.get().Model; got != origGlobalModel {
+		t.Fatalf("workbench model switch must NOT pollute global settings: got %q want %q", got, origGlobalModel)
 	}
 	if rec := e.s.activeSession(); rec == nil || rec.Model != "deepseek-v4-pro" {
 		t.Fatalf("expected SessionRecord.Model=deepseek-v4-pro, got %+v", rec)
@@ -134,13 +135,14 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 		t.Fatalf("expected · ask trigger text, got: %s", joined)
 	}
 
-	// Switch Thought_level -> high (persists in settings & SessionRecord)
+	// Switch Thinking Depth -> high (persists ONLY on SessionRecord, does NOT pollute global settings)
+	origGlobalThinking := e.s.settings.get().Thinking
 	if err := ct.Click("Thought high"); err != nil {
 		t.Fatalf("click thought high: %v", err)
 	}
 	settle(ct)
-	if got := e.s.settings.get().Thinking; got != "high" {
-		t.Fatalf("expected Thinking=high, got %q", got)
+	if got := e.s.settings.get().Thinking; got != origGlobalThinking {
+		t.Fatalf("workbench thinking switch must NOT pollute global settings: got %q want %q", got, origGlobalThinking)
 	}
 	if rec := e.s.activeSession(); rec == nil || rec.Thinking != "high" {
 		t.Fatalf("expected SessionRecord.Thinking=high, got %+v", rec)
@@ -252,25 +254,25 @@ func TestWorkbenchTurnActionsSettledForkAndRewind(t *testing.T) {
 		t.Fatalf("expected clipboard='第二轮回复正文', got %q", e.s.testClipboard)
 	}
 
-	// 3. Settled bar toggle: 已确认 -> 进行中 · 等待确认 -> 已确认
+	// 3. Settled bar starts UNCONFIRMED by default: 待确认 -> 已确认 -> 待确认
 	joined := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "已确认") {
-		t.Fatalf("expected initial Settled bar to show 已确认, got: %s", joined)
-	}
-	if err := ct.Click("取消确认"); err != nil {
-		t.Fatalf("click 取消确认: %v", err)
-	}
-	settle(ct)
-	joined = strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "进行中 · 等待确认") {
-		t.Fatalf("expected Settled bar to toggle to 进行中 · 等待确认, got: %s", joined)
+	if !strings.Contains(joined, "待确认 · 轮次 #2") {
+		t.Fatalf("expected initial Settled bar to default to 待确认 · 轮次 #2, got: %s", joined)
 	}
 	if err := ct.Click("标记已确认"); err != nil {
 		t.Fatalf("click 标记已确认: %v", err)
 	}
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "已确认") {
-		t.Fatalf("expected Settled bar toggled back to 已确认")
+	joined = strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(joined, "已确认 · 轮次 #2") {
+		t.Fatalf("expected Settled bar to toggle to 已确认 · 轮次 #2, got: %s", joined)
+	}
+	if err := ct.Click("取消确认"); err != nil {
+		t.Fatalf("click 取消确认: %v", err)
+	}
+	settle(ct)
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "待确认 · 轮次 #2") {
+		t.Fatalf("expected Settled bar toggled back to 待确认 · 轮次 #2")
 	}
 
 	// 4. Rewind modal on turn #2 -> truncates msgs before msg id=3 and restores prompt

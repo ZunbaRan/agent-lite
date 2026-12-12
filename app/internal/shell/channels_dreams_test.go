@@ -171,12 +171,19 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 		t.Fatalf("expected Feishu inbound message surfaced in My Attention")
 	}
 
-	// 3. Safe Memory Dreams: click 生成整理提案（不改原文件）, verify live USER.md untouched, then Apply with backup
+	// 3. Safe Memory Dreams: click 生成整理提案（不改原文件）, verify async proposal completes & live USER.md untouched, then Apply with backup
 	settle(ct)
 	if err := ct.Click("生成整理提案（不改原文件）"); err != nil {
 		t.Fatalf("click 生成整理提案: %v", err)
 	}
-	settle(ct)
+	dreamDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dreamDeadline) {
+		settle(ct)
+		if strings.Contains(strings.Join(ct.Texts(), " | "), "审阅并应用（自动备份）") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	rawBefore, _ := os.ReadFile(filepath.Join(memDir, "USER.md"))
 	if string(rawBefore) != origUserMD {
 		t.Fatalf("USER.md was mutated before approval!")

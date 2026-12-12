@@ -127,9 +127,9 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 	e.s.consoleSwitchView(cViewProjectDetail)
 	settle(ct)
 
-	// 1. product-dev Kanban + PR review table
+	// 1. product-dev Kanban + persisted PR review table
 	txt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"待开发", "开发中 · 联调", "已验收", "实现看板流转状态", "PR 与 Agent 自动预审台账", "在工作台深审"} {
+	for _, want := range []string{"待开发", "开发中 · 联调", "已验收", "实现看板流转状态", "PR 与 Agent 自动预审台账", "工作台深审"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("product-dev slot missing %q; got: %s", want, txt)
 		}
@@ -158,18 +158,18 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 	}
 	settle(ct)
 	cdTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"project.businessPanel:client-delivery", "1. 需求调研", "交付物与客户签收台账", "一键起草催签"} {
+	for _, want := range []string{"project.businessPanel:client-delivery", "1. 需求调研", "交付物与客户签收台账", "起草催签"} {
 		if !strings.Contains(cdTxt, want) {
 			t.Fatalf("client-delivery slot missing %q; got: %s", want, cdTxt)
 		}
 	}
-	// Toggle milestone 3
-	if err := ct.Click("3. 部署联调"); err != nil {
-		t.Fatalf("toggle milestone 3: %v", err)
+	// Cycle milestone 3 ("进行中" -> "已完成") via persisted status button
+	if err := ct.Click("进行中"); err != nil {
+		t.Fatalf("cycle milestone status: %v", err)
 	}
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "3 / 4 已完成") {
-		t.Fatalf("expected 3 / 4 已完成 after toggling milestone 3")
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "3 / 4") {
+		t.Fatalf("expected 3 / 4 after cycling milestone 3; got: %s", strings.Join(ct.Texts(), " | "))
 	}
 
 	if err := ct.Click("增长与内容"); err != nil {
@@ -177,7 +177,7 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 	}
 	settle(ct)
 	gcTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"project.businessPanel:growth-campaign", "曝光触达", "多渠道内容排期与素材过审矩阵", "品牌 Logo 与 VI →"} {
+	for _, want := range []string{"project.businessPanel:growth-campaign", "曝光触达", "多渠道内容排期矩阵", "品牌素材 →"} {
 		if !strings.Contains(gcTxt, want) {
 			t.Fatalf("growth-campaign slot missing %q; got: %s", want, gcTxt)
 		}

@@ -347,10 +347,24 @@ func (s *Shell) CleanupSideTask(sideID string) {
 
 // ---------- AppShot & Shared Composer Attachment / Queue Strips ----------
 
+// triggerAppShot captures the frontmost external macOS window via AppShot
+// without blocking the UI thread and attaches it to s.chat.pendingImages.
+func (s *Shell) triggerAppShot() {
+	s.captureAppShotAsync()
+}
+
+func (s *Shell) notifyAppShotToast(msg string) {
+	if s.IsConsoleVisible() {
+		s.consoleToast(msg)
+		return
+	}
+	s.toast(msg)
+}
+
 // captureAppShotAsync captures the frontmost external macOS window via AppShot
 // without blocking the UI thread and attaches it to s.chat.pendingImages.
 func (s *Shell) captureAppShotAsync() {
-	s.consoleToast(s.tr("正在抓取前台窗口截图…", "Capturing foreground AppShot…"))
+	s.notifyAppShotToast(s.tr("正在抓取前台窗口截图…", "Capturing foreground AppShot…"))
 	go func() {
 		shot, err := macos.CaptureForegroundAppShot("Agent Lite")
 		s.onMain(func() {
@@ -361,11 +375,11 @@ func (s *Shell) captureAppShotAsync() {
 				} else if errors.Is(err, macos.ErrNoForegroundWindow) {
 					msg = s.tr("未检测到可抓取的前台窗口", "No foreground window available for AppShot")
 				}
-				s.consoleToast(msg)
+				s.notifyAppShotToast(msg)
 				return
 			}
 			if !shot.HasImage() {
-				s.consoleToast(s.tr("未能获取到有效 PNG 截图", "AppShot returned no PNG image"))
+				s.notifyAppShotToast(s.tr("未能获取到有效 PNG 截图", "AppShot returned no PNG image"))
 				return
 			}
 			lbl := "AppShot"
@@ -377,10 +391,52 @@ func (s *Shell) captureAppShotAsync() {
 				MimeType: "image/png",
 				Label:    lbl,
 			})
-			s.consoleToast(fmt.Sprintf(s.tr("已附加 %s", "Attached %s"), lbl))
+			s.notifyAppShotToast(fmt.Sprintf(s.tr("已附加 %s", "Attached %s"), lbl))
 			s.invalidate()
 		})
 	}()
+}
+
+// pendingImagesStrip renders compact Quiet M3E pills for s.chat.pendingImages
+// above Mode 1 Lite bar and Mode 2 Chat Panel composer.
+func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
+	if len(s.chat.pendingImages) == 0 {
+		return
+	}
+	accent := s.consoleAccent()
+	ui.Row().Key(keyPrefix+"-pimg-strip").Style(
+		style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 2),
+	).Children(func() {
+		for idx, img := range s.chat.pendingImages {
+			idx, img := idx, img
+			lbl := strings.TrimSpace(img.Label)
+			if lbl == "" {
+				lbl = fmt.Sprintf("Image #%d", idx+1)
+			}
+			pillSt := style.Of(
+				style.Padding(4, 9), style.Radius(10), style.Gap(5), style.Align(style.Center),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+			)
+			if floating {
+				pillSt = style.Of(pillSt, style.Shadow(theme.Elev1))
+			}
+			ui.Row().Key(fmt.Sprintf("%s-pimg-%d", keyPrefix, idx)).Style(pillSt).Children(func() {
+				ui.Icon(lucide.Camera()).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
+				ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+				ui.Box().Key(fmt.Sprintf("%s-pimg-rm-%d", keyPrefix, idx)).Style(
+					style.Width(16), style.Height(16), style.Radius(8),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("移除图片 ", "Remove image ") + lbl).Children(func() {
+					ui.Icon(iconClose).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					if idx >= 0 && idx < len(s.chat.pendingImages) {
+						s.chat.pendingImages = slices.Delete(s.chat.pendingImages, idx, idx+1)
+						s.invalidate()
+					}
+				})
+			})
+		}
+	})
 }
 
 // consoleComposerMetaStrip renders Quiet M3E pills above the composer for:

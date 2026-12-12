@@ -22,6 +22,7 @@ import (
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/imbridge"
 	"agentlite/internal/macos"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
@@ -48,11 +49,14 @@ type Shell struct {
 	mcpStore   *sysmgr.MCPStore
 	skStore    *sysmgr.SkillStore
 	connStore  *sysmgr.ConnectorStore
-	a2aNode    *a2a.Node
-	a2aMu      sync.Mutex
-	a2aTurn    a2aTurnState
-	a2aQueue   []a2aQueuedWakeup
-	a2aConfirm func(ctx context.Context, req mcpserver.ConfirmRequest) bool
+	a2aNode      *a2a.Node
+	a2aMu        sync.Mutex
+	a2aTurn      a2aTurnState
+	a2aQueue     []a2aQueuedWakeup
+	a2aConfirm   func(ctx context.Context, req mcpserver.ConfirmRequest) bool
+	feishuMu     sync.Mutex
+	feishuBridge *imbridge.FeishuBridge
+	feishuCancel context.CancelFunc
 	plugins    *plugin.Registry
 	pb         *pbhost.Host
 

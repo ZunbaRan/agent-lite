@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
@@ -706,6 +707,9 @@ func (s *Shell) LiteView() {
 					}
 					s.bgStatusStrip(true)
 					s.liteAttentionPill()
+					if barVisible && !s.lite.barClosing && len(s.chat.pendingImages) > 0 {
+						s.pendingImagesStrip("lite", true)
+					}
 				})
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
@@ -1305,7 +1309,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 				case draft == "" && ghost != "" && focused:
 					return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 				default:
-					return s.tr("问点什么，或输入 / 玩法 · ⌘K 探索…", "Ask Agent Lite · / playbooks · ⌘K explore")
+					return s.tr("问点什么，/ 玩法 · ⌘K 探索", "Ask Agent Lite · / · ⌘K")
 				}
 			}).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyTab && k.Mods == 0 {
@@ -1388,6 +1392,29 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 			tabKey()
 		})
 		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			_ = s.themeSig().Get()
+			hasImgs := len(s.chat.pendingImages) > 0
+			bg, fg := style.Transparent, theme.Ink2
+			if hasImgs {
+				bg, fg = theme.SecContainer, theme.OnSecContainer
+			}
+			ui.Box().Key("lappshot").Style(
+				style.Width(28), style.Height(28), style.Radius(14),
+				style.Background(bg), style.Hover(style.Background(func() style.Color {
+					if hasImgs {
+						return bg
+					}
+					return theme.SurfaceHigh
+				}())),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("AppShot 抓取前台窗口截图", "Capture Foreground Window AppShot")).Tooltip(s.tr("AppShot 抓取前台窗口截图", "Capture foreground window screenshot (AppShot)")).Children(func() {
+				ui.Icon(lucide.Camera()).Style(style.FontSize(13.5), style.TextColor(fg), style.Margin(style.AutoMargin))
+			}).OnClick(func() {
+				s.triggerAppShot()
+			})
+		})
+		ui.Dynamic(func() {
 			_ = s.themeSig().Get()
 			iconBtn("expand", s.tr("展开完整对话面板", "Open in Panel mode, with the full chat"), iconExpand, iconStyle{size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13}).OnClick(s.liteToPanel)
 		})
@@ -1397,7 +1424,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 			if s.chat.running {
 				sendButton(s.tr("停止", "Stop"), iconStop, false, 32).OnClick(s.stop)
 			} else {
-				disabled := strings.TrimSpace(draft) == "" && s.chat.sel < 0
+				disabled := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
 				sendButton(s.tr("发送", "Send"), iconSend, disabled, 32).OnClick(func() {
 					if !disabled {
 						s.enterPressed()
@@ -1425,7 +1452,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 }
 
 func (s *Shell) liteSubmit(force bool) {
-	if strings.TrimSpace(s.chat.input) == "" {
+	if strings.TrimSpace(s.chat.input) == "" && len(s.chat.pendingImages) == 0 {
 		return
 	}
 	s.submit(force)

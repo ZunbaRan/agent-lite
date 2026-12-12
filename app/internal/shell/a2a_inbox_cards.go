@@ -21,6 +21,7 @@ import (
 func (s *Shell) initA2A() {
 	st := s.settings.get()
 	node := a2a.NewNode(st.AgentID, st.EffectiveAgentName(), s.appVersion())
+	node.SetPairingToken(st.A2APairingToken)
 	node.SetCallbacks(
 		func(msg a2a.Message) {
 			s.handleIncomingA2AMessage(msg)
@@ -51,6 +52,7 @@ func (s *Shell) syncA2AIdentity() {
 	}
 	st := s.settings.get()
 	s.a2aNode.UpdateIdentity(st.AgentID, st.EffectiveAgentName())
+	s.a2aNode.SetPairingToken(st.A2APairingToken)
 }
 
 // SetA2AEnabled toggles the LAN A2A HTTP/UDP listener on or off and persists

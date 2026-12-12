@@ -1201,11 +1201,11 @@ func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomain
 
 		switch dm.ID {
 		case "product-dev":
-			s.consoleBizProductDev(p, projTodos, openTodos, doneTodos, addProjectTodo)
+			s.consoleBizProductDevPersisted(p, projTodos, openTodos, doneTodos, addProjectTodo)
 		case "client-delivery":
-			s.consoleBizClientDelivery(p)
+			s.consoleBizClientDeliveryPersisted(p)
 		case "growth-campaign":
-			s.consoleBizGrowthCampaign(p)
+			s.consoleBizGrowthCampaignPersisted(p)
 		default:
 			s.consoleBizGeneral(p, projTodos, openTodos, doneTodos, addProjectTodo)
 		}
@@ -3389,6 +3389,7 @@ func (s *Shell) consoleSettingsView() {
 			}
 			navItem("appearance", s.tr("常规与外观", "Appearance"), lucide.Sun())
 			navItem("domains", s.tr("业务模块边界", "Business Modules"), lucide.Layers())
+			navItem("channels", s.tr("渠道与守护", "Channels & Dreams"), lucide.Cable())
 			navItem("team", s.tr("团队与成员", "Team & A2A"), lucide.Users())
 			navItem("rules", s.tr("全局与个人规则", "Global & Rules"), iconRule)
 			navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
@@ -3419,6 +3420,8 @@ func (s *Shell) consoleSettingsView() {
 				switch ve.settingsTab {
 				case "appearance":
 					s.consoleSettingsAppearanceTab()
+				case "channels":
+					s.consoleSettingsChannelsDreamsTab()
 				case "team":
 					s.consoleSettingsTeamTab()
 				case "rules":

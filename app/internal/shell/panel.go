@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
@@ -1178,6 +1179,12 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 				})
 			}
 		})
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			if len(s.chat.pendingImages) > 0 {
+				s.pendingImagesStrip("panel", false)
+			}
+		})
 		row := ui.Row().Key("inputrow").Style(
 			style.Gap(8), style.Align(style.End), style.Padding(5, 5, 5, 10), style.Radius(28),
 			style.Dynamic(func() style.Attr {
@@ -1231,6 +1238,29 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					}
 					s.focusInput = true
 					s.invalidate()
+				})
+			})
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				_ = s.themeSig().Get()
+				hasImgs := len(s.chat.pendingImages) > 0
+				bg, fg := theme.SurfaceContainer, theme.Ink2
+				if hasImgs {
+					bg, fg = theme.SecContainer, theme.OnSecContainer
+				}
+				ui.Box().Key("panel-appshot").Style(
+					style.Width(26), style.Height(26), style.Radius(13), style.Margin(0, 0, 5, 0),
+					style.Background(bg), style.Hover(style.Background(func() style.Color {
+						if hasImgs {
+							return bg
+						}
+						return theme.SurfaceHigh
+					}())),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("AppShot 抓取前台窗口截图", "Capture Foreground Window AppShot")).Tooltip(s.tr("AppShot 抓取前台窗口截图", "Capture foreground window screenshot (AppShot)")).Children(func() {
+					ui.Icon(lucide.Camera()).Style(style.FontSize(13), style.TextColor(fg), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					s.triggerAppShot()
 				})
 			})
 			ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {

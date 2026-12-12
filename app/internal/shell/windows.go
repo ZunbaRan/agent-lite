@@ -76,7 +76,11 @@ func (s *Shell) Run() {
 	macos.RefreshNotificationsGranted()
 	s.startAutoUpdateCheck()
 	s.initA2A()
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { s.stopA2A() })
+	s.initFeishuBridge()
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		s.stopFeishuBridge()
+		s.stopA2A()
+	})
 
 	if os.Getenv("AGENT_LITE_CONSOLE") == "1" {
 		s.ShowConsole("startup-env")

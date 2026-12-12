@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"agentlite/internal/imbridge"
 	"agentlite/internal/store"
 	"agentlite/internal/theme"
 )
@@ -23,7 +24,9 @@ type Settings struct {
 	AgentID              string            `json:"agent_id,omitempty"`               // stable local node ID for LAN A2A discovery
 	A2AEnabled           *bool             `json:"a2a_enabled,omitempty"`            // nil = enabled by default (LAN A2A auto-starts)
 	A2AAutoHandle        *bool             `json:"a2a_auto_handle,omitempty"`        // nil = enabled by default (autonomously wake agent to read Inbox & reply)
-	A2APort              int               `json:"a2a_port,omitempty"`               // default 19820
+	A2APort              int                   `json:"a2a_port,omitempty"`               // default 19820
+	A2APairingToken      string                `json:"a2a_pairing_token,omitempty"`      // optional shared secret for LAN A2A endpoints
+	Feishu               imbridge.FeishuConfig `json:"feishu,omitempty"`                 // optional Feishu Bot webhook & inbound callback bridge
 	UpdateAlerts         *bool             `json:"update_alerts,omitempty"`          // nil = enabled by default (auto-pop upgrade card on new version)
 	SkippedUpdateVersion string            `json:"skipped_update_version,omitempty"` // version the user chose to skip reminding about
 	Model          string            `json:"model"`
@@ -339,6 +342,7 @@ func (st *settingsStore) get() Settings {
 	s.DisabledSkills = slices.Clone(st.s.DisabledSkills)
 	s.DisabledApps = slices.Clone(st.s.DisabledApps)
 	s.RecentPrompts = slices.Clone(st.s.RecentPrompts)
+	s.Feishu.AllowedOpenIDs = slices.Clone(st.s.Feishu.AllowedOpenIDs)
 	if st.s.SmartSuggest != nil {
 		v := *st.s.SmartSuggest
 		s.SmartSuggest = &v

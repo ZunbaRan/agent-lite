@@ -52,6 +52,8 @@ const (
 	cViewCalendar      = "calendar"
 	cViewSkills        = "skills"
 	cViewResources     = "resources"
+	cViewAutomations   = "automations"
+	cViewHooks         = "hooks"
 	cViewSettings      = "settings"
 )
 
@@ -541,6 +543,10 @@ func (s *Shell) ConsoleView() {
 								s.consoleSkillsView()
 							case cViewResources:
 								s.consoleResourcesView()
+							case cViewAutomations:
+								s.consoleAutomationsView()
+							case cViewHooks:
+								s.consoleHooksView()
 							case cViewSettings:
 								s.consoleSettingsView()
 							default:
@@ -909,7 +915,7 @@ func (s *Shell) consoleHeaderTitle() string {
 
 func (s *Shell) isConsoleHubView() bool {
 	switch s.console.view {
-	case cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources:
+	case cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks:
 		return true
 	}
 	return false
@@ -927,6 +933,10 @@ func (s *Shell) consoleHubLabel() string {
 		return s.tr("技能", "Skills")
 	case cViewResources:
 		return s.tr("资源库", "Artifacts")
+	case cViewAutomations:
+		return s.tr("定时任务", "Automations")
+	case cViewHooks:
+		return s.tr("生命周期 Hooks", "Hooks")
 	default:
 		return ""
 	}
@@ -950,7 +960,7 @@ func (s *Shell) consoleHubPopover() {
 		style.ZIndex(60),
 	).Children(func() {
 		ui.Column().Key("c-hub-card").Style(
-			style.Width(178), style.Padding(6), style.Radius(16), style.Gap(2),
+			style.Width(196), style.Padding(6), style.Radius(16), style.Gap(2),
 			style.Background(theme.SurfaceContainer),
 			style.Shadow(theme.Elev2),
 		).Children(func() {
@@ -998,10 +1008,23 @@ func (s *Shell) consoleHubPopover() {
 					calCnt = fmt.Sprint(n)
 				}
 			}
+			autoCnt := ""
+			if s.data != nil && s.data.Schedules != nil {
+				if n := len(s.data.Schedules.List(false)); n > 0 {
+					autoCnt = fmt.Sprint(n)
+				}
+			}
+			hookCnt := ""
+			if cfg, err := s.loadHooksConfig(); err == nil && len(cfg.Hooks) > 0 {
+				hookCnt = fmt.Sprint(len(cfg.Hooks))
+			}
 			row(cViewIdeas, s.tr("点子", "Ideas"), lucide.Lightbulb(), ideasCnt)
 			row(cViewTasks, s.tr("任务", "Tasks"), lucide.CircleCheck(), "")
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
 			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
+			row(cViewAutomations, s.tr("定时任务", "Automations"), lucide.Clock(), autoCnt)
+			row(cViewHooks, s.tr("生命周期 Hooks", "Lifecycle Hooks"), lucide.Zap(), hookCnt)
+			ui.Box().Key("hub-div-2").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
 			row(cViewSkills, s.tr("技能", "Skills"), lucide.Sparkles(), "")
 			row(cViewResources, s.tr("资源库", "Artifacts"), lucide.Layers(), "")
 		})

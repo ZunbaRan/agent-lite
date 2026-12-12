@@ -758,14 +758,14 @@ func TestV040_A11yMemoryRowsCompareWidthAndRetryNotice(t *testing.T) {
 
 func TestV050_DarkBlueContrastAndSmartScheduler(t *testing.T) {
 	// 1. Dark Ink skin lifts theme.Blue to AAA high-contrast sky-iris blue (#8FAEE6),
-	//    and Paper skin restores #435B8C.
+	//    and Paper skin restores Vibrant Slate (#335CBD).
 	theme.SetSkin(theme.SkinDark)
 	if theme.Blue != style.Hex("#8FAEE6") {
 		t.Fatalf("Dark skin theme.Blue = %v, want #8FAEE6", theme.Blue)
 	}
 	theme.SetSkin(theme.SkinPaper)
-	if theme.Blue != style.Hex("#435B8C") {
-		t.Fatalf("Paper skin theme.Blue = %v, want #435B8C", theme.Blue)
+	if theme.Blue != style.Hex("#335CBD") {
+		t.Fatalf("Paper skin theme.Blue = %v, want #335CBD", theme.Blue)
 	}
 
 	// 2. Smart scheduler backs off to 10s when idle and tightens to <=1s when active.

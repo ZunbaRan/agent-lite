@@ -59,23 +59,40 @@ var (
 )
 
 // Active skin tokens (updated by SetSkin on the main thread).
+// Defaults match SkinPaper (Quiet M3E Bright).
 var (
-	Ink      = style.Hex("#16181D")
-	Ink2     = style.Hex("#525866")
-	Ink3     = style.Hex("#7D8391")
-	Paper    = style.Hex("#FFFFFF")
-	Paper2   = style.Hex("#F2F3F5")
-	Paper3   = style.Hex("#E9EBEF") // paper2 hovered
-	Line     = style.RGBA(22, 24, 29, 0.08)
-	White    = style.Hex("#FFFFFF") // card elevated surface in Paper; dark surface in Dark
-	Elevated = style.Hex("#FFFFFF")
-	InvBg    = style.Hex("#16181D")
+	Ink      = style.Hex("#1A1C21")
+	Ink2     = style.Hex("#44474F")
+	Ink3     = style.Hex("#6B6E77")
+	Surface          = style.Hex("#F8F9FC")
+	SurfaceLowest    = style.Hex("#FFFFFF")
+	SurfaceLow       = style.Hex("#F3F4F9")
+	SurfaceContainer = style.Hex("#EDEFF5")
+	SurfaceHigh      = style.Hex("#E7E9F0")
+	SurfaceHighest   = style.Hex("#E1E3EA")
+	Outline          = style.Hex("#DDE0E8")
+	SecContainer     = style.Hex("#DCE2F7")
+	OnSecContainer   = style.Hex("#2B3346")
+
+	// Legacy aliases kept in sync with MD3 surface tokens.
+	Paper    = Surface
+	Paper2   = SurfaceContainer
+	Paper3   = SurfaceHigh
+	Line     = style.Hex("#E2E4EA")
+	White    = SurfaceLowest
+	Elevated = SurfaceLowest
+	InvBg    = style.Hex("#1A1C21")
 	InvFg    = style.Hex("#FFFFFF")
+
+	// Elevation shadows (only for composer & floating layers).
+	Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
+	Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
+	Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
 
 	Tomato  = style.Hex("#B8563A") // V6 Terracotta
 	TomatoD = style.Hex("#9B4229")
 	Sun     = style.Hex("#9A7228") // V6 Ochre
-	Blue    = style.Hex("#435B8C") // V6 Slate
+	Blue    = style.Hex("#335CBD") // V6 Slate (Vibrant)
 	Mint    = style.Hex("#55612E") // V6 Moss
 	Lilac   = style.Hex("#6D5A9E") // V6 Iris
 	Teal    = style.Hex("#2D7278") // V6 Teal
@@ -147,16 +164,28 @@ func SetSkin(skin string) {
 		Ink = style.Hex("#F2F3F7")
 		Ink2 = style.Hex("#A6ACBC")
 		Ink3 = style.Hex("#788092")
-		Paper = style.Hex("#1B1C22")
-		Paper2 = style.Hex("#252730")
-		Paper3 = style.Hex("#2E313D")
+		Surface = style.Hex("#1B1C22")
+		SurfaceLowest = style.Hex("#15161B")
+		SurfaceLow = style.Hex("#1F2027")
+		SurfaceContainer = style.Hex("#252730")
+		SurfaceHigh = style.Hex("#2E313D")
+		SurfaceHighest = style.Hex("#363946")
+		Outline = style.Hex("#3F4350")
+		SecContainer = style.Hex("#3A4358")
+		OnSecContainer = style.Hex("#DCE2F7")
+		Paper = Surface
+		Paper2 = SurfaceContainer
+		Paper3 = SurfaceHigh
 		Line = style.RGBA(255, 255, 255, 0.085)
-		White = style.Hex("#1B1C22")
-		Elevated = style.Hex("#252730")
+		White = SurfaceLowest
+		Elevated = SurfaceLowest
 		InvBg = style.Hex("#F2F3F7")
 		InvFg = style.Hex("#16181D")
 		Blue = style.Hex("#8FAEE6") // AAA 7.4:1 contrast on dark #252730 for links & badges
 		TomatoD = style.Hex("#F09C82")
+		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: -2, Color: style.RGBA(0, 0, 0, 0.35)}
+		Elev2 = style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -8, Color: style.RGBA(0, 0, 0, 0.45)}
+		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(0, 0, 0, 0.60)}
 
 		OkBg, OkFg = style.RGBA(52, 211, 153, 0.16), style.Hex("#7EE7B8")
 		RunBg, RunFg = style.RGBA(196, 179, 242, 0.18), style.Hex("#E0D5FA")
@@ -164,39 +193,63 @@ func SetSkin(skin string) {
 		ErrBg, ErrFg = style.RGBA(240, 156, 130, 0.18), style.Hex("#FAD0C3")
 
 	case SkinGlass:
-		Ink = style.Hex("#16181D")
-		Ink2 = style.Hex("#474D5C")
-		Ink3 = style.Hex("#6C7383")
-		Paper = style.RGBA(255, 255, 255, 0.78)
-		Paper2 = style.RGBA(242, 244, 248, 0.64)
-		Paper3 = style.RGBA(255, 255, 255, 0.84)
+		Ink = style.Hex("#1A1C21")
+		Ink2 = style.Hex("#44474F")
+		Ink3 = style.Hex("#6B6E77")
+		Surface = style.RGBA(255, 255, 255, 0.78)
+		SurfaceLowest = style.RGBA(255, 255, 255, 0.88)
+		SurfaceLow = style.RGBA(243, 244, 249, 0.72)
+		SurfaceContainer = style.RGBA(237, 239, 245, 0.72)
+		SurfaceHigh = style.RGBA(231, 233, 240, 0.84)
+		SurfaceHighest = style.RGBA(225, 227, 234, 0.86)
+		Outline = style.RGBA(221, 224, 232, 0.85)
+		SecContainer = style.RGBA(220, 226, 247, 0.90)
+		OnSecContainer = style.Hex("#2B3346")
+		Paper = Surface
+		Paper2 = SurfaceContainer
+		Paper3 = SurfaceHigh
 		Line = style.RGBA(255, 255, 255, 0.76)
-		White = style.RGBA(255, 255, 255, 0.82)
-		Elevated = style.RGBA(255, 255, 255, 0.86)
-		InvBg = style.Hex("#435B8C")
+		White = SurfaceLowest
+		Elevated = SurfaceLowest
+		InvBg = style.Hex("#335CBD")
 		InvFg = style.Hex("#FFFFFF")
-		Blue = style.Hex("#435B8C")
+		Blue = style.Hex("#335CBD")
 		TomatoD = style.Hex("#B8563A")
+		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
+		Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
+		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
 
 		OkBg, OkFg = style.RGBA(221, 243, 228, 0.90), style.Hex("#1F6E3D")
 		RunBg, RunFg = style.RGBA(236, 231, 248, 0.90), style.Hex("#3F3166")
 		WaitBg, WaitFg = style.RGBA(253, 236, 200, 0.90), style.Hex("#8C5311")
 		ErrBg, ErrFg = style.RGBA(249, 230, 223, 0.90), style.Hex("#6E2B19")
 
-	default: // SkinPaper (Quiet M3E Warm Paper)
-		Ink = style.Hex("#16181D")
-		Ink2 = style.Hex("#525866")
-		Ink3 = style.Hex("#7D8391")
-		Paper = style.Hex("#F7F7F5")
-		Paper2 = style.Hex("#EEF0F3")
-		Paper3 = style.Hex("#E4E7EC")
-		Line = style.RGBA(22, 24, 29, 0.08)
-		White = style.Hex("#FFFFFF")
-		Elevated = style.Hex("#FFFFFF")
-		InvBg = style.Hex("#16181D")
+	default: // SkinPaper (Quiet M3E Bright)
+		Ink = style.Hex("#1A1C21")
+		Ink2 = style.Hex("#44474F")
+		Ink3 = style.Hex("#6B6E77")
+		Surface = style.Hex("#F8F9FC")
+		SurfaceLowest = style.Hex("#FFFFFF")
+		SurfaceLow = style.Hex("#F3F4F9")
+		SurfaceContainer = style.Hex("#EDEFF5")
+		SurfaceHigh = style.Hex("#E7E9F0")
+		SurfaceHighest = style.Hex("#E1E3EA")
+		Outline = style.Hex("#DDE0E8")
+		SecContainer = style.Hex("#DCE2F7")
+		OnSecContainer = style.Hex("#2B3346")
+		Paper = Surface
+		Paper2 = SurfaceContainer
+		Paper3 = SurfaceHigh
+		Line = style.Hex("#E2E4EA")
+		White = SurfaceLowest
+		Elevated = SurfaceLowest
+		InvBg = style.Hex("#1A1C21")
 		InvFg = style.Hex("#FFFFFF")
-		Blue = style.Hex("#435B8C")
+		Blue = style.Hex("#335CBD")
 		TomatoD = style.Hex("#B8563A")
+		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
+		Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
+		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
 
 		OkBg, OkFg = style.Hex("#DDF3E4"), style.Hex("#1F6E3D")
 		RunBg, RunFg = style.Hex("#ECE7F8"), style.Hex("#3F3166")
@@ -213,17 +266,17 @@ func buildThemeLocked(skin string) *ui.Theme {
 	} else {
 		t = ui.LightTheme()
 	}
-	t.Background = Paper
-	t.Surface = Paper2
-	t.SurfaceHover = Paper3
+	t.Background = Surface
+	t.Surface = SurfaceContainer
+	t.SurfaceHover = SurfaceHigh
 	if skin == SkinDark {
 		t.SurfacePressed = style.Hex("#383447")
 		t.AccentHover = style.Hex("#E4DFD4")
 		t.AccentPressed = style.Hex("#CFC9BC")
 	} else {
-		t.SurfacePressed = style.Hex("#E0D8CA")
-		t.AccentHover = style.Hex("#2C2933")
-		t.AccentPressed = style.Hex("#000000")
+		t.SurfacePressed = SurfaceHighest
+		t.AccentHover = style.Hex("#2B4FA6")
+		t.AccentPressed = style.Hex("#24438E")
 	}
 	t.Border = Line
 	t.Text = Ink

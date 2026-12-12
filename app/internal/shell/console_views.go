@@ -309,7 +309,7 @@ func (s *Shell) scopeLabel(scope string) string {
 
 func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), body func()) {
 	ve := viewsExt(s)
-	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Paper)).Children(func() {
+	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		ui.Column().Style(
 			style.MaxWidth(1040), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 			style.Padding(24, 28, 36, 28), style.Gap(18),
@@ -317,7 +317,7 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 			ui.Row().Style(style.Align(style.End), style.Gap(12)).Children(func() {
 				ui.Column().Style(style.Gap(4), style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Text(title).Style(
-						style.Font(theme.Display), style.FontSize(22), style.FontWeight(800),
+						style.Font(theme.Display), style.FontSize(22), style.FontWeight(600),
 						style.LetterSpacing(-0.4), style.TextColor(theme.Ink),
 					)
 					if subtitle != "" {
@@ -331,14 +331,14 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 			if ve.notice != "" {
 				accent := s.consoleAccent()
 				ui.Row().Key("cv-notice").Style(
-					style.Padding(8, 12), style.Radius(10), style.Gap(8), style.Align(style.Center),
-					style.Background(accent.Container), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Padding(8, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
+					style.Background(accent.Container),
 				).Children(func() {
-					ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.OnContainer), style.Grow(1))
+					ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
 					ui.Box().Key("cv-notice-x").Style(
-						style.Padding(2, 7), style.Radius(6), style.Cursor(style.CursorPointer),
+						style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-						ui.Text("×").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(accent.OnContainer))
+						ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
 					}).OnClick(func() {
 						ve.notice = ""
 						s.invalidate()
@@ -350,84 +350,100 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 	})
 }
 
+// consoleCard renders an MD3 Outlined card (SurfaceLowest + Outline border, zero shadow).
 func (s *Shell) consoleCard(key string, body func()) ui.Element {
 	el := ui.Column().Key(key).Style(
 		style.Padding(16, 18), style.Radius(16), style.Gap(10),
-		style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-		style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -12, Color: style.RGBA(22, 24, 29, 0.08)}),
+		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 	)
 	el.Children(body)
 	return el
 }
 
+// consoleFilledCard renders an MD3 Filled card (SurfaceLow, zero border, zero shadow).
+func (s *Shell) consoleFilledCard(key string, body func()) ui.Element {
+	el := ui.Column().Key(key).Style(
+		style.Padding(16, 18), style.Radius(16), style.Gap(10),
+		style.Background(theme.SurfaceLow),
+	)
+	el.Children(body)
+	return el
+}
+
+// consolePrimaryBtn renders an MD3 Filled button (Primary + Full radius).
 func (s *Shell) consolePrimaryBtn(key, label string, onClick func()) ui.Element {
 	accent := s.consoleAccent()
 	return ui.Row().Key(key).Style(
-		style.Height(32), style.Padding(0, 14), style.Radius(10), style.Align(style.Center),
+		style.Height(32), style.Padding(0, 16), style.Radius(999), style.Align(style.Center),
 		style.Background(accent.Primary),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(accent.OnPrimary), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnPrimary), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
+// consoleTintedBtn renders an MD3 Tonal button (SecContainer + OnSecContainer + Full radius).
 func (s *Shell) consoleTintedBtn(key, label string, onClick func()) ui.Element {
-	accent := s.consoleAccent()
 	return ui.Row().Key(key).Style(
-		style.Height(30), style.Padding(0, 12), style.Radius(9), style.Align(style.Center),
-		style.Background(accent.Container), style.Hover(style.Background(accent.Primary.Alpha(0.22))),
+		style.Height(30), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
+		style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(accent.OnContainer), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
+// consoleQuietBtn renders an MD3 Outlined button (transparent + Outline border + Full radius).
 func (s *Shell) consoleQuietBtn(key, label string, onClick func()) ui.Element {
 	return ui.Row().Key(key).Style(
-		style.Height(30), style.Padding(0, 11), style.Radius(9), style.Align(style.Center),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-		style.Hover(style.Background(theme.Paper3)),
+		style.Height(30), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+		style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(theme.Outline),
+		style.Hover(style.Background(theme.SurfaceHigh)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
+// consoleGhostBtn renders an MD3 Text button (transparent + Primary text + state layer on hover).
 func (s *Shell) consoleGhostBtn(key, label string, onClick func()) ui.Element {
+	accent := s.consoleAccent()
 	return ui.Row().Key(key).Style(
-		style.Height(26), style.Padding(0, 8), style.Radius(7), style.Align(style.Center),
-		style.Background(style.Transparent), style.Hover(style.Background(theme.Paper2)),
+		style.Height(26), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+		style.Background(style.Transparent), style.Hover(style.Background(theme.SurfaceHigh)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(theme.Ink3), style.Hover(style.TextColor(theme.Ink)), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.Primary), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// consoleToggleSwitch renders a genuine Quiet M3E 36x20 toggle switch.
+// consoleToggleSwitch renders a genuine MD3 36x20 toggle switch (zero shadow).
 func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func()) {
 	accent := s.consoleAccent()
-	trackBg := theme.Paper3
-	justify := style.Start
+	trackSt := style.Of(
+		style.Width(36), style.Height(20), style.Padding(3), style.Radius(999),
+		style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true),
+	)
+	thumbSz := float32(12)
+	thumbCol := theme.Ink3
 	if on {
-		trackBg = accent.Primary
-		justify = style.End
+		trackSt = style.Of(trackSt, style.Background(accent.Primary), style.Justify(style.End))
+		thumbSz = 14
+		thumbCol = theme.PureWhite
+	} else {
+		trackSt = style.Of(trackSt, style.Background(theme.SurfaceHighest), style.BorderWidth(1), style.BorderColor(theme.Ink3), style.Justify(style.Start))
 	}
-	ui.Row().Key(key).Style(
-		style.Width(36), style.Height(20), style.Padding(3), style.Radius(10),
-		style.Background(trackBg), style.Align(style.Center), style.Justify(justify),
-		style.Cursor(style.CursorPointer), style.NoShrink(true),
-	).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
+	ui.Row().Key(key).Style(trackSt).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
 		ui.Box().Style(
-			style.Width(14), style.Height(14), style.Radius(7),
-			style.Background(theme.PureWhite),
-			style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(0, 0, 0, 0.18)}),
+			style.Width(thumbSz), style.Height(thumbSz), style.Radius(thumbSz/2),
+			style.Background(thumbCol),
 		)
 	}).OnClick(onToggle)
 }
 
 func (s *Shell) consolePill(label string, bg, fg style.Color) {
 	ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(bg), style.NoShrink(true)).Children(func() {
-		ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	})
 }
 
@@ -439,18 +455,18 @@ func (s *Shell) consoleMonogramGlyph(glyph, seedName string) {
 	seed := theme.Seed(seedName)
 	ui.Box().Style(
 		style.Width(28), style.Height(28), style.Radius(8),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Background(seed.Container),
 		style.Position(style.Relative), style.NoShrink(true),
 	).Children(func() {
 		ui.Text(glyph).Style(
-			style.Font(theme.Display), style.FontSize(13), style.FontWeight(750),
-			style.TextColor(theme.Ink), style.Margin(style.AutoMargin),
+			style.Font(theme.Display), style.FontSize(13), style.FontWeight(600),
+			style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin),
 		)
 		// Quiet M3E 7px corner seed dot with subtle ring
 		ui.Box().Style(
 			style.Position(style.Absolute), style.Right(-2), style.Top(-2),
 			style.Width(8), style.Height(8), style.Radius(4),
-			style.Background(seed.Primary), style.BorderWidth(1.5), style.BorderColor(theme.Elevated),
+			style.Background(seed.Primary), style.BorderWidth(1.5), style.BorderColor(theme.SurfaceLowest),
 		)
 	})
 }
@@ -461,9 +477,9 @@ func (s *Shell) consoleAvatarStack(members []string) {
 			if i >= 4 {
 				ui.Box().Style(
 					style.Width(22), style.Height(22), style.Radius(11),
-					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Background(theme.SurfaceContainer),
 				).Children(func() {
-					ui.Text(fmt.Sprintf("+%d", len(members)-4)).Style(style.FontSize(9), style.FontWeight(700), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+					ui.Text(fmt.Sprintf("+%d", len(members)-4)).Style(style.FontSize(9), style.FontWeight(600), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 				})
 				break
 			}
@@ -474,9 +490,9 @@ func (s *Shell) consoleAvatarStack(members []string) {
 			}
 			ui.Box().Key(fmt.Sprintf("av-%d-%s", i, m)).Style(
 				style.Width(22), style.Height(22), style.Radius(11),
-				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+				style.Background(theme.SurfaceContainer),
 			).Children(func() {
-				ui.Text(initial).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
+				ui.Text(initial).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
 			})
 		}
 	})
@@ -484,8 +500,8 @@ func (s *Shell) consoleAvatarStack(members []string) {
 
 func (s *Shell) consoleInputStyle() style.Attr {
 	return style.Of(
-		style.Height(34), style.Padding(0, 10), style.Radius(10),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Height(34), style.Padding(0, 12), style.Radius(12),
+		style.Background(theme.SurfaceContainer), style.BorderWidth(0),
 		style.FontSize(12.5),
 	)
 }
@@ -530,27 +546,31 @@ func (s *Shell) consoleProjectsView() {
 	s.consolePage("c-projects", s.tr("项目", "Projects"),
 		projSub,
 		func() {
-			// Tight-wrapping Scope Filter Segmented Control inline in Header (no 100%-width dead gray bar!)
+			// Tight-wrapping Scope Filter Segmented Control (MD3 SecContainer indicator, zero shadow)
 			ui.Row().Key("c-proj-filter-bar").Style(
-				style.Height(32), style.Padding(3), style.Gap(2), style.Radius(10),
-				style.Background(theme.Paper2), style.Align(style.Center), style.NoShrink(true),
+				style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999),
+				style.Background(theme.SurfaceContainer), style.Align(style.Center), style.NoShrink(true),
 			).Children(func() {
 				ftab := func(id, lbl string, n int) {
 					active := filter == id
-					bg, fg := style.Transparent, theme.Ink2
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+					if active {
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					}
 					st := style.Of(
-						style.Height(26), style.Padding(0, 10), style.Radius(7), style.Align(style.Center),
+						style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
+						style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if active {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					)
-					if active {
-						bg, fg = theme.Elevated, accent.Primary
-						st = style.Of(st, style.Background(bg), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(22, 24, 29, 0.08)}))
-					} else {
-						st = style.Of(st, style.Background(bg), style.Hover(style.Background(theme.Paper3)))
-					}
 					text := fmt.Sprintf("%s (%d)", lbl, n)
 					ui.Row().Key("pf-"+id).Style(st).Role(ui.RoleButton).Label(text).Children(func() {
-						ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+						ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						s.console.projectFilter = id
 						s.invalidate()
@@ -562,10 +582,10 @@ func (s *Shell) consoleProjectsView() {
 				ftab("isolated", s.tr("严格隔离", "Isolated"), cntIsolated)
 			})
 			ui.Row().Key("c-new-proj-btn").Style(
-				style.Height(32), style.Padding(0, 14), style.Radius(10), style.Align(style.Center),
+				style.Height(32), style.Padding(0, 16), style.Radius(999), style.Align(style.Center),
 				style.Background(accent.Primary), style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label(s.tr("新建项目", "New Project")).Children(func() {
-				ui.Text(s.tr("+ 新建项目", "+ New Project")).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(accent.OnPrimary), style.SingleLine(true))
+				ui.Text(s.tr("+ 新建项目", "+ New Project")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnPrimary), style.SingleLine(true))
 			}).OnClick(func() {
 				s.console.newProjOpen = !s.console.newProjOpen
 				s.invalidate()
@@ -577,7 +597,7 @@ func (s *Shell) consoleProjectsView() {
 			if s.console.newProjOpen {
 				s.consoleCard("c-newproj-form", func() {
 					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("新建项目空间", "Create Project Space")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+						ui.Text(s.tr("新建项目空间", "Create Project Space")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Spacer()
 						ui.Text(s.tr("系统自动分配隔离工作区，无需选择本地路径", "Auto-allocated workspace copy · no local path picker")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 					})
@@ -662,15 +682,15 @@ func (s *Shell) consoleProjectsView() {
 			}
 
 			if len(projects) == 0 {
-				s.consoleCard("c-proj-empty", func() {
+				s.consoleFilledCard("c-proj-empty", func() {
 					ui.Column().Style(style.Width(style.Fill), style.Padding(28, 16), style.Align(style.Center), style.Gap(10)).Children(func() {
 						ui.Box().Style(style.Width(42), style.Height(42), style.Radius(12), style.Background(accent.Container)).Children(func() {
 							ui.Icon(lucide.Folder()).Style(style.FontSize(20), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 						})
-						ui.Text(s.tr("当前筛选条件下暂无项目", "No projects match this filter")).Style(style.FontSize(14.5), style.FontWeight(700), style.TextColor(theme.Ink))
+						ui.Text(s.tr("当前筛选条件下暂无项目", "No projects match this filter")).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Text(s.tr("创建项目空间以集中沉淀资料、规则、成员分工与专属业务工作区。", "Create a project space to unify files, rules, team members, and domain tools.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
 						ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
-							s.consolePrimaryBtn("c-proj-empty-cta", s.tr("+ 新建第一个项目", "+ Create First Project"), func() {
+							s.consoleTintedBtn("c-proj-empty-cta", s.tr("+ 新建第一个项目", "+ Create First Project"), func() {
 								s.console.newProjOpen = true
 								s.invalidate()
 							})
@@ -686,7 +706,7 @@ func (s *Shell) consoleProjectsView() {
 				return
 			}
 
-			// 2-column Quiet M3E Equal-Height Project Grid
+			// 2-column MD3 Outlined Equal-Height Project Grid (zero shadow)
 			for i := 0; i < len(projects); i += 2 {
 				ui.Row().Key(fmt.Sprintf("prow-%d", i)).Style(style.Gap(14), style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
 					for j := i; j < min(i+2, len(projects)); j++ {
@@ -701,9 +721,8 @@ func (s *Shell) consoleProjectsView() {
 
 						ui.Column().Key("pcard-"+p.ID).Style(
 							style.Grow(1), style.MinWidth(0), style.Padding(16, 18), style.Radius(16), style.Gap(10),
-							style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-							style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -12, Color: style.RGBA(22, 24, 29, 0.08)}),
-							style.Hover(style.BorderColor(accent.Primary.Alpha(0.35))), style.Cursor(style.CursorPointer),
+							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+							style.Hover(style.Background(theme.SurfaceLow)), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(p.Title).Children(func() {
 							// Row 1: Monogram + Scope & Domain badges + file count
 							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
@@ -719,7 +738,7 @@ func (s *Shell) consoleProjectsView() {
 							})
 
 							// Row 2: Dedicated project title
-							ui.Text(p.Title).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(theme.Ink), style.SingleLine(true))
+							ui.Text(p.Title).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 
 							// Row 3: Concise description (clamped cleanly)
 							desc := p.Description
@@ -777,7 +796,7 @@ func (s *Shell) consoleProjectDetailView() {
 	s.consolePage("c-proj-detail", p.Title,
 		fmt.Sprintf("%s · %s · Slot project.businessPanel ← module:%s", s.scopeLabel(sc), dm.Name, dm.ID),
 		func() {
-			btnEl(s.tr("← 返回项目列表", "← Projects"), btnPlain, true).OnClick(func() {
+			s.consoleQuietBtn("pd-back-proj", s.tr("← 返回项目列表", "← Projects"), func() {
 				s.consoleSwitchView(cViewProjects)
 			})
 			s.consoleQuietBtn("pd-chat", s.tr("进入项目对话", "Project Chat"), openProjectChat)
@@ -818,7 +837,7 @@ func (s *Shell) consoleProjectDetailView() {
 								style.Padding(4, 9), style.Radius(8), style.Background(bg),
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).Label(m.Name).Children(func() {
-								ui.Text(m.Name).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+								ui.Text(m.Name).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 							}).OnClick(func() {
 								ve.projectDomainOverride[p.ID] = m.ID
 								s.viewsSetNotice(fmt.Sprintf(s.tr("已切换项目业务槽至「%s」", "Switched business slot to %s"), m.Name))
@@ -850,19 +869,25 @@ func (s *Shell) consoleProjectDetailView() {
 				}
 			})
 
-			// 4 Segmented Detail Tabs
-			ui.Row().Style(style.Padding(3), style.Gap(3), style.Radius(11), style.Background(theme.Paper2), style.Align(style.Center)).Children(func() {
+			// 4 Segmented Detail Tabs (MD3 SecContainer Full pills)
+			ui.Row().Style(style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				tab := func(id, lbl string) {
 					active := s.console.projectDetailTab == id
-					bg, fg := style.Transparent, theme.Ink2
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if active {
-						bg, fg = theme.Elevated, accent.Primary
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
 					ui.Box().Key("pdtab-"+id).Style(
-						style.Padding(6, 14), style.Radius(8), style.Background(bg),
+						style.Padding(5, 14), style.Radius(999), style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if active {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
 						style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(fg))
+						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg))
 					}).OnClick(func() {
 						s.console.projectDetailTab = id
 						s.invalidate()
@@ -908,7 +933,7 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 
 	s.consoleCard("pd-collab-notes", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("团队协作轨迹（notes.md）", "Team Collaboration Timeline")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(s.tr("团队协作轨迹（notes.md）", "Team Collaboration Timeline")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consolePrimaryBtn("pd-collab-go", s.tr("去对话推进", "Continue in Chat"), openProjectChat)
 		})
@@ -936,7 +961,7 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 	})
 
 	s.consoleCard("pd-collab-sess", func() {
-		ui.Text(fmt.Sprintf(s.tr("已关联对话与工作台会话（%d）", "Linked Sessions (%d)"), len(linked))).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+		ui.Text(fmt.Sprintf(s.tr("已关联对话与工作台会话（%d）", "Linked Sessions (%d)"), len(linked))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 		if len(linked) == 0 {
 			ui.Text(s.tr("当前尚未关联会话，点击上方「去对话推进」或「在工作台打开」即可自动挂载本项目。", "No sessions mounted to this project yet.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 			return
@@ -977,7 +1002,7 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 
 	s.consoleCard("pd-files", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("项目源文件（通用底座层 · %d）", "Project Sources (%d)"), len(names))).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(fmt.Sprintf(s.tr("项目源文件（通用底座层 · %d）", "Project Sources (%d)"), len(names))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consolePrimaryBtn("pd-addsrc-btn", s.tr("+ 添加源文件", "+ Add Source"), func() {
 				ve.projAddSrcOpen = !ve.projAddSrcOpen
@@ -997,7 +1022,7 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 					Placeholder(s.tr("输入或粘贴源文件内容…", "Paste source file content…")).
 					Key("pd-src-body").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line), style.Font(mono), style.FontSize(12))
 				ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-					btnEl(s.tr("取消", "Cancel"), btnPlain, true).OnClick(func() {
+					s.consoleQuietBtn("psrc-cancel", s.tr("取消", "Cancel"), func() {
 						ve.projAddSrcOpen = false
 						s.invalidate()
 					})
@@ -1058,7 +1083,7 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 				).Children(func() {
 					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("文件预览 · ", "Preview · ")+ve.projSelectedSrc).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink))
+						ui.Text(s.tr("文件预览 · ", "Preview · ")+ve.projSelectedSrc).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Spacer()
 						s.consoleQuietBtn("pd-src-prev-x", s.tr("收起", "Close"), func() {
 							ve.projSelectedSrc = ""
@@ -1086,7 +1111,7 @@ func (s *Shell) consoleProjectRulesTab(p memory.ProjectMeta) {
 
 	s.consoleCard("pd-rules", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("项目记忆规则（RULES.md / AGENTS.md）", "Project Rules (RULES.md)")).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(s.tr("项目记忆规则（RULES.md / AGENTS.md）", "Project Rules (RULES.md)")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			if !ve.projRulesEditing {
 				s.consolePrimaryBtn("pd-rules-edit", s.tr("编辑规则", "Edit Rules"), func() {
@@ -1102,7 +1127,7 @@ func (s *Shell) consoleProjectRulesTab(p memory.ProjectMeta) {
 				Placeholder(s.tr("输入项目专属约束（不可覆盖全局强制红线）…", "Enter project-scoped rules…")).
 				Key("pd-rules-ta").Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.Font(mono), style.FontSize(12))
 			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-				btnEl(s.tr("取消", "Cancel"), btnPlain, true).OnClick(func() {
+				s.consoleQuietBtn("prul-cancel", s.tr("取消", "Cancel"), func() {
 					ve.projRulesEditing = false
 					s.invalidate()
 				})
@@ -1167,7 +1192,7 @@ func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomain
 	// Header Card for project.businessPanel slot
 	s.consoleCard("pd-biz-slot", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(fmt.Sprintf("%s · %s", dm.Name, s.tr("开发者扩展业务槽", "Business Panel Slot"))).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(fmt.Sprintf("%s · %s", dm.Name, s.tr("开发者扩展业务槽", "Business Panel Slot"))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(theme.Paper2)).Children(func() {
 				ui.Text("project.businessPanel:"+dm.ID).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
@@ -1196,7 +1221,7 @@ func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomain
 func (s *Shell) consoleKPITile(k, lbl, val, meta string) {
 	ui.Column().Key(k).Style(style.Grow(1), style.MinWidth(0), style.Padding(12, 14), style.Radius(12), style.Background(theme.Paper2), style.Gap(3)).Children(func() {
 		ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-		ui.Text(val).Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(800), style.TextColor(theme.Ink))
+		ui.Text(val).Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink2))
 	})
 }
@@ -1244,7 +1269,7 @@ func (s *Shell) consoleBizProductDev(p memory.ProjectMeta, projTodos []apps.Todo
 				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 			).Children(func() {
 				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text(title).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink))
+					ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Spacer()
 					s.consolePill(fmt.Sprint(len(items)), theme.Elevated, theme.Ink2)
 				})
@@ -1298,7 +1323,7 @@ func (s *Shell) consoleBizProductDev(p memory.ProjectMeta, projTodos []apps.Todo
 		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 	).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("PR 与 Agent 自动预审台账", "PR & Agent Auto-Review")).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(s.tr("PR 与 Agent 自动预审台账", "PR & Agent Auto-Review")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			ui.Text(s.tr("自动核对架构契约与破坏性变更", "Checked against architecture contracts")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 		})
@@ -1315,7 +1340,7 @@ func (s *Shell) consoleBizProductDev(p memory.ProjectMeta, projTodos []apps.Todo
 				style.Padding(8, 10), style.Radius(9), style.Gap(10), style.Align(style.Center),
 				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
 			).Children(func() {
-				ui.Text(r.id).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(700), style.TextColor(accent.Primary), style.NoShrink(true))
+				ui.Text(r.id).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.NoShrink(true))
 				ui.Text(r.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 				if r.status == "ok" {
 					s.consolePill(r.risk, theme.OkBg, theme.OkFg)
@@ -1373,7 +1398,7 @@ func (s *Shell) consoleBizClientDelivery(p memory.ProjectMeta) {
 			}
 		}
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("交付里程碑推进（点击切换阶段状态）", "Delivery Milestone Stepper")).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(s.tr("交付里程碑推进（点击切换阶段状态）", "Delivery Milestone Stepper")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consolePill(fmt.Sprintf("%d / 4 %s", doneCnt, s.tr("已完成", "Done")), accent.Container, accent.OnContainer)
 		})
@@ -1392,7 +1417,7 @@ func (s *Shell) consoleBizClientDelivery(p memory.ProjectMeta) {
 					style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line),
 					style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(fg))
+					ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
 					ui.Text(badgeTxt).Style(style.FontSize(11), style.TextColor(fg))
 				}).OnClick(func() {
 					ms[i] = !ms[i]
@@ -1407,7 +1432,7 @@ func (s *Shell) consoleBizClientDelivery(p memory.ProjectMeta) {
 		style.Padding(12, 14), style.Radius(12), style.Gap(8),
 		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 	).Children(func() {
-		ui.Text(s.tr("交付物与客户签收台账", "Deliverables & Sign-off Checklist")).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink))
+		ui.Text(s.tr("交付物与客户签收台账", "Deliverables & Sign-off Checklist")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 		for idx := range delivs {
 			idx := idx
 			d := delivs[idx]
@@ -1422,13 +1447,13 @@ func (s *Shell) consoleBizClientDelivery(p memory.ProjectMeta) {
 				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
 			).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(d.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink))
+					ui.Text(d.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Text(s.tr("负责人：", "Owner: ")+d.Owner).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 				})
 				ui.Box().Key("cdd-st-"+d.ID).Style(
 					style.Padding(3, 9), style.Radius(999), style.Background(stBg), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(stLbl).Children(func() {
-					ui.Text(stLbl).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(stFg))
+					ui.Text(stLbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(stFg))
 				}).OnClick(func() {
 					switch delivs[idx].Status {
 					case "draft":
@@ -1490,7 +1515,7 @@ func (s *Shell) consoleBizGrowthCampaign(p memory.ProjectMeta) {
 		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 	).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("多渠道内容排期与素材过审矩阵", "Content Schedule & Asset Review Matrix")).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(s.tr("多渠道内容排期与素材过审矩阵", "Content Schedule & Asset Review Matrix")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consoleQuietBtn("gc-jump-brand", s.tr("品牌 Logo 与 VI →", "Brand Assets →"), func() {
 				s.console.fileSpaceScope = "team"
@@ -1518,13 +1543,13 @@ func (s *Shell) consoleBizGrowthCampaign(p memory.ProjectMeta) {
 			).Children(func() {
 				s.consolePill(r.Channel, theme.Paper2, theme.Ink2)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(r.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink))
+					ui.Text(r.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Text(s.tr("引用素材：", "Asset: ")+r.Asset).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
 				})
 				ui.Box().Key("gcr-st-"+r.ID).Style(
 					style.Padding(3, 9), style.Radius(999), style.Background(stBg), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(stLbl).Children(func() {
-					ui.Text(stLbl).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(stFg))
+					ui.Text(stLbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(stFg))
 				}).OnClick(func() {
 					switch rows[idx].Status {
 					case "review":
@@ -1572,7 +1597,7 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 		style.Padding(12, 14), style.Radius(12), style.Gap(8),
 		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 	).Children(func() {
-		ui.Text(fmt.Sprintf(s.tr("项目检查清单（%d）", "Project Checklist (%d)"), len(projTodos))).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink))
+		ui.Text(fmt.Sprintf(s.tr("项目检查清单（%d）", "Project Checklist (%d)"), len(projTodos))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			s.bindInput("console:proj:todo", &ve.projTodoDraft, nil).
 				Placeholder(s.tr("+ 添加一条项目检查项，回车保存…", "+ Add checklist item…")).
@@ -1734,7 +1759,7 @@ func (s *Shell) consoleFilesView() {
 				title = s.tr("上传私密资料到个人空间", "Upload Private File")
 			}
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Spacer()
 				s.consoleQuietBtn("fs-up-cancel", s.tr("取消", "Cancel"), func() {
 					ve.fsUploadOpen = false
@@ -1813,8 +1838,8 @@ func (s *Shell) consoleFilesView() {
 		// Compact Search Toolbar (left 260px search box + right live count)
 		ui.Row().Key("fs-search-row").Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Row().Style(
-				style.Width(270), style.Height(32), style.Padding(0, 10), style.Radius(10), style.Gap(7), style.Align(style.Center),
-				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+				style.Width(270), style.Height(34), style.Padding(0, 12), style.Radius(999), style.Gap(7), style.Align(style.Center),
+				style.Background(theme.SurfaceContainer),
 			).Children(func() {
 				ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
 				s.bindInput("console:fs:search", &ve.fsSearch, func(string) { s.invalidate() }).
@@ -1837,7 +1862,7 @@ func (s *Shell) consoleFilesView() {
 		if s.console.selectedFilePath != "" {
 			s.consoleCard("fs-prev", func() {
 				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text(filepath.Base(s.console.selectedFilePath)).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink))
+					ui.Text(filepath.Base(s.console.selectedFilePath)).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Spacer()
 					s.consoleQuietBtn("fs-prev-close", s.tr("关闭预览", "Close"), func() {
 						s.console.selectedFilePath = ""
@@ -1854,7 +1879,7 @@ func (s *Shell) consoleFilesView() {
 			if len(entries) == 0 {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(20, 12), style.Align(style.Center), style.Gap(6)).Children(func() {
 					ui.Icon(lucide.Folder()).Style(style.FontSize(20), style.TextColor(theme.Ink3))
-					ui.Text(s.tr("当前目录暂无团队资料", "No files in this folder yet")).Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(theme.Ink))
+					ui.Text(s.tr("当前目录暂无团队资料", "No files in this folder yet")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Text(s.tr("点击右上角「+ 上传资料」归档团队规范、素材或案例，Agent 会自动索引供全员引用。", "Upload team guides, assets, or references for Agent retrieval.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				return
@@ -1877,7 +1902,7 @@ func (s *Shell) consoleFilesView() {
 						ext = ext[:5]
 					}
 					ui.Box().Style(style.MinWidth(40), style.Height(30), style.Padding(0, 6), style.Radius(8), style.Background(theme.Paper2), style.NoShrink(true)).Children(func() {
-						ui.Text(ext).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
+						ui.Text(ext).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
 					})
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -1920,20 +1945,27 @@ func (s *Shell) consoleFilesView() {
 	s.consolePage("c-files", s.tr("文件空间", "File Space"),
 		s.tr("团队公共资料与个人云盘管理，按已启用的业务目录提供上传与调用指引。", "Team and personal file management with built-in domain guides."),
 		func() {
-			// Team / Personal segmented switcher (exact 32px height matching + 上传资料!)
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(10), style.Background(theme.Paper2), style.Align(style.Center)).Children(func() {
+			// Team / Personal segmented switcher (MD3 SecContainer indicator, zero shadow)
+			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				seg := func(id, lbl string) {
 					active := s.console.fileSpaceScope == id
-					bg, fg := style.Transparent, theme.Ink2
-					st := style.Of(style.Height(26), style.Padding(0, 12), style.Radius(7), style.Align(style.Center), style.Cursor(style.CursorPointer))
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if active {
-						bg, fg = theme.Elevated, accent.Primary
-						st = style.Of(st, style.Background(bg), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(22, 24, 29, 0.08)}))
-					} else {
-						st = style.Of(st, style.Background(bg))
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
+					st := style.Of(
+						style.Height(26), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
+						style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if active {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					)
 					ui.Row().Key("fs-sc-"+id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						s.console.fileSpaceScope = id
 						s.console.selectedFilePath = ""
@@ -1950,7 +1982,7 @@ func (s *Shell) consoleFilesView() {
 		func() {
 			// PERSONAL SCOPE: Distinct single-column private drive
 			if s.console.fileSpaceScope == "personal" {
-				s.consoleCard("fs-personal-banner", func() {
+				s.consoleFilledCard("fs-personal-banner", func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 						s.consolePill(s.tr("严格私有", "Strictly Private"), theme.WaitBg, theme.WaitFg)
 						ui.Text(s.tr("个人私密文件空间 — 仅本人与本地 Agent 在个人会话中可见，与团队共享目录完全物理隔离。", "Personal private drive — completely separated from Team Space.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.Grow(1))
@@ -1961,31 +1993,31 @@ func (s *Shell) consoleFilesView() {
 				return
 			}
 
-			// TEAM SCOPE: Left Directory Tree (Base + Grouped files.businessFolders) + Right Guide & List
+			// TEAM SCOPE: Left Directory Tree (Filled SurfaceLow sidebar) + Right Guide & List
 			ui.Row().Style(style.Gap(16), style.Width(style.Fill), style.Align(style.Start)).Children(func() {
 				ui.Column().Key("fs-side").Style(
 					style.Width(252), style.Padding(12), style.Radius(16), style.Gap(4),
-					style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Background(theme.SurfaceLow),
 					style.NoShrink(true),
 				).Children(func() {
-					ui.Text(s.tr("通用底座目录", "Base Folders")).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink3), style.Padding(2, 6, 4, 6))
+					ui.Text(s.tr("通用底座目录", "Base Folders")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3), style.Padding(2, 6, 4, 6))
 					folderBtn := func(id, label string, cnt int) {
 						active := s.console.fileSpaceFolder == id
-						bg, fg := style.Transparent, theme.Ink2
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 						if active {
-							bg, fg = accent.Container, accent.OnContainer
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 						}
 						ui.Row().Key("fsf-"+id).Style(
-							style.Padding(7, 9), style.Radius(9), style.Gap(8), style.Align(style.Center),
+							style.Padding(7, 11), style.Radius(999), style.Gap(8), style.Align(style.Center),
 							style.Background(bg), style.Hover(style.Background(func() style.Color {
 								if active {
 									return bg
 								}
-								return theme.Paper2
+								return theme.SurfaceHigh
 							}())), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(label).Children(func() {
 							ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(fg), style.NoShrink(true))
-							ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+							ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 							ui.Text(fmt.Sprint(cnt)).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
 						}).OnClick(func() {
 							s.console.fileSpaceFolder = id
@@ -2000,7 +2032,7 @@ func (s *Shell) consoleFilesView() {
 					if s.console.xrayMode {
 						bizDirHdr = s.tr("业务指引目录 · files.businessFolders", "Business Folders · files.businessFolders")
 					}
-					ui.Text(bizDirHdr).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink3), style.Padding(2, 6, 4, 6))
+					ui.Text(bizDirHdr).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3), style.Padding(2, 6, 4, 6))
 
 					// Group enabled business folders by Domain Module (clean neutral headers, zero rainbow dots!)
 					for _, dm := range consoleDomainModules {
@@ -2017,8 +2049,8 @@ func (s *Shell) consoleFilesView() {
 							continue
 						}
 						ui.Row().Key("fsg-"+dm.ID).Style(style.Gap(5), style.Align(style.Center), style.Padding(6, 6, 2, 6)).Children(func() {
-							ui.Text(dm.Name).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink3), style.Grow(1))
-							ui.Text(s.tr("业务指引", "Guide")).Style(style.FontSize(10), style.TextColor(theme.Ink3.Alpha(0.7)))
+							ui.Text(dm.Name).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3), style.Grow(1))
+							ui.Text(s.tr("业务指引", "Guide")).Style(style.FontSize(10), style.TextColor(theme.Ink3.Alpha(0.75)))
 						})
 						for _, bf := range group {
 							folderBtn(bf.ID, bf.Name, folderCounts[bf.ID])
@@ -2027,24 +2059,24 @@ func (s *Shell) consoleFilesView() {
 
 					ui.Box().Style(style.Height(1), style.Margin(8, 4, 6, 4), style.Background(theme.Line))
 					ui.Row().Key("fs-mount-cloud").Style(
-						style.Padding(7, 9), style.Radius(9), style.Gap(6), style.Align(style.Center),
-						style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+						style.Padding(7, 11), style.Radius(999), style.Gap(6), style.Align(style.Center),
+						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(s.tr("+ 挂载外部云盘", "+ Mount Cloud Drive")).Children(func() {
 						ui.Icon(lucide.Plug()).Style(style.FontSize(13), style.TextColor(accent.Primary))
-						ui.Text(s.tr("+ 挂载外部云盘", "+ Mount Cloud Drive")).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(accent.Primary))
+						ui.Text(s.tr("+ 挂载外部云盘", "+ Mount Cloud Drive")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.Primary))
 					}).OnClick(func() {
 						ve.settingsTab = "connectors"
 						s.consoleSwitchView(cViewSettings)
 					})
 				})
 
-				// Right Content: Clean Dual-Guide Card (ZERO thick border-left!) + Upload + Search + File List
+				// Right Content: Filled Guide Card (SurfaceLow) + Upload + Search + Outlined File List
 				ui.Column().Key("fs-main").Style(style.Grow(1), style.MinWidth(0), style.Gap(14)).Children(func() {
-					s.consoleCard("fs-guide", func() {
+					s.consoleFilledCard("fs-guide", func() {
 						if activeBiz != nil {
 							dm := findConsoleDomain(activeBiz.DomainID)
 							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-								ui.Text(activeBiz.Name).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(theme.Ink))
+								ui.Text(activeBiz.Name).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 								s.consolePill(dm.Name+s.tr(" · 业务指引", " · Guide"), accent.Container, accent.OnContainer)
 								ui.Spacer()
 								s.consoleTintedBtn("fs-up-dir", s.tr("+ 上传到此目录", "+ Upload Here"), func() {
@@ -2055,9 +2087,9 @@ func (s *Shell) consoleFilesView() {
 								guideBox := func(k, hd, body string) {
 									ui.Column().Key(k).Style(
 										style.Grow(1), style.MinWidth(0), style.Padding(12, 14), style.Radius(12),
-										style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line), style.Gap(4),
+										style.Background(theme.SurfaceLowest), style.Gap(4),
 									).Children(func() {
-										ui.Text(hd).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(theme.Ink))
+										ui.Text(hd).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
 										ui.Text(body).Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 									})
 								}
@@ -2066,7 +2098,7 @@ func (s *Shell) consoleFilesView() {
 							})
 						} else {
 							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-								ui.Text(s.tr("工作区文件索引", "Workspace File Index")).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(theme.Ink))
+								ui.Text(s.tr("工作区文件索引", "Workspace File Index")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 								ui.Spacer()
 								if s.mem != nil {
 									s.consoleQuietBtn("fs-reveal-finder", s.tr("在 Finder 中打开", "Reveal in Finder"), func() {
@@ -2161,21 +2193,28 @@ func (s *Shell) consoleInboxView() {
 	s.consolePage("c-inbox", s.tr("待办", "Inbox"),
 		s.tr("集中处理 Agent 待确认动作、跨人协作请求与个人待办。", "Action approvals, team collaboration requests, and personal todos in one calm queue."),
 		func() {
-			// 4 Filter Tabs lifted cleanly into page Header right actions!
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(10), style.Background(theme.Paper2), style.Align(style.Center)).Children(func() {
+			// 4 Filter Tabs (MD3 SecContainer indicator, zero shadow)
+			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				ft := func(id, lbl string, n int) {
 					act := ve.inboxFilter == id
-					bg, fg := style.Transparent, theme.Ink2
-					st := style.Of(style.Height(26), style.Padding(0, 10), style.Radius(7), style.Align(style.Center), style.Cursor(style.CursorPointer))
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if act {
-						bg, fg = theme.Elevated, accent.Primary
-						st = style.Of(st, style.Background(bg), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(22, 24, 29, 0.08)}))
-					} else {
-						st = style.Of(st, style.Background(bg))
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
+					st := style.Of(
+						style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
+						style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if act {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					)
 					text := fmt.Sprintf("%s (%d)", lbl, n)
 					ui.Row().Key("ibxf-"+id).Style(st).Role(ui.RoleButton).Label(text).Children(func() {
-						ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+						ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						ve.inboxFilter = id
 						s.invalidate()
@@ -2188,11 +2227,10 @@ func (s *Shell) consoleInboxView() {
 			})
 		},
 		func() {
-			// Quick Add Todo Bar (subtle button when empty, primary when typing)
+			// Quick Add Todo Bar (Outlined pill bar, zero shadow)
 			ui.Row().Key("c-add-todo").Style(
-				style.Padding(8, 12), style.Radius(14), style.Gap(10), style.Align(style.Center),
-				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-				style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: -10, Color: style.RGBA(22, 24, 29, 0.08)}),
+				style.Padding(7, 10, 7, 14), style.Radius(999), style.Gap(10), style.Align(style.Center),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 			).Children(func() {
 				ui.Icon(iconPlus).Style(style.FontSize(14), style.TextColor(theme.Ink3), style.NoShrink(true))
 				s.bindInput("console:newtodo", &s.console.newTodoDraft, nil).
@@ -2212,14 +2250,14 @@ func (s *Shell) consoleInboxView() {
 				s.consoleTintedBtn("td-add", s.tr("添加待办", "Add Todo"), addTodo)
 			})
 
-			// Top-level independent Inbox cards (ZERO 3-layer card nesting!)
+			// Top-level independent MD3 Outlined Inbox cards (zero shadow)
 			ui.Column().Key("ibx-sec").Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Padding(4, 2, 0, 2)).Children(func() {
-					ui.Text(fmt.Sprintf(s.tr("协同收件箱 (%d)", "Collaboration Inbox (%d)"), len(inboxItems))).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink2))
+					ui.Text(fmt.Sprintf(s.tr("协同收件箱 (%d)", "Collaboration Inbox (%d)"), len(inboxItems))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink2))
 				})
 
 				if len(inboxItems) == 0 {
-					s.consoleCard("ibx-empty", func() {
+					s.consoleFilledCard("ibx-empty", func() {
 						ui.Text(s.tr("当前分类下没有待处理的协作或审批事项。", "No items in this filter.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 					})
 				} else {
@@ -2228,7 +2266,7 @@ func (s *Shell) consoleInboxView() {
 						expanded := ve.inboxExpandedID == it.ID
 						replying := ve.inboxReplyID == it.ID
 
-						kindLbl, kindBg, kindFg := s.tr("待归档", "Triage"), theme.Paper2, theme.Ink2
+						kindLbl, kindBg, kindFg := s.tr("待归档", "Triage"), theme.SurfaceContainer, theme.Ink2
 						switch it.Kind {
 						case apps.InboxApproval:
 							kindLbl, kindBg, kindFg = s.tr("待确认动作", "Approval"), theme.WaitBg, theme.WaitFg
@@ -2240,8 +2278,7 @@ func (s *Shell) consoleInboxView() {
 
 						ui.Column().Key("ibxi-"+it.ID).Style(
 							style.Padding(13, 16), style.Radius(16), style.Gap(8),
-							style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-							style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -12, Color: style.RGBA(22, 24, 29, 0.08)}),
+							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 						).Children(func() {
 							ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
@@ -2250,7 +2287,7 @@ func (s *Shell) consoleInboxView() {
 										if it.Unread {
 											ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary), style.NoShrink(true))
 										}
-										ui.Text(it.Title).Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+										ui.Text(it.Title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 										s.consolePill(kindLbl, kindBg, kindFg)
 									})
 									if it.Body != "" && !expanded {
@@ -2371,8 +2408,8 @@ func (s *Shell) consoleInboxView() {
 										replyText = ve.inboxLocalReply[it.ID]
 									}
 									if replyText != "" {
-										ui.Column().Style(style.Padding(8, 10), style.Radius(8), style.Background(theme.Paper), style.Gap(2)).Children(func() {
-											ui.Text(s.tr("回复记录", "Reply History")).Style(style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink3))
+										ui.Column().Style(style.Padding(8, 10), style.Radius(10), style.Background(theme.SurfaceLow), style.Gap(2)).Children(func() {
+											ui.Text(s.tr("回复记录", "Reply History")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
 											ui.Text(replyText).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 										})
 									}
@@ -2409,15 +2446,15 @@ func (s *Shell) consoleInboxView() {
 
 			// Todos Section
 			s.consoleCard("todos-sec", func() {
-				ui.Text(fmt.Sprintf(s.tr("个人待办清单 (%d)", "Todo List (%d)"), len(todos))).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+				ui.Text(fmt.Sprintf(s.tr("个人待办清单 (%d)", "Todo List (%d)"), len(todos))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 				if len(todos) == 0 {
 					ui.Text(s.tr("暂无待办，可在上方输入框快速创建。", "No todos yet.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 				} else {
 					for _, td := range todos {
 						td := td
 						ui.Row().Key("ctd-"+td.ID).Style(
-							style.Padding(9, 12), style.Radius(11), style.Gap(10), style.Align(style.Center),
-							style.Background(theme.Paper2), style.Cursor(style.CursorPointer),
+							style.Padding(9, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
+							style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(td.Title).Children(func() {
 							chkBg := theme.Elevated
 							if td.Done {
@@ -2484,7 +2521,7 @@ func (s *Shell) consoleIdeasView() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								ui.Text(id.Title).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+								ui.Text(id.Title).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 								s.consolePill(stLbl, stBg, stFg)
 								if id.ProjectID != "" {
 									s.consolePill("#"+id.ProjectID, theme.Paper2, theme.Ink2)
@@ -2558,7 +2595,7 @@ func (s *Shell) consoleTasksView() {
 		func() {
 			if ve.taskAddOpen {
 				s.consoleCard("c-task-form", func() {
-					ui.Text(s.tr("创建定时或周期任务", "Create Scheduled Task")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+					ui.Text(s.tr("创建定时或周期任务", "Create Scheduled Task")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Row().Style(style.Gap(10)).Children(func() {
 						s.bindInput("console:task:title", &ve.taskTitle, nil).
 							Placeholder(s.tr("任务标题（如：每日站会纪要汇总）", "Task title")).
@@ -2593,7 +2630,7 @@ func (s *Shell) consoleTasksView() {
 						Placeholder(s.tr("执行指令 Prompt（可选，留空则发送桌面提醒）", "Agent prompt (optional)")).
 						Key("task-in-prompt").Style(style.Width(style.Fill), s.consoleInputStyle())
 					ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-						btnEl(s.tr("取消", "Cancel"), btnPlain, true).OnClick(func() {
+						s.consoleQuietBtn("task-cancel", s.tr("取消", "Cancel"), func() {
 							ve.taskAddOpen = false
 							s.invalidate()
 						})
@@ -2638,7 +2675,7 @@ func (s *Shell) consoleTasksView() {
 			}
 
 			s.consoleCard("c-sched-card", func() {
-				ui.Text(fmt.Sprintf(s.tr("周期与后台任务（%d）", "Scheduled Tasks (%d)"), len(scheds))).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+				ui.Text(fmt.Sprintf(s.tr("周期与后台任务（%d）", "Scheduled Tasks (%d)"), len(scheds))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 				if len(scheds) == 0 {
 					ui.Text(s.tr("暂无周期任务，点击右上角「+ 新建任务」创建。", "No scheduled tasks")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 					return
@@ -2666,7 +2703,7 @@ func (s *Shell) consoleTasksView() {
 						ui.Column().Style(style.Gap(3), style.Grow(1), style.MinWidth(0)).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 								s.consolePill(kindLbl, accent.Container, accent.OnContainer)
-								ui.Text(sc.Title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink))
+								ui.Text(sc.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 								s.consolePill(statusLbl, stBg, stFg)
 							})
 							spec := sc.CronExpr
@@ -2731,16 +2768,25 @@ func (s *Shell) consoleCalendarView() {
 	s.consolePage("c-cal", s.tr("日程", "Calendar"),
 		s.tr("查看项目里程碑、专注时段与会议安排。", "Milestones, focus blocks, and meetings."),
 		func() {
-			// View mode toggle: List / Day-grouped
-			ui.Row().Style(style.Padding(3), style.Gap(3), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
+			// View mode toggle: List / Day-grouped (MD3 SecContainer Full pills)
+			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				vt := func(id, lbl string) {
 					act := ve.calViewMode == id
-					bg, fg := style.Transparent, theme.Ink2
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if act {
-						bg, fg = theme.Elevated, accent.Primary
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
-					ui.Box().Key("cal-vm-"+id).Style(style.Padding(4, 10), style.Radius(7), style.Background(bg), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(fg))
+					ui.Box().Key("cal-vm-"+id).Style(
+						style.Height(26), style.Padding(4, 11), style.Radius(999), style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if act {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(lbl).Children(func() {
+						ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
 					}).OnClick(func() {
 						ve.calViewMode = id
 						s.invalidate()
@@ -2757,7 +2803,7 @@ func (s *Shell) consoleCalendarView() {
 		func() {
 			if ve.calAddOpen {
 				s.consoleCard("c-cal-form", func() {
-					ui.Text(s.tr("新建日程安排", "Create Calendar Event")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+					ui.Text(s.tr("新建日程安排", "Create Calendar Event")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Row().Style(style.Gap(8)).Children(func() {
 						s.bindInput("console:cal:title", &ve.calTitle, nil).
 							Placeholder(s.tr("日程名称（如：产品评审会）", "Event title")).
@@ -2792,7 +2838,7 @@ func (s *Shell) consoleCalendarView() {
 							})
 						}
 						ui.Spacer()
-						btnEl(s.tr("取消", "Cancel"), btnPlain, true).OnClick(func() {
+						s.consoleQuietBtn("cal-cancel", s.tr("取消", "Cancel"), func() {
 							ve.calAddOpen = false
 							s.invalidate()
 						})
@@ -2840,7 +2886,7 @@ func (s *Shell) consoleCalendarView() {
 					style.Padding(10, 12), style.Radius(10), style.Gap(10), style.Background(theme.Paper2), style.Align(style.Center),
 				).Children(func() {
 					ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-						ui.Text(ev.Title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink))
+						ui.Text(ev.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Text(ev.StartAt.Format("01-02 15:04")+" – "+ev.EndAt.Format("15:04")).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
 					})
 					if ev.Category != "" {
@@ -2880,7 +2926,7 @@ func (s *Shell) consoleCalendarView() {
 						grouped[dk] = append(grouped[dk], ev)
 					}
 					for _, dk := range dayOrder {
-						ui.Text(dk).Style(style.FontSize(12), style.FontWeight(700), style.TextColor(accent.Primary), style.Padding(6, 2, 2, 2))
+						ui.Text(dk).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.Primary), style.Padding(6, 2, 2, 2))
 						for _, ev := range grouped[dk] {
 							renderEventRow(ev)
 						}
@@ -2960,11 +3006,11 @@ func (s *Shell) consoleSkillsView() {
 				skills = append(skills, sk)
 			}
 
-			// Compact Search Bar + live counter
+			// Compact Search Bar + live counter (SurfaceContainer pill)
 			ui.Row().Key("c-sk-search").Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Row().Style(
-					style.Width(280), style.Height(32), style.Padding(0, 10), style.Radius(10), style.Gap(7), style.Align(style.Center),
-					style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Width(280), style.Height(34), style.Padding(0, 12), style.Radius(999), style.Gap(7), style.Align(style.Center),
+					style.Background(theme.SurfaceContainer),
 				).Children(func() {
 					ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
 					s.bindInput("console:sk:q", &ve.skillQuery, func(string) { s.invalidate() }).
@@ -2976,13 +3022,13 @@ func (s *Shell) consoleSkillsView() {
 			})
 
 			if len(skills) == 0 {
-				s.consoleCard("c-sk-empty", func() {
+				s.consoleFilledCard("c-sk-empty", func() {
 					ui.Text(s.tr("未找到匹配的技能", "No matching skills")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 				})
 				return
 			}
 
-			// 2-Column Equal-Height Quiet M3E Skill Card Grid (Align(Stretch) + Spacer!)
+			// 2-Column Equal-Height MD3 Outlined Skill Card Grid (zero shadow)
 			for i := 0; i < len(skills); i += 2 {
 				ui.Row().Key(fmt.Sprintf("skrow-%d", i)).Style(style.Gap(14), style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
 					for j := i; j < min(i+2, len(skills)); j++ {
@@ -2992,11 +3038,10 @@ func (s *Shell) consoleSkillsView() {
 
 						ui.Column().Key("csk-"+sk.ID).Style(
 							style.Grow(1), style.MinWidth(0), style.Padding(16, 18), style.Radius(16), style.Gap(8),
-							style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-							style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -12, Color: style.RGBA(22, 24, 29, 0.08)}),
+							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 						).Children(func() {
 							ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-								ui.Text(sk.Name).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+								ui.Text(sk.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 								s.consoleToggleSwitch("csk-tog-"+sk.ID, sk.Name, on, func() {
 									s.toggleSkillEnabled(sk.ID)
 								})
@@ -3095,22 +3140,31 @@ func (s *Shell) consoleResourcesView() {
 	s.consolePage("c-resources", s.tr("资源库（Artifacts）", "Artifacts"),
 		s.tr("Agent 生成的结构化卡片与正式交付产物；原始素材与资料库请前往顶部「文件」。", "Agent deliverables and interactive cards, kept strictly separate from File Space."),
 		func() {
-			btnEl(s.tr("前往文件空间 →", "Open File Space →"), btnPlain, true).OnClick(func() {
+			s.consoleQuietBtn("res-open-files", s.tr("前往文件空间 →", "Open File Space →"), func() {
 				s.consoleSwitchView(cViewFiles)
 			})
 		},
 		func() {
-			// Type Filter Tabs: 全部 / 文档 / 表格与数据 / 代码与 Diff / 卡片
-			ui.Row().Key("res-filter-bar").Style(style.Padding(3), style.Gap(4), style.Radius(11), style.Background(theme.Paper2)).Children(func() {
+			// Type Filter Tabs: MD3 SecContainer Full pills
+			ui.Row().Key("res-filter-bar").Style(style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				ft := func(id, lbl string, n int) {
 					act := ve.resFilter == id
-					bg, fg := style.Transparent, theme.Ink2
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if act {
-						bg, fg = theme.Elevated, accent.Primary
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
 					text := fmt.Sprintf("%s (%d)", lbl, n)
-					ui.Box().Key("resf-"+id).Style(style.Padding(5, 11), style.Radius(8), style.Background(bg), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(text).Children(func() {
-						ui.Text(text).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(fg))
+					ui.Box().Key("resf-"+id).Style(
+						style.Padding(5, 12), style.Radius(999), style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if act {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(text).Children(func() {
+						ui.Text(text).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
 					}).OnClick(func() {
 						ve.resFilter = id
 						s.invalidate()
@@ -3134,7 +3188,7 @@ func (s *Shell) consoleResourcesView() {
 			}
 
 			s.consoleCard("c-art-cards", func() {
-				ui.Text(fmt.Sprintf(s.tr("交互产物卡片（%d）· 交付文件（%d）", "Cards (%d) · Deliverable Files (%d)"), len(cards), len(files))).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+				ui.Text(fmt.Sprintf(s.tr("交互产物卡片（%d）· 交付文件（%d）", "Cards (%d) · Deliverable Files (%d)"), len(cards), len(files))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 				empty := (!showCards || len(cards) == 0) && len(filtFiles) == 0
 				if empty {
 					ui.Text(s.tr("当前分类暂无沉淀产物，对话中生成的交付文档与卡片会自动汇总到这里。", "No artifacts in this category.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
@@ -3150,7 +3204,7 @@ func (s *Shell) consoleResourcesView() {
 						).Children(func() {
 							s.consolePill(s.tr("卡片", "Card"), accent.Container, accent.OnContainer)
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								ui.Text(c.Title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink))
+								ui.Text(c.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 								ui.Text(c.UpdatedAt.Format("01-02 15:04")+" · "+strings.Join(c.BlockTypes, ", ")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 							})
 							s.consoleQuietBtn("cac-prev-"+c.ID, s.tr("预览", "Preview"), func() {
@@ -3208,7 +3262,7 @@ func (s *Shell) consoleResourcesView() {
 					).Children(func() {
 						s.consolePill(kindLbl, theme.Elevated, theme.Ink2)
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(f.Name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(650), style.TextColor(theme.Ink))
+							ui.Text(f.Name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
 							ui.Text(f.Source+" · "+f.ModTime.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 						})
 						s.consoleQuietBtn("caf-prev-"+f.ID, s.tr("预览", "Preview"), func() {
@@ -3275,7 +3329,7 @@ func (s *Shell) consoleResourcesView() {
 						}
 					}
 					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("产物预览 · ", "Preview · ")+prevTitle).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+						ui.Text(s.tr("产物预览 · ", "Preview · ")+prevTitle).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Spacer()
 						s.consoleQuietBtn("art-prev-x", s.tr("关闭预览", "Close"), func() {
 							ve.resPreviewKey = ""
@@ -3300,34 +3354,34 @@ func (s *Shell) consoleSettingsView() {
 		ve.settingsTab = "domains"
 	}
 
-	// Full-height left-right split layout matching the prototype (eliminating floating island nav card!)
-	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Paper)).Children(func() {
-		// Left full-height Settings Navigation Rail (196px + 1px divider)
+	// Full-height left-right split layout inside the white content pane (zero vertical divider!)
+	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+		// Left full-height Settings Navigation Rail (200px, MD3 SecContainer capsule indicator)
 		ui.Column().Key("c-set-nav").Style(
 			style.Width(200), style.Height(style.Fill), style.Padding(20, 12), style.Gap(4),
-			style.Background(theme.Paper), style.NoShrink(true),
+			style.Background(theme.SurfaceLowest), style.NoShrink(true),
 		).Children(func() {
 			ui.Text(s.tr("设置", "Settings")).Style(
-				style.Font(theme.Display), style.FontSize(18), style.FontWeight(800),
-				style.TextColor(theme.Ink), style.Padding(0, 10, 10, 10),
+				style.Font(theme.Display), style.FontSize(18), style.FontWeight(600),
+				style.TextColor(theme.Ink), style.Padding(0, 12, 10, 12),
 			)
 			navItem := func(id, lbl string, ico *ui.SVG) {
 				act := ve.settingsTab == id
-				bg, fg := style.Transparent, theme.Ink2
+				bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 				if act {
-					bg, fg = accent.Container, accent.OnContainer
+					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 				}
 				ui.Row().Key("settab-"+id).Style(
-					style.Height(36), style.Padding(0, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
+					style.Height(36), style.Padding(0, 12), style.Radius(999), style.Gap(8), style.Align(style.Center),
 					style.Background(bg), style.Hover(style.Background(func() style.Color {
 						if act {
 							return bg
 						}
-						return theme.Paper2
+						return theme.SurfaceHigh
 					}())), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(lbl).Children(func() {
 					ui.Icon(ico).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
-					ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+					ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 				}).OnClick(func() {
 					ve.settingsTab = id
 					s.invalidate()
@@ -3340,24 +3394,22 @@ func (s *Shell) consoleSettingsView() {
 			navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
 		})
 
-		ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
-
-		// Right independent scrollable content area (max-width 740px)
+		// Right independent scrollable content area (max-width 760px)
 		ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 			ui.Column().Key("c-set-body").Style(
 				style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-				style.Padding(24, 28, 40, 28), style.Gap(16),
+				style.Padding(24, 28, 40, 20), style.Gap(16),
 			).Children(func() {
 				if ve.notice != "" {
 					ui.Row().Key("cv-notice").Style(
-						style.Padding(9, 14), style.Radius(11), style.Gap(8), style.Align(style.Center),
-						style.Background(accent.Container), style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Padding(9, 14), style.Radius(12), style.Gap(8), style.Align(style.Center),
+						style.Background(accent.Container),
 					).Children(func() {
-						ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.OnContainer), style.Grow(1))
+						ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
 						ui.Box().Key("cv-notice-x").Style(
-							style.Padding(2, 7), style.Radius(6), style.Cursor(style.CursorPointer),
+							style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-							ui.Text("×").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(accent.OnContainer))
+							ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
 						}).OnClick(func() {
 							ve.notice = ""
 							s.invalidate()
@@ -3382,20 +3434,19 @@ func (s *Shell) consoleSettingsView() {
 }
 
 func (s *Shell) consoleSettingsAppearanceTab() {
-	accent := s.consoleAccent()
 	st := Settings{}
 	if s.settings != nil {
 		st = s.settings.get()
 	}
 
 	s.consoleCard("c-set-ui", func() {
-		ui.Text(s.tr("外观与启动形态", "Appearance & Launch Mode")).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(theme.Ink))
+		ui.Text(s.tr("外观与启动形态", "Appearance & Launch Mode")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(s.tr("自定义桌面客户端主题皮肤与默认打开形态。", "Choose theme skin and default launch mode.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 
 		ui.Row().Style(style.Align(style.Center), style.Padding(4, 0)).Children(func() {
-			ui.Text(s.tr("视觉皮肤", "Theme Skin")).Style(style.FontSize(13), style.FontWeight(550), style.TextColor(theme.Ink))
+			ui.Text(s.tr("视觉皮肤", "Theme Skin")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
 			ui.Spacer()
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(10), style.Background(theme.Paper2), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				for _, sk := range []struct{ id, lbl string }{
 					{theme.SkinPaper, s.tr("纸面", "Paper")},
 					{theme.SkinDark, s.tr("深墨", "Dark")},
@@ -3403,16 +3454,23 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 				} {
 					sk := sk
 					active := theme.Skin() == sk.id
-					bg, fg := style.Transparent, theme.Ink2
-					segSt := style.Of(style.Height(26), style.Padding(0, 12), style.Radius(7), style.Align(style.Center), style.Cursor(style.CursorPointer))
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if active {
-						bg, fg = theme.Elevated, accent.Primary
-						segSt = style.Of(segSt, style.Background(bg), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(22, 24, 29, 0.08)}))
-					} else {
-						segSt = style.Of(segSt, style.Background(bg))
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
+					segSt := style.Of(
+						style.Height(26), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
+						style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if active {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					)
 					ui.Row().Key("set-sk-"+sk.id).Style(segSt).Role(ui.RoleButton).Label(sk.lbl).Children(func() {
-						ui.Text(sk.lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+						ui.Text(sk.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
 					}).OnClick(func() {
 						theme.SetSkin(sk.id)
 						if s.settings != nil {
@@ -3428,9 +3486,9 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 
 		ui.Row().Style(style.Align(style.Center), style.Padding(4, 0)).Children(func() {
-			ui.Text(s.tr("默认呼出形态", "Default Mode")).Style(style.FontSize(13), style.FontWeight(550), style.TextColor(theme.Ink))
+			ui.Text(s.tr("默认呼出形态", "Default Mode")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
 			ui.Spacer()
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(10), style.Background(theme.Paper2), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				for _, md := range []struct{ id, lbl string }{
 					{ModeLite, s.tr("轻浮窗", "Lite")},
 					{ModePanel, s.tr("侧边对话卡", "Panel")},
@@ -3438,16 +3496,23 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 				} {
 					md := md
 					active := st.Mode == md.id
-					bg, fg := style.Transparent, theme.Ink2
-					segSt := style.Of(style.Height(26), style.Padding(0, 12), style.Radius(7), style.Align(style.Center), style.Cursor(style.CursorPointer))
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if active {
-						bg, fg = theme.Elevated, accent.Primary
-						segSt = style.Of(segSt, style.Background(bg), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(22, 24, 29, 0.08)}))
-					} else {
-						segSt = style.Of(segSt, style.Background(bg))
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
+					segSt := style.Of(
+						style.Height(26), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
+						style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if active {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					)
 					ui.Row().Key("set-md-"+md.id).Style(segSt).Role(ui.RoleButton).Label(md.lbl).Children(func() {
-						ui.Text(md.lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+						ui.Text(md.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
 					}).OnClick(func() {
 						if s.settings != nil {
 							s.settings.update(func(x *Settings) { x.Mode = md.id })
@@ -3461,12 +3526,11 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 }
 
 func (s *Shell) consoleSettingsDomainsTab() {
-	accent := s.consoleAccent()
 	ve := viewsExt(s)
 
 	// Interactive Module Toggles (dynamically controls File Space business folders!)
 	s.consoleCard("c-set-domains", func() {
-		ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(theme.Ink))
+		ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(s.tr("启停业务模块会实时联动「项目」与「文件空间」中的专属指引目录。", "Toggling a domain module updates Projects and File Space guided folders in real time.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 		for _, dm := range consoleDomainModules {
 			dm := dm
@@ -3474,15 +3538,15 @@ func (s *Shell) consoleSettingsDomainsTab() {
 			locked := dm.ID == "general"
 			ui.Row().Key("set-dom-"+dm.ID).Style(
 				style.Padding(10, 12), style.Radius(12), style.Gap(12), style.Align(style.Center),
-				style.Background(theme.Paper), style.BorderWidth(1), style.BorderColor(theme.Line),
+				style.Background(theme.SurfaceLow),
 			).Children(func() {
 				s.consoleMonogram(dm)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(dm.Name).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink))
+					ui.Text(dm.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Text(dm.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 				})
 				if locked {
-					s.consolePill(s.tr("底座常驻", "Base"), theme.Paper2, theme.Ink3)
+					s.consolePill(s.tr("底座常驻", "Base"), theme.SurfaceContainer, theme.Ink3)
 				} else {
 					s.consoleToggleSwitch("dom-tog-"+dm.ID, dm.Name, on, func() {
 						ve.domainEnabled[dm.ID] = !on
@@ -3497,20 +3561,20 @@ func (s *Shell) consoleSettingsDomainsTab() {
 	s.consoleCard("c-set-slots", func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
-				ui.Text(s.tr("开发者扩展边界", "Developer Extension Slots")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+				ui.Text(s.tr("开发者扩展边界", "Developer Extension Slots")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Text(s.tr("仅供研发对照的槽位注册表与页面透视开关。", "Slot registry & X-Ray inspector for developers.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 			})
-			xrayBg, xrayFg := theme.Paper2, theme.Ink2
+			xrayBg, xrayFg := theme.SurfaceContainer, theme.Ink2
 			xrayLbl := s.tr("扩展边界透视", "X-Ray Slot Highlight")
 			if s.console.xrayMode {
-				xrayBg, xrayFg = accent.Container, accent.OnContainer
+				xrayBg, xrayFg = theme.SecContainer, theme.OnSecContainer
 			}
 			ui.Row().Key("set-xray-toggle").Style(
-				style.Height(30), style.Padding(0, 11), style.Radius(9), style.Gap(5), style.Align(style.Center),
-				style.Background(xrayBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+				style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5), style.Align(style.Center),
+				style.Background(xrayBg), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label(xrayLbl).Children(func() {
 				ui.Icon(lucide.ScanEye()).Style(style.FontSize(13), style.TextColor(xrayFg))
-				ui.Text(xrayLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(xrayFg))
+				ui.Text(xrayLbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(xrayFg))
 			}).OnClick(func() {
 				s.console.xrayMode = !s.console.xrayMode
 				if s.console.xrayMode {
@@ -3528,8 +3592,8 @@ func (s *Shell) consoleSettingsDomainsTab() {
 			{"chat.actionCard", s.tr("高风险动作确认卡槽（串联审批门）", "High-risk action confirmation gate")},
 			{"domain.registry", s.tr("业务模块注册与启停边界（控制项目与文件空间的挂载可见性）", "Domain module enable/disable registry")},
 		} {
-			ui.Row().Key("sl-"+sl.id).Style(style.Padding(8, 12), style.Radius(10), style.Background(theme.Paper), style.Align(style.Center), style.Gap(12)).Children(func() {
-				ui.Text(sl.id).Style(style.Width(196), style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.NoShrink(true))
+			ui.Row().Key("sl-"+sl.id).Style(style.Padding(8, 12), style.Radius(10), style.Background(theme.SurfaceLow), style.Align(style.Center), style.Gap(12)).Children(func() {
+				ui.Text(sl.id).Style(style.Width(196), style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink), style.NoShrink(true))
 				ui.Text(sl.desc).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0))
 			})
 		}
@@ -3556,7 +3620,7 @@ func (s *Shell) consoleSettingsTeamTab() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("局域网 A2A 协同节点", "LAN A2A Collaboration Node")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+					ui.Text(s.tr("局域网 A2A 协同节点", "LAN A2A Collaboration Node")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 					if snap.Running {
 						s.consolePill(s.tr("在线 · ", "Online · ")+snap.ListenAddr, theme.OkBg, theme.OkFg)
 					} else {
@@ -3603,7 +3667,7 @@ func (s *Shell) consoleSettingsTeamTab() {
 	// Peers Discovery & Directory Card
 	s.consoleCard("c-set-peers", func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("团队成员与局域网同伴（%d）", "Team & LAN Peers (%d)"), len(peers))).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(fmt.Sprintf(s.tr("团队成员与局域网同伴（%d）", "Team & LAN Peers (%d)"), len(peers))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			discLbl := s.tr("扫描发现同伴", "Discover Peers")
 			if ve.a2aDiscovering {
@@ -3669,7 +3733,7 @@ func (s *Shell) consoleSettingsTeamTab() {
 					}
 					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(dotCol), style.NoShrink(true))
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(peer.AgentName).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink))
+						ui.Text(peer.AgentName).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Text(fmt.Sprintf("%s · %dms", peer.Addr, peer.LatencyMs)).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
 					})
 					s.consoleQuietBtn("peer-rm-"+peer.Addr, s.tr("移除", "Remove"), func() {
@@ -3701,9 +3765,9 @@ func (s *Shell) consoleSettingsRulesTab() {
 				formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
 			}
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				ui.Text(formTitle).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+				ui.Text(formTitle).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Spacer()
-				btnEl(s.tr("取消", "Cancel"), btnPlain, true).OnClick(func() {
+				s.consoleQuietBtn("rule-cancel", s.tr("取消", "Cancel"), func() {
 					ve.addRuleOpen = false
 					s.invalidate()
 				})
@@ -3766,7 +3830,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 	s.consoleCard("c-set-rules-l1", func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Icon(lucide.Lock()).Style(style.FontSize(14), style.TextColor(accent.Primary))
-			ui.Text(s.tr("L1 · 全局强制规则（锁定不可绕过）", "L1 · Global Mandatory Rules (Locked)")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1))
+			ui.Text(s.tr("L1 · 全局强制规则（锁定不可绕过）", "L1 · Global Mandatory Rules (Locked)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
 			s.consolePill(s.tr("锁定", "Locked"), accent.Container, accent.OnContainer)
 		})
 		ui.Box().Style(style.Padding(10, 12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
@@ -3777,7 +3841,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 	// Layer 2: Optional Toggleable Domain Rules
 	s.consoleCard("c-set-rules-l2", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("L2 · 团队可选规则（%d）", "L2 · Optional Rules (%d)"), len(snap.Optional))).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(fmt.Sprintf(s.tr("L2 · 团队可选规则（%d）", "L2 · Optional Rules (%d)"), len(snap.Optional))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consoleQuietBtn("set-add-opt", s.tr("+ 新增可选规则", "+ Add Optional"), func() {
 				ve.addRuleOpen = true
@@ -3795,7 +3859,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 				style.Background(theme.Paper2),
 			).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(opt.Title).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink))
+					ui.Text(opt.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Text(oneLine(opt.Content, 110)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 				})
 				s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
@@ -3810,7 +3874,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 	// Layer 3: Personal Rules (USER.md) + Add Personal/Optional Rule Form
 	s.consoleCard("c-set-rules-l3", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("L3 · 个人规则（USER.md）", "L3 · Personal Rules (USER.md)")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+			ui.Text(s.tr("L3 · 个人规则（USER.md）", "L3 · Personal Rules (USER.md)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consolePrimaryBtn("set-add-pers", s.tr("+ 添加个人规则", "+ Add Personal Rule"), func() {
 				ve.addRuleOpen = true
@@ -3831,7 +3895,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 func (s *Shell) consoleSettingsConnectorsTab() {
 	accent := s.consoleAccent()
 	s.consoleCard("c-set-conns", func() {
-		ui.Text(s.tr("外部数据源与云盘连接器", "External Connectors")).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink))
+		ui.Text(s.tr("外部数据源与云盘连接器", "External Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(s.tr("遵循最小权限原则：默认以只读模式接入，可随时暂停、断开或调整读写授权。", "Least-privilege by default (read-only). Pause, resume, or disconnect anytime.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 
 		if s.connStore == nil {
@@ -3859,7 +3923,7 @@ func (s *Shell) consoleSettingsConnectorsTab() {
 			).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(c.Name).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(theme.Ink))
+						ui.Text(c.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 						s.consolePill(stLbl, stBg, stFg)
 						if c.Status != sysmgr.ConnDisconnected {
 							s.consolePill(permLbl, accent.Container, accent.OnContainer)

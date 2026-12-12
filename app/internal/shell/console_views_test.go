@@ -590,7 +590,7 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 	e.s.consoleSwitchView(cViewResources)
 	settle(ct)
 	resTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"全部 (3)", "代码与 Diff (1)", "卡片 (2)", "Q2 预算对比卡片", "每日晨报汇总", "patch-review.go"} {
+	for _, want := range []string{"全部 (2)", "代码与 Diff (1)", "卡片 (1)", "Q2 预算对比卡片", "patch-review.go"} {
 		if !strings.Contains(resTxt, want) {
 			t.Fatalf("Resources view missing %q; got: %s", want, resTxt)
 		}

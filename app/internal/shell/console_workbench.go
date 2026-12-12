@@ -224,6 +224,11 @@ func (s *Shell) wbEffectiveWorkDir(rec *SessionRecord) string {
 				return wt
 			}
 		}
+		if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
+			if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
+				return wd
+			}
+		}
 		if custom := strings.TrimSpace(s.bizWorkbenchDir(rec.ID)); custom != "" {
 			if fi, err := os.Stat(custom); err == nil && fi.IsDir() {
 				return custom
@@ -631,6 +636,7 @@ func (s *Shell) wbToggleWorktree() {
 	rec.WorktreePath = info.Path
 	rec.WorktreeBranch = info.Branch
 	s.saveSessions()
+	s.RestartSessionBackend(rec.ID)
 	s.wbInvalidateGitCache()
 	s.refreshWorkbenchDiff()
 	s.wbAppendLog("sync", fmt.Sprintf("created git worktree %s (%s)", info.Branch, info.Path))
@@ -692,6 +698,7 @@ func (s *Shell) wbRemoveWorktreeWithBackup() {
 	rec.WorktreePath = ""
 	rec.WorktreeBranch = ""
 	s.saveSessions()
+	s.RestartSessionBackend(rec.ID)
 	s.wbInvalidateGitCache()
 	s.refreshWorkbenchDiff()
 	if backupPath != "" {
@@ -856,8 +863,18 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 	if s.mem != nil {
 		_, _ = s.mem.SessionDir(recNew.ID)
 	}
-	if parentDir := s.bizWorkbenchDir(parentID); parentDir != "" {
-		_ = s.bizSetWorkbenchDir(recNew.ID, parentDir)
+	parentRec = s.sessionByID(parentID)
+	if parentDir := s.wbEffectiveWorkDir(parentRec); parentDir != "" && (s.mem == nil || parentDir != strings.TrimSpace(s.mem.Root())) {
+		if parentRec != nil && parentDir != strings.TrimSpace(parentRec.WorktreePath) {
+			recNew.WorkDir = parentDir
+			for i := range s.sess.records {
+				if s.sess.records[i].ID == recNew.ID {
+					s.sess.records[i].WorkDir = parentDir
+					break
+				}
+			}
+			_ = s.bizSetWorkbenchDir(recNew.ID, parentDir)
+		}
 	}
 
 	targetBackend := s.backendForSession(recNew.ID)
@@ -888,12 +905,14 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 				s.invalidate()
 				return
 			}
+			s.markSessionBackendBound(recNew.ID, newPath)
 		}
 	} else if sc, ok := targetBackend.(agent.SessionController); ok && sc != nil {
 		id := recNew.ID
 		sessTitle := recNew.Title
 		go func() {
 			if f, err := sc.NewSessionFile(sessTitle); err == nil && f != "" {
+				s.markSessionBackendBound(id, f)
 				s.onMain(func() {
 					if r := s.sessionByID(id); r != nil {
 						r.SessionFile = f
@@ -2175,7 +2194,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						s.wbForkAtMessage(aMsg.id)
 					})
 					quietIcon(fmt.Sprintf("wba-stask-%d", aMsg.id), fmt.Sprintf(s.tr("在侧边子会话追查轮次 #%d", "Open Side Task for turn #%d"), curTurn), lucide.Columns2(), func() {
-						if _, err := s.StartSideTask(s.sess.activeID, fmt.Sprintf(s.tr("轮次 #%d 支线", "Turn #%d Side Task"), curTurn)); err != nil {
+						if _, err := s.StartSideTaskFromEntry(s.sess.activeID, fmt.Sprintf(s.tr("轮次 #%d 支线", "Turn #%d Side Task"), curTurn), aMsg.entryID); err != nil {
 							s.wbNotify(err.Error())
 						}
 					})

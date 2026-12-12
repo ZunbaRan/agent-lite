@@ -3577,7 +3577,15 @@ func (s *Shell) consoleNewWorkbenchModal() {
 		s.console.newWBErr = ""
 		rec := s.StartWorkbenchSession(name)
 		if workDir != "" {
+			for i := range s.sess.records {
+				if s.sess.records[i].ID == rec.ID {
+					s.sess.records[i].WorkDir = workDir
+					break
+				}
+			}
+			s.saveSessions()
 			_ = s.bizSetWorkbenchDir(rec.ID, workDir)
+			s.RestartSessionBackend(rec.ID)
 			s.wbInvalidateGitCache()
 			s.refreshWorkbenchDiff()
 		}

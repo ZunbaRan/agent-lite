@@ -117,7 +117,8 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 	}
 
 	// Re-open popover to adjust Permission Mode & Thought_level
-	if err := ct.Click("deepseek-v4-pro low"); err != nil {
+	// (deepseek-v4-pro supports off/high/max, so low clamps to high to match pi-go!)
+	if err := ct.Click("deepseek-v4-pro high"); err != nil {
 		t.Fatalf("re-open model popover: %v", err)
 	}
 	settle(ct)
@@ -135,17 +136,17 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 		t.Fatalf("expected · ask trigger text, got: %s", joined)
 	}
 
-	// Switch Thinking Depth -> high (persists ONLY on SessionRecord, does NOT pollute global settings)
+	// Switch Thinking Depth -> max (persists ONLY on SessionRecord, does NOT pollute global settings)
 	origGlobalThinking := e.s.settings.get().Thinking
-	if err := ct.Click("Thought high"); err != nil {
-		t.Fatalf("click thought high: %v", err)
+	if err := ct.Click("Thought max"); err != nil {
+		t.Fatalf("click thought max: %v", err)
 	}
 	settle(ct)
 	if got := e.s.settings.get().Thinking; got != origGlobalThinking {
 		t.Fatalf("workbench thinking switch must NOT pollute global settings: got %q want %q", got, origGlobalThinking)
 	}
-	if rec := e.s.activeSession(); rec == nil || rec.Thinking != "high" {
-		t.Fatalf("expected SessionRecord.Thinking=high, got %+v", rec)
+	if rec := e.s.activeSession(); rec == nil || rec.Thinking != "max" {
+		t.Fatalf("expected SessionRecord.Thinking=max, got %+v", rec)
 	}
 
 	// Filter models via modelQuery

@@ -534,18 +534,19 @@ func TestSessionModelThinkingConsistencyAndTurnDoneModel(t *testing.T) {
 	recA.Thinking = "high"
 
 	wbB := e.s.StartWorkbenchSession("Model B")
-	// WB-B inherits global settings ("deepseek-v4-flash", "medium").
+	// WB-B inherits global settings ("deepseek-v4-flash", "medium"), clamped to
+	// ("deepseek-v4-flash", "low") to match pi-go's DeepSeek Flash thinking map!
 	mu.Lock()
 	bA := spawned[wbA.ID]
 	bB := spawned[wbB.ID]
 	mu.Unlock()
 
-	// bB must have received ("deepseek-v4-flash", "medium") on spawn!
+	// bB must have received ("deepseek-v4-flash", "low") on spawn!
 	bB.mu.Lock()
 	bBModels := append([][2]string(nil), bB.setModelCalls...)
 	bB.mu.Unlock()
-	if len(bBModels) == 0 || bBModels[len(bBModels)-1] != [2]string{"deepseek-v4-flash", "medium"} {
-		t.Fatalf("expected WB-B backend synced to (deepseek-v4-flash, medium), got %+v", bBModels)
+	if len(bBModels) == 0 || bBModels[len(bBModels)-1] != [2]string{"deepseek-v4-flash", "low"} {
+		t.Fatalf("expected WB-B backend synced to clamped (deepseek-v4-flash, low), got %+v", bBModels)
 	}
 
 	// Switch back to WB-A -> must sync ("deepseek-v4-pro", "high") to bA!

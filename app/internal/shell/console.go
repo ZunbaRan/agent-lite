@@ -139,6 +139,8 @@ type consoleState struct {
 	attachMenuOpen  bool
 	imCompFocused   bool
 	wbCompFocused   bool
+	imFocusSig      *ui.Signal[bool]
+	wbFocusSig      *ui.Signal[bool]
 	replyQuoteText  string
 	replyQuoteFrom  string
 	replyQuoteMsgID int
@@ -597,8 +599,14 @@ func (s *Shell) ConsoleView() {
 
 	inSig := s.strSig("console:input", &s.console.inputDraft)
 	searchSig := s.strSig("console:search", &s.console.searchInput)
-	imFocusSig := ui.NewSignal(false)
-	wbFocusSig := ui.NewSignal(false)
+	if s.console.imFocusSig == nil {
+		s.console.imFocusSig = ui.NewSignal(false)
+	}
+	if s.console.wbFocusSig == nil {
+		s.console.wbFocusSig = ui.NewSignal(false)
+	}
+	imFocusSig := s.console.imFocusSig
+	wbFocusSig := s.console.wbFocusSig
 
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Dynamic(func() {

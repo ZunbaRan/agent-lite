@@ -50,6 +50,7 @@ type ptyDrawerState struct {
 	tabSeq       map[string]int           // workbench sessID -> monotonic tab counter
 	activeTab    string                   // "pty" | "trace"
 	cmdDraft     string
+	wantFocus    bool
 	outRev       *ui.Signal[uint64]
 }
 
@@ -84,6 +85,24 @@ func (st *ptyDrawerState) bumpOutRev() {
 		return
 	}
 	st.outRev.Set(st.outRev.Peek() + 1)
+}
+
+func (st *ptyDrawerState) setWantFocus(v bool) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.wantFocus = v
+	st.mu.Unlock()
+}
+
+func (st *ptyDrawerState) wantsFocus() bool {
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.wantFocus
 }
 
 func (st *ptyDrawerState) errForLocked(key string) string {
@@ -830,6 +849,7 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 			style.Height(36), style.Padding(0, 10, 6, 10), style.Gap(8),
 			style.Align(style.Center), style.NoShrink(true),
 		).Children(func() {
+			var cmdIn *ui.TextInputElement
 			ui.Row().Key("pty-cmd-wrap").Style(
 				style.Grow(1), style.MinWidth(0), style.Height(28),
 				style.Padding(0, 10), style.Gap(6), style.Align(style.Center),
@@ -840,26 +860,44 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 					style.Font(mono), style.FontSize(11.5), style.FontWeight(600),
 					style.TextColor(accent.Primary), style.NoShrink(true),
 				)
-				s.bindInput("pty:cmd", &st.cmdDraft, nil).
+				cmdIn = s.bindInput("pty:cmd", &st.cmdDraft, nil)
+				cmdIn.
 					Placeholder(s.tr("输入 shell 命令并回车（空回车发送换行）…", "Type a shell command and press Enter…")).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEnter && k.Mods == 0 {
 							raw := k.Text()
+							st.setWantFocus(true)
+							wbExt(s).wbWantFocus = false
 							_ = s.sendPTYCommand(activeKey, raw)
 							st.cmdDraft = ""
 							cmdSig.Set("")
 							k.SetText("")
+							cmdIn.Focus()
+							s.onMain(func() {
+								if s.console.wbTermOpen && st.wantsFocus() {
+									cmdIn.Focus()
+								}
+							})
 							return true
 						}
 						return false
 					}).
-					OnSubmit(submitCmd).
 					Key("pty-cmd-in-"+activeKey).
+					OnFocus(func(in bool) {
+						if in {
+							st.setWantFocus(true)
+							wbExt(s).wbWantFocus = false
+							s.console.wbCompFocused = false
+						}
+					}).
 					Style(
 						style.Grow(1), style.MinWidth(0),
 						style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink),
 						style.Background(style.Transparent), style.BorderWidth(0), style.Padding(0, 2),
 					)
+				if st.wantsFocus() {
+					cmdIn.AutoFocus()
+				}
 			})
 			ui.Row().Key("pty-run").Style(
 				style.Height(28), style.Padding(0, 12), style.Radius(999),
@@ -869,7 +907,13 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 				ui.Text(s.tr("运行", "Run")).Style(
 					style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.OnPrimary),
 				)
-			}).OnClick(submitCmd)
+			}).OnClick(func() {
+				st.setWantFocus(true)
+				submitCmd()
+				if cmdIn != nil {
+					cmdIn.Focus()
+				}
+			})
 		})
 	})
 }

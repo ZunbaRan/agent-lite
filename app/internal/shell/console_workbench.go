@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,6 +117,9 @@ type wbExtState struct {
 	focusedTurnIdx     int // 1-based user turn index; 0 means latest
 	pendingScrollTurn  int // >0 requests ScrollView.ScrollTo for that turn
 	lastScrollAutoSig  string
+	scrollSessID       string
+	scrollState        *ui.ScrollState
+	wbWantFocus        bool
 	liveTickActive     bool
 
 	// 2. 2-Column Model / Mode / Thinking / Speed popover
@@ -177,6 +181,7 @@ func wbExt(s *Shell) *wbExtState {
 		mode:         "accept-edits",
 		speed:        "standard",
 		ctxPickerTab: "all",
+		scrollState:  ui.NewScrollState(),
 		settledSet:   map[int]bool{},
 		settledVal:   map[int]bool{},
 		reviewNotes:  map[string][]wbReviewNote{},
@@ -567,6 +572,42 @@ func (s *Shell) wbSendWithChipsMode(raw string, steer bool) {
 	s.send(payload, "console-workbench")
 }
 
+// wbSupportedThinkingLevels returns the exact thinking depth options supported
+// by pi-go's DeepSeek model catalog (pi-go/pkg/ai/deepseek/deepseek.go) so the
+// UI capsule and persisted JSONL thinking_level_change always stay 100% in sync.
+func wbSupportedThinkingLevels(model string) []string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(m, "pro") || strings.Contains(m, "reasoner") {
+		return []string{"off", "high", "max"}
+	}
+	return []string{"off", "low", "high", "max"}
+}
+
+// wbClampThinkingForModel normalizes a requested thinking level to one actually
+// supported by model in pi-go (preventing silent clamp drift like UI="medium"
+// while pi-go writes "low" to JSONL).
+func wbClampThinkingForModel(model, thinking string) string {
+	lvl := strings.ToLower(strings.TrimSpace(thinking))
+	m := strings.ToLower(strings.TrimSpace(model))
+	isPro := strings.Contains(m, "pro") || strings.Contains(m, "reasoner")
+	if isPro {
+		switch lvl {
+		case "off", "high", "max":
+			return lvl
+		default:
+			return "high"
+		}
+	}
+	switch lvl {
+	case "off", "low", "high", "max":
+		return lvl
+	case "medium", "minimal", "":
+		return "low"
+	default:
+		return "low"
+	}
+}
+
 func (s *Shell) wbEffectiveModelThinking(rec *SessionRecord) (model, thinking string) {
 	st := Settings{}
 	if s.settings != nil {
@@ -585,9 +626,7 @@ func (s *Shell) wbEffectiveModelThinking(rec *SessionRecord) (model, thinking st
 	if model == "" {
 		model = "deepseek-v4-flash"
 	}
-	if thinking == "" {
-		thinking = "low"
-	}
+	thinking = wbClampThinkingForModel(model, thinking)
 	return model, thinking
 }
 
@@ -1227,6 +1266,15 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.wbTermOpen,
 					}).OnClick(func() {
 						s.console.wbTermOpen = !s.console.wbTermOpen
+						if s.console.wbTermOpen {
+							ext.modelPopOpen = false
+							ext.ctxPickerOpen = false
+							ext.slashPopOpen = false
+							s.console.wbDetailsOpen = false
+							ext.wbWantFocus = false
+						} else {
+							ptyExt(s).setWantFocus(false)
+						}
 						s.invalidate()
 					})
 					iconBtn("wb-rp-btn", s.tr("打开 / 收起右侧面板", "Toggle Right Surface"), lucide.PanelRight(), iconStyle{
@@ -1267,7 +1315,17 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 			ui.Box().Key("c-wb-stream-wrap").Style(
 				style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Position(style.Relative),
 			).Children(func() {
-				sv := ui.ScrollView().Key("c-wb-scroll").Style(style.Width(style.Fill), style.Height(style.Fill))
+				if ext.scrollState == nil {
+					ext.scrollState = ui.NewScrollState()
+				}
+				if ext.scrollSessID != s.sess.activeID {
+					ext.scrollSessID = s.sess.activeID
+					ext.focusedTurnIdx = 0
+					ext.pendingScrollTurn = 0
+					ext.lastScrollAutoSig = ""
+					ext.scrollState.ScrollTo(0, math.MaxFloat32)
+				}
+				sv := ui.ScrollView().Key("c-wb-scroll").TrackScroll(ext.scrollState).Style(style.Width(style.Fill), style.Height(style.Fill))
 				var inner ui.Element
 				var hasStreamingAgent bool
 				var turnCount int
@@ -1298,7 +1356,8 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					})
 				})
 
-				// Drive real ScrollView scrolling for both Turn Minimap jumps and auto-scroll-to-bottom.
+				// Drive real ScrollView scrolling via persistent ScrollState so neither
+				// pre-layout sh==0 nor ui.Dynamic rebuilds drop Minimap jumps or snap to top.
 				svSz := sv.Size()
 				inSz := inner.Size()
 				lastLen := 0
@@ -1306,34 +1365,45 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					lastLen = len(s.chat.msgs[n-1].text)
 				}
 				autoSig := fmt.Sprintf("%s:%d:%d:%v", s.sess.activeID, len(s.chat.msgs), lastLen, s.chat.running)
-				pendingTurn := ext.pendingScrollTurn
 				totalTurns := turnCount
 				ui.Effect(func() {
 					sh := svSz.Get().Height
 					ih := inSz.Get().Height
-					if sh <= 0 || ih <= sh {
-						if pendingTurn > 0 {
-							ext.pendingScrollTurn = 0
-						}
+					if sh <= 0 {
+						// Wait for layout pass — NEVER clear ext.pendingScrollTurn before layout!
 						return
 					}
 					maxY := ih - sh
-					if pendingTurn > 0 {
-						targetY := float32(0)
-						if totalTurns > 1 {
-							if pendingTurn >= totalTurns {
-								targetY = maxY
-							} else {
-								targetY = float32(pendingTurn-1) / float32(totalTurns-1) * maxY
-							}
-						}
-						sv.ScrollTo(0, targetY)
+					if maxY < 0 {
+						maxY = 0
+					}
+					if ext.pendingScrollTurn > 0 {
+						pt := ext.pendingScrollTurn
 						ext.pendingScrollTurn = 0
+						targetY := float32(0)
+						if totalTurns <= 1 || pt <= 1 {
+							targetY = 0
+						} else if pt >= totalTurns {
+							targetY = math.MaxFloat32
+						} else {
+							targetY = float32(pt-1) / float32(totalTurns-1) * maxY
+						}
+						ext.scrollState.ScrollTo(0, targetY)
+						if targetY == math.MaxFloat32 {
+							sv.ScrollTo(0, maxY)
+						} else {
+							sv.ScrollTo(0, targetY)
+						}
 						return
 					}
-					if autoSig != ext.lastScrollAutoSig && ext.focusedTurnIdx == 0 {
+					if autoSig != ext.lastScrollAutoSig {
 						ext.lastScrollAutoSig = autoSig
-						sv.ScrollTo(0, maxY)
+						if ext.focusedTurnIdx == 0 || ext.focusedTurnIdx >= totalTurns {
+							ext.scrollState.ScrollTo(0, math.MaxFloat32)
+							if maxY > 0 {
+								sv.ScrollTo(0, maxY)
+							}
+						}
 					}
 				})
 
@@ -2374,7 +2444,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				})
 			}
 
-			ui.TextArea(inSig).Lines(1, 5).Placeholder(
+			wbTA := ui.TextArea(inSig).Lines(1, 5).Placeholder(
 				func() string {
 					if s.chat.running {
 						return s.tr("运行中：Enter 排队等待本轮结束，⌘Enter 立即插话纠偏…", "Running: Enter to queue, ⌘Enter to steer mid-flight…")
@@ -2386,6 +2456,11 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				s.console.inputDraft = v
 				s.stashConsoleDraft(s.consoleDraftSessionID(), v)
 			}).OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen) {
+					s.closeConsoleOverlays()
+					s.invalidate()
+					return true
+				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
 					txt := strings.TrimSpace(k.Text())
 					if txt != "" || len(s.chat.pendingImages) > 0 {
@@ -2401,6 +2476,10 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				return false
 			}).Key("console-wb-ta-"+activeDraftSess).OnFocus(func(in bool) {
 				s.console.wbCompFocused = in
+				if in {
+					ext.wbWantFocus = true
+					ptyExt(s).setWantFocus(false)
+				}
 				if focusSig != nil {
 					focusSig.Set(in)
 				}
@@ -2408,6 +2487,12 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				style.Width(style.Fill), style.MinHeight(34), style.FontSize(13.5), style.LineHeight(1.45),
 				style.Background(style.Transparent), style.BorderWidth(0), style.Padding(2, 0),
 			)
+			noModalBlocking := !ext.modelPopOpen && !ext.ctxPickerOpen && !ext.slashPopOpen &&
+				!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen &&
+				s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !ptyExt(s).wantsFocus()
+			if ext.wbWantFocus && s.chat.running && noModalBlocking {
+				wbTA.AutoFocus()
+			}
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
 				// Paperclip trigger for @ / $ context picker
@@ -2734,7 +2819,7 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 						}
 						ui.Text(fmt.Sprintf("⌘%d", i+1)).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoShrink(true))
 					}).OnClick(func() {
-						applyModelThinking(m, activeThink)
+						applyModelThinking(m, wbClampThinkingForModel(m, activeThink))
 						s.wbAppendLog("info", "model switched to "+m)
 						ext.modelPopOpen = false
 						s.invalidate()
@@ -2772,10 +2857,11 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 					}()), style.NoShrink(true))
 					ui.Text(s.tr("Git Worktree", "Git Worktree")).Style(
 						style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink),
-						style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+						style.NoShrink(true), style.SingleLine(true),
 					)
-					ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(wtStateBg), style.NoShrink(true)).Children(func() {
-						ui.Text(wtStateLbl).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.TextColor(wtStateFg))
+					ui.Spacer()
+					ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(wtStateBg), style.MinWidth(0)).Children(func() {
+						ui.Text(truncateRunes(wtStateLbl, 14, "…")).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.TextColor(wtStateFg), style.SingleLine(true))
 					})
 				}).OnClick(func() {
 					s.wbToggleWorktree()
@@ -2825,11 +2911,11 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 					}
 				})
 
-				// Thinking Depth (localized cleanly)
+				// Thinking Depth (exact levels supported by active DeepSeek model in pi-go)
 				ui.Column().Style(style.Gap(3)).Children(func() {
 					ui.Text(s.tr("思考深度", "Thinking Depth")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3))
 					ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
-						for _, lv := range []string{"off", "low", "medium", "high"} {
+						for _, lv := range wbSupportedThinkingLevels(activeModel) {
 							lv := lv
 							on := activeThink == lv
 							bg, fg, bcol := style.Transparent, theme.Ink2, theme.Outline

@@ -6,7 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -19,7 +22,7 @@ import (
 
 type wbDiffLine struct {
 	ln   int
-	kind string // "ctx" | "add" | "del"
+	kind string // "ctx" | "add" | "del" | "gap"
 	text string
 }
 
@@ -31,8 +34,152 @@ type wbDiffFile struct {
 	lines []wbDiffLine
 }
 
+// ---------------------------------------------------------------------------
+// File-local per-*Shell workbench UI extension state (merge-safe: never edits
+// consoleState in console.go).
+// ---------------------------------------------------------------------------
+
+type wbContextChip struct {
+	kind  string // "file" | "project" | "skill"
+	id    string
+	label string // "@README.md", "@Nova", "$weekly-report"
+	value string
+}
+
+type wbReviewNote struct {
+	id        int
+	file      string
+	text      string
+	createdAt time.Time
+}
+
+type wbLogEntry struct {
+	at   time.Time
+	kind string // "info" | "turn" | "diff" | "sync" | "rewind" | "fork" | "script" | "review"
+	text string
+}
+
+type wbExtState struct {
+	// 1. Turn Minimap & focus
+	focusedTurnIdx int // 1-based user turn index; 0 means latest
+
+	// 2. 2-Column Model / Mode / Thought_level / Speed popover
+	modelPopOpen bool
+	modelQuery   string
+	mode         string // "accept-edits" | "plan" | "supervised"
+	speed        string // "standard" | "fast"
+
+	// 3. Context @ chips & picker
+	chips         []wbContextChip
+	ctxPickerOpen bool
+	ctxPickerTab  string // "all" | "files" | "projects" | "skills"
+
+	// 4. Checkpoint / Rewind & Settled state & subtle toast
+	settledSet      map[int]bool
+	settledVal      map[int]bool
+	rewindModalOpen bool
+	rewindMsgID     int
+	rewindTurnNum   int
+	rewindPrompt    string
+	noticeText      string
+	noticeAt        time.Time
+
+	// 5. Thread Details live git branch & script modal
+	gitBranch       string
+	gitBranchAt     time.Time
+	scriptModalOpen bool
+	scriptDraft     string
+
+	// 6. Diff surface filter & inline review annotations
+	diffSelectedFile string
+	reviewNotes      map[string][]wbReviewNote
+	reviewInputFile  string
+	reviewDraft      string
+	nextNoteID       int
+
+	// 8. Terminal live log buffer
+	logs          []wbLogEntry
+	logsClearedAt time.Time
+}
+
+var (
+	wbExtMu  sync.Mutex
+	wbExtMap = map[*Shell]*wbExtState{}
+)
+
+func wbExt(s *Shell) *wbExtState {
+	wbExtMu.Lock()
+	defer wbExtMu.Unlock()
+	if st, ok := wbExtMap[s]; ok {
+		return st
+	}
+	st := &wbExtState{
+		mode:         "accept-edits",
+		speed:        "standard",
+		ctxPickerTab: "all",
+		settledSet:   map[int]bool{},
+		settledVal:   map[int]bool{},
+		reviewNotes:  map[string][]wbReviewNote{},
+		logs: []wbLogEntry{
+			{at: time.Now(), kind: "ready", text: "pi-go in-process MCP runtime active · workspace synced"},
+		},
+	}
+	wbExtMap[s] = st
+	return st
+}
+
+func (s *Shell) wbAppendLog(kind, text string) {
+	ext := wbExt(s)
+	now := time.Now()
+	if s.data != nil {
+		now = s.data.Now()
+	}
+	ext.logs = append(ext.logs, wbLogEntry{at: now, kind: kind, text: text})
+	if len(ext.logs) > 200 {
+		ext.logs = ext.logs[len(ext.logs)-200:]
+	}
+}
+
+func (s *Shell) wbNotify(msg string) {
+	ext := wbExt(s)
+	ext.noticeText = msg
+	ext.noticeAt = time.Now()
+}
+
+func (s *Shell) wbNow() time.Time {
+	if s.data != nil {
+		return s.data.Now()
+	}
+	return time.Now()
+}
+
+func (s *Shell) wbGitBranch(force bool) string {
+	ext := wbExt(s)
+	if !force && ext.gitBranch != "" && time.Since(ext.gitBranchAt) < 5*time.Second {
+		return ext.gitBranch
+	}
+	branch := "main"
+	if s.mem != nil {
+		dir := s.mem.Root()
+		if dir != "" {
+			if raw, err := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+				if b := strings.TrimSpace(string(raw)); b != "" {
+					branch = b
+				}
+			} else if raw, err := exec.Command("git", "-C", dir, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
+				if b := strings.TrimSpace(string(raw)); b != "" {
+					branch = b
+				}
+			}
+		}
+	}
+	ext.gitBranch = branch
+	ext.gitBranchAt = time.Now()
+	return branch
+}
+
 // refreshWorkbenchDiff inspects real git diff in the active workspace (or falls
-// back cleanly to recently modified workspace files when not in a git repo).
+// back cleanly to an empty slice when not in a git repo).
 func (s *Shell) refreshWorkbenchDiff() {
 	s.ensureConsoleState()
 	dir := ""
@@ -48,12 +195,39 @@ func (s *Shell) refreshWorkbenchDiff() {
 	}
 	s.console.wbDiffCache = out
 	s.console.wbDiffLoadedAt = time.Now()
+	add, del := s.workbenchDiffTotals()
+	s.wbAppendLog("diff", fmt.Sprintf("refreshed git diff · %d files (+%d -%d)", len(out), add, del))
+}
+
+// parseHunkNewStart extracts the new-file starting line number from a unified
+// diff hunk header such as "@@ -10,4 +25,7 @@ func foo()".
+func parseHunkNewStart(line string) (int, bool) {
+	plusIdx := strings.Index(line, "+")
+	if plusIdx < 0 {
+		return 0, false
+	}
+	rest := line[plusIdx+1:]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(rest[:end])
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 func parseUnifiedDiff(raw string) []wbDiffFile {
 	var files []wbDiffFile
 	var cur *wbDiffFile
 	lineNo := 1
+	prevEndLine := 1
+	seenHunk := false
+
 	for _, line := range strings.Split(raw, "\n") {
 		if strings.HasPrefix(line, "diff --git ") {
 			if cur != nil {
@@ -66,18 +240,46 @@ func parseUnifiedDiff(raw string) []wbDiffFile {
 			}
 			cur = &wbDiffFile{path: p, open: true}
 			lineNo = 1
+			prevEndLine = 1
+			seenHunk = false
 			continue
 		}
 		if cur == nil {
 			continue
 		}
-		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "index ") {
+		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "new file") || strings.HasPrefix(line, "deleted file") {
 			continue
 		}
 		if strings.HasPrefix(line, "@@") {
+			if newStart, ok := parseHunkNewStart(line); ok {
+				if seenHunk {
+					if gap := newStart - prevEndLine; gap > 0 {
+						cur.lines = append(cur.lines, wbDiffLine{
+							ln:   0,
+							kind: "gap",
+							text: fmt.Sprintf("↕ %d unmodified lines", gap),
+						})
+					}
+				} else if newStart > 1 {
+					cur.lines = append(cur.lines, wbDiffLine{
+						ln:   0,
+						kind: "gap",
+						text: fmt.Sprintf("↕ %d unmodified lines", newStart-1),
+					})
+				}
+				lineNo = newStart
+				prevEndLine = newStart
+				seenHunk = true
+			}
 			continue
 		}
-		if len(cur.lines) > 60 {
+		if !seenHunk {
+			continue
+		}
+		if len(cur.lines) > 120 {
+			continue
+		}
+		if line == "" {
 			continue
 		}
 		switch {
@@ -85,12 +287,16 @@ func parseUnifiedDiff(raw string) []wbDiffFile {
 			cur.add++
 			cur.lines = append(cur.lines, wbDiffLine{ln: lineNo, kind: "add", text: strings.TrimPrefix(line, "+")})
 			lineNo++
+			prevEndLine = lineNo
 		case strings.HasPrefix(line, "-"):
 			cur.del++
 			cur.lines = append(cur.lines, wbDiffLine{ln: lineNo, kind: "del", text: strings.TrimPrefix(line, "-")})
+		case strings.HasPrefix(line, `\ No newline`):
+			continue
 		default:
 			cur.lines = append(cur.lines, wbDiffLine{ln: lineNo, kind: "ctx", text: strings.TrimPrefix(line, " ")})
 			lineNo++
+			prevEndLine = lineNo
 		}
 	}
 	if cur != nil {
@@ -107,10 +313,159 @@ func (s *Shell) workbenchDiffTotals() (add, del int) {
 	return add, del
 }
 
+// ---------------------------------------------------------------------------
+// Context chips & send helper
+// ---------------------------------------------------------------------------
+
+func (s *Shell) wbAddChip(ch wbContextChip) {
+	ext := wbExt(s)
+	for _, existing := range ext.chips {
+		if existing.id == ch.id {
+			return
+		}
+	}
+	ext.chips = append(ext.chips, ch)
+	s.wbAppendLog("info", fmt.Sprintf("attached context %s", ch.label))
+}
+
+func (s *Shell) wbRemoveChip(id string) {
+	ext := wbExt(s)
+	out := ext.chips[:0]
+	for _, ch := range ext.chips {
+		if ch.id != id {
+			out = append(out, ch)
+		}
+	}
+	ext.chips = out
+}
+
+func (s *Shell) wbHasChip(id string) bool {
+	ext := wbExt(s)
+	for _, ch := range ext.chips {
+		if ch.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Shell) wbSendWithChips(raw string) {
+	txt := strings.TrimSpace(raw)
+	if txt == "" {
+		return
+	}
+	ext := wbExt(s)
+	payload := txt
+	if len(ext.chips) > 0 {
+		var hdr strings.Builder
+		hdr.WriteString("[Workbench Context]\n")
+		for _, ch := range ext.chips {
+			hdr.WriteString(fmt.Sprintf("- (%s) %s: %s\n", ch.kind, ch.label, ch.value))
+		}
+		hdr.WriteString("\n")
+		hdr.WriteString(txt)
+		payload = hdr.String()
+		ext.chips = nil
+	}
+	ext.modelPopOpen = false
+	ext.ctxPickerOpen = false
+	s.setStr("console:input", &s.console.inputDraft, "")
+	summary := txt
+	if len(summary) > 64 {
+		summary = summary[:64] + "…"
+	}
+	s.wbAppendLog("turn", fmt.Sprintf("dispatch (%s/%s) · %s", ext.mode, ext.speed, summary))
+	s.send(payload, "console-workbench")
+}
+
+// ---------------------------------------------------------------------------
+// Fork & Rewind helpers
+// ---------------------------------------------------------------------------
+
+func (s *Shell) wbForkAtMessage(targetMsgID int) {
+	rec := s.activeSession()
+	baseTitle := s.tr("工作台会话", "Workbench")
+	if rec != nil && strings.TrimSpace(rec.Title) != "" {
+		baseTitle = rec.Title
+	}
+	var copied []*message
+	for _, m := range s.chat.msgs {
+		if m == nil {
+			continue
+		}
+		cp := *m
+		if len(m.steps) > 0 {
+			cp.steps = append([]stepItem(nil), m.steps...)
+		}
+		if len(m.ctx) > 0 {
+			cp.ctx = append([]string(nil), m.ctx...)
+		}
+		copied = append(copied, &cp)
+		if m.id == targetMsgID {
+			break
+		}
+	}
+	newTitle := baseTitle + " · Fork"
+	recNew := s.StartWorkbenchSession(newTitle)
+	// Guard against duplicate IDs when tests freeze s.data.Now().
+	dupCount := 0
+	for _, r := range s.sess.records {
+		if r.ID == recNew.ID {
+			dupCount++
+		}
+	}
+	if dupCount > 1 && len(s.sess.records) > 0 {
+		uniqueID := fmt.Sprintf("%s-fork-%d", recNew.ID, len(s.sess.records))
+		s.sess.records[len(s.sess.records)-1].ID = uniqueID
+		s.sess.activeID = uniqueID
+	}
+	for i, m := range copied {
+		m.id = i + 1
+	}
+	s.chat.msgs = copied
+	s.chat.next = len(copied)
+	s.saveSessions()
+	s.wbAppendLog("fork", fmt.Sprintf("forked %d messages into %q", len(copied), newTitle))
+	s.wbNotify(s.tr("已分叉新建工作台会话", "Forked new workbench session"))
+	s.invalidate()
+}
+
+func (s *Shell) wbConfirmRewind() {
+	ext := wbExt(s)
+	targetID := ext.rewindMsgID
+	prompt := ext.rewindPrompt
+	turnNum := ext.rewindTurnNum
+
+	cut := len(s.chat.msgs)
+	for i, m := range s.chat.msgs {
+		if m != nil && m.id == targetID {
+			cut = i
+			break
+		}
+	}
+	s.chat.msgs = append([]*message(nil), s.chat.msgs[:cut]...)
+	ext.rewindModalOpen = false
+	ext.rewindMsgID = 0
+	ext.focusedTurnIdx = 0
+
+	s.setStr("console:input", &s.console.inputDraft, prompt)
+	s.saveSessions()
+	s.wbAppendLog("rewind", fmt.Sprintf("rewound before turn #%d · restored prompt to composer", turnNum))
+	s.wbNotify(fmt.Sprintf(s.tr("已回退至轮次 #%d 之前并恢复输入", "Rewound before turn #%d and restored prompt"), turnNum))
+	s.invalidate()
+}
+
+// ---------------------------------------------------------------------------
+// Main Workbench View (Mode 3)
+// ---------------------------------------------------------------------------
+
 // consoleWorkbenchView renders Mode 3: T3-Code-inspired borderless execution
-// stream + minimal WorkspaceBreadcrumb + floating Thread Details + collapsible
+// stream + minimal WorkspaceBreadcrumb + Turn Minimap + floating Thread Details
+// + 2-column Model/Mode/Thought/Speed popover + Context @ chips + collapsible
 // bottom Terminal drawer + tabbed Right Surface split panel.
 func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string]) {
+	s.ensureConsoleState()
+	ext := wbExt(s)
 	accent := s.consoleAccent()
 	rec := s.activeSession()
 	sessTitle := s.tr("工作台会话", "Workbench")
@@ -138,6 +493,13 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string]) {
 					ui.Text(sessTitle).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				})
 				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					if ext.noticeText != "" && time.Since(ext.noticeAt) < 6*time.Second {
+						ui.Box().Key("wb-notice-pill").Style(
+							style.Padding(3, 8), style.Radius(999), style.Background(accent.Container), style.Margin(0, 4, 0, 0),
+						).Children(func() {
+							ui.Text(ext.noticeText).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.OnContainer), style.SingleLine(true))
+						})
+					}
 					iconBtn("wb-det-btn", s.tr("线程详情与工作区", "Thread Details"), iconRule, iconStyle{
 						size: 28, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14,
 						on: accent.Container, onFg: accent.OnContainer, isOn: s.console.wbDetailsOpen,
@@ -174,36 +536,55 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string]) {
 				s.consoleWbDetailsCard()
 			}
 
-			// 3. T3 Borderless Conversation Stream
-			ui.ScrollView().Key("c-wb-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				ui.Column().Style(
-					style.MaxWidth(740), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(20, 28, 28, 28), style.Gap(20),
-				).Children(func() {
-					if len(s.chat.msgs) == 0 {
-						s.consoleWbEmptyState()
-					} else {
-						s.consoleWbTimeline()
-					}
-					if s.chat.running {
-						ui.Row().Key("wb-live").Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
-							theme.Mark(4.5, true, ui.Current().Now())
-							lbl := s.tr("执行中…", "Working…")
-							if strings.TrimSpace(s.chat.tool) != "" {
-								lbl = s.chat.tool
-							}
-							ui.Text(lbl).Style(style.Font(mono), style.FontSize(12), style.TextColor(theme.Ink3))
-						})
-					}
+			// 3. T3 Borderless Conversation Stream + Vertical Turn Minimap
+			ui.Box().Key("c-wb-stream-wrap").Style(
+				style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Position(style.Relative),
+			).Children(func() {
+				ui.ScrollView().Key("c-wb-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					ui.Column().Style(
+						style.MaxWidth(740), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+						style.Padding(20, 36, 28, 28), style.Gap(20),
+					).Children(func() {
+						if len(s.chat.msgs) == 0 {
+							s.consoleWbEmptyState()
+						} else {
+							s.consoleWbTimeline()
+						}
+						if s.chat.running {
+							ui.Row().Key("wb-live").Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
+								theme.Mark(4.5, true, ui.Current().Now())
+								lbl := s.tr("执行中…", "Working…")
+								if strings.TrimSpace(s.chat.tool) != "" {
+									lbl = s.chat.tool
+								}
+								ui.Text(lbl).Style(style.Font(mono), style.FontSize(12), style.TextColor(theme.Ink3))
+							})
+						}
+					})
 				})
+
+				// Right-edge Turn Minimap rail
+				if len(s.chat.msgs) > 0 {
+					s.consoleWbTurnMinimap()
+				}
 			})
 
-			// 4. Floating T3 Translucent Composer
+			// 4. Floating T3 Translucent Composer (+ 2-col Model Popover & Context Picker)
 			s.consoleWbComposer(inSig)
 
 			// 5. Collapsible Bottom Execution Log / Terminal Drawer
 			if s.console.wbTermOpen {
 				s.consoleWbTerminalDrawer()
+			}
+
+			// 6. Rewind Confirmation Modal overlay
+			if ext.rewindModalOpen {
+				s.consoleWbRewindModal()
+			}
+
+			// 7. Add Workbench Script Modal overlay
+			if ext.scriptModalOpen {
+				s.consoleWbScriptModal()
 			}
 		})
 
@@ -213,6 +594,111 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string]) {
 		}
 	})
 }
+
+// ---------------------------------------------------------------------------
+// 1. Turn Minimap (Vertical Right-Edge Tick Rail)
+// ---------------------------------------------------------------------------
+
+type wbMinimapTick struct {
+	turnIdx int
+	isUser  bool
+	label   string
+}
+
+func (s *Shell) wbCollectMinimapTicks() (ticks []wbMinimapTick, totalTurns int) {
+	turnSeq := 0
+	for _, m := range s.chat.msgs {
+		if m == nil {
+			continue
+		}
+		switch m.role {
+		case roleUser:
+			turnSeq++
+			ticks = append(ticks, wbMinimapTick{
+				turnIdx: turnSeq,
+				isUser:  true,
+				label:   fmt.Sprintf("Turn #%d", turnSeq),
+			})
+		case roleStep:
+			t := max(1, turnSeq)
+			ticks = append(ticks, wbMinimapTick{
+				turnIdx: t,
+				isUser:  false,
+				label:   fmt.Sprintf("Turn #%d tools", t),
+			})
+		case roleAgent:
+			if m.done && !m.provisional && strings.TrimSpace(m.text) != "" {
+				t := max(1, turnSeq)
+				ticks = append(ticks, wbMinimapTick{
+					turnIdx: t,
+					isUser:  false,
+					label:   fmt.Sprintf("Turn #%d reply", t),
+				})
+			}
+		}
+	}
+	return ticks, turnSeq
+}
+
+func (s *Shell) consoleWbTurnMinimap() {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
+	ticks, totalTurns := s.wbCollectMinimapTicks()
+	if len(ticks) == 0 {
+		return
+	}
+	activeTurn := ext.focusedTurnIdx
+	if activeTurn <= 0 || activeTurn > totalTurns {
+		activeTurn = totalTurns
+	}
+
+	ui.Column().Key("c-wb-minimap").Style(
+		style.Position(style.Absolute), style.Right(10), style.Top(20),
+		style.Align(style.End), style.Gap(5), style.Padding(6, 4),
+		style.Radius(10), style.Background(theme.Paper.Alpha(0.85)),
+		style.ZIndex(15),
+	).Children(func() {
+		ui.Text(fmt.Sprintf("%d/%d", activeTurn, max(1, totalTurns))).Style(
+			style.Font(mono), style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink3),
+		)
+		for i, tk := range ticks {
+			tk := tk
+			isActive := tk.turnIdx == activeTurn
+			w := float32(10)
+			h := float32(3)
+			if tk.isUser {
+				w = 18
+				h = 4
+			}
+			bg := theme.Ink3.Alpha(0.28)
+			if tk.isUser {
+				bg = theme.Ink3.Alpha(0.55)
+			}
+			if isActive {
+				bg = accent.Primary
+				if !tk.isUser {
+					bg = accent.Primary.Alpha(0.75)
+				}
+			}
+			ui.Box().Key(fmt.Sprintf("wb-mm-%d", i)).Style(
+				style.Padding(3, 2), style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(tk.label).Tooltip(tk.label).Children(func() {
+				ui.Box().Style(
+					style.Width(w), style.Height(h), style.Radius(2),
+					style.Background(bg),
+				)
+			}).OnClick(func() {
+				ext.focusedTurnIdx = tk.turnIdx
+				s.wbNotify(fmt.Sprintf(s.tr("已聚焦至轮次 #%d", "Focused turn #%d"), tk.turnIdx))
+				s.invalidate()
+			})
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Empty State (fixes wbe-2 bug: opens Right Surface instead of s.send(""))
+// ---------------------------------------------------------------------------
 
 func (s *Shell) consoleWbEmptyState() {
 	accent := s.consoleAccent()
@@ -224,40 +710,176 @@ func (s *Shell) consoleWbEmptyState() {
 			style.FontSize(12.5), style.TextColor(theme.Ink2),
 		)
 		ui.Row().Style(style.Gap(8), style.Margin(8, 0, 0, 0)).Children(func() {
-			pbtn := func(k, lbl, prompt string) {
-				ui.Box().Key(k).Style(
-					style.Padding(7, 13), style.Radius(10),
-					style.Background(theme.Paper2), style.Hover(style.Background(accent.Container)),
-					style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
-				}).OnClick(func() {
-					s.send(prompt, "console-workbench")
-				})
-			}
-			pbtn("wbe-1", s.tr("扫描当前工作区项目与文件", "Inspect workspace projects"), s.tr("帮我列出当前工作区的所有项目和近期待办，给出下一步执行建议。", "List my workspace projects and open todos, then suggest next steps."))
-			pbtn("wbe-2", s.tr("打开右侧 Diff / 文件面板", "Open Right Surface"), "")
+			ui.Box().Key("wbe-1").Style(
+				style.Padding(7, 13), style.Radius(10),
+				style.Background(theme.Paper2), style.Hover(style.Background(accent.Container)),
+				style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(s.tr("扫描当前工作区项目与文件", "Inspect workspace projects")).Children(func() {
+				ui.Text(s.tr("扫描当前工作区项目与文件", "Inspect workspace projects")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+			}).OnClick(func() {
+				s.wbSendWithChips(s.tr("帮我列出当前工作区的所有项目和近期待办，给出下一步执行建议。", "List my workspace projects and open todos, then suggest next steps."))
+			})
+
+			ui.Box().Key("wbe-2").Style(
+				style.Padding(7, 13), style.Radius(10),
+				style.Background(theme.Paper2), style.Hover(style.Background(accent.Container)),
+				style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(s.tr("打开右侧 Diff / 文件面板", "Open Right Surface")).Children(func() {
+				ui.Text(s.tr("打开右侧 Diff / 文件面板", "Open Right Surface")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+			}).OnClick(func() {
+				s.console.wbRightOpen = true
+				s.console.wbRightTab = "diff"
+				s.refreshWorkbenchDiff()
+				s.invalidate()
+			})
 		})
 	})
 }
 
-// consoleWbTimeline renders messages using T3 Code's signature borderless layout:
-// right-aligned tonal user pill -> borderless "执行用时 ⌄" + hairline + flat clickable
-// tool rows with inline monospace stdout -> crisp editorial Markdown directly on canvas.
-func (s *Shell) consoleWbTimeline() {
-	var pendingSteps []stepItem
-	turnSeq := 0
+// ---------------------------------------------------------------------------
+// 4 & 5. Borderless Timeline: Worklog + Per-Turn Actions + Settled Bar
+// ---------------------------------------------------------------------------
 
-	flushSteps := func(idx int, elapsed string) {
+func fmtWbDuration(d time.Duration) string {
+	if d <= 0 {
+		return "<1s"
+	}
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	mins := int(d.Minutes())
+	secs := int(d.Seconds()) % 60
+	return fmt.Sprintf("%dm%02ds", mins, secs)
+}
+
+func isReadLikeStep(st stepItem) bool {
+	if st.phase == "search" {
+		return true
+	}
+	low := strings.ToLower(st.tool + " " + st.doneL + " " + st.label)
+	for _, kw := range []string{"read", "view", "list", "search", "grep", "find", "cat", "open", "inspect", "get_"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Shell) wbFindTraceTurn(turnID int) *traceTurn {
+	if turnID > 0 {
+		if t := s.turnByID(turnID); t != nil {
+			return t
+		}
+	}
+	return nil
+}
+
+func (s *Shell) wbTurnDurationStr(turnID int, steps []stepItem) string {
+	if t := s.wbFindTraceTurn(turnID); t != nil {
+		if t.total > 0 {
+			return fmtWbDuration(t.total)
+		}
+		if !t.done && !t.start.IsZero() {
+			return fmtWbDuration(time.Since(t.start))
+		}
+		var sum time.Duration
+		for _, ev := range t.events {
+			sum += ev.dur
+		}
+		if sum > 0 {
+			return fmtWbDuration(sum)
+		}
+	}
+	for _, st := range steps {
+		if !st.done {
+			return s.tr("进行中", "running")
+		}
+	}
+	return "<1s"
+}
+
+func (s *Shell) wbMatchTraceEvent(turnID int, st stepItem, stepIdx int) *traceEvent {
+	t := s.wbFindTraceTurn(turnID)
+	if t == nil {
+		return nil
+	}
+	var toolEvs []*traceEvent
+	for _, ev := range t.events {
+		if ev.kind == evTool || ev.kind == evThink {
+			toolEvs = append(toolEvs, ev)
+		}
+	}
+	if stepIdx >= 0 && stepIdx < len(toolEvs) && (toolEvs[stepIdx].name == st.tool || st.tool == "") {
+		return toolEvs[stepIdx]
+	}
+	for _, ev := range toolEvs {
+		if ev.name == st.tool && st.tool != "" {
+			return ev
+		}
+	}
+	if stepIdx >= 0 && stepIdx < len(toolEvs) {
+		return toolEvs[stepIdx]
+	}
+	return nil
+}
+
+func (s *Shell) wbTurnTimestamp(turnID int) string {
+	if t := s.wbFindTraceTurn(turnID); t != nil && !t.start.IsZero() {
+		return t.start.Format("15:04:05")
+	}
+	return s.wbNow().Format("15:04")
+}
+
+// consoleWbTimeline renders messages using T3 Code's signature borderless layout:
+// right-aligned tonal user pill + footer -> borderless "执行用时 ⌄" + summary +
+// hairline + flat clickable tool rows with real trace output -> crisp editorial
+// Markdown directly on canvas + per-turn actions & Settled bar.
+func (s *Shell) consoleWbTimeline() {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
+
+	// Pre-scan to locate the last completed AI message for the Settled bar.
+	lastAgentMsgID := 0
+	for _, m := range s.chat.msgs {
+		if m != nil && m.role == roleAgent && m.done && !m.provisional && strings.TrimSpace(m.text) != "" {
+			lastAgentMsgID = m.id
+		}
+	}
+
+	var pendingSteps []stepItem
+	var pendingTurnID int
+	turnSeq := 0
+	lastUserMsgID := 0
+	lastUserPrompt := ""
+
+	flushSteps := func(idx int, turnID int) {
 		if len(pendingSteps) == 0 {
 			return
 		}
 		steps := append([]stepItem(nil), pendingSteps...)
+		tID := turnID
+		if tID == 0 {
+			tID = pendingTurnID
+		}
 		pendingSteps = nil
+		pendingTurnID = 0
 		folded := s.console.wbWorklogFolded[idx]
+		elapsed := s.wbTurnDurationStr(tID, steps)
+
+		cmdCount, readCount := 0, 0
+		for _, st := range steps {
+			if isReadLikeStep(st) {
+				readCount++
+			} else {
+				cmdCount++
+			}
+		}
 
 		ui.Column().Key(fmt.Sprintf("wb-wl-%d", idx)).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-			// Plain quiet trigger: "执行用时 12s ⌄"
+			// Plain quiet trigger: "执行用时 1.2s · 3 个步骤 ⌄"
 			ui.Row().Key(fmt.Sprintf("wb-wlt-%d", idx)).Style(
 				style.Gap(5), style.Align(style.Center), style.Padding(2, 0),
 				style.Cursor(style.CursorPointer),
@@ -276,10 +898,17 @@ func (s *Shell) consoleWbTimeline() {
 			})
 
 			if !folded {
+				// Summary row: "执行了 X 条命令，读取了 Y 个文件"
+				ui.Text(fmt.Sprintf(
+					s.tr("执行了 %d 条命令，读取了 %d 个文件", "Ran %d commands, read %d files"),
+					cmdCount, readCount,
+				)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(0, 2))
+
 				// Full-width subtle 1px hairline — ZERO box wrapper!
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.Margin(2, 0, 4, 0))
 				for si, st := range steps {
 					st := st
+					si := si
 					stepKey := fmt.Sprintf("%d:%d", idx, si)
 					open := s.console.wbStepOpen[stepKey]
 					ico := iconTool
@@ -296,6 +925,12 @@ func (s *Shell) consoleWbTimeline() {
 						rowLbl = st.tool
 					}
 
+					ev := s.wbMatchTraceEvent(tID, st, si)
+					stepTS := fmt.Sprintf("#%d", si+1)
+					if ev != nil && !ev.start.IsZero() {
+						stepTS = ev.start.Format("15:04:05")
+					}
+
 					ui.Column().Key("wbst-" + stepKey).Style(style.Width(style.Fill)).Children(func() {
 						ui.Row().Style(
 							style.Padding(4, 4), style.Radius(6), style.Gap(8), style.Align(style.Center),
@@ -303,6 +938,7 @@ func (s *Shell) consoleWbTimeline() {
 						).Role(ui.RoleButton).Label(rowLbl).Children(func() {
 							ui.Icon(ico).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 							ui.Text(rowLbl).Style(style.Font(mono), style.FontSize(12), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+							ui.Text(stepTS).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 							chev := iconNext
 							if open {
 								chev = lucide.ChevronDown()
@@ -313,20 +949,38 @@ func (s *Shell) consoleWbTimeline() {
 							s.invalidate()
 						})
 
-						// Borderless inline monospace output expansion (T3 Code signature!)
+						// Borderless inline monospace output expansion with real trace args/result
 						if open {
-							outTxt := fmt.Sprintf("tool: %s\nstatus: %s", st.tool, func() string {
-								if st.isErr {
-									return "error"
+							statusStr := "running"
+							if st.isErr {
+								statusStr = "error"
+							} else if st.done {
+								statusStr = "completed"
+							}
+							var out strings.Builder
+							out.WriteString(fmt.Sprintf("tool: %s  status: %s", st.tool, statusStr))
+							if ev != nil {
+								if ev.dur > 0 {
+									out.WriteString(fmt.Sprintf("  dur: %s", fmtWbDuration(ev.dur)))
 								}
-								if st.done {
-									return "completed"
+								if strings.TrimSpace(ev.args) != "" {
+									a := strings.TrimSpace(ev.args)
+									if len(a) > 360 {
+										a = a[:360] + "…"
+									}
+									out.WriteString("\nargs:\n" + a)
 								}
-								return "running"
-							}())
+								if strings.TrimSpace(ev.result) != "" {
+									r := strings.TrimSpace(ev.result)
+									if len(r) > 520 {
+										r = r[:520] + "…"
+									}
+									out.WriteString("\nresult:\n" + r)
+								}
+							}
 							ui.Column().Style(style.Padding(4, 8, 8, 24), style.Gap(2)).Children(func() {
-								ui.Text("$ " + st.tool).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(s.consoleAccent().Primary))
-								ui.Text(outTxt).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+								ui.Text("$ "+st.tool).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+								ui.Text(out.String()).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 							})
 						}
 					})
@@ -335,43 +989,183 @@ func (s *Shell) consoleWbTimeline() {
 		})
 	}
 
+	quietAct := func(key, visibleLbl, ariaLbl string, ico *ui.SVG, fn func()) {
+		if ariaLbl == "" {
+			ariaLbl = visibleLbl
+		}
+		ui.Row().Key(key).Style(
+			style.Padding(2, 7), style.Radius(6), style.Gap(4), style.Align(style.Center),
+			style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+		).Role(ui.RoleButton).Label(ariaLbl).Children(func() {
+			if ico != nil {
+				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+			}
+			ui.Text(visibleLbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
+		}).OnClick(fn)
+	}
+
 	for _, m := range s.chat.msgs {
 		if m == nil {
 			continue
 		}
 		if m.role == roleStep {
 			pendingSteps = append(pendingSteps, m.steps...)
+			if m.turn > 0 {
+				pendingTurnID = m.turn
+			}
 			continue
 		}
 		if m.role == roleUser {
 			turnSeq++
-			ui.Row().Key(fmt.Sprintf("wbu-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+			curTurn := turnSeq
+			uMsg := m
+			lastUserMsgID = m.id
+			lastUserPrompt = m.text
+			isFocused := ext.focusedTurnIdx > 0 && ext.focusedTurnIdx == curTurn
+
+			ui.Column().Key(fmt.Sprintf("wbu-%d", m.id)).Style(style.Width(style.Fill), style.Align(style.End), style.Gap(4)).Children(func() {
+				if isFocused {
+					ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(accent.Container)).Children(func() {
+						ui.Text(fmt.Sprintf(s.tr("当前聚焦 · 轮次 #%d", "Focused · Turn #%d"), curTurn)).Style(
+							style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.OnContainer),
+						)
+					})
+				}
+				pillBg := theme.Paper2
+				pillBorder := style.Transparent
+				if isFocused {
+					pillBorder = accent.Primary
+				}
 				ui.Box().Style(
 					style.MaxWidth(520), style.Padding(9, 14), style.Radius(14),
-					style.Background(theme.Paper2),
+					style.Background(pillBg), style.BorderWidth(1), style.BorderColor(pillBorder),
 				).Children(func() {
-					ui.Text(m.text).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
+					ui.Text(uMsg.text).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
+				})
+				// User turn footer: timestamp + Copy + Rewind (↺)
+				ui.Row().Key(fmt.Sprintf("wbu-foot-%d", uMsg.id)).Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
+					ui.Text(s.wbTurnTimestamp(uMsg.turn)).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+					quietAct(fmt.Sprintf("wbu-copy-%d", uMsg.id), s.tr("复制", "Copy"), fmt.Sprintf(s.tr("复制轮次 #%d 输入", "Copy turn #%d prompt"), curTurn), iconCopy, func() {
+						s.copyText(uMsg.text)
+						s.wbNotify(s.tr("已复制用户输入", "Copied prompt"))
+						s.invalidate()
+					})
+					quietAct(fmt.Sprintf("wbu-rewind-%d", uMsg.id), s.tr("↺ 回退", "↺ Rewind"), fmt.Sprintf(s.tr("回退轮次 #%d", "Rewind turn #%d"), curTurn), nil, func() {
+						ext.rewindModalOpen = true
+						ext.rewindMsgID = uMsg.id
+						ext.rewindTurnNum = curTurn
+						ext.rewindPrompt = uMsg.text
+						s.invalidate()
+					})
 				})
 			})
 			continue
 		}
 		if m.role == roleAgent && m.done && !m.provisional && strings.TrimSpace(m.text) != "" {
-			flushSteps(m.id, "4.8s")
+			aMsg := m
+			curTurn := max(1, turnSeq)
+			uIDForTurn := lastUserMsgID
+			uPromptForTurn := lastUserPrompt
+			flushSteps(aMsg.id, aMsg.turn)
+
 			// Pure editorial Markdown directly on canvas — ZERO bubble box!
-			ui.Column().Key(fmt.Sprintf("wba-%d", m.id)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				markdown.View(m.text, s.markdownOpts())
-				ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
-					ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					ui.Text(fmt.Sprintf(s.tr("轮次 #%d 已完成", "Turn #%d settled"), max(1, turnSeq))).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					ui.Box().Style(style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(s.tr("查看 Diff", "View Diff")).Children(func() {
-						ui.Text(s.tr("查看变更 Diff", "Inspect Diff")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(s.consoleAccent().Primary))
-					}).OnClick(func() {
-						s.console.wbRightOpen = true
-						s.console.wbRightTab = "diff"
-						s.refreshWorkbenchDiff()
+			ui.Column().Key(fmt.Sprintf("wba-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				markdown.View(aMsg.text, s.markdownOpts())
+
+				// AI turn footer: Copy + Fork new workbench session + Reply/focus
+				ui.Row().Key(fmt.Sprintf("wba-foot-%d", aMsg.id)).Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
+					quietAct(fmt.Sprintf("wba-copy-%d", aMsg.id), s.tr("复制", "Copy"), fmt.Sprintf(s.tr("复制轮次 #%d 回复", "Copy turn #%d reply"), curTurn), iconCopy, func() {
+						s.copyText(aMsg.text)
+						s.wbNotify(s.tr("已复制回复", "Copied reply"))
 						s.invalidate()
 					})
+					quietAct(fmt.Sprintf("wba-fork-%d", aMsg.id), s.tr("分叉工作台", "Fork"), fmt.Sprintf(s.tr("从轮次 #%d 分叉工作台", "Fork workbench at turn #%d"), curTurn), lucide.Layers(), func() {
+						s.wbForkAtMessage(aMsg.id)
+					})
+					quietAct(fmt.Sprintf("wba-reply-%d", aMsg.id), s.tr("追问", "Reply"), fmt.Sprintf(s.tr("追问轮次 #%d", "Reply to turn #%d"), curTurn), lucide.MessageSquare(), func() {
+						ext.focusedTurnIdx = curTurn
+						if strings.TrimSpace(s.console.inputDraft) == "" {
+							prefix := fmt.Sprintf(s.tr("针对轮次 #%d 追问：", "Follow-up on turn #%d: "), curTurn)
+							s.setStr("console:input", &s.console.inputDraft, prefix)
+						}
+						s.wbNotify(fmt.Sprintf(s.tr("已聚焦轮次 #%d", "Focused turn #%d"), curTurn))
+						s.invalidate()
+					})
+					if aMsg.id != lastAgentMsgID {
+						ui.Spacer()
+						ui.Text(fmt.Sprintf(s.tr("轮次 #%d", "Turn #%d"), curTurn)).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+					}
 				})
+
+				// Last AI turn Settled bar (Quiet tonal strip, ZERO thick border-left)
+				if aMsg.id == lastAgentMsgID {
+					settled := true
+					if ext.settledSet[aMsg.id] {
+						settled = ext.settledVal[aMsg.id]
+					}
+					add, del := s.workbenchDiffTotals()
+					statusLbl := fmt.Sprintf(s.tr("已确认 · 轮次 #%d", "Settled · Turn #%d"), curTurn)
+					toggleLbl := s.tr("取消确认", "Mark unsettled")
+					statusBg, statusFg := theme.OkBg, theme.OkFg
+					if !settled {
+						statusLbl = fmt.Sprintf(s.tr("进行中 · 等待确认 · 轮次 #%d", "In progress · Waiting confirmation · Turn #%d"), curTurn)
+						toggleLbl = s.tr("标记已确认", "Mark settled")
+						statusBg, statusFg = theme.WaitBg, theme.WaitFg
+					}
+
+					ui.Row().Key("wb-settled-bar").Style(
+						style.Width(style.Fill), style.Padding(8, 12), style.Radius(10),
+						style.Background(theme.Paper2), style.Gap(10), style.Align(style.Center),
+						style.Wrap(true),
+					).Children(func() {
+						ui.Row().Style(style.Padding(2, 8), style.Radius(999), style.Background(statusBg), style.Gap(5), style.Align(style.Center)).Children(func() {
+							if settled {
+								ui.Icon(iconCheck).Style(style.FontSize(11), style.TextColor(statusFg))
+							}
+							ui.Text(statusLbl).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(statusFg))
+						})
+						ui.Box().Key("wb-settle-toggle").Style(
+							style.Padding(3, 8), style.Radius(7), style.Background(theme.Elevated),
+							style.BorderWidth(1), style.BorderColor(theme.Line), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(toggleLbl).Children(func() {
+							ui.Text(toggleLbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2))
+						}).OnClick(func() {
+							ext.settledSet[aMsg.id] = true
+							ext.settledVal[aMsg.id] = !settled
+							s.invalidate()
+						})
+
+						ui.Spacer()
+
+						diffLbl := fmt.Sprintf(s.tr("查看 Diff (+%d -%d)", "View Diff (+%d -%d)"), add, del)
+						ui.Box().Key("wb-settled-diff").Style(
+							style.Padding(3, 8), style.Radius(7), style.Hover(style.Background(accent.Container)),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(diffLbl).Children(func() {
+							ui.Text(diffLbl).Style(style.Font(mono), style.FontSize(11), style.FontWeight(650), style.TextColor(accent.Primary))
+						}).OnClick(func() {
+							s.console.wbRightOpen = true
+							s.console.wbRightTab = "diff"
+							s.refreshWorkbenchDiff()
+							s.invalidate()
+						})
+
+						if uIDForTurn > 0 {
+							ui.Box().Key("wb-settled-rewind").Style(
+								style.Padding(3, 8), style.Radius(7), style.Hover(style.Background(theme.Paper3)),
+								style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(s.tr("↺ 回退", "↺ Rewind")).Children(func() {
+								ui.Text(s.tr("↺ 回退", "↺ Rewind")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2))
+							}).OnClick(func() {
+								ext.rewindModalOpen = true
+								ext.rewindMsgID = uIDForTurn
+								ext.rewindTurnNum = curTurn
+								ext.rewindPrompt = uPromptForTurn
+								s.invalidate()
+							})
+						}
+					})
+				}
 			})
 			continue
 		}
@@ -380,13 +1174,31 @@ func (s *Shell) consoleWbTimeline() {
 		}
 	}
 	if len(pendingSteps) > 0 {
-		flushSteps(99999, "running")
+		flushSteps(99999, pendingTurnID)
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 2 & 3. Floating T3 Composer + 2-Column Model/Mode/Thought/Speed Popover +
+//        Context @ Chips Strip & Picker
+// ---------------------------------------------------------------------------
+
+var wbModelCatalog = []string{
+	"deepseek-v4-flash",
+	"deepseek-v4-pro",
+	"claude-sonnet-4",
+	"claude-opus-4",
+	"deepseek-r1",
+	"gemini-2.5-pro",
+}
+
 func (s *Shell) consoleWbComposer(inSig *ui.Signal[string]) {
+	ext := wbExt(s)
 	accent := s.consoleAccent()
-	st := s.settings.get()
+	st := Settings{}
+	if s.settings != nil {
+		st = s.settings.get()
+	}
 	modelLbl := st.Model
 	if modelLbl == "" {
 		modelLbl = "deepseek-v4-flash"
@@ -396,24 +1208,58 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string]) {
 		thinkLbl = "low"
 	}
 
-	ui.Box().Key("c-wb-comp-outer").Style(
+	ui.Column().Key("c-wb-comp-outer").Style(
 		style.MaxWidth(740), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-		style.Padding(6, 28, 16, 28), style.NoShrink(true),
+		style.Padding(6, 28, 16, 28), style.Gap(8), style.NoShrink(true),
 	).Children(func() {
+		// Floating Context @ Picker above composer (when open)
+		if ext.ctxPickerOpen {
+			s.consoleWbContextPicker()
+		}
+
+		// Floating 2-Column Model / Mode / Thought_level / Speed Popover above composer (when open)
+		if ext.modelPopOpen {
+			s.consoleWbModelPopover(modelLbl, thinkLbl)
+		}
+
+		// Composer Card
 		ui.Column().Key("c-wb-comp").Style(
-			style.Padding(11, 13, 9, 14), style.Radius(16), style.Gap(6),
+			style.Padding(10, 13, 9, 14), style.Radius(16), style.Gap(6),
 			style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
 			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 22, Spread: -10, Color: style.RGBA(0, 0, 0, 0.10)}),
 		).Children(func() {
+			// Context @ Chips Strip inside top of composer card
+			if len(ext.chips) > 0 {
+				ui.Row().Key("wb-chips-strip").Style(style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 0, 2, 0)).Children(func() {
+					for _, ch := range ext.chips {
+						ch := ch
+						ui.Row().Key("wb-chip-"+ch.id).Style(
+							style.Padding(3, 8), style.Radius(8), style.Gap(5), style.Align(style.Center),
+							style.Background(accent.Container),
+						).Children(func() {
+							ui.Text(ch.label).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(accent.OnContainer))
+							ui.Box().Key("wb-chip-rm-"+ch.id).Style(
+								style.Padding(0, 3), style.Radius(4), style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(theme.Paper2)),
+							).Role(ui.RoleButton).Label("移除 " + ch.label).Children(func() {
+								ui.Text("×").Style(style.FontSize(12), style.FontWeight(700), style.TextColor(accent.OnContainer))
+							}).OnClick(func() {
+								s.wbRemoveChip(ch.id)
+								s.invalidate()
+							})
+						})
+					}
+				})
+			}
+
 			ui.TextArea(inSig).Lines(2, 5).Placeholder(
-				s.tr("输入工作台指令，支持项目核验、代码分析与文件操作…", "Ask anything in workbench… Enter to send"),
+				s.tr("输入工作台指令，支持 @ 上下文引用、项目核验与代码分析…", "Ask anything in workbench… Enter to send"),
 			).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
 					txt := strings.TrimSpace(k.Text())
 					if txt != "" {
 						k.SetText("")
-						s.setStr("console:input", &s.console.inputDraft, "")
-						s.send(txt, "console-workbench")
+						s.wbSendWithChips(txt)
 					}
 					return true
 				}
@@ -425,6 +1271,26 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string]) {
 
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					// Paperclip / + @ context picker trigger
+					ctxBg, ctxFg := theme.Paper2, theme.Ink2
+					if ext.ctxPickerOpen {
+						ctxBg, ctxFg = accent.Container, accent.OnContainer
+					}
+					ui.Row().Key("wb-ctx-btn").Style(
+						style.Height(26), style.Padding(0, 9), style.Radius(8), style.Gap(4),
+						style.Align(style.Center), style.Background(ctxBg),
+						style.Hover(style.Background(accent.Container)), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(s.tr("+ @ 上下文", "+ @ Context")).Children(func() {
+						ui.Icon(lucide.Link2()).Style(style.FontSize(12), style.TextColor(ctxFg))
+						ui.Text("+ @").Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(650), style.TextColor(ctxFg))
+					}).OnClick(func() {
+						ext.ctxPickerOpen = !ext.ctxPickerOpen
+						if ext.ctxPickerOpen {
+							ext.modelPopOpen = false
+						}
+						s.invalidate()
+					})
+
 					iconBtn("wb-files-q", s.tr("浏览工作区文件", "Workspace Files"), lucide.Folder(), iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14}).OnClick(func() {
 						s.console.wbRightOpen = true
 						s.console.wbRightTab = "files"
@@ -433,20 +1299,33 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string]) {
 				})
 				ui.Spacer()
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					// Cycle thinking effort inline (T3 compact model/effort control)
+					// Trigger for 2-Column Model / Mode / Thought_level / Speed Popover
+					trigBg := style.Transparent
+					if ext.modelPopOpen {
+						trigBg = accent.Container
+					}
+					trigText := modelLbl + " " + thinkLbl
+					if ext.mode == "plan" {
+						trigText += " · plan"
+					}
 					ui.Row().Key("wb-model-btn").Style(
 						style.Height(26), style.Padding(0, 9), style.Radius(8), style.Gap(5),
-						style.Align(style.Center), style.Hover(style.Background(theme.Paper2)),
+						style.Align(style.Center), style.Background(trigBg),
+						style.Hover(style.Background(theme.Paper2)),
 						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(modelLbl + " " + thinkLbl).Children(func() {
+					).Role(ui.RoleButton).Label(trigText).Children(func() {
 						ui.Icon(iconSpark).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 						ui.Text(modelLbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
 						ui.Text(thinkLbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+						if ext.mode == "plan" {
+							ui.Text("· plan").Style(style.Font(mono), style.FontSize(11), style.FontWeight(650), style.TextColor(accent.Primary))
+						}
+						ui.Icon(lucide.ChevronDown()).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 					}).OnClick(func() {
-						levels := []string{"off", "low", "medium", "high"}
-						idx := slices.Index(levels, thinkLbl)
-						next := levels[(idx+1)%len(levels)]
-						s.settings.update(func(x *Settings) { x.Thinking = next })
+						ext.modelPopOpen = !ext.modelPopOpen
+						if ext.modelPopOpen {
+							ext.ctxPickerOpen = false
+						}
 						s.invalidate()
 					})
 
@@ -456,12 +1335,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string]) {
 					).Role(ui.RoleButton).Label(s.tr("发送", "Send")).Children(func() {
 						ui.Icon(iconSend).Style(style.FontSize(14), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
 					}).OnClick(func() {
-						txt := strings.TrimSpace(s.console.inputDraft)
-						if txt == "" {
-							return
-						}
-						s.setStr("console:input", &s.console.inputDraft, "")
-						s.send(txt, "console-workbench")
+						s.wbSendWithChips(s.console.inputDraft)
 					})
 				})
 			})
@@ -469,14 +1343,384 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string]) {
 	})
 }
 
+func (s *Shell) consoleWbModelPopover(activeModel, activeThink string) {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
+
+	models := append([]string(nil), wbModelCatalog...)
+	if activeModel != "" && !slices.Contains(models, activeModel) {
+		models = append([]string{activeModel}, models...)
+	}
+	q := strings.ToLower(strings.TrimSpace(ext.modelQuery))
+
+	ui.Row().Key("c-wb-model-pop-wrap").Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		ui.Column().Key("c-wb-model-pop").Style(
+			style.MaxWidth(486), style.Width(style.Fill), style.Padding(10), style.Radius(14), style.Gap(8),
+			style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+			style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 32, Spread: -8, Color: style.RGBA(0, 0, 0, 0.16)}),
+		).Children(func() {
+			// Two-column body
+			ui.Row().Style(style.Gap(10), style.Align(style.Stretch)).Children(func() {
+				// LEFT COLUMN: Model search + selectable models with ✓ & ⌘1..6
+				ui.Column().Key("wb-mp-left").Style(style.Grow(1), style.MinWidth(180), style.Gap(5)).Children(func() {
+					ui.Text(s.tr("模型 · Model", "Model")).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink3), style.Padding(0, 4))
+					s.bindInput("wb:model-search", &ext.modelQuery, func(string) { s.invalidate() }).
+						Placeholder(s.tr("搜索模型…", "Filter models…")).
+						Key("wb-model-search").
+						Style(
+							style.Width(style.Fill), style.Height(28), style.Padding(4, 8), style.Radius(8),
+							style.FontSize(12), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+						)
+					shown := 0
+					for i, m := range models {
+						m := m
+						if q != "" && !strings.Contains(strings.ToLower(m), q) {
+							continue
+						}
+						shown++
+						isSel := m == activeModel
+						bg, fg := style.Transparent, theme.Ink
+						if isSel {
+							bg, fg = accent.Container, accent.OnContainer
+						}
+						ui.Row().Key("wb-mod-"+m).Style(
+							style.Padding(6, 8), style.Radius(8), style.Gap(6), style.Align(style.Center),
+							style.Background(bg), style.Hover(style.Background(theme.Paper2)),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(m).Children(func() {
+							mark := " "
+							if isSel {
+								mark = "✓"
+							}
+							ui.Text(mark).Style(style.Width(12), style.FontSize(11.5), style.FontWeight(700), style.TextColor(accent.Primary), style.NoShrink(true))
+							ui.Text(m).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+							ui.Box().Style(style.Padding(1, 5), style.Radius(5), style.Background(theme.Paper2), style.NoShrink(true)).Children(func() {
+								ui.Text(fmt.Sprintf("⌘%d", i+1)).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3))
+							})
+						}).OnClick(func() {
+							if s.settings != nil {
+								s.settings.update(func(x *Settings) { x.Model = m })
+							}
+							s.wbAppendLog("info", "model switched to "+m)
+							s.invalidate()
+						})
+					}
+					if shown == 0 {
+						ui.Text(s.tr("无匹配模型", "No matching models")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(8, 6))
+					}
+				})
+
+				// Hairline vertical divider
+				ui.Box().Style(style.Width(1), style.Background(theme.Line), style.NoShrink(true))
+
+				// RIGHT COLUMN: Mode + Thought_level + Speed + Footer Permission Badge
+				ui.Column().Key("wb-mp-right").Style(style.Grow(1), style.MinWidth(0), style.Gap(10)).Children(func() {
+					// Mode
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Text("Mode").Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink3))
+						modeOpts := []struct{ id, lbl string }{
+							{"accept-edits", s.tr("accept-edits · 自动编辑", "accept-edits")},
+							{"plan", s.tr("plan · 规划只读", "plan")},
+							{"supervised", s.tr("supervised · 逐步审批", "supervised")},
+						}
+						for _, mo := range modeOpts {
+							mo := mo
+							on := ext.mode == mo.id
+							bg, fg := style.Transparent, theme.Ink2
+							if on {
+								bg, fg = accent.Container, accent.OnContainer
+							}
+							ui.Row().Key("wb-mode-"+mo.id).Style(
+								style.Padding(5, 8), style.Radius(7), style.Align(style.Center),
+								style.Background(bg), style.Hover(style.Background(theme.Paper2)),
+								style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(mo.id).Children(func() {
+								ui.Text(mo.lbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+							}).OnClick(func() {
+								ext.mode = mo.id
+								s.wbAppendLog("info", "workbench mode -> "+mo.id)
+								s.invalidate()
+							})
+						}
+					})
+
+					// Thought_level
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Text("Thought_level").Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink3))
+						ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
+							for _, lv := range []string{"off", "low", "medium", "high"} {
+								lv := lv
+								on := activeThink == lv
+								bg, fg := theme.Paper2, theme.Ink2
+								if on {
+									bg, fg = accent.Container, accent.OnContainer
+								}
+								ui.Box().Key("wb-think-"+lv).Style(
+									style.Padding(4, 9), style.Radius(7), style.Background(bg),
+									style.Hover(style.Background(accent.Container)), style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label("Thought " + lv).Children(func() {
+									ui.Text(lv).Style(style.Font(mono), style.FontSize(11), style.FontWeight(650), style.TextColor(fg))
+								}).OnClick(func() {
+									if s.settings != nil {
+										s.settings.update(func(x *Settings) { x.Thinking = lv })
+									}
+									s.wbAppendLog("info", "thought_level -> "+lv)
+									s.invalidate()
+								})
+							}
+						})
+					})
+
+					// Speed
+					ui.Column().Style(style.Gap(4)).Children(func() {
+						ui.Text("Speed").Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink3))
+						ui.Row().Style(style.Gap(5)).Children(func() {
+							for _, sp := range []string{"standard", "fast"} {
+								sp := sp
+								on := ext.speed == sp
+								bg, fg := theme.Paper2, theme.Ink2
+								if on {
+									bg, fg = accent.Container, accent.OnContainer
+								}
+								ui.Box().Key("wb-speed-"+sp).Style(
+									style.Padding(4, 10), style.Radius(7), style.Background(bg),
+									style.Hover(style.Background(accent.Container)), style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label("Speed " + sp).Children(func() {
+									ui.Text(sp).Style(style.Font(mono), style.FontSize(11), style.FontWeight(650), style.TextColor(fg))
+								}).OnClick(func() {
+									ext.speed = sp
+									s.wbAppendLog("info", "speed -> "+sp)
+									s.invalidate()
+								})
+							}
+						})
+					})
+				})
+			})
+
+			// Popover Footer: Permission badge (Auto / Ask) + Close
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				permLbl := "Auto"
+				permBg, permFg := theme.OkBg, theme.OkFg
+				if ext.mode != "accept-edits" {
+					permLbl = "Ask"
+					permBg, permFg = theme.WaitBg, theme.WaitFg
+				}
+				ui.Text(s.tr("执行权限", "Permission")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+				ui.Box().Key("wb-perm-badge").Style(style.Padding(2, 8), style.Radius(999), style.Background(permBg)).Children(func() {
+					ui.Text(permLbl).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(700), style.TextColor(permFg))
+				})
+				ui.Spacer()
+				ui.Box().Key("wb-mp-close").Style(
+					style.Padding(3, 8), style.Radius(6), style.Hover(style.Background(theme.Paper2)),
+					style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("完成", "Done")).Children(func() {
+					ui.Text(s.tr("完成", "Done")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+				}).OnClick(func() {
+					ext.modelPopOpen = false
+					s.invalidate()
+				})
+			})
+		})
+	})
+}
+
+func (s *Shell) consoleWbContextPicker() {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
+
+	ui.Column().Key("c-wb-ctx-pop").Style(
+		style.MaxWidth(420), style.Width(style.Fill), style.Padding(10), style.Radius(14), style.Gap(8),
+		style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -8, Color: style.RGBA(0, 0, 0, 0.14)}),
+	).Children(func() {
+		// Header tabs: All / Files / Projects / Skills + Close
+		ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+			tabs := []struct{ id, lbl string }{
+				{"all", s.tr("全部", "All")},
+				{"files", s.tr("文件 @", "Files")},
+				{"projects", s.tr("项目 @", "Projects")},
+				{"skills", s.tr("技能 $", "Skills")},
+			}
+			for _, tb := range tabs {
+				tb := tb
+				on := ext.ctxPickerTab == tb.id
+				bg, fg := style.Transparent, theme.Ink2
+				if on {
+					bg, fg = accent.Container, accent.OnContainer
+				}
+				ui.Box().Key("wb-ctxt-"+tb.id).Style(
+					style.Padding(3, 8), style.Radius(7), style.Background(bg),
+					style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(tb.lbl).Children(func() {
+					ui.Text(tb.lbl).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(fg))
+				}).OnClick(func() {
+					ext.ctxPickerTab = tb.id
+					s.invalidate()
+				})
+			}
+			ui.Spacer()
+			iconBtn("wb-ctx-close", s.tr("关闭选择器", "Close Picker"), iconClose, iconStyle{size: 22, fg: theme.Ink3, hover: theme.Paper2, iconPx: 12}).OnClick(func() {
+				ext.ctxPickerOpen = false
+				s.invalidate()
+			})
+		})
+
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+		// Gather real items from workspace files, s.mem.ListProjects(false), s.skStore.List()
+		var items []wbContextChip
+		if ext.ctxPickerTab == "all" || ext.ctxPickerTab == "files" {
+			for _, ef := range s.listWorkspaceFiles(6) {
+				items = append(items, wbContextChip{
+					kind:  "file",
+					id:    "file:" + ef.rel,
+					label: "@" + ef.rel,
+					value: ef.rel,
+				})
+			}
+		}
+		if (ext.ctxPickerTab == "all" || ext.ctxPickerTab == "projects") && s.mem != nil {
+			for _, p := range s.mem.ListProjects(false) {
+				items = append(items, wbContextChip{
+					kind:  "project",
+					id:    "proj:" + p.ID,
+					label: "@" + p.Title,
+					value: p.ID,
+				})
+			}
+		}
+		if (ext.ctxPickerTab == "all" || ext.ctxPickerTab == "skills") && s.skStore != nil {
+			if skills, err := s.skStore.List(); err == nil {
+				for i, sk := range skills {
+					if i >= 6 {
+						break
+					}
+					items = append(items, wbContextChip{
+						kind:  "skill",
+						id:    "skill:" + sk.ID,
+						label: "$" + sk.Name,
+						value: sk.ID,
+					})
+				}
+			}
+		}
+
+		if len(items) == 0 {
+			ui.Text(s.tr("暂无可引用的工作区文件、项目或技能", "No workspace files, projects, or skills found")).Style(
+				style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(8, 4),
+			)
+			return
+		}
+
+		ui.ScrollView().Style(style.MaxHeight(196), style.Width(style.Fill)).Children(func() {
+			ui.Column().Style(style.Gap(2)).Children(func() {
+				for _, it := range items {
+					it := it
+					sel := s.wbHasChip(it.id)
+					kindTag := "@" + it.kind
+					if it.kind == "skill" {
+						kindTag = "$skill"
+					}
+					bg := style.Transparent
+					if sel {
+						bg = accent.Container
+					}
+					ui.Row().Key("wb-ctx-item-"+it.id).Style(
+						style.Padding(5, 8), style.Radius(8), style.Gap(8), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(theme.Paper2)),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(it.label).Children(func() {
+						ui.Box().Style(style.Padding(1, 5), style.Radius(5), style.Background(theme.Paper2), style.NoShrink(true)).Children(func() {
+							ui.Text(kindTag).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3))
+						})
+						ui.Text(it.label).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						if sel {
+							ui.Text("✓").Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(accent.Primary), style.NoShrink(true))
+						}
+					}).OnClick(func() {
+						if sel {
+							s.wbRemoveChip(it.id)
+						} else {
+							s.wbAddChip(it)
+						}
+						s.invalidate()
+					})
+				}
+			})
+		})
+	})
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Rewind Confirmation Modal
+// ---------------------------------------------------------------------------
+
+func (s *Shell) consoleWbRewindModal() {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
+
+	ui.Box().Key("c-wb-rewind-modal").Style(
+		style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+		style.Background(style.RGBA(0, 0, 0, 0.24)), style.ZIndex(50),
+		style.Align(style.Center), style.Justify(style.Center),
+	).Children(func() {
+		ui.Column().Style(
+			style.Width(392), style.Padding(18), style.Radius(16), style.Gap(12),
+			style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 36, Spread: -10, Color: style.RGBA(0, 0, 0, 0.22)}),
+		).Children(func() {
+			ui.Text(fmt.Sprintf(s.tr("回退检查点 · 轮次 #%d", "Rewind Checkpoint · Turn #%d"), max(1, ext.rewindTurnNum))).Style(
+				style.FontSize(14.5), style.FontWeight(750), style.TextColor(theme.Ink),
+			)
+			ui.Text(s.tr("将截断此轮及之后的对话记录，并把该轮指令恢复到下方输入框中，便于重新编辑发送。", "Truncates messages from this turn onward and restores its prompt into the composer.")).Style(
+				style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2),
+			)
+			preview := strings.TrimSpace(ext.rewindPrompt)
+			if len(preview) > 120 {
+				preview = preview[:120] + "…"
+			}
+			ui.Box().Style(style.Padding(8, 10), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
+				ui.Text(preview).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink))
+			})
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Box().Key("wb-rw-cancel").Style(
+					style.Padding(6, 13), style.Radius(9), style.Background(theme.Paper2),
+					style.Hover(style.Background(theme.Paper3)), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("取消", "Cancel")).Children(func() {
+					ui.Text(s.tr("取消", "Cancel")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
+				}).OnClick(func() {
+					ext.rewindModalOpen = false
+					s.invalidate()
+				})
+				ui.Box().Key("wb-rw-confirm").Style(
+					style.Padding(6, 14), style.Radius(9), style.Background(accent.Primary),
+					style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("确认回退", "Confirm Rewind")).Children(func() {
+					ui.Text(s.tr("确认回退", "Confirm Rewind")).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(accent.OnPrimary))
+				}).OnClick(func() {
+					s.wbConfirmRewind()
+				})
+			})
+		})
+	})
+}
+
+// ---------------------------------------------------------------------------
+// 5b. Thread Details Popover (Live Git Branch + Sync + Add Workbench Script)
+// ---------------------------------------------------------------------------
+
 func (s *Shell) consoleWbDetailsCard() {
+	ext := wbExt(s)
 	add, del := s.workbenchDiffTotals()
+	branch := s.wbGitBranch(false)
 	wsDir := "~"
 	if s.mem != nil {
 		wsDir = filepath.Base(s.mem.Root())
 	}
 	ui.Column().Key("c-wb-details").Style(
-		style.Position(style.Absolute), style.Top(48), style.Right(14), style.Width(244),
+		style.Position(style.Absolute), style.Top(48), style.Right(14), style.Width(264),
 		style.Padding(6), style.Radius(14), style.Gap(2), style.ZIndex(35),
 		style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
 		style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -8, Color: style.RGBA(0, 0, 0, 0.16)}),
@@ -497,6 +1741,12 @@ func (s *Shell) consoleWbDetailsCard() {
 			s.console.wbDetailsOpen = false
 			s.consoleSwitchView(cViewFiles)
 		})
+		detRow("wbd-branch", s.tr("Git 分支", "Git Branch"), branch, lucide.Code(), func() {
+			b := s.wbGitBranch(true)
+			s.wbAppendLog("sync", "checked git branch: "+b)
+			s.wbNotify(s.tr("当前分支：", "Branch: ") + b)
+			s.invalidate()
+		})
 		detRow("wbd-proj", s.tr("管理关联项目", "Manage Projects"), "", iconWindow, func() {
 			s.console.wbDetailsOpen = false
 			s.consoleSwitchView(cViewProjects)
@@ -509,18 +1759,137 @@ func (s *Shell) consoleWbDetailsCard() {
 			s.refreshWorkbenchDiff()
 			s.invalidate()
 		})
+		detRow("wbd-sync", s.tr("同步 / 刷新工作区状态", "Sync Workspace State"), "", lucide.RotateCcw(), func() {
+			b := s.wbGitBranch(true)
+			s.refreshWorkbenchDiff()
+			s.wbAppendLog("sync", fmt.Sprintf("workspace synced · branch=%s", b))
+			s.wbNotify(s.tr("工作区状态已同步", "Workspace state synced"))
+			s.console.wbDetailsOpen = false
+			s.invalidate()
+		})
+		detRow("wbd-script", s.tr("添加工作台脚本", "Add Workbench Script"), "", lucide.Terminal(), func() {
+			s.console.wbDetailsOpen = false
+			ext.scriptModalOpen = true
+			s.invalidate()
+		})
 	})
 }
 
+func (s *Shell) consoleWbScriptModal() {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
+
+	ui.Box().Key("c-wb-script-modal").Style(
+		style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+		style.Background(style.RGBA(0, 0, 0, 0.24)), style.ZIndex(50),
+		style.Align(style.Center), style.Justify(style.Center),
+	).Children(func() {
+		ui.Column().Style(
+			style.Width(410), style.Padding(18), style.Radius(16), style.Gap(10),
+			style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 36, Spread: -10, Color: style.RGBA(0, 0, 0, 0.22)}),
+		).Children(func() {
+			ui.Text(s.tr("添加工作台脚本", "Add Workbench Script")).Style(style.FontSize(14.5), style.FontWeight(750), style.TextColor(theme.Ink))
+			ui.Text(s.tr("保存常用校验脚本到工作区，或直接作为指令发送给工作台 Agent 执行。", "Save a quick script to workspace or dispatch it to the workbench agent.")).Style(
+				style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2),
+			)
+			// Quick presets
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				for _, cmd := range []string{"git status -sb", "go test ./...", "ls -la"} {
+					cmd := cmd
+					ui.Box().Key("wb-sc-pre-"+cmd).Style(
+						style.Padding(3, 8), style.Radius(7), style.Background(theme.Paper2),
+						style.Hover(style.Background(accent.Container)), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(cmd).Children(func() {
+						ui.Text(cmd).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink2))
+					}).OnClick(func() {
+						s.setStr("wb:script-draft", &ext.scriptDraft, cmd)
+						s.invalidate()
+					})
+				}
+			})
+
+			s.bindInput("wb:script-draft", &ext.scriptDraft, nil).
+				Placeholder(s.tr("输入命令或脚本，如 go test ./...", "Enter command or script…")).
+				Key("wb-script-input").
+				Style(
+					style.Width(style.Fill), style.Height(32), style.Padding(6, 10), style.Radius(9),
+					style.Font(mono), style.FontSize(12), style.Background(theme.Paper2),
+					style.BorderWidth(1), style.BorderColor(theme.Line),
+				)
+
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				ui.Box().Key("wb-sc-cancel").Style(
+					style.Padding(6, 12), style.Radius(9), style.Background(theme.Paper2), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("取消", "Cancel")).Children(func() {
+					ui.Text(s.tr("取消", "Cancel")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
+				}).OnClick(func() {
+					ext.scriptModalOpen = false
+					s.invalidate()
+				})
+				ui.Box().Key("wb-sc-save").Style(
+					style.Padding(6, 13), style.Radius(9), style.Background(accent.Primary), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("保存脚本", "Save Script")).Children(func() {
+					ui.Text(s.tr("保存脚本", "Save Script")).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(accent.OnPrimary))
+				}).OnClick(func() {
+					cmdTxt := strings.TrimSpace(ext.scriptDraft)
+					if cmdTxt == "" {
+						return
+					}
+					if s.mem != nil && s.mem.Root() != "" {
+						p := filepath.Join(s.mem.Root(), "workbench_scripts.md")
+						prev, _ := os.ReadFile(p)
+						next := string(prev) + fmt.Sprintf("- `%s` (added %s)\n", cmdTxt, s.wbNow().Format("2006-01-02 15:04"))
+						_ = os.WriteFile(p, []byte(next), 0o644)
+					}
+					s.wbAppendLog("script", "saved workbench script: "+cmdTxt)
+					s.wbNotify(s.tr("已保存工作台脚本", "Saved workbench script"))
+					s.setStr("wb:script-draft", &ext.scriptDraft, "")
+					ext.scriptModalOpen = false
+					s.invalidate()
+				})
+			})
+		})
+	})
+}
+
+// ---------------------------------------------------------------------------
+// 8. Collapsible Bottom Execution Log / Terminal Drawer
+// ---------------------------------------------------------------------------
+
 func (s *Shell) consoleWbTerminalDrawer() {
+	ext := wbExt(s)
 	ui.Column().Key("c-wb-term").Style(
-		style.Height(136), style.Width(style.Fill), style.Background(theme.Paper2),
+		style.Height(148), style.Width(style.Fill), style.Background(theme.Paper2),
 		style.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-		ui.Row().Style(style.Height(28), style.Padding(0, 14), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Height(30), style.Padding(0, 14), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			ui.Text(s.tr("执行轨迹与终端输出 · pi-go", "Execution Trace & Terminal · pi-go")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+			// Idle / Running status badge
+			stLbl := s.tr("空闲 · 就绪", "Idle · Ready")
+			stBg, stFg := theme.OkBg, theme.OkFg
+			if s.chat.running {
+				stLbl = s.tr("运行中", "Running")
+				if strings.TrimSpace(s.chat.tool) != "" {
+					stLbl = s.tr("运行中 · ", "Running · ") + s.chat.tool
+				}
+				stBg, stFg = theme.RunBg, theme.RunFg
+			}
+			ui.Box().Key("wb-term-status").Style(style.Padding(2, 7), style.Radius(999), style.Background(stBg)).Children(func() {
+				ui.Text(stLbl).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(stFg))
+			})
 			ui.Spacer()
+			ui.Box().Key("wb-term-clear").Style(
+				style.Padding(2, 8), style.Radius(6), style.Hover(style.Background(theme.Paper3)),
+				style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(s.tr("清空日志", "Clear")).Children(func() {
+				ui.Text(s.tr("清空", "Clear")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+			}).OnClick(func() {
+				ext.logs = nil
+				ext.logsClearedAt = time.Now()
+				s.invalidate()
+			})
 			iconBtn("wb-term-x", s.tr("收起终端", "Close Terminal"), iconClose, iconStyle{size: 20, fg: theme.Ink3, hover: theme.Paper3, iconPx: 11}).OnClick(func() {
 				s.console.wbTermOpen = false
 				s.invalidate()
@@ -532,6 +1901,9 @@ func (s *Shell) consoleWbTerminalDrawer() {
 				lines := 0
 				for _, t := range s.trace.turns {
 					for _, ev := range t.events {
+						if !ext.logsClearedAt.IsZero() && !ev.start.After(ext.logsClearedAt) {
+							continue
+						}
 						lines++
 						desc := ev.name
 						if desc == "" {
@@ -545,8 +1917,14 @@ func (s *Shell) consoleWbTerminalDrawer() {
 						)
 					}
 				}
+				for i, lg := range ext.logs {
+					lines++
+					ui.Text(fmt.Sprintf("[%s] %s · %s", lg.at.Format("15:04:05"), lg.kind, lg.text)).Key(fmt.Sprintf("wblg-%d", i)).Style(
+						style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink2),
+					)
+				}
 				if lines == 0 {
-					ui.Text("[ready] pi-go in-process MCP runtime active · workspace synced").Style(
+					ui.Text(s.tr("[已清空] 等待新的工作台事件…", "[cleared] Waiting for workbench events…")).Style(
 						style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
 					)
 				}
@@ -554,6 +1932,10 @@ func (s *Shell) consoleWbTerminalDrawer() {
 		})
 	})
 }
+
+// ---------------------------------------------------------------------------
+// 6 & 7. Right Surface Split Panel (Quick Tabs + Diff + Files + Preview + Skills)
+// ---------------------------------------------------------------------------
 
 func (s *Shell) consoleWbRightPanel() {
 	accent := s.consoleAccent()
@@ -563,22 +1945,38 @@ func (s *Shell) consoleWbRightPanel() {
 			style.Width(consoleRightW), style.Height(style.Fill),
 			style.Background(theme.Elevated), style.NoShrink(true),
 		).Children(func() {
-			// T3 Right Panel Chrome: Active tab + "+" Open a surface + Close
+			// Quick tab switchers: Diff / Files / Preview / Skills + "+" launcher + Close
 			ui.Row().Style(
-				style.Height(40), style.Padding(0, 10), style.Align(style.Center),
+				style.Height(40), style.Padding(0, 8), style.Align(style.Center),
 				style.NoShrink(true),
 			).Children(func() {
-				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-					if s.console.wbRightTab != "launcher" {
-						lbl := map[string]string{
-							"diff": "± Diff", "files": "Files", "preview": "Preview", "skills": "Skills",
-						}[s.console.wbRightTab]
-						ui.Box().Style(style.Padding(4, 9), style.Radius(8), style.Background(accent.Container)).Children(func() {
-							ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(accent.OnContainer))
+				ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
+					tabBtn := func(id, lbl string) {
+						active := s.console.wbRightTab == id
+						bg, fg := style.Transparent, theme.Ink2
+						if active {
+							bg, fg = accent.Container, accent.OnContainer
+						}
+						ui.Box().Key("wbr-tab-"+id).Style(
+							style.Padding(4, 8), style.Radius(8), style.Background(bg),
+							style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(lbl).Children(func() {
+							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							s.console.wbRightTab = id
+							if id == "diff" {
+								s.refreshWorkbenchDiff()
+							}
+							s.invalidate()
 						})
 					}
+					tabBtn("diff", "Diff")
+					tabBtn("files", "Files")
+					tabBtn("preview", "Preview")
+					tabBtn("skills", "Skills")
+
 					iconBtn("wbr-add", "Open a surface", iconPlus, iconStyle{
-						size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14,
+						size: 24, fg: theme.Ink2, hover: theme.Paper2, iconPx: 13,
 						on: accent.Container, onFg: accent.OnContainer, isOn: s.console.wbRightTab == "launcher",
 					}).OnClick(func() {
 						s.console.wbRightTab = "launcher"
@@ -586,7 +1984,7 @@ func (s *Shell) consoleWbRightPanel() {
 					})
 				})
 				ui.Spacer()
-				iconBtn("wbr-close", s.tr("关闭右侧面板", "Close Right Panel"), iconClose, iconStyle{size: 26, fg: theme.Ink2, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
+				iconBtn("wbr-close", s.tr("关闭右侧面板", "Close Right Panel"), iconClose, iconStyle{size: 24, fg: theme.Ink2, hover: theme.Paper2, iconPx: 13}).OnClick(func() {
 					s.console.wbRightOpen = false
 					s.invalidate()
 				})
@@ -638,18 +2036,38 @@ func (s *Shell) consoleWbLauncherSurface() {
 	})
 }
 
+// ---------------------------------------------------------------------------
+// 6. Diff Surface: Hunk Gap Separators + File-Switcher Chips + Refresh +
+//    Inline Review Annotations (clean tonal cards, ZERO thick border-left!)
+// ---------------------------------------------------------------------------
+
 func (s *Shell) consoleWbDiffSurface() {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
 	add, del := s.workbenchDiffTotals()
+
 	ui.Column().Key("wbr-diff").Style(style.Width(style.Fill)).Children(func() {
+		// Header bar with totals + Refresh button
 		ui.Row().Style(
-			style.Padding(8, 12), style.Align(style.Center),
+			style.Padding(8, 12), style.Align(style.Center), style.Gap(8),
 			style.Background(theme.Paper2),
 		).Children(func() {
 			ui.Text("Changes vs HEAD").Style(style.FontSize(12), style.FontWeight(650), style.TextColor(theme.Ink))
 			ui.Spacer()
-			ui.Row().Style(style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 				ui.Text(fmt.Sprintf("+%d", add)).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.OkFg))
 				ui.Text(fmt.Sprintf("-%d", del)).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.TomatoD))
+			})
+			ui.Row().Key("wb-diff-refresh").Style(
+				style.Padding(3, 7), style.Radius(7), style.Gap(4), style.Align(style.Center),
+				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+				style.Hover(style.Background(accent.Container)), style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(s.tr("刷新 Diff", "Refresh Diff")).Children(func() {
+				ui.Icon(lucide.RotateCcw()).Style(style.FontSize(11), style.TextColor(theme.Ink2))
+				ui.Text(s.tr("刷新", "Refresh")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+			}).OnClick(func() {
+				s.refreshWorkbenchDiff()
+				s.invalidate()
 			})
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
@@ -662,9 +2080,56 @@ func (s *Shell) consoleWbDiffSurface() {
 			return
 		}
 
+		// Multi-file switcher chips
+		if len(s.console.wbDiffCache) > 1 {
+			ui.Row().Key("wb-diff-chips").Style(
+				style.Padding(8, 10), style.Gap(5), style.Wrap(true), style.Background(theme.Paper),
+			).Children(func() {
+				allOn := ext.diffSelectedFile == ""
+				allBg, allFg := theme.Paper2, theme.Ink2
+				if allOn {
+					allBg, allFg = accent.Container, accent.OnContainer
+				}
+				ui.Box().Key("wb-df-chip-all").Style(
+					style.Padding(3, 8), style.Radius(999), style.Background(allBg),
+					style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("全部 (%d)", "All (%d)"), len(s.console.wbDiffCache))).Children(func() {
+					ui.Text(fmt.Sprintf(s.tr("全部 (%d)", "All (%d)"), len(s.console.wbDiffCache))).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(allFg))
+				}).OnClick(func() {
+					ext.diffSelectedFile = ""
+					s.invalidate()
+				})
+
+				for i := range s.console.wbDiffCache {
+					df := s.console.wbDiffCache[i]
+					on := ext.diffSelectedFile == df.path
+					bg, fg := theme.Paper2, theme.Ink2
+					if on {
+						bg, fg = accent.Container, accent.OnContainer
+					}
+					chipLbl := filepath.Base(df.path)
+					ui.Box().Key(fmt.Sprintf("wb-df-chip-%d", i)).Style(
+						style.Padding(3, 8), style.Radius(999), style.Background(bg),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(chipLbl).Children(func() {
+						ui.Text(fmt.Sprintf("%s +%d -%d", chipLbl, df.add, df.del)).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(fg))
+					}).OnClick(func() {
+						ext.diffSelectedFile = df.path
+						s.console.wbDiffCache[i].open = true
+						s.invalidate()
+					})
+				}
+			})
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+		}
+
 		for i := range s.console.wbDiffCache {
 			idx := i
 			df := &s.console.wbDiffCache[idx]
+			if ext.diffSelectedFile != "" && ext.diffSelectedFile != df.path {
+				continue
+			}
+			notes := ext.reviewNotes[df.path]
 			ui.Column().Key(fmt.Sprintf("wbdf-%d", idx)).Style(style.Width(style.Fill)).Children(func() {
 				ui.Row().Style(
 					style.Padding(7, 12), style.Align(style.Center),
@@ -682,6 +2147,14 @@ func (s *Shell) consoleWbDiffSurface() {
 				if df.open {
 					ui.Column().Style(style.Background(theme.Paper), style.Padding(4, 0)).Children(func() {
 						for li, l := range df.lines {
+							if l.kind == "gap" {
+								ui.Row().Key(fmt.Sprintf("wbdl-%d-%d", idx, li)).Style(
+									style.Padding(3, 12), style.Background(theme.Paper2), style.Justify(style.Center),
+								).Children(func() {
+									ui.Text(l.text).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+								})
+								continue
+							}
 							bg, fg := style.Transparent, theme.Ink2
 							if l.kind == "add" {
 								bg, fg = theme.OkBg.Alpha(0.55), theme.OkFg
@@ -693,6 +2166,112 @@ func (s *Shell) consoleWbDiffSurface() {
 								ui.Text(l.text).Style(style.Font(mono), style.FontSize(11), style.TextColor(fg), style.Grow(1), style.MinWidth(0))
 							})
 						}
+
+						// Inline Review Annotations section (clean tonal cards, ZERO thick border-left!)
+						ui.Column().Style(style.Padding(8, 10, 6, 10), style.Gap(6)).Children(func() {
+							for _, n := range notes {
+								n := n
+								ui.Column().Key(fmt.Sprintf("wb-rn-%d", n.id)).Style(
+									style.Padding(8, 10), style.Radius(10), style.Gap(6),
+									style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+								).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+										ui.Box().Style(style.Padding(1, 6), style.Radius(999), style.Background(accent.Container)).Children(func() {
+											ui.Text(s.tr("行内评审批注", "Review Note")).Style(style.FontSize(10), style.FontWeight(650), style.TextColor(accent.OnContainer))
+										})
+										ui.Text(n.createdAt.Format("15:04")).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3))
+										ui.Spacer()
+										ui.Box().Key(fmt.Sprintf("wb-rn-send-%d", n.id)).Style(
+											style.Padding(2, 7), style.Radius(6), style.Background(theme.Elevated),
+											style.BorderWidth(1), style.BorderColor(theme.Line), style.Cursor(style.CursorPointer),
+										).Role(ui.RoleButton).Label(s.tr("发给工作台 Agent", "Send to Agent")).Children(func() {
+											ui.Text(s.tr("发给工作台 Agent", "Send to Agent")).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.Primary))
+										}).OnClick(func() {
+											prompt := fmt.Sprintf(s.tr("请处理针对 %s 的代码评审批注：%s", "Please address this review note on %s: %s"), df.path, n.text)
+											s.wbSendWithChips(prompt)
+										})
+										ui.Box().Key(fmt.Sprintf("wb-rn-del-%d", n.id)).Style(
+											style.Padding(1, 5), style.Radius(5), style.Hover(style.Background(theme.Paper3)),
+											style.Cursor(style.CursorPointer),
+										).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除批注 #%d", "Delete note #%d"), n.id)).Children(func() {
+											ui.Text("×").Style(style.FontSize(12), style.TextColor(theme.Ink3))
+										}).OnClick(func() {
+											cur := ext.reviewNotes[df.path]
+											kept := cur[:0]
+											for _, item := range cur {
+												if item.id != n.id {
+													kept = append(kept, item)
+												}
+											}
+											ext.reviewNotes[df.path] = kept
+											s.invalidate()
+										})
+									})
+									ui.Text(n.text).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink))
+								})
+							}
+
+							if ext.reviewInputFile == df.path {
+								ui.Column().Key("wb-rn-form").Style(
+									style.Padding(8, 10), style.Radius(10), style.Gap(6),
+									style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+								).Children(func() {
+									s.bindInput("wb:review-draft", &ext.reviewDraft, nil).
+										Placeholder(s.tr("输入针对此文件的评审批注…", "Write an inline review annotation…")).
+										Key("wb-rn-input").
+										Style(
+											style.Width(style.Fill), style.Height(30), style.Padding(5, 8), style.Radius(8),
+											style.FontSize(12), style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+										)
+									ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+										ui.Box().Key("wb-rn-cancel").Style(
+											style.Padding(4, 9), style.Radius(7), style.Hover(style.Background(theme.Paper3)),
+											style.Cursor(style.CursorPointer),
+										).Role(ui.RoleButton).Label(s.tr("取消", "Cancel")).Children(func() {
+											ui.Text(s.tr("取消", "Cancel")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+										}).OnClick(func() {
+											ext.reviewInputFile = ""
+											s.setStr("wb:review-draft", &ext.reviewDraft, "")
+											s.invalidate()
+										})
+										ui.Box().Key("wb-rn-save").Style(
+											style.Padding(4, 10), style.Radius(7), style.Background(accent.Primary),
+											style.Cursor(style.CursorPointer),
+										).Role(ui.RoleButton).Label(s.tr("保存批注", "Save Note")).Children(func() {
+											ui.Text(s.tr("保存批注", "Save Note")).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(accent.OnPrimary))
+										}).OnClick(func() {
+											txt := strings.TrimSpace(ext.reviewDraft)
+											if txt == "" {
+												return
+											}
+											ext.nextNoteID++
+											ext.reviewNotes[df.path] = append(ext.reviewNotes[df.path], wbReviewNote{
+												id:        ext.nextNoteID,
+												file:      df.path,
+												text:      txt,
+												createdAt: s.wbNow(),
+											})
+											ext.reviewInputFile = ""
+											s.setStr("wb:review-draft", &ext.reviewDraft, "")
+											s.wbAppendLog("review", fmt.Sprintf("annotated %s: %s", df.path, txt))
+											s.wbNotify(s.tr("已添加评审批注", "Review note saved"))
+											s.invalidate()
+										})
+									})
+								})
+							} else {
+								ui.Box().Key(fmt.Sprintf("wb-rn-add-%d", idx)).Style(
+									style.Padding(5, 9), style.Radius(8), style.Background(theme.Paper2),
+									style.Hover(style.Background(accent.Container)), style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label(s.tr("+ 添加行内评审批注", "+ Add inline review note")).Children(func() {
+									ui.Text(s.tr("+ 添加行内评审批注", "+ Add inline review note")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+								}).OnClick(func() {
+									ext.reviewInputFile = df.path
+									s.setStr("wb:review-draft", &ext.reviewDraft, "")
+									s.invalidate()
+								})
+							}
+						})
 					})
 				}
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
@@ -701,42 +2280,129 @@ func (s *Shell) consoleWbDiffSurface() {
 	})
 }
 
+// ---------------------------------------------------------------------------
+// 7. Files Surface (Grouped by Subdirectory) & Preview Surface (Markdown +
+//    Code viewer badge + "@ 引用到工作台")
+// ---------------------------------------------------------------------------
+
 func (s *Shell) consoleWbFilesSurface() {
-	entries := s.listWorkspaceFiles(30)
-	ui.Column().Key("wbr-files").Style(style.Padding(12), style.Gap(4)).Children(func() {
-		ui.Text(s.tr("工作区文件", "Workspace Files")).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.Ink3), style.Padding(0, 6, 4, 6))
+	entries := s.listWorkspaceFiles(40)
+	ui.Column().Key("wbr-files").Style(style.Padding(12), style.Gap(8)).Children(func() {
+		ui.Text(s.tr("工作区文件", "Workspace Files")).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(theme.Ink3), style.Padding(0, 6, 2, 6))
 		if len(entries) == 0 {
 			ui.Text(s.tr("工作区暂无文件", "No workspace files yet")).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Padding(8, 6))
 			return
 		}
+
+		groups := map[string][]wsFileEntry{}
+		var dirs []string
 		for _, ef := range entries {
-			ef := ef
-			ui.Row().Key("wbf-" + ef.rel).Style(
-				style.Padding(7, 8), style.Radius(8), style.Gap(8), style.Align(style.Center),
-				style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(ef.rel).Children(func() {
-				ui.Icon(iconRule).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
-				ui.Text(ef.rel).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
-				ui.Text(ef.sizeStr).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.NoShrink(true))
-			}).OnClick(func() {
-				s.console.wbPreviewFile = ef.abs
-				s.console.wbRightTab = "preview"
-				s.invalidate()
+			d := filepath.Dir(ef.rel)
+			if _, ok := groups[d]; !ok {
+				dirs = append(dirs, d)
+			}
+			groups[d] = append(groups[d], ef)
+		}
+		sort.Slice(dirs, func(i, j int) bool {
+			if dirs[i] == "." {
+				return true
+			}
+			if dirs[j] == "." {
+				return false
+			}
+			return dirs[i] < dirs[j]
+		})
+
+		for _, dir := range dirs {
+			files := groups[dir]
+			sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+			dirLbl := dir + "/"
+			if dir == "." {
+				dirLbl = s.tr("根目录 /", "root /")
+			}
+			ui.Column().Key("wbfg-" + dir).Style(style.Gap(2)).Children(func() {
+				ui.Row().Style(style.Padding(4, 6), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Icon(lucide.Folder()).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.NoShrink(true))
+					ui.Text(dirLbl).Style(style.Font(mono), style.FontSize(11), style.FontWeight(700), style.TextColor(theme.Ink2), style.Grow(1), style.SingleLine(true))
+					ui.Text(fmt.Sprintf("%d", len(files))).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3))
+				})
+				for _, ef := range files {
+					ef := ef
+					ui.Row().Key("wbf-"+ef.rel).Style(
+						style.Padding(6, 8, 6, 18), style.Radius(8), style.Gap(8), style.Align(style.Center),
+						style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(ef.rel).Children(func() {
+						ui.Icon(iconRule).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+						ui.Text(filepath.Base(ef.rel)).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+						ui.Text(ef.sizeStr).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+					}).OnClick(func() {
+						s.console.wbPreviewFile = ef.abs
+						s.console.wbRightTab = "preview"
+						s.invalidate()
+					})
+				}
 			})
 		}
 	})
 }
 
+func wbViewerType(path string) (viewerKind string, badge string) {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".md", ".markdown":
+		return "markdown", "Markdown Viewer"
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".json", ".yaml", ".yml", ".toml", ".sh", ".html", ".css", ".sql":
+		return "code", "Code Viewer"
+	default:
+		return "text", "Text Viewer"
+	}
+}
+
 func (s *Shell) consoleWbPreviewSurface() {
-	ui.Column().Key("wbr-prev").Style(style.Padding(14), style.Gap(8)).Children(func() {
-		ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(theme.Paper2)).Children(func() {
-			ui.Text("Slot · workbench.artifactViewer").Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+	accent := s.consoleAccent()
+	ui.Column().Key("wbr-prev").Style(style.Padding(14), style.Gap(10)).Children(func() {
+		viewerKind, viewerBadge := wbViewerType(s.console.wbPreviewFile)
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(theme.Paper2)).Children(func() {
+				ui.Text("Slot · workbench.artifactViewer").Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+			})
+			if s.console.wbPreviewFile != "" {
+				ui.Box().Key("wb-prev-vtype").Style(style.Padding(2, 8), style.Radius(6), style.Background(accent.Container)).Children(func() {
+					ui.Text(viewerBadge).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.OnContainer))
+				})
+			}
 		})
 		if s.console.wbPreviewFile == "" {
 			ui.Text(s.tr("从 Files 列表选择任意工作区文档即可预览。", "Select a file from the Files surface to preview.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 			return
 		}
-		ui.Text(filepath.Base(s.console.wbPreviewFile)).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+
+		relName := filepath.Base(s.console.wbPreviewFile)
+		if s.mem != nil && s.mem.Root() != "" {
+			if r, err := filepath.Rel(s.mem.Root(), s.console.wbPreviewFile); err == nil && !strings.HasPrefix(r, "..") {
+				relName = r
+			}
+		}
+
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text(filepath.Base(s.console.wbPreviewFile)).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+			ui.Box().Key("wb-prev-cite").Style(
+				style.Padding(4, 9), style.Radius(8), style.Background(accent.Container),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("@ 引用到工作台", "@ Cite in Workbench")).Children(func() {
+				ui.Text(s.tr("@ 引用到工作台", "@ Cite in Workbench")).Style(style.FontSize(11), style.FontWeight(650), style.TextColor(accent.OnContainer))
+			}).OnClick(func() {
+				s.wbAddChip(wbContextChip{
+					kind:  "file",
+					id:    "file:" + relName,
+					label: "@" + relName,
+					value: relName,
+				})
+				s.wbNotify(s.tr("已引用至工作台：", "Cited in workbench: ") + relName)
+				s.invalidate()
+			})
+		})
+
 		raw, err := os.ReadFile(s.console.wbPreviewFile)
 		if err != nil {
 			ui.Text(err.Error()).Style(style.FontSize(12), style.TextColor(theme.TomatoD))
@@ -747,7 +2413,11 @@ func (s *Shell) consoleWbPreviewSurface() {
 			txt = txt[:3500] + "\n…(truncated)"
 		}
 		ui.Box().Style(style.Padding(10, 12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
-			ui.Text(txt).Style(style.Font(mono), style.FontSize(11), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+			if viewerKind == "markdown" {
+				markdown.View(txt, s.markdownOpts())
+			} else {
+				ui.Text(txt).Style(style.Font(mono), style.FontSize(11), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+			}
 		})
 	})
 }
@@ -760,8 +2430,10 @@ func (s *Shell) consoleWbSkillsSurface() {
 		}
 		skills, _ := s.skStore.List()
 		disabled := map[string]bool{}
-		for _, id := range s.settings.get().DisabledSkills {
-			disabled[id] = true
+		if s.settings != nil {
+			for _, id := range s.settings.get().DisabledSkills {
+				disabled[id] = true
+			}
 		}
 		if len(skills) == 0 {
 			ui.Text(s.tr("暂无已安装技能", "No installed skills")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
@@ -770,7 +2442,7 @@ func (s *Shell) consoleWbSkillsSurface() {
 		for _, sk := range skills {
 			sk := sk
 			on := !disabled[sk.ID]
-			ui.Row().Key("wbsk-" + sk.ID).Style(
+			ui.Row().Key("wbsk-"+sk.ID).Style(
 				style.Padding(10, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
 				style.Background(theme.Paper2),
 			).Children(func() {
@@ -848,6 +2520,9 @@ func (s *Shell) listWorkspaceFiles(limit int) []wsFileEntry {
 }
 
 func (s *Shell) toggleSkillEnabled(id string) {
+	if s.settings == nil {
+		return
+	}
 	s.settings.update(func(x *Settings) {
 		if idx := slices.Index(x.DisabledSkills, id); idx >= 0 {
 			x.DisabledSkills = append(x.DisabledSkills[:idx], x.DisabledSkills[idx+1:]...)

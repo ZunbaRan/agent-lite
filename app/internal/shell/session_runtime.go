@@ -2,11 +2,14 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"agentlite/internal/agent"
@@ -61,14 +64,219 @@ func (s *Shell) backendForSession(sessionID string) agent.Backend {
 	s.sessRT.mu.Lock()
 	if existing, ok := s.sessRT.backends[sessionID]; ok {
 		s.sessRT.mu.Unlock()
-		go existing.Close()
+		if b != nil {
+			go b.Close()
+		}
 		return existing
+	}
+	if s.sessRT.backends == nil {
+		s.sessRT.backends = map[string]agent.Backend{}
 	}
 	s.sessRT.backends[sessionID] = b
 	s.sessRT.mu.Unlock()
 
+	if effModel, effThinking := s.EffectiveSessionModelThinking(sessionID); effModel != "" || effThinking != "" {
+		_ = b.SetModel(effModel, effThinking)
+	}
+
 	go s.pumpSessionEvents(sessionID, b)
 	return b
+}
+
+// sessionLock returns a stable per-session mutex used to serialize cold
+// SwitchSession/NewSessionFile calls against Prompt/FollowUp/Steer dispatches.
+func (s *Shell) sessionLock(sessionID string) *sync.Mutex {
+	if sessionID == "" {
+		sessionID = mainSessionID
+	}
+	s.sessRT.mu.Lock()
+	defer s.sessRT.mu.Unlock()
+	if s.sessRT.sessionMu == nil {
+		s.sessRT.sessionMu = map[string]*sync.Mutex{}
+	}
+	m, ok := s.sessRT.sessionMu[sessionID]
+	if !ok {
+		m = &sync.Mutex{}
+		s.sessRT.sessionMu[sessionID] = m
+	}
+	return m
+}
+
+// beginSessionInit registers a completion barrier for an asynchronous cold
+// SwitchSession/NewSessionFile on sessionID so any immediate Prompt waits
+// cleanly instead of racing and getting aborted.
+func (s *Shell) beginSessionInit(sessionID string) func() {
+	if sessionID == "" {
+		sessionID = mainSessionID
+	}
+	ch := make(chan struct{})
+	s.sessRT.mu.Lock()
+	if s.sessRT.pendingInit == nil {
+		s.sessRT.pendingInit = map[string]chan struct{}{}
+	}
+	prev := s.sessRT.pendingInit[sessionID]
+	s.sessRT.pendingInit[sessionID] = ch
+	s.sessRT.mu.Unlock()
+	if prev != nil {
+		<-prev
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.sessRT.mu.Lock()
+			if s.sessRT.pendingInit[sessionID] == ch {
+				delete(s.sessRT.pendingInit, sessionID)
+			}
+			s.sessRT.mu.Unlock()
+			close(ch)
+		})
+	}
+}
+
+// waitSessionReady blocks until any in-flight cold SwitchSession/NewSessionFile
+// for sessionID has completed.
+func (s *Shell) waitSessionReady(sessionID string) {
+	if sessionID == "" {
+		sessionID = mainSessionID
+	}
+	for {
+		s.sessRT.mu.Lock()
+		ch := s.sessRT.pendingInit[sessionID]
+		s.sessRT.mu.Unlock()
+		if ch == nil {
+			return
+		}
+		<-ch
+	}
+}
+
+func (s *Shell) markSessionBackendBound(sessionID, file string) {
+	if sessionID == "" {
+		sessionID = mainSessionID
+	}
+	if file == "" {
+		file = "_live_"
+	} else {
+		file = filepath.Clean(file)
+	}
+	s.sessRT.mu.Lock()
+	if s.sessRT.loadedFile == nil {
+		s.sessRT.loadedFile = map[string]string{}
+	}
+	s.sessRT.loadedFile[sessionID] = file
+	s.sessRT.mu.Unlock()
+}
+
+func (s *Shell) sessionBackendBound(sessionID string) (string, bool) {
+	if sessionID == "" {
+		sessionID = mainSessionID
+	}
+	s.sessRT.mu.Lock()
+	defer s.sessRT.mu.Unlock()
+	f, ok := s.sessRT.loadedFile[sessionID]
+	return f, ok
+}
+
+// RestartSessionBackend tears down and re-spawns the dedicated backend for
+// sessID so dynamic Cwd changes (e.g. enabling or disabling a Git Worktree)
+// take effect immediately while resuming the session's persisted JSONL history.
+func (s *Shell) RestartSessionBackend(sessID string) {
+	if s == nil {
+		return
+	}
+	if sessID == "" {
+		sessID = s.sess.activeID
+	}
+	if sessID == "" || sessID == mainSessionID || s.backendFactory == nil {
+		return
+	}
+	s.sessRT.mu.Lock()
+	oldB, ok := s.sessRT.backends[sessID]
+	delete(s.sessRT.backends, sessID)
+	delete(s.sessRT.loadedFile, sessID)
+	s.sessRT.mu.Unlock()
+	if ok && oldB != nil {
+		go oldB.Close()
+	}
+
+	b := s.backendForSession(sessID)
+	if b == nil {
+		return
+	}
+	rec := s.sessionByID(sessID)
+	effModel, effThinking := s.EffectiveSessionModelThinking(sessID)
+	if sc, ok := b.(agent.SessionController); ok && rec != nil && strings.TrimSpace(rec.SessionFile) != "" {
+		file := rec.SessionFile
+		if _, err := os.Stat(file); err == nil {
+			doneInit := s.beginSessionInit(sessID)
+			go func() {
+				mu := s.sessionLock(sessID)
+				mu.Lock()
+				defer mu.Unlock()
+				defer doneInit()
+				if _, err := sc.SwitchSession(file); err == nil {
+					s.markSessionBackendBound(sessID, file)
+				}
+				if effModel != "" || effThinking != "" {
+					_ = b.SetModel(effModel, effThinking)
+				}
+			}()
+			return
+		}
+	}
+	s.markSessionBackendBound(sessID, "")
+	if effModel != "" || effThinking != "" {
+		_ = b.SetModel(effModel, effThinking)
+	}
+}
+
+// LookupBGTaskOutput searches Main Chat and every concurrent session backend
+// for a background task's persisted deliverable path (wired to MCP bg_task_read).
+func (s *Shell) LookupBGTaskOutput(taskID string) (string, bool) {
+	if s == nil || strings.TrimSpace(taskID) == "" {
+		return "", false
+	}
+	for _, t := range s.allBGTasks() {
+		if t.ID == taskID && strings.TrimSpace(t.OutputFile) != "" {
+			return t.OutputFile, true
+		}
+	}
+	return "", false
+}
+
+// UpdateAllBackendsEnv propagates an environment update (e.g. updated
+// DEEPSEEK_API_KEY) to every live concurrent sub-session backend.
+func (s *Shell) UpdateAllBackendsEnv(k, v string) {
+	if s == nil {
+		return
+	}
+	type envSetter interface {
+		SetEnv(k, v string)
+	}
+	s.sessRT.mu.Lock()
+	var list []agent.Backend
+	for _, b := range s.sessRT.backends {
+		if b != nil {
+			list = append(list, b)
+		}
+	}
+	s.sessRT.mu.Unlock()
+	for _, b := range list {
+		if es, ok := b.(envSetter); ok {
+			es.SetEnv(k, v)
+		}
+	}
+}
+
+// TriggerSchedule invokes scheduleFired on the main thread (used by MCP
+// schedule_manage(action="run_now") to actually execute triggered tasks).
+func (s *Shell) TriggerSchedule(sc apps.ScheduledTask) {
+	if s == nil {
+		return
+	}
+	s.onMain(func() {
+		s.scheduleFired(sc)
+	})
 }
 
 // hasDedicatedRuntime reports whether sessionID has its own isolated backend.
@@ -91,6 +299,8 @@ func (s *Shell) closeSessionRuntime(sessionID string) {
 	s.sessRT.mu.Lock()
 	b, ok := s.sessRT.backends[sessionID]
 	delete(s.sessRT.backends, sessionID)
+	delete(s.sessRT.loadedFile, sessionID)
+	delete(s.sessRT.sessionMu, sessionID)
 	s.sessRT.mu.Unlock()
 	if ok && b != nil {
 		go b.Close()
@@ -173,7 +383,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			} else {
 				ex := thinkingOneLineSummary(e.Text)
 				st.msgs = append(st.msgs, &message{
-					role: roleStep, done: true, createdAt: time.Now(),
+					id: s.nextMsgID(), role: roleStep, done: true, createdAt: time.Now(),
 					steps: []stepItem{{
 						kind: "think", tool: "reasoning", phase: "thinking",
 						label: ex, doneL: ex, text: e.Text, startedAt: time.Now(),
@@ -199,21 +409,59 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleAgent && !st.msgs[n-1].done {
 			last = st.msgs[n-1]
 		} else {
-			last = &message{role: roleAgent, createdAt: time.Now()}
+			// A fresh post-tool reply has started: drop any earlier provisional
+			// pre-tool narration bubbles from the current turn so background
+			// turns never render duplicate bubbles.
+			st.msgs = pruneCachedProvisionalMsgs(st.msgs)
+			last = &message{id: s.nextMsgID(), role: roleAgent, createdAt: time.Now()}
 			st.msgs = append(st.msgs, last)
+		}
+		if last.needBreak && strings.TrimSpace(e.Text) != "" {
+			if strings.TrimSpace(last.text) != "" && !strings.HasSuffix(last.text, "\n") {
+				last.text += "\n\n"
+			}
+			last.needBreak = false
 		}
 		last.text += e.Text
 		st.tool = ""
 	case agent.ToolStart:
 		st.running = true
+		for i := len(st.msgs) - 1; i >= 0; i-- {
+			if st.msgs[i].role == roleUser {
+				break
+			}
+			if st.msgs[i].role == roleStep {
+				for j := range st.msgs[i].steps {
+					if st.msgs[i].steps[j].kind == "think" && !st.msgs[i].steps[j].done {
+						st.msgs[i].steps[j].done = true
+					}
+				}
+			}
+		}
 		phase, lbl := s.classifyToolPhase(e.Tool)
 		st.tool = lbl
-		if normalizedToolName(e.Tool) != "show_chips" {
+		toolBase := normalizedToolName(e.Tool)
+		if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleAgent && !st.msgs[n-1].done {
+			last := st.msgs[n-1]
+			switch toolBase {
+			case "show_chips":
+				if last.preChipsLen == 0 {
+					last.preChipsLen = len(last.text)
+				}
+				last.needBreak = true
+			case "show_card":
+				last.done = true
+			default:
+				last.done = true
+				last.provisional = true
+			}
+		}
+		if toolBase != "show_chips" {
 			item := buildRichToolStep(e.Tool, e.ToolID, e.Args, phase, lbl, time.Now())
 			if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleStep {
 				st.msgs[n-1].steps = append(st.msgs[n-1].steps, item)
 			} else {
-				st.msgs = append(st.msgs, &message{role: roleStep, done: true, createdAt: time.Now(), steps: []stepItem{item}})
+				st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleStep, done: true, createdAt: time.Now(), steps: []stepItem{item}})
 			}
 		}
 	case agent.ToolEnd:
@@ -242,32 +490,50 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			}
 		}
 	case agent.Error:
-		st.msgs = append(st.msgs, &message{role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})
+		st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})
 	case agent.TurnDone:
 		st.running = false
 		st.tool = ""
-		if e.Aborted {
-			st.queuedCount = 0
-		} else if st.queuedCount > 0 {
-			st.queuedCount--
-		}
+		// pi-go drains all queued follow-ups before emitting EventAgentSettled -> TurnDone.
+		st.queuedCount = 0
+		effModel, _ := s.EffectiveSessionModelThinking(sessionID)
+		// Settle provisional pre-tool narration in the current turn: drop if a
+		// final post-tool reply arrived, or promote if it was the only reply.
+		st.msgs = settleCachedTurnProvisional(st.msgs)
 		var replyText string
 		var lastAgent *message
 		for _, m := range st.msgs {
 			if m.role == roleAgent {
+				if !m.done && m.model == "" {
+					m.model = effModel
+				}
 				m.done = true
-				lastAgent = m
-				if strings.TrimSpace(m.text) != "" {
-					replyText = m.text
+				if m.preChipsLen > 0 && m.preChipsLen < len(m.text) {
+					m.text = dedupePostChipsRepeat(m.text[:m.preChipsLen], m.text[m.preChipsLen:])
+					m.preChipsLen = 0
+				}
+				if !m.provisional {
+					lastAgent = m
+					if strings.TrimSpace(m.text) != "" {
+						replyText = m.text
+					}
 				}
 			}
 			if m.role == roleStep {
 				for i := range m.steps {
-					m.steps[i].done = true
+					if !m.steps[i].done {
+						if !m.steps[i].startedAt.IsZero() && m.steps[i].dur == 0 {
+							m.steps[i].dur = time.Since(m.steps[i].startedAt)
+						}
+						m.steps[i].done = true
+					}
 				}
 			}
 		}
 		if lastAgent != nil {
+			if lastAgent.model == "" {
+				lastAgent.model = effModel
+			}
 			if e.EntryID != "" {
 				lastAgent.entryID = e.EntryID
 			}
@@ -276,6 +542,16 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 					lastAgent.hooks = slices.Clone(hooks)
 				}
 			}
+		}
+		s.syncUserEntryIDs(sessionID, st.msgs)
+		if strings.HasPrefix(sessionID, "cron-") {
+			schedID := strings.TrimPrefix(sessionID, "cron-")
+			trimmed := strings.TrimSpace(replyText)
+			if !e.Aborted && trimmed != "" && !strings.EqualFold(trimmed, "NO_REPLY") && s.data != nil && s.data.Schedules != nil {
+				s.data.Schedules.RecordRunSummary(schedID, "ok", oneLine(trimmed, 180), "")
+			}
+			s.invalidate()
+			return
 		}
 		if !e.Aborted && strings.TrimSpace(replyText) != "" {
 			s.recordSessionActivityFor(sessionID, false, replyText)
@@ -305,6 +581,54 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 	s.invalidate()
 }
 
+func pruneCachedProvisionalMsgs(msgs []*message) []*message {
+	start := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i] != nil && msgs[i].role == roleUser {
+			start = i + 1
+			break
+		}
+	}
+	kept := make([]*message, 0, len(msgs))
+	for i, m := range msgs {
+		if i >= start && m != nil && m.role == roleAgent && m.provisional {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept
+}
+
+func settleCachedTurnProvisional(msgs []*message) []*message {
+	start := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i] != nil && msgs[i].role == roleUser {
+			start = i + 1
+			break
+		}
+	}
+	hasFinal := false
+	lastProv := -1
+	for i := start; i < len(msgs); i++ {
+		m := msgs[i]
+		if m == nil || m.role != roleAgent || strings.TrimSpace(m.text) == "" {
+			continue
+		}
+		if m.provisional {
+			lastProv = i
+		} else {
+			hasFinal = true
+		}
+	}
+	if hasFinal {
+		return pruneCachedProvisionalMsgs(msgs)
+	}
+	if lastProv >= 0 {
+		msgs[lastProv].provisional = false
+	}
+	return msgs
+}
+
 // SessionSandboxPolicy returns the effective sandbox.Mode (defaulting to
 // ModeAutoSafe) and mounted/worktree root paths for sessionID.
 func (s *Shell) SessionSandboxPolicy(sessionID string) (sandbox.Mode, []string) {
@@ -324,6 +648,9 @@ func (s *Shell) SessionSandboxPolicy(sessionID string) (sandbox.Mode, []string) 
 		if strings.TrimSpace(rec.WorktreePath) != "" {
 			roots = append(roots, rec.WorktreePath)
 		}
+		if strings.TrimSpace(rec.WorkDir) != "" {
+			roots = append(roots, rec.WorkDir)
+		}
 		if wsRoot != "" {
 			for _, pid := range normalizedMounts(rec) {
 				roots = append(roots, filepath.Join(wsRoot, "projects", pid))
@@ -333,19 +660,80 @@ func (s *Shell) SessionSandboxPolicy(sessionID string) (sandbox.Mode, []string) 
 	return mode, roots
 }
 
+func formatSandboxConfirmPreview(toolName string, input map[string]any, dec sandbox.Decision) (items []string, detail string) {
+	var preview string
+	if len(input) > 0 {
+		for _, key := range []string{"command", "cmd", "script"} {
+			if raw, ok := input[key]; ok {
+				if str, ok := raw.(string); ok && strings.TrimSpace(str) != "" {
+					preview = strings.TrimSpace(str)
+					items = append(items, fmt.Sprintf("命令: %s", preview))
+					break
+				}
+			}
+		}
+		if preview == "" {
+			for _, key := range []string{"path", "file_path", "file", "target"} {
+				if raw, ok := input[key]; ok {
+					if str, ok := raw.(string); ok && strings.TrimSpace(str) != "" {
+						preview = strings.TrimSpace(str)
+						items = append(items, fmt.Sprintf("目标: %s", preview))
+						break
+					}
+				}
+			}
+		}
+		if preview == "" {
+			if b, err := json.Marshal(input); err == nil && len(b) > 2 {
+				s := string(b)
+				if rs := []rune(s); len(rs) > 240 {
+					s = string(rs[:240]) + "…"
+				}
+				preview = s
+				items = append(items, fmt.Sprintf("参数: %s", s))
+			}
+		}
+	}
+	reason := strings.TrimSpace(dec.Reason)
+	if reason != "" {
+		items = append(items, reason)
+	}
+	switch {
+	case preview != "" && reason != "":
+		detail = fmt.Sprintf("%s\n%s: %s", reason, toolName, preview)
+	case preview != "":
+		detail = fmt.Sprintf("%s: %s", toolName, preview)
+	default:
+		detail = reason
+	}
+	return items, detail
+}
+
 // ConfirmSandboxTool prompts the user when sandbox classification returns Ask
 // in interactive UI mode, or falls back to fail-closed blocking in headless mode.
 func (s *Shell) ConfirmSandboxTool(mode sandbox.Mode, toolName string, dec sandbox.Decision) (block bool, reason string) {
 	if s == nil {
 		return false, ""
 	}
+	return s.ConfirmSandboxToolForSession(s.sess.activeID, mode, toolName, nil, dec)
+}
+
+// ConfirmSandboxToolForSession routes a sandbox approval prompt to sessionID
+// (never hijacking a different foreground session) and carries the exact
+// command/tool arguments into the confirmation card and modal detail.
+func (s *Shell) ConfirmSandboxToolForSession(sessionID string, mode sandbox.Mode, toolName string, input map[string]any, dec sandbox.Decision) (block bool, reason string) {
+	if s == nil {
+		return false, ""
+	}
 	if s.panel != nil || s.IsConsoleVisible() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		ok := s.confirm(ctx, mcpserver.ConfirmRequest{
-			Verb:   toolName,
+		items, detail := formatSandboxConfirmPreview(toolName, input, dec)
+		ok := s.confirmForSession(ctx, sessionID, mcpserver.ConfirmRequest{
+			Verb:   s.tr("允许执行", "Allow"),
 			Title:  fmt.Sprintf(s.tr("权限确认 · %s (%s)", "Permission Check · %s (%s)"), toolName, string(mode)),
-			Detail: dec.Reason,
+			Items:  items,
+			Detail: detail,
 		})
 		if !ok {
 			return true, dec.Reason
@@ -381,7 +769,7 @@ func (s *Shell) CheckSessionToolPolicy(sessionID, toolName string, input map[str
 		return false, ""
 	}
 	if dec.Ask {
-		return s.ConfirmSandboxTool(mode, toolName, dec)
+		return s.ConfirmSandboxToolForSession(sessionID, mode, toolName, input, dec)
 	}
 	return false, ""
 }
@@ -609,12 +997,41 @@ func (s *Shell) UnmountProjectFromAllSessions(projectID string) []string {
 
 // ---------- Scheduled Task Execution & Knowledge-Wiki Dreaming ----------
 
+// scheduleExecutionSession selects an isolated execution session for scheduled
+// ActionPrompt tasks so autonomous wakeups NEVER hijack or contaminate the
+// user's foreground workbench or side chat.
+func (s *Shell) scheduleExecutionSession(sc apps.ScheduledTask) string {
+	target := strings.TrimSpace(sc.TargetSession)
+	active := s.sess.activeID
+	if active == "" {
+		active = mainSessionID
+	}
+	cronID := "cron-bg"
+	if strings.TrimSpace(sc.ID) != "" {
+		cronID = "cron-" + strings.TrimSpace(sc.ID)
+	}
+	if s.backendFactory != nil {
+		// Always isolate scheduled prompts from active foreground sessions and
+		// any workbench/side session so foreground thinking/tools/timing stay clean.
+		if target == "" || target == mainSessionID || target == active {
+			return cronID
+		}
+		if rec := s.sessionByID(target); rec != nil && (rec.Kind == "workbench" || rec.Kind == "side") {
+			return cronID
+		}
+		return target
+	}
+	// Single-backend fallback: never claim a workbench/side session.
+	return mainSessionID
+}
+
 func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 	s.pulseUntil = time.Now().Add(4 * time.Second)
 	s.pulseRun++
+	// Publish with empty Text so bus listeners receive the event while the
+	// user-prompt [context] queue is NEVER polluted with autonomous cron text.
 	s.bus.Publish(bus.Event{
 		Name: "schedule:task:fired",
-		Text: fmt.Sprintf("scheduled task %q (%s/%s) fired", sc.Title, sc.Kind, sc.Action),
 	})
 	s.usage.log("schedule_fired", map[string]any{"kind": string(sc.Kind), "action": string(sc.Action)})
 
@@ -624,13 +1041,17 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 		if body == "" {
 			body = sc.Title
 		}
-		s.showCard(card.Card{
-			Title: sc.Title,
-			Tone:  theme.SeedIris,
-			Blocks: []card.Block{
-				{Type: "markdown", Text: body},
-			},
-		})
+		if s.IsConsoleVisible() {
+			s.consoleToast(sc.Title + " · " + oneLine(body, 64))
+		} else {
+			s.showCard(card.Card{
+				Title: sc.Title,
+				Tone:  theme.SeedIris,
+				Blocks: []card.Block{
+					{Type: "markdown", Text: body},
+				},
+			})
+		}
 		s.surfaceHITL(hitlNotice{
 			ID:      "sc-" + sc.ID,
 			Title:   sc.Title,
@@ -661,17 +1082,22 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 		}()
 
 	case apps.ActionPrompt:
-		targetSess := sc.TargetSession
-		if targetSess == "" {
-			targetSess = mainSessionID
-		}
+		targetSess := s.scheduleExecutionSession(sc)
 		prompt := strings.TrimSpace(sc.Prompt)
 		if prompt == "" {
 			prompt = sc.Title
 		}
-		// Mount any projects specified on the schedule before firing.
-		for _, p := range sc.MountedProjects {
-			_ = s.MountProject(targetSess, p)
+		// Only mount projects when targeting an existing user session record
+		// (isolated cron-* sessions receive project context via prompt header).
+		var projPrefix string
+		if len(sc.MountedProjects) > 0 {
+			if strings.HasPrefix(targetSess, "cron-") {
+				projPrefix = fmt.Sprintf("\n[mounted_projects: %s]", strings.Join(sc.MountedProjects, ","))
+			} else {
+				for _, p := range sc.MountedProjects {
+					_ = s.MountProject(targetSess, p)
+				}
+			}
 		}
 		extra := ""
 		if sc.Category == "watch" && sc.Condition != "" {
@@ -679,10 +1105,18 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 		} else if sc.Category == "monitor" {
 			extra = "\n[Prompt-driven web monitoring: check the requested websites/topics via web_search; if nothing genuinely new changed, output NO_REPLY; if notable updates exist, summarize with exact links.]"
 		}
-		msg := fmt.Sprintf("[scheduled_task: %s | id:%s | kind:%s | category:%s]\n%s%s", sc.Title, sc.ID, sc.Kind, sc.Category, prompt, extra)
+		msg := fmt.Sprintf("[scheduled_task: %s | id:%s | kind:%s | category:%s]%s\n%s%s", sc.Title, sc.ID, sc.Kind, sc.Category, projPrefix, prompt, extra)
+		// In single-backend mode, never inject into an active foreground workbench/side chat.
+		if s.backendFactory == nil && !s.isMainSession() {
+			if s.data != nil && s.data.Schedules != nil {
+				s.data.Schedules.RecordRunSummary(sc.ID, "skipped", "isolated runtime unavailable while workbench is active", "")
+			}
+			return
+		}
 		b := s.backendForSession(targetSess)
 		if b != nil {
 			go func() {
+				s.waitSessionReady(targetSess)
 				if err := b.Prompt(msg); err != nil {
 					if s.data != nil && s.data.Schedules != nil {
 						s.data.Schedules.RecordRunSummary(sc.ID, "error", "", err.Error())
@@ -963,6 +1397,12 @@ func (s *Shell) autoRecallPrefix(userText string) string {
 			body := strings.TrimPrefix(raw, "[auto_recall]\n")
 			body = strings.TrimSuffix(body, "\n[/auto_recall]\n")
 			body = strings.TrimSpace(body)
+			// Isolate independent workbenches and side chats from unrelated
+			// cross-session verbatim transcript hits so conversations never bleed
+			// between parallel workbenches (LIVE-P1-7).
+			if !s.isMainSession() {
+				body = stripPastTranscriptHits(body)
+			}
 			if body != "" {
 				innerParts = append(innerParts, body)
 				for _, l := range strings.Split(body, "\n") {
@@ -1033,6 +1473,17 @@ func (s *Shell) autoRecallPrefix(userText string) string {
 		return ""
 	}
 	return "[auto_recall]\n" + strings.Join(innerParts, "\n") + "\n[/auto_recall]\n"
+}
+
+// stripPastTranscriptHits removes the cross-session "past_transcript_hits:"
+// section from BuildAutoRecall output so isolated workbenches and side chats
+// never receive verbatim snippets from other concurrent workbenches.
+func stripPastTranscriptHits(body string) string {
+	idx := strings.Index(body, "past_transcript_hits:")
+	if idx < 0 {
+		return body
+	}
+	return strings.TrimSpace(body[:idx])
 }
 
 // maybeAutoDreamAsync checks the main-session watermark (with tail protection)

@@ -123,11 +123,29 @@ type chat struct {
 	blurAt    time.Time
 	sugClosed bool
 	sel       int // picked with the arrow keys; -1 for none
+
+	// throttled live streaming invalidation (Mode 3 workbench)
+	lastStreamInv time.Time
+}
+
+const streamInvalidateInterval = 85 * time.Millisecond
+
+func (s *Shell) nextMsgID() int {
+	s.chat.next++
+	return s.chat.next
+}
+
+func (s *Shell) shouldStreamInvalidate() bool {
+	now := time.Now()
+	if s.chat.lastStreamInv.IsZero() || now.Sub(s.chat.lastStreamInv) >= streamInvalidateInterval {
+		s.chat.lastStreamInv = now
+		return true
+	}
+	return false
 }
 
 func (s *Shell) addMsg(m *message) *message {
-	s.chat.next++
-	m.id = s.chat.next
+	m.id = s.nextMsgID()
 	if m.createdAt.IsZero() {
 		if s.data != nil {
 			m.createdAt = s.data.Now()
@@ -238,6 +256,105 @@ func (s *Shell) consumeSideTaskAnnotationsPrefix() string {
 	return sb.String()
 }
 
+// formatAppShotContextPrefix emits a compact [appshot_context]...[/appshot_context]
+// block carrying foreground window title and Accessibility/URL summary from
+// attached AppShots so both vision models and text-only models (e.g. deepseek-v4-pro)
+// receive complete window context.
+func formatAppShotContextPrefix(imgs []agent.ImageAttachment) string {
+	if len(imgs) == 0 {
+		return ""
+	}
+	var parts []string
+	for i, img := range imgs {
+		app := strings.TrimSpace(img.AppName)
+		win := strings.TrimSpace(img.WindowTitle)
+		ax := strings.TrimSpace(img.AXSummary)
+		if app == "" && win == "" && ax == "" {
+			continue
+		}
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "AppShot #%d", i+1)
+		if app != "" {
+			fmt.Fprintf(&sb, " | app: %s", app)
+		}
+		if win != "" {
+			fmt.Fprintf(&sb, " | window: %s", win)
+		}
+		if ax != "" {
+			sb.WriteString("\n")
+			sb.WriteString(ax)
+		}
+		parts = append(parts, sb.String())
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "[appshot_context]\n" + strings.Join(parts, "\n---\n") + "\n[/appshot_context]\n"
+}
+
+// appendSessionError routes a send/steer/queue error notice to the exact
+// session that originated the request instead of clobbering whichever session
+// happens to be active when the async callback returns (P1-8).
+func (s *Shell) appendSessionError(sessID, errText, retryText, origin string, decQueue, clearRunning bool) {
+	if sessID == "" {
+		sessID = mainSessionID
+	}
+	activeID := s.sess.activeID
+	if activeID == "" {
+		activeID = mainSessionID
+	}
+	if activeID == sessID {
+		if clearRunning {
+			s.chat.running = false
+			s.liteFinishTurn()
+		}
+		if decQueue && s.chat.queuedCount > 0 {
+			s.chat.queuedCount--
+		}
+		m := s.notice(errText, true)
+		if retryText != "" {
+			m.actionL = s.tr("重试", "Retry")
+			m.action = func() {
+				if !s.chat.running {
+					s.send(retryText, origin)
+				}
+			}
+		}
+		return
+	}
+	if s.sess.cache == nil {
+		s.sess.cache = map[string]*cachedChatState{}
+	}
+	st := s.sess.cache[sessID]
+	if st == nil {
+		st = &cachedChatState{}
+		s.sess.cache[sessID] = st
+	}
+	if clearRunning {
+		st.running = false
+	}
+	if decQueue && st.queuedCount > 0 {
+		st.queuedCount--
+	}
+	now := time.Now()
+	if s.data != nil {
+		now = s.data.Now()
+	}
+	st.msgs = append(st.msgs, &message{
+		id:        s.nextMsgID(),
+		role:      roleNotice,
+		text:      errText,
+		isErr:     true,
+		done:      true,
+		createdAt: now,
+	})
+	if rec := s.sessionByID(sessID); rec != nil {
+		rec.Unread = true
+		s.saveSessions()
+	}
+	s.invalidate()
+}
+
 func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	text = strings.TrimSpace(text)
 	imgs := slices.Clone(s.chat.pendingImages)
@@ -260,24 +377,30 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	if annPrefix != "" {
 		fullDisplayText = annPrefix + text
 	}
+	appShotPrefix := formatAppShotContextPrefix(imgs)
 
 	// Queue (Enter) or Steer (⌘Enter) when a turn is already running!
 	if s.chat.running {
 		s.chat.pendingImages = nil
 		activeSessID := s.sess.activeID
+		if activeSessID == "" {
+			activeSessID = mainSessionID
+		}
 		targetBackend := s.backendForSession(activeSessID)
 		s.setChatInput("")
 		s.chat.hasAnswer = false
 		s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true})
 		s.recordSessionActivity(true, fullDisplayText)
+		wireQueued := appShotPrefix + fullDisplayText
 		if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
 			if steer {
 				s.notice(s.tr("已发送插话纠偏指令，将在当前步骤边界生效", "Steering guidance sent — applies at next tool boundary"), false)
 				s.invalidate()
 				go func() {
-					if err := sc.Steer(fullDisplayText, imgs); err != nil {
+					s.waitSessionReady(activeSessID)
+					if err := sc.Steer(wireQueued, imgs); err != nil {
 						s.onMain(func() {
-							s.notice(s.tr("插话失败：", "Steer failed: ")+err.Error(), true)
+							s.appendSessionError(activeSessID, s.tr("插话失败：", "Steer failed: ")+err.Error(), "", "retry", false, false)
 						})
 					}
 				}()
@@ -285,12 +408,10 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 				s.chat.queuedCount++
 				s.invalidate()
 				go func() {
-					if err := sc.FollowUp(fullDisplayText, imgs); err != nil {
+					s.waitSessionReady(activeSessID)
+					if err := sc.FollowUp(wireQueued, imgs); err != nil {
 						s.onMain(func() {
-							if s.chat.queuedCount > 0 {
-								s.chat.queuedCount--
-							}
-							s.notice(s.tr("排队发送失败：", "Queue failed: ")+err.Error(), true)
+							s.appendSessionError(activeSessID, s.tr("排队发送失败：", "Queue failed: ")+err.Error(), "", "retry", true, false)
 						})
 					}
 				}()
@@ -301,12 +422,10 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		s.chat.queuedCount++
 		s.invalidate()
 		go func() {
-			if err := targetBackend.Prompt(fullDisplayText); err != nil {
+			s.waitSessionReady(activeSessID)
+			if err := targetBackend.Prompt(wireQueued); err != nil {
 				s.onMain(func() {
-					if s.chat.queuedCount > 0 {
-						s.chat.queuedCount--
-					}
-					s.notice(s.tr("排队发送失败：", "Queue failed: ")+err.Error(), true)
+					s.appendSessionError(activeSessID, s.tr("排队发送失败：", "Queue failed: ")+err.Error(), "", "retry", true, false)
 				})
 			}
 		}()
@@ -361,9 +480,16 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	s.invalidate()
 	activeSessID := s.sess.activeID
+	if activeSessID == "" {
+		activeSessID = mainSessionID
+	}
 	targetBackend := s.backendForSession(activeSessID)
-	wirePayload := ctx + langPrefix + scopePrefix + autoRecall + fullDisplayText
+	wirePayload := ctx + langPrefix + scopePrefix + autoRecall + appShotPrefix + fullDisplayText
 	go func() {
+		// Wait for any cold SwitchSession/NewSessionFile to finish before sending Prompt.
+		s.waitSessionReady(activeSessID)
+		mu := s.sessionLock(activeSessID)
+		mu.Lock()
 		var err error
 		if len(imgs) > 0 {
 			if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
@@ -374,13 +500,14 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		} else {
 			err = targetBackend.Prompt(wirePayload)
 		}
+		mu.Unlock()
 		if err != nil {
 			retryText := fullDisplayText
 			s.onMain(func() {
-				if s.sess.activeID == activeSessID {
-					s.chat.running = false
-					s.liteFinishTurn()
-					if isCompactionBusyErr(err) {
+				if isCompactionBusyErr(err) {
+					if s.sess.activeID == activeSessID || (s.sess.activeID == "" && activeSessID == mainSessionID) {
+						s.chat.running = false
+						s.liteFinishTurn()
 						// Roll back the optimistic user bubble so auto-flush doesn't duplicate it.
 						for i := len(s.chat.msgs) - 1; i >= 0; i-- {
 							if s.chat.msgs[i].id == userMsg.id {
@@ -388,19 +515,37 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 								break
 							}
 						}
-						s.sess.compacting = true
-						s.enqueueCompactionPrompt(activeSessID, retryText, origin)
-						return
-					}
-					m := s.notice(s.tr("发送失败：", "Couldn't send: ")+err.Error(), true)
-					m.actionL = s.tr("重试", "Retry")
-					m.action = func() {
-						if !s.chat.running {
-							s.send(retryText, "retry")
+					} else if st := s.sess.cache[activeSessID]; st != nil {
+						st.running = false
+						for i := len(st.msgs) - 1; i >= 0; i-- {
+							if st.msgs[i].id == userMsg.id {
+								st.msgs = append(st.msgs[:i], st.msgs[i+1:]...)
+								break
+							}
 						}
 					}
+					s.sess.compacting = true
+					s.enqueueCompactionPrompt(activeSessID, retryText, origin)
+					return
 				}
+				s.appendSessionError(activeSessID, s.tr("发送失败：", "Couldn't send: ")+err.Error(), retryText, "retry", false, true)
 			})
+			return
+		}
+		// Immediately backfill the real-time user entryID once preflight accepted it.
+		if sc, ok := targetBackend.(agent.SessionController); ok && sc != nil {
+			sm := sc.SessionMessages()
+			for i := len(sm) - 1; i >= 0; i-- {
+				if sm[i].Role == "user" && strings.TrimSpace(sm[i].EntryID) != "" {
+					eid := strings.TrimSpace(sm[i].EntryID)
+					s.onMain(func() {
+						if userMsg.entryID == "" {
+							userMsg.entryID = eid
+						}
+					})
+					break
+				}
+			}
 		}
 	}()
 }
@@ -474,7 +619,10 @@ func (s *Shell) applyEvent(e agent.Event) {
 			// invalidations on every single reasoning delta in IM/Lite modes.
 			return
 		}
-		s.appendThinkStep(e.Text)
+		added := s.appendThinkStep(e.Text)
+		if !added && !s.shouldStreamInvalidate() {
+			return
+		}
 	case agent.TextDelta:
 		if s.isWorkbenchSessionActive() {
 			s.finishOpenThinkSteps()
@@ -500,9 +648,15 @@ func (s *Shell) applyEvent(e agent.Event) {
 		last.text += e.Text
 		toolCleared := c.tool != ""
 		c.tool = ""
-		// Replies pop in as complete bubbles on completion (no mid-stream text
-		// reflow), so only invalidate on the first token or status transition.
-		if !created && !toolCleared {
+		if created || toolCleared {
+			s.chat.lastStreamInv = time.Now()
+		} else if s.isWorkbenchSessionActive() || s.IsConsoleVisible() {
+			// Throttled real-time streaming refresh (~85ms) so Workbench shows
+			// live typing and reasoning progress instead of freezing until TurnDone.
+			if !s.shouldStreamInvalidate() {
+				return
+			}
+		} else {
 			return
 		}
 	case agent.ToolStart:
@@ -573,11 +727,8 @@ func (s *Shell) applyEvent(e agent.Event) {
 		wasBGWakeup := s.bgWakeupTurn
 		s.bgWakeupTurn = false
 		c.running, c.tool = false, ""
-		if e.Aborted {
-			c.queuedCount = 0
-		} else if c.queuedCount > 0 {
-			c.queuedCount--
-		}
+		// pi-go drains all queued follow-ups before emitting EventAgentSettled -> TurnDone.
+		c.queuedCount = 0
 		if c.status == agent.Busy {
 			c.status = agent.Ready
 		}
@@ -589,10 +740,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if !s.turnStart.IsZero() {
 			turnElapsed = time.Since(s.turnStart)
 		}
-		activeModel := ""
-		if s.settings != nil {
-			activeModel = s.settings.get().Model
-		}
+		activeModel, _ := s.EffectiveSessionModelThinking(s.sess.activeID)
 		for _, m := range c.msgs {
 			if m.role == roleAgent {
 				if !m.done {
@@ -634,26 +782,31 @@ func (s *Shell) applyEvent(e agent.Event) {
 				s.recordSessionActivity(false, last.text)
 			}
 		}
+		s.syncUserEntryIDs(s.sess.activeID, c.msgs)
 		if e.Aborted {
 			s.notice(s.tr("已停止。", "Stopped."), false)
 		} else if wasBGWakeup && !s.panelShowing() && !s.liteVisible() {
 			switch tier {
 			case DeliveryBubble:
-				var lastID int
-				if last := s.lastCompletedAgentMsg(turnID); last != nil {
-					lastID = last.id
+				if s.IsConsoleVisible() {
+					s.consoleToast(s.tr("后台任务已完成，可在任务页查看结果", "Background task finished"))
+				} else {
+					var lastID int
+					if last := s.lastCompletedAgentMsg(turnID); last != nil {
+						lastID = last.id
+					}
+					// Proactively pop in Lite mode + send privacy-safe linked OS notification
+					// (clicking jumps straight to Chat mode + Background Tasks card).
+					s.surfaceHITL(hitlNotice{
+						ID:         "bg-done-" + fmt.Sprint(time.Now().Unix()),
+						Title:      s.tr("后台任务已完成", "Agent Lite · Background Ready"),
+						Body:       s.tr("点击在 Chat 模式查看结果卡片", "A background task finished. Click to view in Chat mode."),
+						Group:      "hitl-bg",
+						MsgID:      lastID,
+						TargetCard: "builtin:tasks",
+						PopLite:    true,
+					})
 				}
-				// Proactively pop in Lite mode + send privacy-safe linked OS notification
-				// (clicking jumps straight to Chat mode + Background Tasks card).
-				s.surfaceHITL(hitlNotice{
-					ID:         "bg-done-" + fmt.Sprint(time.Now().Unix()),
-					Title:      s.tr("后台任务已完成", "Agent Lite · Background Ready"),
-					Body:       s.tr("点击在 Chat 模式查看结果卡片", "A background task finished. Click to view in Chat mode."),
-					Group:      "hitl-bg",
-					MsgID:      lastID,
-					TargetCard: "builtin:tasks",
-					PopLite:    true,
-				})
 			case DeliveryAmbient:
 				s.pulseUntil = time.Now().Add(2 * time.Second)
 				s.pulseRun++
@@ -1232,33 +1385,85 @@ func (s *Shell) newChat() {
 }
 
 func (s *Shell) stop() {
-	go s.backend.Abort()
+	b := s.backendForSession(s.sess.activeID)
+	if b != nil {
+		go b.Abort()
+	}
 }
 
 // ---------- confirm ----------
 
-// confirm shows a confirm card and blocks the calling goroutine until the
-// user answers or ctx ends (called from MCP handlers and runtime HITL gates).
+// confirm shows a confirm card in the active session and blocks the calling
+// goroutine until the user answers or ctx ends.
 func (s *Shell) confirm(ctx context.Context, req mcpserver.ConfirmRequest) bool {
+	return s.confirmForSession(ctx, s.sess.activeID, req)
+}
+
+// confirmForSession routes a confirm card to sessionID (writing into
+// s.sess.cache[sessionID].msgs when sessionID is not the currently viewed
+// session so background approvals never hijack another foreground workbench)
+// and blocks until answered or ctx ends.
+func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcpserver.ConfirmRequest) bool {
 	cc := &confirmCard{req: req, answer: make(chan bool, 1)}
 	s.onMain(func() {
-		cc.hook = s.traceHook("before_tool · confirm_gate", stWait, fmt.Sprintf("{\n  \"title\": %q,\n  \"items\": %d\n}", req.Title, len(req.Items)))
-		msg := s.addMsg(&message{role: roleCard, confirm: cc, done: true})
-		// Human-in-the-Loop: proactively pop up in Lite mode (unless already in
-		// Chat Panel) AND fire a linked macOS system notification that jumps
-		// directly into Chat mode on click.
+		activeID := s.sess.activeID
+		if activeID == "" {
+			activeID = mainSessionID
+		}
+		targetID := strings.TrimSpace(sessionID)
+		if targetID == "" {
+			targetID = activeID
+		}
+		cc.hook = s.traceHook("before_tool · confirm_gate", stWait, fmt.Sprintf("{\n  \"session\": %q,\n  \"title\": %q,\n  \"items\": %d\n}", targetID, req.Title, len(req.Items)))
+
+		var msg *message
+		if targetID == activeID {
+			msg = s.addMsg(&message{role: roleCard, confirm: cc, done: true})
+		} else {
+			if s.sess.cache == nil {
+				s.sess.cache = map[string]*cachedChatState{}
+			}
+			st := s.sess.cache[targetID]
+			if st == nil {
+				st = &cachedChatState{}
+				s.sess.cache[targetID] = st
+			}
+			now := time.Now()
+			if s.data != nil {
+				now = s.data.Now()
+			}
+			msg = &message{id: s.nextMsgID(), role: roleCard, confirm: cc, done: true, createdAt: now}
+			st.msgs = append(st.msgs, msg)
+			sessTitle := targetID
+			if rec := s.sessionByID(targetID); rec != nil {
+				rec.Unread = true
+				if strings.TrimSpace(rec.Title) != "" {
+					sessTitle = rec.Title
+				}
+				s.saveSessions()
+			}
+			if s.IsConsoleVisible() {
+				s.consoleToast(fmt.Sprintf(s.tr("会话「%s」等待权限确认，请在「需要我」查看", "Session %q awaits permission approval in My Attention"), sessTitle))
+			}
+			s.invalidate()
+		}
+
 		body := strings.Join(req.Items, " · ")
 		if body == "" {
-			body = s.tr("点击前往 Chat 模式确认或拒绝该操作", "Click to approve or reject in Chat mode")
+			body = strings.TrimSpace(req.Detail)
+		}
+		if body == "" {
+			body = s.tr("点击前往确认或拒绝该操作", "Click to approve or reject this action")
 		}
 		s.surfaceHITL(hitlNotice{
-			ID:       fmt.Sprintf("confirm-%d", msg.id),
-			Title:    s.tr("需要你的授权确认", "Confirmation Needed"),
-			Subtitle: req.Title,
-			Body:     body,
-			Group:    "hitl-confirm",
-			MsgID:    msg.id,
-			PopLite:  true,
+			ID:        fmt.Sprintf("confirm-%d", msg.id),
+			Title:     s.tr("需要你的授权确认", "Confirmation Needed"),
+			Subtitle:  req.Title,
+			Body:      body,
+			Group:     "hitl-confirm",
+			MsgID:     msg.id,
+			SessionID: targetID,
+			PopLite:   true,
 		})
 	})
 	select {
@@ -1305,15 +1510,16 @@ func (s *Shell) showCard(c card.Card) {
 		_, _ = s.data.Artifacts.RecordCard(cc, s.sess.activeID, projID)
 	}
 	// Every Artifact card (CanPin() == true; excludes Undo-only acks and confirm/setup)
-	// pops out onto the desktop by default, leaving a compact Artifact stub in Chat
-	// so the conversation stream stays spacious and uncramped.
+	// pops out onto the desktop in Mode 1/2, leaving a compact Artifact stub in Chat.
+	// In Mode 3 Console, NEVER pop floating desktop windows or Mode 1 Lite overlays
+	// over the Console — keep the card cleanly inline inside the Console stream.
 	var pinned *fragment
-	if cc.CanPin() && (s.panel != nil || s.autoPopUI) {
+	if cc.CanPin() && !s.IsConsoleVisible() && (s.panel != nil || s.autoPopUI) {
 		pinned = s.pinCard(&cc)
 	}
-	// If an interactive decision card arrives while neither Chat nor Lite is open,
+	// If an interactive decision card arrives while neither Chat, Lite, nor Console is open,
 	// surface it proactively in Lite mode + send a linked notification jumping to Chat + card.
-	if cc.CanPin() && len(cc.Actions) > 0 && !s.panelShowing() && !s.liteVisible() {
+	if cc.CanPin() && len(cc.Actions) > 0 && !s.panelShowing() && !s.liteVisible() && !s.IsConsoleVisible() {
 		target := ""
 		if pinned != nil {
 			target = pinned.id

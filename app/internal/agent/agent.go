@@ -206,9 +206,12 @@ type SessionTreeController interface {
 
 // ImageAttachment is a base64-encoded image attached to a prompt, steer, or follow-up.
 type ImageAttachment struct {
-	Data     string // base64-encoded image bytes
-	MimeType string // e.g. "image/png", "image/jpeg"
-	Label    string // optional filename or "AppShot"
+	Data        string // base64-encoded image bytes
+	MimeType    string // e.g. "image/png", "image/jpeg"
+	Label       string // optional filename or "AppShot"
+	AppName     string // optional foreground app name (from AppShot)
+	WindowTitle string // optional foreground window title (from AppShot)
+	AXSummary   string // optional Accessibility/URL text summary (also serves text-only models)
 }
 
 // SteeringController is optionally implemented by a Backend that supports

@@ -320,9 +320,17 @@ func start() error {
 				if sBGDir == "" {
 					sBGDir = filepath.Join(sDir, "bg_artifacts")
 				}
+				sessCwd := cwdDir
+				sessModel, sessThinking := model, thinking
+				if sh != nil {
+					if d := sh.ActiveWorkDirForSession(sessID); d != "" {
+						sessCwd = d
+					}
+					sessModel, sessThinking = sh.EffectiveSessionModelThinking(sessID)
+				}
 				spg := pigo.New(pigo.Config{
-					AgentDir: agentDir, Cwd: cwdDir, SessionDir: sDir,
-					Provider: "deepseek", Model: model, Thinking: thinking,
+					AgentDir: agentDir, Cwd: sessCwd, SessionDir: sDir,
+					Provider: "deepseek", Model: sessModel, Thinking: sessThinking,
 					Env:                   map[string]string{"DEEPSEEK_API_KEY": getAPIKey()},
 					LiteServer:            mcp.CoreMCP(),
 					StudioServer:          mcp.StudioMCP(),
@@ -343,6 +351,11 @@ func start() error {
 				return spg, nil
 			}
 			mcp.SetBGTaskLookup(func(taskID string) (string, bool) {
+				if sh != nil {
+					if p, ok := sh.LookupBGTaskOutput(taskID); ok {
+						return p, true
+					}
+				}
 				for _, t := range pg.BGTasks() {
 					if t.ID == taskID && strings.TrimSpace(t.OutputFile) != "" {
 						return t.OutputFile, true
@@ -391,6 +404,7 @@ func start() error {
 					go managed.Restart()
 				}
 			}
+			sh.UpdateAllBackendsEnv("DEEPSEEK_API_KEY", k)
 			return nil
 		},
 		OnInstall: onInstall,
@@ -418,6 +432,7 @@ func start() error {
 		sh.ReloadPlugins()
 	})
 	mcp.SetIdeasScanner(sh.RunIdeasScanNow)
+	mcp.SetScheduleTrigger(sh.TriggerSchedule)
 	mcp.SetConnectorStore(sh.ConnectorStore())
 	mcp.SetArtifactCardOpener(sh.ReopenArtifactCard)
 	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)
@@ -463,7 +478,7 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 		return false, ""
 	}
 	if dec.Ask && sh != nil {
-		return sh.ConfirmSandboxTool(mode, toolName, dec)
+		return sh.ConfirmSandboxToolForSession(sessionID, mode, toolName, input, dec)
 	}
 	return false, ""
 }

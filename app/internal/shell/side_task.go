@@ -53,10 +53,16 @@ func (s *Shell) sideTasksForParent(parentID string) []SessionRecord {
 }
 
 // StartSideTask creates a 1-level-deep child Side Task forked from parentID's
-// full history (preserving byte-identical JSONL prefix for KV-Cache hits),
+// current leaf history (preserving byte-identical JSONL prefix for KV-Cache hits),
 // spawns its own concurrent backend runtime, and opens the right-hand Side Task
 // Split Pane inside Console.
 func (s *Shell) StartSideTask(parentID, title string) (*SessionRecord, error) {
+	return s.StartSideTaskFromEntry(parentID, title, "")
+}
+
+// StartSideTaskFromEntry creates a 1-level-deep child Side Task forked from
+// fromEntryID (or the parent's current leaf when fromEntryID == "").
+func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*SessionRecord, error) {
 	s.ensureConsoleState()
 	if strings.TrimSpace(parentID) == "" {
 		parentID = s.sess.activeID
@@ -87,32 +93,35 @@ func (s *Shell) StartSideTask(parentID, title string) (*SessionRecord, error) {
 		childID = fmt.Sprintf("stask-%d-%d", now.UnixNano(), n)
 	}
 
-	// Non-destructively fork parent's JSONL at current leaf so the child
-	// inherits byte-identical history (KV-Cache prefix sharing) without mutating
-	// the parent runtime.
+	fromEntryID = strings.TrimSpace(fromEntryID)
+	// Non-destructively fork parent's JSONL at fromEntryID (or current leaf) so
+	// the child inherits byte-identical history (KV-Cache prefix sharing) without
+	// mutating the parent runtime.
 	var childPath string
 	parentBackend := s.backendForSession(parentID)
 	if tree, ok := parentBackend.(agent.SessionTreeController); ok && tree != nil {
-		if p, err := tree.ForkSessionAt("", title); err == nil && strings.TrimSpace(p) != "" {
+		if p, err := tree.ForkSessionAt(fromEntryID, title); err == nil && strings.TrimSpace(p) != "" {
 			childPath = p
 		}
 	}
 
 	child := SessionRecord{
-		ID:              childID,
-		Kind:            "side",
-		Title:           title,
-		Project:         parent.Project,
-		MountedProjects: slices.Clone(normalizedMounts(parent)),
-		SessionFile:     childPath,
-		ParentID:        parentID,
-		RelationKind:    "side_task",
-		ForkedFromTitle: parent.Title,
-		Model:           parent.Model,
-		Thinking:        parent.Thinking,
-		PermissionMode:  parent.PermissionMode,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                childID,
+		Kind:              "side",
+		Title:             title,
+		Project:           parent.Project,
+		MountedProjects:   slices.Clone(normalizedMounts(parent)),
+		SessionFile:       childPath,
+		ParentID:          parentID,
+		RelationKind:      "side_task",
+		ForkedFromEntryID: fromEntryID,
+		ForkedFromTitle:   parent.Title,
+		WorkDir:           parent.WorkDir,
+		Model:             parent.Model,
+		Thinking:          parent.Thinking,
+		PermissionMode:    parent.PermissionMode,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	if s.mem != nil {
 		_, _ = s.mem.SessionDir(childID)
@@ -128,17 +137,22 @@ func (s *Shell) StartSideTask(parentID, title string) (*SessionRecord, error) {
 	if childPath != "" {
 		if sc, ok := childBackend.(agent.SessionController); ok && sc != nil {
 			_, _ = sc.SwitchSession(childPath)
+			s.markSessionBackendBound(childID, childPath)
 		}
 	} else if sc, ok := childBackend.(agent.SessionController); ok && sc != nil && s.backendFactory != nil {
 		if f, err := sc.NewSessionFile(title); err == nil && f != "" {
+			s.markSessionBackendBound(childID, f)
 			if rec := s.sessionByID(childID); rec != nil {
 				rec.SessionFile = f
 				child.SessionFile = f
 			}
 		}
 	}
-	if childBackend != nil && (child.Model != "" || child.Thinking != "") {
-		_ = childBackend.SetModel(child.Model, child.Thinking)
+	if childBackend != nil {
+		effModel, effThinking := s.EffectiveSessionModelThinking(childID)
+		if effModel != "" || effThinking != "" {
+			_ = childBackend.SetModel(effModel, effThinking)
+		}
 	}
 
 	s.console.sideTaskPaneOpen = true
@@ -177,9 +191,8 @@ func (s *Shell) SendSideTaskPrompt(sideID, text string) {
 	if s.data != nil {
 		now = s.data.Now()
 	}
-	nextID := len(st.msgs) + 1
 	st.msgs = append(st.msgs, &message{
-		id:        nextID,
+		id:        s.nextMsgID(),
 		role:      roleUser,
 		text:      text,
 		done:      true,
@@ -211,12 +224,13 @@ func (s *Shell) SendSideTaskPrompt(sideID, text string) {
 		return
 	}
 	go func() {
+		s.waitSessionReady(sideID)
 		if err := targetBackend.Prompt(wire); err != nil {
 			s.onMain(func() {
 				if cst := s.sess.cache[sideID]; cst != nil {
 					cst.running = false
 					cst.msgs = append(cst.msgs, &message{
-						id:        len(cst.msgs) + 1,
+						id:        s.nextMsgID(),
 						role:      roleNotice,
 						text:      s.tr("侧边任务发送失败：", "Side task send failed: ") + err.Error(),
 						isErr:     true,
@@ -291,12 +305,143 @@ func (s *Shell) QuoteSideTaskToParent(sideID, excerpt string) {
 }
 
 // PromoteSideTaskToSession converts a child Side Task into a top-level
-// Workbench session in the left sidebar and switches straight to it.
+// Workbench session in the left sidebar, preserving both inherited parent
+// history and all Side Task Q&A turns with unique non-zero IDs, and switches
+// straight to it.
 func (s *Shell) PromoteSideTaskToSession(sideID string) {
 	rec := s.sessionByID(sideID)
 	if rec == nil {
 		return
 	}
+	parentID := rec.ParentID
+	forkedFromEntry := strings.TrimSpace(rec.ForkedFromEntryID)
+
+	if s.sess.cache == nil {
+		s.sess.cache = map[string]*cachedChatState{}
+	}
+	childSt := s.sess.cache[sideID]
+	if childSt == nil {
+		childSt = &cachedChatState{}
+		s.sess.cache[sideID] = childSt
+	}
+	existingChildMsgs := slices.Clone(childSt.msgs)
+
+	// 1. Try reconstructing the authoritative full transcript (inherited parent
+	//    turns + completed side-task turns) from the child backend's JSONL.
+	var merged []*message
+	childBackend := s.backendForSession(sideID)
+	if sc, ok := childBackend.(agent.SessionController); ok && sc != nil {
+		if sm := sc.SessionMessages(); len(sm) > 0 {
+			for _, m := range s.sessionMessagesToMsgs(sm) {
+				m.id = s.nextMsgID()
+				merged = append(merged, m)
+			}
+		}
+	}
+
+	// 2. If the backend didn't return hydrated parent+child messages (e.g. cold/mock
+	//    or un-flushed turns), clone inherited parent messages up to forkedFromEntry.
+	if len(merged) == 0 && parentID != "" {
+		var parentMsgs []*message
+		activeID := s.sess.activeID
+		if activeID == "" {
+			activeID = mainSessionID
+		}
+		if parentID == activeID {
+			parentMsgs = s.chat.msgs
+		} else if pst := s.sess.cache[parentID]; pst != nil {
+			parentMsgs = pst.msgs
+		}
+		for _, pm := range parentMsgs {
+			if pm == nil {
+				continue
+			}
+			cp := *pm
+			cp.id = s.nextMsgID()
+			if len(pm.steps) > 0 {
+				cp.steps = slices.Clone(pm.steps)
+			}
+			if len(pm.ctx) > 0 {
+				cp.ctx = slices.Clone(pm.ctx)
+			}
+			if len(pm.hooks) > 0 {
+				cp.hooks = slices.Clone(pm.hooks)
+			}
+			merged = append(merged, &cp)
+			if forkedFromEntry != "" && pm.entryID == forkedFromEntry {
+				break
+			}
+		}
+	}
+
+	// 3. Ensure every child Side Task Q&A message (including in-flight or newly
+	//    completed turns not yet reflected in SessionMessages) is preserved with
+	//    unique non-zero IDs.
+	for _, cm := range existingChildMsgs {
+		if cm == nil {
+			continue
+		}
+		alreadyPresent := false
+		for _, mm := range merged {
+			if mm == nil || mm.role != cm.role {
+				continue
+			}
+			if cm.entryID != "" && mm.entryID == cm.entryID {
+				alreadyPresent = true
+				break
+			}
+			if (cm.role == roleUser || cm.role == roleAgent) &&
+				strings.TrimSpace(mm.text) != "" &&
+				strings.TrimSpace(mm.text) == strings.TrimSpace(cm.text) {
+				alreadyPresent = true
+				break
+			}
+		}
+		if alreadyPresent {
+			continue
+		}
+		cp := *cm
+		cp.id = s.nextMsgID()
+		if len(cm.steps) > 0 {
+			cp.steps = slices.Clone(cm.steps)
+		}
+		if len(cm.hooks) > 0 {
+			cp.hooks = slices.Clone(cm.hooks)
+		}
+		merged = append(merged, &cp)
+	}
+
+	childSt.msgs = merged
+	childSt.scopeSent = len(merged) > 0 || childSt.scopeSent
+
+	// Recompute persisted MsgCount and Preview from merged history.
+	msgCount := 0
+	preview := ""
+	for _, m := range merged {
+		if m == nil {
+			continue
+		}
+		if m.role == roleUser || (m.role == roleAgent && !m.provisional) {
+			msgCount++
+			if clean := strings.TrimSpace(strings.ReplaceAll(m.text, "\n", " ")); clean != "" {
+				if r := []rune(clean); len(r) > 68 {
+					clean = string(r[:68]) + "…"
+				}
+				preview = clean
+			}
+		}
+	}
+	if msgCount > 0 {
+		rec.MsgCount = msgCount
+	}
+	if preview != "" {
+		rec.Preview = preview
+	}
+
+	// Mark the child backend bound before switchSession so switchSession never
+	// calls SwitchSession/NewSessionFile and aborts or wipes the promoted thread.
+	s.markSessionBackendBound(sideID, rec.SessionFile)
+
 	rec.ParentID = ""
 	rec.RelationKind = ""
 	rec.Kind = "workbench"
@@ -387,14 +532,34 @@ func (s *Shell) captureAppShotAsync() {
 				lbl = "AppShot · " + strings.TrimSpace(shot.AppName)
 			}
 			s.chat.pendingImages = append(s.chat.pendingImages, agent.ImageAttachment{
-				Data:     base64.StdEncoding.EncodeToString(shot.ImagePNG),
-				MimeType: "image/png",
-				Label:    lbl,
+				Data:        base64.StdEncoding.EncodeToString(shot.ImagePNG),
+				MimeType:    "image/png",
+				Label:       lbl,
+				AppName:     strings.TrimSpace(shot.AppName),
+				WindowTitle: strings.TrimSpace(shot.WindowTitle),
+				AXSummary:   strings.TrimSpace(shot.AXSummary),
 			})
-			s.notifyAppShotToast(fmt.Sprintf(s.tr("已附加 %s", "Attached %s"), lbl))
+			effModel, _ := s.EffectiveSessionModelThinking(s.sess.activeID)
+			if !modelSupportsImages(effModel) {
+				s.notifyAppShotToast(fmt.Sprintf(
+					s.tr("已附加 %s（当前模型 %s 为纯文本模式，已保留窗口标题与文本摘要）", "Attached %s (%s is text-only; window title & AX summary preserved)"),
+					lbl, effModel,
+				))
+			} else {
+				s.notifyAppShotToast(fmt.Sprintf(s.tr("已附加 %s", "Attached %s"), lbl))
+			}
 			s.invalidate()
 		})
 	}()
+}
+
+// modelSupportsImages reports whether model accepts multimodal image inputs.
+func modelSupportsImages(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return true
+	}
+	return m == "deepseek-v4-flash" || m == "deepseek-flash" || strings.Contains(m, "vision") || strings.Contains(m, "flash")
 }
 
 // pendingImagesStrip renders compact Quiet M3E pills for s.chat.pendingImages

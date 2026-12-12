@@ -23,6 +23,12 @@ func (s *Server) SetProjectMounter(fn func(action, projectID string) ([]string, 
 	s.projectMounter = fn
 }
 
+// SetScheduleTrigger registers the callback invoked when schedule_manage(action="run_now")
+// triggers a scheduled task so it actually executes via the host runtime.
+func (s *Server) SetScheduleTrigger(fn func(apps.ScheduledTask)) {
+	s.onScheduleTrigger = fn
+}
+
 func (s *Server) addWikiAndScheduleTools() {
 	// 1. session_search (SQLite FTS5 verbatim search with side-chat provenance tags)
 	sessionSearchHandler := func(ctx context.Context, in struct {
@@ -218,6 +224,9 @@ func (s *Server) addWikiAndScheduleTools() {
 			sc, err := s.Data.Schedules.TriggerNow(in.ID)
 			if err != nil {
 				return fail("%v", err)
+			}
+			if s.onScheduleTrigger != nil {
+				s.onScheduleTrigger(sc)
 			}
 			return textResult(fmt.Sprintf("Triggered schedule %s (%s).", sc.ID, sc.Title), sc)
 

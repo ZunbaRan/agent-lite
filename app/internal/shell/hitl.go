@@ -24,6 +24,7 @@ type hitlNotice struct {
 	Body        string // concise summary
 	Group       string // optional notification group
 	MsgID       int    // optional chat message ID (ensures Lite displays it when popping up)
+	SessionID   string // optional target session ID (for routing inside Console / multi-session)
 	TargetCard  string // optional fragment ID to open alongside Chat on notification click
 	SidecarKind string // optional Card 3 sidecar kind (e.g. "inbox_item")
 	SidecarID   string // optional Card 3 sidecar item ID
@@ -41,10 +42,15 @@ func (s *Shell) surfaceHITL(ev hitlNotice) {
 	s.pulseRun++
 
 	if ev.PopLite {
-		if s.panelShowing() {
+		switch {
+		case s.IsConsoleVisible():
+			// Mode 3 Console is visible: NEVER pop Mode 1 Lite floating window over it!
+			// Stay inside Console; inline card and Attention badge surface the action.
+			s.invalidate()
+		case s.panelShowing():
 			// User is already in full Chat mode: keep them there and focus gently.
 			s.showPanel("hitl")
-		} else {
+		default:
 			s.showLiteForHITL(ev.MsgID, "hitl")
 		}
 	}
@@ -119,6 +125,27 @@ func (s *Shell) sendLinkedNotification(ev hitlNotice) {
 func (s *Shell) jumpFromNotification(ev hitlNotice) {
 	if s.panel != nil {
 		macos.ActivateApp()
+	}
+	// If Mode 3 Console is active (or configured as default mode), stay inside
+	// Console instead of forcing Mode 2 Panel.
+	if s.IsConsoleVisible() || (s.settings != nil && s.settings.get().Mode == ModeConsole) {
+		s.ShowConsole("notification")
+		switch {
+		case ev.SessionID != "" && ev.SessionID != s.sess.activeID && ev.Group == "hitl-confirm":
+			s.switchSession(ev.SessionID)
+			s.consoleSwitchView(cViewChat)
+		case ev.Group == "hitl-confirm":
+			s.consoleSwitchView(cViewChat)
+		case ev.TargetCard == "builtin:tasks":
+			s.consoleSwitchView(cViewTasks)
+		case ev.TargetCard == "builtin:inbox":
+			s.consoleSwitchView(cViewInbox)
+		case ev.SessionID != "" && ev.SessionID != s.sess.activeID:
+			s.switchSession(ev.SessionID)
+			s.consoleSwitchView(cViewChat)
+		}
+		s.invalidate()
+		return
 	}
 	if s.liteVisible() {
 		s.liteToPanel()

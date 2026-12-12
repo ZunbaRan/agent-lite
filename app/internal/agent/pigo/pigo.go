@@ -532,6 +532,13 @@ func (b *Backend) Restart() error { return b.inner.Restart() }
 // Runtime returns the active pi-go SessionRuntime for inspection (e.g. MCP/Skill managers).
 func (b *Backend) Runtime() *runtime.SessionRuntime { return b.inner.Runtime() }
 
+// Cwd returns the working directory configured for this backend.
+func (b *Backend) Cwd() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg.Cwd
+}
+
 // SessionStats reports aggregate token and prompt-cache usage for the active
 // session, plus the true active context window size (ContextTokens) from the
 // latest assistant turn in the active post-compaction context.
@@ -1231,6 +1238,7 @@ func stripInternalDirectives(txt string) string {
 		txt = stripPaired(txt, "[active_events_l0]", "[/active_events_l0]")
 		txt = stripPaired(txt, "[session_context]", "[/session_context]")
 		txt = stripPaired(txt, "[auto_recall]", "[/auto_recall]")
+		txt = stripPaired(txt, "[appshot_context]", "[/appshot_context]")
 		txt = stripPaired(txt, "[contextual_greeting_context]", "[/contextual_greeting_context]")
 		txt = stripPaired(txt, "[proactive_hook", "[/proactive_hook]")
 		lines := strings.Split(txt, "\n")
@@ -1255,6 +1263,11 @@ func stripInternalDirectives(txt string) string {
 		strings.HasPrefix(txt, "[Background Task") ||
 		strings.HasPrefix(txt, "[context]") {
 		return ""
+	}
+	if idx := strings.Index(txt, "\n\n[side_task_scope:"); idx >= 0 {
+		txt = strings.TrimSpace(txt[:idx])
+	} else if idx := strings.Index(txt, "[side_task_scope:"); idx >= 0 {
+		txt = strings.TrimSpace(txt[:idx])
 	}
 	return txt
 }

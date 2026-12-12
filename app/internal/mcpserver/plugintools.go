@@ -23,10 +23,14 @@ type pluginTemplatesIn struct {
 }
 
 type pluginRecordsIn struct {
-	Action     string         `json:"action" jsonschema:"list|create|update|delete"`
-	Collection string         `json:"collection" jsonschema:"collection name"`
+	Action     string         `json:"action" jsonschema:"list|query|search|create|update|delete"`
+	Collection string         `json:"collection" jsonschema:"collection"`
 	ID         string         `json:"id,omitempty" jsonschema:"record ID"`
-	Data       map[string]any `json:"data,omitempty" jsonschema:"field values"`
+	Data       map[string]any `json:"data,omitempty" jsonschema:"fields"`
+	Query      string         `json:"query,omitempty" jsonschema:"FTS5 search"`
+	Filter     map[string]any `json:"filter,omitempty" jsonschema:"field filters"`
+	Limit      int            `json:"limit,omitempty" jsonschema:"max rows"`
+	Offset     int            `json:"offset,omitempty" jsonschema:"skip rows"`
 }
 
 type pluginUninstallIn struct {
@@ -265,7 +269,7 @@ func (s *Server) addPluginTools() {
 			})
 		})
 
-	add(s, "plugin_records", "List, create, update, or delete records in an L2 plugin's collection. Delete asks the user to confirm.",
+	add(s, "plugin_records", "List, query/search, create, update, or delete L2 plugin records. Delete asks to confirm.",
 		func(ctx context.Context, in pluginRecordsIn) (*Result, any, error) {
 			if s.pb == nil {
 				return fail("L2 storage runtime is not configured")
@@ -281,6 +285,18 @@ func (s *Server) addPluginTools() {
 				}
 				b, _ := json.Marshal(recs)
 				return textResult(fmt.Sprintf("%d records in %s: %s", len(recs), in.Collection, string(b)), map[string]any{"records": recs})
+			case "query", "search":
+				recs, err := s.pb.Query(ctx, in.Collection, pbhost.QueryOpts{
+					Search: in.Query,
+					Filter: in.Filter,
+					Limit:  in.Limit,
+					Offset: in.Offset,
+				})
+				if err != nil {
+					return fail("%v", err)
+				}
+				b, _ := json.Marshal(recs)
+				return textResult(fmt.Sprintf("%d matching records in %s: %s", len(recs), in.Collection, string(b)), map[string]any{"records": recs})
 			case "create":
 				rec, err := s.pb.Create(ctx, in.Collection, in.Data)
 				if err != nil {
@@ -312,7 +328,7 @@ func (s *Server) addPluginTools() {
 				}
 				return textResult(fmt.Sprintf("deleted record %s from %s", in.ID, in.Collection), nil)
 			default:
-				return fail("action must be list|create|update|delete, got %q", in.Action)
+				return fail("action must be list|query|search|create|update|delete, got %q", in.Action)
 			}
 		})
 }

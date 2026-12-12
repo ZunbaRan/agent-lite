@@ -155,6 +155,7 @@ type Server struct {
 	wikiLLM        memory.LLMFunc
 	projectMounter     func(action, projectID string) ([]string, error)
 	ideasScanner       func(ctx context.Context) (string, error)
+	onScheduleTrigger  func(sc apps.ScheduledTask)
 	connStore          *sysmgr.ConnectorStore
 	artifactCardOpener func(c card.Card)
 	a2aNode            *a2a.Node

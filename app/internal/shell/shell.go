@@ -178,8 +178,11 @@ type Shell struct {
 	wikiLLM memory.LLMFunc
 	sess    sessionsState
 	sessRT  struct {
-		mu       sync.Mutex
-		backends map[string]agent.Backend
+		mu          sync.Mutex
+		backends    map[string]agent.Backend
+		loadedFile  map[string]string
+		sessionMu   map[string]*sync.Mutex
+		pendingInit map[string]chan struct{}
 	}
 	backendFactory BackendFactory
 

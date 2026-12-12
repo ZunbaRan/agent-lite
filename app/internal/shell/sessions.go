@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/capability"
 	"agentlite/internal/memory"
+	"agentlite/internal/worktree"
 )
 
 const (
@@ -38,6 +40,7 @@ type SessionRecord struct {
 	RelationKind      string    `json:"relation_kind,omitempty"` // "" | "side_task" | "fork"
 	ForkedFromEntryID string    `json:"forked_from_entry_id,omitempty"`
 	ForkedFromTitle   string    `json:"forked_from_title,omitempty"`
+	WorkDir           string    `json:"work_dir,omitempty"`
 	WorktreePath      string    `json:"worktree_path,omitempty"`
 	WorktreeBranch    string    `json:"worktree_branch,omitempty"`
 	Model             string    `json:"model,omitempty"`
@@ -60,6 +63,7 @@ type cachedChatState struct {
 	running             bool
 	tool                string
 	mountedSig          string
+	worktreeSig         string
 	pendingImages       []agent.ImageAttachment
 	queuedCount         int
 	sideTaskAnnotations []sideTaskAnnotation
@@ -77,6 +81,7 @@ type sessionsState struct {
 	cache           map[string]*cachedChatState
 	scopeSent       bool           // whether [chat_scope: ...] has been sent in the active session
 	mountedSig      string         // signature of mounted projects sent to active session (triggers tail refresh on change)
+	worktreeSig     string         // signature of worktree/work_dir sent to active session (triggers tail refresh on change)
 	restoring       bool           // true while RestoreMainSession is hydrating persisted JSONL history
 	postCompaction  bool           // true right after compaction: inject fresh L0 INDEX digest on next turn
 	compacting      bool           // guards concurrent proactive sweet-spot compaction
@@ -156,6 +161,161 @@ func (s *Shell) sessionByID(id string) *SessionRecord {
 		}
 	}
 	return nil
+}
+
+// ActiveWorkDir returns the effective working directory for rec:
+// 1) rec.WorktreePath if set and exists on disk,
+// 2) rec.WorkDir if set and exists on disk,
+// 3) s.mem.Root() fallback.
+func (s *Shell) ActiveWorkDir(rec *SessionRecord) string {
+	if rec != nil {
+		if wt := strings.TrimSpace(rec.WorktreePath); wt != "" {
+			if fi, err := os.Stat(wt); err == nil && fi.IsDir() {
+				return wt
+			}
+		}
+		if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
+			if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
+				return wd
+			}
+		}
+	}
+	if s != nil && s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
+		return s.mem.Root()
+	}
+	return ""
+}
+
+// ActiveWorkDirForSession returns the effective working directory for sessionID.
+func (s *Shell) ActiveWorkDirForSession(sessionID string) string {
+	if s == nil {
+		return ""
+	}
+	return s.ActiveWorkDir(s.sessionByID(sessionID))
+}
+
+// EffectiveSessionModelThinking resolves the model and thinking level for
+// sessionID: session override -> global settings -> ("deepseek-v4-flash", "low").
+func (s *Shell) EffectiveSessionModelThinking(sessionID string) (model, thinking string) {
+	return s.wbEffectiveModelThinking(s.sessionByID(sessionID))
+}
+
+// ResolveUserEntryIDForTurn finds the exact pi-go user entry ID for a 1-based
+// user turn number (preferring the recorded message.entryID, falling back to
+// positional turn-index lookup in SessionMessages rather than substring matching).
+func (s *Shell) ResolveUserEntryIDForTurn(sessionID string, turnNum int, fallbackMsgID int) string {
+	if s == nil {
+		return ""
+	}
+	if sessionID == "" {
+		sessionID = s.sess.activeID
+		if sessionID == "" {
+			sessionID = mainSessionID
+		}
+	}
+	var msgs []*message
+	if sessionID == s.sess.activeID || (s.sess.activeID == "" && sessionID == mainSessionID) {
+		msgs = s.chat.msgs
+	} else if st := s.sess.cache[sessionID]; st != nil {
+		msgs = st.msgs
+	}
+	if fallbackMsgID > 0 {
+		for _, m := range msgs {
+			if m != nil && m.id == fallbackMsgID && strings.TrimSpace(m.entryID) != "" {
+				return strings.TrimSpace(m.entryID)
+			}
+		}
+	}
+	if turnNum > 0 {
+		seen := 0
+		for _, m := range msgs {
+			if m != nil && m.role == roleUser {
+				seen++
+				if seen == turnNum && strings.TrimSpace(m.entryID) != "" {
+					return strings.TrimSpace(m.entryID)
+				}
+			}
+		}
+	}
+	b := s.backendForSession(sessionID)
+	sc, ok := b.(agent.SessionController)
+	if !ok || sc == nil {
+		return ""
+	}
+	sm := sc.SessionMessages()
+	var userEntries []string
+	for _, m := range sm {
+		if m.Role == "user" && strings.TrimSpace(m.EntryID) != "" {
+			userEntries = append(userEntries, strings.TrimSpace(m.EntryID))
+		}
+	}
+	if turnNum > 0 && turnNum <= len(userEntries) {
+		return userEntries[turnNum-1]
+	}
+	return ""
+}
+
+// syncUserEntryIDs backfills pi-go entryIDs onto live roleUser bubbles in exact
+// chronological turn order so Rewind/Fork never have to fall back to substring matching.
+func (s *Shell) syncUserEntryIDs(sessionID string, msgs []*message) {
+	if s == nil || len(msgs) == 0 {
+		return
+	}
+	if sessionID == "" {
+		sessionID = mainSessionID
+	}
+	b := s.backendForSession(sessionID)
+	sc, ok := b.(agent.SessionController)
+	if !ok || sc == nil {
+		return
+	}
+	var uiUsers []*message
+	needFill := false
+	for _, m := range msgs {
+		if m != nil && m.role == roleUser {
+			uiUsers = append(uiUsers, m)
+			if m.entryID == "" {
+				needFill = true
+			}
+		}
+	}
+	if !needFill || len(uiUsers) == 0 {
+		return
+	}
+	sm := sc.SessionMessages()
+	var smUsers []agent.SessionMessage
+	for _, m := range sm {
+		if m.Role == "user" && strings.TrimSpace(m.EntryID) != "" {
+			smUsers = append(smUsers, m)
+		}
+	}
+	if len(smUsers) == 0 {
+		return
+	}
+	// Align by exact positional index when lengths match; otherwise align from
+	// the trailing end so newly appended live turns receive their exact entryIDs.
+	if len(uiUsers) == len(smUsers) {
+		for i := range uiUsers {
+			if uiUsers[i].entryID == "" {
+				uiUsers[i].entryID = smUsers[i].EntryID
+			}
+		}
+		return
+	}
+	uiIdx := len(uiUsers) - 1
+	smIdx := len(smUsers) - 1
+	for uiIdx >= 0 && smIdx >= 0 {
+		if uiUsers[uiIdx].entryID != "" {
+			if uiUsers[uiIdx].entryID == smUsers[smIdx].EntryID {
+				smIdx--
+			}
+			uiIdx--
+			continue
+		}
+		uiUsers[uiIdx].entryID = smUsers[smIdx].EntryID
+		uiIdx--
+		smIdx--
+	}
 }
 
 func (s *Shell) sideSessions() []SessionRecord {
@@ -495,12 +655,25 @@ func (s *Shell) chatScopePrefix() string {
 	}
 	mounts := normalizedMounts(rec)
 	mountSig := strings.Join(mounts, ",")
+	wtPath, wtBranch, workDir := "", "", ""
+	if rec != nil {
+		wtPath = strings.TrimSpace(rec.WorktreePath)
+		wtBranch = strings.TrimSpace(rec.WorktreeBranch)
+		workDir = strings.TrimSpace(rec.WorkDir)
+	}
+	wtSig := wtPath + "|" + wtBranch + "|" + workDir
 
 	if !s.sess.scopeSent {
 		s.sess.scopeSent = true
 		needIndex = true
 		if rec == nil || rec.ID == mainSessionID {
 			sb.WriteString("[chat_scope: main]\n")
+		} else if rec.Kind == "workbench" {
+			if len(mounts) > 0 {
+				fmt.Fprintf(&sb, "[chat_scope: workbench | projects:%s | title:%s]\n", mountSig, rec.Title)
+			} else {
+				fmt.Fprintf(&sb, "[chat_scope: workbench | title:%s]\n", rec.Title)
+			}
 		} else if len(mounts) > 0 {
 			fmt.Fprintf(&sb, "[chat_scope: side | event:%s | projects:%s | title:%s]\n", mounts[0], mountSig, rec.Title)
 		} else {
@@ -512,16 +685,25 @@ func (s *Shell) chatScopePrefix() string {
 		needIndex = true
 	}
 	mountChanged := mountSig != s.sess.mountedSig
-	if needIndex || mountChanged {
+	wtChanged := wtSig != s.sess.worktreeSig
+	if needIndex || mountChanged || wtChanged {
 		s.sess.mountedSig = mountSig
+		s.sess.worktreeSig = wtSig
 		if s.mem != nil {
 			sb.WriteString("[session_context]\n")
 			kind := "main"
-			if rec != nil && rec.Kind == "side" {
+			if rec != nil && rec.Kind == "workbench" {
+				kind = "workbench"
+			} else if rec != nil && rec.Kind == "side" {
 				kind = "side"
 			}
 			sessDir, _ := s.mem.SessionDir(sessID)
 			fmt.Fprintf(&sb, "session_id: %s | kind: %s | session_dir: %s\n", sessID, kind, sessDir)
+			if wtPath != "" {
+				fmt.Fprintf(&sb, "[worktree: path=%s branch=%s]\n", wtPath, wtBranch)
+			} else if workDir != "" {
+				fmt.Fprintf(&sb, "[work_dir: %s]\n", workDir)
+			}
 			sb.WriteString("dir_model: 1:N decoupled — session_dir owns this chat's temp drafts/artifacts; projects/<id>/ are separate directories. Unmounting/archiving/revoking a project never interrupts this session.\n")
 			if rulesBlock, _ := s.mem.RenderActiveRulesBlock(); rulesBlock != "" {
 				sb.WriteString("[active_rules]\n")
@@ -651,6 +833,7 @@ func (s *Shell) stashCurrentSession() {
 		running:             s.chat.running,
 		tool:                s.chat.tool,
 		mountedSig:          s.sess.mountedSig,
+		worktreeSig:         s.sess.worktreeSig,
 		pendingImages:       slices.Clone(s.chat.pendingImages),
 		queuedCount:         s.chat.queuedCount,
 		sideTaskAnnotations: slices.Clone(s.chat.sideTaskAnnotations),
@@ -719,6 +902,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.sess.activeID = id
 	s.sess.scopeSent = false
 	s.sess.mountedSig = ""
+	s.sess.worktreeSig = ""
 	s.chat.msgs = nil
 	s.chat.chips = nil
 	s.chat.running = false
@@ -735,9 +919,16 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.saveSessions()
 
 	targetBackend := s.backendForSession(id)
+	effModel, effThinking := s.EffectiveSessionModelThinking(id)
 	if sc, ok := targetBackend.(agent.SessionController); ok {
+		doneInit := s.beginSessionInit(id)
 		go func() {
+			mu := s.sessionLock(id)
+			mu.Lock()
+			defer mu.Unlock()
+			defer doneInit()
 			if f, err := sc.NewSessionFile(title); err == nil && f != "" {
+				s.markSessionBackendBound(id, f)
 				s.onMain(func() {
 					for i := range s.sess.records {
 						if s.sess.records[i].ID == id {
@@ -747,6 +938,11 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 						}
 					}
 				})
+			} else {
+				s.markSessionBackendBound(id, "")
+			}
+			if effModel != "" || effThinking != "" {
+				_ = targetBackend.SetModel(effModel, effThinking)
 			}
 		}()
 	} else if s.backendFactory == nil && targetBackend != nil {
@@ -796,6 +992,7 @@ func (s *Shell) switchSession(id string) {
 		s.chat.running = cached.running
 		s.chat.tool = cached.tool
 		s.sess.mountedSig = cached.mountedSig
+		s.sess.worktreeSig = cached.worktreeSig
 		s.chat.pendingImages = slices.Clone(cached.pendingImages)
 		s.chat.queuedCount = cached.queuedCount
 		s.chat.sideTaskAnnotations = slices.Clone(cached.sideTaskAnnotations)
@@ -807,6 +1004,7 @@ func (s *Shell) switchSession(id string) {
 		s.chat.running = false
 		s.chat.tool = ""
 		s.sess.mountedSig = ""
+		s.sess.worktreeSig = ""
 		s.chat.pendingImages = nil
 		s.chat.queuedCount = 0
 		s.chat.sideTaskAnnotations = nil
@@ -819,16 +1017,76 @@ func (s *Shell) switchSession(id string) {
 	}
 	s.saveSessions()
 
-	targetBackend := s.backendForSession(target.ID)
+	targetID := target.ID
+	file := strings.TrimSpace(target.SessionFile)
+	targetTitle := target.Title
+	effModel, effThinking := s.EffectiveSessionModelThinking(targetID)
+	alreadyHasDedicated := s.hasDedicatedRuntime(targetID)
+	targetBackend := s.backendForSession(targetID)
+
+	// CRITICAL (P0-2 / LIVE-P0-4): pi-go's SwitchSession & NewSessionFile call
+	// rt.Abort immediately. NEVER invoke either on a running session or an
+	// already-bound dedicated backend!
+	if s.chat.running {
+		s.rankChips()
+		s.focusInput = true
+		s.invalidate()
+		return
+	}
+
 	if sc, ok := targetBackend.(agent.SessionController); ok {
-		file := target.SessionFile
-		targetID := target.ID
 		needHydrate := cached == nil
-		go func() {
-			if file != "" {
-				if _, err := os.Stat(file); err == nil {
-					msgs, err := sc.SwitchSession(file)
-					if err == nil && needHydrate && len(msgs) > 0 {
+		curFile := strings.TrimSpace(sc.CurrentSessionFile())
+		_, wasBound := s.sessionBackendBound(targetID)
+
+		fileExists := false
+		if file != "" {
+			if fi, err := os.Stat(file); err == nil && !fi.IsDir() {
+				fileExists = true
+			}
+		}
+
+		sameFileLoaded := fileExists && curFile != "" && filepath.Clean(curFile) == filepath.Clean(file)
+		dedicatedAlreadyLive := s.backendFactory != nil && alreadyHasDedicated &&
+			(targetID == mainSessionID || sameFileLoaded || (!fileExists && (wasBound || curFile != "" || cached != nil)))
+
+		if dedicatedAlreadyLive {
+			// Backend already owns this live session: never call SwitchSession/NewSessionFile.
+			if sameFileLoaded {
+				s.markSessionBackendBound(targetID, file)
+			}
+			if needHydrate && len(s.chat.msgs) == 0 {
+				if msgs := sc.SessionMessages(); len(msgs) > 0 {
+					s.hydrateRestoredMessages(msgs)
+					s.sess.scopeSent = true
+				}
+			}
+			if effModel != "" || effThinking != "" {
+				go func() {
+					s.waitSessionReady(targetID)
+					mu := s.sessionLock(targetID)
+					mu.Lock()
+					defer mu.Unlock()
+					_ = targetBackend.SetModel(effModel, effThinking)
+				}()
+			}
+		} else if fileExists {
+			// Cold load (or single-backend switch) with a persisted JSONL file:
+			// serialize with beginSessionInit + sessionLock so an immediate Prompt
+			// waits for SwitchSession to finish instead of being aborted mid-flight.
+			doneInit := s.beginSessionInit(targetID)
+			go func() {
+				mu := s.sessionLock(targetID)
+				mu.Lock()
+				defer mu.Unlock()
+				defer doneInit()
+				msgs, err := sc.SwitchSession(file)
+				if err == nil {
+					s.markSessionBackendBound(targetID, file)
+					if effModel != "" || effThinking != "" {
+						_ = targetBackend.SetModel(effModel, effThinking)
+					}
+					if needHydrate && len(msgs) > 0 {
 						s.onMain(func() {
 							if s.sess.activeID == targetID && len(s.chat.msgs) == 0 {
 								s.hydrateRestoredMessages(msgs)
@@ -836,21 +1094,46 @@ func (s *Shell) switchSession(id string) {
 							}
 						})
 					}
-					return
 				}
-			}
-			if nf, err := sc.NewSessionFile(target.Title); err == nil && nf != "" {
-				s.onMain(func() {
-					for i := range s.sess.records {
-						if s.sess.records[i].ID == targetID {
-							s.sess.records[i].SessionFile = nf
-							s.saveSessions()
-							break
+			}()
+		} else if s.backendFactory == nil || (!alreadyHasDedicated && curFile == "" && !wasBound) {
+			doneInit := s.beginSessionInit(targetID)
+			go func() {
+				mu := s.sessionLock(targetID)
+				mu.Lock()
+				defer mu.Unlock()
+				defer doneInit()
+				if nf, err := sc.NewSessionFile(targetTitle); err == nil && nf != "" {
+					s.markSessionBackendBound(targetID, nf)
+					s.onMain(func() {
+						for i := range s.sess.records {
+							if s.sess.records[i].ID == targetID {
+								s.sess.records[i].SessionFile = nf
+								s.saveSessions()
+								break
+							}
 						}
-					}
-				})
+					})
+				} else {
+					s.markSessionBackendBound(targetID, "")
+				}
+				if effModel != "" || effThinking != "" {
+					_ = targetBackend.SetModel(effModel, effThinking)
+				}
+			}()
+		} else {
+			if effModel != "" || effThinking != "" {
+				go func() {
+					s.waitSessionReady(targetID)
+					mu := s.sessionLock(targetID)
+					mu.Lock()
+					defer mu.Unlock()
+					_ = targetBackend.SetModel(effModel, effThinking)
+				}()
 			}
-		}()
+		}
+	} else if targetBackend != nil && (effModel != "" || effThinking != "") {
+		_ = targetBackend.SetModel(effModel, effThinking)
 	}
 
 	s.rankChips()
@@ -905,6 +1188,9 @@ func (s *Shell) deleteSideChat(id string) {
 	}
 
 	s.closeSessionRuntime(id)
+	if wtPath := strings.TrimSpace(rec.WorktreePath); wtPath != "" {
+		s.cleanupSessionWorktree(rec)
+	}
 	wasActive := s.sess.activeID == id
 	if wasActive {
 		s.switchSession(mainSessionID)
@@ -920,6 +1206,49 @@ func (s *Shell) deleteSideChat(id string) {
 	s.saveSessions()
 	s.notifyWorkspaceCard(s.tr("已删除旁聊（沉淀记忆已保留）", "Side chat deleted (saved memory kept)"))
 	s.invalidate()
+}
+
+func (s *Shell) cleanupSessionWorktree(rec SessionRecord) {
+	wtPath := strings.TrimSpace(rec.WorktreePath)
+	if wtPath == "" {
+		return
+	}
+	base := ""
+	if strings.TrimSpace(s.agentDir) != "" {
+		base = filepath.Join(s.agentDir, "worktrees")
+	}
+	mgr := worktree.NewManager(base, worktree.DefaultMaxWorktrees)
+	var repoCandidates []string
+	if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
+		repoCandidates = append(repoCandidates, wd)
+	}
+	if s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
+		for _, pid := range normalizedMounts(&rec) {
+			repoCandidates = append(repoCandidates, filepath.Join(s.mem.Root(), "projects", pid))
+		}
+		repoCandidates = append(repoCandidates, s.mem.Root())
+	}
+	repoCandidates = append(repoCandidates, wtPath)
+
+	repoDir := ""
+	for _, cand := range repoCandidates {
+		if cand == "" {
+			continue
+		}
+		if out, err := exec.Command("git", "-C", cand, "rev-parse", "--show-toplevel").Output(); err == nil {
+			if top := strings.TrimSpace(string(out)); top != "" {
+				repoDir = top
+				break
+			}
+		}
+	}
+	if repoDir == "" {
+		repoDir = wtPath
+	}
+	_, _ = mgr.RemoveWithBackup(repoDir, wtPath)
+	if br := strings.TrimSpace(rec.WorktreeBranch); strings.HasPrefix(br, "agentlite/") {
+		_ = exec.Command("git", "-C", repoDir, "branch", "-D", br).Run()
+	}
 }
 
 func (s *Shell) notifyWorkspaceCard(msg string) {

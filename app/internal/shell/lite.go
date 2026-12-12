@@ -1346,10 +1346,10 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 				}
 				return false
 			}).OnSubmit(func() {
-				if s.chat.running {
+				s.chat.input = inSig.Peek()
+				if s.chat.running && strings.TrimSpace(s.chat.input) == "" && len(s.chat.pendingImages) == 0 {
 					return
 				}
-				s.chat.input = inSig.Peek()
 				s.updateAnswer()
 				s.enterPressed()
 			}).OnChange(func() {

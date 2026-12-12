@@ -676,7 +676,7 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 	}
 	settle(ct)
 	rulesTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"LOCKED", "法务口径规范", "USER.md"} {
+	for _, want := range []string{"锁定", "法务口径规范", "USER.md"} {
 		if !strings.Contains(rulesTxt, want) {
 			t.Fatalf("Settings rules tab missing %q; got: %s", want, rulesTxt)
 		}

@@ -286,8 +286,8 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 		}
 	}
 
-	// Inline collapse button hides subrail.
-	if err := ct.Click("收起会话栏"); err != nil {
+	// Unified topbar collapse button hides subrail.
+	if err := ct.Click("展开 / 收起会话栏 (⌘B)"); err != nil {
 		t.Fatalf("click subrail collapse button: %v", err)
 	}
 	settle(ct)
@@ -471,7 +471,7 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		t.Fatalf("expected right drawer open on cites tab, open=%v tab=%q", e.s.console.rightDrawerOpen, e.s.console.rightDrawerTab)
 	}
 	citesTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"[1]", "核对 Alpha 接口规范与计费字段", "[2]", "spec.md"} {
+	for _, want := range []string{"1", "核对 Alpha 接口规范与计费字段", "2", "spec.md"} {
 		if !strings.Contains(citesTxt, want) {
 			t.Fatalf("Right Drawer cites tab missing %q in %s", want, citesTxt)
 		}

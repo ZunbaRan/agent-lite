@@ -94,7 +94,7 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 		}
 	}
 
-	// Select model claude-sonnet-4 -> persists in settings
+	// Select model claude-sonnet-4 -> persists in settings and auto-closes popover
 	if err := ct.Click("claude-sonnet-4"); err != nil {
 		t.Fatalf("click claude-sonnet-4: %v", err)
 	}
@@ -102,6 +102,15 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 	if got := e.s.settings.get().Model; got != "claude-sonnet-4" {
 		t.Fatalf("expected Model=claude-sonnet-4, got %q", got)
 	}
+	if wbExt(e.s).modelPopOpen {
+		t.Fatalf("expected model popover to auto-close after selecting model")
+	}
+
+	// Re-open popover to adjust Mode / Thought_level / Speed
+	if err := ct.Click("claude-sonnet-4 low"); err != nil {
+		t.Fatalf("re-open model popover: %v", err)
+	}
+	settle(ct)
 
 	// Switch Mode -> plan (permission badge becomes Ask, trigger shows · plan)
 	if err := ct.Click("plan"); err != nil {
@@ -340,7 +349,7 @@ func TestWorkbenchWorklogRealTraceAndThreadDetails(t *testing.T) {
 	if strings.Contains(joined, "4.8s") {
 		t.Fatalf("worklog must NOT display hardcoded 4.8s, got: %s", joined)
 	}
-	for _, want := range []string{"执行用时 1.4s · 2 个步骤", "执行了 1 条命令，读取了 1 个文件", "14:05:12"} {
+	for _, want := range []string{"执行用时 1.4s", "执行了 1 条命令，读取了 1 个文件", "go test ./...", "read README.md"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("worklog missing %q in: %s", want, joined)
 		}
@@ -566,7 +575,6 @@ func TestWorkbenchLiveEventsAndSessionRestoreRenderT3Worklog(t *testing.T) {
 	joined := strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{
 		"执行用时",
-		"3 个步骤",
 		"执行了 1 条命令，读取了 1 个文件 · 1 段思考",
 		"First check git status and inspect console.go topbar.",
 		"git status -sb",
@@ -612,11 +620,10 @@ func TestWorkbenchLiveEventsAndSessionRestoreRenderT3Worklog(t *testing.T) {
 
 	restored := strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{
-		"执行用时 2.2s · 3 个步骤",
+		"执行用时 2.2s",
 		"go test ./...",
 		"project_space · list",
 		"Review restored thinking block for verification.",
-		"deepseek-v4-flash",
 		"历史分析结果已完整恢复。",
 	} {
 		if !strings.Contains(restored, want) {

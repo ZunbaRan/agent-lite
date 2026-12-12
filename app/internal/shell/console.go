@@ -37,7 +37,7 @@ const (
 	consoleMinW     = 940
 	consoleMinH     = 620
 	consoleSubrailW = 238
-	consoleRightW   = 372
+	consoleRightW   = 344
 )
 
 const (
@@ -101,6 +101,7 @@ type consoleState struct {
 
 	// Bucket A: Topbar Feed, X-Ray, Toast, New Workbench modal
 	feedOpen     bool
+	feedMode     string // "rich" | "brief"
 	xrayMode     bool
 	toastMsg     string
 	toastUntil   time.Time
@@ -442,8 +443,10 @@ func (s *Shell) ConsoleView() {
 		s.consoleSwitchView(cViewSettings)
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		wbE := wbExt(s)
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
-			s.console.feedOpen || s.console.newWBOpen || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 {
+			s.console.feedOpen || s.console.newWBOpen || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
+			wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.rewindModalOpen || wbE.scriptModalOpen {
 			s.console.hubMenuOpen = false
 			s.console.addMenuOpen = false
 			s.console.wbDetailsOpen = false
@@ -451,6 +454,10 @@ func (s *Shell) ConsoleView() {
 			s.console.newWBOpen = false
 			s.console.attachMenuOpen = false
 			s.console.reviewConfirmID = 0
+			wbE.modelPopOpen = false
+			wbE.ctxPickerOpen = false
+			wbE.rewindModalOpen = false
+			wbE.scriptModalOpen = false
 			s.invalidate()
 		}
 	})
@@ -520,11 +527,6 @@ func (s *Shell) ConsoleView() {
 								}
 							}
 						})
-
-						// Floating Hub Dropdown Overlay (点子 / 任务 / 日程 / 技能 / 资源库)
-						if s.console.hubMenuOpen {
-							s.consoleHubPopover()
-						}
 					})
 				})
 
@@ -551,15 +553,38 @@ func (s *Shell) consoleTopBar() {
 	accent := s.consoleAccent()
 	busy := s.chat.running || s.chat.status == agent.Busy
 
-	ui.Column().Key("c-topbar-wrap").Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+	topIconBtn := func(key, label string, ico *ui.SVG, active bool, turn float32, onClick func()) {
+		bg, fg := style.Transparent, theme.Ink2
+		if active {
+			bg, fg = accent.Container, accent.OnContainer
+		}
+		ui.Box().Key(key).Style(
+			style.Width(30), style.Height(30), style.Radius(10),
+			style.Background(bg), style.Hover(style.Background(func() style.Color {
+				if active {
+					return bg
+				}
+				return theme.Paper2
+			}())),
+			style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
+			ist := style.Of(style.FontSize(15), style.TextColor(fg), style.Margin(style.AutoMargin))
+			if turn != 0 {
+				ist = style.Of(ist, style.Hover(style.Rotate(turn)))
+			}
+			ui.Icon(ico).Style(ist)
+		}).OnClick(onClick)
+	}
+
+	ui.Column().Key("c-topbar-wrap").Style(style.Width(style.Fill), style.NoShrink(true), style.ZIndex(30)).Children(func() {
 		ui.Row().Key("c-topbar").Style(
-			style.Height(52), style.Padding(0, 16), style.Align(style.Center),
+			style.Height(56), style.Padding(0, 18), style.Align(style.Center),
 			style.Background(theme.Paper), style.NoShrink(true),
 		).DragWindow().Children(func() {
-			// Left cluster: macOS window controls + Agent Lite 4-dot mark + Subrail toggle + Title
-			ui.Row().Key("c-top-left").Style(style.Gap(10), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+			// Left cluster (Basis(0) balances Right cluster so Center Nav stays dead-center!)
+			ui.Row().Key("c-top-left").Style(style.Gap(8), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 				// Traffic lights
-				ui.Row().Key("c-dots").Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Row().Key("c-dots").Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 4, 0, 0)).Children(func() {
 					dot := func(k, lbl string, col style.Color, fn func()) {
 						ui.Box().Key(k).Style(
 							style.Width(12), style.Height(12), style.Radius(6),
@@ -571,10 +596,11 @@ func (s *Shell) consoleTopBar() {
 					dot("c-max", s.tr("最大化 / 还原", "Zoom Window"), style.Hex("#28C840"), s.consoleToggleMaximize)
 				})
 
-				// Agent Lite 4-Dot Mark (brand unification across all 3 modes!)
+				// Agent Lite 4-Dot Mark (unified 30x30 Radius(10))
 				ui.Box().Key("c-brand").Style(
-					style.Width(26), style.Height(26), style.Radius(8),
-					style.Background(theme.Paper2), style.Cursor(style.CursorPointer), style.NoShrink(true),
+					style.Width(30), style.Height(30), style.Radius(10),
+					style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label("Agent Lite").Tooltip(s.tr("返回主聊天", "Back to Main Chat")).Children(func() {
 					ui.Box().Style(style.Margin(style.AutoMargin)).Children(func() {
 						theme.Mark(5.5, busy, c.Now())
@@ -584,12 +610,9 @@ func (s *Shell) consoleTopBar() {
 					s.consoleSwitchView(cViewChat)
 				})
 
-				// Subrail toggle button
+				// Single unified Subrail toggle button
 				subOn := s.console.view == cViewChat && s.console.subrailOpen
-				iconBtn("c-subrail-btn", s.tr("展开 / 收起会话栏 (⌘B)", "Toggle Sidebar (⌘B)"), iconSidebar, iconStyle{
-					size: 28, fg: theme.Ink2, hover: theme.Paper2, iconPx: 15,
-					on: accent.Container, onFg: accent.OnContainer, isOn: subOn,
-				}).OnClick(func() {
+				topIconBtn("c-subrail-btn", s.tr("展开 / 收起会话栏 (⌘B)", "Toggle Sidebar (⌘B)"), iconSidebar, subOn, 0, func() {
 					if s.console.view != cViewChat {
 						s.console.subrailOpen = true
 						s.consoleSwitchView(cViewChat)
@@ -599,9 +622,9 @@ func (s *Shell) consoleTopBar() {
 					s.invalidate()
 				})
 
-				// Subtle active session title
+				// Subtle active session title (omitted in Workbench where Breadcrumb already displays it)
 				titleTxt := s.consoleHeaderTitle()
-				if titleTxt != "" {
+				if titleTxt != "" && !(s.console.view == cViewChat && s.isWorkbenchSessionActive()) {
 					ui.Text(titleTxt).Style(
 						style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink2),
 						style.SingleLine(true), style.Grow(1), style.MinWidth(0),
@@ -609,95 +632,108 @@ func (s *Shell) consoleTopBar() {
 				}
 			})
 
-			// Center Navigation Capsule: [ 对话 | 项目 | 文件 | 待办 • | ⌄ ]
-			// Quiet M3E: elevated Paper active pill + single Slate accent, NEVER black, NEVER rainbow.
-			ui.Row().Key("c-center-nav").Style(
-				style.Padding(3, 4), style.Gap(2), style.Radius(999),
-				style.Background(theme.Paper2), style.Align(style.Center), style.NoShrink(true),
-			).Children(func() {
-				navPill := func(id, label string, active bool, dot bool, onClick func()) {
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(600)
-					if active {
-						bg, fg, fw = theme.Elevated, accent.Primary, style.Weight(700)
-						if theme.Skin() == theme.SkinDark {
-							bg = theme.Paper3
-						}
-					}
-					ui.Row().Key("cnav-"+id).Style(
-						style.Height(28), style.Padding(0, 14), style.Radius(999), style.Gap(5),
-						style.Align(style.Center), style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
+			// Center Navigation Capsule: [ 对话 | 项目 | 文件 | 待办 • | ⌄ ] + right-anchored Hub popover
+			ui.Box().Key("c-center-nav-wrap").Style(style.Position(style.Relative), style.NoShrink(true), style.ZIndex(40)).Children(func() {
+				ui.Row().Key("c-center-nav").Style(
+					style.Padding(4), style.Gap(3), style.Radius(999),
+					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(style.RGBA(22, 24, 29, 0.06)),
+					style.Align(style.Center), style.NoShrink(true),
+				).Children(func() {
+					navPill := func(id, label string, active bool, dot bool, onClick func()) {
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(550)
+						if active {
+							bg, fg, fw = theme.Elevated, accent.Primary, style.Weight(700)
+							if theme.Skin() == theme.SkinDark {
+								bg = theme.Paper3
 							}
-							return theme.Paper3
-						}())),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(label).Children(func() {
-						ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						if dot {
-							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.Tomato))
 						}
-					}).OnClick(onClick)
-				}
-
-				ibxCount := s.consolePendingCount()
-				navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
-				navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
-				navPill("files", s.tr("文件", "Files"), s.console.view == cViewFiles, false, func() { s.consoleSwitchView(cViewFiles) })
-				navPill("inbox", s.tr("待办", "Inbox"), s.console.view == cViewInbox, ibxCount > 0, func() { s.consoleSwitchView(cViewInbox) })
-
-				// Hub dropdown chevron button (点子 / 任务 / 日程 / 技能 / 资源库)
-				hubActive := s.isConsoleHubView()
-				hubLabel := s.consoleHubLabel()
-				hubBg, hubFg := style.Transparent, theme.Ink2
-				if hubActive || s.console.hubMenuOpen {
-					hubBg, hubFg = theme.Elevated, accent.Primary
-					if theme.Skin() == theme.SkinDark {
-						hubBg = theme.Paper3
+						st := style.Of(
+							style.Height(30), style.Padding(0, 14), style.Radius(999), style.Gap(5),
+							style.Align(style.Center), style.Background(bg),
+							style.Hover(style.Background(func() style.Color {
+								if active {
+									return bg
+								}
+								return theme.Paper3
+							}())),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						)
+						if active {
+							st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Color: style.RGBA(22, 24, 29, 0.08)}))
+						}
+						ui.Row().Key("cnav-"+id).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
+							ui.Text(label).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+							if dot {
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary))
+							}
+						}).OnClick(onClick)
 					}
-				}
-				ui.Row().Key("cnav-hub").Style(
-					style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(4),
-					style.Align(style.Center), style.Background(hubBg),
-					style.Hover(style.Background(theme.Paper3)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("更多模块", "More")).Children(func() {
-					if hubLabel != "" {
-						ui.Text(hubLabel).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(hubFg), style.SingleLine(true))
+
+					ibxCount := s.consolePendingCount()
+					navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
+					navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
+					navPill("files", s.tr("文件", "Files"), s.console.view == cViewFiles, false, func() { s.consoleSwitchView(cViewFiles) })
+					navPill("inbox", s.tr("待办", "Inbox"), s.console.view == cViewInbox, ibxCount > 0, func() { s.consoleSwitchView(cViewInbox) })
+
+					// Hub dropdown chevron button (点子 / 任务 / 日程 / 技能 / 资源库)
+					hubActive := s.isConsoleHubView()
+					hubLabel := s.consoleHubLabel()
+					hubBg, hubFg := style.Transparent, theme.Ink2
+					hubSt := style.Of(
+						style.Height(30), style.Padding(0, 10), style.Radius(999), style.Gap(4),
+						style.Align(style.Center), style.Hover(style.Background(theme.Paper3)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					)
+					if hubActive {
+						hubBg, hubFg = theme.Elevated, accent.Primary
+						if theme.Skin() == theme.SkinDark {
+							hubBg = theme.Paper3
+						}
+						hubSt = style.Of(hubSt, style.Background(hubBg), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Color: style.RGBA(22, 24, 29, 0.08)}))
+					} else if s.console.hubMenuOpen {
+						hubBg, hubFg = theme.Paper3, theme.Ink
+						hubSt = style.Of(hubSt, style.Background(hubBg))
+					} else {
+						hubSt = style.Of(hubSt, style.Background(hubBg))
 					}
-					ui.Icon(lucide.ChevronDown()).Style(style.FontSize(13), style.TextColor(hubFg))
-				}).OnClick(func() {
-					s.console.hubMenuOpen = !s.console.hubMenuOpen
-					s.console.addMenuOpen = false
-					s.invalidate()
+					ui.Row().Key("cnav-hub").Style(hubSt).Role(ui.RoleButton).Label(s.tr("更多模块", "More")).Children(func() {
+						if hubLabel != "" {
+							ui.Text(hubLabel).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(hubFg), style.SingleLine(true))
+						}
+						ui.Icon(lucide.ChevronDown()).Style(style.FontSize(13), style.TextColor(hubFg))
+					}).OnClick(func() {
+						s.console.hubMenuOpen = !s.console.hubMenuOpen
+						s.console.addMenuOpen = false
+						s.invalidate()
+					})
 				})
+
+				// Right-anchored Hub Popover directly underneath ⌄
+				if s.console.hubMenuOpen {
+					s.consoleHubPopover()
+				}
 			})
 
-			// Right cluster: 动态 Feed + IM Right Drawer toggle + Mode 1 轻浮窗 + Skin + Settings
-			ui.Row().Key("c-top-right").Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.Justify(style.End), style.NoShrink(true)).Children(func() {
-				// 「动态」 (Feed) button
-				feedBg, feedFg := theme.Paper2, theme.Ink2
+			// Right cluster (Basis(0) balances Left cluster; quiet transparent text buttons + unified 30x30 Radius(10) icons)
+			ui.Row().Key("c-top-right").Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Justify(style.End)).Children(func() {
+				// 「动态」 (Feed) — quiet transparent text button by default
+				feedBg, feedFg := style.Transparent, theme.Ink2
 				if s.console.feedOpen {
 					feedBg, feedFg = accent.Container, accent.OnContainer
 				}
-				feedHasDot := s.consolePendingCount() > 0 || (s.a2aNode != nil && s.a2aNode.Status().OnlinePeers > 0)
 				ui.Row().Key("c-feed-btn").Style(
-					style.Height(28), style.Padding(0, 10), style.Radius(9), style.Gap(5),
+					style.Height(30), style.Padding(0, 9), style.Radius(10), style.Gap(5),
 					style.Align(style.Center), style.Background(feedBg),
 					style.Hover(style.Background(func() style.Color {
 						if s.console.feedOpen {
 							return feedBg
 						}
-						return theme.Paper3
+						return theme.Paper2
 					}())),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("动态", "Feed")).Tooltip(s.tr("团队与工作区实时动态", "Workspace & Team Feed")).Children(func() {
-					ui.Icon(lucide.Activity()).Style(style.FontSize(13), style.TextColor(feedFg))
-					ui.Text(s.tr("动态", "Feed")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(feedFg), style.SingleLine(true))
-					if feedHasDot {
-						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary))
-					}
+					ui.Icon(lucide.Rss()).Style(style.FontSize(13.5), style.TextColor(feedFg))
+					ui.Text(s.tr("动态", "Feed")).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(feedFg), style.SingleLine(true))
 				}).OnClick(func() {
 					s.console.feedOpen = !s.console.feedOpen
 					s.console.hubMenuOpen = false
@@ -708,24 +744,21 @@ func (s *Shell) consoleTopBar() {
 
 				// Right Drawer toggle (IM Chat ONLY — hidden in Workbench & other views)
 				if s.console.view == cViewChat && !s.isWorkbenchSessionActive() {
-					iconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), iconStyle{
-						size: 28, fg: theme.Ink2, hover: theme.Paper2, iconPx: 15,
-						on: accent.Container, onFg: accent.OnContainer, isOn: s.console.rightDrawerOpen,
-					}).OnClick(func() {
+					topIconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), s.console.rightDrawerOpen, 0, func() {
 						s.console.rightDrawerOpen = !s.console.rightDrawerOpen
 						s.invalidate()
 					})
 				}
 
-				// Collapse to Mode 1: Agent Lite floating companion
+				// Collapse to Mode 1: Agent Lite floating companion (quiet transparent text button)
 				ui.Row().Key("c-tolite").Style(
-					style.Height(28), style.Padding(0, 10), style.Radius(9), style.Gap(5),
-					style.Align(style.Center), style.Background(theme.Paper2),
-					style.Hover(style.Background(theme.Paper3)),
+					style.Height(30), style.Padding(0, 9), style.Radius(10), style.Gap(5),
+					style.Align(style.Center), style.Background(style.Transparent),
+					style.Hover(style.Background(theme.Paper2)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("轻浮窗", "Lite Mode")).Tooltip(s.tr("收起为 Agent Lite 桌面轻浮窗", "Switch to Agent Lite floating companion")).Children(func() {
-					ui.Icon(iconWindow).Style(style.FontSize(13), style.TextColor(theme.Ink2))
-					ui.Text(s.tr("轻浮窗", "Lite")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+					ui.Icon(iconWindow).Style(style.FontSize(13.5), style.TextColor(theme.Ink2))
+					ui.Text(s.tr("轻浮窗", "Lite")).Style(style.FontSize(12.5), style.FontWeight(550), style.TextColor(theme.Ink2), style.SingleLine(true))
 				}).OnClick(s.SwitchToLiteFromConsole)
 
 				// Quick Skin Toggle (Paper <-> Dark)
@@ -736,9 +769,7 @@ func (s *Shell) consoleTopBar() {
 					skinIcon = lucide.Sun()
 					skinTip = s.tr("切换至纸面模式", "Switch to Paper")
 				}
-				iconBtn("c-skin", skinTip, skinIcon, iconStyle{
-					size: 28, fg: theme.Ink2, hover: theme.Paper2, iconPx: 14,
-				}).OnClick(func() {
+				topIconBtn("c-skin", skinTip, skinIcon, false, 0, func() {
 					next := theme.SkinDark
 					if theme.Skin() == theme.SkinDark {
 						next = theme.SkinPaper
@@ -750,10 +781,7 @@ func (s *Shell) consoleTopBar() {
 				})
 
 				// Settings button
-				iconBtn("c-settings", s.tr("系统设置与业务扩展边界", "Settings & Extension Slots"), iconGear, iconStyle{
-					size: 28, fg: theme.Ink2, hover: theme.Paper2, turn: 90, iconPx: 15,
-					on: accent.Container, onFg: accent.OnContainer, isOn: s.console.view == cViewSettings,
-				}).OnClick(func() {
+				topIconBtn("c-settings", s.tr("系统设置与业务扩展边界", "Settings & Extension Slots"), iconGear, s.console.view == cViewSettings, 90, func() {
 					s.consoleSwitchView(cViewSettings)
 				})
 			})
@@ -824,13 +852,13 @@ func (s *Shell) consolePendingCount() int {
 func (s *Shell) consoleHubPopover() {
 	accent := s.consoleAccent()
 	ui.Column().Key("c-hub-pop").Style(
-		style.Position(style.Absolute), style.Top(54), style.Left(0), style.Right(0),
-		style.Align(style.Center), style.ZIndex(40),
-	).PassThrough(true).Children(func() {
+		style.Position(style.Absolute), style.Top(44), style.Right(0),
+		style.ZIndex(60),
+	).Children(func() {
 		ui.Column().Key("c-hub-card").Style(
-			style.Width(212), style.Padding(6), style.Radius(14), style.Gap(2),
+			style.Width(178), style.Padding(5), style.Radius(14), style.Gap(2),
 			style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-			style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 32, Spread: -8, Color: style.RGBA(0, 0, 0, 0.18)}),
+			style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 32, Spread: -8, Color: style.RGBA(0, 0, 0, 0.16)}),
 		).Children(func() {
 			row := func(id, label string, ico *ui.SVG, badge string) {
 				active := s.console.view == id
@@ -839,16 +867,19 @@ func (s *Shell) consoleHubPopover() {
 					bg, fg = accent.Container, accent.OnContainer
 				}
 				ui.Row().Key("hub-"+id).Style(
-					style.Padding(8, 10), style.Radius(10), style.Gap(9), style.Align(style.Center),
+					style.Height(34), style.Padding(0, 9), style.Radius(9), style.Gap(8), style.Align(style.Center),
 					style.Background(bg), style.Hover(style.Background(theme.Paper2)),
 					style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(label).Children(func() {
-					ui.Box().Style(style.Width(24), style.Height(24), style.Radius(7), style.Background(theme.Paper2), style.NoShrink(true)).Children(func() {
-						ui.Icon(ico).Style(style.FontSize(13), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
-					})
-					ui.Text(label).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+					ui.Icon(ico).Style(style.FontSize(14), style.TextColor(func() style.Color {
+						if active {
+							return accent.Primary
+						}
+						return theme.Ink2
+					}()), style.NoShrink(true))
+					ui.Text(label).Style(style.FontSize(13), style.FontWeight(550), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
 					if badge != "" {
-						ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(accent.Container)).Children(func() {
+						ui.Box().Style(style.Padding(1, 6), style.Radius(999), style.Background(accent.Container)).Children(func() {
 							ui.Text(badge).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(accent.OnContainer))
 						})
 					}
@@ -872,7 +903,7 @@ func (s *Shell) consoleHubPopover() {
 			row(cViewTasks, s.tr("任务", "Tasks"), lucide.CircleCheck(), "")
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
 			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
-			row(cViewSkills, s.tr("技能", "Skills"), iconSpark, "")
+			row(cViewSkills, s.tr("技能", "Skills"), lucide.Sparkles(), "")
 			row(cViewResources, s.tr("资源库", "Artifacts"), lucide.Layers(), "")
 		})
 	})
@@ -939,14 +970,19 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 	}
 	sharedDotColor := theme.Seed(theme.SeedTeal).Primary
 
+	subrailBg := theme.Paper2
+	if theme.Skin() == theme.SkinPaper {
+		subrailBg = style.Hex("#F3F4F6")
+	}
+
 	ui.Row().Key("c-subrail-wrap").Style(style.Height(style.Fill), style.NoShrink(true)).Children(func() {
 		ui.Column().Key("c-subrail").Style(
 			style.Width(consoleSubrailW), style.Height(style.Fill),
-			style.Background(theme.Paper2),
+			style.Background(subrailBg),
 			style.Padding(12, 10, 12, 10), style.Gap(8), style.NoShrink(true),
 			style.Position(style.Relative),
 		).Children(func() {
-			// Top row: Search bar (with clear ×) + inline Collapse button
+			// Top row: Search bar (with clear ×) — single collapse toggle lives cleanly in topbar
 			ui.Row().Key("c-sr-top").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				ui.Row().Key("c-sr-search").Style(
 					style.Grow(1), style.MinWidth(0),
@@ -972,38 +1008,36 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 						})
 					}
 				})
-
-				iconBtn("c-sr-collapse", s.tr("收起会话栏", "Collapse Sidebar"), lucide.PanelLeftClose(), iconStyle{
-					size: 28, fg: theme.Ink3, hover: theme.Paper3, iconPx: 14,
-				}).OnClick(func() {
-					s.console.subrailOpen = false
-					s.invalidate()
-				})
 			})
 
-			// Prominent Main Chat Card
+			// Prominent Main Chat Card (40px height + subtle Quiet M3E elevation)
 			if mainMatches {
 				mainBg := style.Transparent
 				mainBorder := style.Transparent
+				mainSt := style.Of(
+					style.Height(40), style.Padding(0, 11), style.Radius(12), style.Gap(8), style.Align(style.Center),
+					style.BorderWidth(1), style.Hover(style.Background(theme.Elevated)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				)
 				if inMain {
 					mainBg = theme.Elevated
 					mainBorder = theme.Line
+					mainSt = style.Of(mainSt, style.Background(mainBg), style.BorderColor(mainBorder),
+						style.Shadow(style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: -4, Color: style.RGBA(22, 24, 29, 0.10)}),
+					)
+				} else {
+					mainSt = style.Of(mainSt, style.Background(mainBg), style.BorderColor(mainBorder))
 				}
-				ui.Row().Key("c-sr-main").Style(
-					style.Padding(9, 10), style.Radius(11), style.Gap(8), style.Align(style.Center),
-					style.Background(mainBg), style.BorderWidth(1), style.BorderColor(mainBorder),
-					style.Hover(style.Background(theme.Elevated)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("主聊天", "Main Chat")).Children(func() {
-					ui.Box().Style(style.Width(26), style.Height(26), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-						ui.Icon(lucide.MessageSquare()).Style(style.FontSize(13), style.TextColor(accent.Primary), style.Margin(style.AutoMargin))
+				ui.Row().Key("c-sr-main").Style(mainSt).Role(ui.RoleButton).Label(s.tr("主聊天", "Main Chat")).Children(func() {
+					ui.Box().Style(style.Width(24), style.Height(24), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
+						ui.Icon(lucide.MessageSquare()).Style(style.FontSize(12.5), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 					})
 					ui.Text(s.tr("主聊天", "Main Chat")).Style(
-						style.FontSize(13), style.FontWeight(func() style.Weight {
+						style.FontSize(13.5), style.FontWeight(func() style.Weight {
 							if inMain {
-								return 700
+								return 650
 							}
-							return 600
+							return 550
 						}()), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true),
 					)
 					if mainShared {
@@ -1026,8 +1060,8 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 				})
 			}
 
-			// Hairline divider + Add button (普通对话 / 工作台会话)
-			ui.Row().Key("c-sr-div").Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 2), style.NoShrink(true)).Children(func() {
+			// Hairline divider + Add button (indented cleanly to match list content)
+			ui.Row().Key("c-sr-div").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2, 2, 10), style.NoShrink(true)).Children(func() {
 				ui.Box().Style(style.Grow(1), style.Height(1), style.Background(theme.Line))
 				iconBtn("c-sr-add", s.tr("新建对话或工作台", "New Chat or Workbench"), iconPlus, iconStyle{
 					size: 24, fg: theme.Ink2, hover: theme.Paper3, iconPx: 13,
@@ -1098,17 +1132,17 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 						return
 					}
 
-					// Flat unboxed Workbench Group (icon stays soft Slate when selected!)
+					// Flat unboxed Workbench Group (24x24 icon + aligned child indentation)
 					if q == "" || len(filteredWBs) > 0 {
 						ui.Row().Key("c-wb-hd").Style(
-							style.Padding(7, 8), style.Radius(10), style.Gap(7), style.Align(style.Center),
+							style.Padding(6, 8), style.Radius(10), style.Gap(8), style.Align(style.Center),
 							style.Hover(style.Background(theme.Paper3)), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(s.tr("工作台", "Workbench")).Children(func() {
-							ui.Box().Style(style.Width(26), style.Height(26), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-								ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(accent.Primary), style.Margin(style.AutoMargin))
+							ui.Box().Style(style.Width(24), style.Height(24), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
+								ui.Icon(lucide.Folder()).Style(style.FontSize(12.5), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 							})
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-								ui.Text(s.tr("工作台", "Workbench")).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
+								ui.Text(s.tr("工作台", "Workbench")).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink), style.SingleLine(true))
 								sub := s.tr("点击新建专业工作台", "Click + for execution thread")
 								if len(wbs) > 0 {
 									sub = wbs[0].Title
@@ -1134,7 +1168,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 						})
 
 						if s.console.wbExpanded {
-							ui.Column().Key("c-wb-items").Style(style.Padding(0, 0, 4, 14), style.Gap(2)).Children(func() {
+							ui.Column().Key("c-wb-items").Style(style.Padding(2, 0, 6, 26), style.Gap(2)).Children(func() {
 								if q == "" {
 									ui.Row().Key("c-wb-new").Style(
 										style.Padding(5, 8), style.Radius(8), style.Gap(5), style.Align(style.Center),
@@ -1189,11 +1223,6 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 						}
 					}
 
-					// Divider before regular side chats
-					if len(filteredSides) > 0 {
-						ui.Box().Style(style.Height(1), style.Margin(4, 6), style.Background(theme.Line))
-					}
-
 					for _, side := range filteredSides {
 						side := side
 						active := s.sess.activeID == side.ID
@@ -1202,7 +1231,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 							bg, fg = accent.Container, accent.OnContainer
 						}
 						sideShared := len(normalizedMounts(&side)) > 0
-						ui.Row().Key("c-side-"+side.ID).Style(
+						ui.Row().Key("c-side-"+side.ID).Group().Style(
 							style.Padding(5, 6, 5, 9), style.Radius(9), style.Gap(5), style.Align(style.Center),
 							style.Background(bg), style.Hover(style.Background(func() style.Color {
 								if active {
@@ -1232,10 +1261,10 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 								}
 								if side.Unread {
 									ui.Box().Key("c-side-unread-"+side.ID).Style(
-										style.Padding(0, 5), style.Radius(999),
-										style.Background(accent.Primary), style.NoShrink(true),
+										style.Padding(1, 6), style.Radius(999),
+										style.Background(accent.Container), style.NoShrink(true),
 									).Children(func() {
-										ui.Text("1").Style(style.FontSize(10), style.FontWeight(700), style.TextColor(accent.OnPrimary))
+										ui.Text("1").Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(accent.OnContainer))
 									})
 								}
 							}).OnClick(func() {
@@ -1243,10 +1272,11 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 								s.consoleSwitchView(cViewChat)
 							})
 
-							// Inline delete action
+							// Hover-only inline delete action (quiet by default, revealed on row hover)
 							ui.Box().Key("c-side-del-"+side.ID).Style(
 								style.Width(20), style.Height(20), style.Radius(6),
-								style.Hover(style.Background(theme.Paper2)),
+								style.Opacity(0), style.GroupHover(style.Opacity(1)),
+								style.Hover(style.Opacity(1), style.Background(theme.Paper2)),
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除会话 %s", "Delete chat %s"), side.Title)).Tooltip(s.tr("删除此会话", "Delete side chat")).Children(func() {
 								ui.Icon(iconTrash).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
@@ -1349,30 +1379,30 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 			ui.ScrollView().Key("c-chat-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				ui.Column().Style(
 					style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(20, 24, 24, 24), style.Gap(16),
+					style.Padding(20, 28, 36, 28), style.Gap(14),
 				).Children(func() {
 					if !s.hasVisibleChatMsgs() && len(pendingA2A) == 0 {
 						s.consoleChatEmptyHero()
 					} else {
-						// Time divider for active thread cluster
+						// Quiet centered time divider for active thread
 						tsLabel := s.tr("今天", "Today")
 						if activeRec != nil && !activeRec.UpdatedAt.IsZero() {
-							tsLabel = s.tr("今天", "Today") + " · " + activeRec.UpdatedAt.Format("15:04")
+							tsLabel = s.tr("今天", "Today") + " " + activeRec.UpdatedAt.Format("15:04")
 						}
 						s.consoleTimeDivider("c-time-top", tsLabel)
 
-						lastTurn := -1
+						// Find last substantive agent message so only substantive messages display citation pill
+						lastAgentID := 0
+						for _, m := range s.chat.msgs {
+							if s.messageVisible(m) && m.role == roleAgent {
+								lastAgentID = m.id
+							}
+						}
 						for _, m := range s.chat.msgs {
 							if !s.messageVisible(m) {
 								continue
 							}
-							if lastTurn >= 0 && m.turn > 0 && m.turn != lastTurn && m.role == roleUser {
-								s.consoleTimeDivider(fmt.Sprintf("c-time-t%d", m.turn), fmt.Sprintf(s.tr("第 %d 轮对话", "Turn %d"), m.turn))
-							}
-							if m.turn > 0 {
-								lastTurn = m.turn
-							}
-							s.consoleRenderMessage(m)
+							s.consoleRenderMessage(m, m.id == lastAgentID)
 						}
 
 						// Pending A2A Collaboration Cards inline in IM Chat (synced to s.data.Inbox)
@@ -1396,10 +1426,10 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 				})
 			})
 
-			// Floating Quiet M3E Composer
+			// Floating Quiet M3E Composer (compact single-line capsule, auto-expands on newline)
 			ui.Box().Key("c-comp-outer").Style(
 				style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-				style.Padding(6, 24, 18, 24), style.NoShrink(true),
+				style.Padding(8, 28, 18, 28), style.NoShrink(true),
 			).Children(func() {
 				ui.Column().Style(style.Gap(8)).Children(func() {
 					// Inline Attach / Mention popover (projects + workspace files)
@@ -1411,7 +1441,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 					if strings.TrimSpace(s.console.replyQuoteText) != "" {
 						ui.Row().Key("c-reply-bar").Style(
 							style.Padding(7, 10, 7, 12), style.Radius(11), style.Gap(8), style.Align(style.Center),
-							style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+							style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
 						).Children(func() {
 							ui.Icon(lucide.Reply()).Style(style.FontSize(13), style.TextColor(accent.Primary), style.NoShrink(true))
 							prefix := s.tr("回复：", "Replying: ")
@@ -1423,7 +1453,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 							)
 							ui.Box().Key("c-reply-clear").Style(
 								style.Width(20), style.Height(20), style.Radius(6),
-								style.Hover(style.Background(theme.Paper3)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+								style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).Label(s.tr("取消引用回复", "Clear reply quote")).Children(func() {
 								ui.Icon(iconClose).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 							}).OnClick(func() {
@@ -1435,7 +1465,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 						})
 					}
 
-					// Quick starter suggestions above composer when idle
+					// Quick starter suggestions above composer when idle (crisp light bordered pills)
 					if !s.chat.running && !s.console.attachMenuOpen {
 						ui.Row().Key("c-chat-sugs").Style(style.Gap(6), style.Wrap(true)).Children(func() {
 							for i, sug := range []string{
@@ -1445,11 +1475,12 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 							} {
 								sug := sug
 								ui.Box().Key(fmt.Sprintf("csug-%d", i)).Style(
-									style.Padding(5, 11), style.Radius(999),
-									style.Background(theme.Paper2), style.Hover(style.Background(accent.Container)),
+									style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+									style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+									style.Hover(style.BorderColor(accent.Primary.Alpha(0.45)), style.Background(accent.Container.Alpha(0.45))),
 									style.Cursor(style.CursorPointer),
 								).Role(ui.RoleButton).Label(sug).Children(func() {
-									ui.Text(sug).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+									ui.Text(sug).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true), style.Margin(style.AutoMargin, 0))
 								}).OnClick(func() {
 									if i == 1 {
 										s.openNewWorkbenchModal()
@@ -1461,10 +1492,15 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 						})
 					}
 
+					multiline := strings.Contains(s.console.inputDraft, "\n") || len([]rune(s.console.inputDraft)) > 48
+					compAlign := style.Center
+					if multiline {
+						compAlign = style.End
+					}
 					ui.Row().Key("c-comp-box").Style(
-						style.Padding(10, 12, 10, 10), style.Radius(16), style.Gap(8), style.Align(style.End),
+						style.Padding(8, 10, 8, 10), style.Radius(16), style.Gap(8), style.Align(compAlign),
 						style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 22, Spread: -10, Color: style.RGBA(0, 0, 0, 0.10)}),
+						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 22, Spread: -10, Color: style.RGBA(22, 24, 29, 0.10)}),
 					).Children(func() {
 						// Left '+' attach / @mention button
 						iconBtn("c-comp-attach", s.tr("引用项目或工作区文件", "Attach project or workspace file"), iconPlus, iconStyle{
@@ -1477,7 +1513,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 							s.invalidate()
 						})
 
-						ui.TextArea(inSig).Lines(1, 5).Placeholder(
+						ui.TextArea(inSig).Lines(1, 4).Placeholder(
 							s.tr("直接说想推进的事，Enter 发送，Shift+Enter 换行…", "Ask anything… Enter to send, Shift+Enter for newline"),
 						).OnChange(func() {
 							s.console.inputDraft = inSig.Peek()
@@ -1492,27 +1528,32 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 							}
 							return false
 						}).Style(
-							style.Grow(1), style.MinWidth(0), style.FontSize(13.5),
-							style.Background(style.Transparent), style.BorderWidth(0), style.Padding(4, 0),
+							style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.FontSize(13.5), style.LineHeight(1.4),
+							style.Background(style.Transparent), style.BorderWidth(0), style.Padding(5, 0),
 						)
 
 						if s.chat.running {
 							ui.Box().Key("c-stop").Style(
-								style.Width(32), style.Height(32), style.Radius(16),
+								style.Width(30), style.Height(30), style.Radius(15),
 								style.Background(theme.TomatoD), style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).Label(s.tr("停止", "Stop")).Children(func() {
-								ui.Icon(iconStop).Style(style.FontSize(12), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
+								ui.Icon(iconStop).Style(style.FontSize(11), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
 							}).OnClick(func() {
 								if b := s.backendForSession(s.sess.activeID); b != nil {
 									b.Abort()
 								}
 							})
 						} else {
+							sendBg, sendFg := accent.Primary, accent.OnPrimary
+							if strings.TrimSpace(s.console.inputDraft) == "" {
+								sendBg, sendFg = theme.Paper2, theme.Ink3
+							}
 							ui.Box().Key("c-send").Style(
-								style.Width(32), style.Height(32), style.Radius(16),
-								style.Background(accent.Primary), style.Cursor(style.CursorPointer), style.NoShrink(true),
+								style.Width(30), style.Height(30), style.Radius(15),
+								style.Background(sendBg), style.Hover(style.Background(accent.Primary)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).Label(s.tr("发送", "Send")).Children(func() {
-								ui.Icon(iconSend).Style(style.FontSize(15), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
+								ui.Icon(iconSend).Style(style.FontSize(14), style.TextColor(sendFg), style.Margin(style.AutoMargin))
 							}).OnClick(func() {
 								txt := strings.TrimSpace(inSig.Peek())
 								if txt == "" {
@@ -1529,7 +1570,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 			})
 		})
 
-		// Right Collapsible Drawer (372px, IM Chat ONLY)
+		// Right Collapsible Drawer (344px, IM Chat ONLY)
 		if s.console.rightDrawerOpen {
 			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
 			s.consoleRightDrawer()
@@ -1538,12 +1579,8 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 }
 
 func (s *Shell) consoleTimeDivider(key, label string) {
-	ui.Row().Key(key).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
-		ui.Box().Style(style.Grow(1), style.Height(1), style.Background(theme.Line))
-		ui.Box().Style(style.Padding(2, 10), style.Radius(999), style.Background(theme.Paper2)).Children(func() {
-			ui.Text(label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3), style.SingleLine(true))
-		})
-		ui.Box().Style(style.Grow(1), style.Height(1), style.Background(theme.Line))
+	ui.Row().Key(key).Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0, 2, 0)).Children(func() {
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3.Alpha(0.85)), style.SingleLine(true))
 	})
 }
 
@@ -1730,14 +1767,18 @@ func consoleExcerpt(text string, maxRunes int) string {
 	return string(rs[:maxRunes]) + "…"
 }
 
-func (s *Shell) consoleRenderMessage(m *message) {
+func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 	accent := s.consoleAccent()
 	switch m.role {
 	case roleUser:
 		quote, body := splitConsoleUserQuote(m.text)
+		maxW := float32(520)
+		if s.console.rightDrawerOpen {
+			maxW = 420
+		}
 		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 			ui.Column().Style(
-				style.MaxWidth(540), style.Padding(10, 14), style.Radius(15), style.Gap(6),
+				style.MaxWidth(maxW), style.Padding(10, 14), style.Radius(16, 16, 5, 16), style.Gap(6),
 				style.Background(accent.Container),
 			).Children(func() {
 				if quote != "" {
@@ -1755,53 +1796,74 @@ func (s *Shell) consoleRenderMessage(m *message) {
 			})
 		})
 	case roleAgent:
-		citesCount := len(s.consoleCollectCitations())
-		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
-			ui.Box().Style(style.Width(28), style.Height(28), style.Radius(9), style.Background(accent.Primary), style.NoShrink(true)).Children(func() {
+		citesCount := 0
+		if showCitations {
+			citesCount = len(s.consoleCollectCitations())
+		}
+		maxW := float32(600)
+		if s.console.rightDrawerOpen {
+			maxW = 480
+		}
+		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
+			// Circular AI avatar
+			ui.Box().Style(style.Width(28), style.Height(28), style.Radius(14), style.Background(accent.Primary), style.Margin(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
 				ui.Icon(iconSpark).Style(style.FontSize(13), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
 			})
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
-				ui.Column().Style(
-					style.Width(style.Fill), style.Padding(10, 14), style.Radius(15),
-					style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-				).Children(func() {
-					markdown.View(m.text, s.markdownOpts())
-				})
-
-				// Quiet M3E Message Action Bar: 引用回复 / 复制 / 引用依据
-				ui.Row().Key(fmt.Sprintf("c-msg-acts-%d", m.id)).Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
-					actBtn := func(key, lbl string, ico *ui.SVG, fn func()) {
-						ui.Row().Key(key).Style(
-							style.Padding(3, 8), style.Radius(8), style.Gap(4), style.Align(style.Center),
-							style.Background(theme.Paper2), style.Hover(style.Background(accent.Container)),
-							style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(lbl).Children(func() {
-							ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
-							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(theme.Ink2), style.SingleLine(true))
-						}).OnClick(fn)
-					}
-
-					actBtn(fmt.Sprintf("c-act-reply-%d", m.id), s.tr("引用回复", "Reply"), lucide.Reply(), func() {
-						s.console.replyQuoteMsgID = m.id
-						s.console.replyQuoteFrom = s.settings.get().EffectiveAgentName()
-						s.console.replyQuoteText = consoleExcerpt(m.text, 72)
-						s.consoleToast(s.tr("已引用该消息，可在输入框直接回复", "Quote attached to composer"))
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Start), style.Gap(4)).Children(func() {
+				// Auto-sized AI bubble with Quiet M3E card shadow (no forced full-width stretch!)
+				ui.Row().Style(style.Gap(6), style.Align(style.End)).Children(func() {
+					ui.Column().Style(
+						style.MaxWidth(maxW), style.Padding(11, 15), style.Radius(16, 16, 16, 6),
+						style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: -12, Color: style.RGBA(22, 24, 29, 0.08)}),
+					).Children(func() {
+						markdown.View(m.text, s.wbMarkdownOpts())
 					})
 
-					actBtn(fmt.Sprintf("c-act-copy-%d", m.id), s.tr("复制", "Copy"), iconCopy, func() {
-						s.copyText(m.text)
-						s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
-					})
+					// Hover-revealed pure-icon action bar beside the bubble (transparent, zero heavy gray pills!)
+					ui.Row().Key(fmt.Sprintf("c-msg-acts-%d", m.id)).Style(
+						style.Gap(2), style.Align(style.Center), style.NoShrink(true),
+						style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Hover(style.Opacity(1)),
+					).Children(func() {
+						hoverIcon := func(key, lbl string, ico *ui.SVG, badge string, fn func()) {
+							ui.Row().Key(key).Style(
+								style.Height(26), style.Padding(0, 6), style.Radius(7), style.Gap(3), style.Align(style.Center),
+								style.Background(style.Transparent), style.Hover(style.Background(theme.Paper2)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).Children(func() {
+								ui.Icon(ico).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+								if badge != "" {
+									ui.Text(badge).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+								}
+							}).OnClick(fn)
+						}
 
-					citeLbl := s.tr("引用依据", "Citations")
-					if citesCount > 0 {
-						citeLbl = fmt.Sprintf(s.tr("引用依据 (%d)", "Citations (%d)"), citesCount)
-					}
-					actBtn(fmt.Sprintf("c-act-cites-%d", m.id), citeLbl, lucide.BookOpen(), func() {
-						s.console.rightDrawerOpen = true
-						s.console.rightDrawerTab = "cites"
-						s.console.focusedCiteIdx = 0
-						s.invalidate()
+						hoverIcon(fmt.Sprintf("c-act-reply-%d", m.id), s.tr("引用回复", "Reply"), lucide.Reply(), "", func() {
+							s.console.replyQuoteMsgID = m.id
+							s.console.replyQuoteFrom = s.settings.get().EffectiveAgentName()
+							s.console.replyQuoteText = consoleExcerpt(m.text, 72)
+							s.consoleToast(s.tr("已引用该消息，可在输入框直接回复", "Quote attached to composer"))
+						})
+
+						hoverIcon(fmt.Sprintf("c-act-copy-%d", m.id), s.tr("复制", "Copy"), iconCopy, "", func() {
+							s.copyText(m.text)
+							s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
+						})
+
+						if showCitations || citesCount > 0 {
+							citeLbl := s.tr("引用依据", "Citations")
+							badge := ""
+							if citesCount > 0 {
+								citeLbl = fmt.Sprintf(s.tr("引用依据 (%d)", "Citations (%d)"), citesCount)
+								badge = fmt.Sprint(citesCount)
+							}
+							hoverIcon(fmt.Sprintf("c-act-cites-%d", m.id), citeLbl, lucide.BookOpen(), badge, func() {
+								s.console.rightDrawerOpen = true
+								s.console.rightDrawerTab = "cites"
+								s.console.focusedCiteIdx = 0
+								s.invalidate()
+							})
+						}
 					})
 				})
 			})
@@ -2082,34 +2144,78 @@ type consoleCiteItem struct {
 	Kind        string // "receipt" | "source"
 }
 
+func sanitizeCiteText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	// Strip internal debug tags and raw markdown noise so citations read like clean prose
+	for _, tok := range []string{
+		"[UNPROMOTED SIDE DRAFT]",
+		"[UNPROMOTED]",
+		"personal:[[",
+		"[[",
+		"]]",
+		"**",
+		"__",
+		"`",
+	} {
+		s = strings.ReplaceAll(s, tok, "")
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func isTrivialReceiptTitle(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	switch low {
+	case "", "hi", "hello", "hey", "你好", "测试", "test", "ping":
+		return true
+	}
+	return false
+}
+
 func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 	var out []consoleCiteItem
 	if s.mem == nil {
 		return out
 	}
+	seenTitle := map[string]bool{}
 
-	// 1. Live CTX-05 context receipts
+	// 1. Live CTX-05 context receipts (cleaned & deduplicated)
 	for _, r := range s.mem.RecentContextReceipts(10) {
-		title := strings.TrimSpace(r.PromptPreview)
-		if title == "" {
-			title = s.tr("上下文装配回执", "Context Assembly Receipt")
+		title := sanitizeCiteText(r.PromptPreview)
+		if isTrivialReceiptTitle(title) {
+			continue
 		}
+		if seenTitle[title] {
+			continue
+		}
+		seenTitle[title] = true
+
 		var parts []string
 		if len(r.MountedProjects) > 0 {
-			parts = append(parts, s.tr("挂载项目: ", "Mounted: ")+strings.Join(r.MountedProjects, ", "))
+			parts = append(parts, s.tr("挂载项目：", "Mounted: ")+strings.Join(r.MountedProjects, ", "))
 		}
 		if len(r.AutoRecallSources) > 0 {
-			parts = append(parts, s.tr("自动召回: ", "Recall: ")+strings.Join(r.AutoRecallSources, ", "))
+			var cleanSrcs []string
+			for _, src := range r.AutoRecallSources {
+				if cs := sanitizeCiteText(src); cs != "" {
+					cleanSrcs = append(cleanSrcs, cs)
+				}
+			}
+			if len(cleanSrcs) > 0 {
+				parts = append(parts, s.tr("检索参考：", "Recalled: ")+strings.Join(cleanSrcs, " · "))
+			}
 		}
 		if len(r.ActiveRules) > 0 {
 			parts = append(parts, fmt.Sprintf(s.tr("生效规则 %d 条", "%d active rules"), len(r.ActiveRules)))
 		}
 		if r.PassiveProjectHit != "" {
-			parts = append(parts, s.tr("命中项目: ", "Passive hit: ")+r.PassiveProjectHit)
+			parts = append(parts, s.tr("命中项目：", "Matched project: ")+r.PassiveProjectHit)
 		}
-		excerpt := strings.Join(parts, " · ")
+		excerpt := consoleExcerpt(strings.Join(parts, " · "), 120)
 		if excerpt == "" {
-			excerpt = s.tr("当前会话自动注入本地记忆与规则上下文", "Local workspace memory and rules assembled for this turn")
+			excerpt = s.tr("当前会话已注入本地项目与规则上下文", "Workspace project context and rules assembled")
 		}
 		pid := ""
 		if len(r.MountedProjects) > 0 {
@@ -2124,11 +2230,8 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 			}
 		}
 		sub := r.Timestamp.Format("01-02 15:04")
-		if r.SessionKind != "" {
-			sub += " · " + r.SessionKind
-		}
 		out = append(out, consoleCiteItem{
-			Title:       title,
+			Title:       consoleExcerpt(title, 44),
 			Subtitle:    sub,
 			Excerpt:     excerpt,
 			ProjectID:   pid,
@@ -2157,7 +2260,7 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 			out = append(out, consoleCiteItem{
 				Title:       k,
 				Subtitle:    s.tr("项目源文件", "Project Source") + " · " + pname,
-				Excerpt:     consoleExcerpt(srcs[k], 110),
+				Excerpt:     consoleExcerpt(sanitizeCiteText(srcs[k]), 110),
 				ProjectID:   pid,
 				ProjectName: pname,
 				Kind:        "source",
@@ -2176,45 +2279,39 @@ func (s *Shell) consoleRightDrawer() {
 
 	ui.Column().Key("c-rdrawer").Style(
 		style.Width(consoleRightW), style.Height(style.Fill),
-		style.Background(theme.Paper), style.NoShrink(true),
+		style.Background(theme.Elevated), style.NoShrink(true),
 	).Children(func() {
-		// Drawer Header with 3 tabs + close
+		// Lightweight left-aligned drawer tabs (zero heavy segmented trough!)
 		ui.Row().Key("c-rd-hd").Style(
-			style.Padding(10, 12), style.Gap(6), style.Align(style.Center), style.NoShrink(true),
+			style.Padding(10, 12), style.Gap(4), style.Align(style.Center), style.NoShrink(true),
 		).Children(func() {
-			ui.Row().Style(
-				style.Grow(1), style.MinWidth(0), style.Padding(3), style.Radius(11), style.Gap(2),
-				style.Background(theme.Paper2), style.Align(style.Center),
-			).Children(func() {
-				tabBtn := func(id, lbl string) {
-					active := tab == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(600)
-					if active {
-						bg, fg, fw = theme.Elevated, accent.Primary, style.Weight(700)
-						if theme.Skin() == theme.SkinDark {
-							bg = theme.Paper3
-						}
-					}
-					ui.Box().Key("c-rd-tab-"+id).Style(
-						style.Grow(1), style.Padding(5, 8), style.Radius(8),
-						style.Background(bg), style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
-							}
-							return theme.Paper3
-						}())),
-						style.Align(style.Center), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						s.console.rightDrawerTab = id
-						s.invalidate()
-					})
+			tabBtn := func(id, lbl string) {
+				active := tab == id
+				bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(550)
+				if active {
+					bg, fg, fw = accent.Container, accent.OnContainer, style.Weight(650)
 				}
-				tabBtn("cites", s.tr("引用依据", "Citations"))
-				tabBtn("files", s.tr("交付成果", "Artifacts"))
-				tabBtn("team", s.tr("团队动态", "Team"))
-			})
+				ui.Box().Key("c-rd-tab-"+id).Style(
+					style.Padding(5, 10), style.Radius(8),
+					style.Background(bg), style.Hover(style.Background(func() style.Color {
+						if active {
+							return bg
+						}
+						return theme.Paper2
+					}())),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(lbl).Children(func() {
+					ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+				}).OnClick(func() {
+					s.console.rightDrawerTab = id
+					s.invalidate()
+				})
+			}
+			tabBtn("cites", s.tr("引用依据", "Citations"))
+			tabBtn("files", s.tr("交付成果", "Artifacts"))
+			tabBtn("team", s.tr("团队动态", "Team"))
+
+			ui.Spacer()
 
 			iconBtn("c-rd-close", s.tr("关闭右侧边栏", "Close Right Drawer"), iconClose, iconStyle{
 				size: 26, fg: theme.Ink3, hover: theme.Paper2, iconPx: 14,
@@ -2246,7 +2343,7 @@ func (s *Shell) consoleRightDrawerCites() {
 	cites := s.consoleCollectCitations()
 
 	ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-		ui.Text(s.tr("实时上下文回执与项目依据", "Live Context Receipts & Sources")).Style(
+		ui.Text(s.tr("上下文引用与项目依据", "Citations & Sources")).Style(
 			style.FontSize(12), style.FontWeight(650), style.TextColor(theme.Ink2), style.Grow(1),
 		)
 		ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(theme.Paper2)).Children(func() {
@@ -2257,56 +2354,76 @@ func (s *Shell) consoleRightDrawerCites() {
 	if len(cites) == 0 {
 		ui.Column().Key("c-rd-cites-empty").Style(
 			style.Padding(20, 14), style.Radius(14), style.Gap(6),
-			style.Background(theme.Paper2), style.Align(style.Center),
+			style.Background(theme.Paper), style.Align(style.Center),
 		).Children(func() {
 			ui.Icon(lucide.BookOpen()).Style(style.FontSize(18), style.TextColor(theme.Ink3))
 			ui.Text(s.tr("暂无上下文引用依据", "No citations recorded yet")).Style(style.FontSize(13), style.FontWeight(650), style.TextColor(theme.Ink))
-			ui.Text(s.tr("关联项目空间或完成对话轮次后，此处会实时列出引用的源文件与规则回执。", "Mounted project sources and CTX-05 context receipts appear here.")).Style(
+			ui.Text(s.tr("关联项目空间或完成对话轮次后，此处会列出引用的源文件与上下文依据。", "Mounted project sources and context citations appear here.")).Style(
 				style.FontSize(12), style.TextColor(theme.Ink3), style.LineHeight(1.5),
 			)
 		})
 		return
 	}
 
+	cardSoftBg := theme.Paper
+	if theme.Skin() == theme.SkinPaper {
+		cardSoftBg = style.Hex("#FAFBFD")
+	}
+
 	for i, item := range cites {
 		i, item := i, item
 		focused := s.console.focusedCiteIdx == i
-		bg, bcol := theme.Elevated, theme.Line
+		bg, bcol := cardSoftBg, theme.Line
 		if focused {
-			bg, bcol = accent.Container, accent.Primary
+			bg, bcol = accent.Container.Alpha(0.55), accent.Primary.Alpha(0.55)
+		}
+		kindLbl := s.tr("记忆回执", "Context")
+		if item.Kind == "source" {
+			kindLbl = s.tr("源文件", "Source")
 		}
 		ui.Column().Key(fmt.Sprintf("c-rd-cite-%d", i)).Style(
-			style.Padding(11, 12), style.Radius(12), style.Gap(6),
+			style.Padding(11, 12), style.Radius(12), style.Gap(7),
 			style.Background(bg), style.BorderWidth(1), style.BorderColor(bcol),
 			style.Cursor(style.CursorPointer),
 		).Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
-				ui.Box().Style(style.Padding(1, 6), style.Radius(6), style.Background(accent.Primary), style.NoShrink(true)).Children(func() {
-					ui.Text(fmt.Sprintf("[%d]", i+1)).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(accent.OnPrimary))
+				// Clean 18x18 circular number badge (no ugly [1] brackets!)
+				ui.Box().Style(style.Width(18), style.Height(18), style.Radius(9), style.Background(accent.Primary), style.NoShrink(true)).Children(func() {
+					ui.Text(fmt.Sprint(i + 1)).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
 				})
-				ui.Text(item.Title).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+				ui.Text(item.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+				ui.Box().Style(style.Padding(2, 6), style.Radius(6), style.Background(theme.Paper2), style.NoShrink(true)).Children(func() {
+					ui.Text(kindLbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink3))
+				})
 			})
-			if item.Subtitle != "" {
-				ui.Text(item.Subtitle).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
-			}
 			if item.Excerpt != "" {
-				ui.Text(item.Excerpt).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink2))
+				ui.Box().Style(
+					style.Width(style.Fill), style.Padding(7, 9), style.Radius(8),
+					style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+				).Children(func() {
+					ui.Text(item.Excerpt).Style(style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink2))
+				})
 			}
-			if item.ProjectID != "" {
-				ui.Row().Style(style.Justify(style.End)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+				if item.Subtitle != "" {
+					ui.Text(item.Subtitle).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
+				} else {
+					ui.Spacer()
+				}
+				if item.ProjectID != "" {
 					ui.Box().Key(fmt.Sprintf("c-rd-cite-jump-%d", i)).Style(
-						style.Padding(3, 9), style.Radius(8), style.Background(theme.Paper2),
-						style.Hover(style.Background(theme.Paper3)), style.Cursor(style.CursorPointer),
+						style.Padding(2, 8), style.Radius(7), style.Hover(style.Background(accent.Container)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					).Role(ui.RoleButton).Label(s.tr("查看项目", "Open Project")).Children(func() {
-						ui.Text(fmt.Sprintf(s.tr("查看项目 %s →", "Open %s →"), item.ProjectName)).Style(
-							style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.SingleLine(true),
+						ui.Text(fmt.Sprintf(s.tr("查看 %s →", "Open %s →"), item.ProjectName)).Style(
+							style.FontSize(11), style.FontWeight(600), style.TextColor(accent.Primary), style.SingleLine(true),
 						)
 					}).OnClick(func() {
 						s.console.activeProjectID = item.ProjectID
 						s.consoleSwitchView(cViewProjectDetail)
 					})
-				})
-			}
+				}
+			})
 		}).OnClick(func() {
 			s.console.focusedCiteIdx = i
 			s.invalidate()
@@ -2628,25 +2745,68 @@ func (s *Shell) consoleFeedModal() {
 		s.console.feedOpen = false
 		s.invalidate()
 	}
+	feedMode := s.console.feedMode
+	if feedMode == "" {
+		feedMode = "rich"
+	}
+
+	// Filter substantive context receipts only (skip trivial greetings/prompts)
+	var cleanReceipts []memory.ContextReceipt
+	seenRcp := map[string]bool{}
+	for _, r := range receipts {
+		lbl := sanitizeCiteText(r.PromptPreview)
+		if isTrivialReceiptTitle(lbl) || seenRcp[lbl] {
+			continue
+		}
+		seenRcp[lbl] = true
+		cleanReceipts = append(cleanReceipts, r)
+	}
 
 	ui.Box().Key("c-feed-scrim").Style(
 		style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-		style.Background(style.RGBA(0, 0, 0, 0.24)), style.ZIndex(50),
+		style.Background(style.RGBA(15, 23, 42, 0.32)), style.ZIndex(50),
 		style.Align(style.Center), style.Justify(style.Center),
-	).Children(func() {
+	).OnClick(closeFeed).Children(func() {
 		ui.Column().Key("c-feed-card").Style(
-			style.Width(620), style.MaxHeight(580), style.Radius(16),
+			style.Width(560), style.MaxHeight(600), style.Radius(20), style.Overflow(style.Clip),
 			style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 42, Spread: -10, Color: style.RGBA(0, 0, 0, 0.24)}),
-		).Children(func() {
-			// Header
+			style.Shadow(style.BoxShadow{X: 0, Y: 20, Blur: 48, Spread: -12, Color: style.RGBA(15, 23, 42, 0.24)}),
+		).OnClick(func() {}).Children(func() {
+			// Header with 「图文 / 简要」 mode switch + Close
 			ui.Row().Style(style.Padding(16, 20), style.Align(style.Center), style.Gap(10), style.NoShrink(true)).Children(func() {
-				ui.Box().Style(style.Width(28), style.Height(28), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-					ui.Icon(lucide.Activity()).Style(style.FontSize(14), style.TextColor(accent.Primary), style.Margin(style.AutoMargin))
+				ui.Box().Style(style.Width(28), style.Height(28), style.Radius(9), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
+					ui.Icon(lucide.Rss()).Style(style.FontSize(14), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 				})
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					ui.Text(s.tr("工作区与团队动态", "Workspace & Team Feed")).Style(style.FontSize(15.5), style.FontWeight(750), style.TextColor(theme.Ink))
-					ui.Text(s.tr("实时汇总活跃项目、待处理收件箱/A2A、上下文回执与在线节点", "Live summary of active projects, inbox/A2A, context receipts & peers")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+					ui.Text(s.tr("工作区与团队动态", "Workspace & Team Feed")).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(theme.Ink))
+					ui.Text(s.tr("按帖子流整理项目进展、团队协作与知识更新", "Curated project updates, team handoffs, and insights")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				})
+				// 图文 / 简要 mode switch
+				ui.Row().Key("c-feed-mode").Style(
+					style.Padding(3), style.Radius(10), style.Gap(2), style.Background(theme.Paper2), style.NoShrink(true),
+				).Children(func() {
+					modePill := func(id, lbl string) {
+						act := feedMode == id
+						bg, fg := style.Transparent, theme.Ink2
+						if act {
+							bg, fg = theme.Elevated, accent.Primary
+						}
+						st := style.Of(
+							style.Padding(4, 10), style.Radius(7), style.Background(bg),
+							style.Cursor(style.CursorPointer),
+						)
+						if act {
+							st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: style.RGBA(22, 24, 29, 0.08)}))
+						}
+						ui.Box().Key("c-feed-m-"+id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
+							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg))
+						}).OnClick(func() {
+							s.console.feedMode = id
+							s.invalidate()
+						})
+					}
+					modePill("rich", s.tr("图文", "Rich"))
+					modePill("brief", s.tr("简要", "Brief"))
 				})
 				iconBtn("c-feed-close", s.tr("关闭动态面板", "Close Feed"), iconClose, iconStyle{
 					size: 28, fg: theme.Ink3, hover: theme.Paper2, iconPx: 14,
@@ -2654,122 +2814,120 @@ func (s *Shell) consoleFeedModal() {
 			})
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
-			ui.ScrollView().Key("c-feed-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				ui.Column().Style(style.Padding(16, 20, 20, 20), style.Gap(16)).Children(func() {
-					sectionHdr := func(title string, count int, linkKey, linkLbl string, onLink func()) {
-						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-							ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(theme.Ink))
-							ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(theme.Paper2)).Children(func() {
-								ui.Text(fmt.Sprint(count)).Style(style.FontSize(10.5), style.FontWeight(700), style.TextColor(theme.Ink2))
-							})
-							ui.Box().Style(style.Grow(1))
-							if linkLbl != "" {
-								ui.Box().Key(linkKey).Style(
-									style.Padding(2, 8), style.Radius(7), style.Hover(style.Background(theme.Paper2)),
-									style.Cursor(style.CursorPointer),
-								).Role(ui.RoleButton).Label(linkLbl).Children(func() {
-									ui.Text(linkLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
-								}).OnClick(onLink)
-							}
-						})
-					}
+			// Quiet top status strip (projects + online A2A peers)
+			ui.Row().Style(
+				style.Padding(8, 20), style.Gap(12), style.Align(style.Center),
+				style.Background(theme.Paper), style.NoShrink(true),
+			).Children(func() {
+				dotCol := theme.Ink3
+				a2aTxt := fmt.Sprintf(s.tr("在线 A2A 同事节点：%d", "Online A2A Peers: %d"), a2aSt.OnlinePeers)
+				if a2aSt.Running {
+					dotCol = theme.Seed(theme.SeedMoss).Primary
+				}
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(dotCol))
+					ui.Text(a2aTxt).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+				})
+				ui.Text("·").Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				ui.Text(fmt.Sprintf(s.tr("活跃项目 %d", "%d projects"), len(projects))).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+				ui.Spacer()
+				ui.Box().Key("c-feed-all-ibx").Style(
+					style.Padding(2, 8), style.Radius(7), style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("前往待办 →", "Open Inbox →")).Children(func() {
+					ui.Text(s.tr("前往待办 →", "Open Inbox →")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+				}).OnClick(func() {
+					s.consoleSwitchView(cViewInbox)
+				})
+			})
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
-					// 1. Active Projects
-					sectionHdr(s.tr("活跃项目", "Active Projects"), len(projects), "c-feed-all-proj", s.tr("全部项目 →", "All Projects →"), func() {
-						s.consoleSwitchView(cViewProjects)
-					})
-					if len(projects) == 0 {
-						ui.Text(s.tr("暂无活跃项目", "No active projects")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					} else {
-						limit := min(4, len(projects))
-						ui.Column().Style(style.Gap(6)).Children(func() {
-							for i := 0; i < limit; i++ {
-								p := projects[i]
-								ui.Row().Key("c-feed-p-"+p.ID).Style(
-									style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Align(style.Center),
-									style.Background(theme.Paper2), style.Hover(style.Background(accent.Container)),
-									style.Cursor(style.CursorPointer),
-								).Role(ui.RoleButton).Label(p.Title).Children(func() {
-									ui.Text(p.Title).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-									ui.Text(fmt.Sprintf(s.tr("%d 源文件", "%d sources"), p.SourceCount)).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-								}).OnClick(func() {
-									s.console.activeProjectID = p.ID
-									s.consoleSwitchView(cViewProjectDetail)
+			// Post-card feed stream
+			ui.ScrollView().Key("c-feed-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.Paper)).Children(func() {
+				ui.Column().Style(style.Padding(14, 18, 20, 18), style.Gap(10)).Children(func() {
+					postCard := func(key, source, ts, title, body, ctaLbl string, onClick func()) {
+						if feedMode == "brief" {
+							ui.Row().Key(key).Style(
+								style.Padding(10, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
+								style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+								style.Hover(style.BorderColor(accent.Primary.Alpha(0.4))), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(title).Children(func() {
+								ui.Box().Style(style.Padding(2, 7), style.Radius(6), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
+									ui.Text(source).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.OnContainer))
 								})
-							}
-						})
-					}
-
-					// 2. Pending Inbox & A2A
-					sectionHdr(s.tr("待处理收件箱与 A2A", "Pending Inbox & A2A"), len(pendingInbox), "c-feed-all-ibx", s.tr("前往待办 →", "Open Inbox →"), func() {
-						s.consoleSwitchView(cViewInbox)
-					})
-					if len(pendingInbox) == 0 {
-						ui.Text(s.tr("收件箱已清空，无待审批或 A2A 请求", "Inbox is clear")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					} else {
-						limit := min(4, len(pendingInbox))
-						ui.Column().Style(style.Gap(6)).Children(func() {
-							for i := 0; i < limit; i++ {
-								it := pendingInbox[i]
-								ui.Row().Key("c-feed-ibx-"+it.ID).Style(
-									style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Align(style.Center),
-									style.Background(theme.Paper2), style.Hover(style.Background(accent.Container)),
-									style.Cursor(style.CursorPointer),
-								).Role(ui.RoleButton).Label(it.Title).Children(func() {
-									ui.Box().Style(style.Padding(1, 7), style.Radius(6), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-										ui.Text(consoleInboxKindLabel(s, it.Kind)).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.OnContainer))
-									})
-									ui.Text(it.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-								}).OnClick(func() {
-									s.consoleSwitchView(cViewInbox)
-								})
-							}
-						})
-					}
-
-					// 3. Recent Context Receipts
-					sectionHdr(s.tr("近期上下文回执", "Recent Context Receipts"), len(receipts), "c-feed-all-cites", s.tr("在侧栏查看 →", "Inspect in Drawer →"), func() {
-						s.console.feedOpen = false
-						s.switchSession(mainSessionID)
-						s.console.view = cViewChat
-						s.console.rightDrawerOpen = true
-						s.console.rightDrawerTab = "cites"
-						s.invalidate()
-					})
-					if len(receipts) == 0 {
-						ui.Text(s.tr("尚无上下文装配回执记录", "No context receipts yet")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					} else {
-						limit := min(3, len(receipts))
-						ui.Column().Style(style.Gap(6)).Children(func() {
-							for i := 0; i < limit; i++ {
-								r := receipts[i]
-								lbl := strings.TrimSpace(r.PromptPreview)
-								if lbl == "" {
-									lbl = s.tr("上下文回执", "Context Receipt")
+								ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+								if ts != "" {
+									ui.Text(ts).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
 								}
-								ui.Row().Key(fmt.Sprintf("c-feed-rcp-%d", i)).Style(
-									style.Padding(8, 12), style.Radius(10), style.Gap(8), style.Align(style.Center),
-									style.Background(theme.Paper2),
-								).Children(func() {
-									ui.Text(lbl).Style(style.FontSize(12), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-									ui.Text(r.Timestamp.Format("15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+							}).OnClick(onClick)
+							return
+						}
+						ui.Column().Key(key).Style(
+							style.Padding(13, 15), style.Radius(14), style.Gap(7),
+							style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+							style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 14, Spread: -8, Color: style.RGBA(22, 24, 29, 0.08)}),
+							style.Hover(style.BorderColor(accent.Primary.Alpha(0.35))), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(title).Children(func() {
+							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+								ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(accent.Container)).Children(func() {
+									ui.Text(source).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.OnContainer))
 								})
+								if ts != "" {
+									ui.Text(ts).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+								}
+								ui.Spacer()
+								if ctaLbl != "" {
+									ui.Text(ctaLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+								}
+							})
+							ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink))
+							if body != "" {
+								ui.Text(body).Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 							}
+						}).OnClick(onClick)
+					}
+
+					// 1. Active Project Update Posts
+					for i := 0; i < min(4, len(projects)); i++ {
+						p := projects[i]
+						summary := strings.TrimSpace(p.Description)
+						if summary == "" {
+							summary = fmt.Sprintf(s.tr("已归档 %d 份项目资料，可随时进入项目工作区继续协作。", "%d project sources indexed and ready."), p.SourceCount)
+						}
+						postCard("c-feed-p-"+p.ID, s.tr("项目进展", "Project"), p.UpdatedAt.Format("01-02 15:04"), p.Title, consoleExcerpt(summary, 110), s.tr("进入项目 →", "Open →"), func() {
+							s.console.activeProjectID = p.ID
+							s.consoleSwitchView(cViewProjectDetail)
 						})
 					}
 
-					// 4. Online A2A Peers
-					sectionHdr(s.tr("在线 A2A 同事节点", "Online A2A Peers"), a2aSt.OnlinePeers, "c-feed-a2a-cfg", s.tr("团队设置 →", "Team Settings →"), func() {
-						s.consoleSwitchView(cViewSettings)
-					})
-					if len(peers) == 0 {
-						stTxt := s.tr("LAN A2A 当前未开启", "LAN A2A is currently stopped")
-						if a2aSt.Running {
-							stTxt = s.tr("LAN A2A 在线 · 暂未发现局域网同事节点", "LAN A2A running · no peers discovered yet")
+					// 2. Team Collaboration / Inbox Posts
+					for i := 0; i < min(4, len(pendingInbox)); i++ {
+						it := pendingInbox[i]
+						from := strings.TrimSpace(it.FromName)
+						if from == "" {
+							from = consoleInboxKindLabel(s, it.Kind)
 						}
-						ui.Text(stTxt).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					} else {
-						ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+						postCard("c-feed-ibx-"+it.ID, from, it.CreatedAt.Format("15:04"), it.Title, consoleExcerpt(it.Body, 110), s.tr("前往处理 →", "Review →"), func() {
+							s.consoleSwitchView(cViewInbox)
+						})
+					}
+
+					// 3. Substantive Knowledge / Context Posts
+					for i := 0; i < min(3, len(cleanReceipts)); i++ {
+						r := cleanReceipts[i]
+						lbl := sanitizeCiteText(r.PromptPreview)
+						postCard(fmt.Sprintf("c-feed-rcp-%d", i), s.tr("知识动态", "Insight"), r.Timestamp.Format("15:04"), lbl, s.tr("已同步至本地上下文与引用依据，点击可在侧栏查看完整溯源。", "Indexed in workspace context and ready to inspect."), s.tr("查看溯源 →", "Inspect →"), func() {
+							s.console.feedOpen = false
+							s.switchSession(mainSessionID)
+							s.console.view = cViewChat
+							s.console.rightDrawerOpen = true
+							s.console.rightDrawerTab = "cites"
+							s.invalidate()
+						})
+					}
+
+					// 4. Online Peers summary pills if any connected
+					if len(peers) > 0 {
+						ui.Row().Style(style.Gap(6), style.Wrap(true), style.Padding(4, 0)).Children(func() {
 							for i, p := range peers {
 								pCol := theme.Ink3
 								if p.Status == "online" {
@@ -2777,16 +2935,34 @@ func (s *Shell) consoleFeedModal() {
 								}
 								ui.Row().Key(fmt.Sprintf("c-feed-peer-%d", i)).Style(
 									style.Padding(5, 10), style.Radius(999), style.Gap(6), style.Align(style.Center),
-									style.Background(theme.Paper2),
+									style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
 								).Children(func() {
 									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(pCol))
 									ui.Text(p.AgentName).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
-									ui.Text(p.Addr).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
 								})
 							}
 						})
 					}
+
+					if len(projects) == 0 && len(pendingInbox) == 0 && len(cleanReceipts) == 0 {
+						ui.Column().Style(style.Padding(32, 16), style.Align(style.Center), style.Gap(6)).Children(func() {
+							ui.Icon(lucide.Rss()).Style(style.FontSize(22), style.TextColor(theme.Ink3))
+							ui.Text(s.tr("暂无新动态", "No updates yet")).Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(theme.Ink))
+							ui.Text(s.tr("创建项目或收到团队协作消息后，Agent 会按帖子流汇总在这里。", "Project updates and team handoffs will appear here as curated posts.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+						})
+					}
 				})
+			})
+
+			// Footer
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+			ui.Row().Style(style.Padding(12, 20), style.Align(style.Center), style.Justify(style.End), style.Gap(8), style.NoShrink(true)).Children(func() {
+				ui.Box().Key("c-feed-foot-close").Style(
+					style.Height(32), style.Padding(0, 16), style.Radius(10),
+					style.Background(accent.Primary), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("关闭", "Close")).Children(func() {
+					ui.Text(s.tr("关闭", "Close")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
+				}).OnClick(closeFeed)
 			})
 		})
 	})

@@ -5,6 +5,7 @@
 package pigo
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +30,7 @@ import (
 	pimcp "pi-go/pkg/mcp"
 	"pi-go/pkg/runtime"
 	"pi-go/pkg/sdk"
+	"pi-go/pkg/session"
 
 	"agentlite/internal/agent"
 )
@@ -84,6 +86,7 @@ type Backend struct {
 	bgCtrl          *bgworker.Controller
 	bgProcMgr       *bgproc.Manager
 	bgEnv           map[string]string
+	hooks           *hookManager
 	prefixMutations *atomic.Int64
 	events          chan agent.Event
 
@@ -277,6 +280,9 @@ func New(cfg Config) *Backend {
 		}))
 	}
 
+	hooks := newHookManager(cfg.AgentDir, cfg.Env, cfg.Logf)
+	inlineExts = append(inlineExts, hooks.Extension())
+
 	beforeStart := func() error {
 		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir, cfg.BGArtifactDir, bgProcLogDir} {
 			if d != "" {
@@ -321,6 +327,7 @@ func New(cfg Config) *Backend {
 		bgCtrl:          bgCtrl,
 		bgProcMgr:       bgProcMgr,
 		bgEnv:           bgEnv,
+		hooks:           hooks,
 		prefixMutations: prefixMutations,
 		events:          make(chan agent.Event, 1024),
 		done:            make(chan struct{}),
@@ -376,6 +383,9 @@ func (b *Backend) pumpEvents() {
 			return
 		case ev := <-src:
 			mapped := mapEvent(ev)
+			if mapped.Kind == agent.TurnDone {
+				mapped.EntryID = b.CurrentLeafEntryID()
+			}
 			select {
 			case b.events <- mapped:
 			case <-b.done:
@@ -440,6 +450,7 @@ func (b *Backend) SetEnv(k, v string) {
 		b.bgEnv[k] = v
 	}
 	b.mu.Unlock()
+	b.hooks.SetEnv(k, v)
 	b.inner.SetEnv(k, v)
 }
 
@@ -648,12 +659,307 @@ func (b *Backend) Compact(customInstructions string) error {
 	return err
 }
 
+// CurrentLeafEntryID returns the active pi-go session's current leaf entry ID.
+func (b *Backend) CurrentLeafEntryID() string {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.SessionManager() == nil {
+		return ""
+	}
+	leaf := rt.SessionManager().LeafID()
+	if leaf == nil {
+		return ""
+	}
+	return *leaf
+}
+
+// ForkSessionAt creates a new persistent JSONL session file branching from
+// targetEntryID (or the current leaf when targetEntryID == "") WITHOUT
+// mutating the parent runtime's active session. The child JSONL preserves
+// byte-identical prior message entries so KV-Cache prefix hits carry over.
+func (b *Backend) ForkSessionAt(targetEntryID, name string) (string, error) {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.SessionManager() == nil {
+		return "", fmt.Errorf("agent runtime is not started")
+	}
+	sm := rt.SessionManager()
+	parentFile := sm.SessionFile()
+	if parentFile == "" {
+		return "", fmt.Errorf("cannot fork in-memory session without persistence")
+	}
+
+	leafID := strings.TrimSpace(targetEntryID)
+	if leafID == "" {
+		if cur := sm.LeafID(); cur != nil {
+			leafID = *cur
+		}
+	} else {
+		if _, ok := sm.GetEntry(leafID); !ok {
+			return "", fmt.Errorf("session entry %q not found", leafID)
+		}
+	}
+
+	trimmedName := strings.TrimSpace(name)
+
+	// If the session has 0 entries or hasn't been flushed to disk yet, create a
+	// clean persisted child JSONL file without mutating the parent SessionManager.
+	_, statErr := os.Stat(parentFile)
+	if leafID == "" || statErr != nil {
+		var branch []session.Entry
+		if leafID != "" {
+			branch = sm.GetBranch(leafID)
+		}
+		return writeStandaloneBranchedSession(sm.Cwd(), sm.SessionDir(), parentFile, branch, trimmedName)
+	}
+
+	// Open an independent SessionManager clone on parentFile so CreateBranchedSession
+	// writes the branched child file on disk without mutating the live parent sm.
+	clone, err := session.Open(parentFile, sm.SessionDir(), sm.Cwd())
+	if err != nil {
+		return "", fmt.Errorf("open parent session for fork: %w", err)
+	}
+	if _, ok := clone.GetEntry(leafID); !ok {
+		return writeStandaloneBranchedSession(sm.Cwd(), sm.SessionDir(), parentFile, sm.GetBranch(leafID), trimmedName)
+	}
+	childPath, err := clone.CreateBranchedSession(leafID)
+	if err != nil {
+		return "", fmt.Errorf("create branched session: %w", err)
+	}
+	if _, err := os.Stat(childPath); os.IsNotExist(err) {
+		if err := writeSessionJSONLFile(childPath, clone.Header(), clone.Entries(), trimmedName); err != nil {
+			return "", err
+		}
+		return childPath, nil
+	}
+	if trimmedName != "" {
+		if _, err := clone.AppendSessionInfo(trimmedName); err != nil {
+			return "", fmt.Errorf("append fork session name: %w", err)
+		}
+	}
+	return childPath, nil
+}
+
+func writeStandaloneBranchedSession(cwd, sessionDir, parentFile string, branch []session.Entry, name string) (string, error) {
+	childMgr, err := session.Create(cwd, sessionDir, &session.NewSessionOptions{
+		ParentSession: parentFile,
+	})
+	if err != nil {
+		return "", fmt.Errorf("create child session: %w", err)
+	}
+	childPath := childMgr.SessionFile()
+	if childPath == "" {
+		return "", fmt.Errorf("child session path is empty")
+	}
+	if err := writeSessionJSONLFile(childPath, childMgr.Header(), branch, name); err != nil {
+		return "", err
+	}
+	return childPath, nil
+}
+
+func writeSessionJSONLFile(path string, hdr session.Header, entries []session.Entry, name string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	writeLine := func(v any) error {
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		return enc.Encode(v)
+	}
+	if err := writeLine(hdr); err != nil {
+		return err
+	}
+	usedIDs := make(map[string]bool, len(entries))
+	var lastID *string
+	for _, e := range entries {
+		if err := writeLine(e); err != nil {
+			return err
+		}
+		usedIDs[e.ID] = true
+		idCopy := e.ID
+		lastID = &idCopy
+	}
+	if name != "" {
+		infoID := "sinfo001"
+		for i := 1; usedIDs[infoID]; i++ {
+			infoID = fmt.Sprintf("sinfo%03d", i)
+		}
+		infoEntry := session.Entry{
+			Type:      session.EntryTypeSessionInfo,
+			ID:        infoID,
+			ParentID:  lastID,
+			Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+			Name:      name,
+		}
+		if err := writeLine(infoEntry); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(path, buf.Bytes(), 0o600)
+}
+
+// RewindSessionTo truly rewinds the live pi-go session tree so its leaf
+// points to the entry immediately BEFORE beforeEntryID (removing the target
+// turn and everything after it from active LLM context), returning the
+// updated reconstructed SessionMessages.
+func (b *Backend) RewindSessionTo(beforeEntryID string) ([]agent.SessionMessage, error) {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.SessionManager() == nil {
+		return nil, fmt.Errorf("agent runtime is not started")
+	}
+	if rt.IsStreaming() {
+		return nil, fmt.Errorf("wait for the current response to finish before rewinding the session")
+	}
+	targetID := strings.TrimSpace(beforeEntryID)
+	if targetID == "" {
+		return nil, fmt.Errorf("beforeEntryID is required")
+	}
+	sm := rt.SessionManager()
+	entry, ok := sm.GetEntry(targetID)
+	if !ok {
+		return nil, fmt.Errorf("session entry %q not found", targetID)
+	}
+
+	ctx := context.Background()
+	isUserLike := func(e session.Entry) bool {
+		if e.Type == session.EntryTypeCustomMessage {
+			return true
+		}
+		return e.Type == session.EntryTypeMessage && e.Message != nil && e.Message.Role == ai.RoleUser
+	}
+
+	if isUserLike(entry) {
+		// NavigateTree resolves user/custom_message targets to entry.ParentID
+		// (or ResetLeaf when ParentID == nil), syncs rt.Agent(), and fires hooks.
+		cancelled, err := rt.NavigateTree(ctx, targetID, extensions.NavigateTreeOptions{})
+		if err != nil {
+			return nil, err
+		}
+		if cancelled {
+			return nil, fmt.Errorf("session rewind cancelled")
+		}
+	} else if entry.ParentID == nil {
+		sm.ResetLeaf()
+		rt.Agent().Reset()
+	} else {
+		parentID := *entry.ParentID
+		parent, parentOK := sm.GetEntry(parentID)
+		if parentOK && !isUserLike(parent) {
+			cancelled, err := rt.NavigateTree(ctx, parentID, extensions.NavigateTreeOptions{})
+			if err != nil {
+				return nil, err
+			}
+			if cancelled {
+				return nil, fmt.Errorf("session rewind cancelled")
+			}
+		} else {
+			// Parent is user/custom_message: NavigateTree(parentID) would jump
+			// before parent, so branch directly to parentID and sync agent memory.
+			if err := sm.Branch(parentID); err != nil {
+				return nil, err
+			}
+			restored := sm.BuildContext()
+			if len(restored.Messages) > 0 {
+				rt.Agent().ReplaceMessages(restored.Messages)
+			} else {
+				rt.Agent().Reset()
+			}
+		}
+	}
+
+	return extractSessionMessages(rt), nil
+}
+
+func toAIImageBlocks(images []agent.ImageAttachment) []ai.ContentBlock {
+	if len(images) == 0 {
+		return nil
+	}
+	blocks := make([]ai.ContentBlock, 0, len(images))
+	for _, img := range images {
+		if strings.TrimSpace(img.Data) == "" {
+			continue
+		}
+		mime := strings.TrimSpace(img.MimeType)
+		if mime == "" {
+			mime = "image/png"
+		}
+		blocks = append(blocks, ai.ImageBlock(img.Data, mime))
+	}
+	return blocks
+}
+
+func (b *Backend) promptWithBlocks(text string, blocks []ai.ContentBlock, streamingBehavior string) error {
+	rt := b.inner.Runtime()
+	if rt == nil || b.Status() == agent.Offline {
+		return fmt.Errorf("agent is offline")
+	}
+	preflightCh := make(chan error, 1)
+	go func() {
+		_, err := rt.Prompt(context.Background(), text, runtime.PromptOptions{
+			Images:            blocks,
+			StreamingBehavior: streamingBehavior,
+			OnPreflight: func(_ runtime.PromptDisposition) {
+				preflightCh <- nil
+			},
+		})
+		select {
+		case preflightCh <- err:
+		default:
+		}
+	}()
+	return <-preflightCh
+}
+
+// Steer injects mid-flight guidance into a running turn (interrupting at the
+// next tool boundary). If the runtime is idle, it starts a new turn.
+func (b *Backend) Steer(text string, images []agent.ImageAttachment) error {
+	rt := b.inner.Runtime()
+	if rt == nil || b.Status() == agent.Offline {
+		return fmt.Errorf("agent is offline")
+	}
+	blocks := toAIImageBlocks(images)
+	if rt.IsStreaming() || b.Status() == agent.Busy {
+		rt.Steer(text, blocks)
+		return nil
+	}
+	return b.promptWithBlocks(text, blocks, "steer")
+}
+
+// FollowUp queues a message to run right after the current turn finishes.
+// If the runtime is idle, it starts a new turn.
+func (b *Backend) FollowUp(text string, images []agent.ImageAttachment) error {
+	rt := b.inner.Runtime()
+	if rt == nil || b.Status() == agent.Offline {
+		return fmt.Errorf("agent is offline")
+	}
+	blocks := toAIImageBlocks(images)
+	if rt.IsStreaming() || b.Status() == agent.Busy {
+		rt.FollowUp(text, blocks)
+		return nil
+	}
+	return b.promptWithBlocks(text, blocks, "followUp")
+}
+
+// PromptWithImages starts a turn (or queues follow-up if busy) with optional images.
+func (b *Backend) PromptWithImages(text string, images []agent.ImageAttachment) error {
+	return b.promptWithBlocks(text, toAIImageBlocks(images), "followUp")
+}
+
+// LastTurnHooks returns lifecycle hook executions recorded during the latest turn.
+func (b *Backend) LastTurnHooks() []agent.HookExecution {
+	return b.hooks.LastTurnHooks()
+}
+
+// HookConfigPath returns the resolved <AgentDir>/hooks.json path.
+func (b *Backend) HookConfigPath() string {
+	return b.hooks.ConfigPath()
+}
+
 func extractSessionMessages(rt *runtime.SessionRuntime) []agent.SessionMessage {
 	sm := rt.SessionManager()
 	if sm == nil {
 		return nil
 	}
-	return extractMessagesFromSlice(sm.BuildContext().Messages)
+	return extractMessagesFromEntries(sm.BuildContextEntries())
 }
 
 func isPresentationOnlyTool(name string) bool {
@@ -665,6 +971,25 @@ func isPresentationOnlyTool(name string) bool {
 }
 
 func extractMessagesFromSlice(msgs []ai.Message) []agent.SessionMessage {
+	entries := make([]session.Entry, len(msgs))
+	for i := range msgs {
+		m := msgs[i]
+		entries[i] = session.Entry{
+			Type:    session.EntryTypeMessage,
+			Message: &m,
+		}
+	}
+	return extractMessagesFromEntries(entries)
+}
+
+func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage {
+	edits := make(map[string]session.Entry)
+	for _, e := range entries {
+		if e.Type == session.EntryTypeContextEdit {
+			edits[e.TargetID] = e
+		}
+	}
+
 	var out []agent.SessionMessage
 	var pending *agent.SessionMessage
 	var turnStartTS int64
@@ -700,142 +1025,161 @@ func extractMessagesFromSlice(msgs []ai.Message) []agent.SessionMessage {
 		turnStartTS, lastTS = 0, 0
 	}
 
-	for _, m := range msgs {
-		switch m.Role {
-		case ai.RoleUser:
-			raw := messagePlainText(m)
-			txt := stripInternalDirectives(raw)
-			if txt == "" {
-				// Synthetic internal hook (e.g. proactive_hook / Background Task):
-				// keep any assistant reply separate only if there was already a user turn.
-				continue
-			}
-			flushPending()
-			userStartTS = m.Timestamp
-			out = append(out, agent.SessionMessage{
-				Role:      "user",
-				Text:      txt,
-				Timestamp: m.Timestamp,
-			})
-
-		case ai.RoleAssistant:
-			if pending == nil {
-				pending = &agent.SessionMessage{
-					Role:      "assistant",
-					Model:     m.Model,
-					Timestamp: m.Timestamp,
+	for idx, entry := range entries {
+		if entry.Type == session.EntryTypeCompaction && idx > 0 {
+			continue
+		}
+		var editPtr *session.Entry
+		if ed, ok := edits[entry.ID]; ok {
+			edCopy := ed
+			editPtr = &edCopy
+		}
+		projected := session.ProjectContextEntry(entry, editPtr)
+		for _, m := range projected {
+			switch m.Role {
+			case ai.RoleUser:
+				raw := messagePlainText(m)
+				txt := stripInternalDirectives(raw)
+				if txt == "" {
+					// Synthetic internal hook (e.g. proactive_hook / Background Task):
+					// keep any assistant reply separate only if there was already a user turn.
+					continue
 				}
-				turnStartTS = m.Timestamp
-			}
-			if pending.Model == "" && m.Model != "" {
-				pending.Model = m.Model
-			}
-			if m.Timestamp > 0 {
-				if turnStartTS == 0 {
+				flushPending()
+				userStartTS = m.Timestamp
+				out = append(out, agent.SessionMessage{
+					EntryID:   entry.ID,
+					Role:      "user",
+					Text:      txt,
+					Timestamp: m.Timestamp,
+				})
+
+			case ai.RoleAssistant:
+				if pending == nil {
+					pending = &agent.SessionMessage{
+						EntryID:   entry.ID,
+						Role:      "assistant",
+						Model:     m.Model,
+						Timestamp: m.Timestamp,
+					}
 					turnStartTS = m.Timestamp
+				} else {
+					pending.EntryID = entry.ID
+				}
+				if pending.Model == "" && m.Model != "" {
+					pending.Model = m.Model
+				}
+				if m.Timestamp > 0 {
+					if turnStartTS == 0 {
+						turnStartTS = m.Timestamp
+					}
+					if m.Timestamp > lastTS {
+						lastTS = m.Timestamp
+					}
+					if pending.Timestamp == 0 {
+						pending.Timestamp = m.Timestamp
+					}
+				}
+
+				var stepTextParts []string
+				hasWorkTool := false
+				if m.ContentIsBlocks {
+					for _, blk := range m.Content {
+						switch blk.Type {
+						case ai.ContentThinking:
+							th := strings.TrimSpace(blk.Thinking)
+							if th != "" {
+								pending.Steps = append(pending.Steps, agent.SessionStep{
+									Kind:      "think",
+									Text:      th,
+									Timestamp: m.Timestamp,
+								})
+							}
+						case ai.ContentToolCall:
+							if isPresentationOnlyTool(blk.Name) {
+								continue
+							}
+							hasWorkTool = true
+							argsStr := ""
+							if len(blk.Arguments) > 0 {
+								if raw, err := json.Marshal(blk.Arguments); err == nil {
+									argsStr = string(raw)
+								}
+							}
+							pending.Steps = append(pending.Steps, agent.SessionStep{
+								Kind:      "tool",
+								Tool:      blk.Name,
+								ToolID:    blk.ID,
+								Args:      argsStr,
+								Timestamp: m.Timestamp,
+							})
+						case ai.ContentText:
+							if t := strings.TrimSpace(blk.Text); t != "" {
+								stepTextParts = append(stepTextParts, t)
+							}
+						}
+					}
+				} else if t := strings.TrimSpace(m.RawText); t != "" {
+					stepTextParts = append(stepTextParts, t)
+				}
+
+				msgText := strings.TrimSpace(strings.Join(stepTextParts, "\n\n"))
+				if msgText != "" {
+					// If a later post-tool answer arrives, replace provisional pre-tool narration;
+					// if no prior text existed, store it so pre-tool-only turns still show text.
+					if !hasWorkTool || strings.TrimSpace(pending.Text) == "" {
+						pending.Text = msgText
+					}
+				}
+
+			case ai.RoleToolResult:
+				if pending == nil {
+					continue
+				}
+				pending.EntryID = entry.ID
+				if isPresentationOnlyTool(m.ToolName) {
+					continue
 				}
 				if m.Timestamp > lastTS {
 					lastTS = m.Timestamp
 				}
-				if pending.Timestamp == 0 {
-					pending.Timestamp = m.Timestamp
+				resText := strings.TrimSpace(m.TextContent())
+				if len(resText) > 2000 {
+					resText = resText[:2000] + "\n… (truncated)"
 				}
-			}
-
-			var stepTextParts []string
-			hasWorkTool := false
-			if m.ContentIsBlocks {
-				for _, blk := range m.Content {
-					switch blk.Type {
-					case ai.ContentThinking:
-						th := strings.TrimSpace(blk.Thinking)
-						if th != "" {
-							pending.Steps = append(pending.Steps, agent.SessionStep{
-								Kind:      "think",
-								Text:      th,
-								Timestamp: m.Timestamp,
-							})
+				var durMs int64
+				if m.DurationMs != nil {
+					durMs = *m.DurationMs
+				}
+				matched := false
+				for i := len(pending.Steps) - 1; i >= 0; i-- {
+					st := &pending.Steps[i]
+					if st.Kind != "tool" {
+						continue
+					}
+					if (m.ToolCallID != "" && st.ToolID == m.ToolCallID) || (m.ToolCallID == "" && st.Tool == m.ToolName && st.Result == "") {
+						st.Result = resText
+						st.IsError = m.IsError
+						if durMs > 0 {
+							st.DurationMs = durMs
+						} else if m.Timestamp > 0 && st.Timestamp > 0 && m.Timestamp >= st.Timestamp {
+							st.DurationMs = m.Timestamp - st.Timestamp
 						}
-					case ai.ContentToolCall:
-						if isPresentationOnlyTool(blk.Name) {
-							continue
-						}
-						hasWorkTool = true
-						argsStr := ""
-						if len(blk.Arguments) > 0 {
-							if raw, err := json.Marshal(blk.Arguments); err == nil {
-								argsStr = string(raw)
-							}
-						}
-						pending.Steps = append(pending.Steps, agent.SessionStep{
-							Kind:      "tool",
-							Tool:      blk.Name,
-							ToolID:    blk.ID,
-							Args:      argsStr,
-							Timestamp: m.Timestamp,
-						})
-					case ai.ContentText:
-						if t := strings.TrimSpace(blk.Text); t != "" {
-							stepTextParts = append(stepTextParts, t)
-						}
+						matched = true
+						break
 					}
 				}
-			} else if t := strings.TrimSpace(m.RawText); t != "" {
-				stepTextParts = append(stepTextParts, t)
-			}
-
-			msgText := strings.TrimSpace(strings.Join(stepTextParts, "\n\n"))
-			if msgText != "" {
-				// If a later post-tool answer arrives, replace provisional pre-tool narration;
-				// if no prior text existed, store it so pre-tool-only turns still show text.
-				if !hasWorkTool || strings.TrimSpace(pending.Text) == "" {
-					pending.Text = msgText
+				if !matched && m.ToolName != "" {
+					pending.Steps = append(pending.Steps, agent.SessionStep{
+						Kind:       "tool",
+						Tool:       m.ToolName,
+						ToolID:     m.ToolCallID,
+						Result:     resText,
+						IsError:    m.IsError,
+						DurationMs: durMs,
+						Timestamp:  m.Timestamp,
+					})
 				}
-			}
-
-		case ai.RoleToolResult:
-			if pending == nil || isPresentationOnlyTool(m.ToolName) {
-				continue
-			}
-			if m.Timestamp > lastTS {
-				lastTS = m.Timestamp
-			}
-			resText := strings.TrimSpace(m.TextContent())
-			if len(resText) > 2000 {
-				resText = resText[:2000] + "\n… (truncated)"
-			}
-			var durMs int64
-			if m.DurationMs != nil {
-				durMs = *m.DurationMs
-			}
-			matched := false
-			for i := len(pending.Steps) - 1; i >= 0; i-- {
-				st := &pending.Steps[i]
-				if st.Kind != "tool" {
-					continue
-				}
-				if (m.ToolCallID != "" && st.ToolID == m.ToolCallID) || (m.ToolCallID == "" && st.Tool == m.ToolName && st.Result == "") {
-					st.Result = resText
-					st.IsError = m.IsError
-					if durMs > 0 {
-						st.DurationMs = durMs
-					} else if m.Timestamp > 0 && st.Timestamp > 0 && m.Timestamp >= st.Timestamp {
-						st.DurationMs = m.Timestamp - st.Timestamp
-					}
-					matched = true
-					break
-				}
-			}
-			if !matched && m.ToolName != "" {
-				pending.Steps = append(pending.Steps, agent.SessionStep{
-					Kind:       "tool",
-					Tool:       m.ToolName,
-					ToolID:     m.ToolCallID,
-					Result:     resText,
-					IsError:    m.IsError,
-					DurationMs: durMs,
-					Timestamp:  m.Timestamp,
-				})
 			}
 		}
 	}
@@ -928,8 +1272,11 @@ func (b *Backend) Close() error {
 }
 
 var (
-	_ agent.Backend              = (*Backend)(nil)
-	_ agent.BackgroundController = (*Backend)(nil)
-	_ agent.StatsProvider        = (*Backend)(nil)
-	_ agent.SessionController    = (*Backend)(nil)
+	_ agent.Backend               = (*Backend)(nil)
+	_ agent.BackgroundController  = (*Backend)(nil)
+	_ agent.StatsProvider         = (*Backend)(nil)
+	_ agent.SessionController     = (*Backend)(nil)
+	_ agent.SessionTreeController = (*Backend)(nil)
+	_ agent.SteeringController    = (*Backend)(nil)
+	_ agent.HookController        = (*Backend)(nil)
 )

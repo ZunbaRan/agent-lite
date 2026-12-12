@@ -1,0 +1,561 @@
+package shell
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/a2a"
+	"agentlite/internal/apps"
+	"agentlite/internal/card"
+	"agentlite/internal/mcpserver"
+	"agentlite/internal/memory"
+	"agentlite/internal/theme"
+)
+
+func seedConsoleChatEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t)
+	e.s.mem = memory.Open(t.TempDir())
+	if _, err := e.s.mem.CreateProjectSpace("proj-alpha", "Alpha 核心重构", "product-dev", "团队协作核心底座"); err != nil {
+		t.Fatalf("CreateProjectSpace: %v", err)
+	}
+	if _, err := e.s.mem.AddProjectSource("proj-alpha", "spec.md", []byte("# Alpha Spec\n关键接口与计费规范")); err != nil {
+		t.Fatalf("AddProjectSource: %v", err)
+	}
+	if err := e.s.mem.RecordContextReceipt(memory.ContextReceipt{
+		SessionID:         mainSessionID,
+		SessionKind:       "main",
+		PromptPreview:     "核对 Alpha 接口规范与计费字段",
+		ActiveRules:       []string{"安全边界规则"},
+		MountedProjects:   []string{"proj-alpha"},
+		AutoRecallSources: []string{"projects/proj-alpha/sources/spec.md"},
+	}); err != nil {
+		t.Fatalf("RecordContextReceipt: %v", err)
+	}
+	if _, err := e.data.Calendar.Add(apps.NewCalendarEvent{
+		Title:    "架构评审周会",
+		StartAt:  e.data.Now().Add(2 * time.Hour),
+		EndAt:    e.data.Now().Add(3 * time.Hour),
+		Category: "meeting",
+	}); err != nil {
+		t.Fatalf("Calendar.Add: %v", err)
+	}
+	if _, err := e.data.Calendar.Add(apps.NewCalendarEvent{
+		Title:    "版本发布窗口",
+		StartAt:  e.data.Now().Add(48 * time.Hour),
+		EndAt:    e.data.Now().Add(49 * time.Hour),
+		Category: "milestone",
+	}); err != nil {
+		t.Fatalf("Calendar.Add: %v", err)
+	}
+	if _, err := e.data.Inbox.Add(apps.NewInboxItem{
+		ExternalID: "a2a-req-1",
+		Kind:       apps.InboxA2A,
+		Title:      "请求查看 Alpha 接口规范文档",
+		Body:       "产品团队同事希望核对 Q2 计费字段定义",
+		FromName:   "同事小李的 Agent",
+		Source:     "LAN A2A · 同事小李",
+		ThreadID:   "th-a2a-1",
+	}); err != nil {
+		t.Fatalf("Inbox.Add: %v", err)
+	}
+	_, _ = e.data.Artifacts.SaveFile(e.s.mem.Root(), "proj-alpha", "review-report.md", []byte("# Review Report\nOK"))
+	e.data.Artifacts.RecordCard(card.Card{
+		Title: "计费迁移检查单",
+		Blocks: []card.Block{
+			{Type: "kpi_grid", KPIs: []card.KPI{{Label: "通过率", Value: "100%"}}},
+		},
+	}, mainSessionID, "proj-alpha")
+	e.s.a2aNode = a2a.NewNode("ag-local", "我的 Agent", "0.9")
+	return e
+}
+
+func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+
+	// Main chat hides redundant "主聊天" header title in topbar.
+	if got := e.s.consoleHeaderTitle(); got != "" {
+		t.Fatalf("expected empty topbar title on main chat, got %q", got)
+	}
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
+	settle(ct)
+
+	// Right drawer toggle exists in IM Chat.
+	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 动态）"); err != nil {
+		t.Fatalf("expected right drawer toggle in IM Chat: %v", err)
+	}
+	settle(ct)
+	if !e.s.console.rightDrawerOpen {
+		t.Fatalf("expected rightDrawerOpen=true after toggle click")
+	}
+
+	// Open Hub popover -> shows Calendar upcoming count badge (2).
+	if err := ct.Click("更多模块"); err != nil {
+		t.Fatalf("click hub menu: %v", err)
+	}
+	settle(ct)
+	hubTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"点子", "任务", "日程", "技能", "资源库", "2"} {
+		if !strings.Contains(hubTxt, want) {
+			t.Fatalf("hub popover missing %q in %s", want, hubTxt)
+		}
+	}
+
+	// Open 「动态」 (Feed) modal -> shows active projects, pending inbox, context receipts, A2A status.
+	if err := ct.Click("动态"); err != nil {
+		t.Fatalf("click Feed button: %v", err)
+	}
+	settle(ct)
+	if !e.s.console.feedOpen {
+		t.Fatalf("expected feedOpen=true")
+	}
+	feedTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"工作区与团队动态", "Alpha 核心重构", "请求查看 Alpha 接口规范文档", "核对 Alpha 接口规范与计费字段", "在线 A2A 同事节点"} {
+		if !strings.Contains(feedTxt, want) {
+			t.Fatalf("feed modal missing %q in %s", want, feedTxt)
+		}
+	}
+	// Jump from Feed modal directly to project detail.
+	if err := ct.Click("Alpha 核心重构"); err != nil {
+		t.Fatalf("click project in Feed modal: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewProjectDetail || e.s.console.activeProjectID != "proj-alpha" || e.s.console.feedOpen {
+		t.Fatalf("expected jump to project detail and close feed, view=%q proj=%q feedOpen=%v", e.s.console.view, e.s.console.activeProjectID, e.s.console.feedOpen)
+	}
+	if got := e.s.consoleHeaderTitle(); got != "Alpha 核心重构" {
+		t.Fatalf("expected project title in topbar header, got %q", got)
+	}
+	// Right drawer toggle must be hidden outside IM Chat.
+	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 动态）"); err == nil {
+		t.Fatalf("right drawer toggle should be hidden in project detail view")
+	}
+
+	// Switch back to chat and toggle X-Ray Slot Highlight.
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
+	if err := ct.Click("扩展边界透视"); err != nil {
+		t.Fatalf("click X-Ray toggle: %v", err)
+	}
+	settle(ct)
+	if !e.s.isConsoleXray() {
+		t.Fatalf("expected isConsoleXray()=true")
+	}
+	xrayTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{
+		"架构透视",
+		"project.businessPanel",
+		"files.businessFolders",
+		"workbench.artifactViewer",
+		"chat.actionCard",
+		"domain.registry",
+	} {
+		if !strings.Contains(xrayTxt, want) {
+			t.Fatalf("X-Ray banner missing %q in %s", want, xrayTxt)
+		}
+	}
+
+	// Right drawer toggle must also be hidden in Workbench mode.
+	_ = e.s.StartWorkbenchSession("架构深审")
+	settle(ct)
+	if got := e.s.consoleHeaderTitle(); got != "架构深审" {
+		t.Fatalf("expected workbench title in topbar, got %q", got)
+	}
+	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 动态）"); err == nil {
+		t.Fatalf("right drawer toggle should be hidden in Workbench view")
+	}
+}
+
+func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+
+	// Add a side chat with Unread + mounted project, and an unread workbench session.
+	e.s.startSideChat("需求对齐旁聊", "proj-alpha")
+	sideID := e.s.sess.activeID
+	for i := range e.s.sess.records {
+		if e.s.sess.records[i].ID == sideID {
+			e.s.sess.records[i].Unread = true
+		}
+	}
+	wb := e.s.StartWorkbenchSession("性能压测工作台")
+	for i := range e.s.sess.records {
+		if e.s.sess.records[i].ID == wb.ID {
+			e.s.sess.records[i].Unread = true
+		}
+	}
+	e.s.switchSession(mainSessionID)
+	e.s.consoleSwitchView(cViewChat)
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
+	settle(ct)
+
+	// Unread badges & sessions should be visible in subrail.
+	txt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"主聊天", "工作台", "性能压测工作台", "需求对齐旁聊"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("subrail missing %q in %s", want, txt)
+		}
+	}
+
+	// Empty search result message + clear button.
+	e.s.setStr("console:search", &e.s.console.searchInput, "不存在的会话XYZ")
+	e.s.invalidate()
+	settle(ct)
+	emptyTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(emptyTxt, "未找到匹配") {
+		t.Fatalf("expected empty search state, got %s", emptyTxt)
+	}
+	if err := ct.Click("清除搜索"); err != nil {
+		t.Fatalf("click search clear button: %v", err)
+	}
+	settle(ct)
+	if e.s.console.searchInput != "" {
+		t.Fatalf("expected searchInput cleared, got %q", e.s.console.searchInput)
+	}
+
+	// Clicking "+ 新会话" opens New Workbench modal instead of creating an untitled session immediately.
+	beforeWBs := len(e.s.workbenchSessions())
+	if err := ct.Click("新建工作台会话"); err != nil {
+		t.Fatalf("click New Workbench button: %v", err)
+	}
+	settle(ct)
+	if !e.s.console.newWBOpen {
+		t.Fatalf("expected newWBOpen=true")
+	}
+	if len(e.s.workbenchSessions()) != beforeWBs {
+		t.Fatalf("opening modal must not immediately create a workbench session")
+	}
+	modalTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(modalTxt, "系统将自动分配隔离工作区") {
+		t.Fatalf("expected auto-allocated workspace note in New Workbench modal, got %s", modalTxt)
+	}
+
+	// Fill name + purpose and create.
+	e.s.setStr("console:newwb-name", &e.s.console.newWBName, "计费接口审计")
+	e.s.setStr("console:newwb-purpose", &e.s.console.newWBPurpose, "核验计费字段幂等性")
+	e.s.invalidate()
+	settle(ct)
+	if err := ct.Click("创建并进入"); err != nil {
+		t.Fatalf("click create workbench: %v", err)
+	}
+	settle(ct)
+	if e.s.console.newWBOpen {
+		t.Fatalf("expected newWBOpen=false after submit")
+	}
+	if len(e.s.workbenchSessions()) != beforeWBs+1 {
+		t.Fatalf("expected workbench count %d, got %d", beforeWBs+1, len(e.s.workbenchSessions()))
+	}
+	if active := e.s.activeSession(); active == nil || active.Title != "计费接口审计" {
+		t.Fatalf("expected active workbench titled 计费接口审计, got %+v", active)
+	}
+
+	// Switch back to main chat and delete the side chat via inline delete button.
+	e.s.switchSession(mainSessionID)
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
+	if err := ct.Click("删除会话 需求对齐旁聊"); err != nil {
+		t.Fatalf("click inline side chat delete: %v", err)
+	}
+	settle(ct)
+	for _, srec := range e.s.regularSideSessions() {
+		if srec.ID == sideID {
+			t.Fatalf("expected side chat %q to be deleted", sideID)
+		}
+	}
+
+	// Inline collapse button hides subrail.
+	if err := ct.Click("收起会话栏"); err != nil {
+		t.Fatalf("click subrail collapse button: %v", err)
+	}
+	settle(ct)
+	if e.s.console.subrailOpen {
+		t.Fatalf("expected subrailOpen=false after collapse click")
+	}
+}
+
+func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+
+	// Mount proj-alpha on main session so Saved/Linked Project strip renders.
+	for i := range e.s.sess.records {
+		if e.s.sess.records[i].ID == mainSessionID {
+			e.s.sess.records[i].MountedProjects = []string{"proj-alpha"}
+		}
+	}
+
+	cfCh := make(chan bool, 1)
+	cf := &confirmCard{
+		req: mcpserver.ConfirmRequest{
+			Title:  "向外部系统推送计费更新通知",
+			Verb:   "发送 Webhook 通知",
+			Detail: "将向 #release-ops 频道推送 Alpha v2.0 计费字段变更摘要。",
+			Items:  []string{"channel: #release-ops", "payload: billing_schema_v2"},
+		},
+		answer: cfCh,
+		state:  confirmPending,
+	}
+	e.s.chat.msgs = []*message{
+		{id: 1, role: roleUser, text: "帮我检查 Alpha 的接口文档和待发送通知", done: true, turn: 1},
+		{id: 2, role: roleAgent, text: "已核验 Alpha 接口规范，发现一处计费字段需要同步通知团队。", done: true, turn: 1},
+		{id: 3, role: roleCard, confirm: cf, done: true, turn: 1},
+	}
+	e.s.chat.next = 3
+	e.s.invalidate()
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
+	settle(ct)
+
+	// Linked project strip, time divider, action bar, confirm card, and A2A card render.
+	joined := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{
+		"✓ 已关联项目",
+		"Alpha 核心重构",
+		"今天",
+		"引用回复",
+		"复制",
+		"引用依据",
+		"审阅并发送",
+		"暂不",
+		"跨人协作 · A2A",
+		"仅给摘要",
+		"批准只读",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("IM Chat view missing %q in %s", want, joined)
+		}
+	}
+
+	// 1. Copy action copies message text & renders toast overlay.
+	if err := ct.Click("复制"); err != nil {
+		t.Fatalf("click copy action: %v", err)
+	}
+	settle(ct)
+	if !strings.Contains(e.s.testClipboard, "已核验 Alpha 接口规范") {
+		t.Fatalf("expected copied message in clipboard, got %q", e.s.testClipboard)
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "已复制到剪贴板") {
+		t.Fatalf("expected copy toast overlay to render")
+	}
+
+	// 2. Reply quote action sets quote bar above composer, and sending prepends quote context & renders quote in user bubble.
+	if err := ct.Click("引用回复"); err != nil {
+		t.Fatalf("click reply action: %v", err)
+	}
+	settle(ct)
+	if e.s.console.replyQuoteText == "" {
+		t.Fatalf("expected replyQuoteText to be set")
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "回复") {
+		t.Fatalf("expected reply quote bar above composer")
+	}
+	e.s.consoleSendIM("请把差异整理成表格")
+	settle(ct)
+	if e.s.console.replyQuoteText != "" {
+		t.Fatalf("expected replyQuoteText cleared after send")
+	}
+	var sentUser *message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleUser && strings.Contains(m.text, "请把差异整理成表格") {
+			sentUser = m
+		}
+	}
+	if sentUser == nil || !strings.HasPrefix(sentUser.text, "> 回复") {
+		t.Fatalf("expected sent user message with quote header, got %+v", sentUser)
+	}
+	qHdr, body := splitConsoleUserQuote(sentUser.text)
+	if qHdr == "" || body != "请把差异整理成表格" {
+		t.Fatalf("splitConsoleUserQuote failed: q=%q body=%q", qHdr, body)
+	}
+	// Reset running state from fake backend so composer stays interactive.
+	e.s.chat.running = false
+	e.s.invalidate()
+	settle(ct)
+
+	// 3. Composer '+' attach/mention popover inserts @proj-alpha into draft.
+	if err := ct.Click("引用项目或工作区文件"); err != nil {
+		t.Fatalf("click attach button: %v", err)
+	}
+	settle(ct)
+	if !e.s.console.attachMenuOpen {
+		t.Fatalf("expected attachMenuOpen=true")
+	}
+	if err := ct.Click("@Alpha 核心重构"); err != nil {
+		t.Fatalf("click @project mention chip: %v", err)
+	}
+	settle(ct)
+	if !strings.Contains(e.s.console.inputDraft, "@proj-alpha") {
+		t.Fatalf("expected @proj-alpha in inputDraft, got %q", e.s.console.inputDraft)
+	}
+
+	// 4. 2-step Review Modal on chat.actionCard confirmCard.
+	if err := ct.Click("审阅并发送"); err != nil {
+		t.Fatalf("click Review & Send: %v", err)
+	}
+	settle(ct)
+	if e.s.console.reviewConfirmID != 3 {
+		t.Fatalf("expected reviewConfirmID=3, got %d", e.s.console.reviewConfirmID)
+	}
+	revTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"动作审阅与二次确认", "发送 Webhook 通知", "channel: #release-ops", "确认并执行"} {
+		if !strings.Contains(revTxt, want) {
+			t.Fatalf("Review Modal missing %q in %s", want, revTxt)
+		}
+	}
+	if err := ct.Click("确认并执行"); err != nil {
+		t.Fatalf("click Confirm & Execute: %v", err)
+	}
+	settle(ct)
+	select {
+	case ans := <-cfCh:
+		if !ans {
+			t.Fatalf("expected confirm answer=true")
+		}
+	default:
+		t.Fatalf("expected answer delivered on confirm channel")
+	}
+	if cf.state != confirmYes || e.s.console.reviewConfirmID != 0 {
+		t.Fatalf("expected confirmYes and closed review modal, state=%v id=%d", cf.state, e.s.console.reviewConfirmID)
+	}
+
+	// 5. A2A Collaboration Card action ("仅给摘要") syncs cleanly to s.data.Inbox.
+	if err := ct.Click("仅给摘要"); err != nil {
+		t.Fatalf("click A2A summary-only action: %v", err)
+	}
+	settle(ct)
+	if pending := e.data.Inbox.List(apps.InboxA2A, apps.InboxPending); len(pending) != 0 {
+		t.Fatalf("expected 0 pending A2A inbox items after summary-only, got %d", len(pending))
+	}
+	doneItems := e.data.Inbox.List(apps.InboxA2A, apps.InboxDone)
+	if len(doneItems) != 1 || !strings.Contains(doneItems[0].Resolution, "仅给摘要") {
+		t.Fatalf("expected resolved A2A item in Inbox, got %+v", doneItems)
+	}
+
+	// 6. Clicking "引用依据" opens Right Drawer to cites tab; verify all 3 drawer tabs.
+	citesN := len(e.s.consoleCollectCitations())
+	if citesN < 2 {
+		t.Fatalf("expected at least 2 citations (receipt + source), got %d", citesN)
+	}
+	citesLbl := fmt.Sprintf("引用依据 (%d)", citesN)
+	if err := ct.Click(citesLbl); err != nil {
+		t.Fatalf("click %q: %v", citesLbl, err)
+	}
+	settle(ct)
+	if !e.s.console.rightDrawerOpen || e.s.console.rightDrawerTab != "cites" {
+		t.Fatalf("expected right drawer open on cites tab, open=%v tab=%q", e.s.console.rightDrawerOpen, e.s.console.rightDrawerTab)
+	}
+	citesTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"[1]", "核对 Alpha 接口规范与计费字段", "[2]", "spec.md"} {
+		if !strings.Contains(citesTxt, want) {
+			t.Fatalf("Right Drawer cites tab missing %q in %s", want, citesTxt)
+		}
+	}
+
+	// Switch Right Drawer to 交付成果 (files) tab.
+	if err := ct.Click("交付成果"); err != nil {
+		t.Fatalf("click 交付成果 tab: %v", err)
+	}
+	settle(ct)
+	filesTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"review-report.md", "计费迁移检查单", "前往资源库"} {
+		if !strings.Contains(filesTxt, want) {
+			t.Fatalf("Right Drawer files tab missing %q in %s", want, filesTxt)
+		}
+	}
+
+	// Switch Right Drawer to 团队动态 (team) tab.
+	if err := ct.Click("团队动态"); err != nil {
+		t.Fatalf("click 团队动态 tab: %v", err)
+	}
+	settle(ct)
+	teamTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"LAN A2A 未启动", "收件箱动态", "请求查看 Alpha 接口规范文档"} {
+		if !strings.Contains(teamTxt, want) {
+			t.Fatalf("Right Drawer team tab missing %q in %s", want, teamTxt)
+		}
+	}
+
+	// Click Linked Project chip in IM Chat -> jumps to cViewProjectDetail.
+	if err := ct.Click("Alpha 核心重构"); err != nil {
+		t.Fatalf("click linked project chip: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewProjectDetail || e.s.console.activeProjectID != "proj-alpha" {
+		t.Fatalf("expected jump to proj-alpha detail, view=%q proj=%q", e.s.console.view, e.s.console.activeProjectID)
+	}
+}
+
+func TestConsoleConfirmSkipA2AReadOnlyAndXraySlotTag(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+	e.s.console.xrayMode = true
+
+	cfCh := make(chan bool, 1)
+	cf := &confirmCard{
+		req: mcpserver.ConfirmRequest{
+			Title:  "清理历史缓存目录",
+			Detail: "仅清理 7 天前缓存文件",
+		},
+		answer: cfCh,
+		state:  confirmPending,
+	}
+	e.s.chat.msgs = []*message{
+		{id: 1, role: roleCard, confirm: cf, done: true},
+	}
+	e.s.chat.next = 1
+	e.s.invalidate()
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
+	settle(ct)
+
+	joined := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(joined, "Slot: chat.actionCard") {
+		t.Fatalf("expected X-Ray slot tag on chat.actionCard, got %s", joined)
+	}
+
+	// Click "暂不" -> answers false.
+	if err := ct.Click("暂不"); err != nil {
+		t.Fatalf("click skip confirm: %v", err)
+	}
+	settle(ct)
+	select {
+	case ans := <-cfCh:
+		if ans {
+			t.Fatalf("expected confirm answer=false on 暂不")
+		}
+	default:
+		t.Fatalf("expected answer delivered on channel")
+	}
+	if cf.state != confirmNo {
+		t.Fatalf("expected confirmNo, got %v", cf.state)
+	}
+
+	// Click "批准只读" on A2A card -> resolves Inbox item with read-only resolution.
+	if err := ct.Click("批准只读"); err != nil {
+		t.Fatalf("click A2A read-only: %v", err)
+	}
+	settle(ct)
+	doneItems := e.data.Inbox.List(apps.InboxA2A, apps.InboxDone)
+	if len(doneItems) != 1 || !strings.Contains(doneItems[0].Resolution, "批准只读") {
+		t.Fatalf("expected read-only resolution in Inbox, got %+v", doneItems)
+	}
+}

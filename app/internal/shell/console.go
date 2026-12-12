@@ -115,6 +115,11 @@ type consoleState struct {
 	rightDrawerTab  string // "cites" | "files" | "team"
 	focusedCiteIdx  int
 
+	// Parent-Child Side Task Split Pane (side_task.go)
+	sideTaskPaneOpen bool
+	activeSideTaskID string
+	sideTaskDraft    string
+
 	// Bucket A: IM Chat composer attach/mention, reply quote & 2-step Review Modal
 	attachMenuOpen  bool
 	imCompFocused   bool
@@ -293,7 +298,9 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 		n := len(s.workbenchSessions()) + 1
 		title = fmt.Sprintf(s.tr("工作台会话 %d", "Workbench %d"), n)
 	}
-	s.abortActiveTurnForSwitch()
+	if s.backendFactory == nil {
+		s.abortActiveTurnForSwitch()
+	}
 	s.stashCurrentSession()
 
 	wbID := fmt.Sprintf("wb-%d", now.UnixNano())
@@ -326,6 +333,9 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 	s.chat.sessionLang = ""
 	s.chat.running = false
 	s.chat.tool = ""
+	s.chat.pendingImages = nil
+	s.chat.queuedCount = 0
+	s.chat.sideTaskAnnotations = nil
 	s.saveSessions()
 	s.console.view = cViewChat
 	s.console.addMenuOpen = false
@@ -367,7 +377,7 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 func (s *Shell) workbenchSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.Kind == "workbench" {
+		if r.Kind == "workbench" && r.RelationKind != "side_task" {
 			out = append(out, r)
 		}
 	}
@@ -377,7 +387,7 @@ func (s *Shell) workbenchSessions() []SessionRecord {
 func (s *Shell) regularSideSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.ID != mainSessionID && r.Kind != "workbench" {
+		if r.ID != mainSessionID && r.Kind != "workbench" && r.RelationKind != "side_task" {
 			out = append(out, r)
 		}
 	}
@@ -746,10 +756,47 @@ func (s *Shell) consoleTopBar() {
 					s.invalidate()
 				})
 
+				// Compact Side Task Split Pane toggle button (in Chat & Workbench)
+				if s.console.view == cViewChat {
+					stCount := len(s.sideTasksForParent(s.sess.activeID))
+					stBg, stFg := style.Transparent, theme.Ink2
+					if s.console.sideTaskPaneOpen {
+						stBg, stFg = theme.SecContainer, theme.OnSecContainer
+					}
+					ui.Row().Key("c-stask-btn").Style(
+						style.Height(32), style.Padding(0, 10), style.Radius(999), style.Gap(5),
+						style.Align(style.Center), style.Background(stBg),
+						style.Hover(style.Background(func() style.Color {
+							if s.console.sideTaskPaneOpen {
+								return stBg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("侧边子会话", "Side Tasks")).Tooltip(s.tr("展开 / 收起侧边子会话分栏", "Toggle Side Task Split Pane")).Children(func() {
+						ui.Icon(lucide.Columns2()).Style(style.FontSize(13.5), style.TextColor(stFg))
+						ui.Text(s.tr("侧边子会话", "Side Tasks")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(stFg), style.SingleLine(true))
+						if stCount > 0 {
+							ui.Box().Style(style.Padding(0, 5), style.Radius(999), style.Background(accent.Container)).Children(func() {
+								ui.Text(fmt.Sprint(stCount)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
+							})
+						}
+					}).OnClick(func() {
+						s.console.sideTaskPaneOpen = !s.console.sideTaskPaneOpen
+						if s.console.sideTaskPaneOpen {
+							s.console.rightDrawerOpen = false
+						}
+						s.invalidate()
+					})
+				}
+
 				// Right Drawer toggle (IM Chat ONLY — hidden in Workbench & other views)
 				if s.console.view == cViewChat && !s.isWorkbenchSessionActive() {
 					topIconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), s.console.rightDrawerOpen, 0, func() {
 						s.console.rightDrawerOpen = !s.console.rightDrawerOpen
+						if s.console.rightDrawerOpen {
+							s.console.sideTaskPaneOpen = false
+						}
 						s.invalidate()
 					})
 				}
@@ -1288,8 +1335,12 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 // ==================== MODE 2: NATIVE IM CHAT VIEW (WIRED TO LIVE PI-GO) ====================
 
 func (s *Shell) consoleSendIM(raw string) {
+	s.consoleSendIMWithMode(raw, false)
+}
+
+func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	txt := strings.TrimSpace(raw)
-	if txt == "" {
+	if txt == "" && len(s.chat.pendingImages) == 0 {
 		return
 	}
 	if q := strings.TrimSpace(s.console.replyQuoteText); q != "" {
@@ -1305,6 +1356,10 @@ func (s *Shell) consoleSendIM(raw string) {
 	}
 	s.console.attachMenuOpen = false
 	s.setStr("console:input", &s.console.inputDraft, "")
+	if steer {
+		s.sendSteer(txt, "console")
+		return
+	}
 	s.send(txt, "console")
 }
 
@@ -1429,6 +1484,9 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 						s.consoleAttachPopover()
 					}
 
+					// Pending AppShot images, Side Task quote pills & queued status badge
+					s.consoleComposerMetaStrip()
+
 					// Collapsible Reply Quote Bar (filled SurfaceLow card)
 					if strings.TrimSpace(s.console.replyQuoteText) != "" {
 						ui.Row().Key("c-reply-bar").Style(
@@ -1509,16 +1567,29 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 							s.invalidate()
 						})
 
+						// AppShot foreground window screenshot button
+						iconBtn("c-comp-appshot", s.tr("AppShot · 抓前台窗口", "AppShot · Capture foreground window"), lucide.Camera(), iconStyle{
+							size: 30, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14.5,
+							on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: len(s.chat.pendingImages) > 0,
+						}).OnClick(func() {
+							s.captureAppShotAsync()
+						})
+
 						ui.TextArea(inSig).Lines(1, 4).Placeholder(
-							s.tr("直接说想推进的事，Enter 发送，Shift+Enter 换行…", "Ask anything… Enter to send, Shift+Enter for newline"),
+							func() string {
+								if s.chat.running {
+									return s.tr("运行中：Enter 排队等待本轮结束，⌘Enter 插话纠偏…", "Running: Enter to queue, ⌘Enter to steer mid-flight…")
+								}
+								return s.tr("直接说想推进的事，Enter 发送，Shift+Enter 换行…", "Ask anything… Enter to send, Shift+Enter for newline")
+							}(),
 						).OnChange(func() {
 							s.console.inputDraft = inSig.Peek()
 						}).OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEnter && k.Mods == 0 {
+							if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
 								txt := strings.TrimSpace(k.Text())
-								if txt != "" {
+								if txt != "" || len(s.chat.pendingImages) > 0 {
 									k.SetText("")
-									s.consoleSendIM(txt)
+									s.consoleSendIMWithMode(txt, k.Mods == ui.Cmd)
 								}
 								return true
 							}
@@ -1532,6 +1603,22 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 						)
 
 						if s.chat.running {
+							hasDraft := strings.TrimSpace(s.console.inputDraft) != "" || len(s.chat.pendingImages) > 0
+							if hasDraft {
+								ui.Box().Key("c-steer").Style(
+									style.Height(28), style.Padding(0, 10), style.Radius(999),
+									style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+								).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
+									ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
+								}).OnClick(func() {
+									txt := strings.TrimSpace(inSig.Peek())
+									if txt == "" {
+										txt = strings.TrimSpace(s.console.inputDraft)
+									}
+									s.consoleSendIMWithMode(txt, true)
+								})
+							}
 							ui.Box().Key("c-stop").Style(
 								style.Width(32), style.Height(32), style.Radius(16),
 								style.Background(theme.TomatoD), style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -1543,7 +1630,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 								}
 							})
 						} else {
-							emptyDraft := strings.TrimSpace(s.console.inputDraft) == ""
+							emptyDraft := strings.TrimSpace(s.console.inputDraft) == "" && len(s.chat.pendingImages) == 0
 							sendBg, sendFg := accent.Primary, accent.OnPrimary
 							sendHoverBg := accent.Primary
 							sendCursor := style.CursorPointer
@@ -1563,7 +1650,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 								if txt == "" {
 									txt = strings.TrimSpace(s.console.inputDraft)
 								}
-								if txt == "" {
+								if txt == "" && len(s.chat.pendingImages) == 0 {
 									return
 								}
 								s.consoleSendIM(txt)
@@ -1574,8 +1661,10 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string]) {
 			})
 		})
 
-		// Right Collapsible Drawer (344px, IM Chat ONLY)
-		if s.console.rightDrawerOpen {
+		// Right-hand Side Task Split Pane (360px) or IM Right Drawer (344px)
+		if s.console.sideTaskPaneOpen {
+			s.consoleSideTaskPane()
+		} else if s.console.rightDrawerOpen {
 			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
 			s.consoleRightDrawer()
 		}
@@ -1851,6 +1940,12 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 						hoverIcon(fmt.Sprintf("c-act-copy-%d", m.id), s.tr("复制", "Copy"), iconCopy, "", func() {
 							s.copyText(m.text)
 							s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
+						})
+
+						hoverIcon(fmt.Sprintf("c-act-stask-%d", m.id), s.tr("在侧边子会话展开", "Open Side Task"), lucide.Columns2(), "", func() {
+							if _, err := s.StartSideTask(s.sess.activeID, consoleExcerpt(m.text, 18)); err != nil {
+								s.consoleToast(err.Error())
+							}
 						})
 
 						if showCitations || citesCount > 0 {

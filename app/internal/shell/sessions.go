@@ -24,18 +24,27 @@ const (
 // personal workspace: one permanent Main Chat ("main") plus zero or more
 // isolated, disposable Side Chats ("side-*").
 type SessionRecord struct {
-	ID              string    `json:"id"`
-	Kind            string    `json:"kind"` // "main" | "side"
-	Title           string    `json:"title"`
-	Project         string    `json:"project,omitempty"`          // legacy single bound slug (synced with MountedProjects)
-	MountedProjects []string  `json:"mounted_projects,omitempty"` // dynamically mounted top-level Project directories
-	SessionFile     string    `json:"session_file,omitempty"`
-	Preview         string    `json:"preview,omitempty"`
-	MsgCount        int       `json:"msg_count"`
-	Promoted        bool      `json:"promoted,omitempty"`
-	Unread          bool      `json:"unread,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                string    `json:"id"`
+	Kind              string    `json:"kind"` // "main" | "side" | "workbench"
+	Title             string    `json:"title"`
+	Project           string    `json:"project,omitempty"`          // legacy single bound slug (synced with MountedProjects)
+	MountedProjects   []string  `json:"mounted_projects,omitempty"` // dynamically mounted top-level Project directories
+	SessionFile       string    `json:"session_file,omitempty"`
+	Preview           string    `json:"preview,omitempty"`
+	MsgCount          int       `json:"msg_count"`
+	Promoted          bool      `json:"promoted,omitempty"`
+	Unread            bool      `json:"unread,omitempty"`
+	ParentID          string    `json:"parent_id,omitempty"`
+	RelationKind      string    `json:"relation_kind,omitempty"` // "" | "side_task" | "fork"
+	ForkedFromEntryID string    `json:"forked_from_entry_id,omitempty"`
+	ForkedFromTitle   string    `json:"forked_from_title,omitempty"`
+	WorktreePath      string    `json:"worktree_path,omitempty"`
+	WorktreeBranch    string    `json:"worktree_branch,omitempty"`
+	Model             string    `json:"model,omitempty"`
+	Thinking          string    `json:"thinking,omitempty"`
+	PermissionMode    string    `json:"permission_mode,omitempty"` // "ask" | "auto-safe" | "full"
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 type sessionsDisk struct {
@@ -44,13 +53,16 @@ type sessionsDisk struct {
 }
 
 type cachedChatState struct {
-	msgs        []*message
-	chips       []capability.Chip
-	sessionLang string
-	scopeSent   bool
-	running     bool
-	tool        string
-	mountedSig  string
+	msgs                []*message
+	chips               []capability.Chip
+	sessionLang         string
+	scopeSent           bool
+	running             bool
+	tool                string
+	mountedSig          string
+	pendingImages       []agent.ImageAttachment
+	queuedCount         int
+	sideTaskAnnotations []sideTaskAnnotation
 }
 
 type queuedPrompt struct {
@@ -134,10 +146,22 @@ func (s *Shell) mainSession() *SessionRecord {
 	return nil
 }
 
+func (s *Shell) sessionByID(id string) *SessionRecord {
+	if id == "" {
+		id = mainSessionID
+	}
+	for i := range s.sess.records {
+		if s.sess.records[i].ID == id {
+			return &s.sess.records[i]
+		}
+	}
+	return nil
+}
+
 func (s *Shell) sideSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.ID != mainSessionID {
+		if r.ID != mainSessionID && r.RelationKind != "side_task" {
 			out = append(out, r)
 		}
 	}
@@ -387,20 +411,21 @@ func (s *Shell) findLatestUnclaimedSessionFile() string {
 	return bestPath
 }
 
-func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
+func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 	if len(msgs) == 0 {
-		return
+		return nil
 	}
 	if len(msgs) > 80 {
 		msgs = msgs[len(msgs)-80:]
 	}
+	var out []*message
 	for _, m := range msgs {
 		var ts time.Time
 		if m.Timestamp > 0 {
 			ts = time.UnixMilli(m.Timestamp)
 		}
 		if m.Role == "user" {
-			s.addMsg(&message{role: roleUser, text: m.Text, done: true, createdAt: ts})
+			out = append(out, &message{role: roleUser, text: m.Text, done: true, createdAt: ts, entryID: m.EntryID})
 			continue
 		}
 		if len(m.Steps) > 0 {
@@ -434,18 +459,26 @@ func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
 				item.done = true
 				steps = append(steps, item)
 			}
-			s.addMsg(&message{role: roleStep, done: true, steps: steps, createdAt: ts})
+			out = append(out, &message{role: roleStep, done: true, steps: steps, createdAt: ts})
 		}
 		if strings.TrimSpace(m.Text) != "" {
-			s.addMsg(&message{
+			out = append(out, &message{
 				role:      roleAgent,
 				text:      m.Text,
 				done:      true,
 				createdAt: ts,
 				elapsed:   time.Duration(m.ElapsedMs) * time.Millisecond,
 				model:     m.Model,
+				entryID:   m.EntryID,
 			})
 		}
+	}
+	return out
+}
+
+func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
+	for _, m := range s.sessionMessagesToMsgs(msgs) {
+		s.addMsg(m)
 	}
 }
 
@@ -611,13 +644,16 @@ func (s *Shell) stashCurrentSession() {
 		id = mainSessionID
 	}
 	s.sess.cache[id] = &cachedChatState{
-		msgs:        slices.Clone(s.chat.msgs),
-		chips:       slices.Clone(s.chat.chips),
-		sessionLang: s.chat.sessionLang,
-		scopeSent:   s.sess.scopeSent,
-		running:     s.chat.running,
-		tool:        s.chat.tool,
-		mountedSig:  s.sess.mountedSig,
+		msgs:                slices.Clone(s.chat.msgs),
+		chips:               slices.Clone(s.chat.chips),
+		sessionLang:         s.chat.sessionLang,
+		scopeSent:           s.sess.scopeSent,
+		running:             s.chat.running,
+		tool:                s.chat.tool,
+		mountedSig:          s.sess.mountedSig,
+		pendingImages:       slices.Clone(s.chat.pendingImages),
+		queuedCount:         s.chat.queuedCount,
+		sideTaskAnnotations: slices.Clone(s.chat.sideTaskAnnotations),
 	}
 	if rec := s.activeSession(); rec != nil && rec.SessionFile == "" {
 		if sc, ok := s.backendForSession(id).(agent.SessionController); ok {
@@ -688,6 +724,9 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.chat.running = false
 	s.chat.tool = ""
 	s.chat.sessionLang = ""
+	s.chat.pendingImages = nil
+	s.chat.queuedCount = 0
+	s.chat.sideTaskAnnotations = nil
 	s.chat.sel = -1
 	s.uiChinese = s.preferredLanguage() == LangZH
 	s.resetProactive()
@@ -757,6 +796,9 @@ func (s *Shell) switchSession(id string) {
 		s.chat.running = cached.running
 		s.chat.tool = cached.tool
 		s.sess.mountedSig = cached.mountedSig
+		s.chat.pendingImages = slices.Clone(cached.pendingImages)
+		s.chat.queuedCount = cached.queuedCount
+		s.chat.sideTaskAnnotations = slices.Clone(cached.sideTaskAnnotations)
 	} else {
 		s.chat.msgs = nil
 		s.chat.chips = nil
@@ -765,6 +807,9 @@ func (s *Shell) switchSession(id string) {
 		s.chat.running = false
 		s.chat.tool = ""
 		s.sess.mountedSig = ""
+		s.chat.pendingImages = nil
+		s.chat.queuedCount = 0
+		s.chat.sideTaskAnnotations = nil
 	}
 	s.chat.sel = -1
 	if s.chat.sessionLang != "" {

@@ -43,6 +43,7 @@ type Shell struct {
 	settings   *settingsStore
 	usage      *usageLog
 	dir        *store.Dir
+	agentDir   string
 	sessionDir string
 	mcpStore   *sysmgr.MCPStore
 	skStore    *sysmgr.SkillStore
@@ -385,7 +386,7 @@ func New(o Options) (*Shell, error) {
 	}
 	mcpSt := sysmgr.NewMCPStore(agentDir)
 	skSt := sysmgr.NewSkillStore(agentDir)
-	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, distiller: o.Distiller, dir: o.Dir, sessionDir: o.SessionDir, settings: st,
+	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, distiller: o.Distiller, dir: o.Dir, agentDir: agentDir, sessionDir: o.SessionDir, settings: st,
 		mcpStore: mcpSt, skStore: skSt, connStore: sysmgr.NewConnectorStore(agentDir, mcpSt, skSt),
 		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, backendFactory: o.BackendFactory,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,

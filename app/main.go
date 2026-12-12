@@ -37,6 +37,7 @@ import (
 	"agentlite/internal/memory"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
+	"agentlite/internal/sandbox"
 	"agentlite/internal/shell"
 	"agentlite/internal/store"
 	"agentlite/internal/sysmgr"
@@ -308,10 +309,7 @@ func start() error {
 					return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
 				},
 				BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
-					if sh != nil {
-						return sh.CheckA2AToolPrivacy(toolName, input)
-					}
-					return false, ""
+					return enforceBeforeToolCall(sh, "main", workspaceDir, toolName, input)
 				},
 			})
 			managed, backend = pg, pg
@@ -336,10 +334,7 @@ func start() error {
 						return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
 					},
 					BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
-						if sh != nil {
-							return sh.CheckA2AToolPrivacy(toolName, input)
-						}
-						return false, ""
+						return enforceBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
 					},
 				})
 				if err := spg.Start(); err != nil {
@@ -440,6 +435,37 @@ func start() error {
 	}
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { backend.Close() })
 	return nil
+}
+
+// enforceBeforeToolCall enforces both A2A privacy isolation and the session's
+// 3-tier PermissionMode via sandbox.ClassifyToolCallWithRoots (defaulting to
+// ModeAutoSafe so existing workflows stay smooth while blocking catastrophic
+// root destruction and gating out-of-workspace writes / ask mode).
+func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any) (bool, string) {
+	if sh != nil {
+		if block, reason := sh.CheckA2AToolPrivacy(toolName, input); block {
+			return true, reason
+		}
+	}
+	mode := sandbox.ModeAutoSafe
+	var mountedRoots []string
+	if sh != nil {
+		mode, mountedRoots = sh.SessionSandboxPolicy(sessionID)
+	}
+	dec := sandbox.ClassifyToolCallWithRoots(mode, workspaceDir, mountedRoots, toolName, input)
+	if dec.Deny {
+		return true, dec.Reason
+	}
+	if dec.Allow {
+		return false, ""
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(toolName)), "mcp__") {
+		return false, ""
+	}
+	if dec.Ask && sh != nil {
+		return sh.ConfirmSandboxTool(mode, toolName, dec)
+	}
+	return false, ""
 }
 
 // checkPi reports whether the pinned Pi is installed.

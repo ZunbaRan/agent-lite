@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Lite · 在 M3 Expressive 内提亮 · 首屏</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: Inter, "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif; background: #E6E8EC; color: #1F2329; -webkit-font-smoothing: antialiased; }
+  svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+
+  .stage { max-width: 1460px; margin: 0 auto; padding: 22px 28px 40px; }
+  .ctrl { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
+  .ctrl h1 { font-size: 17px; font-weight: 650; }
+  .ctrl .hint { font-size: 12.5px; color: #6B7280; }
+  .seg { margin-left: auto; display: flex; background: #fff; border-radius: 12px; padding: 4px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .seg button { border: 0; background: transparent; font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 9px; color: #4B5563; cursor: pointer; white-space: nowrap; }
+  .seg button.on { background: #1F2329; color: #fff; }
+  .seg kbd { font-family: inherit; font-size: 10.5px; opacity: .55; margin-left: 6px; }
+  .wrap { display: flex; gap: 22px; align-items: flex-start; }
+
+  /* ================= 主题角色（MD3 color roles） ================= */
+  .win {
+    /* 当前：暖纸中性色 + Tonal Spot 低彩 Slate */
+    --surface: #F7F7F5;            /* 画布 */
+    --side: #F3F4F6;               /* 侧栏（写死的灰，和画布冷暖不一致） */
+    --pane: transparent; --pane-r: 0; --pane-m: 0; --pane-line: transparent;
+    --on-surface: #16181D; --on-variant: #525866; --outline: #7D8391;
+    --divider: rgba(22,24,29,.08);
+    --primary: #435B8C; --on-primary: #FFFFFF;
+    --p-container: #E6ECF7; --on-p-container: #27395E;
+    --s-container: #FFFFFF; --on-s-container: #16181D;   /* 选中指示器 */
+    --ind-shadow: 0 2px 8px -2px rgba(22,24,29,.10);
+    --ai-bg: #FFFFFF; --ai-line: rgba(22,24,29,.08); --ai-shadow: 0 6px 18px -10px rgba(22,24,29,.16);
+    --user-bg: #E6ECF7; --user-fg: #27395E;
+    --nav-track: #EEF0F3; --nav-line: rgba(22,24,29,.08); --nav-on: #FFFFFF; --nav-on-fg: #435B8C; --nav-on-shadow: 0 1px 3px rgba(22,24,29,.12);
+    --comp-bg: #FFFFFF; --comp-line: rgba(22,24,29,.08); --comp-shadow: 0 6px 22px -10px rgba(22,24,29,.14); --comp-r: 16px;
+    --chip-bg: #FFFFFF; --chip-line: rgba(22,24,29,.10); --chip-r: 999px;
+    --strong: 700; --label: 500;
+    --top-line: rgba(22,24,29,.07);
+    --icon-tile: #E6ECF7; --icon-tile-fg: #27395E;
+    --search-bg: #FFFFFF;
+  }
+  .win[data-v="s1"] {
+    /* 第一步：只换色板 —— Slate 种子不变，方案从 Tonal Spot 换成 Vibrant，中性色跟随种子色相 */
+    --surface: #F8F9FC;
+    --side: #F1F3F8;
+    --on-surface: #1A1C21; --on-variant: #44474F; --outline: #757780;
+    --divider: #E2E4EA;
+    --primary: #335CBD; --p-container: #DAE2FF; --on-p-container: #1E3F8E;
+    --s-container: #FFFFFF; --on-s-container: #1A1C21;
+    --ai-bg: #FFFFFF; --ai-line: #E6E8EE; --ai-shadow: 0 6px 18px -12px rgba(26,28,33,.16);
+    --user-bg: #DAE2FF; --user-fg: #1E3F8E;
+    --nav-track: #EDEFF5; --nav-line: transparent; --nav-on: #FFFFFF; --nav-on-fg: #335CBD; --nav-on-shadow: 0 1px 3px rgba(26,28,33,.10);
+    --comp-line: #E2E4EA; --comp-shadow: 0 6px 22px -12px rgba(26,28,33,.16);
+    --chip-line: #DDE0E8;
+    --top-line: #ECEEF3;
+    --icon-tile: #DAE2FF; --icon-tile-fg: #1E3F8E;
+  }
+  .win[data-v="s2"] {
+    /* 第二步：再按 MD3 的「色调分层」组织层级 —— 用 Surface container 区分层次，少用阴影 */
+    --surface: #F8F9FC;
+    --side: #F8F9FC;                                  /* 侧栏与顶栏同属 surface，不再单独一种灰 */
+    --pane: #FFFFFF; --pane-r: 24px; --pane-m: 0 10px 10px 0; --pane-line: #ECEEF4;   /* 内容区 = surfaceContainerLowest 圆角面板 */
+    --on-surface: #1A1C21; --on-variant: #44474F; --outline: #757780;
+    --divider: #E2E4EA;
+    --primary: #335CBD; --p-container: #DAE2FF; --on-p-container: #1E3F8E;
+    --s-container: #DCE2F7; --on-s-container: #2B3346;   /* 导航选中 = secondaryContainer 指示器 */
+    --ind-shadow: none;
+    --ai-bg: #F3F4F9; --ai-line: transparent; --ai-shadow: none;   /* surfaceContainerLow，填充即层级，无需描边 */
+    --user-bg: #DAE2FF; --user-fg: #1E3F8E;                         /* primaryContainer */
+    --nav-track: transparent; --nav-line: transparent; --nav-on: #DCE2F7; --nav-on-fg: #2B3346; --nav-on-shadow: none;
+    --comp-bg: #FFFFFF; --comp-line: #DDE0E8; --comp-shadow: 0 2px 6px -2px rgba(26,28,33,.08); --comp-r: 28px;  /* Extra-large 圆角 */
+    --chip-bg: #FFFFFF; --chip-line: #DDE0E8; --chip-r: 10px;
+    --strong: 600; --label: 500;
+    --top-line: transparent;
+    --icon-tile: #DAE2FF; --icon-tile-fg: #1E3F8E;
+    --search-bg: #EDEFF5;
+  }
+
+  /* ================= 窗口 ================= */
+  .win { flex: 1; min-width: 900px; height: 720px; display: flex; overflow: hidden; border-radius: 12px; background: var(--surface); color: var(--on-surface); box-shadow: 0 30px 70px -30px rgba(15,23,42,.35), 0 0 0 1px rgba(15,23,42,.08); }
+  .win, .win * { transition: background .35s ease, color .35s ease, border-color .35s ease, box-shadow .35s ease, border-radius .35s ease, margin .35s ease; }
+
+  .side { width: 248px; flex-shrink: 0; background: var(--side); display: flex; flex-direction: column; padding: 12px; gap: 6px; }
+  .search { height: 36px; border-radius: 999px; background: var(--search-bg); box-shadow: 0 0 0 1px var(--divider); display: flex; align-items: center; gap: 8px; padding: 0 13px; font-size: 12.5px; color: var(--outline); }
+  .win[data-v="s2"] .search { box-shadow: none; }
+  .main-chat { margin-top: 4px; height: 42px; border-radius: 12px; background: var(--s-container); color: var(--on-s-container); box-shadow: var(--ind-shadow); display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 13.5px; font-weight: var(--strong); }
+  .win[data-v="s2"] .main-chat { border-radius: 999px; }
+  .main-chat .ic, .grp .ic { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; background: var(--icon-tile); color: var(--icon-tile-fg); font-size: 13px; }
+  .win[data-v="s2"] .main-chat .ic { background: transparent; color: var(--on-s-container); font-size: 15px; }
+  .sep { display: flex; align-items: center; gap: 8px; margin: 10px 4px 2px; color: var(--outline); font-size: 15px; }
+  .sep i { flex: 1; height: 1px; background: var(--divider); }
+  .grp { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; }
+  .grp b { display: block; font-size: 13px; font-weight: var(--strong); }
+  .grp small { font-size: 11px; color: var(--outline); }
+  .grp .chev { margin-left: auto; color: var(--outline); font-size: 13px; }
+  .item { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px 7px 34px; border-radius: 999px; font-size: 12.5px; color: var(--on-variant); }
+  .item small { font-size: 11px; color: var(--outline); }
+  .item.new { color: var(--outline); gap: 6px; justify-content: flex-start; }
+  .side-h { margin: 12px 8px 4px; font-size: 12.5px; font-weight: var(--strong); color: var(--on-variant); }
+
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .top { height: 56px; flex-shrink: 0; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--top-line); }
+  .top .l, .top .r { flex: 1 1 0; display: flex; align-items: center; gap: 8px; }
+  .top .r { justify-content: flex-end; color: var(--on-variant); font-size: 12.5px; gap: 2px; white-space: nowrap; }
+  .lights { display: flex; gap: 8px; margin-right: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .ibtn { width: 32px; height: 32px; border-radius: 999px; display: grid; place-items: center; color: var(--on-variant); font-size: 15px; }
+  .tbtn { display: flex; align-items: center; gap: 5px; padding: 6px 10px; border-radius: 999px; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); display: inline-block; }
+  .nav { display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 999px; background: var(--nav-track); box-shadow: 0 0 0 1px var(--nav-line); }
+  .nav span { padding: 6px 16px; border-radius: 999px; font-size: 13px; font-weight: var(--label); color: var(--on-variant); display: flex; align-items: center; gap: 5px; }
+  .nav span.on { background: var(--nav-on); color: var(--nav-on-fg); font-weight: var(--strong); box-shadow: var(--nav-on-shadow); }
+  .nav .more { padding: 6px 10px; color: var(--outline); }
+
+  .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--pane); border-radius: var(--pane-r); margin: var(--pane-m); box-shadow: 0 0 0 1px var(--pane-line); }
+  .chat { flex: 1; overflow: hidden; padding: 22px 0 8px; }
+  .col { width: min(740px, 100% - 64px); margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .time { text-align: center; font-size: 11.5px; color: var(--outline); opacity: .8; }
+  .msg { display: flex; gap: 12px; align-items: flex-start; }
+  .av { width: 30px; height: 30px; border-radius: 50%; background: var(--primary); display: grid; place-items: center; color: var(--on-primary); font-size: 14px; flex-shrink: 0; margin-top: 2px; }
+  .ai { max-width: 600px; background: var(--ai-bg); border: 1px solid var(--ai-line); box-shadow: var(--ai-shadow); border-radius: 18px 18px 18px 6px; padding: 13px 17px; font-size: 13.5px; line-height: 1.72; }
+  .ai b { font-weight: var(--strong); }
+  .ai p + p, .ai p + ol, .ai ol + p { margin-top: 8px; }
+  .ai ol { padding-left: 20px; }
+  .ai ol li::marker { color: var(--outline); }
+  .ai code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: .86em; background: var(--divider); padding: 1px 5px; border-radius: 5px; }
+  .user { align-self: flex-end; max-width: 560px; background: var(--user-bg); color: var(--user-fg); border-radius: 18px 18px 6px 18px; padding: 10px 16px; font-size: 13.5px; line-height: 1.65; }
+
+  .foot { padding: 6px 0 16px; }
+  .pills { display: flex; gap: 8px; margin-bottom: 10px; }
+  .pills span { font-size: 12.5px; font-weight: var(--label); padding: 6px 12px; border-radius: var(--chip-r); background: var(--chip-bg); box-shadow: 0 0 0 1px var(--chip-line); color: var(--on-variant); }
+  .comp { height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 9px 0 12px; border-radius: var(--comp-r); background: var(--comp-bg); border: 1px solid var(--comp-line); box-shadow: var(--comp-shadow); }
+  .comp .ph { flex: 1; font-size: 13.5px; color: var(--outline); }
+  .comp .plus { color: var(--on-variant); font-size: 16px; display: grid; place-items: center; width: 30px; height: 30px; }
+  .comp .send { width: 32px; height: 32px; border-radius: 50%; background: rgba(26,28,33,.08); color: rgba(26,28,33,.38); display: grid; place-items: center; font-size: 14px; }
+  .comp.typing .ph { color: var(--on-surface); }
+  .comp.typing .send { background: var(--primary); color: var(--on-primary); }
+
+  /* ================= 说明 ================= */
+  .notes { width: 380px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: #fff; border-radius: 14px; padding: 16px 18px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .card h2 { font-size: 14px; font-weight: 650; margin-bottom: 8px; }
+  .card h3 { font-size: 12px; font-weight: 600; color: #6B7280; margin: 12px 0 6px; }
+  .card p, .card li { font-size: 12.5px; line-height: 1.7; color: #374151; }
+  .card ul { padding-left: 16px; }
+  .card li + li { margin-top: 3px; }
+  .card code { font-family: "SF Mono", Menlo, monospace; font-size: 11px; background: #F3F4F6; padding: 0 4px; border-radius: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 4px; }
+  th { text-align: left; font-weight: 600; color: #6B7280; padding: 4px 4px 6px; border-bottom: 1px solid #EEF0F3; }
+  td { padding: 5px 4px; border-bottom: 1px solid #F3F4F6; color: #374151; vertical-align: middle; }
+  td .c { display: inline-flex; align-items: center; gap: 5px; font-family: "SF Mono", Menlo, monospace; font-size: 10.5px; }
+  td .c i { width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); display: inline-block; }
+  pre { margin-top: 8px; background: #F6F7F9; border-radius: 10px; padding: 10px 12px; font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.6; color: #374151; overflow-x: auto; }
+  .v { display: none; } .v.on { display: block; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="ctrl">
+    <h1>在 M3 Expressive 规范内提亮 · 首屏</h1>
+    <span class="hint">种子色、形状、组件不变，只调 MD3 的色板方案与色调分层。按 1 / 2 / 3 切换，T 模拟输入。</span>
+    <div class="seg" id="seg">
+      <button data-v="cur" class="on">当前<kbd>1</kbd></button>
+      <button data-v="s1">第一步 · 只换色板<kbd>2</kbd></button>
+      <button data-v="s2">第二步 · 色调分层<kbd>3</kbd></button>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="win" id="win" data-v="cur">
+      <aside class="side">
+        <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>搜索会话或工作台</div>
+        <div class="main-chat"><span class="ic"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>主聊天</div>
+        <div class="sep"><i></i><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+        <div class="grp"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8l-2-3H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1z"/></svg></span><div><b>工作台</b><small>工作台会话 1</small></div><span class="chev"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></div>
+        <div class="item new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新会话</div>
+        <div class="item">工作台会话 1<small>10:20</small></div>
+        <div class="item">工作台会话 2<small>09:03</small></div>
+        <div class="side-h">新旁聊</div>
+      </aside>
+
+      <section class="main">
+        <div class="top">
+          <div class="l">
+            <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></span>
+          </div>
+          <div class="nav">
+            <span class="on">对话</span><span>项目</span><span>文件</span><span>待办 <i class="dot"></i></span>
+            <span class="more"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+          </div>
+          <div class="r">
+            <span class="tbtn"><svg viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>动态</span>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></span>
+            <span class="tbtn"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>轻浮窗</span>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></span>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></span>
+          </div>
+        </div>
+
+        <div class="pane">
+          <div class="chat">
+            <div class="col">
+              <div class="time">今天 09:03</div>
+              <div class="msg"><span class="av">✦</span><div class="ai">要不要我先把授权这块处理掉？</div></div>
+              <div class="user">检查当前 Agent Lite 的屏幕录制权限状态；若仍未生效，给我一步步的重启与重新授权清单，并在生效后立即重新分析我的桌面活跃窗口、输出 3 条关键下一步。</div>
+              <div class="msg"><span class="av">✦</span><div class="ai">
+                <p><b>结论：仍未生效。</b>10:53 实测截图直接失败（<code>could not create image from display</code>），说明开关没真正打开——Agent Lite 进程 10:43 已启动过，所以不是“没重启”的问题。</p>
+                <p>按这个顺序走：</p>
+                <ol>
+                  <li>系统设置 → 隐私与安全性 → <b>屏幕录制</b></li>
+                  <li>找到 <b>Agent Lite</b>，把右侧开关打开（若已经是开的，点 − 移除后重新添加）</li>
+                  <li>从菜单栏图标 <b>退出</b> Agent Lite（⌘Q，关窗口不算）</li>
+                  <li>重新打开 Agent Lite</li>
+                </ol>
+                <p>授权<b>只对重启后的进程生效</b>，所以第 3、4 步不能省。弄完跟我说一句，我立刻复测截图。</p>
+              </div></div>
+              <div class="user">重新打开设置需要我授权的</div>
+            </div>
+          </div>
+          <div class="foot">
+            <div class="col" style="gap:0">
+              <div class="pills"><span>汇总今天待办与优先项</span><span>打开一个工作台会话做代码评审</span><span>检查所有项目进展</span></div>
+              <div class="comp" id="comp">
+                <span class="plus"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+                <span class="ph" id="ph">直接说想推进的事，Enter 发送，Shift+Enter 换行…</span>
+                <span class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="notes">
+      <div class="card">
+        <h2>思路：规范不动，只动两个旋钮</h2>
+        <p>MD3 的颜色本来就是从一个种子色算出来的：先选「方案」决定彩度，再按色调（tone）分配给各个角色。现在偏灰，问题不在 M3E 本身，而在两处偏离：</p>
+        <ul>
+          <li><b>中性色不是从种子算的。</b>暖纸 <code>#F7F7F5</code> 是手调的暖灰，Slate 是冷蓝，两者色相打架。MD3 的中性色应带一点种子色相。</li>
+          <li><b>方案彩度偏低，层级靠阴影。</b>当前接近 Tonal Spot（最克制的默认方案），又给卡片加了描边和投影。MD3 推荐用 Surface container 的色调差表达层级，阴影留给浮层。</li>
+        </ul>
+      </div>
+
+      <div class="card v" data-n="cur">
+        <h2>当前</h2>
+        <p>安静、耐看，但画布是暖灰、侧栏是冷灰，AI 气泡同时有白底、描边、投影，整体发闷。</p>
+      </div>
+
+      <div class="card v" data-n="s1">
+        <h2>第一步 · 只换色板</h2>
+        <p>Slate 种子不变，方案从 Tonal Spot 换成 <b>Vibrant</b>（MD3 官方动态配色方案之一），中性色改为跟随种子色相的冷白。布局、阴影、组件一处不动。</p>
+        <table>
+          <tr><th>MD3 角色</th><th>当前</th><th>调整后</th></tr>
+          <tr><td>surface</td><td><span class="c"><i style="background:#F7F7F5"></i>F7F7F5</span></td><td><span class="c"><i style="background:#F8F9FC"></i>F8F9FC</span></td></tr>
+          <tr><td>primary</td><td><span class="c"><i style="background:#435B8C"></i>435B8C</span></td><td><span class="c"><i style="background:#335CBD"></i>335CBD</span></td></tr>
+          <tr><td>primaryContainer</td><td><span class="c"><i style="background:#E6ECF7"></i>E6ECF7</span></td><td><span class="c"><i style="background:#DAE2FF"></i>DAE2FF</span></td></tr>
+          <tr><td>onPrimaryContainer</td><td><span class="c"><i style="background:#27395E"></i>27395E</span></td><td><span class="c"><i style="background:#1E3F8E"></i>1E3F8E</span></td></tr>
+          <tr><td>onSurface</td><td><span class="c"><i style="background:#16181D"></i>16181D</span></td><td><span class="c"><i style="background:#1A1C21"></i>1A1C21</span></td></tr>
+          <tr><td>onSurfaceVariant</td><td><span class="c"><i style="background:#525866"></i>525866</span></td><td><span class="c"><i style="background:#44474F"></i>44474F</span></td></tr>
+        </table>
+        <p style="margin-top:8px;color:#6B7280">改动量：theme.go 与 seeds.go 里十来个色值，零组件改动，风险最低。</p>
+      </div>
+
+      <div class="card v" data-n="s2">
+        <h2>第二步 · 色调分层</h2>
+        <p>在第一步的色板上，按 MD3 的 surface 层级和组件规范收一收，这一步提亮最明显：</p>
+        <ul>
+          <li><b>面板化</b>：侧栏和顶栏都放在 <code>surface</code> 上，对话区是一块 <code>surfaceContainerLowest</code>（纯白）圆角面板，参考 Gmail、Gemini 网页版的 M3 布局。</li>
+          <li><b>填充即层级</b>：AI 气泡用 <code>surfaceContainerLow</code> 填充，去掉描边和投影。用户气泡用 <code>primaryContainer</code>。</li>
+          <li><b>选中指示器</b>：顶部导航和「主聊天」的选中态改成 MD3 标准的 <code>secondaryContainer</code> 胶囊，不再是白色浮起加投影。</li>
+          <li><b>形状</b>：输入框用 Extra-large 28 圆角，建议芯片用 10 圆角，仍在 M3E 形状体系内。</li>
+          <li><b>字重</b>：强调从 700 收到 600，标签 500，对应 M3E 的 emphasized 字体档。</li>
+        </ul>
+        <table>
+          <tr><th>新增 / 改用角色</th><th>值</th><th>用在</th></tr>
+          <tr><td>surfaceContainerLowest</td><td><span class="c"><i style="background:#FFFFFF"></i>FFFFFF</span></td><td>对话面板</td></tr>
+          <tr><td>surfaceContainerLow</td><td><span class="c"><i style="background:#F3F4F9"></i>F3F4F9</span></td><td>AI 气泡</td></tr>
+          <tr><td>surfaceContainer</td><td><span class="c"><i style="background:#EDEFF5"></i>EDEFF5</span></td><td>搜索框、悬停</td></tr>
+          <tr><td>secondaryContainer</td><td><span class="c"><i style="background:#DCE2F7"></i>DCE2F7</span></td><td>导航选中</td></tr>
+          <tr><td>outlineVariant</td><td><span class="c"><i style="background:#DDE0E8"></i>DDE0E8</span></td><td>输入框、芯片描边</td></tr>
+        </table>
+        <h3>落到 Go 代码</h3>
+<pre>// theme.go · SkinPaper（新增 MD3 角色，旧名做别名）
+Surface          #F8F9FC  // Paper
+SurfaceLowest    #FFFFFF  // Elevated / White
+SurfaceLow       #F3F4F9  // AI 气泡、辅助面板
+SurfaceContainer #EDEFF5  // Paper2
+SurfaceHigh      #E7E9F0  // Paper3
+SecContainer     #DCE2F7
+// seeds.go · Slate（Vibrant）
+Primary #335CBD  Container #DAE2FF
+OnContainer #1E3F8E
+// 完整方案见 docs/design/</pre>
+        <p style="margin-top:8px;color:#6B7280">组件层：侧栏改用 Paper；IM 主区包一层白色圆角面板；AI 气泡去描边去投影；导航和主聊天选中态改用 SecondaryContainer。</p>
+      </div>
+    </aside>
+  </div>
+</div>
+<script>
+  const win = document.getElementById('win'), seg = document.getElementById('seg');
+  const comp = document.getElementById('comp'), ph = document.getElementById('ph'), PH = ph.textContent;
+  function setV(v) {
+    win.dataset.v = v;
+    seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+    document.querySelectorAll('.v').forEach(n => n.classList.toggle('on', n.dataset.n === v));
+  }
+  seg.addEventListener('click', e => { const b = e.target.closest('button'); if (b) setV(b.dataset.v); });
+  document.addEventListener('keydown', e => {
+    if (e.key === '1') setV('cur'); if (e.key === '2') setV('s1'); if (e.key === '3') setV('s2');
+    if (e.key.toLowerCase() === 't') { const on = comp.classList.toggle('typing'); ph.textContent = on ? '好的，我已经打开了，帮我复测一下截图' : PH; }
+  });
+  setV(new URLSearchParams(location.search).get('v') || 'cur');
+</script>
+</body>
+</html>

@@ -484,7 +484,11 @@ func (s *Shell) sideChatBanner() {
 	slate := theme.Seed(theme.SeedSlate)
 	ui.Row().Key("side-banner").Style(style.Margin(6, 14, 4, 14), style.Padding(6, 10), style.Radius(12), style.Gap(8), style.Background(theme.SurfaceLow), style.Align(style.Center)).Children(func() {
 		ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(slate.Primary), style.NoShrink(true))
-		label := s.tr("旁聊 · ", "Side · ") + rec.Title
+		prefix := s.tr("旁聊 · ", "Side · ")
+		if rec.Kind == "workbench" {
+			prefix = s.tr("工作台 · ", "Workbench · ")
+		}
+		label := prefix + rec.Title
 		tip := ""
 		if rec.Project != "" {
 			tip = s.tr("已关联事项：", "Linked event: ") + rec.Project

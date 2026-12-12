@@ -249,8 +249,8 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 		t.Fatalf("opening modal must not immediately create a workbench session")
 	}
 	modalTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(modalTxt, "系统将自动分配隔离工作区") {
-		t.Fatalf("expected auto-allocated workspace note in New Workbench modal, got %s", modalTxt)
+	if !strings.Contains(modalTxt, "本地工作目录（可选，留空使用默认工作区）") {
+		t.Fatalf("expected optional local workspace dir field in New Workbench modal, got %s", modalTxt)
 	}
 
 	// Fill name + purpose and create.
@@ -341,7 +341,7 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		"引用回复",
 		"复制",
 		"引用依据",
-		"审阅并发送",
+		"审阅并确认",
 		"暂不",
 		"跨人协作 · A2A",
 		"仅给摘要",
@@ -414,15 +414,18 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		t.Fatalf("expected @proj-alpha in inputDraft, got %q", e.s.console.inputDraft)
 	}
 
-	// 4. 2-step Review Modal on chat.actionCard confirmCard.
-	if err := ct.Click("审阅并发送"); err != nil {
-		t.Fatalf("click Review & Send: %v", err)
+	// 4. 2-step Review Modal on confirmCard (never leaks internal Slot name outside X-Ray mode).
+	if err := ct.Click("审阅并确认"); err != nil {
+		t.Fatalf("click Review & Approve: %v", err)
 	}
 	settle(ct)
 	if e.s.console.reviewConfirmID != 3 {
 		t.Fatalf("expected reviewConfirmID=3, got %d", e.s.console.reviewConfirmID)
 	}
 	revTxt := strings.Join(ct.Texts(), " | ")
+	if strings.Contains(revTxt, "Slot: chat.actionCard") {
+		t.Fatalf("Review Modal must not expose internal Slot label when X-Ray is off, got %s", revTxt)
+	}
 	for _, want := range []string{"动作审阅与二次确认", "发送 Webhook 通知", "channel: #release-ops", "确认并执行"} {
 		if !strings.Contains(revTxt, want) {
 			t.Fatalf("Review Modal missing %q in %s", want, revTxt)

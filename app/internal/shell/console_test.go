@@ -62,7 +62,7 @@ func TestConsoleViewsWorkbenchAndModeSwitch(t *testing.T) {
 	settle(ct)
 
 	wbTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Nova 接口与架构评审", "执行用时", "git diff --stat", "Open a surface", "交互终端", "执行日志"} {
+	for _, want := range []string{"Nova 接口与架构评审", "执行用时", "git diff --stat", "打开面板", "交互终端", "执行日志"} {
 		if !strings.Contains(wbTxt, want) {
 			t.Fatalf("Workbench view missing %q in texts: %s", want, wbTxt)
 		}

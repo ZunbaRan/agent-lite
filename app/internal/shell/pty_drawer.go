@@ -27,15 +27,30 @@ type ptyClearMark struct {
 	anchor string
 }
 
+type ptyTabEntry struct {
+	key string
+	num int
+}
+
+type ptySizePair struct {
+	cols int
+	rows int
+}
+
 // ptyDrawerState holds per-*Shell interactive PTY terminal sessions and drawer
 // UI state via a package-level map (merge-safe: zero edits to shell.go).
 type ptyDrawerState struct {
-	mu        sync.Mutex
-	sessions  map[string]*ptyterm.Session
-	clearMark map[string]ptyClearMark
-	activeTab string // "pty" | "trace"
-	cmdDraft  string
-	lastErr   string
+	mu           sync.Mutex
+	sessions     map[string]*ptyterm.Session
+	clearMark    map[string]ptyClearMark
+	lastErrs     map[string]string
+	lastSize     map[string]ptySizePair
+	tabs         map[string][]ptyTabEntry // workbench sessID -> ordered PTY tabs
+	activeTabKey map[string]string        // workbench sessID -> active tab key
+	tabSeq       map[string]int           // workbench sessID -> monotonic tab counter
+	activeTab    string                   // "pty" | "trace"
+	cmdDraft     string
+	outRev       *ui.Signal[uint64]
 }
 
 var (
@@ -50,12 +65,110 @@ func ptyExt(s *Shell) *ptyDrawerState {
 		return st
 	}
 	st := &ptyDrawerState{
-		sessions:  map[string]*ptyterm.Session{},
-		clearMark: map[string]ptyClearMark{},
-		activeTab: ptyTabLive,
+		sessions:     map[string]*ptyterm.Session{},
+		clearMark:    map[string]ptyClearMark{},
+		lastErrs:     map[string]string{},
+		lastSize:     map[string]ptySizePair{},
+		tabs:         map[string][]ptyTabEntry{},
+		activeTabKey: map[string]string{},
+		tabSeq:       map[string]int{},
+		activeTab:    ptyTabLive,
+		outRev:       ui.NewSignal[uint64](0),
 	}
 	ptyExtMap[s] = st
 	return st
+}
+
+func (st *ptyDrawerState) bumpOutRev() {
+	if st == nil || st.outRev == nil {
+		return
+	}
+	st.outRev.Set(st.outRev.Peek() + 1)
+}
+
+func (st *ptyDrawerState) errForLocked(key string) string {
+	if st.lastErrs == nil {
+		return ""
+	}
+	return st.lastErrs[key]
+}
+
+func (st *ptyDrawerState) setErrLocked(key, msg string) {
+	if st.lastErrs == nil {
+		st.lastErrs = map[string]string{}
+	}
+	if msg == "" {
+		delete(st.lastErrs, key)
+		return
+	}
+	st.lastErrs[key] = msg
+}
+
+func (st *ptyDrawerState) ensureTabsLocked(sessID string) ([]ptyTabEntry, string) {
+	id := normalizePTYSessID(sessID)
+	list := st.tabs[id]
+	if len(list) == 0 {
+		list = []ptyTabEntry{{key: id, num: 1}}
+		st.tabs[id] = list
+		if st.tabSeq[id] < 1 {
+			st.tabSeq[id] = 1
+		}
+	}
+	active := st.activeTabKey[id]
+	found := false
+	for _, tb := range list {
+		if tb.key == active {
+			found = true
+			break
+		}
+	}
+	if !found {
+		active = list[0].key
+		st.activeTabKey[id] = active
+	}
+	return append([]ptyTabEntry(nil), list...), active
+}
+
+func (s *Shell) addPTYTab(sessID string) string {
+	id := normalizePTYSessID(sessID)
+	st := ptyExt(s)
+	st.mu.Lock()
+	list, _ := st.ensureTabsLocked(id)
+	st.tabSeq[id]++
+	num := st.tabSeq[id]
+	tabKey := fmt.Sprintf("%s#t%d", id, num)
+	list = append(list, ptyTabEntry{key: tabKey, num: num})
+	st.tabs[id] = list
+	st.activeTabKey[id] = tabKey
+	st.activeTab = ptyTabLive
+	st.mu.Unlock()
+	_, _ = s.ensureSessionPTY(tabKey, "")
+	s.invalidate()
+	return tabKey
+}
+
+func (s *Shell) closePTYTab(sessID, tabKey string) {
+	id := normalizePTYSessID(sessID)
+	st := ptyExt(s)
+	st.mu.Lock()
+	list, active := st.ensureTabsLocked(id)
+	if len(list) <= 1 {
+		st.mu.Unlock()
+		return
+	}
+	next := make([]ptyTabEntry, 0, len(list)-1)
+	for _, tb := range list {
+		if tb.key != tabKey {
+			next = append(next, tb)
+		}
+	}
+	st.tabs[id] = next
+	if active == tabKey && len(next) > 0 {
+		st.activeTabKey[id] = next[len(next)-1].key
+	}
+	st.mu.Unlock()
+	s.closeSessionPTY(tabKey)
+	s.invalidate()
 }
 
 func normalizePTYSessID(sessID string) string {
@@ -71,6 +184,13 @@ func (s *Shell) currentPTYSessID() string {
 }
 
 func (s *Shell) defaultPTYWorkDir() string {
+	if rec := s.activeSession(); rec != nil {
+		if wd := s.wbEffectiveWorkDir(rec); wd != "" {
+			if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
+				return wd
+			}
+		}
+	}
 	if s.mem != nil {
 		if root := strings.TrimSpace(s.mem.Root()); root != "" {
 			if fi, err := os.Stat(root); err == nil && fi.IsDir() {
@@ -89,7 +209,8 @@ func (s *Shell) defaultPTYWorkDir() string {
 
 // ensureSessionPTY returns an active interactive *ptyterm.Session for sessID,
 // spawning one lazily in cwd if none is running yet. Output updates stream live
-// to the UI via a coalesced OnUpdate -> s.onMain(s.invalidate) hook.
+// to the UI via a coalesced OnUpdate -> st.bumpOutRev() hook so the command
+// input never loses focus during output streaming.
 func (s *Shell) ensureSessionPTY(sessID, cwd string) (*ptyterm.Session, error) {
 	id := normalizePTYSessID(sessID)
 	st := ptyExt(s)
@@ -102,6 +223,7 @@ func (s *Shell) ensureSessionPTY(sessID, cwd string) (*ptyterm.Session, error) {
 		}
 		delete(st.sessions, id)
 		delete(st.clearMark, id)
+		delete(st.lastSize, id)
 		st.mu.Unlock()
 		_ = existing.Close()
 	} else {
@@ -116,8 +238,9 @@ func (s *Shell) ensureSessionPTY(sessID, cwd string) (*ptyterm.Session, error) {
 	ptySess, err := ptyterm.New(workDir, nil, 100, 28)
 	if err != nil {
 		st.mu.Lock()
-		st.lastErr = err.Error()
+		st.setErrLocked(id, err.Error())
 		st.mu.Unlock()
+		st.bumpOutRev()
 		return nil, err
 	}
 
@@ -126,7 +249,7 @@ func (s *Shell) ensureSessionPTY(sessID, cwd string) (*ptyterm.Session, error) {
 		if invPending.CompareAndSwap(false, true) {
 			s.onMain(func() {
 				invPending.Store(false)
-				s.invalidate()
+				st.bumpOutRev()
 			})
 		}
 	})
@@ -140,9 +263,77 @@ func (s *Shell) ensureSessionPTY(sessID, cwd string) (*ptyterm.Session, error) {
 	}
 	st.sessions[id] = ptySess
 	delete(st.clearMark, id)
-	st.lastErr = ""
+	delete(st.lastSize, id)
+	st.setErrLocked(id, "")
 	st.mu.Unlock()
+	st.bumpOutRev()
 	return ptySess, nil
+}
+
+func (s *Shell) resizeSessionPTY(tabKey string, cols, rows int) {
+	if cols < 20 {
+		cols = 20
+	}
+	if rows < 6 {
+		rows = 6
+	}
+	id := normalizePTYSessID(tabKey)
+	st := ptyExt(s)
+	st.mu.Lock()
+	sess := st.sessions[id]
+	prev := st.lastSize[id]
+	if sess == nil || !sess.Running() || (prev.cols == cols && prev.rows == rows) {
+		st.mu.Unlock()
+		return
+	}
+	st.lastSize[id] = ptySizePair{cols: cols, rows: rows}
+	st.mu.Unlock()
+	_ = sess.Resize(cols, rows)
+}
+
+// sendPTYCommand sends raw text (or a bare "\r" when raw is empty) to the
+// active live PTY tab. If the shell has exited, it does NOT auto-restart it.
+func (s *Shell) sendPTYCommand(tabKey, raw string) error {
+	id := normalizePTYSessID(tabKey)
+	st := ptyExt(s)
+
+	st.mu.Lock()
+	cur := st.sessions[id]
+	st.mu.Unlock()
+
+	if cur == nil {
+		var err error
+		cur, err = s.ensureSessionPTY(id, "")
+		if err != nil {
+			return err
+		}
+	}
+	if !cur.Running() {
+		msg := s.tr("终端会话已结束，请点击「重启」开启新 Shell", "Terminal session exited — click Restart")
+		st.mu.Lock()
+		st.setErrLocked(id, "")
+		st.mu.Unlock()
+		s.wbNotify(msg)
+		st.bumpOutRev()
+		return ptyterm.ErrClosed
+	}
+
+	line := strings.TrimRight(raw, "\r\n")
+	var err error
+	if line == "" {
+		err = cur.Write([]byte("\r"))
+	} else {
+		err = cur.SendLine(line)
+	}
+	if err != nil {
+		st.mu.Lock()
+		st.setErrLocked(id, err.Error())
+		st.mu.Unlock()
+		st.bumpOutRev()
+		return err
+	}
+	st.bumpOutRev()
+	return nil
 }
 
 // closeSessionPTY terminates and removes the PTY session associated with sessID.
@@ -154,10 +345,31 @@ func (s *Shell) closeSessionPTY(sessID string) {
 	sess := st.sessions[id]
 	delete(st.sessions, id)
 	delete(st.clearMark, id)
+	delete(st.lastErrs, id)
+	delete(st.lastSize, id)
 	st.mu.Unlock()
 
 	if sess != nil {
 		_ = sess.Close()
+	}
+}
+
+// closeAllPTYTabsForSession closes all PTY tabs associated with a workbench session.
+func (s *Shell) closeAllPTYTabsForSession(sessID string) {
+	id := normalizePTYSessID(sessID)
+	st := ptyExt(s)
+	st.mu.Lock()
+	tabs := append([]ptyTabEntry(nil), st.tabs[id]...)
+	delete(st.tabs, id)
+	delete(st.activeTabKey, id)
+	delete(st.tabSeq, id)
+	st.mu.Unlock()
+	if len(tabs) == 0 {
+		s.closeSessionPTY(id)
+		return
+	}
+	for _, tb := range tabs {
+		s.closeSessionPTY(tb.key)
 	}
 }
 
@@ -180,6 +392,11 @@ func (s *Shell) closeAllPTYSessions() {
 		delete(st.sessions, id)
 	}
 	clear(st.clearMark)
+	clear(st.lastErrs)
+	clear(st.lastSize)
+	clear(st.tabs)
+	clear(st.activeTabKey)
+	clear(st.tabSeq)
 	st.mu.Unlock()
 
 	for _, sess := range list {
@@ -204,6 +421,7 @@ func (s *Shell) restartSessionPTY(sessID, cwd string) (*ptyterm.Session, error) 
 	}
 	s.closeSessionPTY(id)
 	sess, err := s.ensureSessionPTY(id, cwd)
+	st.bumpOutRev()
 	s.invalidate()
 	return sess, err
 }
@@ -225,7 +443,7 @@ func (s *Shell) clearPTYOutput(sessID string) {
 	st.mu.Lock()
 	st.clearMark[id] = mark
 	st.mu.Unlock()
-	s.invalidate()
+	st.bumpOutRev()
 }
 
 func (s *Shell) visiblePTYLines(sessID string, sess *ptyterm.Session, maxLines int) []string {
@@ -281,7 +499,7 @@ func shortenPTYPath(p string) string {
 }
 
 // consolePTYTerminalDrawer renders the Quiet M3E Bright dual-tab bottom drawer:
-//   - "交互终端" (Live PTY): real interactive shell viewport + command bar
+//   - "交互终端" (Live PTY): real interactive shell viewport + multi-tab + command bar
 //   - "执行日志" (Trace): delegates to traceLogsView()
 func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 	if height <= 0 {
@@ -296,44 +514,28 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 		st.activeTab = ptyTabLive
 	}
 	activeTab := st.activeTab
-	sess := st.sessions[sessID]
-	lastErr := st.lastErr
+	tabs, activeKey := st.ensureTabsLocked(sessID)
+	sess := st.sessions[activeKey]
+	lastErr := st.errForLocked(activeKey)
 	st.mu.Unlock()
 
-	if activeTab == ptyTabLive && (sess == nil || !sess.Running()) && lastErr == "" {
-		if spawned, err := s.ensureSessionPTY(sessID, ""); err == nil {
+	// Only auto-spawn on first open when sess == nil! Once a shell exits
+	// (sess != nil && !sess.Running()), stay in Exited state until user clicks Restart.
+	if activeTab == ptyTabLive && sess == nil && lastErr == "" {
+		if spawned, err := s.ensureSessionPTY(activeKey, ""); err == nil {
 			sess = spawned
-		} else {
-			lastErr = err.Error()
 		}
 	}
 
-	cwdLabel := shortenPTYPath(s.defaultPTYWorkDir())
-	running := false
-	if sess != nil {
-		if c := shortenPTYPath(sess.Cwd()); c != "" {
-			cwdLabel = c
-		}
-		running = sess.Running()
-	}
-
+	cmdSig := s.strSig("pty:cmd", &st.cmdDraft)
 	submitCmd := func() {
-		raw := strings.TrimRight(st.cmdDraft, "\r\n")
-		if strings.TrimSpace(raw) == "" {
-			return
+		raw := cmdSig.Peek()
+		if raw == "" && st.cmdDraft != "" {
+			raw = st.cmdDraft
 		}
-		cur, err := s.ensureSessionPTY(sessID, "")
-		if err != nil {
-			s.invalidate()
-			return
-		}
-		if err := cur.SendLine(raw); err != nil {
-			st.mu.Lock()
-			st.lastErr = err.Error()
-			st.mu.Unlock()
-		}
-		s.setStr("pty:cmd", &st.cmdDraft, "")
-		s.invalidate()
+		_ = s.sendPTYCommand(activeKey, raw)
+		st.cmdDraft = ""
+		cmdSig.Set("")
 	}
 
 	ui.Column().Key("c-pty-drawer").Style(
@@ -345,7 +547,7 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 
 		// 32px header strip
 		ui.Row().Key("c-pty-header").Style(
-			style.Height(32), style.Padding(0, 12), style.Gap(8),
+			style.Height(32), style.Padding(0, 12), style.Gap(6),
 			style.Align(style.Center), style.NoShrink(true),
 		).Children(func() {
 			// Dual pill tabs ("交互终端" | "执行日志")
@@ -377,30 +579,93 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 			tabPill(ptyTabLive, s.tr("交互终端", "Terminal"))
 			tabPill(ptyTabTrace, s.tr("执行日志", "Trace Logs"))
 
-			// Live Cwd mono label
-			if cwdLabel != "" {
-				ui.Text(cwdLabel).Key("pty-cwd").Style(
-					style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3),
-					style.SingleLine(true), style.Grow(1), style.MinWidth(0),
-				)
-			} else {
-				ui.Spacer()
+			// Multi-tab PTY switcher + "+" add button (Live PTY mode)
+			if activeTab == ptyTabLive {
+				ui.Row().Key("pty-subtabs").Style(style.Gap(3), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					if len(tabs) > 1 {
+						for _, tb := range tabs {
+							tb := tb
+							isCur := tb.key == activeKey
+							tBg, tFg := style.Transparent, theme.Ink3
+							if isCur {
+								tBg, tFg = theme.SurfaceContainer, theme.Ink
+							}
+							tLbl := fmt.Sprintf("#%d", tb.num)
+							ui.Row().Key("pty-subtab-"+tb.key).Style(
+								style.Padding(2, 6), style.Radius(999), style.Gap(3), style.Align(style.Center),
+								style.Background(tBg), style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("终端 %d", "Shell %d"), tb.num)).Children(func() {
+								ui.Text(tLbl).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(tFg))
+								ui.Box().Key("pty-subtab-x-"+tb.key).Style(
+									style.Padding(0, 2), style.Radius(4), style.Hover(style.Background(theme.SurfaceHigh)),
+									style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("关闭终端 %d", "Close Shell %d"), tb.num)).Children(func() {
+									ui.Text("×").Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
+								}).OnClick(func() {
+									s.closePTYTab(sessID, tb.key)
+								})
+							}).OnClick(func() {
+								st.mu.Lock()
+								st.activeTabKey[sessID] = tb.key
+								st.mu.Unlock()
+								s.invalidate()
+							})
+						}
+					}
+					ui.Box().Key("pty-add-tab").Style(
+						style.Width(20), style.Height(20), style.Radius(999),
+						style.Align(style.Center), style.Justify(style.Center),
+						style.Hover(style.Background(theme.SurfaceHigh)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("新建终端标签", "New Terminal Tab")).Tooltip(s.tr("新建终端标签", "New Terminal Tab")).Children(func() {
+						ui.Text("+").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+					}).OnClick(func() {
+						s.addPTYTab(sessID)
+					})
+				})
 			}
 
-			if activeTab == ptyTabLive {
-				// Running / Exited subtle pill
-				stLbl := s.tr("运行中", "Live")
-				stBg, stFg := theme.OkBg, theme.OkFg
-				if !running {
-					stLbl = s.tr("已结束", "Exited")
-					stBg, stFg = theme.SurfaceContainer, theme.Ink3
+			// Reactive Cwd + Live/Exited status pill (subscribes to st.outRev only!)
+			ui.Dynamic(func() {
+				_ = st.outRev.Get()
+				st.mu.Lock()
+				curSess := st.sessions[activeKey]
+				st.mu.Unlock()
+				cwdLabel := shortenPTYPath(s.defaultPTYWorkDir())
+				running := false
+				if curSess != nil {
+					if c := shortenPTYPath(curSess.Cwd()); c != "" {
+						cwdLabel = c
+					}
+					running = curSess.Running()
 				}
-				ui.Box().Key("pty-status").Style(
-					style.Padding(1, 7), style.Radius(999), style.Background(stBg), style.NoShrink(true),
-				).Children(func() {
-					ui.Text(stLbl).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stFg))
+				ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
+					if cwdLabel != "" {
+						ui.Text(cwdLabel).Key("pty-cwd").Style(
+							style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3),
+							style.SingleLine(true), style.Grow(1), style.MinWidth(0),
+						)
+					} else {
+						ui.Spacer()
+					}
+					if activeTab == ptyTabLive {
+						stLbl := s.tr("运行中", "Live")
+						stBg, stFg := theme.OkBg, theme.OkFg
+						if !running {
+							stLbl = s.tr("已结束", "Exited")
+							stBg, stFg = theme.SurfaceContainer, theme.Ink3
+						}
+						ui.Box().Key("pty-status").Style(
+							style.Padding(1, 7), style.Radius(999), style.Background(stBg), style.NoShrink(true),
+						).Children(func() {
+							ui.Text(stLbl).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stFg))
+						})
+					}
 				})
+			})
 
+			if activeTab == ptyTabLive {
 				headerAct := func(key, label string, onClick func()) {
 					ui.Box().Key(key).Style(
 						style.Padding(2, 8), style.Radius(999),
@@ -413,15 +678,18 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 				}
 
 				headerAct("pty-ctrlc", "Ctrl+C", func() {
-					if sess != nil {
-						_ = sess.Interrupt()
+					st.mu.Lock()
+					curSess := st.sessions[activeKey]
+					st.mu.Unlock()
+					if curSess != nil {
+						_ = curSess.Interrupt()
 					}
 				})
 				headerAct("pty-clear", s.tr("清空", "Clear"), func() {
-					s.clearPTYOutput(sessID)
+					s.clearPTYOutput(activeKey)
 				})
 				headerAct("pty-restart", s.tr("重启", "Restart"), func() {
-					_, _ = s.restartSessionPTY(sessID, "")
+					_, _ = s.restartSessionPTY(activeKey, "")
 				})
 			} else {
 				ui.Box().Key("pty-clear").Style(
@@ -469,7 +737,7 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 		}
 
 		// Live PTY output viewport (SurfaceLowest inset card, 1px Outline, zero shadow)
-		lines := s.visiblePTYLines(sessID, sess, 300)
+		// Subscribes ONLY to st.outRev so output updates never rebuild the input bar below!
 		ui.Box().Key("pty-viewport-pad").Style(
 			style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
 			style.Padding(6, 10, 4, 10),
@@ -487,34 +755,68 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 						style.Width(style.Fill), style.Padding(8, 10), style.Gap(2),
 					)
 					inner.Children(func() {
-						if lastErr != "" {
-							ui.Text(s.tr("终端启动失败：", "PTY failed to start: ")+lastErr).Style(
-								style.Font(mono), style.FontSize(11.5), style.TextColor(theme.ErrFg),
-							)
-							return
-						}
-						if len(lines) == 0 {
-							ui.Text(s.tr("$ 终端已就绪，输入命令并按回车执行…", "$ Shell ready — type a command and press Enter…")).Style(
-								style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3),
-							)
-							return
-						}
-						for i, ln := range lines {
-							display := ln
-							if display == "" {
-								display = " "
+						ui.Dynamic(func() {
+							_ = st.outRev.Get()
+							st.mu.Lock()
+							curSess := st.sessions[activeKey]
+							curErr := st.errForLocked(activeKey)
+							st.mu.Unlock()
+
+							lines := s.visiblePTYLines(activeKey, curSess, 300)
+							if curErr != "" {
+								ui.Text(s.tr("终端启动失败：", "PTY failed to start: ")+curErr).Style(
+									style.Font(mono), style.FontSize(11.5), style.TextColor(theme.ErrFg),
+								)
+								return
 							}
-							ui.Text(display).Key(fmt.Sprintf("pty-ln-%d", i)).Style(
-								style.Font(mono), style.FontSize(11.5), style.LineHeight(1.42),
-								style.TextColor(theme.Ink),
-							)
-						}
+							if len(lines) == 0 {
+								ui.Text(s.tr("$ 终端已就绪，输入命令并按回车执行…", "$ Shell ready — type a command and press Enter…")).Style(
+									style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3),
+								)
+							} else {
+								for i, ln := range lines {
+									display := ln
+									if display == "" {
+										display = " "
+									}
+									ui.Text(display).Key(fmt.Sprintf("pty-ln-%d", i)).Style(
+										style.Font(mono), style.FontSize(11.5), style.LineHeight(1.42),
+										style.TextColor(theme.Ink),
+									)
+								}
+							}
+							if curSess != nil && !curSess.Running() {
+								ui.Row().Key("pty-exited-banner").Style(
+									style.Margin(6, 0, 0, 0), style.Padding(6, 10), style.Radius(8), style.Gap(8),
+									style.Align(style.Center), style.Background(theme.SurfaceLow),
+								).Children(func() {
+									ui.Text(s.tr("进程已结束（可点击重启打开新 Shell）", "Shell process exited")).Style(
+										style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1),
+									)
+									ui.Box().Key("pty-exited-restart").Style(
+										style.Padding(3, 10), style.Radius(999), style.Background(accent.Primary),
+										style.Cursor(style.CursorPointer), style.NoShrink(true),
+									).Role(ui.RoleButton).Label(s.tr("重新启动终端", "Restart Shell")).Children(func() {
+										ui.Text(s.tr("重启", "Restart")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnPrimary))
+									}).OnClick(func() {
+										_, _ = s.restartSessionPTY(activeKey, "")
+									})
+								})
+							}
+						})
 					})
 				})
 				svSz := sv.Size()
 				inSz := inner.Size()
 				ui.Effect(func() {
-					sh := svSz.Get().Height
+					sz := svSz.Get()
+					sh := sz.Height
+					sw := sz.Width
+					if sw > 0 && sh > 0 {
+						cols := max(40, int((sw-20)/7.0))
+						rows := max(8, int((sh-16)/16.5))
+						s.resizeSessionPTY(activeKey, cols, rows)
+					}
 					ih := inSz.Get().Height
 					if sh > 0 && ih > sh {
 						sv.ScrollTo(0, ih-sh)
@@ -523,7 +825,7 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 			})
 		})
 
-		// Interactive command input bar at bottom
+		// Interactive command input bar at bottom (stable Key, never rebuilt on PTY output!)
 		ui.Row().Key("pty-input-bar").Style(
 			style.Height(36), style.Padding(0, 10, 6, 10), style.Gap(8),
 			style.Align(style.Center), style.NoShrink(true),
@@ -539,9 +841,20 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 					style.TextColor(accent.Primary), style.NoShrink(true),
 				)
 				s.bindInput("pty:cmd", &st.cmdDraft, nil).
-					Placeholder(s.tr("输入 shell 命令并回车…", "Type a shell command and press Enter…")).
+					Placeholder(s.tr("输入 shell 命令并回车（空回车发送换行）…", "Type a shell command and press Enter…")).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyEnter && k.Mods == 0 {
+							raw := k.Text()
+							_ = s.sendPTYCommand(activeKey, raw)
+							st.cmdDraft = ""
+							cmdSig.Set("")
+							k.SetText("")
+							return true
+						}
+						return false
+					}).
 					OnSubmit(submitCmd).
-					Key("pty-cmd-in").
+					Key("pty-cmd-in-"+activeKey).
 					Style(
 						style.Grow(1), style.MinWidth(0),
 						style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink),

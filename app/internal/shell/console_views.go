@@ -111,24 +111,11 @@ func findConsoleDomain(kind string) consoleDomainModule {
 // All Bucket C UI state lives here (NOT on consoleState in console.go) so
 // parallel swarm branches merge cleanly with zero struct conflicts.
 
-type clientDeliverableItem struct {
-	ID     string
-	Title  string
-	Owner  string
-	Status string // "signed" | "pending" | "draft"
-}
-
-type growthContentItem struct {
-	ID      string
-	Channel string
-	Title   string
-	Asset   string
-	Status  string // "approved" | "review" | "scheduled"
-}
-
 type viewsExtState struct {
 	// Transient quiet feedback banner inside console views
-	notice string
+	notice     string
+	noticeView string
+	noticeGen  uint64
 
 	// Domain registry enablement (controlled from Settings -> 业务模块边界)
 	domainEnabled map[string]bool
@@ -149,9 +136,6 @@ type viewsExtState struct {
 	projRulesLoadedFor    string
 	projRulesDraft        string
 	projTodoDraft         string
-	clientMilestones      map[string][]bool
-	clientDeliverables    map[string][]clientDeliverableItem
-	growthRows            map[string][]growthContentItem
 
 	// Universal File Space state
 	fsSearch       string
@@ -211,47 +195,74 @@ var (
 
 func viewsExt(s *Shell) *viewsExtState {
 	consoleViewsExtMu.Lock()
-	defer consoleViewsExtMu.Unlock()
 	st, ok := consoleViewsExt[s]
-	if !ok {
-		st = &viewsExtState{
-			domainEnabled: map[string]bool{
-				"product-dev":     true,
-				"client-delivery": true,
-				"growth-campaign": true,
-				"general":         true,
-			},
-			newProjScope:          "shared",
-			projectScopes:         map[string]string{},
-			projectDomainOverride: map[string]string{},
-			projectMembers:        map[string][]string{},
-			clientMilestones:      map[string][]bool{},
-			clientDeliverables:    map[string][]clientDeliverableItem{},
-			growthRows:            map[string][]growthContentItem{},
-			fsUploadFolder:        "base-common",
-			fsNotes:               map[string]string{},
-			fsPromoted:            map[string]bool{},
-			inboxFilter:           "all",
-			inboxLocalReply:       map[string]string{},
-			taskKind:              "cron",
-			taskSpec:              "0 9 * * 1-5",
-			calViewMode:           "list",
-			calCat:                "meeting",
-			resFilter:             "all",
-			resPromoted:           map[string]string{},
-			settingsTab:           "domains",
-			addRuleTier:           "personal",
-		}
-		consoleViewsExt[s] = st
+	consoleViewsExtMu.Unlock()
+	if ok {
+		return st
 	}
+	domainEnabled, projectScopes, projectDomainOverride, projectMembers := s.bizLoadMetaMaps()
+	consoleViewsExtMu.Lock()
+	defer consoleViewsExtMu.Unlock()
+	if st, ok = consoleViewsExt[s]; ok {
+		return st
+	}
+	st = &viewsExtState{
+		domainEnabled:         domainEnabled,
+		newProjScope:          "shared",
+		projectScopes:         projectScopes,
+		projectDomainOverride: projectDomainOverride,
+		projectMembers:        projectMembers,
+		fsUploadFolder:        "base-common",
+		fsNotes:               map[string]string{},
+		fsPromoted:            map[string]bool{},
+		inboxFilter:           "all",
+		inboxLocalReply:       map[string]string{},
+		taskKind:              "cron",
+		taskSpec:              "0 9 * * 1-5",
+		calViewMode:           "list",
+		calCat:                "meeting",
+		resFilter:             "all",
+		resPromoted:           map[string]string{},
+		settingsTab:           "domains",
+		addRuleTier:           "personal",
+	}
+	consoleViewsExt[s] = st
 	return st
 }
 
 func (s *Shell) viewsSetNotice(msg string) {
 	ve := viewsExt(s)
 	ve.notice = msg
+	ve.noticeView = s.console.view
+	ve.noticeGen++
+	gen := ve.noticeGen
 	s.toast(msg)
 	s.invalidate()
+	if s.panel != nil && msg != "" {
+		time.AfterFunc(4500*time.Millisecond, func() {
+			s.onMain(func() {
+				if ve.noticeGen == gen {
+					ve.notice = ""
+					ve.noticeView = ""
+					s.invalidate()
+				}
+			})
+		})
+	}
+}
+
+func (s *Shell) viewsClearNotice() {
+	consoleViewsExtMu.Lock()
+	ve, ok := consoleViewsExt[s]
+	consoleViewsExtMu.Unlock()
+	if !ok || ve == nil {
+		return
+	}
+	if ve.notice != "" {
+		ve.notice = ""
+		ve.noticeView = ""
+		ve.noticeGen++
+	}
 }
 
 func (ve *viewsExtState) isDomainEnabled(domainID string) bool {
@@ -328,7 +339,7 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(rightActions)
 				}
 			})
-			if ve.notice != "" {
+			if ve.notice != "" && (ve.noticeView == "" || ve.noticeView == s.console.view) {
 				accent := s.consoleAccent()
 				ui.Row().Key("cv-notice").Style(
 					style.Padding(8, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
@@ -341,6 +352,7 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 						ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
 					}).OnClick(func() {
 						ve.notice = ""
+						ve.noticeView = ""
 						s.invalidate()
 					})
 				})
@@ -669,6 +681,7 @@ func (s *Shell) consoleProjectsView() {
 							meta, err := s.mem.CreateProjectSpace(id, title, s.console.newProjKind, desc)
 							if err == nil {
 								ve.projectScopes[meta.ID] = ve.newProjScope
+								_ = s.bizSetProjectScope(meta.ID, ve.newProjScope)
 								s.setStr("console:newproj:name", &s.console.newProjName, "")
 								s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
 								s.console.newProjOpen = false
@@ -840,6 +853,7 @@ func (s *Shell) consoleProjectDetailView() {
 								ui.Text(m.Name).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 							}).OnClick(func() {
 								ve.projectDomainOverride[p.ID] = m.ID
+								_ = s.bizSetProjectDomainOverride(p.ID, m.ID)
 								s.viewsSetNotice(fmt.Sprintf(s.tr("已切换项目业务槽至「%s」", "Switched business slot to %s"), m.Name))
 							})
 						}
@@ -855,6 +869,7 @@ func (s *Shell) consoleProjectDetailView() {
 						if !slices.Contains(cur, name) {
 							cur = append(cur, name)
 							ve.projectMembers[p.ID] = cur
+							_ = s.bizSetProjectMembers(p.ID, cur)
 						}
 						s.setStr("console:proj:invite", &ve.inviteDraft, "")
 						ve.inviteOpen = false
@@ -1090,9 +1105,7 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 							s.invalidate()
 						})
 					})
-					if len(body) > 2000 {
-						body = body[:2000] + "\n…"
-					}
+					body = truncateRunes(body, 2000, "\n…")
 					ui.Text(body).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 				})
 			}
@@ -1223,346 +1236,6 @@ func (s *Shell) consoleKPITile(k, lbl, val, meta string) {
 		ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 		ui.Text(val).Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink2))
-	})
-}
-
-func (s *Shell) consoleBizProductDev(p memory.ProjectMeta, projTodos []apps.Todo, openTodos, doneTodos int, addProjectTodo func(string)) {
-	accent := s.consoleAccent()
-	ve := viewsExt(s)
-
-	var colTodo, colDoing, colDone []apps.Todo
-	for _, td := range projTodos {
-		switch {
-		case td.Done:
-			colDone = append(colDone, td)
-		case td.Progress >= 50:
-			colDoing = append(colDoing, td)
-		default:
-			colTodo = append(colTodo, td)
-		}
-	}
-
-	// 4 KPI tiles
-	ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-		s.consoleKPITile("pd-k1", s.tr("关联资料", "Sources"), fmt.Sprint(p.SourceCount), s.tr("架构契约与文档", "Indexed docs"))
-		s.consoleKPITile("pd-k2", s.tr("待开发 / 联调", "In Flight"), fmt.Sprint(openTodos), fmt.Sprintf(s.tr("开发中 %d 项", "%d in progress"), len(colDoing)))
-		s.consoleKPITile("pd-k3", s.tr("已验收完成", "Accepted"), fmt.Sprint(doneTodos), s.tr("本迭代达标", "Verified"))
-		s.consoleKPITile("pd-k4", s.tr("知识页", "Wiki Pages"), fmt.Sprint(p.WikiPages), fmt.Sprintf(s.tr("外部挂载 %d", "%d mounts"), p.ExternalMounts))
-	})
-
-	// Quick add研发任务 into Kanban
-	submitTask := func() {
-		addProjectTodo(s.strSig("console:proj:todo", &ve.projTodoDraft).Peek())
-	}
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		s.bindInput("console:proj:todo", &ve.projTodoDraft, nil).
-			Placeholder(s.tr("+ 添加研发需求到「待开发」看板，回车创建…", "+ Add dev task to backlog…")).
-			OnSubmit(submitTask).Key("kb-add-in").Style(style.Grow(1), s.consoleInputStyle())
-		s.consolePrimaryBtn("kb-add-btn", s.tr("加入看板", "Add Task"), submitTask)
-	})
-
-	// 3-Column Interactive Kanban: 待开发 | 开发中 · 联调 | 已验收
-	ui.Row().Key("pd-kanban").Style(style.Gap(10), style.Width(style.Fill), style.Align(style.Start)).Children(func() {
-		renderCol := func(key, title string, items []apps.Todo, stage int) {
-			ui.Column().Key(key).Style(
-				style.Grow(1), style.MinWidth(0), style.Padding(10, 12), style.Radius(12), style.Gap(8),
-				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Spacer()
-					s.consolePill(fmt.Sprint(len(items)), theme.Elevated, theme.Ink2)
-				})
-				if len(items) == 0 {
-					ui.Text(s.tr("暂无事项", "Empty")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(4, 0))
-				}
-				for _, td := range items {
-					td := td
-					ui.Column().Key("kbc-"+td.ID).Style(
-						style.Padding(9, 10), style.Radius(10), style.Gap(6),
-						style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-					).Children(func() {
-						ui.Text(td.Title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Spacer()
-							switch stage {
-							case 0:
-								s.consoleQuietBtn("kbm-"+td.ID, s.tr("进入联调 →", "Start →"), func() {
-									p50 := 50
-									_, _ = s.data.Todos.SetScheduleMeta(td.ID, nil, nil, p.ID, "", &p50)
-									s.invalidate()
-								})
-							case 1:
-								s.consoleQuietBtn("kbm-"+td.ID, s.tr("验收通过 ✓", "Accept ✓"), func() {
-									p100 := 100
-									_, _ = s.data.Todos.SetScheduleMeta(td.ID, nil, nil, p.ID, "", &p100)
-									_, _, _ = s.data.Todos.SetDone([]string{td.ID}, true)
-									s.invalidate()
-								})
-							default:
-								s.consoleQuietBtn("kbm-"+td.ID, s.tr("重开", "Reopen"), func() {
-									p0 := 0
-									_, _, _ = s.data.Todos.SetDone([]string{td.ID}, false)
-									_, _ = s.data.Todos.SetScheduleMeta(td.ID, nil, nil, p.ID, "", &p0)
-									s.invalidate()
-								})
-							}
-						})
-					})
-				}
-			})
-		}
-		renderCol("kb-0", s.tr("待开发", "Backlog"), colTodo, 0)
-		renderCol("kb-1", s.tr("开发中 · 联调", "In Progress"), colDoing, 1)
-		renderCol("kb-2", s.tr("已验收", "Accepted"), colDone, 2)
-	})
-
-	// PR & Agent Auto-Review Table
-	ui.Column().Key("pd-pr-table").Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(8),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("PR 与 Agent 自动预审台账", "PR & Agent Auto-Review")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			ui.Text(s.tr("自动核对架构契约与破坏性变更", "Checked against architecture contracts")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-		})
-		type prRow struct {
-			id, title, risk, status string
-		}
-		rows := []prRow{
-			{"PR #412", s.tr("计费字段迁移与权限边界检查", "Billing schema migration & ACL check"), s.tr("需人工确认", "Needs review"), "warn"},
-			{"PR #418", s.tr("控制台扩展槽渲染与状态隔离", "Console business slot isolation"), s.tr("预审通过", "Passed"), "ok"},
-		}
-		for _, r := range rows {
-			r := r
-			ui.Row().Key("pr-"+r.id).Style(
-				style.Padding(8, 10), style.Radius(9), style.Gap(10), style.Align(style.Center),
-				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Text(r.id).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.NoShrink(true))
-				ui.Text(r.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-				if r.status == "ok" {
-					s.consolePill(r.risk, theme.OkBg, theme.OkFg)
-				} else {
-					s.consolePill(r.risk, theme.WaitBg, theme.WaitFg)
-				}
-				s.consoleQuietBtn("pr-wb-"+r.id, s.tr("在工作台深审", "Deep Review"), func() {
-					rec := s.StartWorkbenchSession(fmt.Sprintf("%s · %s", r.id, p.Title))
-					_ = s.MountProject(rec.ID, p.ID)
-					s.console.wbRightOpen = true
-					s.console.wbRightTab = "diff"
-					s.refreshWorkbenchDiff()
-					s.invalidate()
-				})
-			})
-		}
-	})
-}
-
-func (s *Shell) consoleBizClientDelivery(p memory.ProjectMeta) {
-	accent := s.consoleAccent()
-	ve := viewsExt(s)
-
-	stages := []string{
-		s.tr("1. 需求调研", "1. Discovery"),
-		s.tr("2. 方案设计", "2. Solution"),
-		s.tr("3. 部署联调", "3. Deployment"),
-		s.tr("4. 终验签字", "4. Sign-off"),
-	}
-	ms, ok := ve.clientMilestones[p.ID]
-	if !ok || len(ms) != 4 {
-		ms = []bool{true, true, false, false}
-		ve.clientMilestones[p.ID] = ms
-	}
-
-	delivs, ok := ve.clientDeliverables[p.ID]
-	if !ok {
-		delivs = []clientDeliverableItem{
-			{ID: "d1", Title: s.tr("实施范围说明书（SOW v1.2）", "Statement of Work (SOW v1.2)"), Owner: "林", Status: "signed"},
-			{ID: "d2", Title: s.tr("私有化部署与安全核验报告", "On-Prem Deployment & Security Report"), Owner: "陈", Status: "pending"},
-			{ID: "d3", Title: s.tr("客户终验签字单与 SLA 附件", "Final Acceptance & SLA Sign-off"), Owner: "周", Status: "draft"},
-		}
-		ve.clientDeliverables[p.ID] = delivs
-	}
-
-	// 4-Stage Interactive Milestone Stepper
-	ui.Column().Key("cd-stepper").Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(10),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
-		doneCnt := 0
-		for _, v := range ms {
-			if v {
-				doneCnt++
-			}
-		}
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("交付里程碑推进（点击切换阶段状态）", "Delivery Milestone Stepper")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			s.consolePill(fmt.Sprintf("%d / 4 %s", doneCnt, s.tr("已完成", "Done")), accent.Container, accent.OnContainer)
-		})
-		ui.Row().Style(style.Gap(8), style.Width(style.Fill)).Children(func() {
-			for i, lbl := range stages {
-				i, lbl := i, lbl
-				done := ms[i]
-				bg, fg := theme.Elevated, theme.Ink2
-				badgeTxt := s.tr("进行中", "Active")
-				if done {
-					bg, fg = accent.Container, accent.OnContainer
-					badgeTxt = s.tr("✓ 已达成", "✓ Done")
-				}
-				ui.Column().Key(fmt.Sprintf("cd-ms-%d", i)).Style(
-					style.Grow(1), style.MinWidth(0), style.Padding(10, 12), style.Radius(10), style.Gap(4),
-					style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line),
-					style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
-					ui.Text(badgeTxt).Style(style.FontSize(11), style.TextColor(fg))
-				}).OnClick(func() {
-					ms[i] = !ms[i]
-					s.invalidate()
-				})
-			}
-		})
-	})
-
-	// Deliverable & Sign-off Checklist
-	ui.Column().Key("cd-delivs").Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(8),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
-		ui.Text(s.tr("交付物与客户签收台账", "Deliverables & Sign-off Checklist")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-		for idx := range delivs {
-			idx := idx
-			d := delivs[idx]
-			stLbl, stBg, stFg := s.tr("准备中", "Draft"), theme.Paper2, theme.Ink2
-			if d.Status == "signed" {
-				stLbl, stBg, stFg = s.tr("已签收", "Signed"), theme.OkBg, theme.OkFg
-			} else if d.Status == "pending" {
-				stLbl, stBg, stFg = s.tr("待签字", "Pending Sign-off"), theme.WaitBg, theme.WaitFg
-			}
-			ui.Row().Key("cdd-"+d.ID).Style(
-				style.Padding(9, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(d.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(s.tr("负责人：", "Owner: ")+d.Owner).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-				})
-				ui.Box().Key("cdd-st-"+d.ID).Style(
-					style.Padding(3, 9), style.Radius(999), style.Background(stBg), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(stLbl).Children(func() {
-					ui.Text(stLbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(stFg))
-				}).OnClick(func() {
-					switch delivs[idx].Status {
-					case "draft":
-						delivs[idx].Status = "pending"
-					case "pending":
-						delivs[idx].Status = "signed"
-					default:
-						delivs[idx].Status = "draft"
-					}
-					s.invalidate()
-				})
-				s.consoleQuietBtn("cdd-sync-"+d.ID, s.tr("同步跟进", "Log Follow-up"), func() {
-					if s.mem != nil {
-						_ = s.mem.AppendProjectNote(p.ID, "我", "client-delivery", fmt.Sprintf("同步跟进交付物《%s》（当前状态：%s）", d.Title, stLbl))
-					}
-					s.viewsSetNotice(s.tr("已写入交付跟进记录：", "Logged follow-up: ") + d.Title)
-				})
-				s.consolePrimaryBtn("cdd-nudge-"+d.ID, s.tr("一键起草催签", "Draft Sign-off"), func() {
-					prompt := fmt.Sprintf(s.tr("请基于项目「%s」的标准验收模板，为交付物《%s》起草一封礼貌、清晰的客户签字确认催签邮件。", "Draft a polite sign-off reminder for deliverable %q in project %q."), p.Title, d.Title)
-					s.switchSession(mainSessionID)
-					s.setStr("console:input", &s.console.inputDraft, prompt)
-					s.consoleSwitchView(cViewChat)
-				})
-			})
-		}
-	})
-}
-
-func (s *Shell) consoleBizGrowthCampaign(p memory.ProjectMeta) {
-	ve := viewsExt(s)
-	rows, ok := ve.growthRows[p.ID]
-	if !ok {
-		rows = []growthContentItem{
-			{ID: "g1", Channel: s.tr("公众号", "WeChat"), Title: s.tr("Nova v2.0 桌面工作台发布长文", "Nova v2.0 Desktop Launch Post"), Asset: "bm-brand / Logo", Status: "approved"},
-			{ID: "g2", Channel: s.tr("小红书", "RedNote"), Title: s.tr("安静高效的 AI 团队协作实录", "Quiet Team AI Workflow Reel"), Asset: "bm-marketing / UI截图", Status: "review"},
-			{ID: "g3", Channel: s.tr("官网落地页", "Landing"), Title: s.tr("Q2 企业私有化场景案例更新", "Q2 Enterprise Case Study"), Asset: "bm-marketing / 客户案例", Status: "scheduled"},
-		}
-		ve.growthRows[p.ID] = rows
-	}
-
-	approvedCnt := 0
-	for _, r := range rows {
-		if r.Status == "approved" {
-			approvedCnt++
-		}
-	}
-
-	// 4 Growth Funnel KPI Tiles
-	ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-		s.consoleKPITile("gc-k1", s.tr("曝光触达", "Reach"), "48.2K", s.tr("较上周 +18%", "+18% WoW"))
-		s.consoleKPITile("gc-k2", s.tr("内容转化率", "Conversion"), "4.6%", s.tr("落地页试用意向", "Trial signup"))
-		s.consoleKPITile("gc-k3", s.tr("品牌素材复用", "Asset Reuse"), "92%", s.tr("100% 匹配 VI 规范", "VI compliant"))
-		s.consoleKPITile("gc-k4", s.tr("已过审排期", "Approved"), fmt.Sprintf("%d / %d", approvedCnt, len(rows)), s.tr("多渠道协同发布", "Multi-channel"))
-	})
-
-	// Multi-channel Content Schedule & Asset Review Matrix
-	ui.Column().Key("gc-matrix").Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(8),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("多渠道内容排期与素材过审矩阵", "Content Schedule & Asset Review Matrix")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			s.consoleQuietBtn("gc-jump-brand", s.tr("品牌 Logo 与 VI →", "Brand Assets →"), func() {
-				s.console.fileSpaceScope = "team"
-				s.console.fileSpaceFolder = "bm-brand"
-				s.consoleSwitchView(cViewFiles)
-			})
-			s.consoleQuietBtn("gc-jump-mkt", s.tr("营销素材与案例 →", "Marketing Assets →"), func() {
-				s.console.fileSpaceScope = "team"
-				s.console.fileSpaceFolder = "bm-marketing"
-				s.consoleSwitchView(cViewFiles)
-			})
-		})
-		for idx := range rows {
-			idx := idx
-			r := rows[idx]
-			stLbl, stBg, stFg := s.tr("待过审", "In Review"), theme.WaitBg, theme.WaitFg
-			if r.Status == "approved" {
-				stLbl, stBg, stFg = s.tr("已过审", "Approved"), theme.OkBg, theme.OkFg
-			} else if r.Status == "scheduled" {
-				stLbl, stBg, stFg = s.tr("已排期", "Scheduled"), s.consoleAccent().Container, s.consoleAccent().OnContainer
-			}
-			ui.Row().Key("gcr-"+r.ID).Style(
-				style.Padding(9, 10), style.Radius(10), style.Gap(10), style.Align(style.Center),
-				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				s.consolePill(r.Channel, theme.Paper2, theme.Ink2)
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(r.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(s.tr("引用素材：", "Asset: ")+r.Asset).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
-				})
-				ui.Box().Key("gcr-st-"+r.ID).Style(
-					style.Padding(3, 9), style.Radius(999), style.Background(stBg), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(stLbl).Children(func() {
-					ui.Text(stLbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(stFg))
-				}).OnClick(func() {
-					switch rows[idx].Status {
-					case "review":
-						rows[idx].Status = "approved"
-					case "approved":
-						rows[idx].Status = "scheduled"
-					default:
-						rows[idx].Status = "review"
-					}
-					s.invalidate()
-				})
-			})
-		}
 	})
 }
 
@@ -1898,9 +1571,7 @@ func (s *Shell) consoleFilesView() {
 					if ext == "" {
 						ext = "TXT"
 					}
-					if len(ext) > 5 {
-						ext = ext[:5]
-					}
+					ext = truncateRunes(ext, 5, "")
 					ui.Box().Style(style.MinWidth(40), style.Height(30), style.Padding(0, 6), style.Radius(8), style.Background(theme.Paper2), style.NoShrink(true)).Children(func() {
 						ui.Text(ext).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
 					})
@@ -1924,16 +1595,13 @@ func (s *Shell) consoleFilesView() {
 							ref = cur + " " + ref
 						}
 						s.switchSession(mainSessionID)
-						s.setStr("console:input", &s.console.inputDraft, ref)
+						s.setConsoleDraftFor(mainSessionID, ref)
 						s.consoleSwitchView(cViewChat)
 					})
 					s.consoleGhostBtn("fs-open-"+ef.rel, s.tr("预览", "Preview"), func() {
 						s.console.selectedFilePath = ef.abs
 						raw, _ := os.ReadFile(ef.abs)
-						txt := string(raw)
-						if len(txt) > 1600 {
-							txt = txt[:1600] + "\n…"
-						}
+						txt := truncateRunes(string(raw), 1600, "\n…")
 						s.console.filePreviewBody = txt
 						s.invalidate()
 					})
@@ -2372,6 +2040,30 @@ func (s *Shell) consoleInboxView() {
 									if s.data != nil && s.data.Inbox != nil {
 										s.data.Inbox.RecordReply(it.ThreadID, it.ExternalID, body)
 									}
+									if strings.HasPrefix(it.ExternalID, "feishu:") {
+										s.setStr("console:ibx:reply", &ve.inboxReplyDraft, "")
+										ve.inboxReplyID = ""
+										ve.inboxExpandedID = it.ID
+										if s.feishuBridge != nil {
+											chatID, replyBody := strings.TrimSpace(it.ThreadID), body
+											s.viewsSetNotice(s.tr("正在发送回复至飞书…", "Sending reply to Feishu…"))
+											go func() {
+												ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+												defer cancel()
+												err := s.feishuBridge.SendText(ctx, "chat_id", chatID, replyBody)
+												s.onMain(func() {
+													if err != nil {
+														s.viewsSetNotice(s.tr("飞书回复发送失败：", "Feishu reply failed: ") + err.Error())
+													} else {
+														s.viewsSetNotice(s.tr("已发送回复至飞书会话", "Reply sent to Feishu chat"))
+													}
+												})
+											}()
+										} else {
+											s.viewsSetNotice(s.tr("飞书渠道未连接，回复已记录在本地", "Feishu bridge unavailable; reply saved locally"))
+										}
+										return
+									}
 									if it.Kind == apps.InboxA2A && s.a2aNode != nil && s.a2aNode.Status().Running && it.FromAddr != "" {
 										target, subj, tid, ext := it.FromAddr, "Re: "+it.Title, it.ThreadID, it.ExternalID
 										go func() {
@@ -2731,8 +2423,10 @@ func (s *Shell) consoleTasksView() {
 								s.invalidate()
 							})
 							s.consoleQuietBtn("sc-run-"+sc.ID, s.tr("立即运行", "Run Now"), func() {
-								if _, err := s.data.Schedules.TriggerNow(sc.ID); err == nil {
+								if _, err := s.triggerAutomationNow(sc.ID); err == nil {
 									s.viewsSetNotice(s.tr("已立即触发任务：", "Triggered now: ") + sc.Title)
+								} else {
+									s.viewsSetNotice(err.Error())
 								}
 							})
 						}
@@ -3320,10 +3014,7 @@ func (s *Shell) consoleResourcesView() {
 							if f.ID == fid {
 								prevTitle = f.Name
 								raw, _ := os.ReadFile(f.Path)
-								prevBody = string(raw)
-								if len(prevBody) > 2000 {
-									prevBody = prevBody[:2000] + "\n…"
-								}
+								prevBody = truncateRunes(string(raw), 2000, "\n…")
 								break
 							}
 						}
@@ -3553,6 +3244,7 @@ func (s *Shell) consoleSettingsDomainsTab() {
 				} else {
 					s.consoleToggleSwitch("dom-tog-"+dm.ID, dm.Name, on, func() {
 						ve.domainEnabled[dm.ID] = !on
+						_ = s.bizSetDomainEnabled(dm.ID, !on)
 						s.invalidate()
 					})
 				}

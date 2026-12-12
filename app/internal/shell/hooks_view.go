@@ -63,6 +63,15 @@ type hooksUIState struct {
 	toolMatch string
 	timeout   string
 	lastErr   string
+
+	// mtime/size-keyed disk cache so per-frame UI rendering never re-reads hooks.json
+	cacheMu      sync.Mutex
+	cacheValid   bool
+	cachePath    string
+	cacheExists  bool
+	cacheModTime time.Time
+	cacheSize    int64
+	cacheCfg     hookConfigDisk
 }
 
 var (
@@ -116,12 +125,62 @@ func (s *Shell) hooksConfigPath() string {
 	return ""
 }
 
+func cloneHookConfig(cfg hookConfigDisk) hookConfigDisk {
+	out := hookConfigDisk{}
+	if len(cfg.Hooks) > 0 {
+		out.Hooks = make([]hookRuleDisk, len(cfg.Hooks))
+		for i, r := range cfg.Hooks {
+			cp := r
+			if r.Enabled != nil {
+				v := *r.Enabled
+				cp.Enabled = &v
+			}
+			out.Hooks[i] = cp
+		}
+	}
+	return out
+}
+
 func (s *Shell) loadHooksConfig() (hookConfigDisk, error) {
 	var cfg hookConfigDisk
 	p := s.hooksConfigPath()
 	if p == "" {
 		return cfg, nil
 	}
+	st := hooksViewExt(s)
+	fi, statErr := os.Stat(p)
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return cfg, statErr
+	}
+	exists := statErr == nil
+	var modTime time.Time
+	var size int64
+	if exists {
+		modTime = fi.ModTime()
+		size = fi.Size()
+	}
+
+	st.cacheMu.Lock()
+	if st.cacheValid && st.cachePath == p && st.cacheExists == exists &&
+		(!exists || (st.cacheModTime.Equal(modTime) && st.cacheSize == size)) {
+		cached := cloneHookConfig(st.cacheCfg)
+		st.cacheMu.Unlock()
+		return cached, nil
+	}
+	st.cacheMu.Unlock()
+
+	if !exists {
+		st.cacheMu.Lock()
+		st.cacheValid = true
+		st.cachePath = p
+		st.cacheExists = false
+		st.cacheModTime = time.Time{}
+		st.cacheSize = 0
+		st.cacheCfg = hookConfigDisk{}
+		st.cacheMu.Unlock()
+		return cfg, nil
+	}
+
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -129,12 +188,19 @@ func (s *Shell) loadHooksConfig() (hookConfigDisk, error) {
 		}
 		return cfg, err
 	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return cfg, nil
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return hookConfigDisk{}, err
+		}
 	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return hookConfigDisk{}, err
-	}
+	st.cacheMu.Lock()
+	st.cacheValid = true
+	st.cachePath = p
+	st.cacheExists = true
+	st.cacheModTime = modTime
+	st.cacheSize = size
+	st.cacheCfg = cloneHookConfig(cfg)
+	st.cacheMu.Unlock()
 	return cfg, nil
 }
 
@@ -151,7 +217,14 @@ func (s *Shell) saveHooksConfig(cfg hookConfigDisk) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return store.WriteAtomic(p, raw)
+	if err := store.WriteAtomic(p, raw); err != nil {
+		return err
+	}
+	st := hooksViewExt(s)
+	st.cacheMu.Lock()
+	st.cacheValid = false
+	st.cacheMu.Unlock()
+	return nil
 }
 
 func (s *Shell) hooksAddRule(rule hookRuleDisk) error {

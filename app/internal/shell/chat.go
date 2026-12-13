@@ -679,10 +679,22 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if s.isWorkbenchSessionActive() {
 			s.finishOpenThinkSteps()
 		}
+		toolBase := normalizedToolName(e.Tool)
 		phase, label := s.classifyToolPhase(e.Tool)
+		if toolBase == "show_chips" && s.IsConsoleVisible() && !s.isWorkbenchSessionActive() {
+			// Silent trailing show_chips in Console IM: record boundary on the
+			// active agent message WITHOUT setting c.tool or invalidating the
+			// view tree (avoids tearing down markdown.Stream & blinking blank!).
+			if last := s.lastAgentMsg(); last != nil {
+				if last.preChipsLen == 0 {
+					last.preChipsLen = len(last.text)
+				}
+				last.needBreak = true
+			}
+			return
+		}
 		c.tool = label
 		s.litePushPhase(phase, label, e.Tool)
-		toolBase := normalizedToolName(e.Tool)
 		if last := s.lastAgentMsg(); last != nil {
 			switch toolBase {
 			case "show_chips":
@@ -720,8 +732,13 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
 		s.finishToolStepRich(e.Tool, e.ToolID, e.Result, e.IsError)
+		toolBase := normalizedToolName(e.Tool)
+		if toolBase == "show_chips" && s.IsConsoleVisible() && !s.isWorkbenchSessionActive() {
+			// Keep active markdown.Stream mounted cleanly with zero full rebuild.
+			return
+		}
 		c.tool = ""
-		if c.running && normalizedToolName(e.Tool) != "show_chips" {
+		if c.running && toolBase != "show_chips" {
 			s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 		}
 		s.notifyStreamBusyChange()

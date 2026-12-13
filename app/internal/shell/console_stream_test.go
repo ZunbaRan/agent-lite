@@ -81,6 +81,24 @@ func TestConsoleStreamSendRevealAndNoFullRebuild(t *testing.T) {
 		}
 	}
 
+	// 3b. Silent trailing show_chips ToolStart/ToolEnd mid-stream MUST NOT
+	// trigger s.invalidate() (no markdown.Stream remount / blank blink!) and
+	// MUST NOT re-show the Thinking cue.
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "show_chips"})
+	ct.Frame()
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "show_chips"})
+	ct.Frame()
+	if revChips := e.s.revSig().Peek(); revChips != revBefore {
+		t.Fatalf("mid-stream show_chips ToolStart/ToolEnd must NOT trigger s.invalidate(): rev %d -> %d", revBefore, revChips)
+	}
+	afterChipsTxt := strings.Join(ct.Texts(), " ")
+	if strings.Contains(afterChipsTxt, "正在思考…") {
+		t.Fatalf("mid-stream show_chips must not flicker Thinking cue back on: %s", afterChipsTxt)
+	}
+	if !strings.Contains(afterChipsTxt, "中文逐字柔光渐入效果") {
+		t.Fatalf("streamed reply must remain intact across show_chips without blinking blank: %s", afterChipsTxt)
+	}
+
 	// 4. TurnDone settles cleanly: hover actions reveal, Stop morphs back to Send,
 	// and ui.Tester has ZERO remaining timers and ZERO idle frame requests!
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})

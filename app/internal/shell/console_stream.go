@@ -127,8 +127,8 @@ func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 	if live {
 		opts.Reveal = &markdown.Reveal{
 			Unit:    markdown.ByWord,
-			CatchUp: 180 * time.Millisecond,
-			Fade:    260 * time.Millisecond,
+			CatchUp: 120 * time.Millisecond,
+			Fade:    220 * time.Millisecond,
 		}
 	} else {
 		opts.Reveal = &markdown.Reveal{

@@ -2036,7 +2036,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 				style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 				style.Padding(8, 28, 18, 28), style.NoShrink(true),
 			).Children(func() {
-				ui.Column().Style(style.Gap(8)).Children(func() {
+				ui.Column().Key("c-comp-col").Style(style.Gap(8)).Children(func() {
 					// Inline Attach / Mention popover (projects + workspace files)
 					if s.console.attachMenuOpen {
 						s.consoleAttachPopover()
@@ -2073,32 +2073,66 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						})
 					}
 
-					// Quick starter suggestions above composer when idle (MD3 outlined chips: Radius 10)
-					if !s.chat.running && !s.console.attachMenuOpen {
-						ui.Row().Key("c-chat-sugs").Style(style.Gap(8), style.Wrap(true)).Children(func() {
-							for i, sug := range []string{
-								s.tr("汇总今天待办与优先项", "Summarize today's priorities"),
-								s.tr("打开一个工作台会话做代码评审", "Open a workbench session"),
-								s.tr("检查所有项目进展", "Review active projects"),
-							} {
-								sug := sug
-								ui.Box().Key(fmt.Sprintf("csug-%d", i)).Style(
-									style.Height(30), style.Padding(0, 12), style.Radius(10), style.Align(style.Center),
-									style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-									style.Hover(style.Background(theme.SurfaceHigh)),
-									style.Cursor(style.CursorPointer),
-								).Role(ui.RoleButton).Label(sug).Children(func() {
-									ui.Text(sug).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true), style.Margin(style.AutoMargin, 0))
-								}).OnClick(func() {
-									if i == 1 {
-										s.openNewWorkbenchModal()
-										return
-									}
-									s.consoleSendIM(sug)
-								})
+					// Quick starter suggestions above composer when idle (MD3 outlined chips: Radius 10).
+					// Smooth 300ms critically-damped spring height + 220ms ease-out opacity reveal
+					// on TurnDone so completion settles gracefully instead of a 1-frame snap!
+					ui.Show(func() bool {
+						_ = s.revSig().Get()
+						_ = s.streamBusySig().Get()
+						return !s.chat.running && !s.console.attachMenuOpen
+					}, func() {
+						outer := ui.Box().Key("c-chat-sugs-wrap").Style(style.NoShrink(true))
+						if s.panel != nil {
+							outer.Style(
+								style.Enter(style.Collapse(true)),
+								style.Exit(style.Collapse(true)),
+								ui.Animate(&ui.Transition{
+									Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0}},
+									ExitDuration: 180 * time.Millisecond,
+									ExitEase:     curveOut,
+								}),
+							)
+						}
+						outer.Children(func() {
+							row := ui.Row().Key("c-chat-sugs").Style(style.Gap(8), style.Wrap(true))
+							if s.panel != nil {
+								row.Style(
+									style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 6})),
+									style.Exit(style.Opacity(0)),
+									ui.Animate(&ui.Transition{
+										Opacity:      true,
+										Pose:         true,
+										Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut},
+										ExitDuration: 120 * time.Millisecond,
+										ExitEase:     curveOut,
+									}),
+								)
 							}
+							row.Children(func() {
+								for i, sug := range []string{
+									s.tr("汇总今天待办与优先项", "Summarize today's priorities"),
+									s.tr("打开一个工作台会话做代码评审", "Open a workbench session"),
+									s.tr("检查所有项目进展", "Review active projects"),
+								} {
+									sug := sug
+									ui.Box().Key(fmt.Sprintf("csug-%d", i)).Style(
+										style.Height(30), style.Padding(0, 12), style.Radius(10), style.Align(style.Center),
+										style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+										style.Hover(style.Background(theme.SurfaceHigh)),
+										style.Cursor(style.CursorPointer),
+									).Role(ui.RoleButton).Label(sug).Children(func() {
+										ui.Text(sug).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true), style.Margin(style.AutoMargin, 0))
+									}).OnClick(func() {
+										if i == 1 {
+											s.openNewWorkbenchModal()
+											return
+										}
+										s.consoleSendIM(sug)
+									})
+								}
+							})
 						})
-					}
+					})
 
 					activeDraftSess := s.consoleDraftSessionID()
 					ui.Box().Key("c-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
@@ -2263,25 +2297,37 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							}).Children(func() {
 								ui.Dynamic(func() {
 									_ = s.revSig().Get()
+									_ = s.streamBusySig().Get()
 									_ = s.themeSig().Get()
-									draft := inSig.Get()
 									if s.chat.running {
-										ui.Icon(iconStop).Key("c-ico-stop").Style(
+										stopIco := ui.Icon(iconStop).Key("c-ico-stop").Style(
 											style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
-											style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
-											ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
 										)
+										if s.panel != nil && s.isFreshStreamTurn() {
+											stopIco.Style(
+												style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+												ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+											)
+										}
 										return
 									}
-									fg := accent.OnPrimary
-									if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
-										fg = theme.Ink.Alpha(0.38)
-									}
-									ui.Icon(iconSend).Key("c-ico-send").Style(
-										style.FontSize(14), style.TextColor(fg), style.Margin(style.AutoMargin),
-										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
-										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+									sendIco := ui.Icon(iconSend).Key("c-ico-send").Style(
+										style.FontSize(14), style.Margin(style.AutoMargin),
+										style.Dynamic(func() style.Attr {
+											_ = s.themeSig().Get()
+											fg := accent.OnPrimary
+											if strings.TrimSpace(inSig.Get()) == "" && len(s.chat.pendingImages) == 0 {
+												fg = theme.Ink.Alpha(0.38)
+											}
+											return style.TextColor(fg)
+										}),
 									)
+									if s.panel != nil {
+										sendIco.Style(
+											style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+											ui.Animate(&ui.Transition{Colors: true, Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+										)
+									}
 								})
 							}).OnClick(func() {
 								if s.chat.running {

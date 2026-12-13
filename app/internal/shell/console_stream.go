@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -41,13 +42,14 @@ type msgStreamSigs struct {
 type streamAnimState struct {
 	msgSigs map[int]*msgStreamSigs
 
-	busySig    *ui.Signal[int]  // 1s elapsed-timer & tool-label signal (zero 22ms ticker)
-	wbStepsSig *ui.Signal[int]  // reactive signal for Workbench live thinking/tool steps (zero full rebuilds)
-	runningSig *ui.Signal[bool] // reactive running state for orbiting composer ring & border dimming
-	busyStop   chan struct{}
-	busyOn     bool
-	turnStart  time.Time
-	turnSeq    uint64
+	busySig       *ui.Signal[int]  // 1s elapsed-timer & tool-label signal (zero 22ms ticker)
+	wbStepsSig    *ui.Signal[int]  // reactive signal for Workbench live thinking/tool steps (zero full rebuilds)
+	runningSig    *ui.Signal[bool] // reactive running state for orbiting composer ring & border dimming
+	busyStop      chan struct{}
+	busyOn        bool
+	turnStart     time.Time
+	turnGlowStart time.Time // monotonic anchor for 2.5s/rev composer glow ring (survives mid-turn rebuilds)
+	turnSeq       uint64
 
 	// One-shot outgoing user bubble specular shimmer tracking (live windows only).
 	shimmerPending map[int]bool
@@ -208,6 +210,13 @@ func (s *Shell) notifyWbStepsChange() {
 // full-window s.invalidate() rebuilds.
 func (s *Shell) notifyStreamRunStateChange() {
 	st := streamExt(s)
+	if s.chat.running {
+		if st.turnGlowStart.IsZero() {
+			st.turnGlowStart = time.Now()
+		}
+	} else {
+		st.turnGlowStart = time.Time{}
+	}
 	if st.runningSig.Peek() != s.chat.running {
 		st.runningSig.Set(s.chat.running)
 	}
@@ -217,6 +226,27 @@ func (s *Shell) notifyStreamRunStateChange() {
 	} else {
 		s.stopBusyTicker()
 	}
+}
+
+// isFreshStreamTurn reports whether the active turn's glow/stop choreography
+// just started (<= 200ms ago). Mid-turn rebuilds (ToolStart / Token #1) check
+// this to avoid replaying Enter(Opacity(0)) fades on persistent chrome.
+func (s *Shell) isFreshStreamTurn() bool {
+	st := streamExt(s)
+	return st.turnGlowStart.IsZero() || time.Since(st.turnGlowStart) <= 200*time.Millisecond
+}
+
+// streamGlowAngleDeg returns the monotonic clockwise angle [0, 360) for the
+// 2.5s/rev orbiting composer comet anchored to st.turnGlowStart.
+func (st *streamAnimState) streamGlowAngleDeg(now time.Time) float32 {
+	if st.turnGlowStart.IsZero() {
+		return 0
+	}
+	elapsed := now.Sub(st.turnGlowStart).Seconds()
+	if elapsed <= 0 {
+		return 0
+	}
+	return float32(math.Mod(elapsed/2.5, 1.0) * 360.0)
 }
 
 // streamTurnStart returns when the active turn started (zero if idle).
@@ -259,7 +289,7 @@ func (s *Shell) markLatestUserMsgShimmer() {
 }
 
 // consoleRenderUserBubbleShimmer renders Alma's one-shot 20° forward-leaning
-// diagonal specular light sweep (t=200..720ms) clipped inside a newly sent user
+// diagonal specular light sweep (t=70..590ms) clipped inside a newly sent user
 // bubble. Never loops, never replays on history/rebuilds, and emits 0 frames
 // in headless ui.Tester runs (s.panel == nil).
 func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32) {
@@ -271,9 +301,9 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 		return
 	}
 	const (
-		shimmerDelay = 200 * time.Millisecond
-		shimmerTotal = 720 * time.Millisecond
+		shimmerDelay = 70 * time.Millisecond
 		shimmerSweep = 520 * time.Millisecond
+		shimmerTotal = shimmerDelay + shimmerSweep // 590ms
 	)
 	now := time.Now()
 	started, hasStarted := st.shimmerStarted[msgID]
@@ -299,17 +329,17 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 		}
 		opFrames = []ui.Keyframe{
 			{Value: 0},
-			{At: 190 * time.Millisecond, Value: 0},
-			{At: 260 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
-			{At: 640 * time.Millisecond, Value: 1},
+			{At: 60 * time.Millisecond, Value: 0},
+			{At: 120 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
+			{At: 510 * time.Millisecond, Value: 1},
 			{At: shimmerTotal, Value: 0, Ease: ui.EaseIn},
 		}
 	} else if elapsed < shimmerDelay {
 		remDelay := shimmerDelay - elapsed
 		remTotal := shimmerTotal - elapsed
-		fadeInStart := max(0, 190*time.Millisecond-elapsed)
-		fadeInEnd := max(fadeInStart+time.Millisecond, 260*time.Millisecond-elapsed)
-		fadeOutStart := max(fadeInEnd, 640*time.Millisecond-elapsed)
+		fadeInStart := max(0, 60*time.Millisecond-elapsed)
+		fadeInEnd := max(fadeInStart+time.Millisecond, 120*time.Millisecond-elapsed)
+		fadeOutStart := max(fadeInEnd, 510*time.Millisecond-elapsed)
 		xFrames = []ui.Keyframe{
 			{Value: -120},
 			{At: remDelay, Value: -120},
@@ -337,7 +367,7 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 			{Value: x0},
 			{At: rem, Value: 280, Ease: sweepEase},
 		}
-		fadeOutStart := max(0, 640*time.Millisecond-elapsed)
+		fadeOutStart := max(0, 510*time.Millisecond-elapsed)
 		if fadeOutStart > 0 {
 			opFrames = []ui.Keyframe{
 				{Value: 1},
@@ -352,21 +382,26 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 		}
 	}
 
+	accent := s.consoleAccent()
 	var stops []ui.GradientStop
 	if theme.Skin() == theme.SkinDark {
 		stops = []ui.GradientStop{
 			{At: 0.00, Color: style.Transparent},
-			{At: 0.32, Color: theme.PureWhite.Alpha(0.05)},
-			{At: 0.50, Color: theme.PureWhite.Alpha(0.18)},
-			{At: 0.68, Color: theme.PureWhite.Alpha(0.05)},
+			{At: 0.32, Color: theme.PureWhite.Alpha(0.06)},
+			{At: 0.50, Color: theme.PureWhite.Alpha(0.22)},
+			{At: 0.68, Color: theme.PureWhite.Alpha(0.06)},
 			{At: 1.00, Color: style.Transparent},
 		}
 	} else {
+		// Subtle cool-indigo edge + bright 0.84 white specular core reads crisply on
+		// both IM pastel container bubbles and neutral #F0F2F5 Workbench user pills.
 		stops = []ui.GradientStop{
 			{At: 0.00, Color: style.Transparent},
-			{At: 0.28, Color: theme.PureWhite.Alpha(0.18)},
-			{At: 0.50, Color: theme.PureWhite.Alpha(0.76)},
-			{At: 0.72, Color: theme.PureWhite.Alpha(0.18)},
+			{At: 0.24, Color: accent.Primary.Alpha(0.14)},
+			{At: 0.40, Color: theme.PureWhite.Alpha(0.45)},
+			{At: 0.50, Color: theme.PureWhite.Alpha(0.84)},
+			{At: 0.60, Color: theme.PureWhite.Alpha(0.45)},
+			{At: 0.76, Color: accent.Primary.Alpha(0.14)},
 			{At: 1.00, Color: style.Transparent},
 		}
 	}
@@ -409,6 +444,7 @@ func (s *Shell) beginStreamTurn() {
 	} else {
 		st.turnStart = s.turnStart
 	}
+	st.turnGlowStart = time.Now()
 	st.stickToBottom = true
 	st.forceScroll = true
 	if !st.runningSig.Peek() {
@@ -482,6 +518,7 @@ func (s *Shell) notifyStreamTurnDone() {
 		}
 	}
 	st.turnStart = time.Time{}
+	st.turnGlowStart = time.Time{}
 	if st.runningSig.Peek() {
 		st.runningSig.Set(false)
 	}
@@ -773,9 +810,22 @@ func (s *Shell) consoleComposerSheen(radius float32) {
 			}
 		}
 
-		// Single shared 2.5s linear GPU clock drives both halo and crisp comet tip.
-		angle := ui.Loop(2500*time.Millisecond, ui.Linear)
-		fadeIn := ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 220)})
+		// Anchor phase to monotonic st.turnGlowStart so mid-turn ToolStart/Token #1
+		// rebuilds NEVER teleport the comet backward! ui.Loop acts purely as the
+		// 120Hz GPU frame heartbeat.
+		if st.turnGlowStart.IsZero() {
+			st.turnGlowStart = time.Now()
+		}
+		isFresh := time.Since(st.turnGlowStart) <= 200*time.Millisecond
+		clock := ui.Loop(2500*time.Millisecond, ui.Linear)
+		fadeAttr := style.Opacity(1)
+		if isFresh {
+			fadeAttr = style.Of(
+				style.Enter(style.Opacity(0)),
+				style.Opacity(1),
+				ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 220)}),
+			)
+		}
 
 		// Layer A: Soft 5px diffused outer halo that lights up corners like fiber optics.
 		ui.Box().Key("c-comp-sheen-halo").Style(
@@ -783,10 +833,11 @@ func (s *Shell) consoleComposerSheen(radius float32) {
 			style.Top(-2), style.Right(-2), style.Bottom(-2), style.Left(-2),
 			style.Radius(radius+2), style.BorderWidth(3.5), style.BorderColor(style.Transparent),
 			style.Blur(5),
-			style.Enter(style.Opacity(0)), style.Opacity(1), fadeIn,
+			fadeAttr,
 			style.Dynamic(func() style.Attr {
+				_ = clock.Get()
 				return ui.BorderGradient(ui.ConicGradient{
-					Angle: angle.Get() * 360,
+					Angle: st.streamGlowAngleDeg(time.Now()),
 					Oklab: true,
 					Stops: haloStops,
 				})
@@ -798,10 +849,11 @@ func (s *Shell) consoleComposerSheen(radius float32) {
 			style.Position(style.Absolute),
 			style.Top(-0.5), style.Right(-0.5), style.Bottom(-0.5), style.Left(-0.5),
 			style.Radius(radius+0.5), style.BorderWidth(coreW), style.BorderColor(style.Transparent),
-			style.Enter(style.Opacity(0)), style.Opacity(1), fadeIn,
+			fadeAttr,
 			style.Dynamic(func() style.Attr {
+				_ = clock.Get()
 				return ui.BorderGradient(ui.ConicGradient{
-					Angle: angle.Get() * 360,
+					Angle: st.streamGlowAngleDeg(time.Now()),
 					Oklab: true,
 					Stops: coreStops,
 				})

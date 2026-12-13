@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -354,5 +355,121 @@ func TestPanelMotionStreamMarkdownOptsCachingAndHeadlessReveal(t *testing.T) {
 		if opts != e.s.panelStreamMarkdownOpts(13.5) {
 			t.Fatalf("[%s] expected panelStreamMarkdownOpts to reuse cached *markdown.Options per skin+size", skin)
 		}
+	}
+}
+
+type panelTestSuggester struct {
+	blockCh chan struct{}
+}
+
+func (p *panelTestSuggester) SuggestNext(ctx context.Context, _ agent.SuggestContext) (agent.NextSuggestions, error) {
+	select {
+	case <-p.blockCh:
+	case <-ctx.Done():
+		return agent.NextSuggestions{}, ctx.Err()
+	}
+	return agent.NextSuggestions{}, nil
+}
+
+func (p *panelTestSuggester) CompleteDraft(_ context.Context, _ string, _ agent.SuggestContext) (string, error) {
+	return "", nil
+}
+
+func (p *panelTestSuggester) DecideProactive(_ context.Context, _ agent.ProactiveContext) (agent.ProactiveDecision, error) {
+	return agent.ProactiveDecision{}, nil
+}
+
+func TestPanelMotionPostTurnHoldSuppressesStaleFallbackChipsDoubleJump(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := newEnv(t)
+	sug := &panelTestSuggester{blockCh: make(chan struct{})}
+	defer close(sug.blockCh)
+	e.s.suggester = sug
+
+	pt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	settle(pt)
+
+	// Finish a turn while async Layer 1 LLM suggestions are still in flight.
+	e.s.send("列出顶层目录结构", "typed")
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "已完成目录梳理。"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	settle(pt)
+
+	// Immediately after TurnDone: stale Layer 0 fallback chips MUST be suppressed
+	// while async LLM suggestions are in flight (zero double-jump!).
+	if !e.s.panelPendingNextSugs() {
+		t.Fatalf("expected panelPendingNextSugs=true right after TurnDone with active suggester")
+	}
+	if list, _, _, _, open := e.s.panelSugState(); open || len(list) != 0 {
+		t.Fatalf("expected stale fallback chips suppressed while async LLM next steps load, got open=%v len=%d", open, len(list))
+	}
+
+	// Explicit "/" slash trigger MUST still open immediately even during the hold window.
+	e.s.setChatInput("/")
+	if _, _, _, explicit, open := e.s.panelSugState(); !explicit || !open {
+		t.Fatalf("expected explicit / trigger to open during hold window: explicit=%v open=%v", explicit, open)
+	}
+	e.s.setChatInput("")
+
+	// Once async LLM next steps arrive, they reveal smoothly in one single mount!
+	e.s.sug.nextItems = []agent.NextStep{
+		{Prompt: "查看 main.go 启动流程"},
+		{Prompt: "补充单元测试"},
+	}
+	e.s.invalidate()
+	settle(pt)
+
+	if e.s.panelPendingNextSugs() {
+		t.Fatalf("expected panelPendingNextSugs=false once LLM nextItems arrived")
+	}
+	if list, _, _, _, open := e.s.panelSugState(); !open || len(list) < 2 {
+		t.Fatalf("expected LLM follow-up chips open, got open=%v len=%d", open, len(list))
+	}
+	joined := strings.Join(pt.Texts(), " | ")
+	if !strings.Contains(joined, "查看 main.go 启动流程") || !strings.Contains(joined, "补充单元测试") {
+		t.Fatalf("expected LLM follow-up chips rendered in PanelView, got: %s", joined)
+	}
+
+	// If no LLM items arrived and the hold window expires, fallback chips release cleanly once.
+	e.s.sug.nextItems = nil
+	e.s.ps.turnDoneAt = time.Now().Add(-(panelNextSugsHoldWindow + 50*time.Millisecond))
+	if e.s.panelPendingNextSugs() {
+		t.Fatalf("expected panelPendingNextSugs=false after hold window expires")
+	}
+	if pt.Timers() != 0 || pt.FrameRequested() {
+		t.Fatalf("expected 0 timers and 0 idle frames in headless mode: timers=%d frameReq=%v", pt.Timers(), pt.FrameRequested())
+	}
+}
+
+func TestPanelMotionMultilineComposerAndHoverTraceLink(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := newEnv(t)
+	e.s.settings.update(func(x *Settings) { x.DeveloperMode = true })
+	e.s.send("帮我检查一下项目结构", "typed")
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "项目分为 app/ 与 docs/ 两部分。"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	multiline := "请帮我运行一次 ls 命令查看 /Users/lu/Documents/data/local/agent-lite 目录，\n并按以下两点回答：\n1. 列出顶层主要目录\n2. 用两句话概括项目结构"
+	e.s.setChatInput(multiline)
+
+	pt := ui.NewTester(e.s.PanelView, panelW, panelH)
+	settle(pt)
+
+	if !pt.HasText("Open trace for this turn") {
+		t.Fatalf("expected hover-revealed trace micro-button accessible in DeveloperMode: %q", pt.Texts())
+	}
+	if err := pt.Click("Open trace for this turn"); err != nil {
+		t.Fatalf("click trace micro-button: %v", err)
+	}
+	settle(pt)
+	if e.s.frags.byID("builtin:trace") == nil {
+		t.Fatalf("expected trace card opened after clicking trace micro-button")
+	}
+	if pt.Timers() != 0 || pt.FrameRequested() {
+		t.Fatalf("expected clean headless settle with multiline composer: timers=%d frameReq=%v", pt.Timers(), pt.FrameRequested())
 	}
 }

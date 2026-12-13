@@ -42,6 +42,8 @@ type panelScrollState struct {
 	forceScroll     bool
 }
 
+const panelNextSugsHoldWindow = 1500 * time.Millisecond
+
 type panelState struct {
 	md           markdown.Options
 	streamMdOpts *markdown.Options
@@ -51,6 +53,8 @@ type panelState struct {
 	scroll       *panelScrollState
 	stepOpenSigs map[int]*ui.Signal[bool]
 	stepToggled  map[int]bool
+	turnDoneAt   time.Time
+	turnDoneGen  uint64
 }
 
 func (s *Shell) panelScroll() *panelScrollState {
@@ -70,6 +74,8 @@ func (s *Shell) markPanelUserSend() {
 	ps := s.panelScroll()
 	ps.stickToBottom = true
 	ps.forceScroll = true
+	s.ps.turnDoneAt = time.Time{}
+	s.ps.turnDoneGen++
 }
 
 func (s *Shell) panelEnsureStepOpenSig(msgID int, initial bool) *ui.Signal[bool] {
@@ -96,10 +102,48 @@ func (s *Shell) panelEnsureStepOpenSig(msgID int, initial bool) *ui.Signal[bool]
 	return sig
 }
 
+// panelPendingNextSugs reports whether async Layer 1 LLM follow-up suggestions
+// are still in flight for the just-finished turn. Suppressing generic Layer 0
+// fallback chips during this brief hold window eliminates the post-TurnDone
+// stale-chips -> LLM-chips double-jump in Mode 1 Panel.
+func (s *Shell) panelPendingNextSugs() bool {
+	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() || len(s.chat.msgs) == 0 {
+		return false
+	}
+	if len(s.sug.nextItems) > 0 || s.ps.turnDoneAt.IsZero() {
+		return false
+	}
+	return time.Since(s.ps.turnDoneAt) < panelNextSugsHoldWindow
+}
+
 // panelOnTurnDone collapses completed expandable step groups in Mode 1 Panel
 // with Alma's calm 380ms post-TurnDone breathing pause on live windows (and
-// immediately with 0 timers in headless ui.Tester runs).
+// immediately with 0 timers in headless ui.Tester runs), and arms the brief
+// fallback-chip hold window while async LLM follow-up suggestions load.
 func (s *Shell) panelOnTurnDone(turnID int) {
+	s.ps.turnDoneGen++
+	gen := s.ps.turnDoneGen
+	if s.suggester != nil && s.settings.get().smartSuggestEnabled() && !s.needsSetup() && len(s.chat.msgs) > 0 {
+		s.ps.turnDoneAt = time.Now()
+		if s.panel != nil {
+			// Fallback wake: if async SuggestNext fails or exceeds the hold window
+			// without returning LLM items, reveal fallback chips cleanly once.
+			time.AfterFunc(panelNextSugsHoldWindow+40*time.Millisecond, func() {
+				if s.quitting {
+					return
+				}
+				s.onMain(func() {
+					if s.ps.turnDoneGen != gen || s.chat.running || len(s.sug.nextItems) > 0 {
+						return
+					}
+					s.invalidate()
+				})
+			})
+		}
+	} else {
+		s.ps.turnDoneAt = time.Time{}
+	}
+
 	var targets []*message
 	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
 		m := s.chat.msgs[i]
@@ -148,6 +192,9 @@ func (s *Shell) panelSugState() (list []suggestion, ghost string, typing, explic
 	explicitTrigger = strings.HasPrefix(trimmedIn, "/") || strings.Contains(s.chat.input, "@")
 	if !explicitTrigger && len(s.chat.msgs) > 0 && len(list) > 3 {
 		list = list[:3]
+	}
+	if !explicitTrigger && !typing && len(s.chat.msgs) > 0 && s.panelPendingNextSugs() {
+		return nil, ghost, typing, explicitTrigger, false
 	}
 	open = !s.chat.sugClosed && !s.chat.running && !s.needsSetup() && s.chat.status != "offline" && len(list) > 0 && (!typing || explicitTrigger)
 	return list, ghost, typing, explicitTrigger, open
@@ -729,15 +776,63 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 						s.panelRenderMessageItem(idx, m)
 					}
 					// Inline next-step bubbles subscribe to inSig locally so typing
-					// never rebuilds the ScrollView or interrupts markdown.Stream.
-					ui.Dynamic(func() {
+					// never rebuilds the ScrollView or interrupts markdown.Stream,
+					// and animate in smoothly (Spring 300ms Bounce 0 + 220ms EaseOut
+					// opacity) once per generation instead of snapping in 1 frame.
+					nextStepsShow := ui.NewMemo(func() bool {
 						_ = s.revSig().Get()
-						_ = s.themeSig().Get()
 						_ = inSig.Get()
 						list, _, typing, _, open := s.panelSugState()
-						if open && !typing && len(list) > 0 {
-							s.nextStepBubbles(list, false)
+						return open && !typing && len(list) > 0
+					})
+					ui.Show(nextStepsShow, func() {
+						seenKey := fmt.Sprintf("p:nsb-tray:%d:%d", s.chipsRound, s.sug.nextGen)
+						firstShow := !s.seen[seenKey]
+						if s.seen == nil {
+							s.seen = map[string]bool{}
 						}
+						s.seen[seenKey] = true
+
+						outerSt := style.Of(
+							style.Width(style.Fill),
+							style.NoShrink(true),
+							ui.Animate(&ui.Transition{
+								Animation: ui.Animation{
+									Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0},
+								},
+							}),
+							style.Exit(style.Collapse(true)),
+						)
+						innerSt := style.Of(
+							style.Width(style.Fill),
+							style.NoShrink(true),
+							style.Exit(style.Opacity(0)),
+							ui.Animate(&ui.Transition{
+								Opacity:      true,
+								Pose:         true,
+								Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut},
+								ExitDuration: 150 * time.Millisecond,
+								ExitEase:     ui.EaseOut,
+							}),
+						)
+						if firstShow {
+							outerSt = style.Of(outerSt, style.Enter(style.Collapse(true)))
+							innerSt = style.Of(innerSt, style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 6})))
+						}
+
+						ui.Column().Key(fmt.Sprintf("p-nsb-outer-%d-%d", s.chipsRound, s.sug.nextGen)).Style(outerSt).Children(func() {
+							ui.Column().Key(fmt.Sprintf("p-nsb-inner-%d-%d", s.chipsRound, s.sug.nextGen)).Style(innerSt).Children(func() {
+								ui.Dynamic(func() {
+									_ = s.revSig().Get()
+									_ = s.themeSig().Get()
+									_ = inSig.Get()
+									list, _, typing, _, open := s.panelSugState()
+									if open && !typing && len(list) > 0 {
+										s.nextStepBubbles(list, false)
+									}
+								})
+							})
+						})
 					})
 				})
 			})
@@ -855,7 +950,7 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 	case m.role == roleNotice:
 		from = posePopIn
 	}
-	w := ui.Column().Key(m.id).Style(wSt)
+	w := ui.Column().Key(m.id).Group().Style(wSt)
 	s.enter(w, "p:msg:"+fmt.Sprint(m.id), from, style.Transform{}, a)
 	w.Children(func() {
 		if m.role == roleAgent {
@@ -863,20 +958,28 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 				ui.Box().Key("awhisper").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(2, 6), style.Opacity(0.68)).Children(func() {
 					ui.Text(oneLine(m.text, 120)).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
+				if t := s.traceEndingAt(idx); t != nil {
+					s.traceLink(t)
+				}
 			} else {
-				ui.Box().Key("abub").Style(
-					style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14),
-					style.Radius(18, 18, 18, 6),
-					style.Background(theme.SurfaceLow),
-				).Children(func() {
-					s.agentText(m, 13.5)
+				ui.Row().Style(style.Gap(4), style.Align(style.End), style.AlignSelf(style.Start)).Children(func() {
+					ui.Box().Key("abub").Style(
+						style.MaxWidth(344), style.Padding(10, 14),
+						style.Radius(18, 18, 18, 6),
+						style.Background(theme.SurfaceLow),
+					).Children(func() {
+						s.agentText(m, 13.5)
+					})
+					if t := s.traceEndingAt(idx); t != nil {
+						s.traceLink(t)
+					}
 				})
 			}
 		} else {
 			s.message(m)
-		}
-		if t := s.traceEndingAt(idx); t != nil {
-			s.traceLink(t)
+			if t := s.traceEndingAt(idx); t != nil {
+				s.traceLink(t)
+			}
 		}
 	})
 }
@@ -973,22 +1076,23 @@ func (s *Shell) traceEndingAt(i int) *traceTurn {
 	return s.turnByID(m.turn)
 }
 
-// traceLink is a quiet 4-dot icon micro-button under a turn (no "12 steps · 7s"
-// technical text in the chat stream); clicking opens the full Trace inspector.
+// traceLink is a hover-revealed micro-button beside a completed turn (invisible
+// at rest so completed bubbles stay clean with zero orphaned brand marks);
+// clicking opens the full Trace inspector in DeveloperMode.
 func (s *Shell) traceLink(t *traceTurn) {
-	c := ui.Current()
 	if !s.settings.get().DeveloperMode {
 		return
 	}
 	ui.Box().Key("tl").Style(
-		style.Width(24), style.Height(24),
-		style.AlignSelf(style.Start), style.Margin(4, 0, 0, 2), style.Radius(12),
-		style.Cursor(style.CursorPointer), style.Opacity(0.55),
+		style.Width(22), style.Height(22),
+		style.AlignSelf(style.End), style.Margin(0, 0, 2, 0), style.Radius(11),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+		style.Opacity(0),
+		style.GroupHover(style.Opacity(0.7)),
 		style.Hover(style.Background(theme.Paper2), style.Opacity(1)),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 150)}),
 	).Label("Open trace for this turn").Tooltip("View trace").Role(ui.RoleButton).Children(func() {
-		ui.Box().Style(style.Margin(style.AutoMargin)).Children(func() {
-			theme.Mark(5, false, c.Now())
-		})
+		ui.Icon(iconPulse).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 	}).OnClick(func() {
 		s.openTrace(t.id)
 	})
@@ -1574,7 +1678,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 		ui.Box().Key("p-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
 			row := ui.Row().Key("inputrow").Style(
 				style.Width(style.Fill),
-				style.Gap(8), style.Align(style.End), style.Padding(5, 5, 5, 10), style.Radius(28),
+				style.Gap(8), style.Align(style.End), style.Padding(7, 6, 7, 10), style.Radius(24),
 				style.Dynamic(func() style.Attr {
 					_ = s.revSig().Get()
 					_ = s.streamBusySig().Get()
@@ -1660,7 +1764,10 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						s.triggerAppShot()
 					})
 				})
-				ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				ui.Box().Key("inwrap").Style(
+					style.Grow(1), style.MinWidth(0), style.Margin(2, 0),
+					style.Radius(12), style.Overflow(style.Clip),
+				).Children(func() {
 					ui.Dynamic(func() {
 						_ = s.revSig().Get()
 						draft := inSig.Get()
@@ -1671,7 +1778,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 							ghostOver(draft, ghost, 13, 6)
 						}
 					})
-					ta := ui.TextArea(inSig).Lines(1, 4).Placeholder(func() string {
+					ta := ui.TextArea(inSig).Lines(1, 6).Placeholder(func() string {
 						_ = s.revSig().Get()
 						draft := inSig.Get()
 						focused := focusSig.Get()
@@ -1752,7 +1859,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 							_ = s.themeSig().Get()
 							return style.PlaceholderColor(theme.Ink3)
 						}),
-						style.Padding(8, 6), style.MinHeight(36), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Width(style.Fill),
+						style.FontSize(13.5), style.LineHeight(1.45), style.Padding(8, 6), style.MinHeight(36), style.Background(style.Transparent), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Width(style.Fill),
 					).Label(s.tr("输入消息", "Message"))
 					ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
 						if s.focusInput && !s.panelClosing {
@@ -1871,7 +1978,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					})
 				})
 			})
-			s.consoleComposerSheen(28)
+			s.consoleComposerSheen(24)
 		})
 	})
 }

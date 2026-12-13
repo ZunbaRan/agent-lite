@@ -103,11 +103,20 @@ func TestWorkbenchWorklogAutoCollapseAndZeroRebuildToggle(t *testing.T) {
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	settle(ct)
 	afterDone := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(afterDone, "执行用时") || !strings.Contains(afterDone, "2 步") || !strings.Contains(afterDone, "所有单元测试已通过") {
-		t.Fatalf("expected collapsed summary header and final answer after TurnDone, got: %s", afterDone)
+	for _, want := range []string{"执行用时", "2 步", "所有单元测试已通过", "待确认 · 轮次 #1"} {
+		if !strings.Contains(afterDone, want) {
+			t.Fatalf("expected collapsed summary header, final answer, and smooth footer (%q) after TurnDone, got: %s", want, afterDone)
+		}
 	}
 	if strings.Contains(afterDone, "go test ./internal/shell") {
 		t.Fatalf("expected step list collapsed immediately after TurnDone, got: %s", afterDone)
+	}
+	// Headless safety: worklog rebound signal must remain 0 (no timers spawned when s.panel == nil).
+	e.s.wbTriggerWorklogRebound(2)
+	for wlID, rSig := range wbExt(e.s).wlReboundY {
+		if rSig != nil && rSig.Peek() != 0 {
+			t.Fatalf("headless rebound signal for wlID=%d must stay 0, got %v", wlID, rSig.Peek())
+		}
 	}
 
 	// Clicking summary header expands worklog with 0 full-window revSig rebuilds!
@@ -179,6 +188,20 @@ func TestWorkbenchBubbleShimmerComposerRingAndSendStopMorphHeadless(t *testing.T
 			// Headless safety: zero background busy ticker goroutine when s.panel == nil.
 			if streamExt(e.s).busyOn {
 				t.Fatalf("headless run must NOT spawn busy ticker goroutine")
+			}
+
+			// Mid-turn busySig ticks and draft edits while running MUST NOT trigger full rebuilds
+			// or break the Stop primary button (P0 #1 anti-flicker guard).
+			revRunning := e.s.revSig().Peek()
+			e.s.streamBusySig().Set(e.s.streamBusySig().Peek() + 1)
+			e.s.strSig("console:input", &e.s.console.inputDraft).Set("追加一条排队消息")
+			settle(ct)
+			if got := e.s.revSig().Peek(); got != revRunning {
+				t.Fatalf("mid-turn busySig/draft update triggered full rebuild (%s): rev %d -> %d", skin, revRunning, got)
+			}
+			joined = strings.Join(ct.Texts(), " | ")
+			if !strings.Contains(joined, "停止") || !strings.Contains(joined, "排队") {
+				t.Fatalf("expected Stop + Queue buttons stable mid-turn (%s), got: %s", skin, joined)
 			}
 
 			// Click Stop -> instant non-blocking abort and morph back to Send ("发送").

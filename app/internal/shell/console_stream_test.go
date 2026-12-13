@@ -627,3 +627,55 @@ func TestConsoleStreamUserShimmerComposerSheenAndSharedWbHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleStreamMonotonicGlowAngleSurvivesMidTurnRebuilds(t *testing.T) {
+	e := seedConsoleChatEnv(t)
+	st := streamExt(e.s)
+
+	// Before turn begins, glow anchor is zero -> 0 degrees.
+	if deg := st.streamGlowAngleDeg(time.Now()); deg != 0 {
+		t.Fatalf("expected 0 deg when idle, got %v", deg)
+	}
+
+	// Start turn: anchor is set and isFreshStreamTurn() is true.
+	e.s.chat.running = true
+	e.s.beginStreamTurn()
+	if st.turnGlowStart.IsZero() {
+		t.Fatalf("expected turnGlowStart set on beginStreamTurn")
+	}
+	if !e.s.isFreshStreamTurn() {
+		t.Fatalf("expected isFreshStreamTurn=true immediately after beginStreamTurn")
+	}
+
+	// Simulate mid-turn elapsed time (625ms = quarter revolution = 90 deg, 1250ms = 180 deg).
+	base := time.Now().Add(-625 * time.Millisecond)
+	st.turnGlowStart = base
+	if e.s.isFreshStreamTurn() {
+		t.Fatalf("expected isFreshStreamTurn=false after >200ms (prevents mid-turn opacity blink)")
+	}
+	d1 := st.streamGlowAngleDeg(base.Add(625 * time.Millisecond))
+	d2 := st.streamGlowAngleDeg(base.Add(1250 * time.Millisecond))
+	d3 := st.streamGlowAngleDeg(base.Add(2500 * time.Millisecond))
+	if d1 < 89.5 || d1 > 90.5 {
+		t.Fatalf("expected ~90 deg at 625ms, got %v", d1)
+	}
+	if d2 < 179.5 || d2 > 180.5 {
+		t.Fatalf("expected ~180 deg at 1250ms, got %v", d2)
+	}
+	if d3 > 0.5 {
+		t.Fatalf("expected wrap to ~0 deg at 2500ms, got %v", d3)
+	}
+
+	// Mid-turn notifyStreamRunStateChange MUST NOT reset turnGlowStart!
+	e.s.notifyStreamRunStateChange()
+	if !st.turnGlowStart.Equal(base) {
+		t.Fatalf("mid-turn notifyStreamRunStateChange must preserve turnGlowStart")
+	}
+
+	// TurnDone clears turnGlowStart cleanly.
+	e.s.chat.running = false
+	e.s.notifyStreamTurnDone()
+	if !st.turnGlowStart.IsZero() {
+		t.Fatalf("expected turnGlowStart cleared on notifyStreamTurnDone")
+	}
+}

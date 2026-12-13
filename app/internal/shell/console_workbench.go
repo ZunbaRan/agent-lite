@@ -129,10 +129,12 @@ type wbExtState struct {
 	wbWantFocus       bool
 
 	// 1b. Alma-style reactive worklog & step collapse/expand signals
-	wlOpenSigs    map[int]*ui.Signal[bool]
-	wlOpenMsgPtrs map[int]*message
-	wlUserToggled map[int]bool
-	stepOpenSigs  map[string]*ui.Signal[bool]
+	wlOpenSigs     map[int]*ui.Signal[bool]
+	wlOpenMsgPtrs  map[int]*message
+	wlUserToggled  map[int]bool
+	wlReboundY     map[int]*ui.Signal[float32]
+	stepOpenSigs   map[string]*ui.Signal[bool]
+	lastTurnDoneAt time.Time
 
 	// 2. 2-Column Model / Mode / Thinking / Speed popover
 	modelPopOpen bool
@@ -198,6 +200,7 @@ func wbExt(s *Shell) *wbExtState {
 		wlOpenSigs:    map[int]*ui.Signal[bool]{},
 		wlOpenMsgPtrs: map[int]*message{},
 		wlUserToggled: map[int]bool{},
+		wlReboundY:    map[int]*ui.Signal[float32]{},
 		stepOpenSigs:  map[string]*ui.Signal[bool]{},
 		settledSet:    map[int]bool{},
 		settledVal:    map[int]bool{},
@@ -1179,14 +1182,56 @@ func (s *Shell) wbOnLiveStep(stepMsgID int) {
 	}
 }
 
+// wbEnsureWorklogReboundSig returns the per-worklog TranslateY spring settle
+// signal used to deliver a subtle cushioned 3px landing rebound on collapse.
+func (s *Shell) wbEnsureWorklogReboundSig(wlID int) *ui.Signal[float32] {
+	ext := wbExt(s)
+	if ext.wlReboundY == nil {
+		ext.wlReboundY = map[int]*ui.Signal[float32]{}
+	}
+	if sig, ok := ext.wlReboundY[wlID]; ok && sig != nil {
+		return sig
+	}
+	sig := ui.NewSignal[float32](0)
+	ext.wlReboundY[wlID] = sig
+	return sig
+}
+
+// wbTriggerWorklogRebound applies a subtle tactile 3px TranslateY spring settle
+// (Spring{440ms, Bounce: 0.28}) as the collapsed worklog lands on live desktop
+// windows. Completely skipped (0 timers) in headless tests (s.panel == nil).
+func (s *Shell) wbTriggerWorklogRebound(wlID int) {
+	if s.panel == nil || wlID <= 0 {
+		return
+	}
+	sig := s.wbEnsureWorklogReboundSig(wlID)
+	time.AfterFunc(180*time.Millisecond, func() {
+		if s.quitting {
+			return
+		}
+		s.onMainNoInv(func() {
+			sig.Set(-3.0)
+			time.AfterFunc(45*time.Millisecond, func() {
+				if s.quitting {
+					return
+				}
+				s.onMainNoInv(func() {
+					sig.Set(0)
+				})
+			})
+		})
+	})
+}
+
 // wbOnTurnDone triggers Alma's post-TurnDone smooth auto-collapse on the
 // completed turn's worklog. On headless tests (s.panel == nil) it collapses
-// synchronously with zero timers; on live desktop windows it lets the TurnDone
-// settle frame mount and then flips openSig via onMainNoInv so MyGo runs the
-// full 260ms style.Collapse(true) + 100ms inner opacity exit at 120Hz.
+// synchronously with zero timers; on live desktop windows it holds a calm
+// 380ms breathing beat and then flips openSig via onMainNoInv so MyGo runs the
+// full cushioned spring collapse + fast 130ms inner fade + 3px landing rebound.
 func (s *Shell) wbOnTurnDone(turnID int) {
 	s.ensureConsoleState()
 	ext := wbExt(s)
+	ext.lastTurnDoneAt = time.Now()
 	startIdx := 0
 	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
 		if m := s.chat.msgs[i]; m != nil && m.role == roleUser {
@@ -1249,6 +1294,7 @@ func (s *Shell) wbOnTurnDone(turnID int) {
 			s.onMainNoInv(func() {
 				if !wbExt(s).wlUserToggled[wlID] && sig.Peek() {
 					sig.Set(false)
+					s.wbTriggerWorklogRebound(wlID)
 				}
 			})
 		})
@@ -1496,6 +1542,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					ext.wlOpenSigs = map[int]*ui.Signal[bool]{}
 					ext.wlOpenMsgPtrs = map[int]*message{}
 					ext.wlUserToggled = map[int]bool{}
+					ext.wlReboundY = map[int]*ui.Signal[float32]{}
 					ext.stepOpenSigs = map[string]*ui.Signal[bool]{}
 					sessSwitched = true
 				}
@@ -2237,7 +2284,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 	lastUserMsgID := 0
 	lastUserPrompt := ""
 
-	flushSteps := func(fallbackID int, fallbackAnchor *message, turnID int, msgElapsed time.Duration, live bool) {
+	flushSteps := func(fallbackID int, fallbackAnchor *message, turnID int, msgElapsed time.Duration, live bool) int {
 		tID := turnID
 		if tID == 0 {
 			tID = pendingTurnID
@@ -2270,23 +2317,41 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 		}
 		initialSteps := readSteps()
 		if len(initialSteps) == 0 {
-			return
+			return 0
 		}
 		defaultOpen := !s.console.wbWorklogFolded[wlID]
 		if live && !ext.wlUserToggled[wlID] && !s.console.wbWorklogFolded[wlID] {
 			defaultOpen = true
 		}
 		openSig := s.wbEnsureWorklogOpenSig(wlID, anchor, defaultOpen)
+		reboundSig := s.wbEnsureWorklogReboundSig(wlID)
 		busySig := s.streamBusySig()
 		stepsSig := s.wbStepsSig()
 
 		ui.Column().Key(fmt.Sprintf("wb-wl-%d", wlID)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 			// Quiet clickable worklog header: live elapsed + step count, rotating chevron,
-			// ZERO full-window s.invalidate() on toggle!
-			ui.Row().Key(fmt.Sprintf("wb-wlt-%d", wlID)).Style(
+			// subtle tactile rebound settle on collapse, ZERO full-window s.invalidate()!
+			trigRow := ui.Row().Key(fmt.Sprintf("wb-wlt-%d", wlID)).Style(
 				style.Gap(5), style.Align(style.Center), style.Padding(2, 2),
 				style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(s.tr("折叠或展开执行步骤", "Toggle work log")).Children(func() {
+			)
+			if s.panel != nil {
+				trigRow.Style(
+					style.Dynamic(func() style.Attr {
+						return style.Pose(style.Transform{Y: reboundSig.Get() * 0.55})
+					}),
+					ui.Animate(&ui.Transition{
+						Pose: true,
+						Animation: ui.Animation{
+							Spring: ui.SpringOptions{
+								Duration: 440 * time.Millisecond,
+								Bounce:   0.28,
+							},
+						},
+					}),
+				)
+			}
+			trigRow.Role(ui.RoleButton).Label(s.tr("折叠或展开执行步骤", "Toggle work log")).Children(func() {
 				if live {
 					theme.Mark(4, s.panel != nil, ui.Current().Now())
 				}
@@ -2335,6 +2400,9 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				ext.wlUserToggled[wlID] = true
 				s.console.wbWorklogFolded[wlID] = !next
 				openSig.Set(next)
+				if !next {
+					s.wbTriggerWorklogRebound(wlID)
+				}
 			})
 
 			renderStepsBody := func() {
@@ -2538,10 +2606,10 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			}
 
 			// Cushioned elastic spring collapse choreography:
-			// Outer folds height via true spring physics (540ms, Bounce 0.20 — zero
-			// ExitDuration/ExitEase override so exit uses the real cushioned spring
-			// with subtle rebound settle!), while inner gently fades & tucks upward
-			// (240ms EaseInOut) in harmony instead of snapping away abruptly.
+			// Inner exits fast (130ms curveOut) so step rows dissolve to <15% opacity
+			// BEFORE the shrinking clip edge touches them (eliminating mid-glyph slicing),
+			// while outer folds height via smooth spring physics (480ms, Bounce 0.14) and
+			// triggers a tactile 3px TranslateY spring rebound settle on landing.
 			ui.Show(openSig, func() {
 				outer := ui.Column().Key(fmt.Sprintf("wb-wl-outer-%d", wlID)).Style(
 					style.Width(style.Fill),
@@ -2549,8 +2617,8 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 					ui.Animate(&ui.Transition{
 						Animation: ui.Animation{
 							Spring: ui.SpringOptions{
-								Duration: 540 * time.Millisecond,
-								Bounce:   0.20,
+								Duration: 480 * time.Millisecond,
+								Bounce:   0.14,
 							},
 						},
 					}),
@@ -2564,9 +2632,9 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						ui.Animate(&ui.Transition{
 							Opacity:      true,
 							Pose:         true,
-							Animation:    ui.Animation{Duration: 280 * time.Millisecond, Ease: curveOut},
-							ExitDuration: 240 * time.Millisecond,
-							ExitEase:     ui.EaseInOut,
+							Animation:    ui.Animation{Duration: 240 * time.Millisecond, Ease: curveOut},
+							ExitDuration: 130 * time.Millisecond,
+							ExitEase:     curveOut,
 						}),
 						style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: -6})),
 						style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -6})),
@@ -2584,6 +2652,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				})
 			})
 		})
+		return wlID
 	}
 
 	quietIcon := func(key, ariaLbl string, ico *ui.SVG, fn func()) {
@@ -2668,170 +2737,213 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				hasStreamingAgent = true
 			}
 
-			// Group Worklog + 120Hz Native Streaming Markdown + Quiet Icon Footer
+			// Group Worklog + 120Hz Native Streaming Markdown + Smooth Post-TurnDone Footer
 			ui.Column().Key(fmt.Sprintf("wba-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-				flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, streaming)
+				wlID := flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, streaming)
 
 				// Native 120Hz markdown.Stream while streaming, crisp markdown.View when settled.
-				s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
-
-				if streaming {
-					busySig := s.streamBusySig()
-					ui.Row().Key(fmt.Sprintf("wba-stream-%d", aMsg.id)).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						theme.Mark(4, s.panel != nil, ui.Current().Now())
-						lblEl := ui.Text(func() string {
-							_ = busySig.Get()
-							liveElapsed := s.wbTurnDurationStr(aMsg.turn, aMsg.elapsed, nil)
-							return fmt.Sprintf(s.tr("正在流式生成 · %s", "Streaming · %s"), liveElapsed)
-						}).Style(
-							style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
-						)
-						if s.panel != nil {
-							shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
-							lblEl.Style(ui.LiveOpacity(func() float32 {
-								return 0.55 + 0.45*shimmer.Get()
-							}))
-						}
-					})
-					return
+				// Receives the subtle 3px TranslateY cushioned rebound when its worklog folds above.
+				bodyWrap := ui.Column().Key(fmt.Sprintf("wba-body-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10))
+				if wlID > 0 && s.panel != nil {
+					reboundSig := s.wbEnsureWorklogReboundSig(wlID)
+					bodyWrap.Style(
+						style.Dynamic(func() style.Attr {
+							return style.Pose(style.Transform{Y: reboundSig.Get()})
+						}),
+						ui.Animate(&ui.Transition{
+							Pose: true,
+							Animation: ui.Animation{
+								Spring: ui.SpringOptions{
+									Duration: 440 * time.Millisecond,
+									Bounce:   0.28,
+								},
+							},
+						}),
+					)
 				}
+				bodyWrap.Children(func() {
+					s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
 
-				// AI turn footer: Copy / GitFork / SideTask / Reply icons + optional Hooks badge
-				ui.Row().Key(fmt.Sprintf("wba-foot-%d", aMsg.id)).Style(
-					style.Gap(4), style.Align(style.Center),
-					style.Opacity(0.65), style.Hover(style.Opacity(1)),
-				).Children(func() {
-					quietIcon(fmt.Sprintf("wba-copy-%d", aMsg.id), fmt.Sprintf(s.tr("复制轮次 #%d 回复", "Copy turn #%d reply"), curTurn), iconCopy, func() {
-						s.copyText(aMsg.text)
-						s.wbNotify(s.tr("已复制回复", "Copied reply"))
-						s.invalidate()
-					})
-					quietIcon(fmt.Sprintf("wba-fork-%d", aMsg.id), fmt.Sprintf(s.tr("从轮次 #%d 分叉工作台", "Fork workbench at turn #%d"), curTurn), lucide.GitFork(), func() {
-						s.wbForkAtMessage(aMsg.id)
-					})
-					quietIcon(fmt.Sprintf("wba-stask-%d", aMsg.id), fmt.Sprintf(s.tr("在侧边子会话追查轮次 #%d", "Open Side Task for turn #%d"), curTurn), lucide.Columns2(), func() {
-						if _, err := s.StartSideTaskFromEntry(s.sess.activeID, fmt.Sprintf(s.tr("轮次 #%d 支线", "Turn #%d Side Task"), curTurn), aMsg.entryID); err != nil {
-							s.wbNotify(err.Error())
-						}
-					})
-					quietIcon(fmt.Sprintf("wba-reply-%d", aMsg.id), fmt.Sprintf(s.tr("追问轮次 #%d", "Reply to turn #%d"), curTurn), lucide.Reply(), func() {
-						ext.focusedTurnIdx = curTurn
-						if strings.TrimSpace(s.console.inputDraft) == "" {
-							prefix := fmt.Sprintf(s.tr("针对轮次 #%d 追问：", "Follow-up on turn #%d: "), curTurn)
-							s.setConsoleDraft(prefix)
-						}
-						s.wbNotify(fmt.Sprintf(s.tr("已聚焦轮次 #%d", "Focused turn #%d"), curTurn))
-						s.invalidate()
-					})
-					if len(aMsg.hooks) > 0 {
-						var tipParts []string
-						for _, hk := range aMsg.hooks {
-							name := strings.TrimSpace(hk.Name)
-							if name == "" {
-								name = hk.Event
+					if streaming {
+						busySig := s.streamBusySig()
+						ui.Row().Key(fmt.Sprintf("wba-stream-%d", aMsg.id)).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							theme.Mark(4, s.panel != nil, ui.Current().Now())
+							lblEl := ui.Text(func() string {
+								_ = busySig.Get()
+								liveElapsed := s.wbTurnDurationStr(aMsg.turn, aMsg.elapsed, nil)
+								return fmt.Sprintf(s.tr("正在流式生成 · %s", "Streaming · %s"), liveElapsed)
+							}).Style(
+								style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
+							)
+							if s.panel != nil {
+								shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
+								lblEl.Style(ui.LiveOpacity(func() float32 {
+									return 0.55 + 0.45*shimmer.Get()
+								}))
 							}
-							tipParts = append(tipParts, fmt.Sprintf("%s · %s (%dms)", hk.Event, name, hk.DurationMs))
-						}
-						hookLbl := fmt.Sprintf("⚓ Hooks (%d)", len(aMsg.hooks))
-						ui.Box().Key(fmt.Sprintf("wba-hooks-%d", aMsg.id)).Style(
-							style.Padding(2, 8), style.Radius(999), style.Background(theme.SurfaceLow),
-							style.Margin(0, 0, 0, 4), style.NoShrink(true),
-						).Tooltip(strings.Join(tipParts, "\n")).Children(func() {
-							ui.Text(hookLbl).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 						})
-					}
-				})
-
-				// Last AI turn Settled bar: defaults to UNCONFIRMED until user explicitly confirms!
-				if aMsg.id == lastAgentMsgID {
-					settled := false
-					if ext.settledSet[aMsg.id] {
-						settled = ext.settledVal[aMsg.id]
-					}
-					add, del := s.workbenchDiffTotals()
-					hasDiff := len(s.console.wbDiffCache) > 0 || add > 0 || del > 0
-					statusLbl := fmt.Sprintf(s.tr("待确认 · 轮次 #%d", "Unconfirmed · Turn #%d"), curTurn)
-					toggleLbl := s.tr("标记已确认", "Mark settled")
-					statusCol := theme.Ink3
-					statusIcon := lucide.Circle()
-					if settled {
-						statusLbl = fmt.Sprintf(s.tr("已确认 · 轮次 #%d", "Settled · Turn #%d"), curTurn)
-						toggleLbl = s.tr("取消确认", "Mark unsettled")
-						statusCol = theme.OkFg
-						statusIcon = lucide.CircleCheck()
+						return
 					}
 
-					settledRow := ui.Row().Key(fmt.Sprintf("wb-settled-bar-%d", aMsg.id)).Style(
-						style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(8), style.Align(style.Center),
-						style.Wrap(true),
+					// Smooth post-TurnDone completion chrome (4-icon action bar + Settled bar):
+					// expands height smoothly (Spring{320ms, Bounce: 0.08}) while fading in
+					// (220ms EaseOut, Y: 8->0) so TurnDone settles calmly instead of a 1-frame 55px jump.
+					completeOuter := ui.Column().Key(fmt.Sprintf("wba-complete-%d", aMsg.id)).Style(
+						style.Width(style.Fill), style.NoShrink(true),
 					)
 					if s.panel != nil {
-						settledRow.Style(
-							style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 8})),
+						completeOuter.Style(
+							style.Enter(style.Collapse(true)),
 							ui.Animate(&ui.Transition{
-								Opacity: true,
-								Pose:    true,
 								Animation: ui.Animation{
-									Delay: 80 * time.Millisecond,
 									Spring: ui.SpringOptions{
-										Duration: 420 * time.Millisecond,
-										Bounce:   0.16,
+										Duration: 320 * time.Millisecond,
+										Bounce:   0.08,
 									},
 								},
 							}),
 						)
 					}
-					settledRow.Children(func() {
-						ui.Icon(statusIcon).Style(style.FontSize(12.5), style.TextColor(statusCol))
-						ui.Text(statusLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3))
-						ui.Text("·").Style(style.FontSize(12), style.TextColor(theme.Ink3.Alpha(0.5)))
-						ui.Box().Key("wb-settle-toggle").Style(
-							style.Padding(1, 4), style.Radius(5), style.Hover(style.Background(theme.Paper2)),
-							style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(toggleLbl).Children(func() {
-							ui.Text(toggleLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3), style.Hover(style.TextColor(theme.Ink)))
-						}).OnClick(func() {
-							ext.settledSet[aMsg.id] = true
-							ext.settledVal[aMsg.id] = !settled
-							s.invalidate()
+					completeOuter.Children(func() {
+						completeInner := ui.Column().Key(fmt.Sprintf("wba-complete-in-%d", aMsg.id)).Style(
+							style.Width(style.Fill), style.Gap(10), style.NoShrink(true),
+						)
+						if s.panel != nil {
+							completeInner.Style(
+								style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 8})),
+								ui.Animate(&ui.Transition{
+									Opacity: true,
+									Pose:    true,
+									Animation: ui.Animation{
+										Duration: 220 * time.Millisecond,
+										Ease:     ui.EaseOut,
+									},
+								}),
+							)
+						}
+						completeInner.Children(func() {
+							// AI turn footer: Copy / GitFork / SideTask / Reply icons + optional Hooks badge
+							ui.Row().Key(fmt.Sprintf("wba-foot-%d", aMsg.id)).Style(
+								style.Gap(4), style.Align(style.Center),
+								style.Opacity(0.65), style.Hover(style.Opacity(1)),
+							).Children(func() {
+								quietIcon(fmt.Sprintf("wba-copy-%d", aMsg.id), fmt.Sprintf(s.tr("复制轮次 #%d 回复", "Copy turn #%d reply"), curTurn), iconCopy, func() {
+									s.copyText(aMsg.text)
+									s.wbNotify(s.tr("已复制回复", "Copied reply"))
+									s.invalidate()
+								})
+								quietIcon(fmt.Sprintf("wba-fork-%d", aMsg.id), fmt.Sprintf(s.tr("从轮次 #%d 分叉工作台", "Fork workbench at turn #%d"), curTurn), lucide.GitFork(), func() {
+									s.wbForkAtMessage(aMsg.id)
+								})
+								quietIcon(fmt.Sprintf("wba-stask-%d", aMsg.id), fmt.Sprintf(s.tr("在侧边子会话追查轮次 #%d", "Open Side Task for turn #%d"), curTurn), lucide.Columns2(), func() {
+									if _, err := s.StartSideTaskFromEntry(s.sess.activeID, fmt.Sprintf(s.tr("轮次 #%d 支线", "Turn #%d Side Task"), curTurn), aMsg.entryID); err != nil {
+										s.wbNotify(err.Error())
+									}
+								})
+								quietIcon(fmt.Sprintf("wba-reply-%d", aMsg.id), fmt.Sprintf(s.tr("追问轮次 #%d", "Reply to turn #%d"), curTurn), lucide.Reply(), func() {
+									ext.focusedTurnIdx = curTurn
+									if strings.TrimSpace(s.console.inputDraft) == "" {
+										prefix := fmt.Sprintf(s.tr("针对轮次 #%d 追问：", "Follow-up on turn #%d: "), curTurn)
+										s.setConsoleDraft(prefix)
+									}
+									s.wbNotify(fmt.Sprintf(s.tr("已聚焦轮次 #%d", "Focused turn #%d"), curTurn))
+									s.invalidate()
+								})
+								if len(aMsg.hooks) > 0 {
+									var tipParts []string
+									for _, hk := range aMsg.hooks {
+										name := strings.TrimSpace(hk.Name)
+										if name == "" {
+											name = hk.Event
+										}
+										tipParts = append(tipParts, fmt.Sprintf("%s · %s (%dms)", hk.Event, name, hk.DurationMs))
+									}
+									hookLbl := fmt.Sprintf("⚓ Hooks (%d)", len(aMsg.hooks))
+									ui.Box().Key(fmt.Sprintf("wba-hooks-%d", aMsg.id)).Style(
+										style.Padding(2, 8), style.Radius(999), style.Background(theme.SurfaceLow),
+										style.Margin(0, 0, 0, 4), style.NoShrink(true),
+									).Tooltip(strings.Join(tipParts, "\n")).Children(func() {
+										ui.Text(hookLbl).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+									})
+								}
+							})
+
+							// Last AI turn Settled bar: defaults to UNCONFIRMED until user explicitly confirms!
+							if aMsg.id == lastAgentMsgID {
+								settled := false
+								if ext.settledSet[aMsg.id] {
+									settled = ext.settledVal[aMsg.id]
+								}
+								add, del := s.workbenchDiffTotals()
+								hasDiff := len(s.console.wbDiffCache) > 0 || add > 0 || del > 0
+								statusLbl := fmt.Sprintf(s.tr("待确认 · 轮次 #%d", "Unconfirmed · Turn #%d"), curTurn)
+								toggleLbl := s.tr("标记已确认", "Mark settled")
+								statusCol := theme.Ink3
+								statusIcon := lucide.Circle()
+								if settled {
+									statusLbl = fmt.Sprintf(s.tr("已确认 · 轮次 #%d", "Settled · Turn #%d"), curTurn)
+									toggleLbl = s.tr("取消确认", "Mark unsettled")
+									statusCol = theme.OkFg
+									statusIcon = lucide.CircleCheck()
+								}
+
+								ui.Row().Key(fmt.Sprintf("wb-settled-bar-%d", aMsg.id)).Style(
+									style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(8), style.Align(style.Center),
+									style.Wrap(true),
+								).Children(func() {
+									ui.Icon(statusIcon).Style(style.FontSize(12.5), style.TextColor(statusCol))
+									ui.Text(statusLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3))
+									ui.Text("·").Style(style.FontSize(12), style.TextColor(theme.Ink3.Alpha(0.5)))
+									ui.Box().Key("wb-settle-toggle").Style(
+										style.Padding(1, 4), style.Radius(5), style.Hover(style.Background(theme.Paper2)),
+										style.Cursor(style.CursorPointer),
+									).Role(ui.RoleButton).Label(toggleLbl).Children(func() {
+										ui.Text(toggleLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3), style.Hover(style.TextColor(theme.Ink)))
+									}).OnClick(func() {
+										ext.settledSet[aMsg.id] = true
+										ext.settledVal[aMsg.id] = !settled
+										s.invalidate()
+									})
+
+									ui.Spacer()
+
+									if hasDiff {
+										diffLbl := fmt.Sprintf(s.tr("查看 Diff (+%d -%d)", "View Diff (+%d -%d)"), add, del)
+										ui.Box().Key("wb-settled-diff").Style(
+											style.Padding(2, 6), style.Radius(6), style.Hover(style.Background(theme.Paper2)),
+											style.Cursor(style.CursorPointer),
+										).Role(ui.RoleButton).Label(diffLbl).Children(func() {
+											ui.Text(diffLbl).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.Hover(style.TextColor(accent.Primary)))
+										}).OnClick(func() {
+											s.console.wbRightOpen = true
+											s.console.wbDetailsOpen = false
+											s.console.sideTaskPaneOpen = false
+											s.console.wbRightTab = "diff"
+											s.refreshWorkbenchDiff()
+											s.invalidate()
+										})
+									}
+
+									if uIDForTurn > 0 {
+										ui.Row().Key("wb-settled-rewind").Style(
+											style.Padding(2, 6), style.Radius(6), style.Gap(4), style.Align(style.Center),
+											style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+										).Role(ui.RoleButton).Label(s.tr("↺ 回退", "↺ Rewind")).Children(func() {
+											ui.Icon(lucide.RotateCcw()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+											ui.Text(s.tr("回退", "Rewind")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+										}).OnClick(func() {
+											ext.rewindModalOpen = true
+											ext.rewindMsgID = uIDForTurn
+											ext.rewindTurnNum = curTurn
+											ext.rewindPrompt = uPromptForTurn
+											s.invalidate()
+										})
+									}
+								})
+							}
 						})
-
-						ui.Spacer()
-
-						if hasDiff {
-							diffLbl := fmt.Sprintf(s.tr("查看 Diff (+%d -%d)", "View Diff (+%d -%d)"), add, del)
-							ui.Box().Key("wb-settled-diff").Style(
-								style.Padding(2, 6), style.Radius(6), style.Hover(style.Background(theme.Paper2)),
-								style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(diffLbl).Children(func() {
-								ui.Text(diffLbl).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.Hover(style.TextColor(accent.Primary)))
-							}).OnClick(func() {
-								s.console.wbRightOpen = true
-								s.console.wbDetailsOpen = false
-								s.console.sideTaskPaneOpen = false
-								s.console.wbRightTab = "diff"
-								s.refreshWorkbenchDiff()
-								s.invalidate()
-							})
-						}
-
-						if uIDForTurn > 0 {
-							ui.Row().Key("wb-settled-rewind").Style(
-								style.Padding(2, 6), style.Radius(6), style.Gap(4), style.Align(style.Center),
-								style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(s.tr("↺ 回退", "↺ Rewind")).Children(func() {
-								ui.Icon(lucide.RotateCcw()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-								ui.Text(s.tr("回退", "Rewind")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-							}).OnClick(func() {
-								ext.rewindModalOpen = true
-								ext.rewindMsgID = uIDForTurn
-								ext.rewindTurnNum = curTurn
-								ext.rewindPrompt = uPromptForTurn
-								s.invalidate()
-							})
-						}
 					})
-				}
+				})
 			})
 			continue
 		}
@@ -3123,28 +3235,43 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 							}
 							return s.tr("发送", "Send")
 						}).Children(func() {
-							ui.Dynamic(func() {
+							// Use ui.Show keyed on s.chat.running so busySig 1s ticks, draft edits,
+							// and mid-turn ToolStart/Token#1 rebuilds NEVER re-mount or opacity-flicker
+							// the Stop icon. Only animate Enter on actual Send<->Stop state transitions.
+							ui.Show(func() bool {
 								_ = s.revSig().Get()
-								_ = s.themeSig().Get()
 								_ = busySig.Get()
-								draft := inSig.Get()
-								if s.chat.running {
-									ui.Icon(iconStop).Key("wb-ico-stop").Style(
-										style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
+								return s.chat.running
+							}, func() {
+								stopIco := ui.Icon(iconStop).Key("wb-ico-stop").Style(
+									style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
+								)
+								ts := s.streamTurnStart()
+								if s.panel != nil && (ts.IsZero() || time.Since(ts) < 220*time.Millisecond) {
+									stopIco.Style(
 										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
 										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
 									)
-									return
 								}
-								fg := accent.OnPrimary
-								if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
-									fg = theme.Ink.Alpha(0.38)
-								}
-								ui.Icon(iconSend).Key("wb-ico-send").Style(
-									style.FontSize(14), style.TextColor(fg), style.Margin(style.AutoMargin),
-									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
-									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+							}, func() {
+								sendIco := ui.Icon(iconSend).Key("wb-ico-send").Style(
+									style.FontSize(14), style.Margin(style.AutoMargin),
+									style.Dynamic(func() style.Attr {
+										_ = s.themeSig().Get()
+										draft := inSig.Get()
+										fg := accent.OnPrimary
+										if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+											fg = theme.Ink.Alpha(0.38)
+										}
+										return style.TextColor(fg)
+									}),
 								)
+								if s.panel != nil && !ext.lastTurnDoneAt.IsZero() && time.Since(ext.lastTurnDoneAt) < 250*time.Millisecond {
+									sendIco.Style(
+										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+									)
+								}
 							})
 						}).OnClick(func() {
 							if s.chat.running {

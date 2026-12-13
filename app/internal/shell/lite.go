@@ -109,6 +109,7 @@ type liteState struct {
 	lastCards []liteTurn
 	lastSugs  []suggestion
 	lastGhost string
+	contentH  int // latest measured stack height for post-collapse compaction only
 }
 
 func (s *Shell) liteScrollState() *ui.ScrollState {
@@ -195,15 +196,23 @@ func (s *Shell) liteCollapsibleSpringAttr(dur time.Duration, bounce float64, all
 }
 
 func (s *Shell) liteInnerFadePoseAttr(enterY, enterScale float32, dur time.Duration, bounce float64, allowHeadlessExit bool) style.Attr {
+	return s.liteInnerFadePoseOpts(enterY, enterScale, dur, bounce, 120*time.Millisecond, 0, allowHeadlessExit)
+}
+
+func (s *Shell) liteInnerFadePoseOpts(enterY, enterScale float32, dur time.Duration, bounce float64, exitDur, enterDelay time.Duration, allowHeadlessExit bool) style.Attr {
 	enterPose := style.Transform{Y: enterY, Scale: enterScale}
 	exitPose := style.Transform{Y: enterY * 0.6, Scale: enterScale}
+	enterAnim := ui.Animation{
+		Delay:  enterDelay,
+		Spring: ui.SpringOptions{Duration: dur, Bounce: bounce},
+	}
 	if s.panel == nil && !allowHeadlessExit {
 		return style.Of(
 			style.Enter(style.Opacity(0), style.Pose(enterPose)),
 			ui.Animate(&ui.Transition{
 				Opacity:   true,
 				Pose:      true,
-				Animation: ui.Animation{Spring: ui.SpringOptions{Duration: dur, Bounce: bounce}},
+				Animation: enterAnim,
 			}),
 		)
 	}
@@ -213,11 +222,49 @@ func (s *Shell) liteInnerFadePoseAttr(enterY, enterScale float32, dur time.Durat
 		ui.Animate(&ui.Transition{
 			Opacity:      true,
 			Pose:         true,
-			Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: dur, Bounce: bounce}},
-			ExitDuration: 240 * time.Millisecond,
-			ExitEase:     ui.EaseInOut,
+			Animation:    enterAnim,
+			ExitDuration: exitDur,
+			ExitEase:     curveOut,
 		}),
 	)
+}
+
+// liteCursorOnBall reports whether the floating ball is focused or currently
+// under the mouse pointer, so clicking the ball while Lite is open never arms
+// s.lastBlur and prevents toggleLite / ballClicked from closing Lite cleanly.
+func (s *Shell) liteCursorOnBall() bool {
+	if s.ball == nil {
+		return false
+	}
+	if s.ball.IsFocused() {
+		return true
+	}
+	if s.panel == nil || !s.ball.IsVisible() {
+		return false
+	}
+	pt := mygo.Screen.CursorScreenPoint()
+	b := s.ballDisc()
+	const pad = 10
+	return pt.X >= b.X-pad && pt.X <= b.X+b.Width+pad && pt.Y >= b.Y-pad && pt.Y <= b.Y+b.Height+pad
+}
+
+// liteGhostOver renders the inline ghost completion inside Lite's input box
+// with right padding and single-line ellipsis truncation so CJK glyphs are
+// never sliced vertically against the adjacent Tab badge.
+func liteGhostOver(draft, ghost string, size float32, left float32) {
+	if ghost == "" {
+		return
+	}
+	ui.Row().Key("ghost").Style(
+		style.Position(style.Absolute),
+		style.Top(8), style.Left(left), style.Right(6),
+		style.Align(style.Baseline), style.Overflow(style.ClipX),
+	).PassThrough(true).Children(func() {
+		if draft != "" {
+			ui.Text(draft).Style(style.FontSize(size), style.TextColor(style.Transparent), style.NoWrap(true), style.NoShrink(true))
+		}
+		ui.Text(ghost).Style(style.FontSize(size), style.TextColor(theme.Ink3), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+	})
 }
 
 func (s *Shell) liteNow() time.Time {
@@ -379,14 +426,18 @@ func (s *Shell) toggleMain(source string) {
 }
 
 func (s *Shell) toggleLite(source string) {
-	if s.liteVisible() && !s.lite.closing && s.lite.barHidden {
+	if s.liteVisible() && !s.lite.closing && (s.lite.barHidden || s.lite.barClosing) {
 		// Floating reply bubble is visible with bar tucked away: clicking ball /
 		// shortcut smoothly re-expands the input bar beneath the reply!
 		s.expandLiteBar()
 		return
 	}
-	if s.liteVisible() && !s.lite.closing && time.Since(s.lastBlur) > 300*time.Millisecond {
-		s.hideLite()
+	if s.liteVisible() && !s.lite.closing && (source == "ball" || source == "shortcut" || time.Since(s.lastBlur) > 300*time.Millisecond) {
+		if source == "ball" && s.liteHasActiveContent() {
+			s.collapseLiteBar()
+		} else {
+			s.hideLite()
+		}
 		return
 	}
 	if !s.liteVisible() || s.lite.closing {
@@ -416,8 +467,8 @@ func (s *Shell) dismissLiteOnOutsideClick() {
 }
 
 // collapseLiteBar smoothly tucks ONLY the Lite input bar + follow-up chips away
-// into the ball using cushioned spring collapse physics while leaving floating
-// agent reply bubbles on screen until manually dismissed via ×.
+// into the ball using opacity + scale + translate (zero guillotine clipping)
+// while leaving floating agent reply bubbles on screen until dismissed via ×.
 func (s *Shell) collapseLiteBar() {
 	if !s.liteVisible() || s.lite.closing || s.lite.barHidden || s.lite.barClosing {
 		return
@@ -434,13 +485,17 @@ func (s *Shell) collapseLiteBar() {
 	gen := s.lite.barGen
 	s.invalidate()
 	go func() {
-		// Match cushioned Spring{Duration: 460ms, Bounce: 0.18} settle before
-		// shrinking the transparent NSWindow bounds to fit remaining cards.
-		time.Sleep(480 * time.Millisecond)
+		// Wait >500ms so all exit animations settle completely before compacting
+		// the transparent NSWindow frame once (zero mid-animation pogo-jumping).
+		time.Sleep(520 * time.Millisecond)
 		mygo.RunOnMain(func() {
 			if s.lite.barClosing && s.lite.barGen == gen {
 				s.lite.barClosing = false
 				s.lite.barHidden = true
+				if s.lite.contentH > 0 {
+					s.lite.h = min(liteMaxH, max(liteBarH+2*litePad, s.lite.contentH))
+				}
+				s.placeLite()
 				s.invalidate()
 			}
 		})
@@ -448,7 +503,8 @@ func (s *Shell) collapseLiteBar() {
 }
 
 // expandLiteBar smoothly pops the Lite input capsule (and follow-up chips) back
-// beneath any floating reply bubble using cushioned spring expansion physics.
+// beneath any floating reply bubble, restoring the generous fixed overlay height
+// synchronously BEFORE showing so the bar never pogo-jumps vertically.
 func (s *Shell) expandLiteBar() {
 	s.lite.barHidden = false
 	s.lite.barClosing = false
@@ -457,6 +513,8 @@ func (s *Shell) expandLiteBar() {
 	s.chat.sugClosed = false
 	s.lite.focus = true
 	if s.lite.win != nil {
+		s.lite.h = liteMaxH
+		s.placeLite()
 		s.lite.win.Show()
 	}
 	s.invalidate()
@@ -493,9 +551,17 @@ func (s *Shell) showLite(source string) {
 	if s.lite.win == nil {
 		s.lite.win = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Agent Lite", Panel: true, Hidden: true, Frameless: true, Transparent: true, DisableShadow: true,
-			DisableResize: true, Width: liteW + 2*litePad, Height: liteBarH + 2*litePad, Content: ui.View(s.LiteView),
+			DisableResize: true, Width: liteW + 2*litePad, Height: liteMaxH, Content: ui.View(s.LiteView),
 		})
-		s.lite.win.OnBlur(s.blurred)
+		s.lite.win.OnBlur(func() {
+			// Ignore blur caused by clicking the floating ball so ballClicked /
+			// toggleLite can cleanly close or collapse open Lite without tripping
+			// the 300ms lastBlur guard.
+			if s.liteCursorOnBall() {
+				return
+			}
+			s.blurred()
+		})
 		s.lite.win.OnClose(func(e *mygo.CloseEvent) {
 			if s.quitting {
 				return
@@ -543,9 +609,10 @@ func (s *Shell) showLite(source string) {
 		s.data.Reminders.MarkSeen()
 		s.rankChips()
 		s.usage.log("lite_open", map[string]any{"source": source})
-		if s.lite.h == 0 {
-			s.lite.h = liteBarH + 2*litePad
-		}
+		// Pre-allocate the full generous transparent overlay height while open
+		// so card growth, phase pill, and chips animate purely in GPU layout
+		// space with ZERO async NSWindow.setFrame pogo-jumps!
+		s.lite.h = liteMaxH
 		s.placeLite()
 	}
 	if !wasOpen && len(s.chat.msgs) == 0 {
@@ -561,23 +628,36 @@ func (s *Shell) showLite(source string) {
 	}
 }
 
-// placeLite puts the capsule directly above the floating ball, right-aligned
-// with the ball, growing upward. Sitting above the ball keeps it clear of
-// the centered bottom dock so opening Lite never shoves the dock or cards.
+// placeLite puts the bottom-aligned transparent Lite overlay directly above the
+// floating ball, right-aligned with the ball, clamped cleanly inside the active
+// display work area. Keeping a fixed generous height while open avoids racing
+// native NSWindow.setFrame against 120Hz layout springs.
 func (s *Shell) placeLite() {
 	if s.lite.win == nil {
 		return
 	}
+	w := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
 	var right, bottom int
 	if s.ball != nil && s.ball.IsVisible() {
 		b := s.ballDisc()
 		right, bottom = b.X+b.Width+litePad, b.Y-12+litePad
 	} else {
-		w := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
 		right, bottom = w.X+w.Width-24+litePad, w.Y+w.Height-96+litePad
 	}
+	h := s.lite.h
+	if h <= 0 || !s.lite.barHidden {
+		h = liteMaxH
+	}
+	maxAvail := bottom - w.Y - 12
+	if maxAvail < liteBarH+2*litePad {
+		maxAvail = liteBarH + 2*litePad
+	}
+	if h > maxAvail {
+		h = maxAvail
+	}
+	s.lite.h = h
 	width := liteW + 2*litePad
-	s.lite.win.SetBounds(rect{X: right - width, Y: bottom - s.lite.h, Width: width, Height: s.lite.h})
+	s.lite.win.SetBounds(rect{X: right - width, Y: bottom - h, Width: width, Height: h})
 }
 
 func (s *Shell) hideLite() {
@@ -602,7 +682,7 @@ func (s *Shell) hideLite() {
 	gen := s.lite.gen
 	s.invalidate()
 	go func() {
-		time.Sleep(480 * time.Millisecond)
+		time.Sleep(260 * time.Millisecond)
 		mygo.RunOnMain(func() {
 			if s.lite.win != nil && s.lite.closing && s.lite.gen == gen {
 				s.lite.closing = false
@@ -688,7 +768,7 @@ func (s *Shell) liteSuggestions() []capability.Chip {
 
 func (s *Shell) liteViewState() (replyTurns []liteTurn, list []suggestion, ghost string, typing, showCards, showSugs bool) {
 	turns := s.liteTurns()
-	for _, t := range turns {
+	for i, t := range turns {
 		hasVisible := false
 		for _, m := range t.msgs {
 			if !s.messageVisible(m) {
@@ -697,7 +777,10 @@ func (s *Shell) liteViewState() (replyTurns []liteTurn, list []suggestion, ghost
 			hasVisible = true
 			break
 		}
-		if hasVisible {
+		// Mount the active in-flight turn immediately on submit (before Token #1)
+		// so the user prompt pill lifts in and plays its 20° shimmer sweep at t=0ms.
+		isActivePending := s.chat.running && i == len(turns)-1 && strings.TrimSpace(t.prompt) != ""
+		if hasVisible || isActivePending {
 			replyTurns = append(replyTurns, t)
 		}
 	}
@@ -767,7 +850,7 @@ func (s *Shell) LiteView() {
 		ui.Column().Key("lite").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(litePad), style.Justify(style.End)).Children(func() {
 			col = ui.Column().Key("stack").Style(style.Gap(10), style.Origin(0.92, 1))
 			col.Children(func() {
-				// 1. Floating Reply Cards (cushioned spring landing & dismiss, 120Hz native streaming)
+				// 1. Floating Reply Cards (topmost slot: unclipped spring landing & dismiss, 120Hz native streaming)
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
 					replyTurns, _, _, _, showCards, _ := s.liteViewState()
@@ -780,34 +863,28 @@ func (s *Shell) LiteView() {
 					}
 					return showCards && !s.lite.closing
 				}, func() {
-					outer := ui.Column().Key("lcards-collapse").Style(
+					inner := ui.Column().Key("lcards-inner").Style(
 						style.Width(style.Fill), style.NoShrink(true),
-						s.liteCollapsibleSpringAttr(420*time.Millisecond, 0.14, false),
+						s.liteInnerFadePoseOpts(12, 0.98, 420*time.Millisecond, 0.14, 160*time.Millisecond, 0, false),
 					)
-					outer.Children(func() {
-						inner := ui.Column().Key("lcards-inner").Style(
-							style.Width(style.Fill), style.NoShrink(true),
-							s.liteInnerFadePoseAttr(12, 0.98, 420*time.Millisecond, 0.14, false),
-						)
-						inner.Children(func() {
-							ui.Dynamic(func() {
-								_ = s.revSig().Get()
-								now := s.liteNow()
-								s.litePruneBubbles(now)
-								replyTurns, _, _, _, showCards, _ := s.liteViewState()
-								if showCards {
-									s.lite.lastCards = replyTurns
-									s.liteCards(replyTurns, now)
-								} else if s.panel != nil && len(s.lite.lastCards) > 0 {
-									// Keep exiting cards visible while cushioned spring collapse finishes.
-									s.liteCards(s.lite.lastCards, now)
-								}
-							})
+					inner.Children(func() {
+						ui.Dynamic(func() {
+							_ = s.revSig().Get()
+							now := s.liteNow()
+							s.litePruneBubbles(now)
+							replyTurns, _, _, _, showCards, _ := s.liteViewState()
+							if showCards {
+								s.lite.lastCards = replyTurns
+								s.liteCards(replyTurns, now)
+							} else if s.panel != nil && len(s.lite.lastCards) > 0 {
+								// Keep exiting cards visible while smooth opacity/pose dismiss finishes.
+								s.liteCards(s.lite.lastCards, now)
+							}
 						})
 					})
 				})
 
-				// 2. Follow-up Chips (cushioned spring expand/collapse)
+				// 2. Follow-up Chips (delayed enter opacity + fast 120ms curveOut exit prevents guillotine slicing)
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
 					_ = inSig.Get()
@@ -822,12 +899,12 @@ func (s *Shell) LiteView() {
 				}, func() {
 					outer := ui.Column().Key("lchips-collapse").Style(
 						style.Width(style.Fill), style.NoShrink(true),
-						s.liteCollapsibleSpringAttr(460*time.Millisecond, 0.18, false),
+						s.liteCollapsibleSpringAttr(400*time.Millisecond, 0.14, false),
 					)
 					outer.Children(func() {
 						inner := ui.Column().Key("lchips-inner").Style(
 							style.Width(style.Fill), style.NoShrink(true),
-							s.liteInnerFadePoseAttr(12, 0.96, 460*time.Millisecond, 0.18, false),
+							s.liteInnerFadePoseOpts(8, 0.97, 360*time.Millisecond, 0.14, 120*time.Millisecond, 70*time.Millisecond, false),
 						)
 						inner.Children(func() {
 							ui.Dynamic(func() {
@@ -838,7 +915,7 @@ func (s *Shell) LiteView() {
 					})
 				})
 
-				// 3. Suggestions / Slash Menu (cushioned spring expand/collapse)
+				// 3. Suggestions / Slash Menu (fast 120ms curveOut exit before height clips)
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
 					_ = inSig.Get()
@@ -859,12 +936,12 @@ func (s *Shell) LiteView() {
 				}, func() {
 					outer := ui.Column().Key("lsugs-collapse").Style(
 						style.Width(style.Fill), style.NoShrink(true),
-						s.liteCollapsibleSpringAttr(460*time.Millisecond, 0.18, false),
+						s.liteCollapsibleSpringAttr(400*time.Millisecond, 0.14, false),
 					)
 					outer.Children(func() {
 						inner := ui.Column().Key("lsugs-inner").Style(
 							style.Width(style.Fill), style.NoShrink(true),
-							s.liteInnerFadePoseAttr(12, 0.96, 460*time.Millisecond, 0.18, false),
+							s.liteInnerFadePoseOpts(8, 0.97, 360*time.Millisecond, 0.14, 120*time.Millisecond, 50*time.Millisecond, false),
 						)
 						inner.Children(func() {
 							ui.Dynamic(func() {
@@ -919,18 +996,14 @@ func (s *Shell) LiteView() {
 			})
 		})
 
-		// The window grows upward with what it shows (freeze size while closing or bar-tucking).
+		// Track stack height for post-collapse compaction ONLY — never call
+		// async NSWindow.setFrame during live growth/animation so the Lite bar
+		// stays rock-solid vertically with zero pogo-jumping.
 		colSize := col.Size()
 		ui.Effect(func() {
 			sz := colSize.Get()
-			if !s.lite.closing && !s.lite.barClosing && sz.Height > 0 {
-				h := min(liteMaxH, int(sz.Height+0.5)+2*litePad)
-				if h != s.lite.h {
-					s.lite.h = h
-					if s.lite.win != nil {
-						go mygo.RunOnMain(s.placeLite)
-					}
-				}
+			if sz.Height > 0 {
+				s.lite.contentH = min(liteMaxH, int(sz.Height+0.5)+2*litePad)
 			}
 		})
 	})
@@ -1132,159 +1205,165 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 							}
 						})
 					}
-					// Persisted ScrollState with zero-frame rebuild immunity, velocity-preserving
-					// spring auto-scroll (240ms stream / 300ms new reply), upward-scroll yield,
-					// and soft top/bottom ui.Mask edge fade.
-					svState := s.liteScrollState()
-					turnSwitched := s.lite.scrollTurnKey != tkey
-					if turnSwitched {
-						s.lite.scrollTurnKey = tkey
-						s.lite.lastInnerH = 0
-						s.lite.lastMsgCount = 0
-						s.lite.lastScrollMaxY = 0
-						s.lite.savedScrollY = 0
-						s.lite.lastObservedY = 0
-						s.lite.stickToBottom = true
-						s.lite.forceScroll = true
+					hasVisMsg := false
+					for _, m := range t.msgs {
+						if s.messageVisible(m) {
+							hasVisMsg = true
+							break
+						}
 					}
-					s.lite.restoringScroll = true
-					if turnSwitched || s.lite.stickToBottom || s.lite.forceScroll {
-						svState.ScrollTo(0, math.MaxFloat32)
-					} else {
-						svState.ScrollTo(0, s.lite.savedScrollY)
-					}
-					maskSolid := style.RGB(0, 0, 0)
-					cardSV := ui.ScrollView().Key("lcard-scroll-"+key).TrackScroll(svState).Style(style.MaxHeight(420), style.MinHeight(0)).Mask(ui.Mask{
-						Image: ui.LinearGradient{
-							Angle: 180,
-							Stops: []ui.GradientStop{
-								{At: 0.00, Color: style.Transparent},
-								{At: 0.025, Color: maskSolid},
-								{At: 0.955, Color: maskSolid},
-								{At: 1.00, Color: style.Transparent},
+					if hasVisMsg {
+						// Persisted ScrollState with zero-frame rebuild immunity, velocity-preserving
+						// spring auto-scroll (240ms stream / 300ms new reply), upward-scroll yield,
+						// and soft top/bottom ui.Mask edge fade.
+						svState := s.liteScrollState()
+						turnSwitched := s.lite.scrollTurnKey != tkey
+						if turnSwitched {
+							s.lite.scrollTurnKey = tkey
+							s.lite.lastInnerH = 0
+							s.lite.lastMsgCount = 0
+							s.lite.lastScrollMaxY = 0
+							s.lite.savedScrollY = 0
+							s.lite.lastObservedY = 0
+							s.lite.stickToBottom = true
+							s.lite.forceScroll = true
+						}
+						s.lite.restoringScroll = true
+						if turnSwitched || s.lite.stickToBottom || s.lite.forceScroll {
+							svState.ScrollTo(0, math.MaxFloat32)
+						} else {
+							svState.ScrollTo(0, s.lite.savedScrollY)
+						}
+						maskSolid := style.RGB(0, 0, 0)
+						cardSV := ui.ScrollView().Key("lcard-scroll-"+key).TrackScroll(svState).Style(style.MaxHeight(420), style.MinHeight(0)).Mask(ui.Mask{
+							Image: ui.LinearGradient{
+								Angle: 180,
+								Stops: []ui.GradientStop{
+									{At: 0.00, Color: style.Transparent},
+									{At: 0.025, Color: maskSolid},
+									{At: 0.955, Color: maskSolid},
+									{At: 1.00, Color: style.Transparent},
+								},
 							},
-						},
-					})
-					var cardInner ui.Element
-					visCount := 0
-					cardSV.Children(func() {
-						cardInner = ui.Column().Style(style.Gap(8), style.Padding(4, 2, 8, 0))
-						cardInner.Children(func() {
-							for _, m := range t.msgs {
-								if !s.messageVisible(m) {
-									continue
+						})
+						var cardInner ui.Element
+						visCount := 0
+						cardSV.Children(func() {
+							cardInner = ui.Column().Style(style.Gap(8), style.Padding(4, 2, 8, 0))
+							cardInner.Children(func() {
+								for _, m := range t.msgs {
+									if !s.messageVisible(m) {
+										continue
+									}
+									visCount++
+									mc := ui.Column().Key(m.id)
+									s.enter(mc, fmt.Sprintf("l:msg:%d", m.id), style.Transform{Y: 8, Scale: 0.99}, style.Transform{}, ui.Animation{
+										Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.08},
+									})
+									mc.Children(func() {
+										if m.role == roleAgent {
+											ui.Column().Style(style.FontSize(13.5), style.LineHeight(1.68)).Children(func() {
+												s.consoleRenderAgentBubbleBodyWithOpts(m, s.liteStreamMarkdownOpts())
+											})
+										} else {
+											s.message(m)
+										}
+									})
 								}
-								visCount++
-								mc := ui.Column().Key(m.id)
-								s.enter(mc, fmt.Sprintf("l:msg:%d", m.id), style.Transform{Y: 8, Scale: 0.99}, style.Transform{}, ui.Animation{
-									Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.08},
-								})
-								mc.Children(func() {
-									if m.role == roleAgent {
-										ui.Column().Style(style.FontSize(13.5), style.LineHeight(1.68)).Children(func() {
-											s.consoleRenderAgentBubbleBodyWithOpts(m, s.liteStreamMarkdownOpts())
-										})
-									} else {
-										s.message(m)
-									}
-									if tr := s.liteTraceAt(t, m); tr != nil {
-										s.traceLink(tr)
-									}
+							})
+						})
+						// Yield auto-scroll ONLY on genuine user upward scroll — never while
+						// restoring a freshly mounted ScrollView or on a transient y=0 frame.
+						ui.Effect(func() {
+							y := svState.Y()
+							maxY := svState.MaxY()
+							scrolling := svState.Scrolling()
+							prevMaxY := s.lite.lastScrollMaxY
+							s.lite.lastScrollMaxY = maxY
+							if maxY <= 0 {
+								s.lite.stickToBottom = true
+								s.lite.savedScrollY = 0
+								s.lite.lastObservedY = 0
+								return
+							}
+							if s.lite.restoringScroll {
+								return
+							}
+							if y == 0 && s.lite.lastObservedY > 60 && s.lite.stickToBottom {
+								svState.ScrollTo(0, maxY)
+								return
+							}
+							if !s.lite.forceScroll && !scrolling && maxY <= prevMaxY+1 {
+								dist := maxY - y
+								if y < s.lite.lastObservedY-4 && dist > 48 {
+									s.lite.stickToBottom = false
+								} else if dist <= 24 {
+									s.lite.stickToBottom = true
+								}
+							}
+							s.lite.savedScrollY = y
+							s.lite.lastObservedY = y
+						})
+						svSz := cardSV.Size()
+						inSz := cardInner.Size()
+						msgCountSnap := visCount
+						ui.Effect(func() {
+							sh := svSz.Get().Height
+							ih := inSz.Get().Height
+							if sh <= 0 {
+								return
+							}
+							if ih <= sh {
+								s.lite.lastInnerH = ih
+								s.lite.lastMsgCount = msgCountSnap
+								s.lite.forceScroll = false
+								s.lite.restoringScroll = false
+								s.lite.savedScrollY = 0
+								s.lite.lastObservedY = 0
+								return
+							}
+							targetBottom := ih - sh
+							if s.lite.restoringScroll {
+								restoreY := targetBottom
+								if !s.lite.stickToBottom && !s.lite.forceScroll {
+									restoreY = min(s.lite.savedScrollY, targetBottom)
+								}
+								svState.ScrollTo(0, restoreY)
+								s.lite.lastInnerH = ih
+								s.lite.lastMsgCount = msgCountSnap
+								s.lite.savedScrollY = restoreY
+								s.lite.lastObservedY = restoreY
+								s.lite.lastScrollMaxY = targetBottom
+								s.lite.forceScroll = false
+								s.lite.restoringScroll = false
+								return
+							}
+							grew := ih > s.lite.lastInnerH+1
+							newMsg := msgCountSnap > s.lite.lastMsgCount
+							forced := s.lite.forceScroll
+							if grew || newMsg || forced {
+								s.lite.lastInnerH = ih
+								s.lite.lastMsgCount = msgCountSnap
+								s.lite.forceScroll = false
+								if !s.lite.stickToBottom && !forced {
+									return
+								}
+								if s.panel == nil {
+									svState.ScrollTo(0, targetBottom)
+									s.lite.savedScrollY = targetBottom
+									s.lite.lastObservedY = targetBottom
+									return
+								}
+								dur := 240 * time.Millisecond
+								if newMsg || forced {
+									dur = 300 * time.Millisecond
+								}
+								svState.ScrollTo(0, targetBottom, ui.Animation{
+									Spring: ui.SpringOptions{Duration: dur, Bounce: 0},
 								})
 							}
 						})
-					})
-					// Yield auto-scroll ONLY on genuine user upward scroll — never while
-					// restoring a freshly mounted ScrollView or on a transient y=0 frame.
-					ui.Effect(func() {
-						y := svState.Y()
-						maxY := svState.MaxY()
-						scrolling := svState.Scrolling()
-						prevMaxY := s.lite.lastScrollMaxY
-						s.lite.lastScrollMaxY = maxY
-						if maxY <= 0 {
-							s.lite.stickToBottom = true
-							s.lite.savedScrollY = 0
-							s.lite.lastObservedY = 0
-							return
-						}
-						if s.lite.restoringScroll {
-							return
-						}
-						if y == 0 && s.lite.lastObservedY > 60 && s.lite.stickToBottom {
-							svState.ScrollTo(0, maxY)
-							return
-						}
-						if !s.lite.forceScroll && !scrolling && maxY <= prevMaxY+1 {
-							dist := maxY - y
-							if y < s.lite.lastObservedY-4 && dist > 48 {
-								s.lite.stickToBottom = false
-							} else if dist <= 24 {
-								s.lite.stickToBottom = true
-							}
-						}
-						s.lite.savedScrollY = y
-						s.lite.lastObservedY = y
-					})
-					svSz := cardSV.Size()
-					inSz := cardInner.Size()
-					msgCountSnap := visCount
-					ui.Effect(func() {
-						sh := svSz.Get().Height
-						ih := inSz.Get().Height
-						if sh <= 0 {
-							return
-						}
-						if ih <= sh {
-							s.lite.lastInnerH = ih
-							s.lite.lastMsgCount = msgCountSnap
-							s.lite.forceScroll = false
-							s.lite.restoringScroll = false
-							s.lite.savedScrollY = 0
-							s.lite.lastObservedY = 0
-							return
-						}
-						targetBottom := ih - sh
-						if s.lite.restoringScroll {
-							restoreY := targetBottom
-							if !s.lite.stickToBottom && !s.lite.forceScroll {
-								restoreY = min(s.lite.savedScrollY, targetBottom)
-							}
-							svState.ScrollTo(0, restoreY)
-							s.lite.lastInnerH = ih
-							s.lite.lastMsgCount = msgCountSnap
-							s.lite.savedScrollY = restoreY
-							s.lite.lastObservedY = restoreY
-							s.lite.lastScrollMaxY = targetBottom
-							s.lite.forceScroll = false
-							s.lite.restoringScroll = false
-							return
-						}
-						grew := ih > s.lite.lastInnerH+1
-						newMsg := msgCountSnap > s.lite.lastMsgCount
-						forced := s.lite.forceScroll
-						if grew || newMsg || forced {
-							s.lite.lastInnerH = ih
-							s.lite.lastMsgCount = msgCountSnap
-							s.lite.forceScroll = false
-							if !s.lite.stickToBottom && !forced {
-								return
-							}
-							if s.panel == nil {
-								svState.ScrollTo(0, targetBottom)
-								s.lite.savedScrollY = targetBottom
-								s.lite.lastObservedY = targetBottom
-								return
-							}
-							dur := 240 * time.Millisecond
-							if newMsg || forced {
-								dur = 300 * time.Millisecond
-							}
-							svState.ScrollTo(0, targetBottom, ui.Animation{
-								Spring: ui.SpringOptions{Duration: dur, Bounce: 0},
-							})
-						}
-					})
+					}
 					ui.Row().Key("x").Style(style.Position(style.Absolute), style.Top(9), style.Right(9), style.Gap(4), style.Align(style.Center)).Children(func() {
 						ui.Box().Key("expand-chat").Style(
 							style.Width(26), style.Height(26), style.Radius(13),
@@ -1357,8 +1436,11 @@ func (s *Shell) liteBubblesView() {
 			s.lite.phaseHolding = false
 			return
 		}
-		if s.panel == nil {
-			// Headless safety: fold immediately with 0 background timers.
+		if s.panel == nil || s.hasActiveStreamingText() {
+			// Immediate handoff when Token #1 starts streaming (and always
+			// immediate headless with 0 timers) so "思考中…" never lingers below
+			// live text. Reserve the 380ms breathing beat strictly for
+			// post-TurnDone / tool-only completion.
 			s.lite.phaseHoldGen++
 			s.lite.phaseHolding = false
 			openSig.Set(false)
@@ -1412,12 +1494,12 @@ func (s *Shell) liteBubblesView() {
 				ui.Animate(&ui.Transition{
 					Opacity:      true,
 					Pose:         true,
-					Animation:    ui.Animation{Duration: 260 * time.Millisecond, Ease: curveOut},
-					ExitDuration: 240 * time.Millisecond,
-					ExitEase:     ui.EaseInOut,
+					Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: curveOut},
+					ExitDuration: 120 * time.Millisecond,
+					ExitEase:     curveOut,
 				}),
-				style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 6, Scale: 0.94})),
-				style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -4, Scale: 0.94})),
+				style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 6, Scale: 0.96})),
+				style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -3, Scale: 0.96})),
 			)
 			inner.Children(func() {
 				theme.Mark(5, s.panel != nil, c.Now())
@@ -1574,17 +1656,20 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 	runSig := st.runningSig
 	barRadius := float32(liteBarH) / 2
 
-	collapseOuter := ui.Column().Key("lbar-collapse").Style(
+	// Wrap with >= 8px bottom & side inset (NO style.Collapse clipping!) so the
+	// 2-layer Blur(5) orbiting halo shines unclipped and bar hide/show uses pure
+	// Opacity + Scale(0.96->1) + Y(8->0) instead of guillotining the capsule.
+	barInset := ui.Column().Key("lbar-inset").Style(
 		style.Width(style.Fill),
 		style.NoShrink(true),
-		s.liteCollapsibleSpringAttr(460*time.Millisecond, 0.18, true),
+		style.Padding(6, 4, 8, 4),
 	)
-	collapseOuter.Children(func() {
+	barInset.Children(func() {
 		frame := ui.Box().Key("lbar-frame").Style(
 			style.Width(style.Fill),
 			style.Position(style.Relative),
 			style.Origin(0.92, 1),
-			s.liteInnerFadePoseAttr(22, 0.92, 460*time.Millisecond, 0.18, true),
+			s.liteInnerFadePoseOpts(8, 0.96, 420*time.Millisecond, 0.18, 200*time.Millisecond, 0, true),
 		)
 		frame.Children(func() {
 			bar := ui.Row().Key("lbar").Style(
@@ -1669,7 +1754,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						composing := s.lite.inputCtrl != nil && s.lite.inputCtrl.Composing()
 						if focusSig.Get() && !composing {
 							_, ghost := s.suggestions()
-							ghostOver(draft, ghost, 13.5, 6)
+							liteGhostOver(draft, ghost, 13.5, 6)
 						}
 					})
 					in := ui.TextInput(inSig).Placeholder(func() string {
@@ -1839,28 +1924,39 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 					}
 					return s.tr("发送", "Send")
 				}).Children(func() {
-					ui.Dynamic(func() {
+					isRunning := func() bool {
 						_ = s.revSig().Get()
-						_ = busySig.Get()
 						_ = runSig.Get()
-						_ = s.themeSig().Get()
-						draft := inSig.Get()
-						accent := s.consoleAccent()
-						if s.chat.running {
-							ui.Icon(iconStop).Key("l-ico-stop").Style(
-								style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
+						return s.chat.running
+					}
+					ui.Show(isRunning, func() {
+						stopSt := style.Of(
+							style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
+						)
+						if s.panel != nil && s.isFreshStreamTurn() {
+							stopSt = style.Of(
+								stopSt,
 								style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
 								ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
 							)
-							return
 						}
-						disabled := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
-						fg := accent.OnPrimary
-						if disabled {
-							fg = theme.Ink.Alpha(0.38)
-						}
+						ui.Icon(iconStop).Key("l-ico-stop").Style(stopSt)
+					})
+					ui.Show(func() bool { return !isRunning() }, func() {
 						ui.Icon(iconSend).Key("l-ico-send").Style(
-							style.FontSize(14), style.TextColor(fg), style.Margin(style.AutoMargin),
+							style.FontSize(14), style.Margin(style.AutoMargin),
+							style.Dynamic(func() style.Attr {
+								_ = s.revSig().Get()
+								_ = s.themeSig().Get()
+								draft := inSig.Get()
+								accent := s.consoleAccent()
+								disabled := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
+								fg := accent.OnPrimary
+								if disabled {
+									fg = theme.Ink.Alpha(0.38)
+								}
+								return style.TextColor(fg)
+							}),
 							style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
 							ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
 						)

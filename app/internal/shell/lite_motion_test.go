@@ -45,6 +45,9 @@ func TestLiteMotionZeroRebuildLiveStreamingAndPhasePillHandoff(t *testing.T) {
 	}
 
 	joined := strings.Join(lt.Texts(), " | ")
+	if !strings.Contains(joined, "帮我总结今日推进重点") {
+		t.Fatalf("expected user prompt pill mounted immediately on submit (zero send black-hole), got: %s", joined)
+	}
 	if !strings.Contains(joined, "思考中…") {
 		t.Fatalf("expected reactive Thinking phase pill before first token, got: %s", joined)
 	}
@@ -107,13 +110,18 @@ func TestLiteMotionZeroRebuildLiveStreamingAndPhasePillHandoff(t *testing.T) {
 		t.Fatalf("silent show_chips must not flicker phase pill back on: %s", midTxt)
 	}
 
-	// 4. TurnDone settles cleanly: primary button morphs Stop -> Send, 0 timers, 0 idle frames.
+	// 4. TurnDone settles cleanly: primary button morphs Stop -> Send, no orphaned
+	// 4-dot trace mark below idle Lite card, 0 timers, 0 idle frames.
+	e.s.settings.update(func(x *Settings) { x.DeveloperMode = true })
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	settle(lt)
 
 	finalTxt := strings.Join(lt.Texts(), " | ")
 	if !strings.Contains(finalTxt, "发送") {
 		t.Fatalf("expected primary action morphed back to Send after TurnDone, got: %s", finalTxt)
+	}
+	if strings.Contains(finalTxt, "Open trace for this turn") {
+		t.Fatalf("expected no orphaned 4-dot trace mark below completed Lite card, got: %s", finalTxt)
 	}
 	if lt.Timers() != 0 || lt.FrameRequested() {
 		t.Fatalf("expected clean headless settle after TurnDone: timers=%d frameReq=%v", lt.Timers(), lt.FrameRequested())

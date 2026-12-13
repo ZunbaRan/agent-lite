@@ -62,6 +62,7 @@ const (
 	cViewAutomations   = "automations"
 	cViewHooks         = "hooks"
 	cViewSettings      = "settings"
+	cViewBuiltinApp    = "builtin-app"
 )
 
 type consoleState struct {
@@ -85,8 +86,10 @@ type consoleState struct {
 	renameDraft      string
 
 	// Projects & developer-owned business slot state
-	projectFilter    string // "all" | "shared" | "personal"
-	activeProjectID  string
+	projectFilter      string // "all" | "shared" | "personal"
+	activeProjectID    string
+	activeBuiltinAppID string // built-in utility app currently docked inside Board (cViewBuiltinApp)
+	boardAppFrags      map[string]*fragment
 	projectDetailTab string // "business" | "files" | "rules"
 	newProjOpen      bool
 	newProjName      string
@@ -426,7 +429,7 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 func (s *Shell) workbenchSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.Kind == "workbench" && r.RelationKind != "side_task" {
+		if r.Kind == "workbench" && r.RelationKind != "side_task" && r.RelationKind != "delegated" {
 			out = append(out, r)
 		}
 	}
@@ -436,7 +439,7 @@ func (s *Shell) workbenchSessions() []SessionRecord {
 func (s *Shell) regularSideSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.ID != mainSessionID && r.Kind != "workbench" && r.RelationKind != "side_task" {
+		if r.ID != mainSessionID && r.Kind != "workbench" && r.RelationKind != "side_task" && r.RelationKind != "delegated" {
 			out = append(out, r)
 		}
 	}
@@ -680,6 +683,8 @@ func (s *Shell) ConsoleView() {
 								s.consoleHooksView()
 							case cViewSettings:
 								s.consoleSettingsView()
+							case cViewBuiltinApp:
+								s.consoleBuiltinAppView()
 							default:
 								if s.isWorkbenchSessionActive() {
 									s.consoleWorkbenchView(inSig, wbFocusSig)
@@ -1014,7 +1019,7 @@ func (s *Shell) consoleHeaderTitle() string {
 
 func (s *Shell) isConsoleHubView() bool {
 	switch s.console.view {
-	case cViewInbox, cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks:
+	case cViewInbox, cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks, cViewBuiltinApp:
 		return true
 	}
 	return false
@@ -1274,6 +1279,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 					s.switchSession(mainSessionID)
 					s.consoleSwitchView(cViewChat)
 				})
+				s.renderSidebarChildTree(mainSessionID, 1, q)
 			}
 
 			// Transparent scrim inside subrail when Add popover is open so clicking
@@ -1530,6 +1536,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 											s.deleteWorkbenchSession(wb.ID)
 										})
 									})
+									s.renderSidebarChildTree(wb.ID, 1, q)
 								}
 							})
 						}
@@ -1597,10 +1604,106 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 								s.consoleToast(s.tr("已删除会话", "Side chat deleted"))
 							})
 						})
+						s.renderSidebarChildTree(side.ID, 1, q)
 					}
 				})
 			})
 		})
+	})
+}
+
+// renderSidebarChildTree renders Qoder-style nested independent child sessions
+// ("└ <title>") directly underneath parentID with a crisp L-shaped elbow
+// connector, live running pulse dot, unread dot, and hover delete.
+func (s *Shell) renderSidebarChildTree(parentID string, depth int, q string) {
+	if depth > 3 {
+		return
+	}
+	children := s.delegatedChildrenOf(parentID)
+	if len(children) == 0 {
+		return
+	}
+	accent := s.consoleAccent()
+	leftPad := float32(10 + (depth-1)*14)
+	ui.Column().Key(fmt.Sprintf("c-chtree-%s-%d", parentID, depth)).Style(
+		style.Padding(1, 0, 2, leftPad), style.Gap(2), style.NoShrink(true),
+	).Children(func() {
+		for _, ch := range children {
+			ch := ch
+			if q != "" && !strings.Contains(strings.ToLower(ch.Title+" "+ch.Preview), q) {
+				continue
+			}
+			active := s.sess.activeID == ch.ID
+			running := s.isSessionRunningLocked(ch.ID)
+			bg, fg := style.Transparent, theme.Ink2
+			if active {
+				bg, fg = theme.SecContainer, theme.OnSecContainer
+			}
+			ui.Row().Key("c-child-"+ch.ID).Group().Style(
+				style.Padding(4, 6, 4, 4), style.Radius(999), style.Gap(5), style.Align(style.Center),
+				style.Background(bg), style.Hover(style.Background(func() style.Color {
+					if active {
+						return bg
+					}
+					return theme.SurfaceHigh
+				}())),
+			).Children(func() {
+				// Crisp Qoder-style L-elbow connector ("└")
+				ui.Box().Key("c-child-elbow-"+ch.ID).Style(
+					style.Width(10), style.Height(14), style.Margin(0, 0, 5, 2), style.NoShrink(true),
+					style.BorderWidth(0, 0, 1.2, 1.2),
+					style.BorderColor(theme.Outline), style.Radius(0, 0, 0, 4),
+				)
+				ui.Row().Key("c-child-open-"+ch.ID).Style(
+					style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center),
+					style.Padding(1, 0), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(ch.Title).Children(func() {
+					ui.Text(ch.Title).Style(
+						style.FontSize(12), style.FontWeight(func() style.Weight {
+							if active {
+								return 600
+							}
+							return 500
+						}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+					)
+					if running {
+						ui.Box().Key("c-child-run-"+ch.ID).Style(
+							style.Width(7), style.Height(7), style.Radius(4),
+							style.Background(accent.Primary), style.NoShrink(true),
+						).Tooltip(s.tr("子会话运行中…", "Child session running…"))
+					} else if ch.Unread {
+						ui.Box().Key("c-child-unread-"+ch.ID).Style(
+							style.Width(6), style.Height(6), style.Radius(3),
+							style.Background(theme.Mint), style.NoShrink(true),
+						).Tooltip(s.tr("子会话已完成", "Child session completed"))
+					}
+				}).OnClick(func() {
+					s.switchSession(ch.ID)
+					s.consoleSwitchView(cViewChat)
+					if ch.Kind == "workbench" {
+						s.wbInvalidateGitCache()
+						s.refreshWorkbenchDiff()
+					}
+				})
+
+				ui.Box().Key("c-child-del-"+ch.ID).Style(
+					style.Width(18), style.Height(18), style.Radius(999),
+					style.Opacity(0), style.GroupHover(style.Opacity(1)),
+					style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除子会话 %s", "Delete child session %s"), ch.Title)).Tooltip(s.tr("删除此子会话", "Delete child session")).Children(func() {
+					ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					if ch.Kind == "workbench" {
+						s.deleteWorkbenchSession(ch.ID)
+					} else {
+						s.deleteSideChat(ch.ID)
+					}
+					s.consoleToast(s.tr("已删除子会话", "Child session deleted"))
+				})
+			})
+			s.renderSidebarChildTree(ch.ID, depth+1, q)
+		}
 	})
 }
 
@@ -1832,6 +1935,25 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					chatTitle := s.tr("主聊天 · 个人助理", "Main Chat · Assistant")
 					if !s.isMainSession() && activeRec != nil && strings.TrimSpace(activeRec.Title) != "" {
 						chatTitle = activeRec.Title
+					}
+					if activeRec != nil && activeRec.RelationKind == "delegated" && activeRec.ParentID != "" {
+						parentName := s.tr("主聊天", "Main Chat")
+						if p := s.sessionByID(activeRec.ParentID); p != nil && strings.TrimSpace(p.Title) != "" {
+							parentName = p.Title
+						}
+						parentID := activeRec.ParentID
+						ui.Row().Key("c-chat-parent-crumb").Style(
+							style.Height(24), style.Padding(0, 8), style.Radius(999), style.Gap(4), style.Align(style.Center),
+							style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+							style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(s.tr("返回父会话", "Back to parent")).Tooltip(s.tr("返回父会话：", "Return to parent: ") + parentName).Children(func() {
+							ui.Icon(lucide.CornerUpLeft()).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
+							ui.Text(oneLine(parentName, 16)).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+						}).OnClick(func() {
+							s.switchSession(parentID)
+							s.consoleSwitchView(cViewChat)
+						})
+						s.consolePill(s.tr("独立子会话", "Child Session"), accent.Container, accent.OnContainer)
 					}
 					ui.Text(chatTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					s.RenderUnifiedModelCapsule("chat")

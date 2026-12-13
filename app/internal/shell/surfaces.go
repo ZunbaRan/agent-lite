@@ -35,6 +35,7 @@ const (
 	SurfaceKindProject     SurfaceKind = "project"
 	SurfaceKindSettingsCat SurfaceKind = "settings-category"
 	SurfaceKindSettingItem SurfaceKind = "setting-item"
+	SurfaceKindBuiltinApp  SurfaceKind = "builtin-app"
 )
 
 type SurfaceSpec struct {
@@ -249,6 +250,13 @@ func NormalizeSurfaceID(raw string) string {
 		}
 		return "project:" + pid
 	}
+	if strings.HasPrefix(id, "app:") {
+		aid := strings.TrimSpace(strings.TrimPrefix(id, "app:"))
+		if aid == "" {
+			return ""
+		}
+		return "app:" + aid
+	}
 	return id
 }
 
@@ -302,6 +310,8 @@ func surfaceDefaultSize(normID string) (int, int) {
 			return 440, 240
 		}
 		return 440, 360
+	case strings.HasPrefix(normID, "app:"):
+		return cardSize(strings.TrimPrefix(normID, "app:"))
 	case strings.HasPrefix(normID, "settings:"):
 		return 520, 580
 	case strings.HasPrefix(normID, "project:"),
@@ -470,7 +480,153 @@ func (s *Shell) SurfaceCatalog() []SurfaceSpec {
 		})
 	}
 
+	for _, appSpec := range s.builtinAppSurfaceSpecs() {
+		out = append(out, appSpec)
+	}
+
 	return out
+}
+
+// builtinAppSurfaceSpecs lists all built-in utility apps that dock cleanly into
+// Board (cViewBuiltinApp) and tear out onto the desktop as native floating cards.
+// User-created custom apps (!p.Builtin) are strictly excluded.
+func (s *Shell) builtinAppSurfaceSpecs() []SurfaceSpec {
+	defs := []struct {
+		fragID string
+		zh, en string
+		subZh  string
+		subEn  string
+		seed   string
+	}{
+		{"todo:list", "待办清单", "Todos", "每日待办、优先级与快速勾选", "Tasks, priorities & quick toggles", theme.SeedIris},
+		{"note:list", "笔记", "Notes", "随时记录灵感、摘录与草稿", "Quick notes, drafts & excerpts", theme.SeedOchre},
+		{"reminder:list", "提醒", "Reminders", "一次性与周期桌面提醒", "One-shot & recurring reminders", theme.SeedTerracotta},
+		{"timer:list", "计时与专注", "Timer & Focus", "倒计时与 25 分钟番茄钟专注模式", "Countdown & 25-min Pomodoro timer", theme.SeedTeal},
+		{"clip:history", "剪贴板历史", "Clipboard History", "本机复制记录检索与一键回填", "Local clipboard search & paste", theme.SeedSlate},
+		{"snippet:list", "常用片段", "Snippets", "可复用文本模板，支持变量占位快速填充", "Reusable text templates & snippets", theme.SeedMoss},
+		{"disk:analyzer", "磁盘体检", "Mac Pulse", "本机磁盘占用分析与清理建议", "Local disk usage & cleanup insights", theme.SeedTeal},
+		{"builtin:apps", "内置应用目录", "Built-in Apps", "全部内置小工具与桌面能力一览", "All built-in utility mini-apps", theme.SeedIris},
+	}
+	out := make([]SurfaceSpec, 0, len(defs))
+	for _, d := range defs {
+		w, h := cardSize(d.fragID)
+		out = append(out, SurfaceSpec{
+			ID:          "app:" + d.fragID,
+			Kind:        SurfaceKindBuiltinApp,
+			Title:       s.tr(d.zh, d.en),
+			Subtitle:    s.tr(d.subZh, d.subEn),
+			BoardView:   cViewBuiltinApp,
+			TargetParam: d.fragID,
+			DefaultW:    w,
+			DefaultH:    h,
+			Tone:        "agent",
+			Seed:        d.seed,
+		})
+	}
+	return out
+}
+
+// isCustomAppFragment reports whether fragID belongs to a user-created custom
+// plugin app or standalone pinned card, which intentionally stay outside Board
+// docking ("custom app 不参与").
+func (s *Shell) isCustomAppFragment(fragID string) bool {
+	if fragID == "" || strings.HasPrefix(fragID, "pinned:") {
+		return true
+	}
+	if s.plugins != nil {
+		if p, ok := s.plugins.ByView(fragID); ok && !p.Builtin {
+			return true
+		}
+	}
+	return false
+}
+
+// builtinFragmentToSurface maps ANY built-in app fragment ID (opened from Chat,
+// Petals, Explore, Artifacts, or tools) to its canonical Board Surface ID so
+// built-in apps can dock into Board and tear back out seamlessly.
+// Custom user apps always return ("", false).
+func (s *Shell) builtinFragmentToSurface(fragID string) (string, bool) {
+	if s.isCustomAppFragment(fragID) {
+		return "", false
+	}
+	switch fragID {
+	case "builtin:artifacts":
+		return "resources", true
+	case "builtin:inbox":
+		return "inbox", true
+	case "calendar:view", "calendar:gantt":
+		return "calendar", true
+	case "builtin:tasks":
+		return "tasks", true
+	case "builtin:ideas":
+		return "ideas", true
+	case "builtin:skills":
+		return "skills", true
+	case "today:brief":
+		return "overview", true
+	case "builtin:workspace":
+		return "files", true
+	case "builtin:settings":
+		return "settings:models", true
+	case "builtin:permissions":
+		return "settings:privacy", true
+	case "builtin:connectors":
+		return "settings:connectors", true
+	case "builtin:mcp":
+		return "setting:mcp-list", true
+	case "builtin:rules":
+		return "settings:rules", true
+	case "builtin:a2a":
+		return "setting:a2a-name", true
+	case "todo:list", "note:list", "reminder:list", "timer:list",
+		"clip:history", "snippet:list", "disk:analyzer", "builtin:apps":
+		return "app:" + fragID, true
+	case "builtin:catalog":
+		return "app:builtin:apps", true
+	}
+	return "", false
+}
+
+// fragmentDockSurfaceID returns the canonical Board surface ID that floating
+// fragment f can dock into, or ("", false) for custom apps and ephemeral trace cards.
+func (s *Shell) fragmentDockSurfaceID(f *fragment) (string, bool) {
+	if f == nil || f.pinnedCard != nil {
+		return "", false
+	}
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		return sid, true
+	}
+	if f.id == "builtin:setting" {
+		raw := ""
+		if f.params != nil {
+			for _, k := range []string{"item", "id", "setting", "key"} {
+				if v := strings.TrimSpace(f.params[k]); v != "" {
+					raw = v
+					break
+				}
+			}
+		}
+		if raw != "" {
+			return NormalizeSurfaceID("setting:" + raw), true
+		}
+		return "settings:models", true
+	}
+	return s.builtinFragmentToSurface(f.id)
+}
+
+// DockFragmentToBoard closes floating fragment f (whether "surface:*" or a
+// built-in app like "builtin:artifacts" / "todo:list" / "timer:list") and docks
+// straight into its canonical view inside L3 Board.
+func (s *Shell) DockFragmentToBoard(f *fragment) error {
+	if f == nil {
+		return fmt.Errorf("nil fragment")
+	}
+	sid, ok := s.fragmentDockSurfaceID(f)
+	if !ok {
+		return fmt.Errorf("fragment %q does not dock into Board", f.id)
+	}
+	s.closeFragment(f, "dock")
+	return s.DockSurfaceToBoard(sid)
 }
 
 // LookupSurface resolves a raw surface ID (including aliases and optional
@@ -488,11 +644,12 @@ func (s *Shell) LookupSurface(id string) (SurfaceSpec, bool) {
 	return SurfaceSpec{}, false
 }
 
-// ActiveTornOutSurfaces returns all currently open floating "surface:*" cards.
+// ActiveTornOutSurfaces returns all currently open floating cards backed by a
+// Board surface (both "surface:*" cards and dockable built-in apps).
 func (s *Shell) ActiveTornOutSurfaces() []SurfaceStatus {
 	out := make([]SurfaceStatus, 0)
 	for _, f := range s.frags.open {
-		sid, ok := ParseSurfaceFragmentID(f.id)
+		sid, ok := s.fragmentDockSurfaceID(f)
 		if !ok {
 			continue
 		}
@@ -525,20 +682,28 @@ func (s *Shell) IsSurfaceTornOut(id string) bool {
 	if !ok {
 		return false
 	}
+	if spec.Kind == SurfaceKindBuiltinApp {
+		return s.frags.byID(spec.TargetParam) != nil || s.frags.byID(SurfaceFragmentID(spec.ID)) != nil
+	}
 	return s.frags.byID(SurfaceFragmentID(spec.ID)) != nil
 }
 
 // ==================== TEAR-OUT & DOCK-BACK LIFECYCLE ====================
 
 // TearOutSurface opens (or focuses/restores if already open) any Board module,
-// Project, Settings category, or individual Setting item as a live floating
-// desktop card ("surface:<id>").
+// Project, Settings category, individual Setting item, or Built-in App as a
+// live floating desktop card.
 func (s *Shell) TearOutSurface(id string) (*fragment, error) {
 	spec, ok := s.LookupSurface(id)
 	if !ok {
 		return nil, fmt.Errorf("unknown surface %q", id)
 	}
 	applog.Info("ui", "surface_tear_out", "surface", spec.ID, "kind", spec.Kind)
+	if spec.Kind == SurfaceKindBuiltinApp {
+		f := s.openFragment(spec.TargetParam, nil, "user")
+		s.invalidate()
+		return f, nil
+	}
 	fragID := SurfaceFragmentID(spec.ID)
 	f := s.openFragment(fragID, map[string]string{"surface": spec.ID}, "user")
 	s.invalidate()
@@ -547,7 +712,7 @@ func (s *Shell) TearOutSurface(id string) (*fragment, error) {
 
 // DockSurfaceToBoard closes the floating card for id (if open), opens/focuses
 // the L3 Board, and navigates directly to that exact module, project, settings
-// category, or highlighted setting item.
+// category, highlighted setting item, or built-in app.
 func (s *Shell) DockSurfaceToBoard(id string) error {
 	spec, ok := s.LookupSurface(id)
 	if !ok {
@@ -557,10 +722,26 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 	if f := s.frags.byID(SurfaceFragmentID(spec.ID)); f != nil {
 		s.closeFragment(f, "dock")
 	}
+	if spec.Kind == SurfaceKindBuiltinApp {
+		if f := s.frags.byID(spec.TargetParam); f != nil {
+			s.closeFragment(f, "dock")
+		}
+	} else {
+		// Also close any legacy built-in fragment mapped to this Board surface
+		// (e.g. "builtin:artifacts" when docking "resources").
+		for _, openF := range append([]*fragment(nil), s.frags.open...) {
+			if mapped, mok := s.builtinFragmentToSurface(openF.id); mok && mapped == spec.ID {
+				s.closeFragment(openF, "dock")
+			}
+		}
+	}
 	s.ShowConsole("dock")
 	switch spec.Kind {
 	case SurfaceKindModule:
 		s.consoleSwitchView(spec.BoardView)
+	case SurfaceKindBuiltinApp:
+		s.console.activeBuiltinAppID = spec.TargetParam
+		s.consoleSwitchView(cViewBuiltinApp)
 	case SurfaceKindProject:
 		s.console.activeProjectID = spec.TargetParam
 		s.consoleSwitchView(cViewProjectDetail)
@@ -874,9 +1055,70 @@ func (s *Shell) consolePageSurfaceID(pageKey string) string {
 		return "automations"
 	case "c-hooks":
 		return "hooks"
+	case "c-builtin-app":
+		if s.console.activeBuiltinAppID != "" {
+			return "app:" + s.console.activeBuiltinAppID
+		}
+		return ""
 	default:
 		return ""
 	}
+}
+
+// boardAppFrag returns a persistent board-hosted *fragment instance for a
+// built-in utility app so its exact single-source-of-truth f.body() renders
+// natively inside L3 Board while retaining filter/scroll/input state.
+func (s *Shell) boardAppFrag(fragID string) *fragment {
+	if s.console.boardAppFrags == nil {
+		s.console.boardAppFrags = map[string]*fragment{}
+	}
+	if f, ok := s.console.boardAppFrags[fragID]; ok && f != nil {
+		return f
+	}
+	f := &fragment{
+		s:      s,
+		id:     fragID,
+		inst:   "board:" + fragID,
+		params: map[string]string{},
+		fields: map[string]string{},
+	}
+	s.console.boardAppFrags[fragID] = f
+	return f
+}
+
+// consoleBuiltinAppView renders any docked Built-in Utility App inside L3 Board
+// using the exact same single-source-of-truth f.body() renderer, paired with a
+// crisp header ("← 返回资源库" + "↗ 拆出卡片") so users can freely dock and tear out.
+func (s *Shell) consoleBuiltinAppView() {
+	fragID := strings.TrimSpace(s.console.activeBuiltinAppID)
+	if fragID == "" {
+		s.consoleSwitchView(cViewResources)
+		return
+	}
+	sid := "app:" + fragID
+	title := fragID
+	subtitle := s.tr("内置应用 · 支持在看板内使用或一键拆出为独立桌面浮卡", "Built-in app · use docked in Board or tear out as a floating desktop card")
+	if spec, ok := s.LookupSurface(sid); ok {
+		title = spec.Title
+		if spec.Subtitle != "" {
+			subtitle = spec.Subtitle
+		}
+	}
+	f := s.boardAppFrag(fragID)
+	s.consolePage("c-builtin-app", title, subtitle,
+		func() {
+			s.consoleQuietBtn("c-bapp-back", s.tr("← 返回资源库", "← Artifacts"), func() {
+				s.consoleSwitchView(cViewResources)
+			})
+		},
+		func() {
+			s.consoleCard("c-bapp-host-"+fragID, func() {
+				ui.Column().Key("c-bapp-body-"+fragID).Style(style.Width(style.Fill), style.MinHeight(460), style.Gap(8)).Children(func() {
+					f.body()
+				})
+			})
+		},
+	)
 }
 
 // ==================== JSON BRIDGE HELPERS (CONTROL IPC) ====================

@@ -438,6 +438,7 @@ func start() error {
 	mcp.SetArtifactCardOpener(sh.ReopenArtifactCard)
 	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
+	mcp.SetChatSessionController(sh)
 	if data.Schedules != nil {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}
@@ -629,6 +630,9 @@ func (t *projectMountTracker) consume(action, projectID string) string {
 // root destruction and gating out-of-workspace writes / ask mode).
 func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any) (bool, string) {
 	if sh != nil {
+		if block, reason := sh.CheckDelegationPolicyForSession(sessionID, toolName, input); block {
+			return true, reason
+		}
 		if block, reason := sh.CheckA2AToolPrivacyForSession(sessionID, toolName, input); block {
 			return true, reason
 		}

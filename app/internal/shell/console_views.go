@@ -2979,7 +2979,9 @@ func (s *Shell) consoleResourcesView() {
 			cntDoc++
 		}
 	}
-	cntAll := len(cards) + len(files)
+	builtinApps := s.builtinAppSurfaceSpecs()
+	cntApps := len(builtinApps)
+	cntAll := len(cards) + len(files) + cntApps
 
 	promoteToFileSpace := func(artKey, filename, body, targetFolder string) {
 		if s.mem == nil {
@@ -3044,20 +3046,54 @@ func (s *Shell) consoleResourcesView() {
 					})
 				}
 				ft("all", s.tr("全部", "All"), cntAll)
+				ft("apps", s.tr("内置应用", "Built-in Apps"), cntApps)
 				ft("doc", s.tr("文档", "Docs"), cntDoc)
 				ft("table", s.tr("表格与数据", "Tables"), cntTable)
 				ft("code", s.tr("代码与 Diff", "Code & Diff"), cntCode)
 				ft("card", s.tr("卡片", "Cards"), cntCard)
 			})
 
+			showApps := ve.resFilter == "all" || ve.resFilter == "apps"
 			showCards := ve.resFilter == "all" || ve.resFilter == "card"
 			var filtFiles []apps.FileArtifact
-			if ve.resFilter != "card" {
+			if ve.resFilter != "card" && ve.resFilter != "apps" {
 				for _, f := range files {
 					if ve.resFilter == "all" || classifyFileArtifact(f) == ve.resFilter {
 						filtFiles = append(filtFiles, f)
 					}
 				}
+			}
+
+			// Built-in Apps section: every built-in app opens docked inside Board
+			// OR tears out as a floating desktop card (custom user apps stay standalone).
+			if showApps && len(builtinApps) > 0 {
+				s.consoleCard("c-res-builtin-apps", func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text(s.tr("内置应用（看板 ↔ 浮卡互通）", "Built-in Apps (Board ↔ Floating Card)")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
+						s.consolePill(fmt.Sprintf("%d", len(builtinApps)), accent.Container, accent.OnContainer)
+					})
+					ui.Row().Style(style.Gap(10), style.Wrap(true)).Children(func() {
+						for _, sp := range builtinApps {
+							sp := sp
+							ui.Column().Key("cres-app-"+sp.TargetParam).Style(
+								style.Width(240), style.Padding(11, 13), style.Radius(14), style.Gap(8),
+								style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+							).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+									ui.Icon(s.appIcon(sp.TargetParam)).Style(style.FontSize(15), style.TextColor(accent.Primary), style.NoShrink(true))
+									ui.Text(sp.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+								})
+								ui.Text(sp.Subtitle).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.38))
+								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+									s.consoleQuietBtn("cres-app-dock-"+sp.TargetParam, s.tr("在看板打开", "Open in Board"), func() {
+										_ = s.DockSurfaceToBoard(sp.ID)
+									})
+									s.renderTearOutBtn(sp.ID, "cres-app-tear-"+sp.TargetParam)
+								})
+							})
+						}
+					})
+				})
 			}
 
 			// Inline Artifact Preview Panel rendered ABOVE the artifact list (matching File Space)

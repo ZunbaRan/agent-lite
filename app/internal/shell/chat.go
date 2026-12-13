@@ -869,6 +869,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 				s.recordSessionActivity(false, last.text)
 			}
 		}
+		s.onDelegatedTurnFinishedLocked(s.activeSessID(), e.Aborted, "")
 		u := s.sessionUsage()
 		kvPct, hasKV := u.LastCacheHitRate()
 		applog.Info("chat", "turn_done",

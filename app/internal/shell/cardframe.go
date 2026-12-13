@@ -748,7 +748,7 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				}
 			})
 		}
-		if isSurface {
+		if _, canDock := s.fragmentDockSurfaceID(f); canDock {
 			dockLbl := s.tr("放回看板", "Dock")
 			ui.Box().Key("dock-to-board").Group().Style(
 				style.Padding(3, 10), style.MinHeight(26), style.Radius(999),
@@ -756,14 +756,14 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				style.Hover(style.Background(theme.SurfaceHigh)),
 				ui.Animate(&ui.Transition{Colors: true, Radius: true, Animation: snap}),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
-			).Label(dockLbl).Tooltip(s.tr("收回卡片并在看板中定位到此模块", "Dock card back into Board")).Role(ui.RoleButton).Children(func() {
+			).Label(dockLbl).Tooltip(s.tr("收回卡片并在看板中定位到此模块/内置应用", "Dock card back into Board")).Role(ui.RoleButton).Children(func() {
 				ui.Text(dockLbl).Style(
 					style.FontSize(11), style.FontWeight(500),
 					style.TextColor(theme.OnSecContainer),
 					style.Margin(style.AutoMargin), style.SingleLine(true),
 				)
 			}).OnClick(func() {
-				_ = s.DockSurfaceToBoard(surfID)
+				_ = s.DockFragmentToBoard(f)
 			})
 		}
 		iconBtn("close", s.tr("关闭 "+f.title(), "Close "+f.title()), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(func() {

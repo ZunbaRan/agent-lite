@@ -580,6 +580,20 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 					s.invalidate()
 				})
 			})
+			ui.Row().Key("cset-nested-deleg-row").Style(style.Align(style.Center), style.Gap(10), style.Padding(8, 10), style.Radius(12), style.Background(theme.SurfaceLow)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("允许多层委派（独立子会话再派子会话）", "Allow Multi-Level Delegation")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("开启后，独立子会话可继续创建下级子会话；并行用量会明显增加（默认关闭）", "Allow delegated child sessions to spawn further child sessions (off by default)")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("cset-nested-deleg-sw", s.tr("允许多层委派", "Allow Multi-Level Delegation"), st.NestedDelegation, func() {
+					next := !st.NestedDelegation
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.NestedDelegation = next })
+					}
+					applog.Info("settings", "nested_delegation_changed", "enabled", next)
+					s.invalidate()
+				})
+			})
 			ui.Row().Key("cset-dev-tools-row").Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Margin(4, 0, 0, 0)).Children(func() {
 				s.consoleQuietBtn("cset-mygo-insp", s.tr("MyGo 调试器 (⌥⌘I)", "MyGo Inspector (⌥⌘I)"), func() {
 					s.ToggleMyGoInspector()

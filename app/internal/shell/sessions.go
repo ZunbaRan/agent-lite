@@ -38,7 +38,8 @@ type SessionRecord struct {
 	Promoted          bool      `json:"promoted,omitempty"`
 	Unread            bool      `json:"unread,omitempty"`
 	ParentID          string    `json:"parent_id,omitempty"`
-	RelationKind      string    `json:"relation_kind,omitempty"` // "" | "side_task" | "fork"
+	RelationKind      string    `json:"relation_kind,omitempty"` // "" | "side_task" | "fork" | "delegated"
+	CallbackMode      string    `json:"callback_mode,omitempty"` // "" | "supervise" | "none"
 	ForkedFromEntryID string    `json:"forked_from_entry_id,omitempty"`
 	ForkedFromTitle   string    `json:"forked_from_title,omitempty"`
 	WorkDir           string    `json:"work_dir,omitempty"`

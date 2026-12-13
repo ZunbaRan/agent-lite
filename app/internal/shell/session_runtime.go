@@ -490,7 +490,9 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			}
 		}
 	case agent.Error:
+		st.running = false
 		st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})
+		s.onDelegatedTurnFinishedLocked(sessionID, false, e.Text)
 	case agent.TurnDone:
 		st.running = false
 		st.tool = ""
@@ -571,6 +573,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		if !e.Aborted && strings.TrimSpace(replyText) != "" {
 			s.recordSessionActivityFor(sessionID, false, replyText)
 		}
+		s.onDelegatedTurnFinishedLocked(sessionID, e.Aborted, "")
 		// Mark unread and surface a lightweight notification linking back to this session.
 		// Side Tasks currently visible in the right-hand split pane stay quiet without background toasts.
 		title := sessionID

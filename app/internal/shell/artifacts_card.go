@@ -250,6 +250,13 @@ func (f *fragment) artifactAppsSection(projFilter, q, activeProj string, seed, t
 					})
 				}
 				if p.Manifest.PrimaryView != "" {
+					if p.Builtin {
+						if sid, ok := s.builtinFragmentToSurface(p.Manifest.PrimaryView); ok {
+							mini("art-app-board-"+p.Manifest.ID, s.tr("在看板打开", "In Board")).OnClick(func() {
+								_ = s.DockSurfaceToBoard(sid)
+							})
+						}
+					}
 					mini("art-app-open-"+p.Manifest.ID, s.tr("打开", "Open")).OnClick(func() {
 						s.openAppManual(p.Manifest.ID, "user")
 					})

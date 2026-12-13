@@ -59,7 +59,8 @@ type Settings struct {
 	DisabledApps   []string          `json:"disabled_apps,omitempty"`
 	SmartSuggest     *bool             `json:"smart_suggest,omitempty"`    // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
 	AutoApproveLocal *bool             `json:"auto_approve_local,omitempty"` // nil = enabled (skip local bash/read popups; still confirm A2A/outbound/catastrophic)
-	DeveloperMode    bool              `json:"developer_mode,omitempty"`   // show cache %, event dots, GPU/architecture diagnostics
+	DeveloperMode    bool              `json:"developer_mode,omitempty"`     // show cache %, event dots, GPU/architecture diagnostics
+	NestedDelegation bool              `json:"nested_delegation,omitempty"`  // allow delegated child sessions to create further child sessions (default false)
 	WorkSource     string            `json:"work_source,omitempty"`      // user's daily work inbox: "feishu", "wechat", "other"
 	PermPromptSeen bool              `json:"perm_prompt_seen,omitempty"` // permission onboarding card shown
 	RecentPrompts  []string          `json:"recent_prompts,omitempty"`

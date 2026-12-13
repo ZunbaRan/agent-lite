@@ -679,3 +679,106 @@ func TestConsoleStreamMonotonicGlowAngleSurvivesMidTurnRebuilds(t *testing.T) {
 		t.Fatalf("expected turnGlowStart cleared on notifyStreamTurnDone")
 	}
 }
+
+func TestShimmerAndJellyKeyframesNeverPanicAcrossAllElapsed(t *testing.T) {
+	// Exhaustively sweep every millisecond + critical sub-millisecond boundary
+	// values (especially 60..70ms which previously caused crash.log panic
+	// "ui: keyframe times must strictly increase").
+	samples := make([]time.Duration, 0, 660)
+	samples = append(samples, -5*time.Millisecond, 0, 500*time.Microsecond)
+	for ms := 1; ms <= 620; ms++ {
+		samples = append(samples, time.Duration(ms)*time.Millisecond)
+	}
+	samples = append(samples,
+		59*time.Millisecond+900*time.Microsecond,
+		60*time.Millisecond+500*time.Microsecond,
+		69*time.Millisecond+999*time.Microsecond,
+		70*time.Millisecond+1*time.Microsecond,
+		119*time.Millisecond+999*time.Microsecond,
+		509*time.Millisecond+999*time.Microsecond,
+		539*time.Millisecond+999*time.Microsecond,
+		589*time.Millisecond+999*time.Microsecond,
+	)
+
+	assertStrictlyIncreasing := func(name string, elapsed time.Duration, frames []ui.Keyframe) {
+		t.Helper()
+		if len(frames) < 2 {
+			t.Fatalf("%s at elapsed=%v returned <2 frames: %+v", name, elapsed, frames)
+		}
+		if frames[0].At != 0 {
+			t.Fatalf("%s at elapsed=%v first frame At=%v, want 0", name, elapsed, frames[0].At)
+		}
+		for i := 1; i < len(frames); i++ {
+			if frames[i].At <= frames[i-1].At {
+				t.Fatalf("%s at elapsed=%v non-increasing keyframe[%d].At=%v <= keyframe[%d].At=%v",
+					name, elapsed, i, frames[i].At, i-1, frames[i-1].At)
+			}
+		}
+	}
+
+	for _, elapsed := range samples {
+		if xf, of, ok := buildUserBubbleShimmerFrames(elapsed); ok {
+			assertStrictlyIncreasing("shimmer.x", elapsed, xf)
+			assertStrictlyIncreasing("shimmer.op", elapsed, of)
+		} else if elapsed < shimmerTotal {
+			t.Fatalf("expected shimmer active at elapsed=%v", elapsed)
+		}
+
+		if sx, sy, ty, ok := buildTurnJellyFrames(elapsed); ok {
+			assertStrictlyIncreasing("jelly.sx", elapsed, sx)
+			assertStrictlyIncreasing("jelly.sy", elapsed, sy)
+			assertStrictlyIncreasing("jelly.y", elapsed, ty)
+		} else if elapsed < jellyTotal {
+			t.Fatalf("expected jelly active at elapsed=%v", elapsed)
+		}
+	}
+
+	// Verify safeKeyframes inside a real MyGo ui.Tester never panics even on
+	// adversarial degenerate inputs AND at the exact historical crash offset (63ms).
+	tt := ui.NewTester(func() {
+		xf, of, _ := buildUserBubbleShimmerFrames(63 * time.Millisecond)
+		_ = safeKeyframes(xf)
+		_ = safeKeyframes(of, ui.KeyframeOptions{NonMotion: true})
+
+		sx, sy, ty, _ := buildTurnJellyFrames(90 * time.Millisecond)
+		_ = safeKeyframes(sx)
+		_ = safeKeyframes(sy)
+		_ = safeKeyframes(ty)
+
+		// Adversarial duplicate-zero and unsorted timestamps must fall back safely.
+		dup := safeKeyframes([]ui.Keyframe{{At: 0, Value: 1}, {At: 0, Value: 2}})
+		if dup.Get() != 2 {
+			t.Errorf("expected degenerate safeKeyframes fallback=2, got %v", dup.Get())
+		}
+	}, 200, 120)
+	settle(tt)
+}
+
+func TestConsoleUserBubbleCopyAndTurnJelly(t *testing.T) {
+	e := seedConsoleChatEnv(t)
+	e.s.chat.msgs = []*message{
+		{id: 1, role: roleUser, text: "帮我检查一下合同第8条", done: true, turn: 1},
+		{id: 2, role: roleAgent, text: "已检查完成，核心条款清晰。", done: false, turn: 1},
+	}
+	e.s.chat.next = 2
+	e.s.chat.running = true
+	e.s.beginStreamTurn()
+
+	// Complete the turn -> must arm jellyPending[2] for the finished assistant bubble.
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	st := streamExt(e.s)
+	if !st.jellyPending[2] {
+		t.Fatalf("expected TurnDone to arm jellyPending[2] for completed assistant bubble")
+	}
+
+	// Render Console IM Chat and verify user bubble copy button exists and works.
+	ct := ui.NewTester(e.s.ConsoleView, 1180, 760)
+	settle(ct)
+	if err := ct.Click("复制消息"); err != nil {
+		t.Fatalf("expected hover copy button on user message bubble: %v", err)
+	}
+	settle(ct)
+	if !strings.Contains(e.s.console.toastMsg, "复制") && !strings.Contains(e.s.console.toastMsg, "Copied") {
+		t.Fatalf("expected copy toast after clicking user copy button, got %q", e.s.console.toastMsg)
+	}
+}

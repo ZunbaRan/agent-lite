@@ -12,6 +12,7 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/applog"
 	"agentlite/internal/theme"
 )
 
@@ -121,6 +122,7 @@ func (s *Shell) ActiveMode() string {
 // any running agent stream.
 func (s *Shell) SwitchMode(mode, source string) error {
 	rawNorm := strings.ToLower(strings.TrimSpace(mode))
+	applog.Info("ui", "mode_switch", "to", rawNorm, "source", source, "session", s.activeSessID())
 	if rawNorm == "hide" || rawNorm == "hidden" {
 		s.flushActiveDraft()
 		u := unifiedExt(s)

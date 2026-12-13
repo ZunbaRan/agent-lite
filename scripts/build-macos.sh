@@ -28,11 +28,14 @@ if [[ -z "$IDENT" ]]; then
 fi
 
 cd "$APP_DIR"
+# Keep MyGo's built-in Native UI Inspector (Elements / Styles / 120-frame Performance / Issues)
+# available via Opt+Cmd+I / F12 and Developer Mode unless explicitly disabled with MYGO_INSPECTOR=0.
+export MYGO_INSPECTOR="${MYGO_INSPECTOR:-1}"
 if [[ -n "$IDENT" ]]; then
-  echo "→ Signing with identity: $IDENT"
+  echo "→ Signing with identity: $IDENT (MYGO_INSPECTOR=$MYGO_INSPECTOR)"
   go tool mygo build -sign "$IDENT"
 else
-  echo "→ No valid Code Signing identity found; falling back to ad-hoc signing"
+  echo "→ No valid Code Signing identity found; falling back to ad-hoc signing (MYGO_INSPECTOR=$MYGO_INSPECTOR)"
   go tool mygo build
 fi
 

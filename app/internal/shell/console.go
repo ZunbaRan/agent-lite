@@ -293,6 +293,7 @@ func (s *Shell) ShowConsole(source string) {
 			Height:    ch,
 			MinWidth:  consoleMinW,
 			MinHeight: consoleMinH,
+			Page:      mygo.PageOptions{DevTools: mygo.DevToolsEnabled},
 			StateKey:  "console",
 			Content:   ui.View(s.ConsoleView),
 		})
@@ -2618,10 +2619,27 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		if s.console.rightDrawerOpen {
 			maxW = 420
 		}
-		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center), style.Gap(6)).Children(func() {
+			// Hover-revealed pure-icon copy button beside user's own bubble.
+			ui.Row().Key(fmt.Sprintf("c-usr-copy-%d", m.id)).Style(
+				style.Height(26), style.Padding(0, 6), style.Radius(999), style.Align(style.Center),
+				style.Background(style.Transparent), style.Hover(style.Background(theme.SurfaceHigh)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+				style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Hover(style.Opacity(1)),
+				ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 150)}),
+			).Role(ui.RoleButton).Label(s.tr("复制消息", "Copy message")).Tooltip(s.tr("复制消息", "Copy message")).Children(func() {
+				ui.Icon(iconCopy).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			}).OnClick(func() {
+				copyStr := body
+				if copyStr == "" {
+					copyStr = m.text
+				}
+				s.copyText(copyStr)
+				s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
+			})
 			bubbleEl := ui.Column().Style(
-				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 18, 6, 18), style.Gap(6),
-				style.Background(accent.Container), style.Origin(0.95, 1), style.Position(style.Relative),
+				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
+				style.Background(accent.Container), style.Origin(0.95, 0.15), style.Position(style.Relative),
 			)
 			s.enter(bubbleEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 14, Scale: 0.97}, style.Transform{}, ui.Animation{
 				Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
@@ -2633,13 +2651,13 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 						style.Background(theme.SurfaceLowest),
 					).Children(func() {
 						ui.Icon(lucide.Reply()).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
-						ui.Text(quote).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+						ui.Text(quote).Selectable().Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 					})
 				}
 				if body != "" {
-					ui.Text(body).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
+					ui.Text(body).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
 				}
-				s.consoleRenderUserBubbleShimmer(m.id, 18, 18, 6, 18)
+				s.consoleRenderUserBubbleShimmer(m.id, 18, 6, 18, 18)
 			})
 		})
 	case roleAgent:
@@ -2665,10 +2683,12 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				ui.Row().Style(style.Gap(6), style.Align(style.End)).Children(func() {
 					var streamSigs *msgStreamSigs
 					var revealed ui.Reader[bool]
-					ui.Column().Style(
-						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(18, 18, 18, 6), style.Gap(10),
+					agentBubbleEl := ui.Column().Style(
+						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(6, 18, 18, 18), style.Gap(10),
 						style.Background(theme.SurfaceLow),
-					).Children(func() {
+					)
+					s.applyTurnJellyPose(agentBubbleEl, m.id, 0.08, 0.14)
+					agentBubbleEl.Children(func() {
 						streamSigs, revealed = s.consoleRenderAgentBubbleBody(m)
 						if m.settingCard != nil {
 							s.consoleInlineSettingCard(m)

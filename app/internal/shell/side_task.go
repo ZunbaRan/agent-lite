@@ -895,10 +895,10 @@ func (s *Shell) consoleSideTaskPane() {
 							case roleUser:
 								ui.Row().Key(fmt.Sprintf("c-stm-%d", i)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 									ui.Box().Style(
-										style.MaxWidth(280), style.Padding(8, 12), style.Radius(14, 14, 4, 14),
+										style.MaxWidth(280), style.Padding(8, 12), style.Radius(14, 4, 14, 14),
 										style.Background(accent.Container),
 									).Children(func() {
-										ui.Text(m.text).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(accent.OnContainer))
+										ui.Text(m.text).Selectable().Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(accent.OnContainer))
 									})
 								})
 							case roleAgent:

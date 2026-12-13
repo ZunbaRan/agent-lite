@@ -55,6 +55,10 @@ type streamAnimState struct {
 	shimmerPending map[int]bool
 	shimmerStarted map[int]time.Time
 
+	// One-shot post-TurnDone elastic jelly settle tracking (live windows only).
+	jellyPending map[int]bool
+	jellyStarted map[int]time.Time
+
 	// Shared *markdown.Options cached per theme + live/headless mode.
 	streamMdOpts   *markdown.Options
 	streamMdKey    string
@@ -98,6 +102,8 @@ func streamExt(s *Shell) *streamAnimState {
 		runningSig:     ui.NewSignal(false),
 		shimmerPending: map[int]bool{},
 		shimmerStarted: map[int]time.Time{},
+		jellyPending:   map[int]bool{},
+		jellyStarted:   map[int]time.Time{},
 		imScrollState:  ui.NewScrollState(),
 		stickToBottom:  true,
 	}
@@ -288,10 +294,142 @@ func (s *Shell) markLatestUserMsgShimmer() {
 	}
 }
 
+// sanitizeKeyframes enforces MyGo ui.Keyframes' strict invariants:
+//   - at least 2 frames
+//   - first frame at At == 0
+//   - strictly increasing At times (frames[i].At > frames[i-1].At)
+//
+// If the sanitized slice has fewer than 2 strictly increasing points, it
+// returns (nil, finalValue, false) so callers fall back to a constant signal
+// instead of panicking inside ui.checkKeyframes.
+func sanitizeKeyframes(frames []ui.Keyframe) ([]ui.Keyframe, float32, bool) {
+	if len(frames) == 0 {
+		return nil, 0, false
+	}
+	finalVal := frames[len(frames)-1].Value
+	out := make([]ui.Keyframe, 0, len(frames))
+	for _, f := range frames {
+		if f.At < 0 {
+			f.At = 0
+		}
+		if len(out) == 0 {
+			f.At = 0
+			out = append(out, f)
+			continue
+		}
+		prev := out[len(out)-1]
+		if f.At <= prev.At {
+			// Replace zero-time anchor if a later frame also lands at t=0,
+			// otherwise skip duplicate/non-increasing timestamps cleanly.
+			if prev.At == 0 && f.At == 0 {
+				out[len(out)-1] = f
+			}
+			continue
+		}
+		out = append(out, f)
+	}
+	if len(out) < 2 {
+		return nil, finalVal, false
+	}
+	return out, finalVal, true
+}
+
+// safeKeyframes wraps ui.Keyframes so non-increasing or collapsed keyframe
+// timelines NEVER panic on mid-flight UI rebuilds.
+func safeKeyframes(frames []ui.Keyframe, opts ...ui.KeyframeOptions) ui.Reader[float32] {
+	clean, finalVal, ok := sanitizeKeyframes(frames)
+	if !ok {
+		return ui.NewSignal(finalVal)
+	}
+	return ui.Keyframes(clean, opts...)
+}
+
+// sliceTimeline slices a canonical strictly-increasing keyframe timeline at
+// elapsed >= 0, returning a fresh strictly-increasing timeline starting at
+// At=0 with the interpolated value at elapsed, followed by all remaining
+// milestones shifted by -elapsed. Returns nil if elapsed >= final milestone.
+func sliceTimeline(base []ui.Keyframe, elapsed time.Duration) []ui.Keyframe {
+	if len(base) < 2 {
+		return nil
+	}
+	total := base[len(base)-1].At
+	if elapsed <= 0 {
+		out := make([]ui.Keyframe, len(base))
+		copy(out, base)
+		out[0].At = 0
+		return out
+	}
+	if elapsed >= total {
+		return nil
+	}
+	// Find segment containing elapsed and interpolate starting value.
+	startVal := base[0].Value
+	for i := 1; i < len(base); i++ {
+		prev, cur := base[i-1], base[i]
+		if elapsed <= cur.At {
+			span := cur.At - prev.At
+			if span <= 0 {
+				startVal = cur.Value
+			} else {
+				t := float32(elapsed-prev.At) / float32(span)
+				startVal = prev.Value + (cur.Value-prev.Value)*t
+			}
+			break
+		}
+	}
+	out := make([]ui.Keyframe, 0, len(base))
+	out = append(out, ui.Keyframe{At: 0, Value: startVal})
+	for _, f := range base {
+		if f.At > elapsed {
+			f.At -= elapsed
+			out = append(out, f)
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+const (
+	shimmerDelay = 70 * time.Millisecond
+	shimmerSweep = 520 * time.Millisecond
+	shimmerTotal = shimmerDelay + shimmerSweep // 590ms
+)
+
+// buildUserBubbleShimmerFrames returns strictly-increasing (xFrames, opFrames)
+// for the user bubble specular sweep at any elapsed offset in [0, shimmerTotal).
+// Returns (nil, nil, false) once the sweep has finished.
+func buildUserBubbleShimmerFrames(elapsed time.Duration) (xFrames, opFrames []ui.Keyframe, active bool) {
+	if elapsed >= shimmerTotal {
+		return nil, nil, false
+	}
+	sweepEase := ui.CubicBezier(0.25, 0.1, 0.25, 1)
+	baseX := []ui.Keyframe{
+		{At: 0, Value: -120},
+		{At: shimmerDelay, Value: -120},
+		{At: shimmerTotal, Value: 280, Ease: sweepEase},
+	}
+	baseOp := []ui.Keyframe{
+		{At: 0, Value: 0},
+		{At: 60 * time.Millisecond, Value: 0},
+		{At: 120 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
+		{At: 510 * time.Millisecond, Value: 1},
+		{At: shimmerTotal, Value: 0, Ease: ui.EaseIn},
+	}
+	xFrames = sliceTimeline(baseX, elapsed)
+	opFrames = sliceTimeline(baseOp, elapsed)
+	if len(xFrames) < 2 || len(opFrames) < 2 {
+		return nil, nil, false
+	}
+	return xFrames, opFrames, true
+}
+
 // consoleRenderUserBubbleShimmer renders Alma's one-shot 20° forward-leaning
 // diagonal specular light sweep (t=70..590ms) clipped inside a newly sent user
-// bubble. Never loops, never replays on history/rebuilds, and emits 0 frames
-// in headless ui.Tester runs (s.panel == nil).
+// bubble. Never loops, never replays on history/rebuilds, never panics on
+// mid-flight rebuilds at any elapsed timestamp, and emits 0 frames in headless
+// ui.Tester runs (s.panel == nil).
 func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32) {
 	if s.panel == nil || msgID <= 0 {
 		return
@@ -300,11 +438,6 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 	if !st.shimmerPending[msgID] {
 		return
 	}
-	const (
-		shimmerDelay = 70 * time.Millisecond
-		shimmerSweep = 520 * time.Millisecond
-		shimmerTotal = shimmerDelay + shimmerSweep // 590ms
-	)
 	now := time.Now()
 	started, hasStarted := st.shimmerStarted[msgID]
 	var elapsed time.Duration
@@ -312,6 +445,9 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 		st.shimmerStarted[msgID] = now
 	} else {
 		elapsed = now.Sub(started)
+		if elapsed < 0 {
+			elapsed = 0
+		}
 		if elapsed >= shimmerTotal {
 			delete(st.shimmerPending, msgID)
 			delete(st.shimmerStarted, msgID)
@@ -319,67 +455,11 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 		}
 	}
 
-	sweepEase := ui.CubicBezier(0.25, 0.1, 0.25, 1)
-	var xFrames, opFrames []ui.Keyframe
-	if elapsed == 0 {
-		xFrames = []ui.Keyframe{
-			{Value: -120},
-			{At: shimmerDelay, Value: -120},
-			{At: shimmerTotal, Value: 280, Ease: sweepEase},
-		}
-		opFrames = []ui.Keyframe{
-			{Value: 0},
-			{At: 60 * time.Millisecond, Value: 0},
-			{At: 120 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
-			{At: 510 * time.Millisecond, Value: 1},
-			{At: shimmerTotal, Value: 0, Ease: ui.EaseIn},
-		}
-	} else if elapsed < shimmerDelay {
-		remDelay := shimmerDelay - elapsed
-		remTotal := shimmerTotal - elapsed
-		fadeInStart := max(0, 60*time.Millisecond-elapsed)
-		fadeInEnd := max(fadeInStart+time.Millisecond, 120*time.Millisecond-elapsed)
-		fadeOutStart := max(fadeInEnd, 510*time.Millisecond-elapsed)
-		xFrames = []ui.Keyframe{
-			{Value: -120},
-			{At: remDelay, Value: -120},
-			{At: remTotal, Value: 280, Ease: sweepEase},
-		}
-		opFrames = []ui.Keyframe{
-			{Value: 0},
-			{At: fadeInStart, Value: 0},
-			{At: fadeInEnd, Value: 1, Ease: ui.EaseOut},
-			{At: fadeOutStart, Value: 1},
-			{At: remTotal, Value: 0, Ease: ui.EaseIn},
-		}
-	} else {
-		// Seamlessly finish the remaining sweep if a rebuild occurred mid-flight.
-		rem := shimmerTotal - elapsed
-		p := float32(elapsed-shimmerDelay) / float32(shimmerSweep)
-		if p < 0 {
-			p = 0
-		}
-		if p > 1 {
-			p = 1
-		}
-		x0 := -120 + 400*p
-		xFrames = []ui.Keyframe{
-			{Value: x0},
-			{At: rem, Value: 280, Ease: sweepEase},
-		}
-		fadeOutStart := max(0, 510*time.Millisecond-elapsed)
-		if fadeOutStart > 0 {
-			opFrames = []ui.Keyframe{
-				{Value: 1},
-				{At: fadeOutStart, Value: 1},
-				{At: rem, Value: 0, Ease: ui.EaseIn},
-			}
-		} else {
-			opFrames = []ui.Keyframe{
-				{Value: float32(rem) / float32(80*time.Millisecond)},
-				{At: rem, Value: 0, Ease: ui.EaseIn},
-			}
-		}
+	xFrames, opFrames, active := buildUserBubbleShimmerFrames(elapsed)
+	if !active {
+		delete(st.shimmerPending, msgID)
+		delete(st.shimmerStarted, msgID)
+		return
 	}
 
 	accent := s.consoleAccent()
@@ -406,8 +486,8 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 		}
 	}
 
-	xPct := ui.Keyframes(xFrames)
-	op := ui.Keyframes(opFrames, ui.KeyframeOptions{NonMotion: true})
+	xPct := safeKeyframes(xFrames)
+	op := safeKeyframes(opFrames, ui.KeyframeOptions{NonMotion: true})
 	ui.Box().Key(fmt.Sprintf("c-usr-shimmer-%d", msgID)).Style(
 		style.Position(style.Absolute),
 		style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
@@ -421,9 +501,127 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 			ui.LivePose(func() style.Transform {
 				return style.Transform{XPercent: xPct.Get(), SkewX: -20}
 			}),
-			ui.LiveOpacity(op),
+			ui.LiveOpacity(func() float32 { return op.Get() }),
 		).PassThrough(true)
 	})
+}
+
+// ==================== POST-TURNDONE 120HZ ELASTIC JELLY BOUNCE ====================
+
+const jellyTotal = 540 * time.Millisecond
+
+// markStreamTurnJelly schedules a one-shot 120Hz GPU-composited elastic jelly
+// squash-and-stretch settle bounce on the newly finished assistant message.
+func (s *Shell) markStreamTurnJelly(msgID int) {
+	if msgID <= 0 {
+		return
+	}
+	st := streamExt(s)
+	if len(st.jellyPending) > 64 {
+		cutoff := msgID - 32
+		for id := range st.jellyPending {
+			if id < cutoff {
+				delete(st.jellyPending, id)
+				delete(st.jellyStarted, id)
+			}
+		}
+	}
+	st.jellyPending[msgID] = true
+	delete(st.jellyStarted, msgID)
+}
+
+// buildTurnJellyFrames builds strictly-increasing squash-and-stretch elastic
+// jelly keyframes (ScaleX, ScaleY, Y) at elapsed in [0, jellyTotal).
+func buildTurnJellyFrames(elapsed time.Duration) (sxFrames, syFrames, yFrames []ui.Keyframe, active bool) {
+	if elapsed >= jellyTotal {
+		return nil, nil, nil, false
+	}
+	// Volume-preserving damped elastic oscillation:
+	//   t=0ms   : rest (1.000, 1.000, 0)
+	//   t=90ms  : soft jelly dip & widen (1.018, 0.974, +3.0px)
+	//   t=215ms : playful rebound stretch (0.988, 1.020, -2.4px)
+	//   t=340ms : cushion secondary bounce (1.007, 0.992, +1.0px)
+	//   t=445ms : micro-settle overshoot (0.997, 1.004, -0.4px)
+	//   t=540ms : exact crisp rest (1.000, 1.000, 0)
+	baseSX := []ui.Keyframe{
+		{At: 0, Value: 1.000},
+		{At: 90 * time.Millisecond, Value: 1.018, Ease: ui.EaseOut},
+		{At: 215 * time.Millisecond, Value: 0.988, Ease: ui.EaseInOut},
+		{At: 340 * time.Millisecond, Value: 1.007, Ease: ui.EaseInOut},
+		{At: 445 * time.Millisecond, Value: 0.997, Ease: ui.EaseInOut},
+		{At: jellyTotal, Value: 1.000, Ease: ui.EaseOut},
+	}
+	baseSY := []ui.Keyframe{
+		{At: 0, Value: 1.000},
+		{At: 90 * time.Millisecond, Value: 0.974, Ease: ui.EaseOut},
+		{At: 215 * time.Millisecond, Value: 1.020, Ease: ui.EaseInOut},
+		{At: 340 * time.Millisecond, Value: 0.992, Ease: ui.EaseInOut},
+		{At: 445 * time.Millisecond, Value: 1.004, Ease: ui.EaseInOut},
+		{At: jellyTotal, Value: 1.000, Ease: ui.EaseOut},
+	}
+	baseY := []ui.Keyframe{
+		{At: 0, Value: 0},
+		{At: 90 * time.Millisecond, Value: 3.0, Ease: ui.EaseOut},
+		{At: 215 * time.Millisecond, Value: -2.4, Ease: ui.EaseInOut},
+		{At: 340 * time.Millisecond, Value: 1.0, Ease: ui.EaseInOut},
+		{At: 445 * time.Millisecond, Value: -0.4, Ease: ui.EaseInOut},
+		{At: jellyTotal, Value: 0, Ease: ui.EaseOut},
+	}
+	sxFrames = sliceTimeline(baseSX, elapsed)
+	syFrames = sliceTimeline(baseSY, elapsed)
+	yFrames = sliceTimeline(baseY, elapsed)
+	if len(sxFrames) < 2 || len(syFrames) < 2 || len(yFrames) < 2 {
+		return nil, nil, nil, false
+	}
+	return sxFrames, syFrames, yFrames, true
+}
+
+// applyTurnJellyPose attaches the one-shot 120Hz GPU elastic jelly settle
+// bounce to el when msgID has just finished its turn on a live window.
+// Emits 0 frames in headless ui.Tester runs (s.panel == nil) and never replays.
+func (s *Shell) applyTurnJellyPose(el ui.Element, msgID int, originX, originY float32) {
+	if s.panel == nil || msgID <= 0 {
+		return
+	}
+	st := streamExt(s)
+	if !st.jellyPending[msgID] {
+		return
+	}
+	now := time.Now()
+	started, hasStarted := st.jellyStarted[msgID]
+	var elapsed time.Duration
+	if !hasStarted {
+		st.jellyStarted[msgID] = now
+	} else {
+		elapsed = now.Sub(started)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		if elapsed >= jellyTotal {
+			delete(st.jellyPending, msgID)
+			delete(st.jellyStarted, msgID)
+			return
+		}
+	}
+	sxFrames, syFrames, yFrames, active := buildTurnJellyFrames(elapsed)
+	if !active {
+		delete(st.jellyPending, msgID)
+		delete(st.jellyStarted, msgID)
+		return
+	}
+	sx := safeKeyframes(sxFrames)
+	sy := safeKeyframes(syFrames)
+	ty := safeKeyframes(yFrames)
+	el.Style(
+		style.Origin(originX, originY),
+		ui.LivePose(func() style.Transform {
+			return style.Transform{
+				ScaleX: sx.Get(),
+				ScaleY: sy.Get(),
+				Y:      ty.Get(),
+			}
+		}),
+	)
 }
 
 // markStreamUserSend re-arms sticky auto-scroll and forces a smooth glide to

@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/applog"
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
@@ -230,12 +231,14 @@ func (s *Shell) lockSessionLangPrefix() string {
 // When the active session is already running, send routes through
 // SteeringController.FollowUp (queueing behind the running turn) cleanly.
 func (s *Shell) send(text, origin string) {
+	applog.Info("chat", "user_send", "origin", origin, "session", s.activeSessID(), "chars", len([]rune(text)), "running", s.chat.running)
 	s.dispatchUserMessage(text, origin, false)
 }
 
 // sendSteer sends mid-flight steering guidance into an already running turn via
 // SteeringController.Steer (or dispatches normally if idle).
 func (s *Shell) sendSteer(text, origin string) {
+	applog.Info("chat", "user_steer", "origin", origin, "session", s.activeSessID(), "chars", len([]rune(text)))
 	s.dispatchUserMessage(text, origin, true)
 }
 
@@ -687,6 +690,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			return
 		}
 	case agent.ToolStart:
+		applog.Debug("chat", "tool_start", "session", s.activeSessID(), "tool", e.Tool, "tool_id", e.ToolID)
 		s.toolCalls++
 		if s.isWorkbenchSessionActive() {
 			if s.finishOpenThinkSteps() {
@@ -755,6 +759,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			}
 		}
 	case agent.ToolEnd:
+		applog.Debug("chat", "tool_end", "session", s.activeSessID(), "tool", e.Tool, "tool_id", e.ToolID, "is_err", e.IsError)
 		if e.IsError {
 			s.toolErrors++
 		}
@@ -860,9 +865,25 @@ func (s *Shell) applyEvent(e agent.Event) {
 				}
 			}
 			if !e.Aborted && strings.TrimSpace(last.text) != "" {
+				s.markStreamTurnJelly(last.id)
 				s.recordSessionActivity(false, last.text)
 			}
 		}
+		u := s.sessionUsage()
+		kvPct, hasKV := u.LastCacheHitRate()
+		applog.Info("chat", "turn_done",
+			"session", s.activeSessID(),
+			"turn", turnID,
+			"model", activeModel,
+			"elapsed", turnElapsed,
+			"aborted", e.Aborted,
+			"tool_calls", s.toolCalls,
+			"tool_errors", s.toolErrors,
+			"kv_hit_pct", kvPct,
+			"has_kv", hasKV,
+			"ctx_tokens", u.ContextTokens,
+			"ctx_window", u.ContextWindow,
+		)
 		s.syncUserEntryIDs(s.sess.activeID, c.msgs)
 		if e.Aborted {
 			s.notice(s.tr("已停止。", "Stopped."), false)

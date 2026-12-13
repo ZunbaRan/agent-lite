@@ -36,6 +36,7 @@ func (s *Shell) Run() {
 		Title: "Agent Lite", Panel: true, Hidden: true, Frameless: true, Transparent: true,
 		DisableShadow: true, Width: panelW + 2*panelPad, Height: panelH + panelChipsH + 2*panelPad,
 		MinWidth: 340 + 2*panelPad, MinHeight: 380 + panelChipsH + 2*panelPad,
+		Page:     mygo.PageOptions{DevTools: mygo.DevToolsEnabled},
 		StateKey: "panel", Content: ui.View(s.PanelView),
 	})
 	// Quitting closes every window: let it. Otherwise closing hides.

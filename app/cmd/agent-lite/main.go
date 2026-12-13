@@ -216,6 +216,8 @@ func (a *cliApp) dispatch(cmd string, args []string) error {
 		return a.cmdQuick(args)
 	case "memory", "mem":
 		return a.cmdMemory(args)
+	case "logs", "log":
+		return a.cmdLogs(args)
 	default:
 		return control.ErrInvalidArg("unknown command: " + cmd + " (run `agent-lite --help`)")
 	}

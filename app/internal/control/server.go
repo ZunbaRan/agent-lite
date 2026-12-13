@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"agentlite/internal/applog"
 )
 
 // Server exposes a control.Backend over a user-only Unix domain socket (0600).
@@ -71,13 +73,13 @@ func StartServer(sockPath string, backend Backend) (*Server, error) {
 		sockPath: sockPath,
 		ln:       ln,
 		httpSrv: &http.Server{
-			Handler:           NewMux(backend, TransportLive),
+			Handler:           withIPCLogging(NewMux(backend, TransportLive)),
 			ReadHeaderTimeout: 15 * time.Second,
 		},
 	}
 	go func() {
 		if err := srv.httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-			// Server closed or listener error; nothing to panic on.
+			applog.Warn("ipc", "serve_stopped", "socket", sockPath, "err", err)
 		}
 	}()
 	return srv, nil
@@ -114,6 +116,42 @@ func (s *Server) Close() error {
 		_ = os.Remove(s.sockPath)
 	}
 	return err
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Flush() {
+	if fl, ok := r.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func withIPCLogging(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if pv := recover(); pv != nil {
+				applog.LogPanic("ipc", pv)
+				writeError(rec, TransportLive, &APIError{Code: CodeInternal, Message: fmt.Sprintf("internal panic: %v", pv)})
+			}
+			dur := time.Since(start)
+			if rec.status >= 400 {
+				applog.Warn("ipc", "req", "method", r.Method, "path", r.URL.Path, "status", rec.status, "dur", dur)
+			} else {
+				applog.Debug("ipc", "req", "method", r.Method, "path", r.URL.Path, "status", rec.status, "dur", dur)
+			}
+		}()
+		next.ServeHTTP(rec, r)
+	})
 }
 
 // NewMux constructs the canonical /v1/* HTTP router shared by both Live Unix IPC

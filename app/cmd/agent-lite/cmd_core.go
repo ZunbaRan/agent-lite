@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"agentlite/internal/applog"
 	"agentlite/internal/control"
 	"agentlite/internal/memory"
 )
@@ -61,6 +62,54 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	}
 	reordered := append(flagArgs, posArgs...)
 	return fs.Parse(reordered)
+}
+
+func (a *cliApp) cmdLogs(args []string) error {
+	fs := newFlagSet("logs")
+	tailN := fs.Int("tail", 80, "number of trailing log lines to show")
+	crash := fs.Bool("crash", false, "read crash.log instead of agent-lite.log")
+	showPath := fs.Bool("path", false, "print log file paths only")
+	if err := parseFlags(fs, args); err != nil {
+		return control.ErrInvalidArg(err.Error())
+	}
+	dir := applog.DefaultLogDir()
+	if strings.TrimSpace(a.opts.DataDir) != "" {
+		dir = a.opts.DataDir + "/logs"
+	}
+	if *showPath {
+		res := applog.Paths{
+			Dir:       dir,
+			AppLog:    dir + "/agent-lite.log",
+			CrashLog:  dir + "/crash.log",
+			DebugMode: applog.IsDebug(),
+		}
+		if a.opts.JSON {
+			a.emitJSON(res)
+			return nil
+		}
+		fmt.Fprintf(a.out, "dir:   %s\napp:   %s\ncrash: %s\n", res.Dir, res.AppLog, res.CrashLog)
+		return nil
+	}
+	path, lines, err := applog.ReadTail(dir, *crash, *tailN)
+	if err != nil {
+		return err
+	}
+	if a.opts.JSON {
+		a.emitJSON(map[string]any{
+			"path":  path,
+			"crash": *crash,
+			"lines": lines,
+		})
+		return nil
+	}
+	if len(lines) == 0 {
+		fmt.Fprintf(a.out, "(empty) %s\n", path)
+		return nil
+	}
+	for _, ln := range lines {
+		fmt.Fprintln(a.out, ln)
+	}
+	return nil
 }
 
 func (a *cliApp) cmdStatus(_ []string) error {

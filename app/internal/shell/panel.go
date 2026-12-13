@@ -1022,11 +1022,13 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 				}
 			} else {
 				ui.Row().Style(style.Gap(4), style.Align(style.End), style.AlignSelf(style.Start)).Children(func() {
-					ui.Box().Key("abub").Style(
+					abub := ui.Box().Key("abub").Style(
 						style.MaxWidth(344), style.Padding(10, 14),
-						style.Radius(18, 18, 18, 6),
+						style.Radius(6, 18, 18, 18),
 						style.Background(theme.SurfaceLow),
-					).Children(func() {
+					)
+					s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
+					abub.Children(func() {
 						s.agentText(m, 13.5)
 					})
 					if t := s.traceEndingAt(idx); t != nil {
@@ -1163,15 +1165,28 @@ func (s *Shell) message(m *message) {
 	case roleUser:
 		slate := theme.Seed(theme.SeedSlate)
 		ui.Column().Style(style.Align(style.End), style.Gap(5)).Children(func() {
-			ui.Box().Key(fmt.Sprintf("p-ubub-%d", m.id)).Style(
-				style.Padding(9, 14), style.Background(slate.Container),
-				style.MaxWidth(290), style.Radius(18, 18, 6, 18),
-				style.Position(style.Relative),
-			).Children(func() {
-				ui.Text(apps.Shorten(m.text, 600)).Selectable().Style(
-					style.TextColor(slate.OnContainer), style.FontSize(13.5), style.LineHeight(1.6),
-				)
-				s.consoleRenderUserBubbleShimmer(m.id, 18, 18, 6, 18)
+			ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+				ui.Box().Key(fmt.Sprintf("p-usr-copy-%d", m.id)).Style(
+					style.Width(22), style.Height(22), style.Radius(11),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+					style.Opacity(0), style.GroupHover(style.Opacity(0.75)),
+					style.Hover(style.Background(theme.Paper2), style.Opacity(1)),
+					ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 150)}),
+				).Label(s.tr("复制消息", "Copy message")).Tooltip(s.tr("复制消息", "Copy message")).Role(ui.RoleButton).Children(func() {
+					ui.Icon(iconCopy).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					s.copyText(m.text)
+				})
+				ui.Box().Key(fmt.Sprintf("p-ubub-%d", m.id)).Style(
+					style.Padding(9, 14), style.Background(slate.Container),
+					style.MaxWidth(290), style.Radius(18, 6, 18, 18),
+					style.Position(style.Relative),
+				).Children(func() {
+					ui.Text(apps.Shorten(m.text, 600)).Selectable().Style(
+						style.TextColor(slate.OnContainer), style.FontSize(13.5), style.LineHeight(1.6),
+					)
+					s.consoleRenderUserBubbleShimmer(m.id, 18, 6, 18, 18)
+				})
 			})
 			if len(m.ctx) > 0 && s.settings.get().DeveloperMode {
 				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
@@ -1198,7 +1213,9 @@ func (s *Shell) message(m *message) {
 			return
 		}
 		// Personal Agent speech bubble (tonal SurfaceLow, zero border/shadow).
-		ui.Box().Key("abub").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14), style.Background(theme.SurfaceLow), style.Radius(18, 18, 18, 6)).Children(func() {
+		abub := ui.Box().Key("abub").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14), style.Background(theme.SurfaceLow), style.Radius(6, 18, 18, 18))
+		s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
+		abub.Children(func() {
 			s.agentText(m, 13.5)
 		})
 	case roleStep:

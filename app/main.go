@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pi"
 	"agentlite/internal/agent/pigo"
+	"agentlite/internal/applog"
 	"agentlite/internal/apps"
 	"agentlite/internal/bgmgr"
 	"agentlite/internal/bus"
@@ -119,9 +121,35 @@ func start() error {
 		return err
 	}
 	if logs, err := mygo.App.Path(mygo.PathLogs); err == nil {
-		os.MkdirAll(logs, 0o700)
-		if f, err := os.OpenFile(filepath.Join(logs, "agent-lite.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			log.SetOutput(f)
+		bootCfg := shell.LoadSettingsFile(initialSettingPath(), nil)
+		frameMs := 32
+		if bootCfg.DeveloperMode || strings.TrimSpace(os.Getenv("AGENT_LITE_DEBUG")) != "" {
+			frameMs = 16
+		}
+		if lp, lerr := applog.Init(applog.Options{
+			Dir:          logs,
+			Debug:        bootCfg.DeveloperMode,
+			TeeStderr:    !mygo.App.IsPackaged() || strings.TrimSpace(os.Getenv("AGENT_LITE_LOG_STDERR")) != "",
+			CaptureCrash: true,
+			FrameStatsMs: frameMs,
+		}); lerr == nil {
+			applog.Info("boot", "agent_lite_start",
+				"version", control.AppVersion,
+				"pid", os.Getpid(),
+				"go", runtime.Version(),
+				"os", runtime.GOOS,
+				"arch", runtime.GOARCH,
+				"packaged", mygo.App.IsPackaged(),
+				"dev_mode", bootCfg.DeveloperMode,
+				"frame_stats_ms", os.Getenv("MYGO_FRAME_STATS"),
+				"data_dir", userData,
+				"app_log", lp.AppLog,
+				"crash_log", lp.CrashLog,
+			)
+			mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+				applog.Info("boot", "agent_lite_quit", "pid", os.Getpid())
+				applog.Close()
+			})
 		}
 	}
 	dir, err := store.Open(filepath.Join(userData, "data"))
@@ -419,8 +447,9 @@ func start() error {
 		ctrlSock = envSock
 	}
 	if ctrlSrv, ctrlErr := control.StartServer(ctrlSock, shell.NewControlBridge(sh, userData, ctrlSock)); ctrlErr != nil {
-		log.Printf("control server (%s): %v", ctrlSock, ctrlErr)
+		applog.Error("ipc", "control_server_failed", "socket", ctrlSock, "err", ctrlErr)
 	} else {
+		applog.Info("ipc", "control_server_listening", "socket", ctrlSock)
 		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = ctrlSrv.Close() })
 	}
 	if managed != nil && hasKey && piOK {

@@ -3,6 +3,8 @@ package shell
 import (
 	"encoding/json"
 	"fmt"
+	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/applog"
 	"agentlite/internal/macos"
 	"agentlite/internal/memory"
 	"agentlite/internal/sysmgr"
@@ -564,15 +567,25 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Text(s.tr("开发者模式", "Developer Mode")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(s.tr("在主界面显示执行轨迹入口、缓存命中率与底层诊断信息", "Show agent trace button, cache hit rate, and diagnostics")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+					ui.Text(s.tr("显示执行轨迹、缓存命中率、MyGo 调试器与详细运行日志", "Show trace, cache hit rate, MyGo Inspector & diagnostic logs")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("cset-devmode-sw", s.tr("开发者模式", "Developer Mode"), st.DeveloperMode, func() {
 					next := !st.DeveloperMode
 					if s.settings != nil {
 						s.settings.update(func(x *Settings) { x.DeveloperMode = next })
 					}
+					applog.SetDebug(next)
+					applog.Info("settings", "developer_mode_changed", "enabled", next)
 					s.recordSettingTouch("developer-mode")
 					s.invalidate()
+				})
+			})
+			ui.Row().Key("cset-dev-tools-row").Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Margin(4, 0, 0, 0)).Children(func() {
+				s.consoleQuietBtn("cset-mygo-insp", s.tr("MyGo 调试器 (⌥⌘I)", "MyGo Inspector (⌥⌘I)"), func() {
+					s.ToggleMyGoInspector()
+				})
+				s.consoleQuietBtn("cset-open-logs", s.tr("打开日志目录", "Open Logs Folder"), func() {
+					s.OpenDiagnosticLogsFolder()
 				})
 			})
 		})
@@ -1670,6 +1683,8 @@ func (s *Shell) SetSettingValue(id string, value any) (SettingItemSnapshot, erro
 		if s.settings != nil {
 			s.settings.update(func(x *Settings) { x.DeveloperMode = b })
 		}
+		applog.SetDebug(b)
+		applog.Info("settings", "developer_mode_changed", "enabled", b, "via", "api")
 		s.recordSettingTouch("developer-mode")
 		s.invalidate()
 
@@ -1789,4 +1804,42 @@ func (s *Shell) SetSettingAnyJSON(id string, value any) ([]byte, error) {
 	}
 	b, _ := json.Marshal(snap)
 	return b, nil
+}
+
+// ToggleMyGoInspector opens or closes MyGo's native UI Inspector (Elements,
+// Styles, 120-frame Performance, Issues) on the active Console or Panel window.
+func (s *Shell) ToggleMyGoInspector() {
+	var target *mygo.Window
+	var name string
+	if s.console.win != nil && s.console.win.IsVisible() {
+		target, name = s.console.win, "console"
+	} else if s.panel != nil && s.panel.IsVisible() {
+		target, name = s.panel, "panel"
+	} else if s.console.win != nil {
+		target, name = s.console.win, "console"
+	} else if s.panel != nil {
+		target, name = s.panel, "panel"
+	}
+	if target == nil {
+		applog.Warn("mygo", "inspector_toggle_no_window")
+		return
+	}
+	applog.Info("mygo", "inspector_toggle", "window", name)
+	target.Page().ToggleDevTools()
+}
+
+// OpenDiagnosticLogsFolder reveals the Agent Lite logs directory (agent-lite.log
+// & crash.log) in Finder / Explorer / file manager.
+func (s *Shell) OpenDiagnosticLogsFolder() {
+	paths := applog.ActivePaths()
+	applog.Info("ui", "open_logs_folder", "dir", paths.Dir)
+	switch runtime.GOOS {
+	case "darwin":
+		_ = exec.Command("open", paths.Dir).Start()
+	case "windows":
+		_ = exec.Command("explorer", paths.Dir).Start()
+	default:
+		_ = exec.Command("xdg-open", paths.Dir).Start()
+	}
+	s.consoleToast(s.tr("已打开日志目录: ", "Opened logs folder: ") + paths.Dir)
 }

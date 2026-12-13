@@ -242,4 +242,13 @@ func TestCLITrailingFlagsAndActiveSurfaces(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"torn_out"`) {
 		t.Fatalf("surface list --active failed (%d): %s %s", code, out, errOut)
 	}
+
+	out, errOut, code = runCLI(t, "--headless", "logs", "--path", "--json")
+	if code != 0 || !strings.Contains(out, "agent-lite.log") || !strings.Contains(out, "crash.log") {
+		t.Fatalf("logs --path failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "logs", "--tail", "10", "--json")
+	if code != 0 || !strings.Contains(out, `"path"`) {
+		t.Fatalf("logs --tail failed (%d): %s %s", code, out, errOut)
+	}
 }

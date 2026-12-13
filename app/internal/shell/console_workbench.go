@@ -2757,15 +2757,15 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 					)
 				}
 				pillSt := style.Of(
-					style.MaxWidth(540), style.Padding(9, 15), style.Radius(20, 20, 6, 20),
+					style.MaxWidth(540), style.Padding(9, 15), style.Radius(20, 6, 20, 20),
 					style.Background(theme.Paper2), style.Position(style.Relative),
 				)
 				if isFocused {
 					pillSt = style.Of(pillSt, style.BorderWidth(1), style.BorderColor(accent.Primary.Alpha(0.45)))
 				}
 				ui.Box().Style(pillSt).Children(func() {
-					ui.Text(uMsg.text).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
-					s.consoleRenderUserBubbleShimmer(uMsg.id, 20, 20, 6, 20)
+					ui.Text(uMsg.text).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
+					s.consoleRenderUserBubbleShimmer(uMsg.id, 20, 6, 20, 20)
 				})
 				// User turn footer: quiet natural time + pure Copy & RotateCcw icons (zero text clutter!)
 				ui.Row().Key(fmt.Sprintf("wbu-foot-%d", uMsg.id)).Style(style.Gap(4), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
@@ -2822,7 +2822,11 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 					)
 				}
 				bodyWrap.Children(func() {
-					s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
+					jellyWrap := ui.Column().Key(fmt.Sprintf("wba-jelly-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10))
+					s.applyTurnJellyPose(jellyWrap, aMsg.id, 0.12, 0.14)
+					jellyWrap.Children(func() {
+						s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
+					})
 
 					if streaming {
 						busySig := s.streamBusySig()

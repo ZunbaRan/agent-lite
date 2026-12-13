@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"agentlite/internal/applog"
 	"agentlite/internal/theme"
 )
 
@@ -537,6 +538,7 @@ func (s *Shell) TearOutSurface(id string) (*fragment, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown surface %q", id)
 	}
+	applog.Info("ui", "surface_tear_out", "surface", spec.ID, "kind", spec.Kind)
 	fragID := SurfaceFragmentID(spec.ID)
 	f := s.openFragment(fragID, map[string]string{"surface": spec.ID}, "user")
 	s.invalidate()
@@ -551,6 +553,7 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 	if !ok {
 		return fmt.Errorf("unknown surface %q", id)
 	}
+	applog.Info("ui", "surface_dock", "surface", spec.ID, "view", spec.BoardView)
 	if f := s.frags.byID(SurfaceFragmentID(spec.ID)); f != nil {
 		s.closeFragment(f, "dock")
 	}

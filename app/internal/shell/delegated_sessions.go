@@ -634,6 +634,10 @@ func (s *Shell) WaitChatSessions(ctx context.Context, sessionIDs []string, timeo
 				info := s.sessionInfoLocked(*rec)
 				infos = append(infos, info)
 				if info.State != "running" {
+					// Explicit wait already observed this child's terminal state;
+					// consume any pending supervise callback so the parent isn't
+					// woken redundantly after wait returns.
+					s.consumeSuperviseCallback(rec.ID)
 					readyCount++
 				}
 			}

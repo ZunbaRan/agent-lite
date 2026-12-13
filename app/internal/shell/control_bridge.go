@@ -662,6 +662,9 @@ func (b *ControlBridge) SwitchSession(ctx context.Context, id string) (control.S
 			return
 		}
 		b.s.switchSession(id)
+		if b.s.IsConsoleVisible() {
+			b.s.consoleSwitchView(cViewChat)
+		}
 		resp = control.SwitchSessionResponse{ActiveID: b.s.activeSessID()}
 	})
 	return resp, retErr

@@ -69,22 +69,8 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 		t.Fatalf("expected delegated child under main, got %+v", info)
 	}
 
-	// Wait for child session to finish via WaitChatSessions (zero polling).
-	waitRes, err := e.s.WaitChatSessions(ctx, []string{info.SessionID}, 3*time.Second, "all")
-	if err != nil || waitRes.TimedOut || len(waitRes.Sessions) != 1 || waitRes.Sessions[0].State != "ready" {
-		t.Fatalf("WaitChatSessions failed: res=%+v err=%v", waitRes, err)
-	}
-
-	// Verify child received <delegated_source> metadata referencing parent.
-	mu.Lock()
-	childPrompts := append([]string(nil), promptsBySess[info.SessionID]...)
-	mu.Unlock()
-	if len(childPrompts) == 0 || !strings.Contains(childPrompts[0], "parent_session_id: main") {
-		t.Fatalf("expected <delegated_source> header in child wire prompt, got %+v", childPrompts)
-	}
-
-	// Verify [监督回调] was delivered back to parent session!
-	deadline := time.Now().Add(2 * time.Second)
+	// Wait directly for automatic [监督回调] delivery to parent (no explicit WaitChatSessions).
+	deadline := time.Now().Add(3 * time.Second)
 	gotSupervise := false
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -102,6 +88,20 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 	}
 	if !gotSupervise {
 		t.Fatalf("expected [监督回调] wakeup delivered to parent main session, got %+v", promptsBySess[mainSessionID])
+	}
+
+	// Verify child received <delegated_source> metadata referencing parent.
+	mu.Lock()
+	childPrompts := append([]string(nil), promptsBySess[info.SessionID]...)
+	mu.Unlock()
+	if len(childPrompts) == 0 || !strings.Contains(childPrompts[0], "parent_session_id: main") {
+		t.Fatalf("expected <delegated_source> header in child wire prompt, got %+v", childPrompts)
+	}
+
+	// Explicit WaitChatSessions immediately sees the ready child cleanly.
+	waitRes, err := e.s.WaitChatSessions(ctx, []string{info.SessionID}, 3*time.Second, "all")
+	if err != nil || waitRes.TimedOut || len(waitRes.Sessions) != 1 || waitRes.Sessions[0].State != "ready" {
+		t.Fatalf("WaitChatSessions failed: res=%+v err=%v", waitRes, err)
 	}
 
 	// 2. Child must NOT appear duplicated in top-level regularSideSessions(), and MUST render nested in sidebar tree.

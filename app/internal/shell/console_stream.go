@@ -33,9 +33,14 @@ const (
 )
 
 type streamAnimState struct {
-	shownRunes map[int]int // message ID -> currently revealed rune count
-	pacerOn    bool
-	turnStart  time.Time
+	shownRunes     map[int]int // message ID -> currently revealed rune count
+	pacerOn        bool
+	turnStart      time.Time
+	sig            *ui.Signal[int] // fine-grained signal for streaming bubble, busy strip & sheen (avoids full-window rebuilds!)
+	imScrollState  *ui.ScrollState // persisted ScrollState so ScrollView NEVER snaps back to y=0 on rebuild
+	imScrollSessID string
+	lastInnerH     float32
+	lastMsgCount   int
 }
 
 var (
@@ -56,7 +61,9 @@ func streamExt(s *Shell) *streamAnimState {
 		return st
 	}
 	st = &streamAnimState{
-		shownRunes: map[int]int{},
+		shownRunes:    map[int]int{},
+		sig:           ui.NewSignal(0),
+		imScrollState: ui.NewScrollState(),
 	}
 	streamAnims[s] = st
 	return st
@@ -155,12 +162,16 @@ func (s *Shell) stepStreamPacer() bool {
 	}
 
 	if advanced || s.chat.running {
-		s.invalidate()
+		// Bump ONLY the fine-grained streaming signal — NEVER full-window s.invalidate()!
+		// This keeps ScrollView, sidebar, topbar, composer, and prior bubbles 100% rock-steady.
+		st.sig.Set(st.sig.Peek() + 1)
 	}
 	if stillCatchingUp || s.chat.running {
 		return true
 	}
 	st.pacerOn = false
+	// One final clean handoff so settled message switches from streaming view to final markdown.
+	st.sig.Set(st.sig.Peek() + 1)
 	return false
 }
 
@@ -200,8 +211,22 @@ func (s *Shell) visibleStreamText(m *message) (text string, streaming bool) {
 
 // consoleRenderAgentBubbleBody renders markdown cleanly for completed messages
 // and applies Alma's soft feathered trailing-edge reveal + breathing cursor
-// while the response is actively streaming.
+// while the response is actively streaming. Only actively streaming bubbles
+// subscribe to the fine-grained stream signal (zero full-window rebuilds).
 func (s *Shell) consoleRenderAgentBubbleBody(m *message) {
+	st := streamExt(s)
+	_, streamingNow := s.visibleStreamText(m)
+	if !streamingNow {
+		markdown.View(m.text, s.imMarkdownOpts())
+		return
+	}
+	ui.Dynamic(func() {
+		_ = st.sig.Get()
+		s.consoleRenderAgentBubbleBodyInner(m)
+	})
+}
+
+func (s *Shell) consoleRenderAgentBubbleBodyInner(m *message) {
 	accent := s.consoleAccent()
 	vis, streaming := s.visibleStreamText(m)
 	if !streaming {
@@ -298,46 +323,60 @@ func (s *Shell) friendlyBusyLabel(raw string) string {
 	}
 }
 
-// consoleChatBusyRow renders Alma's calm live activity strip with elapsed seconds.
+// consoleChatBusyRow renders Alma's calm live activity strip with elapsed seconds,
+// subscribing ONLY to the fine-grained stream signal (zero full-window rebuilds).
 func (s *Shell) consoleChatBusyRow() {
 	st := streamExt(s)
 	if st.turnStart.IsZero() {
 		st.turnStart = time.Now()
 	}
-	elapsed := int(time.Since(st.turnStart).Seconds())
-	lbl := s.friendlyBusyLabel(s.chat.tool)
-	if elapsed >= 1 {
-		lbl = fmt.Sprintf("%s  %ds", lbl, elapsed)
-	}
-	ui.Row().Key("c-chat-busy").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2)).Children(func() {
-		theme.Mark(4.5, true, ui.Current().Now())
-		ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+	ui.Dynamic(func() {
+		_ = st.sig.Get()
+		if !s.chat.running {
+			return
+		}
+		elapsed := int(time.Since(st.turnStart).Seconds())
+		lbl := s.friendlyBusyLabel(s.chat.tool)
+		if elapsed >= 1 {
+			lbl = fmt.Sprintf("%s  %ds", lbl, elapsed)
+		}
+		ui.Row().Key("c-chat-busy").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2)).Children(func() {
+			theme.Mark(4.5, true, ui.Current().Now())
+			ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+		})
 	})
 }
 
 // consoleComposerSheen renders a subtle luminous gliding sheen along the top
-// edge of the composer box while a turn is active (inspired by Alma).
+// edge of the composer box while a turn is active (inspired by Alma), driven
+// purely by the fine-grained stream signal so the rest of the window never redraws.
 func (s *Shell) consoleComposerSheen() {
 	if !s.chat.running {
 		return
 	}
+	st := streamExt(s)
 	accent := s.consoleAccent()
-	leftPx := float32(140)
-	if s.panel != nil {
-		t := float64(time.Now().UnixMilli()%1800) / 1800.0
-		// Smooth ease-in-out glide across the composer top edge
-		eased := 0.5 - 0.5*math.Cos(t*2*math.Pi)
-		leftPx = float32(28 + eased*440)
-	}
 	ui.Box().Key("c-comp-sheen-track").Style(
 		style.Position(style.Absolute), style.Top(0), style.Left(24), style.Right(24), style.Height(2),
 		style.Overflow(style.Clip),
 	).PassThrough(true).Children(func() {
-		ui.Box().Key("c-comp-sheen-bar").Style(
-			style.Position(style.Absolute), style.Top(0), style.Left(leftPx),
-			style.Width(140), style.Height(2), style.Radius(999),
-			style.Background(accent.Primary.Alpha(0.55)),
-		)
+		ui.Dynamic(func() {
+			_ = st.sig.Get()
+			if !s.chat.running {
+				return
+			}
+			leftPx := float32(140)
+			if s.panel != nil {
+				t := float64(time.Now().UnixMilli()%1800) / 1800.0
+				eased := 0.5 - 0.5*math.Cos(t*2*math.Pi)
+				leftPx = float32(28 + eased*440)
+			}
+			ui.Box().Key("c-comp-sheen-bar").Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(leftPx),
+				style.Width(140), style.Height(2), style.Radius(999),
+				style.Background(accent.Primary.Alpha(0.55)),
+			)
+		})
 	})
 }
 

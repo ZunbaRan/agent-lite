@@ -7,6 +7,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1859,8 +1860,19 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 			}
 
-			// Conversation scroll area (auto-scrolls to bottom on new messages/streaming)
-			chatSV := ui.ScrollView().Key("c-chat-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
+			// Conversation scroll area with persistent ScrollState so ui.Dynamic
+			// rebuilds NEVER reset scrollY to 0 (eliminates top-to-bottom strobe flicker!).
+			stAnim := streamExt(s)
+			if stAnim.imScrollState == nil {
+				stAnim.imScrollState = ui.NewScrollState()
+			}
+			if stAnim.imScrollSessID != s.sess.activeID {
+				stAnim.imScrollSessID = s.sess.activeID
+				stAnim.lastInnerH = 0
+				stAnim.lastMsgCount = 0
+				stAnim.imScrollState.ScrollTo(0, math.MaxFloat32)
+			}
+			chatSV := ui.ScrollView().Key("c-chat-scroll").TrackScroll(stAnim.imScrollState).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
 			var chatInner ui.Element
 			chatSV.Children(func() {
 				chatInner = ui.Column().Style(
@@ -1903,8 +1915,14 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			ui.Effect(func() {
 				sh := chatSVSz.Get().Height
 				ih := chatInSz.Get().Height
-				if sh > 0 && ih > sh && (chatMsgSig > 0 || s.chat.running) {
-					chatSV.ScrollTo(0, ih-sh)
+				if sh > 0 && ih > sh {
+					grew := ih > stAnim.lastInnerH+1
+					newMsg := chatMsgSig > stAnim.lastMsgCount
+					if grew || newMsg {
+						stAnim.lastInnerH = ih
+						stAnim.lastMsgCount = chatMsgSig
+						stAnim.imScrollState.ScrollTo(0, ih-sh)
+					}
 				}
 			})
 

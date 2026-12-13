@@ -1240,7 +1240,9 @@ func (s *Shell) wbOnTurnDone(turnID int) {
 		}
 		sig := s.wbEnsureWorklogOpenSig(tgt.id, tgt.anchor, true)
 		wlID := tgt.id
-		time.AfterFunc(30*time.Millisecond, func() {
+		// Calm 380ms breathing pause after TurnDone so the last streamed words finish
+		// fading in and the user's eye registers completion before the spring fold starts.
+		time.AfterFunc(380*time.Millisecond, func() {
 			if s.quitting {
 				return
 			}
@@ -2318,7 +2320,15 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						}
 						return style.Rotate(0)
 					}),
-					ui.Animate(&ui.Transition{Pose: true, Animation: curve(curveOut, 200)}),
+					ui.Animate(&ui.Transition{
+						Pose: true,
+						Animation: ui.Animation{
+							Spring: ui.SpringOptions{
+								Duration: 420 * time.Millisecond,
+								Bounce:   0.24,
+							},
+						},
+					}),
 				)
 			}).OnClick(func() {
 				next := !openSig.Peek()
@@ -2527,17 +2537,22 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				}
 			}
 
-			// Alma 2-stage smooth collapse choreography:
-			// Outer collapses height via style.Collapse(true) over 260ms curveOut while
-			// inner fades opacity quickly (100ms exit) so text never looks squished.
+			// Cushioned elastic spring collapse choreography:
+			// Outer folds height via true spring physics (540ms, Bounce 0.20 — zero
+			// ExitDuration/ExitEase override so exit uses the real cushioned spring
+			// with subtle rebound settle!), while inner gently fades & tucks upward
+			// (240ms EaseInOut) in harmony instead of snapping away abruptly.
 			ui.Show(openSig, func() {
 				outer := ui.Column().Key(fmt.Sprintf("wb-wl-outer-%d", wlID)).Style(
 					style.Width(style.Fill),
 					style.NoShrink(true),
 					ui.Animate(&ui.Transition{
-						Animation:    ui.Animation{Duration: 260 * time.Millisecond, Ease: curveOut},
-						ExitDuration: 260 * time.Millisecond,
-						ExitEase:     curveOut,
+						Animation: ui.Animation{
+							Spring: ui.SpringOptions{
+								Duration: 540 * time.Millisecond,
+								Bounce:   0.20,
+							},
+						},
 					}),
 					style.Enter(style.Collapse(true)),
 					style.Exit(style.Collapse(true)),
@@ -2548,12 +2563,13 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						style.NoShrink(true),
 						ui.Animate(&ui.Transition{
 							Opacity:      true,
-							Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: curveOut},
-							ExitDuration: 100 * time.Millisecond,
-							ExitEase:     curveOut,
+							Pose:         true,
+							Animation:    ui.Animation{Duration: 280 * time.Millisecond, Ease: curveOut},
+							ExitDuration: 240 * time.Millisecond,
+							ExitEase:     ui.EaseInOut,
 						}),
-						style.Enter(style.Opacity(0)),
-						style.Exit(style.Opacity(0)),
+						style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: -6})),
+						style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -6})),
 					)
 					inner.Children(func() {
 						if live {
@@ -2745,10 +2761,27 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						statusIcon = lucide.CircleCheck()
 					}
 
-					ui.Row().Key("wb-settled-bar").Style(
+					settledRow := ui.Row().Key(fmt.Sprintf("wb-settled-bar-%d", aMsg.id)).Style(
 						style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(8), style.Align(style.Center),
 						style.Wrap(true),
-					).Children(func() {
+					)
+					if s.panel != nil {
+						settledRow.Style(
+							style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 8})),
+							ui.Animate(&ui.Transition{
+								Opacity: true,
+								Pose:    true,
+								Animation: ui.Animation{
+									Delay: 80 * time.Millisecond,
+									Spring: ui.SpringOptions{
+										Duration: 420 * time.Millisecond,
+										Bounce:   0.16,
+									},
+								},
+							}),
+						)
+					}
+					settledRow.Children(func() {
 						ui.Icon(statusIcon).Style(style.FontSize(12.5), style.TextColor(statusCol))
 						ui.Text(statusLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3))
 						ui.Text("·").Style(style.FontSize(12), style.TextColor(theme.Ink3.Alpha(0.5)))

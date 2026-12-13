@@ -274,7 +274,7 @@ func start() error {
 				Provider: "deepseek", Model: model, Thinking: thinking,
 				Env: map[string]string{"DEEPSEEK_API_KEY": string(key), "LITE_MCP_TOKEN": mcp.Token},
 				BeforeStart: func() error {
-					return writeAgentDir(agentDir, pluginsDir, settingPath, dir, memStore, mcp.URL, reg)
+					return writeAgentDir(agentDir, pluginsDir, settingPath, dir, memStore, mcp.URL, reg, sh)
 				},
 			})
 			managed, backend = pb, pb
@@ -303,7 +303,7 @@ func start() error {
 					runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, "main", sessionLabel, summary)
 				},
 				BeforeStart: func() error {
-					return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
+					return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
 				},
 				BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
 					return enforceBeforeToolCall(sh, "main", workspaceDir, toolName, input)
@@ -339,7 +339,7 @@ func start() error {
 						runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, sessID, sessionLabel, summary)
 					},
 					BeforeStart: func() error {
-						return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
+						return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
 					},
 					BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
 						return enforceBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
@@ -439,6 +439,7 @@ func start() error {
 	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	mcp.SetChatSessionController(sh)
+	mcp.SetModuleController(sh)
 	if data.Schedules != nil {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}
@@ -630,6 +631,9 @@ func (t *projectMountTracker) consume(action, projectID string) string {
 // root destruction and gating out-of-workspace writes / ask mode).
 func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any) (bool, string) {
 	if sh != nil {
+		if block, reason := sh.CheckModuleTamperGuard(toolName, input); block {
+			return true, reason
+		}
 		if block, reason := sh.CheckDelegationPolicyForSession(sessionID, toolName, input); block {
 			return true, reason
 		}
@@ -735,14 +739,21 @@ func loadDisabledSet(settingPath string, dir *store.Dir, kind string) map[string
 // Progressive disclosure (3-tier): only compact 1-line skill & plugin indices
 // go into SYSTEM.md; full skill playbooks and L2 plugin schemas are loaded on
 // demand via skill_read(id).
-func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry) error {
+func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry, sh *shell.Shell) error {
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
+	}
+	var modSnippet string
+	if sh != nil {
+		modSnippet = sh.ModuleSkillPromptSnippet()
 	}
 	disabledSkills := loadDisabledSet(settingPath, dir, "skills")
 	disabledApps := loadDisabledSet(settingPath, dir, "apps")
 	plugReg := plugin.NewRegistry(pluginsDir, reg)
 	skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(disabledSkills) + plugReg.CatalogSection(disabledApps)
+	if strings.TrimSpace(modSnippet) != "" {
+		skillsIdx += "\n" + strings.TrimSpace(modSnippet) + "\n"
+	}
 	memSnap := ""
 	if memStore != nil {
 		// Inject ONLY static USER.md into SYSTEM.md so dynamic INDEX.md/daily updates
@@ -760,7 +771,7 @@ func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir,
 
 // writeAgentDir writes mcp.json and SYSTEM.md before each legacy Pi start. The
 // token is expanded from the environment, so it is never on disk.
-func writeAgentDir(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, mcpURL string, reg *capability.Registry) error {
+func writeAgentDir(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, mcpURL string, reg *capability.Registry, sh *shell.Shell) error {
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		return err
 	}
@@ -780,7 +791,7 @@ func writeAgentDir(agentDir, pluginsDir, settingPath string, dir *store.Dir, mem
 	if err := store.WriteAtomic(filepath.Join(agentDir, "mcp.json"), b); err != nil {
 		return err
 	}
-	return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
+	return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
 }
 
 // lateUI forwards to the shell's UI once it exists: the MCP server starts

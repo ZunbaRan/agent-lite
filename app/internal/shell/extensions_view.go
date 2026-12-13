@@ -382,10 +382,11 @@ func (s *Shell) consoleExtensionsModulesTab() {
 	modDir := s.modulesDir()
 
 	s.consolePage("c-ext-modules", "Agent Lite Modules",
-		s.tr("面向开发者的可插拔业务模块接口（Harness）：直接扩展「项目卡片分类排列」与「模块专属交互页面 + 后端逻辑」，非 AI 自动生成。", "Developer pluggable Harness interface: extend Project card categories and mount dedicated interactive pages + backend logic."),
+		s.tr("面向开发者的可插拔业务模块接口（Harness）：扩展「项目卡片分类」「模块专属页面」与「内置 SKILL + 原生动作」。Agent Lite 仅通过原生 API（module_control）操作已启用模块，模块代码与数据文件全程防篡改。", "Developer pluggable Harness interface: extend Project card categories, dedicated pages, and bundled SKILL + native actions. Agent Lite controls enabled modules via native API (module_control) while module code & data files remain tamper-proof."),
 		func() {
 			s.consoleQuietBtn("ext-mod-reload", s.tr("重新扫描 modules/", "Reload modules/"), func() {
 				n := reg.ReloadFromDisk(modDir)
+				s.syncModuleSkills()
 				s.viewsSetNotice(fmt.Sprintf(s.tr("已扫描模块目录，加载 %d 个本地模块", "Scanned modules dir, loaded %d disk modules"), n))
 			})
 		},
@@ -398,6 +399,9 @@ func (s *Shell) consoleExtensionsModulesTab() {
 						ui.Text(modDir).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
 					}
 				})
+				ui.Text(s.tr("防篡改沙箱保护：Agent Lite 可调用模块声明的原生 API 并唤起模块页面，禁止直接修改 modules/ 代码或 modules_data/ 数据文件。", "Tamper-proof sandbox: Agent Lite can invoke declared native actions and open module views, while direct edits to modules/ code or modules_data/ files are blocked.")).Style(
+					style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3),
+				)
 				if len(mods) == 0 {
 					ui.Text(s.tr("当前未安装外部业务模块。", "No external modules installed.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
 					ui.Text(s.tr("开发者可通过 Go RegisterModule(AgentLiteModule{...}) 或在 modules/<id>/module.json 放置模块包，自由追加业务专属页面与项目卡片分组。", "Developers can register Go AgentLiteModule implementations or place modules/<id>/module.json to mount business pages and project card categories.")).Style(
@@ -410,9 +414,10 @@ func (s *Shell) consoleExtensionsModulesTab() {
 						style.Padding(12, 14), style.Radius(12), style.Gap(8),
 						style.Background(theme.Paper2),
 					).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 							sw("ext-mod-sw-"+m.ID, "Toggle "+m.Name, m.Enabled, func(next bool) {
 								reg.SetEnabled(m.ID, next)
+								s.syncModuleSkills()
 								s.invalidate()
 							})
 							ui.Text(m.Name).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
@@ -424,6 +429,17 @@ func (s *Shell) consoleExtensionsModulesTab() {
 							} else {
 								s.consolePill("Go SDK", theme.OkBg, theme.OkFg)
 							}
+							if strings.TrimSpace(m.SkillMarkdown) != "" || strings.TrimSpace(m.SkillName) != "" {
+								skBadge := "SKILL"
+								if sn := strings.TrimSpace(m.SkillName); sn != "" {
+									skBadge = "SKILL · " + sn
+								}
+								s.consolePill(skBadge, accent.Container, accent.OnContainer)
+							}
+							if len(m.Actions) > 0 {
+								s.consolePill(fmt.Sprintf(s.tr("%d 个原生动作", "%d Actions"), len(m.Actions)), theme.SurfaceContainer, theme.Ink2)
+							}
+							s.consolePill(s.tr("防篡改", "Tamper-proof"), theme.SurfaceContainer, theme.Ink3)
 							ui.Spacer()
 						})
 						if m.Description != "" {
@@ -435,6 +451,22 @@ func (s *Shell) consoleExtensionsModulesTab() {
 								names = append(names, c.Label)
 							}
 							ui.Text(s.tr("项目分类扩展：", "Project categories: ")+strings.Join(names, " · ")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+						}
+						if len(m.Actions) > 0 {
+							ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+								ui.Text(s.tr("原生动作 API：", "Native Actions:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+								for idx, act := range m.Actions {
+									if idx >= 8 {
+										s.consolePill(fmt.Sprintf("+%d", len(m.Actions)-8), theme.SurfaceContainer, theme.Ink3)
+										break
+									}
+									lbl := act.Name
+									if act.ReadOnly {
+										lbl += " · RO"
+									}
+									s.consolePill(lbl, theme.SurfaceLowest, theme.Ink2)
+								}
+							})
 						}
 						if len(m.Pages) > 0 {
 							ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {

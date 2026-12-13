@@ -162,6 +162,7 @@ type Server struct {
 	a2aToggle          func(on bool, port int) (a2a.StatusSnapshot, error)
 	a2aPrivacyApproved func()
 	chatSessionCtrl    ChatSessionController
+	moduleCtrl         ModuleController
 }
 
 // New makes a server with every tool. Start listens.
@@ -188,6 +189,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addAppTools()
 	s.addPluginTools()
 	s.addChatSessionTools()
+	s.addModuleTools()
 	return s
 }
 

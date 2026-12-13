@@ -563,16 +563,19 @@ func TestLiteDefaultModeAndActivityBubblesLifecycle(t *testing.T) {
 	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "quick_calc"})
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "Second session answer"})
 	tt.Frame()
-	if slices.Contains(tt.Texts(), "Output") || !tt.HasText("Drafting reply…") || tt.HasText("Second session answer") {
-		t.Fatalf("expected quiet Drafting status pill with buffered one-shot reply before TurnDone: %q", tt.Texts())
+	if slices.Contains(tt.Texts(), "Output") || !tt.HasText("Second session answer") {
+		t.Fatalf("expected live streaming reply handoff without Output bubble tag: %q", tt.Texts())
 	}
 
-	// Finish Turn 2 and verify the complete reply pops in all at once.
+	// Finish Turn 2 and verify the complete reply remains visible and phase pill settles cleanly.
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	now = now.Add(4 * time.Second)
 	settle(tt)
 	if !tt.HasText("Second session answer") && !tt.HasText("Second") {
 		t.Fatalf("reply card vanished after TurnDone: %q", tt.Texts())
+	}
+	if tt.HasText("Drafting reply…") || tt.HasText("Thinking…") {
+		t.Fatalf("expected live phase pill folded away after TurnDone: %q", tt.Texts())
 	}
 }
 

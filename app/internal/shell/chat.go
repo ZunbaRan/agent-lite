@@ -29,15 +29,15 @@ const (
 )
 
 type stepItem struct {
-	kind      string        // "think" | "cmd" | "read" | "tool"
+	kind      string // "think" | "cmd" | "read" | "tool"
 	tool      string
 	toolID    string
-	phase     string        // "thinking" | "search" | "tool" | "output"
-	label     string        // live status e.g. "git status -sb" or "Searching todos…"
-	doneL     string        // finished T3 1-line summary e.g. "git status -sb", "Read console.go"
-	text      string        // full reasoning text when kind == "think"
-	args      string        // JSON tool arguments
-	result    string        // raw tool result / stdout
+	phase     string // "thinking" | "search" | "tool" | "output"
+	label     string // live status e.g. "git status -sb" or "Searching todos…"
+	doneL     string // finished T3 1-line summary e.g. "git status -sb", "Read console.go"
+	text      string // full reasoning text when kind == "think"
+	args      string // JSON tool arguments
+	result    string // raw tool result / stdout
 	startedAt time.Time
 	dur       time.Duration
 	done      bool
@@ -75,9 +75,9 @@ type message struct {
 	isErr       bool
 	action      func() // a notice's button, as Restart
 	actionL     string
-	setup       string   // "key" or "pi": a setup card
-	turn        int           // the trace turn it belongs to
-	ctx         []string      // a user message: the apps of the events sent with it
+	setup       string                // "key" or "pi": a setup card
+	turn        int                   // the trace turn it belongs to
+	ctx         []string              // a user message: the apps of the events sent with it
 	createdAt   time.Time             // timestamp for T3 worklog & turn footer
 	elapsed     time.Duration         // completed assistant turn elapsed time
 	model       string                // model ID that produced this assistant message
@@ -395,6 +395,7 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		uMsg := s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true})
 		s.markStreamUserMsg(uMsg.id)
 		s.markWbUserSend()
+		s.markPanelUserSend()
 		s.recordSessionActivity(true, fullDisplayText)
 		wireQueued := appShotPrefix + fullDisplayText
 		if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
@@ -470,6 +471,7 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	userMsg := s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true, turn: t.id, ctx: apps})
 	s.markStreamUserMsg(userMsg.id)
 	s.markWbUserSend()
+	s.markPanelUserSend()
 	s.recordSessionActivity(true, fullDisplayText)
 	s.pro.userTurns++
 	s.cancelProactivePending()
@@ -486,6 +488,7 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	s.beginStreamTurn()
+	s.markPanelUserSend()
 	s.notifyStreamRunStateChange()
 	s.invalidate()
 	activeSessID := s.sess.activeID
@@ -597,6 +600,7 @@ func (s *Shell) beginAutonomousTurn() {
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
 	s.beginStreamTurn()
+	s.markPanelUserSend()
 	s.notifyStreamRunStateChange()
 	s.litePushPhase(phaseOutput, s.tr("后台任务已完成…", "Background task ready…"), "")
 	if !s.panelShowing() && !s.liteVisible() {
@@ -673,18 +677,13 @@ func (s *Shell) applyEvent(e agent.Event) {
 		firstVisible := created || (wasEmpty && strings.TrimSpace(last.text) != "")
 		toolCleared := c.tool != ""
 		c.tool = ""
-		if s.IsConsoleVisible() {
-			s.notifyStreamTextDelta(last)
-			if firstVisible || toolCleared {
-				s.chat.lastStreamInv = time.Now()
-			} else {
-				// Reactive per-message Signal drives native markdown.Stream directly in
-				// BOTH Console IM and Console Workbench — ZERO full-window s.invalidate()!
-				return
-			}
-		} else if created || toolCleared {
+		s.notifyStreamTextDelta(last)
+		if firstVisible || toolCleared {
+			s.notifyStreamBusyChange()
 			s.chat.lastStreamInv = time.Now()
 		} else {
+			// Reactive per-message Signal drives native markdown.Stream directly in
+			// ALL active modes (Console IM, Workbench, Mode 1 Panel & Lite) — ZERO full-window s.invalidate()!
 			return
 		}
 	case agent.ToolStart:
@@ -696,10 +695,11 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		toolBase := normalizedToolName(e.Tool)
 		phase, label := s.classifyToolPhase(e.Tool)
-		if toolBase == "show_chips" && s.IsConsoleVisible() {
-			// Silent trailing show_chips in Console (IM & Workbench): record boundary on
-			// the active agent message WITHOUT setting c.tool or invalidating the view
-			// tree (avoids tearing down markdown.Stream & blinking blank!).
+		if toolBase == "show_chips" {
+			// Silent trailing show_chips across ALL modes (Console IM, Workbench, Mode 1
+			// Panel & Lite): record boundary on the active agent message WITHOUT setting
+			// c.tool or invalidating the view tree (avoids tearing down markdown.Stream &
+			// blinking blank!).
 			if last := s.lastAgentMsg(); last != nil {
 				if last.preChipsLen == 0 {
 					last.preChipsLen = len(last.text)
@@ -761,8 +761,8 @@ func (s *Shell) applyEvent(e agent.Event) {
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
 		s.finishToolStepRich(e.Tool, e.ToolID, e.Result, e.IsError)
 		toolBase := normalizedToolName(e.Tool)
-		if toolBase == "show_chips" && s.IsConsoleVisible() {
-			// Keep active markdown.Stream mounted cleanly with zero full rebuild.
+		if toolBase == "show_chips" {
+			// Keep active markdown.Stream mounted cleanly with zero full rebuild across ALL modes.
 			return
 		}
 		c.tool = ""
@@ -846,6 +846,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			s.wbOnTurnDone(turnID)
 			s.notifyWbStepsChange()
 		}
+		s.panelOnTurnDone(turnID)
 		if last := s.lastCompletedAgentMsg(turnID); last != nil {
 			if e.EntryID != "" {
 				last.entryID = e.EntryID
@@ -1466,10 +1467,8 @@ func (s *Shell) newChat() {
 }
 
 func (s *Shell) stop() {
-	b := s.backendForSession(s.sess.activeID)
-	if b != nil {
-		go b.Abort()
-	}
+	s.liteFinishTurn()
+	s.stopActiveTurn()
 }
 
 // ---------- confirm ----------
@@ -1500,6 +1499,7 @@ func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcp
 		var msg *message
 		if targetID == activeID {
 			msg = s.addMsg(&message{role: roleCard, confirm: cc, done: true})
+			s.notifyStreamBusyChange()
 		} else {
 			if s.sess.cache == nil {
 				s.sess.cache = map[string]*cachedChatState{}
@@ -1574,6 +1574,7 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 		cc.hook.finish(stErr, "rejected by user")
 	}
 	cc.answer <- yes
+	s.notifyStreamBusyChange()
 	s.invalidate()
 }
 

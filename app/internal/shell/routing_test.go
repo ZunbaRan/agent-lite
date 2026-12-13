@@ -239,36 +239,69 @@ func TestAttentionItemsPriorityOrder(t *testing.T) {
 	}
 }
 
-func TestOneShotPopInNoMidStreamBubbles(t *testing.T) {
+func TestOneShotPopInToLiveStream120Hz(t *testing.T) {
 	e := newEnv(t)
 	e.s.send("帮我总结一下进度", "test")
 
-	// While streaming tokens, neither Lite nor Chat renders a half-typed agent bubble;
-	// instead statusLineText reports drafting progress.
-	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "第一段进度"})
-	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "，以及第二段结论。"})
+	// Before first answer token arrives, statusLineText shows Thinking cue.
+	if st := e.s.statusLineText(); st == "" {
+		t.Fatalf("expected active thinking status line before first token")
+	}
 
+	// Pre-tool narration marked provisional on ToolStart MUST stay hidden from
+	// both Panel and Lite, while statusLineText displays the running tool.
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "我先查一下最新进度…"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "todo_list", ToolID: "t1"})
+	prov := e.s.chat.msgs[len(e.s.chat.msgs)-1]
+	if prov.role != roleAgent || !prov.provisional {
+		t.Fatalf("expected pre-tool message to be provisional, got %+v", prov)
+	}
+	if e.s.messageVisible(prov) {
+		t.Fatalf("provisional pre-tool narration must stay hidden")
+	}
+	if st := e.s.statusLineText(); st == "" {
+		t.Fatalf("expected active tool status line while tool is running")
+	}
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "todo_list", ToolID: "t1"})
+
+	// Post-tool first answer token streams live immediately in BOTH Panel & Lite
+	// and smoothly collapses statusLineText.
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "第一段进度"})
 	last := e.s.lastAgentMsg()
 	if last == nil || last.done {
 		t.Fatalf("expected in-flight agent message before TurnDone, got %+v", last)
 	}
-	if e.s.messageVisible(last) {
-		t.Fatalf("in-flight agent message must stay hidden until complete")
-	}
-	if replyTurns, _, _, _, showCards, _ := e.s.liteViewState(); showCards || len(replyTurns) != 0 {
-		t.Fatalf("Lite must not show partial streaming card before TurnDone, got %d turns", len(replyTurns))
-	}
-	if st := e.s.statusLineText(); st == "" {
-		t.Fatalf("expected active drafting status line while buffering reply")
-	}
-
-	// Once TurnDone fires, both Lite and Chat expose the finished bubble in one shot.
-	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
-	if !last.done || !e.s.messageVisible(last) {
-		t.Fatalf("expected completed agent message to become visible on TurnDone")
+	if !e.s.messageVisible(last) {
+		t.Fatalf("live non-provisional agent message must stream immediately before TurnDone")
 	}
 	if replyTurns, _, _, _, showCards, _ := e.s.liteViewState(); !showCards || len(replyTurns) != 1 {
-		t.Fatalf("expected Lite to pop in 1 complete reply card on TurnDone, got showCards=%v turns=%d", showCards, len(replyTurns))
+		t.Fatalf("expected Lite to expose live streaming turn immediately, got showCards=%v turns=%d", showCards, len(replyTurns))
+	}
+	if st := e.s.statusLineText(); st != "" {
+		t.Fatalf("expected statusLineText to collapse once live answer tokens stream, got %q", st)
+	}
+
+	// Subsequent TextDelta tokens and silent trailing show_chips MUST update
+	// per-message reactive signals with ZERO full-window revSig rebuilds!
+	revBefore := e.s.revSig().Peek()
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "，以及第二段结论。"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "show_chips", ToolID: "c1"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "show_chips", ToolID: "c1"})
+	if revAfter := e.s.revSig().Peek(); revAfter != revBefore {
+		t.Fatalf("streaming TextDelta / silent show_chips must NOT trigger s.invalidate(): rev %d -> %d", revBefore, revAfter)
+	}
+	sigs := streamExt(e.s).msgSigs[last.id]
+	if sigs == nil || sigs.text.Peek() != "第一段进度，以及第二段结论。" || sigs.done.Peek() {
+		t.Fatalf("expected reactive stream signal updated with live text and done=false, got sigs=%+v", sigs)
+	}
+
+	// TurnDone marks the message done and settles reactive signals cleanly.
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	if !last.done || !e.s.messageVisible(last) || !sigs.done.Peek() {
+		t.Fatalf("expected completed agent message and done signal after TurnDone")
+	}
+	if replyTurns, _, _, _, showCards, _ := e.s.liteViewState(); !showCards || len(replyTurns) != 1 {
+		t.Fatalf("expected Lite to keep 1 complete reply card on TurnDone, got showCards=%v turns=%d", showCards, len(replyTurns))
 	}
 	if st := e.s.statusLineText(); st != "" {
 		t.Fatalf("expected empty status line after TurnDone, got %q", st)

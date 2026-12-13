@@ -29,11 +29,12 @@ type SessionLogEntry struct {
 
 // SessionSearchOpts filters FTS5 session_search queries.
 type SessionSearchOpts struct {
-	SessionKind string // optional: "" (all) | "main" | "side"
-	SessionID   string // optional: filter to one session
-	Project     string // optional: filter to sessions mounted to this project
-	Limit       int    // default 8
-	Window      int    // surrounding messages before/after hit (default 1)
+	SessionKind     string   // optional: "" (all) | "main" | "side"
+	SessionID       string   // optional: filter to one session
+	Project         string   // optional: filter to sessions mounted to this project
+	ExcludeProjects []string // optional: exclude messages/sessions bound to any of these projects (e.g. isolated projects)
+	Limit           int      // default 8
+	Window          int      // surrounding messages before/after hit (0 = none)
 }
 
 // SessionSearchHit is one FTS5 search hit with provenance tags so the Agent
@@ -209,8 +210,6 @@ func (s *SessionDB) SearchSessions(query string, opts SessionSearchOpts) ([]Sess
 	window := opts.Window
 	if window < 0 {
 		window = 0
-	} else if window == 0 {
-		window = 1
 	}
 
 	s.mu.Lock()
@@ -258,6 +257,21 @@ func (s *SessionDB) runFTSSearchLocked(ftsQuery string, opts SessionSearchOpts, 
 	if prj := SanitizeSlug(opts.Project); prj != "" {
 		where = append(where, "(',' || m.bound_projects || ',') LIKE ?")
 		args = append(args, "%,"+prj+",%")
+	}
+	if len(opts.ExcludeProjects) > 0 {
+		seenEx := map[string]bool{}
+		for _, rawEx := range opts.ExcludeProjects {
+			ex := SanitizeSlug(rawEx)
+			if ex == "" || seenEx[ex] {
+				continue
+			}
+			seenEx[ex] = true
+			pat := "%," + ex + ",%"
+			where = append(where, "NOT ((',' || m.bound_projects || ',') LIKE ?)")
+			args = append(args, pat)
+			where = append(where, "m.session_id NOT IN (SELECT DISTINCT session_id FROM session_messages WHERE (',' || bound_projects || ',') LIKE ?)")
+			args = append(args, pat)
+		}
 	}
 	args = append(args, limit)
 
@@ -344,6 +358,25 @@ func (s *SessionDB) RedactByKeyword(keyword string) (int64, error) {
 		`DELETE FROM session_messages WHERE id IN (SELECT rowid FROM session_messages_fts WHERE session_messages_fts MATCH ?)`,
 		ftsQuery,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// DeleteSession deletes all recorded transcript rows for a deleted side chat
+// or temporary session so orphaned rows never accumulate in state.db.
+func (s *SessionDB) DeleteSession(sessionID string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`DELETE FROM session_messages WHERE session_id = ?`, sid)
 	if err != nil {
 		return 0, err
 	}

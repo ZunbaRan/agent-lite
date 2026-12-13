@@ -105,11 +105,23 @@ func (f *fragment) ideasCardView() {
 									if it.ProjectID != "" {
 										_ = s.MountProject(s.sess.activeID, it.ProjectID)
 									}
-									s.showPanel("ideas")
-									s.send(it.SuggestedPrompt, "")
+									prompt := strings.TrimSpace(it.SuggestedPrompt)
+									if prompt == "" {
+										prompt = strings.TrimSpace(it.Title)
+									}
+									if s.IsConsoleVisible() {
+										s.consoleSwitchView(cViewChat)
+									} else {
+										s.showPanel("ideas")
+									}
+									s.send(prompt, "")
 									s.invalidate()
 								})
 								mini("idea-auto-"+it.ID, s.tr("转为自动任务", "To Automation")).OnClick(func() {
+									prompt := strings.TrimSpace(it.SuggestedPrompt)
+									if prompt == "" {
+										prompt = strings.TrimSpace(it.Title)
+									}
 									ns := apps.NewSchedule{
 										Title:        it.Title,
 										Kind:         apps.ScheduleInterval,
@@ -117,7 +129,7 @@ func (f *fragment) ideasCardView() {
 										Category:     "watch",
 										Condition:    it.Rationale,
 										Interval:     time.Hour,
-										Prompt:       it.SuggestedPrompt,
+										Prompt:       prompt,
 										DeliveryMode: "inbox",
 									}
 									if it.ProjectID != "" {

@@ -711,12 +711,24 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 					_, _ = s.restartSessionPTY(activeKey, "")
 				})
 			} else {
+				stLbl := s.tr("空闲 · 就绪", "Idle · Ready")
+				stBg, stFg := theme.OkBg, theme.OkFg
+				if s.chat.running {
+					stLbl = s.tr("运行中", "Running")
+					if strings.TrimSpace(s.chat.tool) != "" {
+						stLbl = s.tr("运行中 · ", "Running · ") + s.chat.tool
+					}
+					stBg, stFg = theme.RunBg, theme.RunFg
+				}
+				ui.Box().Key("wb-term-status").Style(style.Padding(1, 7), style.Radius(999), style.Background(stBg), style.NoShrink(true)).Children(func() {
+					ui.Text(stLbl).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stFg), style.SingleLine(true))
+				})
 				ui.Box().Key("pty-clear").Style(
 					style.Padding(2, 8), style.Radius(999),
 					style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("清空", "Clear")).Children(func() {
-					ui.Text(s.tr("清空", "Clear")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2))
+				).Role(ui.RoleButton).Label(s.tr("清空日志", "Clear Logs")).Children(func() {
+					ui.Text(s.tr("清空日志", "Clear Logs")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2))
 				}).OnClick(func() {
 					ext := wbExt(s)
 					ext.logs = nil
@@ -734,6 +746,7 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 			).Role(ui.RoleButton).Label(s.tr("收起终端", "Close Terminal")).Children(func() {
 				ui.Text("×").Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink2))
 			}).OnClick(func() {
+				ptyExt(s).setWantFocus(false)
 				s.console.wbTermOpen = false
 				s.invalidate()
 			})

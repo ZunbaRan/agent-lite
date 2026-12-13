@@ -547,9 +547,24 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		if strings.HasPrefix(sessionID, "cron-") {
 			schedID := strings.TrimPrefix(sessionID, "cron-")
 			trimmed := strings.TrimSpace(replyText)
-			if !e.Aborted && trimmed != "" && !strings.EqualFold(trimmed, "NO_REPLY") && s.data != nil && s.data.Schedules != nil {
-				s.data.Schedules.RecordRunSummary(schedID, "ok", oneLine(trimmed, 180), "")
+			if s.data != nil && s.data.Schedules != nil {
+				sc, hasSc := s.data.Schedules.Get(schedID)
+				switch {
+				case e.Aborted:
+					s.data.Schedules.RecordRunSummary(schedID, "aborted", "scheduled run aborted", "")
+				case trimmed == "" || strings.EqualFold(trimmed, "NO_REPLY"):
+					s.data.Schedules.RecordRunSummary(schedID, "ok", "NO_REPLY", "")
+				default:
+					summary := oneLine(trimmed, 180)
+					s.data.Schedules.RecordRunSummary(schedID, "ok", summary, "")
+					if hasSc {
+						s.deliverScheduleOutput(sc, trimmed)
+					}
+				}
 			}
+			delete(s.sess.cache, sessionID)
+			primary := s.backend
+			go s.cleanupCronSession(sessionID, primary)
 			s.invalidate()
 			return
 		}
@@ -1042,22 +1057,27 @@ func (s *Shell) scheduleExecutionSession(sc apps.ScheduledTask) string {
 	return mainSessionID
 }
 
-func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
-	s.pulseUntil = time.Now().Add(4 * time.Second)
-	s.pulseRun++
-	// Publish with empty Text so bus listeners receive the event while the
-	// user-prompt [context] queue is NEVER polluted with autonomous cron text.
-	s.bus.Publish(bus.Event{
-		Name: "schedule:task:fired",
-	})
-	s.usage.log("schedule_fired", map[string]any{"kind": string(sc.Kind), "action": string(sc.Action)})
-
-	switch sc.Action {
-	case apps.ActionNotify:
-		body := sc.Prompt
-		if body == "" {
-			body = sc.Title
+// deliverScheduleOutput routes scheduled task output according to sc.DeliveryMode
+// ("inbox" writes to Inbox; "notify" pops card/toast + HITL; "both" does both).
+func (s *Shell) deliverScheduleOutput(sc apps.ScheduledTask, body string) {
+	mode := strings.ToLower(strings.TrimSpace(sc.DeliveryMode))
+	if mode == "" {
+		mode = "inbox"
+	}
+	if (mode == "inbox" || mode == "both") && s.data != nil && s.data.Inbox != nil {
+		projID := ""
+		if len(sc.MountedProjects) > 0 {
+			projID = sc.MountedProjects[0]
 		}
+		_, _ = s.data.Inbox.Add(apps.NewInboxItem{
+			Kind:      apps.InboxTriage,
+			Title:     sc.Title,
+			Body:      body,
+			Source:    "自动化任务 · " + sc.Title,
+			ProjectID: projID,
+		})
+	}
+	if mode == "notify" || mode == "both" {
 		if s.IsConsoleVisible() {
 			s.consoleToast(sc.Title + " · " + oneLine(body, 64))
 		} else {
@@ -1077,6 +1097,50 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 			MsgID:   s.chat.next,
 			PopLite: true,
 		})
+	}
+}
+
+// cleanupCronSession closes and removes a temporary cron-* backend and its
+// ephemeral <workspace>/sessions/cron-* directory after firing completes.
+func (s *Shell) cleanupCronSession(sessionID string, primary agent.Backend) {
+	if !strings.HasPrefix(sessionID, "cron-") {
+		return
+	}
+	s.sessRT.mu.Lock()
+	b := s.sessRT.backends[sessionID]
+	delete(s.sessRT.backends, sessionID)
+	delete(s.sessRT.loadedFile, sessionID)
+	delete(s.sessRT.sessionMu, sessionID)
+	delete(s.sessRT.pendingInit, sessionID)
+	s.sessRT.mu.Unlock()
+	if b != nil && b != primary {
+		_ = b.Close()
+	}
+	if s.mem != nil {
+		slug := memory.SanitizeSlug(sessionID)
+		if slug != "" && strings.HasPrefix(slug, "cron-") {
+			_ = os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", slug))
+		}
+	}
+}
+
+func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
+	s.pulseUntil = time.Now().Add(4 * time.Second)
+	s.pulseRun++
+	// Publish with empty Text so bus listeners receive the event while the
+	// user-prompt [context] queue is NEVER polluted with autonomous cron text.
+	s.bus.Publish(bus.Event{
+		Name: "schedule:task:fired",
+	})
+	s.usage.log("schedule_fired", map[string]any{"kind": string(sc.Kind), "action": string(sc.Action)})
+
+	switch sc.Action {
+	case apps.ActionNotify:
+		body := sc.Prompt
+		if body == "" {
+			body = sc.Title
+		}
+		s.deliverScheduleOutput(sc, body)
 		if s.data != nil && s.data.Schedules != nil {
 			s.data.Schedules.RecordOutcome(sc.ID, "ok", "")
 		}
@@ -1132,18 +1196,80 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 		}
 		b := s.backendForSession(targetSess)
 		if b != nil {
+			isEphemeralCron := strings.HasPrefix(targetSess, "cron-")
+			primary := s.backend
 			go func() {
 				s.waitSessionReady(targetSess)
 				if err := b.Prompt(msg); err != nil {
 					if s.data != nil && s.data.Schedules != nil {
 						s.data.Schedules.RecordRunSummary(sc.ID, "error", "", err.Error())
 					}
+					if isEphemeralCron {
+						s.cleanupCronSession(targetSess, primary)
+					}
 					return
 				}
-				if s.data != nil && s.data.Schedules != nil {
+				// For ephemeral cron-* sessions, TurnDone records the single authoritative
+				// History entry and cleans up the backend; avoid double History recording.
+				if !isEphemeralCron && s.data != nil && s.data.Schedules != nil {
 					s.data.Schedules.RecordRunSummary(sc.ID, "ok", "dispatched to "+targetSess, "")
 				}
 			}()
+		}
+	}
+}
+
+// isolatedProjectSet returns the set of project IDs marked with scope "isolated"
+// in either memory.ProjectMeta or legacy console_biz.json (when ProjectMeta.Scope
+// has not yet been set).
+func (s *Shell) isolatedProjectSet() map[string]bool {
+	out := map[string]bool{}
+	var bizScopes map[string]string
+	if s != nil {
+		_, bizScopes, _, _ = s.bizLoadMetaMaps()
+	}
+	if s != nil && s.mem != nil {
+		for _, p := range s.mem.ListProjects(true) {
+			sc := strings.ToLower(strings.TrimSpace(p.Scope))
+			if sc == "" && bizScopes != nil {
+				sc = strings.ToLower(strings.TrimSpace(bizScopes[p.ID]))
+			}
+			if sc == "isolated" {
+				out[p.ID] = true
+			}
+		}
+	}
+	for pid, sc := range bizScopes {
+		if !strings.EqualFold(strings.TrimSpace(sc), "isolated") {
+			continue
+		}
+		sl := memory.SanitizeSlug(pid)
+		if sl == "" {
+			continue
+		}
+		if s != nil && s.mem != nil {
+			if meta, err := s.mem.GetProject(sl); err == nil && strings.TrimSpace(meta.Scope) != "" && !strings.EqualFold(strings.TrimSpace(meta.Scope), "isolated") {
+				continue
+			}
+		}
+		out[sl] = true
+	}
+	return out
+}
+
+// syncLegacyIsolatedScopes backfills ProjectMeta.Scope="isolated" for any
+// pre-existing console_biz.json isolated projects whose ProjectMeta.Scope is empty.
+func (s *Shell) syncLegacyIsolatedScopes() {
+	if s == nil || s.mem == nil {
+		return
+	}
+	_, bizScopes, _, _ := s.bizLoadMetaMaps()
+	for pid, sc := range bizScopes {
+		if !strings.EqualFold(strings.TrimSpace(sc), "isolated") {
+			continue
+		}
+		if meta, err := s.mem.GetProject(pid); err == nil && strings.TrimSpace(meta.Scope) == "" {
+			_ = s.mem.SetProjectScope(pid, "isolated")
 		}
 	}
 }
@@ -1153,6 +1279,14 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 // Todos, Reminders, Automations, recent main transcript) for the built-in hourly
 // Ideas background analyzer.
 func (s *Shell) BuildReadOnlyIdeasSnapshot() string {
+	s.syncLegacyIsolatedScopes()
+	isolated := s.isolatedProjectSet()
+	isIsolatedProj := func(pid string) bool {
+		if pid == "" {
+			return false
+		}
+		return isolated[memory.SanitizeSlug(pid)] || isolated[pid]
+	}
 	var sb strings.Builder
 	if s.mem != nil {
 		if u, _, err := s.mem.Read("user", ""); err == nil && strings.TrimSpace(u) != "" {
@@ -1164,43 +1298,59 @@ func (s *Shell) BuildReadOnlyIdeasSnapshot() string {
 			}
 		}
 		if projs := s.mem.ListProjects(false); len(projs) > 0 {
-			sb.WriteString("[active_projects]\n")
-			for i, p := range projs {
-				if i >= 6 {
+			var lines []string
+			for _, p := range projs {
+				if isIsolatedProj(p.ID) {
+					continue
+				}
+				if len(lines) >= 6 {
 					break
 				}
-				fmt.Fprintf(&sb, "- #%s (%s): %s\n", p.ID, p.Title, p.Description)
+				entry := fmt.Sprintf("- #%s (%s): %s", p.ID, p.Title, p.Description)
 				if notes, err := s.mem.ReadRecentNotes(p.ID, 3, ""); err == nil && !strings.Contains(notes, "no timeline notes") {
-					sb.WriteString("  " + oneLine(notes, 180) + "\n")
+					entry += "\n  " + oneLine(notes, 180)
 				}
+				lines = append(lines, entry)
 			}
-			sb.WriteString("\n")
+			if len(lines) > 0 {
+				sb.WriteString("[active_projects]\n" + strings.Join(lines, "\n") + "\n\n")
+			}
 		}
 	}
 	if s.data != nil {
 		if s.data.Calendar != nil {
 			if evs := s.data.Calendar.Upcoming(7); len(evs) > 0 {
-				sb.WriteString("[upcoming_calendar_7d]\n")
+				var lines []string
 				for _, ev := range evs {
-					fmt.Fprintf(&sb, "- %s (%s → %s, #%s)\n", ev.Title, ev.StartAt.Format("01-02 15:04"), ev.EndAt.Format("15:04"), ev.ProjectID)
+					if isIsolatedProj(ev.ProjectID) {
+						continue
+					}
+					lines = append(lines, fmt.Sprintf("- %s (%s → %s, #%s)", ev.Title, ev.StartAt.Format("01-02 15:04"), ev.EndAt.Format("15:04"), ev.ProjectID))
 				}
-				sb.WriteString("\n")
+				if len(lines) > 0 {
+					sb.WriteString("[upcoming_calendar_7d]\n" + strings.Join(lines, "\n") + "\n\n")
+				}
 			}
 		}
 		if s.data.Todos != nil {
 			if tds := s.data.Todos.List(apps.FilterOpen); len(tds) > 0 {
-				sb.WriteString("[open_todos]\n")
-				for i, td := range tds {
-					if i >= 10 {
+				var lines []string
+				for _, td := range tds {
+					if isIsolatedProj(td.ProjectID) {
+						continue
+					}
+					if len(lines) >= 10 {
 						break
 					}
 					due := ""
 					if td.Due != nil {
 						due = " due:" + td.Due.Format("01-02")
 					}
-					fmt.Fprintf(&sb, "- %s%s #%s\n", td.Title, due, td.ProjectID)
+					lines = append(lines, fmt.Sprintf("- %s%s #%s", td.Title, due, td.ProjectID))
 				}
-				sb.WriteString("\n")
+				if len(lines) > 0 {
+					sb.WriteString("[open_todos]\n" + strings.Join(lines, "\n") + "\n\n")
+				}
 			}
 		}
 		if s.data.Reminders != nil {
@@ -1218,8 +1368,8 @@ func (s *Shell) BuildReadOnlyIdeasSnapshot() string {
 	}
 	if s.sessDB != nil {
 		if tr, err := s.sessDB.RecentTranscript(mainSessionID, 12); err == nil && strings.TrimSpace(tr) != "" {
-			if len(tr) > 1600 {
-				tr = tr[len(tr)-1600:]
+			if rs := []rune(tr); len(rs) > 1600 {
+				tr = string(rs[len(rs)-1600:])
 			}
 			sb.WriteString("[recent_main_transcript]\n" + tr + "\n")
 		}
@@ -1325,10 +1475,7 @@ func (s *Shell) checkBGWatchdog() {
 					Status:          bgmgr.StatusRunning,
 				})
 			}
-			stepSig := ""
-			if t.ActiveTool != "" {
-				stepSig = fmt.Sprintf("%s#%d", t.ActiveTool, t.TurnCount)
-			}
+			stepSig := strings.TrimSpace(t.ActiveTool)
 			s.bgStore.RecordProgressWithSig(t.ID, t.ActiveTool, stepSig, t.ToolCallCount, t.Error != "")
 		} else if t.Status == "completed" || t.Status == "failed" || t.Status == "cancelled" {
 			if cp, ok := s.bgStore.Get(t.ID); ok && cp.Status == bgmgr.StatusRunning {
@@ -1351,6 +1498,9 @@ func (s *Shell) checkBGWatchdog() {
 	}
 	alerts := s.bgStore.CheckWatchdog()
 	for _, a := range alerts {
+		// Actually cancel the runaway/stalled worker so it stops consuming tokens
+		// and does not continue mutating state after watchdog suspension.
+		s.cancelBGTaskInSession(a.TaskID, a.OriginSessionID, false)
 		// PRD MON-03: Unified progress+watchdog loop pushes anomalies straight to
 		// the originating session's main thread (reusing the completion wakeup channel)
 		// so the main agent can self-steer or present a decision card to the user.
@@ -1403,7 +1553,20 @@ func (s *Shell) resumeBGCheckpoint(taskID, decision string) error {
 // Everything is wrapped inside [auto_recall]...[/auto_recall] so restored chat
 // history automatically strips it cleanly.
 func (s *Shell) autoRecallPrefix(userText string) string {
+	s.syncLegacyIsolatedScopes()
+	isolated := s.isolatedProjectSet()
 	mounts := s.SessionMountedProjects(s.sess.activeID)
+	// Strictly prevent isolated projects from being recalled in Main Chat.
+	if s.isMainSession() && len(mounts) > 0 && len(isolated) > 0 {
+		var filtered []string
+		for _, pid := range mounts {
+			if isolated[memory.SanitizeSlug(pid)] || isolated[pid] {
+				continue
+			}
+			filtered = append(filtered, pid)
+		}
+		mounts = filtered
+	}
 	var innerParts []string
 	var recallSources []string
 	var passiveHit string

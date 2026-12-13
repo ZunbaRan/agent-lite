@@ -138,10 +138,7 @@ func (c *Clips) Add(in Captured) (Clip, bool, error) {
 		h.Write([]byte("image\x00"))
 		h.Write(in.PNG)
 	case strings.TrimSpace(in.Text) != "":
-		text := in.Text
-		if len(text) > ClipMaxText {
-			text = text[:ClipMaxText]
-		}
+		text := truncateUTF8Bytes(in.Text, ClipMaxText)
 		clip.Kind, clip.Text = KindOf(text), text
 		h.Write([]byte("text\x00" + text))
 	default:
@@ -277,13 +274,21 @@ func (c *Clips) SetPinned(id string, pinned bool) bool {
 	return ok
 }
 
-// Delete removes clips and returns an undo.
+// Delete removes clips (and any associated PNG files on disk) and returns an undo.
 func (c *Clips) Delete(ids []string) ([]Clip, func()) {
 	c.mu.Lock()
 	var kept, removed []Clip
+	savedPNGs := map[string][]byte{}
 	for _, x := range c.items {
 		if contains(ids, x.ID) {
 			removed = append(removed, x)
+			if x.Image != "" && c.imgDir != "" {
+				imgPath := filepath.Join(c.imgDir, x.Image)
+				if b, err := os.ReadFile(imgPath); err == nil {
+					savedPNGs[x.Image] = b
+				}
+				_ = os.Remove(imgPath)
+			}
 		} else {
 			kept = append(kept, x)
 		}
@@ -294,10 +299,13 @@ func (c *Clips) Delete(ids []string) ([]Clip, func()) {
 	if len(removed) > 0 {
 		c.d.changed("clip")
 	}
-	// Images stay on disk until the undo window passes; Clear and pruning
-	// remove them.
 	return removed, func() {
 		c.mu.Lock()
+		for name, b := range savedPNGs {
+			if c.imgDir != "" && len(b) > 0 {
+				_ = store.WriteAtomic(filepath.Join(c.imgDir, name), b)
+			}
+		}
 		c.items = append(c.items, removed...)
 		slices.SortFunc(c.items, func(a, b Clip) int { return b.Used.Compare(a.Used) })
 		_ = c.saveLocked()

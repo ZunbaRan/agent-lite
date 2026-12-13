@@ -32,7 +32,8 @@ var (
 type ProjectMeta struct {
 	ID             string    `json:"id"`
 	Title          string    `json:"title"`
-	Kind           string    `json:"kind,omitempty"` // e.g. "matter" | "deal" | "research" | "general"
+	Kind           string    `json:"kind,omitempty"`  // e.g. "matter" | "deal" | "research" | "general"
+	Scope          string    `json:"scope,omitempty"` // "personal" | "shared" | "isolated"
 	Description    string    `json:"description,omitempty"`
 	Dir            string    `json:"dir"`
 	Archived       bool      `json:"archived,omitempty"`
@@ -294,6 +295,86 @@ func (s *Store) loadProjectMetaLocked(dir, slug string, archived bool) ProjectMe
 	pw := OpenWiki(filepath.Join(dir, "wiki"), "project-"+slug, "")
 	meta.WikiPages = len(pw.ListPages())
 	return meta
+}
+
+// SetProjectScope persists a project's isolation scope ("personal" | "shared" | "isolated")
+// into _meta/project.json so memory recall, routing, and snapshots enforce strict isolation.
+func (s *Store) SetProjectScope(projectID, scope string) error {
+	slug := SanitizeSlug(projectID)
+	if slug == "" {
+		return fmt.Errorf("invalid project id %q", projectID)
+	}
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	if scope == "" {
+		scope = "personal"
+	}
+	switch scope {
+	case "personal", "shared", "isolated":
+	default:
+		return fmt.Errorf("invalid project scope %q", scope)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var dir string
+	var archived bool
+	for _, pair := range []struct {
+		base     string
+		archived bool
+	}{
+		{filepath.Join(s.root, "projects", slug), false},
+		{filepath.Join(s.root, "projects_archive", slug), true},
+	} {
+		if info, err := os.Stat(pair.base); err == nil && info.IsDir() {
+			dir = pair.base
+			archived = pair.archived
+			break
+		}
+	}
+	if dir == "" {
+		return fmt.Errorf("project %q not found", slug)
+	}
+
+	meta := s.loadProjectMetaLocked(dir, slug, archived)
+	meta.Scope = scope
+	meta.UpdatedAt = s.currentTime()
+	metaDir := filepath.Join(dir, "_meta")
+	if err := os.MkdirAll(metaDir, 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(metaDir, "project.json"), b)
+}
+
+// IsProjectIsolated reports whether projectID is marked with scope "isolated".
+func (s *Store) IsProjectIsolated(projectID string) bool {
+	if s == nil {
+		return false
+	}
+	meta, err := s.GetProject(projectID)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(meta.Scope), "isolated")
+}
+
+// IsolatedProjectIDs returns the set of all project IDs (active and archived)
+// currently marked with scope "isolated".
+func (s *Store) IsolatedProjectIDs() map[string]bool {
+	out := map[string]bool{}
+	if s == nil {
+		return out
+	}
+	for _, p := range s.ListProjects(true) {
+		if strings.EqualFold(strings.TrimSpace(p.Scope), "isolated") {
+			out[p.ID] = true
+		}
+	}
+	return out
 }
 
 // ArchiveProjectSpace moves <workspace>/projects/<id> to projects_archive/<id>.
@@ -1051,7 +1132,7 @@ func (s *Store) MatchPassiveProjects(userText string, excludeIDs []string) []Pro
 	}
 	var hits []scored
 	for _, p := range projects {
-		if excluded[p.ID] {
+		if excluded[p.ID] || strings.EqualFold(strings.TrimSpace(p.Scope), "isolated") {
 			continue
 		}
 		sc := 0
@@ -1149,8 +1230,11 @@ func (s *Store) PurgeProject(projectID string, sdb *SessionDB) (PurgeReceipt, er
 		}
 	}
 
-	// Scrub references from personal wiki/ (NEVER touching USER.md).
+	// Scrub references from personal wiki/, daily/*.md, events/, and context_receipts.jsonl (NEVER touching USER.md).
 	cleanedWiki := s.scrubPersonalWikiForProject(slug, title)
+	s.scrubDailyForProject(slug, title)
+	s.scrubEventsForProject(slug, title)
+	s.scrubContextReceiptsForProject(slug, title)
 
 	auditPath := filepath.Join(s.root, "purge_audit.jsonl")
 	receipt := PurgeReceipt{
@@ -1213,12 +1297,7 @@ func (s *Store) cleanBrokenSourceLinksLocked(purgedSlug string) int {
 	return cleaned
 }
 
-func (s *Store) scrubPersonalWikiForProject(slug, title string) int {
-	wikiDir := filepath.Join(s.root, "wiki")
-	entries, err := os.ReadDir(wikiDir)
-	if err != nil {
-		return 0
-	}
+func projectScrubNeedles(slug, title string) []string {
 	needles := []string{
 		"project:" + strings.ToLower(slug),
 		"projects/" + strings.ToLower(slug),
@@ -1230,6 +1309,149 @@ func (s *Store) scrubPersonalWikiForProject(slug, title string) int {
 	if tLow := strings.ToLower(strings.TrimSpace(title)); tLow != "" && len([]rune(tLow)) >= 2 && !genericProjectStopwords[tLow] {
 		needles = append(needles, tLow)
 	}
+	return needles
+}
+
+func lineMatchesNeedles(line string, needles []string) bool {
+	low := strings.ToLower(line)
+	for _, nd := range needles {
+		if nd != "" && strings.Contains(low, nd) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) scrubDailyForProject(slug, title string) int {
+	dailyDir := filepath.Join(s.root, "daily")
+	entries, err := os.ReadDir(dailyDir)
+	if err != nil {
+		return 0
+	}
+	needles := projectScrubNeedles(slug, title)
+	cleaned := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		p := filepath.Join(dailyDir, e.Name())
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(string(b), "\n")
+		var kept []string
+		changed := false
+		for _, l := range lines {
+			if lineMatchesNeedles(l, needles) {
+				changed = true
+				continue
+			}
+			kept = append(kept, l)
+		}
+		if changed {
+			cleaned++
+			_ = writeFileAtomic(p, []byte(strings.Join(kept, "\n")))
+		}
+	}
+	return cleaned
+}
+
+func (s *Store) scrubEventsForProject(slug, title string) int {
+	eventsDir := filepath.Join(s.root, "events")
+	entries, err := os.ReadDir(eventsDir)
+	if err != nil {
+		return 0
+	}
+	needles := projectScrubNeedles(slug, title)
+	cleaned := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		evDir := filepath.Join(eventsDir, e.Name())
+		if strings.EqualFold(e.Name(), slug) {
+			if err := os.RemoveAll(evDir); err == nil {
+				cleaned++
+			}
+			continue
+		}
+		files, rerr := os.ReadDir(evDir)
+		if rerr != nil {
+			continue
+		}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".md") {
+				continue
+			}
+			p := filepath.Join(evDir, f.Name())
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			lines := strings.Split(string(b), "\n")
+			var kept []string
+			changed := false
+			for _, l := range lines {
+				if lineMatchesNeedles(l, needles) {
+					changed = true
+					continue
+				}
+				kept = append(kept, l)
+			}
+			if changed {
+				cleaned++
+				_ = writeFileAtomic(p, []byte(strings.Join(kept, "\n")))
+			}
+		}
+	}
+	if cleaned > 0 {
+		s.mu.Lock()
+		_ = s.rebuildIndexLocked()
+		s.mu.Unlock()
+	}
+	return cleaned
+}
+
+func (s *Store) scrubContextReceiptsForProject(slug, title string) int {
+	p := filepath.Join(s.root, "context_receipts.jsonl")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return 0
+	}
+	needles := projectScrubNeedles(slug, title)
+	slugLow := strings.ToLower(slug)
+	lines := strings.Split(string(b), "\n")
+	var kept []string
+	removed := 0
+	for _, l := range lines {
+		tr := strings.TrimSpace(l)
+		if tr == "" {
+			continue
+		}
+		if lineMatchesNeedles(tr, needles) || strings.Contains(strings.ToLower(tr), `"`+slugLow+`"`) {
+			removed++
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if removed > 0 {
+		out := ""
+		if len(kept) > 0 {
+			out = strings.Join(kept, "\n") + "\n"
+		}
+		_ = writeFileAtomic(p, []byte(out))
+	}
+	return removed
+}
+
+func (s *Store) scrubPersonalWikiForProject(slug, title string) int {
+	wikiDir := filepath.Join(s.root, "wiki")
+	entries, err := os.ReadDir(wikiDir)
+	if err != nil {
+		return 0
+	}
+	needles := projectScrubNeedles(slug, title)
 
 	cleaned := 0
 	for _, e := range entries {

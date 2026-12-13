@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -619,11 +620,14 @@ func (f *fragment) reminders() {
 						label = s.tr("完成", "Done")
 					}
 					mini("x"+r.ID, label).OnClick(func() {
-						if due {
-							s.data.Reminders.MarkSeen()
-						} else if _, undo, err := s.data.Reminders.Cancel([]string{r.ID}); err == nil {
-							s.action(f, "reminder:item:cancelled", fmt.Sprintf("user cancelled reminder %q", r.Text))
-							f.cardToast(s.tr("已取消提醒", "Reminder cancelled"), undo)
+						if _, undo, err := s.data.Reminders.Cancel([]string{r.ID}); err == nil {
+							if due {
+								s.action(f, "reminder:item:done", fmt.Sprintf("user completed due reminder %q", r.Text))
+								f.cardToast(s.tr("已完成提醒", "Reminder completed"), undo)
+							} else {
+								s.action(f, "reminder:item:cancelled", fmt.Sprintf("user cancelled reminder %q", r.Text))
+								f.cardToast(s.tr("已取消提醒", "Reminder cancelled"), undo)
+							}
 						}
 					})
 				})
@@ -1071,15 +1075,24 @@ func (s *Shell) clipThumb(path string) ui.ImageSource {
 
 // recopyClip puts a clip back on the clipboard.
 func (s *Shell) recopyClip(cl apps.Clip) {
+	cap := apps.Captured{Text: cl.Text, Files: cl.Files, Source: cl.Source}
 	switch cl.Kind {
 	case apps.ClipText, apps.ClipLink:
 		s.copyText(cl.Text)
 	case apps.ClipFile:
 		s.copyFiles(cl.Files)
 	case apps.ClipImage:
-		s.copyImage(s.data.Clips.ImagePath(cl))
+		imgPath := s.data.Clips.ImagePath(cl)
+		s.copyImage(imgPath)
+		if imgPath != "" {
+			if png, err := os.ReadFile(imgPath); err == nil && len(png) > 0 {
+				cap.PNG = png
+				cap.W = cl.W
+				cap.H = cl.H
+			}
+		}
 	}
-	s.data.Clips.Add(apps.Captured{Text: cl.Text, Files: cl.Files}) // moves it to the top
+	s.data.Clips.Add(cap) // moves it to the top (preserving image payload/hash)
 	s.usage.log("clip_reuse", map[string]any{"how": "copy"})
 	s.bus.Publish(bus.Event{Name: "clip:item:reused", Text: "user copied an item from clipboard history"})
 }
@@ -1218,8 +1231,10 @@ func (f *fragment) today() {
 			ui.Text(now.Format("Monday, Jan 2")).Style(style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600), style.LetterSpacing(-0.32))
 			statusPill(fmt.Sprintf("%d open · %d upcoming", openN, len(b.Reminders)), theme.OkBg, theme.OkFg).Style(style.AlignSelf(style.Start))
 		})
-		kit.CookieHero("today-cookie", tealSeed, 52, "Daily completion", false, now, func() {
+		kit.CookieHero("today-cookie", tealSeed, 52, s.tr("查看待办清单", "Open Todos"), false, now, func() {
 			ui.Textf("%d%%", pct).Style(style.Font(theme.Display), style.FontSize(12.5), style.FontWeight(600), style.TextColor(tealSeed.OnPrimary), style.FontFeatures("tnum"))
+		}).OnClick(func() {
+			s.openFragment("todo:list", nil, "user")
 		})
 	})
 	// Two Fig 2-style SparklineKPI tiles (Teal Seed).

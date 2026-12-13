@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -130,7 +132,10 @@ func (w *WikiStore) SetClock(fn func() time.Time) {
 // SetEditing marks a slug as actively open in the UI editor so background
 // Analyzer/Organizer runs never clobber human edits.
 func (w *WikiStore) SetEditing(slug string, locked bool) {
-	key := SanitizeSlug(slug)
+	_, key, err := w.resolvePath(slug)
+	if err != nil || key == "" {
+		key = SanitizeSlug(slug)
+	}
 	if key == "" {
 		return
 	}
@@ -145,7 +150,10 @@ func (w *WikiStore) SetEditing(slug string, locked bool) {
 
 // IsEditing reports whether a slug currently holds a UI editor lock.
 func (w *WikiStore) IsEditing(slug string) bool {
-	key := SanitizeSlug(slug)
+	_, key, err := w.resolvePath(slug)
+	if err != nil || key == "" {
+		key = SanitizeSlug(slug)
+	}
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.editing[key]
@@ -263,8 +271,8 @@ func (w *WikiStore) AppendFact(slug string, fm WikiFrontmatter, factLine string)
 		parsed := parseWikiPage(cleanSlug, p, w.root, string(rawBytes), w.now())
 		curFM = parsed.Frontmatter
 		curBody = strings.TrimRight(parsed.Body, "\n")
-		// Deduplicate exact fact line (case-insensitive trimmed).
-		if containsLineFold(curBody, factLine) {
+		// Deduplicate exact or near-duplicate fact lines (stripping provenance suffixes).
+		if containsLineFold(curBody, factLine) || containsNearDuplicateFact(curBody, factLine) {
 			return parsed, nil
 		}
 	}
@@ -295,6 +303,63 @@ func (w *WikiStore) AppendFact(slug string, fm WikiFrontmatter, factLine string)
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return WikiPage{}, err
+	}
+	if err := writeFileAtomic(p, []byte(raw)); err != nil {
+		return WikiPage{}, err
+	}
+	_ = w.rebuildIndexLocked()
+	return parseWikiPage(cleanSlug, p, w.root, raw, w.now()), nil
+}
+
+// ResolveConflict clears all CONFLICT: markers on a wiki page and optionally
+// records a dated resolution bullet so conflicts can be cleanly closed out.
+func (w *WikiStore) ResolveConflict(slug, resolution string) (WikiPage, error) {
+	resolution = strings.TrimSpace(resolution)
+	if resolution != "" && secretPattern.MatchString(resolution) {
+		return WikiPage{}, ErrSecretRejected
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	p, cleanSlug, err := w.resolvePath(slug)
+	if err != nil {
+		return WikiPage{}, err
+	}
+	if w.editing[cleanSlug] {
+		return WikiPage{}, ErrEditingLocked
+	}
+	rawBytes, err := os.ReadFile(p)
+	if err != nil {
+		return WikiPage{}, err
+	}
+	parsed := parseWikiPage(cleanSlug, p, w.root, string(rawBytes), w.now())
+	var kept []string
+	for _, line := range strings.Split(parsed.Body, "\n") {
+		tr := strings.TrimLeft(strings.TrimSpace(line), "-* ")
+		if strings.HasPrefix(strings.ToUpper(tr), "CONFLICT:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	nextBody := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if resolution != "" {
+		line := resolution
+		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "## ") && !strings.HasPrefix(line, "# ") {
+			line = "- " + line
+		}
+		if !strings.Contains(strings.ToLower(line), "resolved:") {
+			line += fmt.Sprintf(" (resolved: %s)", w.now().Format("2006-01-02"))
+		}
+		if nextBody != "" {
+			nextBody += "\n" + line
+		} else {
+			nextBody = line
+		}
+	}
+	raw := formatWikiPage(cleanSlug, parsed.Frontmatter, nextBody)
+	if len(raw) > MaxWikiPageBytes {
+		return WikiPage{}, fmt.Errorf("%w (%d bytes)", ErrPageTooLarge, len(raw))
 	}
 	if err := writeFileAtomic(p, []byte(raw)); err != nil {
 		return WikiPage{}, err
@@ -509,9 +574,7 @@ func (w *WikiStore) rebuildIndexLocked() error {
 
 func (w *WikiStore) ensureSkillDocLocked() error {
 	desc := strings.NewReplacer("<", "", ">", "", "\n", " ").Replace(strings.TrimSpace(w.description))
-	if len(desc) > 950 {
-		desc = desc[:950]
-	}
+	desc = truncateUTF8Bytes(desc, 950)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "---\nname: %s\ndescription: %s\n---\n\n", w.name, desc)
 	sb.WriteString("# How to Use This Knowledge Wiki\n\n")
@@ -755,6 +818,116 @@ func firstBodySummary(body string) string {
 		return tr
 	}
 	return ""
+}
+
+// truncateUTF8Bytes trims s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+var (
+	factProvenanceRe = regexp.MustCompile(`\s*[\(（]\s*(?:source|来源|resolved|updated|per|date|from)\s*[:：][^\)）]*[\)）]\s*$`)
+	wikiLinkSlugRe   = regexp.MustCompile(`\[\[([^\[\]]+)\]\]`)
+)
+
+func isConflictBullet(line string) bool {
+	tr := strings.TrimLeft(strings.TrimSpace(line), "-* ")
+	return strings.HasPrefix(strings.ToUpper(tr), "CONFLICT:")
+}
+
+func normalizeFactCore(line string) string {
+	s := strings.TrimLeft(strings.TrimSpace(line), "-* ")
+	for {
+		next := strings.TrimSpace(factProvenanceRe.ReplaceAllString(s, ""))
+		if next == s {
+			break
+		}
+		s = next
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Han, r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func factRuneBigrams(norm string) map[string]struct{} {
+	rs := []rune(norm)
+	out := make(map[string]struct{}, len(rs))
+	if len(rs) < 2 {
+		if len(rs) == 1 {
+			out[string(rs)] = struct{}{}
+		}
+		return out
+	}
+	for i := 0; i < len(rs)-1; i++ {
+		out[string(rs[i:i+2])] = struct{}{}
+	}
+	return out
+}
+
+func isNearDuplicateFact(existing, candidate string) bool {
+	if isConflictBullet(existing) != isConflictBullet(candidate) {
+		return false
+	}
+	a := normalizeFactCore(existing)
+	b := normalizeFactCore(candidate)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) < 8 || len(rb) < 8 {
+		return false
+	}
+	// Containment check when lengths are close (e.g. minor qualifier added).
+	shorter, longer := len(ra), len(rb)
+	if shorter > longer {
+		shorter, longer = longer, shorter
+	}
+	if float64(shorter)/float64(longer) >= 0.8 && (strings.Contains(a, b) || strings.Contains(b, a)) {
+		return true
+	}
+	ba := factRuneBigrams(a)
+	bb := factRuneBigrams(b)
+	inter := 0
+	for k := range ba {
+		if _, ok := bb[k]; ok {
+			inter++
+		}
+	}
+	union := len(ba) + len(bb) - inter
+	if union == 0 {
+		return false
+	}
+	return float64(inter)/float64(union) >= 0.78
+}
+
+func containsNearDuplicateFact(body, target string) bool {
+	for _, l := range strings.Split(body, "\n") {
+		tr := strings.TrimSpace(l)
+		if tr == "" || strings.HasPrefix(tr, "#") {
+			continue
+		}
+		if isNearDuplicateFact(tr, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsLineFold(body, target string) bool {

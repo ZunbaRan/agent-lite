@@ -78,9 +78,11 @@ func (s *Store) BuildDreamProposal() (*DreamProposal, error) {
 
 	dailyDocs, staleDailyCount := s.snapshotRecentDailyLocked(now)
 	existingWikiSlugs := s.snapshotExistingWikiSlugsLocked()
+	profileBytes, _ := os.ReadFile(filepath.Join(s.root, "wiki", "profile.md"))
 	s.mu.RUnlock()
 
 	proposedUserMD, dupsRemoved, staleUserLines := deduplicateUserMarkdown(originalUserMD, now)
+	proposedUserMD, profileSynced := mergeWikiProfileIntoUserMD(proposedUserMD, string(profileBytes))
 	promoted := discoverPromotedTopics(dailyDocs, existingWikiSlugs)
 	staleTotal := staleUserLines + staleDailyCount
 
@@ -93,7 +95,7 @@ func (s *Store) BuildDreamProposal() (*DreamProposal, error) {
 		PromotedTopics:    promoted,
 		OriginalUserMD:    originalUserMD,
 		ProposedUserMD:    proposedUserMD,
-		Summary:           buildDreamSummary(dupsRemoved, staleTotal, len(promoted)),
+		Summary:           buildDreamSummary(dupsRemoved, staleTotal, len(promoted), profileSynced),
 	}
 
 	if err := s.saveDreamProposal(prop); err != nil {
@@ -188,15 +190,24 @@ func (s *Store) ApplyDreamProposal(id string) (backupPath string, err error) {
 		s.mu.Unlock()
 		return "", err
 	}
+	if s.editing["user:"] {
+		s.mu.Unlock()
+		return "", fmt.Errorf("%w: USER.md is currently open in user editor", ErrEditingLocked)
+	}
 
 	now := s.currentTime().UTC()
 
-	// 1. Always write a timestamped backup copy of live USER.md before mutating.
+	// 1. Verify live USER.md still matches prop.OriginalUserMD before mutating,
+	// then write a timestamped backup copy of live USER.md.
 	userPath := filepath.Join(s.root, "USER.md")
 	liveUserBytes, rerr := os.ReadFile(userPath)
 	if rerr != nil && !os.IsNotExist(rerr) {
 		s.mu.Unlock()
 		return "", fmt.Errorf("read live USER.md for backup: %w", rerr)
+	}
+	if string(liveUserBytes) != prop.OriginalUserMD {
+		s.mu.Unlock()
+		return "", fmt.Errorf("%w: USER.md changed since dream proposal %q was built", ErrVersionConflict, id)
 	}
 	backupPath = s.uniqueBackupPathLocked(now)
 	if err := writeAtomic(backupPath, liveUserBytes); err != nil {
@@ -799,11 +810,80 @@ func renderPromotedWikiPage(slug string, topic DreamTopic, now time.Time) string
 	}, body.String())
 }
 
-func buildDreamSummary(dups, stale, promoted int) string {
-	if dups == 0 && stale == 0 && promoted == 0 {
+// mergeWikiProfileIntoUserMD syncs deduplicated, secret-free facts from
+// wiki/profile.md into proposed USER.md without requiring >=2 daily files.
+func mergeWikiProfileIntoUserMD(userMD, profileMD string) (string, int) {
+	if strings.TrimSpace(profileMD) == "" {
+		return userMD, 0
+	}
+	body := stripYAMLFrontmatter(profileMD)
+	var toAdd []string
+	curLines := 0
+	if trimmed := strings.TrimSpace(userMD); trimmed != "" {
+		curLines = strings.Count(trimmed, "\n") + 1
+	}
+
+	// Track existing bullets in userMD and newly accepted profile bullets for dedup.
+	existingBody := userMD
+	for _, rawLine := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		tr := strings.TrimSpace(rawLine)
+		if tr == "" || strings.HasPrefix(tr, "#") || isConflictBullet(tr) {
+			continue
+		}
+		fact := strings.TrimLeft(tr, "-*• ")
+		fact = strings.TrimSpace(fact)
+		if fact == "" || secretPattern.MatchString(fact) {
+			continue
+		}
+		// Strip trailing provenance tag for crisp USER.md lines while keeping fact content.
+		cleanFact := strings.TrimSpace(factProvenanceRe.ReplaceAllString(fact, ""))
+		if cleanFact == "" {
+			cleanFact = fact
+		}
+		bullet := "- " + cleanFact
+		if containsLineFold(existingBody, bullet) || containsNearDuplicateFact(existingBody, bullet) {
+			continue
+		}
+		if curLines+1 > MaxUserLines {
+			break
+		}
+		toAdd = append(toAdd, bullet)
+		existingBody += "\n" + bullet
+		curLines++
+	}
+	if len(toAdd) == 0 {
+		return userMD, 0
+	}
+	base := strings.TrimRight(strings.ReplaceAll(userMD, "\r\n", "\n"), "\n")
+	if base == "" {
+		return "# User Profile\n\n" + strings.Join(toAdd, "\n") + "\n", len(toAdd)
+	}
+	return base + "\n" + strings.Join(toAdd, "\n") + "\n", len(toAdd)
+}
+
+func stripYAMLFrontmatter(raw string) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.HasPrefix(norm, "---\n") {
+		return norm
+	}
+	rest := norm[4:]
+	if idx := strings.Index(rest, "\n---\n"); idx >= 0 {
+		return rest[idx+5:]
+	}
+	if strings.HasSuffix(rest, "\n---") {
+		return ""
+	}
+	return norm
+}
+
+func buildDreamSummary(dups, stale, promoted, profileSynced int) string {
+	if dups == 0 && stale == 0 && promoted == 0 && profileSynced == 0 {
 		return "Workspace memory is already clean; no duplicates, stale entries, or new wiki topics detected."
 	}
 	var parts []string
+	if profileSynced > 0 {
+		parts = append(parts, fmt.Sprintf("sync %d profile fact(s) from wiki/profile.md into USER.md", profileSynced))
+	}
 	if dups > 0 {
 		parts = append(parts, fmt.Sprintf("remove %d duplicate bullet(s) from USER.md", dups))
 	}

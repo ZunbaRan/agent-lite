@@ -138,6 +138,21 @@ func (e *AutoWikiEngine) BuildAutoRecall(userText string, mountedProjects []stri
 		}
 	}
 
+	mountedSet := map[string]bool{}
+	for _, pid := range mountedProjects {
+		if sl := SanitizeSlug(pid); sl != "" {
+			mountedSet[sl] = true
+		}
+	}
+	isolatedSet := e.store.IsolatedProjectIDs()
+	var excludeProjects []string
+	for pid := range isolatedSet {
+		if !mountedSet[pid] {
+			excludeProjects = append(excludeProjects, pid)
+		}
+	}
+	sort.Strings(excludeProjects)
+
 	// 2. Mounted Project Knowledge-Wiki hits.
 	var projLines []string
 	for _, pid := range mountedProjects {
@@ -161,10 +176,15 @@ func (e *AutoWikiEngine) BuildAutoRecall(userText string, mountedProjects []stri
 	}
 
 	// 3. Local SQLite FTS5 verbatim recall (excluding brand-new messages < 2m old
-	// so we never echo what the user is already looking at right now).
+	// so we never echo what the user is already looking at right now, and strictly
+	// excluding any isolated project sessions not mounted to the active session).
 	if e.sdb != nil {
 		cutoff := e.now().Add(-2 * time.Minute)
-		if hits, err := e.sdb.SearchSessions(q, SessionSearchOpts{Limit: 3, Window: 0}); err == nil {
+		if hits, err := e.sdb.SearchSessions(q, SessionSearchOpts{
+			ExcludeProjects: excludeProjects,
+			Limit:           3,
+			Window:          0,
+		}); err == nil {
 			var ftsLines []string
 			for _, h := range hits {
 				if h.CreatedAt.After(cutoff) {
@@ -193,8 +213,8 @@ func (e *AutoWikiEngine) BuildAutoRecall(userText string, mountedProjects []stri
 		return ""
 	}
 	body := strings.Join(sections, "\n")
-	if len(body) > e.cfg.MaxRecallChars {
-		body = body[:e.cfg.MaxRecallChars] + "\n..."
+	if rs := []rune(body); len(rs) > e.cfg.MaxRecallChars {
+		body = string(rs[:e.cfg.MaxRecallChars]) + "\n..."
 	}
 	return "[auto_recall]\n" + body + "\n[/auto_recall]\n"
 }

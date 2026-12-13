@@ -136,6 +136,7 @@ type viewsExtState struct {
 	projRulesLoadedFor    string
 	projRulesDraft        string
 	projTodoDraft         string
+	projDeleteConfirmID   string
 
 	// Universal File Space state
 	fsSearch       string
@@ -280,6 +281,9 @@ func (ve *viewsExtState) projectScope(p memory.ProjectMeta) string {
 	if sc, ok := ve.projectScopes[p.ID]; ok && sc != "" {
 		return sc
 	}
+	if strings.TrimSpace(p.Scope) != "" {
+		return strings.TrimSpace(p.Scope)
+	}
 	if p.Kind == "general" {
 		return "isolated"
 	}
@@ -332,7 +336,7 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 						style.LetterSpacing(-0.4), style.TextColor(theme.Ink),
 					)
 					if subtitle != "" {
-						ui.Text(subtitle).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
+						ui.Text(subtitle).Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.SingleLine(true))
 					}
 				})
 				if rightActions != nil {
@@ -674,21 +678,29 @@ func (s *Shell) consoleProjectsView() {
 						s.consolePrimaryBtn("np-create", s.tr("创建", "Create"), func() {
 							title := strings.TrimSpace(s.strSig("console:newproj:name", &s.console.newProjName).Peek())
 							desc := strings.TrimSpace(s.strSig("console:newproj:desc", &s.console.newProjDesc).Peek())
-							if title == "" || s.mem == nil {
+							if title == "" {
+								s.viewsSetNotice(s.tr("请输入项目名称", "Please enter a project title"))
+								return
+							}
+							if s.mem == nil {
+								s.viewsSetNotice(s.tr("记忆工作区尚未初始化", "Memory workspace unavailable"))
 								return
 							}
 							id := fmt.Sprintf("proj-%d", time.Now().UnixNano()%1000000)
 							meta, err := s.mem.CreateProjectSpace(id, title, s.console.newProjKind, desc)
-							if err == nil {
-								ve.projectScopes[meta.ID] = ve.newProjScope
-								_ = s.bizSetProjectScope(meta.ID, ve.newProjScope)
-								s.setStr("console:newproj:name", &s.console.newProjName, "")
-								s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
-								s.console.newProjOpen = false
-								s.console.activeProjectID = meta.ID
-								s.console.projectDetailTab = "business"
-								s.consoleSwitchView(cViewProjectDetail)
+							if err != nil {
+								s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + err.Error())
+								return
 							}
+							ve.projectScopes[meta.ID] = ve.newProjScope
+							_ = s.bizSetProjectScope(meta.ID, ve.newProjScope)
+							s.setStr("console:newproj:name", &s.console.newProjName, "")
+							s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
+							s.console.newProjOpen = false
+							s.console.activeProjectID = meta.ID
+							s.console.projectDetailTab = "business"
+							ve.projDeleteConfirmID = ""
+							s.consoleSwitchView(cViewProjectDetail)
 						})
 					})
 				})
@@ -810,7 +822,16 @@ func (s *Shell) consoleProjectDetailView() {
 		fmt.Sprintf("%s · %s · Slot project.businessPanel ← module:%s", s.scopeLabel(sc), dm.Name, dm.ID),
 		func() {
 			s.consoleQuietBtn("pd-back-proj", s.tr("← 返回项目列表", "← Projects"), func() {
+				ve.projDeleteConfirmID = ""
 				s.consoleSwitchView(cViewProjects)
+			})
+			s.consoleQuietBtn("pd-delete", s.tr("删除 / 归档", "Delete / Archive"), func() {
+				if ve.projDeleteConfirmID == p.ID {
+					ve.projDeleteConfirmID = ""
+				} else {
+					ve.projDeleteConfirmID = p.ID
+				}
+				s.invalidate()
 			})
 			s.consoleQuietBtn("pd-chat", s.tr("进入项目对话", "Project Chat"), openProjectChat)
 			s.consolePrimaryBtn("pd-wb", s.tr("在工作台打开", "Open in Workbench"), func() {
@@ -819,6 +840,59 @@ func (s *Shell) consoleProjectDetailView() {
 			})
 		},
 		func() {
+			// Inline Delete / Archive Project confirmation bar
+			if ve.projDeleteConfirmID == p.ID {
+				s.consoleCard("pd-del-confirm", func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(fmt.Sprintf(s.tr("管理项目「%s」", "Manage project %q"), p.Title)).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+							ui.Text(s.tr("「归档」会保留资料但移出活跃列表；「永久删除」会彻底清除项目资料、业务台账并从关联会话卸载。", "Archive hides the project while keeping files; Permanent Delete purges project files, business records, and detaches it from sessions.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+						})
+						s.consoleQuietBtn("pd-del-cancel", s.tr("取消", "Cancel"), func() {
+							ve.projDeleteConfirmID = ""
+							s.invalidate()
+						})
+						s.consoleTintedBtn("pd-archive-ok", s.tr("归档项目", "Archive"), func() {
+							if s.mem == nil {
+								return
+							}
+							if err := s.mem.ArchiveProjectSpace(p.ID); err != nil {
+								s.viewsSetNotice(s.tr("归档失败：", "Archive failed: ") + err.Error())
+								return
+							}
+							s.UnmountProjectFromAllSessions(p.ID)
+							ve.projDeleteConfirmID = ""
+							s.console.activeProjectID = ""
+							s.consoleSwitchView(cViewProjects)
+							s.viewsSetNotice(s.tr("已归档项目：", "Archived project: ") + p.Title)
+						})
+						ui.Row().Key("pd-del-ok").Style(
+							style.Height(30), style.Padding(0, 14), style.Radius(999), style.Align(style.Center),
+							style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(s.tr("确认永久删除", "Confirm Delete")).Children(func() {
+							ui.Text(s.tr("确认永久删除", "Confirm Delete")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
+						}).OnClick(func() {
+							if s.mem == nil {
+								return
+							}
+							s.UnmountProjectFromAllSessions(p.ID)
+							if _, err := s.mem.PurgeProject(p.ID, s.sessDB); err != nil {
+								s.viewsSetNotice(s.tr("删除失败：", "Delete failed: ") + err.Error())
+								return
+							}
+							_ = s.bizDeleteProject(p.ID)
+							delete(ve.projectScopes, p.ID)
+							delete(ve.projectDomainOverride, p.ID)
+							delete(ve.projectMembers, p.ID)
+							ve.projDeleteConfirmID = ""
+							s.console.activeProjectID = ""
+							s.consoleSwitchView(cViewProjects)
+							s.viewsSetNotice(s.tr("已永久删除项目：", "Deleted project: ") + p.Title)
+						})
+					})
+				})
+			}
+
 			// Project Meta Strip: Scope Badge + Member Stack + Invite + In-place Domain Switcher
 			s.consoleCard("pd-meta-strip", func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
@@ -967,7 +1041,7 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 				OnSubmit(appendNote).Key("pd-note-in").Style(style.Grow(1), s.consoleInputStyle())
 			s.consoleQuietBtn("pd-note-add", s.tr("记录进展", "Add Note"), appendNote)
 		})
-		if notesText == "" {
+		if notesText == "" || strings.HasSuffix(notesText, "has no timeline notes yet.") {
 			notesText = s.tr("暂无项目协作轨迹记录。", "No timeline notes yet.")
 		}
 		ui.Box().Style(style.Padding(12, 14), style.Radius(12), style.Background(theme.Paper2)).Children(func() {
@@ -1589,12 +1663,15 @@ func (s *Shell) consoleFilesView() {
 						ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
 					})
 					s.consoleTintedBtn("fs-cite-"+ef.rel, s.tr("在对话中引用", "Cite in Chat"), func() {
+						s.switchSession(mainSessionID)
+						cur := strings.TrimSpace(s.consoleDraftFor(mainSessionID))
+						if live := strings.TrimSpace(s.strSig("console:input", &s.console.inputDraft).Peek()); s.console.draftSessID == mainSessionID && live != "" {
+							cur = live
+						}
 						ref := "@" + normRel + " "
-						cur := strings.TrimSpace(s.strSig("console:input", &s.console.inputDraft).Peek())
 						if cur != "" {
 							ref = cur + " " + ref
 						}
-						s.switchSession(mainSessionID)
 						s.setConsoleDraftFor(mainSessionID, ref)
 						s.consoleSwitchView(cViewChat)
 					})
@@ -1733,6 +1810,11 @@ func (s *Shell) consoleFilesView() {
 						ui.Icon(lucide.Plug()).Style(style.FontSize(13), style.TextColor(accent.Primary))
 						ui.Text(s.tr("+ 挂载外部云盘", "+ Mount Cloud Drive")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.Primary))
 					}).OnClick(func() {
+						ia := iaExt(s)
+						ia.highlightSettingID = ""
+						ia.lastBreadcrumbItem = ""
+						ia.settingsQuery = ""
+						s.setStr("console:set:query", &ia.settingsQuery, "")
 						ve.settingsTab = "connectors"
 						s.consoleSwitchView(cViewSettings)
 					})
@@ -2268,6 +2350,45 @@ func (s *Shell) consoleIdeasView() {
 	)
 }
 
+// parseOnceTaskSpec parses a user-provided one-shot schedule spec such as
+// "+15m", "30m", "2026-12-20 14:30", "15:30", "明天 9点", or "10分钟后",
+// falling back to now+1h only when empty or unparseable.
+func parseOnceTaskSpec(spec string, now time.Time) time.Time {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return now.Add(time.Hour)
+	}
+	// 1. Duration offset: "+15m", "30m", "+2h30m", "45s"
+	durStr := strings.TrimSpace(strings.TrimPrefix(s, "+"))
+	if dur, err := time.ParseDuration(durStr); err == nil && dur > 0 {
+		return now.Add(dur)
+	}
+	// 2. Explicit timestamp formats
+	for _, layout := range []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006/01/02 15:04",
+	} {
+		if t, err := time.ParseInLocation(layout, s, now.Location()); err == nil {
+			return t
+		}
+	}
+	// 3. Natural-language date/time via apps.ParseDate ("15:30", "明天 9点", "in 20m", "10分钟后")
+	if pd, ok := apps.ParseDate(s, now); ok && !pd.At.IsZero() {
+		at := pd.At
+		if !pd.HasTime {
+			// Default date-only specs to 09:00 local time.
+			at = time.Date(at.Year(), at.Month(), at.Day(), 9, 0, 0, 0, now.Location())
+		}
+		if at.Before(now) && pd.HasTime && at.Year() == now.Year() && at.Month() == now.Month() && at.Day() == now.Day() {
+			at = at.AddDate(0, 0, 1)
+		}
+		return at
+	}
+	return now.Add(time.Hour)
+}
+
 func (s *Shell) consoleTasksView() {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
@@ -2292,8 +2413,12 @@ func (s *Shell) consoleTasksView() {
 						s.bindInput("console:task:title", &ve.taskTitle, nil).
 							Placeholder(s.tr("任务标题（如：每日站会纪要汇总）", "Task title")).
 							Key("task-in-title").Style(style.Grow(1), s.consoleInputStyle())
+						specPh := s.tr("Cron（如 0 9 * * 1-5）或间隔（如 30m）", "Cron or interval")
+						if ve.taskKind == "once" {
+							specPh = s.tr("如 +30m / 15:30 / 明天 9点 / 2026-12-20 10:00", "+30m, 15:30, tomorrow 9am, or YYYY-MM-DD HH:MM")
+						}
 						s.bindInput("console:task:spec", &ve.taskSpec, nil).
-							Placeholder(s.tr("Cron（如 0 9 * * 1-5）或间隔（如 30m）", "Cron or interval")).
+							Placeholder(specPh).
 							Key("task-in-spec").Style(style.Width(220), s.consoleInputStyle())
 					})
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -2344,7 +2469,7 @@ func (s *Shell) consoleTasksView() {
 								ns.Interval = dur
 							case "once":
 								ns.Kind = apps.ScheduleOnce
-								at := s.data.Now().Add(time.Hour)
+								at := parseOnceTaskSpec(spec, s.data.Now())
 								ns.RunAt = &at
 							default:
 								ns.Kind = apps.ScheduleCron
@@ -2594,6 +2719,8 @@ func (s *Shell) consoleCalendarView() {
 							catLbl = s.tr("里程碑", "Milestone")
 						case "focus":
 							catLbl = s.tr("专注", "Focus")
+						case "personal":
+							catLbl = s.tr("个人", "Personal")
 						}
 						s.consolePill(catLbl, catBg, catFg)
 					}
@@ -2711,8 +2838,18 @@ func (s *Shell) consoleSkillsView() {
 						Placeholder(s.tr("搜索技能名称或说明…", "Search skills…")).
 						Key("sk-q-in").Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.Background(style.Transparent), style.BorderWidth(0), style.Padding(0))
 				})
+				enabledCount := 0
+				for _, sk := range allSkills {
+					if !disabled[sk.ID] {
+						enabledCount++
+					}
+				}
+				cntLbl := fmt.Sprintf(s.tr("已启用 %d / %d 项技能", "%d / %d enabled"), enabledCount, len(allSkills))
+				if q != "" {
+					cntLbl += fmt.Sprintf(s.tr(" · 匹配 %d", " · %d matched"), len(skills))
+				}
 				ui.Spacer()
-				ui.Text(fmt.Sprintf(s.tr("已加载 %d / %d 项技能", "%d / %d skills"), len(skills), len(allSkills))).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				ui.Text(cntLbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 			})
 
 			if len(skills) == 0 {
@@ -2737,7 +2874,17 @@ func (s *Shell) consoleSkillsView() {
 							ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 								ui.Text(sk.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 								s.consoleToggleSwitch("csk-tog-"+sk.ID, sk.Name, on, func() {
-									s.toggleSkillEnabled(sk.ID)
+									if s.settings != nil {
+										s.settings.update(func(x *Settings) {
+											if idx := slices.Index(x.DisabledSkills, sk.ID); idx >= 0 {
+												x.DisabledSkills = append(x.DisabledSkills[:idx], x.DisabledSkills[idx+1:]...)
+											} else {
+												x.DisabledSkills = append(x.DisabledSkills, sk.ID)
+											}
+										})
+									}
+									s.reloadAgentAsync(s.tr("已更新技能配置：", "Updated skill: ") + sk.Name)
+									s.invalidate()
 								})
 							})
 							ui.Text(friendlySkillDesc(s, sk)).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(theme.Ink2))
@@ -2881,6 +3028,57 @@ func (s *Shell) consoleResourcesView() {
 				}
 			}
 
+			// Inline Artifact Preview Panel rendered ABOVE the artifact list (matching File Space)
+			// so clicking "预览" is immediately visible without scrolling to the bottom.
+			if ve.resPreviewKey != "" {
+				s.consoleCard("c-art-preview", func() {
+					prevTitle := s.tr("产物预览", "Artifact Preview")
+					prevBody := ""
+					if strings.HasPrefix(ve.resPreviewKey, "card:") {
+						cid := strings.TrimPrefix(ve.resPreviewKey, "card:")
+						for _, c := range cards {
+							if c.ID == cid {
+								prevTitle = c.Title
+								var sb strings.Builder
+								fmt.Fprintf(&sb, "Tone: %s | Blocks: %s\n", c.Tone, strings.Join(c.BlockTypes, ", "))
+								for _, b := range c.Card.Blocks {
+									fmt.Fprintf(&sb, "\n[%s]\n", b.Type)
+									if b.Text != "" {
+										fmt.Fprintf(&sb, "%s\n", b.Text)
+									}
+									for _, pair := range b.Pairs {
+										fmt.Fprintf(&sb, "- %s: %s\n", pair[0], pair[1])
+									}
+								}
+								prevBody = strings.TrimSpace(sb.String())
+								break
+							}
+						}
+					} else if strings.HasPrefix(ve.resPreviewKey, "file:") {
+						fid := strings.TrimPrefix(ve.resPreviewKey, "file:")
+						for _, f := range files {
+							if f.ID == fid {
+								prevTitle = f.Name
+								raw, _ := os.ReadFile(f.Path)
+								prevBody = truncateRunes(string(raw), 2000, "\n…")
+								break
+							}
+						}
+					}
+					ui.Row().Style(style.Align(style.Center)).Children(func() {
+						ui.Text(s.tr("产物预览 · ", "Preview · ")+prevTitle).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Spacer()
+						s.consoleQuietBtn("art-prev-x", s.tr("关闭预览", "Close"), func() {
+							ve.resPreviewKey = ""
+							s.invalidate()
+						})
+					})
+					ui.Box().Style(style.Padding(12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
+						ui.Text(prevBody).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+					})
+				})
+			}
+
 			s.consoleCard("c-art-cards", func() {
 				ui.Text(fmt.Sprintf(s.tr("交互产物卡片（%d）· 交付文件（%d）", "Cards (%d) · Deliverable Files (%d)"), len(cards), len(files))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 				empty := (!showCards || len(cards) == 0) && len(filtFiles) == 0
@@ -2982,56 +3180,6 @@ func (s *Shell) consoleResourcesView() {
 					})
 				}
 			})
-
-			// Inline Artifact Preview Panel
-			if ve.resPreviewKey != "" {
-				s.consoleCard("c-art-preview", func() {
-					prevTitle := s.tr("产物预览", "Artifact Preview")
-					prevBody := ""
-					if strings.HasPrefix(ve.resPreviewKey, "card:") {
-						cid := strings.TrimPrefix(ve.resPreviewKey, "card:")
-						for _, c := range cards {
-							if c.ID == cid {
-								prevTitle = c.Title
-								var sb strings.Builder
-								fmt.Fprintf(&sb, "Tone: %s | Blocks: %s\n", c.Tone, strings.Join(c.BlockTypes, ", "))
-								for _, b := range c.Card.Blocks {
-									fmt.Fprintf(&sb, "\n[%s]\n", b.Type)
-									if b.Text != "" {
-										fmt.Fprintf(&sb, "%s\n", b.Text)
-									}
-									for _, pair := range b.Pairs {
-										fmt.Fprintf(&sb, "- %s: %s\n", pair[0], pair[1])
-									}
-								}
-								prevBody = strings.TrimSpace(sb.String())
-								break
-							}
-						}
-					} else if strings.HasPrefix(ve.resPreviewKey, "file:") {
-						fid := strings.TrimPrefix(ve.resPreviewKey, "file:")
-						for _, f := range files {
-							if f.ID == fid {
-								prevTitle = f.Name
-								raw, _ := os.ReadFile(f.Path)
-								prevBody = truncateRunes(string(raw), 2000, "\n…")
-								break
-							}
-						}
-					}
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("产物预览 · ", "Preview · ")+prevTitle).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Spacer()
-						s.consoleQuietBtn("art-prev-x", s.tr("关闭预览", "Close"), func() {
-							ve.resPreviewKey = ""
-							s.invalidate()
-						})
-					})
-					ui.Box().Style(style.Padding(12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
-						ui.Text(prevBody).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
-					})
-				})
-			}
 		},
 	)
 }
@@ -3161,7 +3309,7 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 		st = s.settings.get()
 	}
 
-	s.consoleCard("c-set-ui", func() {
+	s.consoleSettingHighlightCard("theme-skin", "c-set-ui", func() {
 		ui.Text(s.tr("外观与启动形态", "Appearance & Launch Mode")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(s.tr("自定义桌面客户端主题皮肤与默认打开形态。", "Choose theme skin and default launch mode.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 
@@ -3247,8 +3395,8 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 		})
 	})
 
-	// Desktop behavior, updates & language card
-	s.consoleSettingHighlightCard("update-alerts", "c-set-desktop", func() {
+	// Desktop behavior, updates & language card (highlights for update-alerts, make-room, floating-ball)
+	s.consoleSettingHighlightCardAny([]string{"update-alerts", "make-room", "floating-ball"}, "c-set-desktop", func() {
 		ui.Text(s.tr("桌面行为、更新与语言", "Desktop Behavior, Updates & Language")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 
 		rowToggle := func(k, title, desc string, on bool, fn func()) {
@@ -3267,6 +3415,7 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 				if s.settings != nil {
 					s.settings.update(func(x *Settings) { x.MakeRoom = !x.MakeRoom })
 				}
+				s.arrange()
 				s.recordSettingTouch("make-room")
 				s.invalidate()
 			})
@@ -3275,8 +3424,9 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 		rowToggle("cset-ball", s.tr("显示桌面悬浮球", "Show Floating Ball"),
 			s.tr("在桌面角落保留一键呼出轻浮窗的悬浮球", "Keep the desktop floating ball for quick access"),
 			st.Ball, func() {
+				next := !st.Ball
 				if s.settings != nil {
-					s.settings.update(func(x *Settings) { x.Ball = !x.Ball })
+					s.setBall(next)
 				}
 				s.recordSettingTouch("floating-ball")
 				s.invalidate()
@@ -3314,9 +3464,10 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 						ui.Text(lg.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
 					}).OnClick(func() {
 						if s.settings != nil {
-							s.settings.update(func(x *Settings) { x.Language = lg.id })
+							s.setLanguage(lg.id)
+						} else {
+							s.invalidate()
 						}
-						s.invalidate()
 					})
 				}
 			})
@@ -3328,7 +3479,7 @@ func (s *Shell) consoleSettingsDomainsTab() {
 	ve := viewsExt(s)
 
 	// Interactive Module Toggles (dynamically controls File Space business folders!)
-	s.consoleCard("c-set-domains", func() {
+	s.consoleSettingHighlightCard("domain-modules", "c-set-domains", func() {
 		ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(s.tr("启停业务模块会实时联动「项目」与「文件空间」中的专属指引目录。", "Toggling a domain module updates Projects and File Space guided folders in real time.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 		for _, dm := range consoleDomainModules {
@@ -3639,7 +3790,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 	})
 
 	// Layer 2: Optional Toggleable Domain Rules
-	s.consoleCard("c-set-rules-l2", func() {
+	s.consoleSettingHighlightCard("rules-optional", "c-set-rules-l2", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
 			ui.Text(fmt.Sprintf(s.tr("L2 · 团队可选规则（%d）", "L2 · Optional Rules (%d)"), len(snap.Optional))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()

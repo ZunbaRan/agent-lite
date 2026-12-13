@@ -244,6 +244,9 @@ func (s *Shell) bizSetProjectScope(projID, scope string) error {
 	if projID == "" {
 		return nil
 	}
+	if s.mem != nil {
+		_ = s.mem.SetProjectScope(projID, scope)
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -252,6 +255,22 @@ func (s *Shell) bizSetProjectScope(projID, scope string) error {
 		st.disk.ProjectScopes = map[string]string{}
 	}
 	st.disk.ProjectScopes[projID] = scope
+	return s.bizSaveLocked(st)
+}
+
+func (s *Shell) bizDeleteProject(projID string) error {
+	projID = strings.TrimSpace(projID)
+	if projID == "" {
+		return nil
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	delete(st.disk.Projects, projID)
+	delete(st.disk.ProjectScopes, projID)
+	delete(st.disk.ProjectDomainOverride, projID)
+	delete(st.disk.ProjectMembers, projID)
 	return s.bizSaveLocked(st)
 }
 
@@ -354,52 +373,13 @@ func bizNormalizeSlug(slug string) string {
 	return slug
 }
 
-func (s *Shell) bizSeedProject(proj *bizProjectData) {
-	nowStr := s.bizTimestamp()
-	proj.DevPRs = []bizPRItem{
-		{
-			ID:        "pr-412",
-			Number:    412,
-			Title:     s.tr("计费字段迁移与权限边界检查", "Billing schema migration & ACL check"),
-			Branch:    "feat/billing-acl",
-			Author:    "林",
-			Status:    "review",
-			DiffStat:  "+184 / -42",
-			UpdatedAt: nowStr,
-		},
-		{
-			ID:        "pr-418",
-			Number:    418,
-			Title:     s.tr("控制台扩展槽渲染与状态隔离", "Console business slot isolation"),
-			Branch:    "feat/console-slots",
-			Author:    "陈",
-			Status:    "merged",
-			DiffStat:  "+96 / -18",
-			UpdatedAt: nowStr,
-		},
+func (s *Shell) bizDefaultGrowthKPIs() []bizKPIItem {
+	hint := s.tr("点击录入指标", "Click to enter")
+	return []bizKPIItem{
+		{ID: "kpi-reach", Label: s.tr("曝光触达", "Reach"), Value: "—", Delta: hint},
+		{ID: "kpi-conv", Label: s.tr("内容转化率", "Conversion"), Value: "—", Delta: hint},
+		{ID: "kpi-reuse", Label: s.tr("品牌素材复用", "Asset Reuse"), Value: "—", Delta: hint},
 	}
-	proj.Milestones = []bizMilestoneItem{
-		{ID: "ms-1", Title: s.tr("1. 需求调研", "1. Discovery"), Owner: "林", DueDate: "04-10", Status: "done"},
-		{ID: "ms-2", Title: s.tr("2. 方案设计", "2. Solution"), Owner: "陈", DueDate: "04-18", Status: "done"},
-		{ID: "ms-3", Title: s.tr("3. 部署联调", "3. Deployment"), Owner: "周", DueDate: "04-28", Status: "in_progress"},
-		{ID: "ms-4", Title: s.tr("4. 终验签字", "4. Sign-off"), Owner: "林", DueDate: "05-06", Status: "todo"},
-	}
-	proj.Deliverables = []bizDeliverableItem{
-		{ID: "dl-1", Title: s.tr("实施范围说明书（SOW v1.2）", "Statement of Work (SOW v1.2)"), Kind: "SOW", Status: "signed", UpdatedAt: nowStr},
-		{ID: "dl-2", Title: s.tr("私有化部署与安全核验报告", "On-Prem Deployment & Security Report"), Kind: s.tr("报告", "Report"), Status: "review", UpdatedAt: nowStr},
-		{ID: "dl-3", Title: s.tr("客户终验签字单与 SLA 附件", "Final Acceptance & SLA Sign-off"), Kind: "SLA", Status: "draft", UpdatedAt: nowStr},
-	}
-	proj.GrowthKPIs = []bizKPIItem{
-		{ID: "kpi-reach", Label: s.tr("曝光触达", "Reach"), Value: "48.2K", Delta: s.tr("较上周 +18%", "+18% WoW")},
-		{ID: "kpi-conv", Label: s.tr("内容转化率", "Conversion"), Value: "4.6%", Delta: s.tr("落地页试用意向", "Trial signup")},
-		{ID: "kpi-reuse", Label: s.tr("品牌素材复用", "Asset Reuse"), Value: "92%", Delta: s.tr("匹配 VI 规范", "VI compliant")},
-	}
-	proj.ContentRows = []bizContentItem{
-		{ID: "cnt-1", Title: s.tr("Nova v2.0 桌面工作台发布长文", "Nova v2.0 Desktop Launch Post"), Channel: s.tr("公众号", "WeChat"), Owner: "林", Status: "published"},
-		{ID: "cnt-2", Title: s.tr("安静高效的 AI 团队协作实录", "Quiet Team AI Workflow Reel"), Channel: s.tr("小红书", "RedNote"), Owner: "陈", Status: "writing"},
-		{ID: "cnt-3", Title: s.tr("Q2 企业私有化场景案例更新", "Q2 Enterprise Case Study"), Channel: s.tr("官网落地页", "Landing"), Owner: "周", Status: "idea"},
-	}
-	proj.Seeded = true
 }
 
 func (s *Shell) bizProjectLocked(st *bizExtState, slug string) *bizProjectData {
@@ -407,12 +387,18 @@ func (s *Shell) bizProjectLocked(st *bizExtState, slug string) *bizProjectData {
 	slug = bizNormalizeSlug(slug)
 	proj, ok := st.disk.Projects[slug]
 	if !ok || proj == nil {
-		proj = &bizProjectData{}
+		proj = &bizProjectData{
+			GrowthKPIs: s.bizDefaultGrowthKPIs(),
+			Seeded:     true,
+		}
 		st.disk.Projects[slug] = proj
+		return proj
 	}
-	if !proj.Seeded && len(proj.DevPRs) == 0 && len(proj.Milestones) == 0 && len(proj.Deliverables) == 0 && len(proj.GrowthKPIs) == 0 && len(proj.ContentRows) == 0 {
-		s.bizSeedProject(proj)
-		_ = s.bizSaveLocked(st)
+	if len(proj.GrowthKPIs) == 0 {
+		proj.GrowthKPIs = s.bizDefaultGrowthKPIs()
+	}
+	if !proj.Seeded {
+		proj.Seeded = true
 	}
 	return proj
 }

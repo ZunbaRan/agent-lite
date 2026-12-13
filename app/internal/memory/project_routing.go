@@ -61,7 +61,7 @@ func (s *Store) AnalyzeProjectRouting(req ProjectRoutingRequest) ProjectRoutingD
 		sessionKind = "main"
 	}
 
-	allActive := s.ListProjects(false)
+	rawActive := s.ListProjects(false)
 	mountedSet := map[string]bool{}
 	var mountedMetas []ProjectMeta
 	for _, id := range req.MountedProjects {
@@ -70,12 +70,20 @@ func (s *Store) AnalyzeProjectRouting(req ProjectRoutingRequest) ProjectRoutingD
 			continue
 		}
 		mountedSet[sl] = true
-		for _, p := range allActive {
+		for _, p := range rawActive {
 			if p.ID == sl {
 				mountedMetas = append(mountedMetas, p)
 				break
 			}
 		}
+	}
+	// Strictly exclude isolated projects unless actively mounted in this session.
+	var allActive []ProjectMeta
+	for _, p := range rawActive {
+		if strings.EqualFold(strings.TrimSpace(p.Scope), "isolated") && !mountedSet[p.ID] {
+			continue
+		}
+		allActive = append(allActive, p)
 	}
 
 	writeIntent := hasProjectWriteIntent(q)
@@ -349,6 +357,9 @@ func (s *Store) FormatRoutingHint(dec ProjectRoutingDecision) string {
 			return ""
 		}
 		p := dec.MatchedProjects[0]
+		if s.IsProjectIsolated(p.ID) {
+			return ""
+		}
 		dig := s.ReadProjectContextDigest(p.ID)
 		if dig == "" {
 			return ""
@@ -363,6 +374,9 @@ func (s *Store) FormatRoutingHint(dec ProjectRoutingDecision) string {
 			return ""
 		}
 		target := dec.MatchedProjects[0]
+		if s.IsProjectIsolated(target.ID) {
+			return ""
+		}
 		var mountedNames []string
 		for _, m := range dec.MountedProjects {
 			mountedNames = append(mountedNames, fmt.Sprintf("[%s] %s", m.ID, m.Title))
@@ -395,11 +409,21 @@ func (s *Store) FormatRoutingHint(dec ProjectRoutingDecision) string {
 		return "project_ambiguity (HARD GUARD — " + extra + "; do NOT guess and do NOT silently call memory/project_space/bash/write/edit to mutate ANY project file. Ask the user in 1 concise sentence naming each candidate's human-readable Title which project they mean, or offer to hold files in inbox/):\n" + strings.Join(cands, "\n")
 
 	case RouteMultiProjectExplicit:
+		mountedIDs := map[string]bool{}
+		for _, m := range dec.MountedProjects {
+			mountedIDs[m.ID] = true
+		}
 		var blocks []string
 		for _, p := range dec.MatchedProjects {
+			if s.IsProjectIsolated(p.ID) && !mountedIDs[p.ID] {
+				continue
+			}
 			if dig := s.ReadProjectContextDigest(p.ID); dig != "" {
 				blocks = append(blocks, dig)
 			}
+		}
+		if len(blocks) == 0 {
+			return ""
 		}
 		return "multi_project_context (user explicitly referenced multiple distinct projects — this is NOT ambiguity; read/compare/aggregate across all listed projects cleanly, use `link_source` if cross-sharing files, and if writing, write ONLY to the explicitly specified target with clear per-project receipts):\n" + strings.Join(blocks, "\n")
 

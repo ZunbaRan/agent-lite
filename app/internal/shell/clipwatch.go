@@ -49,31 +49,54 @@ func (w *clipWatch) lastFront() string {
 	return w.front
 }
 
+// clipPollStep advances the pasteboard change-count tracker for one poll tick.
+// While paused (or on the very first tick transitioning out of pause), it
+// synchronizes last to current and returns false so anything copied during the
+// pause window is NEVER retroactively captured when recording resumes.
+func clipPollStep(paused bool, current int, last *int, wasPaused *bool) bool {
+	if paused {
+		*last = current
+		*wasPaused = true
+		return false
+	}
+	if *wasPaused {
+		*last = current
+		*wasPaused = false
+		return false
+	}
+	if current == *last {
+		return false
+	}
+	*last = current
+	return true
+}
+
 // startClipWatch polls the pasteboard change count every 500 ms (spike
 // S10: about 0.06% CPU) and keeps what was copied.
 func (s *Shell) startClipWatch() {
 	go func() {
 		last := macos.PasteboardChangeCount()
+		wasPaused := false
 		timer := time.NewTimer(600 * time.Millisecond)
 		defer timer.Stop()
 		for range timer.C {
 			if s.quitting {
 				return
 			}
-			// When clipboard recording is paused, skip Objective-C pasteboard
-			// calls completely and back off to 2s to save power.
-			if s.settings.get().clipPaused(time.Now()) {
+			// Cheap pasteboard changeCount check first: even while paused, keep
+			// advancing `last` so copies made during the pause window are NEVER
+			// retroactively captured upon resume.
+			paused := s.settings.get().clipPaused(time.Now())
+			n := macos.PasteboardChangeCount()
+			if paused {
+				clipPollStep(true, n, &last, &wasPaused)
 				timer.Reset(2 * time.Second)
 				continue
 			}
 			timer.Reset(600 * time.Millisecond)
-			// Cheap pasteboard changeCount check first: zero main-thread hops
-			// when the user hasn't copied anything!
-			n := macos.PasteboardChangeCount()
-			if n == last {
+			if !clipPollStep(false, n, &last, &wasPaused) {
 				continue
 			}
-			last = n
 			var front string
 			mygo.RunOnMain(func() { front = macos.FrontAppBundleID() })
 			s.clip.mu.Lock()

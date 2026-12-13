@@ -89,14 +89,11 @@ func (s *Shell) consoleModelCapsuleBtn(anchor string) {
 		ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
 		ui.Icon(lucide.ChevronDown()).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
 	}).OnClick(func() {
-		if ia.modelPopOpen && ia.modelPopAnchor == anchor {
-			ia.modelPopOpen = false
-		} else {
+		wasHere := ia.modelPopOpen && ia.modelPopAnchor == anchor
+		s.closeConsolePopovers()
+		if !wasHere {
 			ia.modelPopOpen = true
 			ia.modelPopAnchor = anchor
-			s.console.hubMenuOpen = false
-			s.console.addMenuOpen = false
-			s.console.attachMenuOpen = false
 		}
 		s.invalidate()
 	})
@@ -258,6 +255,17 @@ func (s *Shell) consoleOverviewView() {
 				)
 				ui.Text(dateStr).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 			})
+
+			// Outside-click scrim for overview model popover (below c-ov-ask-wrap ZIndex 35)
+			if ia.modelPopOpen && ia.modelPopAnchor == "overview" {
+				ui.Box().Key("c-ov-mpop-scrim").Style(
+					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					style.Background(style.Transparent), style.ZIndex(34),
+				).OnClick(func() {
+					ia.modelPopOpen = false
+					s.invalidate()
+				})
+			}
 
 			// Top Quick Ask Composer Bar + Inline Model/Depth Popover
 			ui.Box().Key("c-ov-ask-wrap").Style(style.Width(style.Fill), style.Position(style.Relative), style.ZIndex(35)).Children(func() {
@@ -518,8 +526,11 @@ func (s *Shell) consoleOverviewView() {
 									})
 									s.consoleTintedBtn("ov-ibx-ok-"+it.ID, s.tr("批准", "Approve"), func() {
 										if s.data != nil && s.data.Inbox != nil {
-											_, _ = s.data.Inbox.SetStatus(it.ID, "approved", "approved from overview")
-											s.consoleToast(s.tr("已批准：", "Approved: ") + it.Title)
+											if _, err := s.data.Inbox.SetStatus(it.ID, apps.InboxDone, "approved from overview"); err != nil {
+												s.consoleToast(s.tr("批准失败：", "Approve failed: ") + err.Error())
+											} else {
+												s.consoleToast(s.tr("已批准：", "Approved: ") + it.Title)
+											}
 											s.invalidate()
 										}
 									})

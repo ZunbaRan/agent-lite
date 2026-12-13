@@ -25,19 +25,23 @@ func TestBizStoreSeedAndPersistAcrossRestart(t *testing.T) {
 	s1 := newBizTestShell(t, dir)
 	slug := "proj-nova"
 	proj := s1.bizStateFor(slug)
-	if len(proj.DevPRs) == 0 || len(proj.Milestones) == 0 || len(proj.Deliverables) == 0 || len(proj.GrowthKPIs) == 0 || len(proj.ContentRows) == 0 {
-		t.Fatalf("expected seeded starter items on first access, got %+v", proj)
+	// New user projects must start clean (zero fake demo PRs/milestones/deliverables/content)
+	// while preserving neutral placeholder KPI slots ("—") for inline editing.
+	if len(proj.DevPRs) != 0 || len(proj.Milestones) != 0 || len(proj.Deliverables) != 0 || len(proj.ContentRows) != 0 {
+		t.Fatalf("expected clean empty lists on first access (no fake demo seeding), got %+v", proj)
 	}
-
-	// Verify console_biz.json written to disk
-	if _, err := os.Stat(filepath.Join(dir.Path(), bizStoreFilename)); err != nil {
-		t.Fatalf("expected %s on disk: %v", bizStoreFilename, err)
+	if len(proj.GrowthKPIs) != 3 || proj.GrowthKPIs[0].Value != "—" {
+		t.Fatalf("expected neutral placeholder KPI slots, got %+v", proj.GrowthKPIs)
 	}
 
 	// Perform mutations across all 3 business domains
 	pr := s1.bizAddPR(slug, "引入 M3E 持久化层", "feat/biz-store", "路")
 	if pr == nil || pr.Status != "open" {
 		t.Fatalf("bizAddPR failed: %+v", pr)
+	}
+	// Verify console_biz.json written to disk after first mutation
+	if _, err := os.Stat(filepath.Join(dir.Path(), bizStoreFilename)); err != nil {
+		t.Fatalf("expected %s on disk: %v", bizStoreFilename, err)
 	}
 	if !s1.bizCyclePRStatus(slug, pr.ID) {
 		t.Fatalf("bizCyclePRStatus open->review failed")

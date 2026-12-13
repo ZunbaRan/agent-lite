@@ -203,7 +203,17 @@ func (s *Store) migrateLegacyLocked() {
 }
 
 var (
-	secretPattern  = regexp.MustCompile(`(?i)(sk-[a-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+	secretPattern = regexp.MustCompile(
+		`\b(?i:sk-[a-z0-9_-]{16,})` +
+			`|\bghp_[A-Za-z0-9]{20,}` +
+			`|\bgithub_pat_[A-Za-z0-9_]{20,}` +
+			`|\bxox[baprs]-[A-Za-z0-9-]{10,}` +
+			`|\bAIza[0-9A-Za-z_-]{20,}` +
+			`|\bAKIA[0-9A-Z]{16}` +
+			`|\b(?:sk|rk)_live_[A-Za-z0-9]{16,}` +
+			`|\b(?i:Bearer\s+[A-Za-z0-9._-]{20,})` +
+			`|(?i:-----BEGIN [A-Z ]*PRIVATE KEY-----)`,
+	)
 	slugSafeRe     = regexp.MustCompile(`[^\p{L}\p{N}_-]+`)
 	l2HintFooterRe = regexp.MustCompile(`(?m)\n*\(L2 detail notes available:[^\n]*\)\s*$`)
 )

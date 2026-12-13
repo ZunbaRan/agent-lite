@@ -461,7 +461,7 @@ func handleBarButton(label string, icon *ui.SVG, sel bool, fn func()) {
 	)
 	if sel {
 		st = style.Of(st, style.Background(theme.Sun))
-		fg = theme.Ink
+		fg = theme.PureInk
 	} else {
 		st = style.Of(st, style.Background(style.RGBA(255, 255, 255, 0.08)), style.Hover(style.Background(style.RGBA(255, 255, 255, 0.18))))
 	}
@@ -487,8 +487,8 @@ func pileExpandButton(label string) ui.Element {
 		style.Cursor(style.CursorPointer),
 	).Label(label).Tooltip("Expand layout, stow, and manage controls").Role(ui.RoleButton).Children(func() {
 		ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Margin(style.AutoMargin)).Children(func() {
-			ui.Icon(iconTidy).Style(style.FontSize(10.5), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.Ink)))
-			ui.Text("Layout").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.Ink)), style.NoWrap(true))
+			ui.Icon(iconTidy).Style(style.FontSize(10.5), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.PureInk)))
+			ui.Text("Layout").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White), style.GroupHover(style.TextColor(theme.PureInk)), style.NoWrap(true))
 		})
 	})
 }

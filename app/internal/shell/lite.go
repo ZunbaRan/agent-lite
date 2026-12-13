@@ -636,12 +636,18 @@ func (s *Shell) placeLite() {
 	if s.lite.win == nil {
 		return
 	}
-	w := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
+	var w rect
 	var right, bottom int
 	if s.ball != nil && s.ball.IsVisible() {
 		b := s.ballDisc()
+		if s.panel != nil {
+			w = mygo.Screen.DisplayNearestPoint(mygo.Point{X: b.X + b.Width/2, Y: b.Y + b.Height/2}).WorkArea
+		}
 		right, bottom = b.X+b.Width+litePad, b.Y-12+litePad
 	} else {
+		if s.panel != nil {
+			w = mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint()).WorkArea
+		}
 		right, bottom = w.X+w.Width-24+litePad, w.Y+w.Height-96+litePad
 	}
 	h := s.lite.h
@@ -657,7 +663,34 @@ func (s *Shell) placeLite() {
 	}
 	s.lite.h = h
 	width := liteW + 2*litePad
-	s.lite.win.SetBounds(rect{X: right - width, Y: bottom - h, Width: width, Height: h})
+	s.lite.win.SetBounds(clampLiteBounds(right, bottom, width, h, w))
+}
+
+// clampLiteBounds keeps the visible Lite capsule inside the active display's
+// WorkArea horizontally and vertically (accounting for the transparent litePad
+// shadow margin around the capsule).
+func clampLiteBounds(right, bottom, width, height int, wa rect) rect {
+	x := right - width
+	y := bottom - height
+	if wa.Width > 0 && wa.Height > 0 {
+		minX := wa.X + 8 - litePad
+		maxX := wa.X + wa.Width - 8 + litePad - width
+		if x < minX {
+			x = minX
+		}
+		if maxX >= minX && x > maxX {
+			x = maxX
+		}
+		minY := wa.Y + 4 - litePad
+		maxY := wa.Y + wa.Height - 4 + litePad - height
+		if y < minY {
+			y = minY
+		}
+		if maxY >= minY && y > maxY {
+			y = maxY
+		}
+	}
+	return rect{X: x, Y: y, Width: width, Height: height}
 }
 
 func (s *Shell) hideLite() {

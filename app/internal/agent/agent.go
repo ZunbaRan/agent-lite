@@ -17,28 +17,32 @@ const (
 type EventKind string
 
 const (
-	TextDelta  EventKind = "text_delta"  // Text holds the new text
-	ThinkDelta EventKind = "think_delta" // Text holds new reasoning text
-	ToolStart  EventKind = "tool_start"  // Tool, ToolID, Args (JSON)
-	ToolEnd    EventKind = "tool_end"    // Tool, ToolID, Result, IsError
-	TurnDone   EventKind = "turn_done"   // the run settled; Aborted says how
-	Error      EventKind = "error"       // Text: a message for the user
-	Retrying   EventKind = "retrying"    // Text: why
-	StatusChg  EventKind = "status"      // Status
+	TextDelta       EventKind = "text_delta"       // Text holds the new text
+	ThinkDelta      EventKind = "think_delta"      // Text holds new reasoning text
+	ToolStart       EventKind = "tool_start"       // Tool, ToolID, Args (JSON)
+	ToolEnd         EventKind = "tool_end"         // Tool, ToolID, Result, IsError
+	TurnDone        EventKind = "turn_done"        // the run settled; Aborted says how
+	Error           EventKind = "error"            // Text: a message for the user
+	Retrying        EventKind = "retrying"         // Text: why
+	StatusChg       EventKind = "status"           // Status
+	CompactionStart EventKind = "compaction_start" // Text: reason ("manual" | "threshold" | "overflow")
+	CompactionEnd   EventKind = "compaction_end"   // TokensBefore, TokensAfter, IsError, Aborted, Text
 )
 
 // Event is something the agent did.
 type Event struct {
-	Kind    EventKind
-	Text    string
-	Tool    string
-	ToolID  string // pairs a ToolStart with its ToolEnd
-	Args    string // the tool's arguments, JSON (ToolStart)
-	Result  string // the tool's result text, cut short (ToolEnd)
-	IsError bool
-	Aborted bool
-	Status  Status
-	EntryID string // active session leaf entry ID (e.g. on TurnDone)
+	Kind         EventKind
+	Text         string
+	Tool         string
+	ToolID       string // pairs a ToolStart with its ToolEnd
+	Args         string // the tool's arguments, JSON (ToolStart)
+	Result       string // the tool's result text, cut short (ToolEnd)
+	IsError      bool
+	Aborted      bool
+	Status       Status
+	EntryID      string // active session leaf entry ID (e.g. on TurnDone)
+	TokensBefore int    // pre-compaction context tokens (CompactionEnd)
+	TokensAfter  int    // post-compaction estimated context tokens (CompactionEnd)
 }
 
 // Backend runs the agent. Methods may be called from any goroutine; events
@@ -101,6 +105,7 @@ type SessionUsage struct {
 	CacheWrite    int
 	Total         int
 	ContextTokens int
+	ContextWindow int
 	Cost          float64
 
 	LastInput     int
@@ -111,7 +116,7 @@ type SessionUsage struct {
 // CacheHitRate returns the cumulative prompt-cache hit percentage (0–100) across
 // the active session, or (0, false) before any prompt tokens are accounted for.
 func (u SessionUsage) CacheHitRate() (int, bool) {
-	return cacheHitPct(u.Input, u.CacheRead)
+	return cacheHitPct(u.Input+u.CacheWrite, u.CacheRead)
 }
 
 // LastCacheHitRate returns the latest assistant turn's prompt-cache hit
@@ -143,6 +148,12 @@ func cacheHitPct(uncached, cached int) (int, bool) {
 // session token and prompt-cache usage.
 type StatsProvider interface {
 	SessionStats() SessionUsage
+}
+
+// CompactionStateProvider is optionally implemented by a Backend that reports
+// whether context compaction is currently in progress.
+type CompactionStateProvider interface {
+	IsCompacting() bool
 }
 
 // SessionStep represents a single reasoning block or tool execution captured

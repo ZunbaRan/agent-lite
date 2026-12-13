@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"agentlite/internal/agent"
@@ -73,20 +74,44 @@ type queuedPrompt struct {
 	sessID string
 	text   string
 	origin string
+	imgs   []agent.ImageAttachment
+}
+
+type appliedModelPair struct {
+	model    string
+	thinking string
 }
 
 type sessionsState struct {
-	activeID        string
-	records         []SessionRecord
-	cache           map[string]*cachedChatState
-	scopeSent       bool           // whether [chat_scope: ...] has been sent in the active session
-	mountedSig      string         // signature of mounted projects sent to active session (triggers tail refresh on change)
-	worktreeSig     string         // signature of worktree/work_dir sent to active session (triggers tail refresh on change)
-	restoring       bool           // true while RestoreMainSession is hydrating persisted JSONL history
-	postCompaction  bool           // true right after compaction: inject fresh L0 INDEX digest on next turn
-	compacting      bool           // guards concurrent proactive sweet-spot compaction
-	lastCompactAt   time.Time      // cooldown for proactive sweet-spot compaction
-	compactionQueue []queuedPrompt // prompts buffered while compaction is in progress; auto-flushed when ready
+	activeID    string
+	records     []SessionRecord
+	cache       map[string]*cachedChatState
+	scopeSent   bool   // whether [chat_scope: ...] has been sent in the active session
+	mountedSig  string // signature of mounted projects sent to active session (triggers tail refresh on change)
+	worktreeSig string // signature of worktree/work_dir sent to active session (triggers tail refresh on change)
+	restoring   bool   // true while RestoreMainSession is hydrating persisted JSONL history
+
+	// Per-session compaction state keyed by normalized sessionID so compacting
+	// Main Chat never blocks or leaks [active_events_l0] into Workbenches or Side Chats.
+	compactingBySess      map[string]bool
+	postCompactionBySess  map[string]bool
+	lastCompactAtBySess   map[string]time.Time
+	compactionQueues      map[string][]queuedPrompt
+	compactFlushGenBySess map[string]uint64
+	compactStartToasted   map[string]bool
+	compactEndToasted     map[string]bool
+
+	// Per-backend applied (model, thinking) tracking to skip no-op SetModel calls
+	// and prevent duplicate model_change/thinking_level_change JSONL entries.
+	appliedModelMu sync.Mutex
+	appliedModel   map[agent.Backend]appliedModelPair
+
+	// Active-session mirror fields kept synchronized for backward compatibility
+	// with callers/tests outside sessions.go (e.g. proactive.go).
+	postCompaction  bool
+	compacting      bool
+	lastCompactAt   time.Time
+	compactionQueue []queuedPrompt
 	compactFlushGen uint64
 }
 
@@ -337,15 +362,294 @@ func (s *Shell) sideSessions() []SessionRecord {
 	return out
 }
 
+func normalizeSessID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return mainSessionID
+	}
+	return id
+}
+
+func (s *Shell) activeSessID() string {
+	if s == nil {
+		return mainSessionID
+	}
+	return normalizeSessID(s.sess.activeID)
+}
+
+func (s *Shell) ensureCompactionMaps() {
+	if s.sess.compactingBySess == nil {
+		s.sess.compactingBySess = map[string]bool{}
+	}
+	if s.sess.postCompactionBySess == nil {
+		s.sess.postCompactionBySess = map[string]bool{}
+	}
+	if s.sess.lastCompactAtBySess == nil {
+		s.sess.lastCompactAtBySess = map[string]time.Time{}
+	}
+	if s.sess.compactionQueues == nil {
+		s.sess.compactionQueues = map[string][]queuedPrompt{}
+	}
+	if s.sess.compactFlushGenBySess == nil {
+		s.sess.compactFlushGenBySess = map[string]uint64{}
+	}
+	if s.sess.compactStartToasted == nil {
+		s.sess.compactStartToasted = map[string]bool{}
+	}
+	if s.sess.compactEndToasted == nil {
+		s.sess.compactEndToasted = map[string]bool{}
+	}
+}
+
+func (s *Shell) syncLegacyCompactionMirror() {
+	s.ensureCompactionMaps()
+	activeID := s.activeSessID()
+	s.sess.compacting = s.sess.compactingBySess[activeID]
+	s.sess.postCompaction = s.sess.postCompactionBySess[activeID]
+	s.sess.lastCompactAt = s.sess.lastCompactAtBySess[activeID]
+	s.sess.compactionQueue = s.sess.compactionQueues[activeID]
+}
+
+func (s *Shell) isSessionCompacting(sessID string) bool {
+	sessID = normalizeSessID(sessID)
+	if s.sess.compactingBySess != nil && s.sess.compactingBySess[sessID] {
+		return true
+	}
+	// Support legacy direct writes to s.sess.compacting on the active session.
+	if sessID == s.activeSessID() && s.sess.compacting {
+		s.ensureCompactionMaps()
+		s.sess.compactingBySess[sessID] = true
+		return true
+	}
+	return false
+}
+
+func (s *Shell) setSessionCompacting(sessID string, v bool) {
+	sessID = normalizeSessID(sessID)
+	s.ensureCompactionMaps()
+	if v {
+		s.sess.compactingBySess[sessID] = true
+	} else {
+		delete(s.sess.compactingBySess, sessID)
+	}
+	s.syncLegacyCompactionMirror()
+}
+
+func (s *Shell) isSessionPostCompaction(sessID string) bool {
+	sessID = normalizeSessID(sessID)
+	if s.sess.postCompactionBySess != nil && s.sess.postCompactionBySess[sessID] {
+		return true
+	}
+	if sessID == s.activeSessID() && s.sess.postCompaction {
+		return true
+	}
+	return false
+}
+
+func (s *Shell) setSessionPostCompaction(sessID string, v bool) {
+	sessID = normalizeSessID(sessID)
+	s.ensureCompactionMaps()
+	if v {
+		s.sess.postCompactionBySess[sessID] = true
+	} else {
+		delete(s.sess.postCompactionBySess, sessID)
+	}
+	s.syncLegacyCompactionMirror()
+}
+
+func (s *Shell) sessionLastCompactAt(sessID string) time.Time {
+	sessID = normalizeSessID(sessID)
+	if s.sess.lastCompactAtBySess != nil {
+		if t, ok := s.sess.lastCompactAtBySess[sessID]; ok {
+			return t
+		}
+	}
+	if sessID == s.activeSessID() {
+		return s.sess.lastCompactAt
+	}
+	return time.Time{}
+}
+
+func (s *Shell) setSessionLastCompactAt(sessID string, t time.Time) {
+	sessID = normalizeSessID(sessID)
+	s.ensureCompactionMaps()
+	s.sess.lastCompactAtBySess[sessID] = t
+	s.syncLegacyCompactionMirror()
+}
+
+func (s *Shell) sessionCompactionQueueLen(sessID string) int {
+	sessID = normalizeSessID(sessID)
+	if s.sess.compactionQueues != nil {
+		return len(s.sess.compactionQueues[sessID])
+	}
+	return 0
+}
+
+func (s *Shell) isSessionRunning(sessID string) bool {
+	sessID = normalizeSessID(sessID)
+	if sessID == s.activeSessID() {
+		return s.chat.running
+	}
+	if st := s.sess.cache[sessID]; st != nil {
+		return st.running
+	}
+	return false
+}
+
+func (s *Shell) showCompactionToast(sessID, msg string) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	if normalizeSessID(sessID) != s.activeSessID() {
+		return
+	}
+	if s.IsConsoleVisible() {
+		s.consoleToast(msg)
+		return
+	}
+	s.toast(msg)
+}
+
+func (s *Shell) applyBackendModelIfChanged(targetBackend agent.Backend, effModel, effThinking string) error {
+	if targetBackend == nil || (effModel == "" && effThinking == "") {
+		return nil
+	}
+	normModel := strings.TrimSpace(effModel)
+	if slash := strings.IndexByte(normModel, '/'); slash > 0 {
+		normModel = normModel[slash+1:]
+	}
+	normThinking := strings.TrimSpace(effThinking)
+
+	// Prefer querying the backend's live model/thinking state when available so
+	// external SetModel calls (e.g. Workbench switcher) never leave stale cache.
+	if mp, ok := targetBackend.(interface {
+		CurrentModelThinking() (model, thinking string)
+	}); ok {
+		curM, curT := mp.CurrentModelThinking()
+		modelMatches := normModel == "" || strings.EqualFold(strings.TrimSpace(curM), normModel)
+		thinkingMatches := normThinking == "" || strings.EqualFold(strings.TrimSpace(curT), normThinking)
+		if modelMatches && thinkingMatches && (curM != "" || curT != "") {
+			s.sess.appliedModelMu.Lock()
+			if s.sess.appliedModel == nil {
+				s.sess.appliedModel = map[agent.Backend]appliedModelPair{}
+			}
+			s.sess.appliedModel[targetBackend] = appliedModelPair{model: normModel, thinking: normThinking}
+			s.sess.appliedModelMu.Unlock()
+			return nil
+		}
+	} else {
+		s.sess.appliedModelMu.Lock()
+		if prev, ok := s.sess.appliedModel[targetBackend]; ok && prev.model == normModel && prev.thinking == normThinking {
+			s.sess.appliedModelMu.Unlock()
+			return nil
+		}
+		s.sess.appliedModelMu.Unlock()
+	}
+
+	err := targetBackend.SetModel(effModel, effThinking)
+	if err == nil {
+		s.sess.appliedModelMu.Lock()
+		if s.sess.appliedModel == nil {
+			s.sess.appliedModel = map[agent.Backend]appliedModelPair{}
+		}
+		s.sess.appliedModel[targetBackend] = appliedModelPair{model: normModel, thinking: normThinking}
+		s.sess.appliedModelMu.Unlock()
+	}
+	return err
+}
+
+func sessionSigs(rec *SessionRecord) (mountSig, wtSig string) {
+	mounts := normalizedMounts(rec)
+	mountSig = strings.Join(mounts, ",")
+	if rec != nil {
+		wtSig = strings.TrimSpace(rec.WorktreePath) + "|" + strings.TrimSpace(rec.WorktreeBranch) + "|" + strings.TrimSpace(rec.WorkDir)
+	} else {
+		wtSig = "||"
+	}
+	return mountSig, wtSig
+}
+
 // MarkPostCompaction flags that the active session just compacted, so the next
 // user turn appends a one-shot L0 INDEX digest without mutating SYSTEM.md.
 func (s *Shell) MarkPostCompaction() {
+	s.MarkPostCompactionFor(s.activeSessID())
+}
+
+// MarkPostCompactionFor flags that sessionID just compacted and flushes its
+// buffered prompts cleanly without touching other concurrent sessions.
+func (s *Shell) MarkPostCompactionFor(sessionID string) {
+	sessID := normalizeSessID(sessionID)
 	s.onMain(func() {
-		s.sess.postCompaction = true
-		s.sess.compacting = false
-		s.sess.lastCompactAt = s.data.Now()
-		s.flushCompactionQueue()
+		s.setSessionPostCompaction(sessID, true)
+		s.setSessionCompacting(sessID, false)
+		s.setSessionLastCompactAt(sessID, s.data.Now())
+		s.flushCompactionQueueFor(sessID)
 	})
+}
+
+// handleSessionCompactionEvent processes backend CompactionStart / CompactionEnd
+// events for sessID, updating per-session compaction state, surfacing calm
+// localized toast feedback, and flushing queued prompts once ready.
+func (s *Shell) handleSessionCompactionEvent(sessionID string, e agent.Event) {
+	sessID := normalizeSessID(sessionID)
+	s.ensureCompactionMaps()
+	switch e.Kind {
+	case agent.CompactionStart:
+		s.setSessionCompacting(sessID, true)
+		s.sess.compactEndToasted[sessID] = false
+		if !s.sess.compactStartToasted[sessID] {
+			s.sess.compactStartToasted[sessID] = true
+			s.showCompactionToast(sessID, s.tr("正在压缩上下文…", "Compacting context…"))
+		}
+		if sessID == s.activeSessID() {
+			s.notifyStreamBusyChange()
+		}
+		s.invalidate()
+	case agent.CompactionEnd:
+		s.setSessionCompacting(sessID, false)
+		s.sess.compactStartToasted[sessID] = false
+		if !e.IsError && !e.Aborted {
+			s.setSessionPostCompaction(sessID, true)
+			s.setSessionLastCompactAt(sessID, s.data.Now())
+			if !s.sess.compactEndToasted[sessID] {
+				s.sess.compactEndToasted[sessID] = true
+				s.showCompactionToast(sessID, s.formatCompactionDoneToast(e.TokensBefore, e.TokensAfter))
+			}
+		} else if e.IsError && !s.sess.compactEndToasted[sessID] {
+			s.sess.compactEndToasted[sessID] = true
+			s.showCompactionToast(sessID, s.formatCompactionErrToast(e.Text))
+		}
+		if sessID == s.activeSessID() {
+			s.notifyStreamBusyChange()
+		}
+		s.flushCompactionQueueFor(sessID)
+		s.invalidate()
+	}
+}
+
+func (s *Shell) formatCompactionDoneToast(tokensBefore, tokensAfter int) string {
+	if tokensBefore > 0 && tokensAfter > 0 {
+		return fmt.Sprintf(
+			s.tr("上下文已压缩（%s → %s）", "Context compacted (%s → %s)"),
+			fmtShortTokens(tokensBefore), fmtShortTokens(tokensAfter),
+		)
+	}
+	return s.tr("上下文已压缩", "Context compacted")
+}
+
+func (s *Shell) formatCompactionErrToast(errText string) string {
+	low := strings.ToLower(strings.TrimSpace(errText))
+	if strings.Contains(low, "nothing to compact") {
+		return s.tr("当前上下文较短，无需压缩", "Context is already compact — nothing to compact")
+	}
+	if strings.Contains(low, "already") || strings.Contains(low, "in progress") {
+		return s.tr("正在压缩上下文，请稍候…", "Context compaction is already in progress…")
+	}
+	if errText == "" {
+		return s.tr("上下文压缩未完成", "Context compaction did not complete")
+	}
+	return s.tr("上下文压缩未完成：", "Compaction did not complete: ") + errText
 }
 
 func isCompactionBusyErr(err error) bool {
@@ -359,50 +663,87 @@ func isCompactionBusyErr(err error) bool {
 
 // enqueueCompactionPrompt buffers a user message sent while context compaction
 // is running, displays a calm localized status notice instead of a raw error,
-// and schedules an automatic flush as soon as compaction completes.
+// and schedules a safe retry watcher until compaction completes.
 func (s *Shell) enqueueCompactionPrompt(sessID, text, origin string) {
-	if sessID == "" {
-		sessID = s.sess.activeID
-		if sessID == "" {
-			sessID = mainSessionID
-		}
-	}
-	wasEmpty := len(s.sess.compactionQueue) == 0
-	s.sess.compactionQueue = append(s.sess.compactionQueue, queuedPrompt{
+	s.enqueueCompactionPromptWithImages(sessID, text, origin, nil)
+}
+
+func (s *Shell) enqueueCompactionPromptWithImages(sessID, text, origin string, imgs []agent.ImageAttachment) {
+	sessID = normalizeSessID(sessID)
+	s.ensureCompactionMaps()
+	wasEmpty := len(s.sess.compactionQueues[sessID]) == 0
+	s.sess.compactionQueues[sessID] = append(s.sess.compactionQueues[sessID], queuedPrompt{
 		sessID: sessID,
 		text:   text,
 		origin: origin,
+		imgs:   slices.Clone(imgs),
 	})
+	s.setSessionCompacting(sessID, true)
 	if wasEmpty {
-		s.notice(s.tr("正在整理上下文，完成后自动发送…", "Organizing context — your message will send automatically once ready…"), false)
+		calmMsg := s.tr("正在整理上下文，完成后自动发送…", "Organizing context — your message will send automatically once ready…")
+		if sessID == s.activeSessID() {
+			s.notice(calmMsg, false)
+		} else {
+			if s.sess.cache == nil {
+				s.sess.cache = map[string]*cachedChatState{}
+			}
+			st := s.sess.cache[sessID]
+			if st == nil {
+				st = &cachedChatState{}
+				s.sess.cache[sessID] = st
+			}
+			st.msgs = append(st.msgs, &message{
+				id:        s.nextMsgID(),
+				role:      roleNotice,
+				text:      calmMsg,
+				done:      true,
+				createdAt: s.data.Now(),
+			})
+		}
 	}
-	s.scheduleCompactionQueueRetry()
+	s.scheduleCompactionQueueRetry(sessID)
 	s.invalidate()
 }
 
-// scheduleCompactionQueueRetry runs a gentle background backoff (up to 30s) in
-// case compaction was initiated internally by pi-go without setting s.sess.compacting.
-func (s *Shell) scheduleCompactionQueueRetry() {
-	s.sess.compactFlushGen++
-	gen := s.sess.compactFlushGen
+// scheduleCompactionQueueRetry watches the session's backend for compaction
+// completion without EVER optimistically clearing compacting or invoking
+// send()/bus.Take()/recordSessionActivity while compaction is still active.
+func (s *Shell) scheduleCompactionQueueRetry(sessID string) {
+	sessID = normalizeSessID(sessID)
+	s.ensureCompactionMaps()
+	s.sess.compactFlushGenBySess[sessID]++
+	gen := s.sess.compactFlushGenBySess[sessID]
+	targetBackend := s.backendForSession(sessID)
+	csp, hasStateProvider := targetBackend.(agent.CompactionStateProvider)
+	if !hasStateProvider {
+		// Backends without IsCompacting() rely on explicit CompactionEnd or
+		// MarkPostCompaction/MarkPostCompactionFor callbacks so we never spin
+		// and pollute state.db or drain bus.Take().
+		return
+	}
 	go func() {
-		for attempt := 0; attempt < 20; attempt++ {
+		for attempt := 0; attempt < 60; attempt++ {
 			time.Sleep(1500 * time.Millisecond)
+			if csp.IsCompacting() {
+				continue
+			}
 			done := make(chan bool, 1)
 			s.onMain(func() {
-				if s.sess.compactFlushGen != gen || len(s.sess.compactionQueue) == 0 {
+				if s.sess.compactFlushGenBySess[sessID] != gen || len(s.sess.compactionQueues[sessID]) == 0 {
 					done <- true
 					return
 				}
-				if s.chat.running {
+				if s.isSessionRunning(sessID) {
 					done <- false
 					return
 				}
-				// Clear compacting flag and try flushing the head item; if pi-go
-				// is still compacting, send() will re-enqueue it seamlessly.
-				s.sess.compacting = false
-				s.flushCompactionQueue()
-				done <- len(s.sess.compactionQueue) == 0
+				if csp.IsCompacting() {
+					done <- false
+					return
+				}
+				s.setSessionCompacting(sessID, false)
+				s.flushCompactionQueueFor(sessID)
+				done <- len(s.sess.compactionQueues[sessID]) == 0
 			})
 			if <-done {
 				return
@@ -411,53 +752,229 @@ func (s *Shell) scheduleCompactionQueueRetry() {
 	}()
 }
 
-// flushCompactionQueue pops and dispatches the next buffered prompt once
-// compaction finishes and the active session is idle.
+// flushCompactionQueue pops and dispatches the next buffered prompt for the
+// active session once compaction finishes and the session is idle.
 func (s *Shell) flushCompactionQueue() {
-	if s.sess.compacting || s.chat.running || len(s.sess.compactionQueue) == 0 {
-		return
-	}
-	next := s.sess.compactionQueue[0]
-	s.sess.compactionQueue = s.sess.compactionQueue[1:]
-	if next.sessID != "" && next.sessID != s.sess.activeID {
-		s.switchSession(next.sessID)
-	}
-	s.send(next.text, next.origin)
+	s.flushCompactionQueueFor(s.activeSessID())
 }
 
-// maybeCompactMainSession triggers proactive sweet-spot compaction on Main Chat
-// (~96K tokens, well before DeepSeek's 1M window) when idle, keeping latency
-// low and firing boundary Event distillation via OnSessionCompact.
+// flushCompactionQueueFor pops and dispatches the next buffered prompt for
+// sessID once compaction finishes and sessID is idle, preserving any attached
+// images and never switching away from another active foreground session.
+func (s *Shell) flushCompactionQueueFor(sessID string) {
+	sessID = normalizeSessID(sessID)
+	s.ensureCompactionMaps()
+	if s.isSessionCompacting(sessID) || s.isSessionRunning(sessID) || len(s.sess.compactionQueues[sessID]) == 0 {
+		return
+	}
+	if csp, ok := s.backendForSession(sessID).(agent.CompactionStateProvider); ok && csp.IsCompacting() {
+		s.setSessionCompacting(sessID, true)
+		return
+	}
+	next := s.sess.compactionQueues[sessID][0]
+	s.sess.compactionQueues[sessID] = s.sess.compactionQueues[sessID][1:]
+	if len(s.sess.compactionQueues[sessID]) == 0 {
+		delete(s.sess.compactionQueues, sessID)
+	}
+	s.syncLegacyCompactionMirror()
+
+	if sessID == s.activeSessID() {
+		s.dispatchUserMessageWithImages(next.text, next.origin, false, next.imgs)
+		return
+	}
+	s.dispatchBackgroundCompactionPrompt(sessID, next)
+}
+
+func (s *Shell) dispatchBackgroundCompactionPrompt(sessID string, item queuedPrompt) {
+	targetBackend := s.backendForSession(sessID)
+	if targetBackend == nil {
+		return
+	}
+	if s.sess.cache == nil {
+		s.sess.cache = map[string]*cachedChatState{}
+	}
+	st := s.sess.cache[sessID]
+	if st == nil {
+		st = &cachedChatState{}
+		s.sess.cache[sessID] = st
+	}
+	now := s.data.Now()
+	userMsg := &message{
+		id:        s.nextMsgID(),
+		role:      roleUser,
+		text:      item.text,
+		done:      true,
+		createdAt: now,
+	}
+	st.msgs = append(st.msgs, userMsg)
+	st.running = true
+	s.recordSessionActivityFor(sessID, true, item.text)
+
+	appShotPrefix := formatAppShotContextPrefix(item.imgs)
+	wirePayload := appShotPrefix + item.text
+	imgs := slices.Clone(item.imgs)
+	go func() {
+		s.waitSessionReady(sessID)
+		mu := s.sessionLock(sessID)
+		mu.Lock()
+		var err error
+		if len(imgs) > 0 {
+			if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
+				err = sc.PromptWithImages(wirePayload, imgs)
+			} else {
+				err = targetBackend.Prompt(wirePayload)
+			}
+		} else {
+			err = targetBackend.Prompt(wirePayload)
+		}
+		mu.Unlock()
+		if err != nil {
+			s.onMain(func() {
+				if isCompactionBusyErr(err) {
+					if c := s.sess.cache[sessID]; c != nil {
+						c.running = false
+						for i := len(c.msgs) - 1; i >= 0; i-- {
+							if c.msgs[i].id == userMsg.id {
+								c.msgs = append(c.msgs[:i], c.msgs[i+1:]...)
+								break
+							}
+						}
+					}
+					s.enqueueCompactionPromptWithImages(sessID, item.text, item.origin, imgs)
+					return
+				}
+				s.appendSessionError(sessID, s.tr("发送失败：", "Couldn't send: ")+err.Error(), item.text, "retry", false, true)
+			})
+		}
+	}()
+}
+
+// maybeCompactMainSession triggers proactive sweet-spot compaction on Main Chat.
 func (s *Shell) maybeCompactMainSession() {
-	if !s.isMainSession() || s.chat.running || s.pendingConfirm() || s.sess.compacting {
+	s.maybeCompactSession(mainSessionID)
+}
+
+// maybeCompactSession triggers proactive sweet-spot compaction (~96K tokens,
+// well before DeepSeek's 1M window) on ANY idle session (Main Chat, Workbench,
+// or Side Chat), keeping latency low and firing OnSessionCompact distillation.
+func (s *Shell) maybeCompactSession(sessionID string) {
+	sessID := normalizeSessID(sessionID)
+	if s.isSessionRunning(sessID) || s.pendingConfirm() || s.isSessionCompacting(sessID) {
 		return
 	}
-	sc, ok := s.backend.(agent.SessionController)
-	if !ok {
+	b := s.backendForSession(sessID)
+	sc, ok := b.(agent.SessionController)
+	if !ok || sc == nil {
 		return
 	}
-	if !s.sess.lastCompactAt.IsZero() && s.data.Now().Sub(s.sess.lastCompactAt) < autoCompactCooldown {
+	sp, ok := b.(agent.StatsProvider)
+	if !ok || sp == nil {
 		return
 	}
-	u := s.sessionUsage()
+	if last := s.sessionLastCompactAt(sessID); !last.IsZero() && s.data.Now().Sub(last) < autoCompactCooldown {
+		return
+	}
+	u := sp.SessionStats()
 	// Use TRUE live context window tokens (not cumulative multi-turn sum!) so
 	// we never prematurely compact on Turn 8 and bust DeepSeek's 50x KV-Cache.
-	ctxToks := u.ContextTokens
-	if ctxToks < sweetSpotCompactTokens {
+	if u.ContextTokens < sweetSpotCompactTokens {
 		return
 	}
-	s.sess.compacting = true
-	s.sess.lastCompactAt = s.data.Now()
+	s.ensureCompactionMaps()
+	s.setSessionCompacting(sessID, true)
+	s.setSessionLastCompactAt(sessID, s.data.Now())
+	s.sess.compactStartToasted[sessID] = true
+	s.sess.compactEndToasted[sessID] = false
+	s.showCompactionToast(sessID, s.tr("正在压缩上下文…", "Compacting context…"))
+	tokensBefore := u.ContextTokens
 	go func() {
-		err := sc.Compact("Summarize key ongoing topics, decisions, active event slugs, and unfinished tasks concisely.")
+		s.waitSessionReady(sessID)
+		mu := s.sessionLock(sessID)
+		mu.Lock()
+		err := sc.Compact("Summarize key ongoing topics, decisions, active project/event slugs, and unfinished tasks concisely.")
+		mu.Unlock()
+		tokensAfter := sp.SessionStats().ContextTokens
 		s.onMain(func() {
-			s.sess.compacting = false
-			if err == nil {
-				s.sess.postCompaction = true
-			}
-			s.flushCompactionQueue()
+			s.finishCompactionRun(sessID, tokensBefore, tokensAfter, err, false)
 		})
 	}()
+}
+
+// compactActiveSession triggers manual context compaction (invoked by /compact
+// or the UI context pill) asynchronously on the active session's backend with
+// calm localized toast/status feedback and cached SessionStats refresh.
+func (s *Shell) compactActiveSession(instructions string) {
+	sessID := s.activeSessID()
+	if s.chat.running {
+		s.showCompactionToast(sessID, s.tr("请等待当前回复完成后再压缩上下文", "Wait for the current response to finish before compacting"))
+		return
+	}
+	if s.isSessionCompacting(sessID) {
+		s.showCompactionToast(sessID, s.tr("正在压缩上下文，请稍候…", "Context compaction is already in progress…"))
+		return
+	}
+	b := s.backendForSession(sessID)
+	sc, ok := b.(agent.SessionController)
+	if !ok || sc == nil {
+		s.showCompactionToast(sessID, s.tr("当前后端暂不支持上下文压缩", "Context compaction is not supported by this backend"))
+		return
+	}
+	tokensBefore := 0
+	sp, hasStats := b.(agent.StatsProvider)
+	if hasStats && sp != nil {
+		tokensBefore = sp.SessionStats().ContextTokens
+	}
+	instr := strings.TrimSpace(instructions)
+	if instr == "" {
+		instr = "Summarize key ongoing topics, decisions, active project/event slugs, and unfinished tasks concisely."
+	}
+
+	s.ensureCompactionMaps()
+	s.setSessionCompacting(sessID, true)
+	s.setSessionLastCompactAt(sessID, s.data.Now())
+	s.sess.compactStartToasted[sessID] = true
+	s.sess.compactEndToasted[sessID] = false
+	s.showCompactionToast(sessID, s.tr("正在压缩上下文…", "Compacting context…"))
+	s.notifyStreamBusyChange()
+	s.invalidate()
+
+	go func() {
+		s.waitSessionReady(sessID)
+		mu := s.sessionLock(sessID)
+		mu.Lock()
+		err := sc.Compact(instr)
+		mu.Unlock()
+		tokensAfter := 0
+		if hasStats && sp != nil {
+			tokensAfter = sp.SessionStats().ContextTokens
+		}
+		s.onMain(func() {
+			s.finishCompactionRun(sessID, tokensBefore, tokensAfter, err, true)
+		})
+	}()
+}
+
+func (s *Shell) finishCompactionRun(sessID string, tokensBefore, tokensAfter int, err error, manual bool) {
+	sessID = normalizeSessID(sessID)
+	s.ensureCompactionMaps()
+	s.setSessionCompacting(sessID, false)
+	s.sess.compactStartToasted[sessID] = false
+	if err == nil {
+		s.setSessionPostCompaction(sessID, true)
+		s.setSessionLastCompactAt(sessID, s.data.Now())
+		if !s.sess.compactEndToasted[sessID] {
+			s.sess.compactEndToasted[sessID] = true
+			s.showCompactionToast(sessID, s.formatCompactionDoneToast(tokensBefore, tokensAfter))
+		}
+	} else if manual && !s.sess.compactEndToasted[sessID] {
+		s.sess.compactEndToasted[sessID] = true
+		s.showCompactionToast(sessID, s.formatCompactionErrToast(err.Error()))
+	}
+	if sessID == s.activeSessID() {
+		s.notifyStreamBusyChange()
+	}
+	s.flushCompactionQueueFor(sessID)
+	s.invalidate()
 }
 
 // RestoreMainSession binds or restores the permanent Main Chat's persisted JSONL
@@ -497,6 +1014,11 @@ func (s *Shell) RestoreMainSession() {
 					if len(s.chat.msgs) == 0 && len(msgs) > 0 {
 						s.hydrateRestoredMessages(msgs)
 						s.sess.scopeSent = true
+						s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(s.mainSession())
+						if s.chat.sessionLang == "" {
+							s.chat.sessionLang = s.preferredLanguage()
+							s.uiChinese = s.chat.sessionLang == LangZH
+						}
 						s.pro.userTurns = max(s.pro.userTurns, len(msgs)/2)
 						s.pro.openChecked = true
 						s.pro.guidedThisSession = true
@@ -654,14 +1176,13 @@ func (s *Shell) chatScopePrefix() string {
 		sessID = rec.ID
 	}
 	mounts := normalizedMounts(rec)
-	mountSig := strings.Join(mounts, ",")
+	mountSig, wtSig := sessionSigs(rec)
 	wtPath, wtBranch, workDir := "", "", ""
 	if rec != nil {
 		wtPath = strings.TrimSpace(rec.WorktreePath)
 		wtBranch = strings.TrimSpace(rec.WorktreeBranch)
 		workDir = strings.TrimSpace(rec.WorkDir)
 	}
-	wtSig := wtPath + "|" + wtBranch + "|" + workDir
 
 	if !s.sess.scopeSent {
 		s.sess.scopeSent = true
@@ -680,8 +1201,8 @@ func (s *Shell) chatScopePrefix() string {
 			fmt.Fprintf(&sb, "[chat_scope: side | unbound | title:%s]\n", rec.Title)
 		}
 	}
-	if s.sess.postCompaction {
-		s.sess.postCompaction = false
+	if s.isSessionPostCompaction(sessID) {
+		s.setSessionPostCompaction(sessID, false)
 		needIndex = true
 	}
 	mountChanged := mountSig != s.sess.mountedSig
@@ -900,6 +1421,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	}
 	s.sess.records = append(s.sess.records, rec)
 	s.sess.activeID = id
+	s.syncLegacyCompactionMirror()
 	s.sess.scopeSent = false
 	s.sess.mountedSig = ""
 	s.sess.worktreeSig = ""
@@ -912,6 +1434,9 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.chat.queuedCount = 0
 	s.chat.sideTaskAnnotations = nil
 	s.chat.sel = -1
+	s.console.replyQuoteText = ""
+	s.console.replyQuoteFrom = ""
+	s.console.replyQuoteMsgID = 0
 	s.uiChinese = s.preferredLanguage() == LangZH
 	s.resetProactive()
 	s.addSetupCards()
@@ -942,7 +1467,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 				s.markSessionBackendBound(id, "")
 			}
 			if effModel != "" || effThinking != "" {
-				_ = targetBackend.SetModel(effModel, effThinking)
+				_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 			}
 		}()
 	} else if s.backendFactory == nil && targetBackend != nil {
@@ -950,7 +1475,9 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	}
 	s.focusInput = true
 	s.invalidate()
-	if s.panel != nil || s.enforcePermGate {
+	// Never trigger an unsolicited auto-greeting LLM turn on brand-new Console
+	// 普通对话 / 进入项目对话 (prevents empty splash colliding with 正在思考 + Stop).
+	if !s.IsConsoleVisible() && (s.panelShowing() || s.enforcePermGate) {
 		s.maybeProactiveOnOpen()
 	}
 }
@@ -979,10 +1506,17 @@ func (s *Shell) switchSession(id string) {
 	if s.backendFactory == nil {
 		s.abortActiveTurnForSwitch()
 	}
+	// Promote any legacy direct write to s.sess.compacting on the outgoing session
+	// before switching activeID so per-session isolation stays exact.
+	if s.sess.compacting {
+		s.ensureCompactionMaps()
+		s.sess.compactingBySess[s.activeSessID()] = true
+	}
 	s.stashCurrentSession()
 
 	target.Unread = false
 	s.sess.activeID = target.ID
+	s.syncLegacyCompactionMirror()
 	cached := s.sess.cache[target.ID]
 	if cached != nil {
 		s.chat.msgs = slices.Clone(cached.msgs)
@@ -999,17 +1533,26 @@ func (s *Shell) switchSession(id string) {
 	} else {
 		s.chat.msgs = nil
 		s.chat.chips = nil
-		s.chat.sessionLang = ""
-		s.sess.scopeSent = target.MsgCount > 0
+		if target.MsgCount > 0 {
+			s.chat.sessionLang = s.preferredLanguage()
+			s.sess.scopeSent = true
+			s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(target)
+		} else {
+			s.chat.sessionLang = ""
+			s.sess.scopeSent = false
+			s.sess.mountedSig = ""
+			s.sess.worktreeSig = ""
+		}
 		s.chat.running = false
 		s.chat.tool = ""
-		s.sess.mountedSig = ""
-		s.sess.worktreeSig = ""
 		s.chat.pendingImages = nil
 		s.chat.queuedCount = 0
 		s.chat.sideTaskAnnotations = nil
 	}
 	s.chat.sel = -1
+	s.console.replyQuoteText = ""
+	s.console.replyQuoteFrom = ""
+	s.console.replyQuoteMsgID = 0
 	if s.chat.sessionLang != "" {
 		s.uiChinese = s.chat.sessionLang == LangZH
 	} else {
@@ -1059,6 +1602,11 @@ func (s *Shell) switchSession(id string) {
 				if msgs := sc.SessionMessages(); len(msgs) > 0 {
 					s.hydrateRestoredMessages(msgs)
 					s.sess.scopeSent = true
+					s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(target)
+					if s.chat.sessionLang == "" {
+						s.chat.sessionLang = s.preferredLanguage()
+						s.uiChinese = s.chat.sessionLang == LangZH
+					}
 				}
 			}
 			if effModel != "" || effThinking != "" {
@@ -1067,7 +1615,7 @@ func (s *Shell) switchSession(id string) {
 					mu := s.sessionLock(targetID)
 					mu.Lock()
 					defer mu.Unlock()
-					_ = targetBackend.SetModel(effModel, effThinking)
+					_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 				}()
 			}
 		} else if fileExists {
@@ -1084,13 +1632,18 @@ func (s *Shell) switchSession(id string) {
 				if err == nil {
 					s.markSessionBackendBound(targetID, file)
 					if effModel != "" || effThinking != "" {
-						_ = targetBackend.SetModel(effModel, effThinking)
+						_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 					}
 					if needHydrate && len(msgs) > 0 {
 						s.onMain(func() {
 							if s.sess.activeID == targetID && len(s.chat.msgs) == 0 {
 								s.hydrateRestoredMessages(msgs)
 								s.sess.scopeSent = true
+								s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(s.sessionByID(targetID))
+								if s.chat.sessionLang == "" {
+									s.chat.sessionLang = s.preferredLanguage()
+									s.uiChinese = s.chat.sessionLang == LangZH
+								}
 							}
 						})
 					}
@@ -1118,7 +1671,7 @@ func (s *Shell) switchSession(id string) {
 					s.markSessionBackendBound(targetID, "")
 				}
 				if effModel != "" || effThinking != "" {
-					_ = targetBackend.SetModel(effModel, effThinking)
+					_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 				}
 			}()
 		} else {
@@ -1128,12 +1681,12 @@ func (s *Shell) switchSession(id string) {
 					mu := s.sessionLock(targetID)
 					mu.Lock()
 					defer mu.Unlock()
-					_ = targetBackend.SetModel(effModel, effThinking)
+					_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 				}()
 			}
 		}
 	} else if targetBackend != nil && (effModel != "" || effThinking != "") {
-		_ = targetBackend.SetModel(effModel, effThinking)
+		_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 	}
 
 	s.rankChips()
@@ -1160,6 +1713,42 @@ func (s *Shell) deleteSideChat(id string) {
 		go func(r SessionRecord, tr, targetSlug string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
+			// Prefer projects/<slug>/ when targetSlug is a Project space instead
+			// of writing to legacy events/.
+			if _, perr := s.mem.GetProject(targetSlug); perr == nil {
+				existingOV := ""
+				if rawOV, rerr := os.ReadFile(filepath.Join(s.mem.ProjectDir(targetSlug), "OVERVIEW.md")); rerr == nil {
+					existingOV = strings.TrimSpace(string(rawOV))
+				}
+				existingNotesTail := ""
+				if rawNotes, rerr := s.mem.ReadRecentNotes(targetSlug, 8, ""); rerr == nil {
+					if rs := []rune(strings.TrimSpace(rawNotes)); len(rs) > 700 {
+						existingNotesTail = string(rs[len(rs)-700:])
+					} else {
+						existingNotesTail = strings.TrimSpace(rawNotes)
+					}
+				}
+				plan, err := s.distiller.DistillMemory(ctx, memory.DistillInput{
+					SourceLabel:       "关闭旁聊自动提炼 · " + r.Title,
+					BoundEvent:        targetSlug,
+					ExistingOverview:  existingOV,
+					ExistingNotesTail: existingNotesTail,
+					AllowNewEvent:     false,
+					ActiveIndex:       s.mem.ActiveIndexDigest(memory.DefaultDigestItems),
+					UserProfile:       s.mem.StaticUserPrompt(),
+					Transcript:        tr,
+				})
+				if err == nil && strings.ToLower(strings.TrimSpace(plan.Action)) != "discard" {
+					note := strings.TrimSpace(plan.Note)
+					if note == "" {
+						note = strings.TrimSpace(plan.OverviewUpdate)
+					}
+					if note != "" {
+						_ = s.mem.AppendProjectNote(targetSlug, "agent", "关闭旁聊自动提炼 · "+r.Title, note)
+					}
+				}
+				return
+			}
 			existingOV := ""
 			existingNotesTail := ""
 			existingOV, _, _ = s.mem.Read("event", targetSlug)
@@ -1200,8 +1789,29 @@ func (s *Shell) deleteSideChat(id string) {
 		s.sess.records = slices.Delete(s.sess.records, idx, idx+1)
 	}
 	delete(s.sess.cache, id)
+	delete(s.sess.compactingBySess, id)
+	delete(s.sess.postCompactionBySess, id)
+	delete(s.sess.lastCompactAtBySess, id)
+	delete(s.sess.compactionQueues, id)
+	delete(s.sess.compactFlushGenBySess, id)
+	delete(s.sess.compactStartToasted, id)
+	delete(s.sess.compactEndToasted, id)
+	s.syncLegacyCompactionMirror()
 	if rec.SessionFile != "" {
 		_ = os.Remove(rec.SessionFile)
+	}
+	// Remove orphaned <workspace>/sessions/<id>/ directory cleanly.
+	if s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
+		if slug := memory.SanitizeSlug(id); slug != "" && slug != mainSessionID {
+			_ = os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", slug))
+		}
+		if id != "" && id != mainSessionID && !strings.ContainsAny(id, "/\\") && id != "." && id != ".." {
+			_ = os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", id))
+		}
+	}
+	// Remove orphaned SQLite transcript rows from state.db.
+	if s.sessDB != nil {
+		_, _ = s.sessDB.DeleteSession(id)
 	}
 	s.saveSessions()
 	s.notifyWorkspaceCard(s.tr("已删除旁聊（沉淀记忆已保留）", "Side chat deleted (saved memory kept)"))

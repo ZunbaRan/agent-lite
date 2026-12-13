@@ -447,7 +447,55 @@ func (s *Shell) explorePlaybooks() []explorePlaybook {
 }
 
 func (s *Shell) openExploreApp(appID string) {
+	inConsole := s.IsConsoleVisible()
+	ret := s.console.view
 	s.hideExplore()
+	if inConsole {
+		switch appID {
+		case "today":
+			s.consoleSwitchView(cViewOverview)
+			return
+		case "todo", "inbox":
+			s.consoleSwitchView(cViewInbox)
+			return
+		case "calendar":
+			s.consoleSwitchView(cViewCalendar)
+			return
+		case "a2a":
+			s.NavigateToConsoleSetting("team", "a2a-name", ret)
+			return
+		case "ideas":
+			s.consoleSwitchView(cViewIdeas)
+			return
+		case "bg-tasks":
+			s.consoleSwitchView(cViewTasks)
+			return
+		case "workspace":
+			s.consoleSwitchView(cViewProjects)
+			return
+		case "artifacts":
+			s.consoleSwitchView(cViewResources)
+			return
+		case "connectors":
+			s.NavigateToConsoleSetting("connectors", "conn-feishu", ret)
+			return
+		case "rules":
+			s.NavigateToConsoleSetting("rules", "rules-optional", ret)
+			return
+		case "permissions":
+			s.NavigateToConsoleSetting("privacy", "perm-screen", ret)
+			return
+		case "settings":
+			s.consoleSwitchView(cViewSettings)
+			return
+		case "mcp-manager":
+			s.NavigateToConsoleSetting("connectors", "mcp-list", ret)
+			return
+		case "skills-manager":
+			s.consoleSwitchView(cViewSkills)
+			return
+		}
+	}
 	if appID == "workspace" {
 		s.openFragment("builtin:workspace", nil, "explore")
 		return
@@ -460,7 +508,13 @@ func (s *Shell) runExploreInChat(prompt string) {
 	if p == "" {
 		return
 	}
+	inConsole := s.IsConsoleVisible()
 	s.hideExplore()
+	if inConsole {
+		s.consoleSwitchView(cViewChat)
+		s.consoleSendIM(p)
+		return
+	}
 	s.showPanel("explore")
 	s.send(p, "explore")
 }
@@ -590,9 +644,14 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 					seed:     theme.SeedIris,
 					icon:     lucide.MessageSquare(),
 					run: func() {
+						inConsole := s.IsConsoleVisible()
 						s.hideExplore()
 						s.switchSession(h.SessionID)
-						s.showPanel("explore")
+						if inConsole {
+							s.consoleSwitchView(cViewChat)
+						} else {
+							s.showPanel("explore")
+						}
 					},
 				})
 			}
@@ -652,7 +711,12 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 					seed:     theme.SeedTerracotta,
 					icon:     lucide.CircleCheck(),
 					run: func() {
+						inConsole := s.IsConsoleVisible()
 						s.hideExplore()
+						if inConsole {
+							s.consoleSwitchView(cViewInbox)
+							return
+						}
 						if f := s.openFragment("todo:list", nil, "explore"); f != nil {
 							s.openSidecar(f, "todo", td.ID)
 						}
@@ -681,7 +745,12 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 					seed:     theme.SeedIris,
 					icon:     lucide.Calendar(),
 					run: func() {
+						inConsole := s.IsConsoleVisible()
 						s.hideExplore()
+						if inConsole {
+							s.consoleSwitchView(cViewCalendar)
+							return
+						}
 						if f := s.openFragment("calendar:view", nil, "explore"); f != nil {
 							s.openSidecar(f, "calendar_event", ev.ID)
 						}
@@ -772,7 +841,14 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 					seed:     theme.SeedIris,
 					icon:     lucide.Folder(),
 					run: func() {
+						inConsole := s.IsConsoleVisible()
 						s.hideExplore()
+						if inConsole {
+							s.console.activeProjectID = p.ID
+							s.console.projectDetailTab = "business"
+							s.consoleSwitchView(cViewProjectDetail)
+							return
+						}
 						s.openFragment("builtin:workspace", nil, "explore")
 					},
 				})
@@ -810,7 +886,13 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 					seed:     theme.SeedMoss,
 					icon:     lucide.Layers(),
 					run: func() {
+						inConsole := s.IsConsoleVisible()
 						s.hideExplore()
+						if inConsole {
+							viewsExt(s).resPreviewKey = "card:" + ca.ID
+							s.consoleSwitchView(cViewResources)
+							return
+						}
 						s.ReopenArtifactCard(ca.Card)
 					},
 				})
@@ -873,7 +955,13 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 				seed:     theme.SeedTerracotta,
 				icon:     lucide.Inbox(),
 				run: func() {
+					inConsole := s.IsConsoleVisible()
 					s.hideExplore()
+					if inConsole {
+						viewsExt(s).inboxExpandedID = it.ID
+						s.consoleSwitchView(cViewInbox)
+						return
+					}
 					if f := s.openFragment("builtin:inbox", nil, "explore"); f != nil {
 						s.openSidecar(f, "inbox_item", it.ID)
 					}
@@ -986,103 +1074,119 @@ func (s *Shell) exploreView() {
 	ui.Shortcut(ui.Cmd, ui.KeyK, func() { s.hideExplore() })
 
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
-		ui.Dynamic(func() {
-			_ = s.revSig().Get()
-			_ = s.themeSig().Get()
-			q := qSig.Get()
-			trimmed := strings.TrimSpace(q)
-			slate := theme.Seed(theme.SeedSlate)
-			items := s.collectExploreResults(trimmed, s.explore.tab)
+		slate := theme.Seed(theme.SeedSlate)
+		pad := float32(0)
+		if s.panel != nil {
+			pad = explorePad
+		}
 
-			pad := float32(0)
-			if s.panel != nil {
-				pad = explorePad
-			}
+		ui.Box().Key("exp-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
+			cardBox := ui.Column().Key("exp-card").Style(
+				style.Width(style.Fill), style.Height(style.Fill),
+				style.Radius(28), style.Background(theme.SurfaceLow), style.Overflow(style.Clip),
+				style.Shadow(theme.Elev3),
+			)
+			s.enter(cardBox, fmt.Sprintf("exp:%d", s.explore.run), style.Transform{Y: -12, Scale: 0.97}, style.Transform{}, curve(curveSpring, 340))
 
-			ui.Box().Key("exp-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pad)).Children(func() {
-				cardBox := ui.Column().Key("exp-card").Style(
-					style.Width(style.Fill), style.Height(style.Fill),
-					style.Radius(28), style.Background(theme.SurfaceLow), style.Overflow(style.Clip),
-					style.Shadow(theme.Elev3),
-				)
-				s.enter(cardBox, fmt.Sprintf("exp:%d", s.explore.run), style.Transform{Y: -12, Scale: 0.97}, style.Transform{}, curve(curveSpring, 340))
-
-				cardBox.Children(func() {
-					// 1. Spotlight Search Input Header
-					ui.Row().Key("exp-hdr").Style(style.Padding(14, 16, 10, 18), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).DragWindow().Children(func() {
-						ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(theme.SecContainer), style.NoShrink(true)).Children(func() {
-							ui.Icon(lucide.Search()).Style(style.FontSize(14), style.TextColor(slate.Primary), style.Margin(style.AutoMargin))
-						})
-						in := ui.TextInput(qSig).
-							Placeholder(s.tr("搜索设置、工具、应用、历史聊天、项目或本机文件，回车问助理…", "Search settings, tools, apps, chats, projects, files, or press Enter to ask…")).
-							OnChange(func() {
-								s.setExploreQuery(qSig.Peek())
-							}).
-							OnTextKey(func(k ui.TextKey) bool {
-								switch {
-								case k.Key == ui.KeyDown && k.Mods == 0:
-									if len(items) > 0 {
-										s.explore.sel = (s.explore.sel + 1) % len(items)
-										s.invalidate()
-									}
-									return true
-								case k.Key == ui.KeyUp && k.Mods == 0:
-									if len(items) > 0 {
-										s.explore.sel = (s.explore.sel - 1 + len(items)) % len(items)
-										s.invalidate()
-									}
-									return true
-								case k.Key == ui.KeyEscape && k.Mods == 0:
-									s.hideExplore()
-									return true
-								case k.Key == ui.KeyTab && k.Mods == 0:
-									order := []int{0, 7, 1, 2, 3, 4, 5, 6}
-									curIdx := slices.Index(order, s.explore.tab)
-									if curIdx < 0 {
-										curIdx = 0
-									}
-									s.explore.tab = order[(curIdx+1)%len(order)]
-									s.explore.sel = 0
+			cardBox.Children(func() {
+				// 1. Spotlight Search Input Header — kept OUTSIDE ui.Dynamic so TextInput
+				// keeps a stable element & focus/IME state across every keystroke.
+				ui.Row().Key("exp-hdr").Style(style.Padding(14, 16, 10, 18), style.Gap(10), style.Align(style.Center), style.NoShrink(true)).DragWindow().Children(func() {
+					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(theme.SecContainer), style.NoShrink(true)).Children(func() {
+						ui.Icon(lucide.Search()).Style(style.FontSize(14), style.TextColor(slate.Primary), style.Margin(style.AutoMargin))
+					})
+					in := ui.TextInput(qSig).
+						Placeholder(s.tr("搜索设置、工具、应用、历史聊天、项目或本机文件，回车问助理…", "Search settings, tools, apps, chats, projects, files, or press Enter to ask…")).
+						OnChange(func() {
+							s.setExploreQuery(qSig.Peek())
+						}).
+						OnTextKey(func(k ui.TextKey) bool {
+							curQ := strings.TrimSpace(k.Text())
+							var items []exploreActionItem
+							if curQ != "" {
+								items = s.collectExploreResults(curQ, s.explore.tab)
+							} else if s.explore.tab != 0 && s.explore.tab != 1 {
+								items = s.collectExploreCategoryBrowse(s.explore.tab)
+							}
+							switch {
+							case k.Key == ui.KeyDown && k.Mods == 0:
+								if len(items) > 0 {
+									s.explore.sel = (s.explore.sel + 1) % len(items)
 									s.invalidate()
-									return true
-								case k.Key == ui.KeyEnter && k.Mods == 0:
-									curQ := strings.TrimSpace(k.Text())
-									if curQ == "" {
-										return true
-									}
-									if s.explore.sel >= 0 && s.explore.sel < len(items) && (s.explore.tab != 0 || items[s.explore.sel].category == "setting") {
+								}
+								return true
+							case k.Key == ui.KeyUp && k.Mods == 0:
+								if len(items) > 0 {
+									s.explore.sel = (s.explore.sel - 1 + len(items)) % len(items)
+									s.invalidate()
+								}
+								return true
+							case k.Key == ui.KeyEscape && k.Mods == 0:
+								s.hideExplore()
+								return true
+							case k.Key == ui.KeyTab && k.Mods == 0:
+								order := []int{0, 7, 1, 2, 3, 4, 5, 6}
+								curIdx := slices.Index(order, s.explore.tab)
+								if curIdx < 0 {
+									curIdx = 0
+								}
+								s.explore.tab = order[(curIdx+1)%len(order)]
+								s.explore.sel = 0
+								s.invalidate()
+								return true
+							case k.Key == ui.KeyEnter && k.Mods == 0:
+								if curQ == "" {
+									if s.explore.sel >= 0 && s.explore.sel < len(items) {
 										items[s.explore.sel].run()
-										return true
 									}
-									if s.explore.aiAnswer != "" && s.explore.aiQuery == curQ {
-										s.runExploreInChat(curQ)
-										return true
-									}
-									s.triggerExploreAIAnswer(curQ, items)
 									return true
 								}
-								return false
-							})
-						in.Style(style.Grow(1), style.MinWidth(0), style.FontSize(15.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Background(style.Transparent), style.BorderWidth(0))
-						if s.explore.focus {
-							in.AutoFocus()
-							s.explore.focus = false
+								if s.explore.sel >= 0 && s.explore.sel < len(items) && (s.explore.tab != 0 || items[s.explore.sel].category == "setting") {
+									items[s.explore.sel].run()
+									return true
+								}
+								if s.explore.aiAnswer != "" && s.explore.aiQuery == curQ {
+									s.runExploreInChat(curQ)
+									return true
+								}
+								s.triggerExploreAIAnswer(curQ, items)
+								return true
+							}
+							return false
+						})
+					in.Key("exp-search-input").Style(style.Grow(1), style.MinWidth(0), style.FontSize(15.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Background(style.Transparent), style.BorderWidth(0))
+					if s.explore.focus {
+						in.AutoFocus()
+						s.explore.focus = false
+					}
+					ui.Dynamic(func() {
+						_ = s.themeSig().Get()
+						trimmed := strings.TrimSpace(qSig.Get())
+						if trimmed == "" {
+							return
 						}
-						if trimmed != "" {
-							mini("exp-clear", s.tr("清除", "Clear")).OnClick(func() {
-								s.setExploreQuery("")
-							})
-							ui.Box().Key("exp-ask-pill").Style(
-								style.Padding(5, 11), style.Radius(999), style.Background(slate.Primary),
-								style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(s.tr("问助理", "Ask Agent")).Children(func() {
-								ui.Text(s.tr("↵ 问助理", "↵ Ask")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(slate.OnPrimary), style.NoWrap(true))
-							}).OnClick(func() {
-								s.triggerExploreAIAnswer(trimmed, items)
-							})
-						}
-						iconBtn("exp-close", s.tr("关闭探索", "Close Explore"), iconClose, iconStyle{size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(s.hideExplore)
+						mini("exp-clear", s.tr("清除", "Clear")).OnClick(func() {
+							s.setExploreQuery("")
+						})
+						ui.Box().Key("exp-ask-pill").Style(
+							style.Padding(5, 11), style.Radius(999), style.Background(slate.Primary),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(s.tr("问助理", "Ask Agent")).Children(func() {
+							ui.Text(s.tr("↵ 问助理", "↵ Ask")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(slate.OnPrimary), style.NoWrap(true))
+						}).OnClick(func() {
+							items := s.collectExploreResults(trimmed, s.explore.tab)
+							s.triggerExploreAIAnswer(trimmed, items)
+						})
 					})
+					iconBtn("exp-close", s.tr("关闭探索", "Close Explore"), iconClose, iconStyle{size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(s.hideExplore)
+				})
+
+				// Reactive Tabs + Scrollable Body
+				ui.Dynamic(func() {
+					_ = s.revSig().Get()
+					_ = s.themeSig().Get()
+					q := qSig.Get()
+					trimmed := strings.TrimSpace(q)
 
 					// 2. Scope Filter Pills Row (Quiet M3E tonal chips; Settings sits right next to All)
 					tabs := []struct {
@@ -1121,26 +1225,377 @@ func (s *Shell) exploreView() {
 					})
 					ui.Box().Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
-					// 3. Scrollable Main Body: Empty Explore Desktop OR Global Search + Agent Lite Q&A
+					// 3. Scrollable Main Body: Empty Explore Desktop / Category Browse OR Global Search + Agent Lite Q&A
 					ui.ScrollView().Key("exp-body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 						ui.Column().Style(style.Padding(14, 18, 18, 18), style.Gap(14)).Children(func() {
 							if trimmed == "" {
-								s.exploreEmptyBody()
+								if s.explore.tab == 0 || s.explore.tab == 1 {
+									s.exploreEmptyBody()
+								} else {
+									s.exploreEmptyCategoryBody(s.explore.tab)
+								}
 							} else {
+								items := s.collectExploreResults(trimmed, s.explore.tab)
 								s.exploreResultsBody(trimmed, items)
 							}
 						})
 					})
+				})
 
-					// 4. Bottom Keyboard Hint Footer
-					ui.Box().Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
-					ui.Row().Key("exp-foot").Style(style.Padding(8, 18), style.Background(theme.Surface), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						ui.Text(s.tr("探索 · 固定常用应用到悬浮球，或直接搜索全局历史与本机文件", "Explore · Pin favorite apps to the orb, or search history & local files")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
-						ui.Text("↑↓ · ↵ · Tab · Esc").Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoWrap(true))
-					})
+				// 4. Bottom Keyboard Hint Footer
+				ui.Box().Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+				ui.Row().Key("exp-foot").Style(style.Padding(8, 18), style.Background(theme.Surface), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Text(s.tr("探索 · 固定常用应用到悬浮球，或直接搜索全局历史与本机文件", "Explore · Pin favorite apps to the orb, or search history & local files")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
+					ui.Text("↑↓ · ↵ · Tab · Esc").Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoWrap(true))
 				})
 			})
 		})
+	})
+}
+
+// collectExploreCategoryBrowse populates items for a specific non-App category
+// tab when the search box is empty, so clicking "设置 / 聊天记录 / 笔记/待办 /
+// 项目/知识 / 本机文件 / 收件箱" shows ONLY that category instead of the 4 App grids.
+func (s *Shell) collectExploreCategoryBrowse(tab int) []exploreActionItem {
+	var out []exploreActionItem
+	switch tab {
+	case 7: // Settings
+		for _, sh := range s.consoleSettingCatalog() {
+			sh := sh
+			out = append(out, exploreActionItem{
+				key:      "setting:" + sh.ID,
+				category: "setting",
+				title:    sh.Title,
+				sub:      s.tr("设置 › ", "Settings › ") + sh.TabLabel + " · " + sh.Subtitle,
+				badge:    sh.TabLabel,
+				seed:     theme.SeedSlate,
+				icon:     iconGear,
+				getBool:  sh.GetBool,
+				setBool:  sh.SetBool,
+				run: func() {
+					ret := s.console.view
+					s.hideExplore()
+					s.NavigateToConsoleSetting(sh.Tab, sh.ID, ret)
+				},
+			})
+		}
+	case 2: // Chat History / Sessions
+		recs := slices.Clone(s.sess.records)
+		slices.SortFunc(recs, func(a, b SessionRecord) int {
+			if a.UpdatedAt.After(b.UpdatedAt) {
+				return -1
+			}
+			if b.UpdatedAt.After(a.UpdatedAt) {
+				return 1
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		for i, r := range recs {
+			if i >= 15 {
+				break
+			}
+			r := r
+			title := strings.TrimSpace(r.Title)
+			if title == "" {
+				if r.ID == mainSessionID {
+					title = s.tr("主对话", "Main Chat")
+				} else {
+					title = r.ID
+				}
+			}
+			sub := strings.TrimSpace(r.Preview)
+			if sub == "" && !r.UpdatedAt.IsZero() {
+				sub = r.UpdatedAt.Format("01-02 15:04")
+			}
+			badge := s.tr("对话", "Chat")
+			if r.Kind == "workbench" {
+				badge = s.tr("工作台", "Workbench")
+			}
+			out = append(out, exploreActionItem{
+				key:      "sess:" + r.ID,
+				category: "chat",
+				title:    title,
+				sub:      sub,
+				badge:    badge,
+				seed:     theme.SeedIris,
+				icon:     lucide.MessageSquare(),
+				run: func() {
+					inConsole := s.IsConsoleVisible()
+					s.hideExplore()
+					s.switchSession(r.ID)
+					if inConsole {
+						s.consoleSwitchView(cViewChat)
+					} else {
+						s.showPanel("explore")
+					}
+				},
+			})
+		}
+	case 3: // Personal Data (Notes, Todos, Calendar, Reminders)
+		if s.data != nil {
+			if s.data.Todos != nil {
+				for i, td := range s.data.Todos.List(apps.FilterOpen) {
+					if i >= 6 {
+						break
+					}
+					td := td
+					out = append(out, exploreActionItem{
+						key:      "todo:" + td.ID,
+						category: "personal",
+						title:    td.Title,
+						sub:      s.tr("未完成待办", "Open todo"),
+						badge:    s.tr("待办", "Todo"),
+						seed:     theme.SeedTerracotta,
+						icon:     lucide.CircleCheck(),
+						run: func() {
+							inConsole := s.IsConsoleVisible()
+							s.hideExplore()
+							if inConsole {
+								s.consoleSwitchView(cViewInbox)
+								return
+							}
+							if f := s.openFragment("todo:list", nil, "explore"); f != nil {
+								s.openSidecar(f, "todo", td.ID)
+							}
+						},
+					})
+				}
+			}
+			if s.data.Notes != nil {
+				for _, n := range s.data.Notes.Recent("", 6) {
+					n := n
+					out = append(out, exploreActionItem{
+						key:      "note:" + n.ID,
+						category: "personal",
+						title:    n.Title(),
+						sub:      oneLine(n.Text, 100),
+						badge:    s.tr("笔记", "Note"),
+						seed:     theme.SeedMoss,
+						icon:     lucide.FileText(),
+						run: func() {
+							s.hideExplore()
+							if f := s.openFragment("note:list", nil, "explore"); f != nil {
+								s.openSidecar(f, "note", n.ID)
+							}
+						},
+					})
+				}
+			}
+			if s.data.Calendar != nil {
+				for i, ev := range s.data.Calendar.Upcoming(14) {
+					if i >= 5 {
+						break
+					}
+					ev := ev
+					out = append(out, exploreActionItem{
+						key:      "cal:" + ev.ID,
+						category: "personal",
+						title:    ev.Title,
+						sub:      ev.StartAt.Format("01-02 15:04") + " → " + ev.EndAt.Format("15:04"),
+						badge:    s.tr("日程", "Calendar"),
+						seed:     theme.SeedIris,
+						icon:     lucide.Calendar(),
+						run: func() {
+							inConsole := s.IsConsoleVisible()
+							s.hideExplore()
+							if inConsole {
+								s.consoleSwitchView(cViewCalendar)
+								return
+							}
+							if f := s.openFragment("calendar:view", nil, "explore"); f != nil {
+								s.openSidecar(f, "calendar_event", ev.ID)
+							}
+						},
+					})
+				}
+			}
+		}
+	case 4: // Projects & Artifacts
+		if s.mem != nil {
+			for i, p := range s.mem.ListProjects(false) {
+				if i >= 10 {
+					break
+				}
+				p := p
+				out = append(out, exploreActionItem{
+					key:      "proj:" + p.ID,
+					category: "project",
+					title:    "#" + p.Title,
+					sub:      oneLine(p.Description, 90),
+					badge:    s.tr("项目", "Project"),
+					seed:     theme.SeedIris,
+					icon:     lucide.Folder(),
+					run: func() {
+						inConsole := s.IsConsoleVisible()
+						s.hideExplore()
+						if inConsole {
+							s.console.activeProjectID = p.ID
+							s.console.projectDetailTab = "business"
+							s.consoleSwitchView(cViewProjectDetail)
+							return
+						}
+						s.openFragment("builtin:workspace", nil, "explore")
+					},
+				})
+			}
+		}
+		if s.data != nil && s.data.Artifacts != nil {
+			for i, ca := range s.data.Artifacts.ListCards("", "") {
+				if i >= 6 {
+					break
+				}
+				ca := ca
+				out = append(out, exploreActionItem{
+					key:      "art:" + ca.ID,
+					category: "project",
+					title:    ca.Title,
+					sub:      s.tr("已沉淀交互卡片 · ", "Saved card · ") + ca.UpdatedAt.Format("01-02 15:04"),
+					badge:    s.tr("成果", "Artifact"),
+					seed:     theme.SeedMoss,
+					icon:     lucide.Layers(),
+					run: func() {
+						inConsole := s.IsConsoleVisible()
+						s.hideExplore()
+						if inConsole {
+							viewsExt(s).resPreviewKey = "card:" + ca.ID
+							s.consoleSwitchView(cViewResources)
+							return
+						}
+						s.ReopenArtifactCard(ca.Card)
+					},
+				})
+			}
+		}
+	case 5: // Local / Workspace Files
+		for _, rel := range s.consoleSampleWorkspaceFiles(12) {
+			rel := rel
+			abs := ""
+			if s.mem != nil {
+				abs = filepath.Join(s.mem.Root(), filepath.FromSlash(rel))
+			}
+			out = append(out, exploreActionItem{
+				key:      "wsfile:" + rel,
+				category: "file",
+				title:    filepath.Base(rel),
+				sub:      rel,
+				badge:    s.tr("工作区文件", "Workspace"),
+				seed:     theme.SeedSlate,
+				icon:     lucide.FileText(),
+				filePath: abs,
+				run: func() {
+					inConsole := s.IsConsoleVisible()
+					s.hideExplore()
+					if inConsole {
+						s.console.selectedFilePath = abs
+						if abs != "" {
+							raw, _ := os.ReadFile(abs)
+							s.console.filePreviewBody = truncateRunes(string(raw), 1600, "\n…")
+						}
+						s.consoleSwitchView(cViewFiles)
+						return
+					}
+					if runtime.GOOS == "darwin" && abs != "" {
+						_ = exec.Command("open", "-R", abs).Start()
+					}
+				},
+			})
+		}
+	case 6: // Inbox
+		if s.data != nil && s.data.Inbox != nil {
+			for i, it := range s.data.Inbox.List("", "") {
+				if i >= 12 {
+					break
+				}
+				it := it
+				out = append(out, exploreActionItem{
+					key:      "ibx:" + it.ID,
+					category: "inbox",
+					title:    it.Title,
+					sub:      oneLine(it.Body, 100),
+					badge:    s.tr("收件箱", "Inbox"),
+					seed:     theme.SeedTerracotta,
+					icon:     lucide.Inbox(),
+					run: func() {
+						inConsole := s.IsConsoleVisible()
+						s.hideExplore()
+						if inConsole {
+							viewsExt(s).inboxExpandedID = it.ID
+							s.consoleSwitchView(cViewInbox)
+							return
+						}
+						if f := s.openFragment("builtin:inbox", nil, "explore"); f != nil {
+							s.openSidecar(f, "inbox_item", it.ID)
+						}
+					},
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (s *Shell) exploreEmptyCategoryBody(tab int) {
+	items := s.collectExploreCategoryBrowse(tab)
+	titles := map[int]string{
+		7: s.tr("全部设置与能力", "All Settings & Capabilities"),
+		2: s.tr("最近对话与工作台会话", "Recent Chats & Workbenches"),
+		3: s.tr("笔记 · 待办 · 日程", "Notes, Todos & Calendar"),
+		4: s.tr("项目与成果库", "Projects & Artifacts"),
+		5: s.tr("工作区文件（输入文件名可搜全盘 Spotlight）", "Workspace Files (type a name to search Mac)"),
+		6: s.tr("收件箱", "Inbox"),
+	}
+	title := titles[tab]
+	if len(items) == 0 {
+		emptyHint := s.tr("当前分类暂无内容，可直接输入关键词搜索。", "No items in this category yet. Type keywords to search.")
+		if tab == 5 {
+			emptyHint = s.tr("输入 2 个以上字符即可通过本机 Spotlight 检索 Mac 文件。", "Type 2+ characters to search local Mac files via Spotlight.")
+		}
+		ui.Column().Key(fmt.Sprintf("exp-cat-empty-%d", tab)).Style(
+			style.Padding(22, 16), style.Radius(16), style.Gap(6), style.Align(style.Center),
+			style.Background(theme.SurfaceLowest),
+		).Children(func() {
+			ui.Text(title).Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(emptyHint).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+		})
+		return
+	}
+	ui.Column().Key(fmt.Sprintf("exp-cat-%d", tab)).Style(style.Gap(6)).Children(func() {
+		ui.Text(fmt.Sprintf("%s (%d)", title, len(items))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+		for idx, it := range items {
+			it := it
+			selected := idx == s.explore.sel
+			sp := theme.Seed(it.seed)
+			bg := theme.SurfaceLowest
+			if selected {
+				bg = theme.SecContainer
+			}
+			ui.Row().Key("exp-cat-it-"+it.key).Style(
+				style.Padding(9, 12), style.Radius(14), style.Gap(10), style.Align(style.Center),
+				style.Background(bg),
+				style.Hover(style.Background(theme.SurfaceHigh)),
+				style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(it.title).Children(func() {
+				kit.CloverIcon("exp-cat-ico-"+it.key, sp, it.icon, 26)
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(it.title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						statusPill(it.badge, theme.SurfaceContainer, theme.Ink2)
+					})
+					if it.sub != "" {
+						ui.Text(it.sub).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))
+					}
+				})
+				if it.category == "setting" {
+					if it.getBool != nil && it.setBool != nil {
+						cur := it.getBool()
+						s.consoleToggleSwitch("exp-csw-"+it.key, it.title, cur, func() {
+							it.setBool(!cur)
+						})
+					}
+					mini("exp-cloc-"+it.key, s.tr("定位 →", "Locate →")).OnClick(it.run)
+				}
+			}).OnClick(it.run)
+		}
 	})
 }
 

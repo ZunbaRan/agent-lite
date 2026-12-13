@@ -345,7 +345,7 @@ func (f *fragment) glyph() string {
 		return "!"
 	case "timer:list":
 		return "◷"
-	case "clip:list", "snippet:list":
+	case "clip:history", "snippet:list":
 		return "⌘"
 	case "builtin:apps":
 		return "▦"

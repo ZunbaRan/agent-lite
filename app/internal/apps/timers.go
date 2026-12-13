@@ -169,8 +169,11 @@ func (t *Timers) Pause(id string, paused bool) (Timer, bool) {
 	})
 }
 
-// Extend adds time to a timer.
+// Extend adds positive duration to a timer.
 func (t *Timers) Extend(id string, d time.Duration) (Timer, bool) {
+	if d <= 0 {
+		return Timer{}, false
+	}
 	return t.edit(id, func(x *Timer, now time.Time) {
 		x.Length += d
 		if x.Paused {
@@ -214,6 +217,7 @@ func (t *Timers) Due() []Timer {
 	t.mu.Lock()
 	var out []Timer
 	var kept []Timer
+	pruned := false
 	for _, x := range t.items {
 		if !x.Done && !x.Paused && !x.End.After(now) {
 			x.Done = true
@@ -222,16 +226,17 @@ func (t *Timers) Due() []Timer {
 			out = append(out, x)
 		}
 		if x.Done && x.Finished != nil && now.Sub(*x.Finished) > 24*time.Hour {
+			pruned = true
 			continue
 		}
 		kept = append(kept, x)
 	}
 	t.items = kept
-	if len(out) > 0 {
+	if len(out) > 0 || pruned {
 		_ = t.saveLocked()
 	}
 	t.mu.Unlock()
-	if len(out) > 0 {
+	if len(out) > 0 || pruned {
 		t.d.changed("timer")
 	}
 	return out

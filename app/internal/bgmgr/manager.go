@@ -122,6 +122,7 @@ func Open(dir string, cfg WatchdogConfig) (*Store, error) {
 	if b, err := os.ReadFile(s.path); err == nil {
 		var disk diskState
 		if json.Unmarshal(b, &disk) == nil {
+			migrated := false
 			for i := range disk.Checkpoints {
 				cp := disk.Checkpoints[i]
 				// If the process restarted while a task was "running" without
@@ -132,8 +133,13 @@ func Open(dir string, cfg WatchdogConfig) (*Store, error) {
 					if cp.PendingQuestion == "" {
 						cp.PendingQuestion = "App restarted while this background task was in progress. Resume from saved draft?"
 					}
+					cp.UpdatedAt = s.now()
+					migrated = true
 				}
 				s.items[cp.TaskID] = &cp
+			}
+			if migrated {
+				_ = s.saveLocked()
 			}
 		}
 	}
@@ -233,7 +239,7 @@ func (s *Store) RecordProgressWithSig(taskID, activeTool, stepSig string, toolCa
 	cp.LastTool = activeTool
 	if isError {
 		cp.ConsecutiveErrors++
-	} else if newCall {
+	} else {
 		cp.ConsecutiveErrors = 0
 	}
 	cp.UpdatedAt = now
@@ -276,6 +282,8 @@ func (s *Store) Resume(taskID, humanDecision string) (Checkpoint, string, error)
 	cp.Status = StatusRunning
 	cp.HumanResponse = strings.TrimSpace(humanDecision)
 	cp.ConsecutiveErrors = 0
+	cp.RepeatedSteps = 0
+	cp.LastStepSig = ""
 	cp.LastProgressAt = s.now()
 	cp.UpdatedAt = s.now()
 	if err := s.saveLocked(); err != nil {

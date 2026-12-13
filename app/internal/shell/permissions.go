@@ -637,6 +637,7 @@ func (f *fragment) singleSettingView() {
 					sk := theme.Skins[v]
 					s.settings.update(func(x *Settings) { x.Theme = sk })
 					theme.SetSkin(sk)
+					s.themeSig().Set(theme.Pieces())
 					s.invalidate()
 				}, s.tr("暖纸", "Paper"), s.tr("深墨", "Dark"), s.tr("毛玻璃", "Glass"))
 			})

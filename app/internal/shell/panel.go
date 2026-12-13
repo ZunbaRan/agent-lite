@@ -452,9 +452,15 @@ func (s *Shell) panelResizeGrip() {
 	})
 }
 
-// modelShort is the model's name in the header ("V4 Flash").
+// modelShort is the active session's model name in the header ("V4 Flash").
 func (s *Shell) modelShort() string {
-	if strings.Contains(s.settings.get().Model, "pro") {
+	model := ""
+	if rec := s.activeSession(); rec != nil && strings.TrimSpace(rec.Model) != "" {
+		model = rec.Model
+	} else if s.settings != nil {
+		model = s.settings.get().Model
+	}
+	if strings.Contains(strings.ToLower(model), "pro") {
 		return "V4 Pro"
 	}
 	return "V4 Flash"
@@ -480,7 +486,11 @@ func (s *Shell) statusText() (string, bool) {
 }
 
 func (s *Shell) sessionUsage() agent.SessionUsage {
-	if sp, ok := s.backend.(agent.StatsProvider); ok {
+	b := s.backendForSession(s.sess.activeID)
+	if b == nil {
+		b = s.backend
+	}
+	if sp, ok := b.(agent.StatsProvider); ok {
 		return sp.SessionStats()
 	}
 	return agent.SessionUsage{}
@@ -495,6 +505,56 @@ func fmtShortTokens(n int) string {
 	default:
 		return fmt.Sprintf("%d", n)
 	}
+}
+
+func fmtWindowShort(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n >= 1_000_000 && n%1_000_000 == 0 {
+		return fmt.Sprintf("%dM", n/1_000_000)
+	}
+	if n >= 1_000 && n%1_000 == 0 {
+		return fmt.Sprintf("%dk", n/1_000)
+	}
+	return fmtShortTokens(n)
+}
+
+// formatContextMeter formats the unified Context Occupancy pill and tooltip
+// shared across Panel and Workbench so the header percentage ALWAYS represents
+// Context Occupancy against the 96k compaction budget, while exposing KV Cache
+// Hit % and the active model's ContextWindow cleanly in the tooltip.
+func (s *Shell) formatContextMeter(ctxToks int, cachePct int, hasCache bool, u agent.SessionUsage, withPrefix bool) (lbl, tip string, ctxPct int, warn bool) {
+	ctxPct = min(100, (ctxToks*100)/max(1, sweetSpotCompactTokens))
+	warn = ctxToks >= sweetSpotCompactTokens*85/100
+	if withPrefix {
+		lbl = fmt.Sprintf("%s %d%% · %s/96k", s.tr("上下文", "Ctx"), ctxPct, fmtShortTokens(ctxToks))
+	} else {
+		lbl = fmt.Sprintf("%d%% · %s/96k", ctxPct, fmtShortTokens(ctxToks))
+	}
+	tip = fmt.Sprintf(
+		s.tr("上下文占用：%s / 96k 压缩预算 (%d%%)", "Context occupancy: %s / 96k compaction budget (%d%%)"),
+		fmtShortTokens(ctxToks), ctxPct,
+	)
+	if u.ContextWindow > 0 {
+		tip += fmt.Sprintf(s.tr(" · 模型窗口 %s", " · Model window %s"), fmtWindowShort(u.ContextWindow))
+	}
+	if hasCache {
+		cumPct, _ := u.CacheHitRate()
+		coldTag := ""
+		if u.LastColdStart {
+			coldTag = s.tr(" (冷启动/TTL重热)", " (cold start / TTL re-warm)")
+		}
+		tip += fmt.Sprintf(
+			s.tr(" · KV 缓存命中 %d%%%s（累计 %d%% · 输入 %s · 输出 %s）",
+				" · KV cache hit %d%%%s (avg %d%% · In %s · Out %s)"),
+			cachePct, coldTag, cumPct, fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output),
+		)
+	}
+	if ctxPct > 25 {
+		tip += s.tr(" · 点击立即压缩上下文", " · Click to compact context")
+	}
+	return lbl, tip, ctxPct, warn
 }
 
 func (s *Shell) header() {
@@ -524,37 +584,31 @@ func (s *Shell) header() {
 							stCol = theme.TomatoD
 						}
 						ui.Text(st).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stCol), style.LineHeight(1), style.NoWrap(true))
-						if !(devMode && u.Input+u.CacheRead > 0) {
+						cachePct, hasCache := u.LastCacheHitRate()
+						showCtxPill := u.ContextTokens > 0 || (devMode && hasCache)
+						if !showCtxPill {
 							ui.Text("· "+s.modelShort()).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.LineHeight(1), style.SingleLine(true))
 						}
-						if devMode {
-							if pct, ok := u.LastCacheHitRate(); ok {
-								bg, fg := theme.SurfaceContainer, theme.Ink2
-								if u.ContextTokens >= sweetSpotCompactTokens*85/100 {
-									bg, fg = theme.WaitBg, theme.WaitFg
-								} else if pct >= 50 {
-									bg, fg = theme.OkBg, theme.OkFg
-								}
-								lbl := fmt.Sprintf("Cache %d%%", pct)
-								if u.ContextTokens > 0 {
-									lbl = fmt.Sprintf("%d%% · %s/96k", pct, fmtShortTokens(u.ContextTokens))
-								}
-								cumPct, _ := u.CacheHitRate()
-								coldTag := ""
-								if u.LastColdStart {
-									coldTag = s.tr(" (冷启动/TTL重热)", " (cold start / TTL re-warm)")
-								}
-								tip := fmt.Sprintf(
-									s.tr("本轮缓存命中: %d%%%s · 会话累计: %d%% (%s cached / %s input · %s out · 上下文 %s / 96k)",
-										"Last turn cache hit: %d%%%s · Session avg: %d%% (%s cached / %s input · %s out · active ctx %s / 96k)"),
-									pct, coldTag, cumPct, fmtShortTokens(u.CacheRead), fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output), fmtShortTokens(u.ContextTokens),
-								)
-								ui.Box().Key("cache-hit").Style(style.Padding(1, 5), style.Radius(999), style.Background(bg), style.NoShrink(true), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
-									ui.Text(lbl).Style(style.FontSize(9.5), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
-								}).OnClick(func() {
-									s.openTrace(0)
-								})
+						if showCtxPill {
+							bg, fg := theme.SurfaceContainer, theme.Ink2
+							lbl, tip, ctxPct, ctxWarn := s.formatContextMeter(u.ContextTokens, cachePct, hasCache, u, true)
+							if u.ContextTokens == 0 && hasCache {
+								lbl = fmt.Sprintf("Cache %d%%", cachePct)
 							}
+							if ctxWarn {
+								bg, fg = theme.WaitBg, theme.WaitFg
+							} else if hasCache && cachePct >= 50 {
+								bg, fg = theme.OkBg, theme.OkFg
+							}
+							ui.Box().Key("cache-hit").Style(style.Padding(1, 5), style.Radius(999), style.Background(bg), style.NoShrink(true), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
+								ui.Text(lbl).Style(style.FontSize(9.5), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
+							}).OnClick(func() {
+								if ctxPct > 25 {
+									s.compactActiveSession("")
+								} else if devMode {
+									s.openTrace(0)
+								}
+							})
 						}
 					})
 				})
@@ -673,7 +727,13 @@ func (s *Shell) offlineBanner() {
 			ui.Text("The agent process stopped. Your todos and notes still work.").Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 		})
 		btnEl("Restart", btnPrimary, true).Key("offline-restart").OnClick(func() {
-			go s.backend.Restart()
+			b := s.backendForSession(s.sess.activeID)
+			if b == nil {
+				b = s.backend
+			}
+			if b != nil {
+				go b.Restart()
+			}
 		})
 	})
 }
@@ -1775,7 +1835,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						composing := s.ps.inputArea != nil && s.ps.inputArea.Composing()
 						if focused && !composing && !strings.Contains(draft, "\n") {
 							_, ghost, _, _, _ := s.panelSugState()
-							ghostOver(draft, ghost, 13, 6)
+							panelGhostOver(draft, ghost, 13.5, 6)
 						}
 					})
 					ta := ui.TextArea(inSig).Lines(1, 6).Placeholder(func() string {
@@ -1789,11 +1849,11 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						case s.chat.status == agent.Offline:
 							return s.tr("助理离线", "Agent offline")
 						case s.chat.attached != "":
-							return s.tr("要我怎么处理这段内容？（润色、翻译、建待办…）", "What should I do with it? (rewrite, translate, make todos…)")
+							return s.tr("要怎么处理这段内容？", "What should I do with it?")
 						case draft == "" && ghost != "" && focused:
 							return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 						default:
-							return s.tr("有什么想交给我的？/ 玩法 · ⌘K 探索", "Ask anything · / playbooks · ⌘K explore")
+							return s.tr("发消息 · / 玩法 · ⌘K", "Ask anything · / · ⌘K")
 						}
 					}).OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyTab && k.Mods == 0 {
@@ -1941,28 +2001,36 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						}
 						return s.tr("发送", "Send")
 					}).Children(func() {
-						ui.Dynamic(func() {
+						// Use ui.Show keyed on s.chat.running so 1s busySig ticks and draft edits
+						// NEVER re-mount or replay the Enter fade animation on the Stop/Send icon.
+						ui.Show(func() bool {
 							_ = s.revSig().Get()
 							_ = s.streamBusySig().Get()
-							_ = s.themeSig().Get()
-							draft := inSig.Get()
-							if s.chat.running {
-								ui.Icon(iconStop).Key("p-ico-stop").Style(
-									style.FontSize(12), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin),
+							return s.chat.running
+						}, func() {
+							stopIco := ui.Icon(iconStop).Key("p-ico-stop").Style(
+								style.FontSize(12), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin),
+							)
+							ts := s.streamTurnStart()
+							if s.panel != nil && (ts.IsZero() || time.Since(ts) < 220*time.Millisecond) {
+								stopIco.Style(
 									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
 									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
 								)
-								return
 							}
-							slate := theme.Seed(theme.SeedSlate)
-							fg := slate.OnPrimary
-							if strings.TrimSpace(draft) == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0 {
-								fg = theme.Ink.Alpha(0.38)
-							}
+						}, func() {
 							ui.Icon(iconSend).Key("p-ico-send").Style(
-								style.FontSize(16), style.TextColor(fg), style.Margin(style.AutoMargin),
-								style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
-								ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+								style.FontSize(16), style.Margin(style.AutoMargin),
+								style.Dynamic(func() style.Attr {
+									_ = s.themeSig().Get()
+									draft := inSig.Get()
+									slate := theme.Seed(theme.SeedSlate)
+									fg := slate.OnPrimary
+									if strings.TrimSpace(draft) == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0 {
+										fg = theme.Ink.Alpha(0.38)
+									}
+									return style.TextColor(fg)
+								}),
 							)
 						})
 					}).OnClick(func() {
@@ -1980,6 +2048,23 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 			})
 			s.consoleComposerSheen(24)
 		})
+	})
+}
+
+// panelGhostOver draws the inline ghost completion with a 6px right inset and
+// single-line ellipsis so long ghost text never collides with the Tab badge.
+func panelGhostOver(draft, ghost string, size float32, left float32) {
+	if ghost == "" {
+		return
+	}
+	ui.Row().Key("ghost").Style(
+		style.Position(style.Absolute), style.Top(8), style.Left(left), style.Right(6),
+		style.Align(style.Baseline), style.Overflow(style.ClipX),
+	).PassThrough(true).Children(func() {
+		if draft != "" {
+			ui.Text(draft).Style(style.FontSize(size), style.TextColor(style.Transparent), style.NoWrap(true), style.NoShrink(true))
+		}
+		ui.Text(ghost).Style(style.FontSize(size), style.TextColor(theme.Ink3), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 	})
 }
 

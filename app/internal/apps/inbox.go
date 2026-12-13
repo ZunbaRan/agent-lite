@@ -86,7 +86,9 @@ type Inbox struct {
 func openInbox(d *Data, dir *store.Dir) (*Inbox, error) {
 	ib := &Inbox{d: d, dir: dir}
 	if dir != nil {
-		_ = dir.Load("inbox.json", &ib.disk)
+		if err := loadJSONWithBackup(dir, "inbox.json", &ib.disk); err != nil {
+			ib.disk = inboxDisk{}
+		}
 	}
 	return ib, nil
 }
@@ -148,8 +150,27 @@ func (ib *Inbox) Add(in NewInboxItem) (InboxItem, error) {
 		UpdatedAt:   now,
 	}
 	ib.disk.Items = append([]InboxItem{item}, ib.disk.Items...)
-	if len(ib.disk.Items) > 200 {
-		ib.disk.Items = ib.disk.Items[:200]
+	for len(ib.disk.Items) > 200 {
+		evictIdx := -1
+		// Evict oldest done items first, then snoozed, preserving pending items.
+		for i := len(ib.disk.Items) - 1; i >= 0; i-- {
+			if ib.disk.Items[i].Status == InboxDone {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			for i := len(ib.disk.Items) - 1; i >= 0; i-- {
+				if ib.disk.Items[i].Status == InboxSnoozed {
+					evictIdx = i
+					break
+				}
+			}
+		}
+		if evictIdx < 0 {
+			evictIdx = len(ib.disk.Items) - 1
+		}
+		ib.disk.Items = slices.Delete(ib.disk.Items, evictIdx, evictIdx+1)
 	}
 	err := ib.saveLocked()
 	ib.mu.Unlock()

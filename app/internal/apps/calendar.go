@@ -226,13 +226,22 @@ func (c *CalendarEvents) List() []CalendarEvent {
 	return out
 }
 
-// InRange returns all calendar events overlapping [start, end].
+// InRange returns all calendar events overlapping [start, end).
 func (c *CalendarEvents) InRange(start, end time.Time) []CalendarEvent {
 	all := c.List()
 	var out []CalendarEvent
 	for _, ev := range all {
-		if ev.EndAt.Before(start) || ev.StartAt.After(end) {
-			continue
+		if ev.EndAt.After(ev.StartAt) {
+			// Half-open [StartAt, EndAt) so an event ending exactly at 00:00
+			// midnight does not bleed into the next day, and an event starting
+			// exactly at `end` is excluded.
+			if !ev.EndAt.After(start) || !ev.StartAt.Before(end) {
+				continue
+			}
+		} else {
+			if ev.EndAt.Before(start) || ev.StartAt.After(end) {
+				continue
+			}
 		}
 		out = append(out, ev)
 	}

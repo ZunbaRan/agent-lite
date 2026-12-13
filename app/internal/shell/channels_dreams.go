@@ -461,7 +461,7 @@ func (s *Shell) consoleLaunchdCard(cd *channelsDreamsState) {
 	st := cd.launchdStatus
 	exePath, _ := os.Executable()
 
-	s.consoleCard("c-set-launchd", func() {
+	s.consoleSettingHighlightCard("channels-launchd", "c-set-launchd", func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {

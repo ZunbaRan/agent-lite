@@ -84,7 +84,7 @@ func (s *Shell) manageView() {
 				ui.Text("Windows").Style(style.Font(theme.Display), style.FontSize(32), style.FontWeight(600), style.LetterSpacing(-1), style.LineHeight(1), style.TextColor(theme.White))
 				ui.Text("Drag cards between groups. A group hides, focuses and tidies as one. Rename a group by typing in its name.").
 					Style(style.FontSize(11.5), style.TextColor(style.Hex("#C9C4D2")), style.Grow(1))
-				b := btnEl("Done", btnPrimary, false).Style(style.Background(theme.Sun), style.TextColor(theme.Ink))
+				b := btnEl("Done", btnPrimary, false).Style(style.Background(theme.Sun), style.TextColor(theme.PureInk))
 				b.OnClick(func() {
 					s.closeManage()
 				})
@@ -177,29 +177,32 @@ func (s *Shell) lane(g cardGroup, i int) {
 			)
 			ui.Text(fmt.Sprint(len(cards))).Style(style.Font(mono), style.FontSize(11), style.Background(theme.Paper2), style.Radius(999), style.Padding(1, 8), style.MinWidth(12), style.TextAlign(style.Center))
 		})
-		ui.Row().Key("acts").Style(style.Gap(4), style.Wrap(true)).Children(func() {
-			label := "Hide"
-			if hidden {
-				label = "Show"
-			}
-			mini("hide", label).OnClick(func() {
-				s.setGroupHidden(g.ID, !hidden)
-			})
-			mini("focus", "Focus").OnClick(func() {
-				s.focusGroup(g.ID)
-			})
-			if len(cards) > 0 {
-				mini("orig", "Original size").OnClick(func() {
-					s.closeManage()
-					s.restoreGroupSizes(g.ID)
+		if len(cards) > 0 || hidden {
+			ui.Row().Key("acts").Style(style.Gap(4), style.Wrap(true)).Children(func() {
+				label := "Hide"
+				if hidden {
+					label = "Show"
+				}
+				mini("hide", label).OnClick(func() {
+					s.setGroupHidden(g.ID, !hidden)
 				})
-			}
-			mini("close", "Close all").OnClick(func() {
-				for _, f := range cards {
-					s.closeFragment(f, "manage")
+				if len(cards) > 0 {
+					mini("focus", "Focus").OnClick(func() {
+						s.closeManage()
+						s.focusGroup(g.ID)
+					})
+					mini("orig", "Original size").OnClick(func() {
+						s.closeManage()
+						s.restoreGroupSizes(g.ID)
+					})
+					mini("close", "Close all").OnClick(func() {
+						for _, f := range cards {
+							s.closeFragment(f, "manage")
+						}
+					})
 				}
 			})
-		})
+		}
 		ui.Column().Key("cards").Style(style.Gap(8)).Children(func() {
 			if len(cards) == 0 {
 				ui.Text("Drop windows here").Key("empty").Style(style.FontSize(12), style.TextColor(theme.Ink3), style.TextAlign(style.Center), style.Padding(16), style.Radius(12), style.BorderWidth(2), style.BorderColor(theme.Line), style.BorderStyle(style.Dashed))

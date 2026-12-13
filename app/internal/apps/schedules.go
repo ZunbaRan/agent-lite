@@ -101,7 +101,7 @@ func openSchedules(d *Data, dir *store.Dir) (*Schedules, error) {
 	s := &Schedules{data: d, dir: dir}
 	var disk schedulesDisk
 	if dir != nil {
-		if err := dir.Load("schedules.json", &disk); err == nil {
+		if err := loadJSONWithBackup(dir, "schedules.json", &disk); err == nil {
 			s.items = disk.Items
 		}
 	}
@@ -322,19 +322,39 @@ func (s *Schedules) Due() []ScheduledTask {
 }
 
 // TriggerNow fires a schedule immediately without altering its recurring cadence
-// (one-shot schedules are marked completed).
+// (respecting Enabled, Paused, Completed, and MaxRuns limits).
 func (s *Schedules) TriggerNow(id string) (ScheduledTask, error) {
 	now := s.data.Now()
 	s.mu.Lock()
 	var fired *ScheduledTask
+	var stateErr error
 	for i := range s.items {
 		if s.items[i].ID == id {
 			it := &s.items[i]
+			if it.Completed {
+				stateErr = fmt.Errorf("schedule %q is already completed", id)
+				break
+			}
+			if it.Paused {
+				stateErr = fmt.Errorf("schedule %q is paused", id)
+				break
+			}
+			if !it.Enabled {
+				stateErr = fmt.Errorf("schedule %q is disabled", id)
+				break
+			}
+			if it.MaxRuns > 0 && it.RunCount >= it.MaxRuns {
+				it.Completed = true
+				it.NextRunAt = nil
+				_ = s.saveLocked()
+				stateErr = fmt.Errorf("schedule %q has reached max_runs (%d)", id, it.MaxRuns)
+				break
+			}
 			t := now
 			it.LastRunAt = &t
 			it.RunCount++
 			it.LastStatus = "manual_run"
-			if it.Kind == ScheduleOnce {
+			if it.Kind == ScheduleOnce || (it.MaxRuns > 0 && it.RunCount >= it.MaxRuns) {
 				it.Completed = true
 				it.NextRunAt = nil
 			}
@@ -342,6 +362,10 @@ func (s *Schedules) TriggerNow(id string) (ScheduledTask, error) {
 			fired = &cp
 			break
 		}
+	}
+	if stateErr != nil {
+		s.mu.Unlock()
+		return ScheduledTask{}, stateErr
 	}
 	if fired == nil {
 		s.mu.Unlock()
@@ -530,9 +554,12 @@ func NextCronTime(expr string, after time.Time) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("day-of-week: %w", err)
 	}
 
-	// Start searching at the next whole minute strictly after `after`.
-	cur := after.Truncate(time.Minute).Add(time.Minute)
-	limit := cur.AddDate(2, 0, 0)
+	// Start searching at the next whole minute strictly after `after`, using
+	// wall-clock time.Date arithmetic so non-UTC offsets (e.g. UTC+05:30) align
+	// cleanly on local hour/minute boundaries.
+	cur := time.Date(after.Year(), after.Month(), after.Day(), after.Hour(), after.Minute(), 0, 0, after.Location()).Add(time.Minute)
+	// Use a 5-year horizon so leap-year dates like Feb 29 always resolve.
+	limit := cur.AddDate(5, 0, 0)
 	for cur.Before(limit) {
 		if !months[int(cur.Month())] {
 			cur = time.Date(cur.Year(), cur.Month()+1, 1, 0, 0, 0, 0, cur.Location())
@@ -543,7 +570,7 @@ func NextCronTime(expr string, after time.Time) (time.Time, error) {
 			continue
 		}
 		if !hours[cur.Hour()] {
-			cur = cur.Truncate(time.Hour).Add(time.Hour)
+			cur = time.Date(cur.Year(), cur.Month(), cur.Day(), cur.Hour()+1, 0, 0, 0, cur.Location())
 			continue
 		}
 		if !mins[cur.Minute()] {
@@ -552,11 +579,15 @@ func NextCronTime(expr string, after time.Time) (time.Time, error) {
 		}
 		return cur, nil
 	}
-	return time.Time{}, errors.New("no matching cron occurrence within 2 years")
+	return time.Time{}, errors.New("no matching cron occurrence within 5 years")
 }
 
 func parseCronField(spec string, minV, maxV int, wrapSeven bool) (map[int]bool, error) {
 	out := map[int]bool{}
+	maxBound := maxV
+	if wrapSeven {
+		maxBound = 7
+	}
 	for _, part := range strings.Split(spec, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -564,7 +595,8 @@ func parseCronField(spec string, minV, maxV int, wrapSeven bool) (map[int]bool, 
 		}
 		step := 1
 		rangePart := part
-		if strings.Contains(part, "/") {
+		hasSlash := strings.Contains(part, "/")
+		if hasSlash {
 			lhs, rhs, _ := strings.Cut(part, "/")
 			st, err := strconv.Atoi(rhs)
 			if err != nil || st <= 0 {
@@ -594,19 +626,19 @@ func parseCronField(spec string, minV, maxV int, wrapSeven bool) (map[int]bool, 
 				v = 0
 			}
 			lo, hi = v, v
-			if strings.Contains(part, "/") {
+			if hasSlash {
 				hi = maxV
 			}
 		}
-		if wrapSeven && hi == 7 {
-			out[0] = true
-			hi = 6
-		}
-		if lo < minV || hi > maxV || lo > hi {
-			return nil, fmt.Errorf("range %d-%d out of bounds [%d,%d]", lo, hi, minV, maxV)
+		if lo < minV || hi > maxBound || lo > hi {
+			return nil, fmt.Errorf("range %d-%d out of bounds [%d,%d]", lo, hi, minV, maxBound)
 		}
 		for v := lo; v <= hi; v += step {
-			out[v] = true
+			if wrapSeven && v == 7 {
+				out[0] = true
+			} else {
+				out[v] = true
+			}
 		}
 	}
 	if len(out) == 0 {

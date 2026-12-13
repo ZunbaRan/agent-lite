@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"agentlite/internal/card"
 	"agentlite/internal/store"
@@ -62,6 +64,49 @@ type Artifacts struct {
 	disk artifactsDisk
 }
 
+// truncateUTF8Bytes trims s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+// loadJSONWithBackup loads a JSON file from dir into dst; if parsing fails on a
+// non-empty file, it logs a warning and preserves the raw file as <name>.corrupt
+// so subsequent saves never silently destroy corrupt user data.
+func loadJSONWithBackup(dir *store.Dir, name string, dst any) error {
+	if dir == nil {
+		return nil
+	}
+	err := dir.Load(name, dst)
+	if err == nil {
+		return nil
+	}
+	srcPath := filepath.Join(dir.Path(), name)
+	if b, rerr := os.ReadFile(srcPath); rerr == nil && len(b) > 0 {
+		bakPath := srcPath + ".corrupt"
+		if _, serr := os.Stat(bakPath); serr == nil {
+			bakPath = fmt.Sprintf("%s.corrupt.%d", srcPath, time.Now().UnixNano())
+		}
+		if werr := os.WriteFile(bakPath, b, 0o600); werr != nil {
+			log.Printf("apps: failed to back up corrupt %s: %v (load err: %v)", name, werr, err)
+		} else {
+			log.Printf("apps: corrupt JSON in %s (%v); backed up to %s", name, err, bakPath)
+		}
+	} else {
+		log.Printf("apps: failed to load %s: %v", name, err)
+	}
+	return err
+}
+
 func openArtifacts(d *Data, dir *store.Dir) (*Artifacts, error) {
 	a := &Artifacts{
 		d:    d,
@@ -69,10 +114,12 @@ func openArtifacts(d *Data, dir *store.Dir) (*Artifacts, error) {
 		disk: artifactsDisk{AppProjects: map[string]string{}},
 	}
 	if dir != nil {
-		if err := dir.Load("artifacts.json", &a.disk); err == nil {
+		if err := loadJSONWithBackup(dir, "artifacts.json", &a.disk); err == nil {
 			if a.disk.AppProjects == nil {
 				a.disk.AppProjects = map[string]string{}
 			}
+		} else {
+			a.disk = artifactsDisk{AppProjects: map[string]string{}}
 		}
 	}
 	return a, nil
@@ -275,29 +322,52 @@ func (a *Artifacts) AppProject(appID string) string {
 //   - <workspace>/artifacts/files/<filename> (when projectID == "")
 // Background worker scratch files in sessions/*/bg_artifacts/ are NEVER used here.
 func (a *Artifacts) SaveFile(workspaceRoot, projectID, filename string, data []byte) (FileArtifact, error) {
-	if strings.TrimSpace(workspaceRoot) == "" {
+	wsRoot := strings.TrimSpace(workspaceRoot)
+	if wsRoot == "" {
 		return FileArtifact{}, errors.New("workspace root is required")
 	}
-	base := filepath.Base(strings.TrimSpace(filename))
-	if base == "" || base == "." || base == "/" {
+	absRoot, err := filepath.Abs(wsRoot)
+	if err != nil {
+		return FileArtifact{}, fmt.Errorf("resolve workspace root: %w", err)
+	}
+	rawName := strings.TrimSpace(filename)
+	if rawName == "" || strings.ContainsAny(rawName, "/\\\x00") {
+		return FileArtifact{}, errors.New("valid filename is required")
+	}
+	base := filepath.Base(rawName)
+	if base == "" || base == "." || base == ".." || base == "/" || base == `\` {
 		return FileArtifact{}, errors.New("valid filename is required")
 	}
 	pid := strings.TrimSpace(projectID)
-	var targetDir, src string
+	var baseBoundary, targetDir, src string
 	if pid != "" {
-		targetDir = filepath.Join(workspaceRoot, "projects", pid, "deliverables")
+		if pid == "." || pid == ".." || strings.Contains(pid, "..") || strings.ContainsAny(pid, "/\\\x00") {
+			return FileArtifact{}, fmt.Errorf("invalid project id %q: path traversal not allowed", projectID)
+		}
+		baseBoundary = filepath.Join(absRoot, "projects")
+		targetDir = filepath.Join(baseBoundary, pid, "deliverables")
 		src = "project_deliverable"
 	} else {
-		targetDir = filepath.Join(workspaceRoot, "artifacts", "files")
+		baseBoundary = filepath.Join(absRoot, "artifacts", "files")
+		targetDir = baseBoundary
 		src = "standalone_file"
+	}
+	dst := filepath.Join(targetDir, base)
+	absDst, err := filepath.Abs(dst)
+	if err != nil {
+		return FileArtifact{}, fmt.Errorf("resolve destination path: %w", err)
+	}
+	rel, err := filepath.Rel(baseBoundary, absDst)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return FileArtifact{}, fmt.Errorf("refusing to write file outside %s", baseBoundary)
 	}
 	if err := os.MkdirAll(targetDir, 0o700); err != nil {
 		return FileArtifact{}, err
 	}
-	dst := filepath.Join(targetDir, base)
-	if err := store.WriteAtomic(dst, data); err != nil {
+	if err := store.WriteAtomic(absDst, data); err != nil {
 		return FileArtifact{}, err
 	}
+	dst = absDst
 	fi, _ := os.Stat(dst)
 	var sz int64
 	mod := a.d.Now()

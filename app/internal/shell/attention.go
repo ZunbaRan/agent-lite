@@ -681,24 +681,22 @@ func (s *Shell) liteAttentionPill() {
 			style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true),
 		)
 	}).OnClick(func() {
+		if count > 1 {
+			s.ShowConsole("lite-attention")
+			s.consoleSwitchView(cViewAttention)
+			return
+		}
 		s.openAttentionItemFromLite(top)
 	})
 }
 
 func (s *Shell) openAttentionItemFromLite(top attentionItem) {
 	s.ShowConsole("lite-attention")
-	switch top.Kind {
-	case "unread_session":
-		if top.SessionID != "" {
-			s.switchSession(top.SessionID)
-			s.saveSessions()
-		}
+	if top.Kind == "unread_session" && top.SessionID != "" {
+		s.switchSession(top.SessionID)
+		s.saveSessions()
 		s.consoleSwitchView(cViewChat)
-	case "bg_task":
-		s.consoleSwitchView(cViewTasks)
-	case "a2a_inbox":
-		s.consoleSwitchView(cViewInbox)
-	default:
-		s.consoleSwitchView(cViewChat)
+		return
 	}
+	s.consoleSwitchView(cViewAttention)
 }

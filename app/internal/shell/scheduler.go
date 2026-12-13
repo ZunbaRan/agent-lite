@@ -11,11 +11,35 @@ import (
 
 // scheduler fires reminders and finishes timers using an adaptive deadline
 // sleep (1s when timers are running or a reminder is imminent, backing off to
-// 10s when completely idle to minimize idle CPU wakeups on battery).
+// 10s when completely idle to minimize idle CPU wakeups on battery) plus an
+// immediate non-blocking wake channel triggered when timers/reminders/schedules
+// change so newly created short timers/reminders fire on time without 10s lag.
 func (s *Shell) scheduler() {
+	wakeCh := make(chan struct{}, 1)
+	if s.data != nil {
+		s.data.OnChange(func(app string) {
+			switch app {
+			case "timer", "reminder", "schedule":
+				select {
+				case wakeCh <- struct{}{}:
+				default:
+				}
+			}
+		})
+	}
 	timer := time.NewTimer(time.Second)
 	defer timer.Stop()
-	for range timer.C {
+	for {
+		select {
+		case <-timer.C:
+		case <-wakeCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
 		if s.quitting {
 			return
 		}

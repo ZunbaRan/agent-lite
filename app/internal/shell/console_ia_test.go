@@ -67,6 +67,12 @@ func TestConsoleOverviewPortalsAndModelPopover(t *testing.T) {
 		t.Fatalf("expected unambiguous colon thinking label after switching to pro; got: %s", strings.Join(ct.Texts(), " | "))
 	}
 
+	// Dismiss the open model popover before clicking Overview cards underneath
+	if err := ct.Click("关闭"); err != nil {
+		t.Fatalf("close model popover: %v", err)
+	}
+	settle(ct)
+
 	// Click Evening Review pill -> portal directly into Shortcuts & Briefings with highlight & Back button
 	if err := ct.Click("晚间回顾 · 18:00 开启"); err != nil {
 		t.Fatalf("click evening review portal pill: %v", err)

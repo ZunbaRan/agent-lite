@@ -143,10 +143,16 @@ type wbExtState struct {
 	speed        string // "standard" | "fast"
 
 	// 3. Context @ chips, picker & / slash popover
-	chips         []wbContextChip
-	ctxPickerOpen bool
-	ctxPickerTab  string // "all" | "files" | "projects" | "skills"
-	slashPopOpen  bool
+	chips           []wbContextChip
+	ctxPickerOpen   bool
+	ctxPickerTab    string // "all" | "files" | "projects" | "skills"
+	ctxAutoOpened   bool
+	ctxQuery        string
+	slashPopOpen    bool
+	slashAutoOpened bool
+
+	// 3b. Last known non-zero context token count per session (prevents mid-turn Stop plunge)
+	lastKnownCtxTokens map[string]int
 
 	// 4. Checkpoint / Rewind & Settled state & subtle toast
 	settledSet      map[int]bool
@@ -400,6 +406,19 @@ func (s *Shell) refreshWorkbenchDiff() {
 	}
 	s.console.wbDiffCache = out
 	s.console.wbDiffLoadedAt = time.Now()
+	ext := wbExt(s)
+	if ext.diffSelectedFile != "" {
+		found := false
+		for _, df := range out {
+			if df.path == ext.diffSelectedFile {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ext.diffSelectedFile = ""
+		}
+	}
 	add, del := s.workbenchDiffTotals()
 	s.wbAppendLog("diff", fmt.Sprintf("refreshed git diff · %d files (+%d -%d)", len(out), add, del))
 }
@@ -1002,6 +1021,10 @@ func (s *Shell) wbConfirmRewind() {
 	prompt := ext.rewindPrompt
 	turnNum := ext.rewindTurnNum
 
+	if s.chat.running {
+		s.stopActiveTurn()
+	}
+
 	cut := len(s.chat.msgs)
 	targetEntryID := ""
 	userOrdinal := 0
@@ -1049,16 +1072,23 @@ func (s *Shell) wbConfirmRewind() {
 			}
 		}
 	}
-	if targetEntryID != "" {
-		if tree, ok := targetBackend.(agent.SessionTreeController); ok && tree != nil {
-			if _, err := tree.RewindSessionTo(targetEntryID); err != nil {
-				ext.rewindModalOpen = false
-				errMsg := s.tr("回退失败：", "Rewind failed: ") + err.Error()
-				s.wbNotify(errMsg)
-				s.consoleToast(errMsg)
-				s.invalidate()
-				return
-			}
+	if tree, ok := targetBackend.(agent.SessionTreeController); ok && tree != nil {
+		if targetEntryID == "" {
+			ext.rewindModalOpen = false
+			warnMsg := s.tr("无法定位该轮次的后端检查点，已取消回退以避免界面与上下文不同步", "Could not locate backend checkpoint for this turn; rewind cancelled to keep context in sync")
+			s.wbAppendLog("rewind", "aborted rewind: missing backend entryID for turn #"+strconv.Itoa(turnNum))
+			s.wbNotify(warnMsg)
+			s.consoleToast(warnMsg)
+			s.invalidate()
+			return
+		}
+		if _, err := tree.RewindSessionTo(targetEntryID); err != nil {
+			ext.rewindModalOpen = false
+			errMsg := s.tr("回退失败：", "Rewind failed: ") + err.Error()
+			s.wbNotify(errMsg)
+			s.consoleToast(errMsg)
+			s.invalidate()
+			return
 		}
 	}
 
@@ -1079,14 +1109,30 @@ func (s *Shell) wbConfirmRewind() {
 // backend, falling back to an estimated token count from messages when live
 // stats have not been reported yet.
 func (s *Shell) workbenchContextUsage() (ctxTokens int, cachePct int, hasCache bool, u agent.SessionUsage) {
-	if b := s.backendForSession(s.sess.activeID); b != nil {
+	ext := wbExt(s)
+	sessID := s.sess.activeID
+	if b := s.backendForSession(sessID); b != nil {
 		if sp, ok := b.(interface{ SessionStats() agent.SessionUsage }); ok {
 			u = sp.SessionStats()
 			ctxTokens = u.ContextTokens
 			cachePct, hasCache = u.LastCacheHitRate()
 		}
 	}
-	if ctxTokens == 0 && len(s.chat.msgs) > 0 {
+	if ext.lastKnownCtxTokens == nil {
+		ext.lastKnownCtxTokens = map[string]int{}
+	}
+	if len(s.chat.msgs) == 0 && ctxTokens == 0 {
+		delete(ext.lastKnownCtxTokens, sessID)
+		return 0, cachePct, hasCache, u
+	}
+	if ctxTokens > 0 {
+		ext.lastKnownCtxTokens[sessID] = ctxTokens
+		return ctxTokens, cachePct, hasCache, u
+	}
+	if len(s.chat.msgs) > 0 {
+		if prev := ext.lastKnownCtxTokens[sessID]; prev > 0 {
+			return prev, cachePct, hasCache, u
+		}
 		totalRunes := 0
 		for _, m := range s.chat.msgs {
 			if m == nil {
@@ -1098,7 +1144,10 @@ func (s *Shell) workbenchContextUsage() (ctxTokens int, cachePct int, hasCache b
 			}
 		}
 		if totalRunes > 0 {
-			ctxTokens = max(1, totalRunes/2)
+			// Include realistic base system + tools prompt overhead (~10k tokens)
+			// so pre-usage or post-Stop fallback never plunges to a tiny ~600 count.
+			const baseSystemAndToolsTokens = 10_000
+			ctxTokens = baseSystemAndToolsTokens + max(1, totalRunes/2)
 		}
 	}
 	return ctxTokens, cachePct, hasCache, u
@@ -1312,6 +1361,7 @@ func (s *Shell) ensureWbLiveTicker() {
 }
 
 func (s *Shell) wbApplyModelThinking(newModel, newThink string) {
+	newThink = wbClampThinkingForModel(newModel, newThink)
 	rec := s.activeSession()
 	if rec != nil {
 		rec.Model = newModel
@@ -1409,23 +1459,29 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						})
 					}
 
-					// Context / Token Usage Pill (parity with Mode 2 Panel)
+					// Unified Context Occupancy / KV Cache Pill (consistent with Panel)
 					if ctxToks, cachePct, hasCache, u := s.workbenchContextUsage(); ctxToks > 0 || len(s.chat.msgs) > 0 {
-						ctxPct := min(100, (ctxToks*100)/max(1, sweetSpotCompactTokens))
+						ctxLbl, ctxTip, ctxPct, ctxWarn := s.formatContextMeter(ctxToks, cachePct, hasCache, u, true)
 						ctxBg, ctxFg := theme.SurfaceLow, theme.Ink3
-						if ctxToks >= sweetSpotCompactTokens*85/100 {
+						if ctxWarn {
 							ctxBg, ctxFg = theme.WaitBg, theme.WaitFg
-						}
-						ctxLbl := fmt.Sprintf("%d%% · %s/96k", ctxPct, fmtShortTokens(ctxToks))
-						ctxTip := fmt.Sprintf(s.tr("当前上下文占用：%s / 96k (%d%%)", "Active context: %s / 96k (%d%%)"), fmtShortTokens(ctxToks), ctxPct)
-						if hasCache {
-							ctxTip += fmt.Sprintf(s.tr(" · 缓存命中 %d%% · 输入 %s · 输出 %s", " · Cache hit %d%% · In %s · Out %s"), cachePct, fmtShortTokens(u.Input+u.CacheRead), fmtShortTokens(u.Output))
+						} else if hasCache && cachePct >= 50 {
+							ctxBg, ctxFg = theme.OkBg, theme.OkFg
 						}
 						ui.Box().Key("wb-ctx-usage").Style(
 							style.Height(24), style.Padding(0, 8), style.Radius(999),
-							style.Background(ctxBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
-						).Tooltip(ctxTip).Children(func() {
+							style.Background(ctxBg), style.Hover(style.Background(theme.SurfaceHigh)),
+							style.Align(style.Center), style.Justify(style.Center),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(ctxLbl).Tooltip(ctxTip).Children(func() {
 							ui.Text(ctxLbl).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(ctxFg), style.SingleLine(true))
+						}).OnClick(func() {
+							if ctxPct > 25 {
+								s.compactActiveSession("")
+							} else {
+								s.wbNotify(s.tr("上下文占用较低，暂无需压缩", "Context usage is low; compaction not needed yet"))
+								s.invalidate()
+							}
 						})
 					}
 
@@ -1539,6 +1595,11 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					ext.lastObservedY = 0
 					ext.stickToBottom = true
 					ext.forceScroll = false
+					ext.diffSelectedFile = ""
+					ext.slashAutoOpened = false
+					ext.ctxAutoOpened = false
+					ext.ctxQuery = ""
+					s.console.wbPreviewFile = ""
 					ext.wlOpenSigs = map[int]*ui.Signal[bool]{}
 					ext.wlOpenMsgPtrs = map[int]*message{}
 					ext.wlUserToggled = map[int]bool{}
@@ -1770,20 +1831,19 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 			// 4. Floating T3 Translucent Composer
 			s.consoleWbComposer(inSig, focusSig)
 
-			// 4b. Absolute-positioned Floating Model, Context & Slash Popovers (NEVER squash ScrollView!)
+			// 4b. Absolute-positioned Floating Model, Context & Slash Popovers (NEVER squash ScrollView or collide with Terminal Drawer!)
 			if ext.ctxPickerOpen || ext.modelPopOpen || ext.slashPopOpen {
 				mLbl, tLbl := s.wbEffectiveModelThinking(rec)
-				popBottom := float32(106)
-				if len(ext.chips) > 0 {
-					popBottom = 140
-				}
+				popBottom := wbPopoverBottom(len(ext.chips) > 0, s.console.wbTermOpen)
 				ui.Box().Key("c-wb-pop-scrim").Style(
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(popBottom),
 					style.Background(style.Transparent), style.ZIndex(39),
 				).OnClick(func() {
 					ext.modelPopOpen = false
 					ext.ctxPickerOpen = false
+					ext.ctxAutoOpened = false
 					ext.slashPopOpen = false
+					ext.slashAutoOpened = false
 					s.invalidate()
 				})
 				if ext.ctxPickerOpen {
@@ -3040,6 +3100,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				v := inSig.Peek()
 				s.console.inputDraft = v
 				s.stashConsoleDraft(s.consoleDraftSessionID(), v)
+				s.wbSyncPopoversForDraft(v)
 			}).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen) {
 					s.closeConsoleOverlays()
@@ -3297,12 +3358,165 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 	})
 }
 
+// wbPopoverBottom computes the bottom anchor offset for floating composer
+// popovers so they sit cleanly above the composer and NEVER collide with the
+// 220px collapsible Terminal Drawer when open.
+func wbPopoverBottom(hasChips, termOpen bool) float32 {
+	b := float32(106)
+	if hasChips {
+		b = 140
+	}
+	if termOpen {
+		b += 220
+	}
+	return b
+}
+
+// wbTrailingAtToken extracts a trailing "@query" token from draft if the user
+// is actively typing an @-mention (at start of draft or right after space/tab).
+func wbTrailingAtToken(draft string) (token string, query string, ok bool) {
+	if draft == "" || strings.Contains(draft, "\n") {
+		return "", "", false
+	}
+	lastAt := strings.LastIndex(draft, "@")
+	if lastAt < 0 {
+		return "", "", false
+	}
+	if lastAt > 0 && draft[lastAt-1] != ' ' && draft[lastAt-1] != '\t' {
+		return "", "", false
+	}
+	tail := draft[lastAt:]
+	if strings.ContainsAny(tail, " \t") {
+		return "", "", false
+	}
+	return tail, strings.ToLower(tail[1:]), true
+}
+
+// wbSyncPopoversForDraft auto-opens and live-filters the / slash popover or @
+// context picker as the user types in the Workbench composer.
+func (s *Shell) wbSyncPopoversForDraft(v string) {
+	ext := wbExt(s)
+	changed := false
+
+	// 1. Auto-open / live-filter Slash popover when typing "/..." (before args space)
+	if strings.HasPrefix(v, "/") && !strings.ContainsAny(v, " \t\n") {
+		if !ext.slashPopOpen || !ext.slashAutoOpened || ext.ctxPickerOpen || ext.modelPopOpen {
+			ext.slashPopOpen = true
+			ext.slashAutoOpened = true
+			ext.ctxPickerOpen = false
+			ext.ctxAutoOpened = false
+			ext.ctxQuery = ""
+			ext.modelPopOpen = false
+			s.console.wbDetailsOpen = false
+		}
+		changed = true
+	} else if ext.slashAutoOpened {
+		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
+		changed = true
+	}
+
+	// 2. Auto-open / live-filter @ Context picker when typing trailing "@..."
+	if !ext.slashPopOpen {
+		if _, q, ok := wbTrailingAtToken(v); ok {
+			if !ext.ctxPickerOpen || !ext.ctxAutoOpened || ext.ctxQuery != q || ext.modelPopOpen {
+				ext.ctxPickerOpen = true
+				ext.ctxAutoOpened = true
+				ext.ctxQuery = q
+				ext.modelPopOpen = false
+				ext.slashPopOpen = false
+				s.console.wbDetailsOpen = false
+			}
+			changed = true
+		} else if ext.ctxAutoOpened {
+			ext.ctxPickerOpen = false
+			ext.ctxAutoOpened = false
+			ext.ctxQuery = ""
+			changed = true
+		}
+	}
+
+	if changed {
+		s.invalidate()
+	}
+}
+
 func (s *Shell) wbTryHandleSlashCommand(raw string) bool {
-	cmd := strings.ToLower(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	cmd := trimmed
+	args := ""
+	if idx := strings.IndexAny(trimmed, " \t\n"); idx > 0 {
+		cmd = trimmed[:idx]
+		args = strings.TrimSpace(trimmed[idx+1:])
+	}
+	cmd = strings.ToLower(cmd)
 	ext := wbExt(s)
 	switch cmd {
+	case "/compact":
+		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
+		s.wbAppendLog("info", "slash /compact "+args)
+		s.compactActiveSession(args)
+		s.invalidate()
+		return true
+	case "/help":
+		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
+		msg := s.tr(
+			"工作台命令：/compact [说明] 压缩上下文 · /clear 新建空白会话 · /model 切换模型 · /diff 变更 · /files 文件 · /terminal 终端 · /worktree 隔离",
+			"Workbench commands: /compact [note] · /clear · /model · /diff · /files · /terminal · /worktree",
+		)
+		s.wbAppendLog("info", msg)
+		s.wbNotify(s.tr("命令：/compact /clear /model /diff /files /terminal /worktree", "Cmds: /compact /clear /model /diff /files /terminal /worktree"))
+		s.consoleToast(msg)
+		s.invalidate()
+		return true
+	case "/clear":
+		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
+		if s.chat.running {
+			s.stopActiveTurn()
+		}
+		if len(s.chat.msgs) == 0 && len(ext.chips) == 0 {
+			s.wbNotify(s.tr("当前工作台会话已是空白", "Workbench session is already empty"))
+			s.invalidate()
+			return true
+		}
+		ext.chips = nil
+		s.StartWorkbenchSession("")
+		s.wbNotify(s.tr("已开启全新工作台会话", "Started fresh workbench session"))
+		s.invalidate()
+		return true
+	case "/model":
+		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
+		if args != "" {
+			q := strings.ToLower(args)
+			for _, m := range wbModelCatalog {
+				if strings.ToLower(m) == q || strings.HasSuffix(strings.ToLower(m), "-"+q) {
+					rec := s.activeSession()
+					_, curThink := s.wbEffectiveModelThinking(rec)
+					s.wbApplyModelThinking(m, curThink)
+					s.wbAppendLog("info", "slash /model -> "+m)
+					s.wbNotify(s.tr("已切换模型：", "Switched model: ") + m)
+					s.invalidate()
+					return true
+				}
+			}
+			ext.modelQuery = args
+		}
+		ext.modelPopOpen = true
+		ext.ctxPickerOpen = false
+		ext.ctxAutoOpened = false
+		s.console.wbDetailsOpen = false
+		s.invalidate()
+		return true
 	case "/diff":
 		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
 		s.console.wbRightOpen = true
 		s.console.wbDetailsOpen = false
 		s.console.sideTaskPaneOpen = false
@@ -3312,6 +3526,7 @@ func (s *Shell) wbTryHandleSlashCommand(raw string) bool {
 		return true
 	case "/files":
 		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
 		s.console.wbRightOpen = true
 		s.console.wbDetailsOpen = false
 		s.console.sideTaskPaneOpen = false
@@ -3320,50 +3535,93 @@ func (s *Shell) wbTryHandleSlashCommand(raw string) bool {
 		return true
 	case "/terminal", "/term":
 		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
 		s.console.wbTermOpen = !s.console.wbTermOpen
+		if !s.console.wbTermOpen {
+			ptyExt(s).setWantFocus(false)
+		}
 		s.invalidate()
 		return true
 	case "/worktree":
 		ext.slashPopOpen = false
+		ext.slashAutoOpened = false
 		s.wbToggleWorktree()
 		return true
 	}
 	return false
 }
 
-func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], bottomOff float32) {
-	ext := wbExt(s)
-	accent := s.consoleAccent()
+type wbSlashCmd struct {
+	cmd  string
+	desc string
+	run  func()
+}
 
-	type wbSlashCmd struct {
-		cmd  string
-		desc string
-		run  func()
-	}
-	builtIn := []wbSlashCmd{
+func (s *Shell) wbBuiltInSlashCommands() []wbSlashCmd {
+	return []wbSlashCmd{
+		{"/compact", s.tr("手动压缩当前会话上下文", "Compact active session context"), func() { _ = s.wbTryHandleSlashCommand("/compact") }},
+		{"/help", s.tr("查看工作台全部斜杠命令说明", "Show workbench slash command help"), func() { _ = s.wbTryHandleSlashCommand("/help") }},
+		{"/clear", s.tr("清空并开启全新工作台会话", "Start a fresh empty workbench session"), func() { _ = s.wbTryHandleSlashCommand("/clear") }},
+		{"/model", s.tr("切换模型与思考深度", "Switch DeepSeek model & thinking depth"), func() { _ = s.wbTryHandleSlashCommand("/model") }},
 		{"/diff", s.tr("打开代码变更 Diff 面板", "Open Changes Diff panel"), func() { _ = s.wbTryHandleSlashCommand("/diff") }},
 		{"/files", s.tr("浏览当前工作区文件", "Browse workspace files"), func() { _ = s.wbTryHandleSlashCommand("/files") }},
 		{"/terminal", s.tr("展开或收起内嵌终端", "Toggle interactive terminal"), func() { _ = s.wbTryHandleSlashCommand("/terminal") }},
 		{"/worktree", s.tr("切换 Git Worktree 隔离", "Toggle Git Worktree isolation"), func() { _ = s.wbTryHandleSlashCommand("/worktree") }},
 	}
-	slashSugs, _ := s.slashSuggestions("/")
+}
+
+func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], bottomOff float32) {
+	ext := wbExt(s)
+	accent := s.consoleAccent()
+
+	draft := strings.TrimSpace(s.console.inputDraft)
+	if inSig != nil {
+		if live := strings.TrimSpace(inSig.Peek()); live != "" {
+			draft = live
+		}
+	}
+	filterQ := ""
+	if strings.HasPrefix(draft, "/") {
+		filterQ = strings.ToLower(draft)
+	}
+	allBuiltIn := s.wbBuiltInSlashCommands()
+	var builtIn []wbSlashCmd
+	for _, item := range allBuiltIn {
+		if filterQ == "" || filterQ == "/" || strings.Contains(strings.ToLower(item.cmd), filterQ) || strings.Contains(strings.ToLower(item.desc), strings.TrimPrefix(filterQ, "/")) {
+			builtIn = append(builtIn, item)
+		}
+	}
+	slashQuery := "/"
+	if filterQ != "" {
+		slashQuery = filterQ
+	}
+	slashSugs, _ := s.slashSuggestions(slashQuery)
+	listMaxH := float32(260)
+	if s.console.wbTermOpen {
+		listMaxH = 180
+	}
 
 	ui.Column().Key("c-wb-slash-pop").Style(
 		style.Position(style.Absolute), style.Bottom(bottomOff), style.Left(46), style.ZIndex(40),
-		style.Width(360), style.Padding(10), style.Radius(16), style.Gap(6),
+		style.Width(372), style.Padding(10), style.Radius(16), style.Gap(6),
 		style.Background(theme.SurfaceContainer), style.Overflow(style.Clip),
 		style.Shadow(theme.Elev2),
 	).OnClick(func() {}).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
 			ui.Text(s.tr("/ 工作台斜杠命令", "/ Workbench Commands")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
 			iconBtn("wb-slash-close", s.tr("关闭斜杠命令", "Close Slash Menu"), iconClose, iconStyle{size: 22, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 12}).OnClick(func() {
 				ext.slashPopOpen = false
+				ext.slashAutoOpened = false
 				s.invalidate()
 			})
 		})
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-		ui.ScrollView().Style(style.MaxHeight(228), style.Width(style.Fill)).Children(func() {
-			ui.Column().Style(style.Gap(2), style.Padding(0, 0, 8, 0)).Children(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+		ui.ScrollView().Style(style.MaxHeight(listMaxH), style.Width(style.Fill), style.Shrink(1)).Children(func() {
+			ui.Column().Style(style.Gap(2), style.Padding(0, 0, 12, 0)).Children(func() {
+				if len(builtIn) == 0 && len(slashSugs) == 0 {
+					ui.Text(s.tr("无匹配的斜杠命令", "No matching slash commands")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(8, 6))
+					return
+				}
 				for _, item := range builtIn {
 					item := item
 					ui.Row().Key("wb-sl-"+item.cmd).Style(
@@ -3373,11 +3631,18 @@ func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], bottomOff float3
 						ui.Text(item.cmd).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.NoShrink(true))
 						ui.Text(item.desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.Grow(1), style.SingleLine(true))
 					}).OnClick(func() {
+						if strings.HasPrefix(strings.TrimSpace(s.console.inputDraft), "/") {
+							s.setConsoleDraft("")
+						}
+						ext.slashPopOpen = false
+						ext.slashAutoOpened = false
 						item.run()
 					})
 				}
 				if len(slashSugs) > 0 {
-					ui.Box().Style(style.Height(1), style.Margin(4, 2), style.Background(theme.Line))
+					if len(builtIn) > 0 {
+						ui.Box().Style(style.Height(1), style.Margin(4, 2), style.Background(theme.Line))
+					}
 					limit := min(6, len(slashSugs))
 					for i := 0; i < limit; i++ {
 						sg := slashSugs[i]
@@ -3391,14 +3656,17 @@ func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], bottomOff float3
 							}
 						}).OnClick(func() {
 							ext.slashPopOpen = false
+							ext.slashAutoOpened = false
 							if sg.prompt != "" {
 								if sg.fill {
 									s.setConsoleDraft(sg.prompt)
 									s.invalidate()
 								} else {
+									s.setConsoleDraft("")
 									s.wbSendWithChips(sg.prompt)
 								}
 							} else {
+								s.setConsoleDraft("")
 								s.pickSuggestion(sg)
 							}
 						})
@@ -3701,6 +3969,17 @@ func (s *Shell) consoleWbContextPicker(bottomOff float32) {
 			}
 		}
 
+		// Live-filter by @query if triggered from composer typing
+		if q := strings.ToLower(strings.TrimSpace(ext.ctxQuery)); q != "" {
+			filtered := items[:0]
+			for _, it := range items {
+				if strings.Contains(strings.ToLower(it.label), q) || strings.Contains(strings.ToLower(it.value), q) {
+					filtered = append(filtered, it)
+				}
+			}
+			items = filtered
+		}
+
 		if len(items) == 0 {
 			ui.Text(s.tr("暂无可引用的工作区文件、项目或技能", "No workspace files, projects, or skills found")).Style(
 				style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(8, 4),
@@ -3708,8 +3987,12 @@ func (s *Shell) consoleWbContextPicker(bottomOff float32) {
 			return
 		}
 
-		ui.ScrollView().Style(style.MaxHeight(228), style.Width(style.Fill)).Children(func() {
-			ui.Column().Style(style.Gap(2), style.Padding(0, 0, 8, 0)).Children(func() {
+		ctxMaxH := float32(260)
+		if s.console.wbTermOpen {
+			ctxMaxH = 180
+		}
+		ui.ScrollView().Style(style.MaxHeight(ctxMaxH), style.Width(style.Fill), style.Shrink(1)).Children(func() {
+			ui.Column().Style(style.Gap(2), style.Padding(0, 0, 12, 0)).Children(func() {
 				for _, it := range items {
 					it := it
 					sel := s.wbHasChip(it.id)
@@ -3743,6 +4026,15 @@ func (s *Shell) consoleWbContextPicker(bottomOff float32) {
 							s.wbRemoveChip(it.id)
 						} else {
 							s.wbAddChip(it)
+						}
+						if ext.ctxAutoOpened {
+							if tok, _, ok := wbTrailingAtToken(s.console.inputDraft); ok {
+								trimmed := strings.TrimSuffix(s.console.inputDraft, tok)
+								s.setConsoleDraft(trimmed)
+							}
+							ext.ctxPickerOpen = false
+							ext.ctxAutoOpened = false
+							ext.ctxQuery = ""
 						}
 						s.invalidate()
 					})
@@ -3967,6 +4259,25 @@ func (s *Shell) consoleWbScriptModal() {
 					ext.scriptModalOpen = false
 					s.invalidate()
 				})
+				ui.Box().Key("wb-sc-run").Style(
+					style.Padding(7, 14), style.Radius(999), style.Background(theme.SecContainer),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("立即运行", "Run Now")).Children(func() {
+					ui.Text(s.tr("立即运行", "Run Now")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.OnSecContainer))
+				}).OnClick(func() {
+					cmdTxt := strings.TrimSpace(ext.scriptDraft)
+					if cmdTxt == "" {
+						msg := s.tr("请先输入要运行的命令或脚本", "Please enter a command or script first")
+						s.wbNotify(msg)
+						s.consoleToast(msg)
+						s.invalidate()
+						return
+					}
+					s.wbAppendLog("script", "dispatched workbench script: "+cmdTxt)
+					s.setStr("wb:script-draft", &ext.scriptDraft, "")
+					ext.scriptModalOpen = false
+					s.wbSendWithChips(fmt.Sprintf(s.tr("请执行以下脚本并汇报结果：\n```sh\n%s\n```", "Run this script and report the output:\n```sh\n%s\n```"), cmdTxt))
+				})
 				ui.Box().Key("wb-sc-save").Style(
 					style.Padding(7, 16), style.Radius(999), style.Background(accent.Primary), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(s.tr("保存脚本", "Save Script")).Children(func() {
@@ -3974,6 +4285,10 @@ func (s *Shell) consoleWbScriptModal() {
 				}).OnClick(func() {
 					cmdTxt := strings.TrimSpace(ext.scriptDraft)
 					if cmdTxt == "" {
+						msg := s.tr("请先输入脚本内容再保存", "Please enter a script before saving")
+						s.wbNotify(msg)
+						s.consoleToast(msg)
+						s.invalidate()
 						return
 					}
 					if s.mem != nil && s.mem.Root() != "" {
@@ -4006,34 +4321,6 @@ func (s *Shell) consoleWbTraceLogsView() {
 	ui.Column().Key("c-wb-term").Style(
 		style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLow),
 	).Children(func() {
-		ui.Row().Style(style.Height(28), style.Padding(0, 14), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			ui.Text(s.tr("执行轨迹 · pi-go", "Execution Trace · pi-go")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
-			// Idle / Running status badge
-			stLbl := s.tr("空闲 · 就绪", "Idle · Ready")
-			stBg, stFg := theme.OkBg, theme.OkFg
-			if s.chat.running {
-				stLbl = s.tr("运行中", "Running")
-				if strings.TrimSpace(s.chat.tool) != "" {
-					stLbl = s.tr("运行中 · ", "Running · ") + s.chat.tool
-				}
-				stBg, stFg = theme.RunBg, theme.RunFg
-			}
-			ui.Box().Key("wb-term-status").Style(style.Padding(1, 7), style.Radius(999), style.Background(stBg)).Children(func() {
-				ui.Text(stLbl).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stFg))
-			})
-			ui.Spacer()
-			ui.Box().Key("wb-term-clear").Style(
-				style.Padding(2, 8), style.Radius(999), style.Hover(style.Background(theme.SurfaceHigh)),
-				style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(s.tr("清空日志", "Clear")).Children(func() {
-				ui.Text(s.tr("清空日志", "Clear Logs")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2))
-			}).OnClick(func() {
-				ext.logs = nil
-				ext.logsClearedAt = time.Now()
-				s.invalidate()
-			})
-		})
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 		ui.ScrollView().Key("c-wb-term-body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Padding(8, 14), style.Gap(3)).Children(func() {
 				type termLine struct {
@@ -4233,6 +4520,21 @@ func (s *Shell) consoleWbDiffSurface() {
 				ui.Text(s.tr("当你在工作台让 Agent 修改代码或文档后，这里会实时展示带行号的统一 Diff。", "Edits made by the agent in this workspace appear here as line-numbered diffs.")).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.LineHeight(1.5))
 			})
 			return
+		}
+
+		// Clear stale selected file if it no longer exists in wbDiffCache so
+		// neither the chip bar nor the diff list can ever get stuck blank.
+		if ext.diffSelectedFile != "" {
+			found := false
+			for i := range s.console.wbDiffCache {
+				if s.console.wbDiffCache[i].path == ext.diffSelectedFile {
+					found = true
+					break
+				}
+			}
+			if !found {
+				ext.diffSelectedFile = ""
+			}
 		}
 
 		// Multi-file switcher chips
@@ -4697,12 +4999,20 @@ func (s *Shell) toggleSkillEnabled(id string) {
 	if s.settings == nil {
 		return
 	}
+	enabled := false
 	s.settings.update(func(x *Settings) {
 		if idx := slices.Index(x.DisabledSkills, id); idx >= 0 {
 			x.DisabledSkills = append(x.DisabledSkills[:idx], x.DisabledSkills[idx+1:]...)
+			enabled = true
 		} else {
 			x.DisabledSkills = append(x.DisabledSkills, id)
+			enabled = false
 		}
 	})
+	if enabled {
+		s.reloadAgentAsync(s.tr("已启用技能：", "Enabled skill: ") + id)
+	} else {
+		s.reloadAgentAsync(s.tr("已停用技能：", "Disabled skill: ") + id)
+	}
 	s.invalidate()
 }

@@ -96,10 +96,12 @@ func openIdeas(d *Data, dir *store.Dir) (*Ideas, error) {
 		disk: ideasDisk{Dismissed: map[string]time.Time{}},
 	}
 	if dir != nil {
-		if err := dir.Load("ideas.json", &id.disk); err == nil {
+		if err := loadJSONWithBackup(dir, "ideas.json", &id.disk); err == nil {
 			if id.disk.Dismissed == nil {
 				id.disk.Dismissed = map[string]time.Time{}
 			}
+		} else {
+			id.disk = ideasDisk{Dismissed: map[string]time.Time{}}
 		}
 	}
 	return id, nil
@@ -127,7 +129,7 @@ func normalizeIdeaTopic(topic, title string) string {
 	}
 	out := strings.Trim(b.String(), "-")
 	if len(out) > 64 {
-		out = out[:64]
+		out = strings.TrimRight(truncateUTF8Bytes(out, 64), "-")
 	}
 	return out
 }

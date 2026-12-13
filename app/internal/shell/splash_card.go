@@ -179,7 +179,7 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 			AppID: appID, Title: s.tr("今日概览", "Today"), Kicker: strings.ToUpper(now.Format("Jan 02 · Mon")),
 			Headline: s.tr("今天，聚焦最重要的小事", "Focus on what matters today"),
 			Subtitle: fmt.Sprintf(s.tr("%d 场日程 · %d 项今日待办", "%d events · %d todos for today"), todayEvs, todayTodos),
-			HeroNum:  now.Format("02"), HeroCaption: strings.ToUpper(now.Format("JAN")),
+			HeroNum:  now.Format("02"), HeroCaption: strings.ToUpper(now.Format("Jan")),
 			ArtKind: "sun", Seed: theme.SeedTeal, IconName: "sun",
 			CTALabel: s.tr("展开今日简报", "Open Today Brief"), TargetView: "today:brief",
 			Links: []splashLink{
@@ -200,7 +200,7 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 		return splashSpec{
 			AppID: appID, Title: s.tr("日程日历", "Calendar"), Kicker: strings.ToUpper(now.Format("2006 · January")),
 			Headline: s.tr("时间有节奏，安排不遗漏", "Your schedule, calmly laid out"),
-			Subtitle: sub, HeroNum: now.Format("02"), HeroCaption: strings.ToUpper(now.Format("MON")),
+			Subtitle: sub, HeroNum: now.Format("02"), HeroCaption: strings.ToUpper(now.Format("Mon")),
 			ArtKind: "calendar", Seed: theme.SeedIris, IconName: "calendar",
 			CTALabel: s.tr("打开月历表", "Open Calendar"), TargetView: "calendar:view",
 			Links: []splashLink{

@@ -135,7 +135,9 @@ func askZone(q string, now time.Time) (Answer, bool) {
 		} else if m[5] != "" {
 			min, _ = strconv.Atoi(m[5])
 		}
-		if (m[2] == "下午" || m[2] == "晚上") && h < 12 {
+		if m[2] == "晚上" && h == 12 {
+			h = 0
+		} else if (m[2] == "下午" || m[2] == "晚上") && h < 12 {
 			h += 12
 		}
 		return convertZone(h, min, fromZ, toZ, now)

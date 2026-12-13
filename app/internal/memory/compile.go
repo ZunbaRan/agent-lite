@@ -152,7 +152,7 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 			continue
 		}
 		if len(txt) > maxBatchBytes {
-			txt = txt[:maxBatchBytes] + "\n...[truncated]..."
+			txt = truncateUTF8Bytes(txt, maxBatchBytes) + "\n...[truncated]..."
 		}
 		if curBytes+len(txt) > maxBatchBytes && len(cur) > 0 {
 			batches = append(batches, cur)
@@ -193,7 +193,7 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 				}
 				snippet := pg.Body
 				if len(snippet) > 1200 {
-					snippet = snippet[:1200] + "\n..."
+					snippet = truncateUTF8Bytes(snippet, 1200) + "\n..."
 				}
 				block := fmt.Sprintf("--- [[%s]] (%s) ---\n%s\n", pg.Slug, pg.Frontmatter.Description, snippet)
 				up.WriteString(block)
@@ -269,7 +269,7 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 			}
 			body := pg.Body
 			if len(body) > 1800 {
-				body = body[:1800] + "\n..."
+				body = truncateUTF8Bytes(body, 1800) + "\n..."
 			}
 			chunk := fmt.Sprintf("--- [[%s]] (domain=%s | desc=%s) ---\n%s\n", pg.Slug, pg.Frontmatter.Domain, pg.Frontmatter.Description, body)
 			orgPrompt.WriteString(chunk)
@@ -292,6 +292,9 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 					slug := SanitizeSlug(c.Slug)
 					line := strings.TrimSpace(c.ConflictLine)
 					if slug == "" || line == "" {
+						continue
+					}
+					if isSelfConflictLine(slug, line) {
 						continue
 					}
 					if !strings.HasPrefix(strings.ToUpper(line), "CONFLICT:") && !strings.HasPrefix(strings.ToUpper(line), "- CONFLICT:") {
@@ -348,6 +351,32 @@ func (s *Store) LoadProjectSources(projectID string) (map[string]string, error) 
 		out[e.Name()] = string(b)
 	}
 	return out, nil
+}
+
+// isSelfConflictLine reports whether an Organizer conflict line only references
+// a single page against itself (e.g. `[[foo]] ...; [[foo]] ...`), which is a
+// spurious intra-page self-conflict rather than a genuine cross-page conflict.
+func isSelfConflictLine(targetSlug, line string) bool {
+	matches := wikiLinkSlugRe.FindAllStringSubmatch(line, -1)
+	if len(matches) == 0 {
+		return false
+	}
+	distinct := map[string]bool{}
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		if sl := SanitizeSlug(m[1]); sl != "" {
+			distinct[sl] = true
+		}
+	}
+	if len(distinct) == 0 {
+		return false
+	}
+	if len(distinct) == 1 && (len(matches) >= 2 || distinct[SanitizeSlug(targetSlug)]) {
+		return true
+	}
+	return false
 }
 
 func decodeStrictJSON(raw string, dst any) error {

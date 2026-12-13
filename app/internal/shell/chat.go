@@ -359,8 +359,13 @@ func (s *Shell) appendSessionError(sessID, errText, retryText, origin string, de
 }
 
 func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
-	text = strings.TrimSpace(text)
 	imgs := slices.Clone(s.chat.pendingImages)
+	s.dispatchUserMessageWithImages(text, origin, steer, imgs)
+}
+
+func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, imgs []agent.ImageAttachment) {
+	text = strings.TrimSpace(text)
+	imgs = slices.Clone(imgs)
 	if text == "" && len(imgs) == 0 {
 		return
 	}
@@ -381,14 +386,11 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		fullDisplayText = annPrefix + text
 	}
 	appShotPrefix := formatAppShotContextPrefix(imgs)
+	activeSessID := s.activeSessID()
 
 	// Queue (Enter) or Steer (⌘Enter) when a turn is already running!
 	if s.chat.running {
 		s.chat.pendingImages = nil
-		activeSessID := s.sess.activeID
-		if activeSessID == "" {
-			activeSessID = mainSessionID
-		}
 		targetBackend := s.backendForSession(activeSessID)
 		s.setChatInput("")
 		s.chat.hasAnswer = false
@@ -438,10 +440,11 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		return
 	}
 
-	if s.sess.compacting {
+	if s.isSessionCompacting(activeSessID) {
+		s.chat.pendingImages = nil
 		s.setChatInput("")
 		s.chat.hasAnswer = false
-		s.enqueueCompactionPrompt(s.sess.activeID, fullDisplayText, origin)
+		s.enqueueCompactionPromptWithImages(activeSessID, fullDisplayText, origin, imgs)
 		return
 	}
 	if origin != "retry" && len(imgs) == 0 && annPrefix == "" && isGreetingPrompt(text) {
@@ -491,10 +494,6 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	s.markPanelUserSend()
 	s.notifyStreamRunStateChange()
 	s.invalidate()
-	activeSessID := s.sess.activeID
-	if activeSessID == "" {
-		activeSessID = mainSessionID
-	}
 	targetBackend := s.backendForSession(activeSessID)
 	wirePayload := ctx + langPrefix + scopePrefix + autoRecall + appShotPrefix + fullDisplayText
 	go func() {
@@ -515,6 +514,7 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		mu.Unlock()
 		if err != nil {
 			retryText := fullDisplayText
+			retryImgs := slices.Clone(imgs)
 			s.onMain(func() {
 				if isCompactionBusyErr(err) {
 					if s.sess.activeID == activeSessID || (s.sess.activeID == "" && activeSessID == mainSessionID) {
@@ -536,8 +536,8 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 							}
 						}
 					}
-					s.sess.compacting = true
-					s.enqueueCompactionPrompt(activeSessID, retryText, origin)
+					s.setSessionCompacting(activeSessID, true)
+					s.enqueueCompactionPromptWithImages(activeSessID, retryText, origin, retryImgs)
 					return
 				}
 				s.appendSessionError(activeSessID, s.tr("发送失败：", "Couldn't send: ")+err.Error(), retryText, "retry", false, true)
@@ -776,6 +776,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 			// with ZERO full-window s.invalidate()!
 			return
 		}
+	case agent.CompactionStart, agent.CompactionEnd:
+		s.handleSessionCompactionEvent(s.activeSessID(), e)
+		return
 	case agent.Retrying:
 		c.tool = s.tr("重试中：", "Retrying: ") + e.Text
 		s.litePushPhase(phaseTool, c.tool, "retry")
@@ -901,12 +904,13 @@ func (s *Shell) applyEvent(e agent.Event) {
 		// Layer 1: asynchronously generate context-aware next-prompt + follow-ups.
 		s.refreshNextSuggestions()
 		// Proactive Hook (Turns 1..5): decide if Agent should proactively follow up with Interactive UI.
+		activeSessID := s.activeSessID()
 		if !wasProactive && !wasBGWakeup && !e.Aborted {
 			s.maybeProactiveAfterTurn()
-			s.maybeCompactMainSession()
+			s.maybeCompactSession(activeSessID)
 		}
-		if len(s.sess.compactionQueue) > 0 && !s.sess.compacting {
-			s.flushCompactionQueue()
+		if s.sessionCompactionQueueLen(activeSessID) > 0 && !s.isSessionCompacting(activeSessID) {
+			s.flushCompactionQueueFor(activeSessID)
 		}
 		s.finishA2ATurn()
 	}

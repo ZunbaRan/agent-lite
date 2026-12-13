@@ -26,6 +26,7 @@ import (
 	"pi-go/ext/bgworker"
 	piagent "pi-go/pkg/agent"
 	"pi-go/pkg/ai"
+	"pi-go/pkg/compaction"
 	"pi-go/pkg/extensions"
 	pimcp "pi-go/pkg/mcp"
 	"pi-go/pkg/runtime"
@@ -55,9 +56,10 @@ type Config struct {
 	// timeout (covering the 120s destructive confirmation card).
 	LiteServer *gomcp.Server
 
-	// StudioServer optionally mounts heavy L2 App-Builder tools (plugin_create,
-	// plugin_validate, plugin_templates) under "studio" with deferred exposure
-	// (activated on demand via pi-go tool_search) to cut Turn-1 token cost.
+	// StudioServer optionally mounts L2 App-Builder tools (plugin_create,
+	// plugin_validate, plugin_templates) under "studio" with static direct
+	// exposure (matching CoreMCP) so params["tools"] never mutates mid-session
+	// via tool_search or emits toolsRemoved across restarts (zero KV-Cache bust).
 	StudioServer *gomcp.Server
 
 	// Background worker delegation (pi-go ext/bgworker): when EnableBackgroundTasks
@@ -79,6 +81,23 @@ type Config struct {
 	Logf               func(format string, args ...any)
 }
 
+type statsCache struct {
+	mu     sync.Mutex
+	dirty  bool
+	gen    uint64
+	cached agent.SessionUsage
+}
+
+func (c *statsCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.gen++
+	c.dirty = true
+	c.mu.Unlock()
+}
+
 // Backend implements agent.Backend using pi-go/pkg/sdk completely in-process.
 type Backend struct {
 	cfg             Config
@@ -88,11 +107,14 @@ type Backend struct {
 	bgEnv           map[string]string
 	hooks           *hookManager
 	prefixMutations *atomic.Int64
+	compacting      atomic.Bool
+	stats           *statsCache
 	events          chan agent.Event
 
-	mu     sync.Mutex
-	closed bool
-	done   chan struct{}
+	mu      sync.Mutex
+	unsubRT func()
+	closed  bool
+	done    chan struct{}
 }
 
 // New constructs a Backend. Call Start before sending prompts.
@@ -118,7 +140,7 @@ func New(cfg Config) *Backend {
 			Name: "studio",
 			Config: pimcp.ServerConfig{
 				InMemoryServer: cfg.StudioServer,
-				Exposure:       piagent.ExposureDeferred,
+				Exposure:       piagent.ExposureDirect,
 				Timeout:        300,
 				Description:    "L2 self-built App & PC Board Studio tools (templates, validate, create)",
 			},
@@ -200,9 +222,10 @@ func New(cfg Config) *Backend {
 	//    prefix KV-Cache mid-session!), redirecting it to an append-only
 	//    CustomMessage right before the user prompt whenever it changes.
 	// 2. Computes a deterministic SHA-256 hash of the effective system prompt
-	//    prefix on every turn within a session and counts any unexpected
-	//    mid-session prefix mutation (exposed via Backend.PrefixMutations()).
+	//    prefix AND active tool declarations on every turn within a session and
+	//    counts any unexpected mid-session prefix/tool mutation (PrefixMutations()).
 	prefixMutations := &atomic.Int64{}
+	stats := &statsCache{dirty: true}
 	{
 		var pfMu sync.Mutex
 		lastBGDigest := ""
@@ -213,6 +236,7 @@ func New(cfg Config) *Backend {
 				lastBGDigest = ""
 				lastPrefixHash = ""
 				pfMu.Unlock()
+				stats.invalidate()
 				return nil
 			})
 			api.OnBeforeAgentStart(func(_ extensions.Context, ev extensions.BeforeAgentStartEvent) (*extensions.BeforeAgentStartResult, error) {
@@ -236,12 +260,27 @@ func New(cfg Config) *Backend {
 						}
 					}
 				}
-				// Verify byte-level immutability of effective system prompt prefix.
-				h := hashSystemPromptDraft(ev.SystemPrompt, ev.SystemPromptOptions)
+				// Collect active tool names & definitions so any mid-session tool
+				// schema addition/removal is detected by PrefixMutations().
+				activeNames := api.GetActiveTools()
+				var activeTools []extensions.ToolInfo
+				if len(activeNames) > 0 {
+					activeSet := make(map[string]bool, len(activeNames))
+					for _, name := range activeNames {
+						activeSet[name] = true
+					}
+					for _, ti := range api.GetAllTools() {
+						if activeSet[ti.Name] {
+							activeTools = append(activeTools, ti)
+						}
+					}
+				}
+				// Verify byte-level immutability of effective system prompt + tools prefix.
+				h := hashSystemPromptDraft(ev.SystemPrompt, ev.SystemPromptOptions, activeTools)
 				pfMu.Lock()
 				if lastPrefixHash != "" && h != lastPrefixHash {
 					prefixMutations.Add(1)
-					cfg.Logf("pigo: KV-Cache warning: mid-session system prompt prefix mutated (%s -> %s)", lastPrefixHash[:8], h[:8])
+					cfg.Logf("pigo: KV-Cache warning: mid-session system prompt/tools prefix mutated (%s -> %s)", lastPrefixHash[:8], h[:8])
 				}
 				lastPrefixHash = h
 				pfMu.Unlock()
@@ -265,15 +304,18 @@ func New(cfg Config) *Backend {
 			return nil
 		}))
 	}
-	if cfg.OnCompact != nil {
+	{
 		onCompact := cfg.OnCompact
 		inlineExts = append(inlineExts, extensions.NewExtension("memory-compaction-flush", func(api extensions.API) error {
 			api.OnSessionCompact(func(ctx extensions.Context, ev extensions.SessionCompactEvent) error {
-				label := ""
-				if sm := ctx.SessionManager(); sm != nil {
-					label = sm.SessionName()
+				stats.invalidate()
+				if onCompact != nil {
+					label := ""
+					if sm := ctx.SessionManager(); sm != nil {
+						label = sm.SessionName()
+					}
+					onCompact(label, ev.CompactionEntry.Summary)
 				}
-				onCompact(label, ev.CompactionEntry.Summary)
 				return nil
 			})
 			return nil
@@ -329,6 +371,7 @@ func New(cfg Config) *Backend {
 		bgEnv:           bgEnv,
 		hooks:           hooks,
 		prefixMutations: prefixMutations,
+		stats:           stats,
 		events:          make(chan agent.Event, 1024),
 		done:            make(chan struct{}),
 	}
@@ -337,7 +380,7 @@ func New(cfg Config) *Backend {
 }
 
 // PrefixMutations returns the number of unexpected mid-session system-prompt
-// prefix mutations detected across turns (healthy steady state is 0).
+// or active-tool prefix mutations detected across turns (healthy steady state is 0).
 func (b *Backend) PrefixMutations() int {
 	if b.prefixMutations == nil {
 		return 0
@@ -345,7 +388,66 @@ func (b *Backend) PrefixMutations() int {
 	return int(b.prefixMutations.Load())
 }
 
-func hashSystemPromptDraft(base string, draft *extensions.SystemPromptDraft) string {
+func (b *Backend) invalidateStats() {
+	b.stats.invalidate()
+}
+
+func (b *Backend) emitEvent(ev agent.Event) {
+	select {
+	case b.events <- ev:
+	case <-b.done:
+	default:
+		b.cfg.Logf("pigo: event channel full, dropping %s", ev.Kind)
+	}
+}
+
+func (b *Backend) attachRuntimeSubscriptions() {
+	rt := b.inner.Runtime()
+	b.mu.Lock()
+	oldUnsub := b.unsubRT
+	b.unsubRT = nil
+	if b.closed || rt == nil {
+		b.mu.Unlock()
+		if oldUnsub != nil {
+			oldUnsub()
+		}
+		return
+	}
+	unsub := rt.Subscribe(func(sev runtime.SessionEvent) {
+		switch runtime.SessionEventType(sev.Type) {
+		case runtime.EventCompactionStart:
+			b.compacting.Store(true)
+			b.emitEvent(agent.Event{
+				Kind: agent.CompactionStart,
+				Text: sev.Reason,
+			})
+		case runtime.EventCompactionEnd:
+			b.compacting.Store(false)
+			b.invalidateStats()
+			ev := agent.Event{
+				Kind:    agent.CompactionEnd,
+				Text:    sev.ErrorMessage,
+				IsError: sev.ErrorMessage != "",
+				Aborted: sev.Aborted,
+			}
+			if sev.CompactionResult != nil {
+				ev.TokensBefore = sev.CompactionResult.TokensBefore
+				ev.TokensAfter = sev.CompactionResult.EstimatedTokensAfter
+				if ev.Text == "" {
+					ev.Text = sev.CompactionResult.Summary
+				}
+			}
+			b.emitEvent(ev)
+		}
+	})
+	b.unsubRT = unsub
+	b.mu.Unlock()
+	if oldUnsub != nil {
+		oldUnsub()
+	}
+}
+
+func hashSystemPromptDraft(base string, draft *extensions.SystemPromptDraft, activeTools []extensions.ToolInfo) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(base))
 	if draft != nil {
@@ -356,6 +458,61 @@ func hashSystemPromptDraft(base string, draft *extensions.SystemPromptDraft) str
 		if draft.AppendSystemPrompt != "" {
 			_, _ = h.Write([]byte("\x00append:"))
 			_, _ = h.Write([]byte(draft.AppendSystemPrompt))
+		}
+		if len(draft.SelectedTools) > 0 {
+			sel := append([]string(nil), draft.SelectedTools...)
+			sort.Strings(sel)
+			_, _ = h.Write([]byte("\x00sel:"))
+			for _, name := range sel {
+				_, _ = h.Write([]byte(name))
+				_, _ = h.Write([]byte{0})
+			}
+		}
+		if len(draft.HiddenTools) > 0 {
+			hid := append([]string(nil), draft.HiddenTools...)
+			sort.Strings(hid)
+			_, _ = h.Write([]byte("\x00hid:"))
+			for _, name := range hid {
+				_, _ = h.Write([]byte(name))
+				_, _ = h.Write([]byte{0})
+			}
+		}
+		if len(draft.ToolSnippets) > 0 {
+			keys := make([]string, 0, len(draft.ToolSnippets))
+			for k := range draft.ToolSnippets {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			_, _ = h.Write([]byte("\x00snip:"))
+			for _, k := range keys {
+				_, _ = h.Write([]byte(k))
+				_, _ = h.Write([]byte{'='})
+				_, _ = h.Write([]byte(draft.ToolSnippets[k]))
+				_, _ = h.Write([]byte{0})
+			}
+		}
+		if len(draft.ToolGuidelines) > 0 {
+			keys := make([]string, 0, len(draft.ToolGuidelines))
+			for k := range draft.ToolGuidelines {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			_, _ = h.Write([]byte("\x00guide:"))
+			for _, k := range keys {
+				_, _ = h.Write([]byte(k))
+				_, _ = h.Write([]byte{'='})
+				for _, g := range draft.ToolGuidelines[k] {
+					_, _ = h.Write([]byte(g))
+					_, _ = h.Write([]byte{0})
+				}
+			}
+		}
+		if len(draft.PromptGuidelines) > 0 {
+			_, _ = h.Write([]byte("\x00pguide:"))
+			for _, g := range draft.PromptGuidelines {
+				_, _ = h.Write([]byte(g))
+				_, _ = h.Write([]byte{0})
+			}
 		}
 		if len(draft.CustomSections) > 0 {
 			keys := make([]string, 0, len(draft.CustomSections))
@@ -372,6 +529,31 @@ func hashSystemPromptDraft(base string, draft *extensions.SystemPromptDraft) str
 			}
 		}
 	}
+	if len(activeTools) > 0 {
+		tools := append([]extensions.ToolInfo(nil), activeTools...)
+		sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+		_, _ = h.Write([]byte("\x00tools:"))
+		for _, t := range tools {
+			_, _ = h.Write([]byte(t.Name))
+			_, _ = h.Write([]byte{'\x1f'})
+			_, _ = h.Write([]byte(t.Description))
+			_, _ = h.Write([]byte{'\x1f'})
+			_, _ = h.Write([]byte(t.Exposure))
+			_, _ = h.Write([]byte{'\x1f'})
+			if len(t.Parameters) > 0 {
+				if raw, err := json.Marshal(t.Parameters); err == nil {
+					_, _ = h.Write(raw)
+				}
+			}
+			_, _ = h.Write([]byte{'\x1f'})
+			if len(t.OutputSchema) > 0 {
+				if raw, err := json.Marshal(t.OutputSchema); err == nil {
+					_, _ = h.Write(raw)
+				}
+			}
+			_, _ = h.Write([]byte{0})
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -384,15 +566,10 @@ func (b *Backend) pumpEvents() {
 		case ev := <-src:
 			mapped := mapEvent(ev)
 			if mapped.Kind == agent.TurnDone {
+				b.invalidateStats()
 				mapped.EntryID = b.CurrentLeafEntryID()
 			}
-			select {
-			case b.events <- mapped:
-			case <-b.done:
-				return
-			default:
-				b.cfg.Logf("pigo: event channel full, dropping %s", mapped.Kind)
-			}
+			b.emitEvent(mapped)
 		}
 	}
 }
@@ -427,7 +604,12 @@ func mapEvent(ev sdk.Event) agent.Event {
 
 // Start initializes the in-process SessionRuntime and connects MCP servers.
 func (b *Backend) Start() error {
-	return b.inner.Start(context.Background())
+	if err := b.inner.Start(context.Background()); err != nil {
+		return err
+	}
+	b.attachRuntimeSubscriptions()
+	b.invalidateStats()
+	return nil
 }
 
 // Prompt sends a user message (or queues a follow-up while busy).
@@ -437,10 +619,57 @@ func (b *Backend) Prompt(text string) error { return b.inner.Prompt(text) }
 func (b *Backend) Abort() error { return b.inner.Abort() }
 
 // NewSession starts a fresh conversation.
-func (b *Backend) NewSession() error { return b.inner.NewSession() }
+func (b *Backend) NewSession() error {
+	err := b.inner.NewSession()
+	if err == nil {
+		b.invalidateStats()
+	}
+	return err
+}
 
-// SetModel switches model and/or thinking level.
-func (b *Backend) SetModel(model, thinking string) error { return b.inner.SetModel(model, thinking) }
+// CurrentModelThinking reports the live runtime's currently applied (model, thinking).
+func (b *Backend) CurrentModelThinking() (model, thinking string) {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.Agent() == nil {
+		return "", ""
+	}
+	return rt.Agent().Model().ID, string(rt.Agent().ThinkingLevel())
+}
+
+// SetModel switches model and/or thinking level, skipping no-op updates so
+// session switches never write duplicate model_change/thinking_level_change
+// entries into the session JSONL.
+func (b *Backend) SetModel(model, thinking string) error {
+	normModel := strings.TrimSpace(model)
+	if slash := strings.IndexByte(normModel, '/'); slash > 0 {
+		normModel = normModel[slash+1:]
+	}
+	normThinking := strings.TrimSpace(thinking)
+	curM, curT := b.CurrentModelThinking()
+	if curM != "" || curT != "" {
+		modelSame := normModel == "" || strings.EqualFold(curM, normModel)
+		thinkSame := normThinking == "" || strings.EqualFold(curT, normThinking)
+		if modelSame && thinkSame {
+			return nil
+		}
+	}
+	err := b.inner.SetModel(model, thinking)
+	if err == nil {
+		b.invalidateStats()
+	}
+	return err
+}
+
+// IsCompacting reports whether context compaction is currently running.
+func (b *Backend) IsCompacting() bool {
+	if b.compacting.Load() {
+		return true
+	}
+	if rt := b.inner.Runtime(); rt != nil {
+		return rt.GetState().IsCompacting
+	}
+	return false
+}
 
 // SetEnv updates an environment variable (e.g. DEEPSEEK_API_KEY) for both the
 // active runtime, background workers, and future restarts.
@@ -527,7 +756,15 @@ func (b *Backend) Events() <-chan agent.Event { return b.events }
 func (b *Backend) Status() agent.Status { return mapStatus(b.inner.Status()) }
 
 // Restart closes the current SessionRuntime and starts a fresh one.
-func (b *Backend) Restart() error { return b.inner.Restart() }
+func (b *Backend) Restart() error {
+	if err := b.inner.Restart(); err != nil {
+		return err
+	}
+	b.compacting.Store(false)
+	b.attachRuntimeSubscriptions()
+	b.invalidateStats()
+	return nil
+}
 
 // Runtime returns the active pi-go SessionRuntime for inspection (e.g. MCP/Skill managers).
 func (b *Backend) Runtime() *runtime.SessionRuntime { return b.inner.Runtime() }
@@ -539,36 +776,93 @@ func (b *Backend) Cwd() string {
 	return b.cfg.Cwd
 }
 
+func modelContextWindow(rt *runtime.SessionRuntime) int {
+	if rt == nil || rt.Agent() == nil {
+		return 0
+	}
+	m := rt.Agent().Model()
+	if m.ContextWindow > 0 {
+		return m.ContextWindow
+	}
+	low := strings.ToLower(strings.TrimSpace(m.ID))
+	switch {
+	case strings.HasPrefix(low, "deepseek-v4"):
+		return 1_000_000
+	case low == "deepseek-chat" || low == "deepseek-reasoner":
+		return 128_000
+	default:
+		return 0
+	}
+}
+
 // SessionStats reports aggregate token and prompt-cache usage for the active
-// session, plus the true active context window size (ContextTokens) from the
-// latest assistant turn in the active post-compaction context.
+// session, plus the true active context window size (ContextTokens) and real
+// model ContextWindow. Results are cached with zero per-frame allocations and
+// invalidated only on TurnDone, OnCompact, SwitchSession, NewSession,
+// RewindSessionTo, SetModel, Start, and Restart.
 func (b *Backend) SessionStats() agent.SessionUsage {
+	if b == nil || b.stats == nil {
+		return agent.SessionUsage{}
+	}
+	b.stats.mu.Lock()
+	if !b.stats.dirty {
+		u := b.stats.cached
+		b.stats.mu.Unlock()
+		return u
+	}
+	gen := b.stats.gen
+	b.stats.mu.Unlock()
+
+	u := b.computeSessionStats()
+
+	b.stats.mu.Lock()
+	if b.stats.gen == gen {
+		b.stats.cached = u
+		b.stats.dirty = false
+	}
+	b.stats.mu.Unlock()
+	return u
+}
+
+func (b *Backend) computeSessionStats() agent.SessionUsage {
 	rt := b.inner.Runtime()
 	if rt == nil {
 		return agent.SessionUsage{}
 	}
 	st := rt.GetSessionStats()
+	ctxWindow := modelContextWindow(rt)
 	ctxTokens := 0
 	lastInput := 0
 	lastCacheRead := 0
 	lastColdStart := false
 	if sm := rt.SessionManager(); sm != nil {
-		msgs := sm.BuildContext().Messages
+		proj := sm.BuildProjection()
+		branch := sm.GetBranch("")
+		ctxTokens = compaction.EstimateProjectedContextTokens(proj, branch).Tokens
+
+		msgs := proj.Messages
 		var lastTS, prevTS int64
 		foundLast := false
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]
-			if m.Role == ai.RoleAssistant && m.Usage != nil {
-				if !foundLast {
-					ctxTokens = m.Usage.Input + m.Usage.CacheRead + m.Usage.Output
-					lastInput = m.Usage.Input
-					lastCacheRead = m.Usage.CacheRead
-					lastTS = m.Timestamp
-					foundLast = true
-				} else {
-					prevTS = m.Timestamp
-					break
-				}
+			if m.Role != ai.RoleAssistant || m.Usage == nil {
+				continue
+			}
+			if m.StopReason == ai.StopAborted || m.StopReason == ai.StopError {
+				continue
+			}
+			usageSum := m.Usage.Input + m.Usage.Output + m.Usage.CacheRead + m.Usage.CacheWrite
+			if usageSum <= 0 && m.Usage.TotalTokens <= 0 {
+				continue
+			}
+			if !foundLast {
+				lastInput = m.Usage.Input + m.Usage.CacheWrite
+				lastCacheRead = m.Usage.CacheRead
+				lastTS = m.Timestamp
+				foundLast = true
+			} else {
+				prevTS = m.Timestamp
+				break
 			}
 		}
 		if foundLast && lastInput+lastCacheRead > 0 {
@@ -586,6 +880,7 @@ func (b *Backend) SessionStats() agent.SessionUsage {
 		CacheWrite:    st.Tokens.CacheWrite,
 		Total:         st.Tokens.Total,
 		ContextTokens: ctxTokens,
+		ContextWindow: ctxWindow,
 		Cost:          st.Cost,
 		LastInput:     lastInput,
 		LastCacheRead: lastCacheRead,
@@ -612,6 +907,7 @@ func (b *Backend) SwitchSession(sessionPath string) ([]agent.SessionMessage, err
 	if err := rt.SwitchSession(context.Background(), sessionPath); err != nil {
 		return nil, err
 	}
+	b.invalidateStats()
 	return extractSessionMessages(rt), nil
 }
 
@@ -628,6 +924,7 @@ func (b *Backend) NewSessionFile(name string) (string, error) {
 	if strings.TrimSpace(name) != "" {
 		rt.SetSessionName(strings.TrimSpace(name))
 	}
+	b.invalidateStats()
 	if sm := rt.SessionManager(); sm != nil {
 		return sm.SessionFile(), nil
 	}
@@ -663,6 +960,7 @@ func (b *Backend) Compact(customInstructions string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	_, err := rt.Compact(ctx, customInstructions)
+	b.invalidateStats()
 	return err
 }
 
@@ -873,6 +1171,7 @@ func (b *Backend) RewindSessionTo(beforeEntryID string) ([]agent.SessionMessage,
 		}
 	}
 
+	b.invalidateStats()
 	return extractSessionMessages(rt), nil
 }
 
@@ -1274,6 +1573,13 @@ func stripInternalDirectives(txt string) string {
 
 // Close shuts down the in-process runtime and stops event forwarding.
 func (b *Backend) Close() error {
+	b.mu.Lock()
+	unsub := b.unsubRT
+	b.unsubRT = nil
+	b.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
 	err := b.inner.Close()
 	b.mu.Lock()
 	if !b.closed {
@@ -1285,11 +1591,12 @@ func (b *Backend) Close() error {
 }
 
 var (
-	_ agent.Backend               = (*Backend)(nil)
-	_ agent.BackgroundController  = (*Backend)(nil)
-	_ agent.StatsProvider         = (*Backend)(nil)
-	_ agent.SessionController     = (*Backend)(nil)
-	_ agent.SessionTreeController = (*Backend)(nil)
-	_ agent.SteeringController    = (*Backend)(nil)
-	_ agent.HookController        = (*Backend)(nil)
+	_ agent.Backend                 = (*Backend)(nil)
+	_ agent.BackgroundController    = (*Backend)(nil)
+	_ agent.StatsProvider           = (*Backend)(nil)
+	_ agent.CompactionStateProvider = (*Backend)(nil)
+	_ agent.SessionController       = (*Backend)(nil)
+	_ agent.SessionTreeController   = (*Backend)(nil)
+	_ agent.SteeringController      = (*Backend)(nil)
+	_ agent.HookController          = (*Backend)(nil)
 )

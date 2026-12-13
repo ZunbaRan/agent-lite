@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/macos"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
@@ -202,8 +203,40 @@ func (s *Shell) applyDefaultModelThinking(model, thinking string) {
 			x.Thinking = clamped
 		})
 	}
+	// Collect s.backend and every active session backend (including side chats)
+	// so switching the default model takes effect immediately across sessions.
+	type backendTarget struct {
+		b        agent.Backend
+		model    string
+		thinking string
+	}
+	var targets []backendTarget
+	seen := map[agent.Backend]bool{}
 	if s.backend != nil {
-		go func(m, t string) { _ = s.backend.SetModel(m, t) }(model, clamped)
+		seen[s.backend] = true
+		targets = append(targets, backendTarget{b: s.backend, model: model, thinking: clamped})
+	}
+	s.sessRT.mu.Lock()
+	for sid, b := range s.sessRT.backends {
+		if b == nil || seen[b] {
+			continue
+		}
+		seen[b] = true
+		tm, tt := model, clamped
+		if rec := s.sessionByID(sid); rec != nil && rec.Kind == "workbench" &&
+			(strings.TrimSpace(rec.Model) != "" || strings.TrimSpace(rec.Thinking) != "") {
+			tm, tt = s.EffectiveSessionModelThinking(sid)
+		}
+		targets = append(targets, backendTarget{b: b, model: tm, thinking: tt})
+	}
+	s.sessRT.mu.Unlock()
+
+	if len(targets) > 0 {
+		go func(list []backendTarget) {
+			for _, t := range list {
+				_ = t.b.SetModel(t.model, t.thinking)
+			}
+		}(targets)
 	}
 	s.recordSettingTouch("default-model")
 	s.invalidate()
@@ -307,6 +340,9 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 				if s.settings != nil {
 					s.settings.update(func(x *Settings) { x.SmartSuggest = &v })
 				}
+				if !v {
+					s.clearSmartSuggestions(true)
+				}
 				s.recordSettingTouch("smart-suggest")
 				s.invalidate()
 			},
@@ -331,6 +367,7 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 				if s.settings != nil {
 					s.settings.update(func(x *Settings) { x.MakeRoom = v })
 				}
+				s.arrange()
 				s.recordSettingTouch("make-room")
 				s.invalidate()
 			},
@@ -361,7 +398,7 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			GetBool:  func() bool { return s.settings != nil && s.settings.get().Ball },
 			SetBool: func(v bool) {
 				if s.settings != nil {
-					s.settings.update(func(x *Settings) { x.Ball = v })
+					s.setBall(v)
 				}
 				s.recordSettingTouch("floating-ball")
 				s.invalidate()
@@ -591,8 +628,18 @@ func (s *Shell) searchConsoleSettings(query string) []consoleSettingDef {
 // ==================== HIGHLIGHTED SETTING CARD WRAPPER ====================
 
 func (s *Shell) consoleSettingHighlightCard(settingID, key string, body func()) {
+	s.consoleSettingHighlightCardAny([]string{settingID}, key, body)
+}
+
+func (s *Shell) consoleSettingHighlightCardAny(settingIDs []string, key string, body func()) {
 	accent := s.consoleAccent()
-	hl := s.isSettingHighlighted(settingID)
+	hl := false
+	for _, id := range settingIDs {
+		if s.isSettingHighlighted(id) {
+			hl = true
+			break
+		}
+	}
 	borderCol := theme.Outline
 	borderW := float32(1)
 	bg := theme.SurfaceLowest
@@ -702,6 +749,9 @@ func (s *Shell) consoleSettingsModelsTab() {
 				next := !on
 				if s.settings != nil {
 					s.settings.update(func(x *Settings) { x.SmartSuggest = &next })
+				}
+				if !next {
+					s.clearSmartSuggestions(true)
 				}
 				s.recordSettingTouch("smart-suggest")
 				s.invalidate()
@@ -1300,7 +1350,7 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 
 	actionVerbs := []string{
 		"改", "换", "切", "调", "设", "关", "停", "开", "启", "恢复", "查看", "检查", "管理", "查", "怎么",
-		"switch", "change", "set", "turn off", "turn on", "disable", "enable", "pause", "resume", "check", "open",
+		"switch", "change", "set", "turn off", "turn on", "disable", "enable", "pause", "resume", "stop", "don't", "do not", "check", "open",
 	}
 	hasAction := false
 	for _, av := range actionVerbs {
@@ -1317,27 +1367,42 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 	var reply string
 
 	// 1. Model & Thinking Depth
-	if containsAnyStr(lower, "模型", "model", "deepseek", "思考深度", "思考模式", "flash", "pro") &&
-		containsAnyStr(lower, "模型", "model", "思考", "flash", "pro") {
+	// Strictly require explicit model/thinking keywords and ASCII word boundaries
+	// so ordinary work prompts containing "project"/"problem"/"prompt"/"progress"/
+	// "profile"/"approve" are NEVER hijacked.
+	hasProWord := containsASCIIWord(lower, "pro")
+	hasFlashWord := containsASCIIWord(lower, "flash")
+	hasModelEntity := containsAnyStr(lower, "模型", "deepseek", "v4", "思考深度", "思考模式", "思考等级", "推理深度") ||
+		containsASCIIWord(lower, "model") ||
+		containsASCIIWord(lower, "thinking") ||
+		hasFlashWord ||
+		(hasProWord && containsAnyStr(lower, "切换", "换成", "切到", "换到", "换为", "改为", "改成", "switch", "change to"))
+	hasThinkEntity := containsAnyStr(lower, "思考", "thinking") &&
+		(containsAnyStr(lower, "深度", "模式", "等级", "关", "开", "调", "改", "设", "极深", "中等", "思考高", "思考低", "思考中") ||
+			containsASCIIWord(lower, "off") || containsASCIIWord(lower, "low") ||
+			containsASCIIWord(lower, "medium") || containsASCIIWord(lower, "high") || containsASCIIWord(lower, "max"))
+	if hasModelEntity || hasThinkEntity {
 		prev := s.settings.get()
 		newModel := prev.Model
 		if newModel == "" {
 			newModel = Models[0]
 		}
-		if strings.Contains(lower, "pro") {
+		if hasProWord {
 			newModel = "deepseek-v4-pro"
-		} else if strings.Contains(lower, "flash") {
+		} else if hasFlashWord {
 			newModel = "deepseek-v4-flash"
 		}
 		newThink := prev.Thinking
 		switch {
 		case containsAnyStr(lower, "关闭思考", "关掉思考", "思考关", "thinking off"):
 			newThink = "off"
-		case containsAnyStr(lower, "思考极深", "极深", "max"):
+		case containsAnyStr(lower, "思考极深", "极深") || containsASCIIWord(lower, "max"):
 			newThink = "max"
-		case containsAnyStr(lower, "思考高", "调高", "深度高", "改高", "改中", "调中", "medium", "high"):
+		case containsAnyStr(lower, "思考中", "改中", "调中", "深度中", "中等") || containsASCIIWord(lower, "medium"):
+			newThink = "medium"
+		case containsAnyStr(lower, "思考高", "调高", "深度高", "改高") || containsASCIIWord(lower, "high"):
 			newThink = "high"
-		case containsAnyStr(lower, "思考低", "调低", "深度低", "改低", "low"):
+		case containsAnyStr(lower, "思考低", "调低", "深度低", "改低") || containsASCIIWord(lower, "low"):
 			newThink = "low"
 		}
 		clamped := wbClampThinkingForModel(newModel, newThink)
@@ -1367,11 +1432,43 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 	}
 
 	// 2. Evening Review / Morning Brief / Hotkeys
-	if card == nil && containsAnyStr(lower, "晚间回顾", "晚报", "晨间简报", "晨报", "快捷键", "热键", "hotkey", "shortcut") {
+	if card == nil && containsAnyStr(lower, "晚间回顾", "晚报", "晨间简报", "晨报", "morning brief", "evening review", "快捷键", "热键", "hotkey", "shortcut") {
 		prev := s.settings.get()
-		isOff := containsAnyStr(lower, "关", "停", "别推", "取消", "off", "disable")
-		isOn := containsAnyStr(lower, "开", "启", "恢复", "on", "enable")
-		if containsAnyStr(lower, "晚间", "晚报") {
+		isOff := containsAnyStr(lower, "关", "停", "别推", "不要推", "取消", "disable", "turn off", "don't", "do not") || containsASCIIWord(lower, "off")
+		isOn := containsAnyStr(lower, "恢复", "开启", "打开", "启用", "enable", "turn on") || (containsAnyStr(lower, "开", "启") && !isOff)
+		if containsAnyStr(lower, "晨间", "晨报", "morning brief") {
+			card = &inlineSettingCard{
+				Kind:       "brief",
+				Title:      s.tr("晨间简报（每日 09:00）", "Morning Briefing (09:00)"),
+				Summary:    s.tr("每天早上自动整理今日日程、高优待办与重点提醒", "Daily morning focus summary at 09:00"),
+				TargetTab:  "shortcuts",
+				TargetID:   "morning-brief",
+				TargetPath: s.tr("设置 › 快捷键与简报", "Settings › Shortcuts & Briefings"),
+			}
+			if isOff || isOn {
+				want := isOn && !isOff
+				prevVal := prev.TodayBrief
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) { x.TodayBrief = want })
+				}
+				s.recordSettingTouch("morning-brief")
+				if want {
+					card.Applied = s.tr("已开启晨间简报（每日 09:00）", "Morning Briefing enabled")
+				} else {
+					card.Applied = s.tr("已关闭晨间简报（每日 09:00 不再推送）", "Morning Briefing disabled")
+				}
+				card.UndoLabel = s.tr("撤销", "Undo")
+				card.UndoFn = func() {
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.TodayBrief = prevVal })
+					}
+					s.invalidate()
+				}
+				reply = s.tr("已为你处理晨间简报设置：", "Updated your morning briefing setting:")
+			} else {
+				reply = s.tr("你可以在下方直接切换晨间简报开关：", "Adjust morning briefing below:")
+			}
+		} else if containsAnyStr(lower, "晚间", "晚报", "evening review") {
 			card = &inlineSettingCard{
 				Kind:       "brief",
 				Title:      s.tr("晚间回顾与快捷键", "Evening Review & Hotkeys"),
@@ -1419,8 +1516,8 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 	// 3. Clipboard History Recording
 	if card == nil && containsAnyStr(lower, "剪贴板", "剪切板", "clipboard") {
 		prev := s.settings.get()
-		isPause := containsAnyStr(lower, "暂停", "关", "停", "别记", "pause", "off", "disable")
-		isResume := containsAnyStr(lower, "恢复", "开", "启", "resume", "on", "enable")
+		isPause := containsAnyStr(lower, "暂停", "关", "停", "别记", "不要记", "pause", "disable", "stop", "turn off", "don't", "do not") || containsASCIIWord(lower, "off")
+		isResume := containsAnyStr(lower, "恢复", "开启", "打开", "启用", "重新记录", "resume", "enable", "turn on", "switch on") || (containsAnyStr(lower, "开", "启") && !isPause)
 		card = &inlineSettingCard{
 			Kind:       "clipboard",
 			Title:      s.tr("记录剪贴板历史", "Record Clipboard History"),
@@ -1431,6 +1528,9 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 		}
 		if isPause || isResume {
 			wantPaused := isPause && !isResume
+			if isPause && containsAnyStr(lower, "别", "不要", "don't", "do not", "stop", "pause", "turn off", "disable") {
+				wantPaused = true
+			}
 			prevPaused := prev.ClipPaused
 			if s.settings != nil {
 				s.settings.update(func(x *Settings) {
@@ -1457,8 +1557,56 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 		}
 	}
 
-	// 4. Assistant Display Name
-	if card == nil && containsAnyStr(lower, "助理名", "助理的名", "对外名", "名字", "改名", "agent name") {
+	// 3b. Auto-Approve Local Actions (本地操作免审批)
+	if card == nil && containsAnyStr(lower, "免审批", "本地操作免审批", "自动批准", "自动放行", "本地审批", "auto-approve", "auto approve") {
+		prev := s.settings.get()
+		prevVal := prev.EffectiveAutoApproveLocal()
+		isOff := containsAnyStr(lower, "关", "停", "取消", "逐条确认", "每次确认", "disable", "turn off", "don't", "do not") || containsASCIIWord(lower, "off")
+		isOn := containsAnyStr(lower, "开", "启", "恢复", "enable", "turn on") && !isOff
+		card = &inlineSettingCard{
+			Kind:       "auto-approve",
+			Title:      s.tr("本地操作免审批模式", "Auto-Approve Local Actions"),
+			Summary:    s.tr("日常读文件与常规本地命令自动放行；跨人 A2A、对外发送与高危操作仍需确认", "Routine local reads/commands run silently; A2A, outbound & destructive ops still confirm"),
+			TargetTab:  "privacy",
+			TargetID:   "auto-approve-local",
+			TargetPath: s.tr("设置 › 权限与隐私", "Settings › Permissions & Privacy"),
+		}
+		if isOff || isOn {
+			want := isOn && !isOff
+			if s.settings != nil {
+				s.settings.update(func(x *Settings) {
+					v := want
+					x.AutoApproveLocal = &v
+				})
+			}
+			s.recordSettingTouch("auto-approve-local")
+			if want {
+				card.Applied = s.tr("已开启本地操作免审批模式", "Auto-approve local actions enabled")
+			} else {
+				card.Applied = s.tr("已关闭本地操作免审批（改为逐条确认）", "Auto-approve local actions disabled (ask each time)")
+			}
+			card.UndoLabel = s.tr("撤销", "Undo")
+			card.UndoFn = func() {
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) {
+						v := prevVal
+						x.AutoApproveLocal = &v
+					})
+				}
+				s.invalidate()
+			}
+			reply = s.tr("已为你更新本地操作免审批策略：", "Updated your local auto-approve setting:")
+		} else {
+			reply = s.tr("你可以在下方直接切换「本地操作免审批模式」：", "Toggle local auto-approve below:")
+		}
+	}
+
+	// 4. Assistant Display Name — strictly require explicit assistant/agent naming intent
+	// so code/file rename requests ("帮我改一下这个变量的名字") are NEVER hijacked.
+	hasExplicitAgentName := containsAnyStr(lower, "助理名", "助理的名", "助理改名", "对外名", "对外称呼", "agent name", "assistant name") ||
+		(containsAnyStr(lower, "名字", "改名", "昵称", "称呼", "rename") &&
+			containsAnyStr(lower, "助理", "助手", "你的名字", "给你改名", "把你改名", "你叫", "agent", "assistant"))
+	if card == nil && hasExplicitAgentName {
 		prevName := s.settings.get().EffectiveAgentName()
 		newName := extractRenamedAssistant(txt)
 		card = &inlineSettingCard{
@@ -1565,6 +1713,34 @@ func containsAnyStr(s string, subs ...string) bool {
 	return false
 }
 
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// containsASCIIWord matches an ASCII token on ASCII word boundaries so "pro"
+// matches "switch to pro" or "把模型换pro" or "deepseek-v4-pro", while NEVER
+// matching inside "project", "problem", "prompt", "progress", "profile", or "approve".
+func containsASCIIWord(s, word string) bool {
+	if word == "" {
+		return false
+	}
+	off := 0
+	for {
+		idx := strings.Index(s[off:], word)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(word)
+		leftOK := start == 0 || !isASCIIWordByte(s[start-1])
+		rightOK := end == len(s) || !isASCIIWordByte(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		off = start + 1
+	}
+}
+
 func extractRenamedAssistant(raw string) string {
 	markers := []string{"改成", "改为", "叫作", "叫做", "设为", "rename to ", "name to "}
 	for _, mk := range markers {
@@ -1652,15 +1828,43 @@ func (s *Shell) consoleInlineSettingCard(m *message) {
 			})
 		case "brief":
 			st := s.settings.get()
+			if sc.TargetID == "morning-brief" || sc.TargetID == "global-hotkeys" {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Text(s.tr("晨间简报（每日 09:00）", "Morning Briefing (09:00)")).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.Grow(1))
+					s.consoleToggleSwitch(fmt.Sprintf("c-iset-mb-%d", m.id), s.tr("晨间简报", "Morning Briefing"), st.TodayBrief, func() {
+						s.settings.update(func(x *Settings) { x.TodayBrief = !x.TodayBrief })
+						s.recordSettingTouch("morning-brief")
+						s.invalidate()
+					})
+				})
+			}
+			if sc.TargetID != "morning-brief" {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Text(s.tr("晚间回顾（18:00 后）", "Evening Review (18:00)")).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.Grow(1))
+					s.consoleToggleSwitch(fmt.Sprintf("c-iset-ev-%d", m.id), s.tr("晚间回顾", "Evening Review"), st.TodayReview, func() {
+						s.settings.update(func(x *Settings) { x.TodayReview = !x.TodayReview })
+						s.recordSettingTouch("evening-review")
+						s.invalidate()
+					})
+				})
+			}
+			ui.Text(sc.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+		case "auto-approve":
+			autoOn := s.settings == nil || s.settings.get().EffectiveAutoApproveLocal()
 			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Text(s.tr("晚间回顾（18:00 后）", "Evening Review (18:00)")).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.Grow(1))
-				s.consoleToggleSwitch(fmt.Sprintf("c-iset-ev-%d", m.id), s.tr("晚间回顾", "Evening Review"), st.TodayReview, func() {
-					s.settings.update(func(x *Settings) { x.TodayReview = !x.TodayReview })
-					s.recordSettingTouch("evening-review")
+				ui.Text(s.tr("本地操作免审批模式", "Auto-Approve Local Actions")).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.Grow(1))
+				s.consoleToggleSwitch(fmt.Sprintf("c-iset-aa-%d", m.id), s.tr("本地操作免审批模式", "Auto-Approve Local Actions"), autoOn, func() {
+					next := !autoOn
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.AutoApproveLocal = &next })
+					}
+					s.recordSettingTouch("auto-approve-local")
 					s.invalidate()
 				})
 			})
-			ui.Text(sc.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+			if sc.Summary != "" {
+				ui.Text(sc.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+			}
 		case "clipboard":
 			rec := s.settings == nil || !s.settings.get().ClipPaused
 			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {

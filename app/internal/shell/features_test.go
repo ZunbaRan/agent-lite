@@ -118,8 +118,8 @@ func TestPromptCacheHitDisplay(t *testing.T) {
 	}
 	pt2 := ui.NewTester(e.s.PanelView, panelW, 640)
 	settle(pt2)
-	if !pt2.HasText("98% · 12.0k/96k") {
-		t.Fatalf("Panel header expected live 98%% pill; texts=%q", pt2.Texts())
+	if !pt2.HasText("上下文 12% · 12.0k/96k") {
+		t.Fatalf("Panel header expected unified Context Occupancy pill (12%% · 12.0k/96k); texts=%q", pt2.Texts())
 	}
 	tt2 := ui.NewTester(tf.view, 420, 480)
 	settle(tt2)

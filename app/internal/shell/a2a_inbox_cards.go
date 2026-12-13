@@ -102,6 +102,7 @@ const a2aMaxAutoReplyHops = 2
 
 type a2aTurnState struct {
 	active          bool
+	sessionID       string
 	inboxID         string
 	fromName        string
 	fromAddr        string
@@ -189,13 +190,14 @@ func (s *Shell) maybeDispatchNextA2AWakeup() {
 	next := s.a2aQueue[0]
 	s.a2aQueue = s.a2aQueue[1:]
 	s.a2aTurn = a2aTurnState{
-		active:   true,
-		inboxID:  next.item.ID,
-		fromName: next.msg.FromName,
-		fromAddr: next.msg.FromAddr,
-		subject:  next.item.Title,
-		kind:     next.msg.Kind,
-		hop:      next.msg.Hop,
+		active:    true,
+		sessionID: mainSessionID,
+		inboxID:   next.item.ID,
+		fromName:  next.msg.FromName,
+		fromAddr:  next.msg.FromAddr,
+		subject:   next.item.Title,
+		kind:      next.msg.Kind,
+		hop:       next.msg.Hop,
 	}
 	s.a2aMu.Unlock()
 
@@ -279,16 +281,30 @@ func (s *Shell) buildA2AWakeupPrompt(item apps.InboxItem, msg a2a.Message) strin
 }
 
 // CheckA2AToolPrivacy enforces the runtime privacy authorization gate during an
-// active autonomous A2A wakeup turn. Outside A2A wakeups, it returns immediately
-// with (false, ""). When an incoming peer request causes the agent to access
-// local files, shell commands, personal notes/todos/calendar/memory/projects,
-// or external connectors without prior owner approval, it pops a native Confirm
-// Card and blocks execution if the owner declines.
+// active autonomous A2A wakeup turn on the main session.
 func (s *Shell) CheckA2AToolPrivacy(toolName string, input map[string]any) (block bool, reason string) {
+	return s.CheckA2AToolPrivacyForSession(mainSessionID, toolName, input)
+}
+
+// CheckA2AToolPrivacyForSession enforces the runtime privacy authorization gate
+// strictly scoped to the session owning the active A2A wakeup turn so an A2A
+// turn on main never blocks tool calls in concurrent Workbenches or Side Chats.
+func (s *Shell) CheckA2AToolPrivacyForSession(sessionID, toolName string, input map[string]any) (block bool, reason string) {
 	s.a2aMu.Lock()
 	turn := s.a2aTurn
 	s.a2aMu.Unlock()
 	if !turn.active {
+		return false, ""
+	}
+	turnSess := strings.TrimSpace(turn.sessionID)
+	if turnSess == "" {
+		turnSess = mainSessionID
+	}
+	reqSess := strings.TrimSpace(sessionID)
+	if reqSess == "" {
+		reqSess = mainSessionID
+	}
+	if reqSess != turnSess {
 		return false, ""
 	}
 

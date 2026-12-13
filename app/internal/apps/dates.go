@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func startOfDay(t time.Time) time.Time {
@@ -22,7 +23,10 @@ func sameDay(a, b time.Time) bool {
 // "yesterday", "Fri", "Nov 20", "Nov 20 2027".
 func DayLabel(t time.Time, withTime bool, now time.Time) string {
 	t = t.In(now.Location())
-	days := int(startOfDay(t).Sub(startOfDay(now)).Hours() / 24)
+	ty, tm, td := t.Date()
+	ny, nm, nd := now.Date()
+	// Compute calendar-day delta in UTC midnight so 23h/25h DST transitions never skew days.
+	days := int(time.Date(ty, tm, td, 0, 0, 0, 0, time.UTC).Sub(time.Date(ny, nm, nd, 0, 0, 0, 0, time.UTC)) / (24 * time.Hour))
 	var s string
 	switch {
 	case days == 0:
@@ -126,18 +130,28 @@ func ParseDate(text string, now time.Time) (ParsedDate, bool) {
 		y, _ := strconv.Atoi(rest[m[2]:m[3]])
 		mo, _ := strconv.Atoi(rest[m[4]:m[5]])
 		d, _ := strconv.Atoi(rest[m[6]:m[7]])
-		day = time.Date(y, time.Month(mo), d, 0, 0, 0, 0, now.Location())
-		found = true
-		cut(m[:2])
+		if mo >= 1 && mo <= 12 && d >= 1 && d <= 31 {
+			cand := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, now.Location())
+			if cand.Year() == y && int(cand.Month()) == mo && cand.Day() == d {
+				day = cand
+				found = true
+				cut(m[:2])
+			}
+		}
 	} else if m := reMonthDay.FindStringSubmatchIndex(rest); m != nil {
 		mo := monthNum[strings.ToLower(rest[m[2]:m[3]])]
 		d, _ := strconv.Atoi(rest[m[4]:m[5]])
-		day = time.Date(now.Year(), mo, d, 0, 0, 0, 0, now.Location())
-		if day.Before(startOfDay(now)) {
-			day = day.AddDate(1, 0, 0)
+		if d >= 1 && d <= 31 {
+			cand := time.Date(now.Year(), mo, d, 0, 0, 0, 0, now.Location())
+			if cand.Month() == mo && cand.Day() == d {
+				day = cand
+				if day.Before(startOfDay(now)) {
+					day = day.AddDate(1, 0, 0)
+				}
+				found = true
+				cut(m[:2])
+			}
 		}
-		found = true
-		cut(m[:2])
 	} else if m := reWeekday.FindStringSubmatchIndex(rest); m != nil {
 		next := m[2] >= 0 && strings.EqualFold(rest[m[2]:m[3]], "next")
 		day = nextWeekday(now, weekdayNum[strings.ToLower(rest[m[4]:m[5]])], next)
@@ -173,7 +187,7 @@ func ParseDate(text string, now time.Time) (ParsedDate, bool) {
 			hasTime = true
 			cut(m[:2])
 		}
-	} else if m := reZhClock.FindStringSubmatchIndex(rest); m != nil {
+	} else if m := findZhClockMatch(rest); m != nil {
 		hour, _ = strconv.Atoi(rest[m[4]:m[5]])
 		if m[6] >= 0 {
 			if rest[m[6]:m[7]] == "半" {
@@ -186,7 +200,9 @@ func ParseDate(text string, now time.Time) (ParsedDate, bool) {
 		if m[2] >= 0 {
 			part = rest[m[2]:m[3]]
 		}
-		if (part == "下午" || part == "晚上" || part == "今晚" || evening) && hour < 12 {
+		if (part == "晚上" || part == "今晚") && hour == 12 {
+			hour = 0
+		} else if (part == "下午" || part == "晚上" || part == "今晚" || evening) && hour < 12 {
 			hour += 12
 		}
 		if part == "中午" && hour < 11 {
@@ -212,6 +228,21 @@ func ParseDate(text string, now time.Time) (ParsedDate, bool) {
 		}
 	}
 	return ParsedDate{At: at, HasTime: hasTime, Rest: clean(rest)}, true
+}
+
+// findZhClockMatch finds the first Chinese clock phrase in s, skipping ordinal
+// list markers like "第3点" / "共3点" that lack a time-of-day prefix.
+func findZhClockMatch(s string) []int {
+	for _, m := range reZhClock.FindAllStringSubmatchIndex(s, -1) {
+		if m[2] < 0 && m[0] > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(s[:m[0]])
+			if prev == '第' || prev == '共' || prev == '.' {
+				continue
+			}
+		}
+		return m
+	}
+	return nil
 }
 
 func addUnit(now time.Time, n float64, unit string) time.Time {

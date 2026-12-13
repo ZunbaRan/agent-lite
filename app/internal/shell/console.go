@@ -241,13 +241,18 @@ func (s *Shell) syncConsoleDraftOnSessionChange(inSig *ui.Signal[string]) {
 	}
 }
 
-func (s *Shell) closeConsoleOverlays() {
+func (s *Shell) closeConsolePopovers() {
 	s.console.addMenuOpen = false
 	s.console.hubMenuOpen = false
+	s.console.attachMenuOpen = false
+	iaExt(s).modelPopOpen = false
+}
+
+func (s *Shell) closeConsoleOverlays() {
+	s.closeConsolePopovers()
 	s.console.wbDetailsOpen = false
 	s.console.feedOpen = false
 	s.console.newWBOpen = false
-	s.console.attachMenuOpen = false
 	s.console.reviewConfirmID = 0
 	s.console.renamingSessID = ""
 	wbE := wbExt(s)
@@ -256,7 +261,6 @@ func (s *Shell) closeConsoleOverlays() {
 	wbE.slashPopOpen = false
 	wbE.rewindModalOpen = false
 	wbE.scriptModalOpen = false
-	iaExt(s).modelPopOpen = false
 }
 
 // isConsoleXray reports whether X-Ray architecture slot highlight mode is active.
@@ -542,20 +546,52 @@ func (s *Shell) renameWorkbenchSession(id, newTitle string) bool {
 	return true
 }
 
+func isBoundsMaximized(cur, wa rect) bool {
+	if wa.Width <= 0 || wa.Height <= 0 {
+		return false
+	}
+	return cur.Width >= wa.Width-24 && cur.Height >= wa.Height-24
+}
+
+func consoleCenteredDefaultBounds(wa rect) rect {
+	cw := min(consoleDefaultW, max(consoleMinW, wa.Width-80))
+	ch := min(consoleDefaultH, max(consoleMinH, wa.Height-70))
+	if wa.Width > 0 && cw > wa.Width {
+		cw = wa.Width
+	}
+	if wa.Height > 0 && ch > wa.Height {
+		ch = wa.Height
+	}
+	return rect{
+		X:      wa.X + (wa.Width-cw)/2,
+		Y:      wa.Y + (wa.Height-ch)/2,
+		Width:  cw,
+		Height: ch,
+	}
+}
+
+func consoleNextMaximizeBounds(cur, normal, wa rect, maximized bool) (target, nextNormal rect, nextMaximized bool) {
+	if maximized || isBoundsMaximized(cur, wa) {
+		if normal.Width >= consoleMinW && normal.Height >= consoleMinH && !isBoundsMaximized(normal, wa) {
+			return normal, normal, false
+		}
+		def := consoleCenteredDefaultBounds(wa)
+		return def, def, false
+	}
+	return wa, cur, true
+}
+
 func (s *Shell) consoleToggleMaximize() {
 	if s.console.win == nil {
 		return
 	}
-	if s.console.maximized {
-		if s.console.normalBounds.Width > 0 {
-			s.console.win.SetBounds(s.console.normalBounds)
-		}
-		s.console.maximized = false
-	} else {
-		s.console.normalBounds = s.console.win.Bounds()
-		d := mygo.Screen.DisplayMatching(s.console.normalBounds)
-		s.console.win.SetBounds(d.WorkArea)
-		s.console.maximized = true
+	cur := s.console.win.Bounds()
+	d := mygo.Screen.DisplayMatching(cur)
+	target, nextNormal, nextMax := consoleNextMaximizeBounds(cur, s.console.normalBounds, d.WorkArea, s.console.maximized)
+	s.console.normalBounds = nextNormal
+	s.console.maximized = nextMax
+	if target.Width > 0 && target.Height > 0 {
+		s.console.win.SetBounds(target)
 	}
 	s.invalidate()
 }
@@ -635,6 +671,17 @@ func (s *Shell) ConsoleView() {
 						style.Grow(1), style.MinWidth(0), style.Height(style.Fill),
 						style.Background(theme.Surface), style.Position(style.Relative),
 					).Children(func() {
+						// Transparent outside-click dismissal scrim for Hub / Add popovers
+						// (ZIndex 28 sits above console-body and below c-topbar-wrap ZIndex 30).
+						if s.console.hubMenuOpen || s.console.addMenuOpen {
+							ui.Box().Key("c-stage-pop-scrim").Style(
+								style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+								style.Background(style.Transparent), style.ZIndex(28),
+							).OnClick(func() {
+								s.closeConsolePopovers()
+								s.invalidate()
+							})
+						}
 						s.consoleTopBar()
 						if s.console.xrayMode {
 							s.consoleXrayBanner()
@@ -832,10 +879,9 @@ func (s *Shell) consoleTopBar() {
 
 					// Feed icon ONLY (zero text)
 					topIconBtn("c-feed-btn", s.tr("动态", "Feed"), lucide.Rss(), s.console.feedOpen, 0, func() {
-						s.console.feedOpen = !s.console.feedOpen
-						s.console.hubMenuOpen = false
-						s.console.addMenuOpen = false
-						s.console.attachMenuOpen = false
+						next := !s.console.feedOpen
+						s.closeConsolePopovers()
+						s.console.feedOpen = next
 						s.invalidate()
 					})
 
@@ -970,8 +1016,9 @@ func (s *Shell) consoleTopBar() {
 							}
 							ui.Icon(lucide.ChevronDown()).Style(style.FontSize(13), style.TextColor(hubFg))
 						}).OnClick(func() {
-							s.console.hubMenuOpen = !s.console.hubMenuOpen
-							s.console.addMenuOpen = false
+							next := !s.console.hubMenuOpen
+							s.closeConsolePopovers()
+							s.console.hubMenuOpen = next
 							s.invalidate()
 						})
 					})
@@ -1273,15 +1320,28 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 				})
 			}
 
+			// Transparent scrim inside subrail when Add popover is open so clicking
+			// anywhere else in the subrail dismisses it (c-sr-div & c-add-pop sit at ZIndex 40).
+			if s.console.addMenuOpen {
+				ui.Box().Key("c-add-sr-scrim").Style(
+					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					style.Background(style.Transparent), style.ZIndex(28),
+				).OnClick(func() {
+					s.closeConsolePopovers()
+					s.invalidate()
+				})
+			}
+
 			// Hairline divider + Add button (indented cleanly to match list content)
-			ui.Row().Key("c-sr-div").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2, 2, 10), style.NoShrink(true)).Children(func() {
+			ui.Row().Key("c-sr-div").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2, 2, 10), style.NoShrink(true), style.Position(style.Relative), style.ZIndex(40)).Children(func() {
 				ui.Box().Style(style.Grow(1), style.Height(1), style.Background(theme.Line))
 				iconBtn("c-sr-add", s.tr("新建对话或工作台", "New Chat or Workbench"), iconPlus, iconStyle{
 					size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13,
 					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.addMenuOpen,
 				}).OnClick(func() {
-					s.console.addMenuOpen = !s.console.addMenuOpen
-					s.console.hubMenuOpen = false
+					next := !s.console.addMenuOpen
+					s.closeConsolePopovers()
+					s.console.addMenuOpen = next
 					s.invalidate()
 				})
 			})
@@ -1293,6 +1353,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 					style.Background(theme.SurfaceContainer),
 					style.Shadow(theme.Elev2),
 					style.NoShrink(true),
+					style.Position(style.Relative), style.ZIndex(40),
 				).Children(func() {
 					addOpt := func(k, title, sub string, ico *ui.SVG, fn func()) {
 						ui.Row().Key(k).Style(
@@ -1773,8 +1834,61 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 	})
 }
 
+func (s *Shell) consoleChatContextPill() {
+	var u agent.SessionUsage
+	if b := s.backendForSession(s.sess.activeID); b != nil {
+		if sp, ok := b.(agent.StatsProvider); ok {
+			u = sp.SessionStats()
+		}
+	}
+	if u.ContextTokens == 0 && u.Total == 0 {
+		u = s.sessionUsage()
+	}
+	if u.ContextTokens <= 0 && u.Total <= 0 {
+		return
+	}
+	const compactBudget = 96_000
+	budget := compactBudget
+	if u.ContextWindow > 0 && u.ContextWindow < budget {
+		budget = u.ContextWindow
+	}
+	pct := 0
+	if budget > 0 && u.ContextTokens > 0 {
+		pct = min(100, max(1, (u.ContextTokens*100+budget/2)/budget))
+	}
+	bg, fg := theme.SurfaceContainer, theme.Ink2
+	if pct >= 90 {
+		bg, fg = theme.ErrBg, theme.ErrFg
+	} else if pct >= 75 {
+		bg, fg = theme.WaitBg, theme.WaitFg
+	}
+	lbl := fmt.Sprintf(s.tr("上下文 %d%%", "Context %d%%"), pct)
+	tipParts := []string{
+		fmt.Sprintf(s.tr("上下文占用：%s / %s", "Context: %s / %s"), fmtShortTokens(u.ContextTokens), fmtShortTokens(budget)),
+	}
+	if u.ContextWindow > 0 {
+		tipParts = append(tipParts, fmt.Sprintf(s.tr("模型窗口：%s", "Window: %s"), fmtShortTokens(u.ContextWindow)))
+	}
+	if kvPct, ok := u.CacheHitRate(); ok {
+		tipParts = append(tipParts, fmt.Sprintf(s.tr("KV 缓存命中：%d%%", "KV Cache: %d%%"), kvPct))
+	}
+	tipParts = append(tipParts, s.tr("点击立即压缩上下文", "Click to compact context"))
+	tip := strings.Join(tipParts, " · ")
+
+	ui.Row().Key("c-chat-ctx-pill").Style(
+		style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
+		style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
+		ui.Text(lbl).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+	}).OnClick(func() {
+		s.compactActiveSession("")
+	})
+}
+
 func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
 	accent := s.consoleAccent()
+	ia := iaExt(s)
 	activeRec := s.activeSession()
 	mounts := normalizedMounts(activeRec)
 	var pendingA2A []apps.InboxItem
@@ -1785,8 +1899,18 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 	ui.Row().Key("c-chat-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		// Left: IM Main Chat Column (inherits white SurfaceLowest content pane)
 		ui.Column().Key("c-chat-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest), style.Position(style.Relative)).Children(func() {
+			// Outside-click dismissal scrim inside IM Chat column for Model & Attach popovers
+			if (ia.modelPopOpen && ia.modelPopAnchor == "chat") || s.console.attachMenuOpen {
+				ui.Box().Key("c-chat-pop-scrim").Style(
+					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+					style.Background(style.Transparent), style.ZIndex(24),
+				).OnClick(func() {
+					s.closeConsolePopovers()
+					s.invalidate()
+				})
+			}
+
 			// Compact Chat Header Bar with clickable Model/Thinking capsule (zero jump needed)
-			ia := iaExt(s)
 			ui.Box().Key("c-chat-hdr-wrap").Style(style.Width(style.Fill), style.Position(style.Relative), style.ZIndex(25), style.NoShrink(true)).Children(func() {
 				ui.Row().Key("c-chat-hdr").Style(
 					style.Height(42), style.Padding(0, 20), style.Gap(10), style.Align(style.Center),
@@ -1798,6 +1922,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					}
 					ui.Text(chatTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					s.consoleModelCapsuleBtn("chat")
+					s.consoleChatContextPill()
 					ui.Spacer()
 					// Stowed pending A2A approvals live cleanly in 「待办」 rather than cluttering the chat stream
 					if len(pendingA2A) > 0 {
@@ -2032,10 +2157,14 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			})
 
 			// Floating Quiet M3E Composer (compact single-line capsule, auto-expands on newline)
-			ui.Box().Key("c-comp-outer").Style(
+			compOuterStyle := style.Of(
 				style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 				style.Padding(8, 28, 18, 28), style.NoShrink(true),
-			).Children(func() {
+			)
+			if s.console.attachMenuOpen {
+				compOuterStyle = style.Of(compOuterStyle, style.Position(style.Relative), style.ZIndex(30))
+			}
+			ui.Box().Key("c-comp-outer").Style(compOuterStyle).Children(func() {
 				ui.Column().Key("c-comp-col").Style(style.Gap(8)).Children(func() {
 					// Inline Attach / Mention popover (projects + workspace files)
 					if s.console.attachMenuOpen {
@@ -2169,9 +2298,9 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							size: 30, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 15,
 							on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.attachMenuOpen,
 						}).OnClick(func() {
-							s.console.attachMenuOpen = !s.console.attachMenuOpen
-							s.console.hubMenuOpen = false
-							s.console.addMenuOpen = false
+							next := !s.console.attachMenuOpen
+							s.closeConsolePopovers()
+							s.console.attachMenuOpen = next
 							s.invalidate()
 						})
 
@@ -2662,6 +2791,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 									badge = fmt.Sprint(citesCount)
 								}
 								hoverIcon(fmt.Sprintf("c-act-cites-%d", m.id), citeLbl, lucide.BookOpen(), badge, func() {
+									s.console.sideTaskPaneOpen = false
 									s.console.rightDrawerOpen = true
 									s.console.rightDrawerTab = "cites"
 									s.console.focusedCiteIdx = 0
@@ -2686,6 +2816,10 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 			s.consoleConfirmCard(m)
 		} else if m.card != nil {
 			s.consoleRenderCardMessage(m)
+		} else if m.setup != "" {
+			ui.Box().Key(fmt.Sprintf("csetup-%d", m.id)).Style(style.Width(style.Fill), style.MaxWidth(640)).Children(func() {
+				s.setupCard(m)
+			})
 		}
 	case roleNotice:
 		fg := theme.Ink2
@@ -3746,6 +3880,7 @@ func (s *Shell) consoleFeedModal() {
 							s.console.feedOpen = false
 							s.switchSession(mainSessionID)
 							s.console.view = cViewChat
+							s.console.sideTaskPaneOpen = false
 							s.console.rightDrawerOpen = true
 							s.console.rightDrawerTab = "cites"
 							s.invalidate()

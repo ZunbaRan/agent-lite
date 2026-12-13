@@ -127,7 +127,7 @@ func (s *Shell) petalForApp(appID string) (petal, bool) {
 		}
 		return petal{
 			id: "windows", label: s.tr("窗口", "Windows"), sub: sub,
-			tone: theme.Tone{Fill: theme.Sun, On: theme.Ink},
+			tone: theme.Tone{Fill: theme.Sun, On: theme.PureInk},
 			run:  s.openManage,
 		}, true
 	}
@@ -208,7 +208,7 @@ func (s *Shell) petalList() []petal {
 			id:    "restore",
 			label: "Restore",
 			sub:   fmt.Sprintf("· %d", k),
-			tone:  theme.Tone{Fill: theme.Sun, On: theme.Ink},
+			tone:  theme.Tone{Fill: theme.Sun, On: theme.PureInk},
 			run:   s.restoreAll,
 		})
 	}
@@ -511,10 +511,44 @@ func (s *Shell) showPetals() {
 	s.petalsRun++
 	s.petalsShownAt = time.Now()
 	// Sit cleanly above the ball with room for shadows so the petals window
-	// never overlaps or clips a hard shadow edge across the top of the ball.
-	s.petals.SetBounds(rect{X: b.X + b.Width + 10 - petalsW, Y: b.Y - ph - 4, Width: petalsW, Height: ph})
+	// never overlaps or clips a hard shadow edge across the top of the ball,
+	// clamped cleanly inside the active display's WorkArea on both X and Y.
+	var wa rect
+	if s.panel != nil {
+		wa = mygo.Screen.DisplayNearestPoint(mygo.Point{X: b.X + b.Width/2, Y: b.Y + b.Height/2}).WorkArea
+	}
+	s.petals.SetBounds(clampPetalsBounds(b, wa, petalsW, ph))
 	s.petals.ShowInactive()
 	s.invalidate()
+}
+
+// clampPetalsBounds places the petals window above the floating ball (flipping
+// below if there is not enough room above) and clamps X & Y strictly within wa.
+func clampPetalsBounds(ball, wa rect, w, h int) rect {
+	x := ball.X + ball.Width + 10 - w
+	y := ball.Y - h - 4
+	if wa.Width > 0 && wa.Height > 0 {
+		const pad = 4
+		if y < wa.Y+pad {
+			below := ball.Y + ball.Height + 6
+			if below+h <= wa.Y+wa.Height-pad {
+				y = below
+			}
+		}
+		if x < wa.X+pad {
+			x = wa.X + pad
+		}
+		if maxX := wa.X + wa.Width - w - pad; maxX >= wa.X+pad && x > maxX {
+			x = maxX
+		}
+		if y < wa.Y+pad {
+			y = wa.Y + pad
+		}
+		if maxY := wa.Y + wa.Height - h - pad; maxY >= wa.Y+pad && y > maxY {
+			y = maxY
+		}
+	}
+	return rect{X: x, Y: y, Width: w, Height: h}
 }
 
 func (s *Shell) hidePetals() {

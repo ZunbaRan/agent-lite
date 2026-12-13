@@ -1267,7 +1267,7 @@ func (s *Shell) shelfView() {
 				ui.Box().Key("dot").Style(dotSt)
 				ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.White), style.SingleLine(true))
 				ui.Box().Key("restore").Style(style.Height(22), style.Padding(0, 11), style.Radius(11), style.Background(theme.Sun), style.Cursor(style.CursorPointer)).Label("Restore").Role(ui.RoleButton).Children(func() {
-					ui.Text("Restore").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink), style.Margin(style.AutoMargin))
+					ui.Text("Restore").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
 				}).OnClick(func() {
 					s.restoreAll()
 				})
@@ -1615,7 +1615,7 @@ func dockButton(label string, icon *ui.SVG, sel bool, fn func()) {
 	)
 	if sel {
 		st = style.Of(st, style.Background(theme.Sun))
-		fg = theme.Ink
+		fg = theme.PureInk
 	} else {
 		st = style.Of(st, style.Hover(style.Background(style.RGBA(255, 255, 255, 0.12))))
 	}

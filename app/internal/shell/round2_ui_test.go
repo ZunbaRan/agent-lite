@@ -362,6 +362,15 @@ func TestAutomationsViewCRUDToggleRunAndRender(t *testing.T) {
 	if !ok || !got.Paused {
 		t.Fatalf("expected job paused=true after toggle, got %+v", got)
 	}
+	// Resume before triggering Run Now (TriggerNow intentionally blocks paused schedules)
+	if err := ct.Click("Toggle 每小时竞品巡检"); err != nil {
+		t.Fatalf("click toggle switch to resume: %v", err)
+	}
+	settle(ct)
+	got, ok = e.data.Schedules.Get(jobs[0].ID)
+	if !ok || got.Paused {
+		t.Fatalf("expected job paused=false after resume toggle, got %+v", got)
+	}
 
 	// 4. Trigger "立即执行"
 	if err := ct.Click("立即执行"); err != nil {

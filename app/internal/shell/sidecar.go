@@ -271,6 +271,47 @@ func (s *Shell) placeSidecar() {
 	s.invalidate()
 }
 
+// canTearOffSidecar reports whether the active sidecar kind and item can be
+// detached into a standalone pinned desktop card (prevents dead Tear off clicks).
+func (s *Shell) canTearOffSidecar() bool {
+	if s.side.master == nil {
+		return false
+	}
+	switch s.side.kind {
+	case "note":
+		_, ok := s.data.Notes.Get(s.side.itemID)
+		return ok
+	case "todo":
+		_, ok := s.data.Todos.Get(s.side.itemID)
+		return ok
+	case "reminder":
+		_, ok := s.data.Reminders.Get(s.side.itemID)
+		return ok
+	case "l2":
+		return s.l2SidecarTearOffCard() != nil
+	case "snippet_edit", "snippet_fill":
+		if s.side.itemID == "" || s.side.itemID == "new" {
+			return false
+		}
+		_, ok := s.data.Snippets.Get(s.side.itemID)
+		return ok
+	case "inbox_item":
+		if s.data.Inbox == nil {
+			return false
+		}
+		_, ok := s.data.Inbox.Get(s.side.itemID)
+		return ok
+	case "calendar_event":
+		if s.data.Calendar == nil {
+			return false
+		}
+		_, ok := s.data.Calendar.Get(s.side.itemID)
+		return ok
+	default:
+		return false
+	}
+}
+
 // tearOffSidecar detaches the active sidecar item into a standalone pinned desktop card.
 func (s *Shell) tearOffSidecar() *fragment {
 	if s.side.master == nil {
@@ -404,9 +445,11 @@ func (s *Shell) sidecarView() {
 					ui.Row().Key("sh").Style(style.Padding(10, 12), style.Gap(8), style.Align(style.Center), style.Background(style.Transparent)).DragWindow().Children(func() {
 						kit.CloverGlyph("sclover", seed, s.side.master.glyph(), 28)
 						ui.Text(s.side.master.title()+" › Detail").Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-						mini("tear", "Tear off").OnClick(func() {
-							s.tearOffSidecar()
-						})
+						if s.canTearOffSidecar() {
+							mini("tear", "Tear off").OnClick(func() {
+								s.tearOffSidecar()
+							})
+						}
 						iconBtn("sclose", "Close detail", iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.Paper2, turn: 90, iconPx: 12}).OnClick(func() {
 							s.closeSidecar()
 						})

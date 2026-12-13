@@ -98,9 +98,13 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 	// the child inherits byte-identical history (KV-Cache prefix sharing) without
 	// mutating the parent runtime.
 	var childPath string
+	var forkErr error
 	parentBackend := s.backendForSession(parentID)
 	if tree, ok := parentBackend.(agent.SessionTreeController); ok && tree != nil {
-		if p, err := tree.ForkSessionAt(fromEntryID, title); err == nil && strings.TrimSpace(p) != "" {
+		p, err := tree.ForkSessionAt(fromEntryID, title)
+		if err != nil {
+			forkErr = err
+		} else if strings.TrimSpace(p) != "" {
 			childPath = p
 		}
 	}
@@ -131,6 +135,18 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 		s.sess.cache = map[string]*cachedChatState{}
 	}
 	s.sess.cache[childID] = &cachedChatState{}
+	if forkErr != nil {
+		msg := s.tr("继承父会话上下文失败，已以独立上下文启动：", "Failed to inherit parent context; started fresh: ") + forkErr.Error()
+		s.sess.cache[childID].msgs = append(s.sess.cache[childID].msgs, &message{
+			id:        s.nextMsgID(),
+			role:      roleNotice,
+			text:      msg,
+			isErr:     true,
+			done:      true,
+			createdAt: now,
+		})
+		s.consoleToast(msg)
+	}
 
 	// Spawn dedicated concurrent backend and bind it to the forked JSONL snapshot.
 	childBackend := s.backendForSession(childID)
@@ -970,17 +986,58 @@ func (s *Shell) consoleSideTaskPane() {
 						style.Background(style.Transparent), style.BorderWidth(0), style.Padding(4, 0),
 					)
 
-					empty := strings.TrimSpace(s.console.sideTaskDraft) == ""
-					sBg, sFg := accent.Primary, accent.OnPrimary
-					if empty {
-						sBg, sFg = theme.Ink.Alpha(0.08), theme.Ink.Alpha(0.38)
-					}
 					ui.Box().Key("c-stask-send").Style(
 						style.Width(28), style.Height(28), style.Radius(14),
-						style.Background(sBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("发送侧边任务", "Send Side Task")).Children(func() {
-						ui.Icon(iconSend).Style(style.FontSize(12.5), style.TextColor(sFg), style.Margin(style.AutoMargin))
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+						style.Dynamic(func() style.Attr {
+							_ = s.revSig().Get()
+							_ = s.themeSig().Get()
+							curSt := s.sess.cache[activeID]
+							if curSt != nil && curSt.running {
+								return style.Of(
+									style.Background(theme.Ink.Alpha(0.10)),
+									style.Hover(style.Background(theme.Ink.Alpha(0.16))),
+								)
+							}
+							if strings.TrimSpace(stSig.Get()) == "" {
+								return style.Of(
+									style.Background(theme.Ink.Alpha(0.08)),
+									style.Cursor(style.CursorDefault),
+								)
+							}
+							return style.Background(accent.Primary)
+						}),
+					).Role(ui.RoleButton).Label(func() string {
+						_ = s.revSig().Get()
+						if curSt := s.sess.cache[activeID]; curSt != nil && curSt.running {
+							return s.tr("停止侧边任务", "Stop Side Task")
+						}
+						return s.tr("发送侧边任务", "Send Side Task")
+					}).Children(func() {
+						ui.Dynamic(func() {
+							_ = s.revSig().Get()
+							_ = s.themeSig().Get()
+							curSt := s.sess.cache[activeID]
+							if curSt != nil && curSt.running {
+								ui.Icon(iconStop).Key("c-stask-ico-stop").Style(style.FontSize(10.5), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin))
+								return
+							}
+							fg := accent.OnPrimary
+							if strings.TrimSpace(stSig.Get()) == "" {
+								fg = theme.Ink.Alpha(0.38)
+							}
+							ui.Icon(iconSend).Key("c-stask-ico-send").Style(style.FontSize(12.5), style.TextColor(fg), style.Margin(style.AutoMargin))
+						})
 					}).OnClick(func() {
+						if curSt := s.sess.cache[activeID]; curSt != nil && curSt.running {
+							if b := s.backendForSession(activeID); b != nil {
+								go func() { _ = b.Abort() }()
+							}
+							curSt.running = false
+							s.consoleToast(s.tr("已停止侧边任务", "Side task stopped"))
+							s.invalidate()
+							return
+						}
 						txt := strings.TrimSpace(stSig.Peek())
 						if txt == "" {
 							txt = strings.TrimSpace(s.console.sideTaskDraft)

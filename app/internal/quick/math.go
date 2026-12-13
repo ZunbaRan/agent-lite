@@ -13,7 +13,7 @@ var (
 	rePercentOf = regexp.MustCompile(`(?i)^\s*([\d.,]+)\s*%\s*(?:of|的)\s*([\d.,]+)\s*$`)
 	reAsPercent = regexp.MustCompile(`(?i)^\s*(.+?)\s*(?:as\s+a?\s*percent(?:age)?|in\s+percent(?:age)?|as\s*%|in\s*%|百分比|占多少%|是多少%)\s*$`)
 	reMathChars = regexp.MustCompile(`^[\d\s.,+\-*/×÷x^()%]+$|^[\d\s.,+\-*/×÷x^()%]*(sqrt)[\d\s.,+\-*/×÷x^()%]*$`)
-	reHasOp     = regexp.MustCompile(`\d\s*[+\-*/×÷x^%]|sqrt|\)\s*\(`)
+	reHasOp     = regexp.MustCompile(`[\d)]\s*[+\-*/×÷x^%]|sqrt|\)\s*\(`)
 	reThousands = regexp.MustCompile(`(\d),(\d{3})`)
 	rePlusPct   = regexp.MustCompile(`^(.+?)\s*([+\-])\s*([\d.]+)\s*%$`)
 )
@@ -40,24 +40,48 @@ func askMath(q string, _ time.Time) (Answer, bool) {
 	if !reMathChars.MatchString(s) || !reHasOp.MatchString(s) {
 		return Answer{}, false
 	}
-	// "340 + 15%" means 340 plus 15% of 340.
-	if m := rePlusPct.FindStringSubmatch(s); m != nil {
-		base, err := Eval(m[1])
+	// "340 + 15%" means 340 plus 15% of 340, and chained "100 + 10% + 20%"
+	// applies each percentage step sequentially: (100 * 1.1) * 1.2 = 132.
+	if v, ok, err := evalChainedPlusPct(s); ok {
 		if err != nil {
 			return Answer{}, false
 		}
-		p, _ := strconv.ParseFloat(m[3], 64)
-		r := base * (1 + p/100)
-		if m[2] == "-" {
-			r = base * (1 - p/100)
-		}
-		return Answer{Kind: Math, Text: FormatNumber(r), Copy: plainNumber(r)}, true
+		return Answer{Kind: Math, Text: FormatNumber(v), Copy: plainNumber(v)}, true
 	}
 	v, err := Eval(s)
 	if err != nil {
 		return Answer{}, false
 	}
 	return Answer{Kind: Math, Text: FormatNumber(v), Copy: plainNumber(v)}, true
+}
+
+func evalChainedPlusPct(s string) (float64, bool, error) {
+	m := rePlusPct.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0, false, nil
+	}
+	lhs := strings.TrimSpace(m[1])
+	var base float64
+	if b, ok, err := evalChainedPlusPct(lhs); ok {
+		if err != nil {
+			return 0, true, err
+		}
+		base = b
+	} else {
+		var err error
+		base, err = Eval(lhs)
+		if err != nil {
+			return 0, true, err
+		}
+	}
+	p, err := strconv.ParseFloat(m[3], 64)
+	if err != nil {
+		return 0, true, err
+	}
+	if m[2] == "-" {
+		return base * (1 - p/100), true, nil
+	}
+	return base * (1 + p/100), true, nil
 }
 
 func parseNum(s string) (float64, error) {
@@ -134,7 +158,7 @@ func (p *parser) expr() (float64, error) {
 }
 
 func (p *parser) term() (float64, error) {
-	v, err := p.power()
+	v, err := p.unary()
 	if err != nil {
 		return 0, err
 	}
@@ -142,14 +166,14 @@ func (p *parser) term() (float64, error) {
 		switch p.peek() {
 		case '*':
 			p.i++
-			r, err := p.power()
+			r, err := p.unary()
 			if err != nil {
 				return 0, err
 			}
 			v *= r
 		case '/':
 			p.i++
-			r, err := p.power()
+			r, err := p.unary()
 			if err != nil {
 				return 0, err
 			}
@@ -158,7 +182,7 @@ func (p *parser) term() (float64, error) {
 			}
 			v /= r
 		case '(':
-			r, err := p.power() // 2(3+4)
+			r, err := p.unary() // 2(3+4)
 			if err != nil {
 				return 0, err
 			}
@@ -167,22 +191,6 @@ func (p *parser) term() (float64, error) {
 			return v, nil
 		}
 	}
-}
-
-func (p *parser) power() (float64, error) {
-	b, err := p.unary()
-	if err != nil {
-		return 0, err
-	}
-	if p.peek() == '^' {
-		p.i++
-		e, err := p.power() // right associative
-		if err != nil {
-			return 0, err
-		}
-		return math.Pow(b, e), nil
-	}
-	return b, nil
 }
 
 func (p *parser) unary() (float64, error) {
@@ -195,7 +203,23 @@ func (p *parser) unary() (float64, error) {
 		p.i++
 		return p.unary()
 	}
-	return p.atom()
+	return p.power()
+}
+
+func (p *parser) power() (float64, error) {
+	b, err := p.atom()
+	if err != nil {
+		return 0, err
+	}
+	if p.peek() == '^' {
+		p.i++
+		e, err := p.unary() // right associative, supports 2^-3 while -2^2 = -(2^2)
+		if err != nil {
+			return 0, err
+		}
+		return math.Pow(b, e), nil
+	}
+	return b, nil
 }
 
 func (p *parser) atom() (float64, error) {

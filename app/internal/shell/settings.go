@@ -113,7 +113,7 @@ var (
 // Model choices.
 var (
 	Models    = []string{"deepseek-v4-flash", "deepseek-v4-pro"}
-	Thinkings = []string{"off", "low", "medium", "high"}
+	Thinkings = []string{"off", "low", "medium", "high", "max"}
 )
 
 // DefaultShortcut is Option-Shift-Space (plan §1.2); it opens the panel.
@@ -287,7 +287,8 @@ func saveSettingsAtomic(path string, s Settings) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
@@ -295,11 +296,33 @@ func saveSettingsAtomic(path string, s Settings) error {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 type settingsStore struct {
@@ -339,51 +362,83 @@ func loadSettings(dir *store.Dir, settingPath string) (*settingsStore, error) {
 	return st, nil
 }
 
-func (st *settingsStore) get() Settings {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	s := st.s
-	s.Used = map[string]int{}
-	for k, v := range st.s.Used {
-		s.Used[k] = v
+func cloneSettings(src Settings) Settings {
+	s := src
+	if src.Used != nil {
+		s.Used = make(map[string]int, len(src.Used))
+		for k, v := range src.Used {
+			s.Used[k] = v
+		}
+	} else {
+		s.Used = map[string]int{}
 	}
-	s.Recent = slices.Clone(st.s.Recent)
-	s.RecentApps = slices.Clone(st.s.RecentApps)
-	s.ClipExclude = slices.Clone(st.s.ClipExclude)
-	s.HiddenGroups = slices.Clone(st.s.HiddenGroups)
-	s.DisabledSkills = slices.Clone(st.s.DisabledSkills)
-	s.DisabledApps = slices.Clone(st.s.DisabledApps)
-	s.RecentPrompts = slices.Clone(st.s.RecentPrompts)
-	s.Feishu.AllowedOpenIDs = slices.Clone(st.s.Feishu.AllowedOpenIDs)
-	if st.s.SmartSuggest != nil {
-		v := *st.s.SmartSuggest
+	if src.CardGroups != nil {
+		s.CardGroups = make(map[string]string, len(src.CardGroups))
+		for k, v := range src.CardGroups {
+			s.CardGroups[k] = v
+		}
+	}
+	if src.CardSizes != nil {
+		s.CardSizes = make(map[string][2]int, len(src.CardSizes))
+		for k, v := range src.CardSizes {
+			s.CardSizes[k] = v
+		}
+	}
+	s.Recent = slices.Clone(src.Recent)
+	s.RecentApps = slices.Clone(src.RecentApps)
+	s.PinnedApps = slices.Clone(src.PinnedApps)
+	s.ClipExclude = slices.Clone(src.ClipExclude)
+	s.HiddenGroups = slices.Clone(src.HiddenGroups)
+	s.DisabledSkills = slices.Clone(src.DisabledSkills)
+	s.DisabledApps = slices.Clone(src.DisabledApps)
+	s.RecentPrompts = slices.Clone(src.RecentPrompts)
+	s.Groups = slices.Clone(src.Groups)
+	s.Feishu.AllowedOpenIDs = slices.Clone(src.Feishu.AllowedOpenIDs)
+	if src.SmartSuggest != nil {
+		v := *src.SmartSuggest
 		s.SmartSuggest = &v
 	}
-	if st.s.A2AEnabled != nil {
-		v := *st.s.A2AEnabled
+	if src.AutoApproveLocal != nil {
+		v := *src.AutoApproveLocal
+		s.AutoApproveLocal = &v
+	}
+	if src.A2AEnabled != nil {
+		v := *src.A2AEnabled
 		s.A2AEnabled = &v
 	}
-	if st.s.UpdateAlerts != nil {
-		v := *st.s.UpdateAlerts
+	if src.A2AAutoHandle != nil {
+		v := *src.A2AAutoHandle
+		s.A2AAutoHandle = &v
+	}
+	if src.UpdateAlerts != nil {
+		v := *src.UpdateAlerts
 		s.UpdateAlerts = &v
 	}
-	if st.s.DockIcon != nil {
-		v := *st.s.DockIcon
+	if src.DockIcon != nil {
+		v := *src.DockIcon
 		s.DockIcon = &v
 	}
-	s.CardGroups = map[string]string{}
-	for k, v := range st.s.CardGroups {
-		s.CardGroups[k] = v
-	}
-	s.CardSizes = map[string][2]int{}
-	for k, v := range st.s.CardSizes {
-		s.CardSizes[k] = v
-	}
-	if st.s.BallPos != nil {
-		p := *st.s.BallPos
+	if src.BallPos != nil {
+		p := *src.BallPos
 		s.BallPos = &p
 	}
-	s.Groups = slices.Clone(st.s.Groups)
+	if src.DockPos != nil {
+		p := *src.DockPos
+		s.DockPos = &p
+	}
+	return s
+}
+
+func (st *settingsStore) get() Settings {
+	st.mu.Lock()
+	s := cloneSettings(st.s)
+	st.mu.Unlock()
+	if s.CardGroups == nil {
+		s.CardGroups = map[string]string{}
+	}
+	if s.CardSizes == nil {
+		s.CardSizes = map[string][2]int{}
+	}
 	if len(s.Groups) == 0 {
 		s.Groups = slices.Clone(defaultGroups)
 	}
@@ -415,8 +470,11 @@ func (st *settingsStore) recordPrompt(text string) {
 
 func (st *settingsStore) update(fn func(s *Settings)) {
 	st.mu.Lock()
+	if st.s.Used == nil {
+		st.s.Used = map[string]int{}
+	}
 	fn(&st.s)
-	s := st.s
+	s := cloneSettings(st.s)
 	st.mu.Unlock()
 	if st.path != "" {
 		_ = saveSettingsAtomic(st.path, s)

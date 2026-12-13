@@ -127,7 +127,9 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 	e.s.consoleSwitchView(cViewProjectDetail)
 	settle(ct)
 
-	// 1. product-dev Kanban + persisted PR review table
+	// 1. product-dev Kanban + persisted PR review table (clean empty default, add real PR)
+	e.s.bizAddPR(p.ID, "核心接口评审", "feat/core-api", "我")
+	settle(ct)
 	txt := strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{"待开发", "开发中 · 联调", "已验收", "实现看板流转状态", "PR 与 Agent 自动预审台账", "工作台深审"} {
 		if !strings.Contains(txt, want) {
@@ -153,6 +155,10 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 	}
 
 	// 2. In-place Domain Switcher -> client-delivery -> growth-campaign -> general
+	ms1 := e.s.bizAddMilestone(p.ID, "1. 需求调研", "我", "05-10")
+	e.s.bizCycleMilestoneStatus(p.ID, ms1.ID) // todo -> in_progress
+	e.s.bizAddDeliverable(p.ID, "验收范围说明书", "SOW")
+	settle(ct)
 	if err := ct.Click("客户交付"); err != nil {
 		t.Fatalf("switch domain to client-delivery: %v", err)
 	}
@@ -163,13 +169,13 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 			t.Fatalf("client-delivery slot missing %q; got: %s", want, cdTxt)
 		}
 	}
-	// Cycle milestone 3 ("进行中" -> "已完成") via persisted status button
+	// Cycle milestone 1 ("进行中" -> "已完成") via persisted status button
 	if err := ct.Click("进行中"); err != nil {
 		t.Fatalf("cycle milestone status: %v", err)
 	}
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "3 / 4") {
-		t.Fatalf("expected 3 / 4 after cycling milestone 3; got: %s", strings.Join(ct.Texts(), " | "))
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "1 / 1") {
+		t.Fatalf("expected 1 / 1 after cycling milestone; got: %s", strings.Join(ct.Texts(), " | "))
 	}
 
 	if err := ct.Click("增长与内容"); err != nil {
@@ -526,6 +532,13 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 	settle(ct)
 	if sc, _ := e.data.Schedules.Get(scheds[0].ID); !sc.Paused {
 		t.Fatalf("expected schedule paused")
+	}
+	if err := ct.Click("恢复"); err != nil {
+		t.Fatalf("resume task: %v", err)
+	}
+	settle(ct)
+	if sc, _ := e.data.Schedules.Get(scheds[0].ID); sc.Paused {
+		t.Fatalf("expected schedule resumed")
 	}
 	if err := ct.Click("立即运行"); err != nil {
 		t.Fatalf("run task now: %v", err)

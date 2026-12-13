@@ -271,39 +271,7 @@ func start() error {
 				MaxBGConcurrency:      3,
 				WorkerServer:          mcp.WorkerMCP(),
 				OnCompact: func(sessionLabel, summary string) {
-					if sh != nil {
-						sh.MarkPostCompaction()
-					}
-					// Async boundary distillation: route compacted summary into existing
-					// L1/L2 Event or daily catch-all without blocking the main loop.
-					go func() {
-						if distiller != nil && strings.TrimSpace(summary) != "" {
-							dctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-							plan, err := distiller.DistillMemory(dctx, memory.DistillInput{
-								SourceLabel:   "主聊压缩 · " + sessionLabel,
-								AllowNewEvent: false,
-								ActiveIndex:   memStore.ActiveIndexDigest(memory.DefaultDigestItems),
-								UserProfile:   memStore.StaticUserPrompt(),
-								Transcript:    summary,
-							})
-							cancel()
-							if err == nil {
-								if _, aerr := memStore.ApplyDistillPlanWithMerge(plan, false, false); aerr == nil {
-									return
-								}
-							}
-						}
-						if wikiLLM != nil && strings.TrimSpace(summary) != "" {
-							wctx, wcancel := context.WithTimeout(context.Background(), 45*time.Second)
-							_, _ = memory.CompileWiki(wctx, memStore.PersonalWiki(), wikiLLM, memory.CompileInput{
-								Kind:        memory.CompileKindTranscript,
-								SourceLabel: "compact:" + sessionLabel,
-								Sources:     map[string]string{"compaction_summary.md": summary},
-							})
-							wcancel()
-						}
-						_ = memStore.FlushCompactionSummary(sessionLabel, summary)
-					}()
+					runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, "main", sessionLabel, summary)
 				},
 				BeforeStart: func() error {
 					return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
@@ -338,6 +306,9 @@ func start() error {
 					BGArtifactDir:         sBGDir,
 					MaxBGConcurrency:      2,
 					WorkerServer:          mcp.WorkerMCP(),
+					OnCompact: func(sessionLabel, summary string) {
+						runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, sessID, sessionLabel, summary)
+					},
 					BeforeStart: func() error {
 						return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg)
 					},
@@ -414,19 +385,20 @@ func start() error {
 	}
 	ui.set(sh.UI())
 	mcp.SetProjectMounter(func(action, projectID string) ([]string, error) {
+		targetSess := globalMountTracker.consume(action, projectID)
 		switch action {
 		case "mount":
-			if err := sh.MountProject("", projectID); err != nil {
+			if err := sh.MountProject(targetSess, projectID); err != nil {
 				return nil, err
 			}
 		case "unmount":
-			if err := sh.UnmountProject("", projectID); err != nil {
+			if err := sh.UnmountProject(targetSess, projectID); err != nil {
 				return nil, err
 			}
 		case "unmount_all":
 			sh.UnmountProjectFromAllSessions(projectID)
 		}
-		return sh.SessionMountedProjects(""), nil
+		return sh.SessionMountedProjects(targetSess), nil
 	})
 	mcp.SetPluginRuntime(pluginsDir, pb, func() {
 		sh.ReloadPlugins()
@@ -452,16 +424,177 @@ func start() error {
 	return nil
 }
 
+// runCompactionMemoryHook updates compaction state for sessionID and runs
+// async boundary distillation + wiki compilation + fallback summary flush
+// without returning early on a "discard" plan or leaking isolated projects.
+func runCompactionMemoryHook(sh *shell.Shell, memStore *memory.Store, distiller memory.Distiller, wikiLLM memory.LLMFunc, sessionID, sessionLabel, summary string) {
+	if sh != nil {
+		sh.MarkPostCompactionFor(sessionID)
+	}
+	trimmed := strings.TrimSpace(summary)
+	if memStore == nil || trimmed == "" {
+		return
+	}
+	// Never leak transcripts from a session bound to an isolated project into
+	// global personal wiki / events / daily memory.
+	if sh != nil && sessionID != "" {
+		for _, pid := range sh.SessionMountedProjects(sessionID) {
+			if memStore.IsProjectIsolated(pid) {
+				return
+			}
+		}
+	}
+	go func() {
+		distilled := false
+		if distiller != nil {
+			sourcePrefix := "主聊压缩 · "
+			if sessionID != "" && sessionID != "main" {
+				sourcePrefix = "会话压缩(" + sessionID + ") · "
+			}
+			dctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			plan, err := distiller.DistillMemory(dctx, memory.DistillInput{
+				SourceLabel:   sourcePrefix + sessionLabel,
+				AllowNewEvent: true,
+				ActiveIndex:   memStore.ActiveIndexDigest(memory.DefaultDigestItems),
+				UserProfile:   memStore.StaticUserPrompt(),
+				Transcript:    trimmed,
+			})
+			cancel()
+			if err == nil {
+				if outcome, aerr := memStore.ApplyDistillPlanWithMerge(plan, true, false); aerr == nil {
+					if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(outcome)), "discarded") {
+						distilled = true
+					}
+				}
+			}
+		}
+		if wikiLLM != nil {
+			wctx, wcancel := context.WithTimeout(context.Background(), 45*time.Second)
+			_, _ = memory.CompileWiki(wctx, memStore.PersonalWiki(), wikiLLM, memory.CompileInput{
+				Kind:        memory.CompileKindTranscript,
+				SourceLabel: "compact:" + sessionLabel,
+				Sources:     map[string]string{"compaction_summary.md": trimmed},
+			})
+			wcancel()
+		}
+		if !distilled {
+			_ = memStore.FlushCompactionSummary(sessionLabel, trimmed)
+		}
+	}()
+}
+
+// projectMountTracker correlates synchronous BeforeToolCall(sessionID, "project_space", ...)
+// invocations with the immediately following mcp.SetProjectMounter callback so
+// mounts always target the originating session even if the user switched tabs.
+type projectMountCall struct {
+	action    string
+	projectID string
+	sessionID string
+	at        time.Time
+}
+
+type projectMountTracker struct {
+	mu    sync.Mutex
+	calls []projectMountCall
+}
+
+var globalMountTracker projectMountTracker
+
+func (t *projectMountTracker) record(sessionID, toolName string, input map[string]any) {
+	if sessionID == "" {
+		return
+	}
+	base := strings.ToLower(strings.TrimSpace(toolName))
+	base = strings.TrimPrefix(base, "mcp__lite__")
+	base = strings.TrimPrefix(base, "mcp__studio__")
+	base = strings.TrimPrefix(base, "mcp__worker__")
+	if base != "project_space" {
+		return
+	}
+	act, _ := input["action"].(string)
+	act = strings.ToLower(strings.TrimSpace(act))
+	pid, _ := input["id"].(string)
+	if pid == "" {
+		pid, _ = input["project_id"].(string)
+	}
+	pid = memory.SanitizeSlug(pid)
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Prune stale entries older than 30s.
+	cutoff := now.Add(-30 * time.Second)
+	kept := t.calls[:0]
+	for _, c := range t.calls {
+		if c.at.After(cutoff) {
+			kept = append(kept, c)
+		}
+	}
+	t.calls = append(kept, projectMountCall{
+		action:    act,
+		projectID: pid,
+		sessionID: sessionID,
+		at:        now,
+	})
+}
+
+func (t *projectMountTracker) consume(action, projectID string) string {
+	act := strings.ToLower(strings.TrimSpace(action))
+	pid := memory.SanitizeSlug(projectID)
+	now := time.Now()
+	cutoff := now.Add(-30 * time.Second)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Drop stale entries.
+	kept := t.calls[:0]
+	for _, c := range t.calls {
+		if c.at.After(cutoff) {
+			kept = append(kept, c)
+		}
+	}
+	t.calls = kept
+	// 1. Exact (action, projectID) match.
+	for i := len(t.calls) - 1; i >= 0; i-- {
+		c := t.calls[i]
+		if c.action == act && (pid == "" || c.projectID == pid) {
+			sess := c.sessionID
+			t.calls = append(t.calls[:i], t.calls[i+1:]...)
+			return sess
+		}
+	}
+	// 2. project_space(action:"create") auto-calls projectMounter("mount", newID).
+	if act == "mount" {
+		for i := len(t.calls) - 1; i >= 0; i-- {
+			c := t.calls[i]
+			if c.action == "create" {
+				sess := c.sessionID
+				t.calls = append(t.calls[:i], t.calls[i+1:]...)
+				return sess
+			}
+		}
+	}
+	// 3. Most recent project_space call within window (e.g. list).
+	if len(t.calls) > 0 {
+		last := t.calls[len(t.calls)-1]
+		if act == "list" {
+			return last.sessionID
+		}
+		t.calls = t.calls[:len(t.calls)-1]
+		return last.sessionID
+	}
+	return ""
+}
+
 // enforceBeforeToolCall enforces both A2A privacy isolation and the session's
 // 3-tier PermissionMode via sandbox.ClassifyToolCallWithRoots (defaulting to
 // ModeAutoSafe so existing workflows stay smooth while blocking catastrophic
 // root destruction and gating out-of-workspace writes / ask mode).
 func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any) (bool, string) {
 	if sh != nil {
-		if block, reason := sh.CheckA2AToolPrivacy(toolName, input); block {
+		if block, reason := sh.CheckA2AToolPrivacyForSession(sessionID, toolName, input); block {
 			return true, reason
 		}
 	}
+	globalMountTracker.record(sessionID, toolName, input)
 	mode := sandbox.ModeAutoSafe
 	var mountedRoots []string
 	if sh != nil {

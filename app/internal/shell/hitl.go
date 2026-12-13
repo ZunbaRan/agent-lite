@@ -140,6 +140,10 @@ func (s *Shell) jumpFromNotification(ev hitlNotice) {
 			s.consoleSwitchView(cViewTasks)
 		case ev.TargetCard == "builtin:inbox":
 			s.consoleSwitchView(cViewInbox)
+		case ev.TargetCard == "builtin:permissions":
+			s.NavigateToConsoleSetting("privacy", "perm-screen", cViewChat)
+		case ev.TargetCard == "builtin:update":
+			s.NavigateToConsoleSetting("appearance", "update-alerts", cViewChat)
 		case ev.SessionID != "" && ev.SessionID != s.sess.activeID:
 			s.switchSession(ev.SessionID)
 			s.consoleSwitchView(cViewChat)

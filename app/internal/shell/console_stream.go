@@ -392,9 +392,9 @@ func sliceTimeline(base []ui.Keyframe, elapsed time.Duration) []ui.Keyframe {
 }
 
 const (
-	shimmerDelay = 70 * time.Millisecond
-	shimmerSweep = 520 * time.Millisecond
-	shimmerTotal = shimmerDelay + shimmerSweep // 590ms
+	shimmerDelay = 90 * time.Millisecond
+	shimmerSweep = 780 * time.Millisecond
+	shimmerTotal = shimmerDelay + shimmerSweep // 870ms
 )
 
 // buildUserBubbleShimmerFrames returns strictly-increasing (xFrames, opFrames)
@@ -404,7 +404,7 @@ func buildUserBubbleShimmerFrames(elapsed time.Duration) (xFrames, opFrames []ui
 	if elapsed >= shimmerTotal {
 		return nil, nil, false
 	}
-	sweepEase := ui.CubicBezier(0.25, 0.1, 0.25, 1)
+	sweepEase := ui.CubicBezier(0.22, 0.08, 0.25, 1)
 	baseX := []ui.Keyframe{
 		{At: 0, Value: -120},
 		{At: shimmerDelay, Value: -120},
@@ -412,9 +412,9 @@ func buildUserBubbleShimmerFrames(elapsed time.Duration) (xFrames, opFrames []ui
 	}
 	baseOp := []ui.Keyframe{
 		{At: 0, Value: 0},
-		{At: 60 * time.Millisecond, Value: 0},
-		{At: 120 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
-		{At: 510 * time.Millisecond, Value: 1},
+		{At: 80 * time.Millisecond, Value: 0},
+		{At: 180 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
+		{At: 730 * time.Millisecond, Value: 1},
 		{At: shimmerTotal, Value: 0, Ease: ui.EaseIn},
 	}
 	xFrames = sliceTimeline(baseX, elapsed)

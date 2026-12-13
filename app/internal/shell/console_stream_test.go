@@ -684,20 +684,20 @@ func TestShimmerAndJellyKeyframesNeverPanicAcrossAllElapsed(t *testing.T) {
 	// Exhaustively sweep every millisecond + critical sub-millisecond boundary
 	// values (especially 60..70ms which previously caused crash.log panic
 	// "ui: keyframe times must strictly increase").
-	samples := make([]time.Duration, 0, 660)
+	samples := make([]time.Duration, 0, 960)
 	samples = append(samples, -5*time.Millisecond, 0, 500*time.Microsecond)
-	for ms := 1; ms <= 620; ms++ {
+	for ms := 1; ms <= 900; ms++ {
 		samples = append(samples, time.Duration(ms)*time.Millisecond)
 	}
 	samples = append(samples,
-		59*time.Millisecond+900*time.Microsecond,
-		60*time.Millisecond+500*time.Microsecond,
-		69*time.Millisecond+999*time.Microsecond,
-		70*time.Millisecond+1*time.Microsecond,
-		119*time.Millisecond+999*time.Microsecond,
-		509*time.Millisecond+999*time.Microsecond,
+		79*time.Millisecond+900*time.Microsecond,
+		80*time.Millisecond+500*time.Microsecond,
+		89*time.Millisecond+999*time.Microsecond,
+		90*time.Millisecond+1*time.Microsecond,
+		179*time.Millisecond+999*time.Microsecond,
 		539*time.Millisecond+999*time.Microsecond,
-		589*time.Millisecond+999*time.Microsecond,
+		729*time.Millisecond+999*time.Microsecond,
+		869*time.Millisecond+999*time.Microsecond,
 	)
 
 	assertStrictlyIncreasing := func(name string, elapsed time.Duration, frames []ui.Keyframe) {

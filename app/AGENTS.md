@@ -79,6 +79,34 @@ Development overrides (environment):
   something moves (a turn, a timer, the open capsule's ring); a view that
   always asks for frames also hangs `ui.Tester`, so the capsule's idle ring
   turns only with windows (`s.panel != nil`).
+- **120Hz Alma-Grade Motion Standard (Lite / Chat / Workbench / Cards).**
+  Every mode and interactive surface must deliver liquid 120fps desktop feel:
+  1. **Zero full-window rebuilds during streaming or live steps.** Never call
+     `s.invalidate()` or `s.onMain()` on `TextDelta`, `ThinkDelta`, silent
+     `show_chips`, or 1s elapsed tickers — use `s.onMainNoInv()` + fine-grained
+     per-message `ui.Signal`s driving native `markdown.Stream(textSig, doneSig, opts)`
+     (`ByWord`, `CatchUp: 120ms`, `Fade: 220ms` live; `AtOnce`, `Fade: -1` when
+     `s.panel == nil`).
+  2. **Scroll rebuild immunity + velocity-preserving spring follow.** Persist
+     `ui.ScrollState` with synchronous pre-mount `savedScrollY` /
+     `restoringScroll` recovery (zero `y=0` flash on rebuild) and critically-damped
+     spring `ScrollTo` (`300ms` on send / `240ms` on stream), yielding immediately
+     on genuine upward user scroll, paired with soft top/bottom `ui.Mask` fades.
+  3. **Tactile send & execution choreography.** Newly sent user bubbles use a
+     one-shot 20° diagonal glossy shimmer sweep (`consoleRenderUserBubbleShimmer`,
+     `200→720ms`, never replaying on history/rebuilds); active composers dim
+     their static border and mount the 2-layer GPU orbiting glow ring
+     (`consoleComposerSheen`, soft `Blur(5)` halo + jewel comet, `2.5s/rev`);
+     Send↔Stop morphs in-place (`150ms EaseOut`).
+  4. **Cushioned spring landings — never abrupt snaps.** Post-turn collapses,
+     drawers, and step panels must pause briefly (`~380ms` breathing beat after
+     `TurnDone`) and fold/settle with true spring physics (`style.Collapse(true)`
+     + `ui.SpringOptions{Duration: ~540ms, Bounce: 0.18–0.22}` with no
+     `ExitDuration`/`ExitEase` override) paired with graceful inner opacity/pose
+     dissolve (`~240ms EaseInOut`).
+  5. **Always verify live motion on real macOS recordings (`12–20fps` frames).**
+     Headless `ui.Tester` cannot catch `s.panel != nil` rebuild leaks or feel;
+     validate major motion changes with real screen captures before shipping.
 - **Covered windows don't redraw.** Cards on the bottom layer under an app
   keep their last frame until they show again; screenshots of them are
   blank until then.

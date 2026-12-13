@@ -213,8 +213,14 @@ func (s *Shell) PanelView() {
 	ui.Shortcut(ui.Cmd, ui.KeyN, s.newChat)
 	ui.Shortcut(ui.Cmd, ui.KeyB, s.toggleWorkspaceCard)
 	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
+	ui.Shortcut(ui.Cmd, ui.KeyE, func() { s.ZoomUpMode("panel-shortcut") })
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if iaExt(s).modelPopOpen && iaExt(s).modelPopAnchor == "panel" {
+			iaExt(s).modelPopOpen = false
+			s.invalidate()
+			return
+		}
 		_, _, _, _, open := s.panelSugState()
 		if open {
 			s.chat.sugClosed, s.chat.sel = true, -1
@@ -250,6 +256,7 @@ func (s *Shell) PanelView() {
 	})
 
 	ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
+		s.SyncDraftSignal(inSig)
 		s.drainToasts()
 	})
 
@@ -258,6 +265,7 @@ func (s *Shell) PanelView() {
 			ui.Dynamic(func() {
 				_ = s.revSig().Get()
 				s.header()
+				s.renderPanelModelPopover()
 				s.sideChatBanner()
 				if s.chat.status == agent.Offline && !s.needsSetup() {
 					s.offlineBanner()
@@ -576,39 +584,16 @@ func (s *Shell) header() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Text(s.settings.get().EffectiveAgentName()).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.LetterSpacing(-0.2), style.LineHeight(1.05), style.SingleLine(true))
 					st, warn := s.statusText()
-					u := s.sessionUsage()
-					devMode := s.settings.get().DeveloperMode
 					ui.Row().Style(style.Margin(3, 0, 0, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 						stCol := theme.Ink2
 						if warn {
 							stCol = theme.TomatoD
 						}
 						ui.Text(st).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stCol), style.LineHeight(1), style.NoWrap(true))
-						cachePct, hasCache := u.LastCacheHitRate()
-						showCtxPill := u.ContextTokens > 0 || (devMode && hasCache)
-						if !showCtxPill {
-							ui.Text("· "+s.modelShort()).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.LineHeight(1), style.SingleLine(true))
-						}
-						if showCtxPill {
-							bg, fg := theme.SurfaceContainer, theme.Ink2
-							lbl, tip, ctxPct, ctxWarn := s.formatContextMeter(u.ContextTokens, cachePct, hasCache, u, true)
-							if u.ContextTokens == 0 && hasCache {
-								lbl = fmt.Sprintf("Cache %d%%", cachePct)
-							}
-							if ctxWarn {
-								bg, fg = theme.WaitBg, theme.WaitFg
-							} else if hasCache && cachePct >= 50 {
-								bg, fg = theme.OkBg, theme.OkFg
-							}
-							ui.Box().Key("cache-hit").Style(style.Padding(1, 5), style.Radius(999), style.Background(bg), style.NoShrink(true), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
-								ui.Text(lbl).Style(style.FontSize(9.5), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
-							}).OnClick(func() {
-								if ctxPct > 25 {
-									s.compactActiveSession("")
-								} else if devMode {
-									s.openTrace(0)
-								}
-							})
+						if !s.shouldShowContextPill(false) {
+							s.RenderUnifiedModelCapsule("panel")
+						} else {
+							s.RenderUnifiedContextPill("cache-hit", false)
 						}
 					})
 				})
@@ -662,11 +647,25 @@ func (s *Shell) header() {
 					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: expOn,
 				}).OnClick(s.toggleExplore)
 				iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, turn: 90, iconPx: 13.5}).OnClick(s.newChat)
-				iconBtn("toconsole", s.tr("展开至桌面控制台", "Expand to Console"), iconExpand, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 12.5}).OnClick(func() {
-					s.ShowConsole("panel")
+				isDark := theme.Skin() == theme.SkinDark
+				skinIcon := lucide.Moon()
+				skinTip := s.tr("切换至深墨模式", "Switch to Dark Ink")
+				if isDark {
+					skinIcon = lucide.Sun()
+					skinTip = s.tr("切换至纸面模式", "Switch to Paper")
+				}
+				iconBtn("p-skin", skinTip, skinIcon, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13}).OnClick(func() {
+					next := theme.SkinDark
+					if theme.Skin() == theme.SkinDark {
+						next = theme.SkinPaper
+					}
+					_ = s.ApplyThemeSkin(next)
+				})
+				iconBtn("toconsole", s.tr("展开至桌面控制台 (⌘E)", "Expand to Board (⌘E)"), iconExpand, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 12.5}).OnClick(func() {
+					_ = s.SwitchMode(ModeBoard, "panel")
 				})
 				iconBtn("tolite", s.tr("切回轻量模式", "Switch to Lite mode"), iconShrink, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 12.5}).OnClick(func() {
-					s.showLite("panel")
+					_ = s.SwitchMode(ModeLite, "panel")
 				})
 				iconBtn("settings", s.tr("偏好设置", "Settings"), iconGear, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, turn: 120, iconPx: 13.5}).OnClick(func() {
 					s.openAppManual("settings", "user")
@@ -1709,8 +1708,21 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(theme.Mint))
 					ui.Text(apps.Shorten(strings.Join(strings.Fields(s.chat.attached), " "), 48)).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.Grow(1))
 					iconBtn("unattach", "Remove", iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.Paper3, iconPx: 12, turn: 90}).OnClick(func() {
-						s.chat.attached = ""
-						s.invalidate()
+						s.SetDraftAttached(s.DraftSessionID(), "")
+					})
+				})
+			}
+			if strings.TrimSpace(s.console.replyQuoteText) != "" {
+				accent := s.consoleAccent()
+				ui.Row().Key("p-reply-bar").Style(style.Gap(6), style.Padding(6, 8, 6, 10), style.Radius(10), style.Background(theme.SurfaceLow), style.Align(style.Center)).Children(func() {
+					ui.Icon(lucide.Reply()).Style(style.FontSize(12), style.TextColor(accent.Primary), style.NoShrink(true))
+					prefix := s.tr("回复：", "Replying: ")
+					if s.console.replyQuoteFrom != "" {
+						prefix = fmt.Sprintf(s.tr("回复 %s：", "Replying to %s: "), s.console.replyQuoteFrom)
+					}
+					ui.Text(prefix+s.console.replyQuoteText).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+					iconBtn("p-reply-clear", s.tr("取消引用回复", "Clear reply quote"), iconClose, iconStyle{size: 22, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 11}).OnClick(func() {
+						s.ClearDraftReplyQuote(s.DraftSessionID())
 					})
 				})
 			}
@@ -1790,10 +1802,10 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						ui.Text("/").Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.Margin(style.AutoMargin))
 					}).OnClick(func() {
 						if strings.TrimSpace(s.chat.input) == "/" {
-							s.setChatInput("")
+							s.SetDraftText(s.DraftSessionID(), "")
 							s.chat.sugClosed = true
 						} else {
-							s.setChatInput("/")
+							s.SetDraftText(s.DraftSessionID(), "/")
 							s.chat.sugClosed = false
 							s.chat.sel = -1
 						}
@@ -1857,11 +1869,11 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						}
 					}).OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyTab && k.Mods == 0 {
-							s.chat.input = k.Text()
+							s.SetDraftText(s.DraftSessionID(), k.Text())
 							_, ghost, _, _, _ := s.panelSugState()
 							if ghost != "" && !s.chat.running && !s.needsSetup() {
 								next := k.Text() + ghost
-								s.setChatInput(next)
+								s.SetDraftText(s.DraftSessionID(), next)
 								k.SetText(next)
 								s.chat.sel = -1
 								s.clearSmartSuggestions(false)
@@ -1889,7 +1901,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 							}
 						}
 						if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-							s.chat.input = k.Text()
+							s.SetDraftText(s.DraftSessionID(), k.Text())
 							s.updateAnswer()
 							if k.Mods == ui.Cmd && s.chat.running {
 								s.submitSteer()
@@ -1902,7 +1914,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						}
 						return false // Shift+Enter inserts a newline cleanly
 					}).OnChange(func() {
-						s.chat.input = inSig.Peek()
+						s.SetDraftText(s.DraftSessionID(), inSig.Peek())
 						s.updateAnswer()
 						s.chat.sel, s.chat.sugClosed = -1, false
 						s.onDraftChanged()
@@ -2147,13 +2159,23 @@ func (s *Shell) submit(force bool) {
 		return
 	}
 	text := strings.TrimSpace(s.chat.input)
+	if q := strings.TrimSpace(s.console.replyQuoteText); q != "" {
+		from := strings.TrimSpace(s.console.replyQuoteFrom)
+		if from != "" {
+			text = fmt.Sprintf("> 回复 %s：%s\n\n%s", from, q, text)
+		} else {
+			text = fmt.Sprintf("> 回复：%s\n\n%s", q, text)
+		}
+		s.ClearDraftReplyQuote(s.DraftSessionID())
+	}
 	if s.chat.attached != "" {
 		if text == "" {
 			text = "Help me with this text"
 		}
 		text += ":\n\n" + s.chat.attached
-		s.chat.attached = ""
+		s.SetDraftAttached(s.DraftSessionID(), "")
 	}
+	s.ClearDraft(s.DraftSessionID())
 	s.send(text, "typed")
 }
 
@@ -2163,5 +2185,6 @@ func (s *Shell) submitSteer() {
 	if text == "" && len(s.chat.pendingImages) == 0 {
 		return
 	}
+	s.ClearDraft(s.DraftSessionID())
 	s.sendSteer(text, "typed")
 }

@@ -313,6 +313,12 @@ func (f *fragment) summary() string {
 	if f.pinnedCard != nil {
 		return "pinned card: " + f.pinnedCard.Title
 	}
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.s.LookupSurface(sid); found {
+			return fmt.Sprintf("surface %s (%s) open", spec.ID, spec.Title)
+		}
+		return fmt.Sprintf("surface %s open", sid)
+	}
 	d := f.s.data
 	switch f.id {
 	case "todo:list":
@@ -420,6 +426,12 @@ func (f *fragment) title() string {
 	}
 	if f.pinnedCard != nil {
 		return f.pinnedCard.Title
+	}
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.s.LookupSurface(sid); found {
+			return spec.Title
+		}
+		return sid
 	}
 	s := f.s
 	switch f.id {

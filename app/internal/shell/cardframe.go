@@ -78,6 +78,9 @@ func cardSize(id string) (int, int) {
 	if strings.HasPrefix(id, "pinned:") {
 		return 376, 460
 	}
+	if w, h, ok := surfaceCardSize(id); ok {
+		return w, h
+	}
 	if isSplashID(id) {
 		return 376, 536
 	}
@@ -174,6 +177,27 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 		}
 	}
 
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := s.LookupSurface(sid); found {
+			if spec.DefaultW > 0 {
+				w = clamp(spec.DefaultW, 320, maxW)
+			}
+			if spec.DefaultH > 0 {
+				h = spec.DefaultH
+			}
+		}
+		minH := 240
+		if strings.HasPrefix(sid, "setting:") && isCompactSettingSurface(strings.TrimPrefix(sid, "setting:")) {
+			minH = 180
+		}
+		if f.measuredH > 0 {
+			h = clamp(f.measuredH, minH, maxH)
+		} else {
+			h = clamp(h, minH, maxH)
+		}
+		return w, h
+	}
+
 	if f.measuredH > 0 {
 		h = clamp(f.measuredH, 240, maxH)
 	} else {
@@ -230,6 +254,8 @@ func (f *fragment) noteContentHeight(contentH float32) {
 	minH := 240
 	if f.id == "timer:list" {
 		minH = 380 // never clip big countdown clock or +5 min / Stop buttons
+	} else if sid, ok := ParseSurfaceFragmentID(f.id); ok && strings.HasPrefix(sid, "setting:") && isCompactSettingSurface(strings.TrimPrefix(sid, "setting:")) {
+		minH = 180
 	}
 	fullH := clamp(int(contentH+0.5)+88, minH, maxAutoCardHeight(work))
 	f.measuredH = fullH
@@ -277,6 +303,12 @@ func (f *fragment) tone() theme.Tone {
 	if f.pinnedCard != nil {
 		return theme.ToneByName(f.pinnedCard.Tone)
 	}
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.s.LookupSurface(sid); found && spec.Tone != "" {
+			return theme.ToneFor(spec.Tone)
+		}
+		return theme.ToneFor("agent")
+	}
 	switch f.id {
 	case "builtin:catalog", "builtin:settings", "builtin:skills", "builtin:tasks", "builtin:workspace", "builtin:ideas", "builtin:rules", "builtin:connectors", "builtin:artifacts":
 		return theme.ToneFor("agent")
@@ -306,6 +338,12 @@ func (f *fragment) seed() theme.SeedPalette {
 	if f.pinnedCard != nil && f.pinnedCard.Tone != "" {
 		return theme.Seed(f.pinnedCard.Tone)
 	}
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.s.LookupSurface(sid); found && spec.Seed != "" {
+			return theme.Seed(spec.Seed)
+		}
+		return theme.Seed(theme.SeedSlate)
+	}
 	if isSplashID(f.id) {
 		return theme.Seed(f.s.splashSeed(f.id))
 	}
@@ -320,6 +358,12 @@ func (f *fragment) seed() theme.SeedPalette {
 
 // glyph returns the short icon glyph shown inside the card's 4-leaf Clover badge.
 func (f *fragment) glyph() string {
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.s.LookupSurface(sid); found {
+			return f.s.surfaceGlyph(spec)
+		}
+		return "◈"
+	}
 	switch f.id {
 	case "today:brief":
 		return "☀"
@@ -389,6 +433,9 @@ func (f *fragment) hasHeroWash() bool {
 func (f *fragment) sub() string {
 	if f.pinnedCard != nil {
 		return "Pinned UI"
+	}
+	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		return "Board › " + sid
 	}
 	s := f.s
 	switch f.id {
@@ -538,8 +585,8 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 				})
 				body := ui.Column().Key("fb").Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Overflow(style.ClipX), style.Padding(12, 14, 14, 14), style.Gap(10))
 				body.Children(func() {
-					switch f.id {
-					case "builtin:settings", "builtin:workspace":
+					switch {
+					case f.id == "builtin:settings" || f.id == "builtin:workspace" || strings.HasPrefix(f.id, "surface:"):
 						f.body()
 					default:
 						ui.Dynamic(func() {
@@ -643,7 +690,14 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 		hdrRow.Tooltip(f.sub())
 	}
 	hdrRow.Children(func() {
-		kit.CloverIcon("clover", seed, s.appIcon(f.id), 30)
+		ico := s.appIcon(f.id)
+		surfID, isSurface := ParseSurfaceFragmentID(f.id)
+		if isSurface {
+			if spec, found := s.LookupSurface(surfID); found {
+				ico = s.surfaceIcon(spec)
+			}
+		}
+		kit.CloverIcon("clover", seed, ico, 30)
 		ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(600), style.LetterSpacing(-0.2), style.LineHeight(1.1), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 		if w != nil {
 			label, fg := "Agent · "+w.verb, theme.OnSecContainer
@@ -692,6 +746,24 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 					s.copyText(txt)
 					s.toast(s.tr("已复制卡片内容", "Copied card content"))
 				}
+			})
+		}
+		if isSurface {
+			dockLbl := s.tr("放回看板", "Dock")
+			ui.Box().Key("dock-to-board").Group().Style(
+				style.Padding(3, 10), style.MinHeight(26), style.Radius(999),
+				style.Background(theme.SecContainer),
+				style.Hover(style.Background(theme.SurfaceHigh)),
+				ui.Animate(&ui.Transition{Colors: true, Radius: true, Animation: snap}),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Label(dockLbl).Tooltip(s.tr("收回卡片并在看板中定位到此模块", "Dock card back into Board")).Role(ui.RoleButton).Children(func() {
+				ui.Text(dockLbl).Style(
+					style.FontSize(11), style.FontWeight(500),
+					style.TextColor(theme.OnSecContainer),
+					style.Margin(style.AutoMargin), style.SingleLine(true),
+				)
+			}).OnClick(func() {
+				_ = s.DockSurfaceToBoard(surfID)
 			})
 		}
 		iconBtn("close", s.tr("关闭 "+f.title(), "Close "+f.title()), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(func() {
@@ -1033,6 +1105,14 @@ func (f *fragment) body() {
 	case "builtin:diff":
 		f.diffView()
 	default:
+		if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+			if spec, found := f.s.LookupSurface(sid); found {
+				f.s.renderSurfaceBody(spec, HostFloatingCard, f)
+				return
+			}
+			fine(f.s.tr("该看板模块不存在或已删除。", "Surface not found."))
+			return
+		}
 		if isSplashID(f.id) {
 			f.splashCardView()
 			return

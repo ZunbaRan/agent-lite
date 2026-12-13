@@ -13,7 +13,6 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
-	"agentlite/internal/macos"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 )
@@ -329,6 +328,14 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			Synonyms: "model llm deepseek flash pro reasoner think 思考 模型 深度 推理 换模型 切换模型",
 		},
 		{
+			ID:       "api-key",
+			Tab:      "models",
+			TabLabel: s.settingsTabLabel("models"),
+			Title:    s.tr("DeepSeek API 密钥", "DeepSeek API key"),
+			Subtitle: s.tr("明文保存于 ~/.agent_lite/setting.json，仅发送至 api.deepseek.com", "Stored in ~/.agent_lite/setting.json"),
+			Synonyms: "api key apikey deepseek token secret 密钥 令牌 凭证",
+		},
+		{
 			ID:       "smart-suggest",
 			Tab:      "models",
 			TabLabel: s.settingsTabLabel("models"),
@@ -337,14 +344,7 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			Synonyms: "suggest autocomplete tab ghost 智能 建议 补全 幽灵",
 			GetBool:  func() bool { return s.settings != nil && s.settings.get().smartSuggestEnabled() },
 			SetBool: func(v bool) {
-				if s.settings != nil {
-					s.settings.update(func(x *Settings) { x.SmartSuggest = &v })
-				}
-				if !v {
-					s.clearSmartSuggestions(true)
-				}
-				s.recordSettingTouch("smart-suggest")
-				s.invalidate()
+				s.applySmartSuggestSetting(v)
 			},
 		},
 		{
@@ -356,6 +356,14 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			Synonyms: "theme skin dark light paper glass mode 皮肤 主题 深色 浅色 暗色 纸面 轻浮窗 启动形态",
 		},
 		{
+			ID:       "language",
+			Tab:      "appearance",
+			TabLabel: s.settingsTabLabel("appearance"),
+			Title:    s.tr("语言 / Language", "Language / 语言"),
+			Subtitle: s.tr("切换界面与新会话默认回复语言（中文 / English）", "Switch UI and new-session reply language (zh / en)"),
+			Synonyms: "language lang zh en chinese english 语言 中文 英文 英语 切换语言",
+		},
+		{
 			ID:       "make-room",
 			Tab:      "appearance",
 			TabLabel: s.settingsTabLabel("appearance"),
@@ -364,12 +372,7 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			Synonyms: "make room avoid layout spatial 避让 漂移 位置 锁定 卡片布局",
 			GetBool:  func() bool { return s.settings != nil && s.settings.get().MakeRoom },
 			SetBool: func(v bool) {
-				if s.settings != nil {
-					s.settings.update(func(x *Settings) { x.MakeRoom = v })
-				}
-				s.arrange()
-				s.recordSettingTouch("make-room")
-				s.invalidate()
+				s.applyMakeRoomSetting(v)
 			},
 		},
 		{
@@ -394,13 +397,25 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			TabLabel: s.settingsTabLabel("appearance"),
 			Title:    s.tr("桌面悬浮球与 Dock 图标", "Floating Ball & Dock Icon"),
 			Subtitle: s.tr("控制桌面常驻悬浮球与系统程序坞显示", "Toggle desktop floating ball and macOS Dock icon"),
-			Synonyms: "ball dock icon floating 悬浮球 球 程序坞 图标 语言 language",
+			Synonyms: "ball dock icon floating 悬浮球 球 程序坞 图标",
 			GetBool:  func() bool { return s.settings != nil && s.settings.get().Ball },
 			SetBool: func(v bool) {
+				s.applyFloatingBall(v)
+			},
+		},
+		{
+			ID:       "developer-mode",
+			Tab:      "appearance",
+			TabLabel: s.settingsTabLabel("appearance"),
+			Title:    s.tr("开发者模式", "Developer Mode"),
+			Subtitle: s.tr("显示执行轨迹入口、缓存命中率与底层诊断信息", "Show agent trace, cache hit rate & diagnostics"),
+			Synonyms: "developer devmode dev debug trace diagnostics 开发者 调试 轨迹 诊断",
+			GetBool:  func() bool { return s.settings != nil && s.settings.get().DeveloperMode },
+			SetBool: func(v bool) {
 				if s.settings != nil {
-					s.setBall(v)
+					s.settings.update(func(x *Settings) { x.DeveloperMode = v })
 				}
-				s.recordSettingTouch("floating-ball")
+				s.recordSettingTouch("developer-mode")
 				s.invalidate()
 			},
 		},
@@ -628,364 +643,46 @@ func (s *Shell) searchConsoleSettings(query string) []consoleSettingDef {
 // ==================== HIGHLIGHTED SETTING CARD WRAPPER ====================
 
 func (s *Shell) consoleSettingHighlightCard(settingID, key string, body func()) {
-	s.consoleSettingHighlightCardAny([]string{settingID}, key, body)
+	s.renderSettingCardChrome(settingID, key, s.currentSurfaceHost(), body)
 }
 
 func (s *Shell) consoleSettingHighlightCardAny(settingIDs []string, key string, body func()) {
-	accent := s.consoleAccent()
-	hl := false
+	primaryID := ""
+	if len(settingIDs) > 0 {
+		primaryID = settingIDs[0]
+	}
 	for _, id := range settingIDs {
 		if s.isSettingHighlighted(id) {
-			hl = true
+			primaryID = id
 			break
 		}
 	}
-	borderCol := theme.Outline
-	borderW := float32(1)
-	bg := theme.SurfaceLowest
-	if hl {
-		borderCol = accent.Primary
-		borderW = 2
-		bg = accent.Container
-	}
-	ui.Column().Key(key).Style(
-		style.Width(style.Fill), style.Padding(16, 18), style.Radius(16), style.Gap(12),
-		style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderCol),
-	).Children(func() {
-		if hl {
-			ui.Row().Key(key + "-hl-bar").Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-				s.consolePill(s.tr("已定位", "Located"), accent.Primary, accent.OnPrimary)
-				ui.Text(s.tr("已为你定位到此设置项", "Navigated directly to this setting")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.OnContainer))
-			})
-		}
-		body()
-	})
+	s.renderSettingCardChrome(primaryID, key, s.currentSurfaceHost(), body)
 }
 
 // ==================== NEW UNIFIED SETTINGS TABS ====================
 
 func (s *Shell) consoleSettingsModelsTab() {
-	st := Settings{}
-	if s.settings != nil {
-		st = s.settings.get()
-	}
-	curModel := st.Model
-	if curModel == "" {
-		curModel = Models[0]
-	}
-	curThink := wbClampThinkingForModel(curModel, st.Thinking)
-
-	s.consoleSettingHighlightCard("default-model", "c-set-models", func() {
-		ui.Text(s.tr("默认模型与思考深度", "Default Model & Thinking Depth")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-		ui.Text(s.tr("全局默认模型会同步应用于轻卡概览、主对话与新会话；思考深度按模型能力自动对齐。", "Default model syncs across Overview, Chat, and new sessions; thinking levels align to the selected model.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-
-		// Default model selector
-		ui.Row().Style(style.Align(style.Center), style.Padding(4, 0)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-				ui.Text(s.tr("默认模型", "Default Model")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-				ui.Text(s.tr("Flash 响应更快，Pro 适合深度分析与复杂任务", "Flash is faster; Pro handles complex reasoning")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-			})
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				for _, m := range Models {
-					m := m
-					active := curModel == m
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					ui.Row().Key("set-mdl-"+m).Style(
-						style.Height(26), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-						style.Background(bg), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(m).Children(func() {
-						ui.Text(m).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						s.applyDefaultModelThinking(m, curThink)
-						s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + s.modelCapsuleLabel(m, curThink))
-					})
-				}
-			})
-		})
-
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-
-		// Thinking depth selector (aligned to wbSupportedThinkingLevels)
-		levels := wbSupportedThinkingLevels(curModel)
-		ui.Row().Style(style.Align(style.Center), style.Padding(4, 0)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-				ui.Text(s.tr("思考深度", "Thinking Depth")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-				ui.Text(s.tr("当前配置：", "Active: ")+s.modelCapsuleLabel(curModel, curThink)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-			})
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				for _, lv := range levels {
-					lv := lv
-					active := curThink == lv
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					lbl := s.thinkingDepthLabel(lv)
-					ui.Row().Key("set-thk-"+lv).Style(
-						style.Height(26), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-						style.Background(bg), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(s.tr("思考：", "Think: ") + lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						s.applyDefaultModelThinking(curModel, lv)
-						s.consoleToast(s.tr("已更新思考深度：", "Thinking updated: ") + s.modelCapsuleLabel(curModel, lv))
-					})
-				}
-			})
-		})
-	})
-
-	s.consoleSettingHighlightCard("smart-suggest", "c-set-suggest", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-				ui.Text(s.tr("智能建议与 Tab 补全", "Smart Suggestions & Tab Completion")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Text(s.tr("在输入框中根据当前上下文提供一键补全与后续建议芯片。", "Provide context-aware ghost completions and follow-up chips while typing.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-			})
-			on := st.smartSuggestEnabled()
-			s.consoleToggleSwitch("sw-smart-suggest", s.tr("智能建议与 Tab 补全", "Smart Suggestions"), on, func() {
-				next := !on
-				if s.settings != nil {
-					s.settings.update(func(x *Settings) { x.SmartSuggest = &next })
-				}
-				if !next {
-					s.clearSmartSuggestions(true)
-				}
-				s.recordSettingTouch("smart-suggest")
-				s.invalidate()
-			})
-		})
-	})
+	host := s.currentSurfaceHost()
+	s.renderSettingItem("default-model", host)
+	s.renderSettingItem("api-key", host)
+	s.renderSettingItem("smart-suggest", host)
 }
 
 func (s *Shell) consoleSettingsShortcutsTab() {
-	st := Settings{}
-	if s.settings != nil {
-		st = s.settings.get()
-	}
-
-	renderHotkeys := func() {
-		s.consoleSettingHighlightCard("global-hotkeys", "c-set-hotkeys", func() {
-			ui.Text(s.tr("全局快捷键速查", "Global Hotkeys")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("在任意桌面应用中均可随时呼出 Agent Lite 或直达检索与设置。", "Summon Agent Lite, Search, or Settings from any desktop app.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-
-			hkTile := func(k, label, keys string) {
-				ui.Row().Key(k).Style(
-					style.Grow(1), style.MinWidth(0), style.Padding(10, 12), style.Radius(12),
-					style.Background(theme.SurfaceLow), style.Align(style.Center), style.Gap(8),
-				).Children(func() {
-					ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-					ui.Box().Style(
-						style.Padding(3, 8), style.Radius(8), style.Background(theme.SurfaceLowest),
-						style.BorderWidth(1), style.BorderColor(theme.Outline), style.NoShrink(true),
-					).Children(func() {
-						ui.Text(keys).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
-					})
-				})
-			}
-
-			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-				hkTile("hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), "⌥ Space")
-				hkTile("hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), "⌥⇧ Space")
-			})
-			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-				hkTile("hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), "⌘ K")
-				hkTile("hk-set", s.tr("打开设置与能力", "Open Settings"), "⌘ ,")
-			})
-		})
-	}
-	renderMorning := func() {
-		s.consoleSettingHighlightCard("morning-brief", "c-set-morning", func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("晨间简报（每日 09:00）", "Morning Briefing (09:00)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(s.tr("每天早上自动整理今日日程、未完成高优待办与重点提醒。", "Summarize today's schedule, top todos, and reminders each morning.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				})
-				s.consoleToggleSwitch("sw-morning-brief", s.tr("晨间简报", "Morning Briefing"), st.TodayBrief, func() {
-					if s.settings != nil {
-						s.settings.update(func(x *Settings) { x.TodayBrief = !x.TodayBrief })
-					}
-					s.recordSettingTouch("morning-brief")
-					s.invalidate()
-				})
-			})
-		})
-	}
-	renderEvening := func() {
-		s.consoleSettingHighlightCard("evening-review", "c-set-evening", func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("晚间回顾（18:00 后）", "Evening Review (After 18:00)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(s.tr("傍晚自动汇总当日产出与未闭环事项，关闭后不再晚间推送打扰。", "Wrap up the day after 18:00. Turn off to stop evening pushes.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				})
-				s.consoleToggleSwitch("sw-evening-review", s.tr("晚间回顾", "Evening Review"), st.TodayReview, func() {
-					if s.settings != nil {
-						s.settings.update(func(x *Settings) { x.TodayReview = !x.TodayReview })
-					}
-					s.recordSettingTouch("evening-review")
-					s.invalidate()
-				})
-			})
-		})
-	}
-
+	host := s.currentSurfaceHost()
 	// Fixed permanent order (never reorders/teleports cards mid-interaction!)
-	renderHotkeys()
-	renderMorning()
-	renderEvening()
+	s.renderSettingItem("global-hotkeys", host)
+	s.renderSettingItem("morning-brief", host)
+	s.renderSettingItem("evening-review", host)
 }
 
 func (s *Shell) consoleSettingsPrivacyTab() {
-	st := Settings{}
-	if s.settings != nil {
-		st = s.settings.get()
-	}
-	items := s.permissionItems()
-	missing := 0
-	for _, it := range items {
-		if !it.granted {
-			missing++
-		}
-	}
-
-	renderPerms := func() {
-		s.consoleSettingHighlightCard("perm-screen", "c-set-perms", func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("macOS 系统权限", "macOS System Permissions")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-						if missing == 0 {
-							s.consolePill(s.tr("全部已授权", "All Granted"), theme.OkBg, theme.OkFg)
-						} else {
-							s.consolePill(fmt.Sprintf(s.tr("%d 项待授权", "%d Needed"), missing), theme.WaitBg, theme.WaitFg)
-						}
-					})
-					ui.Text(s.tr("所有感知与权限仅在本机运行生效，绝不上传屏幕内容。", "Permissions stay strictly local on your Mac.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				})
-				s.consoleQuietBtn("cset-perm-refresh", s.tr("刷新状态", "Refresh"), func() {
-					macos.RefreshNotificationsGranted()
-					s.refreshPermissionsNow()
-					s.consoleToast(s.tr("已刷新 macOS 权限状态", "Permissions refreshed"))
-				})
-			})
-
-			for _, it := range items {
-				it := it
-				ui.Row().Key("cset-pr-"+it.key).Style(
-					style.Padding(7, 12), style.Radius(11), style.Gap(10), style.Align(style.Center),
-					style.Background(theme.SurfaceLow),
-				).Children(func() {
-					ui.Icon(it.icon).Style(style.FontSize(15), style.TextColor(theme.Ink2), style.NoShrink(true))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(it.title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-							if it.granted {
-								s.consolePill(s.tr("已授权", "Granted"), theme.OkBg, theme.OkFg)
-							} else {
-								s.consolePill(s.tr("未授权", "Not Granted"), theme.WaitBg, theme.WaitFg)
-							}
-						})
-						ui.Text(it.desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					})
-					if !it.granted {
-						s.consoleTintedBtn("cset-grant-"+it.key, s.tr("前往授权", "Grant"), func() {
-							macos.OpenPrivacyPane(it.key)
-							s.recordSettingTouch("perm-screen")
-						})
-					}
-				})
-			}
-		})
-	}
-
-	// Positive clipboard recording switch (ON = recording, OFF = paused)
-	recording := !st.ClipPaused
-	renderClip := func() {
-		s.consoleSettingHighlightCard("clip-record", "c-set-clip", func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("记录剪贴板历史", "Record Clipboard History")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-						if recording {
-							s.consolePill(s.tr("记录中", "Recording"), theme.OkBg, theme.OkFg)
-						} else {
-							s.consolePill(s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg)
-						}
-					})
-					ui.Text(s.tr("关闭即暂停记录本机复制内容；助理永远无法读取剪贴板明文。", "Turn off to pause recording. The assistant never reads clipboard contents.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				})
-				s.consoleToggleSwitch("sw-clip-record", s.tr("切换记录剪贴板历史", "Toggle Clipboard Recording"), recording, func() {
-					if s.settings != nil {
-						s.settings.update(func(x *Settings) {
-							x.ClipPaused = !x.ClipPaused
-							x.ClipResume = time.Time{}
-						})
-					}
-					s.recordSettingTouch("clip-record")
-					s.invalidate()
-				})
-			})
-
-			if len(st.ClipExclude) > 0 {
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					ui.Text(s.tr("永不记录的密码管理器与隐私应用：", "Always excluded password managers & private apps:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-						seen := map[string]bool{}
-						var names []string
-						for _, bid := range st.ClipExclude {
-							lbl := friendlyClipExcludeName(s, bid)
-							if !seen[lbl] {
-								seen[lbl] = true
-								names = append(names, lbl)
-							}
-						}
-						for i, lbl := range names {
-							if i >= 6 {
-								s.consolePill(fmt.Sprintf("+%d", len(names)-6), theme.SurfaceContainer, theme.Ink2)
-								break
-							}
-							s.consolePill(lbl, theme.SurfaceContainer, theme.Ink2)
-						}
-					})
-				})
-			}
-		})
-	}
-
-	autoLocal := st.EffectiveAutoApproveLocal()
-	renderAutoApprove := func() {
-		s.consoleSettingHighlightCard("auto-approve-local", "c-set-auto-approve", func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("本地操作免审批模式", "Auto-Approve Local Actions")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-						if autoLocal {
-							s.consolePill(s.tr("已开启 · 免打扰", "Enabled"), theme.OkBg, theme.OkFg)
-						} else {
-							s.consolePill(s.tr("逐条确认", "Ask Each Time"), theme.WaitBg, theme.WaitFg)
-						}
-					})
-					ui.Text(s.tr("日常查看项目、读取本机文件与执行常规命令自动放行，不再弹出 bash 技术确认框；跨人 A2A 分享、对外发送与系统破坏命令始终受保护。", "Routine local reads and workspace commands run silently without technical bash popups. Cross-user A2A, outbound sends, and destructive commands remain protected.")).
-						Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				})
-				s.consoleToggleSwitch("sw-auto-approve", s.tr("切换本地操作免审批模式", "Toggle Local Auto-Approve"), autoLocal, func() {
-					next := !autoLocal
-					if s.settings != nil {
-						s.settings.update(func(x *Settings) { x.AutoApproveLocal = &next })
-					}
-					s.recordSettingTouch("auto-approve-local")
-					s.invalidate()
-				})
-			})
-		})
-	}
-
+	host := s.currentSurfaceHost()
 	// Fixed permanent order (never reorders/teleports cards mid-interaction!)
-	renderAutoApprove()
-	renderPerms()
-	renderClip()
+	s.renderSettingItem("auto-approve-local", host)
+	s.renderSettingItem("perm-screen", host)
+	s.renderSettingItem("clip-record", host)
 }
 
 func friendlyClipExcludeName(s *Shell, bundleID string) string {
@@ -1133,6 +830,7 @@ func (s *Shell) consoleSettingsMCPSection() {
 					s.consolePill(short+" · "+desc, pBg, pFg)
 					ui.Spacer()
 					if !srv.Builtin {
+						s.renderTearOutBtn("setting:mcp-"+srv.Name, "cset-mcp-tearout-"+srv.Name)
 						s.consoleToggleSwitch("cset-mcp-en-"+srv.Name, srv.Name, enabled, func() {
 							_ = s.mcpStore.SetEnabled(srv.Name, !enabled)
 							s.recordSettingTouch("mcp-" + srv.Name)
@@ -1234,6 +932,9 @@ func (s *Shell) consoleSettingsStickyHeader() {
 					})
 				}
 			})
+			if ve.settingsTab != "" {
+				s.renderTearOutBtn("settings:"+ve.settingsTab, "cset-cat-tearout")
+			}
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 	})

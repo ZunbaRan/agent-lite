@@ -324,25 +324,49 @@ func (s *Shell) scopeLabel(scope string) string {
 
 func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), body func()) {
 	ve := viewsExt(s)
+	floating := s.currentSurfaceHost() == HostFloatingCard
+	surfID := ""
+	if !floating {
+		surfID = s.consolePageSurfaceID(key)
+	}
+	pad := style.Padding(24, 28, 36, 28)
+	gap := style.Gap(18)
+	if floating {
+		pad = style.Padding(4, 2, 16, 2)
+		gap = style.Gap(12)
+	}
 	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		ui.Column().Style(
 			style.MaxWidth(1040), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-			style.Padding(24, 28, 36, 28), style.Gap(18),
+			pad, gap,
 		).Children(func() {
-			ui.Row().Style(style.Align(style.End), style.Gap(12)).Children(func() {
-				ui.Column().Style(style.Gap(4), style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Text(title).Style(
-						style.Font(theme.Display), style.FontSize(22), style.FontWeight(600),
-						style.LetterSpacing(-0.4), style.TextColor(theme.Ink),
-					)
-					if subtitle != "" {
-						ui.Text(subtitle).Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.SingleLine(true))
+			if floating {
+				if rightActions != nil {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(rightActions)
+				}
+			} else {
+				ui.Row().Style(style.Align(style.End), style.Gap(12)).Children(func() {
+					ui.Column().Style(style.Gap(4), style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.Text(title).Style(
+							style.Font(theme.Display), style.FontSize(22), style.FontWeight(600),
+							style.LetterSpacing(-0.4), style.TextColor(theme.Ink),
+						)
+						if subtitle != "" {
+							ui.Text(subtitle).Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.SingleLine(true))
+						}
+					})
+					if rightActions != nil || surfID != "" {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							if rightActions != nil {
+								rightActions()
+							}
+							if surfID != "" {
+								s.renderTearOutBtn(surfID, key+"-tearout")
+							}
+						})
 					}
 				})
-				if rightActions != nil {
-					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(rightActions)
-				}
-			})
+			}
 			if ve.notice != "" && (ve.noticeView == "" || ve.noticeView == s.console.view) {
 				accent := s.consoleAccent()
 				ui.Row().Key("cv-notice").Style(
@@ -797,15 +821,23 @@ func (s *Shell) consoleProjectsView() {
 // ==================== VIEW 2: PROJECT DETAIL ====================
 
 func (s *Shell) consoleProjectDetailView() {
+	s.consoleProjectDetailFor(s.console.activeProjectID)
+}
+
+func (s *Shell) consoleProjectDetailFor(projectID string) {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
 	var p memory.ProjectMeta
-	if s.mem != nil && s.console.activeProjectID != "" {
-		if m, err := s.mem.GetProject(s.console.activeProjectID); err == nil {
+	if s.mem != nil && projectID != "" {
+		if m, err := s.mem.GetProject(projectID); err == nil {
 			p = m
 		}
 	}
 	if p.ID == "" {
+		if s.currentSurfaceHost() == HostFloatingCard {
+			fine(s.tr("该项目不存在或已归档。", "Project not found or archived."))
+			return
+		}
 		s.consoleSwitchView(cViewProjects)
 		return
 	}
@@ -3304,209 +3336,18 @@ func (s *Shell) consoleSettingsView() {
 }
 
 func (s *Shell) consoleSettingsAppearanceTab() {
-	st := Settings{}
-	if s.settings != nil {
-		st = s.settings.get()
-	}
-
-	s.consoleSettingHighlightCard("theme-skin", "c-set-ui", func() {
-		ui.Text(s.tr("外观与启动形态", "Appearance & Launch Mode")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-		ui.Text(s.tr("自定义桌面客户端主题皮肤与默认打开形态。", "Choose theme skin and default launch mode.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-
-		ui.Row().Style(style.Align(style.Center), style.Padding(4, 0)).Children(func() {
-			ui.Text(s.tr("视觉皮肤", "Theme Skin")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-			ui.Spacer()
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				for _, sk := range []struct{ id, lbl string }{
-					{theme.SkinPaper, s.tr("纸面", "Paper")},
-					{theme.SkinDark, s.tr("深墨", "Dark")},
-					{theme.SkinGlass, s.tr("磨砂", "Glass")},
-				} {
-					sk := sk
-					active := theme.Skin() == sk.id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					segSt := style.Of(
-						style.Height(26), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
-						style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					)
-					ui.Row().Key("set-sk-"+sk.id).Style(segSt).Role(ui.RoleButton).Label(sk.lbl).Children(func() {
-						ui.Text(sk.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
-					}).OnClick(func() {
-						theme.SetSkin(sk.id)
-						if s.settings != nil {
-							s.settings.update(func(x *Settings) { x.Theme = sk.id })
-						}
-						s.themeSig().Set(theme.Pieces())
-						s.invalidate()
-					})
-				}
-			})
-		})
-
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-
-		ui.Row().Style(style.Align(style.Center), style.Padding(4, 0)).Children(func() {
-			ui.Text(s.tr("默认呼出形态", "Default Mode")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-			ui.Spacer()
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				for _, md := range []struct{ id, lbl string }{
-					{ModeLite, s.tr("轻浮窗", "Lite")},
-					{ModePanel, s.tr("侧边对话卡", "Panel")},
-					{ModeConsole, s.tr("桌面控制台", "Console")},
-				} {
-					md := md
-					active := st.Mode == md.id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					segSt := style.Of(
-						style.Height(26), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
-						style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					)
-					ui.Row().Key("set-md-"+md.id).Style(segSt).Role(ui.RoleButton).Label(md.lbl).Children(func() {
-						ui.Text(md.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
-					}).OnClick(func() {
-						if s.settings != nil {
-							s.settings.update(func(x *Settings) { x.Mode = md.id })
-						}
-						s.recordSettingTouch("theme-skin")
-						s.invalidate()
-					})
-				}
-			})
-		})
-	})
-
-	// Desktop behavior, updates & language card (highlights for update-alerts, make-room, floating-ball)
-	s.consoleSettingHighlightCardAny([]string{"update-alerts", "make-room", "floating-ball"}, "c-set-desktop", func() {
-		ui.Text(s.tr("桌面行为、更新与语言", "Desktop Behavior, Updates & Language")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-
-		rowToggle := func(k, title, desc string, on bool, fn func()) {
-			ui.Row().Key(k).Style(style.Align(style.Center), style.Gap(10), style.Padding(3, 0)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-					ui.Text(title).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-					ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-				})
-				s.consoleToggleSwitch(k+"-sw", title, on, fn)
-			})
-		}
-
-		rowToggle("cset-makeroom", s.tr("卡片自动避让其他窗口", "Auto Make-Room for Cards"),
-			s.tr("关闭后桌面卡片保持固定坐标，方便形成空间记忆", "Turn off to anchor desktop cards in place"),
-			st.MakeRoom, func() {
-				if s.settings != nil {
-					s.settings.update(func(x *Settings) { x.MakeRoom = !x.MakeRoom })
-				}
-				s.arrange()
-				s.recordSettingTouch("make-room")
-				s.invalidate()
-			})
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-
-		rowToggle("cset-ball", s.tr("显示桌面悬浮球", "Show Floating Ball"),
-			s.tr("在桌面角落保留一键呼出轻浮窗的悬浮球", "Keep the desktop floating ball for quick access"),
-			st.Ball, func() {
-				next := !st.Ball
-				if s.settings != nil {
-					s.setBall(next)
-				}
-				s.recordSettingTouch("floating-ball")
-				s.invalidate()
-			})
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-
-		updOn := st.EffectiveUpdateAlerts()
-		rowToggle("cset-upd", s.tr("新版本提醒与自动更新", "Update Alerts"),
-			s.tr("检测到新版本时提示原地更新，不丢失系统授权", "Notify on new versions with in-place TCC-safe updates"),
-			updOn, func() {
-				next := !updOn
-				if s.settings != nil {
-					s.settings.update(func(x *Settings) { x.UpdateAlerts = &next })
-				}
-				s.recordSettingTouch("update-alerts")
-				s.invalidate()
-			})
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-
-		ui.Row().Style(style.Align(style.Center), style.Padding(3, 0)).Children(func() {
-			ui.Text(s.tr("界面语言", "Interface Language")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-			ui.Spacer()
-			ui.Row().Style(style.Height(30), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				for _, lg := range []struct{ id, lbl string }{{LangZH, "中文"}, {LangEN, "English"}} {
-					lg := lg
-					active := st.Language == lg.id || (st.Language == "" && lg.id == LangZH)
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					ui.Row().Key("cset-lang-"+lg.id).Style(
-						style.Height(24), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-						style.Background(bg), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(lg.lbl).Children(func() {
-						ui.Text(lg.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
-					}).OnClick(func() {
-						if s.settings != nil {
-							s.setLanguage(lg.id)
-						} else {
-							s.invalidate()
-						}
-					})
-				}
-			})
-		})
-	})
+	host := s.currentSurfaceHost()
+	s.renderSettingItem("theme-skin", host)
+	s.renderSettingItem("language", host)
+	s.renderSettingItem("make-room", host)
+	s.renderSettingItem("floating-ball", host)
+	s.renderSettingItem("update-alerts", host)
+	s.renderSettingItem("developer-mode", host)
 }
 
 func (s *Shell) consoleSettingsDomainsTab() {
-	ve := viewsExt(s)
-
-	// Interactive Module Toggles (dynamically controls File Space business folders!)
-	s.consoleSettingHighlightCard("domain-modules", "c-set-domains", func() {
-		ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-		ui.Text(s.tr("启停业务模块会实时联动「项目」与「文件空间」中的专属指引目录。", "Toggling a domain module updates Projects and File Space guided folders in real time.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-		for _, dm := range consoleDomainModules {
-			dm := dm
-			on := ve.isDomainEnabled(dm.ID)
-			locked := dm.ID == "general"
-			ui.Row().Key("set-dom-"+dm.ID).Style(
-				style.Padding(10, 12), style.Radius(12), style.Gap(12), style.Align(style.Center),
-				style.Background(theme.SurfaceLow),
-			).Children(func() {
-				s.consoleMonogram(dm)
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(dm.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(dm.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
-				})
-				if locked {
-					s.consolePill(s.tr("底座常驻", "Base"), theme.SurfaceContainer, theme.Ink3)
-				} else {
-					s.consoleToggleSwitch("dom-tog-"+dm.ID, dm.Name, on, func() {
-						ve.domainEnabled[dm.ID] = !on
-						_ = s.bizSetDomainEnabled(dm.ID, !on)
-						s.invalidate()
-					})
-				}
-			})
-		}
-	})
+	host := s.currentSurfaceHost()
+	s.renderSettingItem("domain-modules", host)
 
 	// Developer-Owned Extension Slot Registry (clean fixed-width left column + X-Ray toggle)
 	s.consoleCard("c-set-slots", func() {
@@ -3553,67 +3394,11 @@ func (s *Shell) consoleSettingsDomainsTab() {
 
 func (s *Shell) consoleSettingsTeamTab() {
 	ve := viewsExt(s)
-	st := Settings{}
-	if s.settings != nil {
-		st = s.settings.get()
-	}
-	if !ve.agentNameLoaded {
-		ve.agentNameLoaded = true
-		s.setStr("console:set:agentname", &ve.agentNameDraft, st.EffectiveAgentName())
-	}
-
 	node := s.A2ANode()
-	snap := node.Status()
 	peers := node.Peers()
 
-	// Local Agent Identity + LAN A2A Status Card (with portal highlight support)
-	s.consoleSettingHighlightCard("a2a-name", "c-set-a2a", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("局域网 A2A 协同节点", "LAN A2A Collaboration Node")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					if snap.Running {
-						s.consolePill(s.tr("在线 · ", "Online · ")+snap.ListenAddr, theme.OkBg, theme.OkFg)
-					} else {
-						s.consolePill(s.tr("离线", "Offline"), theme.Paper3, theme.Ink3)
-					}
-				})
-				ui.Text(fmt.Sprintf(s.tr("Agent ID: %s · 发现端口 %d · 在线同伴 %d / %d", "Agent ID: %s · Discovery %d · Online peers %d/%d"),
-					snap.Identity.AgentID, snap.DiscoveryPort, snap.OnlinePeers, snap.TotalPeers)).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
-			})
-			togLbl := s.tr("开启 LAN A2A", "Enable LAN A2A")
-			if snap.Running {
-				togLbl = s.tr("停止节点", "Stop Node")
-			}
-			s.consolePrimaryBtn("a2a-toggle-btn", togLbl, func() {
-				if _, err := s.SetA2AEnabled(!snap.Running, 0); err != nil {
-					s.viewsSetNotice(err.Error())
-				} else {
-					s.invalidate()
-				}
-			})
-		})
-
-		// Agent Display Name editor
-		saveIdentity := func() {
-			name := strings.TrimSpace(s.strSig("console:set:agentname", &ve.agentNameDraft).Peek())
-			if name == "" {
-				return
-			}
-			if s.settings != nil {
-				s.settings.update(func(x *Settings) { x.AgentName = name })
-			}
-			s.syncA2AIdentity()
-			s.viewsSetNotice(s.tr("已更新对外 Agent 身份名称：", "Updated Agent identity: ") + name)
-		}
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("对外名称：", "Agent Name:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-			s.bindInput("console:set:agentname", &ve.agentNameDraft, nil).
-				Placeholder(s.tr("如：小陆的助理", "Agent display name")).
-				OnSubmit(saveIdentity).Key("a2a-name-in").Style(style.Grow(1), s.consoleInputStyle())
-			s.consoleQuietBtn("a2a-name-save", s.tr("保存身份", "Save Identity"), saveIdentity)
-		})
-	})
+	// Local Agent Identity + LAN A2A Status Card (unified setting item renderer)
+	s.renderSettingItem("a2a-name", s.currentSurfaceHost())
 
 	// Peers Discovery & Directory Card
 	s.consoleCard("c-set-peers", func() {
@@ -3789,38 +3574,8 @@ func (s *Shell) consoleSettingsRulesTab() {
 		})
 	})
 
-	// Layer 2: Optional Toggleable Domain Rules
-	s.consoleSettingHighlightCard("rules-optional", "c-set-rules-l2", func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("L2 · 团队可选规则（%d）", "L2 · Optional Rules (%d)"), len(snap.Optional))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			s.consoleQuietBtn("set-add-opt", s.tr("+ 新增可选规则", "+ Add Optional"), func() {
-				ve.addRuleOpen = true
-				ve.addRuleTier = "optional"
-				s.invalidate()
-			})
-		})
-		if len(snap.Optional) == 0 {
-			ui.Text(s.tr("暂无团队可选规则，可点击右上角添加。", "No optional rules yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-		}
-		for _, opt := range snap.Optional {
-			opt := opt
-			ui.Row().Key("sopt-"+opt.Slug).Style(
-				style.Padding(9, 12), style.Radius(10), style.Gap(10), style.Align(style.Center),
-				style.Background(theme.Paper2),
-			).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(opt.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(oneLine(opt.Content, 110)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
-				})
-				s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
-					_, _ = s.mem.ToggleOptionalRule(opt.Slug, !opt.Enabled)
-					s.sess.scopeSent = false
-					s.invalidate()
-				})
-			})
-		}
-	})
+	// Layer 2: Optional Toggleable Domain Rules (unified setting item renderer)
+	s.renderSettingItem("rules-optional", s.currentSurfaceHost())
 
 	// Layer 3: Personal Rules (USER.md) + Add Personal/Optional Rule Form
 	s.consoleCard("c-set-rules-l3", func() {
@@ -3844,8 +3599,8 @@ func (s *Shell) consoleSettingsRulesTab() {
 }
 
 func (s *Shell) consoleSettingsConnectorsTab() {
-	accent := s.consoleAccent()
 	ia := iaExt(s)
+	host := s.currentSurfaceHost()
 	sub := ia.connSubTab
 	if sub == "" {
 		sub = "all"
@@ -3879,91 +3634,14 @@ func (s *Shell) consoleSettingsConnectorsTab() {
 	})
 
 	if sub == "mcp" {
-		s.consoleSettingsMCPSection()
+		s.renderSettingItem("mcp-list", host)
 		return
 	}
 
-	s.consoleSettingHighlightCard("conn-feishu", "c-set-conns", func() {
-		ui.Text(s.tr("外部数据源与云盘连接器", "External Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-		ui.Text(s.tr("遵循最小权限原则：默认以只读模式接入，可随时暂停、断开或调整读写授权。", "Least-privilege by default (read-only). Pause, resume, or disconnect anytime.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-
-		if s.connStore == nil {
-			ui.Text(s.tr("当前运行环境未启用连接器存储。", "Connector store not initialized.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-			return
-		}
-		conns := s.connStore.List()
-		for _, c := range conns {
-			c := c
-			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), theme.Paper3, theme.Ink3
-			switch c.Status {
-			case sysmgr.ConnConnected:
-				stLbl, stBg, stFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
-			case sysmgr.ConnPaused:
-				stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
-			}
-			permLbl := s.tr("只读", "Read-only")
-			if c.Permission == sysmgr.PermReadWrite {
-				permLbl = s.tr("读写", "Read/Write")
-			}
-
-			ui.Row().Key("sconn-"+c.ID).Style(
-				style.Padding(11, 13), style.Radius(12), style.Gap(10), style.Align(style.Center),
-				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(c.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						s.consolePill(stLbl, stBg, stFg)
-						if c.Status != sysmgr.ConnDisconnected {
-							s.consolePill(permLbl, accent.Container, accent.OnContainer)
-						}
-					})
-					ui.Text(c.Description).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
-				})
-
-				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					switch c.Status {
-					case sysmgr.ConnDisconnected:
-						s.consoleTintedBtn("conn-on-"+c.ID, s.tr("连接 (只读)", "Connect"), func() {
-							_, _ = s.connStore.Connect(c.ID, nil)
-							s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
-						})
-					case sysmgr.ConnConnected:
-						nextPerm := sysmgr.PermReadWrite
-						permBtnLbl := s.tr("升为读写", "Allow Write")
-						if c.Permission == sysmgr.PermReadWrite {
-							nextPerm = sysmgr.PermReadOnly
-							permBtnLbl = s.tr("切回只读", "Read-only")
-						}
-						s.consoleQuietBtn("conn-perm-"+c.ID, permBtnLbl, func() {
-							_, _ = s.connStore.SetPermission(c.ID, nextPerm)
-							s.invalidate()
-						})
-						s.consoleQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
-							_, _ = s.connStore.Pause(c.ID)
-							s.invalidate()
-						})
-						s.consoleQuietBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
-							_, _ = s.connStore.Disconnect(c.ID)
-							s.invalidate()
-						})
-					case sysmgr.ConnPaused:
-						s.consolePrimaryBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
-							_, _ = s.connStore.Resume(c.ID)
-							s.invalidate()
-						})
-						s.consoleQuietBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
-							_, _ = s.connStore.Disconnect(c.ID)
-							s.invalidate()
-						})
-					}
-				})
-			})
-		}
-	})
+	s.renderSettingItem("conn-feishu", host)
 
 	// Unified External MCP Servers section directly inside Settings -> Connectors
 	if sub == "all" {
-		s.consoleSettingsMCPSection()
+		s.renderSettingItem("mcp-list", host)
 	}
 }

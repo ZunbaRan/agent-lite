@@ -36,10 +36,20 @@ else
   go tool mygo build
 fi
 
+echo "→ Building agent-lite CLI binary..."
+mkdir -p "$APP_DIR/build/darwin-arm64"
+go build -o "$APP_DIR/build/darwin-arm64/agent-lite" ./cmd/agent-lite
+if [[ -n "$IDENT" ]]; then
+  codesign --force --options runtime --sign "$IDENT" "$APP_DIR/build/darwin-arm64/agent-lite" || true
+fi
+
 if [[ "$INSTALL" == "1" ]]; then
   echo "→ Updating /Applications/Agent Lite.app in-place via ditto..."
   pkill -x "Agent Lite" || true
   sleep 1
   ditto "$APP_DIR/build/darwin-arm64/Agent Lite.app" "/Applications/Agent Lite.app"
+  install -m 0755 "$APP_DIR/build/darwin-arm64/agent-lite" "/Applications/Agent Lite.app/Contents/MacOS/agent-lite-cli"
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$APP_DIR/build/darwin-arm64/agent-lite" "$HOME/.local/bin/agent-lite"
   open "/Applications/Agent Lite.app"
 fi

@@ -177,68 +177,29 @@ func (s *Shell) ensureConsoleState() {
 }
 
 func (s *Shell) consoleDraftSessionID() string {
-	id := strings.TrimSpace(s.sess.activeID)
-	if id == "" {
-		return mainSessionID
-	}
-	return id
+	return s.DraftSessionID()
 }
 
 func (s *Shell) stashConsoleDraft(sessID, val string) {
-	s.ensureConsoleState()
-	id := strings.TrimSpace(sessID)
-	if id == "" {
-		id = mainSessionID
-	}
-	s.console.drafts[id] = val
+	s.SetDraftText(sessID, val)
 }
 
 func (s *Shell) consoleDraftFor(sessID string) string {
-	s.ensureConsoleState()
-	id := strings.TrimSpace(sessID)
-	if id == "" {
-		id = mainSessionID
-	}
-	return s.console.drafts[id]
+	return s.DraftText(sessID)
 }
 
-// setConsoleDraft updates the active session's isolated draft and syncs the
-// live console:input signal cleanly.
+// setConsoleDraft updates the active session's isolated draft and syncs both
+// chat:input and console:input signals via the Unified Draft Bus.
 func (s *Shell) setConsoleDraft(val string) {
-	s.setConsoleDraftFor(s.consoleDraftSessionID(), val)
+	s.SetDraftText(s.DraftSessionID(), val)
 }
 
 func (s *Shell) setConsoleDraftFor(sessID, val string) {
-	s.ensureConsoleState()
-	id := strings.TrimSpace(sessID)
-	if id == "" {
-		id = mainSessionID
-	}
-	s.console.drafts[id] = val
-	if id == s.consoleDraftSessionID() {
-		s.console.draftSessID = id
-		s.setStr("console:input", &s.console.inputDraft, val)
-	}
+	s.SetDraftText(sessID, val)
 }
 
 func (s *Shell) syncConsoleDraftOnSessionChange(inSig *ui.Signal[string]) {
-	s.ensureConsoleState()
-	cur := s.consoleDraftSessionID()
-	if s.console.draftSessID == "" {
-		s.console.draftSessID = cur
-		if s.console.inputDraft != "" && inSig.Peek() == "" {
-			inSig.Set(s.console.inputDraft)
-		}
-		s.console.drafts[cur] = inSig.Peek()
-		return
-	}
-	if s.console.draftSessID != cur {
-		s.console.drafts[s.console.draftSessID] = inSig.Peek()
-		next := s.console.drafts[cur]
-		s.console.draftSessID = cur
-		s.console.inputDraft = next
-		inSig.Set(next)
-	}
+	s.SyncDraftSignal(inSig)
 }
 
 func (s *Shell) closeConsolePopovers() {
@@ -371,20 +332,7 @@ func (s *Shell) ToggleConsole(source string) {
 
 // SwitchToLiteFromConsole collapses Mode 2/3 Console back into Mode 1 Agent Lite floating companion.
 func (s *Shell) SwitchToLiteFromConsole() {
-	s.console.lastModeSwitchAt = time.Now()
-	if s.settings != nil {
-		s.settings.update(func(x *Settings) { x.Ball = true })
-	}
-	if s.ball != nil {
-		s.showBall()
-	}
-	// Show and focus Lite BEFORE hiding Console so macOS focus transfers cleanly
-	// without firing an accidental outside-click blur dismissal.
-	s.showLite("console")
-	if s.lite.win != nil {
-		s.lite.win.Focus()
-	}
-	s.HideConsole()
+	_ = s.SwitchMode(ModeLite, "console")
 }
 
 // StartWorkbenchSession creates a new T3-style Workbench session backed by pi-go
@@ -618,6 +566,9 @@ func (s *Shell) ConsoleView() {
 	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
 		s.toggleExplore()
 	})
+	ui.Shortcut(ui.Cmd, ui.KeyE, func() {
+		s.ZoomUpMode("console-shortcut")
+	})
 	ui.Shortcut(ui.Cmd, ui.Key1, func() {
 		s.wbShortcutSelectModel(0)
 	})
@@ -637,6 +588,9 @@ func (s *Shell) ConsoleView() {
 
 	inSig := s.strSig("console:input", &s.console.inputDraft)
 	searchSig := s.strSig("console:search", &s.console.searchInput)
+	ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
+		s.syncConsoleDraftOnSessionChange(inSig)
+	})
 	if s.console.imFocusSig == nil {
 		s.console.imFocusSig = ui.NewSignal(false)
 	}
@@ -650,7 +604,6 @@ func (s *Shell) ConsoleView() {
 		ui.Dynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
-			s.syncConsoleDraftOnSessionChange(inSig)
 
 			ui.Box().Key("console-root-wrap").Style(
 				style.Width(style.Fill), style.Height(style.Fill),
@@ -925,7 +878,12 @@ func (s *Shell) consoleTopBar() {
 						s.toggleExplore()
 					})
 
-					// Quick Skin Toggle (Paper <-> Dark)
+					// Quick mode step: switch to floating L2 Chat (⌘E)
+					topIconBtn("c-tochat", s.tr("切换到悬浮 Chat (⌘E)", "Switch to Floating Chat (⌘E)"), iconShrink, false, 0, func() {
+						_ = s.SwitchMode(ModeChat, "console")
+					})
+
+					// Quick Skin Toggle (Paper <-> Dark) via unified ApplyThemeSkin
 					isDark := theme.Skin() == theme.SkinDark
 					skinIcon := lucide.Moon()
 					skinTip := s.tr("切换至深墨模式", "Switch to Dark Ink")
@@ -938,10 +896,7 @@ func (s *Shell) consoleTopBar() {
 						if theme.Skin() == theme.SkinDark {
 							next = theme.SkinPaper
 						}
-						theme.SetSkin(next)
-						s.settings.update(func(x *Settings) { x.Theme = next })
-						s.themeSig().Set(theme.Pieces())
-						s.invalidate()
+						_ = s.ApplyThemeSkin(next)
 					})
 
 					// Settings button
@@ -1656,7 +1611,7 @@ func (s *Shell) consoleSendIM(raw string) {
 
 func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	txt := strings.TrimSpace(raw)
-	if txt == "" && len(s.chat.pendingImages) == 0 {
+	if txt == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 {
 		return
 	}
 	if q := strings.TrimSpace(s.console.replyQuoteText); q != "" {
@@ -1666,12 +1621,17 @@ func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 		} else {
 			txt = fmt.Sprintf("> 回复：%s\n\n%s", q, txt)
 		}
-		s.console.replyQuoteText = ""
-		s.console.replyQuoteFrom = ""
-		s.console.replyQuoteMsgID = 0
+		s.ClearDraftReplyQuote(s.DraftSessionID())
+	}
+	if s.chat.attached != "" {
+		if txt == "" {
+			txt = "Help me with this text"
+		}
+		txt += ":\n\n" + s.chat.attached
+		s.SetDraftAttached(s.DraftSessionID(), "")
 	}
 	s.console.attachMenuOpen = false
-	s.setConsoleDraft("")
+	s.ClearDraft(s.DraftSessionID())
 	s.markStreamUserSend()
 	if !steer && !s.isWorkbenchSessionActive() && len(s.chat.pendingImages) == 0 && s.tryHandleConsoleSettingNL(txt) {
 		return
@@ -1835,55 +1795,7 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 }
 
 func (s *Shell) consoleChatContextPill() {
-	var u agent.SessionUsage
-	if b := s.backendForSession(s.sess.activeID); b != nil {
-		if sp, ok := b.(agent.StatsProvider); ok {
-			u = sp.SessionStats()
-		}
-	}
-	if u.ContextTokens == 0 && u.Total == 0 {
-		u = s.sessionUsage()
-	}
-	if u.ContextTokens <= 0 && u.Total <= 0 {
-		return
-	}
-	const compactBudget = 96_000
-	budget := compactBudget
-	if u.ContextWindow > 0 && u.ContextWindow < budget {
-		budget = u.ContextWindow
-	}
-	pct := 0
-	if budget > 0 && u.ContextTokens > 0 {
-		pct = min(100, max(1, (u.ContextTokens*100+budget/2)/budget))
-	}
-	bg, fg := theme.SurfaceContainer, theme.Ink2
-	if pct >= 90 {
-		bg, fg = theme.ErrBg, theme.ErrFg
-	} else if pct >= 75 {
-		bg, fg = theme.WaitBg, theme.WaitFg
-	}
-	lbl := fmt.Sprintf(s.tr("上下文 %d%%", "Context %d%%"), pct)
-	tipParts := []string{
-		fmt.Sprintf(s.tr("上下文占用：%s / %s", "Context: %s / %s"), fmtShortTokens(u.ContextTokens), fmtShortTokens(budget)),
-	}
-	if u.ContextWindow > 0 {
-		tipParts = append(tipParts, fmt.Sprintf(s.tr("模型窗口：%s", "Window: %s"), fmtShortTokens(u.ContextWindow)))
-	}
-	if kvPct, ok := u.CacheHitRate(); ok {
-		tipParts = append(tipParts, fmt.Sprintf(s.tr("KV 缓存命中：%d%%", "KV Cache: %d%%"), kvPct))
-	}
-	tipParts = append(tipParts, s.tr("点击立即压缩上下文", "Click to compact context"))
-	tip := strings.Join(tipParts, " · ")
-
-	ui.Row().Key("c-chat-ctx-pill").Style(
-		style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
-		style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
-		style.Cursor(style.CursorPointer), style.NoShrink(true),
-	).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
-		ui.Text(lbl).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
-	}).OnClick(func() {
-		s.compactActiveSession("")
-	})
+	s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
 }
 
 func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
@@ -1921,8 +1833,8 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						chatTitle = activeRec.Title
 					}
 					ui.Text(chatTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-					s.consoleModelCapsuleBtn("chat")
-					s.consoleChatContextPill()
+					s.RenderUnifiedModelCapsule("chat")
+					s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
 					ui.Spacer()
 					// Stowed pending A2A approvals live cleanly in 「待办」 rather than cluttering the chat stream
 					if len(pendingA2A) > 0 {
@@ -2174,6 +2086,27 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					// Pending AppShot images, Side Task quote pills & queued status badge
 					s.consoleComposerMetaStripEnhanced()
 
+					// Attached clipboard/reference snippet (carried seamlessly from L2 Chat)
+					if s.chat.attached != "" {
+						ui.Row().Key("c-attached-bar").Style(
+							style.Padding(7, 10, 7, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
+							style.Background(theme.SurfaceLow),
+						).Children(func() {
+							ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(theme.Mint), style.NoShrink(true))
+							ui.Text(apps.Shorten(strings.Join(strings.Fields(s.chat.attached), " "), 72)).Style(
+								style.FontSize(12), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+							)
+							ui.Box().Key("c-attached-clear").Style(
+								style.Width(20), style.Height(20), style.Radius(999),
+								style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(s.tr("移除附件文本", "Remove attached text")).Children(func() {
+								ui.Icon(iconClose).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+							}).OnClick(func() {
+								s.SetDraftAttached(s.DraftSessionID(), "")
+							})
+						})
+					}
+
 					// Collapsible Reply Quote Bar (filled SurfaceLow card)
 					if strings.TrimSpace(s.console.replyQuoteText) != "" {
 						ui.Row().Key("c-reply-bar").Style(
@@ -2194,10 +2127,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							).Role(ui.RoleButton).Label(s.tr("取消引用回复", "Clear reply quote")).Children(func() {
 								ui.Icon(iconClose).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 							}).OnClick(func() {
-								s.console.replyQuoteText = ""
-								s.console.replyQuoteFrom = ""
-								s.console.replyQuoteMsgID = 0
-								s.invalidate()
+								s.ClearDraftReplyQuote(s.DraftSessionID())
 							})
 						})
 					}
@@ -2766,9 +2696,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 							}
 
 							hoverIcon(fmt.Sprintf("c-act-reply-%d", m.id), s.tr("引用回复", "Reply"), lucide.Reply(), "", func() {
-								s.console.replyQuoteMsgID = m.id
-								s.console.replyQuoteFrom = s.settings.get().EffectiveAgentName()
-								s.console.replyQuoteText = consoleExcerpt(m.text, 72)
+								s.SetDraftReplyQuote(s.DraftSessionID(), s.settings.get().EffectiveAgentName(), consoleExcerpt(m.text, 72), m.id)
 								s.consoleToast(s.tr("已引用该消息，可在输入框直接回复", "Quote attached to composer"))
 							})
 

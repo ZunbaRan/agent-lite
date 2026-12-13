@@ -1,0 +1,209 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"agentlite/internal/apps"
+	"agentlite/internal/control"
+	"agentlite/internal/memory"
+)
+
+func runCLI(t *testing.T, args ...string) (string, string, int) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(args, &stdout, &stderr)
+	return stdout.String(), stderr.String(), code
+}
+
+func TestCLIHeadlessE2E(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("AGENT_LITE_FAKE", "1")
+	t.Setenv("AGENT_LITE_DATA", dataDir)
+
+	// 1. Status with --json & --headless
+	out, errOut, code := runCLI(t, "status", "--headless", "--json")
+	if code != 0 {
+		t.Fatalf("status failed (%d): %s %s", code, out, errOut)
+	}
+	var st control.StatusResponse
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatalf("decode status json: %v\n%s", err, out)
+	}
+	if st.Mode != "headless" || st.DataDir != dataDir {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	// 2. Todos CRUD
+	out, _, code = runCLI(t, "--headless", "--json", "todo", "add", "--priority", "high", "Buy coffee beans")
+	if code != 0 {
+		t.Fatalf("todo add failed: %s", out)
+	}
+	var td apps.Todo
+	if err := json.Unmarshal([]byte(out), &td); err != nil || td.ID == "" {
+		t.Fatalf("decode todo: %v (%s)", err, out)
+	}
+	out, _, code = runCLI(t, "todo", "list", "--headless", "--json")
+	if code != 0 || !strings.Contains(out, "Buy coffee beans") {
+		t.Fatalf("todo list failed: %d %s", code, out)
+	}
+	out, _, code = runCLI(t, "todo", "toggle", td.ID, "--headless", "--json")
+	if code != 0 || !strings.Contains(out, `"done": true`) {
+		t.Fatalf("todo toggle failed: %d %s", code, out)
+	}
+
+	// 3. Notes CRUD
+	out, _, code = runCLI(t, "--headless", "--json", "note", "add", "--title", "Standup", "All tests green")
+	if code != 0 || !strings.Contains(out, "Standup") {
+		t.Fatalf("note add failed: %d %s", code, out)
+	}
+
+	// 4. Projects + Isolation scope + mount
+	out, _, code = runCLI(t, "--headless", "--json", "project", "create", "--isolated", "Alpha Deal")
+	if code != 0 {
+		t.Fatalf("project create failed: %d %s", code, out)
+	}
+	var proj memory.ProjectMeta
+	if err := json.Unmarshal([]byte(out), &proj); err != nil {
+		t.Fatalf("decode project: %v", err)
+	}
+	if proj.Scope != "isolated" {
+		t.Fatalf("expected isolated scope, got %q", proj.Scope)
+	}
+	out, _, code = runCLI(t, "--headless", "--json", "project", "scope", proj.ID, "personal")
+	if code != 0 || !strings.Contains(out, `"scope": "personal"`) {
+		t.Fatalf("project scope failed: %d %s", code, out)
+	}
+
+	// 5. Settings get/set
+	out, _, code = runCLI(t, "--headless", "--json", "setting", "set", "language", "en")
+	if code != 0 || !strings.Contains(out, `"value": "en"`) {
+		t.Fatalf("setting set failed: %d %s", code, out)
+	}
+	out, _, code = runCLI(t, "--headless", "--json", "setting", "get", "lang")
+	if code != 0 || !strings.Contains(out, `"value": "en"`) {
+		t.Fatalf("setting get alias failed: %d %s", code, out)
+	}
+
+	// 6. Quick eval
+	out, _, code = runCLI(t, "--headless", "--json", "quick", "24 * 60")
+	if code != 0 || !strings.Contains(out, `"copy": "1440"`) {
+		t.Fatalf("quick failed: %d %s", code, out)
+	}
+
+	// 7. Memory profile + search
+	out, _, code = runCLI(t, "--headless", "--json", "memory", "profile", "set", "# Profile\n- Likes espresso")
+	if code != 0 {
+		t.Fatalf("memory profile set failed: %d %s", code, out)
+	}
+	out, _, code = runCLI(t, "--headless", "--json", "memory", "search", "espresso")
+	if code != 0 || !strings.Contains(out, "espresso") {
+		t.Fatalf("memory search failed: %d %s", code, out)
+	}
+
+	// 8. Reminders, timers, schedules, inbox, clips, ideas, artifacts, skills, card arrange
+	out, errOut, code = runCLI(t, "--headless", "--json", "reminder", "add", "--at", "30m", "Take a break")
+	if code != 0 || !strings.Contains(out, "Take a break") {
+		t.Fatalf("reminder add failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "timer", "start", "--label", "Focus", "15m")
+	if code != 0 || !strings.Contains(out, "Focus") {
+		t.Fatalf("timer start failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "schedule", "add", "--cron", "0 9 * * *", "--name", "Morning Check", "Summarize today")
+	if code != 0 || !strings.Contains(out, "Morning Check") {
+		t.Fatalf("schedule add failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "inbox", "add", "--kind", "triage", "Review Q4 memo")
+	if code != 0 || !strings.Contains(out, "Review Q4 memo") {
+		t.Fatalf("inbox add failed (%d): %s %s", code, out, errOut)
+	}
+	var ibx apps.InboxItem
+	if err := json.Unmarshal([]byte(out), &ibx); err != nil || ibx.ID == "" {
+		t.Fatalf("decode inbox item: %v", err)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "inbox", "resolve", "--resolution", "Reviewed", ibx.ID)
+	if code != 0 || !strings.Contains(out, `"status": "done"`) {
+		t.Fatalf("inbox resolve failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "clip", "add", "https://example.com/spec")
+	if code != 0 || !strings.Contains(out, "example.com/spec") {
+		t.Fatalf("clip add failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "surface", "list")
+	if code != 0 || !strings.Contains(out, "setting:auto-approve-local") {
+		t.Fatalf("surface list failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "session", "new", "--kind", "side", "Research")
+	if code != 0 || !strings.Contains(out, "Research") {
+		t.Fatalf("session new failed (%d): %s %s", code, out, errOut)
+	}
+	var newSess control.SessionSummary
+	if err := json.Unmarshal([]byte(out), &newSess); err != nil || newSess.ID == "" {
+		t.Fatalf("decode session: %v", err)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "session", "stats", newSess.ID)
+	if code != 0 || !strings.Contains(out, newSess.ID) {
+		t.Fatalf("session stats failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "compact", "--session", newSess.ID)
+	if code != 0 || !strings.Contains(out, `"started": true`) {
+		t.Fatalf("compact failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "memory", "rules")
+	if code != 0 || !strings.Contains(out, "global-mandatory") {
+		t.Fatalf("memory rules failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "--json", "card", "arrange", "stack")
+	if code != 0 || !strings.Contains(out, `"arrange": "stack"`) {
+		t.Fatalf("card arrange failed (%d): %s %s", code, out, errOut)
+	}
+
+	// 9. Chat send under AGENT_LITE_FAKE=1 (sync + streaming)
+	out, _, code = runCLI(t, "--headless", "--json", "chat", "send", "hello headless cli")
+	if code != 0 || !strings.Contains(out, "hello headless cli") {
+		t.Fatalf("chat send failed: %d %s", code, out)
+	}
+	out, _, code = runCLI(t, "--headless", "chat", "send", "--stream", "stream test")
+	if code != 0 || !strings.Contains(out, "stream test") {
+		t.Fatalf("chat send --stream failed: %d %s", code, out)
+	}
+
+	// 10. --live fails cleanly when no desktop server is listening
+	_, _, code = runCLI(t, "--live", "--data", dataDir, "--json", "status")
+	if code == 0 {
+		t.Fatalf("expected --live to fail when no socket is running")
+	}
+}
+
+func TestCLILiveUnixSocketTransport(t *testing.T) {
+	dataDir := t.TempDir()
+	sockPath := control.DefaultSocketPath(dataDir)
+	t.Cleanup(func() { _ = os.Remove(sockPath) })
+	h, err := control.NewHeadless(control.HeadlessOptions{DataDir: dataDir, Isolated: true, FakeAgent: true})
+	if err != nil {
+		t.Fatalf("NewHeadless: %v", err)
+	}
+	defer h.Close()
+
+	srv, err := control.StartServer(sockPath, h)
+	if err != nil {
+		t.Fatalf("StartServer: %v", err)
+	}
+	defer srv.Close()
+
+	out, errOut, code := runCLI(t, "--live", "--socket", sockPath, "--json", "status")
+	if code != 0 {
+		t.Fatalf("live status failed (%d): %s %s", code, out, errOut)
+	}
+	var st control.StatusResponse
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if st.Version != control.AppVersion {
+		t.Fatalf("version = %q, want %q", st.Version, control.AppVersion)
+	}
+}

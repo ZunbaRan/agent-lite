@@ -1,0 +1,846 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Server exposes a control.Backend over a user-only Unix domain socket (0600).
+type Server struct {
+	sockPath string
+	ln       net.Listener
+	httpSrv  *http.Server
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// StartServer probes for an existing live listener, cleans up stale socket files,
+// binds sockPath with 0600 permissions, and begins serving in a background goroutine.
+func StartServer(sockPath string, backend Backend) (*Server, error) {
+	sockPath = strings.TrimSpace(sockPath)
+	if sockPath == "" {
+		return nil, errors.New("control socket path is required")
+	}
+	if backend == nil {
+		return nil, errors.New("control backend is required")
+	}
+	parent := filepath.Dir(sockPath)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return nil, fmt.Errorf("create socket dir %s: %w", parent, err)
+	}
+
+	// Probe existing socket path: never unlink a live server's socket.
+	if _, err := os.Stat(sockPath); err == nil {
+		conn, dialErr := net.DialTimeout("unix", sockPath, 150*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("another live control server is already listening on %s", sockPath)
+		}
+		if rmErr := os.Remove(sockPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			return nil, fmt.Errorf("remove stale socket %s: %w", sockPath, rmErr)
+		}
+	}
+
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return nil, fmt.Errorf("listen unix %s: %w", sockPath, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(sockPath, 0o600); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(sockPath)
+			return nil, fmt.Errorf("chmod 0600 %s: %w", sockPath, err)
+		}
+	}
+
+	srv := &Server{
+		sockPath: sockPath,
+		ln:       ln,
+		httpSrv: &http.Server{
+			Handler:           NewMux(backend, TransportLive),
+			ReadHeaderTimeout: 15 * time.Second,
+		},
+	}
+	go func() {
+		if err := srv.httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			// Server closed or listener error; nothing to panic on.
+		}
+	}()
+	return srv, nil
+}
+
+// SocketPath returns the bound Unix socket path.
+func (s *Server) SocketPath() string {
+	if s == nil {
+		return ""
+	}
+	return s.sockPath
+}
+
+// Close gracefully shuts down the HTTP server, closes the listener, and unlinks sockPath.
+func (s *Server) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := s.httpSrv.Shutdown(ctx)
+	if s.ln != nil {
+		_ = s.ln.Close()
+	}
+	if s.sockPath != "" {
+		_ = os.Remove(s.sockPath)
+	}
+	return err
+}
+
+// NewMux constructs the canonical /v1/* HTTP router shared by both Live Unix IPC
+// and in-process Headless mode.
+func NewMux(b Backend, transport string) http.Handler {
+	if transport == "" {
+		transport = TransportLive
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		path := strings.TrimSuffix(r.URL.Path, "/")
+		if path == "" {
+			path = "/"
+		}
+
+		// Handle streaming chat before standard JSON envelope.
+		if path == "/v1/chat/send" && r.Method == http.MethodPost {
+			handleChatSend(w, r, b, transport)
+			return
+		}
+
+		data, err := dispatch(ctx, r, path, b)
+		if err != nil {
+			writeError(w, transport, err)
+			return
+		}
+		writeOK(w, transport, data)
+	})
+}
+
+func handleChatSend(w http.ResponseWriter, r *http.Request, b Backend, transport string) {
+	var req ChatSendRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, transport, err)
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeError(w, transport, ErrInvalidArg("text is required"))
+		return
+	}
+	wantStream := req.Stream ||
+		strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") ||
+		strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+
+	if !wantStream {
+		res, err := b.ChatSend(r.Context(), req, nil)
+		if err != nil {
+			writeError(w, transport, err)
+			return
+		}
+		writeOK(w, transport, res)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Agent-Lite-Transport", transport)
+	flusher, _ := w.(http.Flusher)
+
+	var encMu sync.Mutex
+	emit := func(ev StreamEvent) error {
+		encMu.Lock()
+		defer encMu.Unlock()
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(append(raw, '\n')); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	}
+
+	res, err := b.ChatSend(r.Context(), req, emit)
+	if err != nil {
+		_ = emit(StreamEvent{Type: "error", Text: err.Error(), IsError: true})
+		return
+	}
+	_ = emit(StreamEvent{Type: "done", Data: &res})
+}
+
+func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any, error) {
+	q := r.URL.Query()
+	m := r.Method
+
+	switch path {
+	case "/v1/status":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.Status(ctx)
+
+	case "/v1/mode":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ModeRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.SetMode(ctx, req)
+
+	case "/v1/surfaces":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.ListSurfaces(ctx)
+
+	case "/v1/surface/tear-out":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req SurfaceActionRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.TearOutSurface(ctx, req.ID)
+
+	case "/v1/surface/dock":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req SurfaceActionRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.DockSurface(ctx, req.ID)
+
+	case "/v1/compact":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req CompactRequest
+		if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.Compact(ctx, req)
+
+	case "/v1/sessions":
+		switch m {
+		case http.MethodGet:
+			return b.ListSessions(ctx)
+		case http.MethodPost:
+			var req NewSessionRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.NewSession(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/sessions/new":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req NewSessionRequest
+		if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.NewSession(ctx, req)
+
+	case "/v1/sessions/switch":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req SwitchSessionRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.SwitchSession(ctx, req.ID)
+
+	case "/v1/settings":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.ListSettings(ctx)
+
+	case "/v1/projects":
+		switch m {
+		case http.MethodGet:
+			return b.ListProjects(ctx, queryBool(q, "all") || queryBool(q, "archived"))
+		case http.MethodPost:
+			var req CreateProjectRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateProject(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/todos":
+		switch m {
+		case http.MethodGet:
+			return b.ListTodos(ctx, q.Get("filter"))
+		case http.MethodPost:
+			var req CreateTodoRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateTodo(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/notes":
+		switch m {
+		case http.MethodGet:
+			return b.ListNotes(ctx, q.Get("q"), queryInt(q, "limit", 50))
+		case http.MethodPost:
+			var req CreateNoteRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateNote(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/reminders":
+		switch m {
+		case http.MethodGet:
+			return b.ListReminders(ctx, queryBool(q, "all"))
+		case http.MethodPost:
+			var req CreateReminderRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateReminder(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/timers":
+		switch m {
+		case http.MethodGet:
+			return b.ListTimers(ctx)
+		case http.MethodPost:
+			var req CreateTimerRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateTimer(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/schedules":
+		switch m {
+		case http.MethodGet:
+			return b.ListSchedules(ctx, queryBool(q, "all"))
+		case http.MethodPost:
+			var req CreateScheduleRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateSchedule(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/inbox":
+		switch m {
+		case http.MethodGet:
+			return b.ListInbox(ctx, q.Get("kind"), q.Get("status"))
+		case http.MethodPost:
+			var req CreateInboxRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateInbox(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/ideas":
+		switch m {
+		case http.MethodGet:
+			return b.ListIdeas(ctx, q.Get("status"))
+		case http.MethodPost:
+			var req IdeasActionRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.ActionIdeas(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/artifacts":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.ListArtifacts(ctx, q.Get("kind"), q.Get("project"), q.Get("q"))
+
+	case "/v1/apps/clips":
+		switch m {
+		case http.MethodGet:
+			return b.ListClips(ctx, q.Get("q"), queryInt(q, "limit", 30))
+		case http.MethodPost:
+			var req CreateClipRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateClip(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/apps/quick":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req QuickRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.QuickEval(ctx, req.Query)
+
+	case "/v1/skills":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.ListSkills(ctx)
+
+	case "/v1/mcp":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.ListMCP(ctx)
+
+	case "/v1/memory/search":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.MemorySearch(ctx, q.Get("q"), queryInt(q, "limit", 10))
+
+	case "/v1/memory/profile":
+		switch m {
+		case http.MethodGet:
+			return b.MemoryProfile(ctx)
+		case http.MethodPost:
+			var req UpdateProfileRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.UpdateMemoryProfile(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/memory/wiki":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.MemoryWiki(ctx, q.Get("project"), q.Get("slug"))
+
+	case "/v1/memory/events":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.MemoryEvents(ctx)
+
+	case "/v1/memory/conflicts":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.MemoryConflicts(ctx, q.Get("project"))
+
+	case "/v1/memory/resolve-conflict":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ResolveConflictRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.ResolveMemoryConflict(ctx, req)
+
+	case "/v1/memory/dream":
+		if m != http.MethodPost && m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		var req DreamRequest
+		if m == http.MethodGet {
+			req.Action = "list"
+		} else if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.MemoryDream(ctx, req)
+
+	case "/v1/memory/rules":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.MemoryRules(ctx)
+
+	case "/v1/cards":
+		switch m {
+		case http.MethodGet:
+			return b.ListCards(ctx)
+		case http.MethodPost:
+			var req CardActionRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			switch strings.ToLower(strings.TrimSpace(req.Action)) {
+			case "", "list":
+				return b.ListCards(ctx)
+			case "open":
+				return b.OpenCard(ctx, OpenCardRequest{ID: req.ID, Params: req.Params})
+			case "close":
+				return b.CloseCard(ctx, CloseCardRequest{ID: req.ID, All: req.All})
+			case "show":
+				return b.ShowCard(ctx, ShowCardRequest{Card: req.Card, Title: req.Title, Body: req.Body, Tone: req.Tone})
+			case "arrange":
+				return b.ArrangeCards(ctx, req.Mode)
+			default:
+				return nil, ErrInvalidArg("unknown card action: " + req.Action)
+			}
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/cards/open":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req OpenCardRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.OpenCard(ctx, req)
+
+	case "/v1/cards/close":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req CloseCardRequest
+		if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.CloseCard(ctx, req)
+
+	case "/v1/cards/show":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ShowCardRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.ShowCard(ctx, req)
+
+	case "/v1/cards/arrange":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ArrangeCardsRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.ArrangeCards(ctx, req.Mode)
+	}
+
+	// Parameterized paths
+	switch {
+	case strings.HasPrefix(path, "/v1/sessions/"):
+		rest := strings.TrimPrefix(path, "/v1/sessions/")
+		parts := splitPath(rest)
+		if len(parts) == 1 && m == http.MethodDelete {
+			return b.DeleteSession(ctx, parts[0])
+		}
+		if len(parts) == 2 && parts[1] == "messages" && m == http.MethodGet {
+			return b.SessionMessages(ctx, parts[0], queryInt(q, "limit", 50))
+		}
+		if len(parts) == 2 && parts[1] == "stats" && m == http.MethodGet {
+			return b.SessionStats(ctx, parts[0])
+		}
+
+	case strings.HasPrefix(path, "/v1/settings/"):
+		id := unescapePath(strings.TrimPrefix(path, "/v1/settings/"))
+		switch m {
+		case http.MethodGet:
+			return b.GetSetting(ctx, id)
+		case http.MethodPost:
+			var req SetSettingRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.SetSetting(ctx, id, req.Value)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case strings.HasPrefix(path, "/v1/projects/"):
+		parts := splitPath(strings.TrimPrefix(path, "/v1/projects/"))
+		if len(parts) == 1 && m == http.MethodDelete {
+			return b.DeleteProject(ctx, parts[0])
+		}
+		if len(parts) == 2 && m == http.MethodPost {
+			switch parts[1] {
+			case "scope":
+				var req ProjectScopeRequest
+				if err := decodeJSON(r, &req); err != nil {
+					return nil, err
+				}
+				return b.SetProjectScope(ctx, parts[0], req.Scope)
+			case "mount":
+				var req ProjectMountRequest
+				if err := decodeOptionalJSON(r, &req); err != nil {
+					return nil, err
+				}
+				return b.MountProject(ctx, parts[0], req.SessionID)
+			case "unmount":
+				var req ProjectMountRequest
+				if err := decodeOptionalJSON(r, &req); err != nil {
+					return nil, err
+				}
+				return b.UnmountProject(ctx, parts[0], req.SessionID)
+			}
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/todos/"):
+		parts := splitPath(strings.TrimPrefix(path, "/v1/apps/todos/"))
+		if len(parts) == 1 && m == http.MethodDelete {
+			return b.DeleteTodo(ctx, parts[0])
+		}
+		if len(parts) == 2 && parts[1] == "toggle" && m == http.MethodPost {
+			var req ToggleTodoRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.ToggleTodo(ctx, parts[0], req.Done)
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/notes/"):
+		id := unescapePath(strings.TrimPrefix(path, "/v1/apps/notes/"))
+		if m == http.MethodDelete {
+			return b.DeleteNote(ctx, id)
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/reminders/"):
+		id := unescapePath(strings.TrimPrefix(path, "/v1/apps/reminders/"))
+		if m == http.MethodDelete {
+			return b.DeleteReminder(ctx, id)
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/timers/"):
+		id := unescapePath(strings.TrimPrefix(path, "/v1/apps/timers/"))
+		if m == http.MethodDelete {
+			return b.DeleteTimer(ctx, id)
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/schedules/"):
+		id := unescapePath(strings.TrimPrefix(path, "/v1/apps/schedules/"))
+		if m == http.MethodDelete {
+			return b.DeleteSchedule(ctx, id)
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/inbox/"):
+		parts := splitPath(strings.TrimPrefix(path, "/v1/apps/inbox/"))
+		if len(parts) == 1 && m == http.MethodDelete {
+			return b.DeleteInbox(ctx, parts[0])
+		}
+		if len(parts) == 2 && parts[1] == "resolve" && m == http.MethodPost {
+			var req ResolveInboxRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.ResolveInbox(ctx, parts[0], req)
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/ideas/"):
+		parts := splitPath(strings.TrimPrefix(path, "/v1/apps/ideas/"))
+		if len(parts) == 2 && parts[1] == "dismiss" && m == http.MethodPost {
+			return b.DismissIdea(ctx, parts[0])
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/artifacts/"):
+		id := unescapePath(strings.TrimPrefix(path, "/v1/apps/artifacts/"))
+		if m == http.MethodDelete {
+			return b.DeleteArtifact(ctx, id)
+		}
+
+	case strings.HasPrefix(path, "/v1/apps/clips/"):
+		id := unescapePath(strings.TrimPrefix(path, "/v1/apps/clips/"))
+		if m == http.MethodDelete {
+			return b.DeleteClip(ctx, id)
+		}
+
+	case strings.HasPrefix(path, "/v1/skills/"):
+		parts := splitPath(strings.TrimPrefix(path, "/v1/skills/"))
+		if len(parts) == 2 && parts[1] == "toggle" && m == http.MethodPost {
+			var req ToggleRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.ToggleSkill(ctx, parts[0], req.Enabled)
+		}
+
+	case strings.HasPrefix(path, "/v1/mcp/"):
+		parts := splitPath(strings.TrimPrefix(path, "/v1/mcp/"))
+		if len(parts) == 2 && parts[1] == "toggle" && m == http.MethodPost {
+			var req ToggleRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.ToggleMCP(ctx, parts[0], req.Enabled)
+		}
+
+	case strings.HasPrefix(path, "/v1/memory/rules/"):
+		parts := splitPath(strings.TrimPrefix(path, "/v1/memory/rules/"))
+		if len(parts) == 2 && parts[1] == "toggle" && m == http.MethodPost {
+			var req ToggleRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.ToggleMemoryRule(ctx, parts[0], req.Enabled)
+		}
+	}
+
+	return nil, ErrNotFound("unknown endpoint: " + m + " " + path)
+}
+
+func writeOK(w http.ResponseWriter, transport string, data any) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		writeError(w, transport, ErrInternal(err.Error()))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(Envelope{
+		OK:        true,
+		Transport: transport,
+		Data:      raw,
+	})
+}
+
+func writeError(w http.ResponseWriter, transport string, err error) {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae == nil {
+		ae = ErrInternal(err.Error())
+	}
+	status := ae.Status
+	if status == 0 {
+		status = http.StatusInternalServerError
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(Envelope{
+		OK:        false,
+		Transport: transport,
+		Error:     ae,
+	})
+}
+
+func methodNotAllowed(m string) *APIError {
+	return &APIError{Status: http.StatusMethodNotAllowed, Code: CodeInvalidArg, Message: "method not allowed: " + m}
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return ErrInvalidArg("request body is required")
+	}
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	if err := dec.Decode(dst); err != nil {
+		return ErrInvalidArg("invalid JSON body: " + err.Error())
+	}
+	return nil
+}
+
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	defer r.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		return ErrInvalidArg("read body: " + err.Error())
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(b, dst); err != nil {
+		return ErrInvalidArg("invalid JSON body: " + err.Error())
+	}
+	return nil
+}
+
+func splitPath(rest string) []string {
+	raw := strings.Split(strings.Trim(rest, "/"), "/")
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if p != "" {
+			out = append(out, unescapePath(p))
+		}
+	}
+	return out
+}
+
+func unescapePath(s string) string {
+	if u, err := url.PathUnescape(s); err == nil {
+		return u
+	}
+	return s
+}
+
+func queryBool(q url.Values, key string) bool {
+	v := strings.ToLower(strings.TrimSpace(q.Get(key)))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func queryInt(q url.Values, key string, def int) int {
+	v := strings.TrimSpace(q.Get(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
+}

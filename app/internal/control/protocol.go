@@ -1,0 +1,942 @@
+// Package control implements Agent Lite's dual-transport control plane:
+//   - Live IPC over a user-only Unix domain socket (<dataDir>/control.sock, 0600)
+//   - Standalone Headless engine sharing the exact same Go core without GUI windows
+//
+// Both transports serve the exact same /v1/* HTTP/JSON API contract.
+package control
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"agentlite/internal/apps"
+	"agentlite/internal/card"
+	"agentlite/internal/memory"
+	"agentlite/internal/quick"
+	"agentlite/internal/sysmgr"
+)
+
+const (
+	// AppVersion matches app/mygo.json.
+	AppVersion = "0.8.6"
+
+	TransportLive     = "live"
+	TransportHeadless = "headless"
+)
+
+// Error codes in the JSON error envelope.
+const (
+	CodeNotFound            = "not_found"
+	CodeInvalidArg          = "invalid_arg"
+	CodeUnsupportedHeadless = "unsupported_headless"
+	CodeBusy                = "busy"
+	CodeInternal            = "internal"
+)
+
+// ErrUnavailable is returned by Client when the desktop app's Unix control socket
+// is not listening or unreachable, signaling the CLI to fall back to headless mode.
+var ErrUnavailable = errors.New("agent-lite control socket unavailable")
+
+// APIError is a structured control-plane error mapped directly to HTTP status + JSON envelope.
+type APIError struct {
+	Status  int    `json:"-"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Code == "" {
+		return e.Message
+	}
+	return fmt.Sprintf("%s: %s", e.Code, e.Message)
+}
+
+func ErrNotFound(msg string) *APIError {
+	return &APIError{Status: http.StatusNotFound, Code: CodeNotFound, Message: msg}
+}
+
+func ErrInvalidArg(msg string) *APIError {
+	return &APIError{Status: http.StatusBadRequest, Code: CodeInvalidArg, Message: msg}
+}
+
+func ErrUnsupportedHeadless(msg string) *APIError {
+	return &APIError{Status: http.StatusNotImplemented, Code: CodeUnsupportedHeadless, Message: msg}
+}
+
+func ErrBusy(msg string) *APIError {
+	return &APIError{Status: http.StatusConflict, Code: CodeBusy, Message: msg}
+}
+
+func ErrInternal(msg string) *APIError {
+	return &APIError{Status: http.StatusInternalServerError, Code: CodeInternal, Message: msg}
+}
+
+// Envelope is the canonical response wrapper for all /v1/* JSON endpoints.
+type Envelope struct {
+	OK        bool            `json:"ok"`
+	Transport string          `json:"transport,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	Error     *APIError       `json:"error,omitempty"`
+}
+
+// ---------- Path Resolution ----------
+
+// DefaultDataDir returns Agent Lite's user data directory, honoring AGENT_LITE_DATA.
+func DefaultDataDir() string {
+	if d := strings.TrimSpace(os.Getenv("AGENT_LITE_DATA")); d != "" {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".agent_lite_data"
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "Agent Lite")
+	case "windows":
+		if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
+			return filepath.Join(cfg, "Agent Lite")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "Agent Lite")
+	default:
+		if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+			return filepath.Join(xdg, "agent-lite")
+		}
+		return filepath.Join(home, ".local", "share", "agent-lite")
+	}
+}
+
+// DefaultSocketPath resolves the Unix control socket path for a dataDir.
+// On Unix systems where sockaddr_un.sun_path is capped at 104 bytes (macOS),
+// paths exceeding 96 bytes automatically hash to a deterministic short socket
+// under os.TempDir() so both server and client always agree.
+func DefaultSocketPath(dataDir string) string {
+	var candidate string
+	if strings.TrimSpace(dataDir) != "" {
+		candidate = filepath.Join(dataDir, "control.sock")
+	} else if s := strings.TrimSpace(os.Getenv("AGENT_LITE_SOCKET")); s != "" {
+		return s
+	} else {
+		candidate = filepath.Join(DefaultDataDir(), "control.sock")
+	}
+	if runtime.GOOS != "windows" && len(candidate) > 96 {
+		sum := sha256.Sum256([]byte(filepath.Clean(candidate)))
+		return filepath.Join(os.TempDir(), "al-"+hex.EncodeToString(sum[:6])+".sock")
+	}
+	return candidate
+}
+
+// ResolveSettingPath matches app/main.go's setting.json resolution rule.
+func ResolveSettingPath(dataDir string, isolated bool) string {
+	if isolated && strings.TrimSpace(dataDir) != "" {
+		return filepath.Join(dataDir, "setting.json")
+	}
+	if d := strings.TrimSpace(os.Getenv("AGENT_LITE_DATA")); d != "" {
+		return filepath.Join(d, "setting.json")
+	}
+	if p := strings.TrimSpace(os.Getenv("AGENT_LITE_CONFIG")); p != "" {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".agent_lite/setting.json"
+	}
+	return filepath.Join(home, ".agent_lite", "setting.json")
+}
+
+// ResolveWorkspaceDir matches app/main.go's workspace resolution rule.
+func ResolveWorkspaceDir(dataDir string, isolated bool) string {
+	if isolated && strings.TrimSpace(dataDir) != "" {
+		return filepath.Join(dataDir, "workspace")
+	}
+	if d := strings.TrimSpace(os.Getenv("AGENT_LITE_DATA")); d != "" {
+		return filepath.Join(d, "workspace")
+	}
+	return memory.DefaultWorkspaceDir()
+}
+
+// ---------- Surface & Setting Contracts ----------
+
+type SurfaceSpec struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	Subtitle    string `json:"subtitle,omitempty"`
+	Category    string `json:"category,omitempty"`
+	BoardView   string `json:"board_view"`
+	TargetParam string `json:"target_param,omitempty"`
+	DefaultW    int    `json:"default_w"`
+	DefaultH    int    `json:"default_h"`
+	Tone        string `json:"tone,omitempty"`
+	Seed        string `json:"seed,omitempty"`
+}
+
+type SurfaceStatus struct {
+	ID         string `json:"id"`
+	FragmentID string `json:"fragment_id"`
+	Instance   string `json:"instance,omitempty"`
+	Kind       string `json:"kind"`
+	Title      string `json:"title"`
+	TornOut    bool   `json:"torn_out"`
+	Stowed     bool   `json:"stowed,omitempty"`
+}
+
+type SettingItemSnapshot struct {
+	ID       string   `json:"id"`
+	Tab      string   `json:"tab"`
+	TabLabel string   `json:"tab_label"`
+	Title    string   `json:"title"`
+	Subtitle string   `json:"subtitle"`
+	Type     string   `json:"type"` // "bool" | "enum" | "string" | "composite"
+	Value    any      `json:"value"`
+	Options  []string `json:"options,omitempty"`
+}
+
+// NormalizeSurfaceID normalizes user/CLI surface IDs and canonical setting aliases.
+func NormalizeSurfaceID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "surface:")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if s == "settings" {
+		return "settings:models"
+	}
+	aliases := map[string]string{
+		"setting:model":              "setting:default-model",
+		"setting:model-thinking":     "setting:default-model",
+		"setting:thinking":           "setting:default-model",
+		"setting:theme":              "setting:theme-skin",
+		"setting:skin":               "setting:theme-skin",
+		"setting:mode":               "setting:theme-skin",
+		"setting:ball":               "setting:floating-ball",
+		"setting:dock-icon":          "setting:floating-ball",
+		"setting:dock":               "setting:floating-ball",
+		"setting:lang":               "setting:language",
+		"setting:api_key":            "setting:api-key",
+		"setting:apikey":             "setting:api-key",
+		"setting:key":                "setting:api-key",
+		"setting:devmode":            "setting:developer-mode",
+		"setting:developer_mode":     "setting:developer-mode",
+		"setting:smart_suggest":      "setting:smart-suggest",
+		"setting:auto_approve":       "setting:auto-approve-local",
+		"setting:auto_approve_local": "setting:auto-approve-local",
+		"setting:permissions":        "setting:perm-screen",
+		"setting:perms":              "setting:perm-screen",
+		"setting:clip_paused":        "setting:clip-record",
+		"setting:clipboard":          "setting:clip-record",
+		"setting:brief":              "setting:morning-brief",
+		"setting:today_brief":        "setting:morning-brief",
+		"setting:review":             "setting:evening-review",
+		"setting:today_review":       "setting:evening-review",
+		"setting:agent_name":         "setting:a2a-name",
+		"setting:agent-name":         "setting:a2a-name",
+		"setting:make_room":          "setting:make-room",
+		"setting:update_alerts":      "setting:update-alerts",
+		"setting:updates":            "setting:update-alerts",
+		"setting:login":              "setting:channels-launchd",
+		"setting:launchd":            "setting:channels-launchd",
+		"setting:channels":           "setting:channels-launchd",
+	}
+	if canon, ok := aliases[s]; ok {
+		return canon
+	}
+	return s
+}
+
+// NormalizeSettingID normalizes a setting ID (with or without leading "setting:").
+func NormalizeSettingID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "surface:")
+	s = strings.TrimPrefix(s, "setting:")
+	if s == "" {
+		return ""
+	}
+	norm := NormalizeSurfaceID("setting:" + s)
+	return strings.TrimPrefix(norm, "setting:")
+}
+
+// CanonicalSurfaceCatalog builds the complete catalog of Board modules, settings
+// categories, individual setting items, and active projects (used by headless mode
+// and as a zero-conflict fallback in live mode).
+func CanonicalSurfaceCatalog(projects []memory.ProjectMeta, mcpServers []sysmgr.MCPServer) []SurfaceSpec {
+	specs := []SurfaceSpec{
+		{ID: "overview", Kind: "module", Title: "Overview", BoardView: "overview", DefaultW: 640, DefaultH: 600},
+		{ID: "chat", Kind: "module", Title: "Chat", BoardView: "chat", DefaultW: 560, DefaultH: 580},
+		{ID: "attention", Kind: "module", Title: "Attention", BoardView: "attention", DefaultW: 560, DefaultH: 580},
+		{ID: "inbox", Kind: "module", Title: "Inbox", BoardView: "inbox", DefaultW: 560, DefaultH: 580},
+		{ID: "files", Kind: "module", Title: "Files & Artifacts", BoardView: "files", DefaultW: 640, DefaultH: 600},
+		{ID: "projects", Kind: "module", Title: "Projects", BoardView: "projects", DefaultW: 560, DefaultH: 580},
+		{ID: "tasks", Kind: "module", Title: "Tasks", BoardView: "tasks", DefaultW: 560, DefaultH: 580},
+		{ID: "calendar", Kind: "module", Title: "Calendar", BoardView: "calendar", DefaultW: 640, DefaultH: 600},
+		{ID: "ideas", Kind: "module", Title: "Ideas", BoardView: "ideas", DefaultW: 560, DefaultH: 580},
+		{ID: "automations", Kind: "module", Title: "Automations", BoardView: "automations", DefaultW: 560, DefaultH: 580},
+		{ID: "hooks", Kind: "module", Title: "Hooks", BoardView: "hooks", DefaultW: 560, DefaultH: 580},
+		{ID: "skills", Kind: "module", Title: "Skills", BoardView: "skills", DefaultW: 560, DefaultH: 580},
+		{ID: "resources", Kind: "module", Title: "Resources", BoardView: "resources", DefaultW: 560, DefaultH: 580},
+	}
+	for _, p := range projects {
+		title := p.Title
+		if title == "" {
+			title = p.ID
+		}
+		specs = append(specs, SurfaceSpec{
+			ID:          "project:" + p.ID,
+			Kind:        "project",
+			Title:       title,
+			BoardView:   "project-detail",
+			TargetParam: p.ID,
+			DefaultW:    640,
+			DefaultH:    600,
+		})
+	}
+	cats := [][2]string{
+		{"models", "Models & AI"},
+		{"appearance", "General & Appearance"},
+		{"shortcuts", "Shortcuts & Briefings"},
+		{"connectors", "Connectors & MCP"},
+		{"privacy", "Permissions & Privacy"},
+		{"domains", "Business Modules"},
+		{"channels", "Channels & Dreams"},
+		{"team", "Team & A2A"},
+		{"rules", "Global & Rules"},
+	}
+	for _, c := range cats {
+		specs = append(specs, SurfaceSpec{
+			ID:          "settings:" + c[0],
+			Kind:        "settings-category",
+			Title:       c[1],
+			Category:    c[0],
+			BoardView:   "settings",
+			TargetParam: c[0],
+			DefaultW:    520,
+			DefaultH:    580,
+		})
+	}
+	type itemMeta struct {
+		id, cat, title string
+		compact        bool
+	}
+	items := []itemMeta{
+		{"default-model", "models", "Default Model & Thinking Depth", false},
+		{"api-key", "models", "DeepSeek API Key", false},
+		{"smart-suggest", "models", "Smart Suggestions & Tab Completion", true},
+		{"theme-skin", "appearance", "Theme Skin & Default Launch Mode", false},
+		{"language", "appearance", "Interface Language", true},
+		{"make-room", "appearance", "Auto Make-Room for Cards", true},
+		{"floating-ball", "appearance", "Floating Ball & Dock Icon", true},
+		{"update-alerts", "appearance", "Update Alerts & In-Place Updates", true},
+		{"developer-mode", "appearance", "Developer Mode", true},
+		{"global-hotkeys", "shortcuts", "Global Hotkeys", false},
+		{"morning-brief", "shortcuts", "Morning Briefing (09:00)", true},
+		{"evening-review", "shortcuts", "Evening Review (After 18:00)", true},
+		{"mcp-list", "connectors", "External MCP Servers & Exposure", false},
+		{"conn-feishu", "connectors", "Feishu / Lark & External Connectors", false},
+		{"auto-approve-local", "privacy", "Auto-Approve Local Actions", true},
+		{"perm-screen", "privacy", "macOS System Permissions", false},
+		{"clip-record", "privacy", "Record Clipboard History", true},
+		{"domain-modules", "domains", "Domain Modules & Workspace Slots", false},
+		{"channels-launchd", "channels", "Launch at Login, Channels & Memory Dreams", false},
+		{"a2a-name", "team", "Assistant Name & LAN A2A Collaboration", false},
+		{"rules-optional", "rules", "Team & Personal Rules (USER.md)", false},
+	}
+	for _, it := range items {
+		w, h := 440, 360
+		if it.compact {
+			w, h = 380, 210
+		}
+		specs = append(specs, SurfaceSpec{
+			ID:          "setting:" + it.id,
+			Kind:        "setting-item",
+			Title:       it.title,
+			Category:    it.cat,
+			BoardView:   "settings",
+			TargetParam: it.id,
+			DefaultW:    w,
+			DefaultH:    h,
+		})
+	}
+	for _, srv := range mcpServers {
+		if srv.Builtin || srv.Name == "" {
+			continue
+		}
+		specs = append(specs, SurfaceSpec{
+			ID:          "setting:mcp-" + srv.Name,
+			Kind:        "setting-item",
+			Title:       "MCP · " + srv.Name,
+			Category:    "connectors",
+			BoardView:   "settings",
+			TargetParam: "mcp-" + srv.Name,
+			DefaultW:    380,
+			DefaultH:    210,
+		})
+	}
+	return specs
+}
+
+// ---------- Request & Response Types ----------
+
+type UsageSnapshot struct {
+	Input         int     `json:"input"`
+	Output        int     `json:"output"`
+	CacheRead     int     `json:"cache_read"`
+	CacheWrite    int     `json:"cache_write"`
+	Total         int     `json:"total"`
+	ContextTokens int     `json:"context_tokens"`
+	ContextWindow int     `json:"context_window"`
+	Cost          float64 `json:"cost,omitempty"`
+	LastInput     int     `json:"last_input,omitempty"`
+	LastCacheRead int     `json:"last_cache_read,omitempty"`
+	LastColdStart bool    `json:"last_cold_start,omitempty"`
+}
+
+type MemoryStatsSnapshot struct {
+	Projects  int `json:"projects"`
+	WikiPages int `json:"wiki_pages"`
+	Events    int `json:"events"`
+	Daily     int `json:"daily"`
+	Conflicts int `json:"conflicts"`
+}
+
+type CardSummary struct {
+	Instance string            `json:"instance"`
+	ID       string            `json:"id"`
+	Title    string            `json:"title,omitempty"`
+	Stowed   bool              `json:"stowed,omitempty"`
+	Params   map[string]string `json:"params,omitempty"`
+}
+
+type StatusResponse struct {
+	Version         string              `json:"version"`
+	PID             int                 `json:"pid"`
+	DataDir         string              `json:"data_dir"`
+	WorkspaceDir    string              `json:"workspace_dir"`
+	SocketPath      string              `json:"socket_path,omitempty"`
+	Mode            string              `json:"mode"`
+	ActiveSessionID string              `json:"active_session_id"`
+	Running         bool                `json:"running"`
+	Model           string              `json:"model"`
+	Thinking        string              `json:"thinking"`
+	Theme           string              `json:"theme"`
+	Language        string              `json:"language"`
+	HasKey          bool                `json:"has_key"`
+	KVHitPct        int                 `json:"kv_hit_pct"`
+	HasKVHit        bool                `json:"has_kv_hit"`
+	ContextTokens   int                 `json:"context_tokens"`
+	ContextWindow   int                 `json:"context_window"`
+	Usage           UsageSnapshot       `json:"usage"`
+	TornOutCount    int                 `json:"torn_out_count"`
+	OpenCardsCount  int                 `json:"open_cards_count"`
+	OpenSurfaces    []SurfaceStatus     `json:"open_surfaces,omitempty"`
+	OpenCards       []CardSummary       `json:"open_cards,omitempty"`
+	MemoryStats     MemoryStatsSnapshot `json:"memory_stats"`
+}
+
+type ModeRequest struct {
+	Mode   string `json:"mode"`
+	Source string `json:"source,omitempty"`
+}
+
+type ModeResponse struct {
+	Mode     string `json:"mode"`
+	Previous string `json:"previous"`
+}
+
+type SurfacesResponse struct {
+	Catalog []SurfaceSpec   `json:"catalog"`
+	TornOut []SurfaceStatus `json:"torn_out"`
+}
+
+type SurfaceActionRequest struct {
+	ID string `json:"id"`
+}
+
+type SurfaceDockResponse struct {
+	ID        string `json:"id"`
+	Docked    bool   `json:"docked"`
+	BoardView string `json:"board_view,omitempty"`
+}
+
+type ChatSendRequest struct {
+	Text      string `json:"text"`
+	SessionID string `json:"session_id,omitempty"`
+	Wait      *bool  `json:"wait,omitempty"` // default true
+	TimeoutMs int    `json:"timeout_ms,omitempty"`
+	Steer     bool   `json:"steer,omitempty"`
+	Stream    bool   `json:"stream,omitempty"`
+}
+
+func (r ChatSendRequest) ShouldWait() bool {
+	if r.Wait == nil {
+		return true
+	}
+	return *r.Wait
+}
+
+type ChatSendResponse struct {
+	SessionID     string        `json:"session_id"`
+	Text          string        `json:"text"`
+	Reply         string        `json:"reply"`
+	Running       bool          `json:"running"`
+	ElapsedMs     int64         `json:"elapsed_ms"`
+	Usage         UsageSnapshot `json:"usage"`
+	KVHitPct      int           `json:"kv_hit_pct"`
+	HasKVHit      bool          `json:"has_kv_hit,omitempty"`
+	ContextTokens int           `json:"context_tokens"`
+	ContextWindow int           `json:"context_window"`
+}
+
+// StreamEvent is emitted as NDJSON lines when ChatSend is called with stream=true.
+type StreamEvent struct {
+	Type    string            `json:"type"` // "delta" | "think" | "tool_start" | "tool_end" | "error" | "done"
+	Text    string            `json:"text,omitempty"`
+	Tool    string            `json:"tool,omitempty"`
+	ToolID  string            `json:"tool_id,omitempty"`
+	Args    string            `json:"args,omitempty"`
+	Result  string            `json:"result,omitempty"`
+	IsError bool              `json:"is_error,omitempty"`
+	Data    *ChatSendResponse `json:"data,omitempty"`
+}
+
+type StreamEmitter func(ev StreamEvent) error
+
+type CompactRequest struct {
+	SessionID    string `json:"session_id,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+}
+
+type CompactResponse struct {
+	SessionID    string `json:"session_id"`
+	Started      bool   `json:"started"`
+	TokensBefore int    `json:"tokens_before"`
+	TokensAfter  int    `json:"tokens_after"`
+	Summary      string `json:"summary,omitempty"`
+}
+
+type SessionSummary struct {
+	ID              string    `json:"id"`
+	Kind            string    `json:"kind"`
+	Title           string    `json:"title"`
+	Project         string    `json:"project,omitempty"`
+	MountedProjects []string  `json:"mounted_projects,omitempty"`
+	SessionFile     string    `json:"session_file,omitempty"`
+	Preview         string    `json:"preview,omitempty"`
+	MsgCount        int       `json:"msg_count"`
+	WorkDir         string    `json:"work_dir,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	Thinking        string    `json:"thinking,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type SessionsResponse struct {
+	ActiveID string           `json:"active_id"`
+	Sessions []SessionSummary `json:"sessions"`
+}
+
+type NewSessionRequest struct {
+	Kind    string `json:"kind,omitempty"` // "side" | "workbench"
+	Title   string `json:"title,omitempty"`
+	Project string `json:"project,omitempty"`
+	WorkDir string `json:"work_dir,omitempty"`
+}
+
+type SwitchSessionRequest struct {
+	ID string `json:"id"`
+}
+
+type SwitchSessionResponse struct {
+	ActiveID string `json:"active_id"`
+}
+
+type DeleteResponse struct {
+	Deleted bool   `json:"deleted"`
+	ID      string `json:"id"`
+}
+
+type ChatMessageSummary struct {
+	ID        int       `json:"id,omitempty"`
+	EntryID   string    `json:"entry_id,omitempty"`
+	Role      string    `json:"role"`
+	Text      string    `json:"text"`
+	Model     string    `json:"model,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitempty"`
+	ElapsedMs int64     `json:"elapsed_ms,omitempty"`
+}
+
+type SessionMessagesResponse struct {
+	SessionID string               `json:"session_id"`
+	Messages  []ChatMessageSummary `json:"messages"`
+}
+
+type SessionStatsResponse struct {
+	SessionID     string        `json:"session_id"`
+	Running       bool          `json:"running"`
+	MsgCount      int           `json:"msg_count"`
+	Model         string        `json:"model"`
+	Thinking      string        `json:"thinking"`
+	KVHitPct      int           `json:"kv_hit_pct"`
+	HasKVHit      bool          `json:"has_kv_hit"`
+	ContextTokens int           `json:"context_tokens"`
+	ContextWindow int           `json:"context_window"`
+	Usage         UsageSnapshot `json:"usage"`
+}
+
+type SettingsListResponse struct {
+	Settings map[string]any        `json:"settings"`
+	Items    []SettingItemSnapshot `json:"items"`
+}
+
+type SetSettingRequest struct {
+	Value any `json:"value"`
+}
+
+type ProjectsResponse struct {
+	Projects []memory.ProjectMeta `json:"projects"`
+	Mounted  []string             `json:"mounted"`
+}
+
+type CreateProjectRequest struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	Description string `json:"description,omitempty"`
+	WorkDir     string `json:"work_dir,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+	Isolated    bool   `json:"isolated,omitempty"`
+}
+
+type ProjectScopeRequest struct {
+	Scope string `json:"scope"`
+}
+
+type ProjectMountRequest struct {
+	SessionID string `json:"session_id,omitempty"`
+}
+
+type ProjectMountResponse struct {
+	SessionID string   `json:"session_id"`
+	Mounted   []string `json:"mounted"`
+}
+
+type DeleteProjectResponse struct {
+	Deleted bool                 `json:"deleted"`
+	ID      string               `json:"id"`
+	Receipt *memory.PurgeReceipt `json:"receipt,omitempty"`
+}
+
+// Apps request/response types
+type CreateTodoRequest struct {
+	Title    string `json:"title"`
+	Due      string `json:"due,omitempty"`
+	Priority string `json:"priority,omitempty"`
+	Project  string `json:"project,omitempty"`
+}
+
+type ToggleTodoRequest struct {
+	Done *bool `json:"done,omitempty"`
+}
+
+type CreateNoteRequest struct {
+	Title string   `json:"title,omitempty"`
+	Body  string   `json:"body,omitempty"`
+	Text  string   `json:"text,omitempty"`
+	Tags  []string `json:"tags,omitempty"`
+}
+
+type CreateReminderRequest struct {
+	Text    string `json:"text"`
+	At      string `json:"at"`
+	Project string `json:"project,omitempty"`
+}
+
+type CreateTimerRequest struct {
+	Label    string `json:"label,omitempty"`
+	Seconds  int    `json:"seconds,omitempty"`
+	Duration string `json:"duration,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+}
+
+type CreateScheduleRequest struct {
+	Name            string `json:"name,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Kind            string `json:"kind,omitempty"`
+	Action          string `json:"action,omitempty"`
+	Cron            string `json:"cron,omitempty"`
+	IntervalSeconds int    `json:"interval_seconds,omitempty"`
+	RunAt           string `json:"run_at,omitempty"`
+	Prompt          string `json:"prompt,omitempty"`
+	TargetSession   string `json:"target_session,omitempty"`
+}
+
+type CreateInboxRequest struct {
+	Title  string `json:"title"`
+	Body   string `json:"body,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Source string `json:"source,omitempty"`
+}
+
+type ResolveInboxRequest struct {
+	Status     string `json:"status,omitempty"`
+	Resolution string `json:"resolution,omitempty"`
+}
+
+type IdeasActionRequest struct {
+	Action          string `json:"action,omitempty"` // "scan" | "add"
+	Title           string `json:"title,omitempty"`
+	Rationale       string `json:"rationale,omitempty"`
+	SuggestedPrompt string `json:"suggested_prompt,omitempty"`
+	SuggestedKind   string `json:"suggested_kind,omitempty"`
+	ProjectID       string `json:"project_id,omitempty"`
+}
+
+type IdeasResponse struct {
+	Ideas      []apps.Idea `json:"ideas"`
+	LastScanAt *time.Time  `json:"last_scan_at,omitempty"`
+	LastResult string      `json:"last_result,omitempty"`
+}
+
+type ArtifactsResponse struct {
+	Cards []apps.CardArtifact `json:"cards,omitempty"`
+	Files []apps.FileArtifact `json:"files,omitempty"`
+}
+
+type CreateClipRequest struct {
+	Text   string `json:"text"`
+	Source string `json:"source,omitempty"`
+}
+
+type QuickRequest struct {
+	Query string `json:"query"`
+}
+
+type QuickResponse struct {
+	Matched bool       `json:"matched"`
+	Kind    quick.Kind `json:"kind,omitempty"`
+	Text    string     `json:"text,omitempty"`
+	Copy    string     `json:"copy,omitempty"`
+}
+
+type SkillItem struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Path        string `json:"path,omitempty"`
+}
+
+type ToggleRequest struct {
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+type MemorySearchResponse struct {
+	Query string                   `json:"query"`
+	Hits  []memory.SearchHit       `json:"hits"`
+	Wiki  []memory.WikiSearchHit   `json:"wiki_hits,omitempty"`
+}
+
+type MemoryProfileResponse struct {
+	Content string `json:"content"`
+	Hash    string `json:"hash,omitempty"`
+	Path    string `json:"path,omitempty"`
+}
+
+type UpdateProfileRequest struct {
+	Content string `json:"content"`
+	Append  bool   `json:"append,omitempty"`
+}
+
+type MemoryWikiResponse struct {
+	Project string            `json:"project,omitempty"`
+	Pages   []memory.WikiPage `json:"pages,omitempty"`
+	Page    *memory.WikiPage  `json:"page,omitempty"`
+}
+
+type MemoryConflictsResponse struct {
+	Project   string            `json:"project,omitempty"`
+	Conflicts []memory.WikiPage `json:"conflicts"`
+}
+
+type ResolveConflictRequest struct {
+	Slug       string `json:"slug"`
+	Resolution string `json:"resolution"`
+	Project    string `json:"project,omitempty"`
+}
+
+type DreamRequest struct {
+	Action string `json:"action,omitempty"` // "propose" | "list" | "apply" | "discard"
+	ID     string `json:"id,omitempty"`
+}
+
+type DreamResponse struct {
+	Action     string                 `json:"action"`
+	Proposal   *memory.DreamProposal  `json:"proposal,omitempty"`
+	Proposals  []memory.DreamProposal `json:"proposals,omitempty"`
+	BackupPath string                 `json:"backup_path,omitempty"`
+	Discarded  bool                   `json:"discarded,omitempty"`
+}
+
+type CardsListResponse struct {
+	Cards   []CardSummary `json:"cards"`
+	Arrange string        `json:"arrange"`
+}
+
+type OpenCardRequest struct {
+	ID     string            `json:"id"`
+	Params map[string]string `json:"params,omitempty"`
+}
+
+type CloseCardRequest struct {
+	ID  string `json:"id,omitempty"`
+	All bool   `json:"all,omitempty"`
+}
+
+type CloseCardResponse struct {
+	Closed int `json:"closed"`
+}
+
+type ShowCardRequest struct {
+	Card  *card.Card `json:"card,omitempty"`
+	Title string     `json:"title,omitempty"`
+	Body  string     `json:"body,omitempty"`
+	Tone  string     `json:"tone,omitempty"`
+}
+
+type ArrangeCardsRequest struct {
+	Mode string `json:"mode"`
+}
+
+type ArrangeCardsResponse struct {
+	Arrange string `json:"arrange"`
+}
+
+type CardActionRequest struct {
+	Action string            `json:"action"` // "list" | "open" | "close" | "show" | "arrange"
+	ID     string            `json:"id,omitempty"`
+	All    bool              `json:"all,omitempty"`
+	Mode   string            `json:"mode,omitempty"`
+	Params map[string]string `json:"params,omitempty"`
+	Card   *card.Card        `json:"card,omitempty"`
+	Title  string            `json:"title,omitempty"`
+	Body   string            `json:"body,omitempty"`
+	Tone   string            `json:"tone,omitempty"`
+}
+
+// ---------- Backend Interface ----------
+
+// Backend is implemented by both shell.ControlBridge (Live IPC) and control.Headless (Standalone).
+type Backend interface {
+	Status(ctx context.Context) (StatusResponse, error)
+	SetMode(ctx context.Context, req ModeRequest) (ModeResponse, error)
+
+	// Surfaces
+	ListSurfaces(ctx context.Context) (SurfacesResponse, error)
+	TearOutSurface(ctx context.Context, id string) (SurfaceStatus, error)
+	DockSurface(ctx context.Context, id string) (SurfaceDockResponse, error)
+
+	// Chat & Compaction
+	ChatSend(ctx context.Context, req ChatSendRequest, emit StreamEmitter) (ChatSendResponse, error)
+	Compact(ctx context.Context, req CompactRequest) (CompactResponse, error)
+
+	// Sessions
+	ListSessions(ctx context.Context) (SessionsResponse, error)
+	NewSession(ctx context.Context, req NewSessionRequest) (SessionSummary, error)
+	SwitchSession(ctx context.Context, id string) (SwitchSessionResponse, error)
+	DeleteSession(ctx context.Context, id string) (DeleteResponse, error)
+	SessionMessages(ctx context.Context, id string, limit int) (SessionMessagesResponse, error)
+	SessionStats(ctx context.Context, id string) (SessionStatsResponse, error)
+
+	// Settings
+	ListSettings(ctx context.Context) (SettingsListResponse, error)
+	GetSetting(ctx context.Context, id string) (SettingItemSnapshot, error)
+	SetSetting(ctx context.Context, id string, value any) (SettingItemSnapshot, error)
+
+	// Projects
+	ListProjects(ctx context.Context, includeArchived bool) (ProjectsResponse, error)
+	CreateProject(ctx context.Context, req CreateProjectRequest) (memory.ProjectMeta, error)
+	SetProjectScope(ctx context.Context, id, scope string) (memory.ProjectMeta, error)
+	MountProject(ctx context.Context, projectID, sessionID string) (ProjectMountResponse, error)
+	UnmountProject(ctx context.Context, projectID, sessionID string) (ProjectMountResponse, error)
+	DeleteProject(ctx context.Context, id string) (DeleteProjectResponse, error)
+
+	// Personal Apps
+	ListTodos(ctx context.Context, filter string) ([]apps.Todo, error)
+	CreateTodo(ctx context.Context, req CreateTodoRequest) (apps.Todo, error)
+	ToggleTodo(ctx context.Context, id string, done *bool) (apps.Todo, error)
+	DeleteTodo(ctx context.Context, id string) (DeleteResponse, error)
+
+	ListNotes(ctx context.Context, query string, limit int) ([]apps.Note, error)
+	CreateNote(ctx context.Context, req CreateNoteRequest) (apps.Note, error)
+	DeleteNote(ctx context.Context, id string) (DeleteResponse, error)
+
+	ListReminders(ctx context.Context, all bool) ([]apps.Reminder, error)
+	CreateReminder(ctx context.Context, req CreateReminderRequest) (apps.Reminder, error)
+	DeleteReminder(ctx context.Context, id string) (DeleteResponse, error)
+
+	ListTimers(ctx context.Context) ([]apps.Timer, error)
+	CreateTimer(ctx context.Context, req CreateTimerRequest) (apps.Timer, error)
+	DeleteTimer(ctx context.Context, id string) (DeleteResponse, error)
+
+	ListSchedules(ctx context.Context, includeCompleted bool) ([]apps.ScheduledTask, error)
+	CreateSchedule(ctx context.Context, req CreateScheduleRequest) (apps.ScheduledTask, error)
+	DeleteSchedule(ctx context.Context, id string) (DeleteResponse, error)
+
+	ListInbox(ctx context.Context, kind, status string) ([]apps.InboxItem, error)
+	CreateInbox(ctx context.Context, req CreateInboxRequest) (apps.InboxItem, error)
+	ResolveInbox(ctx context.Context, id string, req ResolveInboxRequest) (apps.InboxItem, error)
+	DeleteInbox(ctx context.Context, id string) (DeleteResponse, error)
+
+	ListIdeas(ctx context.Context, status string) (IdeasResponse, error)
+	ActionIdeas(ctx context.Context, req IdeasActionRequest) (IdeasResponse, error)
+	DismissIdea(ctx context.Context, id string) (apps.Idea, error)
+
+	ListArtifacts(ctx context.Context, kind, projectID, query string) (ArtifactsResponse, error)
+	DeleteArtifact(ctx context.Context, id string) (DeleteResponse, error)
+
+	ListClips(ctx context.Context, query string, limit int) ([]apps.Clip, error)
+	CreateClip(ctx context.Context, req CreateClipRequest) (apps.Clip, error)
+	DeleteClip(ctx context.Context, id string) (DeleteResponse, error)
+
+	QuickEval(ctx context.Context, query string) (QuickResponse, error)
+
+	// Skills & MCP
+	ListSkills(ctx context.Context) ([]SkillItem, error)
+	ToggleSkill(ctx context.Context, name string, enabled *bool) (SkillItem, error)
+	ListMCP(ctx context.Context) ([]sysmgr.MCPServer, error)
+	ToggleMCP(ctx context.Context, name string, enabled *bool) (sysmgr.MCPServer, error)
+
+	// Memory
+	MemorySearch(ctx context.Context, query string, limit int) (MemorySearchResponse, error)
+	MemoryProfile(ctx context.Context) (MemoryProfileResponse, error)
+	UpdateMemoryProfile(ctx context.Context, req UpdateProfileRequest) (MemoryProfileResponse, error)
+	MemoryWiki(ctx context.Context, project, slug string) (MemoryWikiResponse, error)
+	MemoryEvents(ctx context.Context) (memory.Summary, error)
+	MemoryConflicts(ctx context.Context, project string) (MemoryConflictsResponse, error)
+	ResolveMemoryConflict(ctx context.Context, req ResolveConflictRequest) (memory.WikiPage, error)
+	MemoryDream(ctx context.Context, req DreamRequest) (DreamResponse, error)
+	MemoryRules(ctx context.Context) (memory.RulesSnapshot, error)
+	ToggleMemoryRule(ctx context.Context, id string, enabled *bool) (memory.RuleItem, error)
+
+	// Cards
+	ListCards(ctx context.Context) (CardsListResponse, error)
+	OpenCard(ctx context.Context, req OpenCardRequest) (CardSummary, error)
+	CloseCard(ctx context.Context, req CloseCardRequest) (CloseCardResponse, error)
+	ShowCard(ctx context.Context, req ShowCardRequest) (CardSummary, error)
+	ArrangeCards(ctx context.Context, mode string) (ArrangeCardsResponse, error)
+}

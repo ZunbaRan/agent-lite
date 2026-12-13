@@ -32,6 +32,7 @@ import (
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/control"
 	"agentlite/internal/eval"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
@@ -413,6 +414,15 @@ func start() error {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}
 	sh.Run()
+	ctrlSock := control.DefaultSocketPath(userData)
+	if envSock := strings.TrimSpace(os.Getenv("AGENT_LITE_SOCKET")); envSock != "" {
+		ctrlSock = envSock
+	}
+	if ctrlSrv, ctrlErr := control.StartServer(ctrlSock, shell.NewControlBridge(sh, userData, ctrlSock)); ctrlErr != nil {
+		log.Printf("control server (%s): %v", ctrlSock, ctrlErr)
+	} else {
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = ctrlSrv.Close() })
+	}
 	if managed != nil && hasKey && piOK {
 		if err := managed.Start(); err != nil {
 			log.Printf("agent start: %v", err)

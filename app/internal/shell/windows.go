@@ -333,10 +333,10 @@ func (s *Shell) trayMenu() *mygo.Menu {
 		cards = append(cards, &mygo.MenuItem{Label: "Close All Cards", Click: func(*mygo.MenuItem, *mygo.Window) { s.closeAllCards() }}, mygo.Separator())
 	}
 	items := []*mygo.MenuItem{
-		{Label: s.tr("打开控制台 (Console)", "Open Console"), Click: func(*mygo.MenuItem, *mygo.Window) { s.ShowConsole("tray") }},
+		{Label: s.tr("打开控制台 (Board)", "Open Board"), Click: func(*mygo.MenuItem, *mygo.Window) { _ = s.SwitchMode(ModeBoard, "tray") }},
 		{Label: s.tr("探索 (⌘K)", "Explore (⌘K)"), Click: func(*mygo.MenuItem, *mygo.Window) { s.openExplore() }},
-		{Label: "Open Panel", Accelerator: s.shortcut, Click: func(*mygo.MenuItem, *mygo.Window) { s.showPanel("tray") }},
-		{Label: "Open Lite", Accelerator: s.liteShortcut, Click: func(*mygo.MenuItem, *mygo.Window) { s.showLite("tray") }},
+		{Label: "Open Chat", Accelerator: s.shortcut, Click: func(*mygo.MenuItem, *mygo.Window) { _ = s.SwitchMode(ModeChat, "tray") }},
+		{Label: "Open Lite", Accelerator: s.liteShortcut, Click: func(*mygo.MenuItem, *mygo.Window) { _ = s.SwitchMode(ModeLite, "tray") }},
 		{Label: "New Chat", Click: func(*mygo.MenuItem, *mygo.Window) { s.newChat(); s.showMain("tray") }},
 		{Label: "Lite Mode", Type: mygo.MenuItemCheckbox, Checked: st.Mode == ModeLite, Click: func(it *mygo.MenuItem, _ *mygo.Window) { s.setMode(it.Checked) }},
 		mygo.Separator(),
@@ -368,8 +368,7 @@ func (s *Shell) setMode(lite bool) {
 	s.settings.update(func(x *Settings) { x.Mode = mode })
 	s.usage.log("mode", map[string]any{"mode": mode})
 	if lite && s.panel != nil && s.panel.IsVisible() {
-		s.hidePanel()
-		s.showLite("mode")
+		_ = s.SwitchMode(ModeLite, "mode")
 	}
 }
 
@@ -428,9 +427,9 @@ func (s *Shell) refreshDockMenu() {
 
 func (s *Shell) dockMenu() *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
-		{Label: s.tr("打开控制台 (Console)", "Open Console"), Click: func(*mygo.MenuItem, *mygo.Window) { s.ShowConsole("dock-menu") }},
-		{Label: s.tr("打开轻浮窗 (Lite)", "Open Lite"), Click: func(*mygo.MenuItem, *mygo.Window) { s.showLite("dock-menu") }},
-		{Label: s.tr("打开侧边面板 (Panel)", "Open Panel"), Click: func(*mygo.MenuItem, *mygo.Window) { s.showPanel("dock-menu") }},
+		{Label: s.tr("打开控制台 (Board)", "Open Board"), Click: func(*mygo.MenuItem, *mygo.Window) { _ = s.SwitchMode(ModeBoard, "dock-menu") }},
+		{Label: s.tr("打开轻浮窗 (Lite)", "Open Lite"), Click: func(*mygo.MenuItem, *mygo.Window) { _ = s.SwitchMode(ModeLite, "dock-menu") }},
+		{Label: s.tr("打开悬浮对话 (Chat)", "Open Chat"), Click: func(*mygo.MenuItem, *mygo.Window) { _ = s.SwitchMode(ModeChat, "dock-menu") }},
 		mygo.Separator(),
 		{Label: s.tr("新建对话", "New Chat"), Click: func(*mygo.MenuItem, *mygo.Window) { s.newChat(); s.handleDockActivate(false) }},
 	})

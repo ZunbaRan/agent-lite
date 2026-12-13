@@ -541,7 +541,16 @@ func (s *Shell) resetLiteTurnFade() {
 }
 
 func (s *Shell) showLite(source string) {
+	s.EnsureLiteSafeSession()
+	s.showLitePreserveDraft(source, false)
+}
+
+func (s *Shell) showLitePreserveDraft(source string, preserveDraft bool) {
 	if s.panel == nil {
+		if preserveDraft {
+			unifiedExt(s).liteOpen = true
+			s.invalidate()
+		}
 		return
 	}
 	if s.needsSetup() {
@@ -575,6 +584,7 @@ func (s *Shell) showLite(source string) {
 		s.expandLiteBar()
 		return
 	}
+	unifiedExt(s).liteOpen = true
 	s.lite.closing = false
 	s.lite.barHidden = false
 	s.lite.barClosing = false
@@ -599,7 +609,11 @@ func (s *Shell) showLite(source string) {
 			s.resetLiteTurnFade()
 			s.resetLiteScroll()
 		}
-		s.setChatInput("")
+		if preserveDraft || s.DraftText(s.DraftSessionID()) != "" {
+			s.applySessionDraftToLive(s.DraftSessionID())
+		} else {
+			s.ClearDraft(s.DraftSessionID())
+		}
 		s.chat.hasAnswer = false
 		s.chat.sugClosed = false
 		s.lite.sel = -1
@@ -694,6 +708,7 @@ func clampLiteBounds(right, bottom, width, height int, wa rect) rect {
 }
 
 func (s *Shell) hideLite() {
+	unifiedExt(s).liteOpen = false
 	if !s.liteVisible() || s.lite.closing {
 		return
 	}
@@ -839,6 +854,7 @@ func (s *Shell) LiteView() {
 	c.Root().Style(style.Background(style.Transparent))
 
 	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
+	ui.Shortcut(ui.Cmd, ui.KeyE, func() { s.ZoomUpMode("lite-shortcut") })
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		_, _, _, typing, _, showSugs := s.liteViewState()
 		if showSugs && typing {
@@ -875,6 +891,7 @@ func (s *Shell) LiteView() {
 	})
 
 	ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
+		s.SyncDraftSignal(inSig)
 		s.drainToasts()
 	})
 
@@ -997,7 +1014,7 @@ func (s *Shell) LiteView() {
 				// 4. Reactive Live Execution Phase Pill (driven by streamBusySig, 0 full rebuilds)
 				s.liteBubblesView()
 
-				// 5. Quick local answer, background status strip, attention pill, pending images
+				// 5. Quick local answer, background status strip, attention pill, active-session pill, pending images
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
 					_ = inSig.Get()
@@ -1014,6 +1031,28 @@ func (s *Shell) LiteView() {
 					}
 					s.bgStatusStrip(true)
 					s.liteAttentionPill()
+					if barVisible && !s.lite.barClosing && !s.lite.closing {
+						if badge := s.ActiveSessionBadgeLabel(); badge != "" {
+							accent := s.consoleAccent()
+							ui.Row().Key("lite-session-pill").Style(
+								style.AlignSelf(style.End), style.Gap(6), style.Padding(3, 8, 3, 10),
+								style.Radius(999), style.Background(theme.SurfaceLowest),
+								style.BorderWidth(1), style.BorderColor(theme.Outline),
+								style.Align(style.Center), style.Shadow(theme.Elev1),
+							).Children(func() {
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary), style.NoShrink(true))
+								ui.Text(badge).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+								ui.Box().Key("lite-back-main").Style(
+									style.Padding(2, 7), style.Radius(999), style.Background(theme.SecContainer),
+									style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(s.tr("切回主聊", "Back to Main")).Children(func() {
+									ui.Text(s.tr("切回主聊", "Main")).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.SingleLine(true))
+								}).OnClick(func() {
+									s.switchSession(mainSessionID)
+								})
+							})
+						}
+					}
 					if barVisible && !s.lite.barClosing && !s.lite.closing && len(s.chat.pendingImages) > 0 {
 						s.pendingImagesStrip("lite", true)
 					}
@@ -1769,10 +1808,10 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						ui.Text("/").Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.Margin(style.AutoMargin))
 					}).OnClick(func() {
 						if strings.TrimSpace(s.chat.input) == "/" {
-							s.setChatInput("")
+							s.SetDraftText(s.DraftSessionID(), "")
 							s.chat.sugClosed = true
 						} else {
-							s.setChatInput("/")
+							s.SetDraftText(s.DraftSessionID(), "/")
 							s.chat.sugClosed = false
 							s.chat.sel = -1
 						}
@@ -1810,11 +1849,11 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						}
 					}).OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyTab && k.Mods == 0 {
-							s.chat.input = k.Text()
+							s.SetDraftText(s.DraftSessionID(), k.Text())
 							_, ghost := s.suggestions()
 							if ghost != "" && !s.chat.running && !s.needsSetup() {
 								next := k.Text() + ghost
-								s.setChatInput(next)
+								s.SetDraftText(s.DraftSessionID(), next)
 								k.SetText(next)
 								s.chat.sel = -1
 								s.clearSmartSuggestions(false)
@@ -1843,14 +1882,14 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						}
 						return false
 					}).OnSubmit(func() {
-						s.chat.input = inSig.Peek()
+						s.SetDraftText(s.DraftSessionID(), inSig.Peek())
 						if s.chat.running && strings.TrimSpace(s.chat.input) == "" && len(s.chat.pendingImages) == 0 {
 							return
 						}
 						s.updateAnswer()
-						s.enterPressed()
+						s.liteSubmitEnter()
 					}).OnChange(func() {
-						s.chat.input = inSig.Peek()
+						s.SetDraftText(s.DraftSessionID(), inSig.Peek())
 						s.updateAnswer()
 						s.chat.sel, s.chat.sugClosed = -1, false
 						s.onDraftChanged()
@@ -2003,7 +2042,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 					draft := inSig.Peek()
 					disabled := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
 					if !disabled {
-						s.enterPressed()
+						s.liteSubmitEnter()
 					}
 				})
 			})
@@ -2014,21 +2053,35 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 	})
 }
 
+func (s *Shell) liteSubmitEnter() {
+	list, _ := s.suggestions()
+	if !s.chat.sugClosed && !s.chat.running && s.chat.sel >= 0 && s.chat.sel < len(list) {
+		s.EnsureLiteSafeSession()
+		s.pickSuggestion(list[s.chat.sel])
+		return
+	}
+	s.liteSubmit(false)
+}
+
 func (s *Shell) liteSubmit(force bool) {
 	if strings.TrimSpace(s.chat.input) == "" && len(s.chat.pendingImages) == 0 {
 		return
 	}
+	// Guard against silently firing a casual Lite prompt into a code Workbench.
+	raw := s.chat.input
+	imgs := s.chat.pendingImages
+	if switched, _ := s.EnsureLiteSafeSession(); switched {
+		s.SetDraftText(mainSessionID, raw)
+		if len(imgs) > 0 {
+			s.chat.pendingImages = imgs
+		}
+	}
 	s.submit(force)
 }
 
-// liteToPanel switches to the panel, which has the whole conversation.
+// liteToPanel switches to L2 Chat (Panel) via the unified mode bus,
+// preserving draft text, attachments, and running stream continuity.
 func (s *Shell) liteToPanel() {
-	if s.lite.win != nil {
-		s.lite.win.Hide()
-	}
-	s.lite.closing = false
-	s.lite.barHidden = false
-	s.lite.barClosing = false
 	s.usage.log("lite_expand", nil)
-	s.showPanel("lite")
+	_ = s.SwitchMode(ModeChat, "lite")
 }

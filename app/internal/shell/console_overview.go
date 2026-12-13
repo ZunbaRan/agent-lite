@@ -243,17 +243,22 @@ func (s *Shell) consoleOverviewView() {
 	}
 
 	ui.ScrollView().Key("c-ov-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ovPad := style.Padding(20, 24, 28, 24)
+		if s.currentSurfaceHost() == HostFloatingCard {
+			ovPad = style.Padding(6, 4, 16, 4)
+		}
 		ui.Column().Key("c-ov-wrap").Style(
 			style.MaxWidth(1120), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-			style.Padding(20, 24, 28, 24), style.Gap(14), style.Position(style.Relative),
+			ovPad, style.Gap(14), style.Position(style.Relative),
 		).Children(func() {
-			// Header row: Warm Assistant Greeting + Date
-			ui.Row().Key("c-ov-head").Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+			// Header row: Warm Assistant Greeting + Date + Tear-Out button
+			ui.Row().Key("c-ov-head").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 				ui.Text(summaryLine).Style(
 					style.Font(theme.Display), style.FontSize(20), style.FontWeight(600),
 					style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true),
 				)
 				ui.Text(dateStr).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+				s.renderTearOutBtn("overview", "ov-tearout")
 			})
 
 			// Outside-click scrim for overview model popover (below c-ov-ask-wrap ZIndex 35)

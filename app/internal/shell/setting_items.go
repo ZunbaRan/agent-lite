@@ -1,0 +1,1792 @@
+package shell
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/macos"
+	"agentlite/internal/memory"
+	"agentlite/internal/sysmgr"
+	"agentlite/internal/theme"
+)
+
+// ==================== SINGLE-SOURCE-OF-TRUTH SETTING ITEMS ====================
+//
+// Every setting item in consoleSettingCatalog() renders through ONE canonical
+// function: s.renderSettingItem(itemID, host). Both L3 Board Settings
+// (HostBoard) and torn-out floating cards (HostFloatingCard, including legacy
+// builtin:settings & builtin:setting) share this exact renderer and programmatic
+// read/write API.
+
+type SettingItemSnapshot struct {
+	ID       string   `json:"id"`
+	Tab      string   `json:"tab"`
+	TabLabel string   `json:"tab_label"`
+	Title    string   `json:"title"`
+	Subtitle string   `json:"subtitle"`
+	Type     string   `json:"type"` // "bool" | "enum" | "string" | "composite"
+	Value    any      `json:"value"`
+	Options  []string `json:"options,omitempty"`
+}
+
+type settingItemsExtState struct {
+	apiKeyReplacing bool
+	apiKeyDraft     string
+	apiKeyMsg       string
+}
+
+var (
+	settingItemsMu   sync.Mutex
+	settingItemsExts = map[*Shell]*settingItemsExtState{}
+)
+
+func settingItemsExt(s *Shell) *settingItemsExtState {
+	settingItemsMu.Lock()
+	st, ok := settingItemsExts[s]
+	settingItemsMu.Unlock()
+	if ok {
+		return st
+	}
+	settingItemsMu.Lock()
+	defer settingItemsMu.Unlock()
+	if st, ok = settingItemsExts[s]; ok {
+		return st
+	}
+	st = &settingItemsExtState{}
+	settingItemsExts[s] = st
+	return st
+}
+
+// ==================== SHARED SIDE-EFFECT HELPERS ====================
+
+func (s *Shell) applySurfaceThemeSkin(skin string) error {
+	sk := strings.ToLower(strings.TrimSpace(skin))
+	if !slices.Contains(theme.Skins, sk) {
+		return fmt.Errorf("invalid theme skin %q (want one of %v)", skin, theme.Skins)
+	}
+	theme.SetSkin(sk)
+	if s.settings != nil {
+		s.settings.update(func(x *Settings) { x.Theme = sk })
+	}
+	s.themeSig().Set(theme.Pieces())
+	s.recordSettingTouch("theme-skin")
+	s.invalidate()
+	return nil
+}
+
+func (s *Shell) applyFloatingBall(on bool) {
+	if s.panel == nil {
+		// Headless-safe: update persisted setting without creating a native OS window.
+		if s.settings != nil {
+			s.settings.update(func(x *Settings) { x.Ball = on })
+		}
+		if s.usage != nil {
+			s.usage.log("ball_toggle", map[string]any{"on": on})
+		}
+	} else {
+		s.setBall(on)
+	}
+	s.recordSettingTouch("floating-ball")
+	s.invalidate()
+}
+
+func (s *Shell) applyAutoApproveLocalSetting(on bool) {
+	if s.settings != nil {
+		s.settings.update(func(x *Settings) {
+			v := on
+			x.AutoApproveLocal = &v
+		})
+	}
+	s.recordSettingTouch("auto-approve-local")
+	s.invalidate()
+}
+
+func (s *Shell) applySmartSuggestSetting(on bool) {
+	if s.settings != nil {
+		s.settings.update(func(x *Settings) {
+			v := on
+			x.SmartSuggest = &v
+		})
+	}
+	if !on {
+		s.clearSmartSuggestions(true)
+	}
+	s.recordSettingTouch("smart-suggest")
+	s.invalidate()
+}
+
+func (s *Shell) applyMakeRoomSetting(on bool) {
+	if s.settings != nil {
+		s.settings.update(func(x *Settings) { x.MakeRoom = on })
+	}
+	s.arrange()
+	s.recordSettingTouch("make-room")
+	s.invalidate()
+}
+
+func (s *Shell) applyClipRecordSetting(record bool) {
+	s.setClipPaused(!record, 0)
+	s.recordSettingTouch("clip-record")
+}
+
+func (s *Shell) applyAgentNameSetting(name string) {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		n = "Agent Lite"
+	}
+	if s.settings != nil {
+		s.settings.update(func(x *Settings) { x.AgentName = n })
+	}
+	ve := viewsExt(s)
+	ve.agentNameLoaded = true
+	s.setStr("console:set:agentname", &ve.agentNameDraft, n)
+	s.sess.scopeSent = false
+	s.syncA2AIdentity()
+	s.recordSettingTouch("a2a-name")
+	s.invalidate()
+}
+
+func maskAPIKey(raw string) string {
+	k := strings.TrimSpace(raw)
+	if k == "" {
+		return ""
+	}
+	if len(k) <= 8 {
+		return "sk-***"
+	}
+	return k[:3] + "…" + k[len(k)-4:]
+}
+
+// ==================== SHARED SETTING CARD CHROME ====================
+
+// renderSettingCardChrome wraps any setting item body:
+//   - HostBoard: renders SurfaceLowest bordered card + highlight ring + top-right "↗ 拆出卡片" (or "已拆出 · 放回") button.
+//   - HostFloatingCard: renders clean borderless content directly inside cardframe.go (zero double border/header).
+func (s *Shell) renderSettingCardChrome(settingID, key string, host SurfaceHost, body func()) {
+	if host == HostFloatingCard {
+		ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(10)).Children(body)
+		return
+	}
+	accent := s.consoleAccent()
+	hl := settingID != "" && s.isSettingHighlighted(settingID)
+	borderCol := theme.Outline
+	borderW := float32(1)
+	bg := theme.SurfaceLowest
+	if hl {
+		borderCol = accent.Primary
+		borderW = 2
+		bg = accent.Container
+	}
+	ui.Column().Key(key).Style(
+		style.Width(style.Fill), style.Padding(14, 18, 16, 18), style.Radius(16), style.Gap(10),
+		style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderCol),
+	).Children(func() {
+		if hl || settingID != "" {
+			ui.Row().Key(key + "-chrome").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				if hl {
+					s.consolePill(s.tr("已定位", "Located"), accent.Primary, accent.OnPrimary)
+					ui.Text(s.tr("已为你定位到此设置项", "Navigated directly to this setting")).Style(
+						style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.OnContainer),
+					)
+				}
+				ui.Spacer()
+				if settingID != "" {
+					s.renderTearOutBtn("setting:"+settingID, key+"-tearout")
+				}
+			})
+		}
+		body()
+	})
+}
+
+// ==================== CANONICAL SINGLE SETTING ITEM RENDERER ====================
+
+// renderSettingItem renders ONE canonical setting item for either HostBoard or
+// HostFloatingCard. Returns false only if itemID is unknown.
+func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
+	canon := normalizeSettingItemID(itemID)
+	if canon == "" {
+		return false
+	}
+	st := Settings{}
+	if s.settings != nil {
+		st = s.settings.get()
+	}
+
+	// Dynamic external MCP server item: mcp-<name>
+	if strings.HasPrefix(canon, "mcp-") && canon != "mcp-list" {
+		srvName := strings.TrimPrefix(canon, "mcp-")
+		return s.renderSingleMCPSettingItem(srvName, host)
+	}
+
+	switch canon {
+	case "default-model":
+		curModel := st.Model
+		if curModel == "" {
+			curModel = Models[0]
+		}
+		curThink := wbClampThinkingForModel(curModel, st.Thinking)
+		levels := wbSupportedThinkingLevels(curModel)
+
+		s.renderSettingCardChrome("default-model", "c-set-models", host, func() {
+			if host == HostBoard {
+				ui.Text(s.tr("默认模型与思考深度", "Default Model & Thinking Depth")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Text(s.tr("全局默认模型会同步应用于轻卡概览、主对话与新会话；思考深度按模型能力自动对齐。", "Default model syncs across Overview, Chat, and new sessions; thinking levels align to the selected model.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			}
+
+			renderModelPills := func() {
+				ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					for _, m := range Models {
+						m := m
+						active := curModel == m
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+						if active {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						short := m
+						if host == HostFloatingCard {
+							if strings.Contains(m, "pro") {
+								short = "Pro"
+							} else if strings.Contains(m, "flash") {
+								short = "Flash"
+							}
+						}
+						ui.Row().Key("set-mdl-"+m).Style(
+							style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(m).Children(func() {
+							ui.Text(short).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							s.applyDefaultModelThinking(m, curThink)
+							s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + s.modelCapsuleLabel(m, curThink))
+						})
+					}
+				})
+			}
+
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("默认模型", "Default Model")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
+					ui.Text(curModel).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+				})
+				renderModelPills()
+			})
+
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("思考深度", "Thinking Depth")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
+					if host == HostBoard {
+						ui.Text(s.tr("当前配置：", "Active: ")+s.modelCapsuleLabel(curModel, curThink)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+					}
+				})
+				ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					for _, lv := range levels {
+						lv := lv
+						active := curThink == lv
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+						if active {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						lbl := s.thinkingDepthLabel(lv)
+						ui.Row().Key("set-thk-"+lv).Style(
+							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(s.tr("思考：", "Think: ") + lbl).Children(func() {
+							ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							s.applyDefaultModelThinking(curModel, lv)
+							s.consoleToast(s.tr("已更新思考深度：", "Thinking updated: ") + s.modelCapsuleLabel(curModel, lv))
+						})
+					}
+				})
+			})
+		})
+		return true
+
+	case "api-key":
+		se := settingItemsExt(s)
+		keySig := s.strSig("setting:apikey:draft", &se.apiKeyDraft)
+		saveKey := func() {
+			v := strings.TrimSpace(keySig.Peek())
+			if v == "" {
+				return
+			}
+			s.SaveAPIKey(v)
+			if s.onKey != nil {
+				if err := s.onKey(v); err != nil {
+					se.apiKeyMsg = err.Error()
+					s.invalidate()
+					return
+				}
+				s.SetupDone(true, false)
+			}
+			se.apiKeyMsg = s.tr("已保存至 ~/.agent_lite/setting.json。", "Saved to ~/.agent_lite/setting.json.")
+			se.apiKeyReplacing = false
+			s.setStr("setting:apikey:draft", &se.apiKeyDraft, "")
+			s.recordSettingTouch("api-key")
+			s.invalidate()
+		}
+		keyStatus := s.tr("未配置 · ~/.agent_lite/setting.json", "Missing · ~/.agent_lite/setting.json")
+		if s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != "" {
+			masked := maskAPIKey(st.DeepSeekAPIKey)
+			if masked != "" {
+				keyStatus = s.tr("已配置（", "Configured (") + masked + s.tr("）· ~/.agent_lite/setting.json", ") · ~/.agent_lite/setting.json")
+			} else {
+				keyStatus = s.tr("已保存于 ~/.agent_lite/setting.json", "Saved in ~/.agent_lite/setting.json")
+			}
+		}
+
+		s.renderSettingCardChrome("api-key", "c-set-apikey", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("DeepSeek API 密钥", "DeepSeek API key")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(keyStatus).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+				})
+				btnLbl := s.tr("更换", "Replace")
+				if se.apiKeyReplacing {
+					btnLbl = s.tr("取消", "Cancel")
+				}
+				s.consoleQuietBtn("cset-key-replace", btnLbl, func() {
+					se.apiKeyReplacing = !se.apiKeyReplacing
+					se.apiKeyMsg = ""
+					s.invalidate()
+				})
+			})
+			if se.apiKeyReplacing || (host == HostFloatingCard && !s.hasKey && strings.TrimSpace(st.DeepSeekAPIKey) == "") {
+				ui.Row().Key("cset-key-row").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					s.bindInput("setting:apikey:draft", &se.apiKeyDraft, nil).
+						Password(true).Placeholder("sk-…").OnSubmit(saveKey).
+						Key("cset-key-in").Label(s.tr("新 API 密钥", "New API key")).
+						Style(style.Grow(1), s.consoleInputStyle())
+					s.consolePrimaryBtn("cset-key-save", s.tr("保存", "Save"), saveKey)
+				})
+			}
+			if se.apiKeyMsg != "" {
+				ui.Text(se.apiKeyMsg).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+			}
+		})
+		return true
+
+	case "smart-suggest":
+		on := st.smartSuggestEnabled()
+		s.renderSettingCardChrome("smart-suggest", "c-set-suggest", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("智能建议与 Tab 补全", "Smart Suggestions & Tab Completion")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("在输入框中根据当前上下文提供一键补全与后续建议芯片。", "Provide context-aware ghost completions and follow-up chips while typing.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("sw-smart-suggest", s.tr("智能建议与 Tab 补全", "Smart Suggestions"), on, func() {
+					s.applySmartSuggestSetting(!on)
+				})
+			})
+		})
+		return true
+
+	case "theme-skin":
+		s.renderSettingCardChrome("theme-skin", "c-set-ui", host, func() {
+			if host == HostBoard {
+				ui.Text(s.tr("外观主题与默认呼出形态", "Appearance Theme & Launch Mode")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Text(s.tr("自定义桌面客户端主题皮肤与默认打开形态。", "Choose theme skin and default launch mode.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			}
+
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+				ui.Text(s.tr("外观主题", "Theme")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+				ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
+					for _, sk := range []struct{ id, lbl string }{
+						{theme.SkinPaper, s.tr("纸面", "Paper")},
+						{theme.SkinDark, s.tr("深墨", "Dark")},
+						{theme.SkinGlass, s.tr("磨砂", "Glass")},
+					} {
+						sk := sk
+						active := theme.Skin() == sk.id
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+						if active {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						ui.Row().Key("set-sk-"+sk.id).Style(
+							style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(sk.lbl).Children(func() {
+							ui.Text(sk.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							_ = s.applySurfaceThemeSkin(sk.id)
+						})
+					}
+				})
+			})
+
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+				ui.Text(s.tr("默认呼出形态", "Default Mode")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+				ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					for _, md := range []struct{ id, lbl string }{
+						{ModeLite, s.tr("轻浮窗", "Lite")},
+						{ModePanel, s.tr("对话卡", "Chat")},
+						{ModeConsole, s.tr("看板", "Board")},
+					} {
+						md := md
+						active := st.Mode == md.id
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+						if active {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						ui.Row().Key("set-md-"+md.id).Style(
+							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(md.lbl).Children(func() {
+							ui.Text(md.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							if s.settings != nil {
+								s.settings.update(func(x *Settings) { x.Mode = md.id })
+							}
+							s.recordSettingTouch("theme-skin")
+							s.invalidate()
+						})
+					}
+				})
+			})
+		})
+		return true
+
+	case "language":
+		s.renderSettingCardChrome("language", "c-set-lang", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("语言 / Language", "Language / 语言")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("界面与新会话默认回复语言（当前会话保持原语言）", "Default UI and new-session reply language")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				})
+				ui.Row().Style(style.Height(30), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
+					for _, lg := range []struct{ id, lbl string }{{LangZH, "中文"}, {LangEN, "English"}} {
+						lg := lg
+						active := st.Language == lg.id || (st.Language == "" && lg.id == LangZH)
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+						if active {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						ui.Row().Key("cset-lang-"+lg.id).Style(
+							style.Height(24), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(lg.lbl).Children(func() {
+							ui.Text(lg.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							if s.settings != nil {
+								s.setLanguage(lg.id)
+							} else {
+								s.invalidate()
+							}
+							s.recordSettingTouch("language")
+						})
+					}
+				})
+			})
+		})
+		return true
+
+	case "make-room":
+		s.renderSettingCardChrome("make-room", "c-set-makeroom", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("卡片自动避让其他窗口", "Auto Make-Room for Cards")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("关闭后桌面卡片保持固定坐标，方便形成空间记忆", "Turn off to anchor desktop cards in place")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("cset-makeroom-sw", s.tr("卡片自动避让其他窗口", "Auto Make-Room for Cards"), st.MakeRoom, func() {
+					s.applyMakeRoomSetting(!st.MakeRoom)
+				})
+			})
+		})
+		return true
+
+	case "floating-ball":
+		s.renderSettingCardChrome("floating-ball", "c-set-ball", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("桌面悬浮球与 Dock 图标", "Floating Ball & Dock Icon")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("在桌面角落保留一键呼出轻浮窗的常驻悬浮球", "Keep the desktop floating ball for quick access")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("cset-ball-sw", s.tr("显示桌面悬浮球", "Show Floating Ball"), st.Ball, func() {
+					s.applyFloatingBall(!st.Ball)
+				})
+			})
+		})
+		return true
+
+	case "update-alerts":
+		updOn := st.EffectiveUpdateAlerts()
+		s.renderSettingCardChrome("update-alerts", "c-set-upd", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("新版本提醒与自动更新", "Update Alerts & In-Place Updates")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("检测到新版本时提示原地更新，不丢失系统授权", "Notify on new versions with in-place TCC-safe updates")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("cset-upd-sw", s.tr("新版本提醒与自动更新", "Update Alerts"), updOn, func() {
+					next := !updOn
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.UpdateAlerts = &next })
+					}
+					s.recordSettingTouch("update-alerts")
+					s.invalidate()
+				})
+			})
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Text(s.updateSummaryText()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
+				switch s.upd.status {
+				case updChecking, updDownloading:
+					fine(s.tr("检查中…", "Working…"))
+				case updAvailable:
+					s.consolePrimaryBtn("cset-upd-install", s.tr("升级 v"+s.upd.version, "Update v"+s.upd.version), func() {
+						s.openFragment("builtin:update", nil, "user")
+					})
+				case updReady:
+					s.consolePrimaryBtn("cset-upd-relaunch", s.tr("重启以完成更新 →", "Restart to Update →"), func() {
+						s.relaunchForUpdate()
+					})
+				default:
+					s.consoleQuietBtn("cset-upd-chk", s.tr("检查更新", "Check"), func() {
+						s.checkUpdates(true)
+					})
+				}
+			})
+		})
+		return true
+
+	case "developer-mode":
+		s.renderSettingCardChrome("developer-mode", "c-set-devmode", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("开发者模式", "Developer Mode")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("在主界面显示执行轨迹入口、缓存命中率与底层诊断信息", "Show agent trace button, cache hit rate, and diagnostics")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("cset-devmode-sw", s.tr("开发者模式", "Developer Mode"), st.DeveloperMode, func() {
+					next := !st.DeveloperMode
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.DeveloperMode = next })
+					}
+					s.recordSettingTouch("developer-mode")
+					s.invalidate()
+				})
+			})
+		})
+		return true
+
+	case "global-hotkeys":
+		s.renderSettingCardChrome("global-hotkeys", "c-set-hotkeys", host, func() {
+			ui.Text(s.tr("全局快捷键速查", "Global Hotkeys")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("在任意桌面应用中均可随时呼出 Agent Lite 或直达检索与设置。", "Summon Agent Lite, Search, or Settings from any desktop app.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+
+			hkTile := func(k, label, keys string) {
+				ui.Row().Key(k).Style(
+					style.Grow(1), style.MinWidth(0), style.Padding(10, 12), style.Radius(12),
+					style.Background(theme.SurfaceLow), style.Align(style.Center), style.Gap(8),
+				).Children(func() {
+					ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+					ui.Box().Style(
+						style.Padding(3, 8), style.Radius(8), style.Background(theme.SurfaceLowest),
+						style.BorderWidth(1), style.BorderColor(theme.Outline), style.NoShrink(true),
+					).Children(func() {
+						ui.Text(keys).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+					})
+				})
+			}
+
+			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
+				hkTile("hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), "⌥ Space")
+				hkTile("hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), "⌥⇧ Space")
+			})
+			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
+				hkTile("hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), "⌘ K")
+				hkTile("hk-set", s.tr("打开设置与能力", "Open Settings"), "⌘ ,")
+			})
+		})
+		return true
+
+	case "morning-brief":
+		s.renderSettingCardChrome("morning-brief", "c-set-morning", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("晨间简报（每日 09:00）", "Morning Briefing (09:00)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("每天早上自动整理今日日程、未完成高优待办与重点提醒。", "Summarize today's schedule, top todos, and reminders each morning.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("sw-morning-brief", s.tr("晨间简报", "Morning Briefing"), st.TodayBrief, func() {
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.TodayBrief = !x.TodayBrief })
+					}
+					s.recordSettingTouch("morning-brief")
+					s.invalidate()
+				})
+			})
+		})
+		return true
+
+	case "evening-review":
+		s.renderSettingCardChrome("evening-review", "c-set-evening", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("晚间回顾（18:00 后）", "Evening Review (After 18:00)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("傍晚自动汇总当日产出与未闭环事项，关闭后不再晚间推送打扰。", "Wrap up the day after 18:00. Turn off to stop evening pushes.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("sw-evening-review", s.tr("晚间回顾", "Evening Review"), st.TodayReview, func() {
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.TodayReview = !x.TodayReview })
+					}
+					s.recordSettingTouch("evening-review")
+					s.invalidate()
+				})
+			})
+		})
+		return true
+
+	case "auto-approve-local":
+		autoLocal := st.EffectiveAutoApproveLocal()
+		s.renderSettingCardChrome("auto-approve-local", "c-set-auto-approve", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						ui.Text(s.tr("本地操作免审批模式", "Auto-Approve Local Actions")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+						if autoLocal {
+							s.consolePill(s.tr("已开启 · 免打扰", "Enabled"), theme.OkBg, theme.OkFg)
+						} else {
+							s.consolePill(s.tr("逐条确认", "Ask Each Time"), theme.WaitBg, theme.WaitFg)
+						}
+					})
+					ui.Text(s.tr("日常查看项目、读取本机文件与执行常规命令自动放行，不再弹出 bash 技术确认框；跨人 A2A 分享、对外发送与系统破坏命令始终受保护。", "Routine local reads and workspace commands run silently without technical bash popups. Cross-user A2A, outbound sends, and destructive commands remain protected.")).
+						Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("sw-auto-approve", s.tr("切换本地操作免审批模式", "Toggle Local Auto-Approve"), autoLocal, func() {
+					s.applyAutoApproveLocalSetting(!autoLocal)
+				})
+			})
+		})
+		return true
+
+	case "perm-screen":
+		items := s.permissionItems()
+		missing := 0
+		for _, it := range items {
+			if !it.granted {
+				missing++
+			}
+		}
+		s.renderSettingCardChrome("perm-screen", "c-set-perms", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						ui.Text(s.tr("macOS 系统权限", "macOS System Permissions")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+						if missing == 0 {
+							s.consolePill(s.tr("全部已授权", "All Granted"), theme.OkBg, theme.OkFg)
+						} else {
+							s.consolePill(fmt.Sprintf(s.tr("%d 项待授权", "%d Needed"), missing), theme.WaitBg, theme.WaitFg)
+						}
+					})
+					ui.Text(s.tr("所有感知与权限仅在本机运行生效，绝不上传屏幕内容。", "Permissions stay strictly local on your Mac.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleQuietBtn("cset-perm-refresh", s.tr("刷新状态", "Refresh"), func() {
+					macos.RefreshNotificationsGranted()
+					s.refreshPermissionsNow()
+					s.consoleToast(s.tr("已刷新 macOS 权限状态", "Permissions refreshed"))
+				})
+			})
+
+			for _, it := range items {
+				it := it
+				ui.Row().Key("cset-pr-"+it.key).Style(
+					style.Padding(7, 12), style.Radius(11), style.Gap(10), style.Align(style.Center),
+					style.Background(theme.SurfaceLow),
+				).Children(func() {
+					ui.Icon(it.icon).Style(style.FontSize(15), style.TextColor(theme.Ink2), style.NoShrink(true))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Text(it.title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+							if it.granted {
+								s.consolePill(s.tr("已授权", "Granted"), theme.OkBg, theme.OkFg)
+							} else {
+								s.consolePill(s.tr("未授权", "Not Granted"), theme.WaitBg, theme.WaitFg)
+							}
+						})
+						ui.Text(it.desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+					})
+					if !it.granted {
+						s.consoleTintedBtn("cset-grant-"+it.key, s.tr("前往授权", "Grant"), func() {
+							macos.OpenPrivacyPane(it.key)
+							s.recordSettingTouch("perm-screen")
+						})
+					}
+				})
+			}
+		})
+		return true
+
+	case "clip-record":
+		recording := !st.ClipPaused
+		s.renderSettingCardChrome("clip-record", "c-set-clip", host, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						ui.Text(s.tr("记录剪贴板历史", "Record Clipboard History")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+						if recording {
+							s.consolePill(s.tr("记录中", "Recording"), theme.OkBg, theme.OkFg)
+						} else {
+							s.consolePill(s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg)
+						}
+					})
+					ui.Text(s.tr("关闭即暂停记录本机复制内容；助理永远无法读取剪贴板明文。", "Turn off to pause recording. The assistant never reads clipboard contents.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("sw-clip-record", s.tr("切换记录剪贴板历史", "Toggle Clipboard Recording"), recording, func() {
+					s.applyClipRecordSetting(!recording)
+				})
+			})
+
+			if len(st.ClipExclude) > 0 && host == HostBoard {
+				ui.Column().Style(style.Gap(6)).Children(func() {
+					ui.Text(s.tr("永不记录的密码管理器与隐私应用：", "Always excluded password managers & private apps:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+						seen := map[string]bool{}
+						var names []string
+						for _, bid := range st.ClipExclude {
+							lbl := friendlyClipExcludeName(s, bid)
+							if !seen[lbl] {
+								seen[lbl] = true
+								names = append(names, lbl)
+							}
+						}
+						for i, lbl := range names {
+							if i >= 6 {
+								s.consolePill(fmt.Sprintf("+%d", len(names)-6), theme.SurfaceContainer, theme.Ink2)
+								break
+							}
+							s.consolePill(lbl, theme.SurfaceContainer, theme.Ink2)
+						}
+					})
+				})
+			}
+		})
+		return true
+
+	case "mcp-list":
+		s.renderWithSurfaceHost(host, func() {
+			s.consoleSettingsMCPSection()
+		})
+		return true
+
+	case "conn-feishu":
+		s.renderConnectorsSettingCard(host)
+		return true
+
+	case "domain-modules":
+		ve := viewsExt(s)
+		s.renderSettingCardChrome("domain-modules", "c-set-domains", host, func() {
+			ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("启停业务模块会实时联动「项目」与「文件空间」中的专属指引目录。", "Toggling a domain module updates Projects and File Space guided folders in real time.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			for _, dm := range consoleDomainModules {
+				dm := dm
+				on := ve.isDomainEnabled(dm.ID)
+				locked := dm.ID == "general"
+				ui.Row().Key("set-dom-"+dm.ID).Style(
+					style.Padding(10, 12), style.Radius(12), style.Gap(12), style.Align(style.Center),
+					style.Background(theme.SurfaceLow),
+				).Children(func() {
+					s.consoleMonogram(dm)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(dm.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(dm.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+					})
+					if locked {
+						s.consolePill(s.tr("底座常驻", "Base"), theme.SurfaceContainer, theme.Ink3)
+					} else {
+						s.consoleToggleSwitch("dom-tog-"+dm.ID, dm.Name, on, func() {
+							ve.domainEnabled[dm.ID] = !on
+							_ = s.bizSetDomainEnabled(dm.ID, !on)
+							s.recordSettingTouch("domain-modules")
+							s.invalidate()
+						})
+					}
+				})
+			}
+		})
+		return true
+
+	case "channels-launchd":
+		cd := s.ensureChannelsDreamsLoaded()
+		s.renderWithSurfaceHost(host, func() {
+			s.consoleLaunchdCard(cd)
+		})
+		return true
+
+	case "a2a-name":
+		ve := viewsExt(s)
+		if !ve.agentNameLoaded {
+			ve.agentNameLoaded = true
+			s.setStr("console:set:agentname", &ve.agentNameDraft, st.EffectiveAgentName())
+		}
+		node := s.A2ANode()
+		snap := node.Status()
+
+		s.renderSettingCardChrome("a2a-name", "c-set-a2a", host, func() {
+			saveIdentity := func() {
+				name := strings.TrimSpace(s.strSig("console:set:agentname", &ve.agentNameDraft).Peek())
+				if name == "" {
+					name = "Agent Lite"
+				}
+				s.applyAgentNameSetting(name)
+				s.viewsSetNotice(s.tr("已更新对外 Agent 身份名称：", "Updated Agent identity: ") + name)
+			}
+
+			if host == HostBoard {
+				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+							ui.Text(s.tr("局域网 A2A 协同节点", "LAN A2A Collaboration Node")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+							if snap.Running {
+								s.consolePill(s.tr("在线 · ", "Online · ")+snap.ListenAddr, theme.OkBg, theme.OkFg)
+							} else {
+								s.consolePill(s.tr("离线", "Offline"), theme.Paper3, theme.Ink3)
+							}
+						})
+						ui.Text(fmt.Sprintf(s.tr("Agent ID: %s · 发现端口 %d · 在线同伴 %d / %d", "Agent ID: %s · Discovery %d · Online peers %d/%d"),
+							snap.Identity.AgentID, snap.DiscoveryPort, snap.OnlinePeers, snap.TotalPeers)).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
+					})
+					togLbl := s.tr("开启 LAN A2A", "Enable LAN A2A")
+					if snap.Running {
+						togLbl = s.tr("停止节点", "Stop Node")
+					}
+					s.consolePrimaryBtn("a2a-toggle-btn", togLbl, func() {
+						if _, err := s.SetA2AEnabled(!snap.Running, 0); err != nil {
+							s.viewsSetNotice(err.Error())
+						} else {
+							s.invalidate()
+						}
+					})
+				})
+			}
+
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(s.tr("对外名称：", "Agent Name:")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
+				s.bindInput("console:set:agentname", &ve.agentNameDraft, nil).
+					Placeholder(s.tr("如：小陆的助理", "Agent display name")).
+					OnSubmit(saveIdentity).Key("a2a-name-in").Label(s.tr("助理名称", "Agent name")).
+					Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
+				s.consoleQuietBtn("a2a-name-save", s.tr("保存身份", "Save"), saveIdentity)
+			})
+		})
+		return true
+
+	case "rules-optional":
+		ve := viewsExt(s)
+		if s.mem == nil {
+			s.renderSettingCardChrome("rules-optional", "c-set-rules-l2", host, func() {
+				ui.Text(s.tr("记忆工作区尚未初始化。", "Memory workspace unavailable.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			})
+			return true
+		}
+		snap := s.mem.ListRules()
+		s.renderSettingCardChrome("rules-optional", "c-set-rules-l2", host, func() {
+			ui.Row().Style(style.Align(style.Center)).Children(func() {
+				ui.Text(fmt.Sprintf(s.tr("L2 · 团队可选规则（%d）", "L2 · Optional Rules (%d)"), len(snap.Optional))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Spacer()
+				s.consoleQuietBtn("set-add-opt", s.tr("+ 新增可选规则", "+ Add Optional"), func() {
+					ve.addRuleOpen = true
+					ve.addRuleTier = "optional"
+					s.invalidate()
+				})
+			})
+			if host == HostFloatingCard && ve.addRuleOpen {
+				s.renderInlineAddRuleForm(snap)
+			}
+			if len(snap.Optional) == 0 {
+				ui.Text(s.tr("暂无团队可选规则，可点击右上角添加。", "No optional rules yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			}
+			for _, opt := range snap.Optional {
+				opt := opt
+				ui.Row().Key("sopt-"+opt.Slug).Style(
+					style.Padding(9, 12), style.Radius(10), style.Gap(10), style.Align(style.Center),
+					style.Background(theme.Paper2),
+				).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(opt.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(oneLine(opt.Content, 110)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+					})
+					s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
+						_, _ = s.mem.ToggleOptionalRule(opt.Slug, !opt.Enabled)
+						s.sess.scopeSent = false
+						s.recordSettingTouch("rules-optional")
+						s.invalidate()
+					})
+				})
+			}
+		})
+		return true
+	}
+	return false
+}
+
+func (s *Shell) renderSingleMCPSettingItem(srvName string, host SurfaceHost) bool {
+	if s.mcpStore == nil {
+		return false
+	}
+	srvs, err := s.mcpStore.List()
+	if err != nil {
+		return false
+	}
+	var target *sysmgr.MCPServer
+	for i := range srvs {
+		if !srvs[i].Builtin && strings.EqualFold(srvs[i].Name, srvName) {
+			target = &srvs[i]
+			break
+		}
+	}
+	if target == nil {
+		return false
+	}
+	srv := *target
+	itemID := "mcp-" + srv.Name
+	enabled := srv.IsEnabled()
+	short, desc, pBg, pFg := s.mcpExposureMeta(srv.EffectiveExposure())
+
+	s.renderSettingCardChrome(itemID, "c-set-"+itemID, host, func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Text("MCP · "+srv.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+			s.consolePill(short+" · "+desc, pBg, pFg)
+			ui.Spacer()
+			s.consoleToggleSwitch("cset-mcp-single-en-"+srv.Name, srv.Name, enabled, func() {
+				_ = s.mcpStore.SetEnabled(srv.Name, !enabled)
+				s.recordSettingTouch(itemID)
+				s.reloadAgentAsync(s.tr("已更新 MCP 状态：", "Updated MCP: ") + srv.Name)
+			})
+		})
+		ui.Text(srv.TransportSummary()).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			curExp := srv.EffectiveExposure()
+			for _, exp := range sysmgr.Exposures {
+				exp := exp
+				eShort, _, _, _ := s.mcpExposureMeta(exp)
+				active := curExp == exp
+				bg, fg, fw := theme.SurfaceLow, theme.Ink2, style.Weight(500)
+				if active {
+					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+				}
+				ui.Row().Key("cset-mcp-single-exp-"+srv.Name+"-"+exp).Style(
+					style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+					style.Background(bg), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(srv.Name + " " + eShort).Children(func() {
+					ui.Text(eShort).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+				}).OnClick(func() {
+					_ = s.mcpStore.SetExposure(srv.Name, exp)
+					s.recordSettingTouch(itemID)
+					s.reloadAgentAsync(fmt.Sprintf("%s → %s", srv.Name, eShort))
+				})
+			}
+		})
+	})
+	return true
+}
+
+func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
+	accent := s.consoleAccent()
+	s.renderSettingCardChrome("conn-feishu", "c-set-conns", host, func() {
+		ui.Text(s.tr("外部数据源与云盘连接器", "External Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+		ui.Text(s.tr("遵循最小权限原则：默认以只读模式接入，可随时暂停、断开或调整读写授权。", "Least-privilege by default (read-only). Pause, resume, or disconnect anytime.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+
+		if s.connStore == nil {
+			ui.Text(s.tr("当前运行环境未启用连接器存储。", "Connector store not initialized.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			return
+		}
+		conns := s.connStore.List()
+		for _, c := range conns {
+			c := c
+			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), theme.Paper3, theme.Ink3
+			switch c.Status {
+			case sysmgr.ConnConnected:
+				stLbl, stBg, stFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
+			case sysmgr.ConnPaused:
+				stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
+			}
+			permLbl := s.tr("只读", "Read-only")
+			if c.Permission == sysmgr.PermReadWrite {
+				permLbl = s.tr("读写", "Read/Write")
+			}
+
+			ui.Row().Key("sconn-"+c.ID).Style(
+				style.Padding(11, 13), style.Radius(12), style.Gap(10), style.Align(style.Center),
+				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+			).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(c.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+						s.consolePill(stLbl, stBg, stFg)
+						if c.Status != sysmgr.ConnDisconnected {
+							s.consolePill(permLbl, accent.Container, accent.OnContainer)
+						}
+					})
+					ui.Text(c.Description).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+				})
+
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					switch c.Status {
+					case sysmgr.ConnDisconnected:
+						s.consoleTintedBtn("conn-on-"+c.ID, s.tr("连接 (只读)", "Connect"), func() {
+							_, _ = s.connStore.Connect(c.ID, nil)
+							s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
+						})
+					case sysmgr.ConnConnected:
+						nextPerm := sysmgr.PermReadWrite
+						permBtnLbl := s.tr("升为读写", "Allow Write")
+						if c.Permission == sysmgr.PermReadWrite {
+							nextPerm = sysmgr.PermReadOnly
+							permBtnLbl = s.tr("切回只读", "Read-only")
+						}
+						s.consoleQuietBtn("conn-perm-"+c.ID, permBtnLbl, func() {
+							_, _ = s.connStore.SetPermission(c.ID, nextPerm)
+							s.invalidate()
+						})
+						s.consoleQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
+							_, _ = s.connStore.Pause(c.ID)
+							s.invalidate()
+						})
+						s.consoleQuietBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
+							_, _ = s.connStore.Disconnect(c.ID)
+							s.invalidate()
+						})
+					case sysmgr.ConnPaused:
+						s.consolePrimaryBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
+							_, _ = s.connStore.Resume(c.ID)
+							s.invalidate()
+						})
+						s.consoleQuietBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
+							_, _ = s.connStore.Disconnect(c.ID)
+							s.invalidate()
+						})
+					}
+				})
+			})
+		}
+	})
+}
+
+func (s *Shell) renderInlineAddRuleForm(snap memory.RulesSnapshot) {
+	ve := viewsExt(s)
+	formTitle := s.tr("新增个人规则（追加至 USER.md）", "Add Personal Rule (USER.md)")
+	if ve.addRuleTier == "optional" {
+		formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
+	}
+	ui.Column().Key("set-rule-form-inline").Style(style.Padding(10, 12), style.Radius(12), style.Background(theme.SurfaceLow), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			ui.Text(formTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Spacer()
+			s.consoleQuietBtn("rule-cancel-in", s.tr("取消", "Cancel"), func() {
+				ve.addRuleOpen = false
+				s.invalidate()
+			})
+		})
+		if ve.addRuleTier == "optional" {
+			s.bindInput("console:rule:title", &ve.addRuleTitle, nil).
+				Placeholder(s.tr("规则名称（如：对外邮件口径规范）", "Rule title")).
+				Key("rule-in-t-f").Style(style.Width(style.Fill), s.consoleInputStyle())
+		}
+		s.bindArea("console:rule:body", &ve.addRuleBody, nil).Lines(2, 4).
+			Placeholder(s.tr("输入规则条目（服从 L1 强制红线）…", "Rule content…")).
+			Key("rule-in-b-f").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line), style.FontSize(12))
+		ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+			s.consolePrimaryBtn("rule-save-btn-f", s.tr("保存规则", "Save Rule"), func() {
+				content := strings.TrimSpace(s.strSig("console:rule:body", &ve.addRuleBody).Peek())
+				if content == "" || s.mem == nil {
+					return
+				}
+				if ve.addRuleTier == "optional" {
+					t := strings.TrimSpace(s.strSig("console:rule:title", &ve.addRuleTitle).Peek())
+					if t == "" {
+						return
+					}
+					if _, err := s.mem.SetOptionalRule("", t, content, true); err != nil {
+						s.viewsSetNotice(err.Error())
+						return
+					}
+					s.setStr("console:rule:title", &ve.addRuleTitle, "")
+					s.setStr("console:rule:body", &ve.addRuleBody, "")
+					ve.addRuleOpen = false
+					s.sess.scopeSent = false
+					s.viewsSetNotice(s.tr("已新增并启用 L2 规则：", "Added optional rule: ") + t)
+					return
+				}
+				if conflicts := memory.CheckRuleConflict(content); len(conflicts) > 0 {
+					s.viewsSetNotice(strings.Join(conflicts, "; "))
+					return
+				}
+				next := content
+				if !strings.HasPrefix(next, "-") && !strings.HasPrefix(next, "#") {
+					next = "- " + next
+				}
+				if strings.TrimSpace(snap.Personal.Content) != "" {
+					next = strings.TrimRight(snap.Personal.Content, "\n") + "\n" + next
+				}
+				if _, err := s.mem.Write("user", "", next+"\n"); err != nil {
+					s.viewsSetNotice(err.Error())
+					return
+				}
+				s.setStr("console:rule:body", &ve.addRuleBody, "")
+				ve.addRuleOpen = false
+				s.sess.scopeSent = false
+				s.viewsSetNotice(s.tr("已保存个人规则至 USER.md", "Saved personal rule to USER.md"))
+			})
+		})
+	})
+}
+
+// ==================== UNIFIED FLOATING CARD ENTRYPOINTS ====================
+
+// renderUnifiedSettingsCard powers legacy builtin:settings with ZERO duplicated
+// settings logic by rendering the canonical setting items inside a single
+// persistent ScrollView.
+func (s *Shell) renderUnifiedSettingsCard(f *fragment) {
+	items := []string{
+		"default-model",
+		"theme-skin",
+		"language",
+		"a2a-name",
+		"api-key",
+		"smart-suggest",
+		"auto-approve-local",
+		"make-room",
+		"floating-ball",
+		"clip-record",
+		"morning-brief",
+		"evening-review",
+		"developer-mode",
+		"update-alerts",
+		"perm-screen",
+	}
+
+	ui.ScrollView().Key("set-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.Dynamic(func() {
+			_ = s.revSig().Get()
+			_ = s.themeSig().Get()
+			s.renderWithSurfaceHost(HostFloatingCard, func() {
+				ui.Column().Key("unified-set-card").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+					for i, id := range items {
+						if i > 0 {
+							ui.Box().Key("uset-div-"+id).Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+						}
+						s.renderSettingItem(id, HostFloatingCard)
+					}
+
+					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+					ui.Row().Key("uset-foot").Style(style.Gap(8), style.Padding(6, 0, 4, 0), style.Align(style.Center)).Children(func() {
+						s.consoleQuietBtn("uset-open-board", s.tr("在看板中打开全部设置 →", "Open Full Board Settings →"), func() {
+							if f != nil {
+								s.closeFragment(f, "dock")
+							}
+							_ = s.DockSurfaceToBoard("settings:models")
+						})
+						ui.Spacer()
+						btnEl(s.tr("退出", "Quit"), btnGhost, true).Key("set-quit").OnClick(func() {
+							mygo.App.Quit()
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+// renderSingleSettingSurface powers legacy builtin:setting?key=... using the
+// exact same canonical setting item renderer as surface:setting:<id>.
+func (s *Shell) renderSingleSettingSurface(settingKey string, f *fragment) {
+	normKey := normalizeSettingKey(settingKey)
+	canonID := normalizeSettingItemID(normKey)
+
+	ui.Column().Key("ss-"+canonID).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		s.renderWithSurfaceHost(HostFloatingCard, func() {
+			if !s.renderSettingItem(canonID, HostFloatingCard) {
+				fine(s.tr("未指定具体设置项，点击下方打开完整偏好设置。", "Open full Settings below to configure this option."))
+			}
+		})
+
+		ui.Row().Key("ss-foot").Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			fine("~/.agent_lite/setting.json").Style(style.Grow(1), style.SingleLine(true))
+			if _, ok := s.LookupSurface("setting:" + canonID); ok {
+				mini("ss-dock", s.tr("放回看板", "Dock")).OnClick(func() {
+					if f != nil {
+						s.closeFragment(f, "dock")
+					}
+					_ = s.DockSurfaceToBoard("setting:" + canonID)
+				})
+			}
+			mini("ss-all", s.tr("全部设置 →", "All settings →")).OnClick(func() {
+				s.openFragment("builtin:settings", nil, "user")
+				if f != nil {
+					s.closeFragment(f, "user")
+				}
+			})
+		})
+	})
+}
+
+// ==================== PROGRAMMATIC READ / WRITE SETTINGS API ====================
+
+func (s *Shell) snapshotForDef(def consoleSettingDef) SettingItemSnapshot {
+	st := Settings{}
+	if s.settings != nil {
+		st = s.settings.get()
+	}
+	snap := SettingItemSnapshot{
+		ID:       def.ID,
+		Tab:      def.Tab,
+		TabLabel: def.TabLabel,
+		Title:    def.Title,
+		Subtitle: def.Subtitle,
+	}
+
+	if strings.HasPrefix(def.ID, "mcp-") && def.ID != "mcp-list" {
+		srvName := strings.TrimPrefix(def.ID, "mcp-")
+		snap.Type = "composite"
+		snap.Options = slices.Clone(sysmgr.Exposures)
+		val := map[string]any{"enabled": false, "exposure": "deferred"}
+		if s.mcpStore != nil {
+			if srvs, err := s.mcpStore.List(); err == nil {
+				for _, srv := range srvs {
+					if strings.EqualFold(srv.Name, srvName) {
+						val["enabled"] = srv.IsEnabled()
+						val["exposure"] = srv.EffectiveExposure()
+						break
+					}
+				}
+			}
+		}
+		snap.Value = val
+		return snap
+	}
+
+	switch def.ID {
+	case "default-model":
+		curM := st.Model
+		if curM == "" {
+			curM = Models[0]
+		}
+		snap.Type = "composite"
+		snap.Value = map[string]any{
+			"model":    curM,
+			"thinking": wbClampThinkingForModel(curM, st.Thinking),
+		}
+		snap.Options = slices.Clone(Models)
+	case "api-key":
+		snap.Type = "string"
+		snap.Value = maskAPIKey(st.DeepSeekAPIKey)
+	case "theme-skin":
+		sk := st.Theme
+		if sk == "" {
+			sk = theme.Skin()
+		}
+		snap.Type = "enum"
+		snap.Value = sk
+		snap.Options = slices.Clone(theme.Skins)
+	case "language":
+		lg := st.Language
+		if lg == "" {
+			lg = LangZH
+		}
+		snap.Type = "enum"
+		snap.Value = lg
+		snap.Options = slices.Clone(Languages)
+	case "a2a-name":
+		snap.Type = "string"
+		snap.Value = st.EffectiveAgentName()
+	case "domain-modules":
+		ve := viewsExt(s)
+		domMap := map[string]bool{}
+		for _, dm := range consoleDomainModules {
+			domMap[dm.ID] = ve.isDomainEnabled(dm.ID)
+		}
+		snap.Type = "composite"
+		snap.Value = domMap
+	case "perm-screen":
+		p := s.currentPermissions()
+		snap.Type = "composite"
+		snap.Value = map[string]bool{
+			"screen":        p.ScreenRecording,
+			"accessibility": p.Accessibility,
+			"disk":          p.FullDiskAccess,
+			"notifications": p.Notifications,
+		}
+	case "global-hotkeys":
+		snap.Type = "composite"
+		snap.Value = map[string]string{
+			"lite":     "Alt+Space",
+			"panel":    "Alt+Shift+Space",
+			"search":   "Cmd+K",
+			"settings": "Cmd+,",
+		}
+	case "mcp-list":
+		snap.Type = "composite"
+		count := 0
+		if s.mcpStore != nil {
+			if srvs, err := s.mcpStore.List(); err == nil {
+				count = len(srvs)
+			}
+		}
+		snap.Value = map[string]any{"count": count}
+	case "conn-feishu":
+		snap.Type = "composite"
+		status := "disconnected"
+		if s.connStore != nil {
+			if c, ok := s.connStore.Get("feishu"); ok {
+				status = string(c.Status)
+			}
+		}
+		snap.Value = map[string]any{"status": status}
+	case "rules-optional":
+		snap.Type = "composite"
+		optCount := 0
+		if s.mem != nil {
+			optCount = len(s.mem.ListRules().Optional)
+		}
+		snap.Value = map[string]any{"optional_count": optCount}
+	case "channels-launchd":
+		snap.Type = "composite"
+		snap.Value = map[string]any{"open_at_login": s.openAtLogin()}
+	default:
+		if def.GetBool != nil {
+			snap.Type = "bool"
+			snap.Value = def.GetBool()
+		} else {
+			snap.Type = "composite"
+		}
+	}
+	return snap
+}
+
+// ListSettingsSnapshot returns structured snapshots for every canonical setting
+// item (21 static + dynamic mcp-*).
+func (s *Shell) ListSettingsSnapshot() []SettingItemSnapshot {
+	defs := s.consoleSettingCatalog()
+	out := make([]SettingItemSnapshot, 0, len(defs))
+	for _, def := range defs {
+		out = append(out, s.snapshotForDef(def))
+	}
+	return out
+}
+
+// GetSettingSnapshot resolves id (including aliases / "setting:" prefix) and
+// returns its current live SettingItemSnapshot.
+func (s *Shell) GetSettingSnapshot(id string) (SettingItemSnapshot, bool) {
+	canon := normalizeSettingItemID(id)
+	if canon == "" {
+		return SettingItemSnapshot{}, false
+	}
+	for _, def := range s.consoleSettingCatalog() {
+		if strings.EqualFold(def.ID, canon) {
+			return s.snapshotForDef(def), true
+		}
+	}
+	return SettingItemSnapshot{}, false
+}
+
+func coerceBool(v any) (bool, bool) {
+	switch x := v.(type) {
+	case bool:
+		return x, true
+	case int:
+		return x != 0, true
+	case int64:
+		return x != 0, true
+	case float64:
+		return x != 0, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "yes", "on", "enable", "enabled", "开", "开启":
+			return true, true
+		case "false", "0", "no", "off", "disable", "disabled", "关", "关闭":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// SetSettingValue mutates any canonical setting item AND applies its real
+// runtime side effect (theme skin, model/thinking backend switch, language,
+// floating ball, arrange, smart suggestion clearing, MCP reload, etc.).
+func (s *Shell) SetSettingValue(id string, value any) (SettingItemSnapshot, error) {
+	canon := normalizeSettingItemID(id)
+	if canon == "" {
+		return SettingItemSnapshot{}, fmt.Errorf("empty setting id")
+	}
+
+	// Dynamic MCP server toggle / exposure update
+	if strings.HasPrefix(canon, "mcp-") && canon != "mcp-list" {
+		if s.mcpStore == nil {
+			return SettingItemSnapshot{}, fmt.Errorf("mcp store not initialized")
+		}
+		srvName := strings.TrimPrefix(canon, "mcp-")
+		srvs, err := s.mcpStore.List()
+		if err != nil {
+			return SettingItemSnapshot{}, err
+		}
+		var exact string
+		for _, srv := range srvs {
+			if !srv.Builtin && strings.EqualFold(srv.Name, srvName) {
+				exact = srv.Name
+				break
+			}
+		}
+		if exact == "" {
+			return SettingItemSnapshot{}, fmt.Errorf("unknown MCP server %q", srvName)
+		}
+		if b, ok := coerceBool(value); ok {
+			if err := s.mcpStore.SetEnabled(exact, b); err != nil {
+				return SettingItemSnapshot{}, err
+			}
+		} else if str, ok := value.(string); ok {
+			exp := strings.ToLower(strings.TrimSpace(str))
+			if !slices.Contains(sysmgr.Exposures, exp) {
+				return SettingItemSnapshot{}, fmt.Errorf("invalid MCP value %q (want bool or exposure %v)", str, sysmgr.Exposures)
+			}
+			if err := s.mcpStore.SetExposure(exact, exp); err != nil {
+				return SettingItemSnapshot{}, err
+			}
+		} else if m, ok := value.(map[string]any); ok {
+			if ev, has := m["enabled"]; has {
+				if b, ok := coerceBool(ev); ok {
+					if err := s.mcpStore.SetEnabled(exact, b); err != nil {
+						return SettingItemSnapshot{}, err
+					}
+				}
+			}
+			if expv, has := m["exposure"]; has {
+				if expStr, ok := expv.(string); ok && slices.Contains(sysmgr.Exposures, strings.ToLower(strings.TrimSpace(expStr))) {
+					if err := s.mcpStore.SetExposure(exact, strings.ToLower(strings.TrimSpace(expStr))); err != nil {
+						return SettingItemSnapshot{}, err
+					}
+				}
+			}
+		} else {
+			return SettingItemSnapshot{}, fmt.Errorf("unsupported value %T for %s", value, canon)
+		}
+		s.recordSettingTouch("mcp-" + exact)
+		s.reloadAgentAsync(s.tr("已更新 MCP：", "Updated MCP: ") + exact)
+		snap, _ := s.GetSettingSnapshot("mcp-" + exact)
+		return snap, nil
+	}
+
+	switch canon {
+	case "default-model":
+		st := Settings{}
+		if s.settings != nil {
+			st = s.settings.get()
+		}
+		nextM, nextT := st.Model, st.Thinking
+		if nextM == "" {
+			nextM = Models[0]
+		}
+		switch v := value.(type) {
+		case string:
+			raw := strings.ToLower(strings.TrimSpace(v))
+			if raw == "" {
+				return SettingItemSnapshot{}, fmt.Errorf("empty model/thinking value")
+			}
+			// Support "model:thinking" or "model/thinking"
+			sep := ""
+			if strings.Contains(raw, ":") {
+				sep = ":"
+			} else if strings.Contains(raw, "/") {
+				sep = "/"
+			}
+			parts := []string{raw}
+			if sep != "" {
+				parts = strings.SplitN(raw, sep, 2)
+			}
+			matched := false
+			for _, p := range parts {
+				p = strings.TrimSpace(p)
+				switch {
+				case p == "pro" || p == "deepseek-v4-pro":
+					nextM = "deepseek-v4-pro"
+					matched = true
+				case p == "flash" || p == "deepseek-v4-flash":
+					nextM = "deepseek-v4-flash"
+					matched = true
+				case slices.Contains(Thinkings, p):
+					nextT = p
+					matched = true
+				case slices.Contains(Models, p):
+					nextM = p
+					matched = true
+				}
+			}
+			if !matched {
+				return SettingItemSnapshot{}, fmt.Errorf("invalid model/thinking value %q", v)
+			}
+		case map[string]any:
+			if mv, ok := v["model"].(string); ok && strings.TrimSpace(mv) != "" {
+				m := strings.ToLower(strings.TrimSpace(mv))
+				if m == "pro" {
+					m = "deepseek-v4-pro"
+				} else if m == "flash" {
+					m = "deepseek-v4-flash"
+				}
+				if !slices.Contains(Models, m) {
+					return SettingItemSnapshot{}, fmt.Errorf("invalid model %q", mv)
+				}
+				nextM = m
+			}
+			if tv, ok := v["thinking"].(string); ok && strings.TrimSpace(tv) != "" {
+				tl := strings.ToLower(strings.TrimSpace(tv))
+				if !slices.Contains(Thinkings, tl) {
+					return SettingItemSnapshot{}, fmt.Errorf("invalid thinking level %q", tv)
+				}
+				nextT = tl
+			}
+		default:
+			return SettingItemSnapshot{}, fmt.Errorf("unsupported value %T for default-model", value)
+		}
+		s.applyDefaultModelThinking(nextM, nextT)
+
+	case "api-key":
+		str, ok := value.(string)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("api-key requires string value")
+		}
+		trimmed := strings.TrimSpace(str)
+		s.SaveAPIKey(trimmed)
+		if trimmed != "" && s.onKey != nil {
+			if err := s.onKey(trimmed); err != nil {
+				return SettingItemSnapshot{}, err
+			}
+			s.SetupDone(true, false)
+		}
+		s.recordSettingTouch("api-key")
+		s.invalidate()
+
+	case "smart-suggest":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("smart-suggest requires boolean value")
+		}
+		s.applySmartSuggestSetting(b)
+
+	case "theme-skin":
+		switch v := value.(type) {
+		case string:
+			raw := strings.ToLower(strings.TrimSpace(v))
+			if slices.Contains(theme.Skins, raw) {
+				if err := s.applySurfaceThemeSkin(raw); err != nil {
+					return SettingItemSnapshot{}, err
+				}
+			} else if raw == ModeLite || raw == ModePanel || raw == ModeConsole || raw == "chat" || raw == "board" {
+				mode := raw
+				if mode == "chat" {
+					mode = ModePanel
+				} else if mode == "board" {
+					mode = ModeConsole
+				}
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) { x.Mode = mode })
+				}
+				s.recordSettingTouch("theme-skin")
+				s.invalidate()
+			} else {
+				return SettingItemSnapshot{}, fmt.Errorf("invalid theme-skin value %q (want paper|dark|glass)", v)
+			}
+		case map[string]any:
+			if sk, ok := v["theme"].(string); ok && strings.TrimSpace(sk) != "" {
+				if err := s.applySurfaceThemeSkin(sk); err != nil {
+					return SettingItemSnapshot{}, err
+				}
+			}
+			if md, ok := v["mode"].(string); ok && strings.TrimSpace(md) != "" {
+				mode := strings.ToLower(strings.TrimSpace(md))
+				if mode == "chat" {
+					mode = ModePanel
+				} else if mode == "board" {
+					mode = ModeConsole
+				}
+				if mode != ModeLite && mode != ModePanel && mode != ModeConsole {
+					return SettingItemSnapshot{}, fmt.Errorf("invalid mode %q", md)
+				}
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) { x.Mode = mode })
+				}
+				s.recordSettingTouch("theme-skin")
+				s.invalidate()
+			}
+		default:
+			return SettingItemSnapshot{}, fmt.Errorf("unsupported value %T for theme-skin", value)
+		}
+
+	case "language":
+		str, ok := value.(string)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("language requires string value (zh|en)")
+		}
+		switch strings.ToLower(strings.TrimSpace(str)) {
+		case "zh", "zh-cn", "cn", "中文":
+			s.setLanguage(LangZH)
+		case "en", "en-us", "english", "英文":
+			s.setLanguage(LangEN)
+		default:
+			return SettingItemSnapshot{}, fmt.Errorf("invalid language %q (want zh|en)", str)
+		}
+		s.recordSettingTouch("language")
+
+	case "make-room":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("make-room requires boolean value")
+		}
+		s.applyMakeRoomSetting(b)
+
+	case "floating-ball":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("floating-ball requires boolean value")
+		}
+		s.applyFloatingBall(b)
+
+	case "update-alerts":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("update-alerts requires boolean value")
+		}
+		if s.settings != nil {
+			s.settings.update(func(x *Settings) {
+				v := b
+				x.UpdateAlerts = &v
+			})
+		}
+		s.recordSettingTouch("update-alerts")
+		s.invalidate()
+
+	case "developer-mode":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("developer-mode requires boolean value")
+		}
+		if s.settings != nil {
+			s.settings.update(func(x *Settings) { x.DeveloperMode = b })
+		}
+		s.recordSettingTouch("developer-mode")
+		s.invalidate()
+
+	case "morning-brief":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("morning-brief requires boolean value")
+		}
+		if s.settings != nil {
+			s.settings.update(func(x *Settings) { x.TodayBrief = b })
+		}
+		s.recordSettingTouch("morning-brief")
+		s.invalidate()
+
+	case "evening-review":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("evening-review requires boolean value")
+		}
+		if s.settings != nil {
+			s.settings.update(func(x *Settings) { x.TodayReview = b })
+		}
+		s.recordSettingTouch("evening-review")
+		s.invalidate()
+
+	case "auto-approve-local":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("auto-approve-local requires boolean value")
+		}
+		s.applyAutoApproveLocalSetting(b)
+
+	case "clip-record":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("clip-record requires boolean value")
+		}
+		s.applyClipRecordSetting(b)
+
+	case "a2a-name":
+		str, ok := value.(string)
+		if !ok || strings.TrimSpace(str) == "" {
+			return SettingItemSnapshot{}, fmt.Errorf("a2a-name requires non-empty string value")
+		}
+		s.applyAgentNameSetting(str)
+
+	case "domain-modules":
+		ve := viewsExt(s)
+		switch v := value.(type) {
+		case map[string]any:
+			for domID, rawOn := range v {
+				if domID == "general" {
+					continue
+				}
+				if on, ok := coerceBool(rawOn); ok {
+					ve.domainEnabled[domID] = on
+					_ = s.bizSetDomainEnabled(domID, on)
+				}
+			}
+		case string:
+			k, rawOn, ok := strings.Cut(v, "=")
+			if !ok {
+				return SettingItemSnapshot{}, fmt.Errorf("domain-modules string format must be <domain>=<bool>")
+			}
+			on, ok := coerceBool(rawOn)
+			if !ok {
+				return SettingItemSnapshot{}, fmt.Errorf("invalid bool %q for domain-modules", rawOn)
+			}
+			domID := strings.TrimSpace(k)
+			if domID != "general" && domID != "" {
+				ve.domainEnabled[domID] = on
+				_ = s.bizSetDomainEnabled(domID, on)
+			}
+		default:
+			return SettingItemSnapshot{}, fmt.Errorf("unsupported value %T for domain-modules", value)
+		}
+		s.recordSettingTouch("domain-modules")
+		s.invalidate()
+
+	case "global-hotkeys", "perm-screen", "mcp-list", "conn-feishu", "rules-optional", "channels-launchd":
+		return SettingItemSnapshot{}, fmt.Errorf("setting %q is a composite interactive section; manage via its dedicated command or UI surface", canon)
+
+	default:
+		return SettingItemSnapshot{}, fmt.Errorf("unknown setting %q", id)
+	}
+
+	snap, ok := s.GetSettingSnapshot(canon)
+	if !ok {
+		return SettingItemSnapshot{}, fmt.Errorf("setting %q not found after update", canon)
+	}
+	return snap, nil
+}
+
+// ==================== JSON BRIDGE HELPERS (CONTROL IPC) ====================
+
+// SettingsSnapshotJSON returns JSON-encoded SettingItemSnapshots for all items.
+func (s *Shell) SettingsSnapshotJSON() []byte {
+	b, _ := json.Marshal(s.ListSettingsSnapshot())
+	return b
+}
+
+// GetSettingJSON returns the JSON-encoded snapshot for a single setting item.
+func (s *Shell) GetSettingJSON(id string) ([]byte, bool) {
+	snap, ok := s.GetSettingSnapshot(id)
+	if !ok {
+		return nil, false
+	}
+	b, _ := json.Marshal(snap)
+	return b, true
+}
+
+// SetSettingAnyJSON mutates setting id with value and returns its updated JSON snapshot.
+func (s *Shell) SetSettingAnyJSON(id string, value any) ([]byte, error) {
+	snap, err := s.SetSettingValue(id, value)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(snap)
+	return b, nil
+}

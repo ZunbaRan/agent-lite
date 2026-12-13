@@ -969,6 +969,9 @@ func (s *Shell) legalInvalidate() {
 	if s.panel != nil {
 		s.panel.Update(func() {
 			s.invalidate()
+			if s.console.win != nil && s.console.win.IsVisible() {
+				s.console.win.Update(func() {})
+			}
 		})
 		return
 	}

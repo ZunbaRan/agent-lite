@@ -619,9 +619,8 @@ func (s *Shell) OpenModulePage(modID, pageID string) error {
 	}
 	s.runOnUI(func() {
 		s.ensureConsoleState()
-		if !s.IsConsoleVisible() {
-			s.ShowConsole("module_control")
-		}
+		// Always show/raise Console when Agent explicitly summons a module page.
+		s.ShowConsole("module_control")
 		s.console.activeModuleID = mod.ID
 		s.console.activeModulePageID = targetPageID
 		s.consoleSwitchView(cViewModulePage)
@@ -643,9 +642,8 @@ func (s *Shell) OpenModuleProject(projectID string) error {
 	}
 	s.runOnUI(func() {
 		s.ensureConsoleState()
-		if !s.IsConsoleVisible() {
-			s.ShowConsole("module_control")
-		}
+		// Always show/raise Console when Agent explicitly summons a project.
+		s.ShowConsole("module_control")
 		s.console.activeProjectID = projectID
 		s.consoleSwitchView(cViewProjectDetail)
 	})

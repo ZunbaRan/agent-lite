@@ -67,6 +67,11 @@ func (s *Shell) runOnUI(fn func()) {
 	s.panel.Update(func() {
 		defer close(done)
 		fn()
+		// s.panel.Update only triggers contentChanged() on s.panel; explicitly
+		// pump s.console.win so an open (even unfocused) Console repaints immediately.
+		if s.console.win != nil && s.console.win.IsVisible() {
+			s.console.win.Update(func() {})
+		}
 	})
 	<-done
 }

@@ -770,6 +770,18 @@ func (s *Shell) consoleProjectsView() {
 							sc := ve.projectScope(p)
 							members := ve.membersFor(p)
 							glyph := dm.Glyph
+							badgeLabel := dm.Badge
+							if dm.ID == "general" && strings.TrimSpace(p.Kind) != "" {
+								for _, mc := range s.moduleRegistry().ActiveProjectCategories() {
+									if mc.ID == p.Kind {
+										if rs := []rune(strings.TrimSpace(mc.Label)); len(rs) > 0 {
+											glyph = string(rs[0])
+										}
+										badgeLabel = mc.Label
+										break
+									}
+								}
+							}
 							if sc == "isolated" {
 								glyph = "密"
 							}
@@ -787,8 +799,8 @@ func (s *Shell) consoleProjectsView() {
 										scBg, scFg = theme.Paper2, theme.Ink2
 									}
 									s.consolePill(s.scopeLabel(sc), scBg, scFg)
-									if dm.ID != "general" && dm.Badge != "" {
-										s.consolePill(dm.Badge, theme.Paper2, theme.Ink2)
+									if badgeLabel != "" && (dm.ID != "general" || badgeLabel != dm.Badge) {
+										s.consolePill(badgeLabel, theme.Paper2, theme.Ink2)
 									}
 									ui.Spacer()
 									ui.Text(fmt.Sprintf(s.tr("%d 文件", "%d files"), p.SourceCount)).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))

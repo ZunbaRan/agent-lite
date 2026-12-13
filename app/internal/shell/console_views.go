@@ -3720,6 +3720,8 @@ func (s *Shell) consoleSettingsConnectorsTab() {
 				ui.Text(tab.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 			}).OnClick(func() {
 				ia.connSubTab = tab.id
+				ia.highlightSettingID = ""
+				ia.lastBreadcrumbItem = ""
 				s.invalidate()
 			})
 		}

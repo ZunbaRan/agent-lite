@@ -1308,6 +1308,83 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 		}
 	}
 
+	// 0. If canonical Settings match, show them FIRST right above AI Q&A so searching
+	// "MCP", "晚报", "剪贴板" feels instantaneous with zero scrolling.
+	renderSection := func(cats []string, title string) {
+		var secItems []struct {
+			idx int
+			it  exploreActionItem
+		}
+		for idx, it := range items {
+			if slices.Contains(cats, it.category) {
+				secItems = append(secItems, struct {
+					idx int
+					it  exploreActionItem
+				}{idx: idx, it: it})
+			}
+		}
+		if len(secItems) == 0 {
+			return
+		}
+		ui.Column().Key("exp-sec-"+cats[0]).Style(style.Gap(6)).Children(func() {
+			ui.Text(fmt.Sprintf("%s (%d)", title, len(secItems))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+			for _, entry := range secItems {
+				it := entry.it
+				selected := entry.idx == s.explore.sel
+				sp := theme.Seed(it.seed)
+				bg := theme.SurfaceLowest
+				if selected {
+					bg = theme.SecContainer
+				}
+				ui.Row().Key("exp-it-"+it.key).Style(
+					style.Padding(9, 12), style.Radius(14), style.Gap(10), style.Align(style.Center),
+					style.Background(bg),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(it.title).Children(func() {
+					kit.CloverIcon("exp-it-ico-"+it.key, sp, it.icon, 26)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(it.title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+							statusPill(it.badge, theme.SurfaceContainer, theme.Ink2)
+						})
+						if it.sub != "" {
+							ui.Text(it.sub).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))
+						}
+					})
+					if it.category == "setting" {
+						if it.getBool != nil && it.setBool != nil {
+							cur := it.getBool()
+							s.consoleToggleSwitch("exp-sw-"+it.key, it.title, cur, func() {
+								it.setBool(!cur)
+							})
+						}
+						mini("exp-loc-"+it.key, s.tr("定位 →", "Locate →")).OnClick(it.run)
+					} else if it.appID != "" {
+						pinned := s.settings != nil && s.settings.isAppPinned(it.appID)
+						lbl := s.tr("固定", "Pin")
+						if pinned {
+							lbl = s.tr("已固定", "Pinned")
+						}
+						mini("exp-rpin-"+it.appID, lbl).OnClick(func() {
+							s.settings.togglePinnedApp(it.appID)
+							s.invalidate()
+						})
+					} else if it.filePath != "" {
+						fp := it.filePath
+						mini("exp-fread-"+it.key, s.tr("让助理读", "Ask Agent")).OnClick(func() {
+							s.runExploreInChat(fmt.Sprintf(s.tr("请帮我读取并总结这个本地文件：%s", "Please read and summarize this local file: %s"), fp))
+						})
+					}
+				}).OnClick(it.run)
+			}
+		})
+	}
+
+	if hasSettings {
+		renderSection([]string{"setting"}, s.tr("设置与能力", "Settings & Capabilities"))
+	}
+
 	// 1. Top Quiet M3E "Agent Lite 探索问答" Card (hidden when user is strictly browsing Settings tab or query only hit settings)
 	if (s.explore.tab == 0 && (!hasSettings || len(refs) > 0)) || s.explore.aiLoading || s.explore.aiAnswer != "" {
 		ui.Column().Key("exp-ai-card").Style(
@@ -1411,7 +1488,6 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 		cats  []string
 		title string
 	}{
-		{[]string{"setting"}, s.tr("设置与能力", "Settings & Capabilities")},
 		{[]string{"app", "playbook"}, s.tr("应用与玩法", "Apps & Playbooks")},
 		{[]string{"chat"}, s.tr("历史聊天记录", "Chat History")},
 		{[]string{"personal"}, s.tr("笔记 · 待办 · 日程 · 提醒", "Personal Data")},
@@ -1420,77 +1496,7 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 		{[]string{"file"}, s.tr("本机文件", "Local Mac Files")},
 	}
 
-	globalIdx := 0
 	for _, sec := range sections {
-		var secItems []struct {
-			idx int
-			it  exploreActionItem
-		}
-		for idx, it := range items {
-			if slices.Contains(sec.cats, it.category) {
-				secItems = append(secItems, struct {
-					idx int
-					it  exploreActionItem
-				}{idx: idx, it: it})
-			}
-		}
-		if len(secItems) == 0 {
-			continue
-		}
-		ui.Column().Key("exp-sec-"+sec.cats[0]).Style(style.Gap(6)).Children(func() {
-			ui.Text(fmt.Sprintf("%s (%d)", sec.title, len(secItems))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
-			for _, entry := range secItems {
-				it := entry.it
-				selected := entry.idx == s.explore.sel
-				sp := theme.Seed(it.seed)
-				bg := theme.SurfaceLowest
-				if selected {
-					bg = theme.SecContainer
-				}
-				ui.Row().Key("exp-it-"+it.key).Style(
-					style.Padding(9, 12), style.Radius(14), style.Gap(10), style.Align(style.Center),
-					style.Background(bg),
-					style.Hover(style.Background(theme.SurfaceHigh)),
-					style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(it.title).Children(func() {
-					kit.CloverIcon("exp-it-ico-"+it.key, sp, it.icon, 26)
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(it.title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-							statusPill(it.badge, theme.SurfaceContainer, theme.Ink2)
-						})
-						if it.sub != "" {
-							ui.Text(it.sub).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))
-						}
-					})
-					if it.category == "setting" {
-						if it.getBool != nil && it.setBool != nil {
-							cur := it.getBool()
-							s.consoleToggleSwitch("exp-sw-"+it.key, it.title, cur, func() {
-								it.setBool(!cur)
-							})
-						}
-						mini("exp-loc-"+it.key, s.tr("定位 →", "Locate →")).OnClick(it.run)
-					} else if it.appID != "" {
-						pinned := s.settings != nil && s.settings.isAppPinned(it.appID)
-						lbl := s.tr("固定", "Pin")
-						if pinned {
-							lbl = s.tr("已固定", "Pinned")
-						}
-						mini("exp-rpin-"+it.appID, lbl).OnClick(func() {
-							s.settings.togglePinnedApp(it.appID)
-							s.invalidate()
-						})
-					} else if it.filePath != "" {
-						fp := it.filePath
-						mini("exp-fread-"+it.key, s.tr("让助理读", "Ask Agent")).OnClick(func() {
-							s.runExploreInChat(fmt.Sprintf(s.tr("请帮我读取并总结这个本地文件：%s", "Please read and summarize this local file: %s"), fp))
-						})
-					}
-				}).OnClick(it.run)
-				globalIdx++
-			}
-		})
+		renderSection(sec.cats, sec.title)
 	}
-	_ = globalIdx
 }

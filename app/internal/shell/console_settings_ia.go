@@ -866,12 +866,21 @@ func (s *Shell) consoleSettingsPrivacyTab() {
 				ui.Column().Style(style.Gap(6)).Children(func() {
 					ui.Text(s.tr("永不记录的密码管理器与隐私应用：", "Always excluded password managers & private apps:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-						for i, bid := range st.ClipExclude {
+						seen := map[string]bool{}
+						var names []string
+						for _, bid := range st.ClipExclude {
+							lbl := friendlyClipExcludeName(s, bid)
+							if !seen[lbl] {
+								seen[lbl] = true
+								names = append(names, lbl)
+							}
+						}
+						for i, lbl := range names {
 							if i >= 6 {
-								s.consolePill(fmt.Sprintf("+%d", len(st.ClipExclude)-6), theme.SurfaceContainer, theme.Ink2)
+								s.consolePill(fmt.Sprintf("+%d", len(names)-6), theme.SurfaceContainer, theme.Ink2)
 								break
 							}
-							s.consolePill(friendlyClipExcludeName(s, bid), theme.SurfaceContainer, theme.Ink2)
+							s.consolePill(lbl, theme.SurfaceContainer, theme.Ink2)
 						}
 					})
 				})

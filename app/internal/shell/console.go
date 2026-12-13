@@ -17,7 +17,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/a2a"
@@ -1839,8 +1838,23 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					ui.Text(chatTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					s.consoleModelCapsuleBtn("chat")
 					ui.Spacer()
-					ui.Text(s.tr("支持直接交代任务，或自然语言改设置", "Ask anything or adjust settings naturally")).
-						Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+					// Stowed pending A2A approvals live cleanly in 「待办」 rather than cluttering the chat stream
+					if len(pendingA2A) > 0 {
+						a2aLbl := fmt.Sprintf(s.tr("待办 · %d 项协作待审批 ›", "Inbox · %d A2A pending ›"), len(pendingA2A))
+						ui.Row().Key("c-chat-a2a-stow").Style(
+							style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
+							style.Background(accent.Container), style.Hover(style.Background(theme.SurfaceHigh)),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(a2aLbl).Children(func() {
+							ui.Icon(lucide.Inbox()).Style(style.FontSize(12), style.TextColor(accent.OnContainer))
+							ui.Text(a2aLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.OnContainer), style.SingleLine(true))
+						}).OnClick(func() {
+							s.consoleSwitchView(cViewInbox)
+						})
+					} else {
+						ui.Text(s.tr("支持直接交代任务，或自然语言改设置", "Ask anything or adjust settings naturally")).
+							Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+					}
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 				if ia.modelPopOpen && ia.modelPopAnchor == "chat" {
@@ -1897,7 +1911,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					style.Padding(20, 28, 36, 28), style.Gap(14),
 				)
 				chatInner.Children(func() {
-					if !s.hasVisibleChatMsgs() && len(pendingA2A) == 0 {
+					if !s.hasVisibleChatMsgs() {
 						s.consoleChatEmptyHero()
 					} else {
 						// Quiet centered time divider for active thread
@@ -1920,24 +1934,9 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							}
 							s.consoleRenderMessage(m, m.id == lastAgentID)
 						}
-
-						// Pending A2A Collaboration Cards inline in IM Chat (synced to s.data.Inbox)
-						if len(pendingA2A) > 0 {
-							limit := min(2, len(pendingA2A))
-							for i := 0; i < limit; i++ {
-								s.consoleA2ACard(pendingA2A[i])
-							}
-						}
 					}
 					if s.chat.running {
-						ui.Row().Key("c-chat-busy").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2)).Children(func() {
-							theme.Mark(4.5, true, ui.Current().Now())
-							lbl := s.tr("正在思考并调用工具…", "Thinking and working…")
-							if strings.TrimSpace(s.chat.tool) != "" {
-								lbl = s.chat.tool
-							}
-							ui.Text(lbl).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-						})
+						s.consoleChatBusyRow()
 					}
 				})
 			})
@@ -2022,24 +2021,25 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					}
 
 					activeDraftSess := s.consoleDraftSessionID()
-					ui.Row().Key("c-comp-box").Style(
-						style.Padding(7, 9, 7, 12), style.Radius(28), style.Gap(8),
-						style.Background(theme.SurfaceLowest), style.BorderWidth(1),
-						style.Dynamic(func() style.Attr {
-							_ = s.themeSig().Get()
-							border := theme.Outline
-							if focusSig != nil && focusSig.Get() {
-								border = accent.Primary
-							}
-							align := style.Center
-							d := inSig.Get()
-							if strings.Contains(d, "\n") || len([]rune(d)) > 48 {
-								align = style.End
-							}
-							return style.Of(style.BorderColor(border), style.Align(align))
-						}),
-						style.Shadow(theme.Elev1),
-					).Children(func() {
+					ui.Box().Key("c-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
+						ui.Row().Key("c-comp-box").Style(
+							style.Padding(7, 9, 7, 12), style.Radius(28), style.Gap(8),
+							style.Background(theme.SurfaceLowest), style.BorderWidth(1),
+							style.Dynamic(func() style.Attr {
+								_ = s.themeSig().Get()
+								border := theme.Outline
+								if focusSig != nil && focusSig.Get() {
+									border = accent.Primary
+								}
+								align := style.Center
+								d := inSig.Get()
+								if strings.Contains(d, "\n") || len([]rune(d)) > 48 {
+									align = style.End
+								}
+								return style.Of(style.BorderColor(border), style.Align(align))
+							}),
+							style.Shadow(theme.Elev1),
+						).Children(func() {
 						// Left '+' attach / @mention button
 						iconBtn("c-comp-attach", s.tr("引用项目或工作区文件", "Attach project or workspace file"), iconPlus, iconStyle{
 							size: 30, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 15,
@@ -2131,9 +2131,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 									).Role(ui.RoleButton).Label(s.tr("停止", "Stop")).Children(func() {
 										ui.Icon(iconStop).Style(style.FontSize(11), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
 									}).OnClick(func() {
-										if b := s.backendForSession(s.sess.activeID); b != nil {
-											b.Abort()
-										}
+										s.stopActiveTurn()
 									})
 								})
 							} else {
@@ -2164,6 +2162,8 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 								})
 							}
 						})
+					})
+						s.consoleComposerSheen()
 					})
 				})
 			})
@@ -2377,7 +2377,9 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		if s.console.rightDrawerOpen {
 			maxW = 420
 		}
-		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		rowEl := ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End))
+		s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 8}, style.Transform{}, curve(curveOut, 210))
+		rowEl.Children(func() {
 			ui.Column().Style(
 				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 18, 6, 18), style.Gap(6),
 				style.Background(accent.Container),
@@ -2405,7 +2407,9 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		if s.console.rightDrawerOpen {
 			maxW = 480
 		}
-		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start)).Children(func() {
+		rowEl := ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start))
+		s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 8}, style.Transform{}, curve(curveOut, 230))
+		rowEl.Children(func() {
 			// Circular AI avatar (Primary)
 			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(accent.Primary), style.Margin(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
 				ui.Icon(iconSpark).Style(style.FontSize(13.5), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
@@ -2417,7 +2421,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(18, 18, 18, 6), style.Gap(10),
 						style.Background(theme.SurfaceLow),
 					).Children(func() {
-						markdown.View(m.text, s.imMarkdownOpts())
+						s.consoleRenderAgentBubbleBody(m)
 						if m.settingCard != nil {
 							s.consoleInlineSettingCard(m)
 						}
@@ -2513,6 +2517,30 @@ func (s *Shell) consoleConfirmCard(m *message) {
 		borderCol = accent.Primary
 		borderW = 1.5
 		borderSty = style.Dashed
+	}
+
+	// Resolved confirm cards collapse cleanly into a compact 1-line receipt pill
+	// so history never stacks giant white approval cards across the chat stream.
+	if cf.state != confirmPending {
+		statusTxt := s.tr("✓ 已允许执行", "✓ Approved")
+		statusFg := accent.Primary
+		switch cf.state {
+		case confirmNo:
+			statusTxt = s.tr("× 已暂不执行", "× Skipped")
+			statusFg = theme.Ink3
+		case confirmExpired:
+			statusTxt = s.tr("× 已超时未确认", "× Expired")
+			statusFg = theme.Ink3
+		}
+		ui.Row().Key(fmt.Sprintf("ccf-%d", m.id)).Style(
+			style.Padding(6, 12), style.Radius(999), style.Gap(8), style.Align(style.Center),
+			style.Background(theme.SurfaceLow), style.AlignSelf(style.Start),
+		).Children(func() {
+			ui.Text(statusTxt).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(statusFg), style.NoShrink(true))
+			ui.Text("·").Style(style.FontSize(11), style.TextColor(theme.Ink3))
+			ui.Text(consoleExcerpt(cf.req.Title, 48)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true))
+		})
+		return
 	}
 
 	ui.Row().Key(fmt.Sprintf("ccf-%d", m.id)).Style(

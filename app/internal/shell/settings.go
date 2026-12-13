@@ -57,8 +57,9 @@ type Settings struct {
 	BriefShown     string            `json:"brief_shown,omitempty"` // the day the brief last showed, 2006-01-02
 	DisabledSkills []string          `json:"disabled_skills,omitempty"`
 	DisabledApps   []string          `json:"disabled_apps,omitempty"`
-	SmartSuggest   *bool             `json:"smart_suggest,omitempty"`    // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
-	DeveloperMode  bool              `json:"developer_mode,omitempty"`   // show cache %, event dots, GPU/architecture diagnostics
+	SmartSuggest     *bool             `json:"smart_suggest,omitempty"`    // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
+	AutoApproveLocal *bool             `json:"auto_approve_local,omitempty"` // nil = enabled (skip local bash/read popups; still confirm A2A/outbound/catastrophic)
+	DeveloperMode    bool              `json:"developer_mode,omitempty"`   // show cache %, event dots, GPU/architecture diagnostics
 	WorkSource     string            `json:"work_source,omitempty"`      // user's daily work inbox: "feishu", "wechat", "other"
 	PermPromptSeen bool              `json:"perm_prompt_seen,omitempty"` // permission onboarding card shown
 	RecentPrompts  []string          `json:"recent_prompts,omitempty"`
@@ -219,6 +220,17 @@ func (s Settings) EffectiveDockIcon() bool {
 		return true
 	}
 	return *s.DockIcon
+}
+
+// EffectiveAutoApproveLocal reports whether routine local file reads & bash
+// commands run without technical confirmation popups (default true).
+// Outbound sharing (A2A, email/IM sends) and catastrophic system commands
+// always remain protected regardless of this setting.
+func (s Settings) EffectiveAutoApproveLocal() bool {
+	if s.AutoApproveLocal == nil {
+		return true
+	}
+	return *s.AutoApproveLocal
 }
 
 // EffectiveA2APort returns the configured LAN A2A HTTP port (default 19820).

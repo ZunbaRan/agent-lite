@@ -332,7 +332,8 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 
-	// Linked project strip, time divider, action bar, confirm card, and A2A card render.
+	// Linked project strip, time divider, action bar, confirm card, and stowed A2A header pill render
+	// (old A2A cards no longer clog the bottom of the chat stream).
 	joined := strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{
 		"✓ 已关联项目",
@@ -343,13 +344,14 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		"引用依据",
 		"审阅并确认",
 		"暂不",
-		"跨人协作 · A2A",
-		"仅给摘要",
-		"批准只读",
+		"待办 · 1 项协作待审批 ›",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("IM Chat view missing %q in %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "跨人协作 · A2A") {
+		t.Fatalf("stale pending A2A cards should be stowed in Inbox, not dumped into chat stream")
 	}
 
 	// 1. Copy action copies message text & renders toast overlay.
@@ -447,18 +449,16 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		t.Fatalf("expected confirmYes and closed review modal, state=%v id=%d", cf.state, e.s.console.reviewConfirmID)
 	}
 
-	// 5. A2A Collaboration Card action ("仅给摘要") syncs cleanly to s.data.Inbox.
-	if err := ct.Click("仅给摘要"); err != nil {
-		t.Fatalf("click A2A summary-only action: %v", err)
+	// 5. Clicking stowed A2A header pill navigates cleanly to Inbox (待办) where pending A2A items live.
+	if err := ct.Click("待办 · 1 项协作待审批 ›"); err != nil {
+		t.Fatalf("click stowed A2A header pill: %v", err)
 	}
 	settle(ct)
-	if pending := e.data.Inbox.List(apps.InboxA2A, apps.InboxPending); len(pending) != 0 {
-		t.Fatalf("expected 0 pending A2A inbox items after summary-only, got %d", len(pending))
+	if e.s.console.view != cViewInbox {
+		t.Fatalf("expected stowed A2A pill to open Inbox, got %q", e.s.console.view)
 	}
-	doneItems := e.data.Inbox.List(apps.InboxA2A, apps.InboxDone)
-	if len(doneItems) != 1 || !strings.Contains(doneItems[0].Resolution, "仅给摘要") {
-		t.Fatalf("expected resolved A2A item in Inbox, got %+v", doneItems)
-	}
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
 
 	// 6. Clicking "引用依据" opens Right Drawer to cites tab; verify all 3 drawer tabs.
 	citesN := len(e.s.consoleCollectCitations())
@@ -562,13 +562,12 @@ func TestConsoleConfirmSkipA2AReadOnlyAndXraySlotTag(t *testing.T) {
 		t.Fatalf("expected confirmNo, got %v", cf.state)
 	}
 
-	// Click "批准只读" on A2A card -> resolves Inbox item with read-only resolution.
-	if err := ct.Click("批准只读"); err != nil {
-		t.Fatalf("click A2A read-only: %v", err)
+	// Verify pending A2A item is stowed in the Chat header pill and jumps cleanly to Inbox.
+	if err := ct.Click("待办 · 1 项协作待审批 ›"); err != nil {
+		t.Fatalf("click stowed A2A header pill: %v", err)
 	}
 	settle(ct)
-	doneItems := e.data.Inbox.List(apps.InboxA2A, apps.InboxDone)
-	if len(doneItems) != 1 || !strings.Contains(doneItems[0].Resolution, "批准只读") {
-		t.Fatalf("expected read-only resolution in Inbox, got %+v", doneItems)
+	if e.s.console.view != cViewInbox {
+		t.Fatalf("expected stowed A2A pill to navigate to Inbox, got %q", e.s.console.view)
 	}
 }

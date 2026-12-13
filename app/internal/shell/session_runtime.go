@@ -629,13 +629,20 @@ func settleCachedTurnProvisional(msgs []*message) []*message {
 	return msgs
 }
 
-// SessionSandboxPolicy returns the effective sandbox.Mode (defaulting to
-// ModeAutoSafe) and mounted/worktree root paths for sessionID.
+// SessionSandboxPolicy returns the effective sandbox.Mode and mounted/worktree
+// root paths for sessionID. When the session has no explicit PermissionMode
+// override, it honors the user's global EffectiveAutoApproveLocal setting
+// (default ON -> ModeFull for smooth local operation without technical bash
+// popups; catastrophic commands remain denied in all modes, and A2A/outbound
+// actions remain gated separately).
 func (s *Shell) SessionSandboxPolicy(sessionID string) (sandbox.Mode, []string) {
 	mode := sandbox.ModeAutoSafe
 	var roots []string
 	if s == nil {
 		return mode, nil
+	}
+	if s.settings != nil && s.settings.get().EffectiveAutoApproveLocal() {
+		mode = sandbox.ModeFull
 	}
 	wsRoot := ""
 	if s.mem != nil {

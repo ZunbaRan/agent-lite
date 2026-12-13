@@ -476,9 +476,11 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	s.chat.sel = -1
 	s.usage.log("prompt_sent", map[string]any{"origin": origin})
 	s.turnStart = time.Now()
+	streamExt(s).turnStart = s.turnStart
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
+	s.ensureStreamPacer()
 	s.invalidate()
 	activeSessID := s.sess.activeID
 	if activeSessID == "" {
@@ -649,11 +651,18 @@ func (s *Shell) applyEvent(e agent.Event) {
 		last.text += e.Text
 		toolCleared := c.tool != ""
 		c.tool = ""
-		if created || toolCleared {
+		if s.IsConsoleVisible() && !s.isWorkbenchSessionActive() {
+			s.notifyStreamTextDelta(last)
+			if created || toolCleared {
+				s.chat.lastStreamInv = time.Now()
+			} else if s.panel != nil {
+				// Pacer drives smooth ~45fps rune reveals on live macOS windows.
+				return
+			}
+		} else if created || toolCleared {
 			s.chat.lastStreamInv = time.Now()
 		} else if s.isWorkbenchSessionActive() || s.IsConsoleVisible() {
-			// Throttled real-time streaming refresh (~85ms) so Workbench shows
-			// live typing and reasoning progress instead of freezing until TurnDone.
+			// Throttled real-time streaming refresh (~85ms) for Workbench logs.
 			if !s.shouldStreamInvalidate() {
 				return
 			}
@@ -728,6 +737,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		wasBGWakeup := s.bgWakeupTurn
 		s.bgWakeupTurn = false
 		c.running, c.tool = false, ""
+		streamExt(s).turnStart = time.Time{}
 		// pi-go drains all queued follow-ups before emitting EventAgentSettled -> TurnDone.
 		c.queuedCount = 0
 		if c.status == agent.Busy {
@@ -1475,6 +1485,7 @@ func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcp
 			if cc.state == confirmPending {
 				cc.state = confirmExpired
 				cc.hook.finish(stErr, "no answer in 2 minutes")
+				s.invalidate()
 			}
 		})
 		return false

@@ -2609,9 +2609,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 								).Role(ui.RoleButton).Label(s.tr("停止", "Stop")).Children(func() {
 									ui.Icon(iconStop).Style(style.FontSize(11), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
 								}).OnClick(func() {
-									if b := s.backendForSession(s.sess.activeID); b != nil {
-										_ = b.Abort()
-									}
+									s.stopActiveTurn()
 								})
 							})
 						} else {

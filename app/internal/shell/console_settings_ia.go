@@ -424,6 +424,22 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			Synonyms: "connector feishu lark github notion linear 连接器 飞书 只读 读写 权限 外部数据源",
 		},
 		{
+			ID:       "auto-approve-local",
+			Tab:      "privacy",
+			TabLabel: s.settingsTabLabel("privacy"),
+			Title:    s.tr("本地操作免审批模式", "Auto-Approve Local Actions"),
+			Subtitle: s.tr("日常读文件与本机命令免弹窗执行；A2A、发消息与高危操作仍需确认", "Run routine local reads/commands silently; A2A, outbound & destructive ops still confirm"),
+			Synonyms: "auto approve bash sandbox popup confirm 免审批 免打扰 自动批准 弹窗 确认 权限 bash 命令",
+			GetBool:  func() bool { return s.settings == nil || s.settings.get().EffectiveAutoApproveLocal() },
+			SetBool: func(on bool) {
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) { x.AutoApproveLocal = &on })
+				}
+				s.recordSettingTouch("auto-approve-local")
+				s.invalidate()
+			},
+		},
+		{
 			ID:       "perm-screen",
 			Tab:      "privacy",
 			TabLabel: s.settingsTabLabel("privacy"),
@@ -888,7 +904,36 @@ func (s *Shell) consoleSettingsPrivacyTab() {
 		})
 	}
 
+	autoLocal := st.EffectiveAutoApproveLocal()
+	renderAutoApprove := func() {
+		s.consoleSettingHighlightCard("auto-approve-local", "c-set-auto-approve", func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Text(s.tr("本地操作免审批模式", "Auto-Approve Local Actions")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+						if autoLocal {
+							s.consolePill(s.tr("已开启 · 免打扰", "Enabled"), theme.OkBg, theme.OkFg)
+						} else {
+							s.consolePill(s.tr("逐条确认", "Ask Each Time"), theme.WaitBg, theme.WaitFg)
+						}
+					})
+					ui.Text(s.tr("日常查看项目、读取本机文件与执行常规命令自动放行，不再弹出 bash 技术确认框；跨人 A2A 分享、对外发送与系统破坏命令始终受保护。", "Routine local reads and workspace commands run silently without technical bash popups. Cross-user A2A, outbound sends, and destructive commands remain protected.")).
+						Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("sw-auto-approve", s.tr("切换本地操作免审批模式", "Toggle Local Auto-Approve"), autoLocal, func() {
+					next := !autoLocal
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.AutoApproveLocal = &next })
+					}
+					s.recordSettingTouch("auto-approve-local")
+					s.invalidate()
+				})
+			})
+		})
+	}
+
 	// Fixed permanent order (never reorders/teleports cards mid-interaction!)
+	renderAutoApprove()
 	renderPerms()
 	renderClip()
 }

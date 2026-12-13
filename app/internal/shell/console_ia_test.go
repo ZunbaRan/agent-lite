@@ -242,3 +242,75 @@ func TestConsoleChatToSettingDisambiguationAndUndo(t *testing.T) {
 
 	_ = ui.RoleButton
 }
+
+func TestAutoApproveLocalStopUnblockAndStreamingReveal(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	e.s.mem = memory.Open(t.TempDir())
+
+	// 1. Default AutoApproveLocal allows routine local bash & outside-workspace reads with ZERO popups,
+	// while catastrophic system commands are STILL denied in all modes.
+	if !e.s.settings.get().EffectiveAutoApproveLocal() {
+		t.Fatalf("expected EffectiveAutoApproveLocal enabled by default")
+	}
+	if block, reason := e.s.CheckSessionToolPolicy(mainSessionID, "bash", map[string]any{"command": "ls -la ~/Documents/data/project"}); block {
+		t.Fatalf("routine local bash should NOT prompt/block under AutoApproveLocal, got: %s", reason)
+	}
+	if block, reason := e.s.CheckSessionToolPolicy(mainSessionID, "bash", map[string]any{"command": "for d in $(ls ~/WiseProject); do echo $d; done"}); block {
+		t.Fatalf("command substitution project check should NOT prompt under AutoApproveLocal, got: %s", reason)
+	}
+	if block, _ := e.s.CheckSessionToolPolicy(mainSessionID, "bash", map[string]any{"command": "rm -rf /"}); !block {
+		t.Fatalf("catastrophic rm -rf / MUST stay blocked even under AutoApproveLocal")
+	}
+
+	// Turning AutoApproveLocal OFF restores auto-safe posture on main session.
+	off := false
+	e.s.settings.update(func(x *Settings) { x.AutoApproveLocal = &off })
+	mode, _ := e.s.SessionSandboxPolicy(mainSessionID)
+	if mode != "auto-safe" {
+		t.Fatalf("expected auto-safe when AutoApproveLocal=false, got %q", mode)
+	}
+
+	// 2. Clicking Stop while a confirmCard is pending unblocks cf.answer immediately (0ms, zero freeze)
+	// and renders streaming feathered text cleanly without hanging ui.Tester.
+	e.s.consoleSwitchView(cViewChat)
+	cfCh := make(chan bool, 1)
+	cf := &confirmCard{
+		answer: cfCh,
+		state:  confirmPending,
+	}
+	e.s.chat.running = true
+	e.s.chat.tool = "执行本机命令…"
+	e.s.chat.msgs = []*message{
+		{id: 1, role: roleUser, text: "检查所有项目进展", done: true},
+		{id: 2, role: roleAgent, text: "正在整理所有项目的最新进展与风险清单", done: false},
+		{id: 3, role: roleCard, confirm: cf, done: true},
+	}
+	e.s.chat.next = 3
+	e.s.invalidate()
+	settle(ct)
+
+	// Verify friendly status copy (no raw "执行本机命令…" jargon)
+	chatTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(chatTxt, "正在查看本地工作区") {
+		t.Fatalf("expected friendly busy label instead of raw bash jargon; got: %s", chatTxt)
+	}
+
+	// Click Stop -> immediately unblocks pending confirm & stops running state
+	if err := ct.Click("停止"); err != nil {
+		t.Fatalf("click Stop button: %v", err)
+	}
+	settle(ct)
+	select {
+	case ans := <-cfCh:
+		if ans {
+			t.Fatalf("expected Stop to reject pending confirm with false")
+		}
+	default:
+		t.Fatalf("expected Stop to unblock pending confirm immediately (0ms)")
+	}
+	if e.s.chat.running {
+		t.Fatalf("expected s.chat.running=false immediately after Stop")
+	}
+}
+

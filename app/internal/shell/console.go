@@ -47,6 +47,7 @@ const (
 )
 
 const (
+	cViewOverview      = "overview"
 	cViewChat          = "chat"
 	cViewAttention     = "attention"
 	cViewProjects      = "projects"
@@ -255,6 +256,7 @@ func (s *Shell) closeConsoleOverlays() {
 	wbE.slashPopOpen = false
 	wbE.rewindModalOpen = false
 	wbE.scriptModalOpen = false
+	iaExt(s).modelPopOpen = false
 }
 
 // isConsoleXray reports whether X-Ray architecture slot highlight mode is active.
@@ -590,7 +592,7 @@ func (s *Shell) ConsoleView() {
 		wbE := wbExt(s)
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
 			s.console.feedOpen || s.console.newWBOpen || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
-			s.console.renamingSessID != "" ||
+			s.console.renamingSessID != "" || iaExt(s).modelPopOpen ||
 			wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen || wbE.rewindModalOpen || wbE.scriptModalOpen {
 			s.closeConsoleOverlays()
 			s.invalidate()
@@ -649,6 +651,8 @@ func (s *Shell) ConsoleView() {
 							style.Overflow(style.Clip), paneMargin,
 						).Children(func() {
 							switch s.console.view {
+							case cViewOverview:
+								s.consoleOverviewView()
 							case cViewAttention:
 								s.consoleAttentionView()
 							case cViewProjects:
@@ -822,6 +826,7 @@ func (s *Shell) consoleTopBar() {
 					}
 
 					ibxCount := s.consolePendingCount()
+					navPill("overview", s.tr("概览", "Overview"), s.console.view == cViewOverview, false, func() { s.consoleSwitchView(cViewOverview) })
 					navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
 					navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
 					navPill("files", s.tr("文件", "Files"), s.console.view == cViewFiles, false, func() { s.consoleSwitchView(cViewFiles) })
@@ -992,6 +997,19 @@ func (s *Shell) consoleTopBar() {
 					ui.Icon(iconWindow).Style(style.FontSize(13), style.TextColor(theme.Ink2))
 					ui.Text(s.tr("轻浮窗", "Lite")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
 				}).OnClick(s.SwitchToLiteFromConsole)
+
+				// Visible Global Search (⌘K) pill so settings/tools/chats are always 1-click discoverable
+				ui.Row().Key("c-cmdk-btn").Style(
+					style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(5),
+					style.Align(style.Center), style.Background(theme.SurfaceContainer),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("全局搜索", "Global Search")).Tooltip(s.tr("全局检索设置、工具、文档与对话 (⌘K)", "Search settings, tools, files & chats (⌘K)")).Children(func() {
+					ui.Icon(iconSearch).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
+					ui.Text("⌘K").Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+				}).OnClick(func() {
+					s.toggleExplore()
+				})
 
 				// Quick Skin Toggle (Paper <-> Dark)
 				isDark := theme.Skin() == theme.SkinDark
@@ -1636,6 +1654,9 @@ func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	}
 	s.console.attachMenuOpen = false
 	s.setConsoleDraft("")
+	if !steer && !s.isWorkbenchSessionActive() && len(s.chat.pendingImages) == 0 && s.tryHandleConsoleSettingNL(txt) {
+		return
+	}
 	if steer {
 		s.sendSteer(txt, "console")
 		return
@@ -1803,7 +1824,34 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 
 	ui.Row().Key("c-chat-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		// Left: IM Main Chat Column (inherits white SurfaceLowest content pane)
-		ui.Column().Key("c-chat-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+		ui.Column().Key("c-chat-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest), style.Position(style.Relative)).Children(func() {
+			// Compact Chat Header Bar with clickable Model/Thinking capsule (zero jump needed)
+			ia := iaExt(s)
+			ui.Box().Key("c-chat-hdr-wrap").Style(style.Width(style.Fill), style.Position(style.Relative), style.ZIndex(25), style.NoShrink(true)).Children(func() {
+				ui.Row().Key("c-chat-hdr").Style(
+					style.Height(42), style.Padding(0, 20), style.Gap(10), style.Align(style.Center),
+					style.Background(theme.SurfaceLowest),
+				).Children(func() {
+					chatTitle := s.tr("主聊天 · 个人助理", "Main Chat · Assistant")
+					if !s.isMainSession() && activeRec != nil && strings.TrimSpace(activeRec.Title) != "" {
+						chatTitle = activeRec.Title
+					}
+					ui.Text(chatTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					s.consoleModelCapsuleBtn("chat")
+					ui.Spacer()
+					ui.Text(s.tr("支持直接交代任务，或自然语言改设置", "Ask anything or adjust settings naturally")).
+						Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+				})
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+				if ia.modelPopOpen && ia.modelPopAnchor == "chat" {
+					ui.Box().Key("c-chat-mpop-pos").Style(
+						style.Position(style.Absolute), style.Top(44), style.Left(140), style.ZIndex(50),
+					).Children(func() {
+						s.consoleModelPopover(cViewChat)
+					})
+				}
+			})
+
 			// Saved / Linked Project strip when active session has mounted projects
 			if len(mounts) > 0 {
 				ui.Row().Key("c-linked-strip").Style(
@@ -2366,10 +2414,13 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				// Auto-sized AI bubble: MD3 SurfaceLow fill only (zero border, zero shadow!)
 				ui.Row().Style(style.Gap(6), style.Align(style.End)).Children(func() {
 					ui.Column().Style(
-						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(18, 18, 18, 6),
+						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(18, 18, 18, 6), style.Gap(10),
 						style.Background(theme.SurfaceLow),
 					).Children(func() {
 						markdown.View(m.text, s.imMarkdownOpts())
+						if m.settingCard != nil {
+							s.consoleInlineSettingCard(m)
+						}
 					})
 
 					// Hover-revealed pure-icon action bar beside the bubble (transparent, zero heavy gray pills!)

@@ -1,0 +1,3516 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Lite · 智能助理控制台</title>
+<style>
+  :root {
+    /* Quiet M3E Bright · SkinPaper (Slate Vibrant) */
+    --surface: #F8F9FC;
+    --surface-lowest: #FFFFFF;
+    --surface-low: #F3F4F9;
+    --surface-container: #EDEFF5;
+    --surface-high: #E7E9F0;
+    --surface-highest: #E1E3EA;
+
+    --on-surface: #1A1C21;
+    --on-variant: #44474F;
+    --outline: #6B6E77;
+    --outline-variant: #DDE0E8;
+    --divider: #E2E4EA;
+    --pane-line: #ECEEF4;
+
+    --primary: #335CBD;
+    --on-primary: #FFFFFF;
+    --primary-container: #DAE2FF;
+    --on-primary-container: #1E3F8E;
+
+    --secondary-container: #DCE2F7;
+    --on-secondary-container: #2B3346;
+
+    /* Semantic Status Pills */
+    --ok-bg: #DDF3E4; --ok-fg: #1F6E3D;
+    --run-bg: #ECE7F8; --run-fg: #3F3166;
+    --wait-bg: #FDECC8; --wait-fg: #8C5311;
+    --err-bg: #F9E6DF; --err-fg: #6E2B19;
+
+    /* Elevations (ONLY floating layers use shadows) */
+    --elev-1: 0 2px 6px -2px rgba(26,28,33,.08);
+    --elev-2: 0 8px 24px -8px rgba(26,28,33,.16);
+    --elev-3: 0 24px 48px -16px rgba(26,28,33,.24);
+
+    /* Inverse Toast */
+    --inv-bg: #1E2129;
+    --inv-fg: #F8F9FC;
+
+    /* Typography Weights (Strictly 400 / 500 / 600) */
+    --w-regular: 400;
+    --w-medium: 500;
+    --w-strong: 600;
+  }
+
+  /* Dark skin (SkinDark tokens) */
+  [data-skin="dark"] {
+    --surface: #1B1C22;
+    --surface-lowest: #15161B;
+    --surface-low: #1F2027;
+    --surface-container: #252730;
+    --surface-high: #2E313D;
+    --surface-highest: #363946;
+    --on-surface: #ECEEF4;
+    --on-variant: #B4B8C4;
+    --outline: #8B90A0;
+    --outline-variant: #3F4350;
+    --divider: #2E313D;
+    --pane-line: #2A2D38;
+    --primary: #6D93F2;
+    --on-primary: #0F172A;
+    --primary-container: #263966;
+    --on-primary-container: #DCE5FF;
+    --secondary-container: #3A4358;
+    --on-secondary-container: #DCE2F7;
+    --ok-bg: #1B3826; --ok-fg: #8DE2A8;
+    --run-bg: #2D2645; --run-fg: #D4C6FA;
+    --wait-bg: #3D2E14; --wait-fg: #F7CB77;
+    --err-bg: #3E211A; --err-fg: #F4A592;
+    --inv-bg: #ECEEF4;
+    --inv-fg: #15161B;
+  }
+
+  /* Glass skin */
+  [data-skin="glass"] {
+    --surface: #EEF1F8;
+    --surface-lowest: rgba(255,255,255,.88);
+    --surface-low: rgba(243,244,249,.80);
+    --surface-container: rgba(232,235,245,.84);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    font-family: Inter, "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 13.5px;
+    line-height: 1.65;
+    color: var(--on-surface);
+    background: var(--surface);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  svg {
+    width: 1em; height: 1em;
+    stroke: currentColor; fill: none;
+    stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+    flex-shrink: 0;
+  }
+
+  /* ================= App Shell ================= */
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+    background: var(--surface);
+  }
+
+  /* Topbar: 52px, surface, no bottom line */
+  .topbar {
+    height: 52px;
+    flex-shrink: 0;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0 18px;
+    background: var(--surface);
+    user-select: none;
+  }
+  .top-left { display: flex; align-items: center; gap: 12px; }
+  .traffic-lights { display: flex; align-items: center; gap: 7px; }
+  .traffic-lights i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .brand {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13.5px; font-weight: var(--w-strong);
+    color: var(--on-surface); letter-spacing: -0.01em;
+  }
+  .brand-mark {
+    width: 24px; height: 24px; border-radius: 8px;
+    background: var(--primary); color: var(--on-primary);
+    display: grid; place-items: center; font-size: 13px;
+  }
+
+  /* Primary 3-item capsule navigation */
+  .nav-pills {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px; border-radius: 999px;
+  }
+  .nav-btn {
+    border: 0; background: transparent; color: var(--on-variant);
+    font-size: 13px; font-weight: var(--w-medium);
+    padding: 6px 16px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: background .16s ease, color .16s ease;
+    white-space: nowrap;
+  }
+  .nav-btn:hover { background: var(--surface-high); color: var(--on-surface); }
+  .nav-btn.active {
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    font-weight: var(--w-strong);
+  }
+
+  .nav-badge {
+    min-width: 18px; height: 18px; padding: 0 5px;
+    border-radius: 999px;
+    background: var(--primary-container); color: var(--on-primary-container);
+    font-size: 11px; font-weight: var(--w-strong);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+
+  /* Global Search Capsule (Right) */
+  .top-right { display: flex; align-items: center; justify-content: flex-end; }
+  .global-search-trigger {
+    width: 264px; height: 34px; border: 0; border-radius: 999px;
+    background: var(--surface-container); color: var(--outline);
+    padding: 0 10px 0 13px;
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px;
+    transition: background .16s ease, color .16s ease;
+  }
+  .global-search-trigger:hover { background: var(--surface-high); color: var(--on-variant); }
+  .global-search-trigger span.placeholder {
+    flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .kbd {
+    font-family: Inter, "SF Pro Text", -apple-system, sans-serif;
+    font-size: 11px; font-weight: var(--w-medium);
+    color: var(--on-variant); background: var(--surface-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: 6px; padding: 1px 6px; line-height: 1.45; white-space: nowrap;
+  }
+
+  /* ================= Main Rounded Content Pane ================= */
+  .main-pane {
+    flex: 1; min-height: 0;
+    margin: 0 10px 10px 10px;
+    background: var(--surface-lowest);
+    border-radius: 24px;
+    border: 1px solid var(--pane-line);
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .view { display: none; flex: 1; min-height: 0; width: 100%; }
+  .view.active { display: flex; }
+
+  /* ================= Shared Micro Components ================= */
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: var(--w-medium);
+    white-space: nowrap; line-height: 1.5; border: 0;
+  }
+  .pill-ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .pill-run { background: var(--run-bg); color: var(--run-fg); }
+  .pill-wait { background: var(--wait-bg); color: var(--wait-fg); }
+  .pill-err { background: var(--err-bg); color: var(--err-fg); }
+  .pill-neutral { background: var(--surface-container); color: var(--on-variant); }
+  .pill-primary { background: var(--primary-container); color: var(--on-primary-container); }
+
+  button.pill-clickable {
+    cursor: pointer;
+    transition: filter .15s ease, transform .12s ease;
+  }
+  button.pill-clickable:hover { filter: brightness(.95); }
+
+  .pill-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0;
+  }
+
+  /* MD3 Buttons */
+  .btn-filled {
+    border: 0; background: var(--primary); color: var(--on-primary);
+    border-radius: 999px; padding: 6px 14px;
+    font-size: 12.5px; font-weight: var(--w-medium);
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: opacity .15s ease;
+  }
+  .btn-filled:hover { opacity: .92; }
+
+  .btn-tonal {
+    border: 0; background: var(--secondary-container); color: var(--on-secondary-container);
+    border-radius: 999px; padding: 6px 13px;
+    font-size: 12.5px; font-weight: var(--w-medium);
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: filter .15s ease;
+  }
+  .btn-tonal:hover { filter: brightness(.96); }
+
+  .btn-outlined {
+    border: 1px solid var(--outline-variant); background: transparent; color: var(--on-variant);
+    border-radius: 999px; padding: 5px 12px;
+    font-size: 12.5px; font-weight: var(--w-medium);
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: background .15s ease, color .15s ease;
+  }
+  .btn-outlined:hover { background: var(--surface-high); color: var(--on-surface); }
+
+  .btn-portal {
+    border: 0; background: transparent; color: var(--primary);
+    border-radius: 999px; padding: 4px 10px; margin: -4px -8px;
+    font-size: 12.5px; font-weight: var(--w-medium);
+    display: inline-flex; align-items: center; gap: 4px;
+    transition: background .15s ease; white-space: nowrap;
+  }
+  .btn-portal:hover { background: var(--primary-container); color: var(--on-primary-container); }
+  .btn-portal.subtle { color: var(--on-variant); }
+  .btn-portal.subtle:hover { background: var(--surface-high); color: var(--on-surface); }
+
+  /* MD3 Switch (36 x 20) */
+  .switch {
+    position: relative; width: 36px; height: 20px;
+    border-radius: 999px; border: 1.5px solid var(--outline);
+    background: var(--surface-highest); cursor: pointer; flex-shrink: 0;
+    transition: background .18s ease, border-color .18s ease; padding: 0;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 13px; height: 13px; border-radius: 50%;
+    background: var(--outline); transition: transform .18s ease, background .18s ease;
+  }
+  .switch.on { background: var(--primary); border-color: var(--primary); }
+  .switch.on::after { transform: translateX(16px); background: var(--on-primary); }
+  .switch:disabled { opacity: .55; cursor: not-allowed; }
+
+  /* Segmented Control */
+  .seg-group {
+    display: inline-flex; align-items: center; padding: 3px;
+    border-radius: 999px; background: var(--surface-container); gap: 2px;
+  }
+  .seg-btn {
+    border: 0; background: transparent; color: var(--on-variant);
+    font-size: 12px; font-weight: var(--w-medium);
+    padding: 4px 11px; border-radius: 999px;
+    transition: background .15s ease, color .15s ease; white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--on-surface); }
+  .seg-btn.active {
+    background: var(--secondary-container); color: var(--on-secondary-container);
+    font-weight: var(--w-strong);
+  }
+
+  /* Select & Input */
+  .ui-select {
+    height: 32px; padding: 0 28px 0 11px; border-radius: 10px;
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-lowest); color: var(--on-surface);
+    font-size: 12.5px; font-weight: var(--w-medium);
+    outline: none; cursor: pointer; appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236B6E77' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 9px center;
+  }
+  .ui-select:focus { border-color: var(--primary); }
+
+  .ui-select-dot-wrap {
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  .status-dot-lg {
+    width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  }
+  .dot-ok { background: #1F6E3D; }
+  .dot-wait { background: #B97316; }
+  .dot-neutral { background: #6B6E77; }
+  .dot-err { background: #C24124; }
+
+  .ui-input {
+    height: 32px; padding: 0 11px; border-radius: 10px;
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-lowest); color: var(--on-surface);
+    font-size: 12.5px; outline: none;
+  }
+  .ui-input:focus { border-color: var(--primary); }
+
+  /* ================= VIEW 1: 轻卡概览 (Assistant Home) ================= */
+  .overview-view {
+    flex-direction: column;
+    padding: 18px 26px 20px;
+    overflow-y: auto;
+    gap: 14px;
+  }
+  .overview-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; flex-shrink: 0;
+  }
+  .overview-head h1 {
+    font-size: 18.5px; font-weight: var(--w-strong);
+    letter-spacing: -0.02em; line-height: 1.3;
+  }
+  .overview-head-right {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px; color: var(--outline);
+  }
+
+  /* Quick Task Command Bar (Hero Assistant Input) */
+  .quick-bar {
+    height: 50px; flex-shrink: 0;
+    border-radius: 28px;
+    background: var(--surface-lowest);
+    border: 1px solid var(--outline-variant);
+    box-shadow: var(--elev-1);
+    display: flex; align-items: center; gap: 10px;
+    padding: 0 8px 0 16px;
+    transition: border-color .15s ease;
+  }
+  .quick-bar:focus-within { border-color: var(--primary); }
+  .quick-bar-spark {
+    color: var(--primary); font-size: 15px; display: grid; place-items: center;
+  }
+  .quick-bar-input {
+    flex: 1; border: 0; background: transparent; outline: none;
+    font-size: 13.5px; color: var(--on-surface);
+  }
+  .quick-bar-input::placeholder { color: var(--outline); }
+
+  .model-trigger-pill {
+    border: 0;
+    background: var(--surface-low);
+    color: var(--on-variant);
+    border-radius: 999px;
+    padding: 5px 11px;
+    font-size: 12px; font-weight: var(--w-medium);
+    display: inline-flex; align-items: center; gap: 5px;
+    white-space: nowrap;
+    transition: background .15s ease, color .15s ease;
+  }
+  .model-trigger-pill:hover { background: var(--surface-high); color: var(--on-surface); }
+
+  /* Locked 12-col x 2-row Bento Grid (4 Balanced Work Cards) */
+  .bento-grid {
+    flex: 1; min-height: 520px;
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-rows: minmax(264px, 1.04fr) minmax(248px, 1fr);
+    gap: 14px;
+  }
+
+  .bento-card {
+    background: var(--surface-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: 16px;
+    padding: 16px 19px 13px;
+    display: flex; flex-direction: column;
+    min-width: 0; min-height: 0;
+    transition: border-color .2s ease, background .25s ease;
+  }
+  .bento-card.card-pulse {
+    border-color: var(--primary);
+    background: var(--primary-container);
+  }
+  .span-7 { grid-column: span 7; }
+  .span-6 { grid-column: span 6; }
+  .span-5 { grid-column: span 5; }
+
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 11px; flex-shrink: 0;
+  }
+  .card-title-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .card-icon {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: var(--primary-container); color: var(--on-primary-container);
+    display: grid; place-items: center; font-size: 14px; flex-shrink: 0;
+  }
+  .card-title { font-size: 14.5px; font-weight: var(--w-strong); color: var(--on-surface); white-space: nowrap; }
+  .card-subtitle { font-size: 12px; color: var(--outline); white-space: nowrap; }
+
+  .card-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .card-footer {
+    margin-top: 10px; padding-top: 10px;
+    border-top: 1px solid var(--divider);
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-shrink: 0;
+  }
+
+  /* Card 1: Today Focus */
+  .schedule-strip {
+    background: var(--surface-low); border-radius: 12px;
+    padding: 9px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .schedule-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .schedule-time {
+    font-size: 12.5px; font-weight: var(--w-strong);
+    color: var(--on-primary-container); background: var(--primary-container);
+    padding: 2px 9px; border-radius: 8px; white-space: nowrap;
+  }
+  .schedule-name {
+    font-size: 13px; font-weight: var(--w-medium); color: var(--on-surface);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .schedule-meta { font-size: 11.5px; color: var(--outline); white-space: nowrap; }
+
+  .todo-list { display: flex; flex-direction: column; gap: 4px; }
+  .todo-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 10px; border-radius: 10px; cursor: pointer;
+    transition: background .15s ease; user-select: none;
+  }
+  .todo-row:hover { background: var(--surface-low); }
+  .todo-check {
+    width: 17px; height: 17px; border-radius: 5px;
+    border: 1.5px solid var(--outline);
+    display: grid; place-items: center; flex-shrink: 0; color: transparent;
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .todo-row.done .todo-check { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+  .todo-text {
+    flex: 1; font-size: 13px; color: var(--on-surface);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .todo-row.done .todo-text { text-decoration: line-through; color: var(--outline); }
+  .todo-tag {
+    font-size: 11px; color: var(--outline);
+    background: var(--surface-low); padding: 1px 7px; border-radius: 6px;
+  }
+
+  /* Card 2: Recent Deliverables & Work Context */
+  .doc-row {
+    border: 0; width: 100%; text-align: left;
+    background: var(--surface-low); border-radius: 11px;
+    padding: 9px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    transition: background .15s ease;
+  }
+  .doc-row:hover { background: var(--surface-high); }
+  .doc-main { min-width: 0; flex: 1; }
+  .doc-title {
+    font-size: 13px; font-weight: var(--w-medium); color: var(--on-surface);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .doc-meta { font-size: 11.5px; color: var(--outline); margin-top: 1px; }
+  .doc-action {
+    font-size: 11.5px; font-weight: var(--w-medium); color: var(--primary);
+    white-space: nowrap; flex-shrink: 0;
+  }
+
+  /* Card 3: Collaboration & Inbox */
+  .inbox-item {
+    background: var(--surface-low); border-radius: 11px;
+    padding: 9px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .inbox-info { min-width: 0; flex: 1; }
+  .inbox-title {
+    font-size: 13px; font-weight: var(--w-medium); color: var(--on-surface);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .inbox-sub {
+    font-size: 11.5px; color: var(--outline);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .inbox-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .mini-btn {
+    border: 0; border-radius: 999px; padding: 4px 10px;
+    font-size: 11.5px; font-weight: var(--w-medium);
+    background: var(--secondary-container); color: var(--on-secondary-container);
+  }
+  .mini-btn:hover { filter: brightness(.95); }
+  .mini-btn.ghost { background: transparent; color: var(--outline); }
+  .mini-btn.ghost:hover { background: var(--surface-high); color: var(--on-surface); }
+
+  /* Card 4: Compact Connections & System Guardian (All rows clickable!) */
+  .status-list { display: flex; flex-direction: column; gap: 6px; }
+  .status-row-btn {
+    border: 0; width: 100%; text-align: left;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 11px; border-radius: 10px;
+    background: var(--surface-low); font-size: 12.5px;
+    transition: background .15s ease;
+  }
+  .status-row-btn:hover { background: var(--surface-high); }
+  .status-row-name {
+    color: var(--on-surface); font-weight: var(--w-medium);
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+  }
+  .status-row-right {
+    display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+  }
+  .row-chevron { color: var(--outline); font-size: 12px; }
+
+  /* ================= Floating Model & Depth Popover (Elev2) ================= */
+  .model-popover {
+    position: fixed;
+    width: 316px;
+    background: var(--surface-lowest);
+    border: 1px solid var(--divider);
+    border-radius: 16px;
+    box-shadow: var(--elev-2);
+    padding: 14px;
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+    z-index: 950;
+  }
+  .model-popover.open { display: flex; }
+  .pop-label {
+    font-size: 11.5px; font-weight: var(--w-strong);
+    color: var(--outline); margin-bottom: 6px;
+  }
+  .pop-model-list { display: flex; flex-direction: column; gap: 4px; }
+  .pop-model-opt {
+    border: 0; width: 100%; text-align: left;
+    background: transparent; border-radius: 10px;
+    padding: 7px 10px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12.5px; color: var(--on-surface);
+  }
+  .pop-model-opt:hover { background: var(--surface-low); }
+  .pop-model-opt.active {
+    background: var(--secondary-container); color: var(--on-secondary-container);
+    font-weight: var(--w-strong);
+  }
+  .pop-model-sub { font-size: 11px; color: var(--outline); font-weight: var(--w-regular); }
+  .pop-foot {
+    padding-top: 9px; border-top: 1px solid var(--divider);
+    display: flex; justify-content: flex-end;
+  }
+
+  /* ================= VIEW 2: 对话 (Chat View) ================= */
+  .chat-view { flex-direction: row; }
+  .chat-sidebar {
+    width: 244px; flex-shrink: 0;
+    background: var(--surface);
+    border-right: 1px solid var(--divider);
+    padding: 14px 10px;
+    display: flex; flex-direction: column; gap: 6px;
+    transition: width .2s ease, padding .2s ease;
+  }
+  .chat-sidebar.collapsed { width: 0; padding: 0; border-right: 0; overflow: hidden; }
+  .chat-side-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 8px 6px;
+  }
+  .chat-side-head span { font-size: 12px; font-weight: var(--w-strong); color: var(--outline); }
+  .icon-btn {
+    width: 28px; height: 28px; border-radius: 999px; border: 0;
+    background: transparent; color: var(--on-variant);
+    display: grid; place-items: center; font-size: 14px;
+  }
+  .icon-btn:hover { background: var(--surface-high); color: var(--on-surface); }
+
+  .session-item {
+    border: 0; width: 100%; text-align: left; background: transparent;
+    border-radius: 999px; padding: 9px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    color: var(--on-variant); font-size: 12.5px; font-weight: var(--w-medium);
+    transition: background .15s ease;
+  }
+  .session-item:hover { background: var(--surface-high); }
+  .session-item.active {
+    background: var(--secondary-container); color: var(--on-secondary-container);
+    font-weight: var(--w-strong);
+  }
+  .session-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session-time { font-size: 11px; color: var(--outline); font-weight: var(--w-regular); flex-shrink: 0; }
+
+  .chat-main {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    background: var(--surface-lowest);
+  }
+  .chat-header {
+    height: 48px; flex-shrink: 0; padding: 0 20px;
+    border-bottom: 1px solid var(--divider);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .chat-header-left { display: flex; align-items: center; gap: 10px; }
+  .chat-header-title { font-size: 14px; font-weight: var(--w-strong); }
+  .chat-header-meta { font-size: 12px; color: var(--outline); }
+
+  .chat-stream { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 12px; }
+  .chat-col {
+    width: min(740px, 100%); margin: 0 auto;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .chat-timestamp { text-align: center; font-size: 11.5px; color: var(--outline); }
+
+  /* Crisp Dual Chat Bubbles */
+  .msg-row { display: flex; align-items: flex-start; gap: 11px; }
+  .msg-row.user-row { justify-content: flex-end; }
+  .agent-avatar {
+    width: 30px; height: 30px; border-radius: 50%;
+    background: var(--primary); color: var(--on-primary);
+    display: grid; place-items: center; font-size: 14px; flex-shrink: 0; margin-top: 2px;
+  }
+  .ai-bubble {
+    max-width: 600px;
+    background: var(--surface-low); color: var(--on-surface);
+    border-radius: 18px 18px 18px 6px;
+    padding: 13px 16px; font-size: 13.5px; line-height: 1.7;
+    box-shadow: none; border: none;
+  }
+  .ai-bubble p + p, .ai-bubble p + ul, .ai-bubble ul + p, .ai-bubble p + .draft-box { margin-top: 8px; }
+  .ai-bubble ul { padding-left: 18px; }
+  .ai-bubble b { font-weight: var(--w-strong); }
+  .user-bubble {
+    max-width: 540px;
+    background: var(--primary-container); color: var(--on-primary-container);
+    border-radius: 18px 18px 6px 18px;
+    padding: 10px 16px; font-size: 13.5px; line-height: 1.65;
+    box-shadow: none; border: none;
+  }
+
+  /* Email / Document Draft Box inside AI bubble */
+  .draft-box {
+    background: var(--surface-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 13px; line-height: 1.7;
+    color: var(--on-surface);
+  }
+  .draft-box-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 8px; margin-bottom: 8px;
+    border-bottom: 1px solid var(--divider);
+    font-size: 12px; color: var(--outline);
+  }
+
+  /* Inline Mini Setting Card inside AI Bubble */
+  .mini-setting-card {
+    margin-top: 11px;
+    background: var(--surface-lowest);
+    border: 1px solid var(--outline-variant);
+    border-radius: 12px; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .mini-setting-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .mini-setting-title { font-size: 13px; font-weight: var(--w-strong); color: var(--on-surface); }
+  .mini-applied-bar {
+    background: var(--ok-bg); color: var(--ok-fg);
+    border-radius: 9px; padding: 6px 10px;
+    font-size: 12px; font-weight: var(--w-medium);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .mini-undo-btn {
+    border: 0; background: rgba(255,255,255,.72); color: var(--ok-fg);
+    border-radius: 999px; padding: 2px 9px;
+    font-size: 11.5px; font-weight: var(--w-strong);
+  }
+  .mini-undo-btn:hover { background: #fff; }
+  .mini-setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 6px 0; border-top: 1px solid var(--divider);
+  }
+  .mini-setting-row:first-of-type { border-top: 0; padding-top: 2px; }
+  .mini-setting-label { font-size: 12.5px; color: var(--on-variant); }
+  .mini-setting-label b { color: var(--on-surface); font-weight: var(--w-medium); display: block; }
+  .mini-setting-foot {
+    padding-top: 9px; border-top: 1px solid var(--divider);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; color: var(--outline);
+  }
+
+  /* Chat Footer & Composer */
+  .chat-footer { flex-shrink: 0; padding: 8px 24px 16px; background: var(--surface-lowest); }
+  .chat-chips {
+    width: min(740px, 100%); margin: 0 auto 10px;
+    display: flex; flex-wrap: wrap; gap: 7px;
+  }
+  .suggest-chip {
+    border: 1px solid var(--outline-variant); background: var(--surface-lowest);
+    color: var(--on-variant); border-radius: 10px; padding: 5px 11px;
+    font-size: 12px; font-weight: var(--w-medium);
+    transition: background .15s ease, color .15s ease;
+  }
+  .suggest-chip:hover { background: var(--surface-low); color: var(--on-surface); }
+  .composer-wrap {
+    width: min(740px, 100%); margin: 0 auto; height: 48px;
+    border-radius: 28px; background: var(--surface-lowest);
+    border: 1px solid var(--outline-variant); box-shadow: var(--elev-1);
+    display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px;
+    transition: border-color .15s ease;
+  }
+  .composer-wrap:focus-within { border-color: var(--primary); }
+  .composer-input {
+    flex: 1; border: 0; background: transparent; outline: none;
+    font-size: 13.5px; color: var(--on-surface);
+  }
+  .composer-input::placeholder { color: var(--outline); }
+  .send-btn {
+    width: 32px; height: 32px; border-radius: 50%; border: 0;
+    background: rgba(26,28,33,.08); color: rgba(26,28,33,.38);
+    display: grid; place-items: center; font-size: 14px; flex-shrink: 0;
+    transition: background .15s ease, color .15s ease;
+  }
+  .send-btn.ready { background: var(--primary); color: var(--on-primary); }
+
+  /* ================= VIEW 3: 设置与能力 (Unified 1D Settings) ================= */
+  .settings-view { flex-direction: row; }
+  .settings-nav {
+    width: 224px; flex-shrink: 0;
+    background: var(--surface); border-right: 1px solid var(--divider);
+    padding: 16px 12px 14px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .settings-nav-label {
+    font-size: 11.5px; font-weight: var(--w-strong); color: var(--outline);
+    padding: 0 10px 8px;
+  }
+  .cat-btn {
+    border: 0; width: 100%; background: transparent; color: var(--on-variant);
+    border-radius: 999px; padding: 9px 12px;
+    display: flex; align-items: center; gap: 9px;
+    font-size: 13px; font-weight: var(--w-medium); text-align: left;
+    transition: background .15s ease, color .15s ease;
+  }
+  .cat-btn:hover { background: var(--surface-high); color: var(--on-surface); }
+  .cat-btn.active {
+    background: var(--secondary-container); color: var(--on-secondary-container);
+    font-weight: var(--w-strong);
+  }
+  .cat-idx { font-size: 11px; color: var(--outline); width: 14px; text-align: center; flex-shrink: 0; }
+  .cat-btn.active .cat-idx { color: var(--on-secondary-container); }
+  .settings-nav-foot {
+    margin-top: auto; padding: 10px 10px 2px;
+    font-size: 11.5px; color: var(--outline); border-top: 1px solid var(--divider);
+  }
+
+  .settings-content {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    background: var(--surface-lowest);
+  }
+  .settings-toolbar {
+    flex-shrink: 0; padding: 13px 26px;
+    border-bottom: 1px solid var(--divider);
+    background: var(--surface-lowest);
+  }
+  .toolbar-inner {
+    max-width: 820px; width: 100%; margin: 0 auto;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  }
+  .breadcrumb {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 12.5px; color: var(--outline); flex-wrap: wrap;
+  }
+  .breadcrumb b { color: var(--on-surface); font-weight: var(--w-strong); }
+  .breadcrumb .bc-sep { color: var(--outline-variant); }
+
+  .toolbar-right {
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  }
+  /* Compact inline filter (no visual fight with top Cmd+K) */
+  .filter-box {
+    width: 236px; height: 32px; border-radius: 999px;
+    background: var(--surface-low);
+    display: flex; align-items: center; gap: 7px; padding: 0 10px 0 12px;
+    color: var(--outline);
+    transition: width .18s ease, background .15s ease;
+  }
+  .filter-box:focus-within {
+    width: 280px;
+    box-shadow: inset 0 0 0 1.5px var(--primary);
+    background: var(--surface-lowest);
+  }
+  .filter-input {
+    flex: 1; min-width: 0; border: 0; background: transparent; outline: none;
+    font-size: 12.5px; color: var(--on-surface);
+  }
+  .filter-input::placeholder { color: var(--outline); }
+  .filter-clear {
+    border: 0; background: var(--surface-highest); color: var(--on-variant);
+    width: 18px; height: 18px; border-radius: 50%; font-size: 11px;
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+
+  .settings-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 26px 40px; }
+  .settings-inner { max-width: 820px; width: 100%; margin: 0 auto; }
+
+  /* Recent / Frequent Quick Strip */
+  .recent-strip {
+    background: var(--surface-low); border-radius: 14px;
+    padding: 11px 14px; margin-bottom: 18px;
+  }
+  .recent-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 8px; font-size: 12px; color: var(--on-variant); font-weight: var(--w-strong);
+  }
+  .recent-head small { font-weight: var(--w-regular); color: var(--outline); }
+  .recent-pills { display: flex; flex-wrap: wrap; gap: 7px; }
+  .recent-chip {
+    border: 1px solid var(--outline-variant); background: var(--surface-lowest);
+    color: var(--on-surface); border-radius: 999px; padding: 4px 11px;
+    font-size: 12px; font-weight: var(--w-medium);
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .recent-chip:hover {
+    background: var(--primary-container); border-color: var(--primary);
+    color: var(--on-primary-container);
+  }
+  .recent-tag {
+    font-size: 10.5px; color: var(--on-primary-container);
+    background: var(--primary-container); padding: 1px 6px; border-radius: 999px;
+  }
+
+  /* Section & Setting Rows */
+  .sec-header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 12px;
+  }
+  .sec-header h2 { font-size: 16.5px; font-weight: var(--w-strong); color: var(--on-surface); }
+  .sec-header p { font-size: 12.5px; color: var(--outline); margin-top: 2px; }
+  .subsec-title {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 20px 0 8px; font-size: 12.5px; font-weight: var(--w-strong); color: var(--on-variant);
+  }
+  .subsec-title:first-of-type { margin-top: 6px; }
+  .subsec-hint {
+    font-size: 12px; color: var(--outline); margin-bottom: 10px; line-height: 1.5;
+  }
+
+  .setting-group {
+    border: 1px solid var(--outline-variant); border-radius: 14px;
+    background: var(--surface-lowest); overflow: hidden;
+  }
+  .setting-row {
+    padding: 14px 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    border-bottom: 1px solid var(--divider);
+    transition: background .35s ease;
+    scroll-margin-top: 96px;
+  }
+  .setting-row:last-child { border-bottom: 0; }
+  .setting-row.vertical { flex-direction: column; align-items: stretch; gap: 10px; }
+  .setting-row-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .setting-info { min-width: 0; flex: 1; }
+  .setting-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .setting-title { font-size: 13.5px; font-weight: var(--w-medium); color: var(--on-surface); }
+  .setting-desc { font-size: 12px; color: var(--outline); margin-top: 2px; line-height: 1.5; }
+  .setting-ctrl { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+  @keyframes slatePulse {
+    0%   { background-color: var(--primary-container); box-shadow: inset 0 0 0 2px var(--primary); }
+    72%  { background-color: var(--primary-container); box-shadow: inset 0 0 0 2px var(--primary); }
+    100% { background-color: transparent; box-shadow: inset 0 0 0 0px transparent; }
+  }
+  .setting-row.portal-highlight { animation: slatePulse 2.2s ease forwards; }
+  .located-badge {
+    display: none; align-items: center; gap: 4px; padding: 1px 8px;
+    border-radius: 999px; background: var(--primary); color: var(--on-primary);
+    font-size: 11px; font-weight: var(--w-medium);
+  }
+  .setting-row.portal-highlight .located-badge { display: inline-flex; }
+
+  /* Shortcut grid */
+  .shortcut-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .shortcut-box {
+    background: var(--surface-low); border-radius: 10px; padding: 9px 12px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12.5px; color: var(--on-surface);
+  }
+
+  /* Clipboard exclude tags */
+  .tag-list { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .app-tag {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 999px; background: var(--surface-low); color: var(--on-surface);
+    font-size: 12px; font-weight: var(--w-medium);
+  }
+  .app-tag button { border: 0; background: transparent; color: var(--outline); font-size: 13px; line-height: 1; padding: 0 2px; }
+  .app-tag button:hover { color: var(--err-fg); }
+
+  .inline-form-box {
+    background: var(--surface-low); border-radius: 12px; padding: 12px 14px;
+    margin-bottom: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  }
+
+  /* ================= Global Cmd+K Command Palette ================= */
+  .cmdk-backdrop {
+    position: fixed; inset: 0; background: rgba(26, 28, 33, .28);
+    display: none; align-items: flex-start; justify-content: center;
+    padding-top: 84px; z-index: 1000;
+  }
+  .cmdk-backdrop.open { display: flex; }
+  .cmdk-modal {
+    width: 620px; max-width: calc(100vw - 32px); max-height: 550px;
+    background: var(--surface-lowest); border-radius: 16px;
+    border: 1px solid var(--divider); box-shadow: var(--elev-2);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .cmdk-input-bar {
+    height: 52px; padding: 0 16px; display: flex; align-items: center; gap: 10px;
+    border-bottom: 1px solid var(--divider); color: var(--outline);
+  }
+  .cmdk-input {
+    flex: 1; min-width: 0; border: 0; background: transparent; outline: none;
+    font-size: 14px; color: var(--on-surface);
+  }
+  .cmdk-input::placeholder { color: var(--outline); }
+  .cmdk-results { flex: 1; overflow-y: auto; padding: 8px; }
+  .cmdk-group-title {
+    font-size: 11px; font-weight: var(--w-strong); color: var(--outline);
+    padding: 8px 10px 4px;
+  }
+  .cmdk-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 11px; border-radius: 10px; cursor: pointer;
+    transition: background .12s ease;
+  }
+  .cmdk-row:hover { background: var(--surface-low); }
+  .cmdk-row.selected { background: var(--secondary-container); }
+  .cmdk-row-main { min-width: 0; flex: 1; }
+  .cmdk-row-title { font-size: 13px; font-weight: var(--w-medium); color: var(--on-surface); }
+  .cmdk-row-path { font-size: 11.5px; color: var(--outline); margin-top: 1px; }
+  .cmdk-row-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .cmdk-foot {
+    padding: 8px 14px; border-top: 1px solid var(--divider); background: var(--surface);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; color: var(--outline);
+  }
+
+  /* Toast (Top-center below topbar, Elev3 — clear of return button, recent strip & chat composer) */
+  .toast {
+    position: fixed;
+    top: 58px; left: 50%;
+    transform: translateX(-50%) translateY(-8px);
+    opacity: 0; pointer-events: none;
+    background: var(--inv-bg); color: var(--inv-fg);
+    border-radius: 999px; padding: 8px 16px;
+    font-size: 12.5px; font-weight: var(--w-medium);
+    box-shadow: var(--elev-3); z-index: 1200;
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-thumb { background: var(--outline-variant); border-radius: 999px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+</style>
+</head>
+<body>
+<div class="app" id="app" data-skin="paper">
+  <!-- ================= TOP BAR ================= -->
+  <header class="topbar">
+    <div class="top-left">
+      <div class="traffic-lights" aria-hidden="true">
+        <i style="background:#FF5F57"></i>
+        <i style="background:#FEBC2E"></i>
+        <i style="background:#28C840"></i>
+      </div>
+      <div class="brand">
+        <span class="brand-mark">✦</span>
+        <span>Agent Lite</span>
+      </div>
+    </div>
+
+    <nav class="nav-pills" role="tablist" aria-label="主导航">
+      <button class="nav-btn active" data-view="overview" role="tab" aria-selected="true">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        轻卡概览
+      </button>
+      <button class="nav-btn" data-view="chat" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        对话
+      </button>
+      <button class="nav-btn" data-view="settings" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+        设置与能力
+      </button>
+    </nav>
+
+    <div class="top-right">
+      <button class="global-search-trigger" id="cmdkTrigger" title="打开全局搜索 (⌘K)">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="placeholder">搜索设置、工具或对话…</span>
+        <span class="kbd">⌘K</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ================= MAIN ROUNDED PANE ================= -->
+  <main class="main-pane">
+    <!-- ========== VIEW 1: 轻卡概览 ========== -->
+    <section class="view overview-view active" id="view-overview" aria-label="轻卡概览">
+      <div class="overview-head">
+        <h1 id="overviewGreeting">早上好，今天有 1 场评审与 2 项待确认</h1>
+        <div class="overview-head-right">
+          <span>12 月 12 日 · 周六</span>
+        </div>
+      </div>
+
+      <!-- Quick Command Capsule Bar -->
+      <div class="quick-bar">
+        <span class="quick-bar-spark">✦</span>
+        <input type="text" class="quick-bar-input" id="quickAskInput" placeholder="给助理交代任务，或直接说「把模型换 Pro / 关掉晚间回顾」…" autocomplete="off">
+        <button class="model-trigger-pill" id="homeModelPill" title="快速切换模型与思考深度">
+          <span id="homeModelPillText">deepseek-v4-flash · 思考：低</span>
+          <svg viewBox="0 0 24 24" style="font-size:12px"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <button class="send-btn" id="quickAskSend" title="发送并进入对话">
+          <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+      </div>
+
+      <!-- 4 Locked-Coordinate Work Cards -->
+      <div class="bento-grid" id="bentoGrid"></div>
+    </section>
+
+    <!-- ========== VIEW 2: 对话 ========== -->
+    <section class="view chat-view" id="view-chat" aria-label="对话">
+      <aside class="chat-sidebar" id="chatSidebar">
+        <div class="chat-side-head">
+          <span>会话列表</span>
+          <button class="icon-btn" id="newChatBtn" title="新建会话">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div id="sessionList"></div>
+      </aside>
+
+      <div class="chat-main">
+        <div class="chat-header">
+          <div class="chat-header-left">
+            <button class="icon-btn" id="toggleSidebarBtn" title="展开/收起会话栏">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+            </button>
+            <span class="chat-header-title" id="activeSessionTitle">主聊天 · Personal Agent</span>
+            <button class="model-trigger-pill" id="chatModelPill" title="快速切换模型与思考深度">
+              <span id="chatModelTag">deepseek-v4-flash · 思考：低</span>
+              <svg viewBox="0 0 24 24" style="font-size:12px"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+          </div>
+          <div class="chat-header-meta">支持直接交办任务，或用自然语言调整设置</div>
+        </div>
+
+        <div class="chat-stream" id="chatStream">
+          <div class="chat-col" id="chatCol"></div>
+        </div>
+
+        <div class="chat-footer">
+          <div class="chat-chips" id="chatChips"></div>
+          <div class="composer-wrap">
+            <button class="icon-btn" id="chatPlusBtn" title="添加上下文或文档">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <input type="text" class="composer-input" id="chatInput" placeholder="直接说想推进的事，或交代一项设置调整，Enter 发送…" autocomplete="off">
+            <button class="send-btn" id="chatSendBtn" title="发送">
+              <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== VIEW 3: 设置与能力 ========== -->
+    <section class="view settings-view" id="view-settings" aria-label="设置与能力">
+      <aside class="settings-nav" id="settingsNav">
+        <div class="settings-nav-label">设置与能力</div>
+        <div id="settingsCatList"></div>
+        <div class="settings-nav-foot">
+          <span>快捷键 <span class="kbd">⌘,</span> 随时打开</span>
+        </div>
+      </aside>
+
+      <div class="settings-content">
+        <div class="settings-toolbar">
+          <div class="toolbar-inner">
+            <div class="breadcrumb" id="settingsBreadcrumb">
+              <span>设置与能力</span><span class="bc-sep">/</span><b>模型与智能</b>
+            </div>
+            <div class="toolbar-right">
+              <div class="filter-box">
+                <svg viewBox="0 0 24 24" style="font-size:13px"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input type="text" class="filter-input" id="settingsFilterInput" placeholder="筛选设置项…" autocomplete="off">
+                <button class="filter-clear" id="settingsFilterClear" style="display:none" title="清空筛选">×</button>
+              </div>
+              <div id="settingsReturnWrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-scroll" id="settingsScroll">
+          <div class="settings-inner" id="settingsBody"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ================= MODEL & DEPTH QUICK POPOVER ================= -->
+<div class="model-popover" id="modelPopover" role="dialog" aria-label="切换模型与思考深度">
+  <div>
+    <div class="pop-label">默认模型</div>
+    <div class="pop-model-list" id="popModelList"></div>
+  </div>
+  <div>
+    <div class="pop-label">思考深度</div>
+    <div class="seg-group" id="popDepthGroup" style="width:100%;justify-content:space-between"></div>
+  </div>
+  <div class="pop-foot">
+    <button class="btn-portal" id="popGoModelSettings">前往完整模型设置 →</button>
+  </div>
+</div>
+
+<!-- ================= GLOBAL CMD+K COMMAND PALETTE ================= -->
+<div class="cmdk-backdrop" id="cmdkBackdrop" role="dialog" aria-modal="true" aria-label="全局命令面板">
+  <div class="cmdk-modal" id="cmdkModal">
+    <div class="cmdk-input-bar">
+      <svg viewBox="0 0 24 24" style="font-size:16px"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="text" class="cmdk-input" id="cmdkInput" placeholder="搜索设置、工具、文档或对话…" autocomplete="off">
+      <span class="kbd">Esc</span>
+    </div>
+    <div class="cmdk-results" id="cmdkResults"></div>
+    <div class="cmdk-foot">
+      <span>开关项可直接点击右侧切换；回车前往对应位置</span>
+      <span><span class="kbd">↑</span> <span class="kbd">↓</span> 选择 · <span class="kbd">Enter</span> 打开</span>
+    </div>
+  </div>
+</div>
+
+<!-- ================= TOAST (Top-Right) ================= -->
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* =========================================================================
+   * 1. SINGLE SOURCE OF TRUTH (Global State)
+   * ========================================================================= */
+  const CATEGORIES = [
+    { id: 'models',              idx: 1, name: '模型与智能',       desc: '管理默认推理模型、思考深度、API 密钥与输入补全' },
+    { id: 'appearance',          idx: 2, name: '通用与外观',       desc: '视觉皮肤、启动与更新、呼出形态及窗口行为' },
+    { id: 'shortcuts-brief',     idx: 3, name: '快捷键与简报',     desc: '全局快捷键速查与每日定时简报提醒' },
+    { id: 'connectors-mcp',      idx: 4, name: '连接器与 MCP',     desc: '外部数据源授权边界与外部 MCP 工具服务' },
+    { id: 'skills-modules',      idx: 5, name: '技能与业务模块',   desc: '助理内置技能、场景工作模式与开发者诊断' },
+    { id: 'rules-a2a',           idx: 6, name: '规则、记忆与协作', desc: '协作规则、本地记忆库与局域网助理协同' },
+    { id: 'permissions-privacy', idx: 7, name: '权限与隐私',       desc: 'macOS 系统授权状态与剪贴板历史隐私保护' }
+  ];
+
+  const MODEL_OPTIONS = [
+    { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash', note: '快速响应' },
+    { id: 'deepseek-v4-pro',   label: 'deepseek-v4-pro',   note: '复杂方案与推理' },
+    { id: 'claude-sonnet-4',   label: 'claude-sonnet-4',   note: '写作与代码均衡' },
+    { id: 'deepseek-r1',       label: 'deepseek-r1',       note: '深度长链路思考' }
+  ];
+
+  const MCP_MODES = [
+    { id: 'Direct', label: 'Direct · 直连（对话随时可见）', short: 'Direct' },
+    { id: 'Code',   label: 'Code · 脚本（仅代码沙箱调用）', short: 'Code' },
+    { id: 'Defer',  label: 'Defer · 按需（用到时加载）',   short: 'Defer' },
+    { id: 'Hide',   label: 'Hide · 隐藏（后台运行不暴露）', short: 'Hide' }
+  ];
+
+  const state = {
+    view: 'overview',
+    settingsCat: 'models',
+    settingsFilter: '',
+    portalReturn: null,
+    focusedSettingId: null,
+    focusedSettingTitle: null,
+    showAddMcp: false,
+    apiKeyVisible: false,
+
+    todos: [
+      { id: 't1', text: '确认 14:30 客户交付评审的里程碑与风险清单', tag: '交付', done: false },
+      { id: 't2', text: '复核客户端权限引导文案与截图步骤', tag: '研发', done: true },
+      { id: 't3', text: '发送本周项目进展摘要至飞书交付群', tag: '同步', done: false }
+    ],
+
+    deliverables: [
+      {
+        id: 'doc-1',
+        title: 'Q4 客户阶段验收方案.md',
+        meta: '10 分钟前 · 本地工作区',
+        action: '继续撰写 →',
+        prompt: '帮我接着完善「Q4 客户阶段验收方案.md」里的风险兜底与验收签字清单，语气专业简洁。'
+      },
+      {
+        id: 'doc-2',
+        title: 'Agent Lite 体验走查清单',
+        meta: '飞书文档 · 刚刚同步',
+        action: '继续整理 →',
+        prompt: '帮我把「Agent Lite 体验走查清单」里的核心改进项提炼成 3 条高优先级结论。'
+      },
+      {
+        id: 'doc-3',
+        title: '研发周报草稿（第 50 周）',
+        meta: '待润色 · 已汇总 7 项 PR',
+        action: '继续润色 →',
+        prompt: '帮我把「研发周报草稿（第 50 周）」润色成一版适合发给管理层的精简摘要。'
+      }
+    ],
+
+    inbox: [
+      { id: 'in1', title: '产品研报助理发来协作请求', sub: '请求同步本周接口契约变更摘要', status: 'pending' },
+      { id: 'in2', title: '对外客户确认邮件待发', sub: '已按团队对外邮件口径规范校验，确认后发出', status: 'pending' }
+    ],
+
+    settings: {
+      // 1. 模型与智能
+      'default-model': 'deepseek-v4-flash',
+      'thinking-depth': '低',
+      'api-key': 'sk-ds-9a4e7c2b8f3a1d6e0c5b4a9f',
+      'ghost-completion': true,
+
+      // 2. 通用与外观
+      'skin': 'paper',
+      'launch-mode': '轻浮窗',
+      'card-layer': '贴桌面',
+      'card-motion': '渐入',
+      'auto-avoid': false,
+      'floating-ball': true,
+      'language': '简体中文',
+      'launch-at-login': true,
+      'auto-update': true,
+
+      // 3. 快捷键与简报
+      'morning-brief': true,
+      'evening-review': true,
+
+      // 4. 连接器与 MCP
+      'conn-lark': '仅只读',
+      'conn-gws': '仅只读',
+      'conn-github': '可读写（写前确认）',
+      'conn-notion': '已暂停',
+      'conn-linear': '未连接',
+      'conn-local': '仅只读',
+      mcpServers: [
+        { id: 'mcp-figma',      name: 'figma-dev',     transport: 'stdio', desc: '读取 Figma 设计规范与组件标注', enabled: true,  mode: 'Direct' },
+        { id: 'mcp-postgres',   name: 'postgres-ro',   transport: 'HTTP',  desc: '只读业务分析数据库查询',       enabled: true,  mode: 'Defer' },
+        { id: 'mcp-playwright', name: 'playwright-qa', transport: 'stdio', desc: '页面截图与端到端回归巡检',     enabled: true,  mode: 'Hide' }
+      ],
+
+      // 5. 技能与业务模块
+      'skill-visual': true,
+      'skill-miniapp': true,
+      'skill-onboarding': true,
+      'skill-browser': true,
+      'skill-desktop': false,
+      'skill-privacy': true,
+      'mod-rd': true,
+      'mod-delivery': true,
+      'mod-growth': true,
+      'mod-common': true,
+      'dev-xray': false,
+
+      // 6. 规则、记忆与协作
+      'rule-l1': true,
+      'rule-l2-email': true,
+      'rule-l2-pr': true,
+      'rule-l3-user': '回答优先给结论再给步骤；涉及对外发送前务必给出一键预览确认。',
+      'memory-layers': true,
+      'a2a-enabled': true,
+      'a2a-name': '小轻助理',
+      'a2a-auto': '逐条人工确认',
+
+      // 7. 权限与隐私 (Positive switch for clipboard!)
+      'perm-screen': false,
+      'perm-accessibility': true,
+      'perm-disk': false,
+      'perm-notify': true,
+      'clip-record': true,
+      'clip-exclude': ['1Password', 'Keychain Access']
+    },
+
+    recentSettings: [
+      { id: 'default-model',  label: '默认模型',       cat: 'models',              justChanged: false },
+      { id: 'evening-review', label: '晚间回顾 (18:00)', cat: 'shortcuts-brief',     justChanged: false },
+      { id: 'conn-lark',      label: '飞书 / Lark 权限', cat: 'connectors-mcp',      justChanged: false },
+      { id: 'clip-record',    label: '记录剪贴板历史', cat: 'permissions-privacy', justChanged: false }
+    ],
+
+    activeSessionId: 'main',
+    sidebarCollapsed: false,
+    sessions: [
+      {
+        id: 'main',
+        title: '主聊天 · Personal Agent',
+        time: '刚刚',
+        messages: [
+          {
+            role: 'ai',
+            time: '今天 09:05',
+            html: '<p>早上好！今天有 <b>1 场重要评审（14:30 客户交付评审）</b>，还有 2 项协作待你确认。</p><p>直接告诉我你想推进的工作即可；如果你顺手想换模型、调连接器权限或关闭定时推送，也可以直接开口让我处理。</p>'
+          },
+          {
+            role: 'user',
+            text: '帮我梳理一下今天 14:30 评审前最需要先推进的两件事。'
+          },
+          {
+            role: 'ai',
+            html: '<p>建议按这个顺序推进，预计 25 分钟完成：</p><ul><li><b>确认交付里程碑与风险清单</b>：已在「今日焦点」待办置顶，可直接勾选跟进。</li><li><b>确认交付组的对外验收邮件</b>：收件箱里已有待发草稿，已按团队对外邮件口径规范校对。</li></ul>'
+          }
+        ]
+      },
+      {
+        id: 'delivery',
+        title: '客户交付方案讨论',
+        time: '10:20',
+        messages: [
+          { role: 'user', text: '把飞书里的交付排期表关键节点提炼成 3 句话，准备给客户看。' },
+          { role: 'ai', html: '<p>已基于当前飞书只读连接整理出 3 条对外口径摘要：</p><ul><li>Phase 1 核心权限与单点登录已完成联调。</li><li>12 月 18 日交付沙箱验收环境，支持业务侧试跑。</li><li>如需我直接回写飞书进度表，可将飞书连接器升级为「可读写（写前确认）」。</li></ul>' }
+        ]
+      },
+      {
+        id: 'weekly',
+        title: '研发周报整理',
+        time: '昨天',
+        messages: [
+          { role: 'user', text: '汇总本周 PR 合并进展与测试证据。' },
+          { role: 'ai', html: '<p>已拉取 GitHub 本周合并记录（共 7 个 PR），其中 6 个已附完整测试证据，1 个待补充截图说明。</p>' }
+        ]
+      }
+    ]
+  };
+
+  /* =========================================================================
+   * 2. UNIFIED SETTINGS METADATA CATALOG (With Weighted Search Scoring)
+   * ========================================================================= */
+  function getSettingsCatalog() {
+    const s = state.settings;
+    const mcpItems = s.mcpServers.map(m => ({
+      id: m.id,
+      cat: 'connectors-mcp',
+      title: `MCP 服务 · ${m.name}`,
+      desc: `${m.desc}（${m.transport} · 暴露策略：${m.mode}）`,
+      type: 'mcp',
+      boolGetter: () => m.enabled,
+      boolToggle: () => {
+        m.enabled = !m.enabled;
+        onSettingMutated(m.id, `MCP 服务 · ${m.name}`, 'connectors-mcp', `${m.name} 已${m.enabled ? '开启' : '关闭'}`);
+      },
+      valueText: () => m.enabled ? m.mode : '已关闭',
+      aliases: `mcp ${m.name} ${m.mode} ${m.transport} 外部工具 暴露模式 direct code defer hide`
+    }));
+
+    return [
+      // 1. 模型与智能
+      { id: 'default-model', cat: 'models', title: '默认模型', desc: '对话与快捷任务默认使用的基础大模型', type: 'select',
+        valueText: () => s['default-model'],
+        aliases: '模型 换模型 切换模型 ai 引擎 deepseek pro flash claude sonnet r1 llm model' },
+      { id: 'thinking-depth', cat: 'models', title: '思考深度', desc: '控制复杂推理任务投入的思考链路深度（关闭 / 低 / 中 / 高）', type: 'segment',
+        valueText: () => s['thinking-depth'],
+        aliases: '思考 推理 深度 thinking reasoning 关闭 低 中 高' },
+      { id: 'api-key', cat: 'models', title: 'DeepSeek API 密钥', desc: '直连 DeepSeek 模型服务的个人或团队密钥', type: 'text',
+        valueText: () => '已配置',
+        aliases: 'api key 密钥 token deepseek 凭证' },
+      { id: 'ghost-completion', cat: 'models', title: '智能建议与 Tab 补全', desc: '输入指令时提供上下文灰字补全，按 Tab 键采纳', type: 'bool',
+        boolGetter: () => s['ghost-completion'],
+        boolToggle: () => toggleBool('ghost-completion', '智能建议与 Tab 补全', 'models'),
+        valueText: () => s['ghost-completion'] ? '开启' : '关闭',
+        aliases: '补全 tab 幽灵补全 智能建议 completion autocomplete' },
+
+      // 2. 通用与外观
+      { id: 'skin', cat: 'appearance', title: '视觉皮肤', desc: '纸面亮色 / 深墨暗色 / 磨砂玻璃', type: 'segment',
+        valueText: () => s.skin === 'paper' ? '纸面亮色' : s.skin === 'dark' ? '深墨暗色' : '磨砂玻璃',
+        aliases: '皮肤 主题 外观 亮色 暗色 深色 磨砂 纸面 dark light theme skin' },
+      { id: 'launch-mode', cat: 'appearance', title: '默认呼出形态', desc: '按下全局快捷键时优先展示的窗口形态', type: 'segment',
+        valueText: () => s['launch-mode'],
+        aliases: '呼出 形态 轻浮窗 侧边对话卡 控制台 窗口' },
+      { id: 'launch-at-login', cat: 'appearance', title: '开机自动启动', desc: '登录 macOS 后在后台自动启动 Agent Lite', type: 'bool',
+        boolGetter: () => s['launch-at-login'],
+        boolToggle: () => toggleBool('launch-at-login', '开机自动启动', 'appearance'),
+        valueText: () => s['launch-at-login'] ? '开启' : '关闭',
+        aliases: '开机 启动 自启 login startup 自动启动' },
+      { id: 'auto-update', cat: 'appearance', title: '新版本提醒与自动更新', desc: '后台静默检查更新并支持一键原地升级', type: 'bool',
+        boolGetter: () => s['auto-update'],
+        boolToggle: () => toggleBool('auto-update', '新版本提醒与自动更新', 'appearance'),
+        valueText: () => s['auto-update'] ? '开启' : '关闭',
+        aliases: '更新 版本 自动更新 升级 update' },
+      { id: 'card-layer', cat: 'appearance', title: '卡片层级', desc: '控制桌面轻卡贴合桌面底层或置顶悬浮显示', type: 'segment',
+        valueText: () => s['card-layer'],
+        aliases: '卡片 层级 贴桌面 置顶 悬浮 窗口层级' },
+      { id: 'card-motion', cat: 'appearance', title: '卡片出现动效', desc: '轻卡展开时的过渡动画风格', type: 'select',
+        valueText: () => s['card-motion'],
+        aliases: '动效 特效 动画 3d 翻折 渐入 弹跳 侧滑 motion' },
+      { id: 'auto-avoid', cat: 'appearance', title: '自动避让其他窗口', desc: '关闭可保持轻卡固定位置，避免遮挡避让导致位置变化', type: 'bool',
+        boolGetter: () => s['auto-avoid'],
+        boolToggle: () => toggleBool('auto-avoid', '自动避让其他窗口', 'appearance'),
+        valueText: () => s['auto-avoid'] ? '开启' : '关闭',
+        aliases: '避让 窗口 自动重排 位置' },
+      { id: 'floating-ball', cat: 'appearance', title: '桌面悬浮球', desc: '在屏幕边缘保留常驻呼出入口', type: 'bool',
+        boolGetter: () => s['floating-ball'],
+        boolToggle: () => toggleBool('floating-ball', '桌面悬浮球', 'appearance'),
+        valueText: () => s['floating-ball'] ? '开启' : '关闭',
+        aliases: '悬浮球 桌面 入口 快捷球' },
+      { id: 'language', cat: 'appearance', title: '界面语言', desc: '控制台菜单与系统提示语言', type: 'segment',
+        valueText: () => s.language,
+        aliases: '语言 中文 english language locale' },
+
+      // 3. 快捷键与简报
+      { id: 'global-shortcuts', cat: 'shortcuts-brief', title: '全局快捷键速查', desc: '在任意应用界面快速唤出 Agent Lite 各项功能', type: 'readonly',
+        valueText: () => '⌥ Space',
+        aliases: '快捷键 热键 呼出 轻浮窗 浮窗 shortcut hotkey option space cmd k 怎么打开 按键' },
+      { id: 'morning-brief', cat: 'shortcuts-brief', title: '晨间简报（09:00）', desc: '每个工作日早 9 点自动汇总当日日程、待办与收件箱要点', type: 'bool',
+        boolGetter: () => s['morning-brief'],
+        boolToggle: () => toggleBool('morning-brief', '晨间简报 (09:00)', 'shortcuts-brief'),
+        valueText: () => s['morning-brief'] ? '开启' : '关闭',
+        aliases: '晨间简报 晨报 早报 简报 推送 通知 提醒 09:00 定时' },
+      { id: 'evening-review', cat: 'shortcuts-brief', title: '晚间回顾（18:00 后）', desc: '每日 18:00 后推送当日完成回顾与明日预告', type: 'bool',
+        boolGetter: () => s['evening-review'],
+        boolToggle: () => toggleBool('evening-review', '晚间回顾 (18:00)', 'shortcuts-brief'),
+        valueText: () => s['evening-review'] ? '开启' : '关闭',
+        aliases: '晚间回顾 晚报 日报 简报 推送 通知 打扰 关掉通知 18:00 定时提醒' },
+
+      // 4. 连接器与 MCP
+      { id: 'conn-lark', cat: 'connectors-mcp', title: '飞书 / Lark 连接器', desc: '连接飞书文档、日历、消息与审批，按需控制读写边界', type: 'select',
+        valueText: () => s['conn-lark'],
+        aliases: '飞书 lark feishu 连接器 只读 读写 可读写 权限 数据源' },
+      { id: 'conn-gws', cat: 'connectors-mcp', title: 'Google Workspace 连接器', desc: 'Gmail、Google Drive 与 Calendar 授权范围', type: 'select',
+        valueText: () => s['conn-gws'],
+        aliases: 'google gws workspace gmail drive 日历 连接器' },
+      { id: 'conn-github', cat: 'connectors-mcp', title: 'GitHub 连接器', desc: '仓库代码、Issue 与 PR 评审读写权限', type: 'select',
+        valueText: () => s['conn-github'],
+        aliases: 'github git 代码 仓库 pr 连接器' },
+      { id: 'conn-notion', cat: 'connectors-mcp', title: 'Notion 连接器', desc: '知识库页面检索与更新权限', type: 'select',
+        valueText: () => s['conn-notion'],
+        aliases: 'notion 知识库 笔记 连接器' },
+      { id: 'conn-linear', cat: 'connectors-mcp', title: 'Linear 连接器', desc: '研发工单与迭代状态同步', type: 'select',
+        valueText: () => s['conn-linear'],
+        aliases: 'linear 工单 issue 研发 连接器' },
+      { id: 'conn-local', cat: 'connectors-mcp', title: '本地数据源', desc: '本机挂载工作区文件与本地知识目录只读索引', type: 'select',
+        valueText: () => s['conn-local'],
+        aliases: '本地 数据源 文件 工作区 目录 local' },
+      ...mcpItems,
+
+      // 5. 技能与业务模块
+      { id: 'skill-visual', cat: 'skills-modules', title: '技能 · 视觉与卡片设计规范', desc: '生成图表、轻卡与页面原型时自动保持统一视觉风格', type: 'bool',
+        boolGetter: () => s['skill-visual'],
+        boolToggle: () => toggleBool('skill-visual', '视觉与卡片设计规范', 'skills-modules'),
+        valueText: () => s['skill-visual'] ? '已启用' : '已停用',
+        aliases: '技能 视觉 卡片 设计 规范 skill' },
+      { id: 'skill-miniapp', cat: 'skills-modules', title: '技能 · 专属小应用构建', desc: '允许助理按场景编排轻量可交互工具面板', type: 'bool',
+        boolGetter: () => s['skill-miniapp'],
+        boolToggle: () => toggleBool('skill-miniapp', '专属小应用构建', 'skills-modules'),
+        valueText: () => s['skill-miniapp'] ? '已启用' : '已停用',
+        aliases: '技能 小应用 构建 工具 miniapp skill' },
+      { id: 'skill-onboarding', cat: 'skills-modules', title: '技能 · 情境开场与智能引导', desc: '根据时段与日程主动提供贴合场景的快捷建议', type: 'bool',
+        boolGetter: () => s['skill-onboarding'],
+        boolToggle: () => toggleBool('skill-onboarding', '情境开场与智能引导', 'skills-modules'),
+        valueText: () => s['skill-onboarding'] ? '已启用' : '已停用',
+        aliases: '技能 开场 引导 建议 onboarding' },
+      { id: 'skill-browser', cat: 'skills-modules', title: '技能 · 浏览器自动化', desc: '支持网页信息提取、表单填写与端到端页面核验', type: 'bool',
+        boolGetter: () => s['skill-browser'],
+        boolToggle: () => toggleBool('skill-browser', '浏览器自动化', 'skills-modules'),
+        valueText: () => s['skill-browser'] ? '已启用' : '已停用',
+        aliases: '技能 浏览器 自动化 网页 browser' },
+      { id: 'skill-desktop', cat: 'skills-modules', title: '技能 · 桌面感知与控制', desc: '读取当前活跃窗口上下文以辅助诊断与操作（需屏幕录制权限）', type: 'bool',
+        boolGetter: () => s['skill-desktop'],
+        boolToggle: () => toggleBool('skill-desktop', '桌面感知与控制', 'skills-modules'),
+        valueText: () => s['skill-desktop'] ? '已启用' : '已停用',
+        aliases: '技能 桌面 感知 控制 截图 desktop' },
+      { id: 'skill-privacy', cat: 'skills-modules', title: '技能 · 隐私与安全边界', desc: '对外发送与敏感命令执行前的脱敏与确认守护', type: 'bool',
+        boolGetter: () => s['skill-privacy'],
+        boolToggle: () => toggleBool('skill-privacy', '隐私与安全边界', 'skills-modules'),
+        valueText: () => s['skill-privacy'] ? '已启用' : '已停用',
+        aliases: '技能 隐私 安全 边界 脱敏' },
+      { id: 'mod-rd', cat: 'skills-modules', title: '场景工作模式 · 产品研发', desc: '启用代码评审、PR 规范与技术方案协作工具集', type: 'bool',
+        boolGetter: () => s['mod-rd'],
+        boolToggle: () => toggleBool('mod-rd', '产品研发模式', 'skills-modules'),
+        valueText: () => s['mod-rd'] ? '已启用' : '已停用',
+        aliases: '场景 工作模式 业务模块 产品研发 研发' },
+      { id: 'mod-delivery', cat: 'skills-modules', title: '场景工作模式 · 客户交付', desc: '启用客户评审、交付排期与对外验收沟通工具集', type: 'bool',
+        boolGetter: () => s['mod-delivery'],
+        boolToggle: () => toggleBool('mod-delivery', '客户交付模式', 'skills-modules'),
+        valueText: () => s['mod-delivery'] ? '已启用' : '已停用',
+        aliases: '场景 工作模式 业务模块 客户交付 交付' },
+      { id: 'mod-growth', cat: 'skills-modules', title: '场景工作模式 · 增长与内容', desc: '启用内容策划、案例提炼与渠道发布工具集', type: 'bool',
+        boolGetter: () => s['mod-growth'],
+        boolToggle: () => toggleBool('mod-growth', '增长与内容模式', 'skills-modules'),
+        valueText: () => s['mod-growth'] ? '已启用' : '已停用',
+        aliases: '场景 工作模式 业务模块 增长 内容' },
+      { id: 'mod-common', cat: 'skills-modules', title: '场景工作模式 · 通用办公', desc: '启用日程待办、会议纪要与个人知识整理基础工具集', type: 'bool',
+        boolGetter: () => s['mod-common'],
+        boolToggle: () => toggleBool('mod-common', '通用办公模式', 'skills-modules'),
+        valueText: () => s['mod-common'] ? '已启用' : '已停用',
+        aliases: '场景 工作模式 业务模块 通用 办公' },
+      { id: 'dev-xray', cat: 'skills-modules', title: '开发者模式与调用追踪', desc: '展示工具调用链路、上下文注入边界与扩展诊断信息', type: 'bool',
+        boolGetter: () => s['dev-xray'],
+        boolToggle: () => toggleBool('dev-xray', '开发者模式', 'skills-modules'),
+        valueText: () => s['dev-xray'] ? '开启' : '关闭',
+        aliases: '开发者 调试 debug xray 透视 追踪' },
+
+      // 6. 规则、记忆与协作
+      { id: 'rule-l1', cat: 'rules-a2a', title: '组织安全底线规则', desc: '由组织安全策略统一锁定，敏感外发前强制确认与隐私隔离', type: 'readonly',
+        badge: '全局强制',
+        valueText: () => '已锁定',
+        aliases: '规则 l1 全局 强制 安全 锁定 rule' },
+      { id: 'rule-l2-email', cat: 'rules-a2a', title: '对外邮件口径规范', desc: '起草或发送外部客户邮件时自动校对语气、落款与保密声明', type: 'bool',
+        badge: '团队规则',
+        boolGetter: () => s['rule-l2-email'],
+        boolToggle: () => toggleBool('rule-l2-email', '对外邮件口径规范', 'rules-a2a'),
+        valueText: () => s['rule-l2-email'] ? '开启' : '关闭',
+        aliases: '规则 l2 团队 邮件 对外邮件 口径 规范 email rule' },
+      { id: 'rule-l2-pr', cat: 'rules-a2a', title: 'PR 变更附测试证据规范', desc: '生成代码评审总结时自动核查单测与截图证据是否齐全', type: 'bool',
+        badge: '团队规则',
+        boolGetter: () => s['rule-l2-pr'],
+        boolToggle: () => toggleBool('rule-l2-pr', 'PR 测试证据规范', 'rules-a2a'),
+        valueText: () => s['rule-l2-pr'] ? '开启' : '关闭',
+        aliases: '规则 l2 团队 pr 测试 证据 代码评审' },
+      { id: 'rule-l3-user', cat: 'rules-a2a', title: '个人协作偏好（USER.md）', desc: '你的个人沟通偏好与回复风格指令，优先级高于默认风格', type: 'text',
+        badge: '个人偏好',
+        valueText: () => '已自定义',
+        aliases: '规则 l3 个人 user.md 偏好 提示词 prompt' },
+      { id: 'memory-layers', cat: 'rules-a2a', title: '本地记忆库与工作区索引', desc: '自动将常用事实与近期文档上下文沉淀为本地 Markdown，随时可审计', type: 'bool',
+        boolGetter: () => s['memory-layers'],
+        boolToggle: () => toggleBool('memory-layers', '本地记忆库', 'rules-a2a'),
+        valueText: () => s['memory-layers'] ? '自动提炼中' : '已暂停',
+        aliases: '记忆 记忆库 工作区 memory markdown 本地记忆' },
+      { id: 'a2a-enabled', cat: 'rules-a2a', title: '局域网助理协同', desc: '允许同一局域网内的同事助理发现并发起协作请求（发现端口 19820）', type: 'bool',
+        boolGetter: () => s['a2a-enabled'],
+        boolToggle: () => toggleBool('a2a-enabled', '局域网助理协同', 'rules-a2a'),
+        valueText: () => s['a2a-enabled'] ? '在线' : '已离线',
+        aliases: 'a2a 局域网 协同 节点 端口 19820 同伴 协作' },
+      { id: 'a2a-name', cat: 'rules-a2a', title: '对外助理名称', desc: '在同事协作请求与收件箱中向他人展示的助理身份名', type: 'text',
+        valueText: () => s['a2a-name'],
+        aliases: '助理名称 对外助理 名字 昵称 身份 改名 a2a 协同 小轻助理 name' },
+      { id: 'a2a-auto', cat: 'rules-a2a', title: '协作来信处理策略', desc: '收到局域网同伴助理协作请求时的默认响应方式', type: 'select',
+        valueText: () => s['a2a-auto'],
+        aliases: 'a2a 来信 自动处理 策略 审批 协作' },
+
+      // 7. 权限与隐私
+      { id: 'perm-screen', cat: 'permissions-privacy', title: 'macOS 屏幕录制权限', desc: '用于读取桌面活跃窗口上下文与生成诊断截图', type: 'perm',
+        valueText: () => s['perm-screen'] ? '已授权' : '未授权',
+        aliases: '屏幕录制 录屏 截图 权限 macos 系统权限 screen recording' },
+      { id: 'perm-accessibility', cat: 'permissions-privacy', title: 'macOS 辅助功能与隐私', desc: '支持全局快捷键监听与桌面窗口聚焦控制', type: 'perm',
+        valueText: () => s['perm-accessibility'] ? '已授权' : '未授权',
+        aliases: '辅助功能 隐私 权限 macos accessibility' },
+      { id: 'perm-disk', cat: 'permissions-privacy', title: 'macOS 完全磁盘访问', desc: '允许索引本地日历、备忘录等受保护系统目录', type: 'perm',
+        valueText: () => s['perm-disk'] ? '已授权' : '未授权',
+        aliases: '完全磁盘 磁盘访问 权限 macos disk' },
+      { id: 'perm-notify', cat: 'permissions-privacy', title: 'macOS 系统通知权限', desc: '向 macOS 通知中心推送简报提醒与待审批提示', type: 'perm',
+        valueText: () => s['perm-notify'] ? '已授权' : '未授权',
+        aliases: '通知 系统通知 权限 macos notification' },
+      { id: 'clip-record', cat: 'permissions-privacy', title: '记录剪贴板历史', desc: '开启后自动记录近期复制内容供检索；关闭即暂停记录以保护敏感复制', type: 'bool',
+        boolGetter: () => s['clip-record'],
+        boolToggle: () => toggleBool('clip-record', '记录剪贴板历史', 'permissions-privacy'),
+        valueText: () => s['clip-record'] ? '记录中' : '已暂停',
+        aliases: '剪贴板 暂停 暂停剪贴板 剪贴板历史 隐私 复制 敏感 clipboard pause' },
+      { id: 'clip-exclude', cat: 'permissions-privacy', title: '剪贴板永不记录排除应用', desc: '从这些应用复制的内容永远不会被写入本地剪贴板历史', type: 'tags',
+        valueText: () => `${s['clip-exclude'].length} 个应用`,
+        aliases: '剪贴板 排除 应用 1password keychain 密码 隐私 exclude' }
+    ];
+  }
+
+  function scoreSettingMatch(item, query) {
+    const q = query.trim().toLowerCase();
+    if (!q) return 1;
+    const title = item.title.toLowerCase();
+    const aliases = (item.aliases || '').toLowerCase();
+    const desc = (item.desc || '').toLowerCase();
+    const cName = catName(item.cat).toLowerCase();
+    let score = 0;
+    if (title.includes(q)) {
+      score += 100;
+      if (title.startsWith(q)) score += 40;
+    }
+    if (aliases.includes(q)) score += 60;
+    if (desc.includes(q)) score += 30;
+    if (cName.includes(q)) score += 10;
+    return score;
+  }
+
+  const BENTO_SEARCH_ITEMS = [
+    { id: 'card-focus',        title: '今日焦点',         desc: '今日日程、待办清单与晚间回顾状态',   keywords: '今日焦点 简报 待办 日程 轻卡' },
+    { id: 'card-deliverables', title: '近期交付与上下文', desc: '近期活跃方案、飞书文档与周报草稿',   keywords: '交付 文档 草稿 周报 上下文 轻卡' },
+    { id: 'card-inbox',        title: '协作与待确认',     desc: '待审批邮件与同伴助理协作请求',       keywords: '收件箱 协作 审批 待确认 轻卡' },
+    { id: 'card-guardian',     title: '连接与系统守护',   desc: '飞书、MCP 服务、系统权限与剪贴板状态', keywords: '连接器 mcp 飞书 系统守护 隐私 权限 轻卡' }
+  ];
+
+  /* =========================================================================
+   * 3. HELPERS & STATE MUTATIONS
+   * ========================================================================= */
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+  }
+
+  function catName(catId) {
+    const c = CATEGORIES.find(x => x.id === catId);
+    return c ? c.name : '';
+  }
+
+  function getMissingPermNames() {
+    const s = state.settings;
+    const map = [
+      ['perm-screen', '屏幕录制'],
+      ['perm-disk', '完全磁盘访问'],
+      ['perm-accessibility', '辅助功能'],
+      ['perm-notify', '系统通知']
+    ];
+    return map.filter(([k]) => !s[k]).map(([, label]) => label);
+  }
+
+  function countMissingPermissions() {
+    return getMissingPermNames().length;
+  }
+
+  function formatThinkingPill(depth) {
+    return depth === '关闭' ? '思考：关' : `思考：${depth}`;
+  }
+
+  function connectorPillClass(val) {
+    if (val.startsWith('可读写')) return 'pill-ok';
+    if (val === '仅只读') return 'pill-wait';
+    if (val === '已暂停') return 'pill-neutral';
+    return 'pill-err';
+  }
+
+  function connectorDotClass(val) {
+    if (val.startsWith('可读写')) return 'dot-ok';
+    if (val === '仅只读') return 'dot-wait';
+    if (val === '已暂停') return 'dot-neutral';
+    return 'dot-err';
+  }
+
+  function mcpModePillClass(mode, enabled) {
+    if (!enabled) return 'pill-neutral';
+    if (mode === 'Direct') return 'pill-run';
+    if (mode === 'Code') return 'pill-primary';
+    if (mode === 'Defer') return 'pill-wait';
+    return 'pill-neutral';
+  }
+
+  function recordRecent(id, label, cat) {
+    state.recentSettings = [
+      { id, label, cat, justChanged: true },
+      ...state.recentSettings.filter(x => x.id !== id)
+    ].slice(0, 5);
+  }
+
+  function onSettingMutated(id, label, cat, toastMsg) {
+    recordRecent(id, label, cat);
+    if (state.view === 'settings' && cat === state.settingsCat) {
+      state.focusedSettingId = id;
+      state.focusedSettingTitle = label;
+    }
+    if (id === 'skin') {
+      document.getElementById('app').dataset.skin = state.settings.skin;
+    }
+    renderAll();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function toggleBool(key, label, cat) {
+    state.settings[key] = !state.settings[key];
+    const stateText = key === 'clip-record'
+      ? (state.settings[key] ? '记录中' : '已暂停')
+      : (state.settings[key] ? '开启' : '关闭');
+    onSettingMutated(key, label, cat, `已更新：${label} → ${stateText}`);
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, ch => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+  }
+
+  /* =========================================================================
+   * 4. NAVIGATION, POPOVER & PORTAL DEEP-LINKING
+   * ========================================================================= */
+  function switchView(viewName, opts = {}) {
+    closeModelPopover();
+    state.view = viewName;
+    if (!opts.keepPortalReturn) state.portalReturn = null;
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      const on = btn.dataset.view === viewName;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('.view').forEach(v => {
+      v.classList.toggle('active', v.id === `view-${viewName}`);
+    });
+    renderAll();
+  }
+
+  function jumpToSetting(catId, settingId, origin) {
+    closeModelPopover();
+    const catalog = getSettingsCatalog();
+    const item = catalog.find(x => x.id === settingId);
+    const resolvedCat = catId || (item ? item.cat : 'models');
+
+    state.settingsCat = resolvedCat;
+    state.settingsFilter = '';
+    const filterInput = document.getElementById('settingsFilterInput');
+    if (filterInput) filterInput.value = '';
+    document.getElementById('settingsFilterClear').style.display = 'none';
+
+    state.focusedSettingId = settingId || null;
+    state.focusedSettingTitle = item ? item.title : null;
+
+    if (origin === 'overview') {
+      state.portalReturn = { view: 'overview', label: '返回轻卡概览' };
+    } else if (origin === 'chat') {
+      state.portalReturn = { view: 'chat', label: '返回对话' };
+    } else if (origin === 'keep') {
+      // preserve current return button
+    } else {
+      state.portalReturn = null;
+    }
+
+    switchView('settings', { keepPortalReturn: true });
+
+    if (settingId) {
+      requestAnimationFrame(() => {
+        const scrollEl = document.getElementById('settingsScroll');
+        const row = document.querySelector(`[data-setting-id="${settingId}"]`);
+        if (row && scrollEl) {
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const rowRect = row.getBoundingClientRect();
+          // Only scroll if row is outside comfortable visible band (prevents unnecessary clipping of top recent strip!)
+          if (rowRect.top < scrollRect.top + 16 || rowRect.bottom > scrollRect.bottom - 20) {
+            row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+          row.classList.remove('portal-highlight');
+          void row.offsetWidth;
+          row.classList.add('portal-highlight');
+          setTimeout(() => row.classList.remove('portal-highlight'), 2250);
+        }
+      });
+    }
+  }
+
+  function jumpToCard(cardId) {
+    switchView('overview');
+    requestAnimationFrame(() => {
+      const card = document.querySelector(`[data-card-id="${cardId}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        card.classList.add('card-pulse');
+        setTimeout(() => card.classList.remove('card-pulse'), 1400);
+      }
+    });
+  }
+
+  // Shared Model & Thinking Depth Popover
+  let popoverAnchor = null;
+  function renderModelPopover() {
+    const s = state.settings;
+    document.getElementById('popModelList').innerHTML = MODEL_OPTIONS.map(m => `
+      <button class="pop-model-opt ${s['default-model'] === m.id ? 'active' : ''}" data-pop-model="${m.id}">
+        <span>${escapeHtml(m.label)}</span>
+        <span class="pop-model-sub">${escapeHtml(m.note)}</span>
+      </button>
+    `).join('');
+    document.getElementById('popDepthGroup').innerHTML = ['关闭', '低', '中', '高'].map(d => `
+      <button class="seg-btn ${s['thinking-depth'] === d ? 'active' : ''}" style="flex:1" data-pop-depth="${d}">${d}</button>
+    `).join('');
+  }
+
+  function openModelPopover(anchorEl) {
+    const pop = document.getElementById('modelPopover');
+    if (pop.classList.contains('open') && popoverAnchor === anchorEl) {
+      closeModelPopover();
+      return;
+    }
+    popoverAnchor = anchorEl;
+    renderModelPopover();
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = 316;
+    const left = Math.min(Math.max(14, rect.right - popW), window.innerWidth - popW - 14);
+    const top = Math.min(rect.bottom + 8, window.innerHeight - 310);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    pop.classList.add('open');
+  }
+
+  function closeModelPopover() {
+    popoverAnchor = null;
+    document.getElementById('modelPopover').classList.remove('open');
+  }
+
+  /* =========================================================================
+   * 5. RENDER VIEW 1: 轻卡概览 (Assistant Home · 4 Locked Cards)
+   * ========================================================================= */
+  function renderOverview() {
+    const s = state.settings;
+    const doneTodos = state.todos.filter(t => t.done).length;
+    const pendingInbox = state.inbox.filter(i => i.status === 'pending');
+    const missingPermNames = getMissingPermNames();
+    const missingPerms = missingPermNames.length;
+    const permRowLabel = missingPerms === 0
+      ? '全部已授权'
+      : missingPerms === 1
+        ? `${missingPermNames[0]}：未授权`
+        : `${missingPermNames[0]}等 ${missingPerms} 项未授权`;
+
+    document.getElementById('overviewGreeting').textContent =
+      pendingInbox.length
+        ? `早上好，今天有 1 场评审与 ${pendingInbox.length} 项待确认`
+        : '早上好，今日待确认已处理完毕，14:30 有 1 场评审';
+
+    document.getElementById('homeModelPillText').textContent = `${s['default-model']} · ${formatThinkingPill(s['thinking-depth'])}`;
+
+    const mcpFigma = s.mcpServers.find(m => m.id === 'mcp-figma') || s.mcpServers[0];
+    const mcpPg = s.mcpServers.find(m => m.id === 'mcp-postgres') || s.mcpServers[1];
+
+    const grid = document.getElementById('bentoGrid');
+    grid.innerHTML = `
+      <!-- Card 1 (Row1 Col 1-7 · Hero): 今日焦点 -->
+      <article class="bento-card span-7" data-card-id="card-focus">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="card-icon">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+            </span>
+            <div>
+              <span class="card-title">今日焦点</span>
+              <span class="card-subtitle"> · 待办 ${doneTodos}/${state.todos.length}</span>
+            </div>
+          </div>
+          <button class="pill pill-clickable ${s['evening-review'] ? 'pill-ok' : 'pill-neutral'}" data-portal-cat="shortcuts-brief" data-portal-id="evening-review" title="前往调整晚间回顾推送">
+            <i class="pill-dot"></i>晚间回顾 · ${s['evening-review'] ? '18:00 开启' : '已关闭'}
+          </button>
+        </div>
+
+        <div class="card-body">
+          <div class="schedule-strip">
+            <div class="schedule-main">
+              <span class="schedule-time">14:30</span>
+              <span class="schedule-name">客户交付评审 · 阶段验收与风险同步</span>
+            </div>
+            <span class="schedule-meta">飞书会议 · 晨间简报${s['morning-brief'] ? '已开' : '已关'}</span>
+          </div>
+
+          <div class="todo-list">
+            ${state.todos.map(t => `
+              <div class="todo-row ${t.done ? 'done' : ''}" data-todo-id="${t.id}">
+                <span class="todo-check">
+                  <svg viewBox="0 0 24 24" style="font-size:11px"><path d="M20 6 9 17l-5-5"/></svg>
+                </span>
+                <span class="todo-text">${escapeHtml(t.text)}</span>
+                <span class="todo-tag">${escapeHtml(t.tag)}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="card-footer">
+          <button class="btn-tonal" id="btnSummarizeToday">
+            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            在对话中总结今日
+          </button>
+          <button class="btn-portal" data-portal-cat="shortcuts-brief" data-portal-id="evening-review">
+            简报与快捷键 →
+          </button>
+        </div>
+      </article>
+
+      <!-- Card 2 (Row1 Col 8-12): 近期交付与上下文 -->
+      <article class="bento-card span-5" data-card-id="card-deliverables">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="card-icon">
+              <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>
+            </span>
+            <span class="card-title">近期交付与上下文</span>
+          </div>
+          <span class="pill pill-neutral">${state.deliverables.length} 份活跃</span>
+        </div>
+
+        <div class="card-body">
+          ${state.deliverables.map(doc => `
+            <button class="doc-row" data-doc-id="${doc.id}">
+              <div class="doc-main">
+                <div class="doc-title">${escapeHtml(doc.title)}</div>
+                <div class="doc-meta">${escapeHtml(doc.meta)}</div>
+              </div>
+              <span class="doc-action">${escapeHtml(doc.action)}</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="card-footer">
+          <span style="font-size:11.5px;color:var(--outline)">点击任意文档带入对话续写</span>
+          <button class="btn-portal" data-portal-cat="rules-a2a" data-portal-id="memory-layers">
+            记忆与工作区 →
+          </button>
+        </div>
+      </article>
+
+      <!-- Card 3 (Row2 Col 1-6): 协作与待确认 -->
+      <article class="bento-card span-6" data-card-id="card-inbox">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="card-icon">
+              <svg viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            </span>
+            <span class="card-title">协作与待确认</span>
+            <span class="nav-badge">${pendingInbox.length}</span>
+          </div>
+          <span class="pill ${s['a2a-enabled'] ? 'pill-ok' : 'pill-neutral'}">${s['a2a-enabled'] ? '协同在线' : '协同离线'}</span>
+        </div>
+
+        <div class="card-body">
+          ${pendingInbox.length ? pendingInbox.map(item => `
+            <div class="inbox-item">
+              <div class="inbox-info">
+                <div class="inbox-title">${escapeHtml(item.title)}</div>
+                <div class="inbox-sub">${escapeHtml(item.sub)}</div>
+              </div>
+              <div class="inbox-actions">
+                <button class="mini-btn" data-inbox-act="approve" data-inbox-id="${item.id}">批准</button>
+                <button class="mini-btn ghost" data-inbox-act="defer" data-inbox-id="${item.id}">稍后</button>
+              </div>
+            </div>
+          `).join('') : `
+            <div class="inbox-item" style="justify-content:center;padding:22px 12px;flex-direction:column;gap:6px">
+              <span style="font-size:12.5px;color:var(--on-variant)">当前待确认事项已全部处理</span>
+              <button class="btn-portal subtle" id="restoreInboxBtn">恢复示例事项</button>
+            </div>
+          `}
+        </div>
+
+        <div class="card-footer">
+          <button class="btn-portal subtle" data-portal-cat="rules-a2a" data-portal-id="a2a-name" style="font-size:12px">
+            对外助理名称：<b style="color:var(--on-surface);font-weight:600">${escapeHtml(s['a2a-name'])}</b>
+          </button>
+          <button class="btn-portal" data-portal-cat="rules-a2a" data-portal-id="a2a-name">
+            协作与规则 →
+          </button>
+        </div>
+      </article>
+
+      <!-- Card 4 (Row2 Col 7-12): 连接与系统守护 (Only compact status card, all rows clickable!) -->
+      <article class="bento-card span-6" data-card-id="card-guardian">
+        <div class="card-head">
+          <div class="card-title-group">
+            <span class="card-icon">
+              <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </span>
+            <span class="card-title">连接与系统守护</span>
+          </div>
+          <button class="pill pill-clickable ${missingPerms > 0 ? 'pill-err' : 'pill-ok'}" data-portal-cat="permissions-privacy" data-portal-id="perm-screen" title="查看 macOS 系统授权详情">
+            ${missingPerms > 0 ? `${missingPerms} 项待授权` : '权限已就绪'}
+          </button>
+        </div>
+
+        <div class="card-body">
+          <div class="status-list">
+            <button class="status-row-btn" data-portal-cat="connectors-mcp" data-portal-id="conn-lark">
+              <span class="status-row-name">飞书 / Lark</span>
+              <span class="status-row-right">
+                <span class="pill ${connectorPillClass(s['conn-lark'])}">${escapeHtml(s['conn-lark'])}</span>
+                <span class="row-chevron">›</span>
+              </span>
+            </button>
+
+            <button class="status-row-btn" data-portal-cat="connectors-mcp" data-portal-id="mcp-postgres">
+              <span class="status-row-name">外部 MCP 工具</span>
+              <span class="status-row-right">
+                <span class="pill ${mcpModePillClass(mcpFigma.mode, mcpFigma.enabled)}">${escapeHtml(mcpFigma.name)} · ${mcpFigma.enabled ? escapeHtml(mcpFigma.mode) : '关'}</span>
+                <span class="pill ${mcpModePillClass(mcpPg.mode, mcpPg.enabled)}">${escapeHtml(mcpPg.name)} · ${mcpPg.enabled ? escapeHtml(mcpPg.mode) : '关'}</span>
+                <span class="row-chevron">›</span>
+              </span>
+            </button>
+
+            <button class="status-row-btn" data-portal-cat="permissions-privacy" data-portal-id="perm-screen">
+              <span class="status-row-name">macOS 系统权限</span>
+              <span class="status-row-right">
+                <span class="pill ${missingPerms === 0 ? 'pill-ok' : 'pill-err'}">${escapeHtml(permRowLabel)}</span>
+                <span class="row-chevron">›</span>
+              </span>
+            </button>
+
+            <button class="status-row-btn" data-portal-cat="permissions-privacy" data-portal-id="clip-record">
+              <span class="status-row-name">剪贴板历史</span>
+              <span class="status-row-right">
+                <span class="pill ${s['clip-record'] ? 'pill-ok' : 'pill-wait'}">${s['clip-record'] ? '记录中' : '已暂停'}</span>
+                <span class="row-chevron">›</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card-footer">
+          <button class="btn-portal" data-portal-cat="connectors-mcp" data-portal-id="conn-lark">
+            管理连接器与 MCP →
+          </button>
+          <button class="btn-portal subtle" data-portal-cat="permissions-privacy" data-portal-id="perm-screen">
+            权限与隐私 →
+          </button>
+        </div>
+      </article>
+    `;
+  }
+
+  /* =========================================================================
+   * 6. RENDER VIEW 2: 对话 (Dual Bubbles + Smart Intent + Instant Apply/Undo)
+   * ========================================================================= */
+  function renderChatChips() {
+    const s = state.settings;
+    const chips = [
+      { label: '草拟客户阶段验收确认邮件', prompt: '帮我草拟一段给客户的阶段验收确认邮件，语气专业简洁。' },
+      { label: '总结今日日程与待办', prompt: '帮我总结今日日程、待办与关键进展。' },
+      s['default-model'] !== 'deepseek-v4-pro'
+        ? { label: '切到 Pro 模型做深度评审', prompt: '把默认模型换成 deepseek-v4-pro，思考深度设为中' }
+        : { label: '切回 Flash 快速模式', prompt: '把默认模型换成 deepseek-v4-flash，思考深度设为低' },
+      s['evening-review']
+        ? { label: '关闭 18:00 晚间回顾', prompt: '帮我关掉晚间回顾推送，顺便查一下轻浮窗快捷键' }
+        : { label: '重新开启晚间回顾', prompt: '重新开启晚间回顾推送，顺便查一下轻浮窗快捷键' }
+    ];
+    document.getElementById('chatChips').innerHTML = chips.map(c =>
+      `<button class="suggest-chip" data-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
+    ).join('');
+  }
+
+  function renderInlineSettingCard(msg, msgIdx) {
+    const s = state.settings;
+    const cardType = msg.cardType;
+    const appliedBanner = msg.appliedText && !msg.undone ? `
+      <div class="mini-applied-bar">
+        <span>✓ ${escapeHtml(msg.appliedText)}</span>
+        ${msg.undoPayload ? `<button class="mini-undo-btn" data-chat-undo="${msgIdx}">撤销</button>` : ''}
+      </div>
+    ` : msg.undone ? `
+      <div class="mini-applied-bar" style="background:var(--surface-container);color:var(--on-variant)">
+        <span>已撤销刚才的更改，仍可在下方重新调整</span>
+      </div>
+    ` : '';
+
+    if (cardType === 'models') {
+      return `
+        <div class="mini-setting-card">
+          <div class="mini-setting-head">
+            <span class="mini-setting-title">模型与思考深度</span>
+            <span class="pill pill-run">即时生效</span>
+          </div>
+          ${appliedBanner}
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>默认模型</b>对话与任务默认引擎</div>
+            <select class="ui-select" data-chat-model>
+              ${MODEL_OPTIONS.map(m =>
+                `<option value="${m.id}" ${s['default-model'] === m.id ? 'selected' : ''}>${m.label}</option>`
+              ).join('')}
+            </select>
+          </div>
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>思考深度</b>平衡速度与推理深度</div>
+            <div class="seg-group">
+              ${['关闭', '低', '中', '高'].map(d =>
+                `<button class="seg-btn ${s['thinking-depth'] === d ? 'active' : ''}" data-chat-depth="${d}">${d}</button>`
+              ).join('')}
+            </div>
+          </div>
+          <div class="mini-setting-foot">
+            <span>归属：设置与能力 › 模型与智能</span>
+            <button class="btn-portal" data-chat-portal-cat="models" data-chat-portal-id="default-model">前往定位 →</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (cardType === 'connectors') {
+      const mcpFigma = s.mcpServers[0];
+      const mcpPg = s.mcpServers[1];
+      return `
+        <div class="mini-setting-card">
+          <div class="mini-setting-head">
+            <span class="mini-setting-title">连接器与外部 MCP 策略</span>
+            <span class="pill pill-primary">即时生效</span>
+          </div>
+          ${appliedBanner}
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>飞书 / Lark</b>外部数据源读写权限</div>
+            <select class="ui-select" data-chat-conn="conn-lark">
+              ${['仅只读', '可读写（写前确认）', '已暂停', '未连接'].map(opt =>
+                `<option value="${opt}" ${s['conn-lark'] === opt ? 'selected' : ''}>${opt}</option>`
+              ).join('')}
+            </select>
+          </div>
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>MCP · ${escapeHtml(mcpFigma.name)}</b>模型可见暴露策略</div>
+            <select class="ui-select" data-chat-mcp-mode="${mcpFigma.id}">
+              ${MCP_MODES.map(opt =>
+                `<option value="${opt.id}" ${mcpFigma.mode === opt.id ? 'selected' : ''}>${opt.short}</option>`
+              ).join('')}
+            </select>
+          </div>
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>MCP · ${escapeHtml(mcpPg.name)}</b>模型可见暴露策略</div>
+            <select class="ui-select" data-chat-mcp-mode="${mcpPg.id}">
+              ${MCP_MODES.map(opt =>
+                `<option value="${opt.id}" ${mcpPg.mode === opt.id ? 'selected' : ''}>${opt.short}</option>`
+              ).join('')}
+            </select>
+          </div>
+          <div class="mini-setting-foot">
+            <span>归属：设置与能力 › 连接器与 MCP</span>
+            <button class="btn-portal" data-chat-portal-cat="connectors-mcp" data-chat-portal-id="conn-lark">前往定位 →</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (cardType === 'brief') {
+      return `
+        <div class="mini-setting-card">
+          <div class="mini-setting-head">
+            <span class="mini-setting-title">定时简报与全局快捷键</span>
+            <span class="pill ${s['evening-review'] ? 'pill-ok' : 'pill-neutral'}">${s['evening-review'] ? '晚间回顾已开' : '晚间回顾已关'}</span>
+          </div>
+          ${appliedBanner}
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>晚间回顾（每日 18:00 后）</b>关闭后不再推送晚报</div>
+            <button class="switch ${s['evening-review'] ? 'on' : ''}" data-chat-bool="evening-review" data-label="晚间回顾 (18:00)" data-cat="shortcuts-brief" aria-label="切换晚间回顾"></button>
+          </div>
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>晨间简报（每日 09:00）</b>工作日早间日程摘要</div>
+            <button class="switch ${s['morning-brief'] ? 'on' : ''}" data-chat-bool="morning-brief" data-label="晨间简报 (09:00)" data-cat="shortcuts-brief" aria-label="切换晨间简报"></button>
+          </div>
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>全局快捷键</b>随时唤出轻浮窗或搜索</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+              <span class="kbd">轻浮窗 ⌥ Space</span>
+              <span class="kbd">搜索 ⌘K</span>
+              <span class="kbd">设置 ⌘,</span>
+            </div>
+          </div>
+          <div class="mini-setting-foot">
+            <span>归属：设置与能力 › 快捷键与简报</span>
+            <button class="btn-portal" data-chat-portal-cat="shortcuts-brief" data-chat-portal-id="evening-review">前往定位 →</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (cardType === 'privacy') {
+      return `
+        <div class="mini-setting-card">
+          <div class="mini-setting-head">
+            <span class="mini-setting-title">系统权限与剪贴板隐私</span>
+            <span class="pill ${s['perm-screen'] ? 'pill-ok' : 'pill-err'}">屏幕录制：${s['perm-screen'] ? '已授权' : '未授权'}</span>
+          </div>
+          ${appliedBanner}
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>macOS 屏幕录制权限</b>当前状态：${s['perm-screen'] ? '已授权生效' : '未授权，桌面截图诊断受限'}</div>
+            <button class="btn-tonal" data-chat-perm="perm-screen">${s['perm-screen'] ? '模拟撤销' : '模拟完成授权'}</button>
+          </div>
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>记录剪贴板历史</b>关闭即暂停记录敏感复制</div>
+            <button class="switch ${s['clip-record'] ? 'on' : ''}" data-chat-bool="clip-record" data-label="记录剪贴板历史" data-cat="permissions-privacy" aria-label="切换记录剪贴板历史"></button>
+          </div>
+          <div class="mini-setting-foot">
+            <span>归属：设置与能力 › 权限与隐私</span>
+            <button class="btn-portal" data-chat-portal-cat="permissions-privacy" data-chat-portal-id="perm-screen">前往定位 →</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (cardType === 'a2a') {
+      return `
+        <div class="mini-setting-card">
+          <div class="mini-setting-head">
+            <span class="mini-setting-title">协同身份与团队规则</span>
+            <span class="pill pill-neutral">${s['a2a-enabled'] ? '协同在线' : '协同离线'}</span>
+          </div>
+          ${appliedBanner}
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>对外助理名称</b>同事在协作请求中可见</div>
+            <div style="display:flex;gap:6px">
+              <input type="text" class="ui-input" style="width:138px" data-chat-a2a-input value="${escapeHtml(s['a2a-name'])}">
+              <button class="btn-tonal" data-chat-a2a-save>保存</button>
+            </div>
+          </div>
+          <div class="mini-setting-row">
+            <div class="mini-setting-label"><b>对外邮件口径规范</b>团队规则 · 发信前自动校验</div>
+            <button class="switch ${s['rule-l2-email'] ? 'on' : ''}" data-chat-bool="rule-l2-email" data-label="对外邮件口径规范" data-cat="rules-a2a" aria-label="切换对外邮件口径规范"></button>
+          </div>
+          <div class="mini-setting-foot">
+            <span>归属：设置与能力 › 规则、记忆与协作</span>
+            <button class="btn-portal" data-chat-portal-cat="rules-a2a" data-chat-portal-id="a2a-name">前往定位 →</button>
+          </div>
+        </div>
+      `;
+    }
+
+    return '';
+  }
+
+  function renderChat() {
+    const s = state.settings;
+    document.getElementById('chatSidebar').classList.toggle('collapsed', state.sidebarCollapsed);
+    document.getElementById('chatModelTag').textContent = `${s['default-model']} · ${formatThinkingPill(s['thinking-depth'])}`;
+
+    document.getElementById('sessionList').innerHTML = state.sessions.map(sess => `
+      <button class="session-item ${sess.id === state.activeSessionId ? 'active' : ''}" data-session-id="${sess.id}">
+        <span class="session-name">${escapeHtml(sess.title)}</span>
+        <span class="session-time">${escapeHtml(sess.time)}</span>
+      </button>
+    `).join('');
+
+    const active = state.sessions.find(x => x.id === state.activeSessionId) || state.sessions[0];
+    document.getElementById('activeSessionTitle').textContent = active.title;
+
+    document.getElementById('chatCol').innerHTML = active.messages.map((m, idx) => {
+      const timeHtml = m.time ? `<div class="chat-timestamp">${escapeHtml(m.time)}</div>` : '';
+      if (m.role === 'user') {
+        return `${timeHtml}<div class="msg-row user-row"><div class="user-bubble">${escapeHtml(m.text)}</div></div>`;
+      }
+      const cardHtml = m.cardType ? renderInlineSettingCard(m, idx) : '';
+      return `
+        ${timeHtml}
+        <div class="msg-row">
+          <span class="agent-avatar">✦</span>
+          <div class="ai-bubble">${m.html}${cardHtml}</div>
+        </div>
+      `;
+    }).join('');
+
+    renderChatChips();
+
+    const stream = document.getElementById('chatStream');
+    stream.scrollTop = stream.scrollHeight;
+  }
+
+  /* Strict Business-Task vs Setting-Intent Classifier (P0 Fix) */
+  function handleChatSend(rawText) {
+    const text = (rawText || '').trim();
+    if (!text) return;
+
+    const active = state.sessions.find(x => x.id === state.activeSessionId) || state.sessions[0];
+    active.messages.push({ role: 'user', text });
+    active.time = '刚刚';
+
+    const lower = text.toLowerCase();
+    const s = state.settings;
+    let reply = null;
+
+    // 0. Explicit Business Drafting / Summarization Tasks — NEVER hijack as settings!
+    const isDraftingEmail = /(草拟|起草|写一封|写一段|帮我写|润色|回复).*(邮件|信|确认函|验收)/.test(text)
+      && !/(规则|规范|开关|关闭.*规范|关掉.*规范|开启.*规范)/.test(text);
+    const isDocContinuation = /(完善|整理|润色).*(方案|清单|周报|草稿|文档)/.test(text);
+    const isSummaryToday = /(总结今日|今日总结|今天安排|今日日程)/.test(text);
+
+    if (isDraftingEmail) {
+      const ruleNote = s['rule-l2-email'] ? '已遵循团队「对外邮件口径规范」校对语气与落款' : '按标准商务语气生成';
+      reply = {
+        role: 'ai',
+        html: `
+          <p>好的，这是为你起草的阶段验收确认邮件，可直接复制或发给客户：</p>
+          <div class="draft-box">
+            <div class="draft-box-head">
+              <span>邮件草稿 · 阶段验收确认</span>
+              <span>${ruleNote}</span>
+            </div>
+            <p><b>主题：</b>Q4 阶段交付成果验收确认函</p>
+            <p style="margin-top:6px">您好，</p>
+            <p style="margin-top:4px">本阶段核心功能联调与测试验证已全部完成，交付清单及试跑环境已同步至项目文档。烦请您于本周五前核对并回复确认，如有细节需要调整，我们随时响应配合。</p>
+            <p style="margin-top:6px">顺祝商祺，<br>${escapeHtml(s['a2a-name'])} · 项目交付组</p>
+          </div>
+        `
+      };
+    } else if (isDocContinuation) {
+      reply = {
+        role: 'ai',
+        html: `<p>已载入相关文档上下文，为你提炼出 3 条可直接落地的补充要点：</p><ul><li><b>验收签字门槛</b>：明确核心路径零阻塞缺陷 + 关键权限授权闭环作为签字前提。</li><li><b>风险兜底方案</b>：对外部数据源连接提供只读降级开关，确保演示与试跑稳定。</li><li><b>时间节点对齐</b>：12 月 18 日开放沙箱试跑，预留 2 个工作日集中收敛反馈。</li></ul><p>需要我直接把这段内容写入原文档吗？</p>`
+      };
+    } else if (isSummaryToday) {
+      const done = state.todos.filter(t => t.done).length;
+      const pendingIn = state.inbox.filter(i => i.status === 'pending').length;
+      const missingP = countMissingPermissions();
+      reply = {
+        role: 'ai',
+        html: `<p><b>今日工作速览：</b></p><ul><li><b>关键日程</b>：14:30 客户交付评审（飞书会议）。</li><li><b>待办进度</b>：已完成 ${done}/${state.todos.length} 项，优先推进交付里程碑清单。</li><li><b>协作与状态</b>：待确认事项 ${pendingIn} 条；当前使用 <b>${escapeHtml(s['default-model'])}</b>（思考：${escapeHtml(s['thinking-depth'])}）；系统还有 ${missingP} 项 macOS 权限待授权。</li></ul>`
+      };
+    }
+    // 1. Model & Thinking Depth Setting Intent
+    else if (/(模型|model|思考深度|思考.*(高|中|低|关)|deepseek|claude|sonnet|\br1\b)/.test(lower) &&
+             /(换|切|改|设|调|用|配置|模型|思考深度)/.test(lower)) {
+      const prevModel = s['default-model'];
+      const prevDepth = s['thinking-depth'];
+      const changes = [];
+      if (/v4-pro|\bpro\b/.test(lower)) {
+        s['default-model'] = 'deepseek-v4-pro';
+        recordRecent('default-model', '默认模型', 'models');
+        changes.push('默认模型 → deepseek-v4-pro');
+      } else if (/v4-flash|\bflash\b/.test(lower)) {
+        s['default-model'] = 'deepseek-v4-flash';
+        recordRecent('default-model', '默认模型', 'models');
+        changes.push('默认模型 → deepseek-v4-flash');
+      } else if (/claude|sonnet/.test(lower)) {
+        s['default-model'] = 'claude-sonnet-4';
+        recordRecent('default-model', '默认模型', 'models');
+        changes.push('默认模型 → claude-sonnet-4');
+      } else if (/\br1\b/.test(lower)) {
+        s['default-model'] = 'deepseek-r1';
+        recordRecent('default-model', '默认模型', 'models');
+        changes.push('默认模型 → deepseek-r1');
+      }
+      if (/(深度.*高|思考.*高|设为高|改高)/.test(lower)) {
+        s['thinking-depth'] = '高';
+        recordRecent('thinking-depth', '思考深度', 'models');
+        changes.push('思考深度 → 高');
+      } else if (/(深度.*中|思考.*中|设为中|调.*中|改中)/.test(lower)) {
+        s['thinking-depth'] = '中';
+        recordRecent('thinking-depth', '思考深度', 'models');
+        changes.push('思考深度 → 中');
+      } else if (/(深度.*低|思考.*低|设为低|改低)/.test(lower)) {
+        s['thinking-depth'] = '低';
+        recordRecent('thinking-depth', '思考深度', 'models');
+        changes.push('思考深度 → 低');
+      } else if (/(关闭思考|关.*深度|深度.*关)/.test(lower)) {
+        s['thinking-depth'] = '关闭';
+        recordRecent('thinking-depth', '思考深度', 'models');
+        changes.push('思考深度 → 关闭');
+      }
+      reply = {
+        role: 'ai',
+        html: changes.length
+          ? `<p>已为你调整完成，当前对话与轻卡均已同步更新：</p>`
+          : `<p>可以在下方直接切换默认模型与思考深度，修改后会立即生效：</p>`,
+        cardType: 'models',
+        appliedText: changes.length ? `已更新：${changes.join('，')}` : null,
+        undoPayload: changes.length ? { kind: 'models', prevModel, prevDepth } : null
+      };
+    }
+    // 2. Connectors & MCP Setting Intent
+    else if (/(飞书|lark|连接器|mcp|暴露|figma|postgres)/.test(lower) &&
+             /(改|换|切|升|调|管|查|看|开|关|只读|读写|direct|code|defer|hide)/.test(lower)) {
+      const prevLark = s['conn-lark'];
+      const prevPgMode = s.mcpServers[1].mode;
+      const changes = [];
+      if (/(飞书|lark)/.test(lower) && /(可读写|读写|升级)/.test(lower)) {
+        s['conn-lark'] = '可读写（写前确认）';
+        recordRecent('conn-lark', '飞书 / Lark 权限', 'connectors-mcp');
+        changes.push('飞书 / Lark → 可读写（写前确认）');
+      } else if (/(飞书|lark)/.test(lower) && /只读/.test(lower)) {
+        s['conn-lark'] = '仅只读';
+        recordRecent('conn-lark', '飞书 / Lark 权限', 'connectors-mcp');
+        changes.push('飞书 / Lark → 仅只读');
+      }
+      if (/postgres/.test(lower) && /direct/.test(lower)) {
+        s.mcpServers[1].mode = 'Direct';
+        recordRecent('mcp-postgres', 'MCP 服务 · postgres-ro', 'connectors-mcp');
+        changes.push('postgres-ro → Direct');
+      }
+      reply = {
+        role: 'ai',
+        html: changes.length
+          ? `<p>已按你的要求更新连接器/MCP 配置，下方可继续微调或随时撤销：</p>`
+          : `<p>已为你调出连接器与 MCP 暴露策略卡片，修改后会实时同步：</p>`,
+        cardType: 'connectors',
+        appliedText: changes.length ? `已更新：${changes.join('，')}` : null,
+        undoPayload: changes.length ? { kind: 'connectors', prevLark, prevPgMode } : null
+      };
+    }
+    // 3. Briefings & Global Shortcuts Setting Intent
+    else if (/(晚间回顾|晚报|晨间简报|晨报|快捷键|呼出|shortcut|18:00)/.test(lower)) {
+      const prevEvening = s['evening-review'];
+      const prevMorning = s['morning-brief'];
+      const changes = [];
+      if (/(关|停|取消)/.test(lower) && /(晚间|晚报|18:00|推送|通知)/.test(lower)) {
+        s['evening-review'] = false;
+        recordRecent('evening-review', '晚间回顾 (18:00)', 'shortcuts-brief');
+        changes.push('已关闭晚间回顾（18:00 后）');
+      } else if (/(开|启|恢复)/.test(lower) && /(晚间|晚报|18:00)/.test(lower)) {
+        s['evening-review'] = true;
+        recordRecent('evening-review', '晚间回顾 (18:00)', 'shortcuts-brief');
+        changes.push('已开启晚间回顾（18:00 后）');
+      }
+      reply = {
+        role: 'ai',
+        html: changes.length
+          ? `<p>已帮你处理好晚间回顾开关；呼出轻浮窗的全局快捷键是 <b>⌥ Space</b>，也可在下方查看全部快捷键：</p>`
+          : `<p>当前呼出轻浮窗的全局快捷键是 <b>⌥ Space</b>，下方可直接管理早晚简报开关：</p>`,
+        cardType: 'brief',
+        appliedText: changes.length ? changes.join('，') : null,
+        undoPayload: changes.length ? { kind: 'brief', prevEvening, prevMorning } : null
+      };
+    }
+    // 4. Permissions & Clipboard Privacy Setting Intent
+    else if (/(录屏|屏幕录制|屏幕.*权限|系统权限|剪贴板|clipboard)/.test(lower)) {
+      const prevClip = s['clip-record'];
+      const changes = [];
+      if (/(暂停|关|停)/.test(lower) && /剪贴板/.test(lower)) {
+        s['clip-record'] = false;
+        recordRecent('clip-record', '记录剪贴板历史', 'permissions-privacy');
+        changes.push('已暂停记录剪贴板历史');
+      } else if (/(恢复|开启|打开)/.test(lower) && /剪贴板/.test(lower)) {
+        s['clip-record'] = true;
+        recordRecent('clip-record', '记录剪贴板历史', 'permissions-privacy');
+        changes.push('已恢复记录剪贴板历史');
+      }
+      reply = {
+        role: 'ai',
+        html: `<p>当前 macOS <b>屏幕录制</b> 状态为 <b>${s['perm-screen'] ? '已授权' : '未授权'}</b>，剪贴板历史目前处于 <b>${s['clip-record'] ? '记录中' : '已暂停'}</b>：</p>`,
+        cardType: 'privacy',
+        appliedText: changes.length ? changes.join('，') : null,
+        undoPayload: changes.length ? { kind: 'privacy', prevClip } : null
+      };
+    }
+    // 5. Assistant Name & Team Rules Setting Intent (Strictly parses target name & toggle!)
+    else if (/(助理名|助理.*名|对外.*名|改名|昵称|a2a|口径规范|邮件.*规范|邮件.*规则|l2)/.test(lower)) {
+      const prevName = s['a2a-name'];
+      const prevEmailRule = s['rule-l2-email'];
+      const changes = [];
+
+      // Parse target name e.g. "把对外助理名字改成星河助理" / "改名为「小光」"
+      const nameMatch = text.match(/(?:改成|改为|叫|设为|换成)\s*[「"“]?([^\s，。,.!！？」"”]{2,14})[」"”]?/);
+      if (nameMatch && nameMatch[1] && !/(关闭|开启|打开|停用)/.test(nameMatch[1])) {
+        s['a2a-name'] = nameMatch[1];
+        recordRecent('a2a-name', '对外助理名称', 'rules-a2a');
+        changes.push(`对外助理名称已更新为「${s['a2a-name']}」`);
+      }
+      if (/(关|停|取消)/.test(lower) && /(规范|规则|邮件)/.test(lower)) {
+        s['rule-l2-email'] = false;
+        recordRecent('rule-l2-email', '对外邮件口径规范', 'rules-a2a');
+        changes.push('已关闭「对外邮件口径规范」');
+      } else if (/(开|启|恢复)/.test(lower) && /(规范|规则|邮件)/.test(lower)) {
+        s['rule-l2-email'] = true;
+        recordRecent('rule-l2-email', '对外邮件口径规范', 'rules-a2a');
+        changes.push('已开启「对外邮件口径规范」');
+      }
+
+      reply = {
+        role: 'ai',
+        html: changes.length
+          ? `<p>已为你生效并同步到协作卡片，如需撤销或继续调整可直接在下方操作：</p>`
+          : `<p>已调出对外助理身份与团队规则快捷卡片，改完会同步到首页协作模块：</p>`,
+        cardType: 'a2a',
+        appliedText: changes.length ? changes.join('，') : null,
+        undoPayload: changes.length ? { kind: 'a2a', prevName, prevEmailRule } : null
+      };
+    }
+    // General natural reply
+    else {
+      reply = {
+        role: 'ai',
+        html: `<p>收到「${escapeHtml(text)}」。我已结合当前工作区上下文为你准备执行思路——如果你希望我直接输出成文档草稿、邮件或待办拆解，补充一句目标读者或格式即可。</p>`
+      };
+    }
+
+    active.messages.push(reply);
+    renderAll();
+  }
+
+  function undoChatChange(msgIdx) {
+    const active = state.sessions.find(x => x.id === state.activeSessionId) || state.sessions[0];
+    const msg = active.messages[msgIdx];
+    if (!msg || !msg.undoPayload || msg.undone) return;
+    const u = msg.undoPayload;
+    const s = state.settings;
+    if (u.kind === 'models') {
+      s['default-model'] = u.prevModel;
+      s['thinking-depth'] = u.prevDepth;
+    } else if (u.kind === 'connectors') {
+      s['conn-lark'] = u.prevLark;
+      s.mcpServers[1].mode = u.prevPgMode;
+    } else if (u.kind === 'brief') {
+      s['evening-review'] = u.prevEvening;
+      s['morning-brief'] = u.prevMorning;
+    } else if (u.kind === 'privacy') {
+      s['clip-record'] = u.prevClip;
+    } else if (u.kind === 'a2a') {
+      s['a2a-name'] = u.prevName;
+      s['rule-l2-email'] = u.prevEmailRule;
+    }
+    msg.undone = true;
+    renderAll();
+    showToast('已撤销刚才的设置更改');
+  }
+
+  /* =========================================================================
+   * 7. RENDER VIEW 3: 设置与能力 (1D Fixed 7 Categories)
+   * ========================================================================= */
+  function renderSettingRowHtml(item, showCategoryBadge) {
+    const s = state.settings;
+    const catTag = showCategoryBadge
+      ? `<span class="pill pill-neutral" style="font-size:11px">${escapeHtml(catName(item.cat))}</span>`
+      : '';
+    const itemBadge = item.badge
+      ? `<span class="pill pill-neutral" style="font-size:11px">${escapeHtml(item.badge)}</span>`
+      : '';
+    const locatedTag = `<span class="located-badge">已定位</span>`;
+    let ctrlHtml = '';
+    let extraBodyHtml = '';
+    let isVertical = false;
+
+    if (item.type === 'bool') {
+      const on = item.boolGetter();
+      ctrlHtml = `<button class="switch ${on ? 'on' : ''}" data-set-bool="${item.id}" aria-checked="${on}" role="switch"></button>`;
+    } else if (item.id === 'default-model') {
+      ctrlHtml = `
+        <select class="ui-select" data-set-select="default-model">
+          ${MODEL_OPTIONS.map(m =>
+            `<option value="${m.id}" ${s['default-model'] === m.id ? 'selected' : ''}>${m.label}（${m.note}）</option>`
+          ).join('')}
+        </select>
+      `;
+    } else if (item.id === 'thinking-depth') {
+      ctrlHtml = `
+        <div class="seg-group">
+          ${['关闭', '低', '中', '高'].map(d =>
+            `<button class="seg-btn ${s['thinking-depth'] === d ? 'active' : ''}" data-set-seg="thinking-depth" data-val="${d}">${d}</button>`
+          ).join('')}
+        </div>
+      `;
+    } else if (item.id === 'api-key') {
+      ctrlHtml = `
+        <input type="${state.apiKeyVisible ? 'text' : 'password'}" class="ui-input" style="width:210px;font-family:'SF Mono',monospace;font-size:12px" id="apiKeyInput" value="${escapeHtml(s['api-key'])}">
+        <button class="btn-outlined" data-toggle-apikey>${state.apiKeyVisible ? '隐藏' : '显示'}</button>
+      `;
+    } else if (item.id === 'skin') {
+      const opts = [['paper', '纸面亮色'], ['dark', '深墨暗色'], ['glass', '磨砂玻璃']];
+      ctrlHtml = `
+        <div class="seg-group">
+          ${opts.map(([v, l]) =>
+            `<button class="seg-btn ${s.skin === v ? 'active' : ''}" data-set-seg="skin" data-val="${v}">${l}</button>`
+          ).join('')}
+        </div>
+      `;
+    } else if (item.id === 'launch-mode') {
+      ctrlHtml = `
+        <div class="seg-group">
+          ${['轻浮窗', '侧边对话卡', '桌面控制台'].map(v =>
+            `<button class="seg-btn ${s['launch-mode'] === v ? 'active' : ''}" data-set-seg="launch-mode" data-val="${v}">${v}</button>`
+          ).join('')}
+        </div>
+      `;
+    } else if (item.id === 'card-layer') {
+      ctrlHtml = `
+        <div class="seg-group">
+          ${['贴桌面', '置顶悬浮'].map(v =>
+            `<button class="seg-btn ${s['card-layer'] === v ? 'active' : ''}" data-set-seg="card-layer" data-val="${v}">${v}</button>`
+          ).join('')}
+        </div>
+      `;
+    } else if (item.id === 'card-motion') {
+      ctrlHtml = `
+        <select class="ui-select" data-set-select="card-motion">
+          ${['渐入', '3D 翻折', '反折', '弹跳', '侧滑'].map(v =>
+            `<option value="${v}" ${s['card-motion'] === v ? 'selected' : ''}>${v}</option>`
+          ).join('')}
+        </select>
+      `;
+    } else if (item.id === 'language') {
+      ctrlHtml = `
+        <div class="seg-group">
+          ${['简体中文', 'English'].map(v =>
+            `<button class="seg-btn ${s.language === v ? 'active' : ''}" data-set-seg="language" data-val="${v}">${v}</button>`
+          ).join('')}
+        </div>
+      `;
+    } else if (item.id === 'global-shortcuts') {
+      isVertical = true;
+      extraBodyHtml = `
+        <div class="shortcut-grid">
+          <div class="shortcut-box"><span>呼出轻浮窗</span><span class="kbd">⌥ Space</span></div>
+          <div class="shortcut-box"><span>打开完整桌面控制台</span><span class="kbd">⌥⇧ Space</span></div>
+          <div class="shortcut-box"><span>全局搜索</span><span class="kbd">⌘ K</span></div>
+          <div class="shortcut-box"><span>打开设置与能力</span><span class="kbd">⌘ ,</span></div>
+        </div>
+      `;
+    } else if (item.id.startsWith('conn-')) {
+      // Single clean status-dot + select (NO duplicate pill + select!)
+      ctrlHtml = `
+        <div class="ui-select-dot-wrap">
+          <i class="status-dot-lg ${connectorDotClass(s[item.id])}"></i>
+          <select class="ui-select" data-set-select="${item.id}">
+            ${['仅只读', '可读写（写前确认）', '已暂停', '未连接'].map(v =>
+              `<option value="${v}" ${s[item.id] === v ? 'selected' : ''}>${v}</option>`
+            ).join('')}
+          </select>
+        </div>
+      `;
+    } else if (item.type === 'mcp') {
+      const m = s.mcpServers.find(x => x.id === item.id);
+      ctrlHtml = `
+        <select class="ui-select" style="width:260px" data-mcp-mode="${m.id}" title="控制工具对模型的可见方式">
+          ${MCP_MODES.map(opt =>
+            `<option value="${opt.id}" ${m.mode === opt.id ? 'selected' : ''}>${opt.label}</option>`
+          ).join('')}
+        </select>
+        <button class="switch ${m.enabled ? 'on' : ''}" data-mcp-toggle="${m.id}" aria-checked="${m.enabled}" role="switch" title="彻底开启或停用此 MCP 服务"></button>
+      `;
+    } else if (item.id === 'rule-l1') {
+      ctrlHtml = `<button class="switch on" disabled aria-label="组织安全底线规则已锁定"></button>`;
+    } else if (item.id === 'rule-l3-user') {
+      isVertical = true;
+      extraBodyHtml = `
+        <div style="display:flex;gap:8px;align-items:flex-start">
+          <textarea class="ui-input" id="userRuleTextarea" style="flex:1;height:62px;padding:8px 11px;resize:none;line-height:1.5">${escapeHtml(s['rule-l3-user'])}</textarea>
+          <button class="btn-tonal" data-save-user-rule>保存偏好</button>
+        </div>
+      `;
+    } else if (item.id === 'a2a-name') {
+      ctrlHtml = `
+        <input type="text" class="ui-input" id="a2aNameInput" style="width:168px" value="${escapeHtml(s['a2a-name'])}">
+        <button class="btn-tonal" data-save-a2a-name>保存</button>
+      `;
+    } else if (item.id === 'a2a-auto') {
+      ctrlHtml = `
+        <select class="ui-select" data-set-select="a2a-auto">
+          ${['逐条人工确认', '仅同组自动回复', '仅记录待办'].map(v =>
+            `<option value="${v}" ${s['a2a-auto'] === v ? 'selected' : ''}>${v}</option>`
+          ).join('')}
+        </select>
+      `;
+    } else if (item.type === 'perm') {
+      const ok = s[item.id];
+      ctrlHtml = `
+        <span class="pill ${ok ? 'pill-ok' : (item.id === 'perm-screen' ? 'pill-err' : 'pill-wait')}">${ok ? '已授权' : '未授权'}</span>
+        <button class="${ok ? 'btn-outlined' : 'btn-tonal'}" data-toggle-perm="${item.id}">${ok ? '模拟撤销' : '前往授权 / 模拟开启'}</button>
+      `;
+    } else if (item.id === 'clip-exclude') {
+      isVertical = true;
+      extraBodyHtml = `
+        <div class="tag-list">
+          ${s['clip-exclude'].map(app => `
+            <span class="app-tag">${escapeHtml(app)}<button data-remove-exclude="${escapeHtml(app)}" title="移除">×</button></span>
+          `).join('')}
+          <div style="display:inline-flex;gap:6px;align-items:center">
+            <input type="text" class="ui-input" id="addExcludeInput" placeholder="添加排除应用…" style="width:146px;height:28px;font-size:12px">
+            <button class="btn-outlined" style="padding:3px 10px;font-size:12px" data-add-exclude>添加</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const locateBtn = showCategoryBadge
+      ? `<button class="btn-portal subtle" style="margin-left:4px" data-filter-locate-cat="${item.cat}" data-filter-locate-id="${item.id}">所在分类 →</button>`
+      : '';
+
+    if (isVertical) {
+      return `
+        <div class="setting-row vertical" data-setting-id="${item.id}">
+          <div class="setting-row-top">
+            <div class="setting-info">
+              <div class="setting-title-line">
+                <span class="setting-title">${escapeHtml(item.title)}</span>
+                ${itemBadge}${catTag}${locatedTag}
+              </div>
+              <div class="setting-desc">${escapeHtml(item.desc)}</div>
+            </div>
+            <div class="setting-ctrl">${ctrlHtml}${locateBtn}</div>
+          </div>
+          ${extraBodyHtml}
+        </div>
+      `;
+    }
+
+    return `
+      <div class="setting-row" data-setting-id="${item.id}">
+        <div class="setting-info">
+          <div class="setting-title-line">
+            <span class="setting-title">${escapeHtml(item.title)}</span>
+            ${itemBadge}${catTag}${locatedTag}
+          </div>
+          <div class="setting-desc">${escapeHtml(item.desc)}</div>
+        </div>
+        <div class="setting-ctrl">${ctrlHtml}${locateBtn}</div>
+      </div>
+    `;
+  }
+
+  function renderSettings() {
+    document.getElementById('settingsCatList').innerHTML = CATEGORIES.map(c => `
+      <button class="cat-btn ${state.settingsCat === c.id && !state.settingsFilter ? 'active' : ''}" data-cat-id="${c.id}">
+        <span class="cat-idx">${c.idx}</span>
+        <span>${escapeHtml(c.name)}</span>
+      </button>
+    `).join('');
+
+    const bcEl = document.getElementById('settingsBreadcrumb');
+    if (state.settingsFilter) {
+      bcEl.innerHTML = `<span>设置与能力</span><span class="bc-sep">/</span><b>筛选：「${escapeHtml(state.settingsFilter)}」</b>`;
+    } else if (state.focusedSettingTitle) {
+      bcEl.innerHTML = `<span>设置与能力</span><span class="bc-sep">/</span><span>${escapeHtml(catName(state.settingsCat))}</span><span class="bc-sep">/</span><b>${escapeHtml(state.focusedSettingTitle)}</b>`;
+    } else {
+      bcEl.innerHTML = `<span>设置与能力</span><span class="bc-sep">/</span><b>${escapeHtml(catName(state.settingsCat))}</b>`;
+    }
+
+    const retWrap = document.getElementById('settingsReturnWrap');
+    retWrap.innerHTML = state.portalReturn
+      ? `<button class="btn-tonal" id="portalReturnBtn">← ${escapeHtml(state.portalReturn.label)}</button>`
+      : '';
+
+    const body = document.getElementById('settingsBody');
+    const catalog = getSettingsCatalog();
+    const q = state.settingsFilter.trim().toLowerCase();
+
+    if (q) {
+      const matched = catalog
+        .map(item => ({ item, score: scoreSettingMatch(item, q) }))
+        .filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map(x => x.item);
+
+      if (!matched.length) {
+        body.innerHTML = `
+          <div style="padding:40px 20px;text-align:center;color:var(--outline)">
+            <p style="font-size:14px;color:var(--on-variant);font-weight:500">未找到包含「${escapeHtml(state.settingsFilter)}」的设置项</p>
+            <p style="font-size:12.5px;margin-top:6px">试试搜索：模型、飞书、MCP、晚间回顾、快捷键、录屏、剪贴板、助理名称</p>
+          </div>
+        `;
+        return;
+      }
+      body.innerHTML = `
+        <div class="sec-header">
+          <div>
+            <h2>筛选结果（${matched.length} 项）</h2>
+            <p>已按相关性排序，可直接修改或点击「所在分类 →」查看归属位置</p>
+          </div>
+        </div>
+        <div class="setting-group">
+          ${matched.map(item => renderSettingRowHtml(item, true)).join('')}
+        </div>
+      `;
+      return;
+    }
+
+    const curCat = CATEGORIES.find(c => c.id === state.settingsCat) || CATEGORIES[0];
+    const recentHtml = `
+      <div class="recent-strip">
+        <div class="recent-head">
+          <span>最近修改 / 常用设置</span>
+          <small>一键跳转对应项</small>
+        </div>
+        <div class="recent-pills">
+          ${state.recentSettings.map(r => `
+            <button class="recent-chip" data-recent-cat="${r.cat}" data-recent-id="${r.id}">
+              <span>${escapeHtml(r.label)}</span>
+              ${r.justChanged ? '<span class="recent-tag">刚刚修改</span>' : ''}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    const catItems = catalog.filter(x => x.cat === curCat.id);
+    let sectionsHtml = '';
+
+    if (curCat.id === 'appearance') {
+      const general = catItems.filter(x => ['launch-at-login', 'auto-update', 'language'].includes(x.id));
+      const look = catItems.filter(x => !['launch-at-login', 'auto-update', 'language'].includes(x.id));
+      sectionsHtml = `
+        <div class="subsec-title"><span>外观与桌面交互</span></div>
+        <div class="setting-group">${look.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+        <div class="subsec-title"><span>启动、更新与语言</span></div>
+        <div class="setting-group">${general.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+      `;
+    } else if (curCat.id === 'connectors-mcp') {
+      const conns = catItems.filter(x => x.id.startsWith('conn-'));
+      const mcps = catItems.filter(x => x.type === 'mcp');
+      sectionsHtml = `
+        <div class="subsec-title">
+          <span>外部数据源连接器</span>
+          <button class="btn-outlined" id="importPluginBtn">导入标准 Plugin</button>
+        </div>
+        <div class="setting-group">${conns.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+
+        <div class="subsec-title">
+          <span>外部 MCP 工具服务</span>
+          <button class="btn-tonal" id="toggleAddMcpBtn">${state.showAddMcp ? '收起表单' : '+ 添加 stdio / HTTP 服务'}</button>
+        </div>
+        <p class="subsec-hint">下拉框控制工具对模型的可见方式（Hide 仅向模型隐藏、服务仍在后台运行）；右侧总开关用于彻底启停连接。</p>
+        ${state.showAddMcp ? `
+          <div class="inline-form-box">
+            <input type="text" class="ui-input" id="newMcpName" placeholder="服务名（如 linear-mcp）" style="width:170px">
+            <select class="ui-select" id="newMcpTransport">
+              <option value="stdio">stdio</option>
+              <option value="HTTP">HTTP</option>
+            </select>
+            <select class="ui-select" id="newMcpMode">
+              ${MCP_MODES.map(opt => `<option value="${opt.id}" ${opt.id === 'Defer' ? 'selected' : ''}>${opt.short}</option>`).join('')}
+            </select>
+            <button class="btn-filled" id="confirmAddMcpBtn">确认添加</button>
+          </div>
+        ` : ''}
+        <div class="setting-group">${mcps.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+      `;
+    } else if (curCat.id === 'skills-modules') {
+      const skills = catItems.filter(x => x.id.startsWith('skill-'));
+      const mods = catItems.filter(x => x.id.startsWith('mod-'));
+      const dev = catItems.filter(x => x.id === 'dev-xray');
+      sectionsHtml = `
+        <div class="subsec-title"><span>助理内置技能（${skills.filter(x => x.boolGetter()).length}/${skills.length} 已启用）</span></div>
+        <div class="setting-group">${skills.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+        <div class="subsec-title"><span>场景工作模式与权限范围</span></div>
+        <div class="setting-group">${mods.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+        <div class="subsec-title"><span>开发者选项</span></div>
+        <div class="setting-group">${dev.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+      `;
+    } else if (curCat.id === 'rules-a2a') {
+      const rules = catItems.filter(x => x.id.startsWith('rule-'));
+      const mem = catItems.filter(x => x.id === 'memory-layers');
+      const a2a = catItems.filter(x => x.id.startsWith('a2a-'));
+      sectionsHtml = `
+        <div class="subsec-title"><span>协作规则（全局强制 / 团队规则 / 个人偏好）</span></div>
+        <div class="setting-group">${rules.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+        <div class="subsec-title"><span>记忆与工作区</span></div>
+        <div class="setting-group">${mem.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+        <div class="subsec-title">
+          <span>局域网助理协同</span>
+          <button class="btn-outlined" id="scanA2aBtn">扫描局域网同伴</button>
+        </div>
+        <div class="setting-group">${a2a.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+      `;
+    } else if (curCat.id === 'permissions-privacy') {
+      const perms = catItems.filter(x => x.id.startsWith('perm-'));
+      const clips = catItems.filter(x => x.id.startsWith('clip-'));
+      sectionsHtml = `
+        <div class="subsec-title">
+          <span>macOS 系统权限</span>
+          <button class="btn-outlined" id="resetPermBtn">重置旧授权记录</button>
+        </div>
+        <div class="setting-group">${perms.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+        <div class="subsec-title"><span>剪贴板历史隐私</span></div>
+        <div class="setting-group">${clips.map(i => renderSettingRowHtml(i, false)).join('')}</div>
+      `;
+    } else {
+      sectionsHtml = `<div class="setting-group">${catItems.map(i => renderSettingRowHtml(i, false)).join('')}</div>`;
+    }
+
+    body.innerHTML = `
+      ${recentHtml}
+      <div class="sec-header">
+        <div>
+          <h2>${curCat.idx}. ${escapeHtml(curCat.name)}</h2>
+          <p>${escapeHtml(curCat.desc)}</p>
+        </div>
+      </div>
+      ${sectionsHtml}
+    `;
+  }
+
+  /* =========================================================================
+   * 8. GLOBAL CMD+K COMMAND PALETTE (Weighted Scoring)
+   * ========================================================================= */
+  let cmdkOpen = false;
+  let cmdkSelectedIdx = 0;
+  let cmdkFlatList = [];
+
+  function openCmdk() {
+    closeModelPopover();
+    cmdkOpen = true;
+    cmdkSelectedIdx = 0;
+    const backdrop = document.getElementById('cmdkBackdrop');
+    const input = document.getElementById('cmdkInput');
+    backdrop.classList.add('open');
+    input.value = '';
+    renderCmdkResults('');
+    requestAnimationFrame(() => input.focus());
+  }
+
+  function closeCmdk() {
+    cmdkOpen = false;
+    document.getElementById('cmdkBackdrop').classList.remove('open');
+  }
+
+  function renderCmdkResults(query) {
+    const q = query.trim().toLowerCase();
+    const catalog = getSettingsCatalog();
+
+    const matchedSettings = (q
+      ? catalog
+          .map(item => ({ item, score: scoreSettingMatch(item, q) }))
+          .filter(x => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .map(x => x.item)
+      : catalog.filter(item => ['default-model', 'thinking-depth', 'conn-lark', 'mcp-postgres', 'evening-review', 'global-shortcuts', 'perm-screen', 'clip-record', 'a2a-name'].includes(item.id))
+    ).slice(0, 9);
+
+    const matchedDocs = state.deliverables.filter(d =>
+      q && `${d.title} ${d.meta}`.toLowerCase().includes(q)
+    );
+
+    const matchedCards = BENTO_SEARCH_ITEMS.filter(c =>
+      !q || `${c.title} ${c.desc} ${c.keywords}`.toLowerCase().includes(q)
+    ).slice(0, q ? 4 : 2);
+
+    const matchedSessions = state.sessions.filter(sess =>
+      !q || sess.title.toLowerCase().includes(q)
+    ).slice(0, 3);
+
+    cmdkFlatList = [];
+    let html = '';
+
+    if (matchedSettings.length) {
+      html += `<div class="cmdk-group-title">设置与开关（${matchedSettings.length}）</div>`;
+      matchedSettings.forEach(item => {
+        const idx = cmdkFlatList.length;
+        cmdkFlatList.push({ kind: 'setting', item });
+        const hasInlineSwitch = item.type === 'bool' || item.type === 'mcp';
+        const isOn = hasInlineSwitch ? item.boolGetter() : false;
+        html += `
+          <div class="cmdk-row ${idx === cmdkSelectedIdx ? 'selected' : ''}" data-cmdk-idx="${idx}">
+            <div class="cmdk-row-main">
+              <div class="cmdk-row-title">${escapeHtml(item.title)}</div>
+              <div class="cmdk-row-path">设置与能力 › ${escapeHtml(catName(item.cat))}</div>
+            </div>
+            <div class="cmdk-row-right">
+              ${hasInlineSwitch ? `
+                <button class="switch ${isOn ? 'on' : ''}" data-cmdk-toggle="${item.id}" title="直接切换开关" aria-checked="${isOn}" role="switch"></button>
+              ` : `
+                <span class="pill pill-neutral">${escapeHtml(item.valueText())}</span>
+              `}
+              <span style="font-size:11.5px;color:var(--primary)">前往 →</span>
+            </div>
+          </div>
+        `;
+      });
+    }
+
+    if (matchedDocs.length) {
+      html += `<div class="cmdk-group-title">近期交付文档</div>`;
+      matchedDocs.forEach(d => {
+        const idx = cmdkFlatList.length;
+        cmdkFlatList.push({ kind: 'doc', doc: d });
+        html += `
+          <div class="cmdk-row ${idx === cmdkSelectedIdx ? 'selected' : ''}" data-cmdk-idx="${idx}">
+            <div class="cmdk-row-main">
+              <div class="cmdk-row-title">${escapeHtml(d.title)}</div>
+              <div class="cmdk-row-path">${escapeHtml(d.meta)}</div>
+            </div>
+            <div class="cmdk-row-right"><span class="pill pill-primary">带入对话</span></div>
+          </div>
+        `;
+      });
+    }
+
+    if (matchedCards.length) {
+      html += `<div class="cmdk-group-title">首页轻卡</div>`;
+      matchedCards.forEach(c => {
+        const idx = cmdkFlatList.length;
+        cmdkFlatList.push({ kind: 'card', card: c });
+        html += `
+          <div class="cmdk-row ${idx === cmdkSelectedIdx ? 'selected' : ''}" data-cmdk-idx="${idx}">
+            <div class="cmdk-row-main">
+              <div class="cmdk-row-title">${escapeHtml(c.title)}</div>
+              <div class="cmdk-row-path">轻卡概览 · ${escapeHtml(c.desc)}</div>
+            </div>
+            <div class="cmdk-row-right"><span class="pill pill-neutral">查看</span></div>
+          </div>
+        `;
+      });
+    }
+
+    if (matchedSessions.length) {
+      html += `<div class="cmdk-group-title">对话会话</div>`;
+      matchedSessions.forEach(sess => {
+        const idx = cmdkFlatList.length;
+        cmdkFlatList.push({ kind: 'session', session: sess });
+        html += `
+          <div class="cmdk-row ${idx === cmdkSelectedIdx ? 'selected' : ''}" data-cmdk-idx="${idx}">
+            <div class="cmdk-row-main">
+              <div class="cmdk-row-title">${escapeHtml(sess.title)}</div>
+              <div class="cmdk-row-path">对话 · ${escapeHtml(sess.time)}</div>
+            </div>
+            <div class="cmdk-row-right"><span class="pill pill-neutral">进入</span></div>
+          </div>
+        `;
+      });
+    }
+
+    if (!cmdkFlatList.length) {
+      html = `<div style="padding:36px 16px;text-align:center;color:var(--outline)">没有找到「${escapeHtml(query)}」相关结果，试试搜「MCP / 飞书 / 晚报 / 快捷键 / 录屏 / 剪贴板 / 助理名」</div>`;
+    }
+
+    if (cmdkSelectedIdx >= cmdkFlatList.length) cmdkSelectedIdx = 0;
+    document.getElementById('cmdkResults').innerHTML = html;
+  }
+
+  function executeCmdkEntry(idx) {
+    const entry = cmdkFlatList[idx];
+    if (!entry) return;
+    const prevView = state.view;
+    closeCmdk();
+    if (entry.kind === 'setting') {
+      jumpToSetting(entry.item.cat, entry.item.id, prevView === 'overview' ? 'overview' : prevView === 'chat' ? 'chat' : null);
+    } else if (entry.kind === 'doc') {
+      state.activeSessionId = 'main';
+      switchView('chat');
+      handleChatSend(entry.doc.prompt);
+    } else if (entry.kind === 'card') {
+      jumpToCard(entry.card.id);
+    } else if (entry.kind === 'session') {
+      state.activeSessionId = entry.session.id;
+      switchView('chat');
+    }
+  }
+
+  /* =========================================================================
+   * 9. MASTER RENDER & EVENT DELEGATION
+   * ========================================================================= */
+  function renderAll() {
+    renderOverview();
+    renderChat();
+    renderSettings();
+    if (document.getElementById('modelPopover').classList.contains('open')) {
+      renderModelPopover();
+    }
+    if (cmdkOpen) {
+      renderCmdkResults(document.getElementById('cmdkInput').value);
+    }
+  }
+
+  // Top nav switching
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.view === 'settings') {
+        state.focusedSettingId = null;
+        state.focusedSettingTitle = null;
+      }
+      switchView(btn.dataset.view);
+    });
+  });
+
+  // Global search button
+  document.getElementById('cmdkTrigger').addEventListener('click', openCmdk);
+
+  // Quick Task Bar on Overview
+  const quickAskInput = document.getElementById('quickAskInput');
+  const quickAskSend = document.getElementById('quickAskSend');
+  function syncQuickAskBtn() {
+    quickAskSend.classList.toggle('ready', quickAskInput.value.trim().length > 0);
+  }
+  function submitQuickAsk() {
+    const txt = quickAskInput.value.trim();
+    if (!txt) return;
+    quickAskInput.value = '';
+    syncQuickAskBtn();
+    state.activeSessionId = 'main';
+    switchView('chat');
+    handleChatSend(txt);
+  }
+  quickAskInput.addEventListener('input', syncQuickAskBtn);
+  quickAskInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitQuickAsk();
+    }
+  });
+  quickAskSend.addEventListener('click', submitQuickAsk);
+
+  // Model & Depth Popover triggers (Home + Chat)
+  document.getElementById('homeModelPill').addEventListener('click', e => {
+    e.stopPropagation();
+    openModelPopover(e.currentTarget);
+  });
+  document.getElementById('chatModelPill').addEventListener('click', e => {
+    e.stopPropagation();
+    openModelPopover(e.currentTarget);
+  });
+  document.getElementById('modelPopover').addEventListener('click', e => {
+    e.stopPropagation();
+    const mBtn = e.target.closest('[data-pop-model]');
+    if (mBtn) {
+      state.settings['default-model'] = mBtn.dataset.popModel;
+      onSettingMutated('default-model', '默认模型', 'models', `默认模型已切换为 ${mBtn.dataset.popModel}`);
+      return;
+    }
+    const dBtn = e.target.closest('[data-pop-depth]');
+    if (dBtn) {
+      state.settings['thinking-depth'] = dBtn.dataset.popDepth;
+      onSettingMutated('thinking-depth', '思考深度', 'models', `思考深度已设为：${dBtn.dataset.popDepth}`);
+      return;
+    }
+    if (e.target.closest('#popGoModelSettings')) {
+      const origin = state.view === 'overview' ? 'overview' : state.view === 'chat' ? 'chat' : null;
+      jumpToSetting('models', 'default-model', origin);
+    }
+  });
+  document.addEventListener('click', e => {
+    const pop = document.getElementById('modelPopover');
+    if (pop.classList.contains('open') && !pop.contains(e.target)) {
+      closeModelPopover();
+    }
+  });
+
+  // Global keyboard shortcuts
+  document.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (cmdkOpen) closeCmdk();
+      else openCmdk();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      e.preventDefault();
+      if (cmdkOpen) closeCmdk();
+      switchView('settings');
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (cmdkOpen) { e.preventDefault(); closeCmdk(); return; }
+      if (document.getElementById('modelPopover').classList.contains('open')) {
+        e.preventDefault(); closeModelPopover(); return;
+      }
+    }
+    if (cmdkOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (cmdkFlatList.length) {
+          cmdkSelectedIdx = (cmdkSelectedIdx + 1) % cmdkFlatList.length;
+          renderCmdkResults(document.getElementById('cmdkInput').value);
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (cmdkFlatList.length) {
+          cmdkSelectedIdx = (cmdkSelectedIdx - 1 + cmdkFlatList.length) % cmdkFlatList.length;
+          renderCmdkResults(document.getElementById('cmdkInput').value);
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        executeCmdkEntry(cmdkSelectedIdx);
+      }
+    }
+  });
+
+  // Cmd+K interactions
+  document.getElementById('cmdkBackdrop').addEventListener('click', e => {
+    if (e.target.id === 'cmdkBackdrop') closeCmdk();
+  });
+  document.getElementById('cmdkInput').addEventListener('input', e => {
+    cmdkSelectedIdx = 0;
+    renderCmdkResults(e.target.value);
+  });
+  document.getElementById('cmdkResults').addEventListener('click', e => {
+    const toggleBtn = e.target.closest('[data-cmdk-toggle]');
+    if (toggleBtn) {
+      e.stopPropagation();
+      const id = toggleBtn.dataset.cmdkToggle;
+      const item = getSettingsCatalog().find(x => x.id === id);
+      if (item && item.boolToggle) item.boolToggle();
+      return;
+    }
+    const row = e.target.closest('[data-cmdk-idx]');
+    if (row) executeCmdkEntry(Number(row.dataset.cmdkIdx));
+  });
+
+  // Overview interactions
+  document.getElementById('bentoGrid').addEventListener('click', e => {
+    const todoRow = e.target.closest('[data-todo-id]');
+    if (todoRow) {
+      const t = state.todos.find(x => x.id === todoRow.dataset.todoId);
+      if (t) { t.done = !t.done; renderOverview(); }
+      return;
+    }
+    const docBtn = e.target.closest('[data-doc-id]');
+    if (docBtn) {
+      const doc = state.deliverables.find(x => x.id === docBtn.dataset.docId);
+      if (doc) {
+        state.activeSessionId = 'main';
+        switchView('chat');
+        handleChatSend(doc.prompt);
+      }
+      return;
+    }
+    const portalBtn = e.target.closest('[data-portal-cat]');
+    if (portalBtn) {
+      jumpToSetting(portalBtn.dataset.portalCat, portalBtn.dataset.portalId, 'overview');
+      return;
+    }
+    const inboxBtn = e.target.closest('[data-inbox-act]');
+    if (inboxBtn) {
+      const item = state.inbox.find(x => x.id === inboxBtn.dataset.inboxId);
+      if (item) {
+        item.status = inboxBtn.dataset.inboxAct;
+        renderOverview();
+        showToast(inboxBtn.dataset.inboxAct === 'approve' ? `已批准：${item.title}` : `已标记稍后处理：${item.title}`);
+      }
+      return;
+    }
+    if (e.target.closest('#restoreInboxBtn')) {
+      state.inbox.forEach(i => i.status = 'pending');
+      renderOverview();
+      return;
+    }
+    if (e.target.closest('#btnSummarizeToday')) {
+      state.activeSessionId = 'main';
+      switchView('chat');
+      handleChatSend('帮我总结今日日程、待办与关键进展。');
+    }
+  });
+
+  // Chat interactions
+  document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    renderChat();
+  });
+  document.getElementById('newChatBtn').addEventListener('click', () => {
+    const id = 'sess-' + Date.now();
+    state.sessions.unshift({
+      id,
+      title: `新对话 ${state.sessions.length}`,
+      time: '刚刚',
+      messages: [
+        { role: 'ai', time: '刚刚', html: '<p>新会话已创建。直接交代你想推进的事情，或让我帮你调整任意设置。</p>' }
+      ]
+    });
+    state.activeSessionId = id;
+    renderChat();
+  });
+  document.getElementById('sessionList').addEventListener('click', e => {
+    const btn = e.target.closest('[data-session-id]');
+    if (btn) { state.activeSessionId = btn.dataset.sessionId; renderChat(); }
+  });
+  document.getElementById('chatChips').addEventListener('click', e => {
+    const chip = e.target.closest('[data-prompt]');
+    if (chip) handleChatSend(chip.dataset.prompt);
+  });
+  document.getElementById('chatPlusBtn').addEventListener('click', () => {
+    showToast('已关联当前工作区文档上下文（演示模式）');
+  });
+
+  const chatInput = document.getElementById('chatInput');
+  const chatSendBtn = document.getElementById('chatSendBtn');
+  function syncSendBtn() {
+    chatSendBtn.classList.toggle('ready', chatInput.value.trim().length > 0);
+  }
+  chatInput.addEventListener('input', syncSendBtn);
+  chatInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleChatSend(chatInput.value);
+      chatInput.value = '';
+      syncSendBtn();
+    }
+  });
+  chatSendBtn.addEventListener('click', () => {
+    handleChatSend(chatInput.value);
+    chatInput.value = '';
+    syncSendBtn();
+  });
+
+  // Inline mini-setting-card controls inside Chat stream
+  document.getElementById('chatCol').addEventListener('change', e => {
+    if (e.target.matches('[data-chat-model]')) {
+      state.settings['default-model'] = e.target.value;
+      onSettingMutated('default-model', '默认模型', 'models', `默认模型已切换为 ${e.target.value}`);
+    } else if (e.target.matches('[data-chat-conn]')) {
+      const key = e.target.dataset.chatConn;
+      state.settings[key] = e.target.value;
+      onSettingMutated(key, '飞书 / Lark 权限', 'connectors-mcp', `飞书 / Lark 已更新为：${e.target.value}`);
+    } else if (e.target.matches('[data-chat-mcp-mode]')) {
+      const m = state.settings.mcpServers.find(x => x.id === e.target.dataset.chatMcpMode);
+      if (m) {
+        m.mode = e.target.value;
+        onSettingMutated(m.id, `MCP 服务 · ${m.name}`, 'connectors-mcp', `MCP ${m.name} 暴露策略已改为 ${m.mode}`);
+      }
+    }
+  });
+  document.getElementById('chatCol').addEventListener('click', e => {
+    const undoBtn = e.target.closest('[data-chat-undo]');
+    if (undoBtn) { undoChatChange(Number(undoBtn.dataset.chatUndo)); return; }
+
+    const depthBtn = e.target.closest('[data-chat-depth]');
+    if (depthBtn) {
+      state.settings['thinking-depth'] = depthBtn.dataset.chatDepth;
+      onSettingMutated('thinking-depth', '思考深度', 'models', `思考深度已设为：${depthBtn.dataset.chatDepth}`);
+      return;
+    }
+    const boolBtn = e.target.closest('[data-chat-bool]');
+    if (boolBtn) {
+      toggleBool(boolBtn.dataset.chatBool, boolBtn.dataset.label, boolBtn.dataset.cat);
+      return;
+    }
+    const permBtn = e.target.closest('[data-chat-perm]');
+    if (permBtn) {
+      const key = permBtn.dataset.chatPerm;
+      state.settings[key] = !state.settings[key];
+      onSettingMutated(key, 'macOS 屏幕录制权限', 'permissions-privacy', `屏幕录制权限已${state.settings[key] ? '授权生效' : '设为未授权'}`);
+      return;
+    }
+    if (e.target.closest('[data-chat-a2a-save]')) {
+      const card = e.target.closest('.mini-setting-card');
+      const inp = card ? card.querySelector('[data-chat-a2a-input]') : null;
+      if (inp && inp.value.trim()) {
+        state.settings['a2a-name'] = inp.value.trim();
+        onSettingMutated('a2a-name', '对外助理名称', 'rules-a2a', `对外助理名称已更新为「${state.settings['a2a-name']}」`);
+      }
+      return;
+    }
+    const portal = e.target.closest('[data-chat-portal-cat]');
+    if (portal) {
+      jumpToSetting(portal.dataset.chatPortalCat, portal.dataset.chatPortalId, 'chat');
+    }
+  });
+
+  // Settings navigation & compact filter
+  document.getElementById('settingsCatList').addEventListener('click', e => {
+    const btn = e.target.closest('[data-cat-id]');
+    if (btn) {
+      state.settingsCat = btn.dataset.catId;
+      state.settingsFilter = '';
+      state.focusedSettingId = null;
+      state.focusedSettingTitle = null;
+      document.getElementById('settingsFilterInput').value = '';
+      document.getElementById('settingsFilterClear').style.display = 'none';
+      renderSettings();
+      document.getElementById('settingsScroll').scrollTop = 0;
+    }
+  });
+
+  document.getElementById('settingsReturnWrap').addEventListener('click', e => {
+    if (e.target.closest('#portalReturnBtn') && state.portalReturn) {
+      switchView(state.portalReturn.view);
+    }
+  });
+
+  const filterInput = document.getElementById('settingsFilterInput');
+  const filterClear = document.getElementById('settingsFilterClear');
+  filterInput.addEventListener('input', e => {
+    state.settingsFilter = e.target.value;
+    filterClear.style.display = state.settingsFilter ? 'grid' : 'none';
+    renderSettings();
+  });
+  filterClear.addEventListener('click', () => {
+    state.settingsFilter = '';
+    filterInput.value = '';
+    filterClear.style.display = 'none';
+    renderSettings();
+    filterInput.focus();
+  });
+
+  // Settings body interactions
+  const settingsBody = document.getElementById('settingsBody');
+  settingsBody.addEventListener('click', e => {
+    const recent = e.target.closest('[data-recent-id]');
+    if (recent) { jumpToSetting(recent.dataset.recentCat, recent.dataset.recentId, 'keep'); return; }
+
+    const locate = e.target.closest('[data-filter-locate-id]');
+    if (locate) { jumpToSetting(locate.dataset.filterLocateCat, locate.dataset.filterLocateId, 'keep'); return; }
+
+    const sw = e.target.closest('[data-set-bool]');
+    if (sw) {
+      const id = sw.dataset.setBool;
+      const item = getSettingsCatalog().find(x => x.id === id);
+      if (item && item.boolToggle) item.boolToggle();
+      return;
+    }
+
+    const seg = e.target.closest('[data-set-seg]');
+    if (seg) {
+      const id = seg.dataset.setSeg;
+      const val = seg.dataset.val;
+      const item = getSettingsCatalog().find(x => x.id === id);
+      state.settings[id] = val;
+      const readable = val === 'paper' ? '纸面亮色' : val === 'dark' ? '深墨暗色' : val === 'glass' ? '磨砂玻璃' : val;
+      onSettingMutated(id, item ? item.title : id, item ? item.cat : state.settingsCat, `已更新：${item ? item.title : id} → ${readable}`);
+      return;
+    }
+
+    if (e.target.closest('[data-toggle-apikey]')) {
+      state.apiKeyVisible = !state.apiKeyVisible;
+      renderSettings();
+      return;
+    }
+
+    const mcpToggle = e.target.closest('[data-mcp-toggle]');
+    if (mcpToggle) {
+      const m = state.settings.mcpServers.find(x => x.id === mcpToggle.dataset.mcpToggle);
+      if (m) {
+        m.enabled = !m.enabled;
+        onSettingMutated(m.id, `MCP 服务 · ${m.name}`, 'connectors-mcp', `MCP 服务 ${m.name} 已${m.enabled ? '开启' : '关闭'}`);
+      }
+      return;
+    }
+
+    if (e.target.closest('#toggleAddMcpBtn')) {
+      state.showAddMcp = !state.showAddMcp;
+      renderSettings();
+      return;
+    }
+
+    if (e.target.closest('#confirmAddMcpBtn')) {
+      const name = (document.getElementById('newMcpName').value || '').trim();
+      if (!name) { showToast('请输入 MCP 服务名称'); return; }
+      const transport = document.getElementById('newMcpTransport').value;
+      const mode = document.getElementById('newMcpMode').value;
+      const id = 'mcp-' + Date.now();
+      state.settings.mcpServers.push({ id, name, transport, desc: `自定义 ${transport} 外部工具服务`, enabled: true, mode });
+      state.showAddMcp = false;
+      onSettingMutated(id, `MCP 服务 · ${name}`, 'connectors-mcp', `已添加 MCP 服务：${name}（${mode}）`);
+      return;
+    }
+
+    if (e.target.closest('#importPluginBtn')) {
+      showToast('已打开标准 Plugin 导入向导（演示模式）');
+      return;
+    }
+
+    if (e.target.closest('[data-save-user-rule]')) {
+      const ta = document.getElementById('userRuleTextarea');
+      if (ta) {
+        state.settings['rule-l3-user'] = ta.value.trim();
+        onSettingMutated('rule-l3-user', '个人协作偏好（USER.md）', 'rules-a2a', '已保存个人协作偏好');
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-save-a2a-name]')) {
+      const inp = document.getElementById('a2aNameInput');
+      if (inp && inp.value.trim()) {
+        state.settings['a2a-name'] = inp.value.trim();
+        onSettingMutated('a2a-name', '对外助理名称', 'rules-a2a', `对外助理名称已保存为「${state.settings['a2a-name']}」`);
+      }
+      return;
+    }
+
+    if (e.target.closest('#scanA2aBtn')) {
+      showToast('局域网扫描完成：发现 2 位在线同伴助理');
+      return;
+    }
+
+    const permBtn = e.target.closest('[data-toggle-perm]');
+    if (permBtn) {
+      const id = permBtn.dataset.togglePerm;
+      const item = getSettingsCatalog().find(x => x.id === id);
+      state.settings[id] = !state.settings[id];
+      onSettingMutated(id, item ? item.title : id, 'permissions-privacy', `${item ? item.title : id}：${state.settings[id] ? '已授权' : '未授权'}`);
+      return;
+    }
+
+    if (e.target.closest('#resetPermBtn')) {
+      showToast('已清理旧版本遗留授权缓存，请按需重新授权');
+      return;
+    }
+
+    const remTag = e.target.closest('[data-remove-exclude]');
+    if (remTag) {
+      const app = remTag.dataset.removeExclude;
+      state.settings['clip-exclude'] = state.settings['clip-exclude'].filter(x => x !== app);
+      onSettingMutated('clip-exclude', '剪贴板永不记录排除应用', 'permissions-privacy', `已从排除列表移除 ${app}`);
+      return;
+    }
+
+    if (e.target.closest('[data-add-exclude]')) {
+      const inp = document.getElementById('addExcludeInput');
+      const val = inp ? inp.value.trim() : '';
+      if (val && !state.settings['clip-exclude'].includes(val)) {
+        state.settings['clip-exclude'].push(val);
+        onSettingMutated('clip-exclude', '剪贴板永不记录排除应用', 'permissions-privacy', `已添加排除应用：${val}`);
+      }
+    }
+  });
+
+  settingsBody.addEventListener('change', e => {
+    if (e.target.matches('[data-set-select]')) {
+      const id = e.target.dataset.setSelect;
+      const item = getSettingsCatalog().find(x => x.id === id);
+      state.settings[id] = e.target.value;
+      onSettingMutated(id, item ? item.title : id, item ? item.cat : state.settingsCat, `已更新：${item ? item.title : id} → ${e.target.value}`);
+    } else if (e.target.matches('[data-mcp-mode]')) {
+      const m = state.settings.mcpServers.find(x => x.id === e.target.dataset.mcpMode);
+      if (m) {
+        m.mode = e.target.value;
+        onSettingMutated(m.id, `MCP 服务 · ${m.name}`, 'connectors-mcp', `MCP ${m.name} 暴露策略已改为 ${m.mode}`);
+      }
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

@@ -3041,57 +3041,71 @@ func (s *Shell) consoleResourcesView() {
 func (s *Shell) consoleSettingsView() {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
+	ia := iaExt(s)
 	if ve.settingsTab == "" {
 		ve.settingsTab = "domains"
 	}
 
 	// Full-height left-right split layout inside the white content pane (zero vertical divider!)
 	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-		// Left full-height Settings Navigation Rail (200px, MD3 SecContainer capsule indicator)
-		ui.Column().Key("c-set-nav").Style(
-			style.Width(200), style.Height(style.Fill), style.Padding(20, 12), style.Gap(4),
-			style.Background(theme.SurfaceLowest), style.NoShrink(true),
-		).Children(func() {
-			ui.Text(s.tr("设置", "Settings")).Style(
-				style.Font(theme.Display), style.FontSize(18), style.FontWeight(600),
-				style.TextColor(theme.Ink), style.Padding(0, 12, 10, 12),
-			)
-			navItem := func(id, lbl string, ico *ui.SVG) {
-				act := ve.settingsTab == id
-				bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-				if act {
-					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+		// Left full-height fixed 1D Settings Navigation Rail (212px, MD3 SecContainer capsule indicator)
+		ui.ScrollView().Key("c-set-nav-scroll").Style(style.Width(212), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
+			ui.Column().Key("c-set-nav").Style(
+				style.Width(style.Fill), style.Padding(20, 12), style.Gap(3),
+				style.Background(theme.SurfaceLowest),
+			).Children(func() {
+				ui.Text(s.tr("设置与能力", "Settings")).Style(
+					style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600),
+					style.TextColor(theme.Ink), style.Padding(0, 12, 10, 12),
+				)
+				navItem := func(id, lbl string, ico *ui.SVG) {
+					act := ve.settingsTab == id && strings.TrimSpace(ia.settingsQuery) == ""
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+					if act {
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					}
+					ui.Row().Key("settab-"+id).Style(
+						style.Height(36), style.Padding(0, 12), style.Radius(999), style.Gap(8), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(func() style.Color {
+							if act {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(lbl).Children(func() {
+						ui.Icon(ico).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
+						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+					}).OnClick(func() {
+						ve.settingsTab = id
+						ia.highlightSettingID = ""
+						ia.lastBreadcrumbItem = ""
+						ia.settingsQuery = ""
+						s.setStr("console:set:query", &ia.settingsQuery, "")
+						s.invalidate()
+					})
 				}
-				ui.Row().Key("settab-"+id).Style(
-					style.Height(36), style.Padding(0, 12), style.Radius(999), style.Gap(8), style.Align(style.Center),
-					style.Background(bg), style.Hover(style.Background(func() style.Color {
-						if act {
-							return bg
-						}
-						return theme.SurfaceHigh
-					}())), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Icon(ico).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
-					ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-				}).OnClick(func() {
-					ve.settingsTab = id
-					s.invalidate()
-				})
-			}
-			navItem("appearance", s.tr("常规与外观", "Appearance"), lucide.Sun())
-			navItem("domains", s.tr("业务模块边界", "Business Modules"), lucide.Layers())
-			navItem("channels", s.tr("渠道与守护", "Channels & Dreams"), lucide.Cable())
-			navItem("team", s.tr("团队与成员", "Team & A2A"), lucide.Users())
-			navItem("rules", s.tr("全局与个人规则", "Global & Rules"), iconRule)
-			navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
+				// Fixed 1D canonical order — predictable muscle memory, never reorders
+				navItem("models", s.tr("模型与智能", "Models & AI"), lucide.Cpu())
+				navItem("appearance", s.tr("常规与外观", "Appearance"), lucide.Sun())
+				navItem("shortcuts", s.tr("快捷键与简报", "Shortcuts & Briefs"), lucide.Keyboard())
+				navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
+				navItem("privacy", s.tr("权限与隐私", "Permissions & Privacy"), lucide.ShieldCheck())
+				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(theme.Line))
+				navItem("domains", s.tr("业务模块边界", "Business Modules"), lucide.Layers())
+				navItem("channels", s.tr("渠道与守护", "Channels & Dreams"), lucide.Cable())
+				navItem("team", s.tr("团队与成员", "Team & A2A"), lucide.Users())
+				navItem("rules", s.tr("全局与个人规则", "Global & Rules"), iconRule)
+			})
 		})
 
-		// Right independent scrollable content area (max-width 760px)
+		// Right independent scrollable content area (centered max-width 800px)
 		ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
 			ui.Column().Key("c-set-body").Style(
-				style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-				style.Padding(24, 28, 40, 20), style.Gap(16),
+				style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+				style.Padding(20, 28, 44, 20), style.Gap(14),
 			).Children(func() {
+				s.consoleSettingsTopControls()
+
 				if ve.notice != "" {
 					ui.Row().Key("cv-notice").Style(
 						style.Padding(9, 14), style.Radius(12), style.Gap(8), style.Align(style.Center),
@@ -3108,9 +3122,20 @@ func (s *Shell) consoleSettingsView() {
 						})
 					})
 				}
+
+				if strings.TrimSpace(ia.settingsQuery) != "" {
+					return
+				}
+
 				switch ve.settingsTab {
+				case "models":
+					s.consoleSettingsModelsTab()
 				case "appearance":
 					s.consoleSettingsAppearanceTab()
+				case "shortcuts":
+					s.consoleSettingsShortcutsTab()
+				case "privacy":
+					s.consoleSettingsPrivacyTab()
 				case "channels":
 					s.consoleSettingsChannelsDreamsTab()
 				case "team":
@@ -3210,6 +3235,83 @@ func (s *Shell) consoleSettingsAppearanceTab() {
 					}).OnClick(func() {
 						if s.settings != nil {
 							s.settings.update(func(x *Settings) { x.Mode = md.id })
+						}
+						s.recordSettingTouch("theme-skin")
+						s.invalidate()
+					})
+				}
+			})
+		})
+	})
+
+	// Desktop behavior, updates & language card
+	s.consoleSettingHighlightCard("update-alerts", "c-set-desktop", func() {
+		ui.Text(s.tr("桌面行为、更新与语言", "Desktop Behavior, Updates & Language")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+
+		rowToggle := func(k, title, desc string, on bool, fn func()) {
+			ui.Row().Key(k).Style(style.Align(style.Center), style.Gap(10), style.Padding(3, 0)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+					ui.Text(title).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
+					ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch(k+"-sw", title, on, fn)
+			})
+		}
+
+		rowToggle("cset-makeroom", s.tr("卡片自动避让其他窗口", "Auto Make-Room for Cards"),
+			s.tr("关闭后桌面卡片保持固定坐标，方便形成空间记忆", "Turn off to anchor desktop cards in place"),
+			st.MakeRoom, func() {
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) { x.MakeRoom = !x.MakeRoom })
+				}
+				s.recordSettingTouch("make-room")
+				s.invalidate()
+			})
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+		rowToggle("cset-ball", s.tr("显示桌面悬浮球", "Show Floating Ball"),
+			s.tr("在桌面角落保留一键呼出轻浮窗的悬浮球", "Keep the desktop floating ball for quick access"),
+			st.Ball, func() {
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) { x.Ball = !x.Ball })
+				}
+				s.recordSettingTouch("floating-ball")
+				s.invalidate()
+			})
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+		updOn := st.EffectiveUpdateAlerts()
+		rowToggle("cset-upd", s.tr("新版本提醒与自动更新", "Update Alerts"),
+			s.tr("检测到新版本时提示原地更新，不丢失系统授权", "Notify on new versions with in-place TCC-safe updates"),
+			updOn, func() {
+				next := !updOn
+				if s.settings != nil {
+					s.settings.update(func(x *Settings) { x.UpdateAlerts = &next })
+				}
+				s.recordSettingTouch("update-alerts")
+				s.invalidate()
+			})
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+		ui.Row().Style(style.Align(style.Center), style.Padding(3, 0)).Children(func() {
+			ui.Text(s.tr("界面语言", "Interface Language")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
+			ui.Spacer()
+			ui.Row().Style(style.Height(30), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
+				for _, lg := range []struct{ id, lbl string }{{LangZH, "中文"}, {LangEN, "English"}} {
+					lg := lg
+					active := st.Language == lg.id || (st.Language == "" && lg.id == LangZH)
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+					if active {
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					}
+					ui.Row().Key("cset-lang-"+lg.id).Style(
+						style.Height(24), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+						style.Background(bg), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(lg.lbl).Children(func() {
+						ui.Text(lg.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
+					}).OnClick(func() {
+						if s.settings != nil {
+							s.settings.update(func(x *Settings) { x.Language = lg.id })
 						}
 						s.invalidate()
 					})
@@ -3589,6 +3691,11 @@ func (s *Shell) consoleSettingsRulesTab() {
 
 func (s *Shell) consoleSettingsConnectorsTab() {
 	accent := s.consoleAccent()
+	ia := iaExt(s)
+	mcpFocused := strings.HasPrefix(ia.highlightSettingID, "mcp-") && s.isSettingHighlighted(ia.highlightSettingID)
+	if mcpFocused {
+		s.consoleSettingsMCPSection()
+	}
 	s.consoleCard("c-set-conns", func() {
 		ui.Text(s.tr("外部数据源与云盘连接器", "External Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(s.tr("遵循最小权限原则：默认以只读模式接入，可随时暂停、断开或调整读写授权。", "Least-privilege by default (read-only). Pause, resume, or disconnect anytime.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
@@ -3667,4 +3774,9 @@ func (s *Shell) consoleSettingsConnectorsTab() {
 			})
 		}
 	})
+
+	// Unified External MCP Servers section directly inside Settings -> Connectors
+	if !mcpFocused {
+		s.consoleSettingsMCPSection()
+	}
 }

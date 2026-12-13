@@ -70,6 +70,7 @@ type message struct {
 	preChipsLen int  // roleAgent: byte length before a trailing show_chips call (used to deduplicate parrot repeats on TurnDone)
 	card        *card.Card
 	confirm     *confirmCard
+	settingCard *inlineSettingCard
 	steps       []stepItem // roleStep: consecutive tool steps inside an Agent Loop turn
 	isErr       bool
 	action      func() // a notice's button, as Restart

@@ -1,0 +1,220 @@
+package shell
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"agentlite/internal/apps"
+	"agentlite/internal/macos"
+	"agentlite/internal/memory"
+	"agentlite/internal/sysmgr"
+	"agentlite/internal/theme"
+)
+
+func TestConsoleOverviewPortalsAndModelPopover(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	e.s.mcpStore = sysmgr.NewMCPStore(t.TempDir())
+	_ = e.s.mcpStore.Upsert(sysmgr.MCPServer{Name: "figma-dev", Command: "npx", Args: []string{"-y", "figma-mcp"}, Exposure: "direct"})
+	_ = e.s.mcpStore.Upsert(sysmgr.MCPServer{Name: "postgres-ro", URL: "https://mcp.example/pg", Exposure: "deferred"})
+
+	// 2 macOS permissions unauthorized (ScreenRecording + FullDiskAccess)
+	e.s.testPerms = macos.PermissionStatus{
+		ScreenRecording: false,
+		Accessibility:   true,
+		FullDiskAccess:  false,
+		Notifications:   true,
+	}
+	_, _, _ = e.data.Todos.Add(apps.NewTodo{Title: "核对客户交付清单"})
+	_, _ = e.data.Inbox.Add(apps.NewInboxItem{
+		ExternalID: "ia-ibx-1",
+		Kind:       apps.InboxApproval,
+		Title:      "对外客户确认邮件待发",
+		Body:       "已按团队规范校验",
+	})
+
+	// Switch to Overview
+	e.s.consoleSwitchView(cViewOverview)
+	settle(ct)
+
+	ovTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{
+		"今日焦点", "近期交付与上下文", "协作与待确认", "连接与系统守护",
+		"deepseek-v4-flash · 思考：低",
+		"2 项待授权", "屏幕录制等 2 项未授权", "记录中",
+		"核对客户交付清单", "对外客户确认邮件待发",
+	} {
+		if !strings.Contains(ovTxt, want) {
+			t.Fatalf("Overview missing %q; got: %s", want, ovTxt)
+		}
+	}
+
+	// Open inline Model/Thinking Popover and switch to Pro + High
+	if err := ct.Click("deepseek-v4-flash · 思考：低"); err != nil {
+		t.Fatalf("open model popover: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("deepseek-v4-pro"); err != nil {
+		t.Fatalf("pick deepseek-v4-pro: %v", err)
+	}
+	settle(ct)
+	if got := e.s.settings.get().Model; got != "deepseek-v4-pro" {
+		t.Fatalf("expected default model deepseek-v4-pro, got %q", got)
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "deepseek-v4-pro · 思考：高") {
+		t.Fatalf("expected unambiguous colon thinking label after switching to pro; got: %s", strings.Join(ct.Texts(), " | "))
+	}
+
+	// Click Evening Review pill -> portal directly into Shortcuts & Briefings with highlight & Back button
+	if err := ct.Click("晚间回顾 · 18:00 开启"); err != nil {
+		t.Fatalf("click evening review portal pill: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "shortcuts" {
+		t.Fatalf("expected portal to jump to settings/shortcuts, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+	setTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"← 返回概览", "已定位", "⌥ Space", "晚间回顾（18:00 后）"} {
+		if !strings.Contains(setTxt, want) {
+			t.Fatalf("Settings shortcuts portal missing %q; got: %s", want, setTxt)
+		}
+	}
+
+	// Return to Overview via smart Back button
+	if err := ct.Click("← 返回概览"); err != nil {
+		t.Fatalf("click smart back button: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewOverview {
+		t.Fatalf("expected Back button to return to Overview, got %q", e.s.console.view)
+	}
+}
+
+func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	e.s.mcpStore = sysmgr.NewMCPStore(t.TempDir())
+	_ = e.s.mcpStore.Upsert(sysmgr.MCPServer{Name: "figma-dev", Command: "npx", Args: []string{"-y", "figma-mcp"}, Exposure: "direct"})
+	_ = e.s.mcpStore.Upsert(sysmgr.MCPServer{Name: "postgres-ro", URL: "https://mcp.example/pg", Exposure: "deferred"})
+
+	// 1. Weighted search: "MCP" ranks MCP items before connectors
+	mcpHits := e.s.searchConsoleSettings("mcp")
+	if len(mcpHits) < 2 {
+		t.Fatalf("expected MCP search hits, got %+v", mcpHits)
+	}
+	if !strings.HasPrefix(mcpHits[0].ID, "mcp-") {
+		t.Fatalf("expected MCP server/section to rank #1 for query 'mcp', got %q (%s)", mcpHits[0].ID, mcpHits[0].Title)
+	}
+
+	// 2. Colloquial synonym "晚报" matches Evening Review
+	briefHits := e.s.searchConsoleSettings("晚报")
+	if len(briefHits) == 0 || briefHits[0].ID != "evening-review" {
+		t.Fatalf("expected '晚报' to match evening-review first, got %+v", briefHits)
+	}
+
+	// 3. Global Cmd+K Explore indexes Settings and jumps to exact tab with highlight
+	expHits := e.s.collectExploreResults("剪贴板", 0)
+	var foundClip *exploreActionItem
+	for i := range expHits {
+		if expHits[i].key == "setting:clip-record" {
+			foundClip = &expHits[i]
+			break
+		}
+	}
+	if foundClip == nil {
+		t.Fatalf("expected Cmd+K Explore to index setting:clip-record for '剪贴板', got %+v", expHits)
+	}
+	foundClip.run()
+	settle(ct)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "privacy" {
+		t.Fatalf("expected Cmd+K setting jump to privacy tab, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+
+	// 4. Positive clipboard switch: turning OFF sets ClipPaused = true
+	if e.s.settings.get().ClipPaused {
+		t.Fatalf("expected clipboard recording active by default")
+	}
+	if err := ct.Click("切换记录剪贴板历史"); err != nil {
+		t.Fatalf("toggle positive clipboard switch: %v", err)
+	}
+	settle(ct)
+	if !e.s.settings.get().ClipPaused {
+		t.Fatalf("expected toggling '记录剪贴板历史' OFF to set ClipPaused=true")
+	}
+
+	// 5. MCP section inside Settings -> Connectors exposes human-readable labels & updates exposure
+	e.s.NavigateToConsoleSetting("connectors", "mcp-list", cViewOverview)
+	settle(ct)
+	connTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"外部 MCP 工具服务", "postgres-ro", "Direct · 直连", "Defer · 按需", "Hide · 隐藏"} {
+		if !strings.Contains(connTxt, want) {
+			t.Fatalf("Connectors/MCP tab missing %q; got: %s", want, connTxt)
+		}
+	}
+	if err := ct.Click("postgres-ro Direct · 直连"); err != nil {
+		t.Fatalf("switch postgres-ro exposure to Direct: %v", err)
+	}
+	settle(ct)
+	srvs, _ := e.s.mcpStore.List()
+	foundDirect := false
+	for _, srv := range srvs {
+		if srv.Name == "postgres-ro" && srv.EffectiveExposure() == "direct" {
+			foundDirect = true
+		}
+	}
+	if !foundDirect {
+		t.Fatalf("expected postgres-ro exposure updated to direct")
+	}
+}
+
+func TestConsoleChatToSettingDisambiguationAndUndo(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	e.s.mem = memory.Open(t.TempDir())
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
+
+	// 1. Business writing task MUST NOT be hijacked even though it contains "邮件"
+	if e.s.tryHandleConsoleSettingNL("帮我草拟一段给客户的阶段验收确认邮件，语气专业简洁。") {
+		t.Fatalf("normal email drafting prompt must NOT be hijacked by setting NL router")
+	}
+
+	// 2. Explicit assistant rename applies immediately & supports 1-click Undo + Portal
+	prevName := e.s.settings.get().EffectiveAgentName()
+	if !e.s.tryHandleConsoleSettingNL("把对外助理名字改成星河助理") {
+		t.Fatalf("expected rename command to be handled by setting NL router")
+	}
+	settle(ct)
+	if got := e.s.settings.get().EffectiveAgentName(); got != "星河助理" {
+		t.Fatalf("expected assistant renamed to 星河助理, got %q", got)
+	}
+	chatTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"对外助理名称已更新为「星河助理」", "撤销", "前往定位 →"} {
+		if !strings.Contains(chatTxt, want) {
+			t.Fatalf("Chat inline setting card missing %q; got: %s", want, chatTxt)
+		}
+	}
+	if err := ct.Click("撤销"); err != nil {
+		t.Fatalf("click undo on inline setting card: %v", err)
+	}
+	settle(ct)
+	if got := e.s.settings.get().EffectiveAgentName(); got != prevName {
+		t.Fatalf("expected Undo to restore %q, got %q", prevName, got)
+	}
+
+	// 3. Portal link inside Chat inline card jumps to Settings -> Team with "← 返回对话"
+	if err := ct.Click("前往定位 →"); err != nil {
+		t.Fatalf("click portal link in chat inline setting card: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "team" {
+		t.Fatalf("expected portal to open settings/team, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "← 返回对话") {
+		t.Fatalf("expected smart '← 返回对话' button when arriving from Chat")
+	}
+
+	_ = ui.RoleButton
+}

@@ -480,6 +480,35 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 	var out []exploreActionItem
 	allow := func(tabIdx int) bool { return tab == 0 || tab == tabIdx }
 
+	// 0. Canonical Settings & Capabilities (weighted: Title > Synonym > Subtitle > Category)
+	if allow(1) {
+		setHits := s.searchConsoleSettings(q)
+		limit := 4
+		if tab == 1 {
+			limit = 8
+		}
+		for i, sh := range setHits {
+			if i >= limit {
+				break
+			}
+			sh := sh
+			out = append(out, exploreActionItem{
+				key:      "setting:" + sh.ID,
+				category: "setting",
+				title:    sh.Title,
+				sub:      s.tr("设置 › ", "Settings › ") + sh.TabLabel + " · " + sh.Subtitle,
+				badge:    s.tr("设置", "Setting"),
+				seed:     theme.SeedSlate,
+				icon:     iconGear,
+				run: func() {
+					ret := s.console.view
+					s.hideExplore()
+					s.NavigateToConsoleSetting(sh.Tab, sh.ID, ret)
+				},
+			})
+		}
+	}
+
 	// 1. Apps & Playbooks (tab 1)
 	if allow(1) {
 		count := 0
@@ -980,7 +1009,7 @@ func (s *Shell) exploreView() {
 							ui.Icon(lucide.Search()).Style(style.FontSize(14), style.TextColor(slate.Primary), style.Margin(style.AutoMargin))
 						})
 						in := ui.TextInput(qSig).
-							Placeholder(s.tr("探索应用、历史聊天、笔记、项目、本机文件，或回车问助理…", "Explore apps, chat history, notes, projects, files, or press Enter to ask…")).
+							Placeholder(s.tr("搜索设置、工具、应用、历史聊天、项目或本机文件，回车问助理…", "Search settings, tools, apps, chats, projects, files, or press Enter to ask…")).
 							OnChange(func() {
 								s.setExploreQuery(qSig.Peek())
 							}).

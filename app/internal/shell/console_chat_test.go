@@ -89,8 +89,11 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 
-	// Right drawer toggle exists in IM Chat.
-	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 动态）"); err != nil {
+	// Right drawer toggle exists in IM Chat; standalone 侧边子会话 topbar button is removed.
+	if err := ct.Click("侧边子会话"); err == nil {
+		t.Fatalf("standalone 侧边子会话 topbar button should be removed")
+	}
+	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 待办 · 动态）"); err != nil {
 		t.Fatalf("expected right drawer toggle in IM Chat: %v", err)
 	}
 	settle(ct)
@@ -136,7 +139,7 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 		t.Fatalf("expected project title in topbar header, got %q", got)
 	}
 	// Right drawer toggle must be hidden outside IM Chat.
-	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 动态）"); err == nil {
+	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 待办 · 动态）"); err == nil {
 		t.Fatalf("right drawer toggle should be hidden in project detail view")
 	}
 
@@ -180,7 +183,7 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 	if got := e.s.consoleHeaderTitle(); got != "架构深审" {
 		t.Fatalf("expected workbench title in topbar, got %q", got)
 	}
-	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 动态）"); err == nil {
+	if err := ct.Click("展开 / 收起右侧边栏（引用 · 成果 · 待办 · 动态）"); err == nil {
 		t.Fatalf("right drawer toggle should be hidden in Workbench view")
 	}
 }
@@ -361,14 +364,13 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		"引用依据",
 		"审阅并确认",
 		"暂不",
-		"待办 · 1 项协作待审批 ›",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("IM Chat view missing %q in %s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "跨人协作 · A2A") {
-		t.Fatalf("stale pending A2A cards should be stowed in Inbox, not dumped into chat stream")
+	if strings.Contains(joined, "跨人协作 · A2A") || strings.Contains(joined, "项协作待审批") {
+		t.Fatalf("pending A2A items belong in Right Drawer 待办 tab, not chat stream or chat header")
 	}
 
 	// 1. Copy action copies message text & renders toast overlay.
@@ -466,18 +468,7 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		t.Fatalf("expected confirmYes and closed review modal, state=%v id=%d", cf.state, e.s.console.reviewConfirmID)
 	}
 
-	// 5. Clicking stowed A2A header pill navigates cleanly to Inbox (待办) where pending A2A items live.
-	if err := ct.Click("待办 · 1 项协作待审批 ›"); err != nil {
-		t.Fatalf("click stowed A2A header pill: %v", err)
-	}
-	settle(ct)
-	if e.s.console.view != cViewInbox {
-		t.Fatalf("expected stowed A2A pill to open Inbox, got %q", e.s.console.view)
-	}
-	e.s.consoleSwitchView(cViewChat)
-	settle(ct)
-
-	// 6. Clicking "引用依据" opens Right Drawer to cites tab; verify all 3 drawer tabs.
+	// 5. Clicking "引用依据" opens Right Drawer to cites tab; verify all 4 drawer tabs (引用 / 成果 / 待办 / 动态).
 	citesN := len(e.s.consoleCollectCitations())
 	if citesN < 2 {
 		t.Fatalf("expected at least 2 citations (receipt + source), got %d", citesN)
@@ -497,9 +488,9 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		}
 	}
 
-	// Switch Right Drawer to 交付成果 (files) tab.
-	if err := ct.Click("交付成果"); err != nil {
-		t.Fatalf("click 交付成果 tab: %v", err)
+	// Switch Right Drawer to 成果 (files) tab.
+	if err := ct.Click("成果"); err != nil {
+		t.Fatalf("click 成果 tab: %v", err)
 	}
 	settle(ct)
 	filesTxt := strings.Join(ct.Texts(), " | ")
@@ -509,10 +500,21 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		}
 	}
 
-	// Switch Right Drawer to 团队动态 (team) tab.
-	if err := ct.Click("团队动态"); err != nil {
-		t.Fatalf("click 团队动态 tab: %v", err)
+	// Switch Right Drawer to 待办 (todos) tab: shows pending A2A approval & link to full 待办 view.
+	if err := ct.Click("待办"); err != nil {
+		t.Fatalf("click 待办 tab: %v", err)
 	}
+	settle(ct)
+	todosTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"待办与待审批", "请求查看 Alpha 接口规范文档", "批准"} {
+		if !strings.Contains(todosTxt, want) {
+			t.Fatalf("Right Drawer todos tab missing %q in %s", want, todosTxt)
+		}
+	}
+
+	// Switch Right Drawer to 动态 (team) tab.
+	e.s.console.rightDrawerTab = "team"
+	e.s.invalidate()
 	settle(ct)
 	teamTxt := strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{"LAN A2A 未启动", "收件箱动态", "请求查看 Alpha 接口规范文档"} {
@@ -520,6 +522,20 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 			t.Fatalf("Right Drawer team tab missing %q in %s", want, teamTxt)
 		}
 	}
+
+	// Verify 前往待办 inside Right Drawer 待办 tab navigates to Inbox.
+	e.s.console.rightDrawerTab = "todos"
+	e.s.invalidate()
+	settle(ct)
+	if err := ct.Click("前往待办"); err != nil {
+		t.Fatalf("click 前往待办 in Right Drawer: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewInbox {
+		t.Fatalf("expected 前往待办 to open Inbox, got %q", e.s.console.view)
+	}
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
 
 	// Click Linked Project chip in IM Chat -> jumps to cViewProjectDetail.
 	if err := ct.Click("Alpha 核心重构"); err != nil {
@@ -579,12 +595,16 @@ func TestConsoleConfirmSkipA2AReadOnlyAndXraySlotTag(t *testing.T) {
 		t.Fatalf("expected confirmNo, got %v", cf.state)
 	}
 
-	// Verify pending A2A item is stowed in the Chat header pill and jumps cleanly to Inbox.
-	if err := ct.Click("待办 · 1 项协作待审批 ›"); err != nil {
-		t.Fatalf("click stowed A2A header pill: %v", err)
+	// Verify pending A2A item is housed inside Right Drawer 待办 tab and jumps cleanly to Inbox.
+	e.s.console.rightDrawerOpen = true
+	e.s.console.rightDrawerTab = "todos"
+	e.s.invalidate()
+	settle(ct)
+	if err := ct.Click("前往待办"); err != nil {
+		t.Fatalf("click 前往待办 in Right Drawer: %v", err)
 	}
 	settle(ct)
 	if e.s.console.view != cViewInbox {
-		t.Fatalf("expected stowed A2A pill to navigate to Inbox, got %q", e.s.console.view)
+		t.Fatalf("expected 前往待办 to navigate to Inbox, got %q", e.s.console.view)
 	}
 }

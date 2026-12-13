@@ -173,7 +173,8 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 
 	s.console.sideTaskPaneOpen = true
 	s.console.activeSideTaskID = childID
-	s.console.rightDrawerOpen = false
+	s.console.rightDrawerOpen = true
+	s.console.rightDrawerTab = "btw"
 	s.saveSessions()
 	s.invalidate()
 
@@ -468,6 +469,9 @@ func (s *Shell) PromoteSideTaskToSession(sideID string) {
 	}
 	s.console.sideTaskPaneOpen = false
 	s.console.activeSideTaskID = ""
+	if s.console.rightDrawerTab == "btw" {
+		s.console.rightDrawerTab = "cites"
+	}
 	s.saveSessions()
 	s.switchSession(sideID)
 	s.consoleSwitchView(cViewChat)
@@ -500,6 +504,9 @@ func (s *Shell) CleanupSideTask(sideID string) {
 		} else {
 			s.console.activeSideTaskID = ""
 			s.console.sideTaskPaneOpen = false
+			if s.console.rightDrawerTab == "btw" {
+				s.console.rightDrawerTab = "cites"
+			}
 		}
 	}
 	s.saveSessions()
@@ -707,9 +714,9 @@ func (s *Shell) consoleComposerMetaStrip() {
 
 // ---------- Right-Hand Side Task Split Pane UI (Quiet M3E Bright) ----------
 
-// consoleSideTaskPane renders the 360px right-hand Side Task Split Pane using
-// MD3 tonal layering (SurfaceLow panel, SurfaceLowest cards, SecContainer active
-// tabs, zero static shadows, FontWeight <= 600).
+// consoleSideTaskPane renders the 360px right-hand Side Task Split Pane (used in
+// Workbench mode). In IM Chat, consoleSideTaskBody is embedded dynamically as the
+// "支线" tab inside consoleRightDrawer so no standalone topbar button is needed.
 func (s *Shell) consoleSideTaskPane() {
 	accent := s.consoleAccent()
 	parentID := s.sess.activeID
@@ -718,7 +725,50 @@ func (s *Shell) consoleSideTaskPane() {
 	}
 	tasks := s.sideTasksForParent(parentID)
 
-	// Ensure activeSideTaskID points to one of this parent's Side Tasks.
+	ui.Row().Key("c-stask-wrap").Style(style.Height(style.Fill), style.NoShrink(true)).Children(func() {
+		ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
+		ui.Column().Key("c-stask-pane").Style(
+			style.Width(sideTaskPaneWidth), style.Height(style.Fill),
+			style.Background(theme.SurfaceLow), style.NoShrink(true),
+		).Children(func() {
+			// Header
+			ui.Row().Key("c-stask-hd").Style(
+				style.Padding(10, 12), style.Gap(6), style.Align(style.Center), style.NoShrink(true),
+			).Children(func() {
+				ui.Icon(lucide.Columns2()).Style(style.FontSize(14), style.TextColor(accent.Primary), style.NoShrink(true))
+				ui.Text(s.tr("支线", "BTW")).Style(
+					style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+				)
+				if len(tasks) > 0 {
+					ui.Box().Style(style.Padding(1, 6), style.Radius(999), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
+						ui.Text(fmt.Sprint(len(tasks))).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
+					})
+				}
+				ui.Spacer()
+				iconBtn("c-stask-close", s.tr("关闭支线", "Close BTW"), iconClose, iconStyle{
+					size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 14,
+				}).OnClick(func() {
+					s.console.sideTaskPaneOpen = false
+					s.invalidate()
+				})
+			})
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+			s.consoleSideTaskBody()
+		})
+	})
+}
+
+// consoleSideTaskBody renders the tabs strip, message stream, and composer for
+// active /btw side tasks — shared cleanly by both consoleRightDrawer ("支线" tab)
+// and consoleSideTaskPane.
+func (s *Shell) consoleSideTaskBody() {
+	accent := s.consoleAccent()
+	parentID := s.sess.activeID
+	if parentID == "" {
+		parentID = mainSessionID
+	}
+	tasks := s.sideTasksForParent(parentID)
+
 	activeID := s.console.activeSideTaskID
 	found := false
 	for _, t := range tasks {
@@ -741,80 +791,53 @@ func (s *Shell) consoleSideTaskPane() {
 		stSig.Set(s.console.sideTaskDraft)
 	}
 
-	ui.Row().Key("c-stask-wrap").Style(style.Height(style.Fill), style.NoShrink(true)).Children(func() {
-		ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
-		ui.Column().Key("c-stask-pane").Style(
-			style.Width(sideTaskPaneWidth), style.Height(style.Fill),
-			style.Background(theme.SurfaceLow), style.NoShrink(true),
-		).Children(func() {
-			// Header
-			ui.Row().Key("c-stask-hd").Style(
-				style.Padding(10, 12), style.Gap(6), style.Align(style.Center), style.NoShrink(true),
+	ui.Column().Key("c-stask-body").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+		// Tabs strip + compact "+ 新建" when parent has active Side Tasks
+		if len(tasks) > 0 {
+			ui.Row().Key("c-stask-tabs").Style(
+				style.Padding(8, 12, 6, 12), style.Gap(5), style.Wrap(true), style.Align(style.Center), style.NoShrink(true),
 			).Children(func() {
-				ui.Icon(lucide.Columns2()).Style(style.FontSize(14), style.TextColor(accent.Primary), style.NoShrink(true))
-				ui.Text(s.tr("侧边子会话", "Side Tasks")).Style(
-					style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
-				)
-				if len(tasks) > 0 {
-					ui.Box().Style(style.Padding(1, 6), style.Radius(999), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-						ui.Text(fmt.Sprint(len(tasks))).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
+				for _, t := range tasks {
+					t := t
+					act := t.ID == activeID
+					bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
+					if act {
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					}
+					ui.Row().Key("c-stask-tab-"+t.ID).Style(
+						style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(func() style.Color {
+							if act {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())), style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(t.Title).Children(func() {
+						ui.Text(consoleExcerpt(t.Title, 16)).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+					}).OnClick(func() {
+						s.console.activeSideTaskID = t.ID
+						if rec := s.sessionByID(t.ID); rec != nil {
+							rec.Unread = false
+						}
+						s.invalidate()
 					})
 				}
-				ui.Spacer()
 				ui.Row().Key("c-stask-new").Style(
-					style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
-					style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Height(26), style.Padding(0, 8), style.Radius(999), style.Gap(3), style.Align(style.Center),
+					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("+ 新建侧边任务", "+ New Side Task")).Children(func() {
-					ui.Icon(iconPlus).Style(style.FontSize(11.5), style.TextColor(theme.OnSecContainer))
-					ui.Text(s.tr("新建", "New")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.SingleLine(true))
+					ui.Icon(iconPlus).Style(style.FontSize(11), style.TextColor(theme.Ink2))
+					ui.Text(s.tr("新建", "New")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
 				}).OnClick(func() {
 					if _, err := s.StartSideTask(parentID, ""); err != nil {
 						s.consoleToast(err.Error())
 					}
 				})
-				iconBtn("c-stask-close", s.tr("关闭侧边子会话", "Close Side Tasks"), iconClose, iconStyle{
-					size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 14,
-				}).OnClick(func() {
-					s.console.sideTaskPaneOpen = false
-					s.invalidate()
-				})
 			})
-
-			// Tabs strip when parent has active Side Tasks
-			if len(tasks) > 0 {
-				ui.Row().Key("c-stask-tabs").Style(
-					style.Padding(0, 12, 8, 12), style.Gap(5), style.Wrap(true), style.Align(style.Center), style.NoShrink(true),
-				).Children(func() {
-					for _, t := range tasks {
-						t := t
-						act := t.ID == activeID
-						bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
-						if act {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Row().Key("c-stask-tab-"+t.ID).Style(
-							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
-							style.Background(bg), style.Hover(style.Background(func() style.Color {
-								if act {
-									return bg
-								}
-								return theme.SurfaceHigh
-							}())), style.Cursor(style.CursorPointer), style.NoShrink(true),
-						).Role(ui.RoleButton).Label(t.Title).Children(func() {
-							ui.Text(consoleExcerpt(t.Title, 16)).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							s.console.activeSideTaskID = t.ID
-							if rec := s.sessionByID(t.ID); rec != nil {
-								rec.Unread = false
-							}
-							s.invalidate()
-						})
-					}
-				})
-			}
-
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+		}
 
 			if activeID == "" {
 				// Empty state
@@ -1048,6 +1071,5 @@ func (s *Shell) consoleSideTaskPane() {
 					})
 				})
 			})
-		})
 	})
 }

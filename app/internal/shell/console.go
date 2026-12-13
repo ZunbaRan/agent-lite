@@ -852,27 +852,13 @@ func (s *Shell) consoleTopBar() {
 						s.invalidate()
 					})
 
-					// Compact Side Task Split Pane toggle icon (in Chat & Workbench)
-					if s.console.view == cViewChat {
-						topIconBtn("c-stask-btn", s.tr("侧边子会话", "Side Tasks"), lucide.Columns2(), s.console.sideTaskPaneOpen, 0, func() {
-							s.console.sideTaskPaneOpen = !s.console.sideTaskPaneOpen
-							if s.console.sideTaskPaneOpen {
-								s.console.rightDrawerOpen = false
-								s.console.wbRightOpen = false
-								s.console.wbDetailsOpen = false
-								wbExt(s).modelPopOpen = false
-								wbExt(s).ctxPickerOpen = false
-								wbExt(s).slashPopOpen = false
-							}
-							s.invalidate()
-						})
-					}
-
-					// Right Drawer toggle (IM Chat ONLY — hidden in Workbench & other views)
+					// Right Drawer toggle (IM Chat ONLY — houses 引用 · 成果 · 待办 · 动态 & dynamic /btw 支线)
 					if s.console.view == cViewChat && !s.isWorkbenchSessionActive() {
-						topIconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), s.console.rightDrawerOpen, 0, func() {
-							s.console.rightDrawerOpen = !s.console.rightDrawerOpen
-							if s.console.rightDrawerOpen {
+						drawerOn := s.console.rightDrawerOpen || s.console.sideTaskPaneOpen
+						topIconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 待办 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), drawerOn, 0, func() {
+							next := !drawerOn
+							s.console.rightDrawerOpen = next
+							if !next {
 								s.console.sideTaskPaneOpen = false
 							}
 							s.invalidate()
@@ -1971,10 +1957,6 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 	ia := iaExt(s)
 	activeRec := s.activeSession()
 	mounts := normalizedMounts(activeRec)
-	var pendingA2A []apps.InboxItem
-	if s.data != nil && s.data.Inbox != nil {
-		pendingA2A = s.data.Inbox.List(apps.InboxA2A, apps.InboxPending)
-	}
 
 	ui.Row().Key("c-chat-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		// Left: IM Main Chat Column (inherits white SurfaceLowest content pane)
@@ -2023,23 +2005,8 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					s.RenderUnifiedModelCapsule("chat")
 					s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
 					ui.Spacer()
-					// Stowed pending A2A approvals live cleanly in 「待办」 rather than cluttering the chat stream
-					if len(pendingA2A) > 0 {
-						a2aLbl := fmt.Sprintf(s.tr("待办 · %d 项协作待审批 ›", "Inbox · %d A2A pending ›"), len(pendingA2A))
-						ui.Row().Key("c-chat-a2a-stow").Style(
-							style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
-							style.Background(accent.Container), style.Hover(style.Background(theme.SurfaceHigh)),
-							style.Cursor(style.CursorPointer), style.NoShrink(true),
-						).Role(ui.RoleButton).Label(a2aLbl).Children(func() {
-							ui.Icon(lucide.Inbox()).Style(style.FontSize(12), style.TextColor(accent.OnContainer))
-							ui.Text(a2aLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.OnContainer), style.SingleLine(true))
-						}).OnClick(func() {
-							s.consoleSwitchView(cViewInbox)
-						})
-					} else {
-						ui.Text(s.tr("支持直接交代任务，或自然语言改设置", "Ask anything or adjust settings naturally")).
-							Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-					}
+					ui.Text(s.tr("支持直接交代任务，或自然语言改设置", "Ask anything or adjust settings naturally")).
+						Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 				if ia.modelPopOpen && ia.modelPopAnchor == "chat" {
@@ -2597,10 +2564,8 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			})
 		})
 
-		// Right-hand Side Task Split Pane (360px) or IM Right Drawer (344px)
-		if s.console.sideTaskPaneOpen {
-			s.consoleSideTaskPane()
-		} else if s.console.rightDrawerOpen {
+		// Unified Right Drawer (houses 引用 · 成果 · 待办 · 动态 + dynamic /btw 支线)
+		if s.console.rightDrawerOpen || s.console.sideTaskPaneOpen {
 			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
 			s.consoleRightDrawer()
 		}
@@ -3383,20 +3348,35 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 
 func (s *Shell) consoleRightDrawer() {
 	accent := s.consoleAccent()
+	parentID := s.sess.activeID
+	if parentID == "" {
+		parentID = mainSessionID
+	}
+	sideTasks := s.sideTasksForParent(parentID)
+	hasBTW := len(sideTasks) > 0 || s.console.sideTaskPaneOpen
+
 	tab := s.console.rightDrawerTab
+	if s.console.sideTaskPaneOpen && tab == "" {
+		tab = "btw"
+	}
+	if tab == "btw" && !hasBTW {
+		tab = "cites"
+	}
 	if tab == "" {
 		tab = "cites"
 	}
+
+	todoBadge := s.consolePendingCount()
 
 	ui.Column().Key("c-rdrawer").Style(
 		style.Width(consoleRightW), style.Height(style.Fill),
 		style.Background(theme.SurfaceLow), style.NoShrink(true),
 	).Children(func() {
-		// MD3 Tabs: active primary text + 2px primary indicator bar
+		// MD3 Tabs: compact labels (引用 / 成果 / 待办 / 动态 + dynamic 支线 for /btw)
 		ui.Row().Key("c-rd-hd").Style(
-			style.Padding(8, 12, 0, 12), style.Gap(4), style.Align(style.Center), style.NoShrink(true),
+			style.Padding(8, 10, 0, 10), style.Gap(2), style.Align(style.Center), style.NoShrink(true),
 		).Children(func() {
-			tabBtn := func(id, lbl string) {
+			tabBtn := func(id, lbl, badge string) {
 				active := tab == id
 				fg, fw := theme.Ink2, style.Weight(500)
 				barCol := style.Transparent
@@ -3405,20 +3385,42 @@ func (s *Shell) consoleRightDrawer() {
 					barCol = accent.Primary
 				}
 				ui.Column().Key("c-rd-tab-"+id).Style(
-					style.Padding(6, 10, 0, 10), style.Gap(6), style.Align(style.Center),
+					style.Padding(6, 7, 0, 7), style.Gap(5), style.Align(style.Center),
 					style.Radius(8), style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					ui.Box().Style(style.Width(28), style.Height(2), style.Radius(1), style.Background(barCol))
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						if badge != "" {
+							ui.Box().Style(style.Padding(0, 5), style.Radius(999), style.Background(accent.Container)).Children(func() {
+								ui.Text(badge).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(accent.OnContainer))
+							})
+						}
+					})
+					ui.Box().Style(style.Width(22), style.Height(2), style.Radius(1), style.Background(barCol))
 				}).OnClick(func() {
 					s.console.rightDrawerTab = id
+					if id != "btw" {
+						s.console.sideTaskPaneOpen = false
+					}
 					s.invalidate()
 				})
 			}
-			tabBtn("cites", s.tr("引用依据", "Citations"))
-			tabBtn("files", s.tr("交付成果", "Artifacts"))
-			tabBtn("team", s.tr("团队动态", "Team"))
+			todoBadgeStr := ""
+			if todoBadge > 0 {
+				todoBadgeStr = fmt.Sprint(todoBadge)
+			}
+			tabBtn("cites", s.tr("引用", "Cites"), "")
+			tabBtn("files", s.tr("成果", "Files"), "")
+			tabBtn("todos", s.tr("待办", "Todos"), todoBadgeStr)
+			tabBtn("team", s.tr("动态", "Feed"), "")
+			if hasBTW {
+				btwBadge := ""
+				if len(sideTasks) > 0 {
+					btwBadge = fmt.Sprint(len(sideTasks))
+				}
+				tabBtn("btw", s.tr("支线", "BTW"), btwBadge)
+			}
 
 			ui.Spacer()
 
@@ -3426,10 +3428,17 @@ func (s *Shell) consoleRightDrawer() {
 				size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 14,
 			}).OnClick(func() {
 				s.console.rightDrawerOpen = false
+				s.console.sideTaskPaneOpen = false
 				s.invalidate()
 			})
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+
+		// Dynamic /btw side-task tab embeds full-height body (own scroll + composer)
+		if tab == "btw" && hasBTW {
+			s.consoleSideTaskBody()
+			return
+		}
 
 		// Scrollable Drawer Body
 		ui.ScrollView().Key("c-rd-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
@@ -3437,6 +3446,8 @@ func (s *Shell) consoleRightDrawer() {
 				switch tab {
 				case "files":
 					s.consoleRightDrawerFiles()
+				case "todos":
+					s.consoleRightDrawerTodos()
 				case "team":
 					s.consoleRightDrawerTeam()
 				default:
@@ -3445,6 +3456,116 @@ func (s *Shell) consoleRightDrawer() {
 			})
 		})
 	})
+}
+
+func (s *Shell) consoleRightDrawerTodos() {
+	accent := s.consoleAccent()
+	var pendingInbox []apps.InboxItem
+	if s.data != nil && s.data.Inbox != nil {
+		pendingInbox = s.data.Inbox.List("", apps.InboxPending)
+	}
+	var openTodos []apps.Todo
+	if s.data != nil && s.data.Todos != nil {
+		openTodos = s.data.Todos.List(apps.FilterOpen)
+	}
+
+	ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+		ui.Text(s.tr("待办与待审批", "Todos & Approvals")).Style(
+			style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1),
+		)
+		ui.Box().Style(
+			style.Padding(2, 8), style.Radius(999), style.Hover(style.Background(theme.SurfaceHigh)),
+			style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Role(ui.RoleButton).Label(s.tr("前往待办", "Open Todos")).Children(func() {
+			ui.Text(s.tr("全部 →", "All →")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.Primary))
+		}).OnClick(func() {
+			s.consoleSwitchView(cViewInbox)
+		})
+	})
+
+	if len(pendingInbox) == 0 && len(openTodos) == 0 {
+		ui.Column().Key("c-rd-todos-empty").Style(
+			style.Padding(20, 14), style.Radius(14), style.Gap(6),
+			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+		).Children(func() {
+			ui.Text(s.tr("暂无待办或待审批事项", "All caught up")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("协作审批、A2A 请求与个人待办都会实时汇总在这里，不再打断对话流。", "Approvals, A2A requests, and personal todos appear here without cluttering chat.")).Style(
+				style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3),
+			)
+		})
+		return
+	}
+
+	// 1. Pending Approvals / A2A Collaboration items
+	if len(pendingInbox) > 0 {
+		ui.Text(fmt.Sprintf(s.tr("待审批 / 协作（%d）", "Approvals & A2A (%d)"), len(pendingInbox))).Style(
+			style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3),
+		)
+		for _, it := range pendingInbox {
+			it := it
+			ui.Column().Key("c-rd-ibx-"+it.ID).Style(
+				style.Padding(10, 12), style.Radius(12), style.Gap(6),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+			).Children(func() {
+				ui.Text(it.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+				if strings.TrimSpace(it.Body) != "" {
+					ui.Text(oneLine(it.Body, 80)).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink2))
+				}
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Box().Key("c-rd-ibx-ok-"+it.ID).Style(
+						style.Padding(3, 10), style.Radius(999), style.Background(accent.Primary),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(s.tr("批准", "Approve")).Children(func() {
+						ui.Text(s.tr("批准", "Approve")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnPrimary))
+					}).OnClick(func() {
+						if s.data != nil && s.data.Inbox != nil {
+							_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxDone, "Approved in Right Drawer")
+						}
+						s.consoleToast(s.tr("已批准：", "Approved: ") + it.Title)
+						s.invalidate()
+					})
+					ui.Box().Key("c-rd-ibx-no-"+it.ID).Style(
+						style.Padding(3, 10), style.Radius(999), style.Background(theme.SurfaceContainer),
+						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(s.tr("忽略", "Dismiss")).Children(func() {
+						ui.Text(s.tr("忽略", "Dismiss")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2))
+					}).OnClick(func() {
+						if s.data != nil && s.data.Inbox != nil {
+							_, _ = s.data.Inbox.SetStatus(it.ID, apps.InboxSnoozed, "Snoozed in Right Drawer")
+						}
+						s.invalidate()
+					})
+				})
+			})
+		}
+	}
+
+	// 2. Open personal todos
+	if len(openTodos) > 0 {
+		ui.Text(fmt.Sprintf(s.tr("个人待办（%d）", "Personal Todos (%d)"), len(openTodos))).Style(
+			style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3),
+		)
+		limit := min(len(openTodos), 8)
+		for _, td := range openTodos[:limit] {
+			td := td
+			ui.Row().Key("c-rd-td-"+td.ID).Style(
+				style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+				style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(td.Title).Children(func() {
+				ui.Box().Style(
+					style.Width(14), style.Height(14), style.Radius(7),
+					style.BorderWidth(1.5), style.BorderColor(theme.Outline), style.NoShrink(true),
+				)
+				ui.Text(td.Title).Style(style.FontSize(12), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			}).OnClick(func() {
+				if s.data != nil && s.data.Todos != nil {
+					_, _, _ = s.data.Todos.SetDone([]string{td.ID}, true)
+				}
+				s.invalidate()
+			})
+		}
+	}
 }
 
 func (s *Shell) consoleRightDrawerCites() {

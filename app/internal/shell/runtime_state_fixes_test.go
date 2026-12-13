@@ -934,9 +934,10 @@ func TestMultiSessionBGTaskLookupAndUpdateAllBackendsEnv(t *testing.T) {
 	}
 }
 
-// TestWorkbenchThrottledStreamingInvalidation verifies LIVE-P1-2 / P2-3.1:
-// TextDelta & ThinkDelta trigger throttled UI invalidations in Workbench mode
-// instead of freezing until TurnDone.
+// TestWorkbenchThrottledStreamingInvalidation verifies LIVE-P1-2 / P2-3.1
+// upgraded to 120Hz native markdown.Stream: TextDelta updates the per-message
+// reactive Signal[string] in real time WITHOUT triggering full-window revSig
+// rebuilds (preventing stream teardown & blank flashes).
 func TestWorkbenchThrottledStreamingInvalidation(t *testing.T) {
 	e, _, _, _ := setupRichShell(t)
 	e.s.ShowConsole("test")
@@ -945,20 +946,31 @@ func TestWorkbenchThrottledStreamingInvalidation(t *testing.T) {
 	e.s.chat.running = true
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "Hello "})
 	rev1 := e.s.revSig().Peek()
-
-	// Immediate second delta within throttle window should NOT spam invalidate.
-	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "world"})
-	rev2 := e.s.revSig().Peek()
-	if rev2 != rev1 {
-		t.Fatalf("expected throttled skip within 85ms window, rev jumped %d -> %d", rev1, rev2)
+	last := e.s.lastAgentMsg()
+	if last == nil {
+		t.Fatalf("expected streaming agent message created on first TextDelta")
+	}
+	sigs := streamExt(e.s).msgSigs[last.id]
+	if sigs == nil || sigs.text.Peek() != "Hello " {
+		t.Fatalf("expected reactive stream signal initialized to 'Hello ', got %+v", sigs)
 	}
 
-	// After throttle interval elapses, next TextDelta MUST invalidate for live streaming!
+	// Subsequent TextDeltas update the reactive stream signal directly with ZERO full-window revSig rebuilds.
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "world"})
+	if got := e.s.revSig().Peek(); got != rev1 {
+		t.Fatalf("expected 0 full-window rebuilds during streaming TextDelta, rev jumped %d -> %d", rev1, got)
+	}
+	if got := sigs.text.Peek(); got != "Hello world" {
+		t.Fatalf("expected reactive signal='Hello world', got %q", got)
+	}
+
 	e.s.chat.lastStreamInv = time.Now().Add(-120 * time.Millisecond)
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: " streaming!"})
-	rev3 := e.s.revSig().Peek()
-	if rev3 <= rev2 {
-		t.Fatalf("expected throttled TextDelta to invalidate after interval, rev stayed %d", rev3)
+	if got := e.s.revSig().Peek(); got != rev1 {
+		t.Fatalf("expected 0 full-window rebuilds even after 120ms, rev jumped %d -> %d", rev1, got)
+	}
+	if got := sigs.text.Peek(); got != "Hello world streaming!" {
+		t.Fatalf("expected reactive signal='Hello world streaming!', got %q", got)
 	}
 }
 

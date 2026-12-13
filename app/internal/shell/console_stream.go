@@ -41,15 +41,23 @@ type msgStreamSigs struct {
 type streamAnimState struct {
 	msgSigs map[int]*msgStreamSigs
 
-	busySig   *ui.Signal[int] // 1s elapsed-timer & tool-label signal (zero 22ms ticker)
-	busyStop  chan struct{}
-	busyOn    bool
-	turnStart time.Time
-	turnSeq   uint64
+	busySig    *ui.Signal[int]  // 1s elapsed-timer & tool-label signal (zero 22ms ticker)
+	wbStepsSig *ui.Signal[int]  // reactive signal for Workbench live thinking/tool steps (zero full rebuilds)
+	runningSig *ui.Signal[bool] // reactive running state for orbiting composer ring & border dimming
+	busyStop   chan struct{}
+	busyOn     bool
+	turnStart  time.Time
+	turnSeq    uint64
+
+	// One-shot outgoing user bubble specular shimmer tracking (live windows only).
+	shimmerPending map[int]bool
+	shimmerStarted map[int]time.Time
 
 	// Shared *markdown.Options cached per theme + live/headless mode.
-	streamMdOpts *markdown.Options
-	streamMdKey  string
+	streamMdOpts   *markdown.Options
+	streamMdKey    string
+	wbStreamMdOpts *markdown.Options
+	wbStreamMdKey  string
 
 	// Persisted ScrollState so ScrollView NEVER resets to y=0 on rebuild.
 	imScrollState   *ui.ScrollState
@@ -82,10 +90,14 @@ func streamExt(s *Shell) *streamAnimState {
 		return st
 	}
 	st = &streamAnimState{
-		msgSigs:       map[int]*msgStreamSigs{},
-		busySig:       ui.NewSignal(0),
-		imScrollState: ui.NewScrollState(),
-		stickToBottom: true,
+		msgSigs:        map[int]*msgStreamSigs{},
+		busySig:        ui.NewSignal(0),
+		wbStepsSig:     ui.NewSignal(0),
+		runningSig:     ui.NewSignal(false),
+		shimmerPending: map[int]bool{},
+		shimmerStarted: map[int]time.Time{},
+		imScrollState:  ui.NewScrollState(),
+		stickToBottom:  true,
 	}
 	streamAnims[s] = st
 	return st
@@ -141,6 +153,244 @@ func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 	return opts
 }
 
+// wbStreamMarkdownOpts returns a shared *markdown.Options for Workbench mode
+// (SurfaceLow code blocks) configured with the exact same Alma 120Hz Reveal on
+// live windows and synchronous AtOnce reveal in headless ui.Tester runs.
+func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
+	st := streamExt(s)
+	live := s.panel != nil
+	key := fmt.Sprintf("%s:%v", theme.Skin(), live)
+	if st.wbStreamMdOpts != nil && st.wbStreamMdKey == key {
+		return st.wbStreamMdOpts
+	}
+	opts := s.wbMarkdownOpts()
+	if live {
+		opts.Reveal = &markdown.Reveal{
+			Unit:    markdown.ByWord,
+			CatchUp: 120 * time.Millisecond,
+			Fade:    220 * time.Millisecond,
+		}
+	} else {
+		opts.Reveal = &markdown.Reveal{
+			Unit: markdown.AtOnce,
+			Fade: -1,
+		}
+	}
+	st.wbStreamMdOpts = opts
+	st.wbStreamMdKey = key
+	return opts
+}
+
+// streamBusySig returns the fine-grained 1s elapsed-timer / tool-label signal
+// shared by IM Chat and Workbench (0 full-window invalidations while ticking).
+func (s *Shell) streamBusySig() *ui.Signal[int] {
+	return streamExt(s).busySig
+}
+
+// wbStepsSig returns the fine-grained reactive signal for Workbench live
+// thinking and tool step updates (0 full-window invalidations while running).
+func (s *Shell) wbStepsSig() *ui.Signal[int] {
+	return streamExt(s).wbStepsSig
+}
+
+// notifyWbStepsChange notifies Workbench's live step timeline reactively
+// without triggering a full-window s.invalidate().
+func (s *Shell) notifyWbStepsChange() {
+	st := streamExt(s)
+	st.wbStepsSig.Set(st.wbStepsSig.Peek() + 1)
+	if s.chat.running {
+		s.ensureBusyTicker()
+	}
+}
+
+// notifyStreamRunStateChange syncs reactive running state (composer orbiting
+// glow ring, border dimming, busy strip, and 1s elapsed ticker) with 0
+// full-window s.invalidate() rebuilds.
+func (s *Shell) notifyStreamRunStateChange() {
+	st := streamExt(s)
+	if st.runningSig.Peek() != s.chat.running {
+		st.runningSig.Set(s.chat.running)
+	}
+	st.busySig.Set(st.busySig.Peek() + 1)
+	if s.chat.running {
+		s.ensureBusyTicker()
+	} else {
+		s.stopBusyTicker()
+	}
+}
+
+// streamTurnStart returns when the active turn started (zero if idle).
+func (s *Shell) streamTurnStart() time.Time {
+	return streamExt(s).turnStart
+}
+
+// markStreamUserMsg schedules Alma's one-shot 20-degree diagonal glossy shimmer
+// sweep for the newly sent user message bubble (live windows only) and re-arms
+// sticky bottom auto-scroll.
+func (s *Shell) markStreamUserMsg(msgID int) {
+	st := streamExt(s)
+	st.stickToBottom = true
+	st.forceScroll = true
+	if msgID <= 0 {
+		return
+	}
+	if len(st.shimmerPending) > 64 {
+		cutoff := msgID - 32
+		for id := range st.shimmerPending {
+			if id < cutoff {
+				delete(st.shimmerPending, id)
+				delete(st.shimmerStarted, id)
+			}
+		}
+	}
+	st.shimmerPending[msgID] = true
+	delete(st.shimmerStarted, msgID)
+}
+
+// markLatestUserMsgShimmer marks the most recently added user message in
+// s.chat.msgs for the one-shot outgoing shimmer sweep (idempotent).
+func (s *Shell) markLatestUserMsgShimmer() {
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		if s.chat.msgs[i].role == roleUser {
+			s.markStreamUserMsg(s.chat.msgs[i].id)
+			return
+		}
+	}
+}
+
+// consoleRenderUserBubbleShimmer renders Alma's one-shot 20° forward-leaning
+// diagonal specular light sweep (t=200..720ms) clipped inside a newly sent user
+// bubble. Never loops, never replays on history/rebuilds, and emits 0 frames
+// in headless ui.Tester runs (s.panel == nil).
+func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32) {
+	if s.panel == nil || msgID <= 0 {
+		return
+	}
+	st := streamExt(s)
+	if !st.shimmerPending[msgID] {
+		return
+	}
+	const (
+		shimmerDelay = 200 * time.Millisecond
+		shimmerTotal = 720 * time.Millisecond
+		shimmerSweep = 520 * time.Millisecond
+	)
+	now := time.Now()
+	started, hasStarted := st.shimmerStarted[msgID]
+	var elapsed time.Duration
+	if !hasStarted {
+		st.shimmerStarted[msgID] = now
+	} else {
+		elapsed = now.Sub(started)
+		if elapsed >= shimmerTotal {
+			delete(st.shimmerPending, msgID)
+			delete(st.shimmerStarted, msgID)
+			return
+		}
+	}
+
+	sweepEase := ui.CubicBezier(0.25, 0.1, 0.25, 1)
+	var xFrames, opFrames []ui.Keyframe
+	if elapsed == 0 {
+		xFrames = []ui.Keyframe{
+			{Value: -120},
+			{At: shimmerDelay, Value: -120},
+			{At: shimmerTotal, Value: 280, Ease: sweepEase},
+		}
+		opFrames = []ui.Keyframe{
+			{Value: 0},
+			{At: 190 * time.Millisecond, Value: 0},
+			{At: 260 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
+			{At: 640 * time.Millisecond, Value: 1},
+			{At: shimmerTotal, Value: 0, Ease: ui.EaseIn},
+		}
+	} else if elapsed < shimmerDelay {
+		remDelay := shimmerDelay - elapsed
+		remTotal := shimmerTotal - elapsed
+		fadeInStart := max(0, 190*time.Millisecond-elapsed)
+		fadeInEnd := max(fadeInStart+time.Millisecond, 260*time.Millisecond-elapsed)
+		fadeOutStart := max(fadeInEnd, 640*time.Millisecond-elapsed)
+		xFrames = []ui.Keyframe{
+			{Value: -120},
+			{At: remDelay, Value: -120},
+			{At: remTotal, Value: 280, Ease: sweepEase},
+		}
+		opFrames = []ui.Keyframe{
+			{Value: 0},
+			{At: fadeInStart, Value: 0},
+			{At: fadeInEnd, Value: 1, Ease: ui.EaseOut},
+			{At: fadeOutStart, Value: 1},
+			{At: remTotal, Value: 0, Ease: ui.EaseIn},
+		}
+	} else {
+		// Seamlessly finish the remaining sweep if a rebuild occurred mid-flight.
+		rem := shimmerTotal - elapsed
+		p := float32(elapsed-shimmerDelay) / float32(shimmerSweep)
+		if p < 0 {
+			p = 0
+		}
+		if p > 1 {
+			p = 1
+		}
+		x0 := -120 + 400*p
+		xFrames = []ui.Keyframe{
+			{Value: x0},
+			{At: rem, Value: 280, Ease: sweepEase},
+		}
+		fadeOutStart := max(0, 640*time.Millisecond-elapsed)
+		if fadeOutStart > 0 {
+			opFrames = []ui.Keyframe{
+				{Value: 1},
+				{At: fadeOutStart, Value: 1},
+				{At: rem, Value: 0, Ease: ui.EaseIn},
+			}
+		} else {
+			opFrames = []ui.Keyframe{
+				{Value: float32(rem) / float32(80*time.Millisecond)},
+				{At: rem, Value: 0, Ease: ui.EaseIn},
+			}
+		}
+	}
+
+	var stops []ui.GradientStop
+	if theme.Skin() == theme.SkinDark {
+		stops = []ui.GradientStop{
+			{At: 0.00, Color: style.Transparent},
+			{At: 0.32, Color: theme.PureWhite.Alpha(0.05)},
+			{At: 0.50, Color: theme.PureWhite.Alpha(0.18)},
+			{At: 0.68, Color: theme.PureWhite.Alpha(0.05)},
+			{At: 1.00, Color: style.Transparent},
+		}
+	} else {
+		stops = []ui.GradientStop{
+			{At: 0.00, Color: style.Transparent},
+			{At: 0.28, Color: theme.PureWhite.Alpha(0.18)},
+			{At: 0.50, Color: theme.PureWhite.Alpha(0.76)},
+			{At: 0.72, Color: theme.PureWhite.Alpha(0.18)},
+			{At: 1.00, Color: style.Transparent},
+		}
+	}
+
+	xPct := ui.Keyframes(xFrames)
+	op := ui.Keyframes(opFrames, ui.KeyframeOptions{NonMotion: true})
+	ui.Box().Key(fmt.Sprintf("c-usr-shimmer-%d", msgID)).Style(
+		style.Position(style.Absolute),
+		style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+		style.Radius(tl, tr, br, bl), style.Overflow(style.Clip),
+	).PassThrough(true).Children(func() {
+		ui.Box().Style(
+			style.Position(style.Absolute),
+			style.Top(-20), style.Bottom(-20), style.Left(0),
+			style.Width(style.Percent(42)),
+			ui.GradientFill(ui.LinearGradient{Angle: 90, Stops: stops}),
+			ui.LivePose(func() style.Transform {
+				return style.Transform{XPercent: xPct.Get(), SkewX: -20}
+			}),
+			ui.LiveOpacity(op),
+		).PassThrough(true)
+	})
+}
+
 // markStreamUserSend re-arms sticky auto-scroll and forces a smooth glide to
 // bottom whenever the user launches a new message.
 func (s *Shell) markStreamUserSend() {
@@ -161,6 +411,9 @@ func (s *Shell) beginStreamTurn() {
 	}
 	st.stickToBottom = true
 	st.forceScroll = true
+	if !st.runningSig.Peek() {
+		st.runningSig.Set(true)
+	}
 	st.busySig.Set(st.busySig.Peek() + 1)
 	s.ensureBusyTicker()
 }
@@ -229,6 +482,9 @@ func (s *Shell) notifyStreamTurnDone() {
 		}
 	}
 	st.turnStart = time.Time{}
+	if st.runningSig.Peek() {
+		st.runningSig.Set(false)
+	}
 	s.stopBusyTicker()
 	st.busySig.Set(st.busySig.Peek() + 1)
 }
@@ -350,7 +606,16 @@ func (s *Shell) shouldShowBusyRow() bool {
 // Returns (sigs, revealed) for streaming bubbles so callers can hold hover
 // actions until both done && revealed; returns (nil, nil) for completed bubbles.
 func (s *Shell) consoleRenderAgentBubbleBody(m *message) (*msgStreamSigs, ui.Reader[bool]) {
-	opts := s.imStreamMarkdownOpts()
+	return s.consoleRenderAgentBubbleBodyWithOpts(m, s.imStreamMarkdownOpts())
+}
+
+// consoleRenderAgentBubbleBodyWithOpts is the shared 120Hz streaming Markdown
+// renderer used by both IM Chat (imStreamMarkdownOpts) and Workbench
+// (wbStreamMarkdownOpts).
+func (s *Shell) consoleRenderAgentBubbleBodyWithOpts(m *message, opts *markdown.Options) (*msgStreamSigs, ui.Reader[bool]) {
+	if opts == nil {
+		opts = s.imStreamMarkdownOpts()
+	}
 	if m.done {
 		markdown.View(m.text, opts)
 		return nil, nil
@@ -438,51 +703,111 @@ func (s *Shell) consoleChatBusyRow() {
 	})
 }
 
-// consoleComposerSheen renders Alma's 1.25px GPU-composited orbiting specular
-// light beam around the composer's rounded 28px perimeter while a turn is
-// running. Unmounts completely when idle (0 idle frames, 0 goroutines).
-func (s *Shell) consoleComposerSheen() {
-	if !s.chat.running {
-		return
+// consoleComposerSheen renders Alma's 2-layer GPU-composited orbiting jewel
+// comet ring (outer soft blurred halo + crisp specular-tipped core stroke)
+// around the composer perimeter while a turn is running. Reusable by both
+// IM Chat (radius 28) and Workbench (radius 20). Unmounts completely when idle
+// (0 idle frames, 0 goroutines, static border in headless tests).
+func (s *Shell) consoleComposerSheen(radius float32) {
+	if radius <= 0 {
+		radius = 28
 	}
-	accent := s.consoleAccent()
-	isDark := theme.Skin() == theme.SkinDark
-	borderW := float32(1.6)
-	tailStart, peakAt, fallAt := float32(0.72), float32(0.86), float32(0.94)
-	peakAlpha, fallAlpha := float32(0.78), float32(0.28)
-	if isDark {
-		borderW = 1.25
-		tailStart, peakAt, fallAt = 0.76, 0.88, 0.95
-		peakAlpha, fallAlpha = 0.55, 0.18
-	}
-	ring := ui.Box().Key("c-comp-sheen-ring").Style(
-		style.Position(style.Absolute),
-		style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
-		style.Radius(28), style.BorderWidth(borderW), style.BorderColor(style.Transparent),
-		style.Enter(style.Opacity(0)),
-		style.Opacity(1),
-		ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 220)}),
-	).PassThrough(true)
+	st := streamExt(s)
+	ui.Show(func() bool {
+		_ = st.runningSig.Get()
+		_ = st.busySig.Get()
+		return s.chat.running
+	}, func() {
+		accent := s.consoleAccent()
+		isDark := theme.Skin() == theme.SkinDark
 
-	if s.panel != nil {
-		angle := ui.Loop(2600*time.Millisecond, ui.Linear)
-		ring.Style(style.Dynamic(func() style.Attr {
-			a := angle.Get() * 360
-			return ui.BorderGradient(ui.ConicGradient{
-				Angle: a,
-				Stops: []ui.GradientStop{
-					{At: 0.00, Color: style.Transparent},
-					{At: tailStart, Color: style.Transparent},
-					{At: peakAt, Color: accent.Primary.Alpha(peakAlpha)},
-					{At: fallAt, Color: accent.Primary.Alpha(fallAlpha)},
-					{At: 1.00, Color: style.Transparent},
-				},
-			})
-		}))
-	} else {
-		// Headless tests: static subtle border highlight (zero ui.Loop frames).
-		ring.Style(style.BorderColor(accent.Primary.Alpha(0.35)))
-	}
+		if s.panel == nil {
+			// Headless tests: static subtle border highlight (zero ui.Loop frames).
+			ui.Box().Key("c-comp-sheen-ring").Style(
+				style.Position(style.Absolute),
+				style.Top(-0.5), style.Right(-0.5), style.Bottom(-0.5), style.Left(-0.5),
+				style.Radius(radius+0.5), style.BorderWidth(1.6),
+				style.BorderColor(accent.Primary.Alpha(0.35)),
+			).PassThrough(true)
+			return
+		}
+
+		var haloStops, coreStops []ui.GradientStop
+		coreW := float32(2.0)
+		if isDark {
+			coreW = 1.6
+			haloStops = []ui.GradientStop{
+				{At: 0.00, Color: style.Transparent},
+				{At: 0.68, Color: style.Transparent},
+				{At: 0.80, Color: accent.Primary.Alpha(0.20)},
+				{At: 0.90, Color: theme.PureWhite.Alpha(0.42)},
+				{At: 0.96, Color: accent.Primary.Alpha(0.16)},
+				{At: 1.00, Color: style.Transparent},
+			}
+			coreStops = []ui.GradientStop{
+				{At: 0.00, Color: style.Transparent},
+				{At: 0.66, Color: style.Transparent},
+				{At: 0.78, Color: accent.Primary.Alpha(0.25)},
+				{At: 0.88, Color: theme.PureWhite.Alpha(0.70)},
+				{At: 0.92, Color: theme.PureWhite.Alpha(0.96)},
+				{At: 0.97, Color: accent.Primary.Alpha(0.20)},
+				{At: 1.00, Color: style.Transparent},
+			}
+		} else {
+			haloStops = []ui.GradientStop{
+				{At: 0.00, Color: style.Transparent},
+				{At: 0.68, Color: style.Transparent},
+				{At: 0.80, Color: accent.Primary.Alpha(0.22)},
+				{At: 0.90, Color: accent.Primary.Alpha(0.58)},
+				{At: 0.96, Color: accent.Primary.Alpha(0.18)},
+				{At: 1.00, Color: style.Transparent},
+			}
+			coreStops = []ui.GradientStop{
+				{At: 0.00, Color: style.Transparent},
+				{At: 0.66, Color: style.Transparent},
+				{At: 0.78, Color: accent.Primary.Alpha(0.28)},
+				{At: 0.88, Color: accent.Primary.Alpha(0.95)},
+				{At: 0.92, Color: theme.PureWhite.Alpha(0.92)},
+				{At: 0.97, Color: accent.Primary.Alpha(0.25)},
+				{At: 1.00, Color: style.Transparent},
+			}
+		}
+
+		// Single shared 2.5s linear GPU clock drives both halo and crisp comet tip.
+		angle := ui.Loop(2500*time.Millisecond, ui.Linear)
+		fadeIn := ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 220)})
+
+		// Layer A: Soft 5px diffused outer halo that lights up corners like fiber optics.
+		ui.Box().Key("c-comp-sheen-halo").Style(
+			style.Position(style.Absolute),
+			style.Top(-2), style.Right(-2), style.Bottom(-2), style.Left(-2),
+			style.Radius(radius+2), style.BorderWidth(3.5), style.BorderColor(style.Transparent),
+			style.Blur(5),
+			style.Enter(style.Opacity(0)), style.Opacity(1), fadeIn,
+			style.Dynamic(func() style.Attr {
+				return ui.BorderGradient(ui.ConicGradient{
+					Angle: angle.Get() * 360,
+					Oklab: true,
+					Stops: haloStops,
+				})
+			}),
+		).PassThrough(true)
+
+		// Layer B: Crisp jewel comet perimeter stroke with specular white tip sparkle.
+		ui.Box().Key("c-comp-sheen-ring").Style(
+			style.Position(style.Absolute),
+			style.Top(-0.5), style.Right(-0.5), style.Bottom(-0.5), style.Left(-0.5),
+			style.Radius(radius+0.5), style.BorderWidth(coreW), style.BorderColor(style.Transparent),
+			style.Enter(style.Opacity(0)), style.Opacity(1), fadeIn,
+			style.Dynamic(func() style.Attr {
+				return ui.BorderGradient(ui.ConicGradient{
+					Angle: angle.Get() * 360,
+					Oklab: true,
+					Stops: coreStops,
+				})
+			}),
+		).PassThrough(true)
+	})
 }
 
 // stopActiveTurn unblocks any pending confirmation gates immediately (0ms),

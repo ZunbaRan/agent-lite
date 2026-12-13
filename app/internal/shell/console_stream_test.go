@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
@@ -536,5 +537,93 @@ func TestConsoleStreamOnMainNoInvAndSessionEventsZeroRebuilds(t *testing.T) {
 	settle(ct)
 	if ct.Timers() != 0 || ct.FrameRequested() {
 		t.Fatalf("expected clean settle: timers=%d frameReq=%v", ct.Timers(), ct.FrameRequested())
+	}
+}
+
+func TestConsoleStreamUserShimmerComposerSheenAndSharedWbHelpers(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+
+	for _, skin := range []string{theme.SkinPaper, theme.SkinDark} {
+		theme.SetSkin(skin)
+		e := seedConsoleChatEnv(t)
+		e.s.ShowConsole("test")
+
+		st := streamExt(e.s)
+		st.stickToBottom = false
+		st.forceScroll = false
+
+		// 1. markStreamUserMsg sets shimmer pending + re-arms sticky scroll.
+		e.s.markStreamUserMsg(42)
+		if !st.shimmerPending[42] {
+			t.Fatalf("[%s] expected shimmerPending[42]=true", skin)
+		}
+		if !st.stickToBottom || !st.forceScroll {
+			t.Fatalf("[%s] expected markStreamUserMsg to re-arm stickToBottom & forceScroll", skin)
+		}
+
+		// 2. Shared Workbench markdown options cache per skin and use headless AtOnce reveal.
+		wbOpts := e.s.wbStreamMarkdownOpts()
+		if wbOpts == nil || wbOpts.Reveal == nil || wbOpts.Reveal.Fade >= 0 {
+			t.Fatalf("[%s] expected headless wbStreamMarkdownOpts with Fade < 0, got %+v", skin, wbOpts)
+		}
+		if wbOpts != e.s.wbStreamMarkdownOpts() {
+			t.Fatalf("[%s] expected wbStreamMarkdownOpts to reuse cached *markdown.Options per skin", skin)
+		}
+
+		// 3. Render shared streaming helper + composer sheen (radius 20 & 28) + user shimmer
+		// in a headless ui.Tester and verify reactive updates produce 0 revSig rebuilds & 0 idle frames.
+		streamMsg := &message{id: 77, role: roleAgent, text: "工作台流式初段", done: false}
+		stepCount := 1
+		tt := ui.NewTester(func() {
+			ui.Themed(e.s.themeSig()).Children(func() {
+				ui.Column().Children(func() {
+					ui.Box().Style(style.Width(320), style.Height(48)).Children(func() {
+						e.s.consoleRenderUserBubbleShimmer(42, 20, 20, 6, 20)
+					})
+					e.s.consoleRenderAgentBubbleBodyWithOpts(streamMsg, e.s.wbStreamMarkdownOpts())
+					ui.Text(func() string {
+						_ = e.s.wbStepsSig().Get()
+						return fmt.Sprintf("steps:%d", stepCount)
+					})
+					ui.Box().Style(style.Width(400), style.Height(44)).Children(func() {
+						e.s.consoleComposerSheen(20)
+					})
+				})
+			})
+		}, 600, 400)
+		settle(tt)
+
+		revBefore := e.s.revSig().Peek()
+
+		// Toggle running via notifyStreamRunStateChange -> 0 revSig increments, 0 timers.
+		e.s.chat.running = true
+		e.s.notifyStreamRunStateChange()
+		tt.Frame()
+
+		// Push WB step & text deltas reactively -> 0 revSig increments!
+		stepCount = 2
+		e.s.notifyWbStepsChange()
+		streamMsg.text += " + 增量工作台正文"
+		e.s.notifyStreamTextDelta(streamMsg)
+		tt.Frame()
+
+		if revAfter := e.s.revSig().Peek(); revAfter != revBefore {
+			t.Fatalf("[%s] shared reactive helpers must NOT increment revSig: %d -> %d", skin, revBefore, revAfter)
+		}
+		joined := strings.Join(tt.Texts(), " | ")
+		if !strings.Contains(joined, "增量工作台正文") || !strings.Contains(joined, "steps:2") {
+			t.Fatalf("[%s] expected reactive WB stream + step update, got: %s", skin, joined)
+		}
+
+		// Finish turn reactively -> 0 timers, 0 idle frames.
+		e.s.chat.running = false
+		streamMsg.done = true
+		e.s.syncStreamMsgState(streamMsg)
+		e.s.notifyStreamRunStateChange()
+		settle(tt)
+
+		if tt.Timers() != 0 || tt.FrameRequested() {
+			t.Fatalf("[%s] expected 0 timers and 0 idle frames in headless mode: timers=%d frameReq=%v", skin, tt.Timers(), tt.FrameRequested())
+		}
 	}
 }

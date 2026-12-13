@@ -309,6 +309,7 @@ func (s *Shell) appendSessionError(sessID, errText, retryText, origin string, de
 			s.chat.running = false
 			s.liteFinishTurn()
 			s.notifyStreamTurnDone()
+			s.notifyStreamRunStateChange()
 		}
 		if decQueue && s.chat.queuedCount > 0 {
 			s.chat.queuedCount--
@@ -391,8 +392,9 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		targetBackend := s.backendForSession(activeSessID)
 		s.setChatInput("")
 		s.chat.hasAnswer = false
-		s.markStreamUserSend()
-		s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true})
+		uMsg := s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true})
+		s.markStreamUserMsg(uMsg.id)
+		s.markWbUserSend()
 		s.recordSessionActivity(true, fullDisplayText)
 		wireQueued := appShotPrefix + fullDisplayText
 		if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
@@ -466,6 +468,8 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	autoRecall := s.autoRecallPrefix(text)
 	t := s.traceBegin(fullDisplayText, ctx)
 	userMsg := s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true, turn: t.id, ctx: apps})
+	s.markStreamUserMsg(userMsg.id)
+	s.markWbUserSend()
 	s.recordSessionActivity(true, fullDisplayText)
 	s.pro.userTurns++
 	s.cancelProactivePending()
@@ -482,6 +486,7 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	s.beginStreamTurn()
+	s.notifyStreamRunStateChange()
 	s.invalidate()
 	activeSessID := s.sess.activeID
 	if activeSessID == "" {
@@ -592,6 +597,7 @@ func (s *Shell) beginAutonomousTurn() {
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
 	s.beginStreamTurn()
+	s.notifyStreamRunStateChange()
 	s.litePushPhase(phaseOutput, s.tr("后台任务已完成…", "Background task ready…"), "")
 	if !s.panelShowing() && !s.liteVisible() {
 		s.pulseUntil = time.Now().Add(3 * time.Second)
@@ -624,13 +630,25 @@ func (s *Shell) applyEvent(e agent.Event) {
 			// invalidations on every single reasoning delta in IM/Lite modes.
 			return
 		}
-		added := s.appendThinkStep(e.Text)
-		if !added && !s.shouldStreamInvalidate() {
+		addedMsg, stepMsgID := s.appendThinkStep(e.Text)
+		if stepMsgID > 0 {
+			s.wbOnLiveStep(stepMsgID)
+		}
+		s.notifyWbStepsChange()
+		if s.IsConsoleVisible() {
+			// If appendThinkStep created a brand-new roleStep message, s.addMsg
+			// already invalidated once to mount the worklog. Subsequent reasoning
+			// deltas stream reactively via wbStepsSig with ZERO full-window rebuilds!
+			return
+		}
+		if !addedMsg && !s.shouldStreamInvalidate() {
 			return
 		}
 	case agent.TextDelta:
 		if s.isWorkbenchSessionActive() {
-			s.finishOpenThinkSteps()
+			if s.finishOpenThinkSteps() {
+				s.notifyWbStepsChange()
+			}
 		}
 		if s.firstToken == 0 {
 			s.firstToken = time.Since(s.turnStart)
@@ -655,36 +673,33 @@ func (s *Shell) applyEvent(e agent.Event) {
 		firstVisible := created || (wasEmpty && strings.TrimSpace(last.text) != "")
 		toolCleared := c.tool != ""
 		c.tool = ""
-		if s.IsConsoleVisible() && !s.isWorkbenchSessionActive() {
+		if s.IsConsoleVisible() {
 			s.notifyStreamTextDelta(last)
 			if firstVisible || toolCleared {
 				s.chat.lastStreamInv = time.Now()
 			} else {
-				// Reactive per-message Signal drives native markdown.Stream directly —
-				// ZERO full-window s.invalidate() rebuilds during streaming!
+				// Reactive per-message Signal drives native markdown.Stream directly in
+				// BOTH Console IM and Console Workbench — ZERO full-window s.invalidate()!
 				return
 			}
 		} else if created || toolCleared {
 			s.chat.lastStreamInv = time.Now()
-		} else if s.isWorkbenchSessionActive() || s.IsConsoleVisible() {
-			// Throttled real-time streaming refresh (~85ms) for Workbench logs.
-			if !s.shouldStreamInvalidate() {
-				return
-			}
 		} else {
 			return
 		}
 	case agent.ToolStart:
 		s.toolCalls++
 		if s.isWorkbenchSessionActive() {
-			s.finishOpenThinkSteps()
+			if s.finishOpenThinkSteps() {
+				s.notifyWbStepsChange()
+			}
 		}
 		toolBase := normalizedToolName(e.Tool)
 		phase, label := s.classifyToolPhase(e.Tool)
-		if toolBase == "show_chips" && s.IsConsoleVisible() && !s.isWorkbenchSessionActive() {
-			// Silent trailing show_chips in Console IM: record boundary on the
-			// active agent message WITHOUT setting c.tool or invalidating the
-			// view tree (avoids tearing down markdown.Stream & blinking blank!).
+		if toolBase == "show_chips" && s.IsConsoleVisible() {
+			// Silent trailing show_chips in Console (IM & Workbench): record boundary on
+			// the active agent message WITHOUT setting c.tool or invalidating the view
+			// tree (avoids tearing down markdown.Stream & blinking blank!).
 			if last := s.lastAgentMsg(); last != nil {
 				if last.preChipsLen == 0 {
 					last.preChipsLen = len(last.text)
@@ -695,6 +710,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		c.tool = label
 		s.litePushPhase(phase, label, e.Tool)
+		closedAgent := false
 		if last := s.lastAgentMsg(); last != nil {
 			switch toolBase {
 			case "show_chips":
@@ -711,6 +727,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 				// cleanly without marking it provisional so the intro stays visible.
 				last.done = true
 				s.syncStreamMsgState(last)
+				closedAgent = true
 			default:
 				// Pre-tool narration before a work tool: shown softly while tools
 				// run, collapsed into Trace once a final post-tool reply arrives,
@@ -718,13 +735,24 @@ func (s *Shell) applyEvent(e agent.Event) {
 				last.done = true
 				last.provisional = true
 				s.syncStreamMsgState(last)
+				closedAgent = true
 			}
 		}
 		s.notifyStreamBusyChange()
 		if s.isWorkbenchSessionActive() && toolBase != "show_chips" {
 			st := buildRichToolStep(e.Tool, e.ToolID, e.Args, phase, label, time.Now())
-			s.appendRichStep(st)
+			_, stepMsgID := s.appendRichStep(st)
+			if stepMsgID > 0 {
+				s.wbOnLiveStep(stepMsgID)
+			}
 			s.wbAppendLog("tool", fmt.Sprintf("%s · %s", st.tool, st.doneL))
+			s.notifyWbStepsChange()
+			if s.IsConsoleVisible() && !closedAgent {
+				// If appendRichStep created a new roleStep message, s.addMsg already
+				// invalidated once to mount it; otherwise wbStepsSig + busySig update
+				// the mounted worklog reactively with ZERO full-window rebuilds!
+				return
+			}
 		}
 	case agent.ToolEnd:
 		if e.IsError {
@@ -733,7 +761,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
 		s.finishToolStepRich(e.Tool, e.ToolID, e.Result, e.IsError)
 		toolBase := normalizedToolName(e.Tool)
-		if toolBase == "show_chips" && s.IsConsoleVisible() && !s.isWorkbenchSessionActive() {
+		if toolBase == "show_chips" && s.IsConsoleVisible() {
 			// Keep active markdown.Stream mounted cleanly with zero full rebuild.
 			return
 		}
@@ -742,6 +770,12 @@ func (s *Shell) applyEvent(e agent.Event) {
 			s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 		}
 		s.notifyStreamBusyChange()
+		if s.IsConsoleVisible() && s.isWorkbenchSessionActive() {
+			s.notifyWbStepsChange()
+			// Reactive wbStepsSig + busySig update the mounted worklog & tool status
+			// with ZERO full-window s.invalidate()!
+			return
+		}
 	case agent.Retrying:
 		c.tool = s.tr("重试中：", "Retrying: ") + e.Text
 		s.litePushPhase(phaseTool, c.tool, "retry")
@@ -806,7 +840,12 @@ func (s *Shell) applyEvent(e agent.Event) {
 			}
 		}
 		s.notifyStreamTurnDone()
+		s.notifyStreamRunStateChange()
 		tier, _ := s.settleTurnMessages(turnID, wasBGWakeup || wasProactive)
+		if s.isWorkbenchSessionActive() {
+			s.wbOnTurnDone(turnID)
+			s.notifyWbStepsChange()
+		}
 		if last := s.lastCompletedAgentMsg(turnID); last != nil {
 			if e.EntryID != "" {
 				last.entryID = e.EntryID
@@ -878,7 +917,7 @@ func (s *Shell) appendToolStep(tool, phase, label string) {
 	s.appendRichStep(st)
 }
 
-func (s *Shell) appendRichStep(item stepItem) {
+func (s *Shell) appendRichStep(item stepItem) (createdMsg bool, stepMsgID int) {
 	curTurn := 0
 	if t := s.curTurn(); t != nil {
 		curTurn = t.id
@@ -886,15 +925,16 @@ func (s *Shell) appendRichStep(item stepItem) {
 	if n := len(s.chat.msgs); n > 0 {
 		if last := s.chat.msgs[n-1]; last.role == roleStep && (curTurn == 0 || last.turn == curTurn) {
 			last.steps = append(last.steps, item)
-			return
+			return false, last.id
 		}
 	}
-	s.addMsg(&message{role: roleStep, done: true, turn: curTurn, steps: []stepItem{item}})
+	m := s.addMsg(&message{role: roleStep, done: true, turn: curTurn, steps: []stepItem{item}})
+	return true, m.id
 }
 
-func (s *Shell) appendThinkStep(delta string) bool {
+func (s *Shell) appendThinkStep(delta string) (createdMsg bool, stepMsgID int) {
 	if delta == "" {
-		return false
+		return false, 0
 	}
 	curTurn := 0
 	if t := s.curTurn(); t != nil {
@@ -907,7 +947,7 @@ func (s *Shell) appendThinkStep(delta string) bool {
 				excerpt := thinkingOneLineSummary(last.steps[k-1].text)
 				last.steps[k-1].label = excerpt
 				last.steps[k-1].doneL = excerpt
-				return false
+				return false, last.id
 			}
 			excerpt := thinkingOneLineSummary(delta)
 			last.steps = append(last.steps, stepItem{
@@ -919,11 +959,11 @@ func (s *Shell) appendThinkStep(delta string) bool {
 				text:      delta,
 				startedAt: time.Now(),
 			})
-			return true
+			return false, last.id
 		}
 	}
 	excerpt := thinkingOneLineSummary(delta)
-	s.addMsg(&message{
+	m := s.addMsg(&message{
 		role: roleStep,
 		done: true,
 		turn: curTurn,
@@ -937,10 +977,11 @@ func (s *Shell) appendThinkStep(delta string) bool {
 			startedAt: time.Now(),
 		}},
 	})
-	return true
+	return true, m.id
 }
 
-func (s *Shell) finishOpenThinkSteps() {
+func (s *Shell) finishOpenThinkSteps() bool {
+	changed := false
 	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
 		m := s.chat.msgs[i]
 		if m.role == roleUser {
@@ -955,9 +996,11 @@ func (s *Shell) finishOpenThinkSteps() {
 				if !m.steps[j].startedAt.IsZero() && m.steps[j].dur == 0 {
 					m.steps[j].dur = time.Since(m.steps[j].startedAt)
 				}
+				changed = true
 			}
 		}
 	}
+	return changed
 }
 
 func (s *Shell) finishToolStep(tool string, isErr bool) {

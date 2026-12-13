@@ -113,14 +113,26 @@ func truncateRunes(s string, maxRunes int, suffix string) string {
 }
 
 type wbExtState struct {
-	// 1. Turn Minimap & focus / real scroll tracking
-	focusedTurnIdx     int // 1-based user turn index; 0 means latest
-	pendingScrollTurn  int // >0 requests ScrollView.ScrollTo for that turn
-	lastScrollAutoSig  string
-	scrollSessID       string
-	scrollState        *ui.ScrollState
-	wbWantFocus        bool
-	liveTickActive     bool
+	// 1. Turn Minimap & focus / real scroll tracking (with zero-frame rebuild immunity)
+	focusedTurnIdx    int // 1-based user turn index; 0 means latest
+	pendingScrollTurn int // >0 requests ScrollView.ScrollTo for that turn
+	scrollSessID      string
+	scrollState       *ui.ScrollState
+	lastInnerH        float32
+	lastMsgCount      int
+	lastScrollMaxY    float32
+	savedScrollY      float32
+	lastObservedY     float32
+	restoringScroll   bool
+	stickToBottom     bool
+	forceScroll       bool
+	wbWantFocus       bool
+
+	// 1b. Alma-style reactive worklog & step collapse/expand signals
+	wlOpenSigs    map[int]*ui.Signal[bool]
+	wlOpenMsgPtrs map[int]*message
+	wlUserToggled map[int]bool
+	stepOpenSigs  map[string]*ui.Signal[bool]
 
 	// 2. 2-Column Model / Mode / Thinking / Speed popover
 	modelPopOpen bool
@@ -178,13 +190,18 @@ func wbExt(s *Shell) *wbExtState {
 		return st
 	}
 	st := &wbExtState{
-		mode:         "accept-edits",
-		speed:        "standard",
-		ctxPickerTab: "all",
-		scrollState:  ui.NewScrollState(),
-		settledSet:   map[int]bool{},
-		settledVal:   map[int]bool{},
-		reviewNotes:  map[string][]wbReviewNote{},
+		mode:          "accept-edits",
+		speed:         "standard",
+		ctxPickerTab:  "all",
+		scrollState:   ui.NewScrollState(),
+		stickToBottom: true,
+		wlOpenSigs:    map[int]*ui.Signal[bool]{},
+		wlOpenMsgPtrs: map[int]*message{},
+		wlUserToggled: map[int]bool{},
+		stepOpenSigs:  map[string]*ui.Signal[bool]{},
+		settledSet:    map[int]bool{},
+		settledVal:    map[int]bool{},
+		reviewNotes:   map[string][]wbReviewNote{},
 		logs: []wbLogEntry{
 			{at: time.Now(), kind: "ready", text: "pi-go in-process MCP runtime active · workspace synced"},
 		},
@@ -559,7 +576,7 @@ func (s *Shell) wbSendWithChipsMode(raw string, steer bool) {
 	ext.modelPopOpen = false
 	ext.ctxPickerOpen = false
 	ext.slashPopOpen = false
-	ext.focusedTurnIdx = 0
+	s.markWbUserSend()
 	s.setConsoleDraft("")
 	summary := truncateRunes(txt, 64, "…")
 	perm := s.wbPermissionMode(s.activeSession())
@@ -1084,23 +1101,166 @@ func (s *Shell) workbenchContextUsage() (ctxTokens int, cachePct int, hasCache b
 	return ctxTokens, cachePct, hasCache, u
 }
 
+// markWbUserSend re-arms sticky auto-scroll and forces a smooth glide to bottom
+// whenever the user dispatches a message in Workbench mode.
+func (s *Shell) markWbUserSend() {
+	ext := wbExt(s)
+	ext.stickToBottom = true
+	ext.forceScroll = true
+	ext.focusedTurnIdx = 0
+}
+
+func (s *Shell) wbEnsureWorklogOpenSig(wlID int, anchor *message, defaultOpen bool) *ui.Signal[bool] {
+	ext := wbExt(s)
+	if ext.wlOpenSigs == nil {
+		ext.wlOpenSigs = map[int]*ui.Signal[bool]{}
+		ext.wlOpenMsgPtrs = map[int]*message{}
+		ext.wlUserToggled = map[int]bool{}
+	}
+	if sig, ok := ext.wlOpenSigs[wlID]; ok && sig != nil {
+		if anchor == nil || ext.wlOpenMsgPtrs[wlID] == nil || ext.wlOpenMsgPtrs[wlID] == anchor {
+			if anchor != nil && ext.wlOpenMsgPtrs[wlID] == nil {
+				ext.wlOpenMsgPtrs[wlID] = anchor
+			}
+			return sig
+		}
+	}
+	sig := ui.NewSignal(defaultOpen)
+	ext.wlOpenSigs[wlID] = sig
+	ext.wlOpenMsgPtrs[wlID] = anchor
+	delete(ext.wlUserToggled, wlID)
+	return sig
+}
+
+func (s *Shell) wbEnsureStepOpenSig(stepKey string, defaultOpen bool) *ui.Signal[bool] {
+	ext := wbExt(s)
+	if ext.stepOpenSigs == nil {
+		ext.stepOpenSigs = map[string]*ui.Signal[bool]{}
+	}
+	if sig, ok := ext.stepOpenSigs[stepKey]; ok && sig != nil && sig.Peek() == defaultOpen {
+		return sig
+	}
+	sig := ui.NewSignal(defaultOpen)
+	ext.stepOpenSigs[stepKey] = sig
+	return sig
+}
+
+// wbOnLiveStep ensures the active turn's worklog stays expanded while thinking
+// and tool steps stream in (unless the user explicitly folded it mid-turn).
+func (s *Shell) wbOnLiveStep(stepMsgID int) {
+	if stepMsgID <= 0 {
+		return
+	}
+	s.ensureConsoleState()
+	anchorID := stepMsgID
+	var anchorMsg *message
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		m := s.chat.msgs[i]
+		if m == nil {
+			continue
+		}
+		if m.id == stepMsgID {
+			anchorMsg = m
+			for j := i - 1; j >= 0 && s.chat.msgs[j] != nil && s.chat.msgs[j].role == roleStep; j-- {
+				anchorID = s.chat.msgs[j].id
+				anchorMsg = s.chat.msgs[j]
+			}
+			break
+		}
+	}
+	ext := wbExt(s)
+	if ext.wlUserToggled[anchorID] {
+		return
+	}
+	s.console.wbWorklogFolded[anchorID] = false
+	sig := s.wbEnsureWorklogOpenSig(anchorID, anchorMsg, true)
+	if !sig.Peek() {
+		sig.Set(true)
+	}
+}
+
+// wbOnTurnDone triggers Alma's post-TurnDone smooth auto-collapse on the
+// completed turn's worklog. On headless tests (s.panel == nil) it collapses
+// synchronously with zero timers; on live desktop windows it lets the TurnDone
+// settle frame mount and then flips openSig via onMainNoInv so MyGo runs the
+// full 260ms style.Collapse(true) + 100ms inner opacity exit at 120Hz.
+func (s *Shell) wbOnTurnDone(turnID int) {
+	s.ensureConsoleState()
+	ext := wbExt(s)
+	startIdx := 0
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		if m := s.chat.msgs[i]; m != nil && m.role == roleUser {
+			startIdx = i + 1
+			break
+		}
+	}
+	type wlTarget struct {
+		id     int
+		anchor *message
+	}
+	var targets []wlTarget
+	pendingID := 0
+	var pendingAnchor *message
+	for i := startIdx; i < len(s.chat.msgs); i++ {
+		m := s.chat.msgs[i]
+		if m == nil {
+			continue
+		}
+		if m.role == roleStep {
+			if pendingID == 0 {
+				pendingID = m.id
+				pendingAnchor = m
+			}
+			continue
+		}
+		if m.role == roleAgent && !m.provisional && strings.TrimSpace(m.text) != "" {
+			if pendingID > 0 {
+				targets = append(targets, wlTarget{id: pendingID, anchor: pendingAnchor})
+				pendingID = 0
+				pendingAnchor = nil
+			} else if m.turn > 0 && len(s.wbStepsFromTrace(m.turn)) > 0 {
+				targets = append(targets, wlTarget{id: m.id, anchor: m})
+			}
+		}
+	}
+	if pendingID > 0 {
+		targets = append(targets, wlTarget{id: pendingID, anchor: pendingAnchor})
+	}
+	for _, tgt := range targets {
+		if ext.wlUserToggled[tgt.id] {
+			continue
+		}
+		s.console.wbWorklogFolded[tgt.id] = true
+		if s.panel == nil {
+			sig := s.wbEnsureWorklogOpenSig(tgt.id, tgt.anchor, false)
+			if sig.Peek() {
+				sig.Set(false)
+			}
+			continue
+		}
+		sig := s.wbEnsureWorklogOpenSig(tgt.id, tgt.anchor, true)
+		wlID := tgt.id
+		time.AfterFunc(30*time.Millisecond, func() {
+			if s.quitting {
+				return
+			}
+			s.onMainNoInv(func() {
+				if !wbExt(s).wlUserToggled[wlID] && sig.Peek() {
+					sig.Set(false)
+				}
+			})
+		})
+	}
+}
+
+// ensureWbLiveTicker delegates to the shared 1s reactive busy ticker in
+// console_stream.go (onMainNoInv + busySig) — ZERO full-window s.invalidate()
+// calls while streaming or running tools!
 func (s *Shell) ensureWbLiveTicker() {
 	if s.panel == nil || !s.chat.running || !s.IsConsoleVisible() || !s.isWorkbenchSessionActive() {
 		return
 	}
-	ext := wbExt(s)
-	if ext.liveTickActive {
-		return
-	}
-	ext.liveTickActive = true
-	time.AfterFunc(500*time.Millisecond, func() {
-		s.onMain(func() {
-			ext.liveTickActive = false
-			if s.chat.running && s.IsConsoleVisible() && s.isWorkbenchSessionActive() {
-				s.invalidate()
-			}
-		})
-	})
+	s.ensureBusyTicker()
 }
 
 func (s *Shell) wbApplyModelThinking(newModel, newThink string) {
@@ -1311,23 +1471,53 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 				s.consoleWbDetailsCard()
 			}
 
-			// 3. T3 Borderless Conversation Stream + Left-Edge Turn Minimap (with real auto-scroll & minimap scroll!)
+			// 3. T3 Borderless Conversation Stream + Left-Edge Turn Minimap (with zero-frame
+			// rebuild immunity, 120Hz critically-damped spring auto-scroll & edge fade mask)
 			ui.Box().Key("c-wb-stream-wrap").Style(
 				style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Position(style.Relative),
 			).Children(func() {
 				if ext.scrollState == nil {
 					ext.scrollState = ui.NewScrollState()
 				}
+				sessSwitched := false
 				if ext.scrollSessID != s.sess.activeID {
 					ext.scrollSessID = s.sess.activeID
 					ext.focusedTurnIdx = 0
 					ext.pendingScrollTurn = 0
-					ext.lastScrollAutoSig = ""
-					ext.scrollState.ScrollTo(0, math.MaxFloat32)
+					ext.lastInnerH = 0
+					ext.lastMsgCount = 0
+					ext.lastScrollMaxY = 0
+					ext.savedScrollY = 0
+					ext.lastObservedY = 0
+					ext.stickToBottom = true
+					ext.forceScroll = false
+					ext.wlOpenSigs = map[int]*ui.Signal[bool]{}
+					ext.wlOpenMsgPtrs = map[int]*message{}
+					ext.wlUserToggled = map[int]bool{}
+					ext.stepOpenSigs = map[string]*ui.Signal[bool]{}
+					sessSwitched = true
 				}
-				sv := ui.ScrollView().Key("c-wb-scroll").TrackScroll(ext.scrollState).Style(style.Width(style.Fill), style.Height(style.Fill))
+				ext.restoringScroll = true
+				if ext.pendingScrollTurn == 0 {
+					if sessSwitched || ext.stickToBottom || ext.forceScroll {
+						ext.scrollState.ScrollTo(0, math.MaxFloat32)
+					} else {
+						ext.scrollState.ScrollTo(0, ext.savedScrollY)
+					}
+				}
+				maskSolid := style.RGB(0, 0, 0)
+				sv := ui.ScrollView().Key("c-wb-scroll").TrackScroll(ext.scrollState).Style(style.Width(style.Fill), style.Height(style.Fill)).Mask(ui.Mask{
+					Image: ui.LinearGradient{
+						Angle: 180,
+						Stops: []ui.GradientStop{
+							{At: 0.00, Color: style.Transparent},
+							{At: 0.025, Color: maskSolid},
+							{At: 0.96, Color: maskSolid},
+							{At: 1.00, Color: style.Transparent},
+						},
+					},
+				})
 				var inner ui.Element
-				var hasStreamingAgent bool
 				var turnCount int
 				sv.Children(func() {
 					inner = ui.Column().Style(
@@ -1338,33 +1528,99 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						if len(s.chat.msgs) == 0 {
 							s.consoleWbEmptyState()
 						} else {
-							hasStreamingAgent, turnCount = s.consoleWbTimeline()
+							_, turnCount = s.consoleWbTimeline()
 						}
-						if s.chat.running && (!hasStreamingAgent || strings.TrimSpace(s.chat.tool) != "") {
-							ui.Row().Key("wb-live").Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
-								theme.Mark(4.5, true, ui.Current().Now())
-								lbl := s.tr("执行中…", "Working…")
-								if strings.TrimSpace(s.chat.tool) != "" {
-									lbl = s.chat.tool
+						// Reactive live execution strip (subscribes ONLY to streamBusySig — 0 full rebuilds)
+						busySig := s.streamBusySig()
+						ui.Show(func() bool {
+							_ = busySig.Get()
+							if !s.chat.running {
+								return false
+							}
+							return !s.hasActiveStreamingText() || strings.TrimSpace(s.chat.tool) != ""
+						}, func() {
+							rowEl := ui.Row().Key("wb-live").Style(
+								style.Gap(8), style.Align(style.Center), style.Padding(2, 0), style.Overflow(style.Clip),
+								style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 6})),
+								style.Exit(style.Opacity(0), style.Height(0)),
+								ui.Animate(&ui.Transition{
+									Pose:         true,
+									Opacity:      true,
+									Height:       true,
+									Animation:    curve(curveOut, 200),
+									ExitDuration: 200 * time.Millisecond,
+									ExitEase:     curveOut,
+								}),
+							)
+							rowEl.Children(func() {
+								theme.Mark(4.5, s.panel != nil, ui.Current().Now())
+								lblEl := ui.Text(func() string {
+									_ = busySig.Get()
+									if !s.chat.running {
+										return ""
+									}
+									lbl := s.tr("执行中…", "Working…")
+									if strings.TrimSpace(s.chat.tool) != "" {
+										lbl = s.chat.tool
+									}
+									ts := s.streamTurnStart()
+									if ts.IsZero() {
+										ts = s.turnStart
+									}
+									if !ts.IsZero() {
+										lbl += " · " + fmtWbDuration(time.Since(ts))
+									}
+									return lbl
+								}).Style(style.Font(mono), style.FontSize(12), style.TextColor(theme.Ink3))
+								if s.panel != nil {
+									shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
+									lblEl.Style(ui.LiveOpacity(func() float32 {
+										return 0.55 + 0.45*shimmer.Get()
+									}))
 								}
-								if !s.turnStart.IsZero() {
-									lbl += " · " + fmtWbDuration(time.Since(s.turnStart))
-								}
-								ui.Text(lbl).Style(style.Font(mono), style.FontSize(12), style.TextColor(theme.Ink3))
 							})
-						}
+						})
 					})
 				})
 
-				// Drive real ScrollView scrolling via persistent ScrollState so neither
-				// pre-layout sh==0 nor ui.Dynamic rebuilds drop Minimap jumps or snap to top.
+				// Yield auto-scroll ONLY on genuine user upward scroll — never while
+				// restoring a freshly mounted ScrollView or on a transient y=0 frame.
+				ui.Effect(func() {
+					y := ext.scrollState.Y()
+					maxY := ext.scrollState.MaxY()
+					scrolling := ext.scrollState.Scrolling()
+					prevMaxY := ext.lastScrollMaxY
+					ext.lastScrollMaxY = maxY
+					if maxY <= 0 {
+						ext.stickToBottom = true
+						ext.savedScrollY = 0
+						ext.lastObservedY = 0
+						return
+					}
+					if ext.restoringScroll {
+						return
+					}
+					if y == 0 && ext.lastObservedY > 80 && ext.stickToBottom {
+						ext.scrollState.ScrollTo(0, maxY)
+						return
+					}
+					if !ext.forceScroll && !scrolling && maxY <= prevMaxY+1 {
+						dist := maxY - y
+						if y < ext.lastObservedY-4 && dist > 56 {
+							ext.stickToBottom = false
+						} else if dist <= 24 {
+							ext.stickToBottom = true
+						}
+					}
+					ext.savedScrollY = y
+					ext.lastObservedY = y
+				})
+
+				// Drive smooth critically-damped 120Hz spring auto-scroll & Turn Minimap
+				// jumps via persistent ScrollState (instant in headless tests).
 				svSz := sv.Size()
 				inSz := inner.Size()
-				lastLen := 0
-				if n := len(s.chat.msgs); n > 0 && s.chat.msgs[n-1] != nil {
-					lastLen = len(s.chat.msgs[n-1].text)
-				}
-				autoSig := fmt.Sprintf("%s:%d:%d:%v", s.sess.activeID, len(s.chat.msgs), lastLen, s.chat.running)
+				wbMsgCount := len(s.chat.msgs)
 				totalTurns := turnCount
 				ui.Effect(func() {
 					sh := svSz.Get().Height
@@ -1384,26 +1640,75 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						if totalTurns <= 1 || pt <= 1 {
 							targetY = 0
 						} else if pt >= totalTurns {
-							targetY = math.MaxFloat32
+							targetY = maxY
 						} else {
 							targetY = float32(pt-1) / float32(totalTurns-1) * maxY
 						}
-						ext.scrollState.ScrollTo(0, targetY)
-						if targetY == math.MaxFloat32 {
-							sv.ScrollTo(0, maxY)
+						ext.stickToBottom = pt >= totalTurns
+						ext.savedScrollY = targetY
+						ext.lastObservedY = targetY
+						ext.lastInnerH = ih
+						ext.lastMsgCount = wbMsgCount
+						ext.lastScrollMaxY = maxY
+						ext.restoringScroll = false
+						ext.forceScroll = false
+						if s.panel == nil {
+							ext.scrollState.ScrollTo(0, targetY)
 						} else {
-							sv.ScrollTo(0, targetY)
+							ext.scrollState.ScrollTo(0, targetY, ui.Animation{
+								Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+							})
 						}
 						return
 					}
-					if autoSig != ext.lastScrollAutoSig {
-						ext.lastScrollAutoSig = autoSig
-						if ext.focusedTurnIdx == 0 || ext.focusedTurnIdx >= totalTurns {
-							ext.scrollState.ScrollTo(0, math.MaxFloat32)
-							if maxY > 0 {
-								sv.ScrollTo(0, maxY)
-							}
+					if ih <= sh {
+						ext.lastInnerH = ih
+						ext.lastMsgCount = wbMsgCount
+						ext.forceScroll = false
+						ext.restoringScroll = false
+						ext.savedScrollY = 0
+						ext.lastObservedY = 0
+						return
+					}
+					targetBottom := maxY
+					if ext.restoringScroll {
+						restoreY := targetBottom
+						if !ext.stickToBottom && !ext.forceScroll {
+							restoreY = min(ext.savedScrollY, targetBottom)
 						}
+						ext.scrollState.ScrollTo(0, restoreY)
+						ext.lastInnerH = ih
+						ext.lastMsgCount = wbMsgCount
+						ext.savedScrollY = restoreY
+						ext.lastObservedY = restoreY
+						ext.lastScrollMaxY = targetBottom
+						ext.forceScroll = false
+						ext.restoringScroll = false
+						return
+					}
+					grew := ih > ext.lastInnerH+1
+					newMsg := wbMsgCount > ext.lastMsgCount
+					forced := ext.forceScroll
+					if grew || newMsg || forced {
+						ext.lastInnerH = ih
+						ext.lastMsgCount = wbMsgCount
+						ext.forceScroll = false
+						if !ext.stickToBottom && !forced {
+							return
+						}
+						if s.panel == nil {
+							ext.scrollState.ScrollTo(0, targetBottom)
+							ext.savedScrollY = targetBottom
+							ext.lastObservedY = targetBottom
+							return
+						}
+						dur := 240 * time.Millisecond
+						if newMsg || forced {
+							dur = 300 * time.Millisecond
+						}
+						ext.scrollState.ScrollTo(0, targetBottom, ui.Animation{
+							Spring: ui.SpringOptions{Duration: dur, Bounce: 0},
+						})
 					}
 				})
 
@@ -1923,60 +2228,112 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 		}
 	}
 
-	var pendingSteps []stepItem
+	var pendingStepMsgs []*message
+	var pendingStepID int
 	var pendingTurnID int
 	turnSeq := 0
 	lastUserMsgID := 0
 	lastUserPrompt := ""
 
-	flushSteps := func(idx int, turnID int, msgElapsed time.Duration, live bool) {
+	flushSteps := func(fallbackID int, fallbackAnchor *message, turnID int, msgElapsed time.Duration, live bool) {
 		tID := turnID
 		if tID == 0 {
 			tID = pendingTurnID
 		}
-		steps := append([]stepItem(nil), pendingSteps...)
-		pendingSteps = nil
-		pendingTurnID = 0
-		if len(steps) == 0 && tID > 0 {
-			steps = s.wbStepsFromTrace(tID)
+		stepMsgs := append([]*message(nil), pendingStepMsgs...)
+		wlID := pendingStepID
+		var anchor *message
+		if len(stepMsgs) > 0 {
+			anchor = stepMsgs[0]
 		}
-		if len(steps) == 0 {
+		if wlID == 0 {
+			wlID = fallbackID
+			anchor = fallbackAnchor
+		}
+		pendingStepMsgs = nil
+		pendingStepID = 0
+		pendingTurnID = 0
+
+		readSteps := func() []stepItem {
+			var out []stepItem
+			for _, sm := range stepMsgs {
+				if sm != nil && len(sm.steps) > 0 {
+					out = append(out, sm.steps...)
+				}
+			}
+			if len(out) == 0 && tID > 0 {
+				out = s.wbStepsFromTrace(tID)
+			}
+			return out
+		}
+		initialSteps := readSteps()
+		if len(initialSteps) == 0 {
 			return
 		}
-		folded := s.console.wbWorklogFolded[idx]
-		elapsed := s.wbTurnDurationStr(tID, msgElapsed, steps)
-		summaryText, summaryIcon := s.wbWorklogSummary(steps)
+		defaultOpen := !s.console.wbWorklogFolded[wlID]
+		if live && !ext.wlUserToggled[wlID] && !s.console.wbWorklogFolded[wlID] {
+			defaultOpen = true
+		}
+		openSig := s.wbEnsureWorklogOpenSig(wlID, anchor, defaultOpen)
+		busySig := s.streamBusySig()
+		stepsSig := s.wbStepsSig()
 
-		ui.Column().Key(fmt.Sprintf("wb-wl-%d", idx)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-			// Plain quiet trigger: "执行用时 1.4s ⌄" (only append step count when collapsed!)
-			triggerTxt := fmt.Sprintf(s.tr("执行用时 %s", "Worked for %s"), elapsed)
-			if live {
-				triggerTxt = fmt.Sprintf(s.tr("执行中 %s", "Working %s"), elapsed)
-			} else if folded {
-				triggerTxt = fmt.Sprintf(s.tr("执行用时 %s · %d 步", "Worked for %s · %d steps"), elapsed, len(steps))
-			}
-			ui.Row().Key(fmt.Sprintf("wb-wlt-%d", idx)).Style(
+		ui.Column().Key(fmt.Sprintf("wb-wl-%d", wlID)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+			// Quiet clickable worklog header: live elapsed + step count, rotating chevron,
+			// ZERO full-window s.invalidate() on toggle!
+			ui.Row().Key(fmt.Sprintf("wb-wlt-%d", wlID)).Style(
 				style.Gap(5), style.Align(style.Center), style.Padding(2, 2),
 				style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(s.tr("折叠或展开执行步骤", "Toggle work log")).Children(func() {
 				if live {
-					theme.Mark(4, true, ui.Current().Now())
+					theme.Mark(4, s.panel != nil, ui.Current().Now())
 				}
-				ui.Text(triggerTxt).Style(
+				ui.Text(func() string {
+					open := openSig.Get()
+					if live {
+						_ = busySig.Get()
+						_ = stepsSig.Get()
+					}
+					curSteps := readSteps()
+					elapsed := s.wbTurnDurationStr(tID, msgElapsed, curSteps)
+					if live && s.chat.running {
+						if len(curSteps) > 0 {
+							return fmt.Sprintf(s.tr("执行中 %s · %d 步", "Working %s · %d steps"), elapsed, len(curSteps))
+						}
+						return fmt.Sprintf(s.tr("执行中 %s", "Working %s"), elapsed)
+					}
+					if !open {
+						return fmt.Sprintf(s.tr("执行用时 %s · %d 步", "Worked for %s · %d steps"), elapsed, len(curSteps))
+					}
+					return fmt.Sprintf(s.tr("执行用时 %s", "Worked for %s"), elapsed)
+				}).Style(
 					style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3),
 					style.Hover(style.TextColor(theme.Ink)),
 				)
-				chev := lucide.ChevronDown()
-				if folded {
-					chev = iconNext
-				}
-				ui.Icon(chev).Style(style.FontSize(11.5), style.TextColor(theme.Ink3.Alpha(0.7)))
+				ui.Icon(iconNext).Style(
+					style.FontSize(11.5), style.TextColor(theme.Ink3.Alpha(0.7)), style.NoShrink(true),
+					style.Dynamic(func() style.Attr {
+						if openSig.Get() {
+							return style.Rotate(90)
+						}
+						return style.Rotate(0)
+					}),
+					ui.Animate(&ui.Transition{Pose: true, Animation: curve(curveOut, 200)}),
+				)
 			}).OnClick(func() {
-				s.console.wbWorklogFolded[idx] = !folded
-				s.invalidate()
+				next := !openSig.Peek()
+				ext.wlUserToggled[wlID] = true
+				s.console.wbWorklogFolded[wlID] = !next
+				openSig.Set(next)
 			})
 
-			if !folded {
+			renderStepsBody := func() {
+				steps := readSteps()
+				if len(steps) == 0 {
+					return
+				}
+				summaryText, summaryIcon := s.wbWorklogSummary(steps)
+
 				// Full-width subtle 1px hairline — ZERO box wrapper!
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line.Alpha(0.75)), style.Margin(4, 0, 5, 0))
 
@@ -1994,8 +2351,8 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				for si, st := range steps {
 					st := st
 					si := si
-					stepKey := fmt.Sprintf("%d:%d", idx, si)
-					open := s.console.wbStepOpen[stepKey]
+					stepKey := fmt.Sprintf("%d:%d", wlID, si)
+					stepOpenSig := s.wbEnsureStepOpenSig(stepKey, s.console.wbStepOpen[stepKey])
 					isThink := isThinkStep(st)
 					isCmd := isCmdStep(st)
 					isRead := isReadLikeStep(st)
@@ -2019,10 +2376,6 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 					}
 					if isThink && strings.TrimSpace(st.text) != "" {
 						rowLbl = thinkingOneLineSummary(st.text)
-					}
-					visibleRowLbl := rowLbl
-					if isThink && open {
-						visibleRowLbl = s.tr("思考过程", "Reasoning")
 					}
 
 					ev := s.wbMatchTraceEvent(tID, st, si)
@@ -2066,91 +2419,154 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 							if rowFont != "" {
 								rowTxtSt = style.Of(rowTxtSt, style.Font(rowFont))
 							}
-							ui.Text(visibleRowLbl).Style(rowTxtSt)
+							ui.Text(func() string {
+								if isThink && stepOpenSig.Get() {
+									return s.tr("思考过程", "Reasoning")
+								}
+								return rowLbl
+							}).Style(rowTxtSt)
 							if !stepDone {
 								ui.Text(s.tr("执行中", "running")).Style(style.Font(mono), style.FontSize(10), style.TextColor(accent.Primary), style.NoShrink(true))
 							} else if stepErr {
 								ui.Text("err").Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(theme.TomatoD), style.NoShrink(true))
 							}
 							// Only show duration/timestamp when expanded so collapsed rows stay paper-clean!
-							if open && stepMeta != "" {
-								ui.Text(stepMeta).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3.Alpha(0.7)), style.NoShrink(true))
+							if stepMeta != "" {
+								ui.Show(stepOpenSig, func() {
+									ui.Text(stepMeta).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3.Alpha(0.7)), style.NoShrink(true))
+								})
 							}
-							chev := iconNext
-							chevCol := theme.Ink3.Alpha(0.35)
-							if open {
-								chev = lucide.ChevronDown()
-								chevCol = theme.Ink3.Alpha(0.75)
-							}
-							ui.Icon(chev).Style(style.FontSize(11), style.TextColor(chevCol), style.NoShrink(true))
+							ui.Icon(iconNext).Style(
+								style.FontSize(11), style.NoShrink(true),
+								style.Dynamic(func() style.Attr {
+									if stepOpenSig.Get() {
+										return style.Of(style.TextColor(theme.Ink3.Alpha(0.75)), style.Rotate(90))
+									}
+									return style.Of(style.TextColor(theme.Ink3.Alpha(0.35)), style.Rotate(0))
+								}),
+								ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: curve(curveOut, 180)}),
+							)
 						}).OnClick(func() {
-							s.console.wbStepOpen[stepKey] = !open
-							s.invalidate()
+							next := !stepOpenSig.Peek()
+							s.console.wbStepOpen[stepKey] = next
+							stepOpenSig.Set(next)
 						})
 
-						// Inline expansion: subtle SurfaceLow block with 1.5px guide line + MaxHeight(220) scroll
-						if open {
-							if isThink {
-								rawBody := strings.TrimSpace(st.text)
-								if rawBody == "" && ev != nil {
-									rawBody = strings.TrimSpace(ev.text)
-								}
-								if rawBody == "" {
-									rawBody = rowLbl
-								}
-								body := compactThinkBody(rawBody)
-								ui.Row().Style(style.Margin(2, 0, 6, 6), style.Padding(8, 10), style.Radius(10), style.Background(theme.SurfaceLow), style.Gap(10), style.Align(style.Stretch)).Children(func() {
-									ui.Box().Style(style.Width(1.5), style.Radius(1), style.Background(theme.Line), style.NoShrink(true))
-									ui.ScrollView().Style(style.Grow(1), style.MinWidth(0), style.MaxHeight(220)).Children(func() {
-										ui.Text(body).Style(style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3))
-									})
-								})
-							} else {
-								argsStr := strings.TrimSpace(st.args)
-								if argsStr == "" && ev != nil {
-									argsStr = strings.TrimSpace(ev.args)
-								}
-								resStr := strings.TrimSpace(st.result)
-								if resStr == "" && ev != nil {
-									resStr = strings.TrimSpace(ev.result)
-								}
-								headerLine := "$ " + st.tool
-								if isCmd && rowLbl != "" && rowLbl != st.tool {
-									headerLine = "$ " + rowLbl
-								}
-								var out strings.Builder
-								if argsStr != "" && !isCmd {
-									out.WriteString(truncateRunes(argsStr, 600, "…"))
-								}
-								if resStr != "" {
-									if out.Len() > 0 {
-										out.WriteString("\n\n")
+						// Smooth collapsible inline step detail (200ms style.Collapse, 0 full rebuilds)
+						ui.Show(stepOpenSig, func() {
+							ui.Column().Key("wbst-body-" + stepKey).Style(
+								style.Width(style.Fill), style.NoShrink(true),
+								ui.Animate(&ui.Transition{
+									Animation:    curve(curveOut, 200),
+									ExitDuration: 180 * time.Millisecond,
+									ExitEase:     curveOut,
+								}),
+								style.Enter(style.Collapse(true)),
+								style.Exit(style.Collapse(true)),
+							).Children(func() {
+								if isThink {
+									rawBody := strings.TrimSpace(st.text)
+									if rawBody == "" && ev != nil {
+										rawBody = strings.TrimSpace(ev.text)
 									}
-									out.WriteString(truncateRunes(resStr, 1400, "\n…"))
-								}
-								if out.Len() == 0 {
-									if stepErr {
-										out.WriteString("error")
-									} else if stepDone {
-										out.WriteString("completed")
-									} else {
-										out.WriteString("running…")
+									if rawBody == "" {
+										rawBody = rowLbl
 									}
-								}
-								ui.Row().Style(style.Margin(2, 0, 6, 6), style.Padding(8, 10), style.Radius(10), style.Background(theme.SurfaceLow), style.Gap(10), style.Align(style.Stretch)).Children(func() {
-									ui.Box().Style(style.Width(1.5), style.Radius(1), style.Background(theme.Line), style.NoShrink(true))
-									ui.ScrollView().Style(style.Grow(1), style.MinWidth(0), style.MaxHeight(220)).Children(func() {
-										ui.Column().Style(style.Gap(3)).Children(func() {
-											ui.Text(headerLine).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
-											ui.Text(out.String()).Style(style.Font(mono), style.FontSize(11), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+									body := compactThinkBody(rawBody)
+									ui.Row().Style(style.Margin(2, 0, 6, 6), style.Padding(8, 10), style.Radius(10), style.Background(theme.SurfaceLow), style.Gap(10), style.Align(style.Stretch)).Children(func() {
+										ui.Box().Style(style.Width(1.5), style.Radius(1), style.Background(theme.Line), style.NoShrink(true))
+										ui.ScrollView().Style(style.Grow(1), style.MinWidth(0), style.MaxHeight(220)).Children(func() {
+											ui.Text(body).Style(style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3))
 										})
 									})
-								})
-							}
-						}
+								} else {
+									argsStr := strings.TrimSpace(st.args)
+									if argsStr == "" && ev != nil {
+										argsStr = strings.TrimSpace(ev.args)
+									}
+									resStr := strings.TrimSpace(st.result)
+									if resStr == "" && ev != nil {
+										resStr = strings.TrimSpace(ev.result)
+									}
+									headerLine := "$ " + st.tool
+									if isCmd && rowLbl != "" && rowLbl != st.tool {
+										headerLine = "$ " + rowLbl
+									}
+									var out strings.Builder
+									if argsStr != "" && !isCmd {
+										out.WriteString(truncateRunes(argsStr, 600, "…"))
+									}
+									if resStr != "" {
+										if out.Len() > 0 {
+											out.WriteString("\n\n")
+										}
+										out.WriteString(truncateRunes(resStr, 1400, "\n…"))
+									}
+									if out.Len() == 0 {
+										if stepErr {
+											out.WriteString("error")
+										} else if stepDone {
+											out.WriteString("completed")
+										} else {
+											out.WriteString("running…")
+										}
+									}
+									ui.Row().Style(style.Margin(2, 0, 6, 6), style.Padding(8, 10), style.Radius(10), style.Background(theme.SurfaceLow), style.Gap(10), style.Align(style.Stretch)).Children(func() {
+										ui.Box().Style(style.Width(1.5), style.Radius(1), style.Background(theme.Line), style.NoShrink(true))
+										ui.ScrollView().Style(style.Grow(1), style.MinWidth(0), style.MaxHeight(220)).Children(func() {
+											ui.Column().Style(style.Gap(3)).Children(func() {
+												ui.Text(headerLine).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+												ui.Text(out.String()).Style(style.Font(mono), style.FontSize(11), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+											})
+										})
+									})
+								}
+							})
+						})
 					})
 				}
 			}
+
+			// Alma 2-stage smooth collapse choreography:
+			// Outer collapses height via style.Collapse(true) over 260ms curveOut while
+			// inner fades opacity quickly (100ms exit) so text never looks squished.
+			ui.Show(openSig, func() {
+				outer := ui.Column().Key(fmt.Sprintf("wb-wl-outer-%d", wlID)).Style(
+					style.Width(style.Fill),
+					style.NoShrink(true),
+					ui.Animate(&ui.Transition{
+						Animation:    ui.Animation{Duration: 260 * time.Millisecond, Ease: curveOut},
+						ExitDuration: 260 * time.Millisecond,
+						ExitEase:     curveOut,
+					}),
+					style.Enter(style.Collapse(true)),
+					style.Exit(style.Collapse(true)),
+				)
+				outer.Children(func() {
+					inner := ui.Column().Key(fmt.Sprintf("wb-wl-inner-%d", wlID)).Style(
+						style.Width(style.Fill),
+						style.NoShrink(true),
+						ui.Animate(&ui.Transition{
+							Opacity:      true,
+							Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: curveOut},
+							ExitDuration: 100 * time.Millisecond,
+							ExitEase:     curveOut,
+						}),
+						style.Enter(style.Opacity(0)),
+						style.Exit(style.Opacity(0)),
+					)
+					inner.Children(func() {
+						if live {
+							ui.Dynamic(func() {
+								_ = stepsSig.Get()
+								renderStepsBody()
+							})
+						} else {
+							renderStepsBody()
+						}
+					})
+				})
+			})
 		})
 	}
 
@@ -2168,7 +2584,10 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			continue
 		}
 		if m.role == roleStep {
-			pendingSteps = append(pendingSteps, m.steps...)
+			if pendingStepID == 0 {
+				pendingStepID = m.id
+			}
+			pendingStepMsgs = append(pendingStepMsgs, m)
 			if m.turn > 0 {
 				pendingTurnID = m.turn
 			}
@@ -2182,7 +2601,11 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			lastUserPrompt = m.text
 			isFocused := ext.focusedTurnIdx > 0 && ext.focusedTurnIdx == curTurn
 
-			ui.Column().Key(fmt.Sprintf("wbu-%d", m.id)).Style(style.Width(style.Fill), style.Align(style.End), style.Gap(4)).Children(func() {
+			ui.Column().Key(fmt.Sprintf("wbu-%d", m.id)).Style(
+				style.Width(style.Fill), style.Align(style.End), style.Gap(4),
+				style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 14, Scale: 0.97})),
+				ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 180)}),
+			).Children(func() {
 				if isFocused {
 					ui.Text(fmt.Sprintf(s.tr("当前聚焦 · 轮次 #%d", "Focused · Turn #%d"), curTurn)).Style(
 						style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.Primary), style.Padding(0, 4),
@@ -2190,13 +2613,14 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				}
 				pillSt := style.Of(
 					style.MaxWidth(540), style.Padding(9, 15), style.Radius(20, 20, 6, 20),
-					style.Background(theme.Paper2),
+					style.Background(theme.Paper2), style.Position(style.Relative),
 				)
 				if isFocused {
 					pillSt = style.Of(pillSt, style.BorderWidth(1), style.BorderColor(accent.Primary.Alpha(0.45)))
 				}
 				ui.Box().Style(pillSt).Children(func() {
 					ui.Text(uMsg.text).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
+					s.consoleRenderUserBubbleShimmer(uMsg.id, 20, 20, 6, 20)
 				})
 				// User turn footer: quiet natural time + pure Copy & RotateCcw icons (zero text clutter!)
 				ui.Row().Key(fmt.Sprintf("wbu-foot-%d", uMsg.id)).Style(style.Gap(4), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
@@ -2228,24 +2652,30 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				hasStreamingAgent = true
 			}
 
-			// Group Worklog + Editorial Markdown (live streaming or completed) + Quiet Icon Footer
+			// Group Worklog + 120Hz Native Streaming Markdown + Quiet Icon Footer
 			ui.Column().Key(fmt.Sprintf("wba-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-				flushSteps(aMsg.id, aMsg.turn, aMsg.elapsed, streaming)
+				flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, streaming)
 
-				// Pure editorial Markdown directly on canvas — live streaming cursor when in-flight!
-				bodyText := aMsg.text
-				if streaming {
-					bodyText += " ▍"
-				}
-				markdown.View(bodyText, s.wbMarkdownOpts())
+				// Native 120Hz markdown.Stream while streaming, crisp markdown.View when settled.
+				s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
 
 				if streaming {
-					liveElapsed := s.wbTurnDurationStr(aMsg.turn, aMsg.elapsed, nil)
+					busySig := s.streamBusySig()
 					ui.Row().Key(fmt.Sprintf("wba-stream-%d", aMsg.id)).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						theme.Mark(4, true, ui.Current().Now())
-						ui.Text(fmt.Sprintf(s.tr("正在流式生成 · %s", "Streaming · %s"), liveElapsed)).Style(
+						theme.Mark(4, s.panel != nil, ui.Current().Now())
+						lblEl := ui.Text(func() string {
+							_ = busySig.Get()
+							liveElapsed := s.wbTurnDurationStr(aMsg.turn, aMsg.elapsed, nil)
+							return fmt.Sprintf(s.tr("正在流式生成 · %s", "Streaming · %s"), liveElapsed)
+						}).Style(
 							style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
 						)
+						if s.panel != nil {
+							shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
+							lblEl.Style(ui.LiveOpacity(func() float32 {
+								return 0.55 + 0.45*shimmer.Get()
+							}))
+						}
 					})
 					return
 				}
@@ -2376,8 +2806,8 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			s.consoleConfirmCard(m)
 		}
 	}
-	if len(pendingSteps) > 0 {
-		flushSteps(99999, pendingTurnID, 0, s.chat.running)
+	if len(pendingStepMsgs) > 0 {
+		flushSteps(pendingStepID, pendingStepMsgs[0], pendingTurnID, 0, s.chat.running)
 	}
 	return hasStreamingAgent, turnSeq
 }
@@ -2407,19 +2837,29 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 		// Pending AppShot images (with dimensions/KB), Side Task annotations & queued status badge
 		s.consoleComposerMetaStripEnhanced()
 
-		// Compact T3 Composer Card (MD3 SurfaceLowest + reactive Outline/Primary focus + Elev1, Radius 20)
-		ui.Column().Key("c-wb-comp").Style(
-			style.Padding(10, 12, 8, 14), style.Radius(20), style.Gap(6),
-			style.Background(theme.SurfaceLowest), style.BorderWidth(1),
-			style.Dynamic(func() style.Attr {
-				_ = s.themeSig().Get()
-				if focusSig != nil && focusSig.Get() {
-					return style.BorderColor(accent.Primary)
-				}
-				return style.BorderColor(theme.Outline)
-			}),
-			style.Shadow(theme.Elev1),
-		).Children(func() {
+		// Compact T3 Composer Card with Alma 2-layer orbiting glow ring when running
+		ui.Box().Key("c-wb-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
+			busySig := s.streamBusySig()
+			ui.Column().Key("c-wb-comp").Style(
+				style.Padding(10, 12, 8, 14), style.Radius(20), style.Gap(6),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1),
+				style.Dynamic(func() style.Attr {
+					_ = s.themeSig().Get()
+					_ = busySig.Get()
+					if s.chat.running {
+						// Dim static border while running so the 2-layer orbiting comet owns the perimeter!
+						if theme.Skin() == theme.SkinDark {
+							return style.BorderColor(theme.Line)
+						}
+						return style.BorderColor(theme.Outline.Alpha(0.5))
+					}
+					if focusSig != nil && focusSig.Get() {
+						return style.BorderColor(accent.Primary)
+					}
+					return style.BorderColor(theme.Outline)
+				}),
+				style.Shadow(theme.Elev1),
+			).Children(func() {
 			// Context @ Chips Strip inside top of composer card
 			if len(ext.chips) > 0 {
 				ui.Row().Key("wb-chips-strip").Style(style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 0, 2, 0)).Children(func() {
@@ -2569,80 +3009,130 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 						s.invalidate()
 					})
 
-					// Reactive send / queue / steer / stop buttons subscribe to inSig without rebuilding TextArea!
-					ui.Dynamic(func() {
-						_ = s.revSig().Get()
-						draft := inSig.Get()
-						liveText := func() string {
-							t := strings.TrimSpace(inSig.Peek())
-							if t == "" {
-								t = strings.TrimSpace(s.console.inputDraft)
-							}
-							return t
+					// Reactive Queue / Steer pills + in-place 150ms Send <-> Stop morph
+					liveText := func() string {
+						t := strings.TrimSpace(inSig.Peek())
+						if t == "" {
+							t = strings.TrimSpace(s.console.inputDraft)
 						}
-						if s.chat.running {
-							hasDraft := strings.TrimSpace(draft) != "" || len(s.chat.pendingImages) > 0
-							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-								if hasDraft {
-									ui.Box().Key("wb-queue").Style(
-										style.Height(26), style.Padding(0, 10), style.Radius(999),
-										style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-										style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-									).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
-										ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
-									}).OnClick(func() {
-										s.wbSendWithChipsMode(liveText(), false)
-									})
-									ui.Box().Key("wb-steer").Style(
-										style.Height(26), style.Padding(0, 10), style.Radius(999),
-										style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-										style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-									).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
-										ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
-									}).OnClick(func() {
-										s.wbSendWithChipsMode(liveText(), true)
-									})
-								}
-								ui.Box().Key("wb-stop").Style(
-									style.Width(30), style.Height(30), style.Radius(15),
-									style.Background(theme.TomatoD), style.Cursor(style.CursorPointer),
-								).Role(ui.RoleButton).Label(s.tr("停止", "Stop")).Children(func() {
-									ui.Icon(iconStop).Style(style.FontSize(11), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
-								}).OnClick(func() {
-									s.stopActiveTurn()
-								})
-							})
-						} else {
-							emptyDraft := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0
-							sendBg, sendFg := accent.Primary, accent.OnPrimary
-							sendHoverBg := accent.Primary
-							sendCursor := style.CursorPointer
-							if emptyDraft {
-								sendBg, sendFg = theme.Ink.Alpha(0.08), theme.Ink.Alpha(0.38)
-								sendHoverBg = sendBg
-								sendCursor = style.CursorDefault
+						return t
+					}
+					ui.Row().Key("wb-comp-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						ui.Dynamic(func() {
+							_ = s.revSig().Get()
+							_ = busySig.Get()
+							draft := inSig.Get()
+							if !s.chat.running {
+								return
 							}
-							ui.Box().Key("wb-send").Style(
-								style.Width(30), style.Height(30), style.Radius(15),
-								style.Background(sendBg), style.Hover(style.Background(sendHoverBg)),
-								style.Cursor(sendCursor),
-							).Role(ui.RoleButton).Label(s.tr("发送", "Send")).Children(func() {
-								ui.Icon(iconSend).Style(style.FontSize(14), style.TextColor(sendFg), style.Margin(style.AutoMargin))
+							if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+								return
+							}
+							ui.Box().Key("wb-queue").Style(
+								style.Height(26), style.Padding(0, 10), style.Radius(999),
+								style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+								style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+								ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+							).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
+								ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
 							}).OnClick(func() {
-								txt := liveText()
-								if txt == "" && len(s.chat.pendingImages) == 0 {
-									return
-								}
-								if s.wbTryHandleSlashCommand(txt) {
-									s.setConsoleDraft("")
-									return
-								}
-								s.wbSendWithChips(txt)
+								s.wbSendWithChipsMode(liveText(), false)
 							})
-						}
+							ui.Box().Key("wb-steer").Style(
+								style.Height(26), style.Padding(0, 10), style.Radius(999),
+								style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+								style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+								ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+							).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
+								ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
+							}).OnClick(func() {
+								s.wbSendWithChipsMode(liveText(), true)
+							})
+						})
+
+						ui.Box().Key("wb-primary-action").Style(
+							style.Width(30), style.Height(30), style.Radius(15), style.NoShrink(true),
+							style.Pressed(style.Scale(0.92)),
+							style.Dynamic(func() style.Attr {
+								_ = s.revSig().Get()
+								_ = s.themeSig().Get()
+								_ = busySig.Get()
+								draft := inSig.Get()
+								if s.chat.running {
+									return style.Of(
+										style.Background(theme.Ink.Alpha(0.10)),
+										style.Hover(style.Background(theme.Ink.Alpha(0.16))),
+										style.Cursor(style.CursorPointer),
+									)
+								}
+								emptyDraft := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0
+								if emptyDraft {
+									return style.Of(
+										style.Background(theme.Ink.Alpha(0.08)),
+										style.Hover(style.Background(theme.Ink.Alpha(0.08))),
+										style.Cursor(style.CursorDefault),
+									)
+								}
+								return style.Of(
+									style.Background(accent.Primary),
+									style.Hover(style.Background(accent.Primary)),
+									style.Cursor(style.CursorPointer),
+								)
+							}),
+							ui.Animate(&ui.Transition{Colors: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+						).Role(ui.RoleButton).Label(func() string {
+							_ = s.revSig().Get()
+							_ = busySig.Get()
+							if s.chat.running {
+								return s.tr("停止", "Stop")
+							}
+							return s.tr("发送", "Send")
+						}).Children(func() {
+							ui.Dynamic(func() {
+								_ = s.revSig().Get()
+								_ = s.themeSig().Get()
+								_ = busySig.Get()
+								draft := inSig.Get()
+								if s.chat.running {
+									ui.Icon(iconStop).Key("wb-ico-stop").Style(
+										style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
+										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+									)
+									return
+								}
+								fg := accent.OnPrimary
+								if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+									fg = theme.Ink.Alpha(0.38)
+								}
+								ui.Icon(iconSend).Key("wb-ico-send").Style(
+									style.FontSize(14), style.TextColor(fg), style.Margin(style.AutoMargin),
+									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+								)
+							})
+						}).OnClick(func() {
+							if s.chat.running {
+								s.stopActiveTurn()
+								return
+							}
+							txt := liveText()
+							if txt == "" && len(s.chat.pendingImages) == 0 {
+								return
+							}
+							if s.wbTryHandleSlashCommand(txt) {
+								s.setConsoleDraft("")
+								return
+							}
+							s.wbSendWithChips(txt)
+						})
 					})
 				})
 			})
+		})
+			s.consoleComposerSheen(20)
 		})
 	})
 }

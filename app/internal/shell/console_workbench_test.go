@@ -592,6 +592,22 @@ func TestWorkbenchLiveEventsAndSessionRestoreRenderT3Worklog(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
+	// Alma-style post-TurnDone auto-collapse: summary trigger & final answer stay visible while steps collapse.
+	for _, want := range []string{"执行用时", "3 步", "已检查完毕"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("auto-collapsed T3 worklog missing %q in: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "git status -sb") {
+		t.Fatalf("expected live T3 worklog to auto-collapse step details on TurnDone, got: %s", joined)
+	}
+
+	// Click worklog header -> smoothly expands full thinking & tool step details
+	if err := ct.Click("折叠或展开执行步骤"); err != nil {
+		t.Fatalf("click worklog toggle to expand: %v", err)
+	}
+	settle(ct)
+	joined = strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{
 		"执行用时",
 		"执行了 1 条命令，读取了 1 个文件 · 1 段思考",
@@ -601,7 +617,7 @@ func TestWorkbenchLiveEventsAndSessionRestoreRenderT3Worklog(t *testing.T) {
 		"已检查完毕",
 	} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("live T3 worklog missing %q in: %s", want, joined)
+			t.Fatalf("expanded T3 worklog missing %q in: %s", want, joined)
 		}
 	}
 

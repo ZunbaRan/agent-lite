@@ -1617,9 +1617,11 @@ func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	}
 	if steer {
 		s.sendSteer(txt, "console")
+		s.markLatestUserMsgShimmer()
 		return
 	}
 	s.send(txt, "console")
+	s.markLatestUserMsgShimmer()
 }
 
 func (s *Shell) consoleInsertMention(ref, toast string) {
@@ -2104,9 +2106,19 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							style.Padding(7, 9, 7, 12), style.Radius(28), style.Gap(8),
 							style.Background(theme.SurfaceLowest), style.BorderWidth(1),
 							style.Dynamic(func() style.Attr {
+								_ = s.revSig().Get()
+								_ = s.streamBusySig().Get()
 								_ = s.themeSig().Get()
 								border := theme.Outline
-								if focusSig != nil && focusSig.Get() {
+								if s.chat.running {
+									// Dim static focus border while executing so the 2-layer orbiting
+									// comet ring owns the composer perimeter cleanly on Paper & Dark.
+									if theme.Skin() == theme.SkinDark {
+										border = theme.Line
+									} else {
+										border = theme.Outline.Alpha(0.5)
+									}
+								} else if focusSig != nil && focusSig.Get() {
 									border = accent.Primary
 								}
 								align := style.Center
@@ -2287,7 +2299,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							})
 						})
 					})
-						s.consoleComposerSheen()
+						s.consoleComposerSheen(28)
 					})
 				})
 			})
@@ -2504,7 +2516,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 			bubbleEl := ui.Column().Style(
 				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 18, 6, 18), style.Gap(6),
-				style.Background(accent.Container), style.Origin(0.95, 1),
+				style.Background(accent.Container), style.Origin(0.95, 1), style.Position(style.Relative),
 			)
 			s.enter(bubbleEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 14, Scale: 0.97}, style.Transform{}, ui.Animation{
 				Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
@@ -2522,6 +2534,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				if body != "" {
 					ui.Text(body).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
 				}
+				s.consoleRenderUserBubbleShimmer(m.id, 18, 18, 6, 18)
 			})
 		})
 	case roleAgent:

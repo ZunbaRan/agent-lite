@@ -348,3 +348,98 @@ func TestConsoleViewRendersRoleCardInline(t *testing.T) {
 		t.Fatalf("expected clean settle with inline roleCard: timers=%d frameReq=%v", ct.Timers(), ct.FrameRequested())
 	}
 }
+
+func TestConsoleStreamRebuildZeroScrollReset(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+
+	// Seed a tall scrollable history (ih >> sh) ending with an inline multi-tab card.
+	var msgs []*message
+	for i := 1; i <= 18; i++ {
+		r := roleUser
+		txt := fmt.Sprintf("历史消息 %d：请确认构建流水线与测试覆盖率。", i)
+		if i%2 == 0 {
+			r = roleAgent
+			txt = fmt.Sprintf("历史回复 %d：\n\n- 单元测试 100%% 通过\n- 零帧丢失与零内存泄漏\n- 已归档至发布检查单。", i)
+		}
+		msgs = append(msgs, &message{id: i, role: r, text: txt, done: true, turn: (i + 1) / 2})
+	}
+	tabCard := &card.Card{
+		Title: "构建诊断卡片",
+		Tone:  "slate",
+		Blocks: []card.Block{{
+			Type: "tabs",
+			Tabs: []card.TabPane{
+				{Label: "概览", Text: "所有检查项正常。"},
+				{Label: "详情", Text: "详细延迟与帧率统计数据。"},
+			},
+		}},
+	}
+	msgs = append(msgs, &message{id: 19, role: roleCard, card: tabCard, done: true, turn: 10})
+	e.s.chat.msgs = msgs
+	e.s.chat.next = 19
+	e.s.invalidate()
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 540)
+	settle(ct)
+
+	st := streamExt(e.s)
+	assertPinnedAtBottom := func(stage string) {
+		t.Helper()
+		maxY := st.imScrollState.MaxY()
+		y := st.imScrollState.Y()
+		if maxY < 200 {
+			t.Fatalf("%s: expected overflowing thread (maxY>=200), got maxY=%v", stage, maxY)
+		}
+		if !st.stickToBottom {
+			t.Fatalf("%s: expected stickToBottom=true, got false (y=%v maxY=%v)", stage, y, maxY)
+		}
+		if maxY-y > 2 {
+			t.Fatalf("%s: expected scroll pinned at bottom (maxY-y<=2), got y=%v maxY=%v", stage, y, maxY)
+		}
+	}
+
+	assertPinnedAtBottom("initial")
+
+	// 1. Click inline card tab (triggers full s.invalidate() ScrollView rebuild) -> stays pinned at bottom!
+	if err := ct.Click("详情"); err != nil {
+		t.Fatalf("click inline card tab: %v", err)
+	}
+	settle(ct)
+	assertPinnedAtBottom("after inline card tab click")
+
+	// 2. Send user message (triggers s.invalidate()) -> stays pinned at bottom!
+	e.s.consoleSendIM("请输出多段详细排查报告")
+	settle(ct)
+	assertPinnedAtBottom("after send")
+
+	// 3. First TextDelta (firstVisible triggers s.invalidate() ScrollView rebuild!) ->
+	// MUST NOT flash y=0 or flip stickToBottom=false!
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "好的，下面是逐项排查结果：\n\n"})
+	ct.Frame()
+	ct.Frame()
+	settle(ct)
+	assertPinnedAtBottom("after firstVisible token rebuild")
+
+	// 4. Stream multiple TextDelta chunks growing height without s.invalidate() -> stays pinned at bottom!
+	for i := range 8 {
+		e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: fmt.Sprintf("- 排查项 %d：滚动状态与帧率曲线持续平稳跟随输出高度增长。\n", i+1)})
+		ct.Frame()
+	}
+	settle(ct)
+	assertPinnedAtBottom("after multi-chunk streaming growth")
+
+	// 5. TurnDone (triggers s.invalidate() ScrollView rebuild!) -> stays pinned at bottom!
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	ct.Frame()
+	ct.Frame()
+	settle(ct)
+	assertPinnedAtBottom("after TurnDone rebuild")
+
+	if ct.Timers() != 0 || ct.FrameRequested() {
+		t.Fatalf("expected clean settle after rebuild sequence: timers=%d frameReq=%v", ct.Timers(), ct.FrameRequested())
+	}
+}

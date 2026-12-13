@@ -52,13 +52,16 @@ type streamAnimState struct {
 	streamMdKey  string
 
 	// Persisted ScrollState so ScrollView NEVER resets to y=0 on rebuild.
-	imScrollState  *ui.ScrollState
-	imScrollSessID string
-	lastInnerH     float32
-	lastMsgCount   int
-	lastScrollMaxY float32
-	stickToBottom  bool
-	forceScroll    bool
+	imScrollState   *ui.ScrollState
+	imScrollSessID  string
+	lastInnerH      float32
+	lastMsgCount    int
+	lastScrollMaxY  float32
+	savedScrollY    float32
+	lastObservedY   float32
+	restoringScroll bool
+	stickToBottom   bool
+	forceScroll     bool
 }
 
 var (
@@ -443,10 +446,19 @@ func (s *Shell) consoleComposerSheen() {
 		return
 	}
 	accent := s.consoleAccent()
+	isDark := theme.Skin() == theme.SkinDark
+	borderW := float32(1.6)
+	tailStart, peakAt, fallAt := float32(0.72), float32(0.86), float32(0.94)
+	peakAlpha, fallAlpha := float32(0.78), float32(0.28)
+	if isDark {
+		borderW = 1.25
+		tailStart, peakAt, fallAt = 0.76, 0.88, 0.95
+		peakAlpha, fallAlpha = 0.55, 0.18
+	}
 	ring := ui.Box().Key("c-comp-sheen-ring").Style(
 		style.Position(style.Absolute),
 		style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
-		style.Radius(28), style.BorderWidth(1.25), style.BorderColor(style.Transparent),
+		style.Radius(28), style.BorderWidth(borderW), style.BorderColor(style.Transparent),
 		style.Enter(style.Opacity(0)),
 		style.Opacity(1),
 		ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 220)}),
@@ -460,9 +472,9 @@ func (s *Shell) consoleComposerSheen() {
 				Angle: a,
 				Stops: []ui.GradientStop{
 					{At: 0.00, Color: style.Transparent},
-					{At: 0.76, Color: style.Transparent},
-					{At: 0.88, Color: accent.Primary.Alpha(0.55)},
-					{At: 0.95, Color: accent.Primary.Alpha(0.18)},
+					{At: tailStart, Color: style.Transparent},
+					{At: peakAt, Color: accent.Primary.Alpha(peakAlpha)},
+					{At: fallAt, Color: accent.Primary.Alpha(fallAlpha)},
 					{At: 1.00, Color: style.Transparent},
 				},
 			})

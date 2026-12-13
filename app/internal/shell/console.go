@@ -1861,20 +1861,31 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 			}
 
-			// Conversation scroll area with persistent ScrollState so ui.Dynamic
-			// rebuilds NEVER reset scrollY to 0 (eliminates top-to-bottom strobe flicker!).
+			// Conversation scroll area with persistent ScrollState + zero-frame
+			// scroll-reset immunity so ui.Dynamic rebuilds (firstVisible token,
+			// TurnDone, inline card tab clicks) NEVER flash y=0 or falsely clear
+			// stickToBottom.
 			stAnim := streamExt(s)
 			if stAnim.imScrollState == nil {
 				stAnim.imScrollState = ui.NewScrollState()
 			}
+			sessSwitched := false
 			if stAnim.imScrollSessID != s.sess.activeID {
 				stAnim.imScrollSessID = s.sess.activeID
 				stAnim.lastInnerH = 0
 				stAnim.lastMsgCount = 0
 				stAnim.lastScrollMaxY = 0
+				stAnim.savedScrollY = 0
+				stAnim.lastObservedY = 0
 				stAnim.stickToBottom = true
 				stAnim.forceScroll = false
+				sessSwitched = true
+			}
+			stAnim.restoringScroll = true
+			if sessSwitched || stAnim.stickToBottom || stAnim.forceScroll {
 				stAnim.imScrollState.ScrollTo(0, math.MaxFloat32)
+			} else {
+				stAnim.imScrollState.ScrollTo(0, stAnim.savedScrollY)
 			}
 			maskSolid := style.RGB(0, 0, 0)
 			chatSV := ui.ScrollView().Key("c-chat-scroll").TrackScroll(stAnim.imScrollState).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Mask(ui.Mask{
@@ -1922,8 +1933,8 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					s.consoleChatBusyRow()
 				})
 			})
-			// Yield auto-scroll immediately if the user scrolls upward to read earlier
-			// messages, and re-arm automatically once scrolled back near the bottom.
+			// Yield auto-scroll ONLY on genuine user upward scroll — never while
+			// restoring a freshly mounted ScrollView or on a transient y=0 frame.
 			ui.Effect(func() {
 				y := stAnim.imScrollState.Y()
 				maxY := stAnim.imScrollState.MaxY()
@@ -1932,16 +1943,29 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 				stAnim.lastScrollMaxY = maxY
 				if maxY <= 0 {
 					stAnim.stickToBottom = true
+					stAnim.savedScrollY = 0
+					stAnim.lastObservedY = 0
 					return
 				}
-				if !scrolling && !stAnim.forceScroll && maxY <= prevMaxY+1 {
+				if stAnim.restoringScroll {
+					return
+				}
+				// Guard against any unprompted y==0 jump right after a ScrollView rebuild
+				// while pinned deep down in a scrollable thread.
+				if y == 0 && stAnim.lastObservedY > 80 && stAnim.stickToBottom {
+					stAnim.imScrollState.ScrollTo(0, maxY)
+					return
+				}
+				if !stAnim.forceScroll && !scrolling && maxY <= prevMaxY+1 {
 					dist := maxY - y
-					if dist > 56 {
+					if y < stAnim.lastObservedY-4 && dist > 56 {
 						stAnim.stickToBottom = false
 					} else if dist <= 24 {
 						stAnim.stickToBottom = true
 					}
 				}
+				stAnim.savedScrollY = y
+				stAnim.lastObservedY = y
 			})
 			chatSVSz := chatSV.Size()
 			chatInSz := chatInner.Size()
@@ -1956,6 +1980,25 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					stAnim.lastInnerH = ih
 					stAnim.lastMsgCount = chatMsgSig
 					stAnim.forceScroll = false
+					stAnim.restoringScroll = false
+					stAnim.savedScrollY = 0
+					stAnim.lastObservedY = 0
+					return
+				}
+				targetBottom := ih - sh
+				if stAnim.restoringScroll {
+					restoreY := targetBottom
+					if !stAnim.stickToBottom && !stAnim.forceScroll {
+						restoreY = min(stAnim.savedScrollY, targetBottom)
+					}
+					stAnim.imScrollState.ScrollTo(0, restoreY)
+					stAnim.lastInnerH = ih
+					stAnim.lastMsgCount = chatMsgSig
+					stAnim.savedScrollY = restoreY
+					stAnim.lastObservedY = restoreY
+					stAnim.lastScrollMaxY = targetBottom
+					stAnim.forceScroll = false
+					stAnim.restoringScroll = false
 					return
 				}
 				grew := ih > stAnim.lastInnerH+1
@@ -1968,9 +2011,10 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					if !stAnim.stickToBottom && !forced {
 						return
 					}
-					targetY := ih - sh
 					if s.panel == nil {
-						stAnim.imScrollState.ScrollTo(0, targetY)
+						stAnim.imScrollState.ScrollTo(0, targetBottom)
+						stAnim.savedScrollY = targetBottom
+						stAnim.lastObservedY = targetBottom
 						return
 					}
 					// Velocity-preserving critically-damped 120Hz spring scroll glide:
@@ -1979,7 +2023,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					if newMsg || forced {
 						dur = 300 * time.Millisecond
 					}
-					stAnim.imScrollState.ScrollTo(0, targetY, ui.Animation{
+					stAnim.imScrollState.ScrollTo(0, targetBottom, ui.Animation{
 						Spring: ui.SpringOptions{Duration: dur, Bounce: 0},
 					})
 				}

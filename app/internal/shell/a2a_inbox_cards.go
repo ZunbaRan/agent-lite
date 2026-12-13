@@ -367,7 +367,7 @@ func isA2APrivacySensitiveTool(rawName, base string) bool {
 	}
 	// Built-in filesystem / shell / background process tools:
 	switch base {
-	case "read", "bash", "edit", "write",
+	case "read", "bash", "edit", "write", "subagent",
 		"bg_proc_start", "bg_proc_logs", "bg_proc_status", "bg_proc_stop",
 		"bg_task_dispatch", "bg_task_read", "bg_task_status",
 		"memory", "project_space", "wiki_manage", "artifact_manage",

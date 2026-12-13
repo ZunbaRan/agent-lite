@@ -1215,6 +1215,8 @@ func stepDoneLabel(tool string) string {
 		return "Wrote file"
 	case t == "show_card":
 		return "Rendered UI card"
+	case t == "subagent":
+		return "Delegated to specialist subagent"
 	case t == "bg_task_dispatch":
 		return "Started background task"
 	case t == "bg_task_status":
@@ -1390,6 +1392,8 @@ func (s *Shell) classifyToolPhase(tool string) (phase, label string) {
 		return phaseOutput, s.tr("生成卡片…", "Composing card…")
 	case t == "ui_control":
 		return phaseTool, s.tr("操作桌面卡片…", "Arranging desktop…")
+	case t == "subagent":
+		return phaseTool, s.tr("委派专家子代理…", "Running specialist subagent…")
 	case t == "bg_task_dispatch":
 		return phaseTool, s.tr("交由后台处理…", "Delegating to background…")
 	case t == "bg_task_status":

@@ -802,6 +802,14 @@ func (s *Shell) CheckModuleTamperGuard(toolName string, input map[string]any) (b
 		}
 	}
 
+	if tool == "subagent" {
+		for _, p := range collectToolInputPaths(input) {
+			if s.isProtectedModulePath(p, protectedRoots) {
+				return true, moduleTamperGuardReason
+			}
+		}
+	}
+
 	return false, ""
 }
 

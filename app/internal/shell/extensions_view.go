@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/theme"
 )
 
@@ -132,11 +133,12 @@ func (s *Shell) consoleExtensionsView() {
 				})
 			}
 
+			subProfiles := s.subagentProfiles()
 			navRow("plugins", "Plugins", lucide.Puzzle(), fmt.Sprint(len(pluginBundles)))
 			navRow("skills", "Skills", lucide.Sparkles(), fmt.Sprint(skillCount))
 			navRow("connectors", "Connectors", lucide.Plug(), fmt.Sprint(connCount))
 			navRow("im", "IM", lucide.MessageCircle(), "0")
-			navRow("agent", "Agent", lucide.Bot(), "4")
+			navRow("agent", "Agent", lucide.Bot(), fmt.Sprint(4+len(subProfiles)))
 			navRow("hooks", "Hooks", lucide.Zap(), fmt.Sprint(hookCount))
 			navRow("apps", "App", lucide.LayoutGrid(), fmt.Sprint(appCount))
 
@@ -277,6 +279,23 @@ func (s *Shell) consoleExtensionsIMTab() {
 	)
 }
 
+func (s *Shell) subagentProfiles() []agent.SubagentProfileInfo {
+	if sp, ok := s.backend.(agent.SubagentProvider); ok && sp != nil {
+		if list := sp.SubagentProfiles(); len(list) > 0 {
+			return list
+		}
+	}
+	// Headless / test fallback mirroring pi-go v1.9.1 built-in ext/subagent profiles.
+	return []agent.SubagentProfileInfo{
+		{Name: "scout", Aliases: []string{"explore", "explorer"}, Description: "快速只读代码库侦察，输出结构化上下文摘要", Source: "builtin", DefaultContext: "fresh", Tools: []string{"read", "grep", "find", "ls"}, ReadOnly: true},
+		{Name: "reviewer", Aliases: []string{"review"}, Description: "基于证据的只读 diff / 代码 / 方案评审（P0/P1/P2）", Source: "builtin", DefaultContext: "fresh", Tools: []string{"read", "grep", "find", "ls"}, ReadOnly: true},
+		{Name: "oracle", Aliases: []string{"advisor"}, Description: "高上下文架构与决策一致性顾问（默认 fork 共享父前缀 KV-Cache）", Source: "builtin", DefaultContext: "fork", Tools: []string{"read", "grep", "find", "ls"}, ReadOnly: true},
+		{Name: "planner", Aliases: []string{"plan", "architect"}, Description: "只读架构设计与分步实施规划专家", Source: "builtin", DefaultContext: "fresh", Tools: []string{"read", "grep", "find", "ls"}, ReadOnly: true},
+		{Name: "worker", Aliases: []string{"coder", "developer"}, Description: "专注代码实现与自测验证的执行专家", Source: "builtin", DefaultContext: "fresh", Tools: []string{"read", "bash", "edit", "write"}, ReadOnly: false},
+		{Name: "delegate", Description: "轻量通用委派子代理，继承默认编码工具", Source: "builtin", DefaultContext: "fresh", Tools: []string{"read", "bash", "edit", "write"}, ReadOnly: false},
+	}
+}
+
 func (s *Shell) consoleExtensionsAgentTab() {
 	accent := s.consoleAccent()
 	agents := []struct {
@@ -284,14 +303,20 @@ func (s *Shell) consoleExtensionsAgentTab() {
 	}{
 		{"main", s.tr("个人助理（Main Agent）", "Personal Assistant"), s.tr("默认", "Default"), s.tr("负责主聊天与普通对话，处理日常待办、日程、检索、卡片交付与后台派发。", "Handles Main Chat & regular threads, daily tools, cards, and background workers.")},
 		{"workbench", s.tr("工作台执行专家（Workspace Agent）", "Workspace Engineer"), s.tr("工作台", "Workspace"), s.tr("面向代码仓库与深度项目任务，支持终端、代码变更审查与独立父子线程协作。", "Handles deep repo/workspace tasks with terminal, diff review, and parent-child threads.")},
-		{"bg-worker", s.tr("后台专员（Background Subagent）", "Background Subagent"), s.tr("静默", "Background"), s.tr("在隔离上下文中执行长耗时调研与批处理，完成后自动汇报而不打扰主对话。", "Runs long isolated research/batch jobs and reports back automatically.")},
+		{"bg-worker", s.tr("后台专员（bgworker）", "Background Worker"), s.tr("后台任务卡片", "BG Cards"), s.tr("通过 bg_task_dispatch 在隔离上下文执行长耗时异步任务，完成后生成后台任务卡片并自动汇报。", "Runs non-blocking Personal Agent tasks via bg_task_dispatch and delivers Background Task cards.")},
 		{"ideas-scanner", s.tr("主动洞察分析员（Ideas Analyzer）", "Ideas Analyzer"), s.tr("只读", "Read-only"), s.tr("周期性只读扫描工作区，仅在发现高价值遗漏时沉淀建议到「点子」。", "Periodic read-only workspace scanner that emits high-signal ideas only.")},
 	}
+	subProfiles := s.subagentProfiles()
+	activeSubRuns := 0
+	if sp, ok := s.backend.(agent.SubagentProvider); ok && sp != nil {
+		activeSubRuns = sp.ActiveSubagentRuns()
+	}
 	s.consolePage("c-ext-agent", "Agent",
-		s.tr("查看内置与专项智能体角色及其职责边界。", "Inspect built-in and specialized agent profiles."),
+		s.tr("查看内置角色、后台专员（bgworker）与内置多专家子代理（subagent built-in）。", "Inspect core roles, bgworker background tasks, and built-in multi-specialist subagents."),
 		nil,
 		func() {
 			s.consoleCard("ext-agent-list", func() {
+				ui.Text(s.tr("核心角色与后台任务（bgworker）", "Core Roles & Background Worker")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 				for _, ag := range agents {
 					ui.Column().Key("ext-ag-"+ag.id).Style(
 						style.Padding(11, 13), style.Radius(12), style.Gap(4),
@@ -303,6 +328,50 @@ func (s *Shell) consoleExtensionsAgentTab() {
 							s.consolePill(ag.badge, accent.Container, accent.OnContainer)
 						})
 						ui.Text(ag.desc).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
+					})
+				}
+			})
+
+			s.consoleCard("ext-subagent-list", func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Text(fmt.Sprintf(s.tr("内置多专家子代理 · subagent Built-in (%d)", "Built-in Specialist Subagents (%d)"), len(subProfiles))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+					s.consolePill("pi-go 1.9.1", theme.OkBg, theme.OkFg)
+					if activeSubRuns > 0 {
+						s.consolePill(fmt.Sprintf(s.tr("运行中 %d", "%d running"), activeSubRuns), accent.Container, accent.OnContainer)
+					}
+				})
+				ui.Text(s.tr(
+					"多专家调研/编码/评审直接走内置 subagent 工具：context=\"fresh\" 启动全新隔离上下文，context=\"fork\" 临时镜像父对话前缀实现首轮 KV-Cache 复用（与 pi-go 对话树 Fork 新建永久分支会话不同，也不占用后台任务卡片 bgworker）。",
+					"Multi-specialist recon/coding/review uses built-in subagent: context=\"fresh\" starts a clean child, while context=\"fork\" ephemerally shares the parent KV-Cache prefix (distinct from pi-go permanent session-tree Fork and bgworker cards).",
+				)).Style(style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+
+				for _, sp := range subProfiles {
+					ctxLabel := "context: fresh"
+					ctxBg, ctxFg := theme.SurfaceLowest, theme.Ink2
+					if strings.EqualFold(sp.DefaultContext, "fork") {
+						ctxLabel = "context: fork (KV-Cache)"
+						ctxBg, ctxFg = accent.Container, accent.OnContainer
+					}
+					ui.Column().Key("ext-sub-"+sp.Name).Style(
+						style.Padding(11, 13), style.Radius(12), style.Gap(4),
+						style.Background(theme.Paper2),
+					).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+							ui.Icon(lucide.Cpu()).Style(style.FontSize(14), style.TextColor(accent.Primary))
+							ui.Text(sp.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+							s.consolePill(ctxLabel, ctxBg, ctxFg)
+							if sp.ReadOnly {
+								s.consolePill(s.tr("只读", "Read-only"), theme.OkBg, theme.OkFg)
+							} else {
+								s.consolePill(s.tr("可读写", "Read/Write"), theme.SurfaceLowest, theme.Ink2)
+							}
+							if sp.Source != "" && sp.Source != "builtin" {
+								s.consolePill(sp.Source, theme.SurfaceLowest, theme.Ink3)
+							}
+						})
+						if strings.TrimSpace(sp.Description) != "" {
+							ui.Text(sp.Description).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
+						}
 					})
 				}
 			})

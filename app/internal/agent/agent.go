@@ -156,6 +156,25 @@ type CompactionStateProvider interface {
 	IsCompacting() bool
 }
 
+// SubagentProfileInfo summarizes a built-in or discovered ext/subagent profile
+// for display in Extensions -> Agent without coupling shell to pi-go internals.
+type SubagentProfileInfo struct {
+	Name           string
+	Aliases        []string
+	Description    string
+	Source         string // "builtin" | "user" | "project" | "override"
+	DefaultContext string // "fresh" | "fork" (subagent context mode, distinct from pi-go session Fork)
+	Tools          []string
+	ReadOnly       bool
+}
+
+// SubagentProvider is optionally implemented by Backends that mount pi-go's
+// built-in ext/subagent extension alongside ext/bgworker.
+type SubagentProvider interface {
+	SubagentProfiles() []SubagentProfileInfo
+	ActiveSubagentRuns() int
+}
+
 // SessionStep represents a single reasoning block or tool execution captured
 // inside an assistant turn when reconstructing persisted JSONL sessions.
 type SessionStep struct {

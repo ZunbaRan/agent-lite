@@ -24,6 +24,7 @@ import (
 
 	"pi-go/ext/bgproc"
 	"pi-go/ext/bgworker"
+	"pi-go/ext/subagent"
 	piagent "pi-go/pkg/agent"
 	"pi-go/pkg/ai"
 	"pi-go/pkg/compaction"
@@ -37,7 +38,7 @@ import (
 )
 
 // Version is shown in Setup/Settings to identify the built-in runtime.
-const Version = "pi-go 1.9.0 (built-in)"
+const Version = "pi-go 1.9.1 (built-in)"
 
 // Config configures an in-process pi-go backend.
 type Config struct {
@@ -64,11 +65,22 @@ type Config struct {
 
 	// Background worker delegation (pi-go ext/bgworker): when EnableBackgroundTasks
 	// is true, the main session acts as a responsive Personal Agent receptionist
-	// while delegating long multi-step tasks to isolated background workers.
+	// while delegating long multi-step tasks to isolated background workers
+	// (Background Task cards).
 	EnableBackgroundTasks bool
 	BGArtifactDir         string
 	MaxBGConcurrency      int
 	WorkerServer          *gomcp.Server // sandboxed MCP server for background workers
+
+	// Built-in multi-specialist subagent delegation (pi-go ext/subagent):
+	// enabled by default as a native built-in tool ("subagent") for multi-specialist
+	// recon/coding/review (scout, reviewer, oracle, planner, worker, delegate).
+	// Subagent supports ephemeral context:"fresh" vs context:"fork" (parent KV-Cache
+	// prefix sharing), which is completely distinct from pi-go's permanent
+	// session-tree Fork (ForkSessionAt) and ext/bgworker background task cards.
+	DisableSubagents       bool
+	SubagentArtifactDir    string
+	MaxSubagentConcurrency int
 
 	// Optional overrides for tests and extensions.
 	ExtraMCPEntries    []pimcp.ServerEntry
@@ -103,8 +115,10 @@ type Backend struct {
 	cfg             Config
 	inner           *sdk.Backend
 	bgCtrl          *bgworker.Controller
+	subagentCtrl    *subagent.Controller
 	bgProcMgr       *bgproc.Manager
 	bgEnv           map[string]string
+	subEnv          map[string]string
 	hooks           *hookManager
 	prefixMutations *atomic.Int64
 	compacting      atomic.Bool
@@ -156,7 +170,10 @@ func New(cfg Config) *Backend {
 
 	var inlineExts []extensions.InlineExtension
 	var bgCtrl *bgworker.Controller
+	var subagentCtrl *subagent.Controller
 	var bgEnv map[string]string
+	var subEnv map[string]string
+	var subArtifactDir string
 
 	// Managed background OS process supervision (pi-go ext/bgproc):
 	// replaces `nohup ... & disown` inside synchronous bash with isolated
@@ -215,6 +232,59 @@ func New(cfg Config) *Backend {
 		})
 		inlineExts = append(inlineExts, bgExt)
 		bgCtrl = ctrl
+	}
+
+	// Built-in multi-specialist subagent tool (pi-go ext/subagent):
+	// coexists cleanly with ext/bgworker (which continues to own Personal Agent
+	// Background Task cards). Supports both context:"fresh" (clean isolated child)
+	// and context:"fork" (ephemeral child mirroring parent KV-Cache prefix, never
+	// mutating or forking the parent's pi-go session tree).
+	if !cfg.DisableSubagents {
+		subEnv = make(map[string]string, len(cfg.Env)+1)
+		for k, v := range cfg.Env {
+			subEnv[k] = v
+		}
+		if cfg.AgentDir != "" {
+			subEnv["PI_CODING_AGENT_DIR"] = cfg.AgentDir
+		}
+		subArtifactDir = strings.TrimSpace(cfg.SubagentArtifactDir)
+		if subArtifactDir == "" {
+			switch {
+			case cfg.SessionDir != "":
+				subArtifactDir = filepath.Join(cfg.SessionDir, "subagent_artifacts")
+			case cfg.AgentDir != "":
+				subArtifactDir = filepath.Join(cfg.AgentDir, "subagent_artifacts")
+			}
+		}
+		maxSubConc := cfg.MaxSubagentConcurrency
+		if maxSubConc <= 0 {
+			maxSubConc = 4
+		}
+		var childExts []extensions.InlineExtension
+		if cfg.BeforeToolCall != nil {
+			beforeTool := cfg.BeforeToolCall
+			childExts = append(childExts, extensions.NewExtension("subagent-tool-guard", func(api extensions.API) error {
+				api.OnToolCall(func(_ extensions.Context, ev extensions.ToolCallEvent) (*extensions.ToolCallResult, error) {
+					if block, reason := beforeTool(ev.ToolName, ev.Input); block {
+						return &extensions.ToolCallResult{Block: true, Reason: reason}, nil
+					}
+					return nil, nil
+				})
+				return nil
+			}))
+		}
+		subExt, sCtrl := subagent.NewWithController(subagent.Options{
+			MaxConcurrency:  maxSubConc,
+			AgentScope:      subagent.ScopeBoth,
+			AgentDir:        cfg.AgentDir,
+			DefaultContext:  subagent.ContextFresh,
+			ArtifactDir:     subArtifactDir,
+			Env:             subEnv,
+			ChildExtensions: childExts,
+			StreamFn:        cfg.StreamFn,
+		})
+		inlineExts = append(inlineExts, subExt)
+		subagentCtrl = sCtrl
 	}
 	// KV-Cache Prefix Freeze Guard (zero pi-go changes required):
 	// 1. Intercepts volatile bgworker "background_tasks" section BEFORE
@@ -326,7 +396,7 @@ func New(cfg Config) *Backend {
 	inlineExts = append(inlineExts, hooks.Extension())
 
 	beforeStart := func() error {
-		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir, cfg.BGArtifactDir, bgProcLogDir} {
+		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir, cfg.BGArtifactDir, subArtifactDir, bgProcLogDir} {
 			if d != "" {
 				if err := os.MkdirAll(d, 0o700); err != nil {
 					return err
@@ -367,8 +437,10 @@ func New(cfg Config) *Backend {
 		cfg:             cfg,
 		inner:           inner,
 		bgCtrl:          bgCtrl,
+		subagentCtrl:    subagentCtrl,
 		bgProcMgr:       bgProcMgr,
 		bgEnv:           bgEnv,
+		subEnv:          subEnv,
 		hooks:           hooks,
 		prefixMutations: prefixMutations,
 		stats:           stats,
@@ -672,11 +744,14 @@ func (b *Backend) IsCompacting() bool {
 }
 
 // SetEnv updates an environment variable (e.g. DEEPSEEK_API_KEY) for both the
-// active runtime, background workers, and future restarts.
+// active runtime, background workers, built-in subagents, and future restarts.
 func (b *Backend) SetEnv(k, v string) {
 	b.mu.Lock()
 	if b.bgEnv != nil {
 		b.bgEnv[k] = v
+	}
+	if b.subEnv != nil {
+		b.subEnv[k] = v
 	}
 	b.mu.Unlock()
 	b.hooks.SetEnv(k, v)
@@ -747,6 +822,77 @@ func (b *Backend) ReadBGOutput(id string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(raw)), nil
+}
+
+// SubagentController returns the built-in ext/subagent controller (nil if disabled).
+func (b *Backend) SubagentController() *subagent.Controller {
+	return b.subagentCtrl
+}
+
+// SubagentProfiles implements agent.SubagentProvider, returning built-in and
+// discovered ext/subagent specialist profiles (scout, reviewer, oracle, planner,
+// worker, delegate + custom .md agents).
+func (b *Backend) SubagentProfiles() []agent.SubagentProfileInfo {
+	var profiles []subagent.AgentProfile
+	if b.subagentCtrl != nil {
+		profiles = b.subagentCtrl.Agents(b.Cwd(), subagent.ScopeBoth)
+	} else {
+		profiles = subagent.BuiltinAgents()
+	}
+	out := make([]agent.SubagentProfileInfo, 0, len(profiles))
+	for _, p := range profiles {
+		ctxMode := string(p.DefaultContext)
+		if ctxMode == "" {
+			ctxMode = string(subagent.ContextFresh)
+		}
+		ro := true
+		if len(p.Tools) == 0 {
+			ro = false
+		} else {
+			for _, tn := range p.Tools {
+				switch strings.ToLower(strings.TrimSpace(tn)) {
+				case "write", "edit", "bash":
+					ro = false
+				}
+			}
+		}
+		out = append(out, agent.SubagentProfileInfo{
+			Name:           p.Name,
+			Aliases:        append([]string(nil), p.Aliases...),
+			Description:    p.Description,
+			Source:         p.Source,
+			DefaultContext: ctxMode,
+			Tools:          append([]string(nil), p.Tools...),
+			ReadOnly:       ro,
+		})
+	}
+	return out
+}
+
+// ActiveSubagentRuns implements agent.SubagentProvider, returning the number of
+// currently running or queued built-in subagent runs.
+func (b *Backend) ActiveSubagentRuns() int {
+	if b.subagentCtrl == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range b.subagentCtrl.ListRuns() {
+		if r.Status == subagent.StatusRunning || r.Status == subagent.StatusQueued {
+			n++
+		}
+	}
+	return n
+}
+
+// SubagentCacheMetrics computes pi-go v1.9.1's 4-dimensional KV-Cache telemetry
+// (LatestHitRate, CumulativeHitRate, WarmCumulativeHitRate, PrefixRetentionRate)
+// over the active session branch.
+func (b *Backend) SubagentCacheMetrics() subagent.CacheMetrics {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.SessionManager() == nil {
+		return subagent.CacheMetrics{}
+	}
+	return subagent.ComputeCacheMetrics(rt.SessionManager().GetBranch(""))
 }
 
 // Events returns the ordered agent event channel.

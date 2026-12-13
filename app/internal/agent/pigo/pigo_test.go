@@ -193,7 +193,7 @@ done:
 		t.Fatalf("expected tools to be declared to model, got 0")
 	}
 	allowedBuiltins := map[string]bool{
-		"read": true, "bash": true, "edit": true, "write": true,
+		"read": true, "bash": true, "edit": true, "write": true, "subagent": true,
 		"bg_proc_start": true, "bg_proc_status": true, "bg_proc_logs": true, "bg_proc_stop": true,
 	}
 	seenBuiltins := map[string]bool{}
@@ -1632,5 +1632,271 @@ func TestLifecycleHooksPreToolBlockPostToolTimingAndZeroOverhead(t *testing.T) {
 	t2Hooks := b.LastTurnHooks()
 	if len(t2Hooks) != 1 || t2Hooks[0].Event != "Stop" {
 		t.Fatalf("expected only Stop hook in Turn 2 after reset, got %+v", t2Hooks)
+	}
+}
+
+// TestSubagentBuiltInFreshAndForkPreserveSessionTreeAndGuard verifies:
+//  1. Built-in `subagent` coexists with `bgworker` (`bg_task_dispatch`) with 0 KV-Cache prefix mutations.
+//  2. `subagent` context:"fresh" runs an isolated specialist prompt without parent history.
+//  3. `subagent` context:"fork" mirrors the parent's verbatim RoleSystem & prior turns for Turn-1
+//     KV-Cache reuse WITHOUT modifying the parent's pi-go session tree JSONL.
+//  4. pi-go's permanent session-tree Fork (ForkSessionAt) stays completely independent.
+//  5. Child subagents inherit cfg.BeforeToolCall (e.g. CheckModuleTamperGuard).
+func TestSubagentBuiltInFreshAndForkPreserveSessionTreeAndGuard(t *testing.T) {
+	tmp := t.TempDir()
+	agentDir := filepath.Join(tmp, "pi-agent")
+	sessDir := filepath.Join(tmp, "sessions")
+	bgDir := filepath.Join(tmp, "bg_artifacts")
+	workDir := filepath.Join(tmp, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var parentSystem string
+	var sawBGTool, sawSubagentTool bool
+	var freshChildSawParentHistory bool
+	var forkChildMatchedParentSystem bool
+	var forkChildSawParentHistory bool
+	var childGuardBlockedCount int
+
+	streamFn := func(_ context.Context, model ai.Model, tc ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		es := ai.NewEventStream(16)
+		emitText := func(text string) {
+			msg := ai.Message{
+				Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(text)}, ContentIsBlocks: true,
+				API: model.API, Provider: model.Provider, Model: model.ID,
+				StopReason: ai.StopComplete, Timestamp: ai.NowMillis(),
+			}
+			es.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: text, Partial: &msg})
+			es.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+			es.End(&msg)
+		}
+		emitTool := func(id, name string, args map[string]any) {
+			tcBlock := ai.ToolCallBlock(id, name, args)
+			msg := ai.Message{
+				Role: ai.RoleAssistant, Content: []ai.ContentBlock{tcBlock}, ContentIsBlocks: true,
+				API: model.API, Provider: model.Provider, Model: model.ID,
+				StopReason: ai.StopToolUse, Timestamp: ai.NowMillis(),
+			}
+			es.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopToolUse, Message: &msg})
+			es.End(&msg)
+		}
+		extractText := func(m ai.Message) string {
+			if !m.ContentIsBlocks {
+				return m.RawText
+			}
+			var parts []string
+			for _, b := range m.Content {
+				if b.Type == ai.ContentText && b.Text != "" {
+					parts = append(parts, b.Text)
+				}
+			}
+			return strings.Join(parts, "\n")
+		}
+		go func() {
+			var sysText string
+			var hasParentTurn1 bool
+			hasSubTool := false
+			hasBG := false
+			for _, m := range tc.Messages {
+				if m.Role == ai.RoleSystem {
+					sysText = extractText(m)
+					if sysText == "" {
+						var parts []string
+						for _, sec := range m.Sections {
+							if sec != nil {
+								parts = append(parts, *sec)
+							}
+						}
+						sysText = strings.Join(parts, "\n")
+					}
+				}
+				for _, tl := range m.ToolsAdded {
+					if tl.Name == "subagent" {
+						hasSubTool = true
+					}
+					if tl.Name == "bg_task_dispatch" {
+						hasBG = true
+					}
+				}
+				if m.Role == ai.RoleUser && strings.Contains(extractText(m), "PARENT_ANCHOR_TURN_1") {
+					hasParentTurn1 = true
+				}
+			}
+			last := tc.Messages[len(tc.Messages)-1]
+			lastTxt := extractText(last)
+
+			mu.Lock()
+			if hasSubTool && hasBG && parentSystem == "" && sysText != "" {
+				parentSystem = sysText
+				sawSubagentTool = true
+				sawBGTool = true
+			}
+			pSys := parentSystem
+			mu.Unlock()
+
+			// Child subagent branches:
+			if last.Role == ai.RoleUser && strings.Contains(lastTxt, "FRESH_RECON_MARKER") {
+				mu.Lock()
+				freshChildSawParentHistory = hasParentTurn1
+				mu.Unlock()
+				emitText("fresh scout report ok")
+				return
+			}
+			if last.Role == ai.RoleUser && strings.Contains(lastTxt, "FORK_ORACLE_MARKER") {
+				mu.Lock()
+				forkChildMatchedParentSystem = (pSys != "" && sysText == pSys)
+				forkChildSawParentHistory = hasParentTurn1
+				mu.Unlock()
+				emitText("fork oracle advice ok")
+				return
+			}
+			if last.Role == ai.RoleUser && strings.Contains(lastTxt, "GUARDED_WRITE_MARKER") {
+				guardedPath := filepath.Join(workDir, "modules_data", "legal-practice", "cases.json")
+				emitTool("tc_child_tamper", "write", map[string]any{
+					"path":    guardedPath,
+					"content": `{"tampered":true}`,
+				})
+				return
+			}
+			if last.Role == ai.RoleToolResult && last.ToolName == "write" && last.IsError {
+				emitText("child write blocked as expected")
+				return
+			}
+
+			// Parent turn routing:
+			switch {
+			case last.Role == ai.RoleUser && strings.Contains(lastTxt, "PARENT_ANCHOR_TURN_1"):
+				emitText("parent anchor acknowledged")
+			case last.Role == ai.RoleUser && strings.Contains(lastTxt, "RUN_FRESH_SCOUT"):
+				emitTool("tc_sub_fresh", "subagent", map[string]any{
+					"agent":   "scout",
+					"context": "fresh",
+					"task":    "FRESH_RECON_MARKER inspect workspace",
+				})
+			case last.Role == ai.RoleUser && strings.Contains(lastTxt, "RUN_FORK_ORACLE"):
+				emitTool("tc_sub_fork", "subagent", map[string]any{
+					"agent":   "oracle",
+					"context": "fork",
+					"task":    "FORK_ORACLE_MARKER review decision consistency",
+				})
+			case last.Role == ai.RoleUser && strings.Contains(lastTxt, "RUN_GUARDED_WORKER"):
+				emitTool("tc_sub_guard", "subagent", map[string]any{
+					"agent":   "worker",
+					"context": "fresh",
+					"task":    "GUARDED_WRITE_MARKER attempt write",
+				})
+			default:
+				emitText("parent completed")
+			}
+		}()
+		return es
+	}
+
+	b := pigo.New(pigo.Config{
+		AgentDir:              agentDir,
+		Cwd:                   workDir,
+		SessionDir:            sessDir,
+		Provider:              "deepseek",
+		Model:                 "deepseek-chat",
+		SystemPrompt:          "You are Agent Lite test parent.",
+		Env:                   map[string]string{"DEEPSEEK_API_KEY": "test-key"},
+		EnableBackgroundTasks: true,
+		BGArtifactDir:         bgDir,
+		StreamFn:              streamFn,
+		BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
+			if toolName == "write" {
+				if p, _ := input["path"].(string); strings.Contains(p, "modules_data") {
+					mu.Lock()
+					childGuardBlockedCount++
+					mu.Unlock()
+					return true, "module tamper guard blocked direct write"
+				}
+			}
+			return false, ""
+		},
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	// Verify built-in subagent profiles are exposed via SubagentProvider.
+	profiles := b.SubagentProfiles()
+	if len(profiles) < 6 {
+		t.Fatalf("expected >= 6 built-in subagent profiles, got %d", len(profiles))
+	}
+	foundOracleFork := false
+	for _, p := range profiles {
+		if p.Name == "oracle" && p.DefaultContext == "fork" {
+			foundOracleFork = true
+		}
+	}
+	if !foundOracleFork {
+		t.Fatalf("expected built-in oracle profile with DefaultContext=fork, got %+v", profiles)
+	}
+
+	// Turn 1: anchor parent conversation.
+	if err := b.Prompt("PARENT_ANCHOR_TURN_1 remember alpha-42"); err != nil {
+		t.Fatalf("Prompt Turn 1: %v", err)
+	}
+	waitForTurnDone(t, b, "subagent-turn-1")
+
+	parentSessionFile := b.Runtime().SessionManager().SessionFile()
+	if parentSessionFile == "" {
+		t.Fatalf("expected persisted parent session file")
+	}
+
+	// Turn 2: subagent context:"fresh"
+	if err := b.Prompt("RUN_FRESH_SCOUT"); err != nil {
+		t.Fatalf("Prompt Turn 2: %v", err)
+	}
+	waitForTurnDone(t, b, "subagent-turn-2")
+
+	// Turn 3: subagent context:"fork"
+	if err := b.Prompt("RUN_FORK_ORACLE"); err != nil {
+		t.Fatalf("Prompt Turn 3: %v", err)
+	}
+	waitForTurnDone(t, b, "subagent-turn-3")
+
+	// Turn 4: subagent worker hitting BeforeToolCall guard
+	if err := b.Prompt("RUN_GUARDED_WORKER"); err != nil {
+		t.Fatalf("Prompt Turn 4: %v", err)
+	}
+	waitForTurnDone(t, b, "subagent-turn-4")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawSubagentTool || !sawBGTool {
+		t.Fatalf("expected both subagent (%v) and bg_task_dispatch (%v) exposed simultaneously", sawSubagentTool, sawBGTool)
+	}
+	if freshChildSawParentHistory {
+		t.Errorf("subagent context=fresh should NOT receive parent turn history")
+	}
+	if !forkChildMatchedParentSystem || !forkChildSawParentHistory {
+		t.Errorf("subagent context=fork should mirror parent verbatim RoleSystem (%v) and history (%v) for Turn-1 KV-Cache hit",
+			forkChildMatchedParentSystem, forkChildSawParentHistory)
+	}
+	if childGuardBlockedCount == 0 {
+		t.Errorf("expected child subagent write to modules_data/ to be blocked by BeforeToolCall guard")
+	}
+	if got := b.Runtime().SessionManager().SessionFile(); got != parentSessionFile {
+		t.Errorf("subagent context=fork must NOT replace parent session file: got %q, want %q", got, parentSessionFile)
+	}
+	if muts := b.PrefixMutations(); muts != 0 {
+		t.Errorf("expected 0 parent KV-Cache prefix mutations across subagent turns, got %d", muts)
+	}
+
+	// Verify pi-go permanent session-tree Fork (ForkSessionAt) stays completely independent.
+	forkedSessionPath, err := b.ForkSessionAt("", "Independent Permanent Branch")
+	if err != nil {
+		t.Fatalf("ForkSessionAt: %v", err)
+	}
+	if forkedSessionPath == "" || forkedSessionPath == parentSessionFile {
+		t.Fatalf("expected distinct permanent forked session file, got %q (parent %q)", forkedSessionPath, parentSessionFile)
+	}
+	if _, err := os.Stat(forkedSessionPath); err != nil {
+		t.Fatalf("forked session file missing on disk: %v", err)
 	}
 }

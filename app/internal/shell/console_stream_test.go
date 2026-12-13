@@ -461,3 +461,80 @@ func TestConsoleStreamRebuildZeroScrollReset(t *testing.T) {
 		t.Fatalf("expected clean settle after rebuild sequence: timers=%d frameReq=%v", ct.Timers(), ct.FrameRequested())
 	}
 }
+
+func TestConsoleStreamOnMainNoInvAndSessionEventsZeroRebuilds(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+
+	// Also create a background session so we verify background TextDelta/ThinkDelta
+	// never invalidate the active Console stream either.
+	e.s.startSideChat("后台分析会话", "")
+	bgID := e.s.sess.activeID
+	e.s.switchSession(mainSessionID)
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
+	settle(ct)
+
+	// Start a turn in mainSessionID and deliver firstVisible token so markdown.Stream mounts.
+	e.s.consoleSendIM("测试 onMainNoInv 零重建流式输出")
+	settle(ct)
+	e.s.onMainNoInv(func() {
+		e.s.applySessionEvent(mainSessionID, agent.Event{Kind: agent.TextDelta, Text: "第一段正文："})
+	})
+	ct.Frame()
+	settle(ct)
+
+	revBefore := e.s.revSig().Peek()
+	st := streamExt(e.s)
+
+	// 1. Subsequent TextDelta routed through onMainNoInv + applySessionEvent -> 0 revSig increments!
+	for _, chunk := range []string{"持续流式输出 ", "零整窗重建 ", "丝滑 120fps。"} {
+		ch := chunk
+		e.s.onMainNoInv(func() {
+			e.s.applySessionEvent(mainSessionID, agent.Event{Kind: agent.TextDelta, Text: ch})
+		})
+		ct.Frame()
+	}
+
+	// 2. Busy elapsed-timer tick via onMainNoInv -> 0 revSig increments!
+	e.s.onMainNoInv(func() {
+		st.busySig.Set(st.busySig.Peek() + 1)
+	})
+	ct.Frame()
+
+	// 3. Background session ThinkDelta & TextDelta via onMainNoInv -> 0 revSig increments!
+	e.s.onMainNoInv(func() {
+		e.s.applySessionEvent(bgID, agent.Event{Kind: agent.ThinkDelta, Text: "后台思考中"})
+		e.s.applySessionEvent(bgID, agent.Event{Kind: agent.TextDelta, Text: "后台输出中"})
+	})
+	ct.Frame()
+
+	if revAfter := e.s.revSig().Peek(); revAfter != revBefore {
+		t.Fatalf("onMainNoInv streaming/busy/background deltas must NOT increment revSig: %d -> %d", revBefore, revAfter)
+	}
+	joined := strings.Join(ct.Texts(), " ")
+	for _, want := range []string{"第一段正文", "持续流式输出", "零整窗重建", "丝滑 120fps"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected reactive streamed chunk %q in ConsoleView, got: %s", want, joined)
+		}
+	}
+
+	// 4. Background TurnDone DOES invalidate so sidebar unread badge updates.
+	e.s.onMainNoInv(func() {
+		e.s.applySessionEvent(bgID, agent.Event{Kind: agent.TurnDone})
+	})
+	ct.Frame()
+	if e.s.revSig().Peek() <= revBefore {
+		t.Fatalf("expected background TurnDone to trigger s.invalidate() for sidebar badge update")
+	}
+
+	// Finish active turn cleanly.
+	e.s.applySessionEvent(mainSessionID, agent.Event{Kind: agent.TurnDone})
+	settle(ct)
+	if ct.Timers() != 0 || ct.FrameRequested() {
+		t.Fatalf("expected clean settle: timers=%d frameReq=%v", ct.Timers(), ct.FrameRequested())
+	}
+}

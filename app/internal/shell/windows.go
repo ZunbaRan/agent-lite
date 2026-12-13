@@ -97,6 +97,8 @@ func (s *Shell) Run() {
 }
 
 // eventLoop moves agent events onto the main thread.
+// applyEvent / applySessionEvent own fine-grained invalidation so streaming
+// TextDelta / ThinkDelta / Console show_chips never trigger full-window rebuilds.
 func (s *Shell) eventLoop() {
 	for e := range s.backend.Events() {
 		e := e
@@ -106,7 +108,6 @@ func (s *Shell) eventLoop() {
 			} else {
 				s.applyEvent(e)
 			}
-			s.invalidate()
 		})
 	}
 }

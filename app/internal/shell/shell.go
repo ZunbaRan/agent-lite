@@ -488,6 +488,17 @@ func (s *Shell) ReloadPlugins() {
 // onMain runs fn on the main thread and redraws. Without windows (tests)
 // it queues fn and posts a drain to every active ui.Context so tt.Frame() runs it.
 func (s *Shell) onMain(fn func()) {
+	s.onMainNoInv(func() {
+		fn()
+		s.invalidate()
+	})
+}
+
+// onMainNoInv runs fn on the main thread WITHOUT forcing a full-window
+// s.invalidate(). Use for fine-grained reactive signal updates (streaming
+// TextDelta, busy elapsed timer) so mounted views like markdown.Stream are
+// never torn down and recreated mid-stream.
+func (s *Shell) onMainNoInv(fn func()) {
 	if s.panel == nil {
 		s.queueMu.Lock()
 		s.queue = append(s.queue, fn)
@@ -495,17 +506,12 @@ func (s *Shell) onMain(fn func()) {
 		s.queueMu.Unlock()
 		for _, ctx := range ctxs {
 			ctx.Post(func() {
-				if s.runQueued() > 0 {
-					s.invalidate()
-				}
+				s.runQueued()
 			})
 		}
 		return
 	}
-	s.panel.Update(func() {
-		fn()
-		s.invalidate()
-	})
+	s.panel.Update(fn)
 }
 
 // invalidate notifies all reactive views via s.rev (and updates theme if skin changed).

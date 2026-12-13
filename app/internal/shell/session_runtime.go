@@ -329,7 +329,7 @@ func (s *Shell) closeAllSessionRuntimes() {
 func (s *Shell) pumpSessionEvents(sessionID string, b agent.Backend) {
 	for ev := range b.Events() {
 		e := ev
-		s.onMain(func() {
+		s.onMainNoInv(func() {
 			s.applySessionEvent(sessionID, e)
 		})
 	}
@@ -578,7 +578,17 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			s.toast(fmt.Sprintf(s.tr("后台会话「%s」已回复，可在工作区切换查看", "Session %q finished in background"), title))
 		}
 	}
-	s.invalidate()
+	switch e.Kind {
+	case agent.StatusChg, agent.Error, agent.TurnDone:
+		s.invalidate()
+	default:
+		// Only refresh on throttled interval if this background session is the
+		// currently visible right-hand Side Task pane; never rebuild ConsoleView
+		// on hidden background TextDelta / ThinkDelta streams.
+		if s.console.sideTaskPaneOpen && s.console.activeSideTaskID == sessionID && s.shouldStreamInvalidate() {
+			s.invalidate()
+		}
+	}
 }
 
 func pruneCachedProvisionalMsgs(msgs []*message) []*message {

@@ -259,7 +259,7 @@ func (s *Shell) ensureBusyTicker() {
 					return
 				}
 				keepGoing := make(chan bool, 1)
-				s.onMain(func() {
+				s.onMainNoInv(func() {
 					cur := streamExt(s)
 					if !s.chat.running || cur.busyStop != stopCh {
 						if cur.busyStop == stopCh {

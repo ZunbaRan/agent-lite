@@ -542,7 +542,7 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 			for i := len(sm) - 1; i >= 0; i-- {
 				if sm[i].Role == "user" && strings.TrimSpace(sm[i].EntryID) != "" {
 					eid := strings.TrimSpace(sm[i].EntryID)
-					s.onMain(func() {
+					s.onMainNoInv(func() {
 						if userMsg.entryID == "" {
 							userMsg.entryID = eid
 						}

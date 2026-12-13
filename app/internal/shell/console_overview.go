@@ -301,7 +301,7 @@ func (s *Shell) consoleOverviewView() {
 					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 				).Children(func() {
 					s.consoleOverviewCardHeader("ov-h-focus", s.tr("今日焦点", "Today's Focus"), lucide.CalendarClock(), func() {
-						// Clickable Evening Review status pill -> canonical setting
+						// Clickable Evening Review status pill -> canonical setting (trailing › signals clickability)
 						evLbl := s.tr("晚间回顾 · 18:00 开启", "Evening Review · On")
 						evBg, evFg := theme.OkBg, theme.OkFg
 						if !st.TodayReview {
@@ -309,10 +309,12 @@ func (s *Shell) consoleOverviewView() {
 							evBg, evFg = theme.SurfaceContainer, theme.Ink2
 						}
 						ui.Row().Key("ov-ev-pill").Style(
-							style.Padding(4, 10), style.Radius(999), style.Align(style.Center),
-							style.Background(evBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+							style.Padding(4, 10), style.Radius(999), style.Gap(4), style.Align(style.Center),
+							style.Background(evBg), style.Hover(style.Background(theme.SurfaceHigh)),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						).Role(ui.RoleButton).Label(evLbl).Children(func() {
 							ui.Text(evLbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(evFg), style.SingleLine(true))
+							ui.Text("›").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(evFg))
 						}).OnClick(func() {
 							s.NavigateToConsoleSetting("shortcuts", "evening-review", cViewOverview)
 						})
@@ -367,7 +369,7 @@ func (s *Shell) consoleOverviewView() {
 
 					ui.Spacer()
 					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Height(30), style.Align(style.Center)).Children(func() {
 						s.consoleTintedBtn("ov-sum-today", s.tr("在对话中总结今日", "Summarize Today in Chat"), func() {
 							s.switchSession(mainSessionID)
 							s.consoleSwitchView(cViewChat)
@@ -456,7 +458,7 @@ func (s *Shell) consoleOverviewView() {
 
 					ui.Spacer()
 					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Height(30), style.Align(style.Center)).Children(func() {
 						ui.Text(s.tr("点击项目或文档快速续做", "Pick up where you left off")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 						ui.Spacer()
 						s.consolePortalLink("ov-go-rules", s.tr("工作区与规则 →", "Workspace & Rules →"), func() {
@@ -474,7 +476,18 @@ func (s *Shell) consoleOverviewView() {
 					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 				).Children(func() {
 					s.consoleOverviewCardHeader("ov-h-collab", s.tr("协作与待确认", "Collaboration & Approvals"), lucide.Inbox(), func() {
-						if len(pendingInbox) > 0 {
+						if len(pendingInbox) > 2 {
+							lbl := fmt.Sprintf(s.tr("查看全部 %d 项 ›", "View all %d ›"), len(pendingInbox))
+							ui.Row().Key("ov-ibx-all").Style(
+								style.Padding(4, 10), style.Radius(999), style.Align(style.Center),
+								style.Background(accent.Container), style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(lbl).Children(func() {
+								ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.OnContainer), style.SingleLine(true))
+							}).OnClick(func() {
+								s.consoleSwitchView(cViewInbox)
+							})
+						} else if len(pendingInbox) > 0 {
 							s.consolePill(fmt.Sprintf(s.tr("%d 项待处理", "%d Pending"), len(pendingInbox)), accent.Container, accent.OnContainer)
 						} else {
 							s.consolePill(s.tr("协同在线", "Ready"), theme.OkBg, theme.OkFg)
@@ -524,7 +537,7 @@ func (s *Shell) consoleOverviewView() {
 						ui.Text(s.tr("对外助理名称：", "Assistant: ")+st.EffectiveAgentName()).
 							Style(style.FontSize(12), style.TextColor(theme.Ink2), style.SingleLine(true))
 						ui.Spacer()
-						s.consolePortalLink("ov-go-team", s.tr("协作与规则 →", "Team & Rules →"), func() {
+						s.consolePortalLink("ov-go-team", s.tr("团队与助理身份 →", "Team & Identity →"), func() {
 							s.NavigateToConsoleSetting("team", "a2a-name", cViewOverview)
 						})
 					})
@@ -546,7 +559,7 @@ func (s *Shell) consoleOverviewView() {
 						if len(missingNames) > 0 {
 							s.consolePill(fmt.Sprintf(s.tr("%d 项待授权", "%d Needed"), len(missingNames)), theme.WaitBg, theme.WaitFg)
 						} else {
-							s.consolePill(s.tr("已就绪", "All Set"), theme.OkBg, theme.OkFg)
+							s.consolePill(s.tr("权限就绪", "Permissions OK"), theme.OkBg, theme.OkFg)
 						}
 					})
 

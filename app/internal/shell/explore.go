@@ -59,6 +59,8 @@ type exploreActionItem struct {
 	icon     *ui.SVG
 	appID    string // non-empty for pinnable apps
 	filePath string // non-empty for local files ("让助理读" action)
+	getBool  func() bool
+	setBool  func(bool)
 	run      func()
 }
 
@@ -126,8 +128,13 @@ func (s *Shell) openExplore() {
 	s.explore.open = true
 	s.explore.run++
 	s.explore.sel = 0
+	s.explore.tab = 0
 	s.explore.focus = true
-	s.setStr("explore:q", &s.explore.query, s.explore.query)
+	s.explore.query = ""
+	s.explore.aiAnswer = ""
+	s.explore.aiErr = ""
+	s.explore.aiQuery = ""
+	s.setStr("explore:q", &s.explore.query, "")
 
 	if s.panel == nil {
 		s.invalidate()
@@ -481,11 +488,11 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 	allow := func(tabIdx int) bool { return tab == 0 || tab == tabIdx }
 
 	// 0. Canonical Settings & Capabilities (weighted: Title > Synonym > Subtitle > Category)
-	if allow(1) {
+	if tab == 0 || tab == 7 {
 		setHits := s.searchConsoleSettings(q)
 		limit := 4
-		if tab == 1 {
-			limit = 8
+		if tab == 7 {
+			limit = 12
 		}
 		for i, sh := range setHits {
 			if i >= limit {
@@ -497,9 +504,11 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 				category: "setting",
 				title:    sh.Title,
 				sub:      s.tr("设置 › ", "Settings › ") + sh.TabLabel + " · " + sh.Subtitle,
-				badge:    s.tr("设置", "Setting"),
+				badge:    sh.TabLabel,
 				seed:     theme.SeedSlate,
 				icon:     iconGear,
+				getBool:  sh.GetBool,
+				setBool:  sh.SetBool,
 				run: func() {
 					ret := s.console.view
 					s.hideExplore()
@@ -972,10 +981,6 @@ func (s *Shell) exploreView() {
 	qSig := s.strSig("explore:q", &s.explore.query)
 
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if strings.TrimSpace(s.explore.query) != "" {
-			s.setExploreQuery("")
-			return
-		}
 		s.hideExplore()
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyK, func() { s.hideExplore() })
@@ -1027,8 +1032,16 @@ func (s *Shell) exploreView() {
 										s.invalidate()
 									}
 									return true
+								case k.Key == ui.KeyEscape && k.Mods == 0:
+									s.hideExplore()
+									return true
 								case k.Key == ui.KeyTab && k.Mods == 0:
-									s.explore.tab = (s.explore.tab + 1) % 7
+									order := []int{0, 7, 1, 2, 3, 4, 5, 6}
+									curIdx := slices.Index(order, s.explore.tab)
+									if curIdx < 0 {
+										curIdx = 0
+									}
+									s.explore.tab = order[(curIdx+1)%len(order)]
 									s.explore.sel = 0
 									s.invalidate()
 									return true
@@ -1037,7 +1050,7 @@ func (s *Shell) exploreView() {
 									if curQ == "" {
 										return true
 									}
-									if s.explore.sel >= 0 && s.explore.sel < len(items) && s.explore.tab != 0 {
+									if s.explore.sel >= 0 && s.explore.sel < len(items) && (s.explore.tab != 0 || items[s.explore.sel].category == "setting") {
 										items[s.explore.sel].run()
 										return true
 									}
@@ -1071,19 +1084,23 @@ func (s *Shell) exploreView() {
 						iconBtn("exp-close", s.tr("关闭探索", "Close Explore"), iconClose, iconStyle{size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(s.hideExplore)
 					})
 
-					// 2. Scope Filter Pills Row (Quiet M3E tonal chips)
-					tabs := []string{
-						s.tr("全部", "All"),
-						s.tr("应用", "Apps"),
-						s.tr("聊天记录", "Chats"),
-						s.tr("笔记/待办", "Personal"),
-						s.tr("项目/知识", "Knowledge"),
-						s.tr("本机文件", "Files"),
-						s.tr("收件箱", "Inbox"),
+					// 2. Scope Filter Pills Row (Quiet M3E tonal chips; Settings sits right next to All)
+					tabs := []struct {
+						id  int
+						lbl string
+					}{
+						{0, s.tr("全部", "All")},
+						{7, s.tr("设置", "Settings")},
+						{1, s.tr("应用", "Apps")},
+						{2, s.tr("聊天记录", "Chats")},
+						{3, s.tr("笔记/待办", "Personal")},
+						{4, s.tr("项目/知识", "Knowledge")},
+						{5, s.tr("本机文件", "Files")},
+						{6, s.tr("收件箱", "Inbox")},
 					}
 					ui.Row().Key("exp-tabs").Style(style.Padding(0, 18, 10, 18), style.Gap(6), style.Wrap(true), style.NoShrink(true)).Children(func() {
-						for idx, lbl := range tabs {
-							idx, lbl := idx, lbl
+						for _, t := range tabs {
+							idx, lbl := t.id, t.lbl
 							active := s.explore.tab == idx
 							bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
 							if active {
@@ -1278,16 +1295,21 @@ func (s *Shell) exploreAppTile(ap exploreAppEntry) {
 func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 	slate := theme.Seed(theme.SeedSlate)
 
-	// Collect non-app references for the top Agent Lite Q&A card.
+	// Collect non-app, non-setting references for the top Agent Lite Q&A card.
 	var refs []exploreActionItem
+	hasSettings := false
 	for _, it := range items {
+		if it.category == "setting" {
+			hasSettings = true
+			continue
+		}
 		if it.category != "app" && it.category != "playbook" {
 			refs = append(refs, it)
 		}
 	}
 
-	// 1. Top Quiet M3E "Agent Lite 探索问答" Card (pure tonal surface, zero double border).
-	if s.explore.tab == 0 || s.explore.aiLoading || s.explore.aiAnswer != "" {
+	// 1. Top Quiet M3E "Agent Lite 探索问答" Card (hidden when user is strictly browsing Settings tab or query only hit settings)
+	if (s.explore.tab == 0 && (!hasSettings || len(refs) > 0)) || s.explore.aiLoading || s.explore.aiAnswer != "" {
 		ui.Column().Key("exp-ai-card").Style(
 			style.Padding(13, 15), style.Radius(18), style.Gap(10),
 			style.Background(theme.SurfaceLowest),
@@ -1389,6 +1411,7 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 		cats  []string
 		title string
 	}{
+		{[]string{"setting"}, s.tr("设置与能力", "Settings & Capabilities")},
 		{[]string{"app", "playbook"}, s.tr("应用与玩法", "Apps & Playbooks")},
 		{[]string{"chat"}, s.tr("历史聊天记录", "Chat History")},
 		{[]string{"personal"}, s.tr("笔记 · 待办 · 日程 · 提醒", "Personal Data")},
@@ -1440,7 +1463,15 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 							ui.Text(it.sub).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))
 						}
 					})
-					if it.appID != "" {
+					if it.category == "setting" {
+						if it.getBool != nil && it.setBool != nil {
+							cur := it.getBool()
+							s.consoleToggleSwitch("exp-sw-"+it.key, it.title, cur, func() {
+								it.setBool(!cur)
+							})
+						}
+						mini("exp-loc-"+it.key, s.tr("定位 →", "Locate →")).OnClick(it.run)
+					} else if it.appID != "" {
 						pinned := s.settings != nil && s.settings.isAppPinned(it.appID)
 						lbl := s.tr("固定", "Pin")
 						if pinned {

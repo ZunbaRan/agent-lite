@@ -3751,10 +3751,15 @@ func (s *Shell) consoleToastOverlay() {
 	if !s.console.toastUntil.IsZero() && s.panel != nil && time.Now().After(s.console.toastUntil) {
 		return
 	}
-	// Positioned cleanly below the 56px topbar so it NEVER obscures the bottom composer toolbar.
+	// Positioned cleanly at bottom-right so it NEVER overlaps Chat model capsule,
+	// Settings breadcrumb, or the centered Chat composer.
+	bottomOff := float32(20)
+	if s.console.view == cViewChat {
+		bottomOff = 84
+	}
 	ui.Column().Key("c-toast-wrap").Style(
-		style.Position(style.Absolute), style.Top(62), style.Left(0), style.Right(0),
-		style.Align(style.Center), style.ZIndex(70),
+		style.Position(style.Absolute), style.Bottom(bottomOff), style.Right(24),
+		style.Align(style.End), style.ZIndex(70),
 	).PassThrough(true).Children(func() {
 		ui.Row().Key("c-toast-pill").Style(
 			style.Padding(9, 16), style.Radius(999), style.Gap(8), style.Align(style.Center),

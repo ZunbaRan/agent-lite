@@ -75,12 +75,13 @@ type consoleIAState struct {
 	modelPopOpen   bool
 	modelPopAnchor string // "overview" | "chat"
 
-	// Inline MCP add form inside Settings -> Connectors
-	mcpAddOpen    bool
-	mcpAddName    string
-	mcpAddTarget  string
-	mcpAddExpIdx  int
-	mcpAddErr     string
+	// Inline MCP add form & persistent Connectors sub-tab ("all" | "conns" | "mcp")
+	connSubTab   string
+	mcpAddOpen   bool
+	mcpAddName   string
+	mcpAddTarget string
+	mcpAddExpIdx int
+	mcpAddErr    string
 }
 
 var (
@@ -246,6 +247,13 @@ func (s *Shell) NavigateToConsoleSetting(tab, settingID, returnView string) {
 		ia.returnView = returnView
 	}
 	ve.settingsTab = tab
+	if tab == "connectors" {
+		if strings.HasPrefix(settingID, "mcp-") {
+			ia.connSubTab = "mcp"
+		} else {
+			ia.connSubTab = "all"
+		}
+	}
 	ia.highlightSettingID = settingID
 	ia.highlightSettingAt = time.Now()
 	ia.modelPopOpen = false
@@ -268,14 +276,7 @@ func (s *Shell) NavigateToConsoleSetting(tab, settingID, returnView string) {
 
 func (s *Shell) isSettingHighlighted(settingID string) bool {
 	ia := iaExt(s)
-	if ia.highlightSettingID == "" || ia.highlightSettingID != settingID {
-		return false
-	}
-	// Keep highlight deterministic in headless tests; expire gently after 5s live.
-	if s.panel != nil && !ia.highlightSettingAt.IsZero() && time.Since(ia.highlightSettingAt) > 5*time.Second {
-		return false
-	}
-	return true
+	return ia.highlightSettingID != "" && ia.highlightSettingID == settingID
 }
 
 // ==================== CANONICAL SETTINGS CATALOG & WEIGHTED SEARCH ====================
@@ -764,15 +765,10 @@ func (s *Shell) consoleSettingsShortcutsTab() {
 		})
 	}
 
-	if s.isSettingHighlighted("evening-review") {
-		renderEvening()
-		renderHotkeys()
-		renderMorning()
-	} else {
-		renderHotkeys()
-		renderMorning()
-		renderEvening()
-	}
+	// Fixed permanent order (never reorders/teleports cards mid-interaction!)
+	renderHotkeys()
+	renderMorning()
+	renderEvening()
 }
 
 func (s *Shell) consoleSettingsPrivacyTab() {
@@ -812,7 +808,7 @@ func (s *Shell) consoleSettingsPrivacyTab() {
 			for _, it := range items {
 				it := it
 				ui.Row().Key("cset-pr-"+it.key).Style(
-					style.Padding(10, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
+					style.Padding(7, 12), style.Radius(11), style.Gap(10), style.Align(style.Center),
 					style.Background(theme.SurfaceLow),
 				).Children(func() {
 					ui.Icon(it.icon).Style(style.FontSize(15), style.TextColor(theme.Ink2), style.NoShrink(true))
@@ -875,11 +871,7 @@ func (s *Shell) consoleSettingsPrivacyTab() {
 								s.consolePill(fmt.Sprintf("+%d", len(st.ClipExclude)-6), theme.SurfaceContainer, theme.Ink2)
 								break
 							}
-							short := bid
-							if parts := strings.Split(bid, "."); len(parts) > 0 {
-								short = parts[len(parts)-1]
-							}
-							s.consolePill(short, theme.SurfaceContainer, theme.Ink2)
+							s.consolePill(friendlyClipExcludeName(s, bid), theme.SurfaceContainer, theme.Ink2)
 						}
 					})
 				})
@@ -887,12 +879,34 @@ func (s *Shell) consoleSettingsPrivacyTab() {
 		})
 	}
 
-	if s.isSettingHighlighted("clip-record") {
-		renderClip()
-		renderPerms()
-	} else {
-		renderPerms()
-		renderClip()
+	// Fixed permanent order (never reorders/teleports cards mid-interaction!)
+	renderPerms()
+	renderClip()
+}
+
+func friendlyClipExcludeName(s *Shell, bundleID string) string {
+	switch strings.ToLower(strings.TrimSpace(bundleID)) {
+	case "com.apple.keychainaccess":
+		return s.tr("钥匙串访问", "Keychain Access")
+	case "com.apple.passwords":
+		return s.tr("Apple 密码", "Apple Passwords")
+	case "com.1password.1password", "com.agilebits.onepassword7":
+		return "1Password"
+	case "com.bitwarden.desktop":
+		return "Bitwarden"
+	case "com.lastpass.lastpass":
+		return "LastPass"
+	case "com.dashlane.dashlanephonefinal":
+		return "Dashlane"
+	case "in.sinew.enpass-desktop":
+		return "Enpass"
+	case "org.keepassxc.keepassxc":
+		return "KeePassXC"
+	default:
+		if parts := strings.Split(bundleID, "."); len(parts) > 0 {
+			return parts[len(parts)-1]
+		}
+		return bundleID
 	}
 }
 
@@ -905,7 +919,7 @@ func (s *Shell) consoleSettingsMCPSection() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 				ui.Text(s.tr("外部 MCP 工具服务", "External MCP Tool Servers")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Text(s.tr("右侧总开关控制服务启停；暴露策略控制对模型的可见方式（Hide 仅向模型隐藏、服务仍在后台运行）。", "Toggle switch starts/stops the server; Exposure controls how the model sees its tools.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				ui.Text(s.tr("右侧总开关控制启停；暴露策略分 4 档：Direct 直连（对话随时可见）· Code 脚本 · Defer 按需加载 · Hide 隐藏（后台运行但不暴露给模型）。", "Switch starts/stops the server; Exposure has 4 modes: Direct · Code · Defer · Hide (runs hidden).")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 			})
 			addLbl := s.tr("+ 添加 MCP", "+ Add MCP")
 			if ia.mcpAddOpen {
@@ -959,6 +973,27 @@ func (s *Shell) consoleSettingsMCPSection() {
 						s.recordSettingTouch("mcp-list")
 						s.reloadAgentAsync(s.tr("已保存 MCP 服务：", "Saved MCP server: ") + srv.Name)
 					})
+				})
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(s.tr("暴露策略：", "Exposure:")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+					for idx, exp := range sysmgr.Exposures {
+						idx, exp := idx, exp
+						eShort, eDesc, _, _ := s.mcpExposureMeta(exp)
+						act := ia.mcpAddExpIdx == idx
+						bg, fg, fw := theme.SurfaceLowest, theme.Ink2, style.Weight(500)
+						if act {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						ui.Row().Key("cset-mcp-add-exp-"+exp).Style(
+							style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(eShort).Tooltip(eDesc).Children(func() {
+							ui.Text(eShort).Style(style.FontSize(11), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							ia.mcpAddExpIdx = idx
+							s.invalidate()
+						})
+					}
 				})
 			})
 		}
@@ -1031,63 +1066,77 @@ func (s *Shell) consoleSettingsMCPSection() {
 	})
 }
 
-// ==================== SETTINGS HEADER: BREADCRUMB + FILTER + RECENT STRIP ====================
+// ==================== SETTINGS STICKY HEADER + TOP BODY (FILTER / RECENT) ====================
 
-func (s *Shell) consoleSettingsTopControls() {
+// consoleSettingsStickyHeader stays permanently pinned above the Settings
+// ScrollView so Back button, Breadcrumb, and Cross-Category Filter never scroll
+// out of reach on long pages.
+func (s *Shell) consoleSettingsStickyHeader() {
 	ve := viewsExt(s)
 	ia := iaExt(s)
 	accent := s.consoleAccent()
 
-	// Row 1: Dynamic Breadcrumb + Smart Return Button + Compact Cross-Category Filter
-	ui.Row().Key("cset-head-bar").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-		if ia.returnView != "" && ia.returnView != cViewSettings {
-			backLbl := s.tr("← 返回对话", "← Back to Chat")
-			if ia.returnView == cViewOverview {
-				backLbl = s.tr("← 返回概览", "← Back to Overview")
-			}
-			s.consoleQuietBtn("cset-back-btn", backLbl, func() {
-				target := ia.returnView
-				ia.returnView = ""
-				ia.highlightSettingID = ""
-				s.consoleSwitchView(target)
-			})
-		}
-
-		// Breadcrumb path
-		ui.Row().Key("cset-crumb").Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-			ui.Text(s.tr("设置", "Settings")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-			ui.Text("/").Style(style.FontSize(12), style.TextColor(theme.Ink3))
-			ui.Text(s.settingsTabLabel(ve.settingsTab)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-			if ia.lastBreadcrumbItem != "" && ia.highlightSettingID != "" {
-				ui.Text("/").Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				ui.Text(ia.lastBreadcrumbItem).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(accent.Primary), style.SingleLine(true))
-			}
-		})
-
-		// Compact aligned filter input (width 240px, never fights global ⌘K)
-		ui.Row().Key("cset-filter-wrap").Style(
-			style.Width(240), style.Height(34), style.Padding(0, 10), style.Radius(999), style.Gap(6),
-			style.Align(style.Center), style.Background(theme.SurfaceContainer), style.NoShrink(true),
+	ui.Column().Key("cset-sticky-wrap").Style(
+		style.Width(style.Fill), style.Background(theme.SurfaceLowest), style.NoShrink(true),
+	).Children(func() {
+		ui.Row().Key("cset-head-bar").Style(
+			style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+			style.Padding(14, 28, 12, 20), style.Align(style.Center), style.Gap(10),
 		).Children(func() {
-			ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
-			s.bindInput("console:set:query", &ia.settingsQuery, func(string) { s.invalidate() }).
-				Placeholder(s.tr("筛选设置项（如 晚报/MCP/剪贴板）", "Filter settings…")).
-				Key("cset-filter-in").Style(
-					style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(theme.Ink),
-					style.Background(style.Transparent), style.BorderWidth(0),
-				)
-			if strings.TrimSpace(ia.settingsQuery) != "" {
-				ui.Box().Key("cset-filter-clr").Style(style.Padding(1, 5), style.Radius(999), style.Cursor(style.CursorPointer)).
-					Role(ui.RoleButton).Label(s.tr("清空筛选", "Clear")).Children(func() {
-					ui.Text("×").Style(style.FontSize(13), style.TextColor(theme.Ink3))
-				}).OnClick(func() {
-					ia.settingsQuery = ""
-					s.setStr("console:set:query", &ia.settingsQuery, "")
-					s.invalidate()
+			if ia.returnView != "" && ia.returnView != cViewSettings {
+				backLbl := s.tr("← 返回对话", "← Back to Chat")
+				if ia.returnView == cViewOverview {
+					backLbl = s.tr("← 返回概览", "← Back to Overview")
+				}
+				s.consoleQuietBtn("cset-back-btn", backLbl, func() {
+					target := ia.returnView
+					ia.returnView = ""
+					ia.highlightSettingID = ""
+					s.consoleSwitchView(target)
 				})
 			}
+
+			// Breadcrumb path
+			ui.Row().Key("cset-crumb").Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+				ui.Text(s.tr("设置", "Settings")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+				ui.Text("/").Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				ui.Text(s.settingsTabLabel(ve.settingsTab)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+				if ia.lastBreadcrumbItem != "" && ia.highlightSettingID != "" {
+					ui.Text("/").Style(style.FontSize(12), style.TextColor(theme.Ink3))
+					ui.Text(ia.lastBreadcrumbItem).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(accent.Primary), style.SingleLine(true))
+				}
+			})
+
+			// Compact aligned filter input (width 240px, never fights global ⌘K)
+			ui.Row().Key("cset-filter-wrap").Style(
+				style.Width(240), style.Height(34), style.Padding(0, 10), style.Radius(999), style.Gap(6),
+				style.Align(style.Center), style.Background(theme.SurfaceContainer), style.NoShrink(true),
+			).Children(func() {
+				ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+				s.bindInput("console:set:query", &ia.settingsQuery, func(string) { s.invalidate() }).
+					Placeholder(s.tr("筛选设置项（如 晚报/MCP/剪贴板）", "Filter settings…")).
+					Key("cset-filter-in").Style(
+						style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(theme.Ink),
+						style.Background(style.Transparent), style.BorderWidth(0),
+					)
+				if strings.TrimSpace(ia.settingsQuery) != "" {
+					ui.Box().Key("cset-filter-clr").Style(style.Padding(1, 5), style.Radius(999), style.Cursor(style.CursorPointer)).
+						Role(ui.RoleButton).Label(s.tr("清空筛选", "Clear")).Children(func() {
+						ui.Text("×").Style(style.FontSize(13), style.TextColor(theme.Ink3))
+					}).OnClick(func() {
+						ia.settingsQuery = ""
+						s.setStr("console:set:query", &ia.settingsQuery, "")
+						s.invalidate()
+					})
+				}
+			})
 		})
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 	})
+}
+
+func (s *Shell) consoleSettingsTopControls() {
+	ia := iaExt(s)
 
 	// If filtering, render live cross-category weighted results immediately
 	if q := strings.TrimSpace(ia.settingsQuery); q != "" {
@@ -1132,7 +1181,7 @@ func (s *Shell) consoleSettingsTopControls() {
 		return
 	}
 
-	// Row 2: 「最近修改 / 常用设置」 quick-access strip (zero friction repeat-finding)
+	// Compact single-row 「最近修改与常用设置」 strip (keeps page light & lets below cards stay above fold)
 	catalog := s.consoleSettingCatalog()
 	byID := make(map[string]consoleSettingDef, len(catalog))
 	for _, d := range catalog {
@@ -1143,29 +1192,28 @@ func (s *Shell) consoleSettingsTopControls() {
 		if d, ok := byID[id]; ok {
 			recents = append(recents, d)
 		}
-		if len(recents) >= 4 {
+		if len(recents) >= 3 {
 			break
 		}
 	}
 	if len(recents) > 0 {
-		ui.Column().Key("cset-recent-strip").Style(
-			style.Width(style.Fill), style.Padding(10, 14), style.Radius(14), style.Gap(8),
-			style.Background(theme.SurfaceLow),
+		ui.Row().Key("cset-recent-strip").Style(
+			style.Width(style.Fill), style.Padding(8, 12), style.Radius(12), style.Gap(8),
+			style.Align(style.Center), style.Background(theme.SurfaceLow),
 		).Children(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-				ui.Icon(lucide.Clock()).Style(style.FontSize(13), style.TextColor(theme.Ink2))
-				ui.Text(s.tr("最近修改与常用设置", "Recently Modified & Common")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
+			ui.Row().Style(style.Align(style.Center), style.Gap(5), style.NoShrink(true)).Children(func() {
+				ui.Icon(lucide.Clock()).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+				ui.Text(s.tr("最近与常用", "Recent")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
 			})
-			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Grow(1), style.MinWidth(0), style.Wrap(true)).Children(func() {
 				for _, r := range recents {
 					r := r
 					ui.Row().Key("cset-rec-"+r.ID).Style(
-						style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
+						style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
 						style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
 						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(s.tr("快速定位：", "Jump to: ") + r.Title).Children(func() {
 						ui.Text(r.Title).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
-						ui.Text("· "+r.TabLabel).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 					}).OnClick(func() {
 						s.NavigateToConsoleSetting(r.Tab, r.ID, ia.returnView)
 					})

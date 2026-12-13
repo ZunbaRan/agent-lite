@@ -3098,55 +3098,58 @@ func (s *Shell) consoleSettingsView() {
 			})
 		})
 
-		// Right independent scrollable content area (centered max-width 800px)
-		ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
-			ui.Column().Key("c-set-body").Style(
-				style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-				style.Padding(20, 28, 44, 20), style.Gap(14),
-			).Children(func() {
-				s.consoleSettingsTopControls()
+		// Right column: Sticky Header (Back + Breadcrumb + Filter) + Independent ScrollView
+		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+			s.consoleSettingsStickyHeader()
+			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.Column().Key("c-set-body").Style(
+					style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+					style.Padding(14, 28, 44, 20), style.Gap(14),
+				).Children(func() {
+					s.consoleSettingsTopControls()
 
-				if ve.notice != "" {
-					ui.Row().Key("cv-notice").Style(
-						style.Padding(9, 14), style.Radius(12), style.Gap(8), style.Align(style.Center),
-						style.Background(accent.Container),
-					).Children(func() {
-						ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
-						ui.Box().Key("cv-notice-x").Style(
-							style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-							ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
-						}).OnClick(func() {
-							ve.notice = ""
-							s.invalidate()
+					if ve.notice != "" {
+						ui.Row().Key("cv-notice").Style(
+							style.Padding(9, 14), style.Radius(12), style.Gap(8), style.Align(style.Center),
+							style.Background(accent.Container),
+						).Children(func() {
+							ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
+							ui.Box().Key("cv-notice-x").Style(
+								style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
+								ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
+							}).OnClick(func() {
+								ve.notice = ""
+								s.invalidate()
+							})
 						})
-					})
-				}
+					}
 
-				if strings.TrimSpace(ia.settingsQuery) != "" {
-					return
-				}
+					if strings.TrimSpace(ia.settingsQuery) != "" {
+						return
+					}
 
-				switch ve.settingsTab {
-				case "models":
-					s.consoleSettingsModelsTab()
-				case "appearance":
-					s.consoleSettingsAppearanceTab()
-				case "shortcuts":
-					s.consoleSettingsShortcutsTab()
-				case "privacy":
-					s.consoleSettingsPrivacyTab()
-				case "channels":
-					s.consoleSettingsChannelsDreamsTab()
-				case "team":
-					s.consoleSettingsTeamTab()
-				case "rules":
-					s.consoleSettingsRulesTab()
-				case "connectors":
-					s.consoleSettingsConnectorsTab()
-				default:
-					s.consoleSettingsDomainsTab()
-				}
+					switch ve.settingsTab {
+					case "models":
+						s.consoleSettingsModelsTab()
+					case "appearance":
+						s.consoleSettingsAppearanceTab()
+					case "shortcuts":
+						s.consoleSettingsShortcutsTab()
+					case "privacy":
+						s.consoleSettingsPrivacyTab()
+					case "channels":
+						s.consoleSettingsChannelsDreamsTab()
+					case "team":
+						s.consoleSettingsTeamTab()
+					case "rules":
+						s.consoleSettingsRulesTab()
+					case "connectors":
+						s.consoleSettingsConnectorsTab()
+					default:
+						s.consoleSettingsDomainsTab()
+					}
+				})
 			})
 		})
 	})
@@ -3412,8 +3415,8 @@ func (s *Shell) consoleSettingsTeamTab() {
 	snap := node.Status()
 	peers := node.Peers()
 
-	// Local Agent Identity + LAN A2A Status Card
-	s.consoleCard("c-set-a2a", func() {
+	// Local Agent Identity + LAN A2A Status Card (with portal highlight support)
+	s.consoleSettingHighlightCard("a2a-name", "c-set-a2a", func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -3692,11 +3695,42 @@ func (s *Shell) consoleSettingsRulesTab() {
 func (s *Shell) consoleSettingsConnectorsTab() {
 	accent := s.consoleAccent()
 	ia := iaExt(s)
-	mcpFocused := strings.HasPrefix(ia.highlightSettingID, "mcp-") && s.isSettingHighlighted(ia.highlightSettingID)
-	if mcpFocused {
-		s.consoleSettingsMCPSection()
+	sub := ia.connSubTab
+	if sub == "" {
+		sub = "all"
 	}
-	s.consoleCard("c-set-conns", func() {
+
+	// Persistent sub-view segmented bar (prevents card teleporting while giving 1-click access to MCP!)
+	ui.Row().Key("cset-conn-sub").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+		for _, tab := range []struct{ id, lbl string }{
+			{"all", s.tr("全部", "All")},
+			{"conns", s.tr("外部数据源连接器", "Connectors")},
+			{"mcp", s.tr("外部 MCP 工具服务", "External MCP")},
+		} {
+			tab := tab
+			act := sub == tab.id
+			bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
+			if act {
+				bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+			}
+			ui.Row().Key("cset-csub-"+tab.id).Style(
+				style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+				style.Background(bg), style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(tab.lbl).Children(func() {
+				ui.Text(tab.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+			}).OnClick(func() {
+				ia.connSubTab = tab.id
+				s.invalidate()
+			})
+		}
+	})
+
+	if sub == "mcp" {
+		s.consoleSettingsMCPSection()
+		return
+	}
+
+	s.consoleSettingHighlightCard("conn-feishu", "c-set-conns", func() {
 		ui.Text(s.tr("外部数据源与云盘连接器", "External Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Text(s.tr("遵循最小权限原则：默认以只读模式接入，可随时暂停、断开或调整读写授权。", "Least-privilege by default (read-only). Pause, resume, or disconnect anytime.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 
@@ -3776,7 +3810,7 @@ func (s *Shell) consoleSettingsConnectorsTab() {
 	})
 
 	// Unified External MCP Servers section directly inside Settings -> Connectors
-	if !mcpFocused {
+	if sub == "all" {
 		s.consoleSettingsMCPSection()
 	}
 }

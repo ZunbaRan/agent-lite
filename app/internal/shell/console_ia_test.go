@@ -114,7 +114,24 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 		t.Fatalf("expected '晚报' to match evening-review first, got %+v", briefHits)
 	}
 
-	// 3. Global Cmd+K Explore indexes Settings and jumps to exact tab with highlight
+	// 3. Global Cmd+K Explore renders a first-class "设置与能力" section for "晚报" & clears stale query on reopen
+	e.s.openExplore()
+	et := ui.NewTester(e.s.exploreView, exploreW, exploreH)
+	e.s.setExploreQuery("晚报")
+	settle(et)
+	expViewTxt := strings.Join(et.Texts(), " | ")
+	for _, want := range []string{"设置与能力 (1)", "晚间回顾（18:00 后）", "定位 →"} {
+		if !strings.Contains(expViewTxt, want) {
+			t.Fatalf("Cmd+K Explore view missing first-class settings section %q; got: %s", want, expViewTxt)
+		}
+	}
+	e.s.hideExplore()
+	e.s.openExplore()
+	if e.s.explore.query != "" {
+		t.Fatalf("expected reopening Cmd+K Explore to clear stale query, got %q", e.s.explore.query)
+	}
+
+	// 3b. Global Cmd+K Explore indexes Settings and jumps to exact tab with highlight
 	expHits := e.s.collectExploreResults("剪贴板", 0)
 	var foundClip *exploreActionItem
 	for i := range expHits {
@@ -132,7 +149,7 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 		t.Fatalf("expected Cmd+K setting jump to privacy tab, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
 	}
 
-	// 4. Positive clipboard switch: turning OFF sets ClipPaused = true
+	// 4. Positive clipboard switch: turning OFF sets ClipPaused = true (without card teleporting)
 	if e.s.settings.get().ClipPaused {
 		t.Fatalf("expected clipboard recording active by default")
 	}
@@ -144,7 +161,7 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 		t.Fatalf("expected toggling '记录剪贴板历史' OFF to set ClipPaused=true")
 	}
 
-	// 5. MCP section inside Settings -> Connectors exposes human-readable labels & updates exposure
+	// 5. MCP section inside Settings -> Connectors stays pinned on mcp sub-tab (zero teleporting)
 	e.s.NavigateToConsoleSetting("connectors", "mcp-list", cViewOverview)
 	settle(ct)
 	connTxt := strings.Join(ct.Texts(), " | ")
@@ -152,6 +169,13 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 		if !strings.Contains(connTxt, want) {
 			t.Fatalf("Connectors/MCP tab missing %q; got: %s", want, connTxt)
 		}
+	}
+	if err := ct.Click("+ 添加 MCP"); err != nil {
+		t.Fatalf("open Add MCP form: %v", err)
+	}
+	settle(ct)
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "暴露策略：") {
+		t.Fatalf("expected Add MCP form with exposure picker to stay visible (no teleport)")
 	}
 	if err := ct.Click("postgres-ro Direct · 直连"); err != nil {
 		t.Fatalf("switch postgres-ro exposure to Direct: %v", err)

@@ -200,18 +200,19 @@ func TestSurfaceIndividualSettingItemsLiveSyncAndBoardTearOutButton(t *testing.T
 	e.s.mcpStore = sysmgr.NewMCPStore(t.TempDir())
 	_ = e.s.mcpStore.Upsert(sysmgr.MCPServer{Name: "figma-dev", Command: "npx", Args: []string{"-y", "figma-mcp"}, Exposure: "direct"})
 
-	// 1. From Board Settings -> Privacy, tear out setting:auto-approve-local via Board's tear-out button!
+	// 1. From Board Settings -> Privacy, Board itself renders zero "拆出卡片" buttons,
+	// while TearOutSurface API/CLI cleanly opens the compact floating setting card!
 	e.s.NavigateToConsoleSetting("privacy", "auto-approve-local", cViewOverview)
 	settle(ct)
-	if err := ct.Click("拆出卡片 setting:auto-approve-local"); err != nil {
-		t.Fatalf("click Board tear-out button for auto-approve-local: %v (texts=%s)", err, strings.Join(ct.Texts(), " | "))
+	if strings.Contains(strings.Join(ct.Texts(), " | "), "拆出卡片") {
+		t.Fatalf("Board settings must not render 拆出卡片 buttons")
+	}
+	if _, err := e.s.TearOutSurface("setting:auto-approve-local"); err != nil {
+		t.Fatalf("TearOutSurface(setting:auto-approve-local): %v", err)
 	}
 	settle(ct)
 	if !e.s.IsSurfaceTornOut("setting:auto-approve-local") {
 		t.Fatalf("expected setting:auto-approve-local to be torn out")
-	}
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "已拆出 · 放回") {
-		t.Fatalf("expected Board card to show '已拆出 · 放回' pill after tear-out")
 	}
 
 	// Render the torn-out floating setting card and toggle it live.

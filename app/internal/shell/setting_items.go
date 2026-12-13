@@ -191,18 +191,12 @@ func (s *Shell) renderSettingCardChrome(settingID, key string, host SurfaceHost,
 		style.Width(style.Fill), style.Padding(14, 18, 16, 18), style.Radius(16), style.Gap(10),
 		style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderCol),
 	).Children(func() {
-		if hl || settingID != "" {
+		if hl {
 			ui.Row().Key(key + "-chrome").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-				if hl {
-					s.consolePill(s.tr("已定位", "Located"), accent.Primary, accent.OnPrimary)
-					ui.Text(s.tr("已为你定位到此设置项", "Navigated directly to this setting")).Style(
-						style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.OnContainer),
-					)
-				}
-				ui.Spacer()
-				if settingID != "" {
-					s.renderTearOutBtn("setting:"+settingID, key+"-tearout")
-				}
+				s.consolePill(s.tr("已定位", "Located"), accent.Primary, accent.OnPrimary)
+				ui.Text(s.tr("已为你定位到此设置项", "Navigated directly to this setting")).Style(
+					style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.OnContainer),
+				)
 			})
 		}
 		body()

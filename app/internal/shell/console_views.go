@@ -18,6 +18,7 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/apps"
+	"agentlite/internal/card"
 	"agentlite/internal/memory"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
@@ -173,9 +174,10 @@ type viewsExtState struct {
 	skillQuery string
 
 	// Hub: Resources (Artifacts) state
-	resFilter     string // "all" | "doc" | "table" | "code" | "card"
-	resPreviewKey string
-	resPromoted   map[string]string // artifact key -> target folder ID
+	resFilter        string // "all" | "apps" | "card" | "doc" | "table"
+	resCardsExpanded bool   // interactive cards section collapsed by default
+	resPreviewKey    string
+	resPromoted      map[string]string // artifact key -> target folder ID
 
 	// Settings 4-tab state
 	settingsTab     string // "domains" | "team" | "rules" | "connectors"
@@ -325,10 +327,6 @@ func (s *Shell) scopeLabel(scope string) string {
 func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), body func()) {
 	ve := viewsExt(s)
 	floating := s.currentSurfaceHost() == HostFloatingCard
-	surfID := ""
-	if !floating {
-		surfID = s.consolePageSurfaceID(key)
-	}
 	pad := style.Padding(24, 28, 36, 28)
 	gap := style.Gap(18)
 	if floating {
@@ -355,14 +353,9 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 							ui.Text(subtitle).Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.SingleLine(true))
 						}
 					})
-					if rightActions != nil || surfID != "" {
+					if rightActions != nil {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							if rightActions != nil {
-								rightActions()
-							}
-							if surfID != "" {
-								s.renderTearOutBtn(surfID, key+"-tearout")
-							}
+							rightActions()
 						})
 					}
 				})
@@ -3077,12 +3070,11 @@ func (s *Shell) consoleResourcesView() {
 				}
 			}
 
-			// Built-in Apps section: every built-in app opens docked inside Board
-			// OR tears out as a floating desktop card (custom user apps stay standalone).
+			// Built-in Apps section: opens docked inside Board (no tear-out buttons inside Board).
 			if showApps && len(builtinApps) > 0 {
 				s.consoleCard("c-res-builtin-apps", func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Text(s.tr("内置应用（看板 ↔ 浮卡互通）", "Built-in Apps (Board ↔ Floating Card)")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
+						ui.Text(s.tr("内置应用", "Built-in Apps")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
 						s.consolePill(fmt.Sprintf("%d", len(builtinApps)), accent.Container, accent.OnContainer)
 					})
 					ui.Row().Style(style.Gap(10), style.Wrap(true)).Children(func() {
@@ -3098,10 +3090,9 @@ func (s *Shell) consoleResourcesView() {
 								})
 								ui.Text(sp.Subtitle).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.38))
 								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-									s.consoleQuietBtn("cres-app-dock-"+sp.TargetParam, s.tr("在看板打开", "Open in Board"), func() {
+									s.consoleQuietBtn("cres-app-dock-"+sp.TargetParam, s.tr("打开", "Open"), func() {
 										_ = s.DockSurfaceToBoard(sp.ID)
 									})
-									s.renderTearOutBtn(sp.ID, "cres-app-tear-"+sp.TargetParam)
 								})
 							})
 						}
@@ -3109,157 +3100,211 @@ func (s *Shell) consoleResourcesView() {
 				})
 			}
 
-			// Inline Artifact Preview Panel rendered ABOVE the artifact list (matching File Space)
-			// so clicking "预览" is immediately visible without scrolling to the bottom.
-			if ve.resPreviewKey != "" {
-				s.consoleCard("c-art-preview", func() {
-					prevTitle := s.tr("产物预览", "Artifact Preview")
-					prevBody := ""
-					if strings.HasPrefix(ve.resPreviewKey, "card:") {
-						cid := strings.TrimPrefix(ve.resPreviewKey, "card:")
-						for _, c := range cards {
-							if c.ID == cid {
-								prevTitle = c.Title
-								var sb strings.Builder
-								fmt.Fprintf(&sb, "Tone: %s | Blocks: %s\n", c.Tone, strings.Join(c.BlockTypes, ", "))
-								for _, b := range c.Card.Blocks {
-									fmt.Fprintf(&sb, "\n[%s]\n", b.Type)
-									if b.Text != "" {
-										fmt.Fprintf(&sb, "%s\n", b.Text)
-									}
-									for _, pair := range b.Pairs {
-										fmt.Fprintf(&sb, "- %s: %s\n", pair[0], pair[1])
-									}
-								}
-								prevBody = strings.TrimSpace(sb.String())
-								break
-							}
+			// Interactive Artifact Cards section — collapsed by default when browsing "全部",
+			// auto-expanded when user explicitly selects the "卡片" filter tab.
+			if showCards {
+				cardsOpen := ve.resCardsExpanded || ve.resFilter == "card"
+				s.consoleCard("c-art-cards", func() {
+					chev := iconNext
+					if cardsOpen {
+						chev = lucide.ChevronDown()
+					}
+					ui.Row().Key("c-art-cards-toggle").Style(
+						style.Align(style.Center), style.Gap(8), style.Padding(2, 0),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("交互产物卡片（%d）", "Interactive Cards (%d)"), len(cards))).Children(func() {
+						ui.Icon(chev).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+						ui.Text(fmt.Sprintf(s.tr("交互产物卡片（%d）", "Interactive Cards (%d)"), len(cards))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
+						toggleLbl := s.tr("展开", "Expand")
+						if cardsOpen {
+							toggleLbl = s.tr("收起", "Collapse")
 						}
-					} else if strings.HasPrefix(ve.resPreviewKey, "file:") {
-						fid := strings.TrimPrefix(ve.resPreviewKey, "file:")
-						for _, f := range files {
-							if f.ID == fid {
-								prevTitle = f.Name
-								raw, _ := os.ReadFile(f.Path)
-								prevBody = truncateRunes(string(raw), 2000, "\n…")
-								break
-							}
+						ui.Text(toggleLbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+					}).OnClick(func() {
+						if ve.resFilter == "card" {
+							ve.resFilter = "all"
+							ve.resCardsExpanded = false
+						} else {
+							ve.resCardsExpanded = !ve.resCardsExpanded
+						}
+						s.invalidate()
+					})
+
+					if cardsOpen {
+						if len(cards) == 0 {
+							ui.Text(s.tr("暂无交互产物卡片，对话中生成的卡片会自动汇总到这里。", "No interactive cards yet.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+						}
+						for _, c := range cards {
+							c := c
+							akey := "card:" + c.ID
+							promFolder, isProm := ve.resPromoted[akey]
+							ui.Row().Key("cac-"+c.ID).Style(
+								style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Background(theme.Paper2), style.Align(style.Center),
+							).Children(func() {
+								s.consolePill(s.tr("卡片", "Card"), accent.Container, accent.OnContainer)
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text(c.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+									ui.Text(c.UpdatedAt.Format("01-02 15:04")+" · "+strings.Join(c.BlockTypes, ", ")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+								})
+								s.consoleQuietBtn("cac-loc-"+c.ID, s.tr("定位", "Locate"), func() {
+									s.locateArtifactCard(c)
+								})
+								s.consoleQuietBtn("cac-prev-"+c.ID, s.tr("预览", "Preview"), func() {
+									s.previewArtifactCard(c)
+								})
+								if isProm {
+									s.consoleQuietBtn("cac-go-"+c.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
+										s.console.fileSpaceScope = "team"
+										s.console.fileSpaceFolder = promFolder
+										s.consoleSwitchView(cViewFiles)
+									})
+								} else {
+									s.consolePrimaryBtn("cac-prom-"+c.ID, s.tr("沉淀至文件", "Save to Files"), func() {
+										var sb strings.Builder
+										fmt.Fprintf(&sb, "# %s\n\n- Exported from Artifact Card `%s`\n- Blocks: %s\n", c.Title, c.ID, strings.Join(c.BlockTypes, ", "))
+										for _, blk := range c.Card.Blocks {
+											if blk.Text != "" {
+												fmt.Fprintf(&sb, "\n## %s\n%s\n", blk.Type, blk.Text)
+											}
+											for _, pair := range blk.Pairs {
+												fmt.Fprintf(&sb, "- %s: %s\n", pair[0], pair[1])
+											}
+										}
+										fn := memory.SanitizeSlug(c.Title)
+										if fn == "" {
+											fn = c.ID
+										}
+										promoteToFileSpace(akey, fn+".md", sb.String(), "base-common")
+									})
+								}
+							})
 						}
 					}
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("产物预览 · ", "Preview · ")+prevTitle).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Spacer()
-						s.consoleQuietBtn("art-prev-x", s.tr("关闭预览", "Close"), func() {
-							ve.resPreviewKey = ""
-							s.invalidate()
-						})
-					})
-					ui.Box().Style(style.Padding(12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
-						ui.Text(prevBody).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
-					})
 				})
 			}
 
-			s.consoleCard("c-art-cards", func() {
-				ui.Text(fmt.Sprintf(s.tr("交互产物卡片（%d）· 交付文件（%d）", "Cards (%d) · Deliverable Files (%d)"), len(cards), len(files))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-				empty := (!showCards || len(cards) == 0) && len(filtFiles) == 0
-				if empty {
-					ui.Text(s.tr("当前分类暂无沉淀产物，对话中生成的交付文档与卡片会自动汇总到这里。", "No artifacts in this category.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-				}
-
-				if showCards {
-					for _, c := range cards {
-						c := c
-						akey := "card:" + c.ID
+			// Formal Deliverable Files section (Docs & Tables)
+			if ve.resFilter != "card" && ve.resFilter != "apps" {
+				s.consoleCard("c-art-files", func() {
+					ui.Text(fmt.Sprintf(s.tr("交付文件（%d）", "Deliverable Files (%d)"), len(filtFiles))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					if len(filtFiles) == 0 {
+						ui.Text(s.tr("当前分类暂无交付文件，对话中生成的文档与表格会自动汇总到这里。", "No deliverable files in this category.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+					}
+					for _, f := range filtFiles {
+						f := f
+						akey := "file:" + f.ID
+						kind := classifyFileArtifact(f)
+						kindLbl := s.tr("文档", "Doc")
+						targetFolder := "base-common"
+						if kind == "table" {
+							kindLbl = s.tr("表格", "Table")
+						}
 						promFolder, isProm := ve.resPromoted[akey]
-						ui.Row().Key("cac-"+c.ID).Style(
+						ui.Row().Key("caf-"+f.ID).Style(
 							style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Background(theme.Paper2), style.Align(style.Center),
 						).Children(func() {
-							s.consolePill(s.tr("卡片", "Card"), accent.Container, accent.OnContainer)
+							s.consolePill(kindLbl, theme.Elevated, theme.Ink2)
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								ui.Text(c.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-								ui.Text(c.UpdatedAt.Format("01-02 15:04")+" · "+strings.Join(c.BlockTypes, ", ")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+								ui.Text(f.Name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+								ui.Text(f.Source+" · "+f.ModTime.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 							})
-							s.consoleQuietBtn("cac-prev-"+c.ID, s.tr("预览", "Preview"), func() {
-								if ve.resPreviewKey == akey {
-									ve.resPreviewKey = ""
-								} else {
-									ve.resPreviewKey = akey
-								}
-								s.invalidate()
+							s.consoleQuietBtn("caf-loc-"+f.ID, s.tr("定位", "Locate"), func() {
+								s.locateArtifactFile(f)
+							})
+							s.consoleQuietBtn("caf-prev-"+f.ID, s.tr("预览", "Preview"), func() {
+								s.previewArtifactFile(f)
 							})
 							if isProm {
-								s.consoleQuietBtn("cac-go-"+c.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
+								s.consoleQuietBtn("caf-go-"+f.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
 									s.console.fileSpaceScope = "team"
 									s.console.fileSpaceFolder = promFolder
 									s.consoleSwitchView(cViewFiles)
 								})
 							} else {
-								s.consolePrimaryBtn("cac-prom-"+c.ID, s.tr("沉淀至文件", "Save to Files"), func() {
-									var sb strings.Builder
-									fmt.Fprintf(&sb, "# %s\n\n- Exported from Artifact Card `%s`\n- Blocks: %s\n", c.Title, c.ID, strings.Join(c.BlockTypes, ", "))
-									for _, blk := range c.Card.Blocks {
-										if blk.Text != "" {
-											fmt.Fprintf(&sb, "\n## %s\n%s\n", blk.Type, blk.Text)
-										}
-										for _, pair := range blk.Pairs {
-											fmt.Fprintf(&sb, "- %s: %s\n", pair[0], pair[1])
-										}
-									}
-									fn := memory.SanitizeSlug(c.Title)
-									if fn == "" {
-										fn = c.ID
-									}
-									promoteToFileSpace(akey, fn+".md", sb.String(), "base-common")
+								s.consolePrimaryBtn("caf-prom-"+f.ID, s.tr("沉淀至文件", "Save to Files"), func() {
+									raw, _ := os.ReadFile(f.Path)
+									promoteToFileSpace(akey, f.Name, string(raw), targetFolder)
 								})
 							}
 						})
 					}
-				}
-
-				for _, f := range filtFiles {
-					f := f
-					akey := "file:" + f.ID
-					kind := classifyFileArtifact(f)
-					kindLbl := s.tr("文档", "Doc")
-					targetFolder := "base-common"
-					if kind == "table" {
-						kindLbl = s.tr("表格", "Table")
-					}
-					promFolder, isProm := ve.resPromoted[akey]
-					ui.Row().Key("caf-"+f.ID).Style(
-						style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Background(theme.Paper2), style.Align(style.Center),
-					).Children(func() {
-						s.consolePill(kindLbl, theme.Elevated, theme.Ink2)
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(f.Name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
-							ui.Text(f.Source+" · "+f.ModTime.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-						})
-						s.consoleQuietBtn("caf-prev-"+f.ID, s.tr("预览", "Preview"), func() {
-							if ve.resPreviewKey == akey {
-								ve.resPreviewKey = ""
-							} else {
-								ve.resPreviewKey = akey
-							}
-							s.invalidate()
-						})
-						if isProm {
-							s.consoleQuietBtn("caf-go-"+f.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
-								s.console.fileSpaceScope = "team"
-								s.console.fileSpaceFolder = promFolder
-								s.consoleSwitchView(cViewFiles)
-							})
-						} else {
-							s.consolePrimaryBtn("caf-prom-"+f.ID, s.tr("沉淀至文件", "Save to Files"), func() {
-								raw, _ := os.ReadFile(f.Path)
-								promoteToFileSpace(akey, f.Name, string(raw), targetFolder)
-							})
-						}
-					})
-				}
-			})
+				})
+			}
 		},
 	)
+}
+
+func (s *Shell) previewArtifactCard(c apps.CardArtifact) {
+	cp := c.Card
+	if strings.TrimSpace(cp.Title) == "" {
+		cp.Title = c.Title
+	}
+	cp.PoppedOut = false
+	cp.State = nil
+	s.pinCard(&cp)
+}
+
+func (s *Shell) previewArtifactFile(f apps.FileArtifact) {
+	raw, err := os.ReadFile(f.Path)
+	body := string(raw)
+	if err != nil {
+		body = err.Error()
+	}
+	if len(body) > 12000 {
+		body = truncateRunes(body, 12000, "\n\n...(truncated)")
+	}
+	s.pinCard(&card.Card{
+		Title:  f.Name,
+		Tone:   theme.SeedMoss,
+		Blocks: []card.Block{{Type: "markdown", Text: body}},
+		Actions: []card.Action{
+			{ID: "copy", Label: s.tr("复制", "Copy"), Kind: "copy", Value: body},
+		},
+	})
+}
+
+func (s *Shell) locateArtifactCard(c apps.CardArtifact) {
+	if sid := strings.TrimSpace(c.SessionID); sid != "" && s.sessionByID(sid) != nil {
+		rec := s.sessionByID(sid)
+		s.switchSession(sid)
+		s.consoleSwitchView(cViewChat)
+		if rec != nil && rec.Kind == "workbench" {
+			s.wbInvalidateGitCache()
+			s.refreshWorkbenchDiff()
+		}
+		if rec != nil && strings.TrimSpace(rec.Title) != "" {
+			s.consoleToast(fmt.Sprintf(s.tr("已定位至「%s」", "Located in %q"), rec.Title))
+		} else {
+			s.consoleToast(s.tr("已定位至产出该卡片的会话", "Located source conversation"))
+		}
+		return
+	}
+	if pid := strings.TrimSpace(c.ProjectID); pid != "" {
+		s.console.activeProjectID = pid
+		s.consoleSwitchView(cViewProjectDetail)
+		s.consoleToast(fmt.Sprintf(s.tr("已定位至项目 #%s", "Located in project #%s"), pid))
+		return
+	}
+	s.switchSession(mainSessionID)
+	s.consoleSwitchView(cViewChat)
+	s.consoleToast(s.tr("原会话已不存在，已跳转至主聊天", "Source session unavailable; opened Main Chat"))
+}
+
+func (s *Shell) locateArtifactFile(f apps.FileArtifact) {
+	if pid := strings.TrimSpace(f.ProjectID); pid != "" {
+		s.console.activeProjectID = pid
+		s.console.projectDetailTab = "files"
+		s.consoleSwitchView(cViewProjectDetail)
+		s.consoleToast(fmt.Sprintf(s.tr("已定位至项目 #%s 文件", "Located in project #%s files"), pid))
+		return
+	}
+	if strings.TrimSpace(f.Path) != "" && runtime.GOOS == "darwin" && s.panel != nil {
+		_ = exec.Command("open", "-R", f.Path).Start()
+		s.consoleToast(s.tr("已在 Finder 中定位该文件", "Revealed in Finder"))
+		return
+	}
+	s.consoleSwitchView(cViewFiles)
+	s.consoleToast(s.tr("已跳转至文件视图", "Opened Files"))
 }
 
 // ==================== VIEW 7: SETTINGS (FULL 4-TAB LAYOUT) ====================

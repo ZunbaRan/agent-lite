@@ -241,11 +241,11 @@ func TestBuiltinAppsBidirectionalBoardAndCustomAppExcluded(t *testing.T) {
 		if e.s.console.view != cViewBuiltinApp || e.s.console.activeBuiltinAppID != fragID {
 			t.Fatalf("expected Board docked on cViewBuiltinApp/%s, got %s/%s", fragID, e.s.console.view, e.s.console.activeBuiltinAppID)
 		}
-		// Render inside Board and verify "拆出卡片" button is present!
+		// Render inside Board and verify no noisy "拆出卡片" button clutters Board chrome.
 		ct := ui.NewTester(e.s.ConsoleView, 1180, 760)
 		settle(ct)
-		if !ct.HasText("拆出卡片") && !ct.HasText("Tear out") {
-			t.Fatalf("expected docked built-in app %s inside Board to show 拆出卡片 button", fragID)
+		if ct.HasText("拆出卡片") || ct.HasText("Tear out") {
+			t.Fatalf("docked built-in app %s inside Board must not show 拆出卡片 button", fragID)
 		}
 		// Tear back out onto desktop -> opens floating card again!
 		torn, err := e.s.TearOutSurface("app:" + fragID)

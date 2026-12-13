@@ -613,85 +613,92 @@ func (s *Shell) ConsoleView() {
 				style.Width(style.Fill), style.Height(style.Fill),
 				style.Position(style.Relative), style.Background(theme.Surface),
 			).Children(func() {
-				ui.Row().Key("console-root").Style(
+				ui.Column().Key("console-root").Style(
 					style.Width(style.Fill), style.Height(style.Fill),
-					style.Background(theme.Surface),
+					style.Background(theme.Surface), style.Position(style.Relative),
 				).Children(func() {
-					// Left collapsible Subrail (shown in Chat / Workbench view)
-					subrailVisible := s.console.view == cViewChat && s.console.subrailOpen
-					if subrailVisible {
-						s.consoleSubrail(searchSig)
+					// Full-width Topbar above Sidebar + Content so the centered nav bubble
+					// stays mathematically dead-center regardless of sidebar toggle state.
+					s.consoleTopBar()
+					if s.console.xrayMode {
+						s.consoleXrayBanner()
 					}
 
-					// Main stage: Topbar + optional X-Ray banner + Content Pane (SurfaceLowest)
-					ui.Column().Key("console-stage").Style(
-						style.Grow(1), style.MinWidth(0), style.Height(style.Fill),
-						style.Background(theme.Surface), style.Position(style.Relative),
+					ui.Row().Key("console-main-row").Style(
+						style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
+						style.Background(theme.Surface),
 					).Children(func() {
-						// Transparent outside-click dismissal scrim for Hub / Add popovers
-						// (ZIndex 28 sits above console-body and below c-topbar-wrap ZIndex 30).
-						if s.console.hubMenuOpen || s.console.addMenuOpen {
-							ui.Box().Key("c-stage-pop-scrim").Style(
-								style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-								style.Background(style.Transparent), style.ZIndex(28),
-							).OnClick(func() {
-								s.closeConsolePopovers()
-								s.invalidate()
-							})
-						}
-						s.consoleTopBar()
-						if s.console.xrayMode {
-							s.consoleXrayBanner()
+						// Left collapsible Subrail (shown in Chat / Workbench view)
+						subrailVisible := s.console.view == cViewChat && s.console.subrailOpen
+						if subrailVisible {
+							s.consoleSubrail(searchSig)
 						}
 
-						// Active View Body — MD3 SurfaceLowest rounded content pane
-						paneMargin := style.Margin(0, 10, 10, 10)
-						if subrailVisible {
-							paneMargin = style.Margin(0, 10, 10, 0)
-						}
-						ui.Box().Key("console-body").Style(
-							style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
-							style.Background(theme.SurfaceLowest), style.Radius(24),
-							style.Overflow(style.Clip), paneMargin,
+						// Main content stage: Content Pane (SurfaceLowest)
+						ui.Column().Key("console-stage").Style(
+							style.Grow(1), style.MinWidth(0), style.Height(style.Fill),
+							style.Background(theme.Surface), style.Position(style.Relative),
 						).Children(func() {
-							switch s.console.view {
-							case cViewOverview:
-								s.consoleOverviewView()
-							case cViewAttention:
-								s.consoleAttentionView()
-							case cViewProjects:
-								s.consoleProjectsView()
-							case cViewProjectDetail:
-								s.consoleProjectDetailView()
-							case cViewFiles:
-								s.consoleFilesView()
-							case cViewInbox:
-								s.consoleInboxView()
-							case cViewIdeas:
-								s.consoleIdeasView()
-							case cViewTasks:
-								s.consoleTasksView()
-							case cViewCalendar:
-								s.consoleCalendarView()
-							case cViewSkills:
-								s.consoleSkillsView()
-							case cViewResources:
-								s.consoleResourcesView()
-							case cViewAutomations:
-								s.consoleAutomationsView()
-							case cViewHooks:
-								s.consoleHooksView()
-							case cViewSettings:
-								s.consoleSettingsView()
-							case cViewBuiltinApp:
-								s.consoleBuiltinAppView()
-							default:
-								if s.isWorkbenchSessionActive() {
-									s.consoleWorkbenchView(inSig, wbFocusSig)
-								} else {
-									s.consoleChatView(inSig, imFocusSig)
-								}
+							// Outside-click dismissal scrim over the main content stage
+							if s.console.hubMenuOpen || s.console.addMenuOpen {
+								ui.Box().Key("c-stage-pop-scrim").Style(
+									style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+									style.Background(style.Transparent), style.ZIndex(28),
+								).OnClick(func() {
+									s.closeConsolePopovers()
+									s.invalidate()
+								})
 							}
+
+							// Active View Body — MD3 SurfaceLowest rounded content pane
+							paneMargin := style.Margin(0, 10, 10, 10)
+							if subrailVisible {
+								paneMargin = style.Margin(0, 10, 10, 0)
+							}
+							ui.Box().Key("console-body").Style(
+								style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
+								style.Background(theme.SurfaceLowest), style.Radius(24),
+								style.Overflow(style.Clip), paneMargin,
+							).Children(func() {
+								switch s.console.view {
+								case cViewOverview:
+									s.consoleOverviewView()
+								case cViewAttention:
+									s.consoleAttentionView()
+								case cViewProjects:
+									s.consoleProjectsView()
+								case cViewProjectDetail:
+									s.consoleProjectDetailView()
+								case cViewFiles:
+									s.consoleFilesView()
+								case cViewInbox:
+									s.consoleInboxView()
+								case cViewIdeas:
+									s.consoleIdeasView()
+								case cViewTasks:
+									s.consoleTasksView()
+								case cViewCalendar:
+									s.consoleCalendarView()
+								case cViewSkills:
+									s.consoleSkillsView()
+								case cViewResources:
+									s.consoleResourcesView()
+								case cViewAutomations:
+									s.consoleAutomationsView()
+								case cViewHooks:
+									s.consoleHooksView()
+								case cViewSettings:
+									s.consoleSettingsView()
+								case cViewBuiltinApp:
+									s.consoleBuiltinAppView()
+								default:
+									if s.isWorkbenchSessionActive() {
+										s.consoleWorkbenchView(inSig, wbFocusSig)
+									} else {
+										s.consoleChatView(inSig, imFocusSig)
+									}
+								}
+							})
 						})
 					})
 				})
@@ -912,15 +919,17 @@ func (s *Shell) consoleTopBar() {
 				})
 			})
 
-			// True mathematical center overlay for primary navigation (never drifts left/right!)
+			// True mathematical center overlay for primary navigation wrapped in a
+			// crisp pill bubble — stays fixed dead-center regardless of sidebar state.
 			ui.Row().Key("c-center-overlay").Style(
 				style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Right(0),
 				style.Align(style.Center), style.Justify(style.Center), style.ZIndex(40),
 			).PassThrough(true).Children(func() {
 				ui.Box().Key("c-center-nav-wrap").Style(style.Position(style.Relative), style.NoShrink(true)).Children(func() {
 					ui.Row().Key("c-center-nav").Style(
-						style.Padding(4), style.Gap(2), style.Radius(999),
-						style.Background(style.Transparent),
+						style.Padding(3, 4), style.Gap(2), style.Radius(999),
+						style.Background(theme.SurfaceContainer),
+						style.BorderWidth(1), style.BorderColor(theme.Line),
 						style.Align(style.Center), style.NoShrink(true),
 					).Children(func() {
 						navPill := func(id, label string, active bool, dot bool, onClick func()) {
@@ -1259,7 +1268,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 		ui.Column().Key("c-subrail").Style(
 			style.Width(consoleSubrailW), style.Height(style.Fill),
 			style.Background(theme.Surface),
-			style.Padding(12, 10, 12, 10), style.Gap(6), style.NoShrink(true),
+			style.Padding(2, 10, 12, 10), style.Gap(6), style.NoShrink(true),
 			style.Position(style.Relative),
 		).Children(func() {
 			// Top row: Search bar (SurfaceContainer pill, zero border)

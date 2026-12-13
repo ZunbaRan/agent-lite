@@ -504,14 +504,18 @@ func (f *fragment) prepareFrame(r rect) (cardGlide, bool) {
 	}, true
 }
 
-// runGlides moves all transitioning cards together in ONE synchronized 60fps
-// loop using native zero-redraw setFrameOrigin: on macOS, eliminating
-// multi-goroutine main-thread contention and per-frame full repaints.
+// runGlides moves all transitioning cards together in ONE synchronized 120Hz
+// loop using native zero-redraw setFrameOrigin: on macOS, skipping no-op
+// duplicate integer-pixel moves so the tail frames land with zero stutter.
 func (s *Shell) runGlides(glides []cardGlide) {
 	primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
+	lastPos := make([][2]int, len(glides))
+	for i, g := range glides {
+		lastPos[i] = [2]int{g.startX, g.startY}
+	}
 	go func() {
-		const dur = 240 * time.Millisecond
-		tick := time.NewTicker(16 * time.Millisecond)
+		const dur = 220 * time.Millisecond
+		tick := time.NewTicker(8 * time.Millisecond)
 		defer tick.Stop()
 		t0 := time.Now()
 		for range tick.C {
@@ -520,15 +524,15 @@ func (s *Shell) runGlides(glides []cardGlide) {
 			if done {
 				u = 1
 			}
-			// Smooth quartic ease-out: snappy launch, velvet landing.
+			// Smooth cubic ease-out: crisp launch without a dead-slow sub-pixel tail crawl.
 			inv := 1 - u
-			e := 1 - inv*inv*inv*inv
+			e := 1 - inv*inv*inv
 			active := 0
 			mygo.RunOnMain(func() {
 				if s.quitting {
 					return
 				}
-				for _, g := range glides {
+				for i, g := range glides {
 					f := g.f
 					if f.win == nil || f.animGen != g.gen || f.resizing {
 						continue
@@ -539,16 +543,22 @@ func (s *Shell) runGlides(glides []cardGlide) {
 					if done {
 						cx, cy = g.endX, g.endY
 					}
-					f.moving = true
-					if !macos.MoveWindow(f.win.NativeHandle(), cx, cy, g.h, primaryH) {
-						f.win.SetPosition(cx, cy)
+					moved := cx != lastPos[i][0] || cy != lastPos[i][1]
+					if moved {
+						lastPos[i] = [2]int{cx, cy}
+						f.moving = true
+						if !macos.MoveWindow(f.win.NativeHandle(), cx, cy, g.h, primaryH) {
+							f.win.SetPosition(cx, cy)
+						}
+						f.moving = false
 					}
 					if done {
+						f.moving = true
 						wb := f.win.Bounds()
 						actual := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 						f.placed = &actual
+						f.moving = false
 					}
-					f.moving = false
 				}
 			})
 			if done || active == 0 {

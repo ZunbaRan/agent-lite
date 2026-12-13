@@ -16,6 +16,7 @@ import (
 // The prototype's curves.
 var (
 	curveSpring = ui.CubicBezier(0.2, 1.5, 0.35, 1)   // --spring: a visible overshoot
+	curveVelvet = ui.CubicBezier(0.22, 1, 0.36, 1)    // --velvet: critically-damped 120Hz settle, zero tail hitch
 	curveGlide  = ui.CubicBezier(0.22, 1.25, 0.36, 1) // --glide: windows sliding
 	curveSnap   = ui.CubicBezier(0.3, 1.25, 0.4, 1)   // --snap
 	curveOut    = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: a soft landing
@@ -103,16 +104,40 @@ func (s *Shell) enter(e ui.Element, id string, from, to style.Transform, a ui.An
 	)
 }
 
-// hinge swings a card open from its top corner in 3D, as the prototype's
-// hinge keyframes (perspective 1400, rotateY -80° → 0, translateX 30 → 0).
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// hinge swings a card open from its top-right corner with a crisp, critically-damped
+// 120Hz settle (synchronized 380ms channels, clean identity snap to avoid tail-frame
+// 3D rasterization jank).
 func hinge(e ui.Element, _ uint64) {
-	ry := ui.Keyframes([]ui.Keyframe{{Value: -80}, {At: 800 * time.Millisecond, Value: 0, Ease: curveSpring}})
-	op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 280 * time.Millisecond, Value: 1}})
-	tx := ui.Keyframes([]ui.Keyframe{{Value: 30}, {At: 800 * time.Millisecond, Value: 0, Ease: curveSpring}})
+	ry := ui.Keyframes([]ui.Keyframe{
+		{Value: -36},
+		{At: 240 * time.Millisecond, Value: 1.2, Ease: curveVelvet},
+		{At: 380 * time.Millisecond, Value: 0, Ease: ui.EaseOut},
+	})
+	tx := ui.Keyframes([]ui.Keyframe{
+		{Value: 20},
+		{At: 380 * time.Millisecond, Value: 0, Ease: curveVelvet},
+	})
+	sc := ui.Keyframes([]ui.Keyframe{
+		{Value: 0.94},
+		{At: 240 * time.Millisecond, Value: 1.005, Ease: curveVelvet},
+		{At: 380 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
+	})
+	op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 150 * time.Millisecond, Value: 1, Ease: curveVelvet}})
 	e.Style(
 		style.Origin(1, 0),
 		ui.LivePose(func() style.Transform {
-			return style.Transform{Perspective: 1400, RotateY: ry.Get(), X: tx.Get()}
+			vRy, vTx, vSc := ry.Get(), tx.Get(), sc.Get()
+			if abs32(vRy) < 0.04 && abs32(vTx) < 0.05 && abs32(vSc-1) < 0.0005 {
+				return style.Transform{}
+			}
+			return style.Transform{Perspective: 1400, RotateY: vRy, X: vTx, Scale: vSc}
 		}),
 		ui.LiveOpacity(op),
 	)
@@ -125,50 +150,82 @@ func hinge(e ui.Element, _ uint64) {
 //   - "fade":  calm Apple-style fade + gentle float (轻盈渐入)
 //   - "pop":   tactile spring pop-up (弹性跃出)
 //   - "glide": smooth horizontal slide from chat panel edge (侧滑展开)
+//
+// All modes synchronize channel durations and snap cleanly to identity Transform{}
+// once within sub-pixel epsilon so the final frames never stutter on 120Hz displays.
 func applyCardEntrance(e ui.Element, motion string, run uint64) {
 	switch motion {
 	case MotionFold:
-		rx := ui.Keyframes([]ui.Keyframe{{Value: -68}, {At: 640 * time.Millisecond, Value: 0, Ease: curveSpring}})
-		ty := ui.Keyframes([]ui.Keyframe{{Value: -18}, {At: 520 * time.Millisecond, Value: 0, Ease: curveOut}})
-		sc := ui.Keyframes([]ui.Keyframe{{Value: 0.92}, {At: 560 * time.Millisecond, Value: 1, Ease: curveSpring}})
-		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 220 * time.Millisecond, Value: 1, Ease: curveOut}})
+		rx := ui.Keyframes([]ui.Keyframe{
+			{Value: -34},
+			{At: 230 * time.Millisecond, Value: 1.2, Ease: curveVelvet},
+			{At: 360 * time.Millisecond, Value: 0, Ease: ui.EaseOut},
+		})
+		ty := ui.Keyframes([]ui.Keyframe{{Value: -12}, {At: 360 * time.Millisecond, Value: 0, Ease: curveVelvet}})
+		sc := ui.Keyframes([]ui.Keyframe{{Value: 0.94}, {At: 360 * time.Millisecond, Value: 1, Ease: curveVelvet}})
+		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 150 * time.Millisecond, Value: 1, Ease: curveVelvet}})
 		e.Style(
 			style.Origin(0.5, 0),
 			ui.LivePose(func() style.Transform {
-				return style.Transform{Perspective: 1100, RotateX: rx.Get(), Y: ty.Get(), Scale: sc.Get()}
+				vRx, vTy, vSc := rx.Get(), ty.Get(), sc.Get()
+				if abs32(vRx) < 0.04 && abs32(vTy) < 0.05 && abs32(vSc-1) < 0.0005 {
+					return style.Transform{}
+				}
+				return style.Transform{Perspective: 1100, RotateX: vRx, Y: vTy, Scale: vSc}
 			}),
 			ui.LiveOpacity(op),
 		)
 	case MotionFade:
-		ty := ui.Keyframes([]ui.Keyframe{{Value: 16}, {At: 340 * time.Millisecond, Value: 0, Ease: curveOut}})
-		sc := ui.Keyframes([]ui.Keyframe{{Value: 0.96}, {At: 340 * time.Millisecond, Value: 1, Ease: curveOut}})
-		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 280 * time.Millisecond, Value: 1, Ease: curveOut}})
+		ty := ui.Keyframes([]ui.Keyframe{{Value: 12}, {At: 280 * time.Millisecond, Value: 0, Ease: curveVelvet}})
+		sc := ui.Keyframes([]ui.Keyframe{{Value: 0.97}, {At: 280 * time.Millisecond, Value: 1, Ease: curveVelvet}})
+		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 210 * time.Millisecond, Value: 1, Ease: curveVelvet}})
 		e.Style(
 			style.Origin(0.5, 0.5),
 			ui.LivePose(func() style.Transform {
-				return style.Transform{Y: ty.Get(), Scale: sc.Get()}
+				vTy, vSc := ty.Get(), sc.Get()
+				if abs32(vTy) < 0.05 && abs32(vSc-1) < 0.0005 {
+					return style.Transform{}
+				}
+				return style.Transform{Y: vTy, Scale: vSc}
 			}),
 			ui.LiveOpacity(op),
 		)
 	case MotionPop:
-		sc := ui.Keyframes([]ui.Keyframe{{Value: 0.74}, {At: 540 * time.Millisecond, Value: 1, Ease: curveSpring}})
-		ty := ui.Keyframes([]ui.Keyframe{{Value: 28}, {At: 540 * time.Millisecond, Value: 0, Ease: curveSpring}})
-		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 190 * time.Millisecond, Value: 1, Ease: curveOut}})
+		sc := ui.Keyframes([]ui.Keyframe{
+			{Value: 0.86},
+			{At: 210 * time.Millisecond, Value: 1.016, Ease: curveVelvet},
+			{At: 300 * time.Millisecond, Value: 0.997, Ease: ui.EaseInOut},
+			{At: 360 * time.Millisecond, Value: 1, Ease: ui.EaseOut},
+		})
+		ty := ui.Keyframes([]ui.Keyframe{
+			{Value: 18},
+			{At: 210 * time.Millisecond, Value: -1.5, Ease: curveVelvet},
+			{At: 360 * time.Millisecond, Value: 0, Ease: ui.EaseOut},
+		})
+		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 140 * time.Millisecond, Value: 1, Ease: curveVelvet}})
 		e.Style(
 			style.Origin(0.5, 0.85),
 			ui.LivePose(func() style.Transform {
-				return style.Transform{Y: ty.Get(), Scale: sc.Get()}
+				vTy, vSc := ty.Get(), sc.Get()
+				if abs32(vTy) < 0.05 && abs32(vSc-1) < 0.0005 {
+					return style.Transform{}
+				}
+				return style.Transform{Y: vTy, Scale: vSc}
 			}),
 			ui.LiveOpacity(op),
 		)
 	case MotionGlide:
-		tx := ui.Keyframes([]ui.Keyframe{{Value: 58}, {At: 420 * time.Millisecond, Value: 0, Ease: curveGlide}})
-		sc := ui.Keyframes([]ui.Keyframe{{Value: 0.95}, {At: 420 * time.Millisecond, Value: 1, Ease: curveOut}})
-		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 240 * time.Millisecond, Value: 1, Ease: curveOut}})
+		tx := ui.Keyframes([]ui.Keyframe{{Value: 38}, {At: 320 * time.Millisecond, Value: 0, Ease: curveVelvet}})
+		sc := ui.Keyframes([]ui.Keyframe{{Value: 0.96}, {At: 320 * time.Millisecond, Value: 1, Ease: curveVelvet}})
+		op := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 170 * time.Millisecond, Value: 1, Ease: curveVelvet}})
 		e.Style(
 			style.Origin(1, 0.5),
 			ui.LivePose(func() style.Transform {
-				return style.Transform{X: tx.Get(), Scale: sc.Get()}
+				vTx, vSc := tx.Get(), sc.Get()
+				if abs32(vTx) < 0.05 && abs32(vSc-1) < 0.0005 {
+					return style.Transform{}
+				}
+				return style.Transform{X: vTx, Scale: vSc}
 			}),
 			ui.LiveOpacity(op),
 		)

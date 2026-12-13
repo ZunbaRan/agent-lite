@@ -830,7 +830,6 @@ func (s *Shell) consoleSettingsMCPSection() {
 					s.consolePill(short+" · "+desc, pBg, pFg)
 					ui.Spacer()
 					if !srv.Builtin {
-						s.renderTearOutBtn("setting:mcp-"+srv.Name, "cset-mcp-tearout-"+srv.Name)
 						s.consoleToggleSwitch("cset-mcp-en-"+srv.Name, srv.Name, enabled, func() {
 							_ = s.mcpStore.SetEnabled(srv.Name, !enabled)
 							s.recordSettingTouch("mcp-" + srv.Name)
@@ -932,9 +931,6 @@ func (s *Shell) consoleSettingsStickyHeader() {
 					})
 				}
 			})
-			if ve.settingsTab != "" {
-				s.renderTearOutBtn("settings:"+ve.settingsTab, "cset-cat-tearout")
-			}
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 	})

@@ -633,7 +633,7 @@ func TestSideTaskStopButtonForkErrorAndQuickWins(t *testing.T) {
 		t.Fatalf("expected validation notice on empty project title, got %q", viewsExt(e.s).notice)
 	}
 
-	// 5. Artifacts preview renders ABOVE the artifact list.
+	// 5. Interactive artifact cards are collapsed by default; expanding shows 预览 (popup card) + 定位 (jump to source session).
 	_, _ = e.data.Artifacts.RecordCard(card.Card{
 		Title:  "顶部预览卡片",
 		Tone:   "slate",
@@ -641,22 +641,30 @@ func TestSideTaskStopButtonForkErrorAndQuickWins(t *testing.T) {
 	}, mainSessionID, "")
 	e.s.consoleSwitchView(cViewResources)
 	settle(ct)
+	if ct.HasText("顶部预览卡片") {
+		t.Fatalf("expected interactive artifact cards section to be collapsed by default")
+	}
+	if err := ct.Click("交互产物卡片（1）"); err != nil {
+		t.Fatalf("expand interactive cards section: %v", err)
+	}
+	settle(ct)
+	if !ct.HasText("顶部预览卡片") {
+		t.Fatalf("expected card visible after expanding interactive cards section")
+	}
+	beforeOpen := len(e.s.frags.open)
 	if err := ct.Click("预览"); err != nil {
 		t.Fatalf("click artifact 预览: %v", err)
 	}
 	settle(ct)
-	texts := ct.Texts()
-	prevIdx, listIdx := -1, -1
-	for i, tx := range texts {
-		if strings.Contains(tx, "PREVIEW_BODY_MARKER") && prevIdx < 0 {
-			prevIdx = i
-		}
-		if strings.Contains(tx, "交互产物卡片") && listIdx < 0 {
-			listIdx = i
-		}
+	if len(e.s.frags.open) <= beforeOpen {
+		t.Fatalf("expected clicking 预览 to pop out a floating card, open count=%d", len(e.s.frags.open))
 	}
-	if prevIdx < 0 || listIdx < 0 || prevIdx >= listIdx {
-		t.Fatalf("expected artifact preview (idx=%d) rendered ABOVE artifact list (idx=%d)", prevIdx, listIdx)
+	if err := ct.Click("定位"); err != nil {
+		t.Fatalf("click artifact 定位: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewChat || e.s.sess.activeID != mainSessionID {
+		t.Fatalf("expected 定位 to jump to producing session (%s), got view=%q sess=%q", mainSessionID, e.s.console.view, e.s.sess.activeID)
 	}
 
 	// 6. Popover mutual exclusion.

@@ -315,6 +315,10 @@ func (f *fragment) artifactCardsSection(projFilter, q, activeProj string, seed t
 						s.invalidate()
 					})
 				}
+				mini("art-cloc-"+ca.ID, s.tr("定位", "Locate")).OnClick(func() {
+					s.ShowConsole("artifact-locate")
+					s.locateArtifactCard(ca)
+				})
 				mini("art-ccopy-"+ca.ID, s.tr("复制", "Copy")).OnClick(func() {
 					s.copyText(formatCardPlainText(&ca.Card))
 					s.toast(s.tr("已复制卡片内容", "Copied card text"))
@@ -385,6 +389,10 @@ func (f *fragment) artifactFilesSection(wsRoot, projFilter, q, kindFilter string
 			})
 			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 				ui.Box().Style(style.Grow(1))
+				mini("art-floc-"+fa.ID, s.tr("定位", "Locate")).OnClick(func() {
+					s.ShowConsole("artifact-locate")
+					s.locateArtifactFile(fa)
+				})
 				if fa.Ext == ".md" || fa.Ext == ".txt" || fa.Ext == ".json" || fa.Ext == ".csv" {
 					mini("art-fprev-"+fa.ID, s.tr("预览", "Preview")).OnClick(func() {
 						if b, err := os.ReadFile(fa.Path); err == nil {

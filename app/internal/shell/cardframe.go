@@ -532,7 +532,11 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 		ui.Box().Key("ctilt").Style(
 			style.Width(style.Fill), style.Height(style.Fill), style.Origin(0.5, 0.5),
 			ui.LivePose(func() style.Transform {
-				return style.Transform{Rotate: rot.Get(), Y: liftY.Get()}
+				r, y := rot.Get(), liftY.Get()
+				if abs32(r) < 0.02 && abs32(y) < 0.05 {
+					return style.Transform{}
+				}
+				return style.Transform{Rotate: r, Y: y}
 			}),
 		).Children(func() {
 			box := ui.Column().Key("card").Style(

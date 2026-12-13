@@ -604,13 +604,29 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 	e.s.consoleSwitchView(cViewResources)
 	settle(ct)
 	resTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"全部 (9)", "应用 (7)", "卡片 (1)", "文档 (1)", "表格 (0)", "Q2 预算对比卡片", "q2-summary.md"} {
+	for _, want := range []string{"全部 (9)", "应用 (7)", "卡片 (1)", "文档 (1)", "表格 (0)", "交互产物卡片（1）", "展开", "q2-summary.md"} {
 		if !strings.Contains(resTxt, want) {
 			t.Fatalf("Resources view missing %q; got: %s", want, resTxt)
 		}
 	}
+	// Interactive cards are collapsed by default in "全部", and have no tear-out buttons inside Board.
+	if strings.Contains(resTxt, "Q2 预算对比卡片") {
+		t.Fatalf("expected interactive cards collapsed by default in 全部; got: %s", resTxt)
+	}
+	if strings.Contains(resTxt, "拆出卡片") {
+		t.Fatalf("Board Artifacts must not render 拆出卡片 buttons; got: %s", resTxt)
+	}
 	if strings.Contains(resTxt, "transient.diff") || strings.Contains(resTxt, "代码与 Diff") {
 		t.Fatalf("Artifacts view must exclude .diff files and 代码与 Diff tab; got: %s", resTxt)
+	}
+	// Clicking "卡片 (1)" filter tab auto-expands interactive cards and shows 定位 + 预览
+	if err := ct.Click("卡片 (1)"); err != nil {
+		t.Fatalf("filter resources to cards: %v", err)
+	}
+	settle(ct)
+	cardTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(cardTxt, "Q2 预算对比卡片") || !strings.Contains(cardTxt, "定位") {
+		t.Fatalf("cards filter failed: %s", cardTxt)
 	}
 	// Filter to 文档
 	if err := ct.Click("文档 (1)"); err != nil {
@@ -621,13 +637,14 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 	if strings.Contains(docTxt, "Q2 预算对比卡片") || !strings.Contains(docTxt, "q2-summary.md") {
 		t.Fatalf("doc filter failed: %s", docTxt)
 	}
-	// Inline Preview
+	// Popup Card Preview for file artifact
+	beforeFrags := len(e.s.frags.open)
 	if err := ct.Click("预览"); err != nil {
 		t.Fatalf("preview artifact: %v", err)
 	}
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "func ok()") {
-		t.Fatalf("expected artifact file preview content")
+	if len(e.s.frags.open) <= beforeFrags {
+		t.Fatalf("expected artifact file preview to pop out a floating card")
 	}
 	// Promote to Files
 	if err := ct.Click("沉淀至文件"); err != nil {

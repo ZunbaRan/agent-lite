@@ -258,7 +258,6 @@ func (s *Shell) consoleOverviewView() {
 					style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true),
 				)
 				ui.Text(dateStr).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.NoShrink(true))
-				s.renderTearOutBtn("overview", "ov-tearout")
 			})
 
 			// Outside-click scrim for overview model popover (below c-ov-ask-wrap ZIndex 35)

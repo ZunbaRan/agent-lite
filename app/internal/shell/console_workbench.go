@@ -2786,7 +2786,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			})
 			continue
 		}
-		if m.role == roleAgent && !m.provisional && strings.TrimSpace(m.text) != "" {
+		if m.role == roleAgent && strings.TrimSpace(m.text) != "" {
 			aMsg := m
 			curTurn := max(1, turnSeq)
 			uIDForTurn := lastUserMsgID
@@ -2795,6 +2795,17 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 
 			if streaming {
 				hasStreamingAgent = true
+			}
+
+			// Mid-loop commentary emitted before/between tool calls (Alma-style):
+			// flush any preceding Thought/Tool worklog above it and render the
+			// natural Markdown message inline without a heavy post-turn footer.
+			if aMsg.provisional {
+				ui.Column().Key(fmt.Sprintf("wba-mid-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					_ = flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, false)
+					s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
+				})
+				continue
 			}
 
 			// Group Worklog + 120Hz Native Streaming Markdown + Smooth Post-TurnDone Footer

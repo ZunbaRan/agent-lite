@@ -623,20 +623,25 @@ func TestAgentLoopIntermediateOutputsAndHiddenSteps(t *testing.T) {
 
 	pt := ui.NewTester(e.s.PanelView, panelW, 900)
 	settle(pt)
-	// Final user-facing bubble renders cleanly; pre-tool narration collapses out of Chat into Trace.
-	if !pt.HasText("算好了，总共 120 元。") {
-		t.Fatalf("chat loop missing final agent bubble; texts=%q", pt.Texts())
+	// Mid-loop human-facing commentary AND final answer render naturally as bubbles,
+	// while technical roleStep tool logs stay hidden from the Chat stream.
+	for _, want := range []string{
+		"我先帮你看一下今天的待办。",
+		"列表为空，我顺便算一下预算。",
+		"算好了，总共 120 元。",
+	} {
+		if !pt.HasText(want) {
+			t.Fatalf("chat loop missing expected agent bubble %q; texts=%q", want, pt.Texts())
+		}
 	}
 	all := strings.Join(pt.Texts(), " | ")
 	for _, forbid := range []string{
-		"我先帮你看一下今天的待办。",
-		"列表为空，我顺便算一下预算。",
 		"Checked todos",
 		"Calculated",
 		"steps",
 	} {
 		if strings.Contains(all, forbid) {
-			t.Fatalf("chat stream leaked pre-tool narration or technical step text %q: %q", forbid, all)
+			t.Fatalf("chat stream leaked technical step text %q: %q", forbid, all)
 		}
 	}
 	// Trace still preserves the full intermediate narration for auditability.

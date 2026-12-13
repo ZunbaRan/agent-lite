@@ -781,18 +781,15 @@ func (s *Shell) stopBusyTicker() {
 }
 
 // consoleMessageVisible reports whether m should appear in the Console IM chat
-// stream. Unlike Mode 1's floating panel (which hides unfinished bubbles behind
-// the Lite capsule until TurnDone), Console streams live !m.done agent bubbles
-// in real time via markdown.Stream.
+// stream. Both live streaming replies AND substantive mid-loop agent messages
+// emitted before/between tool calls (m.provisional) remain visible as normal
+// conversation bubbles.
 func (s *Shell) consoleMessageVisible(m *message) bool {
 	if m == nil || m.role == roleStep {
 		return false
 	}
 	if m.role == roleAgent {
-		if m.provisional || strings.TrimSpace(m.text) == "" {
-			return false
-		}
-		return true
+		return strings.TrimSpace(m.text) != ""
 	}
 	return true
 }

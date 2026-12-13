@@ -617,7 +617,10 @@ func pruneCachedProvisionalMsgs(msgs []*message) []*message {
 	kept := make([]*message, 0, len(msgs))
 	for i, m := range msgs {
 		if i >= start && m != nil && m.role == roleAgent && m.provisional {
-			continue
+			if strings.TrimSpace(m.text) == "" {
+				continue
+			}
+			m.done = true
 		}
 		kept = append(kept, m)
 	}
@@ -633,6 +636,7 @@ func settleCachedTurnProvisional(msgs []*message) []*message {
 		}
 	}
 	hasFinal := false
+	finalText := ""
 	lastProv := -1
 	for i := start; i < len(msgs); i++ {
 		m := msgs[i]
@@ -643,15 +647,25 @@ func settleCachedTurnProvisional(msgs []*message) []*message {
 			lastProv = i
 		} else {
 			hasFinal = true
+			finalText = strings.TrimSpace(m.text)
 		}
 	}
-	if hasFinal {
-		return pruneCachedProvisionalMsgs(msgs)
-	}
-	if lastProv >= 0 {
+	if !hasFinal && lastProv >= 0 {
 		msgs[lastProv].provisional = false
+		msgs[lastProv].done = true
 	}
-	return msgs
+	kept := make([]*message, 0, len(msgs))
+	for i, m := range msgs {
+		if i >= start && m != nil && m.role == roleAgent && m.provisional {
+			trimmed := strings.TrimSpace(m.text)
+			if trimmed == "" || (hasFinal && trimmed == finalText) {
+				continue
+			}
+			m.done = true
+		}
+		kept = append(kept, m)
+	}
+	return kept
 }
 
 // SessionSandboxPolicy returns the effective sandbox.Mode and mounted/worktree

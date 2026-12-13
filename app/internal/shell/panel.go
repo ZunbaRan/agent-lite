@@ -738,17 +738,14 @@ func (s *Shell) offlineBanner() {
 }
 
 // messageVisible reports whether a chat message should appear in the visible
-// conversation stream. Non-provisional, non-empty agent bubbles stream live
-// at 120Hz via native markdown.Stream while pre-tool provisional narration
-// stays hidden until promoted or pruned.
+// conversation stream. Both live replies and substantive mid-loop agent
+// messages emitted before/between tool calls remain visible as normal bubbles.
 func (s *Shell) messageVisible(m *message) bool {
 	if m == nil || m.role == roleStep {
 		return false
 	}
 	if m.role == roleAgent {
-		if m.provisional || strings.TrimSpace(m.text) == "" {
-			return false
-		}
+		return strings.TrimSpace(m.text) != ""
 	}
 	return true
 }
@@ -1013,29 +1010,22 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 	s.enter(w, "p:msg:"+fmt.Sprint(m.id), from, style.Transform{}, a)
 	w.Children(func() {
 		if m.role == roleAgent {
-			if m.provisional {
-				ui.Box().Key("awhisper").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(2, 6), style.Opacity(0.68)).Children(func() {
-					ui.Text(oneLine(m.text, 120)).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			ui.Row().Style(style.Gap(4), style.Align(style.End), style.AlignSelf(style.Start)).Children(func() {
+				abub := ui.Box().Key("abub").Style(
+					style.MaxWidth(344), style.Padding(10, 14),
+					style.Radius(6, 18, 18, 18),
+					style.Background(theme.SurfaceLow),
+				)
+				if !m.provisional {
+					s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
+				}
+				abub.Children(func() {
+					s.agentText(m, 13.5)
 				})
 				if t := s.traceEndingAt(idx); t != nil {
 					s.traceLink(t)
 				}
-			} else {
-				ui.Row().Style(style.Gap(4), style.Align(style.End), style.AlignSelf(style.Start)).Children(func() {
-					abub := ui.Box().Key("abub").Style(
-						style.MaxWidth(344), style.Padding(10, 14),
-						style.Radius(6, 18, 18, 18),
-						style.Background(theme.SurfaceLow),
-					)
-					s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
-					abub.Children(func() {
-						s.agentText(m, 13.5)
-					})
-					if t := s.traceEndingAt(idx); t != nil {
-						s.traceLink(t)
-					}
-				})
-			}
+			})
 		} else {
 			s.message(m)
 			if t := s.traceEndingAt(idx); t != nil {
@@ -1204,17 +1194,11 @@ func (s *Shell) message(m *message) {
 			}
 		})
 	case roleAgent:
-		if m.provisional {
-			// Soft borderless whisper while tools run; pruned into Trace once
-			// the final post-tool reply streams in (or promoted if it was final).
-			ui.Box().Key("awhisper").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(2, 6), style.Opacity(0.68)).Children(func() {
-				ui.Text(oneLine(m.text, 120)).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-			})
-			return
-		}
 		// Personal Agent speech bubble (tonal SurfaceLow, zero border/shadow).
 		abub := ui.Box().Key("abub").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14), style.Background(theme.SurfaceLow), style.Radius(6, 18, 18, 18))
-		s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
+		if !m.provisional {
+			s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
+		}
 		abub.Children(func() {
 			s.agentText(m, 13.5)
 		})

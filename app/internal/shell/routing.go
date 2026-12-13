@@ -95,26 +95,31 @@ func parseDeliveryDirective(raw string) (DeliveryTier, string) {
 	return DeliveryBubble, trimmed
 }
 
-// pruneProvisionalMsgs removes earlier provisional pre-tool narration bubbles
-// belonging to turnID from s.chat.msgs (their text remains preserved in Trace).
+// pruneProvisionalMsgs cleans up empty/duplicate pre-tool stubs belonging to
+// turnID while PRESERVING substantive mid-loop commentary messages (Alma-style
+// progress messages emitted before/between tool calls) so they remain visible
+// in Personal Agent IM Chat, L2 Chat, and Workbench timelines.
 // When keepLastIfOnly is true and turnID has no non-provisional agent message,
-// the final non-empty provisional message is promoted instead of removed so
-// replies written before trailing tools (e.g. show_chips) are never lost.
+// the final non-empty provisional message is promoted to provisional=false so
+// citations, jelly settle, and turn footers attach cleanly.
 func (s *Shell) pruneProvisionalMsgs(turnID int, keepLastIfOnly bool) {
 	if len(s.chat.msgs) == 0 {
 		return
 	}
 	hasFinal := false
+	finalText := ""
 	lastProvIdx := -1
 	for i, m := range s.chat.msgs {
 		if m.role != roleAgent || (turnID > 0 && m.turn != turnID) {
 			continue
 		}
+		trimmed := strings.TrimSpace(m.text)
 		if !m.provisional {
-			if strings.TrimSpace(m.text) != "" {
+			if trimmed != "" {
 				hasFinal = true
+				finalText = trimmed
 			}
-		} else if strings.TrimSpace(m.text) != "" {
+		} else if trimmed != "" {
 			lastProvIdx = i
 		}
 	}
@@ -134,7 +139,14 @@ func (s *Shell) pruneProvisionalMsgs(turnID int, keepLastIfOnly bool) {
 				continue
 			}
 			if m.provisional {
-				continue // collapsed into Trace
+				trimmed := strings.TrimSpace(m.text)
+				// Drop only empty stubs or an exact duplicate of the final reply.
+				if trimmed == "" || (hasFinal && trimmed == finalText) {
+					continue
+				}
+				m.done = true
+				out = append(out, m)
+				continue
 			}
 		}
 		out = append(out, m)

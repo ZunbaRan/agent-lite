@@ -34,19 +34,19 @@ func TestParseDeliveryDirective(t *testing.T) {
 	}
 }
 
-func TestProvisionalNarrationCollapse(t *testing.T) {
+func TestProvisionalNarrationPreservedMidLoop(t *testing.T) {
 	e := newEnv(t)
 	e.s.send("帮我汇总今天的安排", "test")
 
-	// Step 1 pre-tool narration
+	// Step 1 mid-loop message before tool 1
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "我先帮你查一下待办…"})
 	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "todo_list", ToolID: "t1"})
 	if last := e.s.chat.msgs[len(e.s.chat.msgs)-1]; last.role != roleAgent || !last.provisional {
-		t.Fatalf("expected pre-tool message to be provisional, got role=%v provisional=%v", last.role, last.provisional)
+		t.Fatalf("expected pre-tool message to be tagged provisional, got role=%v provisional=%v", last.role, last.provisional)
 	}
 	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "todo_list", ToolID: "t1"})
 
-	// Step 2 pre-tool narration (should prune step 1 narration immediately)
+	// Step 2 mid-loop message before tool 2 (step 1 stays visible in conversation)
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "再看下提醒…"})
 	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "reminder_list", ToolID: "t2"})
 	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "reminder_list", ToolID: "t2"})
@@ -61,14 +61,17 @@ func TestProvisionalNarrationCollapse(t *testing.T) {
 			agentBubbles = append(agentBubbles, m)
 		}
 	}
-	if len(agentBubbles) != 1 {
-		t.Fatalf("expected exactly 1 final agent bubble, got %d", len(agentBubbles))
+	if len(agentBubbles) != 3 {
+		t.Fatalf("expected 2 mid-loop bubbles + 1 final bubble (3 total), got %d", len(agentBubbles))
 	}
-	if agentBubbles[0].provisional {
-		t.Fatalf("expected final agent bubble not provisional")
+	if !agentBubbles[0].provisional || !strings.Contains(agentBubbles[0].text, "查一下待办") {
+		t.Fatalf("expected first mid-loop bubble preserved, got %+v", agentBubbles[0])
 	}
-	if !strings.Contains(agentBubbles[0].text, "今天共有 2 个待办") {
-		t.Fatalf("unexpected final bubble text: %q", agentBubbles[0].text)
+	if !agentBubbles[1].provisional || !strings.Contains(agentBubbles[1].text, "再看下提醒") {
+		t.Fatalf("expected second mid-loop bubble preserved, got %+v", agentBubbles[1])
+	}
+	if agentBubbles[2].provisional || !strings.Contains(agentBubbles[2].text, "今天共有 2 个待办") {
+		t.Fatalf("unexpected final bubble: provisional=%v text=%q", agentBubbles[2].provisional, agentBubbles[2].text)
 	}
 }
 
@@ -248,16 +251,16 @@ func TestOneShotPopInToLiveStream120Hz(t *testing.T) {
 		t.Fatalf("expected active thinking status line before first token")
 	}
 
-	// Pre-tool narration marked provisional on ToolStart MUST stay hidden from
-	// both Panel and Lite, while statusLineText displays the running tool.
+	// Pre-tool commentary emitted mid-loop stays visible in Personal Agent &
+	// Chat modes while statusLineText displays the active running tool below it.
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "我先查一下最新进度…"})
 	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "todo_list", ToolID: "t1"})
 	prov := e.s.chat.msgs[len(e.s.chat.msgs)-1]
 	if prov.role != roleAgent || !prov.provisional {
-		t.Fatalf("expected pre-tool message to be provisional, got %+v", prov)
+		t.Fatalf("expected pre-tool message to be tagged provisional, got %+v", prov)
 	}
-	if e.s.messageVisible(prov) {
-		t.Fatalf("provisional pre-tool narration must stay hidden")
+	if !e.s.messageVisible(prov) || !e.s.consoleMessageVisible(prov) {
+		t.Fatalf("substantive mid-loop agent commentary must remain visible while tools run")
 	}
 	if st := e.s.statusLineText(); st == "" {
 		t.Fatalf("expected active tool status line while tool is running")

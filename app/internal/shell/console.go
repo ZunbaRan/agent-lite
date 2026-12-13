@@ -1956,10 +1956,10 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						}
 						s.consoleTimeDivider("c-time-top", tsLabel)
 
-						// Find last substantive agent message so only substantive messages display citation pill
+						// Find last substantive final agent message so only final replies display citation pill
 						lastAgentID := 0
 						for _, m := range s.chat.msgs {
-							if s.consoleMessageVisible(m) && m.role == roleAgent {
+							if s.consoleMessageVisible(m) && m.role == roleAgent && !m.provisional {
 								lastAgentID = m.id
 							}
 						}
@@ -2687,7 +2687,9 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(6, 18, 18, 18), style.Gap(10),
 						style.Background(theme.SurfaceLow),
 					)
-					s.applyTurnJellyPose(agentBubbleEl, m.id, 0.08, 0.14)
+					if !m.provisional {
+						s.applyTurnJellyPose(agentBubbleEl, m.id, 0.08, 0.14)
+					}
 					agentBubbleEl.Children(func() {
 						streamSigs, revealed = s.consoleRenderAgentBubbleBody(m)
 						if m.settingCard != nil {

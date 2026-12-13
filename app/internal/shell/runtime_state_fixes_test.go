@@ -474,9 +474,9 @@ func TestRealtimeUserEntryIDBackfillAndResolveTurn(t *testing.T) {
 	}
 }
 
-// TestBackgroundSessionEventUniqueIDsAndProvisionalDedup verifies P0-5:
-// background session events assign unique non-zero IDs and collapse pre-tool
-// provisional text once a post-tool final answer arrives.
+// TestBackgroundSessionEventUniqueIDsAndMidLoopPreservation verifies that
+// background session events assign unique non-zero IDs and preserve substantive
+// mid-loop agent commentary alongside the final post-tool reply.
 func TestBackgroundSessionEventUniqueIDsAndProvisionalDedup(t *testing.T) {
 	e, _, _, _ := setupRichShell(t)
 	wbBg := e.s.StartWorkbenchSession("BG Session")
@@ -497,7 +497,7 @@ func TestBackgroundSessionEventUniqueIDsAndProvisionalDedup(t *testing.T) {
 		t.Fatalf("expected cached messages for %s", wbBg.ID)
 	}
 	seenIDs := map[int]bool{}
-	agentBubbles := 0
+	var midCount, finalCount int
 	for _, m := range st.msgs {
 		if m.id <= 0 {
 			t.Fatalf("background message has invalid id=%d: %+v", m.id, m)
@@ -507,14 +507,15 @@ func TestBackgroundSessionEventUniqueIDsAndProvisionalDedup(t *testing.T) {
 		}
 		seenIDs[m.id] = true
 		if m.role == roleAgent {
-			agentBubbles++
-			if strings.Contains(m.text, "我去查一下文件") {
-				t.Fatalf("provisional pre-tool narration leaked into final bubbles: %q", m.text)
+			if m.provisional {
+				midCount++
+			} else {
+				finalCount++
 			}
 		}
 	}
-	if agentBubbles != 1 {
-		t.Fatalf("expected exactly 1 final roleAgent bubble after tool turn, got %d", agentBubbles)
+	if midCount != 1 || finalCount != 1 {
+		t.Fatalf("expected 1 preserved mid-loop bubble + 1 final bubble, got mid=%d final=%d", midCount, finalCount)
 	}
 }
 

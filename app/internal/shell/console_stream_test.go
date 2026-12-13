@@ -782,3 +782,39 @@ func TestConsoleUserBubbleCopyAndTurnJelly(t *testing.T) {
 		t.Fatalf("expected copy toast after clicking user copy button, got %q", e.s.console.toastMsg)
 	}
 }
+
+func TestMidLoopAgentMessagesRenderVisiblyInIMChatAndPanel(t *testing.T) {
+	e := seedConsoleChatEnv(t)
+	e.s.send("你当前上下文缓存率有多少", "console")
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "我查一下手头有没有记录当前的上下文占用或缓存数据。"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "bash", ToolID: "t1"})
+
+	// While tool is still running, the mid-loop message MUST already render in
+	// BOTH Console IM Chat and L2 Floating Panel (never blink out!).
+	ct := ui.NewTester(e.s.ConsoleView, 1180, 760)
+	settle(ct)
+	if !strings.Contains(strings.Join(ct.Texts(), "\n"), "我查一下手头有没有记录当前的上下文占用或缓存数据") {
+		t.Fatalf("expected mid-loop commentary visible in Console IM Chat while tool runs")
+	}
+	pt := ui.NewTester(e.s.PanelView, 420, 620)
+	settle(pt)
+	if !strings.Contains(strings.Join(pt.Texts(), "\n"), "我查一下手头有没有记录当前的上下文占用或缓存数据") {
+		t.Fatalf("expected mid-loop commentary visible in L2 Chat Panel while tool runs")
+	}
+
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "bash", ToolID: "t1", Result: "48.4%"})
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "目前最近一轮的上下文缓存命中率是 48.4%。"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	// After TurnDone, BOTH the mid-loop commentary and final answer remain visible.
+	settle(ct)
+	imText := strings.Join(ct.Texts(), "\n")
+	if !strings.Contains(imText, "我查一下手头有没有记录") || !strings.Contains(imText, "48.4%") {
+		t.Fatalf("expected both mid-loop message and final answer in Console IM Chat after TurnDone, got:\n%s", imText)
+	}
+	settle(pt)
+	panelText := strings.Join(pt.Texts(), "\n")
+	if !strings.Contains(panelText, "我查一下手头有没有记录") || !strings.Contains(panelText, "48.4%") {
+		t.Fatalf("expected both mid-loop message and final answer in L2 Panel after TurnDone, got:\n%s", panelText)
+	}
+}

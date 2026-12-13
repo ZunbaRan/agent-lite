@@ -764,7 +764,7 @@ func (s *Shell) consoleTopBar() {
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					).Role(ui.RoleButton).Label("Agent Lite").Tooltip(s.tr("返回主聊天", "Back to Main Chat")).Children(func() {
 						ui.Box().Style(style.Margin(style.AutoMargin)).Children(func() {
-							theme.Mark(5.5, busy, c.Now())
+							theme.Mark(5.5, busy && s.panel != nil, c.Now())
 						})
 					}).OnClick(func() {
 						s.switchSession(mainSessionID)
@@ -1611,6 +1611,7 @@ func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	}
 	s.console.attachMenuOpen = false
 	s.setConsoleDraft("")
+	s.markStreamUserSend()
 	if !steer && !s.isWorkbenchSessionActive() && len(s.chat.pendingImages) == 0 && s.tryHandleConsoleSettingNL(txt) {
 		return
 	}
@@ -1870,9 +1871,23 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 				stAnim.imScrollSessID = s.sess.activeID
 				stAnim.lastInnerH = 0
 				stAnim.lastMsgCount = 0
+				stAnim.lastScrollMaxY = 0
+				stAnim.stickToBottom = true
+				stAnim.forceScroll = false
 				stAnim.imScrollState.ScrollTo(0, math.MaxFloat32)
 			}
-			chatSV := ui.ScrollView().Key("c-chat-scroll").TrackScroll(stAnim.imScrollState).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
+			maskSolid := style.RGB(0, 0, 0)
+			chatSV := ui.ScrollView().Key("c-chat-scroll").TrackScroll(stAnim.imScrollState).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Mask(ui.Mask{
+				Image: ui.LinearGradient{
+					Angle: 180,
+					Stops: []ui.GradientStop{
+						{At: 0.00, Color: style.Transparent},
+						{At: 0.025, Color: maskSolid},
+						{At: 0.96, Color: maskSolid},
+						{At: 1.00, Color: style.Transparent},
+					},
+				},
+			})
 			var chatInner ui.Element
 			chatSV.Children(func() {
 				chatInner = ui.Column().Style(
@@ -1880,7 +1895,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					style.Padding(20, 28, 36, 28), style.Gap(14),
 				)
 				chatInner.Children(func() {
-					if !s.hasVisibleChatMsgs() {
+					if !s.hasVisibleConsoleChatMsgs() {
 						s.consoleChatEmptyHero()
 					} else {
 						// Quiet centered time divider for active thread
@@ -1893,21 +1908,40 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						// Find last substantive agent message so only substantive messages display citation pill
 						lastAgentID := 0
 						for _, m := range s.chat.msgs {
-							if s.messageVisible(m) && m.role == roleAgent {
+							if s.consoleMessageVisible(m) && m.role == roleAgent {
 								lastAgentID = m.id
 							}
 						}
 						for _, m := range s.chat.msgs {
-							if !s.messageVisible(m) {
+							if !s.consoleMessageVisible(m) {
 								continue
 							}
 							s.consoleRenderMessage(m, m.id == lastAgentID)
 						}
 					}
-					if s.chat.running {
-						s.consoleChatBusyRow()
-					}
+					s.consoleChatBusyRow()
 				})
+			})
+			// Yield auto-scroll immediately if the user scrolls upward to read earlier
+			// messages, and re-arm automatically once scrolled back near the bottom.
+			ui.Effect(func() {
+				y := stAnim.imScrollState.Y()
+				maxY := stAnim.imScrollState.MaxY()
+				scrolling := stAnim.imScrollState.Scrolling()
+				prevMaxY := stAnim.lastScrollMaxY
+				stAnim.lastScrollMaxY = maxY
+				if maxY <= 0 {
+					stAnim.stickToBottom = true
+					return
+				}
+				if !scrolling && !stAnim.forceScroll && maxY <= prevMaxY+1 {
+					dist := maxY - y
+					if dist > 56 {
+						stAnim.stickToBottom = false
+					} else if dist <= 24 {
+						stAnim.stickToBottom = true
+					}
+				}
 			})
 			chatSVSz := chatSV.Size()
 			chatInSz := chatInner.Size()
@@ -1915,14 +1949,39 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			ui.Effect(func() {
 				sh := chatSVSz.Get().Height
 				ih := chatInSz.Get().Height
-				if sh > 0 && ih > sh {
-					grew := ih > stAnim.lastInnerH+1
-					newMsg := chatMsgSig > stAnim.lastMsgCount
-					if grew || newMsg {
-						stAnim.lastInnerH = ih
-						stAnim.lastMsgCount = chatMsgSig
-						stAnim.imScrollState.ScrollTo(0, ih-sh)
+				if sh <= 0 {
+					return
+				}
+				if ih <= sh {
+					stAnim.lastInnerH = ih
+					stAnim.lastMsgCount = chatMsgSig
+					stAnim.forceScroll = false
+					return
+				}
+				grew := ih > stAnim.lastInnerH+1
+				newMsg := chatMsgSig > stAnim.lastMsgCount
+				forced := stAnim.forceScroll
+				if grew || newMsg || forced {
+					stAnim.lastInnerH = ih
+					stAnim.lastMsgCount = chatMsgSig
+					stAnim.forceScroll = false
+					if !stAnim.stickToBottom && !forced {
+						return
 					}
+					targetY := ih - sh
+					if s.panel == nil {
+						stAnim.imScrollState.ScrollTo(0, targetY)
+						return
+					}
+					// Velocity-preserving critically-damped 120Hz spring scroll glide:
+					// 300ms for new message launch, 240ms for continuous streaming follow.
+					dur := 240 * time.Millisecond
+					if newMsg || forced {
+						dur = 300 * time.Millisecond
+					}
+					stAnim.imScrollState.ScrollTo(0, targetY, ui.Animation{
+						Spring: ui.SpringOptions{Duration: dur, Bounce: 0},
+					})
 				}
 			})
 
@@ -2065,77 +2124,123 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							style.Background(style.Transparent), style.BorderWidth(0), style.Padding(5, 0),
 						)
 
-						// Reactive action buttons subscribe to inSig without rebuilding TextArea
-						ui.Dynamic(func() {
-							_ = s.revSig().Get()
-							draft := inSig.Get()
-							if s.chat.running {
-								hasDraft := strings.TrimSpace(draft) != "" || len(s.chat.pendingImages) > 0
-								ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-									if hasDraft {
-										ui.Box().Key("c-queue").Style(
-											style.Height(28), style.Padding(0, 10), style.Radius(999),
-											style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-											style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-										).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
-											ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
-										}).OnClick(func() {
-											txt := strings.TrimSpace(inSig.Peek())
-											if txt == "" {
-												txt = strings.TrimSpace(s.console.inputDraft)
-											}
-											s.consoleSendIMWithMode(txt, false)
-										})
-										ui.Box().Key("c-steer").Style(
-											style.Height(28), style.Padding(0, 10), style.Radius(999),
-											style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-											style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-										).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
-											ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
-										}).OnClick(func() {
-											txt := strings.TrimSpace(inSig.Peek())
-											if txt == "" {
-												txt = strings.TrimSpace(s.console.inputDraft)
-											}
-											s.consoleSendIMWithMode(txt, true)
-										})
-									}
-									ui.Box().Key("c-stop").Style(
-										style.Width(32), style.Height(32), style.Radius(16),
-										style.Background(theme.TomatoD), style.Cursor(style.CursorPointer), style.NoShrink(true),
-									).Role(ui.RoleButton).Label(s.tr("停止", "Stop")).Children(func() {
-										ui.Icon(iconStop).Style(style.FontSize(11), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
-									}).OnClick(func() {
-										s.stopActiveTurn()
-									})
-								})
-							} else {
-								emptyDraft := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0
-								sendBg, sendFg := accent.Primary, accent.OnPrimary
-								sendHoverBg := accent.Primary
-								sendCursor := style.CursorPointer
-								if emptyDraft {
-									sendBg, sendFg = theme.Ink.Alpha(0.08), theme.Ink.Alpha(0.38)
-									sendHoverBg = sendBg
-									sendCursor = style.CursorDefault
+						// Reactive action buttons subscribe to inSig without rebuilding TextArea;
+						// the 32x32 primary action circle morphs smoothly in-place (150ms ease-out)
+						// between Send and Stop to match Alma's tactile send choreography.
+						ui.Row().Key("c-comp-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							ui.Dynamic(func() {
+								_ = s.revSig().Get()
+								draft := inSig.Get()
+								if !s.chat.running {
+									return
 								}
-								ui.Box().Key("c-send").Style(
-									style.Width(32), style.Height(32), style.Radius(16),
-									style.Background(sendBg), style.Hover(style.Background(sendHoverBg)),
-									style.Cursor(sendCursor), style.NoShrink(true),
-								).Role(ui.RoleButton).Label(s.tr("发送", "Send")).Children(func() {
-									ui.Icon(iconSend).Style(style.FontSize(14), style.TextColor(sendFg), style.Margin(style.AutoMargin))
+								if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+									return
+								}
+								ui.Box().Key("c-queue").Style(
+									style.Height(28), style.Padding(0, 10), style.Radius(999),
+									style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+								).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
+									ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
 								}).OnClick(func() {
 									txt := strings.TrimSpace(inSig.Peek())
 									if txt == "" {
 										txt = strings.TrimSpace(s.console.inputDraft)
 									}
-									if txt == "" && len(s.chat.pendingImages) == 0 {
+									s.consoleSendIMWithMode(txt, false)
+								})
+								ui.Box().Key("c-steer").Style(
+									style.Height(28), style.Padding(0, 10), style.Radius(999),
+									style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+								).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
+									ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
+								}).OnClick(func() {
+									txt := strings.TrimSpace(inSig.Peek())
+									if txt == "" {
+										txt = strings.TrimSpace(s.console.inputDraft)
+									}
+									s.consoleSendIMWithMode(txt, true)
+								})
+							})
+
+							ui.Box().Key("c-primary-action").Style(
+								style.Width(32), style.Height(32), style.Radius(16), style.NoShrink(true),
+								style.Pressed(style.Scale(0.92)),
+								style.Dynamic(func() style.Attr {
+									_ = s.revSig().Get()
+									_ = s.themeSig().Get()
+									draft := inSig.Get()
+									if s.chat.running {
+										return style.Of(
+											style.Background(theme.Ink.Alpha(0.10)),
+											style.Hover(style.Background(theme.Ink.Alpha(0.16))),
+											style.Cursor(style.CursorPointer),
+										)
+									}
+									emptyDraft := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0
+									if emptyDraft {
+										return style.Of(
+											style.Background(theme.Ink.Alpha(0.08)),
+											style.Hover(style.Background(theme.Ink.Alpha(0.08))),
+											style.Cursor(style.CursorDefault),
+										)
+									}
+									return style.Of(
+										style.Background(accent.Primary),
+										style.Hover(style.Background(accent.Primary)),
+										style.Cursor(style.CursorPointer),
+									)
+								}),
+								ui.Animate(&ui.Transition{Colors: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+							).Role(ui.RoleButton).Label(func() string {
+								_ = s.revSig().Get()
+								if s.chat.running {
+									return s.tr("停止", "Stop")
+								}
+								return s.tr("发送", "Send")
+							}).Children(func() {
+								ui.Dynamic(func() {
+									_ = s.revSig().Get()
+									_ = s.themeSig().Get()
+									draft := inSig.Get()
+									if s.chat.running {
+										ui.Icon(iconStop).Key("c-ico-stop").Style(
+											style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
+											style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+											ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+										)
 										return
 									}
-									s.consoleSendIM(txt)
+									fg := accent.OnPrimary
+									if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+										fg = theme.Ink.Alpha(0.38)
+									}
+									ui.Icon(iconSend).Key("c-ico-send").Style(
+										style.FontSize(14), style.TextColor(fg), style.Margin(style.AutoMargin),
+										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+									)
 								})
-							}
+							}).OnClick(func() {
+								if s.chat.running {
+									s.stopActiveTurn()
+									return
+								}
+								txt := strings.TrimSpace(inSig.Peek())
+								if txt == "" {
+									txt = strings.TrimSpace(s.console.inputDraft)
+								}
+								if txt == "" && len(s.chat.pendingImages) == 0 {
+									return
+								}
+								s.consoleSendIM(txt)
+							})
 						})
 					})
 						s.consoleComposerSheen()
@@ -2352,13 +2457,15 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		if s.console.rightDrawerOpen {
 			maxW = 420
 		}
-		rowEl := ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End))
-		s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 8}, style.Transform{}, curve(curveOut, 210))
-		rowEl.Children(func() {
-			ui.Column().Style(
+		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+			bubbleEl := ui.Column().Style(
 				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 18, 6, 18), style.Gap(6),
-				style.Background(accent.Container),
-			).Children(func() {
+				style.Background(accent.Container), style.Origin(0.95, 1),
+			)
+			s.enter(bubbleEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 14, Scale: 0.97}, style.Transform{}, ui.Animation{
+				Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
+			})
+			bubbleEl.Children(func() {
 				if quote != "" {
 					ui.Row().Key(fmt.Sprintf("cmq-%d", m.id)).Style(
 						style.Padding(5, 8), style.Radius(10), style.Gap(6), style.Align(style.Center),
@@ -2382,8 +2489,10 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		if s.console.rightDrawerOpen {
 			maxW = 480
 		}
-		rowEl := ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start))
-		s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 8}, style.Transform{}, curve(curveOut, 230))
+		rowEl := ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start), style.Origin(0.05, 1))
+		s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 10, Scale: 0.985}, style.Transform{}, ui.Animation{
+			Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+		})
 		rowEl.Children(func() {
 			// Circular AI avatar (Primary)
 			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(accent.Primary), style.Margin(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
@@ -2392,67 +2501,80 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Start), style.Gap(4)).Children(func() {
 				// Auto-sized AI bubble: MD3 SurfaceLow fill only (zero border, zero shadow!)
 				ui.Row().Style(style.Gap(6), style.Align(style.End)).Children(func() {
+					var streamSigs *msgStreamSigs
+					var revealed ui.Reader[bool]
 					ui.Column().Style(
 						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(18, 18, 18, 6), style.Gap(10),
 						style.Background(theme.SurfaceLow),
 					).Children(func() {
-						s.consoleRenderAgentBubbleBody(m)
+						streamSigs, revealed = s.consoleRenderAgentBubbleBody(m)
 						if m.settingCard != nil {
 							s.consoleInlineSettingCard(m)
 						}
 					})
 
-					// Hover-revealed pure-icon action bar beside the bubble (transparent, zero heavy gray pills!)
-					ui.Row().Key(fmt.Sprintf("c-msg-acts-%d", m.id)).Style(
-						style.Gap(2), style.Align(style.Center), style.NoShrink(true),
-						style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Hover(style.Opacity(1)),
-					).Children(func() {
-						hoverIcon := func(key, lbl string, ico *ui.SVG, badge string, fn func()) {
-							ui.Row().Key(key).Style(
-								style.Height(26), style.Padding(0, 6), style.Radius(999), style.Gap(3), style.Align(style.Center),
-								style.Background(style.Transparent), style.Hover(style.Background(theme.SurfaceHigh)),
-								style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).Children(func() {
-								ui.Icon(ico).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-								if badge != "" {
-									ui.Text(badge).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
-								}
-							}).OnClick(fn)
-						}
-
-						hoverIcon(fmt.Sprintf("c-act-reply-%d", m.id), s.tr("引用回复", "Reply"), lucide.Reply(), "", func() {
-							s.console.replyQuoteMsgID = m.id
-							s.console.replyQuoteFrom = s.settings.get().EffectiveAgentName()
-							s.console.replyQuoteText = consoleExcerpt(m.text, 72)
-							s.consoleToast(s.tr("已引用该消息，可在输入框直接回复", "Quote attached to composer"))
-						})
-
-						hoverIcon(fmt.Sprintf("c-act-copy-%d", m.id), s.tr("复制", "Copy"), iconCopy, "", func() {
-							s.copyText(m.text)
-							s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
-						})
-
-						hoverIcon(fmt.Sprintf("c-act-stask-%d", m.id), s.tr("在侧边子会话展开", "Open Side Task"), lucide.Columns2(), "", func() {
-							if _, err := s.StartSideTask(s.sess.activeID, consoleExcerpt(m.text, 18)); err != nil {
-								s.consoleToast(err.Error())
+					renderHoverActs := func() {
+						// Hover-revealed pure-icon action bar beside the bubble (transparent, zero heavy gray pills!)
+						ui.Row().Key(fmt.Sprintf("c-msg-acts-%d", m.id)).Style(
+							style.Gap(2), style.Align(style.Center), style.NoShrink(true),
+							style.Opacity(0), style.GroupHover(style.Opacity(1)), style.Hover(style.Opacity(1)),
+							ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 150)}),
+						).Children(func() {
+							hoverIcon := func(key, lbl string, ico *ui.SVG, badge string, fn func()) {
+								ui.Row().Key(key).Style(
+									style.Height(26), style.Padding(0, 6), style.Radius(999), style.Gap(3), style.Align(style.Center),
+									style.Background(style.Transparent), style.Hover(style.Background(theme.SurfaceHigh)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).Children(func() {
+									ui.Icon(ico).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+									if badge != "" {
+										ui.Text(badge).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
+									}
+								}).OnClick(fn)
 							}
-						})
 
-						if showCitations || citesCount > 0 {
-							citeLbl := s.tr("引用依据", "Citations")
-							badge := ""
-							if citesCount > 0 {
-								citeLbl = fmt.Sprintf(s.tr("引用依据 (%d)", "Citations (%d)"), citesCount)
-								badge = fmt.Sprint(citesCount)
-							}
-							hoverIcon(fmt.Sprintf("c-act-cites-%d", m.id), citeLbl, lucide.BookOpen(), badge, func() {
-								s.console.rightDrawerOpen = true
-								s.console.rightDrawerTab = "cites"
-								s.console.focusedCiteIdx = 0
-								s.invalidate()
+							hoverIcon(fmt.Sprintf("c-act-reply-%d", m.id), s.tr("引用回复", "Reply"), lucide.Reply(), "", func() {
+								s.console.replyQuoteMsgID = m.id
+								s.console.replyQuoteFrom = s.settings.get().EffectiveAgentName()
+								s.console.replyQuoteText = consoleExcerpt(m.text, 72)
+								s.consoleToast(s.tr("已引用该消息，可在输入框直接回复", "Quote attached to composer"))
 							})
-						}
-					})
+
+							hoverIcon(fmt.Sprintf("c-act-copy-%d", m.id), s.tr("复制", "Copy"), iconCopy, "", func() {
+								s.copyText(m.text)
+								s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
+							})
+
+							hoverIcon(fmt.Sprintf("c-act-stask-%d", m.id), s.tr("在侧边子会话展开", "Open Side Task"), lucide.Columns2(), "", func() {
+								if _, err := s.StartSideTask(s.sess.activeID, consoleExcerpt(m.text, 18)); err != nil {
+									s.consoleToast(err.Error())
+								}
+							})
+
+							if showCitations || citesCount > 0 {
+								citeLbl := s.tr("引用依据", "Citations")
+								badge := ""
+								if citesCount > 0 {
+									citeLbl = fmt.Sprintf(s.tr("引用依据 (%d)", "Citations (%d)"), citesCount)
+									badge = fmt.Sprint(citesCount)
+								}
+								hoverIcon(fmt.Sprintf("c-act-cites-%d", m.id), citeLbl, lucide.BookOpen(), badge, func() {
+									s.console.rightDrawerOpen = true
+									s.console.rightDrawerTab = "cites"
+									s.console.focusedCiteIdx = 0
+									s.invalidate()
+								})
+							}
+						})
+					}
+					if streamSigs == nil {
+						renderHoverActs()
+					} else {
+						// Hold hover actions until streaming finishes AND final fade-in settles.
+						ui.Show(func() bool {
+							return streamSigs.done.Get() && (revealed == nil || revealed.Get())
+						}, renderHoverActs)
+					}
 				})
 			})
 		})
@@ -2460,12 +2582,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		if m.confirm != nil {
 			s.consoleConfirmCard(m)
 		} else if m.card != nil {
-			ui.Box().Key(fmt.Sprintf("cm-%d", m.id)).Style(
-				style.Padding(12, 14), style.Radius(14),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			).Children(func() {
-				ui.Text(m.card.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			})
+			s.consoleRenderCardMessage(m)
 		}
 	case roleNotice:
 		fg := theme.Ink2

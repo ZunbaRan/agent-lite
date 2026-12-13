@@ -2,7 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -14,33 +13,52 @@ import (
 	"agentlite/internal/theme"
 )
 
-// ==================== ALMA-INSPIRED SMOOTH STREAMING & MOTION ENGINE ====================
+// ==================== ALMA 120FPS NATIVE STREAMING & MOTION ENGINE ====================
 //
-// Solves choppy 85ms block-dump streaming and stiff static status indicators:
-//   1. Adaptive ~45fps rune pacer (22ms tick): smooths bursty SSE token clumps
-//      into continuous typewriter flow while auto-accelerating on backlog so
-//      long outputs never lag behind. Runs ONLY while live streaming (0 idle frames).
-//   2. Soft feathered leading edge: trailing streamed characters gently fade
-//      from solid -> translucent with a calm breathing Slate dot, matching Alma's
-//      fluid reveal aesthetic.
-//   3. Subtle composer top-edge luminous sheen while running + elapsed timer
-//      ("思考中 2s" / "正在查看本地文件 4s") with friendly non-technical copy.
-//   4. Instant non-blocking stopActiveTurn() that unblocks pending confirm gates
-//      in 0ms and runs backend.Abort() off the main thread (eliminating UI freezes).
+// Delivers Alma-grade 120Hz liquid smoothness using MyGo's native GPU animation
+// and streaming Markdown primitives (zero 22ms goroutine ticker, zero ui.Row
+// wrap-jump hacks, zero full-window invalidations during text streaming, and
+// zero idle frames/timers when settled):
+//   1. Native markdown.Stream(textSig, doneSig, opts) with per-message reactive
+//      signals: incremental block parser + single-paragraph RichText shaper +
+//      16-level per-word/CJK-ideograph ease-out GPU alpha fade (CatchUp 180ms,
+//      Fade 260ms on live desktop windows; AtOnce / Fade -1 in headless tests).
+//   2. Velocity-preserving critically-damped spring auto-scroll with automatic
+//      yield when the user scrolls upward and re-arm near bottom.
+//   3. Staggered Thinking -> Answer handoff: Thinking cue rises in 120ms after
+//      the user bubble with GPU breathing shimmer, then collapses height/opacity
+//      smoothly (220ms ease-out) as the first reply token arrives.
+//   4. 120Hz GPU orbiting ConicGradient perimeter sheen around the composer
+//      while active (unmounts cleanly when idle -> 0 idle frames).
+//   5. Instant non-blocking stopActiveTurn() that unblocks pending confirm gates
+//      in 0ms and aborts the backend asynchronously.
 
-const (
-	streamPacerInterval = 22 * time.Millisecond // ~45fps smooth adaptive reveal
-)
+type msgStreamSigs struct {
+	text *ui.Signal[string]
+	done *ui.Signal[bool]
+}
 
 type streamAnimState struct {
-	shownRunes     map[int]int // message ID -> currently revealed rune count
-	pacerOn        bool
-	turnStart      time.Time
-	sig            *ui.Signal[int] // fine-grained signal for streaming bubble, busy strip & sheen (avoids full-window rebuilds!)
-	imScrollState  *ui.ScrollState // persisted ScrollState so ScrollView NEVER snaps back to y=0 on rebuild
+	msgSigs map[int]*msgStreamSigs
+
+	busySig   *ui.Signal[int] // 1s elapsed-timer & tool-label signal (zero 22ms ticker)
+	busyStop  chan struct{}
+	busyOn    bool
+	turnStart time.Time
+	turnSeq   uint64
+
+	// Shared *markdown.Options cached per theme + live/headless mode.
+	streamMdOpts *markdown.Options
+	streamMdKey  string
+
+	// Persisted ScrollState so ScrollView NEVER resets to y=0 on rebuild.
+	imScrollState  *ui.ScrollState
 	imScrollSessID string
 	lastInnerH     float32
 	lastMsgCount   int
+	lastScrollMaxY float32
+	stickToBottom  bool
+	forceScroll    bool
 }
 
 var (
@@ -61,247 +79,291 @@ func streamExt(s *Shell) *streamAnimState {
 		return st
 	}
 	st = &streamAnimState{
-		shownRunes:    map[int]int{},
-		sig:           ui.NewSignal(0),
+		msgSigs:       map[int]*msgStreamSigs{},
+		busySig:       ui.NewSignal(0),
 		imScrollState: ui.NewScrollState(),
+		stickToBottom: true,
 	}
 	streamAnims[s] = st
 	return st
 }
 
-// notifyStreamTextDelta is called on the main thread when new streaming text
-// arrives on msg. On live desktop windows it starts the smooth 22ms adaptive
-// reveal pacer; in headless tests (s.panel == nil) text shows immediately.
+// ensureMsgSigs returns the persistent per-message reactive text/done signals
+// for m, creating them if needed and pruning stale entries on long sessions.
+func (st *streamAnimState) ensureMsgSigs(m *message) *msgStreamSigs {
+	if sigs, ok := st.msgSigs[m.id]; ok && sigs != nil {
+		return sigs
+	}
+	if len(st.msgSigs) > 256 {
+		cutoff := m.id - 128
+		for id, sig := range st.msgSigs {
+			if id < cutoff && (sig == nil || sig.done.Peek()) {
+				delete(st.msgSigs, id)
+			}
+		}
+	}
+	sigs := &msgStreamSigs{
+		text: ui.NewSignal(m.text),
+		done: ui.NewSignal(m.done),
+	}
+	st.msgSigs[m.id] = sigs
+	return sigs
+}
+
+// imStreamMarkdownOpts returns a shared *markdown.Options configured for Alma's
+// liquid per-word/CJK-ideograph fade on live desktop windows, and synchronous
+// AtOnce reveal (0 timers / 0 idle frames) in headless ui.Tester runs.
+func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
+	st := streamExt(s)
+	live := s.panel != nil
+	key := fmt.Sprintf("%s:%v", theme.Skin(), live)
+	if st.streamMdOpts != nil && st.streamMdKey == key {
+		return st.streamMdOpts
+	}
+	opts := s.imMarkdownOpts()
+	if live {
+		opts.Reveal = &markdown.Reveal{
+			Unit:    markdown.ByWord,
+			CatchUp: 180 * time.Millisecond,
+			Fade:    260 * time.Millisecond,
+		}
+	} else {
+		opts.Reveal = &markdown.Reveal{
+			Unit: markdown.AtOnce,
+			Fade: -1,
+		}
+	}
+	st.streamMdOpts = opts
+	st.streamMdKey = key
+	return opts
+}
+
+// markStreamUserSend re-arms sticky auto-scroll and forces a smooth glide to
+// bottom whenever the user launches a new message.
+func (s *Shell) markStreamUserSend() {
+	st := streamExt(s)
+	st.stickToBottom = true
+	st.forceScroll = true
+}
+
+// beginStreamTurn initializes turn motion state when a new prompt or autonomous
+// turn starts, starting the lightweight 1s elapsed-time ticker on live windows.
+func (s *Shell) beginStreamTurn() {
+	st := streamExt(s)
+	st.turnSeq++
+	if s.turnStart.IsZero() {
+		st.turnStart = time.Now()
+	} else {
+		st.turnStart = s.turnStart
+	}
+	st.stickToBottom = true
+	st.forceScroll = true
+	st.busySig.Set(st.busySig.Peek() + 1)
+	s.ensureBusyTicker()
+}
+
+// notifyStreamTextDelta updates ONLY the target message's reactive Signal[string]
+// on the main thread so mounted markdown.Stream instances advance natively at
+// display refresh rate without triggering any full-window s.invalidate().
 func (s *Shell) notifyStreamTextDelta(m *message) {
 	if m == nil {
 		return
 	}
 	st := streamExt(s)
-	if s.panel == nil {
-		st.shownRunes[m.id] = len([]rune(m.text))
-		return
+	sigs := st.ensureMsgSigs(m)
+	wasEmpty := sigs.text.Peek() == ""
+	if sigs.text.Peek() != m.text {
+		sigs.text.Set(m.text)
 	}
-	if _, exists := st.shownRunes[m.id]; !exists {
-		st.shownRunes[m.id] = 0
+	if sigs.done.Peek() != m.done {
+		sigs.done.Set(m.done)
 	}
-	s.ensureStreamPacer()
+	// On the very first text token, collapse the staggered Thinking cue cleanly.
+	if wasEmpty && strings.TrimSpace(m.text) != "" {
+		st.busySig.Set(st.busySig.Peek() + 1)
+	}
+	if s.chat.running {
+		s.ensureBusyTicker()
+	}
 }
 
-func (s *Shell) ensureStreamPacer() {
-	if s.panel == nil {
+// syncStreamMsgState synchronizes a message's reactive signals whenever its
+// text or done flag transitions (e.g. ToolStart closing a pre-tool bubble).
+func (s *Shell) syncStreamMsgState(m *message) {
+	if m == nil {
 		return
 	}
 	st := streamExt(s)
-	if st.pacerOn {
+	sigs, ok := st.msgSigs[m.id]
+	if !ok || sigs == nil {
 		return
 	}
-	st.pacerOn = true
+	if sigs.text.Peek() != m.text {
+		sigs.text.Set(m.text)
+	}
+	if sigs.done.Peek() != m.done {
+		sigs.done.Set(m.done)
+	}
+}
+
+// notifyStreamBusyChange refreshes the busy/tool strip reactively without a
+// full-window rebuild when tool activity changes mid-turn.
+func (s *Shell) notifyStreamBusyChange() {
+	st := streamExt(s)
+	st.busySig.Set(st.busySig.Peek() + 1)
+	if s.chat.running {
+		s.ensureBusyTicker()
+	}
+}
+
+// notifyStreamTurnDone flushes all active message signals to their final state,
+// cancels the 1s busy ticker immediately, and guarantees zero idle animations.
+func (s *Shell) notifyStreamTurnDone() {
+	st := streamExt(s)
+	for _, m := range s.chat.msgs {
+		if m.role == roleAgent {
+			s.syncStreamMsgState(m)
+		}
+	}
+	st.turnStart = time.Time{}
+	s.stopBusyTicker()
+	st.busySig.Set(st.busySig.Peek() + 1)
+}
+
+// ensureBusyTicker runs a lightweight 1-second timer ONLY while s.chat.running
+// on a live desktop window (s.panel != nil) to advance the calm elapsed counter
+// ("正在思考… 2s"). Headless tests never spawn any background goroutine.
+func (s *Shell) ensureBusyTicker() {
+	if s.panel == nil || !s.chat.running {
+		return
+	}
+	st := streamExt(s)
+	if st.busyOn {
+		return
+	}
+	stopCh := make(chan struct{})
+	st.busyStop = stopCh
+	st.busyOn = true
 	go func() {
-		ticker := time.NewTicker(streamPacerInterval)
+		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			if s.quitting {
+		for {
+			select {
+			case <-stopCh:
 				return
-			}
-			keepGoing := make(chan bool, 1)
-			s.onMain(func() {
-				keepGoing <- s.stepStreamPacer()
-			})
-			if !<-keepGoing {
-				return
+			case <-ticker.C:
+				if s.quitting {
+					return
+				}
+				keepGoing := make(chan bool, 1)
+				s.onMain(func() {
+					cur := streamExt(s)
+					if !s.chat.running || cur.busyStop != stopCh {
+						if cur.busyStop == stopCh {
+							cur.busyOn = false
+							cur.busyStop = nil
+						}
+						keepGoing <- false
+						return
+					}
+					cur.busySig.Set(cur.busySig.Peek() + 1)
+					keepGoing <- true
+				})
+				if !<-keepGoing {
+					return
+				}
 			}
 		}
 	}()
 }
 
-// stepStreamPacer advances revealed runes on active streaming messages and
-// keeps the live elapsed timer & composer sheen animating cleanly while busy.
-// Returns false as soon as the UI is completely idle (zero background frames).
-func (s *Shell) stepStreamPacer() bool {
+func (s *Shell) stopBusyTicker() {
 	st := streamExt(s)
-	advanced := false
-	stillCatchingUp := false
-
-	for _, m := range s.chat.msgs {
-		if m.role != roleAgent || m.text == "" {
-			continue
-		}
-		total := len([]rune(m.text))
-		shown, tracked := st.shownRunes[m.id]
-		if !tracked {
-			if m.done {
-				continue
-			}
-			shown = 0
-		}
-		if shown < total {
-			backlog := total - shown
-			step := 1
-			switch {
-			case m.done && backlog > 20:
-				step = max(4, backlog/4)
-			case backlog > 80:
-				step = max(8, backlog/5)
-			case backlog > 32:
-				step = max(4, backlog/7)
-			case backlog > 12:
-				step = 2
-			default:
-				step = 1
-			}
-			shown = min(total, shown+step)
-			st.shownRunes[m.id] = shown
-			advanced = true
-			if shown < total {
-				stillCatchingUp = true
-			}
-		}
-		if m.done && shown >= total {
-			delete(st.shownRunes, m.id)
-		}
+	if st.busyStop != nil {
+		close(st.busyStop)
+		st.busyStop = nil
 	}
+	st.busyOn = false
+}
 
-	if advanced || s.chat.running {
-		// Bump ONLY the fine-grained streaming signal — NEVER full-window s.invalidate()!
-		// This keeps ScrollView, sidebar, topbar, composer, and prior bubbles 100% rock-steady.
-		st.sig.Set(st.sig.Peek() + 1)
+// consoleMessageVisible reports whether m should appear in the Console IM chat
+// stream. Unlike Mode 1's floating panel (which hides unfinished bubbles behind
+// the Lite capsule until TurnDone), Console streams live !m.done agent bubbles
+// in real time via markdown.Stream.
+func (s *Shell) consoleMessageVisible(m *message) bool {
+	if m == nil || m.role == roleStep {
+		return false
 	}
-	if stillCatchingUp || s.chat.running {
+	if m.role == roleAgent {
+		if m.provisional || strings.TrimSpace(m.text) == "" {
+			return false
+		}
 		return true
 	}
-	st.pacerOn = false
-	// One final clean handoff so settled message switches from streaming view to final markdown.
-	st.sig.Set(st.sig.Peek() + 1)
+	return true
+}
+
+func (s *Shell) hasVisibleConsoleChatMsgs() bool {
+	for _, m := range s.chat.msgs {
+		if s.consoleMessageVisible(m) {
+			return true
+		}
+	}
 	return false
 }
 
-// flushStreamPacer finishes any remaining buffered text immediately (e.g. on Stop).
-func (s *Shell) flushStreamPacer() {
+// hasActiveStreamingText reports whether the current turn already has a live
+// (unfinished) agent message actively streaming non-empty text.
+func (s *Shell) hasActiveStreamingText() bool {
+	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+		m := s.chat.msgs[i]
+		if m.role == roleUser {
+			break
+		}
+		if m.role == roleAgent && !m.done && strings.TrimSpace(m.text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldShowBusyRow reports whether the staggered Thinking/Tool activity strip
+// should currently be visible. Once the agent starts streaming answer text with
+// no active tool call, the strip smoothly collapses out of the way.
+func (s *Shell) shouldShowBusyRow() bool {
+	if !s.chat.running {
+		return false
+	}
+	if strings.TrimSpace(s.chat.tool) != "" {
+		return true
+	}
+	return !s.hasActiveStreamingText()
+}
+
+// consoleRenderAgentBubbleBody renders completed agent messages with static
+// markdown.View and actively streaming messages with MyGo's native
+// markdown.Stream bound directly to per-message reactive signals (no ui.Dynamic
+// teardown, no ui.Row wrap-jumps, no blinking cursor blob).
+// Returns (sigs, revealed) for streaming bubbles so callers can hold hover
+// actions until both done && revealed; returns (nil, nil) for completed bubbles.
+func (s *Shell) consoleRenderAgentBubbleBody(m *message) (*msgStreamSigs, ui.Reader[bool]) {
+	opts := s.imStreamMarkdownOpts()
+	if m.done {
+		markdown.View(m.text, opts)
+		return nil, nil
+	}
 	st := streamExt(s)
-	for _, m := range s.chat.msgs {
-		if m.role == roleAgent {
-			delete(st.shownRunes, m.id)
+	sigs := st.ensureMsgSigs(m)
+	if sigs.text.Peek() != m.text || sigs.done.Peek() != m.done {
+		// Pure replacement if a caller mutated m directly without notifyStreamTextDelta.
+		sigs = &msgStreamSigs{
+			text: ui.NewSignal(m.text),
+			done: ui.NewSignal(m.done),
 		}
+		st.msgSigs[m.id] = sigs
 	}
-}
-
-func (s *Shell) visibleStreamText(m *message) (text string, streaming bool) {
-	if m == nil {
-		return "", false
-	}
-	if s.panel == nil {
-		return m.text, !m.done
-	}
-	st := streamExt(s)
-	rs := []rune(m.text)
-	total := len(rs)
-	shown, tracked := st.shownRunes[m.id]
-	if !tracked {
-		if !m.done {
-			st.shownRunes[m.id] = total
-			return m.text, true
-		}
-		return m.text, false
-	}
-	if shown >= total {
-		return m.text, !m.done
-	}
-	return string(rs[:shown]), true
-}
-
-// consoleRenderAgentBubbleBody renders markdown cleanly for completed messages
-// and applies Alma's soft feathered trailing-edge reveal + breathing cursor
-// while the response is actively streaming. Only actively streaming bubbles
-// subscribe to the fine-grained stream signal (zero full-window rebuilds).
-func (s *Shell) consoleRenderAgentBubbleBody(m *message) {
-	st := streamExt(s)
-	_, streamingNow := s.visibleStreamText(m)
-	if !streamingNow {
-		markdown.View(m.text, s.imMarkdownOpts())
-		return
-	}
-	ui.Dynamic(func() {
-		_ = st.sig.Get()
-		s.consoleRenderAgentBubbleBodyInner(m)
-	})
-}
-
-func (s *Shell) consoleRenderAgentBubbleBodyInner(m *message) {
-	accent := s.consoleAccent()
-	vis, streaming := s.visibleStreamText(m)
-	if !streaming {
-		markdown.View(vis, s.imMarkdownOpts())
-		return
-	}
-
-	// If inside an unclosed code fence or table/list line, render clean markdown + breathing dot
-	// so code blocks and tables never jitter during streaming.
-	inCodeFence := strings.Count(vis, "```")%2 == 1
-	lastNL := strings.LastIndex(vis, "\n")
-	settled := ""
-	activeLine := vis
-	if lastNL >= 0 {
-		settled = vis[:lastNL]
-		activeLine = vis[lastNL+1:]
-	}
-	plainActive := !inCodeFence &&
-		!strings.HasPrefix(strings.TrimSpace(activeLine), "#") &&
-		!strings.HasPrefix(strings.TrimSpace(activeLine), "|") &&
-		!strings.Contains(activeLine, "**") &&
-		!strings.Contains(activeLine, "`") &&
-		!strings.Contains(activeLine, "](")
-
-	if !plainActive || strings.TrimSpace(activeLine) == "" {
-		markdown.View(vis, s.imMarkdownOpts())
-		s.consoleStreamingDot(accent.Primary)
-		return
-	}
-
-	if strings.TrimSpace(settled) != "" {
-		markdown.View(settled, s.imMarkdownOpts())
-	}
-
-	// Alma-style soft feathered leading edge on the active streaming line:
-	// solid prefix + last up to 6 runes gently fading 0.78 -> 0.48 -> 0.24 + breathing dot.
-	rs := []rune(activeLine)
-	n := len(rs)
-	tailN := min(6, n)
-	solidStr := string(rs[:n-tailN])
-	tail := rs[n-tailN:]
-
-	seg1End := max(0, len(tail)-4)
-	seg2End := max(seg1End, len(tail)-2)
-	s1 := string(tail[:seg1End])
-	s2 := string(tail[seg1End:seg2End])
-	s3 := string(tail[seg2End:])
-
-	ui.Row().Key(fmt.Sprintf("c-stream-line-%d", m.id)).Style(style.Wrap(true), style.Align(style.Center), style.Gap(0)).Children(func() {
-		if solidStr != "" {
-			ui.Text(solidStr).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(theme.Ink))
-		}
-		if s1 != "" {
-			ui.Text(s1).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(theme.Ink.Alpha(0.78)))
-		}
-		if s2 != "" {
-			ui.Text(s2).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(theme.Ink.Alpha(0.48)))
-		}
-		if s3 != "" {
-			ui.Text(s3).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(theme.Ink.Alpha(0.26)))
-		}
-		s.consoleStreamingDot(accent.Primary)
-	})
-}
-
-func (s *Shell) consoleStreamingDot(col style.Color) {
-	phase := 0.85
-	if s.panel != nil {
-		t := float64(time.Now().UnixMilli()%1200) / 1200.0
-		phase = 0.35 + 0.65*(0.5+0.5*math.Sin(t*2*math.Pi))
-	}
-	ui.Box().Style(
-		style.Width(6), style.Height(6), style.Radius(3), style.Margin(0, 0, 0, 5),
-		style.Background(col.Alpha(float32(phase))), style.NoShrink(true),
-	)
+	md := markdown.Stream(sigs.text, sigs.done, opts)
+	return sigs, md.Revealed()
 }
 
 // friendlyBusyLabel turns technical tool phrases into calm, human-friendly status text.
@@ -323,66 +385,97 @@ func (s *Shell) friendlyBusyLabel(raw string) string {
 	}
 }
 
-// consoleChatBusyRow renders Alma's calm live activity strip with elapsed seconds,
-// subscribing ONLY to the fine-grained stream signal (zero full-window rebuilds).
+// consoleChatBusyRow renders Alma's staggered Thinking/Activity cue with
+// subtle GPU breathing shimmer and smooth height+opacity collapse on handoff
+// to the streaming answer. Subscribes ONLY to st.busySig (0 full rebuilds).
 func (s *Shell) consoleChatBusyRow() {
 	st := streamExt(s)
-	if st.turnStart.IsZero() {
-		st.turnStart = time.Now()
-	}
-	ui.Dynamic(func() {
-		_ = st.sig.Get()
-		if !s.chat.running {
-			return
-		}
-		elapsed := int(time.Since(st.turnStart).Seconds())
-		lbl := s.friendlyBusyLabel(s.chat.tool)
-		if elapsed >= 1 {
-			lbl = fmt.Sprintf("%s  %ds", lbl, elapsed)
-		}
-		ui.Row().Key("c-chat-busy").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2)).Children(func() {
-			theme.Mark(4.5, true, ui.Current().Now())
-			ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+	ui.Show(func() bool {
+		_ = st.busySig.Get()
+		return s.shouldShowBusyRow()
+	}, func() {
+		rowEl := ui.Row().Key(fmt.Sprintf("c-chat-busy-%d", st.turnSeq)).Style(
+			style.Gap(8), style.Align(style.Center), style.Padding(4, 2), style.Overflow(style.Clip),
+			style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 6})),
+			style.Exit(style.Opacity(0), style.Height(0)),
+			ui.Animate(&ui.Transition{
+				Pose:         true,
+				Opacity:      true,
+				Height:       true,
+				Animation:    delayed(curve(curveOut, 220), 120*time.Millisecond),
+				ExitDuration: 220 * time.Millisecond,
+				ExitEase:     curveOut,
+				ExitDelay:    -1,
+			}),
+		)
+		rowEl.Children(func() {
+			theme.Mark(4.5, s.panel != nil, ui.Current().Now())
+			lblEl := ui.Text(func() string {
+				_ = st.busySig.Get()
+				if !s.chat.running {
+					return ""
+				}
+				elapsed := 0
+				if !st.turnStart.IsZero() {
+					elapsed = int(time.Since(st.turnStart).Seconds())
+				}
+				lbl := s.friendlyBusyLabel(s.chat.tool)
+				if elapsed >= 1 {
+					lbl = fmt.Sprintf("%s  %ds", lbl, elapsed)
+				}
+				return lbl
+			}).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+			if s.panel != nil {
+				shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
+				lblEl.Style(ui.LiveOpacity(func() float32 {
+					return 0.55 + 0.45*shimmer.Get()
+				}))
+			}
 		})
 	})
 }
 
-// consoleComposerSheen renders a subtle luminous gliding sheen along the top
-// edge of the composer box while a turn is active (inspired by Alma), driven
-// purely by the fine-grained stream signal so the rest of the window never redraws.
+// consoleComposerSheen renders Alma's 1.25px GPU-composited orbiting specular
+// light beam around the composer's rounded 28px perimeter while a turn is
+// running. Unmounts completely when idle (0 idle frames, 0 goroutines).
 func (s *Shell) consoleComposerSheen() {
 	if !s.chat.running {
 		return
 	}
-	st := streamExt(s)
 	accent := s.consoleAccent()
-	ui.Box().Key("c-comp-sheen-track").Style(
-		style.Position(style.Absolute), style.Top(0), style.Left(24), style.Right(24), style.Height(2),
-		style.Overflow(style.Clip),
-	).PassThrough(true).Children(func() {
-		ui.Dynamic(func() {
-			_ = st.sig.Get()
-			if !s.chat.running {
-				return
-			}
-			leftPx := float32(140)
-			if s.panel != nil {
-				t := float64(time.Now().UnixMilli()%1800) / 1800.0
-				eased := 0.5 - 0.5*math.Cos(t*2*math.Pi)
-				leftPx = float32(28 + eased*440)
-			}
-			ui.Box().Key("c-comp-sheen-bar").Style(
-				style.Position(style.Absolute), style.Top(0), style.Left(leftPx),
-				style.Width(140), style.Height(2), style.Radius(999),
-				style.Background(accent.Primary.Alpha(0.55)),
-			)
-		})
-	})
+	ring := ui.Box().Key("c-comp-sheen-ring").Style(
+		style.Position(style.Absolute),
+		style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+		style.Radius(28), style.BorderWidth(1.25), style.BorderColor(style.Transparent),
+		style.Enter(style.Opacity(0)),
+		style.Opacity(1),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 220)}),
+	).PassThrough(true)
+
+	if s.panel != nil {
+		angle := ui.Loop(2600*time.Millisecond, ui.Linear)
+		ring.Style(style.Dynamic(func() style.Attr {
+			a := angle.Get() * 360
+			return ui.BorderGradient(ui.ConicGradient{
+				Angle: a,
+				Stops: []ui.GradientStop{
+					{At: 0.00, Color: style.Transparent},
+					{At: 0.76, Color: style.Transparent},
+					{At: 0.88, Color: accent.Primary.Alpha(0.55)},
+					{At: 0.95, Color: accent.Primary.Alpha(0.18)},
+					{At: 1.00, Color: style.Transparent},
+				},
+			})
+		}))
+	} else {
+		// Headless tests: static subtle border highlight (zero ui.Loop frames).
+		ring.Style(style.BorderColor(accent.Primary.Alpha(0.35)))
+	}
 }
 
 // stopActiveTurn unblocks any pending confirmation gates immediately (0ms),
 // stops active streaming cleanly, clears running state, and aborts the backend
-// asynchronously so clicking the red Stop button NEVER freezes the macOS UI.
+// asynchronously so clicking the Stop button NEVER freezes the UI.
 func (s *Shell) stopActiveTurn() {
 	for _, m := range s.chat.msgs {
 		if m.confirm != nil && m.confirm.state == confirmPending {
@@ -395,8 +488,7 @@ func (s *Shell) stopActiveTurn() {
 	s.console.reviewConfirmID = 0
 	s.chat.running = false
 	s.chat.tool = ""
-	streamExt(s).turnStart = time.Time{}
-	s.flushStreamPacer()
+	s.notifyStreamTurnDone()
 	if b := s.backendForSession(s.sess.activeID); b != nil {
 		go func(be interface{ Abort() error }) {
 			_ = be.Abort()

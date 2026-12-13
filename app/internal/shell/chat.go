@@ -308,6 +308,7 @@ func (s *Shell) appendSessionError(sessID, errText, retryText, origin string, de
 		if clearRunning {
 			s.chat.running = false
 			s.liteFinishTurn()
+			s.notifyStreamTurnDone()
 		}
 		if decQueue && s.chat.queuedCount > 0 {
 			s.chat.queuedCount--
@@ -390,6 +391,7 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 		targetBackend := s.backendForSession(activeSessID)
 		s.setChatInput("")
 		s.chat.hasAnswer = false
+		s.markStreamUserSend()
 		s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true})
 		s.recordSessionActivity(true, fullDisplayText)
 		wireQueued := appShotPrefix + fullDisplayText
@@ -476,11 +478,10 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	s.chat.sel = -1
 	s.usage.log("prompt_sent", map[string]any{"origin": origin})
 	s.turnStart = time.Now()
-	streamExt(s).turnStart = s.turnStart
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
-	s.ensureStreamPacer()
+	s.beginStreamTurn()
 	s.invalidate()
 	activeSessID := s.sess.activeID
 	if activeSessID == "" {
@@ -590,6 +591,7 @@ func (s *Shell) beginAutonomousTurn() {
 	s.turnStart = time.Now()
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
+	s.beginStreamTurn()
 	s.litePushPhase(phaseOutput, s.tr("后台任务已完成…", "Background task ready…"), "")
 	if !s.panelShowing() && !s.liteVisible() {
 		s.pulseUntil = time.Now().Add(3 * time.Second)
@@ -648,15 +650,18 @@ func (s *Shell) applyEvent(e agent.Event) {
 			}
 			last.needBreak = false
 		}
+		wasEmpty := strings.TrimSpace(last.text) == ""
 		last.text += e.Text
+		firstVisible := created || (wasEmpty && strings.TrimSpace(last.text) != "")
 		toolCleared := c.tool != ""
 		c.tool = ""
 		if s.IsConsoleVisible() && !s.isWorkbenchSessionActive() {
 			s.notifyStreamTextDelta(last)
-			if created || toolCleared {
+			if firstVisible || toolCleared {
 				s.chat.lastStreamInv = time.Now()
-			} else if s.panel != nil {
-				// Pacer drives smooth ~45fps rune reveals on live macOS windows.
+			} else {
+				// Reactive per-message Signal drives native markdown.Stream directly —
+				// ZERO full-window s.invalidate() rebuilds during streaming!
 				return
 			}
 		} else if created || toolCleared {
@@ -693,14 +698,17 @@ func (s *Shell) applyEvent(e agent.Event) {
 				// A card message will follow in the stream; close the text bubble
 				// cleanly without marking it provisional so the intro stays visible.
 				last.done = true
+				s.syncStreamMsgState(last)
 			default:
 				// Pre-tool narration before a work tool: shown softly while tools
 				// run, collapsed into Trace once a final post-tool reply arrives,
 				// and promoted on TurnDone if it was the turn's only reply.
 				last.done = true
 				last.provisional = true
+				s.syncStreamMsgState(last)
 			}
 		}
+		s.notifyStreamBusyChange()
 		if s.isWorkbenchSessionActive() && toolBase != "show_chips" {
 			st := buildRichToolStep(e.Tool, e.ToolID, e.Args, phase, label, time.Now())
 			s.appendRichStep(st)
@@ -716,9 +724,11 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if c.running && normalizedToolName(e.Tool) != "show_chips" {
 			s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 		}
+		s.notifyStreamBusyChange()
 	case agent.Retrying:
 		c.tool = s.tr("重试中：", "Retrying: ") + e.Text
 		s.litePushPhase(phaseTool, c.tool, "retry")
+		s.notifyStreamBusyChange()
 	case agent.Error:
 		s.clearA2ATurn()
 		m := s.notice(e.Text, true)
@@ -737,7 +747,6 @@ func (s *Shell) applyEvent(e agent.Event) {
 		wasBGWakeup := s.bgWakeupTurn
 		s.bgWakeupTurn = false
 		c.running, c.tool = false, ""
-		streamExt(s).turnStart = time.Time{}
 		// pi-go drains all queued follow-ups before emitting EventAgentSettled -> TurnDone.
 		c.queuedCount = 0
 		if c.status == agent.Busy {
@@ -779,6 +788,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 				}
 			}
 		}
+		s.notifyStreamTurnDone()
 		tier, _ := s.settleTurnMessages(turnID, wasBGWakeup || wasProactive)
 		if last := s.lastCompletedAgentMsg(turnID); last != nil {
 			if e.EntryID != "" {

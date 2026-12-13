@@ -48,10 +48,10 @@ type consoleBusinessFolder struct {
 }
 
 var consoleDomainModules = []consoleDomainModule{
-	{ID: "product-dev", Name: "产品研发", Badge: "产品研发", Glyph: "研", Seed: theme.SeedSlate, Summary: "挂载研发迭代指标、三栏看板、代码 PR 影响面与发布检查单"},
-	{ID: "client-delivery", Name: "客户交付", Badge: "客户交付", Glyph: "交", Seed: theme.SeedTeal, Summary: "挂载四阶段里程碑进度、交付物签收台账与阻塞催签协同"},
-	{ID: "growth-campaign", Name: "增长与内容", Badge: "增长与内容", Glyph: "增", Seed: theme.SeedMoss, Summary: "挂载增长漏斗指标、多渠道内容排期矩阵与品牌素材口径检查"},
-	{ID: "general", Name: "通用底座", Badge: "通用底座", Glyph: "通", Seed: theme.SeedSlate, Summary: "纯通用底座与严格隔离模式（概览、文件、规则与待办清单）"},
+	{ID: "product-dev", Name: "产品研发", Badge: "产品研发", Glyph: "研", Seed: theme.SeedSlate, Summary: "研发迭代指标、三栏看板、代码 PR 影响面与发布检查单"},
+	{ID: "client-delivery", Name: "客户交付", Badge: "客户交付", Glyph: "交", Seed: theme.SeedTeal, Summary: "四阶段里程碑进度、交付物签收台账与阻塞催签协同"},
+	{ID: "growth-campaign", Name: "增长与内容", Badge: "增长与内容", Glyph: "增", Seed: theme.SeedMoss, Summary: "增长漏斗指标、多渠道内容排期矩阵与品牌素材口径检查"},
+	{ID: "general", Name: "通用项目", Badge: "通用项目", Glyph: "通", Seed: theme.SeedSlate, Summary: "通用项目空间（概览、文件、规则与待办清单）"},
 }
 
 var consoleBusinessFolders = []consoleBusinessFolder{
@@ -577,7 +577,7 @@ func (s *Shell) consoleProjectsView() {
 		}
 	}
 
-	projSub := s.tr("统一通用项目底座，按预置业务模块呈现专属工作区，支持个人、团队共享与严格隔离。", "Universal project workspace with built-in domain modules for personal, shared, and isolated work.")
+	projSub := s.tr("按项目类型呈现专属工作区，支持个人、团队共享与严格隔离。", "Project workspaces organized by type for personal, shared, and isolated work.")
 	if s.console.xrayMode {
 		projSub = s.tr("统一通用项目底座，按开发者预置的业务扩展槽（project.businessPanel）呈现专属工作区。", "Universal project base with developer-owned project.businessPanel extension slots.")
 	}
@@ -1297,7 +1297,7 @@ func (s *Shell) consoleProjectRulesTab(p memory.ProjectMeta) {
 		} else {
 			display := rules
 			if display == "" {
-				display = s.tr("尚未配置专属项目规则；默认遵循团队通用底座记忆策略与全局强制红线。", "No custom project rules configured yet.")
+				display = s.tr("尚未配置专属项目规则；默认遵循全局记忆策略与项目隔离规则。", "No custom project rules configured yet.")
 			}
 			ui.Box().Style(style.Padding(12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
 				ui.Text(display).Style(style.Font(mono), style.FontSize(12), style.LineHeight(1.6), style.TextColor(theme.Ink2))

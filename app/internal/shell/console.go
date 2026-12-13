@@ -942,9 +942,8 @@ func (s *Shell) consoleTopBar() {
 						navPill("overview", s.tr("概览", "Overview"), s.console.view == cViewOverview, false, func() { s.consoleSwitchView(cViewOverview) })
 						navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
 						navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
-						navPill("files", s.tr("文件", "Files"), s.console.view == cViewFiles, false, func() { s.consoleSwitchView(cViewFiles) })
 
-						// Hub dropdown chevron button (待办 / 点子 / 日程 / 定时任务 / Hooks / 技能 / 资源库)
+						// Hub dropdown chevron button (待办 / 文件 / 点子 / 日程 / 定时任务 / Hooks / 技能 / 资源库)
 						hubActive := s.isConsoleHubView()
 						hubLabel := s.consoleHubLabel()
 						hubBg, hubFg := style.Transparent, theme.Ink2
@@ -1011,7 +1010,7 @@ func (s *Shell) consoleHeaderTitle() string {
 
 func (s *Shell) isConsoleHubView() bool {
 	switch s.console.view {
-	case cViewInbox, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks:
+	case cViewInbox, cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks:
 		return true
 	}
 	return false
@@ -1021,6 +1020,8 @@ func (s *Shell) consoleHubLabel() string {
 	switch s.console.view {
 	case cViewInbox:
 		return s.tr("待办", "Inbox")
+	case cViewFiles:
+		return s.tr("文件", "Files")
 	case cViewIdeas:
 		return s.tr("点子", "Ideas")
 	case cViewTasks:
@@ -1121,6 +1122,7 @@ func (s *Shell) consoleHubPopover() {
 				ibxBadge = fmt.Sprint(n)
 			}
 			row(cViewInbox, s.tr("待办与收件箱", "Inbox & Todos"), lucide.Inbox(), ibxBadge)
+			row(cViewFiles, s.tr("文件空间", "File Space"), lucide.FolderOpen(), "")
 			row(cViewIdeas, s.tr("点子", "Ideas"), lucide.Lightbulb(), ideasCnt)
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
 			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))

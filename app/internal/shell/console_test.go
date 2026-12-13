@@ -38,10 +38,13 @@ func TestConsoleViewsWorkbenchAndModeSwitch(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"概览", "对话", "项目", "主聊天", "工作台"} {
+	for _, want := range []string{"对话", "项目", "主聊天", "工作台"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Console chat view missing %q in texts: %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "概览") {
+		t.Fatalf("Console top nav must not show removed 概览 tab; texts: %s", joined)
 	}
 
 	// 2. Switch to Mode 3 (T3-style Workbench) + test borderless worklog & right surface launcher/Diff

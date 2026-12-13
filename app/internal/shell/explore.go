@@ -453,7 +453,7 @@ func (s *Shell) openExploreApp(appID string) {
 	if inConsole {
 		switch appID {
 		case "today":
-			s.consoleSwitchView(cViewOverview)
+			s.consoleSwitchView(cViewInbox)
 			return
 		case "todo", "inbox":
 			s.consoleSwitchView(cViewInbox)

@@ -92,7 +92,7 @@ func TestSurfaceCatalogAndBoardModulesTearOutAndDock(t *testing.T) {
 		byID[sp.ID] = sp
 	}
 	required := []string{
-		"overview", "chat", "attention", "inbox", "files", "projects", "tasks",
+		"chat", "attention", "inbox", "files", "projects", "tasks",
 		"calendar", "ideas", "automations", "hooks", "skills", "resources",
 		"project:" + proj.ID,
 		"settings:models", "settings:appearance", "settings:shortcuts", "settings:connectors",
@@ -118,7 +118,6 @@ func TestSurfaceCatalogAndBoardModulesTearOutAndDock(t *testing.T) {
 		wantProjID string
 		wantTab    string
 	}{
-		{"overview", cViewOverview, "", ""},
 		{"chat", cViewChat, "", ""},
 		{"attention", cViewAttention, "", ""},
 		{"inbox", cViewInbox, "", ""},

@@ -886,9 +886,6 @@ func (s *Shell) consoleSettingsStickyHeader() {
 		).Children(func() {
 			if ia.returnView != "" && ia.returnView != cViewSettings {
 				backLbl := s.tr("← 返回对话", "← Back to Chat")
-				if ia.returnView == cViewOverview {
-					backLbl = s.tr("← 返回概览", "← Back to Overview")
-				}
 				s.consoleQuietBtn("cset-back-btn", backLbl, func() {
 					target := ia.returnView
 					ia.returnView = ""

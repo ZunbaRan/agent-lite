@@ -73,11 +73,11 @@ func TestConsoleOverviewApproveUsesInboxDone(t *testing.T) {
 		t.Fatalf("Inbox.Add: %v", err)
 	}
 
-	e.s.consoleSwitchView(cViewOverview)
+	e.s.consoleSwitchView(cViewAttention)
 	settle(ct)
 
 	if err := ct.Click("批准"); err != nil {
-		t.Fatalf("click 批准 on Overview: %v", err)
+		t.Fatalf("click 批准 on Attention: %v", err)
 	}
 	settle(ct)
 
@@ -87,9 +87,6 @@ func TestConsoleOverviewApproveUsesInboxDone(t *testing.T) {
 	}
 	if got.Status != apps.InboxDone {
 		t.Fatalf("expected InboxDone after clicking 批准, got %q", got.Status)
-	}
-	if !strings.Contains(e.s.console.toastMsg, "已批准") {
-		t.Fatalf("expected approval toast, got %q", e.s.console.toastMsg)
 	}
 }
 

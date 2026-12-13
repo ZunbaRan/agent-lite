@@ -349,11 +349,6 @@ var canonicalSettingsCategories = []string{
 func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 	return []SurfaceSpec{
 		{
-			ID: "overview", Kind: SurfaceKindModule,
-			Title: s.tr("概览", "Overview"), Subtitle: s.tr("今日焦点、交付上下文与系统守护", "Today's focus, work context & system guard"),
-			BoardView: cViewOverview, DefaultW: 640, DefaultH: 600, Tone: "agent", Seed: theme.SeedSlate,
-		},
-		{
 			ID: "chat", Kind: SurfaceKindModule,
 			Title: s.tr("对话", "Chat"), Subtitle: s.tr("主对话与工作台会话", "Main chat & workbench sessions"),
 			BoardView: cViewChat, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedIris,
@@ -562,7 +557,7 @@ func (s *Shell) builtinFragmentToSurface(fragID string) (string, bool) {
 	case "builtin:skills":
 		return "skills", true
 	case "today:brief":
-		return "overview", true
+		return "inbox", true
 	case "builtin:workspace":
 		return "files", true
 	case "builtin:settings":
@@ -756,7 +751,7 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 	case SurfaceKindSettingItem:
 		s.NavigateToConsoleSetting(spec.Category, spec.TargetParam, "")
 	default:
-		s.consoleSwitchView(cViewOverview)
+		s.consoleSwitchView(cViewChat)
 	}
 	s.invalidate()
 	return nil

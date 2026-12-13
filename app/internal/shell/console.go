@@ -458,6 +458,9 @@ func (s *Shell) consoleAccent() theme.SeedPalette {
 
 func (s *Shell) consoleSwitchView(view string) {
 	s.ensureConsoleState()
+	if view == "" || view == cViewOverview {
+		view = cViewChat
+	}
 	if s.console.view != view {
 		s.viewsClearNotice()
 	}
@@ -661,8 +664,6 @@ func (s *Shell) ConsoleView() {
 								style.Overflow(style.Clip), paneMargin,
 							).Children(func() {
 								switch s.console.view {
-								case cViewOverview:
-									s.consoleOverviewView()
 								case cViewAttention:
 									s.consoleAttentionView()
 								case cViewProjects:
@@ -956,7 +957,6 @@ func (s *Shell) consoleTopBar() {
 							}).OnClick(onClick)
 						}
 
-						navPill("overview", s.tr("概览", "Overview"), s.console.view == cViewOverview, false, func() { s.consoleSwitchView(cViewOverview) })
 						navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
 						navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
 

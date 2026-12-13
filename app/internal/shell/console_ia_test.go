@@ -39,16 +39,14 @@ func TestConsoleOverviewPortalsAndModelPopover(t *testing.T) {
 	e.s.consoleSwitchView(cViewOverview)
 	settle(ct)
 
+	// Overview has been removed from top nav: switching to cViewOverview routes cleanly to Chat,
+	// where the inline Model/Thinking Popover and Settings Portal + smart Back button live.
 	ovTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{
-		"今日焦点", "近期交付与上下文", "协作与待确认", "连接与系统守护",
-		"deepseek-v4-flash · 思考：低",
-		"2 项待授权", "屏幕录制等 2 项未授权", "记录中",
-		"核对客户交付清单", "对外客户确认邮件待发",
-	} {
-		if !strings.Contains(ovTxt, want) {
-			t.Fatalf("Overview missing %q; got: %s", want, ovTxt)
-		}
+	if strings.Contains(ovTxt, "概览") {
+		t.Fatalf("top nav must no longer render 概览; got: %s", ovTxt)
+	}
+	if !strings.Contains(ovTxt, "deepseek-v4-flash · 思考：低") {
+		t.Fatalf("Chat header missing model capsule; got: %s", ovTxt)
 	}
 
 	// Open inline Model/Thinking Popover and switch to Pro + High
@@ -67,34 +65,32 @@ func TestConsoleOverviewPortalsAndModelPopover(t *testing.T) {
 		t.Fatalf("expected unambiguous colon thinking label after switching to pro; got: %s", strings.Join(ct.Texts(), " | "))
 	}
 
-	// Dismiss the open model popover before clicking Overview cards underneath
+	// Dismiss the open model popover
 	if err := ct.Click("关闭"); err != nil {
 		t.Fatalf("close model popover: %v", err)
 	}
 	settle(ct)
 
-	// Click Evening Review pill -> portal directly into Shortcuts & Briefings with highlight & Back button
-	if err := ct.Click("晚间回顾 · 18:00 开启"); err != nil {
-		t.Fatalf("click evening review portal pill: %v", err)
-	}
+	// Navigate to Settings -> Shortcuts via portal and verify highlight + smart Back button to Chat
+	e.s.NavigateToConsoleSetting("shortcuts", "evening-review", cViewChat)
 	settle(ct)
 	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "shortcuts" {
 		t.Fatalf("expected portal to jump to settings/shortcuts, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
 	}
 	setTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"← 返回概览", "已定位", "⌥ Space", "晚间回顾（18:00 后）"} {
+	for _, want := range []string{"← 返回对话", "已定位", "⌥ Space", "晚间回顾（18:00 后）"} {
 		if !strings.Contains(setTxt, want) {
 			t.Fatalf("Settings shortcuts portal missing %q; got: %s", want, setTxt)
 		}
 	}
 
-	// Return to Overview via smart Back button
-	if err := ct.Click("← 返回概览"); err != nil {
+	// Return to Chat via smart Back button
+	if err := ct.Click("← 返回对话"); err != nil {
 		t.Fatalf("click smart back button: %v", err)
 	}
 	settle(ct)
-	if e.s.console.view != cViewOverview {
-		t.Fatalf("expected Back button to return to Overview, got %q", e.s.console.view)
+	if e.s.console.view != cViewChat {
+		t.Fatalf("expected Back button to return to Chat, got %q", e.s.console.view)
 	}
 }
 

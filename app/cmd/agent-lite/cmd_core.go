@@ -21,6 +21,48 @@ func newFlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
+// parseFlags allows subcommand flags to appear before or after positional
+// arguments (e.g. `project create "Title" --scope isolated`), matching
+// parseGlobalFlags ergonomics while respecting `--` termination.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	var flagArgs, posArgs []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			trimmed := strings.TrimLeft(a, "-")
+			name := trimmed
+			hasEq := false
+			if eq := strings.IndexByte(trimmed, '='); eq >= 0 {
+				name = trimmed[:eq]
+				hasEq = true
+			}
+			f := fs.Lookup(name)
+			if f != nil {
+				flagArgs = append(flagArgs, a)
+				isBool := false
+				if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+					isBool = true
+				}
+				if !hasEq && !isBool && i+1 < len(args) {
+					i++
+					flagArgs = append(flagArgs, args[i])
+				}
+				continue
+			}
+			// Unknown flag: forward to fs.Parse so it returns a clear flag error.
+			flagArgs = append(flagArgs, a)
+			continue
+		}
+		posArgs = append(posArgs, a)
+	}
+	reordered := append(flagArgs, posArgs...)
+	return fs.Parse(reordered)
+}
+
 func (a *cliApp) cmdStatus(_ []string) error {
 	var res control.StatusResponse
 	env, err := a.client.Do(a.ctx, http.MethodGet, "/v1/status", nil, &res)
@@ -80,9 +122,24 @@ func (a *cliApp) cmdSurface(args []string) error {
 	}
 	switch strings.ToLower(args[0]) {
 	case "list", "ls":
+		fs := newFlagSet("surface list")
+		onlyActive := fs.Bool("active", false, "only show currently torn-out surfaces")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return control.ErrInvalidArg(err.Error())
+		}
 		var res control.SurfacesResponse
 		if _, err := a.client.Do(a.ctx, http.MethodGet, "/v1/surfaces", nil, &res); err != nil {
 			return err
+		}
+		if *onlyActive {
+			if a.opts.JSON {
+				a.emitJSON(map[string]any{"torn_out": res.TornOut})
+				return nil
+			}
+			for _, t := range res.TornOut {
+				fmt.Fprintf(a.out, "* %-28s %-18s %s\n", t.ID, t.Kind, t.Title)
+			}
+			return nil
 		}
 		if a.opts.JSON {
 			a.emitJSON(res)
@@ -147,7 +204,7 @@ func (a *cliApp) cmdChat(args []string) error {
 		steer := fs.Bool("steer", false, "steer active turn")
 		stream := fs.Bool("stream", false, "stream deltas")
 		timeoutStr := fs.String("timeout", "120s", "wait timeout")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		msg := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -204,7 +261,7 @@ func (a *cliApp) cmdChat(args []string) error {
 	case "history":
 		fs := newFlagSet("chat history")
 		limit := fs.Int("limit", 30, "max messages")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		sessID := a.opts.Session
@@ -235,7 +292,7 @@ func (a *cliApp) cmdChat(args []string) error {
 func (a *cliApp) cmdCompact(args []string) error {
 	fs := newFlagSet("compact")
 	instr := fs.String("instructions", "", "compaction instructions")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return control.ErrInvalidArg(err.Error())
 	}
 	instructions := strings.TrimSpace(*instr)
@@ -285,7 +342,7 @@ func (a *cliApp) cmdSession(args []string) error {
 		kind := fs.String("kind", "side", "side or workbench")
 		project := fs.String("project", "", "project slug")
 		dir := fs.String("dir", "", "working directory")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -440,7 +497,7 @@ func (a *cliApp) cmdProject(args []string) error {
 	case "list", "ls":
 		fs := newFlagSet("project list")
 		all := fs.Bool("all", false, "include archived projects")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := "/v1/projects"
@@ -479,7 +536,7 @@ func (a *cliApp) cmdProject(args []string) error {
 		scope := fs.String("scope", "", "personal|shared|isolated")
 		isolated := fs.Bool("isolated", false, "create as isolated project")
 		summary := fs.String("summary", "", "project description")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		name := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -613,7 +670,7 @@ func (a *cliApp) cmdCard(args []string) error {
 	case "close":
 		fs := newFlagSet("card close")
 		all := fs.Bool("all", false, "close all cards")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		id := ""
@@ -636,7 +693,7 @@ func (a *cliApp) cmdCard(args []string) error {
 		title := fs.String("title", "", "card title")
 		body := fs.String("body", "", "card body")
 		tone := fs.String("tone", "", "card tone")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		b := *body

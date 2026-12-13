@@ -296,6 +296,10 @@ func surfaceDefaultSize(normID string) (int, int) {
 		if isCompactSettingSurface(itemID) {
 			return 380, 210
 		}
+		switch itemID {
+		case "default-model", "theme-skin":
+			return 440, 240
+		}
 		return 440, 360
 	case strings.HasPrefix(normID, "settings:"):
 		return 520, 580

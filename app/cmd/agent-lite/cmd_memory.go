@@ -19,7 +19,7 @@ func (a *cliApp) cmdMemory(args []string) error {
 	case "search":
 		fs := newFlagSet("memory search")
 		limit := fs.Int("limit", 10, "max hits")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		q := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -78,7 +78,7 @@ func (a *cliApp) cmdMemory(args []string) error {
 	case "wiki":
 		fs := newFlagSet("memory wiki")
 		project := fs.String("project", "", "project slug (defaults to personal wiki)")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		slug := ""
@@ -127,7 +127,7 @@ func (a *cliApp) cmdMemory(args []string) error {
 	case "conflicts":
 		fs := newFlagSet("memory conflicts")
 		project := fs.String("project", "", "project slug")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := control.PathWithQuery("/v1/memory/conflicts", map[string]string{"project": *project})
@@ -147,7 +147,7 @@ func (a *cliApp) cmdMemory(args []string) error {
 	case "resolve", "resolve-conflict":
 		fs := newFlagSet("memory resolve")
 		project := fs.String("project", "", "project slug")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		if fs.NArg() < 2 {

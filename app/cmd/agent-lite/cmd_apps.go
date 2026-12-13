@@ -21,7 +21,7 @@ func (a *cliApp) cmdTodo(args []string) error {
 	case "list", "ls":
 		fs := newFlagSet("todo list")
 		filter := fs.String("filter", "open", "today|open|done|all|overdue")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		var items []apps.Todo
@@ -46,7 +46,7 @@ func (a *cliApp) cmdTodo(args []string) error {
 		due := fs.String("due", "", "due date/time")
 		priority := fs.String("priority", "", "high|normal|low")
 		project := fs.String("project", "", "project slug")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -113,7 +113,7 @@ func (a *cliApp) cmdNote(args []string) error {
 		fs := newFlagSet("note list")
 		q := fs.String("q", "", "search query")
 		limit := fs.Int("limit", 50, "max results")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := control.PathWithQuery("/v1/apps/notes", map[string]string{"q": *q, "limit": strconv.Itoa(*limit)})
@@ -134,7 +134,7 @@ func (a *cliApp) cmdNote(args []string) error {
 		fs := newFlagSet("note add")
 		title := fs.String("title", "", "note title")
 		tagsStr := fs.String("tags", "", "comma-separated tags")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		body := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -187,7 +187,7 @@ func (a *cliApp) cmdReminder(args []string) error {
 	case "list", "ls":
 		fs := newFlagSet("reminder list")
 		all := fs.Bool("all", false, "include fired reminders")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := "/v1/apps/reminders"
@@ -211,7 +211,7 @@ func (a *cliApp) cmdReminder(args []string) error {
 		fs := newFlagSet("reminder add")
 		at := fs.String("at", "", "time (RFC3339 or duration like 10m)")
 		project := fs.String("project", "", "project slug")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		text := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -273,7 +273,7 @@ func (a *cliApp) cmdTimer(args []string) error {
 		fs := newFlagSet("timer start")
 		label := fs.String("label", "", "timer label")
 		kind := fs.String("kind", "timer", "timer|focus|break")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		durStr := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -320,7 +320,7 @@ func (a *cliApp) cmdSchedule(args []string) error {
 	case "list", "ls":
 		fs := newFlagSet("schedule list")
 		all := fs.Bool("all", false, "include completed schedules")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := "/v1/apps/schedules"
@@ -346,7 +346,7 @@ func (a *cliApp) cmdSchedule(args []string) error {
 		cronExpr := fs.String("cron", "", "5-field cron expression")
 		intervalStr := fs.String("interval", "", "repeat interval e.g. 10m")
 		runAt := fs.String("at", "", "one-shot run time")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -405,7 +405,7 @@ func (a *cliApp) cmdInbox(args []string) error {
 		fs := newFlagSet("inbox list")
 		kind := fs.String("kind", "", "a2a|approval|deadline|triage")
 		status := fs.String("status", "", "pending|done|snoozed")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := control.PathWithQuery("/v1/apps/inbox", map[string]string{"kind": *kind, "status": *status})
@@ -427,7 +427,7 @@ func (a *cliApp) cmdInbox(args []string) error {
 		kind := fs.String("kind", "triage", "a2a|approval|deadline|triage")
 		body := fs.String("body", "", "details")
 		source := fs.String("source", "cli", "source label")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -450,7 +450,7 @@ func (a *cliApp) cmdInbox(args []string) error {
 	case "resolve":
 		fs := newFlagSet("inbox resolve")
 		resolution := fs.String("resolution", "", "resolution note")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		if fs.NArg() < 1 {
@@ -498,7 +498,7 @@ func (a *cliApp) cmdIdea(args []string) error {
 	case "list", "ls":
 		fs := newFlagSet("idea list")
 		status := fs.String("status", "", "active|acted|converted|dismissed")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		var res control.IdeasResponse
@@ -556,7 +556,7 @@ func (a *cliApp) cmdArtifact(args []string) error {
 		kind := fs.String("kind", "all", "cards|files|all")
 		project := fs.String("project", "", "project slug")
 		q := fs.String("q", "", "search query")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := control.PathWithQuery("/v1/apps/artifacts", map[string]string{
@@ -609,7 +609,7 @@ func (a *cliApp) cmdClip(args []string) error {
 		fs := newFlagSet("clip list")
 		q := fs.String("q", "", "search query")
 		limit := fs.Int("limit", 30, "max clips")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		path := control.PathWithQuery("/v1/apps/clips", map[string]string{"q": *q, "limit": strconv.Itoa(*limit)})

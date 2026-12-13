@@ -207,3 +207,39 @@ func TestCLILiveUnixSocketTransport(t *testing.T) {
 		t.Fatalf("version = %q, want %q", st.Version, control.AppVersion)
 	}
 }
+
+func TestCLITrailingFlagsAndActiveSurfaces(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("AGENT_LITE_FAKE", "1")
+	t.Setenv("AGENT_LITE_DATA", dataDir)
+
+	// Flags AFTER positional arguments must be parsed cleanly.
+	out, errOut, code := runCLI(t, "--headless", "project", "create", "CLI 隔离项目", "--scope", "isolated", "--json")
+	if code != 0 {
+		t.Fatalf("project create trailing flags failed (%d): %s %s", code, out, errOut)
+	}
+	var proj memory.ProjectMeta
+	if err := json.Unmarshal([]byte(out), &proj); err != nil {
+		t.Fatalf("decode project: %v\n%s", err, out)
+	}
+	if proj.Title != "CLI 隔离项目" || proj.Scope != "isolated" {
+		t.Fatalf("got title=%q scope=%q, want title=%q scope=%q", proj.Title, proj.Scope, "CLI 隔离项目", "isolated")
+	}
+
+	out, errOut, code = runCLI(t, "--headless", "todo", "add", "Review contract", "--priority", "high", "--json")
+	if code != 0 {
+		t.Fatalf("todo add trailing flags failed (%d): %s %s", code, out, errOut)
+	}
+	var td apps.Todo
+	if err := json.Unmarshal([]byte(out), &td); err != nil {
+		t.Fatalf("decode todo: %v\n%s", err, out)
+	}
+	if td.Title != "Review contract" || td.Priority != "high" {
+		t.Fatalf("got todo title=%q priority=%q", td.Title, td.Priority)
+	}
+
+	out, errOut, code = runCLI(t, "--headless", "surface", "list", "--active", "--json")
+	if code != 0 || !strings.Contains(out, `"torn_out"`) {
+		t.Fatalf("surface list --active failed (%d): %s %s", code, out, errOut)
+	}
+}

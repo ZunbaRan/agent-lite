@@ -736,302 +736,250 @@ func (s *Shell) consoleTopBar() {
 	}
 
 	ui.Column().Key("c-topbar-wrap").Style(style.Width(style.Fill), style.NoShrink(true), style.ZIndex(30)).Children(func() {
-		ui.Row().Key("c-topbar").Style(
-			style.Height(56), style.Padding(0, 14), style.Align(style.Center),
-			style.Background(style.Transparent), style.NoShrink(true),
-		).DragWindow().Children(func() {
-			// Left cluster (natural width, capped title so it never squeezes center/right clusters)
-			ui.Row().Key("c-top-left").Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				// Traffic lights
-				ui.Row().Key("c-dots").Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 4, 0, 0)).Children(func() {
-					dot := func(k, lbl string, col style.Color, fn func()) {
-						ui.Box().Key(k).Style(
-							style.Width(12), style.Height(12), style.Radius(6),
-							style.Background(col), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(lbl).OnClick(fn)
-					}
-					dot("c-close", s.tr("隐藏控制台", "Hide Console"), style.Hex("#FF5F57"), s.HideConsole)
-					dot("c-min", s.tr("切换至轻浮窗", "Switch to Lite"), style.Hex("#FEBC2E"), s.SwitchToLiteFromConsole)
-					dot("c-max", s.tr("最大化 / 还原", "Zoom Window"), style.Hex("#28C840"), s.consoleToggleMaximize)
-				})
-
-				// Agent Lite 4-Dot Mark (Full circular button)
-				ui.Box().Key("c-brand").Style(
-					style.Width(30), style.Height(30), style.Radius(999),
-					style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label("Agent Lite").Tooltip(s.tr("返回主聊天", "Back to Main Chat")).Children(func() {
-					ui.Box().Style(style.Margin(style.AutoMargin)).Children(func() {
-						theme.Mark(5.5, busy, c.Now())
+		ui.Box().Key("c-topbar-frame").Style(style.Width(style.Fill), style.Height(56), style.Position(style.Relative)).Children(func() {
+			ui.Row().Key("c-topbar").Style(
+				style.Width(style.Fill), style.Height(56), style.Padding(0, 14), style.Align(style.Center),
+				style.Background(style.Transparent), style.NoShrink(true),
+			).DragWindow().Children(func() {
+				// Left cluster
+				ui.Row().Key("c-top-left").Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					// Traffic lights
+					ui.Row().Key("c-dots").Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 4, 0, 0)).Children(func() {
+						dot := func(k, lbl string, col style.Color, fn func()) {
+							ui.Box().Key(k).Style(
+								style.Width(12), style.Height(12), style.Radius(6),
+								style.Background(col), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(lbl).OnClick(fn)
+						}
+						dot("c-close", s.tr("隐藏控制台", "Hide Console"), style.Hex("#FF5F57"), s.HideConsole)
+						dot("c-min", s.tr("切换至轻浮窗", "Switch to Lite"), style.Hex("#FEBC2E"), s.SwitchToLiteFromConsole)
+						dot("c-max", s.tr("最大化 / 还原", "Zoom Window"), style.Hex("#28C840"), s.consoleToggleMaximize)
 					})
-				}).OnClick(func() {
-					s.switchSession(mainSessionID)
-					s.consoleSwitchView(cViewChat)
-				})
 
-				// Single unified Subrail toggle button
-				subOn := s.console.view == cViewChat && s.console.subrailOpen
-				topIconBtn("c-subrail-btn", s.tr("展开 / 收起会话栏 (⌘B)", "Toggle Sidebar (⌘B)"), iconSidebar, subOn, 0, func() {
-					if s.console.view != cViewChat {
-						s.console.subrailOpen = true
+					// Agent Lite 4-Dot Mark (Full circular button)
+					ui.Box().Key("c-brand").Style(
+						style.Width(30), style.Height(30), style.Radius(999),
+						style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label("Agent Lite").Tooltip(s.tr("返回主聊天", "Back to Main Chat")).Children(func() {
+						ui.Box().Style(style.Margin(style.AutoMargin)).Children(func() {
+							theme.Mark(5.5, busy, c.Now())
+						})
+					}).OnClick(func() {
+						s.switchSession(mainSessionID)
 						s.consoleSwitchView(cViewChat)
-						return
+					})
+
+					// Single unified Subrail toggle button
+					subOn := s.console.view == cViewChat && s.console.subrailOpen
+					topIconBtn("c-subrail-btn", s.tr("展开 / 收起会话栏 (⌘B)", "Toggle Sidebar (⌘B)"), iconSidebar, subOn, 0, func() {
+						if s.console.view != cViewChat {
+							s.console.subrailOpen = true
+							s.consoleSwitchView(cViewChat)
+							return
+						}
+						s.console.subrailOpen = !s.console.subrailOpen
+						s.invalidate()
+					})
+
+					// Subtle active session title (omitted in Workbench where Breadcrumb already displays it)
+					titleTxt := s.consoleHeaderTitle()
+					if titleTxt != "" && !(s.console.view == cViewChat && s.isWorkbenchSessionActive()) {
+						ui.Text(titleTxt).Style(
+							style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink2),
+							style.SingleLine(true), style.MaxWidth(150),
+						)
 					}
-					s.console.subrailOpen = !s.console.subrailOpen
-					s.invalidate()
 				})
 
-				// Subtle active session title (omitted in Workbench where Breadcrumb already displays it)
-				titleTxt := s.consoleHeaderTitle()
-				if titleTxt != "" && !(s.console.view == cViewChat && s.isWorkbenchSessionActive()) {
-					ui.Text(titleTxt).Style(
-						style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink2),
-						style.SingleLine(true), style.MaxWidth(150),
-					)
-				}
+				ui.Spacer()
+
+				// Right cluster — clean pure-icon utilities (Bell, Feed, Search ⌘K, Skin, Settings)
+				ui.Row().Key("c-top-right").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true), style.Justify(style.End)).Children(func() {
+					// Bell icon ONLY (zero text; subtle dot indicator when items need attention)
+					attnActive := s.console.view == cViewAttention
+					attnCount := s.attentionCount()
+					attnBg, attnFg := style.Transparent, theme.Ink2
+					if attnActive {
+						attnBg, attnFg = theme.SecContainer, theme.OnSecContainer
+					}
+					ui.Box().Key("c-attn-btn").Style(
+						style.Width(30), style.Height(30), style.Radius(999), style.Position(style.Relative),
+						style.Background(attnBg), style.Hover(style.Background(func() style.Color {
+							if attnActive {
+								return attnBg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("需要我", "My Attention")).Tooltip(s.tr("需要我处理的确认、待办与提醒", "My Attention: approvals, inbox & alerts")).Children(func() {
+						ui.Icon(lucide.Bell()).Style(style.FontSize(14.5), style.TextColor(attnFg), style.Margin(style.AutoMargin))
+						if attnCount > 0 {
+							ui.Box().Key("c-attn-badge").Style(
+								style.Position(style.Absolute), style.Top(5), style.Right(5),
+								style.Width(6), style.Height(6), style.Radius(3),
+								style.Background(accent.Primary),
+							)
+						}
+					}).OnClick(func() {
+						if s.console.view == cViewAttention {
+							s.consoleSwitchView(cViewChat)
+						} else {
+							s.consoleSwitchView(cViewAttention)
+						}
+					})
+
+					// Feed icon ONLY (zero text)
+					topIconBtn("c-feed-btn", s.tr("动态", "Feed"), lucide.Rss(), s.console.feedOpen, 0, func() {
+						s.console.feedOpen = !s.console.feedOpen
+						s.console.hubMenuOpen = false
+						s.console.addMenuOpen = false
+						s.console.attachMenuOpen = false
+						s.invalidate()
+					})
+
+					// Compact Side Task Split Pane toggle icon (in Chat & Workbench)
+					if s.console.view == cViewChat {
+						topIconBtn("c-stask-btn", s.tr("侧边子会话", "Side Tasks"), lucide.Columns2(), s.console.sideTaskPaneOpen, 0, func() {
+							s.console.sideTaskPaneOpen = !s.console.sideTaskPaneOpen
+							if s.console.sideTaskPaneOpen {
+								s.console.rightDrawerOpen = false
+								s.console.wbRightOpen = false
+								s.console.wbDetailsOpen = false
+								wbExt(s).modelPopOpen = false
+								wbExt(s).ctxPickerOpen = false
+								wbExt(s).slashPopOpen = false
+							}
+							s.invalidate()
+						})
+					}
+
+					// Right Drawer toggle (IM Chat ONLY — hidden in Workbench & other views)
+					if s.console.view == cViewChat && !s.isWorkbenchSessionActive() {
+						topIconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), s.console.rightDrawerOpen, 0, func() {
+							s.console.rightDrawerOpen = !s.console.rightDrawerOpen
+							if s.console.rightDrawerOpen {
+								s.console.sideTaskPaneOpen = false
+							}
+							s.invalidate()
+						})
+					}
+
+					// Visible Global Search (⌘K) pill
+					ui.Row().Key("c-cmdk-btn").Style(
+						style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(5),
+						style.Align(style.Center), style.Background(theme.SurfaceContainer),
+						style.Hover(style.Background(theme.SurfaceHigh)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("全局搜索", "Global Search")).Tooltip(s.tr("全局检索设置、工具、文档与对话 (⌘K)", "Search settings, tools, files & chats (⌘K)")).Children(func() {
+						ui.Icon(iconSearch).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
+						ui.Text("⌘K").Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+					}).OnClick(func() {
+						s.toggleExplore()
+					})
+
+					// Quick Skin Toggle (Paper <-> Dark)
+					isDark := theme.Skin() == theme.SkinDark
+					skinIcon := lucide.Moon()
+					skinTip := s.tr("切换至深墨模式", "Switch to Dark Ink")
+					if isDark {
+						skinIcon = lucide.Sun()
+						skinTip = s.tr("切换至纸面模式", "Switch to Paper")
+					}
+					topIconBtn("c-skin", skinTip, skinIcon, false, 0, func() {
+						next := theme.SkinDark
+						if theme.Skin() == theme.SkinDark {
+							next = theme.SkinPaper
+						}
+						theme.SetSkin(next)
+						s.settings.update(func(x *Settings) { x.Theme = next })
+						s.themeSig().Set(theme.Pieces())
+						s.invalidate()
+					})
+
+					// Settings button
+					topIconBtn("c-settings", s.tr("系统设置与业务扩展边界", "Settings & Extension Slots"), iconGear, s.console.view == cViewSettings, 90, func() {
+						s.consoleSwitchView(cViewSettings)
+					})
+				})
 			})
 
-			ui.Spacer()
-
-			// Center Navigation: transparent track + MD3 secondaryContainer active pill
-			ui.Box().Key("c-center-nav-wrap").Style(style.Position(style.Relative), style.NoShrink(true), style.ZIndex(40)).Children(func() {
-				ui.Row().Key("c-center-nav").Style(
-					style.Padding(4), style.Gap(2), style.Radius(999),
-					style.Background(style.Transparent),
-					style.Align(style.Center), style.NoShrink(true),
-				).Children(func() {
-					navPill := func(id, label string, active bool, dot bool, onClick func()) {
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if active {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+			// True mathematical center overlay for primary navigation (never drifts left/right!)
+			ui.Row().Key("c-center-overlay").Style(
+				style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Right(0),
+				style.Align(style.Center), style.Justify(style.Center), style.ZIndex(40),
+			).PassThrough(true).Children(func() {
+				ui.Box().Key("c-center-nav-wrap").Style(style.Position(style.Relative), style.NoShrink(true)).Children(func() {
+					ui.Row().Key("c-center-nav").Style(
+						style.Padding(4), style.Gap(2), style.Radius(999),
+						style.Background(style.Transparent),
+						style.Align(style.Center), style.NoShrink(true),
+					).Children(func() {
+						navPill := func(id, label string, active bool, dot bool, onClick func()) {
+							bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+							if active {
+								bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+							}
+							st := style.Of(
+								style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5),
+								style.Align(style.Center), style.Background(bg),
+								style.Hover(style.Background(func() style.Color {
+									if active {
+										return bg
+									}
+									return theme.SurfaceHigh
+								}())),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							)
+							ui.Row().Key("cnav-"+id).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
+								ui.Text(label).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+								if dot {
+									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary))
+								}
+							}).OnClick(onClick)
 						}
-						st := style.Of(
-							style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5),
-							style.Align(style.Center), style.Background(bg),
+
+						navPill("overview", s.tr("概览", "Overview"), s.console.view == cViewOverview, false, func() { s.consoleSwitchView(cViewOverview) })
+						navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
+						navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
+						navPill("files", s.tr("文件", "Files"), s.console.view == cViewFiles, false, func() { s.consoleSwitchView(cViewFiles) })
+
+						// Hub dropdown chevron button (待办 / 点子 / 日程 / 定时任务 / Hooks / 技能 / 资源库)
+						hubActive := s.isConsoleHubView()
+						hubLabel := s.consoleHubLabel()
+						hubBg, hubFg := style.Transparent, theme.Ink2
+						if hubActive {
+							hubBg, hubFg = theme.SecContainer, theme.OnSecContainer
+						} else if s.console.hubMenuOpen {
+							hubBg, hubFg = theme.SurfaceHigh, theme.Ink
+						}
+						hubSt := style.Of(
+							style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(4),
+							style.Align(style.Center), style.Background(hubBg),
 							style.Hover(style.Background(func() style.Color {
-								if active {
-									return bg
+								if hubActive {
+									return hubBg
 								}
 								return theme.SurfaceHigh
 							}())),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						)
-						ui.Row().Key("cnav-"+id).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
-							ui.Text(label).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-							if dot {
-								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary))
+						ui.Row().Key("cnav-hub").Style(hubSt).Role(ui.RoleButton).Label(s.tr("更多模块", "More")).Children(func() {
+							if hubLabel != "" {
+								ui.Text(hubLabel).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(hubFg), style.SingleLine(true))
 							}
-						}).OnClick(onClick)
-					}
-
-					ibxCount := s.consolePendingCount()
-					navPill("overview", s.tr("概览", "Overview"), s.console.view == cViewOverview, false, func() { s.consoleSwitchView(cViewOverview) })
-					navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
-					navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
-					navPill("files", s.tr("文件", "Files"), s.console.view == cViewFiles, false, func() { s.consoleSwitchView(cViewFiles) })
-					navPill("inbox", s.tr("待办", "Inbox"), s.console.view == cViewInbox, ibxCount > 0, func() { s.consoleSwitchView(cViewInbox) })
-
-					// Hub dropdown chevron button (点子 / 任务 / 日程 / 技能 / 资源库)
-					hubActive := s.isConsoleHubView()
-					hubLabel := s.consoleHubLabel()
-					hubBg, hubFg := style.Transparent, theme.Ink2
-					if hubActive {
-						hubBg, hubFg = theme.SecContainer, theme.OnSecContainer
-					} else if s.console.hubMenuOpen {
-						hubBg, hubFg = theme.SurfaceHigh, theme.Ink
-					}
-					hubSt := style.Of(
-						style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(4),
-						style.Align(style.Center), style.Background(hubBg),
-						style.Hover(style.Background(func() style.Color {
-							if hubActive {
-								return hubBg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					)
-					ui.Row().Key("cnav-hub").Style(hubSt).Role(ui.RoleButton).Label(s.tr("更多模块", "More")).Children(func() {
-						if hubLabel != "" {
-							ui.Text(hubLabel).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(hubFg), style.SingleLine(true))
-						}
-						ui.Icon(lucide.ChevronDown()).Style(style.FontSize(13), style.TextColor(hubFg))
-					}).OnClick(func() {
-						s.console.hubMenuOpen = !s.console.hubMenuOpen
-						s.console.addMenuOpen = false
-						s.invalidate()
-					})
-				})
-
-				// Right-anchored Hub Popover directly underneath ⌄
-				if s.console.hubMenuOpen {
-					s.consoleHubPopover()
-				}
-			})
-
-			ui.Spacer()
-
-			// Right cluster (Full-radius Quiet M3E buttons on Surface, never clipped)
-			ui.Row().Key("c-top-right").Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true), style.Justify(style.End)).Children(func() {
-				// 「需要我」 (My Attention) — unified 1-click inbox with live count badge
-				attnActive := s.console.view == cViewAttention
-				attnCount := s.attentionCount()
-				attnBg, attnFg, attnFw := style.Transparent, theme.Ink2, style.Weight(500)
-				if attnActive {
-					attnBg, attnFg, attnFw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-				}
-				ui.Row().Key("c-attn-btn").Style(
-					style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
-					style.Align(style.Center), style.Background(attnBg),
-					style.Hover(style.Background(func() style.Color {
-						if attnActive {
-							return attnBg
-						}
-						return theme.SurfaceHigh
-					}())),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("需要我", "My Attention")).Tooltip(s.tr("需要我处理的确认、待办与异常提醒", "My Attention: approvals, inbox & alerts")).Children(func() {
-					ui.Icon(lucide.Bell()).Style(style.FontSize(13), style.TextColor(attnFg))
-					ui.Text(s.tr("需要我", "Attention")).Style(style.FontSize(12), style.FontWeight(attnFw), style.TextColor(attnFg), style.SingleLine(true))
-					if attnCount > 0 {
-						badgeBg, badgeFg := theme.SecContainer, theme.OnSecContainer
-						if attnActive {
-							badgeBg, badgeFg = accent.Primary, accent.OnPrimary
-						}
-						ui.Box().Key("c-attn-badge").Style(style.Padding(0, 5), style.Radius(999), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
-							ui.Text(fmt.Sprint(attnCount)).Style(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(badgeFg))
+							ui.Icon(lucide.ChevronDown()).Style(style.FontSize(13), style.TextColor(hubFg))
+						}).OnClick(func() {
+							s.console.hubMenuOpen = !s.console.hubMenuOpen
+							s.console.addMenuOpen = false
+							s.invalidate()
 						})
-					}
-				}).OnClick(func() {
-					if s.console.view == cViewAttention {
-						s.consoleSwitchView(cViewChat)
-					} else {
-						s.consoleSwitchView(cViewAttention)
-					}
-				})
-
-				// 「动态」 (Feed) — quiet transparent pill button
-				feedBg, feedFg := style.Transparent, theme.Ink2
-				if s.console.feedOpen {
-					feedBg, feedFg = theme.SecContainer, theme.OnSecContainer
-				}
-				ui.Row().Key("c-feed-btn").Style(
-					style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
-					style.Align(style.Center), style.Background(feedBg),
-					style.Hover(style.Background(func() style.Color {
-						if s.console.feedOpen {
-							return feedBg
-						}
-						return theme.SurfaceHigh
-					}())),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("动态", "Feed")).Tooltip(s.tr("团队与工作区实时动态", "Workspace & Team Feed")).Children(func() {
-					ui.Icon(lucide.Rss()).Style(style.FontSize(13), style.TextColor(feedFg))
-					ui.Text(s.tr("动态", "Feed")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(feedFg), style.SingleLine(true))
-				}).OnClick(func() {
-					s.console.feedOpen = !s.console.feedOpen
-					s.console.hubMenuOpen = false
-					s.console.addMenuOpen = false
-					s.console.attachMenuOpen = false
-					s.invalidate()
-				})
-
-				// Compact Side Task Split Pane toggle button (in Chat & Workbench)
-				if s.console.view == cViewChat {
-					stCount := len(s.sideTasksForParent(s.sess.activeID))
-					stBg, stFg := style.Transparent, theme.Ink2
-					if s.console.sideTaskPaneOpen {
-						stBg, stFg = theme.SecContainer, theme.OnSecContainer
-					}
-					ui.Row().Key("c-stask-btn").Style(
-						style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
-						style.Align(style.Center), style.Background(stBg),
-						style.Hover(style.Background(func() style.Color {
-							if s.console.sideTaskPaneOpen {
-								return stBg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("侧边子会话", "Side Tasks")).Tooltip(s.tr("展开 / 收起侧边子会话分栏", "Toggle Side Task Split Pane")).Children(func() {
-						ui.Icon(lucide.Columns2()).Style(style.FontSize(13), style.TextColor(stFg))
-						ui.Text(s.tr("侧边子会话", "Side Tasks")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(stFg), style.SingleLine(true))
-						if stCount > 0 {
-							ui.Box().Style(style.Padding(0, 5), style.Radius(999), style.Background(accent.Container)).Children(func() {
-								ui.Text(fmt.Sprint(stCount)).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(accent.OnContainer))
-							})
-						}
-					}).OnClick(func() {
-						s.console.sideTaskPaneOpen = !s.console.sideTaskPaneOpen
-						if s.console.sideTaskPaneOpen {
-							s.console.rightDrawerOpen = false
-							s.console.wbRightOpen = false
-							s.console.wbDetailsOpen = false
-							wbExt(s).modelPopOpen = false
-							wbExt(s).ctxPickerOpen = false
-							wbExt(s).slashPopOpen = false
-						}
-						s.invalidate()
 					})
-				}
 
-				// Right Drawer toggle (IM Chat ONLY — hidden in Workbench & other views)
-				if s.console.view == cViewChat && !s.isWorkbenchSessionActive() {
-					topIconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), s.console.rightDrawerOpen, 0, func() {
-						s.console.rightDrawerOpen = !s.console.rightDrawerOpen
-						if s.console.rightDrawerOpen {
-							s.console.sideTaskPaneOpen = false
-						}
-						s.invalidate()
-					})
-				}
-
-				// Collapse to Mode 1: Agent Lite floating companion
-				ui.Row().Key("c-tolite").Style(
-					style.Height(30), style.Padding(0, 8), style.Radius(999), style.Gap(4),
-					style.Align(style.Center), style.Background(style.Transparent),
-					style.Hover(style.Background(theme.SurfaceHigh)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("轻浮窗", "Lite Mode")).Tooltip(s.tr("收起为 Agent Lite 桌面轻浮窗", "Switch to Agent Lite floating companion")).Children(func() {
-					ui.Icon(iconWindow).Style(style.FontSize(13), style.TextColor(theme.Ink2))
-					ui.Text(s.tr("轻浮窗", "Lite")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
-				}).OnClick(s.SwitchToLiteFromConsole)
-
-				// Visible Global Search (⌘K) pill so settings/tools/chats are always 1-click discoverable
-				ui.Row().Key("c-cmdk-btn").Style(
-					style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(5),
-					style.Align(style.Center), style.Background(theme.SurfaceContainer),
-					style.Hover(style.Background(theme.SurfaceHigh)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("全局搜索", "Global Search")).Tooltip(s.tr("全局检索设置、工具、文档与对话 (⌘K)", "Search settings, tools, files & chats (⌘K)")).Children(func() {
-					ui.Icon(iconSearch).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
-					ui.Text("⌘K").Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
-				}).OnClick(func() {
-					s.toggleExplore()
-				})
-
-				// Quick Skin Toggle (Paper <-> Dark)
-				isDark := theme.Skin() == theme.SkinDark
-				skinIcon := lucide.Moon()
-				skinTip := s.tr("切换至深墨模式", "Switch to Dark Ink")
-				if isDark {
-					skinIcon = lucide.Sun()
-					skinTip = s.tr("切换至纸面模式", "Switch to Paper")
-				}
-				topIconBtn("c-skin", skinTip, skinIcon, false, 0, func() {
-					next := theme.SkinDark
-					if theme.Skin() == theme.SkinDark {
-						next = theme.SkinPaper
+					// Right-anchored Hub Popover directly underneath ⌄
+					if s.console.hubMenuOpen {
+						s.consoleHubPopover()
 					}
-					theme.SetSkin(next)
-					s.settings.update(func(x *Settings) { x.Theme = next })
-					s.themeSig().Set(theme.Pieces())
-					s.invalidate()
-				})
-
-				// Settings button
-				topIconBtn("c-settings", s.tr("系统设置与业务扩展边界", "Settings & Extension Slots"), iconGear, s.console.view == cViewSettings, 90, func() {
-					s.consoleSwitchView(cViewSettings)
 				})
 			})
 		})
@@ -1063,7 +1011,7 @@ func (s *Shell) consoleHeaderTitle() string {
 
 func (s *Shell) isConsoleHubView() bool {
 	switch s.console.view {
-	case cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks:
+	case cViewInbox, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks:
 		return true
 	}
 	return false
@@ -1071,6 +1019,8 @@ func (s *Shell) isConsoleHubView() bool {
 
 func (s *Shell) consoleHubLabel() string {
 	switch s.console.view {
+	case cViewInbox:
+		return s.tr("待办", "Inbox")
 	case cViewIdeas:
 		return s.tr("点子", "Ideas")
 	case cViewTasks:
@@ -1166,6 +1116,11 @@ func (s *Shell) consoleHubPopover() {
 			if cfg, err := s.loadHooksConfig(); err == nil && len(cfg.Hooks) > 0 {
 				hookCnt = fmt.Sprint(len(cfg.Hooks))
 			}
+			ibxBadge := ""
+			if n := s.consolePendingCount(); n > 0 {
+				ibxBadge = fmt.Sprint(n)
+			}
+			row(cViewInbox, s.tr("待办与收件箱", "Inbox & Todos"), lucide.Inbox(), ibxBadge)
 			row(cViewIdeas, s.tr("点子", "Ideas"), lucide.Lightbulb(), ideasCnt)
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
 			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))

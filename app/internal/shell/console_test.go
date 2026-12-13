@@ -38,7 +38,7 @@ func TestConsoleViewsWorkbenchAndModeSwitch(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"对话", "项目", "文件", "待办", "主聊天", "工作台", "轻浮窗"} {
+	for _, want := range []string{"概览", "对话", "项目", "文件", "主聊天", "工作台"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Console chat view missing %q in texts: %s", want, joined)
 		}

@@ -390,8 +390,13 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		},
 		{
 			ID: "automations", Kind: SurfaceKindModule,
-			Title: s.tr("定时任务", "Schedules"), Subtitle: s.tr("定时执行、周期巡检与条件监控", "Recurring schedules & monitors"),
+			Title: s.tr("任务", "Tasks"), Subtitle: s.tr("一次性任务与周期任务", "One-shot & recurring tasks"),
 			BoardView: cViewAutomations, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedTeal,
+		},
+		{
+			ID: "extensions", Kind: SurfaceKindModule,
+			Title: s.tr("扩展", "Extensions"), Subtitle: s.tr("Plugins、Skills、Connectors、Hooks、Agent、App 与模块", "Plugins, Skills, Connectors, Hooks, Agent, App & Modules"),
+			BoardView: cViewExtensions, DefaultW: 620, DefaultH: 600, Tone: "agent", Seed: theme.SeedIris,
 		},
 		{
 			ID: "hooks", Kind: SurfaceKindModule,

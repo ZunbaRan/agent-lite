@@ -162,13 +162,18 @@ type viewsExtState struct {
 	taskSpec    string
 	taskPrompt  string
 
+	// Hub: Ideas state
+	ideasTab string // "active" | "dismissed"
+
 	// Hub: Calendar state
-	calViewMode string // "list" | "day"
-	calAddOpen  bool
-	calTitle    string
-	calDate     string
-	calTime     string
-	calCat      string
+	calViewMode    string // "grid" | "list" | "day"
+	calMonth       time.Time
+	calSelectedDay string // YYYY-MM-DD
+	calAddOpen     bool
+	calTitle       string
+	calDate        string
+	calTime        string
+	calCat         string
 
 	// Hub: Skills state
 	skillQuery string
@@ -222,7 +227,7 @@ func viewsExt(s *Shell) *viewsExtState {
 		inboxLocalReply:       map[string]string{},
 		taskKind:              "cron",
 		taskSpec:              "0 9 * * 1-5",
-		calViewMode:           "list",
+		calViewMode:           "grid",
 		calCat:                "meeting",
 		resFilter:             "all",
 		resPromoted:           map[string]string{},
@@ -667,23 +672,31 @@ func (s *Shell) consoleProjectsView() {
 							})
 						}
 					})
-					// Business Module Selector
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("业务模块槽：", "Domain module:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+					// Project Type Selector (fixed at creation; includes developer-installed Module categories)
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						ui.Text(s.tr("项目类型：", "Type:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+						type typeOpt struct{ id, name string }
+						opts := make([]typeOpt, 0, len(consoleDomainModules)+4)
 						for _, dm := range consoleDomainModules {
+							opts = append(opts, typeOpt{dm.ID, dm.Name})
+						}
+						for _, mc := range s.moduleRegistry().ActiveProjectCategories() {
+							opts = append(opts, typeOpt{mc.ID, mc.Label})
+						}
+						for _, dm := range opts {
 							dm := dm
-							active := s.console.newProjKind == dm.ID
+							active := s.console.newProjKind == dm.id
 							bg, fg := theme.Paper2, theme.Ink2
 							if active {
 								bg, fg = accent.Container, accent.OnContainer
 							}
-							ui.Box().Key("npk-"+dm.ID).Style(
+							ui.Box().Key("npk-"+dm.id).Style(
 								style.Padding(4, 10), style.Radius(8), style.Background(bg),
 								style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(dm.Name).Children(func() {
-								ui.Text(dm.Name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+							).Role(ui.RoleButton).Label(dm.name).Children(func() {
+								ui.Text(dm.name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
 							}).OnClick(func() {
-								s.console.newProjKind = dm.ID
+								s.console.newProjKind = dm.id
 								s.invalidate()
 							})
 						}
@@ -748,64 +761,105 @@ func (s *Shell) consoleProjectsView() {
 				return
 			}
 
-			// 2-column MD3 Outlined Equal-Height Project Grid (zero shadow)
-			for i := 0; i < len(projects); i += 2 {
-				ui.Row().Key(fmt.Sprintf("prow-%d", i)).Style(style.Gap(14), style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
-					for j := i; j < min(i+2, len(projects)); j++ {
-						p := projects[j]
-						dm := ve.projectDomain(p)
-						sc := ve.projectScope(p)
-						members := ve.membersFor(p)
-						glyph := dm.Glyph
-						if sc == "isolated" {
-							glyph = "密"
-						}
-
-						ui.Column().Key("pcard-"+p.ID).Style(
-							style.Grow(1), style.MinWidth(0), style.Padding(16, 18), style.Radius(16), style.Gap(10),
-							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-							style.Hover(style.Background(theme.SurfaceLow)), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(p.Title).Children(func() {
-							// Row 1: Monogram + Scope & Domain badges + file count
-							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-								s.consoleMonogramGlyph(glyph, dm.Seed)
-								scBg, scFg := accent.Container, accent.OnContainer
-								if sc == "personal" || sc == "isolated" {
-									scBg, scFg = theme.Paper2, theme.Ink2
-								}
-								s.consolePill(s.scopeLabel(sc), scBg, scFg)
-								s.consolePill(dm.Badge, theme.Paper2, theme.Ink2)
-								ui.Spacer()
-								ui.Text(fmt.Sprintf(s.tr("%d 资料", "%d files"), p.SourceCount)).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
-							})
-
-							// Row 2: Dedicated project title
-							ui.Text(p.Title).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-
-							// Row 3: Concise description (clamped cleanly)
-							desc := p.Description
-							if strings.TrimSpace(desc) == "" {
-								desc = dm.Summary
+			renderProjectGrid := func(keyPfx string, list []memory.ProjectMeta) {
+				for i := 0; i < len(list); i += 2 {
+					ui.Row().Key(fmt.Sprintf("%s-%d", keyPfx, i)).Style(style.Gap(14), style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
+						for j := i; j < min(i+2, len(list)); j++ {
+							p := list[j]
+							dm := ve.projectDomain(p)
+							sc := ve.projectScope(p)
+							members := ve.membersFor(p)
+							glyph := dm.Glyph
+							if sc == "isolated" {
+								glyph = "密"
 							}
-							ui.Text(consoleExcerpt(desc, 72)).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(theme.Ink2))
 
-							ui.Spacer()
-							ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-							ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0, 0, 0)).Children(func() {
-								ui.Text(s.tr("更新于 ", "Updated ")+p.UpdatedAt.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+							ui.Column().Key("pcard-"+p.ID).Style(
+								style.Grow(1), style.MinWidth(0), style.Padding(16, 18), style.Radius(16), style.Gap(10),
+								style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+								style.Hover(style.Background(theme.SurfaceLow)), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(p.Title).Children(func() {
+								// Row 1: Monogram + Scope & Type badges + file count
+								ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+									s.consoleMonogramGlyph(glyph, dm.Seed)
+									scBg, scFg := accent.Container, accent.OnContainer
+									if sc == "personal" || sc == "isolated" {
+										scBg, scFg = theme.Paper2, theme.Ink2
+									}
+									s.consolePill(s.scopeLabel(sc), scBg, scFg)
+									if dm.ID != "general" && dm.Badge != "" {
+										s.consolePill(dm.Badge, theme.Paper2, theme.Ink2)
+									}
+									ui.Spacer()
+									ui.Text(fmt.Sprintf(s.tr("%d 文件", "%d files"), p.SourceCount)).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
+								})
+
+								// Row 2: Dedicated project title
+								ui.Text(p.Title).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+
+								// Row 3: Concise description (clamped cleanly)
+								desc := p.Description
+								if strings.TrimSpace(desc) == "" {
+									desc = dm.Summary
+								}
+								ui.Text(consoleExcerpt(desc, 72)).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(theme.Ink2))
+
 								ui.Spacer()
-								s.consoleAvatarStack(members)
+								ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+								ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0, 0, 0)).Children(func() {
+									ui.Text(s.tr("更新于 ", "Updated ")+p.UpdatedAt.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+									ui.Spacer()
+									s.consoleAvatarStack(members)
+								})
+							}).OnClick(func() {
+								s.console.activeProjectID = p.ID
+								s.console.projectDetailTab = "business"
+								s.consoleSwitchView(cViewProjectDetail)
 							})
-						}).OnClick(func() {
-							s.console.activeProjectID = p.ID
-							s.console.projectDetailTab = "business"
-							s.consoleSwitchView(cViewProjectDetail)
-						})
+						}
+						if i+1 == len(list) {
+							ui.Box().Style(style.Grow(1))
+						}
+					})
+				}
+			}
+
+			// If developer-installed Agent Lite Modules define Project Categories,
+			// group and arrange project cards accordingly; otherwise render flat grid.
+			if modCats := s.moduleRegistry().ActiveProjectCategories(); len(modCats) > 0 {
+				grouped := map[string][]memory.ProjectMeta{}
+				var ungrouped []memory.ProjectMeta
+				catIDs := map[string]bool{}
+				for _, mc := range modCats {
+					catIDs[mc.ID] = true
+				}
+				for _, p := range projects {
+					if catIDs[p.Kind] {
+						grouped[p.Kind] = append(grouped[p.Kind], p)
+					} else {
+						ungrouped = append(ungrouped, p)
 					}
-					if i+1 == len(projects) {
-						ui.Box().Style(style.Grow(1))
+				}
+				for _, mc := range modCats {
+					grp := grouped[mc.ID]
+					if len(grp) == 0 {
+						continue
 					}
-				})
+					ui.Row().Key("pcat-hd-"+mc.ID).Style(style.Align(style.Center), style.Gap(8), style.Padding(6, 2, 0, 2)).Children(func() {
+						ui.Text(mc.Label).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+						s.consolePill(fmt.Sprint(len(grp)), accent.Container, accent.OnContainer)
+						if mc.Description != "" {
+							ui.Text(mc.Description).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+						}
+					})
+					renderProjectGrid("prow-"+mc.ID, grp)
+				}
+				if len(ungrouped) > 0 {
+					ui.Text(s.tr("其他项目", "Other Projects")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Padding(6, 2, 0, 2))
+					renderProjectGrid("prow-other", ungrouped)
+				}
+			} else {
+				renderProjectGrid("prow", projects)
 			}
 		},
 	)
@@ -843,8 +897,12 @@ func (s *Shell) consoleProjectDetailFor(projectID string) {
 		s.consoleSwitchView(cViewChat)
 	}
 
+	projSub := s.scopeLabel(sc)
+	if dm.ID != "general" && dm.Name != "" {
+		projSub = fmt.Sprintf("%s · %s", s.scopeLabel(sc), dm.Name)
+	}
 	s.consolePage("c-proj-detail", p.Title,
-		fmt.Sprintf("%s · %s · Slot project.businessPanel ← module:%s", s.scopeLabel(sc), dm.Name, dm.ID),
+		projSub,
 		func() {
 			s.consoleQuietBtn("pd-back-proj", s.tr("← 返回项目列表", "← Projects"), func() {
 				ve.projDeleteConfirmID = ""
@@ -918,7 +976,8 @@ func (s *Shell) consoleProjectDetailFor(projectID string) {
 				})
 			}
 
-			// Project Meta Strip: Scope Badge + Member Stack + Invite + In-place Domain Switcher
+			// Project Meta Strip: Scope Badge + Type Badge + Member Stack + Invite
+			// (Project type is fixed at creation — no post-hoc business slot switching.)
 			s.consoleCard("pd-meta-strip", func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 					s.consoleMonogram(dm)
@@ -929,33 +988,14 @@ func (s *Shell) consoleProjectDetailFor(projectID string) {
 						scBg, scFg = theme.Paper2, theme.Ink2
 					}
 					s.consolePill(s.scopeLabel(sc), scBg, scFg)
+					if dm.ID != "general" && dm.Name != "" {
+						s.consolePill(dm.Name, theme.Paper2, theme.Ink2)
+					}
 					s.consoleAvatarStack(members)
+					ui.Spacer()
 					s.consoleQuietBtn("pd-invite-btn", s.tr("+ 邀请成员", "+ Invite"), func() {
 						ve.inviteOpen = !ve.inviteOpen
 						s.invalidate()
-					})
-					ui.Spacer()
-					// In-place Domain Switcher
-					ui.Row().Key("pd-domain-sw").Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("业务槽切换：", "Slot:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-						for _, m := range consoleDomainModules {
-							m := m
-							active := dm.ID == m.ID
-							bg, fg := theme.Paper2, theme.Ink2
-							if active {
-								bg, fg = accent.Container, accent.OnContainer
-							}
-							ui.Box().Key("pd-sw-"+m.ID).Style(
-								style.Padding(4, 9), style.Radius(8), style.Background(bg),
-								style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(m.Name).Children(func() {
-								ui.Text(m.Name).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
-							}).OnClick(func() {
-								ve.projectDomainOverride[p.ID] = m.ID
-								_ = s.bizSetProjectDomainOverride(p.ID, m.ID)
-								s.viewsSetNotice(fmt.Sprintf(s.tr("已切换项目业务槽至「%s」", "Switched business slot to %s"), m.Name))
-							})
-						}
 					})
 				})
 				if ve.inviteOpen {
@@ -1116,7 +1156,7 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 
 	s.consoleCard("pd-files", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("项目源文件（通用底座层 · %d）", "Project Sources (%d)"), len(names))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(fmt.Sprintf(s.tr("项目文件（%d）", "Project Files (%d)"), len(names))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consolePrimaryBtn("pd-addsrc-btn", s.tr("+ 添加源文件", "+ Add Source"), func() {
 				ve.projAddSrcOpen = !ve.projAddSrcOpen
@@ -1269,7 +1309,6 @@ func (s *Shell) consoleProjectRulesTab(p memory.ProjectMeta) {
 // ==================== VIEW 3: RICH DOMAIN-SPECIFIC BUSINESS PANELS ====================
 
 func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomainModule) {
-	accent := s.consoleAccent()
 	ve := viewsExt(s)
 
 	var projTodos []apps.Todo
@@ -1301,15 +1340,34 @@ func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomain
 		s.invalidate()
 	}
 
-	// Header Card for project.businessPanel slot
+	// Project Overview / Module Panel (zero developer-slot jargon unless X-Ray mode is enabled)
 	s.consoleCard("pd-biz-slot", func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(fmt.Sprintf("%s · %s", dm.Name, s.tr("开发者扩展业务槽", "Business Panel Slot"))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(theme.Paper2)).Children(func() {
-				ui.Text("project.businessPanel:"+dm.ID).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+		if s.isConsoleXray() {
+			ui.Row().Style(style.Align(style.Center)).Children(func() {
+				ui.Text(dm.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink2))
+				ui.Spacer()
+				ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(theme.Paper2)).Children(func() {
+					ui.Text("project.businessPanel:"+dm.ID).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+				})
 			})
-		})
+		}
+
+		// If a developer-installed Agent Lite Module handles this project's kind or category, delegate to it cleanly.
+		if mod, ok := s.moduleRegistry().Lookup(p.Kind); ok && mod.RenderProjectPanel != nil {
+			mod.RenderProjectPanel(s, p)
+			return
+		}
+		for _, m := range s.moduleRegistry().All() {
+			if !m.Enabled || m.RenderProjectPanel == nil {
+				continue
+			}
+			for _, cat := range m.Categories {
+				if cat.ID == p.Kind {
+					m.RenderProjectPanel(s, p)
+					return
+				}
+			}
+		}
 
 		switch dm.ID {
 		case "product-dev":
@@ -1321,12 +1379,6 @@ func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomain
 		default:
 			s.consoleBizGeneral(p, projTodos, openTodos, doneTodos, addProjectTodo)
 		}
-
-		// Footer subtle domain description
-		ui.Row().Style(style.Align(style.Center), style.Padding(4, 0, 0, 0)).Children(func() {
-			ui.Text(dm.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Grow(1))
-			ui.Text(fmt.Sprintf(s.tr("挂载状态：已启用 (%s)", "Slot active (%s)"), dm.ID)).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.Primary))
-		})
 	})
 }
 
@@ -1342,24 +1394,22 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
 
-	// Strict Isolation / Universal Base Notice
-	ui.Column().Key("gen-notice").Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(4),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			s.consolePill(s.tr("严格隔离 · 通用底座", "Strict Isolation · Universal Base"), theme.WaitBg, theme.WaitFg)
-			ui.Text(s.tr("不挂载任何业务扩展面板，上下文与记忆文件保持独立隔离。", "No vertical business module mounted; context stays strictly isolated.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+	// Clean Project Summary (from OVERVIEW.md when available)
+	overview := ""
+	if s.mem != nil {
+		if raw, err := os.ReadFile(filepath.Join(s.mem.Root(), "projects", p.ID, "OVERVIEW.md")); err == nil {
+			overview = strings.TrimSpace(string(raw))
+		}
+	}
+	if overview != "" {
+		ui.Column().Key("gen-overview").Style(
+			style.Padding(12, 14), style.Radius(12), style.Gap(4),
+			style.Background(theme.Paper2),
+		).Children(func() {
+			ui.Text(s.tr("项目概览", "Project Overview")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(truncateRunes(overview, 600, "…")).Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 		})
-	})
-
-	// 4 quiet base KPIs
-	ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-		s.consoleKPITile("gn-k1", s.tr("关联资料", "Sources"), fmt.Sprint(p.SourceCount), s.tr("已建立语义索引", "Indexed"))
-		s.consoleKPITile("gn-k2", s.tr("知识页", "Wiki Pages"), fmt.Sprint(p.WikiPages), s.tr("自动沉淀概览", "Auto-compiled"))
-		s.consoleKPITile("gn-k3", s.tr("待办事项", "Open Todos"), fmt.Sprint(openTodos), fmt.Sprintf(s.tr("已完成 %d 项", "%d done"), doneTodos))
-		s.consoleKPITile("gn-k4", s.tr("外部挂载", "Mounts"), fmt.Sprint(p.ExternalMounts), s.tr("只读目录映射", "Read-only"))
-	})
+	}
 
 	// Interactive Project Checklist backed by s.data.Todos
 	submitItem := func() {
@@ -1369,15 +1419,21 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 		style.Padding(12, 14), style.Radius(12), style.Gap(8),
 		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
 	).Children(func() {
-		ui.Text(fmt.Sprintf(s.tr("项目检查清单（%d）", "Project Checklist (%d)"), len(projTodos))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+		ui.Row().Style(style.Align(style.Center)).Children(func() {
+			ui.Text(fmt.Sprintf(s.tr("项目待办（%d/%d）", "Project Todos (%d/%d)"), doneTodos, len(projTodos))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Spacer()
+			if openTodos > 0 {
+				ui.Text(fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+			}
+		})
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			s.bindInput("console:proj:todo", &ve.projTodoDraft, nil).
-				Placeholder(s.tr("+ 添加一条项目检查项，回车保存…", "+ Add checklist item…")).
+				Placeholder(s.tr("+ 添加一条项目待办，回车保存…", "+ Add project todo…")).
 				OnSubmit(submitItem).Key("gen-td-in").Style(style.Grow(1), s.consoleInputStyle())
 			s.consolePrimaryBtn("gen-td-add", s.tr("添加", "Add"), submitItem)
 		})
 		if len(projTodos) == 0 {
-			ui.Text(s.tr("暂无检查项，可在上方快速添加。", "No checklist items yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("暂无待办项，可在上方快速添加。", "No todos yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 		}
 		for _, td := range projTodos {
 			td := td
@@ -2290,21 +2346,73 @@ func (s *Shell) consoleInboxView() {
 
 func (s *Shell) consoleIdeasView() {
 	accent := s.consoleAccent()
-	var ideas []apps.Idea
-	if s.data != nil && s.data.Ideas != nil {
-		ideas = s.data.Ideas.List("")
+	ve := viewsExt(s)
+	if ve.ideasTab == "" {
+		ve.ideasTab = "active"
 	}
+	var allIdeas []apps.Idea
+	if s.data != nil && s.data.Ideas != nil {
+		allIdeas = s.data.Ideas.List("")
+	}
+	var activeIdeas, dismissedIdeas []apps.Idea
+	for _, it := range allIdeas {
+		if it.Status == apps.IdeaDismissed {
+			dismissedIdeas = append(dismissedIdeas, it)
+		} else {
+			activeIdeas = append(activeIdeas, it)
+		}
+	}
+	shown := activeIdeas
+	if ve.ideasTab == "dismissed" {
+		shown = dismissedIdeas
+	}
+
 	s.consolePage("c-ideas", s.tr("点子", "Ideas"),
-		s.tr("Agent 后台主动扫描工作区生成的行动建议，支持一键转待办、忽略或交给 Agent 执行。", "Proactive workspace ideas: convert to todo, dismiss, or execute in 1 click."),
-		nil,
+		s.tr("Agent 后台主动扫描工作区生成的行动建议；已忽略的条目收纳在「已忽略」中，可随时彻底删除。", "Proactive workspace ideas; dismissed items are tucked away and can be permanently deleted."),
 		func() {
-			if len(ideas) == 0 {
+			ui.Row().Key("ideas-tabs").Style(
+				style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999),
+				style.Background(theme.SurfaceContainer), style.Align(style.Center),
+			).Children(func() {
+				itTab := func(id, lbl string, n int) {
+					act := ve.ideasTab == id
+					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+					if act {
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					}
+					txt := fmt.Sprintf("%s (%d)", lbl, n)
+					ui.Box().Key("ideas-tab-"+id).Style(
+						style.Height(26), style.Padding(4, 11), style.Radius(999), style.Background(bg),
+						style.Hover(style.Background(func() style.Color {
+							if act {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(txt).Children(func() {
+						ui.Text(txt).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
+					}).OnClick(func() {
+						ve.ideasTab = id
+						s.invalidate()
+					})
+				}
+				itTab("active", s.tr("待处理", "Active"), len(activeIdeas))
+				itTab("dismissed", s.tr("已忽略", "Dismissed"), len(dismissedIdeas))
+			})
+		},
+		func() {
+			if len(shown) == 0 {
 				s.consoleCard("c-ideas-empty", func() {
-					ui.Text(s.tr("暂无新点子建议", "No active ideas right now")).Style(style.FontSize(13), style.TextColor(theme.Ink2))
+					msg := s.tr("暂无新点子建议", "No active ideas right now")
+					if ve.ideasTab == "dismissed" {
+						msg = s.tr("暂无已忽略的点子", "No dismissed ideas")
+					}
+					ui.Text(msg).Style(style.FontSize(13), style.TextColor(theme.Ink2))
 				})
 				return
 			}
-			for _, id := range ideas {
+			for _, id := range shown {
 				id := id
 				stLbl, stBg, stFg := s.tr("待采纳", "Active"), accent.Container, accent.OnContainer
 				switch id.Status {
@@ -2335,6 +2443,27 @@ func (s *Shell) consoleIdeasView() {
 						})
 
 						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							if id.Status == apps.IdeaDismissed {
+								s.consoleQuietBtn("idea-restore-"+id.ID, s.tr("恢复", "Restore"), func() {
+									if s.data != nil && s.data.Ideas != nil {
+										_, _ = s.data.Ideas.SetStatus(id.ID, apps.IdeaActive)
+									}
+									s.viewsSetNotice(s.tr("已恢复点子：", "Restored idea: ") + id.Title)
+								})
+								ui.Row().Key("idea-del-"+id.ID).Style(
+									style.Height(30), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+									style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(s.tr("删除", "Delete")).Children(func() {
+									ui.Text(s.tr("删除", "Delete")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
+								}).OnClick(func() {
+									if s.data != nil && s.data.Ideas != nil {
+										_ = s.data.Ideas.Delete(id.ID)
+									}
+									s.viewsSetNotice(s.tr("已彻底删除点子：", "Permanently deleted: ") + id.Title)
+								})
+								return
+							}
+
 							if id.Status == apps.IdeaActive {
 								s.consoleQuietBtn("idea-todo-"+id.ID, s.tr("一键转待办", "To Todo"), func() {
 									if s.data != nil && s.data.Todos != nil {
@@ -2352,7 +2481,7 @@ func (s *Shell) consoleIdeasView() {
 									if s.data != nil && s.data.Ideas != nil {
 										_, _ = s.data.Ideas.SetStatus(id.ID, apps.IdeaDismissed)
 									}
-									s.viewsSetNotice(s.tr("已忽略该点子（7 天内不再重复提示）", "Idea dismissed"))
+									s.viewsSetNotice(s.tr("已移入「已忽略」（7 天内不再重复提示）", "Moved to Dismissed"))
 								})
 							}
 							s.consolePrimaryBtn("idea-run-"+id.ID, s.tr("交给 Agent 执行", "Run Idea"), func() {
@@ -2602,6 +2731,15 @@ func (s *Shell) consoleCalendarView() {
 	if s.data != nil {
 		now = s.data.Now()
 	}
+	if ve.calViewMode == "" {
+		ve.calViewMode = "grid"
+	}
+	if ve.calMonth.IsZero() {
+		ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	}
+	if ve.calSelectedDay == "" {
+		ve.calSelectedDay = now.Format("2006-01-02")
+	}
 	if ve.calDate == "" {
 		ve.calDate = now.Format("2006-01-02")
 	}
@@ -2612,7 +2750,7 @@ func (s *Shell) consoleCalendarView() {
 	s.consolePage("c-cal", s.tr("日程", "Calendar"),
 		s.tr("查看项目里程碑、专注时段与会议安排。", "Milestones, focus blocks, and meetings."),
 		func() {
-			// View mode toggle: List / Day-grouped (MD3 SecContainer Full pills)
+			// View mode toggle: Calendar Grid / List / By Day
 			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				vt := func(id, lbl string) {
 					act := ve.calViewMode == id
@@ -2636,6 +2774,7 @@ func (s *Shell) consoleCalendarView() {
 						s.invalidate()
 					})
 				}
+				vt("grid", s.tr("日历视图", "Calendar"))
 				vt("list", s.tr("列表视图", "List"))
 				vt("day", s.tr("按日分组", "By Day"))
 			})
@@ -2754,6 +2893,150 @@ func (s *Shell) consoleCalendarView() {
 						s.invalidate()
 					})
 				})
+			}
+
+			if ve.calViewMode == "grid" {
+				// Index events by YYYY-MM-DD
+				byDay := map[string][]apps.CalendarEvent{}
+				for _, ev := range events {
+					dk := ev.StartAt.Format("2006-01-02")
+					byDay[dk] = append(byDay[dk], ev)
+				}
+				firstDay := time.Date(ve.calMonth.Year(), ve.calMonth.Month(), 1, 0, 0, 0, 0, now.Location())
+				// Monday = 0 ... Sunday = 6
+				offset := (int(firstDay.Weekday()) + 6) % 7
+				gridStart := firstDay.AddDate(0, 0, -offset)
+				todayKey := now.Format("2006-01-02")
+
+				s.consoleCard("c-cal-grid", func() {
+					// Month header bar
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						s.consoleQuietBtn("cal-prev-m", "‹", func() {
+							ve.calMonth = firstDay.AddDate(0, -1, 0)
+							s.invalidate()
+						})
+						ui.Text(fmt.Sprintf(s.tr("%d 年 %d 月", "%s %d"), firstDay.Year(), int(firstDay.Month()))).Style(
+							style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink),
+						)
+						s.consoleQuietBtn("cal-next-m", "›", func() {
+							ve.calMonth = firstDay.AddDate(0, 1, 0)
+							s.invalidate()
+						})
+						s.consoleQuietBtn("cal-today", s.tr("今天", "Today"), func() {
+							ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+							ve.calSelectedDay = todayKey
+							s.invalidate()
+						})
+						ui.Spacer()
+						ui.Text(fmt.Sprintf(s.tr("已选中：%s", "Selected: %s"), ve.calSelectedDay)).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+					})
+
+					// Weekday header row
+					wds := []string{
+						s.tr("一", "Mon"), s.tr("二", "Tue"), s.tr("三", "Wed"),
+						s.tr("四", "Thu"), s.tr("五", "Fri"), s.tr("六", "Sat"), s.tr("日", "Sun"),
+					}
+					ui.Row().Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
+						for _, wd := range wds {
+							ui.Box().Style(style.Grow(1), style.MinWidth(0), style.Padding(4, 0), style.Align(style.Center)).Children(func() {
+								ui.Text(wd).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink3))
+							})
+						}
+					})
+
+					// 6-week monthly grid
+					for w := 0; w < 6; w++ {
+						weekStart := gridStart.AddDate(0, 0, w*7)
+						if w == 5 && weekStart.Month() != firstDay.Month() {
+							break
+						}
+						ui.Row().Key(fmt.Sprintf("cal-wk-%d", w)).Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
+							for d := 0; d < 7; d++ {
+								day := weekStart.AddDate(0, 0, d)
+								dk := day.Format("2006-01-02")
+								inMonth := day.Month() == firstDay.Month()
+								isToday := dk == todayKey
+								isSel := dk == ve.calSelectedDay
+								dayEvs := byDay[dk]
+
+								cellBg := theme.SurfaceLow
+								cellBorder := theme.Line
+								if !inMonth {
+									cellBg = theme.Surface
+								}
+								if isSel {
+									cellBg = theme.SurfaceLowest
+									cellBorder = accent.Primary
+								}
+								numFg := theme.Ink
+								if !inMonth {
+									numFg = theme.Ink3
+								}
+								ui.Column().Key("cal-cell-"+dk).Style(
+									style.Grow(1), style.MinWidth(0), style.Height(78),
+									style.Padding(6, 7), style.Radius(10), style.Gap(3),
+									style.Background(cellBg), style.BorderWidth(1), style.BorderColor(cellBorder),
+									style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+									style.Overflow(style.Clip),
+								).Role(ui.RoleButton).Label(dk).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
+										if isToday {
+											ui.Box().Style(
+												style.Width(20), style.Height(20), style.Radius(10),
+												style.Background(accent.Primary),
+											).Children(func() {
+												ui.Text(fmt.Sprint(day.Day())).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
+											})
+										} else {
+											ui.Text(fmt.Sprint(day.Day())).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(numFg))
+										}
+										ui.Spacer()
+										if len(dayEvs) > 0 {
+											ui.Text(fmt.Sprint(len(dayEvs))).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(accent.Primary))
+										}
+									})
+									maxShow := min(len(dayEvs), 2)
+									for _, ev := range dayEvs[:maxShow] {
+										ui.Box().Style(
+											style.Width(style.Fill), style.Padding(1, 5), style.Radius(5),
+											style.Background(accent.Container),
+										).Children(func() {
+											ui.Text(oneLine(ev.Title, 10)).Style(style.FontSize(10), style.FontWeight(500), style.TextColor(accent.OnContainer), style.SingleLine(true))
+										})
+									}
+								}).OnClick(func() {
+									ve.calSelectedDay = dk
+									ve.calDate = dk
+									s.setStr("console:cal:date", &ve.calDate, dk)
+									s.invalidate()
+								})
+							}
+						})
+					}
+				})
+
+				// Selected day agenda below the monthly grid
+				selEvs := byDay[ve.calSelectedDay]
+				s.consoleCard("c-cal-day-agenda", func() {
+					ui.Row().Style(style.Align(style.Center)).Children(func() {
+						ui.Text(fmt.Sprintf(s.tr("%s 日程（%d）", "%s Events (%d)"), ve.calSelectedDay, len(selEvs))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Spacer()
+						s.consoleQuietBtn("cal-add-sel", s.tr("+ 在当日新建", "+ Add on day"), func() {
+							ve.calDate = ve.calSelectedDay
+							s.setStr("console:cal:date", &ve.calDate, ve.calSelectedDay)
+							ve.calAddOpen = true
+							s.invalidate()
+						})
+					})
+					if len(selEvs) == 0 {
+						ui.Text(s.tr("当天暂无日程安排。", "No events scheduled on this day.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+					} else {
+						for _, ev := range selEvs {
+							renderEventRow(ev)
+						}
+					}
+				})
+				return
 			}
 
 			s.consoleCard("c-cal-list", func() {

@@ -250,6 +250,8 @@ func (id *Ideas) SetStatus(ideaID string, status IdeaStatus) (Idea, error) {
 					id.disk.Dismissed = map[string]time.Time{}
 				}
 				id.disk.Dismissed[id.disk.Items[i].TopicKey] = now
+			} else if status == IdeaActive && id.disk.Items[i].TopicKey != "" {
+				delete(id.disk.Dismissed, id.disk.Items[i].TopicKey)
 			}
 			cp := id.disk.Items[i]
 			found = &cp
@@ -267,6 +269,24 @@ func (id *Ideas) SetStatus(ideaID string, status IdeaStatus) (Idea, error) {
 	}
 	id.d.changed("ideas")
 	return *found, nil
+}
+
+// Delete permanently removes an idea from ideas.json.
+func (id *Ideas) Delete(ideaID string) error {
+	id.mu.Lock()
+	idx := slices.IndexFunc(id.disk.Items, func(it Idea) bool { return it.ID == ideaID })
+	if idx < 0 {
+		id.mu.Unlock()
+		return errors.New("idea not found")
+	}
+	id.disk.Items = slices.Delete(id.disk.Items, idx, idx+1)
+	err := id.saveLocked()
+	id.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	id.d.changed("ideas")
+	return nil
 }
 
 // RunAnalysis executes one read-all / write-ideas-only analysis pass over the

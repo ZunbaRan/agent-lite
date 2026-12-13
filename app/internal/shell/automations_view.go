@@ -18,12 +18,14 @@ import (
 // ==================== MERGE-SAFE PER-SHELL AUTOMATIONS UI STATE ====================
 
 type automationsUIState struct {
-	addOpen    bool
-	name       string
-	presetKind string // "hourly" | "daily" | "cron"
-	expr       string
-	prompt     string
-	lastErr    string
+	addOpen      bool
+	name         string
+	presetKind   string // "once" | "hourly" | "daily" | "cron"
+	expr         string
+	prompt       string
+	lastErr      string
+	kindTab      string // "once" | "recurring"
+	statusFilter string // "all" | "active" | "paused" | "done"
 }
 
 var (
@@ -37,8 +39,10 @@ func autoViewExt(s *Shell) *automationsUIState {
 	st, ok := automationsExt[s]
 	if !ok {
 		st = &automationsUIState{
-			presetKind: "daily",
-			expr:       "0 9 * * *",
+			presetKind:   "daily",
+			expr:         "0 9 * * *",
+			kindTab:      "recurring",
+			statusFilter: "all",
 		}
 		automationsExt[s] = st
 	}
@@ -84,6 +88,14 @@ func (s *Shell) automationsCreate(title, presetKind, expr, prompt string) (apps.
 		Prompt: prompt,
 	}
 	switch presetKind {
+	case "once":
+		ns.Kind = apps.ScheduleOnce
+		now := time.Now()
+		if s.data != nil {
+			now = s.data.Now()
+		}
+		at := parseOnceTaskSpec(expr, now)
+		ns.RunAt = &at
 	case "hourly":
 		ns.Kind = apps.ScheduleInterval
 		if expr == "" {
@@ -192,8 +204,8 @@ func (s *Shell) automationTimeLabel(t *time.Time, fallback string) string {
 
 // ==================== QUIET M3E BRIGHT AUTOMATIONS VIEW ====================
 
-// consoleAutomationsView renders the Quiet M3E Bright Automations & Scheduled
-// Tasks manager wired directly to s.data.Schedules.
+// consoleAutomationsView renders the Tasks manager split cleanly into
+// "一次性任务" (one-shot) and "周期任务" (recurring), with a secondary status filter.
 func (s *Shell) consoleAutomationsView() {
 	st := autoViewExt(s)
 	var scheds []apps.ScheduledTask
@@ -201,39 +213,125 @@ func (s *Shell) consoleAutomationsView() {
 		scheds = s.data.Schedules.List(true)
 	}
 
-	activeCnt, pausedCnt, watchCnt := 0, 0, 0
+	var onceList, recList []apps.ScheduledTask
 	for _, sc := range scheds {
-		if sc.Category == "watch" || sc.Category == "monitor" {
-			watchCnt++
-		}
-		if sc.Completed {
-			continue
-		}
-		if sc.Enabled && !sc.Paused {
-			activeCnt++
+		if sc.Kind == apps.ScheduleOnce {
+			onceList = append(onceList, sc)
 		} else {
-			pausedCnt++
+			recList = append(recList, sc)
 		}
+	}
+	if st.kindTab == "" {
+		st.kindTab = "recurring"
+	}
+	if st.statusFilter == "" {
+		st.statusFilter = "all"
+	}
+
+	baseList := recList
+	if st.kindTab == "once" {
+		baseList = onceList
+	}
+	var filtered []apps.ScheduledTask
+	for _, sc := range baseList {
+		isOn := sc.Enabled && !sc.Paused && !sc.Completed
+		switch st.statusFilter {
+		case "active":
+			if !isOn {
+				continue
+			}
+		case "paused":
+			if sc.Completed || isOn {
+				continue
+			}
+		case "done":
+			if !sc.Completed {
+				continue
+			}
+		}
+		filtered = append(filtered, sc)
 	}
 
 	s.consolePage(
 		"c-automations",
-		s.tr("定时任务", "Schedules"),
-		s.tr("集中管理定时轮询、周期巡检与条件监控任务，支持一键启停与手动立即执行。", "Manage recurring cron jobs, interval automations, and condition monitors."),
+		s.tr("任务", "Tasks"),
+		s.tr("管理一次性任务与周期任务，支持按状态筛选、启停与立即执行。", "Manage one-shot and recurring tasks with status filters and instant run."),
 		func() {
-			s.consolePrimaryBtn("auto-new-btn", s.tr("+ 新建定时任务", "+ New Automation"), func() {
+			s.consolePrimaryBtn("auto-new-btn", s.tr("+ 新建任务", "+ New Task"), func() {
 				st.addOpen = !st.addOpen
 				st.lastErr = ""
+				if st.addOpen && st.kindTab == "once" {
+					st.presetKind = "once"
+					s.setStr("auto:in:expr", &st.expr, "+30m")
+				}
 				s.invalidate()
 			})
 		},
 		func() {
-			// Summary metrics strip (Quiet M3E Filled surface)
-			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-				s.bizKPICard("auto-k-total", s.tr("全部任务", "Total Jobs"), fmt.Sprint(len(scheds)), s.tr("持久化于 schedules.json", "Persisted schedules"))
-				s.bizKPICard("auto-k-active", s.tr("运行中", "Active"), fmt.Sprint(activeCnt), s.tr("按计划自动触发", "Armed & running"))
-				s.bizKPICard("auto-k-paused", s.tr("已暂停", "Paused"), fmt.Sprint(pausedCnt), s.tr("随时可重新开启", "Paused"))
-				s.bizKPICard("auto-k-watch", s.tr("条件监控", "Monitors"), fmt.Sprint(watchCnt), s.tr("满足条件自动通知", "Watch & monitor"))
+			// Primary 2-tab bar (一次性任务 / 周期任务) + Secondary status filter
+			ui.Row().Key("auto-filter-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+				ui.Row().Key("auto-kind-tabs").Style(
+					style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999),
+					style.Background(theme.SurfaceContainer), style.Align(style.Center),
+				).Children(func() {
+					kt := func(id, lbl string, n int) {
+						act := st.kindTab == id
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+						if act {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						txt := fmt.Sprintf("%s (%d)", lbl, n)
+						ui.Box().Key("auto-kt-"+id).Style(
+							style.Padding(5, 13), style.Radius(999), style.Background(bg),
+							style.Hover(style.Background(func() style.Color {
+								if act {
+									return bg
+								}
+								return theme.SurfaceHigh
+							}())),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(txt).Children(func() {
+							ui.Text(txt).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
+						}).OnClick(func() {
+							st.kindTab = id
+							s.invalidate()
+						})
+					}
+					kt("once", s.tr("一次性任务", "One-Shot"), len(onceList))
+					kt("recurring", s.tr("周期任务", "Recurring"), len(recList))
+				})
+
+				ui.Spacer()
+
+				// Secondary status filter pills
+				ui.Row().Key("auto-status-pills").Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+					sf := func(id, lbl string) {
+						act := st.statusFilter == id
+						bg, fg, fw := theme.SurfaceLow, theme.Ink2, style.Weight(500)
+						if act {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						ui.Box().Key("auto-sf-"+id).Style(
+							style.Padding(4, 10), style.Radius(999), style.Background(bg),
+							style.Hover(style.Background(func() style.Color {
+								if act {
+									return bg
+								}
+								return theme.SurfaceHigh
+							}())),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(lbl).Children(func() {
+							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
+						}).OnClick(func() {
+							st.statusFilter = id
+							s.invalidate()
+						})
+					}
+					sf("all", s.tr("全部状态", "All Status"))
+					sf("active", s.tr("运行中", "Active"))
+					sf("paused", s.tr("已暂停", "Paused"))
+					sf("done", s.tr("已完成", "Done"))
+				})
 			})
 
 			if st.lastErr != "" {
@@ -242,7 +340,7 @@ func (s *Shell) consoleAutomationsView() {
 				})
 			}
 
-			// Inline "+ 新建定时任务" Form
+			// Inline "+ 新建任务" Form
 			if st.addOpen {
 				submitAuto := func() {
 					title := s.strSig("auto:in:name", &st.name).Peek()
@@ -256,18 +354,24 @@ func (s *Shell) consoleAutomationsView() {
 					}
 					st.lastErr = ""
 					st.addOpen = false
+					if sc.Kind == apps.ScheduleOnce {
+						st.kindTab = "once"
+					} else {
+						st.kindTab = "recurring"
+					}
 					s.setStr("auto:in:name", &st.name, "")
 					s.setStr("auto:in:prompt", &st.prompt, "")
-					s.viewsSetNotice(s.tr("已创建定时任务：", "Automation created: ") + sc.Title)
+					s.viewsSetNotice(s.tr("已创建任务：", "Task created: ") + sc.Title)
 				}
 
 				s.consoleCard("auto-add-form", func() {
-					ui.Text(s.tr("新建定时任务", "Create Scheduled Automation")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("新建任务", "Create Task")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 
-					// Schedule type pills: 每小时 / 每天 / Cron
+					// Schedule type pills: 一次性 / 每小时 / 每天 / Cron
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("调度频率：", "Schedule:")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
+						ui.Text(s.tr("任务类型：", "Type:")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
 						for _, opt := range []struct{ id, lbl, defExpr string }{
+							{"once", s.tr("一次性", "One-Shot"), "+30m"},
 							{"hourly", s.tr("每小时", "Hourly"), "1h"},
 							{"daily", s.tr("每天", "Daily"), "0 9 * * *"},
 							{"cron", "Cron", "0 9 * * 1-5"},
@@ -295,21 +399,23 @@ func (s *Shell) consoleAutomationsView() {
 
 					ui.Row().Style(style.Gap(8)).Children(func() {
 						s.bindInput("auto:in:name", &st.name, nil).
-							Placeholder(s.tr("任务名称（如：每日晨会简报）", "Automation name")).
+							Placeholder(s.tr("任务名称（如：监管动态巡检）", "Task name")).
 							OnSubmit(submitAuto).Key("auto-in-name").Style(style.Grow(1), s.consoleInputStyle())
 						exprHint := s.tr("Cron 表达式（如 0 9 * * 1-5）", "Cron expression")
-						if st.presetKind == "hourly" {
+						if st.presetKind == "once" {
+							exprHint = s.tr("执行时间（如 +30m、15:30、明天 9点）", "Run time (e.g. +30m, 15:30)")
+						} else if st.presetKind == "hourly" {
 							exprHint = s.tr("间隔时长（如 1h、30m）", "Interval (e.g. 1h, 30m)")
 						} else if st.presetKind == "daily" {
 							exprHint = s.tr("每日 Cron 或 09:00", "Daily cron or 09:00")
 						}
 						s.bindInput("auto:in:expr", &st.expr, nil).
 							Placeholder(exprHint).
-							OnSubmit(submitAuto).Key("auto-in-expr").Style(style.Width(220), s.consoleInputStyle())
+							OnSubmit(submitAuto).Key("auto-in-expr").Style(style.Width(240), s.consoleInputStyle())
 					})
 
 					s.bindInput("auto:in:prompt", &st.prompt, nil).
-						Placeholder(s.tr("执行 Prompt（留空则仅发送轻量桌面提醒）", "Agent prompt (leave empty for notification only)")).
+						Placeholder(s.tr("执行指令（留空则到点发送桌面提醒）", "Agent prompt (leave empty for desktop alert)")).
 						OnSubmit(submitAuto).Key("auto-in-prompt").Style(style.Width(style.Fill), s.consoleInputStyle())
 
 					ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
@@ -323,23 +429,25 @@ func (s *Shell) consoleAutomationsView() {
 				})
 			}
 
-			// Scheduled Tasks & Monitors List
+			// Filtered Task List
 			s.consoleCard("auto-list-card", func() {
+				listTitle := s.tr("周期任务", "Recurring Tasks")
+				if st.kindTab == "once" {
+					listTitle = s.tr("一次性任务", "One-Shot Tasks")
+				}
 				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text(fmt.Sprintf(s.tr("已注册定时任务与监控（%d）", "Scheduled Jobs & Monitors (%d)"), len(scheds))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Spacer()
-					ui.Text(s.tr("由内置低功耗调度器自动评估触发", "Driven by native adaptive scheduler")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+					ui.Text(fmt.Sprintf("%s（%d）", listTitle, len(filtered))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 				})
 
-				if len(scheds) == 0 {
+				if len(filtered) == 0 {
 					s.consoleFilledCard("auto-empty", func() {
-						ui.Text(s.tr("暂无定时任务或条件监控", "No scheduled automations yet")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(s.tr("点击右上角「+ 新建定时任务」创建按小时、每天或 Cron 表达式运行的自动巡检与提醒。", "Click + New Automation to create hourly, daily, or cron scheduled jobs.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+						ui.Text(s.tr("暂无匹配任务", "No matching tasks")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(s.tr("点击右上角「+ 新建任务」创建一次性任务或周期任务。", "Click + New Task to create a one-shot or recurring task.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 					})
 					return
 				}
 
-				for _, sc := range scheds {
+				for _, sc := range filtered {
 					sc := sc
 					isOn := sc.Enabled && !sc.Paused && !sc.Completed
 					stLbl, stBg, stFg := s.tr("运行中", "Active"), theme.OkBg, theme.OkFg

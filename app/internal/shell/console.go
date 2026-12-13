@@ -63,6 +63,8 @@ const (
 	cViewHooks         = "hooks"
 	cViewSettings      = "settings"
 	cViewBuiltinApp    = "builtin-app"
+	cViewExtensions    = "extensions"
+	cViewModulePage    = "module-page"
 )
 
 type consoleState struct {
@@ -128,6 +130,10 @@ type consoleState struct {
 	newWBPurpose string
 	newWBWorkDir string
 	newWBErr     string
+
+	// Agent Lite Module Harness active page state
+	activeModuleID     string
+	activeModulePageID string
 
 	// Bucket A: IM Chat Right Drawer (372px, IM Chat only)
 	rightDrawerOpen bool
@@ -692,6 +698,10 @@ func (s *Shell) ConsoleView() {
 									s.consoleSettingsView()
 								case cViewBuiltinApp:
 									s.consoleBuiltinAppView()
+								case cViewExtensions:
+									s.consoleExtensionsView()
+								case cViewModulePage:
+									s.consoleModulePageView()
 								default:
 									if s.isWorkbenchSessionActive() {
 										s.consoleWorkbenchView(inSig, wbFocusSig)
@@ -1014,7 +1024,7 @@ func (s *Shell) consoleHeaderTitle() string {
 
 func (s *Shell) isConsoleHubView() bool {
 	switch s.console.view {
-	case cViewInbox, cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks, cViewBuiltinApp:
+	case cViewInbox, cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks, cViewBuiltinApp, cViewExtensions, cViewModulePage:
 		return true
 	}
 	return false
@@ -1037,9 +1047,21 @@ func (s *Shell) consoleHubLabel() string {
 	case cViewResources:
 		return s.tr("成果库", "Artifacts")
 	case cViewAutomations:
-		return s.tr("定时任务", "Schedules")
+		return s.tr("任务", "Tasks")
 	case cViewHooks:
 		return s.tr("Hooks", "Hooks")
+	case cViewExtensions:
+		return s.tr("扩展", "Extensions")
+	case cViewModulePage:
+		if mod, ok := s.moduleRegistry().Lookup(s.console.activeModuleID); ok {
+			for _, pg := range mod.Pages {
+				if pg.ID == s.console.activeModulePageID {
+					return pg.Title
+				}
+			}
+			return mod.Name
+		}
+		return s.tr("扩展", "Extensions")
 	default:
 		return ""
 	}
@@ -1117,10 +1139,6 @@ func (s *Shell) consoleHubPopover() {
 					autoCnt = fmt.Sprint(n)
 				}
 			}
-			hookCnt := ""
-			if cfg, err := s.loadHooksConfig(); err == nil && len(cfg.Hooks) > 0 {
-				hookCnt = fmt.Sprint(len(cfg.Hooks))
-			}
 			ibxBadge := ""
 			if n := s.consolePendingCount(); n > 0 {
 				ibxBadge = fmt.Sprint(n)
@@ -1129,12 +1147,40 @@ func (s *Shell) consoleHubPopover() {
 			row(cViewFiles, s.tr("文件", "Files"), lucide.FolderOpen(), "")
 			row(cViewIdeas, s.tr("点子", "Ideas"), lucide.Lightbulb(), ideasCnt)
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
-			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
-			row(cViewAutomations, s.tr("定时任务", "Schedules"), lucide.Clock(), autoCnt)
-			row(cViewHooks, s.tr("Hooks", "Hooks"), lucide.Zap(), hookCnt)
-			ui.Box().Key("hub-div-2").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
-			row(cViewSkills, s.tr("技能", "Skills"), lucide.Sparkles(), "")
+			row(cViewAutomations, s.tr("任务", "Tasks"), lucide.Clock(), autoCnt)
 			row(cViewResources, s.tr("成果库", "Artifacts"), lucide.Layers(), "")
+			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
+			row(cViewExtensions, s.tr("扩展", "Extensions"), lucide.Puzzle(), "")
+
+			// Dynamically mounted Agent Lite Module dedicated pages (when installed)
+			if modPages := s.moduleRegistry().ActivePages(); len(modPages) > 0 {
+				ui.Box().Key("hub-div-mod").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
+				for _, mp := range modPages {
+					mp := mp
+					active := s.console.view == cViewModulePage && s.console.activeModuleID == mp.Module.ID && s.console.activeModulePageID == mp.Page.ID
+					bg, fg, fw := style.Transparent, theme.Ink, style.Weight(500)
+					if active {
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					}
+					ui.Row().Key("hub-mod-"+mp.Module.ID+"-"+mp.Page.ID).Style(
+						style.Height(34), style.Padding(0, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(func() style.Color {
+							if active {
+								return bg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(mp.Page.Title).Children(func() {
+						ui.Icon(lucide.Blocks()).Style(style.FontSize(14), style.TextColor(theme.Ink2), style.NoShrink(true))
+						ui.Text(mp.Page.Title).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+					}).OnClick(func() {
+						s.console.activeModuleID = mp.Module.ID
+						s.console.activeModulePageID = mp.Page.ID
+						s.consoleSwitchView(cViewModulePage)
+					})
+				}
+			}
 		})
 	})
 }

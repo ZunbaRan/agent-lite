@@ -97,10 +97,13 @@ func TestConsoleProjectsScopeFilterAndCreate(t *testing.T) {
 		t.Fatalf("expected redirect to project detail, got %q", e.s.console.view)
 	}
 	detTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"华东银行交付项目", "project.businessPanel:client-delivery", "交付里程碑推进"} {
+	for _, want := range []string{"华东银行交付项目", "客户交付", "交付里程碑推进"} {
 		if !strings.Contains(detTxt, want) {
 			t.Fatalf("created project detail missing %q; got: %s", want, detTxt)
 		}
+	}
+	if strings.Contains(detTxt, "业务槽切换") || strings.Contains(detTxt, "project.businessPanel") {
+		t.Fatalf("normal Project Detail must not expose slot switcher or internal slot IDs; got: %s", detTxt)
 	}
 }
 
@@ -154,22 +157,23 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 		t.Fatalf("expected todo Done=true after acceptance")
 	}
 
-	// 2. In-place Domain Switcher -> client-delivery -> growth-campaign -> general
-	ms1 := e.s.bizAddMilestone(p.ID, "1. 需求调研", "我", "05-10")
-	e.s.bizCycleMilestoneStatus(p.ID, ms1.ID) // todo -> in_progress
-	e.s.bizAddDeliverable(p.ID, "验收范围说明书", "SOW")
-	settle(ct)
-	if err := ct.Click("客户交付"); err != nil {
-		t.Fatalf("switch domain to client-delivery: %v", err)
+	// 2. Project type is fixed at creation (no in-place 业务槽切换). Verify each project type renders cleanly on its own project.
+	if strings.Contains(strings.Join(ct.Texts(), " | "), "业务槽切换") {
+		t.Fatalf("Project Detail must not show post-creation 业务槽切换")
 	}
+	pCD, _ := e.s.mem.CreateProjectSpace("proj-cd", "客户交付示例", "client-delivery", "")
+	ms1 := e.s.bizAddMilestone(pCD.ID, "1. 需求调研", "我", "05-10")
+	e.s.bizCycleMilestoneStatus(pCD.ID, ms1.ID) // todo -> in_progress
+	e.s.bizAddDeliverable(pCD.ID, "验收范围说明书", "SOW")
+	e.s.console.activeProjectID = pCD.ID
+	e.s.invalidate()
 	settle(ct)
 	cdTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"project.businessPanel:client-delivery", "1. 需求调研", "交付物与客户签收台账", "起草催签"} {
+	for _, want := range []string{"1. 需求调研", "交付物与客户签收台账", "起草催签"} {
 		if !strings.Contains(cdTxt, want) {
-			t.Fatalf("client-delivery slot missing %q; got: %s", want, cdTxt)
+			t.Fatalf("client-delivery panel missing %q; got: %s", want, cdTxt)
 		}
 	}
-	// Cycle milestone 1 ("进行中" -> "已完成") via persisted status button
 	if err := ct.Click("进行中"); err != nil {
 		t.Fatalf("cycle milestone status: %v", err)
 	}
@@ -178,27 +182,33 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 		t.Fatalf("expected 1 / 1 after cycling milestone; got: %s", strings.Join(ct.Texts(), " | "))
 	}
 
-	if err := ct.Click("增长与内容"); err != nil {
-		t.Fatalf("switch domain to growth-campaign: %v", err)
-	}
+	pGC, _ := e.s.mem.CreateProjectSpace("proj-gc", "增长项目示例", "growth-campaign", "")
+	e.s.console.activeProjectID = pGC.ID
+	e.s.invalidate()
 	settle(ct)
 	gcTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"project.businessPanel:growth-campaign", "曝光触达", "多渠道内容排期矩阵", "品牌素材 →"} {
+	for _, want := range []string{"曝光触达", "多渠道内容排期矩阵", "品牌素材 →"} {
 		if !strings.Contains(gcTxt, want) {
-			t.Fatalf("growth-campaign slot missing %q; got: %s", want, gcTxt)
+			t.Fatalf("growth-campaign panel missing %q; got: %s", want, gcTxt)
 		}
 	}
 
-	if err := ct.Click("通用底座"); err != nil {
-		t.Fatalf("switch domain to general: %v", err)
-	}
+	pGen, _ := e.s.mem.CreateProjectSpace("proj-gen", "普通通用项目", "general", "普通项目简介")
+	e.s.console.activeProjectID = pGen.ID
+	e.s.invalidate()
 	settle(ct)
 	gnTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"project.businessPanel:general", "严格隔离 · 通用底座", "项目检查清单"} {
-		if !strings.Contains(gnTxt, want) {
-			t.Fatalf("general slot missing %q; got: %s", want, gnTxt)
-		}
+	if !strings.Contains(gnTxt, "项目待办") {
+		t.Fatalf("general project missing 项目待办; got: %s", gnTxt)
 	}
+	if strings.Contains(gnTxt, "严格隔离 · 通用底座") || strings.Contains(gnTxt, "开发者扩展业务槽") {
+		t.Fatalf("general project must not show slot jargon or strict isolation banner; got: %s", gnTxt)
+	}
+
+	// Switch back to Alpha 平台 to verify 会话 / 文件 / 规则 tabs
+	e.s.console.activeProjectID = p.ID
+	e.s.invalidate()
+	settle(ct)
 
 	// 3. Tab: 会话
 	if err := ct.Click("会话"); err != nil {

@@ -80,8 +80,9 @@ func TestConsoleViewsWorkbenchAndModeSwitch(t *testing.T) {
 	e.s.console.activeProjectID = "proj-nova"
 	e.s.consoleSwitchView(cViewProjectDetail)
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "project.businessPanel:product-dev") {
-		t.Fatalf("Project detail missing business extension slot badge")
+	pdTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(pdTxt, "Nova v2.0 控制台") || strings.Contains(pdTxt, "开发者扩展业务槽") {
+		t.Fatalf("Project detail should render clean project view without slot jargon, got: %s", pdTxt)
 	}
 
 	// 4. Switch to File Space (distinct from Artifacts) + Business Folder guide

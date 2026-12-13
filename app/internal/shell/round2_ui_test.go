@@ -312,17 +312,17 @@ func TestAutomationsViewCRUDToggleRunAndRender(t *testing.T) {
 	}), consoleDefaultW, consoleDefaultH)
 	settle(ct)
 
-	// 1. Clean empty state
+	// 1. Clean empty state: 任务 with 一次性任务 / 周期任务 + status filters
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"定时任务", "+ 新建定时任务", "暂无定时任务或条件监控"} {
+	for _, want := range []string{"任务", "+ 新建任务", "一次性任务 (0)", "周期任务 (0)", "暂无匹配任务"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("empty automations view missing %q; got: %s", want, joined)
 		}
 	}
 
 	// 2. Open form, select "每小时", create interval job
-	if err := ct.Click("+ 新建定时任务"); err != nil {
-		t.Fatalf("click + 新建定时任务: %v", err)
+	if err := ct.Click("+ 新建任务"); err != nil {
+		t.Fatalf("click + 新建任务: %v", err)
 	}
 	settle(ct)
 	if err := ct.Click("每小时"); err != nil {

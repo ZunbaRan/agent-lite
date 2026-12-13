@@ -107,7 +107,7 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 	}
 	settle(ct)
 	hubTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"点子", "定时任务", "Hooks", "日程", "技能", "成果库", "2"} {
+	for _, want := range []string{"点子", "任务", "日程", "成果库", "扩展", "2"} {
 		if !strings.Contains(hubTxt, want) {
 			t.Fatalf("hub popover missing %q in %s", want, hubTxt)
 		}

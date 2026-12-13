@@ -475,16 +475,16 @@ func TestHubDedupNoticeAutoClearWorkbenchManagePanelTitleAndFeishuReply(t *testi
 	e := newEnv(t)
 	e.s.ShowConsole("test")
 
-	// 1. Hub Popover removes duplicate "任务" while keeping unified "定时任务"
+	// 1. Hub Popover has unified "任务" (not duplicate "定时任务") and "扩展"
 	e.s.console.hubMenuOpen = true
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 	hubTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(hubTxt, "定时任务") {
-		t.Fatalf("Hub popover missing unified 定时任务: %s", hubTxt)
+	if !strings.Contains(hubTxt, "任务") || !strings.Contains(hubTxt, "扩展") {
+		t.Fatalf("Hub popover missing unified 任务 / 扩展: %s", hubTxt)
 	}
-	if strings.Contains(hubTxt, " | 任务 | ") {
-		t.Fatalf("Hub popover must not contain duplicate 任务 entry: %s", hubTxt)
+	if strings.Contains(hubTxt, "定时任务") {
+		t.Fatalf("Hub popover must not contain legacy 定时任务 entry: %s", hubTxt)
 	}
 	e.s.console.hubMenuOpen = false
 

@@ -33,36 +33,41 @@ func TestRound2ConsoleHubHooksAndAutomationsRouting(t *testing.T) {
 	}
 	settle(ct)
 	txt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(txt, "定时任务") || !strings.Contains(txt, "Hooks") {
-		t.Fatalf("expected hub popover to include 定时任务 and Hooks, got: %s", txt)
+	if !strings.Contains(txt, "任务") || !strings.Contains(txt, "扩展") {
+		t.Fatalf("expected hub popover to include 任务 and 扩展, got: %s", txt)
 	}
 
-	// Switch to 定时任务 (Automations)
-	if err := ct.Click("定时任务"); err != nil {
-		t.Fatalf("click 定时任务: %v", err)
+	// Switch to 任务 (Tasks: 一次性任务 / 周期任务)
+	if err := ct.Click("任务"); err != nil {
+		t.Fatalf("click 任务: %v", err)
 	}
 	settle(ct)
 	if e.s.console.view != cViewAutomations {
 		t.Fatalf("expected view %q, got %q", cViewAutomations, e.s.console.view)
 	}
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "定时任务") {
-		t.Fatalf("automations view did not render")
+	taskTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(taskTxt, "一次性任务") || !strings.Contains(taskTxt, "周期任务") {
+		t.Fatalf("tasks view did not render one-shot/recurring tabs: %s", taskTxt)
 	}
 
-	// Open "更多模块" again and switch to Hooks
+	// Open "更多模块" again and switch to 扩展 -> Hooks
 	if err := ct.Click("更多模块"); err != nil {
 		t.Fatalf("click 更多模块 second time: %v", err)
 	}
 	settle(ct)
-	if err := ct.Click("Hooks"); err != nil {
-		t.Fatalf("click Hooks: %v", err)
+	if err := ct.Click("扩展"); err != nil {
+		t.Fatalf("click 扩展: %v", err)
 	}
 	settle(ct)
-	if e.s.console.view != cViewHooks {
-		t.Fatalf("expected view %q, got %q", cViewHooks, e.s.console.view)
+	if e.s.console.view != cViewExtensions {
+		t.Fatalf("expected view %q, got %q", cViewExtensions, e.s.console.view)
 	}
+	if err := ct.Click("Hooks"); err != nil {
+		t.Fatalf("click Hooks tab inside Extensions: %v", err)
+	}
+	settle(ct)
 	if !strings.Contains(strings.Join(ct.Texts(), " | "), "Hooks") {
-		t.Fatalf("hooks view did not render")
+		t.Fatalf("hooks view did not render inside Extensions")
 	}
 }
 

@@ -165,7 +165,7 @@ func (s *Shell) consoleRenderCardMessage(m *message) {
 					})
 				}
 				if cd.CanPin() {
-					consoleCardQuietBtn(fmt.Sprintf("cc-res-%d", m.id), s.tr("查看资源库", "Artifacts"), lucide.Layers(), true, func() {
+					consoleCardQuietBtn(fmt.Sprintf("cc-res-%d", m.id), s.tr("查看成果库", "Artifacts"), lucide.Layers(), true, func() {
 						s.consoleSwitchView(cViewResources)
 					})
 					pinLbl := s.tr("在浮窗打开", "Open in floating window")

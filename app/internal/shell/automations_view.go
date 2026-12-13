@@ -218,7 +218,7 @@ func (s *Shell) consoleAutomationsView() {
 
 	s.consolePage(
 		"c-automations",
-		s.tr("自动化与定时任务", "Automations & Schedules"),
+		s.tr("定时任务", "Schedules"),
 		s.tr("集中管理定时轮询、周期巡检与条件监控任务，支持一键启停与手动立即执行。", "Manage recurring cron jobs, interval automations, and condition monitors."),
 		func() {
 			s.consolePrimaryBtn("auto-new-btn", s.tr("+ 新建定时任务", "+ New Automation"), func() {

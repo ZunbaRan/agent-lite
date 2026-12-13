@@ -389,8 +389,8 @@ func TestConsumerPolishConsoleCloseAndChineseCatalogSearch(t *testing.T) {
 	cat.query = "剪贴板"
 	ct := ui.NewTester(cat.view, 372, 540)
 	settle(ct)
-	if !ct.HasText("剪贴板历史") {
-		t.Fatalf("expected Chinese catalog search for 剪贴板 to find 剪贴板历史; texts=%q", ct.Texts())
+	if !ct.HasText("剪贴板") {
+		t.Fatalf("expected Chinese catalog search for 剪贴板 to find 剪贴板; texts=%q", ct.Texts())
 	}
 	cat.query = ""
 	ct.Frame()
@@ -442,7 +442,7 @@ func TestChineseCoreUIAndActionCardLocalization(t *testing.T) {
 	sw, sh := cardSize("builtin:settings")
 	st := ui.NewTester(sf.view, float32(sw), float32(sh))
 	settle(st)
-	for _, want := range []string{"偏好设置", "控制台", "模型", "思考深度", "外观主题", "语言 / Language"} {
+	for _, want := range []string{"设置", "控制台", "模型", "思考深度", "外观主题", "语言 / Language"} {
 		if !st.HasText(want) {
 			t.Errorf("Chinese Settings missing %q; texts=%q", want, st.Texts())
 		}
@@ -452,7 +452,7 @@ func TestChineseCoreUIAndActionCardLocalization(t *testing.T) {
 	tf := e.s.openFragment("todo:list", nil, "test")
 	tt := ui.NewTester(tf.view, 356, 460)
 	settle(tt)
-	for _, want := range []string{"待办清单", "今天 0", "待办 0", "已完成 0"} {
+	for _, want := range []string{"待办", "今天 0", "待办 0", "已完成 0"} {
 		if !tt.HasText(want) {
 			t.Errorf("Chinese Todos missing %q; texts=%q", want, tt.Texts())
 		}
@@ -518,7 +518,7 @@ func TestPlaintextSettingJSONPermissionsSkillsSingleSettingAndMacPulse(t *testin
 	pf := e.s.openFragment("builtin:permissions", nil, "test")
 	pt := ui.NewTester(pf.view, 392, 470)
 	settle(pt)
-	for _, want := range []string{"系统权限授权", "屏幕录制", "辅助功能与隐私", "完全磁盘访问", "前往授权"} {
+	for _, want := range []string{"权限授权", "屏幕录制", "辅助功能与隐私", "完全磁盘访问", "前往授权"} {
 		if !pt.HasText(want) {
 			t.Errorf("permissions card missing %q; texts=%q", want, pt.Texts())
 		}
@@ -543,7 +543,7 @@ func TestPlaintextSettingJSONPermissionsSkillsSingleSettingAndMacPulse(t *testin
 	mf := e.s.openFragment("disk:analyzer", nil, "test")
 	mt := ui.NewTester(mf.view, 388, 610)
 	settle(mt)
-	for _, want := range []string{"空间与工作雷达", "Mac 磁盘空间全景", "184.0 GB", "开发与构建缓存", "空间全景", "占用排行", "工作雷达"} {
+	for _, want := range []string{"磁盘体检", "Mac 磁盘空间全景", "184.0 GB", "开发与构建缓存", "空间全景", "占用排行", "工作雷达"} {
 		if !mt.HasText(want) {
 			t.Errorf("Mac Pulse landing page missing %q; texts=%q", want, mt.Texts())
 		}

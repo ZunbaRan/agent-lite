@@ -906,7 +906,7 @@ func (s *Shell) consoleTopBar() {
 					})
 
 					// Settings button
-					topIconBtn("c-settings", s.tr("系统设置与业务扩展边界", "Settings & Extension Slots"), iconGear, s.console.view == cViewSettings, 90, func() {
+					topIconBtn("c-settings", s.tr("设置", "Settings"), iconGear, s.console.view == cViewSettings, 90, func() {
 						s.consoleSwitchView(cViewSettings)
 					})
 				})
@@ -1028,23 +1028,23 @@ func (s *Shell) isConsoleHubView() bool {
 func (s *Shell) consoleHubLabel() string {
 	switch s.console.view {
 	case cViewInbox:
-		return s.tr("待办", "Inbox")
+		return s.tr("待办", "Todos")
 	case cViewFiles:
 		return s.tr("文件", "Files")
 	case cViewIdeas:
 		return s.tr("点子", "Ideas")
 	case cViewTasks:
-		return s.tr("任务", "Tasks")
+		return s.tr("后台任务", "Tasks")
 	case cViewCalendar:
 		return s.tr("日程", "Calendar")
 	case cViewSkills:
 		return s.tr("技能", "Skills")
 	case cViewResources:
-		return s.tr("资源库", "Artifacts")
+		return s.tr("成果库", "Artifacts")
 	case cViewAutomations:
-		return s.tr("定时任务", "Automations")
+		return s.tr("定时任务", "Schedules")
 	case cViewHooks:
-		return s.tr("生命周期 Hooks", "Hooks")
+		return s.tr("Hooks", "Hooks")
 	default:
 		return ""
 	}
@@ -1130,16 +1130,16 @@ func (s *Shell) consoleHubPopover() {
 			if n := s.consolePendingCount(); n > 0 {
 				ibxBadge = fmt.Sprint(n)
 			}
-			row(cViewInbox, s.tr("待办与收件箱", "Inbox & Todos"), lucide.Inbox(), ibxBadge)
-			row(cViewFiles, s.tr("文件空间", "File Space"), lucide.FolderOpen(), "")
+			row(cViewInbox, s.tr("待办", "Todos"), lucide.Inbox(), ibxBadge)
+			row(cViewFiles, s.tr("文件", "Files"), lucide.FolderOpen(), "")
 			row(cViewIdeas, s.tr("点子", "Ideas"), lucide.Lightbulb(), ideasCnt)
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
 			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
-			row(cViewAutomations, s.tr("定时任务", "Automations"), lucide.Clock(), autoCnt)
-			row(cViewHooks, s.tr("生命周期 Hooks", "Lifecycle Hooks"), lucide.Zap(), hookCnt)
+			row(cViewAutomations, s.tr("定时任务", "Schedules"), lucide.Clock(), autoCnt)
+			row(cViewHooks, s.tr("Hooks", "Hooks"), lucide.Zap(), hookCnt)
 			ui.Box().Key("hub-div-2").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
 			row(cViewSkills, s.tr("技能", "Skills"), lucide.Sparkles(), "")
-			row(cViewResources, s.tr("资源库", "Artifacts"), lucide.Layers(), "")
+			row(cViewResources, s.tr("成果库", "Artifacts"), lucide.Layers(), "")
 		})
 	})
 }
@@ -1178,23 +1178,44 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 	s.console.searchInput = rawQ
 	q := strings.ToLower(strings.TrimSpace(rawQ))
 
-	// Precompute filtered items & unread counts
-	var filteredWBs []SessionRecord
-	wbUnread := 0
+	// Precompute unified chronological thread list (workbench + side chats together,
+	// sorted by UpdatedAt desc — workbench is never pinned at top or styled specially).
+	var filteredThreads []SessionRecord
+	matchesSearch := func(r SessionRecord) bool {
+		if q == "" {
+			return true
+		}
+		if strings.Contains(strings.ToLower(r.Title), q) {
+			return true
+		}
+		// Keep parent visible if any nested child session matches the search query.
+		for _, ch := range s.delegatedChildrenOf(r.ID) {
+			if strings.Contains(strings.ToLower(ch.Title+" "+ch.Preview), q) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, wb := range wbs {
-		if wb.Unread {
-			wbUnread++
-		}
-		if q == "" || strings.Contains(strings.ToLower(wb.Title), q) {
-			filteredWBs = append(filteredWBs, wb)
+		if matchesSearch(wb) {
+			filteredThreads = append(filteredThreads, wb)
 		}
 	}
-	var filteredSides []SessionRecord
 	for _, side := range sides {
-		if q == "" || strings.Contains(strings.ToLower(side.Title), q) {
-			filteredSides = append(filteredSides, side)
+		if matchesSearch(side) {
+			filteredThreads = append(filteredThreads, side)
 		}
 	}
+	sort.SliceStable(filteredThreads, func(i, j int) bool {
+		a, b := filteredThreads[i], filteredThreads[j]
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.After(b.CreatedAt)
+		}
+		return a.ID > b.ID
+	})
 	mainMatches := q == "" || strings.Contains(strings.ToLower(s.tr("主聊天", "Main Chat")), q)
 	mainUnread := s.consoleMainUnreadCount()
 	mainShared := false
@@ -1279,7 +1300,6 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 					s.switchSession(mainSessionID)
 					s.consoleSwitchView(cViewChat)
 				})
-				s.renderSidebarChildTree(mainSessionID, 1, q)
 			}
 
 			// Transparent scrim inside subrail when Add popover is open so clicking
@@ -1331,21 +1351,21 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 							})
 						}).OnClick(fn)
 					}
-					addOpt("add-side", s.tr("普通对话", "New Side Chat"), s.tr("轻量 IM 对话与协作", "Lightweight side thread"), lucide.MessageSquare(), func() {
+					addOpt("add-side", s.tr("新对话", "New Chat"), s.tr("轻量对话与日常协作", "Lightweight chat thread"), lucide.MessageSquare(), func() {
 						s.console.addMenuOpen = false
 						s.startSideChat("", "")
 						s.consoleSwitchView(cViewChat)
 					})
-					addOpt("add-wb", s.tr("工作台会话", "New Workbench"), s.tr("无框工具流 · Diff · 终端", "Borderless tools · Diff · Terminal"), lucide.Folder(), func() {
+					addOpt("add-wb", s.tr("新工作台", "New Workbench"), s.tr("深度任务 · 变更 · 终端", "Deep tasks · Changes · Terminal"), lucide.Folder(), func() {
 						s.openNewWorkbenchModal()
 					})
 				})
 			}
 
-			// Scrollable Workbench Group + Side Chats (or empty search result)
+			// Scrollable unified thread list (Workbench + Side Chats share identical quiet row styling)
 			ui.ScrollView().Key("c-sr-list").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-				ui.Column().Style(style.Gap(4)).Children(func() {
-					if q != "" && !mainMatches && len(filteredWBs) == 0 && len(filteredSides) == 0 {
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					if q != "" && !mainMatches && len(filteredThreads) == 0 {
 						ui.Column().Key("c-sr-empty").Style(
 							style.Padding(20, 12), style.Radius(14), style.Gap(8),
 							style.Align(style.Center), style.Background(theme.SurfaceLow),
@@ -1367,190 +1387,69 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 						return
 					}
 
-					// Flat unboxed Workbench Group (24x24 primaryContainer icon + aligned child indentation)
-					if q == "" || len(filteredWBs) > 0 {
-						ui.Row().Key("c-wb-hd").Style(
-							style.Padding(6, 8), style.Radius(12), style.Gap(8), style.Align(style.Center),
-							style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(s.tr("工作台", "Workbench")).Children(func() {
-							ui.Box().Style(style.Width(24), style.Height(24), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-								ui.Icon(lucide.Folder()).Style(style.FontSize(12.5), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
-							})
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-								ui.Text(s.tr("工作台", "Workbench")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-								sub := s.tr("点击新建专业工作台", "Click + for execution thread")
-								if activeRec := s.activeSession(); activeRec != nil && activeRec.Kind == "workbench" && strings.TrimSpace(activeRec.Title) != "" {
-									sub = activeRec.Title
-								} else if len(wbs) > 0 {
-									latest := wbs[0]
-									for _, w := range wbs[1:] {
-										if w.UpdatedAt.After(latest.UpdatedAt) {
-											latest = w
-										}
-									}
-									sub = latest.Title
-								}
-								ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-							})
-							if wbUnread > 0 {
-								ui.Box().Key("c-wb-unread").Style(
-									style.Padding(1, 6), style.Radius(999),
-									style.Background(accent.Container), style.NoShrink(true),
-								).Children(func() {
-									ui.Text(fmt.Sprint(wbUnread)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
-								})
-							}
-							chev := iconNext
-							if s.console.wbExpanded {
-								chev = lucide.ChevronDown()
-							}
-							ui.Icon(chev).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-						}).OnClick(func() {
-							s.console.wbExpanded = !s.console.wbExpanded
-							s.invalidate()
-						})
-
-						if s.console.wbExpanded {
-							ui.Column().Key("c-wb-items").Style(style.Padding(2, 0, 6, 26), style.Gap(2)).Children(func() {
-								if q == "" {
-									ui.Row().Key("c-wb-new").Style(
-										style.Padding(5, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
-										style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-									).Role(ui.RoleButton).Label(s.tr("新建工作台会话", "New Workbench Session")).Children(func() {
-										ui.Icon(iconPlus).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-										ui.Text(s.tr("新会话", "New thread")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-									}).OnClick(func() {
-										s.openNewWorkbenchModal()
-									})
-								}
-
-								for _, wb := range filteredWBs {
-									wb := wb
-									active := s.sess.activeID == wb.ID
-									renaming := s.console.renamingSessID == wb.ID
-									bg, fg := style.Transparent, theme.Ink2
-									if active {
-										bg, fg = theme.SecContainer, theme.OnSecContainer
-									}
-									wbShared := len(normalizedMounts(&wb)) > 0
-									if renaming {
-										saveRename := func() {
-											val := strings.TrimSpace(s.strSig("console:wb-rename", &s.console.renameDraft).Peek())
-											if val == "" {
-												val = strings.TrimSpace(s.console.renameDraft)
-											}
-											if val != "" {
-												s.renameWorkbenchSession(wb.ID, val)
-											} else {
-												s.console.renamingSessID = ""
-												s.invalidate()
-											}
-										}
-										ui.Row().Key("c-wbs-renrow-"+wb.ID).Style(
-											style.Padding(4, 6), style.Radius(10), style.Gap(4), style.Align(style.Center),
-											style.Background(theme.SurfaceContainer),
-										).Children(func() {
-											s.bindInput("console:wb-rename", &s.console.renameDraft, nil).
-												Placeholder(s.tr("新名称…", "New name…")).
-												OnSubmit(saveRename).
-												Key("c-wb-ren-in-"+wb.ID).
-												Style(
-													style.Grow(1), style.MinWidth(0), style.Height(24), style.Padding(0, 6),
-													style.Radius(6), style.FontSize(12), style.Background(theme.SurfaceLowest),
-													style.BorderWidth(1), style.BorderColor(accent.Primary),
-												)
-											ui.Box().Key("c-wbs-ren-ok-"+wb.ID).Style(
-												style.Width(20), style.Height(20), style.Radius(999),
-												style.Background(accent.Primary), style.Cursor(style.CursorPointer), style.NoShrink(true),
-											).Role(ui.RoleButton).Label(s.tr("保存名称", "Save name")).Children(func() {
-												ui.Icon(iconCheck).Style(style.FontSize(11), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
-											}).OnClick(saveRename)
-											ui.Box().Key("c-wbs-ren-x-"+wb.ID).Style(
-												style.Width(20), style.Height(20), style.Radius(999),
-												style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
-											).Role(ui.RoleButton).Label(s.tr("取消重命名", "Cancel rename")).Children(func() {
-												ui.Icon(iconClose).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-											}).OnClick(func() {
-												s.console.renamingSessID = ""
-												s.invalidate()
-											})
-										})
-										continue
-									}
-									ui.Row().Key("c-wbs-"+wb.ID).Group().Style(
-										style.Padding(5, 6, 5, 10), style.Radius(999), style.Gap(4), style.Align(style.Center),
-										style.Background(bg), style.Hover(style.Background(func() style.Color {
-											if active {
-												return bg
-											}
-											return theme.SurfaceHigh
-										}())),
-									).Children(func() {
-										ui.Row().Key("c-wbs-open-"+wb.ID).Style(
-											style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center),
-											style.Padding(1, 0), style.Cursor(style.CursorPointer),
-										).Role(ui.RoleButton).Label(wb.Title).Children(func() {
-											ui.Text(wb.Title).Style(
-												style.FontSize(12), style.FontWeight(func() style.Weight {
-													if active {
-														return 600
-													}
-													return 500
-												}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
-											)
-											if wbShared {
-												ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(sharedDotColor), style.NoShrink(true))
-											}
-											if wb.Unread {
-												ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary), style.NoShrink(true))
-											}
-										}).OnClick(func() {
-											s.switchSession(wb.ID)
-											s.consoleSwitchView(cViewChat)
-											s.wbInvalidateGitCache()
-											s.refreshWorkbenchDiff()
-										})
-
-										// Hover-revealed Rename & Delete actions for workbench sessions
-										ui.Box().Key("c-wbs-ren-"+wb.ID).Style(
-											style.Width(18), style.Height(18), style.Radius(999),
-											style.Opacity(0), style.GroupHover(style.Opacity(1)),
-											style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-											style.Cursor(style.CursorPointer), style.NoShrink(true),
-										).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("重命名工作台 %s", "Rename workbench %s"), wb.Title)).Tooltip(s.tr("重命名工作台", "Rename workbench")).Children(func() {
-											ui.Icon(lucide.Pencil()).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-										}).OnClick(func() {
-											s.console.renamingSessID = wb.ID
-											s.setStr("console:wb-rename", &s.console.renameDraft, wb.Title)
-											s.invalidate()
-										})
-
-										ui.Box().Key("c-wbs-del-"+wb.ID).Style(
-											style.Width(18), style.Height(18), style.Radius(999),
-											style.Opacity(0), style.GroupHover(style.Opacity(1)),
-											style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-											style.Cursor(style.CursorPointer), style.NoShrink(true),
-										).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), wb.Title)).Tooltip(s.tr("删除此工作台", "Delete workbench")).Children(func() {
-											ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-										}).OnClick(func() {
-											s.deleteWorkbenchSession(wb.ID)
-										})
-									})
-									s.renderSidebarChildTree(wb.ID, 1, q)
-								}
-							})
-						}
-					}
-
-					for _, side := range filteredSides {
-						side := side
-						active := s.sess.activeID == side.ID
+					for _, th := range filteredThreads {
+						th := th
+						isWB := th.Kind == "workbench"
+						active := s.sess.activeID == th.ID
+						renaming := isWB && s.console.renamingSessID == th.ID
 						bg, fg := style.Transparent, theme.Ink2
 						if active {
 							bg, fg = theme.SecContainer, theme.OnSecContainer
 						}
-						sideShared := len(normalizedMounts(&side)) > 0
-						ui.Row().Key("c-side-"+side.ID).Group().Style(
+						thShared := len(normalizedMounts(&th)) > 0
+
+						if renaming {
+							saveRename := func() {
+								val := strings.TrimSpace(s.strSig("console:wb-rename", &s.console.renameDraft).Peek())
+								if val == "" {
+									val = strings.TrimSpace(s.console.renameDraft)
+								}
+								if val != "" {
+									s.renameWorkbenchSession(th.ID, val)
+								} else {
+									s.console.renamingSessID = ""
+									s.invalidate()
+								}
+							}
+							ui.Row().Key("c-wbs-renrow-"+th.ID).Style(
+								style.Padding(4, 6), style.Radius(10), style.Gap(4), style.Align(style.Center),
+								style.Background(theme.SurfaceContainer),
+							).Children(func() {
+								s.bindInput("console:wb-rename", &s.console.renameDraft, nil).
+									Placeholder(s.tr("新名称…", "New name…")).
+									OnSubmit(saveRename).
+									Key("c-wb-ren-in-"+th.ID).
+									Style(
+										style.Grow(1), style.MinWidth(0), style.Height(24), style.Padding(0, 6),
+										style.Radius(6), style.FontSize(12), style.Background(theme.SurfaceLowest),
+										style.BorderWidth(1), style.BorderColor(accent.Primary),
+									)
+								ui.Box().Key("c-wbs-ren-ok-"+th.ID).Style(
+									style.Width(20), style.Height(20), style.Radius(999),
+									style.Background(accent.Primary), style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(s.tr("保存名称", "Save name")).Children(func() {
+									ui.Icon(iconCheck).Style(style.FontSize(11), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
+								}).OnClick(saveRename)
+								ui.Box().Key("c-wbs-ren-x-"+th.ID).Style(
+									style.Width(20), style.Height(20), style.Radius(999),
+									style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(s.tr("取消重命名", "Cancel rename")).Children(func() {
+									ui.Icon(iconClose).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+								}).OnClick(func() {
+									s.console.renamingSessID = ""
+									s.invalidate()
+								})
+							})
+							continue
+						}
+
+						rowKey := "c-side-" + th.ID
+						openKey := "c-side-open-" + th.ID
+						if isWB {
+							rowKey = "c-wbs-" + th.ID
+							openKey = "c-wbs-open-" + th.ID
+						}
+						ui.Row().Key(rowKey).Group().Style(
 							style.Padding(5, 8, 5, 11), style.Radius(999), style.Gap(5), style.Align(style.Center),
 							style.Background(bg), style.Hover(style.Background(func() style.Color {
 								if active {
@@ -1559,12 +1458,11 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 								return theme.SurfaceHigh
 							}())),
 						).Children(func() {
-							// Clickable body switches to this side chat (sibling to delete button)
-							ui.Row().Key("c-side-open-"+side.ID).Style(
+							ui.Row().Key(openKey).Style(
 								style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center),
 								style.Padding(2, 0), style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(side.Title).Children(func() {
-								ui.Text(side.Title).Style(
+							).Role(ui.RoleButton).Label(th.Title).Children(func() {
+								ui.Text(th.Title).Style(
 									style.FontSize(12.5), style.FontWeight(func() style.Weight {
 										if active {
 											return 600
@@ -1572,14 +1470,14 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 										return 500
 									}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 								)
-								if sideShared {
-									ui.Box().Key("c-side-shared-"+side.ID).Style(
+								if thShared {
+									ui.Box().Key("c-th-shared-"+th.ID).Style(
 										style.Width(6), style.Height(6), style.Radius(3),
 										style.Background(sharedDotColor), style.NoShrink(true),
 									).Tooltip(s.tr("已关联项目空间", "Linked to project"))
 								}
-								if side.Unread {
-									ui.Box().Key("c-side-unread-"+side.ID).Style(
+								if th.Unread {
+									ui.Box().Key("c-th-unread-"+th.ID).Style(
 										style.Padding(1, 6), style.Radius(999),
 										style.Background(accent.Container), style.NoShrink(true),
 									).Children(func() {
@@ -1587,24 +1485,54 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 									})
 								}
 							}).OnClick(func() {
-								s.switchSession(side.ID)
+								s.switchSession(th.ID)
 								s.consoleSwitchView(cViewChat)
+								if isWB {
+									s.wbInvalidateGitCache()
+									s.refreshWorkbenchDiff()
+								}
 							})
 
-							// Hover-only inline delete action (quiet by default, revealed on row hover)
-							ui.Box().Key("c-side-del-"+side.ID).Style(
-								style.Width(20), style.Height(20), style.Radius(999),
-								style.Opacity(0), style.GroupHover(style.Opacity(1)),
-								style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-								style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除会话 %s", "Delete chat %s"), side.Title)).Tooltip(s.tr("删除此会话", "Delete side chat")).Children(func() {
-								ui.Icon(iconTrash).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-							}).OnClick(func() {
-								s.deleteSideChat(side.ID)
-								s.consoleToast(s.tr("已删除会话", "Side chat deleted"))
-							})
+							if isWB {
+								ui.Box().Key("c-wbs-ren-"+th.ID).Style(
+									style.Width(18), style.Height(18), style.Radius(999),
+									style.Opacity(0), style.GroupHover(style.Opacity(1)),
+									style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("重命名工作台 %s", "Rename workbench %s"), th.Title)).Tooltip(s.tr("重命名", "Rename")).Children(func() {
+									ui.Icon(lucide.Pencil()).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+								}).OnClick(func() {
+									s.console.renamingSessID = th.ID
+									s.setStr("console:wb-rename", &s.console.renameDraft, th.Title)
+									s.invalidate()
+								})
+								ui.Box().Key("c-wbs-del-"+th.ID).Style(
+									style.Width(18), style.Height(18), style.Radius(999),
+									style.Opacity(0), style.GroupHover(style.Opacity(1)),
+									style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), th.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
+									ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+								}).OnClick(func() {
+									s.deleteWorkbenchSession(th.ID)
+								})
+							} else {
+								ui.Box().Key("c-side-del-"+th.ID).Style(
+									style.Width(20), style.Height(20), style.Radius(999),
+									style.Opacity(0), style.GroupHover(style.Opacity(1)),
+									style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除会话 %s", "Delete chat %s"), th.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
+									ui.Icon(iconTrash).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+								}).OnClick(func() {
+									s.deleteSideChat(th.ID)
+									s.consoleToast(s.tr("已删除会话", "Chat deleted"))
+								})
+							}
 						})
-						s.renderSidebarChildTree(side.ID, 1, q)
+						if isWB {
+							s.renderSidebarChildTree(th.ID, 1, q)
+						}
 					}
 				})
 			})
@@ -2625,8 +2553,8 @@ func (s *Shell) consoleAttachPopover() {
 				ui.Box().Key("c-att-files").Style(
 					style.Padding(4, 10), style.Radius(999), style.Background(theme.SecContainer),
 					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(s.tr("前往文件空间", "Open File Space")).Children(func() {
-					ui.Text(s.tr("前往文件空间", "Open File Space")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer))
+				).Role(ui.RoleButton).Label(s.tr("前往文件", "Open Files")).Children(func() {
+					ui.Text(s.tr("前往文件", "Open Files")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer))
 				}).OnClick(func() {
 					s.consoleSwitchView(cViewFiles)
 				})
@@ -2705,7 +2633,7 @@ func (s *Shell) consoleChatEmptyHero() {
 				}
 			})
 			chip("ce-proj", s.tr("浏览项目空间", "Browse Projects"), func() { s.consoleSwitchView(cViewProjects) })
-			chip("ce-files", s.tr("打开文件空间", "Open File Space"), func() { s.consoleSwitchView(cViewFiles) })
+			chip("ce-files", s.tr("打开文件", "Open Files"), func() { s.consoleSwitchView(cViewFiles) })
 		})
 	})
 }
@@ -3488,8 +3416,8 @@ func (s *Shell) consoleRightDrawerFiles() {
 		)
 		ui.Box().Key("c-rd-res-jump").Style(
 			style.Padding(3, 9), style.Radius(999), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-		).Role(ui.RoleButton).Label(s.tr("前往资源库", "Open Artifacts")).Children(func() {
-			ui.Text(s.tr("前往资源库 →", "Artifacts →")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.Primary))
+		).Role(ui.RoleButton).Label(s.tr("前往成果库", "Open Artifacts")).Children(func() {
+			ui.Text(s.tr("前往成果库 →", "Artifacts →")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.Primary))
 		}).OnClick(func() {
 			s.consoleSwitchView(cViewResources)
 		})
@@ -3502,7 +3430,7 @@ func (s *Shell) consoleRightDrawerFiles() {
 		).Children(func() {
 			ui.Icon(lucide.Layers()).Style(style.FontSize(18), style.TextColor(theme.Ink3))
 			ui.Text(s.tr("暂无正式交付成果", "No deliverables yet")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("Agent 生成的正式文档、表格和交互卡片将沉淀至资源库，与文件空间严格分离。", "Agent deliverables live in Artifacts, strictly separate from File Space.")).Style(
+			ui.Text(s.tr("Agent 生成的正式文档、表格和交互卡片将沉淀至成果库，与文件严格分离。", "Agent deliverables live in Artifacts, strictly separate from Files.")).Style(
 				style.FontSize(12), style.TextColor(theme.Ink3), style.LineHeight(1.5),
 			)
 		})

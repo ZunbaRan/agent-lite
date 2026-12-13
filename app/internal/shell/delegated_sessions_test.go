@@ -54,27 +54,43 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 	}()
 	defer close(pumpDone)
 
-	// 1. Create an independent child session under main with supervise callback.
-	info, err := e.s.CreateDelegatedChatSession(ctx, mcpserver.CreateChatSessionRequest{
+	// 0. Bot / Personal Chat mode (main & side) MUST be blocked from spawning parent-child threads!
+	if blocked, _ := e.s.CheckDelegationPolicyForSession(mainSessionID, "chat_session", map[string]any{"action": "create"}); !blocked {
+		t.Fatalf("expected main (bot mode) to be blocked from spawning parent-child threads")
+	}
+	if _, err := e.s.CreateDelegatedChatSession(ctx, mcpserver.CreateChatSessionRequest{
 		CallerSessionID: mainSessionID,
+		Title:           "不应允许的Bot子会话",
+		Prompt:          "test",
+	}); err == nil {
+		t.Fatalf("expected CreateDelegatedChatSession to fail for main (bot mode)")
+	}
+
+	// 1. Start a Workbench (workspace) session and spawn an independent child session under it.
+	wb := e.s.StartWorkbenchSession("架构排查工作台")
+	if blocked, reason := e.s.CheckDelegationPolicyForSession(wb.ID, "chat_session", map[string]any{"action": "create"}); blocked {
+		t.Fatalf("expected workbench session allowed to spawn child thread, blocked: %s", reason)
+	}
+	info, err := e.s.CreateDelegatedChatSession(ctx, mcpserver.CreateChatSessionRequest{
+		CallerSessionID: wb.ID,
 		Title:           "演示：独立子会话",
 		Prompt:          "帮我检查目录状态并汇报结果",
-		Kind:            "side",
+		Kind:            "workbench",
 		CallbackMode:    "supervise",
 	})
 	if err != nil {
 		t.Fatalf("CreateDelegatedChatSession: %v", err)
 	}
-	if info.ParentID != mainSessionID || info.RelationKind != "delegated" {
-		t.Fatalf("expected delegated child under main, got %+v", info)
+	if info.ParentID != wb.ID || info.RelationKind != "delegated" || info.Kind != "workbench" {
+		t.Fatalf("expected delegated workbench child under %s, got %+v", wb.ID, info)
 	}
 
-	// Wait directly for automatic [监督回调] delivery to parent (no explicit WaitChatSessions).
+	// Wait directly for automatic [监督回调] delivery to parent workbench session.
 	deadline := time.Now().Add(3 * time.Second)
 	gotSupervise := false
 	for time.Now().Before(deadline) {
 		mu.Lock()
-		for _, p := range promptsBySess[mainSessionID] {
+		for _, p := range promptsBySess[wb.ID] {
 			if strings.Contains(p, "[监督回调]") && strings.Contains(p, info.SessionID) {
 				gotSupervise = true
 				break
@@ -87,14 +103,14 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	if !gotSupervise {
-		t.Fatalf("expected [监督回调] wakeup delivered to parent main session, got %+v", promptsBySess[mainSessionID])
+		t.Fatalf("expected [监督回调] wakeup delivered to parent workbench session, got %+v", promptsBySess[wb.ID])
 	}
 
-	// Verify child received <delegated_source> metadata referencing parent.
+	// Verify child received <delegated_source> metadata referencing parent workbench.
 	mu.Lock()
 	childPrompts := append([]string(nil), promptsBySess[info.SessionID]...)
 	mu.Unlock()
-	if len(childPrompts) == 0 || !strings.Contains(childPrompts[0], "parent_session_id: main") {
+	if len(childPrompts) == 0 || !strings.Contains(childPrompts[0], "parent_session_id: "+wb.ID) {
 		t.Fatalf("expected <delegated_source> header in child wire prompt, got %+v", childPrompts)
 	}
 
@@ -104,7 +120,12 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 		t.Fatalf("WaitChatSessions failed: res=%+v err=%v", waitRes, err)
 	}
 
-	// 2. Child must NOT appear duplicated in top-level regularSideSessions(), and MUST render nested in sidebar tree.
+	// 2. Child must NOT appear duplicated in top-level workbenchSessions() or regularSideSessions(), and MUST render nested in sidebar tree.
+	for _, r := range e.s.workbenchSessions() {
+		if r.ID == info.SessionID {
+			t.Fatalf("delegated child %s must not duplicate in top-level workbenchSessions", r.ID)
+		}
+	}
 	for _, r := range e.s.regularSideSessions() {
 		if r.ID == info.SessionID {
 			t.Fatalf("delegated child %s must not duplicate in top-level regularSideSessions", r.ID)
@@ -121,13 +142,13 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 	e.s.consoleSwitchView(cViewChat)
 	settle(ct)
 	joined := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "独立子会话") || !strings.Contains(joined, "主聊天") {
+	if !strings.Contains(joined, "独立子会话") || !strings.Contains(joined, "架构排查工作台") {
 		t.Fatalf("expected parent breadcrumb + child badge in child session header, got: %s", joined)
 	}
 
 	// 4. Follow-up message preserves child history cleanly.
 	sendRes, err := e.s.SendMessageToChatSession(ctx, mcpserver.SendChatSessionMessageRequest{
-		CallerSessionID: mainSessionID,
+		CallerSessionID: wb.ID,
 		SessionID:       info.SessionID,
 		Prompt:          "再追加一条核对结论",
 		CallbackMode:    "none",
@@ -153,7 +174,7 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 
 	// 6. Sibling Isolation Guard: child A cannot message child B directly.
 	infoB, err := e.s.CreateDelegatedChatSession(ctx, mcpserver.CreateChatSessionRequest{
-		CallerSessionID: mainSessionID,
+		CallerSessionID: wb.ID,
 		Title:           "兄弟子会话 B",
 		Prompt:          "独立跑任务 B",
 		CallbackMode:    "none",
@@ -164,8 +185,8 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 	if blocked, _ := e.s.CheckDelegationPolicyForSession(info.SessionID, "send_message_to_chat_session", map[string]any{"session_id": infoB.SessionID}); !blocked {
 		t.Fatalf("expected sibling-to-sibling direct message to be blocked")
 	}
-	// Child A CAN report back to its own parent ("main").
-	if blocked, reason := e.s.CheckDelegationPolicyForSession(info.SessionID, "send_message_to_chat_session", map[string]any{"session_id": mainSessionID}); blocked {
+	// Child A CAN report back to its own parent workbench session.
+	if blocked, reason := e.s.CheckDelegationPolicyForSession(info.SessionID, "send_message_to_chat_session", map[string]any{"session_id": wb.ID}); blocked {
 		t.Fatalf("expected child-to-parent message allowed, blocked: %s", reason)
 	}
 }

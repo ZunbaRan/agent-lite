@@ -365,22 +365,22 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		},
 		{
 			ID: "inbox", Kind: SurfaceKindModule,
-			Title: s.tr("待办与收件箱", "Inbox & Todos"), Subtitle: s.tr("审批请求、跨人协作与个人待办", "Approvals, collaboration & todos"),
+			Title: s.tr("待办", "Todos"), Subtitle: s.tr("审批请求、协作提醒与个人待办", "Approvals, collaboration & todos"),
 			BoardView: cViewInbox, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedIris,
 		},
 		{
 			ID: "files", Kind: SurfaceKindModule,
-			Title: s.tr("文件空间", "File Space"), Subtitle: s.tr("团队共享资料与个人私有云盘", "Team shared docs & personal files"),
+			Title: s.tr("文件", "Files"), Subtitle: s.tr("团队共享资料与个人私有云盘", "Team shared docs & personal files"),
 			BoardView: cViewFiles, DefaultW: 640, DefaultH: 600, Tone: "agent", Seed: theme.SeedTeal,
 		},
 		{
 			ID: "projects", Kind: SurfaceKindModule,
-			Title: s.tr("项目", "Projects"), Subtitle: s.tr("统一项目工作区与业务扩展槽", "Unified project workspaces"),
+			Title: s.tr("项目", "Projects"), Subtitle: s.tr("统一项目工作区与专属模块", "Unified project workspaces"),
 			BoardView: cViewProjects, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedSlate,
 		},
 		{
 			ID: "tasks", Kind: SurfaceKindModule,
-			Title: s.tr("任务与周期任务", "Tasks & Schedules"), Subtitle: s.tr("定时任务、间隔轮询与后台队列", "Scheduled tasks & background queue"),
+			Title: s.tr("后台任务", "Background Tasks"), Subtitle: s.tr("后台运行中的任务与执行队列", "Background tasks & queue"),
 			BoardView: cViewTasks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedTerracotta,
 		},
 		{
@@ -395,12 +395,12 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		},
 		{
 			ID: "automations", Kind: SurfaceKindModule,
-			Title: s.tr("自动化", "Automations"), Subtitle: s.tr("周期巡检与条件监控任务", "Recurring automations & monitors"),
+			Title: s.tr("定时任务", "Schedules"), Subtitle: s.tr("定时执行、周期巡检与条件监控", "Recurring schedules & monitors"),
 			BoardView: cViewAutomations, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedTeal,
 		},
 		{
 			ID: "hooks", Kind: SurfaceKindModule,
-			Title: s.tr("生命周期 Hooks", "Lifecycle Hooks"), Subtitle: s.tr("会话与工具调用前后的本地钩子", "Local shell lifecycle hooks"),
+			Title: s.tr("Hooks", "Hooks"), Subtitle: s.tr("会话与工具调用前后的本地钩子", "Local shell hooks"),
 			BoardView: cViewHooks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedSlate,
 		},
 		{
@@ -410,7 +410,7 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		},
 		{
 			ID: "resources", Kind: SurfaceKindModule,
-			Title: s.tr("资源库", "Artifacts"), Subtitle: s.tr("Agent 产物卡片与交付文件", "Agent cards & deliverable files"),
+			Title: s.tr("成果库", "Artifacts"), Subtitle: s.tr("正式文档、表格、卡片与内置应用", "Docs, tables, cards & built-in apps"),
 			BoardView: cViewResources, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedMoss,
 		},
 	}
@@ -498,14 +498,13 @@ func (s *Shell) builtinAppSurfaceSpecs() []SurfaceSpec {
 		subEn  string
 		seed   string
 	}{
-		{"todo:list", "待办清单", "Todos", "每日待办、优先级与快速勾选", "Tasks, priorities & quick toggles", theme.SeedIris},
+		{"todo:list", "待办", "Todos", "每日待办、优先级与快速勾选", "Tasks, priorities & quick toggles", theme.SeedIris},
 		{"note:list", "笔记", "Notes", "随时记录灵感、摘录与草稿", "Quick notes, drafts & excerpts", theme.SeedOchre},
 		{"reminder:list", "提醒", "Reminders", "一次性与周期桌面提醒", "One-shot & recurring reminders", theme.SeedTerracotta},
-		{"timer:list", "计时与专注", "Timer & Focus", "倒计时与 25 分钟番茄钟专注模式", "Countdown & 25-min Pomodoro timer", theme.SeedTeal},
-		{"clip:history", "剪贴板历史", "Clipboard History", "本机复制记录检索与一键回填", "Local clipboard search & paste", theme.SeedSlate},
+		{"timer:list", "专注计时", "Focus Timer", "倒计时与 25 分钟番茄钟专注模式", "Countdown & 25-min Pomodoro timer", theme.SeedTeal},
+		{"clip:history", "剪贴板", "Clipboard", "本机复制记录检索与一键回填", "Local clipboard search & paste", theme.SeedSlate},
 		{"snippet:list", "常用片段", "Snippets", "可复用文本模板，支持变量占位快速填充", "Reusable text templates & snippets", theme.SeedMoss},
 		{"disk:analyzer", "磁盘体检", "Mac Pulse", "本机磁盘占用分析与清理建议", "Local disk usage & cleanup insights", theme.SeedTeal},
-		{"builtin:apps", "内置应用目录", "Built-in Apps", "全部内置小工具与桌面能力一览", "All built-in utility mini-apps", theme.SeedIris},
 	}
 	out := make([]SurfaceSpec, 0, len(defs))
 	for _, d := range defs {
@@ -1107,7 +1106,7 @@ func (s *Shell) consoleBuiltinAppView() {
 	f := s.boardAppFrag(fragID)
 	s.consolePage("c-builtin-app", title, subtitle,
 		func() {
-			s.consoleQuietBtn("c-bapp-back", s.tr("← 返回资源库", "← Artifacts"), func() {
+			s.consoleQuietBtn("c-bapp-back", s.tr("← 返回成果库", "← Artifacts"), func() {
 				s.consoleSwitchView(cViewResources)
 			})
 		},

@@ -504,7 +504,7 @@ func TestExploreConsoleRoutingAndCategoryTabs(t *testing.T) {
 	e.s.invalidate()
 	settle(et)
 	txt := strings.Join(et.Texts(), " | ")
-	if !strings.Contains(txt, "全部设置与能力") {
+	if !strings.Contains(txt, "全部设置") {
 		t.Fatalf("expected Settings browse view on empty query + Settings tab, got: %s", txt)
 	}
 	if strings.Contains(txt, "日常效率") {

@@ -86,7 +86,7 @@ func TestConsoleViewsWorkbenchAndModeSwitch(t *testing.T) {
 	e.s.consoleSwitchView(cViewFiles)
 	settle(ct)
 	fsTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"文件空间", "品牌 Logo 与 VI", "给人看的上传指引", "给 Agent 看的调用约束"} {
+	for _, want := range []string{"文件", "品牌 Logo 与 VI", "给人看的上传指引", "给 Agent 看的调用约束"} {
 		if !strings.Contains(fsTxt, want) {
 			t.Fatalf("File Space view missing %q in texts: %s", want, fsTxt)
 		}
@@ -101,7 +101,7 @@ func TestConsoleViewsWorkbenchAndModeSwitch(t *testing.T) {
 
 	e.s.consoleSwitchView(cViewResources)
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "资源库（Artifacts）") {
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "成果库") {
 		t.Fatalf("Resources view missing Artifacts header")
 	}
 

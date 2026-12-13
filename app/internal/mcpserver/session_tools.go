@@ -105,7 +105,7 @@ func (s *Server) addChatSessionTools() {
 		ParentID        string   `json:"parent_id,omitempty" jsonschema:"Optional parent filter for list."`
 		Title           string   `json:"title,omitempty" jsonschema:"Short sidebar title for create."`
 		Prompt          string   `json:"prompt,omitempty" jsonschema:"Self-contained task prompt (create) or follow-up message (send)."`
-		Kind            string   `json:"kind,omitempty" jsonschema:"side (default) or workbench (for create)."`
+		Kind            string   `json:"kind,omitempty" jsonschema:"workbench (workspace child session; parent-child threads are workspace-only)."`
 		WorkDir         string   `json:"work_dir,omitempty" jsonschema:"Optional working directory (for create)."`
 		Project         string   `json:"project,omitempty" jsonschema:"Optional project slug to mount (for create)."`
 		Model           string   `json:"model,omitempty" jsonschema:"Optional model override (for create)."`
@@ -117,7 +117,7 @@ func (s *Server) addChatSessionTools() {
 		Limit           int      `json:"limit,omitempty" jsonschema:"Max messages/sessions for read/list (default 20)."`
 	}
 	addStudio(s, "chat_session",
-		"Manage persistent independent child sessions (独立子会话 / Parent→Child tree). Actions: create (spawn visible child session under current session in sidebar with blank context & optional supervise callback), send (follow-up message keeping child history), read (status + messages), list (session tree), wait (up to 8 children), stop (abort running turn).",
+		"Manage persistent independent child sessions in Workbench/workspace mode ONLY (独立子会话 / 父子线程, NOT available in Bot/Personal Chat mode). Actions: create (spawn visible workspace child session under current workbench session in sidebar with blank context & optional supervise callback), send (follow-up message keeping child history), read (status + messages), list (session tree), wait (up to 8 children), stop (abort running turn).",
 		func(ctx context.Context, in chatSessionIn) (*mcp.CallToolResult, any, error) {
 			if s.chatSessionCtrl == nil {
 				return fail("independent child sessions are not available in this runtime")

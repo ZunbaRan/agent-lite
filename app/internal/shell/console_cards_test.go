@@ -164,13 +164,13 @@ func TestConsoleCardMultiTabCapabilityManualAndCollapse(t *testing.T) {
 		t.Fatalf("re-expanded card lost tab #6 state; texts=%s", reexpandedTxt)
 	}
 
-	// 6. Quiet header controls: "查看资源库" switches Console view; "在浮窗打开" opens pinned window sharing tab state.
-	if err := tt.Click("查看资源库"); err != nil {
-		t.Fatalf("click 查看资源库: %v", err)
+	// 6. Quiet header controls: "查看成果库" switches Console view; "在浮窗打开" opens pinned window sharing tab state.
+	if err := tt.Click("查看成果库"); err != nil {
+		t.Fatalf("click 查看成果库: %v", err)
 	}
 	settle(tt)
 	if e.s.console.view != cViewResources {
-		t.Fatalf("expected console view %q after clicking 查看资源库, got %q", cViewResources, e.s.console.view)
+		t.Fatalf("expected console view %q after clicking 查看成果库, got %q", cViewResources, e.s.console.view)
 	}
 
 	if err := tt.Click("在浮窗打开"); err != nil {

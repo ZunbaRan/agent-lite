@@ -206,7 +206,7 @@ func (s *Shell) petalList() []petal {
 	if k := s.stowedCount(); k > 0 {
 		list = append(list, petal{
 			id:    "restore",
-			label: "Restore",
+			label: s.tr("恢复", "Restore"),
 			sub:   fmt.Sprintf("· %d", k),
 			tone:  theme.Tone{Fill: theme.Sun, On: theme.PureInk},
 			run:   s.restoreAll,
@@ -257,7 +257,7 @@ func (s *Shell) petalList() []petal {
 
 	// Chat is always anchored last (closest to the floating ball).
 	list = append(list, petal{
-		id: "chat", label: "Chat", sub: "",
+		id: "chat", label: s.tr("对话", "Chat"), sub: "",
 		tone: theme.ToneFor("agent"),
 		run: func() {
 			if s.liteVisible() {

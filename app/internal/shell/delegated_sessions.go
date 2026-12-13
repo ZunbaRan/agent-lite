@@ -129,7 +129,10 @@ func (s *Shell) CheckDelegationPolicyForSession(sessionID, toolName string, inpu
 	})
 
 	if isCreate {
-		if caller != nil && caller.RelationKind == "delegated" && !nestedAllowed {
+		if caller == nil || caller.Kind != "workbench" {
+			return true, "Independent child sessions (父子线程) are only available in Workbench (workspace) mode, not in Bot / Personal Chat mode. Use bg_task_dispatch for background workers in chat, or switch to a Workbench session for parent-child threads."
+		}
+		if caller.RelationKind == "delegated" && !nestedAllowed {
 			return true, "Nested delegation is disabled (chatSession.nestedDelegation=false): delegated child sessions cannot spawn further child sessions. Ask the user to enable 「允许多层委派」 in Settings → Developer Mode, or execute the work directly."
 		}
 		return false, ""
@@ -243,10 +246,8 @@ func (s *Shell) CreateDelegatedChatSession(ctx context.Context, req mcpserver.Cr
 	if prompt == "" {
 		return mcpserver.ChatSessionInfo{}, fmt.Errorf("prompt is required")
 	}
-	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	if kind != "workbench" {
-		kind = "side"
-	}
+	// Independent child sessions (父子线程) belong to Workspace (workbench) mode.
+	kind := "workbench"
 	cbMode := strings.ToLower(strings.TrimSpace(req.CallbackMode))
 	if cbMode != "none" {
 		cbMode = "supervise"
@@ -266,15 +267,15 @@ func (s *Shell) CreateDelegatedChatSession(ctx context.Context, req mcpserver.Cr
 		if callerID == "" {
 			callerID = mainSessionID
 		}
-		if caller := s.sessionByID(callerID); caller != nil {
-			parentTitle = caller.Title
-			if caller.RelationKind == "delegated" && (s.settings == nil || !s.settings.get().NestedDelegation) {
-				createErr = fmt.Errorf("nested delegation is disabled: enable 「允许多层委派」 in Settings → Developer Mode first")
-				return
-			}
-		} else {
-			callerID = mainSessionID
-			parentTitle = s.tr("主聊天", "Main Chat")
+		caller := s.sessionByID(callerID)
+		if caller == nil || caller.Kind != "workbench" {
+			createErr = fmt.Errorf("independent child sessions (父子线程) are only available in workbench (workspace) mode, not bot/chat mode")
+			return
+		}
+		parentTitle = caller.Title
+		if caller.RelationKind == "delegated" && (s.settings == nil || !s.settings.get().NestedDelegation) {
+			createErr = fmt.Errorf("nested delegation is disabled: enable 「允许多层委派」 in Settings → Developer Mode first")
+			return
 		}
 
 		title := strings.TrimSpace(req.Title)

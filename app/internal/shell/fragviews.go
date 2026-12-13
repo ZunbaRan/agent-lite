@@ -188,7 +188,7 @@ func (f *fragment) catalog() {
 		seed string
 	}
 	groups := []catGroup{
-		{"disk", s.tr("本机雷达", "Mac Pulse"), theme.SeedTeal},
+		{"disk", s.tr("磁盘体检", "Mac Pulse"), theme.SeedTeal},
 		{"today", s.tr("今日", "Today"), theme.SeedTeal},
 		{"calendar", s.tr("日程与甘特图", "Calendar & Gantt"), theme.SeedIris},
 		{"todo", s.tr("待办", "Todos"), theme.SeedTerracotta},

@@ -50,8 +50,8 @@ func (f *fragment) artifactsCardView() {
 		ui.Dynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
-			tab := f.filter // 0=全部, 1=应用, 2=独立卡片, 3=其他产物
-			if tab < 0 || tab > 3 {
+			tab := f.filter // 0=全部, 1=应用, 2=卡片, 3=文档, 4=表格
+			if tab < 0 || tab > 4 {
 				tab = 0
 			}
 			segSeed("art-tabs", seed, tab, func(next int) {
@@ -60,8 +60,9 @@ func (f *fragment) artifactsCardView() {
 			},
 				s.tr("全部", "All"),
 				s.tr("应用", "Apps"),
-				s.tr("独立卡片", "Cards"),
-				s.tr("其他产物", "Files"),
+				s.tr("卡片", "Cards"),
+				s.tr("文档", "Docs"),
+				s.tr("表格", "Tables"),
 			)
 
 			// Search input
@@ -69,8 +70,8 @@ func (f *fragment) artifactsCardView() {
 			s.bindInput(f.inst+":art-q", &qDraft, func(v string) {
 				f.query = v
 				s.invalidate()
-			}).Placeholder(s.tr("搜索应用、独立卡片或交付文件…", "Search apps, cards, or files…")).
-				Key("art-search").Label(s.tr("搜索产物", "Search artifacts")).Style(fieldStyle())
+			}).Placeholder(s.tr("搜索应用、卡片、文档或表格…", "Search apps, cards, docs, or tables…")).
+				Key("art-search").Label(s.tr("搜索成果", "Search artifacts")).Style(fieldStyle())
 
 			// Project filter pills
 			var projIDs []string
@@ -116,7 +117,7 @@ func (f *fragment) artifactsCardView() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				tab := f.filter
-				if tab < 0 || tab > 3 {
+				if tab < 0 || tab > 4 {
 					tab = 0
 				}
 				projFilter := f.fields["art_proj"]
@@ -139,11 +140,17 @@ func (f *fragment) artifactsCardView() {
 					if tab == 0 || tab == 2 {
 						f.artifactCardsSection(projFilter, q, activeProj, seed)
 					}
-					// 3. OTHER DELIVERABLE FILES (bg_artifacts/ strictly excluded)
-					if tab == 0 || tab == 3 {
-						f.artifactFilesSection(wsRoot, projFilter, q, moss)
+					// 3. FORMAL DELIVERABLE FILES (docs & tables; diffs/patches/bg_artifacts excluded)
+					if tab == 0 || tab == 3 || tab == 4 {
+						kindFilter := ""
+						if tab == 3 {
+							kindFilter = "doc"
+						} else if tab == 4 {
+							kindFilter = "table"
+						}
+						f.artifactFilesSection(wsRoot, projFilter, q, kindFilter, moss)
 					}
-					ui.Text(s.tr("注：后台专员过程底稿（bg_artifacts/result.md）与连接器（Connectors）不纳入正式成果库。", "Note: background worker scratch drafts (bg_artifacts/result.md) and Connectors stay outside formal Artifacts.")).
+					ui.Text(s.tr("注：代码 Diff、后台过程底稿与连接器不纳入成果库。", "Note: code diffs, worker scratch drafts, and Connectors stay outside Artifacts.")).
 						Style(style.FontSize(10), style.TextColor(theme.Ink3), style.LineHeight(1.38))
 				})
 			})
@@ -188,7 +195,7 @@ func (f *fragment) artifactAppsSection(projFilter, q, activeProj string, seed, t
 		return strings.Compare(a.Manifest.Name, b.Manifest.Name)
 	})
 
-	lab(fmt.Sprintf(s.tr("应用与看板 · APPS & BOARDS（%d）", "APPS & BOARDS (%d)"), len(items)))
+	lab(fmt.Sprintf(s.tr("应用（%d）", "APPS (%d)"), len(items)))
 	if len(items) == 0 {
 		emptyState(s.tr("当前筛选下暂无应用。", "No matching apps."))
 		return
@@ -272,7 +279,7 @@ func (f *fragment) artifactCardsSection(projFilter, q, activeProj string, seed t
 	if s.data != nil && s.data.Artifacts != nil {
 		cards = s.data.Artifacts.ListCards(projFilter, q)
 	}
-	lab(fmt.Sprintf(s.tr("独立交互卡片 · STANDALONE CARDS（%d）", "STANDALONE INTERACTIVE UI CARDS (%d)"), len(cards)))
+	lab(fmt.Sprintf(s.tr("卡片（%d）", "CARDS (%d)"), len(cards)))
 	if len(cards) == 0 {
 		emptyState(s.tr("暂无独立卡片 · 对话流中生成的图表、对比表、方案与清单卡片会自动沉淀在此。", "No standalone cards yet — Interactive UI cards generated in chat are saved here automatically."))
 		return
@@ -332,15 +339,29 @@ func (f *fragment) artifactCardsSection(projFilter, q, activeProj string, seed t
 	}
 }
 
-func (f *fragment) artifactFilesSection(wsRoot, projFilter, q string, moss theme.SeedPalette) {
+func (f *fragment) artifactFilesSection(wsRoot, projFilter, q, kindFilter string, moss theme.SeedPalette) {
 	s := f.s
 	var files []apps.FileArtifact
 	if s.data != nil && s.data.Artifacts != nil {
-		files = s.data.Artifacts.ListFiles(wsRoot, projFilter, q)
+		for _, fa := range s.data.Artifacts.ListFiles(wsRoot, projFilter, q) {
+			if isExcludedArtifactFile(fa) {
+				continue
+			}
+			if kindFilter != "" && classifyFileArtifact(fa) != kindFilter {
+				continue
+			}
+			files = append(files, fa)
+		}
 	}
-	lab(fmt.Sprintf(s.tr("其他正式产物 · FILES & DELIVERABLES（%d）", "DELIVERABLES & FILES (%d)"), len(files)))
+	sectionTitle := fmt.Sprintf(s.tr("文档与表格（%d）", "DOCS & TABLES (%d)"), len(files))
+	if kindFilter == "doc" {
+		sectionTitle = fmt.Sprintf(s.tr("文档（%d）", "DOCS (%d)"), len(files))
+	} else if kindFilter == "table" {
+		sectionTitle = fmt.Sprintf(s.tr("表格（%d）", "TABLES (%d)"), len(files))
+	}
+	lab(sectionTitle)
 	if len(files) == 0 {
-		emptyState(s.tr("暂无正式文件产物 · 写入 projects/<项目>/deliverables/ 或通过 artifact_manage 归档的文件会出现在这里。", "No formal deliverable files yet."))
+		emptyState(s.tr("暂无匹配文件 · 写入 projects/<项目>/deliverables/ 或通过成果库归档的文档和表格会出现在这里。", "No formal deliverable files yet."))
 		return
 	}
 	for _, fa := range files {

@@ -370,7 +370,7 @@ func (s *Shell) exploreAppCatalog() []exploreAppEntry {
 		{ID: "rules", Title: s.tr("规则治理", "Rules"), Sub: s.tr("三层规则优先级与上下文回执", "L1/L2/L3 rules & receipts"), Seed: theme.SeedSlate, Group: "knowledge", Keywords: "rule policy AGENTS 规则 约束 审计 治理"},
 
 		// Group 4: 本机与系统
-		{ID: "mac-pulse", Title: s.tr("本机雷达", "Mac Pulse"), Sub: s.tr("磁盘空间深度体检与大缓存定位", "Mac disk analyzer & radar"), Seed: theme.SeedTeal, Group: "system", Keywords: "disk storage cache mac 磁盘 空间 清理 缓存 体检 雷达"},
+		{ID: "mac-pulse", Title: s.tr("磁盘体检", "Mac Pulse"), Sub: s.tr("磁盘空间深度体检与大缓存定位", "Mac disk analyzer & radar"), Seed: theme.SeedTeal, Group: "system", Keywords: "disk storage cache mac 磁盘 空间 清理 缓存 体检 雷达"},
 		{ID: "permissions", Title: s.tr("系统权限", "Permissions"), Sub: s.tr("录屏、辅助功能、磁盘与通知授权", "macOS TCC permissions"), Seed: theme.SeedIris, Group: "system", Keywords: "permission tcc screen 权限 授权 录屏 辅助 通知"},
 		{ID: "settings", Title: s.tr("偏好设置", "Settings"), Sub: s.tr("助理名称、模型、外观、快捷键", "Name, model, theme & hotkeys"), Seed: theme.SeedSlate, Group: "system", Keywords: "settings model theme key 设置 偏好 模型 皮肤 快捷键 名字"},
 		{ID: "mcp-manager", Title: s.tr("MCP 工具", "MCP Tools"), Sub: s.tr("管理内置与外部 MCP 扩展服务", "MCP servers & tools"), Seed: theme.SeedSlate, Group: "system", Keywords: "mcp tool server 工具 扩展"},
@@ -433,7 +433,7 @@ func (s *Shell) explorePlaybooks() []explorePlaybook {
 		},
 		{
 			Title:  s.tr("给 Mac 做磁盘体检", "Mac Disk Health"),
-			Prompt: s.tr("打开本机雷达，帮我分析一下 Mac 磁盘空间和可清理的大缓存", "Open Mac Pulse and analyze my disk usage and cleanable caches"),
+			Prompt: s.tr("打开磁盘体检，帮我分析一下 Mac 磁盘空间和可清理的大缓存", "Open Mac Pulse and analyze my disk usage and cleanable caches"),
 			Tag:    s.tr("磁盘体检", "Disk"),
 			Seed:   theme.SeedMoss,
 		},
@@ -1537,7 +1537,7 @@ func (s *Shell) collectExploreCategoryBrowse(tab int) []exploreActionItem {
 func (s *Shell) exploreEmptyCategoryBody(tab int) {
 	items := s.collectExploreCategoryBrowse(tab)
 	titles := map[int]string{
-		7: s.tr("全部设置与能力", "All Settings & Capabilities"),
+		7: s.tr("全部设置", "All Settings"),
 		2: s.tr("最近对话与工作台会话", "Recent Chats & Workbenches"),
 		3: s.tr("笔记 · 待办 · 日程", "Notes, Todos & Calendar"),
 		4: s.tr("项目与成果库", "Projects & Artifacts"),
@@ -1837,7 +1837,7 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 	}
 
 	if hasSettings {
-		renderSection([]string{"setting"}, s.tr("设置与能力", "Settings & Capabilities"))
+		renderSection([]string{"setting"}, s.tr("设置", "Settings"))
 	}
 
 	// 1. Top Quiet M3E "Agent Lite 探索问答" Card (hidden when user is strictly browsing Settings tab or query only hit settings)

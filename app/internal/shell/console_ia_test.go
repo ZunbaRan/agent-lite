@@ -126,7 +126,7 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 	e.s.setExploreQuery("晚报")
 	settle(et)
 	expViewTxt := strings.Join(et.Texts(), " | ")
-	for _, want := range []string{"设置与能力 (1)", "晚间回顾（18:00 后）", "定位 →"} {
+	for _, want := range []string{"设置 (1)", "晚间回顾（18:00 后）", "定位 →"} {
 		if !strings.Contains(expViewTxt, want) {
 			t.Fatalf("Cmd+K Explore view missing first-class settings section %q; got: %s", want, expViewTxt)
 		}

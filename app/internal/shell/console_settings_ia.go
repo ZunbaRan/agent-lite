@@ -164,23 +164,23 @@ func (s *Shell) mcpExposureMeta(exp string) (short, desc string, bg, fg style.Co
 func (s *Shell) settingsTabLabel(tab string) string {
 	switch tab {
 	case "models":
-		return s.tr("模型与智能", "Models & AI")
+		return s.tr("模型", "Models")
 	case "appearance":
-		return s.tr("常规与外观", "General & Appearance")
+		return s.tr("通用", "General")
 	case "shortcuts":
-		return s.tr("快捷键与简报", "Shortcuts & Briefings")
+		return s.tr("快捷键", "Shortcuts")
 	case "connectors":
-		return s.tr("连接器", "Connectors & MCP")
+		return s.tr("连接器", "Connectors")
 	case "privacy":
 		return s.tr("权限与隐私", "Permissions & Privacy")
 	case "domains":
-		return s.tr("业务模块边界", "Business Modules")
+		return s.tr("工作模块", "Modules")
 	case "channels":
-		return s.tr("渠道与守护", "Channels & Dreams")
+		return s.tr("消息渠道", "Channels")
 	case "team":
-		return s.tr("团队与成员", "Team & A2A")
+		return s.tr("团队", "Team")
 	case "rules":
-		return s.tr("全局与个人规则", "Global & Rules")
+		return s.tr("规则", "Rules")
 	default:
 		return s.tr("设置", "Settings")
 	}
@@ -1144,7 +1144,7 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 				Summary:    s.tr("每天早上自动整理今日日程、高优待办与重点提醒", "Daily morning focus summary at 09:00"),
 				TargetTab:  "shortcuts",
 				TargetID:   "morning-brief",
-				TargetPath: s.tr("设置 › 快捷键与简报", "Settings › Shortcuts & Briefings"),
+				TargetPath: s.tr("设置 › 快捷键", "Settings › Shortcuts"),
 			}
 			if isOff || isOn {
 				want := isOn && !isOff
@@ -1176,7 +1176,7 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 				Summary:    s.tr("轻浮窗快捷键：⌥ Space · 侧边面板：⌥⇧ Space", "Lite hotkey: ⌥ Space · Panel: ⌥⇧ Space"),
 				TargetTab:  "shortcuts",
 				TargetID:   "evening-review",
-				TargetPath: s.tr("设置 › 快捷键与简报", "Settings › Shortcuts & Briefings"),
+				TargetPath: s.tr("设置 › 快捷键", "Settings › Shortcuts"),
 			}
 			if isOff || isOn {
 				want := isOn && !isOff
@@ -1208,7 +1208,7 @@ func (s *Shell) tryHandleConsoleSettingNL(raw string) bool {
 				Summary:    s.tr("轻浮窗：⌥ Space · 侧边对话卡：⌥⇧ Space · 全局检索：⌘ K · 设置：⌘ ,", "Lite: ⌥ Space · Panel: ⌥⇧ Space · Search: ⌘ K · Settings: ⌘ ,"),
 				TargetTab:  "shortcuts",
 				TargetID:   "global-hotkeys",
-				TargetPath: s.tr("设置 › 快捷键与简报", "Settings › Shortcuts & Briefings"),
+				TargetPath: s.tr("设置 › 快捷键", "Settings › Shortcuts"),
 			}
 			reply = s.tr("全局快捷键与简报开关已为你整理在下方：", "Here are your global hotkeys and briefing toggles:")
 		}

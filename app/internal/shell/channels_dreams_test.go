@@ -33,8 +33,8 @@ func TestRound2ConsoleHubHooksAndAutomationsRouting(t *testing.T) {
 	}
 	settle(ct)
 	txt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(txt, "定时任务") || !strings.Contains(txt, "生命周期 Hooks") {
-		t.Fatalf("expected hub popover to include 定时任务 and 生命周期 Hooks, got: %s", txt)
+	if !strings.Contains(txt, "定时任务") || !strings.Contains(txt, "Hooks") {
+		t.Fatalf("expected hub popover to include 定时任务 and Hooks, got: %s", txt)
 	}
 
 	// Switch to 定时任务 (Automations)
@@ -45,23 +45,23 @@ func TestRound2ConsoleHubHooksAndAutomationsRouting(t *testing.T) {
 	if e.s.console.view != cViewAutomations {
 		t.Fatalf("expected view %q, got %q", cViewAutomations, e.s.console.view)
 	}
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "自动化与定时任务") {
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "定时任务") {
 		t.Fatalf("automations view did not render")
 	}
 
-	// Open "更多模块" again and switch to 生命周期 Hooks
+	// Open "更多模块" again and switch to Hooks
 	if err := ct.Click("更多模块"); err != nil {
 		t.Fatalf("click 更多模块 second time: %v", err)
 	}
 	settle(ct)
-	if err := ct.Click("生命周期 Hooks"); err != nil {
-		t.Fatalf("click 生命周期 Hooks: %v", err)
+	if err := ct.Click("Hooks"); err != nil {
+		t.Fatalf("click Hooks: %v", err)
 	}
 	settle(ct)
 	if e.s.console.view != cViewHooks {
 		t.Fatalf("expected view %q, got %q", cViewHooks, e.s.console.view)
 	}
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "生命周期 Hooks") {
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "Hooks") {
 		t.Fatalf("hooks view did not render")
 	}
 }
@@ -87,11 +87,11 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 1400)
 	settle(ct)
 
-	// Navigate to Settings -> 渠道与守护
+	// Navigate to Settings -> 消息渠道
 	e.s.consoleSwitchView(cViewSettings)
 	settle(ct)
-	if err := ct.Click("渠道与守护"); err != nil {
-		t.Fatalf("click 渠道与守护: %v", err)
+	if err := ct.Click("消息渠道"); err != nil {
+		t.Fatalf("click 消息渠道: %v", err)
 	}
 	settle(ct)
 

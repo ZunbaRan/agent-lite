@@ -200,8 +200,8 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 		}
 	}
 
-	// 3. 4th Tab: 协作与会话
-	if err := ct.Click("协作与会话"); err != nil {
+	// 3. Tab: 会话
+	if err := ct.Click("会话"); err != nil {
 		t.Fatalf("click collab tab: %v", err)
 	}
 	settle(ct)
@@ -213,7 +213,7 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 	}
 
 	// 4. Files tab: add source + inline preview
-	if err := ct.Click("项目文件"); err != nil {
+	if err := ct.Click("文件"); err != nil {
 		t.Fatalf("click files tab: %v", err)
 	}
 	settle(ct)
@@ -234,7 +234,7 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 	}
 
 	// 5. Rules tab: inline edit & save RULES.md
-	if err := ct.Click("规则与概览"); err != nil {
+	if err := ct.Click("规则"); err != nil {
 		t.Fatalf("click rules tab: %v", err)
 	}
 	settle(ct)
@@ -342,7 +342,7 @@ func TestConsoleFileSpaceTeamPersonalAndDomainSync(t *testing.T) {
 	}
 
 	// Disable growth-campaign domain in Settings -> File Space hides bm-brand & bm-marketing
-	if err := ct.Click("业务模块边界"); err != nil {
+	if err := ct.Click("工作模块"); err != nil {
 		t.Fatalf("click domains tab: %v", err)
 	}
 	settle(ct)
@@ -590,7 +590,7 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 		t.Fatalf("skill search failed; got: %s", filteredSk)
 	}
 
-	// 5. Resources (Artifacts): Type filters, Preview, Promote to File Space
+	// 5. Resources (Artifacts): Unified 5 tabs (全部/应用/卡片/文档/表格), Diff excluded, Preview, Save to Files
 	_, _ = e.data.Artifacts.RecordCard(card.Card{
 		Title:  "Q2 预算对比卡片",
 		Tone:   "slate",
@@ -598,24 +598,28 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 	}, mainSessionID, "")
 	artDir := filepath.Join(e.s.mem.Root(), "artifacts", "files")
 	_ = os.MkdirAll(artDir, 0o700)
-	_ = os.WriteFile(filepath.Join(artDir, "patch-review.go"), []byte("package main\nfunc ok() {}"), 0o600)
+	_ = os.WriteFile(filepath.Join(artDir, "q2-summary.md"), []byte("# Q2 Summary\nfunc ok() {}"), 0o600)
+	_ = os.WriteFile(filepath.Join(artDir, "transient.diff"), []byte("diff --git a/a b/a"), 0o600)
 
 	e.s.consoleSwitchView(cViewResources)
 	settle(ct)
 	resTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"全部 (10)", "内置应用 (8)", "代码与 Diff (1)", "卡片 (1)", "Q2 预算对比卡片", "patch-review.go"} {
+	for _, want := range []string{"全部 (9)", "应用 (7)", "卡片 (1)", "文档 (1)", "表格 (0)", "Q2 预算对比卡片", "q2-summary.md"} {
 		if !strings.Contains(resTxt, want) {
 			t.Fatalf("Resources view missing %q; got: %s", want, resTxt)
 		}
 	}
-	// Filter to 代码与 Diff
-	if err := ct.Click("代码与 Diff (1)"); err != nil {
-		t.Fatalf("filter resources to code: %v", err)
+	if strings.Contains(resTxt, "transient.diff") || strings.Contains(resTxt, "代码与 Diff") {
+		t.Fatalf("Artifacts view must exclude .diff files and 代码与 Diff tab; got: %s", resTxt)
+	}
+	// Filter to 文档
+	if err := ct.Click("文档 (1)"); err != nil {
+		t.Fatalf("filter resources to doc: %v", err)
 	}
 	settle(ct)
-	codeTxt := strings.Join(ct.Texts(), " | ")
-	if strings.Contains(codeTxt, "Q2 预算对比卡片") || !strings.Contains(codeTxt, "patch-review.go") {
-		t.Fatalf("code filter failed: %s", codeTxt)
+	docTxt := strings.Join(ct.Texts(), " | ")
+	if strings.Contains(docTxt, "Q2 预算对比卡片") || !strings.Contains(docTxt, "q2-summary.md") {
+		t.Fatalf("doc filter failed: %s", docTxt)
 	}
 	// Inline Preview
 	if err := ct.Click("预览"); err != nil {
@@ -625,23 +629,23 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 	if !strings.Contains(strings.Join(ct.Texts(), " | "), "func ok()") {
 		t.Fatalf("expected artifact file preview content")
 	}
-	// Promote to File Space
-	if err := ct.Click("沉淀至文件空间"); err != nil {
+	// Promote to Files
+	if err := ct.Click("沉淀至文件"); err != nil {
 		t.Fatalf("promote artifact: %v", err)
 	}
 	settle(ct)
-	promotedPath := filepath.Join(e.s.mem.Root(), "file_space", "bm-arch", "patch-review.go")
+	promotedPath := filepath.Join(e.s.mem.Root(), "file_space", "base-common", "q2-summary.md")
 	if _, err := os.Stat(promotedPath); err != nil {
 		t.Fatalf("expected promoted file in Team File Space %s: %v", promotedPath, err)
 	}
-	// Jump via "✓ 已沉淀 · 查看" and confirm File Space displays it with 来自资源库 badge
+	// Jump via "✓ 已沉淀 · 查看" and confirm Files displays it with 来自成果库 badge
 	if err := ct.Click("✓ 已沉淀 · 查看"); err != nil {
 		t.Fatalf("jump to promoted file: %v", err)
 	}
 	settle(ct)
 	fsAfterProm := strings.Join(ct.Texts(), " | ")
-	if e.s.console.view != cViewFiles || !strings.Contains(fsAfterProm, "patch-review.go") || !strings.Contains(fsAfterProm, "来自资源库") {
-		t.Fatalf("expected promoted artifact in File Space; view=%q text=%s", e.s.console.view, fsAfterProm)
+	if e.s.console.view != cViewFiles || !strings.Contains(fsAfterProm, "q2-summary.md") || !strings.Contains(fsAfterProm, "来自成果库") {
+		t.Fatalf("expected promoted artifact in Files; view=%q text=%s", e.s.console.view, fsAfterProm)
 	}
 }
 
@@ -655,16 +659,16 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 	e.s.consoleSwitchView(cViewSettings)
 	settle(ct)
 
-	// Tab 1: 业务模块边界
+	// Tab 1: 工作模块
 	domTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"业务模块边界", "团队与成员", "全局与个人规则", "连接器", "domain.registry", "project.businessPanel"} {
+	for _, want := range []string{"工作模块", "团队", "规则", "连接器", "domain.registry", "project.businessPanel"} {
 		if !strings.Contains(domTxt, want) {
 			t.Fatalf("Settings domains tab missing %q; got: %s", want, domTxt)
 		}
 	}
 
-	// Tab 2: 团队与成员 (A2A identity & status)
-	if err := ct.Click("团队与成员"); err != nil {
+	// Tab 2: 团队 (A2A identity & status)
+	if err := ct.Click("团队"); err != nil {
 		t.Fatalf("switch to team tab: %v", err)
 	}
 	settle(ct)
@@ -683,8 +687,8 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 		t.Fatalf("expected updated agent name, got %q", got)
 	}
 
-	// Tab 3: 全局与个人规则 (L1 locked, L2 toggle, L3 add personal rule)
-	if err := ct.Click("全局与个人规则"); err != nil {
+	// Tab 3: 规则 (L1 locked, L2 toggle, L3 add personal rule)
+	if err := ct.Click("规则"); err != nil {
 		t.Fatalf("switch to rules tab: %v", err)
 	}
 	settle(ct)

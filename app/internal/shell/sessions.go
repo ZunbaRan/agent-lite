@@ -1298,7 +1298,7 @@ func (s *Shell) recordSessionActivityFor(sessionID string, isUser bool, text str
 	}
 	rec.MsgCount++
 	rec.UpdatedAt = s.data.Now()
-	if isUser && rec.Kind == "side" && (rec.Title == "" || rec.Title == "新旁聊" || rec.Title == "New Side Chat") {
+	if isUser && rec.Kind == "side" && (rec.Title == "" || rec.Title == "新对话" || rec.Title == "新旁聊" || rec.Title == "New Chat" || rec.Title == "New Side Chat") {
 		title := strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
 		if r := []rune(title); len(r) > 20 {
 			title = string(r[:20]) + "…"
@@ -1399,7 +1399,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 		if eventSlug != "" {
 			title = eventSlug
 		} else {
-			title = s.tr("新旁聊", "New Side Chat")
+			title = s.tr("新对话", "New Chat")
 		}
 	}
 	id := fmt.Sprintf("side-%d", now.UnixNano()%1e9)

@@ -104,7 +104,7 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 	}
 	settle(ct)
 	hubTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"点子", "任务", "日程", "技能", "资源库", "2"} {
+	for _, want := range []string{"点子", "定时任务", "Hooks", "日程", "技能", "成果库", "2"} {
 		if !strings.Contains(hubTxt, want) {
 			t.Fatalf("hub popover missing %q in %s", want, hubTxt)
 		}
@@ -146,8 +146,8 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 	if err := ct.Click("扩展边界透视"); err == nil {
 		t.Fatalf("X-Ray toggle should be removed from Console main topbar")
 	}
-	// X-Ray toggle lives cleanly inside Settings -> 业务模块边界.
-	if err := ct.Click("系统设置与业务扩展边界"); err != nil {
+	// X-Ray toggle lives cleanly inside Settings -> 工作模块.
+	if err := ct.Click("设置"); err != nil {
 		t.Fatalf("click settings button: %v", err)
 	}
 	settle(ct)
@@ -212,12 +212,25 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 
-	// Unread badges & sessions should be visible in subrail.
+	// Unread badges & sessions should be visible in unified flat subrail (no pinned 工作台 header).
 	txt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"主聊天", "工作台", "性能压测工作台", "需求对齐旁聊"} {
+	for _, want := range []string{"主聊天", "性能压测工作台", "需求对齐旁聊"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("subrail missing %q in %s", want, txt)
 		}
+	}
+
+	// Verify chronological ordering: making the side chat newer places it ABOVE the workbench session.
+	for i := range e.s.sess.records {
+		if e.s.sess.records[i].ID == sideID {
+			e.s.sess.records[i].UpdatedAt = time.Now().Add(2 * time.Minute)
+		}
+	}
+	e.s.invalidate()
+	settle(ct)
+	orderedTxt := strings.Join(ct.Texts(), " | ")
+	if strings.Index(orderedTxt, "需求对齐旁聊") > strings.Index(orderedTxt, "性能压测工作台") {
+		t.Fatalf("expected newer side chat above older workbench in unified flat sidebar, got: %s", orderedTxt)
 	}
 
 	// Empty search result message + clear button.
@@ -236,10 +249,14 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 		t.Fatalf("expected searchInput cleared, got %q", e.s.console.searchInput)
 	}
 
-	// Clicking "+ 新会话" opens New Workbench modal instead of creating an untitled session immediately.
+	// Opening "+" popover and clicking "新工作台" opens New Workbench modal instead of creating an untitled session immediately.
 	beforeWBs := len(e.s.workbenchSessions())
-	if err := ct.Click("新建工作台会话"); err != nil {
-		t.Fatalf("click New Workbench button: %v", err)
+	if err := ct.Click("新建对话或工作台"); err != nil {
+		t.Fatalf("click + add button: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("新工作台"); err != nil {
+		t.Fatalf("click New Workbench option: %v", err)
 	}
 	settle(ct)
 	if !e.s.console.newWBOpen {
@@ -486,7 +503,7 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 	}
 	settle(ct)
 	filesTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"review-report.md", "计费迁移检查单", "前往资源库"} {
+	for _, want := range []string{"review-report.md", "计费迁移检查单", "前往成果库"} {
 		if !strings.Contains(filesTxt, want) {
 			t.Fatalf("Right Drawer files tab missing %q in %s", want, filesTxt)
 		}

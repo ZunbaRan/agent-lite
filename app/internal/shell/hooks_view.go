@@ -370,7 +370,7 @@ func (s *Shell) consoleHooksView() {
 
 	s.consolePage(
 		"c-hooks",
-		s.tr("生命周期 Hooks", "Lifecycle Hooks"),
+		s.tr("Hooks", "Hooks"),
 		s.tr("在会话启动、工具调用前后或上下文压缩前自动运行本地 Shell 钩子（退出码 2 可拦截工具执行）。", "Run local shell hooks around session start, tool calls, and compaction (exit code 2 blocks PreToolUse / PreCompact)."),
 		func() {
 			s.consoleTintedBtn("hooks-preset-btn", s.tr("一键添加安全示例", "Add Safety Presets"), func() {

@@ -631,7 +631,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			})
 			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
 				hkTile("hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), "⌘ K")
-				hkTile("hk-set", s.tr("打开设置与能力", "Open Settings"), "⌘ ,")
+				hkTile("hk-set", s.tr("打开设置", "Open Settings"), "⌘ ,")
 			})
 		})
 		return true
@@ -812,7 +812,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		ve := viewsExt(s)
 		s.renderSettingCardChrome("domain-modules", "c-set-domains", host, func() {
 			ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("启停业务模块会实时联动「项目」与「文件空间」中的专属指引目录。", "Toggling a domain module updates Projects and File Space guided folders in real time.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("启停工作模块会实时联动「项目」与「文件」中的专属指引目录。", "Toggling a module updates Projects and Files guided folders in real time.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 			for _, dm := range consoleDomainModules {
 				dm := dm
 				on := ve.isDomainEnabled(dm.ID)

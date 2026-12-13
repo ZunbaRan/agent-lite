@@ -157,7 +157,7 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 			pctStr = s.tr("分析磁盘空间占用与当前工作焦点", "Analyze Mac storage and live work radar")
 		}
 		return splashSpec{
-			AppID: appID, Title: s.tr("本机雷达", "Mac Pulse"), Kicker: "MAC STORAGE & RADAR",
+			AppID: appID, Title: s.tr("磁盘体检", "Mac Pulse"), Kicker: "MAC STORAGE & RADAR",
 			Headline: s.tr("空间清晰，状态一目了然", "Clear space, calm Mac"),
 			Subtitle: pctStr, HeroNum: freeStr, HeroCaption: "FREE",
 			ArtKind: "ring", Seed: theme.SeedTeal, IconName: "hard-drive",
@@ -198,7 +198,7 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 			sub = fmt.Sprintf(s.tr("今天共有 %d 项日程安排", "%d scheduled events today"), dayCount)
 		}
 		return splashSpec{
-			AppID: appID, Title: s.tr("日程日历", "Calendar"), Kicker: strings.ToUpper(now.Format("2006 · January")),
+			AppID: appID, Title: s.tr("日程", "Calendar"), Kicker: strings.ToUpper(now.Format("2006 · January")),
 			Headline: s.tr("时间有节奏，安排不遗漏", "Your schedule, calmly laid out"),
 			Subtitle: sub, HeroNum: now.Format("02"), HeroCaption: strings.ToUpper(now.Format("Mon")),
 			ArtKind: "calendar", Seed: theme.SeedIris, IconName: "calendar",
@@ -217,7 +217,7 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 			hl = fmt.Sprintf(s.tr("还有 %d 件小事等你勾掉", "%d open tasks waiting"), openN)
 		}
 		return splashSpec{
-			AppID: appID, Title: s.tr("待办清单", "Todos"), Kicker: "FOCUS LIST",
+			AppID: appID, Title: s.tr("待办", "Todos"), Kicker: "FOCUS LIST",
 			Headline: hl,
 			Subtitle: fmt.Sprintf(s.tr("已完成 %d 项 · 支持与日程双向关联", "%d completed · linked with Calendar"), doneN),
 			HeroNum:  fmt.Sprintf("%d", openN), HeroCaption: "OPEN",
@@ -251,7 +251,7 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 			sub = fmt.Sprintf(s.tr("下一条：%s", "Next: %s"), apps.Shorten(remList[0].Text, 24))
 		}
 		return splashSpec{
-			AppID: appID, Title: s.tr("提醒事项", "Reminders"), Kicker: "GENTLE ALERTS",
+			AppID: appID, Title: s.tr("提醒", "Reminders"), Kicker: "GENTLE ALERTS",
 			Headline: s.tr("重要的事，到点轻声叫你", "Never miss the right moment"),
 			Subtitle: sub, HeroNum: heroNum, HeroCaption: heroCap,
 			ArtKind: "ripple", Seed: theme.SeedIris, IconName: "bell",
@@ -313,7 +313,7 @@ func (s *Shell) splashSpecFor(splashID string) (splashSpec, bool) {
 			cardN = len(s.data.Artifacts.ListCards("", ""))
 		}
 		return splashSpec{
-			AppID: appID, Title: s.tr("成果库 · Artifacts", "Artifacts"), Kicker: "FORMAL DELIVERABLES",
+			AppID: appID, Title: s.tr("成果库", "Artifacts"), Kicker: "FORMAL DELIVERABLES",
 			Headline: s.tr("正式作品，整洁归档", "Finished work, neatly curated"),
 			Subtitle: fmt.Sprintf(s.tr("收录应用/看板、%d 张独立卡片与项目交付文件", "Apps & Boards, %d standalone cards & deliverables"), cardN),
 			HeroNum:  fmt.Sprintf("%d", cardN), HeroCaption: "CARDS",

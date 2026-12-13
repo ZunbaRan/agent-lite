@@ -438,27 +438,27 @@ func (f *fragment) title() string {
 	case "builtin:catalog":
 		return s.tr("功能大全", "Everything")
 	case "todo:list":
-		return s.tr("待办清单", "Todos")
+		return s.tr("待办", "Todos")
 	case "calendar:view":
-		return s.tr("日程日历", "Calendar")
+		return s.tr("日程", "Calendar")
 	case "calendar:gantt":
 		return s.tr("甘特图日程", "Gantt Timeline")
 	case "builtin:ideas":
-		return s.tr("主动洞察 · Ideas", "Ideas Inbox")
+		return s.tr("点子", "Ideas")
 	case "builtin:rules":
-		return s.tr("三层规则中心", "Rules Center")
+		return s.tr("规则", "Rules")
 	case "builtin:connectors":
-		return s.tr("连接器 · Connectors", "Connectors")
+		return s.tr("连接器", "Connectors")
 	case "builtin:artifacts":
-		return s.tr("成果库 · Artifacts", "Artifacts")
+		return s.tr("成果库", "Artifacts")
 	case "builtin:inbox":
-		return s.tr("收件箱 · Inbox", "Inbox")
+		return s.tr("待办", "Todos")
 	case "builtin:a2a":
-		return s.tr("局域网 A2A 通信", "LAN A2A")
+		return s.tr("局域网 A2A", "LAN A2A")
 	case "note:list":
 		return s.tr("笔记", "Notes")
 	case "reminder:list":
-		return s.tr("提醒事项", "Reminders")
+		return s.tr("提醒", "Reminders")
 	case "timer:list":
 		return s.tr("专注计时", "Timers")
 	case "clip:history":
@@ -479,17 +479,17 @@ func (f *fragment) title() string {
 	case "builtin:tasks":
 		return s.tr("后台任务", "Background Tasks")
 	case "builtin:settings":
-		return s.tr("偏好设置", "Settings")
+		return s.tr("设置", "Settings")
 	case "builtin:setting":
 		return s.singleSettingTitle(f.params["key"])
 	case "builtin:permissions":
-		return s.tr("系统权限授权", "Mac Permissions")
+		return s.tr("权限授权", "Mac Permissions")
 	case "builtin:update":
 		return s.tr("新版本升级", "App Update")
 	case "builtin:workspace":
-		return s.tr("工作区与旁聊", "Workspace & Chats")
+		return s.tr("工作区与对话", "Workspace & Chats")
 	case "disk:analyzer":
-		return s.tr("空间与工作雷达", "Mac Pulse")
+		return s.tr("磁盘体检", "Mac Pulse")
 	case "builtin:trace":
 		return s.tr("执行轨迹", "Trace")
 	case "builtin:tools":

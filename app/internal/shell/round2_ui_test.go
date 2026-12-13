@@ -223,7 +223,7 @@ func TestHooksViewRoundTripPresetsToggleAndRender(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"生命周期 Hooks", cfgPath, "一键添加安全示例", "暂未配置生命周期 Hook", "最近一轮执行记录", "Git Force-Push Guard", "已拦截"} {
+	for _, want := range []string{"Hooks", cfgPath, "一键添加安全示例", "暂未配置生命周期 Hook", "最近一轮执行记录", "Git Force-Push Guard", "已拦截"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("initial hooks view missing %q; got: %s", want, joined)
 		}
@@ -314,7 +314,7 @@ func TestAutomationsViewCRUDToggleRunAndRender(t *testing.T) {
 
 	// 1. Clean empty state
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"自动化与定时任务", "+ 新建定时任务", "暂无定时任务或条件监控"} {
+	for _, want := range []string{"定时任务", "+ 新建定时任务", "暂无定时任务或条件监控"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("empty automations view missing %q; got: %s", want, joined)
 		}

@@ -1014,10 +1014,10 @@ func (s *Shell) consoleProjectDetailFor(projectID string) {
 						s.invalidate()
 					})
 				}
-				tab("business", s.tr("业务面板", "Business Slot"))
-				tab("collab", s.tr("协作与会话", "Collaboration"))
-				tab("files", s.tr("项目文件", "Files"))
-				tab("rules", s.tr("规则与概览", "Rules & Overview"))
+				tab("business", s.tr("概览", "Overview"))
+				tab("collab", s.tr("会话", "Threads"))
+				tab("files", s.tr("文件", "Files"))
+				tab("rules", s.tr("规则", "Rules"))
 			})
 
 			switch s.console.projectDetailTab {
@@ -1685,7 +1685,7 @@ func (s *Shell) consoleFilesView() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Text(ef.rel).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 							if promoted {
-								s.consolePill(s.tr("来自资源库", "Promoted"), theme.OkBg, theme.OkFg)
+								s.consolePill(s.tr("来自成果库", "Promoted"), theme.OkBg, theme.OkFg)
 							}
 						})
 						meta := fmt.Sprintf("%s · %s", ef.sizeStr, ef.mod.Format("01-02 15:04"))
@@ -1719,7 +1719,7 @@ func (s *Shell) consoleFilesView() {
 		})
 	}
 
-	s.consolePage("c-files", s.tr("文件空间", "File Space"),
+	s.consolePage("c-files", s.tr("文件", "Files"),
 		s.tr("团队公共资料与个人云盘管理，按已启用的业务目录提供上传与调用指引。", "Team and personal file management with built-in domain guides."),
 		func() {
 			// Team / Personal segmented switcher (MD3 SecContainer indicator, zero shadow)
@@ -1890,7 +1890,7 @@ func (s *Shell) consoleFilesView() {
 									})
 								}
 							})
-							ui.Text(s.tr("实时映射团队工作区资料，支持语义检索与引用；Agent 产出的交付件请前往顶部「⌄ → 资源库」。", "Live team workspace files indexed for retrieval; deliverables live in ⌄ → Artifacts.")).Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+							ui.Text(s.tr("实时映射团队工作区资料，支持语义检索与引用；Agent 产出的交付件请前往顶部「⌄ → 成果库」。", "Live team workspace files indexed for retrieval; deliverables live in ⌄ → Artifacts.")).Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 						}
 					})
 
@@ -2429,7 +2429,7 @@ func (s *Shell) consoleTasksView() {
 		scheds = s.data.Schedules.List(true)
 	}
 
-	s.consolePage("c-tasks", s.tr("任务与周期任务", "Tasks & Schedules"),
+	s.consolePage("c-tasks", s.tr("后台任务", "Background Tasks"),
 		s.tr("管理自动触发的定时任务、间隔监控与后台执行队列。", "Scheduled automations and background execution tasks."),
 		func() {
 			s.consolePrimaryBtn("task-new-btn", s.tr("+ 新建任务", "+ New Task"), func() {
@@ -2940,6 +2940,17 @@ func (s *Shell) consoleSkillsView() {
 	)
 }
 
+// isExcludedArtifactFile returns true for transient process-state files such as
+// Git diffs and patches, which belong in the Workbench Diff panel rather than
+// formal deliverable Artifacts.
+func isExcludedArtifactFile(f apps.FileArtifact) bool {
+	ext := strings.ToLower(strings.TrimPrefix(f.Ext, "."))
+	if ext == "" {
+		ext = strings.ToLower(strings.TrimPrefix(filepath.Ext(f.Name), "."))
+	}
+	return ext == "diff" || ext == "patch"
+}
+
 func classifyFileArtifact(f apps.FileArtifact) string {
 	ext := strings.ToLower(strings.TrimPrefix(f.Ext, "."))
 	if ext == "" {
@@ -2948,8 +2959,6 @@ func classifyFileArtifact(f apps.FileArtifact) string {
 	switch ext {
 	case "csv", "tsv", "xlsx", "xls", "json":
 		return "table"
-	case "go", "ts", "tsx", "js", "jsx", "py", "rs", "diff", "patch", "sql", "sh", "html", "css", "yaml", "yml":
-		return "code"
 	default:
 		return "doc"
 	}
@@ -2964,18 +2973,19 @@ func (s *Shell) consoleResourcesView() {
 	if s.data != nil && s.data.Artifacts != nil {
 		cards = s.data.Artifacts.ListCards("", "")
 		if s.mem != nil {
-			files = s.data.Artifacts.ListFiles(s.mem.Root(), "", "")
+			for _, f := range s.data.Artifacts.ListFiles(s.mem.Root(), "", "") {
+				if !isExcludedArtifactFile(f) {
+					files = append(files, f)
+				}
+			}
 		}
 	}
 
-	cntDoc, cntTable, cntCode, cntCard := 0, 0, 0, len(cards)
+	cntDoc, cntTable, cntCard := 0, 0, len(cards)
 	for _, f := range files {
-		switch classifyFileArtifact(f) {
-		case "table":
+		if classifyFileArtifact(f) == "table" {
 			cntTable++
-		case "code":
-			cntCode++
-		default:
+		} else {
 			cntDoc++
 		}
 	}
@@ -3006,21 +3016,25 @@ func (s *Shell) consoleResourcesView() {
 		}
 		if rel, err := filepath.Rel(s.mem.Root(), dst); err == nil {
 			ve.fsPromoted[filepath.ToSlash(rel)] = true
-			ve.fsNotes[filepath.ToSlash(rel)] = s.tr("由资源库产物沉淀", "Promoted from Artifacts")
+			ve.fsNotes[filepath.ToSlash(rel)] = s.tr("由成果库沉淀", "Promoted from Artifacts")
 		}
 		ve.resPromoted[artKey] = targetFolder
-		s.viewsSetNotice(s.tr("已沉淀至团队文件空间：", "Promoted to File Space: ") + base)
+		s.viewsSetNotice(s.tr("已沉淀至文件：", "Promoted to Files: ") + base)
 	}
 
-	s.consolePage("c-resources", s.tr("资源库（Artifacts）", "Artifacts"),
-		s.tr("Agent 生成的结构化卡片与正式交付产物；原始素材与资料库请前往顶部「文件」。", "Agent deliverables and interactive cards, kept strictly separate from File Space."),
+	if ve.resFilter == "code" {
+		ve.resFilter = "all"
+	}
+
+	s.consolePage("c-resources", s.tr("成果库", "Artifacts"),
+		s.tr("Agent 生成的正式文档、表格、交互卡片与内置应用；原始素材与资料库请前往「文件」。", "Formal docs, tables, interactive cards & built-in apps; raw source files live in Files."),
 		func() {
-			s.consoleQuietBtn("res-open-files", s.tr("前往文件空间 →", "Open File Space →"), func() {
+			s.consoleQuietBtn("res-open-files", s.tr("前往文件 →", "Open Files →"), func() {
 				s.consoleSwitchView(cViewFiles)
 			})
 		},
 		func() {
-			// Type Filter Tabs: MD3 SecContainer Full pills
+			// Type Filter Tabs: unified 5-tab taxonomy across Board & Floating Card
 			ui.Row().Key("res-filter-bar").Style(style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
 				ft := func(id, lbl string, n int) {
 					act := ve.resFilter == id
@@ -3046,11 +3060,10 @@ func (s *Shell) consoleResourcesView() {
 					})
 				}
 				ft("all", s.tr("全部", "All"), cntAll)
-				ft("apps", s.tr("内置应用", "Built-in Apps"), cntApps)
-				ft("doc", s.tr("文档", "Docs"), cntDoc)
-				ft("table", s.tr("表格与数据", "Tables"), cntTable)
-				ft("code", s.tr("代码与 Diff", "Code & Diff"), cntCode)
+				ft("apps", s.tr("应用", "Apps"), cntApps)
 				ft("card", s.tr("卡片", "Cards"), cntCard)
+				ft("doc", s.tr("文档", "Docs"), cntDoc)
+				ft("table", s.tr("表格", "Tables"), cntTable)
 			})
 
 			showApps := ve.resFilter == "all" || ve.resFilter == "apps"
@@ -3182,7 +3195,7 @@ func (s *Shell) consoleResourcesView() {
 									s.consoleSwitchView(cViewFiles)
 								})
 							} else {
-								s.consolePrimaryBtn("cac-prom-"+c.ID, s.tr("沉淀至文件空间", "Promote to Files"), func() {
+								s.consolePrimaryBtn("cac-prom-"+c.ID, s.tr("沉淀至文件", "Save to Files"), func() {
 									var sb strings.Builder
 									fmt.Fprintf(&sb, "# %s\n\n- Exported from Artifact Card `%s`\n- Blocks: %s\n", c.Title, c.ID, strings.Join(c.BlockTypes, ", "))
 									for _, blk := range c.Card.Blocks {
@@ -3211,10 +3224,7 @@ func (s *Shell) consoleResourcesView() {
 					kindLbl := s.tr("文档", "Doc")
 					targetFolder := "base-common"
 					if kind == "table" {
-						kindLbl = s.tr("表格与数据", "Table")
-					} else if kind == "code" {
-						kindLbl = s.tr("代码与 Diff", "Code")
-						targetFolder = "bm-arch"
+						kindLbl = s.tr("表格", "Table")
 					}
 					promFolder, isProm := ve.resPromoted[akey]
 					ui.Row().Key("caf-"+f.ID).Style(
@@ -3240,7 +3250,7 @@ func (s *Shell) consoleResourcesView() {
 								s.consoleSwitchView(cViewFiles)
 							})
 						} else {
-							s.consolePrimaryBtn("caf-prom-"+f.ID, s.tr("沉淀至文件空间", "Promote to Files"), func() {
+							s.consolePrimaryBtn("caf-prom-"+f.ID, s.tr("沉淀至文件", "Save to Files"), func() {
 								raw, _ := os.ReadFile(f.Path)
 								promoteToFileSpace(akey, f.Name, string(raw), targetFolder)
 							})
@@ -3270,7 +3280,7 @@ func (s *Shell) consoleSettingsView() {
 				style.Width(style.Fill), style.Padding(20, 12), style.Gap(3),
 				style.Background(theme.SurfaceLowest),
 			).Children(func() {
-				ui.Text(s.tr("设置与能力", "Settings")).Style(
+				ui.Text(s.tr("设置", "Settings")).Style(
 					style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600),
 					style.TextColor(theme.Ink), style.Padding(0, 12, 10, 12),
 				)
@@ -3301,16 +3311,16 @@ func (s *Shell) consoleSettingsView() {
 					})
 				}
 				// Fixed 1D canonical order — predictable muscle memory, never reorders
-				navItem("models", s.tr("模型与智能", "Models & AI"), lucide.Cpu())
-				navItem("appearance", s.tr("常规与外观", "Appearance"), lucide.Sun())
-				navItem("shortcuts", s.tr("快捷键与简报", "Shortcuts & Briefs"), lucide.Keyboard())
+				navItem("models", s.tr("模型", "Models"), lucide.Cpu())
+				navItem("appearance", s.tr("通用", "General"), lucide.Sun())
+				navItem("shortcuts", s.tr("快捷键", "Shortcuts"), lucide.Keyboard())
 				navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
 				navItem("privacy", s.tr("权限与隐私", "Permissions & Privacy"), lucide.ShieldCheck())
 				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(theme.Line))
-				navItem("domains", s.tr("业务模块边界", "Business Modules"), lucide.Layers())
-				navItem("channels", s.tr("渠道与守护", "Channels & Dreams"), lucide.Cable())
-				navItem("team", s.tr("团队与成员", "Team & A2A"), lucide.Users())
-				navItem("rules", s.tr("全局与个人规则", "Global & Rules"), iconRule)
+				navItem("domains", s.tr("工作模块", "Modules"), lucide.Layers())
+				navItem("channels", s.tr("消息渠道", "Channels"), lucide.Cable())
+				navItem("team", s.tr("团队", "Team"), lucide.Users())
+				navItem("rules", s.tr("规则", "Rules"), iconRule)
 			})
 		})
 

@@ -286,8 +286,8 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 		t.Fatalf("stowedCount = %d, want 2", e.s.stowedCount())
 	}
 	ps := e.s.petalList()
-	if len(ps) == 0 || ps[0].label != "Restore" || ps[0].sub != "· 2" {
-		t.Fatalf("expected Restore · 2 as first main-ball petal, got %+v", ps)
+	if len(ps) == 0 || ps[0].id != "restore" || ps[0].label != "恢复" || ps[0].sub != "· 2" {
+		t.Fatalf("expected 恢复 · 2 as first main-ball petal, got %+v", ps)
 	}
 
 	// Main ball shows stowed badge and Restore brings windows back.

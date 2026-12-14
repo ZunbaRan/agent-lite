@@ -90,6 +90,25 @@ func TestFloatingChatBotOnlySessionIsolation(t *testing.T) {
 	if e.s.ActiveMode() != ModeBoard || e.s.sess.activeID != wb.ID {
 		t.Fatalf("expected Board opened with workbench %q, got mode=%q sess=%q", wb.ID, e.s.ActiveMode(), e.s.sess.activeID)
 	}
+
+	// 6. Reactive recovery: on the SAME mounted PanelView that previously
+	// displayed panel-wb-guard, switching back to a Bot session MUST immediately
+	// dismiss the guard and render Bot messages (no stale unsubscribed Dynamic!).
+	e.s.EnsureChatSafeSession()
+	e.s.chat.msgs = []*message{
+		{id: 1, role: roleUser, text: "切回 Bot 对话后的消息", done: true, turn: 1},
+		{id: 2, role: roleAgent, text: "已恢复正常 Bot IM 对话视图", done: true, turn: 1},
+	}
+	e.s.chat.next = 2
+	e.s.invalidate()
+	settle(pt)
+	recovered := strings.Join(pt.Texts(), " | ")
+	if strings.Contains(recovered, "工作台线程仅支持看板模式") {
+		t.Fatalf("expected PanelView to reactively dismiss workbench guard after switching back to Bot session, got: %s", recovered)
+	}
+	if !strings.Contains(recovered, "已恢复正常 Bot IM 对话视图") {
+		t.Fatalf("expected Bot IM reply to render after guard dismissal, got: %s", recovered)
+	}
 }
 
 func TestWorkspaceCardSeparatesBotAndWorkbenchThreads(t *testing.T) {

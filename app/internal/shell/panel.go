@@ -777,8 +777,18 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 		_ = s.streamBusySig().Get()
 		return s.hasVisibleBotIMMsgs() || s.botIMShouldShowTyping()
 	})
+	wbGuardID := ui.NewMemo(func() string {
+		_ = s.revSig().Get()
+		if !s.isWorkbenchSessionActive() {
+			return ""
+		}
+		if rec := s.activeSession(); rec != nil && strings.TrimSpace(rec.ID) != "" {
+			return rec.ID
+		}
+		return "workbench"
+	})
 	lookDynamic(func() {
-		if s.isWorkbenchSessionActive() {
+		if wbGuardID.Get() != "" {
 			rec := s.activeSession()
 			title := s.tr("工作台会话", "Workbench")
 			wbID := ""

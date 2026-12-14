@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"strings"
@@ -142,6 +143,32 @@ type psLandmark struct {
 	hint   string
 }
 
+type psCourier struct {
+	wx, wy   float32
+	toX, toY float32
+	speed    float32
+	incoming bool
+	peerName string
+	subject  string
+	phase    float32
+	done     bool
+}
+
+type psFishingState struct {
+	active        bool
+	walkingToSpot bool
+	totalSec      float32
+	remainSec     float32
+	spotX         float32
+	spotY         float32
+	bobberX       float32
+	bobberY       float32
+	rippleTimer   float32
+	completedOnce bool
+	lastCatch     string
+	catches       []string
+}
+
 type psEngine struct {
 	fb      *image.RGBA
 	depth   []float32 // psViewW * psViewH shared depth buffer
@@ -153,12 +180,15 @@ type psEngine struct {
 	grassBands [][]psGrassBlade
 	totalGrass int
 
-	props     []*psProp
-	lights    []psLightSource
-	landmarks []psLandmark
-	npcs      []*psNPC
-	particles []psParticle
-	ripples   []psWaterRipple
+	props         []*psProp
+	lights        []psLightSource
+	landmarks     []psLandmark
+	npcs          []*psNPC
+	remotePlayers []*psRemotePlayer
+	couriers      []*psCourier
+	fishing       psFishingState
+	particles     []psParticle
+	ripples       []psWaterRipple
 
 	// Models reused across entities
 	charModels [4]*psVoxelModel
@@ -1415,19 +1445,25 @@ func (e *psEngine) windAt(wx, wy float32) (vx, vy, crest float32) {
 	vy = (0.5 + 0.7*gust) * str
 	crest = max(0, waveA*0.72+waveB*0.28) * str
 
-	// Local player footstep parting field: walking pushes tall grass radially aside!
-	dx := wx - e.playerX
-	dy := wy - e.playerY
-	d2 := dx*dx + dy*dy
-	if d2 < 24*24 && d2 > 0.5 {
-		d := float32(math.Sqrt(float64(d2)))
-		push := (1.0 - d/24.0)
-		push *= push * 4.2
-		vx += (dx / d) * push
-		vy += (dy / d) * push
-		if d > 8 && d < 20 {
-			crest += 0.45 * (1.0 - float32(math.Abs(float64(d-13)))/8.0)
+	// Local player + remote LAN colleagues footstep parting field: walking pushes tall grass radially aside!
+	partAt := func(px, py float32) {
+		dx := wx - px
+		dy := wy - py
+		d2 := dx*dx + dy*dy
+		if d2 < 24*24 && d2 > 0.5 {
+			d := float32(math.Sqrt(float64(d2)))
+			push := (1.0 - d/24.0)
+			push *= push * 4.2
+			vx += (dx / d) * push
+			vy += (dy / d) * push
+			if d > 8 && d < 20 {
+				crest += 0.45 * (1.0 - float32(math.Abs(float64(d-13)))/8.0)
+			}
 		}
+	}
+	partAt(e.playerX, e.playerY)
+	for _, rp := range e.remotePlayers {
+		partAt(rp.X, rp.Y)
 	}
 	return vx, vy, crest
 }
@@ -1652,6 +1688,116 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			} else {
 				n.pauseTimer = 1.0
 				n.targetX, n.targetY = n.homeX, n.homeY
+			}
+		}
+	}
+
+	// 5b. Smoothly interpolate remote LAN colleagues
+	for _, rp := range e.remotePlayers {
+		dx := rp.TargetX - rp.X
+		dy := rp.TargetY - rp.Y
+		rp.X += dx * min(1, dt*10.0)
+		rp.Y += dy * min(1, dt*10.0)
+		if rp.Moving || (dx*dx+dy*dy) > 1.5 {
+			rp.WalkBob += dt * 11.0
+		} else {
+			rp.WalkBob = 0
+		}
+		if rp.BubbleTTL > 0 {
+			rp.BubbleTTL -= dt
+			if rp.BubbleTTL <= 0 {
+				rp.Bubble = ""
+			}
+		}
+	}
+
+	// 5c. Advance A2A Courier Runner Cats carrying glowing envelopes across Pelican Town!
+	keptC := e.couriers[:0]
+	for _, c := range e.couriers {
+		if c.incoming {
+			// Home in dynamically on the player's current position
+			c.toX, c.toY = e.playerX+14, e.playerY+4
+		}
+		dx := c.toX - c.wx
+		dy := c.toY - c.wy
+		dist := float32(math.Hypot(float64(dx), float64(dy)))
+		c.phase += dt * 15.0
+		if dist < 10 {
+			// Delivery arrival burst!
+			for i := 0; i < 8; i++ {
+				ang := e.randF() * 6.28
+				e.particles = append(e.particles, psParticle{
+					kind:   0,
+					wx:     c.wx,
+					wy:     c.wy,
+					wz:     10 + e.randF()*6,
+					vx:     float32(math.Cos(float64(ang))) * 16,
+					vy:     float32(math.Sin(float64(ang))) * 10,
+					vz:     -2.5,
+					maxAge: 2.8,
+					phase:  e.randF() * 6.28,
+				})
+			}
+			if c.incoming {
+				msg := "📨 收到 " + c.peerName + " 的来信"
+				if c.subject != "" {
+					msg += "：" + c.subject
+				}
+				e.playerBubble = msg
+				e.playerBubTTL = 5.0
+			} else {
+				e.playerBubble = "📨 橘团信使已跨桥送往 " + c.peerName + "！"
+				e.playerBubTTL = 3.8
+			}
+			continue
+		}
+		stepDist := min(dist, c.speed*dt)
+		c.wx += (dx / dist) * stepDist
+		c.wy += (dy / dist) * stepDist
+		if e.randF() < dt*14 {
+			e.particles = append(e.particles, psParticle{
+				kind:   1,
+				wx:     c.wx,
+				wy:     c.wy,
+				wz:     4,
+				vx:     (e.randF() - 0.5) * 6,
+				vy:     (e.randF() - 0.5) * 4,
+				vz:     10,
+				maxAge: 0.45,
+				col:    psRGB{255, 224, 118},
+			})
+		}
+		keptC = append(keptC, c)
+	}
+	e.couriers = keptC
+
+	// 5d. Advance Brookside Focus Fishing timer & bobber ripples
+	if e.fishing.active {
+		if keyX != 0 || keyY != 0 {
+			// Manual WASD cancels fishing gently
+			e.fishing.active = false
+			e.fishing.walkingToSpot = false
+		} else if e.fishing.walkingToSpot {
+			d := float32(math.Hypot(float64(e.playerX-e.fishing.spotX), float64(e.playerY-e.fishing.spotY)))
+			if d < 10 || !e.hasTarget {
+				e.fishing.walkingToSpot = false
+				e.hasTarget = false
+				e.playerFacing = 0 // face east over Pelican River!
+				e.ripples = append(e.ripples, psWaterRipple{wx: e.fishing.bobberX, wy: e.fishing.bobberY, maxAge: 1.8, maxR: 14})
+				e.playerBubble = "🎣 下竿啦，听着溪水声专注一会～"
+				e.playerBubTTL = 3.2
+			}
+		} else {
+			e.fishing.remainSec -= dt
+			e.fishing.rippleTimer -= dt
+			if e.fishing.rippleTimer <= 0 {
+				e.fishing.rippleTimer = 1.6 + e.randF()*1.4
+				e.ripples = append(e.ripples, psWaterRipple{wx: e.fishing.bobberX, wy: e.fishing.bobberY, maxAge: 1.5, maxR: 11})
+			}
+			if e.fishing.remainSec <= 0 {
+				e.fishing.remainSec = 0
+				e.fishing.active = false
+				e.fishing.completedOnce = true
 			}
 		}
 	}
@@ -2068,7 +2214,7 @@ func (e *psEngine) render() {
 		e.renderVoxelModel(camX, camY, pr.wx, pr.wy, 0, pr.model, 0, pr.swayX, pr.swayY, tintR, tintG, tintB)
 	}
 
-	// 7. Render Articulated Sprite-Stacked NPCs & Village Cat
+	// 7. Render Articulated Sprite-Stacked NPCs, Remote Colleagues & A2A Courier Cat
 	for _, n := range e.npcs {
 		bob := float32(math.Abs(math.Sin(float64(n.walkPhase)))) * 1.4
 		model := e.charModels[n.outfit%len(e.charModels)]
@@ -2077,10 +2223,28 @@ func (e *psEngine) render() {
 		}
 		e.renderVoxelModel(camX, camY, n.wx, n.wy, bob, model, n.facing-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
 	}
+	for _, rp := range e.remotePlayers {
+		e.drawGroundShadow(camX, camY, rp.X+1, rp.Y+1, 5.2, 3.2)
+		bob := float32(math.Abs(math.Sin(float64(rp.WalkBob)))) * 1.7
+		e.renderVoxelModel(camX, camY, rp.X, rp.Y, bob, e.charModels[rp.Outfit%len(e.charModels)], rp.Facing-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
+		if rp.Fishing {
+			e.renderFishingRodAndBobber(camX, camY, rp.X, rp.Y, streamCenterX(rp.Y)-2, rp.Y)
+		}
+	}
+	for _, c := range e.couriers {
+		e.drawGroundShadow(camX, camY, c.wx+1, c.wy+1, 4.5, 2.8)
+		bob := float32(math.Abs(math.Sin(float64(c.phase)))) * 2.4
+		ang := float32(math.Atan2(float64(c.toY-c.wy), float64(c.toX-c.wx)))
+		e.renderVoxelModel(camX, camY, c.wx, c.wy, bob, e.catModel, ang-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
+		e.renderFloatingEnvelope(camX, camY, c.wx, c.wy, 11+bob)
+	}
 
-	// 8. Render Playable Strolling Character (YOU!)
+	// 8. Render Playable Strolling Character (YOU!) + Fishing Rod when fishing
 	playerBob := float32(math.Abs(math.Sin(float64(e.playerBob)))) * 1.8
 	e.renderVoxelModel(camX, camY, e.playerX, e.playerY, playerBob, e.charModels[e.playerOutfit%len(e.charModels)], e.playerFacing-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
+	if e.fishing.active && !e.fishing.walkingToSpot {
+		e.renderFishingRodAndBobber(camX, camY, e.playerX, e.playerY, e.fishing.bobberX, e.fishing.bobberY)
+	}
 
 	// 9. Render Depth-Sorted Particles (Sakura Petals with Cloud-Shadow Shift, Footstep Specks, Chimney Smoke)
 	// Strictly written at physical depth = wy*cosE + wz*sinE with ZERO positive depth bias!
@@ -2279,4 +2443,255 @@ func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVox
 			}
 		}
 	}
+}
+
+// ==================== MULTIPLAYER, A2A COURIER & FOCUS FISHING ====================
+
+func (e *psEngine) syncRemotePlayers(wires []psPlayerWire, selfID string) {
+	existing := make(map[string]*psRemotePlayer, len(e.remotePlayers))
+	for _, rp := range e.remotePlayers {
+		existing[rp.ID] = rp
+	}
+	next := make([]*psRemotePlayer, 0, len(wires))
+	for _, w := range wires {
+		if w.ID == "" || w.ID == selfID {
+			continue
+		}
+		rp, ok := existing[w.ID]
+		if !ok {
+			rp = &psRemotePlayer{
+				ID: w.ID,
+				X:  w.X,
+				Y:  w.Y,
+			}
+		}
+		rp.Name = w.Name
+		rp.Outfit = w.Outfit
+		rp.Status = w.Status
+		rp.TargetX = w.X
+		rp.TargetY = w.Y
+		rp.Facing = w.Facing
+		rp.Moving = w.Moving
+		rp.Fishing = w.Fishing
+		if w.Bubble != "" && (w.BubbleSeq != rp.BubbleSeq || w.Bubble != rp.Bubble) {
+			rp.Bubble = w.Bubble
+			rp.BubbleSeq = w.BubbleSeq
+			rp.BubbleTTL = 4.5
+		}
+		next = append(next, rp)
+	}
+	e.remotePlayers = next
+}
+
+func (e *psEngine) applyRemoteEvent(ev psNetEvent) {
+	switch ev.Kind {
+	case "ripple":
+		e.ripples = append(e.ripples, psWaterRipple{wx: ev.X, wy: ev.Y, maxAge: 1.9, maxR: 18})
+		e.ripples = append(e.ripples, psWaterRipple{wx: ev.X + 3, wy: ev.Y - 2, age: -0.2, maxAge: 1.6, maxR: 13})
+	case "wave":
+		for i := 0; i < 8; i++ {
+			ang := e.randF() * 6.28
+			e.particles = append(e.particles, psParticle{
+				kind:   0,
+				wx:     ev.X + float32(math.Cos(float64(ang)))*6,
+				wy:     ev.Y + float32(math.Sin(float64(ang)))*4,
+				wz:     12 + e.randF()*8,
+				vx:     float32(math.Cos(float64(ang)))*14 + 8*e.windStrength(),
+				vy:     float32(math.Sin(float64(ang))) * 8,
+				vz:     -2.8 - e.randF()*2,
+				maxAge: 3.6 + e.randF()*2,
+				phase:  e.randF() * 6.28,
+			})
+		}
+	}
+}
+
+// spawnA2ACourier dispatches a sprinting Orange Courier Cat carrying a glowing
+// golden pixel envelope across Pelican Town whenever a real A2A message flows!
+func (e *psEngine) spawnA2ACourier(peerName, subject string, incoming bool) {
+	if strings.TrimSpace(peerName) == "" {
+		peerName = "局域网伙伴"
+	}
+	if rs := []rune(subject); len(rs) > 18 {
+		subject = string(rs[:18]) + "…"
+	}
+	var startX, startY, toX, toY float32
+	if incoming {
+		// Sprint in from the eastern river wooden bridge toward the player!
+		startX = streamCenterX(318) + 28
+		startY = 318
+		toX = e.playerX + 14
+		toY = e.playerY + 4
+	} else {
+		// Sprint out from player toward the eastern river wooden bridge!
+		startX = e.playerX + 8
+		startY = e.playerY + 2
+		toX = streamCenterX(318) + 34
+		toY = 318
+	}
+	e.couriers = append(e.couriers, &psCourier{
+		wx:       startX,
+		wy:       startY,
+		toX:      toX,
+		toY:      toY,
+		speed:    96.0,
+		incoming: incoming,
+		peerName: peerName,
+		subject:  subject,
+	})
+	if len(e.couriers) > 4 {
+		e.couriers = e.couriers[len(e.couriers)-4:]
+	}
+}
+
+// startFishing walks the player to Pelican River's sunny fishing bank and starts
+// a cozy focus-timer fishing session.
+func (e *psEngine) startFishing(durationSec int) {
+	if durationSec < 5 {
+		durationSec = 10
+	}
+	spotY := float32(348)
+	spotX := streamCenterX(spotY) - streamHalfWidth(spotY) - 10
+	bobX := streamCenterX(spotY) - 2
+	e.fishing.active = true
+	e.fishing.walkingToSpot = true
+	e.fishing.totalSec = float32(durationSec)
+	e.fishing.remainSec = float32(durationSec)
+	e.fishing.spotX = spotX
+	e.fishing.spotY = spotY
+	e.fishing.bobberX = bobX
+	e.fishing.bobberY = spotY
+	e.fishing.rippleTimer = 0.8
+	e.fishing.completedOnce = false
+	e.targetX = spotX
+	e.targetY = spotY
+	e.hasTarget = true
+	e.targetRingAge = 0.9
+	e.playerBubble = "去鹈鹕河边支起鱼竿发会呆～"
+	e.playerBubTTL = 3.0
+}
+
+var psQuirkyCatches = []string{
+	"🐟 阳光金鳟鱼",
+	"🐠 鹈鹕锦鲤",
+	"🐚 彩虹溪贝壳",
+	"🦀 害羞小溪蟹",
+	"⭐ 河底星露石",
+	"🕰️ 复古黄铜怀表",
+	"🍀 玻璃瓶四叶草",
+}
+
+func (e *psEngine) reelInFishing(bottle *psDriftBottle) string {
+	e.fishing.active = false
+	e.fishing.walkingToSpot = false
+	e.fishing.completedOnce = false
+	e.ripples = append(e.ripples, psWaterRipple{wx: e.fishing.bobberX, wy: e.fishing.bobberY, maxAge: 2.0, maxR: 22})
+	if bottle != nil {
+		return e.receiveFishedBottle(*bottle)
+	}
+	catch := psQuirkyCatches[int(e.rng)%len(psQuirkyCatches)]
+	e.randF()
+	e.fishing.lastCatch = catch
+	e.fishing.catches = append([]string{catch}, e.fishing.catches...)
+	if len(e.fishing.catches) > 12 {
+		e.fishing.catches = e.fishing.catches[:12]
+	}
+	e.playerBubble = "🎣 钓到了「" + catch + "」！"
+	e.playerBubTTL = 4.6
+	return catch
+}
+
+func (e *psEngine) receiveFishedBottle(b psDriftBottle) string {
+	entry := fmt.Sprintf("🍾 %s的漂流瓶：%s", b.Author, b.Text)
+	e.fishing.lastCatch = entry
+	e.fishing.catches = append([]string{entry}, e.fishing.catches...)
+	if len(e.fishing.catches) > 12 {
+		e.fishing.catches = e.fishing.catches[:12]
+	}
+	e.playerBubble = entry
+	e.playerBubTTL = 5.5
+	return entry
+}
+
+// renderFloatingEnvelope paints a crisp 7x5 glowing golden pixel letter with a
+// crimson wax seal above a sprinting A2A Courier Cat into the shared depth buffer.
+func (e *psEngine) renderFloatingEnvelope(camX, camY int, wx, wy, wz float32) {
+	pix := e.fb.Pix
+	depth := e.depth
+	cx := int(wx+0.5) - camX
+	cy := int(wy-wz*e.sliceScale+0.5) - camY
+	d := wy*psCosE + wz*psSinE
+	for dz := -2; dz <= 2; dz++ {
+		sy := cy - dz
+		if sy < 0 || sy >= psViewH {
+			continue
+		}
+		for dx := -3; dx <= 3; dx++ {
+			sx := cx + dx
+			if sx < 0 || sx >= psViewW {
+				continue
+			}
+			pIdx := sy*psViewW + sx
+			if d < depth[pIdx] {
+				continue
+			}
+			depth[pIdx] = d
+			var r, g, b uint8 = 255, 244, 206 // warm cream parchment
+			if dx == -3 || dx == 3 || dz == -2 || dz == 2 {
+				r, g, b = 186, 126, 54 // golden border
+			} else if dx == 0 && dz == 0 {
+				r, g, b = 228, 62, 54 // crimson wax seal!
+			} else if (dz == 1 && (dx == -2 || dx == 2)) || (dz == 0 && (dx == -1 || dx == 1)) {
+				r, g, b = 224, 174, 96 // envelope flap crease
+			}
+			o := pIdx * 4
+			pix[o+0], pix[o+1], pix[o+2], pix[o+3] = r, g, b, 255
+		}
+	}
+}
+
+// renderFishingRodAndBobber paints a pixel bamboo fishing rod, taut curved line,
+// and bobbing red-and-white float on Pelican River into the shared depth buffer.
+func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by float32) {
+	pix := e.fb.Pix
+	depth := e.depth
+	put := func(wx, wy, wz float32, r, g, b uint8) {
+		sx := int(wx+0.5) - camX
+		sy := int(wy-wz*e.sliceScale+0.5) - camY
+		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
+			return
+		}
+		d := wy*psCosE + wz*psSinE
+		pIdx := sy*psViewW + sx
+		if d < depth[pIdx] {
+			return
+		}
+		depth[pIdx] = d
+		o := pIdx * 4
+		pix[o+0], pix[o+1], pix[o+2], pix[o+3] = r, g, b, 255
+	}
+	// Bamboo fishing rod arching out toward river (12px long, z = 8 -> 16)
+	tipX := px + 14
+	tipY := py
+	tipZ := float32(16) + float32(math.Sin(float64(e.simTime)*2.4))*0.5
+	for i := 0; i <= 14; i++ {
+		t := float32(i) / 14.0
+		rx := px + 2 + (tipX-px-2)*t
+		rz := 8 + (tipZ-8)*t - t*t*1.2
+		put(rx, py, rz, 168, 114, 58)
+	}
+	// Bobbing red-and-white float in Pelican River!
+	bobZ := float32(1.0) + float32(math.Sin(float64(e.simTime)*4.2))*0.7
+	// Delicate silver fishing line from rod tip down to bobber
+	for i := 1; i < 16; i++ {
+		t := float32(i) / 16.0
+		lx := tipX + (bx-tipX)*t
+		ly := tipY + (by-tipY)*t
+		lz := tipZ*(1-t) + bobZ*t - float32(math.Sin(float64(t)*math.Pi))*2.2
+		put(lx, ly, lz, 236, 244, 248)
+	}
+	put(bx, by, bobZ+1.2, 232, 62, 54)   // crimson bobber top
+	put(bx+1, by, bobZ+1.2, 232, 62, 54) // 2px wide crisp float
+	put(bx, by, bobZ, 252, 250, 244)     // ivory float base
+	put(bx+1, by, bobZ, 252, 250, 244)
 }

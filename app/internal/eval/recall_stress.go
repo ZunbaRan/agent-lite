@@ -95,6 +95,10 @@ func RunRecallStress(ctx context.Context, opts LongHorizonOptions) RecallStressR
 	data, _ := apps.Open(st, getNow)
 	memStore := memory.Open(wsDir)
 	memStore.SetClock(getNow)
+	sessDB, _ := memory.OpenSessionDB(filepath.Join(wsDir, "state.db"))
+	if sessDB != nil {
+		defer sessDB.Close()
+	}
 
 	// Seed 4 confusable active cases (2 Xinghe events + 2 Japan trips) + 1 archived case + USER.md.
 	_, _ = memStore.Write("user", "", `# 用户画像与偏好
@@ -149,6 +153,9 @@ func RunRecallStress(ctx context.Context, opts LongHorizonOptions) RecallStressR
 	srv.SetSkillRuntime(agentDir, pluginsDir, nil, nil)
 	srv.SetWebSearch(func() string { return opts.APIKey })
 	srv.SetMemoryStore(memStore)
+	if sessDB != nil {
+		srv.SetSessionDB(sessDB)
+	}
 	srv.SetBGArtifactDir(bgDir)
 
 	buildSystemPrompt := func() string {
@@ -264,6 +271,7 @@ func RunRecallStress(ctx context.Context, opts LongHorizonOptions) RecallStressR
 			m.CacheHitPct = (dCache*100 + d/2) / d
 		}
 		logStep("  -> %dms (ttft=%dms) cache=%d%% tools=%v errs=%d", m.TotalMs, m.TTFTMs, m.CacheHitPct, m.Tools, len(m.ToolErrors))
+		recordEvalTurnToSessionDB(sessDB, sess, "main", stage, prompt, m.Reply, now)
 		rep.Turns = append(rep.Turns, m)
 		return m
 	}

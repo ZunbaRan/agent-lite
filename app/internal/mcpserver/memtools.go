@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"regexp"
 	"strings"
+	"time"
 
 	"agentlite/internal/memory"
 )
@@ -109,10 +112,21 @@ func (s *Server) addMemoryTools() {
 				res, _, _ := textResult(fmt.Sprintf("(empty memory file: %s)", path), map[string]any{"path": path, "empty": true})
 				return res, nil
 			}
-			// When reading L1 OVERVIEW.md, gently hint if L2 notes.md has extra details.
+			// When reading L1 OVERVIEW.md, surface the latest L2 note excerpt on a
+			// single line matching memory.Store's l2HintFooterRe so copy-paste writes
+			// still strip it cleanly while cold-restart recall never misses newer L2 updates.
 			if (scope == "event" || scope == "project") && name != "" && !strings.HasSuffix(strings.ToLower(name), "/notes") {
-				if notes, _, nerr := s.memStore.Read("event", name+"/notes"); nerr == nil && strings.TrimSpace(notes) != "" {
-					txt = strings.TrimSpace(txt) + fmt.Sprintf("\n\n(L2 detail notes available: call memory read scope=\"event\" name=\"%s/notes\")", memory.SanitizeSlug(name))
+				if notes, notesPath, nerr := s.memStore.Read("event", name+"/notes"); nerr == nil && strings.TrimSpace(notes) != "" {
+					latest := latestNoteOneLine(notes, 160)
+					newer := isFileNewerOrEqual(notesPath, path)
+					slug := memory.SanitizeSlug(name)
+					hint := fmt.Sprintf("call memory read scope=\"event\" name=\"%s/notes\"", slug)
+					if newer && latest != "" {
+						hint += " — UPDATED AFTER OVERVIEW; latest: " + latest
+					} else if latest != "" {
+						hint += " | latest: " + latest
+					}
+					txt = strings.TrimSpace(txt) + fmt.Sprintf("\n\n(L2 detail notes available: %s)", hint)
 				}
 			}
 			res, _, _ := textResult(txt, map[string]any{"path": path})
@@ -136,9 +150,41 @@ func (s *Server) addMemoryTools() {
 			if scope == "" {
 				scope = "daily"
 			}
+			normScope := strings.ToLower(strings.TrimSpace(scope))
+			isEventNote := normScope == "event" || normScope == "events" || normScope == "project" || normScope == "projects" || normScope == "event_notes" || normScope == "notes"
+			var beforeNotes string
+			if isEventNote && strings.TrimSpace(in.Name) != "" {
+				beforeNotes, _, _ = s.memStore.Read("event_notes", in.Name)
+			}
 			path, err := s.memStore.Append(scope, in.Name, in.Content)
 			if err != nil {
 				res, _, _ := fail("%v", err)
+				return res, nil
+			}
+			// Guard against fuzzy duplicate suppression dropping a legitimate quantitative
+			// update (e.g. "伴手礼帆布袋从 200 份减到 120 份，吴姐报价总价 ¥3,600" overlapping
+			// with the initial "伴手礼初定：定制帆布袋 200 份，供应商吴姐").
+			if isEventNote && strings.TrimSpace(in.Name) != "" {
+				afterNotes, _, _ := s.memStore.Read("event_notes", in.Name)
+				if afterNotes == beforeNotes && introducesNewNumericFact(beforeNotes, in.Content) {
+					updated := strings.TrimRight(beforeNotes, "\n")
+					if strings.TrimSpace(updated) == "" {
+						updated = fmt.Sprintf("# %s · 过程笔记", memory.SanitizeSlug(strings.TrimSuffix(in.Name, "/notes")))
+					}
+					clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(in.Content), "- "), "* "))
+					ts := time.Now().Format("2006-01-02 15:04")
+					if s.Data != nil {
+						ts = s.Data.Now().Format("2006-01-02 15:04")
+					}
+					updated = fmt.Sprintf("%s\n- [%s] %s\n", updated, ts, clean)
+					if wp, werr := s.memStore.Write("event_notes", in.Name, updated); werr == nil {
+						path = wp
+					}
+				}
+				res, _, _ := textResult(
+					fmt.Sprintf("appended %s -> %s (if this overrides a key figure, date, venue, or budget in OVERVIEW.md, also update L1 OVERVIEW.md)", scope, path),
+					map[string]any{"path": path},
+				)
 				return res, nil
 			}
 			res, _, _ := textResult(fmt.Sprintf("appended %s -> %s", scope, path), map[string]any{"path": path})
@@ -245,4 +291,53 @@ func (s *Server) addMemoryTools() {
 	// Foreground CoreMCP keeps the exact compact description (0 extra bytes).
 	desc := "Workspace memory L0/L1/L2 (action=list|read|write|append|search|archive; scope=user|event|daily)."
 	addRawOn(s, "memory", desc, memoryToolSchema, handler, s.srv, s.coreSrv)
+}
+
+var memNumberTokenRe = regexp.MustCompile(`\d+(?:[.,:]\d+)*`)
+
+// introducesNewNumericFact returns true when content introduces a numeric value
+// (e.g. "120", "3,600", "19:00") not already present in existing notes, so
+// fuzzy deduplication never drops a real quantitative override.
+func introducesNewNumericFact(existing, content string) bool {
+	nums := memNumberTokenRe.FindAllString(content, -1)
+	if len(nums) == 0 {
+		return false
+	}
+	normExisting := strings.ReplaceAll(existing, ",", "")
+	for _, n := range nums {
+		plain := strings.ReplaceAll(n, ",", "")
+		if plain != "" && !strings.Contains(normExisting, plain) {
+			return true
+		}
+	}
+	return false
+}
+
+// latestNoteOneLine extracts the latest meaningful entry from L2 notes.md on a
+// single parenthesis-safe line so memory.Store's l2HintFooterRe still strips
+// the entire footer cleanly if copied back into OVERVIEW.md.
+func latestNoteOneLine(notes string, maxRunes int) string {
+	lines := strings.Split(notes, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := strings.TrimSpace(lines[i])
+		if ln == "" || strings.HasPrefix(ln, "# ") || ln == "---" {
+			continue
+		}
+		ln = strings.NewReplacer("\r", " ", "\n", " ", "(", "[", ")", "]").Replace(ln)
+		rs := []rune(ln)
+		if maxRunes > 0 && len(rs) > maxRunes {
+			ln = string(rs[:maxRunes-1]) + "…"
+		}
+		return ln
+	}
+	return ""
+}
+
+func isFileNewerOrEqual(candidatePath, basePath string) bool {
+	ci, err1 := os.Stat(candidatePath)
+	bi, err2 := os.Stat(basePath)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return !ci.ModTime().Before(bi.ModTime())
 }

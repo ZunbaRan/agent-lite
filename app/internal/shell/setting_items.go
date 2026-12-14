@@ -1775,26 +1775,67 @@ func (s *Shell) SetSettingAnyJSON(id string, value any) ([]byte, error) {
 	return b, nil
 }
 
-// ToggleMyGoInspector opens or closes MyGo's native UI Inspector (Elements,
-// Styles, 120-frame Performance, Issues) on the active Console or Panel window.
+// ToggleMyGoInspector opens or closes MyGo's UI Inspector / DevTools on the
+// active Console or Panel window.
+//
+// Note: Native MyGo ui.View Surface windows have target.Page() == nil (MyGo
+// v1.0.0-beta.2 wires native UI Inspector to F12 / ⌥⌘I / RoleToggleDevTools
+// rather than exposing a Window.Page() WebView). Guarding Page() == nil
+// prevents a deterministic SIGSEGV and degrades cleanly with a toast hint.
 func (s *Shell) ToggleMyGoInspector() {
+	if s == nil {
+		return
+	}
 	var target *mygo.Window
 	var name string
-	if s.console.win != nil && s.console.win.IsVisible() {
+	switch {
+	case s.console.win != nil && s.panel == nil:
 		target, name = s.console.win, "console"
-	} else if s.panel != nil && s.panel.IsVisible() {
+	case s.panel != nil && s.console.win == nil:
 		target, name = s.panel, "panel"
-	} else if s.console.win != nil {
-		target, name = s.console.win, "console"
-	} else if s.panel != nil {
-		target, name = s.panel, "panel"
+	case s.console.win != nil && s.panel != nil:
+		if s.console.win.IsVisible() {
+			target, name = s.console.win, "console"
+		} else if s.panel.IsVisible() {
+			target, name = s.panel, "panel"
+		} else {
+			target, name = s.console.win, "console"
+		}
+	}
+	s.toggleMyGoWindowInspector(target, name)
+}
+
+func (s *Shell) toggleMyGoWindowInspector(target *mygo.Window, name string) {
+	if s == nil {
+		return
 	}
 	if target == nil {
 		applog.Warn("mygo", "inspector_toggle_no_window")
+		shortcut := "⌥⌘I / F12"
+		if runtime.GOOS != "darwin" {
+			shortcut = "Ctrl+Shift+I / F12"
+		}
+		s.consoleToast(fmt.Sprintf(
+			s.tr("当前未找到可调试窗口，请打开主窗口后按 %s 呼出 MyGo 调试器", "No active window; open a window and press %s for MyGo Inspector"),
+			shortcut,
+		))
+		return
+	}
+	page := target.Page()
+	if page == nil {
+		applog.Info("mygo", "inspector_toggle_native_surface", "window", name)
+		shortcut := "⌥⌘I / F12"
+		if runtime.GOOS != "darwin" {
+			shortcut = "Ctrl+Shift+I / F12"
+		}
+		s.consoleToast(fmt.Sprintf(
+			s.tr("原生 MyGo 窗口请直接按 %s 呼出/关闭 UI 调试器", "Native MyGo window: press %s to toggle UI Inspector"),
+			shortcut,
+		))
 		return
 	}
 	applog.Info("mygo", "inspector_toggle", "window", name)
-	target.Page().ToggleDevTools()
+	page.ToggleDevTools()
 }
 
 // OpenDiagnosticLogsFolder reveals the Agent Lite logs directory (agent-lite.log

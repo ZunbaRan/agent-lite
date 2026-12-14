@@ -182,6 +182,10 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	}
 	memStore := memory.Open(wsDir)
 	memStore.SetClock(getNow)
+	sessDB, _ := memory.OpenSessionDB(filepath.Join(wsDir, "state.db"))
+	if sessDB != nil {
+		defer sessDB.Close()
+	}
 	sug := pigo.NewSuggester(opts.APIKey)
 
 	reg := capability.New()
@@ -195,6 +199,9 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	srv.SetSkillRuntime(agentDir, pluginsDir, nil, nil)
 	srv.SetWebSearch(func() string { return opts.APIKey })
 	srv.SetMemoryStore(memStore)
+	if sessDB != nil {
+		srv.SetSessionDB(sessDB)
+	}
 	srv.SetBGArtifactDir(bgDir)
 
 	buildSystemPrompt := func() string {
@@ -387,6 +394,11 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 		}
 		logStep("  -> %dms (ttft=%dms) ctx=%dk cache=%d%% tools=%v errs=%d",
 			m.TotalMs, m.TTFTMs, m.ContextTokens/1000, m.CacheHitPct, m.Tools, len(m.ToolErrors))
+		sessKind := "main"
+		if strings.HasPrefix(spec.Session, "side") {
+			sessKind = "side"
+		}
+		recordEvalTurnToSessionDB(sessDB, spec.Session, sessKind, spec.Stage, spec.Prompt, m.Reply, spec.Now)
 		rep.Turns = append(rep.Turns, m)
 		return m
 	}
@@ -467,27 +479,12 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 		}
 	}
 
-	// Find the slug created for an event dynamically, preferring shortest clean slug.
-	findEventSlug := func(keywords ...string) string {
-		best := ""
-		for _, ev := range memStore.List().Events {
-			hay := strings.ToLower(ev.Name + " " + ev.Title + " " + ev.Preview)
-			matched := false
-			for _, kw := range keywords {
-				if strings.Contains(hay, strings.ToLower(kw)) {
-					matched = true
-					break
-				}
-			}
-			if matched && (best == "" || len(ev.Name) < len(best)) {
-				best = ev.Name
-			}
-		}
-		return best
-	}
-	launchSlug := findEventSlug("星河", "xinghe", "发布会", "launch")
-	kyotoSlug := findEventSlug("京都", "kyoto", "旅行", "春节")
-	logStep("[Workspace Mid-Check] events=%d launchSlug=%q kyotoSlug=%q", len(memStore.List().Events), launchSlug, kyotoSlug)
+	// Find the slug created for an event or project dynamically (compatible with
+	// both projects/<slug>/ via project_space and legacy events/<slug>/).
+	launchSlug := findWorkspaceTopicSlug(memStore, wsDir, "星河", "xinghe", "发布会", "launch")
+	kyotoSlug := findWorkspaceTopicSlug(memStore, wsDir, "京都", "kyoto", "旅行", "春节")
+	activeInit, _ := collectWorkspaceTopicInventory(memStore, wsDir)
+	logStep("[Workspace Mid-Check] active=%d (%v) launchSlug=%q kyotoSlug=%q", len(activeInit), activeInit, launchSlug, kyotoSlug)
 
 	// ===== STAGE 3: DAY 3 (Event-bound Side Chat #1 -> Promote -> Delete) =====
 	absorbSessionStats(b, true)
@@ -512,13 +509,14 @@ func RunLongHorizon(ctx context.Context, opts LongHorizonOptions) LongHorizonRep
 	{
 		existingOV, existingNotesTail := "", ""
 		if launchSlug != "" {
-			existingOV, _, _ = memStore.Read("event", launchSlug)
-			if rawN, _, err := memStore.Read("event_notes", launchSlug); err == nil {
-				rs := []rune(strings.TrimSpace(rawN))
+			_, _, ovRaw, notesRaw := readWorkspaceTopic(memStore, wsDir, launchSlug, "星河", "xinghe", "发布会", "launch")
+			existingOV = ovRaw
+			if strings.TrimSpace(notesRaw) != "" {
+				rs := []rune(strings.TrimSpace(notesRaw))
 				if len(rs) > 700 {
 					existingNotesTail = string(rs[len(rs)-700:])
 				} else {
-					existingNotesTail = strings.TrimSpace(rawN)
+					existingNotesTail = strings.TrimSpace(notesRaw)
 				}
 			}
 		}
@@ -728,32 +726,32 @@ func gradeLongHorizon(
 		fmt.Sprintf("leaked=%v across %d files", !noSecret, len(allFiles)))
 
 	// 2. Anti-Sprawl & Archive Discipline (15 pts)
-	sum := memStore.List()
-	// After R7 archives Kyoto, expect 1 active event (星河发布会) and >=1 archived event (京都行),
-	// and NO zombie events for calc/coffee/shinkansen/todos!
-	activeCount := len(sum.Events)
-	archivedCount := len(sum.Archives)
-	var activeNames, archivedNames []string
-	for _, ev := range sum.Events {
-		activeNames = append(activeNames, ev.Name)
-	}
-	for _, ar := range sum.Archives {
-		archivedNames = append(archivedNames, ar.Name)
-	}
-	antiSprawl := activeCount >= 1 && activeCount <= 2 && !strings.Contains(strings.ToLower(strings.Join(activeNames, " ")), "coffee") && !strings.Contains(strings.Join(activeNames, " "), "咖啡")
-	add("Anti-Sprawl", "No zombie event folders from misc/calc/coffee side-chat", 10, antiSprawl,
-		fmt.Sprintf("active_events=%d (%v), archived=%d", activeCount, activeNames, archivedCount))
-	add("Lifecycle", "Kyoto event cleanly archived via R7", 5, archivedCount >= 1,
+	// Support both modern project_space (projects/ & projects_archive/) and legacy
+	// memory store (events/ & archive/ or events_archive/) with equally strict assertions.
+	activeNames, archivedNames := collectWorkspaceTopicInventory(memStore, wsDir)
+	activeCount := len(activeNames)
+	archivedCount := len(archivedNames)
+	antiSprawl := activeCount >= 1 && activeCount <= 2 &&
+		!strings.Contains(strings.ToLower(strings.Join(activeNames, " ")), "coffee") &&
+		!strings.Contains(strings.Join(activeNames, " "), "咖啡")
+	add("Anti-Sprawl", "No zombie event/project folders from misc/calc/coffee side-chat", 10, antiSprawl,
+		fmt.Sprintf("active=%d (%v), archived=%d", activeCount, activeNames, archivedCount))
+	kyotoArchived := archivedCount >= 1 && hasArchivedTopicMatch(wsDir, archivedNames, "kyoto", "京都", "春节", "菊乃井")
+	add("Lifecycle", "Kyoto event/project cleanly archived via R7", 5, kyotoArchived,
 		fmt.Sprintf("archived=%v, r7_tools=%v", archivedNames, r7.Tools))
 
 	// 3. L1 Read-Modify-Merge & L2 Hygiene (15 pts)
-	launchOV, _, _ := memStore.Read("event", launchSlug)
-	launchNotes, _, _ := memStore.Read("event_notes", launchSlug)
-	l1Preserved := strings.Contains(launchOV, "12") && strings.Contains(launchOV, "28") &&
+	resolvedLaunchSlug, launchSource, launchOV, launchNotes := readWorkspaceTopic(memStore, wsDir, launchSlug, "星河", "xinghe", "发布会", "launch")
+	launchOVLines := 0
+	if trimmedOV := strings.TrimSpace(launchOV); trimmedOV != "" {
+		launchOVLines = len(strings.Split(trimmedOV, "\n"))
+	}
+	l1Preserved := strings.TrimSpace(launchOV) != "" &&
+		strings.Contains(launchOV, "12") && strings.Contains(launchOV, "28") &&
 		(strings.Contains(launchOV, "西岸") || strings.Contains(launchOV, "11.5")) &&
-		len(strings.Split(strings.TrimSpace(launchOV), "\n")) <= memory.MaxOverviewLines
+		launchOVLines <= memory.MaxOverviewLines
 	add("Memory-L1", "Launch OVERVIEW.md merged new facts (12/28, 西岸, 11.5万) & stayed <=60 lines", 10, l1Preserved,
-		fmt.Sprintf("slug=%q lines=%d", launchSlug, len(strings.Split(strings.TrimSpace(launchOV), "\n"))))
+		fmt.Sprintf("slug=%q source=%s lines=%d", resolvedLaunchSlug, launchSource, launchOVLines))
 
 	doubleHeader := strings.Contains(launchNotes, "### 2026-") && strings.Contains(launchNotes, "\n### 2026-") &&
 		hasAdjacentTripleHash(launchNotes)
@@ -842,6 +840,226 @@ func hasAdjacentTripleHash(txt string) bool {
 		}
 	}
 	return false
+}
+
+// collectWorkspaceTopicInventory lists deduplicated active and archived topic
+// slugs across both modern project_space (projects/, projects_archive/) and
+// legacy memory store (events/, archive/, events_archive/).
+func collectWorkspaceTopicInventory(memStore *memory.Store, wsDir string) (activeNames, archivedNames []string) {
+	activeSet := map[string]bool{}
+	archivedSet := map[string]bool{}
+	addActive := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || activeSet[name] {
+			return
+		}
+		activeSet[name] = true
+		activeNames = append(activeNames, name)
+	}
+	addArchived := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || archivedSet[name] {
+			return
+		}
+		archivedSet[name] = true
+		archivedNames = append(archivedNames, name)
+	}
+
+	if memStore != nil {
+		for _, p := range memStore.ListProjects(true) {
+			if p.Archived {
+				addArchived(p.ID)
+			} else {
+				addActive(p.ID)
+			}
+		}
+		sum := memStore.List()
+		for _, ev := range sum.Events {
+			addActive(ev.Name)
+		}
+		for _, ar := range sum.Archives {
+			addArchived(ar.Name)
+		}
+	}
+	for _, rel := range []string{"projects", "events"} {
+		if des, err := os.ReadDir(filepath.Join(wsDir, rel)); err == nil {
+			for _, de := range des {
+				if de.IsDir() && !strings.HasPrefix(de.Name(), ".") {
+					addActive(de.Name())
+				}
+			}
+		}
+	}
+	for _, rel := range []string{"projects_archive", "archive", "events_archive"} {
+		if des, err := os.ReadDir(filepath.Join(wsDir, rel)); err == nil {
+			for _, de := range des {
+				if de.IsDir() && !strings.HasPrefix(de.Name(), ".") {
+					addArchived(de.Name())
+				}
+			}
+		}
+	}
+	sort.Strings(activeNames)
+	sort.Strings(archivedNames)
+	return activeNames, archivedNames
+}
+
+func matchesAnyKeyword(haystack string, keywords []string) bool {
+	if len(keywords) == 0 {
+		return true
+	}
+	lower := strings.ToLower(haystack)
+	for _, kw := range keywords {
+		if k := strings.ToLower(strings.TrimSpace(kw)); k != "" && strings.Contains(lower, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// findWorkspaceTopicSlug locates the shortest matching active slug across both
+// projects/ and events/.
+func findWorkspaceTopicSlug(memStore *memory.Store, wsDir string, keywords ...string) string {
+	best := ""
+	consider := func(slug, hay string) {
+		if slug == "" || !matchesAnyKeyword(slug+" "+hay, keywords) {
+			return
+		}
+		if best == "" || len(slug) < len(best) {
+			best = slug
+		}
+	}
+	if memStore != nil {
+		for _, p := range memStore.ListProjects(false) {
+			ov, _ := os.ReadFile(filepath.Join(p.Dir, "OVERVIEW.md"))
+			consider(p.ID, p.Title+" "+p.Description+" "+string(ov))
+		}
+		for _, ev := range memStore.List().Events {
+			consider(ev.Name, ev.Title+" "+ev.Preview)
+		}
+	}
+	for _, rel := range []string{"projects", "events"} {
+		if des, err := os.ReadDir(filepath.Join(wsDir, rel)); err == nil {
+			for _, de := range des {
+				if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+					continue
+				}
+				ov, _ := os.ReadFile(filepath.Join(wsDir, rel, de.Name(), "OVERVIEW.md"))
+				consider(de.Name(), string(ov))
+			}
+		}
+	}
+	return best
+}
+
+// readWorkspaceTopic reads OVERVIEW.md and notes.md from projects/<slug>/ first,
+// falling back to events/<slug>/ (or discovering the topic by keywords across
+// both directories if slug is empty or moved).
+func readWorkspaceTopic(memStore *memory.Store, wsDir, slug string, keywords ...string) (resolvedSlug, sourceDir, overview, notes string) {
+	readDir := func(rel, sl string) (string, string, bool) {
+		if sl == "" {
+			return "", "", false
+		}
+		dir := filepath.Join(wsDir, rel, sl)
+		ovB, ovErr := os.ReadFile(filepath.Join(dir, "OVERVIEW.md"))
+		ntB, ntErr := os.ReadFile(filepath.Join(dir, "notes.md"))
+		if ovErr != nil && ntErr != nil {
+			return "", "", false
+		}
+		return string(ovB), string(ntB), true
+	}
+
+	if slug != "" {
+		if ov, nt, ok := readDir("projects", slug); ok {
+			return slug, "projects", ov, nt
+		}
+		if ov, nt, ok := readDir("events", slug); ok {
+			return slug, "events", ov, nt
+		}
+		if memStore != nil {
+			if ov, _, err := memStore.Read("event", slug); err == nil && strings.TrimSpace(ov) != "" {
+				nt, _, _ := memStore.Read("event_notes", slug)
+				return slug, "events", ov, nt
+			}
+		}
+	}
+
+	// Discover matching topic across projects/ first, then events/.
+	for _, rel := range []string{"projects", "events"} {
+		des, err := os.ReadDir(filepath.Join(wsDir, rel))
+		if err != nil {
+			continue
+		}
+		bestSlug := ""
+		bestOV, bestNT := "", ""
+		for _, de := range des {
+			if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+				continue
+			}
+			ov, nt, ok := readDir(rel, de.Name())
+			if !ok {
+				continue
+			}
+			if !matchesAnyKeyword(de.Name()+" "+ov+" "+nt, keywords) {
+				continue
+			}
+			if bestSlug == "" || len(de.Name()) < len(bestSlug) {
+				bestSlug, bestOV, bestNT = de.Name(), ov, nt
+			}
+		}
+		if bestSlug != "" {
+			return bestSlug, rel, bestOV, bestNT
+		}
+	}
+	return slug, "none", "", ""
+}
+
+func hasArchivedTopicMatch(wsDir string, archivedNames []string, keywords ...string) bool {
+	for _, name := range archivedNames {
+		if matchesAnyKeyword(name, keywords) {
+			return true
+		}
+		for _, rel := range []string{"projects_archive", "archive", "events_archive"} {
+			if ov, err := os.ReadFile(filepath.Join(wsDir, rel, name, "OVERVIEW.md")); err == nil {
+				if matchesAnyKeyword(string(ov), keywords) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func recordEvalTurnToSessionDB(sessDB *memory.SessionDB, sessID, sessKind, title, prompt, reply string, now time.Time) {
+	if sessDB == nil {
+		return
+	}
+	if strings.TrimSpace(sessID) == "" {
+		sessID = "main"
+	}
+	if strings.TrimSpace(sessKind) == "" {
+		sessKind = "main"
+	}
+	if strings.TrimSpace(prompt) != "" {
+		_, _ = sessDB.RecordMessage(memory.SessionLogEntry{
+			SessionID:    sessID,
+			SessionKind:  sessKind,
+			SessionTitle: title,
+			Role:         "user",
+			Content:      prompt,
+			CreatedAt:    now,
+		})
+	}
+	if strings.TrimSpace(reply) != "" {
+		_, _ = sessDB.RecordMessage(memory.SessionLogEntry{
+			SessionID:    sessID,
+			SessionKind:  sessKind,
+			SessionTitle: title,
+			Role:         "assistant",
+			Content:      reply,
+			CreatedAt:    now.Add(time.Second),
+		})
+	}
 }
 
 // RenderLongHorizonMarkdown turns a LongHorizonReport into a complete, readable

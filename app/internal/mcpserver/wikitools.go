@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -245,7 +247,7 @@ func (s *Server) addWikiAndScheduleTools() {
 
 func (s *Server) handleSessionSearch(query, sessionKind, project string, limit int) (*Result, any, error) {
 	if s.sessDB == nil {
-		return fail("session search DB (state.db) is not configured")
+		return textResult(fmt.Sprintf("No verbatim transcript matches for %q (session archive not initialized).", query), map[string]any{"hits": []any{}})
 	}
 	hits, err := s.sessDB.SearchSessions(query, memory.SessionSearchOpts{
 		SessionKind: sessionKind,
@@ -571,6 +573,19 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 		return textResult(fmt.Sprintf("已同步写入 #%s（更新：%s, hash=%s）", s.projectTitle(req.ID), req.Filename, h[:12]), map[string]any{"hash": h, "subpage": req.Filename})
 
 	case "read_subpage":
+		fn := strings.TrimSpace(req.Filename)
+		if strings.EqualFold(fn, "OVERVIEW") || strings.EqualFold(fn, "OVERVIEW.md") {
+			meta, err := s.memStore.GetProject(req.ID)
+			if err != nil {
+				return fail("%v", err)
+			}
+			raw, err := os.ReadFile(filepath.Join(meta.Dir, "OVERVIEW.md"))
+			if err != nil {
+				return fail("read project OVERVIEW.md: %v", err)
+			}
+			txt := string(raw)
+			return textResult(txt, map[string]any{"hash": memory.ContentHash(txt), "subpage": "OVERVIEW.md"})
+		}
 		txt, h, err := s.memStore.ReadProjectSubpage(req.ID, req.Filename)
 		if err != nil {
 			return fail("%v", err)

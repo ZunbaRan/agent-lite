@@ -62,6 +62,7 @@ type exploreActionItem struct {
 	getBool  func() bool
 	setBool  func(bool)
 	run      func()
+	floatRun func() // optional secondary action: open as standalone floating card
 }
 
 type exploreState struct {
@@ -486,6 +487,7 @@ func (s *Shell) openExploreApp(appID string) {
 			s.NavigateToConsoleSetting("privacy", "perm-screen", ret)
 			return
 		case "settings":
+			s.clearConsoleSettingsQuery()
 			s.consoleSwitchView(cViewSettings)
 			return
 		case "mcp-manager":
@@ -501,6 +503,57 @@ func (s *Shell) openExploreApp(appID string) {
 		return
 	}
 	s.openAppManual(appID, "explore")
+}
+
+// exploreFloatingSurfaceID maps an Explore appID to its canonical TearOutSurface ID
+// when a unified Surface floating card exists (providing symmetrical "放回看板" docking).
+func exploreFloatingSurfaceID(appID string) string {
+	switch appID {
+	case "calendar":
+		return "calendar"
+	case "inbox":
+		return "inbox"
+	case "ideas":
+		return "ideas"
+	case "bg-tasks":
+		return "tasks"
+	case "artifacts":
+		return "resources"
+	case "skills-manager":
+		return "skills"
+	case "workspace":
+		return "projects"
+	case "settings":
+		return "settings:models"
+	case "mcp-manager", "connectors":
+		return "settings:connectors"
+	case "rules":
+		return "settings:rules"
+	case "permissions":
+		return "settings:privacy"
+	case "a2a":
+		return "settings:team"
+	default:
+		return ""
+	}
+}
+
+// openExploreAppFloating opens a built-in app or Board module directly as a
+// standalone desktop floating card from ⌘K Explore (without adding detach buttons
+// inside Board pages).
+func (s *Shell) openExploreAppFloating(appID string) *fragment {
+	s.hideExplore()
+	if sid := exploreFloatingSurfaceID(appID); sid != "" {
+		if f, err := s.TearOutSurface(sid); err == nil && f != nil {
+			return f
+		}
+	}
+	if _, ok := s.LookupSurface(appID); ok {
+		if f, err := s.TearOutSurface(appID); err == nil && f != nil {
+			return f
+		}
+	}
+	return s.openAppManual(appID, "explore")
 }
 
 func (s *Shell) runExploreInChat(prompt string) {
@@ -590,6 +643,7 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 				icon:     s.appIcon(ap.ID),
 				appID:    ap.ID,
 				run:      func() { s.openExploreApp(ap.ID) },
+				floatRun: func() { s.openExploreAppFloating(ap.ID) },
 			})
 			count++
 			if tab == 0 && count >= 4 {
@@ -1134,6 +1188,12 @@ func (s *Shell) exploreView() {
 								s.explore.sel = 0
 								s.invalidate()
 								return true
+							case k.Key == ui.KeyEnter && k.Mods == ui.Alt:
+								if s.explore.sel >= 0 && s.explore.sel < len(items) && items[s.explore.sel].floatRun != nil {
+									items[s.explore.sel].floatRun()
+									return true
+								}
+								return false
 							case k.Key == ui.KeyEnter && k.Mods == 0:
 								if curQ == "" {
 									if s.explore.sel >= 0 && s.explore.sel < len(items) {
@@ -1246,7 +1306,7 @@ func (s *Shell) exploreView() {
 				ui.Box().Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 				ui.Row().Key("exp-foot").Style(style.Padding(8, 18), style.Background(theme.Surface), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 					ui.Text(s.tr("探索 · 固定常用应用到悬浮球，或直接搜索全局历史与本机文件", "Explore · Pin favorite apps to the orb, or search history & local files")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
-					ui.Text("↑↓ · ↵ · Tab · Esc").Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoWrap(true))
+					ui.Text("↑↓ · ↵ · ⌥↵ 浮卡 · Tab · Esc").Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoWrap(true))
 				})
 			})
 		})
@@ -1720,6 +1780,16 @@ func (s *Shell) exploreAppTile(ap exploreAppEntry) {
 			ui.Text(ap.Title).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 			ui.Text(ap.Sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 		})
+		floatTip := s.tr("浮卡打开", "Pop Out")
+		ui.Box().Key("tile-float-"+ap.ID).Style(
+			style.Width(26), style.Height(26), style.Radius(13), style.Background(theme.SurfaceLow),
+			style.NoShrink(true),
+			style.Hover(style.Background(theme.SecContainer)),
+		).Role(ui.RoleButton).Label(ap.Title + " " + floatTip).Tooltip(s.tr("作为桌面浮卡独立打开", "Open as floating card")).Children(func() {
+			ui.Icon(lucide.ExternalLink()).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
+		}).OnClick(func() {
+			s.openExploreAppFloating(ap.ID)
+		})
 		pinBg, pinFg := theme.SurfaceLow, theme.Ink3
 		pinIcon := lucide.Pin()
 		pinTip := s.tr("固定到悬浮球", "Pin to floating ball")
@@ -1816,13 +1886,19 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 						}
 						mini("exp-loc-"+it.key, s.tr("定位 →", "Locate →")).OnClick(it.run)
 					} else if it.appID != "" {
-						pinned := s.settings != nil && s.settings.isAppPinned(it.appID)
+						appID := it.appID
+						mini("exp-rfloat-"+appID, s.tr("浮卡打开", "Pop Out")).
+							Tooltip(s.tr("作为桌面悬浮卡片独立打开 (⌥↵)", "Open as floating card (⌥↵)")).
+							OnClick(func() {
+								s.openExploreAppFloating(appID)
+							})
+						pinned := s.settings != nil && s.settings.isAppPinned(appID)
 						lbl := s.tr("固定", "Pin")
 						if pinned {
 							lbl = s.tr("已固定", "Pinned")
 						}
-						mini("exp-rpin-"+it.appID, lbl).OnClick(func() {
-							s.settings.togglePinnedApp(it.appID)
+						mini("exp-rpin-"+appID, lbl).OnClick(func() {
+							s.settings.togglePinnedApp(appID)
 							s.invalidate()
 						})
 					} else if it.filePath != "" {

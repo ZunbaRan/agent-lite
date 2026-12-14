@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"agentlite/internal/apps"
 	"agentlite/internal/capability"
@@ -252,15 +254,19 @@ func (s *Server) addUITools() {
 		func(ctx context.Context, in struct {
 			Expr string `json:"expr" jsonschema:"expression or question"`
 		}) (*Result, any, error) {
-			a, ok := quick.Ask(in.Expr, s.Data.Now())
-			if !ok {
-				if v, err := quick.Eval(in.Expr); err == nil {
-					return textResult(quick.FormatNumber(v), nil)
-				} else {
-					return fail("could not compute %q (%v). Supported: arithmetic (+ - * / ^ %% sqrt), \"N unit in unit\", \"TIME CITY in CITY\", \"time in CITY\", \"days until DATE\", \"DATE + N days\", \"what day is DATE\"", in.Expr, err)
-				}
+			now := s.Data.Now()
+			if a, ok := quick.Ask(in.Expr, now); ok {
+				return textResult(a.Text, map[string]any{"answer": a.Text, "value": a.Copy})
 			}
-			return textResult(a.Text, map[string]any{"answer": a.Text, "value": a.Copy})
+			if txt, cp, ok := evalQuickCalcBatch(in.Expr, now); ok {
+				return textResult(txt, map[string]any{"answer": txt, "value": cp})
+			}
+			if v, err := quick.Eval(in.Expr); err == nil {
+				formatted := quick.FormatNumber(v)
+				return textResult(formatted, map[string]any{"answer": formatted, "value": strconv.FormatFloat(v, 'f', -1, 64)})
+			} else {
+				return fail("could not compute %q (%v). Supported: arithmetic (+ - * / ^ %% sqrt), \"N unit in unit\", \"TIME CITY in CITY\", \"time in CITY\", \"days until DATE\", \"DATE + N days\", \"what day is DATE\"", in.Expr, err)
+			}
 		})
 
 	add(s, "clip_copy", "Put text on the user's clipboard (it also joins the clipboard history).",
@@ -324,4 +330,148 @@ func todoItems(ts []apps.Todo, now time.Time) []card.Item {
 		items = append(items, card.Item{ID: t.ID, Title: t.Title, Meta: t.DueLabel(now)})
 	}
 	return items
+}
+
+// evalQuickCalcBatch evaluates semicolon- or newline-separated multi-expression
+// calculations (including sequential variable assignments like
+// "total = 95+80+110+70; avg = total/4; share = 110/total*100") without
+// expanding CoreMCP tool schema bytes.
+func evalQuickCalcBatch(raw string, now time.Time) (string, string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", false
+	}
+	// Only handle semicolon/newline batches or single variable assignments here.
+	if !strings.ContainsAny(raw, ";；\n=") {
+		return "", "", false
+	}
+	rawParts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ';' || r == '；' || r == '\n'
+	})
+	var parts []string
+	for _, p := range rawParts {
+		if p = strings.TrimSpace(p); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) == 0 || len(parts) > 16 {
+		return "", "", false
+	}
+
+	vars := map[string]string{}
+	texts := make([]string, 0, len(parts))
+	copies := make([]string, 0, len(parts))
+
+	for _, stmt := range parts {
+		varName, rhs, hasAssign := splitCalcAssignment(stmt)
+		expr := stmt
+		if hasAssign {
+			expr = rhs
+		}
+		expr = strings.TrimRight(strings.TrimSpace(expr), " \t?？=")
+		if expr == "" {
+			return "", "", false
+		}
+		sub := substituteCalcVars(expr, vars)
+		var outText, outCopy string
+		var numVal float64
+		var hasNum bool
+		if a, ok := quick.Ask(sub, now); ok {
+			outText, outCopy = a.Text, a.Copy
+			if v, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSuffix(a.Copy, "%"), ",", ""), 64); err == nil {
+				numVal, hasNum = v, true
+			}
+		} else if v, err := quick.Eval(sub); err == nil {
+			outText = quick.FormatNumber(v)
+			outCopy = strconv.FormatFloat(v, 'f', -1, 64)
+			numVal, hasNum = v, true
+		} else {
+			return "", "", false
+		}
+
+		if hasAssign {
+			if hasNum {
+				lit := strconv.FormatFloat(numVal, 'f', -1, 64)
+				if numVal < 0 {
+					lit = "(" + lit + ")"
+				}
+				vars[varName] = lit
+			}
+			texts = append(texts, varName+" = "+outText)
+			copies = append(copies, outCopy)
+		} else {
+			texts = append(texts, outText)
+			copies = append(copies, outCopy)
+		}
+	}
+	return strings.Join(texts, "; "), strings.Join(copies, "; "), true
+}
+
+func splitCalcAssignment(stmt string) (name, rhs string, ok bool) {
+	eq := strings.IndexByte(stmt, '=')
+	if eq <= 0 || eq+1 >= len(stmt) {
+		return "", "", false
+	}
+	// Reject ==, !=, <=, >=
+	if stmt[eq+1] == '=' || stmt[eq-1] == '!' || stmt[eq-1] == '<' || stmt[eq-1] == '>' {
+		return "", "", false
+	}
+	lhs := strings.TrimSpace(stmt[:eq])
+	for _, kw := range []string{"let ", "const ", "var "} {
+		if strings.HasPrefix(strings.ToLower(lhs), kw) {
+			lhs = strings.TrimSpace(lhs[len(kw):])
+			break
+		}
+	}
+	if !isCalcIdent(lhs) {
+		return "", "", false
+	}
+	rhs = strings.TrimSpace(stmt[eq+1:])
+	if rhs == "" || rhs == "?" || rhs == "？" {
+		return "", "", false
+	}
+	return lhs, rhs, true
+}
+
+func isCalcIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if i == 0 {
+			if !unicode.IsLetter(r) && r != '_' {
+				return false
+			}
+		} else if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func substituteCalcVars(expr string, vars map[string]string) string {
+	if len(vars) == 0 {
+		return expr
+	}
+	var out strings.Builder
+	rs := []rune(expr)
+	for i := 0; i < len(rs); {
+		if unicode.IsLetter(rs[i]) || rs[i] == '_' {
+			j := i + 1
+			for j < len(rs) && (unicode.IsLetter(rs[j]) || unicode.IsDigit(rs[j]) || rs[j] == '_') {
+				j++
+			}
+			tok := string(rs[i:j])
+			if val, ok := vars[tok]; ok {
+				out.WriteString(val)
+			} else {
+				out.WriteString(tok)
+			}
+			i = j
+			continue
+		}
+		out.WriteRune(rs[i])
+		i++
+	}
+	return out.String()
 }

@@ -35,14 +35,16 @@ import (
 //      with 1-click Undo and canonical portal jump.
 
 type consoleSettingDef struct {
-	ID       string
-	Tab      string
-	TabLabel string
-	Title    string
-	Subtitle string
-	Synonyms string
-	GetBool  func() bool
-	SetBool  func(bool)
+	ID          string
+	Tab         string
+	TabLabel    string
+	Title       string
+	Subtitle    string
+	Synonyms    string
+	MCPServer   string
+	MCPExposure string
+	GetBool     func() bool
+	SetBool     func(bool)
 }
 
 type inlineSettingCard struct {
@@ -263,6 +265,12 @@ func (s *Shell) recordSettingTouch(settingID string) {
 			break
 		}
 	}
+}
+
+func (s *Shell) clearConsoleSettingsQuery() {
+	ia := iaExt(s)
+	ia.settingsQuery = ""
+	s.setStr("console:set:query", &ia.settingsQuery, "")
 }
 
 // NavigateToConsoleSetting is the single-source-of-truth portal used by Lite
@@ -578,17 +586,19 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 				}
 				short, desc, _, _ := s.mcpExposureMeta(srv.EffectiveExposure())
 				defs = append(defs, consoleSettingDef{
-					ID:       "mcp-" + srv.Name,
-					Tab:      "connectors",
-					TabLabel: s.settingsTabLabel("connectors"),
-					Title:    fmt.Sprintf("MCP · %s", srv.Name),
-					Subtitle: fmt.Sprintf("%s（%s）· %s", short, desc, srv.TransportSummary()),
-					Synonyms: "mcp tool server 外部工具 暴露 " + srv.Name + " " + srv.EffectiveExposure() + " " + srv.Description,
-					GetBool:  func() bool { return srv.IsEnabled() },
+					ID:          "mcp-" + srv.Name,
+					Tab:         "connectors",
+					TabLabel:    s.settingsTabLabel("connectors"),
+					Title:       fmt.Sprintf("MCP · %s", srv.Name),
+					Subtitle:    fmt.Sprintf("%s（%s）· %s", short, desc, srv.TransportSummary()),
+					Synonyms:    "mcp tool server 外部工具 暴露 " + srv.Name + " " + srv.EffectiveExposure() + " " + srv.Description,
+					MCPServer:   srv.Name,
+					MCPExposure: srv.EffectiveExposure(),
+					GetBool:     func() bool { return srv.IsEnabled() },
 					SetBool: func(next bool) {
 						_ = s.mcpStore.SetEnabled(srv.Name, next)
 						s.recordSettingTouch("mcp-" + srv.Name)
-						s.reloadAgentAsync(s.tr("已更新 MCP：", "Updated MCP: ") + srv.Name)
+						s.reloadAgentAsync(s.tr("已更新 MCP 状态：", "Updated MCP: ") + srv.Name)
 					},
 				})
 			}
@@ -899,6 +909,14 @@ func (s *Shell) consoleSettingsStickyHeader() {
 	ia := iaExt(s)
 	accent := s.consoleAccent()
 
+	// Clear stale search filter automatically when leaving Settings so
+	// re-entering Settings always opens clean without leftover search state.
+	ui.OnCleanup(func() {
+		if s.console.view != cViewSettings {
+			s.clearConsoleSettingsQuery()
+		}
+	})
+
 	ui.Column().Key("cset-sticky-wrap").Style(
 		style.Width(style.Fill), style.Background(theme.SurfaceLowest), style.NoShrink(true),
 	).Children(func() {
@@ -912,6 +930,7 @@ func (s *Shell) consoleSettingsStickyHeader() {
 					target := ia.returnView
 					ia.returnView = ""
 					ia.highlightSettingID = ""
+					s.clearConsoleSettingsQuery()
 					s.consoleSwitchView(target)
 				})
 			}
@@ -977,12 +996,37 @@ func (s *Shell) consoleSettingsTopControls() {
 				h := hits[i]
 				lk := curLook()
 				s.consoleRow("cset-hit-"+h.ID, nil, func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Text(h.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 							s.consolePill(h.TabLabel, lk.TonalBg, theme.Ink2)
 						})
 						ui.Text(h.Subtitle).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
+						if h.MCPServer != "" && s.mcpStore != nil {
+							srvName := h.MCPServer
+							curExp := h.MCPExposure
+							ui.Row().Key("cset-hit-mcp-exps-"+srvName).Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								for _, exp := range sysmgr.Exposures {
+									exp := exp
+									eShort, eDesc, _, _ := s.mcpExposureMeta(exp)
+									active := curExp == exp
+									bg, fg, fw := theme.SurfaceLow, theme.Ink2, style.Weight(500)
+									if active {
+										bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+									}
+									ui.Row().Key("cset-hit-mcp-exp-"+srvName+"-"+exp).Style(
+										style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+										style.Background(bg), style.Cursor(style.CursorPointer),
+									).Role(ui.RoleButton).Label(srvName + " " + eShort).Tooltip(eDesc).Children(func() {
+										ui.Text(eShort).Style(style.FontSize(11), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+									}).OnClick(func() {
+										_ = s.mcpStore.SetExposure(srvName, exp)
+										s.recordSettingTouch("mcp-" + srvName)
+										s.reloadAgentAsync(fmt.Sprintf("%s → %s", srvName, eShort))
+									})
+								}
+							})
+						}
 					})
 					if h.GetBool != nil && h.SetBool != nil {
 						cur := h.GetBool()

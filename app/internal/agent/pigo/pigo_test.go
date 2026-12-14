@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1703,10 +1704,15 @@ func TestSubagentBuiltInFreshAndForkPreserveSessionTreeAndGuard(t *testing.T) {
 				if m.Role == ai.RoleSystem {
 					sysText = extractText(m)
 					if sysText == "" {
+						keys := make([]string, 0, len(m.Sections))
+						for k := range m.Sections {
+							keys = append(keys, k)
+						}
+						sort.Strings(keys)
 						var parts []string
-						for _, sec := range m.Sections {
-							if sec != nil {
-								parts = append(parts, *sec)
+						for _, k := range keys {
+							if sec := m.Sections[k]; sec != nil {
+								parts = append(parts, k+"="+*sec)
 							}
 						}
 						sysText = strings.Join(parts, "\n")

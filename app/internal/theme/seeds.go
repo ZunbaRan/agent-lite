@@ -117,12 +117,12 @@ func lightSeed(id string) SeedPalette {
 	case SeedOchre:
 		return SeedPalette{
 			Name:        SeedOchre,
-			Primary:     s.Hex("#9A7228"),
+			Primary:     s.Hex("#916B23"), // WCAG AA >= 4.5:1 on PureWhite
 			OnPrimary:   PureWhite,
 			Container:   s.Hex("#F6ECD6"),
 			OnContainer: s.Hex("#5E4311"),
-			Wash:        s.RGBA(154, 114, 40, 0.09),
-			Spark:       s.RGBA(154, 114, 40, 0.22),
+			Wash:        s.RGBA(145, 107, 35, 0.09),
+			Spark:       s.RGBA(145, 107, 35, 0.22),
 		}
 	case SeedTeal:
 		return SeedPalette{

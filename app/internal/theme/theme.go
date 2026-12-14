@@ -61,24 +61,24 @@ var (
 // Active skin tokens (updated by SetSkin on the main thread).
 // Defaults match SkinPaper (Quiet M3E Bright).
 var (
-	Ink      = style.Hex("#1A1C21")
-	Ink2     = style.Hex("#44474F")
-	Ink3     = style.Hex("#6B6E77")
-	Surface          = style.Hex("#F8F9FC")
+	Ink              = style.Hex("#1A1C21")
+	Ink2             = style.Hex("#44474F")
+	Ink3             = style.Hex("#70747D")
+	Surface          = style.Hex("#F1F2F5")
 	SurfaceLowest    = style.Hex("#FFFFFF")
-	SurfaceLow       = style.Hex("#F3F4F9")
-	SurfaceContainer = style.Hex("#EDEFF5")
-	SurfaceHigh      = style.Hex("#E7E9F0")
-	SurfaceHighest   = style.Hex("#E1E3EA")
-	Outline          = style.Hex("#DDE0E8")
-	SecContainer     = style.Hex("#DCE2F7")
-	OnSecContainer   = style.Hex("#2B3346")
+	SurfaceLow       = style.Hex("#F5F6F8")
+	SurfaceContainer = style.Hex("#EDEEF2")
+	SurfaceHigh      = style.Hex("#E6E8EC")
+	SurfaceHighest   = style.Hex("#DFE2E7")
+	Outline          = style.Hex("#E3E5EA")
+	SecContainer     = style.Hex("#E6EAF5")
+	OnSecContainer   = style.Hex("#1F2A44")
 
 	// Legacy aliases kept in sync with MD3 surface tokens.
 	Paper    = Surface
 	Paper2   = SurfaceContainer
 	Paper3   = SurfaceHigh
-	Line     = style.Hex("#E2E4EA")
+	Line     = style.Hex("#ECEEF1")
 	White    = SurfaceLowest
 	Elevated = SurfaceLowest
 	InvBg    = style.Hex("#1A1C21")
@@ -91,7 +91,7 @@ var (
 
 	Tomato  = style.Hex("#B8563A") // V6 Terracotta
 	TomatoD = style.Hex("#9B4229")
-	Sun     = style.Hex("#9A7228") // V6 Ochre
+	Sun     = style.Hex("#916B23") // V6 Ochre (WCAG AA >= 4.5:1 on PureWhite)
 	Blue    = style.Hex("#335CBD") // V6 Slate (Vibrant)
 	Mint    = style.Hex("#55612E") // V6 Moss
 	Lilac   = style.Hex("#6D5A9E") // V6 Iris
@@ -227,20 +227,20 @@ func SetSkin(skin string) {
 	default: // SkinPaper (Quiet M3E Bright)
 		Ink = style.Hex("#1A1C21")
 		Ink2 = style.Hex("#44474F")
-		Ink3 = style.Hex("#6B6E77")
-		Surface = style.Hex("#F8F9FC")
+		Ink3 = style.Hex("#70747D")
+		Surface = style.Hex("#F1F2F5")
 		SurfaceLowest = style.Hex("#FFFFFF")
-		SurfaceLow = style.Hex("#F3F4F9")
-		SurfaceContainer = style.Hex("#EDEFF5")
-		SurfaceHigh = style.Hex("#E7E9F0")
-		SurfaceHighest = style.Hex("#E1E3EA")
-		Outline = style.Hex("#DDE0E8")
-		SecContainer = style.Hex("#DCE2F7")
-		OnSecContainer = style.Hex("#2B3346")
+		SurfaceLow = style.Hex("#F5F6F8")
+		SurfaceContainer = style.Hex("#EDEEF2")
+		SurfaceHigh = style.Hex("#E6E8EC")
+		SurfaceHighest = style.Hex("#DFE2E7")
+		Outline = style.Hex("#E3E5EA")
+		SecContainer = style.Hex("#E6EAF5")
+		OnSecContainer = style.Hex("#1F2A44")
 		Paper = Surface
 		Paper2 = SurfaceContainer
 		Paper3 = SurfaceHigh
-		Line = style.Hex("#E2E4EA")
+		Line = style.Hex("#ECEEF1")
 		White = SurfaceLowest
 		Elevated = SurfaceLowest
 		InvBg = style.Hex("#1A1C21")

@@ -2,9 +2,11 @@ package shell
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -816,5 +818,217 @@ func TestMidLoopAgentMessagesRenderVisiblyInIMChatAndPanel(t *testing.T) {
 	panelText := strings.Join(pt.Texts(), "\n")
 	if !strings.Contains(panelText, "我查一下手头有没有记录") || !strings.Contains(panelText, "48.4%") {
 		t.Fatalf("expected both mid-loop message and final answer in L2 Panel after TurnDone, got:\n%s", panelText)
+	}
+}
+
+func TestConsoleStreamWbStaggerFadeCurveMonotonicAndOverlap(t *testing.T) {
+	// 1. Verify cubic ease-out curve 1 - (1-t)^3: strictly monotonic, ease-out concave, zero overshoot.
+	if got := wbEaseOutCubic(0); got != 0 {
+		t.Fatalf("expected wbEaseOutCubic(0)=0, got %v", got)
+	}
+	if got := wbEaseOutCubic(1); got != 1 {
+		t.Fatalf("expected wbEaseOutCubic(1)=1, got %v", got)
+	}
+	if got := wbEaseOutCubic(0.5); math.Abs(float64(got-0.875)) > 1e-5 {
+		t.Fatalf("expected wbEaseOutCubic(0.5)=0.875, got %v", got)
+	}
+	prev := float32(0)
+	for i := 1; i <= 100; i++ {
+		u := float32(i) / 100
+		v := wbEaseOutCubic(u)
+		if v < prev || v > 1 {
+			t.Fatalf("wbEaseOutCubic(%v)=%v violated monotonicity/bounds (prev=%v)", u, v, prev)
+		}
+		if i > 0 && i < 100 && v <= u {
+			t.Fatalf("expected ease-out concavity wbEaseOutCubic(%v)=%v > %v", u, v, u)
+		}
+		prev = v
+	}
+
+	// 2. Verify staggered per-character birth timestamps (5-15ms spacing, >=90% overlap across 180ms fade).
+	t0 := time.Unix(1700000000, 0)
+	rev := newWbStaggerReveal(true)
+	sample := "流式淡入效果ABC"
+	rev.Ingest(sample, t0)
+
+	if len(rev.marks) < 6 {
+		t.Fatalf("expected per-character staggered marks for %q, got %d marks", sample, len(rev.marks))
+	}
+	for i := 1; i < len(rev.marks); i++ {
+		gap := rev.marks[i].bornAt.Sub(rev.marks[i-1].bornAt)
+		if gap < wbRevealStaggerMin || gap > 15*time.Millisecond {
+			t.Fatalf("expected adjacent character stagger in [5ms, 15ms], got %v at mark %d", gap, i)
+		}
+		overlap := float64(wbRevealFadeDuration-gap) / float64(wbRevealFadeDuration)
+		if overlap < 0.90 {
+			t.Fatalf("expected >=90%% fade overlap between adjacent chars, got %.2f%%", overlap*100)
+		}
+	}
+
+	// 3. Verify left-to-right translucent gradient at mid-fade (t0 + 50ms) and monotonic convergence to 1.0.
+	var offs []int
+	for pos := 0; pos < len(sample); {
+		_, sz := utf8.DecodeRuneInString(sample[pos:])
+		offs = append(offs, pos)
+		pos += sz
+	}
+	tMid := t0.Add(50 * time.Millisecond)
+	aFirst := rev.AlphaAt(offs[0], tMid)
+	aMid := rev.AlphaAt(offs[len(offs)/2], tMid)
+	aLast := rev.AlphaAt(offs[len(offs)-1], tMid)
+	if !(aFirst > aMid && aMid > aLast && aFirst < 1 && aLast >= 0) {
+		t.Fatalf("expected smooth left-to-right gradient at +50ms: first=%v mid=%v last=%v", aFirst, aMid, aLast)
+	}
+
+	// Every rune must fade monotonically from 0 -> 1 over ~180ms without dip or overshoot.
+	for idx, off := range offs {
+		prevA := float32(-1)
+		for ms := 0; ms <= 320; ms += 10 {
+			a := rev.AlphaAt(off, t0.Add(time.Duration(ms)*time.Millisecond))
+			if a < 0 || a > 1 {
+				t.Fatalf("rune %d alpha out of [0,1] at %dms: %v", idx, ms, a)
+			}
+			if a < prevA {
+				t.Fatalf("rune %d alpha regressed at %dms: %v -> %v", idx, ms, prevA, a)
+			}
+			prevA = a
+		}
+		if prevA != 1 {
+			t.Fatalf("rune %d failed to reach alpha=1 by 320ms: got %v", idx, prevA)
+		}
+	}
+
+	// 4. Verify span builder preserves full UTF-8 text verbatim while splitting fading tail.
+	runs := []wbInlineRun{{text: sample, start: 0, end: len(sample), exact: true}}
+	spans := wbBuildStaggeredSpans(runs, rev, style.RGB(20, 20, 20), tMid)
+	if len(spans) < 3 {
+		t.Fatalf("expected multiple staggered spans during mid-fade, got %d", len(spans))
+	}
+	var rebuilt strings.Builder
+	for _, sp := range spans {
+		rebuilt.WriteString(sp.Text)
+	}
+	if rebuilt.String() != sample {
+		t.Fatalf("staggered spans altered text: got %q want %q", rebuilt.String(), sample)
+	}
+
+	// 5. Prune drops settled marks cleanly and reports IsFading=false.
+	tDone := t0.Add(350 * time.Millisecond)
+	rev.Prune(tDone)
+	if rev.IsFading(tDone) || len(rev.marks) != 0 {
+		t.Fatalf("expected all marks pruned after settle: fading=%v marks=%d", rev.IsFading(tDone), len(rev.marks))
+	}
+
+	// 6. Huge burst (60 chars at once) stays bounded within wbRevealMaxBacklog (zero runaway lag).
+	burst := strings.Repeat("字", 60)
+	revBurst := newWbStaggerReveal(true)
+	revBurst.Ingest(burst, t0)
+	totalSpan := revBurst.lastBornAt.Sub(t0)
+	if totalSpan > wbRevealMaxBacklog+15*time.Millisecond {
+		t.Fatalf("expected large burst stagger bounded near %v, got %v", wbRevealMaxBacklog, totalSpan)
+	}
+	if totalSpan < 30*time.Millisecond {
+		t.Fatalf("expected large burst to still stagger smoothly (>=30ms), got %v", totalSpan)
+	}
+}
+
+func TestConsoleStreamWbSmoothScrollerConvergenceAndYield(t *testing.T) {
+	// 1. Frame-rate independence (60Hz vs 120Hz), strict monotonicity, and zero overshoot.
+	runRate := func(dt time.Duration, frames int) (finalY float32) {
+		sc := newWbSmoothScroller()
+		sc.Reset(true, 0)
+		if !sc.SetTarget(300) {
+			t.Fatalf("expected SetTarget(300) to activate scroller")
+		}
+		cur := float32(0)
+		for range frames {
+			next, apply, _ := sc.Step(cur, 300, dt)
+			if !apply {
+				break
+			}
+			if next < cur {
+				t.Fatalf("scroll moved backward during downward follow: %v -> %v", cur, next)
+			}
+			if next > 300 {
+				t.Fatalf("scroll overshot target 300: got %v", next)
+			}
+			cur = next
+		}
+		return cur
+	}
+	y60 := runRate(time.Second/60, 12)  // 200ms at 60Hz
+	y120 := runRate(time.Second/120, 24) // 200ms at 120Hz
+	if math.Abs(float64(y60-y120)) > 2.0 {
+		t.Fatalf("expected frame-rate independent exponential damping (60Hz=%v vs 120Hz=%v)", y60, y120)
+	}
+	if y60 < 240 || y60 > 290 {
+		t.Fatalf("expected ~91%% progress after 200ms (~273px), got %v", y60)
+	}
+
+	// 2. Full convergence snaps cleanly to exact target and stops rAF loop (keepGoing=false).
+	sc := newWbSmoothScroller()
+	sc.Reset(true, 0)
+	sc.SetTarget(240)
+	cur := float32(0)
+	settled := false
+	for range 120 {
+		next, apply, keep := sc.Step(cur, 240, time.Second/120)
+		if apply {
+			if next < cur || next > 240 {
+				t.Fatalf("invalid step during convergence: %v -> %v", cur, next)
+			}
+			cur = next
+		}
+		if !keep {
+			settled = true
+			break
+		}
+	}
+	if !settled || cur != 240 {
+		t.Fatalf("expected clean convergence to 240 with keepGoing=false, got settled=%v cur=%v", settled, cur)
+	}
+
+	// 3. Continuous streaming growth tracks smoothly without restarting or overshooting.
+	target := float32(240)
+	for stepIdx := range 40 {
+		if stepIdx%8 == 0 {
+			target += 24
+			sc.SetTarget(target)
+		}
+		next, apply, _ := sc.Step(cur, target, time.Second/60)
+		if apply {
+			if next < cur || next > target {
+				t.Fatalf("streaming growth step %d violated bounds: cur=%v next=%v target=%v", stepIdx, cur, next, target)
+			}
+			cur = next
+		}
+	}
+
+	// 4. User upward wheel pauses auto-follow immediately.
+	if !sc.OnUserWheel(-12) {
+		t.Fatalf("expected upward wheel dy=-12 to immediately pause auto-follow")
+	}
+	if sc.following || sc.active {
+		t.Fatalf("expected following=false and active=false after upward wheel")
+	}
+	if _, apply, keep := sc.Step(cur, target+100, time.Second/60); apply || keep {
+		t.Fatalf("expected paused scroller to not move on Step")
+	}
+
+	// 5. Re-arm near bottom, then test ObservePosition detecting scrollbar upward drag while active.
+	sc.ObservePosition(target-10, target, target-20)
+	if !sc.following {
+		t.Fatalf("expected scrolling back near bottom to re-arm following=true")
+	}
+	sc.SetTarget(target + 120)
+	next, _, _ := sc.Step(target-10, target+120, time.Second/60)
+	if paused := sc.ObservePosition(next-60, target+120, next); !paused || sc.following {
+		t.Fatalf("expected ObservePosition to immediately pause on upward drag (paused=%v following=%v)", paused, sc.following)
+	}
+
+	// 6. ReEngage on new user send resumes smooth tracking.
+	sc.ReEngage(next-60, target+120)
+	if !sc.following || !sc.active {
+		t.Fatalf("expected ReEngage to resume smooth auto-follow")
 	}
 }

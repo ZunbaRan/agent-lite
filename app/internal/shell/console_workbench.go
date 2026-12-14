@@ -118,6 +118,7 @@ type wbExtState struct {
 	pendingScrollTurn int // >0 requests ScrollView.ScrollTo for that turn
 	scrollSessID      string
 	scrollState       *ui.ScrollState
+	scroller          *wbSmoothScroller
 	lastInnerH        float32
 	lastMsgCount      int
 	lastScrollMaxY    float32
@@ -202,6 +203,7 @@ func wbExt(s *Shell) *wbExtState {
 		speed:         "standard",
 		ctxPickerTab:  "all",
 		scrollState:   ui.NewScrollState(),
+		scroller:      newWbSmoothScroller(),
 		stickToBottom: true,
 		wlOpenSigs:    map[int]*ui.Signal[bool]{},
 		wlOpenMsgPtrs: map[int]*message{},
@@ -1160,6 +1162,10 @@ func (s *Shell) markWbUserSend() {
 	ext.stickToBottom = true
 	ext.forceScroll = true
 	ext.focusedTurnIdx = 0
+	if ext.scroller == nil {
+		ext.scroller = newWbSmoothScroller()
+	}
+	ext.scroller.ReEngage(ext.savedScrollY, ext.lastScrollMaxY)
 }
 
 func (s *Shell) wbEnsureWorklogOpenSig(wlID int, anchor *message, defaultOpen bool) *ui.Signal[bool] {
@@ -1576,12 +1582,15 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 			}
 
 			// 3. T3 Borderless Conversation Stream + Left-Edge Turn Minimap (with zero-frame
-			// rebuild immunity, 120Hz critically-damped spring auto-scroll & edge fade mask)
+			// rebuild immunity, continuous rAF exponential-damping auto-follow & edge fade mask)
 			ui.Box().Key("c-wb-stream-wrap").Style(
 				style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Position(style.Relative),
 			).Children(func() {
 				if ext.scrollState == nil {
 					ext.scrollState = ui.NewScrollState()
+				}
+				if ext.scroller == nil {
+					ext.scroller = newWbSmoothScroller()
 				}
 				sessSwitched := false
 				if ext.scrollSessID != s.sess.activeID {
@@ -1595,6 +1604,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					ext.lastObservedY = 0
 					ext.stickToBottom = true
 					ext.forceScroll = false
+					ext.scroller.Reset(true, 0)
 					ext.diffSelectedFile = ""
 					ext.slashAutoOpened = false
 					ext.ctxAutoOpened = false
@@ -1607,10 +1617,15 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					ext.stepOpenSigs = map[string]*ui.Signal[bool]{}
 					sessSwitched = true
 				}
+				ext.scroller.following = ext.stickToBottom
 				ext.restoringScroll = true
 				if ext.pendingScrollTurn == 0 {
-					if sessSwitched || ext.stickToBottom || ext.forceScroll {
-						ext.scrollState.ScrollTo(0, math.MaxFloat32)
+					if sessSwitched || ext.lastScrollMaxY == 0 || (s.panel == nil && (ext.stickToBottom || ext.forceScroll)) {
+						if sessSwitched || ext.stickToBottom || ext.forceScroll {
+							ext.scrollState.ScrollTo(0, math.MaxFloat32)
+						} else {
+							ext.scrollState.ScrollTo(0, ext.savedScrollY)
+						}
 					} else {
 						ext.scrollState.ScrollTo(0, ext.savedScrollY)
 					}
@@ -1627,6 +1642,30 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						},
 					},
 				})
+				var scrollLoop *ui.FrameLoop
+				if s.panel != nil {
+					scrollLoop = ui.OnFrame(func(f ui.Frame) bool {
+						if ext.scroller == nil || !ext.stickToBottom || ext.restoringScroll || ext.pendingScrollTurn > 0 {
+							return false
+						}
+						curY := ext.scrollState.Y()
+						maxY := ext.scrollState.MaxY()
+						nextY, apply, keepGoing := ext.scroller.Step(curY, maxY, f.Delta)
+						if !ext.scroller.following {
+							ext.stickToBottom = false
+							return false
+						}
+						if apply {
+							ext.scrollState.ScrollTo(0, nextY)
+							ext.savedScrollY = nextY
+							ext.lastObservedY = nextY
+						}
+						return keepGoing
+					})
+					if !ext.scroller.active {
+						scrollLoop.Stop()
+					}
+				}
 				var inner ui.Element
 				var turnCount int
 				sv.Children(func() {
@@ -1634,6 +1673,18 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 						style.Padding(20, 28, 44, 46), style.Gap(24),
 					)
+					// Immediate user-upward-scroll yield on touchpad/wheel input
+					// (returns false so the ScrollView still processes the gesture natively).
+					inner.OnScroll(func(ev ui.ScrollEvent) bool {
+						if ext.scroller != nil && ext.scroller.OnUserWheel(ev.DY) {
+							ext.stickToBottom = false
+							ext.forceScroll = false
+							if scrollLoop != nil {
+								scrollLoop.Stop()
+							}
+						}
+						return false
+					})
 					inner.Children(func() {
 						if len(s.chat.msgs) == 0 {
 							s.consoleWbEmptyState()
@@ -1693,18 +1744,21 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					})
 				})
 
-				// Yield auto-scroll ONLY on genuine user upward scroll — never while
+				// Yield auto-scroll immediately on genuine user upward scroll (wheel,
+				// scrollbar drag, PageUp, or programmatic upward jump) — never while
 				// restoring a freshly mounted ScrollView or on a transient y=0 frame.
 				ui.Effect(func() {
 					y := ext.scrollState.Y()
 					maxY := ext.scrollState.MaxY()
-					scrolling := ext.scrollState.Scrolling()
-					prevMaxY := ext.lastScrollMaxY
 					ext.lastScrollMaxY = maxY
 					if maxY <= 0 {
 						ext.stickToBottom = true
 						ext.savedScrollY = 0
 						ext.lastObservedY = 0
+						ext.scroller.Reset(true, 0)
+						if scrollLoop != nil {
+							scrollLoop.Stop()
+						}
 						return
 					}
 					if ext.restoringScroll {
@@ -1712,21 +1766,29 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					}
 					if y == 0 && ext.lastObservedY > 80 && ext.stickToBottom {
 						ext.scrollState.ScrollTo(0, maxY)
+						ext.scroller.currentY = maxY
+						ext.scroller.lastWrittenY = maxY
 						return
 					}
-					if !ext.forceScroll && !scrolling && maxY <= prevMaxY+1 {
-						dist := maxY - y
-						if y < ext.lastObservedY-4 && dist > 56 {
+					ext.scroller.following = ext.stickToBottom
+					if !ext.forceScroll {
+						if paused := ext.scroller.ObservePosition(y, maxY, ext.lastObservedY); paused {
 							ext.stickToBottom = false
-						} else if dist <= 24 {
-							ext.stickToBottom = true
+							ext.forceScroll = false
+							if scrollLoop != nil {
+								scrollLoop.Stop()
+							}
+						} else {
+							ext.stickToBottom = ext.scroller.following
 						}
+					} else {
+						ext.scroller.currentY = y
 					}
 					ext.savedScrollY = y
 					ext.lastObservedY = y
 				})
 
-				// Drive smooth critically-damped 120Hz spring auto-scroll & Turn Minimap
+				// Drive continuous rAF exponential-damping auto-follow & Turn Minimap
 				// jumps via persistent ScrollState (instant in headless tests).
 				svSz := sv.Size()
 				inSz := inner.Size()
@@ -1762,11 +1824,16 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						ext.lastScrollMaxY = maxY
 						ext.restoringScroll = false
 						ext.forceScroll = false
+						if scrollLoop != nil {
+							scrollLoop.Stop()
+						}
+						ext.scroller.Reset(ext.stickToBottom, targetY)
 						if s.panel == nil {
 							ext.scrollState.ScrollTo(0, targetY)
 						} else {
 							ext.scrollState.ScrollTo(0, targetY, ui.Animation{
-								Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+								Duration: 240 * time.Millisecond,
+								Ease:     ui.EaseOut,
 							})
 						}
 						return
@@ -1778,6 +1845,10 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						ext.restoringScroll = false
 						ext.savedScrollY = 0
 						ext.lastObservedY = 0
+						ext.scroller.Reset(true, 0)
+						if scrollLoop != nil {
+							scrollLoop.Stop()
+						}
 						return
 					}
 					targetBottom := maxY
@@ -1785,6 +1856,9 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						restoreY := targetBottom
 						if !ext.stickToBottom && !ext.forceScroll {
 							restoreY = min(ext.savedScrollY, targetBottom)
+						} else if s.panel != nil && !sessSwitched && ext.savedScrollY > 0 && ext.savedScrollY < targetBottom {
+							// Preserve current scroll offset across mid-stream rebuilds and glide smoothly via rAF.
+							restoreY = ext.savedScrollY
 						}
 						ext.scrollState.ScrollTo(0, restoreY)
 						ext.lastInnerH = ih
@@ -1792,8 +1866,15 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						ext.savedScrollY = restoreY
 						ext.lastObservedY = restoreY
 						ext.lastScrollMaxY = targetBottom
-						ext.forceScroll = false
 						ext.restoringScroll = false
+						forced := ext.forceScroll
+						ext.forceScroll = false
+						ext.scroller.Reset(ext.stickToBottom || forced, restoreY)
+						if s.panel != nil && (ext.stickToBottom || forced) && targetBottom > restoreY+wbScrollSnapEpsilon {
+							if ext.scroller.SetTarget(targetBottom) && scrollLoop != nil {
+								scrollLoop.Start()
+							}
+						}
 						return
 					}
 					grew := ih > ext.lastInnerH+1
@@ -1806,19 +1887,21 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						if !ext.stickToBottom && !forced {
 							return
 						}
+						if forced {
+							ext.stickToBottom = true
+							ext.scroller.ReEngage(ext.scrollState.Y(), targetBottom)
+						} else {
+							ext.scroller.following = true
+						}
 						if s.panel == nil {
 							ext.scrollState.ScrollTo(0, targetBottom)
 							ext.savedScrollY = targetBottom
-							ext.lastObservedY = targetBottom
+							ext.scroller.Reset(true, targetBottom)
 							return
 						}
-						dur := 240 * time.Millisecond
-						if newMsg || forced {
-							dur = 300 * time.Millisecond
+						if ext.scroller.SetTarget(targetBottom) && scrollLoop != nil {
+							scrollLoop.Start()
 						}
-						ext.scrollState.ScrollTo(0, targetBottom, ui.Animation{
-							Spring: ui.SpringOptions{Duration: dur, Bounce: 0},
-						})
 					}
 				})
 
@@ -2803,41 +2886,21 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			if aMsg.provisional {
 				ui.Column().Key(fmt.Sprintf("wba-mid-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					_ = flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, false)
-					s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
+					s.wbRenderAgentBody(aMsg)
 				})
 				continue
 			}
 
-			// Group Worklog + 120Hz Native Streaming Markdown + Smooth Post-TurnDone Footer
+			// Group Worklog + 180ms Staggered Fade-in Streaming Markdown + Calm Post-TurnDone Footer
 			ui.Column().Key(fmt.Sprintf("wba-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-				wlID := flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, streaming)
+				_ = flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, streaming)
 
-				// Native 120Hz markdown.Stream while streaming, crisp markdown.View when settled.
-				// Receives the subtle 3px TranslateY cushioned rebound when its worklog folds above.
+				// Pure opacity staggered per-character reveal while streaming (zero translate,
+				// zero scale, zero bounce, zero blinking cursor); seamless handoff to static
+				// markdown.View once the final character reaches alpha == 1.
 				bodyWrap := ui.Column().Key(fmt.Sprintf("wba-body-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10))
-				if wlID > 0 && s.panel != nil {
-					reboundSig := s.wbEnsureWorklogReboundSig(wlID)
-					bodyWrap.Style(
-						style.Dynamic(func() style.Attr {
-							return style.Pose(style.Transform{Y: reboundSig.Get()})
-						}),
-						ui.Animate(&ui.Transition{
-							Pose: true,
-							Animation: ui.Animation{
-								Spring: ui.SpringOptions{
-									Duration: 440 * time.Millisecond,
-									Bounce:   0.28,
-								},
-							},
-						}),
-					)
-				}
 				bodyWrap.Children(func() {
-					jellyWrap := ui.Column().Key(fmt.Sprintf("wba-jelly-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10))
-					s.applyTurnJellyPose(jellyWrap, aMsg.id, 0.12, 0.14)
-					jellyWrap.Children(func() {
-						s.consoleRenderAgentBubbleBodyWithOpts(aMsg, s.wbStreamMarkdownOpts())
-					})
+					s.wbRenderAgentBody(aMsg)
 
 					if streaming {
 						busySig := s.streamBusySig()
@@ -2860,9 +2923,8 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						return
 					}
 
-					// Smooth post-TurnDone completion chrome (4-icon action bar + Settled bar):
-					// expands height smoothly (Spring{320ms, Bounce: 0.08}) while fading in
-					// (220ms EaseOut, Y: 8->0) so TurnDone settles calmly instead of a 1-frame 55px jump.
+					// Restrained post-TurnDone completion chrome (4-icon action bar + Settled bar):
+					// expands cleanly with ease-out (zero bounce) so TurnDone settles calmly.
 					completeOuter := ui.Column().Key(fmt.Sprintf("wba-complete-%d", aMsg.id)).Style(
 						style.Width(style.Fill), style.NoShrink(true),
 					)
@@ -2871,10 +2933,8 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 							style.Enter(style.Collapse(true)),
 							ui.Animate(&ui.Transition{
 								Animation: ui.Animation{
-									Spring: ui.SpringOptions{
-										Duration: 320 * time.Millisecond,
-										Bounce:   0.08,
-									},
+									Duration: 220 * time.Millisecond,
+									Ease:     ui.EaseOut,
 								},
 							}),
 						)
@@ -2885,12 +2945,11 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						)
 						if s.panel != nil {
 							completeInner.Style(
-								style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 8})),
+								style.Enter(style.Opacity(0)),
 								ui.Animate(&ui.Transition{
 									Opacity: true,
-									Pose:    true,
 									Animation: ui.Animation{
-										Duration: 220 * time.Millisecond,
+										Duration: 200 * time.Millisecond,
 										Ease:     ui.EaseOut,
 									},
 								}),

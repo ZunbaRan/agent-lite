@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
 	"agentlite/internal/agent"
 	"agentlite/internal/theme"
 )
@@ -285,5 +288,180 @@ func TestWorkbenchScrollRebuildImmunityAndMinimapJump(t *testing.T) {
 	settle(ct)
 	if !ext.stickToBottom || ext.scrollState.Y() < ext.scrollState.MaxY()-20 {
 		t.Fatalf("expected markWbUserSend to re-arm sticky bottom: stick=%v y=%v maxY=%v", ext.stickToBottom, ext.scrollState.Y(), ext.scrollState.MaxY())
+	}
+}
+
+func TestWorkbenchStaggeredFadeLiveRendererAndSeamlessHandoff(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+
+	msg := &message{
+		id:   301,
+		role: roleAgent,
+		text: "### 核心结论\n\n第一段流式输出：",
+		done: false,
+	}
+
+	var revealed ui.Reader[bool]
+	tt := ui.NewTester(func() {
+		ui.Themed(e.s.themeSig()).Children(func() {
+			ui.Column().Style(style.Width(520)).Children(func() {
+				_, revealed = e.s.wbRenderAgentBodyWithFade(msg, true)
+			})
+		})
+	}, 600, 460)
+
+	// Initial frame: first chunk starts staggered 180ms ease-out fade-in.
+	tt.Frame()
+	if revealed == nil || revealed.Peek() {
+		t.Fatalf("expected revealed=false while initial characters are still fading in")
+	}
+	if !tt.Animating() {
+		t.Fatalf("expected ui.OnFrame reveal loop animating while tail fades in")
+	}
+
+	revBefore := e.s.revSig().Peek()
+
+	// Stream rich Markdown chunks (bold, inline code, bullet list, fenced Go code block)
+	// reactively with ZERO full-window revSig rebuilds!
+	chunks := []string{
+		"采用 **Staggered Fade-in** 与 `180ms` ease-out。\n\n",
+		"- 相邻字符错峰显现，末端形成连续透明度渐变\n",
+		"- 零位移、零弹性、零闪烁光标\n\n",
+		"```go\nfunc smooth(t float32) float32 {\n\treturn 1 - (1-t)*(1-t)*(1-t)\n}\n```\n",
+	}
+	for _, ch := range chunks {
+		msg.text += ch
+		e.s.notifyStreamTextDelta(msg)
+		tt.Advance(24 * time.Millisecond)
+	}
+
+	if got := e.s.revSig().Peek(); got != revBefore {
+		t.Fatalf("Workbench live staggered streaming triggered revSig rebuilds: %d -> %d", revBefore, got)
+	}
+
+	// Mark TurnDone while tail characters are still mid-fade:
+	// renderer must finish the remaining ~180ms tail fade smoothly, then hand off
+	// seamlessly to static markdown.View with 0 idle frames and 0 timers.
+	msg.done = true
+	e.s.syncStreamMsgState(msg)
+	tt.Advance(16 * time.Millisecond)
+	if !tt.Animating() {
+		t.Fatalf("expected remaining tail characters to keep fading smoothly right after TurnDone")
+	}
+
+	// Advance past the 180ms + stagger window so all characters reach alpha == 1.
+	for range 25 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	if got := e.s.revSig().Peek(); got != revBefore {
+		t.Fatalf("fade settle and handoff to static markdown.View must NOT increment revSig: %d -> %d", revBefore, got)
+	}
+	if !revealed.Peek() {
+		t.Fatalf("expected revealed=true once final character reached alpha=1")
+	}
+	if tt.Animating() || tt.FrameRequested() || tt.Timers() != 0 {
+		t.Fatalf("expected 0 idle frames/timers after seamless handoff: animating=%v frameReq=%v timers=%d",
+			tt.Animating(), tt.FrameRequested(), tt.Timers())
+	}
+
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"核心结论", "Staggered Fade-in", "180ms", "相邻字符错峰显现", "func smooth"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q intact after handoff to static markdown.View, got:\n%s", want, joined)
+		}
+	}
+}
+
+func TestWorkbenchStreamingAutoFollowAndUserScrollUpPause(t *testing.T) {
+	e, ct := setupWorkbenchTestEnv(t)
+
+	// Seed overflowing history so ScrollView is well past viewport height.
+	var msgs []*message
+	id := 0
+	for turn := 1; turn <= 10; turn++ {
+		id++
+		msgs = append(msgs, &message{id: id, role: roleUser, text: fmt.Sprintf("第 %d 轮：请输出详细分析", turn), done: true})
+		id++
+		msgs = append(msgs, &message{
+			id:   id,
+			role: roleAgent,
+			text: fmt.Sprintf("第 %d 轮结论：\n\n- 指标 A 正常\n- 指标 B 正常\n- 指标 C 正常", turn),
+			done: true,
+		})
+	}
+	e.s.chat.msgs = msgs
+	e.s.chat.next = id
+	e.s.invalidate()
+	settle(ct)
+
+	ext := wbExt(e.s)
+	if ext.scrollState.MaxY() < 120 {
+		t.Fatalf("expected overflowing workbench ScrollView, got MaxY=%v", ext.scrollState.MaxY())
+	}
+
+	// Start a live streaming reply: first token mounts streaming body, subsequent tokens
+	// grow content height with ΔrevSig == 0 while auto-scroll stays pinned to bottom.
+	e.s.chat.running = true
+	e.s.beginStreamTurn()
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "开始工作台流式分析：\n\n"})
+	settle(ct)
+
+	revBefore := e.s.revSig().Peek()
+	for i := range 8 {
+		e.s.applyEvent(agent.Event{
+			Kind: agent.TextDelta,
+			Text: fmt.Sprintf("- 增量条目 %d：工作台流式输出持续增加内容高度。\n", i+1),
+		})
+		ct.Frame()
+	}
+	settle(ct)
+
+	if got := e.s.revSig().Peek(); got != revBefore {
+		t.Fatalf("Workbench streaming deltas must NOT increment revSig: %d -> %d", revBefore, got)
+	}
+	if !ext.stickToBottom || ext.scrollState.MaxY()-ext.scrollState.Y() > 24 {
+		t.Fatalf("expected auto-follow pinned at bottom during streaming: stick=%v y=%v maxY=%v",
+			ext.stickToBottom, ext.scrollState.Y(), ext.scrollState.MaxY())
+	}
+
+	// User scrolls upward to inspect earlier turns -> auto-follow MUST immediately pause!
+	ext.scrollState.ScrollTo(0, 40)
+	ct.Frame()
+	ct.Frame()
+	if ext.stickToBottom || (ext.scroller != nil && ext.scroller.following) {
+		t.Fatalf("expected user upward scroll to pause auto-follow: stick=%v following=%v y=%v maxY=%v",
+			ext.stickToBottom, ext.scroller.following, ext.scrollState.Y(), ext.scrollState.MaxY())
+	}
+
+	// Further streaming output MUST NOT yank the user back to bottom!
+	for i := range 6 {
+		e.s.applyEvent(agent.Event{
+			Kind: agent.TextDelta,
+			Text: fmt.Sprintf("- 后续条目 %d：用户正在向上翻阅历史，严禁强制拉回底部。\n", i+1),
+		})
+		ct.Frame()
+	}
+	settle(ct)
+	if yHeld := ext.scrollState.Y(); yHeld > 100 {
+		t.Fatalf("expected scroll to remain paused while user reads history, got y=%v (maxY=%v)", yHeld, ext.scrollState.MaxY())
+	}
+
+	// Finishing turn and sending a fresh prompt re-arms auto-follow and returns to bottom.
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	settle(ct)
+	e.s.markWbUserSend()
+	e.s.invalidate()
+	settle(ct)
+	if !ext.stickToBottom || (ext.scroller != nil && !ext.scroller.following) {
+		t.Fatalf("expected markWbUserSend to re-arm auto-follow")
+	}
+	if ext.scrollState.MaxY()-ext.scrollState.Y() > 24 {
+		t.Fatalf("expected new user send to return smoothly to bottom: y=%v maxY=%v",
+			ext.scrollState.Y(), ext.scrollState.MaxY())
 	}
 }

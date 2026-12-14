@@ -6,10 +6,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
+	"github.com/egoist/mygo/ui/syntax"
 
 	"agentlite/internal/theme"
 )
@@ -40,7 +43,8 @@ type msgStreamSigs struct {
 }
 
 type streamAnimState struct {
-	msgSigs map[int]*msgStreamSigs
+	msgSigs   map[int]*msgStreamSigs
+	wbReveals map[int]*wbStaggerReveal
 
 	busySig       *ui.Signal[int]  // 1s elapsed-timer & tool-label signal (zero 22ms ticker)
 	wbStepsSig    *ui.Signal[int]  // reactive signal for Workbench live thinking/tool steps (zero full rebuilds)
@@ -97,6 +101,7 @@ func streamExt(s *Shell) *streamAnimState {
 	}
 	st = &streamAnimState{
 		msgSigs:        map[int]*msgStreamSigs{},
+		wbReveals:      map[int]*wbStaggerReveal{},
 		busySig:        ui.NewSignal(0),
 		wbStepsSig:     ui.NewSignal(0),
 		runningSig:     ui.NewSignal(false),
@@ -174,9 +179,9 @@ func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
 	opts := s.wbMarkdownOpts()
 	if live {
 		opts.Reveal = &markdown.Reveal{
-			Unit:    markdown.ByWord,
-			CatchUp: 120 * time.Millisecond,
-			Fade:    220 * time.Millisecond,
+			Unit:    markdown.ByCharacter,
+			CatchUp: 80 * time.Millisecond,
+			Fade:    wbRevealFadeDuration,
 		}
 	} else {
 		opts.Reveal = &markdown.Reveal{
@@ -1077,4 +1082,1061 @@ func (s *Shell) stopActiveTurn() {
 	}
 	s.consoleToast(s.tr("已停止当前执行", "Stopped current turn"))
 	s.invalidate()
+}
+
+// ==================== WORKBENCH STAGGERED FADE-IN REVEAL ENGINE ====================
+//
+// Delivers delicate, continuous left-to-right streaming text reveal for the
+// Board Workbench (pure opacity 0 -> 1, ~180ms cubic ease-out, 5-15ms staggered
+// per-character birth timestamps, zero translate/bounce/scale, zero blinking
+// cursor, zero full-window revSig rebuilds, and seamless zero-jump handoff to
+// static markdown.View once the final character reaches alpha == 1).
+
+const (
+	wbRevealFadeDuration = 180 * time.Millisecond // single-character cubic ease-out fade duration (150-200ms)
+	wbRevealStaggerBase  = 10 * time.Millisecond  // default per-character stagger spacing (5-15ms)
+	wbRevealStaggerMin   = 5 * time.Millisecond   // minimum stagger spacing between adjacent chars / micro-batches
+	wbRevealMaxBacklog   = 120 * time.Millisecond // cap forward birth schedule so fast bursts never lag behind
+	wbRevealAlphaLevels  = 64                     // 64 opacity quantization levels for silky 120Hz span coalescing
+)
+
+// wbEaseOutCubic evaluates cubic ease-out 1 - (1 - t)^3 clamped to [0, 1].
+// Strictly monotonic, zero overshoot, zero bounce.
+func wbEaseOutCubic(t float32) float32 {
+	if t <= 0 {
+		return 0
+	}
+	if t >= 1 {
+		return 1
+	}
+	u := 1 - t
+	return 1 - u*u*u
+}
+
+// wbRevealMark records that source bytes starting at byteOff begin fading in
+// from alpha=0 -> 1 at timestamp bornAt.
+type wbRevealMark struct {
+	byteOff int
+	bornAt  time.Time
+}
+
+// wbStaggerReveal assigns overlapping staggered birth timestamps to newly
+// streamed UTF-8 runes so the tail of an active Workbench response forms a
+// continuous left-to-right opacity gradient without any layout jitter.
+type wbStaggerReveal struct {
+	enabled    bool
+	trackedLen int
+	lastSrc    string
+	lastBornAt time.Time
+	marks      []wbRevealMark
+}
+
+func newWbStaggerReveal(enabled bool) *wbStaggerReveal {
+	return &wbStaggerReveal{enabled: enabled}
+}
+
+// Ingest processes newly arrived text at timestamp now, assigning staggered
+// birth times (5-15ms apart per character or small micro-batch) to appended
+// runes so adjacent characters overlap smoothly across the 180ms fade window.
+func (r *wbStaggerReveal) Ingest(src string, now time.Time) {
+	if r == nil {
+		return
+	}
+	if !r.enabled {
+		r.trackedLen = len(src)
+		r.lastSrc = src
+		r.marks = r.marks[:0]
+		return
+	}
+	// Non-prefix edit or reset: settle existing text immediately so edits never flicker.
+	if len(src) < r.trackedLen || (r.trackedLen > 0 && !strings.HasPrefix(src, r.lastSrc[:r.trackedLen])) {
+		r.trackedLen = len(src)
+		r.lastSrc = src
+		r.marks = r.marks[:0]
+		r.lastBornAt = now
+		return
+	}
+	if len(src) == r.trackedLen {
+		return
+	}
+
+	// Collect UTF-8 rune offsets in the appended slice; newlines do not consume stagger delay.
+	type runePos struct {
+		off     int
+		newline bool
+	}
+	newRunes := make([]runePos, 0, len(src)-r.trackedLen)
+	visCount := 0
+	for off := r.trackedLen; off < len(src); {
+		ru, sz := utf8.DecodeRuneInString(src[off:])
+		if sz <= 0 {
+			break
+		}
+		isNL := ru == '\n' || ru == '\r'
+		newRunes = append(newRunes, runePos{off: off, newline: isNL})
+		if !isNL {
+			visCount++
+		}
+		off += sz
+	}
+
+	r.trackedLen = len(src)
+	r.lastSrc = src
+
+	if visCount == 0 {
+		return
+	}
+
+	// Compute remaining forward schedule budget so rapid LLM bursts never pile up lag.
+	var lag time.Duration
+	if !r.lastBornAt.IsZero() && r.lastBornAt.After(now) {
+		lag = r.lastBornAt.Sub(now)
+	}
+	avail := wbRevealMaxBacklog - lag
+	if avail < 30*time.Millisecond {
+		avail = 30 * time.Millisecond
+	}
+
+	batchSize := 1
+	step := wbRevealStaggerBase
+	if visCount > 1 {
+		if time.Duration(visCount)*wbRevealStaggerBase <= avail {
+			step = wbRevealStaggerBase
+		} else if time.Duration(visCount)*wbRevealStaggerMin <= avail {
+			step = avail / time.Duration(visCount)
+		} else {
+			maxSteps := max(1, int(avail/wbRevealStaggerMin))
+			batchSize = (visCount + maxSteps - 1) / maxSteps
+			groups := (visCount + batchSize - 1) / batchSize
+			if groups > 1 {
+				step = avail / time.Duration(groups)
+			}
+			if step < wbRevealStaggerMin {
+				step = wbRevealStaggerMin
+			} else if step > wbRevealStaggerBase {
+				step = wbRevealStaggerBase
+			}
+		}
+	}
+
+	// First rune of a fresh chunk begins immediately at now; rapid back-to-back
+	// chunks chain seamlessly onto the previous tail without stepping backward.
+	startTime := now
+	if !r.lastBornAt.IsZero() && now.Sub(r.lastBornAt) < step {
+		startTime = r.lastBornAt.Add(step)
+		maxStart := now.Add(wbRevealMaxBacklog - step)
+		if startTime.After(maxStart) {
+			startTime = maxStart
+		}
+	}
+
+	visIdx := 0
+	for _, rp := range newRunes {
+		groupIdx := visIdx / batchSize
+		born := startTime.Add(time.Duration(groupIdx) * step)
+		if len(r.marks) == 0 || !r.marks[len(r.marks)-1].bornAt.Equal(born) {
+			r.marks = append(r.marks, wbRevealMark{byteOff: rp.off, bornAt: born})
+		}
+		if !rp.newline {
+			visIdx++
+			if born.After(r.lastBornAt) {
+				r.lastBornAt = born
+			}
+		}
+	}
+}
+
+// Prune drops marks whose 180ms ease-out fade has completely reached alpha == 1,
+// keeping memory O(active fading tail) even on very long multi-thousand-word replies.
+func (r *wbStaggerReveal) Prune(now time.Time) {
+	if r == nil || len(r.marks) == 0 {
+		return
+	}
+	k := 0
+	for k < len(r.marks) && now.Sub(r.marks[k].bornAt) >= wbRevealFadeDuration {
+		k++
+	}
+	if k > 0 {
+		r.marks = append(r.marks[:0], r.marks[k:]...)
+	}
+}
+
+// IsFading reports whether any tracked character still has alpha < 1 at now.
+func (r *wbStaggerReveal) IsFading(now time.Time) bool {
+	if r == nil || !r.enabled || len(r.marks) == 0 {
+		return false
+	}
+	last := r.marks[len(r.marks)-1]
+	return now.Sub(last.bornAt) < wbRevealFadeDuration
+}
+
+// FirstFadingOffset returns the lowest source byte offset that still has alpha < 1
+// at now, or math.MaxInt when all characters have completely faded in.
+func (r *wbStaggerReveal) FirstFadingOffset(now time.Time) int {
+	if r == nil || !r.enabled || len(r.marks) == 0 {
+		return math.MaxInt
+	}
+	for _, m := range r.marks {
+		if now.Sub(m.bornAt) < wbRevealFadeDuration {
+			return m.byteOff
+		}
+	}
+	return math.MaxInt
+}
+
+// BlockHasFading reports whether a Markdown block spanning [blockStart, blockEnd)
+// overlaps the currently fading tail at timestamp now.
+func (r *wbStaggerReveal) BlockHasFading(blockStart, blockEnd int, now time.Time) bool {
+	if r == nil || !r.enabled || len(r.marks) == 0 {
+		return false
+	}
+	return blockEnd > r.FirstFadingOffset(now)
+}
+
+// AlphaAt returns the quantized cubic ease-out opacity [0, 1] for the character
+// at source byte offset byteOff at timestamp now.
+func (r *wbStaggerReveal) AlphaAt(byteOff int, now time.Time) float32 {
+	if r == nil || !r.enabled || len(r.marks) == 0 {
+		return 1
+	}
+	if byteOff < r.marks[0].byteOff {
+		return 1
+	}
+	lo, hi := 0, len(r.marks)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if r.marks[mid].byteOff <= byteOff {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	age := now.Sub(r.marks[lo-1].bornAt)
+	if age <= 0 {
+		return 0
+	}
+	if age >= wbRevealFadeDuration {
+		return 1
+	}
+	raw := wbEaseOutCubic(float32(age) / float32(wbRevealFadeDuration))
+	q := float32(math.Round(float64(raw)*wbRevealAlphaLevels)) / wbRevealAlphaLevels
+	if q < 0 {
+		return 0
+	}
+	if q > 1 {
+		return 1
+	}
+	return q
+}
+
+// ensureWbReveal returns the persistent per-message staggered reveal tracker,
+// pruning stale settled entries on long sessions.
+func (st *streamAnimState) ensureWbReveal(msgID int, enabled bool) *wbStaggerReveal {
+	if st.wbReveals == nil {
+		st.wbReveals = map[int]*wbStaggerReveal{}
+	}
+	if rev, ok := st.wbReveals[msgID]; ok && rev != nil {
+		rev.enabled = enabled
+		return rev
+	}
+	if len(st.wbReveals) > 64 {
+		cutoff := msgID - 32
+		for id := range st.wbReveals {
+			if id < cutoff {
+				delete(st.wbReveals, id)
+			}
+		}
+	}
+	rev := newWbStaggerReveal(enabled)
+	st.wbReveals[msgID] = rev
+	return rev
+}
+
+// hasActiveWbReveal reports whether msgID still has tail characters actively
+// fading in at now (used so TurnDone finishes its remaining ~180ms tail fade
+// cleanly instead of snapping to alpha == 1).
+func (st *streamAnimState) hasActiveWbReveal(msgID int, now time.Time) bool {
+	if st == nil || st.wbReveals == nil {
+		return false
+	}
+	rev, ok := st.wbReveals[msgID]
+	if !ok || rev == nil {
+		return false
+	}
+	rev.Prune(now)
+	if !rev.IsFading(now) {
+		delete(st.wbReveals, msgID)
+		return false
+	}
+	return true
+}
+
+// wbResolveMarkdownTheme resolves custom *markdown.Theme fields over MyGo's
+// markdown.DefaultTheme(c.Theme()) using the exact same fallback rules as
+// markdown.View so streaming blocks and settled static Markdown match 1:1.
+func wbResolveMarkdownTheme(custom *markdown.Theme, winTheme *ui.Theme) markdown.Theme {
+	def := markdown.DefaultTheme(winTheme)
+	if custom == nil {
+		out := *def
+		if out.InlineCodeSize == 0 {
+			out.InlineCodeSize = out.CodeSize
+		}
+		return out
+	}
+	out := *custom
+	fillF := func(v *float32, d float32) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	fillC := func(v *style.Color, d style.Color) {
+		if !v.IsSet() {
+			*v = d
+		}
+	}
+	fillS := func(v *string, d string) {
+		if *v == "" {
+			*v = d
+		}
+	}
+	fillF(&out.FontSize, def.FontSize)
+	fillS(&out.Font, def.Font)
+	fillS(&out.CodeFont, def.CodeFont)
+	fillF(&out.LineHeight, def.LineHeight)
+	fillF(&out.CodeLineHeight, def.CodeLineHeight)
+	fillC(&out.Text, def.Text)
+	fillC(&out.Muted, def.Muted)
+	fillC(&out.Link, def.Link)
+	fillC(&out.Strong, out.Text)
+	if out.StrongWeight == 0 {
+		out.StrongWeight = def.StrongWeight
+	}
+	fillC(&out.Code, out.Text)
+	fillC(&out.CodeBackground, def.CodeBackground)
+	fillF(&out.CodeSize, def.CodeSize)
+	fillF(&out.InlineCodeSize, out.CodeSize)
+	fillF(&out.BlockSpacing, def.BlockSpacing)
+	fillF(&out.ItemSpacing, def.ItemSpacing)
+	for i := range out.Headings {
+		h, d := &out.Headings[i], def.Headings[i]
+		fillF(&h.Size, d.Size)
+		if h.Weight == 0 {
+			h.Weight = d.Weight
+		}
+		if i == 5 {
+			fillC(&h.Color, out.Muted)
+		} else {
+			fillC(&h.Color, out.Text)
+		}
+		fillF(&h.Top, d.Top)
+		fillF(&h.Bottom, d.Bottom)
+	}
+	fillF(&out.ListIndent, def.ListIndent)
+	fillC(&out.QuoteBar, def.QuoteBar)
+	fillC(&out.QuoteText, out.Muted)
+	fillF(&out.QuoteBarWidth, def.QuoteBarWidth)
+	fillC(&out.Rule, def.Rule)
+	fillC(&out.CodeBlockBackground, def.CodeBlockBackground)
+	fillC(&out.CodeBlockBorder, def.CodeBlockBorder)
+	fillF(&out.CodeBlockRadius, def.CodeBlockRadius)
+	fillF(&out.CodeBlockPadding, def.CodeBlockPadding)
+	if out.CodeColors == nil {
+		out.CodeColors = def.CodeColors
+	}
+	fillC(&out.Mark, def.Mark)
+	return out
+}
+
+type wbInlineRunStyle struct {
+	color   style.Color
+	bg      style.Color
+	weight  style.Weight
+	size    float32
+	font    string
+	italic  bool
+	strike  bool
+	code    bool
+	inLink  bool
+}
+
+type wbInlineRun struct {
+	text  string
+	start int
+	end   int
+	exact bool
+	st    wbInlineRunStyle
+}
+
+// wbExtractInlineRuns flattens parser.Document inlines of block i into an
+// immutable slice of styled text runs carrying exact source byte offsets.
+func wbExtractInlineRuns(inlines []parser.Inline, th *markdown.Theme, base wbInlineRunStyle, baseSize float32) ([]wbInlineRun, bool) {
+	runs := make([]wbInlineRun, 0, len(inlines))
+	hasImage := false
+	var walk func(from, to int, cur wbInlineRunStyle)
+	walk = func(from, to int, cur wbInlineRunStyle) {
+		for k := from; k < to; {
+			in := inlines[k]
+			switch in.Kind {
+			case parser.Text:
+				if in.Text != "" {
+					exact := in.End-in.Start == len(in.Text)
+					runs = append(runs, wbInlineRun{
+						text: in.Text, start: in.Start, end: in.End, exact: exact, st: cur,
+					})
+				}
+			case parser.SoftBreak:
+				runs = append(runs, wbInlineRun{text: " ", start: in.Start, end: in.End, exact: false, st: cur})
+			case parser.LineBreak:
+				runs = append(runs, wbInlineRun{text: "\n", start: in.Start, end: in.End, exact: false, st: cur})
+			case parser.Code:
+				cs := cur
+				cs.code = true
+				cs.font = th.CodeFont
+				sz := cur.size
+				if sz == 0 {
+					sz = baseSize
+				}
+				cs.size = sz * th.InlineCodeSize
+				cs.bg = th.CodeBackground
+				if !cs.inLink {
+					cs.color = th.Code
+				}
+				start := in.Start
+				if in.End-in.Start >= len(in.Text)+2 {
+					start = in.Start + 1
+				}
+				runs = append(runs, wbInlineRun{
+					text: in.Text, start: start, end: in.End, exact: start+len(in.Text) <= in.End, st: cs,
+				})
+			case parser.Emphasis:
+				ns := cur
+				ns.italic = true
+				walk(k+1, in.Next, ns)
+			case parser.Strong:
+				ns := cur
+				ns.weight = th.StrongWeight
+				if !ns.inLink && th.Strong.IsSet() {
+					ns.color = th.Strong
+				}
+				walk(k+1, in.Next, ns)
+			case parser.Strikethrough:
+				ns := cur
+				ns.strike = true
+				walk(k+1, in.Next, ns)
+			case parser.Link:
+				ns := cur
+				ns.inLink = true
+				ns.color = th.Link
+				if th.LinkWeight > ns.weight {
+					ns.weight = th.LinkWeight
+				}
+				walk(k+1, in.Next, ns)
+			case parser.Image:
+				hasImage = true
+				walk(k+1, in.Next, cur)
+			case parser.HTML, parser.Math, parser.Mention, parser.Reference, parser.FootnoteRef:
+				if in.Text != "" {
+					runs = append(runs, wbInlineRun{
+						text: in.Text, start: in.Start, end: in.End, exact: in.End-in.Start == len(in.Text), st: cur,
+					})
+				}
+			}
+			k = in.Next
+		}
+	}
+	walk(0, len(inlines), base)
+	return runs, hasImage
+}
+
+func wbMakeRunSpan(text string, st wbInlineRunStyle, fallbackColor style.Color, alpha float32) ui.Span {
+	col := st.color
+	if !col.IsSet() {
+		col = fallbackColor
+	}
+	bg := st.bg
+	if alpha < 1 {
+		col = col.Alpha(alpha)
+		if bg.IsSet() {
+			bg = bg.Alpha(alpha)
+		}
+	}
+	var attrs []style.Attr
+	if st.weight != 0 {
+		attrs = append(attrs, style.FontWeight(st.weight))
+	}
+	if st.italic {
+		attrs = append(attrs, style.Italic(true))
+	}
+	if st.strike {
+		attrs = append(attrs, style.Strikethrough(true))
+	}
+	if st.size != 0 {
+		attrs = append(attrs, style.FontSize(st.size))
+	}
+	if st.font != "" {
+		attrs = append(attrs, style.Font(st.font))
+	}
+	if bg.IsSet() {
+		attrs = append(attrs, style.Background(bg))
+	}
+	if col.IsSet() {
+		attrs = append(attrs, style.TextColor(col))
+	}
+	return ui.Span{Text: text, Style: style.Of(attrs...)}
+}
+
+// wbBuildStaggeredSpans turns a block's inline runs into []ui.Span with smooth
+// per-character staggered opacity at timestamp now. Settled runs coalesce into
+// a single span with alpha=1; fading tail runes split only where quantized alpha
+// changes so layout/kerning stays identical to static Markdown.
+func wbBuildStaggeredSpans(runs []wbInlineRun, reveal *wbStaggerReveal, fallbackColor style.Color, now time.Time) []ui.Span {
+	if len(runs) == 0 {
+		return nil
+	}
+	firstFading := math.MaxInt
+	if reveal != nil {
+		firstFading = reveal.FirstFadingOffset(now)
+	}
+	spans := make([]ui.Span, 0, len(runs)+12)
+	for _, run := range runs {
+		if run.text == "" {
+			continue
+		}
+		if reveal == nil || !reveal.enabled || run.end <= firstFading {
+			spans = append(spans, wbMakeRunSpan(run.text, run.st, fallbackColor, 1))
+			continue
+		}
+		if !run.exact {
+			a := reveal.AlphaAt(run.start, now)
+			spans = append(spans, wbMakeRunSpan(run.text, run.st, fallbackColor, a))
+			continue
+		}
+		// Walk UTF-8 runes, coalescing contiguous runes that share the same quantized alpha.
+		text := run.text
+		src := run.start
+		segStart := 0
+		curAlpha := reveal.AlphaAt(src, now)
+		for pos := 0; pos < len(text); {
+			_, sz := utf8.DecodeRuneInString(text[pos:])
+			if sz <= 0 {
+				break
+			}
+			a := reveal.AlphaAt(src+pos, now)
+			if a != curAlpha {
+				if pos > segStart {
+					spans = append(spans, wbMakeRunSpan(text[segStart:pos], run.st, fallbackColor, curAlpha))
+				}
+				segStart = pos
+				curAlpha = a
+			}
+			pos += sz
+		}
+		if segStart < len(text) {
+			spans = append(spans, wbMakeRunSpan(text[segStart:], run.st, fallbackColor, curAlpha))
+		}
+	}
+	return spans
+}
+
+type wbCodeLineSnap struct {
+	text     string
+	srcStart int
+	toks     []syntax.Token
+}
+
+// wbBuildCodeBlockSpans builds syntax-highlighted []ui.Span for a streaming
+// code block with per-character staggered opacity at timestamp now.
+func wbBuildCodeBlockSpans(lines []wbCodeLineSnap, cc *markdown.CodeColors, reveal *wbStaggerReveal, now time.Time) []ui.Span {
+	if len(lines) == 0 {
+		return []ui.Span{{Text: " "}}
+	}
+	firstFading := math.MaxInt
+	if reveal != nil {
+		firstFading = reveal.FirstFadingOffset(now)
+	}
+	baseColor := style.Palette.Text
+	if cc != nil && cc.Text.IsSet() {
+		baseColor = cc.Text
+	}
+	spans := make([]ui.Span, 0, len(lines)*3+12)
+	emitSeg := func(seg string, srcOff int, col style.Color, bold, italic bool) {
+		if seg == "" {
+			return
+		}
+		st := wbInlineRunStyle{color: col, italic: italic}
+		if bold {
+			st.weight = style.Semibold
+		}
+		if reveal == nil || !reveal.enabled || srcOff+len(seg) <= firstFading {
+			spans = append(spans, wbMakeRunSpan(seg, st, baseColor, 1))
+			return
+		}
+		segStart := 0
+		curAlpha := reveal.AlphaAt(srcOff, now)
+		for pos := 0; pos < len(seg); {
+			_, sz := utf8.DecodeRuneInString(seg[pos:])
+			if sz <= 0 {
+				break
+			}
+			a := reveal.AlphaAt(srcOff+pos, now)
+			if a != curAlpha {
+				if pos > segStart {
+					spans = append(spans, wbMakeRunSpan(seg[segStart:pos], st, baseColor, curAlpha))
+				}
+				segStart = pos
+				curAlpha = a
+			}
+			pos += sz
+		}
+		if segStart < len(seg) {
+			spans = append(spans, wbMakeRunSpan(seg[segStart:], st, baseColor, curAlpha))
+		}
+	}
+	for idx, ln := range lines {
+		if idx > 0 {
+			spans = append(spans, ui.Span{Text: "\n"})
+		}
+		pos := 0
+		for _, tok := range ln.toks {
+			end := min(tok.End, len(ln.text))
+			if end > pos {
+				col := baseColor
+				var bold, italic bool
+				if cc != nil {
+					if tc := cc.Tokens[tok.Kind].Color; tc.IsSet() {
+						col = tc
+					}
+					bold = cc.Tokens[tok.Kind].Bold
+					italic = cc.Tokens[tok.Kind].Italic
+				}
+				emitSeg(ln.text[pos:end], ln.srcStart+pos, col, bold, italic)
+			}
+			if end > pos {
+				pos = end
+			}
+		}
+		if pos < len(ln.text) {
+			emitSeg(ln.text[pos:], ln.srcStart+pos, baseColor, false, false)
+		}
+	}
+	if len(spans) == 0 {
+		return []ui.Span{{Text: " "}}
+	}
+	return spans
+}
+
+// wbRenderAgentBody renders a Workbench assistant message using per-character
+// 180ms cubic ease-out staggered fade-in while streaming (on live windows) and
+// hands off seamlessly to static markdown.View once all characters reach alpha=1.
+// In headless ui.Tester runs (s.panel == nil) it renders immediately with 0
+// timers, 0 OnFrame loops, and 0 revSig rebuilds.
+func (s *Shell) wbRenderAgentBody(m *message) (*msgStreamSigs, ui.Reader[bool]) {
+	return s.wbRenderAgentBodyWithFade(m, s.panel != nil)
+}
+
+func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStreamSigs, ui.Reader[bool]) {
+	c := ui.Current()
+	now := c.Now()
+	staticOpts := s.wbMarkdownOpts()
+	st := streamExt(s)
+
+	if m.done && (!enableFade || !st.hasActiveWbReveal(m.id, now)) {
+		markdown.View(m.text, staticOpts)
+		return nil, nil
+	}
+
+	sigs := st.ensureMsgSigs(m)
+	if sigs.text.Peek() != m.text || sigs.done.Peek() != m.done {
+		sigs = &msgStreamSigs{
+			text: ui.NewSignal(m.text),
+			done: ui.NewSignal(m.done),
+		}
+		st.msgSigs[m.id] = sigs
+	}
+
+	reveal := st.ensureWbReveal(m.id, enableFade)
+	reveal.Ingest(sigs.text.Peek(), now)
+
+	// Headless / no-fade path: pure reactive markdown.Stream (AtOnce, Fade=-1),
+	// zero ui.OnFrame loops and zero idle timers.
+	if !enableFade {
+		streamOpts := *staticOpts
+		streamOpts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+		md := markdown.Stream(sigs.text, sigs.done, &streamOpts)
+		return sigs, md.Revealed()
+	}
+
+	resolvedTh := wbResolveMarkdownTheme(staticOpts.Theme, c.Theme())
+	frameSig := ui.NewSignal(0)
+	settledSig := ui.NewSignal(sigs.done.Peek() && !reveal.IsFading(now))
+	revealedSig := ui.NewSignal(!reveal.IsFading(now))
+
+	var frameLoop *ui.FrameLoop
+	frameLoop = ui.OnFrame(func(f ui.Frame) bool {
+		reveal.Prune(f.Now)
+		fading := reveal.IsFading(f.Now)
+		frameSig.Set(frameSig.Peek() + 1)
+		if !fading {
+			revealedSig.Set(true)
+			if sigs.done.Peek() {
+				delete(st.wbReveals, m.id)
+				settledSig.Set(true)
+			}
+			return false
+		}
+		revealedSig.Set(false)
+		return true
+	})
+	if !reveal.IsFading(now) {
+		frameLoop.Stop()
+	}
+
+	// React to incremental text/done updates with ZERO full-window revSig rebuilds.
+	ui.Watch(func() struct {
+		txt  string
+		done bool
+	} {
+		return struct {
+			txt  string
+			done bool
+		}{sigs.text.Get(), sigs.done.Get()}
+	}, func(cur, _ struct {
+		txt  string
+		done bool
+	}) {
+		tNow := c.Now()
+		reveal.Ingest(cur.txt, tNow)
+		reveal.Prune(tNow)
+		fading := reveal.IsFading(tNow)
+		revealedSig.Set(!fading)
+		if fading {
+			if settledSig.Peek() {
+				settledSig.Set(false)
+			}
+			frameLoop.Start()
+		} else if cur.done {
+			delete(st.wbReveals, m.id)
+			settledSig.Set(true)
+		}
+	})
+
+	streamOpts := *staticOpts
+	streamOpts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+	streamOpts.Block = func(d *parser.Document, i int) bool {
+		b := d.Block(i)
+		tNow := c.Now()
+		reveal.Ingest(d.Source(), tNow)
+		if !reveal.BlockHasFading(b.Start, b.End, tNow) {
+			return false
+		}
+		switch b.Kind {
+		case parser.Paragraph:
+			baseColor := resolvedTh.Text
+			for p := b.Parent; p > 0; p = d.Block(p).Parent {
+				pb := d.Block(p)
+				if pb.Kind == parser.Quote && pb.Alert == parser.NoAlert {
+					baseColor = resolvedTh.QuoteText
+					break
+				}
+			}
+			runs, hasImage := wbExtractInlineRuns(d.Inlines(i), &resolvedTh, wbInlineRunStyle{color: baseColor}, resolvedTh.FontSize)
+			if hasImage || len(runs) == 0 {
+				return false
+			}
+			bStart, bEnd := b.Start, b.End
+			ui.Spans(func() []ui.Span {
+				fnNow := c.Now()
+				if reveal.BlockHasFading(bStart, bEnd, fnNow) {
+					_ = frameSig.Get()
+				}
+				return wbBuildStaggeredSpans(runs, reveal, baseColor, fnNow)
+			})
+			return true
+
+		case parser.Heading:
+			lvl := max(1, min(6, b.Level))
+			h := resolvedTh.Headings[lvl-1]
+			hSize := h.Size * resolvedTh.FontSize
+			base := wbInlineRunStyle{color: h.Color, weight: h.Weight, size: hSize}
+			runs, hasImage := wbExtractInlineRuns(d.Inlines(i), &resolvedTh, base, hSize)
+			if hasImage || len(runs) == 0 {
+				return false
+			}
+			bStart, bEnd := b.Start, b.End
+			hStyle := style.Of(style.FontSize(hSize), style.FontWeight(h.Weight), style.TextColor(h.Color))
+			renderHeading := func() {
+				ui.Spans(func() []ui.Span {
+					fnNow := c.Now()
+					if reveal.BlockHasFading(bStart, bEnd, fnNow) {
+						_ = frameSig.Get()
+					}
+					return wbBuildStaggeredSpans(runs, reveal, h.Color, fnNow)
+				}).Style(hStyle).Role(ui.RoleHeading).Level(lvl)
+			}
+			if !h.Rule {
+				renderHeading()
+				return true
+			}
+			ui.Column().Style(style.Gap(0.3 * resolvedTh.FontSize)).Children(func() {
+				renderHeading()
+				ui.Box().Style(style.Height(1), style.Background(resolvedTh.Rule))
+			})
+			return true
+
+		case parser.CodeBlock:
+			lang := b.Language()
+			nLines := d.LineCount(i)
+			lines := make([]wbCodeLineSnap, 0, nLines)
+			var tok syntax.Tokenizer
+			if lang != "" {
+				if l := syntax.LanguageNamed(lang); l != nil {
+					tok = l.Tokenizer
+				}
+			}
+			var state uint64
+			for l := range nLines {
+				lineStr, srcStart := d.Line(i, l)
+				var toks []syntax.Token
+				if tok != nil {
+					toks, state = tok.Tokenize(lineStr, state, nil)
+				}
+				lines = append(lines, wbCodeLineSnap{text: lineStr, srcStart: srcStart, toks: toks})
+			}
+			bStart, bEnd := b.Start, b.End
+			em := func(v float32) float32 { return v * resolvedTh.FontSize }
+			pad := em(resolvedTh.CodeBlockPadding)
+			wrapCode := streamOpts.WrapCode
+			ui.Column().Style(
+				style.Background(resolvedTh.CodeBlockBackground),
+				style.BorderWidth(1),
+				style.BorderColor(resolvedTh.CodeBlockBorder),
+				style.Radius(resolvedTh.CodeBlockRadius),
+				style.Overflow(style.Clip),
+			).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Padding(em(0.35), em(0.4), 0, pad)).Children(func() {
+					ui.Text(lang).Style(style.FontSize(em(0.8)), style.TextColor(resolvedTh.Muted)).Unselectable()
+					ui.Spacer()
+				})
+				outerStyle := style.Of(
+					style.Font(resolvedTh.CodeFont),
+					style.FontSize(em(resolvedTh.CodeSize)),
+					style.LineHeight(resolvedTh.CodeLineHeight),
+					style.TabSize(4),
+				)
+				if !wrapCode {
+					outerStyle = style.Of(outerStyle, style.Overflow(style.ScrollX))
+				}
+				ui.Column().Style(outerStyle).Children(func() {
+					innerStyle := style.Padding(em(0.25), pad, pad, pad)
+					if !wrapCode {
+						innerStyle = style.Of(innerStyle, style.NoShrink(true), style.Align(style.Start))
+					}
+					ui.Column().Style(innerStyle).Children(func() {
+						ui.Spans(func() []ui.Span {
+							fnNow := c.Now()
+							if reveal.BlockHasFading(bStart, bEnd, fnNow) {
+								_ = frameSig.Get()
+							}
+							return wbBuildCodeBlockSpans(lines, resolvedTh.CodeColors, reveal, fnNow)
+						}).Style(style.NoWrap(!wrapCode))
+					})
+				})
+			})
+			return true
+		}
+		return false
+	}
+
+	ui.Show(func() bool { return !settledSig.Get() }, func() {
+		markdown.Stream(sigs.text, sigs.done, &streamOpts)
+	})
+	ui.Show(func() bool { return settledSig.Get() }, func() {
+		markdown.View(sigs.text, staticOpts)
+	})
+	return sigs, revealedSig
+}
+
+// ==================== WORKBENCH CONTINUOUS rAF SMOOTH AUTO-SCROLL ====================
+//
+// Frame-rate independent exponential-damping interpolation (1 - exp(-lambda * dt))
+// driven by MyGo's native ui.OnFrame (requestAnimationFrame equivalent).
+// Eliminates per-line scroll jumps, instant bottom snaps, and repeated discrete
+// scroll animation restarts; yields immediately on any user upward scroll.
+
+const (
+	wbScrollDecayLambda        = 12.0 // s^-1 (~83ms time constant: smooth, zero overshoot, velocity adapts to output speed)
+	wbScrollSnapEpsilon        = 0.5  // DIPs convergence threshold to snap and stop rAF loop (0 idle frames)
+	wbScrollMaxStepDT          = 0.05 // 50ms dt cap prevents leaps after hidden/stalled frames
+	wbScrollUserUpDelta        = 3.0  // upward offset delta (DIPs) indicating user upward scroll/drag
+	wbScrollUserUpDist         = 28.0 // distance from bottom (DIPs) beyond which upward scroll pauses auto-follow
+	wbScrollReEngageBottomDist = 20.0 // distance from bottom (DIPs) within which scrolling back down re-arms auto-follow
+)
+
+type wbSmoothScroller struct {
+	following    bool
+	targetY      float32
+	currentY     float32
+	lastWrittenY float32
+	hasWritten   bool
+	active       bool
+}
+
+func newWbSmoothScroller() *wbSmoothScroller {
+	return &wbSmoothScroller{following: true}
+}
+
+func (sc *wbSmoothScroller) Reset(following bool, y float32) {
+	if sc == nil {
+		return
+	}
+	sc.following = following
+	sc.targetY = y
+	sc.currentY = y
+	sc.lastWrittenY = y
+	sc.hasWritten = false
+	sc.active = false
+}
+
+func (sc *wbSmoothScroller) Pause() {
+	if sc == nil {
+		return
+	}
+	sc.following = false
+	sc.active = false
+	sc.hasWritten = false
+}
+
+func (sc *wbSmoothScroller) ReEngage(curY, targetY float32) {
+	if sc == nil {
+		return
+	}
+	if targetY < 0 {
+		targetY = 0
+	}
+	sc.following = true
+	sc.currentY = curY
+	sc.targetY = targetY
+	sc.hasWritten = false
+	sc.active = math.Abs(float64(targetY-curY)) > wbScrollSnapEpsilon
+}
+
+// OnUserWheel reacts immediately to touchpad/wheel input over the scroll area.
+// Any upward scroll (dy < -0.5) immediately pauses auto-follow.
+func (sc *wbSmoothScroller) OnUserWheel(dy float32) bool {
+	if sc == nil {
+		return false
+	}
+	if dy < -0.5 {
+		sc.Pause()
+		return true
+	}
+	return false
+}
+
+// ObservePosition tracks observed ScrollState Y/MaxY (covering scrollbar drags,
+// keyboard PageUp/ArrowUp, and programmatic upward jumps) and yields auto-follow
+// immediately whenever the user scrolls upward away from the bottom.
+func (sc *wbSmoothScroller) ObservePosition(y, maxY, prevObservedY float32) (paused bool) {
+	if sc == nil {
+		return false
+	}
+	if maxY <= 0 {
+		sc.following = true
+		sc.active = false
+		sc.currentY = 0
+		sc.targetY = 0
+		sc.hasWritten = false
+		return false
+	}
+	dist := maxY - y
+	movedUpFromObs := y < prevObservedY-wbScrollUserUpDelta
+	if sc.following && movedUpFromObs && dist > wbScrollUserUpDist {
+		sc.Pause()
+		sc.currentY = y
+		return true
+	}
+	if !sc.following && dist <= wbScrollReEngageBottomDist {
+		sc.following = true
+	}
+	sc.currentY = y
+	return false
+}
+
+// SetTarget updates the bottom scroll target as content grows and reports
+// whether the continuous rAF interpolation loop should run.
+func (sc *wbSmoothScroller) SetTarget(targetY float32) bool {
+	if sc == nil {
+		return false
+	}
+	if targetY < 0 {
+		targetY = 0
+	}
+	sc.targetY = targetY
+	if !sc.following {
+		sc.active = false
+		return false
+	}
+	if math.Abs(float64(sc.targetY-sc.currentY)) <= wbScrollSnapEpsilon {
+		sc.active = false
+		return false
+	}
+	sc.active = true
+	return true
+}
+
+// Step advances one rAF frame toward targetY using frame-rate independent
+// exponential damping: next = cur + (target - cur) * (1 - exp(-lambda * dt)).
+// Strictly monotonic with zero overshoot and automatic convergence stop.
+func (sc *wbSmoothScroller) Step(observedY, maxY float32, dt time.Duration) (nextY float32, apply bool, keepGoing bool) {
+	if sc == nil || !sc.following || !sc.active {
+		return observedY, false, false
+	}
+	if maxY > 0 && sc.hasWritten && observedY < sc.lastWrittenY-wbScrollUserUpDelta && (maxY-observedY) > wbScrollUserUpDist {
+		sc.Pause()
+		sc.currentY = observedY
+		return observedY, false, false
+	}
+
+	cur := observedY
+	if sc.hasWritten && math.Abs(float64(observedY-sc.lastWrittenY)) <= 1.0 {
+		cur = sc.currentY
+	}
+	target := sc.targetY
+	if maxY > 0 && maxY > target {
+		target = maxY
+	}
+	gap := target - cur
+	if math.Abs(float64(gap)) <= wbScrollSnapEpsilon {
+		sc.currentY = target
+		sc.lastWrittenY = target
+		sc.hasWritten = true
+		sc.active = false
+		return target, true, false
+	}
+
+	dtSec := dt.Seconds()
+	if dtSec <= 0 {
+		dtSec = 1.0 / 120.0
+	}
+	if dtSec > wbScrollMaxStepDT {
+		dtSec = wbScrollMaxStepDT
+	}
+	alpha := float32(1.0 - math.Exp(-wbScrollDecayLambda*dtSec))
+	next := cur + gap*alpha
+	if gap > 0 && next > target {
+		next = target
+	} else if gap < 0 && next < target {
+		next = target
+	}
+
+	sc.currentY = next
+	sc.lastWrittenY = next
+	sc.hasWritten = true
+	if math.Abs(float64(target-next)) <= wbScrollSnapEpsilon {
+		sc.currentY = target
+		sc.lastWrittenY = target
+		sc.active = false
+		return target, true, false
+	}
+	return next, true, true
 }

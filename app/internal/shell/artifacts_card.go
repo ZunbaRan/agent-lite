@@ -47,7 +47,7 @@ func (f *fragment) artifactsCardView() {
 	moss := theme.Seed(theme.SeedMoss)
 
 	ui.Column().Key("art-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			tab := f.filter // 0=全部, 1=应用, 2=卡片, 3=文档, 4=表格
@@ -113,7 +113,7 @@ func (f *fragment) artifactsCardView() {
 		})
 
 		ui.ScrollView().Key("art-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				tab := f.filter

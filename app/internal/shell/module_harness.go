@@ -92,6 +92,7 @@ type AgentLiteModule struct {
 	Version       string                  `json:"version"`
 	Description   string                  `json:"description,omitempty"`
 	Author        string                  `json:"author,omitempty"`
+	Seed          string                  `json:"seed,omitempty"`
 	BackendURL    string                  `json:"backend_url,omitempty"` // optional local HTTP backend (e.g. http://127.0.0.1:9100)
 	SourcePath    string                  `json:"source_path,omitempty"` // directory on disk for dynamically installed modules
 	Enabled       bool                    `json:"enabled"`

@@ -97,6 +97,16 @@ func (s *Shell) currentSurfaceHost() SurfaceHost {
 }
 
 func (s *Shell) renderWithSurfaceHost(host SurfaceHost, fn func()) {
+	seed := ""
+	if host == HostBoard {
+		seed = s.currentConsoleViewSeed()
+	} else if len(lookStack) > 0 {
+		seed = curLook().Identity.Name
+	}
+	s.renderWithSurfaceHostSeed(host, seed, fn)
+}
+
+func (s *Shell) renderWithSurfaceHostSeed(host SurfaceHost, seed string, fn func()) {
 	st := surfaceExt(s)
 	prev := st.renderHost
 	if host == "" {
@@ -104,7 +114,8 @@ func (s *Shell) renderWithSurfaceHost(host SurfaceHost, fn func()) {
 	}
 	st.renderHost = host
 	defer func() { st.renderHost = prev }()
-	fn()
+	ctx := s.resolveLookCtx(host, seed)
+	withLookCtx(ctx, 0, fn)
 }
 
 // ==================== PURE SURFACE ID NORMALIZATION ====================
@@ -365,67 +376,67 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		{
 			ID: "chat", Kind: SurfaceKindModule,
 			Title: s.tr("对话", "Chat"), Subtitle: s.tr("主对话与工作台会话", "Main chat & workbench sessions"),
-			BoardView: cViewChat, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedIris,
+			BoardView: cViewChat, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewChat),
 		},
 		{
 			ID: "attention", Kind: SurfaceKindModule,
 			Title: s.tr("需要我", "My Attention"), Subtitle: s.tr("待确认动作、收件箱与未读任务", "Pending approvals, inbox & unread items"),
-			BoardView: cViewAttention, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedOchre,
+			BoardView: cViewAttention, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewAttention),
 		},
 		{
 			ID: "inbox", Kind: SurfaceKindModule,
 			Title: s.tr("待办", "Todos"), Subtitle: s.tr("审批请求、协作提醒与个人待办", "Approvals, collaboration & todos"),
-			BoardView: cViewInbox, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedIris,
+			BoardView: cViewInbox, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewInbox),
 		},
 		{
 			ID: "files", Kind: SurfaceKindModule,
 			Title: s.tr("文件", "Files"), Subtitle: s.tr("团队共享资料与个人私有云盘", "Team shared docs & personal files"),
-			BoardView: cViewFiles, DefaultW: 640, DefaultH: 600, Tone: "agent", Seed: theme.SeedTeal,
+			BoardView: cViewFiles, DefaultW: 640, DefaultH: 600, Tone: "agent", Seed: consoleViewSeed(cViewFiles),
 		},
 		{
 			ID: "projects", Kind: SurfaceKindModule,
 			Title: s.tr("项目", "Projects"), Subtitle: s.tr("统一项目工作区与专属模块", "Unified project workspaces"),
-			BoardView: cViewProjects, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedSlate,
+			BoardView: cViewProjects, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewProjects),
 		},
 		{
 			ID: "tasks", Kind: SurfaceKindModule,
 			Title: s.tr("后台任务", "Background Tasks"), Subtitle: s.tr("后台运行中的任务与执行队列", "Background tasks & queue"),
-			BoardView: cViewTasks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedTerracotta,
+			BoardView: cViewTasks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewTasks),
 		},
 		{
 			ID: "calendar", Kind: SurfaceKindModule,
 			Title: s.tr("日程", "Calendar"), Subtitle: s.tr("项目里程碑、专注时段与会议", "Milestones, focus blocks & meetings"),
-			BoardView: cViewCalendar, DefaultW: 640, DefaultH: 600, Tone: "agent", Seed: theme.SeedOchre,
+			BoardView: cViewCalendar, DefaultW: 640, DefaultH: 600, Tone: "agent", Seed: consoleViewSeed(cViewCalendar),
 		},
 		{
 			ID: "ideas", Kind: SurfaceKindModule,
 			Title: s.tr("点子", "Ideas"), Subtitle: s.tr("主动扫描生成的行动建议", "Proactive workspace suggestions"),
-			BoardView: cViewIdeas, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedOchre,
+			BoardView: cViewIdeas, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewIdeas),
 		},
 		{
 			ID: "automations", Kind: SurfaceKindModule,
 			Title: s.tr("任务", "Tasks"), Subtitle: s.tr("一次性任务与周期任务", "One-shot & recurring tasks"),
-			BoardView: cViewAutomations, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedTeal,
+			BoardView: cViewAutomations, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewAutomations),
 		},
 		{
 			ID: "extensions", Kind: SurfaceKindModule,
 			Title: s.tr("扩展", "Extensions"), Subtitle: s.tr("Plugins、Skills、Connectors、Hooks、Agent、App 与模块", "Plugins, Skills, Connectors, Hooks, Agent, App & Modules"),
-			BoardView: cViewExtensions, DefaultW: 620, DefaultH: 600, Tone: "agent", Seed: theme.SeedIris,
+			BoardView: cViewExtensions, DefaultW: 620, DefaultH: 600, Tone: "agent", Seed: consoleViewSeed(cViewExtensions),
 		},
 		{
 			ID: "hooks", Kind: SurfaceKindModule,
 			Title: s.tr("Hooks", "Hooks"), Subtitle: s.tr("会话与工具调用前后的本地钩子", "Local shell hooks"),
-			BoardView: cViewHooks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedSlate,
+			BoardView: cViewHooks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewHooks),
 		},
 		{
 			ID: "skills", Kind: SurfaceKindModule,
 			Title: s.tr("技能", "Skills"), Subtitle: s.tr("内置与团队共享的工作流技能", "Built-in & team workflow skills"),
-			BoardView: cViewSkills, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedIris,
+			BoardView: cViewSkills, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewSkills),
 		},
 		{
 			ID: "resources", Kind: SurfaceKindModule,
 			Title: s.tr("成果库", "Artifacts"), Subtitle: s.tr("正式文档、表格、卡片与内置应用", "Docs, tables, cards & built-in apps"),
-			BoardView: cViewResources, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: theme.SeedMoss,
+			BoardView: cViewResources, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewResources),
 		},
 	}
 }
@@ -514,7 +525,7 @@ func (s *Shell) SurfaceCatalog() []SurfaceSpec {
 			DefaultW:    w,
 			DefaultH:    h,
 			Tone:        "agent",
-			Seed:        theme.SeedTeal,
+			Seed:        s.moduleSeed(mp.Module),
 		})
 	}
 
@@ -894,10 +905,13 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 	case SurfaceKindSettingItem:
 		if host == HostFloatingCard {
 			ui.ScrollView().Key("surf-scroll-" + spec.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				ui.Dynamic(func() {
+				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
-					s.renderWithSurfaceHost(host, func() {
+					if f != nil {
+						_ = f.liveSizeSig().Get()
+					}
+					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
 						ui.Column().Key("surf-set-item-" + spec.TargetParam).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 							if !s.renderSettingItem(spec.TargetParam, host) {
 								fine(s.tr("该设置项暂不可用。", "This setting is unavailable."))
@@ -908,17 +922,20 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			})
 			return
 		}
-		s.renderWithSurfaceHost(host, func() {
+		s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
 			s.renderSettingItem(spec.TargetParam, host)
 		})
 
 	case SurfaceKindSettingsCat:
 		if host == HostFloatingCard {
 			ui.ScrollView().Key("surf-scroll-" + spec.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				ui.Dynamic(func() {
+				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
-					s.renderWithSurfaceHost(host, func() {
+					if f != nil {
+						_ = f.liveSizeSig().Get()
+					}
+					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
 						ui.Column().Key("surf-set-cat-" + spec.TargetParam).Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 							s.renderSettingsCategoryTab(spec.TargetParam)
 						})
@@ -927,20 +944,23 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			})
 			return
 		}
-		s.renderWithSurfaceHost(host, func() {
+		s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
 			s.renderSettingsCategoryTab(spec.TargetParam)
 		})
 
 	case SurfaceKindProject:
 		renderProj := func() {
-			s.renderWithSurfaceHost(host, func() {
+			s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
 				s.consoleProjectDetailFor(spec.TargetParam)
 			})
 		}
 		if host == HostFloatingCard {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
+				if f != nil {
+					_ = f.liveSizeSig().Get()
+				}
 				renderProj()
 			})
 			return
@@ -964,7 +984,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			wbFocusSig = s.console.wbFocusSig
 		}
 		renderMod := func() {
-			s.renderWithSurfaceHost(host, func() {
+			s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
 				switch spec.BoardView {
 				case cViewOverview:
 					s.consoleOverviewView()
@@ -1024,9 +1044,12 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			})
 		}
 		if host == HostFloatingCard {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
+				if f != nil {
+					_ = f.liveSizeSig().Get()
+				}
 				renderMod()
 			})
 			return

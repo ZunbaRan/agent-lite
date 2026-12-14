@@ -21,7 +21,7 @@ func (f *fragment) ideasCardView() {
 	seed := theme.Seed(theme.SeedOchre)
 
 	ui.Column().Key("ideas-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			lastAt, lastRes := s.data.Ideas.LastScanInfo()
@@ -59,7 +59,7 @@ func (f *fragment) ideasCardView() {
 		})
 
 		ui.ScrollView().Key("ideas-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				active := s.data.Ideas.List(apps.IdeaActive)
@@ -167,7 +167,7 @@ func (f *fragment) rulesCardView() {
 	iris := theme.Seed(theme.SeedIris)
 
 	ui.Column().Key("rules-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			tab := f.filter
@@ -227,7 +227,7 @@ func (f *fragment) rulesCardView() {
 		})
 
 		ui.ScrollView().Key("rules-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				if f.filter == 1 {

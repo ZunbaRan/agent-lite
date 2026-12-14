@@ -280,67 +280,40 @@ func (s *Shell) consoleAutomationsView() {
 		func() {
 			// Primary 2-tab bar (一次性任务 / 周期任务) + Secondary status filter
 			ui.Row().Key("auto-filter-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-				ui.Row().Key("auto-kind-tabs").Style(
-					style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999),
-					style.Background(theme.SurfaceContainer), style.Align(style.Center),
-				).Children(func() {
-					kt := func(id, lbl string, n int) {
-						act := st.kindTab == id
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if act {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						txt := fmt.Sprintf("%s (%d)", lbl, n)
-						ui.Box().Key("auto-kt-"+id).Style(
-							style.Padding(5, 13), style.Radius(999), style.Background(bg),
-							style.Hover(style.Background(func() style.Color {
-								if act {
-									return bg
-								}
-								return theme.SurfaceHigh
-							}())),
-							style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(txt).Children(func() {
-							ui.Text(txt).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
-						}).OnClick(func() {
-							st.kindTab = id
-							s.invalidate()
-						})
+				kindIdx := 1
+				if st.kindTab == "once" {
+					kindIdx = 0
+				}
+				s.consoleSegmented("auto-kind-tabs", []string{
+					fmt.Sprintf("%s (%d)", s.tr("一次性任务", "One-Shot"), len(onceList)),
+					fmt.Sprintf("%s (%d)", s.tr("周期任务", "Recurring"), len(recList)),
+				}, kindIdx, func(i int) {
+					if i == 0 {
+						st.kindTab = "once"
+					} else {
+						st.kindTab = "recurring"
 					}
-					kt("once", s.tr("一次性任务", "One-Shot"), len(onceList))
-					kt("recurring", s.tr("周期任务", "Recurring"), len(recList))
+					s.invalidate()
 				})
 
 				ui.Spacer()
 
-				// Secondary status filter pills
-				ui.Row().Key("auto-status-pills").Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-					sf := func(id, lbl string) {
-						act := st.statusFilter == id
-						bg, fg, fw := theme.SurfaceLow, theme.Ink2, style.Weight(500)
-						if act {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Box().Key("auto-sf-"+id).Style(
-							style.Padding(4, 10), style.Radius(999), style.Background(bg),
-							style.Hover(style.Background(func() style.Color {
-								if act {
-									return bg
-								}
-								return theme.SurfaceHigh
-							}())),
-							style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(lbl).Children(func() {
-							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
-						}).OnClick(func() {
-							st.statusFilter = id
-							s.invalidate()
-						})
+				statusIDs := []string{"all", "active", "paused", "done"}
+				statusIdx := 0
+				for i, id := range statusIDs {
+					if st.statusFilter == id {
+						statusIdx = i
+						break
 					}
-					sf("all", s.tr("全部状态", "All Status"))
-					sf("active", s.tr("运行中", "Active"))
-					sf("paused", s.tr("已暂停", "Paused"))
-					sf("done", s.tr("已完成", "Done"))
+				}
+				s.consoleFilterChips("auto-status-pills", []string{
+					s.tr("全部状态", "All Status"),
+					s.tr("运行中", "Active"),
+					s.tr("已暂停", "Paused"),
+					s.tr("已完成", "Done"),
+				}, statusIdx, func(i int) {
+					st.statusFilter = statusIDs[i]
+					s.invalidate()
 				})
 			})
 
@@ -451,106 +424,76 @@ func (s *Shell) consoleAutomationsView() {
 				s.invalidate()
 			}
 
+			s.consoleMetrics("auto-metrics", []metricItem{
+				{
+					Label:  s.tr("运行中任务", "Active Tasks"),
+					Value:  fmt.Sprint(activeCount),
+					Meta:   fmt.Sprintf(s.tr("已暂停 %d 项", "%d paused"), pausedCount),
+					Active: st.statusFilter == "active",
+					OnClick: func() {
+						if st.statusFilter == "active" {
+							st.statusFilter = "all"
+						} else {
+							st.statusFilter = "active"
+						}
+						s.invalidate()
+					},
+				},
+				{
+					Label:  s.tr("周期调度", "Recurring Jobs"),
+					Value:  fmt.Sprint(len(recList)),
+					Meta:   s.tr("Cron / 间隔轮询", "Cron & intervals"),
+					Active: st.kindTab == "recurring",
+					OnClick: func() {
+						st.kindTab = "recurring"
+						s.invalidate()
+					},
+				},
+				{
+					Label:  s.tr("单次定时", "One-Shot Jobs"),
+					Value:  fmt.Sprint(len(onceList)),
+					Meta:   s.tr("到点自动触发", "Scheduled once"),
+					Active: st.kindTab == "once",
+					OnClick: func() {
+						st.kindTab = "once"
+						s.invalidate()
+					},
+				},
+				{
+					Label:  s.tr("累计执行", "Total Runs"),
+					Value:  fmt.Sprint(totalRuns),
+					Meta:   fmt.Sprintf(s.tr("已完成 %d 项", "%d completed"), doneCount),
+					Active: st.statusFilter == "done",
+					OnClick: func() {
+						if st.statusFilter == "done" {
+							st.statusFilter = "all"
+						} else {
+							st.statusFilter = "done"
+						}
+						s.invalidate()
+					},
+				},
+			})
+
 			s.renderBentoGrid("auto-bento", BentoSpec{
-				Gap: 12,
+				Gap: 14,
 				Areas: map[BentoTier][]string{
 					BentoUltra: {
-						"kpi-active kpi-rec kpi-once kpi-runs",
 						"tasks tasks tasks quick",
 					},
 					BentoWide: {
-						"kpi-active kpi-rec kpi-once",
 						"tasks tasks quick",
-						"tasks tasks kpi-runs",
 					},
 					BentoMedium: {
-						"kpi-active kpi-rec",
-						"kpi-once kpi-runs",
-						"quick quick",
 						"tasks tasks",
+						"quick quick",
 					},
 					BentoCompact: {
-						"kpi-active",
-						"kpi-rec",
-						"kpi-once",
-						"kpi-runs",
-						"quick",
 						"tasks",
+						"quick",
 					},
 				},
 				Tiles: []BentoTile{
-					{
-						ID: "kpi-active",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"auto-kpi-active",
-								s.tr("运行中任务", "Active Tasks"),
-								fmt.Sprint(activeCount),
-								fmt.Sprintf(s.tr("已暂停 %d 项", "%d paused"), pausedCount),
-								st.statusFilter == "active",
-								func() {
-									if st.statusFilter == "active" {
-										st.statusFilter = "all"
-									} else {
-										st.statusFilter = "active"
-									}
-									s.invalidate()
-								},
-							)
-						},
-					},
-					{
-						ID: "kpi-rec",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"auto-kpi-rec",
-								s.tr("周期调度", "Recurring Jobs"),
-								fmt.Sprint(len(recList)),
-								s.tr("Cron / 间隔轮询", "Cron & intervals"),
-								st.kindTab == "recurring",
-								func() {
-									st.kindTab = "recurring"
-									s.invalidate()
-								},
-							)
-						},
-					},
-					{
-						ID: "kpi-once",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"auto-kpi-once",
-								s.tr("单次定时", "One-Shot Jobs"),
-								fmt.Sprint(len(onceList)),
-								s.tr("到点自动触发", "Scheduled once"),
-								st.kindTab == "once",
-								func() {
-									st.kindTab = "once"
-									s.invalidate()
-								},
-							)
-						},
-					},
-					{
-						ID: "kpi-runs",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"auto-kpi-runs",
-								s.tr("累计执行", "Total Runs"),
-								fmt.Sprint(totalRuns),
-								fmt.Sprintf(s.tr("已完成 %d 项", "%d completed"), doneCount),
-								st.statusFilter == "done",
-								func() {
-									if st.statusFilter == "done" {
-										st.statusFilter = "all"
-									} else {
-										st.statusFilter = "done"
-									}
-									s.invalidate()
-								},
-							)
-						},
-					},
 					{
 						ID: "quick",
 						Render: func(p BentoPlacement) {

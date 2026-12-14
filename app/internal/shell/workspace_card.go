@@ -25,7 +25,7 @@ func (f *fragment) workspaceCardView() {
 		f.fields = map[string]string{}
 	}
 	ui.Column().Key("ws-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(12)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			tab := f.filter // 0 = 工作区 (Main + Events + Side Chats), 1 = 记忆库 (L0/L1/L2 Markdown)
@@ -43,7 +43,7 @@ func (f *fragment) workspaceCardView() {
 			)
 		})
 		ui.ScrollView().Key("ws-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				tab := f.filter

@@ -609,29 +609,51 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 			applyCardEntrance(box, motion, run)
 
 			box.Children(func() {
+				cardHost := theme.HostLite
+				if strings.HasPrefix(f.id, "surface:") {
+					cardHost = theme.HostCard
+				}
+				cardLookCtx := func() theme.LookCtx {
+					sz := f.liveSizeSig().Get()
+					return theme.LookCtx{
+						Host:  cardHost,
+						Width: float32(sz[0]),
+						Seed:  f.seed().Name,
+						Skin:  theme.Skin(),
+					}
+				}
 				// Dynamic header + hero wash (kept separate from body so persistent
 				// ScrollViews inside Settings/Workspace preserve scroll offset).
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
-					tone := f.tone()
-					w := s.working(f)
-					if f.hasHeroWash() {
-						kit.OrganicWashOverlay("hwash", f.seed())
-					}
-					f.headerView(tone, w)
+					withLookCtx(cardLookCtx(), 0, func() {
+						tone := f.tone()
+						w := s.working(f)
+						if f.hasHeroWash() {
+							kit.OrganicWashOverlay("hwash", f.seed())
+						}
+						f.headerView(tone, w)
+					})
 				})
 				body := ui.Column().Key("fb").Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Overflow(style.ClipX), style.Padding(12, 14, 14, 14), style.Gap(10))
 				body.Children(func() {
 					switch {
-					case f.id == "builtin:settings" || f.id == "builtin:workspace" || strings.HasPrefix(f.id, "surface:"):
-						f.body()
+					case strings.HasPrefix(f.id, "surface:"):
+						withLookCtx(cardLookCtx(), 0, func() {
+							f.body()
+						})
+					case f.id == "builtin:settings" || f.id == "builtin:workspace":
+						withLookCtx(cardLookCtx(), 0, func() {
+							f.body()
+						})
 					default:
 						ui.Dynamic(func() {
 							_ = s.revSig().Get()
 							_ = s.themeSig().Get()
-							_ = f.liveSizeSig().Get()
-							f.body()
+							withLookCtx(cardLookCtx(), 0, func() {
+								f.body()
+							})
 						})
 					}
 				})

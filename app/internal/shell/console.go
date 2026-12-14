@@ -618,7 +618,8 @@ func (s *Shell) ConsoleView() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 
-			ui.Box().Key("console-root-wrap").Style(
+			withLookCtx(s.resolveLookCtx(HostBoard, s.currentConsoleViewSeed()), 0, func() {
+				ui.Box().Key("console-root-wrap").Style(
 				style.Width(style.Fill), style.Height(style.Fill),
 				style.Position(style.Relative), style.Background(theme.Surface),
 			).Children(func() {
@@ -725,6 +726,7 @@ func (s *Shell) ConsoleView() {
 					s.consoleReviewModal()
 				}
 				s.consoleToastOverlay()
+			})
 			})
 		})
 	})
@@ -2477,7 +2479,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						// the 32x32 primary action circle morphs smoothly in-place (150ms ease-out)
 						// between Send and Stop to match Alma's tactile send choreography.
 						ui.Row().Key("c-comp-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							ui.Dynamic(func() {
+							lookDynamic(func() {
 								_ = s.revSig().Get()
 								draft := inSig.Get()
 								if !s.chat.running {
@@ -2554,7 +2556,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 								}
 								return s.tr("发送", "Send")
 							}).Children(func() {
-								ui.Dynamic(func() {
+								lookDynamic(func() {
 									_ = s.revSig().Get()
 									_ = s.streamBusySig().Get()
 									_ = s.themeSig().Get()

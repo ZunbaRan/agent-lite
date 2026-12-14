@@ -24,23 +24,27 @@ const (
 	btnGhost                  // .btn.ghost: a line ring
 )
 
-// btnEl is an MD3 pill button; sm makes it compact.
+// btnEl is an adaptive pill button; sm makes it compact.
 func btnEl(label string, kind btnKind, sm bool) ui.Element {
 	sizeAttr := style.Of(style.Padding(6, 15), style.MinHeight(32))
 	if sm {
 		sizeAttr = style.Of(style.Padding(3, 12), style.MinHeight(28), style.FontSize(12))
 	}
-	slate := theme.Seed(theme.SeedSlate)
-	bg, hoverBg, fg := theme.SurfaceContainer, theme.SurfaceHigh, theme.Ink
+	lk := curLook()
+	bg, hoverBg, fg := lk.TonalBg, lk.TonalBg.Mix(theme.Ink, 0.06), lk.TonalFg
 	var extra style.Attr
 	switch kind {
 	case btnPrimary:
-		bg, hoverBg, fg = slate.Primary, slate.Primary.Alpha(0.90), slate.OnPrimary
+		bg, hoverBg, fg = lk.Accent.Primary, lk.Accent.Primary.Alpha(0.90), lk.Accent.OnPrimary
 	case btnDanger:
 		bg, hoverBg, fg = theme.TomatoD, theme.TomatoD.Alpha(0.88), theme.PureWhite
 	case btnGhost:
-		bg, hoverBg, fg = style.Transparent, theme.SurfaceHigh, theme.Ink2
-		extra = style.Of(style.BorderWidth(1), style.BorderColor(theme.Outline))
+		bd := theme.Outline
+		if lk.E >= 0.5 {
+			bd = lk.Identity.Primary.Alpha(0.30)
+		}
+		bg, hoverBg, fg = style.Transparent, lk.RowHover, theme.Ink2
+		extra = style.Of(style.BorderWidth(1), style.BorderColor(bd))
 	}
 	return ui.Button(label).Style(
 		style.Radius(999), style.FontWeight(500),
@@ -66,13 +70,18 @@ func dangerButton(label string) ui.Element { return btnEl(label, btnDanger, fals
 // ghostButton is a pill with only a line around it.
 func ghostButton(label string) ui.Element { return btnEl(label, btnGhost, false) }
 
-// mini is a compact MD3 outlined pill button.
+// mini is a compact adaptive outlined pill button.
 func mini(key any, label string) ui.Element {
+	lk := curLook()
+	bd := theme.Outline
+	if lk.E >= 0.5 {
+		bd = lk.Identity.Primary.Alpha(0.28)
+	}
 	return ui.Box().Key(key).Group().Style(
 		style.Padding(2, 11), style.MinHeight(26), style.Radius(999),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
-		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-		style.Hover(style.Background(theme.SurfaceHigh), style.BorderColor(theme.Outline)),
+		style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(bd),
+		style.Hover(style.Background(lk.RowHover), style.BorderColor(bd)),
 		style.Pressed(style.Scale(0.95)),
 		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
 	).Label(label).Role(ui.RoleButton).Focusable().Children(func() {
@@ -164,13 +173,15 @@ func field(in ui.Element) ui.Element {
 	return in.Style(fieldStyle())
 }
 
-// tabsSeed renders a Quiet M3E Connected Button Group: inactive tabs sit on
-// SurfaceContainer and the active tab morphs into a tonal full pill.
+// tabsSeed renders an adaptive Connected Button Group.
 func tabsSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labels ...string) {
+	lk := curLook()
 	slate := theme.Seed(theme.SeedSlate)
 	activeBg, activeFg := seed.Container, seed.OnContainer
+	useCalmThumb := false
 	if seed.Primary == slate.Primary {
-		activeBg, activeFg = theme.SecContainer, theme.OnSecContainer
+		activeBg, activeFg = lk.SelBg, lk.SelFg
+		useCalmThumb = lk.E < 0.5
 	}
 	ui.Row().Key(key).Style(style.Gap(4)).Role(ui.RoleTabList).Children(func() {
 		for i, l := range labels {
@@ -185,12 +196,15 @@ func tabsSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labe
 			)
 			if active {
 				st = style.Of(st, style.Grow(1.15), style.Radius(999), style.Background(activeBg))
+				if useCalmThumb {
+					st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+				}
 				fg, fw = activeFg, 600
 			} else {
-				st = style.Of(st, style.Grow(1), style.Radius(10), style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)))
+				st = style.Of(st, style.Grow(1), style.Radius(lk.RInner), style.Background(lk.Track), style.Hover(style.Background(lk.RowHover)))
 			}
 			t := ui.Box().Key(i).Style(st).Label(l).Focusable().Role(ui.RoleTab).Children(func() {
-				ui.Text(l).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
+				ui.Text(l).Style(style.FontSize(lk.Type.Meta), style.FontWeight(fw), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
 			})
 			if !active && onChange != nil {
 				t.OnClick(func() { onChange(i) })
@@ -199,29 +213,35 @@ func tabsSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labe
 	})
 }
 
-// tabs renders a Connected Button Group using the default Slate Seed.
+// tabs renders a Connected Button Group using curLook().Accent.
 func tabs(key any, sel int, onChange func(int), labels ...string) {
-	tabsSeed(key, theme.Seed(theme.SeedSlate), sel, onChange, labels...)
+	tabsSeed(key, curLook().Accent, sel, onChange, labels...)
 }
 
-// segSeed renders a compact Quiet M3E segmented selector for settings rows.
+// segSeed renders a compact adaptive segmented selector for settings rows.
 func segSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labels ...string) {
+	lk := curLook()
 	slate := theme.Seed(theme.SeedSlate)
 	activeBg, activeFg := seed.Container, seed.OnContainer
+	useCalmThumb := false
 	if seed.Primary == slate.Primary {
-		activeBg, activeFg = theme.SecContainer, theme.OnSecContainer
+		activeBg, activeFg = lk.SelBg, lk.SelFg
+		useCalmThumb = lk.E < 0.5
 	}
-	ui.Row().Key(key).Style(style.Gap(3), style.AlignSelf(style.Start)).Children(func() {
+	ui.Row().Key(key).Style(style.Gap(2), style.Padding(2), style.Radius(999), style.Background(lk.Track), style.AlignSelf(style.Start)).Children(func() {
 		for i, l := range labels {
 			i, l := i, l
 			active := i == sel
 			fg, w := theme.Ink2, style.Weight(500)
-			st := style.Of(style.Padding(2, 10), style.MinHeight(26), style.Cursor(style.CursorPointer), style.NoShrink(true))
+			st := style.Of(style.Padding(2, 10), style.MinHeight(24), style.Cursor(style.CursorPointer), style.NoShrink(true), style.Radius(999))
 			if active {
-				st = style.Of(st, style.Radius(999), style.Background(activeBg))
+				st = style.Of(st, style.Background(activeBg))
+				if useCalmThumb {
+					st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+				}
 				fg, w = activeFg, 600
 			} else {
-				st = style.Of(st, style.Radius(9), style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)))
+				st = style.Of(st, style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)))
 			}
 			b := ui.Box().Key(i).Style(st).Label(l).Role(ui.RoleButton).Focusable().Children(func() {
 				ui.Text(l).Style(style.FontSize(11.5), style.FontWeight(w), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
@@ -233,18 +253,19 @@ func segSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), label
 	})
 }
 
-// seg is the compact settings connected selector (Slate Seed).
+// seg is the compact settings connected selector using curLook().Accent.
 func seg(key any, sel int, onChange func(int), labels ...string) {
-	segSeed(key, theme.Seed(theme.SeedSlate), sel, onChange, labels...)
+	segSeed(key, curLook().Accent, sel, onChange, labels...)
 }
 
-// sw is an MD3 switch (38×22): SurfaceHighest + Outline + Ink3 knob when off,
-// Primary + PureWhite knob when on, zero knob shadow.
+// sw is an adaptive MD3 switch (38×22): SurfaceHighest + Outline + Ink3 knob when off,
+// curLook().Accent.Primary + OnPrimary knob when on, zero knob shadow.
 func sw(key any, label string, on bool, onToggle func(bool)) {
+	lk := curLook()
 	bg, knob, bdW, bdC := theme.SurfaceHighest, theme.Ink3, float32(1), theme.Outline
 	knobSz, x, top := float32(14), float32(3), float32(3)
 	if on {
-		bg, knob, bdW, bdC = theme.Blue, theme.PureWhite, 0, style.Transparent
+		bg, knob, bdW, bdC = lk.Accent.Primary, lk.Accent.OnPrimary, 0, style.Transparent
 		knobSz, x, top = 16, 19, 3
 	}
 	b := ui.Box().Key(key).Style(
@@ -283,9 +304,15 @@ func fine(s string) ui.Element {
 // mono is the monospace face of trace ids and tool names.
 const mono = "ui-monospace, SF Mono, Menlo"
 
-// cardBox is an MD3 Outlined card: SurfaceLowest with 1px Outline, zero shadow.
+// cardBox follows the One-Container Rule: depth 0 renders as a full adaptive
+// Tile; nested depth >= 1 renders as a borderless transparent section.
 func cardBox() ui.Element {
-	return ui.Column().Style(style.Padding(14), style.Gap(10), style.Radius(16), style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline))
+	lk := curLook()
+	bg, borderW, borderC, radius, padV, padH, flat := tileChrome(lk, curContainerDepth())
+	if flat {
+		return ui.Column().Style(style.Padding(padV, 0), style.Gap(10), style.Background(style.Transparent), style.BorderWidth(0))
+	}
+	return ui.Column().Style(style.Padding(padV, padH), style.Gap(10), style.Radius(radius), style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderC))
 }
 
 // cardTitle is a card's display heading.

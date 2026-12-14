@@ -872,39 +872,38 @@ func renderBentoRegion(
 
 // ==================== SHARED QUIET M3E BENTO TILE HELPER ====================
 
-// bentoMetricTile renders a calm Quiet M3E Bento KPI / summary tile that
-// stretches cleanly inside any BentoPlacement cell (optional click handler).
+// bentoMetricTile renders an adaptive KPI / summary tile that stretches cleanly
+// inside any BentoPlacement cell (active state uses Accent.Primary value color
+// plus a 3px underline bar rather than a loud box border).
 func (s *Shell) bentoMetricTile(key, label, value, meta string, active bool, onClick func()) {
-	accent := s.consoleAccent()
-	bg := theme.SurfaceLow
-	borderCol := theme.Line
+	lk := curLook()
 	valCol := theme.Ink
 	if active {
-		bg = accent.Container
-		borderCol = accent.Primary
-		valCol = accent.OnContainer
+		valCol = lk.Accent.Primary
 	}
 	st := style.Of(
 		style.Width(style.Fill), style.Grow(1), style.MinWidth(0),
-		style.Padding(12, 14), style.Radius(14), style.Gap(3),
-		style.Background(bg), style.BorderWidth(1), style.BorderColor(borderCol),
+		style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(3),
+		style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
 	)
 	if onClick != nil {
-		hoverBg := theme.SurfaceHigh
-		if active {
-			hoverBg = accent.Container
-		}
-		st = style.Of(st, style.Hover(style.Background(hoverBg)), style.Cursor(style.CursorPointer))
+		st = style.Of(st, style.Hover(style.Background(lk.RowHover.Over(lk.Tile))), style.Cursor(style.CursorPointer))
 	}
 	col := ui.Column().Key(key).Style(st)
 	if onClick != nil {
 		col = col.Role(ui.RoleButton).Label(label)
 	}
 	col.Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true))
-		ui.Text(value).Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.LetterSpacing(-0.4), style.TextColor(valCol), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true))
+		ui.Text(value).Style(style.Font(theme.Display), style.FontSize(lk.Type.Title+4), style.FontWeight(600), style.LetterSpacing(-0.4), style.TextColor(valCol), style.SingleLine(true))
 		if meta != "" {
-			ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))
+			ui.Text(meta).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.SingleLine(true))
+		}
+		if active {
+			ui.Box().Key(key + "-bar").Style(
+				style.Margin(4, 0, 0, 0), style.Width(24), style.Height(3), style.Radius(1.5),
+				style.Background(lk.Accent.Primary),
+			)
 		}
 	})
 	if onClick != nil {

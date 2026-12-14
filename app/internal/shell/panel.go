@@ -261,42 +261,49 @@ func (s *Shell) PanelView() {
 	})
 
 	buildCard := func(card ui.Element) {
-		card.Children(func() {
-			ui.Dynamic(func() {
-				_ = s.revSig().Get()
-				s.header()
-				s.renderPanelModelPopover()
-				s.sideChatBanner()
-				if s.chat.status == agent.Offline && !s.needsSetup() {
-					s.offlineBanner()
+		chatCtx := theme.LookCtx{
+			Host:  theme.HostChat,
+			Width: float32(s.panelCardW()),
+			Seed:  theme.SeedSlate,
+		}
+		withLookCtx(chatCtx, 0, func() {
+			card.Children(func() {
+				lookDynamic(func() {
+					_ = s.revSig().Get()
+					s.header()
+					s.renderPanelModelPopover()
+					s.sideChatBanner()
+					if s.chat.status == agent.Offline && !s.needsSetup() {
+						s.offlineBanner()
+					}
+				})
+				ui.Box().Key("body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+					s.messagesMount(inSig)
+				})
+				lookDynamic(func() {
+					_ = s.revSig().Get()
+					_ = inSig.Get()
+					_ = sugsOpenMemo.Get()
+					list, ghost, typing, explicitTrigger, open := s.panelSugState()
+					if !open {
+						s.chat.sel = -1
+					}
+					if open && typing && explicitTrigger {
+						ui.Column().Key("sugwrap").Style(style.Padding(4, 14, 6, 14)).Children(func() {
+							s.sugsView("p:sugs", list, ghost, false)
+						})
+					}
+				})
+				lookDynamic(func() {
+					_ = s.revSig().Get()
+					s.bgStatusStrip(false)
+				})
+				s.statusLine()
+				s.composerMount(inSig, focusSig)
+				if s.panel != nil {
+					s.panelResizeGrip()
 				}
 			})
-			ui.Box().Key("body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-				s.messagesMount(inSig)
-			})
-			ui.Dynamic(func() {
-				_ = s.revSig().Get()
-				_ = inSig.Get()
-				_ = sugsOpenMemo.Get()
-				list, ghost, typing, explicitTrigger, open := s.panelSugState()
-				if !open {
-					s.chat.sel = -1
-				}
-				if open && typing && explicitTrigger {
-					ui.Column().Key("sugwrap").Style(style.Padding(4, 14, 6, 14)).Children(func() {
-						s.sugsView("p:sugs", list, ghost, false)
-					})
-				}
-			})
-			ui.Dynamic(func() {
-				_ = s.revSig().Get()
-				s.bgStatusStrip(false)
-			})
-			s.statusLine()
-			s.composerMount(inSig, focusSig)
-			if s.panel != nil {
-				s.panelResizeGrip()
-			}
 		})
 	}
 
@@ -380,12 +387,14 @@ func (s *Shell) PanelView() {
 				style.Overflow(style.Clip),
 			)
 			buildCard(card)
-			ui.Dynamic(func() {
-				_ = s.revSig().Get()
-				_ = inSig.Get()
-				if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
-					s.chipsInline()
-				}
+			withLookCtx(theme.LookCtx{Host: theme.HostChat, Width: float32(s.panelCardW()), Seed: theme.SeedSlate}, 0, func() {
+				lookDynamic(func() {
+					_ = s.revSig().Get()
+					_ = inSig.Get()
+					if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
+						s.chipsInline()
+					}
+				})
 			})
 		})
 	})
@@ -764,10 +773,10 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 		_ = s.revSig().Get()
 		return s.hasVisibleChatMsgs()
 	})
-	ui.Dynamic(func() {
+	lookDynamic(func() {
 		if !hasMsgs.Get() {
 			ui.ScrollView().Key("messages").Style(style.Grow(1), style.Height(style.Fill), style.Padding(8, 18, 16, 18)).Children(func() {
-				ui.Dynamic(func() {
+				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
 					_ = inSig.Get()
@@ -777,7 +786,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 			})
 			return
 		}
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 
@@ -878,7 +887,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 
 						ui.Column().Key(fmt.Sprintf("p-nsb-outer-%d-%d", s.chipsRound, s.sug.nextGen)).Style(outerSt).Children(func() {
 							ui.Column().Key(fmt.Sprintf("p-nsb-inner-%d-%d", s.chipsRound, s.sug.nextGen)).Style(innerSt).Children(func() {
-								ui.Dynamic(func() {
+								lookDynamic(func() {
 									_ = s.revSig().Get()
 									_ = s.themeSig().Get()
 									_ = inSig.Get()
@@ -1702,7 +1711,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 	comp := ui.Column().Key("composer").Style(style.Margin(2, 12, 12, 12), style.Gap(6))
 	s.enter(comp, "p:open:comp", poseFadeUp, style.Transform{}, delayed(soft, 240*time.Millisecond))
 	comp.Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			if s.chat.attached != "" {
 				ui.Row().Key("attached").Style(style.Gap(8), style.Padding(6, 6, 6, 10), style.Radius(10), style.Background(theme.Paper2), style.Align(style.Center)).Children(func() {
@@ -1728,7 +1737,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 				})
 			}
 		})
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = inSig.Get()
 			if s.chat.hasAnswer {
@@ -1742,7 +1751,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 				})
 			}
 		})
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			if len(s.chat.pendingImages) > 0 {
 				s.pendingImagesStrip("panel", false)
@@ -1776,7 +1785,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 				}),
 			)
 			row.Children(func() {
-				ui.Dynamic(func() {
+				lookDynamic(func() {
 					_ = s.revSig().Get()
 					if n := s.bus.Queued(); len(n) > 0 && s.settings.get().DeveloperMode {
 						ui.Row().Key("qdots").Style(style.Gap(4), style.Padding(2, 7), style.Margin(0, 0, 7, 0), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer)).Tooltip(s.tr("已附带当前窗口状态（不含剪贴板）· 点击清除", "Window context queued (clipboard excluded) · click to clear")).Children(func() {
@@ -1788,7 +1797,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						})
 					}
 				})
-				ui.Dynamic(func() {
+				lookDynamic(func() {
 					_ = s.revSig().Get()
 					slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
 					bg, fg := theme.SurfaceContainer, theme.Ink2
@@ -1814,7 +1823,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						s.invalidate()
 					})
 				})
-				ui.Dynamic(func() {
+				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
 					hasImgs := len(s.chat.pendingImages) > 0
@@ -1841,7 +1850,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					style.Grow(1), style.MinWidth(0), style.Margin(2, 0),
 					style.Radius(12), style.Overflow(style.Clip),
 				).Children(func() {
-					ui.Dynamic(func() {
+					lookDynamic(func() {
 						_ = s.revSig().Get()
 						draft := inSig.Get()
 						focused := focusSig.Get()
@@ -1952,7 +1961,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					ui.Box().Key("tabwrap").Style(style.Margin(0, 0, 9, 0)).Children(func() { tabKey() })
 				})
 				ui.Row().Key("panel-comp-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Dynamic(func() {
+					lookDynamic(func() {
 						_ = s.revSig().Get()
 						_ = s.streamBusySig().Get()
 						draft := inSig.Get()

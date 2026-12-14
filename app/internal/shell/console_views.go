@@ -331,14 +331,14 @@ func (s *Shell) scopeLabel(scope string) string {
 
 func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), body func()) {
 	ve := viewsExt(s)
+	lk := curLook()
 	floating := s.currentSurfaceHost() == HostFloatingCard
-	pad := style.Padding(24, 28, 36, 28)
-	gap := style.Gap(18)
+	pad := style.Padding(lk.PadPageV, lk.PadPageH, lk.PadPageV+8, lk.PadPageH)
 	if floating {
-		pad = style.Padding(4, 2, 16, 2)
-		gap = style.Gap(12)
+		pad = style.Padding(lk.PadPageV, lk.PadPageH, 16, lk.PadPageH)
 	}
-	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+	gap := style.Gap(lk.Gap)
+	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
 		ui.Column().Style(
 			style.MaxWidth(1140), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 			pad, gap,
@@ -350,12 +350,18 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 			} else {
 				ui.Row().Style(style.Align(style.End), style.Gap(12)).Children(func() {
 					ui.Column().Style(style.Gap(4), style.Grow(1), style.MinWidth(0)).Children(func() {
-						ui.Text(title).Style(
-							style.Font(theme.Display), style.FontSize(22), style.FontWeight(600),
-							style.LetterSpacing(-0.4), style.TextColor(theme.Ink),
-						)
+						ui.Row().Style(style.Gap(9), style.Align(style.Center)).Children(func() {
+							ui.Box().Key(key + "-id-dot").Style(
+								style.Width(7), style.Height(7), style.Radius(3.5),
+								style.Background(lk.Identity.Primary), style.NoShrink(true),
+							)
+							ui.Text(title).Style(
+								style.Font(theme.Display), style.FontSize(lk.Type.Display), style.FontWeight(600),
+								style.LetterSpacing(-0.4), style.TextColor(theme.Ink),
+							)
+						})
 						if subtitle != "" {
-							ui.Text(subtitle).Style(style.FontSize(12.5), style.TextColor(theme.Ink2), style.SingleLine(true))
+							ui.Text(subtitle).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 						}
 					})
 					if rightActions != nil {
@@ -366,16 +372,15 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 				})
 			}
 			if ve.notice != "" && (ve.noticeView == "" || ve.noticeView == s.console.view) {
-				accent := s.consoleAccent()
 				ui.Row().Key("cv-notice").Style(
-					style.Padding(8, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
-					style.Background(accent.Container),
+					style.Padding(8, 12), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
+					style.Background(lk.TonalBg),
 				).Children(func() {
-					ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
+					ui.Text(ve.notice).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(lk.TonalFg), style.Grow(1))
 					ui.Box().Key("cv-notice-x").Style(
 						style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-						ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
+						ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(lk.TonalFg))
 					}).OnClick(func() {
 						ve.notice = ""
 						ve.noticeView = ""
@@ -388,76 +393,96 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 	})
 }
 
-// consoleCard renders an MD3 Outlined card (SurfaceLowest + Outline border, zero shadow).
+// consoleCard enforces the One-Container Rule: depth 0 renders as a full Tile
+// matching curLook(); nested depth >= 1 flattens into a borderless divider section.
 func (s *Shell) consoleCard(key string, body func()) ui.Element {
+	lk := curLook()
+	bg, borderW, borderC, radius, padV, padH, flat := tileChrome(lk, curContainerDepth())
+	if flat {
+		el := ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(0))
+		el.Children(func() {
+			ui.Box().Style(style.Height(1), style.Width(style.Fill), style.Background(lk.Divider))
+			ui.Column().Style(style.Padding(padV, 0), style.Gap(10), style.Width(style.Fill)).Children(func() {
+				withContainerDepth(1, body)
+			})
+		})
+		return el
+	}
 	el := ui.Column().Key(key).Style(
-		style.Padding(16, 18), style.Radius(16), style.Gap(10),
-		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+		style.Padding(padV, padH), style.Radius(radius), style.Gap(10),
+		style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderC),
 	)
-	el.Children(body)
+	el.Children(func() {
+		withContainerDepth(1, body)
+	})
 	return el
 }
 
-// consoleFilledCard renders an MD3 Filled card (SurfaceLow, zero border, zero shadow).
+// consoleFilledCard follows the same One-Container Rule as consoleCard so
+// depth-0 sections stay unified with the active Calm/Expressive Look dialect.
 func (s *Shell) consoleFilledCard(key string, body func()) ui.Element {
-	el := ui.Column().Key(key).Style(
-		style.Padding(16, 18), style.Radius(16), style.Gap(10),
-		style.Background(theme.SurfaceLow),
-	)
-	el.Children(body)
-	return el
+	return s.consoleCard(key, body)
 }
 
-// consolePrimaryBtn renders an MD3 Filled button (Primary + Full radius).
+// consolePrimaryBtn renders an adaptive Filled button (lk.Accent.Primary + pill radius).
 func (s *Shell) consolePrimaryBtn(key, label string, onClick func()) ui.Element {
-	accent := s.consoleAccent()
+	lk := curLook()
 	return ui.Row().Key(key).Style(
 		style.Height(32), style.Padding(0, 16), style.Radius(999), style.Align(style.Center),
-		style.Background(accent.Primary),
+		style.Background(lk.Accent.Primary), style.Hover(style.Background(lk.Accent.Primary.Alpha(0.90))),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnPrimary), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(lk.Accent.OnPrimary), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// consoleTintedBtn renders an MD3 Tonal button (SecContainer + OnSecContainer + Full radius).
+// consoleTintedBtn renders an adaptive Tonal button (lk.TonalBg + lk.TonalFg + pill radius).
 func (s *Shell) consoleTintedBtn(key, label string, onClick func()) ui.Element {
+	lk := curLook()
+	hoverBg := lk.TonalBg.Mix(theme.Ink, 0.06)
 	return ui.Row().Key(key).Style(
 		style.Height(30), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
-		style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+		style.Background(lk.TonalBg), style.Hover(style.Background(hoverBg)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(lk.TonalFg), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// consoleQuietBtn renders an MD3 Outlined button (transparent + Outline border + Full radius).
+// consoleQuietBtn renders an adaptive Outlined button (transparent + calm/expressive border).
 func (s *Shell) consoleQuietBtn(key, label string, onClick func()) ui.Element {
+	lk := curLook()
+	bdCol := theme.Outline
+	fg := theme.Ink2
+	if lk.E >= 0.5 {
+		bdCol = lk.Identity.Primary.Alpha(0.30)
+		fg = lk.Identity.OnContainer
+	}
 	return ui.Row().Key(key).Style(
 		style.Height(30), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-		style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(theme.Outline),
-		style.Hover(style.Background(theme.SurfaceHigh)),
+		style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(bdCol),
+		style.Hover(style.Background(lk.RowHover)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// consoleGhostBtn renders an MD3 Text button (transparent + Primary text + state layer on hover).
+// consoleGhostBtn renders an adaptive Text button (transparent + lk.Accent.Primary text).
 func (s *Shell) consoleGhostBtn(key, label string, onClick func()) ui.Element {
-	accent := s.consoleAccent()
+	lk := curLook()
 	return ui.Row().Key(key).Style(
 		style.Height(26), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
-		style.Background(style.Transparent), style.Hover(style.Background(theme.SurfaceHigh)),
+		style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.Primary), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(lk.Accent.Primary), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// consoleToggleSwitch renders a genuine MD3 36x20 toggle switch (zero shadow).
+// consoleToggleSwitch renders a genuine MD3 36x20 toggle switch using curLook().Accent.
 func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func()) {
-	accent := s.consoleAccent()
+	lk := curLook()
 	trackSt := style.Of(
 		style.Width(36), style.Height(20), style.Padding(3), style.Radius(999),
 		style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -465,11 +490,11 @@ func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func())
 	thumbSz := float32(12)
 	thumbCol := theme.Ink3
 	if on {
-		trackSt = style.Of(trackSt, style.Background(accent.Primary), style.Justify(style.End))
+		trackSt = style.Of(trackSt, style.Background(lk.Accent.Primary), style.Justify(style.End))
 		thumbSz = 14
-		thumbCol = theme.PureWhite
+		thumbCol = lk.Accent.OnPrimary
 	} else {
-		trackSt = style.Of(trackSt, style.Background(theme.SurfaceHighest), style.BorderWidth(1), style.BorderColor(theme.Ink3), style.Justify(style.Start))
+		trackSt = style.Of(trackSt, style.Background(theme.SurfaceHighest), style.BorderWidth(1), style.BorderColor(theme.Outline), style.Justify(style.Start))
 	}
 	ui.Row().Key(key).Style(trackSt).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
 		ui.Box().Style(
@@ -480,8 +505,9 @@ func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func())
 }
 
 func (s *Shell) consolePill(label string, bg, fg style.Color) {
+	lk := curLook()
 	ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(bg), style.NoShrink(true)).Children(func() {
-		ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	})
 }
 
@@ -537,10 +563,11 @@ func (s *Shell) consoleAvatarStack(members []string) {
 }
 
 func (s *Shell) consoleInputStyle() style.Attr {
+	lk := curLook()
 	return style.Of(
-		style.Height(34), style.Padding(0, 12), style.Radius(12),
-		style.Background(theme.SurfaceContainer), style.BorderWidth(0),
-		style.FontSize(12.5),
+		style.Height(34), style.Padding(0, 12), style.Radius(lk.RField),
+		style.Background(lk.Field), style.BorderWidth(0),
+		style.FontSize(lk.Type.Body),
 	)
 }
 
@@ -1407,15 +1434,19 @@ func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomain
 }
 
 func (s *Shell) consoleKPITile(k, lbl, val, meta string) {
-	ui.Column().Key(k).Style(style.Grow(1), style.MinWidth(0), style.Padding(12, 14), style.Radius(12), style.Background(theme.Paper2), style.Gap(3)).Children(func() {
-		ui.Text(lbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-		ui.Text(val).Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.TextColor(theme.Ink))
-		ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink2))
+	lk := curLook()
+	ui.Column().Key(k).Style(
+		style.Grow(1), style.MinWidth(0), style.Padding(12, 14), style.Radius(lk.RInner),
+		style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder), style.Gap(3),
+	).Children(func() {
+		ui.Text(lbl).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
+		ui.Text(val).Style(style.Font(theme.Display), style.FontSize(lk.Type.Title+4), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+		ui.Text(meta).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.SingleLine(true))
 	})
 }
 
 func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, openTodos, doneTodos int, addProjectTodo func(string)) {
-	accent := s.consoleAccent()
+	lk := curLook()
 	ve := viewsExt(s)
 	members := ve.membersFor(p)
 
@@ -1432,75 +1463,41 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 		addProjectTodo(s.strSig("console:proj:todo", &ve.projTodoDraft).Peek())
 	}
 
-	tiles := []BentoTile{
+	s.consoleMetrics("gen-metrics-"+p.ID, []metricItem{
 		{
-			ID: "kpi-files",
-			Render: func(BentoPlacement) {
-				s.bentoMetricTile(
-					"gen-kpi-files",
-					s.tr("挂载资料", "Source Files"),
-					fmt.Sprint(p.SourceCount),
-					s.tr("点击查看文件", "View files"),
-					false,
-					func() {
-						s.console.projectDetailTab = "files"
-						s.invalidate()
-					},
-				)
+			Label: s.tr("挂载资料", "Source Files"),
+			Value: fmt.Sprint(p.SourceCount),
+			Meta:  s.tr("点击查看文件", "View files"),
+			OnClick: func() {
+				s.console.projectDetailTab = "files"
+				s.invalidate()
 			},
 		},
 		{
-			ID: "kpi-todos",
-			Render: func(BentoPlacement) {
-				s.bentoMetricTile(
-					"gen-kpi-todos",
-					s.tr("待办完成", "Todos Done"),
-					fmt.Sprintf("%d/%d", doneTodos, len(projTodos)),
-					fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos),
-					false,
-					nil,
-				)
-			},
+			Label: s.tr("待办完成", "Todos Done"),
+			Value: fmt.Sprintf("%d/%d", doneTodos, len(projTodos)),
+			Meta:  fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos),
 		},
 		{
-			ID: "kpi-open",
-			Render: func(BentoPlacement) {
-				s.bentoMetricTile(
-					"gen-kpi-open",
-					s.tr("待推进项", "Open Items"),
-					fmt.Sprint(openTodos),
-					s.scopeLabel(ve.projectScope(p)),
-					false,
-					nil,
-				)
-			},
+			Label: s.tr("待推进项", "Open Items"),
+			Value: fmt.Sprint(openTodos),
+			Meta:  s.scopeLabel(ve.projectScope(p)),
 		},
 		{
-			ID: "kpi-members",
-			Render: func(BentoPlacement) {
-				s.bentoMetricTile(
-					"gen-kpi-members",
-					s.tr("协作人数", "Members"),
-					fmt.Sprint(len(members)),
-					s.tr("更新于 ", "Updated ")+p.UpdatedAt.Format("01-02"),
-					false,
-					nil,
-				)
-			},
+			Label: s.tr("协作人数", "Members"),
+			Value: fmt.Sprint(len(members)),
+			Meta:  s.tr("更新于 ", "Updated ") + p.UpdatedAt.Format("01-02"),
 		},
-	}
+	})
 
+	var tiles []BentoTile
 	if overview != "" {
 		tiles = append(tiles, BentoTile{
 			ID: "overview",
 			Render: func(BentoPlacement) {
-				ui.Column().Key("gen-overview").Style(
-					style.Width(style.Fill), style.Grow(1), style.MinWidth(0),
-					style.Padding(12, 14), style.Radius(12), style.Gap(6),
-					style.Background(theme.Paper2),
-				).Children(func() {
-					ui.Text(s.tr("项目概览", "Project Overview")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(truncateRunes(overview, 600, "…")).Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+				s.consoleCard("gen-overview", func() {
+					ui.Text(s.tr("项目概览", "Project Overview")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(truncateRunes(overview, 600, "…")).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 				})
 			},
 		})
@@ -1509,18 +1506,16 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 	tiles = append(tiles, BentoTile{
 		ID: "checklist",
 		Render: func(BentoPlacement) {
-			ui.Column().Key("gen-checklist").Style(
-				style.Width(style.Fill), style.Grow(1), style.MinWidth(0),
-				style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text(fmt.Sprintf(s.tr("项目待办（%d/%d）", "Project Todos (%d/%d)"), doneTodos, len(projTodos))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Spacer()
-					if openTodos > 0 {
-						ui.Text(fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					}
-				})
+			s.consoleCard("gen-checklist", func() {
+				s.consoleSectionHeader(
+					fmt.Sprintf(s.tr("项目待办（%d/%d）", "Project Todos (%d/%d)"), doneTodos, len(projTodos)),
+					-1,
+					func() {
+						if openTodos > 0 {
+							ui.Text(fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos)).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+						}
+					},
+				)
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					s.bindInput("console:proj:todo", &ve.projTodoDraft, nil).
 						Placeholder(s.tr("+ 添加一条项目待办，回车保存…", "+ Add project todo…")).
@@ -1528,32 +1523,31 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 					s.consolePrimaryBtn("gen-td-add", s.tr("添加", "Add"), submitItem)
 				})
 				if len(projTodos) == 0 {
-					ui.Text(s.tr("暂无待办项，可在上方快速添加。", "No todos yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				}
-				for _, td := range projTodos {
-					td := td
-					ui.Row().Key("gtd-"+td.ID).Style(
-						style.Padding(8, 10), style.Radius(9), style.Gap(8), style.Align(style.Center),
-						style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(td.Title).Children(func() {
-						chkBg := theme.Paper2
-						if td.Done {
-							chkBg = accent.Primary
-						}
-						ui.Box().Style(style.Width(16), style.Height(16), style.Radius(5), style.Background(chkBg), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+					ui.Text(s.tr("暂无待办项，可在上方快速添加。", "No todos yet.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+				} else {
+					s.consoleList("gen-td-list", len(projTodos), func(i int) {
+						td := projTodos[i]
+						s.consoleRow("gtd-"+td.ID, func() {
+							_, _, _ = s.data.Todos.SetDone([]string{td.ID}, !td.Done)
+							s.invalidate()
+						}, func() {
+							chkBg := style.Transparent
+							chkBd := theme.Outline
 							if td.Done {
-								ui.Icon(iconCheck).Style(style.FontSize(10), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
+								chkBg = lk.Accent.Primary
+								chkBd = lk.Accent.Primary
 							}
-						})
-						fg := theme.Ink
-						if td.Done {
-							fg = theme.Ink3
-						}
-						ui.Text(td.Title).Style(style.FontSize(12.5), style.TextColor(fg), style.Grow(1))
-					}).OnClick(func() {
-						_, _, _ = s.data.Todos.SetDone([]string{td.ID}, !td.Done)
-						s.invalidate()
+							ui.Box().Style(style.Width(16), style.Height(16), style.Radius(5), style.Background(chkBg), style.BorderWidth(1), style.BorderColor(chkBd), style.NoShrink(true)).Children(func() {
+								if td.Done {
+									ui.Icon(iconCheck).Style(style.FontSize(10), style.TextColor(lk.Accent.OnPrimary), style.Margin(style.AutoMargin))
+								}
+							})
+							fg := theme.Ink
+							if td.Done {
+								fg = theme.Ink3
+							}
+							ui.Text(td.Title).Style(style.FontSize(lk.Type.Body), style.TextColor(fg), style.Grow(1))
+						}).Role(ui.RoleButton).Label(td.Title)
 					})
 				}
 			})
@@ -1563,52 +1557,17 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 	var areas map[BentoTier][]string
 	if overview != "" {
 		areas = map[BentoTier][]string{
-			BentoUltra: {
-				"kpi-files kpi-todos kpi-open kpi-members",
-				"overview overview checklist checklist",
-			},
-			BentoWide: {
-				"kpi-files kpi-todos kpi-open",
-				"overview checklist checklist",
-				"kpi-members kpi-members kpi-members",
-			},
-			BentoMedium: {
-				"kpi-files kpi-todos",
-				"kpi-open kpi-members",
-				"overview overview",
-				"checklist checklist",
-			},
-			BentoCompact: {
-				"kpi-files",
-				"kpi-todos",
-				"kpi-open",
-				"kpi-members",
-				"overview",
-				"checklist",
-			},
+			BentoUltra:   {"overview overview checklist checklist"},
+			BentoWide:    {"overview checklist checklist"},
+			BentoMedium:  {"overview overview", "checklist checklist"},
+			BentoCompact: {"overview", "checklist"},
 		}
 	} else {
 		areas = map[BentoTier][]string{
-			BentoUltra: {
-				"kpi-files kpi-todos kpi-open kpi-members",
-				"checklist checklist checklist checklist",
-			},
-			BentoWide: {
-				"kpi-files kpi-todos kpi-open",
-				"checklist checklist kpi-members",
-			},
-			BentoMedium: {
-				"kpi-files kpi-todos",
-				"kpi-open kpi-members",
-				"checklist checklist",
-			},
-			BentoCompact: {
-				"kpi-files",
-				"kpi-todos",
-				"kpi-open",
-				"kpi-members",
-				"checklist",
-			},
+			BentoUltra:   {"checklist checklist checklist checklist"},
+			BentoWide:    {"checklist checklist checklist"},
+			BentoMedium:  {"checklist checklist"},
+			BentoCompact: {"checklist"},
 		}
 	}
 

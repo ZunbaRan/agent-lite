@@ -447,7 +447,7 @@ func (f *fragment) inboxCardView() {
 	seed := theme.Seed(theme.SeedTerracotta)
 
 	ui.Column().Key("ibx-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			pending := 0
@@ -487,7 +487,7 @@ func (f *fragment) inboxCardView() {
 		})
 
 		ui.ScrollView().Key("ibx-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				if s.data == nil || s.data.Inbox == nil {
@@ -595,7 +595,7 @@ func (f *fragment) a2aCardView() {
 	node := s.A2ANode()
 
 	ui.Column().Key("a2a-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			st := node.Status()
@@ -719,7 +719,7 @@ func (f *fragment) a2aCardView() {
 		})
 
 		ui.ScrollView().Key("a2a-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				if f.filter == 1 {

@@ -25,7 +25,7 @@ func (f *fragment) connectorsCardView() {
 	iris := theme.Seed(theme.SeedIris)
 
 	ui.Column().Key("conn-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(10)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 
@@ -88,7 +88,7 @@ func (f *fragment) connectorsCardView() {
 		})
 
 		ui.ScrollView().Key("conn-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				if s.connStore == nil {

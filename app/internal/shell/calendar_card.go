@@ -27,7 +27,7 @@ func (f *fragment) calendarView() {
 	seed := theme.Seed(theme.SeedIris)
 
 	ui.Column().Key("cal-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(8)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			now := s.data.Now()
@@ -73,7 +73,7 @@ func (f *fragment) calendarView() {
 		})
 
 		ui.ScrollView().Key("cal-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				now := s.data.Now()
@@ -97,7 +97,7 @@ func (f *fragment) calendarGanttView() {
 	seed := theme.Seed(theme.SeedIris)
 
 	ui.Column().Key("gantt-root").Style(style.Grow(1), style.MinHeight(0), style.Gap(8)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			now := s.data.Now()
@@ -141,7 +141,7 @@ func (f *fragment) calendarGanttView() {
 		})
 
 		ui.ScrollView().Key("gantt-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
+			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
 				f.calendarGanttBody()

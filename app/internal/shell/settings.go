@@ -13,6 +13,7 @@ import (
 
 	"agentlite/internal/imbridge"
 	"agentlite/internal/store"
+	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 )
 
@@ -30,7 +31,10 @@ type Settings struct {
 	A2AAutoHandle        *bool             `json:"a2a_auto_handle,omitempty"`        // nil = enabled by default (autonomously wake agent to read Inbox & reply)
 	A2APort              int                   `json:"a2a_port,omitempty"`               // default 19820
 	A2APairingToken      string                `json:"a2a_pairing_token,omitempty"`      // optional shared secret for LAN A2A endpoints
-	Feishu               imbridge.FeishuConfig `json:"feishu,omitempty"`                 // optional Feishu Bot webhook & inbound callback bridge
+	Feishu               imbridge.FeishuConfig         `json:"feishu,omitempty"`                 // optional Feishu/Lark Bot OpenAPI & webhook bridge
+	Telegram             imbridge.TelegramConfig       `json:"telegram,omitempty"`               // optional Telegram Bot API bridge
+	GitHub               sysmgr.GitHubConnectorConfig  `json:"github,omitempty"`                 // optional GitHub REST API v3 connector
+	Email                sysmgr.EmailConnectorConfig   `json:"email,omitempty"`                  // optional IMAP/SMTP Email connector
 	UpdateAlerts         *bool             `json:"update_alerts,omitempty"`          // nil = enabled by default (auto-pop upgrade card on new version)
 	SkippedUpdateVersion string            `json:"skipped_update_version,omitempty"` // version the user chose to skip reminding about
 	Model          string            `json:"model"`
@@ -451,6 +455,7 @@ func cloneSettings(src Settings) Settings {
 	s.RecentPrompts = slices.Clone(src.RecentPrompts)
 	s.Groups = slices.Clone(src.Groups)
 	s.Feishu.AllowedOpenIDs = slices.Clone(src.Feishu.AllowedOpenIDs)
+	s.Telegram.AllowedChatIDs = slices.Clone(src.Telegram.AllowedChatIDs)
 	if src.SmartSuggest != nil {
 		v := *src.SmartSuggest
 		s.SmartSuggest = &v

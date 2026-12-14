@@ -24,6 +24,8 @@ const (
 	DefaultListenAddr = "127.0.0.1:19822"
 	// DefaultFeishuAPIBase is the default Feishu OpenAPI base URL.
 	DefaultFeishuAPIBase = "https://open.feishu.cn"
+	// DefaultLarkAPIBase is the default international Lark OpenAPI base URL.
+	DefaultLarkAPIBase = "https://open.larksuite.com"
 
 	defaultDedupCapacity = 1024
 	maxWebhookBodyBytes  = 1 << 20 // 1 MiB
@@ -35,16 +37,28 @@ var (
 	reInlineSpaces       = regexp.MustCompile(`[ \t]{2,}`)
 )
 
-// FeishuConfig configures a FeishuBridge instance.
+// FeishuConfig configures a FeishuBridge instance (supports both App ID/Secret OpenAPI
+// and backwards-compatible Custom Bot Webhook).
 type FeishuConfig struct {
 	Enabled           bool     `json:"enabled"`
+	Domain            string   `json:"domain,omitempty"` // "feishu" (default) or "lark"
 	AppID             string   `json:"app_id,omitempty"`
 	AppSecret         string   `json:"app_secret,omitempty"`
+	EncryptKey        string   `json:"encrypt_key,omitempty"`
 	VerificationToken string   `json:"verification_token,omitempty"`
+	DefaultChatID     string   `json:"default_chat_id,omitempty"`
 	WebhookURL        string   `json:"webhook_url,omitempty"`
 	ListenAddr        string   `json:"listen_addr,omitempty"`
 	AllowedOpenIDs    []string `json:"allowed_open_ids,omitempty"`
 	APIBase           string   `json:"api_base,omitempty"`
+}
+
+// FeishuTestResult summarizes a Feishu/Lark connection verification check.
+type FeishuTestResult struct {
+	Mode   string `json:"mode"`   // "openapi" | "webhook"
+	Domain string `json:"domain"` // "feishu" | "lark"
+	AppID  string `json:"app_id,omitempty"`
+	Detail string `json:"detail"`
 }
 
 // InboundMessage represents a normalized incoming Feishu IM message.
@@ -98,13 +112,23 @@ func NewFeishuBridge(cfg FeishuConfig) *FeishuBridge {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = DefaultListenAddr
 	}
+	cfg.Domain = strings.ToLower(strings.TrimSpace(cfg.Domain))
+	if cfg.Domain != "lark" {
+		cfg.Domain = "feishu"
+	}
 	cfg.APIBase = strings.TrimRight(strings.TrimSpace(cfg.APIBase), "/")
 	if cfg.APIBase == "" {
-		cfg.APIBase = DefaultFeishuAPIBase
+		if cfg.Domain == "lark" {
+			cfg.APIBase = DefaultLarkAPIBase
+		} else {
+			cfg.APIBase = DefaultFeishuAPIBase
+		}
 	}
 	cfg.AppID = strings.TrimSpace(cfg.AppID)
 	cfg.AppSecret = strings.TrimSpace(cfg.AppSecret)
+	cfg.EncryptKey = strings.TrimSpace(cfg.EncryptKey)
 	cfg.VerificationToken = strings.TrimSpace(cfg.VerificationToken)
+	cfg.DefaultChatID = strings.TrimSpace(cfg.DefaultChatID)
 	cfg.WebhookURL = strings.TrimSpace(cfg.WebhookURL)
 
 	allowed := make(map[string]struct{}, len(cfg.AllowedOpenIDs))
@@ -136,6 +160,66 @@ func (b *FeishuBridge) Status() BridgeStatus {
 		OutboundCount: b.outboundCount,
 		LastError:     b.lastErr,
 	}
+}
+
+// TestConnection verifies Feishu/Lark credentials.
+// When AppID and AppSecret are configured, it performs a live tenant_access_token
+// handshake against the configured Feishu/Lark OpenAPI endpoint.
+// When only WebhookURL is configured, it validates the webhook URL structure.
+func (b *FeishuBridge) TestConnection(ctx context.Context) (FeishuTestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if b.cfg.AppID != "" || b.cfg.AppSecret != "" {
+		if b.cfg.AppID == "" || b.cfg.AppSecret == "" {
+			err := errors.New("both feishu app_id and app_secret are required")
+			b.recordError(err)
+			return FeishuTestResult{}, err
+		}
+		if _, err := b.getTenantAccessToken(ctx, true); err != nil {
+			b.recordError(err)
+			return FeishuTestResult{}, err
+		}
+		b.mu.Lock()
+		b.lastErr = ""
+		b.mu.Unlock()
+		return FeishuTestResult{
+			Mode:   "openapi",
+			Domain: b.cfg.Domain,
+			AppID:  b.cfg.AppID,
+			Detail: fmt.Sprintf("tenant_access_token verified (%s · %s)", b.cfg.Domain, b.cfg.AppID),
+		}, nil
+	}
+	if b.cfg.WebhookURL != "" {
+		u, err := url.Parse(b.cfg.WebhookURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || strings.TrimSpace(u.Host) == "" {
+			err = errors.New("invalid feishu webhook URL (expected https://...)")
+			b.recordError(err)
+			return FeishuTestResult{}, err
+		}
+		return FeishuTestResult{
+			Mode:   "webhook",
+			Domain: b.cfg.Domain,
+			Detail: fmt.Sprintf("webhook URL configured (%s)", u.Host),
+		}, nil
+	}
+	err := errors.New("configure Feishu App ID + App Secret or a Webhook URL first")
+	b.recordError(err)
+	return FeishuTestResult{}, err
+}
+
+// SendDefaultText sends a text message via OpenAPI to DefaultChatID when configured,
+// falling back to WebhookURL when present.
+func (b *FeishuBridge) SendDefaultText(ctx context.Context, text string) error {
+	if b.cfg.AppID != "" && b.cfg.AppSecret != "" && b.cfg.DefaultChatID != "" {
+		return b.SendText(ctx, "chat_id", b.cfg.DefaultChatID, text)
+	}
+	if b.cfg.WebhookURL != "" {
+		return b.SendWebhookText(ctx, "", text)
+	}
+	err := errors.New("feishu default_chat_id (with app credentials) or webhook_url is required")
+	b.recordError(err)
+	return err
 }
 
 // SendWebhookText sends a message via a Feishu Custom Bot Webhook.

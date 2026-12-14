@@ -169,9 +169,37 @@ func (s *Shell) cardArea() area {
 // crowds the left shelf.
 func (s *Shell) liteDock() bool { return false }
 
-// arrange lays the cards out as the dock says, tucks stowed ones onto the
-// shelf, and updates the dock, the shelf and the pile labels.
-func (s *Shell) arrange() {
+// cardWindowRect converts a logical card frame (excluding cardPad) into the
+// padded OS window frame, keeping the top edge inside the display work area.
+func cardWindowRect(r, work rect) rect {
+	wr := rect{
+		X:      r.X - cardPad,
+		Y:      r.Y - cardPad,
+		Width:  r.Width + 2*cardPad,
+		Height: r.Height + 2*cardPad,
+	}
+	if work.Height > 0 && wr.Y < work.Y {
+		wr.Y = work.Y
+	}
+	return wr
+}
+
+type arrangePlan struct {
+	area     area
+	mode     string
+	prevMode string
+	byZ      []*fragment
+	shelved  []string
+	shelfTop int
+	frames   map[string]rect
+	tops     map[string]mygo.Point
+	oldRots  map[string]float32
+}
+
+// planArrange computes target frames, shelf positions, tilts, and handle anchors
+// for all open fragments without mutating OS windows. Calling planArrange before
+// NewWindow lets openFragment create a card at its exact final (X, Y, W, H).
+func (s *Shell) planArrange() arrangePlan {
 	a := s.cardArea()
 	a.apps = s.liveApps()
 	st := s.settings.get()
@@ -198,14 +226,18 @@ func (s *Shell) arrange() {
 	// group, once (PROTOTYPE_V3 §2).
 	if mode == "tidy" && len(vis) >= 8 && !st.AutoPiled {
 		mode = "group"
-		s.settings.update(func(x *Settings) { x.Arrange, x.AutoPiled = "group", true })
+		s.deferDiskWork(func() {
+			s.settings.update(func(x *Settings) { x.Arrange, x.AutoPiled = "group", true })
+		})
 		s.showHint(fmt.Sprintf("%d windows open: related ones now pile up by group", len(vis)))
 	}
 	byZ := slices.Clone(vis)
 	slices.SortStableFunc(byZ, func(x, y *fragment) int { return x.z - y.z })
 	lite := s.liteDock()
+	groups := s.groups()
 	groupIdx := func(f *fragment) int {
-		return slices.IndexFunc(s.groups(), func(g cardGroup) bool { return g.ID == s.groupOf(f) })
+		gid := s.groupOf(f)
+		return slices.IndexFunc(groups, func(g cardGroup) bool { return g.ID == gid })
 	}
 
 	frames := map[string]rect{}
@@ -266,7 +298,7 @@ func (s *Shell) arrange() {
 		}
 	case "group":
 		var piles []pile
-		for _, g := range s.groups() {
+		for _, g := range groups {
 			p := pile{group: g.ID}
 			for _, f := range byZ {
 				if s.groupOf(f) == g.ID && f.loose == nil {
@@ -372,6 +404,7 @@ func (s *Shell) arrange() {
 		}
 	}
 	// A card that went to the shelf or came back plays its entrance again.
+	entDur := cardEntranceDuration(st.CardMotion) + 60*time.Millisecond
 	for _, f := range s.frags.open {
 		now := f.stowed || f.autoStow
 		if now != f.wasShelved {
@@ -379,6 +412,7 @@ func (s *Shell) arrange() {
 			s.replay("f:" + f.inst + ":")
 			if !now {
 				f.run++
+				f.entranceUntil = time.Now().Add(entDur)
 			}
 		}
 	}
@@ -394,50 +428,100 @@ func (s *Shell) arrange() {
 	prevMode := s.frags.mode
 	s.frags.mode = mode
 
+	return arrangePlan{
+		area:     a,
+		mode:     mode,
+		prevMode: prevMode,
+		byZ:      byZ,
+		shelved:  shelved,
+		shelfTop: shelfTop,
+		frames:   frames,
+		tops:     tops,
+		oldRots:  oldRots,
+	}
+}
+
+// arrange lays the cards out as the dock says, tucks stowed ones onto the
+// shelf, and updates the dock, the shelf and the pile labels.
+func (s *Shell) arrange() {
+	s.applyArrangePlan(s.planArrange(), nil)
+}
+
+// applyArrangePlan applies a computed arrangePlan to all open fragment windows
+// with position-before-show ordering, toLayer-before-show ordering, zero
+// redundant Show calls, and coalesced single-shot invalidation.
+func (s *Shell) applyArrangePlan(plan arrangePlan, focus *fragment) {
 	if s.panel == nil {
+		for _, f := range s.frags.open {
+			if r, ok := plan.frames[f.inst]; ok {
+				rr := r
+				f.placed = &rr
+				f.setLiveSize(r.Width, r.Height)
+			} else if f.placed != nil {
+				f.setLiveSize(f.placed.Width, f.placed.Height)
+			}
+			if !f.stowed && !f.autoStow {
+				f.home = nil
+			}
+		}
 		s.invalidate()
 		return // tests: no windows
 	}
 	var glides []cardGlide
-	needInv := false
 	for _, f := range s.frags.open {
 		if f.win == nil {
 			continue
 		}
 		if s.groupHidden(s.groupOf(f)) {
+			f.animGen++
+			f.gliding = false
 			f.win.Hide()
 			continue
 		}
-		if r, ok := frames[f.inst]; ok {
+		if r, ok := plan.frames[f.inst]; ok {
 			if g, ok := f.prepareFrame(r); ok {
 				glides = append(glides, g)
 			}
-		}
-		if oldRots[f.inst] != f.rot || prevMode != mode {
-			needInv = true
+		} else if f.placed != nil {
+			f.setLiveSize(f.placed.Width, f.placed.Height)
 		}
 		if !f.stowed && !f.autoStow {
 			f.home = nil
 		}
 	}
-	if needInv {
-		s.invalidate()
-	}
 	// Show back to front so the front card ends on top.
-	for _, f := range byZ {
-		if f.win != nil && !s.groupHidden(s.groupOf(f)) {
-			wasVis := f.win.IsVisible()
-			f.win.ShowInactive()
-			if !wasVis {
+	// Critical macOS invariant: position & set window layer BEFORE Show/ShowInactive
+	// so newly opened cards never flash at (0,0), center, or wrong window level.
+	needRestack := plan.mode == "stack" || plan.mode == "group" || plan.prevMode != plan.mode
+	for _, f := range plan.byZ {
+		if f.win == nil || s.groupHidden(s.groupOf(f)) {
+			continue
+		}
+		wasVis := f.win.IsVisible()
+		if !wasVis {
+			if f.win.NativeHandle() != 0 {
 				s.toLayer(f.win)
 			}
+			if f == focus {
+				f.win.Show()
+			} else {
+				f.win.ShowInactive()
+			}
+			s.toLayer(f.win)
+			needRestack = true
+		} else if f == focus {
+			f.win.Show()
+		} else if needRestack {
+			f.win.ShowInactive()
 		}
 	}
 	for _, f := range s.frags.open {
 		if f.win != nil && (f.stowed || f.autoStow) && !s.groupHidden(s.groupOf(f)) {
-			wasVis := f.win.IsVisible()
-			f.win.ShowInactive()
-			if !wasVis {
+			if !f.win.IsVisible() {
+				if f.win.NativeHandle() != 0 {
+					s.toLayer(f.win)
+				}
+				f.win.ShowInactive()
 				s.toLayer(f.win)
 			}
 		}
@@ -445,8 +529,14 @@ func (s *Shell) arrange() {
 	if len(glides) > 0 {
 		s.runGlides(glides)
 	}
+	// Coalesce invalidations from updatePiles() + updateDock() + updateShelf()
+	// into ONE single s.invalidate() so opening/arranging a card never triggers
+	// 3–5 consecutive full-app reactive tree rebuilds on the first frame.
+	s.suppressInv++
 	s.updatePiles()
 	s.updateDock()
+	s.suppressInv--
+	s.invalidate()
 }
 
 type cardGlide struct {
@@ -461,15 +551,14 @@ type cardGlide struct {
 // frame) and returns a position-only glide plan so macOS never reallocates
 // GPU surfaces or forces synchronous display:YES repaints mid-flight.
 func (f *fragment) prepareFrame(r rect) (cardGlide, bool) {
-	wr := rect{X: r.X - cardPad, Y: r.Y - cardPad, Width: r.Width + 2*cardPad, Height: r.Height + 2*cardPad}
-	if w := f.s.frags.work; w.Height > 0 && wr.Y < w.Y {
-		wr.Y = w.Y
-	}
+	wr := cardWindowRect(r, f.s.frags.work)
 	f.animGen++
 	gen := f.animGen
 	start := f.win.Bounds()
-	// New or hidden windows jump straight into place and play their entrance.
+	// New or hidden windows jump straight into place and play their entrance
+	// without running a competing window-origin glide loop.
 	if !f.win.IsVisible() || start == wr {
+		f.gliding = false
 		f.moving = true
 		if start != wr {
 			f.win.SetBounds(wr)
@@ -477,6 +566,7 @@ func (f *fragment) prepareFrame(r rect) (cardGlide, bool) {
 		wb := f.win.Bounds()
 		actual := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 		f.placed = &actual
+		f.setLiveSize(actual.Width, actual.Height)
 		f.moving = false
 		return cardGlide{}, false
 	}
@@ -493,9 +583,12 @@ func (f *fragment) prepareFrame(r rect) (cardGlide, bool) {
 	}
 	target := rect{X: wr.X + cardPad, Y: wr.Y + cardPad, Width: wr.Width - 2*cardPad, Height: wr.Height - 2*cardPad}
 	f.placed = &target
+	f.setLiveSize(target.Width, target.Height)
 	if start.X == wr.X && start.Y == wr.Y {
+		f.gliding = false
 		return cardGlide{}, false
 	}
+	f.gliding = true
 	return cardGlide{
 		f: f, gen: gen,
 		startX: start.X, startY: start.Y,
@@ -506,7 +599,7 @@ func (f *fragment) prepareFrame(r rect) (cardGlide, bool) {
 
 // runGlides moves all transitioning cards together in ONE synchronized 120Hz
 // loop using native zero-redraw setFrameOrigin: on macOS, skipping no-op
-// duplicate integer-pixel moves so the tail frames land with zero stutter.
+// duplicate integer-pixel moves and guarding against async OnMove feedback.
 func (s *Shell) runGlides(glides []cardGlide) {
 	primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
 	lastPos := make([][2]int, len(glides))
@@ -524,17 +617,23 @@ func (s *Shell) runGlides(glides []cardGlide) {
 			if done {
 				u = 1
 			}
-			// Smooth cubic ease-out: crisp launch without a dead-slow sub-pixel tail crawl.
-			inv := 1 - u
-			e := 1 - inv*inv*inv
+			e := evalGlideProgress(u)
 			active := 0
 			mygo.RunOnMain(func() {
 				if s.quitting {
+					for _, g := range glides {
+						if g.f != nil {
+							g.f.gliding = false
+						}
+					}
 					return
 				}
 				for i, g := range glides {
 					f := g.f
 					if f.win == nil || f.animGen != g.gen || f.resizing {
+						if f != nil && f.animGen != g.gen {
+							f.gliding = false
+						}
 						continue
 					}
 					active++
@@ -557,7 +656,9 @@ func (s *Shell) runGlides(glides []cardGlide) {
 						wb := f.win.Bounds()
 						actual := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 						f.placed = &actual
+						f.setLiveSize(actual.Width, actual.Height)
 						f.moving = false
+						f.gliding = false
 					}
 				}
 			})
@@ -591,30 +692,39 @@ func (s *Shell) cardResized(f *fragment) {
 		return
 	}
 	f.animGen++
+	f.gliding = false
 	wb := f.win.Bounds()
 	b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 	if s.side.master == f {
 		s.placeSidecar()
 	}
 	f.placed = &b
+	f.setLiveSize(b.Width, b.Height)
 	sz := [2]int{b.Width, b.Height}
 	f.userSize = &sz
 	if !strings.HasPrefix(f.id, "pinned:") {
-		s.settings.update(func(x *Settings) {
-			if x.CardSizes == nil {
-				x.CardSizes = map[string][2]int{}
-			}
-			x.CardSizes[f.id] = sz
+		id := f.id
+		s.deferDiskWork(func() {
+			s.settings.update(func(x *Settings) {
+				if x.CardSizes == nil {
+					x.CardSizes = map[string][2]int{}
+				}
+				x.CardSizes[id] = sz
+			})
 		})
 	}
 	st := s.settings.get()
-	if st.Arrange == "group" {
+	curMode := s.frags.mode
+	if curMode == "" {
+		curMode = st.Arrange
+	}
+	if curMode == "group" {
 		r := b
 		f.loose = &r
 		s.arrange()
 		return
 	}
-	if st.Arrange != "free" {
+	if curMode != "free" {
 		s.switchToFreeKeepingOthers(f)
 	} else if f.rot != 0 {
 		f.rot = 0
@@ -628,27 +738,29 @@ func (s *Shell) cardResized(f *fragment) {
 func (s *Shell) switchToFreeKeepingOthers(skip *fragment) {
 	wasStack := s.frags.mode == "stack" || s.settings.get().Arrange == "stack"
 	s.frags.mode = "free"
-	needInv := false
 	for _, g := range s.frags.open {
 		if g.win == nil || !s.showing(g) {
 			continue
 		}
 		g.animGen++
+		g.gliding = false
 		if g != skip {
 			gb := g.win.Bounds()
 			logical := rect{X: gb.X + cardPad, Y: gb.Y + cardPad, Width: gb.Width - 2*cardPad, Height: gb.Height - 2*cardPad}
 			g.placed = &logical
+			g.setLiveSize(logical.Width, logical.Height)
 		}
 		if g.rot != 0 || wasStack {
 			g.rot = 0
-			needInv = true
 		}
 	}
-	if needInv {
-		s.invalidate()
-	}
-	s.settings.update(func(x *Settings) { x.Arrange = "free" })
+	s.deferDiskWork(func() {
+		s.settings.update(func(x *Settings) { x.Arrange = "free" })
+	})
+	s.suppressInv++
 	s.updateDock()
+	s.suppressInv--
+	s.invalidate()
 }
 
 // cardMoved runs continuously while the user drags a card's native window.
@@ -657,7 +769,7 @@ func (s *Shell) switchToFreeKeepingOthers(skip *fragment) {
 // All drop-target checks and compacted->original size restorations run once
 // dragging settles (finishCardDrag).
 func (s *Shell) cardMoved(f *fragment) {
-	if f.win == nil || f.moving || f.stowed || f.autoStow || f.resizing {
+	if f.win == nil || f.moving || f.gliding || f.stowed || f.autoStow || f.resizing {
 		return
 	}
 	f.animGen++
@@ -671,10 +783,14 @@ func (s *Shell) cardMoved(f *fragment) {
 		s.placeSidecar()
 	}
 	f.placed = &b
+	f.setLiveSize(b.Width, b.Height)
 	s.frags.z++
 	f.z = s.frags.z
-	st := s.settings.get()
-	if st.Arrange == "group" {
+	curMode := s.frags.mode
+	if curMode == "" {
+		curMode = s.settings.get().Arrange
+	}
+	if curMode == "group" {
 		g := s.groupOf(f)
 		otherPiled := 0
 		for _, o := range s.frags.open {
@@ -706,8 +822,8 @@ func (s *Shell) cardMoved(f *fragment) {
 		s.scheduleCardDragSettle(f)
 		return
 	}
-	if st.Arrange != "free" {
-		if s.frags.mode == "stack" || st.Arrange == "stack" {
+	if curMode != "free" {
+		if curMode == "stack" {
 			f.dragFromStack = true
 		}
 		s.switchToFreeKeepingOthers(f)
@@ -757,6 +873,7 @@ func (s *Shell) finishCardDrag(f *fragment) {
 			f.moving = true
 			f.win.SetBounds(rect{X: rx - cardPad, Y: ry - cardPad, Width: ownW + 2*cardPad, Height: ownH + 2*cardPad})
 			f.placed = &restored
+			f.setLiveSize(restored.Width, restored.Height)
 			f.moving = false
 			b = restored
 			s.followCardHandle(f, b)
@@ -900,7 +1017,7 @@ func (s *Shell) restoreGroupSizes(g string) {
 		s.settings.update(func(x *Settings) { x.Arrange = "free" })
 	}
 	s.frags.allStowed = false
-	s.usage.log("cards_restore_group_sizes", map[string]any{"group": g, "n": len(cards)})
+	s.logUsageAsync("cards_restore_group_sizes", map[string]any{"group": g, "n": len(cards)})
 	s.arrange()
 	s.showHint(fmt.Sprintf("Restored original sizes for %s", s.groupByID(g).Name))
 }
@@ -951,7 +1068,7 @@ func (s *Shell) setArrange(mode string) {
 	}
 	s.frags.allStowed = false
 	s.settings.update(func(x *Settings) { x.Arrange = mode })
-	s.usage.log("cards_arrange", map[string]any{"mode": mode, "n": len(s.frags.open)})
+	s.logUsageAsync("cards_arrange", map[string]any{"mode": mode, "n": len(s.frags.open)})
 	s.arrange()
 }
 
@@ -978,7 +1095,7 @@ func (s *Shell) stowAll() {
 		s.stowPanel()
 	}
 	s.frags.allStowed = true
-	s.usage.log("cards_stow", map[string]any{"n": s.dockWindowCount()})
+	s.logUsageAsync("cards_stow", map[string]any{"n": s.dockWindowCount()})
 	s.arrange()
 	if running || s.chat.running {
 		s.showHint("The agent is still working: watch the shelf. Press Restore to bring the cards back")
@@ -993,7 +1110,7 @@ func (s *Shell) restoreAll() {
 	restoreChat := s.panelStowed
 	s.panelStowed = false
 	s.frags.allStowed = false
-	s.usage.log("cards_restore", map[string]any{"n": s.dockWindowCount()})
+	s.logUsageAsync("cards_restore", map[string]any{"n": s.dockWindowCount()})
 	if restoreChat {
 		s.showPanel("restore")
 	}
@@ -1019,11 +1136,7 @@ func (s *Shell) restoreCard(f *fragment) {
 	s.frags.allStowed = false
 	s.frags.z++
 	f.z = s.frags.z
-	s.arrange()
-	if f.win != nil {
-		f.win.Show()
-		s.toLayer(f.win)
-	}
+	s.applyArrangePlan(s.planArrange(), f)
 }
 
 func (s *Shell) stowedCount() int {
@@ -1474,10 +1587,6 @@ func (s *Shell) dockView() {
 										s.dock.SetPosition(nx, ny)
 									}
 									s.frags.dockMoving = false
-									dx, dy := nx+dockPad, ny+dockPad
-									if cur := s.settings.get().DockPos; cur == nil || cur.X != dx || cur.Y != dy {
-										s.settings.update(func(st *Settings) { st.DockPos = &Point{dx, dy} })
-									}
 								})
 							}
 						case ui.PointerRelease, ui.PointerCancel:
@@ -1487,6 +1596,15 @@ func (s *Shell) dockView() {
 								s.frags.dockDragMoved = false
 								if moved {
 									s.frags.dockDraggedAt = time.Now()
+									if s.dock != nil {
+										x, y := s.dock.Position()
+										dx, dy := x+dockPad, y+dockPad
+										s.deferDiskWork(func() {
+											if cur := s.settings.get().DockPos; cur == nil || cur.X != dx || cur.Y != dy {
+												s.settings.update(func(st *Settings) { st.DockPos = &Point{dx, dy} })
+											}
+										})
+									}
 								}
 							}
 						}

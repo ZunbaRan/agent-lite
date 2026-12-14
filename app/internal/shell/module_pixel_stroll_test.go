@@ -36,9 +36,9 @@ func TestPixelStrollModuleRegistrationActionsAndTamperGuard(t *testing.T) {
 	if err != nil || !res.OK {
 		t.Fatalf("status failed: %v %+v", err, res)
 	}
-	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "walk_to", map[string]any{"place": "bakery"})
-	if err != nil || !res.OK || !strings.Contains(res.Message, "面包") {
-		t.Fatalf("walk_to bakery failed: %v %+v", err, res)
+	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "walk_to", map[string]any{"place": "pierres"})
+	if err != nil || !res.OK || !strings.Contains(res.Message, "皮埃尔") {
+		t.Fatalf("walk_to pierres failed: %v %+v", err, res)
 	}
 	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "set_atmosphere", map[string]any{
 		"time":       "sunset",
@@ -95,15 +95,16 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 	}
 	_ = y0
 
-	// 3. Clicking the open mountain stream (north of bridge) spawns concentric water ripples without walking into water
-	streamY := float32(212)
+	// 3. Clicking the open mountain river (north of mid bridge) spawns concentric water ripples without walking into water
+	streamY := float32(252)
 	streamX := streamCenterX(streamY)
-	if streamX >= eng.camX && streamX < eng.camX+psViewW && streamY >= eng.camY && streamY < eng.camY+psViewH {
-		beforeRipples := len(eng.ripples)
-		eng.clickWorld(streamX-eng.camX, streamY-eng.camY)
-		if len(eng.ripples) <= beforeRipples {
-			t.Fatalf("expected clicking stream at (%.1f, %.1f) to spawn concentric water ripples", streamX, streamY)
-		}
+	eng.camX = streamX - psViewW/2
+	eng.camY = streamY - psViewH/2
+	eng.clampCamera()
+	beforeRipples := len(eng.ripples)
+	eng.clickWorld(streamX-eng.camX, streamY-eng.camY)
+	if len(eng.ripples) <= beforeRipples {
+		t.Fatalf("expected clicking stream at (%.1f, %.1f) to spawn concentric water ripples", streamX, streamY)
 	}
 
 	// 4. Measure single-frame render performance (target fast pure-Go software rasterization)
@@ -150,41 +151,55 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 			}
 		}
 
-		// Scene 1: Bright Spring Noon framing Bakery, Village Square, Windsock, Orange Cat & Wooden Bridge over Mountain Stream
+		// Scene 1: Pelican Town Heart — Harvey's Clinic, Pierre's Store, Town Square Medallion & Stardrop Saloon!
 		eng1 := newPixelStrollEngine()
-		eng1.playerX, eng1.playerY = 342, 272
-		eng1.camX, eng1.camY = 186, 152
+		eng1.playerX, eng1.playerY = 316, 326
+		eng1.camX, eng1.camY = 176, 186
 		eng1.clampCamera()
-		eng1.ripples = append(eng1.ripples, psWaterRipple{wx: streamCenterX(226), wy: 226, age: 0.45, maxAge: 1.9, maxR: 18})
-		for i := 0; i < 20; i++ {
+		for i := 0; i < 16; i++ {
 			eng1.step(1.0/30.0, 0, 0)
 		}
 		eng1.render()
 		eng = eng1
-		exportScaled("01_noon_village_bridge.png")
+		exportScaled("01_pelican_square_pierres_saloon.png")
 
-		// Scene 2: Golden Sunset near Warm Lamps, Cafe Bistro Patio & Sakura Grove (testing V = m/(1+0.68m) honey-gold grass)
+		// Scene 2: Golden Sunset — Stardrop Saloon, 1 River Road, Pelican River Bridge & Windsock Meadow!
 		eng1.timeMode = "sunset"
 		eng1.windMode = "gust"
-		eng1.playerX, eng1.playerY = 516, 274
-		eng1.camX, eng1.camY = 326, 156
+		eng1.playerX, eng1.playerY = 532, 318
+		eng1.camX, eng1.camY = 398, 198
 		eng1.clampCamera()
-		for i := 0; i < 18; i++ {
+		eng1.ripples = append(eng1.ripples, psWaterRipple{wx: streamCenterX(264), wy: 264, age: 0.45, maxAge: 1.9, maxR: 18})
+		for i := 0; i < 16; i++ {
 			eng1.step(1.0/30.0, 0, 0)
 		}
 		eng1.render()
-		exportScaled("02_sunset_cafe_lamps.png")
+		exportScaled("02_sunset_saloon_riverroad_bridge.png")
 
-		// Scene 3: 2.15x Vertical Sprite-Stacking Slice Explosion (zero 3D mesh inspection)
+		// Scene 3: Willow Lane Farmhouse Cabin (with Firewood Shed & Porch) + Purple Cottage + Clint's Blacksmith!
 		eng1.timeMode = "noon"
 		eng1.windMode = "breeze"
-		eng1.playerX, eng1.playerY = 342, 272
-		eng1.camX, eng1.camY = 186, 146
+		eng1.playerX, eng1.playerY = 212, 496
+		eng1.camX, eng1.camY = 76, 356
+		eng1.clampCamera()
+		eng1.render()
+		exportScaled("03_willow_lane_farmhouse.png")
+
+		// Scene 4: East Riverbank — Clint's Blacksmith + Windsock Sakura Meadow!
+		eng1.playerX, eng1.playerY = 776, 466
+		eng1.camX, eng1.camY = 560, 290
+		eng1.clampCamera()
+		eng1.render()
+		exportScaled("04_east_bank_blacksmith_river.png")
+
+		// Scene 5: 2.15x Vertical Slice Explosion over Pierre's Store & Stardrop Saloon!
+		eng1.playerX, eng1.playerY = 342, 326
+		eng1.camX, eng1.camY = 188, 174
 		eng1.clampCamera()
 		eng1.sliceTarget = 2.15
 		eng1.sliceScale = 2.15
 		eng1.render()
-		exportScaled("03_slice_explosion_215x.png")
+		exportScaled("05_slice_explosion_215x.png")
 	}
 }
 
@@ -197,7 +212,7 @@ func TestPixelStrollBoardPageAndFloatingCardTearOut(t *testing.T) {
 	}
 	settle(ct)
 	txt := collectText(ct)
-	for _, want := range []string{"微风小镇", "2.15× 切片", "面包屋", "木桥", "咖啡馆", "晴午", "春风"} {
+	for _, want := range []string{"微风小镇", "2.15× 切片", "皮埃尔", "餐吧", "农舍", "铁匠铺", "晴午", "春风"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("expected %q on Pixel Stroll Board page, got:\n%s", want, txt)
 		}

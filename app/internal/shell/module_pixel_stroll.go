@@ -244,23 +244,23 @@ func pixelStrollModuleDefinition() AgentLiteModule {
 		Name:        "微风小镇",
 		Version:     "1.0.0",
 		Author:      "Agent Lite",
-		Description: "384×216 纯 2D 体素切片与动态草海漫步小镇：逛面包屋、溪畔咖啡馆、樱花坡与石溪木桥，支持 WASD / 点击散步、2.15× 切片拆解与一键悬浮桌面卡片。",
+		Description: "复刻星露谷物语「鹈鹕镇」地图的 384×216 纯 2D 体素切片与动态草海漫步小镇：逛皮埃尔杂货店、星之果实餐吧、柳树巷农舍、克林特铁匠铺与喷泉公园，支持 WASD/点击散步与 2.15× 切片拆解。",
 		Enabled:     true,
 		SkillName:   "pixel-stroll",
 		SkillMarkdown: `# 微风小镇 (pixel-stroll)
-通过 ` + "`module_control`" + ` 操控像素漫步小镇模块（禁止直接读写 ` + "`modules_data/pixel-stroll/`" + `）：
+通过 ` + "`module_control`" + ` 操控像素漫步小镇（鹈鹕镇）模块（禁止直接读写 ` + "`modules_data/pixel-stroll/`" + `）：
 - ` + "`status`" + `：查看角色当前所在位置、附近地标、步数、天色、风力与装扮。
-- ` + "`walk_to`" + `：参数 ` + "`place`" + `（` + "`bakery`" + ` 面包屋 / ` + "`cafe`" + ` 咖啡馆 / ` + "`florist`" + ` 花房 / ` + "`plaza`" + ` 广场 / ` + "`bridge`" + ` 木桥 / ` + "`sakura`" + ` 樱花坡 / ` + "`windsock`" + ` 风向袋），让小人漫步前往该地标。
-- ` + "`set_atmosphere`" + `：参数 ` + "`time`" + `（` + "`morning`" + ` / ` + "`noon`" + ` / ` + "`sunset`" + `）、` + "`wind`" + `（` + "`calm`" + ` / ` + "`breeze`" + ` / ` + "`gusty`" + `）、` + "`slice_view`" + `（bool，切换 2.15× 垂直体素切片拆解）。
-- ` + "`set_outfit`" + `：参数 ` + "`outfit`" + `（0=草帽旅人 / 1=蓝围裙 / 2=樱粉开衫 / 3=暖阳毛衣），切换角色穿搭。
+- ` + "`walk_to`" + `：参数 ` + "`place`" + `（` + "`plaza`" + ` 镇广场 / ` + "`pierres`" + ` 皮埃尔杂货店 / ` + "`clinic`" + ` 哈维诊所 / ` + "`saloon`" + ` 星之果实餐吧 / ` + "`farmhouse`" + ` 柳树巷农舍 / ` + "`bridge`" + ` 木桥 / ` + "`blacksmith`" + ` 铁匠铺 / ` + "`fountain`" + ` 喷泉公园 / ` + "`windsock`" + ` 樱花风向草坡），让小人漫步前往该地标。
+- ` + "`set_atmosphere`" + `：参数 ` + "`time`" + `（` + "`morning`" + ` / ` + "`noon`" + ` / ` + "`sunset`" + `）、` + "`wind`" + `（` + "`gentle`" + ` / ` + "`breeze`" + ` / ` + "`gust`" + `）、` + "`slice_view`" + `（bool，切换 2.15× 垂直体素切片拆解）。
+- ` + "`set_outfit`" + `：参数 ` + "`outfit`" + `（0=草帽旅人 / 1=樱粉开衫 / 2=暖棕围裙 / 3=森林斗篷），切换角色穿搭。
 - ` + "`say`" + `：参数 ` + "`text`" + `，让小人在小镇里冒出一句气泡感叹并扬起花瓣。
 - 打开看板内页：` + "`module_control(action:\"open_page\", module_id:\"pixel-stroll\", page_id:\"town\")`" + `；或用 ` + "`open_fragment(\"surface:module:pixel-stroll/town\")`" + ` 弹出桌面悬浮小镇卡片。`,
 		Actions: []ModuleActionSpec{
-			{Name: "status", Description: "查看微风小镇当前所在位置、附近地标、漫步步数与天气氛围", ReadOnly: true},
-			{Name: "walk_to", Description: "让小人漫步前往小镇地标（面包屋/咖啡馆/花房/广场/木桥/樱花坡/风向袋）", ParamsHint: `{"place":"bakery"}`},
-			{Name: "set_atmosphere", Description: "切换小镇天色（morning/noon/sunset）、风场（calm/breeze/gusty）或 2.15× 切片拆解视图", ParamsHint: `{"time":"sunset","wind":"breeze","slice_view":false}`},
+			{Name: "status", Description: "查看微风小镇（鹈鹕镇）当前所在位置、附近地标、漫步步数与天气氛围", ReadOnly: true},
+			{Name: "walk_to", Description: "让小人漫步前往鹈鹕镇地标（plaza/pierres/clinic/saloon/farmhouse/bridge/blacksmith/fountain/windsock）", ParamsHint: `{"place":"pierres"}`},
+			{Name: "set_atmosphere", Description: "切换小镇天色（morning/noon/sunset）、风场（gentle/breeze/gust）或 2.15× 切片拆解视图", ParamsHint: `{"time":"sunset","wind":"breeze","slice_view":false}`},
 			{Name: "set_outfit", Description: "切换小人像素穿搭（0-3）", ParamsHint: `{"outfit":2}`},
-			{Name: "say", Description: "让小人在小镇头顶冒出气泡并扬起樱花瓣", ParamsHint: `{"text":"刚出炉的可颂好香！"}`},
+			{Name: "say", Description: "让小人在小镇头顶冒出气泡并扬起樱花瓣", ParamsHint: `{"text":"去星之果实餐吧逛逛！"}`},
 		},
 		Pages: []ModulePageSpec{
 			{
@@ -328,7 +328,7 @@ func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (
 		}
 		st.mu.Unlock()
 		if !ok {
-			return ModuleActionResult{}, fmt.Errorf("unknown landmark %q (available: bakery, cafe, florist, plaza, bridge, sakura, windsock)", place)
+			return ModuleActionResult{}, fmt.Errorf("unknown landmark %q (available: plaza, pierres, clinic, saloon, farmhouse, bridge, blacksmith, fountain, windsock)", place)
 		}
 		s.pixelStrollInvalidate()
 		return ModuleActionResult{
@@ -536,12 +536,13 @@ func (s *Shell) renderPixelStrollPage() {
 				id    string
 				label string
 			}{
-				{"bakery", "🥐 面包屋"},
+				{"plaza", "🏛️ 镇广场"},
+				{"pierres", "🏪 皮埃尔"},
+				{"saloon", "🍺 餐吧"},
+				{"farmhouse", "🏡 农舍"},
 				{"bridge", "🌉 木桥"},
-				{"cafe", "☕ 咖啡馆"},
-				{"florist", "🌷 花房"},
-				{"sakura", "🌸 樱花海"},
-				{"windsock", "🚩 风向袋"},
+				{"blacksmith", "⚒️ 铁匠铺"},
+				{"fountain", "⛲ 喷泉"},
 			}
 			for _, d := range dests {
 				d := d

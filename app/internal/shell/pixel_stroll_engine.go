@@ -29,8 +29,8 @@ import (
 const (
 	psViewW  = 384
 	psViewH  = 216
-	psWorldW = 768
-	psWorldH = 512
+	psWorldW = 960
+	psWorldH = 640
 
 	psCosE = 0.61566 // cos(52 deg)
 	psSinE = 0.78801 // sin(52 deg)
@@ -203,9 +203,9 @@ func newPixelStrollEngine() *psEngine {
 		terrain:     make([]uint8, psWorldW*psWorldH*4),
 		mask:        make([]uint8, psWorldW*psWorldH),
 		waterD:      make([]uint8, psWorldW*psWorldH),
-		grassBands:  make([][]psGrassBlade, (psWorldH+15)/16),
-		playerX:     346,
-		playerY:     268,
+		grassBands:   make([][]psGrassBlade, (psWorldH+15)/16),
+		playerX:      316,
+		playerY:      322,
 		playerFacing: math.Pi * 0.5,
 		timeMode:    "noon",
 		windMode:    "breeze",
@@ -266,27 +266,45 @@ func psMixRGB(a, b psRGB, t float32) psRGB {
 	}
 }
 
-// streamCenterX returns the gently meandering X coordinate of the 5-layer
-// cobblestone mountain stream at world Y.
+// streamCenterX returns the meandering X coordinate of Pelican River
+// (flowing south from the north waterfall through eastern Pelican Town).
 func streamCenterX(wy float32) float32 {
-	// Diagonal sweep from upper-right (~545) to lower-left (~385), gently winding
-	base := 555.0 - wy*0.30
-	return base + 26.0*float32(math.Sin(float64(wy)*0.015+0.4)) + 10.0*float32(math.Sin(float64(wy)*0.038))
+	base := float32(678.0) - wy*0.09
+	return base + 24.0*float32(math.Sin(float64(wy)*0.015+0.6)) + 11.0*float32(math.Sin(float64(wy)*0.036))
 }
 
 func streamHalfWidth(wy float32) float32 {
-	return 22.0 + 4.5*float32(math.Sin(float64(wy)*0.022+1.2))
+	return 24.0 + 4.5*float32(math.Sin(float64(wy)*0.022+1.2))
 }
 
-// isBridgeFootprint returns true on the wooden footbridge crossing the stream
-// around wy=266 (connecting the village main street seamlessly across water).
+// isBridgeFootprint returns true on either of Pelican Town's two bridges
+// crossing the eastern river (mid bridge at y=318, south bridge at y=486).
 func isBridgeFootprint(wx, wy float32) bool {
-	cx := streamCenterX(266)
-	return wy >= 250 && wy <= 284 && wx >= cx-34 && wx <= cx+34
+	cx1 := streamCenterX(318)
+	if wy >= 304 && wy <= 332 && wx >= cx1-34 && wx <= cx1+34 {
+		return true
+	}
+	cx2 := streamCenterX(486)
+	if wy >= 472 && wy <= 500 && wx >= cx2-34 && wx <= cx2+34 {
+		return true
+	}
+	return false
+}
+
+// isSouthRiver returns distance from the southern river bend curving across y~585.
+func southRiverDist(wx, wy float32) (float32, bool) {
+	if wx > streamCenterX(wy)+20 {
+		return 999, false
+	}
+	ry := float32(588.0) + 14.0*float32(math.Sin(float64(wx)*0.016))
+	d := float32(math.Abs(float64(wy - ry)))
+	return d, d < 22
 }
 
 func (e *psEngine) buildWorld() {
-	// 1. Paint ground, 5-layer pebble stream, warm village cobblestone promenade, and plaza.
+	// 1. Paint Pelican Town terrain: upper terrace park & stone cliff, cobblestone
+	//    Town Square with iconic red-brick medallion, warm Stardew golden-ochre
+	//    footpaths, 5-layer Pelican River + waterfall, and lush meadow soil.
 	for y := 0; y < psWorldH; y++ {
 		fy := float32(y)
 		scx := streamCenterX(fy)
@@ -295,104 +313,164 @@ func (e *psEngine) buildWorld() {
 			fx := float32(x)
 			idx := y*psWorldW + x
 
-			// Distance from stream centerline
-			distStream := float32(math.Abs(float64(fx - scx)))
+			distEast := float32(math.Abs(float64(fx - scx)))
+			distSouth, inSouth := southRiverDist(fx, fy)
+			distStream := distEast
+			if inSouth && distSouth < distStream {
+				distStream = distSouth
+			}
+			inWater := distEast < shw || inSouth
 			inBridge := isBridgeFootprint(fx, fy)
 
-			// Organic edge wobble so cobblestone streets blend softly into tall grass
-			edgeWobX := 2.4*float32(math.Sin(float64(fy)*0.11+0.5)) + 1.4*float32(math.Cos(float64(fy)*0.23))
+			// Organic edge wobble for paths & meadows
+			edgeWobX := 2.4*float32(math.Sin(float64(fy)*0.11+0.5)) + 1.3*float32(math.Cos(float64(fy)*0.23))
 			edgeWobY := 2.2*float32(math.Sin(float64(fx)*0.09+1.2)) + 1.3*float32(math.Cos(float64(fx)*0.21))
 
-			// Main cobblestone village street & cozy plaza
-			mainRoadY := 268.0 + 7.0*float32(math.Sin(float64(fx)*0.014))
-			onMainRoad := float32(math.Abs(float64(fy-mainRoadY))) < 16.5+edgeWobY*0.45 && fx >= 48 && fx <= psWorldW-44
-			// North side-lane up to Bakery (now right beside village square!) & Florist
-			onBakeryLane := fx >= 232+edgeWobX*0.4 && fx <= 284+edgeWobX*0.4 && fy >= 216 && fy <= mainRoadY+6
-			onFloristLane := fx >= 554+edgeWobX*0.4 && fx <= 604+edgeWobX*0.4 && fy >= 200 && fy <= mainRoadY+6
-			// South cozy square & brookside cafe patio (organic rounded curves!)
-			dxSq, dySq := fx-324, fy-296
-			inSquare := dxSq*dxSq*0.62+dySq*dySq < (44+edgeWobX)*(44+edgeWobX)
-			dxCf, dyCf := fx-548, fy-324
-			onCafePatio := dxCf*dxCf*0.72+dyCf*dyCf < (48+edgeWobY)*(48+edgeWobY)
+			// North cliff terrace wall separating upper Fountain Park from Town Square
+			cliffY := float32(174.0) + 3.0*float32(math.Sin(float64(fx)*0.025))
+			onStairLeft := fx >= 216 && fx <= 242 && fy >= cliffY-14 && fy <= cliffY+24
+			onStairRight := fx >= 402 && fx <= 428 && fy >= cliffY-14 && fy <= cliffY+24
+			onCliffWall := fx < scx-shw-18 && fy >= cliffY-6 && fy <= cliffY+14 && !onStairLeft && !onStairRight
 
-			onPath := onMainRoad || onBakeryLane || onFloristLane || inSquare || onCafePatio
-			nearPath := !onPath && (float32(math.Abs(float64(fy-mainRoadY))) < 19.5+edgeWobY*0.45 && fx >= 46 && fx <= psWorldW-42 ||
-				dxSq*dxSq*0.62+dySq*dySq < (47+edgeWobX)*(47+edgeWobX) ||
-				dxCf*dxCf*0.72+dyCf*dyCf < (51+edgeWobY)*(51+edgeWobY))
+			// Iconic Pelican Town Square (warm cobblestone plaza with red-brick circular medallion!)
+			inTownSquare := fx >= 218 && fx <= 366 && fy >= 264 && fy <= 410
+			inWestAve := fx >= 56 && fx <= 224 && fy >= 278 && fy <= 306
+			inSouthSqLane := fx >= 274 && fx <= 316 && fy >= 404 && fy <= 516
+			inWillowLane := fx >= 120 && fx <= 316 && fy >= 492 && fy <= 518
+			inManorLane := fx >= 312 && fx <= 496 && fy >= 420 && fy <= 446
+			inStoreForecourt := fx >= 230 && fx <= 414 && fy >= 246 && fy <= 274
+			inCobble := inTownSquare || inWestAve || inSouthSqLane || inWillowLane || inManorLane || inStoreForecourt || onStairLeft || onStairRight
 
-			// Base meadow soil/under-grass color with 4x4 clump variation
+			// Stardew golden-ochre sandy footpaths (just like pelican_town.png!)
+			midBridgeY := float32(318.0) + 6.0*float32(math.Sin(float64(fx)*0.018))
+			onSaloonBridgePath := fx >= 362 && fx <= 822 && float32(math.Abs(float64(fy-midBridgeY))) < 14.5+edgeWobY*0.4
+			onSaloonForecourt := fx >= 362 && fx <= 454 && fy >= 346 && fy <= 386+edgeWobY*0.5
+			onRiverRoadForecourt := fx >= 478 && fx <= 550 && fy >= 274 && fy <= 318
+			onRiverRoadLoop := fx >= 474 && fx <= 536 && fy >= 306 && fy <= 436
+			onSouthBridgePath := fx >= 486 && fx <= 828 && float32(math.Abs(float64(fy-486))) < 13.5+edgeWobY*0.4
+			onWillowForecourt := fx >= 126 && fx <= 276 && fy >= 466 && fy <= 498
+			// Organic curving eastern riverbank lane + Blacksmith yard patio
+			eastLaneX := float32(768.0) + 12.0*float32(math.Sin(float64(fy)*0.024))
+			onEastBankLane := fy >= 294 && fy <= 494 && float32(math.Abs(float64(fx-eastLaneX))) < 16.0+edgeWobX*0.4
+			dxBs, dyBs := fx-808, fy-458
+			onBlacksmithYard := dxBs*dxBs*0.65+dyBs*dyBs < (48+edgeWobX)*(48+edgeWobX)
+			onUpperParkPath := (fy >= 96 && fy <= 122 && fx >= 174 && fx <= 432) ||
+				(fx >= 216 && fx <= 242 && fy >= 104 && fy <= 176) ||
+				(fx >= 402 && fx <= 428 && fy >= 104 && fy <= 176)
+			dxFnt, dyFnt := fx-296, fy-106
+			inFountainPlaza := dxFnt*dxFnt+dyFnt*dyFnt < (34+edgeWobX)*(34+edgeWobX)
+
+			onDirtPath := !inCobble && (onSaloonBridgePath || onSaloonForecourt || onRiverRoadForecourt || onRiverRoadLoop || onSouthBridgePath || onWillowForecourt || onEastBankLane || onBlacksmithYard || onUpperParkPath || inFountainPlaza)
+
 			clump := psHash2F(x/5, y/5)
 			micro := psHash2F(x, y)
 			var col psRGB
-			if distStream < shw {
-				// 5-layer mountain stream (strict water mask!)
+
+			if inWater {
 				e.mask[idx] = psMaskWater
-				rel := distStream / shw // 0 = deepest center, 1 = bank edge
+				rel := distStream / shw
+				if rel > 1 {
+					rel = 1
+				}
 				switch {
 				case rel < 0.28:
 					e.waterD[idx] = 5
-					col = psRGB{20, 74, 118} // deep indigo-cobalt
+					col = psRGB{24, 86, 134}
 				case rel < 0.52:
 					e.waterD[idx] = 4
-					col = psRGB{32, 104, 152} // rich cobalt
+					col = psRGB{36, 114, 166}
 				case rel < 0.74:
 					e.waterD[idx] = 3
-					col = psRGB{48, 138, 184} // bright cerulean
+					col = psRGB{52, 146, 194}
 				case rel < 0.90:
 					e.waterD[idx] = 2
-					col = psRGB{84, 178, 198} // shallow turquoise
+					col = psRGB{86, 182, 206}
 				default:
 					e.waterD[idx] = 1
-					col = psRGB{134, 186, 176} // wet pebble edge
+					col = psRGB{142, 194, 186}
 				}
-				// Subtle submerged 2-3px river pebbles in shallow layers
 				pebH := psHash2F(x/2, y/2)
 				if pebH > 0.78 && e.waterD[idx] <= 3 {
-					col = psMixRGB(col, psRGB{166, 196, 192}, 0.32)
+					col = psMixRGB(col, psRGB{174, 204, 200}, 0.30)
 				} else if pebH < 0.14 && e.waterD[idx] <= 4 {
-					col = psMixRGB(col, psRGB{18, 56, 86}, 0.28)
+					col = psMixRGB(col, psRGB{18, 60, 94}, 0.28)
 				}
 				if inBridge {
-					// Wooden bridge spans over water (walkable!)
 					e.mask[idx] = psMaskPath
 				}
+			} else if onCliffWall {
+				// Textured warm-ochre Stardew terraced rock cliff wall!
+				e.mask[idx] = psMaskSolid
+				relY := fy - (cliffY - 6)
+				rockH := psHash2F(x/6, y/4)
+				if relY < 3 {
+					col = psRGB{72, 126, 48} // overhanging mossy grass rim
+				} else if relY > 17 {
+					col = psRGB{74, 52, 34} // cliff base shadow
+				} else {
+					col = psMixRGB(psRGB{148, 102, 54}, psRGB{108, 70, 38}, rockH)
+					if (x%7 == 0) || (int(relY)%5 == 0) {
+						col = psMixRGB(col, psRGB{68, 44, 28}, 0.45)
+					}
+				}
 			} else if distStream < shw+5.5 && !inBridge {
-				// Pebble & damp moss bank right alongside stream (zero grass in water!)
+				// Pebble & golden sand riverbank (strictly zero grass in water!)
 				e.mask[idx] = psMaskPath
 				pebH := psHash2F(x/2, y/2)
-				if pebH > 0.62 {
-					col = psRGB{148, 152, 138} // wet river pebble
-				} else if pebH > 0.34 {
-					col = psRGB{114, 124, 104} // damp bank stone
+				if pebH > 0.64 {
+					col = psRGB{212, 174, 108} // sunlit riverbank sand
+				} else if pebH > 0.32 {
+					col = psRGB{178, 146, 98}
 				} else {
-					col = psRGB{84, 108, 78} // mossy stream edge
+					col = psRGB{132, 128, 102} // river pebble
 				}
-			} else if onPath {
+			} else if inCobble {
 				e.mask[idx] = psMaskPath
-				// Cozy Stardew cobblestone & warm ochre-cream flagstones
-				bx := x / 7
-				by := y / 5
-				ox := (x + (by&1)*3) % 7
-				oy := y % 5
-				stoneH := psHash2F(bx+(by&1)*13, by)
-				if ox == 0 || oy == 0 {
-					// Soft warm soil seam between flagstones
-					col = psRGB{164, 140, 106}
-				} else {
-					warm := psMixRGB(psRGB{216, 194, 154}, psRGB{194, 174, 138}, stoneH)
-					if micro > 0.72 {
-						warm = psMixRGB(warm, psRGB{234, 218, 184}, 0.32)
+				// Iconic Pelican Town Square Red-Brick Circular Medallion at (295, 344)!
+				dxM, dyM := fx-295, fy-344
+				distM := float32(math.Hypot(float64(dxM), float64(dyM)))
+				if distM < 22 {
+					if distM > 19.5 || (distM > 10.5 && distM < 12.2) || distM < 3.5 {
+						col = psRGB{122, 62, 54} // dark brick ring mortar
+					} else {
+						col = psMixRGB(psRGB{186, 102, 84}, psRGB{158, 82, 68}, micro)
 					}
-					col = warm
+				} else if onStairLeft || onStairRight {
+					// Stone terrace steps
+					if y%4 == 0 {
+						col = psRGB{118, 104, 88}
+					} else {
+						col = psMixRGB(psRGB{196, 180, 156}, psRGB{174, 158, 136}, micro)
+					}
+				} else {
+					// Pelican Town warm grey-taupe flagstones
+					bx := x / 7
+					by := y / 5
+					ox := (x + (by&1)*3) % 7
+					oy := y % 5
+					stoneH := psHash2F(bx+(by&1)*13, by)
+					if ox == 0 || oy == 0 {
+						col = psRGB{134, 118, 102}
+					} else {
+						col = psMixRGB(psRGB{186, 168, 144}, psRGB{164, 148, 128}, stoneH)
+						if micro > 0.78 {
+							col = psMixRGB(col, psRGB{208, 192, 168}, 0.35)
+						}
+					}
 				}
-			} else if nearPath {
-				// Soft warm dirt-and-clover shoulder between cobblestones and tall grass
-				e.mask[idx] = psMaskGrass
-				col = psMixRGB(psRGB{132, 124, 86}, psRGB{74, 122, 64}, micro)
+			} else if onDirtPath {
+				// Iconic Stardew warm golden-ochre sunlit dirt footpath!
+				e.mask[idx] = psMaskPath
+				col = psMixRGB(psRGB{232, 182, 92}, psRGB{208, 156, 74}, clump*0.65+micro*0.35)
+				if micro > 0.88 {
+					col = psMixRGB(col, psRGB{246, 206, 124}, 0.45) // sunlit sand grain
+				} else if micro < 0.08 {
+					col = psMixRGB(col, psRGB{168, 116, 56}, 0.40) // tiny path pebble
+				}
 			} else {
-				// Lush meadow ground under tall grass
+				// Lush meadow soil under our 50,000+ blade living grass sea!
 				e.mask[idx] = psMaskGrass
-				col = psMixRGB(psRGB{34, 92, 54}, psRGB{62, 138, 60}, clump*0.75+micro*0.25)
+				col = psMixRGB(psRGB{38, 104, 52}, psRGB{68, 148, 58}, clump*0.75+micro*0.25)
 			}
 
 			off := idx * 4
@@ -403,15 +481,41 @@ func (e *psEngine) buildWorld() {
 		}
 	}
 
-	// 2. Place Sprite-Stacked Buildings, Bridge, Streetlamps, Benches, Windsock & Trees!
-	bakeryModel := buildCottageModel(psRGB{208, 98, 66}, psRGB{244, 232, 206}, psRGB{122, 82, 56}, true)
-	cafeModel := buildCafeModel()
-	floristModel := buildCottageModel(psRGB{66, 146, 138}, psRGB{246, 236, 218}, psRGB{118, 86, 62}, false)
+	// 2. Build Authentic Stardew Valley Sprite-Stacked Architecture & Town Props!
+	pierresModel := buildPierresStoreModel()
+	clinicModel := buildStardewCottageModel(
+		psRGB{216, 98, 62}, psRGB{176, 68, 44},
+		psRGB{246, 244, 236}, psRGB{226, 224, 214},
+		psRGB{94, 72, 58}, psRGB{64, 142, 148},
+		20, 13, 17, true, false,
+	)
+	saloonModel := buildSaloonModel()
+	riverRoadModel := buildRiverRoadHouseModel()
+	farmhouseModel := buildFarmhouseModel()
+	purpleCottage := buildStardewCottageModel(
+		psRGB{134, 78, 148}, psRGB{98, 52, 114},
+		psRGB{142, 172, 212}, psRGB{122, 150, 192},
+		psRGB{72, 64, 96}, psRGB{118, 72, 52},
+		20, 12, 16, false, true,
+	)
+	manorModel := buildStardewCottageModel(
+		psRGB{82, 62, 68}, psRGB{56, 42, 48},
+		psRGB{238, 228, 206}, psRGB{216, 204, 180},
+		psRGB{94, 68, 52}, psRGB{84, 62, 48},
+		24, 14, 18, false, true,
+	)
+	blacksmithModel := buildBlacksmithModel()
+	fountainModel := buildFountainModel()
 	bridgeModel := buildBridgeModel()
 	lampModel := buildLampModel()
 	benchModel := buildBenchModel()
 	noticeModel := buildNoticeboardModel()
 	windsockModel := buildWindsockModel()
+	mailboxModel := buildMailboxModel()
+	fenceH := buildFenceSegmentModel(46, true)
+	fenceShort := buildFenceSegmentModel(26, true)
+	bushBig := buildBushModel(9, true)
+	bushSmall := buildBushModel(7, false)
 	sakuraBig := buildSakuraTreeModel(22, 1)
 	sakuraMed := buildSakuraTreeModel(17, 2)
 	pineTall := buildPineTreeModel(24, 1)
@@ -437,64 +541,136 @@ func (e *psEngine) buildWorld() {
 		}
 		if p.lightR > 0 && p.lightStr > 0 {
 			e.lights = append(e.lights, psLightSource{
-				wx: p.wx, wy: p.wy + 12, wz: p.lightZ, radius: p.lightR, strength: p.lightStr,
+				wx: p.wx, wy: p.wy + 16, wz: p.lightZ, radius: p.lightR, strength: p.lightStr,
 			})
 		}
 	}
 
-	// Cozy village shops framed right along the strolling promenade
+	// ---- ICONIC PELICAN TOWN BUILDINGS ----
+	// North of Square: Harvey's Clinic + Pierre's General Store (side-by-side!)
 	addProp(&psProp{
-		kind: "bakery", name: "麦香面包屋", wx: 256, wy: 204, model: bakeryModel,
-		lightR: 68, lightStr: 1.35, lightZ: 12,
-	}, 24, 15)
+		kind: "clinic", name: "哈维诊所", wx: 282, wy: 234, model: clinicModel,
+		lightR: 56, lightStr: 1.0, lightZ: 12,
+	}, 21, 14)
 	addProp(&psProp{
-		kind: "florist", name: "樱风花铺", wx: 578, wy: 194, model: floristModel,
-		lightR: 58, lightStr: 1.15, lightZ: 12,
-	}, 24, 15)
-	addProp(&psProp{
-		kind: "cafe", name: "溪畔咖啡馆", wx: 548, wy: 320, model: cafeModel,
-		lightR: 72, lightStr: 1.45, lightZ: 12,
-	}, 26, 16)
+		kind: "pierres", name: "皮埃尔杂货店", wx: 354, wy: 234, model: pierresModel,
+		lightR: 72, lightStr: 1.35, lightZ: 14,
+	}, 31, 15)
 
-	// Arched wooden footbridge spanning the 5-layer stream
-	bridgeX := streamCenterX(266)
+	// East of Town Square: The Stardrop Saloon (steep dark gable + brick + ivy!)
 	addProp(&psProp{
-		kind: "bridge", name: "溪畔木桥", wx: bridgeX, wy: 266, model: bridgeModel,
-	}, 0, 0)
+		kind: "saloon", name: "星之果实餐吧", wx: 416, wy: 342, model: saloonModel,
+		lightR: 82, lightStr: 1.65, lightZ: 14,
+	}, 24, 16)
 
-	// Village square props: red-white windsock (reference video signature!), noticeboard, benches, warm streetlamps
+	// North-East of Saloon: 1 River Road (blue-grey asymmetric slate gable!)
 	addProp(&psProp{
-		kind: "windsock", name: "风向袋", wx: 374, wy: 230, model: windsockModel,
+		kind: "riverroad", name: "河滨路1号", wx: 516, wy: 264, model: riverRoadModel,
+		lightR: 58, lightStr: 1.05, lightZ: 12,
+	}, 26, 14)
+
+	// South-West Willow Lane: Stardew Farmhouse Cabin + Purple Cottage
+	addProp(&psProp{
+		kind: "farmhouse", name: "柳树巷农舍", wx: 158, wy: 454, model: farmhouseModel,
+		lightR: 66, lightStr: 1.25, lightZ: 14,
+	}, 29, 17)
+	addProp(&psProp{
+		kind: "cottage", name: "柳树巷2号", wx: 244, wy: 458, model: purpleCottage,
+		lightR: 52, lightStr: 1.0, lightZ: 12,
+	}, 21, 13)
+
+	// South-East of Square: Mayor's Manor
+	addProp(&psProp{
+		kind: "manor", name: "镇长庄园", wx: 492, wy: 432, model: manorModel,
+		lightR: 62, lightStr: 1.2, lightZ: 14,
+	}, 25, 15)
+
+	// East Bank across the River: Clint's Blacksmith (stone masonry + outdoor furnace!)
+	addProp(&psProp{
+		kind: "blacksmith", name: "克林特铁匠铺", wx: 814, wy: 430, model: blacksmithModel,
+		lightR: 76, lightStr: 1.5, lightZ: 12,
+	}, 26, 15)
+
+	// Upper Terrace Park: Pelican Stone Fountain
+	addProp(&psProp{
+		kind: "fountain", name: "喷泉公园", wx: 296, wy: 106, model: fountainModel,
+	}, 15, 14)
+
+	// Two Wooden Plank Bridges across Pelican River!
+	bridgeMidX := streamCenterX(318)
+	bridgeSouthX := streamCenterX(486)
+	addProp(&psProp{kind: "bridge", name: "溪畔木桥", wx: bridgeMidX, wy: 318, model: bridgeModel}, 0, 0)
+	addProp(&psProp{kind: "bridge", name: "南岸木桥", wx: bridgeSouthX, wy: 486, model: bridgeModel}, 0, 0)
+
+	// Town Square & Meadow Props: Red-White Windsock, Noticeboard, Benches, Mailboxes, Picket Fences
+	addProp(&psProp{
+		kind: "windsock", name: "风向袋", wx: 774, wy: 274, model: windsockModel,
 		swayAmp: 1.0, swayPhase: 0.2,
 	}, 3, 3)
-	addProp(&psProp{
-		kind: "notice", name: "村口公告栏", wx: 326, wy: 234, model: noticeModel,
-	}, 10, 5)
-	addProp(&psProp{
-		kind: "bench", name: "樱花长椅", wx: 322, wy: 314, model: benchModel,
-	}, 12, 5)
-	addProp(&psProp{
-		kind: "bench", name: "溪边长椅", wx: 506, wy: 344, model: benchModel,
-	}, 12, 5)
+	addProp(&psProp{kind: "notice", name: "小镇公告栏", wx: 248, wy: 286, model: noticeModel}, 9, 4)
+	addProp(&psProp{kind: "bench", name: "广场长椅", wx: 246, wy: 376, model: benchModel}, 11, 4)
+	addProp(&psProp{kind: "bench", name: "餐吧外椅", wx: 356, wy: 392, model: benchModel}, 11, 4)
+	addProp(&psProp{kind: "bench", name: "喷泉长椅", wx: 256, wy: 112, model: benchModel}, 11, 4)
+	addProp(&psProp{kind: "bench", name: "溪边长椅", wx: 746, wy: 342, model: benchModel}, 11, 4)
 
-	// Warm streetlamps casting honey-gold V = m/(1+0.68m) light onto grass & cobbles
+	// Mailboxes outside residences
+	for _, mb := range [][2]float32{
+		{482, 286}, {194, 480}, {270, 480}, {460, 456},
+	} {
+		addProp(&psProp{kind: "mailbox", name: "信箱", wx: mb[0], wy: mb[1], model: mailboxModel}, 3, 2)
+	}
+
+	// Wooden Picket Fences framing Pelican Town lanes & gardens
+	for _, fc := range []struct {
+		x, y  float32
+		short bool
+	}{
+		{118, 272, false}, {174, 272, false},
+		{158, 412, false}, {244, 418, true},
+		{492, 466, false}, {776, 366, false}, {836, 366, true},
+	} {
+		m := fenceH
+		rx := 23
+		if fc.short {
+			m = fenceShort
+			rx = 13
+		}
+		addProp(&psProp{kind: "fence", name: "木栅栏", wx: fc.x, wy: fc.y, model: m}, rx, 2)
+	}
+
+	// Warm Streetlamps casting honey-gold V = m/(1+0.68m) light onto cobbles & grass!
 	for _, lp := range [][2]float32{
-		{296, 242}, {354, 288}, {438, 244}, {516, 248}, {618, 286},
+		{232, 314}, {358, 314}, {264, 410}, {332, 410},
+		{462, 336}, {566, 310}, {738, 308}, {756, 468}, {296, 144},
 	} {
 		addProp(&psProp{
 			kind: "lamp", name: "路灯", wx: lp[0], wy: lp[1], model: lampModel,
-			lightR: 52, lightStr: 1.4, lightZ: 20,
+			lightR: 54, lightStr: 1.45, lightZ: 20,
 		}, 3, 3)
 	}
 
-	// Lush Volumetric Sakura Trees (pink blossom contrast + petal emitters!)
+	// Cozy Stardew berry bushes dotting yards & corners
+	for i, bp := range [][2]float32{
+		{204, 232}, {446, 244}, {458, 392}, {382, 452}, {554, 458},
+		{108, 344}, {182, 372}, {354, 140}, {212, 134}, {742, 246}, {876, 338},
+	} {
+		m := bushBig
+		if i%2 == 1 {
+			m = bushSmall
+		}
+		addProp(&psProp{kind: "bush", name: "浆果灌木", wx: bp[0], wy: bp[1], model: m}, 7, 5)
+	}
+
+	// Lush Volumetric Sakura Trees (pink blossom contrast + drifting petal emitters!)
 	sakuraSpots := []struct {
 		x, y float32
 		big  bool
 	}{
-		{154, 198, true}, {350, 152, true}, {426, 156, false}, {664, 168, true},
-		{178, 332, true}, {268, 356, false}, {382, 376, true}, {642, 344, true},
-		{692, 246, false}, {98, 250, false},
+		{154, 126, true}, {378, 128, true}, {516, 136, false},
+		{132, 236, true}, {184, 346, true}, {348, 496, false},
+		{572, 224, true}, {582, 386, false}, {774, 214, true},
+		{846, 266, true}, {876, 312, false}, {760, 540, true},
+		{856, 530, true}, {88, 444, false},
 	}
 	for i, sp := range sakuraSpots {
 		m := sakuraMed
@@ -507,15 +683,16 @@ func (e *psEngine) buildWorld() {
 		}, 7, 5)
 	}
 
-	// Deep Pine / Cypress Trees (framing the village just like the reference video!)
+	// Deep Pine / Cypress Trees framing Pelican Town's borders & ridges
 	pineSpots := []struct {
 		x, y float32
 		tall bool
 	}{
-		{62, 134, true}, {144, 128, false}, {322, 130, true}, {366, 136, false},
-		{462, 132, true}, {634, 134, true}, {724, 142, true},
-		{58, 304, true}, {72, 386, true}, {188, 418, false}, {314, 424, true},
-		{476, 412, true}, {624, 422, false}, {716, 392, true}, {728, 310, false},
+		{64, 96, true}, {108, 84, false}, {232, 68, true}, {468, 82, true}, {574, 94, true},
+		{754, 108, true}, {828, 126, true}, {896, 152, true},
+		{66, 226, true}, {78, 366, true}, {68, 520, true},
+		{902, 248, true}, {908, 396, true}, {904, 514, true},
+		{386, 536, false}, {564, 528, true},
 	}
 	for i, sp := range pineSpots {
 		m := pineMed
@@ -528,15 +705,17 @@ func (e *psEngine) buildWorld() {
 		}, 6, 4)
 	}
 
-	// Landmarks for cozy HUD location readout & `walk_to` actions
+	// Pelican Town Landmarks for HUD location readout & `walk_to` actions
 	e.landmarks = []psLandmark{
-		{id: "bakery", name: "麦香面包屋", wx: 256, wy: 242, radius: 58, hint: "刚出炉的黄油可颂飘着香气"},
-		{id: "plaza", name: "村口小广场", wx: 324, wy: 278, radius: 62, hint: "微风吹得红白风向袋沙沙作响"},
-		{id: "windsock", name: "风向袋草坡", wx: 374, wy: 248, radius: 44, hint: "看着风向袋就能感受到此刻的春风方向"},
-		{id: "bridge", name: "溪畔木桥", wx: bridgeX, wy: 266, radius: 54, hint: "五层鹅卵石山溪在脚下潺潺流过，点水面可打水漂"},
-		{id: "florist", name: "樱风花铺", wx: 578, wy: 234, radius: 56, hint: "门口摆满了刚剪下的风铃草与洋桔梗"},
-		{id: "cafe", name: "溪畔咖啡馆", wx: 548, wy: 358, radius: 58, hint: "听着溪水声晒太阳，喝一杯冰拿铁再走吧"},
-		{id: "sakura", name: "樱花草海", wx: 186, wy: 348, radius: 74, hint: "高草随风翻出金色波浪，花瓣穿过云影变色"},
+		{id: "plaza", name: "鹈鹕镇广场", wx: 295, wy: 344, radius: 74, hint: "红砖圆环广场是鹈鹕镇最热闹的散步中心"},
+		{id: "pierres", name: "皮埃尔杂货店", wx: 354, wy: 274, radius: 56, hint: "门口公告栏贴着最新的镇民求助和节庆日历"},
+		{id: "clinic", name: "哈维诊所", wx: 282, wy: 272, radius: 46, hint: "白墙红瓦的镇上小诊所，窗台晒着温暖阳光"},
+		{id: "saloon", name: "星之果实餐吧", wx: 416, wy: 374, radius: 58, hint: "爬满常春藤的砖墙餐吧，暖黄灯光飘出烤面包与热汤香"},
+		{id: "farmhouse", name: "柳树巷农舍", wx: 176, wy: 492, radius: 66, hint: "红瓦斜顶木屋连着堆满柴火的小棚和温暖木廊"},
+		{id: "bridge", name: "鹈鹕河木桥", wx: bridgeMidX, wy: 318, radius: 54, hint: "五层鹅卵石溪流从北面瀑布奔流而下，点水面可打水漂"},
+		{id: "blacksmith", name: "克林特铁匠铺", wx: 804, wy: 472, radius: 64, hint: "石砌铁匠铺的户外熔炉正冒着淡淡暖烟"},
+		{id: "fountain", name: "喷泉公园", wx: 296, wy: 140, radius: 64, hint: "登上石阶就是安静的喷泉草坪与樱花坡"},
+		{id: "windsock", name: "樱花风向草坡", wx: 774, wy: 298, radius: 66, hint: "红白风向袋迎风飘扬，连片高草翻出金色穗浪"},
 	}
 }
 
@@ -585,28 +764,46 @@ func (e *psEngine) populateGrass() {
 func (e *psEngine) populateNPCs() {
 	e.npcs = []*psNPC{
 		{
-			id: "npc-baker", name: "阿麦", role: "baker",
-			wx: 264, wy: 240, homeX: 264, homeY: 240, targetX: 264, targetY: 240,
-			facing: math.Pi * 0.5, speed: 18, outfit: 2,
-			greeting: "刚出炉的蜂蜜可颂，趁热香着呢！",
+			id: "npc-pierre", name: "皮埃尔", role: "shopkeeper",
+			wx: 352, wy: 274, homeX: 352, homeY: 274, targetX: 352, targetY: 274,
+			facing: math.Pi * 0.5, speed: 16, outfit: 2,
+			greeting: "欢迎来皮埃尔杂货店！今天新进了防风草种子哦。",
 		},
 		{
-			id: "npc-barista", name: "小溪", role: "barista",
-			wx: 518, wy: 320, homeX: 522, homeY: 320, targetX: 518, targetY: 320,
-			facing: math.Pi, speed: 16, outfit: 1,
-			greeting: "今天风好软，要不要坐溪边发会呆？",
+			id: "npc-gus", name: "格斯", role: "saloon",
+			wx: 410, wy: 374, homeX: 410, homeY: 374, targetX: 410, targetY: 374,
+			facing: math.Pi, speed: 15, outfit: 2,
+			greeting: "星之果实餐吧刚炖好热汤，晚上一定要来坐坐！",
 		},
 		{
-			id: "npc-florist", name: "阿樱", role: "florist",
-			wx: 566, wy: 238, homeX: 566, homeY: 238, targetX: 566, targetY: 238,
-			facing: math.Pi * 0.5, speed: 17, outfit: 3,
-			greeting: "云影飘过来的时候，樱花瓣会变成紫粉色哦。",
+			id: "npc-abigail", name: "阿比盖尔", role: "villager",
+			wx: 288, wy: 356, homeX: 294, homeY: 344, targetX: 288, targetY: 356,
+			facing: 0, speed: 19, outfit: 1,
+			greeting: "广场上的樱花瓣飘过云影时，颜色会变紫粉呢！",
+		},
+		{
+			id: "npc-lewis", name: "刘易斯", role: "mayor",
+			wx: 478, wy: 454, homeX: 484, homeY: 456, targetX: 478, targetY: 454,
+			facing: math.Pi * 0.5, speed: 14, outfit: 3,
+			greeting: "鹈鹕镇今天风和日丽，四处逛逛放松一下吧！",
+		},
+		{
+			id: "npc-clint", name: "克林特", role: "blacksmith",
+			wx: 794, wy: 472, homeX: 798, homeY: 474, targetX: 794, targetY: 472,
+			facing: math.Pi * 0.5, speed: 14, outfit: 0,
+			greeting: "炉火正旺着呢，需要升级铜斧头随时找我。",
+		},
+		{
+			id: "npc-evelyn", name: "艾芙琳", role: "villager",
+			wx: 512, wy: 306, homeX: 512, homeY: 306, targetX: 512, targetY: 306,
+			facing: math.Pi * 0.5, speed: 12, outfit: 1,
+			greeting: "河滨路的微风真舒服，顺便看看广场的花圃吧。",
 		},
 		{
 			id: "npc-cat", name: "橘团", role: "cat",
-			wx: 342, wy: 294, homeX: 332, homeY: 292, targetX: 342, targetY: 294,
+			wx: 266, wy: 332, homeX: 274, homeY: 336, targetX: 266, targetY: 332,
 			facing: 0, speed: 24, outfit: 0,
-			greeting: "喵～（蹭了蹭你的裤脚）",
+			greeting: "喵～（在鹈鹕镇广场晒着太阳打了个滚）",
 		},
 	}
 }
@@ -1370,12 +1567,18 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			p.swayX += p.swayVX * dt
 			p.swayY += p.swayVY * dt
 		}
-		if p.kind == "bakery" && e.randF() < dt*4.5 {
+		if (p.kind == "pierres" || p.kind == "farmhouse" || p.kind == "blacksmith") && e.randF() < dt*3.8 {
+			ox, oy, oz := float32(14), float32(2), float32(38)
+			if p.kind == "farmhouse" {
+				ox, oy, oz = 17, 2, 41
+			} else if p.kind == "blacksmith" {
+				ox, oy, oz = 0, 1, 37
+			}
 			e.particles = append(e.particles, psParticle{
 				kind:   2,
-				wx:     p.wx + 12 + (e.randF()-0.5)*2,
-				wy:     p.wy - 3,
-				wz:     37,
+				wx:     p.wx + ox + (e.randF()-0.5)*2,
+				wy:     p.wy + oy,
+				wz:     oz,
 				vx:     6*e.windStrength() + (e.randF()-0.5)*3,
 				vy:     (e.randF() - 0.5) * 2,
 				vz:     11 + e.randF()*4,
@@ -2022,27 +2225,34 @@ func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVox
 		}
 		depth[pIdx] = d
 
-		// Directional sun-from-top-left normal shading + per-material response
+		// Directional shading: keep handcrafted Stardew building pixel art crisp while giving foliage full volumetric depth
 		r, g, b := float32(v.col.R), float32(v.col.G), float32(v.col.B)
-		if v.mat != 2 { // mat=2 is emissive warm shop window / lantern glass
+		if v.mat != 2 { // mat=2 is emissive warm shop window / tavern sign / forge coals
 			shade := float32(1.0)
-			if v.dx < 0 || v.dy < 0 {
-				shade += 0.08
-			} else if v.dx > 0 && v.dy > 0 {
-				shade -= 0.12
-			}
-			if v.dz > 12 {
-				shade += 0.05
+			if v.mat == 3 {
+				if v.dx < 0 || v.dy < 0 {
+					shade += 0.08
+				} else if v.dx > 0 && v.dy > 0 {
+					shade -= 0.11
+				}
+				if v.dz > 12 {
+					shade += 0.04
+				}
+			} else {
+				if v.dx < 0 || v.dy < 0 {
+					shade += 0.03
+				} else if v.dx > 0 && v.dy > 0 {
+					shade -= 0.04
+				}
 			}
 			if inCloud {
-				shade *= 0.80
+				shade *= 0.82
 				b *= 1.07
 			}
 			r *= shade * tintR
 			g *= shade * tintG
 			b *= shade * tintB
 		} else {
-			// Emissive warm window glow stays bright even in cloud shadow & glows warmer at sunset!
 			if e.timeMode == "sunset" {
 				r = min(255, r*1.08)
 				g = min(255, g*1.04)
@@ -2055,16 +2265,16 @@ func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVox
 		pix[o+2] = psClampU8(b)
 		pix[o+3] = 255
 
-		// When slice-exploded (2.15x) or rotated, fill 1px vertical thickness only when normal (sliceScale ~1.0)
-		// so slice-explosion reveals crisp separated 2D voxel layers with zero 3D mesh!
+		// Fill 1px sub-pixel vertical seam ONLY against deeper background (d - 0.85 < d(z-1))
+		// so vertical building walls stay 100% razor-sharp pixel art with zero downward smear!
 		if sliceScale < 1.25 && sy+1 < psViewH {
 			pIdx2 := (sy+1)*psViewW + sx
-			if d-0.35 > depth[pIdx2] {
-				depth[pIdx2] = d - 0.35
+			if d-0.85 > depth[pIdx2] {
+				depth[pIdx2] = d - 0.85
 				o2 := pIdx2 * 4
-				pix[o2+0] = uint8(float32(pix[o+0]) * 0.90)
-				pix[o2+1] = uint8(float32(pix[o+1]) * 0.90)
-				pix[o2+2] = uint8(float32(pix[o+2]) * 0.92)
+				pix[o2+0] = uint8(float32(pix[o+0]) * 0.92)
+				pix[o2+1] = uint8(float32(pix[o+1]) * 0.92)
+				pix[o2+2] = uint8(float32(pix[o+2]) * 0.94)
 				pix[o2+3] = 255
 			}
 		}

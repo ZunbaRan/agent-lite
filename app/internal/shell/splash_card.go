@@ -41,9 +41,24 @@ type splashSpec struct {
 	Links        []splashLink
 }
 
+// appLandingPagesEnabled controls whether manual app launches open the Card 1
+// Splash Landing Page ("splash:*" / manifest.splash_view) before entering the
+// app's functional primary_view.
+//
+// Turned OFF for now so manual clicks from Petals, Explore, and App Catalog
+// land directly on each app's functional view (todo:list, calendar:view,
+// disk:analyzer, etc.). All splash specs, artwork, and rendering code below
+// are kept completely intact so landing pages can be re-enabled anytime by
+// switching this flag back to true.
+const appLandingPagesEnabled = false
+
 // splashIDFor maps a plugin ID or primary functional view ID to its Card 1
-// Splash Landing Page ID. Returns "" if viewOrID is not a splash-backed app.
+// Splash Landing Page ID. Returns "" when app landing pages are disabled or
+// if viewOrID is not a splash-backed app.
 func (s *Shell) splashIDFor(viewOrID string) string {
+	if !appLandingPagesEnabled {
+		return ""
+	}
 	key := strings.TrimSpace(viewOrID)
 	if key == "" {
 		return ""
@@ -115,14 +130,89 @@ func (s *Shell) splashIDFor(viewOrID string) string {
 	return ""
 }
 
-// openAppManual opens Card 1 (the captivating Splash Landing Page) when the
-// user manually clicks an App icon/entry. Functional/intent invocations call
-// openFragment directly to skip Card 1 and land straight on Card 2.
+// primaryViewFor resolves an app/plugin ID (or splash:* ID) directly to its
+// functional primary_view ID so openAppManual bypasses Card 1 cleanly when
+// appLandingPagesEnabled is false.
+func (s *Shell) primaryViewFor(viewOrID string) string {
+	key := strings.TrimSpace(viewOrID)
+	if key == "" {
+		return ""
+	}
+	if strings.HasPrefix(key, "splash:") {
+		if spec, ok := s.splashSpecFor(key); ok && spec.TargetView != "" {
+			return spec.TargetView
+		}
+		key = strings.TrimPrefix(key, "splash:")
+	}
+	if s.plugins != nil {
+		if p, ok := s.plugins.Get(key); ok && p.Manifest.PrimaryView != "" {
+			return p.Manifest.PrimaryView
+		}
+		if p, ok := s.plugins.ByView(key); ok {
+			if !p.Builtin && p.Manifest.SplashView == key && p.Manifest.PrimaryView != "" {
+				return p.Manifest.PrimaryView
+			}
+			return key
+		}
+	}
+	switch strings.ToLower(key) {
+	case "mac-pulse":
+		return "disk:analyzer"
+	case "today":
+		return "today:brief"
+	case "calendar":
+		return "calendar:view"
+	case "todo":
+		return "todo:list"
+	case "note":
+		return "note:list"
+	case "reminder":
+		return "reminder:list"
+	case "timer":
+		return "timer:list"
+	case "clip":
+		return "clip:history"
+	case "snippet":
+		return "snippet:list"
+	case "artifacts":
+		return "builtin:artifacts"
+	case "ideas":
+		return "builtin:ideas"
+	case "connectors":
+		return "builtin:connectors"
+	case "mcp-manager", "mcp":
+		return "builtin:mcp"
+	case "skills-manager", "skills":
+		return "builtin:skills"
+	case "apps":
+		return "builtin:apps"
+	case "rules":
+		return "builtin:rules"
+	case "bg-tasks", "tasks":
+		return "builtin:tasks"
+	case "trace":
+		return "builtin:trace"
+	case "settings":
+		return "builtin:settings"
+	case "permissions":
+		return "builtin:permissions"
+	case "inbox":
+		return "builtin:inbox"
+	case "a2a":
+		return "builtin:a2a"
+	}
+	return key
+}
+
+// openAppManual opens Card 1 (the Splash Landing Page) when
+// appLandingPagesEnabled is true, or lands straight on the app's functional
+// primary_view when landing pages are disabled. Functional/intent invocations
+// call openFragment directly.
 func (s *Shell) openAppManual(viewOrID, by string) *fragment {
 	if sid := s.splashIDFor(viewOrID); sid != "" {
 		return s.openFragment(sid, nil, by)
 	}
-	return s.openFragment(viewOrID, nil, by)
+	return s.openFragment(s.primaryViewFor(viewOrID), nil, by)
 }
 
 func isSplashID(id string) bool {

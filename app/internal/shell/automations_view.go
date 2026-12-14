@@ -214,7 +214,17 @@ func (s *Shell) consoleAutomationsView() {
 	}
 
 	var onceList, recList []apps.ScheduledTask
+	activeCount, pausedCount, doneCount, totalRuns := 0, 0, 0, 0
 	for _, sc := range scheds {
+		totalRuns += sc.RunCount
+		isOn := sc.Enabled && !sc.Paused && !sc.Completed
+		if sc.Completed {
+			doneCount++
+		} else if isOn {
+			activeCount++
+		} else {
+			pausedCount++
+		}
 		if sc.Kind == apps.ScheduleOnce {
 			onceList = append(onceList, sc)
 		} else {
@@ -397,10 +407,10 @@ func (s *Shell) consoleAutomationsView() {
 						}
 					})
 
-					ui.Row().Style(style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 						s.bindInput("auto:in:name", &st.name, nil).
 							Placeholder(s.tr("任务名称（如：监管动态巡检）", "Task name")).
-							OnSubmit(submitAuto).Key("auto-in-name").Style(style.Grow(1), s.consoleInputStyle())
+							OnSubmit(submitAuto).Key("auto-in-name").Style(style.Grow(1), style.MinWidth(180), s.consoleInputStyle())
 						exprHint := s.tr("Cron 表达式（如 0 9 * * 1-5）", "Cron expression")
 						if st.presetKind == "once" {
 							exprHint = s.tr("执行时间（如 +30m、15:30、明天 9点）", "Run time (e.g. +30m, 15:30)")
@@ -411,7 +421,7 @@ func (s *Shell) consoleAutomationsView() {
 						}
 						s.bindInput("auto:in:expr", &st.expr, nil).
 							Placeholder(exprHint).
-							OnSubmit(submitAuto).Key("auto-in-expr").Style(style.Width(240), s.consoleInputStyle())
+							OnSubmit(submitAuto).Key("auto-in-expr").Style(style.Width(220), s.consoleInputStyle())
 					})
 
 					s.bindInput("auto:in:prompt", &st.prompt, nil).
@@ -429,104 +439,272 @@ func (s *Shell) consoleAutomationsView() {
 				})
 			}
 
-			// Filtered Task List
-			s.consoleCard("auto-list-card", func() {
-				listTitle := s.tr("周期任务", "Recurring Tasks")
-				if st.kindTab == "once" {
-					listTitle = s.tr("一次性任务", "One-Shot Tasks")
-				}
-				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text(fmt.Sprintf("%s（%d）", listTitle, len(filtered))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-				})
+			// Adaptive Bento Grid: KPI Stats + Filtered Task List + Quick Actions.
+			// Shifts smoothly across 4-col (Board) -> 3-col (Wide) -> 2-col (Medium Card) -> 1-col (Compact Card).
+			openPreset := func(kind, name, expr, prompt string) {
+				st.addOpen = true
+				st.lastErr = ""
+				st.presetKind = kind
+				s.setStr("auto:in:name", &st.name, name)
+				s.setStr("auto:in:expr", &st.expr, expr)
+				s.setStr("auto:in:prompt", &st.prompt, prompt)
+				s.invalidate()
+			}
 
-				if len(filtered) == 0 {
-					s.consoleFilledCard("auto-empty", func() {
-						ui.Text(s.tr("暂无匹配任务", "No matching tasks")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(s.tr("点击右上角「+ 新建任务」创建一次性任务或周期任务。", "Click + New Task to create a one-shot or recurring task.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-					})
-					return
-				}
-
-				for _, sc := range filtered {
-					sc := sc
-					isOn := sc.Enabled && !sc.Paused && !sc.Completed
-					stLbl, stBg, stFg := s.tr("运行中", "Active"), theme.OkBg, theme.OkFg
-					if sc.Completed {
-						stLbl, stBg, stFg = s.tr("已完成", "Completed"), theme.SurfaceContainer, theme.Ink3
-					} else if !isOn {
-						stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
-					}
-
-					ui.Column().Key("auto-row-"+sc.ID).Style(
-						style.Width(style.Fill), style.Padding(12, 14), style.Radius(14), style.Gap(8),
-						style.Background(theme.SurfaceLow),
-					).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-							if !sc.Completed {
-								sw("auto-sw-"+sc.ID, fmt.Sprintf("Toggle %s", sc.Title), isOn, func(next bool) {
-									if err := s.automationsSetEnabled(sc.ID, next); err != nil {
-										st.lastErr = err.Error()
-										s.invalidate()
+			s.renderBentoGrid("auto-bento", BentoSpec{
+				Gap: 12,
+				Areas: map[BentoTier][]string{
+					BentoUltra: {
+						"kpi-active kpi-rec kpi-once kpi-runs",
+						"tasks tasks tasks quick",
+					},
+					BentoWide: {
+						"kpi-active kpi-rec kpi-once",
+						"tasks tasks quick",
+						"tasks tasks kpi-runs",
+					},
+					BentoMedium: {
+						"kpi-active kpi-rec",
+						"kpi-once kpi-runs",
+						"quick quick",
+						"tasks tasks",
+					},
+					BentoCompact: {
+						"kpi-active",
+						"kpi-rec",
+						"kpi-once",
+						"kpi-runs",
+						"quick",
+						"tasks",
+					},
+				},
+				Tiles: []BentoTile{
+					{
+						ID: "kpi-active",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"auto-kpi-active",
+								s.tr("运行中任务", "Active Tasks"),
+								fmt.Sprint(activeCount),
+								fmt.Sprintf(s.tr("已暂停 %d 项", "%d paused"), pausedCount),
+								st.statusFilter == "active",
+								func() {
+									if st.statusFilter == "active" {
+										st.statusFilter = "all"
+									} else {
+										st.statusFilter = "active"
 									}
-								})
-							}
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Gap(4)).Children(func() {
-								ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-									ui.Text(sc.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-									s.consolePill(s.automationExprLabel(sc), theme.SecContainer, theme.OnSecContainer)
-									if sc.Category == "watch" || sc.Category == "monitor" {
-										s.consolePill(s.tr("条件监控", "Monitor"), theme.RunBg, theme.RunFg)
-									}
-									s.consolePill(stLbl, stBg, stFg)
-								})
-								lastRun := s.automationTimeLabel(sc.LastRunAt, s.tr("尚未运行", "Never"))
-								nextRun := s.automationTimeLabel(sc.NextRunAt, "—")
-								timing := fmt.Sprintf("%s %s · %s %s · %s %d",
-									s.tr("上次运行：", "Last: "), lastRun,
-									s.tr("下次运行：", "Next: "), nextRun,
-									s.tr("累计次数：", "Runs: "), sc.RunCount,
-								)
-								ui.Text(timing).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
-							})
-							if !sc.Completed {
-								s.consoleQuietBtn("auto-run-"+sc.ID, s.tr("立即执行", "Run Now"), func() {
-									if _, err := s.automationsRunNow(sc.ID); err != nil {
-										st.lastErr = err.Error()
-										s.invalidate()
-										return
-									}
-									st.lastErr = ""
-									s.viewsSetNotice(s.tr("已立即执行：", "Triggered now: ") + sc.Title)
-								})
-							}
-							s.consoleGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), func() {
-								if err := s.automationsDelete(sc.ID); err != nil {
-									st.lastErr = err.Error()
 									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "kpi-rec",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"auto-kpi-rec",
+								s.tr("周期调度", "Recurring Jobs"),
+								fmt.Sprint(len(recList)),
+								s.tr("Cron / 间隔轮询", "Cron & intervals"),
+								st.kindTab == "recurring",
+								func() {
+									st.kindTab = "recurring"
+									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "kpi-once",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"auto-kpi-once",
+								s.tr("单次定时", "One-Shot Jobs"),
+								fmt.Sprint(len(onceList)),
+								s.tr("到点自动触发", "Scheduled once"),
+								st.kindTab == "once",
+								func() {
+									st.kindTab = "once"
+									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "kpi-runs",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"auto-kpi-runs",
+								s.tr("累计执行", "Total Runs"),
+								fmt.Sprint(totalRuns),
+								fmt.Sprintf(s.tr("已完成 %d 项", "%d completed"), doneCount),
+								st.statusFilter == "done",
+								func() {
+									if st.statusFilter == "done" {
+										st.statusFilter = "all"
+									} else {
+										st.statusFilter = "done"
+									}
+									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "quick",
+						Render: func(p BentoPlacement) {
+							s.consoleCard("auto-quick-card", func() {
+								ui.Text(s.tr("快捷模板", "Quick Actions")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+								ui.Text(s.tr("一键填充常用调度预设", "Prefill common schedules")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+								wrapDir := p.Tier == BentoMedium
+								quickItem := func(k, lbl, sub string, fn func()) {
+									ui.Column().Key(k).Style(
+										style.Width(style.Fill), style.MinWidth(0), style.Padding(8, 10), style.Radius(10), style.Gap(2),
+										style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
+										style.Cursor(style.CursorPointer),
+									).Role(ui.RoleButton).Label(lbl).Children(func() {
+										ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+										ui.Text(sub).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+									}).OnClick(fn)
+								}
+								renderPresets := func() {
+									quickItem("auto-qp-daily", s.tr("每日 09:00 早报", "Daily 09:00 Brief"), "0 9 * * *", func() {
+										openPreset("daily", s.tr("每日工作早报", "Daily Morning Brief"), "0 9 * * *", s.tr("汇总今日日程、待办与收件箱重点事项", "Summarize today's calendar, todos, and inbox highlights"))
+									})
+									quickItem("auto-qp-once", s.tr("30 分钟后提醒", "Remind in 30m"), "+30m", func() {
+										openPreset("once", s.tr("阶段进度提醒", "Follow-up Reminder"), "+30m", "")
+									})
+									quickItem("auto-qp-hourly", s.tr("每小时巡检模板", "Hourly Check"), "1h", func() {
+										openPreset("hourly", s.tr("每小时状态巡检", "Hourly Status Check"), "1h", s.tr("检查关键任务进度，如有异常立即汇报", "Inspect active jobs and report anomalies"))
+									})
+								}
+								if wrapDir {
+									ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+										ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+											quickItem("auto-qp-daily", s.tr("每日 09:00 早报", "Daily 09:00 Brief"), "0 9 * * *", func() {
+												openPreset("daily", s.tr("每日工作早报", "Daily Morning Brief"), "0 9 * * *", s.tr("汇总今日日程、待办与收件箱重点事项", "Summarize today's calendar, todos, and inbox highlights"))
+											})
+										})
+										ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+											quickItem("auto-qp-once", s.tr("30 分钟后提醒", "Remind in 30m"), "+30m", func() {
+												openPreset("once", s.tr("阶段进度提醒", "Follow-up Reminder"), "+30m", "")
+											})
+										})
+									})
+								} else {
+									ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(renderPresets)
 								}
 							})
-						})
+						},
+					},
+					{
+						ID: "tasks",
+						Render: func(p BentoPlacement) {
+							s.consoleCard("auto-list-card", func() {
+								listTitle := s.tr("周期任务", "Recurring Tasks")
+								if st.kindTab == "once" {
+									listTitle = s.tr("一次性任务", "One-Shot Tasks")
+								}
+								ui.Row().Style(style.Align(style.Center)).Children(func() {
+									ui.Text(fmt.Sprintf("%s（%d）", listTitle, len(filtered))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+								})
 
-						if sc.Prompt != "" || sc.Condition != "" || sc.LastSummary != "" || sc.LastError != "" {
-							ui.Column().Style(
-								style.Padding(8, 10), style.Radius(10), style.Gap(3),
-								style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-							).Children(func() {
-								if sc.Condition != "" {
-									ui.Text(s.tr("触发条件：", "Condition: ")+sc.Condition).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+								if len(filtered) == 0 {
+									s.consoleFilledCard("auto-empty", func() {
+										ui.Text(s.tr("暂无匹配任务", "No matching tasks")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+										ui.Text(s.tr("点击右上角「+ 新建任务」创建一次性任务或周期任务。", "Click + New Task to create a one-shot or recurring task.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+									})
+									return
 								}
-								if sc.Prompt != "" {
-									ui.Text(sc.Prompt).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
-								}
-								if sc.LastError != "" {
-									ui.Text(s.tr("最近错误：", "Last error: ")+sc.LastError).Style(style.FontSize(11), style.TextColor(theme.ErrFg))
-								} else if sc.LastSummary != "" {
-									ui.Text(s.tr("最近摘要：", "Last summary: ")+oneLine(sc.LastSummary, 90)).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+
+								compactRow := p.Tier == BentoCompact
+								for _, sc := range filtered {
+									sc := sc
+									isOn := sc.Enabled && !sc.Paused && !sc.Completed
+									stLbl, stBg, stFg := s.tr("运行中", "Active"), theme.OkBg, theme.OkFg
+									if sc.Completed {
+										stLbl, stBg, stFg = s.tr("已完成", "Completed"), theme.SurfaceContainer, theme.Ink3
+									} else if !isOn {
+										stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
+									}
+
+									ui.Column().Key("auto-row-"+sc.ID).Style(
+										style.Width(style.Fill), style.Padding(12, 14), style.Radius(14), style.Gap(8),
+										style.Background(theme.SurfaceLow),
+									).Children(func() {
+										ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(compactRow)).Children(func() {
+											if !sc.Completed {
+												sw("auto-sw-"+sc.ID, fmt.Sprintf("Toggle %s", sc.Title), isOn, func(next bool) {
+													if err := s.automationsSetEnabled(sc.ID, next); err != nil {
+														st.lastErr = err.Error()
+														s.invalidate()
+													}
+												})
+											}
+											ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Gap(4)).Children(func() {
+												ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+													ui.Text(sc.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+													s.consolePill(s.automationExprLabel(sc), theme.SecContainer, theme.OnSecContainer)
+													if sc.Category == "watch" || sc.Category == "monitor" {
+														s.consolePill(s.tr("条件监控", "Monitor"), theme.RunBg, theme.RunFg)
+													}
+													s.consolePill(stLbl, stBg, stFg)
+												})
+												lastRun := s.automationTimeLabel(sc.LastRunAt, s.tr("尚未运行", "Never"))
+												nextRun := s.automationTimeLabel(sc.NextRunAt, "—")
+												timing := fmt.Sprintf("%s %s · %s %s · %s %d",
+													s.tr("上次运行：", "Last: "), lastRun,
+													s.tr("下次运行：", "Next: "), nextRun,
+													s.tr("累计次数：", "Runs: "), sc.RunCount,
+												)
+												ui.Text(timing).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
+											})
+											ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+												if !sc.Completed {
+													s.consoleQuietBtn("auto-run-"+sc.ID, s.tr("立即执行", "Run Now"), func() {
+														if _, err := s.automationsRunNow(sc.ID); err != nil {
+															st.lastErr = err.Error()
+															s.invalidate()
+															return
+														}
+														st.lastErr = ""
+														s.viewsSetNotice(s.tr("已立即执行：", "Triggered now: ") + sc.Title)
+													})
+												}
+												s.consoleGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), func() {
+													if err := s.automationsDelete(sc.ID); err != nil {
+														st.lastErr = err.Error()
+														s.invalidate()
+													}
+												})
+											})
+										})
+
+										if sc.Prompt != "" || sc.Condition != "" || sc.LastSummary != "" || sc.LastError != "" {
+											ui.Column().Style(
+												style.Padding(8, 10), style.Radius(10), style.Gap(3),
+												style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+											).Children(func() {
+												if sc.Condition != "" {
+													ui.Text(s.tr("触发条件：", "Condition: ")+sc.Condition).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+												}
+												if sc.Prompt != "" {
+													ui.Text(sc.Prompt).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+												}
+												if sc.LastError != "" {
+													ui.Text(s.tr("最近错误：", "Last error: ")+sc.LastError).Style(style.FontSize(11), style.TextColor(theme.ErrFg))
+												} else if sc.LastSummary != "" {
+													ui.Text(s.tr("最近摘要：", "Last summary: ")+oneLine(sc.LastSummary, 90)).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+												}
+											})
+										}
+									})
 								}
 							})
-						}
-					})
-				}
+						},
+					},
+				},
 			})
 		},
 	)

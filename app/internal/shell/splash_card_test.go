@@ -41,6 +41,27 @@ func TestAll20BuiltinSplashCardsAndCardChain(t *testing.T) {
 
 	for _, tc := range allBuiltins {
 		sid := "splash:" + tc.appID
+		// Landing pages are disabled by default: splashIDFor returns "" and
+		// openAppManual routes directly to each app's functional primary_view.
+		if appLandingPagesEnabled {
+			t.Fatalf("expected appLandingPagesEnabled=false by default")
+		}
+		if got := e.s.splashIDFor(tc.appID); got != "" {
+			t.Fatalf("splashIDFor(%q) = %q, want empty while landing pages are disabled", tc.appID, got)
+		}
+		if got := e.s.splashIDFor(tc.targetView); got != "" {
+			t.Fatalf("splashIDFor(%q) = %q, want empty while landing pages are disabled", tc.targetView, got)
+		}
+		direct := e.s.openAppManual(tc.appID, "user")
+		if direct.id != tc.targetView {
+			t.Fatalf("openAppManual(%q) opened %q want direct functional view %q", tc.appID, direct.id, tc.targetView)
+		}
+		if e.s.frags.byID(sid) != nil {
+			t.Fatalf("openAppManual(%q) must not open %s while landing pages are disabled", tc.appID, sid)
+		}
+		e.s.closeFragment(direct, "test")
+
+		// Preserved splash specs & renderer remain fully intact when invoked directly.
 		spec, ok := e.s.splashSpecFor(sid)
 		if !ok {
 			t.Fatalf("missing splashSpec for %s", sid)
@@ -48,9 +69,9 @@ func TestAll20BuiltinSplashCardsAndCardChain(t *testing.T) {
 		if spec.TargetView != tc.targetView {
 			t.Fatalf("%s targetView=%q want %q", sid, spec.TargetView, tc.targetView)
 		}
-		f := e.s.openAppManual(tc.appID, "user")
+		f := e.s.openFragment(sid, nil, "test-preserved-splash")
 		if f.id != sid {
-			t.Fatalf("openAppManual(%q) opened %q want %q", tc.appID, f.id, sid)
+			t.Fatalf("openFragment(%q) opened %q want %q", sid, f.id, sid)
 		}
 		tt := ui.NewTester(f.view, 376, 536)
 		settle(tt)
@@ -91,8 +112,18 @@ func TestCustomL2SplashToListToDetailThreeCardChain(t *testing.T) {
 	}
 	e.s.plugins.Reload()
 
-	// Manual click -> Card 1 (ledger:home custom splash view)
-	card1 := e.s.openAppManual("ledger", "user")
+	// Landing pages disabled: manual click bypasses ledger:home and lands straight on ledger:main.
+	if got := e.s.splashIDFor("ledger"); got != "" {
+		t.Fatalf("expected splashIDFor(ledger) empty when disabled, got %q", got)
+	}
+	manual := e.s.openAppManual("ledger", "user")
+	if manual.id != "ledger:main" || e.s.frags.byID("ledger:home") != nil {
+		t.Fatalf("openAppManual(ledger) must bypass splash and open ledger:main; got %q", manual.id)
+	}
+	e.s.closeFragment(manual, "test")
+
+	// Preserved custom splash view still renders and transitions cleanly when opened directly.
+	card1 := e.s.openFragment("ledger:home", nil, "test-preserved-splash")
 	if card1.id != "ledger:home" {
 		t.Fatalf("expected custom SplashView ledger:home, got %q", card1.id)
 	}

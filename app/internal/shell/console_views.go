@@ -340,7 +340,7 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 	}
 	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		ui.Column().Style(
-			style.MaxWidth(1040), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+			style.MaxWidth(1140), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 			pad, gap,
 		).Children(func() {
 			if floating {
@@ -762,10 +762,15 @@ func (s *Shell) consoleProjectsView() {
 			}
 
 			renderProjectGrid := func(keyPfx string, list []memory.ProjectMeta) {
-				for i := 0; i < len(list); i += 2 {
-					ui.Row().Key(fmt.Sprintf("%s-%d", keyPfx, i)).Style(style.Gap(14), style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
-						for j := i; j < min(i+2, len(list)); j++ {
-							p := list[j]
+				tiles := make([]BentoTile, 0, len(list))
+				for _, p := range list {
+					p := p
+					tiles = append(tiles, BentoTile{
+						ID:       p.ID,
+						PrefCols: 1,
+						MinCols:  1,
+						RowSpan:  1,
+						Render: func(BentoPlacement) {
 							dm := ve.projectDomain(p)
 							sc := ve.projectScope(p)
 							members := ve.membersFor(p)
@@ -787,12 +792,12 @@ func (s *Shell) consoleProjectsView() {
 							}
 
 							ui.Column().Key("pcard-"+p.ID).Style(
-								style.Grow(1), style.MinWidth(0), style.Padding(16, 18), style.Radius(16), style.Gap(10),
+								style.Width(style.Fill), style.Grow(1), style.MinWidth(0), style.Padding(16, 18), style.Radius(16), style.Gap(10),
 								style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 								style.Hover(style.Background(theme.SurfaceLow)), style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(p.Title).Children(func() {
 								// Row 1: Monogram + Scope & Type badges + file count
-								ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 									s.consoleMonogramGlyph(glyph, dm.Seed)
 									scBg, scFg := accent.Container, accent.OnContainer
 									if sc == "personal" || sc == "isolated" {
@@ -828,12 +833,19 @@ func (s *Shell) consoleProjectsView() {
 								s.console.projectDetailTab = "business"
 								s.consoleSwitchView(cViewProjectDetail)
 							})
-						}
-						if i+1 == len(list) {
-							ui.Box().Style(style.Grow(1))
-						}
+						},
 					})
 				}
+				// Adaptive Bento grid: 3 cols on Ultra (>=1024), 2 cols on Medium/Wide (480–1023), 1 col on Compact (<480).
+				maxCols := 2
+				if bentoTierForWidth(s.currentSurfaceWidth()) == BentoUltra {
+					maxCols = 3
+				}
+				s.renderBentoGrid(keyPfx, BentoSpec{
+					Gap:     14,
+					MaxCols: maxCols,
+					Tiles:   tiles,
+				})
 			}
 
 			// If developer-installed Agent Lite Modules define Project Categories,
@@ -991,7 +1003,7 @@ func (s *Shell) consoleProjectDetailFor(projectID string) {
 			// Project Meta Strip: Scope Badge + Type Badge + Member Stack + Invite
 			// (Project type is fixed at creation — no post-hoc business slot switching.)
 			s.consoleCard("pd-meta-strip", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
 					s.consoleMonogram(dm)
 					scBg, scFg := accent.Container, accent.OnContainer
 					if sc == "isolated" {
@@ -1405,6 +1417,7 @@ func (s *Shell) consoleKPITile(k, lbl, val, meta string) {
 func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, openTodos, doneTodos int, addProjectTodo func(string)) {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
+	members := ve.membersFor(p)
 
 	// Clean Project Summary (from OVERVIEW.md when available)
 	overview := ""
@@ -1413,66 +1426,196 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 			overview = strings.TrimSpace(string(raw))
 		}
 	}
-	if overview != "" {
-		ui.Column().Key("gen-overview").Style(
-			style.Padding(12, 14), style.Radius(12), style.Gap(4),
-			style.Background(theme.Paper2),
-		).Children(func() {
-			ui.Text(s.tr("项目概览", "Project Overview")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(truncateRunes(overview, 600, "…")).Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink2))
-		})
-	}
 
 	// Interactive Project Checklist backed by s.data.Todos
 	submitItem := func() {
 		addProjectTodo(s.strSig("console:proj:todo", &ve.projTodoDraft).Peek())
 	}
-	ui.Column().Key("gen-checklist").Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(8),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("项目待办（%d/%d）", "Project Todos (%d/%d)"), doneTodos, len(projTodos))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			if openTodos > 0 {
-				ui.Text(fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-			}
+
+	tiles := []BentoTile{
+		{
+			ID: "kpi-files",
+			Render: func(BentoPlacement) {
+				s.bentoMetricTile(
+					"gen-kpi-files",
+					s.tr("挂载资料", "Source Files"),
+					fmt.Sprint(p.SourceCount),
+					s.tr("点击查看文件", "View files"),
+					false,
+					func() {
+						s.console.projectDetailTab = "files"
+						s.invalidate()
+					},
+				)
+			},
+		},
+		{
+			ID: "kpi-todos",
+			Render: func(BentoPlacement) {
+				s.bentoMetricTile(
+					"gen-kpi-todos",
+					s.tr("待办完成", "Todos Done"),
+					fmt.Sprintf("%d/%d", doneTodos, len(projTodos)),
+					fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos),
+					false,
+					nil,
+				)
+			},
+		},
+		{
+			ID: "kpi-open",
+			Render: func(BentoPlacement) {
+				s.bentoMetricTile(
+					"gen-kpi-open",
+					s.tr("待推进项", "Open Items"),
+					fmt.Sprint(openTodos),
+					s.scopeLabel(ve.projectScope(p)),
+					false,
+					nil,
+				)
+			},
+		},
+		{
+			ID: "kpi-members",
+			Render: func(BentoPlacement) {
+				s.bentoMetricTile(
+					"gen-kpi-members",
+					s.tr("协作人数", "Members"),
+					fmt.Sprint(len(members)),
+					s.tr("更新于 ", "Updated ")+p.UpdatedAt.Format("01-02"),
+					false,
+					nil,
+				)
+			},
+		},
+	}
+
+	if overview != "" {
+		tiles = append(tiles, BentoTile{
+			ID: "overview",
+			Render: func(BentoPlacement) {
+				ui.Column().Key("gen-overview").Style(
+					style.Width(style.Fill), style.Grow(1), style.MinWidth(0),
+					style.Padding(12, 14), style.Radius(12), style.Gap(6),
+					style.Background(theme.Paper2),
+				).Children(func() {
+					ui.Text(s.tr("项目概览", "Project Overview")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(truncateRunes(overview, 600, "…")).Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+				})
+			},
 		})
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			s.bindInput("console:proj:todo", &ve.projTodoDraft, nil).
-				Placeholder(s.tr("+ 添加一条项目待办，回车保存…", "+ Add project todo…")).
-				OnSubmit(submitItem).Key("gen-td-in").Style(style.Grow(1), s.consoleInputStyle())
-			s.consolePrimaryBtn("gen-td-add", s.tr("添加", "Add"), submitItem)
-		})
-		if len(projTodos) == 0 {
-			ui.Text(s.tr("暂无待办项，可在上方快速添加。", "No todos yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-		}
-		for _, td := range projTodos {
-			td := td
-			ui.Row().Key("gtd-"+td.ID).Style(
-				style.Padding(8, 10), style.Radius(9), style.Gap(8), style.Align(style.Center),
-				style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
-				style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(td.Title).Children(func() {
-				chkBg := theme.Paper2
-				if td.Done {
-					chkBg = accent.Primary
-				}
-				ui.Box().Style(style.Width(16), style.Height(16), style.Radius(5), style.Background(chkBg), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-					if td.Done {
-						ui.Icon(iconCheck).Style(style.FontSize(10), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
+	}
+
+	tiles = append(tiles, BentoTile{
+		ID: "checklist",
+		Render: func(BentoPlacement) {
+			ui.Column().Key("gen-checklist").Style(
+				style.Width(style.Fill), style.Grow(1), style.MinWidth(0),
+				style.Padding(12, 14), style.Radius(12), style.Gap(8),
+				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
+			).Children(func() {
+				ui.Row().Style(style.Align(style.Center)).Children(func() {
+					ui.Text(fmt.Sprintf(s.tr("项目待办（%d/%d）", "Project Todos (%d/%d)"), doneTodos, len(projTodos))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Spacer()
+					if openTodos > 0 {
+						ui.Text(fmt.Sprintf(s.tr("待完成 %d 项", "%d open"), openTodos)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 					}
 				})
-				fg := theme.Ink
-				if td.Done {
-					fg = theme.Ink3
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					s.bindInput("console:proj:todo", &ve.projTodoDraft, nil).
+						Placeholder(s.tr("+ 添加一条项目待办，回车保存…", "+ Add project todo…")).
+						OnSubmit(submitItem).Key("gen-td-in").Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
+					s.consolePrimaryBtn("gen-td-add", s.tr("添加", "Add"), submitItem)
+				})
+				if len(projTodos) == 0 {
+					ui.Text(s.tr("暂无待办项，可在上方快速添加。", "No todos yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				}
-				ui.Text(td.Title).Style(style.FontSize(12.5), style.TextColor(fg), style.Grow(1))
-			}).OnClick(func() {
-				_, _, _ = s.data.Todos.SetDone([]string{td.ID}, !td.Done)
-				s.invalidate()
+				for _, td := range projTodos {
+					td := td
+					ui.Row().Key("gtd-"+td.ID).Style(
+						style.Padding(8, 10), style.Radius(9), style.Gap(8), style.Align(style.Center),
+						style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(td.Title).Children(func() {
+						chkBg := theme.Paper2
+						if td.Done {
+							chkBg = accent.Primary
+						}
+						ui.Box().Style(style.Width(16), style.Height(16), style.Radius(5), style.Background(chkBg), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
+							if td.Done {
+								ui.Icon(iconCheck).Style(style.FontSize(10), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
+							}
+						})
+						fg := theme.Ink
+						if td.Done {
+							fg = theme.Ink3
+						}
+						ui.Text(td.Title).Style(style.FontSize(12.5), style.TextColor(fg), style.Grow(1))
+					}).OnClick(func() {
+						_, _, _ = s.data.Todos.SetDone([]string{td.ID}, !td.Done)
+						s.invalidate()
+					})
+				}
 			})
+		},
+	})
+
+	var areas map[BentoTier][]string
+	if overview != "" {
+		areas = map[BentoTier][]string{
+			BentoUltra: {
+				"kpi-files kpi-todos kpi-open kpi-members",
+				"overview overview checklist checklist",
+			},
+			BentoWide: {
+				"kpi-files kpi-todos kpi-open",
+				"overview checklist checklist",
+				"kpi-members kpi-members kpi-members",
+			},
+			BentoMedium: {
+				"kpi-files kpi-todos",
+				"kpi-open kpi-members",
+				"overview overview",
+				"checklist checklist",
+			},
+			BentoCompact: {
+				"kpi-files",
+				"kpi-todos",
+				"kpi-open",
+				"kpi-members",
+				"overview",
+				"checklist",
+			},
 		}
+	} else {
+		areas = map[BentoTier][]string{
+			BentoUltra: {
+				"kpi-files kpi-todos kpi-open kpi-members",
+				"checklist checklist checklist checklist",
+			},
+			BentoWide: {
+				"kpi-files kpi-todos kpi-open",
+				"checklist checklist kpi-members",
+			},
+			BentoMedium: {
+				"kpi-files kpi-todos",
+				"kpi-open kpi-members",
+				"checklist checklist",
+			},
+			BentoCompact: {
+				"kpi-files",
+				"kpi-todos",
+				"kpi-open",
+				"kpi-members",
+				"checklist",
+			},
+		}
+	}
+
+	s.renderBentoGrid("pd-gen-bento-"+p.ID, BentoSpec{
+		Gap:   12,
+		Areas: areas,
+		Tiles: tiles,
 	})
 }
 
@@ -2796,6 +2939,87 @@ func (s *Shell) consoleCalendarView() {
 			})
 		},
 		func() {
+			// Adaptive Bento Calendar Summary Strip (4 cols Board -> 2 cols Medium Card -> 1 col Compact Card)
+			todayStr := now.Format("2006-01-02")
+			monthPrefix := ve.calMonth.Format("2006-01")
+			todayCnt, monthCnt, meetingCnt, milestoneCnt := 0, 0, 0, 0
+			for _, ev := range events {
+				dk := ev.StartAt.Format("2006-01-02")
+				if dk == todayStr {
+					todayCnt++
+				}
+				if strings.HasPrefix(dk, monthPrefix) {
+					monthCnt++
+				}
+				switch strings.ToLower(ev.Category) {
+				case "meeting":
+					meetingCnt++
+				case "milestone", "deadline":
+					milestoneCnt++
+				}
+			}
+			s.renderBentoGrid("cal-summary-bento", BentoSpec{
+				Gap: 12,
+				Tiles: []BentoTile{
+					{
+						ID: "cal-today-kpi",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"cal-kpi-today",
+								s.tr("今日日程", "Today"),
+								fmt.Sprint(todayCnt),
+								now.Format("01-02 Mon"),
+								ve.calSelectedDay == todayStr,
+								func() {
+									ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+									ve.calSelectedDay = todayStr
+									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "cal-month-kpi",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"cal-kpi-month",
+								s.tr("本月日程", "This Month"),
+								fmt.Sprint(monthCnt),
+								ve.calMonth.Format("2006-01"),
+								false,
+								nil,
+							)
+						},
+					},
+					{
+						ID: "cal-meet-kpi",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"cal-kpi-meet",
+								s.tr("会议安排", "Meetings"),
+								fmt.Sprint(meetingCnt),
+								fmt.Sprintf(s.tr("全部 %d 项", "%d total"), len(events)),
+								false,
+								nil,
+							)
+						},
+					},
+					{
+						ID: "cal-mile-kpi",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"cal-kpi-mile",
+								s.tr("里程碑 / 截止", "Milestones"),
+								fmt.Sprint(milestoneCnt),
+								s.tr("关键节点跟踪", "Key checkpoints"),
+								false,
+								nil,
+							)
+						},
+					},
+				},
+			})
+
 			if ve.calAddOpen {
 				s.consoleCard("c-cal-form", func() {
 					ui.Text(s.tr("新建日程安排", "Create Calendar Event")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
@@ -3322,8 +3546,79 @@ func (s *Shell) consoleResourcesView() {
 			})
 		},
 		func() {
+			// Adaptive Bento Summary Strip for Artifacts (4 cols Board -> 2 cols Medium Card -> 1 col Compact Card)
+			s.renderBentoGrid("res-summary-bento", BentoSpec{
+				Gap: 12,
+				Tiles: []BentoTile{
+					{
+						ID: "res-kpi-apps",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"res-sum-apps",
+								s.tr("内置工具应用", "Built-in Apps"),
+								fmt.Sprint(cntApps),
+								s.tr("一键停靠看板", "Dock into Board"),
+								ve.resFilter == "apps",
+								func() {
+									ve.resFilter = "apps"
+									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "res-kpi-cards",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"res-sum-cards",
+								s.tr("交互产物卡片", "Interactive Cards"),
+								fmt.Sprint(cntCard),
+								s.tr("对话沉淀卡片", "Captured in chat"),
+								ve.resFilter == "card",
+								func() {
+									ve.resFilter = "card"
+									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "res-kpi-docs",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"res-sum-docs",
+								s.tr("正式交付文档", "Deliverable Docs"),
+								fmt.Sprint(cntDoc),
+								s.tr("报告与方案", "Reports & briefs"),
+								ve.resFilter == "doc",
+								func() {
+									ve.resFilter = "doc"
+									s.invalidate()
+								},
+							)
+						},
+					},
+					{
+						ID: "res-kpi-tables",
+						Render: func(BentoPlacement) {
+							s.bentoMetricTile(
+								"res-sum-tables",
+								s.tr("结构化数据表", "Data Tables"),
+								fmt.Sprint(cntTable),
+								s.tr("CSV / JSON / 表格", "CSV & spreadsheets"),
+								ve.resFilter == "table",
+								func() {
+									ve.resFilter = "table"
+									s.invalidate()
+								},
+							)
+						},
+					},
+				},
+			})
+
 			// Type Filter Tabs: unified 5-tab taxonomy across Board & Floating Card
-			ui.Row().Key("res-filter-bar").Style(style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
+			ui.Row().Key("res-filter-bar").Style(style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				ft := func(id, lbl string, n int) {
 					act := ve.resFilter == id
 					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
@@ -3372,25 +3667,37 @@ func (s *Shell) consoleResourcesView() {
 						ui.Text(s.tr("内置应用", "Built-in Apps")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
 						s.consolePill(fmt.Sprintf("%d", len(builtinApps)), accent.Container, accent.OnContainer)
 					})
-					ui.Row().Style(style.Gap(10), style.Wrap(true)).Children(func() {
-						for _, sp := range builtinApps {
-							sp := sp
-							ui.Column().Key("cres-app-"+sp.TargetParam).Style(
-								style.Width(240), style.Padding(11, 13), style.Radius(14), style.Gap(8),
-								style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-							).Children(func() {
-								ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-									ui.Icon(s.appIcon(sp.TargetParam)).Style(style.FontSize(15), style.TextColor(accent.Primary), style.NoShrink(true))
-									ui.Text(sp.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-								})
-								ui.Text(sp.Subtitle).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.38))
-								ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-									s.consoleQuietBtn("cres-app-dock-"+sp.TargetParam, s.tr("打开", "Open"), func() {
-										_ = s.DockSurfaceToBoard(sp.ID)
+					appTiles := make([]BentoTile, 0, len(builtinApps))
+					for _, sp := range builtinApps {
+						sp := sp
+						appTiles = append(appTiles, BentoTile{
+							ID:       sp.TargetParam,
+							PrefCols: 1,
+							MinCols:  1,
+							RowSpan:  1,
+							Render: func(BentoPlacement) {
+								ui.Column().Key("cres-app-"+sp.TargetParam).Style(
+									style.Width(style.Fill), style.Grow(1), style.MinWidth(0),
+									style.Padding(11, 13), style.Radius(14), style.Gap(8),
+									style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+								).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+										ui.Icon(s.appIcon(sp.TargetParam)).Style(style.FontSize(15), style.TextColor(accent.Primary), style.NoShrink(true))
+										ui.Text(sp.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+									})
+									ui.Text(sp.Subtitle).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.38))
+									ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+										s.consoleQuietBtn("cres-app-dock-"+sp.TargetParam, s.tr("打开", "Open"), func() {
+											_ = s.DockSurfaceToBoard(sp.ID)
+										})
 									})
 								})
-							})
-						}
+							},
+						})
+					}
+					s.renderBentoGrid("cres-apps-bento", BentoSpec{
+						Gap:   10,
+						Tiles: appTiles,
 					})
 				})
 			}

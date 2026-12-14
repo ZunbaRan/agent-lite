@@ -126,19 +126,12 @@ func TestAppsManagerCardOpensTargetApp(t *testing.T) {
 		t.Fatalf("click Open: %v", err)
 	}
 	tt.Frame()
-	// Manual click opens Card 1 (Splash Landing Page); clicking its CTA spawns Card 2 (builtin:mcp).
-	sp := e.s.frags.byID("splash:mcp-manager")
-	if sp == nil {
-		t.Fatalf("expected MCP Servers splash card (Card 1) to open from Apps Manager")
+	// With app landing pages disabled, manual click goes directly to functional view (builtin:mcp).
+	if e.s.frags.byID("splash:mcp-manager") != nil {
+		t.Fatalf("expected splash:mcp-manager to be bypassed while landing pages are disabled")
 	}
-	spt := ui.NewTester(sp.view, 376, 536)
-	settle(spt)
-	if err := spt.Click("Open MCP Servers"); err != nil {
-		t.Fatalf("click splash CTA: %v (texts=%q)", err, spt.Texts())
-	}
-	spt.Frame()
 	if e.s.frags.byID("builtin:mcp") == nil {
-		t.Fatalf("expected MCP Servers functional card (Card 2) to open from Splash CTA")
+		t.Fatalf("expected MCP Servers functional card (builtin:mcp) to open directly from Apps Manager")
 	}
 }
 
@@ -176,21 +169,13 @@ func TestExternalPluginAutoDiscoveredAndOpenedInShell(t *testing.T) {
 		t.Fatalf("click Open on custom plugin: %v", err)
 	}
 	at.Frame()
-	// Manual click on a custom plugin opens Card 1 (splash:habits); clicking CTA spawns Card 2 (habits:main).
-	sp := e.s.frags.byID("splash:habits")
-	if sp == nil {
-		t.Fatalf("expected splash:habits (Card 1) to open on manual click")
+	// With app landing pages disabled, manual click on a custom plugin goes straight to habits:main.
+	if e.s.frags.byID("splash:habits") != nil {
+		t.Fatalf("expected splash:habits to be bypassed while landing pages are disabled")
 	}
-	spt := ui.NewTester(sp.view, 376, 536)
-	settle(spt)
-	if err := spt.Click("Open Habit Tracker"); err != nil {
-		t.Fatalf("click custom splash CTA: %v (texts=%q)", err, spt.Texts())
-	}
-	spt.Frame()
-
 	pf := e.s.frags.byID("habits:main")
 	if pf == nil {
-		t.Fatalf("expected habits:main fragment to open")
+		t.Fatalf("expected habits:main fragment to open directly on manual click")
 	}
 	pt := ui.NewTester(pf.view, 350, 460)
 	settle(pt)

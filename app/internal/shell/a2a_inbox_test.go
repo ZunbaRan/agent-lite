@@ -46,7 +46,8 @@ func TestAgentNameNotificationsPermissionAndLAN_A2A_Inbox(t *testing.T) {
 		t.Fatalf("expected 4th Notifications permission (0/4); texts=%q", pJoined)
 	}
 
-	// 3. Splash cards for Inbox & LAN A2A follow Card 1 -> Card 2 without any back-to-splash button.
+	// 3. Manual clicks for Inbox & LAN A2A bypass disabled splash pages directly to primary_view,
+	// while preserved splash renderers still work when opened directly.
 	for _, tc := range []struct {
 		appID  string
 		target string
@@ -54,10 +55,13 @@ func TestAgentNameNotificationsPermissionAndLAN_A2A_Inbox(t *testing.T) {
 		{"inbox", "builtin:inbox"},
 		{"a2a", "builtin:a2a"},
 	} {
-		sp := e.s.openAppManual(tc.appID, "user")
-		if sp.id != "splash:"+tc.appID {
-			t.Fatalf("openAppManual(%q)=%q", tc.appID, sp.id)
+		direct := e.s.openAppManual(tc.appID, "user")
+		if direct.id != tc.target {
+			t.Fatalf("openAppManual(%q)=%q want direct %q", tc.appID, direct.id, tc.target)
 		}
+		e.s.closeFragment(direct, "test")
+
+		sp := e.s.openFragment("splash:"+tc.appID, nil, "test-preserved-splash")
 		spt := ui.NewTester(sp.view, 376, 536)
 		settle(spt)
 		spec, _ := e.s.splashSpecFor(sp.id)

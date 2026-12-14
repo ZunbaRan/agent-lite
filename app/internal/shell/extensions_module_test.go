@@ -174,6 +174,7 @@ func TestExtensionsHubAndAgentLiteModuleHarness(t *testing.T) {
 	if err := ct.Click("Modules"); err != nil {
 		t.Fatalf("click Modules tab: %v", err)
 	}
+	ct.Resize(1120, 1400)
 	settle(ct)
 	modTxt := strings.Join(ct.Texts(), " | ")
 	if !strings.Contains(modTxt, "营销业务模块") || !strings.Contains(modTxt, "营销投放中心 →") {

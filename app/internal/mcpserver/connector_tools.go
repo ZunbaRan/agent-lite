@@ -2,11 +2,74 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"agentlite/internal/sysmgr"
 )
+
+type connectorRuntimeOpts struct {
+	settingsPath string
+	emailTLS     *tls.Config
+}
+
+var connectorOptsByServer sync.Map // map[*Server]*connectorRuntimeOpts
+
+// SetConnectorSettingsPath overrides the setting.json path used by github_connector
+// and email_connector on this Server (primarily for isolated tests).
+func (s *Server) SetConnectorSettingsPath(path string) {
+	opts := s.getConnectorOpts()
+	opts.settingsPath = strings.TrimSpace(path)
+}
+
+// SetConnectorEmailTLSConfig overrides TLS verification for email_connector on
+// this Server (primarily for local self-signed TLS server tests).
+func (s *Server) SetConnectorEmailTLSConfig(tlsCfg *tls.Config) {
+	opts := s.getConnectorOpts()
+	opts.emailTLS = tlsCfg
+}
+
+func (s *Server) getConnectorOpts() *connectorRuntimeOpts {
+	if v, ok := connectorOptsByServer.Load(s); ok {
+		return v.(*connectorRuntimeOpts)
+	}
+	opts := &connectorRuntimeOpts{}
+	actual, _ := connectorOptsByServer.LoadOrStore(s, opts)
+	return actual.(*connectorRuntimeOpts)
+}
+
+type connectorSettingsDisk struct {
+	GitHub sysmgr.GitHubConnectorConfig `json:"github"`
+	Email  sysmgr.EmailConnectorConfig  `json:"email"`
+}
+
+func (s *Server) loadConnectorSettings() connectorSettingsDisk {
+	path := ""
+	if v, ok := connectorOptsByServer.Load(s); ok {
+		path = v.(*connectorRuntimeOpts).settingsPath
+	}
+	if path == "" {
+		path = strings.TrimSpace(os.Getenv("AGENT_LITE_CONFIG"))
+	}
+	if path == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			path = filepath.Join(home, ".agent_lite", "setting.json")
+		}
+	}
+	var out connectorSettingsDisk
+	if path == "" {
+		return out
+	}
+	if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+		_ = json.Unmarshal(b, &out)
+	}
+	return out
+}
 
 // SetConnectorStore connects the independent ConnectorStore (compatible with
 // Claude Code / Codex / Antigravity Plugin+MCP packages) to the MCP server.
@@ -163,4 +226,280 @@ func (s *Server) addConnectorTools() {
 		}
 	}
 	addOn(s, "connector_manage", "Manage independent Just-in-Time Connectors (compatible with Claude Code / Codex / Antigravity Plugin+MCP packages; NOT apps or artifacts). Use request_connect to pop a 1-Click Read-only authorization card when an unconnected external service is needed.", handler, s.srv, s.studioSrv, s.workerSrv)
+
+	s.addGitHubConnectorTool()
+	s.addEmailConnectorTool()
+}
+
+func (s *Server) addGitHubConnectorTool() {
+	handler := func(ctx context.Context, in struct {
+		Action string   `json:"action" jsonschema:"status, test_connection, list_repos, list_issues, list_prs, get_issue, create_issue, or search_code"`
+		Owner  string   `json:"owner,omitempty" jsonschema:"repository owner or org (falls back to configured default_owner)"`
+		Repo   string   `json:"repo,omitempty" jsonschema:"repository name (or owner/repo)"`
+		State  string   `json:"state,omitempty" jsonschema:"open, closed, or all (default open)"`
+		Number int      `json:"number,omitempty" jsonschema:"issue number for get_issue"`
+		Title  string   `json:"title,omitempty" jsonschema:"issue title for create_issue"`
+		Body   string   `json:"body,omitempty" jsonschema:"issue body for create_issue"`
+		Labels []string `json:"labels,omitempty" jsonschema:"optional labels for create_issue"`
+		Query  string   `json:"query,omitempty" jsonschema:"search query for search_code"`
+		Limit  int      `json:"limit,omitempty" jsonschema:"max items to return (default 20)"`
+	}) (*Result, any, error) {
+		act := strings.ToLower(strings.TrimSpace(in.Action))
+		if act == "" {
+			act = "status"
+		}
+		cfg := s.loadConnectorSettings().GitHub
+		if act == "status" {
+			mode := "read_write"
+			if cfg.ReadOnly {
+				mode = "read_only"
+			}
+			return textResult(
+				fmt.Sprintf("GitHub connector: enabled=%v, configured=%v, mode=%s, default_owner=%q",
+					cfg.Enabled, strings.TrimSpace(cfg.Token) != "", mode, cfg.DefaultOwner),
+				map[string]any{
+					"enabled":       cfg.Enabled,
+					"configured":    strings.TrimSpace(cfg.Token) != "",
+					"read_only":     cfg.ReadOnly,
+					"default_owner": cfg.DefaultOwner,
+					"base_url":      cfg.BaseURL,
+				},
+			)
+		}
+		if !cfg.Enabled || strings.TrimSpace(cfg.Token) == "" {
+			return fail("GitHub connector is not configured or enabled. Open Extensions -> Connectors -> GitHub to set your Personal Access Token.")
+		}
+		if isBGWorker(ctx) && act == "create_issue" {
+			return fail("background workers have read-only access to github_connector (create_issue blocked)")
+		}
+
+		client := sysmgr.NewGitHubClient(cfg)
+		if s.connStore != nil {
+			s.connStore.RecordAccess("github", act, strings.TrimSpace(in.Owner+"/"+in.Repo))
+		}
+
+		switch act {
+		case "test_connection":
+			user, err := client.TestConnection(ctx)
+			if err != nil {
+				return fail("GitHub connection failed: %v", err)
+			}
+			return textResult(fmt.Sprintf("GitHub connected as @%s (%s)", user.Login, user.Name), user)
+
+		case "list_repos":
+			repos, err := client.ListRepos(ctx, in.Owner, in.Limit)
+			if err != nil {
+				return fail("%v", err)
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "GitHub repositories (%d):\n", len(repos))
+			for _, r := range repos {
+				vis := "public"
+				if r.Private {
+					vis = "private"
+				}
+				fmt.Fprintf(&sb, "- %s (%s, ★%d) %s\n", r.FullName, vis, r.Stars, r.Description)
+			}
+			return textResult(strings.TrimSpace(sb.String()), map[string]any{"repos": repos})
+
+		case "list_issues":
+			issues, err := client.ListIssues(ctx, in.Owner, in.Repo, in.State, in.Limit)
+			if err != nil {
+				return fail("%v", err)
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "GitHub issues (%d):\n", len(issues))
+			for _, it := range issues {
+				fmt.Fprintf(&sb, "- #%d [%s] %s (@%s) %s\n", it.Number, it.State, it.Title, it.Author, it.HTMLURL)
+			}
+			return textResult(strings.TrimSpace(sb.String()), map[string]any{"issues": issues})
+
+		case "list_prs":
+			prs, err := client.ListPullRequests(ctx, in.Owner, in.Repo, in.State, in.Limit)
+			if err != nil {
+				return fail("%v", err)
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "GitHub pull requests (%d):\n", len(prs))
+			for _, pr := range prs {
+				fmt.Fprintf(&sb, "- #%d [%s] %s (%s -> %s, @%s) %s\n", pr.Number, pr.State, pr.Title, pr.HeadRef, pr.BaseRef, pr.Author, pr.HTMLURL)
+			}
+			return textResult(strings.TrimSpace(sb.String()), map[string]any{"pull_requests": prs})
+
+		case "get_issue":
+			issue, err := client.GetIssue(ctx, in.Owner, in.Repo, in.Number)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(
+				fmt.Sprintf("#%d [%s] %s\nAuthor: @%s\nURL: %s\n\n%s", issue.Number, issue.State, issue.Title, issue.Author, issue.HTMLURL, issue.Body),
+				issue,
+			)
+
+		case "create_issue":
+			if cfg.ReadOnly {
+				return fail("github connector is in read-only mode (create_issue blocked)")
+			}
+			target := strings.TrimSpace(in.Repo)
+			if o := strings.TrimSpace(in.Owner); o != "" {
+				target = o + "/" + target
+			} else if cfg.DefaultOwner != "" && !strings.Contains(target, "/") {
+				target = cfg.DefaultOwner + "/" + target
+			}
+			if !s.confirm(ctx, ConfirmRequest{
+				Title: fmt.Sprintf("在 GitHub 仓库 %s 创建 Issue？", target),
+				Items: []string{
+					"标题：" + strings.TrimSpace(in.Title),
+					"仓库：" + target,
+				},
+				Verb:   "创建 Issue",
+				Detail: "GitHub Connector 写入操作需要你明确确认。",
+			}) {
+				return textResult("rejected by user", map[string]any{"rejected": true})
+			}
+			issue, err := client.CreateIssue(ctx, in.Owner, in.Repo, in.Title, in.Body, in.Labels)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(fmt.Sprintf("已创建 GitHub Issue #%d: %s (%s)", issue.Number, issue.Title, issue.HTMLURL), issue)
+
+		case "search_code":
+			matches, err := client.SearchCode(ctx, in.Query, in.Limit)
+			if err != nil {
+				return fail("%v", err)
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "GitHub code matches (%d):\n", len(matches))
+			for _, m := range matches {
+				fmt.Fprintf(&sb, "- %s: %s (%s)\n", m.Repository, m.Path, m.HTMLURL)
+			}
+			return textResult(strings.TrimSpace(sb.String()), map[string]any{"matches": matches})
+
+		default:
+			return fail("github_connector action must be status, test_connection, list_repos, list_issues, list_prs, get_issue, create_issue, or search_code; got %q", act)
+		}
+	}
+	addOn(s, "github_connector", "Query repositories, issues, pull requests, search code, or create issues via the user's configured GitHub connector.", handler, s.srv, s.studioSrv, s.workerSrv)
+}
+
+func (s *Server) addEmailConnectorTool() {
+	handler := func(ctx context.Context, in struct {
+		Action  string   `json:"action" jsonschema:"status, test_connection, list_inbox, search_mail, read_mail, or send_mail"`
+		Query   string   `json:"query,omitempty" jsonschema:"search keyword for search_mail"`
+		UID     uint32   `json:"uid,omitempty" jsonschema:"IMAP message UID for read_mail"`
+		Limit   int      `json:"limit,omitempty" jsonschema:"max emails to list/search (default 20)"`
+		To      []string `json:"to,omitempty" jsonschema:"recipient email addresses for send_mail"`
+		Subject string   `json:"subject,omitempty" jsonschema:"email subject for send_mail"`
+		Body    string   `json:"body,omitempty" jsonschema:"plain-text email body for send_mail"`
+	}) (*Result, any, error) {
+		act := strings.ToLower(strings.TrimSpace(in.Action))
+		if act == "" {
+			act = "status"
+		}
+		cfg := sysmgr.ResolveEmailConfig(s.loadConnectorSettings().Email)
+		if act == "status" {
+			mode := "read_write"
+			if cfg.ReadOnly {
+				mode = "read_only"
+			}
+			return textResult(
+				fmt.Sprintf("Email connector: enabled=%v, email=%q, preset=%s, mode=%s",
+					cfg.Enabled, cfg.Email, cfg.Preset, mode),
+				map[string]any{
+					"enabled":   cfg.Enabled,
+					"email":     cfg.Email,
+					"preset":    cfg.Preset,
+					"read_only": cfg.ReadOnly,
+					"imap_host": cfg.IMAPHost,
+					"smtp_host": cfg.SMTPHost,
+				},
+			)
+		}
+		if !cfg.Enabled || cfg.Email == "" || cfg.Password == "" {
+			return fail("Email connector is not configured or enabled. Open Extensions -> Connectors -> Email to configure your mailbox.")
+		}
+		if isBGWorker(ctx) && act == "send_mail" {
+			return fail("background workers have read-only access to email_connector (send_mail blocked)")
+		}
+
+		client := sysmgr.NewEmailClient(cfg)
+		if v, ok := connectorOptsByServer.Load(s); ok {
+			if tlsCfg := v.(*connectorRuntimeOpts).emailTLS; tlsCfg != nil {
+				client.SetTLSConfig(tlsCfg)
+			}
+		}
+
+		switch act {
+		case "test_connection":
+			res, err := client.TestConnection(ctx)
+			if err != nil {
+				return fail("Email connection failed: %v", err)
+			}
+			return textResult(res.Detail, res)
+
+		case "list_inbox":
+			msgs, err := client.ListInbox(ctx, in.Limit)
+			if err != nil {
+				return fail("%v", err)
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Inbox (%d recent emails):\n", len(msgs))
+			for _, m := range msgs {
+				fmt.Fprintf(&sb, "- [UID %d] %s | From: %s | %s\n", m.UID, m.Subject, m.From, m.Date)
+			}
+			return textResult(strings.TrimSpace(sb.String()), map[string]any{"messages": msgs})
+
+		case "search_mail":
+			msgs, err := client.SearchMail(ctx, in.Query, in.Limit)
+			if err != nil {
+				return fail("%v", err)
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "Email search results (%d):\n", len(msgs))
+			for _, m := range msgs {
+				fmt.Fprintf(&sb, "- [UID %d] %s | From: %s | %s\n", m.UID, m.Subject, m.From, m.Date)
+			}
+			return textResult(strings.TrimSpace(sb.String()), map[string]any{"messages": msgs})
+
+		case "read_mail":
+			msg, err := client.ReadMail(ctx, in.UID)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(
+				fmt.Sprintf("Subject: %s\nFrom: %s\nTo: %s\nDate: %s\nUID: %d\n\n%s",
+					msg.Subject, msg.From, msg.To, msg.Date, msg.UID, msg.Body),
+				msg,
+			)
+
+		case "send_mail":
+			if cfg.ReadOnly {
+				return fail("email connector is in read-only mode (send_mail blocked)")
+			}
+			if !s.confirm(ctx, ConfirmRequest{
+				Title: fmt.Sprintf("发送邮件给 %s？", strings.Join(in.To, ", ")),
+				Items: []string{
+					"发件人：" + cfg.Email,
+					"收件人：" + strings.Join(in.To, ", "),
+					"主题：" + strings.TrimSpace(in.Subject),
+				},
+				Verb:   "发送邮件",
+				Detail: "对外发送邮件必须经你明确确认。",
+			}) {
+				return textResult("rejected by user", map[string]any{"rejected": true})
+			}
+			if err := client.SendMail(ctx, in.To, in.Subject, in.Body); err != nil {
+				return fail("%v", err)
+			}
+			return textResult(fmt.Sprintf("已发送邮件至 %s（主题：%s）", strings.Join(in.To, ", "), strings.TrimSpace(in.Subject)), map[string]any{
+				"sent":    true,
+				"to":      in.To,
+				"subject": in.Subject,
+			})
+
+		default:
+			return fail("email_connector action must be status, test_connection, list_inbox, search_mail, read_mail, or send_mail; got %q", act)
+		}
+	}
+	addOn(s, "email_connector", "Read inbox, search emails, fetch message content, or send email via the user's configured IMAP/SMTP Email connector.", handler, s.srv, s.studioSrv, s.workerSrv)
 }

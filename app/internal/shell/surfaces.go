@@ -1043,9 +1043,8 @@ func (s *Shell) renderSettingsCategoryTab(tab string) {
 
 // ==================== SHARED BOARD HEADER TEAR-OUT BUTTON ====================
 
-// renderTearOutBtn renders the subtle "↗ 拆出卡片" (or "已拆出 · 放回") pill in
-// Board module headers and individual Setting cards. Hidden automatically when
-// already rendering inside a HostFloatingCard.
+// renderTearOutBtn renders an icon-only pop-out / dock-back button (↗ / ↙)
+// with hover tooltip. Hidden automatically when already inside a HostFloatingCard.
 func (s *Shell) renderTearOutBtn(surfaceID, key string) {
 	if s.currentSurfaceHost() == HostFloatingCard {
 		return
@@ -1058,31 +1057,33 @@ func (s *Shell) renderTearOutBtn(surfaceID, key string) {
 	tornOut := s.IsSurfaceTornOut(norm)
 
 	if tornOut {
-		lbl := s.tr("已拆出 · 放回", "Torn out · Dock")
 		ui.Row().Key(key).Style(
-			style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
+			style.Width(28), style.Height(28), style.Radius(999),
+			style.Align(style.Center), style.Justify(style.Center),
 			style.Background(accent.Container), style.Hover(style.Background(theme.SurfaceHigh)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
-		).Role(ui.RoleButton).Label(lbl + " " + norm).Tooltip(s.tr("收回桌面悬浮卡片到看板", "Dock floating card back to Board")).Children(func() {
-			ui.Icon(lucide.ArrowDownLeft()).Style(style.FontSize(12), style.TextColor(accent.OnContainer), style.NoShrink(true))
-			ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnContainer), style.SingleLine(true))
+		).Role(ui.RoleButton).Label(s.tr("放回看板", "Dock") + " " + norm).Tooltip(s.tr("收回桌面悬浮卡片到看板", "Dock floating card back to Board")).Children(func() {
+			ui.Icon(lucide.ArrowDownLeft()).Style(style.FontSize(14), style.TextColor(accent.OnContainer), style.NoShrink(true))
 		}).OnClick(func() {
 			_ = s.DockSurfaceToBoard(norm)
 		})
 		return
 	}
 
-	lbl := s.tr("拆出卡片", "Tear out")
 	ui.Row().Key(key).Style(
-		style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
+		style.Width(28), style.Height(28), style.Radius(999),
+		style.Align(style.Center), style.Justify(style.Center),
 		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
 		style.Hover(style.Background(theme.SurfaceHigh)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
-	).Role(ui.RoleButton).Label(lbl + " " + norm).Tooltip(s.tr("拆出为独立桌面悬浮卡片", "Tear out as floating desktop card")).Children(func() {
-		ui.Icon(lucide.ArrowUpRight()).Style(style.FontSize(12), style.TextColor(theme.Ink2), style.NoShrink(true))
-		ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+	).Role(ui.RoleButton).Label(s.tr("弹出卡片", "Pop out") + " " + norm).Tooltip(s.tr("弹出为独立桌面悬浮卡片", "Pop out as floating desktop card")).Children(func() {
+		ui.Icon(lucide.ArrowUpRight()).Style(style.FontSize(14), style.TextColor(theme.Ink2), style.NoShrink(true))
 	}).OnClick(func() {
-		_, _ = s.TearOutSurface(norm)
+		f, err := s.TearOutSurface(norm)
+		if err == nil && f != nil && f.win != nil {
+			f.win.Show()
+			f.win.Focus()
+		}
 	})
 }
 

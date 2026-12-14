@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/plugin"
@@ -570,17 +571,17 @@ func (s *Shell) boardConsoleView(bp *BoardBlueprint, _ theme.SeedPalette) {
 						ui.Text(desc).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 					}
 				})
-				popBtn := ui.Box().Key("pop-"+activeSlot.FragmentID).Group().Style(
-					style.Padding(5, 11), style.MinHeight(28), style.Radius(999),
+				popBtn := ui.Row().Key("pop-"+activeSlot.FragmentID).Group().Style(
+					style.Width(28), style.Height(28), style.Radius(999),
+					style.Align(style.Center), style.Justify(style.Center),
 					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 					style.Hover(style.Background(theme.SurfaceHigh), style.BorderColor(theme.Outline)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label("Detach " + activeSlot.Label)
+				).Role(ui.RoleButton).Label("Detach " + activeSlot.Label).Tooltip(s.tr("独立弹出为悬浮卡片", "Pop out as floating card"))
 				popBtn.Children(func() {
-					ui.Text(s.tr("独立弹出 ↗", "Pop out ↗")).Style(
-						style.FontSize(11), style.FontWeight(500),
+					ui.Icon(lucide.ArrowUpRight()).Style(
+						style.FontSize(14),
 						style.TextColor(theme.Ink2), style.GroupHover(style.TextColor(theme.Ink)),
-						style.Margin(style.AutoMargin), style.SingleLine(true),
 					)
 				}).OnClick(func() {
 					s.DetachBoardSlot(bp.ID, activeSlot.FragmentID)

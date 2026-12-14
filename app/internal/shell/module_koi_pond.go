@@ -120,10 +120,9 @@ type pondFish struct {
 	Name          string
 	Mood          string // e.g. "摸鱼中", "喝咖啡", "搬砖中", "划水中"
 	IsSelf        bool
-	IsDemo        bool
 	PeerAddr      string
 	ColorIdx      int
-	Scale         float32 // 0.88 .. 1.15
+	Scale         float32 // 1.08 .. 1.30
 	X, Y          float32 // normalized 0..1 inside pond
 	Angle         float32 // radians
 	Speed         float32 // normalized units / sec
@@ -162,22 +161,20 @@ type PondBubbleLogEntry struct {
 	FromID    string `json:"from_id"`
 	FromName  string `json:"from_name"`
 	Text      string `json:"text"`
-	Source    string `json:"source"` // "self" | "lan" | "demo"
+	Source    string `json:"source"` // "self" | "lan"
 	Timestamp string `json:"timestamp"`
 }
 
 type koiPondPersisted struct {
-	MyMood        string               `json:"my_mood,omitempty"`
-	DemoFishCount int                  `json:"demo_fish_count,omitempty"`
-	FeedCount     int                  `json:"feed_count,omitempty"`
-	History       []PondBubbleLogEntry `json:"history,omitempty"`
+	MyMood    string               `json:"my_mood,omitempty"`
+	FeedCount int                  `json:"feed_count,omitempty"`
+	History   []PondBubbleLogEntry `json:"history,omitempty"`
 }
 
 type koiPondState struct {
 	mu           sync.Mutex
 	loaded       bool
 	myMood       string
-	demoCount    int
 	feedCount    int
 	fish         []*pondFish
 	bubbles      []pondAirBubble
@@ -242,9 +239,12 @@ func (st *koiPondState) ensureInitialized(s *Shell) {
 				if strings.TrimSpace(saved.MyMood) != "" {
 					st.myMood = saved.MyMood
 				}
-				st.demoCount = saved.DemoFishCount
 				st.feedCount = saved.FeedCount
-				st.history = saved.History
+				for _, entry := range saved.History {
+					if entry.Source != "demo" {
+						st.history = append(st.history, entry)
+					}
+				}
 			}
 		}
 	}
@@ -252,7 +252,6 @@ func (st *koiPondState) ensureInitialized(s *Shell) {
 		st.myMood = "摸鱼中"
 	}
 	st.syncSelfAndPeersLocked(s)
-	st.reconcileDemoFishLocked()
 }
 
 func (st *koiPondState) persistLocked(s *Shell) {
@@ -266,10 +265,9 @@ func (st *koiPondState) persistLocked(s *Shell) {
 		hist = hist[len(hist)-koiPondMaxHistory:]
 	}
 	payload := koiPondPersisted{
-		MyMood:        st.myMood,
-		DemoFishCount: st.demoCount,
-		FeedCount:     st.feedCount,
-		History:       hist,
+		MyMood:    st.myMood,
+		FeedCount: st.feedCount,
+		History:   hist,
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -365,7 +363,7 @@ func (st *koiPondState) syncSelfAndPeersLocked(s *Shell) {
 		}
 		var existing *pondFish
 		for _, f := range st.fish {
-			if !f.IsSelf && !f.IsDemo && (f.ID == pid || (peer.Addr != "" && f.PeerAddr == peer.Addr)) {
+			if !f.IsSelf && (f.ID == pid || (peer.Addr != "" && f.PeerAddr == peer.Addr)) {
 				existing = f
 				break
 			}
@@ -395,74 +393,11 @@ func (st *koiPondState) syncSelfAndPeersLocked(s *Shell) {
 	// Remove offline LAN peers cleanly.
 	filtered := st.fish[:0]
 	for _, f := range st.fish {
-		if f.IsSelf || f.IsDemo || seenPeer[f.ID] {
+		if f.IsSelf || seenPeer[f.ID] {
 			filtered = append(filtered, f)
 		}
 	}
 	st.fish = filtered
-}
-
-var koiDemoBuddies = []struct {
-	id, name, mood string
-	colorIdx       int
-}{
-	{"demo-koi-1", "摸鱼搭子·小橘", "喝咖啡", 1},
-	{"demo-koi-2", "摸鱼搭子·阿桃", "划水中", 2},
-	{"demo-koi-3", "摸鱼搭子·青瓷", "等下班", 3},
-	{"demo-koi-4", "摸鱼搭子·丹顶", "摸鱼中", 4},
-	{"demo-koi-5", "摸鱼搭子·翡翠", "干饭前摇", 5},
-}
-
-var koiDemoReplies = []string{
-	"咕噜咕噜…也在摸鱼 🫧",
-	"今天午饭吃啥呀？",
-	"☕ 刚续完第二杯美式",
-	"先划水 5 分钟再写！",
-	"🐟 池塘好凉快～",
-}
-
-func (st *koiPondState) reconcileDemoFishLocked() {
-	if st.demoCount < 0 {
-		st.demoCount = 0
-	}
-	if st.demoCount > len(koiDemoBuddies) {
-		st.demoCount = len(koiDemoBuddies)
-	}
-	want := map[string]bool{}
-	for i := 0; i < st.demoCount; i++ {
-		b := koiDemoBuddies[i]
-		want[b.id] = true
-		found := false
-		for _, f := range st.fish {
-			if f.ID == b.id {
-				found = true
-				break
-			}
-		}
-		if !found {
-			st.fish = append(st.fish, &pondFish{
-				ID:        b.id,
-				Name:      b.name,
-				Mood:      b.mood,
-				IsDemo:    true,
-				ColorIdx:  b.colorIdx,
-				Scale:     1.08 + st.nextFloat()*0.22,
-				X:         0.20 + st.nextFloat()*0.60,
-				Y:         0.22 + st.nextFloat()*0.56,
-				Angle:     st.nextFloat() * 2 * math.Pi,
-				Speed:     0.055 + st.nextFloat()*0.032,
-				TailPhase: st.nextFloat() * 6.28,
-				LastSeen:  time.Now(),
-			})
-		}
-	}
-	out := st.fish[:0]
-	for _, f := range st.fish {
-		if !f.IsDemo || want[f.ID] {
-			out = append(out, f)
-		}
-	}
-	st.fish = out
 }
 
 func (st *koiPondState) spawnBubblesForFishLocked(f *pondFish, count int, now time.Time) {
@@ -670,15 +605,11 @@ func (s *Shell) koiPondSendBubble(text string) (broadcastCount int) {
 			st.history = st.history[len(st.history)-koiPondMaxHistory:]
 		}
 	}
-	// Collect online LAN peer addresses & optional demo fish response.
+	// Collect online LAN peer addresses.
 	var peerAddrs []string
-	var demoFish []*pondFish
 	for _, f := range st.fish {
-		if !f.IsSelf && !f.IsDemo && f.PeerAddr != "" {
+		if !f.IsSelf && f.PeerAddr != "" {
 			peerAddrs = append(peerAddrs, f.PeerAddr)
-		}
-		if f.IsDemo {
-			demoFish = append(demoFish, f)
 		}
 	}
 	st.persistLocked(s)
@@ -695,40 +626,6 @@ func (s *Shell) koiPondSendBubble(text string) (broadcastCount int) {
 				_, _, _ = node.Send(ctx, target, "金鱼池塘气泡", text, "pond_bubble", "koi-pond", "")
 			}()
 		}
-	}
-
-	// If local demo buddies are swimming and no real LAN peer replied yet, let
-	// one playful demo buddy blow a cute echo bubble after ~1.1s!
-	if len(demoFish) > 0 {
-		pick := demoFish[int(now.UnixNano())%len(demoFish)]
-		reply := koiDemoReplies[int(now.UnixNano()/7)%len(koiDemoReplies)]
-		go func(fishID, replyTxt string) {
-			time.Sleep(1100 * time.Millisecond)
-			st.mu.Lock()
-			t := time.Now()
-			for _, f := range st.fish {
-				if f.ID == fishID {
-					f.BubbleText = replyTxt
-					f.BubbleStarted = t
-					f.BubbleUntil = t.Add(koiPondBubbleTTL)
-					st.spawnBubblesForFishLocked(f, 5, t)
-					st.history = append(st.history, PondBubbleLogEntry{
-						ID:        fmt.Sprintf("pb-%d", t.UnixNano()),
-						FromID:    f.ID,
-						FromName:  f.Name,
-						Text:      replyTxt,
-						Source:    "demo",
-						Timestamp: t.Format("15:04:05"),
-					})
-					if len(st.history) > koiPondMaxHistory {
-						st.history = st.history[len(st.history)-koiPondMaxHistory:]
-					}
-					break
-				}
-			}
-			st.mu.Unlock()
-			s.koiPondInvalidate()
-		}(pick.ID, reply)
 	}
 
 	s.koiPondInvalidate()
@@ -760,7 +657,7 @@ func (s *Shell) koiPondFeed(count int, broadcastLAN bool) {
 	var peerAddrs []string
 	if broadcastLAN {
 		for _, f := range st.fish {
-			if !f.IsSelf && !f.IsDemo && f.PeerAddr != "" {
+			if !f.IsSelf && f.PeerAddr != "" {
 				peerAddrs = append(peerAddrs, f.PeerAddr)
 			}
 		}
@@ -800,7 +697,7 @@ func (s *Shell) handleKoiPondLANMessage(msg a2a.Message) {
 	// Ensure the LAN sender's fish is swimming in the pond right now!
 	var senderFish *pondFish
 	for _, f := range st.fish {
-		if !f.IsSelf && !f.IsDemo && (f.ID == senderID || (msg.FromAddr != "" && f.PeerAddr == msg.FromAddr)) {
+		if !f.IsSelf && (f.ID == senderID || (msg.FromAddr != "" && f.PeerAddr == msg.FromAddr)) {
 			senderFish = f
 			break
 		}
@@ -919,18 +816,16 @@ func koiPondModuleDefinition() AgentLiteModule {
 		SkillName:   "koi-pond",
 		SkillMarkdown: `# 金鱼池塘 (koi-pond)
 通过 ` + "`module_control`" + ` 操控局域网「金鱼池塘」模块（禁止直接读写 ` + "`modules_data/koi-pond/`" + `）：
-- ` + "`list_fish`" + `：查看当前池塘里有几条鱼（含本机、局域网在线摸鱼同事与体验鱼）及最近气泡。
+- ` + "`list_fish`" + `：查看当前池塘里有几条鱼（本机 + 局域网在线摸鱼同事）及最近气泡。
 - ` + "`send_bubble`" + `：参数 ` + "`text`" + `，让我的小鱼吐气泡并同步广播给局域网里的在线池塘。
 - ` + "`feed_pond`" + `：参数 ` + "`count`" + `（可选 1–10），向池塘撒鱼食吸引所有小鱼游过来。
 - ` + "`set_mood`" + `：参数 ` + "`mood`" + `（如「摸鱼中」「喝咖啡」「搬砖中」「划水中」），更新我的小鱼状态标签。
-- ` + "`toggle_demo_fish`" + `：参数 ` + "`count`" + `（0–5），增减本地模拟摸鱼搭子方便单机体验。
 - 打开看板内页：` + "`module_control(action:\"open_page\", module_id:\"koi-pond\", page_id:\"pond\")`" + `；或用 ` + "`open_fragment(\"surface:module:koi-pond/pond\")`" + ` 弹出独立桌面悬浮鱼塘卡片。`,
 		Actions: []ModuleActionSpec{
 			{Name: "list_fish", Description: "查看当前池塘鱼群数量、局域网摸鱼在线成员与近期气泡", ReadOnly: true},
 			{Name: "send_bubble", Description: "让我的小鱼吐气泡并广播给局域网在线池塘", ParamsHint: `{"text":"下午茶喝什么？"}`},
 			{Name: "feed_pond", Description: "向池塘撒鱼食吸引鱼群游过来抢食", ParamsHint: `{"count":4}`},
 			{Name: "set_mood", Description: "设置我的小鱼摸鱼状态标签", ParamsHint: `{"mood":"喝咖啡"}`},
-			{Name: "toggle_demo_fish", Description: "设置本地体验鱼数量 (0-5)", ParamsHint: `{"count":3}`},
 		},
 		Pages: []ModulePageSpec{
 			{
@@ -968,15 +863,11 @@ func (s *Shell) handleKoiPondAction(action string, payload map[string]any) (Modu
 		st.mu.Lock()
 		st.syncSelfAndPeersLocked(s)
 		lanCount := 0
-		demoCount := 0
 		fishList := make([]map[string]any, 0, len(st.fish))
 		for _, f := range st.fish {
 			kind := "lan"
 			if f.IsSelf {
 				kind = "self"
-			} else if f.IsDemo {
-				kind = "demo"
-				demoCount++
 			} else {
 				lanCount++
 			}
@@ -996,11 +887,10 @@ func (s *Shell) handleKoiPondAction(action string, payload map[string]any) (Modu
 		st.mu.Unlock()
 		return ModuleActionResult{
 			OK:      true,
-			Message: fmt.Sprintf("池塘里现在共有 %d 条鱼（本机 1 + 局域网在线 %d + 体验鱼 %d）", total, lanCount, demoCount),
+			Message: fmt.Sprintf("池塘里现在共有 %d 条鱼（本机 1 + 局域网在线 %d）", total, lanCount),
 			Data: map[string]any{
 				"total_fish": total,
 				"lan_peers":  lanCount,
-				"demo_fish":  demoCount,
 				"fish":       fishList,
 				"recent":     recent,
 			},
@@ -1049,21 +939,6 @@ func (s *Shell) handleKoiPondAction(action string, payload map[string]any) (Modu
 			Data:    map[string]any{"mood": mood},
 		}, nil
 
-	case "toggle_demo_fish":
-		cnt := koiAsInt(payload["count"], 2)
-		st.mu.Lock()
-		st.demoCount = cnt
-		st.reconcileDemoFishLocked()
-		st.persistLocked(s)
-		actual := st.demoCount
-		st.mu.Unlock()
-		s.koiPondInvalidate()
-		return ModuleActionResult{
-			OK:      true,
-			Message: fmt.Sprintf("本地模拟摸鱼搭子数量已设为 %d 条", actual),
-			Data:    map[string]any{"demo_fish": actual},
-		}, nil
-
 	default:
 		return ModuleActionResult{}, fmt.Errorf("unknown koi-pond action %q", action)
 	}
@@ -1085,20 +960,19 @@ func (s *Shell) renderKoiPondPage() {
 	}
 	totalFish := len(st.fish)
 	lanPeers := 0
-	demoFish := st.demoCount
 	type fishChipInfo struct {
 		id, name, mood, addr string
 		colorIdx             int
-		isSelf, isDemo       bool
+		isSelf               bool
 	}
 	fishRoster := make([]fishChipInfo, 0, len(st.fish))
 	for _, f := range st.fish {
-		if !f.IsSelf && !f.IsDemo {
+		if !f.IsSelf {
 			lanPeers++
 		}
 		fishRoster = append(fishRoster, fishChipInfo{
 			id: f.ID, name: f.Name, mood: f.Mood, addr: f.PeerAddr,
-			colorIdx: f.ColorIdx, isSelf: f.IsSelf, isDemo: f.IsDemo,
+			colorIdx: f.ColorIdx, isSelf: f.IsSelf,
 		})
 	}
 	curMood := st.myMood
@@ -1129,9 +1003,6 @@ func (s *Shell) renderKoiPondPage() {
 			lbl := fmt.Sprintf(s.tr("🐟 %d 条鱼在摸鱼", "🐟 %d fish in pond"), totalFish)
 			s.consolePill(lbl, accent.Container, accent.OnContainer)
 			lanTxt := fmt.Sprintf(s.tr("局域网 %d 人在线", "%d on LAN"), onlineLAN)
-			if demoFish > 0 {
-				lanTxt += fmt.Sprintf(s.tr(" · 含 %d 体验鱼", " · %d demo"), demoFish)
-			}
 			s.consolePill(lanTxt, theme.Paper2, theme.Ink2)
 
 			ui.Spacer()
@@ -1146,39 +1017,8 @@ func (s *Shell) renderKoiPondPage() {
 			s.consoleQuietBtn("koi-feed-btn", s.tr("撒鱼食", "Feed"), func() {
 				s.koiPondFeed(5, true)
 			})
-			demoLbl := s.tr("+ 招摸鱼搭子", "+ Demo fish")
-			if demoFish >= 3 {
-				demoLbl = s.tr("清空体验鱼", "Clear demo")
-			}
-			s.consoleQuietBtn("koi-demo-btn", demoLbl, func() {
-				st.mu.Lock()
-				if st.demoCount >= 3 {
-					st.demoCount = 0
-				} else {
-					st.demoCount++
-				}
-				st.reconcileDemoFishLocked()
-				st.persistLocked(s)
-				st.mu.Unlock()
-				s.koiPondInvalidate()
-			})
 			if !compact {
-				torn := s.IsSurfaceTornOut(koiPondSurfaceID)
-				popLbl := s.tr("↗ 弹出池塘卡片", "↗ Pop out card")
-				if torn {
-					popLbl = s.tr("✓ 已弹出 · 收回", "✓ Dock card")
-				}
-				s.consolePrimaryBtn("koi-pop-card", popLbl, func() {
-					if s.IsSurfaceTornOut(koiPondSurfaceID) {
-						_ = s.DockSurfaceToBoard(koiPondSurfaceID)
-						return
-					}
-					f, err := s.TearOutSurface(koiPondSurfaceID)
-					if err == nil && f != nil && f.win != nil {
-						f.win.Show()
-						f.win.Focus()
-					}
-				})
+				s.renderTearOutBtn(koiPondSurfaceID, "koi-pop-card")
 			}
 		})
 
@@ -1189,8 +1029,6 @@ func (s *Shell) renderKoiPondPage() {
 				tag := fi.name
 				if fi.isSelf {
 					tag = fi.name + s.tr(" (我)", " (Me)")
-				} else if fi.isDemo {
-					tag = fi.name + s.tr(" · 体验", " · Demo")
 				} else if fi.addr != "" {
 					tag = fi.name + " · LAN"
 				}
@@ -1292,8 +1130,6 @@ func (s *Shell) renderKoiPondPage() {
 					srcTag := s.tr("我", "Me")
 					if entry.Source == "lan" {
 						srcTag = "LAN"
-					} else if entry.Source == "demo" {
-						srcTag = s.tr("体验鱼", "Demo")
 					}
 					ui.Row().Key("koi-log-"+entry.ID).Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 						s.consolePill(srcTag, theme.SurfaceLowest, theme.Ink3)

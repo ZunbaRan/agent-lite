@@ -19,7 +19,7 @@ func TestKoiPondModuleRegistrationActionsAndTamperGuard(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected built-in koi-pond module to be auto-registered")
 	}
-	if mod.Name != "金鱼池塘" || mod.SkillName != "koi-pond" || len(mod.Actions) != 5 {
+	if mod.Name != "金鱼池塘" || mod.SkillName != "koi-pond" || len(mod.Actions) != 4 {
 		t.Fatalf("unexpected koi-pond module metadata: name=%q skill=%q actions=%d", mod.Name, mod.SkillName, len(mod.Actions))
 	}
 
@@ -30,11 +30,7 @@ func TestKoiPondModuleRegistrationActionsAndTamperGuard(t *testing.T) {
 	}
 
 	// Verify native actions via ModuleController (module_control path)
-	res, err := e.s.CallModuleAction(context.Background(), koiPondModuleID, "toggle_demo_fish", map[string]any{"count": 2})
-	if err != nil || !res.OK {
-		t.Fatalf("toggle_demo_fish failed: %v %+v", err, res)
-	}
-	res, err = e.s.CallModuleAction(context.Background(), koiPondModuleID, "set_mood", map[string]any{"mood": "喝咖啡"})
+	res, err := e.s.CallModuleAction(context.Background(), koiPondModuleID, "set_mood", map[string]any{"mood": "喝咖啡"})
 	if err != nil || !res.OK {
 		t.Fatalf("set_mood failed: %v %+v", err, res)
 	}
@@ -50,8 +46,8 @@ func TestKoiPondModuleRegistrationActionsAndTamperGuard(t *testing.T) {
 	if err != nil || !listRes.OK {
 		t.Fatalf("list_fish failed: %v %+v", err, listRes)
 	}
-	if !strings.Contains(listRes.Message, "3 条鱼") {
-		t.Fatalf("expected 3 fish (1 self + 2 demo), got %q", listRes.Message)
+	if !strings.Contains(listRes.Message, "1 条鱼") {
+		t.Fatalf("expected 1 real fish (self only), got %q", listRes.Message)
 	}
 
 	// Step swimming physics and confirm fish move smoothly within pond bounds
@@ -120,10 +116,13 @@ func TestKoiPondBoardPageAndFloatingCardTearOut(t *testing.T) {
 	}
 	settle(ct)
 	txt := collectText(ct)
-	for _, want := range []string{"金鱼池塘", "↗ 弹出池塘卡片", "刷新局域网", "撒鱼食", "吐气泡"} {
+	for _, want := range []string{"金鱼池塘", "刷新局域网", "撒鱼食", "吐气泡"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("expected %q on Koi Pond Board page, got:\n%s", want, txt)
 		}
+	}
+	if strings.Contains(txt, "弹出池塘卡片") || strings.Contains(txt, "摸鱼搭子") {
+		t.Fatalf("expected icon-only pop-out button and zero demo fish controls, got:\n%s", txt)
 	}
 
 	// Verify module page is registered in SurfaceCatalog and tears out into a floating card!

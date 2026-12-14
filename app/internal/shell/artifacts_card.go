@@ -323,11 +323,12 @@ func (f *fragment) artifactCardsSection(projFilter, q, activeProj string, seed t
 					s.copyText(formatCardPlainText(&ca.Card))
 					s.toast(s.tr("已复制卡片内容", "Copied card text"))
 				})
-				ui.Box().Key("art-cpop-"+ca.ID).Style(
-					style.Padding(3, 9), style.Radius(999), style.Background(seed.Primary),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("重新弹出", "Reopen")).Children(func() {
-					ui.Text(s.tr("弹出卡片", "Pop out")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
+				ui.Row().Key("art-cpop-"+ca.ID).Style(
+					style.Width(24), style.Height(24), style.Radius(999),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Background(seed.Primary), style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("重新弹出", "Reopen")).Tooltip(s.tr("弹出为独立桌面卡片", "Pop out as desktop card")).Children(func() {
+					ui.Icon(lucide.ArrowUpRight()).Style(style.FontSize(12), style.TextColor(seed.OnPrimary), style.NoShrink(true))
 				}).OnClick(func() {
 					cp := ca.Card
 					cp.PoppedOut = false

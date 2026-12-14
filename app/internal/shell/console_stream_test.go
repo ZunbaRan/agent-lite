@@ -27,8 +27,9 @@ func TestConsoleStreamSendRevealAndNoFullRebuild(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 
-	// 1. Send user message: user bubble appears, staggered Thinking cue appears,
-	// and primary action button morphs in-place to Stop.
+	// 1. Send user message: user bubble appears, IM typing indicator ("正在输入…")
+	// appears (replacing legacy Thinking cue), and primary action button morphs
+	// in-place to Stop.
 	e.s.consoleSendIM("帮我梳理一下架构优化方案")
 	settle(ct)
 
@@ -36,32 +37,38 @@ func TestConsoleStreamSendRevealAndNoFullRebuild(t *testing.T) {
 	if !strings.Contains(joined, "帮我梳理一下架构优化方案") {
 		t.Fatalf("expected user bubble in ConsoleView, got: %s", joined)
 	}
-	if !strings.Contains(joined, "正在思考…") {
-		t.Fatalf("expected thinking cue while waiting for first token, got: %s", joined)
+	if !strings.Contains(joined, "正在输入…") {
+		t.Fatalf("expected IM typing cue while Bot IM turn runs, got: %s", joined)
+	}
+	if strings.Contains(joined, "正在思考…") {
+		t.Fatalf("Bot IM mode must not show legacy thinking cue, got: %s", joined)
 	}
 	if !strings.Contains(joined, "停止") {
 		t.Fatalf("expected primary action button to morph to Stop while running, got: %s", joined)
 	}
 
-	// 2. First TextDelta mounts the agent streaming bubble and smoothly hands off
-	// from Thinking cue to live markdown.Stream.
+	// 2. First TextDelta in Bot IM mode buffers silently behind "正在输入…"
+	// without leaking partial streaming text or hover actions.
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "好的，先看核心结论：\n\n"})
 	ct.Frame()
 	settle(ct)
 
 	afterFirst := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(afterFirst, "好的，先看核心结论") {
-		t.Fatalf("expected first streamed chunk to render, got: %s", afterFirst)
+	if strings.Contains(afterFirst, "好的，先看核心结论") {
+		t.Fatalf("Bot IM mode must withhold incomplete streaming chunks until message completes, got: %s", afterFirst)
+	}
+	if !strings.Contains(afterFirst, "正在输入…") {
+		t.Fatalf("expected IM typing cue to stay visible while Bot IM reply is still buffering, got: %s", afterFirst)
 	}
 	if strings.Contains(afterFirst, "正在思考…") {
-		t.Fatalf("expected thinking cue to collapse once answer text starts streaming, got: %s", afterFirst)
+		t.Fatalf("Bot IM mode must not show legacy thinking cue, got: %s", afterFirst)
 	}
 	if strings.Contains(afterFirst, "引用回复") {
-		t.Fatalf("hover action bar should stay hidden while message is still streaming, got: %s", afterFirst)
+		t.Fatalf("hover action bar should stay hidden while message is still generating, got: %s", afterFirst)
 	}
 
-	// 3. Subsequent TextDelta chunks MUST drive markdown.Stream reactively via
-	// per-message Signal with ZERO full-window s.invalidate() rebuilds!
+	// 3. Subsequent TextDelta chunks MUST buffer with ZERO full-window
+	// s.invalidate() rebuilds while keeping the IM typing cue active.
 	revBefore := e.s.revSig().Peek()
 	chunks := []string{
 		"1. 使用 **原生增量解析** 与",
@@ -78,15 +85,17 @@ func TestConsoleStreamSendRevealAndNoFullRebuild(t *testing.T) {
 		t.Fatalf("streaming TextDelta must NOT trigger full-window s.invalidate(): rev %d -> %d", revBefore, revAfter)
 	}
 	midTxt := strings.Join(ct.Texts(), " ")
-	for _, want := range []string{"原生增量解析", "RichText", "阻尼弹簧跟随", "中文逐字柔光渐入效果"} {
-		if !strings.Contains(midTxt, want) {
-			t.Fatalf("expected streamed chunk %q to appear reactively, got: %s", want, midTxt)
+	if !strings.Contains(midTxt, "正在输入…") {
+		t.Fatalf("expected IM typing cue while buffering chunks, got: %s", midTxt)
+	}
+	for _, withheld := range []string{"原生增量解析", "RichText", "阻尼弹簧跟随", "中文逐字柔光渐入效果"} {
+		if strings.Contains(midTxt, withheld) {
+			t.Fatalf("Bot IM mode must not render partial chunk %q before completion, got: %s", withheld, midTxt)
 		}
 	}
 
-	// 3b. Silent trailing show_chips ToolStart/ToolEnd mid-stream MUST NOT
-	// trigger s.invalidate() (no markdown.Stream remount / blank blink!) and
-	// MUST NOT re-show the Thinking cue.
+	// 3b. Silent trailing show_chips ToolStart/ToolEnd mid-turn MUST NOT
+	// trigger s.invalidate() and MUST keep the IM typing cue steady.
 	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "show_chips"})
 	ct.Frame()
 	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "show_chips"})
@@ -98,17 +107,21 @@ func TestConsoleStreamSendRevealAndNoFullRebuild(t *testing.T) {
 	if strings.Contains(afterChipsTxt, "正在思考…") {
 		t.Fatalf("mid-stream show_chips must not flicker Thinking cue back on: %s", afterChipsTxt)
 	}
-	if !strings.Contains(afterChipsTxt, "中文逐字柔光渐入效果") {
-		t.Fatalf("streamed reply must remain intact across show_chips without blinking blank: %s", afterChipsTxt)
+	if !strings.Contains(afterChipsTxt, "正在输入…") {
+		t.Fatalf("expected IM typing cue to stay steady across show_chips: %s", afterChipsTxt)
 	}
 
-	// 4. TurnDone settles cleanly: hover actions reveal, Stop morphs back to Send,
+	// 4. TurnDone lands the complete reply as a single bubble: all chunks appear,
+	// IM typing cue disappears, hover actions reveal, Stop morphs back to Send,
 	// and ui.Tester has ZERO remaining timers and ZERO idle frame requests!
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	settle(ct)
 
 	finalTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"引用回复", "复制", "发送"} {
+	if strings.Contains(finalTxt, "正在输入…") {
+		t.Fatalf("expected IM typing cue to clear after TurnDone, got: %s", finalTxt)
+	}
+	for _, want := range []string{"好的，先看核心结论", "原生增量解析", "RichText", "阻尼弹簧跟随", "中文逐字柔光渐入效果", "引用回复", "复制", "发送"} {
 		if !strings.Contains(finalTxt, want) {
 			t.Fatalf("expected %q after TurnDone, got: %s", want, finalTxt)
 		}
@@ -518,10 +531,14 @@ func TestConsoleStreamOnMainNoInvAndSessionEventsZeroRebuilds(t *testing.T) {
 	if revAfter := e.s.revSig().Peek(); revAfter != revBefore {
 		t.Fatalf("onMainNoInv streaming/busy/background deltas must NOT increment revSig: %d -> %d", revBefore, revAfter)
 	}
+	// Bot IM mode keeps partial chunks hidden behind "正在输入…" until TurnDone.
 	joined := strings.Join(ct.Texts(), " ")
-	for _, want := range []string{"第一段正文", "持续流式输出", "零整窗重建", "丝滑 120fps"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("expected reactive streamed chunk %q in ConsoleView, got: %s", want, joined)
+	if !strings.Contains(joined, "正在输入…") {
+		t.Fatalf("expected IM typing cue while Bot IM turn buffers via onMainNoInv, got: %s", joined)
+	}
+	for _, withheld := range []string{"第一段正文", "持续流式输出", "零整窗重建", "丝滑 120fps"} {
+		if strings.Contains(joined, withheld) {
+			t.Fatalf("Bot IM mode must not render partial chunk %q before TurnDone, got: %s", withheld, joined)
 		}
 	}
 
@@ -534,9 +551,18 @@ func TestConsoleStreamOnMainNoInvAndSessionEventsZeroRebuilds(t *testing.T) {
 		t.Fatalf("expected background TurnDone to trigger s.invalidate() for sidebar badge update")
 	}
 
-	// Finish active turn cleanly.
+	// Finish active turn cleanly -> complete Bot IM reply lands atomically.
 	e.s.applySessionEvent(mainSessionID, agent.Event{Kind: agent.TurnDone})
 	settle(ct)
+	finalJoined := strings.Join(ct.Texts(), " ")
+	for _, want := range []string{"第一段正文", "持续流式输出", "零整窗重建", "丝滑 120fps"} {
+		if !strings.Contains(finalJoined, want) {
+			t.Fatalf("expected complete reply chunk %q in ConsoleView after TurnDone, got: %s", want, finalJoined)
+		}
+	}
+	if strings.Contains(finalJoined, "正在输入…") {
+		t.Fatalf("expected IM typing cue cleared after TurnDone, got: %s", finalJoined)
+	}
 	if ct.Timers() != 0 || ct.FrameRequested() {
 		t.Fatalf("expected clean settle: timers=%d frameReq=%v", ct.Timers(), ct.FrameRequested())
 	}

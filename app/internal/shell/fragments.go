@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -35,11 +36,17 @@ type fragment struct {
 	z             int       // focus order: higher is in front
 	rot           float32   // tilt degrees in Stack mode (0 outside Stack)
 	placed        *rect     // the frame we gave the window last
+	curW          int       // live logical card width (excluding cardPad), readable by Adaptive Bento
+	curH          int       // live logical card height (excluding cardPad), readable by Adaptive Bento
+	sizeSig       *ui.Signal[[2]int] // per-card reactive size signal (avoids global invalidate during live resize)
 	moving        bool      // true while setFrame is moving the window programmatically
+	gliding       bool      // true while runGlides is animating this window (guards async OnMove feedback)
 	animGen       uint64    // cancels superseded window glide animations
 	dragGen       uint64    // debounces post-drag settle after native window dragging ends
 	draggedAt     time.Time // latest user window drag event (suppresses auto-fit resize mid-drag)
 	dragFromStack bool      // true when drag began from compacted Stack mode
+	entranceUntil time.Time // defers auto-fit SetBounds until entrance animation settles
+	autoFitGen    uint64    // coalesces deferred post-entrance auto-fit calls
 	home          *rect     // where it was before it went to the shelf
 	stowed        bool      // the user stowed it: a pill on the shelf
 	autoStow      bool      // no room for it: a pill until there is
@@ -53,6 +60,14 @@ type fragment struct {
 	userSize   *[2]int // the width/height explicitly dragged by the user (preserved across Stack/By group)
 	measuredH  int     // latest full-content height measured after layout (clamped to 2/3 screen height)
 	autoFitH   int     // last auto-fitted height applied to the OS window (prevents resize loops)
+
+	// per-fragment metadata caches (avoid repeated filesystem scans in hot render paths)
+	cachedSurfID   string
+	cachedSurfSpec SurfaceSpec
+	cachedSurfOK   bool
+	cachedSurfLang bool
+	cachedPrefW    int
+	cachedPrefWSet bool
 
 	// the agent and the user on the card (agentfx.go, cardframe.go)
 	hovered   bool
@@ -150,13 +165,145 @@ func (fs *fragments) instances() []string {
 	return out
 }
 
+// setLiveSize records the card's live logical dimensions (excluding cardPad)
+// on f and notifies f's fine-grained size signal only when dimensions changed,
+// allowing Adaptive Bento grids to reflow at 60–120Hz without global invalidates.
+func (f *fragment) setLiveSize(w, h int) {
+	if f == nil || w <= 0 || h <= 0 {
+		return
+	}
+	if f.curW == w && f.curH == h {
+		return
+	}
+	f.curW, f.curH = w, h
+	if f.sizeSig != nil {
+		sz := [2]int{w, h}
+		if f.sizeSig.Peek() != sz {
+			f.sizeSig.Set(sz)
+		}
+	}
+}
+
+// liveSizeSig returns a per-fragment reactive signal carrying [width, height]
+// in logical DIPs (excluding cardPad).
+func (f *fragment) liveSizeSig() *ui.Signal[[2]int] {
+	if f.sizeSig == nil {
+		w, h := f.LiveSize()
+		f.sizeSig = ui.NewSignal([2]int{w, h})
+	}
+	return f.sizeSig
+}
+
+// LiveSize returns the fragment's current logical (width, height) in DIPs.
+func (f *fragment) LiveSize() (int, int) {
+	if f == nil {
+		return fragW, fragH
+	}
+	if f.curW > 0 && f.curH > 0 {
+		return f.curW, f.curH
+	}
+	if f.placed != nil && f.placed.Width > 0 && f.placed.Height > 0 {
+		return f.placed.Width, f.placed.Height
+	}
+	if f.userSize != nil && f.userSize[0] >= 260 && f.userSize[1] >= 200 {
+		return f.userSize[0], f.userSize[1]
+	}
+	return cardSize(f.id)
+}
+
+// lookupOwnSurface caches SurfaceSpec lookup for surface:* fragments so hot
+// render frames (title, seed, tone, glyph, header, body, size) don't rescan
+// disk projects and MCP configs 6–8 times per frame.
+func (f *fragment) lookupOwnSurface() (SurfaceSpec, bool) {
+	if f == nil || f.s == nil {
+		return SurfaceSpec{}, false
+	}
+	sid, ok := ParseSurfaceFragmentID(f.id)
+	if !ok {
+		return SurfaceSpec{}, false
+	}
+	isZH := f.s.isZH()
+	if f.cachedSurfID == sid && f.cachedSurfLang == isZH && f.cachedSurfOK {
+		return f.cachedSurfSpec, true
+	}
+	spec, found := f.s.LookupSurface(sid)
+	f.cachedSurfID = sid
+	f.cachedSurfLang = isZH
+	f.cachedSurfSpec = spec
+	f.cachedSurfOK = found
+	return spec, found
+}
+
+// Serialized off-main-thread disk persistence queue so non-critical metadata
+// writes (recent apps, usage logs, card sizes, arrange prefs) never stall the
+// first pop-out / drag / resize frames on live macOS desktop windows.
+var (
+	bgPersistOnce sync.Once
+	bgPersistCh   chan func()
+)
+
+func enqueueBgPersist(fn func()) {
+	bgPersistOnce.Do(func() {
+		bgPersistCh = make(chan func(), 128)
+		go func() {
+			for work := range bgPersistCh {
+				if work != nil {
+					work()
+				}
+			}
+		}()
+	})
+	select {
+	case bgPersistCh <- fn:
+	default:
+		go fn()
+	}
+}
+
+// deferDiskWork runs fn synchronously in headless tests (s.panel == nil) so
+// test assertions stay deterministic, and off the main UI thread on live
+// desktop windows so disk I/O never blocks animation frames.
+func (s *Shell) deferDiskWork(fn func()) {
+	if fn == nil {
+		return
+	}
+	if s == nil || s.panel == nil {
+		fn()
+		return
+	}
+	enqueueBgPersist(fn)
+}
+
+func (s *Shell) recordRecentAppAsync(viewOrID string) {
+	if s == nil || s.settings == nil {
+		return
+	}
+	appID := s.canonicalAppID(viewOrID)
+	if appID == "" {
+		return
+	}
+	s.deferDiskWork(func() {
+		s.settings.usedApp(appID)
+	})
+}
+
+func (s *Shell) logUsageAsync(event string, fields map[string]any) {
+	if s == nil || s.usage == nil {
+		return
+	}
+	u := s.usage
+	s.deferDiskWork(func() {
+		u.log(event, fields)
+	})
+}
+
 // openFragment opens id, or brings it forward with new params when it is
 // open. Past MaxFragments the oldest closes.
 func (s *Shell) openFragment(id string, params map[string]string, by string) *fragment {
 	if id == "today:review" {
 		id, params = "today:brief", merge(params, map[string]string{"mode": "review"})
 	}
-	s.recordRecentApp(id)
+	s.recordRecentAppAsync(id)
 	if f := s.frags.byID(id); f != nil {
 		f.setParams(params)
 		switch {
@@ -172,11 +319,17 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 			s.frags.z++
 			f.z = s.frags.z
 			if f.win != nil {
+				wasVis := f.win.IsVisible()
+				if !wasVis && f.win.NativeHandle() != 0 {
+					s.toLayer(f.win)
+				}
 				f.win.Show()
-				s.toLayer(f.win)
+				if !wasVis {
+					s.toLayer(f.win)
+				}
 			}
 		}
-		s.usage.log("fragment_open", map[string]any{"id": id, "by": by, "again": true})
+		s.logUsageAsync("fragment_open", map[string]any{"id": id, "by": by, "again": true})
 		return f
 	}
 	if len(s.frags.open) >= MaxFragments {
@@ -184,8 +337,9 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	}
 	s.frags.n++
 	s.frags.z++
+	st := s.settings.get()
 	f := &fragment{s: s, inst: "f" + strconv.Itoa(s.frags.n), id: id, params: map[string]string{}, opened: time.Now(), z: s.frags.z}
-	if sz, ok := s.settings.get().CardSizes[id]; ok && sz[0] >= 260 && sz[1] >= 200 {
+	if sz, ok := st.CardSizes[id]; ok && sz[0] >= 260 && sz[1] >= 200 {
 		saved := sz
 		f.userSize = &saved
 	}
@@ -196,12 +350,36 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	f.setParams(params)
 	s.frags.open = append(s.frags.open, f)
 	s.bus.Publish(bus.Event{Name: id + ":opened", Text: "user sees " + id + " (" + f.summary() + ")"})
-	s.usage.log("fragment_open", map[string]any{"id": id, "by": by})
+	s.logUsageAsync("fragment_open", map[string]any{"id": id, "by": by})
 	if s.panel != nil {
-		w, h := s.ownCardSize(f, s.cardArea().work)
+		if g := s.groupOf(f); s.groupHidden(g) {
+			s.settings.update(func(x *Settings) {
+				x.HiddenGroups = slices.DeleteFunc(x.HiddenGroups, func(h string) bool { return h == g })
+			})
+		}
+		// Compute the exact target layout frame BEFORE creating the native
+		// window so macOS allocates the GPU surface ONCE at its final target
+		// position and size (zero (0,0)/center flash and zero initial resize).
+		plan := s.planArrange()
+		initRect, hasFrame := plan.frames[f.inst]
+		if !hasFrame || initRect.Width <= 0 || initRect.Height <= 0 {
+			w, h := s.ownCardSize(f, plan.area.work)
+			initRect = rect{
+				X:      max(plan.area.work.X+8, plan.area.right-cardGap-w),
+				Y:      plan.area.top() + 28,
+				Width:  w,
+				Height: h,
+			}
+		}
+		wr := cardWindowRect(initRect, plan.area.work)
+		placed := initRect
+		f.placed = &placed
+		f.setLiveSize(initRect.Width, initRect.Height)
+		f.entranceUntil = time.Now().Add(cardEntranceDuration(st.CardMotion) + 60*time.Millisecond)
+		pos := mygo.Point{X: wr.X, Y: wr.Y}
 		f.win = mygo.NewWindow(mygo.WindowOptions{
 			Title: f.title(), Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, Width: w + 2*cardPad, Height: h + 2*cardPad, DisableResize: true,
+			DisableShadow: true, Position: &pos, Width: wr.Width, Height: wr.Height, DisableResize: true,
 			Content: ui.View(f.view),
 		})
 		f.win.OnMove(func() { s.cardMoved(f) })
@@ -214,14 +392,7 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 			s.closeFragment(f, "user")
 		})
 		f.win.OnBlur(s.blurred)
-		if s.groupHidden(s.groupOf(f)) {
-			s.setGroupHidden(s.groupOf(f), false)
-		}
-		s.arrange()
-		if !f.stowed {
-			f.win.Show()
-			s.toLayer(f.win)
-		}
+		s.applyArrangePlan(plan, f)
 	} else {
 		s.arrange() // tests: the layout without windows
 	}
@@ -251,8 +422,12 @@ func (s *Shell) closeFragment(f *fragment, by string) {
 		return
 	}
 	s.frags.open = slices.Delete(s.frags.open, i, i+1)
+	f.animGen++
+	f.gliding = false
+	f.resizeGen++
+	f.dragGen++
+	f.autoFitGen++
 	if f.win != nil {
-		f.animGen++
 		f.win.Hide()
 		w := f.win
 		f.win = nil
@@ -262,10 +437,12 @@ func (s *Shell) closeFragment(f *fragment, by string) {
 		go mygo.RunOnMain(w.Destroy)
 	}
 	s.replay("f:" + f.inst + ":")
-	s.usage.log("fragment_close", map[string]any{"id": f.id, "by": by})
+	s.logUsageAsync("fragment_close", map[string]any{"id": f.id, "by": by})
 	if by != "close-all" || len(s.frags.open) == 0 {
 		s.arrange()
 	}
+	f.rowPos = nil
+	f.sizeSig = nil
 }
 
 func (f *fragment) setParams(p map[string]string) {
@@ -314,7 +491,7 @@ func (f *fragment) summary() string {
 		return "pinned card: " + f.pinnedCard.Title
 	}
 	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-		if spec, found := f.s.LookupSurface(sid); found {
+		if spec, found := f.lookupOwnSurface(); found {
 			return fmt.Sprintf("surface %s (%s) open", spec.ID, spec.Title)
 		}
 		return fmt.Sprintf("surface %s open", sid)
@@ -428,7 +605,7 @@ func (f *fragment) title() string {
 		return f.pinnedCard.Title
 	}
 	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-		if spec, found := f.s.LookupSurface(sid); found {
+		if spec, found := f.lookupOwnSurface(); found {
 			return spec.Title
 		}
 		return sid

@@ -163,10 +163,16 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 				return 376, min(536, maxH)
 			}
 			if p.ViewsPath != "" {
-				if spec, err := plugindsl.LoadViews(p.ViewsPath); err == nil {
-					if vw, ok := spec.View(f.id); ok && vw.PreferredWidth > 0 {
-						w = clamp(vw.PreferredWidth, 320, maxW)
+				if !f.cachedPrefWSet {
+					f.cachedPrefWSet = true
+					if spec, err := plugindsl.LoadViews(p.ViewsPath); err == nil {
+						if vw, ok := spec.View(f.id); ok && vw.PreferredWidth > 0 {
+							f.cachedPrefW = vw.PreferredWidth
+						}
 					}
+				}
+				if f.cachedPrefW > 0 {
+					w = clamp(f.cachedPrefW, 320, maxW)
 				}
 			}
 			if w == fragW {
@@ -178,7 +184,7 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 	}
 
 	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-		if spec, found := s.LookupSurface(sid); found {
+		if spec, found := f.lookupOwnSurface(); found {
 			if spec.DefaultW > 0 {
 				w = clamp(spec.DefaultW, 320, maxW)
 			}
@@ -265,6 +271,26 @@ func (f *fragment) noteContentHeight(contentH float32) {
 	if f.autoFitH == fullH {
 		return
 	}
+	// Never reallocate the OS window backing store via SetBounds while the
+	// card's entrance animation is still in flight — coalesce into one single
+	// fit right after the entrance completes.
+	if rem := time.Until(f.entranceUntil); rem > 0 {
+		f.autoFitGen++
+		gen := f.autoFitGen
+		hCopy := contentH
+		time.AfterFunc(rem+20*time.Millisecond, func() {
+			if f.s.quitting {
+				return
+			}
+			f.s.onMainNoInv(func() {
+				if f.autoFitGen != gen || f.win == nil || f.resizing || f.userSize != nil || f.isCompacted() {
+					return
+				}
+				f.noteContentHeight(hCopy)
+			})
+		})
+		return
+	}
 	b := f.win.Bounds()
 	curH := b.Height - 2*cardPad
 	if abs(curH-fullH) <= 10 {
@@ -294,6 +320,7 @@ func (f *fragment) noteContentHeight(contentH float32) {
 		f.moving = true
 		f.win.SetBounds(rect{X: next.X - cardPad, Y: next.Y - cardPad, Width: next.Width + 2*cardPad, Height: next.Height + 2*cardPad})
 		f.placed = &next
+		f.setLiveSize(next.Width, next.Height)
 		f.moving = false
 	})
 }
@@ -303,8 +330,8 @@ func (f *fragment) tone() theme.Tone {
 	if f.pinnedCard != nil {
 		return theme.ToneByName(f.pinnedCard.Tone)
 	}
-	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-		if spec, found := f.s.LookupSurface(sid); found && spec.Tone != "" {
+	if _, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.lookupOwnSurface(); found && spec.Tone != "" {
 			return theme.ToneFor(spec.Tone)
 		}
 		return theme.ToneFor("agent")
@@ -338,8 +365,8 @@ func (f *fragment) seed() theme.SeedPalette {
 	if f.pinnedCard != nil && f.pinnedCard.Tone != "" {
 		return theme.Seed(f.pinnedCard.Tone)
 	}
-	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-		if spec, found := f.s.LookupSurface(sid); found && spec.Seed != "" {
+	if _, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.lookupOwnSurface(); found && spec.Seed != "" {
 			return theme.Seed(spec.Seed)
 		}
 		return theme.Seed(theme.SeedSlate)
@@ -358,8 +385,8 @@ func (f *fragment) seed() theme.SeedPalette {
 
 // glyph returns the short icon glyph shown inside the card's 4-leaf Clover badge.
 func (f *fragment) glyph() string {
-	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-		if spec, found := f.s.LookupSurface(sid); found {
+	if _, ok := ParseSurfaceFragmentID(f.id); ok {
+		if spec, found := f.lookupOwnSurface(); found {
 			return f.s.surfaceGlyph(spec)
 		}
 		return "◈"
@@ -512,6 +539,24 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 		pad = cardPad
 	}
 	hovered := ui.NewSignal(false)
+	type chromeState struct {
+		elevated bool
+		th       *ui.Theme
+	}
+	chromeMemo := ui.NewMemo(func() chromeState {
+		_ = s.revSig().Get()
+		stacked := s.frags.mode == "stack"
+		grouped := s.frags.mode == "group" && f.loose == nil
+		return chromeState{elevated: stacked || grouped, th: s.themeSig().Get()}
+	})
+	workingMemo := ui.NewMemo(func() bool {
+		_ = s.revSig().Get()
+		return s.working(f) != nil
+	})
+	stackMemo := ui.NewMemo(func() bool {
+		_ = s.revSig().Get()
+		return s.frags.mode == "stack"
+	})
 	rot := ui.AnimateTo(func() float32 {
 		_ = s.revSig().Get()
 		return f.rot
@@ -543,30 +588,19 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 				style.Width(style.Fill), style.Height(style.Fill),
 				style.Radius(22), style.Overflow(style.Clip),
 				style.Dynamic(func() style.Attr {
-					_ = s.revSig().Get()
-					_ = s.themeSig().Get()
-					stacked := s.frags.mode == "stack"
-					grouped := s.frags.mode == "group" && f.loose == nil
-					switch {
-					case stacked:
-						return style.Of(
-							style.Background(theme.SurfaceLowest),
-							style.BorderWidth(1), style.BorderColor(theme.Outline),
-							style.Shadow(theme.Elev3),
-						)
-					case grouped:
-						return style.Of(
-							style.Background(theme.SurfaceLowest),
-							style.BorderWidth(1), style.BorderColor(theme.Outline),
-							style.Shadow(theme.Elev3),
-						)
-					default:
-						return style.Of(
-							style.Background(theme.SurfaceLowest),
-							style.BorderWidth(1), style.BorderColor(theme.Line),
-							style.Shadow(theme.Elev3),
-						)
+					ch := chromeMemo.Get()
+					border := theme.Line
+					if ch.elevated {
+						border = theme.Outline
 					}
+					// Use Elev2 (24px blur) instead of Elev3 (48px blur): fits cleanly
+					// inside cardPad=16 with zero edge clipping and 4× lower Gaussian
+					// blur cost during 60–120Hz pop-out & resize animations.
+					return style.Of(
+						style.Background(theme.SurfaceLowest),
+						style.BorderWidth(1), style.BorderColor(border),
+						style.Shadow(theme.Elev2),
+					)
 				}),
 			).OnHover(func(in bool) {
 				f.hovered = in
@@ -596,6 +630,7 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 						ui.Dynamic(func() {
 							_ = s.revSig().Get()
 							_ = s.themeSig().Get()
+							_ = f.liveSizeSig().Get()
 							f.body()
 						})
 					}
@@ -610,8 +645,7 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 
 				// Agent activity border ring overlay (clean Primary / Sun pulse — zero rainbow conic gradient).
 				ui.Show(func() bool {
-					_ = s.revSig().Get()
-					return s.working(f) != nil
+					return workingMemo.Get()
 				}, func() {
 					waitLoop := ui.Loop(1200*time.Millisecond, ui.Bounce(ui.EaseInOut))
 					ui.Box().Key("agring").Style(
@@ -654,16 +688,14 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 
 				// Agent pointer overlay (mounted only while agent is working on f).
 				ui.Show(func() bool {
-					_ = s.revSig().Get()
-					return s.working(f) != nil
+					return workingMemo.Get()
 				}, func() {
 					f.pointerMount()
 				})
 			})
 
 			ui.Show(func() bool {
-				_ = s.revSig().Get()
-				return s.frags.mode == "stack"
+				return stackMemo.Get()
 			}, func() {
 				// Masking tape sits OUTSIDE box's clip so it cleanly protrudes
 				// above the card's top border, just like the prototype's .tape.
@@ -695,9 +727,8 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 	}
 	hdrRow.Children(func() {
 		ico := s.appIcon(f.id)
-		surfID, isSurface := ParseSurfaceFragmentID(f.id)
-		if isSurface {
-			if spec, found := s.LookupSurface(surfID); found {
+		if _, isSurface := ParseSurfaceFragmentID(f.id); isSurface {
+			if spec, found := f.lookupOwnSurface(); found {
 				ico = s.surfaceIcon(spec)
 			}
 		}
@@ -776,12 +807,30 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 	})
 }
 
-// resizeGrip is the corner handle: dragging it resizes the card, which
-// then stays where the user put it.
+// cardBentoTier maps a logical card width to its responsive Bento breakpoint
+// index (0: <480, 1: 480–767, 2: 768–1023, 3: >=1024) so live surface card
+// resizes only trigger a cross-breakpoint reflow when the column tier changes.
+func cardBentoTier(w int) int {
+	switch {
+	case w >= 1024:
+		return 3
+	case w >= 768:
+		return 2
+	case w >= 480:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// resizeGrip is the corner handle: dragging it resizes the card smoothly at
+// 60–120Hz without thrashing unrelated windows, keeping f.curW / f.curH live.
 func (f *fragment) resizeGrip() {
 	var startCursor mygo.Point
 	var startW, startH int
 	var startX, startY int
+	var lastW, lastH int
+	var lastTier int
 	g := ui.Box().Key("resize").Style(
 		style.Position(style.Absolute), style.Right(0), style.Bottom(0),
 		style.Width(26), style.Height(26), style.Padding(0, 4, 4, 0),
@@ -796,9 +845,14 @@ func (f *fragment) resizeGrip() {
 		switch ev.Kind {
 		case ui.PointerPress:
 			f.animGen++
+			f.gliding = false
 			f.resizing = true
 			b := f.win.Bounds()
 			startX, startY, startW, startH = b.X, b.Y, b.Width, b.Height
+			lastW, lastH = b.Width, b.Height
+			logicalW, logicalH := b.Width-2*cardPad, b.Height-2*cardPad
+			lastTier = cardBentoTier(logicalW)
+			f.setLiveSize(logicalW, logicalH)
 			f.resizeW, f.resizeH = float64(b.Width), float64(b.Height)
 			startCursor = mygo.Screen.CursorScreenPoint()
 			if f.rot != 0 {
@@ -812,28 +866,57 @@ func (f *fragment) resizeGrip() {
 			p := mygo.Screen.CursorScreenPoint()
 			nw := max(260+2*cardPad, startW+(p.X-startCursor.X))
 			nh := max(200+2*cardPad, startH+(p.Y-startCursor.Y))
-			f.resizeW, f.resizeH = float64(nw), float64(nh)
-			b := f.win.Bounds()
-			if nw != b.Width || nh != b.Height {
-				f.resizeGen++
-				gen := f.resizeGen
-				next := rect{X: startX, Y: startY, Width: nw, Height: nh}
-				go mygo.RunOnMain(func() {
-					if f.win == nil || f.resizeGen != gen || f.s.quitting {
-						return
-					}
-					f.moving = true
-					f.win.SetBounds(next)
-					f.moving = false
-				})
+			if work := f.s.frags.work; work.Width > 0 && work.Height > 0 {
+				maxW := max(320+2*cardPad, work.Width-16+2*cardPad)
+				maxH := max(240+2*cardPad, work.Height-16+2*cardPad)
+				nw = min(nw, maxW)
+				nh = min(nh, maxH)
 			}
+			if nw == lastW && nh == lastH {
+				return
+			}
+			lastW, lastH = nw, nh
+			logicalW, logicalH := nw-2*cardPad, nh-2*cardPad
+			f.resizeW, f.resizeH = float64(nw), float64(nh)
+			f.setLiveSize(logicalW, logicalH)
+			// Only emit a surface reflow pulse when crossing a Bento breakpoint
+			// (480 / 768 / 1024px) — never thrash unrelated windows per pixel.
+			if strings.HasPrefix(f.id, "surface:") {
+				if tier := cardBentoTier(logicalW); tier != lastTier {
+					lastTier = tier
+					f.s.invalidate()
+				}
+			}
+			f.resizeGen++
+			gen := f.resizeGen
+			next := rect{X: startX, Y: startY, Width: nw, Height: nh}
+			go mygo.RunOnMain(func() {
+				if f.win == nil || f.resizeGen != gen || f.s.quitting {
+					return
+				}
+				f.moving = true
+				f.win.SetBounds(next)
+				f.moving = false
+			})
 		case ui.PointerRelease, ui.PointerCancel:
 			if f.resizing {
 				f.resizing = false
+				finalW, finalH := lastW, lastH
+				f.resizeGen++
+				gen := f.resizeGen
 				go mygo.RunOnMain(func() {
-					if f.win != nil && !f.resizing {
-						f.s.cardResized(f)
+					if f.win == nil || f.resizing || f.s.quitting {
+						return
 					}
+					if f.resizeGen == gen && finalW > 0 && finalH > 0 {
+						cur := f.win.Bounds()
+						if cur.Width != finalW || cur.Height != finalH {
+							f.moving = true
+							f.win.SetBounds(rect{X: startX, Y: startY, Width: finalW, Height: finalH})
+							f.moving = false
+						}
+					}
+					f.s.cardResized(f)
 				})
 			}
 		}
@@ -1109,8 +1192,8 @@ func (f *fragment) body() {
 	case "builtin:diff":
 		f.diffView()
 	default:
-		if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-			if spec, found := f.s.LookupSurface(sid); found {
+		if _, ok := ParseSurfaceFragmentID(f.id); ok {
+			if spec, found := f.lookupOwnSurface(); found {
 				f.s.renderSurfaceBody(spec, HostFloatingCard, f)
 				return
 			}

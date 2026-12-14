@@ -329,47 +329,48 @@ func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 // ==================== 1. PROVIDERS OVERVIEW LIST ====================
 
 func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host SurfaceHost) {
-	accent := s.consoleAccent()
+	lk := curLook()
 
 	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(s.tr("模型服务商与认证", "Model Providers & Auth")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("管理自定义 API、OpenAI OAuth 与 Antigravity ACP Google 账号认证。", "Manage Custom APIs, OpenAI Auth, and Antigravity ACP Google Auth.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("模型服务商与认证", "Model Providers & Auth")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("管理自定义 API、OpenAI OAuth 与 Antigravity ACP Google 账号认证。", "Manage Custom APIs, OpenAI Auth, and Antigravity ACP Google Auth.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 		})
 		s.consolePrimaryBtn("prov-add-custom", s.tr("+ 自定义 API", "+ Custom API"), func() {
 			s.openCustomProviderDraft(nil)
 		})
 	})
 
-	rowCard := func(key, monogram, title, subtitle, badgeText string, badgeBg, badgeFg style.Color, extraMeta string, onClick func()) {
-		ui.Row().Key(key).Style(
-			style.Width(style.Fill), style.Padding(11, 13), style.Radius(12), style.Gap(11), style.Align(style.Center),
-			style.Background(theme.Paper2), style.Hover(style.Background(theme.SurfaceHigh)),
-			style.Cursor(style.CursorPointer),
-		).Role(ui.RoleButton).Label(title).Children(func() {
-			// Quiet M3E monogram badge
+	type provRowSpec struct {
+		key, monogram, title, subtitle, badgeText string
+		badgeBg, badgeFg                          style.Color
+		extraMeta                                 string
+		onClick                                   func()
+	}
+	renderProvRow := func(r provRowSpec) {
+		s.consoleRow(r.key, r.onClick, func() {
 			ui.Box().Style(
-				style.Width(32), style.Height(32), style.Radius(10),
-				style.Background(accent.Container), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+				style.Width(32), style.Height(32), style.Radius(lk.RInner),
+				style.Background(lk.TonalBg), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
 			).Children(func() {
-				ui.Text(monogram).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(accent.OnContainer), style.SingleLine(true))
+				ui.Text(r.monogram).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(lk.TonalFg), style.SingleLine(true))
 			})
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-					ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-					s.consolePill(badgeText, badgeBg, badgeFg)
+					ui.Text(r.title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					s.consolePill(r.badgeText, r.badgeBg, r.badgeFg)
 				})
-				ui.Text(subtitle).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+				ui.Text(r.subtitle).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
 			})
-			if extraMeta != "" && host == HostBoard {
-				ui.Text(extraMeta).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
+			if r.extraMeta != "" && host == HostBoard {
+				ui.Text(r.extraMeta).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
 			}
 			ui.Icon(lucide.ChevronRight()).Style(style.FontSize(15), style.TextColor(theme.Ink3), style.NoShrink(true))
-		}).OnClick(onClick)
+		}).Role(ui.RoleButton).Label(r.title)
 	}
 
 	// Row 1: DeepSeek API (built-in)
-	dsBadge, dsBg, dsFg := s.tr("未配置", "Needs key"), theme.SurfaceLowest, theme.Ink3
+	dsBadge, dsBg, dsFg := s.tr("未配置", "Needs key"), lk.TonalBg, theme.Ink3
 	dsSub := "api.deepseek.com · OpenAI Chat Completions"
 	if s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != "" {
 		dsBadge, dsBg, dsFg = s.tr("已配置", "Configured"), theme.OkBg, theme.OkFg
@@ -377,17 +378,6 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 			dsSub = m + " · api.deepseek.com"
 		}
 	}
-	rowCard("prov-row-deepseek", "DS", "DeepSeek API", dsSub, dsBadge, dsBg, dsFg,
-		fmt.Sprintf(s.tr("%d 模型", "%d models"), len(Models)),
-		func() {
-			p.page = "deepseek"
-			p.dsNotice = ""
-			p.dsError = ""
-			p.dsShowKey = false
-			s.setStr("prov:ds:key", &p.dsKeyDraft, "")
-			s.invalidate()
-		},
-	)
 
 	// Row 2: OpenAI Auth (ChatGPT Plan OAuth)
 	oa := effectiveOpenAIState(st)
@@ -403,16 +393,6 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 	if len(oa.Models) > 0 {
 		oaMeta = fmt.Sprintf(s.tr("%d 模型", "%d models"), len(oa.Models))
 	}
-	rowCard("prov-row-openai-auth", "OA", s.tr("OpenAI Auth（ChatGPT Plan）", "OpenAI Auth (ChatGPT Plan)"),
-		oaSub, oaBadge, oaBg, oaFg, oaMeta,
-		func() {
-			p.page = "openai-auth"
-			p.openAINotice = ""
-			p.openAIError = ""
-			p.openAIConfirmOut = false
-			s.invalidate()
-		},
-	)
 
 	// Row 3: Antigravity ACP (Google Auth)
 	accs := effectiveACPAccounts(st, s)
@@ -428,7 +408,7 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 			acpModelCount += len(a.Models)
 		}
 	}
-	acpBadge, acpBg, acpFg := s.tr("未登录", "Signed out"), theme.SurfaceLowest, theme.Ink3
+	acpBadge, acpBg, acpFg := s.tr("未登录", "Signed out"), lk.TonalBg, theme.Ink3
 	acpSub := s.tr("Google 账号 OAuth 认证 · 支持全局与多命名账号", "Google account OAuth · Global & named accounts")
 	if acpConnected > 0 {
 		acpBadge = fmt.Sprintf(s.tr("已连接 %d 账号", "%d connected"), acpConnected)
@@ -437,43 +417,77 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 			acpSub = firstEmail + fmt.Sprintf(s.tr(" · 共 %d 个账号配置", " · %d account(s)"), len(accs))
 		}
 	} else if len(p.acpChallenges) > 0 {
-		acpBadge, acpBg, acpFg = s.tr("授权中…", "Signing in…"), accent.Container, accent.OnContainer
+		acpBadge, acpBg, acpFg = s.tr("授权中…", "Signing in…"), lk.Accent.Container, lk.Accent.OnContainer
 	}
 	acpMeta := ""
 	if acpModelCount > 0 {
 		acpMeta = fmt.Sprintf(s.tr("%d 模型", "%d models"), acpModelCount)
 	}
-	rowCard("prov-row-antigravity-acp", "AG", s.tr("Antigravity ACP（Google Auth）", "Antigravity ACP (Google Auth)"),
-		acpSub, acpBadge, acpBg, acpFg, acpMeta,
-		func() {
-			p.page = "antigravity-acp"
-			p.acpNotice = ""
-			p.acpError = ""
-			p.acpConfirmOutID = ""
-			p.acpConfirmDelID = ""
-			p.acpAddingProfile = false
-			cmd := strings.TrimSpace(st.AntigravityACP.Command)
-			if cmd == "" {
-				cmd = "agy"
-			}
-			args := strings.TrimSpace(st.AntigravityACP.Args)
-			if args == "" {
-				args = "acp"
-			}
-			s.setStr("prov:acp:cmd", &p.acpCmdDraft, cmd)
-			s.setStr("prov:acp:args", &p.acpArgsDraft, args)
-			p.acpAdvancedSynced = true
-			s.invalidate()
+
+	rows := []provRowSpec{
+		{
+			key: "prov-row-deepseek", monogram: "DS", title: "DeepSeek API",
+			subtitle: dsSub, badgeText: dsBadge, badgeBg: dsBg, badgeFg: dsFg,
+			extraMeta: fmt.Sprintf(s.tr("%d 模型", "%d models"), len(Models)),
+			onClick: func() {
+				p.page = "deepseek"
+				p.dsNotice = ""
+				p.dsError = ""
+				p.dsShowKey = false
+				s.setStr("prov:ds:key", &p.dsKeyDraft, "")
+				s.invalidate()
+			},
 		},
-	)
+		{
+			key: "prov-row-openai-auth", monogram: "OA",
+			title: s.tr("OpenAI Auth（ChatGPT Plan）", "OpenAI Auth (ChatGPT Plan)"),
+			subtitle: oaSub, badgeText: oaBadge, badgeBg: oaBg, badgeFg: oaFg, extraMeta: oaMeta,
+			onClick: func() {
+				p.page = "openai-auth"
+				p.openAINotice = ""
+				p.openAIError = ""
+				p.openAIConfirmOut = false
+				s.invalidate()
+			},
+		},
+		{
+			key: "prov-row-antigravity-acp", monogram: "AG",
+			title: s.tr("Antigravity ACP（Google Auth）", "Antigravity ACP (Google Auth)"),
+			subtitle: acpSub, badgeText: acpBadge, badgeBg: acpBg, badgeFg: acpFg, extraMeta: acpMeta,
+			onClick: func() {
+				p.page = "antigravity-acp"
+				p.acpNotice = ""
+				p.acpError = ""
+				p.acpConfirmOutID = ""
+				p.acpConfirmDelID = ""
+				p.acpAddingProfile = false
+				cmd := strings.TrimSpace(st.AntigravityACP.Command)
+				if cmd == "" {
+					cmd = "agy"
+				}
+				args := strings.TrimSpace(st.AntigravityACP.Args)
+				if args == "" {
+					args = "acp"
+				}
+				s.setStr("prov:acp:cmd", &p.acpCmdDraft, cmd)
+				s.setStr("prov:acp:args", &p.acpArgsDraft, args)
+				p.acpAdvancedSynced = true
+				s.invalidate()
+			},
+		},
+	}
+
+	s.consoleList("prov-builtin-list", len(rows), func(i int) {
+		renderProvRow(rows[i])
+	})
 
 	// Custom API providers section
 	if len(st.CustomProviders) > 0 {
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.Margin(2, 0))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(lk.Divider), style.Margin(2, 0))
 		ui.Text(fmt.Sprintf(s.tr("已添加的自定义 API (%d)", "Custom API Providers (%d)"), len(st.CustomProviders))).
-			Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink3))
-		for _, cp := range st.CustomProviders {
-			cp := cp
+			Style(style.FontSize(lk.Type.Caption), style.FontWeight(600), style.TextColor(theme.Ink3))
+		s.consoleList("prov-custom-list", len(st.CustomProviders), func(i int) {
+			cp := st.CustomProviders[i]
 			title := strings.TrimSpace(cp.DisplayName)
 			if title == "" {
 				title = cp.ID
@@ -488,14 +502,16 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 			if rs := []rune(mono); len(rs) > 2 {
 				mono = string(rs[:2])
 			}
-			rowCard("prov-row-custom-"+cp.ID, mono, title, sub, badge, theme.SurfaceLowest, theme.Ink2,
-				fmt.Sprintf(s.tr("%d 模型", "%d models"), len(cp.Models)),
-				func() {
+			renderProvRow(provRowSpec{
+				key: "prov-row-custom-" + cp.ID, monogram: mono, title: title, subtitle: sub,
+				badgeText: badge, badgeBg: lk.TonalBg, badgeFg: theme.Ink2,
+				extraMeta: fmt.Sprintf(s.tr("%d 模型", "%d models"), len(cp.Models)),
+				onClick: func() {
 					copyCP := cp
 					s.openCustomProviderDraft(&copyCP)
 				},
-			)
-		}
+			})
+		})
 	}
 }
 

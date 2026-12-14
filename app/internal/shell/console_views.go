@@ -611,50 +611,28 @@ func (s *Shell) consoleProjectsView() {
 	s.consolePage("c-projects", s.tr("项目", "Projects"),
 		projSub,
 		func() {
-			// Tight-wrapping Scope Filter Segmented Control (MD3 SecContainer indicator, zero shadow)
-			ui.Row().Key("c-proj-filter-bar").Style(
-				style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999),
-				style.Background(theme.SurfaceContainer), style.Align(style.Center), style.NoShrink(true),
-			).Children(func() {
-				ftab := func(id, lbl string, n int) {
-					active := filter == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					st := style.Of(
-						style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
-						style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					)
-					text := fmt.Sprintf("%s (%d)", lbl, n)
-					ui.Row().Key("pf-"+id).Style(st).Role(ui.RoleButton).Label(text).Children(func() {
-						ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						s.console.projectFilter = id
-						s.invalidate()
-					})
+			// Adaptive Scope Filter Segmented Control
+			projFilterIDs := []string{"all", "shared", "personal", "isolated"}
+			projFilterIdx := 0
+			for i, id := range projFilterIDs {
+				if filter == id {
+					projFilterIdx = i
+					break
 				}
-				ftab("all", s.tr("全部", "All"), cntAll)
-				ftab("shared", s.tr("团队共享", "Team Shared"), cntShared)
-				ftab("personal", s.tr("个人", "Personal"), cntPersonal)
-				ftab("isolated", s.tr("严格隔离", "Isolated"), cntIsolated)
-			})
-			ui.Row().Key("c-new-proj-btn").Style(
-				style.Height(32), style.Padding(0, 16), style.Radius(999), style.Align(style.Center),
-				style.Background(accent.Primary), style.Cursor(style.CursorPointer), style.NoShrink(true),
-			).Role(ui.RoleButton).Label(s.tr("新建项目", "New Project")).Children(func() {
-				ui.Text(s.tr("+ 新建项目", "+ New Project")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnPrimary), style.SingleLine(true))
-			}).OnClick(func() {
-				s.console.newProjOpen = !s.console.newProjOpen
+			}
+			s.consoleSegmented("c-proj-filter-bar", []string{
+				fmt.Sprintf("%s (%d)", s.tr("全部", "All"), cntAll),
+				fmt.Sprintf("%s (%d)", s.tr("团队共享", "Team Shared"), cntShared),
+				fmt.Sprintf("%s (%d)", s.tr("个人", "Personal"), cntPersonal),
+				fmt.Sprintf("%s (%d)", s.tr("严格隔离", "Isolated"), cntIsolated),
+			}, projFilterIdx, func(i int) {
+				s.console.projectFilter = projFilterIDs[i]
 				s.invalidate()
 			})
+			s.consolePrimaryBtn("c-new-proj-btn", s.tr("+ 新建项目", "+ New Project"), func() {
+				s.console.newProjOpen = !s.console.newProjOpen
+				s.invalidate()
+			}).Label(s.tr("新建项目", "New Project"))
 		},
 		func() {
 
@@ -1074,34 +1052,25 @@ func (s *Shell) consoleProjectDetailFor(projectID string) {
 				}
 			})
 
-			// 4 Segmented Detail Tabs (MD3 SecContainer Full pills)
-			ui.Row().Style(style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				tab := func(id, lbl string) {
-					active := s.console.projectDetailTab == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					ui.Box().Key("pdtab-"+id).Style(
-						style.Padding(5, 14), style.Radius(999), style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg))
-					}).OnClick(func() {
-						s.console.projectDetailTab = id
-						s.invalidate()
-					})
+			// Inline 4-Tab Segmented Control (tight-wrapped, not full-width)
+			pdTabIDs := []string{"business", "collab", "files", "rules"}
+			pdTabIdx := 0
+			for i, id := range pdTabIDs {
+				if s.console.projectDetailTab == id {
+					pdTabIdx = i
+					break
 				}
-				tab("business", s.tr("概览", "Overview"))
-				tab("collab", s.tr("会话", "Threads"))
-				tab("files", s.tr("文件", "Files"))
-				tab("rules", s.tr("规则", "Rules"))
+			}
+			ui.Row().Style(style.AlignSelf(style.Start)).Children(func() {
+				s.consoleSegmented("pd-tabs", []string{
+					s.tr("概览", "Overview"),
+					s.tr("会话", "Threads"),
+					s.tr("文件", "Files"),
+					s.tr("规则", "Rules"),
+				}, pdTabIdx, func(i int) {
+					s.console.projectDetailTab = pdTabIDs[i]
+					s.invalidate()
+				})
 			})
 
 			switch s.console.projectDetailTab {
@@ -1885,35 +1854,22 @@ func (s *Shell) consoleFilesView() {
 	s.consolePage("c-files", s.tr("文件", "Files"),
 		s.tr("团队公共资料与个人云盘管理，按已启用的业务目录提供上传与调用指引。", "Team and personal file management with built-in domain guides."),
 		func() {
-			// Team / Personal segmented switcher (MD3 SecContainer indicator, zero shadow)
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				seg := func(id, lbl string) {
-					active := s.console.fileSpaceScope == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					st := style.Of(
-						style.Height(26), style.Padding(0, 13), style.Radius(999), style.Align(style.Center),
-						style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					)
-					ui.Row().Key("fs-sc-"+id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						s.console.fileSpaceScope = id
-						s.console.selectedFilePath = ""
-						s.invalidate()
-					})
+			// Team / Personal segmented switcher
+			fsIdx := 0
+			if s.console.fileSpaceScope == "personal" {
+				fsIdx = 1
+			}
+			s.consoleSegmented("fs-scope-seg", []string{
+				s.tr("团队空间", "Team Space"),
+				s.tr("个人空间", "Personal"),
+			}, fsIdx, func(i int) {
+				if i == 0 {
+					s.console.fileSpaceScope = "team"
+				} else {
+					s.console.fileSpaceScope = "personal"
 				}
-				seg("team", s.tr("团队空间", "Team Space"))
-				seg("personal", s.tr("个人空间", "Personal"))
+				s.console.selectedFilePath = ""
+				s.invalidate()
 			})
 			s.consolePrimaryBtn("fs-up-btn", s.tr("+ 上传资料", "+ Upload"), func() {
 				openUploadFor(s.console.fileSpaceFolder)
@@ -2138,37 +2094,23 @@ func (s *Shell) consoleInboxView() {
 	s.consolePage("c-inbox", s.tr("待办", "Inbox"),
 		s.tr("集中处理 Agent 待确认动作、跨人协作请求与个人待办。", "Action approvals, team collaboration requests, and personal todos in one calm queue."),
 		func() {
-			// 4 Filter Tabs (MD3 SecContainer indicator, zero shadow)
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				ft := func(id, lbl string, n int) {
-					act := ve.inboxFilter == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if act {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					st := style.Of(
-						style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
-						style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if act {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					)
-					text := fmt.Sprintf("%s (%d)", lbl, n)
-					ui.Row().Key("ibxf-"+id).Style(st).Role(ui.RoleButton).Label(text).Children(func() {
-						ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						ve.inboxFilter = id
-						s.invalidate()
-					})
+			// 4 Filter Tabs
+			ibxIDs := []string{"all", "approval", "a2a", "triage"}
+			ibxIdx := 0
+			for i, id := range ibxIDs {
+				if ve.inboxFilter == id {
+					ibxIdx = i
+					break
 				}
-				ft("all", s.tr("全部", "All"), cntAll)
-				ft("approval", s.tr("待确认动作", "Approvals"), cntApproval)
-				ft("a2a", s.tr("跨人协作", "A2A"), cntA2A)
-				ft("triage", s.tr("待归档", "Triage"), cntTriage)
+			}
+			s.consoleSegmented("ibx-filter-seg", []string{
+				fmt.Sprintf("%s (%d)", s.tr("全部", "All"), cntAll),
+				fmt.Sprintf("%s (%d)", s.tr("待确认动作", "Approvals"), cntApproval),
+				fmt.Sprintf("%s (%d)", s.tr("跨人协作", "A2A"), cntA2A),
+				fmt.Sprintf("%s (%d)", s.tr("待归档", "Triage"), cntTriage),
+			}, ibxIdx, func(i int) {
+				ve.inboxFilter = ibxIDs[i]
+				s.invalidate()
 			})
 		},
 		func() {
@@ -2484,81 +2426,66 @@ func (s *Shell) consoleIdeasView() {
 	s.consolePage("c-ideas", s.tr("点子", "Ideas"),
 		s.tr("Agent 后台主动扫描工作区生成的行动建议；已忽略的条目收纳在「已忽略」中，可随时彻底删除。", "Proactive workspace ideas; dismissed items are tucked away and can be permanently deleted."),
 		func() {
-			ui.Row().Key("ideas-tabs").Style(
-				style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999),
-				style.Background(theme.SurfaceContainer), style.Align(style.Center),
-			).Children(func() {
-				itTab := func(id, lbl string, n int) {
-					act := ve.ideasTab == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if act {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					txt := fmt.Sprintf("%s (%d)", lbl, n)
-					ui.Box().Key("ideas-tab-"+id).Style(
-						style.Height(26), style.Padding(4, 11), style.Radius(999), style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if act {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(txt).Children(func() {
-						ui.Text(txt).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
-					}).OnClick(func() {
-						ve.ideasTab = id
-						s.invalidate()
-					})
+			ideasIdx := 0
+			if ve.ideasTab == "dismissed" {
+				ideasIdx = 1
+			}
+			s.consoleSegmented("ideas-tabs", []string{
+				fmt.Sprintf("%s (%d)", s.tr("待处理", "Active"), len(activeIdeas)),
+				fmt.Sprintf("%s (%d)", s.tr("已忽略", "Dismissed"), len(dismissedIdeas)),
+			}, ideasIdx, func(i int) {
+				if i == 0 {
+					ve.ideasTab = "active"
+				} else {
+					ve.ideasTab = "dismissed"
 				}
-				itTab("active", s.tr("待处理", "Active"), len(activeIdeas))
-				itTab("dismissed", s.tr("已忽略", "Dismissed"), len(dismissedIdeas))
+				s.invalidate()
 			})
 		},
 		func() {
+			lk := curLook()
 			if len(shown) == 0 {
 				s.consoleCard("c-ideas-empty", func() {
 					msg := s.tr("暂无新点子建议", "No active ideas right now")
 					if ve.ideasTab == "dismissed" {
 						msg = s.tr("暂无已忽略的点子", "No dismissed ideas")
 					}
-					ui.Text(msg).Style(style.FontSize(13), style.TextColor(theme.Ink2))
+					ui.Text(msg).Style(style.FontSize(lk.Type.Body), style.TextColor(theme.Ink3))
 				})
 				return
 			}
-			for _, id := range shown {
-				id := id
-				stLbl, stBg, stFg := s.tr("待采纳", "Active"), accent.Container, accent.OnContainer
-				switch id.Status {
-				case apps.IdeaConverted:
-					stLbl, stBg, stFg = s.tr("已转待办", "Converted"), theme.OkBg, theme.OkFg
-				case apps.IdeaActed:
-					stLbl, stBg, stFg = s.tr("已执行", "Acted"), theme.OkBg, theme.OkFg
-				case apps.IdeaDismissed:
-					stLbl, stBg, stFg = s.tr("已忽略", "Dismissed"), theme.Paper3, theme.Ink3
-				}
-
-				s.consoleCard("cid-"+id.ID, func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+			s.consoleCard("c-ideas-card", func() {
+				s.consoleList("c-ideas-list", len(shown), func(i int) {
+					id := shown[i]
+					stLbl, stBg, stFg := s.tr("待采纳", "Active"), lk.TonalBg, lk.TonalFg
+					switch id.Status {
+					case apps.IdeaConverted:
+						stLbl, stBg, stFg = s.tr("已转待办", "Converted"), theme.OkBg, theme.OkFg
+					case apps.IdeaActed:
+						stLbl, stBg, stFg = s.tr("已执行", "Acted"), theme.OkBg, theme.OkFg
+					case apps.IdeaDismissed:
+						stLbl, stBg, stFg = s.tr("已忽略", "Dismissed"), lk.TonalBg, theme.Ink3
+					}
+					s.consoleRow("cid-"+id.ID, nil, func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-								ui.Text(id.Title).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+							ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								ui.Text(id.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
 								s.consolePill(stLbl, stBg, stFg)
 								if id.ProjectID != "" {
-									s.consolePill("#"+id.ProjectID, theme.Paper2, theme.Ink2)
+									s.consolePill("#"+id.ProjectID, lk.TonalBg, theme.Ink3)
 								}
 							})
 							if id.Rationale != "" {
-								ui.Text(id.Rationale).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
+								ui.Text(id.Rationale).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink2))
 							}
 							if id.Source != "" {
-								ui.Text(s.tr("来源依据：", "Source: ")+id.Source).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+								ui.Text(s.tr("来源依据：", "Source: ")+id.Source).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
 							}
 						})
 
 						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 							if id.Status == apps.IdeaDismissed {
-								s.consoleQuietBtn("idea-restore-"+id.ID, s.tr("恢复", "Restore"), func() {
+								s.consoleTintedBtn("idea-restore-"+id.ID, s.tr("恢复", "Restore"), func() {
 									if s.data != nil && s.data.Ideas != nil {
 										_, _ = s.data.Ideas.SetStatus(id.ID, apps.IdeaActive)
 									}
@@ -2568,7 +2495,7 @@ func (s *Shell) consoleIdeasView() {
 									style.Height(30), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
 									style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
 								).Role(ui.RoleButton).Label(s.tr("删除", "Delete")).Children(func() {
-									ui.Text(s.tr("删除", "Delete")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
+									ui.Text(s.tr("删除", "Delete")).Style(style.FontSize(lk.Type.Meta), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
 								}).OnClick(func() {
 									if s.data != nil && s.data.Ideas != nil {
 										_ = s.data.Ideas.Delete(id.ID)
@@ -2591,14 +2518,14 @@ func (s *Shell) consoleIdeasView() {
 									}
 									s.viewsSetNotice(s.tr("已转为个人待办：", "Converted to todo: ") + id.Title)
 								})
-								s.consoleQuietBtn("idea-dis-"+id.ID, s.tr("忽略", "Dismiss"), func() {
+								s.consoleGhostBtn("idea-dis-"+id.ID, s.tr("忽略", "Dismiss"), func() {
 									if s.data != nil && s.data.Ideas != nil {
 										_, _ = s.data.Ideas.SetStatus(id.ID, apps.IdeaDismissed)
 									}
 									s.viewsSetNotice(s.tr("已移入「已忽略」（7 天内不再重复提示）", "Moved to Dismissed"))
 								})
 							}
-							s.consolePrimaryBtn("idea-run-"+id.ID, s.tr("交给 Agent 执行", "Run Idea"), func() {
+							s.consoleTintedBtn("idea-run-"+id.ID, s.tr("交给 Agent 执行", "Run Idea"), func() {
 								if s.data != nil && s.data.Ideas != nil {
 									_, _ = s.data.Ideas.SetStatus(id.ID, apps.IdeaActed)
 								}
@@ -2613,7 +2540,8 @@ func (s *Shell) consoleIdeasView() {
 						})
 					})
 				})
-			}
+			})
+			_ = accent
 		},
 	)
 }

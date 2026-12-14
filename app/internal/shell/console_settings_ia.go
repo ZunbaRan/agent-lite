@@ -973,18 +973,16 @@ func (s *Shell) consoleSettingsTopControls() {
 					Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				return
 			}
-			for _, h := range hits {
-				h := h
-				ui.Row().Key("cset-hit-"+h.ID).Style(
-					style.Padding(9, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
-					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-				).Children(func() {
+			s.consoleList("cset-hit-list", len(hits), func(i int) {
+				h := hits[i]
+				lk := curLook()
+				s.consoleRow("cset-hit-"+h.ID, nil, func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(h.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-							s.consolePill(h.TabLabel, theme.SurfaceContainer, theme.Ink2)
+							ui.Text(h.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+							s.consolePill(h.TabLabel, lk.TonalBg, theme.Ink2)
 						})
-						ui.Text(h.Subtitle).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+						ui.Text(h.Subtitle).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
 					})
 					if h.GetBool != nil && h.SetBool != nil {
 						cur := h.GetBool()
@@ -992,11 +990,11 @@ func (s *Shell) consoleSettingsTopControls() {
 							h.SetBool(!cur)
 						})
 					}
-					s.consoleQuietBtn("cset-hit-go-"+h.ID, s.tr("定位 →", "Locate →"), func() {
+					s.consoleTintedBtn("cset-hit-go-"+h.ID, s.tr("定位 →", "Locate →"), func() {
 						s.NavigateToConsoleSetting(h.Tab, h.ID, ia.returnView)
 					})
 				})
-			}
+			})
 		})
 		return
 	}
@@ -1017,23 +1015,24 @@ func (s *Shell) consoleSettingsTopControls() {
 		}
 	}
 	if len(recents) > 0 {
+		lk := curLook()
 		ui.Row().Key("cset-recent-strip").Style(
-			style.Width(style.Fill), style.Padding(8, 12), style.Radius(12), style.Gap(8),
-			style.Align(style.Center), style.Background(theme.SurfaceLow),
+			style.Width(style.Fill), style.Padding(5, 10), style.Radius(999), style.Gap(8),
+			style.Align(style.Center), style.Background(lk.Track),
 		).Children(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(5), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(5), style.NoShrink(true), style.Padding(0, 4)).Children(func() {
 				ui.Icon(lucide.Clock()).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-				ui.Text(s.tr("最近与常用", "Recent")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+				ui.Text(s.tr("最近与常用", "Recent")).Style(style.FontSize(lk.Type.Caption), style.FontWeight(600), style.TextColor(theme.Ink3))
 			})
-			ui.Row().Style(style.Gap(6), style.Grow(1), style.MinWidth(0), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(4), style.Grow(1), style.MinWidth(0), style.Wrap(true)).Children(func() {
 				for _, r := range recents {
 					r := r
 					ui.Row().Key("cset-rec-"+r.ID).Style(
-						style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
-						style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+						style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(4), style.Align(style.Center),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(lk.RowHover)), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(s.tr("快速定位：", "Jump to: ") + r.Title).Children(func() {
-						ui.Text(r.Title).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(r.Title).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
 					}).OnClick(func() {
 						s.NavigateToConsoleSetting(r.Tab, r.ID, ia.returnView)
 					})

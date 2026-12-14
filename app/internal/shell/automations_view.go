@@ -351,33 +351,27 @@ func (s *Shell) consoleAutomationsView() {
 					ui.Text(s.tr("新建任务", "Create Task")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 
 					// Schedule type pills: 一次性 / 每小时 / 每天 / Cron
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("任务类型：", "Type:")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-						for _, opt := range []struct{ id, lbl, defExpr string }{
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						ui.Text(s.tr("任务类型：", "Type:")).Style(style.FontSize(curLook().Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink2))
+						typeOpts := []struct{ id, lbl, defExpr string }{
 							{"once", s.tr("一次性", "One-Shot"), "+30m"},
 							{"hourly", s.tr("每小时", "Hourly"), "1h"},
 							{"daily", s.tr("每天", "Daily"), "0 9 * * *"},
 							{"cron", "Cron", "0 9 * * 1-5"},
-						} {
-							opt := opt
-							active := st.presetKind == opt.id
-							bg, fg := theme.SurfaceContainer, theme.Ink2
-							weight := 500
-							if active {
-								bg, fg = theme.SecContainer, theme.OnSecContainer
-								weight = 600
-							}
-							ui.Box().Key("auto-kind-"+opt.id).Style(
-								style.Padding(4, 12), style.Radius(999), style.Background(bg),
-								style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(opt.lbl).Children(func() {
-								ui.Text(opt.lbl).Style(style.FontSize(12), style.FontWeight(weight), style.TextColor(fg))
-							}).OnClick(func() {
-								st.presetKind = opt.id
-								s.setStr("auto:in:expr", &st.expr, opt.defExpr)
-								s.invalidate()
-							})
 						}
+						typeLabels := make([]string, len(typeOpts))
+						typeIdx := 0
+						for i, o := range typeOpts {
+							typeLabels[i] = o.lbl
+							if st.presetKind == o.id {
+								typeIdx = i
+							}
+						}
+						s.consoleFilterChips("auto-kind-chips", typeLabels, typeIdx, func(i int) {
+							st.presetKind = typeOpts[i].id
+							s.setStr("auto:in:expr", &st.expr, typeOpts[i].defExpr)
+							s.invalidate()
+						})
 					})
 
 					ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
@@ -497,153 +491,141 @@ func (s *Shell) consoleAutomationsView() {
 					{
 						ID: "quick",
 						Render: func(p BentoPlacement) {
+							lk := curLook()
 							s.consoleCard("auto-quick-card", func() {
-								ui.Text(s.tr("快捷模板", "Quick Actions")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-								ui.Text(s.tr("一键填充常用调度预设", "Prefill common schedules")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-								wrapDir := p.Tier == BentoMedium
-								quickItem := func(k, lbl, sub string, fn func()) {
-									ui.Column().Key(k).Style(
-										style.Width(style.Fill), style.MinWidth(0), style.Padding(8, 10), style.Radius(10), style.Gap(2),
-										style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
-										style.Cursor(style.CursorPointer),
-									).Role(ui.RoleButton).Label(lbl).Children(func() {
-										ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-										ui.Text(sub).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-									}).OnClick(fn)
+								s.consoleSectionHeader(s.tr("快捷模板", "Quick Actions"), -1, nil)
+								ui.Text(s.tr("一键填充常用调度预设", "Prefill common schedules")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+								presets := []struct {
+									key, lbl, sub, kind, title, expr, prompt string
+								}{
+									{
+										"auto-qp-daily", s.tr("每日 09:00 早报", "Daily 09:00 Brief"), "0 9 * * *",
+										"daily", s.tr("每日工作早报", "Daily Morning Brief"), "0 9 * * *",
+										s.tr("汇总今日日程、待办与收件箱重点事项", "Summarize today's calendar, todos, and inbox highlights"),
+									},
+									{
+										"auto-qp-once", s.tr("30 分钟后提醒", "Remind in 30m"), "+30m",
+										"once", s.tr("阶段进度提醒", "Follow-up Reminder"), "+30m", "",
+									},
+									{
+										"auto-qp-hourly", s.tr("每小时巡检模板", "Hourly Check"), "1h",
+										"hourly", s.tr("每小时状态巡检", "Hourly Status Check"), "1h",
+										s.tr("检查关键任务进度，如有异常立即汇报", "Inspect active jobs and report anomalies"),
+									},
 								}
-								renderPresets := func() {
-									quickItem("auto-qp-daily", s.tr("每日 09:00 早报", "Daily 09:00 Brief"), "0 9 * * *", func() {
-										openPreset("daily", s.tr("每日工作早报", "Daily Morning Brief"), "0 9 * * *", s.tr("汇总今日日程、待办与收件箱重点事项", "Summarize today's calendar, todos, and inbox highlights"))
-									})
-									quickItem("auto-qp-once", s.tr("30 分钟后提醒", "Remind in 30m"), "+30m", func() {
-										openPreset("once", s.tr("阶段进度提醒", "Follow-up Reminder"), "+30m", "")
-									})
-									quickItem("auto-qp-hourly", s.tr("每小时巡检模板", "Hourly Check"), "1h", func() {
-										openPreset("hourly", s.tr("每小时状态巡检", "Hourly Status Check"), "1h", s.tr("检查关键任务进度，如有异常立即汇报", "Inspect active jobs and report anomalies"))
-									})
-								}
-								if wrapDir {
-									ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-										ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-											quickItem("auto-qp-daily", s.tr("每日 09:00 早报", "Daily 09:00 Brief"), "0 9 * * *", func() {
-												openPreset("daily", s.tr("每日工作早报", "Daily Morning Brief"), "0 9 * * *", s.tr("汇总今日日程、待办与收件箱重点事项", "Summarize today's calendar, todos, and inbox highlights"))
-											})
+								s.consoleList("auto-quick-list", len(presets), func(i int) {
+									pr := presets[i]
+									s.consoleRow(pr.key, func() {
+										openPreset(pr.kind, pr.title, pr.expr, pr.prompt)
+									}, func() {
+										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+											ui.Text(pr.lbl).Style(style.FontSize(lk.Type.Body), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+											ui.Text(pr.sub).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.SingleLine(true))
 										})
-										ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-											quickItem("auto-qp-once", s.tr("30 分钟后提醒", "Remind in 30m"), "+30m", func() {
-												openPreset("once", s.tr("阶段进度提醒", "Follow-up Reminder"), "+30m", "")
-											})
-										})
-									})
-								} else {
-									ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(renderPresets)
-								}
+										ui.Text(s.tr("填充", "Use")).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(lk.Accent.Primary), style.NoShrink(true))
+									}).Role(ui.RoleButton).Label(pr.lbl)
+								})
 							})
 						},
 					},
 					{
 						ID: "tasks",
 						Render: func(p BentoPlacement) {
+							lk := curLook()
 							s.consoleCard("auto-list-card", func() {
 								listTitle := s.tr("周期任务", "Recurring Tasks")
 								if st.kindTab == "once" {
 									listTitle = s.tr("一次性任务", "One-Shot Tasks")
 								}
-								ui.Row().Style(style.Align(style.Center)).Children(func() {
-									ui.Text(fmt.Sprintf("%s（%d）", listTitle, len(filtered))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-								})
+								s.consoleSectionHeader(listTitle, len(filtered), nil)
 
 								if len(filtered) == 0 {
-									s.consoleFilledCard("auto-empty", func() {
-										ui.Text(s.tr("暂无匹配任务", "No matching tasks")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-										ui.Text(s.tr("点击右上角「+ 新建任务」创建一次性任务或周期任务。", "Click + New Task to create a one-shot or recurring task.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+									ui.Column().Key("auto-empty").Style(style.Padding(16, 4), style.Gap(4)).Children(func() {
+										ui.Text(s.tr("暂无匹配任务", "No matching tasks")).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+										ui.Text(s.tr("点击右上角「+ 新建任务」创建一次性任务或周期任务。", "Click + New Task to create a one-shot or recurring task.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 									})
 									return
 								}
 
 								compactRow := p.Tier == BentoCompact
-								for _, sc := range filtered {
-									sc := sc
+								s.consoleList("auto-tasks-list", len(filtered), func(i int) {
+									sc := filtered[i]
 									isOn := sc.Enabled && !sc.Paused && !sc.Completed
 									stLbl, stBg, stFg := s.tr("运行中", "Active"), theme.OkBg, theme.OkFg
 									if sc.Completed {
-										stLbl, stBg, stFg = s.tr("已完成", "Completed"), theme.SurfaceContainer, theme.Ink3
+										stLbl, stBg, stFg = s.tr("已完成", "Completed"), lk.TonalBg, theme.Ink3
 									} else if !isOn {
 										stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
 									}
 
-									ui.Column().Key("auto-row-"+sc.ID).Style(
-										style.Width(style.Fill), style.Padding(12, 14), style.Radius(14), style.Gap(8),
-										style.Background(theme.SurfaceLow),
-									).Children(func() {
-										ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(compactRow)).Children(func() {
-											if !sc.Completed {
-												sw("auto-sw-"+sc.ID, fmt.Sprintf("Toggle %s", sc.Title), isOn, func(next bool) {
-													if err := s.automationsSetEnabled(sc.ID, next); err != nil {
-														st.lastErr = err.Error()
-														s.invalidate()
+									s.consoleRow("auto-row-"+sc.ID, nil, func() {
+										ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
+											ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(compactRow)).Children(func() {
+												if !sc.Completed {
+													s.consoleToggleSwitch("auto-sw-"+sc.ID, fmt.Sprintf("Toggle %s", sc.Title), isOn, func() {
+														if err := s.automationsSetEnabled(sc.ID, !isOn); err != nil {
+															st.lastErr = err.Error()
+															s.invalidate()
+														}
+													})
+												}
+												ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Gap(3)).Children(func() {
+													ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+														ui.Text(sc.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+														s.consolePill(s.automationExprLabel(sc), lk.TonalBg, lk.TonalFg)
+														if sc.Category == "watch" || sc.Category == "monitor" {
+															s.consolePill(s.tr("条件监控", "Monitor"), theme.RunBg, theme.RunFg)
+														}
+														s.consolePill(stLbl, stBg, stFg)
+													})
+													lastRun := s.automationTimeLabel(sc.LastRunAt, s.tr("尚未运行", "Never"))
+													nextRun := s.automationTimeLabel(sc.NextRunAt, "—")
+													timing := fmt.Sprintf("%s %s · %s %s · %s %d",
+														s.tr("上次运行：", "Last: "), lastRun,
+														s.tr("下次运行：", "Next: "), nextRun,
+														s.tr("累计次数：", "Runs: "), sc.RunCount,
+													)
+													ui.Text(timing).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.SingleLine(true))
+												})
+												ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+													if !sc.Completed {
+														s.consoleTintedBtn("auto-run-"+sc.ID, s.tr("立即执行", "Run Now"), func() {
+															if _, err := s.automationsRunNow(sc.ID); err != nil {
+																st.lastErr = err.Error()
+																s.invalidate()
+																return
+															}
+															st.lastErr = ""
+															s.viewsSetNotice(s.tr("已立即执行：", "Triggered now: ") + sc.Title)
+														})
+													}
+													s.consoleGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), func() {
+														if err := s.automationsDelete(sc.ID); err != nil {
+															st.lastErr = err.Error()
+															s.invalidate()
+														}
+													})
+												})
+											})
+
+											if sc.Prompt != "" || sc.Condition != "" || sc.LastSummary != "" || sc.LastError != "" {
+												ui.Column().Style(style.Padding(0, 0, 0, 46), style.Gap(2)).Children(func() {
+													if sc.Condition != "" {
+														ui.Text(s.tr("触发条件：", "Condition: ")+sc.Condition).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink2))
+													}
+													if sc.Prompt != "" {
+														ui.Text(sc.Prompt).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink2))
+													}
+													if sc.LastError != "" {
+														ui.Text(s.tr("最近错误：", "Last error: ")+sc.LastError).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.ErrFg))
+													} else if sc.LastSummary != "" {
+														ui.Text(s.tr("最近摘要：", "Last summary: ")+oneLine(sc.LastSummary, 90)).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
 													}
 												})
 											}
-											ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Gap(4)).Children(func() {
-												ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-													ui.Text(sc.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-													s.consolePill(s.automationExprLabel(sc), theme.SecContainer, theme.OnSecContainer)
-													if sc.Category == "watch" || sc.Category == "monitor" {
-														s.consolePill(s.tr("条件监控", "Monitor"), theme.RunBg, theme.RunFg)
-													}
-													s.consolePill(stLbl, stBg, stFg)
-												})
-												lastRun := s.automationTimeLabel(sc.LastRunAt, s.tr("尚未运行", "Never"))
-												nextRun := s.automationTimeLabel(sc.NextRunAt, "—")
-												timing := fmt.Sprintf("%s %s · %s %s · %s %d",
-													s.tr("上次运行：", "Last: "), lastRun,
-													s.tr("下次运行：", "Next: "), nextRun,
-													s.tr("累计次数：", "Runs: "), sc.RunCount,
-												)
-												ui.Text(timing).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
-											})
-											ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-												if !sc.Completed {
-													s.consoleQuietBtn("auto-run-"+sc.ID, s.tr("立即执行", "Run Now"), func() {
-														if _, err := s.automationsRunNow(sc.ID); err != nil {
-															st.lastErr = err.Error()
-															s.invalidate()
-															return
-														}
-														st.lastErr = ""
-														s.viewsSetNotice(s.tr("已立即执行：", "Triggered now: ") + sc.Title)
-													})
-												}
-												s.consoleGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), func() {
-													if err := s.automationsDelete(sc.ID); err != nil {
-														st.lastErr = err.Error()
-														s.invalidate()
-													}
-												})
-											})
 										})
-
-										if sc.Prompt != "" || sc.Condition != "" || sc.LastSummary != "" || sc.LastError != "" {
-											ui.Column().Style(
-												style.Padding(8, 10), style.Radius(10), style.Gap(3),
-												style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-											).Children(func() {
-												if sc.Condition != "" {
-													ui.Text(s.tr("触发条件：", "Condition: ")+sc.Condition).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-												}
-												if sc.Prompt != "" {
-													ui.Text(sc.Prompt).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
-												}
-												if sc.LastError != "" {
-													ui.Text(s.tr("最近错误：", "Last error: ")+sc.LastError).Style(style.FontSize(11), style.TextColor(theme.ErrFg))
-												} else if sc.LastSummary != "" {
-													ui.Text(s.tr("最近摘要：", "Last summary: ")+oneLine(sc.LastSummary, 90)).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-												}
-											})
-										}
 									})
-								}
+								})
 							})
 						},
 					},

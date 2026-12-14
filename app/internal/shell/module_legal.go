@@ -1181,37 +1181,21 @@ func legalDaysBadge(dl LegalDeadline, now time.Time) (string, style.Color, style
 }
 
 func (s *Shell) renderLegalStagePills(keyPrefix string, caseID, currentStage string, onSelect func(string)) {
-	accent := s.consoleAccent()
-	ui.Row().Key(keyPrefix+"-stages").Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-		for _, stage := range legalStages {
-			stage := stage
-			active := currentStage == stage
-			bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
-			if active {
-				if stage == "结案" {
-					bg, fg, fw = theme.OkBg, theme.OkFg, style.Weight(600)
-				} else {
-					bg, fg, fw = accent.Container, accent.OnContainer, style.Weight(600)
-				}
-			}
-			ui.Box().Key(keyPrefix+"-st-"+stage).Style(
-				style.Padding(4, 11), style.Radius(999), style.Background(bg),
-				style.Hover(style.Background(func() style.Color {
-					if active {
-						return bg
-					}
-					return theme.SurfaceHigh
-				}())),
-				style.Cursor(style.CursorPointer), style.NoShrink(true),
-			).Role(ui.RoleButton).Label(stage).Children(func() {
-				ui.Text(stage).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-			}).OnClick(func() {
-				if stage == currentStage {
-					return
-				}
-				onSelect(stage)
-			})
+	idx := -1
+	for i, stage := range legalStages {
+		if currentStage == stage {
+			idx = i
+			break
 		}
+	}
+	s.consoleFilterChips(keyPrefix+"-stages", legalStages, idx, func(i int) {
+		if i < 0 || i >= len(legalStages) {
+			return
+		}
+		if legalStages[i] == currentStage {
+			return
+		}
+		onSelect(legalStages[i])
 	})
 }
 
@@ -1239,12 +1223,13 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 		c = created
 	}
 
+	lk := curLook()
 	// 1. Header & Case Metadata Strip
 	ui.Row().Key("lp-hd-"+c.ID).Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-		ui.Icon(lucide.Briefcase()).Style(style.FontSize(16), style.TextColor(accent.Primary), style.NoShrink(true))
-		ui.Text(s.tr("法律案件档案", "Legal Case Dossier")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+		ui.Icon(lucide.Briefcase()).Style(style.FontSize(16), style.TextColor(lk.Accent.Primary), style.NoShrink(true))
+		ui.Text(s.tr("法律案件档案", "Legal Case Dossier")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
 		if c.CaseNo != "" {
-			s.consolePill(c.CaseNo, accent.Container, accent.OnContainer)
+			s.consolePill(c.CaseNo, lk.TonalBg, lk.TonalFg)
 		}
 		ui.Spacer()
 		s.consoleQuietBtn("lp-go-hub-"+c.ID, s.tr("法律案件工作台 →", "Legal Hub →"), func() {
@@ -1254,18 +1239,17 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 		})
 	})
 
-	// Metadata Strip (案号 / 当事人 / 管辖法院)
-	ui.Row().Key("lp-meta-"+c.ID).Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
+	// Metadata Grid (案号 / 当事人 / 管辖法院) — flat label/value columns, no fill
+	ui.Row().Key("lp-meta-"+c.ID).Style(style.Gap(16), style.Width(style.Fill), style.Padding(4, 0)).Children(func() {
 		metaCell := func(k, lbl, val string) {
 			if strings.TrimSpace(val) == "" {
 				val = s.tr("待补充", "TBD")
 			}
 			ui.Column().Key(k).Style(
-				style.Grow(1), style.MinWidth(0), style.Padding(10, 12), style.Radius(12), style.Gap(3),
-				style.Background(theme.Paper2),
+				style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(3),
 			).Children(func() {
-				ui.Text(lbl).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-				ui.Text(val).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Text(lbl).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
+				ui.Text(val).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
 			})
 		}
 		metaCell("lp-m-no-"+c.ID, s.tr("案号", "Case No."), c.CaseNo)
@@ -1274,14 +1258,12 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 	})
 
 	if strings.TrimSpace(c.Summary) != "" {
-		ui.Box().Key("lp-sum-"+c.ID).Style(style.Padding(10, 12), style.Radius(12), style.Background(theme.SurfaceLow)).Children(func() {
-			ui.Text(c.Summary).Style(style.FontSize(12.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
-		})
+		ui.Text(c.Summary).Key("lp-sum-"+c.ID).Style(style.FontSize(lk.Type.Body), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 	}
 
 	// Stage Pills (立案 → 举证 → 开庭 → 调解 → 结案)
 	ui.Row().Key("lp-stage-bar-"+c.ID).Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-		ui.Text(s.tr("审理阶段：", "Stage:")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
+		ui.Text(s.tr("审理阶段：", "Stage:")).Style(style.FontSize(lk.Type.Meta), style.FontWeight(600), style.TextColor(theme.Ink2))
 		s.renderLegalStagePills("lp-"+c.ID, c.ID, c.Stage, func(nextStage string) {
 			if _, err := store.SetStage(c.ID, nextStage); err != nil {
 				s.viewsSetNotice(err.Error())
@@ -1292,21 +1274,18 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 		})
 	})
 
-	// 2. 开庭与法定期限 Section
+	// 2. 开庭与法定期限 Section (flattened automatically at depth >= 1)
 	openDeadlines := 0
 	for _, dl := range c.Deadlines {
 		if !dl.Done {
 			openDeadlines++
 		}
 	}
-	ui.Column().Key("lp-dl-box-"+c.ID).Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(8),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
+	s.consoleCard("lp-dl-box-"+c.ID, func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Icon(lucide.CalendarClock()).Style(style.FontSize(14.5), style.TextColor(accent.Primary))
+			ui.Icon(lucide.CalendarClock()).Style(style.FontSize(14.5), style.TextColor(lk.Accent.Primary))
 			ui.Text(fmt.Sprintf(s.tr("开庭与法定期限（待办 %d / 共 %d）", "Hearings & Deadlines (%d open / %d)"), openDeadlines, len(c.Deadlines))).Style(
-				style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink),
+				style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
 			)
 			ui.Spacer()
 			dlOpen := st.dlFormCaseID == c.ID
@@ -1314,7 +1293,7 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 			if dlOpen {
 				btnLbl = s.tr("收起", "Close")
 			}
-			s.consoleQuietBtn("lp-dl-toggle-"+c.ID, btnLbl, func() {
+			s.consoleTintedBtn("lp-dl-toggle-"+c.ID, btnLbl, func() {
 				if st.dlFormCaseID == c.ID {
 					st.dlFormCaseID = ""
 				} else {
@@ -1351,10 +1330,7 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 				s.viewsSetNotice(s.tr("已添加法定期限", "Deadline added"))
 				s.invalidate()
 			}
-			ui.Column().Key("lp-dl-form-"+c.ID).Style(
-				style.Padding(10, 12), style.Radius(10), style.Gap(8),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			).Children(func() {
+			ui.Column().Key("lp-dl-form-"+c.ID).Style(style.Padding(6, 0), style.Gap(8)).Children(func() {
 				ui.Row().Style(style.Gap(8)).Children(func() {
 					s.bindInput("legal:dl:title", &st.dlDraftTitle, nil).
 						Placeholder(s.tr("期限名称（如：一审开庭 / 举证截止）", "Deadline title")).
@@ -1364,23 +1340,17 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 						OnSubmit(submitDeadline).Key("lp-dl-in-date").Style(style.Grow(1), s.consoleInputStyle())
 				})
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					ui.Text(s.tr("类型：", "Kind:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					for _, k := range legalDeadlineKinds {
-						k := k
-						active := st.dlDraftKind == k
-						bg, fg := theme.SurfaceContainer, theme.Ink2
-						if active {
-							bg, fg = legalDeadlineKindColors(k, accent)
+					ui.Text(s.tr("类型：", "Kind:")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+					kindIdx := 0
+					for i, k := range legalDeadlineKinds {
+						if st.dlDraftKind == k {
+							kindIdx = i
 						}
-						ui.Box().Key("lp-dlk-"+k).Style(
-							style.Padding(3, 10), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(k).Children(func() {
-							ui.Text(k).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg))
-						}).OnClick(func() {
-							st.dlDraftKind = k
-							s.invalidate()
-						})
 					}
+					s.consoleFilterChips("lp-dlk-"+c.ID, legalDeadlineKinds, kindIdx, func(i int) {
+						st.dlDraftKind = legalDeadlineKinds[i]
+						s.invalidate()
+					})
 					ui.Spacer()
 					s.consolePrimaryBtn("lp-dl-save-"+c.ID, s.tr("保存期限", "Save Deadline"), submitDeadline)
 				})
@@ -1388,56 +1358,52 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 		}
 
 		if len(c.Deadlines) == 0 {
-			ui.Text(s.tr("暂无法定期限记录，点击右上角「+ 添加期限」录入。", "No deadlines yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-		}
-		for _, dl := range c.Deadlines {
-			dl := dl
-			kBg, kFg := legalDeadlineKindColors(dl.Kind, accent)
-			badgeTxt, bBg, bFg := legalDaysBadge(dl, now)
-			ui.Row().Key("lp-dl-row-"+dl.ID).Style(
-				style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-				style.Hover(style.Background(theme.SurfaceLow)), style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(dl.Title).Children(func() {
-				chkBg := theme.Paper2
-				if dl.Done {
-					chkBg = accent.Primary
-				}
-				ui.Box().Style(style.Width(16), style.Height(16), style.Radius(5), style.Background(chkBg), style.BorderWidth(1), style.BorderColor(theme.Line), style.NoShrink(true)).Children(func() {
+			ui.Text(s.tr("暂无法定期限记录，点击右上角「+ 添加期限」录入。", "No deadlines yet.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+		} else {
+			s.consoleList("lp-dl-list-"+c.ID, len(c.Deadlines), func(i int) {
+				dl := c.Deadlines[i]
+				kBg, kFg := legalDeadlineKindColors(dl.Kind, lk.Accent)
+				badgeTxt, bBg, bFg := legalDaysBadge(dl, now)
+				s.consoleRow("lp-dl-row-"+dl.ID, func() {
+					_, _, _ = store.SetDeadlineDone(c.ID, dl.ID, !dl.Done)
+					s.invalidate()
+				}, func() {
+					chkBg := style.Transparent
+					chkBd := theme.Outline
 					if dl.Done {
-						ui.Icon(iconCheck).Style(style.FontSize(10), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin))
+						chkBg = lk.Accent.Primary
+						chkBd = lk.Accent.Primary
 					}
-				})
-				s.consolePill(dl.Kind, kBg, kFg)
-				fg := theme.Ink
-				if dl.Done {
-					fg = theme.Ink3
-				}
-				ui.Text(dl.Title).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1))
-				ui.Text(dl.DueDate).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
-				s.consolePill(badgeTxt, bBg, bFg)
-			}).OnClick(func() {
-				_, _, _ = store.SetDeadlineDone(c.ID, dl.ID, !dl.Done)
-				s.invalidate()
+					ui.Box().Style(style.Width(16), style.Height(16), style.Radius(5), style.Background(chkBg), style.BorderWidth(1), style.BorderColor(chkBd), style.NoShrink(true)).Children(func() {
+						if dl.Done {
+							ui.Icon(iconCheck).Style(style.FontSize(10), style.TextColor(lk.Accent.OnPrimary), style.Margin(style.AutoMargin))
+						}
+					})
+					s.consolePill(dl.Kind, kBg, kFg)
+					fg := theme.Ink
+					if dl.Done {
+						fg = theme.Ink3
+					}
+					ui.Text(dl.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(500), style.TextColor(fg), style.Grow(1))
+					ui.Text(dl.DueDate).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
+					s.consolePill(badgeTxt, bBg, bFg)
+				}).Role(ui.RoleButton).Label(dl.Title)
 			})
 		}
 	})
 
-	// 3. 证据清单 Section
+	// 3. 证据清单 Section (flattened automatically at depth >= 1)
 	verifiedCount := 0
 	for _, ev := range c.Evidences {
 		if ev.Verified {
 			verifiedCount++
 		}
 	}
-	ui.Column().Key("lp-ev-box-"+c.ID).Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(8),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
+	s.consoleCard("lp-ev-box-"+c.ID, func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Icon(lucide.ShieldCheck()).Style(style.FontSize(14.5), style.TextColor(accent.Primary))
+			ui.Icon(lucide.ShieldCheck()).Style(style.FontSize(14.5), style.TextColor(lk.Accent.Primary))
 			ui.Text(fmt.Sprintf(s.tr("证据清单（已核验 %d / 共 %d）", "Evidence List (%d verified / %d)"), verifiedCount, len(c.Evidences))).Style(
-				style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink),
+				style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
 			)
 			ui.Spacer()
 			evOpen := st.evFormCaseID == c.ID
@@ -1445,7 +1411,7 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 			if evOpen {
 				btnLbl = s.tr("收起", "Close")
 			}
-			s.consoleQuietBtn("lp-ev-toggle-"+c.ID, btnLbl, func() {
+			s.consoleTintedBtn("lp-ev-toggle-"+c.ID, btnLbl, func() {
 				if st.evFormCaseID == c.ID {
 					st.evFormCaseID = ""
 				} else {
@@ -1475,31 +1441,22 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 				s.viewsSetNotice(s.tr("已添加证据条目", "Evidence added"))
 				s.invalidate()
 			}
-			ui.Column().Key("lp-ev-form-"+c.ID).Style(
-				style.Padding(10, 12), style.Radius(10), style.Gap(8),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			).Children(func() {
+			ui.Column().Key("lp-ev-form-"+c.ID).Style(style.Padding(6, 0), style.Gap(8)).Children(func() {
 				s.bindInput("legal:ev:name", &st.evDraftName, nil).
 					Placeholder(s.tr("证据名称（如：《补充协议》原件、转账凭证）", "Evidence name")).
 					OnSubmit(submitEvidence).Key("lp-ev-in-name").Style(style.Width(style.Fill), s.consoleInputStyle())
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					ui.Text(s.tr("分类：", "Category:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					for _, cat := range legalEvidenceCategories {
-						cat := cat
-						active := st.evDraftCat == cat
-						bg, fg := theme.SurfaceContainer, theme.Ink2
-						if active {
-							bg, fg = accent.Container, accent.OnContainer
+					ui.Text(s.tr("分类：", "Category:")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+					catIdx := 0
+					for i, cat := range legalEvidenceCategories {
+						if st.evDraftCat == cat {
+							catIdx = i
 						}
-						ui.Box().Key("lp-evc-"+cat).Style(
-							style.Padding(3, 10), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(cat).Children(func() {
-							ui.Text(cat).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg))
-						}).OnClick(func() {
-							st.evDraftCat = cat
-							s.invalidate()
-						})
 					}
+					s.consoleFilterChips("lp-evc-"+c.ID, legalEvidenceCategories, catIdx, func(i int) {
+						st.evDraftCat = legalEvidenceCategories[i]
+						s.invalidate()
+					})
 					ui.Spacer()
 					s.consolePrimaryBtn("lp-ev-save-"+c.ID, s.tr("保存证据", "Save Evidence"), submitEvidence)
 				})
@@ -1507,28 +1464,26 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 		}
 
 		if len(c.Evidences) == 0 {
-			ui.Text(s.tr("暂无证据记录，点击右上角「+ 添加证据」录入。", "No evidence items yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-		}
-		for _, ev := range c.Evidences {
-			ev := ev
-			ui.Row().Key("lp-ev-row-"+ev.ID).Style(
-				style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-				style.Hover(style.Background(theme.SurfaceLow)), style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(ev.Name).Children(func() {
-				s.consolePill(ev.Category, theme.SurfaceContainer, theme.Ink2)
-				ui.Text(ev.Name).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.Grow(1))
-				if ev.Verified {
-					s.consolePill(s.tr("已核验", "Verified"), theme.OkBg, theme.OkFg)
-				} else {
-					s.consolePill(s.tr("待核验", "Unverified"), theme.Paper2, theme.Ink3)
-				}
-			}).OnClick(func() {
-				_, _, _ = store.SetEvidenceVerified(c.ID, ev.ID, !ev.Verified)
-				s.invalidate()
+			ui.Text(s.tr("暂无证据记录，点击右上角「+ 添加证据」录入。", "No evidence items yet.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+		} else {
+			s.consoleList("lp-ev-list-"+c.ID, len(c.Evidences), func(i int) {
+				ev := c.Evidences[i]
+				s.consoleRow("lp-ev-row-"+ev.ID, func() {
+					_, _, _ = store.SetEvidenceVerified(c.ID, ev.ID, !ev.Verified)
+					s.invalidate()
+				}, func() {
+					s.consolePill(ev.Category, lk.TonalBg, lk.TonalFg)
+					ui.Text(ev.Name).Style(style.FontSize(lk.Type.Body), style.TextColor(theme.Ink), style.Grow(1))
+					if ev.Verified {
+						s.consolePill(s.tr("已核验", "Verified"), theme.OkBg, theme.OkFg)
+					} else {
+						s.consolePill(s.tr("待核验", "Unverified"), lk.TonalBg, theme.Ink3)
+					}
+				}).Role(ui.RoleButton).Label(ev.Name)
 			})
 		}
 	})
+	_ = accent
 }
 
 // ==================== DEDICATED BOARD PAGE (legal-hub) ====================
@@ -1565,50 +1520,43 @@ func (s *Shell) renderLegalHubPage() {
 		}
 	}
 
+	lk := curLook()
 	// 1. Top KPI Strip
-	ui.Row().Key("lh-kpis").Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-		s.consoleKPITile(
-			"lh-kpi-cases",
-			s.tr("在办案件", "Active Cases"),
-			fmt.Sprint(activeCases),
-			fmt.Sprintf(s.tr("总计 %d 件 · 已结案 %d 件", "%d total · %d closed"), len(allCases), closedCases),
-		)
-		s.consoleKPITile(
-			"lh-kpi-dl",
-			s.tr("待办期限", "Open Deadlines"),
-			fmt.Sprint(len(upcoming)),
-			fmt.Sprintf(s.tr("7 日内到期 %d 项", "%d due within 7d"), dueWithin7Days),
-		)
-		s.consoleKPITile(
-			"lh-kpi-ev",
-			s.tr("已核验证据", "Verified Evidence"),
-			fmt.Sprint(verifiedEvidences),
-			fmt.Sprintf(s.tr("累计收录 %d 份证据", "%d total items"), totalEvidences),
-		)
+	s.consoleMetrics("lh-kpis", []metricItem{
+		{
+			Label: s.tr("在办案件", "Active Cases"),
+			Value: fmt.Sprint(activeCases),
+			Meta:  fmt.Sprintf(s.tr("总计 %d 件 · 已结案 %d 件", "%d total · %d closed"), len(allCases), closedCases),
+		},
+		{
+			Label: s.tr("待办期限", "Open Deadlines"),
+			Value: fmt.Sprint(len(upcoming)),
+			Meta:  fmt.Sprintf(s.tr("7 日内到期 %d 项", "%d due within 7d"), dueWithin7Days),
+		},
+		{
+			Label: s.tr("已核验证据", "Verified Evidence"),
+			Value: fmt.Sprint(verifiedEvidences),
+			Meta:  fmt.Sprintf(s.tr("累计收录 %d 份证据", "%d total items"), totalEvidences),
+		},
 	})
 
 	// 2. Filter Bar + Quick "+ 新建案件" Trigger
 	ui.Row().Key("lh-toolbar").Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-		filterPill := func(id, lbl string) {
-			active := st.stageFilter == id || (id == "all" && st.stageFilter == "")
-			bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
-			if active {
-				bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+		fltIDs := append([]string{"all"}, legalStages...)
+		fltLabels := make([]string, len(fltIDs))
+		fltLabels[0] = fmt.Sprintf(s.tr("全部 (%d)", "All (%d)"), len(allCases))
+		copy(fltLabels[1:], legalStages)
+		fltIdx := 0
+		for i, id := range fltIDs {
+			if st.stageFilter == id {
+				fltIdx = i
+				break
 			}
-			ui.Box().Key("lh-flt-"+id).Style(
-				style.Padding(5, 12), style.Radius(999), style.Background(bg),
-				style.Cursor(style.CursorPointer), style.NoShrink(true),
-			).Role(ui.RoleButton).Label(lbl).Children(func() {
-				ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-			}).OnClick(func() {
-				st.stageFilter = id
-				s.invalidate()
-			})
 		}
-		filterPill("all", fmt.Sprintf(s.tr("全部 (%d)", "All (%d)"), len(allCases)))
-		for _, stage := range legalStages {
-			filterPill(stage, stage)
-		}
+		s.consoleFilterChips("lh-flt", fltLabels, fltIdx, func(i int) {
+			st.stageFilter = fltIDs[i]
+			s.invalidate()
+		})
 		ui.Spacer()
 		s.consolePrimaryBtn("lh-new-case-btn", s.tr("+ 新建案件", "+ New Case"), func() {
 			st.newCaseOpen = !st.newCaseOpen
@@ -1716,16 +1664,13 @@ func (s *Shell) renderLegalHubPage() {
 			ui.Text(s.tr("当前无待办开庭或法定期限。", "No open hearings or deadlines.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 			return
 		}
-		for _, item := range upcoming {
-			item := item
-			kBg, kFg := legalDeadlineKindColors(item.Deadline.Kind, accent)
+		s.consoleList("lh-up-list", len(upcoming), func(i int) {
+			item := upcoming[i]
+			kBg, kFg := legalDeadlineKindColors(item.Deadline.Kind, lk.Accent)
 			badgeTxt, bBg, bFg := legalDaysBadge(item.Deadline, now)
-			ui.Row().Key("lh-up-"+item.CaseID+"-"+item.Deadline.ID).Style(
-				style.Padding(9, 12), style.Radius(11), style.Gap(8), style.Align(style.Center),
-				style.Background(theme.Paper2), style.Hover(style.Background(theme.SurfaceHigh)),
-			).Children(func() {
+			s.consoleRow("lh-up-"+item.CaseID+"-"+item.Deadline.ID, nil, func() {
 				ui.Box().Key("lh-up-chk-"+item.CaseID+"-"+item.Deadline.ID).Style(
-					style.Width(16), style.Height(16), style.Radius(5), style.Background(theme.SurfaceLowest),
+					style.Width(16), style.Height(16), style.Radius(5), style.Background(style.Transparent),
 					style.BorderWidth(1), style.BorderColor(theme.Outline), style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(s.tr("完成 ", "Complete ") + item.Deadline.Title).OnClick(func() {
 					_, _, _ = store.SetDeadlineDone(item.CaseID, item.Deadline.ID, true)
@@ -1733,22 +1678,22 @@ func (s *Shell) renderLegalHubPage() {
 				})
 				s.consolePill(item.Deadline.Kind, kBg, kFg)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(item.Deadline.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(item.Deadline.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					meta := item.CaseTitle
 					if item.CaseNo != "" {
 						meta = item.CaseNo + " · " + meta
 					}
-					ui.Text(meta).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+					ui.Text(meta).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
-				ui.Text(item.Deadline.DueDate).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink2), style.NoShrink(true))
+				ui.Text(item.Deadline.DueDate).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink2), style.NoShrink(true))
 				s.consolePill(badgeTxt, bBg, bFg)
-				s.consoleQuietBtn("lh-up-go-"+item.CaseID+"-"+item.Deadline.ID, s.tr("案件", "Case"), func() {
+				s.consoleTintedBtn("lh-up-go-"+item.CaseID+"-"+item.Deadline.ID, s.tr("案件", "Case"), func() {
 					if c, ok := store.Get(item.CaseID, "", ""); ok {
 						s.openLegalCaseProject(c)
 					}
 				})
 			})
-		}
+		})
 	})
 
 	// 4. Active Cases List

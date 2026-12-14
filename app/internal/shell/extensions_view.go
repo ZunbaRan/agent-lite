@@ -211,11 +211,12 @@ func (s *Shell) consoleExtensionsView() {
 	devMode := curSettings.DeveloperMode
 	showModules := devMode || st.showModulesNav || len(mods) > 0
 
-	ui.Row().Key("c-ext-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+	lk := curLook()
+	ui.Row().Key("c-ext-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
 		// Left sidebar (Qoder Extensions style)
 		ui.Column().Key("c-ext-nav").Style(
 			style.Width(216), style.Height(style.Fill), style.Padding(20, 12, 16, 12), style.Gap(4),
-			style.Background(theme.SurfaceLow), style.NoShrink(true),
+			style.Background(theme.Surface), style.NoShrink(true),
 		).Children(func() {
 			ui.Text(s.tr("扩展", "Extensions")).Style(
 				style.Font(theme.Display), style.FontSize(18), style.FontWeight(600),
@@ -226,22 +227,25 @@ func (s *Shell) consoleExtensionsView() {
 				active := st.tab == id
 				bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 				if active {
-					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
 				}
-				ui.Row().Key("exttab-"+id).Style(
+				hoverBg := lk.RowHover
+				if active {
+					hoverBg = bg
+				}
+				rowSt := style.Of(
 					style.Height(36), style.Padding(0, 11), style.Radius(999), style.Gap(9), style.Align(style.Center),
-					style.Background(bg), style.Hover(style.Background(func() style.Color {
-						if active {
-							return bg
-						}
-						return theme.SurfaceHigh
-					}())),
+					style.Background(bg), style.Hover(style.Background(hoverBg)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
+				)
+				if active && lk.E < 0.5 {
+					rowSt = style.Of(rowSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+				}
+				ui.Row().Key("exttab-"+id).Style(rowSt).Role(ui.RoleButton).Label(lbl).Children(func() {
 					ui.Icon(ico).Style(style.FontSize(14.5), style.TextColor(fg), style.NoShrink(true))
-					ui.Text(lbl).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+					ui.Text(lbl).Style(style.FontSize(lk.Type.Body), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
 					if count != "" {
-						ui.Text(count).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+						ui.Text(count).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
 					}
 				}).OnClick(func() {
 					st.tab = id
@@ -286,7 +290,7 @@ func (s *Shell) consoleExtensionsView() {
 		})
 
 		// Right content pane
-		ui.Box().Key("c-ext-body").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+		ui.Box().Key("c-ext-body").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
 			switch st.tab {
 			case "skills":
 				s.consoleSkillsView()
@@ -322,48 +326,49 @@ func (s *Shell) renderExtBrandTile(monoText string, bg style.Color, fg style.Col
 }
 
 func (s *Shell) renderExtPlatformCard(key, monoText string, tileBg, tileFg style.Color, title, subtitle string, connected bool, comingSoon bool, onClick func()) {
+	lk := curLook()
 	statusLabel := s.tr("连接", "Connect")
-	pillBg, pillFg := theme.SurfaceContainer, theme.Ink
+	pillBg, pillFg := lk.TonalBg, lk.TonalFg
 	if comingSoon {
 		statusLabel = s.tr("即将支持", "Soon")
-		pillBg, pillFg = theme.SurfaceLowest, theme.Ink3
+		pillBg, pillFg = style.Transparent, theme.Ink3
 	} else if connected {
 		statusLabel = s.tr("已连接", "Connected")
 		pillBg, pillFg = theme.OkBg, theme.OkFg
 	}
 
+	// Flat adaptive item inside parent card (no nested gray filled box).
 	card := ui.Row().Key(key).Style(
-		style.Grow(1), style.MinWidth(0), style.Padding(13, 15), style.Radius(14), style.Gap(12), style.Align(style.Center),
-		style.Background(theme.Paper2),
-		style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(10, 8), style.Radius(lk.RInner), style.Gap(12), style.Align(style.Center),
+		style.Background(style.Transparent),
 	)
 	if !comingSoon && onClick != nil {
 		card = card.Style(
 			style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(theme.SurfaceHigh)),
+			style.Hover(style.Background(lk.RowHover)),
 		).Role(ui.RoleButton).Label(title).OnClick(onClick)
 	}
 	card.Children(func() {
 		s.renderExtBrandTile(monoText, tileBg, tileFg)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(func() style.Color {
+			ui.Text(title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(func() style.Color {
 				if comingSoon {
 					return theme.Ink2
 				}
 				return theme.Ink
 			}()), style.SingleLine(true))
 			if subtitle != "" {
-				ui.Text(subtitle).Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(theme.Ink3), style.SingleLine(true))
+				ui.Text(subtitle).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.4), style.TextColor(theme.Ink3), style.SingleLine(true))
 			}
 		})
 		ui.Row().Style(
-			style.Height(26), style.Padding(0, 11), style.Radius(999), style.Gap(4), style.Align(style.Center),
+			style.Height(28), style.Padding(0, 12), style.Radius(999), style.Gap(4), style.Align(style.Center),
 			style.Background(pillBg), style.NoShrink(true),
 		).Children(func() {
 			if connected && !comingSoon {
 				ui.Icon(lucide.Check()).Style(style.FontSize(11.5), style.TextColor(pillFg))
 			}
-			ui.Text(statusLabel).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pillFg), style.SingleLine(true))
+			ui.Text(statusLabel).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(pillFg), style.SingleLine(true))
 		})
 	})
 }
@@ -1021,11 +1026,15 @@ func (s *Shell) consoleExtensionsConnectorsTab(cur Settings, st *extensionsUISta
 	ghConn := isGitHubConnected(cur.GitHub)
 	emConn := isEmailConnected(cur.Email)
 
-	ui.ScrollView().Key("c-ext-conn-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Column().Style(style.MaxWidth(920), style.Width(style.Fill), style.Margin(0, style.AutoMargin), style.Padding(24, 28, 36, 28), style.Gap(16)).Children(func() {
-			ui.Text("Connectors").Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.TextColor(theme.Ink))
+	lk := curLook()
+	ui.ScrollView().Key("c-ext-conn-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
+		ui.Column().Style(style.MaxWidth(920), style.Width(style.Fill), style.Margin(0, style.AutoMargin), style.Padding(lk.PadPageV, lk.PadPageH, lk.PadPageV+8, lk.PadPageH), style.Gap(lk.Gap)).Children(func() {
+			ui.Row().Style(style.Gap(9), style.Align(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(lk.Identity.Primary), style.NoShrink(true))
+				ui.Text("Connectors").Style(style.Font(theme.Display), style.FontSize(lk.Type.Display), style.FontWeight(600), style.LetterSpacing(-0.4), style.TextColor(theme.Ink))
+			})
 			ui.Text(s.tr("统一管理直连服务（GitHub、邮箱）与外部 MCP 工具服务。", "Manage direct built-in connectors (GitHub, Email) and external MCP tool servers in one place.")).
-				Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
+				Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 
 			// DS-Bot-style prominent "推荐 / Recommended" section at top
 			s.consoleCard("ext-conn-recommended", func() {
@@ -1565,19 +1574,17 @@ func (s *Shell) consoleExtensionsPluginsTab(bundles []standardAgentPlugin) {
 					}
 					return
 				}
-				for _, b := range bundles {
-					ui.Row().Key("ext-plg-"+b.ID).Style(
-						style.Padding(10, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
-						style.Background(theme.Paper2),
-					).Children(func() {
-						ui.Icon(lucide.Puzzle()).Style(style.FontSize(15), style.TextColor(s.consoleAccent().Primary))
+				s.consoleList("ext-plg-rows", len(bundles), func(i int) {
+					b := bundles[i]
+					s.consoleRow("ext-plg-"+b.ID, nil, func() {
+						ui.Icon(lucide.Puzzle()).Style(style.FontSize(15), style.TextColor(curLook().Accent.Primary))
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(b.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-							ui.Text(b.Path).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
+							ui.Text(b.Name).Style(style.FontSize(curLook().Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+							ui.Text(b.Path).Style(style.Font(mono), style.FontSize(curLook().Type.Caption), style.TextColor(theme.Ink3), style.SingleLine(true))
 						})
-						s.consolePill("v"+b.Version, theme.SurfaceContainer, theme.Ink2)
+						s.consolePill("v"+b.Version, curLook().TonalBg, curLook().TonalFg)
 					})
-				}
+				})
 			})
 		},
 	)
@@ -1619,66 +1626,68 @@ func (s *Shell) consoleExtensionsAgentTab() {
 		s.tr("查看内置角色、后台专员（bgworker）与内置多专家子代理（subagent built-in）。", "Inspect core roles, bgworker background tasks, and built-in multi-specialist subagents."),
 		nil,
 		func() {
+			lk := curLook()
 			s.consoleCard("ext-agent-list", func() {
-				ui.Text(s.tr("核心角色与后台任务（bgworker）", "Core Roles & Background Worker")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-				for _, ag := range agents {
-					ui.Column().Key("ext-ag-"+ag.id).Style(
-						style.Padding(11, 13), style.Radius(12), style.Gap(4),
-						style.Background(theme.Paper2),
-					).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Icon(lucide.Bot()).Style(style.FontSize(14), style.TextColor(accent.Primary))
-							ui.Text(ag.name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-							s.consolePill(ag.badge, accent.Container, accent.OnContainer)
+				s.consoleSectionHeader(s.tr("核心角色与后台任务（bgworker）", "Core Roles & Background Worker"), len(agents), nil)
+				s.consoleList("ext-ag-rows", len(agents), func(i int) {
+					ag := agents[i]
+					s.consoleRow("ext-ag-"+ag.id, nil, func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+								ui.Icon(lucide.Bot()).Style(style.FontSize(14), style.TextColor(lk.Accent.Primary))
+								ui.Text(ag.name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+								s.consolePill(ag.badge, lk.TonalBg, lk.TonalFg)
+							})
+							ui.Text(ag.desc).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.5), style.TextColor(theme.Ink2))
 						})
-						ui.Text(ag.desc).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
 					})
-				}
+				})
 			})
 
 			s.consoleCard("ext-subagent-list", func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Text(fmt.Sprintf(s.tr("内置多专家子代理 · subagent Built-in (%d)", "Built-in Specialist Subagents (%d)"), len(subProfiles))).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(fmt.Sprintf(s.tr("内置多专家子代理 · subagent Built-in (%d)", "Built-in Specialist Subagents (%d)"), len(subProfiles))).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
 					s.consolePill("pi-go 1.9.1", theme.OkBg, theme.OkFg)
 					if activeSubRuns > 0 {
-						s.consolePill(fmt.Sprintf(s.tr("运行中 %d", "%d running"), activeSubRuns), accent.Container, accent.OnContainer)
+						s.consolePill(fmt.Sprintf(s.tr("运行中 %d", "%d running"), activeSubRuns), lk.TonalBg, lk.TonalFg)
 					}
 				})
 				ui.Text(s.tr(
 					"多专家调研/编码/评审直接走内置 subagent 工具：context=\"fresh\" 启动全新隔离上下文，context=\"fork\" 临时镜像父对话前缀实现首轮 KV-Cache 复用（与 pi-go 对话树 Fork 新建永久分支会话不同，也不占用后台任务卡片 bgworker）。",
 					"Multi-specialist recon/coding/review uses built-in subagent: context=\"fresh\" starts a clean child, while context=\"fork\" ephemerally shares the parent KV-Cache prefix (distinct from pi-go permanent session-tree Fork and bgworker cards).",
-				)).Style(style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+				)).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.5), style.TextColor(theme.Ink3))
 
-				for _, sp := range subProfiles {
+				s.consoleList("ext-sub-rows", len(subProfiles), func(i int) {
+					sp := subProfiles[i]
 					ctxLabel := "context: fresh"
-					ctxBg, ctxFg := theme.SurfaceLowest, theme.Ink2
+					ctxBg, ctxFg := lk.TonalBg, theme.Ink2
 					if strings.EqualFold(sp.DefaultContext, "fork") {
 						ctxLabel = "context: fork (KV-Cache)"
-						ctxBg, ctxFg = accent.Container, accent.OnContainer
+						ctxBg, ctxFg = lk.Accent.Container, lk.Accent.OnContainer
 					}
-					ui.Column().Key("ext-sub-"+sp.Name).Style(
-						style.Padding(11, 13), style.Radius(12), style.Gap(4),
-						style.Background(theme.Paper2),
-					).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Icon(lucide.Cpu()).Style(style.FontSize(14), style.TextColor(accent.Primary))
-							ui.Text(sp.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-							s.consolePill(ctxLabel, ctxBg, ctxFg)
-							if sp.ReadOnly {
-								s.consolePill(s.tr("只读", "Read-only"), theme.OkBg, theme.OkFg)
-							} else {
-								s.consolePill(s.tr("可读写", "Read/Write"), theme.SurfaceLowest, theme.Ink2)
-							}
-							if sp.Source != "" && sp.Source != "builtin" {
-								s.consolePill(sp.Source, theme.SurfaceLowest, theme.Ink3)
+					s.consoleRow("ext-sub-"+sp.Name, nil, func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+								ui.Icon(lucide.Cpu()).Style(style.FontSize(14), style.TextColor(lk.Accent.Primary))
+								ui.Text(sp.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+								s.consolePill(ctxLabel, ctxBg, ctxFg)
+								if sp.ReadOnly {
+									s.consolePill(s.tr("只读", "Read-only"), theme.OkBg, theme.OkFg)
+								} else {
+									s.consolePill(s.tr("可读写", "Read/Write"), lk.TonalBg, theme.Ink2)
+								}
+								if sp.Source != "" && sp.Source != "builtin" {
+									s.consolePill(sp.Source, lk.TonalBg, theme.Ink3)
+								}
+							})
+							if strings.TrimSpace(sp.Description) != "" {
+								ui.Text(sp.Description).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.5), style.TextColor(theme.Ink2))
 							}
 						})
-						if strings.TrimSpace(sp.Description) != "" {
-							ui.Text(sp.Description).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
-						}
 					})
-				}
+				})
 			})
+			_ = accent
 		},
 	)
 }
@@ -1707,42 +1716,45 @@ func (s *Shell) consoleExtensionsAppsTab() {
 				if len(customs) == 0 {
 					ui.Text(s.tr("暂无自定义 App，你可以在对话里让助理为你定制专属小工具。", "No custom apps yet. Ask the assistant to build one for you.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				}
-				for _, a := range customs {
-					a := a
-					ui.Row().Key("ext-capp-"+a.id).Style(style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Align(style.Center), style.Background(theme.Paper2)).Children(func() {
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(a.name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-							if a.desc != "" {
-								ui.Text(oneLine(a.desc, 100)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-							}
-						})
-						s.consoleQuietBtn("ext-capp-open-"+a.id, s.tr("打开", "Open"), func() {
-							s.openAppManual(a.id, "user")
+				if len(customs) > 0 {
+					s.consoleList("ext-capp-rows", len(customs), func(i int) {
+						a := customs[i]
+						s.consoleRow("ext-capp-"+a.id, nil, func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								ui.Text(a.name).Style(style.FontSize(curLook().Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+								if a.desc != "" {
+									ui.Text(oneLine(a.desc, 100)).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
+								}
+							})
+							s.consoleTintedBtn("ext-capp-open-"+a.id, s.tr("打开", "Open"), func() {
+								s.openAppManual(a.id, "user")
+							})
 						})
 					})
 				}
 			})
 			s.consoleCard("ext-apps-builtin", func() {
-				ui.Text(fmt.Sprintf(s.tr("自带小工具（%d）", "Built-in Mini-Apps (%d)"), len(builtins))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-					for _, a := range builtins {
-						a := a
-						ui.Row().Key("ext-bapp-"+a.id).Style(
-							style.Width(210), style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-							style.Background(theme.Paper2),
-						).Children(func() {
-							ui.Icon(s.appIcon(a.view)).Style(style.FontSize(14), style.TextColor(accent.Primary), style.NoShrink(true))
-							ui.Text(a.name).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-							s.consoleQuietBtn("ext-bapp-open-"+a.id, s.tr("打开", "Open"), func() {
-								if sid, ok := s.builtinFragmentToSurface(a.view); ok {
-									_ = s.DockSurfaceToBoard(sid)
-								} else {
-									s.openAppManual(a.id, "user")
-								}
-							})
+				s.consoleSectionHeader(s.tr("自带小工具", "Built-in Mini-Apps"), len(builtins), nil)
+				s.consoleList("ext-bapp-rows", len(builtins), func(i int) {
+					a := builtins[i]
+					s.consoleRow("ext-bapp-"+a.id, nil, func() {
+						ui.Icon(s.appIcon(a.view)).Style(style.FontSize(15), style.TextColor(curLook().Accent.Primary), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(a.name).Style(style.FontSize(curLook().Type.Body), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+							if a.desc != "" {
+								ui.Text(oneLine(a.desc, 90)).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
+							}
 						})
-					}
+						s.consoleTintedBtn("ext-bapp-open-"+a.id, s.tr("打开", "Open"), func() {
+							if sid, ok := s.builtinFragmentToSurface(a.view); ok {
+								_ = s.DockSurfaceToBoard(sid)
+							} else {
+								s.openAppManual(a.id, "user")
+							}
+						})
+					})
 				})
+				_ = accent
 			})
 		},
 	)
@@ -1781,81 +1793,84 @@ func (s *Shell) consoleExtensionsModulesTab() {
 						style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink3),
 					)
 				}
-				for _, m := range mods {
-					m := m
-					ui.Column().Key("ext-mod-"+m.ID).Style(
-						style.Padding(12, 14), style.Radius(12), style.Gap(8),
-						style.Background(theme.Paper2),
-					).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-							sw("ext-mod-sw-"+m.ID, "Toggle "+m.Name, m.Enabled, func(next bool) {
-								reg.SetEnabled(m.ID, next)
-								s.syncModuleSkills()
-								s.invalidate()
-							})
-							ui.Text(m.Name).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-							if m.Version != "" {
-								s.consolePill("v"+m.Version, theme.SurfaceContainer, theme.Ink2)
-							}
-							if m.SourcePath != "" {
-								s.consolePill(s.tr("动态安装", "Disk"), accent.Container, accent.OnContainer)
-							} else {
-								s.consolePill("Go SDK", theme.OkBg, theme.OkFg)
-							}
-							if strings.TrimSpace(m.SkillMarkdown) != "" || strings.TrimSpace(m.SkillName) != "" {
-								skBadge := "SKILL"
-								if sn := strings.TrimSpace(m.SkillName); sn != "" {
-									skBadge = "SKILL · " + sn
-								}
-								s.consolePill(skBadge, accent.Container, accent.OnContainer)
-							}
-							if len(m.Actions) > 0 {
-								s.consolePill(fmt.Sprintf(s.tr("%d 个原生动作", "%d Actions"), len(m.Actions)), theme.SurfaceContainer, theme.Ink2)
-							}
-							s.consolePill(s.tr("防篡改", "Tamper-proof"), theme.SurfaceContainer, theme.Ink3)
-							ui.Spacer()
-						})
-						if m.Description != "" {
-							ui.Text(m.Description).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-						}
-						if len(m.Categories) > 0 {
-							var names []string
-							for _, c := range m.Categories {
-								names = append(names, c.Label)
-							}
-							ui.Text(s.tr("项目分类扩展：", "Project categories: ")+strings.Join(names, " · ")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-						}
-						if len(m.Actions) > 0 {
-							ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-								ui.Text(s.tr("原生动作 API：", "Native Actions:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-								for idx, act := range m.Actions {
-									if idx >= 8 {
-										s.consolePill(fmt.Sprintf("+%d", len(m.Actions)-8), theme.SurfaceContainer, theme.Ink3)
-										break
+				if len(mods) > 0 {
+					lk := curLook()
+					s.consoleList("ext-mod-rows", len(mods), func(i int) {
+						m := mods[i]
+						s.consoleRow("ext-mod-"+m.ID, nil, func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+									s.consoleToggleSwitch("ext-mod-sw-"+m.ID, "Toggle "+m.Name, m.Enabled, func() {
+										reg.SetEnabled(m.ID, !m.Enabled)
+										s.syncModuleSkills()
+										s.invalidate()
+									})
+									ui.Text(m.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+									if m.Version != "" {
+										s.consolePill("v"+m.Version, lk.TonalBg, theme.Ink2)
 									}
-									lbl := act.Name
-									if act.ReadOnly {
-										lbl += " · RO"
+									if m.SourcePath != "" {
+										s.consolePill(s.tr("动态安装", "Disk"), lk.Accent.Container, lk.Accent.OnContainer)
+									} else {
+										s.consolePill("Go SDK", theme.OkBg, theme.OkFg)
 									}
-									s.consolePill(lbl, theme.SurfaceLowest, theme.Ink2)
+									if strings.TrimSpace(m.SkillMarkdown) != "" || strings.TrimSpace(m.SkillName) != "" {
+										skBadge := "SKILL"
+										if sn := strings.TrimSpace(m.SkillName); sn != "" {
+											skBadge = "SKILL · " + sn
+										}
+										s.consolePill(skBadge, lk.TonalBg, lk.TonalFg)
+									}
+									if len(m.Actions) > 0 {
+										s.consolePill(fmt.Sprintf(s.tr("%d 个原生动作", "%d Actions"), len(m.Actions)), lk.TonalBg, theme.Ink2)
+									}
+									s.consolePill(s.tr("防篡改", "Tamper-proof"), lk.TonalBg, theme.Ink3)
+									ui.Spacer()
+								})
+								if m.Description != "" {
+									ui.Text(m.Description).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink2))
 								}
-							})
-						}
-						if len(m.Pages) > 0 {
-							ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-								ui.Text(s.tr("模块页面：", "Pages:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-								for _, pg := range m.Pages {
-									pg := pg
-									s.consoleQuietBtn("ext-mod-pg-"+m.ID+"-"+pg.ID, pg.Title+" →", func() {
-										s.console.activeModuleID = m.ID
-										s.console.activeModulePageID = pg.ID
-										s.consoleSwitchView(cViewModulePage)
+								if len(m.Categories) > 0 {
+									var names []string
+									for _, c := range m.Categories {
+										names = append(names, c.Label)
+									}
+									ui.Text(s.tr("项目分类扩展：", "Project categories: ")+strings.Join(names, " · ")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+								}
+								if len(m.Actions) > 0 {
+									ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+										ui.Text(s.tr("原生动作 API：", "Native Actions:")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+										for idx, act := range m.Actions {
+											if idx >= 8 {
+												s.consolePill(fmt.Sprintf("+%d", len(m.Actions)-8), lk.TonalBg, theme.Ink3)
+												break
+											}
+											lbl := act.Name
+											if act.ReadOnly {
+												lbl += " · RO"
+											}
+											s.consolePill(lbl, lk.TonalBg, theme.Ink2)
+										}
+									})
+								}
+								if len(m.Pages) > 0 {
+									ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+										ui.Text(s.tr("模块页面：", "Pages:")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+										for _, pg := range m.Pages {
+											pg := pg
+											s.consoleTintedBtn("ext-mod-pg-"+m.ID+"-"+pg.ID, pg.Title+" →", func() {
+												s.console.activeModuleID = m.ID
+												s.console.activeModulePageID = pg.ID
+												s.consoleSwitchView(cViewModulePage)
+											})
+										}
 									})
 								}
 							})
-						}
+						})
 					})
 				}
+				_ = accent
 			})
 		},
 	)

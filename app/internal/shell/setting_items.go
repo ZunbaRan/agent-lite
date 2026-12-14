@@ -177,29 +177,27 @@ func (s *Shell) renderSettingCardChrome(settingID, key string, host SurfaceHost,
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(10)).Children(body)
 		return
 	}
-	accent := s.consoleAccent()
+	lk := curLook()
 	hl := settingID != "" && s.isSettingHighlighted(settingID)
-	borderCol := theme.Outline
-	borderW := float32(1)
-	bg := theme.SurfaceLowest
+	borderCol := lk.TileBorder
+	borderW := lk.TileBorderW
 	if hl {
-		borderCol = accent.Primary
-		borderW = 2
-		bg = accent.Container
+		borderCol = lk.Accent.Primary.Alpha(0.45)
+		borderW = 1.5
 	}
 	ui.Column().Key(key).Style(
-		style.Width(style.Fill), style.Padding(14, 18, 16, 18), style.Radius(16), style.Gap(10),
-		style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderCol),
+		style.Width(style.Fill), style.Padding(lk.PadTileV, lk.PadTileH), style.Radius(lk.ROuter), style.Gap(10),
+		style.Background(lk.Tile), style.BorderWidth(borderW), style.BorderColor(borderCol),
 	).Children(func() {
 		if hl {
 			ui.Row().Key(key + "-chrome").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-				s.consolePill(s.tr("已定位", "Located"), accent.Primary, accent.OnPrimary)
+				s.consolePill(s.tr("已定位", "Located"), lk.TonalBg, lk.Accent.Primary)
 				ui.Text(s.tr("已为你定位到此设置项", "Navigated directly to this setting")).Style(
-					style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.OnContainer),
+					style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(theme.Ink3),
 				)
 			})
 		}
-		body()
+		withContainerDepth(1, body)
 	})
 }
 
@@ -605,31 +603,27 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 
 	case "global-hotkeys":
 		s.renderSettingCardChrome("global-hotkeys", "c-set-hotkeys", host, func() {
-			ui.Text(s.tr("全局快捷键速查", "Global Hotkeys")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("在任意桌面应用中均可随时呼出 Agent Lite 或直达检索与设置。", "Summon Agent Lite, Search, or Settings from any desktop app.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			lk := curLook()
+			ui.Text(s.tr("全局快捷键速查", "Global Hotkeys")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("在任意桌面应用中均可随时呼出 Agent Lite 或直达检索与设置。", "Summon Agent Lite, Search, or Settings from any desktop app.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 
-			hkTile := func(k, label, keys string) {
-				ui.Row().Key(k).Style(
-					style.Grow(1), style.MinWidth(0), style.Padding(10, 12), style.Radius(12),
-					style.Background(theme.SurfaceLow), style.Align(style.Center), style.Gap(8),
-				).Children(func() {
-					ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+			hotkeys := []struct{ k, label, keys string }{
+				{"hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), "⌥ Space"},
+				{"hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), "⌥⇧ Space"},
+				{"hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), "⌘ K"},
+				{"hk-set", s.tr("打开设置", "Open Settings"), "⌘ ,"},
+			}
+			s.consoleList("hk-list", len(hotkeys), func(i int) {
+				hk := hotkeys[i]
+				s.consoleRow(hk.k, nil, func() {
+					ui.Text(hk.label).Style(style.FontSize(lk.Type.Body), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 					ui.Box().Style(
-						style.Padding(3, 8), style.Radius(8), style.Background(theme.SurfaceLowest),
-						style.BorderWidth(1), style.BorderColor(theme.Outline), style.NoShrink(true),
+						style.Padding(3, 8), style.Radius(8), style.Background(lk.TonalBg),
+						style.NoShrink(true),
 					).Children(func() {
-						ui.Text(keys).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+						ui.Text(hk.keys).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.FontWeight(600), style.TextColor(lk.TonalFg))
 					})
 				})
-			}
-
-			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-				hkTile("hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), "⌥ Space")
-				hkTile("hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), "⌥⇧ Space")
-			})
-			ui.Row().Style(style.Gap(10), style.Width(style.Fill)).Children(func() {
-				hkTile("hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), "⌘ K")
-				hkTile("hk-set", s.tr("打开设置", "Open Settings"), "⌘ ,")
 			})
 		})
 		return true
@@ -809,23 +803,21 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 	case "domain-modules":
 		ve := viewsExt(s)
 		s.renderSettingCardChrome("domain-modules", "c-set-domains", host, func() {
-			ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("启停工作模块会实时联动「项目」与「文件」中的专属指引目录。", "Toggling a module updates Projects and Files guided folders in real time.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-			for _, dm := range consoleDomainModules {
-				dm := dm
+			lk := curLook()
+			ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("启停工作模块会实时联动「项目」与「文件」中的专属指引目录。", "Toggling a module updates Projects and Files guided folders in real time.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+			s.consoleList("set-dom-list", len(consoleDomainModules), func(i int) {
+				dm := consoleDomainModules[i]
 				on := ve.isDomainEnabled(dm.ID)
 				locked := dm.ID == "general"
-				ui.Row().Key("set-dom-"+dm.ID).Style(
-					style.Padding(10, 12), style.Radius(12), style.Gap(12), style.Align(style.Center),
-					style.Background(theme.SurfaceLow),
-				).Children(func() {
+				s.consoleRow("set-dom-"+dm.ID, nil, func() {
 					s.consoleMonogram(dm)
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(dm.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(dm.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+						ui.Text(dm.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(dm.Summary).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 					})
 					if locked {
-						s.consolePill(s.tr("底座常驻", "Base"), theme.SurfaceContainer, theme.Ink3)
+						s.consolePill(s.tr("底座常驻", "Base"), lk.TonalBg, theme.Ink3)
 					} else {
 						s.consoleToggleSwitch("dom-tog-"+dm.ID, dm.Name, on, func() {
 							ve.domainEnabled[dm.ID] = !on
@@ -835,7 +827,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 						})
 					}
 				})
-			}
+			})
 		})
 		return true
 
@@ -927,23 +919,21 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 				s.renderInlineAddRuleForm(snap)
 			}
 			if len(snap.Optional) == 0 {
-				ui.Text(s.tr("暂无团队可选规则，可点击右上角添加。", "No optional rules yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-			}
-			for _, opt := range snap.Optional {
-				opt := opt
-				ui.Row().Key("sopt-"+opt.Slug).Style(
-					style.Padding(9, 12), style.Radius(10), style.Gap(10), style.Align(style.Center),
-					style.Background(theme.Paper2),
-				).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(opt.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(oneLine(opt.Content, 110)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
-					})
-					s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
-						_, _ = s.mem.ToggleOptionalRule(opt.Slug, !opt.Enabled)
-						s.sess.scopeSent = false
-						s.recordSettingTouch("rules-optional")
-						s.invalidate()
+				ui.Text(s.tr("暂无团队可选规则，可点击右上角添加。", "No optional rules yet.")).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
+			} else {
+				s.consoleList("sopt-list", len(snap.Optional), func(i int) {
+					opt := snap.Optional[i]
+					s.consoleRow("sopt-"+opt.Slug, nil, func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+							ui.Text(opt.Title).Style(style.FontSize(curLook().Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+							ui.Text(oneLine(opt.Content, 110)).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
+						})
+						s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
+							_, _ = s.mem.ToggleOptionalRule(opt.Slug, !opt.Enabled)
+							s.sess.scopeSent = false
+							s.recordSettingTouch("rules-optional")
+							s.invalidate()
+						})
 					})
 				})
 			}
@@ -1025,9 +1015,10 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 			return
 		}
 		conns := s.connStore.List()
-		for _, c := range conns {
-			c := c
-			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), theme.Paper3, theme.Ink3
+		lk := curLook()
+		s.consoleList("sconn-list", len(conns), func(i int) {
+			c := conns[i]
+			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), lk.TonalBg, theme.Ink3
 			switch c.Status {
 			case sysmgr.ConnConnected:
 				stLbl, stBg, stFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
@@ -1039,19 +1030,16 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 				permLbl = s.tr("读写", "Read/Write")
 			}
 
-			ui.Row().Key("sconn-"+c.ID).Style(
-				style.Padding(11, 13), style.Radius(12), style.Gap(10), style.Align(style.Center),
-				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
+			s.consoleRow("sconn-"+c.ID, nil, func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(c.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(c.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
 						s.consolePill(stLbl, stBg, stFg)
 						if c.Status != sysmgr.ConnDisconnected {
-							s.consolePill(permLbl, accent.Container, accent.OnContainer)
+							s.consolePill(permLbl, lk.TonalBg, lk.TonalFg)
 						}
 					})
-					ui.Text(c.Description).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+					ui.Text(c.Description).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 				})
 
 				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -1068,7 +1056,7 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 							nextPerm = sysmgr.PermReadOnly
 							permBtnLbl = s.tr("切回只读", "Read-only")
 						}
-						s.consoleQuietBtn("conn-perm-"+c.ID, permBtnLbl, func() {
+						s.consoleTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
 							_, _ = s.connStore.SetPermission(c.ID, nextPerm)
 							s.invalidate()
 						})
@@ -1076,23 +1064,24 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 							_, _ = s.connStore.Pause(c.ID)
 							s.invalidate()
 						})
-						s.consoleQuietBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
+						s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
 							_, _ = s.connStore.Disconnect(c.ID)
 							s.invalidate()
 						})
 					case sysmgr.ConnPaused:
-						s.consolePrimaryBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
+						s.consoleTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
 							_, _ = s.connStore.Resume(c.ID)
 							s.invalidate()
 						})
-						s.consoleQuietBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
+						s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
 							_, _ = s.connStore.Disconnect(c.ID)
 							s.invalidate()
 						})
 					}
 				})
 			})
-		}
+		})
+		_ = accent
 	})
 }
 

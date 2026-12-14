@@ -308,9 +308,10 @@ func (s *Shell) consoleOverviewView() {
 			// ROW 1: Card 1 (今日焦点 · 58%) + Card 2 (近期交付与上下文 · 42%)
 			ui.Row().Key("c-ov-row1").Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Stretch)).Children(func() {
 				// Card 1: 今日焦点 (Hero)
+				lk := curLook()
 				ui.Column().Key("c-ov-card-focus").Style(
-					style.Grow(58), style.MinWidth(0), style.Padding(16, 18), style.Radius(18), style.Gap(12),
-					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+					style.Grow(58), style.MinWidth(0), style.Padding(lk.PadTileV, lk.PadTileH), style.Radius(lk.ROuter), style.Gap(12),
+					style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
 				).Children(func() {
 					s.consoleOverviewCardHeader("ov-h-focus", s.tr("今日焦点", "Today's Focus"), lucide.CalendarClock(), func() {
 						// Clickable Evening Review status pill -> canonical setting (trailing › signals clickability)
@@ -483,9 +484,10 @@ func (s *Shell) consoleOverviewView() {
 			// ROW 2: Card 3 (协作与待确认 · 50%) + Card 4 (连接与系统守护 · 50%)
 			ui.Row().Key("c-ov-row2").Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Stretch)).Children(func() {
 				// Card 3: 协作与待确认
+				lk3 := curLook()
 				ui.Column().Key("c-ov-card-collab").Style(
-					style.Grow(50), style.MinWidth(0), style.Padding(16, 18), style.Radius(18), style.Gap(12),
-					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+					style.Grow(50), style.MinWidth(0), style.Padding(lk3.PadTileV, lk3.PadTileH), style.Radius(lk3.ROuter), style.Gap(12),
+					style.Background(lk3.Tile), style.BorderWidth(lk3.TileBorderW), style.BorderColor(lk3.TileBorder),
 				).Children(func() {
 					s.consoleOverviewCardHeader("ov-h-collab", s.tr("协作与待确认", "Collaboration & Approvals"), lucide.Inbox(), func() {
 						if len(pendingInbox) > 2 {
@@ -507,42 +509,33 @@ func (s *Shell) consoleOverviewView() {
 					})
 
 					if len(pendingInbox) == 0 {
-						ui.Row().Style(style.Padding(12), style.Radius(12), style.Background(theme.SurfaceLow)).Children(func() {
-							ui.Text(s.tr("当前没有待审批的协作请求或同伴助理来信。", "No pending approvals or peer assistant messages.")).
-								Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
-						})
+						ui.Text(s.tr("当前没有待审批的协作请求或同伴助理来信。", "No pending approvals or peer assistant messages.")).
+							Style(style.FontSize(lk3.Type.Meta), style.TextColor(theme.Ink3), style.Padding(6, 2))
 					} else {
-						ui.Column().Style(style.Gap(8)).Children(func() {
-							for i, it := range pendingInbox {
-								if i >= 2 {
-									break
-								}
-								it := it
-								ui.Row().Key("ov-ibx-"+it.ID).Style(
-									style.Padding(10, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
-									style.Background(theme.SurfaceLow),
-								).Children(func() {
-									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-										ui.Text(it.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-										if it.Body != "" {
-											ui.Text(it.Body).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-										}
-									})
-									s.consoleTintedBtn("ov-ibx-ok-"+it.ID, s.tr("批准", "Approve"), func() {
-										if s.data != nil && s.data.Inbox != nil {
-											if _, err := s.data.Inbox.SetStatus(it.ID, apps.InboxDone, "approved from overview"); err != nil {
-												s.consoleToast(s.tr("批准失败：", "Approve failed: ") + err.Error())
-											} else {
-												s.consoleToast(s.tr("已批准：", "Approved: ") + it.Title)
-											}
-											s.invalidate()
-										}
-									})
-									s.consoleQuietBtn("ov-ibx-later-"+it.ID, s.tr("稍后", "Later"), func() {
-										s.consoleSwitchView(cViewInbox)
-									})
+						shownN := min(len(pendingInbox), 2)
+						s.consoleList("ov-ibx-list", shownN, func(i int) {
+							it := pendingInbox[i]
+							s.consoleRow("ov-ibx-"+it.ID, nil, func() {
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text(it.Title).Style(style.FontSize(lk3.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+									if it.Body != "" {
+										ui.Text(it.Body).Style(style.FontSize(lk3.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
+									}
 								})
-							}
+								s.consoleTintedBtn("ov-ibx-ok-"+it.ID, s.tr("批准", "Approve"), func() {
+									if s.data != nil && s.data.Inbox != nil {
+										if _, err := s.data.Inbox.SetStatus(it.ID, apps.InboxDone, "approved from overview"); err != nil {
+											s.consoleToast(s.tr("批准失败：", "Approve failed: ") + err.Error())
+										} else {
+											s.consoleToast(s.tr("已批准：", "Approved: ") + it.Title)
+										}
+										s.invalidate()
+									}
+								})
+								s.consoleQuietBtn("ov-ibx-later-"+it.ID, s.tr("稍后", "Later"), func() {
+									s.consoleSwitchView(cViewInbox)
+								})
+							})
 						})
 					}
 

@@ -242,14 +242,29 @@ func (s *Shell) currentBentoTier() BentoTier {
 
 // ==================== PURE-GO BENTO LAYOUT SOLVER ====================
 
+// TileCollapse declares how a BentoTile degrades at a given BentoTier.
+type TileCollapse uint8
+
+const (
+	CollapseNone   TileCollapse = iota // Normal placement at this tier
+	CollapseDemote                     // Move tile below primary tiles at this tier
+	CollapseHide                       // Omit tile completely at this tier
+)
+
 // BentoTile declares one logical tile inside a BentoSpec.
 type BentoTile struct {
 	ID       string
 	PrefCols int // preferred column span in Mode B bin-packing (default 1)
 	MinCols  int // minimum column span in Mode B bin-packing (default 1)
 	RowSpan  int // row span in row units (default 1)
+	Collapse map[BentoTier]TileCollapse
+	Summary  func() // optional compact summary renderer
 	Render   func(p BentoPlacement)
 }
+
+// inBentoStretchedCell is set while rendering a tile inside a stretched
+// horizontal Bento row so depth-0 cards automatically match sibling heights.
+var inBentoStretchedCell bool
 
 // BentoSpec declaratively defines an adaptive Bento Grid across breakpoints.
 type BentoSpec struct {
@@ -425,6 +440,23 @@ func SolveBentoLayout(spec BentoSpec, availWidth float32) BentoLayoutResult {
 		return res
 	}
 
+	// Apply per-tier TileCollapse rules (hide / demote).
+	var activeTiles []BentoTile
+	var demotedTiles []BentoTile
+	for _, t := range spec.Tiles {
+		switch t.Collapse[tier] {
+		case CollapseHide:
+			continue
+		case CollapseDemote:
+			demotedTiles = append(demotedTiles, t)
+		default:
+			activeTiles = append(activeTiles, t)
+		}
+	}
+	if len(activeTiles) == 0 && len(demotedTiles) == 0 {
+		return res
+	}
+
 	// Mode A: Named grid-template-areas for the active tier.
 	if spec.Areas != nil {
 		if tpl, ok := spec.Areas[tier]; ok && len(tpl) > 0 {
@@ -434,7 +466,7 @@ func SolveBentoLayout(spec BentoSpec, availWidth float32) BentoLayoutResult {
 				var placed []BentoPlacement
 				var leftover []BentoTile
 
-				for _, t := range spec.Tiles {
+				for _, t := range activeTiles {
 					if ar, found := areas[t.ID]; found {
 						placed = append(placed, BentoPlacement{
 							ID:      t.ID,
@@ -449,8 +481,12 @@ func SolveBentoLayout(spec BentoSpec, availWidth float32) BentoLayoutResult {
 						leftover = append(leftover, t)
 					}
 				}
+				leftover = append(leftover, demotedTiles...)
 
 				totalRows := areaRows
+				if len(placed) == 0 {
+					totalRows = 0
+				}
 				if len(leftover) > 0 {
 					extra, extraRows := solveBentoBinPack(leftover, areaCols, tier, !spec.NoStretchTrailing)
 					for i := range extra {
@@ -470,8 +506,9 @@ func SolveBentoLayout(spec BentoSpec, availWidth float32) BentoLayoutResult {
 		}
 	}
 
-	// Mode B: Automatic Greedy Bento Bin-Packing.
-	placed, totalRows := solveBentoBinPack(spec.Tiles, cols, tier, !spec.NoStretchTrailing)
+	// Mode B: Automatic Greedy Bento Bin-Packing (normal tiles first, demoted after).
+	ordered := append(activeTiles, demotedTiles...)
+	placed, totalRows := solveBentoBinPack(ordered, cols, tier, !spec.NoStretchTrailing)
 	res.Rows = totalRows
 	res.Placements = finalizeBentoPixels(placed, cols, availWidth, gap, rowH)
 	if totalRows > 0 {
@@ -823,10 +860,13 @@ func renderBentoRegion(
 					p := sub[0]
 					tile := tileMap[p.ID]
 					ui.Column().Key(key + "-tile-" + p.ID).Style(
-						style.Grow(float32(spanCols)), style.Basis(0), style.MinWidth(0),
+						style.Grow(float32(spanCols)), style.Basis(0), style.MinWidth(0), style.Height(style.Fill),
 						bentoTileTransition(),
 					).Children(func() {
 						if tile.Render != nil {
+							prev := inBentoStretchedCell
+							inBentoStretchedCell = true
+							defer func() { inBentoStretchedCell = prev }()
 							tile.Render(p)
 						}
 					})

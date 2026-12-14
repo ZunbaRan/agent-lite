@@ -408,10 +408,15 @@ func (s *Shell) consoleCard(key string, body func()) ui.Element {
 		})
 		return el
 	}
-	el := ui.Column().Key(key).Style(
+	cardSt := style.Of(
+		style.Width(style.Fill),
 		style.Padding(padV, padH), style.Radius(radius), style.Gap(10),
 		style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderC),
 	)
+	if inBentoStretchedCell {
+		cardSt = style.Of(cardSt, style.Grow(1))
+	}
+	el := ui.Column().Key(key).Style(cardSt)
 	el.Children(func() {
 		withContainerDepth(1, body)
 	})
@@ -2793,32 +2798,21 @@ func (s *Shell) consoleCalendarView() {
 		s.tr("查看项目里程碑、专注时段与会议安排。", "Milestones, focus blocks, and meetings."),
 		func() {
 			// View mode toggle: Calendar Grid / List / By Day
-			ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-				vt := func(id, lbl string) {
-					act := ve.calViewMode == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if act {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					ui.Box().Key("cal-vm-"+id).Style(
-						style.Height(26), style.Padding(4, 11), style.Radius(999), style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if act {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
-					}).OnClick(func() {
-						ve.calViewMode = id
-						s.invalidate()
-					})
+			calModes := []string{"grid", "list", "day"}
+			calIdx := 0
+			for i, m := range calModes {
+				if ve.calViewMode == m {
+					calIdx = i
+					break
 				}
-				vt("grid", s.tr("日历视图", "Calendar"))
-				vt("list", s.tr("列表视图", "List"))
-				vt("day", s.tr("按日分组", "By Day"))
+			}
+			s.consoleSegmented("cal-vm-seg", []string{
+				s.tr("日历视图", "Calendar"),
+				s.tr("列表视图", "List"),
+				s.tr("按日分组", "By Day"),
+			}, calIdx, func(i int) {
+				ve.calViewMode = calModes[i]
+				s.invalidate()
 			})
 			s.consolePrimaryBtn("cal-new-btn", s.tr("+ 新建日程", "+ New Event"), func() {
 				ve.calAddOpen = !ve.calAddOpen
@@ -2826,7 +2820,7 @@ func (s *Shell) consoleCalendarView() {
 			})
 		},
 		func() {
-			// Adaptive Bento Calendar Summary Strip (4 cols Board -> 2 cols Medium Card -> 1 col Compact Card)
+			// Adaptive Calendar Summary Metrics
 			todayStr := now.Format("2006-01-02")
 			monthPrefix := ve.calMonth.Format("2006-01")
 			todayCnt, monthCnt, meetingCnt, milestoneCnt := 0, 0, 0, 0
@@ -2845,65 +2839,32 @@ func (s *Shell) consoleCalendarView() {
 					milestoneCnt++
 				}
 			}
-			s.renderBentoGrid("cal-summary-bento", BentoSpec{
-				Gap: 12,
-				Tiles: []BentoTile{
-					{
-						ID: "cal-today-kpi",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"cal-kpi-today",
-								s.tr("今日日程", "Today"),
-								fmt.Sprint(todayCnt),
-								now.Format("01-02 Mon"),
-								ve.calSelectedDay == todayStr,
-								func() {
-									ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-									ve.calSelectedDay = todayStr
-									s.invalidate()
-								},
-							)
-						},
+			s.consoleMetrics("cal-summary-metrics", []metricItem{
+				{
+					Label:  s.tr("今日日程", "Today"),
+					Value:  fmt.Sprint(todayCnt),
+					Meta:   now.Format("01-02 Mon"),
+					Active: ve.calSelectedDay == todayStr,
+					OnClick: func() {
+						ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+						ve.calSelectedDay = todayStr
+						s.invalidate()
 					},
-					{
-						ID: "cal-month-kpi",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"cal-kpi-month",
-								s.tr("本月日程", "This Month"),
-								fmt.Sprint(monthCnt),
-								ve.calMonth.Format("2006-01"),
-								false,
-								nil,
-							)
-						},
-					},
-					{
-						ID: "cal-meet-kpi",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"cal-kpi-meet",
-								s.tr("会议安排", "Meetings"),
-								fmt.Sprint(meetingCnt),
-								fmt.Sprintf(s.tr("全部 %d 项", "%d total"), len(events)),
-								false,
-								nil,
-							)
-						},
-					},
-					{
-						ID: "cal-mile-kpi",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"cal-kpi-mile",
-								s.tr("里程碑 / 截止", "Milestones"),
-								fmt.Sprint(milestoneCnt),
-								s.tr("关键节点跟踪", "Key checkpoints"),
-								false,
-								nil,
-							)
-						},
-					},
+				},
+				{
+					Label: s.tr("本月日程", "This Month"),
+					Value: fmt.Sprint(monthCnt),
+					Meta:  ve.calMonth.Format("2006-01"),
+				},
+				{
+					Label: s.tr("会议安排", "Meetings"),
+					Value: fmt.Sprint(meetingCnt),
+					Meta:  fmt.Sprintf(s.tr("全部 %d 项", "%d total"), len(events)),
+				},
+				{
+					Label: s.tr("里程碑 / 截止", "Milestones"),
+					Value: fmt.Sprint(milestoneCnt),
+					Meta:  s.tr("关键节点跟踪", "Key checkpoints"),
 				},
 			})
 
@@ -2977,7 +2938,8 @@ func (s *Shell) consoleCalendarView() {
 			}
 
 			renderEventRow := func(ev apps.CalendarEvent) {
-				catBg, catFg := theme.Paper3, theme.Ink2
+				lk := curLook()
+				catBg, catFg := lk.TonalBg, theme.Ink2
 				switch ev.Category {
 				case "deadline":
 					catBg, catFg = theme.ErrBg, theme.ErrFg
@@ -2986,14 +2948,12 @@ func (s *Shell) consoleCalendarView() {
 				case "focus":
 					catBg, catFg = theme.OkBg, theme.OkFg
 				case "meeting":
-					catBg, catFg = accent.Container, accent.OnContainer
+					catBg, catFg = lk.Accent.Container, lk.Accent.OnContainer
 				}
-				ui.Row().Key("cev-"+ev.ID).Style(
-					style.Padding(10, 12), style.Radius(10), style.Gap(10), style.Background(theme.Paper2), style.Align(style.Center),
-				).Children(func() {
+				s.consoleRow("cev-"+ev.ID, nil, func() {
 					ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-						ui.Text(ev.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(ev.StartAt.Format("01-02 15:04")+" – "+ev.EndAt.Format("15:04")).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
+						ui.Text(ev.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(ev.StartAt.Format("01-02 15:04")+" – "+ev.EndAt.Format("15:04")).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
 					})
 					if ev.Category != "" {
 						catLbl := ev.Category
@@ -3011,7 +2971,7 @@ func (s *Shell) consoleCalendarView() {
 						}
 						s.consolePill(catLbl, catBg, catFg)
 					}
-					s.consoleQuietBtn("cev-del-"+ev.ID, s.tr("删除", "Delete"), func() {
+					s.consoleGhostBtn("cev-del-"+ev.ID, s.tr("删除", "Delete"), func() {
 						_, _ = s.data.Calendar.Delete([]string{ev.ID})
 						s.invalidate()
 					})
@@ -3290,51 +3250,42 @@ func (s *Shell) consoleSkillsView() {
 				return
 			}
 
-			// 2-Column Equal-Height MD3 Outlined Skill Card Grid (zero shadow)
-			for i := 0; i < len(skills); i += 2 {
-				ui.Row().Key(fmt.Sprintf("skrow-%d", i)).Style(style.Gap(14), style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
-					for j := i; j < min(i+2, len(skills)); j++ {
-						sk := skills[j]
-						on := !disabled[sk.ID]
-						dm := inferSkillDomain(sk)
-
-						ui.Column().Key("csk-"+sk.ID).Style(
-							style.Grow(1), style.MinWidth(0), style.Padding(16, 18), style.Radius(16), style.Gap(8),
-							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-						).Children(func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-								ui.Text(sk.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
-								s.consoleToggleSwitch("csk-tog-"+sk.ID, sk.Name, on, func() {
-									if s.settings != nil {
-										s.settings.update(func(x *Settings) {
-											if idx := slices.Index(x.DisabledSkills, sk.ID); idx >= 0 {
-												x.DisabledSkills = append(x.DisabledSkills[:idx], x.DisabledSkills[idx+1:]...)
-											} else {
-												x.DisabledSkills = append(x.DisabledSkills, sk.ID)
-											}
-										})
-									}
-									s.reloadAgentAsync(s.tr("已更新技能配置：", "Updated skill: ") + sk.Name)
-									s.invalidate()
-								})
-							})
-							ui.Text(friendlySkillDesc(s, sk)).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(theme.Ink2))
-							ui.Spacer()
-							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
-								s.consolePill(dm.Badge, theme.Paper2, theme.Ink2)
+			// Flat adaptive Skill List inside ONE container card
+			lk := curLook()
+			s.consoleCard("c-skills-card", func() {
+				s.consoleList("c-skills-list", len(skills), func(i int) {
+					sk := skills[i]
+					on := !disabled[sk.ID]
+					dm := inferSkillDomain(sk)
+					s.consoleRow("csk-"+sk.ID, nil, func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+								ui.Text(sk.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+								s.consolePill(dm.Badge, lk.TonalBg, theme.Ink2)
 								srcLbl := s.tr("用户自定义", "User")
 								if sk.Builtin {
 									srcLbl = s.tr("内置技能", "Built-in")
 								}
-								s.consolePill(srcLbl, theme.Paper2, theme.Ink3)
+								s.consolePill(srcLbl, lk.TonalBg, theme.Ink3)
 							})
+							ui.Text(friendlySkillDesc(s, sk)).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink2))
 						})
-					}
-					if i+1 == len(skills) {
-						ui.Box().Style(style.Grow(1))
-					}
+						s.consoleToggleSwitch("csk-tog-"+sk.ID, sk.Name, on, func() {
+							if s.settings != nil {
+								s.settings.update(func(x *Settings) {
+									if idx := slices.Index(x.DisabledSkills, sk.ID); idx >= 0 {
+										x.DisabledSkills = append(x.DisabledSkills[:idx], x.DisabledSkills[idx+1:]...)
+									} else {
+										x.DisabledSkills = append(x.DisabledSkills, sk.ID)
+									}
+								})
+							}
+							s.reloadAgentAsync(s.tr("已更新技能配置：", "Updated skill: ") + sk.Name)
+							s.invalidate()
+						})
+					})
 				})
-			}
+			})
 		},
 	)
 }
@@ -3433,107 +3384,70 @@ func (s *Shell) consoleResourcesView() {
 			})
 		},
 		func() {
-			// Adaptive Bento Summary Strip for Artifacts (4 cols Board -> 2 cols Medium Card -> 1 col Compact Card)
-			s.renderBentoGrid("res-summary-bento", BentoSpec{
-				Gap: 12,
-				Tiles: []BentoTile{
-					{
-						ID: "res-kpi-apps",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"res-sum-apps",
-								s.tr("内置工具应用", "Built-in Apps"),
-								fmt.Sprint(cntApps),
-								s.tr("一键停靠看板", "Dock into Board"),
-								ve.resFilter == "apps",
-								func() {
-									ve.resFilter = "apps"
-									s.invalidate()
-								},
-							)
-						},
+			// Adaptive Artifacts Summary Metrics
+			s.consoleMetrics("res-summary-metrics", []metricItem{
+				{
+					Label:  s.tr("内置工具应用", "Built-in Apps"),
+					Value:  fmt.Sprint(cntApps),
+					Meta:   s.tr("一键停靠看板", "Dock into Board"),
+					Active: ve.resFilter == "apps",
+					OnClick: func() {
+						ve.resFilter = "apps"
+						s.invalidate()
 					},
-					{
-						ID: "res-kpi-cards",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"res-sum-cards",
-								s.tr("交互产物卡片", "Interactive Cards"),
-								fmt.Sprint(cntCard),
-								s.tr("对话沉淀卡片", "Captured in chat"),
-								ve.resFilter == "card",
-								func() {
-									ve.resFilter = "card"
-									s.invalidate()
-								},
-							)
-						},
+				},
+				{
+					Label:  s.tr("交互产物卡片", "Interactive Cards"),
+					Value:  fmt.Sprint(cntCard),
+					Meta:   s.tr("对话沉淀卡片", "Captured in chat"),
+					Active: ve.resFilter == "card",
+					OnClick: func() {
+						ve.resFilter = "card"
+						s.invalidate()
 					},
-					{
-						ID: "res-kpi-docs",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"res-sum-docs",
-								s.tr("正式交付文档", "Deliverable Docs"),
-								fmt.Sprint(cntDoc),
-								s.tr("报告与方案", "Reports & briefs"),
-								ve.resFilter == "doc",
-								func() {
-									ve.resFilter = "doc"
-									s.invalidate()
-								},
-							)
-						},
+				},
+				{
+					Label:  s.tr("正式交付文档", "Deliverable Docs"),
+					Value:  fmt.Sprint(cntDoc),
+					Meta:   s.tr("报告与方案", "Reports & briefs"),
+					Active: ve.resFilter == "doc",
+					OnClick: func() {
+						ve.resFilter = "doc"
+						s.invalidate()
 					},
-					{
-						ID: "res-kpi-tables",
-						Render: func(BentoPlacement) {
-							s.bentoMetricTile(
-								"res-sum-tables",
-								s.tr("结构化数据表", "Data Tables"),
-								fmt.Sprint(cntTable),
-								s.tr("CSV / JSON / 表格", "CSV & spreadsheets"),
-								ve.resFilter == "table",
-								func() {
-									ve.resFilter = "table"
-									s.invalidate()
-								},
-							)
-						},
+				},
+				{
+					Label:  s.tr("结构化数据表", "Data Tables"),
+					Value:  fmt.Sprint(cntTable),
+					Meta:   s.tr("CSV / JSON / 表格", "CSV & spreadsheets"),
+					Active: ve.resFilter == "table",
+					OnClick: func() {
+						ve.resFilter = "table"
+						s.invalidate()
 					},
 				},
 			})
 
 			// Type Filter Tabs: unified 5-tab taxonomy across Board & Floating Card
-			ui.Row().Key("res-filter-bar").Style(style.Height(34), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				ft := func(id, lbl string, n int) {
-					act := ve.resFilter == id
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if act {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					text := fmt.Sprintf("%s (%d)", lbl, n)
-					ui.Box().Key("resf-"+id).Style(
-						style.Padding(5, 12), style.Radius(999), style.Background(bg),
-						style.Hover(style.Background(func() style.Color {
-							if act {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(text).Children(func() {
-						ui.Text(text).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
-					}).OnClick(func() {
-						ve.resFilter = id
-						s.invalidate()
-					})
+			resIDs := []string{"all", "apps", "card", "doc", "table"}
+			resIdx := 0
+			for i, id := range resIDs {
+				if ve.resFilter == id {
+					resIdx = i
+					break
 				}
-				ft("all", s.tr("全部", "All"), cntAll)
-				ft("apps", s.tr("应用", "Apps"), cntApps)
-				ft("card", s.tr("卡片", "Cards"), cntCard)
-				ft("doc", s.tr("文档", "Docs"), cntDoc)
-				ft("table", s.tr("表格", "Tables"), cntTable)
+			}
+			ui.Row().Style(style.AlignSelf(style.Start)).Children(func() {
+				s.consoleSegmented("res-filter-bar", []string{
+					fmt.Sprintf("%s (%d)", s.tr("全部", "All"), cntAll),
+					fmt.Sprintf("%s (%d)", s.tr("应用", "Apps"), cntApps),
+					fmt.Sprintf("%s (%d)", s.tr("卡片", "Cards"), cntCard),
+					fmt.Sprintf("%s (%d)", s.tr("文档", "Docs"), cntDoc),
+					fmt.Sprintf("%s (%d)", s.tr("表格", "Tables"), cntTable),
+				}, resIdx, func(i int) {
+					ve.resFilter = resIDs[i]
+					s.invalidate()
+				})
 			})
 
 			showApps := ve.resFilter == "all" || ve.resFilter == "apps"
@@ -3621,51 +3535,51 @@ func (s *Shell) consoleResourcesView() {
 
 					if cardsOpen {
 						if len(cards) == 0 {
-							ui.Text(s.tr("暂无交互产物卡片，对话中生成的卡片会自动汇总到这里。", "No interactive cards yet.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-						}
-						for _, c := range cards {
-							c := c
-							akey := "card:" + c.ID
-							promFolder, isProm := ve.resPromoted[akey]
-							ui.Row().Key("cac-"+c.ID).Style(
-								style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Background(theme.Paper2), style.Align(style.Center),
-							).Children(func() {
-								s.consolePill(s.tr("卡片", "Card"), accent.Container, accent.OnContainer)
-								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									ui.Text(c.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-									ui.Text(c.UpdatedAt.Format("01-02 15:04")+" · "+strings.Join(c.BlockTypes, ", ")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-								})
-								s.consoleQuietBtn("cac-loc-"+c.ID, s.tr("定位", "Locate"), func() {
-									s.locateArtifactCard(c)
-								})
-								s.consoleQuietBtn("cac-prev-"+c.ID, s.tr("预览", "Preview"), func() {
-									s.previewArtifactCard(c)
-								})
-								if isProm {
-									s.consoleQuietBtn("cac-go-"+c.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
-										s.console.fileSpaceScope = "team"
-										s.console.fileSpaceFolder = promFolder
-										s.consoleSwitchView(cViewFiles)
+							ui.Text(s.tr("暂无交互产物卡片，对话中生成的卡片会自动汇总到这里。", "No interactive cards yet.")).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
+						} else {
+							lk := curLook()
+							s.consoleList("cac-list", len(cards), func(i int) {
+								c := cards[i]
+								akey := "card:" + c.ID
+								promFolder, isProm := ve.resPromoted[akey]
+								s.consoleRow("cac-"+c.ID, nil, func() {
+									s.consolePill(s.tr("卡片", "Card"), lk.TonalBg, lk.TonalFg)
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+										ui.Text(c.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+										ui.Text(c.UpdatedAt.Format("01-02 15:04")+" · "+strings.Join(c.BlockTypes, ", ")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
 									})
-								} else {
-									s.consolePrimaryBtn("cac-prom-"+c.ID, s.tr("沉淀至文件", "Save to Files"), func() {
-										var sb strings.Builder
-										fmt.Fprintf(&sb, "# %s\n\n- Exported from Artifact Card `%s`\n- Blocks: %s\n", c.Title, c.ID, strings.Join(c.BlockTypes, ", "))
-										for _, blk := range c.Card.Blocks {
-											if blk.Text != "" {
-												fmt.Fprintf(&sb, "\n## %s\n%s\n", blk.Type, blk.Text)
-											}
-											for _, pair := range blk.Pairs {
-												fmt.Fprintf(&sb, "- %s: %s\n", pair[0], pair[1])
-											}
-										}
-										fn := memory.SanitizeSlug(c.Title)
-										if fn == "" {
-											fn = c.ID
-										}
-										promoteToFileSpace(akey, fn+".md", sb.String(), "base-common")
+									s.consoleQuietBtn("cac-loc-"+c.ID, s.tr("定位", "Locate"), func() {
+										s.locateArtifactCard(c)
 									})
-								}
+									s.consoleQuietBtn("cac-prev-"+c.ID, s.tr("预览", "Preview"), func() {
+										s.previewArtifactCard(c)
+									})
+									if isProm {
+										s.consoleQuietBtn("cac-go-"+c.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
+											s.console.fileSpaceScope = "team"
+											s.console.fileSpaceFolder = promFolder
+											s.consoleSwitchView(cViewFiles)
+										})
+									} else {
+										s.consoleTintedBtn("cac-prom-"+c.ID, s.tr("沉淀至文件", "Save to Files"), func() {
+											var sb strings.Builder
+											fmt.Fprintf(&sb, "# %s\n\n- Exported from Artifact Card `%s`\n- Blocks: %s\n", c.Title, c.ID, strings.Join(c.BlockTypes, ", "))
+											for _, blk := range c.Card.Blocks {
+												if blk.Text != "" {
+													fmt.Fprintf(&sb, "\n## %s\n%s\n", blk.Type, blk.Text)
+												}
+												for _, pair := range blk.Pairs {
+													fmt.Fprintf(&sb, "- %s: %s\n", pair[0], pair[1])
+												}
+											}
+											fn := memory.SanitizeSlug(c.Title)
+											if fn == "" {
+												fn = c.ID
+											}
+											promoteToFileSpace(akey, fn+".md", sb.String(), "base-common")
+										})
+									}
+								})
 							})
 						}
 					}
@@ -3675,50 +3589,51 @@ func (s *Shell) consoleResourcesView() {
 			// Formal Deliverable Files section (Docs & Tables)
 			if ve.resFilter != "card" && ve.resFilter != "apps" {
 				s.consoleCard("c-art-files", func() {
-					ui.Text(fmt.Sprintf(s.tr("交付文件（%d）", "Deliverable Files (%d)"), len(filtFiles))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					lk := curLook()
+					s.consoleSectionHeader(s.tr("交付文件", "Deliverable Files"), len(filtFiles), nil)
 					if len(filtFiles) == 0 {
-						ui.Text(s.tr("当前分类暂无交付文件，对话中生成的文档与表格会自动汇总到这里。", "No deliverable files in this category.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-					}
-					for _, f := range filtFiles {
-						f := f
-						akey := "file:" + f.ID
-						kind := classifyFileArtifact(f)
-						kindLbl := s.tr("文档", "Doc")
-						targetFolder := "base-common"
-						if kind == "table" {
-							kindLbl = s.tr("表格", "Table")
-						}
-						promFolder, isProm := ve.resPromoted[akey]
-						ui.Row().Key("caf-"+f.ID).Style(
-							style.Padding(9, 12), style.Radius(10), style.Gap(8), style.Background(theme.Paper2), style.Align(style.Center),
-						).Children(func() {
-							s.consolePill(kindLbl, theme.Elevated, theme.Ink2)
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								ui.Text(f.Name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
-								ui.Text(f.Source+" · "+f.ModTime.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-							})
-							s.consoleQuietBtn("caf-loc-"+f.ID, s.tr("定位", "Locate"), func() {
-								s.locateArtifactFile(f)
-							})
-							s.consoleQuietBtn("caf-prev-"+f.ID, s.tr("预览", "Preview"), func() {
-								s.previewArtifactFile(f)
-							})
-							if isProm {
-								s.consoleQuietBtn("caf-go-"+f.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
-									s.console.fileSpaceScope = "team"
-									s.console.fileSpaceFolder = promFolder
-									s.consoleSwitchView(cViewFiles)
-								})
-							} else {
-								s.consolePrimaryBtn("caf-prom-"+f.ID, s.tr("沉淀至文件", "Save to Files"), func() {
-									raw, _ := os.ReadFile(f.Path)
-									promoteToFileSpace(akey, f.Name, string(raw), targetFolder)
-								})
+						ui.Text(s.tr("当前分类暂无交付文件，对话中生成的文档与表格会自动汇总到这里。", "No deliverable files in this category.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+					} else {
+						s.consoleList("caf-list", len(filtFiles), func(i int) {
+							f := filtFiles[i]
+							akey := "file:" + f.ID
+							kind := classifyFileArtifact(f)
+							kindLbl := s.tr("文档", "Doc")
+							targetFolder := "base-common"
+							if kind == "table" {
+								kindLbl = s.tr("表格", "Table")
 							}
+							promFolder, isProm := ve.resPromoted[akey]
+							s.consoleRow("caf-"+f.ID, nil, func() {
+								s.consolePill(kindLbl, lk.TonalBg, theme.Ink2)
+								ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+									ui.Text(f.Name).Style(style.Font(mono), style.FontSize(lk.Type.Meta), style.FontWeight(600), style.TextColor(theme.Ink))
+									ui.Text(f.Source+" · "+f.ModTime.Format("01-02 15:04")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+								})
+								s.consoleQuietBtn("caf-loc-"+f.ID, s.tr("定位", "Locate"), func() {
+									s.locateArtifactFile(f)
+								})
+								s.consoleQuietBtn("caf-prev-"+f.ID, s.tr("预览", "Preview"), func() {
+									s.previewArtifactFile(f)
+								})
+								if isProm {
+									s.consoleQuietBtn("caf-go-"+f.ID, s.tr("✓ 已沉淀 · 查看", "✓ Promoted"), func() {
+										s.console.fileSpaceScope = "team"
+										s.console.fileSpaceFolder = promFolder
+										s.consoleSwitchView(cViewFiles)
+									})
+								} else {
+									s.consoleTintedBtn("caf-prom-"+f.ID, s.tr("沉淀至文件", "Save to Files"), func() {
+										raw, _ := os.ReadFile(f.Path)
+										promoteToFileSpace(akey, f.Name, string(raw), targetFolder)
+									})
+								}
+							})
 						})
 					}
 				})
 			}
+			_ = accent
 		},
 	)
 }
@@ -3806,13 +3721,14 @@ func (s *Shell) consoleSettingsView() {
 		ve.settingsTab = "domains"
 	}
 
-	// Full-height left-right split layout inside the white content pane (zero vertical divider!)
-	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-		// Left full-height fixed 1D Settings Navigation Rail (212px, MD3 SecContainer capsule indicator)
-		ui.ScrollView().Key("c-set-nav-scroll").Style(style.Width(212), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
+	lk := curLook()
+	// Full-height left-right split layout
+	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
+		// Left full-height fixed 1D Settings Navigation Rail (212px)
+		ui.ScrollView().Key("c-set-nav-scroll").Style(style.Width(212), style.Height(style.Fill), style.NoShrink(true), style.Background(theme.Surface)).Children(func() {
 			ui.Column().Key("c-set-nav").Style(
 				style.Width(style.Fill), style.Padding(20, 12), style.Gap(3),
-				style.Background(theme.SurfaceLowest),
+				style.Background(theme.Surface),
 			).Children(func() {
 				ui.Text(s.tr("设置", "Settings")).Style(
 					style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600),
@@ -3822,19 +3738,22 @@ func (s *Shell) consoleSettingsView() {
 					act := ve.settingsTab == id && strings.TrimSpace(ia.settingsQuery) == ""
 					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if act {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
 					}
-					ui.Row().Key("settab-"+id).Style(
+					hoverBg := lk.RowHover
+					if act {
+						hoverBg = bg
+					}
+					st := style.Of(
 						style.Height(36), style.Padding(0, 12), style.Radius(999), style.Gap(8), style.Align(style.Center),
-						style.Background(bg), style.Hover(style.Background(func() style.Color {
-							if act {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(lbl).Children(func() {
+						style.Background(bg), style.Hover(style.Background(hoverBg)), style.Cursor(style.CursorPointer),
+					)
+					if act && lk.E < 0.5 {
+						st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+					}
+					ui.Row().Key("settab-"+id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
 						ui.Icon(ico).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
-						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						ui.Text(lbl).Style(style.FontSize(lk.Type.Body), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						ve.settingsTab = id
 						ia.highlightSettingID = ""
@@ -3850,7 +3769,7 @@ func (s *Shell) consoleSettingsView() {
 				navItem("shortcuts", s.tr("快捷键", "Shortcuts"), lucide.Keyboard())
 				navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
 				navItem("privacy", s.tr("权限与隐私", "Permissions & Privacy"), lucide.ShieldCheck())
-				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(theme.Line))
+				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(lk.Divider))
 				navItem("domains", s.tr("工作模块", "Modules"), lucide.Layers())
 				navItem("channels", s.tr("消息渠道", "Channels"), lucide.Cable())
 				navItem("team", s.tr("团队", "Team"), lucide.Users())
@@ -3859,31 +3778,32 @@ func (s *Shell) consoleSettingsView() {
 		})
 
 		// Right column: Sticky Header (Back + Breadcrumb + Filter) + Independent ScrollView
-		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
 			s.consoleSettingsStickyHeader()
-			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(lk.Canvas)).Children(func() {
 				ui.Column().Key("c-set-body").Style(
 					style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(14, 28, 44, 20), style.Gap(14),
+					style.Padding(14, 28, 44, 20), style.Gap(lk.Gap),
 				).Children(func() {
 					s.consoleSettingsTopControls()
 
 					if ve.notice != "" {
 						ui.Row().Key("cv-notice").Style(
-							style.Padding(9, 14), style.Radius(12), style.Gap(8), style.Align(style.Center),
-							style.Background(accent.Container),
+							style.Padding(9, 14), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
+							style.Background(lk.TonalBg),
 						).Children(func() {
-							ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
+							ui.Text(ve.notice).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(lk.TonalFg), style.Grow(1))
 							ui.Box().Key("cv-notice-x").Style(
 								style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-								ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
+								ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(lk.TonalFg))
 							}).OnClick(func() {
 								ve.notice = ""
 								s.invalidate()
 							})
 						})
 					}
+					_ = accent
 
 					if strings.TrimSpace(ia.settingsQuery) != "" {
 						return
@@ -4186,31 +4106,24 @@ func (s *Shell) consoleSettingsConnectorsTab() {
 		sub = "all"
 	}
 
-	// Persistent sub-view segmented bar (prevents card teleporting while giving 1-click access to MCP!)
-	ui.Row().Key("cset-conn-sub").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-		for _, tab := range []struct{ id, lbl string }{
-			{"all", s.tr("全部", "All")},
-			{"conns", s.tr("外部数据源连接器", "Connectors")},
-			{"mcp", s.tr("外部 MCP 工具服务", "External MCP")},
-		} {
-			tab := tab
-			act := sub == tab.id
-			bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
-			if act {
-				bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-			}
-			ui.Row().Key("cset-csub-"+tab.id).Style(
-				style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-				style.Background(bg), style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(tab.lbl).Children(func() {
-				ui.Text(tab.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-			}).OnClick(func() {
-				ia.connSubTab = tab.id
-				ia.highlightSettingID = ""
-				ia.lastBreadcrumbItem = ""
-				s.invalidate()
-			})
+	// Persistent sub-view filter chips
+	connSubIDs := []string{"all", "conns", "mcp"}
+	connSubIdx := 0
+	for i, id := range connSubIDs {
+		if sub == id {
+			connSubIdx = i
+			break
 		}
+	}
+	s.consoleFilterChips("cset-conn-sub", []string{
+		s.tr("全部", "All"),
+		s.tr("外部数据源连接器", "Connectors"),
+		s.tr("外部 MCP 工具服务", "External MCP"),
+	}, connSubIdx, func(i int) {
+		ia.connSubTab = connSubIDs[i]
+		ia.highlightSettingID = ""
+		ia.lastBreadcrumbItem = ""
+		s.invalidate()
 	})
 
 	if sub == "mcp" {

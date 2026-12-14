@@ -1066,28 +1066,23 @@ func (s *Shell) renderKoiPondPage() {
 
 		// Mood pills + quick bubble chips
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-			ui.Text(s.tr("状态：", "Mood:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-			for _, mood := range []string{"摸鱼中", "喝咖啡", "划水中", "搬砖中"} {
-				mood := mood
-				active := curMood == mood
-				bg, fg := theme.Paper2, theme.Ink2
-				if active {
-					bg, fg = accent.Container, accent.OnContainer
+			ui.Text(s.tr("状态：", "Mood:")).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
+			moods := []string{"摸鱼中", "喝咖啡", "划水中", "搬砖中"}
+			moodIdx := 0
+			for i, m := range moods {
+				if curMood == m {
+					moodIdx = i
+					break
 				}
-				ui.Row().Key("koi-mood-"+mood).Style(
-					style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
-					style.Background(bg), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(s.tr("状态：", "Mood: ") + mood).Children(func() {
-					ui.Text(mood).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg))
-				}).OnClick(func() {
-					st.mu.Lock()
-					st.myMood = mood
-					st.syncSelfAndPeersLocked(s)
-					st.persistLocked(s)
-					st.mu.Unlock()
-					s.koiPondInvalidate()
-				})
 			}
+			s.consoleFilterChips("koi-mood-chips", moods, moodIdx, func(i int) {
+				st.mu.Lock()
+				st.myMood = moods[i]
+				st.syncSelfAndPeersLocked(s)
+				st.persistLocked(s)
+				st.mu.Unlock()
+				s.koiPondInvalidate()
+			})
 			if !compact {
 				ui.Spacer()
 				for _, chip := range []string{"🐟 摸鱼 5 分钟", "☕ 续杯中", "🍚 干饭啦"} {
@@ -1109,35 +1104,34 @@ func (s *Shell) renderKoiPondPage() {
 			s.consolePrimaryBtn("koi-msg-send", s.tr("吐气泡", "Bubble"), sendMsg)
 		})
 
-		// Recent LAN/Pond bubbles ticker (Board mode only to keep floating card sleek)
+		// Recent LAN/Pond bubbles ticker (Board mode only, flattened at depth >= 1)
 		if !compact && len(recent) > 0 {
-			ui.Column().Style(
-				style.Width(style.Fill), style.Padding(11, 13), style.Radius(12), style.Gap(6),
-				style.Background(theme.Paper2),
-			).Children(func() {
+			lk := curLook()
+			s.consoleCard("koi-recent-bubbles", func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-					ui.Icon(lucide.MessageCircle()).Style(style.FontSize(13), style.TextColor(accent.Primary))
-					ui.Text(fmt.Sprintf(s.tr("近期池塘气泡 (%d)", "Recent Pond Bubbles (%d)"), len(recent))).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Icon(lucide.MessageCircle()).Style(style.FontSize(13), style.TextColor(lk.Accent.Primary))
+					ui.Text(fmt.Sprintf(s.tr("近期池塘气泡 (%d)", "Recent Pond Bubbles (%d)"), len(recent))).Style(style.FontSize(lk.Type.Meta), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Spacer()
-					ui.Text(s.tr("受保护隔离存储 · modules_data/koi-pond/pond.json", "Protected store · modules_data/koi-pond/pond.json")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
+					ui.Text(s.tr("受保护隔离存储 · modules_data/koi-pond/pond.json", "Protected store · modules_data/koi-pond/pond.json")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
 				})
 				start := len(recent) - 5
 				if start < 0 {
 					start = 0
 				}
-				for i := len(recent) - 1; i >= start; i-- {
-					entry := recent[i]
+				count := len(recent) - start
+				s.consoleList("koi-log-list", count, func(i int) {
+					entry := recent[len(recent)-1-i]
 					srcTag := s.tr("我", "Me")
 					if entry.Source == "lan" {
 						srcTag = "LAN"
 					}
-					ui.Row().Key("koi-log-"+entry.ID).Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-						s.consolePill(srcTag, theme.SurfaceLowest, theme.Ink3)
-						ui.Text(entry.FromName+"：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(entry.Text).Style(style.Grow(1), style.FontSize(12), style.TextColor(theme.Ink2), style.SingleLine(true))
-						ui.Text(entry.Timestamp).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+					s.consoleRow("koi-log-"+entry.ID, nil, func() {
+						s.consolePill(srcTag, lk.TonalBg, theme.Ink3)
+						ui.Text(entry.FromName+"：").Style(style.FontSize(lk.Type.Meta), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(entry.Text).Style(style.Grow(1), style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink2), style.SingleLine(true))
+						ui.Text(entry.Timestamp).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
 					})
-				}
+				})
 			})
 		}
 	}

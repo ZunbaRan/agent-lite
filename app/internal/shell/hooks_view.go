@@ -516,9 +516,9 @@ func (s *Shell) consoleHooksView() {
 						ui.Text(s.tr("点击右上角「一键添加安全示例」快速创建默认关闭的防强推守卫与审计日志，或点击「+ 新增 Hook」自定义脚本。", "Click Add Safety Presets for a ready-to-enable force-push guard & audit logger, or create a custom hook.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 					})
 				} else {
-					for i, r := range cfg.Hooks {
-						idx := i
-						rule := r
+					lk := curLook()
+					s.consoleList("hk-rules-list", len(cfg.Hooks), func(idx int) {
+						rule := cfg.Hooks[idx]
 						on := rule.isEnabled()
 						evBg, evFg := s.hookEventColors(rule.Event)
 						timeoutMs := rule.TimeoutMs
@@ -530,50 +530,46 @@ func (s *Shell) consoleHooksView() {
 							name = rule.Event
 						}
 
-						ui.Column().Key(fmt.Sprintf("hk-item-%d", idx)).Style(
-							style.Width(style.Fill), style.Padding(12, 14), style.Radius(14), style.Gap(8),
-							style.Background(theme.SurfaceLow),
-						).Children(func() {
-							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-								sw(fmt.Sprintf("hk-sw-%d", idx), fmt.Sprintf("Toggle %s", name), on, func(next bool) {
-									if err := s.hooksToggleRule(idx, next); err != nil {
-										st.lastErr = err.Error()
-										s.invalidate()
+						s.consoleRow(fmt.Sprintf("hk-item-%d", idx), nil, func() {
+							ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+									s.consoleToggleSwitch(fmt.Sprintf("hk-sw-%d", idx), fmt.Sprintf("Toggle %s", name), on, func() {
+										if err := s.hooksToggleRule(idx, !on); err != nil {
+											st.lastErr = err.Error()
+											s.invalidate()
+										}
+									})
+									s.consolePill(rule.Event, evBg, evFg)
+									ui.Text(name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+									if strings.TrimSpace(rule.ToolMatch) != "" {
+										s.consolePill("tool:"+rule.ToolMatch, lk.TonalBg, theme.Ink2)
 									}
+									s.consolePill(fmt.Sprintf("%dms", timeoutMs), lk.TonalBg, theme.Ink3)
+									s.consoleGhostBtn(fmt.Sprintf("hk-del-%d", idx), s.tr("删除", "Delete"), func() {
+										if err := s.hooksDeleteRule(idx); err != nil {
+											st.lastErr = err.Error()
+											s.invalidate()
+										}
+									})
 								})
-								s.consolePill(rule.Event, evBg, evFg)
-								ui.Text(name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-								if strings.TrimSpace(rule.ToolMatch) != "" {
-									s.consolePill("tool:"+rule.ToolMatch, theme.SurfaceContainer, theme.Ink2)
-								}
-								s.consolePill(fmt.Sprintf("%dms", timeoutMs), theme.SurfaceContainer, theme.Ink3)
-								s.consoleGhostBtn(fmt.Sprintf("hk-del-%d", idx), s.tr("删除", "Delete"), func() {
-									if err := s.hooksDeleteRule(idx); err != nil {
-										st.lastErr = err.Error()
-										s.invalidate()
-									}
-								})
-							})
-							ui.Box().Style(
-								style.Padding(8, 10), style.Radius(8),
-								style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-							).Children(func() {
-								ui.Text(rule.Command).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink2))
+								ui.Text(rule.Command).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.Padding(0, 0, 0, 46))
 							})
 						})
-					}
+					})
 				}
 			})
 
 			// Recent LastTurnHooks Execution History (if available)
 			if len(history) > 0 {
+				lk := curLook()
 				s.consoleCard("hooks-history-card", func() {
 					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(fmt.Sprintf(s.tr("最近一轮执行记录（%d）", "Last Turn Hook Executions (%d)"), len(history))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(fmt.Sprintf(s.tr("最近一轮执行记录（%d）", "Last Turn Hook Executions (%d)"), len(history))).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Spacer()
-						s.consolePill(s.tr("实时遥测", "Live"), theme.SecContainer, theme.OnSecContainer)
+						s.consolePill(s.tr("实时遥测", "Live"), lk.TonalBg, lk.TonalFg)
 					})
-					for i, execRec := range history {
+					s.consoleList("hk-hist-list", len(history), func(i int) {
+						execRec := history[i]
 						evBg, evFg := s.hookEventColors(execRec.Event)
 						stLbl, stBg, stFg := s.tr("通过", "OK"), theme.OkBg, theme.OkFg
 						if execRec.Blocked {
@@ -585,27 +581,26 @@ func (s *Shell) consoleHooksView() {
 						if execRec.Timestamp > 0 {
 							ts = time.UnixMilli(execRec.Timestamp).Format("15:04:05")
 						}
-						ui.Column().Key(fmt.Sprintf("hk-hist-%d", i)).Style(
-							style.Padding(10, 12), style.Radius(12), style.Gap(4),
-							style.Background(theme.SurfaceLow),
-						).Children(func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-								s.consolePill(execRec.Event, evBg, evFg)
-								ui.Text(execRec.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-								s.consolePill(stLbl, stBg, stFg)
-								ui.Text(fmt.Sprintf("%dms", execRec.DurationMs)).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
-								if ts != "" {
-									ui.Text(ts).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
+						s.consoleRow(fmt.Sprintf("hk-hist-%d", i), nil, func() {
+							ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+									s.consolePill(execRec.Event, evBg, evFg)
+									ui.Text(execRec.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+									s.consolePill(stLbl, stBg, stFg)
+									ui.Text(fmt.Sprintf("%dms", execRec.DurationMs)).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+									if ts != "" {
+										ui.Text(ts).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+									}
+								})
+								if execRec.Command != "" {
+									ui.Text(execRec.Command).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.SingleLine(true))
+								}
+								if execRec.Error != "" {
+									ui.Text(execRec.Error).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.ErrFg))
 								}
 							})
-							if execRec.Command != "" {
-								ui.Text(execRec.Command).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
-							}
-							if execRec.Error != "" {
-								ui.Text(execRec.Error).Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
-							}
 						})
-					}
+					})
 				})
 			}
 		},

@@ -493,3 +493,41 @@ func TestBentoGridLiveReflowAcrossBoardAndFloatingCard(t *testing.T) {
 		}
 	}
 }
+
+func TestBentoTileCollapseDemoteAndHide(t *testing.T) {
+	spec := BentoSpec{
+		Gap: 12,
+		Tiles: []BentoTile{
+			{
+				ID:       "side",
+				PrefCols: 1,
+				Collapse: map[BentoTier]TileCollapse{
+					BentoMedium:  CollapseDemote,
+					BentoCompact: CollapseHide,
+				},
+			},
+			{ID: "main", PrefCols: 2},
+		},
+	}
+
+	// Ultra (4 cols): side stays first before main.
+	rUltra := SolveBentoLayout(spec, 1120)
+	if len(rUltra.Placements) != 2 || rUltra.Placements[0].ID != "side" || rUltra.Placements[1].ID != "main" {
+		t.Fatalf("ultra expected [side, main], got %+v", rUltra.Placements)
+	}
+
+	// Medium (2 cols): side is demoted after main.
+	rMed := SolveBentoLayout(spec, 600)
+	if len(rMed.Placements) != 2 || rMed.Placements[0].ID != "main" || rMed.Placements[1].ID != "side" {
+		t.Fatalf("medium expected [main, side] (demoted), got %+v", rMed.Placements)
+	}
+	if rMed.Placements[1].Row <= rMed.Placements[0].Row {
+		t.Fatalf("demoted tile should sit on a lower row than main: %+v", rMed.Placements)
+	}
+
+	// Compact (1 col): side is hidden completely.
+	rComp := SolveBentoLayout(spec, 400)
+	if len(rComp.Placements) != 1 || rComp.Placements[0].ID != "main" {
+		t.Fatalf("compact expected only [main] (side hidden), got %+v", rComp.Placements)
+	}
+}

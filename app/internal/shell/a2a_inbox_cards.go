@@ -118,16 +118,22 @@ type a2aQueuedWakeup struct {
 }
 
 func (s *Shell) handleIncomingA2AMessage(msg a2a.Message) {
-	// Lightweight LAN Koi Pond messages ("pond_bubble" / "pond_feed") animate the
-	// pond directly without spamming formal Inbox items or waking up the LLM.
+	// Lightweight LAN Koi Pond & Pixel Stroll room announcements bypass formal
+	// Inbox items and LLM wakeups cleanly.
 	if msg.Kind == "pond_bubble" || msg.Kind == "pond_feed" {
 		s.handleKoiPondLANMessage(msg)
+		return
+	}
+	if msg.Kind == "stroll_host_announce" {
+		s.handlePixelStrollLANMessage(msg)
 		return
 	}
 	title := strings.TrimSpace(msg.Subject)
 	if title == "" {
 		title = fmt.Sprintf(s.tr("来自 %s 的消息", "Message from %s"), msg.FromName)
 	}
+	// Dispatch the Pixel Stroll A2A Courier Cat if the village is active (no-op if unopened!).
+	s.pixelStrollOnA2AMessage(msg.FromName, title, true)
 	var item apps.InboxItem
 	if s.data != nil && s.data.Inbox != nil {
 		added, err := s.data.Inbox.Add(apps.NewInboxItem{
@@ -945,6 +951,9 @@ func (s *Shell) sidecarInboxBody() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					_, _, err := node.Send(ctx, target, subj, txt, "reply", it.ThreadID, it.ExternalID)
+					if err == nil {
+						s.pixelStrollOnA2AMessage(target, subj, false)
+					}
 					s.onMain(func() {
 						if err != nil {
 							s.toast(s.tr("发送回复失败：", "Reply failed: ") + err.Error())
@@ -1061,6 +1070,9 @@ func (s *Shell) sidecarA2APeerBody() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_, _, err := node.Send(ctx, target, subj, body, "chat", "", "")
+			if err == nil {
+				s.pixelStrollOnA2AMessage(target, subj, false)
+			}
 			s.onMain(func() {
 				if err != nil {
 					s.toast(s.tr("发送失败：", "Send failed: ") + err.Error())

@@ -262,6 +262,13 @@ func NormalizeSurfaceID(raw string) string {
 		}
 		return "app:" + aid
 	}
+	if strings.HasPrefix(id, "module:") {
+		mid := strings.TrimSpace(strings.TrimPrefix(id, "module:"))
+		if mid == "" {
+			return ""
+		}
+		return "module:" + mid
+	}
 	return id
 }
 
@@ -317,6 +324,8 @@ func surfaceDefaultSize(normID string) (int, int) {
 		return 440, 360
 	case strings.HasPrefix(normID, "app:"):
 		return cardSize(strings.TrimPrefix(normID, "app:"))
+	case strings.HasPrefix(normID, "module:"):
+		return 540, 520
 	case strings.HasPrefix(normID, "settings:"):
 		return 520, 580
 	case strings.HasPrefix(normID, "project:"),
@@ -487,6 +496,26 @@ func (s *Shell) SurfaceCatalog() []SurfaceSpec {
 
 	for _, appSpec := range s.builtinAppSurfaceSpecs() {
 		out = append(out, appSpec)
+	}
+
+	// Installed Agent Lite Module dedicated pages can also pop out as standalone
+	// floating desktop cards ("module:<modID>/<pageID>").
+	for _, mp := range s.moduleRegistry().ActivePages() {
+		target := mp.Module.ID + "/" + mp.Page.ID
+		sid := "module:" + target
+		w, h := surfaceDefaultSize(sid)
+		out = append(out, SurfaceSpec{
+			ID:          sid,
+			Kind:        SurfaceKindModule,
+			Title:       mp.Page.Title,
+			Subtitle:    mp.Module.Name,
+			BoardView:   cViewModulePage,
+			TargetParam: target,
+			DefaultW:    w,
+			DefaultH:    h,
+			Tone:        "agent",
+			Seed:        theme.SeedTeal,
+		})
 	}
 
 	return out
@@ -742,6 +771,12 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 	s.ShowConsole("dock")
 	switch spec.Kind {
 	case SurfaceKindModule:
+		if spec.BoardView == cViewModulePage {
+			if modID, pageID, ok := strings.Cut(spec.TargetParam, "/"); ok {
+				s.console.activeModuleID = modID
+				s.console.activeModulePageID = pageID
+			}
+		}
 		s.consoleSwitchView(spec.BoardView)
 	case SurfaceKindBuiltinApp:
 		s.console.activeBuiltinAppID = spec.TargetParam
@@ -935,6 +970,26 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 					s.consoleAutomationsView()
 				case cViewHooks:
 					s.consoleHooksView()
+				case cViewModulePage:
+					if modID, pageID, ok := strings.Cut(spec.TargetParam, "/"); ok {
+						if mod, found := s.moduleRegistry().Lookup(modID); found {
+							rendered := false
+							for _, pg := range mod.Pages {
+								if pg.ID == pageID && pg.RenderPage != nil {
+									pg.RenderPage(s)
+									rendered = true
+									break
+								}
+							}
+							if !rendered {
+								fine(s.tr("该模块页面未启用或已卸载。", "Module page unavailable."))
+							}
+						} else {
+							fine(s.tr("该模块未启用或已卸载。", "Module unavailable."))
+						}
+					} else {
+						fine(s.tr("该模块页面参数无效。", "Invalid module page target."))
+					}
 				case cViewChat:
 					if s.isWorkbenchSessionActive() {
 						s.consoleWorkbenchView(inSig, wbFocusSig)

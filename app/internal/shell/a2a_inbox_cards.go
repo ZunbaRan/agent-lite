@@ -118,6 +118,12 @@ type a2aQueuedWakeup struct {
 }
 
 func (s *Shell) handleIncomingA2AMessage(msg a2a.Message) {
+	// Lightweight LAN Koi Pond messages ("pond_bubble" / "pond_feed") animate the
+	// pond directly without spamming formal Inbox items or waking up the LLM.
+	if msg.Kind == "pond_bubble" || msg.Kind == "pond_feed" {
+		s.handleKoiPondLANMessage(msg)
+		return
+	}
 	title := strings.TrimSpace(msg.Subject)
 	if title == "" {
 		title = fmt.Sprintf(s.tr("来自 %s 的消息", "Message from %s"), msg.FromName)

@@ -19,7 +19,11 @@ import (
 // Settings are the user's choices, kept in plaintext ~/.agent_lite/setting.json
 // (Claude Code style, zero macOS Keychain prompts across in-place upgrades).
 type Settings struct {
-	DeepSeekAPIKey string            `json:"deepseek_api_key,omitempty"`
+	DeepSeekAPIKey  string                 `json:"deepseek_api_key,omitempty"`
+	ActiveProvider  string                 `json:"active_provider,omitempty"`  // "deepseek" | "openai-auth" | "antigravity-acp" | custom provider ID
+	CustomProviders []CustomProviderConfig `json:"custom_providers,omitempty"` // user-defined custom API providers (DS-Bot style)
+	OpenAIAuth      ProviderOAuthState     `json:"openai_auth,omitempty"`      // OpenAI / ChatGPT OAuth session metadata (no raw tokens)
+	AntigravityACP  AntigravityACPConfig   `json:"antigravity_acp,omitempty"`  // Antigravity ACP + Google Auth account profiles
 	AgentName            string            `json:"agent_name,omitempty"`             // customizable display name for this Agent (default "Agent Lite")
 	AgentID              string            `json:"agent_id,omitempty"`               // stable local node ID for LAN A2A discovery
 	A2AEnabled           *bool             `json:"a2a_enabled,omitempty"`            // nil = enabled by default (LAN A2A auto-starts)
@@ -81,6 +85,58 @@ type GroupDef struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Tone string `json:"tone"` // "tomato", "mint", …
+}
+
+// CustomProviderModel describes a single model exposed by a Custom API provider.
+type CustomProviderModel struct {
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	ContextWindow int    `json:"context_window,omitempty"` // in tokens, e.g. 128000
+	Reasoning     bool   `json:"reasoning,omitempty"`
+}
+
+// CustomProviderConfig persists a user-configured Custom API endpoint (ready to
+// sync into pi-go models.json once pi-go custom API wiring is enabled).
+type CustomProviderConfig struct {
+	ID          string                `json:"id"`                     // slug, e.g. "my-gateway"
+	DisplayName string                `json:"display_name,omitempty"` // friendly label
+	Protocol    string                `json:"protocol"`               // "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai"
+	BaseURL     string                `json:"base_url"`               // e.g. "https://api.openai.com/v1"
+	APIKey      string                `json:"api_key,omitempty"`      // stored in setting.json, masked in UI
+	Models      []CustomProviderModel `json:"models,omitempty"`
+	Enabled     bool                  `json:"enabled"`
+}
+
+// ProviderOAuthState persists non-secret UI status for OAuth providers (e.g.
+// OpenAI Auth / ChatGPT Plan). Raw OAuth tokens stay strictly in pi-go's auth store.
+type ProviderOAuthState struct {
+	State         string   `json:"state,omitempty"` // "signed-out" | "signing-in" | "connected" | "plan-usage-off" | "needs-sign-in" | "temporarily-unavailable"
+	AccountName   string   `json:"account_name,omitempty"`
+	AccountEmail  string   `json:"account_email,omitempty"`
+	PlanUsage     bool     `json:"plan_usage,omitempty"`
+	Models        []string `json:"models,omitempty"`
+	LastCheckedAt string   `json:"last_checked_at,omitempty"`
+}
+
+// AntigravityACPAccount persists a Global or named Google account profile for
+// Antigravity ACP (mirrors DS-Bot's local-agent account profile UX).
+type AntigravityACPAccount struct {
+	ID        string   `json:"id"`                   // "global" or named slug e.g. "work"
+	Label     string   `json:"label"`                // e.g. "全局账号", "Work"
+	Email     string   `json:"email,omitempty"`      // signed-in Google email
+	ConfigDir string   `json:"config_dir,omitempty"` // optional isolated config folder
+	State     string   `json:"state,omitempty"`      // "signed-out" | "waiting" | "connected" | "expired" | "failed"
+	Plan      string   `json:"plan,omitempty"`       // e.g. "Google AI Pro"
+	QuotaPct  int      `json:"quota_pct,omitempty"`  // 0-100 remaining quota indicator
+	Models    []string `json:"models,omitempty"`
+	IsGlobal  bool     `json:"is_global,omitempty"`
+}
+
+// AntigravityACPConfig holds Antigravity ACP CLI settings and Google Auth accounts.
+type AntigravityACPConfig struct {
+	Command  string                  `json:"command,omitempty"` // default "agy"
+	Args     string                  `json:"args,omitempty"`    // default "acp"
+	Accounts []AntigravityACPAccount `json:"accounts,omitempty"`
 }
 
 // defaultGroups are the groups before the user changes them.

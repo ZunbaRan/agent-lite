@@ -309,6 +309,10 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		})
 		return true
 
+	case "providers":
+		s.renderProvidersSettingCard(host)
+		return true
+
 	case "api-key":
 		se := settingItemsExt(s)
 		keySig := s.strSig("setting:apikey:draft", &se.apiKeyDraft)
@@ -1174,6 +1178,7 @@ func (s *Shell) renderUnifiedSettingsCard(f *fragment) {
 		"a2a-name",
 		"api-key",
 		"smart-suggest",
+		"providers",
 		"auto-approve-local",
 		"make-room",
 		"floating-ball",
@@ -1297,6 +1302,13 @@ func (s *Shell) snapshotForDef(def consoleSettingDef) SettingItemSnapshot {
 			"thinking": wbClampThinkingForModel(curM, st.Thinking),
 		}
 		snap.Options = slices.Clone(Models)
+	case "providers":
+		snap.Type = "composite"
+		snap.Value = map[string]any{
+			"custom_count":     len(st.CustomProviders),
+			"openai_state":     effectiveOpenAIState(st).State,
+			"antigravity_accs": len(effectiveACPAccounts(st, s)),
+		}
 	case "api-key":
 		snap.Type = "string"
 		snap.Value = maskAPIKey(st.DeepSeekAPIKey)

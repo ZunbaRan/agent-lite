@@ -328,6 +328,14 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			Synonyms: "model llm deepseek flash pro reasoner think 思考 模型 深度 推理 换模型 切换模型",
 		},
 		{
+			ID:       "providers",
+			Tab:      "models",
+			TabLabel: s.settingsTabLabel("models"),
+			Title:    s.tr("模型服务商与认证", "Model Providers & Auth"),
+			Subtitle: s.providersSummarySubtitle(st),
+			Synonyms: "provider custom api openai oauth chatgpt antigravity acp google auth endpoint gateway 服务商 自定义 认证 登录 网关 接口",
+		},
+		{
 			ID:       "api-key",
 			Tab:      "models",
 			TabLabel: s.settingsTabLabel("models"),
@@ -667,6 +675,7 @@ func (s *Shell) consoleSettingsModelsTab() {
 	s.renderSettingItem("default-model", host)
 	s.renderSettingItem("api-key", host)
 	s.renderSettingItem("smart-suggest", host)
+	s.renderSettingItem("providers", host)
 }
 
 func (s *Shell) consoleSettingsShortcutsTab() {

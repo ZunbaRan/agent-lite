@@ -487,7 +487,7 @@ func (e *psEngine) buildWorld() {
 		psRGB{216, 98, 62}, psRGB{176, 68, 44},
 		psRGB{246, 244, 236}, psRGB{226, 224, 214},
 		psRGB{94, 72, 58}, psRGB{64, 142, 148},
-		20, 13, 17, true, false,
+		22, 10, 15, true, false,
 	)
 	saloonModel := buildSaloonModel()
 	riverRoadModel := buildRiverRoadHouseModel()
@@ -496,13 +496,13 @@ func (e *psEngine) buildWorld() {
 		psRGB{134, 78, 148}, psRGB{98, 52, 114},
 		psRGB{142, 172, 212}, psRGB{122, 150, 192},
 		psRGB{72, 64, 96}, psRGB{118, 72, 52},
-		20, 12, 16, false, true,
+		22, 10, 14, false, true,
 	)
 	manorModel := buildStardewCottageModel(
 		psRGB{82, 62, 68}, psRGB{56, 42, 48},
 		psRGB{238, 228, 206}, psRGB{216, 204, 180},
 		psRGB{94, 68, 52}, psRGB{84, 62, 48},
-		24, 14, 18, false, true,
+		28, 10, 16, false, true,
 	)
 	blacksmithModel := buildBlacksmithModel()
 	fountainModel := buildFountainModel()
@@ -549,47 +549,47 @@ func (e *psEngine) buildWorld() {
 	// ---- ICONIC PELICAN TOWN BUILDINGS ----
 	// North of Square: Harvey's Clinic + Pierre's General Store (side-by-side!)
 	addProp(&psProp{
-		kind: "clinic", name: "哈维诊所", wx: 282, wy: 234, model: clinicModel,
+		kind: "clinic", name: "哈维诊所", wx: 274, wy: 238, model: clinicModel,
 		lightR: 56, lightStr: 1.0, lightZ: 12,
-	}, 21, 14)
+	}, 23, 11)
 	addProp(&psProp{
-		kind: "pierres", name: "皮埃尔杂货店", wx: 354, wy: 234, model: pierresModel,
+		kind: "pierres", name: "皮埃尔杂货店", wx: 356, wy: 238, model: pierresModel,
 		lightR: 72, lightStr: 1.35, lightZ: 14,
-	}, 31, 15)
+	}, 35, 12)
 
-	// East of Town Square: The Stardrop Saloon (steep dark gable + brick + ivy!)
+	// East of Town Square: The Stardrop Saloon (stout dark gable + golden brick + ivy!)
 	addProp(&psProp{
-		kind: "saloon", name: "星之果实餐吧", wx: 416, wy: 342, model: saloonModel,
+		kind: "saloon", name: "星之果实餐吧", wx: 416, wy: 344, model: saloonModel,
 		lightR: 82, lightStr: 1.65, lightZ: 14,
-	}, 24, 16)
+	}, 29, 12)
 
 	// North-East of Saloon: 1 River Road (blue-grey asymmetric slate gable!)
 	addProp(&psProp{
-		kind: "riverroad", name: "河滨路1号", wx: 516, wy: 264, model: riverRoadModel,
+		kind: "riverroad", name: "河滨路1号", wx: 522, wy: 266, model: riverRoadModel,
 		lightR: 58, lightStr: 1.05, lightZ: 12,
-	}, 26, 14)
+	}, 29, 11)
 
 	// South-West Willow Lane: Stardew Farmhouse Cabin + Purple Cottage
 	addProp(&psProp{
-		kind: "farmhouse", name: "柳树巷农舍", wx: 158, wy: 454, model: farmhouseModel,
+		kind: "farmhouse", name: "柳树巷农舍", wx: 152, wy: 454, model: farmhouseModel,
 		lightR: 66, lightStr: 1.25, lightZ: 14,
-	}, 29, 17)
+	}, 33, 14)
 	addProp(&psProp{
 		kind: "cottage", name: "柳树巷2号", wx: 244, wy: 458, model: purpleCottage,
 		lightR: 52, lightStr: 1.0, lightZ: 12,
-	}, 21, 13)
+	}, 23, 11)
 
 	// South-East of Square: Mayor's Manor
 	addProp(&psProp{
-		kind: "manor", name: "镇长庄园", wx: 492, wy: 432, model: manorModel,
+		kind: "manor", name: "镇长庄园", wx: 492, wy: 434, model: manorModel,
 		lightR: 62, lightStr: 1.2, lightZ: 14,
-	}, 25, 15)
+	}, 29, 12)
 
 	// East Bank across the River: Clint's Blacksmith (stone masonry + outdoor furnace!)
 	addProp(&psProp{
-		kind: "blacksmith", name: "克林特铁匠铺", wx: 814, wy: 430, model: blacksmithModel,
+		kind: "blacksmith", name: "克林特铁匠铺", wx: 814, wy: 432, model: blacksmithModel,
 		lightR: 76, lightStr: 1.5, lightZ: 12,
-	}, 26, 15)
+	}, 29, 12)
 
 	// Upper Terrace Park: Pelican Stone Fountain
 	addProp(&psProp{

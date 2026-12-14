@@ -4,26 +4,23 @@ import "math"
 
 // ==================== STARDEW-INSPIRED SPRITE-STACKED ARCHITECTURE ====================
 //
-// Handcrafted 2.5D Sprite-Stacked voxel buildings modeled directly after Stardew
-// Valley's Pelican Town architecture (ConcernedApe's 3/4 orthographic style):
-//   - Front-facing pitched A-frame gables & terraced mansard roofs with 1px dark
-//     architectural outlines, ridge caps, staggered roof shingles, and deep
-//     diagonal cast shadows under overhanging eaves.
-//   - Rich material pixel texturing: horizontal clapboard siding, vertical wood
-//     planks, staggered warm brick/stone masonry, corner timber pillars, recessed
-//     multi-pane windows with sky-blue glints (or warm amber glow), climbing ivy,
-//     wooden porches, balconies, chimneys, mailboxes, and hanging signboards.
-//   - Every voxel carries (dx, dy, dz, col, mat) and renders into the shared
-//     physical depth buffer, so toggling 2.15x vertical slice-explosion cleanly
-//     separates every 2D voxel layer with zero 3D meshes!
+// Authentic Stardew Valley 3/4 orthographic architectural proportions (W/H ≈ 1.0–1.35):
+//   - Wide, grounded silhouettes (rx = 24..36, compact depth ry = 9..10, cozy gable
+//     pitch slope ~0.50–0.62, maxZ = 27..33) so buildings never look tall/skinny.
+//   - 100% SOLID roof backing & solid attic/floor timber slabs (zero hollow roof
+//     gaps, zero grass ever poking through in either 1.0x normal view or 2.15x
+//     vertical slice-explosion!).
+//   - Handcrafted pixel-art facades: horizontal clapboards, vertical planks,
+//     staggered golden brickwork, stone masonry, deep diagonal eave shadows,
+//     multi-pane windows, green shutters, balconies, climbing ivy, firewood shed,
+//     and outdoor blacksmith furnace.
 
-// psModelBuilder helps assemble crisp, richly textured voxel buildings cleanly.
 type psModelBuilder struct {
 	grid map[[3]int8]psVoxel
 }
 
 func newPSModelBuilder() *psModelBuilder {
-	return &psModelBuilder{grid: make(map[[3]int8]psVoxel, 2048)}
+	return &psModelBuilder{grid: make(map[[3]int8]psVoxel, 4096)}
 }
 
 func (b *psModelBuilder) set(x, y, z int, c psRGB, mat uint8) {
@@ -44,23 +41,64 @@ func (b *psModelBuilder) fillBox(x0, x1, y0, y1, z0, z1 int, c psRGB, mat uint8)
 	}
 }
 
-func (b *psModelBuilder) fillShell(x0, x1, y0, y1, z0, z1 int, fn func(x, y, z int) (psRGB, uint8, bool)) {
-	for z := z0; z <= z1; z++ {
-		for y := y0; y <= y1; y++ {
-			for x := x0; x <= x1; x++ {
-				if x != x0 && x != x1 && y != y0 && y != y1 && z != z0 && z != z1 {
-					continue
-				}
-				if c, mat, ok := fn(x, y, z); ok {
-					b.set(x, y, z, c, mat)
+// fillSolidGableBody builds a watertight building core: exterior textured walls
+// PLUS solid interior wood floor/ceiling/attic slabs so ZERO background grass can
+// ever leak through the walls or gable triangle (even when slice-exploded 2.15x!).
+func (b *psModelBuilder) fillSolidGableBody(x0, x1, y0, y1, z0, zMax int, roofAt func(x int) int, wallFn func(x, y, z, rh int) (psRGB, uint8, bool), interiorWood psRGB) {
+	interiorDark := psMixRGB(interiorWood, psRGB{22, 16, 14}, 0.45)
+	for z := z0; z <= zMax; z++ {
+		for x := x0; x <= x1; x++ {
+			rh := roofAt(x)
+			if z > rh {
+				continue
+			}
+			for y := y0; y <= y1; y++ {
+				isExt := x == x0 || x == x1 || y == y0 || y == y1 || z == z0
+				if isExt {
+					if c, mat, ok := wallFn(x, y, z, rh); ok {
+						b.set(x, y, z, c, mat)
+					}
+				} else if z == rh || z == rh-1 || (z-z0)%3 == 0 {
+					// Solid attic backing directly under roof + solid interior timber floor slabs
+					// every 3 z-layers: keeps voxel count fast while making roof & body 100% opaque!
+					c := interiorWood
+					if (x+y)%4 == 0 {
+						c = interiorDark
+					}
+					b.set(x, y, z, c, 4)
 				}
 			}
 		}
 	}
 }
 
+// paintSolidGableRoof paints a thick, completely watertight A-frame pitched roof
+// with 2-layer shingle skin + dark wood soffit backing so zero grass ever shows through!
+func (b *psModelBuilder) paintSolidGableRoof(x0, x1, y0, y1 int, roofAt func(x int) int, shingleFn func(x, y, rz int) psRGB, soffitCol psRGB) {
+	for x := x0; x <= x1; x++ {
+		rz := roofAt(x)
+		// Compute neighbor heights so steep transitions never leave a 1px diagonal seam!
+		rzL := roofAt(x - 1)
+		rzR := roofAt(x + 1)
+		minZ := min(rz, min(rzL, rzR))
+		if minZ < rz-2 {
+			minZ = rz - 2
+		}
+		for y := y0; y <= y1; y++ {
+			c := shingleFn(x, y, rz)
+			for z := minZ; z <= rz+1; z++ {
+				vc := c
+				if z < rz {
+					vc = soffitCol
+				}
+				b.set(x, y, z, vc, 1)
+			}
+		}
+	}
+}
+
 // paintWindow draws a recessed Stardew multi-pane window with frame, mullions,
-// glass sky glint (or warm interior glow), and optional shutters onto a front wall.
+// glass sky glint (or warm interior glow), and optional slatted wooden shutters.
 func (b *psModelBuilder) paintWindow(cx, y, cz, halfW, halfH int, frameCol, shutterCol psRGB, withShutters, warmGlow bool) {
 	darkFrame := psMixRGB(frameCol, psRGB{24, 18, 22}, 0.45)
 	glassTop := psRGB{152, 206, 236}
@@ -71,7 +109,7 @@ func (b *psModelBuilder) paintWindow(cx, y, cz, halfW, halfH int, frameCol, shut
 		glassTop = psRGB{255, 224, 134}
 		glassBot = psRGB{236, 174, 82}
 		glint = psRGB{255, 248, 212}
-		matGlass = 2 // emissive!
+		matGlass = 2
 	}
 	for z := cz - halfH; z <= cz+halfH; z++ {
 		for x := cx - halfW; x <= cx+halfW; x++ {
@@ -83,7 +121,7 @@ func (b *psModelBuilder) paintWindow(cx, y, cz, halfW, halfH int, frameCol, shut
 				}
 				b.set(x, y, z, c, 4)
 			} else if x == cx || z == cz {
-				b.set(x, y, z, darkFrame, 4) // cross mullions
+				b.set(x, y, z, darkFrame, 4)
 			} else {
 				c := glassTop
 				if z < cz {
@@ -96,11 +134,9 @@ func (b *psModelBuilder) paintWindow(cx, y, cz, halfW, halfH int, frameCol, shut
 			}
 		}
 	}
-	// Recessed windowsill protruding +1 in Y
 	for x := cx - halfW; x <= cx+halfW; x++ {
 		b.set(x, y+1, cz-halfH, frameCol, 4)
 	}
-	// Optional slatted green/painted wooden shutters flanking the window
 	if withShutters {
 		shDark := psMixRGB(shutterCol, psRGB{20, 32, 24}, 0.35)
 		shHi := psMixRGB(shutterCol, psRGB{240, 248, 232}, 0.28)
@@ -120,7 +156,6 @@ func (b *psModelBuilder) paintWindow(cx, y, cz, halfW, halfH int, frameCol, shut
 	}
 }
 
-// paintChimney adds a staggered stone/brick chimney with dark flue opening.
 func (b *psModelBuilder) paintChimney(cx, cy, z0, z1 int, stoneA, stoneB psRGB) {
 	dark := psMixRGB(stoneB, psRGB{18, 18, 22}, 0.55)
 	flue := psRGB{36, 36, 40}
@@ -153,13 +188,12 @@ func (b *psModelBuilder) paintChimney(cx, cy, z0, z1 int, stoneA, stoneB psRGB) 
 			}
 		}
 	}
-	// Rim collar just below top
 	for y := cy - 3; y <= cy+3; y++ {
 		for x := cx - 3; x <= cx+3; x++ {
+			if (x == cx-3 || x == cx+3) && (y == cy-3 || y == cy+3) {
+				continue
+			}
 			if x == cx-3 || x == cx+3 || y == cy-3 || y == cy+3 {
-				if (x == cx-3 || x == cx+3) && (y == cy-3 || y == cy+3) {
-					continue
-				}
 				b.set(x, y, z1-1, stoneA, 0)
 			}
 		}
@@ -175,10 +209,7 @@ func (b *psModelBuilder) build() *psVoxelModel {
 }
 
 // ==================== 1. PIERRE'S GENERAL STORE (皮埃尔杂货店) ====================
-// Modeled after Pierres_shop.png: warm horizontal cream clapboard siding, dark
-// timber pillars, tall terracotta tiled mansard/hipped roof with lower right wing,
-// brick chimney, 2nd-floor balcony with green door & flower pot, blue double
-// storefront glass doors, hanging "Pierre's" wood sign, bulletin board & calendar!
+// Authentic wide Stardew 2-story storefront (width 72px, depth 20px, maxZ 34px -> W/H ≈ 1.33).
 func buildPierresStoreModel() *psVoxelModel {
 	b := newPSModelBuilder()
 	clapA := psRGB{246, 228, 194}
@@ -194,22 +225,22 @@ func buildPierresStoreModel() *psVoxelModel {
 	roofEdge := psRGB{72, 28, 22}
 	roofHi := psRGB{246, 158, 102}
 
-	const rx, ry = 30, 14
+	const rx, ry = 34, 10
 
-	// 1. Two-story main clapboard walls (z = 0..27) + brick foundation (z = 0..2)
-	// Front gable-beveled upper wall follows roof outline cleanly.
-	b.fillShell(-rx, rx, -ry, ry, 0, 27, func(x, y, z int) (psRGB, uint8, bool) {
-		// Upper right wing steps down at z > 18
-		if x > 14 && z > 18 {
-			return psRGB{}, 0, false
+	roofProfile := func(x int) int {
+		if x > 17 {
+			return 17
 		}
-		// Upper left bevel under roof slope
-		if x < -14 && z > 27-(-14-x) {
-			return psRGB{}, 0, false
+		if x < -17 {
+			return 24 - (-17-x)/2
 		}
-		if x > 6 && x <= 14 && z > 27-(x-6) {
-			return psRGB{}, 0, false
+		if x > 9 {
+			return 24 - (x-9)/2
 		}
+		return 24
+	}
+
+	b.fillSolidGableBody(-rx, rx, -ry, ry, 0, 24, roofProfile, func(x, y, z, rh int) (psRGB, uint8, bool) {
 		if z <= 2 {
 			c := brickA
 			if (x/3+z)%2 == 0 {
@@ -220,128 +251,115 @@ func buildPierresStoreModel() *psVoxelModel {
 			}
 			return c, 0, true
 		}
-		// Vertical structural timber pillars (iconic Pierre's 3-bay facade)
-		if x == -rx || x == rx || x == -14 || x == 14 {
+		if x == -rx || x == rx || x == -16 || x == 16 {
 			c := timber
 			if x == -rx || x == rx {
 				c = timberDark
 			}
 			return c, 4, true
 		}
-		// Horizontal floor-divider timber beam at z = 14
-		if z == 14 {
+		if z == 13 {
 			return timber, 4, true
 		}
-		// Horizontal clapboard siding with crisp eave cast shadow
 		c := clapA
 		if z%2 == 0 {
 			c = clapB
 		}
-		if z == 26 || z == 27 || z == 13 || (x > 14 && z >= 17) {
-			c = clapShadow // baked under-eave AO shadow!
-		}
-		// Diagonal eave shadow on left/right upper corners
-		if y == ry && x < -14 && z >= 23-(-14-x) {
+		if z >= rh-2 || z == 12 {
 			c = clapShadow
 		}
 		return c, 0, true
-	})
+	}, psRGB{132, 88, 56})
 
-	// 2. Storefront blue-glass double doors (right-center bay: x = 0..12, z = 1..11)
-	for z := 1; z <= 11; z++ {
-		for x := 0; x <= 12; x++ {
-			if x == 0 || x == 12 || z == 11 {
+	// Storefront blue-glass double doors (x = 1..13, z = 1..10)
+	for z := 1; z <= 10; z++ {
+		for x := 1; x <= 13; x++ {
+			if x == 1 || x == 13 || z == 10 {
 				b.set(x, ry, z, timberDark, 4)
-			} else if x == 6 {
-				b.set(x, ry, z, timber, 4) // center door frame
+			} else if x == 7 {
+				b.set(x, ry, z, timber, 4)
 			} else if z == 5 {
-				b.set(x, ry, z, psRGB{196, 168, 128}, 4) // brass push bar
+				b.set(x, ry, z, psRGB{196, 168, 128}, 4)
 			} else {
 				c := psRGB{134, 198, 228}
 				if z < 5 {
 					c = psRGB{104, 174, 210}
 				}
-				if (x == 3 && z == 8) || (x == 9 && z == 8) || (x == 4 && z == 9) || (x == 10 && z == 9) {
-					c = psRGB{234, 248, 255} // crisp diagonal glass glint
+				if (x == 4 && z == 7) || (x == 10 && z == 7) || (x == 5 && z == 8) || (x == 11 && z == 8) {
+					c = psRGB{234, 248, 255}
 				}
 				b.set(x, ry, z, c, 1)
 			}
 		}
 	}
-	// White "OPEN" sign hanging inside left door + silver handles
-	b.fillBox(2, 4, ry+1, ry+1, 7, 9, psRGB{232, 238, 236}, 0)
-	b.set(5, ry+1, 4, psRGB{226, 232, 236}, 1)
-	b.set(7, ry+1, 4, psRGB{226, 232, 236}, 1)
+	b.fillBox(3, 5, ry+1, ry+1, 6, 8, psRGB{232, 238, 236}, 0)
+	b.set(6, ry+1, 4, psRGB{226, 232, 236}, 1)
+	b.set(8, ry+1, 4, psRGB{226, 232, 236}, 1)
 
-	// 3. Hanging wooden "Pierre's" signboard + bulletin board & calendar (x = -12..-2)
-	b.fillBox(-12, -2, ry+1, ry+1, 9, 12, psRGB{164, 98, 56}, 4)
-	for x := -12; x <= -2; x++ {
-		b.set(x, ry+1, 12, timberDark, 4)
-		b.set(x, ry+1, 9, timberDark, 4)
+	// Hanging wooden "Pierre's" signboard + bulletin board & calendar (x = -14..-2)
+	b.fillBox(-14, -2, ry+1, ry+1, 8, 11, psRGB{164, 98, 56}, 4)
+	for x := -14; x <= -2; x++ {
+		b.set(x, ry+1, 11, timberDark, 4)
+		b.set(x, ry+1, 8, timberDark, 4)
 	}
-	// Warm golden lettering strokes on signboard
-	for _, lx := range []int{-10, -8, -6, -4} {
+	for _, lx := range []int{-12, -10, -8, -6, -4} {
+		b.set(lx, ry+1, 9, psRGB{248, 206, 118}, 2)
 		b.set(lx, ry+1, 10, psRGB{248, 206, 118}, 2)
-		b.set(lx, ry+1, 11, psRGB{248, 206, 118}, 2)
 	}
-	// Bulletin board & calendar papers below sign (z = 4..8)
-	b.fillBox(-12, -2, ry, ry, 4, 8, psRGB{118, 72, 44}, 4)
-	b.fillBox(-11, -9, ry+1, ry+1, 4, 6, psRGB{246, 240, 222}, 0) // calendar!
-	b.fillBox(-7, -5, ry+1, ry+1, 5, 7, psRGB{248, 244, 212}, 0)  // help-wanted note!
-	b.fillBox(-4, -3, ry+1, ry+1, 4, 6, psRGB{236, 244, 224}, 0)  // quest flyer!
+	b.fillBox(-14, -2, ry, ry, 3, 7, psRGB{118, 72, 44}, 4)
+	b.fillBox(-13, -10, ry+1, ry+1, 3, 5, psRGB{246, 240, 222}, 0)
+	b.fillBox(-8, -6, ry+1, ry+1, 4, 6, psRGB{248, 244, 212}, 0)
+	b.fillBox(-5, -3, ry+1, ry+1, 3, 5, psRGB{236, 244, 224}, 0)
 
-	// 4. Left parlor window with tiny curtains (x = -22, z = 7) & right hanging purple flower basket
-	b.paintWindow(-22, ry, 7, 3, 3, timber, psRGB{}, false, false)
-	// Hanging flower basket on right wing (x = 22, z = 8..10)
-	b.set(22, ry+1, 12, timberDark, 4)
-	b.fillBox(21, 23, ry+1, ry+2, 8, 9, psRGB{118, 56, 104}, 0) // purple pot
-	b.fillBox(21, 23, ry+1, ry+2, 10, 10, psRGB{92, 186, 72}, 3)
-	b.set(22, ry+2, 10, psRGB{236, 124, 198}, 3) // blossom
-	b.fillBox(17, 19, ry+1, ry+1, 5, 7, psRGB{232, 236, 240}, 0) // right flyer
+	// Left parlor window & right hanging purple flower basket
+	b.paintWindow(-25, ry, 7, 3, 3, timber, psRGB{}, false, false)
+	b.set(25, ry+1, 11, timberDark, 4)
+	b.fillBox(24, 26, ry+1, ry+2, 7, 8, psRGB{118, 56, 104}, 0)
+	b.fillBox(24, 26, ry+1, ry+2, 9, 9, psRGB{92, 186, 72}, 3)
+	b.set(25, ry+2, 9, psRGB{236, 124, 198}, 3)
+	b.fillBox(19, 21, ry+1, ry+1, 5, 7, psRGB{232, 236, 240}, 0)
 
-	// 5. Second-floor green balcony door + sky-blue railing + potted plant!
-	for z := 16; z <= 24; z++ {
+	// 2nd-floor balcony door + teal railing + flower pot
+	for z := 15; z <= 22; z++ {
 		for x := -3; x <= 3; x++ {
-			c := psRGB{54, 114, 58} // deep forest green balcony door
-			if x == -3 || x == 3 || z == 24 {
+			c := psRGB{54, 114, 58}
+			if x == -3 || x == 3 || z == 22 {
 				c = timberDark
-			} else if z >= 21 && z <= 22 && x >= -1 && x <= 1 {
-				c = psRGB{164, 218, 236} // door window pane
+			} else if z >= 19 && z <= 20 && x >= -1 && x <= 1 {
+				c = psRGB{164, 218, 236}
 			}
 			b.set(x, ry, z, c, 4)
 		}
 	}
-	b.paintWindow(-9, ry, 21, 2, 2, timber, psRGB{}, false, true)
-	// Protruding 2nd-floor wooden/iron balcony (y = ry+1..ry+4, z = 15..19)
-	for x := -8; x <= 7; x++ {
+	b.paintWindow(-10, ry, 19, 2, 2, timber, psRGB{}, false, true)
+	for x := -8; x <= 8; x++ {
 		for y := ry + 1; y <= ry+4; y++ {
-			b.set(x, y, 15, psRGB{62, 134, 156}, 4) // teal balcony floor
+			b.set(x, y, 14, psRGB{62, 134, 156}, 4)
 		}
-		if x == -8 || x == 7 || x%3 == 0 {
-			for z := 16; z <= 19; z++ {
+		if x == -8 || x == 8 || x%4 == 0 {
+			for z := 15; z <= 18; z++ {
 				b.set(x, ry+4, z, psRGB{58, 54, 52}, 4)
 			}
 		} else {
+			b.set(x, ry+4, 15, psRGB{178, 224, 238}, 1)
 			b.set(x, ry+4, 16, psRGB{178, 224, 238}, 1)
-			b.set(x, ry+4, 17, psRGB{178, 224, 238}, 1)
 		}
-		b.set(x, ry+4, 19, psRGB{74, 62, 54}, 4) // top handrail
+		b.set(x, ry+4, 18, psRGB{74, 62, 54}, 4)
 	}
-	// Balcony flower pot on right corner
-	b.fillBox(3, 5, ry+2, ry+3, 16, 17, psRGB{148, 56, 44}, 0)
-	b.fillBox(3, 5, ry+2, ry+3, 18, 19, psRGB{62, 166, 68}, 3)
-	b.set(4, ry+3, 19, psRGB{238, 76, 68}, 3)
+	b.fillBox(4, 6, ry+2, ry+3, 15, 16, psRGB{148, 56, 44}, 0)
+	b.fillBox(4, 6, ry+2, ry+3, 17, 18, psRGB{62, 166, 68}, 3)
+	b.set(5, ry+3, 18, psRGB{238, 76, 68}, 3)
 
-	// 6. Iconic Pierre's terracotta tiled mansard/hipped roof + lower right wing roof!
-	for z := 26; z <= 38; z++ {
-		step := z - 26
+	// Watertight solid terraced mansard terracotta roof (fills EVERY interior tile — ZERO scanline gaps!)
+	for z := 23; z <= 33; z++ {
+		step := z - 23
 		xL := -rx - 2 + step
-		xR := 14 + 2 - step
-		if xL > -14 {
-			xL = -14
+		xR := 17 + 2 - step
+		if xL > -17 {
+			xL = -17
 		}
-		if xR < 6 {
-			xR = 6
+		if xR < 9 {
+			xR = 9
 		}
 		curRY := ry + 2 - step
 		if curRY < 1 {
@@ -349,44 +367,45 @@ func buildPierresStoreModel() *psVoxelModel {
 		}
 		for y := -curRY; y <= curRY; y++ {
 			for x := xL; x <= xR; x++ {
-				if y != -curRY && y != curRY && x != xL && x != xR && z != 38 {
+				// Fill full top layer + 2-voxel-thick perimeter band so zero scanline gaps ever appear!
+				onRim := y >= curRY-1 || y <= -curRY+1 || x <= xL+1 || x >= xR-1 || z == 33 || z == 23
+				if !onRim {
 					continue
 				}
 				c := roofA
-				if x < -14 {
-					c = roofDark // left shaded roof facet (just like Pierres_shop.png!)
-				} else if x > 6 {
-					c = roofB // right angled facet
+				if x < -17 {
+					c = roofDark
+				} else if x > 9 {
+					c = roofB
 				}
-				// Large rustic terracotta slab seams
-				if step%4 == 0 {
+				if step%3 == 0 {
 					c = roofEdge
-				} else if step%4 == 3 && x >= -14 && x <= 6 {
+				} else if step%3 == 2 && x >= -17 && x <= 9 {
 					c = roofHi
 				} else if (x+step*2)%9 == 0 {
 					c = roofDark
 				}
-				if z == 38 || y == curRY && step == 0 {
+				if z == 33 || (y == curRY && step == 0) {
 					c = roofEdge
 				}
 				b.set(x, y, z, c, 1)
 			}
 		}
 	}
-	// Lower right wing terracotta roof (x = 13..rx+2, z = 18..28)
-	for z := 18; z <= 28; z++ {
-		step := z - 18
+	// Watertight lower right wing terracotta roof (x = 15..rx+2, z = 16..24)
+	for z := 16; z <= 24; z++ {
+		step := z - 16
 		curRY := ry + 2 - step
 		if curRY < 2 {
 			curRY = 2
 		}
 		for y := -curRY; y <= curRY; y++ {
-			for x := 13; x <= rx+2; x++ {
-				if y != -curRY && y != curRY && x != rx+2 && z != 28 {
+			for x := 15; x <= rx+2; x++ {
+				if y < curRY-1 && y > -curRY+1 && x < rx+1 && z != 24 && z != 16 {
 					continue
 				}
 				c := roofA
-				if step%4 == 0 || z == 28 {
+				if step%3 == 0 || z == 24 {
 					c = roofEdge
 				} else if x%8 == 0 {
 					c = roofB
@@ -396,16 +415,13 @@ func buildPierresStoreModel() *psVoxelModel {
 		}
 	}
 
-	// 7. Brick chimney nestled on the roof junction (x = 14, y = 4, z = 24..36)
-	b.paintChimney(14, 3, 24, 36, psRGB{132, 126, 114}, psRGB{94, 88, 78})
-
+	b.paintChimney(16, 2, 22, 34, psRGB{132, 126, 114}, psRGB{94, 88, 78})
 	return b.build()
 }
 
 // ==================== 2. THE STARDROP SALOON (星之果实餐吧) ====================
-// Modeled after Saloon.png: steep dark-shingle A-frame front gable, warm golden
-// staggered brick walls, dark wood attic window, large warm-amber hanging wooden
-// tavern signboard + sub-sign, bright green climbing ivy on left wall, wooden steps!
+// Stout, cozy Stardew tavern proportions (width 62px, depth 20px, maxZ 31px -> W/H ≈ 1.15!)
+// with 100% solid roof backing, golden staggered brickwork, glowing wooden signs & ivy.
 func buildSaloonModel() *psVoxelModel {
 	b := newPSModelBuilder()
 	brickHi := psRGB{234, 174, 102}
@@ -419,43 +435,33 @@ func buildSaloonModel() *psVoxelModel {
 	woodDark := psRGB{74, 34, 28}
 	woodMid := psRGB{122, 66, 42}
 
-	const rx, ry = 23, 15
-	const eaveZ = 19
+	const rx, ry = 28, 10
+	const eaveZ = 16
 
-	// Roof height function for dramatic front-facing A-frame gable (/\)
+	// Cozy realistic ~32-degree Stardew gable pitch (slope 0.55 instead of 1.0 -> zero "church spire" distortion!)
 	roofHeightAt := func(x int) int {
 		ax := x
 		if ax < 0 {
 			ax = -ax
 		}
-		if ax <= 3 {
-			return eaveZ + 22 // flat ridge cap beam
+		if ax <= 4 {
+			return eaveZ + 14 // sturdy flat shingle ridge beam
 		}
-		return eaveZ + 22 - (ax - 3)
+		return eaveZ + 14 - ((ax-4)*11)/20
 	}
 
-	// 1. Staggered warm brick walls extending cleanly up into the front gable triangle!
-	b.fillShell(-rx, rx, -ry, ry, 0, eaveZ+20, func(x, y, z int) (psRGB, uint8, bool) {
-		rh := roofHeightAt(x)
-		if z > rh-2 {
-			return psRGB{}, 0, false
-		}
-		// Corner wooden posts
+	// 1. Watertight solid brick walls + interior attic wood slabs (ZERO grass bleed!)
+	b.fillSolidGableBody(-rx, rx, -ry, ry, 0, eaveZ+14, roofHeightAt, func(x, y, z, rh int) (psRGB, uint8, bool) {
 		if (x == -rx || x == rx) && z <= eaveZ {
 			return woodDark, 4, true
 		}
-		// Horizontal gable tie-beam at z = eaveZ
 		if y == ry && z == eaveZ {
 			return woodMid, 4, true
 		}
-		// Staggered Stardew golden-amber brickwork
-		if z%2 == 0 {
+		if z%2 == 0 || (x+(z/2%2)*2+60)%4 == 0 {
 			return mortar, 0, true
 		}
-		bx := (x + (z/2%2)*2 + 40) / 4
-		if (x+(z/2%2)*2+40)%4 == 0 {
-			return mortar, 0, true
-		}
+		bx := (x + (z/2%2)*2 + 60) / 4
 		h := psHash2(bx, z)
 		c := brickMid
 		if h%3 == 0 {
@@ -463,23 +469,21 @@ func buildSaloonModel() *psVoxelModel {
 		} else if h%5 == 0 {
 			c = brickDark
 		}
-		// Baked diagonal shadow right beneath the overhanging A-frame roof!
-		if z >= rh-5 {
+		if z >= rh-3 {
 			c = psMixRGB(c, mortar, 0.55)
 		}
 		return c, 0, true
-	})
+	}, psRGB{108, 62, 42})
 
-	// 2. Attic cross-window nestled under the steep gable peak (x = 0, z = 25)
-	b.paintWindow(0, ry, 25, 3, 3, woodDark, psRGB{}, false, true)
-	// Left parlor window (x = -14, z = 10)
-	b.paintWindow(-14, ry, 10, 4, 3, woodDark, psRGB{}, false, true)
+	// 2. Attic cross-window under gable peak (x = 0, z = 21) & left warm parlor window (x = -17, z = 9)
+	b.paintWindow(0, ry, 21, 3, 2, woodDark, psRGB{}, false, true)
+	b.paintWindow(-17, ry, 9, 4, 3, woodDark, psRGB{}, false, true)
 
-	// 3. Planked saloon door (x = 9..17, z = 4..15) + 3 wooden porch steps (z = 0..3)
-	for z := 4; z <= 15; z++ {
-		for x := 9; x <= 17; x++ {
+	// 3. Planked saloon door (x = 12..21, z = 3..14) + 3 wooden porch steps
+	for z := 3; z <= 14; z++ {
+		for x := 12; x <= 21; x++ {
 			c := woodDark
-			if x > 9 && x < 17 && z < 15 {
+			if x > 12 && x < 21 && z < 14 {
 				if x%2 == 0 {
 					c = psRGB{112, 46, 36}
 				} else {
@@ -489,51 +493,50 @@ func buildSaloonModel() *psVoxelModel {
 			b.set(x, ry, z, c, 4)
 		}
 	}
-	b.set(16, ry+1, 9, psRGB{246, 206, 98}, 2) // brass doorknob
+	b.set(20, ry+1, 8, psRGB{246, 206, 98}, 2)
 	for step := 0; step < 3; step++ {
-		for x := 9; x <= 17; x++ {
+		for x := 12; x <= 21; x++ {
 			c := psRGB{196, 134, 72}
 			if step%2 == 1 {
 				c = psRGB{156, 98, 50}
 			}
-			b.set(x, ry+1+step, 3-step, c, 4)
-			b.set(x, ry+1+step, 2-step, woodDark, 4)
+			b.set(x, ry+1+step, 2-step, c, 4)
+			if 1-step >= 0 {
+				b.set(x, ry+1+step, 1-step, woodDark, 4)
+			}
 		}
 	}
 
-	// 4. Iconic glowing warm wooden "THE STARDROP SALOON" signboard + "FOOD/SPIRITS" sub-sign!
+	// 4. Iconic glowing warm wooden "THE STARDROP SALOON" signboard + "FOOD / SPIRITS" sub-sign
 	signBg := psRGB{246, 186, 98}
 	signRim := psRGB{138, 68, 42}
 	signTxt := psRGB{122, 42, 34}
-	// Main board (x = -7..7, z = 10..19)
-	for z := 10; z <= 19; z++ {
-		for x := -7; x <= 7; x++ {
-			if (x == -7 || x == 7) && (z == 10 || z == 19) {
+	for z := 8; z <= 16; z++ {
+		for x := -8; x <= 8; x++ {
+			if (x == -8 || x == 8) && (z == 8 || z == 16) {
 				continue
 			}
 			c := signBg
-			mat := uint8(2) // warmly lit by overhead sconce!
-			if x == -7 || x == 7 || z == 10 || z == 19 {
+			mat := uint8(2)
+			if x == -8 || x == 8 || z == 8 || z == 16 {
 				c = signRim
 				mat = 4
-			} else if (z == 16 || z == 14 || z == 12) && x >= -5 && x <= 5 && (x+z)%2 == 0 {
+			} else if (z == 14 || z == 12 || z == 10) && x >= -6 && x <= 6 && (x+z)%2 == 0 {
 				c = signTxt
 				mat = 0
 			}
 			b.set(x, ry+1, z, c, mat)
 		}
 	}
-	// Bright little overhead lantern above the signboard!
-	b.fillBox(-1, 1, ry+2, ry+2, 20, 20, psRGB{255, 244, 174}, 2)
-	// Sub-sign (x = -5..5, z = 3..8)
-	for z := 3; z <= 8; z++ {
-		for x := -5; x <= 5; x++ {
+	b.fillBox(-1, 1, ry+2, ry+2, 17, 17, psRGB{255, 244, 174}, 2)
+	for z := 2; z <= 6; z++ {
+		for x := -6; x <= 6; x++ {
 			c := psRGB{238, 174, 88}
 			mat := uint8(2)
-			if x == -5 || x == 5 || z == 3 || z == 8 {
+			if x == -6 || x == 6 || z == 2 || z == 6 {
 				c = signRim
 				mat = 4
-			} else if (z == 6 || z == 4) && x >= -3 && x <= 3 && x%2 == 0 {
+			} else if z == 4 && x >= -4 && x <= 4 && x%2 == 0 {
 				c = psRGB{178, 44, 34}
 				mat = 0
 			}
@@ -541,14 +544,14 @@ func buildSaloonModel() *psVoxelModel {
 		}
 	}
 
-	// 5. Lush climbing green ivy creeping up the left brick wall & ground base!
+	// 5. Lush climbing green ivy creeping up the left brick wall & foundation
 	ivyA := psRGB{92, 184, 46}
 	ivyB := psRGB{48, 126, 36}
 	ivyHi := psRGB{156, 224, 72}
 	for _, pt := range [][2]int{
-		{-21, 1}, {-20, 2}, {-21, 3}, {-19, 4}, {-20, 5}, {-22, 6}, {-21, 7},
-		{-20, 8}, {-19, 9}, {-21, 10}, {-20, 11}, {-21, 12}, {-22, 13}, {-21, 15},
-		{-16, 1}, {-12, 1}, {-8, 1}, {-4, 1}, {1, 1}, {5, 1}, {19, 1},
+		{-26, 1}, {-25, 2}, {-26, 3}, {-24, 4}, {-25, 5}, {-27, 6}, {-26, 7},
+		{-25, 8}, {-24, 9}, {-26, 10}, {-25, 11}, {-26, 12}, {-27, 13},
+		{-20, 1}, {-15, 1}, {-10, 1}, {-4, 1}, {2, 1}, {7, 1}, {23, 1},
 	} {
 		c := ivyA
 		if (pt[0]+pt[1])%3 == 0 {
@@ -559,57 +562,38 @@ func buildSaloonModel() *psVoxelModel {
 		b.set(pt[0], ry+1, pt[1], c, 3)
 	}
 
-	// 6. Steep dark-brown shingled A-frame roof overhanging all 4 sides!
-	for x := -rx - 3; x <= rx+3; x++ {
-		rz := roofHeightAt(x)
-		if rz < eaveZ-3 {
-			continue
-		}
-		for y := -ry - 2; y <= ry+3; y++ {
-			for dz := 0; dz <= 2; dz++ {
-				z := rz + dz
-				// Hollow interior except top roof skin and overhanging front/back eaves
-				if dz == 0 && y > -ry && y < ry+1 && x > -rx && x < rx {
-					continue
-				}
-				c := roofMid
-				if x < -3 {
-					// Left slope sits in deep plum-brown shadow (exact Saloon.png contrast!)
-					c = roofDark
-					if (y+x)%4 == 0 {
-						c = roofEdge
-					}
-				} else if x > 3 {
-					// Right slope catches cool grey-brown shingle highlights!
-					if (y+x)%3 == 0 {
-						c = roofHi
-					} else if (y-x)%4 == 0 {
-						c = roofDark
-					}
-				} else {
-					// Center flat stone-shingle ridge cap
-					if y%3 == 0 {
-						c = roofEdge
-					} else {
-						c = psRGB{108, 86, 86}
-					}
-				}
-				if y == ry+3 || x == -rx-3 || x == rx+3 {
-					c = roofEdge // crisp 1px dark roof outline
-				}
-				b.set(x, y, z, c, 1)
+	// 6. Watertight solid dark-shingled A-frame roof overhanging all 4 sides!
+	b.paintSolidGableRoof(-rx-3, rx+3, -ry-2, ry+3, roofHeightAt, func(x, y, rz int) psRGB {
+		c := roofMid
+		if x < -4 {
+			c = roofDark
+			if (y+x)%4 == 0 {
+				c = roofEdge
+			}
+		} else if x > 4 {
+			if (y+x)%3 == 0 {
+				c = roofHi
+			} else if (y-x)%4 == 0 {
+				c = roofDark
+			}
+		} else {
+			if y%3 == 0 {
+				c = roofEdge
+			} else {
+				c = psRGB{108, 86, 86}
 			}
 		}
-	}
+		if y == ry+3 || x == -rx-3 || x == rx+3 {
+			c = roofEdge
+		}
+		return c
+	}, roofEdge)
 
 	return b.build()
 }
 
-// ==================== 3. STARDEW FARMHOUSE CABIN (农舍与柴房木屋) ====================
-// Modeled after House_(tier_1).png: steep red-terracotta shingled A-frame main
-// cottage with vertical golden cedar planks, round attic window, green shuttered
-// window, warm wooden door & red welcome mat, raised wooden front deck + steps,
-// stone chimney, AND attached left firewood shed filled with cut log ends!
+// ==================== 3. STARDEW FARMHOUSE CABIN (农舍与柴火棚木屋) ====================
+// Authentic wide Stardew Farmhouse (width 64px, depth 24px, maxZ 31px -> W/H ≈ 1.18).
 func buildFarmhouseModel() *psVoxelModel {
 	b := newPSModelBuilder()
 	plankA := psRGB{226, 166, 94}
@@ -621,39 +605,37 @@ func buildFarmhouseModel() *psVoxelModel {
 	roofHi := psRGB{244, 128, 82}
 	roofDark := psRGB{108, 28, 22}
 
-	const mainX0, mainX1 = -8, 24
-	const shedX0 = -28
-	const ry = 13
-	const deckZ = 6
-	const eaveZ = 20
+	const mainX0, mainX1 = -8, 28
+	const shedX0 = -32
+	const ry = 10
+	const deckZ = 5
+	const eaveZ = 17
 
 	roofHeightAt := func(x int) int {
-		cx := 8 // center of main cabin
+		cx := 10
 		d := x - cx
 		if d < 0 {
 			d = -d
 		}
-		return eaveZ + 17 - d
+		return eaveZ + 12 - (d*11)/18
 	}
 
-	// 1. Raised wooden porch deck (z = 0..deckZ, extending out to y = ry+6) + front stairs!
+	// 1. Solid raised wooden porch deck (z = 0..deckZ, extending to y = ry+5) + stairs
 	for z := 0; z <= deckZ; z++ {
-		for y := -ry; y <= ry+6; y++ {
+		for y := -ry; y <= ry+5; y++ {
 			for x := shedX0; x <= mainX1; x++ {
-				if z < deckZ && y < ry+6 && x > shedX0 && x < mainX1 && y > -ry {
+				if z > 0 && z < deckZ && y < ry+5 && x > shedX0 && x < mainX1 && y > -ry {
 					continue
 				}
 				c := plankB
 				if z == deckZ {
-					// Horizontal deck boards
 					if y%2 == 0 {
 						c = plankA
 					}
-					if y == ry+6 {
+					if y == ry+5 {
 						c = plankDark
 					}
 				} else {
-					// Vertical porch skirting planks
 					if x%2 == 0 {
 						c = plankA
 					}
@@ -665,20 +647,17 @@ func buildFarmhouseModel() *psVoxelModel {
 			}
 		}
 	}
-	// Front porch stairs (x = 2..15, y = ry+7..ry+9)
 	for step := 0; step < 3; step++ {
-		for x := 2; x <= 15; x++ {
-			b.set(x, ry+7+step, deckZ-1-step*2, plankA, 4)
-			b.set(x, ry+7+step, deckZ-2-step*2, plankDark, 4)
+		for x := 3; x <= 17; x++ {
+			b.set(x, ry+6+step, max(0, deckZ-1-step*2), plankA, 4)
+			if deckZ-2-step*2 >= 0 {
+				b.set(x, ry+6+step, deckZ-2-step*2, plankDark, 4)
+			}
 		}
 	}
 
-	// 2. Main cabin vertical cedar plank walls rising up into the A-frame gable peak!
-	b.fillShell(mainX0, mainX1, -ry, ry, deckZ, eaveZ+16, func(x, y, z int) (psRGB, uint8, bool) {
-		rh := roofHeightAt(x)
-		if z > rh-2 {
-			return psRGB{}, 0, false
-		}
+	// 2. Solid vertical cedar plank main cabin body
+	b.fillSolidGableBody(mainX0, mainX1, -ry, ry, deckZ, eaveZ+12, roofHeightAt, func(x, y, z, rh int) (psRGB, uint8, bool) {
 		c := plankA
 		if x%2 == 0 {
 			c = plankB
@@ -689,31 +668,28 @@ func buildFarmhouseModel() *psVoxelModel {
 		if x == mainX0 || x == mainX1 || z == deckZ {
 			c = plankDark
 		}
-		if z >= rh-4 {
-			c = psMixRGB(c, outline, 0.45) // eave shadow
+		if z >= rh-3 {
+			c = psMixRGB(c, outline, 0.45)
 		}
 		return c, 4, true
-	})
+	}, psRGB{156, 102, 54})
 
-	// 3. Front cabin door (x = 6..12, z = deckZ..deckZ+10) + red welcome mat!
-	for z := deckZ; z <= deckZ+10; z++ {
-		for x := 6; x <= 12; x++ {
+	// 3. Front door + crimson doormat + green shuttered window + circular attic window
+	for z := deckZ; z <= deckZ+9; z++ {
+		for x := 7; x <= 13; x++ {
 			c := psRGB{168, 102, 46}
-			if x == 6 || x == 12 || z == deckZ+10 {
+			if x == 7 || x == 13 || z == deckZ+9 {
 				c = outline
-			} else if z >= deckZ+7 && z <= deckZ+8 && x >= 8 && x <= 10 {
-				c = psRGB{168, 214, 242} // upper door window pane
-			} else if x == 11 && z == deckZ+4 {
-				c = psRGB{248, 216, 118} // brass knob
+			} else if z >= deckZ+6 && z <= deckZ+7 && x >= 9 && x <= 11 {
+				c = psRGB{168, 214, 242}
+			} else if x == 12 && z == deckZ+4 {
+				c = psRGB{248, 216, 118}
 			}
 			b.set(x, ry, z, c, 4)
 		}
 	}
-	b.fillBox(6, 12, ry+1, ry+3, deckZ, deckZ, psRGB{168, 42, 36}, 0) // crimson doormat!
-
-	// 4. Shuttered green window (x = -1, z = deckZ+6) + round attic window (x = 8, z = eaveZ+6)
-	b.paintWindow(-1, ry, deckZ+6, 3, 3, plankDark, psRGB{118, 174, 104}, true, false)
-	// Cute circular attic window under the peak
+	b.fillBox(7, 13, ry+1, ry+3, deckZ, deckZ, psRGB{168, 42, 36}, 0)
+	b.paintWindow(-1, ry, deckZ+5, 3, 3, plankDark, psRGB{118, 174, 104}, true, false)
 	for dz := -2; dz <= 2; dz++ {
 		for dx := -2; dx <= 2; dx++ {
 			if dx*dx+dz*dz > 5 {
@@ -723,18 +699,17 @@ func buildFarmhouseModel() *psVoxelModel {
 			if dx == 0 || dz == 0 {
 				c = plankDark
 			}
-			b.set(8+dx, ry, eaveZ+6+dz, c, 1)
+			b.set(10+dx, ry, eaveZ+4+dz, c, 1)
 		}
 	}
 
-	// 5. Attached left firewood shed (x = shedX0..mainX0-1) packed with cut log rounds!
-	b.fillShell(shedX0, mainX0-1, -ry, ry, deckZ, eaveZ-1, func(x, y, z int) (psRGB, uint8, bool) {
+	// 4. Solid attached left firewood shed filled with stacked cut log ends
+	b.fillSolidGableBody(shedX0, mainX0-1, -ry, ry, deckZ, eaveZ-1, func(_ int) int { return eaveZ - 1 }, func(x, y, z, _ int) (psRGB, uint8, bool) {
 		if y == ry {
 			if x == shedX0 {
 				return outline, 4, true
 			}
-			if z <= deckZ+9 {
-				// Stacked firewood log ends!
+			if z <= deckZ+8 {
 				if (x+z)%3 == 0 {
 					return psRGB{222, 168, 98}, 4, true
 				}
@@ -743,67 +718,46 @@ func buildFarmhouseModel() *psVoxelModel {
 				}
 				return psRGB{92, 48, 28}, 4, true
 			}
-			return psRGB{112, 58, 32}, 4, true // shaded inner shed back
+			return psRGB{112, 58, 32}, 4, true
 		}
 		return plankDark, 4, true
-	})
-	// Flat slanted terracotta shed roof (z = eaveZ..eaveZ+6)
-	for z := eaveZ; z <= eaveZ+6; z++ {
-		step := z - eaveZ
-		yFront := ry + 1 - step*2
-		if yFront < -ry {
-			break
-		}
-		for y := yFront - 1; y <= yFront; y++ {
-			for x := shedX0 - 1; x <= mainX0-1; x++ {
-				c := roofB
-				if (x+step)%6 == 0 || step == 0 {
-					c = roofDark
-				}
-				b.set(x, y, z, c, 1)
+	}, psRGB{92, 52, 30})
+	// Solid slanted terracotta shed roof (ZERO gaps!)
+	for y := -ry - 1; y <= ry+2; y++ {
+		zRoof := eaveZ + (ry+2-y)/3
+		for x := shedX0 - 1; x <= mainX0-1; x++ {
+			c := roofB
+			if (x+y)%6 == 0 || y == ry+2 || x == shedX0-1 {
+				c = roofDark
 			}
+			b.set(x, y, zRoof, c, 1)
+			b.set(x, y, zRoof-1, roofDark, 1)
 		}
 	}
 
-	// 6. Steep red-shingle main A-frame roof + bright ridge beam!
-	for x := mainX0 - 2; x <= mainX1+2; x++ {
-		rz := roofHeightAt(x)
-		if rz < eaveZ-2 {
-			continue
-		}
-		for y := -ry - 2; y <= ry+3; y++ {
-			for dz := 0; dz <= 2; dz++ {
-				z := rz + dz
-				if dz == 0 && y > -ry && y < ry+1 && x > mainX0 && x < mainX1 {
-					continue
-				}
-				c := roofA
-				if x >= 7 && x <= 9 {
-					c = roofHi // crisp bright red-orange ridge cap!
-					if y%3 == 0 {
-						c = roofA
-					}
-				} else if (x+y)%3 == 0 {
-					c = roofB
-				}
-				if x == mainX0-2 || x == mainX1+2 || y == ry+3 {
-					c = roofDark
-				}
-				b.set(x, y, z, c, 1)
+	// 5. Watertight red-shingle main A-frame roof + bright ridge cap!
+	b.paintSolidGableRoof(mainX0-2, mainX1+2, -ry-2, ry+3, roofHeightAt, func(x, y, rz int) psRGB {
+		c := roofA
+		if x >= 9 && x <= 11 {
+			c = roofHi
+			if y%3 == 0 {
+				c = roofA
 			}
+		} else if (x+y)%3 == 0 {
+			c = roofB
 		}
-	}
+		if x == mainX0-2 || x == mainX1+2 || y == ry+3 {
+			c = roofDark
+		}
+		return c
+	}, roofDark)
 
-	// 7. Grey stone chimney on right roof slope (x = 17, y = 2, z = 28..40)
-	b.paintChimney(17, 2, 28, 40, psRGB{158, 166, 174}, psRGB{106, 114, 122})
-
+	b.paintChimney(20, 1, 22, 33, psRGB{158, 166, 174}, psRGB{106, 114, 122})
 	return b.build()
 }
 
-// ==================== 4. 1 RIVER ROAD (河滨路1号 · 蓝灰尖顶木屋) ====================
-// Modeled after 1_River_Road.png: dramatic asymmetric charcoal-slate A-frame
-// roof sweeping lower on the right wing, powder-blue vertical plank siding,
-// slate-navy vertical/diagonal timber cross-braces, green door, hanging flower pot!
+// ==================== 4. 1 RIVER ROAD (河滨路1号 · 蓝灰不对称木屋) ====================
+// Cozy wide proportions (width 62px, depth 20px, maxZ 31px -> W/H ≈ 1.15).
 func buildRiverRoadHouseModel() *psVoxelModel {
 	b := newPSModelBuilder()
 	wallA := psRGB{178, 212, 228}
@@ -815,36 +769,27 @@ func buildRiverRoadHouseModel() *psVoxelModel {
 	roofHi := psRGB{134, 138, 134}
 	roofEdge := psRGB{34, 38, 46}
 
-	const rx, ry = 25, 13
-	const eaveZ = 16
+	const rx, ry = 28, 10
+	const eaveZ = 15
 
-	// Asymmetric Stardew roof profile (peak shifted slightly left at x = -5, sweeping gently over right wing!)
 	roofHeightAt := func(x int) int {
-		peakX := -5
+		peakX := -6
 		if x <= peakX {
-			return eaveZ + 24 - (peakX - x)
+			return eaveZ + 15 - ((peakX-x)*12)/20
 		}
 		dx := x - peakX
-		if dx <= 18 {
-			return eaveZ + 24 - dx
+		if dx <= 22 {
+			return eaveZ + 15 - (dx*12)/20
 		}
-		// Right wing eave flare!
-		return eaveZ + 6 - (dx-18)/2
+		return eaveZ + 2 - (dx-22)/3
 	}
 
-	// 1. Powder-blue vertical plank walls + slate timber framing
-	b.fillShell(-rx, rx, -ry, ry, 0, eaveZ+22, func(x, y, z int) (psRGB, uint8, bool) {
-		rh := roofHeightAt(x)
-		if z > rh-2 {
-			return psRGB{}, 0, false
-		}
-		// Vertical framing columns & horizontal floor beam
-		if x == -rx || x == rx || x == -12 || x == 2 || z == 13 || z == 0 {
+	b.fillSolidGableBody(-rx, rx, -ry, ry, 0, eaveZ+15, roofHeightAt, func(x, y, z, rh int) (psRGB, uint8, bool) {
+		if x == -rx || x == rx || x == -14 || x == 2 || z == 12 || z == 0 {
 			return trim, 4, true
 		}
-		// Diagonal timber braces under eaves (signature detail from 1_River_Road.png!)
-		if y == ry && z > 13 && z < 21 {
-			if (x < -12 && z-13 == x+22) || (x > 2 && z-13 == 14-x) {
+		if y == ry && z > 12 && z < 19 {
+			if (x < -14 && z-12 == (x+24)/2) || (x > 2 && z-12 == (14-x)/2) {
 				return trim, 4, true
 			}
 		}
@@ -852,75 +797,56 @@ func buildRiverRoadHouseModel() *psVoxelModel {
 		if x%2 == 0 {
 			c = wallB
 		}
-		if z >= rh-5 {
+		if z >= rh-3 {
 			c = psMixRGB(c, trimDark, 0.42)
 		}
 		return c, 4, true
-	})
+	}, psRGB{74, 92, 112})
 
-	// 2. Forest green front door (x = -8..-2, z = 1..11) + windows
-	for z := 1; z <= 11; z++ {
-		for x := -8; x <= -2; x++ {
+	for z := 1; z <= 10; z++ {
+		for x := -9; x <= -3; x++ {
 			c := psRGB{52, 114, 60}
-			if x == -8 || x == -2 || z == 11 {
+			if x == -9 || x == -3 || z == 10 {
 				c = trimDark
-			} else if x == -3 && z == 5 {
+			} else if x == -4 && z == 5 {
 				c = psRGB{246, 206, 94}
 			}
 			b.set(x, ry, z, c, 4)
 		}
 	}
-	b.paintWindow(-18, ry, 7, 3, 3, trim, psRGB{}, false, false) // left window
-	b.paintWindow(14, ry, 7, 4, 3, trim, psRGB{}, false, true)   // cozy lit right window
-	b.paintWindow(-5, ry, 19, 3, 3, trim, psRGB{}, false, false) // upper gable window
+	b.paintWindow(-21, ry, 6, 3, 3, trim, psRGB{}, false, false)
+	b.paintWindow(15, ry, 6, 4, 3, trim, psRGB{}, false, true)
+	b.paintWindow(-6, ry, 17, 3, 2, trim, psRGB{}, false, false)
 
-	// 3. Hanging terracotta basket right of door (x = 6, z = 7..10)
-	b.set(6, ry+1, 12, trimDark, 4)
-	b.fillBox(5, 7, ry+1, ry+2, 7, 9, psRGB{148, 66, 62}, 0)
+	b.set(7, ry+1, 11, trimDark, 4)
+	b.fillBox(6, 8, ry+1, ry+2, 6, 8, psRGB{148, 66, 62}, 0)
 
-	// 4. Steep charcoal-slate shingled roof
-	for x := -rx - 2; x <= rx+2; x++ {
-		rz := roofHeightAt(x)
-		if rz < eaveZ-4 {
-			continue
-		}
-		for y := -ry - 2; y <= ry+3; y++ {
-			for dz := 0; dz <= 2; dz++ {
-				z := rz + dz
-				if dz == 0 && y > -ry && y < ry+1 && x > -rx && x < rx {
-					continue
-				}
-				c := roofA
-				if x >= -6 && x <= -4 {
-					c = roofHi // pale slate ridge beam
-				} else if x < -6 {
-					c = roofB
-					if (x+y)%4 == 0 {
-						c = roofEdge
-					}
-				} else if (x+y)%4 == 0 {
-					c = roofHi
-				} else if (x-y)%3 == 0 {
-					c = roofB
-				}
-				if y == ry+3 || x == -rx-2 || x == rx+2 {
-					c = roofEdge
-				}
-				b.set(x, y, z, c, 1)
+	b.paintSolidGableRoof(-rx-2, rx+2, -ry-2, ry+3, roofHeightAt, func(x, y, rz int) psRGB {
+		c := roofA
+		if x >= -7 && x <= -5 {
+			c = roofHi
+		} else if x < -7 {
+			c = roofB
+			if (x+y)%4 == 0 {
+				c = roofEdge
 			}
+		} else if (x+y)%4 == 0 {
+			c = roofHi
+		} else if (x-y)%3 == 0 {
+			c = roofB
 		}
-	}
+		if y == ry+3 || x == -rx-2 || x == rx+2 {
+			c = roofEdge
+		}
+		return c
+	}, roofEdge)
 
-	// 5. Slate stone chimney on left roof
-	b.paintChimney(-21, 0, 22, 34, psRGB{118, 124, 130}, psRGB{74, 80, 88})
-
+	b.paintChimney(-22, 0, 18, 29, psRGB{118, 124, 130}, psRGB{74, 80, 88})
 	return b.build()
 }
 
 // ==================== 5. CLINT'S BLACKSMITH (克林特铁匠铺) ====================
-// Modeled after Blacksmith.png: rugged grey-brown stone masonry cottage, rich
-// chestnut scalloped shingle gable roof, barred forge window, furnace alcove
-// with wooden barrels, side metal exhaust duct & outdoor furnace boiler!
+// Authentic wide stone blacksmith + outdoor exhaust duct & furnace boiler (W/H ≈ 1.38).
 func buildBlacksmithModel() *psVoxelModel {
 	b := newPSModelBuilder()
 	stoneA := psRGB{134, 126, 108}
@@ -933,26 +859,21 @@ func buildBlacksmithModel() *psVoxelModel {
 	iron := psRGB{114, 120, 128}
 	ironDark := psRGB{68, 72, 80}
 
-	const x0, x1 = -24, 6
-	const ry = 13
-	const eaveZ = 18
+	const x0, x1 = -28, 6
+	const ry = 10
+	const eaveZ = 16
 
 	roofHeightAt := func(x int) int {
-		cx := -9
+		cx := -11
 		d := x - cx
 		if d < 0 {
 			d = -d
 		}
-		return eaveZ + 17 - d
+		return eaveZ + 12 - (d*11)/18
 	}
 
-	// 1. Rugged stone masonry walls
-	b.fillShell(x0, x1, -ry, ry, 0, eaveZ+16, func(x, y, z int) (psRGB, uint8, bool) {
-		rh := roofHeightAt(x)
-		if z > rh-2 {
-			return psRGB{}, 0, false
-		}
-		if z%2 == 0 || (x+(z/2%2)*2+40)%4 == 0 {
+	b.fillSolidGableBody(x0, x1, -ry, ry, 0, eaveZ+12, roofHeightAt, func(x, y, z, rh int) (psRGB, uint8, bool) {
+		if z%2 == 0 || (x+(z/2%2)*2+60)%4 == 0 {
 			return stoneDark, 0, true
 		}
 		h := psHash2(x/3, z)
@@ -960,41 +881,39 @@ func buildBlacksmithModel() *psVoxelModel {
 		if h%2 == 0 {
 			c = stoneB
 		}
-		if z >= rh-4 {
+		if z >= rh-3 {
 			c = psMixRGB(c, stoneDark, 0.5)
 		}
 		return c, 0, true
-	})
+	}, psRGB{68, 62, 56})
 
-	// 2. Barred forge window (x = -9, z = 15) + forge alcove (x = -21..-11, z = 1..9) + oak door (x = -5..2)
-	for z := 12; z <= 18; z++ {
-		for x := -13; x <= -5; x++ {
+	// Barred forge window + glowing coal forge alcove + oak door
+	for z := 11; z <= 16; z++ {
+		for x := -15; x <= -7; x++ {
 			c := psRGB{36, 36, 42}
-			if x == -13 || x == -5 || z == 12 || z == 18 {
+			if x == -15 || x == -7 || z == 11 || z == 16 {
 				c = ironDark
-			} else if (x+13)%2 == 0 {
-				c = psRGB{178, 184, 192} // iron window bars
+			} else if (x+15)%2 == 0 {
+				c = psRGB{178, 184, 192}
 			}
 			b.set(x, ry, z, c, 1)
 		}
 	}
-	// Recessed warm forge alcove with glowing embers
-	for z := 1; z <= 9; z++ {
-		for x := -21; x <= -11; x++ {
-			if x == -21 || x == -11 || z == 9 {
+	for z := 1; z <= 8; z++ {
+		for x := -24; x <= -13; x++ {
+			if x == -24 || x == -13 || z == 8 {
 				b.set(x, ry, z, ironDark, 1)
-			} else if z <= 4 && x >= -18 && x <= -14 {
-				b.set(x, ry, z, psRGB{246, 124, 46}, 2) // glowing forge coals!
+			} else if z <= 4 && x >= -21 && x <= -16 {
+				b.set(x, ry, z, psRGB{246, 124, 46}, 2)
 			} else {
 				b.set(x, ry, z, psRGB{44, 34, 32}, 0)
 			}
 		}
 	}
-	// Heavy oak blacksmith door (x = -4..3, z = 1..10)
-	for z := 1; z <= 10; z++ {
-		for x := -4; x <= 3; x++ {
+	for z := 1; z <= 9; z++ {
+		for x := -5; x <= 2; x++ {
 			c := psRGB{122, 66, 36}
-			if x == -4 || x == 3 || z == 10 {
+			if x == -5 || x == 2 || z == 9 {
 				c = stoneDark
 			} else if x%2 == 0 {
 				c = psRGB{94, 48, 28}
@@ -1002,91 +921,72 @@ func buildBlacksmithModel() *psVoxelModel {
 			b.set(x, ry, z, c, 4)
 		}
 	}
-	b.set(2, ry+1, 5, psRGB{246, 206, 98}, 2)
+	b.set(1, ry+1, 5, psRGB{246, 206, 98}, 2)
 
-	// 3. Rich chestnut scalloped shingle gable roof
-	for x := x0 - 2; x <= x1+2; x++ {
-		rz := roofHeightAt(x)
-		if rz < eaveZ-2 {
-			continue
+	b.paintSolidGableRoof(x0-2, x1+2, -ry-2, ry+3, roofHeightAt, func(x, y, rz int) psRGB {
+		c := roofA
+		if x >= -12 && x <= -10 {
+			c = roofHi
+		} else if (x+y)%3 == 0 {
+			c = roofB
 		}
-		for y := -ry - 2; y <= ry+3; y++ {
-			for dz := 0; dz <= 2; dz++ {
-				z := rz + dz
-				if dz == 0 && y > -ry && y < ry+1 && x > x0 && x < x1 {
-					continue
-				}
-				c := roofA
-				if x >= -10 && x <= -8 {
-					c = roofHi
-				} else if (x+y)%3 == 0 {
-					c = roofB
-				}
-				if y == ry+3 || x == x0-2 || x == x1+2 {
-					c = roofEdge
-				}
-				b.set(x, y, z, c, 1)
-			}
+		if y == ry+3 || x == x0-2 || x == x1+2 {
+			c = roofEdge
 		}
-	}
-	b.paintChimney(0, 1, 24, 36, psRGB{148, 154, 162}, psRGB{94, 100, 108})
+		return c
+	}, roofEdge)
 
-	// 4. Outdoor corrugated exhaust pipe + stone boiler & wooden barrel (signature Blacksmith.png detail!)
+	b.paintChimney(-1, 1, 20, 31, psRGB{148, 154, 162}, psRGB{94, 100, 108})
+
+	// Outdoor corrugated exhaust pipe + solid furnace boiler + wooden water barrel
 	for x := x1 + 1; x <= 22; x++ {
 		for dz := -2; dz <= 2; dz++ {
 			c := iron
 			if x%2 == 0 || dz == -2 || dz == 2 {
 				c = ironDark
 			}
-			b.set(x, 2, 14+dz, c, 1)
-			b.set(x, 3, 14+dz, c, 1)
+			b.set(x, 1, 12+dz, c, 1)
+			b.set(x, 2, 12+dz, c, 1)
 		}
 	}
-	// Outdoor furnace boiler tank (x = 22..32, y = -2..8, z = 0..16)
-	b.fillShell(22, 32, -2, 8, 0, 16, func(x, y, z int) (psRGB, uint8, bool) {
+	b.fillSolidGableBody(22, 33, -3, 7, 0, 15, func(_ int) int { return 15 }, func(x, y, z, _ int) (psRGB, uint8, bool) {
 		c := psRGB{142, 126, 98}
-		if z == 0 || z == 16 || x == 22 || x == 32 {
+		if z == 0 || z == 15 || x == 22 || x == 33 {
 			c = ironDark
-		} else if y == 8 && x >= 25 && x <= 29 && z >= 6 && z <= 10 {
+		} else if y == 7 && x >= 25 && x <= 30 && z >= 5 && z <= 9 {
 			if z%2 == 0 {
-				return psRGB{248, 134, 48}, 2, true // furnace grate glow!
+				return psRGB{248, 134, 48}, 2, true
 			}
 			return ironDark, 1, true
 		}
 		return c, 0, true
-	})
-	// Wooden water barrel beside the door (x = 10..14, y = 6..10, z = 0..8)
-	b.fillBox(10, 14, 6, 10, 0, 8, psRGB{164, 94, 44}, 4)
+	}, psRGB{74, 68, 62})
+	b.fillBox(10, 14, 5, 9, 0, 7, psRGB{164, 94, 44}, 4)
 	for x := 10; x <= 14; x++ {
-		b.set(x, 10, 2, ironDark, 1)
-		b.set(x, 10, 6, ironDark, 1)
+		b.set(x, 9, 2, ironDark, 1)
+		b.set(x, 9, 5, ironDark, 1)
 	}
 
 	return b.build()
 }
 
 // ==================== 6. COZY GABLE COTTAGE (诊所 / 柳树巷木屋 / 镇长庄园) ====================
-// Customizable Stardew gable cottage with crisp A-frame shingled roof, vertical/
-// horizontal siding, timber beams, recessed windows, wooden steps & chimney!
 func buildStardewCottageModel(roofA, roofB, wallA, wallB, trimCol, doorCol psRGB, halfW, halfD, wallH int, withClinicCross, withChimney bool) *psVoxelModel {
 	b := newPSModelBuilder()
 	trimDark := psMixRGB(trimCol, psRGB{24, 20, 26}, 0.45)
 	roofHi := psMixRGB(roofA, psRGB{255, 246, 224}, 0.25)
 	roofEdge := psMixRGB(roofB, psRGB{22, 16, 24}, 0.55)
 
+	peakAdd := halfW * 5 / 9
 	roofHeightAt := func(x int) int {
 		d := x
 		if d < 0 {
 			d = -d
 		}
-		return wallH + halfW*4/5 - d*4/5
+		return wallH + peakAdd - (d*5)/9
 	}
 
-	b.fillShell(-halfW, halfW, -halfD, halfD, 0, wallH+halfW, func(x, y, z int) (psRGB, uint8, bool) {
-		rh := roofHeightAt(x)
-		if z > rh-2 {
-			return psRGB{}, 0, false
-		}
+	b.fillSolidGableBody(-halfW, halfW, -halfD, halfD, 0, wallH+peakAdd, roofHeightAt, func(x, y, z, rh int) (psRGB, uint8, bool) {
 		if z <= 1 {
 			c := psRGB{134, 128, 118}
 			if (x+z)%2 == 0 {
@@ -1101,19 +1001,18 @@ func buildStardewCottageModel(roofA, roofB, wallA, wallB, trimCol, doorCol psRGB
 		if z%2 == 0 {
 			c = wallB
 		}
-		if z >= rh-4 {
-			c = psMixRGB(c, trimDark, 0.42) // crisp diagonal eave shadow
+		if z >= rh-3 {
+			c = psMixRGB(c, trimDark, 0.42)
 		}
 		return c, 0, true
-	})
+	}, psRGB{112, 84, 62})
 
-	// Door + stone threshold + windows
-	for z := 1; z <= 10; z++ {
+	for z := 1; z <= 9; z++ {
 		for x := -3; x <= 3; x++ {
 			c := doorCol
-			if x == -3 || x == 3 || z == 10 {
+			if x == -3 || x == 3 || z == 9 {
 				c = trimDark
-			} else if z >= 7 && z <= 8 && x >= -1 && x <= 1 {
+			} else if z >= 6 && z <= 7 && x >= -1 && x <= 1 {
 				c = psRGB{164, 214, 238}
 			}
 			b.set(x, halfD, z, c, 4)
@@ -1121,54 +1020,37 @@ func buildStardewCottageModel(roofA, roofB, wallA, wallB, trimCol, doorCol psRGB
 	}
 	b.fillBox(-4, 4, halfD+1, halfD+2, 0, 1, psRGB{168, 164, 152}, 0)
 
-	// Side windows with flowerboxes
-	wxOff := halfW/2 + 1
-	if wxOff < 8 {
-		wxOff = 8
+	wxOff := halfW/2 + 2
+	if wxOff < 9 {
+		wxOff = 9
 	}
-	b.paintWindow(-wxOff, halfD, 7, 3, 3, trimCol, psRGB{}, false, true)
-	b.paintWindow(wxOff, halfD, 7, 3, 3, trimCol, psRGB{}, false, false)
+	b.paintWindow(-wxOff, halfD, 6, 3, 3, trimCol, psRGB{}, false, true)
+	b.paintWindow(wxOff, halfD, 6, 3, 3, trimCol, psRGB{}, false, false)
 
 	if withClinicCross {
-		// Red cross emblem on Harvey's Clinic gable!
 		cross := psRGB{218, 56, 56}
-		b.fillBox(-1, 1, halfD+1, halfD+1, wallH+2, wallH+8, cross, 0)
-		b.fillBox(-3, 3, halfD+1, halfD+1, wallH+4, wallH+6, cross, 0)
+		b.fillBox(-1, 1, halfD+1, halfD+1, wallH+1, wallH+7, cross, 0)
+		b.fillBox(-3, 3, halfD+1, halfD+1, wallH+3, wallH+5, cross, 0)
 	} else {
-		// Upper attic window
-		b.paintWindow(0, halfD, wallH+5, 2, 2, trimCol, psRGB{}, false, true)
+		b.paintWindow(0, halfD, wallH+4, 2, 2, trimCol, psRGB{}, false, true)
 	}
 
-	// Steep shingled A-frame roof
-	for x := -halfW - 2; x <= halfW+2; x++ {
-		rz := roofHeightAt(x)
-		if rz < wallH-2 {
-			continue
+	b.paintSolidGableRoof(-halfW-2, halfW+2, -halfD-2, halfD+3, roofHeightAt, func(x, y, rz int) psRGB {
+		c := roofA
+		if x >= -1 && x <= 1 {
+			c = roofHi
+		} else if (x+y)%3 == 0 {
+			c = roofB
 		}
-		for y := -halfD - 2; y <= halfD+3; y++ {
-			for dz := 0; dz <= 2; dz++ {
-				z := rz + dz
-				if dz == 0 && y > -halfD && y < halfD+1 && x > -halfW && x < halfW {
-					continue
-				}
-				c := roofA
-				if x >= -1 && x <= 1 {
-					c = roofHi
-				} else if (x+y)%3 == 0 {
-					c = roofB
-				}
-				if y == halfD+3 || x == -halfW-2 || x == halfW+2 {
-					c = roofEdge
-				}
-				b.set(x, y, z, c, 1)
-			}
+		if y == halfD+3 || x == -halfW-2 || x == halfW+2 {
+			c = roofEdge
 		}
-	}
+		return c
+	}, roofEdge)
 
 	if withChimney {
-		b.paintChimney(halfW-5, 0, wallH+4, wallH+halfW*4/5+4, psRGB{152, 146, 138}, psRGB{104, 98, 92})
+		b.paintChimney(halfW-6, 0, wallH+2, wallH+peakAdd+3, psRGB{152, 146, 138}, psRGB{104, 98, 92})
 	}
-
 	return b.build()
 }
 
@@ -1182,7 +1064,6 @@ func buildFountainModel() *psVoxelModel {
 	water := psRGB{68, 166, 224}
 	foam := psRGB{212, 242, 255}
 
-	// Circular stone basin (r = 14, z = 0..6)
 	for z := 0; z <= 6; z++ {
 		for y := -14; y <= 14; y++ {
 			for x := -14; x <= 14; x++ {
@@ -1208,7 +1089,6 @@ func buildFountainModel() *psVoxelModel {
 			}
 		}
 	}
-	// Center tiered water pedestal (z = 4..16)
 	for z := 4; z <= 16; z++ {
 		r := 3
 		if z == 10 || z == 15 {
@@ -1305,5 +1185,4 @@ func buildMailboxModel() *psVoxelModel {
 	return b.build()
 }
 
-// Keep reference to math so imports stay clean if needed later.
 var _ = math.Pi

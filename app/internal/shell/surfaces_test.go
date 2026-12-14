@@ -465,3 +465,51 @@ func TestSurfaceProgrammaticSettingsAPIAndJSONBridge(t *testing.T) {
 		t.Fatalf("expected error for unknown setting")
 	}
 }
+
+func TestDockFragmentToBoardResolvesEveryBuiltinIncludingCatalog(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+	e.s.mem = memory.Open(t.TempDir())
+
+	allDockable := []string{
+		"builtin:catalog",
+		"builtin:apps",
+		"builtin:artifacts",
+		"builtin:inbox",
+		"calendar:view",
+		"builtin:tasks",
+		"builtin:ideas",
+		"builtin:skills",
+		"builtin:workspace",
+		"builtin:settings",
+		"builtin:permissions",
+		"builtin:connectors",
+		"builtin:mcp",
+		"builtin:rules",
+		"builtin:a2a",
+		"todo:list",
+		"note:list",
+		"reminder:list",
+		"timer:list",
+		"clip:history",
+		"snippet:list",
+		"disk:analyzer",
+	}
+	for _, fragID := range allDockable {
+		f := e.s.openFragment(fragID, nil, "test")
+		if f == nil {
+			t.Fatalf("openFragment(%q) returned nil", fragID)
+		}
+		if err := e.s.DockFragmentToBoard(f); err != nil {
+			t.Fatalf("DockFragmentToBoard(%q) failed: %v", fragID, err)
+		}
+		if !e.s.IsConsoleVisible() {
+			t.Fatalf("DockFragmentToBoard(%q) must open/show Board Console", fragID)
+		}
+		if fragID == "builtin:catalog" || fragID == "builtin:apps" {
+			if e.s.console.view != cViewExtensions || extUI(e.s).tab != "apps" {
+				t.Fatalf("expected %q to dock into Extensions -> App, got view=%q tab=%q", fragID, e.s.console.view, extUI(e.s).tab)
+			}
+		}
+	}
+}

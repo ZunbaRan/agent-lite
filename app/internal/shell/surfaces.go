@@ -612,24 +612,26 @@ func (s *Shell) builtinFragmentToSurface(fragID string) (string, bool) {
 	case "builtin:a2a":
 		return "setting:a2a-name", true
 	case "todo:list", "note:list", "reminder:list", "timer:list",
-		"clip:history", "snippet:list", "disk:analyzer", "builtin:apps":
+		"clip:history", "snippet:list", "disk:analyzer":
 		return "app:" + fragID, true
-	case "builtin:catalog":
-		return "app:builtin:apps", true
+	case "builtin:catalog", "builtin:apps":
+		return "extensions", true
 	}
 	return "", false
 }
 
 // fragmentDockSurfaceID returns the canonical Board surface ID that floating
-// fragment f can dock into, or ("", false) for custom apps and ephemeral trace cards.
+// fragment f can dock into, or ("", false) for custom apps, ephemeral trace
+// cards, or any fragment whose mapped surface is not currently in SurfaceCatalog.
 func (s *Shell) fragmentDockSurfaceID(f *fragment) (string, bool) {
 	if f == nil || f.pinnedCard != nil {
 		return "", false
 	}
-	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
-		return sid, true
-	}
-	if f.id == "builtin:setting" {
+	var sid string
+	var ok bool
+	if parsed, isSurf := ParseSurfaceFragmentID(f.id); isSurf {
+		sid, ok = parsed, true
+	} else if f.id == "builtin:setting" {
 		raw := ""
 		if f.params != nil {
 			for _, k := range []string{"item", "id", "setting", "key"} {
@@ -640,16 +642,25 @@ func (s *Shell) fragmentDockSurfaceID(f *fragment) (string, bool) {
 			}
 		}
 		if raw != "" {
-			return NormalizeSurfaceID("setting:" + raw), true
+			sid, ok = NormalizeSurfaceID("setting:"+raw), true
+		} else {
+			sid, ok = "settings:models", true
 		}
-		return "settings:models", true
+	} else {
+		sid, ok = s.builtinFragmentToSurface(f.id)
 	}
-	return s.builtinFragmentToSurface(f.id)
+	if !ok || sid == "" {
+		return "", false
+	}
+	if _, exists := s.LookupSurface(sid); !exists {
+		return "", false
+	}
+	return sid, true
 }
 
 // DockFragmentToBoard closes floating fragment f (whether "surface:*" or a
-// built-in app like "builtin:artifacts" / "todo:list" / "timer:list") and docks
-// straight into its canonical view inside L3 Board.
+// built-in app like "builtin:artifacts" / "builtin:catalog" / "todo:list") and
+// docks straight into its canonical view inside L3 Board.
 func (s *Shell) DockFragmentToBoard(f *fragment) error {
 	if f == nil {
 		return fmt.Errorf("nil fragment")
@@ -657,6 +668,10 @@ func (s *Shell) DockFragmentToBoard(f *fragment) error {
 	sid, ok := s.fragmentDockSurfaceID(f)
 	if !ok {
 		return fmt.Errorf("fragment %q does not dock into Board", f.id)
+	}
+	// Pre-select the matching Extensions sub-tab when docking 功能大全 / App.
+	if f.id == "builtin:catalog" || f.id == "builtin:apps" {
+		extUI(s).tab = "apps"
 	}
 	s.closeFragment(f, "dock")
 	return s.DockSurfaceToBoard(sid)
@@ -799,6 +814,11 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 		s.consoleSwitchView(cViewChat)
 	}
 	s.invalidate()
+	if s.console.win != nil {
+		s.console.win.Show()
+		s.console.win.Focus()
+		s.console.win.Update(func() {})
+	}
 	return nil
 }
 
@@ -968,6 +988,8 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 					s.consoleResourcesView()
 				case cViewAutomations:
 					s.consoleAutomationsView()
+				case cViewExtensions:
+					s.consoleExtensionsView()
 				case cViewHooks:
 					s.consoleHooksView()
 				case cViewModulePage:

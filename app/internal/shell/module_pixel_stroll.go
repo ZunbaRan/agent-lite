@@ -352,7 +352,7 @@ func (s *Shell) pixelStrollModuleWithShell() AgentLiteModule {
 	return m
 }
 
-var pixelStrollOutfitNames = []string{"草帽旅人", "樱粉开衫", "暖棕围裙", "森林斗篷"}
+var pixelStrollOutfitNames = []string{"草帽旅人", "樱粉贝雷", "暖阳咖啡师", "森林游侠", "星夜巫师", "海港水手"}
 
 func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (ModuleActionResult, error) {
 	if payload == nil {

@@ -1186,3 +1186,514 @@ func buildMailboxModel() *psVoxelModel {
 }
 
 var _ = math.Pi
+
+// ==================== 8. STARDEW-GRADE CHARACTERS & CAT (6 DISTINCT SILHOUETTES) ====================
+//
+// Each character is ~11px wide x 20-23px tall with distinct headwear, hairstyles,
+// layered outfits, backpacks/capes, crisp dark eyes with white highlight glint,
+// rosy cheeks, and animated leg/arm stride offsets. Combined with the 1px dark
+// ink silhouette outline in renderCharacter(), every villager & player pops
+// vividly against grass, sand, cobblestones, and shadows!
+
+type psCharPart uint8
+
+const (
+	psPartBody psCharPart = 0
+	psPartLegL psCharPart = 1
+	psPartLegR psCharPart = 2
+	psPartArmL psCharPart = 3
+	psPartArmR psCharPart = 4
+)
+
+type psCharVoxel struct {
+	dx, dy, dz int8
+	col        psRGB
+	part       psCharPart
+}
+
+type psCharModel struct {
+	voxels []psCharVoxel
+	maxZ   int8
+}
+
+type psCharBuilder struct {
+	grid map[[3]int8]psCharVoxel
+}
+
+func newPSCharBuilder() *psCharBuilder {
+	return &psCharBuilder{grid: make(map[[3]int8]psCharVoxel, 600)}
+}
+
+func (b *psCharBuilder) set(x, y, z int, c psRGB, part psCharPart) {
+	k := [3]int8{int8(x), int8(y), int8(z)}
+	b.grid[k] = psCharVoxel{dx: int8(x), dy: int8(y), dz: int8(z), col: c, part: part}
+}
+
+func (b *psCharBuilder) build() *psCharModel {
+	m := &psCharModel{voxels: make([]psCharVoxel, 0, len(b.grid))}
+	for _, v := range b.grid {
+		if v.dz > m.maxZ {
+			m.maxZ = v.dz
+		}
+		m.voxels = append(m.voxels, v)
+	}
+	return m
+}
+
+func buildStardewCharacter(styleIdx int) *psCharModel {
+	b := newPSCharBuilder()
+	skin := psRGB{252, 218, 188}
+	skinShadow := psRGB{232, 186, 154}
+	eye := psRGB{30, 24, 28}
+	eyeGlint := psRGB{252, 250, 248}
+	cheek := psRGB{246, 152, 146}
+	boot := psRGB{72, 48, 36}
+	bootHi := psRGB{108, 74, 52}
+
+	type palette struct {
+		hair, hairHi             psRGB
+		shirt, shirtHi, accent   psRGB
+		pants, pantsHi           psRGB
+		hat, hatBand             psRGB
+		longHair, skirt, cape    bool
+		hatKind                  string // "straw" | "beret" | "cap" | "hood" | "wizard" | "sailor"
+		backpack                 bool
+	}
+
+	pals := []palette{
+		// 0: 草帽旅人 (Stardew Farmer: golden straw hat + red ribbon, blue overalls + white tee + backpack)
+		{
+			hair: psRGB{102, 64, 38}, hairHi: psRGB{142, 94, 56},
+			shirt: psRGB{74, 144, 214}, shirtHi: psRGB{118, 184, 242}, accent: psRGB{228, 74, 62},
+			pants: psRGB{56, 94, 154}, pantsHi: psRGB{82, 126, 188},
+			hat: psRGB{244, 206, 108}, hatBand: psRGB{218, 62, 54},
+			hatKind: "straw", backpack: true,
+		},
+		// 1: 樱粉贝雷 (Cozy Artist: rose beret, long plum hair, coral cardigan + pleated dark skirt)
+		{
+			hair: psRGB{68, 42, 68}, hairHi: psRGB{114, 72, 112},
+			shirt: psRGB{240, 126, 156}, shirtHi: psRGB{252, 174, 196}, accent: psRGB{252, 244, 224},
+			pants: psRGB{66, 62, 84}, pantsHi: psRGB{94, 88, 114},
+			hat: psRGB{226, 96, 128}, hatBand: psRGB{252, 222, 148},
+			longHair: true, skirt: true, hatKind: "beret",
+		},
+		// 2: 暖阳咖啡师 (Baker/Barista: terracotta cap, auburn hair, cream apron over warm espresso shirt)
+		{
+			hair: psRGB{126, 64, 36}, hairHi: psRGB{174, 98, 56},
+			shirt: psRGB{248, 242, 224}, shirtHi: psRGB{255, 252, 242}, accent: psRGB{76, 144, 96},
+			pants: psRGB{104, 74, 54}, pantsHi: psRGB{138, 102, 76},
+			hat: psRGB{214, 108, 62}, hatBand: psRGB{118, 52, 34},
+			hatKind: "cap",
+		},
+		// 3: 森林游侠 (Forest Ranger: emerald hooded cloak + golden clasp + tan tunic)
+		{
+			hair: psRGB{74, 54, 42}, hairHi: psRGB{112, 84, 64},
+			shirt: psRGB{56, 148, 102}, shirtHi: psRGB{92, 186, 134}, accent: psRGB{246, 202, 88},
+			pants: psRGB{72, 68, 58}, pantsHi: psRGB{104, 98, 84},
+			hat: psRGB{46, 128, 86}, hatBand: psRGB{244, 204, 92},
+			cape: true, hatKind: "hood", backpack: true,
+		},
+		// 4: 星夜巫师 (Stardew Wizard: tall pointed violet hat + gold star band + silver-lavender hair)
+		{
+			hair: psRGB{182, 168, 224}, hairHi: psRGB{224, 214, 250},
+			shirt: psRGB{74, 62, 146}, shirtHi: psRGB{112, 96, 192}, accent: psRGB{250, 212, 92},
+			pants: psRGB{48, 42, 96}, pantsHi: psRGB{74, 66, 134},
+			hat: psRGB{92, 64, 168}, hatBand: psRGB{250, 212, 92},
+			longHair: true, cape: true, hatKind: "wizard",
+		},
+		// 5: 海港水手 (Pelican Sailor: crisp white cap + blonde hair + navy collar + yellow neckerchief)
+		{
+			hair: psRGB{236, 194, 88}, hairHi: psRGB{252, 228, 142},
+			shirt: psRGB{244, 246, 250}, shirtHi: psRGB{255, 255, 255}, accent: psRGB{248, 198, 56},
+			pants: psRGB{44, 78, 138}, pantsHi: psRGB{68, 108, 174},
+			hat: psRGB{248, 250, 254}, hatBand: psRGB{42, 74, 136},
+			hatKind: "sailor",
+		},
+	}
+	p := pals[styleIdx%len(pals)]
+
+	// 1. Sturdy boots & separated legs (z = 0..4) tagged Left/Right for crisp walking stride!
+	for z := 0; z <= 4; z++ {
+		for y := -1; y <= 1; y++ {
+			cL, cR := p.pants, p.pants
+			if z <= 1 {
+				cL, cR = boot, boot
+				if y == 1 && z == 1 {
+					cL, cR = bootHi, bootHi
+				}
+			} else if y == 1 {
+				cL, cR = p.pantsHi, p.pantsHi
+			}
+			b.set(-2, y, z, cL, psPartLegL)
+			b.set(-1, y, z, cL, psPartLegL)
+			b.set(1, y, z, cR, psPartLegR)
+			b.set(2, y, z, cR, psPartLegR)
+		}
+	}
+
+	// 2. Torso (z = 5..11, width 7px: x = -3..3, y = -2..2)
+	for z := 5; z <= 11; z++ {
+		for y := -2; y <= 2; y++ {
+			for x := -3; x <= 3; x++ {
+				if (x == -3 || x == 3) && (y == -2 || y == 2) {
+					continue
+				}
+				c := p.shirt
+				if y == 2 {
+					c = p.shirtHi
+				}
+				if p.skirt && z <= 6 {
+					c = p.pants
+					if y == 2 {
+						c = p.pantsHi
+					}
+				} else if z == 11 {
+					// Collar / scarf / bandana
+					c = p.accent
+				} else if z == 10 && x >= -1 && x <= 1 && y == 2 {
+					c = p.accent // front scarf knot / tie / clasp
+				} else if styleIdx == 0 && y == 2 && z >= 8 && z <= 10 && (x == -2 || x == 2) {
+					c = psRGB{248, 246, 238} // white tee under denim overall straps
+				} else if styleIdx == 2 && (x == -3 || x == 3 || y <= -1) && z >= 6 {
+					c = psRGB{94, 62, 46} // warm espresso barista sleeves/back under cream apron
+				} else if styleIdx == 5 && z >= 9 && (y <= 0 || x == -2 || x == 2) {
+					c = p.hatBand // navy sailor collar
+				}
+				b.set(x, y, z, c, psPartBody)
+			}
+		}
+	}
+
+	// Optional flowing adventurer cloak/cape on back (y = -3) or cozy brown backpack!
+	if p.cape {
+		for z := 3; z <= 10; z++ {
+			for x := -3; x <= 3; x++ {
+				c := p.hat
+				if z == 3 {
+					c = p.accent
+				}
+				b.set(x, -3, z, c, psPartBody)
+			}
+		}
+	}
+	if p.backpack {
+		for z := 6; z <= 10; z++ {
+			for x := -2; x <= 2; x++ {
+				c := psRGB{154, 96, 52}
+				if z == 10 || x == -2 || x == 2 {
+					c = psRGB{112, 66, 36}
+				} else if z == 8 && x == 0 {
+					c = psRGB{242, 206, 108} // brass buckle!
+				}
+				b.set(x, -3, z, c, psPartBody)
+			}
+		}
+	}
+
+	// 3. Articulated swinging arms (z = 5..10, x = -4 and +4)
+	for z := 5; z <= 10; z++ {
+		c := p.shirt
+		if z <= 6 {
+			c = skin // cute pixel hands!
+		}
+		if styleIdx == 2 && z >= 7 {
+			c = psRGB{94, 62, 46}
+		}
+		b.set(-4, 0, z, c, psPartArmL)
+		b.set(-4, 1, z, c, psPartArmL)
+		b.set(4, 0, z, c, psPartArmR)
+		b.set(4, 1, z, c, psPartArmR)
+	}
+
+	// 4. Expressive Stardew head (z = 12..17, x = -3..3, y = -2..3)
+	for z := 12; z <= 17; z++ {
+		for y := -2; y <= 3; y++ {
+			for x := -3; x <= 3; x++ {
+				if (x == -3 || x == 3) && (y == -2 || y == 3) {
+					continue
+				}
+				c := skin
+				if z == 12 && y == 3 {
+					c = skinShadow
+				}
+				// Hair back, sides, and bangs
+				if y <= -1 || z == 17 || ((x == -3 || x == 3) && y <= 1) || (z == 16 && y == 3 && (x <= -2 || x >= 2 || x == 0)) {
+					c = p.hair
+					if z >= 16 || x < 0 {
+						c = p.hairHi
+					}
+				}
+				// Crisp 2-pixel tall eyes with bright eye-glint pixel!
+				if y == 3 && (x == -2 || x == 2) {
+					if z == 14 {
+						c = eye
+					} else if z == 15 {
+						c = eye
+					}
+				}
+				if y == 3 && z == 15 && (x == -2 || x == 2) {
+					// Tiny white sparkle in upper corner for anime/Stardew charm
+					if x == -2 {
+						c = eyeGlint
+					}
+				}
+				// Rosy cheeks!
+				if y == 3 && z == 13 && (x == -3 || x == 3) {
+					c = cheek
+				}
+				b.set(x, y, z, c, psPartBody)
+			}
+		}
+	}
+	// Extra flowing long hair locks cascading down shoulders
+	if p.longHair {
+		for z := 8; z <= 14; z++ {
+			for x := -3; x <= 3; x++ {
+				c := p.hair
+				if z >= 12 {
+					c = p.hairHi
+				}
+				b.set(x, -3, z, c, psPartBody)
+			}
+			b.set(-4, 0, z, p.hair, psPartBody)
+			b.set(4, 0, z, p.hair, psPartBody)
+		}
+	}
+
+	// 5. Iconic distinct headwear per outfit (immediately readable from across Town Square!)
+	hatHi := psMixRGB(p.hat, psRGB{255, 250, 236}, 0.25)
+	hatDark := psMixRGB(p.hat, psRGB{32, 24, 28}, 0.30)
+	switch p.hatKind {
+	case "straw":
+		// Wide sunny golden straw hat brim (z = 17..18) + banded crown (z = 19..21)
+		for y := -4; y <= 4; y++ {
+			for x := -5; x <= 5; x++ {
+				if x*x*10+y*y*14 <= 260 {
+					c := p.hat
+					if y >= 2 || x < 0 {
+						c = hatHi
+					}
+					if x*x+y*y > 16 && (x+y)%2 == 0 {
+						c = hatDark
+					}
+					b.set(x, y, 18, c, psPartBody)
+				}
+			}
+		}
+		for z := 19; z <= 21; z++ {
+			r := 3
+			if z == 21 {
+				r = 2
+			}
+			for y := -r; y <= r; y++ {
+				for x := -r; x <= r; x++ {
+					if x*x+y*y <= r*r+1 {
+						c := p.hat
+						if z == 19 {
+							c = p.hatBand // bright red straw hat ribbon!
+						} else if z == 21 {
+							c = hatHi
+						}
+						b.set(x, y, z, c, psPartBody)
+					}
+				}
+			}
+		}
+
+	case "beret":
+		// Stylish tilted pastel-rose artist beret + tiny top stem!
+		for z := 17; z <= 20; z++ {
+			offX := z - 18
+			for y := -3; y <= 3; y++ {
+				for x := -4; x <= 4; x++ {
+					if (x-offX)*(x-offX)+y*y*2 <= 16 {
+						c := p.hat
+						if z >= 19 {
+							c = hatHi
+						} else if z == 17 {
+							c = hatDark
+						}
+						b.set(x, y, z, c, psPartBody)
+					}
+				}
+			}
+		}
+		b.set(1, 0, 21, p.hatBand, psPartBody)
+
+	case "cap":
+		// Snug cozy newsboy/barista cap with forward visor!
+		for z := 17; z <= 19; z++ {
+			ryCap := 2
+			rxCap := 3
+			if z == 19 {
+				rxCap = 2
+			}
+			for y := -ryCap; y <= ryCap; y++ {
+				for x := -rxCap; x <= rxCap; x++ {
+					if x*x+y*y <= rxCap*rxCap+1 {
+						c := p.hat
+						if z == 19 {
+							c = hatHi
+						}
+						b.set(x, y, z, c, psPartBody)
+					}
+				}
+			}
+		}
+		// Forward cap visor (y = 3..4, z = 17)
+		for y := 3; y <= 4; y++ {
+			for x := -3; x <= 3; x++ {
+				b.set(x, y, 17, p.hatBand, psPartBody)
+			}
+		}
+
+	case "hood":
+		// Adventurer forest hood framing face + golden rim!
+		for z := 13; z <= 19; z++ {
+			for y := -2; y <= 3; y++ {
+				for x := -4; x <= 4; x++ {
+					if y == 3 && z < 17 && x >= -3 && x <= 3 {
+						continue
+					}
+					if z >= 17 || y <= -2 || x == -4 || x == 4 {
+						if x*x+y*y <= 17 {
+							c := p.hat
+							if z == 17 && y == 3 {
+								c = p.hatBand
+							} else if z >= 19 {
+								c = hatHi
+							}
+							b.set(x, y, z, c, psPartBody)
+						}
+					}
+				}
+			}
+		}
+
+	case "wizard":
+		// Iconic tall pointed Stardew Wizard hat with golden star band!
+		for y := -4; y <= 4; y++ {
+			for x := -5; x <= 5; x++ {
+				if x*x+y*y <= 24 {
+					c := p.hat
+					if x*x+y*y > 16 {
+						c = hatDark
+					}
+					b.set(x, y, 18, c, psPartBody)
+				}
+			}
+		}
+		for z := 19; z <= 25; z++ {
+			step := z - 19
+			r := max(1, 3-step/2)
+			tipX := step / 3 // charming slight wizard hat bend!
+			for y := -r; y <= r; y++ {
+				for x := -r; x <= r; x++ {
+					if x*x+y*y <= r*r+1 {
+						c := p.hat
+						if z == 19 {
+							c = p.hatBand // bright golden band
+						} else if z == 22 && y == r && x == 0 {
+							c = p.hatBand // glowing star emblem!
+						} else if z >= 23 {
+							c = hatHi
+						}
+						b.set(x+tipX, y, z, c, psPartBody)
+					}
+				}
+			}
+		}
+
+	case "sailor":
+		// Crisp white harbor sailor cap with navy ribbon & gold anchor dot!
+		for z := 18; z <= 20; z++ {
+			r := 4
+			if z == 18 {
+				r = 3
+			}
+			for y := -3; y <= 3; y++ {
+				for x := -r; x <= r; x++ {
+					if x*x+y*y <= r*r {
+						c := p.hat
+						if z == 18 {
+							c = p.hatBand
+						}
+						b.set(x, y, z, c, psPartBody)
+					}
+				}
+			}
+		}
+		b.set(0, 3, 18, p.accent, psPartBody)
+	}
+
+	return b.build()
+}
+
+// buildPlumpCatModel makes 橘团 brighter, chubbier, and unmistakably readable!
+func buildPlumpCatModel() *psVoxelModel {
+	b := newPSModelBuilder()
+	fur := psRGB{248, 158, 62}
+	furHi := psRGB{255, 196, 108}
+	cream := psRGB{255, 238, 206}
+	stripe := psRGB{186, 86, 34}
+	eye := psRGB{30, 24, 24}
+	earPink := psRGB{246, 162, 166}
+
+	// Plump tabby body (x = -2..2, y = -3..2, z = 0..5)
+	for z := 0; z <= 5; z++ {
+		for y := -3; y <= 2; y++ {
+			for x := -2; x <= 2; x++ {
+				if (x == -2 || x == 2) && (y == -3 || y == 2) {
+					continue
+				}
+				c := fur
+				if z == 0 || (y == 2 && x >= -1 && x <= 1 && z <= 3) {
+					c = cream
+				} else if z == 5 && (y == -2 || y == 0) {
+					c = stripe
+				} else if z >= 4 {
+					c = furHi
+				}
+				b.set(x, y, z, c, 0)
+			}
+		}
+	}
+	// Cute round head (y = 2..4, z = 4..8) + bright eyes + pink nose + perked ears!
+	for z := 4; z <= 8; z++ {
+		for y := 2; y <= 4; y++ {
+			for x := -2; x <= 2; x++ {
+				if (x == -2 || x == 2) && z == 8 && y == 4 {
+					continue
+				}
+				c := fur
+				if z >= 7 {
+					c = furHi
+				}
+				if y == 4 && z == 6 && (x == -1 || x == 1) {
+					c = eye
+				} else if y == 4 && z == 5 && x == 0 {
+					c = earPink
+				} else if y == 4 && z == 4 && x >= -1 && x <= 1 {
+					c = cream
+				}
+				b.set(x, y, z, c, 0)
+			}
+		}
+	}
+	// Perked tabby ears with pink inside
+	b.set(-2, 3, 9, stripe, 0)
+	b.set(-1, 3, 9, earPink, 0)
+	b.set(2, 3, 9, stripe, 0)
+	b.set(1, 3, 9, earPink, 0)
+	// Upright curled striped tail
+	for z := 3; z <= 8; z++ {
+		c := fur
+		if z == 5 || z == 7 {
+			c = stripe
+		} else if z == 8 {
+			c = cream
+		}
+		b.set(0, -4, z, c, 0)
+	}
+	return b.build()
+}

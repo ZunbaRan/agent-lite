@@ -191,8 +191,10 @@ type psEngine struct {
 	ripples       []psWaterRipple
 
 	// Models reused across entities
-	charModels [4]*psVoxelModel
+	charModels [6]*psCharModel
 	catModel   *psVoxelModel
+	charMask   []uint16 // reusable per-frame stamp buffer for crisp 1px character ink outlines
+	charStamp  uint16
 
 	// Playable character state
 	playerX       float32
@@ -228,9 +230,10 @@ type psEngine struct {
 
 func newPixelStrollEngine() *psEngine {
 	e := &psEngine{
-		fb:          image.NewRGBA(image.Rect(0, 0, psViewW, psViewH)),
-		depth:       make([]float32, psViewW*psViewH),
-		terrain:     make([]uint8, psWorldW*psWorldH*4),
+		fb:           image.NewRGBA(image.Rect(0, 0, psViewW, psViewH)),
+		depth:        make([]float32, psViewW*psViewH),
+		charMask:     make([]uint16, psViewW*psViewH),
+		terrain:      make([]uint8, psWorldW*psWorldH*4),
 		mask:        make([]uint8, psWorldW*psWorldH),
 		waterD:      make([]uint8, psWorldW*psWorldH),
 		grassBands:   make([][]psGrassBlade, (psWorldH+15)/16),
@@ -808,7 +811,7 @@ func (e *psEngine) populateNPCs() {
 		{
 			id: "npc-abigail", name: "阿比盖尔", role: "villager",
 			wx: 288, wy: 356, homeX: 294, homeY: 344, targetX: 288, targetY: 356,
-			facing: 0, speed: 19, outfit: 1,
+			facing: 0, speed: 19, outfit: 4,
 			greeting: "广场上的樱花瓣飘过云影时，颜色会变紫粉呢！",
 		},
 		{
@@ -820,7 +823,7 @@ func (e *psEngine) populateNPCs() {
 		{
 			id: "npc-clint", name: "克林特", role: "blacksmith",
 			wx: 794, wy: 472, homeX: 798, homeY: 474, targetX: 794, targetY: 472,
-			facing: math.Pi * 0.5, speed: 14, outfit: 0,
+			facing: math.Pi * 0.5, speed: 14, outfit: 5,
 			greeting: "炉火正旺着呢，需要升级铜斧头随时找我。",
 		},
 		{
@@ -877,22 +880,10 @@ func finalizeModel(voxels []psVoxel) *psVoxelModel {
 }
 
 func (e *psEngine) buildModels() {
-	outfits := []struct {
-		hat, hair, shirt, pants, scarf psRGB
-	}{
-		// 0: Stardew straw hat + meadow denim overalls
-		{psRGB{232, 198, 118}, psRGB{92, 62, 42}, psRGB{96, 156, 212}, psRGB{64, 98, 148}, psRGB{226, 98, 72}},
-		// 1: Sakura knit cardigan
-		{psRGB{246, 216, 224}, psRGB{74, 52, 48}, psRGB{236, 142, 166}, psRGB{84, 78, 96}, psRGB{250, 236, 210}},
-		// 2: Warm baker apron & beret
-		{psRGB{218, 128, 74}, psRGB{82, 54, 36}, psRGB{246, 238, 222}, psRGB{118, 92, 72}, psRGB{196, 84, 62}},
-		// 3: Forest sage cloak
-		{psRGB{76, 134, 108}, psRGB{62, 48, 44}, psRGB{96, 162, 130}, psRGB{68, 76, 84}, psRGB{238, 196, 104}},
+	for i := 0; i < len(e.charModels); i++ {
+		e.charModels[i] = buildStardewCharacter(i)
 	}
-	for i, o := range outfits {
-		e.charModels[i] = buildCharacterModel(o.hat, o.hair, o.shirt, o.pants, o.scarf)
-	}
-	e.catModel = buildCatModel()
+	e.catModel = buildPlumpCatModel()
 }
 
 func buildCharacterModel(hat, hair, shirt, pants, scarf psRGB) *psVoxelModel {
@@ -2214,34 +2205,33 @@ func (e *psEngine) render() {
 		e.renderVoxelModel(camX, camY, pr.wx, pr.wy, 0, pr.model, 0, pr.swayX, pr.swayY, tintR, tintG, tintB)
 	}
 
-	// 7. Render Articulated Sprite-Stacked NPCs, Remote Colleagues & A2A Courier Cat
+	// 7. Render Articulated Stardew-Grade Outlined NPCs, Remote Colleagues & A2A Courier Cat
 	for _, n := range e.npcs {
-		bob := float32(math.Abs(math.Sin(float64(n.walkPhase)))) * 1.4
-		model := e.charModels[n.outfit%len(e.charModels)]
 		if n.role == "cat" {
-			model = e.catModel
+			bob := float32(math.Abs(math.Sin(float64(n.walkPhase)))) * 1.4
+			e.renderOutlinedVoxelModel(camX, camY, n.wx, n.wy, bob, e.catModel, n.facing-math.Pi*0.5, tintR, tintG, tintB)
+			continue
 		}
-		e.renderVoxelModel(camX, camY, n.wx, n.wy, bob, model, n.facing-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
+		e.renderCharacter(camX, camY, n.wx, n.wy, e.charModels[n.outfit%len(e.charModels)], n.facing, n.walkPhase, n.pauseTimer <= 0, false, tintR, tintG, tintB)
 	}
 	for _, rp := range e.remotePlayers {
-		e.drawGroundShadow(camX, camY, rp.X+1, rp.Y+1, 5.2, 3.2)
-		bob := float32(math.Abs(math.Sin(float64(rp.WalkBob)))) * 1.7
-		e.renderVoxelModel(camX, camY, rp.X, rp.Y, bob, e.charModels[rp.Outfit%len(e.charModels)], rp.Facing-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
+		e.drawGroundShadow(camX, camY, rp.X+1, rp.Y+1, 6.2, 3.6)
+		e.renderCharacter(camX, camY, rp.X, rp.Y, e.charModels[rp.Outfit%len(e.charModels)], rp.Facing, rp.WalkBob, rp.Moving, false, tintR, tintG, tintB)
 		if rp.Fishing {
 			e.renderFishingRodAndBobber(camX, camY, rp.X, rp.Y, streamCenterX(rp.Y)-2, rp.Y)
 		}
 	}
 	for _, c := range e.couriers {
-		e.drawGroundShadow(camX, camY, c.wx+1, c.wy+1, 4.5, 2.8)
+		e.drawGroundShadow(camX, camY, c.wx+1, c.wy+1, 5.2, 3.0)
 		bob := float32(math.Abs(math.Sin(float64(c.phase)))) * 2.4
 		ang := float32(math.Atan2(float64(c.toY-c.wy), float64(c.toX-c.wx)))
-		e.renderVoxelModel(camX, camY, c.wx, c.wy, bob, e.catModel, ang-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
-		e.renderFloatingEnvelope(camX, camY, c.wx, c.wy, 11+bob)
+		e.renderOutlinedVoxelModel(camX, camY, c.wx, c.wy, bob, e.catModel, ang-math.Pi*0.5, tintR, tintG, tintB)
+		e.renderFloatingEnvelope(camX, camY, c.wx, c.wy, 13+bob)
 	}
 
-	// 8. Render Playable Strolling Character (YOU!) + Fishing Rod when fishing
-	playerBob := float32(math.Abs(math.Sin(float64(e.playerBob)))) * 1.8
-	e.renderVoxelModel(camX, camY, e.playerX, e.playerY, playerBob, e.charModels[e.playerOutfit%len(e.charModels)], e.playerFacing-math.Pi*0.5, 0, 0, tintR, tintG, tintB)
+	// 8. Render Playable Strolling Character (YOU!) + Subtle Protagonist Marker + Fishing Rod
+	playerMoving := (e.playerVX*e.playerVX + e.playerVY*e.playerVY) > 4
+	e.renderCharacter(camX, camY, e.playerX, e.playerY, e.charModels[e.playerOutfit%len(e.charModels)], e.playerFacing, e.playerBob, playerMoving, true, tintR, tintG, tintB)
 	if e.fishing.active && !e.fishing.walkingToSpot {
 		e.renderFishingRodAndBobber(camX, camY, e.playerX, e.playerY, e.fishing.bobberX, e.fishing.bobberY)
 	}
@@ -2694,4 +2684,277 @@ func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by floa
 	put(bx+1, by, bobZ+1.2, 232, 62, 54) // 2px wide crisp float
 	put(bx, by, bobZ, 252, 250, 244)     // ivory float base
 	put(bx+1, by, bobZ, 252, 250, 244)
+}
+
+// ==================== OUTLINED ARTICULATED CHARACTER RENDERER ====================
+
+func (e *psEngine) nextCharStamp() uint16 {
+	e.charStamp++
+	if e.charStamp == 0 {
+		clear(e.charMask)
+		e.charStamp = 1
+	}
+	return e.charStamp
+}
+
+// snapCardinalDir snaps a radian facing angle into 4 razor-sharp pixel-art
+// directions (0=South/Front, 1=East/Right, 2=North/Back, 3=West/Left) so side-
+// walking characters never turn into thin diagonal slivers!
+func snapCardinalDir(facing float32) int {
+	a := math.Mod(float64(facing)+math.Pi*4, math.Pi*2)
+	switch {
+	case a >= math.Pi*0.25 && a < math.Pi*0.75:
+		return 0 // South (facing camera)
+	case a >= math.Pi*0.75 && a < math.Pi*1.25:
+		return 3 // West (facing left)
+	case a >= math.Pi*1.25 && a < math.Pi*1.75:
+		return 2 // North (facing away)
+	default:
+		return 1 // East (facing right)
+	}
+}
+
+func (e *psEngine) renderCharacter(camX, camY int, wx, wy float32, m *psCharModel, facing, walkPhase float32, moving, isProtagonist bool, tintR, tintG, tintB float32) {
+	if m == nil {
+		return
+	}
+	// Frustum quick-cull
+	baseSX := int(wx) - camX
+	baseSY := int(wy) - camY
+	if baseSX < -20 || baseSX > psViewW+20 || baseSY < -10 || baseSY > psViewH+45 {
+		return
+	}
+
+	pix := e.fb.Pix
+	depth := e.depth
+	mask := e.charMask
+	sliceScale := e.sliceScale
+	dir := snapCardinalDir(facing)
+	inCloud := e.cloudShadow(wx, wy) > 0.45
+
+	var bob, stride float32
+	if moving {
+		bob = float32(math.Abs(math.Sin(float64(walkPhase)))) * 1.6
+		stride = float32(math.Sin(float64(walkPhase))) * 1.6
+	}
+
+	stamp := e.nextCharStamp()
+	minX, minY := psViewW, psViewH
+	maxX, maxY := -1, -1
+	baseDepth := wy*psCosE + 2.0*psSinE
+
+	for _, v := range m.voxels {
+		vx := float32(v.dx)
+		vy := float32(v.dy)
+		vz := float32(v.dz) + bob
+
+		// Articulated leg/arm swing while strolling!
+		switch v.part {
+		case psPartLegL:
+			vy += stride
+			if stride > 0 {
+				vz += stride * 0.4
+			}
+		case psPartLegR:
+			vy -= stride
+			if stride < 0 {
+				vz += (-stride) * 0.4
+			}
+		case psPartArmL:
+			vy -= stride * 0.9
+		case psPartArmR:
+			vy += stride * 0.9
+		}
+
+		// Crisp 4-way cardinal transform (no blurry diagonal holes!)
+		switch dir {
+		case 1: // East (+X): +Y front -> +X right, slightly wider profile
+			vx, vy = vy*1.15, -vx*0.85
+		case 2: // North (back): flip X & Y
+			vx, vy = -vx, -vy
+		case 3: // West (-X): +Y front -> -X left
+			vx, vy = -vy*1.15, vx*0.85
+		}
+
+		pwX := wx + vx
+		pwY := wy + vy
+		sx := int(pwX+0.5) - camX
+		sy := int(pwY-vz*sliceScale+0.5) - camY
+		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
+			continue
+		}
+		d := pwY*psCosE + vz*psSinE
+		pIdx := sy*psViewW + sx
+		if d < depth[pIdx] {
+			continue
+		}
+		depth[pIdx] = d
+		mask[pIdx] = stamp
+		if sx < minX {
+			minX = sx
+		}
+		if sx > maxX {
+			maxX = sx
+		}
+		if sy < minY {
+			minY = sy
+		}
+		if sy > maxY {
+			maxY = sy
+		}
+
+		r, g, b := float32(v.col.R), float32(v.col.G), float32(v.col.B)
+		shade := float32(1.0)
+		if v.dx < 0 {
+			shade += 0.04
+		} else if v.dx > 0 {
+			shade -= 0.04
+		}
+		if inCloud {
+			shade *= 0.85
+			b *= 1.06
+		}
+		o := pIdx * 4
+		pix[o+0] = psClampU8(r * shade * tintR)
+		pix[o+1] = psClampU8(g * shade * tintG)
+		pix[o+2] = psClampU8(b * shade * tintB)
+		pix[o+3] = 255
+	}
+
+	// Crisp 1px warm dark-espresso ink silhouette outline — makes every character POP!
+	if maxX >= minX {
+		e.applyCharInkOutline(minX, minY, maxX, maxY, stamp, baseDepth)
+	}
+
+	// Subtle protagonist floating golden chevron right above your hat so YOU are unmistakable!
+	if isProtagonist {
+		e.renderProtagonistChevron(camX, camY, wx, wy, float32(m.maxZ)+5.5+float32(math.Sin(float64(e.simTime)*4.5))*1.2)
+	}
+}
+
+func (e *psEngine) renderOutlinedVoxelModel(camX, camY int, wx, wy, wz float32, m *psVoxelModel, rotRad, tintR, tintG, tintB float32) {
+	if m == nil {
+		return
+	}
+	pix := e.fb.Pix
+	depth := e.depth
+	mask := e.charMask
+	sliceScale := e.sliceScale
+	cosR := float32(math.Cos(float64(rotRad)))
+	sinR := float32(math.Sin(float64(rotRad)))
+	inCloud := e.cloudShadow(wx, wy) > 0.45
+
+	stamp := e.nextCharStamp()
+	minX, minY := psViewW, psViewH
+	maxX, maxY := -1, -1
+	baseDepth := wy*psCosE + (wz+2)*psSinE
+
+	for _, v := range m.voxels {
+		vx := float32(v.dx)*cosR - float32(v.dy)*sinR
+		vy := float32(v.dx)*sinR + float32(v.dy)*cosR
+		vz := wz + float32(v.dz)
+		pwX := wx + vx
+		pwY := wy + vy
+		sx := int(pwX+0.5) - camX
+		sy := int(pwY-vz*sliceScale+0.5) - camY
+		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
+			continue
+		}
+		d := pwY*psCosE + vz*psSinE
+		pIdx := sy*psViewW + sx
+		if d < depth[pIdx] {
+			continue
+		}
+		depth[pIdx] = d
+		mask[pIdx] = stamp
+		if sx < minX {
+			minX = sx
+		}
+		if sx > maxX {
+			maxX = sx
+		}
+		if sy < minY {
+			minY = sy
+		}
+		if sy > maxY {
+			maxY = sy
+		}
+		r, g, b := float32(v.col.R), float32(v.col.G), float32(v.col.B)
+		if inCloud {
+			r *= 0.85
+			g *= 0.85
+			b *= 0.92
+		}
+		o := pIdx * 4
+		pix[o+0] = psClampU8(r * tintR)
+		pix[o+1] = psClampU8(g * tintG)
+		pix[o+2] = psClampU8(b * tintB)
+		pix[o+3] = 255
+	}
+	if maxX >= minX {
+		e.applyCharInkOutline(minX, minY, maxX, maxY, stamp, baseDepth)
+	}
+}
+
+func (e *psEngine) applyCharInkOutline(minX, minY, maxX, maxY int, stamp uint16, baseDepth float32) {
+	pix := e.fb.Pix
+	depth := e.depth
+	mask := e.charMask
+	x0 := max(0, minX-1)
+	x1 := min(psViewW-1, maxX+1)
+	y0 := max(0, minY-1)
+	y1 := min(psViewH-1, maxY+1)
+	for sy := y0; sy <= y1; sy++ {
+		row := sy * psViewW
+		for sx := x0; sx <= x1; sx++ {
+			pIdx := row + sx
+			if mask[pIdx] == stamp {
+				continue
+			}
+			touch := (sx > 0 && mask[pIdx-1] == stamp) ||
+				(sx+1 < psViewW && mask[pIdx+1] == stamp) ||
+				(sy > 0 && mask[pIdx-psViewW] == stamp) ||
+				(sy+1 < psViewH && mask[pIdx+psViewW] == stamp)
+			if !touch {
+				continue
+			}
+			// Only outline over background/ground deeper than the character's plane (never over foreground roofs!)
+			if baseDepth+6.0 < depth[pIdx] {
+				continue
+			}
+			o := pIdx * 4
+			pix[o+0], pix[o+1], pix[o+2], pix[o+3] = 42, 30, 30, 255 // crisp warm espresso-ink outline
+		}
+	}
+}
+
+func (e *psEngine) renderProtagonistChevron(camX, camY int, wx, wy, wz float32) {
+	pix := e.fb.Pix
+	cx := int(wx+0.5) - camX
+	cy := int(wy-wz*e.sliceScale+0.5) - camY
+	// Tiny crisp 5x3 golden downward pointer with dark outline
+	pts := [][3]int{
+		// dark rim
+		{-3, -2, 0}, {-2, -2, 0}, {-1, -2, 0}, {0, -2, 0}, {1, -2, 0}, {2, -2, 0}, {3, -2, 0},
+		{-3, -1, 0}, {3, -1, 0},
+		{-2, 0, 0}, {2, 0, 0},
+		{-1, 1, 0}, {1, 1, 0},
+		{0, 2, 0},
+		// bright golden fill
+		{-2, -1, 1}, {-1, -1, 1}, {0, -1, 1}, {1, -1, 1}, {2, -1, 1},
+		{-1, 0, 1}, {0, 0, 1}, {1, 0, 1},
+		{0, 1, 1},
+	}
+	for _, pt := range pts {
+		sx, sy := cx+pt[0], cy+pt[1]
+		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
+			continue
+		}
+		o := (sy*psViewW + sx) * 4
+		if pt[2] == 0 {
+			pix[o+0], pix[o+1], pix[o+2], pix[o+3] = 44, 30, 24, 255
+		} else {
+			pix[o+0], pix[o+1], pix[o+2], pix[o+3] = 255, 224, 96, 255
+		}
+	}
 }

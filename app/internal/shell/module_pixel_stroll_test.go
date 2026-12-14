@@ -381,6 +381,38 @@ func TestPixelStrollLANHostJoinBulletinFishingAndA2ACourier(t *testing.T) {
 			_ = png.Encode(f, dst)
 			_ = f.Close()
 		}
+
+		// Also export a full 6-character Stardew outfit lineup standing in Pelican Town Square!
+		e2 := newPixelStrollEngine()
+		e2.playerX, e2.playerY = 266, 336
+		e2.playerFacing = 1.57 // South (facing camera)
+		e2.remotePlayers = []*psRemotePlayer{
+			{ID: "o1", Name: "樱粉贝雷", Outfit: 1, X: 292, Y: 336, TargetX: 292, TargetY: 336, Facing: 1.57},
+			{ID: "o2", Name: "咖啡师", Outfit: 2, X: 318, Y: 336, TargetX: 318, TargetY: 336, Facing: 1.57},
+			{ID: "o3", Name: "森林游侠", Outfit: 3, X: 266, Y: 368, TargetX: 266, TargetY: 368, Facing: 1.57},
+			{ID: "o4", Name: "星夜巫师", Outfit: 4, X: 292, Y: 368, TargetX: 292, TargetY: 368, Facing: 1.57},
+			{ID: "o5", Name: "海港水手", Outfit: 5, X: 318, Y: 368, TargetX: 318, TargetY: 368, Facing: 1.57},
+		}
+		e2.camX, e2.camY = 176, 198
+		e2.clampCamera()
+		e2.render()
+		dst2 := image.NewRGBA(image.Rect(0, 0, psViewW*scale, psViewH*scale))
+		for y := 0; y < psViewH; y++ {
+			for x := 0; x < psViewW; x++ {
+				so := (y*psViewW + x) * 4
+				r, g, b, a := e2.fb.Pix[so], e2.fb.Pix[so+1], e2.fb.Pix[so+2], e2.fb.Pix[so+3]
+				for dy := 0; dy < scale; dy++ {
+					for dx := 0; dx < scale; dx++ {
+						do := ((y*scale+dy)*psViewW*scale + (x*scale + dx)) * 4
+						dst2.Pix[do+0], dst2.Pix[do+1], dst2.Pix[do+2], dst2.Pix[do+3] = r, g, b, a
+					}
+				}
+			}
+		}
+		if f, err := os.Create(filepath.Join(outDir, "07_characters_lineup.png")); err == nil {
+			_ = png.Encode(f, dst2)
+			_ = f.Close()
+		}
 	}
 	hostSt.mu.Unlock()
 }

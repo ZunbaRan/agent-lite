@@ -323,7 +323,7 @@ func (st *koiPondState) syncSelfAndPeersLocked(s *Shell) {
 			Mood:      st.myMood,
 			IsSelf:    true,
 			ColorIdx:  0,
-			Scale:     1.06,
+			Scale:     1.26,
 			X:         0.44,
 			Y:         0.52,
 			Angle:     -0.25,
@@ -381,7 +381,7 @@ func (st *koiPondState) syncSelfAndPeersLocked(s *Shell) {
 				Mood:      "摸鱼中",
 				PeerAddr:  peer.Addr,
 				ColorIdx:  fishColorForID(pid),
-				Scale:     0.92 + st.nextFloat()*0.18,
+				Scale:     1.08 + st.nextFloat()*0.22,
 				X:         0.18 + st.nextFloat()*0.64,
 				Y:         0.20 + st.nextFloat()*0.60,
 				Angle:     st.nextFloat() * 2 * math.Pi,
@@ -446,7 +446,7 @@ func (st *koiPondState) reconcileDemoFishLocked() {
 				Mood:      b.mood,
 				IsDemo:    true,
 				ColorIdx:  b.colorIdx,
-				Scale:     0.90 + st.nextFloat()*0.18,
+				Scale:     1.08 + st.nextFloat()*0.22,
 				X:         0.20 + st.nextFloat()*0.60,
 				Y:         0.22 + st.nextFloat()*0.56,
 				Angle:     st.nextFloat() * 2 * math.Pi,
@@ -1138,6 +1138,24 @@ func (s *Shell) renderKoiPondPage() {
 				st.mu.Unlock()
 				s.koiPondInvalidate()
 			})
+			if !compact {
+				torn := s.IsSurfaceTornOut(koiPondSurfaceID)
+				popLbl := s.tr("↗ 弹出池塘卡片", "↗ Pop out card")
+				if torn {
+					popLbl = s.tr("✓ 已弹出 · 收回", "✓ Dock card")
+				}
+				s.consolePrimaryBtn("koi-pop-card", popLbl, func() {
+					if s.IsSurfaceTornOut(koiPondSurfaceID) {
+						_ = s.DockSurfaceToBoard(koiPondSurfaceID)
+						return
+					}
+					f, err := s.TearOutSurface(koiPondSurfaceID)
+					if err == nil && f != nil && f.win != nil {
+						f.win.Show()
+						f.win.Focus()
+					}
+				})
+			}
 		})
 
 		// Living 60fps GPU-painted Koi Pond Canvas!
@@ -1241,21 +1259,9 @@ func (s *Shell) renderKoiPondPage() {
 		return
 	}
 
-	// Full Board Page mode with 1-click "弹出独立池塘卡片" button!
-	s.consolePage("c-mod-koi-pond", s.tr("金鱼池塘", "Koi Pond"),
-		s.tr("局域网摸鱼感知小池塘 · 同事上线自动游来一条锦鲤，发消息即刻吐气泡，支持一键弹出桌面悬浮卡片。", "LAN presence koi pond — peers swim in as koi, messages blow bubbles, pop out onto your desktop anytime."),
-		func() {
-			s.consolePrimaryBtn("koi-pop-card", s.tr("↗ 弹出池塘卡片", "↗ Pop out card"), func() {
-				_, _ = s.TearOutSurface(koiPondSurfaceID)
-			})
-			s.consoleQuietBtn("koi-back-ext", s.tr("← 返回扩展", "← Extensions"), func() {
-				s.consoleSwitchView(cViewExtensions)
-			})
-		},
-		func() {
-			s.consoleCard("koi-pond-main-card", renderBody)
-		},
-	)
+	// Board Page mode: consoleModulePageView() already provides the page header
+	// ("金鱼池塘" + "← 返回扩展"), so render directly inside a clean Quiet M3E card.
+	s.consoleCard("koi-pond-main-card", renderBody)
 }
 
 // ==================== 60FPS GPU VECTOR POND PAINTER ====================

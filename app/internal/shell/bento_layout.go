@@ -690,7 +690,7 @@ func (s *Shell) renderBentoGrid(key string, spec BentoSpec) {
 	container := ui.Box().Key(key).Style(style.Width(style.Fill), style.Position(style.Relative))
 	boxSize := container.Size()
 	container.Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			tierW := spec.Width
 			if tierW <= 0 {
 				tierW = s.currentSurfaceWidth()

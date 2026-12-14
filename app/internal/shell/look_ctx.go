@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/memory"
 	"agentlite/internal/theme"
 )
 
@@ -202,8 +203,9 @@ func (s *Shell) currentConsoleViewSeed() string {
 	case cViewProjectDetail:
 		if s.mem != nil && s.console.activeProjectID != "" {
 			if p, err := s.mem.GetProject(s.console.activeProjectID); err == nil {
-				if dm := viewsExt(s).projectDomain(p); dm.Seed != "" {
-					return dm.Seed
+				_, _, seed := s.resolveProjectIdentity(p)
+				if seed != "" {
+					return seed
 				}
 			}
 		}
@@ -231,6 +233,41 @@ func (s *Shell) moduleSeed(mod AgentLiteModule) string {
 		return theme.CanonicalSeed(mod.Seed)
 	}
 	return theme.SeedIris
+}
+
+// resolveProjectIdentity resolves a project's canonical monogram glyph, category
+// label, and theme Seed across both built-in domain modules and developer Modules.
+func (s *Shell) resolveProjectIdentity(p memory.ProjectMeta) (glyph, label, seed string) {
+	dm := viewsExt(s).projectDomain(p)
+	glyph = dm.Glyph
+	label = dm.Badge
+	if dm.ID != "general" && dm.Name != "" {
+		label = dm.Name
+	}
+	seed = dm.Seed
+	if dm.ID == "general" && strings.TrimSpace(p.Kind) != "" {
+		reg := s.moduleRegistry()
+		reg.mu.RLock()
+		for _, id := range reg.order {
+			m := reg.modules[id]
+			if m == nil || !m.Enabled {
+				continue
+			}
+			for _, mc := range m.Categories {
+				if mc.ID == p.Kind {
+					if rs := []rune(strings.TrimSpace(mc.Label)); len(rs) > 0 {
+						glyph = string(rs[0])
+					}
+					label = mc.Label
+					seed = s.moduleSeed(*m)
+					reg.mu.RUnlock()
+					return glyph, label, seed
+				}
+			}
+		}
+		reg.mu.RUnlock()
+	}
+	return glyph, label, seed
 }
 
 // resolveLookCtx maps a shell SurfaceHost + seed into a theme.LookCtx using the
@@ -441,6 +478,12 @@ func (s *Shell) consoleList(key string, n int, renderRow func(i int)) {
 // Track pill (lk.Track, radius 999, padding 3) + active thumb (lk.SelBg/lk.SelFg
 // weight 600; subtle elevation shadow in calm mode).
 func (s *Shell) consoleSegmented(key string, opts []string, active int, onSelect func(int)) {
+	s.consoleSegmentedLabeled(key, opts, nil, active, onSelect)
+}
+
+// consoleSegmentedLabeled renders consoleSegmented with optional distinct
+// accessibility labels per option (falling back to opts[i] when empty).
+func (s *Shell) consoleSegmentedLabeled(key string, opts, labels []string, active int, onSelect func(int)) {
 	lk := curLook()
 	ui.Row().Key(key).Style(
 		style.Padding(3), style.Gap(2), style.Radius(999),
@@ -448,6 +491,10 @@ func (s *Shell) consoleSegmented(key string, opts []string, active int, onSelect
 	).Role(ui.RoleTabList).Children(func() {
 		for i, lbl := range opts {
 			i, lbl := i, lbl
+			a11y := lbl
+			if labels != nil && i < len(labels) && labels[i] != "" {
+				a11y = labels[i]
+			}
 			isAct := i == active
 			fg, fw := theme.Ink2, style.Weight(500)
 			st := style.Of(
@@ -457,14 +504,18 @@ func (s *Shell) consoleSegmented(key string, opts []string, active int, onSelect
 				fg, fw = lk.SelFg, style.Weight(600)
 				st = style.Of(st, style.Background(lk.SelBg))
 				if lk.E < 0.5 {
-					st = style.Of(st, style.Shadow(style.BoxShadow{
-						X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08),
-					}))
+					if theme.Skin() == theme.SkinDark {
+						st = style.Of(st, style.BorderWidth(1), style.BorderColor(theme.PureWhite.Alpha(0.11)))
+					} else {
+						st = style.Of(st, style.Shadow(style.BoxShadow{
+							X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08),
+						}))
+					}
 				}
 			} else {
 				st = style.Of(st, style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)))
 			}
-			item := ui.Box().Key(fmt.Sprintf("%s-%d", key, i)).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
+			item := ui.Box().Key(fmt.Sprintf("%s-%d", key, i)).Style(st).Role(ui.RoleButton).Label(a11y).Children(func() {
 				ui.Text(lbl).Style(style.FontSize(lk.Type.Meta), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 			})
 			if !isAct && onSelect != nil {

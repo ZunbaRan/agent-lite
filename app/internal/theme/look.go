@@ -255,12 +255,12 @@ func Resolve(c LookCtx) Look {
 			lk.TileBorderW = 1
 			lk.Divider = PureWhite.Alpha(0.07)
 			lk.RowHover = PureWhite.Alpha(0.045)
-			lk.Track = style.Hex("#252730")
-			lk.Thumb = style.Hex("#2E313D")
+			lk.Track = style.Hex("#1F222B")
+			lk.Thumb = style.Hex("#363B4A")
 			lk.Field = style.Hex("#252730")
 			lk.SelBg = lk.Thumb
 			lk.SelFg = darkInk
-			lk.TonalBg = style.Hex("#252730")
+			lk.TonalBg = style.Hex("#262934")
 			lk.TonalFg = darkInk
 			lk.Wash = false
 		} else {

@@ -237,32 +237,26 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			}
 
 			renderModelPills := func() {
-				ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					for _, m := range Models {
-						m := m
-						active := curModel == m
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if active {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+				opts := make([]string, len(Models))
+				activeIdx := 0
+				for i, m := range Models {
+					short := m
+					if host == HostFloatingCard {
+						if strings.Contains(m, "pro") {
+							short = "Pro"
+						} else if strings.Contains(m, "flash") {
+							short = "Flash"
 						}
-						short := m
-						if host == HostFloatingCard {
-							if strings.Contains(m, "pro") {
-								short = "Pro"
-							} else if strings.Contains(m, "flash") {
-								short = "Flash"
-							}
-						}
-						ui.Row().Key("set-mdl-"+m).Style(
-							style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(m).Children(func() {
-							ui.Text(short).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							s.applyDefaultModelThinking(m, curThink)
-							s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + s.modelCapsuleLabel(m, curThink))
-						})
 					}
+					opts[i] = short
+					if curModel == m {
+						activeIdx = i
+					}
+				}
+				s.consoleSegmentedLabeled("set-mdl-seg", opts, Models, activeIdx, func(i int) {
+					m := Models[i]
+					s.applyDefaultModelThinking(m, curThink)
+					s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + s.modelCapsuleLabel(m, curThink))
 				})
 			}
 
@@ -274,7 +268,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 				renderModelPills()
 			})
 
-			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(curLook().Divider))
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -283,25 +277,21 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 						ui.Text(s.tr("当前配置：", "Active: ")+s.modelCapsuleLabel(curModel, curThink)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 					}
 				})
-				ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					for _, lv := range levels {
-						lv := lv
-						active := curThink == lv
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if active {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						lbl := s.thinkingDepthLabel(lv)
-						ui.Row().Key("set-thk-"+lv).Style(
-							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(s.tr("思考：", "Think: ") + lbl).Children(func() {
-							ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							s.applyDefaultModelThinking(curModel, lv)
-							s.consoleToast(s.tr("已更新思考深度：", "Thinking updated: ") + s.modelCapsuleLabel(curModel, lv))
-						})
+				thinkLabels := make([]string, len(levels))
+				thinkA11y := make([]string, len(levels))
+				thinkIdx := 0
+				for i, lv := range levels {
+					lbl := s.thinkingDepthLabel(lv)
+					thinkLabels[i] = lbl
+					thinkA11y[i] = s.tr("思考：", "Think: ") + lbl
+					if curThink == lv {
+						thinkIdx = i
 					}
+				}
+				s.consoleSegmentedLabeled("set-thk-seg", thinkLabels, thinkA11y, thinkIdx, func(i int) {
+					lv := levels[i]
+					s.applyDefaultModelThinking(curModel, lv)
+					s.consoleToast(s.tr("已更新思考深度：", "Thinking updated: ") + s.modelCapsuleLabel(curModel, lv))
 				})
 			})
 		})
@@ -399,59 +389,39 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
 				ui.Text(s.tr("外观主题", "Theme")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-				ui.Row().Style(style.Height(32), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-					for _, sk := range []struct{ id, lbl string }{
-						{theme.SkinPaper, s.tr("纸面", "Paper")},
-						{theme.SkinDark, s.tr("深墨", "Dark")},
-						{theme.SkinGlass, s.tr("磨砂", "Glass")},
-					} {
-						sk := sk
-						active := theme.Skin() == sk.id
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if active {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Row().Key("set-sk-"+sk.id).Style(
-							style.Height(26), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(sk.lbl).Children(func() {
-							ui.Text(sk.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							_ = s.applySurfaceThemeSkin(sk.id)
-						})
+				skinIDs := []string{theme.SkinPaper, theme.SkinDark, theme.SkinGlass}
+				skinLabels := []string{s.tr("纸面", "Paper"), s.tr("深墨", "Dark"), s.tr("磨砂", "Glass")}
+				skinIdx := 0
+				for i, id := range skinIDs {
+					if theme.Skin() == id {
+						skinIdx = i
+						break
 					}
+				}
+				s.consoleSegmented("set-sk-seg", skinLabels, skinIdx, func(i int) {
+					_ = s.applySurfaceThemeSkin(skinIDs[i])
 				})
 			})
 
-			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(curLook().Divider))
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
 				ui.Text(s.tr("默认呼出形态", "Default Mode")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-				ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					for _, md := range []struct{ id, lbl string }{
-						{ModeLite, s.tr("轻浮窗", "Lite")},
-						{ModePanel, s.tr("对话卡", "Chat")},
-						{ModeConsole, s.tr("看板", "Board")},
-					} {
-						md := md
-						active := st.Mode == md.id
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if active {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Row().Key("set-md-"+md.id).Style(
-							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(md.lbl).Children(func() {
-							ui.Text(md.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							if s.settings != nil {
-								s.settings.update(func(x *Settings) { x.Mode = md.id })
-							}
-							s.recordSettingTouch("theme-skin")
-							s.invalidate()
-						})
+				modeIDs := []string{ModeLite, ModePanel, ModeConsole}
+				modeLabels := []string{s.tr("轻浮窗", "Lite"), s.tr("对话卡", "Chat"), s.tr("看板", "Board")}
+				modeIdx := 0
+				for i, id := range modeIDs {
+					if st.Mode == id {
+						modeIdx = i
+						break
 					}
+				}
+				s.consoleSegmented("set-md-seg", modeLabels, modeIdx, func(i int) {
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) { x.Mode = modeIDs[i] })
+					}
+					s.recordSettingTouch("theme-skin")
+					s.invalidate()
 				})
 			})
 		})
@@ -464,28 +434,18 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 					ui.Text(s.tr("语言 / Language", "Language / 语言")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Text(s.tr("界面与新会话默认回复语言（当前会话保持原语言）", "Default UI and new-session reply language")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 				})
-				ui.Row().Style(style.Height(30), style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Align(style.Center)).Children(func() {
-					for _, lg := range []struct{ id, lbl string }{{LangZH, "中文"}, {LangEN, "English"}} {
-						lg := lg
-						active := st.Language == lg.id || (st.Language == "" && lg.id == LangZH)
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if active {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Row().Key("cset-lang-"+lg.id).Style(
-							style.Height(24), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(lg.lbl).Children(func() {
-							ui.Text(lg.lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							if s.settings != nil {
-								s.setLanguage(lg.id)
-							} else {
-								s.invalidate()
-							}
-							s.recordSettingTouch("language")
-						})
+				langIDs := []string{LangZH, LangEN}
+				langIdx := 0
+				if st.Language == LangEN {
+					langIdx = 1
+				}
+				s.consoleSegmented("cset-lang-seg", []string{"中文", "English"}, langIdx, func(i int) {
+					if s.settings != nil {
+						s.setLanguage(langIDs[i])
+					} else {
+						s.invalidate()
 					}
+					s.recordSettingTouch("language")
 				})
 			})
 		})
@@ -1180,7 +1140,7 @@ func (s *Shell) renderUnifiedSettingsCard(f *fragment) {
 	}
 
 	ui.ScrollView().Key("set-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		ui.Dynamic(func() {
+		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			s.renderWithSurfaceHost(HostFloatingCard, func() {

@@ -947,7 +947,11 @@ func (s *Shell) consoleTopBar() {
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							)
 							if active && lk.E < 0.5 {
-								st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+								if theme.Skin() == theme.SkinDark {
+									st = style.Of(st, style.BorderWidth(1), style.BorderColor(theme.PureWhite.Alpha(0.11)))
+								} else {
+									st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+								}
 							}
 							ui.Row().Key("cnav-"+id).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
 								ui.Text(label).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
@@ -980,7 +984,11 @@ func (s *Shell) consoleTopBar() {
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						)
 						if hubActive && lk.E < 0.5 {
-							hubSt = style.Of(hubSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+							if theme.Skin() == theme.SkinDark {
+								hubSt = style.Of(hubSt, style.BorderWidth(1), style.BorderColor(theme.PureWhite.Alpha(0.11)))
+							} else {
+								hubSt = style.Of(hubSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+							}
 						}
 						ui.Row().Key("cnav-hub").Style(hubSt).Role(ui.RoleButton).Label(s.tr("更多模块", "More")).Children(func() {
 							if hubLabel != "" {

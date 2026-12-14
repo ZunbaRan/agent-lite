@@ -599,7 +599,7 @@ func (s *Shell) consoleAutomationsView() {
 															s.viewsSetNotice(s.tr("已立即执行：", "Triggered now: ") + sc.Title)
 														})
 													}
-													s.consoleGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), func() {
+													s.consoleMutedGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), true, func() {
 														if err := s.automationsDelete(sc.ID); err != nil {
 															st.lastErr = err.Error()
 															s.invalidate()

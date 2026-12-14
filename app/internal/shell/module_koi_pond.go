@@ -950,7 +950,6 @@ func (s *Shell) renderKoiPondPage() {
 	st := s.koiPond()
 	host := s.currentSurfaceHost()
 	compact := host == HostFloatingCard
-	accent := s.consoleAccent()
 
 	st.mu.Lock()
 	st.syncSelfAndPeersLocked(s)
@@ -1001,9 +1000,9 @@ func (s *Shell) renderKoiPondPage() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			onlineLAN := 1 + lanPeers
 			lbl := fmt.Sprintf(s.tr("🐟 %d 条鱼在摸鱼", "🐟 %d fish in pond"), totalFish)
-			s.consolePill(lbl, accent.Container, accent.OnContainer)
+			s.consolePill(lbl, theme.SurfaceContainer, theme.Ink2)
 			lanTxt := fmt.Sprintf(s.tr("局域网 %d 人在线", "%d on LAN"), onlineLAN)
-			s.consolePill(lanTxt, theme.Paper2, theme.Ink2)
+			s.consolePill(lanTxt, theme.SurfaceContainer, theme.Ink2)
 
 			ui.Spacer()
 
@@ -1036,7 +1035,10 @@ func (s *Shell) renderKoiPondPage() {
 					style.Height(22), style.Padding(0, 8), style.Radius(999), style.Gap(5), style.Align(style.Center),
 					style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
 				).Children(func() {
-					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(pal.Body))
+					ui.Box().Style(
+						style.Width(8), style.Height(8), style.Radius(4),
+						style.Background(pal.Body), style.BorderWidth(1), style.BorderColor(theme.Ink.Alpha(0.18)),
+					)
 					ui.Text(tag).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
 				})
 			}

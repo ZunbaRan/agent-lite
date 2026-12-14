@@ -333,7 +333,9 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 
 	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(s.tr("模型服务商与认证", "Model Providers & Auth")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			if host != HostFloatingCard {
+				ui.Text(s.tr("模型服务商与认证", "Model Providers & Auth")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			}
 			ui.Text(s.tr("管理自定义 API、OpenAI OAuth 与 Antigravity ACP Google 账号认证。", "Manage Custom APIs, OpenAI Auth, and Antigravity ACP Google Auth.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 		})
 		s.consolePrimaryBtn("prov-add-custom", s.tr("+ 自定义 API", "+ Custom API"), func() {
@@ -370,7 +372,7 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 	}
 
 	// Row 1: DeepSeek API (built-in)
-	dsBadge, dsBg, dsFg := s.tr("未配置", "Needs key"), lk.TonalBg, theme.Ink3
+	dsBadge, dsBg, dsFg := s.tr("未配置", "Needs key"), theme.SurfaceContainer, theme.Ink2
 	dsSub := "api.deepseek.com · OpenAI Chat Completions"
 	if s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != "" {
 		dsBadge, dsBg, dsFg = s.tr("已配置", "Configured"), theme.OkBg, theme.OkFg
@@ -408,7 +410,7 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 			acpModelCount += len(a.Models)
 		}
 	}
-	acpBadge, acpBg, acpFg := s.tr("未登录", "Signed out"), lk.TonalBg, theme.Ink3
+	acpBadge, acpBg, acpFg := s.tr("未登录", "Signed out"), theme.SurfaceContainer, theme.Ink2
 	acpSub := s.tr("Google 账号 OAuth 认证 · 支持全局与多命名账号", "Google account OAuth · Global & named accounts")
 	if acpConnected > 0 {
 		acpBadge = fmt.Sprintf(s.tr("已连接 %d 账号", "%d connected"), acpConnected)
@@ -1082,13 +1084,13 @@ func openAIStatePill(s *Shell, state string) (string, style.Color, style.Color) 
 	case "signing-in":
 		return s.tr("浏览器授权中…", "Signing in…"), accent.Container, accent.OnContainer
 	case "plan-usage-off":
-		return s.tr("未开启额度", "Plan usage off"), theme.SurfaceLowest, theme.Ink2
+		return s.tr("未开启额度", "Plan usage off"), theme.SurfaceContainer, theme.Ink2
 	case "needs-sign-in":
 		return s.tr("需重新登录", "Needs sign-in"), theme.ErrBg, theme.ErrFg
 	case "temporarily-unavailable":
 		return s.tr("暂不可用", "Unavailable"), theme.ErrBg, theme.ErrFg
 	default:
-		return s.tr("未登录", "Signed out"), theme.SurfaceLowest, theme.Ink3
+		return s.tr("未登录", "Signed out"), theme.SurfaceContainer, theme.Ink2
 	}
 }
 
@@ -1423,7 +1425,7 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 	for _, acc := range accs {
 		acc := acc
 		ch := p.acpChallenges[acc.ID]
-		stBadge, stBg, stFg := s.tr("未登录", "Signed out"), theme.SurfaceLowest, theme.Ink3
+		stBadge, stBg, stFg := s.tr("未登录", "Signed out"), theme.SurfaceContainer, theme.Ink2
 		switch acc.State {
 		case "connected":
 			stBadge, stBg, stFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg

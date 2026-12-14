@@ -1653,12 +1653,12 @@ func (s *Shell) renderLegalHubPage() {
 
 	// 3. Upcoming Court Hearings & Statutory Deadlines Across All Cases
 	s.consoleCard("lh-upcoming-card", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Icon(lucide.CalendarClock()).Style(style.FontSize(15), style.TextColor(accent.Primary))
-			ui.Text(s.tr("近期开庭与法定期限", "Upcoming Hearings & Deadlines")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-			s.consolePill(fmt.Sprint(len(upcoming)), accent.Container, accent.OnContainer)
+		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Icon(lucide.CalendarClock()).Style(style.FontSize(15), style.TextColor(lk.Identity.Primary))
+			ui.Text(s.tr("近期开庭与法定期限", "Upcoming Hearings & Deadlines")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(fmt.Sprint(len(upcoming))).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink3))
 			ui.Spacer()
-			ui.Text(s.tr("按到期日升序 · 点击可勾选完成", "Sorted by due date · click to complete")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("按到期日升序 · 点击可勾选完成", "Sorted by due date · click to complete")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
 		})
 		if len(upcoming) == 0 {
 			ui.Text(s.tr("当前无待办开庭或法定期限。", "No open hearings or deadlines.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
@@ -1699,18 +1699,19 @@ func (s *Shell) renderLegalHubPage() {
 	// 4. Active Cases List
 	filtered := store.List(st.stageFilter)
 	s.consoleCard("lh-cases-card", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Icon(lucide.Briefcase()).Style(style.FontSize(15), style.TextColor(accent.Primary))
-			ui.Text(fmt.Sprintf(s.tr("案件列表（%d）", "Cases (%d)"), len(filtered))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Icon(lucide.Briefcase()).Style(style.FontSize(15), style.TextColor(lk.Identity.Primary))
+			ui.Text(s.tr("案件列表", "Cases")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(fmt.Sprint(len(filtered))).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink3))
 			ui.Spacer()
-			ui.Text(s.tr("独立受保护存储 · modules_data/legal-practice/cases.json", "Tamper-proof isolated store")).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("独立受保护存储 · modules_data/legal-practice/cases.json", "Tamper-proof isolated store")).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
 		})
 		if len(filtered) == 0 {
-			ui.Text(s.tr("当前筛选条件下暂无案件。", "No cases match this stage filter.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("当前筛选条件下暂无案件。", "No cases match this stage filter.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 			return
 		}
-		for _, c := range filtered {
-			c := c
+		s.consoleList("lh-cases-list", len(filtered), func(i int) {
+			c := filtered[i]
 			openDL, verEv := 0, 0
 			for _, dl := range c.Deadlines {
 				if !dl.Done {
@@ -1722,47 +1723,46 @@ func (s *Shell) renderLegalHubPage() {
 					verEv++
 				}
 			}
-			ui.Column().Key("lh-case-"+c.ID).Style(
-				style.Padding(14, 16), style.Radius(14), style.Gap(10),
-				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					if c.CaseNo != "" {
-						s.consolePill(c.CaseNo, accent.Container, accent.OnContainer)
-					}
-					ui.Text(c.Title).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
-					s.consoleQuietBtn("lh-enter-"+c.ID, s.tr("进入案件 →", "Open Case →"), func() {
-						s.openLegalCaseProject(c)
-					})
-				})
-				metaParts := []string{}
-				if c.Client != "" {
-					metaParts = append(metaParts, s.tr("当事人：", "Client: ")+c.Client)
-				}
-				if c.Court != "" {
-					metaParts = append(metaParts, s.tr("管辖法院：", "Court: ")+c.Court)
-				}
-				if len(metaParts) > 0 {
-					ui.Text(strings.Join(metaParts, "  ·  ")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-				}
-				if c.Summary != "" {
-					ui.Text(consoleExcerpt(c.Summary, 110)).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink3))
-				}
-				ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-					s.renderLegalStagePills("lh-card-"+c.ID, c.ID, c.Stage, func(nextStage string) {
-						if _, err := store.SetStage(c.ID, nextStage); err != nil {
-							s.viewsSetNotice(err.Error())
-							return
+			s.consoleRow("lh-case-"+c.ID, nil, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinWidth(0), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						if c.CaseNo != "" {
+							s.consolePill(c.CaseNo, theme.SurfaceContainer, theme.Ink2)
 						}
-						s.invalidate()
+						ui.Text(c.Title).Style(style.FontSize(lk.Type.Body+1), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
+						s.consoleQuietBtn("lh-enter-"+c.ID, s.tr("进入案件 →", "Open Case →"), func() {
+							s.openLegalCaseProject(c)
+						})
 					})
-					ui.Spacer()
-					ui.Text(fmt.Sprintf(
-						s.tr("待办期限 %d · 证据已核验 %d/%d", "%d open deadlines · %d/%d evidence verified"),
-						openDL, verEv, len(c.Evidences),
-					)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+					metaParts := []string{}
+					if c.Client != "" {
+						metaParts = append(metaParts, s.tr("当事人：", "Client: ")+c.Client)
+					}
+					if c.Court != "" {
+						metaParts = append(metaParts, s.tr("管辖法院：", "Court: ")+c.Court)
+					}
+					if len(metaParts) > 0 {
+						ui.Text(strings.Join(metaParts, "  ·  ")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink2))
+					}
+					if c.Summary != "" {
+						ui.Text(consoleExcerpt(c.Summary, 110)).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+					}
+					ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+						s.renderLegalStagePills("lh-card-"+c.ID, c.ID, c.Stage, func(nextStage string) {
+							if _, err := store.SetStage(c.ID, nextStage); err != nil {
+								s.viewsSetNotice(err.Error())
+								return
+							}
+							s.invalidate()
+						})
+						ui.Spacer()
+						ui.Text(fmt.Sprintf(
+							s.tr("待办期限 %d · 证据已核验 %d/%d", "%d open deadlines · %d/%d evidence verified"),
+							openDL, verEv, len(c.Evidences),
+						)).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+					})
 				})
 			})
-		}
+		})
 	})
 }

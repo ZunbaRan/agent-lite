@@ -582,30 +582,19 @@ func (s *Shell) header() {
 	).DragWindow()
 	s.enter(hdr, "p:open:hdr", poseFadeUp, style.Transform{}, soft)
 	hdr.Children(func() {
-		ui.Row().Style(style.Padding(11, 10, 10, 12), style.Gap(4), style.Align(style.Center)).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+		ui.Row().Style(style.Padding(10, 10, 4, 12), style.Gap(4), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
 				wsOn := s.frags.byID("builtin:workspace") != nil
 				iconBtn("ws-drawer", s.tr("工作区与旁聊 (⌘B)", "Workspace & Side Chats (⌘B)"), iconSidebar, iconStyle{
 					size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
 					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: wsOn,
 				}).OnClick(s.toggleWorkspaceCard)
 				theme.Mark(6, busy, c.Now())
-				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-					ui.Text(s.settings.get().EffectiveAgentName()).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(600), style.LetterSpacing(-0.2), style.LineHeight(1.05), style.SingleLine(true))
-					st, warn := s.statusText()
-					ui.Row().Style(style.Margin(3, 0, 0, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
-						stCol := theme.Ink2
-						if warn {
-							stCol = theme.TomatoD
-						}
-						ui.Text(st).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stCol), style.LineHeight(1), style.NoWrap(true))
-						if !s.shouldShowContextPill(false) {
-							s.RenderUnifiedModelCapsule("panel")
-						} else {
-							s.RenderUnifiedContextPill("cache-hit", false)
-						}
-					})
-				})
+				ui.Text(s.settings.get().EffectiveAgentName()).Style(
+					style.Font(theme.Display), style.FontSize(14), style.FontWeight(600),
+					style.LetterSpacing(-0.2), style.LineHeight(1.05), style.SingleLine(true),
+					style.Grow(1), style.MinWidth(0),
+				)
 			})
 			ui.Row().Style(style.Gap(0), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if s.upd.status == updReady {
@@ -681,6 +670,22 @@ func (s *Shell) header() {
 				})
 				iconBtn("close", s.tr("收起面板", "Close chat"), iconClose, iconStyle{size: 24, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 12}).OnClick(s.hidePanel)
 			})
+		})
+		st, warn := s.statusText()
+		ui.Row().Key("hdr-status-row").Style(
+			style.Padding(0, 12, 8, 42), style.Gap(6), style.Align(style.Center),
+			style.Width(style.Fill), style.Overflow(style.Clip),
+		).Children(func() {
+			stCol := theme.Ink2
+			if warn {
+				stCol = theme.TomatoD
+			}
+			ui.Text(st).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(stCol), style.LineHeight(1), style.NoWrap(true))
+			if !s.shouldShowContextPill(false) {
+				s.RenderUnifiedModelCapsule("panel")
+			} else {
+				s.RenderUnifiedContextPill("cache-hit", false)
+			}
 		})
 		ui.Box().Key("hdr-line").Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 	})

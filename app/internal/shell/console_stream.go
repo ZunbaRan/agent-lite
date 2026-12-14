@@ -462,27 +462,24 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 		return
 	}
 
-	accent := s.consoleAccent()
 	var stops []ui.GradientStop
 	if theme.Skin() == theme.SkinDark {
 		stops = []ui.GradientStop{
-			{At: 0.00, Color: style.Transparent},
+			{At: 0.00, Color: theme.PureWhite.Alpha(0)},
 			{At: 0.32, Color: theme.PureWhite.Alpha(0.06)},
 			{At: 0.50, Color: theme.PureWhite.Alpha(0.22)},
 			{At: 0.68, Color: theme.PureWhite.Alpha(0.06)},
-			{At: 1.00, Color: style.Transparent},
+			{At: 1.00, Color: theme.PureWhite.Alpha(0)},
 		}
 	} else {
-		// Subtle cool-indigo edge + bright 0.84 white specular core reads crisply on
-		// both IM pastel container bubbles and neutral #F0F2F5 Workbench user pills.
+		// Single clean specular sweep fading PureWhite -> PureWhite(0) so there
+		// are no secondary tinted or dark-premultiplied edge halos.
 		stops = []ui.GradientStop{
-			{At: 0.00, Color: style.Transparent},
-			{At: 0.24, Color: accent.Primary.Alpha(0.14)},
-			{At: 0.40, Color: theme.PureWhite.Alpha(0.45)},
-			{At: 0.50, Color: theme.PureWhite.Alpha(0.84)},
-			{At: 0.60, Color: theme.PureWhite.Alpha(0.45)},
-			{At: 0.76, Color: accent.Primary.Alpha(0.14)},
-			{At: 1.00, Color: style.Transparent},
+			{At: 0.00, Color: theme.PureWhite.Alpha(0)},
+			{At: 0.30, Color: theme.PureWhite.Alpha(0.26)},
+			{At: 0.50, Color: theme.PureWhite.Alpha(0.76)},
+			{At: 0.70, Color: theme.PureWhite.Alpha(0.26)},
+			{At: 1.00, Color: theme.PureWhite.Alpha(0)},
 		}
 	}
 

@@ -22,8 +22,9 @@ func TestPanelMotionLiveStreamZeroRebuildsAndStatusLineHandoff(t *testing.T) {
 	pt := ui.NewTester(e.s.PanelView, panelW, panelH)
 	settle(pt)
 
-	// 1. Send from Mode 1 Panel: user bubble mounts, shimmer armed, reactive
-	// statusLine shows Thinking cue, primary button morphs in-place to Stop.
+	// 1. Send from Mode 1 Panel: user bubble mounts, sticker-flash-jelly armed,
+	// IM "正在输入…" typing indicator shows (no technical "思考中…"), primary
+	// button morphs in-place to Stop.
 	e.s.send("帮我梳理一下今天的核心推进项", "typed")
 	settle(pt)
 
@@ -36,8 +37,8 @@ func TestPanelMotionLiveStreamZeroRebuildsAndStatusLineHandoff(t *testing.T) {
 	if userMsg == nil {
 		t.Fatalf("expected user message after send")
 	}
-	if !streamExt(e.s).shimmerPending[userMsg.id] {
-		t.Fatalf("expected outgoing user bubble shimmer armed for msg %d", userMsg.id)
+	if !streamExt(e.s).shimmerPending[userMsg.id] || !e.s.isBotIMBubbleStickerArmed(userMsg.id) {
+		t.Fatalf("expected outgoing user bubble sticker-flash-jelly armed for msg %d", userMsg.id)
 	}
 	if streamExt(e.s).busyOn {
 		t.Fatalf("headless PanelView must NOT spawn busy ticker goroutine")
@@ -47,32 +48,35 @@ func TestPanelMotionLiveStreamZeroRebuildsAndStatusLineHandoff(t *testing.T) {
 	if !strings.Contains(joined, "帮我梳理一下今天的核心推进项") {
 		t.Fatalf("expected user bubble in PanelView, got: %s", joined)
 	}
-	if !strings.Contains(joined, "思考中…") {
-		t.Fatalf("expected reactive Thinking cue before first token, got: %s", joined)
+	if !strings.Contains(joined, "正在输入…") {
+		t.Fatalf("expected IM typing indicator '正在输入…' while agent prepares reply, got: %s", joined)
+	}
+	if strings.Contains(joined, "思考中") {
+		t.Fatalf("Bot IM PanelView must replace technical '思考中' with '正在输入…', got: %s", joined)
 	}
 	if !strings.Contains(joined, "停止") {
 		t.Fatalf("expected primary action button morphed in-place to Stop, got: %s", joined)
 	}
 
-	// 2. First TextDelta mounts live markdown.Stream in PanelView and smoothly
-	// collapses the Thinking cue.
+	// 2. While Agent is streaming TextDelta chunks in Bot IM mode, unfinished
+	// streaming fragments MUST stay hidden while "正在输入…" remains visible.
 	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "好的，今天重点有三件事：\n\n"})
 	pt.Frame()
 	settle(pt)
 
 	afterFirst := strings.Join(pt.Texts(), " | ")
-	if !strings.Contains(afterFirst, "好的，今天重点有三件事") {
-		t.Fatalf("expected first streamed chunk in PanelView, got: %s", afterFirst)
+	if strings.Contains(afterFirst, "好的，今天重点有三件事") {
+		t.Fatalf("Bot IM PanelView must NOT stream partial unfinished text before completion, got: %s", afterFirst)
 	}
-	if strings.Contains(afterFirst, "思考中…") {
-		t.Fatalf("expected statusLine to collapse once live answer tokens stream, got: %s", afterFirst)
+	if !strings.Contains(afterFirst, "正在输入…") {
+		t.Fatalf("expected '正在输入…' to remain visible while reply is still generating, got: %s", afterFirst)
 	}
 
-	// 3. Subsequent TextDelta chunks + silent trailing show_chips MUST drive
-	// markdown.Stream reactively with ZERO full-window revSig rebuilds!
+	// 3. Subsequent TextDelta chunks + silent trailing show_chips MUST NOT
+	// trigger full-window revSig rebuilds!
 	revBefore := e.s.revSig().Peek()
 	chunks := []string{
-		"1. 完成 **Mode 1 120Hz 流式渲染**；\n",
+		"1. 完成 **Mode 1 Bot IM 整条落地**；\n",
 		"2. 接入 `ScrollState` 重建免疫与弹簧跟随；\n",
 		"3. 验证无头测试零定时器和零空闲帧。",
 	}
@@ -89,22 +93,35 @@ func TestPanelMotionLiveStreamZeroRebuildsAndStatusLineHandoff(t *testing.T) {
 		t.Fatalf("Mode 1 streaming TextDelta / silent show_chips must NOT trigger s.invalidate(): rev %d -> %d", revBefore, revAfter)
 	}
 	midTxt := strings.Join(pt.Texts(), " ")
-	for _, want := range []string{"Mode 1 120Hz 流式渲染", "ScrollState", "零定时器和零空闲帧"} {
-		if !strings.Contains(midTxt, want) {
-			t.Fatalf("expected streamed chunk %q reactively in PanelView, got: %s", want, midTxt)
-		}
+	if strings.Contains(midTxt, "零定时器和零空闲帧") {
+		t.Fatalf("unfinished reply must stay hidden until TurnDone in Bot IM mode, got: %s", midTxt)
 	}
-	if strings.Contains(midTxt, "思考中…") {
-		t.Fatalf("mid-stream show_chips must not flicker Thinking cue back on: %s", midTxt)
+	if !strings.Contains(midTxt, "正在输入…") {
+		t.Fatalf("expected '正在输入…' to stay visible across mid-turn chunks/show_chips: %s", midTxt)
 	}
 
-	// 4. TurnDone settles cleanly: Stop morphs back to Send, 0 timers, 0 idle frames.
+	// 4. TurnDone pops in the full reply bubble at once with sticker-flash-jelly
+	// armed, hides "正在输入…", morphs Stop back to Send, 0 timers, 0 idle frames.
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	settle(pt)
 
 	finalTxt := strings.Join(pt.Texts(), " | ")
-	if !strings.Contains(finalTxt, "发送") {
-		t.Fatalf("expected primary action button morphed back to Send after TurnDone, got: %s", finalTxt)
+	for _, want := range []string{"好的，今天重点有三件事", "Mode 1 Bot IM 整条落地", "ScrollState", "零定时器和零空闲帧", "发送"} {
+		if !strings.Contains(finalTxt, want) {
+			t.Fatalf("expected %q in PanelView after TurnDone, got: %s", want, finalTxt)
+		}
+	}
+	if strings.Contains(finalTxt, "正在输入…") {
+		t.Fatalf("expected '正在输入…' cleared after TurnDone, got: %s", finalTxt)
+	}
+	var agentMsg *message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			agentMsg = m
+		}
+	}
+	if agentMsg == nil || !e.s.isBotIMBubbleStickerArmed(agentMsg.id) {
+		t.Fatalf("expected completed Bot IM agent bubble armed for sticker-flash-jelly motion: %+v", agentMsg)
 	}
 	if pt.Timers() != 0 || pt.FrameRequested() {
 		t.Fatalf("expected clean headless settle after TurnDone: timers=%d frameReq=%v", pt.Timers(), pt.FrameRequested())

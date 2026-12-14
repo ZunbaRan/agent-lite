@@ -1504,6 +1504,15 @@ func (s *Shell) switchSession(id string) {
 	if target == nil {
 		return
 	}
+	// Remember the outgoing Bot session before leaving it (e.g. before entering a workbench).
+	s.rememberBotSession(s.activeSession())
+	// Floating Chat (ModeChat / ModePanel) supports Bot threads ONLY.
+	// Attempting to switch into a workbench thread while Floating Chat is active
+	// opens that workbench cleanly in Board (ModeBoard) instead.
+	if target.Kind == "workbench" && s.ActiveMode() == ModeChat {
+		s.openWorkbenchInBoard(target.ID)
+		return
+	}
 	if s.backendFactory == nil {
 		s.abortActiveTurnForSwitch()
 	}
@@ -1517,6 +1526,7 @@ func (s *Shell) switchSession(id string) {
 
 	target.Unread = false
 	s.sess.activeID = target.ID
+	s.rememberBotSession(target)
 	s.syncLegacyCompactionMirror()
 	cached := s.sess.cache[target.ID]
 	if cached != nil {

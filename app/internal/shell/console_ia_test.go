@@ -292,10 +292,13 @@ func TestAutoApproveLocalStopUnblockAndStreamingReveal(t *testing.T) {
 	e.s.invalidate()
 	settle(ct)
 
-	// Verify friendly status copy (no raw "执行本机命令…" jargon)
+	// Verify friendly busy label helper maps raw bash jargon cleanly and Bot IM never leaks raw tool jargon
+	if got := e.s.friendlyBusyLabel("执行本机命令…"); !strings.Contains(got, "正在查看本地工作区") {
+		t.Fatalf("expected friendlyBusyLabel to map bash jargon, got: %q", got)
+	}
 	chatTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(chatTxt, "正在查看本地工作区") {
-		t.Fatalf("expected friendly busy label instead of raw bash jargon; got: %s", chatTxt)
+	if strings.Contains(chatTxt, "执行本机命令") {
+		t.Fatalf("Bot IM chat must not leak raw bash jargon; got: %s", chatTxt)
 	}
 
 	// Click Stop -> immediately unblocks pending confirm & stops running state

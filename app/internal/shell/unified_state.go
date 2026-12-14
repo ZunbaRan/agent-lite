@@ -194,6 +194,7 @@ func (s *Shell) SwitchMode(mode, source string) error {
 		return nil
 
 	case ModeChat:
+		switched, _ := s.EnsureChatSafeSession()
 		u.liteOpen = false
 		if s.IsConsoleVisible() {
 			s.HideConsole()
@@ -206,6 +207,14 @@ func (s *Shell) SwitchMode(mode, source string) error {
 		}
 		u.activeMode = ModeChat
 		s.showPanel(source)
+		if switched {
+			msg := s.tr("悬浮 Chat 仅支持 Bot 对话，已切回主聊天（工作台保留在看板中）", "Floating Chat supports Bot threads only — switched to Main Chat (Workbench stays in Board)")
+			if rec := s.activeSession(); rec != nil && !s.isMainSession() && strings.TrimSpace(rec.Title) != "" {
+				msg = fmt.Sprintf(s.tr("悬浮 Chat 仅支持 Bot 对话，已切回「%s」（工作台保留在看板中）", "Floating Chat supports Bot threads only — switched to %q (Workbench stays in Board)"), rec.Title)
+			}
+			u.lastSafeNotice = msg
+			s.toast(msg)
+		}
 		s.applySessionDraftToLive(s.DraftSessionID())
 		s.invalidate()
 		return nil

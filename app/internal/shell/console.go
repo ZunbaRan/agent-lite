@@ -349,6 +349,7 @@ func (s *Shell) SwitchToLiteFromConsole() {
 // and switches the Console straight into Mode 3 Workbench.
 func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 	s.ensureConsoleState()
+	s.rememberBotSession(s.activeSession())
 	now := s.data.Now()
 	if strings.TrimSpace(title) == "" {
 		n := len(s.workbenchSessions()) + 1
@@ -2170,7 +2171,8 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					style.Padding(20, 28, 36, 28), style.Gap(14),
 				)
 				chatInner.Children(func() {
-					if !s.hasVisibleConsoleChatMsgs() {
+					s.syncBotIMMotionState()
+					if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() {
 						s.consoleChatEmptyHero()
 					} else {
 						// Quiet centered time divider for active thread
@@ -2183,18 +2185,18 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						// Find last substantive final agent message so only final replies display citation pill
 						lastAgentID := 0
 						for _, m := range s.chat.msgs {
-							if s.consoleMessageVisible(m) && m.role == roleAgent && !m.provisional {
+							if s.botIMMessageVisible(m) && m.role == roleAgent && !m.provisional {
 								lastAgentID = m.id
 							}
 						}
 						for _, m := range s.chat.msgs {
-							if !s.consoleMessageVisible(m) {
+							if !s.botIMMessageVisible(m) {
 								continue
 							}
 							s.consoleRenderMessage(m, m.id == lastAgentID)
 						}
 					}
-					s.consoleChatBusyRow()
+					s.renderBotIMTypingIndicator(true, "c")
 				})
 			})
 			// Yield auto-scroll ONLY on genuine user upward scroll — never while
@@ -2861,11 +2863,13 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 			})
 			bubbleEl := ui.Column().Style(
 				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
-				style.Background(accent.Container), style.Origin(0.95, 0.15), style.Position(style.Relative),
+				style.Background(accent.Container), style.Origin(0.92, 0.85), style.Position(style.Relative),
 			)
-			s.enter(bubbleEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 14, Scale: 0.97}, style.Transform{}, ui.Animation{
-				Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
-			})
+			if !s.applyBotIMStickerPose(bubbleEl, m.id, 0.92, 0.85) && !s.isBotIMBubbleStickerArmed(m.id) {
+				s.enter(bubbleEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 14, Scale: 0.97}, style.Transform{}, ui.Animation{
+					Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
+				})
+			}
 			bubbleEl.Children(func() {
 				if quote != "" {
 					ui.Row().Key(fmt.Sprintf("cmq-%d", m.id)).Style(
@@ -2879,7 +2883,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				if body != "" {
 					ui.Text(body).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
 				}
-				s.consoleRenderUserBubbleShimmer(m.id, 18, 6, 18, 18)
+				s.renderBotIMStickerFlash(m.id, 18, 6, 18, 18, true)
 			})
 		})
 	case roleAgent:
@@ -2892,9 +2896,11 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 			maxW = 480
 		}
 		rowEl := ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start), style.Origin(0.05, 1))
-		s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 10, Scale: 0.985}, style.Transform{}, ui.Animation{
-			Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
-		})
+		if !s.isBotIMBubbleStickerArmed(m.id) {
+			s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 10, Scale: 0.985}, style.Transform{}, ui.Animation{
+				Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+			})
+		}
 		rowEl.Children(func() {
 			// Circular AI avatar (Primary)
 			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(accent.Primary), style.Margin(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
@@ -2909,15 +2915,15 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 					agentBubbleEl := ui.Column().Style(
 						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(6, 18, 18, 18), style.Gap(10),
 						style.Background(msgLk.Tile), style.BorderWidth(msgLk.TileBorderW), style.BorderColor(msgLk.TileBorder),
+						style.Position(style.Relative),
 					)
-					if !m.provisional {
-						s.applyTurnJellyPose(agentBubbleEl, m.id, 0.08, 0.14)
-					}
+					s.applyBotIMStickerPose(agentBubbleEl, m.id, 0.08, 0.85)
 					agentBubbleEl.Children(func() {
 						streamSigs, revealed = s.consoleRenderAgentBubbleBody(m)
 						if m.settingCard != nil {
 							s.consoleInlineSettingCard(m)
 						}
+						s.renderBotIMStickerFlash(m.id, 6, 18, 18, 18, false)
 					})
 
 					renderHoverActs := func() {

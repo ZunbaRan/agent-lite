@@ -70,7 +70,8 @@ func (f *fragment) workspaceSessionsTab() {
 		memSum = s.mem.List()
 	}
 	mainRec := s.mainSession()
-	sides := s.sideSessions()
+	sides := s.botSideSessions()
+	wbs := s.workbenchSessions()
 	inMain := s.isMainSession()
 	now := s.data.Now()
 
@@ -537,6 +538,42 @@ func (f *fragment) workspaceSessionsTab() {
 			}
 		}
 	})
+
+	// 4. WORKBENCH THREADS (Board-only — never loaded into Floating Chat)
+	if len(wbs) > 0 {
+		ui.Column().Key("ws-workbenches").Style(style.Gap(6)).Children(func() {
+			lab(s.tr("工作台线程 · 仅在看板打开", "WORKBENCH THREADS · BOARD ONLY"))
+			for i, rec := range wbs {
+				wb := rec
+				ui.Row().Key(fmt.Sprintf("ws-wb-%d-%s", i, wb.ID)).Style(
+					style.Padding(9, 10), style.Radius(14), style.Gap(8), style.Align(style.Center),
+					style.Background(theme.Paper2.Alpha(0.55)),
+					style.Hover(style.Background(theme.Paper2), style.X(2)),
+					ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+					style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(s.tr("在看板打开：", "Open in Board: ") + wb.Title).
+					Tooltip(s.tr("工作台线程仅支持看板模式，点击将自动切至看板打开", "Workbench threads open in Board mode")).Children(func() {
+					ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(theme.Ink2), style.NoShrink(true))
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(wb.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+						if wb.Preview != "" {
+							ui.Text(wb.Preview).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+						} else if ts := relativeTimeShort(wb.UpdatedAt, now, s.uiChinese); ts != "" {
+							ui.Text(ts).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
+						}
+					})
+					ui.Box().Key("ws-wb-open-badge-"+wb.ID).Style(
+						style.Padding(3, 8), style.Radius(999), style.Background(theme.Elevated),
+						style.NoShrink(true),
+					).Children(func() {
+						ui.Text(s.tr("在看板打开 ↗", "Open in Board ↗")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.Primary), style.SingleLine(true))
+					})
+				}).OnClick(func() {
+					s.openWorkbenchInBoard(wb.ID)
+				})
+			}
+		})
+	}
 }
 
 func (f *fragment) openMemoryEditor(s *Shell, scope, name string) {

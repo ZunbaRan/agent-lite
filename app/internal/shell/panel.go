@@ -494,10 +494,8 @@ func (s *Shell) statusText() (string, bool) {
 		return s.tr("启动中", "Starting"), false
 	case s.pendingConfirm():
 		return s.tr("等待确认", "Waiting for you"), false
-	case s.chat.running && s.chat.tool == "" && s.lastAgentMsg() != nil:
-		return s.tr("回复中", "Replying"), false
 	case s.chat.running:
-		return s.tr("思考中", "Thinking"), false
+		return s.tr("正在输入…", "Typing…"), false
 	}
 	return s.tr("准备就绪", "Ready"), false
 }
@@ -776,9 +774,43 @@ func (s *Shell) hasVisibleChatMsgs() bool {
 func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 	hasMsgs := ui.NewMemo(func() bool {
 		_ = s.revSig().Get()
-		return s.hasVisibleChatMsgs()
+		_ = s.streamBusySig().Get()
+		return s.hasVisibleBotIMMsgs() || s.botIMShouldShowTyping()
 	})
 	lookDynamic(func() {
+		if s.isWorkbenchSessionActive() {
+			rec := s.activeSession()
+			title := s.tr("工作台会话", "Workbench")
+			wbID := ""
+			if rec != nil {
+				wbID = rec.ID
+				if strings.TrimSpace(rec.Title) != "" {
+					title = rec.Title
+				}
+			}
+			ui.Column().Key("panel-wb-guard").Style(
+				style.Grow(1), style.Height(style.Fill), style.Padding(28, 24),
+				style.Align(style.Center), style.Justify(style.Center), style.Gap(12),
+			).Children(func() {
+				ui.Icon(lucide.Folder()).Style(style.FontSize(26), style.TextColor(theme.Ink2))
+				ui.Text(s.tr("工作台线程仅支持看板模式", "Workbench threads open in Board")).Style(
+					style.Font(theme.Display), style.FontSize(16), style.FontWeight(600), style.TextColor(theme.Ink), style.TextAlign(style.Center),
+				)
+				ui.Text(fmt.Sprintf(s.tr("「%s」属于工作台线程，悬浮 Chat 仅支持 Bot 对话。", "%q is a workbench thread. Floating Chat is for Bot threads only."), title)).Style(
+					style.FontSize(12), style.TextColor(theme.Ink3), style.LineHeight(1.5), style.TextAlign(style.Center), style.MaxWidth(300),
+				)
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					btnEl(s.tr("在看板打开", "Open in Board"), btnPrimary, true).Key("panel-wb-open-board").OnClick(func() {
+						s.openWorkbenchInBoard(wbID)
+					})
+					btnEl(s.tr("切回 Bot 对话", "Switch to Bot Chat"), btnGhost, true).Key("panel-wb-back-bot").OnClick(func() {
+						s.EnsureChatSafeSession()
+						s.invalidate()
+					})
+				})
+			})
+			return
+		}
 		if !hasMsgs.Get() {
 			ui.ScrollView().Key("messages").Style(style.Grow(1), style.Height(style.Fill), style.Padding(8, 18, 16, 18)).Children(func() {
 				lookDynamic(func() {
@@ -794,6 +826,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
+			s.syncBotIMMotionState()
 
 			// Persistent ScrollState with synchronous pre-mount restoration
 			// (zero y=0 flash on rebuild!), critically-damped spring follow,
@@ -840,11 +873,12 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 				)
 				inner.Children(func() {
 					for idx, m := range s.chat.msgs {
-						if !s.messageVisible(m) {
+						if !s.botIMMessageVisible(m) {
 							continue
 						}
 						s.panelRenderMessageItem(idx, m)
 					}
+					s.renderBotIMTypingIndicator(false, "p")
 					// Inline next-step bubbles subscribe to inSig locally so typing
 					// never rebuilds the ScrollView or interrupts markdown.Stream,
 					// and animate in smoothly (Spring 300ms Bounce 0 + 220ms EaseOut
@@ -1008,6 +1042,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 	wSt := style.Of()
 	from, a := poseDealIn, curve(curveSpring, 600)
+	stickerArmed := s.isBotIMBubbleStickerArmed(m.id)
 	switch {
 	case m.role == roleUser:
 		from = style.Transform{Y: 14, Scale: 0.97}
@@ -1021,7 +1056,9 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 		from = posePopIn
 	}
 	w := ui.Column().Key(m.id).Group().Style(wSt)
-	s.enter(w, "p:msg:"+fmt.Sprint(m.id), from, style.Transform{}, a)
+	if !stickerArmed {
+		s.enter(w, "p:msg:"+fmt.Sprint(m.id), from, style.Transform{}, a)
+	}
 	w.Children(func() {
 		if m.role == roleAgent {
 			ui.Row().Style(style.Gap(4), style.Align(style.End), style.AlignSelf(style.Start)).Children(func() {
@@ -1029,12 +1066,12 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 					style.MaxWidth(344), style.Padding(10, 14),
 					style.Radius(6, 18, 18, 18),
 					style.Background(theme.SurfaceLow),
+					style.Position(style.Relative),
 				)
-				if !m.provisional {
-					s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
-				}
+				s.applyBotIMStickerPose(abub, m.id, 0.08, 0.85)
 				abub.Children(func() {
 					s.agentText(m, 13.5)
+					s.renderBotIMStickerFlash(m.id, 6, 18, 18, 18, false)
 				})
 				if t := s.traceEndingAt(idx); t != nil {
 					s.traceLink(t)
@@ -1182,15 +1219,17 @@ func (s *Shell) message(m *message) {
 				}).OnClick(func() {
 					s.copyText(m.text)
 				})
-				ui.Box().Key(fmt.Sprintf("p-ubub-%d", m.id)).Style(
+				ubub := ui.Box().Key(fmt.Sprintf("p-ubub-%d", m.id)).Style(
 					style.Padding(9, 14), style.Background(lk.Accent.Container),
 					style.MaxWidth(290), style.Radius(18, 6, 18, 18),
 					style.Position(style.Relative),
-				).Children(func() {
+				)
+				s.applyBotIMStickerPose(ubub, m.id, 0.92, 0.85)
+				ubub.Children(func() {
 					ui.Text(apps.Shorten(m.text, 600)).Selectable().Style(
 						style.TextColor(lk.Accent.OnContainer), style.FontSize(13.5), style.LineHeight(1.6),
 					)
-					s.consoleRenderUserBubbleShimmer(m.id, 18, 6, 18, 18)
+					s.renderBotIMStickerFlash(m.id, 18, 6, 18, 18, true)
 				})
 			})
 			if len(m.ctx) > 0 && s.settings.get().DeveloperMode {
@@ -1214,13 +1253,12 @@ func (s *Shell) message(m *message) {
 		abub := ui.Box().Key("abub").Style(
 			style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14),
 			style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
-			style.Radius(6, 18, 18, 18),
+			style.Radius(6, 18, 18, 18), style.Position(style.Relative),
 		)
-		if !m.provisional {
-			s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
-		}
+		s.applyBotIMStickerPose(abub, m.id, 0.08, 0.85)
 		abub.Children(func() {
 			s.agentText(m, 13.5)
+			s.renderBotIMStickerFlash(m.id, 6, 18, 18, 18, false)
 		})
 	case roleStep:
 		// Tool execution steps stay hidden from the main conversation stream;
@@ -1653,14 +1691,15 @@ func (s *Shell) resolved(id, text string) {
 	s.enter(t, "p:res:"+id+text, posePopIn, style.Transform{}, curve(curveSpring, 450))
 }
 
-// statusLine renders the reactive Thinking/Tool/Confirm cue over the composer,
-// driven solely by s.streamBusySig() (staggered 120ms enter, GPU breathing
-// shimmer live-only, smooth 220ms collapse as soon as the first token streams).
+// statusLine renders the reactive Confirm cue over the composer in Bot IM mode
+// (during normal generation the IM-style "正在输入…" bubble inside the chat
+// stream replaces technical thinking/tool bars).
 func (s *Shell) statusLine() {
 	busySig := s.streamBusySig()
 	ui.Show(func() bool {
+		_ = s.revSig().Get()
 		_ = busySig.Get()
-		return s.statusLineText() != ""
+		return s.chat.running && s.pendingConfirm()
 	}, func() {
 		slate := theme.Seed(theme.SeedSlate)
 		rowEl := ui.Row().Key(fmt.Sprintf("p-statusline-%d", streamExt(s).turnSeq)).Style(
@@ -1678,26 +1717,14 @@ func (s *Shell) statusLine() {
 			}),
 		)
 		rowEl.Children(func() {
-			theme.Mark(4.5, s.panel != nil && !s.pendingConfirm(), ui.Current().Now())
-			lblEl := ui.Text(func() string {
+			theme.Mark(4.5, false, ui.Current().Now())
+			ui.Text(func() string {
 				_ = busySig.Get()
-				line := s.statusLineText()
-				if line == "" {
+				if !s.chat.running || !s.pendingConfirm() {
 					return ""
 				}
-				if ts := s.streamTurnStart(); !ts.IsZero() && !s.pendingConfirm() {
-					if elapsed := int(time.Since(ts).Seconds()); elapsed >= 1 {
-						return fmt.Sprintf("%s  %ds", line, elapsed)
-					}
-				}
-				return line
+				return s.tr("等待你的确认…", "Waiting for your confirmation…")
 			}).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(slate.Primary))
-			if s.panel != nil {
-				shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
-				lblEl.Style(ui.LiveOpacity(func() float32 {
-					return 0.55 + 0.45*shimmer.Get()
-				}))
-			}
 		})
 	})
 }
@@ -2175,6 +2202,9 @@ func sendButton(label string, icon *ui.SVG, disabled bool, size float32) ui.Elem
 // submit sends the input. With a quick answer showing, Enter copies it
 // instead, unless force sends it to the agent.
 func (s *Shell) submit(force bool) {
+	if s.isWorkbenchSessionActive() && !s.IsConsoleVisible() {
+		s.EnsureChatSafeSession()
+	}
 	if s.chat.hasAnswer && !force {
 		s.useAnswer()
 		return
@@ -2202,6 +2232,9 @@ func (s *Shell) submit(force bool) {
 
 // submitSteer dispatches mid-flight steering guidance from the Panel composer.
 func (s *Shell) submitSteer() {
+	if s.isWorkbenchSessionActive() && !s.IsConsoleVisible() {
+		s.EnsureChatSafeSession()
+	}
 	text := strings.TrimSpace(s.chat.input)
 	if text == "" && len(s.chat.pendingImages) == 0 {
 		return

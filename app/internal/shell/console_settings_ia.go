@@ -672,6 +672,13 @@ func (s *Shell) consoleSettingHighlightCardAny(settingIDs []string, key string, 
 
 func (s *Shell) consoleSettingsModelsTab() {
 	host := s.currentSurfaceHost()
+	// DS-Bot-style focused sub-page: when editing a Custom API or managing
+	// OpenAI Auth / Antigravity ACP Google Auth inside Board Settings, give the
+	// sub-view the full pane instead of burying it below unrelated cards.
+	if host == HostBoard && providerUI(s).page != "" {
+		s.renderSettingItem("providers", host)
+		return
+	}
 	s.renderSettingItem("default-model", host)
 	s.renderSettingItem("api-key", host)
 	s.renderSettingItem("smart-suggest", host)

@@ -1080,9 +1080,10 @@ func (s *Shell) emptyMessagesView(showNextSteps bool, sugs []suggestion) {
 		seed := theme.Seed(theme.SeedSlate)
 		ui.Column().Style(style.Margin(style.AutoMargin), style.Padding(16, 14, 12, 14), style.Gap(12), style.Align(style.Center)).Children(func() {
 			kit.CloverIcon("ev-ico", seed, iconSpark, 36)
-			ui.Box().Key("ev-badge").Style(style.Padding(3, 10), style.Radius(999), style.Background(theme.SecContainer)).Children(func() {
+			lkEv := curLook()
+			ui.Box().Key("ev-badge").Style(style.Padding(3, 10), style.Radius(999), style.Background(lkEv.TonalBg)).Children(func() {
 				ui.Text(s.tr("事件旁聊 · 已关联长期记忆", "Event Side Chat · Memory Linked")).
-					Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.NoWrap(true))
+					Style(style.FontSize(11), style.FontWeight(500), style.TextColor(lkEv.TonalFg), style.NoWrap(true))
 			})
 			ui.Text(evTitle).Key("ev-title").Style(style.Font(theme.Display), style.FontSize(22), style.FontWeight(600), style.LetterSpacing(-0.5), style.LineHeight(1.25), style.TextAlign(style.Center), style.MaxWidth(320))
 			if evPreview != "" {
@@ -1162,14 +1163,14 @@ func (s *Shell) message(m *message) {
 	c := ui.Current()
 	switch m.role {
 	case roleUser:
-		slate := theme.Seed(theme.SeedSlate)
+		lk := curLook()
 		ui.Column().Style(style.Align(style.End), style.Gap(5)).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
 				ui.Box().Key(fmt.Sprintf("p-usr-copy-%d", m.id)).Style(
 					style.Width(22), style.Height(22), style.Radius(11),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 					style.Opacity(0), style.GroupHover(style.Opacity(0.75)),
-					style.Hover(style.Background(theme.Paper2), style.Opacity(1)),
+					style.Hover(style.Background(lk.RowHover), style.Opacity(1)),
 					ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 150)}),
 				).Label(s.tr("复制消息", "Copy message")).Tooltip(s.tr("复制消息", "Copy message")).Role(ui.RoleButton).Children(func() {
 					ui.Icon(iconCopy).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
@@ -1177,12 +1178,12 @@ func (s *Shell) message(m *message) {
 					s.copyText(m.text)
 				})
 				ui.Box().Key(fmt.Sprintf("p-ubub-%d", m.id)).Style(
-					style.Padding(9, 14), style.Background(slate.Container),
+					style.Padding(9, 14), style.Background(lk.Accent.Container),
 					style.MaxWidth(290), style.Radius(18, 6, 18, 18),
 					style.Position(style.Relative),
 				).Children(func() {
 					ui.Text(apps.Shorten(m.text, 600)).Selectable().Style(
-						style.TextColor(slate.OnContainer), style.FontSize(13.5), style.LineHeight(1.6),
+						style.TextColor(lk.Accent.OnContainer), style.FontSize(13.5), style.LineHeight(1.6),
 					)
 					s.consoleRenderUserBubbleShimmer(m.id, 18, 6, 18, 18)
 				})
@@ -1203,8 +1204,13 @@ func (s *Shell) message(m *message) {
 			}
 		})
 	case roleAgent:
-		// Personal Agent speech bubble (tonal SurfaceLow, zero border/shadow).
-		abub := ui.Box().Key("abub").Style(style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14), style.Background(theme.SurfaceLow), style.Radius(6, 18, 18, 18))
+		// Adaptive Personal Agent speech bubble (lk.Tile + TileBorder in calm; soft expressive tile in L2 Chat).
+		lk := curLook()
+		abub := ui.Box().Key("abub").Style(
+			style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14),
+			style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
+			style.Radius(6, 18, 18, 18),
+		)
 		if !m.provisional {
 			s.applyTurnJellyPose(abub, m.id, 0.08, 0.14)
 		}

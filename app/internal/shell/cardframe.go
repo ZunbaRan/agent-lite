@@ -757,11 +757,11 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 		kit.CloverIcon("clover", seed, ico, 30)
 		ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(600), style.LetterSpacing(-0.2), style.LineHeight(1.1), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 		if w != nil {
-			label, fg := "Agent · "+w.verb, theme.OnSecContainer
+			label, fg := "Agent · "+w.verb, seed.OnContainer
 			if w.wait {
 				label, fg = "Agent · waiting for you", theme.WaitFg
 			}
-			bg := theme.SecContainer
+			bg := seed.Container
 			if w.wait {
 				bg = theme.WaitBg
 			}
@@ -781,14 +781,14 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 			}
 			ui.Box().Key("bp").Group().Style(
 				style.Padding(3, 10), style.MinHeight(26), style.Radius(999),
-				style.Background(theme.SecContainer),
-				style.Hover(style.Background(theme.SurfaceHigh)),
+				style.Background(seed.Container),
+				style.Hover(style.Background(seed.Container.Mix(theme.Ink, 0.06))),
 				ui.Animate(&ui.Transition{Colors: true, Radius: true, Animation: snap}),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Label(s.tr("展开 "+boardLabel, "Assemble "+bp.Title)).Tooltip(boardTip).Role(ui.RoleButton).Children(func() {
 				ui.Text(boardLabel).Style(
 					style.FontSize(11), style.FontWeight(500),
-					style.TextColor(theme.OnSecContainer),
+					style.TextColor(seed.OnContainer),
 					style.Margin(style.AutoMargin), style.SingleLine(true),
 				)
 			}).OnClick(func() {
@@ -809,14 +809,14 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 			dockLbl := s.tr("放回看板", "Dock")
 			ui.Box().Key("dock-to-board").Group().Style(
 				style.Padding(3, 10), style.MinHeight(26), style.Radius(999),
-				style.Background(theme.SecContainer),
-				style.Hover(style.Background(theme.SurfaceHigh)),
+				style.Background(seed.Container),
+				style.Hover(style.Background(seed.Container.Mix(theme.Ink, 0.06))),
 				ui.Animate(&ui.Transition{Colors: true, Radius: true, Animation: snap}),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Label(dockLbl).Tooltip(s.tr("收回卡片并在看板中定位到此模块/内置应用", "Dock card back into Board")).Role(ui.RoleButton).Children(func() {
 				ui.Text(dockLbl).Style(
 					style.FontSize(11), style.FontWeight(500),
-					style.TextColor(theme.OnSecContainer),
+					style.TextColor(seed.OnContainer),
 					style.Margin(style.AutoMargin), style.SingleLine(true),
 				)
 			}).OnClick(func() {

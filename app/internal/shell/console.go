@@ -660,14 +660,14 @@ func (s *Shell) ConsoleView() {
 								})
 							}
 
-							// Active View Body — MD3 SurfaceLowest rounded content pane
+							// Active View Body — Adaptive Look Canvas rounded content pane
 							paneMargin := style.Margin(0, 10, 10, 10)
 							if subrailVisible {
 								paneMargin = style.Margin(0, 10, 10, 0)
 							}
 							ui.Box().Key("console-body").Style(
 								style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
-								style.Background(theme.SurfaceLowest), style.Radius(24),
+								style.Background(curLook().Canvas), style.Radius(24),
 								style.Overflow(style.Clip), paneMargin,
 							).Children(func() {
 								switch s.console.view {
@@ -919,7 +919,8 @@ func (s *Shell) consoleTopBar() {
 			})
 
 			// True mathematical center overlay for primary navigation wrapped in a
-			// crisp pill bubble — stays fixed dead-center regardless of sidebar state.
+			// crisp adaptive track + white thumb pill — stays fixed dead-center regardless of sidebar state.
+			lk := curLook()
 			ui.Row().Key("c-center-overlay").Style(
 				style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Right(0),
 				style.Align(style.Center), style.Justify(style.Center), style.ZIndex(40),
@@ -927,26 +928,27 @@ func (s *Shell) consoleTopBar() {
 				ui.Box().Key("c-center-nav-wrap").Style(style.Position(style.Relative), style.NoShrink(true)).Children(func() {
 					ui.Row().Key("c-center-nav").Style(
 						style.Padding(3, 4), style.Gap(2), style.Radius(999),
-						style.Background(theme.SurfaceContainer),
-						style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Background(lk.Track),
 						style.Align(style.Center), style.NoShrink(true),
 					).Children(func() {
 						navPill := func(id, label string, active bool, dot bool, onClick func()) {
 							bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 							if active {
-								bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+								bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
+							}
+							hoverBg := lk.RowHover
+							if active {
+								hoverBg = bg
 							}
 							st := style.Of(
 								style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5),
 								style.Align(style.Center), style.Background(bg),
-								style.Hover(style.Background(func() style.Color {
-									if active {
-										return bg
-									}
-									return theme.SurfaceHigh
-								}())),
+								style.Hover(style.Background(hoverBg)),
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							)
+							if active && lk.E < 0.5 {
+								st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+							}
 							ui.Row().Key("cnav-"+id).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
 								ui.Text(label).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 								if dot {
@@ -963,23 +965,26 @@ func (s *Shell) consoleTopBar() {
 						hubLabel := s.consoleHubLabel()
 						hubBg, hubFg := style.Transparent, theme.Ink2
 						if hubActive {
-							hubBg, hubFg = theme.SecContainer, theme.OnSecContainer
+							hubBg, hubFg = lk.SelBg, lk.SelFg
 						} else if s.console.hubMenuOpen {
-							hubBg, hubFg = theme.SurfaceHigh, theme.Ink
+							hubBg, hubFg = lk.RowHover, theme.Ink
+						}
+						hubHover := lk.RowHover
+						if hubActive {
+							hubHover = hubBg
 						}
 						hubSt := style.Of(
-							style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(4),
+							style.Height(30), style.Padding(0, 10), style.Radius(999), style.Gap(5),
 							style.Align(style.Center), style.Background(hubBg),
-							style.Hover(style.Background(func() style.Color {
-								if hubActive {
-									return hubBg
-								}
-								return theme.SurfaceHigh
-							}())),
+							style.Hover(style.Background(hubHover)),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						)
+						if hubActive && lk.E < 0.5 {
+							hubSt = style.Of(hubSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+						}
 						ui.Row().Key("cnav-hub").Style(hubSt).Role(ui.RoleButton).Label(s.tr("更多模块", "More")).Children(func() {
 							if hubLabel != "" {
+								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(lk.Identity.Primary), style.NoShrink(true))
 								ui.Text(hubLabel).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(hubFg), style.SingleLine(true))
 							}
 							ui.Icon(lucide.ChevronDown()).Style(style.FontSize(13), style.TextColor(hubFg))
@@ -1081,42 +1086,44 @@ func (s *Shell) consolePendingCount() int {
 }
 
 func (s *Shell) consoleHubPopover() {
-	accent := s.consoleAccent()
+	lk := curLook()
 	ui.Column().Key("c-hub-pop").Style(
 		style.Position(style.Absolute), style.Top(44), style.Right(0),
 		style.ZIndex(60),
 	).Children(func() {
 		ui.Column().Key("c-hub-card").Style(
-			style.Width(196), style.Padding(6), style.Radius(16), style.Gap(2),
-			style.Background(theme.SurfaceContainer),
+			style.Width(204), style.Padding(6), style.Radius(lk.ROuter), style.Gap(2),
+			style.Background(lk.Tile),
+			style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
 			style.Shadow(theme.Elev2),
 		).Children(func() {
 			row := func(id, label string, ico *ui.SVG, badge string) {
 				active := s.console.view == id
 				bg, fg, fw := style.Transparent, theme.Ink, style.Weight(500)
 				if active {
-					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+					bg, fg, fw = lk.TonalBg, lk.TonalFg, style.Weight(600)
 				}
+				hoverBg := lk.RowHover
+				if active {
+					hoverBg = bg
+				}
+				seedDot := theme.Seed(consoleViewSeed(id)).Primary
 				ui.Row().Key("hub-"+id).Style(
-					style.Height(34), style.Padding(0, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-					style.Background(bg), style.Hover(style.Background(func() style.Color {
-						if active {
-							return bg
-						}
-						return theme.SurfaceHigh
-					}())),
+					style.Height(34), style.Padding(0, 10), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
+					style.Background(bg), style.Hover(style.Background(hoverBg)),
 					style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(label).Children(func() {
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(seedDot), style.NoShrink(true))
 					ui.Icon(ico).Style(style.FontSize(14), style.TextColor(func() style.Color {
 						if active {
-							return theme.OnSecContainer
+							return fg
 						}
 						return theme.Ink2
 					}()), style.NoShrink(true))
 					ui.Text(label).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
 					if badge != "" {
-						ui.Box().Style(style.Padding(1, 6), style.Radius(999), style.Background(accent.Container)).Children(func() {
-							ui.Text(badge).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
+						ui.Box().Style(style.Padding(1, 6), style.Radius(999), style.Background(lk.TonalBg)).Children(func() {
+							ui.Text(badge).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(lk.TonalFg))
 						})
 					}
 				}).OnClick(func() {
@@ -1151,29 +1158,30 @@ func (s *Shell) consoleHubPopover() {
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
 			row(cViewAutomations, s.tr("任务", "Tasks"), lucide.Clock(), autoCnt)
 			row(cViewResources, s.tr("成果库", "Artifacts"), lucide.Layers(), "")
-			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
+			ui.Box().Key("hub-div").Style(style.Height(1), style.Margin(3, 6), style.Background(lk.Divider))
 			row(cViewExtensions, s.tr("扩展", "Extensions"), lucide.Puzzle(), "")
 
 			// Dynamically mounted Agent Lite Module dedicated pages (when installed)
 			if modPages := s.moduleRegistry().ActivePages(); len(modPages) > 0 {
-				ui.Box().Key("hub-div-mod").Style(style.Height(1), style.Margin(3, 6), style.Background(theme.Line))
+				ui.Box().Key("hub-div-mod").Style(style.Height(1), style.Margin(3, 6), style.Background(lk.Divider))
 				for _, mp := range modPages {
 					mp := mp
 					active := s.console.view == cViewModulePage && s.console.activeModuleID == mp.Module.ID && s.console.activeModulePageID == mp.Page.ID
 					bg, fg, fw := style.Transparent, theme.Ink, style.Weight(500)
 					if active {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						bg, fg, fw = lk.TonalBg, lk.TonalFg, style.Weight(600)
 					}
+					hoverBg := lk.RowHover
+					if active {
+						hoverBg = bg
+					}
+					modDot := theme.Seed(s.moduleSeed(mp.Module)).Primary
 					ui.Row().Key("hub-mod-"+mp.Module.ID+"-"+mp.Page.ID).Style(
-						style.Height(34), style.Padding(0, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-						style.Background(bg), style.Hover(style.Background(func() style.Color {
-							if active {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
+						style.Height(34), style.Padding(0, 10), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(hoverBg)),
 						style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(mp.Page.Title).Children(func() {
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(modDot), style.NoShrink(true))
 						ui.Icon(lucide.Blocks()).Style(style.FontSize(14), style.TextColor(theme.Ink2), style.NoShrink(true))
 						ui.Text(mp.Page.Title).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
 					}).OnClick(func() {
@@ -1332,23 +1340,26 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 				})
 			})
 
-			// Main Chat item (MD3 secondaryContainer Full pill indicator, zero shadow)
+			// Main Chat item (adaptive SelBg pill indicator)
 			if mainMatches {
+				srLk := curLook()
 				mainBg, mainFg, mainIconFg, mainFw := style.Transparent, theme.Ink, theme.Ink2, style.Weight(500)
 				if inMain {
-					mainBg, mainFg, mainIconFg, mainFw = theme.SecContainer, theme.OnSecContainer, theme.OnSecContainer, style.Weight(600)
+					mainBg, mainFg, mainIconFg, mainFw = srLk.SelBg, srLk.SelFg, srLk.SelFg, style.Weight(600)
+				}
+				mainHover := srLk.RowHover
+				if inMain {
+					mainHover = mainBg
 				}
 				mainSt := style.Of(
 					style.Height(40), style.Padding(0, 13), style.Radius(999), style.Gap(10), style.Align(style.Center),
 					style.Background(mainBg),
-					style.Hover(style.Background(func() style.Color {
-						if inMain {
-							return mainBg
-						}
-						return theme.SurfaceHigh
-					}())),
+					style.Hover(style.Background(mainHover)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				)
+				if inMain && srLk.E < 0.5 {
+					mainSt = style.Of(mainSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
+				}
 				ui.Row().Key("c-sr-main").Style(mainSt).Role(ui.RoleButton).Label(s.tr("主聊天", "Main Chat")).Children(func() {
 					ui.Icon(lucide.MessageSquare()).Style(style.FontSize(15), style.TextColor(mainIconFg), style.NoShrink(true))
 					ui.Text(s.tr("主聊天", "Main Chat")).Style(
@@ -1525,7 +1536,8 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 										renaming := s.console.renamingSessID == wb.ID
 										bg, fg := style.Transparent, theme.Ink2
 										if active {
-											bg, fg = theme.SecContainer, theme.OnSecContainer
+											srLk := curLook()
+											bg, fg = srLk.SelBg, srLk.SelFg
 										}
 										wbShared := len(normalizedMounts(&wb)) > 0
 
@@ -1648,7 +1660,8 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 						active := s.sess.activeID == side.ID
 						bg, fg := style.Transparent, theme.Ink2
 						if active {
-							bg, fg = theme.SecContainer, theme.OnSecContainer
+							srLk := curLook()
+							bg, fg = srLk.SelBg, srLk.SelFg
 						}
 						sideShared := len(normalizedMounts(&side)) > 0
 						ui.Row().Key("c-side-"+side.ID).Group().Style(
@@ -1735,7 +1748,8 @@ func (s *Shell) renderSidebarChildTree(parentID string, depth int, q string) {
 			running := s.isSessionRunningLocked(ch.ID)
 			bg, fg := style.Transparent, theme.Ink2
 			if active {
-				bg, fg = theme.SecContainer, theme.OnSecContainer
+				srLk := curLook()
+				bg, fg = srLk.SelBg, srLk.SelFg
 			}
 			ui.Row().Key("c-child-"+ch.ID).Group().Style(
 				style.Padding(4, 6, 4, 4), style.Radius(999), style.Gap(5), style.Align(style.Center),
@@ -2006,9 +2020,10 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 	activeRec := s.activeSession()
 	mounts := normalizedMounts(activeRec)
 
-	ui.Row().Key("c-chat-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-		// Left: IM Main Chat Column (inherits white SurfaceLowest content pane)
-		ui.Column().Key("c-chat-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest), style.Position(style.Relative)).Children(func() {
+	chatLk := curLook()
+	ui.Row().Key("c-chat-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(chatLk.Canvas)).Children(func() {
+		// Left: IM Main Chat Column (inherits adaptive Canvas)
+		ui.Column().Key("c-chat-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(chatLk.Canvas), style.Position(style.Relative)).Children(func() {
 			// Outside-click dismissal scrim inside IM Chat column for Model & Attach popovers
 			if (ia.modelPopOpen && ia.modelPopAnchor == "chat") || s.console.attachMenuOpen {
 				ui.Box().Key("c-chat-pop-scrim").Style(
@@ -2878,13 +2893,14 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				ui.Icon(iconSpark).Style(style.FontSize(13.5), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
 			})
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Start), style.Gap(4)).Children(func() {
-				// Auto-sized AI bubble: MD3 SurfaceLow fill only (zero border, zero shadow!)
+				// Adaptive AI bubble: lk.Tile (+ TileBorder in calm board; soft tint in expressive)
 				ui.Row().Style(style.Gap(6), style.Align(style.End)).Children(func() {
 					var streamSigs *msgStreamSigs
 					var revealed ui.Reader[bool]
+					msgLk := curLook()
 					agentBubbleEl := ui.Column().Style(
 						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(6, 18, 18, 18), style.Gap(10),
-						style.Background(theme.SurfaceLow),
+						style.Background(msgLk.Tile), style.BorderWidth(msgLk.TileBorderW), style.BorderColor(msgLk.TileBorder),
 					)
 					if !m.provisional {
 						s.applyTurnJellyPose(agentBubbleEl, m.id, 0.08, 0.14)

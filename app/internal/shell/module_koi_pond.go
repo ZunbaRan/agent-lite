@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -116,22 +117,26 @@ var koiPalette = []koiColorway{
 }
 
 type pondFish struct {
-	ID            string
-	Name          string
-	Mood          string // e.g. "摸鱼中", "喝咖啡", "搬砖中", "划水中"
-	IsSelf        bool
-	PeerAddr      string
-	ColorIdx      int
-	Scale         float32 // 1.08 .. 1.30
-	X, Y          float32 // normalized 0..1 inside pond
-	Angle         float32 // radians
-	Speed         float32 // normalized units / sec
-	TurnVel       float32 // smooth angular steering
-	TailPhase     float32
-	BubbleText    string
-	BubbleUntil   time.Time
-	BubbleStarted time.Time
-	LastSeen      time.Time
+	ID              string
+	Name            string
+	Mood            string // e.g. "摸鱼中", "喝咖啡", "搬砖中", "划水中"
+	IsSelf          bool
+	PeerAddr        string
+	ColorIdx        int
+	Scale           float32 // 1.08 .. 1.30
+	X, Y            float32 // normalized 0..1 inside pond
+	TargetX         float32 // synced target for remote room fish
+	TargetY         float32
+	HasRemoteTarget bool
+	Angle           float32 // radians
+	Speed           float32 // normalized units / sec
+	TurnVel         float32 // smooth angular steering
+	TailPhase       float32
+	BubbleText      string
+	BubbleUntil     time.Time
+	BubbleStarted   time.Time
+	LastBubbleSeq   int64
+	LastSeen        time.Time
 }
 
 type pondAirBubble struct {
@@ -172,22 +177,25 @@ type koiPondPersisted struct {
 }
 
 type koiPondState struct {
-	mu           sync.Mutex
-	loaded       bool
-	myMood       string
-	feedCount    int
-	fish         []*pondFish
-	bubbles      []pondAirBubble
-	ripples      []pondRipple
-	pellets      []pondPellet
-	history      []PondBubbleLogEntry
-	lastStepTime time.Time
-	lastPeerSync time.Time
-	lastLANScan  time.Time
-	scanningLAN  bool
-	draftMsg     string
-	statusToast  string
-	rng          uint64
+	mu             sync.Mutex
+	loaded         bool
+	room           *koiLANRoom
+	myMood         string
+	feedCount      int
+	fish           []*pondFish
+	bubbles        []pondAirBubble
+	ripples        []pondRipple
+	pellets        []pondPellet
+	history        []PondBubbleLogEntry
+	lastStepTime   time.Time
+	lastPeerSync   time.Time
+	lastLANScan    time.Time
+	scanningLAN    bool
+	showRoomDrawer bool
+	draftMsg       string
+	draftJoin      string
+	statusToast    string
+	rng            uint64
 }
 
 var (
@@ -232,6 +240,7 @@ func (st *koiPondState) ensureInitialized(s *Shell) {
 		return
 	}
 	st.loaded = true
+	st.room = newKoiLANRoom()
 	if p := koiPondStorePath(s); p != "" {
 		if raw, err := os.ReadFile(p); err == nil {
 			var saved koiPondPersisted
@@ -306,7 +315,7 @@ func (st *koiPondState) syncSelfAndPeersLocked(s *Shell) {
 	st.lastPeerSync = now
 	selfID, selfName := st.selfAgentIdentity(s)
 
-	// 1. Ensure self fish exists.
+	// Ensure self fish exists (remote colleagues only join via explicit LAN Pond Room!).
 	var selfFish *pondFish
 	for _, f := range st.fish {
 		if f.IsSelf {
@@ -336,68 +345,6 @@ func (st *koiPondState) syncSelfAndPeersLocked(s *Shell) {
 		selfFish.Mood = st.myMood
 		selfFish.LastSeen = now
 	}
-
-	// 2. Sync live LAN A2A peers into the pond.
-	var onlinePeers []a2a.Peer
-	if node := s.A2ANode(); node != nil {
-		for _, peer := range node.Peers() {
-			if strings.EqualFold(peer.Status, "online") {
-				onlinePeers = append(onlinePeers, peer)
-			}
-		}
-	}
-
-	seenPeer := map[string]bool{}
-	for _, peer := range onlinePeers {
-		pid := strings.TrimSpace(peer.AgentID)
-		if pid == "" {
-			pid = strings.TrimSpace(peer.Addr)
-		}
-		if pid == "" || pid == selfID {
-			continue
-		}
-		seenPeer[pid] = true
-		pname := strings.TrimSpace(peer.AgentName)
-		if pname == "" {
-			pname = peer.Addr
-		}
-		var existing *pondFish
-		for _, f := range st.fish {
-			if !f.IsSelf && (f.ID == pid || (peer.Addr != "" && f.PeerAddr == peer.Addr)) {
-				existing = f
-				break
-			}
-		}
-		if existing != nil {
-			existing.Name = pname
-			existing.PeerAddr = peer.Addr
-			existing.LastSeen = now
-		} else {
-			st.fish = append(st.fish, &pondFish{
-				ID:        pid,
-				Name:      pname,
-				Mood:      "摸鱼中",
-				PeerAddr:  peer.Addr,
-				ColorIdx:  fishColorForID(pid),
-				Scale:     1.08 + st.nextFloat()*0.22,
-				X:         0.18 + st.nextFloat()*0.64,
-				Y:         0.20 + st.nextFloat()*0.60,
-				Angle:     st.nextFloat() * 2 * math.Pi,
-				Speed:     0.06 + st.nextFloat()*0.03,
-				TailPhase: st.nextFloat() * 6.28,
-				LastSeen:  now,
-			})
-		}
-	}
-
-	// Remove offline LAN peers cleanly.
-	filtered := st.fish[:0]
-	for _, f := range st.fish {
-		if f.IsSelf || seenPeer[f.ID] {
-			filtered = append(filtered, f)
-		}
-	}
-	st.fish = filtered
 }
 
 func (st *koiPondState) spawnBubblesForFishLocked(f *pondFish, count int, now time.Time) {
@@ -431,13 +378,6 @@ func (st *koiPondState) stepPhysics(s *Shell, now time.Time) {
 	if now.Sub(st.lastPeerSync) >= 2*time.Second {
 		st.syncSelfAndPeersLocked(s)
 	}
-	// Auto-scan the LAN every 15s while the pond is actively visible on desktop
-	// (skipped in headless unit tests where s.panel == nil).
-	needAutoScan := s.panel != nil && !st.scanningLAN && (st.lastLANScan.IsZero() || now.Sub(st.lastLANScan) >= 15*time.Second)
-	if needAutoScan {
-		st.lastLANScan = now
-		go s.koiPondScanLAN()
-	}
 
 	if st.lastStepTime.IsZero() {
 		st.lastStepTime = now
@@ -452,8 +392,28 @@ func (st *koiPondState) stepPhysics(s *Shell, now time.Time) {
 		dt = 0.05 // cap step when resuming from hidden window
 	}
 
-	// 1. Update each fish's free-swimming steering + pellet attraction.
+	// 1. Update each fish's free-swimming steering + pellet attraction (or smooth room interpolation for remote fish).
 	for _, f := range st.fish {
+		if !f.IsSelf && f.HasRemoteTarget {
+			dx := f.TargetX - f.X
+			dy := f.TargetY - f.Y
+			dist := float32(math.Hypot(float64(dx), float64(dy)))
+			if dist > 0.002 {
+				desired := float32(math.Atan2(float64(dy), float64(dx)))
+				diff := wrapAngle(desired - f.Angle)
+				f.Angle = wrapAngle(f.Angle + diff*min(1, dt*8.0))
+				step := min(dist, maxF32(0.06, dist*4.5)*dt)
+				f.X = clampF32(f.X+(dx/dist)*step, 0.05, 0.95)
+				f.Y = clampF32(f.Y+(dy/dist)*step, 0.07, 0.93)
+				f.TailPhase += dt * (6.0 + dist*18.0)
+			} else {
+				f.TailPhase += dt * 4.5
+			}
+			if f.BubbleText != "" && now.After(f.BubbleUntil) {
+				f.BubbleText = ""
+			}
+			continue
+		}
 		// Gently drift angular velocity for organic koi wandering.
 		f.TurnVel += (st.nextFloat() - 0.5) * 2.4 * dt
 		f.TurnVel *= (1 - 1.8*dt)
@@ -605,35 +565,22 @@ func (s *Shell) koiPondSendBubble(text string) (broadcastCount int) {
 			st.history = st.history[len(st.history)-koiPondMaxHistory:]
 		}
 	}
-	// Collect online LAN peer addresses.
-	var peerAddrs []string
-	for _, f := range st.fish {
-		if !f.IsSelf && f.PeerAddr != "" {
-			peerAddrs = append(peerAddrs, f.PeerAddr)
-		}
+	if st.room != nil {
+		st.room.mu.Lock()
+		st.room.myBubbleSeq++
+		st.room.mu.Unlock()
 	}
 	st.persistLocked(s)
 	st.mu.Unlock()
 
-	// Broadcast over real LAN A2A node asynchronously (zero UI stall).
-	if node := s.A2ANode(); node != nil && len(peerAddrs) > 0 {
-		broadcastCount = len(peerAddrs)
-		for _, addr := range peerAddrs {
-			target := addr
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				_, _, _ = node.Send(ctx, target, "金鱼池塘气泡", text, "pond_bubble", "koi-pond", "")
-			}()
-		}
-	}
+	// Sync bubble through active LAN Pond Room (Host <-> joined Clients).
+	broadcastCount = st.emitRoomEvent(s, koiNetEvent{Kind: "bubble", Text: text})
 
 	s.koiPondInvalidate()
 	return broadcastCount
 }
 
-// koiPondFeed drops food pellets into the pond and optionally broadcasts a
-// lightweight "pond_feed" splash to LAN peers.
+// koiPondFeed drops food pellets into the pond and broadcasts to joined room members.
 func (s *Shell) koiPondFeed(count int, broadcastLAN bool) {
 	if count <= 0 {
 		count = 4
@@ -654,26 +601,11 @@ func (s *Shell) koiPondFeed(count int, broadcastLAN bool) {
 		})
 	}
 	st.feedCount++
-	var peerAddrs []string
-	if broadcastLAN {
-		for _, f := range st.fish {
-			if !f.IsSelf && f.PeerAddr != "" {
-				peerAddrs = append(peerAddrs, f.PeerAddr)
-			}
-		}
-	}
 	st.persistLocked(s)
 	st.mu.Unlock()
 
-	if node := s.A2ANode(); node != nil && len(peerAddrs) > 0 {
-		for _, addr := range peerAddrs {
-			target := addr
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				_, _, _ = node.Send(ctx, target, "撒鱼食", "🥣 撒了一把鱼食", "pond_feed", "koi-pond", "")
-			}()
-		}
+	if broadcastLAN {
+		st.emitRoomEvent(s, koiNetEvent{Kind: "feed", Count: count})
 	}
 	s.koiPondInvalidate()
 }
@@ -817,15 +749,17 @@ func koiPondModuleDefinition() AgentLiteModule {
 		SkillMarkdown: `# 金鱼池塘 (koi-pond)
 通过 ` + "`module_control`" + ` 操控局域网「金鱼池塘」模块（禁止直接读写 ` + "`modules_data/koi-pond/`" + `）：
 - ` + "`list_fish`" + `：查看当前池塘里有几条鱼（本机 + 局域网在线摸鱼同事）及最近气泡。
-- ` + "`send_bubble`" + `：参数 ` + "`text`" + `，让我的小鱼吐气泡并同步广播给局域网里的在线池塘。
-- ` + "`feed_pond`" + `：参数 ` + "`count`" + `（可选 1–10），向池塘撒鱼食吸引所有小鱼游过来。
+- ` + "`send_bubble`" + `：参数 ` + "`text`" + `，让我的小鱼吐气泡并实时同步给同房间鱼友。
+- ` + "`feed_pond`" + `：参数 ` + "`count`" + `（可选 1–10），向池塘撒鱼食吸引全房间小鱼游过来。
 - ` + "`set_mood`" + `：参数 ` + "`mood`" + `（如「摸鱼中」「喝咖啡」「搬砖中」「划水中」），更新我的小鱼状态标签。
+- ` + "`lan_room`" + `：参数 ` + "`op`" + `（` + "`host`" + ` 开启鱼塘房间 / ` + "`join`" + ` 加入房间 / ` + "`leave`" + ` 离开 / ` + "`status`" + `），可选 ` + "`room_name`" + ` 或 ` + "`addr`" + `。
 - 打开看板内页：` + "`module_control(action:\"open_page\", module_id:\"koi-pond\", page_id:\"pond\")`" + `；或用 ` + "`open_fragment(\"surface:module:koi-pond/pond\")`" + ` 弹出独立桌面悬浮鱼塘卡片。`,
 		Actions: []ModuleActionSpec{
-			{Name: "list_fish", Description: "查看当前池塘鱼群数量、局域网摸鱼在线成员与近期气泡", ReadOnly: true},
-			{Name: "send_bubble", Description: "让我的小鱼吐气泡并广播给局域网在线池塘", ParamsHint: `{"text":"下午茶喝什么？"}`},
-			{Name: "feed_pond", Description: "向池塘撒鱼食吸引鱼群游过来抢食", ParamsHint: `{"count":4}`},
+			{Name: "list_fish", Description: "查看当前鱼塘房间里的鱼群数量、同塘鱼友与近期气泡", ReadOnly: true},
+			{Name: "send_bubble", Description: "让我的小鱼吐气泡并同步给同房间鱼友", ParamsHint: `{"text":"下午茶喝什么？"}`},
+			{Name: "feed_pond", Description: "向池塘撒鱼食吸引全房间鱼群游过来抢食", ParamsHint: `{"count":4}`},
 			{Name: "set_mood", Description: "设置我的小鱼摸鱼状态标签", ParamsHint: `{"mood":"喝咖啡"}`},
+			{Name: "lan_room", Description: "局域网鱼塘开房/加入/离开（op: host|join|leave|status）", ParamsHint: `{"op":"host","room_name":"产品组的摸鱼池塘"}`},
 		},
 		Pages: []ModulePageSpec{
 			{
@@ -939,6 +873,45 @@ func (s *Shell) handleKoiPondAction(action string, payload map[string]any) (Modu
 			Data:    map[string]any{"mood": mood},
 		}, nil
 
+	case "lan_room":
+		op, _ := payload["op"].(string)
+		switch strings.ToLower(strings.TrimSpace(op)) {
+		case "host":
+			roomName, _ := payload["room_name"].(string)
+			addr, err := s.koiPondStartHost(roomName)
+			if err != nil {
+				return ModuleActionResult{}, err
+			}
+			return ModuleActionResult{
+				OK:      true,
+				Message: fmt.Sprintf("局域网鱼塘房间已开启！同事可加入地址：%s", addr),
+				Data:    map[string]any{"mode": "host", "addr": addr},
+			}, nil
+		case "join":
+			addr, _ := payload["addr"].(string)
+			info, err := s.koiPondJoinHost(addr)
+			if err != nil {
+				return ModuleActionResult{}, err
+			}
+			return ModuleActionResult{
+				OK:      true,
+				Message: fmt.Sprintf("已游入鱼塘房间「%s」（房主：%s）", info.RoomName, info.HostName),
+				Data:    map[string]any{"mode": "client", "room_name": info.RoomName, "host_name": info.HostName, "addr": addr},
+			}, nil
+		case "leave", "stop":
+			s.koiPondLeaveRoom()
+			return ModuleActionResult{OK: true, Message: "已离开鱼塘房间，回到单机池塘", Data: map[string]any{"mode": "solo"}}, nil
+		default:
+			st.room.mu.Lock()
+			mode, rName, addr := st.room.mode, st.room.roomName, st.room.hostAddr
+			st.room.mu.Unlock()
+			return ModuleActionResult{
+				OK:      true,
+				Message: fmt.Sprintf("当前鱼塘联机状态：%s（房间：%s · 地址：%s）", mode, rName, addr),
+				Data:    map[string]any{"mode": mode, "room_name": rName, "addr": addr},
+			}, nil
+		}
+
 	default:
 		return ModuleActionResult{}, fmt.Errorf("unknown koi-pond action %q", action)
 	}
@@ -953,16 +926,12 @@ func (s *Shell) renderKoiPondPage() {
 
 	st.mu.Lock()
 	st.syncSelfAndPeersLocked(s)
-	needInitScan := s.panel != nil && !st.scanningLAN && (st.lastLANScan.IsZero() || time.Since(st.lastLANScan) >= 15*time.Second)
-	if needInitScan {
-		st.lastLANScan = time.Now()
-	}
 	totalFish := len(st.fish)
 	lanPeers := 0
 	type fishChipInfo struct {
-		id, name, mood, addr string
-		colorIdx             int
-		isSelf               bool
+		id, name, mood string
+		colorIdx       int
+		isSelf         bool
 	}
 	fishRoster := make([]fishChipInfo, 0, len(st.fish))
 	for _, f := range st.fish {
@@ -970,17 +939,29 @@ func (s *Shell) renderKoiPondPage() {
 			lanPeers++
 		}
 		fishRoster = append(fishRoster, fishChipInfo{
-			id: f.ID, name: f.Name, mood: f.Mood, addr: f.PeerAddr,
+			id: f.ID, name: f.Name, mood: f.Mood,
 			colorIdx: f.ColorIdx, isSelf: f.IsSelf,
 		})
 	}
 	curMood := st.myMood
 	scanning := st.scanningLAN
+	showDrawer := st.showRoomDrawer
 	recent := append([]PondBubbleLogEntry(nil), st.history...)
 	st.mu.Unlock()
-	if needInitScan {
-		go s.koiPondScanLAN()
+
+	st.room.mu.Lock()
+	lanMode := st.room.mode
+	roomName := st.room.roomName
+	roomAddr := st.room.hostAddr
+	roomErr := st.room.lastErr
+	discovered := make([]koiDiscoveredRoom, 0, len(st.room.discovered))
+	for _, d := range st.room.discovered {
+		if time.Since(d.LastSeen) < 60*time.Second {
+			discovered = append(discovered, d)
+		}
 	}
+	st.room.mu.Unlock()
+	sort.Slice(discovered, func(i, j int) bool { return discovered[i].Addr < discovered[j].Addr })
 
 	msgSig := s.strSig("koi:pond:msg", &st.draftMsg)
 	sendMsg := func() {
@@ -991,27 +972,51 @@ func (s *Shell) renderKoiPondPage() {
 		n := s.koiPondSendBubble(v)
 		s.setStr("koi:pond:msg", &st.draftMsg, "")
 		if n > 0 {
-			s.consoleToast(fmt.Sprintf(s.tr("气泡已发出，并同步给 %d 位局域网鱼友", "Bubble sent to %d LAN peer(s)"), n))
+			s.consoleToast(fmt.Sprintf(s.tr("气泡已发出，并同步给同房间 %d 位鱼友", "Bubble synced to %d room peer(s)"), n))
 		}
+	}
+
+	joinSig := s.strSig("koi:pond:join", &st.draftJoin)
+	doJoin := func(addr string) {
+		info, err := s.koiPondJoinHost(addr)
+		if err != nil {
+			s.consoleToast(err.Error())
+			return
+		}
+		s.consoleToast("已游入鱼塘房间「" + info.RoomName + "」")
 	}
 
 	renderBody := func() {
 		// Compact status + controls bar above the water
-		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-			onlineLAN := 1 + lanPeers
-			lbl := fmt.Sprintf(s.tr("🐟 %d 条鱼在摸鱼", "🐟 %d fish in pond"), totalFish)
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+			lbl := fmt.Sprintf(s.tr("🐟 %d 条鱼同塘", "🐟 %d fish in pond"), totalFish)
 			s.consolePill(lbl, theme.SurfaceContainer, theme.Ink2)
-			lanTxt := fmt.Sprintf(s.tr("局域网 %d 人在线", "%d on LAN"), onlineLAN)
-			s.consolePill(lanTxt, theme.SurfaceContainer, theme.Ink2)
+
+			roomPill := s.tr("🌐 单机鱼塘", "🌐 Solo Pond")
+			if lanMode == "host" {
+				roomPill = fmt.Sprintf("🌐 房主 · %d人", 1+lanPeers)
+			} else if lanMode == "client" {
+				roomPill = fmt.Sprintf("🌐 %s · %d人", roomName, 1+lanPeers)
+			}
+			s.consolePill(roomPill, theme.SurfaceLow, theme.Ink2)
 
 			ui.Spacer()
 
-			scanLbl := s.tr("刷新局域网", "Refresh LAN")
-			if scanning {
-				scanLbl = s.tr("自动扫描中…", "Auto-scanning…")
+			roomBtnLbl := s.tr("🌐 联机房间", "🌐 LAN Room")
+			if lanMode == "host" {
+				roomBtnLbl = s.tr("🌐 房间运行中", "🌐 Hosting")
+			} else if lanMode == "client" {
+				roomBtnLbl = s.tr("🌐 已入房", "🌐 Joined")
 			}
-			s.consoleQuietBtn("koi-scan-lan", scanLbl, func() {
-				s.koiPondScanLAN()
+			s.consoleQuietBtn("koi-room-toggle", roomBtnLbl, func() {
+				st.mu.Lock()
+				st.showRoomDrawer = !st.showRoomDrawer
+				openNow := st.showRoomDrawer
+				st.mu.Unlock()
+				if openNow {
+					s.koiPondScanRooms()
+				}
+				s.koiPondInvalidate()
 			})
 			s.consoleQuietBtn("koi-feed-btn", s.tr("撒鱼食", "Feed"), func() {
 				s.koiPondFeed(5, true)
@@ -1021,15 +1026,80 @@ func (s *Shell) renderKoiPondPage() {
 			}
 		})
 
-		// Live LAN Fish Roster Strip (shows everyone auto-discovered on LAN + self)
+		// Toggleable Quiet M3E LAN Room Drawer (Host / Discover / Join by IP)
+		if showDrawer {
+			s.consoleCard("koi-room-drawer", func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+					ui.Text(s.tr("🌐 局域网鱼塘房间", "🌐 LAN Pond Room")).Style(style.FontSize(curLook().Type.Meta), style.FontWeight(600), style.TextColor(theme.Ink))
+					if lanMode == "host" {
+						s.consolePill("房主地址："+roomAddr, theme.SurfaceContainer, theme.Ink)
+						s.consoleQuietBtn("koi-stop-host", "停止房间", func() {
+							s.koiPondLeaveRoom()
+							s.consoleToast("已关闭鱼塘房间")
+						})
+					} else if lanMode == "client" {
+						s.consolePill("当前房间："+roomName+" ("+roomAddr+")", theme.SurfaceContainer, theme.Ink)
+						s.consoleQuietBtn("koi-leave-room", "离开房间", func() {
+							s.koiPondLeaveRoom()
+							s.consoleToast("已回到单机鱼塘")
+						})
+					} else {
+						s.consolePrimaryBtn("koi-start-host", "开启鱼塘房间", func() {
+							addr, err := s.koiPondStartHost("")
+							if err != nil {
+								s.consoleToast(err.Error())
+								return
+							}
+							s.consoleToast("鱼塘房间已开启：" + addr)
+						})
+					}
+					ui.Spacer()
+					scanLbl := s.tr("刷新局域网房间", "Scan Rooms")
+					if scanning {
+						scanLbl = s.tr("扫描中…", "Scanning…")
+					}
+					s.consoleGhostBtn("koi-scan-rooms", scanLbl, func() {
+						s.koiPondScanRooms()
+					})
+				})
+
+				if roomErr != "" {
+					ui.Text(roomErr).Style(style.FontSize(curLook().Type.Caption), style.TextColor(theme.Ink3))
+				}
+
+				if lanMode == "solo" {
+					if len(discovered) > 0 {
+						ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+							ui.Text("发现的局域网鱼塘：").Style(style.FontSize(curLook().Type.Caption), style.TextColor(theme.Ink3))
+							for _, rm := range discovered {
+								rm := rm
+								s.consoleQuietBtn("koi-join-"+rm.Addr, fmt.Sprintf("加入 %s (%d条鱼)", rm.RoomName, rm.FishCount), func() {
+									doJoin(rm.Addr)
+								})
+							}
+						})
+					}
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+						s.bindInput("koi:pond:join", &st.draftJoin, nil).
+							Placeholder("输入房主地址加入（例如 192.168.1.20:19827）…").
+							OnSubmit(func() { doJoin(joinSig.Peek()) }).
+							Key("koi-join-in").Label("鱼塘房主地址").
+							Style(style.Grow(1), s.consoleInputStyle())
+						s.consoleQuietBtn("koi-join-go", "加入房间", func() { doJoin(joinSig.Peek()) })
+					})
+				}
+			})
+		}
+
+		// Live Room Fish Roster Strip (only real room members + self)
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 			for _, fi := range fishRoster {
 				pal := koiPalette[fi.colorIdx%len(koiPalette)]
 				tag := fi.name
 				if fi.isSelf {
 					tag = fi.name + s.tr(" (我)", " (Me)")
-				} else if fi.addr != "" {
-					tag = fi.name + " · LAN"
+				} else if fi.mood != "" {
+					tag = fi.name + " · " + fi.mood
 				}
 				ui.Row().Key("koi-roster-"+fi.id).Style(
 					style.Height(22), style.Padding(0, 8), style.Radius(999), style.Gap(5), style.Align(style.Center),
@@ -1043,9 +1113,9 @@ func (s *Shell) renderKoiPondPage() {
 				})
 			}
 			if lanPeers == 0 {
-				hint := s.tr("每 15s 自动扫描局域网，同事上线将自动游入池塘", "Auto-scanning LAN every 15s — peers swim in automatically")
-				if scanning {
-					hint = s.tr("正在自动扫描局域网在线同事…", "Auto-scanning LAN for online peers…")
+				hint := s.tr("点「🌐 联机房间」开房或加入同事鱼塘，真同塘一起摸鱼吐气泡", "Open or join a LAN Pond Room to swim & bubble together")
+				if lanMode == "host" {
+					hint = fmt.Sprintf("房间已开放（%s），等待同事加入同塘摸鱼…", roomAddr)
 				}
 				ui.Text(hint).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
 			}

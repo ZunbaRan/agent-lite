@@ -124,6 +124,10 @@ func (s *Shell) handleIncomingA2AMessage(msg a2a.Message) {
 		s.handleKoiPondLANMessage(msg)
 		return
 	}
+	if msg.Kind == "pond_host_announce" {
+		s.handleKoiPondHostAnnounce(msg)
+		return
+	}
 	if msg.Kind == "stroll_host_announce" {
 		s.handlePixelStrollLANMessage(msg)
 		return

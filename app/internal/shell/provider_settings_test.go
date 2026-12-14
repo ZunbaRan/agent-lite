@@ -151,6 +151,33 @@ func TestProviderSettingsCustomAPIAndAuthFlows(t *testing.T) {
 		}
 	}
 
+	// ---- 0. DeepSeek API secondary page flow ----
+	if err := ct.Click("DeepSeek API"); err != nil {
+		t.Fatalf("open DeepSeek API secondary page: %v", err)
+	}
+	settle(ct)
+	dsTxt := collectText(ct)
+	for _, want := range []string{"← 返回服务商", "https://api.deepseek.com", "deepseek-v4-flash"} {
+		if !strings.Contains(dsTxt, want) {
+			t.Fatalf("expected %q on DeepSeek API secondary page, got:\n%s", want, dsTxt)
+		}
+	}
+	pDS := providerUI(e.s)
+	e.s.setStr("prov:ds:key", &pDS.dsKeyDraft, "sk-deepseek-updated-9999")
+	e.s.invalidate()
+	settle(ct)
+	if err := ct.Click("保存"); err != nil {
+		t.Fatalf("save DeepSeek API key: %v", err)
+	}
+	settle(ct)
+	if got := e.s.settings.get().DeepSeekAPIKey; got != "sk-deepseek-updated-9999" {
+		t.Fatalf("expected saved DeepSeekAPIKey, got %q", got)
+	}
+	if err := ct.Click("← 返回服务商"); err != nil {
+		t.Fatalf("back from DeepSeek API: %v", err)
+	}
+	settle(ct)
+
 	// ---- 1. Custom API flow ----
 	if err := ct.Click("+ 自定义 API"); err != nil {
 		t.Fatalf("click + 自定义 API: %v", err)

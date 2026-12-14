@@ -89,11 +89,18 @@ var providerRouteIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 type providerUIState struct {
 	// Navigation inside the Providers card:
 	//   ""                 -> overview list
+	//   "deepseek"         -> DeepSeek API secondary page
 	//   "custom:new"       -> create Custom API
 	//   "custom:<id>"      -> edit existing Custom API
 	//   "openai-auth"      -> OpenAI / ChatGPT OAuth page
 	//   "antigravity-acp"  -> Antigravity ACP Google Auth page
 	page string
+
+	// DeepSeek secondary page transient state
+	dsKeyDraft   string
+	dsShowKey    bool
+	dsNotice     string
+	dsError      string
 
 	// Custom API form draft state
 	draftEditingID   string // "" when creating new
@@ -305,6 +312,8 @@ func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 
 	s.renderSettingCardChrome("providers", "c-set-providers", host, func() {
 		switch {
+		case p.page == "deepseek":
+			s.renderDeepSeekProviderView(st, p)
 		case p.page == "custom:new" || strings.HasPrefix(p.page, "custom:"):
 			s.renderCustomProviderEditor(st, p)
 		case p.page == "openai-auth":
@@ -371,9 +380,11 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 	rowCard("prov-row-deepseek", "DS", "DeepSeek API", dsSub, dsBadge, dsBg, dsFg,
 		fmt.Sprintf(s.tr("%d 模型", "%d models"), len(Models)),
 		func() {
-			se := settingItemsExt(s)
-			se.apiKeyReplacing = true
-			s.consoleToast(s.tr("可在下方「DeepSeek API 密钥」卡片更换密钥", "Edit key in the DeepSeek API key card below"))
+			p.page = "deepseek"
+			p.dsNotice = ""
+			p.dsError = ""
+			p.dsShowKey = false
+			s.setStr("prov:ds:key", &p.dsKeyDraft, "")
 			s.invalidate()
 		},
 	)
@@ -486,19 +497,115 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 			)
 		}
 	}
+}
 
-	if p.bridge == nil {
-		ui.Row().Style(
-			style.Padding(8, 11), style.Radius(10), style.Gap(8), style.Align(style.Center),
-			style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-		).Children(func() {
-			ui.Icon(lucide.Plug()).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
-			ui.Text(s.tr(
-				"当前已就绪前端配置与交互流程；pi-go 完成自定义 API / OpenAI Auth / Antigravity ACP 驱动后将自动接通实时调用。",
-				"Frontend flows & local persistence are ready; live calls will wire automatically once pi-go provider drivers land.",
-			)).Style(style.FontSize(11), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-		})
+// ==================== 1B. DEEPSEEK API SECONDARY PAGE ====================
+
+func (s *Shell) renderDeepSeekProviderView(st Settings, p *providerUIState) {
+	configured := s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != ""
+	badgeText, badgeBg, badgeFg := s.tr("未配置", "Needs key"), theme.SurfaceLowest, theme.Ink3
+	if configured {
+		badgeText, badgeBg, badgeFg = s.tr("已配置", "Configured"), theme.OkBg, theme.OkFg
 	}
+
+	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+		s.consoleGhostBtn("prov-ds-back", s.tr("← 返回服务商", "← Providers"), func() {
+			p.page = ""
+			p.dsNotice = ""
+			p.dsError = ""
+			s.invalidate()
+		})
+		ui.Spacer()
+		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text("DeepSeek API").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+			s.consolePill(badgeText, badgeBg, badgeFg)
+		})
+	})
+
+	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+	keySig := s.strSig("prov:ds:key", &p.dsKeyDraft)
+	saveKey := func() {
+		v := strings.TrimSpace(keySig.Peek())
+		if v == "" {
+			p.dsError = s.tr("请输入新的 DeepSeek API 密钥", "Please enter a DeepSeek API key")
+			s.invalidate()
+			return
+		}
+		p.dsError = ""
+		s.SaveAPIKey(v)
+		if s.onKey != nil {
+			if err := s.onKey(v); err != nil {
+				p.dsError = err.Error()
+				s.invalidate()
+				return
+			}
+			s.SetupDone(true, false)
+		}
+		p.dsNotice = s.tr("已保存至 ~/.agent_lite/setting.json", "Saved to ~/.agent_lite/setting.json")
+		s.setStr("prov:ds:key", &p.dsKeyDraft, "")
+		s.recordSettingTouch("api-key")
+		s.consoleToast(s.tr("已更新 DeepSeek API 密钥", "DeepSeek API key updated"))
+		s.invalidate()
+	}
+
+	ui.Column().Style(
+		style.Padding(13, 15), style.Radius(14), style.Gap(10),
+		style.Background(theme.Paper2),
+	).Children(func() {
+		// Endpoint & Protocol info
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(s.tr("接口地址（Endpoint）", "Endpoint")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+				ui.Text("https://api.deepseek.com · OpenAI Chat Completions").Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			})
+			ui.Link(s.tr("获取密钥 ↗", "Get a key ↗"), "https://platform.deepseek.com/api_keys").Style(style.FontSize(11.5), style.FontWeight(500))
+		})
+
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+
+		// API Key input with show/hide + save
+		keyLabel := s.tr("API 密钥（明文保存于 ~/.agent_lite/setting.json）", "API Key (stored in ~/.agent_lite/setting.json)")
+		if m := maskAPIKey(st.DeepSeekAPIKey); m != "" {
+			keyLabel = s.tr("API 密钥（当前：", "API Key (current: ") + m + s.tr("）", ")")
+		}
+		ui.Column().Style(style.Gap(5)).Children(func() {
+			ui.Text(keyLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				s.bindInput("prov:ds:key", &p.dsKeyDraft, func(string) {
+					p.dsError = ""
+				}).Password(!p.dsShowKey).Placeholder("sk-…").OnSubmit(saveKey).
+					Key("prov-ds-key-in").Label(s.tr("DeepSeek API 密钥", "DeepSeek API key")).
+					Style(style.Grow(1), s.consoleInputStyle())
+				eyeLbl := s.tr("显示", "Show")
+				if p.dsShowKey {
+					eyeLbl = s.tr("隐藏", "Hide")
+				}
+				s.consoleQuietBtn("prov-ds-key-eye", eyeLbl, func() {
+					p.dsShowKey = !p.dsShowKey
+					s.invalidate()
+				})
+				s.consolePrimaryBtn("prov-ds-key-save", s.tr("保存", "Save"), saveKey)
+			})
+		})
+
+		// Built-in DeepSeek models list
+		ui.Column().Style(style.Gap(5)).Children(func() {
+			ui.Text(fmt.Sprintf(s.tr("内置模型 (%d)", "Built-in Models (%d)"), len(Models))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				for _, m := range Models {
+					s.consolePill(m, theme.SurfaceLowest, theme.Ink2)
+				}
+			})
+		})
+
+		if p.dsNotice != "" {
+			ui.Text(p.dsNotice).Style(style.FontSize(11.5), style.TextColor(theme.OkFg))
+		}
+		if p.dsError != "" {
+			ui.Text(p.dsError).Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
+		}
+	})
 }
 
 // ==================== 2. CUSTOM API EDITOR (DS-BOT PARITY) ====================

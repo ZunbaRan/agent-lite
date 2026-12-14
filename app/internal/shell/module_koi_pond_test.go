@@ -120,7 +120,7 @@ func TestKoiPondBoardPageAndFloatingCardTearOut(t *testing.T) {
 	}
 	settle(ct)
 	txt := collectText(ct)
-	for _, want := range []string{"金鱼池塘", "↗ 弹出池塘卡片", "扫描局域网", "撒鱼食", "吐气泡"} {
+	for _, want := range []string{"金鱼池塘", "↗ 弹出池塘卡片", "刷新局域网", "撒鱼食", "吐气泡"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("expected %q on Koi Pond Board page, got:\n%s", want, txt)
 		}

@@ -279,6 +279,13 @@ func (s *Shell) NavigateToConsoleSetting(tab, settingID, returnView string) {
 		ia.returnView = returnView
 	}
 	ve.settingsTab = tab
+	if tab == "models" {
+		if settingID == "api-key" {
+			providerUI(s).page = "deepseek"
+		} else if settingID != "providers" {
+			providerUI(s).page = ""
+		}
+	}
 	if tab == "connectors" {
 		if strings.HasPrefix(settingID, "mcp-") {
 			ia.connSubTab = "mcp"
@@ -680,7 +687,6 @@ func (s *Shell) consoleSettingsModelsTab() {
 		return
 	}
 	s.renderSettingItem("default-model", host)
-	s.renderSettingItem("api-key", host)
 	s.renderSettingItem("smart-suggest", host)
 	s.renderSettingItem("providers", host)
 }

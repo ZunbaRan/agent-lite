@@ -496,6 +496,13 @@ func (st *koiPondState) stepPhysics(s *Shell, now time.Time) {
 	if now.Sub(st.lastPeerSync) >= 2*time.Second {
 		st.syncSelfAndPeersLocked(s)
 	}
+	// Auto-scan the LAN every 15s while the pond is actively visible on desktop
+	// (skipped in headless unit tests where s.panel == nil).
+	needAutoScan := s.panel != nil && !st.scanningLAN && (st.lastLANScan.IsZero() || now.Sub(st.lastLANScan) >= 15*time.Second)
+	if needAutoScan {
+		st.lastLANScan = now
+		go s.koiPondScanLAN()
+	}
 
 	if st.lastStepTime.IsZero() {
 		st.lastStepTime = now
@@ -1072,18 +1079,35 @@ func (s *Shell) renderKoiPondPage() {
 
 	st.mu.Lock()
 	st.syncSelfAndPeersLocked(s)
+	needInitScan := s.panel != nil && !st.scanningLAN && (st.lastLANScan.IsZero() || time.Since(st.lastLANScan) >= 15*time.Second)
+	if needInitScan {
+		st.lastLANScan = time.Now()
+	}
 	totalFish := len(st.fish)
 	lanPeers := 0
 	demoFish := st.demoCount
+	type fishChipInfo struct {
+		id, name, mood, addr string
+		colorIdx             int
+		isSelf, isDemo       bool
+	}
+	fishRoster := make([]fishChipInfo, 0, len(st.fish))
 	for _, f := range st.fish {
 		if !f.IsSelf && !f.IsDemo {
 			lanPeers++
 		}
+		fishRoster = append(fishRoster, fishChipInfo{
+			id: f.ID, name: f.Name, mood: f.Mood, addr: f.PeerAddr,
+			colorIdx: f.ColorIdx, isSelf: f.IsSelf, isDemo: f.IsDemo,
+		})
 	}
 	curMood := st.myMood
 	scanning := st.scanningLAN
 	recent := append([]PondBubbleLogEntry(nil), st.history...)
 	st.mu.Unlock()
+	if needInitScan {
+		go s.koiPondScanLAN()
+	}
 
 	msgSig := s.strSig("koi:pond:msg", &st.draftMsg)
 	sendMsg := func() {
@@ -1112,9 +1136,9 @@ func (s *Shell) renderKoiPondPage() {
 
 			ui.Spacer()
 
-			scanLbl := s.tr("扫描局域网", "Scan LAN")
+			scanLbl := s.tr("刷新局域网", "Refresh LAN")
 			if scanning {
-				scanLbl = s.tr("扫描中…", "Scanning…")
+				scanLbl = s.tr("自动扫描中…", "Auto-scanning…")
 			}
 			s.consoleQuietBtn("koi-scan-lan", scanLbl, func() {
 				s.koiPondScanLAN()
@@ -1155,6 +1179,35 @@ func (s *Shell) renderKoiPondPage() {
 						f.win.Focus()
 					}
 				})
+			}
+		})
+
+		// Live LAN Fish Roster Strip (shows everyone auto-discovered on LAN + self)
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+			for _, fi := range fishRoster {
+				pal := koiPalette[fi.colorIdx%len(koiPalette)]
+				tag := fi.name
+				if fi.isSelf {
+					tag = fi.name + s.tr(" (我)", " (Me)")
+				} else if fi.isDemo {
+					tag = fi.name + s.tr(" · 体验", " · Demo")
+				} else if fi.addr != "" {
+					tag = fi.name + " · LAN"
+				}
+				ui.Row().Key("koi-roster-"+fi.id).Style(
+					style.Height(22), style.Padding(0, 8), style.Radius(999), style.Gap(5), style.Align(style.Center),
+					style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+				).Children(func() {
+					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(pal.Body))
+					ui.Text(tag).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+				})
+			}
+			if lanPeers == 0 {
+				hint := s.tr("每 15s 自动扫描局域网，同事上线将自动游入池塘", "Auto-scanning LAN every 15s — peers swim in automatically")
+				if scanning {
+					hint = s.tr("正在自动扫描局域网在线同事…", "Auto-scanning LAN for online peers…")
+				}
+				ui.Text(hint).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
 			}
 		})
 

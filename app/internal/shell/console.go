@@ -2966,13 +2966,9 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 								}
 							})
 
-							if showCitations || citesCount > 0 {
-								citeLbl := s.tr("引用依据", "Citations")
-								badge := ""
-								if citesCount > 0 {
-									citeLbl = fmt.Sprintf(s.tr("引用依据 (%d)", "Citations (%d)"), citesCount)
-									badge = fmt.Sprint(citesCount)
-								}
+							if citesCount > 0 {
+								citeLbl := fmt.Sprintf(s.tr("引用依据 (%d)", "Citations (%d)"), citesCount)
+								badge := fmt.Sprint(citesCount)
 								hoverIcon(fmt.Sprintf("c-act-cites-%d", m.id), citeLbl, lucide.BookOpen(), badge, func() {
 									s.console.sideTaskPaneOpen = false
 									s.console.rightDrawerOpen = true
@@ -3299,7 +3295,56 @@ type consoleCiteItem struct {
 	Excerpt     string
 	ProjectID   string
 	ProjectName string
-	Kind        string // "receipt" | "source"
+	Kind        string // "project_file" | "source" | "wiki" | "project_wiki" | "memory" | "project"
+}
+
+func classifyRecallSource(raw string) string {
+	t := strings.TrimSpace(raw)
+	switch {
+	case strings.HasPrefix(t, "personal:[["):
+		return "wiki"
+	case strings.HasPrefix(t, "project:") && strings.Contains(t, "[["):
+		return "project_wiki"
+	case strings.HasPrefix(t, "(") && strings.Contains(t, ")"):
+		return "memory"
+	case strings.Contains(t, "/sources/") || strings.HasPrefix(t, "projects/") || strings.Contains(t, "/"):
+		return "project_file"
+	default:
+		return "memory"
+	}
+}
+
+func classifyReceiptKind(r memory.ContextReceipt) string {
+	hasFile, hasProjWiki, hasWiki, hasMemory := false, false, false, false
+	for _, src := range r.AutoRecallSources {
+		if strings.TrimSpace(src) == "" {
+			continue
+		}
+		switch classifyRecallSource(src) {
+		case "project_file":
+			hasFile = true
+		case "project_wiki":
+			hasProjWiki = true
+		case "wiki":
+			hasWiki = true
+		case "memory":
+			hasMemory = true
+		}
+	}
+	switch {
+	case hasFile:
+		return "project_file"
+	case hasProjWiki:
+		return "project_wiki"
+	case hasWiki:
+		return "wiki"
+	case hasMemory:
+		return "memory"
+	case len(r.MountedProjects) > 0 || strings.TrimSpace(r.PassiveProjectHit) != "":
+		return "project"
+	default:
+		return ""
+	}
 }
 
 func sanitizeCiteText(raw string) string {
@@ -3337,10 +3382,26 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 	if s.mem == nil {
 		return out
 	}
+	activeSessID := strings.TrimSpace(s.sess.activeID)
+	if activeSessID == "" {
+		activeSessID = mainSessionID
+	}
 	seenTitle := map[string]bool{}
 
-	// 1. Live CTX-05 context receipts (cleaned & deduplicated)
-	for _, r := range s.mem.RecentContextReceipts(10) {
+	// 1. Per-session real citations (project files / Wiki / historical memory / mounted projects).
+	// Strictly scoped to the active session, and skips turns that only loaded baseline rules.
+	for _, r := range s.mem.RecentContextReceipts(30) {
+		rSessID := strings.TrimSpace(r.SessionID)
+		if rSessID == "" {
+			rSessID = mainSessionID
+		}
+		if rSessID != activeSessID {
+			continue
+		}
+		kind := classifyReceiptKind(r)
+		if kind == "" {
+			continue
+		}
 		title := sanitizeCiteText(r.PromptPreview)
 		if isTrivialReceiptTitle(title) {
 			continue
@@ -3351,9 +3412,6 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 		seenTitle[title] = true
 
 		var parts []string
-		if len(r.MountedProjects) > 0 {
-			parts = append(parts, s.tr("挂载项目：", "Mounted: ")+strings.Join(r.MountedProjects, ", "))
-		}
 		if len(r.AutoRecallSources) > 0 {
 			var cleanSrcs []string
 			for _, src := range r.AutoRecallSources {
@@ -3362,19 +3420,19 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 				}
 			}
 			if len(cleanSrcs) > 0 {
-				parts = append(parts, s.tr("检索参考：", "Recalled: ")+strings.Join(cleanSrcs, " · "))
+				parts = append(parts, s.tr("来源：", "Sources: ")+strings.Join(cleanSrcs, " · "))
 			}
 		}
-		if len(r.ActiveRules) > 0 {
-			parts = append(parts, fmt.Sprintf(s.tr("生效规则 %d 条", "%d active rules"), len(r.ActiveRules)))
+		if len(r.MountedProjects) > 0 {
+			parts = append(parts, s.tr("挂载项目：", "Mounted: ")+strings.Join(r.MountedProjects, ", "))
 		}
 		if r.PassiveProjectHit != "" {
 			parts = append(parts, s.tr("命中项目：", "Matched project: ")+r.PassiveProjectHit)
 		}
-		excerpt := consoleExcerpt(strings.Join(parts, " · "), 120)
-		if excerpt == "" {
-			excerpt = s.tr("当前会话已注入本地项目与规则上下文", "Workspace project context and rules assembled")
+		if len(r.ActiveRules) > 0 {
+			parts = append(parts, s.tr("规则：", "Rules: ")+strings.Join(r.ActiveRules, "、"))
 		}
+		excerpt := consoleExcerpt(strings.Join(parts, " · "), 140)
 		pid := ""
 		if len(r.MountedProjects) > 0 {
 			pid = r.MountedProjects[0]
@@ -3394,7 +3452,7 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 			Excerpt:     excerpt,
 			ProjectID:   pid,
 			ProjectName: pname,
-			Kind:        "receipt",
+			Kind:        kind,
 		})
 	}
 
@@ -3417,7 +3475,7 @@ func (s *Shell) consoleCollectCitations() []consoleCiteItem {
 		for _, k := range keys {
 			out = append(out, consoleCiteItem{
 				Title:       k,
-				Subtitle:    s.tr("项目源文件", "Project Source") + " · " + pname,
+				Subtitle:    s.tr("项目文件", "Project File") + " · " + pname,
 				Excerpt:     consoleExcerpt(sanitizeCiteText(srcs[k]), 110),
 				ProjectID:   pid,
 				ProjectName: pname,
@@ -3680,9 +3738,20 @@ func (s *Shell) consoleRightDrawerCites() {
 	for i, item := range cites {
 		i, item := i, item
 		focused := s.console.focusedCiteIdx == i
-		kindLbl := s.tr("记忆回执", "Context")
-		if item.Kind == "source" {
-			kindLbl = s.tr("源文件", "Source")
+		var kindLbl string
+		switch item.Kind {
+		case "project_file", "source":
+			kindLbl = s.tr("项目文件", "Project File")
+		case "wiki":
+			kindLbl = s.tr("Wiki", "Wiki")
+		case "project_wiki":
+			kindLbl = s.tr("项目 Wiki", "Project Wiki")
+		case "memory":
+			kindLbl = s.tr("历史记忆", "History Memory")
+		case "project":
+			kindLbl = s.tr("项目上下文", "Project")
+		default:
+			kindLbl = s.tr("参考来源", "Reference")
 		}
 		cardSt := style.Of(
 			style.Padding(11, 12), style.Radius(14), style.Gap(7),

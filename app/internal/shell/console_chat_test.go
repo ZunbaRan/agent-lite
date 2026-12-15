@@ -626,3 +626,80 @@ func TestConsoleConfirmSkipA2AReadOnlyAndXraySlotTag(t *testing.T) {
 		t.Fatalf("expected 前往待办 to navigate to Inbox, got %q", e.s.console.view)
 	}
 }
+
+func TestConsoleCitationsSessionScopedAndTypedLabels(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	e.s.mem = memory.Open(t.TempDir())
+	e.s.sess.activeID = mainSessionID
+
+	// 1. Rules-only receipt in main session must NOT show up as a citation.
+	_ = e.s.mem.RecordContextReceipt(memory.ContextReceipt{
+		SessionID:     mainSessionID,
+		SessionKind:   "main",
+		PromptPreview: "你在什么目录下啊",
+		ActiveRules:   []string{"L1 安全规则", "USER.md"},
+	})
+	// 2. Receipt in another session must NOT leak into main session.
+	_ = e.s.mem.RecordContextReceipt(memory.ContextReceipt{
+		SessionID:         "wb-other-session",
+		SessionKind:       "workbench",
+		PromptPreview:     "工作台专属问题",
+		AutoRecallSources: []string{"personal:[[workbench-notes]] — 仅属于工作台"},
+	})
+	if got := e.s.consoleCollectCitations(); len(got) != 0 {
+		t.Fatalf("expected 0 citations for rules-only + other-session receipts, got %+v", got)
+	}
+
+	// 3. Real references in main session get distinct kinds (Wiki / 历史记忆 / 项目文件), never 记忆回执.
+	_ = e.s.mem.RecordContextReceipt(memory.ContextReceipt{
+		SessionID:         mainSessionID,
+		SessionKind:       "main",
+		PromptPreview:     "查看个人设计偏好",
+		AutoRecallSources: []string{"personal:[[design-pref]] — Material Design 3 Expressive"},
+	})
+	_ = e.s.mem.RecordContextReceipt(memory.ContextReceipt{
+		SessionID:         mainSessionID,
+		SessionKind:       "main",
+		PromptPreview:     "回顾昨天聊的缓存方案",
+		AutoRecallSources: []string{"(main/user 12-14 10:00) KV-Cache 命中的关键"},
+	})
+	_ = e.s.mem.RecordContextReceipt(memory.ContextReceipt{
+		SessionID:         mainSessionID,
+		SessionKind:       "main",
+		PromptPreview:     "核对接口文档",
+		AutoRecallSources: []string{"projects/proj-alpha/sources/spec.md"},
+		ActiveRules:       []string{"安全边界规则"},
+	})
+
+	cites := e.s.consoleCollectCitations()
+	if len(cites) != 3 {
+		t.Fatalf("expected 3 typed citations in main session, got %d: %+v", len(cites), cites)
+	}
+	wantKinds := map[string]string{
+		"核对接口文档":     "project_file",
+		"回顾昨天聊的缓存方案": "memory",
+		"查看个人设计偏好":   "wiki",
+	}
+	for _, c := range cites {
+		if want, ok := wantKinds[c.Title]; !ok || c.Kind != want {
+			t.Fatalf("unexpected citation %+v (want kind %q)", c, want)
+		}
+	}
+
+	// Render right drawer cites tab and verify concrete Chinese labels & absence of "记忆回执".
+	e.s.console.view = cViewChat
+	e.s.console.rightDrawerOpen = true
+	e.s.console.rightDrawerTab = "cites"
+	e.s.invalidate()
+	settle(ct)
+	txt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"项目文件", "历史记忆", "Wiki", "安全边界规则"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("expected %q in right drawer cites, got %s", want, txt)
+		}
+	}
+	if strings.Contains(txt, "记忆回执") {
+		t.Fatalf("should no longer render confusing label 记忆回执, got %s", txt)
+	}
+}

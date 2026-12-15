@@ -10,28 +10,6 @@ import (
 	"agentlite/internal/pixelart"
 )
 
-// ==================== PIXEL STROLL ENGINE (960x540 2X-HD PURE-GO 60FPS) ====================
-//
-// High-resolution 2D pure-Go pixel renderer replicating Stardew Valley's
-// Pelican Town + Far-Left Sunshine Farm at 960x540 (2x resolution, 4x pixel
-// density) and 60fps:
-//   1. 2x-upscaled surface-culled Sprite Stacking voxel architecture (Farmhouse,
-//      Greenhouse, Red Barn, Chicken Coop, Harvey's Clinic, Pierre's Store,
-//      Stardrop Saloon, Jodi/Haley Willow Lane cottages, Sewer Grate, 1 River
-//      Road, Mayor's Manor + Pickup Truck, Pam's Silver Trailer, Blue Market,
-//      Clint's Blacksmith, Museum & Library, 3 Bridges, Fountain, Lamps, Trash
-//      Cans, 7 Crops & Flower Bouquets, 10 Q-Version Farm Animals, and
-//      stripe-free 1:1 cardinal-rotated outlined characters).
-//   2. 20-minute realistic day-night cycle (1200s): distinct Morning (dew-peach),
-//      Noon (vivid midday), Sunset (amber-apricot), and Deep Starry Night (deep
-//      indigo moonlight + glowing cobalt river + warm golden circular streetlamp
-//      & cottage window light pools + drifting fireflies), plus smooth automatic
-//      weather transitions (Sunny / Spring Breeze / Sakura Rain).
-//   3. Zero-stat cozy gameplay: 24 crop plots on the Far-Left Farm, Q-version
-//      cats/dogs/pigs/sheep/chicks + swimming ducks in the Farm Duck Pond,
-//      4 interactive metal trash cans, active Fishing (bite -> reel!) at both
-//      Farm Duck Pond and Pelican River, AI Villager dialogue, and LAN rooms.
-
 const (
 	psViewW  = 960
 	psViewH  = 540
@@ -75,10 +53,11 @@ var psBayer4x4 = [4][4]uint8{
 
 // Surface/terrain masks for strict grass-water separation.
 const (
-	psMaskGrass uint8 = 0
-	psMaskPath  uint8 = 1
-	psMaskWater uint8 = 2
-	psMaskSolid uint8 = 3 // building footprints & solid trunks
+	psWaterDepth float32 = -1000
+	psMaskGrass  uint8   = 0
+	psMaskPath   uint8   = 1
+	psMaskWater  uint8   = 2
+	psMaskSolid  uint8   = 3 // building footprints & solid trunks
 )
 
 type psRGB struct {
@@ -87,8 +66,8 @@ type psRGB struct {
 
 type psGrassBlade struct {
 	wx, wy     uint16
-	height     uint8 // 8..13 px crisp 2x blades
-	clumpShade int8  // -18..+18 grouped in 8x8 world cells
+	height     uint8
+	clumpShade int8
 	phase      uint8 // 0..255
 	flower     uint8 // 0=none, 1=cream, 2=sky, 3=buttercup
 }
@@ -103,13 +82,9 @@ type psProp struct {
 	solidRY   int
 	sprite    *psSprite
 	decal     bool
+	canopy    bool
 	swayStart float32
 	swayAmp   float32
-	swayPhase float32
-	swayX     float32
-	swayY     float32
-	swayVX    float32
-	swayVY    float32
 	bobAmp    float32
 	bobPhase  float32
 	lightR    float32
@@ -183,6 +158,7 @@ type psFarmAnimal struct {
 	TargetY     float32 `json:"-"`
 	Facing      float32 `json:"-"`
 	WalkPhase   float32 `json:"-"`
+	pace        float32
 	PauseTimer  float32 `json:"-"`
 	RippleTimer float32 `json:"-"`
 	InPond      bool    `json:"in_pond"`
@@ -199,13 +175,15 @@ type psTrashCan struct {
 }
 
 type psAITrigger struct {
-	NPCID        string
-	Name         string
-	Role         string
-	Persona      string
-	Weather      string
-	Landmark     string
-	PlayerAction string
+	Message, History string
+	Request          uint64
+	NPCID            string
+	Name             string
+	Role             string
+	Persona          string
+	Weather          string
+	Landmark         string
+	PlayerAction     string
 }
 
 type psWaterRipple struct {
@@ -215,27 +193,32 @@ type psWaterRipple struct {
 }
 
 type psNPC struct {
-	id           string
-	name         string
-	role         string
-	wx, wy       float32
-	homeX        float32
-	homeY        float32
-	targetX      float32
-	targetY      float32
-	facing       float32
-	walkPhase    float32
-	speed        float32
-	pauseTimer   float32
-	outfit       int
-	persona      string
-	greeting     string
-	localLines   []string
-	localLineIdx int
-	aiCooldown   float32
-	aiPending    bool
-	bubble       string
-	bubbleTTL    float32
+	scene            string
+	memory           []string
+	request          uint64
+	greeted, waiting bool
+	draft            string
+	id               string
+	name             string
+	role             string
+	wx, wy           float32
+	homeX            float32
+	homeY            float32
+	targetX          float32
+	targetY          float32
+	facing           float32
+	walkPhase        float32
+	speed            float32
+	pauseTimer       float32
+	outfit           int
+	persona          string
+	greeting         string
+	localLines       []string
+	localLineIdx     int
+	aiCooldown       float32
+	aiPending        bool
+	bubble           string
+	bubbleTTL        float32
 }
 
 type psLandmark struct {
@@ -277,6 +260,7 @@ type psFishingState struct {
 }
 
 type psEngine struct {
+	psAdventure
 	fb       *image.RGBA
 	depth    []float32 // psViewW * psViewH shared depth buffer
 	terrain  []uint8   // psWorldW * psWorldH ground RGBA (4 bytes/px) prebaked
@@ -285,6 +269,8 @@ type psEngine struct {
 	lightMap []uint8   // psWorldW * psWorldH prebaked warm light pool (0..255 = m*100) for O(1) 60fps lookup
 
 	// Spatial buckets of grass blades indexed by row band (24px tall bands) for fast frustum culling.
+	psGrassMotion
+
 	grassBands [][]psGrassBlade
 	totalGrass int
 
@@ -319,7 +305,7 @@ type psEngine struct {
 
 	// Kynseed 2D pixel sprites loaded from embedded paletted PNG atlas
 	charSprites       [psOutfitCount][3][3]*psSprite
-	animalSprites     map[string][3]*psSprite
+	animalSprites     map[string][3]psAnimalPoses
 	cropSprites       [7][3]*psSprite
 	trashClosedSprite *psSprite
 	trashOpenSprite   *psSprite
@@ -350,27 +336,27 @@ type psEngine struct {
 
 	// Automatic 20-minute day-night cycle & weather simulation
 	dayPhase      float32 // 0..1 continuous loop (0.0=06:00 Morning, 0.25=12:00 Noon, 0.50=18:00 Sunset, 0.75=00:00 Night)
-	weatherMode   string  // "sunny" | "breeze" | "rain"
+	weatherMode   string
 	weatherTimer  float32
+	gust          float32 // shared wind strength this frame
 	rainIntensity float32 // 0..1 smooth fade
 	rainWaterCD   float32
 	rainDrops     []psRainDrop
 	timeMode      string // derived label ("morning"|"noon"|"sunset"|"night")
-	windMode      string // derived label ("gentle"|"breeze")
 	simTime       float32
 	rng           uint64
 }
 
 func newPixelStrollEngine() *psEngine {
 	e := &psEngine{
-		fb:            image.NewRGBA(image.Rect(0, 0, psViewW, psViewH)),
-		depth:         make([]float32, psViewW*psViewH),
-		terrain:       make([]uint8, psWorldW*psWorldH*4),
-		mask:          make([]uint8, psWorldW*psWorldH),
-		waterD:        make([]uint8, psWorldW*psWorldH),
-		lightMap:      make([]uint8, psWorldW*psWorldH),
-		grassBands:    make([][]psGrassBlade, (psWorldH+23)/24),
-		animalSprites: map[string][3]*psSprite{},
+		fb:       image.NewRGBA(image.Rect(0, 0, psViewW, psViewH)),
+		depth:    make([]float32, psViewW*psViewH),
+		terrain:  make([]uint8, psWorldW*psWorldH*4),
+		mask:     make([]uint8, psWorldW*psWorldH),
+		waterD:   make([]uint8, psWorldW*psWorldH),
+		lightMap: make([]uint8, psWorldW*psWorldH),
+
+		animalSprites: map[string][3]psAnimalPoses{},
 		playerX:       1088, // Pelican Town Square Red-Brick Medallion!
 		playerY:       620,
 		playerFacing:  math.Pi * 0.5,
@@ -379,7 +365,6 @@ func newPixelStrollEngine() *psEngine {
 		weatherMode:   "sunny",
 		weatherTimer:  48.0,
 		timeMode:      "morning",
-		windMode:      "gentle",
 		rng:           0x51a7c0ffee123456,
 	}
 	e.buildModels()
@@ -387,6 +372,7 @@ func newPixelStrollEngine() *psEngine {
 	e.bakeLightMap()
 	e.populateGrass()
 	e.populateNPCs()
+	e.populateResidents()
 	e.populateStarterAnimals()
 	e.seedInitialPetals()
 	e.seedRainDrops()
@@ -534,10 +520,14 @@ func (e *psEngine) buildWorld() {
 			edgeWobY := 4.2*psFastSin(fx*0.045+1.2) + 2.2*psFastCos(fx*0.105)
 
 			// North cliff terrace wall separating upper Park/Fountain from Pelican Town Square
-			cliffY := float32(288.0) + 5.0*psFastSin(fx*0.014)
-			onStairLeft := fx >= 962 && fx <= 1018 && fy >= cliffY-24 && fy <= cliffY+44
-			onStairRight := fx >= 1344 && fx <= 1400 && fy >= cliffY-24 && fy <= cliffY+44
-			onCliffWall := fx >= 752 && fx < scx-shw-36 && fy >= cliffY-12 && fy <= cliffY+28 && !onStairLeft && !onStairRight
+			var wallTop, wallBase, across, width int
+			onStairs, onCliffWall := false, false
+			if x >= 752 && x < 1780 && y >= 215 && y <= 342 {
+				wallTop, wallBase = psTerraceEdge(x)
+				across, width = psFlight(x)
+				onStairs = y >= 239 && y < 342 && across >= -width && across <= width
+				onCliffWall = !onStairs && y >= wallTop && y <= wallBase && (across < -width || across > width)
+			}
 
 			// Farm wooden plank walkways (Image 2 warm slatted cedar paths!)
 			onFarmNorthDeck := fx >= 96 && fx <= 640 && fy >= 306 && fy <= 368
@@ -558,7 +548,7 @@ func (e *psEngine) buildWorld() {
 				(fx >= 1044 && fx <= 1104 && fy >= 790 && fy <= 986)
 			inSquareToManorCobble := fx >= 1094 && fx <= 1474 && fy >= 764 && fy <= 812
 			inSouthBridgeCobble := fx >= 1464 && fx <= 1520 && fy >= 1090 && fy <= 1205
-			inCobble := inTownSquare || inStoreForecourt || inWillowCobble || inSquareToManorCobble || inSouthBridgeCobble || onStairLeft || onStairRight
+			inCobble := inTownSquare || inStoreForecourt || inWillowCobble || inSquareToManorCobble || inSouthBridgeCobble || onStairs
 
 			// Stardew golden-ochre sandy footpaths (Image 1 exact street topology!)
 			onSaloonYard := fx >= 1242 && fx <= 1438 && fy >= 664 && fy <= 768
@@ -574,7 +564,8 @@ func (e *psEngine) buildWorld() {
 			onJojaYard := fx >= 2016 && fx <= 2288 && fy >= 332 && fy <= 416
 			onBlacksmithYard := fx >= 2036 && fx <= 2236 && fy >= 776 && fy <= 852
 			onMuseumYard := fx >= 2144 && fx <= 2324 && fy >= 956 && fy <= 1020
-			onUpperParkPath := (fy >= 152 && fy <= 204 && fx >= 940 && fx <= 1416) ||
+			passCenter := 1004 + fy*0.31 + 14*psFastSin(fy*0.032)
+			onUpperParkPath := (fy >= 36 && fy <= 176 && float32(math.Abs(float64(fx-passCenter))) < 20+edgeWobX) || (fy >= 152 && fy <= 204 && fx >= 940 && fx <= 1416) ||
 				(fx >= 962 && fx <= 1018 && fy >= 176 && fy <= 290) ||
 				(fx >= 1344 && fx <= 1400 && fy >= 176 && fy <= 290)
 
@@ -628,8 +619,7 @@ func (e *psEngine) buildWorld() {
 			} else if onCliffWall {
 				// Stacked rounded Kynseed boulders with overhanging mossy turf lip
 				e.mask[idx] = psMaskSolid
-				relY := fy - (cliffY - 12)
-				col = kynseedCliffColor(x, y, relY)
+				col = psTerraceRock(x, y, wallTop, wallBase)
 			} else if (distStream < shw+10.0 || (pondRel >= 1.0 && pondRel < 1.09)) && !inBridge && !onFarmPondDeck {
 				// Sunlit golden sand & pebbled shoreline (strict zero grass in water!)
 				e.mask[idx] = psMaskPath
@@ -646,16 +636,8 @@ func (e *psEngine) buildWorld() {
 				distM := float32(math.Hypot(float64(dxM), float64(dyM)))
 				if distM < 44 {
 					col = kynseedMedallionBrickColor(x, y, distM)
-				} else if onStairLeft || onStairRight {
-					if y%8 == 0 {
-						col = psCol(pixelart.Mortar)
-					} else if y%8 == 1 {
-						col = psCol(pixelart.StoneHi)
-					} else if psHash2(x/10, y/8)%2 == 0 {
-						col = psCol(pixelart.Stone2)
-					} else {
-						col = psCol(pixelart.Stone3)
-					}
+				} else if onStairs {
+					col = psStairStone(across, y, width)
 				} else {
 					// Kynseed jittered 12x9 Voronoi irregular flagstones
 					col = kynseedCobbleColor(x, y)
@@ -681,9 +663,8 @@ func (e *psEngine) buildWorld() {
 		}
 	}
 
-	// 1b. Kynseed meadow leafy tufts, delicate wildflowers & organic feathered path borders (mask unchanged!)
-	e.bakeGrassTuftsAndFlowers()
 	e.bakeTerrainBorders(isPlank)
+	e.bakeTerrace()
 
 	// 2. Wire Kynseed 2D Pixel Sprites for Architecture, Trees, Props & Bridges!
 	pierresSprite := psGetSprite("pierres")
@@ -720,21 +701,12 @@ func (e *psEngine) buildWorld() {
 	pineTall := psGetSprite("pine_tall")
 	pineMed := psGetSprite("pine_med")
 
-	isBuildingKind := func(kind string) bool {
-		switch kind {
-		case "greenhouse", "farmhouse", "barn", "coop", "clinic", "pierres", "saloon",
-			"jodi", "haley", "riverroad", "manor", "trailer", "joja", "blacksmith", "museum":
-			return true
-		}
-		return false
-	}
-
 	addProp := func(p *psProp, solidRX, solidRY int) {
 		p.solidRX = solidRX
 		p.solidRY = solidRY
 		if p.footX == 0 && p.footY == 0 {
 			p.footX = p.wx
-			if isBuildingKind(p.kind) {
+			if p.isBuilding() {
 				p.footY = p.wy + float32(solidRY) + 4
 			} else {
 				p.footY = p.wy + float32(solidRY)
@@ -881,7 +853,7 @@ func (e *psEngine) buildWorld() {
 	addProp(&psProp{kind: "bridge_rail", name: "南河木桥南栏", wx: bridgeSouthX, wy: 984, footX: bridgeSouthX, footY: 986, sprite: e.bridgeRailSprite}, 0, 0)
 
 	// Windsock & Benches & Mailboxes
-	addProp(&psProp{kind: "windsock", name: "风向袋", wx: 2074, wy: 530, sprite: windsockSprite, swayAmp: 1.0, swayPhase: 0.2, swayStart: 0.45}, 6, 6)
+	addProp(&psProp{kind: "windsock", name: "风向袋", wx: 2074, wy: 530, sprite: windsockSprite, swayAmp: 1.0, swayStart: 0.45}, 6, 6)
 	for _, bPos := range [][2]float32{
 		{988, 728}, {1220, 744}, {1088, 194}, {1800, 916}, {326, 808},
 	} {
@@ -947,7 +919,7 @@ func (e *psEngine) buildWorld() {
 		{970, 560}, {1216, 560}, {970, 746}, {1216, 746},
 		{1100, 944}, {1460, 588}, {1468, 796}, {1696, 672},
 		{1784, 488}, {2008, 488}, {1784, 946}, {2028, 946},
-		{2056, 376}, {2148, 822}, {1172, 236},
+		{2056, 376}, {2148, 822}, {1207, 234}, {953, 221}, {1409, 221},
 	} {
 		addProp(&psProp{
 			kind: "lamp", name: "暖光路灯", wx: lp[0], wy: lp[1], sprite: lampSprite,
@@ -957,40 +929,44 @@ func (e *psEngine) buildWorld() {
 
 	// Cozy Berry Bushes
 	for i, bp := range [][2]float32{
-		{790, 446}, {910, 448}, {1448, 424}, {1446, 744}, {1294, 864},
+		{902, 318}, {1062, 326}, {1115, 309}, {1498, 312}, {1320, 225}, {894, 218}, {790, 446}, {910, 448}, {1448, 424}, {1446, 744}, {1294, 864},
 		{1712, 520}, {1752, 896}, {356, 720}, {706, 650}, {2082, 412}, {2310, 766},
 	} {
 		sp := bushBig
 		if i%2 == 1 {
 			sp = bushSmall
 		}
-		addProp(&psProp{kind: "bush", name: "浆果灌木", wx: bp[0], wy: bp[1], sprite: sp}, 14, 10)
+		addProp(&psProp{kind: "bush", name: "浆果灌木", swayStart: 0.24, swayAmp: 0.46, wx: bp[0], wy: bp[1], sprite: sp}, 14, 10)
 	}
 
 	// Lush Volumetric Sakura Trees (matching Image 1 & Image 2 borders & parks!)
-	sakuraSpots := []struct {
+	treeSpots := []struct {
 		x, y float32
-		big  bool
+		kind string
 	}{
-		// Farm decorative sakura trees (around pond & borders)
-		{76, 174, true}, {366, 168, true}, {692, 182, true},
-		{92, 744, true}, {364, 1068, true}, {112, 1138, true},
-		// Pelican Town sakura trees (Image 1!)
-		{862, 166, true}, {1076, 152, true}, {1276, 164, true}, {1466, 206, false},
-		{822, 386, true}, {808, 686, false}, {974, 1064, true},
-		{1696, 356, true}, {1744, 738, false},
-		// East Bank sakura grove (Image 1 right side!)
-		{2032, 240, true}, {2044, 594, true}, {2148, 608, true}, {2254, 616, true},
-		{2322, 468, true}, {2334, 680, false}, {2156, 1094, true}, {2302, 1084, true},
+		{76, 174, "sakura"}, {366, 168, "oak"}, {692, 182, "maple"},
+		{92, 744, "sakura"}, {364, 1068, "willow"}, {112, 1138, "sakura"},
+		{862, 166, "oak"}, {1076, 152, "sakura"}, {1276, 164, "maple"}, {1466, 206, "sakura_med"},
+		{822, 386, "sakura"}, {808, 686, "sakura_med"}, {974, 1064, "willow"},
+		{1696, 356, "oak"}, {1744, 738, "sakura_med"},
+		{2032, 240, "willow"}, {2044, 594, "sakura"}, {2148, 608, "maple"}, {2254, 616, "oak"},
+		{2322, 468, "sakura"}, {2334, 680, "sakura_med"}, {2156, 1094, "sakura"}, {2302, 1084, "maple"},
 	}
-	for i, sp := range sakuraSpots {
-		spr := sakuraMed
-		if sp.big {
+	treeNames := map[string]string{"sakura": "樱花树", "oak": "橡树", "maple": "金枫", "willow": "垂柳"}
+	for i, sp := range treeSpots {
+		kind := sp.kind
+		var spr *psSprite
+		switch kind {
+		case "sakura":
 			spr = sakuraBig
+		case "sakura_med":
+			kind, spr = "sakura", sakuraMed
+		default:
+			spr = psBroadleaf(kind, i)
 		}
 		addProp(&psProp{
-			kind: "sakura", name: "樱花树", wx: sp.x, wy: sp.y, sprite: spr,
-			swayAmp: 0.9, swayPhase: float32(i) * 1.13, swayStart: 0.35,
+			kind: kind, name: treeNames[kind], wx: sp.x, wy: sp.y, sprite: spr, canopy: true,
+			swayAmp: 0.9, swayStart: 0.35,
 		}, 14, 10)
 	}
 
@@ -1001,18 +977,19 @@ func (e *psEngine) buildWorld() {
 	}{
 		{46, 326, true}, {48, 520, true}, {52, 920, true}, {64, 1180, true},
 		{248, 1170, true}, {474, 1180, false}, {680, 1180, true},
+		{881, 91, true}, {954, 128, false}, {988, 83, true}, {1097, 102, false}, {1136, 85, true}, {1266, 100, false}, {1377, 65, true}, {1403, 116, false}, {1471, 88, true},
 		{776, 164, true}, {1546, 148, true}, {1674, 176, true}, {1786, 224, true},
 		{2016, 128, true}, {2334, 178, true}, {2344, 340, true},
 		{2346, 846, true}, {2016, 1110, true}, {1324, 1034, false}, {806, 1044, true},
 	}
-	for i, sp := range pineSpots {
+	for _, sp := range pineSpots {
 		spr := pineMed
 		if sp.tall {
 			spr = pineTall
 		}
 		addProp(&psProp{
-			kind: "pine", name: "青松", wx: sp.x, wy: sp.y, sprite: spr,
-			swayAmp: 0.45, swayPhase: float32(i) * 0.91, swayStart: 0.35,
+			kind: "pine", name: "青松", wx: sp.x, wy: sp.y, sprite: spr, canopy: true,
+			swayAmp: 0.45, swayStart: 0.35,
 		}, 12, 8)
 	}
 
@@ -1072,60 +1049,6 @@ func (e *psEngine) bakeLightMap() {
 			v = 255
 		}
 		e.lightMap[i] = uint8(v)
-	}
-}
-
-// populateGrass seeds clustered swaying Kynseed tall-grass patches (~35% density)
-// strictly inside open meadow pockets (>= 12px away from paths, buildings & water).
-func (e *psEngine) populateGrass() {
-	for y := 14; y < psWorldH-14; y += 6 {
-		band := y / 24
-		for x := 14; x < psWorldW-14; x += 4 {
-			h := psHash2(x, y)
-			jx := x + int(h%4)
-			jy := y + int((h>>4)%6)
-			if jx < 14 || jx >= psWorldW-14 || jy < 14 || jy >= psWorldH-14 {
-				continue
-			}
-			if e.mask[jy*psWorldW+jx] != psMaskGrass {
-				continue
-			}
-			// Low-frequency meadow noise > 0.55 forms organic swaying tall-grass tufts (~35% coverage)
-			if psSmoothNoise(jx+41, jy+89, 24) <= 0.55 {
-				continue
-			}
-			// Keep >= 12px clearance from paths, buildings & water
-			clear12 := true
-			for _, off := range [][2]int{
-				{-12, 0}, {12, 0}, {0, -12}, {0, 12},
-				{-8, -8}, {8, -8}, {-8, 8}, {8, 8},
-				{-6, 0}, {6, 0}, {0, -6}, {0, 6},
-			} {
-				if e.mask[(jy+off[1])*psWorldW+(jx+off[0])] != psMaskGrass {
-					clear12 = false
-					break
-				}
-			}
-			if !clear12 {
-				continue
-			}
-			clumpH := psHash2(jx/10, jy/10)
-			clumpShade := int8(int(clumpH%25) - 12)
-			height := uint8(6 + (h>>8)%5) // 6..10 px Kynseed tall-grass wisps
-			var flower uint8
-			if (h>>16)%100 < 3 {
-				flower = uint8(1 + ((h >> 24) % 3))
-			}
-			e.grassBands[band] = append(e.grassBands[band], psGrassBlade{
-				wx:         uint16(jx),
-				wy:         uint16(jy),
-				height:     height,
-				clumpShade: clumpShade,
-				phase:      uint8(h >> 12),
-				flower:     flower,
-			})
-			e.totalGrass++
-		}
 	}
 }
 
@@ -1231,7 +1154,7 @@ func (e *psEngine) populateStarterAnimals() {
 }
 
 func (e *psEngine) seedRainDrops() {
-	e.rainDrops = make([]psRainDrop, 128)
+	e.rainDrops = make([]psRainDrop, 300)
 	for i := range e.rainDrops {
 		e.rainDrops[i] = psRainDrop{
 			sx:     e.randF() * psViewW,
@@ -1285,11 +1208,12 @@ func (e *psEngine) buildModels() {
 		}
 	}
 	for _, def := range psAnimalCatalog {
-		e.animalSprites[def.Kind] = [3]*psSprite{
-			psGetSprite("animal_" + def.Kind + "_down"),
-			psGetSprite("animal_" + def.Kind + "_right"),
-			psGetSprite("animal_" + def.Kind + "_up"),
+		var views [3]psAnimalPoses
+		for direction, name := range dirs {
+			sprite := psGetSprite("animal_" + def.Kind + "_" + name)
+			views[direction] = psBakeAnimalPoses(sprite, direction == 1, def)
 		}
+		e.animalSprites[def.Kind] = views
 	}
 	for i, def := range psCropCatalog {
 		for st := 0; st < 3; st++ {
@@ -1302,18 +1226,6 @@ func (e *psEngine) buildModels() {
 }
 
 // ==================== 20-MINUTE DAY-NIGHT CYCLE, WIND & SIMULATION ====================
-
-func (e *psEngine) windStrength() float32 {
-	breathe := 0.08 * psFastSin(e.simTime*0.16)
-	switch e.weatherMode {
-	case "breeze":
-		return 0.62 + breathe
-	case "rain":
-		return 0.50 + breathe
-	default:
-		return 0.38 + breathe
-	}
-}
 
 // clockDisplayLabel maps dayPhase [0..1) -> 24h virtual town clock starting at 06:00.
 func (e *psEngine) clockDisplayLabel() string {
@@ -1339,14 +1251,12 @@ func (e *psEngine) weatherDisplayLabel() string {
 	default:
 		periodIcon, periodName = "🌄", "黎明"
 	}
-	switch e.weatherMode {
-	case "rain":
-		return fmt.Sprintf("🌧️ %s %s·细雨", clk, periodName)
-	case "breeze":
-		return fmt.Sprintf("%s %s %s·春风", periodIcon, clk, periodName)
-	default:
-		return fmt.Sprintf("%s %s %s·微风", periodIcon, clk, periodName)
+	if e.weatherMode == "rain" || e.weatherMode == "heavy_rain" {
+		periodIcon = "🌧️"
+	} else if e.weatherMode == "wind" {
+		periodIcon = "💨"
 	}
+	return fmt.Sprintf("%s %s %s·%s", periodIcon, clk, periodName, psWeather[e.weatherMode].label)
 }
 
 // atmosphereColors computes continuous day/night color grading & Image-3 night lamp pool strength.
@@ -1393,10 +1303,10 @@ func (e *psEngine) atmosphereColors() (tintR, tintG, tintB, nightAmt, lampAmt fl
 	}
 	if e.rainIntensity > 0.01 {
 		ri := e.rainIntensity
-		tintR *= 1.0 - 0.09*ri
-		tintG *= 1.0 - 0.04*ri
-		tintB *= 1.0 + 0.05*ri
-		lampAmt = min(1.15, lampAmt+0.25*ri)
+		tintR *= 1.0 - 0.22*ri
+		tintG *= 1.0 - 0.14*ri
+		tintB *= 1.0 - 0.025*ri
+		lampAmt = min(1.15, lampAmt+0.4*ri)
 	}
 	return tintR, tintG, tintB, nightAmt, lampAmt
 }
@@ -1452,17 +1362,19 @@ func applyDayNightPixel(r, g, b, tintR, tintG, tintB, nightAmt, lampAmt, lightM 
 	return br, bg, bb
 }
 
-func (e *psEngine) windAt(wx, wy float32) (vx, vy, crest float32) {
-	str := e.windStrength()
-	t := e.simTime
-	// Gentle, peaceful rolling spring breeze (upright blades with soft swaying waves)
-	waveA := psFastSin(wx*0.011 + wy*0.006 - t*1.15)
-	waveB := psFastSin(wx*0.019 - wy*0.011 - t*1.85)
-	gust := 0.32 + 0.48*waveA + 0.20*waveB
-	vx = (0.65 + 2.45*gust) * str
-	vy = (0.14 + 0.42*gust) * str
-	crest = max(0, waveA*0.72+waveB*0.28) * min(1.0, str*1.45)
+// A shared pulse lets the whole landscape settle between gusts. Shelter
+// changes the amplitude, never the direction or timing of the bend.
+func (e *psEngine) breezeAt(wx, wy float32) (vx, vy, crest float32) {
+	if e.gust == 0 {
+		return 0, 0, 0
+	}
+	exposure := 0.88 + 0.12*psFastSin(wx*0.017+wy*0.009)
+	vx = e.gust * exposure
+	return vx, vx * 0.14, vx * 0.30
+}
 
+func (e *psEngine) windAt(wx, wy float32) (vx, vy, crest float32) {
+	vx, vy, crest = e.breezeAt(wx, wy)
 	partAt := func(px, py float32) {
 		dx := wx - px
 		dy := wy - py
@@ -1524,66 +1436,15 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 	default:
 		e.timeMode = "night"
 	}
-	e.weatherTimer -= dt
-	if e.weatherTimer <= 0 {
-		switch e.weatherMode {
-		case "sunny":
-			e.weatherMode = "breeze"
-			e.windMode = "breeze"
-			e.weatherTimer = 46.0 + e.randF()*24.0
-		case "breeze":
-			e.weatherMode = "rain"
-			e.windMode = "breeze"
-			e.weatherTimer = 34.0 + e.randF()*18.0
-		default:
-			e.weatherMode = "sunny"
-			e.windMode = "gentle"
-			e.weatherTimer = 56.0 + e.randF()*24.0
-		}
-	}
-	wantRain := float32(0)
-	if e.weatherMode == "rain" {
-		wantRain = 1.0
-	}
-	e.rainIntensity += (wantRain - e.rainIntensity) * min(1, dt*0.85)
-	if e.rainIntensity > 0.04 {
-		for i := range e.rainDrops {
-			rd := &e.rainDrops[i]
-			rd.sx += rd.speed * 0.22 * dt
-			rd.sy += rd.speed * dt
-			if rd.sy > psViewH+12 || rd.sx > psViewW+12 {
-				rd.sx = e.randF()*(psViewW+80) - 60
-				rd.sy = -8 - e.randF()*44
-			}
-		}
-		e.rainWaterCD -= dt
-		if e.rainWaterCD <= 0 {
-			e.rainWaterCD = 3.0
-			for i := range e.farmPlots {
-				fp := &e.farmPlots[i]
-				if fp.CropIdx >= 0 && !fp.Watered {
-					fp.Watered = true
-					if fp.Stage < 2 && fp.GrowTimer <= 0 {
-						fp.GrowTimer = 3.8 + e.randF()*2.5
-					}
-				}
-			}
-		}
-		if e.randF() < dt*8.0*e.rainIntensity && len(e.ripples) < 26 {
-			ry := e.camY + e.randF()*psViewH
-			rx := e.camX + e.randF()*psViewW
-			if ry >= 16 && ry < psWorldH-16 && rx >= 16 && rx < psWorldW-16 && e.mask[int(ry)*psWorldW+int(rx)] == psMaskWater {
-				e.ripples = append(e.ripples, psWaterRipple{wx: rx, wy: ry, maxAge: 1.1 + e.randF()*0.5, maxR: 12 + e.randF()*8})
-			}
-		}
-	}
+	e.stepWeather(dt)
 
 	// 1. Player movement (2x world scale -> walkSpeed = 156 px/s for crisp 60fps stroll!)
 	const walkSpeed float32 = 156.0
 	var moveX, moveY float32
+	e.effectTTL = max(0, e.effectTTL-dt)
+	e.advanceVisit()
 	if keyX != 0 || keyY != 0 {
-		e.hasTarget = false
-		e.pendingActionKind = ""
+		e.clearRoute()
 		mag := float32(math.Hypot(float64(keyX), float64(keyY)))
 		if mag > 0 {
 			moveX = (keyX / mag) * walkSpeed
@@ -1611,23 +1472,29 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		}
 	}
 
+	if e.scene == "" && psOnStairs(e.playerX, e.playerY) {
+		moveY *= 0.60
+	}
 	e.playerVX += (moveX - e.playerVX) * min(1, dt*18)
 	e.playerVY += (moveY - e.playerVY) * min(1, dt*18)
 	spd := float32(math.Hypot(float64(e.playerVX), float64(e.playerVY)))
 	if spd > 2.5 {
 		nx := e.playerX + e.playerVX*dt
 		ny := e.playerY + e.playerVY*dt
-		if e.canWalk(nx, e.playerY) {
+		if e.canStep(nx, e.playerY) {
 			e.playerX = nx
 		} else {
 			e.playerVX = 0
 		}
-		if e.canWalk(e.playerX, ny) {
+		if e.canStep(e.playerX, ny) {
 			e.playerY = ny
 		} else {
 			e.playerVY = 0
 		}
 		e.playerFacing = float32(math.Atan2(float64(e.playerVY), float64(e.playerVX)))
+		if e.scene == "" || e.scene == "ridge" {
+			e.leaveTrail()
+		}
 		e.playerBob += dt * 7.2 // crisp 4-frame Stardew walk cadence (~7.2 steps/sec)
 		e.stepAccum += spd * dt
 		if e.stepAccum >= 28 {
@@ -1656,6 +1523,7 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		e.playerBob = 0
 	}
 
+	e.finishVisit()
 	// Execute pending arrived interactions (farm plot, trash can, petting animal)
 	if e.pendingActionKind != "" {
 		switch e.pendingActionKind {
@@ -1764,26 +1632,19 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 	}
 
 	// 2. Smooth 60fps spring camera
-	wantCamX := e.playerX - float32(psViewW)/2
-	wantCamY := e.playerY - float32(psViewH)/2
+	wantCamX := e.playerX - float32(psViewW)/2 + e.playerVX*0.20
+	wantCamY := e.playerY - float32(psViewH)/2 + e.playerVY*0.14 - 18
+	if e.scene == "" {
+		height := clampF32((353-e.playerY)/120, 0, 1)
+		wantCamY -= height * height * (3 - 2*height) * 42
+	}
 	e.camX += (wantCamX - e.camX) * min(1, dt*8.5)
 	e.camY += (wantCamY - e.camY) * min(1, dt*8.5)
 	e.clampCamera()
 	e.updateNearbyLandmark()
 
-	// 3. Secondary-spring sway for sakura trees, pines & windsock + chimney smoke + petals
+	// 3. Chimney smoke and petals
 	for _, p := range e.props {
-		if p.swayAmp > 0 {
-			wvx, wvy, _ := e.windAt(p.wx, p.wy)
-			tx := wvx * 0.45 * p.swayAmp
-			ty := wvy * 0.25 * p.swayAmp
-			ax := (tx-p.swayX)*26.0 - p.swayVX*4.8
-			ay := (ty-p.swayY)*26.0 - p.swayVY*4.8
-			p.swayVX += ax * dt
-			p.swayVY += ay * dt
-			p.swayX += p.swayVX * dt
-			p.swayY += p.swayVY * dt
-		}
 		if (p.kind == "pierres" || p.kind == "farmhouse" || p.kind == "blacksmith") && e.randF() < dt*3.6 {
 			ox, oy, oz := float32(28), float32(4), float32(74)
 			if p.kind == "farmhouse" {
@@ -1796,20 +1657,20 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 				wx:     p.wx + ox + (e.randF()-0.5)*4,
 				wy:     p.wy + oy,
 				wz:     oz,
-				vx:     12*e.windStrength() + (e.randF()-0.5)*6,
+				vx:     12*e.gust + (e.randF()-0.5)*6,
 				vy:     (e.randF() - 0.5) * 4,
 				vz:     22 + e.randF()*8,
 				maxAge: 2.2 + e.randF()*1.0,
 				col:    psRGB{238, 234, 228},
 			})
 		}
-		if p.kind == "sakura" && e.randF() < dt*1.1*max(0.5, e.windStrength()*1.4) && len(e.particles) < 140 {
+		if p.kind == "sakura" && e.randF() < dt*1.1*max(0.5, e.gust*1.4) && len(e.particles) < 140 {
 			e.particles = append(e.particles, psParticle{
 				kind:   0,
 				wx:     p.wx + (e.randF()-0.5)*52,
 				wy:     p.wy + (e.randF()-0.5)*32,
 				wz:     36 + e.randF()*28,
-				vx:     10*e.windStrength() + e.randF()*8,
+				vx:     8 + e.randF()*6,
 				vy:     4 + e.randF()*6,
 				vz:     -5.5 - e.randF()*3.0,
 				maxAge: 6.0 + e.randF()*3.5,
@@ -1817,15 +1678,9 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			})
 		}
 	}
-	for _, p := range e.decorProps {
-		if p.swayAmp > 0 {
-			wvx, _, _ := e.windAt(p.wx, p.wy)
-			p.swayX = wvx * 0.45 * p.swayAmp
-		}
-	}
 
 	// 4. Periodic wind ripples in Pelican River & Farm Duck Pond
-	if e.randF() < dt*3.6*e.windStrength() && len(e.ripples) < 22 {
+	if e.randF() < dt*3.6*e.gust && len(e.ripples) < 22 {
 		if e.randF() < 0.35 {
 			ang := e.randF() * 6.28
 			rr := e.randF() * 0.72
@@ -1853,28 +1708,23 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			n.aiCooldown = max(0, n.aiCooldown-dt)
 		}
 		pd := float32(math.Hypot(float64(e.playerX-n.wx), float64(e.playerY-n.wy)))
-		if pd < 92 && n.bubble == "" && n.aiCooldown <= 0 && !n.aiPending {
-			n.facing = float32(math.Atan2(float64(e.playerY-n.wy), float64(e.playerX-n.wx)))
-			n.pauseTimer = max(n.pauseTimer, 2.2)
-			if e.aiNPCEnabled {
-				n.aiPending = true
-				n.aiCooldown = 22.0
-				n.bubble = "…"
-				n.bubbleTTL = 3.0
-				e.pendingAITriggers = append(e.pendingAITriggers, psAITrigger{
-					NPCID:        n.id,
-					Name:         n.name,
-					Role:         n.role,
-					Persona:      n.persona,
-					Weather:      e.weatherDisplayLabel(),
-					Landmark:     e.nearLandmark,
-					PlayerAction: e.lastPlayerAction,
-				})
-			} else {
-				n.aiCooldown = 14.0
-				n.bubble = e.nextLocalNPCLine(n)
-				n.bubbleTTL = 4.6
+		if n.scene != e.scene || pd > 130 {
+			n.greeted = false
+			if e.selected == n.id {
+				e.closeDialogue()
 			}
+		}
+		if n.scene != e.scene {
+			continue
+		}
+		if pd < 92 && !n.greeted && n.bubble == "" && n.aiCooldown <= 0 && !n.aiPending {
+			n.greeted = true
+			n.facing = float32(math.Atan2(float64(e.playerY-n.wy), float64(e.playerX-n.wx)))
+			n.pauseTimer = max(n.pauseTimer, 3)
+			e.queueDialogue(n, "")
+		}
+		if n.scene != "" || e.selected == n.id || n.aiPending {
+			continue
 		}
 		if n.pauseTimer > 0 {
 			n.pauseTimer -= dt
@@ -1923,6 +1773,7 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			}
 		}
 		if an.PauseTimer > 0 {
+			an.pace = 0
 			an.PauseTimer -= dt
 			continue
 		}
@@ -1930,6 +1781,7 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		dy := an.TargetY - an.WY
 		d := float32(math.Hypot(float64(dx), float64(dy)))
 		if d < 6 {
+			an.pace = 0
 			an.PauseTimer = 1.4 + e.randF()*3.0
 			if an.InPond {
 				for tries := 0; tries < 8; tries++ {
@@ -1953,14 +1805,11 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 				}
 			}
 		} else {
-			spd := float32(34.0)
-			if an.InPond {
-				spd = 24.0
-			} else if an.Kind == "chick" {
-				spd = 42.0
-			}
-			nx := an.WX + (dx/d)*spd*dt
-			ny := an.WY + (dy/d)*spd*dt
+			speed, stride := psAnimalGait(an.Kind)
+			an.pace = min(1, an.pace+dt*5, (d-4)/12)
+			travel := speed * an.pace * dt
+			nx := an.WX + (dx/d)*travel
+			ny := an.WY + (dy/d)*travel
 			valid := false
 			if an.InPond {
 				valid = farmPondRel(nx, ny) < 0.88
@@ -1970,8 +1819,10 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			if valid {
 				an.WX, an.WY = nx, ny
 				an.Facing = float32(math.Atan2(float64(dy), float64(dx)))
-				an.WalkPhase += dt * 7.5
+				an.WalkPhase += travel / stride
+				an.WalkPhase -= float32(int(an.WalkPhase))
 			} else {
+				an.pace = 0
 				an.PauseTimer = 1.0
 				an.TargetX, an.TargetY = an.HomeX, an.HomeY
 			}
@@ -2006,7 +1857,6 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		dx := c.toX - c.wx
 		dy := c.toY - c.wy
 		dist := float32(math.Hypot(float64(dx), float64(dy)))
-		c.phase += dt * 15.0
 		if dist < 18 {
 			for i := 0; i < 8; i++ {
 				ang := e.randF() * 6.28
@@ -2036,6 +1886,7 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			continue
 		}
 		stepDist := min(dist, c.speed*dt)
+		c.phase += stepDist * (2 * math.Pi / 42)
 		c.wx += (dx / dist) * stepDist
 		c.wy += (dy / dist) * stepDist
 		if e.randF() < dt*14 {
@@ -2131,7 +1982,7 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		switch pt.kind {
 		case 0:
 			wvx, wvy, _ := e.windAt(pt.wx, pt.wy)
-			pt.wx += (wvx*2.2 + psFastSin(e.simTime*1.8+pt.phase)*7.0) * dt
+			pt.wx += (wvx*pt.vx + 1.6 + psFastSin(e.simTime*1.4+pt.phase)*1.5) * dt
 			pt.wy += (wvy*1.6 + pt.vy) * dt
 			pt.wz += pt.vz * dt
 			if pt.wz < 0 {
@@ -2195,21 +2046,33 @@ func (e *psEngine) canWalk(wx, wy float32) bool {
 }
 
 func (e *psEngine) clampCamera() {
+	if e.scene != "" {
+		e.camX, e.camY = 0, 0
+
+		return
+	}
 	if math.IsNaN(float64(e.camX)) || math.IsInf(float64(e.camX), 0) || e.camX < 0 {
 		e.camX = 0
 	}
-	if math.IsNaN(float64(e.camY)) || math.IsInf(float64(e.camY), 0) || e.camY < 0 {
+	if math.IsNaN(float64(e.camY)) || math.IsInf(float64(e.camY), 0) {
 		e.camY = 0
 	}
+	e.camY = max(e.camY, -186)
 	if maxX := float32(psWorldW - psViewW); e.camX > maxX {
 		e.camX = maxX
 	}
 	if maxY := float32(psWorldH - psViewH); e.camY > maxY {
 		e.camY = maxY
 	}
+
 }
 
 func (e *psEngine) updateNearbyLandmark() {
+	if e.scene != "" {
+		e.nearLandmark = psSceneName(e.scene)
+		e.nearHint = "点标记互动，点镇民私聊，Esc 返回"
+		return
+	}
 	bestDist := float32(1e9)
 	bestName := "微风草坡"
 	bestHint := "按 WASD / 方向键，或点击草地、菜地、小动物、垃圾桶与水面互动"
@@ -2315,6 +2178,7 @@ func (e *psEngine) petAnimal(idx int) string {
 	an := e.animals[idx]
 	def := psAnimalDefByKind(an.Kind)
 	an.PauseTimer = 2.5
+	an.pace = 0
 	an.Facing = float32(math.Atan2(float64(e.playerY-an.WY), float64(e.playerX-an.WX)))
 	line := "开心得原地转圈！"
 	if len(def.PetLines) > 0 {
@@ -2390,27 +2254,10 @@ func (e *psEngine) rummageTrash(idx int) string {
 
 	for _, n := range e.npcs {
 		d := float32(math.Hypot(float64(n.wx-tc.WX), float64(n.wy-tc.WY)))
-		if d < 180 && !n.aiPending {
+		if n.scene == "" && d < 180 && !n.aiPending {
 			n.facing = float32(math.Atan2(float64(e.playerY-n.wy), float64(e.playerX-n.wx)))
 			n.pauseTimer = max(n.pauseTimer, 2.6)
-			if e.aiNPCEnabled {
-				n.aiPending = true
-				n.aiCooldown = 18.0
-				n.bubble = "…"
-				n.bubbleTTL = 3.0
-				e.pendingAITriggers = append(e.pendingAITriggers, psAITrigger{
-					NPCID:        n.id,
-					Name:         n.name,
-					Role:         n.role,
-					Persona:      n.persona,
-					Weather:      e.weatherDisplayLabel(),
-					Landmark:     e.nearLandmark,
-					PlayerAction: "我当着你的面正在翻" + tc.Name + "，还翻出了：" + find,
-				})
-			} else {
-				n.bubble = "哎呀，你怎么在翻垃圾桶呀？哈哈哈～"
-				n.bubbleTTL = 4.4
-			}
+			e.queueDialogue(n, "")
 			break
 		}
 	}
@@ -2418,6 +2265,7 @@ func (e *psEngine) rummageTrash(idx int) string {
 }
 
 func (e *psEngine) rummageNearestTrash() (string, bool) {
+	e.clearRoute()
 	if len(e.trashCans) == 0 {
 		return "", false
 	}
@@ -2471,7 +2319,7 @@ func (e *psEngine) interactFarmPlot(idx int, forceWater bool) string {
 		def := psCropCatalog[cropIdx]
 		fp.CropIdx = cropIdx
 		fp.Stage = 0
-		fp.Watered = e.rainIntensity > 0.35
+		fp.Watered = psWeather[e.weatherMode].rain > 0 && e.rainIntensity >= 0.04
 		fp.GrowTimer = 2.6
 		for k := 0; k < 6; k++ {
 			ang := e.randF() * 6.28
@@ -2563,6 +2411,7 @@ func (e *psEngine) interactFarmPlot(idx int, forceWater bool) string {
 }
 
 func (e *psEngine) plantNearestPlot() (string, bool) {
+	e.clearRoute()
 	bestIdx := -1
 	bestDist := float32(1e9)
 	for i, fp := range e.farmPlots {
@@ -2609,6 +2458,7 @@ func (e *psEngine) plantNearestPlot() (string, bool) {
 }
 
 func (e *psEngine) waterNearestPlot() (string, bool) {
+	e.clearRoute()
 	bestIdx := -1
 	bestDist := float32(1e9)
 	for pass := 0; pass < 3 && bestIdx < 0; pass++ {
@@ -2656,14 +2506,22 @@ func (e *psEngine) waterNearestPlot() (string, bool) {
 
 // clickWorld handles a user click at logical pixel (sx, sy) on the 960x540 view.
 func (e *psEngine) clickWorld(sx, sy float32) {
-	wx := e.camX + sx
-	wy := e.camY + sy
+	wx, wy := e.pickGround(sx, sy)
 	if wx < 24 || wx >= psWorldW-24 || wy < 24 || wy >= psWorldH-24 {
+		return
+	}
+	e.clearRoute()
+	if e.visitAt(wx, wy) {
+		return
+	}
+	if e.scene != "" {
+		e.approach("", wx, wy)
 		return
 	}
 	// 1. Click a Q-version farm animal -> pet it!
 	for i, an := range e.animals {
-		if math.Abs(float64(wx-an.WX)) <= 18 && wy >= an.WY-28 && wy <= an.WY+14 {
+		ax, ay := e.screenAt(an.WX, an.WY)
+		if math.Abs(float64(sx-ax)) <= 18 && sy >= ay-28 && sy <= ay+14 {
 			if an.InPond || float32(math.Hypot(float64(e.playerX-an.WX), float64(e.playerY-an.WY))) < 78 {
 				e.petAnimal(i)
 				return
@@ -2679,7 +2537,8 @@ func (e *psEngine) clickWorld(sx, sy float32) {
 	}
 	// 2. Click a galvanized Trash Can -> rummage!
 	for i, tc := range e.trashCans {
-		if math.Abs(float64(wx-tc.WX)) <= 20 && wy >= tc.WY-34 && wy <= tc.WY+16 {
+		tx, ty := e.screenAt(tc.WX, tc.WY)
+		if math.Abs(float64(sx-tx)) <= 20 && sy >= ty-34 && sy <= ty+16 {
 			if float32(math.Hypot(float64(e.playerX-tc.WX), float64(e.playerY-tc.WY))) < 64 {
 				e.rummageTrash(i)
 				return
@@ -2727,11 +2586,7 @@ func (e *psEngine) clickWorld(sx, sy float32) {
 		e.lastPlayerAction = "在水边打水漂"
 		return
 	}
-	e.pendingActionKind = ""
-	e.targetX = wx
-	e.targetY = wy
-	e.hasTarget = true
-	e.targetRingAge = 0.85
+	e.approach("", wx, wy)
 }
 
 func (e *psEngine) triggerWave() {
@@ -2740,6 +2595,7 @@ func (e *psEngine) triggerWave() {
 		e.reelInFishing(nil)
 		return
 	}
+	e.wave = psWindTrace{e.playerX, e.playerY, e.simTime + 1.65}
 	e.playerBubble = "今天的微风真舒服～"
 	e.playerBubTTL = 3.2
 	for i := 0; i < 12; i++ {
@@ -2749,7 +2605,7 @@ func (e *psEngine) triggerWave() {
 			wx:     e.playerX + psFastCos(ang)*12,
 			wy:     e.playerY + psFastSin(ang)*8,
 			wz:     24 + e.randF()*16,
-			vx:     psFastCos(ang)*28 + 16*e.windStrength(),
+			vx:     psFastCos(ang)*28 + 16*e.gust,
 			vy:     psFastSin(ang) * 16,
 			vz:     -5.5 - e.randF()*4,
 			maxAge: 3.8 + e.randF()*2,
@@ -2760,13 +2616,15 @@ func (e *psEngine) triggerWave() {
 
 func (e *psEngine) walkToLandmark(place string) (string, bool) {
 	q := strings.ToLower(strings.TrimSpace(place))
+	if q == "ridge" || q == "tavern" || q == "library" || q == "exit" {
+		return psSceneName(q), e.travel(q)
+	}
+	if e.scene != "" && q != "" {
+		return q, e.travel(q)
+	}
 	for _, lm := range e.landmarks {
 		if q == lm.id || strings.Contains(strings.ToLower(lm.name), q) {
-			e.targetX = lm.wx
-			e.targetY = lm.wy
-			e.hasTarget = true
-			e.targetRingAge = 1.0
-			e.pendingActionKind = ""
+			e.approach("", lm.wx, lm.wy)
 			return lm.name, true
 		}
 	}
@@ -2777,15 +2635,18 @@ func (e *psEngine) walkToLandmark(place string) (string, bool) {
 
 func (e *psEngine) render() {
 	e.clampCamera()
+	if e.scene != "" {
+		e.renderDestination()
+		return
+	}
 	camX := max(0, min(psWorldW-psViewW, int(e.camX+0.5)))
-	camY := max(0, min(psWorldH-psViewH, int(e.camY+0.5)))
+	camY := int(math.Round(float64(e.camY)))
 	pix := e.fb.Pix
 	depth := e.depth
 	lightMap := e.lightMap
 
 	tintR, tintG, tintB, nightAmt, lampAmt := e.atmosphereColors()
 	simT := e.simTime
-	flowOff := int(simT * 24.0)
 
 	// 1. 4-worker parallel blit of 960x540 ground, 5-layer river/pond, Bayer cloud shadows & Image-3 Night Light Pools!
 	const workers = 4
@@ -2800,16 +2661,15 @@ func (e *psEngine) render() {
 		}
 		go func(yStart, yEnd int) {
 			defer wg.Done()
-			for sy := yStart; sy < yEnd; sy++ {
+			for sy := max(yStart, -camY); sy < yEnd; sy++ {
 				wy := camY + sy
 				fwy := float32(wy)
 				rowBase := sy * psViewW
-				wRowBase := wy * psWorldW
 				groundD := fwy * psCosE
 				for sx := 0; sx < psViewW; sx++ {
 					wx := camX + sx
 					pIdx := rowBase + sx
-					wIdx := wRowBase + wx
+					wIdx := wy*psWorldW + wx
 					depth[pIdx] = groundD
 
 					tOff := wIdx * 4
@@ -2819,23 +2679,17 @@ func (e *psEngine) render() {
 
 					isWater := e.mask[wIdx] == psMaskWater
 					if isWater {
-						wd := e.waterD[wIdx]
-						flowY := wy - flowOff
-						if wd >= 2 && (flowY%12 == 0) {
-							seg := (wx + (flowY/12)*19) / 10
-							if psHash2(seg, flowY/12)%100 < 24 {
-								r = r*0.42 + float32(pixelart.Foam.R)*0.58
-								g = g*0.42 + float32(pixelart.Foam.G)*0.58
-								b = b*0.42 + float32(pixelart.Foam.B)*0.58
-							}
-						} else if wd == 1 {
-							foam := psFastSin(fwy*0.22 - simT*4.2 + float32(wx)*0.10)
-							if foam > 0.62 {
-								r = r*0.45 + float32(pixelart.Foam.R)*0.55
-								g = g*0.45 + float32(pixelart.Foam.G)*0.55
-								b = b*0.45 + float32(pixelart.Foam.B)*0.55
-							}
-						}
+						depth[pIdx] = psWaterDepth
+						shade, foam := psWaterLight(float32(wx), fwy, simT, e.waterD[wIdx])
+						r += r*shade + (float32(pixelart.Foam.R)-r)*foam
+						g += g*shade + (float32(pixelart.Foam.G)-g)*foam
+						b += b*shade + (float32(pixelart.Foam.B)-b)*foam
+					}
+
+					if e.mask[wIdx] == psMaskPath && e.rainIntensity > 0.01 {
+						r *= 1 - 0.18*e.rainIntensity
+						g *= 1 - 0.13*e.rainIntensity
+						b *= 1 - 0.06*e.rainIntensity
 					}
 
 					// Stepped cloud shadows during daytime (fades out cleanly at night)
@@ -2864,6 +2718,9 @@ func (e *psEngine) render() {
 		}(sy0, sy1)
 	}
 	wg.Wait()
+	if camY < 48 {
+		e.northSky(camX, camY, tintR, tintG, tintB, nightAmt)
+	}
 
 	// 1b. Paint Sunshine Farm's 24 high-res furrowed tilled soil plots!
 	e.renderFarmSoilPlots(camX, camY, tintR, tintG, tintB, nightAmt, lampAmt)
@@ -2880,7 +2737,7 @@ func (e *psEngine) render() {
 			ang := float32(a) * (2 * math.Pi / 36.0)
 			wx := int(rp.wx + psFastCos(ang)*rad)
 			wy := int(rp.wy + psFastSin(ang)*rad*0.72)
-			if wx < camX || wx >= camX+psViewW || wy < camY || wy >= camY+psViewH {
+			if wx < camX || wx >= camX+psViewW || wy < max(0, camY) || wy >= camY+psViewH {
 				continue
 			}
 			if e.mask[wy*psWorldW+wx] != psMaskWater {
@@ -2895,10 +2752,14 @@ func (e *psEngine) render() {
 		}
 	}
 
+	if e.rainIntensity > 0.05 {
+		e.renderRainSplashes(camX, camY)
+	}
+
 	// 3. Soft Bayer-dithered ground shadows (subtle during day, dimmed at night)
 	if nightAmt < 0.75 {
 		for _, pr := range e.props {
-			if pr.sprite == nil || pr.decal || pr.kind == "bridge" || pr.kind == "bridge_rail" || pr.kind == "fence" {
+			if pr.sprite == nil || pr.decal || pr.isBuilding() || pr.kind == "truck" || pr.kind == "bridge" || pr.kind == "bridge_rail" || pr.kind == "fence" {
 				continue
 			}
 			rx := float32(pr.sprite.w) * 0.42
@@ -2907,7 +2768,9 @@ func (e *psEngine) render() {
 		}
 		e.drawGroundShadow(camX, camY, e.playerX+2, e.playerY+2, 11, 7)
 		for _, n := range e.npcs {
-			e.drawGroundShadow(camX, camY, n.wx+2, n.wy+2, 9, 6)
+			if n.scene == "" {
+				e.drawGroundShadow(camX, camY, n.wx+2, n.wy+2, 9, 6)
+			}
 		}
 		for _, an := range e.animals {
 			if !an.InPond {
@@ -2921,8 +2784,8 @@ func (e *psEngine) render() {
 		rad := 8.0 + (1.0-min(1, e.targetRingAge))*6.0
 		for a := 0; a < 20; a++ {
 			ang := float32(a) * (2 * math.Pi / 20.0)
-			sx := int(e.targetX+psFastCos(ang)*rad) - camX
-			sy := int(e.targetY+psFastSin(ang)*rad*0.7) - camY
+			px, py := int(e.targetX+psFastCos(ang)*rad), int(e.targetY+psFastSin(ang)*rad*0.7)
+			sx, sy := px-camX, py-camY
 			if sx >= 0 && sx < psViewW && sy >= 0 && sy < psViewH {
 				o := (sy*psViewW + sx) * 4
 				pix[o+0], pix[o+1], pix[o+2] = 250, 224, 118
@@ -2930,84 +2793,23 @@ func (e *psEngine) render() {
 		}
 	}
 
-	// 5. Render visible high-res directional grass blades into shared depth buffer!
-	minBand := max(0, (camY-20)/24)
-	maxBand := min(len(e.grassBands)-1, (camY+psViewH+20)/24)
-	for b := minBand; b <= maxBand; b++ {
-		for _, g := range e.grassBands[b] {
-			wx := int(g.wx)
-			wy := int(g.wy)
-			if wx < camX-14 || wx >= camX+psViewW+14 || wy < camY-10 || wy >= camY+psViewH+20 {
-				continue
+	e.renderMeadow(e.grassBands, camX, camY, psMeadowLight{tintR, tintG, tintB, nightAmt, lampAmt})
+
+	daylight := max(0, 1-nightAmt/0.75) * (1 - 0.78*e.rainIntensity)
+	for _, prop := range e.props {
+		if prop.sprite == nil || prop.decal {
+			continue
+		}
+		if prop.isBuilding() || prop.kind == "truck" {
+			e.renderFoundation(camX, camY, prop, daylight)
+			continue
+		}
+		if daylight > 0 {
+			if prop.sprite.h >= 61 {
+				e.projectShade(camX, camY, prop, daylight)
 			}
-			fwx, fwy := float32(wx), float32(wy)
-			wvx, wvy, crest := e.windAt(fwx, fwy)
-			natTilt := float32(int(g.phase%7)-3) * 0.28
-			fl := psFastSin(simT*1.9+float32(g.phase)*0.12) * 0.45
-			bendX := natTilt + wvx*0.78 + fl
-			bendY := wvy * 0.35
-
-			inShadow := nightAmt < 0.6 && (e.cloudShadow(fwx, fwy)*(1.0-nightAmt) > float32(psBayer4x4[wy&3][wx&3])/16.0)
-			lm := float32(lightMap[wy*psWorldW+wx]) * 0.01
-
-			h := int(g.height)
-			clump := float32(g.clumpShade)
-			for step := 1; step <= h; step++ {
-				frac := float32(step) / float32(h)
-				frac2 := frac * frac
-				px := wx + int(bendX*frac2+0.5)
-				py := wy - step + int(bendY*frac2+0.5)
-				sx := px - camX
-				sy := py - camY
-				if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
-					continue
-				}
-				d := fwy*psCosE + float32(step)*psSinE
-				pIdx := sy*psViewW + sx
-				if d < depth[pIdx] {
-					continue
-				}
-				depth[pIdx] = d
-
-				var cr, cg, cb float32
-				if frac < 0.42 {
-					cr = float32(pixelart.GrassShadow.R) + clump*0.5
-					cg = float32(pixelart.GrassShadow.G) + clump*0.7
-					cb = float32(pixelart.GrassShadow.B) + clump*0.3
-				} else {
-					t := (frac - 0.42) / 0.58
-					cr = float32(pixelart.GrassMid.R)*(1-t) + float32(pixelart.GrassLight.R)*t + clump*0.6
-					cg = float32(pixelart.GrassMid.G)*(1-t) + float32(pixelart.GrassLight.G)*t + clump*0.8
-					cb = float32(pixelart.GrassMid.B)*(1-t) + float32(pixelart.GrassLight.B)*t + clump*0.3
-					if crest > 0.18 && !inShadow && nightAmt < 0.5 {
-						k := min(1.0, crest*t*0.95*(1.0-nightAmt))
-						cr = cr*(1-k) + float32(pixelart.GrassHi.R)*k
-						cg = cg*(1-k) + float32(pixelart.GrassHi.G)*k
-						cb = cb*(1-k) + float32(pixelart.GrassHi.B)*k
-					}
-				}
-				if step == h && g.flower > 0 {
-					switch g.flower {
-					case 1:
-						cr, cg, cb = float32(pixelart.FlowerCream.R), float32(pixelart.FlowerCream.G), float32(pixelart.FlowerCream.B)
-					case 2:
-						cr, cg, cb = float32(pixelart.FlowerLavender.R), float32(pixelart.FlowerLavender.G), float32(pixelart.FlowerLavender.B)
-					case 3:
-						cr, cg, cb = float32(pixelart.FlowerGold.R), float32(pixelart.FlowerGold.G), float32(pixelart.FlowerGold.B)
-					}
-				}
-				if inShadow {
-					cr *= 0.70
-					cg *= 0.78
-					cb *= 0.89
-				}
-				cr, cg, cb = applyDayNightPixel(cr, cg, cb, tintR, tintG, tintB, nightAmt, lampAmt, lm, false)
-
-				o := pIdx * 4
-				pix[o+0] = psClampU8(cr)
-				pix[o+1] = psClampU8(cg)
-				pix[o+2] = psClampU8(cb)
-				pix[o+3] = 255
+			if prop.canopy {
+				e.renderTreeShade(camX, camY, prop, daylight)
 			}
 		}
 	}
@@ -3018,14 +2820,26 @@ func (e *psEngine) render() {
 			return
 		}
 		var swayPx float32
-		if pr.swayStart > 0 {
-			swayPx = pr.swayX * 3.0
+		if pr.swayAmp > 0 {
+			var wind float32
+			if pr.kind == "cattails" {
+				wind, _, _ = e.windAt(pr.footX, pr.footY)
+			} else {
+				wind, _, _ = e.breezeAt(pr.footX, pr.footY)
+			}
+			swayPx = wind * 3 * pr.swayAmp
 		}
 		var lift float32
 		if pr.bobAmp != 0 {
 			lift = pr.bobAmp * psFastSin(simT*2.0+pr.bobPhase)
 		}
+		scale := float32(1)
+		if pr.canopy && pr.footY < 290 {
+			scale -= 0.17 * clampF32((290-pr.footY)/200, 0, 1)
+		}
 		e.renderSprite(camX, camY, pr.sprite, pr.footX, pr.footY, psSpriteOpts{
+			scale:     scale,
+			canopy:    pr.canopy,
 			decal:     pr.decal,
 			swayPx:    swayPx,
 			swayStart: pr.swayStart,
@@ -3043,6 +2857,7 @@ func (e *psEngine) render() {
 	for _, pr := range e.decorProps {
 		drawProp(pr)
 	}
+	e.animateTerrace(camX, camY, nightAmt)
 
 	// 6b. Render Kynseed Crops & Flower Bouquets + 4 Interactive Metal Trash Cans
 	for _, fp := range e.farmPlots {
@@ -3088,20 +2903,18 @@ func (e *psEngine) render() {
 
 	// 6c. Render Q-Version Kynseed Farm Animals (Cats, Dogs, Pigs, Sheep, Chicks & Swimming Ducks!)
 	for _, an := range e.animals {
-		bob := float32(0)
-		if an.PauseTimer <= 0 {
-			if an.InPond {
-				bob = psFastSin(simT*4.0+an.WX*0.1) * 1.2
-			} else if int(an.WalkPhase)&1 == 1 {
-				bob = 2.0
-			}
+		if an.InPond && an.pace > 0 {
+			e.renderDuckWake(camX, camY, an, nightAmt)
 		}
-		e.renderAnimalSprite(camX, camY, an.WX, an.WY, bob, an.Kind, an.Facing, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderAnimalSprite(camX, camY, an.WX, an.WY, an.Kind, an.Facing, an.WalkPhase, an.pace > 0, tintR, tintG, tintB, nightAmt, lampAmt)
 	}
 
 	// 7. Render Animated Kynseed NPCs, Remote Colleagues & A2A Courier Cat
 	for _, n := range e.npcs {
-		e.renderCharacterSprite(camX, camY, n.wx, n.wy, n.outfit, n.facing, n.walkPhase, n.pauseTimer <= 0, false, tintR, tintG, tintB, nightAmt, lampAmt)
+		if n.scene != "" {
+			continue
+		}
+		e.renderCharacterSprite(camX, camY, n.wx, n.wy, n.outfit, n.facing, n.walkPhase, n.pauseTimer <= 0 && !n.aiPending && n.id != e.selected, false, tintR, tintG, tintB, nightAmt, lampAmt)
 	}
 	for _, rp := range e.remotePlayers {
 		if nightAmt < 0.75 {
@@ -3115,7 +2928,7 @@ func (e *psEngine) render() {
 	for _, c := range e.couriers {
 		bob := float32(math.Abs(math.Sin(float64(c.phase)))) * 4.0
 		ang := float32(math.Atan2(float64(c.toY-c.wy), float64(c.toX-c.wx)))
-		e.renderAnimalSprite(camX, camY, c.wx, c.wy, bob, "cat_orange", ang, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderAnimalSprite(camX, camY, c.wx, c.wy, "cat_orange", ang, c.phase/(2*math.Pi), true, tintR, tintG, tintB, nightAmt, lampAmt)
 		e.renderFloatingEnvelope(camX, camY, c.wx, c.wy, 28+bob)
 	}
 
@@ -3131,12 +2944,12 @@ func (e *psEngine) render() {
 
 	// 9. Render Depth-Sorted Particles (Sakura Petals, Confetti, Heart Sparkles, Smoke, Water Droplets)
 	for _, pt := range e.particles {
-		sx := int(pt.wx) - camX
-		sy := int(pt.wy-pt.wz) - camY
+		px, py := int(pt.wx), int(pt.wy)
+		sx, sy := px-camX, py-int(pt.wz)-camY
 		if sx < 2 || sx >= psViewW-2 || sy < 2 || sy >= psViewH-2 {
 			continue
 		}
-		d := pt.wy*psCosE + pt.wz*psSinE
+		d := float32(py)*psCosE + pt.wz*psSinE
 		pIdx := sy*psViewW + sx
 		if d < depth[pIdx] {
 			continue
@@ -3182,7 +2995,7 @@ func (e *psEngine) render() {
 	}
 
 	// 10. Drifting warm-gold Fireflies at Night (Image 3 atmosphere!)
-	if nightAmt > 0.38 {
+	if nightAmt > 0.38 && e.rainIntensity < 0.25 {
 		e.renderFireflies(camX, camY, nightAmt)
 	}
 
@@ -3190,6 +3003,7 @@ func (e *psEngine) render() {
 	if e.rainIntensity > 0.05 {
 		e.renderRainStreaks()
 	}
+	e.townDepth(camX, camY, nightAmt)
 }
 
 func (e *psEngine) renderFireflies(camX, camY int, nightAmt float32) {
@@ -3199,8 +3013,8 @@ func (e *psEngine) renderFireflies(camX, camY int, nightAmt float32) {
 		wx := ff.wx + psFastSin(t*ff.speed+ff.phase)*28.0
 		wy := ff.wy + psFastCos(t*ff.speed*0.8+ff.phase)*18.0
 		wz := ff.wz + psFastSin(t*2.1+ff.phase)*6.0
-		sx := int(wx) - camX
-		sy := int(wy-wz) - camY
+		px, py := int(wx), int(wy)
+		sx, sy := px-camX, py-int(wz)-camY
 		if sx < 3 || sx >= psViewW-3 || sy < 3 || sy >= psViewH-3 {
 			continue
 		}
@@ -3232,8 +3046,7 @@ func (e *psEngine) renderFarmSoilPlots(camX, camY int, tintR, tintG, tintB, nigh
 	pix := e.fb.Pix
 	lightMap := e.lightMap
 	for _, fp := range e.farmPlots {
-		cx := int(fp.WX+0.5) - camX
-		cy := int(fp.WY+0.5) - camY
+		cx, cy := int(fp.WX+0.5)-camX, int(fp.WY+0.5)-camY
 		if cx < -18 || cx > psViewW+18 || cy < -18 || cy > psViewH+18 {
 			continue
 		}
@@ -3296,9 +3109,9 @@ func (e *psEngine) renderWateringCan(camX, camY int, px, py, tx, ty float32) {
 	if tx < px {
 		dirX = -1
 	}
-	cx := int(px+dirX*15+0.5) - camX
-	cy := int(py-20+0.5) - camY
-	d := (py+4)*psCosE + 24*psSinE
+	baseX, baseY := int(px+dirX*15+0.5), int(py+0.5)
+	cx, cy := baseX-camX, baseY-20-camY
+	d := (float32(baseY)+4)*psCosE + 24*psSinE
 	put2 := func(dx, dy int, r, g, b uint8) {
 		for oy := 0; oy <= 1; oy++ {
 			for ox := 0; ox <= 1; ox++ {
@@ -3332,25 +3145,6 @@ func (e *psEngine) renderWateringCan(camX, camY int, px, py, tx, ty float32) {
 	put2(sDir*4, 1, 226, 196, 102)
 	put2(sDir*4, 2, 144, 228, 255)
 	put2(-sDir*3, -1, 40, 74, 108)
-}
-
-func (e *psEngine) renderRainStreaks() {
-	pix := e.fb.Pix
-	alpha := e.rainIntensity * 0.45
-	for _, rd := range e.rainDrops {
-		steps := int(rd.length)
-		for i := 0; i < steps; i++ {
-			sx := int(rd.sx + float32(i)*0.22)
-			sy := int(rd.sy + float32(i))
-			if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
-				continue
-			}
-			o := (sy*psViewW + sx) * 4
-			pix[o+0] = psClampU8(float32(pix[o+0])*(1-alpha) + 204*alpha)
-			pix[o+1] = psClampU8(float32(pix[o+1])*(1-alpha) + 228*alpha)
-			pix[o+2] = psClampU8(float32(pix[o+2])*(1-alpha) + 246*alpha)
-		}
-	}
 }
 
 func (e *psEngine) drawGroundShadow(camX, camY int, cx, cy, rx, ry float32) {
@@ -3396,7 +3190,7 @@ func (e *psEngine) syncRemotePlayers(wires []psPlayerWire, selfID string) {
 	}
 	next := make([]*psRemotePlayer, 0, len(wires))
 	for _, w := range wires {
-		if w.ID == "" || w.ID == selfID {
+		if w.ID == "" || w.ID == selfID || w.Scene != e.scene {
 			continue
 		}
 		rp, ok := existing[w.ID]
@@ -3406,6 +3200,7 @@ func (e *psEngine) syncRemotePlayers(wires []psPlayerWire, selfID string) {
 		rp.Name = w.Name
 		rp.Outfit = w.Outfit
 		rp.Status = w.Status
+		rp.Effect = w.Effect
 		rp.TargetX = w.X
 		rp.TargetY = w.Y
 		rp.Facing = w.Facing
@@ -3422,11 +3217,15 @@ func (e *psEngine) syncRemotePlayers(wires []psPlayerWire, selfID string) {
 }
 
 func (e *psEngine) applyRemoteEvent(ev psNetEvent) {
+	if ev.Scene != e.scene {
+		return
+	}
 	switch ev.Kind {
 	case "ripple":
 		e.ripples = append(e.ripples, psWaterRipple{wx: ev.X, wy: ev.Y, maxAge: 1.9, maxR: 32})
 		e.ripples = append(e.ripples, psWaterRipple{wx: ev.X + 6, wy: ev.Y - 4, age: -0.2, maxAge: 1.6, maxR: 22})
 	case "wave":
+		e.wave = psWindTrace{ev.X, ev.Y, e.simTime + 1.65}
 		for i := 0; i < 10; i++ {
 			ang := e.randF() * 6.28
 			e.particles = append(e.particles, psParticle{
@@ -3434,7 +3233,7 @@ func (e *psEngine) applyRemoteEvent(ev psNetEvent) {
 				wx:     ev.X + psFastCos(ang)*12,
 				wy:     ev.Y + psFastSin(ang)*8,
 				wz:     24 + e.randF()*16,
-				vx:     psFastCos(ang)*26 + 16*e.windStrength(),
+				vx:     psFastCos(ang)*26 + 16*e.gust,
 				vy:     psFastSin(ang) * 16,
 				vz:     -5.5 - e.randF()*4,
 				maxAge: 3.6 + e.randF()*2,
@@ -3495,6 +3294,7 @@ func (e *psEngine) pickNearestFishingBank() (spotX, spotY, bobX, bobY float32, s
 // startActiveFishing lets the player immediately walk to the nearest water bank
 // (Farm Pond or Pelican River) and cast their fishing rod for interactive bite fishing!
 func (e *psEngine) startActiveFishing() string {
+	e.clearRoute()
 	sx, sy, bx, by, name := e.pickNearestFishingBank()
 	e.fishing.active = true
 	e.fishing.walkingToSpot = true
@@ -3520,6 +3320,7 @@ func (e *psEngine) startActiveFishing() string {
 
 // startFishing walks the player to the nearest bank for a timed focus-fishing session.
 func (e *psEngine) startFishing(durationSec int) {
+	e.clearRoute()
 	if durationSec < 5 {
 		durationSec = 10
 	}
@@ -3641,12 +3442,12 @@ func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by floa
 	put := func(wx, wy, wz float32, r, g, b uint8) {
 		for oy := 0; oy <= 1; oy++ {
 			for ox := 0; ox <= 1; ox++ {
-				sx := int(wx+0.5) - camX + ox
-				sy := int(wy-wz+0.5) - camY + oy
+				baseX, baseY := int(wx+0.5), int(wy+0.5)
+				sx, sy := baseX-camX+ox, baseY-int(wz)-camY+oy
 				if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
 					continue
 				}
-				d := wy*psCosE + wz*psSinE
+				d := float32(baseY)*psCosE + wz*psSinE
 				pIdx := sy*psViewW + sx
 				if d < depth[pIdx] {
 					continue
@@ -3686,8 +3487,8 @@ func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by floa
 		lx := tipX + (bx-tipX)*t
 		ly := tipY + (by-tipY)*t
 		lz := tipZ*(1-t) + bobZ*t - psFastSin(t*math.Pi)*4.4
-		sx := int(lx+0.5) - camX
-		sy := int(ly-lz+0.5) - camY
+		baseX, baseY := int(lx+0.5), int(ly+0.5)
+		sx, sy := baseX-camX, baseY-int(lz)-camY
 		if sx >= 0 && sx < psViewW && sy >= 0 && sy < psViewH {
 			o := (sy*psViewW + sx) * 4
 			pix[o+0], pix[o+1], pix[o+2], pix[o+3] = 236, 244, 248, 255

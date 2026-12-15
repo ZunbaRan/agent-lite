@@ -24,6 +24,9 @@ const fragW, fragH = 360, 460
 
 // fragment is one open fragment.
 type fragment struct {
+	modelInput, modelAnswer string
+	modelRunning            bool
+
 	s      *Shell
 	inst   string
 	id     string // capability/fragment ID, as todo:list

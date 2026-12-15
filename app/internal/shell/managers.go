@@ -402,6 +402,9 @@ func (f *fragment) appsManagerView() {
 // externalPluginView renders a discovered external plugin card using pkg/kit
 // primitives (Phase 4 plugs the declarative L2 views.json engine right here).
 func (f *fragment) externalPluginView(p plugin.Plugin) {
+	if p.Manifest.LLMPrompt != "" {
+		f.pluginModelComposer(p.Manifest)
+	}
 	if f.l2PluginView(p) {
 		return
 	}

@@ -54,6 +54,7 @@ type psDriftBottle struct {
 }
 
 type psNetEvent struct {
+	Scene     string  `json:"scene,omitempty"`
 	Seq       int64   `json:"seq"`
 	Kind      string  `json:"kind"` // "ripple" | "wave" | "note_add" | "note_like" | "bottle_toss" | "bottle_fish"
 	ActorID   string  `json:"actor_id"`
@@ -65,6 +66,8 @@ type psNetEvent struct {
 }
 
 type psPlayerWire struct {
+	Scene     string  `json:"scene,omitempty"`
+	Effect    string  `json:"effect,omitempty"`
 	ID        string  `json:"id"`
 	Name      string  `json:"name"`
 	Outfit    int     `json:"outfit"`
@@ -103,18 +106,21 @@ type psSyncRequest struct {
 }
 
 type psSyncResponse struct {
-	RoomName     string         `json:"room_name"`
-	HostName     string         `json:"host_name"`
-	DayPhase     float32        `json:"day_phase"`
-	WeatherMode  string         `json:"weather_mode"`
-	Players      []psPlayerWire `json:"players"`
-	BottleCount  int            `json:"bottle_count"`
-	FishedBottle *psDriftBottle `json:"fished_bottle,omitempty"`
-	Events       []psNetEvent   `json:"events,omitempty"`
-	LatestSeq    int64          `json:"latest_seq"`
+	RoomName      string         `json:"room_name"`
+	HostName      string         `json:"host_name"`
+	DayPhase      float32        `json:"day_phase"`
+	WeatherMode   string         `json:"weather_mode"`
+	WeatherTimer  float32        `json:"weather_timer"`
+	RainIntensity float32        `json:"rain_intensity"`
+	Players       []psPlayerWire `json:"players"`
+	BottleCount   int            `json:"bottle_count"`
+	FishedBottle  *psDriftBottle `json:"fished_bottle,omitempty"`
+	Events        []psNetEvent   `json:"events,omitempty"`
+	LatestSeq     int64          `json:"latest_seq"`
 }
 
 type psRemotePlayer struct {
+	Effect    string
 	ID        string
 	Name      string
 	Outfit    int
@@ -133,14 +139,14 @@ type psRemotePlayer struct {
 }
 
 type psLANRoom struct {
-	mu           sync.Mutex
-	mode         string // "solo" | "host" | "client"
-	roomName     string
-	hostAddr     string // local listen addr when hosting, or target host addr when client
-	hostName     string
-	lastErr      string
-	myStatus     string
-	myBubbleSeq  int64
+	mu          sync.Mutex
+	mode        string // "solo" | "host" | "client"
+	roomName    string
+	hostAddr    string // local listen addr when hosting, or target host addr when client
+	hostName    string
+	lastErr     string
+	myStatus    string
+	myBubbleSeq int64
 
 	// Host HTTP server
 	httpLn     net.Listener
@@ -581,6 +587,7 @@ func (s *Shell) buildSelfPlayerWire(st *pixelStrollState) psPlayerWire {
 	e := st.eng
 	moving := (e.playerVX*e.playerVX + e.playerVY*e.playerVY) > 4
 	w := psPlayerWire{
+		Scene:   e.scene,
 		ID:      selfID,
 		Name:    selfName,
 		Outfit:  e.playerOutfit,
@@ -590,6 +597,7 @@ func (s *Shell) buildSelfPlayerWire(st *pixelStrollState) psPlayerWire {
 		Moving:  moving,
 		Fishing: e.fishing.active,
 	}
+	w.Effect = e.activeEffect()
 	if e.playerBubble != "" && e.playerBubTTL > 0 {
 		w.Bubble = e.playerBubble
 	}
@@ -605,7 +613,10 @@ func (s *Shell) buildSelfPlayerWire(st *pixelStrollState) psPlayerWire {
 func (s *Shell) handlePixelStrollInfoHTTP(w http.ResponseWriter, r *http.Request, st *pixelStrollState) {
 	selfID, selfName := st.selfIdentity(s)
 	st.mu.Lock()
-	tMode, wMode := st.eng.timeMode, st.eng.windMode
+	tMode, wMode := st.eng.timeMode, st.eng.weatherMode
+	if wMode != "breeze" && wMode != "wind" {
+		wMode = "gentle"
+	}
 	st.mu.Unlock()
 
 	rm := st.room
@@ -645,6 +656,7 @@ func (s *Shell) handlePixelStrollSyncHTTP(w http.ResponseWriter, r *http.Request
 	hostWire := s.buildSelfPlayerWire(st)
 	st.mu.Lock()
 	dayPhase, weatherMode := st.eng.dayPhase, st.eng.weatherMode
+	weatherTimer, rainIntensity := st.eng.weatherTimer, st.eng.rainIntensity
 	st.mu.Unlock()
 
 	rm := st.room
@@ -659,6 +671,7 @@ func (s *Shell) handlePixelStrollSyncHTTP(w http.ResponseWriter, r *http.Request
 	var hostLocalEvents []psNetEvent
 	for _, ev := range req.Events {
 		ev.ActorID = req.Player.ID
+		ev.Scene = req.Player.Scene
 		if ev.ActorName == "" {
 			ev.ActorName = req.Player.Name
 		}
@@ -700,15 +713,17 @@ func (s *Shell) handlePixelStrollSyncHTTP(w http.ResponseWriter, r *http.Request
 	}
 
 	resp := psSyncResponse{
-		RoomName:     rm.roomName,
-		HostName:     rm.hostName,
-		DayPhase:     dayPhase,
-		WeatherMode:  weatherMode,
-		Players:      players,
-		BottleCount:  len(rm.bottles),
-		FishedBottle: fished,
-		Events:       newEvents,
-		LatestSeq:    rm.eventSeq,
+		RoomName:      rm.roomName,
+		HostName:      rm.hostName,
+		DayPhase:      dayPhase,
+		WeatherMode:   weatherMode,
+		WeatherTimer:  weatherTimer,
+		RainIntensity: rainIntensity,
+		Players:       players,
+		BottleCount:   len(rm.bottles),
+		FishedBottle:  fished,
+		Events:        newEvents,
+		LatestSeq:     rm.eventSeq,
 	}
 	rm.mu.Unlock()
 
@@ -805,9 +820,15 @@ func (s *Shell) pixelStrollClientSyncOnce(st *pixelStrollState, addr string) {
 	rm.mu.Unlock()
 
 	st.mu.Lock()
-	if sr.WeatherMode != "" {
+	if _, known := psWeather[sr.WeatherMode]; known {
 		st.eng.weatherMode = sr.WeatherMode
 		st.eng.dayPhase = sr.DayPhase
+		// Older hosts send only the mode and day phase.
+		if sr.WeatherTimer > 0 {
+			st.eng.weatherTimer = sr.WeatherTimer
+			st.eng.rainIntensity = clampF32(sr.RainIntensity, 0, 1)
+		}
+		st.eng.gust = psGust(st.eng.weatherMode, st.eng.weatherTimer)
 	}
 	st.eng.syncRemotePlayers(sr.Players, selfWire.ID)
 	for _, ev := range sr.Events {
@@ -894,7 +915,10 @@ func (rm *psLANRoom) popBottleLocked() (psDriftBottle, bool) {
 // EmitEvent records a local player action (ripple / wave) for multiplayer sync.
 func (st *pixelStrollState) emitRoomEvent(s *Shell, kind string, x, y float32, text string) {
 	selfID, selfName := st.selfIdentity(s)
-	ev := psNetEvent{Kind: kind, ActorID: selfID, ActorName: selfName, X: x, Y: y, Text: text}
+	st.mu.Lock()
+	scene := st.eng.scene
+	st.mu.Unlock()
+	ev := psNetEvent{Scene: scene, Kind: kind, ActorID: selfID, ActorName: selfName, X: x, Y: y, Text: text}
 	rm := st.room
 	rm.mu.Lock()
 	switch rm.mode {

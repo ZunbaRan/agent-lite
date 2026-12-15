@@ -30,6 +30,7 @@ type Manifest struct {
 	ID           string          `json:"id"`
 	Name         string          `json:"name"`
 	Description  string          `json:"description,omitempty"`
+	LLMPrompt    string          `json:"llm_prompt,omitempty"`
 	Version      string          `json:"version,omitempty"`
 	Kind         string          `json:"kind,omitempty"`         // first-party | l2 | l3
 	Category     string          `json:"category,omitempty"`     // personal | system | custom

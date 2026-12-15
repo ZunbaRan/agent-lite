@@ -54,6 +54,7 @@ var _ mcpserver.ModuleController = (*Shell)(nil)
 type ModuleActionSpec struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	LLMPrompt   string `json:"llm_prompt,omitempty"`
 	ParamsHint  string `json:"params_hint,omitempty"` // e.g. `{"title":"...","due":"2026-12-20"}`
 	ReadOnly    bool   `json:"read_only,omitempty"`
 }
@@ -1021,6 +1022,16 @@ func (s *Shell) InvokeModuleAction(ctx context.Context, modID, action string, pa
 	}
 	if mod.HandleAction != nil {
 		return mod.HandleAction(ctx, action, payload)
+	}
+	for _, spec := range mod.Actions {
+		if spec.Name == action && spec.LLMPrompt != "" {
+			input, _ := payload["text"].(string)
+			reply, err := s.CallPluginLLM(ctx, mod.ID, spec.LLMPrompt, input, 512)
+			if err != nil {
+				return ModuleActionResult{}, err
+			}
+			return ModuleActionResult{OK: true, Message: reply, Data: map[string]any{"text": reply}}, nil
+		}
 	}
 	if strings.TrimSpace(mod.BackendURL) != "" {
 		url := strings.TrimRight(mod.BackendURL, "/") + "/actions/" + strings.TrimPrefix(action, "/")

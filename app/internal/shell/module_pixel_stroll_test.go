@@ -365,10 +365,10 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 
 	// Verify automatic weather transition & rain auto-watering
 	eng.weatherTimer = 0.01
-	eng.weatherMode = "breeze"
+	eng.weatherMode = "wind"
 	eng.step(0.05, 0, 0)
 	if eng.weatherMode != "rain" {
-		t.Fatalf("expected auto weather to transition from breeze -> rain, got %q", eng.weatherMode)
+		t.Fatalf("expected auto weather to transition from wind -> rain, got %q", eng.weatherMode)
 	}
 
 	// Verify planting -> watering -> growth -> harvest cycle on an empty farm plot
@@ -618,6 +618,12 @@ func TestPixelStrollLANHostJoinBulletinFishingAndA2ACourier(t *testing.T) {
 		t.Fatalf("toss_bottle failed: %v %+v", err, res)
 	}
 
+	hostSt := hostEnv.s.pixelStroll()
+	hostSt.mu.Lock()
+	hostSt.eng.weatherMode, hostSt.eng.weatherTimer = "wind", 15
+	hostSt.eng.gust = psGust("wind", 15)
+	hostSt.mu.Unlock()
+
 	// 3. Client joins the Host's LAN room over real HTTP!
 	joinRes, err := clientEnv.s.CallModuleAction(context.Background(), pixelStrollModuleID, "lan_room", map[string]any{
 		"op":   "join",
@@ -637,22 +643,22 @@ func TestPixelStrollLANHostJoinBulletinFishingAndA2ACourier(t *testing.T) {
 		clientSt.room.mu.Unlock()
 		clientSt.mu.Lock()
 		remoteCnt := len(clientSt.eng.remotePlayers)
+		sameWind := clientSt.eng.weatherMode == "wind" && clientSt.eng.weatherTimer == 15 && clientSt.eng.gust == psGust("wind", 15)
 		clientSt.mu.Unlock()
-		if btlCnt >= 4 && remoteCnt >= 1 {
+		if btlCnt >= 4 && remoteCnt >= 1 && sameWind {
 			synced = true
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !synced {
-		t.Fatalf("expected client to sync Host player and shared drift bottle pool over LAN HTTP")
+		t.Fatalf("expected client to sync host, gust timing and drift bottles over LAN HTTP")
 	}
 
 	// 3b. Test AI Villager Auto-Dialogue reusing Agent Lite's LLM provider (`s.wikiLLM`)!
 	hostEnv.s.wikiLLM = func(ctx context.Context, sys, user string, maxTokens int) (string, error) {
 		return "今天阳光正好，你种的南瓜长得可真圆润！", nil
 	}
-	hostSt := hostEnv.s.pixelStroll()
 	hostSt.mu.Lock()
 	hostSt.eng.aiNPCEnabled = true
 	// Place player right beside Pierre to trigger auto AI greeting!

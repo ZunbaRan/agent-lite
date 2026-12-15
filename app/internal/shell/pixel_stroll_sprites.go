@@ -25,6 +25,9 @@ type psSprite struct {
 }
 
 type psSpriteOpts struct {
+	canopy    bool
+	scale     float32
+	inhale    bool
 	mirror    bool
 	lift      float32
 	swayPx    float32
@@ -233,20 +236,24 @@ func (e *psEngine) renderSprite(camX, camY int, sp *psSprite, footX, footY float
 	if sp == nil || sp.w <= 0 || sp.h <= 0 {
 		return
 	}
-	baseX := int(footX+0.5) - sp.w/2
-	baseY := int(footY-o.lift+0.5) - sp.h + 1
+	sw, sh := sp.w, sp.h
+	if o.scale > 0 && o.scale != 1 {
+		sw = max(1, int(float32(sw)*o.scale+0.5))
+		sh = max(1, int(float32(sh)*o.scale+0.5))
+	}
+	baseX := int(footX+0.5) - sw/2
+	baseY := int(footY-o.lift+0.5) - sh + 1
 
 	// Fast frustum rejection (including max sway margin)
 	swayMargin := int(math.Abs(float64(o.swayPx))) + 2
-	if baseX+sp.w+swayMargin < camX || baseX-swayMargin >= camX+psViewW ||
-		baseY+sp.h < camY || baseY >= camY+psViewH {
+	if baseX+sw+swayMargin < camX || baseX-swayMargin >= camX+psViewW ||
+		baseY+sh < camY || baseY >= camY+psViewH {
 		return
 	}
 
 	pix := e.fb.Pix
 	depth := e.depth
 	sPix := sp.pix
-	sw, sh := sp.w, sp.h
 
 	inCloud := o.nightAmt < 0.5 && e.cloudShadow(footX, footY) > 0.45
 	wcx := max(0, min(psWorldW-1, int(footX)))
@@ -279,11 +286,19 @@ func (e *psEngine) renderSprite(camX, camY int, sp *psSprite, footX, footY float
 		}
 
 		rowShift := 0
+		lightShift := float32(1)
 		if hasSway {
 			frac := float32(sh-1-row) * invH
 			if frac > o.swayStart {
 				t := (frac - o.swayStart) / swayDenom
-				rowShift = int(math.Round(float64(o.swayPx * t * t)))
+				bend := o.swayPx * t * t
+				if o.canopy {
+					// Fixed branch stiffness varies by layer. The trunk stays anchored.
+					layer := psFastSin(float32(row)*0.21 + footX*0.07)
+					bend = o.swayPx * t * (0.91 + 0.09*layer)
+					lightShift += bend * layer * 0.025
+				}
+				rowShift = int(math.Round(float64(bend)))
 			}
 		}
 
@@ -294,29 +309,40 @@ func (e *psEngine) renderSprite(camX, camY int, sp *psSprite, footX, footY float
 			continue
 		}
 
-		fbRow := sy * psViewW
-		spRow := row * sw * 4
+		sample := row
+		if o.inhale && row < sh*2/3 {
+			if row == 0 {
+				continue
+			}
+			sample--
+		}
+		if sh != sp.h {
+			sample = (sample*sp.h + sp.h/2) / sh
+		}
 
 		for col := cStart; col < cEnd; col++ {
 			srcCol := col
 			if o.mirror {
 				srcCol = sw - 1 - col
 			}
-			so := spRow + srcCol*4
+			if sw != sp.w {
+				srcCol = (srcCol*sp.w + sp.w/2) / sw
+			}
+			so := (sample*sp.w + srcCol) * 4
 			if sPix[so+3] < 128 {
 				continue
 			}
 
 			sx := sxBase + col
-			pIdx := fbRow + sx
+			pIdx := sy*psViewW + sx
 			if d < depth[pIdx] {
 				continue
 			}
 			depth[pIdx] = d
 
-			r := float32(sPix[so+0])
-			g := float32(sPix[so+1])
-			b := float32(sPix[so+2])
+			r := float32(sPix[so]) * lightShift
+			g := float32(sPix[so+1]) * lightShift
+			b := float32(sPix[so+2]) * lightShift
 
 			if emissive && r > 220 && g > 160 && b < 150 {
 				if o.nightAmt > 0.15 || o.lampAmt > 0.35 {
@@ -345,6 +371,10 @@ func (e *psEngine) renderSprite(camX, camY int, sp *psSprite, footX, footY float
 // renderCharacterSprite draws a 3x3 animated Kynseed character sprite with
 // cardinal snapping, discrete 4-frame walk cycle [0,1,0,2], and west mirroring.
 func (e *psEngine) renderCharacterSprite(camX, camY int, wx, wy float32, outfit int, facing, walkPhase float32, moving, isProtagonist bool, tintR, tintG, tintB, nightAmt, lampAmt float32) {
+	scale := float32(1)
+	if e.scene == "ridge" {
+		scale -= 0.17 * clampF32((485-wy)/253, 0, 1)
+	}
 	oi := psMod(outfit, psOutfitCount)
 	dir := snapCardinalDir(facing)
 	dirIdx := 0 // 0=down, 1=right, 2=up
@@ -373,7 +403,12 @@ func (e *psEngine) renderCharacterSprite(camX, camY int, wx, wy float32, outfit 
 	if sp == nil {
 		return
 	}
+	lift := float32(0)
+	if moving && e.scene == "" && psOnStairs(wx, wy) {
+		lift = 1.8 * float32(math.Abs(float64(psFastSin(walkPhase*1.57))))
+	}
 	e.renderSprite(camX, camY, sp, wx, wy, psSpriteOpts{
+		scale: scale, lift: lift, inhale: !moving && psFastSin(e.simTime*2.59+wx*0.13+wy*0.04) > 0.4,
 		mirror:   mirror,
 		tintR:    tintR,
 		tintG:    tintG,
@@ -382,12 +417,12 @@ func (e *psEngine) renderCharacterSprite(camX, camY int, wx, wy float32, outfit 
 		lampAmt:  lampAmt,
 	})
 	if isProtagonist {
-		e.renderProtagonistChevron(camX, camY, wx, wy, float32(sp.h)+8.0+psFastSin(e.simTime*4.5)*2.0)
+		e.renderProtagonistChevron(camX, camY, wx, wy, float32(sp.h)*scale+lift+8.0+psFastSin(e.simTime*4.5)*2.0)
 	}
 }
 
 // renderAnimalSprite draws a 3-view Q-version Kynseed farm animal (or courier cat).
-func (e *psEngine) renderAnimalSprite(camX, camY int, wx, wy, lift float32, kind string, facing float32, tintR, tintG, tintB, nightAmt, lampAmt float32) {
+func (e *psEngine) renderAnimalSprite(camX, camY int, wx, wy float32, kind string, facing, phase float32, moving bool, tintR, tintG, tintB, nightAmt, lampAmt float32) {
 	views, ok := e.animalSprites[kind]
 	if !ok {
 		views = e.animalSprites["dog_shiba"]
@@ -406,13 +441,15 @@ func (e *psEngine) renderAnimalSprite(camX, camY int, wx, wy, lift float32, kind
 		dirIdx = 1
 		mirror = true
 	}
-	sp := views[dirIdx]
-	if sp == nil {
-		return
+	poses := views[dirIdx]
+	sp := poses.rest
+	if moving {
+		sp = poses.walk[int(phase*8)&7]
+	} else if psFastSin(e.simTime*2.7+wx*0.13+wy*0.07) > 0.36 {
+		sp = poses.breathe
 	}
 	e.renderSprite(camX, camY, sp, wx, wy, psSpriteOpts{
 		mirror:   mirror,
-		lift:     lift,
 		tintR:    tintR,
 		tintG:    tintG,
 		tintB:    tintB,

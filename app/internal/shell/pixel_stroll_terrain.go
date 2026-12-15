@@ -32,63 +32,57 @@ func psSmoothNoise(x, y, cell int) float32 {
 }
 
 func kynseedGrassBaseColor(x, y int) psRGB {
-	n := psSmoothNoise(x, y, 24)
-	n2 := psSmoothNoise(x+317, y+191, 12)
-	v := n*0.75 + n2*0.25
-	bayer := float32(psBayer4x4[y&3][x&3]) / 16.0
-
-	if v < 0.24 {
-		if (0.24-v)*4.5 > bayer {
-			return psCol(pixelart.GrassShadow)
-		}
-		return psCol(pixelart.GrassMid)
+	tone := psSmoothNoise(x, y, 52)*0.60 + psSmoothNoise(x+317, y+191, 19)*0.30 + psSmoothNoise(x, y, 5)*0.10
+	mid := psRGB{91, 157, 67}
+	if tone < 0.5 {
+		return psMixRGB(psRGB{37, 105, 72}, mid, tone*2)
 	}
-	if v > 0.52 {
-		t := (v - 0.52) / 0.22
-		if t > bayer {
-			return psCol(pixelart.GrassLight)
-		}
-	}
-	return psCol(pixelart.GrassMid)
+	return psMixRGB(mid, psCol(pixelart.GrassLight), (tone-0.5)*2.1)
 }
 
 func kynseedWaterColor(x, y int, rel float32, wd uint8) psRGB {
-	bayer := float32(psBayer4x4[y&3][x&3]) / 16.0
-	var col psRGB
-	switch {
-	case rel < 0.34:
-		if rel > 0.26 && (rel-0.26)/0.08 > bayer {
-			col = psCol(pixelart.WaterMid)
-		} else {
-			col = psCol(pixelart.WaterDeep)
+	bed := psSmoothNoise(x+13, y+53, 13)*0.65 + psSmoothNoise(x, y, 5)*0.35
+	depth := float32(int((rel+(bed-0.5)*0.52)*9)) * 0.111
+	deep := psRGB{27, 95, 121}
+	mid := psMixRGB(psCol(pixelart.WaterDeep), psCol(pixelart.WaterMid), 0.35)
+	shallow := psCol(pixelart.WaterShallow)
+	base := psMixRGB(deep, mid, min(1, max(0, depth*1.6)))
+	if depth > 0.54 {
+		base = psMixRGB(base, shallow, min(1, (depth-0.54)*2.3))
+	}
+	if wd <= 2 {
+		stone := psSmoothNoise(x+97, y+23, 4)
+		if stone > 0.65 {
+			base = psMixRGB(base, psCol(pixelart.GrassDeep), 0.46)
+			if psSmoothNoise(x+98, y+24, 4) > 0.73 {
+				base = psMixRGB(base, psCol(pixelart.Sand), 0.48)
+			}
 		}
-	case rel < 0.68:
-		if rel > 0.58 && (rel-0.58)/0.10 > bayer {
-			col = psCol(pixelart.WaterShallow)
-		} else {
-			col = psCol(pixelart.WaterMid)
-		}
-	case rel < 0.91:
-		if rel > 0.85 && (rel-0.85)/0.06 > bayer {
-			col = psCol(pixelart.Foam)
-		} else {
-			col = psCol(pixelart.WaterShallow)
-		}
-	default:
-		if (rel-0.91)/0.09 > bayer*0.75 {
-			col = psCol(pixelart.Foam)
-		} else {
-			col = psCol(pixelart.WaterShallow)
+		if rel > 0.965+(bed-0.5)*0.16 {
+			base = psMixRGB(base, psCol(pixelart.Foam), 0.52)
 		}
 	}
-	// Subtle submerged pebbles in shallow water
-	pebH := psHash2F(x/3, y/3)
-	if wd <= 2 && pebH > 0.85 {
-		col = psMixRGB(col, psCol(pixelart.Sand), 0.26)
-	} else if wd <= 3 && pebH < 0.10 {
-		col = psMixRGB(col, psCol(pixelart.WaterDeep), 0.28)
+	return base
+}
+
+func psWaterLight(wx, wy, seconds float32, depth uint8) (shade, foam float32) {
+	across, along := wx, wy-seconds*12
+	if wx < 740 {
+		along = wy - seconds*2
+		across += seconds * 2
+	} else if wy > 1090 && wx < 1860 {
+		across, along = wy, wx+seconds*12
 	}
-	return col
+	swell := psFastSin(across*0.13 + along*0.16 + psFastSin(across*0.21+seconds))
+	eddy := psFastCos(across*0.29 - along*0.25 + 1.6*swell - seconds*1.2)
+	shade = float32(int(1.55*swell+0.92*eddy)) * 0.064
+	crest := psFastSin(wx*0.24 + wy*1.25 + eddy*1.35 - seconds*3.7)
+	glint := crest + 0.65*psFastCos(wx*0.46-wy*0.33+seconds*2.2) + 0.8*swell
+	foam = min(0.96, max(0, (glint-2.06)*3.4))
+	if depth == 1 {
+		foam = max(foam, max(0, (crest+eddy-1.1)*0.7))
+	}
+	return shade, foam
 }
 
 func kynseedShoreSandColor(x, y int) psRGB {
@@ -344,95 +338,6 @@ func (e *psEngine) setTerrainRGB(x, y int, c psRGB) {
 	e.terrain[o+3] = 255
 }
 
-// bakeGrassTuftsAndFlowers stamps Kynseed 5x4 clustered leafy grass tufts (~55%
-// density on a jittered 7x6 grid) and delicate 0.6% wildflowers onto grass terrain.
-func (e *psEngine) bakeGrassTuftsAndFlowers() {
-	gHi := psCol(pixelart.GrassHi)
-	gLight := psCol(pixelart.GrassLight)
-	gMid := psCol(pixelart.GrassMid)
-	gSh := psCol(pixelart.GrassShadow)
-	flowers := [4]psRGB{
-		psCol(pixelart.FlowerCream),
-		psCol(pixelart.FlowerLavender),
-		psCol(pixelart.FlowerGold),
-		psCol(pixelart.FlowerPink),
-	}
-
-	// 5x4 leafy tuft template: 0=skip, 1=hi, 2=body, 3=shadow
-	tuft := [4][5]uint8{
-		{0, 1, 0, 1, 0},
-		{1, 2, 1, 2, 0},
-		{2, 2, 2, 2, 3},
-		{0, 2, 3, 3, 0},
-	}
-
-	for gy := 0; gy < psWorldH/6; gy++ {
-		for gx := 0; gx < psWorldW/7; gx++ {
-			h := psHash2(gx*29+13, gy*43+7)
-			if h%100 >= 55 {
-				continue
-			}
-			bx := gx*7 + int((h>>4)%3)
-			by := gy*6 + int((h>>7)%3)
-			if bx < 2 || bx >= psWorldW-6 || by < 2 || by >= psWorldH-5 {
-				continue
-			}
-			if e.mask[by*psWorldW+bx] != psMaskGrass {
-				continue
-			}
-			body := gLight
-			if (h>>11)%2 == 0 {
-				body = gMid
-			}
-			for dy := 0; dy < 4; dy++ {
-				wy := by + dy
-				row := wy * psWorldW
-				for dx := 0; dx < 5; dx++ {
-					t := tuft[dy][dx]
-					if t == 0 {
-						continue
-					}
-					wx := bx + dx
-					if e.mask[row+wx] != psMaskGrass {
-						continue
-					}
-					switch t {
-					case 1:
-						e.setTerrainRGB(wx, wy, gHi)
-					case 2:
-						e.setTerrainRGB(wx, wy, body)
-					case 3:
-						e.setTerrainRGB(wx, wy, gSh)
-					}
-				}
-			}
-		}
-	}
-
-	// 0.6% delicate 1-2px meadow wildflowers with a GrassShadow pixel underneath
-	for y := 4; y < psWorldH-4; y += 2 {
-		row := y * psWorldW
-		for x := 4; x < psWorldW-4; x += 2 {
-			if e.mask[row+x] != psMaskGrass {
-				continue
-			}
-			h := psHash2(x*53+991, y*71+313)
-			// 0.6% per 2x2 cell (~0.15% per pixel -> neat, uncluttered Kynseed meadow scatter)
-			if h%1000 >= 12 {
-				continue
-			}
-			fc := flowers[(h>>10)&3]
-			e.setTerrainRGB(x, y, fc)
-			if (h>>12)&1 == 0 && e.mask[row+x+1] == psMaskGrass {
-				e.setTerrainRGB(x+1, y, fc)
-			}
-			if e.mask[(y+1)*psWorldW+x] == psMaskGrass {
-				e.setTerrainRGB(x, y+1, gSh)
-			}
-		}
-	}
-}
-
 // bakeTerrainBorders runs the second-pass visual edge feathering across all
 // non-plank path/grass boundaries without ever modifying e.mask!
 func (e *psEngine) bakeTerrainBorders(isPlank []bool) {
@@ -616,25 +521,18 @@ func (e *psEngine) scatterDecor() {
 			if sp == nil {
 				continue
 			}
-			e.decorProps = append(e.decorProps, &psProp{
-				kind: "decor", wx: fx, wy: fy, footX: fx, footY: fy, sprite: sp,
-				decal: sp == flowerpatch,
-			})
+			prop := &psProp{kind: "decor", wx: fx, wy: fy, footX: fx, footY: fy, sprite: sp}
+			if sp == flowerpatch {
+				prop.decal, prop.swayAmp, prop.swayStart = true, 0.62, 0.18
+			}
+			e.decorProps = append(e.decorProps, prop)
 		}
 	}
 
 	// 2. Building-front corner barrels / crates / flowerpots (skipping path/water/solid)
 	frontPool := []*psSprite{barrel, crate, flowerpot}
-	isBuilding := func(k string) bool {
-		switch k {
-		case "greenhouse", "farmhouse", "barn", "coop", "clinic", "pierres", "saloon",
-			"jodi", "haley", "riverroad", "manor", "trailer", "joja", "blacksmith", "museum":
-			return true
-		}
-		return false
-	}
 	for i, pr := range e.props {
-		if !isBuilding(pr.kind) || pr.solidRX < 18 {
+		if !pr.isBuilding() || pr.solidRX < 18 {
 			continue
 		}
 		corners := [2]float32{pr.wx - float32(pr.solidRX-10), pr.wx + float32(pr.solidRX-10)}

@@ -1310,7 +1310,7 @@ func buildStardewCharacter(styleIdx int) *psCharModel {
 			hatKind: "sailor",
 		},
 	}
-	p := pals[styleIdx%len(pals)]
+	p := pals[psMod(styleIdx, len(pals))]
 
 	// 1. Sturdy boots & separated legs (z = 0..4) tagged Left/Right for crisp walking stride!
 	for z := 0; z <= 4; z++ {

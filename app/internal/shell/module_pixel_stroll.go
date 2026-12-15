@@ -150,8 +150,18 @@ func (st *pixelStrollState) ensureInitialized(s *Shell) {
 				}
 				if len(saved.FarmPlots) == len(st.eng.farmPlots) {
 					for i := range saved.FarmPlots {
-						st.eng.farmPlots[i].CropIdx = saved.FarmPlots[i].CropIdx
-						st.eng.farmPlots[i].Stage = saved.FarmPlots[i].Stage
+						ci := saved.FarmPlots[i].CropIdx
+						if ci < -1 || ci >= len(psCropCatalog) {
+							ci = -1
+						}
+						sg := saved.FarmPlots[i].Stage
+						if sg < 0 {
+							sg = 0
+						} else if sg > 2 {
+							sg = 2
+						}
+						st.eng.farmPlots[i].CropIdx = ci
+						st.eng.farmPlots[i].Stage = sg
 						st.eng.farmPlots[i].Watered = saved.FarmPlots[i].Watered
 					}
 				}
@@ -488,9 +498,9 @@ func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (
 		if idx < 0 {
 			idx = (st.eng.playerOutfit + 1) % len(st.eng.charModels)
 		}
-		idx = idx % len(st.eng.charModels)
+		idx = psMod(idx, len(st.eng.charModels))
 		st.eng.playerOutfit = idx
-		name := pixelStrollOutfitNames[idx%len(pixelStrollOutfitNames)]
+		name := pixelStrollOutfitNames[psMod(idx, len(pixelStrollOutfitNames))]
 		st.eng.playerBubble = "换上「" + name + "」啦！"
 		st.eng.playerBubTTL = 2.8
 		st.persistLocked(s)
@@ -634,8 +644,8 @@ func (s *Shell) renderPixelStrollPage() {
 	nearLandmark := e.nearLandmark
 	weatherLbl := e.weatherDisplayLabel()
 	aiNPCOn := e.aiNPCEnabled
-	selectedCrop := e.selectedCrop % len(psCropCatalog)
-	outfitIdx := e.playerOutfit % len(pixelStrollOutfitNames)
+	selectedCrop := psMod(e.selectedCrop, len(psCropCatalog))
+	outfitIdx := psMod(e.playerOutfit, len(pixelStrollOutfitNames))
 	fishingActive := e.fishing.active
 	fishRemain := int(e.fishing.remainSec)
 	catches := append([]string(nil), e.fishing.catches...)

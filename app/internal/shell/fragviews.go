@@ -369,6 +369,9 @@ func todoMeta(td apps.Todo, now time.Time) (string, bool) {
 		return "Later", false
 	}
 	l := td.DueLabel(now)
+	if l == "" {
+		return "", false
+	}
 	return strings.ToUpper(l[:1]) + l[1:], false
 }
 

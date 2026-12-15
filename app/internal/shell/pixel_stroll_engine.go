@@ -354,6 +354,17 @@ func psHash2F(x, y int) float32 {
 	return float32(psHash2(x, y)&0xFFFF) / 65535.0
 }
 
+func psMod(i, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	r := i % n
+	if r < 0 {
+		r += n
+	}
+	return r
+}
+
 func psClampU8(v float32) uint8 {
 	if v <= 0 {
 		return 0
@@ -2332,6 +2343,13 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		}
 	}
 	e.ripples = keptR
+	// Cap particle/ripple pools so rapid clicking never degrades 60fps or spikes memory.
+	if len(e.particles) > 260 {
+		e.particles = e.particles[len(e.particles)-260:]
+	}
+	if len(e.ripples) > 32 {
+		e.ripples = e.ripples[len(e.ripples)-32:]
+	}
 }
 
 func (e *psEngine) canWalk(wx, wy float32) bool {
@@ -2344,10 +2362,10 @@ func (e *psEngine) canWalk(wx, wy float32) bool {
 }
 
 func (e *psEngine) clampCamera() {
-	if e.camX < 0 {
+	if math.IsNaN(float64(e.camX)) || math.IsInf(float64(e.camX), 0) || e.camX < 0 {
 		e.camX = 0
 	}
-	if e.camY < 0 {
+	if math.IsNaN(float64(e.camY)) || math.IsInf(float64(e.camY), 0) || e.camY < 0 {
 		e.camY = 0
 	}
 	if maxX := float32(psWorldW - psViewW); e.camX > maxX {
@@ -2378,7 +2396,7 @@ func (e *psEngine) nextLocalNPCLine(n *psNPC) string {
 	if len(n.localLines) == 0 {
 		return n.greeting
 	}
-	line := n.localLines[n.localLineIdx%len(n.localLines)]
+	line := n.localLines[psMod(n.localLineIdx, len(n.localLines))]
 	n.localLineIdx++
 	return line
 }
@@ -2512,10 +2530,7 @@ func (e *psEngine) interactFarmPlot(idx int, forceWater bool) string {
 			e.lastPlayerAction = "在阳光农场给土地浇水"
 			return "湿润空地"
 		}
-		cropIdx := e.selectedCrop % len(psCropCatalog)
-		if cropIdx < 0 {
-			cropIdx = 0
-		}
+		cropIdx := psMod(e.selectedCrop, len(psCropCatalog))
 		def := psCropCatalog[cropIdx]
 		fp.CropIdx = cropIdx
 		fp.Stage = 0
@@ -2541,7 +2556,7 @@ func (e *psEngine) interactFarmPlot(idx int, forceWater bool) string {
 		return "种下" + def.Name
 	}
 
-	def := psCropCatalog[fp.CropIdx%len(psCropCatalog)]
+	def := psCropCatalog[psMod(fp.CropIdx, len(psCropCatalog))]
 
 	// Case 2: Growing crop (stage 0 or 1) -> splash with sky-blue watering can & nurture!
 	if fp.Stage < 2 || forceWater {
@@ -2655,7 +2670,7 @@ func (e *psEngine) plantNearestPlot() (string, bool) {
 	e.targetRingAge = 0.9
 	e.pendingActionKind = "farm_plot"
 	e.pendingActionIdx = bestIdx
-	def := psCropCatalog[e.selectedCrop%len(psCropCatalog)]
+	def := psCropCatalog[psMod(e.selectedCrop, len(psCropCatalog))]
 	e.playerBubble = "去阳光农场种「" + def.Name + "」～"
 	e.playerBubTTL = 2.6
 	return def.Name, true
@@ -2813,8 +2828,9 @@ func (e *psEngine) walkToLandmark(place string) (string, bool) {
 
 // render draws a full 480x270 frame into e.fb using the shared depth buffer and O(1) lightmap.
 func (e *psEngine) render() {
-	camX := int(e.camX + 0.5)
-	camY := int(e.camY + 0.5)
+	e.clampCamera()
+	camX := max(0, min(psWorldW-psViewW, int(e.camX+0.5)))
+	camY := max(0, min(psWorldH-psViewH, int(e.camY+0.5)))
 	pix := e.fb.Pix
 	depth := e.depth
 	lightMap := e.lightMap
@@ -3111,11 +3127,11 @@ func (e *psEngine) render() {
 			e.renderOutlinedVoxelModel(camX, camY, n.wx, n.wy, bob, e.catModel, n.facing-math.Pi*0.5, tintR, tintG, tintB)
 			continue
 		}
-		e.renderCharacter(camX, camY, n.wx, n.wy, e.charModels[n.outfit%len(e.charModels)], n.facing, n.walkPhase, n.pauseTimer <= 0, false, tintR, tintG, tintB)
+		e.renderCharacter(camX, camY, n.wx, n.wy, e.charModels[psMod(n.outfit, len(e.charModels))], n.facing, n.walkPhase, n.pauseTimer <= 0, false, tintR, tintG, tintB)
 	}
 	for _, rp := range e.remotePlayers {
 		e.drawGroundShadow(camX, camY, rp.X+1, rp.Y+1, 6.2, 3.6)
-		e.renderCharacter(camX, camY, rp.X, rp.Y, e.charModels[rp.Outfit%len(e.charModels)], rp.Facing, rp.WalkBob, rp.Moving, false, tintR, tintG, tintB)
+		e.renderCharacter(camX, camY, rp.X, rp.Y, e.charModels[psMod(rp.Outfit, len(e.charModels))], rp.Facing, rp.WalkBob, rp.Moving, false, tintR, tintG, tintB)
 		if rp.Fishing {
 			e.renderFishingRodAndBobber(camX, camY, rp.X, rp.Y, streamCenterX(rp.Y)-2, rp.Y)
 		}
@@ -3130,7 +3146,7 @@ func (e *psEngine) render() {
 
 	// 8. Render Playable Strolling Character (YOU!) + Subtle Protagonist Marker + Fishing Rod / Watering Can
 	playerMoving := (e.playerVX*e.playerVX + e.playerVY*e.playerVY) > 4
-	e.renderCharacter(camX, camY, e.playerX, e.playerY, e.charModels[e.playerOutfit%len(e.charModels)], e.playerFacing, e.playerBob, playerMoving, true, tintR, tintG, tintB)
+	e.renderCharacter(camX, camY, e.playerX, e.playerY, e.charModels[psMod(e.playerOutfit, len(e.charModels))], e.playerFacing, e.playerBob, playerMoving, true, tintR, tintG, tintB)
 	if e.fishing.active && !e.fishing.walkingToSpot {
 		e.renderFishingRodAndBobber(camX, camY, e.playerX, e.playerY, e.fishing.bobberX, e.fishing.bobberY)
 	}

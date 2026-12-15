@@ -1094,7 +1094,7 @@ func (s *Shell) renderKoiPondPage() {
 		// Live Room Fish Roster Strip (only real room members + self)
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 			for _, fi := range fishRoster {
-				pal := koiPalette[fi.colorIdx%len(koiPalette)]
+				pal := koiPalette[psMod(fi.colorIdx, len(koiPalette))]
 				tag := fi.name
 				if fi.isSelf {
 					tag = fi.name + s.tr(" (我)", " (Me)")
@@ -1357,7 +1357,7 @@ func paintSingleKoi(p *ui.Painter, r ui.Rect, f pondFish, dark bool) {
 	if sc <= 0 {
 		sc = 1
 	}
-	pal := koiPalette[f.ColorIdx%len(koiPalette)]
+	pal := koiPalette[psMod(f.ColorIdx, len(koiPalette))]
 	tailWag := float32(math.Sin(float64(f.TailPhase))) * 7.5 * sc
 	finWag := float32(math.Sin(float64(f.TailPhase)*0.9+0.8)) * 2.5 * sc
 

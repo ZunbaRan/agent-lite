@@ -1626,7 +1626,7 @@ func (s *Shell) consoleFilesView() {
 		return false
 	}
 
-	allEntries := s.listWorkspaceFiles(200)
+	allEntries := s.listWorkspaceRootFiles(200)
 	var teamEntries, personalEntries []wsFileEntry
 	folderCounts := map[string]int{}
 	for _, ef := range allEntries {

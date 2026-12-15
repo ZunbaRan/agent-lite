@@ -176,6 +176,7 @@ type Shell struct {
 	autoWiki *memory.AutoWikiEngine
 	bgStore  *bgmgr.Store
 	wikiLLM memory.LLMFunc
+	pluginModel pluginModelGate
 	sess    sessionsState
 	sessRT  struct {
 		mu          sync.Mutex
@@ -196,7 +197,8 @@ type Shell struct {
 
 	toasts        []pendingToast
 	focusInput    bool
-	testClipboard string // what tests would have copied
+	testClipboard string                                          // what tests would have copied
+	pickFolder    func(title, defaultPath string) (string, error) // optional override for folder picker in tests
 
 	quitting bool
 

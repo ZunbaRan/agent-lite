@@ -269,13 +269,29 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 		t.Fatalf("opening modal must not immediately create a workbench session")
 	}
 	modalTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(modalTxt, "本地工作目录（可选，留空使用默认工作区）") {
+	if !strings.Contains(modalTxt, "本地工作目录（可选，留空使用当前会话目录）") {
 		t.Fatalf("expected optional local workspace dir field in New Workbench modal, got %s", modalTxt)
 	}
+	if !strings.Contains(modalTxt, "选择目录") {
+		t.Fatalf("expected folder picker button in New Workbench modal, got %s", modalTxt)
+	}
+	if strings.Contains(modalTxt, "任务目标") {
+		t.Fatalf("expected Purpose/任务目标 field to be removed from New Workbench modal, got %s", modalTxt)
+	}
 
-	// Fill name + purpose and create.
+	// Browse local folder via picker + fill name and create.
+	pickedDir := t.TempDir()
+	e.s.pickFolder = func(title, defaultPath string) (string, error) {
+		return pickedDir, nil
+	}
+	if err := ct.Click("选择本地工作目录"); err != nil {
+		t.Fatalf("click browse local dir: %v", err)
+	}
+	settle(ct)
+	if e.s.console.newWBWorkDir != pickedDir {
+		t.Fatalf("expected newWBWorkDir=%q after browse, got %q", pickedDir, e.s.console.newWBWorkDir)
+	}
 	e.s.setStr("console:newwb-name", &e.s.console.newWBName, "计费接口审计")
-	e.s.setStr("console:newwb-purpose", &e.s.console.newWBPurpose, "核验计费字段幂等性")
 	e.s.invalidate()
 	settle(ct)
 	if err := ct.Click("创建并进入"); err != nil {
@@ -290,6 +306,8 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 	}
 	if active := e.s.activeSession(); active == nil || active.Title != "计费接口审计" {
 		t.Fatalf("expected active workbench titled 计费接口审计, got %+v", active)
+	} else if got := e.s.ActiveWorkDir(active); got != pickedDir {
+		t.Fatalf("expected active workbench ActiveWorkDir=%q, got %q", pickedDir, got)
 	}
 
 	// Switch back to main chat and delete the side chat via inline delete button.

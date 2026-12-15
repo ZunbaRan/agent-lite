@@ -192,9 +192,15 @@ func (s *Shell) sessionByID(id string) *SessionRecord {
 // ActiveWorkDir returns the effective working directory for rec:
 // 1) rec.WorktreePath if set and exists on disk,
 // 2) rec.WorkDir if set and exists on disk,
-// 3) s.mem.Root() fallback.
+// 3) persisted workbench custom directory (bizWorkbenchDir) if set and exists,
+// 4) the session's isolated directory (<workspace>/sessions/<id>/),
+// 5) s.mem.Root() fallback if SessionDir cannot be created.
 func (s *Shell) ActiveWorkDir(rec *SessionRecord) string {
+	sessID := mainSessionID
 	if rec != nil {
+		if id := strings.TrimSpace(rec.ID); id != "" {
+			sessID = id
+		}
 		if wt := strings.TrimSpace(rec.WorktreePath); wt != "" {
 			if fi, err := os.Stat(wt); err == nil && fi.IsDir() {
 				return wt
@@ -205,9 +211,21 @@ func (s *Shell) ActiveWorkDir(rec *SessionRecord) string {
 				return wd
 			}
 		}
+		if s != nil {
+			if custom := strings.TrimSpace(s.bizWorkbenchDir(sessID)); custom != "" {
+				if fi, err := os.Stat(custom); err == nil && fi.IsDir() {
+					return custom
+				}
+			}
+		}
 	}
-	if s != nil && s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
-		return s.mem.Root()
+	if s != nil && s.mem != nil {
+		if sd, err := s.mem.SessionDir(sessID); err == nil && strings.TrimSpace(sd) != "" {
+			return sd
+		}
+		if strings.TrimSpace(s.mem.Root()) != "" {
+			return s.mem.Root()
+		}
 	}
 	return ""
 }
@@ -217,7 +235,54 @@ func (s *Shell) ActiveWorkDirForSession(sessionID string) string {
 	if s == nil {
 		return ""
 	}
-	return s.ActiveWorkDir(s.sessionByID(sessionID))
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		id = mainSessionID
+	}
+	if rec := s.sessionByID(id); rec != nil {
+		return s.ActiveWorkDir(rec)
+	}
+	if custom := strings.TrimSpace(s.bizWorkbenchDir(id)); custom != "" {
+		if fi, err := os.Stat(custom); err == nil && fi.IsDir() {
+			return custom
+		}
+	}
+	if s.mem != nil {
+		if sd, err := s.mem.SessionDir(id); err == nil && strings.TrimSpace(sd) != "" {
+			return sd
+		}
+		if strings.TrimSpace(s.mem.Root()) != "" {
+			return s.mem.Root()
+		}
+	}
+	return ""
+}
+
+// explicitBoundWorkDir returns the user-explicitly-bound directory for rec
+// (WorktreePath / WorkDir / bizWorkbenchDir), or "" when the session simply
+// uses its default isolated session_dir.
+func (s *Shell) explicitBoundWorkDir(rec *SessionRecord) string {
+	if rec == nil {
+		return ""
+	}
+	if wt := strings.TrimSpace(rec.WorktreePath); wt != "" {
+		if fi, err := os.Stat(wt); err == nil && fi.IsDir() {
+			return wt
+		}
+	}
+	if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
+		if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
+			return wd
+		}
+	}
+	if s != nil {
+		if custom := strings.TrimSpace(s.bizWorkbenchDir(rec.ID)); custom != "" {
+			if fi, err := os.Stat(custom); err == nil && fi.IsDir() {
+				return custom
+			}
+		}
+	}
+	return ""
 }
 
 // EffectiveSessionModelThinking resolves the model and thinking level for
@@ -1225,8 +1290,10 @@ func (s *Shell) chatScopePrefix() string {
 				fmt.Fprintf(&sb, "[worktree: path=%s branch=%s]\n", wtPath, wtBranch)
 			} else if workDir != "" {
 				fmt.Fprintf(&sb, "[work_dir: %s]\n", workDir)
+			} else if sessDir != "" {
+				fmt.Fprintf(&sb, "[work_dir: %s]\n", sessDir)
 			}
-			sb.WriteString("dir_model: 1:N decoupled — session_dir owns this chat's temp drafts/artifacts; projects/<id>/ are separate directories. Unmounting/archiving/revoking a project never interrupts this session.\n")
+			sb.WriteString("dir_model: 1:N decoupled — default cwd is session_dir (unless a local work_dir or worktree is explicitly bound); session_dir owns this chat's files/drafts/artifacts; projects/<id>/ are separate directories. Unmounting/archiving/revoking a project never interrupts this session.\n")
 			if rulesBlock, _ := s.mem.RenderActiveRulesBlock(); rulesBlock != "" {
 				sb.WriteString("[active_rules]\n")
 				sb.WriteString(rulesBlock)

@@ -367,8 +367,19 @@ func TestWorktreeActiveWorkDirScopePrefixRestartAndDeleteCleanup(t *testing.T) {
 	customWorkDir := t.TempDir()
 	wb := e.s.StartWorkbenchSession("WT Runtime Test")
 	rec := e.s.sessionByID(wb.ID)
-	if got := e.s.ActiveWorkDir(rec); got != repoRoot {
-		t.Fatalf("ActiveWorkDir fallback = %q, want %q", got, repoRoot)
+	wantSessDir, err := e.s.mem.SessionDir(wb.ID)
+	if err != nil {
+		t.Fatalf("SessionDir(%s): %v", wb.ID, err)
+	}
+	if got := e.s.ActiveWorkDir(rec); got != wantSessDir {
+		t.Fatalf("ActiveWorkDir fallback = %q, want session dir %q", got, wantSessDir)
+	}
+	wantMainSessDir, err := e.s.mem.SessionDir(mainSessionID)
+	if err != nil {
+		t.Fatalf("SessionDir(main): %v", err)
+	}
+	if got := e.s.ActiveWorkDirForSession(mainSessionID); got != wantMainSessDir {
+		t.Fatalf("ActiveWorkDirForSession(main) = %q, want %q", got, wantMainSessDir)
 	}
 	rec.WorkDir = customWorkDir
 	if got := e.s.ActiveWorkDir(rec); got != customWorkDir {

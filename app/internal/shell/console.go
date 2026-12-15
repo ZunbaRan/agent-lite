@@ -127,7 +127,6 @@ type consoleState struct {
 	toastGen     uint64
 	newWBOpen    bool
 	newWBName    string
-	newWBPurpose string
 	newWBWorkDir string
 	newWBErr     string
 
@@ -1211,7 +1210,6 @@ func (s *Shell) openNewWorkbenchModal() {
 	s.console.newWBOpen = true
 	s.console.newWBErr = ""
 	s.setStr("console:newwb-name", &s.console.newWBName, "")
-	s.setStr("console:newwb-purpose", &s.console.newWBPurpose, "")
 	s.setStr("console:newwb-workdir", &s.console.newWBWorkDir, "")
 	s.invalidate()
 }
@@ -4304,7 +4302,6 @@ func expandLocalWorkDir(raw string) (string, error) {
 func (s *Shell) consoleNewWorkbenchModal() {
 	accent := s.consoleAccent()
 	nameSig := s.strSig("console:newwb-name", &s.console.newWBName)
-	purposeSig := s.strSig("console:newwb-purpose", &s.console.newWBPurpose)
 	dirSig := s.strSig("console:newwb-workdir", &s.console.newWBWorkDir)
 
 	closeModal := func() {
@@ -4313,14 +4310,57 @@ func (s *Shell) consoleNewWorkbenchModal() {
 		s.invalidate()
 	}
 
+	browseDir := func() {
+		title := s.tr("选择本地工作目录", "Choose Local Working Directory")
+		defaultPath := ""
+		if cur := strings.TrimSpace(dirSig.Peek()); cur != "" {
+			if abs, err := expandLocalWorkDir(cur); err == nil && abs != "" {
+				defaultPath = abs
+			}
+		}
+		if defaultPath == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				defaultPath = home
+			}
+		}
+		if s.pickFolder != nil {
+			picked, err := s.pickFolder(title, defaultPath)
+			if err != nil {
+				s.console.newWBErr = err.Error()
+				s.invalidate()
+				return
+			}
+			if strings.TrimSpace(picked) != "" {
+				s.console.newWBErr = ""
+				s.setStr("console:newwb-workdir", &s.console.newWBWorkDir, strings.TrimSpace(picked))
+				s.invalidate()
+			}
+			return
+		}
+		go func() {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:             title,
+				DefaultPath:       defaultPath,
+				ButtonLabel:       s.tr("选择此目录", "Select Folder"),
+				Directory:         true,
+				CreateDirectories: true,
+			})
+			if err != nil || len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
+				return
+			}
+			picked := strings.TrimSpace(paths[0])
+			mygo.RunOnMain(func() {
+				s.console.newWBErr = ""
+				s.setStr("console:newwb-workdir", &s.console.newWBWorkDir, picked)
+				s.invalidate()
+			})
+		}()
+	}
+
 	submit := func() {
 		name := strings.TrimSpace(nameSig.Peek())
 		if name == "" {
 			name = strings.TrimSpace(s.console.newWBName)
-		}
-		purpose := strings.TrimSpace(purposeSig.Peek())
-		if purpose == "" {
-			purpose = strings.TrimSpace(s.console.newWBPurpose)
 		}
 		rawDir := strings.TrimSpace(dirSig.Peek())
 		if rawDir == "" {
@@ -4347,18 +4387,7 @@ func (s *Shell) consoleNewWorkbenchModal() {
 			s.wbInvalidateGitCache()
 			s.refreshWorkbenchDiff()
 		}
-		if purpose != "" {
-			for i := range s.sess.records {
-				if s.sess.records[i].ID == rec.ID {
-					s.sess.records[i].Preview = purpose
-					break
-				}
-			}
-			s.saveSessions()
-			s.setConsoleDraftFor(rec.ID, purpose)
-		}
 		s.setStr("console:newwb-name", &s.console.newWBName, "")
-		s.setStr("console:newwb-purpose", &s.console.newWBPurpose, "")
 		s.setStr("console:newwb-workdir", &s.console.newWBWorkDir, "")
 		s.consoleToast(fmt.Sprintf(s.tr("已创建工作台「%s」", "Created workbench %q"), rec.Title))
 	}
@@ -4404,26 +4433,34 @@ func (s *Shell) consoleNewWorkbenchModal() {
 			})
 
 			ui.Column().Style(style.Gap(5)).Children(func() {
-				ui.Text(s.tr("本地工作目录（可选，留空使用默认工作区）", "Local Workspace Directory (Optional)")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-				s.bindInput("console:newwb-workdir", &s.console.newWBWorkDir, nil).
-					Placeholder(s.tr("例如：~/projects/my-repo（可绑定真实 Git 仓库与 Worktree）", "e.g., ~/projects/my-repo (bind real Git repo & Worktree)")).
-					Key("c-newwb-workdir").Style(
-					style.Width(style.Fill), style.Height(36), style.Padding(0, 12), style.Radius(12),
-					style.Font(mono), style.FontSize(12), style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				)
+				ui.Text(s.tr("本地工作目录（可选，留空使用当前会话目录）", "Local Working Directory (Optional, defaults to session dir)")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					s.bindInput("console:newwb-workdir", &s.console.newWBWorkDir, nil).
+						Placeholder(s.tr("例如：~/projects/my-repo（可绑定真实 Git 仓库与 Worktree）", "e.g., ~/projects/my-repo (bind real Git repo & Worktree)")).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								s.console.newWBWorkDir = k.Text()
+								submit()
+								return true
+							}
+							return false
+						}).Key("c-newwb-workdir").Style(
+						style.Grow(1), style.MinWidth(0), style.Height(36), style.Padding(0, 12), style.Radius(12),
+						style.Font(mono), style.FontSize(12), style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
+					)
+					ui.Row().Key("c-newwb-browse").Style(
+						style.Height(36), style.Padding(0, 12), style.Radius(12), style.Gap(5),
+						style.Align(style.Center), style.NoShrink(true),
+						style.Background(accent.Container), style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(s.tr("选择本地工作目录", "Choose Local Working Directory")).Children(func() {
+						ui.Icon(lucide.FolderOpen()).Style(style.FontSize(13.5), style.TextColor(accent.OnContainer))
+						ui.Text(s.tr("选择目录", "Browse")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.OnContainer))
+					}).OnClick(browseDir)
+				})
 				if s.console.newWBErr != "" {
 					ui.Text(s.console.newWBErr).Key("c-newwb-err").Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
 				}
-			})
-
-			ui.Column().Style(style.Gap(5)).Children(func() {
-				ui.Text(s.tr("任务目标（可选）", "Purpose (Optional)")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-				s.bindInput("console:newwb-purpose", &s.console.newWBPurpose, nil).
-					Placeholder(s.tr("简要描述本工作台要推进的评审或实现目标…", "Brief goal or review scope for this workbench…")).
-					Key("c-newwb-purpose").Style(
-					style.Width(style.Fill), style.Height(36), style.Padding(0, 12), style.Radius(12),
-					style.FontSize(13), style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				)
 			})
 
 			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {

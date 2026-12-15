@@ -233,6 +233,9 @@ func start() error {
 	pb := pbhost.NewHost(filepath.Join(userData, "pb_data"))
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = pb.Close() })
 	cwdDir := workspaceDir
+	if mainSessDir, err := memStore.SessionDir("main"); err == nil && strings.TrimSpace(mainSessDir) != "" {
+		cwdDir = mainSessDir
+	}
 	sessionDir := filepath.Join(userData, "sessions")
 
 	type managedBackend interface {
@@ -317,7 +320,10 @@ func start() error {
 				if sBGDir == "" {
 					sBGDir = filepath.Join(sDir, "bg_artifacts")
 				}
-				sessCwd := cwdDir
+				sessCwd := sDir
+				if strings.TrimSpace(sessCwd) == "" {
+					sessCwd = cwdDir
+				}
 				sessModel, sessThinking := model, thinking
 				if sh != nil {
 					if d := sh.ActiveWorkDirForSession(sessID); d != "" {

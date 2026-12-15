@@ -255,30 +255,11 @@ func (s *Shell) wbNow() time.Time {
 
 // wbEffectiveWorkDir resolves the active working directory for a session:
 // 1. Isolated Git Worktree path (rec.WorktreePath)
-// 2. Optional user-bound local workspace directory persisted in console_biz.json
-// 3. Default memory workspace root (s.mem.Root())
+// 2. Explicit local workspace directory (rec.WorkDir / console_biz.json)
+// 3. The session's isolated directory (<workspace>/sessions/<id>/)
+// 4. Default memory workspace root (s.mem.Root()) fallback
 func (s *Shell) wbEffectiveWorkDir(rec *SessionRecord) string {
-	if rec != nil {
-		if wt := strings.TrimSpace(rec.WorktreePath); wt != "" {
-			if fi, err := os.Stat(wt); err == nil && fi.IsDir() {
-				return wt
-			}
-		}
-		if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
-			if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
-				return wd
-			}
-		}
-		if custom := strings.TrimSpace(s.bizWorkbenchDir(rec.ID)); custom != "" {
-			if fi, err := os.Stat(custom); err == nil && fi.IsDir() {
-				return custom
-			}
-		}
-	}
-	if s.mem != nil {
-		return strings.TrimSpace(s.mem.Root())
-	}
-	return ""
+	return s.ActiveWorkDir(rec)
 }
 
 func (s *Shell) wbGitCandidates(rec *SessionRecord) (cacheKey string, candidates []string) {
@@ -951,7 +932,7 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 		_, _ = s.mem.SessionDir(recNew.ID)
 	}
 	parentRec = s.sessionByID(parentID)
-	if parentDir := s.wbEffectiveWorkDir(parentRec); parentDir != "" && (s.mem == nil || parentDir != strings.TrimSpace(s.mem.Root())) {
+	if parentDir := s.explicitBoundWorkDir(parentRec); parentDir != "" {
 		if parentRec != nil && parentDir != strings.TrimSpace(parentRec.WorktreePath) {
 			recNew.WorkDir = parentDir
 			for i := range s.sess.records {
@@ -5352,8 +5333,15 @@ func (s *Shell) consoleWbPreviewSurface() {
 		}
 
 		relName := filepath.Base(s.console.wbPreviewFile)
+		matchedRel := false
 		if rootDir := s.wbEffectiveWorkDir(s.activeSession()); rootDir != "" {
 			if r, err := filepath.Rel(rootDir, s.console.wbPreviewFile); err == nil && !strings.HasPrefix(r, "..") {
+				relName = r
+				matchedRel = true
+			}
+		}
+		if !matchedRel && s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
+			if r, err := filepath.Rel(s.mem.Root(), s.console.wbPreviewFile); err == nil && !strings.HasPrefix(r, "..") {
 				relName = r
 			}
 		}
@@ -5452,9 +5440,9 @@ type wsFileEntry struct {
 	mod     time.Time
 }
 
-func (s *Shell) listWorkspaceFiles(limit int) []wsFileEntry {
-	root := s.wbEffectiveWorkDir(s.activeSession())
-	if root == "" {
+func listDirFiles(root string, limit int) []wsFileEntry {
+	root = strings.TrimSpace(root)
+	if root == "" || limit <= 0 {
 		return nil
 	}
 	var out []wsFileEntry
@@ -5464,7 +5452,7 @@ func (s *Shell) listWorkspaceFiles(limit int) []wsFileEntry {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "bg_checkpoints" || name == "sessions" || name == "wiki" {
+			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "bg_checkpoints" || name == "bg_artifacts" || name == "sessions" || name == "wiki" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -5493,6 +5481,39 @@ func (s *Shell) listWorkspaceFiles(limit int) []wsFileEntry {
 		}
 		return nil
 	})
+	return out
+}
+
+func (s *Shell) listWorkspaceRootFiles(limit int) []wsFileEntry {
+	if s.mem == nil {
+		return nil
+	}
+	return listDirFiles(s.mem.Root(), limit)
+}
+
+func (s *Shell) listWorkspaceFiles(limit int) []wsFileEntry {
+	rec := s.activeSession()
+	if bound := s.explicitBoundWorkDir(rec); bound != "" {
+		return listDirFiles(bound, limit)
+	}
+	var out []wsFileEntry
+	seen := map[string]bool{}
+	if sessDir := s.ActiveWorkDir(rec); sessDir != "" && (s.mem == nil || sessDir != strings.TrimSpace(s.mem.Root())) {
+		for _, e := range listDirFiles(sessDir, limit) {
+			if !seen[e.abs] {
+				seen[e.abs] = true
+				out = append(out, e)
+			}
+		}
+	}
+	if len(out) < limit && s.mem != nil {
+		for _, e := range listDirFiles(s.mem.Root(), limit-len(out)) {
+			if !seen[e.abs] {
+				seen[e.abs] = true
+				out = append(out, e)
+			}
+		}
+	}
 	return out
 }
 

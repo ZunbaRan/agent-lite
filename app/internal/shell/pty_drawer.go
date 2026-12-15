@@ -211,6 +211,11 @@ func (s *Shell) defaultPTYWorkDir() string {
 		}
 	}
 	if s.mem != nil {
+		if sd, err := s.mem.SessionDir(mainSessionID); err == nil && strings.TrimSpace(sd) != "" {
+			if fi, err := os.Stat(sd); err == nil && fi.IsDir() {
+				return sd
+			}
+		}
 		if root := strings.TrimSpace(s.mem.Root()); root != "" {
 			if fi, err := os.Stat(root); err == nil && fi.IsDir() {
 				return root

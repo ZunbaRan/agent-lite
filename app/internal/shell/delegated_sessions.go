@@ -293,7 +293,7 @@ func (s *Shell) CreateDelegatedChatSession(ctx context.Context, req mcpserver.Cr
 		id := fmt.Sprintf("child-%d-%d", now.Unix(), seq)
 		workDir := strings.TrimSpace(req.WorkDir)
 		if workDir == "" {
-			workDir = s.ActiveWorkDirForSession(callerID)
+			workDir = s.explicitBoundWorkDir(s.sessionByID(callerID))
 		}
 		var mounts []string
 		if p := strings.TrimSpace(req.Project); p != "" {

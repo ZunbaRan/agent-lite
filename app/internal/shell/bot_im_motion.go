@@ -28,23 +28,25 @@ import (
 //      breathing, replacing technical thinking/tool step indicators in Bot IM.
 
 const (
-	botIMStickerSlapEnd = 180 * time.Millisecond
-	botIMFlashStart     = 110 * time.Millisecond
-	botIMFlashEnd       = 570 * time.Millisecond
-	botIMJellyStart     = 510 * time.Millisecond
-	botIMMotionTotal    = 960 * time.Millisecond
+	botIMFlashStart  = 70 * time.Millisecond
+	botIMJellyStart  = 120 * time.Millisecond
+	botIMFlashEnd    = 420 * time.Millisecond
+	botIMMotionTotal = 460 * time.Millisecond
 )
 
 type botIMState struct {
 	lastBotSessionID string
 
-	// One-shot Sticker -> Single Flash -> Jelly Rebound tracking per message ID.
+	// One-shot Pop-In + Elastic Rebound + Specular Flash tracking per message ID.
+	// Once a message finishes (stickerDone[id] == true), it can NEVER be re-armed
+	// by duplicate shimmer/jelly/TurnDone hooks or rebuilds.
 	stickerPending map[int]bool
 	stickerStarted map[int]time.Time
+	stickerDone    map[int]bool
 
 	// Per-session tracking of completed agent bubbles so historical messages
-	// never replay the sticker arrival motion, while every newly finished
-	// Bot IM agent bubble (mid-loop or final TurnDone) pops in with it.
+	// never replay the arrival motion, while every newly finished Bot IM agent
+	// bubble (mid-loop or final TurnDone) pops in once.
 	knownDoneAgent map[string]map[int]bool
 	sessPrimed     map[string]bool
 }
@@ -69,6 +71,7 @@ func botIMExt(s *Shell) *botIMState {
 	st = &botIMState{
 		stickerPending: map[int]bool{},
 		stickerStarted: map[int]time.Time{},
+		stickerDone:    map[int]bool{},
 		knownDoneAgent: map[string]map[int]bool{},
 		sessPrimed:     map[string]bool{},
 	}
@@ -80,6 +83,10 @@ func (st *botIMState) armSticker(msgID int) {
 	if msgID <= 0 {
 		return
 	}
+	// Never re-arm a bubble that already completed or is already playing its arrival!
+	if st.stickerDone[msgID] || st.stickerPending[msgID] {
+		return
+	}
 	if len(st.stickerPending) > 96 {
 		cutoff := msgID - 48
 		for id := range st.stickerPending {
@@ -89,10 +96,30 @@ func (st *botIMState) armSticker(msgID int) {
 			}
 		}
 	}
-	if !st.stickerPending[msgID] {
-		st.stickerPending[msgID] = true
-		delete(st.stickerStarted, msgID)
+	if len(st.stickerDone) > 256 {
+		cutoff := msgID - 128
+		for id := range st.stickerDone {
+			if id < cutoff {
+				delete(st.stickerDone, id)
+			}
+		}
 	}
+	st.stickerPending[msgID] = true
+	delete(st.stickerStarted, msgID)
+}
+
+// markBotIMEnterSeen records msgID in s.seen for both Board Chat ("c:msg:<id>")
+// and Floating Chat ("p:msg:<id>") so the fallback s.enter() spring entrance can
+// NEVER fire a second time after the Bot IM bubble arrival finishes.
+func (s *Shell) markBotIMEnterSeen(msgID int) {
+	if msgID <= 0 {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[fmt.Sprintf("c:msg:%d", msgID)] = true
+	s.seen[fmt.Sprintf("p:msg:%d", msgID)] = true
 }
 
 // ==================== 1. FLOATING CHAT BOT-ONLY ISOLATION ====================
@@ -225,19 +252,27 @@ func (s *Shell) botIMTypingLabel() string {
 	return s.tr("正在输入…", "Typing…")
 }
 
-// markBotIMBubbleSticker explicitly arms the unified Sticker -> Single Flash ->
-// Jelly Rebound animation for msgID.
+// markBotIMBubbleSticker explicitly arms the one-shot Bot IM bubble arrival
+// animation for msgID (no-op if already playing or completed).
 func (s *Shell) markBotIMBubbleSticker(msgID int) {
-	botIMExt(s).armSticker(msgID)
+	bm := botIMExt(s)
+	bm.armSticker(msgID)
+	if bm.stickerPending[msgID] || bm.stickerDone[msgID] {
+		s.markBotIMEnterSeen(msgID)
+	}
 }
 
 // isBotIMBubbleStickerArmed reports whether msgID is currently armed to play
-// (or playing) the unified Sticker -> Single Flash -> Jelly Rebound motion.
+// (or playing) the one-shot Bot IM arrival motion. Returns false once completed.
 func (s *Shell) isBotIMBubbleStickerArmed(msgID int) bool {
 	if msgID <= 0 {
 		return false
 	}
-	if botIMExt(s).stickerPending[msgID] {
+	bm := botIMExt(s)
+	if bm.stickerDone[msgID] {
+		return false
+	}
+	if bm.stickerPending[msgID] {
 		return true
 	}
 	st := streamExt(s)
@@ -245,9 +280,8 @@ func (s *Shell) isBotIMBubbleStickerArmed(msgID int) bool {
 }
 
 // syncBotIMMotionState primes historical messages on the first render of a
-// session (so history never animates) and arms the unified Sticker -> Single
-// Flash -> Jelly Rebound motion for any newly sent user bubble or newly
-// completed Bot IM agent bubble (both mid-loop segments and final replies).
+// session (so history never animates) and arms the one-shot Bot IM arrival
+// motion for any newly sent user bubble or newly completed agent bubble.
 func (s *Shell) syncBotIMMotionState() {
 	bm := botIMExt(s)
 	st := streamExt(s)
@@ -264,10 +298,20 @@ func (s *Shell) syncBotIMMotionState() {
 		if m == nil || m.id <= 0 {
 			continue
 		}
+		if bm.stickerDone[m.id] {
+			// Already played once: purge any late shimmer/jelly flags so it NEVER replays.
+			delete(st.shimmerPending, m.id)
+			delete(st.shimmerStarted, m.id)
+			delete(st.jellyPending, m.id)
+			delete(st.jellyStarted, m.id)
+			s.markBotIMEnterSeen(m.id)
+			continue
+		}
 		switch m.role {
 		case roleUser:
 			if st.shimmerPending[m.id] {
 				bm.armSticker(m.id)
+				s.markBotIMEnterSeen(m.id)
 			}
 		case roleAgent:
 			if !m.done || strings.TrimSpace(m.text) == "" {
@@ -277,12 +321,14 @@ func (s *Shell) syncBotIMMotionState() {
 				known[m.id] = true
 				if st.jellyPending[m.id] {
 					bm.armSticker(m.id)
+					s.markBotIMEnterSeen(m.id)
 				}
 				continue
 			}
 			if !known[m.id] || st.jellyPending[m.id] {
 				known[m.id] = true
 				bm.armSticker(m.id)
+				s.markBotIMEnterSeen(m.id)
 			}
 		}
 	}
@@ -374,12 +420,13 @@ func botIMSliceTimeline(base []ui.Keyframe, elapsed time.Duration) []ui.Keyframe
 }
 
 // buildBotIMStickerPoseFrames builds strictly-increasing pure-2D affine
-// keyframes (ScaleX, ScaleY, Y, Opacity) for the continuous three-beat
-// choreography:
-//   - 0..180ms  : Sticker slap-in (light rise + press-down contact)
-//   - 180..510ms: Calm hold while the single specular flash sweeps across
-//   - 510..960ms: Crisp damped squash-and-stretch jelly rebound confirming
-//     "贴好了 / 发出去了", settling cleanly at (1.0, 1.0, 0).
+// keyframes (ScaleX, ScaleY, Y, Opacity) for ONE single continuous, crisp
+// arrival + elastic rebound motion (~460ms total, ZERO mid-motion freeze and
+// ZERO second bounce):
+//   - 0..120ms  : Swift rise & cushioned landing squash (0.92/0.90 -> 1.030/0.966)
+//   - 120..230ms: Playful elastic rebound stretch (0.984/1.022, Y: +1.0)
+//   - 230..340ms: Gentle micro-settle (1.006/0.995, Y: -0.3)
+//   - 340..460ms: Exact crisp rest (1.000, 1.000, 0.0)
 //
 // Returns active=false once elapsed >= botIMMotionTotal.
 func buildBotIMStickerPoseFrames(elapsed time.Duration) (sxFrames, syFrames, yFrames, opFrames []ui.Keyframe, active bool) {
@@ -387,40 +434,29 @@ func buildBotIMStickerPoseFrames(elapsed time.Duration) (sxFrames, syFrames, yFr
 		return nil, nil, nil, nil, false
 	}
 	baseSX := []ui.Keyframe{
-		{At: 0, Value: 0.900},
-		{At: botIMStickerSlapEnd, Value: 1.016, Ease: ui.EaseOut},
-		{At: 250 * time.Millisecond, Value: 1.000, Ease: ui.EaseOut},
-		{At: botIMJellyStart, Value: 1.000},
-		{At: 590 * time.Millisecond, Value: 1.036, Ease: ui.EaseOut},
-		{At: 690 * time.Millisecond, Value: 0.974, Ease: ui.EaseInOut},
-		{At: 790 * time.Millisecond, Value: 1.012, Ease: ui.EaseInOut},
-		{At: 880 * time.Millisecond, Value: 0.996, Ease: ui.EaseInOut},
+		{At: 0, Value: 0.920},
+		{At: botIMJellyStart, Value: 1.030, Ease: ui.EaseOut},
+		{At: 230 * time.Millisecond, Value: 0.984, Ease: ui.EaseInOut},
+		{At: 340 * time.Millisecond, Value: 1.006, Ease: ui.EaseInOut},
 		{At: botIMMotionTotal, Value: 1.000, Ease: ui.EaseOut},
 	}
 	baseSY := []ui.Keyframe{
-		{At: 0, Value: 0.880},
-		{At: botIMStickerSlapEnd, Value: 0.986, Ease: ui.EaseOut},
-		{At: 250 * time.Millisecond, Value: 1.000, Ease: ui.EaseOut},
-		{At: botIMJellyStart, Value: 1.000},
-		{At: 590 * time.Millisecond, Value: 0.958, Ease: ui.EaseOut},
-		{At: 690 * time.Millisecond, Value: 1.030, Ease: ui.EaseInOut},
-		{At: 790 * time.Millisecond, Value: 0.989, Ease: ui.EaseInOut},
-		{At: 880 * time.Millisecond, Value: 1.004, Ease: ui.EaseInOut},
+		{At: 0, Value: 0.900},
+		{At: botIMJellyStart, Value: 0.966, Ease: ui.EaseOut},
+		{At: 230 * time.Millisecond, Value: 1.022, Ease: ui.EaseInOut},
+		{At: 340 * time.Millisecond, Value: 0.995, Ease: ui.EaseInOut},
 		{At: botIMMotionTotal, Value: 1.000, Ease: ui.EaseOut},
 	}
 	baseY := []ui.Keyframe{
-		{At: 0, Value: 14.0},
-		{At: botIMStickerSlapEnd, Value: 0.0, Ease: ui.EaseOut},
-		{At: botIMJellyStart, Value: 0.0},
-		{At: 590 * time.Millisecond, Value: 2.4, Ease: ui.EaseOut},
-		{At: 690 * time.Millisecond, Value: -2.2, Ease: ui.EaseInOut},
-		{At: 790 * time.Millisecond, Value: 0.9, Ease: ui.EaseInOut},
-		{At: 880 * time.Millisecond, Value: -0.3, Ease: ui.EaseInOut},
+		{At: 0, Value: 12.0},
+		{At: botIMJellyStart, Value: -1.5, Ease: ui.EaseOut},
+		{At: 230 * time.Millisecond, Value: 1.0, Ease: ui.EaseInOut},
+		{At: 340 * time.Millisecond, Value: -0.3, Ease: ui.EaseInOut},
 		{At: botIMMotionTotal, Value: 0.0, Ease: ui.EaseOut},
 	}
 	baseOp := []ui.Keyframe{
 		{At: 0, Value: 0.0},
-		{At: 95 * time.Millisecond, Value: 1.0, Ease: ui.EaseOut},
+		{At: 85 * time.Millisecond, Value: 1.0, Ease: ui.EaseOut},
 		{At: botIMMotionTotal, Value: 1.0},
 	}
 	sxFrames = botIMSliceTimeline(baseSX, elapsed)
@@ -434,8 +470,9 @@ func buildBotIMStickerPoseFrames(elapsed time.Duration) (sxFrames, syFrames, yFr
 }
 
 // buildBotIMStickerFlashFrames builds strictly-increasing keyframes for the
-// SINGLE clean diagonal specular highlight sweep (110..570ms) that precedes
-// the jelly rebound settle. Returns active=false once elapsed >= botIMFlashEnd.
+// SINGLE clean diagonal specular highlight sweep (70..420ms) gliding seamlessly
+// across the bubble during its single arrival. Returns active=false once
+// elapsed >= botIMFlashEnd.
 func buildBotIMStickerFlashFrames(elapsed time.Duration) (xFrames, opFrames []ui.Keyframe, active bool) {
 	if elapsed >= botIMFlashEnd {
 		return nil, nil, false
@@ -448,9 +485,9 @@ func buildBotIMStickerFlashFrames(elapsed time.Duration) (xFrames, opFrames []ui
 	}
 	baseOp := []ui.Keyframe{
 		{At: 0, Value: 0},
-		{At: 100 * time.Millisecond, Value: 0},
-		{At: 190 * time.Millisecond, Value: 1.0, Ease: ui.EaseOut},
-		{At: 470 * time.Millisecond, Value: 1.0},
+		{At: botIMFlashStart, Value: 0},
+		{At: 150 * time.Millisecond, Value: 1.0, Ease: ui.EaseOut},
+		{At: 330 * time.Millisecond, Value: 1.0},
 		{At: botIMFlashEnd, Value: 0, Ease: ui.EaseIn},
 	}
 	xFrames = botIMSliceTimeline(baseX, elapsed)
@@ -462,7 +499,7 @@ func buildBotIMStickerFlashFrames(elapsed time.Duration) (xFrames, opFrames []ui
 }
 
 // botIMStickerElapsed returns the monotonic elapsed duration of an armed
-// bubble's sticker-flash-jelly motion on live windows (s.panel != nil).
+// bubble's arrival motion on live windows (s.panel != nil).
 // Headless runs (s.panel == nil) always return active=false with zero frames
 // and preserve armed flags for deterministic unit testing.
 func (s *Shell) botIMStickerElapsed(msgID int) (time.Duration, bool) {
@@ -471,11 +508,21 @@ func (s *Shell) botIMStickerElapsed(msgID int) (time.Duration, bool) {
 	}
 	bm := botIMExt(s)
 	st := streamExt(s)
+	if bm.stickerDone[msgID] {
+		delete(bm.stickerPending, msgID)
+		delete(bm.stickerStarted, msgID)
+		delete(st.shimmerPending, msgID)
+		delete(st.shimmerStarted, msgID)
+		delete(st.jellyPending, msgID)
+		delete(st.jellyStarted, msgID)
+		return 0, false
+	}
 	armed := bm.stickerPending[msgID] || st.shimmerPending[msgID] || st.jellyPending[msgID]
 	if !armed {
 		return 0, false
 	}
 	bm.stickerPending[msgID] = true
+	s.markBotIMEnterSeen(msgID)
 	now := time.Now()
 	started, hasStarted := bm.stickerStarted[msgID]
 	var elapsed time.Duration
@@ -487,6 +534,7 @@ func (s *Shell) botIMStickerElapsed(msgID int) (time.Duration, bool) {
 			elapsed = 0
 		}
 		if elapsed >= botIMMotionTotal {
+			bm.stickerDone[msgID] = true
 			delete(bm.stickerPending, msgID)
 			delete(bm.stickerStarted, msgID)
 			delete(st.shimmerPending, msgID)

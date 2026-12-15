@@ -2861,11 +2861,13 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				s.copyText(copyStr)
 				s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
 			})
-			bubbleEl := ui.Column().Style(
+			bubbleEl := ui.Column().Key(fmt.Sprintf("c-ubub-%d", m.id)).Style(
 				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
 				style.Background(accent.Container), style.Origin(0.92, 0.85), style.Position(style.Relative),
 			)
-			if !s.applyBotIMStickerPose(bubbleEl, m.id, 0.92, 0.85) && !s.isBotIMBubbleStickerArmed(m.id) {
+			if s.applyBotIMStickerPose(bubbleEl, m.id, 0.92, 0.85) || s.isBotIMBubbleStickerArmed(m.id) {
+				s.markBotIMEnterSeen(m.id)
+			} else {
 				s.enter(bubbleEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 14, Scale: 0.97}, style.Transform{}, ui.Animation{
 					Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
 				})
@@ -2896,7 +2898,9 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 			maxW = 480
 		}
 		rowEl := ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Group().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Start), style.Origin(0.05, 1))
-		if !s.isBotIMBubbleStickerArmed(m.id) {
+		if s.isBotIMBubbleStickerArmed(m.id) {
+			s.markBotIMEnterSeen(m.id)
+		} else {
 			s.enter(rowEl, fmt.Sprintf("c:msg:%d", m.id), style.Transform{Y: 10, Scale: 0.985}, style.Transform{}, ui.Animation{
 				Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
 			})
@@ -2912,12 +2916,14 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 					var streamSigs *msgStreamSigs
 					var revealed ui.Reader[bool]
 					msgLk := curLook()
-					agentBubbleEl := ui.Column().Style(
+					agentBubbleEl := ui.Column().Key(fmt.Sprintf("c-abub-%d", m.id)).Style(
 						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(6, 18, 18, 18), style.Gap(10),
 						style.Background(msgLk.Tile), style.BorderWidth(msgLk.TileBorderW), style.BorderColor(msgLk.TileBorder),
 						style.Position(style.Relative),
 					)
-					s.applyBotIMStickerPose(agentBubbleEl, m.id, 0.08, 0.85)
+					if s.applyBotIMStickerPose(agentBubbleEl, m.id, 0.08, 0.85) {
+						s.markBotIMEnterSeen(m.id)
+					}
 					agentBubbleEl.Children(func() {
 						streamSigs, revealed = s.consoleRenderAgentBubbleBody(m)
 						if m.settingCard != nil {

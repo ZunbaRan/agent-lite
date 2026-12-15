@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -190,20 +191,15 @@ func TestBotIMStickerFlashJellyKeyframesExhaustive0To2000ms(t *testing.T) {
 		samples = append(samples, time.Duration(ms)*time.Millisecond)
 	}
 	for _, boundary := range []time.Duration{
-		95 * time.Millisecond,
-		100 * time.Millisecond,
-		110 * time.Millisecond,
-		180 * time.Millisecond,
-		190 * time.Millisecond,
-		250 * time.Millisecond,
-		470 * time.Millisecond,
-		510 * time.Millisecond,
-		570 * time.Millisecond,
-		590 * time.Millisecond,
-		690 * time.Millisecond,
-		790 * time.Millisecond,
-		880 * time.Millisecond,
-		960 * time.Millisecond,
+		70 * time.Millisecond,
+		85 * time.Millisecond,
+		120 * time.Millisecond,
+		150 * time.Millisecond,
+		230 * time.Millisecond,
+		330 * time.Millisecond,
+		340 * time.Millisecond,
+		420 * time.Millisecond,
+		460 * time.Millisecond,
 	} {
 		samples = append(samples,
 			boundary-500*time.Microsecond,
@@ -246,26 +242,29 @@ func TestBotIMStickerFlashJellyKeyframesExhaustive0To2000ms(t *testing.T) {
 		}
 	}
 
-	// Verify squash-and-stretch jelly phase beats exist after flash tail (t=510..960ms).
+	// Verify ONE continuous pop-in -> squash -> elastic stretch rebound without any flat-hold double-bounce.
 	sx0, sy0, _, _, _ := buildBotIMStickerPoseFrames(0)
 	var sawSquash, sawStretch bool
 	for i := range sx0 {
+		if i > 0 && i < len(sx0)-1 && sx0[i].Value == 1.0 && sx0[i-1].Value == 1.0 {
+			t.Fatalf("unexpected flat dead-hold mid-motion between %v and %v (causes double-bounce perception)", sx0[i-1].At, sx0[i].At)
+		}
 		if sx0[i].At >= botIMJellyStart {
 			if sx0[i].Value > 1.02 && sy0[i].Value < 0.97 {
 				sawSquash = true
 			}
-			if sx0[i].Value < 0.99 && sy0[i].Value > 1.02 {
+			if sx0[i].Value < 0.99 && sy0[i].Value > 1.015 {
 				sawStretch = true
 			}
 		}
 	}
 	if !sawSquash || !sawStretch {
-		t.Fatalf("expected both squash and stretch jelly rebound beats after flash tail: sawSquash=%v sawStretch=%v", sawSquash, sawStretch)
+		t.Fatalf("expected continuous squash and elastic rebound beats in arrival motion: sawSquash=%v sawStretch=%v", sawSquash, sawStretch)
 	}
 
 	// Verify botIMSafeKeyframes never panics inside a real MyGo ui.Tester at boundary offsets.
 	tt := ui.NewTester(func() {
-		for _, off := range []time.Duration{0, 95 * time.Millisecond, 110 * time.Millisecond, 510 * time.Millisecond, 569 * time.Millisecond, 590 * time.Millisecond, 959 * time.Millisecond} {
+		for _, off := range []time.Duration{0, 70 * time.Millisecond, 85 * time.Millisecond, 120 * time.Millisecond, 230 * time.Millisecond, 419 * time.Millisecond, 459 * time.Millisecond} {
 			if sx, sy, ty, op, ok := buildBotIMStickerPoseFrames(off); ok {
 				_ = botIMSafeKeyframes(sx)
 				_ = botIMSafeKeyframes(sy)
@@ -519,4 +518,82 @@ func TestBoardWorkbenchStreamingUnaffectedByBotIMNonStreaming(t *testing.T) {
 	}
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	settle(ct)
+}
+
+func TestBotIMBubbleNeverReplaysAfterStickerCompletesOrTurnDone(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e := seedConsoleChatEnv(t)
+	e.s.ShowConsole("test")
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
+	settle(ct)
+
+	// 1. Send a user message -> armed once, AND immediately marks s.seen for both c:msg & p:msg!
+	e.s.send("帮我查一下今天日程", "console")
+	settle(ct)
+
+	var userMsg *message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleUser {
+			userMsg = m
+		}
+	}
+	if userMsg == nil {
+		t.Fatalf("expected user message")
+	}
+	if !e.s.isBotIMBubbleStickerArmed(userMsg.id) {
+		t.Fatalf("expected newly sent user bubble to be armed on initial render")
+	}
+	if !e.s.seen[fmt.Sprintf("c:msg:%d", userMsg.id)] || !e.s.seen[fmt.Sprintf("p:msg:%d", userMsg.id)] {
+		t.Fatalf("expected s.seen marked for c:msg and p:msg when sticker arms so s.enter() can NEVER replay after animation completes")
+	}
+
+	// Simulate the 460ms arrival finishing on a live window.
+	bm := botIMExt(e.s)
+	bm.stickerStarted[userMsg.id] = time.Now().Add(-botIMMotionTotal - 20*time.Millisecond)
+	bm.stickerDone[userMsg.id] = true
+	delete(bm.stickerPending, userMsg.id)
+	delete(bm.stickerStarted, userMsg.id)
+
+	// Calling markStreamUserMsg / markLatestUserMsgShimmer / syncBotIMMotionState again MUST NOT re-arm!
+	e.s.markStreamUserMsg(userMsg.id)
+	e.s.markLatestUserMsgShimmer()
+	e.s.markBotIMBubbleSticker(userMsg.id)
+	e.s.syncBotIMMotionState()
+	if e.s.isBotIMBubbleStickerArmed(userMsg.id) {
+		t.Fatalf("user bubble must NEVER re-arm after completing its single arrival animation")
+	}
+
+	// 2. Agent finishes a message mid-loop, completes its arrival, then TurnDone fires markStreamTurnJelly(id).
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "下午 3 点有个产品评审会。"})
+	e.s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "calendar", ToolID: "c1"})
+	settle(ct)
+	var agentMsg *message
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent && m.done {
+			agentMsg = m
+		}
+	}
+	if agentMsg == nil {
+		t.Fatalf("expected completed mid-loop agent message")
+	}
+	if !e.s.isBotIMBubbleStickerArmed(agentMsg.id) {
+		t.Fatalf("expected newly finished agent bubble to be armed once")
+	}
+	if !e.s.seen[fmt.Sprintf("c:msg:%d", agentMsg.id)] || !e.s.seen[fmt.Sprintf("p:msg:%d", agentMsg.id)] {
+		t.Fatalf("expected s.seen marked for agent bubble when sticker arms")
+	}
+
+	// Mark agent bubble's arrival completed, then trigger TurnDone (which calls markStreamTurnJelly).
+	bm.stickerDone[agentMsg.id] = true
+	delete(bm.stickerPending, agentMsg.id)
+	delete(bm.stickerStarted, agentMsg.id)
+	e.s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "calendar", ToolID: "c1", Text: "ok"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	settle(ct)
+
+	if e.s.isBotIMBubbleStickerArmed(agentMsg.id) {
+		t.Fatalf("agent bubble must NEVER re-arm on TurnDone after already playing its arrival animation")
+	}
 }

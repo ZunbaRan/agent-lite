@@ -275,6 +275,9 @@ func (s *Shell) markStreamUserMsg(msgID int) {
 	if msgID <= 0 {
 		return
 	}
+	if botIMExt(s).stickerDone[msgID] || st.shimmerPending[msgID] {
+		return
+	}
 	if len(st.shimmerPending) > 64 {
 		cutoff := msgID - 32
 		for id := range st.shimmerPending {
@@ -519,6 +522,9 @@ func (s *Shell) markStreamTurnJelly(msgID int) {
 		return
 	}
 	st := streamExt(s)
+	if botIMExt(s).stickerDone[msgID] || st.jellyPending[msgID] {
+		return
+	}
 	if len(st.jellyPending) > 64 {
 		cutoff := msgID - 32
 		for id := range st.jellyPending {

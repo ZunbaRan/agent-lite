@@ -1066,7 +1066,9 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 		from = posePopIn
 	}
 	w := ui.Column().Key(m.id).Group().Style(wSt)
-	if !stickerArmed {
+	if stickerArmed {
+		s.markBotIMEnterSeen(m.id)
+	} else {
 		s.enter(w, "p:msg:"+fmt.Sprint(m.id), from, style.Transform{}, a)
 	}
 	w.Children(func() {

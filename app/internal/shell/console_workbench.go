@@ -1905,7 +1905,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					}
 				})
 
-				// Left-edge Turn Minimap rail (T3 Code authentic placement — zero collision with user pills!)
+				// Right-edge compact Turn Minimap rail (bounded height, tucked neatly along right margin)
 				if len(s.chat.msgs) > 0 {
 					s.consoleWbTurnMinimap()
 				}
@@ -1978,34 +1978,15 @@ type wbMinimapTick struct {
 func (s *Shell) wbCollectMinimapTicks() (ticks []wbMinimapTick, totalTurns int) {
 	turnSeq := 0
 	for _, m := range s.chat.msgs {
-		if m == nil {
+		if m == nil || m.role != roleUser {
 			continue
 		}
-		switch m.role {
-		case roleUser:
-			turnSeq++
-			ticks = append(ticks, wbMinimapTick{
-				turnIdx: turnSeq,
-				isUser:  true,
-				label:   fmt.Sprintf("Turn #%d", turnSeq),
-			})
-		case roleStep:
-			t := max(1, turnSeq)
-			ticks = append(ticks, wbMinimapTick{
-				turnIdx: t,
-				isUser:  false,
-				label:   fmt.Sprintf("Turn #%d tools", t),
-			})
-		case roleAgent:
-			if m.done && !m.provisional && strings.TrimSpace(m.text) != "" {
-				t := max(1, turnSeq)
-				ticks = append(ticks, wbMinimapTick{
-					turnIdx: t,
-					isUser:  false,
-					label:   fmt.Sprintf("Turn #%d reply", t),
-				})
-			}
-		}
+		turnSeq++
+		ticks = append(ticks, wbMinimapTick{
+			turnIdx: turnSeq,
+			isUser:  true,
+			label:   fmt.Sprintf("Turn #%d", turnSeq),
+		})
 	}
 	return ticks, turnSeq
 }
@@ -2014,7 +1995,7 @@ func (s *Shell) consoleWbTurnMinimap() {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
 	ticks, totalTurns := s.wbCollectMinimapTicks()
-	if len(ticks) == 0 {
+	if len(ticks) <= 1 {
 		return
 	}
 	activeTurn := ext.focusedTurnIdx
@@ -2022,34 +2003,39 @@ func (s *Shell) consoleWbTurnMinimap() {
 		activeTurn = totalTurns
 	}
 
+	// Cap visible ticks to a compact 16-item window centered around activeTurn so
+	// long sessions never spill down past the bottom of the scroll area.
+	const maxVisibleTicks = 16
+	visible := ticks
+	if len(ticks) > maxVisibleTicks {
+		start := activeTurn - 1 - maxVisibleTicks/2
+		if start < 0 {
+			start = 0
+		}
+		if start+maxVisibleTicks > len(ticks) {
+			start = len(ticks) - maxVisibleTicks
+		}
+		visible = ticks[start : start+maxVisibleTicks]
+	}
+
 	ui.Column().Key("c-wb-minimap").Style(
-		style.Position(style.Absolute), style.Left(12), style.Top(120),
-		style.Align(style.Start), style.Gap(4), style.Padding(4, 2),
+		style.Position(style.Absolute), style.Right(10), style.Top(56),
+		style.Align(style.End), style.Gap(3), style.Padding(4, 2),
 		style.ZIndex(15),
 	).Children(func() {
 		ui.Text(fmt.Sprintf("%d/%d", activeTurn, max(1, totalTurns))).Style(
 			style.Font(mono), style.FontSize(9.5), style.FontWeight(500), style.TextColor(theme.Ink3),
 		)
-		for i, tk := range ticks {
+		for i, tk := range visible {
 			tk := tk
 			isActive := tk.turnIdx == activeTurn
-			w := float32(8)
+			w := float32(7)
 			h := float32(1.5)
-			if tk.isUser {
-				w = 10
-				h = 1.5
-			}
-			bg := theme.Outline
-			if tk.isUser {
-				bg = theme.Ink3.Alpha(0.55)
-			}
+			bg := theme.Ink3.Alpha(0.35)
 			if isActive {
 				w = 14
 				h = 2
 				bg = accent.Primary
-				if !tk.isUser {
-					bg = accent.Primary.Alpha(0.75)
-				}
 			}
 			ui.Box().Key(fmt.Sprintf("wb-mm-%d", i)).Style(
 				style.Padding(2, 0), style.Cursor(style.CursorPointer),

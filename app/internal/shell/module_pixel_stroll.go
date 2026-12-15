@@ -143,7 +143,7 @@ func (st *pixelStrollState) ensureInitialized(s *Shell) {
 					st.eng.camY = saved.PlayerY - psViewH/2
 					st.eng.clampCamera()
 				}
-				if saved.Outfit >= 0 && saved.Outfit < len(st.eng.charModels) {
+				if saved.Outfit >= 0 && saved.Outfit < psOutfitCount {
 					st.eng.playerOutfit = saved.Outfit
 				}
 				if saved.AINPCEnabled != nil {
@@ -586,9 +586,9 @@ func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (
 		idx := koiAsInt(payload["outfit"], -1)
 		st.mu.Lock()
 		if idx < 0 {
-			idx = (st.eng.playerOutfit + 1) % len(st.eng.charModels)
+			idx = (st.eng.playerOutfit + 1) % psOutfitCount
 		}
-		idx = psMod(idx, len(st.eng.charModels))
+		idx = psMod(idx, psOutfitCount)
 		st.eng.playerOutfit = idx
 		name := pixelStrollOutfitNames[psMod(idx, len(pixelStrollOutfitNames))]
 		st.eng.playerBubble = "换上「" + name + "」啦！"
@@ -845,7 +845,7 @@ func (s *Shell) renderPixelStrollPage() {
 
 			s.consoleQuietBtn("ps-outfit-btn", "🎒 "+pixelStrollOutfitNames[outfitIdx], func() {
 				st.mu.Lock()
-				st.eng.playerOutfit = (st.eng.playerOutfit + 1) % len(st.eng.charModels)
+				st.eng.playerOutfit = (st.eng.playerOutfit + 1) % psOutfitCount
 				st.eng.playerBubble = "换上「" + pixelStrollOutfitNames[st.eng.playerOutfit] + "」啦！"
 				st.eng.playerBubTTL = 2.6
 				st.persistLocked(s)
@@ -1413,7 +1413,7 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 		bubbles = append(bubbles, psSpeechOverlay{
 			text:    e.playerBubble,
 			sx:      e.playerX - e.camX,
-			sy:      e.playerY - e.camY - 46,
+			sy:      e.playerY - e.camY - 58,
 			isSelf:  true,
 			ttlFrac: clampF32(e.playerBubTTL/0.6, 0, 1),
 		})
@@ -1421,7 +1421,7 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 	for _, n := range e.npcs {
 		if n.bubble != "" && n.bubbleTTL > 0 {
 			sx := n.wx - e.camX
-			sy := n.wy - e.camY - 46
+			sy := n.wy - e.camY - 56
 			if n.role == "cat" {
 				sy = n.wy - e.camY - 26
 			}
@@ -1453,7 +1453,7 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 	}
 	for _, rp := range e.remotePlayers {
 		sx := rp.X - e.camX
-		sy := rp.Y - e.camY - 42
+		sy := rp.Y - e.camY - 54
 		if sx > -30 && sx < psViewW+30 && sy > -30 && sy < psViewH+30 {
 			lbl := rp.Name
 			if rp.Fishing {

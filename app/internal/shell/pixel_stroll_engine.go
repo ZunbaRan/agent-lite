@@ -91,31 +91,25 @@ type psGrassBlade struct {
 	flower     uint8 // 0=none, 1=cream, 2=sky, 3=buttercup
 }
 
-type psVoxel struct {
-	dx, dy, dz int16
-	col        psRGB
-	mat        uint8 // 0=matte, 1=roof/satin, 2=glass/glow, 3=foliage, 4=wood
-}
-
-type psVoxelModel struct {
-	voxels []psVoxel
-	minZ   int16
-	maxZ   int16
-	radX   int
-	radY   int
-}
-
 type psProp struct {
 	kind      string
 	name      string
 	wx, wy    float32
-	model     *psVoxelModel
+	footX     float32
+	footY     float32
+	solidRX   int
+	solidRY   int
+	sprite    *psSprite
+	decal     bool
+	swayStart float32
 	swayAmp   float32
 	swayPhase float32
 	swayX     float32
 	swayY     float32
 	swayVX    float32
 	swayVY    float32
+	bobAmp    float32
+	bobPhase  float32
 	lightR    float32
 	lightStr  float32
 	lightZ    float32
@@ -293,6 +287,7 @@ type psEngine struct {
 	totalGrass int
 
 	props         []*psProp
+	decorProps    []*psProp
 	lights        []psLightSource
 	landmarks     []psLandmark
 	npcs          []*psNPC
@@ -320,15 +315,13 @@ type psEngine struct {
 	lastPlayerAction  string
 	pendingAITriggers []psAITrigger
 
-	// High-res 2x voxel models reused across entities
-	charModels       [6]*psCharModel
-	catModel         *psVoxelModel
-	animalModels     map[string]*psVoxelModel
-	cropModels       [7][3]*psVoxelModel
-	trashClosedModel *psVoxelModel
-	trashOpenModel   *psVoxelModel
-	charMask         []uint16 // reusable per-frame stamp buffer for crisp 1px ink outlines
-	charStamp        uint16
+	// Kynseed 2D pixel sprites loaded from embedded paletted PNG atlas
+	charSprites       [psOutfitCount][3][3]*psSprite
+	animalSprites     map[string][3]*psSprite
+	cropSprites       [7][3]*psSprite
+	trashClosedSprite *psSprite
+	trashOpenSprite   *psSprite
+	bridgeRailSprite  *psSprite
 
 	// Playable character state
 	playerX       float32
@@ -368,25 +361,24 @@ type psEngine struct {
 
 func newPixelStrollEngine() *psEngine {
 	e := &psEngine{
-		fb:           image.NewRGBA(image.Rect(0, 0, psViewW, psViewH)),
-		depth:        make([]float32, psViewW*psViewH),
-		charMask:     make([]uint16, psViewW*psViewH),
-		terrain:      make([]uint8, psWorldW*psWorldH*4),
-		mask:         make([]uint8, psWorldW*psWorldH),
-		waterD:       make([]uint8, psWorldW*psWorldH),
-		lightMap:     make([]uint8, psWorldW*psWorldH),
-		grassBands:   make([][]psGrassBlade, (psWorldH+23)/24),
-		animalModels: map[string]*psVoxelModel{},
-		playerX:      1088, // Pelican Town Square Red-Brick Medallion!
-		playerY:      620,
-		playerFacing: math.Pi * 0.5,
-		aiNPCEnabled: true,
-		dayPhase:     0.12, // ~08:50 Crisp Morning light on startup -> Noon -> Sunset -> Starry Night (20min/day)
-		weatherMode:  "sunny",
-		weatherTimer: 48.0,
-		timeMode:     "morning",
-		windMode:     "gentle",
-		rng:          0x51a7c0ffee123456,
+		fb:            image.NewRGBA(image.Rect(0, 0, psViewW, psViewH)),
+		depth:         make([]float32, psViewW*psViewH),
+		terrain:       make([]uint8, psWorldW*psWorldH*4),
+		mask:          make([]uint8, psWorldW*psWorldH),
+		waterD:        make([]uint8, psWorldW*psWorldH),
+		lightMap:      make([]uint8, psWorldW*psWorldH),
+		grassBands:    make([][]psGrassBlade, (psWorldH+23)/24),
+		animalSprites: map[string][3]*psSprite{},
+		playerX:       1088, // Pelican Town Square Red-Brick Medallion!
+		playerY:       620,
+		playerFacing:  math.Pi * 0.5,
+		aiNPCEnabled:  true,
+		dayPhase:      0.12, // ~08:50 Crisp Morning light on startup -> Noon -> Sunset -> Starry Night (20min/day)
+		weatherMode:   "sunny",
+		weatherTimer:  48.0,
+		timeMode:      "morning",
+		windMode:      "gentle",
+		rng:           0x51a7c0ffee123456,
 	}
 	e.buildModels()
 	e.buildWorld()
@@ -728,64 +720,61 @@ func (e *psEngine) buildWorld() {
 		}
 	}
 
-	// 2. Build 2x-HD Surface-Culled Voxel Architecture & Props!
-	up := upscaleVoxelModel2x
-	pierresModel := up(buildPierresStoreModel())
-	clinicModel := up(buildStardewCottageModel(
-		psRGB{216, 98, 62}, psRGB{176, 68, 44},
-		psRGB{246, 244, 236}, psRGB{226, 224, 214},
-		psRGB{94, 72, 58}, psRGB{64, 142, 148},
-		22, 10, 15, true, false,
-	))
-	saloonModel := up(buildSaloonModel())
-	riverRoadModel := up(buildRiverRoadHouseModel())
-	farmhouseModel := up(buildFarmhouseModel())
-	greenhouseModel := up(buildGreenhouseModel())
-	barnModel := up(buildBarnModel())
-	coopModel := up(buildCoopModel())
-	jodiHouse := up(buildStardewCottageModel(
-		psRGB{88, 106, 138}, psRGB{64, 80, 108},
-		psRGB{122, 162, 198}, psRGB{102, 142, 178},
-		psRGB{72, 64, 86}, psRGB{122, 74, 52},
-		24, 10, 14, false, true,
-	))
-	haleyHouse := up(buildStardewCottageModel(
-		psRGB{214, 104, 118}, psRGB{178, 74, 92},
-		psRGB{246, 236, 222}, psRGB{228, 216, 198},
-		psRGB{118, 76, 72}, psRGB{178, 84, 96},
-		24, 10, 14, false, true,
-	))
-	manorModel := up(buildStardewCottageModel(
-		psRGB{82, 62, 68}, psRGB{56, 42, 48},
-		psRGB{238, 228, 206}, psRGB{216, 204, 180},
-		psRGB{94, 68, 52}, psRGB{84, 62, 48},
-		30, 11, 16, false, true,
-	))
-	trailerModel := up(buildTrailerModel())
-	jojaModel := up(buildJojaMarketModel())
-	blacksmithModel := up(buildBlacksmithModel())
-	museumModel := up(buildMuseumModel())
-	truckModel := up(buildPickupTruckModel())
-	sewerModel := up(buildSewerGrateModel())
-	fountainModel := up(buildFountainModel())
-	bridgeModel := up(buildBridgeModel())
-	lampModel := up(buildLampModel())
-	benchModel := up(buildBenchModel())
-	windsockModel := up(buildWindsockModel())
-	mailboxModel := up(buildMailboxModel())
-	scarecrowModel := up(buildScarecrowModel())
-	farmWellModel := up(buildFarmWellModel())
-	fenceH := up(buildFenceSegmentModel(48, true))
-	fenceShort := up(buildFenceSegmentModel(26, true))
-	fenceV := up(buildFenceSegmentModel(42, false))
-	bushBig := up(buildBushModel(9, true))
-	bushSmall := up(buildBushModel(7, false))
-	sakuraBig := up(buildSakuraTreeModel(21, 1))
-	sakuraMed := up(buildSakuraTreeModel(16, 2))
-	pineTall := up(buildPineTreeModel(23, 1))
-	pineMed := up(buildPineTreeModel(17, 2))
+	// 2. Wire Kynseed 2D Pixel Sprites for Architecture, Trees, Props & Bridges!
+	pierresSprite := psGetSprite("pierres")
+	clinicSprite := psGetSprite("clinic")
+	saloonSprite := psGetSprite("saloon")
+	riverRoadSprite := psGetSprite("riverroad")
+	farmhouseSprite := psGetSprite("farmhouse")
+	greenhouseSprite := psGetSprite("greenhouse")
+	barnSprite := psGetSprite("barn")
+	coopSprite := psGetSprite("coop")
+	jodiSprite := psGetSprite("jodi")
+	haleySprite := psGetSprite("haley")
+	manorSprite := psGetSprite("manor")
+	trailerSprite := psGetSprite("trailer")
+	jojaSprite := psGetSprite("joja")
+	blacksmithSprite := psGetSprite("blacksmith")
+	museumSprite := psGetSprite("museum")
+	truckSprite := psGetSprite("truck")
+	sewerSprite := psGetSprite("sewer")
+	fountainSprite := psGetSprite("fountain")
+	lampSprite := psGetSprite("lamp")
+	benchSprite := psGetSprite("bench")
+	windsockSprite := psGetSprite("windsock")
+	mailboxSprite := psGetSprite("mailbox")
+	scarecrowSprite := psGetSprite("scarecrow")
+	farmWellSprite := psGetSprite("well")
+	fenceH := buildFenceSprite(96, true)
+	fenceShort := buildFenceSprite(52, true)
+	fenceV := buildFenceSprite(84, false)
+	bushBig := psGetSprite("bush_berry")
+	bushSmall := psGetSprite("bush")
+	sakuraBig := psGetSprite("sakura_big")
+	sakuraMed := psGetSprite("sakura_med")
+	pineTall := psGetSprite("pine_tall")
+	pineMed := psGetSprite("pine_med")
+
+	isBuildingKind := func(kind string) bool {
+		switch kind {
+		case "greenhouse", "farmhouse", "barn", "coop", "clinic", "pierres", "saloon",
+			"jodi", "haley", "riverroad", "manor", "trailer", "joja", "blacksmith", "museum":
+			return true
+		}
+		return false
+	}
 
 	addProp := func(p *psProp, solidRX, solidRY int) {
+		p.solidRX = solidRX
+		p.solidRY = solidRY
+		if p.footX == 0 && p.footY == 0 {
+			p.footX = p.wx
+			if isBuildingKind(p.kind) {
+				p.footY = p.wy + float32(solidRY) + 4
+			} else {
+				p.footY = p.wy + float32(solidRY)
+			}
+		}
 		e.props = append(e.props, p)
 		if solidRX > 0 && solidRY > 0 {
 			cx, cy := int(p.wx), int(p.wy)
@@ -812,23 +801,23 @@ func (e *psEngine) buildWorld() {
 
 	// ---- A. FAR-LEFT SUNSHINE FARM (Ref: Image 2!) ----
 	addProp(&psProp{
-		kind: "greenhouse", name: "玻璃温室", wx: 224, wy: 248, model: greenhouseModel,
+		kind: "greenhouse", name: "玻璃温室", wx: 224, wy: 248, sprite: greenhouseSprite,
 		lightR: 155, lightStr: 1.35, lightZ: 24,
 	}, 42, 24)
 	addProp(&psProp{
-		kind: "farmhouse", name: "农场木屋", wx: 528, wy: 246, model: farmhouseModel,
+		kind: "farmhouse", name: "农场木屋", wx: 528, wy: 246, sprite: farmhouseSprite,
 		lightR: 175, lightStr: 1.55, lightZ: 28,
 	}, 64, 28)
 	addProp(&psProp{
-		kind: "barn", name: "红顶畜棚", wx: 514, wy: 748, model: barnModel,
+		kind: "barn", name: "红顶畜棚", wx: 514, wy: 748, sprite: barnSprite,
 		lightR: 160, lightStr: 1.45, lightZ: 26,
 	}, 48, 24)
 	addProp(&psProp{
-		kind: "coop", name: "木质鸡舍", wx: 656, wy: 762, model: coopModel,
+		kind: "coop", name: "木质鸡舍", wx: 656, wy: 762, sprite: coopSprite,
 		lightR: 130, lightStr: 1.25, lightZ: 22,
 	}, 34, 20)
-	addProp(&psProp{kind: "well", name: "农场石井", wx: 446, wy: 452, model: farmWellModel}, 14, 12)
-	addProp(&psProp{kind: "scarecrow", name: "微笑稻草人", wx: 446, wy: 556, model: scarecrowModel}, 8, 6)
+	addProp(&psProp{kind: "well", name: "农场石井", wx: 446, wy: 452, sprite: farmWellSprite}, 14, 12)
+	addProp(&psProp{kind: "scarecrow", name: "微笑稻草人", wx: 446, wy: 556, sprite: scarecrowSprite}, 8, 6)
 
 	// 6x4 = 24 Generous Tilled Crop Plots in Sunshine Farm (pre-seeded with all 7 exquisite crops & bouquets!)
 	e.farmPlots = nil
@@ -863,76 +852,80 @@ func (e *psEngine) buildWorld() {
 	// ---- B. AUTHENTIC PELICAN TOWN BUILDINGS (Ref: Image 1!) ----
 	// North of Town Square: Harvey's Clinic + Pierre's General Store
 	addProp(&psProp{
-		kind: "clinic", name: "哈维诊所", wx: 1152, wy: 416, model: clinicModel,
+		kind: "clinic", name: "哈维诊所", wx: 1152, wy: 416, sprite: clinicSprite,
 		lightR: 118, lightStr: 1.25, lightZ: 24,
 	}, 44, 22)
 	addProp(&psProp{
-		kind: "pierres", name: "皮埃尔杂货店", wx: 1320, wy: 416, model: pierresModel,
+		kind: "pierres", name: "皮埃尔杂货店", wx: 1320, wy: 416, sprite: pierresSprite,
 		lightR: 142, lightStr: 1.45, lightZ: 28,
 	}, 68, 24)
 	// East of Town Square: Stardrop Saloon (Gus)
 	addProp(&psProp{
-		kind: "saloon", name: "星之果实餐吧", wx: 1336, wy: 642, model: saloonModel,
+		kind: "saloon", name: "星之果实餐吧", wx: 1336, wy: 642, sprite: saloonSprite,
 		lightR: 150, lightStr: 1.65, lightZ: 28,
 	}, 58, 24)
 	// South-West Willow Lane: Jodi's Blue House + Haley & Emily's House + Sewer Grate
 	addProp(&psProp{
-		kind: "jodi", name: "柳树巷1号", wx: 874, wy: 874, model: jodiHouse,
+		kind: "jodi", name: "柳树巷1号", wx: 874, wy: 874, sprite: jodiSprite,
 		lightR: 120, lightStr: 1.25, lightZ: 24,
 	}, 48, 22)
 	addProp(&psProp{
-		kind: "haley", name: "柳树巷2号", wx: 1018, wy: 886, model: haleyHouse,
+		kind: "haley", name: "柳树巷2号", wx: 1018, wy: 886, sprite: haleySprite,
 		lightR: 122, lightStr: 1.30, lightZ: 24,
 	}, 48, 22)
-	addProp(&psProp{kind: "sewer", name: "下水道入口", wx: 1178, wy: 1034, model: sewerModel}, 18, 10)
+	addProp(&psProp{kind: "sewer", name: "下水道入口", wx: 1178, wy: 1034, sprite: sewerSprite, decal: true}, 18, 10)
 	// Center-East: 1 River Road (Evelyn/George/Alex) + Mayor Lewis's Manor + Pickup Truck + Pam's Trailer
 	addProp(&psProp{
-		kind: "riverroad", name: "河滨路1号", wx: 1564, wy: 492, model: riverRoadModel,
+		kind: "riverroad", name: "河滨路1号", wx: 1564, wy: 492, sprite: riverRoadSprite,
 		lightR: 124, lightStr: 1.30, lightZ: 24,
 	}, 58, 22)
 	addProp(&psProp{
-		kind: "manor", name: "镇长庄园", wx: 1596, wy: 816, model: manorModel,
+		kind: "manor", name: "镇长庄园", wx: 1596, wy: 816, sprite: manorSprite,
 		lightR: 138, lightStr: 1.45, lightZ: 28,
 	}, 60, 24)
-	addProp(&psProp{kind: "truck", name: "镇长皮卡", wx: 1696, wy: 842, model: truckModel}, 16, 22)
+	addProp(&psProp{kind: "truck", name: "镇长皮卡", wx: 1696, wy: 842, sprite: truckSprite}, 16, 22)
 	addProp(&psProp{
-		kind: "trailer", name: "潘姆的房车", wx: 1762, wy: 604, model: trailerModel,
+		kind: "trailer", name: "潘姆的房车", wx: 1762, wy: 604, sprite: trailerSprite,
 		lightR: 116, lightStr: 1.30, lightZ: 22,
 	}, 42, 18)
 	// East Bank across Pelican River: Joja Market + Clint's Blacksmith + Museum & Library
 	addProp(&psProp{
-		kind: "joja", name: "北东超市", wx: 2166, wy: 292, model: jojaModel,
+		kind: "joja", name: "北东超市", wx: 2166, wy: 292, sprite: jojaSprite,
 		lightR: 148, lightStr: 1.50, lightZ: 30,
 	}, 62, 26)
 	addProp(&psProp{
-		kind: "blacksmith", name: "克林特铁匠铺", wx: 2138, wy: 742, model: blacksmithModel,
+		kind: "blacksmith", name: "克林特铁匠铺", wx: 2138, wy: 742, sprite: blacksmithSprite,
 		lightR: 146, lightStr: 1.65, lightZ: 24,
 	}, 58, 24)
 	addProp(&psProp{
-		kind: "museum", name: "博物馆与图书馆", wx: 2236, wy: 920, model: museumModel,
+		kind: "museum", name: "博物馆与图书馆", wx: 2236, wy: 920, sprite: museumSprite,
 		lightR: 138, lightStr: 1.45, lightZ: 26,
 	}, 54, 24)
 
 	// Upper Terrace Park Fountain
-	addProp(&psProp{kind: "fountain", name: "喷泉公园", wx: 1172, wy: 176, model: fountainModel}, 30, 28)
+	addProp(&psProp{kind: "fountain", name: "喷泉公园", wx: 1172, wy: 176, sprite: fountainSprite}, 30, 28)
 
-	// Two Wooden Plank Bridges across Eastern Pelican River
+	// Two Wooden Plank Bridges across Eastern Pelican River (deck baked into terrain; north & south railings as sprites!)
 	bridgeNorthX := streamCenterX(468)
 	bridgeSouthX := streamCenterX(956)
-	addProp(&psProp{kind: "bridge", name: "北河木桥", wx: bridgeNorthX, wy: 468, model: bridgeModel}, 0, 0)
-	addProp(&psProp{kind: "bridge", name: "南河木桥", wx: bridgeSouthX, wy: 956, model: bridgeModel}, 0, 0)
+	addProp(&psProp{kind: "bridge", name: "北河木桥", wx: bridgeNorthX, wy: 468}, 0, 0)
+	addProp(&psProp{kind: "bridge_rail", name: "北河木桥北栏", wx: bridgeNorthX, wy: 440, footX: bridgeNorthX, footY: 442, sprite: e.bridgeRailSprite}, 0, 0)
+	addProp(&psProp{kind: "bridge_rail", name: "北河木桥南栏", wx: bridgeNorthX, wy: 496, footX: bridgeNorthX, footY: 498, sprite: e.bridgeRailSprite}, 0, 0)
+	addProp(&psProp{kind: "bridge", name: "南河木桥", wx: bridgeSouthX, wy: 956}, 0, 0)
+	addProp(&psProp{kind: "bridge_rail", name: "南河木桥北栏", wx: bridgeSouthX, wy: 928, footX: bridgeSouthX, footY: 930, sprite: e.bridgeRailSprite}, 0, 0)
+	addProp(&psProp{kind: "bridge_rail", name: "南河木桥南栏", wx: bridgeSouthX, wy: 984, footX: bridgeSouthX, footY: 986, sprite: e.bridgeRailSprite}, 0, 0)
 
 	// Windsock & Benches & Mailboxes
-	addProp(&psProp{kind: "windsock", name: "风向袋", wx: 2074, wy: 530, model: windsockModel, swayAmp: 1.0, swayPhase: 0.2}, 6, 6)
+	addProp(&psProp{kind: "windsock", name: "风向袋", wx: 2074, wy: 530, sprite: windsockSprite, swayAmp: 1.0, swayPhase: 0.2, swayStart: 0.45}, 6, 6)
 	for _, bPos := range [][2]float32{
 		{988, 728}, {1220, 744}, {1088, 194}, {1800, 916}, {326, 808},
 	} {
-		addProp(&psProp{kind: "bench", name: "木长椅", wx: bPos[0], wy: bPos[1], model: benchModel}, 22, 8)
+		addProp(&psProp{kind: "bench", name: "木长椅", wx: bPos[0], wy: bPos[1], sprite: benchSprite}, 22, 8)
 	}
 	for _, mb := range [][2]float32{
 		{610, 282}, {1486, 526}, {942, 912}, {1086, 922}, {1520, 868},
 	} {
-		addProp(&psProp{kind: "mailbox", name: "信箱", wx: mb[0], wy: mb[1], model: mailboxModel}, 6, 4)
+		addProp(&psProp{kind: "mailbox", name: "信箱", wx: mb[0], wy: mb[1], sprite: mailboxSprite}, 6, 4)
 	}
 
 	// Wooden Picket Fences framing Sunshine Farm Pasture, Crop Yard & Pelican Town Lanes
@@ -950,16 +943,16 @@ func (e *psEngine) buildWorld() {
 		{1596, 902, 0}, {1140, 1054, 1}, {1218, 1054, 1},
 		{2086, 646, 0}, {2182, 646, 0},
 	} {
-		m := fenceH
+		sp := fenceH
 		rx, ry := 46, 4
 		if fc.kind == 1 {
-			m = fenceShort
+			sp = fenceShort
 			rx, ry = 26, 4
 		} else if fc.kind == 2 {
-			m = fenceV
+			sp = fenceV
 			rx, ry = 4, 42
 		}
-		addProp(&psProp{kind: "fence", name: "木栅栏", wx: fc.x, wy: fc.y, model: m}, rx, ry)
+		addProp(&psProp{kind: "fence", name: "木栅栏", wx: fc.x, wy: fc.y, sprite: sp}, rx, ry)
 	}
 
 	// 4 Interactive Galvanized-Metal Trash Cans beside iconic Pelican Town buildings!
@@ -992,7 +985,7 @@ func (e *psEngine) buildWorld() {
 		{2056, 376}, {2148, 822}, {1172, 236},
 	} {
 		addProp(&psProp{
-			kind: "lamp", name: "暖光路灯", wx: lp[0], wy: lp[1], model: lampModel,
+			kind: "lamp", name: "暖光路灯", wx: lp[0], wy: lp[1], sprite: lampSprite,
 			lightR: 124, lightStr: 1.60, lightZ: 40,
 		}, 6, 6)
 	}
@@ -1002,11 +995,11 @@ func (e *psEngine) buildWorld() {
 		{790, 446}, {910, 448}, {1448, 424}, {1446, 744}, {1294, 864},
 		{1712, 520}, {1752, 896}, {356, 720}, {706, 650}, {2082, 412}, {2310, 766},
 	} {
-		m := bushBig
+		sp := bushBig
 		if i%2 == 1 {
-			m = bushSmall
+			sp = bushSmall
 		}
-		addProp(&psProp{kind: "bush", name: "浆果灌木", wx: bp[0], wy: bp[1], model: m}, 14, 10)
+		addProp(&psProp{kind: "bush", name: "浆果灌木", wx: bp[0], wy: bp[1], sprite: sp}, 14, 10)
 	}
 
 	// Lush Volumetric Sakura Trees (matching Image 1 & Image 2 borders & parks!)
@@ -1026,13 +1019,13 @@ func (e *psEngine) buildWorld() {
 		{2322, 468, true}, {2334, 680, false}, {2156, 1094, true}, {2302, 1084, true},
 	}
 	for i, sp := range sakuraSpots {
-		m := sakuraMed
+		spr := sakuraMed
 		if sp.big {
-			m = sakuraBig
+			spr = sakuraBig
 		}
 		addProp(&psProp{
-			kind: "sakura", name: "樱花树", wx: sp.x, wy: sp.y, model: m,
-			swayAmp: 0.9, swayPhase: float32(i) * 1.13,
+			kind: "sakura", name: "樱花树", wx: sp.x, wy: sp.y, sprite: spr,
+			swayAmp: 0.9, swayPhase: float32(i) * 1.13, swayStart: 0.35,
 		}, 14, 10)
 	}
 
@@ -1048,13 +1041,13 @@ func (e *psEngine) buildWorld() {
 		{2346, 846, true}, {2016, 1110, true}, {1324, 1034, false}, {806, 1044, true},
 	}
 	for i, sp := range pineSpots {
-		m := pineMed
+		spr := pineMed
 		if sp.tall {
-			m = pineTall
+			spr = pineTall
 		}
 		addProp(&psProp{
-			kind: "pine", name: "青松", wx: sp.x, wy: sp.y, model: m,
-			swayAmp: 0.45, swayPhase: float32(i) * 0.91,
+			kind: "pine", name: "青松", wx: sp.x, wy: sp.y, sprite: spr,
+			swayAmp: 0.45, swayPhase: float32(i) * 0.91, swayStart: 0.35,
 		}, 12, 8)
 	}
 
@@ -1298,283 +1291,33 @@ func (e *psEngine) seedFireflies() {
 	}
 }
 
-// ==================== MODEL BUILDERS & 2X UPSCALING ====================
-
-func finalizeModel(voxels []psVoxel) *psVoxelModel {
-	m := &psVoxelModel{voxels: voxels, minZ: 32767, maxZ: -32768}
-	for _, v := range voxels {
-		if v.dz < m.minZ {
-			m.minZ = v.dz
-		}
-		if v.dz > m.maxZ {
-			m.maxZ = v.dz
-		}
-		if ax := int(math.Abs(float64(v.dx))); ax > m.radX {
-			m.radX = ax
-		}
-		if ay := int(math.Abs(float64(v.dy))); ay > m.radY {
-			m.radY = ay
-		}
-	}
-	return m
-}
+// ==================== SPRITE LOADING ====================
 
 func (e *psEngine) buildModels() {
-	for i := 0; i < len(e.charModels); i++ {
-		e.charModels[i] = upscaleCharModel2x(buildStardewCharacter(i))
+	dirs := [3]string{"down", "right", "up"}
+	for outfit := 0; outfit < psOutfitCount; outfit++ {
+		for d, dirName := range dirs {
+			for frame := 0; frame < 3; frame++ {
+				name := fmt.Sprintf("char%d_%s_%d", outfit, dirName, frame)
+				e.charSprites[outfit][d][frame] = psGetSprite(name)
+			}
+		}
 	}
-	e.catModel = upscaleVoxelModel2x(buildQAnimalModel("cat_orange"))
 	for _, def := range psAnimalCatalog {
-		e.animalModels[def.Kind] = upscaleVoxelModel2x(buildQAnimalModel(def.Kind))
+		e.animalSprites[def.Kind] = [3]*psSprite{
+			psGetSprite("animal_" + def.Kind + "_down"),
+			psGetSprite("animal_" + def.Kind + "_right"),
+			psGetSprite("animal_" + def.Kind + "_up"),
+		}
 	}
 	for i, def := range psCropCatalog {
 		for st := 0; st < 3; st++ {
-			e.cropModels[i][st] = upscaleVoxelModel2x(buildCropStageModel(def.ID, st))
+			e.cropSprites[i][st] = psGetSprite(fmt.Sprintf("crop_%s_%d", def.ID, st))
 		}
 	}
-	e.trashClosedModel = upscaleVoxelModel2x(buildTrashCanModel(false))
-	e.trashOpenModel = upscaleVoxelModel2x(buildTrashCanModel(true))
-}
-
-func buildBridgeModel() *psVoxelModel {
-	var vs []psVoxel
-	plankA := psRGB{178, 128, 78}
-	plankB := psRGB{154, 108, 66}
-	post := psRGB{118, 78, 46}
-	for x := int16(-34); x <= 34; x++ {
-		arch := int16(4.0 * (1.0 - (float64(x)*float64(x))/(35.0*35.0)))
-		if arch < 0 {
-			arch = 0
-		}
-		for y := int16(-14); y <= 14; y++ {
-			c := plankA
-			if (int(x+40)/3)%2 == 0 {
-				c = plankB
-			}
-			vs = append(vs, psVoxel{x, y, arch, c, 4})
-		}
-		if x%10 == 0 || x == -34 || x == 34 {
-			for z := arch + 1; z <= arch+9; z++ {
-				vs = append(vs,
-					psVoxel{x, -14, z, post, 4},
-					psVoxel{x, 14, z, post, 4},
-				)
-			}
-		}
-		vs = append(vs,
-			psVoxel{x, -14, arch + 7, plankA, 4},
-			psVoxel{x, 14, arch + 7, plankA, 4},
-		)
-	}
-	return finalizeModel(vs)
-}
-
-func buildLampModel() *psVoxelModel {
-	var vs []psVoxel
-	iron := psRGB{56, 64, 72}
-	glow := psRGB{255, 232, 152}
-	for z := int16(0); z <= 19; z++ {
-		vs = append(vs, psVoxel{0, 0, z, iron, 1})
-		if z <= 2 {
-			vs = append(vs, psVoxel{-1, 0, z, iron, 1}, psVoxel{1, 0, z, iron, 1}, psVoxel{0, -1, z, iron, 1}, psVoxel{0, 1, z, iron, 1})
-		}
-	}
-	for z := int16(20); z <= 23; z++ {
-		for y := int16(-1); y <= 1; y++ {
-			for x := int16(-1); x <= 1; x++ {
-				vs = append(vs, psVoxel{x, y, z, glow, 2})
-			}
-		}
-	}
-	for y := int16(-2); y <= 2; y++ {
-		for x := int16(-2); x <= 2; x++ {
-			if x*x+y*y <= 4 {
-				vs = append(vs, psVoxel{x, y, 24, iron, 1})
-			}
-		}
-	}
-	return finalizeModel(vs)
-}
-
-func buildBenchModel() *psVoxelModel {
-	var vs []psVoxel
-	wood := psRGB{168, 118, 72}
-	leg := psRGB{74, 68, 66}
-	for x := int16(-10); x <= 10; x++ {
-		if x == -8 || x == 8 {
-			for z := int16(0); z <= 4; z++ {
-				vs = append(vs, psVoxel{x, -2, z, leg, 1}, psVoxel{x, 2, z, leg, 1})
-			}
-		}
-		for y := int16(-2); y <= 2; y++ {
-			vs = append(vs, psVoxel{x, y, 4, wood, 4})
-		}
-		for z := int16(5); z <= 9; z++ {
-			vs = append(vs, psVoxel{x, -2, z, wood, 4})
-		}
-	}
-	return finalizeModel(vs)
-}
-
-func buildWindsockModel() *psVoxelModel {
-	var vs []psVoxel
-	pole := psRGB{222, 226, 232}
-	for z := int16(0); z <= 26; z++ {
-		vs = append(vs, psVoxel{0, 0, z, pole, 1})
-	}
-	for x := int16(1); x <= 14; x++ {
-		rad := int16(2)
-		if x > 9 {
-			rad = 1
-		}
-		c := psRGB{232, 74, 58}
-		if ((x - 1) / 3 % 2) == 1 {
-			c = psRGB{250, 246, 240}
-		}
-		for dz := -rad; dz <= rad; dz++ {
-			for dy := -rad; dy <= rad; dy++ {
-				if dy*dy+dz*dz <= rad*rad {
-					vs = append(vs, psVoxel{x, dy, 24 + dz, c, 1})
-				}
-			}
-		}
-	}
-	return finalizeModel(vs)
-}
-
-func buildSakuraTreeModel(radius int, variant int) *psVoxelModel {
-	var vs []psVoxel
-	bark := psRGB{92, 64, 52}
-	barkDark := psRGB{66, 46, 38}
-	barkHi := psRGB{122, 90, 72}
-	for z := int16(0); z <= 16; z++ {
-		r := int16(2)
-		if z <= 3 {
-			r = 3
-		}
-		offX := int16(0)
-		if z >= 10 {
-			offX = (z - 9) / 3
-			if variant == 2 {
-				offX = -offX
-			}
-		}
-		for y := -r; y <= r; y++ {
-			for x := -r; x <= r; x++ {
-				if x*x+y*y <= r*r+1 {
-					c := bark
-					if x < 0 && y <= 0 {
-						c = barkHi
-					} else if x > 0 && y > 0 {
-						c = barkDark
-					}
-					vs = append(vs, psVoxel{x + offX, y, z, c, 4})
-				}
-			}
-		}
-	}
-	lobes := [][5]int{
-		{0, -2, 25, radius, radius * 2 / 3},
-		{-radius * 3 / 5, -1, 21, radius * 7 / 10, radius / 2},
-		{radius * 3 / 5, 0, 22, radius * 7 / 10, radius / 2},
-		{-radius / 4, 2, 20, radius * 3 / 5, radius / 2},
-		{radius / 3, -4, 27, radius * 3 / 5, radius / 2},
-		{-radius / 5, -3, 29, radius / 2, radius * 2 / 5},
-	}
-	if variant == 2 {
-		lobes[1][0] = -radius / 2
-		lobes[2][0] = radius * 2 / 3
-		lobes[4][0] = -radius / 3
-	}
-	seen := map[[3]int16]bool{}
-	for _, lb := range lobes {
-		cx, cy, cz, rx, rz := lb[0], lb[1], lb[2], lb[3], lb[4]
-		ry := rx * 3 / 4
-		for dz := -rz; dz <= rz; dz++ {
-			fz := float32(dz) / float32(rz+1)
-			for dy := -ry; dy <= ry; dy++ {
-				fy := float32(dy) / float32(ry+1)
-				for dx := -rx; dx <= rx; dx++ {
-					fx := float32(dx) / float32(rx+1)
-					d2 := fx*fx + fy*fy + fz*fz
-					if d2 > 1.0 || d2 < 0.62 {
-						continue
-					}
-					vx, vy, vz := int16(cx+dx), int16(cy+dy), int16(cz+dz)
-					if vz < 13 {
-						continue
-					}
-					clump := psHash2F(int(vx)/2+variant*13, int(vy)/2+int(vz)*3)
-					if d2 > 0.88 && clump < 0.22 {
-						continue
-					}
-					k := [3]int16{vx, vy, vz}
-					if seen[k] {
-						continue
-					}
-					seen[k] = true
-					lit := (fz+1.0)*0.36 + (-fx-fy+1.4)*0.18 + clump*0.18
-					var col psRGB
-					switch {
-					case lit > 0.88:
-						col = psRGB{255, 234, 242}
-					case lit > 0.68:
-						col = psRGB{250, 188, 210}
-					case lit > 0.48:
-						col = psRGB{226, 138, 174}
-					default:
-						col = psRGB{164, 92, 134}
-					}
-					vs = append(vs, psVoxel{vx, vy, vz, col, 3})
-				}
-			}
-		}
-	}
-	return finalizeModel(vs)
-}
-
-func buildPineTreeModel(height int, variant int) *psVoxelModel {
-	var vs []psVoxel
-	bark := psRGB{76, 54, 44}
-	for z := int16(0); z <= 7; z++ {
-		for y := int16(-1); y <= 1; y++ {
-			for x := int16(-1); x <= 1; x++ {
-				vs = append(vs, psVoxel{x, y, z, bark, 4})
-			}
-		}
-	}
-	for z := 6; z <= height+12; z++ {
-		t := float32(z-6) / float32(height+6)
-		tier := float32((z-6)%5) / 5.0
-		rad := int((1.0 - t*0.86) * float32(height/2+2) * (1.0 - tier*0.24))
-		if rad < 1 {
-			rad = 1
-		}
-		for dy := -rad; dy <= rad; dy++ {
-			for dx := -rad; dx <= rad; dx++ {
-				d2 := dx*dx + dy*dy
-				if d2 > rad*rad+1 {
-					continue
-				}
-				if d2 < (rad-2)*(rad-2) && z < height+9 {
-					continue
-				}
-				h := psHash2F(dx/2+variant*11, dy/2+z*3)
-				lit := t*0.42 + float32(-dx-dy+rad)/float32(2*rad+1)*0.40 + h*0.18
-				var col psRGB
-				switch {
-				case lit > 0.72:
-					col = psRGB{76, 144, 110}
-				case lit > 0.45:
-					col = psRGB{42, 102, 86}
-				default:
-					col = psRGB{22, 62, 64}
-				}
-				vs = append(vs, psVoxel{int16(dx), int16(dy), int16(z), col, 3})
-			}
-		}
-	}
-	return finalizeModel(vs)
+	e.trashClosedSprite = psGetSprite("trash_closed")
+	e.trashOpenSprite = psGetSprite("trash_open")
+	e.bridgeRailSprite = buildBridgeRailSprite(136)
 }
 
 // ==================== 20-MINUTE DAY-NIGHT CYCLE, WIND & SIMULATION ====================
@@ -3168,10 +2911,12 @@ func (e *psEngine) render() {
 	// 3. Soft Bayer-dithered ground shadows (subtle during day, dimmed at night)
 	if nightAmt < 0.75 {
 		for _, pr := range e.props {
-			if pr.kind == "bridge" || pr.model == nil {
+			if pr.sprite == nil || pr.decal || pr.kind == "bridge" || pr.kind == "bridge_rail" || pr.kind == "fence" {
 				continue
 			}
-			e.drawGroundShadow(camX, camY, pr.wx+6, pr.wy+4, float32(pr.model.radX)*0.85, float32(pr.model.radY)*0.75)
+			rx := float32(pr.sprite.w) * 0.42
+			ry := max(float32(4.0), float32(pr.solidRY)*0.8)
+			e.drawGroundShadow(camX, camY, pr.footX+4, pr.footY-2, rx, ry)
 		}
 		e.drawGroundShadow(camX, camY, e.playerX+2, e.playerY+2, 11, 7)
 		for _, n := range e.npcs {
@@ -3280,29 +3025,46 @@ func (e *psEngine) render() {
 		}
 	}
 
-	// 6. Render 2x-HD Voxel Props (Buildings, Bridges, Sakura, Pines, Lamps, Windsock, Barn, Greenhouse, Museum...)
+	// 6. Render Kynseed 2D Pixel Sprites (Buildings, Bridges, Sakura, Pines, Lamps, Windsock, Barn, Greenhouse, Museum, Decor...)
+	drawProp := func(pr *psProp) {
+		if pr == nil || pr.sprite == nil {
+			return
+		}
+		var swayPx float32
+		if pr.swayStart > 0 {
+			swayPx = pr.swayX * 3.0
+		}
+		var lift float32
+		if pr.bobAmp != 0 {
+			lift = pr.bobAmp * psFastSin(simT*2.0+pr.bobPhase)
+		}
+		e.renderSprite(camX, camY, pr.sprite, pr.footX, pr.footY, psSpriteOpts{
+			decal:     pr.decal,
+			swayPx:    swayPx,
+			swayStart: pr.swayStart,
+			lift:      lift,
+			tintR:     tintR,
+			tintG:     tintG,
+			tintB:     tintB,
+			nightAmt:  nightAmt,
+			lampAmt:   lampAmt,
+		})
+	}
 	for _, pr := range e.props {
-		if pr.model == nil {
-			continue
-		}
-		if int(pr.wx)+pr.model.radX+36 < camX || int(pr.wx)-pr.model.radX-36 > camX+psViewW ||
-			int(pr.wy)+pr.model.radY+40 < camY || int(pr.wy)-pr.model.radY-120 > camY+psViewH {
-			continue
-		}
-		e.renderVoxelModel(camX, camY, pr.wx, pr.wy, 0, pr.model, 0, pr.swayX, pr.swayY, tintR, tintG, tintB, nightAmt, lampAmt)
+		drawProp(pr)
+	}
+	for _, pr := range e.decorProps {
+		drawProp(pr)
 	}
 
-	// 6b. Render 2x-HD Crops & Flower Bouquets + 4 Interactive Metal Trash Cans
+	// 6b. Render Kynseed Crops & Flower Bouquets + 4 Interactive Metal Trash Cans
 	for _, fp := range e.farmPlots {
-		if fp.CropIdx < 0 || fp.CropIdx >= len(e.cropModels) {
+		if fp.CropIdx < 0 || fp.CropIdx >= len(e.cropSprites) {
 			continue
 		}
 		st := max(0, min(2, fp.Stage))
-		m := e.cropModels[fp.CropIdx][st]
-		if m == nil {
-			continue
-		}
-		if int(fp.WX)+28 < camX || int(fp.WX)-28 > camX+psViewW || int(fp.WY)+28 < camY || int(fp.WY)-48 > camY+psViewH {
+		sp := e.cropSprites[fp.CropIdx][st]
+		if sp == nil {
 			continue
 		}
 		wvx, _, _ := e.windAt(fp.WX, fp.WY)
@@ -3310,31 +3072,35 @@ func (e *psEngine) render() {
 		if psCropCatalog[fp.CropIdx].IsFlower {
 			sway *= 1.45
 		}
-		e.renderVoxelModel(camX, camY, fp.WX, fp.WY, 0, m, 0, sway, 0, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderSprite(camX, camY, sp, fp.WX, fp.WY+8, psSpriteOpts{
+			swayPx:    float32(math.Round(float64(sway * 3.0))),
+			swayStart: 0.3,
+			tintR:     tintR,
+			tintG:     tintG,
+			tintB:     tintB,
+			nightAmt:  nightAmt,
+			lampAmt:   lampAmt,
+		})
 	}
 	for _, tc := range e.trashCans {
-		if int(tc.WX)+24 < camX || int(tc.WX)-24 > camX+psViewW || int(tc.WY)+24 < camY || int(tc.WY)-48 > camY+psViewH {
-			continue
-		}
 		if nightAmt < 0.75 {
-			e.drawGroundShadow(camX, camY, tc.WX+2, tc.WY+2, 10, 6)
+			e.drawGroundShadow(camX, camY, tc.WX+2, tc.WY+6, 10, 5)
 		}
-		m := e.trashClosedModel
+		sp := e.trashClosedSprite
 		if tc.LidOpenTTL > 0 {
-			m = e.trashOpenModel
+			sp = e.trashOpenSprite
 		}
-		e.renderVoxelModel(camX, camY, tc.WX, tc.WY, 0, m, 0, 0, 0, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderSprite(camX, camY, sp, tc.WX, tc.WY+8, psSpriteOpts{
+			tintR:    tintR,
+			tintG:    tintG,
+			tintB:    tintB,
+			nightAmt: nightAmt,
+			lampAmt:  lampAmt,
+		})
 	}
 
-	// 6c. Render Q-Version Outlined Farm Animals (Cats, Dogs, Pigs, Sheep, Chicks & Swimming Ducks!)
+	// 6c. Render Q-Version Kynseed Farm Animals (Cats, Dogs, Pigs, Sheep, Chicks & Swimming Ducks!)
 	for _, an := range e.animals {
-		m := e.animalModels[an.Kind]
-		if m == nil {
-			continue
-		}
-		if int(an.WX)+28 < camX || int(an.WX)-28 > camX+psViewW || int(an.WY)+28 < camY || int(an.WY)-48 > camY+psViewH {
-			continue
-		}
 		bob := float32(0)
 		if an.PauseTimer <= 0 {
 			if an.InPond {
@@ -3343,18 +3109,18 @@ func (e *psEngine) render() {
 				bob = 2.0
 			}
 		}
-		e.renderOutlinedVoxelModel(camX, camY, an.WX, an.WY, bob, m, an.Facing, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderAnimalSprite(camX, camY, an.WX, an.WY, bob, an.Kind, an.Facing, tintR, tintG, tintB, nightAmt, lampAmt)
 	}
 
-	// 7. Render Stripe-Free Articulated Outlined NPCs, Remote Colleagues & A2A Courier Cat
+	// 7. Render Animated Kynseed NPCs, Remote Colleagues & A2A Courier Cat
 	for _, n := range e.npcs {
-		e.renderCharacter(camX, camY, n.wx, n.wy, e.charModels[psMod(n.outfit, len(e.charModels))], n.facing, n.walkPhase, n.pauseTimer <= 0, false, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderCharacterSprite(camX, camY, n.wx, n.wy, n.outfit, n.facing, n.walkPhase, n.pauseTimer <= 0, false, tintR, tintG, tintB, nightAmt, lampAmt)
 	}
 	for _, rp := range e.remotePlayers {
 		if nightAmt < 0.75 {
 			e.drawGroundShadow(camX, camY, rp.X+2, rp.Y+2, 12, 7)
 		}
-		e.renderCharacter(camX, camY, rp.X, rp.Y, e.charModels[psMod(rp.Outfit, len(e.charModels))], rp.Facing, rp.WalkBob, rp.Moving, false, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderCharacterSprite(camX, camY, rp.X, rp.Y, rp.Outfit, rp.Facing, rp.WalkBob, rp.Moving, false, tintR, tintG, tintB, nightAmt, lampAmt)
 		if rp.Fishing {
 			e.renderFishingRodAndBobber(camX, camY, rp.X, rp.Y, streamCenterX(rp.Y)-4, rp.Y, false)
 		}
@@ -3362,13 +3128,13 @@ func (e *psEngine) render() {
 	for _, c := range e.couriers {
 		bob := float32(math.Abs(math.Sin(float64(c.phase)))) * 4.0
 		ang := float32(math.Atan2(float64(c.toY-c.wy), float64(c.toX-c.wx)))
-		e.renderOutlinedVoxelModel(camX, camY, c.wx, c.wy, bob, e.catModel, ang, tintR, tintG, tintB, nightAmt, lampAmt)
-		e.renderFloatingEnvelope(camX, camY, c.wx, c.wy, 26+bob)
+		e.renderAnimalSprite(camX, camY, c.wx, c.wy, bob, "cat_orange", ang, tintR, tintG, tintB, nightAmt, lampAmt)
+		e.renderFloatingEnvelope(camX, camY, c.wx, c.wy, 28+bob)
 	}
 
 	// 8. Render Playable Character (YOU!) + Fishing Rod / Watering Can
 	playerMoving := (e.playerVX*e.playerVX + e.playerVY*e.playerVY) > 10
-	e.renderCharacter(camX, camY, e.playerX, e.playerY, e.charModels[psMod(e.playerOutfit, len(e.charModels))], e.playerFacing, e.playerBob, playerMoving, true, tintR, tintG, tintB, nightAmt, lampAmt)
+	e.renderCharacterSprite(camX, camY, e.playerX, e.playerY, e.playerOutfit, e.playerFacing, e.playerBob, playerMoving, true, tintR, tintG, tintB, nightAmt, lampAmt)
 	if e.fishing.active && !e.fishing.walkingToSpot {
 		e.renderFishingRodAndBobber(camX, camY, e.playerX, e.playerY, e.fishing.bobberX, e.fishing.bobberY, e.fishing.biting)
 	}
@@ -3531,9 +3297,9 @@ func (e *psEngine) renderWateringCan(camX, camY int, px, py, tx, ty float32) {
 	if tx < px {
 		dirX = -1
 	}
-	cx := int(px+dirX*13+0.5) - camX
-	cy := int(py-16+0.5) - camY
-	d := (py+4)*psCosE + 20*psSinE
+	cx := int(px+dirX*15+0.5) - camX
+	cy := int(py-20+0.5) - camY
+	d := (py+4)*psCosE + 24*psSinE
 	put2 := func(dx, dy int, r, g, b uint8) {
 		for oy := 0; oy <= 1; oy++ {
 			for ox := 0; ox <= 1; ox++ {
@@ -3618,99 +3384,6 @@ func (e *psEngine) drawGroundShadow(camX, camY int, cx, cy, rx, ry float32) {
 			pix[o+0] = uint8(float32(pix[o+0]) * 0.70)
 			pix[o+1] = uint8(float32(pix[o+1]) * 0.74)
 			pix[o+2] = uint8(float32(pix[o+2]) * 0.82)
-		}
-	}
-}
-
-func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVoxelModel, rotRad, swayX, swayY, tintR, tintG, tintB, nightAmt, lampAmt float32) {
-	pix := e.fb.Pix
-	depth := e.depth
-	cosR := float32(1)
-	sinR := float32(0)
-	rotated := rotRad != 0
-	if rotated {
-		cosR = psFastCos(rotRad)
-		sinR = psFastSin(rotRad)
-	}
-	inCloud := nightAmt < 0.5 && e.cloudShadow(wx, wy) > 0.45
-	wcx := max(0, min(psWorldW-1, int(wx)))
-	wcy := max(0, min(psWorldH-1, int(wy)))
-	lm := float32(e.lightMap[wcy*psWorldW+wcx]) * 0.01
-
-	for _, v := range m.voxels {
-		vx := float32(v.dx)
-		vy := float32(v.dy)
-		if rotated {
-			rx := vx*cosR - vy*sinR
-			ry := vx*sinR + vy*cosR
-			vx, vy = rx, ry
-		}
-		vz := wz + float32(v.dz)
-		if swayX != 0 || swayY != 0 {
-			hf := max(0, float32(v.dz)-8) / 52.0
-			vx += swayX * hf * hf * 2.2
-			vy += swayY * hf * hf * 1.4
-		}
-		pwX := wx + vx
-		pwY := wy + vy
-		sx := int(pwX+0.5) - camX
-		sy := int(pwY-vz+0.5) - camY
-		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
-			continue
-		}
-		d := pwY*psCosE + vz*psSinE
-		pIdx := sy*psViewW + sx
-		if d < depth[pIdx] {
-			continue
-		}
-		depth[pIdx] = d
-
-		r, g, b := float32(v.col.R), float32(v.col.G), float32(v.col.B)
-		if v.mat != 2 {
-			shade := float32(1.0)
-			if v.mat == 3 {
-				if v.dx < 0 || v.dy < 0 {
-					shade += 0.07
-				} else if v.dx > 0 && v.dy > 0 {
-					shade -= 0.10
-				}
-			} else {
-				if v.dx < 0 || v.dy < 0 {
-					shade += 0.03
-				} else if v.dx > 0 && v.dy > 0 {
-					shade -= 0.04
-				}
-			}
-			if inCloud {
-				shade *= 0.84
-				b *= 1.06
-			}
-			r, g, b = applyDayNightPixel(r*shade, g*shade, b*shade, tintR, tintG, tintB, nightAmt, lampAmt, lm, false)
-		} else {
-			// Emissive warm cottage windows & streetlamp bulbs GLOW brightly at sunset & night!
-			if nightAmt > 0.15 || lampAmt > 0.35 {
-				boost := 1.0 + 0.18*max(nightAmt, lampAmt)
-				r = min(255, r*boost)
-				g = min(255, g*boost*0.97)
-			}
-		}
-
-		o := pIdx * 4
-		pix[o+0] = psClampU8(r)
-		pix[o+1] = psClampU8(g)
-		pix[o+2] = psClampU8(b)
-		pix[o+3] = 255
-
-		if sy+1 < psViewH {
-			pIdx2 := (sy+1)*psViewW + sx
-			if d-0.85 > depth[pIdx2] {
-				depth[pIdx2] = d - 0.85
-				o2 := pIdx2 * 4
-				pix[o2+0] = uint8(float32(pix[o+0]) * 0.92)
-				pix[o2+1] = uint8(float32(pix[o+1]) * 0.92)
-				pix[o2+2] = uint8(float32(pix[o+2]) * 0.94)
-				pix[o2+3] = 255
-			}
 		}
 	}
 }
@@ -3994,7 +3667,7 @@ func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by floa
 	ux, uy := dirX/dist, dirY/dist
 	tipX := px + ux*28
 	tipY := py + uy*28
-	tipZ := float32(32) + psFastSin(e.simTime*2.4)*1.0
+	tipZ := float32(38) + psFastSin(e.simTime*2.4)*1.0
 	if biting {
 		tipZ -= 4.0 + psFastSin(e.simTime*28.0)*2.5
 	}
@@ -4002,7 +3675,7 @@ func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by floa
 		t := float32(i) / 22.0
 		rx := px + ux*4 + (tipX-px-ux*4)*t
 		ry := py + uy*4 + (tipY-py-uy*4)*t
-		rz := 16 + (tipZ-16)*t - t*t*2.4
+		rz := 22 + (tipZ-22)*t - t*t*2.4
 		put(rx, ry, rz, 168, 114, 58)
 	}
 	bobZ := float32(2.0) + psFastSin(e.simTime*4.2)*1.4
@@ -4034,16 +3707,7 @@ func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by floa
 	}
 }
 
-// ==================== STRIPE-FREE OUTLINED CHARACTER & ANIMAL RENDERER ====================
-
-func (e *psEngine) nextCharStamp() uint16 {
-	e.charStamp++
-	if e.charStamp == 0 {
-		clear(e.charMask)
-		e.charStamp = 1
-	}
-	return e.charStamp
-}
+// ==================== CARDINAL FACING & PROTAGONIST INDICATOR ====================
 
 // snapCardinalDir snaps a radian facing angle into 4 razor-sharp pixel-art
 // directions (0=South, 1=East, 2=North, 3=West).
@@ -4058,239 +3722,6 @@ func snapCardinalDir(facing float32) int {
 		return 2 // North (facing away)
 	default:
 		return 1 // East (facing right)
-	}
-}
-
-// renderCharacter uses STRICT 1:1 integer cardinal rotation, integer-snapped
-// anchor position, and discrete 4-frame Stardew walk stride (ZERO fractional
-// scaling, ZERO sub-pixel gaps, ZERO flickering vertical black ink stripes!).
-func (e *psEngine) renderCharacter(camX, camY int, wx, wy float32, m *psCharModel, facing, walkPhase float32, moving, isProtagonist bool, tintR, tintG, tintB, nightAmt, lampAmt float32) {
-	if m == nil {
-		return
-	}
-	// Integer-snap base position so adjacent voxels NEVER split apart across frames!
-	baseX := int(wx + 0.5)
-	baseY := int(wy + 0.5)
-	baseSX := baseX - camX
-	baseSY := baseY - camY
-	if baseSX < -36 || baseSX > psViewW+36 || baseSY < -24 || baseSY > psViewH+84 {
-		return
-	}
-
-	pix := e.fb.Pix
-	depth := e.depth
-	mask := e.charMask
-	dir := snapCardinalDir(facing)
-	inCloud := nightAmt < 0.5 && e.cloudShadow(wx, wy) > 0.45
-	wcx := max(0, min(psWorldW-1, baseX))
-	wcy := max(0, min(psWorldH-1, baseY))
-	lm := float32(e.lightMap[wcy*psWorldW+wcx]) * 0.01
-
-	// Crisp discrete 4-frame Stardew pixel walk cycle (integer offsets only!)
-	var bob, stride int
-	if moving {
-		switch int(walkPhase) & 3 {
-		case 1:
-			bob = 2
-			stride = 2
-		case 3:
-			bob = 2
-			stride = -2
-		}
-	}
-
-	stamp := e.nextCharStamp()
-	minX, minY := psViewW, psViewH
-	maxX, maxY := -1, -1
-	baseDepth := float32(baseY)*psCosE + 4.0*psSinE
-
-	for _, v := range m.voxels {
-		vx := int(v.dx)
-		vy := int(v.dy)
-		vz := int(v.dz) + bob
-
-		switch v.part {
-		case psPartLegL:
-			vy += stride
-			if stride > 0 {
-				vz++
-			}
-		case psPartLegR:
-			vy -= stride
-			if stride < 0 {
-				vz++
-			}
-		case psPartArmL:
-			vy -= stride
-		case psPartArmR:
-			vy += stride
-		}
-
-		// Exact 1:1 integer cardinal rotation — ZERO 1.15/0.85 gaps, ZERO flickering stripes!
-		switch dir {
-		case 1: // East (+X): +Y front -> +X right
-			vx, vy = vy, -vx
-		case 2: // North (back): flip X & Y
-			vx, vy = -vx, -vy
-		case 3: // West (-X): +Y front -> -X left
-			vx, vy = -vy, vx
-		}
-
-		pwX := baseX + vx
-		pwY := baseY + vy
-		sx := pwX - camX
-		sy := (pwY - vz) - camY
-		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
-			continue
-		}
-		d := float32(pwY)*psCosE + float32(vz)*psSinE
-		pIdx := sy*psViewW + sx
-		if d < depth[pIdx] {
-			continue
-		}
-		depth[pIdx] = d
-		mask[pIdx] = stamp
-		if sx < minX {
-			minX = sx
-		}
-		if sx > maxX {
-			maxX = sx
-		}
-		if sy < minY {
-			minY = sy
-		}
-		if sy > maxY {
-			maxY = sy
-		}
-
-		r, g, b := float32(v.col.R), float32(v.col.G), float32(v.col.B)
-		if inCloud {
-			r *= 0.85
-			g *= 0.85
-			b *= 0.92
-		}
-		r, g, b = applyDayNightPixel(r, g, b, tintR, tintG, tintB, nightAmt, lampAmt, lm, false)
-		o := pIdx * 4
-		pix[o+0] = psClampU8(r)
-		pix[o+1] = psClampU8(g)
-		pix[o+2] = psClampU8(b)
-		pix[o+3] = 255
-	}
-
-	if maxX >= minX {
-		e.applyCharInkOutline(minX, minY, maxX, maxY, stamp, baseDepth)
-	}
-	if isProtagonist {
-		e.renderProtagonistChevron(camX, camY, float32(baseX), float32(baseY), float32(m.maxZ)+10.0+psFastSin(e.simTime*4.5)*2.0)
-	}
-}
-
-// renderOutlinedVoxelModel renders Q-version farm animals & courier cat using
-// crisp 1:1 cardinal integer rotation + 1px dark espresso outline (ZERO stripes!).
-func (e *psEngine) renderOutlinedVoxelModel(camX, camY int, wx, wy, wz float32, m *psVoxelModel, facing, tintR, tintG, tintB, nightAmt, lampAmt float32) {
-	if m == nil {
-		return
-	}
-	baseX := int(wx + 0.5)
-	baseY := int(wy + 0.5)
-	baseZ := int(wz + 0.5)
-	pix := e.fb.Pix
-	depth := e.depth
-	mask := e.charMask
-	dir := snapCardinalDir(facing)
-	inCloud := nightAmt < 0.5 && e.cloudShadow(wx, wy) > 0.45
-	wcx := max(0, min(psWorldW-1, baseX))
-	wcy := max(0, min(psWorldH-1, baseY))
-	lm := float32(e.lightMap[wcy*psWorldW+wcx]) * 0.01
-
-	stamp := e.nextCharStamp()
-	minX, minY := psViewW, psViewH
-	maxX, maxY := -1, -1
-	baseDepth := float32(baseY)*psCosE + float32(baseZ+4)*psSinE
-
-	for _, v := range m.voxels {
-		vx, vy := int(v.dx), int(v.dy)
-		vz := baseZ + int(v.dz)
-		switch dir {
-		case 1:
-			vx, vy = vy, -vx
-		case 2:
-			vx, vy = -vx, -vy
-		case 3:
-			vx, vy = -vy, vx
-		}
-		pwX := baseX + vx
-		pwY := baseY + vy
-		sx := pwX - camX
-		sy := (pwY - vz) - camY
-		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
-			continue
-		}
-		d := float32(pwY)*psCosE + float32(vz)*psSinE
-		pIdx := sy*psViewW + sx
-		if d < depth[pIdx] {
-			continue
-		}
-		depth[pIdx] = d
-		mask[pIdx] = stamp
-		if sx < minX {
-			minX = sx
-		}
-		if sx > maxX {
-			maxX = sx
-		}
-		if sy < minY {
-			minY = sy
-		}
-		if sy > maxY {
-			maxY = sy
-		}
-		r, g, b := float32(v.col.R), float32(v.col.G), float32(v.col.B)
-		if inCloud {
-			r *= 0.85
-			g *= 0.85
-			b *= 0.92
-		}
-		r, g, b = applyDayNightPixel(r, g, b, tintR, tintG, tintB, nightAmt, lampAmt, lm, false)
-		o := pIdx * 4
-		pix[o+0] = psClampU8(r)
-		pix[o+1] = psClampU8(g)
-		pix[o+2] = psClampU8(b)
-		pix[o+3] = 255
-	}
-	if maxX >= minX {
-		e.applyCharInkOutline(minX, minY, maxX, maxY, stamp, baseDepth)
-	}
-}
-
-func (e *psEngine) applyCharInkOutline(minX, minY, maxX, maxY int, stamp uint16, baseDepth float32) {
-	pix := e.fb.Pix
-	depth := e.depth
-	mask := e.charMask
-	x0 := max(0, minX-1)
-	x1 := min(psViewW-1, maxX+1)
-	y0 := max(0, minY-1)
-	y1 := min(psViewH-1, maxY+1)
-	for sy := y0; sy <= y1; sy++ {
-		row := sy * psViewW
-		for sx := x0; sx <= x1; sx++ {
-			pIdx := row + sx
-			if mask[pIdx] == stamp {
-				continue
-			}
-			touch := (sx > 0 && mask[pIdx-1] == stamp) ||
-				(sx+1 < psViewW && mask[pIdx+1] == stamp) ||
-				(sy > 0 && mask[pIdx-psViewW] == stamp) ||
-				(sy+1 < psViewH && mask[pIdx+psViewW] == stamp)
-			if !touch {
-				continue
-			}
-			if baseDepth+12.0 < depth[pIdx] {
-				continue
-			}
-			o := pIdx * 4
-			pix[o+0], pix[o+1], pix[o+2], pix[o+3] = 36, 26, 28, 255
-		}
 	}
 }
 

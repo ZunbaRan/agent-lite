@@ -296,7 +296,7 @@ func processItem(rawPath string, item manifestItem, debugDir string) ([]processe
 	// Compute tight bounding boxes on actual foreground pixels
 	boxes := make([]compBox, nextLabel+1)
 	for i := range boxes {
-		boxes[i] = compBox{id: i, rect: image.Rect(w, h, 0, 0)}
+		boxes[i] = compBox{id: i, rect: image.Rectangle{Min: image.Pt(w, h), Max: image.Pt(0, 0)}}
 	}
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {

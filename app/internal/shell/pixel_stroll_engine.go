@@ -1127,12 +1127,17 @@ func (e *psEngine) populateGrass() {
 			if e.mask[jy*psWorldW+jx] != psMaskGrass {
 				continue
 			}
+			// Keep clean borders along water and directly underneath straight boardwalks/plazas
+			// so tall blades never poke jaggedly across straight path edges!
 			if e.mask[jy*psWorldW+max(0, jx-4)] == psMaskWater || e.mask[jy*psWorldW+min(psWorldW-1, jx+4)] == psMaskWater {
+				continue
+			}
+			if e.mask[max(0, jy-5)*psWorldW+jx] == psMaskPath {
 				continue
 			}
 			clumpH := psHash2(jx/10, jy/10)
 			clumpShade := int8(int(clumpH%33) - 16)
-			height := uint8(9 + (h>>8)%6) // 9..14 px crisp blades at 960x540!
+			height := uint8(7 + (h>>8)%5) // 7..11 px neat velvety blades at 960x540!
 			var flower uint8
 			if (h>>16)%100 < 3 {
 				flower = uint8(1 + ((h >> 24) % 3))
@@ -1575,14 +1580,14 @@ func buildPineTreeModel(height int, variant int) *psVoxelModel {
 // ==================== 20-MINUTE DAY-NIGHT CYCLE, WIND & SIMULATION ====================
 
 func (e *psEngine) windStrength() float32 {
-	breathe := 0.14 * psFastSin(e.simTime*0.22)
+	breathe := 0.08 * psFastSin(e.simTime*0.16)
 	switch e.weatherMode {
 	case "breeze":
-		return 1.32 + breathe
+		return 0.62 + breathe
 	case "rain":
-		return 1.18 + breathe
+		return 0.50 + breathe
 	default:
-		return 0.88 + breathe
+		return 0.38 + breathe
 	}
 }
 
@@ -1726,12 +1731,13 @@ func applyDayNightPixel(r, g, b, tintR, tintG, tintB, nightAmt, lampAmt, lightM 
 func (e *psEngine) windAt(wx, wy float32) (vx, vy, crest float32) {
 	str := e.windStrength()
 	t := e.simTime
-	waveA := psFastSin(wx*0.014 + wy*0.0085 - t*2.6)
-	waveB := psFastSin(wx*0.026 - wy*0.0155 - t*4.1)
-	gust := 0.55 + 0.45*waveA + 0.20*waveB
-	vx = (3.4 + 4.4*gust) * str
-	vy = (0.9 + 1.3*gust) * str
-	crest = max(0, waveA*0.72+waveB*0.28) * str
+	// Gentle, peaceful rolling spring breeze (upright blades with soft swaying waves)
+	waveA := psFastSin(wx*0.011 + wy*0.006 - t*1.15)
+	waveB := psFastSin(wx*0.019 - wy*0.011 - t*1.85)
+	gust := 0.32 + 0.48*waveA + 0.20*waveB
+	vx = (0.65 + 2.45*gust) * str
+	vy = (0.14 + 0.42*gust) * str
+	crest = max(0, waveA*0.72+waveB*0.28) * min(1.0, str*1.45)
 
 	partAt := func(px, py float32) {
 		dx := wx - px
@@ -1740,11 +1746,11 @@ func (e *psEngine) windAt(wx, wy float32) (vx, vy, crest float32) {
 		if d2 < 46*46 && d2 > 1.0 {
 			d := float32(math.Sqrt(float64(d2)))
 			push := 1.0 - d/46.0
-			push *= push * 7.8
+			push *= push * 6.5
 			vx += (dx / d) * push
 			vy += (dy / d) * push
 			if d > 16 && d < 38 {
-				crest += 0.45 * (1.0 - float32(math.Abs(float64(d-26)))/14.0)
+				crest += 0.40 * (1.0 - float32(math.Abs(float64(d-26)))/14.0)
 			}
 		}
 	}
@@ -1756,8 +1762,8 @@ func (e *psEngine) windAt(wx, wy float32) (vx, vy, crest float32) {
 }
 
 func (e *psEngine) cloudShadow(wx, wy float32) float32 {
-	sx := wx - e.simTime*22.0
-	sy := wy - e.simTime*8.0
+	sx := wx - e.simTime*10.0
+	sy := wy - e.simTime*3.5
 	v := 0.5 + 0.34*psFastSin(sx*0.0055+sy*0.004) + 0.22*psFastCos(sx*0.003-sy*0.007+1.3)
 	if v < 0.62 {
 		return 0
@@ -2045,8 +2051,8 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 	for _, p := range e.props {
 		if p.swayAmp > 0 {
 			wvx, wvy, _ := e.windAt(p.wx, p.wy)
-			tx := wvx * 0.65 * p.swayAmp
-			ty := wvy * 0.35 * p.swayAmp
+			tx := wvx * 0.45 * p.swayAmp
+			ty := wvy * 0.25 * p.swayAmp
 			ax := (tx-p.swayX)*26.0 - p.swayVX*4.8
 			ay := (ty-p.swayY)*26.0 - p.swayVY*4.8
 			p.swayVX += ax * dt
@@ -2073,16 +2079,16 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 				col:    psRGB{238, 234, 228},
 			})
 		}
-		if p.kind == "sakura" && e.randF() < dt*1.2*e.windStrength() && len(e.particles) < 140 {
+		if p.kind == "sakura" && e.randF() < dt*1.1*max(0.5, e.windStrength()*1.4) && len(e.particles) < 140 {
 			e.particles = append(e.particles, psParticle{
 				kind:   0,
 				wx:     p.wx + (e.randF()-0.5)*52,
 				wy:     p.wy + (e.randF()-0.5)*32,
 				wz:     36 + e.randF()*28,
-				vx:     20*e.windStrength() + e.randF()*16,
-				vy:     6 + e.randF()*10,
-				vz:     -7.5 - e.randF()*4.0,
-				maxAge: 5.5 + e.randF()*3.5,
+				vx:     10*e.windStrength() + e.randF()*8,
+				vy:     4 + e.randF()*6,
+				vz:     -5.5 - e.randF()*3.0,
+				maxAge: 6.0 + e.randF()*3.5,
 				phase:  e.randF() * 6.28,
 			})
 		}
@@ -2395,8 +2401,8 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		switch pt.kind {
 		case 0:
 			wvx, wvy, _ := e.windAt(pt.wx, pt.wy)
-			pt.wx += (wvx*4.0 + psFastSin(e.simTime*3.2+pt.phase)*12.0) * dt
-			pt.wy += (wvy*2.4 + pt.vy) * dt
+			pt.wx += (wvx*2.2 + psFastSin(e.simTime*1.8+pt.phase)*7.0) * dt
+			pt.wy += (wvy*1.6 + pt.vy) * dt
 			pt.wz += pt.vz * dt
 			if pt.wz < 0 {
 				pt.wz = 0
@@ -3204,9 +3210,10 @@ func (e *psEngine) render() {
 			}
 			fwx, fwy := float32(wx), float32(wy)
 			wvx, wvy, crest := e.windAt(fwx, fwy)
-			fl := psFastSin(simT*4.6 + float32(g.phase)*0.12)
-			bendX := wvx*0.85 + fl*1.2
-			bendY := wvy * 0.45
+			natTilt := float32(int(g.phase%7)-3) * 0.28
+			fl := psFastSin(simT*1.9+float32(g.phase)*0.12) * 0.45
+			bendX := natTilt + wvx*0.78 + fl
+			bendY := wvy * 0.35
 
 			inShadow := nightAmt < 0.6 && (e.cloudShadow(fwx, fwy)*(1.0-nightAmt) > float32(psBayer4x4[wy&3][wx&3])/16.0)
 			lm := float32(lightMap[wy*psWorldW+wx]) * 0.01

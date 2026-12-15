@@ -30,6 +30,8 @@ type SessionDraft struct {
 	AttachedText        string                  `json:"attached_text,omitempty"`
 	PendingImages       []agent.ImageAttachment `json:"-"`
 	PendingImageCount   int                     `json:"pending_image_count,omitempty"`
+	PendingFiles        []string                `json:"pending_files,omitempty"`
+	PendingFileCount    int                     `json:"pending_file_count,omitempty"`
 	ReplyQuoteText      string                  `json:"reply_quote_text,omitempty"`
 	ReplyQuoteFrom      string                  `json:"reply_quote_from,omitempty"`
 	ReplyQuoteMsgID     int                     `json:"reply_quote_msg_id,omitempty"`
@@ -378,6 +380,8 @@ func (s *Shell) flushActiveDraft() {
 		d.AttachedText = s.chat.attached
 		d.PendingImages = slices.Clone(s.chat.pendingImages)
 		d.PendingImageCount = len(d.PendingImages)
+		d.PendingFiles = slices.Clone(s.chat.pendingFiles)
+		d.PendingFileCount = len(d.PendingFiles)
 		d.ReplyQuoteText = s.console.replyQuoteText
 		d.ReplyQuoteFrom = s.console.replyQuoteFrom
 		d.ReplyQuoteMsgID = s.console.replyQuoteMsgID
@@ -412,6 +416,9 @@ func (s *Shell) applySessionDraftToLive(sessID string) {
 	if len(s.chat.pendingImages) == 0 && len(d.PendingImages) > 0 {
 		s.chat.pendingImages = slices.Clone(d.PendingImages)
 	}
+	if len(s.chat.pendingFiles) == 0 && len(d.PendingFiles) > 0 {
+		s.chat.pendingFiles = slices.Clone(d.PendingFiles)
+	}
 	if len(s.chat.sideTaskAnnotations) == 0 && len(d.SideTaskAnnotations) > 0 {
 		s.chat.sideTaskAnnotations = slices.Clone(d.SideTaskAnnotations)
 	}
@@ -427,6 +434,8 @@ func (s *Shell) DraftForSession(sessID string) SessionDraft {
 		AttachedText:        d.AttachedText,
 		PendingImages:       slices.Clone(d.PendingImages),
 		PendingImageCount:   len(d.PendingImages),
+		PendingFiles:        slices.Clone(d.PendingFiles),
+		PendingFileCount:    len(d.PendingFiles),
 		ReplyQuoteText:      d.ReplyQuoteText,
 		ReplyQuoteFrom:      d.ReplyQuoteFrom,
 		ReplyQuoteMsgID:     d.ReplyQuoteMsgID,
@@ -440,6 +449,10 @@ func (s *Shell) DraftForSession(sessID string) SessionDraft {
 		if len(s.chat.pendingImages) > 0 {
 			out.PendingImages = slices.Clone(s.chat.pendingImages)
 			out.PendingImageCount = len(out.PendingImages)
+		}
+		if len(s.chat.pendingFiles) > 0 {
+			out.PendingFiles = slices.Clone(s.chat.pendingFiles)
+			out.PendingFileCount = len(out.PendingFiles)
 		}
 		if out.ReplyQuoteText == "" && s.console.replyQuoteText != "" {
 			out.ReplyQuoteText = s.console.replyQuoteText
@@ -561,6 +574,8 @@ func (s *Shell) ClearDraft(sessID string) {
 	d.AttachedText = ""
 	d.PendingImages = nil
 	d.PendingImageCount = 0
+	d.PendingFiles = nil
+	d.PendingFileCount = 0
 	d.ReplyQuoteText = ""
 	d.ReplyQuoteFrom = ""
 	d.ReplyQuoteMsgID = 0

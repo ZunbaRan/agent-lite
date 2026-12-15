@@ -856,14 +856,18 @@ func (s *Shell) consoleProjectsView() {
 					})
 				}
 				// Adaptive Bento grid: 3 cols on Ultra (>=1024), 2 cols on Medium/Wide (480–1023), 1 col on Compact (<480).
+				// NoStretchTrailing + MaxTileWidth keeps every project card equal-width and prevents
+				// cards from ballooning endlessly when the outer window widens.
 				maxCols := 2
 				if bentoTierForWidth(s.currentSurfaceWidth()) == BentoUltra {
 					maxCols = 3
 				}
 				s.renderBentoGrid(keyPfx, BentoSpec{
-					Gap:     14,
-					MaxCols: maxCols,
-					Tiles:   tiles,
+					Gap:               14,
+					MaxCols:           maxCols,
+					NoStretchTrailing: true,
+					MaxTileWidth:      380,
+					Tiles:             tiles,
 				})
 			}
 

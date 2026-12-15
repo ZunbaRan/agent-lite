@@ -1803,7 +1803,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 		})
 		lookDynamic(func() {
 			_ = s.revSig().Get()
-			if len(s.chat.pendingImages) > 0 {
+			if s.hasPendingAttachments() {
 				s.pendingImagesStrip("panel", false)
 			}
 		})
@@ -1927,6 +1927,8 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						default:
 							return s.tr("发消息 · / 玩法 · ⌘K", "Ask anything · / · ⌘K")
 						}
+					}).OnPaste(func(text string) bool {
+						return s.TryPasteComposerAttachmentWithText(text)
 					}).OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyTab && k.Mods == 0 {
 							s.SetDraftText(s.DraftSessionID(), k.Text())
@@ -2015,7 +2017,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						_ = s.revSig().Get()
 						_ = s.streamBusySig().Get()
 						draft := inSig.Get()
-						if !s.chat.running || strings.TrimSpace(draft) == "" {
+						if !s.chat.running || (strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()) {
 							return
 						}
 						ui.Box().Key("panel-steer").Style(
@@ -2046,7 +2048,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 									style.Cursor(style.CursorPointer),
 								)
 							}
-							disabled := strings.TrimSpace(draft) == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
+							disabled := strings.TrimSpace(draft) == "" && s.chat.attached == "" && !s.hasPendingAttachments() && s.chat.sel < 0
 							if disabled {
 								return style.Of(
 									style.Background(theme.Ink.Alpha(0.08)),
@@ -2098,7 +2100,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 									draft := inSig.Get()
 									slate := theme.Seed(theme.SeedSlate)
 									fg := slate.OnPrimary
-									if strings.TrimSpace(draft) == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0 {
+									if strings.TrimSpace(draft) == "" && s.chat.attached == "" && !s.hasPendingAttachments() && s.chat.sel < 0 {
 										fg = theme.Ink.Alpha(0.38)
 									}
 									return style.TextColor(fg)
@@ -2111,7 +2113,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 							return
 						}
 						draft := inSig.Peek()
-						disabled := strings.TrimSpace(draft) == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
+						disabled := strings.TrimSpace(draft) == "" && s.chat.attached == "" && !s.hasPendingAttachments() && s.chat.sel < 0
 						if !disabled {
 							s.enterPressed()
 						}
@@ -2248,7 +2250,7 @@ func (s *Shell) submitSteer() {
 		s.EnsureChatSafeSession()
 	}
 	text := strings.TrimSpace(s.chat.input)
-	if text == "" && len(s.chat.pendingImages) == 0 {
+	if text == "" && !s.hasPendingAttachments() {
 		return
 	}
 	s.ClearDraft(s.DraftSessionID())

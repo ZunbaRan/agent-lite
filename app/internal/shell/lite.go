@@ -578,6 +578,11 @@ func (s *Shell) showLitePreserveDraft(source string, preserveDraft bool) {
 			e.PreventDefault()
 			s.hideLite()
 		})
+		s.lite.win.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if e != nil {
+				s.handleWindowFileDrop(e.Paths, "lite")
+			}
+		})
 	}
 	wasOpen := s.lite.win.IsVisible() && !s.lite.closing
 	if wasOpen && (s.lite.barHidden || s.lite.barClosing) {
@@ -1053,7 +1058,7 @@ func (s *Shell) LiteView() {
 							})
 						}
 					}
-					if barVisible && !s.lite.barClosing && !s.lite.closing && len(s.chat.pendingImages) > 0 {
+					if barVisible && !s.lite.barClosing && !s.lite.closing && s.hasPendingAttachments() {
 						s.pendingImagesStrip("lite", true)
 					}
 				})
@@ -1847,6 +1852,8 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						default:
 							return s.tr("问点什么，/ 玩法 · ⌘K 探索", "Ask Agent Lite · / · ⌘K")
 						}
+					}).OnPaste(func(text string) bool {
+						return s.TryPasteComposerAttachmentWithText(text)
 					}).OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyTab && k.Mods == 0 {
 							s.SetDraftText(s.DraftSessionID(), k.Text())
@@ -1883,7 +1890,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						return false
 					}).OnSubmit(func() {
 						s.SetDraftText(s.DraftSessionID(), inSig.Peek())
-						if s.chat.running && strings.TrimSpace(s.chat.input) == "" && len(s.chat.pendingImages) == 0 {
+						if s.chat.running && strings.TrimSpace(s.chat.input) == "" && !s.hasPendingAttachments() {
 							return
 						}
 						s.updateAnswer()
@@ -1972,7 +1979,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 								style.Cursor(style.CursorPointer),
 							)
 						}
-						disabled := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
+						disabled := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() && s.chat.sel < 0
 						if disabled {
 							return style.Of(
 								style.Background(theme.Ink.Alpha(0.08)),
@@ -2022,7 +2029,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 								_ = s.themeSig().Get()
 								draft := inSig.Get()
 								accent := s.consoleAccent()
-								disabled := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
+								disabled := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() && s.chat.sel < 0
 								fg := accent.OnPrimary
 								if disabled {
 									fg = theme.Ink.Alpha(0.38)
@@ -2040,7 +2047,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						return
 					}
 					draft := inSig.Peek()
-					disabled := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 && s.chat.sel < 0
+					disabled := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() && s.chat.sel < 0
 					if !disabled {
 						s.liteSubmitEnter()
 					}
@@ -2064,16 +2071,20 @@ func (s *Shell) liteSubmitEnter() {
 }
 
 func (s *Shell) liteSubmit(force bool) {
-	if strings.TrimSpace(s.chat.input) == "" && len(s.chat.pendingImages) == 0 {
+	if strings.TrimSpace(s.chat.input) == "" && !s.hasPendingAttachments() {
 		return
 	}
 	// Guard against silently firing a casual Lite prompt into a code Workbench.
 	raw := s.chat.input
 	imgs := s.chat.pendingImages
+	files := s.chat.pendingFiles
 	if switched, _ := s.EnsureLiteSafeSession(); switched {
 		s.SetDraftText(mainSessionID, raw)
 		if len(imgs) > 0 {
 			s.chat.pendingImages = imgs
+		}
+		if len(files) > 0 {
+			s.chat.pendingFiles = files
 		}
 	}
 	s.submit(force)

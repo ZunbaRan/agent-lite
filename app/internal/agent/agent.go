@@ -239,6 +239,7 @@ type ImageAttachment struct {
 	Data        string // base64-encoded image bytes
 	MimeType    string // e.g. "image/png", "image/jpeg"
 	Label       string // optional filename or "AppShot"
+	FilePath    string // optional local source path when dropped/pasted from disk
 	AppName     string // optional foreground app name (from AppShot)
 	WindowTitle string // optional foreground window title (from AppShot)
 	AXSummary   string // optional Accessibility/URL text summary (also serves text-only models)

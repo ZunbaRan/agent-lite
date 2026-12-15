@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -586,9 +587,9 @@ func modelSupportsImages(model string) bool {
 }
 
 // pendingImagesStrip renders compact Quiet M3E pills for s.chat.pendingImages
-// above Mode 1 Lite bar and Mode 2 Chat Panel composer.
+// and s.chat.pendingFiles above Mode 1 Lite bar and Mode 2 Chat Panel composer.
 func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
-	if len(s.chat.pendingImages) == 0 {
+	if !s.hasPendingAttachments() {
 		return
 	}
 	accent := s.consoleAccent()
@@ -601,16 +602,25 @@ func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
 			if lbl == "" {
 				lbl = fmt.Sprintf("Image #%d", idx+1)
 			}
+			ico := lucide.Image()
+			if img.AppName != "" || img.WindowTitle != "" {
+				ico = lucide.Camera()
+			}
+			tip := lbl
+			if img.FilePath != "" {
+				tip = img.FilePath
+			}
 			pillSt := style.Of(
 				style.Padding(4, 9), style.Radius(10), style.Gap(5), style.Align(style.Center),
 				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+				style.MaxWidth(260),
 			)
 			if floating {
 				pillSt = style.Of(pillSt, style.Shadow(theme.Elev1))
 			}
-			ui.Row().Key(fmt.Sprintf("%s-pimg-%d", keyPrefix, idx)).Style(pillSt).Children(func() {
-				ui.Icon(lucide.Camera()).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
-				ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+			ui.Row().Key(fmt.Sprintf("%s-pimg-%d", keyPrefix, idx)).Style(pillSt).Tooltip(tip).Children(func() {
+				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
+				ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.MinWidth(0))
 				ui.Box().Key(fmt.Sprintf("%s-pimg-rm-%d", keyPrefix, idx)).Style(
 					style.Width(16), style.Height(16), style.Radius(8),
 					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -619,6 +629,40 @@ func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
 				}).OnClick(func() {
 					if idx >= 0 && idx < len(s.chat.pendingImages) {
 						s.chat.pendingImages = slices.Delete(s.chat.pendingImages, idx, idx+1)
+						s.syncPendingAttachmentsToDraft()
+						s.invalidate()
+					}
+				})
+			})
+		}
+
+		for idx, fp := range s.chat.pendingFiles {
+			idx, fp := idx, fp
+			name := filepath.Base(fp)
+			ico := lucide.FileText()
+			if info, err := os.Stat(fp); err == nil && info.IsDir() {
+				ico = lucide.Folder()
+			}
+			pillSt := style.Of(
+				style.Padding(4, 9), style.Radius(10), style.Gap(5), style.Align(style.Center),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+				style.MaxWidth(260),
+			)
+			if floating {
+				pillSt = style.Of(pillSt, style.Shadow(theme.Elev1))
+			}
+			ui.Row().Key(fmt.Sprintf("%s-pfile-%d", keyPrefix, idx)).Style(pillSt).Tooltip(fp).Children(func() {
+				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.NoShrink(true))
+				ui.Text(name).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.MinWidth(0))
+				ui.Box().Key(fmt.Sprintf("%s-pfile-rm-%d", keyPrefix, idx)).Style(
+					style.Width(16), style.Height(16), style.Radius(8),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("移除文件 ", "Remove file ") + name).Children(func() {
+					ui.Icon(iconClose).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					if idx >= 0 && idx < len(s.chat.pendingFiles) {
+						s.chat.pendingFiles = slices.Delete(s.chat.pendingFiles, idx, idx+1)
+						s.syncPendingAttachmentsToDraft()
 						s.invalidate()
 					}
 				})
@@ -630,12 +674,13 @@ func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
 // consoleComposerMetaStrip renders Quiet M3E pills above the composer for:
 // - Queued follow-up indicator ("已排队等待本轮结束") while running
 // - Attached Side Task annotations (#1, #2…) with remove buttons
-// - Attached AppShot / pending images with remove buttons
+// - Attached AppShot / pending images and local file paths with remove buttons
 func (s *Shell) consoleComposerMetaStrip() {
 	hasQueue := s.chat.running && s.chat.queuedCount > 0
 	hasAnns := len(s.chat.sideTaskAnnotations) > 0
 	hasImgs := len(s.chat.pendingImages) > 0
-	if !hasQueue && !hasAnns && !hasImgs {
+	hasFiles := len(s.chat.pendingFiles) > 0
+	if !hasQueue && !hasAnns && !hasImgs && !hasFiles {
 		return
 	}
 	accent := s.consoleAccent()
@@ -704,6 +749,36 @@ func (s *Shell) consoleComposerMetaStrip() {
 				}).OnClick(func() {
 					if idx >= 0 && idx < len(s.chat.pendingImages) {
 						s.chat.pendingImages = slices.Delete(s.chat.pendingImages, idx, idx+1)
+						s.syncPendingAttachmentsToDraft()
+						s.invalidate()
+					}
+				})
+			})
+		}
+
+		for idx, fp := range s.chat.pendingFiles {
+			idx, fp := idx, fp
+			name := filepath.Base(fp)
+			ico := lucide.FileText()
+			if info, err := os.Stat(fp); err == nil && info.IsDir() {
+				ico = lucide.Folder()
+			}
+			ui.Row().Key(fmt.Sprintf("c-pfile-%d", idx)).Style(
+				style.Padding(3, 8), style.Radius(10), style.Gap(5), style.Align(style.Center),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+				style.MaxWidth(280),
+			).Tooltip(fp).Children(func() {
+				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.NoShrink(true))
+				ui.Text(name).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.MinWidth(0))
+				ui.Box().Key(fmt.Sprintf("c-pfile-rm-%d", idx)).Style(
+					style.Width(16), style.Height(16), style.Radius(8),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("移除文件 ", "Remove file ") + name).Children(func() {
+					ui.Icon(iconClose).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					if idx >= 0 && idx < len(s.chat.pendingFiles) {
+						s.chat.pendingFiles = slices.Delete(s.chat.pendingFiles, idx, idx+1)
+						s.syncPendingAttachmentsToDraft()
 						s.invalidate()
 					}
 				})

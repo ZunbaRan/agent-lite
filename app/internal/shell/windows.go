@@ -57,6 +57,11 @@ func (s *Shell) Run() {
 		s.hidePanel()
 	})
 	s.panel.OnBlur(s.blurred)
+	s.panel.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if e != nil {
+			s.handleWindowFileDrop(e.Paths, "panel")
+		}
+	})
 
 	s.setUpTray()
 	s.registerShortcut()

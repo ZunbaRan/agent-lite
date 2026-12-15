@@ -569,7 +569,7 @@ func (s *Shell) wbSendWithChips(raw string) {
 
 func (s *Shell) wbSendWithChipsMode(raw string, steer bool) {
 	txt := strings.TrimSpace(raw)
-	if txt == "" && len(s.chat.pendingImages) == 0 {
+	if txt == "" && !s.hasPendingAttachments() {
 		return
 	}
 	ext := wbExt(s)
@@ -924,6 +924,7 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 	s.chat.running = false
 	s.chat.tool = ""
 	s.chat.pendingImages = nil
+	s.chat.pendingFiles = nil
 	s.chat.queuedCount = 0
 	s.chat.sideTaskAnnotations = nil
 	s.console.view = cViewChat
@@ -962,6 +963,7 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 					s.chat.running = cached.running
 					s.chat.tool = cached.tool
 					s.chat.pendingImages = cached.pendingImages
+					s.chat.pendingFiles = cached.pendingFiles
 					s.chat.queuedCount = cached.queuedCount
 					s.chat.sideTaskAnnotations = cached.sideTaskAnnotations
 					s.sess.scopeSent = cached.scopeSent
@@ -3583,6 +3585,8 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				s.console.inputDraft = v
 				s.stashConsoleDraft(s.consoleDraftSessionID(), v)
 				s.wbSyncPopoversForDraft(v)
+			}).OnPaste(func(text string) bool {
+				return s.TryPasteComposerAttachmentWithText(text)
 			}).OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen) {
 					s.closeConsoleOverlays()
@@ -3591,7 +3595,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				}
 				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
 					txt := strings.TrimSpace(k.Text())
-					if txt != "" || len(s.chat.pendingImages) > 0 {
+					if txt != "" || s.hasPendingAttachments() {
 						k.SetText("")
 						if s.wbTryHandleSlashCommand(txt) {
 							s.setConsoleDraft("")
@@ -3713,7 +3717,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 							if !s.chat.running {
 								return
 							}
-							if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+							if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
 								return
 							}
 							ui.Box().Key("wb-queue").Style(
@@ -3755,7 +3759,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 										style.Cursor(style.CursorPointer),
 									)
 								}
-								emptyDraft := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0
+								emptyDraft := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()
 								if emptyDraft {
 									return style.Of(
 										style.Background(theme.Ink.Alpha(0.08)),
@@ -3803,7 +3807,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 										_ = s.themeSig().Get()
 										draft := inSig.Get()
 										fg := accent.OnPrimary
-										if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+										if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
 											fg = theme.Ink.Alpha(0.38)
 										}
 										return style.TextColor(fg)
@@ -3822,7 +3826,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 								return
 							}
 							txt := liveText()
-							if txt == "" && len(s.chat.pendingImages) == 0 {
+							if txt == "" && !s.hasPendingAttachments() {
 								return
 							}
 							if s.wbTryHandleSlashCommand(txt) {

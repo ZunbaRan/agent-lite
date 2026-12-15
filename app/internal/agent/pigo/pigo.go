@@ -1684,6 +1684,7 @@ func stripInternalDirectives(txt string) string {
 		txt = stripPaired(txt, "[session_context]", "[/session_context]")
 		txt = stripPaired(txt, "[auto_recall]", "[/auto_recall]")
 		txt = stripPaired(txt, "[appshot_context]", "[/appshot_context]")
+		txt = stripPaired(txt, "[attached_files]", "[/attached_files]")
 		txt = stripPaired(txt, "[contextual_greeting_context]", "[/contextual_greeting_context]")
 		txt = stripPaired(txt, "[proactive_hook", "[/proactive_hook]")
 		lines := strings.Split(txt, "\n")

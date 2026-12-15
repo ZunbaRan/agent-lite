@@ -285,6 +285,11 @@ type BentoSpec struct {
 	// NoStretchTrailing disables automatic trailing-row gap stretching in Mode B.
 	// By default (false), trailing single-row tiles expand cleanly to avoid orphan gaps.
 	NoStretchTrailing bool
+
+	// MaxTileWidth caps the width of a single 1-column tile in DIPs (0 = unbounded).
+	// Multi-column tiles are capped at ColSpan*MaxTileWidth + (ColSpan-1)*Gap so
+	// uniform cards never stretch endlessly when the outer container widens.
+	MaxTileWidth float32
 }
 
 // BentoAreaRect is a parsed named rectangle from a grid-template-areas template.
@@ -311,15 +316,16 @@ type BentoPlacement struct {
 
 // BentoLayoutResult holds the complete solved layout for a BentoSpec at a width.
 type BentoLayoutResult struct {
-	Tier       BentoTier
-	Cols       int
-	Rows       int
-	Width      float32
-	Height     float32
-	Gap        float32
-	RowHeight  float32
-	UsedAreas  bool
-	Placements []BentoPlacement
+	Tier         BentoTier
+	Cols         int
+	Rows         int
+	Width        float32
+	Height       float32
+	Gap          float32
+	RowHeight    float32
+	MaxTileWidth float32
+	UsedAreas    bool
+	Placements   []BentoPlacement
 }
 
 // ParseBentoAreas parses a CSS-like grid-template-areas string slice into exact
@@ -430,11 +436,12 @@ func SolveBentoLayout(spec BentoSpec, availWidth float32) BentoLayoutResult {
 	}
 
 	res := BentoLayoutResult{
-		Tier:      tier,
-		Cols:      cols,
-		Width:     availWidth,
-		Gap:       gap,
-		RowHeight: rowH,
+		Tier:         tier,
+		Cols:         cols,
+		Width:        availWidth,
+		Gap:          gap,
+		RowHeight:    rowH,
+		MaxTileWidth: spec.MaxTileWidth,
 	}
 	if len(spec.Tiles) == 0 {
 		return res
@@ -497,7 +504,7 @@ func SolveBentoLayout(spec BentoSpec, availWidth float32) BentoLayoutResult {
 				}
 
 				res.Rows = totalRows
-				res.Placements = finalizeBentoPixels(placed, areaCols, availWidth, gap, rowH)
+				res.Placements = finalizeBentoPixels(placed, areaCols, availWidth, gap, rowH, spec.MaxTileWidth)
 				if totalRows > 0 {
 					res.Height = float32(totalRows)*rowH + float32(totalRows-1)*gap
 				}
@@ -510,7 +517,7 @@ func SolveBentoLayout(spec BentoSpec, availWidth float32) BentoLayoutResult {
 	ordered := append(activeTiles, demotedTiles...)
 	placed, totalRows := solveBentoBinPack(ordered, cols, tier, !spec.NoStretchTrailing)
 	res.Rows = totalRows
-	res.Placements = finalizeBentoPixels(placed, cols, availWidth, gap, rowH)
+	res.Placements = finalizeBentoPixels(placed, cols, availWidth, gap, rowH, spec.MaxTileWidth)
 	if totalRows > 0 {
 		res.Height = float32(totalRows)*rowH + float32(totalRows-1)*gap
 	}
@@ -647,11 +654,14 @@ func solveBentoBinPack(tiles []BentoTile, cols int, tier BentoTier, stretchTrail
 	return placements, maxRow
 }
 
-func finalizeBentoPixels(placements []BentoPlacement, cols int, availWidth, gap, rowH float32) []BentoPlacement {
+func finalizeBentoPixels(placements []BentoPlacement, cols int, availWidth, gap, rowH, maxTileW float32) []BentoPlacement {
 	if cols < 1 {
 		cols = 1
 	}
 	colW := (availWidth - gap*float32(cols-1)) / float32(cols)
+	if maxTileW > 0 && colW > maxTileW {
+		colW = maxTileW
+	}
 	if colW < 1 {
 		colW = 1
 	}
@@ -709,7 +719,7 @@ func (s *Shell) renderBentoGrid(key string, spec BentoSpec) {
 			res := SolveBentoLayout(spec, tierW)
 			if pixelW != tierW {
 				res.Width = pixelW
-				res.Placements = finalizeBentoPixels(res.Placements, res.Cols, pixelW, res.Gap, res.RowHeight)
+				res.Placements = finalizeBentoPixels(res.Placements, res.Cols, pixelW, res.Gap, res.RowHeight, spec.MaxTileWidth)
 			}
 
 			if spec.RowHeight > 0 {
@@ -756,7 +766,14 @@ func renderBentoFlow(key string, res BentoLayoutResult, tileMap map[string]Bento
 	if len(res.Placements) == 0 {
 		return
 	}
-	renderBentoRegion(key, res.Placements, 0, res.Rows, 0, res.Cols, res.Gap, res.RowHeight, res.Width, tileMap, 0)
+	renderBentoRegion(key, res.Placements, 0, res.Rows, 0, res.Cols, res.Gap, res.RowHeight, res.Width, res.MaxTileWidth, tileMap, 0)
+}
+
+func bentoSpanMaxWidth(spanCols int, maxTileW, gap float32) float32 {
+	if maxTileW <= 0 || spanCols <= 0 {
+		return 0
+	}
+	return float32(spanCols)*maxTileW + float32(spanCols-1)*gap
 }
 
 // renderBentoRegion recursively decomposes a 2D placement rectangle into
@@ -766,20 +783,24 @@ func renderBentoRegion(
 	key string,
 	ps []BentoPlacement,
 	r0, r1, c0, c1 int,
-	gap, rowH, availW float32,
+	gap, rowH, availW, maxTileW float32,
 	tileMap map[string]BentoTile,
 	depth int,
 ) {
 	if len(ps) == 0 {
 		return
 	}
-	if len(ps) == 1 {
+	if len(ps) == 1 && ps[0].Row == r0 && ps[0].RowSpan == r1-r0 && ps[0].Col == c0 && ps[0].ColSpan == c1-c0 {
 		p := ps[0]
 		tile := tileMap[p.ID]
-		ui.Column().Key(key + "-tile-" + p.ID).Style(
+		tileSt := style.Of(
 			style.Width(style.Fill), style.MinWidth(0),
 			bentoTileTransition(),
-		).Children(func() {
+		)
+		if mw := bentoSpanMaxWidth(p.ColSpan, maxTileW, gap); mw > 0 {
+			tileSt = style.Of(tileSt, style.MaxWidth(mw))
+		}
+		ui.Column().Key(key + "-tile-" + p.ID).Style(tileSt).Children(func() {
 			if tile.Render != nil {
 				tile.Render(p)
 			}
@@ -815,7 +836,7 @@ func renderBentoRegion(
 					}
 				}
 				if len(sub) > 0 {
-					renderBentoRegion(key, sub, prevR, nextR, c0, c1, gap, rowH, availW, tileMap, depth+1)
+					renderBentoRegion(key, sub, prevR, nextR, c0, c1, gap, rowH, availW, maxTileW, tileMap, depth+1)
 				}
 				prevR = nextR
 			}
@@ -838,9 +859,11 @@ func renderBentoRegion(
 		}
 	}
 	if len(vCuts) > 0 {
-		ui.Row().Key(fmt.Sprintf("%s-row-%d-%d-%d", key, depth, r0, c0)).Style(
-			style.Width(style.Fill), style.MinWidth(0), style.Gap(gap), style.Align(style.Stretch),
-		).Children(func() {
+		rowSt := style.Of(style.Width(style.Fill), style.MinWidth(0), style.Gap(gap), style.Align(style.Stretch))
+		if mw := bentoSpanMaxWidth(c1-c0, maxTileW, gap); mw > 0 {
+			rowSt = style.Of(rowSt, style.MaxWidth(mw))
+		}
+		ui.Row().Key(fmt.Sprintf("%s-row-%d-%d-%d", key, depth, r0, c0)).Style(rowSt).Children(func() {
 			prevC := c0
 			bounds := append(vCuts, c1)
 			for _, nextC := range bounds {
@@ -852,17 +875,23 @@ func renderBentoRegion(
 				}
 				spanCols := nextC - prevC
 				if len(sub) == 0 {
-					// Explicit "." spacer track keeps exact column proportions.
-					ui.Box().Key(fmt.Sprintf("%s-sp-%d-%d-%d", key, depth, r0, prevC)).Style(
-						style.Grow(float32(spanCols)), style.Basis(0), style.MinWidth(0),
-					)
+					// Explicit empty track keeps exact column proportions.
+					spSt := style.Of(style.Grow(float32(spanCols)), style.Basis(0), style.MinWidth(0))
+					if mw := bentoSpanMaxWidth(spanCols, maxTileW, gap); mw > 0 {
+						spSt = style.Of(spSt, style.MaxWidth(mw))
+					}
+					ui.Box().Key(fmt.Sprintf("%s-sp-%d-%d-%d", key, depth, r0, prevC)).Style(spSt)
 				} else if len(sub) == 1 {
 					p := sub[0]
 					tile := tileMap[p.ID]
-					ui.Column().Key(key + "-tile-" + p.ID).Style(
+					tileSt := style.Of(
 						style.Grow(float32(spanCols)), style.Basis(0), style.MinWidth(0), style.Height(style.Fill),
 						bentoTileTransition(),
-					).Children(func() {
+					)
+					if mw := bentoSpanMaxWidth(spanCols, maxTileW, gap); mw > 0 {
+						tileSt = style.Of(tileSt, style.MaxWidth(mw))
+					}
+					ui.Column().Key(key + "-tile-" + p.ID).Style(tileSt).Children(func() {
 						if tile.Render != nil {
 							prev := inBentoStretchedCell
 							inBentoStretchedCell = true
@@ -871,10 +900,12 @@ func renderBentoRegion(
 						}
 					})
 				} else {
-					ui.Column().Key(fmt.Sprintf("%s-trk-%d-%d-%d", key, depth, r0, prevC)).Style(
-						style.Grow(float32(spanCols)), style.Basis(0), style.MinWidth(0), style.Gap(gap),
-					).Children(func() {
-						renderBentoRegion(key, sub, r0, r1, prevC, nextC, gap, rowH, availW, tileMap, depth+1)
+					trkSt := style.Of(style.Grow(float32(spanCols)), style.Basis(0), style.MinWidth(0), style.Gap(gap))
+					if mw := bentoSpanMaxWidth(spanCols, maxTileW, gap); mw > 0 {
+						trkSt = style.Of(trkSt, style.MaxWidth(mw))
+					}
+					ui.Column().Key(fmt.Sprintf("%s-trk-%d-%d-%d", key, depth, r0, prevC)).Style(trkSt).Children(func() {
+						renderBentoRegion(key, sub, r0, r1, prevC, nextC, gap, rowH, availW, maxTileW, tileMap, depth+1)
 					})
 				}
 				prevC = nextC
@@ -899,13 +930,14 @@ func renderBentoRegion(
 		rel[i] = p
 	}
 	subRes := BentoLayoutResult{
-		Cols:       subCols,
-		Rows:       subRows,
-		Width:      availW,
-		Height:     float32(subRows)*rowH + float32(subRows-1)*gap,
-		Gap:        gap,
-		RowHeight:  rowH,
-		Placements: finalizeBentoPixels(rel, subCols, availW, gap, rowH),
+		Cols:         subCols,
+		Rows:         subRows,
+		Width:        availW,
+		Height:       float32(subRows)*rowH + float32(subRows-1)*gap,
+		Gap:          gap,
+		RowHeight:    rowH,
+		MaxTileWidth: maxTileW,
+		Placements:   finalizeBentoPixels(rel, subCols, availW, gap, rowH, maxTileW),
 	}
 	renderBentoCanvas(fmt.Sprintf("%s-fb-%d", key, depth), subRes, tileMap)
 }

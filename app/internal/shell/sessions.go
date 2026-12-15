@@ -67,6 +67,7 @@ type cachedChatState struct {
 	mountedSig          string
 	worktreeSig         string
 	pendingImages       []agent.ImageAttachment
+	pendingFiles        []string
 	queuedCount         int
 	sideTaskAnnotations []sideTaskAnnotation
 }
@@ -1424,6 +1425,7 @@ func (s *Shell) stashCurrentSession() {
 		mountedSig:          s.sess.mountedSig,
 		worktreeSig:         s.sess.worktreeSig,
 		pendingImages:       slices.Clone(s.chat.pendingImages),
+		pendingFiles:        slices.Clone(s.chat.pendingFiles),
 		queuedCount:         s.chat.queuedCount,
 		sideTaskAnnotations: slices.Clone(s.chat.sideTaskAnnotations),
 	}
@@ -1499,6 +1501,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.chat.tool = ""
 	s.chat.sessionLang = ""
 	s.chat.pendingImages = nil
+	s.chat.pendingFiles = nil
 	s.chat.queuedCount = 0
 	s.chat.sideTaskAnnotations = nil
 	s.chat.sel = -1
@@ -1606,6 +1609,7 @@ func (s *Shell) switchSession(id string) {
 		s.sess.mountedSig = cached.mountedSig
 		s.sess.worktreeSig = cached.worktreeSig
 		s.chat.pendingImages = slices.Clone(cached.pendingImages)
+		s.chat.pendingFiles = slices.Clone(cached.pendingFiles)
 		s.chat.queuedCount = cached.queuedCount
 		s.chat.sideTaskAnnotations = slices.Clone(cached.sideTaskAnnotations)
 	} else {
@@ -1624,6 +1628,7 @@ func (s *Shell) switchSession(id string) {
 		s.chat.running = false
 		s.chat.tool = ""
 		s.chat.pendingImages = nil
+		s.chat.pendingFiles = nil
 		s.chat.queuedCount = 0
 		s.chat.sideTaskAnnotations = nil
 	}

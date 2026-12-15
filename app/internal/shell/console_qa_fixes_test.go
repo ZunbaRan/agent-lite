@@ -14,6 +14,7 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
 	"agentlite/internal/card"
+	"agentlite/internal/memory"
 	"agentlite/internal/theme"
 )
 
@@ -244,13 +245,21 @@ func TestConsoleCitationsAndFeedCloseSideTaskPane(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	e, ct := newConsoleViewsTestEnv(t)
 	e.s.consoleSwitchView(cViewChat)
+	if e.s.mem != nil {
+		_ = e.s.mem.RecordContextReceipt(memory.ContextReceipt{
+			Timestamp:         e.s.data.Now(),
+			SessionID:         mainSessionID,
+			PromptPreview:     "查一下项目规范",
+			AutoRecallSources: []string{"project-spec.md"},
+		})
+	}
 	e.s.addMsg(&message{role: roleUser, text: "查一下项目规范", done: true})
 	e.s.addMsg(&message{role: roleAgent, text: "已查阅本地项目规范。", done: true})
 	e.s.console.sideTaskPaneOpen = true
 	e.s.invalidate()
 	settle(ct)
 
-	if err := ct.Click("引用依据"); err != nil {
+	if err := ct.Click("引用依据 (1)"); err != nil {
 		t.Fatalf("click citation button: %v", err)
 	}
 	settle(ct)

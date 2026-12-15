@@ -313,6 +313,11 @@ func (s *Shell) ShowConsole(source string) {
 			e.PreventDefault()
 			s.HideConsole()
 		})
+		s.console.win.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if e != nil {
+				s.handleWindowFileDrop(e.Paths, "console")
+			}
+		})
 	}
 	s.console.win.Show()
 	s.console.win.Focus()
@@ -396,6 +401,7 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 	s.chat.running = false
 	s.chat.tool = ""
 	s.chat.pendingImages = nil
+	s.chat.pendingFiles = nil
 	s.chat.queuedCount = 0
 	s.chat.sideTaskAnnotations = nil
 	s.saveSessions()
@@ -1834,7 +1840,7 @@ func (s *Shell) consoleSendIM(raw string) {
 
 func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	txt := strings.TrimSpace(raw)
-	if txt == "" && s.chat.attached == "" && len(s.chat.pendingImages) == 0 {
+	if txt == "" && s.chat.attached == "" && !s.hasPendingAttachments() {
 		return
 	}
 	if q := strings.TrimSpace(s.console.replyQuoteText); q != "" {
@@ -1856,7 +1862,7 @@ func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	s.console.attachMenuOpen = false
 	s.ClearDraft(s.DraftSessionID())
 	s.markStreamUserSend()
-	if !steer && !s.isWorkbenchSessionActive() && len(s.chat.pendingImages) == 0 && s.tryHandleConsoleSettingNL(txt) {
+	if !steer && !s.isWorkbenchSessionActive() && !s.hasPendingAttachments() && s.tryHandleConsoleSettingNL(txt) {
 		return
 	}
 	if steer {
@@ -1910,7 +1916,8 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 	hasQueue := s.chat.running && s.chat.queuedCount > 0
 	hasAnns := len(s.chat.sideTaskAnnotations) > 0
 	hasImgs := len(s.chat.pendingImages) > 0
-	if !hasQueue && !hasAnns && !hasImgs {
+	hasFiles := len(s.chat.pendingFiles) > 0
+	if !hasQueue && !hasAnns && !hasImgs && !hasFiles {
 		return
 	}
 	accent := s.consoleAccent()
@@ -1979,17 +1986,24 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 				meta = fmt.Sprintf("%dKB", kb)
 			}
 			tip := lbl
+			if img.FilePath != "" {
+				tip = img.FilePath
+			}
 			if meta != "" {
 				tip += " (" + meta + ")"
 			}
 			if textOnlyModel {
-				tip += s.tr(" · 当前模型为文本模式，发送时将自动附带前景窗口摘要", " · Text-only model: foreground window summary will be included")
+				tip += s.tr(" · 当前模型为文本模式，发送时将自动附带上下文/路径", " · Text-only model: context/path metadata will be included")
+			}
+			ico := lucide.Image()
+			if img.AppName != "" || img.WindowTitle != "" {
+				ico = lucide.Camera()
 			}
 			ui.Row().Key(fmt.Sprintf("c-pimg-%d", idx)).Style(
 				style.Padding(3, 8), style.Radius(10), style.Gap(5), style.Align(style.Center),
 				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 			).Tooltip(tip).Children(func() {
-				ui.Icon(lucide.Camera()).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
+				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
 				ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
 				if meta != "" {
 					ui.Box().Style(style.Padding(1, 5), style.Radius(6), style.Background(theme.SurfaceLow), style.NoShrink(true)).Children(func() {
@@ -2009,6 +2023,47 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 				}).OnClick(func() {
 					if idx >= 0 && idx < len(s.chat.pendingImages) {
 						s.chat.pendingImages = slices.Delete(s.chat.pendingImages, idx, idx+1)
+						s.syncPendingAttachmentsToDraft()
+						s.invalidate()
+					}
+				})
+			})
+		}
+
+		for idx, fp := range s.chat.pendingFiles {
+			idx, fp := idx, fp
+			name := filepath.Base(fp)
+			ico := lucide.FileText()
+			meta := ""
+			if info, err := os.Stat(fp); err == nil {
+				if info.IsDir() {
+					ico = lucide.Folder()
+					meta = s.tr("目录", "Dir")
+				} else {
+					meta = humanFileSizeCompact(info.Size())
+				}
+			}
+			ui.Row().Key(fmt.Sprintf("c-pfile-%d", idx)).Style(
+				style.Padding(3, 8), style.Radius(10), style.Gap(5), style.Align(style.Center),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+				style.MaxWidth(300),
+			).Tooltip(fp).Children(func() {
+				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.NoShrink(true))
+				ui.Text(name).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.MinWidth(0))
+				if meta != "" {
+					ui.Box().Style(style.Padding(1, 5), style.Radius(6), style.Background(theme.SurfaceLow), style.NoShrink(true)).Children(func() {
+						ui.Text(meta).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
+					})
+				}
+				ui.Box().Key(fmt.Sprintf("c-pfile-rm-%d", idx)).Style(
+					style.Width(16), style.Height(16), style.Radius(8),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Role(ui.RoleButton).Label(s.tr("移除文件 ", "Remove file ") + name).Children(func() {
+					ui.Icon(iconClose).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					if idx >= 0 && idx < len(s.chat.pendingFiles) {
+						s.chat.pendingFiles = slices.Delete(s.chat.pendingFiles, idx, idx+1)
+						s.syncPendingAttachmentsToDraft()
 						s.invalidate()
 					}
 				})
@@ -2478,10 +2533,12 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							v := inSig.Peek()
 							s.console.inputDraft = v
 							s.stashConsoleDraft(s.consoleDraftSessionID(), v)
+						}).OnPaste(func(text string) bool {
+							return s.TryPasteComposerAttachmentWithText(text)
 						}).OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
 								txt := strings.TrimSpace(k.Text())
-								if txt != "" || len(s.chat.pendingImages) > 0 {
+								if txt != "" || s.hasPendingAttachments() {
 									k.SetText("")
 									s.consoleSendIMWithMode(txt, k.Mods == ui.Cmd)
 								}
@@ -2508,7 +2565,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 								if !s.chat.running {
 									return
 								}
-								if strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0 {
+								if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
 									return
 								}
 								ui.Box().Key("c-queue").Style(
@@ -2557,7 +2614,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 											style.Cursor(style.CursorPointer),
 										)
 									}
-									emptyDraft := strings.TrimSpace(draft) == "" && len(s.chat.pendingImages) == 0
+									emptyDraft := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()
 									if emptyDraft {
 										return style.Of(
 											style.Background(theme.Ink.Alpha(0.08)),
@@ -2600,7 +2657,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 										style.Dynamic(func() style.Attr {
 											_ = s.themeSig().Get()
 											fg := accent.OnPrimary
-											if strings.TrimSpace(inSig.Get()) == "" && len(s.chat.pendingImages) == 0 {
+											if strings.TrimSpace(inSig.Get()) == "" && !s.hasPendingAttachments() {
 												fg = theme.Ink.Alpha(0.38)
 											}
 											return style.TextColor(fg)
@@ -2622,7 +2679,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 								if txt == "" {
 									txt = strings.TrimSpace(s.console.inputDraft)
 								}
-								if txt == "" && len(s.chat.pendingImages) == 0 {
+								if txt == "" && !s.hasPendingAttachments() {
 									return
 								}
 								s.consoleSendIM(txt)

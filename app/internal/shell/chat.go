@@ -113,6 +113,7 @@ type chat struct {
 
 	attached            string                  // clipboard text the user attached, sent with the next message
 	pendingImages       []agent.ImageAttachment // AppShot / multimodal images queued for next prompt/steer/follow-up
+	pendingFiles        []string                // local file/folder paths dropped or pasted into composer (sent by location)
 	queuedCount         int                     // number of follow-up messages queued behind an active running turn
 	sideTaskAnnotations []sideTaskAnnotation    // numbered Side Task excerpts quoted back into parent composer
 
@@ -273,20 +274,28 @@ func formatAppShotContextPrefix(imgs []agent.ImageAttachment) string {
 		app := strings.TrimSpace(img.AppName)
 		win := strings.TrimSpace(img.WindowTitle)
 		ax := strings.TrimSpace(img.AXSummary)
-		if app == "" && win == "" && ax == "" {
+		fp := strings.TrimSpace(img.FilePath)
+		if app == "" && win == "" && ax == "" && fp == "" {
 			continue
 		}
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "AppShot #%d", i+1)
-		if app != "" {
-			fmt.Fprintf(&sb, " | app: %s", app)
-		}
-		if win != "" {
-			fmt.Fprintf(&sb, " | window: %s", win)
-		}
-		if ax != "" {
-			sb.WriteString("\n")
-			sb.WriteString(ax)
+		if app != "" || win != "" || ax != "" {
+			fmt.Fprintf(&sb, "AppShot #%d", i+1)
+			if app != "" {
+				fmt.Fprintf(&sb, " | app: %s", app)
+			}
+			if win != "" {
+				fmt.Fprintf(&sb, " | window: %s", win)
+			}
+			if fp != "" {
+				fmt.Fprintf(&sb, " | path: %s", fp)
+			}
+			if ax != "" {
+				sb.WriteString("\n")
+				sb.WriteString(ax)
+			}
+		} else {
+			fmt.Fprintf(&sb, "Image #%d | file: %s", i+1, fp)
 		}
 		parts = append(parts, sb.String())
 	}
@@ -369,11 +378,19 @@ func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, imgs []agent.ImageAttachment) {
 	text = strings.TrimSpace(text)
 	imgs = slices.Clone(imgs)
-	if text == "" && len(imgs) == 0 {
+	files := slices.Clone(s.chat.pendingFiles)
+	if text == "" && len(imgs) == 0 && len(files) == 0 {
 		return
 	}
-	if text == "" && len(imgs) > 0 {
-		text = s.tr("请结合这张截图帮我分析处理。", "Please analyze the attached screenshot.")
+	if text == "" {
+		switch {
+		case len(imgs) > 0 && len(files) > 0:
+			text = s.tr("请结合我附带的图片和本地文件帮我分析处理。", "Please analyze the attached images and local files.")
+		case len(imgs) > 0:
+			text = s.tr("请结合这张图片帮我分析处理。", "Please analyze the attached image.")
+		case len(files) > 0:
+			text = s.tr("请查看我附带的本地文件。", "Please inspect the attached local file(s).")
+		}
 	}
 	if s.needsSetup() {
 		s.notice("Finish setup first: the agent needs an API key and Pi.", true)
@@ -388,12 +405,17 @@ func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, i
 	if annPrefix != "" {
 		fullDisplayText = annPrefix + text
 	}
+	if fileDisp := formatAttachedFilesDisplay(files); fileDisp != "" {
+		fullDisplayText = fullDisplayText + "\n\n" + fileDisp
+	}
 	appShotPrefix := formatAppShotContextPrefix(imgs)
+	filesWirePrefix := formatAttachedFilesWirePrefix(files)
 	activeSessID := s.activeSessID()
 
 	// Queue (Enter) or Steer (⌘Enter) when a turn is already running!
 	if s.chat.running {
 		s.chat.pendingImages = nil
+		s.chat.pendingFiles = nil
 		targetBackend := s.backendForSession(activeSessID)
 		s.setChatInput("")
 		s.chat.hasAnswer = false
@@ -402,7 +424,7 @@ func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, i
 		s.markWbUserSend()
 		s.markPanelUserSend()
 		s.recordSessionActivity(true, fullDisplayText)
-		wireQueued := appShotPrefix + fullDisplayText
+		wireQueued := appShotPrefix + filesWirePrefix + fullDisplayText
 		if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
 			if steer {
 				s.notice(s.tr("已发送插话纠偏指令，将在当前步骤边界生效", "Steering guidance sent — applies at next tool boundary"), false)
@@ -445,12 +467,13 @@ func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, i
 
 	if s.isSessionCompacting(activeSessID) {
 		s.chat.pendingImages = nil
+		s.chat.pendingFiles = nil
 		s.setChatInput("")
 		s.chat.hasAnswer = false
-		s.enqueueCompactionPromptWithImages(activeSessID, fullDisplayText, origin, imgs)
+		s.enqueueCompactionPromptWithImages(activeSessID, filesWirePrefix+fullDisplayText, origin, imgs)
 		return
 	}
-	if origin != "retry" && len(imgs) == 0 && annPrefix == "" && isGreetingPrompt(text) {
+	if origin != "retry" && len(imgs) == 0 && len(files) == 0 && annPrefix == "" && isGreetingPrompt(text) {
 		s.handleGreetingPrompt(text, origin)
 		return
 	}
@@ -465,6 +488,7 @@ func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, i
 		}
 	}
 	s.chat.pendingImages = nil
+	s.chat.pendingFiles = nil
 	var apps []string
 	for _, q := range s.bus.Queued() {
 		apps = append(apps, eventApp(q))
@@ -498,7 +522,7 @@ func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, i
 	s.notifyStreamRunStateChange()
 	s.invalidate()
 	targetBackend := s.backendForSession(activeSessID)
-	wirePayload := ctx + langPrefix + scopePrefix + autoRecall + appShotPrefix + fullDisplayText
+	wirePayload := ctx + langPrefix + scopePrefix + autoRecall + appShotPrefix + filesWirePrefix + fullDisplayText
 	go func() {
 		// Wait for any cold SwitchSession/NewSessionFile to finish before sending Prompt.
 		s.waitSessionReady(activeSessID)

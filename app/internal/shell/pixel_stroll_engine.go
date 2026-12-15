@@ -6,6 +6,8 @@ import (
 	"math"
 	"strings"
 	"sync"
+
+	"agentlite/internal/pixelart"
 )
 
 // ==================== PIXEL STROLL ENGINE (960x540 2X-HD PURE-GO 60FPS) ====================
@@ -508,6 +510,7 @@ func (e *psEngine) buildWorld() {
 	//      Town Square + Red-Brick Medallion, Willow Lane, Sewer Grate, 1 River Road,
 	//      Mayor's Manor, Pam's Trailer, Pelican River + 3 Bridges, Joja Market,
 	//      Clint's Blacksmith & Museum/Library!) — Ref Image 1
+	isPlank := make([]bool, psWorldW*psWorldH)
 	for y := 0; y < psWorldH; y++ {
 		fy := float32(y)
 		scx := streamCenterX(fy)
@@ -598,119 +601,77 @@ func (e *psEngine) buildWorld() {
 				switch {
 				case rel < 0.30:
 					e.waterD[idx] = 5
-					col = psRGB{24, 88, 138}
 				case rel < 0.54:
 					e.waterD[idx] = 4
-					col = psRGB{36, 118, 170}
 				case rel < 0.75:
 					e.waterD[idx] = 3
-					col = psRGB{54, 150, 198}
 				case rel < 0.90:
 					e.waterD[idx] = 2
-					col = psRGB{88, 184, 208}
 				default:
 					e.waterD[idx] = 1
-					col = psRGB{144, 196, 188}
 				}
-				pebH := psHash2F(x/3, y/3)
-				if pebH > 0.80 && e.waterD[idx] <= 3 {
-					col = psMixRGB(col, psRGB{178, 208, 204}, 0.28)
-				} else if pebH < 0.14 && e.waterD[idx] <= 4 {
-					col = psMixRGB(col, psRGB{16, 58, 94}, 0.26)
-				}
+				col = kynseedWaterColor(x, y, rel, e.waterD[idx])
 				if inBridge || onFarmPondDeck {
 					e.mask[idx] = psMaskPath
-					if onFarmPondDeck && !inBridge {
-						// Crisp cedar fishing jetty deck over north edge of Farm Duck Pond!
-						col = psRGB{184, 132, 78}
-						if y%7 == 0 || x == 202 || x == 272 || y == 854 {
-							col = psRGB{118, 78, 44}
-						} else if (x+y)%5 == 0 {
-							col = psRGB{166, 114, 66}
+					isPlank[idx] = true
+					if inBridge {
+						// East-West river bridges use vertical deck planks; south bridge uses horizontal planks
+						col = kynseedWoodPlankColor(x, y, fy < 1060)
+					} else {
+						// Cedar fishing jetty over Farm Duck Pond
+						col = kynseedWoodPlankColor(x, y, false)
+						if x == 202 || x == 272 || y == 854 {
+							col = psCol(pixelart.PlankSeam)
 						}
 					}
 				}
 			} else if onCliffWall {
-				// Crisp 2x terraced Stardew ochre rock cliff wall
+				// Stacked rounded Kynseed boulders with overhanging mossy turf lip
 				e.mask[idx] = psMaskSolid
 				relY := fy - (cliffY - 12)
-				rockH := psHash2F(x/10, y/7)
-				if relY < 6 {
-					col = psRGB{74, 130, 50}
-				} else if relY > 34 {
-					col = psRGB{72, 50, 32}
-				} else {
-					col = psMixRGB(psRGB{152, 106, 56}, psRGB{108, 70, 38}, rockH)
-					if (x%13 == 0) || (int(relY)%9 == 0) {
-						col = psMixRGB(col, psRGB{66, 42, 26}, 0.45)
-					}
-				}
+				col = kynseedCliffColor(x, y, relY)
 			} else if (distStream < shw+10.0 || (pondRel >= 1.0 && pondRel < 1.09)) && !inBridge && !onFarmPondDeck {
-				// Pebble & sunlit golden sand shoreline (strict zero grass in water!)
+				// Sunlit golden sand & pebbled shoreline (strict zero grass in water!)
 				e.mask[idx] = psMaskPath
-				pebH := psHash2F(x/4, y/4)
-				if pebH > 0.64 {
-					col = psRGB{214, 176, 110}
-				} else if pebH > 0.32 {
-					col = psRGB{180, 148, 100}
-				} else {
-					col = psRGB{134, 130, 104}
-				}
+				col = kynseedShoreSandColor(x, y)
 			} else if onFarmPlanks {
-				// Image 2 warm Stardew cedar plank farm walkways!
+				// Warm Kynseed cedar plank farm walkways with staggered joints & nails
 				e.mask[idx] = psMaskPath
-				col = psMixRGB(psRGB{196, 142, 82}, psRGB{174, 122, 68}, micro)
-				if y%8 == 0 || (x+(y/8)*13)%24 == 0 {
-					col = psRGB{122, 80, 44} // plank seam
-				} else if fine > 0.84 {
-					col = psMixRGB(col, psRGB{218, 168, 104}, 0.35)
-				}
+				isPlank[idx] = true
+				col = kynseedWoodPlankColor(x, y, false)
 			} else if inCobble {
 				e.mask[idx] = psMaskPath
 				// Iconic Pelican Town Square Red-Brick Circular Medallion at (1088, 646)
 				dxM, dyM := fx-1088, fy-646
 				distM := float32(math.Hypot(float64(dxM), float64(dyM)))
 				if distM < 44 {
-					if distM > 39.5 || (distM > 21.0 && distM < 24.5) || distM < 7.0 {
-						col = psRGB{120, 60, 52}
-					} else {
-						col = psMixRGB(psRGB{188, 102, 84}, psRGB{156, 80, 66}, micro)
-					}
+					col = kynseedMedallionBrickColor(x, y, distM)
 				} else if onStairLeft || onStairRight {
 					if y%8 == 0 {
-						col = psRGB{116, 102, 86}
+						col = psCol(pixelart.Mortar)
+					} else if y%8 == 1 {
+						col = psCol(pixelart.StoneHi)
+					} else if psHash2(x/10, y/8)%2 == 0 {
+						col = psCol(pixelart.Stone2)
 					} else {
-						col = psMixRGB(psRGB{198, 182, 158}, psRGB{174, 158, 136}, micro)
+						col = psCol(pixelart.Stone3)
 					}
 				} else {
-					// High-res 2x Pelican Town warm grey-taupe flagstones
-					bx := x / 14
-					by := y / 10
-					ox := (x + (by&1)*7) % 14
-					oy := y % 10
-					stoneH := psHash2F(bx+(by&1)*13, by)
-					if ox == 0 || oy == 0 {
-						col = psRGB{130, 114, 98}
-					} else if ox == 1 || oy == 1 {
-						col = psMixRGB(psRGB{206, 190, 166}, psRGB{186, 170, 148}, stoneH) // crisp 2x stone top-left bevel!
-					} else {
-						col = psMixRGB(psRGB{184, 166, 142}, psRGB{162, 146, 126}, stoneH)
-					}
+					// Kynseed jittered 12x9 Voronoi irregular flagstones
+					col = kynseedCobbleColor(x, y)
 				}
 			} else if onDirtPath {
-				// Iconic Stardew warm golden-ochre sunlit footpaths
+				// Warm Kynseed golden-ochre dirt footpath with scattered pebbles
 				e.mask[idx] = psMaskPath
-				col = psMixRGB(psRGB{232, 182, 92}, psRGB{208, 156, 74}, clump*0.65+micro*0.35)
-				if fine > 0.90 {
-					col = psMixRGB(col, psRGB{248, 210, 130}, 0.45)
-				} else if fine < 0.07 {
-					col = psMixRGB(col, psRGB{164, 114, 54}, 0.40)
-				}
+				col = kynseedDirtColor(x, y)
 			} else {
-				// Lush emerald meadow soil under our 85,000+ blade living grass sea!
+				// Kynseed spring meadow base (enriched with leafy tufts & flowers in pass 2)
 				e.mask[idx] = psMaskGrass
-				col = psMixRGB(psRGB{38, 106, 52}, psRGB{68, 150, 58}, clump*0.75+micro*0.25)
+				col = kynseedGrassBaseColor(x, y)
 			}
+			_ = clump
+			_ = micro
+			_ = fine
 
 			off := idx * 4
 			e.terrain[off+0] = col.R
@@ -719,6 +680,10 @@ func (e *psEngine) buildWorld() {
 			e.terrain[off+3] = 255
 		}
 	}
+
+	// 1b. Kynseed meadow leafy tufts, delicate wildflowers & organic feathered path borders (mask unchanged!)
+	e.bakeGrassTuftsAndFlowers()
+	e.bakeTerrainBorders(isPlank)
 
 	// 2. Wire Kynseed 2D Pixel Sprites for Architecture, Trees, Props & Bridges!
 	pierresSprite := psGetSprite("pierres")
@@ -1068,6 +1033,10 @@ func (e *psEngine) buildWorld() {
 		{id: "museum", name: "博物馆与图书馆", wx: 2236, wy: 988, radius: 125, hint: "东岸安静的绿墙紫顶博物馆与图书馆"},
 		{id: "fountain", name: "喷泉公园", wx: 1172, wy: 244, radius: 130, hint: "登上石阶就是安静的喷泉草坪与樱花坡"},
 	}
+
+	// 3. Bake fallen sakura petals onto grass & scatter non-colliding Kynseed world decor!
+	e.bakeSakuraPetalsOnGrass()
+	e.scatterDecor()
 }
 
 // bakeLightMap precomputes the O(1) warm light pool field by iterating ONLY each
@@ -1106,31 +1075,43 @@ func (e *psEngine) bakeLightMap() {
 	}
 }
 
-// populateGrass fills every grass-masked cell with crisp 2x directional blades (~85,000 world blades).
+// populateGrass seeds clustered swaying Kynseed tall-grass patches (~35% density)
+// strictly inside open meadow pockets (>= 12px away from paths, buildings & water).
 func (e *psEngine) populateGrass() {
-	for y := 10; y < psWorldH-10; y += 6 {
+	for y := 14; y < psWorldH-14; y += 6 {
 		band := y / 24
-		for x := 10; x < psWorldW-10; x += 4 {
+		for x := 14; x < psWorldW-14; x += 4 {
 			h := psHash2(x, y)
 			jx := x + int(h%4)
 			jy := y + int((h>>4)%6)
-			if jx >= psWorldW-4 || jy >= psWorldH-4 {
+			if jx < 14 || jx >= psWorldW-14 || jy < 14 || jy >= psWorldH-14 {
 				continue
 			}
 			if e.mask[jy*psWorldW+jx] != psMaskGrass {
 				continue
 			}
-			// Keep clean borders along water and directly underneath straight boardwalks/plazas
-			// so tall blades never poke jaggedly across straight path edges!
-			if e.mask[jy*psWorldW+max(0, jx-4)] == psMaskWater || e.mask[jy*psWorldW+min(psWorldW-1, jx+4)] == psMaskWater {
+			// Low-frequency meadow noise > 0.55 forms organic swaying tall-grass tufts (~35% coverage)
+			if psSmoothNoise(jx+41, jy+89, 24) <= 0.55 {
 				continue
 			}
-			if e.mask[max(0, jy-5)*psWorldW+jx] == psMaskPath {
+			// Keep >= 12px clearance from paths, buildings & water
+			clear12 := true
+			for _, off := range [][2]int{
+				{-12, 0}, {12, 0}, {0, -12}, {0, 12},
+				{-8, -8}, {8, -8}, {-8, 8}, {8, 8},
+				{-6, 0}, {6, 0}, {0, -6}, {0, 6},
+			} {
+				if e.mask[(jy+off[1])*psWorldW+(jx+off[0])] != psMaskGrass {
+					clear12 = false
+					break
+				}
+			}
+			if !clear12 {
 				continue
 			}
 			clumpH := psHash2(jx/10, jy/10)
-			clumpShade := int8(int(clumpH%33) - 16)
-			height := uint8(7 + (h>>8)%5) // 7..11 px neat velvety blades at 960x540!
+			clumpShade := int8(int(clumpH%25) - 12)
+			height := uint8(6 + (h>>8)%5) // 6..10 px Kynseed tall-grass wisps
 			var flower uint8
 			if (h>>16)%100 < 3 {
 				flower = uint8(1 + ((h >> 24) % 3))
@@ -1834,6 +1815,12 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 				maxAge: 6.0 + e.randF()*3.5,
 				phase:  e.randF() * 6.28,
 			})
+		}
+	}
+	for _, p := range e.decorProps {
+		if p.swayAmp > 0 {
+			wvx, _, _ := e.windAt(p.wx, p.wy)
+			p.swayX = wvx * 0.45 * p.swayAmp
 		}
 	}
 
@@ -2837,16 +2824,16 @@ func (e *psEngine) render() {
 						if wd >= 2 && (flowY%12 == 0) {
 							seg := (wx + (flowY/12)*19) / 10
 							if psHash2(seg, flowY/12)%100 < 24 {
-								r += 78
-								g += 102
-								b += 102
+								r = r*0.42 + float32(pixelart.Foam.R)*0.58
+								g = g*0.42 + float32(pixelart.Foam.G)*0.58
+								b = b*0.42 + float32(pixelart.Foam.B)*0.58
 							}
 						} else if wd == 1 {
 							foam := psFastSin(fwy*0.22 - simT*4.2 + float32(wx)*0.10)
 							if foam > 0.62 {
-								r += 58
-								g += 72
-								b += 72
+								r = r*0.45 + float32(pixelart.Foam.R)*0.55
+								g = g*0.45 + float32(pixelart.Foam.G)*0.55
+								b = b*0.45 + float32(pixelart.Foam.B)*0.55
 							}
 						}
 					}
@@ -2984,29 +2971,29 @@ func (e *psEngine) render() {
 
 				var cr, cg, cb float32
 				if frac < 0.42 {
-					cr = 26 + clump*0.6
-					cg = 88 + clump*1.1
-					cb = 56 + clump*0.4
+					cr = float32(pixelart.GrassShadow.R) + clump*0.5
+					cg = float32(pixelart.GrassShadow.G) + clump*0.7
+					cb = float32(pixelart.GrassShadow.B) + clump*0.3
 				} else {
 					t := (frac - 0.42) / 0.58
-					cr = 58 + t*64 + clump*0.9
-					cg = 148 + t*48 + clump*1.2
-					cb = 62 + t*14 + clump*0.3
+					cr = float32(pixelart.GrassMid.R)*(1-t) + float32(pixelart.GrassLight.R)*t + clump*0.6
+					cg = float32(pixelart.GrassMid.G)*(1-t) + float32(pixelart.GrassLight.G)*t + clump*0.8
+					cb = float32(pixelart.GrassMid.B)*(1-t) + float32(pixelart.GrassLight.B)*t + clump*0.3
 					if crest > 0.18 && !inShadow && nightAmt < 0.5 {
-						k := crest * t * 0.85 * (1.0 - nightAmt)
-						cr += k * 102
-						cg += k * 70
-						cb += k * 16
+						k := min(1.0, crest*t*0.95*(1.0-nightAmt))
+						cr = cr*(1-k) + float32(pixelart.GrassHi.R)*k
+						cg = cg*(1-k) + float32(pixelart.GrassHi.G)*k
+						cb = cb*(1-k) + float32(pixelart.GrassHi.B)*k
 					}
 				}
 				if step == h && g.flower > 0 {
 					switch g.flower {
 					case 1:
-						cr, cg, cb = 250, 246, 232
+						cr, cg, cb = float32(pixelart.FlowerCream.R), float32(pixelart.FlowerCream.G), float32(pixelart.FlowerCream.B)
 					case 2:
-						cr, cg, cb = 164, 206, 248
+						cr, cg, cb = float32(pixelart.FlowerLavender.R), float32(pixelart.FlowerLavender.G), float32(pixelart.FlowerLavender.B)
 					case 3:
-						cr, cg, cb = 248, 214, 96
+						cr, cg, cb = float32(pixelart.FlowerGold.R), float32(pixelart.FlowerGold.G), float32(pixelart.FlowerGold.B)
 					}
 				}
 				if inShadow {
@@ -3250,9 +3237,9 @@ func (e *psEngine) renderFarmSoilPlots(camX, camY int, tintR, tintG, tintB, nigh
 		if cx < -18 || cx > psViewW+18 || cy < -18 || cy > psViewH+18 {
 			continue
 		}
-		soilA, soilB, rim := psRGB{164, 108, 62}, psRGB{134, 84, 48}, psRGB{94, 58, 36}
+		furrow, base, ridge := psCol(pixelart.SoilDryFurrow), psCol(pixelart.SoilDryBase), psCol(pixelart.SoilDryRidge)
 		if fp.Watered {
-			soilA, soilB, rim = psRGB{94, 60, 40}, psRGB{70, 44, 30}, psRGB{50, 32, 22}
+			furrow, base, ridge = psCol(pixelart.SoilWetFurrow), psCol(pixelart.SoilWetBase), psCol(pixelart.SoilWetRidge)
 		}
 		wcx := max(0, min(psWorldW-1, int(fp.WX)))
 		wcy := max(0, min(psWorldH-1, int(fp.WY)))
@@ -3268,16 +3255,28 @@ func (e *psEngine) renderFarmSoilPlots(camX, camY int, tintR, tintG, tintB, nigh
 				if sx < 0 || sx >= psViewW {
 					continue
 				}
-				if (dx <= -14 || dx >= 14) && (dy <= -12 || dy >= 12) {
+				if (dx == -15 || dx == 15) && (dy == -13 || dy == 13) {
 					continue
 				}
-				c := soilA
-				if dx <= -14 || dx >= 14 || dy <= -12 || dy >= 12 {
-					c = rim
-				} else if dy%5 == 0 {
-					c = soilB
-				} else if fp.Watered && (dx+dy)%9 == 0 {
-					c = psRGB{126, 94, 76}
+				var c psRGB
+				if dx == -15 || dx == 15 || dy == -13 || dy == 13 {
+					c = furrow // crisp 1px dark soil rim
+				} else if dy == -12 {
+					c = ridge // 1px sunlit top inner rim
+				} else {
+					// Alternating 2px horizontal Kynseed furrows (ridge/base/furrow)
+					band := (dy + 20) % 4
+					switch band {
+					case 0, 1:
+						c = ridge
+						if band == 1 && (dx+dy)&3 == 0 {
+							c = base
+						}
+					case 2:
+						c = base
+					default:
+						c = furrow
+					}
 				}
 				rr, gg, bb := applyDayNightPixel(float32(c.R), float32(c.G), float32(c.B), tintR, tintG, tintB, nightAmt, lampAmt, lm, false)
 				o := (sy*psViewW + sx) * 4

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/png"
 	"math"
@@ -11,8 +12,121 @@ import (
 	"testing"
 	"time"
 
+	"agentlite/internal/pixelart"
 	"agentlite/internal/theme"
 )
+
+func TestPixelStrollKynseedSpriteAtlasAndIntegrity(t *testing.T) {
+	atlas := psSpriteAtlas()
+	if psAtlasErr != nil {
+		t.Fatalf("psSpriteAtlas failed: %v", psAtlasErr)
+	}
+	if len(atlas) < 140 {
+		t.Fatalf("expected >= 140 Kynseed sprites in atlas, got %d", len(atlas))
+	}
+
+	// 1. Every sprite in the atlas must have non-empty dimensions and opaque pixels
+	for name, sp := range atlas {
+		if sp == nil || sp.w <= 0 || sp.h <= 0 || len(sp.pix) != sp.w*sp.h*4 {
+			t.Fatalf("sprite %q has invalid dimensions/buffer", name)
+		}
+		opaque := 0
+		for i := 3; i < len(sp.pix); i += 4 {
+			if sp.pix[i] >= 128 {
+				opaque++
+			}
+		}
+		if opaque == 0 {
+			t.Fatalf("sprite %q has zero opaque pixels", name)
+		}
+	}
+
+	// 2. All 6 outfits x 3 directions x 3 frames exist, have identical canvas size per outfit,
+	//    and side-walking frames contain NO full vertical column of pure outline ink!
+	dirs := [3]string{"down", "right", "up"}
+	outR, outG, outB := pixelart.Outline.R, pixelart.Outline.G, pixelart.Outline.B
+	for outfit := 0; outfit < psOutfitCount; outfit++ {
+		var refW, refH int
+		for _, dir := range dirs {
+			for frame := 0; frame < 3; frame++ {
+				name := fmt.Sprintf("char%d_%s_%d", outfit, dir, frame)
+				sp := psGetSprite(name)
+				if sp == nil {
+					t.Fatalf("missing character sprite %q", name)
+				}
+				if refW == 0 {
+					refW, refH = sp.w, sp.h
+				} else if sp.w != refW || sp.h != refH {
+					t.Fatalf("character %d frame %q size %dx%d != ref %dx%d", outfit, name, sp.w, sp.h, refW, refH)
+				}
+				if dir == "right" {
+					for x := 0; x < sp.w; x++ {
+						opaqueInCol := 0
+						outlineInCol := 0
+						for y := 0; y < sp.h; y++ {
+							o := (y*sp.w + x) * 4
+							if sp.pix[o+3] >= 128 {
+								opaqueInCol++
+								if sp.pix[o] == outR && sp.pix[o+1] == outG && sp.pix[o+2] == outB {
+									outlineInCol++
+								}
+							}
+						}
+						if opaqueInCol >= sp.h*3/4 && outlineInCol == opaqueInCol {
+							t.Fatalf("character side frame %q col %d is a solid vertical outline stripe (%d px)", name, x, opaqueInCol)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 3. All 10 animals x 3 cardinal views exist and share uniform canvas size per animal
+	for _, def := range psAnimalCatalog {
+		var refW, refH int
+		for _, dir := range dirs {
+			name := fmt.Sprintf("animal_%s_%s", def.Kind, dir)
+			sp := psGetSprite(name)
+			if sp == nil {
+				t.Fatalf("missing animal sprite %q", name)
+			}
+			if refW == 0 {
+				refW, refH = sp.w, sp.h
+			} else if sp.w != refW || sp.h != refH {
+				t.Fatalf("animal %s view %q size %dx%d != ref %dx%d", def.Kind, name, sp.w, sp.h, refW, refH)
+			}
+		}
+	}
+
+	// 4. All 7 crops x 3 growth stages exist
+	for _, def := range psCropCatalog {
+		for st := 0; st < 3; st++ {
+			name := fmt.Sprintf("crop_%s_%d", def.ID, st)
+			if psGetSprite(name) == nil {
+				t.Fatalf("missing crop sprite %q", name)
+			}
+		}
+	}
+
+	// 5. All buildings, trees, props & decor sprites exist and world decor populated cleanly
+	required := []string{
+		"farmhouse", "greenhouse", "barn", "coop", "clinic", "pierres", "saloon",
+		"jodi", "haley", "riverroad", "manor", "trailer", "joja", "blacksmith", "museum",
+		"fountain", "truck", "sakura_big", "sakura_med", "pine_tall", "pine_med",
+		"bush_berry", "bush", "lamp", "bench", "well", "scarecrow", "mailbox", "windsock",
+		"trash_closed", "trash_open", "sewer", "barrel", "crate", "flowerpot",
+		"haybale", "rock", "stump", "mushrooms", "lilypad", "cattails", "flowerpatch", "signpost", "log",
+	}
+	for _, name := range required {
+		if psGetSprite(name) == nil {
+			t.Fatalf("missing required sprite %q", name)
+		}
+	}
+	e := newPixelStrollEngine()
+	if len(e.decorProps) < 30 {
+		t.Fatalf("expected >= 30 scattered Kynseed decor props, got %d", len(e.decorProps))
+	}
+}
 
 func TestPixelStrollModuleRegistrationActionsAndTamperGuard(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)

@@ -966,13 +966,13 @@ func (st *pixelStrollState) tossDriftBottle(s *Shell, text string) (psDriftBottl
 	rm.mu.Unlock()
 
 	st.mu.Lock()
-	rx := streamCenterX(346)
-	st.eng.ripples = append(st.eng.ripples, psWaterRipple{wx: rx, wy: 346, maxAge: 2.0, maxR: 20})
+	rx := streamCenterX(668)
+	st.eng.ripples = append(st.eng.ripples, psWaterRipple{wx: rx, wy: 668, maxAge: 2.0, maxR: 36})
 	st.eng.playerBubble = "🍾 把漂流瓶扔进鹈鹕河啦！"
 	st.eng.playerBubTTL = 3.4
 	st.persistLocked(s)
 	st.mu.Unlock()
-	st.emitRoomEvent(s, "ripple", rx, 346, "")
+	st.emitRoomEvent(s, "ripple", rx, 668, "")
 	return b, true
 }
 

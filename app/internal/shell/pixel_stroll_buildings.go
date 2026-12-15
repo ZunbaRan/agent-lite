@@ -16,19 +16,19 @@ import "math"
 //     and outdoor blacksmith furnace.
 
 type psModelBuilder struct {
-	grid map[[3]int8]psVoxel
+	grid map[[3]int16]psVoxel
 }
 
 func newPSModelBuilder() *psModelBuilder {
-	return &psModelBuilder{grid: make(map[[3]int8]psVoxel, 4096)}
+	return &psModelBuilder{grid: make(map[[3]int16]psVoxel, 4096)}
 }
 
 func (b *psModelBuilder) set(x, y, z int, c psRGB, mat uint8) {
-	if x < -120 || x > 120 || y < -120 || y > 120 || z < -20 || z > 120 {
+	if x < -400 || x > 400 || y < -400 || y > 400 || z < -40 || z > 400 {
 		return
 	}
-	k := [3]int8{int8(x), int8(y), int8(z)}
-	b.grid[k] = psVoxel{dx: int8(x), dy: int8(y), dz: int8(z), col: c, mat: mat}
+	k := [3]int16{int16(x), int16(y), int16(z)}
+	b.grid[k] = psVoxel{dx: int16(x), dy: int16(y), dz: int16(z), col: c, mat: mat}
 }
 
 func (b *psModelBuilder) fillBox(x0, x1, y0, y1, z0, z1 int, c psRGB, mat uint8) {
@@ -1131,8 +1131,18 @@ func buildFenceSegmentModel(length int, horizontal bool) *psVoxelModel {
 			}
 			if horizontal {
 				b.set(i, 0, z, c, 4)
+				if isPost {
+					b.set(i, 1, z, woodDark, 4)
+				}
 			} else {
-				b.set(0, i, z, c, 4)
+				if isPost {
+					b.set(-1, i, z, woodDark, 4)
+					b.set(0, i, z, c, 4)
+					b.set(1, i, z, woodHi, 4)
+				} else {
+					b.set(-1, i, z, woodDark, 4)
+					b.set(0, i, z, c, 4)
+				}
 			}
 		}
 	}
@@ -1206,27 +1216,27 @@ const (
 )
 
 type psCharVoxel struct {
-	dx, dy, dz int8
+	dx, dy, dz int16
 	col        psRGB
 	part       psCharPart
 }
 
 type psCharModel struct {
 	voxels []psCharVoxel
-	maxZ   int8
+	maxZ   int16
 }
 
 type psCharBuilder struct {
-	grid map[[3]int8]psCharVoxel
+	grid map[[3]int16]psCharVoxel
 }
 
 func newPSCharBuilder() *psCharBuilder {
-	return &psCharBuilder{grid: make(map[[3]int8]psCharVoxel, 600)}
+	return &psCharBuilder{grid: make(map[[3]int16]psCharVoxel, 600)}
 }
 
 func (b *psCharBuilder) set(x, y, z int, c psRGB, part psCharPart) {
-	k := [3]int8{int8(x), int8(y), int8(z)}
-	b.grid[k] = psCharVoxel{dx: int8(x), dy: int8(y), dz: int8(z), col: c, part: part}
+	k := [3]int16{int16(x), int16(y), int16(z)}
+	b.grid[k] = psCharVoxel{dx: int16(x), dy: int16(y), dz: int16(z), col: c, part: part}
 }
 
 func (b *psCharBuilder) build() *psCharModel {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,7 @@ func TestPixelStrollModuleRegistrationActionsAndTamperGuard(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected built-in pixel-stroll module to be auto-registered")
 	}
-	if mod.Name != "微风小镇" || mod.SkillName != "pixel-stroll" || len(mod.Actions) != 10 {
+	if mod.Name != "微风小镇" || mod.SkillName != "pixel-stroll" || len(mod.Actions) != 11 {
 		t.Fatalf("unexpected pixel-stroll metadata: name=%q skill=%q actions=%d", mod.Name, mod.SkillName, len(mod.Actions))
 	}
 
@@ -37,8 +38,20 @@ func TestPixelStrollModuleRegistrationActionsAndTamperGuard(t *testing.T) {
 		t.Fatalf("status failed: %v %+v", err, res)
 	}
 	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "walk_to", map[string]any{"place": "farm"})
-	if err != nil || !res.OK || !strings.Contains(res.Message, "阳光农场") {
+	if err != nil || !res.OK || !strings.Contains(res.Message, "阳光大农场") {
 		t.Fatalf("walk_to farm failed: %v %+v", err, res)
+	}
+	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "place_animal", map[string]any{"kind": "dog_corgi"})
+	if err != nil || !res.OK || !strings.Contains(res.Message, "柯基") {
+		t.Fatalf("place_animal dog_corgi failed: %v %+v", err, res)
+	}
+	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "place_animal", map[string]any{"kind": "duck"})
+	if err != nil || !res.OK || !strings.Contains(res.Message, "小池塘") {
+		t.Fatalf("place_animal duck failed: %v %+v", err, res)
+	}
+	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "fishing", map[string]any{"op": "cast"})
+	if err != nil || !res.OK {
+		t.Fatalf("fishing cast failed: %v %+v", err, res)
 	}
 	res, err = e.s.CallModuleAction(context.Background(), pixelStrollModuleID, "farm", map[string]any{"op": "select_crop", "crop": "pumpkin"})
 	if err != nil || !res.OK {
@@ -112,8 +125,8 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 	}
 	_ = y0
 
-	// 3. Clicking the open mountain river (north of mid bridge) spawns concentric water ripples without walking into water
-	streamY := float32(252)
+	// 3. Clicking the open mountain river spawns concentric water ripples without walking into water
+	streamY := float32(620)
 	streamX := streamCenterX(streamY)
 	eng.camX = streamX - psViewW/2
 	eng.camY = streamY - psViewH/2
@@ -124,7 +137,7 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 		t.Fatalf("expected clicking stream at (%.1f, %.1f) to spawn concentric water ripples", streamX, streamY)
 	}
 
-	// 4. Measure 480x270 60fps software render performance + auto weather + farm + trash interactions
+	// 4. Measure 960x540 60fps parallel software render performance
 	t0 := time.Now()
 	const frames = 12
 	for i := 0; i < frames; i++ {
@@ -132,9 +145,108 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 		eng.render()
 	}
 	avgMs := float64(time.Since(t0).Milliseconds()) / frames
-	t.Logf("480x270 full render average: %.2f ms/frame (%d world grass blades)", avgMs, eng.totalGrass)
-	if avgMs > 90 {
+	t.Logf("960x540 full parallel render average: %.2f ms/frame (%d world grass blades)", avgMs, eng.totalGrass)
+	if avgMs > 120 {
 		t.Fatalf("render too slow: %.2f ms/frame", avgMs)
+	}
+
+	// 4b. Verify 20-minute real-time day cycle & distinct Morning / Noon / Night lighting + Image-3 Night lamp pools!
+	if psDayCycleSeconds != 1200.0 {
+		t.Fatalf("expected 20-minute (1200s) day cycle, got %.1f", psDayCycleSeconds)
+	}
+	eng.dayPhase = 0.12
+	mR, mG, mB, mNight, _ := eng.atmosphereColors()
+	eng.dayPhase = 0.26
+	nR, nG, nB, nNight, _ := eng.atmosphereColors()
+	eng.dayPhase = 0.78
+	_, _, _, dkNight, dkLamp := eng.atmosphereColors()
+	if mNight > 0.05 || nNight > 0.05 || dkNight < 0.80 || dkLamp < 0.90 {
+		t.Fatalf("unexpected day/night curves: morningNight=%.2f noonNight=%.2f darkNight=%.2f darkLamp=%.2f", mNight, nNight, dkNight, dkLamp)
+	}
+	if mR <= nR || nB <= mB {
+		t.Fatalf("expected warm Morning (%.2f,%.2f,%.2f) to differ clearly from crisp Noon (%.2f,%.2f,%.2f)", mR, mG, mB, nR, nG, nB)
+	}
+	// Verify Image-3 Night contrast: lit streetlamp pool must be dramatically warmer/brighter than dark meadow
+	litR, litG, litB := applyDayNightPixel(140, 150, 110, 0.88, 0.90, 1.04, dkNight, dkLamp, 1.6, false)
+	drkR, drkG, drkB := applyDayNightPixel(140, 150, 110, 0.88, 0.90, 1.04, dkNight, dkLamp, 0.0, false)
+	if litR < drkR*2.2 || litG < drkG*1.8 || drkB <= drkR {
+		t.Fatalf("expected Image-3 night golden lamp pool (%.1f,%.1f,%.1f) vs deep indigo dark (%.1f,%.1f,%.1f)", litR, litG, litB, drkR, drkG, drkB)
+	}
+
+	// 4c. Verify all 10 Q-animal breeds place cleanly, ducks stay in Farm Pond, and petting triggers bubbles!
+	for _, def := range psAnimalCatalog {
+		eng.placeAnimal(def.Kind)
+	}
+	duckCount := 0
+	for i, an := range eng.animals {
+		if an.InPond {
+			duckCount++
+			if !isFarmPond(an.WX, an.WY) {
+				t.Fatalf("duck %s at (%.1f,%.1f) escaped farm pond", an.ID, an.WX, an.WY)
+			}
+		}
+		if i == len(eng.animals)-1 {
+			line := eng.petAnimal(i)
+			if line == "" || an.Bubble == "" {
+				t.Fatalf("expected petting animal to show heart reaction bubble")
+			}
+		}
+	}
+	if duckCount < 3 {
+		t.Fatalf("expected starter + placed ducks in farm pond, got %d", duckCount)
+	}
+
+	// 4d. Verify Direct Active Fishing cast -> bite -> reel-in
+	spot := eng.startActiveFishing()
+	if spot == "" || !eng.fishing.active || !eng.fishing.freeMode {
+		t.Fatalf("expected active freeMode fishing to start, got spot=%q state=%+v", spot, eng.fishing)
+	}
+	eng.playerX, eng.playerY = eng.fishing.spotX, eng.fishing.spotY
+	eng.hasTarget = false
+	eng.step(0.05, 0, 0) // arrives at bank
+	eng.fishing.biteWait = 0.01
+	eng.step(0.05, 0, 0) // triggers fish bite!
+	if !eng.fishing.biting {
+		t.Fatalf("expected fish to bite during active fishing")
+	}
+	caught := eng.reelInFishing(nil)
+	if caught == "" || eng.fishing.active {
+		t.Fatalf("expected reelInFishing to land catch and finish, got %q active=%v", caught, eng.fishing.active)
+	}
+
+	// 4e. Verify Image-4 fix: side-walking Wizard (outfit 4) facing East/West has ZERO vertical black ink stripe cracks!
+	eWalk := newPixelStrollEngine()
+	eWalk.dayPhase = 0.26
+	eWalk.playerOutfit = 4 // Starry Wizard (same outfit as Image 4!)
+	eWalk.playerX, eWalk.playerY = 1088, 646
+	eWalk.playerFacing = 0 // East
+	eWalk.playerBob = 1.6  // mid-stride
+	eWalk.camX = eWalk.playerX - psViewW/2
+	eWalk.camY = eWalk.playerY - psViewH/2
+	eWalk.clampCamera()
+	eWalk.render()
+	// Sample horizontal cross-section through the torso (14px above playerY) across the character width:
+	// there must be at most 1 contiguous span of non-outline character pixels (no vertical black crack splitting it!)
+	cx := int(eWalk.playerX+0.5) - int(eWalk.camX+0.5)
+	cy := int(eWalk.playerY+0.5) - int(eWalk.camY+0.5) - 16
+	spans := 0
+	inSpan := false
+	for dx := -12; dx <= 12; dx++ {
+		o := (cy*psViewW + cx + dx) * 4
+		r, g, b := eWalk.fb.Pix[o], eWalk.fb.Pix[o+1], eWalk.fb.Pix[o+2]
+		isOutline := r == 36 && g == 26 && b == 28
+		isBlueOrSilver := (int(b) > int(r)+20) || (r > 200 && g > 200 && b > 210)
+		if isBlueOrSilver && !isOutline {
+			if !inSpan {
+				spans++
+				inSpan = true
+			}
+		} else if isOutline {
+			inSpan = false
+		}
+	}
+	if spans != 1 {
+		t.Fatalf("expected solid stripe-free wizard torso (1 contiguous span), got %d spans (vertical crack detected!)", spans)
 	}
 
 	// Verify automatic weather transition & rain auto-watering
@@ -183,11 +295,10 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 		t.Fatalf("expected trash can lid open & surprise bubble, got ttl=%.2f bubble=%q", eng.trashCans[0].LidOpenTTL, eng.playerBubble)
 	}
 
-	// Optional visual preview export for human/agent inspection (3x nearest-neighbor 1440x810 PNGs)
+	// Optional visual preview export for human/agent inspection (960x540 native HD + zoomed character closeup)
 	if outDir := os.Getenv("PIXEL_STROLL_EXPORT_DIR"); outDir != "" {
 		_ = os.MkdirAll(outDir, 0o755)
-		exportScaled := func(eCur *psEngine, name string) {
-			const scale = 3
+		exportScaled := func(eCur *psEngine, name string, scale int) {
 			dst := image.NewRGBA(image.Rect(0, 0, psViewW*scale, psViewH*scale))
 			for y := 0; y < psViewH; y++ {
 				for x := 0; x < psViewW; x++ {
@@ -214,64 +325,115 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 			}
 		}
 
-		// Scene 1: Sunshine Farm (480x270) — all 7 exquisite crops & bouquets + stone well + scarecrow + watering can!
+		// Scene 1: Morning Far-Left Farm — Greenhouse, Farmhouse, 24 crop plots, Red Barn, Coop, Q-animals & Duck Pond!
 		e1 := newPixelStrollEngine()
-		// Showcase all 7 mature species cleanly across the 4x4 farm grid alongside sprouts!
-		e1.farmPlots[0] = psFarmPlot{WX: 82, WY: 340, CropIdx: 0, Stage: 2, Watered: true}  // 防风草
-		e1.farmPlots[1] = psFarmPlot{WX: 102, WY: 340, CropIdx: 1, Stage: 2, Watered: true} // 南瓜
-		e1.farmPlots[2] = psFarmPlot{WX: 122, WY: 340, CropIdx: 2, Stage: 2, Watered: true} // 土豆
-		e1.farmPlots[3] = psFarmPlot{WX: 142, WY: 340, CropIdx: 3, Stage: 2, Watered: true} // 花椰菜
-		e1.farmPlots[4] = psFarmPlot{WX: 82, WY: 360, CropIdx: 4, Stage: 2, Watered: true}  // 郁金香花束
-		e1.farmPlots[5] = psFarmPlot{WX: 102, WY: 360, CropIdx: 5, Stage: 2, Watered: true} // 向日葵花束
-		e1.farmPlots[6] = psFarmPlot{WX: 122, WY: 360, CropIdx: 6, Stage: 2, Watered: true} // 薰衣草花束
-		e1.farmPlots[7] = psFarmPlot{WX: 142, WY: 360, CropIdx: 1, Stage: 1, Watered: false}
-		e1.playerX, e1.playerY = 128, 384
-		e1.interactFarmPlot(6, true) // hold sky-blue watering can & splash droplets!
-		e1.camX, e1.camY = 20, 240
+		e1.dayPhase = 0.12 // Crisp Warm Morning (08:50)
+		e1.weatherMode = "sunny"
+		e1.placeAnimal("dog_corgi")
+		e1.placeAnimal("dog_samoyed")
+		e1.placeAnimal("cat_orange")
+		e1.placeAnimal("cat_black")
+		e1.placeAnimal("duck")
+		e1.playerX, e1.playerY = 396, 614
+		e1.camX, e1.camY = 0, 560 // frame Farm crops + Duck Pond + Barn/Coop/Pasture animals!
 		e1.clampCamera()
-		for i := 0; i < 6; i++ {
-			e1.step(1.0/60.0, 0, 0)
-		}
 		e1.render()
-		exportScaled(e1, "01_sunshine_farm_crops_bouquets_watering.png")
+		exportScaled(e1, "01_morning_farm_animals_pond.png", 1)
 
-		// Scene 2: Pelican Town Square + Pierre's Store + Popped Metal Trash Can!
-		e2 := newPixelStrollEngine()
-		e2.playerX, e2.playerY = 394, 274
-		e2.rummageTrash(0) // pop Pierre's trash can lid open + sparkle burst!
-		e2.camX, e2.camY = 148, 176
-		e2.clampCamera()
+		// Scene 1b: Morning Upper Farm (Greenhouse, Farmhouse, 24 crops, Well, Scarecrow)
+		e1b := newPixelStrollEngine()
+		e1b.dayPhase = 0.12
+		e1b.playerX, e1b.playerY = 446, 514
+		e1b.interactFarmPlot(6, true) // holding watering can
+		e1b.camX, e1b.camY = 0, 120
+		e1b.clampCamera()
 		for i := 0; i < 4; i++ {
-			e2.step(1.0/60.0, 0, 0)
+			e1b.step(1.0/60.0, 0, 0)
 		}
+		e1b.render()
+		exportScaled(e1b, "01b_morning_farm_houses_crops.png", 1)
+
+		// Scene 2: Vivid Noon Authentic Pelican Town Square (Image-1 layout: Clinic, Pierre's, Medallion, Saloon, Jodi/Haley, Manor+Truck, Pam's Trailer)
+		e2 := newPixelStrollEngine()
+		e2.dayPhase = 0.26 // Bright Clear Noon (12:15)
+		e2.weatherMode = "sunny"
+		e2.playerX, e2.playerY = 1220, 646
+		e2.camX, e2.camY = 820, 380
+		e2.clampCamera()
 		e2.render()
-		exportScaled(e2, "02_pelican_square_trashcan_popped.png")
+		exportScaled(e2, "02_noon_pelican_town_square.png", 1)
 
-		// Scene 3: Automatic Sakura Rain & Golden Sunset over Saloon & Pelican River Bridge!
+		// Scene 3: Noon East Bank (Joja Market, Blacksmith, Museum & Library, Bridges + Active Biting Fishing!)
 		e3 := newPixelStrollEngine()
-		e3.dayPhase = 0.68
-		e3.weatherMode = "rain"
-		e3.rainIntensity = 0.92
-		e3.playerX, e3.playerY = 532, 318
-		e3.camX, e3.camY = 360, 192
+		e3.dayPhase = 0.26
+		e3.weatherMode = "sunny"
+		e3.startActiveFishing()
+		e3.playerX, e3.playerY = e3.fishing.spotX, e3.fishing.spotY
+		e3.fishing.walkingToSpot = false
+		e3.fishing.biting = true
+		e3.playerFacing = 0
+		e3.camX, e3.camY = 1440, 440
 		e3.clampCamera()
-		e3.ripples = append(e3.ripples, psWaterRipple{wx: streamCenterX(264), wy: 264, age: 0.45, maxAge: 1.9, maxR: 18})
-		for i := 0; i < 12; i++ {
-			e3.step(1.0/60.0, 0, 0)
-		}
+		e3.ripples = append(e3.ripples, psWaterRipple{wx: e3.fishing.bobberX, wy: e3.fishing.bobberY, age: 0.35, maxAge: 1.8, maxR: 26})
 		e3.render()
-		exportScaled(e3, "03_sakura_rain_sunset_bridge.png")
+		exportScaled(e3, "03_noon_east_bank_fishing.png", 1)
 
-		// Scene 4: Cozy Starry Twilight with honey-gold warm streetlamp & shop glow!
+		// Scene 4: Deep Starry Night over Pelican Town Square (Image-3 indigo darkness + warm golden streetlamp & window pools + fireflies!)
 		e4 := newPixelStrollEngine()
-		e4.dayPhase = 0.88
+		e4.dayPhase = 0.78 // 00:45 Deep Midnight!
 		e4.weatherMode = "sunny"
-		e4.rainIntensity = 0
-		e4.playerX, e4.playerY = 316, 336
-		e4.camX, e4.camY = 142, 188
+		e4.playerX, e4.playerY = 1140, 646
+		e4.camX, e4.camY = 820, 380
 		e4.clampCamera()
 		e4.render()
-		exportScaled(e4, "04_starry_twilight_glow.png")
+		exportScaled(e4, "04_night_pelican_square_lamps.png", 1)
+
+		// Scene 5: Deep Starry Night over Far-Left Farm, Duck Pond & Barn Lanterns!
+		e5 := newPixelStrollEngine()
+		e5.dayPhase = 0.78
+		e5.weatherMode = "sunny"
+		e5.playerX, e5.playerY = 368, 720
+		e5.camX, e5.camY = 0, 500
+		e5.clampCamera()
+		e5.render()
+		exportScaled(e5, "05_night_farm_pond_lamps.png", 1)
+
+		// Scene 6: 4x Zoomed Side-Walking Characters (including Wizard #4 from Image 4!) proving ZERO vertical flickering stripes!
+		e6 := newPixelStrollEngine()
+		e6.dayPhase = 0.26
+		e6.playerOutfit = 4 // Starry Wizard
+		e6.playerX, e6.playerY = 1044, 646
+		e6.playerFacing = 0 // East
+		e6.playerBob = 1.6
+		e6.remotePlayers = []*psRemotePlayer{
+			{ID: "w1", Name: "Wizard-W", Outfit: 4, X: 1094, Y: 646, Facing: math.Pi, WalkBob: 1.6},
+			{ID: "w2", Name: "Straw-E", Outfit: 0, X: 1144, Y: 646, Facing: 0, WalkBob: 1.6},
+			{ID: "w3", Name: "Beret-S", Outfit: 1, X: 1044, Y: 702, Facing: math.Pi * 0.5, WalkBob: 1.6},
+			{ID: "w4", Name: "Barista-N", Outfit: 2, X: 1094, Y: 702, Facing: -math.Pi * 0.5, WalkBob: 1.6},
+			{ID: "w5", Name: "Sailor-E", Outfit: 5, X: 1144, Y: 702, Facing: 0, WalkBob: 1.6},
+		}
+		e6.camX, e6.camY = 980, 580
+		e6.clampCamera()
+		e6.render()
+		// Crop 220x180 around the 6 characters and upscale 4x -> 880x720 crisp inspection!
+		cropW, cropH, cScale := 220, 180, 4
+		cropDst := image.NewRGBA(image.Rect(0, 0, cropW*cScale, cropH*cScale))
+		for y := 0; y < cropH; y++ {
+			for x := 0; x < cropW; x++ {
+				so := (y*psViewW + x) * 4
+				r, g, b, a := e6.fb.Pix[so], e6.fb.Pix[so+1], e6.fb.Pix[so+2], e6.fb.Pix[so+3]
+				for dy := 0; dy < cScale; dy++ {
+					for dx := 0; dx < cScale; dx++ {
+						do := ((y*cScale+dy)*cropW*cScale + (x*cScale + dx)) * 4
+						cropDst.Pix[do+0], cropDst.Pix[do+1], cropDst.Pix[do+2], cropDst.Pix[do+3] = r, g, b, a
+					}
+				}
+			}
+		}
+		if f, err := os.Create(filepath.Join(outDir, "06_character_walk_side_closeup.png")); err == nil {
+			_ = png.Encode(f, cropDst)
+			_ = f.Close()
+		}
 	}
 }
 
@@ -284,7 +446,7 @@ func TestPixelStrollBoardPageAndFloatingCardTearOut(t *testing.T) {
 	}
 	settle(ct)
 	txt := collectText(ct)
-	for _, want := range []string{"微风小镇", "阳光农场", "AI 镇民", "种地", "浇水", "翻垃圾", "皮埃尔", "餐吧", "局域网联机", "钓鱼/漂流瓶"} {
+	for _, want := range []string{"微风小镇", "大农场", "鸭子池塘", "牧场", "AI 镇民", "种地", "浇水", "放动物", "翻垃圾", "钓鱼", "漂流瓶", "皮埃尔", "餐吧", "联机"} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("expected %q on Pixel Stroll Board page, got:\n%s", want, txt)
 		}
@@ -446,76 +608,30 @@ func TestPixelStrollLANHostJoinBulletinFishingAndA2ACourier(t *testing.T) {
 		_ = os.MkdirAll(outDir, 0o755)
 		e := hostSt.eng
 		// Position player fishing on Pelican River bank with a remote colleague & sprinting A2A Courier Cat in view!
-		spotY := float32(348)
-		spotX := streamCenterX(spotY) - streamHalfWidth(spotY) - 10
+		spotY := float32(668)
+		spotX := streamCenterX(spotY) - streamHalfWidth(spotY) - 22
 		e.playerX, e.playerY = spotX, spotY
 		e.playerFacing = 0
 		e.fishing.active = true
 		e.fishing.walkingToSpot = false
-		e.fishing.bobberX = streamCenterX(spotY) - 2
+		e.fishing.bobberX = streamCenterX(spotY) - 4
 		e.fishing.bobberY = spotY
 		e.fishing.remainSec = 1480
 		e.fishing.totalSec = 1500
 		e.remotePlayers = []*psRemotePlayer{
-			{ID: "colleague-alice", Name: "Alice", Outfit: 1, Status: "摸鱼喝咖啡", X: spotX - 28, Y: spotY - 12, TargetX: spotX - 28, TargetY: spotY - 12, Facing: 0},
+			{ID: "colleague-alice", Name: "Alice", Outfit: 1, Status: "摸鱼喝咖啡", X: spotX - 54, Y: spotY - 22, TargetX: spotX - 54, TargetY: spotY - 22, Facing: 0},
 		}
 		e.couriers = []*psCourier{
-			{wx: streamCenterX(318) - 8, wy: 318, toX: spotX, toY: spotY, speed: 96, incoming: true, peerName: "Alice", subject: "PRD 评审纪要"},
+			{wx: streamCenterX(618) - 16, wy: 618, toX: spotX, toY: spotY, speed: 150, incoming: true, peerName: "Alice", subject: "PRD 评审纪要"},
 		}
-		e.camX = spotX - psViewW/2 + 24
-		e.camY = spotY - psViewH/2 - 14
+		e.camX = spotX - psViewW/2 + 40
+		e.camY = spotY - psViewH/2 - 20
 		e.clampCamera()
-		e.ripples = append(e.ripples, psWaterRipple{wx: e.fishing.bobberX, wy: e.fishing.bobberY, age: 0.4, maxAge: 1.8, maxR: 15})
+		e.ripples = append(e.ripples, psWaterRipple{wx: e.fishing.bobberX, wy: e.fishing.bobberY, age: 0.4, maxAge: 1.8, maxR: 26})
 		e.render()
 
-		const scale = 3
-		dst := image.NewRGBA(image.Rect(0, 0, psViewW*scale, psViewH*scale))
-		for y := 0; y < psViewH; y++ {
-			for x := 0; x < psViewW; x++ {
-				so := (y*psViewW + x) * 4
-				r, g, b, a := e.fb.Pix[so], e.fb.Pix[so+1], e.fb.Pix[so+2], e.fb.Pix[so+3]
-				for dy := 0; dy < scale; dy++ {
-					for dx := 0; dx < scale; dx++ {
-						do := ((y*scale+dy)*psViewW*scale + (x*scale + dx)) * 4
-						dst.Pix[do+0], dst.Pix[do+1], dst.Pix[do+2], dst.Pix[do+3] = r, g, b, a
-					}
-				}
-			}
-		}
-		if f, err := os.Create(filepath.Join(outDir, "06_lan_fishing_courier.png")); err == nil {
-			_ = png.Encode(f, dst)
-			_ = f.Close()
-		}
-
-		// Also export a full 6-character Stardew outfit lineup standing in Pelican Town Square!
-		e2 := newPixelStrollEngine()
-		e2.playerX, e2.playerY = 266, 336
-		e2.playerFacing = 1.57 // South (facing camera)
-		e2.remotePlayers = []*psRemotePlayer{
-			{ID: "o1", Name: "樱粉贝雷", Outfit: 1, X: 292, Y: 336, TargetX: 292, TargetY: 336, Facing: 1.57},
-			{ID: "o2", Name: "咖啡师", Outfit: 2, X: 318, Y: 336, TargetX: 318, TargetY: 336, Facing: 1.57},
-			{ID: "o3", Name: "森林游侠", Outfit: 3, X: 266, Y: 368, TargetX: 266, TargetY: 368, Facing: 1.57},
-			{ID: "o4", Name: "星夜巫师", Outfit: 4, X: 292, Y: 368, TargetX: 292, TargetY: 368, Facing: 1.57},
-			{ID: "o5", Name: "海港水手", Outfit: 5, X: 318, Y: 368, TargetX: 318, TargetY: 368, Facing: 1.57},
-		}
-		e2.camX, e2.camY = 176, 198
-		e2.clampCamera()
-		e2.render()
-		dst2 := image.NewRGBA(image.Rect(0, 0, psViewW*scale, psViewH*scale))
-		for y := 0; y < psViewH; y++ {
-			for x := 0; x < psViewW; x++ {
-				so := (y*psViewW + x) * 4
-				r, g, b, a := e2.fb.Pix[so], e2.fb.Pix[so+1], e2.fb.Pix[so+2], e2.fb.Pix[so+3]
-				for dy := 0; dy < scale; dy++ {
-					for dx := 0; dx < scale; dx++ {
-						do := ((y*scale+dy)*psViewW*scale + (x*scale + dx)) * 4
-						dst2.Pix[do+0], dst2.Pix[do+1], dst2.Pix[do+2], dst2.Pix[do+3] = r, g, b, a
-					}
-				}
-			}
-		}
-		if f, err := os.Create(filepath.Join(outDir, "07_characters_lineup.png")); err == nil {
-			_ = png.Encode(f, dst2)
+		if f, err := os.Create(filepath.Join(outDir, "07_lan_fishing_courier.png")); err == nil {
+			_ = png.Encode(f, e.fb)
 			_ = f.Close()
 		}
 	}

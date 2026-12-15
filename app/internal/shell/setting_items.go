@@ -502,6 +502,9 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 				case updChecking, updDownloading:
 					fine(s.tr("检查中…", "Working…"))
 				case updAvailable:
+					s.consoleGhostBtn("cset-upd-rechk", s.tr("重新检查", "Recheck"), func() {
+						s.checkUpdates(true)
+					})
 					s.consolePrimaryBtn("cset-upd-install", s.tr("升级 v"+s.upd.version, "Update v"+s.upd.version), func() {
 						s.openFragment("builtin:update", nil, "user")
 					})

@@ -172,7 +172,12 @@ func TestPixelStrollEngineWaterMaskStrictSeparationAndMovement(t *testing.T) {
 		t.Fatalf("expected plot to clear after harvesting mature bouquet, got %+v", eng.farmPlots[emptyIdx])
 	}
 
-	// Verify trash can rummaging pops lid open
+	// Verify trash can rummaging & fishing reel-in never panic even when uint64 rng has bit 63 set!
+	eng.rng = ^uint64(0)
+	for i := 0; i < 40; i++ {
+		eng.rummageTrash(i % len(eng.trashCans))
+		eng.reelInFishing(nil)
+	}
 	eng.rummageTrash(0)
 	if eng.trashCans[0].LidOpenTTL <= 0 || !strings.Contains(eng.playerBubble, "🗑️") {
 		t.Fatalf("expected trash can lid open & surprise bubble, got ttl=%.2f bubble=%q", eng.trashCans[0].LidOpenTTL, eng.playerBubble)

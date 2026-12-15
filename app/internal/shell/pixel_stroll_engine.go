@@ -2423,7 +2423,7 @@ func (e *psEngine) rummageTrash(idx int) string {
 			col:    col,
 		})
 	}
-	find := psTrashSurprises[int(e.rng)%len(psTrashSurprises)]
+	find := psTrashSurprises[int(e.rng%uint64(len(psTrashSurprises)))]
 	e.randF()
 	e.playerBubble = "🗑️ " + find
 	e.playerBubTTL = 4.2
@@ -3590,7 +3590,7 @@ func (e *psEngine) reelInFishing(bottle *psDriftBottle) string {
 	if bottle != nil {
 		return e.receiveFishedBottle(*bottle)
 	}
-	catch := psQuirkyCatches[int(e.rng)%len(psQuirkyCatches)]
+	catch := psQuirkyCatches[int(e.rng%uint64(len(psQuirkyCatches)))]
 	e.randF()
 	e.fishing.lastCatch = catch
 	e.fishing.catches = append([]string{catch}, e.fishing.catches...)

@@ -29,7 +29,11 @@ import (
 //     check, upgrade popup card (`builtin:update`), and in-place macOS DMG
 //     update via `ditto` (preserving macOS TCC permissions).
 
-const githubLatestReleaseAPI = "https://api.github.com/repos/ZunbaRan/agent-lite/releases/latest"
+const (
+	githubLatestReleaseAPI = "https://api.github.com/repos/ZunbaRan/agent-lite/releases/latest"
+	githubLatestReleaseWeb = "https://github.com/ZunbaRan/agent-lite/releases/latest"
+	githubDownloadBase     = "https://github.com/ZunbaRan/agent-lite/releases/download"
+)
 
 type updateStatus string
 
@@ -95,8 +99,8 @@ func (s *Shell) startAutoUpdateCheck() {
 				s.checkUpdates(false)
 			}
 		})
-		// Re-check every 6 hours while the app stays open on the desktop.
-		tk := time.NewTicker(6 * time.Hour)
+		// Re-check every 30 minutes while the app stays open on the desktop.
+		tk := time.NewTicker(30 * time.Minute)
 		defer tk.Stop()
 		for range tk.C {
 			if s.quitting {
@@ -225,6 +229,20 @@ func (s *Shell) checkUpdates(manual bool) {
 }
 
 func checkGitHubLatestRelease(ctx context.Context, currentVersion string) (*releaseCheckResult, error) {
+	res, err := checkGitHubLatestReleaseAPI(ctx, currentVersion)
+	if err == nil {
+		return res, nil
+	}
+	// Corporate shared-NAT IPs frequently hit GitHub's 60 req/hr unauthenticated
+	// API rate limit (HTTP 403). Fall back to github.com /releases/latest 302
+	// redirect which has no API rate limit!
+	if fb, fbErr := checkGitHubLatestReleaseRedirect(ctx, currentVersion); fbErr == nil {
+		return fb, nil
+	}
+	return nil, err
+}
+
+func checkGitHubLatestReleaseAPI(ctx context.Context, currentVersion string) (*releaseCheckResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubLatestReleaseAPI, nil)
 	if err != nil {
 		return nil, err
@@ -271,6 +289,47 @@ func checkGitHubLatestRelease(ctx context.Context, currentVersion string) (*rele
 		notes:      strings.TrimSpace(payload.Body),
 		releaseURL: payload.HTMLURL,
 		dmgURL:     dmgURL,
+	}, nil
+}
+
+func checkGitHubLatestReleaseRedirect(ctx context.Context, currentVersion string) (*releaseCheckResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, githubLatestReleaseWeb, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Agent-Lite/"+currentVersion)
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	if loc == "" {
+		return nil, fmt.Errorf("redirect check returned HTTP %d without Location", resp.StatusCode)
+	}
+	idx := strings.LastIndex(loc, "/tag/")
+	if idx < 0 {
+		return nil, fmt.Errorf("unexpected release redirect %q", loc)
+	}
+	tag := strings.TrimSpace(loc[idx+len("/tag/"):])
+	latest := strings.TrimPrefix(tag, "v")
+	if latest == "" || !isNewerSemver(latest, currentVersion) {
+		return nil, nil
+	}
+	arch := runtime.GOARCH
+	if arch == "" {
+		arch = "arm64"
+	}
+	return &releaseCheckResult{
+		version:    latest,
+		releaseURL: loc,
+		dmgURL:     fmt.Sprintf("%s/%s/agent-lite-%s-%s.dmg", githubDownloadBase, tag, latest, arch),
 	}, nil
 }
 

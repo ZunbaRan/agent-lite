@@ -28,7 +28,7 @@ import (
 
 const (
 	// AppVersion matches app/mygo.json.
-	AppVersion = "0.8.10"
+	AppVersion = "0.8.11"
 
 	TransportLive     = "live"
 	TransportHeadless = "headless"

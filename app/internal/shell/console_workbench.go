@@ -115,6 +115,12 @@ func truncateRunes(s string, maxRunes int, suffix string) string {
 type wbExtState struct {
 	// 1. Turn Minimap & focus / real scroll tracking (with zero-frame rebuild immunity)
 	focusedTurnIdx    int // 1-based user turn index; 0 means latest
+	focusedTurnSig    *ui.Signal[int]
+	activeTurnSig     *ui.Signal[int]
+	minimapHoverSig   *ui.Signal[bool]
+	minimapHoverTimer *time.Timer
+	minimapHoverGen   uint64
+	turnEls           map[int]ui.Element
 	pendingScrollTurn int // >0 requests ScrollView.ScrollTo for that turn
 	scrollSessID      string
 	scrollState       *ui.ScrollState
@@ -210,6 +216,7 @@ func wbExt(s *Shell) *wbExtState {
 		wlUserToggled: map[int]bool{},
 		wlReboundY:    map[int]*ui.Signal[float32]{},
 		stepOpenSigs:  map[string]*ui.Signal[bool]{},
+		turnEls:       map[int]ui.Element{},
 		settledSet:    map[int]bool{},
 		settledVal:    map[int]bool{},
 		reviewNotes:   map[string][]wbReviewNote{},
@@ -1097,7 +1104,7 @@ func (s *Shell) wbConfirmRewind() {
 	s.chat.msgs = append([]*message(nil), s.chat.msgs[:cut]...)
 	ext.rewindModalOpen = false
 	ext.rewindMsgID = 0
-	ext.focusedTurnIdx = 0
+	s.wbSetFocusedTurn(0)
 
 	s.syncSessionRecordMeta(s.activeSession(), s.chat.msgs)
 	s.setConsoleDraft(prompt)
@@ -1161,11 +1168,79 @@ func (s *Shell) markWbUserSend() {
 	ext := wbExt(s)
 	ext.stickToBottom = true
 	ext.forceScroll = true
-	ext.focusedTurnIdx = 0
+	s.wbSetFocusedTurn(0)
 	if ext.scroller == nil {
 		ext.scroller = newWbSmoothScroller()
 	}
 	ext.scroller.ReEngage(ext.savedScrollY, ext.lastScrollMaxY)
+}
+
+func (s *Shell) wbEnsureActiveTurnSig(initial int) *ui.Signal[int] {
+	ext := wbExt(s)
+	if initial < 0 {
+		initial = 0
+	}
+	if ext.activeTurnSig == nil {
+		ext.activeTurnSig = ui.NewSignal(initial)
+	}
+	return ext.activeTurnSig
+}
+
+func (s *Shell) wbEnsureFocusedTurnSig(initial int) *ui.Signal[int] {
+	ext := wbExt(s)
+	if ext.focusedTurnSig == nil {
+		ext.focusedTurnSig = ui.NewSignal(initial)
+	}
+	return ext.focusedTurnSig
+}
+
+func (s *Shell) wbSetFocusedTurn(turnIdx int) {
+	ext := wbExt(s)
+	ext.focusedTurnIdx = turnIdx
+	if ext.focusedTurnSig != nil && ext.focusedTurnSig.Peek() != turnIdx {
+		ext.focusedTurnSig.Set(turnIdx)
+	}
+}
+
+func (s *Shell) wbEnsureMinimapHoverSig() *ui.Signal[bool] {
+	ext := wbExt(s)
+	if ext.minimapHoverSig == nil {
+		ext.minimapHoverSig = ui.NewSignal(false)
+	}
+	return ext.minimapHoverSig
+}
+
+func (s *Shell) wbSetMinimapHover(in bool) {
+	ext := wbExt(s)
+	sig := s.wbEnsureMinimapHoverSig()
+	ext.minimapHoverGen++
+	gen := ext.minimapHoverGen
+	if ext.minimapHoverTimer != nil {
+		ext.minimapHoverTimer.Stop()
+		ext.minimapHoverTimer = nil
+	}
+	if in {
+		if !sig.Peek() {
+			sig.Set(true)
+		}
+		return
+	}
+	if s.panel == nil {
+		if sig.Peek() {
+			sig.Set(false)
+		}
+		return
+	}
+	ext.minimapHoverTimer = time.AfterFunc(140*time.Millisecond, func() {
+		if s.quitting {
+			return
+		}
+		s.onMainNoInv(func() {
+			if ext.minimapHoverGen == gen && sig.Peek() {
+				sig.Set(false)
+			}
+		})
+	})
 }
 
 func (s *Shell) wbEnsureWorklogOpenSig(wlID int, anchor *message, defaultOpen bool) *ui.Signal[bool] {
@@ -1595,8 +1670,20 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 				sessSwitched := false
 				if ext.scrollSessID != s.sess.activeID {
 					ext.scrollSessID = s.sess.activeID
-					ext.focusedTurnIdx = 0
+					s.wbSetFocusedTurn(0)
 					ext.pendingScrollTurn = 0
+					ext.turnEls = map[int]ui.Element{}
+					if ext.activeTurnSig != nil {
+						ext.activeTurnSig.Set(0)
+					}
+					ext.minimapHoverGen++
+					if ext.minimapHoverTimer != nil {
+						ext.minimapHoverTimer.Stop()
+						ext.minimapHoverTimer = nil
+					}
+					if ext.minimapHoverSig != nil && ext.minimapHoverSig.Peek() {
+						ext.minimapHoverSig.Set(false)
+					}
 					ext.lastInnerH = 0
 					ext.lastMsgCount = 0
 					ext.lastScrollMaxY = 0
@@ -1671,7 +1758,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 				sv.Children(func() {
 					inner = ui.Column().Style(
 						style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-						style.Padding(20, 28, 44, 46), style.Gap(24),
+						style.Padding(20, 44, 44, 44), style.Gap(24),
 					)
 					// Immediate user-upward-scroll yield on touchpad/wheel input
 					// (returns false so the ScrollView still processes the gesture natively).
@@ -1687,6 +1774,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					})
 					inner.Children(func() {
 						if len(s.chat.msgs) == 0 {
+							ext.turnEls = map[int]ui.Element{}
 							s.consoleWbEmptyState()
 						} else {
 							_, turnCount = s.consoleWbTimeline()
@@ -1744,6 +1832,76 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					})
 				})
 
+				svSz := sv.Size()
+				inSz := inner.Size()
+				wbMsgCount := len(s.chat.msgs)
+				totalTurns := turnCount
+				if totalTurns > 0 {
+					activeSig := s.wbEnsureActiveTurnSig(totalTurns)
+					if cur := activeSig.Peek(); cur <= 0 || cur > totalTurns {
+						activeSig.Set(totalTurns)
+					}
+				}
+				syncActiveTurn := func(y, maxY float32) {
+					if totalTurns <= 0 {
+						return
+					}
+					sig := s.wbEnsureActiveTurnSig(totalTurns)
+					next := totalTurns
+					if maxY <= 0 {
+						if ext.focusedTurnIdx > 0 && ext.focusedTurnIdx <= totalTurns {
+							next = ext.focusedTurnIdx
+						} else {
+							next = totalTurns
+						}
+					} else if y <= 2 {
+						next = 1
+					} else if y >= maxY-12 {
+						next = totalTurns
+					} else {
+						svRect := sv.Bounds()
+						if svRect.H > 0 && len(ext.turnEls) > 0 {
+							baseline := svRect.Y + svRect.H*0.28
+							found := 1
+							measured := false
+							for t := 1; t <= totalTurns; t++ {
+								el, ok := ext.turnEls[t]
+								if !ok || !el.Valid() {
+									continue
+								}
+								eb := el.Bounds()
+								if eb.W == 0 && eb.H == 0 {
+									continue
+								}
+								measured = true
+								if eb.Y <= baseline {
+									found = t
+								} else {
+									break
+								}
+							}
+							if measured {
+								next = found
+							} else {
+								ratio := y / maxY
+								next = 1 + int(math.Round(float64(ratio)*float64(totalTurns-1)))
+							}
+						} else {
+							ratio := y / maxY
+							next = 1 + int(math.Round(float64(ratio)*float64(totalTurns-1)))
+						}
+					}
+					if next < 1 {
+						next = 1
+					}
+					if next > totalTurns {
+						next = totalTurns
+					}
+					if sig.Peek() != next {
+						sig.Set(next)
+					}
+				}
+
 				// Yield auto-scroll immediately on genuine user upward scroll (wheel,
 				// scrollbar drag, PageUp, or programmatic upward jump) — never while
 				// restoring a freshly mounted ScrollView or on a transient y=0 frame.
@@ -1759,6 +1917,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						if scrollLoop != nil {
 							scrollLoop.Stop()
 						}
+						syncActiveTurn(0, 0)
 						return
 					}
 					if ext.restoringScroll {
@@ -1768,6 +1927,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						ext.scrollState.ScrollTo(0, maxY)
 						ext.scroller.currentY = maxY
 						ext.scroller.lastWrittenY = maxY
+						syncActiveTurn(maxY, maxY)
 						return
 					}
 					ext.scroller.following = ext.stickToBottom
@@ -1786,14 +1946,11 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					}
 					ext.savedScrollY = y
 					ext.lastObservedY = y
+					syncActiveTurn(y, maxY)
 				})
 
 				// Drive continuous rAF exponential-damping auto-follow & Turn Minimap
 				// jumps via persistent ScrollState (instant in headless tests).
-				svSz := sv.Size()
-				inSz := inner.Size()
-				wbMsgCount := len(s.chat.msgs)
-				totalTurns := turnCount
 				ui.Effect(func() {
 					sh := svSz.Get().Height
 					ih := inSz.Get().Height
@@ -1808,17 +1965,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					if ext.pendingScrollTurn > 0 {
 						pt := ext.pendingScrollTurn
 						ext.pendingScrollTurn = 0
-						targetY := float32(0)
-						if totalTurns <= 1 || pt <= 1 {
-							targetY = 0
-						} else if pt >= totalTurns {
-							targetY = maxY
-						} else {
-							targetY = float32(pt-1) / float32(totalTurns-1) * maxY
-						}
 						ext.stickToBottom = pt >= totalTurns
-						ext.savedScrollY = targetY
-						ext.lastObservedY = targetY
 						ext.lastInnerH = ih
 						ext.lastMsgCount = wbMsgCount
 						ext.lastScrollMaxY = maxY
@@ -1827,12 +1974,34 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						if scrollLoop != nil {
 							scrollLoop.Stop()
 						}
+						if totalTurns > 0 {
+							s.wbEnsureActiveTurnSig(totalTurns).Set(min(max(pt, 1), totalTurns))
+						}
+						if el, ok := ext.turnEls[pt]; ok && el.Valid() && !el.Bounds().Empty() && pt > 1 {
+							ext.scroller.Reset(ext.stickToBottom, ext.scrollState.Y())
+							anim := ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}
+							el.ScrollIntoView(ui.ScrollIntoViewOptions{
+								Align:     style.Start,
+								Animation: &anim,
+							})
+							return
+						}
+						targetY := float32(0)
+						if totalTurns <= 1 || pt <= 1 {
+							targetY = 0
+						} else if pt >= totalTurns {
+							targetY = maxY
+						} else {
+							targetY = float32(pt-1) / float32(totalTurns-1) * maxY
+						}
+						ext.savedScrollY = targetY
+						ext.lastObservedY = targetY
 						ext.scroller.Reset(ext.stickToBottom, targetY)
 						if s.panel == nil {
 							ext.scrollState.ScrollTo(0, targetY)
 						} else {
 							ext.scrollState.ScrollTo(0, targetY, ui.Animation{
-								Duration: 240 * time.Millisecond,
+								Duration: 220 * time.Millisecond,
 								Ease:     ui.EaseOut,
 							})
 						}
@@ -1849,6 +2018,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						if scrollLoop != nil {
 							scrollLoop.Stop()
 						}
+						syncActiveTurn(0, 0)
 						return
 					}
 					targetBottom := maxY
@@ -1870,6 +2040,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						forced := ext.forceScroll
 						ext.forceScroll = false
 						ext.scroller.Reset(ext.stickToBottom || forced, restoreY)
+						syncActiveTurn(restoreY, targetBottom)
 						if s.panel != nil && (ext.stickToBottom || forced) && targetBottom > restoreY+wbScrollSnapEpsilon {
 							if ext.scroller.SetTarget(targetBottom) && scrollLoop != nil {
 								scrollLoop.Start()
@@ -1885,6 +2056,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						ext.lastMsgCount = wbMsgCount
 						ext.forceScroll = false
 						if !ext.stickToBottom && !forced {
+							syncActiveTurn(ext.scrollState.Y(), targetBottom)
 							return
 						}
 						if forced {
@@ -1897,6 +2069,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 							ext.scrollState.ScrollTo(0, targetBottom)
 							ext.savedScrollY = targetBottom
 							ext.scroller.Reset(true, targetBottom)
+							syncActiveTurn(targetBottom, targetBottom)
 							return
 						}
 						if ext.scroller.SetTarget(targetBottom) && scrollLoop != nil {
@@ -1905,9 +2078,9 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					}
 				})
 
-				// Right-edge compact Turn Minimap rail (bounded height, tucked neatly along right margin)
-				if len(s.chat.msgs) > 0 {
-					s.consoleWbTurnMinimap()
+				// Right-edge vertically-centered quiet Turn Minimap rail + solid hover catalog
+				if totalTurns > 1 {
+					s.consoleWbTurnMinimap(sv, svSz, scrollLoop)
 				}
 			})
 
@@ -1966,13 +2139,15 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 }
 
 // ---------------------------------------------------------------------------
-// 1. Turn Minimap (Vertical Right-Edge Tick Rail)
+// 1. Turn Minimap (Quiet Vertically-Centered Right Rail + Solid Hover Catalog)
 // ---------------------------------------------------------------------------
 
 type wbMinimapTick struct {
-	turnIdx int
-	isUser  bool
-	label   string
+	turnIdx       int
+	isUser        bool
+	label         string
+	promptPreview string
+	timestamp     string
 }
 
 func (s *Shell) wbCollectMinimapTicks() (ticks []wbMinimapTick, totalTurns int) {
@@ -1982,75 +2157,331 @@ func (s *Shell) wbCollectMinimapTicks() (ticks []wbMinimapTick, totalTurns int) 
 			continue
 		}
 		turnSeq++
+		cleaned := strings.Join(strings.Fields(m.text), " ")
+		if cleaned == "" {
+			cleaned = fmt.Sprintf(s.tr("第 %d 轮", "Turn #%d"), turnSeq)
+		}
 		ticks = append(ticks, wbMinimapTick{
-			turnIdx: turnSeq,
-			isUser:  true,
-			label:   fmt.Sprintf("Turn #%d", turnSeq),
+			turnIdx:       turnSeq,
+			isUser:        true,
+			label:         fmt.Sprintf("Turn #%d", turnSeq),
+			promptPreview: truncateRunes(cleaned, 32, "…"),
+			timestamp:     s.wbMsgTimestamp(m),
 		})
 	}
 	return ticks, turnSeq
 }
 
-func (s *Shell) consoleWbTurnMinimap() {
+func wbSampleMinimapTicks(ticks []wbMinimapTick) []wbMinimapTick {
+	const maxDirect = 24
+	const maxSampled = 20
+	if len(ticks) <= maxDirect {
+		return ticks
+	}
+	out := make([]wbMinimapTick, 0, maxSampled)
+	lastIdx := -1
+	for i := 0; i < maxSampled; i++ {
+		idx := int(math.Round(float64(i) * float64(len(ticks)-1) / float64(maxSampled-1)))
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(ticks) {
+			idx = len(ticks) - 1
+		}
+		if idx != lastIdx {
+			out = append(out, ticks[idx])
+			lastIdx = idx
+		}
+	}
+	return out
+}
+
+func wbNearestVisibleTurn(visible []wbMinimapTick, activeTurn int) int {
+	if len(visible) == 0 {
+		return 0
+	}
+	best := visible[0].turnIdx
+	bestDist := activeTurn - best
+	if bestDist < 0 {
+		bestDist = -bestDist
+	}
+	for _, tk := range visible[1:] {
+		d := activeTurn - tk.turnIdx
+		if d < 0 {
+			d = -d
+		}
+		if d < bestDist {
+			bestDist = d
+			best = tk.turnIdx
+		}
+	}
+	return best
+}
+
+func (s *Shell) consoleWbTurnMinimap(sv ui.Element, svSz ui.Reader[ui.Size], scrollLoop *ui.FrameLoop) {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
 	ticks, totalTurns := s.wbCollectMinimapTicks()
-	if len(ticks) <= 1 {
+	if totalTurns <= 1 {
 		return
 	}
-	activeTurn := ext.focusedTurnIdx
-	if activeTurn <= 0 || activeTurn > totalTurns {
-		activeTurn = totalTurns
-	}
+	activeSig := s.wbEnsureActiveTurnSig(totalTurns)
+	hoverSig := s.wbEnsureMinimapHoverSig()
+	visible := wbSampleMinimapTicks(ticks)
 
-	// Cap visible ticks to a compact 16-item window centered around activeTurn so
-	// long sessions never spill down past the bottom of the scroll area.
-	const maxVisibleTicks = 16
-	visible := ticks
-	if len(ticks) > maxVisibleTicks {
-		start := activeTurn - 1 - maxVisibleTicks/2
-		if start < 0 {
-			start = 0
+	jumpToTurn := func(turnIdx int) {
+		if turnIdx < 1 {
+			turnIdx = 1
 		}
-		if start+maxVisibleTicks > len(ticks) {
-			start = len(ticks) - maxVisibleTicks
+		if turnIdx > totalTurns {
+			turnIdx = totalTurns
 		}
-		visible = ticks[start : start+maxVisibleTicks]
-	}
+		s.wbSetFocusedTurn(turnIdx)
+		ext.stickToBottom = turnIdx >= totalTurns
+		ext.forceScroll = false
+		ext.restoringScroll = false
+		if scrollLoop != nil {
+			scrollLoop.Stop()
+		}
+		if ext.scroller != nil {
+			ext.scroller.following = ext.stickToBottom
+		}
+		activeSig.Set(turnIdx)
 
-	ui.Column().Key("c-wb-minimap").Style(
-		style.Position(style.Absolute), style.Right(10), style.Top(56),
-		style.Align(style.End), style.Gap(3), style.Padding(4, 2),
-		style.ZIndex(15),
-	).Children(func() {
-		ui.Text(fmt.Sprintf("%d/%d", activeTurn, max(1, totalTurns))).Style(
-			style.Font(mono), style.FontSize(9.5), style.FontWeight(500), style.TextColor(theme.Ink3),
-		)
-		for i, tk := range visible {
-			tk := tk
-			isActive := tk.turnIdx == activeTurn
-			w := float32(7)
-			h := float32(1.5)
-			bg := theme.Ink3.Alpha(0.35)
-			if isActive {
-				w = 14
-				h = 2
-				bg = accent.Primary
+		anim := ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}
+		if el, ok := ext.turnEls[turnIdx]; ok && el.Valid() && !el.Bounds().Empty() {
+			ext.pendingScrollTurn = 0
+			if turnIdx == 1 {
+				svRect := sv.Bounds()
+				elContentY := el.Bounds().Y - svRect.Y + ext.scrollState.Y()
+				if svRect.H > 0 && elContentY <= 36 {
+					ext.savedScrollY = 0
+					ext.lastObservedY = 0
+					if ext.scroller != nil {
+						ext.scroller.Reset(false, 0)
+					}
+					ext.scrollState.ScrollTo(0, 0, anim)
+					return
+				}
 			}
-			ui.Box().Key(fmt.Sprintf("wb-mm-%d", i)).Style(
-				style.Padding(2, 0), style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(tk.label).Tooltip(tk.label).Children(func() {
-				ui.Box().Style(
-					style.Width(w), style.Height(h), style.Radius(1),
-					style.Background(bg),
-				)
-			}).OnClick(func() {
-				ext.focusedTurnIdx = tk.turnIdx
-				ext.pendingScrollTurn = tk.turnIdx
-				s.wbNotify(fmt.Sprintf(s.tr("已聚焦至轮次 #%d", "Focused turn #%d"), tk.turnIdx))
-				s.invalidate()
+			el.ScrollIntoView(ui.ScrollIntoViewOptions{
+				Align:     style.Start,
+				Animation: &anim,
 			})
+			return
 		}
+		ext.pendingScrollTurn = turnIdx
+		s.invalidate()
+	}
+
+	jumpToTop := func() {
+		s.wbSetFocusedTurn(1)
+		ext.stickToBottom = false
+		ext.forceScroll = false
+		ext.restoringScroll = false
+		ext.pendingScrollTurn = 0
+		if scrollLoop != nil {
+			scrollLoop.Stop()
+		}
+		ext.savedScrollY = 0
+		ext.lastObservedY = 0
+		if ext.scroller != nil {
+			ext.scroller.Reset(false, 0)
+		}
+		activeSig.Set(1)
+		ext.scrollState.ScrollTo(0, 0, ui.Animation{
+			Duration: 220 * time.Millisecond,
+			Ease:     ui.EaseOut,
+		})
+	}
+
+	jumpToLatest := func() {
+		s.wbSetFocusedTurn(0)
+		ext.stickToBottom = true
+		ext.forceScroll = false
+		ext.restoringScroll = false
+		ext.pendingScrollTurn = 0
+		if scrollLoop != nil {
+			scrollLoop.Stop()
+		}
+		curY := ext.scrollState.Y()
+		maxY := ext.scrollState.MaxY()
+		if maxY < 0 {
+			maxY = 0
+		}
+		ext.lastObservedY = curY
+		ext.savedScrollY = maxY
+		if ext.scroller != nil {
+			ext.scroller.Reset(true, curY)
+		}
+		activeSig.Set(totalTurns)
+		ext.scrollState.ScrollTo(0, maxY, ui.Animation{
+			Duration: 220 * time.Millisecond,
+			Ease:     ui.EaseOut,
+		})
+	}
+
+	ui.Show(func() bool {
+		if svSz == nil {
+			return true
+		}
+		w := svSz.Get().Width
+		return w == 0 || w >= 820
+	}, func() {
+		ui.Column().Key("c-wb-minimap-wrap").PassThrough(true).Style(
+			style.Position(style.Absolute),
+			style.Top(0), style.Bottom(0), style.Right(16),
+			style.Justify(style.Center), style.Align(style.End),
+			style.ZIndex(18),
+		).Children(func() {
+			ui.Row().Key("c-wb-minimap").Style(
+				style.Align(style.Center),
+				style.Background(style.Transparent),
+			).OnHover(func(in bool) {
+				s.wbSetMinimapHover(in)
+			}).Children(func() {
+				// Expanded solid catalog card + 6px transparent hover bridge
+				ui.Show(hoverSig, func() {
+					ui.Row().Key("c-wb-minimap-pop").Style(
+						style.Align(style.Stretch), style.NoShrink(true),
+					).Children(func() {
+						ui.Column().Key("c-wb-minimap-card").Style(
+							style.Width(256), style.MaxHeight(340),
+							style.Padding(6), style.Radius(14),
+							style.Background(theme.SurfaceContainer),
+							style.BorderWidth(1), style.BorderColor(theme.Outline),
+							style.Shadow(theme.Elev2),
+							style.Gap(4), style.Overflow(style.Clip),
+							style.NoShrink(true),
+						).Children(func() {
+							// Fixed top bar: reactive "轮次 X / Y" + "顶部" / "最新" quick buttons
+							ui.Row().Key("c-wb-minimap-head").Style(
+								style.Width(style.Fill), style.Align(style.Center),
+								style.Padding(4, 6), style.Gap(4), style.NoShrink(true),
+							).Children(func() {
+								ui.Text(func() string {
+									cur := activeSig.Get()
+									if cur <= 0 || cur > totalTurns {
+										cur = totalTurns
+									}
+									return fmt.Sprintf(s.tr("轮次 %d / %d", "Turn %d / %d"), cur, totalTurns)
+								}).Style(
+									style.Font(mono), style.FontSize(11), style.FontWeight(600),
+									style.FontFeatures("tnum"), style.TextColor(theme.Ink2),
+									style.SingleLine(true),
+								)
+								ui.Spacer()
+								quickBtn := func(key, lbl string, fn func()) {
+									ui.Box().Key(key).Style(
+										style.Padding(3, 7), style.Radius(7),
+										style.Background(style.Transparent),
+										style.Hover(style.Background(theme.SurfaceHigh)),
+										style.Cursor(style.CursorPointer), style.NoShrink(true),
+									).Role(ui.RoleButton).Label(lbl).Children(func() {
+										ui.Text(lbl).Style(
+											style.FontSize(11), style.FontWeight(500),
+											style.TextColor(theme.Ink2), style.SingleLine(true),
+										)
+									}).OnClick(fn)
+								}
+								quickBtn("wb-mm-top", s.tr("顶部", "Top"), jumpToTop)
+								quickBtn("wb-mm-latest", s.tr("最新", "Latest"), jumpToLatest)
+							})
+
+							ui.Box().Style(
+								style.Width(style.Fill), style.Height(1),
+								style.Background(theme.Line.Alpha(0.75)), style.NoShrink(true),
+							)
+
+							// Complete list of all turns inside scrollable body
+							ui.ScrollView().Key("c-wb-minimap-list").Style(
+								style.Width(style.Fill), style.MaxHeight(284), style.Shrink(1),
+							).Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+									for _, tk := range ticks {
+										tk := tk
+										ui.Row().Key(fmt.Sprintf("wb-mmc-%d", tk.turnIdx)).Style(
+											style.Width(style.Fill), style.Padding(6, 8), style.Radius(8),
+											style.Gap(8), style.Align(style.Center),
+											style.Hover(style.Background(theme.SurfaceHigh)),
+											style.Cursor(style.CursorPointer),
+											style.Dynamic(func() style.Attr {
+												if activeSig.Get() == tk.turnIdx {
+													return style.Background(theme.SurfaceHigh)
+												}
+												return style.Background(style.Transparent)
+											}),
+										).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("跳转到轮次 #%d：%s", "Jump to turn #%d: %s"), tk.turnIdx, tk.promptPreview)).Children(func() {
+											ui.Text(fmt.Sprintf("%02d", tk.turnIdx)).Style(
+												style.Font(mono), style.FontSize(11), style.FontWeight(600),
+												style.FontFeatures("tnum"), style.NoShrink(true),
+												style.Dynamic(func() style.Attr {
+													if activeSig.Get() == tk.turnIdx {
+														return style.TextColor(accent.Primary)
+													}
+													return style.TextColor(theme.Ink3)
+												}),
+											)
+											ui.Text(tk.promptPreview).Style(
+												style.FontSize(12), style.Grow(1), style.MinWidth(0),
+												style.SingleLine(true),
+												style.Dynamic(func() style.Attr {
+													if activeSig.Get() == tk.turnIdx {
+														return style.Of(style.FontWeight(500), style.TextColor(theme.Ink))
+													}
+													return style.Of(style.FontWeight(400), style.TextColor(theme.Ink2))
+												}),
+											)
+										}).OnClick(func() {
+											jumpToTurn(tk.turnIdx)
+										})
+									}
+								})
+							})
+						})
+
+						// 6px transparent bridge to prevent hover drop between rail and card
+						ui.Box().Key("c-wb-minimap-bridge").Style(
+							style.Width(6), style.Background(style.Transparent), style.NoShrink(true),
+						)
+					})
+				})
+
+				// Quiet rail: Width(28) transparent hit zone with compact centered dash array
+				ui.Column().Key("c-wb-minimap-rail").Style(
+					style.Width(28), style.Padding(8, 0),
+					style.Align(style.End), style.Justify(style.Center),
+					style.Gap(2), style.Background(style.Transparent),
+					style.NoShrink(true),
+				).Children(func() {
+					for _, tk := range visible {
+						tk := tk
+						ui.Row().Key(fmt.Sprintf("wb-mm-%d", tk.turnIdx)).Style(
+							style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center),
+							style.Padding(3, 4), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(fmt.Sprintf("Turn #%d", tk.turnIdx)).Tooltip(fmt.Sprintf("#%d · %s", tk.turnIdx, tk.promptPreview)).Children(func() {
+							ui.Box().Style(
+								style.Radius(999),
+								style.Dynamic(func() style.Attr {
+									if wbNearestVisibleTurn(visible, activeSig.Get()) == tk.turnIdx {
+										return style.Of(
+											style.Width(16), style.Height(2.5),
+											style.Background(accent.Primary),
+										)
+									}
+									return style.Of(
+										style.Width(8), style.Height(2),
+										style.Background(theme.Ink3.Alpha(0.24)),
+									)
+								}),
+							)
+						}).OnClick(func() {
+							jumpToTurn(tk.turnIdx)
+						})
+					}
+				})
+			})
+		})
 	})
 }
 
@@ -2380,6 +2811,11 @@ func (s *Shell) wbWorklogSummary(steps []stepItem) (summary string, ico *ui.SVG)
 func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
+	ext.turnEls = make(map[int]ui.Element)
+	focusSig := s.wbEnsureFocusedTurnSig(ext.focusedTurnIdx)
+	if focusSig.Peek() != ext.focusedTurnIdx {
+		focusSig.Set(ext.focusedTurnIdx)
+	}
 
 	// Fork provenance divider when this workbench session was forked from a parent
 	if rec := s.activeSession(); rec != nil && rec.RelationKind == "fork" && strings.TrimSpace(rec.ForkedFromTitle) != "" {
@@ -2813,26 +3249,31 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			uMsg := m
 			lastUserMsgID = m.id
 			lastUserPrompt = m.text
-			isFocused := ext.focusedTurnIdx > 0 && ext.focusedTurnIdx == curTurn
 
-			ui.Column().Key(fmt.Sprintf("wbu-%d", m.id)).Style(
+			turnEl := ui.Column().Key(fmt.Sprintf("wbu-%d", m.id)).Style(
 				style.Width(style.Fill), style.Align(style.End), style.Gap(4),
 				style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 14, Scale: 0.97})),
 				ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 180)}),
-			).Children(func() {
-				if isFocused {
+			)
+			ext.turnEls[curTurn] = turnEl
+			turnEl.Children(func() {
+				ui.Show(func() bool {
+					return focusSig.Get() == curTurn
+				}, func() {
 					ui.Text(fmt.Sprintf(s.tr("当前聚焦 · 轮次 #%d", "Focused · Turn #%d"), curTurn)).Style(
 						style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.Primary), style.Padding(0, 4),
 					)
-				}
-				pillSt := style.Of(
+				})
+				ui.Box().Style(
 					style.MaxWidth(540), style.Padding(9, 15), style.Radius(20, 6, 20, 20),
 					style.Background(theme.Paper2), style.Position(style.Relative),
-				)
-				if isFocused {
-					pillSt = style.Of(pillSt, style.BorderWidth(1), style.BorderColor(accent.Primary.Alpha(0.45)))
-				}
-				ui.Box().Style(pillSt).Children(func() {
+					style.Dynamic(func() style.Attr {
+						if focusSig.Get() == curTurn {
+							return style.Of(style.BorderWidth(1), style.BorderColor(accent.Primary.Alpha(0.45)))
+						}
+						return style.Of(style.BorderWidth(0))
+					}),
+				).Children(func() {
 					ui.Text(uMsg.text).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
 					s.consoleRenderUserBubbleShimmer(uMsg.id, 20, 6, 20, 20)
 				})
@@ -2961,7 +3402,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 									}
 								})
 								quietIcon(fmt.Sprintf("wba-reply-%d", aMsg.id), fmt.Sprintf(s.tr("追问轮次 #%d", "Reply to turn #%d"), curTurn), lucide.Reply(), func() {
-									ext.focusedTurnIdx = curTurn
+									s.wbSetFocusedTurn(curTurn)
 									if strings.TrimSpace(s.console.inputDraft) == "" {
 										prefix := fmt.Sprintf(s.tr("针对轮次 #%d 追问：", "Follow-up on turn #%d: "), curTurn)
 										s.setConsoleDraft(prefix)

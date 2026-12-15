@@ -103,16 +103,15 @@ type psSyncRequest struct {
 }
 
 type psSyncResponse struct {
-	RoomName     string          `json:"room_name"`
-	HostName     string          `json:"host_name"`
-	TimeMode     string          `json:"time_mode"`
-	WindMode     string          `json:"wind_mode"`
-	Players      []psPlayerWire  `json:"players"`
-	Notes        []psTownNote    `json:"notes"`
-	BottleCount  int             `json:"bottle_count"`
-	FishedBottle *psDriftBottle  `json:"fished_bottle,omitempty"`
-	Events       []psNetEvent    `json:"events,omitempty"`
-	LatestSeq    int64           `json:"latest_seq"`
+	RoomName     string         `json:"room_name"`
+	HostName     string         `json:"host_name"`
+	DayPhase     float32        `json:"day_phase"`
+	WeatherMode  string         `json:"weather_mode"`
+	Players      []psPlayerWire `json:"players"`
+	BottleCount  int            `json:"bottle_count"`
+	FishedBottle *psDriftBottle `json:"fished_bottle,omitempty"`
+	Events       []psNetEvent   `json:"events,omitempty"`
+	LatestSeq    int64          `json:"latest_seq"`
 }
 
 type psRemotePlayer struct {
@@ -645,7 +644,7 @@ func (s *Shell) handlePixelStrollSyncHTTP(w http.ResponseWriter, r *http.Request
 	now := time.Now()
 	hostWire := s.buildSelfPlayerWire(st)
 	st.mu.Lock()
-	tMode, wMode := st.eng.timeMode, st.eng.windMode
+	dayPhase, weatherMode := st.eng.dayPhase, st.eng.weatherMode
 	st.mu.Unlock()
 
 	rm := st.room
@@ -703,10 +702,9 @@ func (s *Shell) handlePixelStrollSyncHTTP(w http.ResponseWriter, r *http.Request
 	resp := psSyncResponse{
 		RoomName:     rm.roomName,
 		HostName:     rm.hostName,
-		TimeMode:     tMode,
-		WindMode:     wMode,
+		DayPhase:     dayPhase,
+		WeatherMode:  weatherMode,
 		Players:      players,
-		Notes:        append([]psTownNote(nil), rm.notes...),
 		BottleCount:  len(rm.bottles),
 		FishedBottle: fished,
 		Events:       newEvents,
@@ -796,7 +794,6 @@ func (s *Shell) pixelStrollClientSyncOnce(st *pixelStrollState, addr string) {
 	rm.lastErr = ""
 	rm.roomName = sr.RoomName
 	rm.hostName = sr.HostName
-	rm.notes = sr.Notes
 	if sr.LatestSeq > rm.lastEventSeq {
 		rm.lastEventSeq = sr.LatestSeq
 	}
@@ -808,11 +805,9 @@ func (s *Shell) pixelStrollClientSyncOnce(st *pixelStrollState, addr string) {
 	rm.mu.Unlock()
 
 	st.mu.Lock()
-	if sr.TimeMode != "" {
-		st.eng.timeMode = sr.TimeMode
-	}
-	if sr.WindMode != "" {
-		st.eng.windMode = sr.WindMode
+	if sr.WeatherMode != "" {
+		st.eng.weatherMode = sr.WeatherMode
+		st.eng.dayPhase = sr.DayPhase
 	}
 	st.eng.syncRemotePlayers(sr.Players, selfWire.ID)
 	for _, ev := range sr.Events {

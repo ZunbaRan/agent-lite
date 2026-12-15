@@ -51,7 +51,7 @@ func TestWorkbenchEmptyStateRightSurfaceFix(t *testing.T) {
 func TestWorkbenchTurnMinimapAndFocus(t *testing.T) {
 	e, ct := setupWorkbenchTestEnv(t)
 	e.s.chat.msgs = []*message{
-		{id: 1, role: roleUser, text: "第一轮：分析模块边界"},
+		{id: 1, role: roleUser, text: "第一轮：\n分析模块边界与依赖关系"},
 		{id: 2, role: roleStep, steps: []stepItem{{tool: "read_file", phase: "search", doneL: "read console.go", done: true}}},
 		{id: 3, role: roleAgent, text: "第一轮分析完成。", done: true},
 		{id: 4, role: roleUser, text: "第二轮：给出重构方案"},
@@ -60,21 +60,83 @@ func TestWorkbenchTurnMinimapAndFocus(t *testing.T) {
 	e.s.invalidate()
 	settle(ct)
 
+	ext := wbExt(e.s)
+	// Quiet rail hides permanent "2/2" counter text and initializes activeTurnSig to latest turn.
 	joined := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "2/2") {
-		t.Fatalf("expected minimap counter 2/2, got: %s", joined)
+	if strings.Contains(joined, "2/2") {
+		t.Fatalf("expected quiet minimap rail without permanent 2/2 text, got: %s", joined)
 	}
+	if ext.activeTurnSig == nil || ext.activeTurnSig.Peek() != 2 {
+		t.Fatalf("expected initial activeTurnSig=2, got %v", ext.activeTurnSig)
+	}
+
+	// Verify tick metadata strips newlines and populates timestamp.
+	ticks, total := e.s.wbCollectMinimapTicks()
+	if total != 2 || len(ticks) != 2 {
+		t.Fatalf("expected 2 minimap ticks, got total=%d len=%d", total, len(ticks))
+	}
+	if strings.Contains(ticks[0].promptPreview, "\n") || !strings.Contains(ticks[0].promptPreview, "第一轮：") {
+		t.Fatalf("expected newline-stripped promptPreview, got %q", ticks[0].promptPreview)
+	}
+	if strings.TrimSpace(ticks[0].timestamp) == "" {
+		t.Fatalf("expected non-empty tick timestamp")
+	}
+
+	// Clicking quiet rail tick Turn #1 updates focus & activeTurnSig with ZERO full rebuild.
+	revBefore := e.s.revSig().Peek()
 	if err := ct.Click("Turn #1"); err != nil {
 		t.Fatalf("click minimap Turn #1: %v", err)
 	}
 	settle(ct)
 
-	if wbExt(e.s).focusedTurnIdx != 1 {
-		t.Fatalf("expected focusedTurnIdx=1, got %d", wbExt(e.s).focusedTurnIdx)
+	if got := e.s.revSig().Peek(); got != revBefore {
+		t.Fatalf("expected minimap tick jump without full rebuild: rev %d -> %d", revBefore, got)
+	}
+	if ext.focusedTurnIdx != 1 {
+		t.Fatalf("expected focusedTurnIdx=1, got %d", ext.focusedTurnIdx)
+	}
+	if ext.activeTurnSig.Peek() != 1 {
+		t.Fatalf("expected activeTurnSig=1 after clicking Turn #1, got %d", ext.activeTurnSig.Peek())
 	}
 	joined = strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "1/2") || !strings.Contains(joined, "当前聚焦 · 轮次 #1") {
+	if !strings.Contains(joined, "当前聚焦 · 轮次 #1") {
 		t.Fatalf("expected focused turn #1 indicator, got: %s", joined)
+	}
+
+	// Hovering rail expands solid catalog card with header counter, quick actions & all turns.
+	if err := ct.Hover("Turn #1"); err != nil {
+		t.Fatalf("hover minimap Turn #1: %v", err)
+	}
+	settle(ct)
+
+	joined = strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"轮次 1 / 2", "顶部", "最新", "01", "02", "第二轮：给出重构方案"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected expanded minimap catalog to contain %q, got: %s", want, joined)
+		}
+	}
+
+	// Quick button "最新" jumps back to latest turn reactively.
+	if err := ct.Click("最新"); err != nil {
+		t.Fatalf("click minimap 最新: %v", err)
+	}
+	settle(ct)
+	if ext.activeTurnSig.Peek() != 2 {
+		t.Fatalf("expected activeTurnSig=2 after clicking 最新, got %d", ext.activeTurnSig.Peek())
+	}
+	joined = strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(joined, "轮次 2 / 2") {
+		t.Fatalf("expected reactive catalog header 轮次 2 / 2, got: %s", joined)
+	}
+
+	// Verify >24 turns uniform sampling caps rail ticks at 20 while preserving first & last turn.
+	many := make([]wbMinimapTick, 30)
+	for i := range many {
+		many[i] = wbMinimapTick{turnIdx: i + 1, isUser: true, label: "Turn"}
+	}
+	sampled := wbSampleMinimapTicks(many)
+	if len(sampled) != 20 || sampled[0].turnIdx != 1 || sampled[len(sampled)-1].turnIdx != 30 {
+		t.Fatalf("expected 30 turns sampled to 20 ticks spanning 1..30, got len=%d first=%d last=%d", len(sampled), sampled[0].turnIdx, sampled[len(sampled)-1].turnIdx)
 	}
 }
 

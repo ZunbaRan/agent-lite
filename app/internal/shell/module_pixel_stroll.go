@@ -20,20 +20,18 @@ import (
 // ==================== BUILT-IN MODULE: 微风小镇 (PIXEL STROLL) ====================
 //
 // Stardew-Valley-inspired Pelican Town strolling village built on Agent Lite's
-// pluggable Module Harness — zero 3D engine, pure 2D 384x216 nearest-neighbor
-// pixel canvas combining:
+// pluggable Module Harness — zero 3D engine, pure 2D 480x270 60fps nearest-
+// neighbor pixel canvas combining:
 //   - Multi-part Sprite Stacking voxel Pelican Town buildings, bridges, sakura/
-//     pine trees, lampposts, windsock, villagers, remote LAN colleagues, and
-//     sprinting A2A Courier Cat sharing one physical depth buffer + 2.15x
-//     vertical slice-explosion toggle.
-//   - ~67k fixed-root directional grass blades driven by a unified vector wind
-//     field (spring traveling waves, Kajiya-Kay golden crests, footstep parting
-//     for both you & LAN friends, V = m/(1+0.68m) warm lighting, 4x4 Bayer).
-//   - Zero-token LAN Multiplayer Host/Join room (live positions, spatial bubbles,
-//     shared Pelican Town Bulletin Board, synced water ripples & sakura bursts,
-//     and Pelican River Drift Bottles).
-//   - Agent Lite Soul Integrations: real A2A Courier Cat delivery animation &
-//     Brookside Focus-Timer Fishing + Drift Bottles.
+//     pine trees, lampposts, windsock, 7 handcrafted crops & flower bouquets,
+//     interactive metal trash cans, villagers, remote LAN colleagues, and
+//     sprinting A2A Courier Cat sharing one physical depth buffer.
+//   - ~65k fixed-root directional grass blades driven by a unified vector wind
+//     field + automatic smooth day-cycle & weather (Spring Morning -> Noon ->
+//     Sunset -> Starry Dusk + Sunny / Breeze / Sakura Rain).
+//   - Zero-stat cozy gameplay (Farming, Watering, Trash Rummaging, Fishing &
+//     Drift Bottles), AI Villager Auto-Dialogue reusing Agent Lite's provider,
+//     and zero-token LAN Multiplayer Host/Join rooms.
 
 const (
 	pixelStrollModuleID  = "pixel-stroll"
@@ -48,16 +46,16 @@ func init() {
 }
 
 type pixelStrollPersisted struct {
-	PlayerX    float32         `json:"player_x"`
-	PlayerY    float32         `json:"player_y"`
-	Outfit     int             `json:"outfit"`
-	TimeMode   string          `json:"time_mode"`
-	WindMode   string          `json:"wind_mode"`
-	TotalSteps int             `json:"total_steps"`
-	Status     string          `json:"status,omitempty"`
-	Notes      []psTownNote    `json:"notes,omitempty"`
-	Bottles    []psDriftBottle `json:"bottles,omitempty"`
-	Catches    []string        `json:"catches,omitempty"`
+	PlayerX      float32         `json:"player_x"`
+	PlayerY      float32         `json:"player_y"`
+	Outfit       int             `json:"outfit"`
+	TotalSteps   int             `json:"total_steps"`
+	Status       string          `json:"status,omitempty"`
+	AINPCEnabled *bool           `json:"ai_npc_enabled,omitempty"`
+	SelectedCrop int             `json:"selected_crop,omitempty"`
+	FarmPlots    []psFarmPlot    `json:"farm_plots,omitempty"`
+	Bottles      []psDriftBottle `json:"bottles,omitempty"`
+	Catches      []string        `json:"catches,omitempty"`
 }
 
 type pixelStrollState struct {
@@ -72,23 +70,22 @@ type pixelStrollState struct {
 	pointerDown  bool
 	lastDragWalk time.Time
 
-	// Fitted 16:9 image rect inside canvas element for exact click -> 384x216 mapping.
+	// Fitted 16:9 image rect inside canvas element for exact click -> 480x270 mapping.
 	imgRelX float32
 	imgRelY float32
 	imgRelW float32
 	imgRelH float32
 
-	// Held movement keys for smooth WASD / Arrow strolling.
+	// Held movement keys for smooth 60fps WASD / Arrow strolling.
 	keyUp    bool
 	keyDown  bool
 	keyLeft  bool
 	keyRight bool
 
-	// Active compact drawer below canvas: "" | "lan" | "board" | "fishing"
+	// Active compact drawer below canvas: "" | "lan" | "fishing"
 	activeDrawer string
 	draftBubble  string
 	draftJoin    string
-	draftNote    string
 	draftBottle  string
 }
 
@@ -145,13 +142,18 @@ func (st *pixelStrollState) ensureInitialized(s *Shell) {
 				if saved.Outfit >= 0 && saved.Outfit < len(st.eng.charModels) {
 					st.eng.playerOutfit = saved.Outfit
 				}
-				switch saved.TimeMode {
-				case "morning", "noon", "sunset":
-					st.eng.timeMode = saved.TimeMode
+				if saved.AINPCEnabled != nil {
+					st.eng.aiNPCEnabled = *saved.AINPCEnabled
 				}
-				switch saved.WindMode {
-				case "gentle", "breeze", "gust":
-					st.eng.windMode = saved.WindMode
+				if saved.SelectedCrop >= 0 && saved.SelectedCrop < len(psCropCatalog) {
+					st.eng.selectedCrop = saved.SelectedCrop
+				}
+				if len(saved.FarmPlots) == len(st.eng.farmPlots) {
+					for i := range saved.FarmPlots {
+						st.eng.farmPlots[i].CropIdx = saved.FarmPlots[i].CropIdx
+						st.eng.farmPlots[i].Stage = saved.FarmPlots[i].Stage
+						st.eng.farmPlots[i].Watered = saved.FarmPlots[i].Watered
+					}
 				}
 				if saved.TotalSteps > 0 {
 					st.eng.totalSteps = saved.TotalSteps
@@ -163,9 +165,6 @@ func (st *pixelStrollState) ensureInitialized(s *Shell) {
 				st.room.mu.Lock()
 				if strings.TrimSpace(saved.Status) != "" {
 					st.room.myStatus = strings.TrimSpace(saved.Status)
-				}
-				if len(saved.Notes) > 0 {
-					st.room.notes = saved.Notes
 				}
 				if len(saved.Bottles) > 0 {
 					st.room.bottles = saved.Bottles
@@ -185,25 +184,24 @@ func (st *pixelStrollState) persistLocked(s *Shell) {
 	}
 	st.room.mu.Lock()
 	status := st.room.myStatus
-	var notes []psTownNote
 	var bottles []psDriftBottle
 	if st.room.mode != "client" {
-		notes = append([]psTownNote(nil), st.room.notes...)
 		bottles = append([]psDriftBottle(nil), st.room.bottles...)
 	}
 	st.room.mu.Unlock()
 
+	aiOn := st.eng.aiNPCEnabled
 	payload := pixelStrollPersisted{
-		PlayerX:    st.eng.playerX,
-		PlayerY:    st.eng.playerY,
-		Outfit:     st.eng.playerOutfit,
-		TimeMode:   st.eng.timeMode,
-		WindMode:   st.eng.windMode,
-		TotalSteps: st.eng.totalSteps,
-		Status:     status,
-		Notes:      notes,
-		Bottles:    bottles,
-		Catches:    append([]string(nil), st.eng.fishing.catches...),
+		PlayerX:      st.eng.playerX,
+		PlayerY:      st.eng.playerY,
+		Outfit:       st.eng.playerOutfit,
+		TotalSteps:   st.eng.totalSteps,
+		Status:       status,
+		AINPCEnabled: &aiOn,
+		SelectedCrop: st.eng.selectedCrop,
+		FarmPlots:    append([]psFarmPlot(nil), st.eng.farmPlots...),
+		Bottles:      bottles,
+		Catches:      append([]string(nil), st.eng.fishing.catches...),
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -240,24 +238,8 @@ func (st *pixelStrollState) setKey(s *Shell, ev ui.KeyEvent, down bool) bool {
 			go st.emitRoomEvent(s, "wave", wx, wy, "")
 		}
 		return true
-	case ui.KeyX:
-		if down && !ev.Repeat && st.eng != nil {
-			st.toggleSliceLocked()
-		}
-		return true
 	}
 	return false
-}
-
-func (st *pixelStrollState) toggleSliceLocked() {
-	if st.eng.sliceTarget > 1.5 {
-		st.eng.sliceTarget = 1.0
-		st.eng.playerBubble = "合回正常视角"
-	} else {
-		st.eng.sliceTarget = 2.15
-		st.eng.playerBubble = "2.15× 切片拆解！纯 2D 体素层"
-	}
-	st.eng.playerBubTTL = 3.2
 }
 
 func (st *pixelStrollState) sayBubble(s *Shell, text string) {
@@ -300,31 +282,33 @@ func pixelStrollModuleDefinition() AgentLiteModule {
 	return AgentLiteModule{
 		ID:          pixelStrollModuleID,
 		Name:        "微风小镇",
-		Version:     "1.2.0",
+		Version:     "2.0.0",
 		Author:      "Agent Lite",
-		Description: "复刻星露谷「鹈鹕镇」的 384×216 纯 2D 体素切片与动态草海漫步小镇：支持局域网开房联机逛街、共享公告栏、A2A 橘猫传信动画、溪边番茄钟垂钓与漂流瓶。",
+		Description: "复刻星露谷「鹈鹕镇」的 480×270 60fps 纯 2D 体素与动态草海漫步小镇：自动昼夜天气与樱花细雨、零数值阳光农场种地浇水（防风草/南瓜/土豆/花椰菜/花束）、翻垃圾桶、溪边垂钓漂流瓶、AI 镇民靠近自动对话与局域网联机。",
 		Enabled:     true,
 		SkillName:   "pixel-stroll",
 		SkillMarkdown: `# 微风小镇 (pixel-stroll)
 通过 ` + "`module_control`" + ` 操控像素漫步小镇（鹈鹕镇）模块（禁止直接读写 ` + "`modules_data/pixel-stroll/`" + `）：
-- ` + "`status`" + `：查看角色位置、附近地标、步数、天色、风力、局域网房间状态与钓鱼状态。
-- ` + "`walk_to`" + `：参数 ` + "`place`" + `（` + "`plaza`" + `/` + "`pierres`" + `/` + "`clinic`" + `/` + "`saloon`" + `/` + "`farmhouse`" + `/` + "`bridge`" + `/` + "`blacksmith`" + `/` + "`fountain`" + `/` + "`windsock`" + `），漫步前往地标。
-- ` + "`set_atmosphere`" + `：参数 ` + "`time`" + `（` + "`morning`" + `/` + "`noon`" + `/` + "`sunset`" + `）、` + "`wind`" + `（` + "`gentle`" + `/` + "`breeze`" + `/` + "`gust`" + `）、` + "`slice_view`" + `（bool，切换 2.15× 切片拆解）。
-- ` + "`set_outfit`" + `：参数 ` + "`outfit`" + `（0-3），切换像素穿搭。
+- ` + "`status`" + `：查看角色位置、附近地标、步数、自动天气、农场作物、AI 镇民开关、局域网房间与钓鱼状态。
+- ` + "`walk_to`" + `：参数 ` + "`place`" + `（` + "`farm`" + `/` + "`plaza`" + `/` + "`pierres`" + `/` + "`clinic`" + `/` + "`saloon`" + `/` + "`farmhouse`" + `/` + "`bridge`" + `/` + "`blacksmith`" + `/` + "`fountain`" + `/` + "`windsock`" + `），漫步前往地标。
+- ` + "`farm`" + `：参数 ` + "`op`" + `（` + "`plant`" + ` 种地 / ` + "`water`" + ` 浇水 / ` + "`select_crop`" + ` 选种子），可选 ` + "`crop`" + `（` + "`parsnip`" + `/` + "`pumpkin`" + `/` + "`potato`" + `/` + "`cauliflower`" + `/` + "`tulip`" + `/` + "`sunflower`" + `/` + "`lavender`" + `）。
+- ` + "`rummage_trash`" + `：去翻找最近的铁皮垃圾桶，看看能翻出什么有趣小彩蛋。
+- ` + "`ai_npc`" + `：参数 ` + "`enabled`" + `（bool），开启或关闭 NPC 靠近自动发言（沿用 Agent Lite 当前 Provider）。
+- ` + "`set_outfit`" + `：参数 ` + "`outfit`" + `（0-5），切换像素穿搭。
 - ` + "`say`" + `：参数 ` + "`text`" + `，头顶冒气泡并同步给局域网同镇同事。
 - ` + "`lan_room`" + `：参数 ` + "`op`" + `（` + "`host`" + ` 开启小镇主机 / ` + "`join`" + ` 加入主机 / ` + "`leave`" + ` 离开 / ` + "`status`" + `），可选 ` + "`room_name`" + ` 或 ` + "`addr`" + `。
-- ` + "`bulletin`" + `：参数 ` + "`op`" + `（` + "`list`" + ` / ` + "`post`" + `），可选 ` + "`text`" + `，查看或在皮埃尔门口全镇共享公告栏贴纸条。
 - ` + "`fishing`" + `：参数 ` + "`op`" + `（` + "`start`" + ` / ` + "`reel`" + ` / ` + "`toss_bottle`" + `），可选 ` + "`seconds`" + `（默认 300）或 ` + "`text`" + `（漂流瓶内容）。
 - ` + "`dispatch_courier`" + `：参数 ` + "`peer`" + `、` + "`subject`" + `、` + "`incoming`" + `（bool），在小镇派出 A2A 信使橘猫叼金信封跑腿送件。
 - 打开看板内页：` + "`module_control(action:\"open_page\", module_id:\"pixel-stroll\", page_id:\"town\")`" + `；或用 ` + "`open_fragment(\"surface:module:pixel-stroll/town\")`" + ` 弹出桌面悬浮小镇卡片。`,
 		Actions: []ModuleActionSpec{
-			{Name: "status", Description: "查看微风小镇（鹈鹕镇）位置、局域网房间、公告栏与垂钓状态", ReadOnly: true},
-			{Name: "walk_to", Description: "让小人漫步前往鹈鹕镇地标", ParamsHint: `{"place":"pierres"}`},
-			{Name: "set_atmosphere", Description: "切换天色、风场或 2.15× 切片拆解视图", ParamsHint: `{"time":"sunset","wind":"breeze","slice_view":false}`},
-			{Name: "set_outfit", Description: "切换小人像素穿搭（0-3）", ParamsHint: `{"outfit":2}`},
-			{Name: "say", Description: "让小人冒头顶气泡并同步给局域网同镇同事", ParamsHint: `{"text":"去星之果实餐吧坐坐！"}`},
+			{Name: "status", Description: "查看微风小镇位置、自动天气、阳光农场、AI 镇民与联机状态", ReadOnly: true},
+			{Name: "walk_to", Description: "让小人漫步前往鹈鹕镇地标（含 farm 阳光农场）", ParamsHint: `{"place":"farm"}`},
+			{Name: "farm", Description: "阳光农场零数值种地/浇水/选种（op: plant|water|select_crop）", ParamsHint: `{"op":"plant","crop":"pumpkin"}`},
+			{Name: "rummage_trash", Description: "翻找最近的鹈鹕镇铁皮垃圾桶", ParamsHint: `{}`},
+			{Name: "ai_npc", Description: "开关 AI 镇民靠近自动发言（复用 Agent Lite Provider）", ParamsHint: `{"enabled":true}`},
+			{Name: "set_outfit", Description: "切换小人像素穿搭（0-5）", ParamsHint: `{"outfit":2}`},
+			{Name: "say", Description: "让小人冒头顶气泡并同步给局域网同镇同事", ParamsHint: `{"text":"阳光农场的向日葵开了！"}`},
 			{Name: "lan_room", Description: "局域网小镇开房/加入/离开（op: host|join|leave|status）", ParamsHint: `{"op":"host","room_name":"产品组的鹈鹕镇"}`},
-			{Name: "bulletin", Description: "查看或发布皮埃尔门口全镇共享公告栏便签（op: list|post）", ParamsHint: `{"op":"post","text":"三点拼霸王茶姬！"}`},
 			{Name: "fishing", Description: "溪边番茄钟挂机垂钓或向鹈鹕河扔漂流瓶（op: start|reel|toss_bottle）", ParamsHint: `{"op":"start","seconds":300}`},
 			{Name: "dispatch_courier", Description: "在鹈鹕镇派出 A2A 信使橘猫叼金信封跑腿送件", ParamsHint: `{"peer":"Alice","subject":"方案已更新","incoming":true}`},
 		},
@@ -332,7 +316,7 @@ func pixelStrollModuleDefinition() AgentLiteModule {
 			{
 				ID:       pixelStrollPageID,
 				Title:    "微风小镇",
-				Subtitle: "星露谷鹈鹕镇像素漫步 · 局域网联机 · 垂钓漂流瓶",
+				Subtitle: "480×270 60fps 鹈鹕镇漫步 · 阳光农场 · AI 镇民 · 局域网联机",
 				RenderPage: func(s *Shell) {
 					s.renderPixelStrollPage()
 				},
@@ -365,38 +349,45 @@ func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (
 		e := st.eng
 		landmark, hint := e.nearLandmark, e.nearHint
 		px, py, steps, grass := int(e.playerX), int(e.playerY), e.totalSteps, e.totalGrass
-		tMode, wMode, sliceOn, outfit := e.timeMode, e.windMode, e.sliceTarget > 1.5, e.playerOutfit
+		weatherLbl, aiOn, outfit := e.weatherDisplayLabel(), e.aiNPCEnabled, e.playerOutfit
+		cropDef := psCropCatalog[e.selectedCrop%len(psCropCatalog)]
+		planted := 0
+		for _, fp := range e.farmPlots {
+			if fp.CropIdx >= 0 {
+				planted++
+			}
+		}
 		fishingOn, fishRemain := e.fishing.active, int(e.fishing.remainSec)
 		remoteCnt := len(e.remotePlayers)
 		st.mu.Unlock()
 
 		st.room.mu.Lock()
-		rMode, rName, rAddr, noteCnt, btlCnt := st.room.mode, st.room.roomName, st.room.hostAddr, len(st.room.notes), len(st.room.bottles)
+		rMode, rName, rAddr, btlCnt := st.room.mode, st.room.roomName, st.room.hostAddr, len(st.room.bottles)
 		st.room.mu.Unlock()
 
 		data := map[string]any{
-			"landmark":     landmark,
-			"hint":         hint,
-			"x":            px,
-			"y":            py,
-			"total_steps":  steps,
-			"grass_blades": grass,
-			"time_mode":    tMode,
-			"wind_mode":    wMode,
-			"slice_view":   sliceOn,
-			"outfit":       outfit,
-			"outfit_name":  pixelStrollOutfitNames[outfit%len(pixelStrollOutfitNames)],
-			"lan_mode":     rMode,
-			"room_name":    rName,
-			"room_addr":    rAddr,
-			"players":      1 + remoteCnt,
-			"notes_count":  noteCnt,
-			"bottle_count": btlCnt,
-			"fishing":      fishingOn,
-			"fish_remain":  fishRemain,
+			"landmark":       landmark,
+			"hint":           hint,
+			"x":              px,
+			"y":              py,
+			"total_steps":    steps,
+			"grass_blades":   grass,
+			"weather":        weatherLbl,
+			"ai_npc_enabled": aiOn,
+			"selected_crop":  cropDef.ID,
+			"planted_plots":  planted,
+			"outfit":         outfit,
+			"outfit_name":    pixelStrollOutfitNames[outfit%len(pixelStrollOutfitNames)],
+			"lan_mode":       rMode,
+			"room_name":      rName,
+			"room_addr":      rAddr,
+			"players":        1 + remoteCnt,
+			"bottle_count":   btlCnt,
+			"fishing":        fishingOn,
+			"fish_remain":    fishRemain,
 		}
-		msg := fmt.Sprintf("当前漫步在「%s」（累计 %d 步 · 联机模式 %s · 同镇 %d 人 · 公告 %d 条 · 漂流瓶 %d 个）",
-			landmark, steps, rMode, 1+remoteCnt, noteCnt, btlCnt)
+		msg := fmt.Sprintf("当前漫步在「%s」（%s · 农场已种 %d/16 块 · AI 镇民=%v · 联机 %s · 同镇 %d 人）",
+			landmark, weatherLbl, planted, aiOn, rMode, 1+remoteCnt)
 		return ModuleActionResult{OK: true, Message: msg, Data: data}, nil
 
 	case "walk_to":
@@ -412,7 +403,7 @@ func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (
 		}
 		st.mu.Unlock()
 		if !ok {
-			return ModuleActionResult{}, fmt.Errorf("unknown landmark %q (available: plaza, pierres, clinic, saloon, farmhouse, bridge, blacksmith, fountain, windsock)", place)
+			return ModuleActionResult{}, fmt.Errorf("unknown landmark %q (available: farm, plaza, pierres, clinic, saloon, farmhouse, bridge, blacksmith, fountain, windsock)", place)
 		}
 		s.pixelStrollInvalidate()
 		return ModuleActionResult{
@@ -421,43 +412,74 @@ func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (
 			Data:    map[string]any{"landmark": name},
 		}, nil
 
-	case "set_atmosphere":
+	case "farm":
+		op, _ := payload["op"].(string)
+		cropArg, _ := payload["crop"].(string)
 		st.mu.Lock()
-		if tMode, ok := payload["time"].(string); ok {
-			switch strings.ToLower(strings.TrimSpace(tMode)) {
-			case "morning", "春晨":
-				st.eng.timeMode = "morning"
-			case "noon", "晴午":
-				st.eng.timeMode = "noon"
-			case "sunset", "金暮", "dusk":
-				st.eng.timeMode = "sunset"
+		if strings.TrimSpace(cropArg) != "" {
+			q := strings.ToLower(strings.TrimSpace(cropArg))
+			for i, def := range psCropCatalog {
+				if q == def.ID || strings.Contains(def.Name, strings.TrimSpace(cropArg)) {
+					st.eng.selectedCrop = i
+					break
+				}
 			}
 		}
-		if wMode, ok := payload["wind"].(string); ok {
-			switch strings.ToLower(strings.TrimSpace(wMode)) {
-			case "gentle", "calm", "微风":
-				st.eng.windMode = "gentle"
-			case "breeze", "春风":
-				st.eng.windMode = "breeze"
-			case "gust", "gusty", "阵风":
-				st.eng.windMode = "gust"
-			}
-		}
-		if sv, ok := payload["slice_view"].(bool); ok {
-			if sv {
-				st.eng.sliceTarget = 2.15
-			} else {
-				st.eng.sliceTarget = 1.0
-			}
+		var detail string
+		switch strings.ToLower(strings.TrimSpace(op)) {
+		case "water":
+			detail, _ = st.eng.waterNearestPlot()
+		case "select_crop":
+			def := psCropCatalog[st.eng.selectedCrop%len(psCropCatalog)]
+			detail = "已切换种子为「" + def.Name + "」"
+			st.eng.playerBubble = def.Icon + " 换上「" + def.Name + "」种子啦！"
+			st.eng.playerBubTTL = 2.6
+		default:
+			detail, _ = st.eng.plantNearestPlot()
 		}
 		st.persistLocked(s)
-		tMode, wMode, sv := st.eng.timeMode, st.eng.windMode, st.eng.sliceTarget > 1.5
+		selDef := psCropCatalog[st.eng.selectedCrop%len(psCropCatalog)]
 		st.mu.Unlock()
 		s.pixelStrollInvalidate()
 		return ModuleActionResult{
 			OK:      true,
-			Message: fmt.Sprintf("已切换小镇氛围：天色=%s · 风场=%s · 切片拆解=%v", tMode, wMode, sv),
-			Data:    map[string]any{"time": tMode, "wind": wMode, "slice_view": sv},
+			Message: "阳光农场操作完成：" + detail,
+			Data:    map[string]any{"op": op, "crop": selDef.ID, "detail": detail},
+		}, nil
+
+	case "rummage_trash":
+		st.mu.Lock()
+		detail, ok := st.eng.rummageNearestTrash()
+		st.mu.Unlock()
+		if !ok {
+			return ModuleActionResult{}, fmt.Errorf("no trash can available")
+		}
+		s.pixelStrollInvalidate()
+		return ModuleActionResult{
+			OK:      true,
+			Message: "翻垃圾桶：" + detail,
+			Data:    map[string]any{"detail": detail},
+		}, nil
+
+	case "ai_npc":
+		st.mu.Lock()
+		if v, ok := payload["enabled"].(bool); ok {
+			st.eng.aiNPCEnabled = v
+		} else {
+			st.eng.aiNPCEnabled = !st.eng.aiNPCEnabled
+		}
+		aiOn := st.eng.aiNPCEnabled
+		st.persistLocked(s)
+		st.mu.Unlock()
+		s.pixelStrollInvalidate()
+		stateText := "已关闭"
+		if aiOn {
+			stateText = "已开启（靠近镇民将沿用 Agent Lite 当前 Provider 自动搭话）"
+		}
+		return ModuleActionResult{
+			OK:      true,
+			Message: "AI 镇民自动对话" + stateText,
+			Data:    map[string]any{"enabled": aiOn},
 		}, nil
 
 	case "set_outfit":
@@ -532,30 +554,6 @@ func (s *Shell) handlePixelStrollAction(action string, payload map[string]any) (
 				Data:    map[string]any{"mode": mode, "room_name": rName, "addr": addr},
 			}, nil
 		}
-
-	case "bulletin":
-		op, _ := payload["op"].(string)
-		if strings.EqualFold(strings.TrimSpace(op), "post") {
-			text, _ := payload["text"].(string)
-			note, ok := st.postBulletinNote(s, text)
-			if !ok {
-				return ModuleActionResult{}, fmt.Errorf("text is required for bulletin post")
-			}
-			s.pixelStrollInvalidate()
-			return ModuleActionResult{
-				OK:      true,
-				Message: fmt.Sprintf("已在皮埃尔门口公告栏贴出便签：「%s」", note.Text),
-				Data:    map[string]any{"note": note},
-			}, nil
-		}
-		st.room.mu.Lock()
-		notes := append([]psTownNote(nil), st.room.notes...)
-		st.room.mu.Unlock()
-		return ModuleActionResult{
-			OK:      true,
-			Message: fmt.Sprintf("鹈鹕镇公告栏目前共有 %d 条共享便签", len(notes)),
-			Data:    map[string]any{"notes": notes},
-		}, nil
 
 	case "fishing":
 		op, _ := payload["op"].(string)
@@ -634,10 +632,9 @@ func (s *Shell) renderPixelStrollPage() {
 	st.mu.Lock()
 	e := st.eng
 	nearLandmark := e.nearLandmark
-	totalSteps := e.totalSteps
-	timeMode := e.timeMode
-	windMode := e.windMode
-	sliceActive := e.sliceTarget > 1.5
+	weatherLbl := e.weatherDisplayLabel()
+	aiNPCOn := e.aiNPCEnabled
+	selectedCrop := e.selectedCrop % len(psCropCatalog)
 	outfitIdx := e.playerOutfit % len(pixelStrollOutfitNames)
 	fishingActive := e.fishing.active
 	fishRemain := int(e.fishing.remainSec)
@@ -662,7 +659,6 @@ func (s *Shell) renderPixelStrollPage() {
 	roomAddr := st.room.hostAddr
 	roomErr := st.room.lastErr
 	myStatus := st.room.myStatus
-	notes := append([]psTownNote(nil), st.room.notes...)
 	bottleCount := len(st.room.bottles)
 	discovered := make([]psDiscoveredHost, 0, len(st.room.discovered))
 	for _, d := range st.room.discovered {
@@ -699,10 +695,10 @@ func (s *Shell) renderPixelStrollPage() {
 	}
 
 	renderBody := func() {
-		// 1. Slim Quiet M3E status & utility bar above the 384x216 viewport
+		// 1. Clean Quiet M3E top status bar: location, auto-weather pill, LAN status, AI Villager toggle & outfit
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 			s.consolePill("📍 "+nearLandmark, theme.SurfaceContainer, theme.Ink)
-			s.consolePill(fmt.Sprintf("👣 %d 步", totalSteps), theme.SurfaceContainer, theme.Ink2)
+			s.consolePill(weatherLbl, theme.SurfaceLow, theme.Ink2)
 
 			lanTag := "🌐 单机小镇"
 			switch lanMode {
@@ -715,13 +711,20 @@ func (s *Shell) renderPixelStrollPage() {
 
 			ui.Spacer()
 
-			sliceLbl := "2.15× 切片"
-			if sliceActive {
-				sliceLbl = "✓ 2.15× 切片中"
+			aiLbl := "🤖 AI 镇民：关"
+			if aiNPCOn {
+				aiLbl = "🤖 AI 镇民：开"
 			}
-			s.consoleQuietBtn("ps-slice-btn", sliceLbl, func() {
+			s.consoleQuietBtn("ps-ai-npc-btn", aiLbl, func() {
 				st.mu.Lock()
-				st.toggleSliceLocked()
+				st.eng.aiNPCEnabled = !st.eng.aiNPCEnabled
+				if st.eng.aiNPCEnabled {
+					st.eng.playerBubble = "🤖 AI 镇民对话已开启，靠近聊聊吧～"
+				} else {
+					st.eng.playerBubble = "已切回本地镇民语录"
+				}
+				st.eng.playerBubTTL = 2.8
+				st.persistLocked(s)
 				st.mu.Unlock()
 				s.pixelStrollInvalidate()
 			})
@@ -741,10 +744,10 @@ func (s *Shell) renderPixelStrollPage() {
 			}
 		})
 
-		// 2. Crisp nearest-neighbor 384x216 Pelican Town viewport
-		vpH := float32(396)
+		// 2. Crisp nearest-neighbor 480x270 60fps Pelican Town viewport
+		vpH := float32(414)
 		if compact {
-			vpH = 276
+			vpH = 282
 		}
 		ui.Box().Key("ps-viewport").Style(
 			style.Width(style.Fill), style.Height(vpH), style.Radius(16),
@@ -752,7 +755,7 @@ func (s *Shell) renderPixelStrollPage() {
 			style.BorderWidth(1), style.BorderColor(theme.Line),
 			style.Cursor(style.CursorPointer),
 		).Focusable().Role(ui.RoleButton).
-			Label(s.tr("微风小镇像素画布（点击漫步或投石激水，WASD/方向键行走，空格扬花瓣）", "Breeze Town pixel canvas (click to stroll or skip pebbles, WASD/Arrows to walk, Space to wave)")).
+			Label(s.tr("微风小镇 480×270 像素画布（点地漫步、点菜地种花浇水、点垃圾桶翻找、点溪水打水漂，WASD/方向键行走）", "Breeze Town 480x270 pixel canvas (click to stroll, farm, rummage trash cans, or skip pebbles)")).
 			OnPointer(func(ev ui.PointerEvent) {
 				var rippleEmit bool
 				var rwx, rwy float32
@@ -772,7 +775,7 @@ func (s *Shell) renderPixelStrollPage() {
 						}
 					}
 				case ui.PointerMove:
-					if st.pointerDown && time.Since(st.lastDragWalk) >= 85*time.Millisecond {
+					if st.pointerDown && time.Since(st.lastDragWalk) >= 32*time.Millisecond {
 						st.lastDragWalk = time.Now()
 						if sx, sy, ok := st.mapPointerToViewLocked(ev.X, ev.Y); ok {
 							st.eng.clickWorld(sx, sy)
@@ -802,13 +805,14 @@ func (s *Shell) renderPixelStrollPage() {
 				s.paintPixelStrollViewport(p, r, st)
 			})
 
-		// 3. Quick stroll destinations across Pelican Town
+		// 3. Quick stroll destinations across Pelican Town (Sunshine Farm right up front!)
 		ui.Row().Style(style.Align(style.Center), style.Gap(5), style.Wrap(true)).Children(func() {
 			ui.Text(s.tr("去逛逛：", "Stroll:")).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
 			dests := []struct {
 				id    string
 				label string
 			}{
+				{"farm", "🌾 阳光农场"},
 				{"plaza", "🏛️ 镇广场"},
 				{"pierres", "🏪 皮埃尔"},
 				{"saloon", "🍺 餐吧"},
@@ -831,43 +835,47 @@ func (s *Shell) renderPixelStrollPage() {
 			}
 		})
 
-		// 4. Atmosphere + Wind + 3 Feature Drawers (LAN Host/Join, Bulletin Board, Fishing/Bottles)
+		// 4. Zero-Stat Cozy Activity Bar: Seed picker, Plant, Water, Rummage Trash, Fish & LAN!
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-			timeLabels := []string{"春晨", "晴午", "金暮"}
-			timeKeys := []string{"morning", "noon", "sunset"}
-			tIdx := 1
-			for i, k := range timeKeys {
-				if k == timeMode {
-					tIdx = i
-					break
-				}
-			}
-			s.consoleFilterChips("ps-time-chips", timeLabels, tIdx, func(i int) {
+			curCrop := psCropCatalog[selectedCrop]
+			s.consoleQuietBtn("ps-crop-pick", curCrop.Icon+" 种子："+curCrop.Name, func() {
 				st.mu.Lock()
-				st.eng.timeMode = timeKeys[i]
+				st.eng.selectedCrop = (st.eng.selectedCrop + 1) % len(psCropCatalog)
+				nextCrop := psCropCatalog[st.eng.selectedCrop]
+				st.eng.playerBubble = nextCrop.Icon + " 换上「" + nextCrop.Name + "」种子！"
+				st.eng.playerBubTTL = 2.4
 				st.persistLocked(s)
 				st.mu.Unlock()
 				s.pixelStrollInvalidate()
 			})
-
-			windLabels := []string{"微风", "春风", "阵风"}
-			windKeys := []string{"gentle", "breeze", "gust"}
-			wIdx := 1
-			for i, k := range windKeys {
-				if k == windMode {
-					wIdx = i
-					break
-				}
-			}
-			s.consoleFilterChips("ps-wind-chips", windLabels, wIdx, func(i int) {
+			s.consoleQuietBtn("ps-farm-plant", "🌱 种地", func() {
 				st.mu.Lock()
-				st.eng.windMode = windKeys[i]
+				st.eng.plantNearestPlot()
 				st.persistLocked(s)
+				st.mu.Unlock()
+				s.pixelStrollInvalidate()
+			})
+			s.consoleQuietBtn("ps-farm-water", "💧 浇水", func() {
+				st.mu.Lock()
+				st.eng.waterNearestPlot()
+				st.persistLocked(s)
+				st.mu.Unlock()
+				s.pixelStrollInvalidate()
+			})
+			s.consoleQuietBtn("ps-trash-btn", "🗑️ 翻垃圾", func() {
+				st.mu.Lock()
+				st.eng.rummageNearestTrash()
 				st.mu.Unlock()
 				s.pixelStrollInvalidate()
 			})
 
 			ui.Spacer()
+
+			fishBtnLbl := fmt.Sprintf("🎣 钓鱼/漂流瓶(%d)", bottleCount)
+			if fishingActive {
+				fishBtnLbl = fmt.Sprintf("🎣 钓鱼中 %02d:%02d", fishRemain/60, fishRemain%60)
+			}
+			s.consoleQuietBtn("ps-tab-fish", fishBtnLbl, func() { toggleDrawer("fishing") })
 
 			lanBtnLbl := "🌐 局域网联机"
 			if lanMode == "host" {
@@ -876,13 +884,6 @@ func (s *Shell) renderPixelStrollPage() {
 				lanBtnLbl = "🌐 已联机"
 			}
 			s.consoleQuietBtn("ps-tab-lan", lanBtnLbl, func() { toggleDrawer("lan") })
-			s.consoleQuietBtn("ps-tab-board", fmt.Sprintf("📋 公告栏(%d)", len(notes)), func() { toggleDrawer("board") })
-
-			fishBtnLbl := fmt.Sprintf("🎣 垂钓/漂流瓶(%d)", bottleCount)
-			if fishingActive {
-				fishBtnLbl = fmt.Sprintf("🎣 垂钓中 %02d:%02d", fishRemain/60, fishRemain%60)
-			}
-			s.consoleQuietBtn("ps-tab-fish", fishBtnLbl, func() { toggleDrawer("fishing") })
 		})
 
 		// 5. Compact Spatial Bubble Composer (always handy for LAN chatting & waving!)
@@ -909,12 +910,10 @@ func (s *Shell) renderPixelStrollPage() {
 			}
 		})
 
-		// 6. Toggleable Compact Feature Drawers (only ONE open at a time, pure Quiet M3E!)
+		// 6. Toggleable Compact Feature Drawers (LAN Host/Join or Fishing/Drift Bottles)
 		switch drawer {
 		case "lan":
 			s.renderPixelStrollLANDrawer(st, lanMode, roomName, roomAddr, roomErr, myStatus, discovered, remoteRoster)
-		case "board":
-			s.renderPixelStrollBulletinDrawer(st, notes)
 		case "fishing":
 			s.renderPixelStrollFishingDrawer(st, fishingActive, fishRemain, bottleCount, catches)
 		}
@@ -1043,49 +1042,6 @@ func (s *Shell) renderPixelStrollLANDrawer(
 	})
 }
 
-func (s *Shell) renderPixelStrollBulletinDrawer(st *pixelStrollState, notes []psTownNote) {
-	noteSig := s.strSig("ps:board:note", &st.draftNote)
-	postNote := func() {
-		v := strings.TrimSpace(noteSig.Peek())
-		if v == "" {
-			return
-		}
-		if _, ok := st.postBulletinNote(s, v); ok {
-			s.setStr("ps:board:note", &st.draftNote, "")
-			s.pixelStrollInvalidate()
-		}
-	}
-
-	s.consoleCard("ps-drawer-board", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text("📋 鹈鹕镇共享公告栏（皮埃尔杂货店门口）").Style(style.FontSize(curLook().Type.Meta), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			ui.Text("联机时全镇实时同步").Style(style.FontSize(curLook().Type.Caption), style.TextColor(theme.Ink3))
-		})
-		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
-			s.bindInput("ps:board:note", &st.draftNote, nil).
-				Placeholder("贴一张全镇便签（拼奶茶、约饭、分享发现…）").
-				OnSubmit(postNote).
-				Key("ps-note-in").Label("公告栏新便签").
-				Style(style.Grow(1), s.consoleInputStyle())
-			s.consolePrimaryBtn("ps-note-post", "贴便签", postNote)
-		})
-		limit := min(5, len(notes))
-		s.consoleList("ps-notes-list", limit, func(i int) {
-			n := notes[i]
-			s.consoleRow("ps-note-"+n.ID, nil, func() {
-				s.consolePill(n.Author, theme.SurfaceLow, theme.Ink2)
-				ui.Text(n.Text).Style(style.Grow(1), style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink), style.SingleLine(true))
-				ui.Text(n.CreatedAt).Style(style.FontSize(curLook().Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
-				s.consoleGhostBtn("ps-like-"+n.ID, fmt.Sprintf("👍 %d", n.Likes), func() {
-					st.likeBulletinNote(s, n.ID)
-					s.pixelStrollInvalidate()
-				})
-			})
-		})
-	})
-}
-
 func (s *Shell) renderPixelStrollFishingDrawer(st *pixelStrollState, active bool, remainSec, bottleCount int, catches []string) {
 	btlSig := s.strSig("ps:fish:bottle", &st.draftBottle)
 	tossBottle := func() {
@@ -1204,12 +1160,13 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 
 	var bubbles []psSpeechOverlay
 	var nameTags []psNameTagOverlay
-	var sliceScale float32
 	var nearLandmark string
+	var weatherLbl string
 	var fishingActive bool
 	var fishRemain int
 	var fishFrac float32
 	var needReelCatch bool
+	var aiTriggers []psAITrigger
 
 	st.mu.Lock()
 	st.imgRelX = imgRelX
@@ -1222,8 +1179,8 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 	if dt < 0 {
 		dt = 0
 	}
-	if dt > 0.08 {
-		dt = 0.08
+	if dt > 0.06 {
+		dt = 0.06
 	}
 
 	var kx, ky float32
@@ -1242,6 +1199,10 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 
 	e := st.eng
 	e.step(dt, kx, ky)
+	if len(e.pendingAITriggers) > 0 {
+		aiTriggers = append(aiTriggers, e.pendingAITriggers...)
+		e.pendingAITriggers = e.pendingAITriggers[:0]
+	}
 	if e.fishing.completedOnce {
 		needReelCatch = true
 		e.fishing.completedOnce = false
@@ -1258,8 +1219,8 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 		st.bmp.Update(e.fb)
 	}
 	bmp := st.bmp
-	sliceScale = e.sliceScale
 	nearLandmark = e.nearLandmark
+	weatherLbl = e.weatherDisplayLabel()
 	fishingActive = e.fishing.active && !e.fishing.walkingToSpot
 	fishRemain = int(e.fishing.remainSec)
 	if e.fishing.totalSec > 0 {
@@ -1271,7 +1232,7 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 		bubbles = append(bubbles, psSpeechOverlay{
 			text:    e.playerBubble,
 			sx:      e.playerX - e.camX,
-			sy:      e.playerY - e.camY - 22*e.sliceScale,
+			sy:      e.playerY - e.camY - 22,
 			isSelf:  true,
 			ttlFrac: clampF32(e.playerBubTTL/0.6, 0, 1),
 		})
@@ -1279,9 +1240,9 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 	for _, n := range e.npcs {
 		if n.bubble != "" && n.bubbleTTL > 0 {
 			sx := n.wx - e.camX
-			sy := n.wy - e.camY - 22*e.sliceScale
+			sy := n.wy - e.camY - 22
 			if n.role == "cat" {
-				sy = n.wy - e.camY - 12*e.sliceScale
+				sy = n.wy - e.camY - 12
 			}
 			if sx > -20 && sx < psViewW+20 && sy > -20 && sy < psViewH+20 {
 				bubbles = append(bubbles, psSpeechOverlay{
@@ -1296,7 +1257,7 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 	}
 	for _, rp := range e.remotePlayers {
 		sx := rp.X - e.camX
-		sy := rp.Y - e.camY - 20*e.sliceScale
+		sy := rp.Y - e.camY - 20
 		if sx > -20 && sx < psViewW+20 && sy > -20 && sy < psViewH+20 {
 			lbl := rp.Name
 			if rp.Fishing {
@@ -1318,6 +1279,11 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 	}
 	st.mu.Unlock()
 
+	// Dispatch async AI Villager dialogues using Agent Lite's configured LLM provider!
+	for _, trig := range aiTriggers {
+		s.dispatchPixelStrollAINPCDialogue(st, trig)
+	}
+
 	// Complete focus fishing cleanly outside st.mu so we can check shared Drift Bottles safely!
 	if needReelCatch {
 		var bPtr *psDriftBottle
@@ -1331,7 +1297,7 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 	}
 
 	if !p.ReduceMotion() {
-		p.AnimationFrameRate(30)
+		p.AnimationFrameRate(60)
 	}
 
 	p.Clip(r, 16, func() {
@@ -1362,20 +1328,9 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 			paintStrollSpeechBubble(p, imgRect, cx, cy, b.text, b.isSelf, b.ttlFrac)
 		}
 
-		if sliceScale > 1.08 {
-			badgeTxt := fmt.Sprintf("2D 切片展开 %.2f× · 零 3D 网格", sliceScale)
-			stAttr := style.Of(style.FontSize(10.5), style.FontWeight(600))
-			if lay := p.ShapeText(badgeTxt, stAttr, 220); lay != nil {
-				rect := ui.Rect{X: imgRect.X + 10, Y: imgRect.Y + 10, W: lay.Width + 16, H: lay.Height + 8}
-				p.Fill(rect, style.Hex("#1E2822"), 999)
-				p.Border(rect, style.Hex("#F2C96B"), 1, 999)
-				p.Text(lay, rect.X+8, rect.Y+4, style.Hex("#FFF6DA"))
-			}
-		}
-
 		// Live Brookside Focus Fishing timer pill in top-right!
 		if fishingActive {
-			fTxt := fmt.Sprintf("🎣 专注垂钓 · %02d:%02d", fishRemain/60, fishRemain%60)
+			fTxt := fmt.Sprintf("🎣 专注钓鱼 · %02d:%02d", fishRemain/60, fishRemain%60)
 			stAttr := style.Of(style.FontSize(10.5), style.FontWeight(600))
 			if lay := p.ShapeText(fTxt, stAttr, 180); lay != nil {
 				bw := lay.Width + 18
@@ -1384,7 +1339,6 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 				p.Fill(rect, style.Hex("#1C2F3A"), 12)
 				p.Border(rect, style.Hex("#7CC6DF"), 1, 12)
 				p.Text(lay, rect.X+9, rect.Y+4, style.Hex("#ECF9FF"))
-				// Slim focus progress track
 				barW := (bw - 18) * fishFrac
 				p.Fill(ui.Rect{X: rect.X + 9, Y: rect.Y + bh - 4, W: bw - 18, H: 2}, style.RGBA(255, 255, 255, 0.2), 1)
 				if barW > 1 {
@@ -1394,7 +1348,7 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 		}
 
 		if nearLandmark != "" {
-			tagTxt := "✦ " + nearLandmark + " · 点击地面散步 / 点溪水打水漂"
+			tagTxt := "✦ " + nearLandmark + " · " + weatherLbl
 			stAttr := style.Of(style.FontSize(10), style.FontWeight(500))
 			if lay := p.ShapeText(tagTxt, stAttr, imgRect.W-24); lay != nil {
 				rect := ui.Rect{X: imgRect.X + 10, Y: imgRect.Y + imgRect.H - lay.Height - 16, W: lay.Width + 14, H: lay.Height + 6}
@@ -1403,6 +1357,62 @@ func (s *Shell) paintPixelStrollViewport(p *ui.Painter, r ui.Rect, st *pixelStro
 			}
 		}
 	})
+}
+
+// dispatchPixelStrollAINPCDialogue reuses Agent Lite's configured LLM provider (`s.wikiLLM`)
+// to generate a warm, short, in-character Pelican Town greeting when the player approaches an NPC.
+func (s *Shell) dispatchPixelStrollAINPCDialogue(st *pixelStrollState, trig psAITrigger) {
+	llm := s.wikiLLM
+	if llm == nil {
+		// Graceful instant offline fallback when no LLM provider is configured
+		st.mu.Lock()
+		for _, n := range st.eng.npcs {
+			if n.id == trig.NPCID {
+				n.aiPending = false
+				n.bubble = st.eng.nextLocalNPCLine(n)
+				n.bubbleTTL = 4.8
+				break
+			}
+		}
+		st.mu.Unlock()
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		sysPrompt := fmt.Sprintf(
+			"你是微风小镇（星露谷鹈鹕镇）的居民「%s」（人设：%s）。玩家刚走到你身边，请用自然、温暖、有生活感的一句中文跟他打招呼或闲聊，严格控制在 12 到 26 个汉字以内，不要加引号、不要加名字前缀、不要解释。",
+			trig.Name, trig.Persona,
+		)
+		userPrompt := fmt.Sprintf("当前地点：%s；当前天色天气：%s。", trig.Landmark, trig.Weather)
+		if strings.TrimSpace(trig.PlayerAction) != "" {
+			userPrompt += " 玩家刚刚：" + trig.PlayerAction + "。"
+		}
+		reply, err := llm(ctx, sysPrompt, userPrompt, 64)
+		reply = strings.TrimSpace(reply)
+		reply = strings.Trim(reply, `"'「」『』“”`)
+		if idx := strings.IndexAny(reply, "\r\n"); idx >= 0 {
+			reply = strings.TrimSpace(reply[:idx])
+		}
+		if rs := []rune(reply); len(rs) > 34 {
+			reply = string(rs[:34]) + "…"
+		}
+
+		st.mu.Lock()
+		for _, n := range st.eng.npcs {
+			if n.id == trig.NPCID {
+				n.aiPending = false
+				if err == nil && reply != "" {
+					n.bubble = reply
+				} else {
+					n.bubble = st.eng.nextLocalNPCLine(n)
+				}
+				n.bubbleTTL = 5.4
+				break
+			}
+		}
+		st.mu.Unlock()
+	}()
 }
 
 func paintStrollSpeechBubble(p *ui.Painter, bounds ui.Rect, cx, cy float32, text string, isSelf bool, alpha float32) {

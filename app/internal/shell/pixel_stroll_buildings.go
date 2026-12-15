@@ -1697,3 +1697,452 @@ func buildPlumpCatModel() *psVoxelModel {
 	}
 	return b.build()
 }
+
+// ==================== 9. EXQUISITE FARM CROPS, FLOWER BOUQUETS, TRASH CANS & WELL ====================
+
+// buildCropStageModel builds a handcrafted voxel model for 7 crops/bouquets
+// across 3 visual stages (stage 0=sprout, 1=growing, 2=lush mature/blooming).
+// Species: "parsnip" | "pumpkin" | "potato" | "cauliflower" | "tulip" | "sunflower" | "lavender"
+func buildCropStageModel(species string, stage int) *psVoxelModel {
+	b := newPSModelBuilder()
+	leafDark := psRGB{44, 118, 48}
+	leafMid := psRGB{84, 168, 62}
+	leafHi := psRGB{142, 212, 86}
+	stemCol := psRGB{58, 134, 52}
+
+	if stage <= 0 {
+		// Stage 0: Tender spring sprout with 2 tiny curled cotyledons!
+		b.set(0, 0, 1, stemCol, 3)
+		b.set(0, 0, 2, stemCol, 3)
+		b.set(-1, 0, 3, leafMid, 3)
+		b.set(-2, 0, 3, leafHi, 3)
+		b.set(1, 0, 3, leafMid, 3)
+		b.set(2, 0, 3, leafHi, 3)
+		b.set(0, 1, 2, leafDark, 3)
+		return b.build()
+	}
+
+	if stage == 1 {
+		// Stage 1: Healthy leafy tuft preparing to bloom/fruit
+		for z := 1; z <= 5; z++ {
+			b.set(0, 0, z, stemCol, 3)
+		}
+		for _, pt := range [][3]int{
+			{-2, 0, 3}, {-3, 0, 4}, {-1, 1, 4}, {-2, -1, 4},
+			{2, 0, 3}, {3, 0, 4}, {1, 1, 4}, {2, -1, 4},
+			{0, 2, 3}, {0, -2, 3}, {-1, 0, 5}, {1, 0, 5},
+		} {
+			c := leafMid
+			if pt[2] >= 4 && pt[0] <= 0 {
+				c = leafHi
+			} else if pt[1] > 0 {
+				c = leafDark
+			}
+			b.set(pt[0], pt[1], pt[2], c, 3)
+		}
+		// Subtle bud hint for flower bouquets
+		switch species {
+		case "tulip":
+			b.set(0, 0, 6, psRGB{242, 108, 132}, 3)
+		case "sunflower":
+			b.set(0, 0, 6, psRGB{246, 206, 72}, 3)
+		case "lavender":
+			b.set(0, 0, 6, psRGB{174, 132, 232}, 3)
+		}
+		return b.build()
+	}
+
+	// Stage 2: Exquisite mature vegetables & vibrant flower bouquets!
+	switch species {
+	case "parsnip":
+		// Creamy ivory parsnip root peeking out of rich soil + lush feathery green crown!
+		ivory := psRGB{248, 238, 206}
+		ivorySh := psRGB{218, 202, 162}
+		for z := 1; z <= 4; z++ {
+			r := 2
+			if z == 1 {
+				r = 1
+			}
+			for y := -r; y <= r; y++ {
+				for x := -r; x <= r; x++ {
+					if x*x+y*y <= r*r {
+						c := ivory
+						if x > 0 || y > 0 {
+							c = ivorySh
+						}
+						b.set(x, y, z, c, 0)
+					}
+				}
+			}
+		}
+		for z := 5; z <= 9; z++ {
+			spread := z - 4
+			for _, dx := range []int{-spread, -spread / 2, 0, spread / 2, spread} {
+				if dx < -4 || dx > 4 {
+					continue
+				}
+				c := leafMid
+				if z >= 8 {
+					c = leafHi
+				} else if dx > 1 {
+					c = leafDark
+				}
+				b.set(dx, 0, z, c, 3)
+				if z <= 7 {
+					b.set(dx/2, 1, z, leafDark, 3)
+					b.set(dx/2, -1, z, leafHi, 3)
+				}
+			}
+		}
+
+	case "pumpkin":
+		// Plump ribbed golden-orange pumpkin nestled on curling emerald vines!
+		pumpHi := psRGB{252, 168, 52}
+		pumpMid := psRGB{236, 122, 34}
+		pumpRib := psRGB{184, 78, 22}
+		for _, v := range [][2]int{{-5, 1}, {-4, 2}, {4, -2}, {5, -1}, {-3, -3}, {3, 3}} {
+			b.set(v[0], v[1], 1, leafDark, 3)
+			b.set(v[0], v[1], 2, leafMid, 3)
+		}
+		for z := 1; z <= 7; z++ {
+			rad := 4
+			if z == 1 || z == 7 {
+				rad = 2
+			} else if z == 2 || z == 6 {
+				rad = 3
+			}
+			for y := -rad; y <= rad; y++ {
+				for x := -rad; x <= rad; x++ {
+					if x*x+y*y > rad*rad+1 {
+						continue
+					}
+					c := pumpMid
+					if x == -2 || x == 2 {
+						c = pumpRib // classic sculpted pumpkin ribs!
+					} else if x <= 0 && z >= 5 {
+						c = pumpHi
+					}
+					b.set(x, y, z, c, 0)
+				}
+			}
+		}
+		// Curled green pumpkin stem on top
+		b.set(0, 0, 8, stemCol, 3)
+		b.set(0, 0, 9, leafHi, 3)
+		b.set(1, 0, 9, leafMid, 3)
+
+	case "potato":
+		// Lush bushy leaves + white potato flowers + round russet potatoes around the base!
+		spudHi := psRGB{218, 174, 114}
+		spudMid := psRGB{178, 132, 78}
+		spudDark := psRGB{126, 88, 48}
+		for _, off := range [][2]int{{-3, 2}, {2, 2}, {0, 3}} {
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					c := spudMid
+					if dx < 0 {
+						c = spudHi
+					} else if dy > 0 {
+						c = spudDark
+					}
+					b.set(off[0]+dx, off[1]+dy, 1, c, 0)
+					b.set(off[0]+dx, off[1]+dy, 2, c, 0)
+				}
+			}
+		}
+		for z := 2; z <= 7; z++ {
+			for y := -2; y <= 2; y++ {
+				for x := -3; x <= 3; x++ {
+					if x*x+y*y*2 <= 10 && ((x+y+z)%2 == 0 || z >= 5) {
+						c := leafMid
+						if z >= 6 {
+							c = leafHi
+						} else if y > 0 {
+							c = leafDark
+						}
+						b.set(x, y, z, c, 3)
+					}
+				}
+			}
+		}
+		// Tiny starry white potato blossoms!
+		b.set(-2, 1, 8, psRGB{252, 248, 236}, 3)
+		b.set(2, 0, 8, psRGB{252, 248, 236}, 3)
+		b.set(0, -1, 8, psRGB{250, 224, 108}, 3)
+
+	case "cauliflower":
+		// Broad sculptural blue-green outer leaves cradling a snowy-white bumpy curd dome!
+		tealLeaf := psRGB{56, 138, 102}
+		tealHi := psRGB{94, 178, 134}
+		curdHi := psRGB{254, 252, 244}
+		curdMid := psRGB{234, 230, 214}
+		for y := -4; y <= 4; y++ {
+			for x := -4; x <= 4; x++ {
+				d2 := x*x + y*y
+				if d2 >= 9 && d2 <= 20 {
+					c := tealLeaf
+					if x < 0 || y < 0 {
+						c = tealHi
+					}
+					b.set(x, y, 2, c, 3)
+					b.set(x, y, 3, c, 3)
+				}
+			}
+		}
+		for z := 2; z <= 7; z++ {
+			r := 3
+			if z >= 6 {
+				r = 2
+			}
+			for y := -r; y <= r; y++ {
+				for x := -r; x <= r; x++ {
+					if x*x+y*y <= r*r {
+						c := curdHi
+						if (x+y+z)%3 == 0 {
+							c = curdMid
+						}
+						b.set(x, y, z, c, 0)
+					}
+				}
+			}
+		}
+
+	case "tulip":
+		// Exquisite multi-stem tulip bouquet (crimson, coral-pink & warm butter-gold goblets!)
+		blooms := []struct {
+			ox, oy, h int
+			cA, cB    psRGB
+		}{
+			{-3, 1, 9, psRGB{238, 72, 102}, psRGB{255, 146, 166}},
+			{0, -1, 11, psRGB{248, 114, 146}, psRGB{255, 194, 208}},
+			{3, 1, 9, psRGB{248, 164, 72}, psRGB{255, 222, 138}},
+			{-1, 2, 8, psRGB{232, 66, 98}, psRGB{252, 138, 160}},
+		}
+		for _, fl := range blooms {
+			for z := 1; z <= fl.h-2; z++ {
+				b.set(fl.ox, fl.oy, z, stemCol, 3)
+			}
+			b.set(fl.ox-1, fl.oy, 3, leafHi, 3)
+			b.set(fl.ox+1, fl.oy, 4, leafMid, 3)
+			// Goblet tulip blossom
+			for dx := -1; dx <= 1; dx++ {
+				b.set(fl.ox+dx, fl.oy, fl.h-1, fl.cA, 3)
+				b.set(fl.ox+dx, fl.oy, fl.h, fl.cB, 3)
+			}
+			b.set(fl.ox, fl.oy-1, fl.h-1, fl.cA, 3)
+			b.set(fl.ox, fl.oy+1, fl.h-1, fl.cB, 3)
+		}
+
+	case "sunflower":
+		// Radiant tall sunflower bouquet facing the sun!
+		petalHi := psRGB{255, 224, 68}
+		petalMid := psRGB{244, 178, 36}
+		seedCol := psRGB{94, 54, 34}
+		for _, off := range [][3]int{{-2, 1, 10}, {2, -1, 12}} {
+			ox, oy, topZ := off[0], off[1], off[2]
+			for z := 1; z <= topZ-2; z++ {
+				b.set(ox, oy, z, stemCol, 3)
+			}
+			b.set(ox-1, oy, 4, leafHi, 3)
+			b.set(ox+1, oy, 5, leafMid, 3)
+			for dz := -2; dz <= 2; dz++ {
+				for dx := -2; dx <= 2; dx++ {
+					if dx*dx+dz*dz > 5 {
+						continue
+					}
+					c := petalHi
+					if dx*dx+dz*dz <= 1 {
+						c = seedCol
+					} else if (dx+dz)%2 == 0 {
+						c = petalMid
+					}
+					b.set(ox+dx, oy, topZ+dz, c, 3)
+					b.set(ox+dx, oy+1, topZ+dz, c, 3)
+				}
+			}
+		}
+
+	case "lavender":
+		// Romantic swaying violet-lavender flower bouquet!
+		lavDark := psRGB{126, 86, 194}
+		lavMid := psRGB{168, 124, 236}
+		lavHi := psRGB{216, 186, 255}
+		for _, off := range [][3]int{{-3, 1, 9}, {-1, -1, 11}, {1, 2, 10}, {3, 0, 9}, {0, 0, 12}} {
+			ox, oy, h := off[0], off[1], off[2]
+			for z := 1; z <= 5; z++ {
+				b.set(ox, oy, z, leafMid, 3)
+			}
+			for z := 5; z <= h; z++ {
+				c := lavMid
+				if z >= h-1 {
+					c = lavHi
+				} else if z%2 == 0 {
+					c = lavDark
+				}
+				b.set(ox, oy, z, c, 3)
+				if z >= 6 && z <= h-1 {
+					b.set(ox-1, oy, z, lavHi, 3)
+					b.set(ox+1, oy, z, lavDark, 3)
+				}
+			}
+		}
+	}
+
+	return b.build()
+}
+
+// buildTrashCanModel builds a classic Stardew ribbed galvanized-metal trash bin
+// (lidOpen=false for closed lid, lidOpen=true for dramatically popped lid!).
+func buildTrashCanModel(lidOpen bool) *psVoxelModel {
+	b := newPSModelBuilder()
+	steelHi := psRGB{188, 198, 208}
+	steelMid := psRGB{138, 148, 160}
+	steelDark := psRGB{82, 90, 102}
+	outline := psRGB{44, 48, 56}
+
+	// Cylindrical ribbed metal body (r = 4, z = 0..11)
+	for z := 0; z <= 11; z++ {
+		for y := -4; y <= 4; y++ {
+			for x := -4; x <= 4; x++ {
+				d2 := x*x + y*y
+				if d2 > 18 || (z > 0 && d2 < 10) {
+					continue
+				}
+				c := steelMid
+				if x < -1 {
+					c = steelHi
+				} else if x > 2 || y > 2 {
+					c = steelDark
+				}
+				if x%2 == 0 && z > 1 && z < 10 {
+					c = psMixRGB(c, steelDark, 0.25) // vertical metal ribs
+				}
+				if z == 0 || z == 11 {
+					c = outline
+				}
+				b.set(x, y, z, c, 1)
+			}
+		}
+	}
+	// Dark interior rim when lid is popped open
+	if lidOpen {
+		for y := -3; y <= 3; y++ {
+			for x := -3; x <= 3; x++ {
+				if x*x+y*y <= 9 {
+					b.set(x, y, 10, psRGB{36, 38, 44}, 0)
+				}
+			}
+		}
+	}
+	// Lid (closed flat on z=12..13, or popped & tilted up to z=15..17!)
+	lidZ := 12
+	lidOffX := 0
+	if lidOpen {
+		lidZ = 15
+		lidOffX = 3
+	}
+	for y := -4; y <= 4; y++ {
+		for x := -4; x <= 4; x++ {
+			d2 := x*x + y*y
+			if d2 > 20 {
+				continue
+			}
+			c := steelHi
+			if d2 > 14 {
+				c = outline
+			} else if x > 1 {
+				c = steelMid
+			}
+			dz := 0
+			if lidOpen && x > 0 {
+				dz = 1
+			}
+			b.set(x+lidOffX, y, lidZ+dz, c, 1)
+		}
+	}
+	// Lid handle loop
+	for x := -1; x <= 1; x++ {
+		b.set(x+lidOffX, 0, lidZ+2, outline, 1)
+	}
+	return b.build()
+}
+
+// buildScarecrowModel builds a charming Stardew-inspired farm scarecrow with straw hat!
+func buildScarecrowModel() *psVoxelModel {
+	b := newPSModelBuilder()
+	post := psRGB{126, 82, 48}
+	shirt := psRGB{196, 86, 62}
+	straw := psRGB{242, 206, 104}
+	head := psRGB{236, 198, 128}
+	eye := psRGB{36, 28, 28}
+	for z := 0; z <= 14; z++ {
+		b.set(0, 0, z, post, 4)
+	}
+	// Outstretched wooden crossbar arms + straw cuffs
+	for x := -7; x <= 7; x++ {
+		c := post
+		if x >= -4 && x <= 4 {
+			c = shirt
+		} else if x == -7 || x == 7 {
+			c = straw
+		}
+		b.set(x, 0, 10, c, 4)
+		b.set(x, 0, 11, c, 4)
+	}
+	// Tunic torso
+	b.fillBox(-3, 3, -1, 1, 6, 11, shirt, 0)
+	// Smiling burlap pumpkin/straw head
+	b.fillBox(-2, 2, -2, 2, 12, 16, head, 0)
+	b.set(-1, 2, 14, eye, 0)
+	b.set(1, 2, 14, eye, 0)
+	// Pointy straw hat
+	for y := -4; y <= 4; y++ {
+		for x := -4; x <= 4; x++ {
+			if x*x+y*y <= 18 {
+				b.set(x, y, 17, straw, 1)
+			}
+		}
+	}
+	b.fillBox(-2, 2, -2, 2, 18, 20, psRGB{218, 168, 72}, 1)
+	return b.build()
+}
+
+// buildFarmWellModel builds a rustic stone & wooden roofed watering well beside the farm.
+func buildFarmWellModel() *psVoxelModel {
+	b := newPSModelBuilder()
+	stoneA := psRGB{156, 154, 146}
+	stoneB := psRGB{112, 114, 110}
+	water := psRGB{56, 148, 204}
+	wood := psRGB{132, 84, 48}
+	roof := psRGB{186, 84, 54}
+	for z := 0; z <= 7; z++ {
+		for y := -6; y <= 6; y++ {
+			for x := -6; x <= 6; x++ {
+				d2 := x*x + y*y
+				if d2 > 38 {
+					continue
+				}
+				if d2 >= 20 {
+					c := stoneA
+					if (x+y+z)%2 == 0 {
+						c = stoneB
+					}
+					b.set(x, y, z, c, 0)
+				} else if z == 5 {
+					b.set(x, y, z, water, 1)
+				}
+			}
+		}
+	}
+	for z := 7; z <= 16; z++ {
+		b.set(-5, 0, z, wood, 4)
+		b.set(5, 0, z, wood, 4)
+	}
+	for x := -7; x <= 7; x++ {
+		for y := -5; y <= 5; y++ {
+			dz := 5 - int(math.Abs(float64(y)))
+			b.set(x, y, 15+dz/2, roof, 1)
+		}
+	}
+	return b.build()
+}

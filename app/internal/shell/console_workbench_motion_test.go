@@ -255,14 +255,28 @@ func TestWorkbenchScrollRebuildImmunityAndMinimapJump(t *testing.T) {
 	if bottomY < ext.scrollState.MaxY()-20 {
 		t.Fatalf("expected sticky bottom scroll initially: y=%v maxY=%v", bottomY, ext.scrollState.MaxY())
 	}
+	if ext.activeTurnSig == nil || ext.activeTurnSig.Peek() != 12 {
+		t.Fatalf("expected activeTurnSig clamped to 12 at bottom, got %v", ext.activeTurnSig)
+	}
 
-	// Simulate user scrolling up and pinning mid-history, then triggering a full rebuild:
-	// MUST stay at savedScrollY and NEVER snap to y=0!
+	// Real-time scroll sync to mid-history updates activeTurnSig with ZERO full rebuilds!
+	revBeforeScroll := e.s.revSig().Peek()
 	midY := ext.scrollState.MaxY() * 0.45
 	ext.stickToBottom = false
 	ext.savedScrollY = midY
 	ext.lastObservedY = midY
 	ext.scrollState.ScrollTo(0, midY)
+	settle(ct)
+
+	if got := e.s.revSig().Peek(); got != revBeforeScroll {
+		t.Fatalf("scroll sync triggered full rebuild: rev %d -> %d", revBeforeScroll, got)
+	}
+	midTurn := ext.activeTurnSig.Peek()
+	if midTurn <= 1 || midTurn >= 12 {
+		t.Fatalf("expected activeTurnSig in middle range (2..11) at midY=%v, got %d", midY, midTurn)
+	}
+
+	// Triggering a full rebuild while pinned mid-history MUST stay at savedScrollY and NEVER snap to y=0!
 	e.s.invalidate()
 	settle(ct)
 
@@ -270,13 +284,26 @@ func TestWorkbenchScrollRebuildImmunityAndMinimapJump(t *testing.T) {
 		t.Fatalf("expected rebuild immunity to preserve midY≈%v without snapping to 0 or bottom, got y=%v", midY, gotY)
 	}
 
-	// Turn Minimap click to Turn #1 -> scrolls to top cleanly and updates focusedTurnIdx.
+	// Turn Minimap click to Turn #6 -> precise ScrollIntoView jump with zero rebuild.
+	revBeforeJump := e.s.revSig().Peek()
+	if err := ct.Click("Turn #6"); err != nil {
+		t.Fatalf("click minimap Turn #6: %v", err)
+	}
+	settle(ct)
+	if got := e.s.revSig().Peek(); got != revBeforeJump {
+		t.Fatalf("minimap Turn #6 jump triggered full rebuild: rev %d -> %d", revBeforeJump, got)
+	}
+	if ext.focusedTurnIdx != 6 || ext.activeTurnSig.Peek() != 6 {
+		t.Fatalf("expected focusedTurnIdx=6 and activeTurnSig=6, got focused=%d active=%d", ext.focusedTurnIdx, ext.activeTurnSig.Peek())
+	}
+
+	// Turn Minimap click to Turn #1 -> scrolls to top cleanly and updates focusedTurnIdx & activeTurnSig.
 	if err := ct.Click("Turn #1"); err != nil {
 		t.Fatalf("click minimap Turn #1: %v", err)
 	}
 	settle(ct)
-	if ext.focusedTurnIdx != 1 {
-		t.Fatalf("expected focusedTurnIdx=1, got %d", ext.focusedTurnIdx)
+	if ext.focusedTurnIdx != 1 || ext.activeTurnSig.Peek() != 1 {
+		t.Fatalf("expected focusedTurnIdx=1 and activeTurnSig=1, got focused=%d active=%d", ext.focusedTurnIdx, ext.activeTurnSig.Peek())
 	}
 	if ext.scrollState.Y() > 10 {
 		t.Fatalf("expected Turn #1 minimap jump near top, got y=%v", ext.scrollState.Y())
@@ -288,6 +315,9 @@ func TestWorkbenchScrollRebuildImmunityAndMinimapJump(t *testing.T) {
 	settle(ct)
 	if !ext.stickToBottom || ext.scrollState.Y() < ext.scrollState.MaxY()-20 {
 		t.Fatalf("expected markWbUserSend to re-arm sticky bottom: stick=%v y=%v maxY=%v", ext.stickToBottom, ext.scrollState.Y(), ext.scrollState.MaxY())
+	}
+	if ext.activeTurnSig.Peek() != 12 {
+		t.Fatalf("expected activeTurnSig=12 at bottom after markWbUserSend, got %d", ext.activeTurnSig.Peek())
 	}
 }
 

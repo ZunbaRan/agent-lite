@@ -7,29 +7,25 @@ import (
 	"strings"
 )
 
-// ==================== PIXEL STROLL ENGINE (384x216 PURE-GO) ====================
+// ==================== PIXEL STROLL ENGINE (480x270 PURE-GO 60FPS) ====================
 //
-// Zero-3D-engine 2D pixel renderer matching the reference video's two core pillars:
-//   1. Multi-part Sprite Stacking voxel structures, sakura/pine trees, bridge,
-//      windsock, lanterns, and articulated strolling characters — all rasterized
-//      into a single shared physical depth buffer (depth = wy*cosE + wz*sinE,
-//      strictly zero positive depth bias on dust/petals/smoke) with a live
-//      2.15x vertical slice-explosion toggle to inspect every 2D voxel layer.
-//   2. ~40,000 fixed-root directional grass blades (10k-14k visible per frame)
-//      driven by a unified vector wind field:
-//        - Traveling spring wind waves with Kajiya-Kay golden-yellow rim crests
-//          and 3-6px clump brightness grouping + world-locked 4x4 Bayer dithering.
-//        - Footstep parting vortices when strolling through tall grass.
-//        - 5-layer cobblestone mountain stream with strict water mask (zero grass
-//          in water, zero water ripples on land) & concentric ripple rings.
-//        - Warm streetlamp & shop-window glow compressed with V = m / (1 + 0.68m)
-//          so lit grass tips turn warm honey-gold while roots stay deep green.
-//        - Drifting stepped cloud shadows that shift sakura petals from pearl-white
-//          in sunlight to cool lavender-plum in shadow.
+// Zero-3D-engine 2D pixel renderer built for crisp 60fps strolling in Pelican Town:
+//   1. Multi-part Sprite Stacking voxel buildings, sakura/pine trees, wooden
+//      bridges, windsock, lanterns, farm crops/bouquets, metal trash cans, and
+//      articulated outlined characters sharing one physical depth buffer
+//      (depth = wy*cosE + wz*sinE, zero positive depth bias on dust/petals/water).
+//   2. ~45,000+ fixed-root directional grass blades driven by a unified vector
+//      wind field with prebaked O(1) warm lightmap (V = m/(1+0.68m)), Kajiya-Kay
+//      golden crests, 4x4 Bayer cloud shadows, and automatic smooth day/weather
+//      cycles (Spring Morning -> Bright Noon -> Golden Sunset -> Starry Dusk +
+//      Sunny / Breeze / Sakura Rain).
+//   3. Zero-stat cozy Pelican Town activities: dedicated Sunshine Farm (7 voxel
+//      crops & flower bouquets to plant, water & harvest), 4 interactive metal
+//      trash cans, brookside focus fishing & drift bottles, and AI villager chat.
 
 const (
-	psViewW  = 384
-	psViewH  = 216
+	psViewW  = 480
+	psViewH  = 270
 	psWorldW = 960
 	psWorldH = 640
 
@@ -102,12 +98,62 @@ type psLightSource struct {
 }
 
 type psParticle struct {
-	kind           uint8 // 0=sakura petal, 1=footstep dust/grass speck, 2=chimney smoke
+	kind           uint8 // 0=sakura petal, 1=footstep/confetti speck, 2=chimney smoke, 3=water droplet
 	wx, wy, wz     float32
 	vx, vy, vz     float32
 	age, maxAge    float32
 	phase          float32
 	col            psRGB
+}
+
+type psRainDrop struct {
+	sx, sy float32
+	speed  float32
+	length float32
+}
+
+type psCropDef struct {
+	ID       string
+	Name     string
+	Icon     string
+	IsFlower bool
+}
+
+var psCropCatalog = []psCropDef{
+	{ID: "parsnip", Name: "防风草", Icon: "🌱", IsFlower: false},
+	{ID: "pumpkin", Name: "南瓜", Icon: "🎃", IsFlower: false},
+	{ID: "potato", Name: "土豆", Icon: "🥔", IsFlower: false},
+	{ID: "cauliflower", Name: "花椰菜", Icon: "🥦", IsFlower: false},
+	{ID: "tulip", Name: "郁金香花束", Icon: "🌷", IsFlower: true},
+	{ID: "sunflower", Name: "向日葵花束", Icon: "🌻", IsFlower: true},
+	{ID: "lavender", Name: "薰衣草花束", Icon: "💐", IsFlower: true},
+}
+
+type psFarmPlot struct {
+	WX        float32 `json:"wx"`
+	WY        float32 `json:"wy"`
+	CropIdx   int     `json:"crop_idx"` // -1 = empty tilled bed, 0..6 = psCropCatalog index
+	Stage     int     `json:"stage"`    // 0=sprout, 1=growing, 2=mature/blooming
+	Watered   bool    `json:"watered"`
+	GrowTimer float32 `json:"-"`
+}
+
+type psTrashCan struct {
+	ID         string
+	Name       string
+	WX, WY     float32
+	LidOpenTTL float32
+	Cooldown   float32
+}
+
+type psAITrigger struct {
+	NPCID        string
+	Name         string
+	Role         string
+	Persona      string
+	Weather      string
+	Landmark     string
+	PlayerAction string
 }
 
 type psWaterRipple struct {
@@ -117,22 +163,27 @@ type psWaterRipple struct {
 }
 
 type psNPC struct {
-	id         string
-	name       string
-	role       string // "baker" | "barista" | "florist" | "cat"
-	wx, wy     float32
-	homeX      float32
-	homeY      float32
-	targetX    float32
-	targetY    float32
-	facing     float32
-	walkPhase  float32
-	speed      float32
-	pauseTimer float32
-	outfit     int
-	greeting   string
-	bubble     string
-	bubbleTTL  float32
+	id           string
+	name         string
+	role         string // "shopkeeper" | "saloon" | "villager" | "mayor" | "blacksmith" | "cat"
+	wx, wy       float32
+	homeX        float32
+	homeY        float32
+	targetX      float32
+	targetY      float32
+	facing       float32
+	walkPhase    float32
+	speed        float32
+	pauseTimer   float32
+	outfit       int
+	persona      string
+	greeting     string
+	localLines   []string
+	localLineIdx int
+	aiCooldown   float32
+	aiPending    bool
+	bubble       string
+	bubbleTTL    float32
 }
 
 type psLandmark struct {
@@ -170,11 +221,12 @@ type psFishingState struct {
 }
 
 type psEngine struct {
-	fb      *image.RGBA
-	depth   []float32 // psViewW * psViewH shared depth buffer
-	terrain []uint8   // psWorldW * psWorldH ground RGBA (4 bytes/px) prebaked
-	mask    []uint8   // psWorldW * psWorldH psMask*
-	waterD  []uint8   // psWorldW * psWorldH 0..5 water depth layer
+	fb       *image.RGBA
+	depth    []float32 // psViewW * psViewH shared depth buffer
+	terrain  []uint8   // psWorldW * psWorldH ground RGBA (4 bytes/px) prebaked
+	mask     []uint8   // psWorldW * psWorldH psMask*
+	waterD   []uint8   // psWorldW * psWorldH 0..5 water depth layer
+	lightMap []uint8   // psWorldW * psWorldH prebaked warm light intensity (m*100, clamped 255) for O(1) 60fps lookup
 
 	// Spatial buckets of grass blades indexed by row band (16px tall bands) for fast frustum culling.
 	grassBands [][]psGrassBlade
@@ -190,11 +242,29 @@ type psEngine struct {
 	particles     []psParticle
 	ripples       []psWaterRipple
 
+	// Zero-stat cozy farm & trash-can interactions
+	farmPlots         []psFarmPlot
+	trashCans         []*psTrashCan
+	selectedCrop      int
+	wateringTTL       float32
+	wateringX         float32
+	wateringY         float32
+	pendingActionKind string // "" | "farm_plot" | "water_plot" | "trash"
+	pendingActionIdx  int
+
+	// AI Villager auto-dialogue hooks
+	aiNPCEnabled      bool
+	lastPlayerAction  string
+	pendingAITriggers []psAITrigger
+
 	// Models reused across entities
-	charModels [6]*psCharModel
-	catModel   *psVoxelModel
-	charMask   []uint16 // reusable per-frame stamp buffer for crisp 1px character ink outlines
-	charStamp  uint16
+	charModels       [6]*psCharModel
+	catModel         *psVoxelModel
+	cropModels       [7][3]*psVoxelModel
+	trashClosedModel *psVoxelModel
+	trashOpenModel   *psVoxelModel
+	charMask         []uint16 // reusable per-frame stamp buffer for crisp 1px character ink outlines
+	charStamp        uint16
 
 	// Playable character state
 	playerX       float32
@@ -219,13 +289,17 @@ type psEngine struct {
 	camX float32
 	camY float32
 
-	// Atmosphere & wind & slice-view
-	timeMode    string  // "morning" | "noon" | "sunset"
-	windMode    string  // "gentle" | "breeze" | "gust"
-	sliceTarget float32 // 1.0 normal, 2.15 vertical slice explosion
-	sliceScale  float32
-	simTime     float32
-	rng         uint64
+	// Automatic smooth day-cycle & weather simulation
+	dayPhase      float32 // 0..1 continuous loop (0.0=morning, 0.3=noon, 0.65=sunset, 0.88=twilight)
+	weatherMode   string  // "sunny" | "breeze" | "rain"
+	weatherTimer  float32
+	rainIntensity float32 // 0..1 smooth fade
+	rainWaterCD   float32
+	rainDrops     []psRainDrop
+	timeMode      string // derived label ("morning"|"noon"|"sunset"|"twilight") for telemetry/LAN
+	windMode      string // derived label ("gentle"|"breeze"|"gust")
+	simTime       float32
+	rng           uint64
 }
 
 func newPixelStrollEngine() *psEngine {
@@ -234,23 +308,28 @@ func newPixelStrollEngine() *psEngine {
 		depth:        make([]float32, psViewW*psViewH),
 		charMask:     make([]uint16, psViewW*psViewH),
 		terrain:      make([]uint8, psWorldW*psWorldH*4),
-		mask:        make([]uint8, psWorldW*psWorldH),
-		waterD:      make([]uint8, psWorldW*psWorldH),
+		mask:         make([]uint8, psWorldW*psWorldH),
+		waterD:       make([]uint8, psWorldW*psWorldH),
+		lightMap:     make([]uint8, psWorldW*psWorldH),
 		grassBands:   make([][]psGrassBlade, (psWorldH+15)/16),
 		playerX:      316,
 		playerY:      322,
 		playerFacing: math.Pi * 0.5,
-		timeMode:    "noon",
-		windMode:    "breeze",
-		sliceTarget: 1.0,
-		sliceScale:  1.0,
-		rng:         0x51a7c0ffee123456,
+		aiNPCEnabled: true,
+		dayPhase:     0.28, // crisp sunny late-morning start
+		weatherMode:  "sunny",
+		weatherTimer: 36.0,
+		timeMode:     "noon",
+		windMode:     "breeze",
+		rng:          0x51a7c0ffee123456,
 	}
 	e.buildModels()
 	e.buildWorld()
+	e.bakeLightMap()
 	e.populateGrass()
 	e.populateNPCs()
 	e.seedInitialPetals()
+	e.seedRainDrops()
 	e.camX = e.playerX - float32(psViewW)/2
 	e.camY = e.playerY - float32(psViewH)/2
 	e.clampCamera()
@@ -382,6 +461,11 @@ func (e *psEngine) buildWorld() {
 			onRiverRoadLoop := fx >= 474 && fx <= 536 && fy >= 306 && fy <= 436
 			onSouthBridgePath := fx >= 486 && fx <= 828 && float32(math.Abs(float64(fy-486))) < 13.5+edgeWobY*0.4
 			onWillowForecourt := fx >= 126 && fx <= 276 && fy >= 466 && fy <= 498
+			// Sunshine Farm yard & garden lane connecting West Ave, Town Square, and Willow Farmhouse!
+			inFarmYard := fx >= 64 && fx <= 182 && fy >= 322 && fy <= 416
+			onFarmEastLane := fx >= 176 && fx <= 224 && fy >= 352 && fy <= 384
+			onFarmNorthLane := fx >= 108 && fx <= 140 && fy >= 300 && fy <= 328
+			onFarmSouthLane := fx >= 156 && fx <= 188 && fy >= 412 && fy <= 442
 			// Organic curving eastern riverbank lane + Blacksmith yard patio
 			eastLaneX := float32(768.0) + 12.0*float32(math.Sin(float64(fy)*0.024))
 			onEastBankLane := fy >= 294 && fy <= 494 && float32(math.Abs(float64(fx-eastLaneX))) < 16.0+edgeWobX*0.4
@@ -393,7 +477,7 @@ func (e *psEngine) buildWorld() {
 			dxFnt, dyFnt := fx-296, fy-106
 			inFountainPlaza := dxFnt*dxFnt+dyFnt*dyFnt < (34+edgeWobX)*(34+edgeWobX)
 
-			onDirtPath := !inCobble && (onSaloonBridgePath || onSaloonForecourt || onRiverRoadForecourt || onRiverRoadLoop || onSouthBridgePath || onWillowForecourt || onEastBankLane || onBlacksmithYard || onUpperParkPath || inFountainPlaza)
+			onDirtPath := !inCobble && (onSaloonBridgePath || onSaloonForecourt || onRiverRoadForecourt || onRiverRoadLoop || onSouthBridgePath || onWillowForecourt || inFarmYard || onFarmEastLane || onFarmNorthLane || onFarmSouthLane || onEastBankLane || onBlacksmithYard || onUpperParkPath || inFountainPlaza)
 
 			clump := psHash2F(x/5, y/5)
 			micro := psHash2F(x, y)
@@ -542,9 +626,10 @@ func (e *psEngine) buildWorld() {
 	bridgeModel := buildBridgeModel()
 	lampModel := buildLampModel()
 	benchModel := buildBenchModel()
-	noticeModel := buildNoticeboardModel()
 	windsockModel := buildWindsockModel()
 	mailboxModel := buildMailboxModel()
+	scarecrowModel := buildScarecrowModel()
+	farmWellModel := buildFarmWellModel()
 	fenceH := buildFenceSegmentModel(46, true)
 	fenceShort := buildFenceSegmentModel(26, true)
 	bushBig := buildBushModel(9, true)
@@ -635,16 +720,18 @@ func (e *psEngine) buildWorld() {
 	addProp(&psProp{kind: "bridge", name: "溪畔木桥", wx: bridgeMidX, wy: 318, model: bridgeModel}, 0, 0)
 	addProp(&psProp{kind: "bridge", name: "南岸木桥", wx: bridgeSouthX, wy: 486, model: bridgeModel}, 0, 0)
 
-	// Town Square & Meadow Props: Red-White Windsock, Noticeboard, Benches, Mailboxes, Picket Fences
+	// Town Square & Meadow Props: Red-White Windsock, Benches, Mailboxes, Picket Fences & Sunshine Farm
 	addProp(&psProp{
 		kind: "windsock", name: "风向袋", wx: 774, wy: 274, model: windsockModel,
 		swayAmp: 1.0, swayPhase: 0.2,
 	}, 3, 3)
-	addProp(&psProp{kind: "notice", name: "小镇公告栏", wx: 248, wy: 286, model: noticeModel}, 9, 4)
 	addProp(&psProp{kind: "bench", name: "广场长椅", wx: 246, wy: 376, model: benchModel}, 11, 4)
 	addProp(&psProp{kind: "bench", name: "餐吧外椅", wx: 356, wy: 392, model: benchModel}, 11, 4)
 	addProp(&psProp{kind: "bench", name: "喷泉长椅", wx: 256, wy: 112, model: benchModel}, 11, 4)
 	addProp(&psProp{kind: "bench", name: "溪边长椅", wx: 746, wy: 342, model: benchModel}, 11, 4)
+	// Sunshine Farm rustic stone well & smiling scarecrow
+	addProp(&psProp{kind: "well", name: "农场石井", wx: 168, wy: 342, model: farmWellModel}, 7, 6)
+	addProp(&psProp{kind: "scarecrow", name: "稻草人", wx: 166, wy: 394, model: scarecrowModel}, 4, 3)
 
 	// Mailboxes outside residences
 	for _, mb := range [][2]float32{
@@ -653,13 +740,13 @@ func (e *psEngine) buildWorld() {
 		addProp(&psProp{kind: "mailbox", name: "信箱", wx: mb[0], wy: mb[1], model: mailboxModel}, 3, 2)
 	}
 
-	// Wooden Picket Fences framing Pelican Town lanes & gardens
+	// Wooden Picket Fences framing Pelican Town lanes & Sunshine Farm
 	for _, fc := range []struct {
 		x, y  float32
 		short bool
 	}{
-		{118, 272, false}, {174, 272, false},
-		{158, 412, false}, {244, 418, true},
+		{86, 320, true}, {166, 320, true},
+		{102, 418, false}, {244, 418, true},
 		{492, 466, false}, {776, 366, false}, {836, 366, true},
 	} {
 		m := fenceH
@@ -671,9 +758,54 @@ func (e *psEngine) buildWorld() {
 		addProp(&psProp{kind: "fence", name: "木栅栏", wx: fc.x, wy: fc.y, model: m}, rx, 2)
 	}
 
+	// 4 Interactive Galvanized-Metal Trash Cans beside iconic Pelican Town buildings!
+	e.trashCans = []*psTrashCan{
+		{ID: "trash-pierres", Name: "皮埃尔杂货店垃圾桶", WX: 396, WY: 258},
+		{ID: "trash-saloon", Name: "星之果实餐吧垃圾桶", WX: 452, WY: 362},
+		{ID: "trash-riverroad", Name: "河滨路1号垃圾桶", WX: 556, WY: 280},
+		{ID: "trash-blacksmith", Name: "克林特铁匠铺垃圾桶", WX: 778, WY: 444},
+	}
+	for _, tc := range e.trashCans {
+		cx, cy := int(tc.WX), int(tc.WY)
+		for yy := cy - 4; yy <= cy+4; yy++ {
+			for xx := cx - 4; xx <= cx+4; xx++ {
+				if xx >= 0 && xx < psWorldW && yy >= 0 && yy < psWorldH && e.mask[yy*psWorldW+xx] != psMaskWater {
+					e.mask[yy*psWorldW+xx] = psMaskSolid
+				}
+			}
+		}
+	}
+
+	// 4x4 = 16 Tilled Soil Plots in Sunshine Farm (pre-seeded with scenic starter crops & bouquets!)
+	e.farmPlots = nil
+	starter := map[int][2]int{
+		0:  {1, 2}, // mature Pumpkin
+		1:  {0, 1}, // growing Parsnip
+		2:  {4, 2}, // blooming Tulip Bouquet
+		4:  {3, 2}, // lush Cauliflower
+		5:  {2, 0}, // sprouting Potato
+		6:  {5, 2}, // radiant Sunflower Bouquet
+		10: {6, 2}, // swaying Lavender Bouquet
+	}
+	idxPlot := 0
+	for row := 0; row < 4; row++ {
+		for col := 0; col < 4; col++ {
+			px := float32(82 + col*20)
+			py := float32(340 + row*20)
+			fp := psFarmPlot{WX: px, WY: py, CropIdx: -1, Stage: 0, Watered: false}
+			if st, ok := starter[idxPlot]; ok {
+				fp.CropIdx = st[0]
+				fp.Stage = st[1]
+				fp.Watered = st[1] > 0
+			}
+			e.farmPlots = append(e.farmPlots, fp)
+			idxPlot++
+		}
+	}
+
 	// Warm Streetlamps casting honey-gold V = m/(1+0.68m) light onto cobbles & grass!
 	for _, lp := range [][2]float32{
-		{232, 314}, {358, 314}, {264, 410}, {332, 410},
+		{232, 314}, {358, 314}, {264, 410}, {332, 410}, {188, 344},
 		{462, 336}, {566, 310}, {738, 308}, {756, 468}, {296, 144},
 	} {
 		addProp(&psProp{
@@ -682,10 +814,10 @@ func (e *psEngine) buildWorld() {
 		}, 3, 3)
 	}
 
-	// Cozy Stardew berry bushes dotting yards & corners
+	// Cozy Stardew berry bushes dotting yards & corners (kept clear of Sunshine Farm)
 	for i, bp := range [][2]float32{
 		{204, 232}, {446, 244}, {458, 392}, {382, 452}, {554, 458},
-		{108, 344}, {182, 372}, {354, 140}, {212, 134}, {742, 246}, {876, 338},
+		{196, 326}, {354, 140}, {212, 134}, {742, 246}, {876, 338},
 	} {
 		m := bushBig
 		if i%2 == 1 {
@@ -700,7 +832,7 @@ func (e *psEngine) buildWorld() {
 		big  bool
 	}{
 		{154, 126, true}, {378, 128, true}, {516, 136, false},
-		{132, 236, true}, {184, 346, true}, {348, 496, false},
+		{132, 236, true}, {204, 414, true}, {348, 496, false},
 		{572, 224, true}, {582, 386, false}, {774, 214, true},
 		{846, 266, true}, {876, 312, false}, {760, 540, true},
 		{856, 530, true}, {88, 444, false},
@@ -723,7 +855,7 @@ func (e *psEngine) buildWorld() {
 	}{
 		{64, 96, true}, {108, 84, false}, {232, 68, true}, {468, 82, true}, {574, 94, true},
 		{754, 108, true}, {828, 126, true}, {896, 152, true},
-		{66, 226, true}, {78, 366, true}, {68, 520, true},
+		{52, 226, true}, {44, 366, true}, {68, 520, true},
 		{902, 248, true}, {908, 396, true}, {904, 514, true},
 		{386, 536, false}, {564, 528, true},
 	}
@@ -740,12 +872,13 @@ func (e *psEngine) buildWorld() {
 
 	// Pelican Town Landmarks for HUD location readout & `walk_to` actions
 	e.landmarks = []psLandmark{
-		{id: "plaza", name: "鹈鹕镇广场", wx: 295, wy: 344, radius: 74, hint: "红砖圆环广场是鹈鹕镇最热闹的散步中心"},
-		{id: "pierres", name: "皮埃尔杂货店", wx: 354, wy: 274, radius: 56, hint: "门口公告栏贴着最新的镇民求助和节庆日历"},
+		{id: "farm", name: "阳光农场", wx: 132, wy: 372, radius: 68, hint: "点空土块种防风草、南瓜、土豆、花椰菜或花束，浇水就能开花结果"},
+		{id: "plaza", name: "鹈鹕镇广场", wx: 295, wy: 344, radius: 72, hint: "红砖圆环广场是鹈鹕镇最热闹的散步中心"},
+		{id: "pierres", name: "皮埃尔杂货店", wx: 354, wy: 274, radius: 56, hint: "门口摆着新鲜菜篮，拐角还有个能翻一翻的铁皮垃圾桶"},
 		{id: "clinic", name: "哈维诊所", wx: 282, wy: 272, radius: 46, hint: "白墙红瓦的镇上小诊所，窗台晒着温暖阳光"},
 		{id: "saloon", name: "星之果实餐吧", wx: 416, wy: 374, radius: 58, hint: "爬满常春藤的砖墙餐吧，暖黄灯光飘出烤面包与热汤香"},
 		{id: "farmhouse", name: "柳树巷农舍", wx: 176, wy: 492, radius: 66, hint: "红瓦斜顶木屋连着堆满柴火的小棚和温暖木廊"},
-		{id: "bridge", name: "鹈鹕河木桥", wx: bridgeMidX, wy: 318, radius: 54, hint: "五层鹅卵石溪流从北面瀑布奔流而下，点水面可打水漂"},
+		{id: "bridge", name: "鹈鹕河木桥", wx: bridgeMidX, wy: 318, radius: 54, hint: "五层鹅卵石溪流从北面瀑布奔流而下，点水面可打水漂或垂钓"},
 		{id: "blacksmith", name: "克林特铁匠铺", wx: 804, wy: 472, radius: 64, hint: "石砌铁匠铺的户外熔炉正冒着淡淡暖烟"},
 		{id: "fountain", name: "喷泉公园", wx: 296, wy: 140, radius: 64, hint: "登上石阶就是安静的喷泉草坪与樱花坡"},
 		{id: "windsock", name: "樱花风向草坡", wx: 774, wy: 298, radius: 66, hint: "红白风向袋迎风飘扬，连片高草翻出金色穗浪"},
@@ -799,45 +932,114 @@ func (e *psEngine) populateNPCs() {
 		{
 			id: "npc-pierre", name: "皮埃尔", role: "shopkeeper",
 			wx: 352, wy: 274, homeX: 352, homeY: 274, targetX: 352, targetY: 274,
-			facing: math.Pi * 0.5, speed: 16, outfit: 2,
-			greeting: "欢迎来皮埃尔杂货店！今天新进了防风草种子哦。",
+			facing: math.Pi * 0.5, speed: 17, outfit: 2,
+			persona:  "热情健谈的杂货店老板，最骄傲自家的新鲜防风草、南瓜与花束种子，偶尔嘀咕大家别乱翻店门口垃圾桶",
+			greeting: "今天刚晒好防风草和花椰菜种子，去西边农场试试手感吧！",
+			localLines: []string{
+				"今天刚晒好防风草和花椰菜种子，去西边农场试试手感吧！",
+				"西边阳光农场的郁金香开得真亮堂，路过心情都变好了。",
+				"顺便说一句，我店门口的垃圾桶里真没藏打折券哦…",
+			},
 		},
 		{
 			id: "npc-gus", name: "格斯", role: "saloon",
 			wx: 410, wy: 374, homeX: 410, homeY: 374, targetX: 410, targetY: 374,
-			facing: math.Pi, speed: 15, outfit: 2,
-			greeting: "星之果实餐吧刚炖好热汤，晚上一定要来坐坐！",
+			facing: math.Pi, speed: 16, outfit: 2,
+			persona:  "温柔慷慨的星之果实餐吧老板兼大厨，总惦记用新鲜南瓜和土豆炖汤，喜欢关心路过镇民累不累",
+			greeting: "刚烤好蜂蜜面包，你要是种出大南瓜，我请你喝南瓜浓汤！",
+			localLines: []string{
+				"刚烤好蜂蜜面包，你要是种出大南瓜，我请你喝南瓜浓汤！",
+				"工作累了就来餐吧门口吹吹风，听听锅里咕嘟咕嘟的声音。",
+				"要是下雨了也不用急着浇地，老天爷正帮你照顾菜园呢。",
+			},
 		},
 		{
 			id: "npc-abigail", name: "阿比盖尔", role: "villager",
 			wx: 288, wy: 356, homeX: 294, homeY: 344, targetX: 288, targetY: 356,
-			facing: 0, speed: 19, outfit: 4,
-			greeting: "广场上的樱花瓣飘过云影时，颜色会变紫粉呢！",
+			facing: 0, speed: 20, outfit: 4,
+			persona:  "俏皮爱冒险的紫发女孩，喜欢收集亮晶晶的小石头、在下雨天散步、看云影掠过樱花树",
+			greeting: "你注意到没？樱花瓣飘进云影里时，会瞬间沉成冷紫粉呢！",
+			localLines: []string{
+				"你注意到没？樱花瓣飘进云影里时，会瞬间沉成冷紫粉呢！",
+				"刚才我偷偷在河边打水漂，水波一圈圈散开好解压。",
+				"农场里那捧薰衣草花束香气都飘到广场来啦！",
+			},
 		},
 		{
 			id: "npc-lewis", name: "刘易斯", role: "mayor",
 			wx: 478, wy: 454, homeX: 484, homeY: 456, targetX: 478, targetY: 454,
-			facing: math.Pi * 0.5, speed: 14, outfit: 3,
-			greeting: "鹈鹕镇今天风和日丽，四处逛逛放松一下吧！",
+			facing: math.Pi * 0.5, speed: 15, outfit: 3,
+			persona:  "和蔼体面的鹈鹕镇老镇长，爱巡视广场和农场，对小镇一草一木如数家珍",
+			greeting: "鹈鹕镇今天风和日丽，不赶时间，慢慢晃悠就很好。",
+			localLines: []string{
+				"鹈鹕镇今天风和日丽，不赶时间，慢慢晃悠就很好。",
+				"西边的阳光农场打理得真精致，稻草人都笑眯眯的。",
+				"傍晚路灯亮起来的时候，红砖广场最好看。",
+			},
 		},
 		{
 			id: "npc-clint", name: "克林特", role: "blacksmith",
 			wx: 794, wy: 472, homeX: 798, homeY: 474, targetX: 794, targetY: 472,
-			facing: math.Pi * 0.5, speed: 14, outfit: 5,
-			greeting: "炉火正旺着呢，需要升级铜斧头随时找我。",
+			facing: math.Pi * 0.5, speed: 15, outfit: 5,
+			persona:  "憨厚有点害羞的铁匠，守着炉火，擅长打造浇水壶和农具，说话朴实温暖",
+			greeting: "天蓝色的浇水壶我刚敲圆润了，浇土豆和花椰菜可顺手啦。",
+			localLines: []string{
+				"天蓝色的浇水壶我刚敲圆润了，浇土豆和花椰菜可顺手啦。",
+				"炉火暖烘烘的，跨过木桥过来吹风正好歇歇脚。",
+				"刚才听见铁皮垃圾桶咣当响，不会是你在寻宝吧？",
+			},
 		},
 		{
 			id: "npc-evelyn", name: "艾芙琳", role: "villager",
-			wx: 512, wy: 306, homeX: 512, homeY: 306, targetX: 512, targetY: 306,
-			facing: math.Pi * 0.5, speed: 12, outfit: 1,
-			greeting: "河滨路的微风真舒服，顺便看看广场的花圃吧。",
+			wx: 186, wy: 372, homeX: 196, homeY: 368, targetX: 186, targetY: 372,
+			facing: math.Pi, speed: 13, outfit: 1,
+			persona:  "慈祥爱花的老奶奶，最喜欢郁金香、向日葵和薰衣草花束，总用温柔的语气夸奖你的园艺",
+			greeting: "哎呀，你在阳光农场种的郁金香和向日葵真精神，闻着都开心！",
+			localLines: []string{
+				"哎呀，你在阳光农场种的郁金香和向日葵真精神，闻着都开心！",
+				"给花束浇点清水，花瓣上挂着水珠可讨喜了。",
+				"累了就摘一捧薰衣草放窗台，晚上睡得特别香。",
+			},
 		},
 		{
 			id: "npc-cat", name: "橘团", role: "cat",
 			wx: 266, wy: 332, homeX: 274, homeY: 336, targetX: 266, targetY: 332,
-			facing: 0, speed: 24, outfit: 0,
-			greeting: "喵～（在鹈鹕镇广场晒着太阳打了个滚）",
+			facing: 0, speed: 25, outfit: 0,
+			persona:  "鹈鹕镇最爱晒太阳、追花瓣和蹲在农场边打呼噜的圆滚滚橘猫，说话带可爱的喵字和括号动作",
+			greeting: "喵～（在暖洋洋的石板上翻了个肚皮）",
+			localLines: []string{
+				"喵～（在暖洋洋的石板上翻了个肚皮）",
+				"喵呜！（扑向一片飘过的樱花瓣，扑了个空）",
+				"呼噜噜～（盯着你手里刚摘的向日葵歪了歪头）",
+			},
 		},
+	}
+}
+
+func (e *psEngine) bakeLightMap() {
+	for y := 0; y < psWorldH; y++ {
+		fy := float32(y)
+		row := y * psWorldW
+		for x := 0; x < psWorldW; x++ {
+			m := e.warmLightAt(float32(x), fy)
+			v := int(m*100.0 + 0.5)
+			if v > 255 {
+				v = 255
+			}
+			e.lightMap[row+x] = uint8(v)
+		}
+	}
+}
+
+func (e *psEngine) seedRainDrops() {
+	e.rainDrops = make([]psRainDrop, 72)
+	for i := range e.rainDrops {
+		e.rainDrops[i] = psRainDrop{
+			sx:     e.randF() * psViewW,
+			sy:     e.randF() * psViewH,
+			speed:  155 + e.randF()*75,
+			length: 4 + e.randF()*4,
+		}
 	}
 }
 
@@ -884,6 +1086,13 @@ func (e *psEngine) buildModels() {
 		e.charModels[i] = buildStardewCharacter(i)
 	}
 	e.catModel = buildPlumpCatModel()
+	for i, def := range psCropCatalog {
+		for st := 0; st < 3; st++ {
+			e.cropModels[i][st] = buildCropStageModel(def.ID, st)
+		}
+	}
+	e.trashClosedModel = buildTrashCanModel(false)
+	e.trashOpenModel = buildTrashCanModel(true)
 }
 
 func buildCharacterModel(hat, hair, shirt, pants, scarf psRGB) *psVoxelModel {
@@ -1410,17 +1619,86 @@ func buildPineTreeModel(height int, variant int) *psVoxelModel {
 	return finalizeModel(vs)
 }
 
-// ==================== UNIFIED WIND, CLOUD SHADOW & SIMULATION ====================
+// ==================== UNIFIED WIND, AUTO WEATHER, CLOUD SHADOW & SIMULATION ====================
 
 func (e *psEngine) windStrength() float32 {
-	switch e.windMode {
-	case "gentle":
-		return 0.55
-	case "gust":
-		return 1.65
+	breathe := 0.14 * float32(math.Sin(float64(e.simTime)*0.22))
+	switch e.weatherMode {
+	case "breeze":
+		return 1.32 + breathe
+	case "rain":
+		return 1.18 + breathe
 	default:
-		return 1.0
+		return 0.88 + breathe
 	}
+}
+
+func (e *psEngine) weatherDisplayLabel() string {
+	var periodIcon, periodName string
+	switch {
+	case e.dayPhase < 0.22:
+		periodIcon, periodName = "🌤️", "春晨"
+	case e.dayPhase < 0.58:
+		periodIcon, periodName = "☀️", "晴午"
+	case e.dayPhase < 0.82:
+		periodIcon, periodName = "🌅", "金暮"
+	default:
+		periodIcon, periodName = "🌙", "星夜"
+	}
+	switch e.weatherMode {
+	case "rain":
+		return "🌧️ " + periodName + " · 樱花细雨"
+	case "breeze":
+		return periodIcon + " " + periodName + " · 春风拂草"
+	default:
+		return periodIcon + " " + periodName + " · 和煦微风"
+	}
+}
+
+func (e *psEngine) atmosphereColors() (tintR, tintG, tintB, lampBoost float32) {
+	// Smooth continuous color cycle across dayPhase [0..1):
+	// 0.00 = Spring Morning, 0.35 = Bright Noon, 0.70 = Golden Sunset, 0.90 = Cozy Starry Twilight
+	type keyframe struct {
+		p          float32
+		r, g, b, l float32
+	}
+	keys := []keyframe{
+		{0.00, 0.96, 1.01, 1.05, 0.58}, // Spring morning
+		{0.34, 1.00, 1.00, 1.00, 0.50}, // Crisp bright noon
+		{0.68, 1.12, 0.91, 0.78, 1.48}, // Warm golden sunset
+		{0.88, 0.74, 0.80, 0.98, 1.95}, // Cozy starry twilight
+		{1.00, 0.96, 1.01, 1.05, 0.58}, // Wrap back to spring morning
+	}
+	ph := e.dayPhase
+	for ph < 0 {
+		ph += 1.0
+	}
+	for ph >= 1.0 {
+		ph -= 1.0
+	}
+	tintR, tintG, tintB, lampBoost = 1, 1, 1, 0.6
+	for i := 0; i < len(keys)-1; i++ {
+		a, b := keys[i], keys[i+1]
+		if ph >= a.p && ph <= b.p {
+			t := (ph - a.p) / (b.p - a.p)
+			// Smoothstep for buttery-smooth transitions
+			t = t * t * (3 - 2*t)
+			tintR = a.r + (b.r-a.r)*t
+			tintG = a.g + (b.g-a.g)*t
+			tintB = a.b + (b.b-a.b)*t
+			lampBoost = a.l + (b.l-a.l)*t
+			break
+		}
+	}
+	// Subtle cool misty tint during Sakura Rain
+	if e.rainIntensity > 0.01 {
+		ri := e.rainIntensity
+		tintR *= 1.0 - 0.10*ri
+		tintG *= 1.0 - 0.05*ri
+		tintB *= 1.0 + 0.05*ri
+		lampBoost += 0.32 * ri
+	}
+	return tintR, tintG, tintB, lampBoost
 }
 
 // windAt evaluates the unified vector wind field (spring traveling wave + gust +
@@ -1474,7 +1752,7 @@ func (e *psEngine) cloudShadow(wx, wy float32) float32 {
 	return (v - 0.62) / 0.22
 }
 
-// step advances physics, player walking, NPCs, wind springs, petals, smoke & ripples.
+// step advances physics, auto weather, farm growth, trash cans, player walking, NPCs, wind springs, petals, smoke & ripples.
 func (e *psEngine) step(dt float32, keyX, keyY float32) {
 	if dt <= 0 {
 		return
@@ -1484,14 +1762,85 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 	}
 	e.simTime += dt
 
-	// Smoothly interpolate vertical slice-explosion factor (1.0 <-> 2.15)
-	e.sliceScale += (e.sliceTarget - e.sliceScale) * min(1, dt*7.5)
+	// 0. Automatic smooth day-cycle (~150s full serene loop) & weather transitions (Sunny -> Breeze -> Sakura Rain)
+	e.dayPhase += dt / 150.0
+	if e.dayPhase >= 1.0 {
+		e.dayPhase -= 1.0
+	}
+	switch {
+	case e.dayPhase < 0.22:
+		e.timeMode = "morning"
+	case e.dayPhase < 0.58:
+		e.timeMode = "noon"
+	case e.dayPhase < 0.82:
+		e.timeMode = "sunset"
+	default:
+		e.timeMode = "twilight"
+	}
+	e.weatherTimer -= dt
+	if e.weatherTimer <= 0 {
+		switch e.weatherMode {
+		case "sunny":
+			e.weatherMode = "breeze"
+			e.windMode = "breeze"
+			e.weatherTimer = 34.0 + e.randF()*14.0
+		case "breeze":
+			e.weatherMode = "rain"
+			e.windMode = "breeze"
+			e.weatherTimer = 26.0 + e.randF()*12.0
+		default:
+			e.weatherMode = "sunny"
+			e.windMode = "gentle"
+			e.weatherTimer = 38.0 + e.randF()*16.0
+		}
+	}
+	wantRain := float32(0)
+	if e.weatherMode == "rain" {
+		wantRain = 1.0
+	}
+	e.rainIntensity += (wantRain - e.rainIntensity) * min(1, dt*0.85)
+	if e.rainIntensity > 0.04 {
+		for i := range e.rainDrops {
+			rd := &e.rainDrops[i]
+			rd.sx += rd.speed * 0.24 * dt
+			rd.sy += rd.speed * dt
+			if rd.sy > psViewH+6 || rd.sx > psViewW+6 {
+				rd.sx = e.randF() * (psViewW + 40) - 30
+				rd.sy = -4 - e.randF()*24
+			}
+		}
+		// Rain gently waters all planted Sunshine Farm crops automatically!
+		e.rainWaterCD -= dt
+		if e.rainWaterCD <= 0 {
+			e.rainWaterCD = 3.0
+			for i := range e.farmPlots {
+				fp := &e.farmPlots[i]
+				if fp.CropIdx >= 0 && !fp.Watered {
+					fp.Watered = true
+					if fp.Stage < 2 && fp.GrowTimer <= 0 {
+						fp.GrowTimer = 3.8 + e.randF()*2.5
+					}
+				}
+			}
+		}
+		// Occasional raindrop river ripples
+		if e.randF() < dt*7.0*e.rainIntensity && len(e.ripples) < 22 {
+			ry := e.camY + e.randF()*psViewH
+			if ry >= 10 && ry < psWorldH-10 {
+				rx := streamCenterX(ry) + (e.randF()-0.5)*streamHalfWidth(ry)*1.4
+				if rx >= 8 && rx < psWorldW-8 && e.mask[int(ry)*psWorldW+int(rx)] == psMaskWater {
+					e.ripples = append(e.ripples, psWaterRipple{wx: rx, wy: ry, maxAge: 1.0 + e.randF()*0.5, maxR: 6 + e.randF()*4})
+				}
+			}
+		}
+	}
 
-	// 1. Player movement (keyboard overrides click-to-walk target)
-	const walkSpeed float32 = 62.0
+	// 1. Player movement (keyboard overrides click-to-walk target; brisker 60fps feel!)
+	const walkSpeed float32 = 78.0
 	var moveX, moveY float32
 	if keyX != 0 || keyY != 0 {
 		e.hasTarget = false
+		e.pendingActionKind = ""
 		mag := float32(math.Hypot(float64(keyX), float64(keyY)))
 		if mag > 0 {
 			moveX = (keyX / mag) * walkSpeed
@@ -1501,12 +1850,12 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		dx := e.targetX - e.playerX
 		dy := e.targetY - e.playerY
 		dist := float32(math.Hypot(float64(dx), float64(dy)))
-		if dist < 3.0 {
+		if dist < 4.0 {
 			e.hasTarget = false
 		} else {
 			spd := walkSpeed
-			if dist < 14 {
-				spd = walkSpeed * (0.4 + 0.6*(dist/14))
+			if dist < 16 {
+				spd = walkSpeed * (0.42 + 0.58*(dist/16))
 			}
 			moveX = (dx / dist) * spd
 			moveY = (dy / dist) * spd
@@ -1520,8 +1869,8 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 	}
 
 	// Smooth velocity & collision against water/solid buildings
-	e.playerVX += (moveX - e.playerVX) * min(1, dt*14)
-	e.playerVY += (moveY - e.playerVY) * min(1, dt*14)
+	e.playerVX += (moveX - e.playerVX) * min(1, dt*18)
+	e.playerVY += (moveY - e.playerVY) * min(1, dt*18)
 	spd := float32(math.Hypot(float64(e.playerVX), float64(e.playerVY)))
 	if spd > 1.5 {
 		nx := e.playerX + e.playerVX*dt
@@ -1537,7 +1886,7 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 			e.playerVY = 0
 		}
 		e.playerFacing = float32(math.Atan2(float64(e.playerVY), float64(e.playerVX)))
-		e.playerBob += dt * 11.5
+		e.playerBob += dt * 13.5
 		e.stepAccum += spd * dt
 		if e.stepAccum >= 14 {
 			e.stepAccum -= 14
@@ -1566,6 +1915,113 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		e.playerBob = 0
 	}
 
+	// Execute pending arrived interaction (farm plot plant/water/harvest or trash can rummage!)
+	if e.pendingActionKind != "" {
+		switch e.pendingActionKind {
+		case "farm_plot":
+			if e.pendingActionIdx >= 0 && e.pendingActionIdx < len(e.farmPlots) {
+				fp := e.farmPlots[e.pendingActionIdx]
+				if float32(math.Hypot(float64(e.playerX-fp.WX), float64(e.playerY-fp.WY))) < 26 || !e.hasTarget {
+					idx := e.pendingActionIdx
+					e.pendingActionKind = ""
+					e.interactFarmPlot(idx, false)
+				}
+			} else {
+				e.pendingActionKind = ""
+			}
+		case "water_plot":
+			if e.pendingActionIdx >= 0 && e.pendingActionIdx < len(e.farmPlots) {
+				fp := e.farmPlots[e.pendingActionIdx]
+				if float32(math.Hypot(float64(e.playerX-fp.WX), float64(e.playerY-fp.WY))) < 26 || !e.hasTarget {
+					idx := e.pendingActionIdx
+					e.pendingActionKind = ""
+					e.interactFarmPlot(idx, true)
+				}
+			} else {
+				e.pendingActionKind = ""
+			}
+		case "trash":
+			if e.pendingActionIdx >= 0 && e.pendingActionIdx < len(e.trashCans) {
+				tc := e.trashCans[e.pendingActionIdx]
+				if float32(math.Hypot(float64(e.playerX-tc.WX), float64(e.playerY-tc.WY))) < 26 || !e.hasTarget {
+					idx := e.pendingActionIdx
+					e.pendingActionKind = ""
+					e.rummageTrash(idx)
+				}
+			} else {
+				e.pendingActionKind = ""
+			}
+		}
+	}
+
+	// Advance watering can animation & water droplets
+	if e.wateringTTL > 0 {
+		e.wateringTTL -= dt
+		if e.wateringTTL < 0 {
+			e.wateringTTL = 0
+		} else if e.randF() < dt*34 {
+			e.particles = append(e.particles, psParticle{
+				kind:   3,
+				wx:     e.wateringX + (e.randF()-0.5)*7,
+				wy:     e.wateringY + (e.randF()-0.5)*5,
+				wz:     9 + e.randF()*3,
+				vx:     (e.randF() - 0.5) * 9,
+				vy:     (e.randF() - 0.5) * 5,
+				vz:     -14 - e.randF()*8,
+				maxAge: 0.45 + e.randF()*0.2,
+				col:    psRGB{126, 224, 255},
+			})
+		}
+	}
+
+	// Advance watered farm plots growth smoothly!
+	for i := range e.farmPlots {
+		fp := &e.farmPlots[i]
+		if fp.CropIdx >= 0 && fp.Watered && fp.Stage < 2 {
+			if fp.GrowTimer <= 0 {
+				fp.GrowTimer = 4.0
+			}
+			fp.GrowTimer -= dt
+			if fp.GrowTimer <= 0 {
+				fp.Stage++
+				if fp.Stage < 2 {
+					fp.Watered = false // ready for another cozy watering splash!
+				}
+				// Joyful little sparkle when a crop grows or blooms!
+				for k := 0; k < 6; k++ {
+					ang := e.randF() * 6.28
+					e.particles = append(e.particles, psParticle{
+						kind:   1,
+						wx:     fp.WX + (e.randF()-0.5)*5,
+						wy:     fp.WY + (e.randF()-0.5)*4,
+						wz:     4 + e.randF()*4,
+						vx:     float32(math.Cos(float64(ang))) * 10,
+						vy:     float32(math.Sin(float64(ang))) * 6,
+						vz:     14 + e.randF()*6,
+						maxAge: 0.55,
+						col:    psRGB{255, 232, 118},
+					})
+				}
+			}
+		}
+	}
+
+	// Advance trash can lid bounce & cooldowns
+	for _, tc := range e.trashCans {
+		if tc.LidOpenTTL > 0 {
+			tc.LidOpenTTL -= dt
+			if tc.LidOpenTTL < 0 {
+				tc.LidOpenTTL = 0
+			}
+		}
+		if tc.Cooldown > 0 {
+			tc.Cooldown -= dt
+			if tc.Cooldown < 0 {
+				tc.Cooldown = 0
+			}
+		}
+	}
+
 	if e.playerBubTTL > 0 {
 		e.playerBubTTL -= dt
 		if e.playerBubTTL <= 0 {
@@ -1573,11 +2029,11 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		}
 	}
 
-	// 2. Smooth spring camera following player
+	// 2. Smooth 60fps spring camera following player
 	wantCamX := e.playerX - float32(psViewW)/2
 	wantCamY := e.playerY - float32(psViewH)/2
-	e.camX += (wantCamX - e.camX) * min(1, dt*6.5)
-	e.camY += (wantCamY - e.camY) * min(1, dt*6.5)
+	e.camX += (wantCamX - e.camX) * min(1, dt*8.5)
+	e.camY += (wantCamY - e.camY) * min(1, dt*8.5)
 	e.clampCamera()
 	e.updateNearbyLandmark()
 
@@ -1639,7 +2095,7 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		}
 	}
 
-	// 5. Update NPCs strolling peacefully & greeting when player walks near
+	// 5. Update NPCs strolling peacefully & auto-speaking when player walks near (AI or handcrafted lines!)
 	for _, n := range e.npcs {
 		if n.bubbleTTL > 0 {
 			n.bubbleTTL -= dt
@@ -1647,10 +2103,36 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 				n.bubble = ""
 			}
 		}
+		if n.aiCooldown > 0 {
+			n.aiCooldown -= dt
+			if n.aiCooldown < 0 {
+				n.aiCooldown = 0
+			}
+		}
 		pd := float32(math.Hypot(float64(e.playerX-n.wx), float64(e.playerY-n.wy)))
-		if pd < 34 && n.bubble == "" {
-			n.bubble = n.greeting
-			n.bubbleTTL = 4.5
+		if pd < 46 && n.bubble == "" && n.aiCooldown <= 0 && !n.aiPending {
+			// Turn warmly toward the player when greeting!
+			n.facing = float32(math.Atan2(float64(e.playerY-n.wy), float64(e.playerX-n.wx)))
+			n.pauseTimer = max(n.pauseTimer, 2.2)
+			if e.aiNPCEnabled {
+				n.aiPending = true
+				n.aiCooldown = 22.0
+				n.bubble = "…"
+				n.bubbleTTL = 3.0
+				e.pendingAITriggers = append(e.pendingAITriggers, psAITrigger{
+					NPCID:        n.id,
+					Name:         n.name,
+					Role:         n.role,
+					Persona:      n.persona,
+					Weather:      e.weatherDisplayLabel(),
+					Landmark:     e.nearLandmark,
+					PlayerAction: e.lastPlayerAction,
+				})
+			} else {
+				n.aiCooldown = 14.0
+				n.bubble = e.nextLocalNPCLine(n)
+				n.bubbleTTL = 4.6
+			}
 		}
 		if n.pauseTimer > 0 {
 			n.pauseTimer -= dt
@@ -1821,10 +2303,19 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 				pt.wz = 0
 				pt.vz = 0
 			}
-		case 2: // bakery chimney smoke
+		case 2: // chimney smoke
 			pt.wx += pt.vx * dt
 			pt.wy += pt.vy * dt
 			pt.wz += pt.vz * dt
+		case 3: // sparkling watering-can droplet
+			pt.wx += pt.vx * dt
+			pt.wy += pt.vy * dt
+			pt.wz += pt.vz * dt
+			pt.vz -= 22 * dt
+			if pt.wz < 0 {
+				pt.wz = 0
+				pt.vz = 0
+			}
 		}
 		if pt.wx >= 4 && pt.wx < psWorldW-4 && pt.wy >= 4 && pt.wy < psWorldH-4 {
 			keptP = append(keptP, pt)
@@ -1883,23 +2374,396 @@ func (e *psEngine) updateNearbyLandmark() {
 	e.nearHint = bestHint
 }
 
-// clickWorld handles a user click at logical pixel (sx, sy) on the 384x216 view.
-// Clicking the stream skips a pebble (concentric water ripples); clicking land walks there!
+func (e *psEngine) nextLocalNPCLine(n *psNPC) string {
+	if len(n.localLines) == 0 {
+		return n.greeting
+	}
+	line := n.localLines[n.localLineIdx%len(n.localLines)]
+	n.localLineIdx++
+	return line
+}
+
+var psTrashSurprises = []string{
+	"居然翻出半块还温热的蜂蜜烤面包！",
+	"翻到一颗亮晶晶的河畔玻璃弹珠～",
+	"盖子咣当弹开了——里面只有一只发呆的小蜗牛",
+	"翻到皮埃尔藏起来的防风草种子纸袋！",
+	"翻到一枚复古黄铜纽扣，擦擦还能反光呢",
+	"翻到格斯写坏的今日特供南瓜汤菜单草稿～",
+	"翻到一片夹在旧报纸里的干枯樱花书签！",
+}
+
+func (e *psEngine) rummageTrash(idx int) string {
+	if idx < 0 || idx >= len(e.trashCans) {
+		return ""
+	}
+	tc := e.trashCans[idx]
+	tc.LidOpenTTL = 3.2
+	tc.Cooldown = 2.0
+	e.playerFacing = float32(math.Atan2(float64(tc.WY-e.playerY), float64(tc.WX-e.playerX)))
+
+	// Playful pop confetti & shiny glint particles!
+	for i := 0; i < 10; i++ {
+		ang := e.randF() * 6.28
+		col := psRGB{248, 214, 108}
+		if i%3 == 1 {
+			col = psRGB{216, 224, 232}
+		} else if i%3 == 2 {
+			col = psRGB{246, 168, 186}
+		}
+		e.particles = append(e.particles, psParticle{
+			kind:   1,
+			wx:     tc.WX + (e.randF()-0.5)*4,
+			wy:     tc.WY + (e.randF()-0.5)*3,
+			wz:     12 + e.randF()*3,
+			vx:     float32(math.Cos(float64(ang))) * (10 + e.randF()*10),
+			vy:     float32(math.Sin(float64(ang))) * (6 + e.randF()*6),
+			vz:     16 + e.randF()*10,
+			maxAge: 0.65 + e.randF()*0.25,
+			col:    col,
+		})
+	}
+	find := psTrashSurprises[int(e.rng)%len(psTrashSurprises)]
+	e.randF()
+	e.playerBubble = "🗑️ " + find
+	e.playerBubTTL = 4.2
+	e.lastPlayerAction = "刚刚在" + tc.Name + "翻垃圾桶，" + find
+
+	// Nearby villagers notice you rummaging the trash and tease you!
+	for _, n := range e.npcs {
+		d := float32(math.Hypot(float64(n.wx-tc.WX), float64(n.wy-tc.WY)))
+		if d < 92 && !n.aiPending {
+			n.facing = float32(math.Atan2(float64(e.playerY-n.wy), float64(e.playerX-n.wx)))
+			n.pauseTimer = max(n.pauseTimer, 2.6)
+			if e.aiNPCEnabled {
+				n.aiPending = true
+				n.aiCooldown = 18.0
+				n.bubble = "…"
+				n.bubbleTTL = 3.0
+				e.pendingAITriggers = append(e.pendingAITriggers, psAITrigger{
+					NPCID:        n.id,
+					Name:         n.name,
+					Role:         n.role,
+					Persona:      n.persona,
+					Weather:      e.weatherDisplayLabel(),
+					Landmark:     e.nearLandmark,
+					PlayerAction: "我当着你的面正在翻" + tc.Name + "，还翻出了：" + find,
+				})
+			} else {
+				n.bubble = "哎呀，你怎么在翻垃圾桶呀？哈哈哈～"
+				n.bubbleTTL = 4.4
+			}
+			break
+		}
+	}
+	return find
+}
+
+func (e *psEngine) rummageNearestTrash() (string, bool) {
+	if len(e.trashCans) == 0 {
+		return "", false
+	}
+	bestIdx := 0
+	bestDist := float32(1e9)
+	for i, tc := range e.trashCans {
+		d := float32(math.Hypot(float64(e.playerX-tc.WX), float64(e.playerY-tc.WY)))
+		if d < bestDist {
+			bestDist = d
+			bestIdx = i
+		}
+	}
+	tc := e.trashCans[bestIdx]
+	if bestDist < 28 {
+		find := e.rummageTrash(bestIdx)
+		return tc.Name + "：" + find, true
+	}
+	// Walk neatly to the front of the trash can and rummage on arrival!
+	e.targetX = tc.WX
+	e.targetY = tc.WY + 12
+	if !e.canWalk(e.targetX, e.targetY) {
+		e.targetX = tc.WX - 12
+		e.targetY = tc.WY
+	}
+	e.hasTarget = true
+	e.targetRingAge = 0.9
+	e.pendingActionKind = "trash"
+	e.pendingActionIdx = bestIdx
+	e.playerBubble = "去翻翻" + tc.Name + "～"
+	e.playerBubTTL = 2.6
+	return tc.Name, true
+}
+
+func (e *psEngine) interactFarmPlot(idx int, forceWater bool) string {
+	if idx < 0 || idx >= len(e.farmPlots) {
+		return ""
+	}
+	fp := &e.farmPlots[idx]
+	e.playerFacing = float32(math.Atan2(float64(fp.WY-e.playerY), float64(fp.WX-e.playerX)))
+
+	// Case 1: Empty tilled soil -> plant selected crop or flower bouquet!
+	if fp.CropIdx < 0 {
+		if forceWater {
+			// Even watering an empty bed splashes water nicely!
+			fp.Watered = true
+			e.wateringTTL = 1.05
+			e.wateringX, e.wateringY = fp.WX, fp.WY
+			e.playerBubble = "💧 把土浇得湿润润的，随时可以种菜啦～"
+			e.playerBubTTL = 3.0
+			e.lastPlayerAction = "在阳光农场给土地浇水"
+			return "湿润空地"
+		}
+		cropIdx := e.selectedCrop % len(psCropCatalog)
+		if cropIdx < 0 {
+			cropIdx = 0
+		}
+		def := psCropCatalog[cropIdx]
+		fp.CropIdx = cropIdx
+		fp.Stage = 0
+		fp.Watered = e.rainIntensity > 0.35
+		fp.GrowTimer = 3.5
+		for k := 0; k < 6; k++ {
+			ang := e.randF() * 6.28
+			e.particles = append(e.particles, psParticle{
+				kind:   1,
+				wx:     fp.WX + (e.randF()-0.5)*5,
+				wy:     fp.WY + (e.randF()-0.5)*4,
+				wz:     2,
+				vx:     float32(math.Cos(float64(ang))) * 9,
+				vy:     float32(math.Sin(float64(ang))) * 6,
+				vz:     11 + e.randF()*5,
+				maxAge: 0.45,
+				col:    psRGB{156, 108, 68},
+			})
+		}
+		e.playerBubble = def.Icon + " 种下了一株「" + def.Name + "」！"
+		e.playerBubTTL = 3.4
+		e.lastPlayerAction = "在阳光农场种下了" + def.Name
+		return "种下" + def.Name
+	}
+
+	def := psCropCatalog[fp.CropIdx%len(psCropCatalog)]
+
+	// Case 2: Growing crop (stage 0 or 1) -> splash with sky-blue watering can & nurture!
+	if fp.Stage < 2 || forceWater {
+		e.wateringTTL = 1.15
+		e.wateringX, e.wateringY = fp.WX, fp.WY
+		alreadyWatered := fp.Watered
+		fp.Watered = true
+		if fp.Stage < 2 {
+			if alreadyWatered {
+				// Gentle extra splash blooms it right away for satisfying instant feedback!
+				fp.GrowTimer = 0.35
+			} else {
+				fp.GrowTimer = 2.6
+			}
+		}
+		for k := 0; k < 10; k++ {
+			ang := e.randF() * 6.28
+			e.particles = append(e.particles, psParticle{
+				kind:   3,
+				wx:     fp.WX + (e.randF()-0.5)*7,
+				wy:     fp.WY + (e.randF()-0.5)*5,
+				wz:     8 + e.randF()*4,
+				vx:     float32(math.Cos(float64(ang))) * 7,
+				vy:     float32(math.Sin(float64(ang))) * 5,
+				vz:     -12 - e.randF()*6,
+				maxAge: 0.48,
+				col:    psRGB{122, 222, 255},
+			})
+		}
+		e.playerBubble = "💧 给「" + def.Name + "」浇了清凉的井水～"
+		e.playerBubTTL = 3.2
+		e.lastPlayerAction = "在阳光农场给" + def.Name + "浇水"
+		return "浇水" + def.Name
+	}
+
+	// Case 3: Mature vegetable or blooming bouquet (stage 2) -> cozy zero-stat harvest!
+	fp.CropIdx = -1
+	fp.Stage = 0
+	fp.Watered = false
+	fp.GrowTimer = 0
+	for k := 0; k < 12; k++ {
+		ang := e.randF() * 6.28
+		kind := uint8(1)
+		col := psRGB{255, 224, 96}
+		if def.IsFlower {
+			kind = 0 // fluttering petals for flower bouquets!
+		} else if k%2 == 1 {
+			col = psRGB{144, 218, 108}
+		}
+		e.particles = append(e.particles, psParticle{
+			kind:   kind,
+			wx:     fp.WX + (e.randF()-0.5)*6,
+			wy:     fp.WY + (e.randF()-0.5)*4,
+			wz:     6 + e.randF()*6,
+			vx:     float32(math.Cos(float64(ang))) * 14,
+			vy:     float32(math.Sin(float64(ang))) * 9,
+			vz:     12 + e.randF()*6,
+			maxAge: 0.75 + e.randF()*0.4,
+			phase:  e.randF() * 6.28,
+			col:    col,
+		})
+	}
+	if def.IsFlower {
+		e.playerBubble = def.Icon + " 摘了一捧清香的「" + def.Name + "」！"
+	} else {
+		e.playerBubble = def.Icon + " 收获了水灵灵的「" + def.Name + "」！"
+	}
+	e.playerBubTTL = 4.0
+	e.lastPlayerAction = "在阳光农场收获了" + def.Name
+	return "收获" + def.Name
+}
+
+func (e *psEngine) plantNearestPlot() (string, bool) {
+	bestIdx := -1
+	bestDist := float32(1e9)
+	// Prefer empty plots first; if all full, pick a mature plot to harvest!
+	for i, fp := range e.farmPlots {
+		if fp.CropIdx < 0 {
+			d := float32(math.Hypot(float64(e.playerX-fp.WX), float64(e.playerY-fp.WY)))
+			if d < bestDist {
+				bestDist = d
+				bestIdx = i
+			}
+		}
+	}
+	if bestIdx < 0 {
+		for i, fp := range e.farmPlots {
+			if fp.Stage == 2 {
+				d := float32(math.Hypot(float64(e.playerX-fp.WX), float64(e.playerY-fp.WY)))
+				if d < bestDist {
+					bestDist = d
+					bestIdx = i
+				}
+			}
+		}
+	}
+	if bestIdx < 0 && len(e.farmPlots) > 0 {
+		bestIdx = 0
+		bestDist = float32(math.Hypot(float64(e.playerX-e.farmPlots[0].WX), float64(e.playerY-e.farmPlots[0].WY)))
+	}
+	if bestIdx < 0 {
+		return "", false
+	}
+	fp := e.farmPlots[bestIdx]
+	if bestDist < 28 {
+		return e.interactFarmPlot(bestIdx, false), true
+	}
+	e.targetX = fp.WX
+	e.targetY = fp.WY + 10
+	e.hasTarget = true
+	e.targetRingAge = 0.9
+	e.pendingActionKind = "farm_plot"
+	e.pendingActionIdx = bestIdx
+	def := psCropCatalog[e.selectedCrop%len(psCropCatalog)]
+	e.playerBubble = "去阳光农场种「" + def.Name + "」～"
+	e.playerBubTTL = 2.6
+	return def.Name, true
+}
+
+func (e *psEngine) waterNearestPlot() (string, bool) {
+	bestIdx := -1
+	bestDist := float32(1e9)
+	// Prefer unwatered growing crops first, then any growing crop, then any planted crop!
+	for pass := 0; pass < 3 && bestIdx < 0; pass++ {
+		for i, fp := range e.farmPlots {
+			match := false
+			switch pass {
+			case 0:
+				match = fp.CropIdx >= 0 && fp.Stage < 2 && !fp.Watered
+			case 1:
+				match = fp.CropIdx >= 0 && fp.Stage < 2
+			case 2:
+				match = fp.CropIdx >= 0
+			}
+			if !match {
+				continue
+			}
+			d := float32(math.Hypot(float64(e.playerX-fp.WX), float64(e.playerY-fp.WY)))
+			if d < bestDist {
+				bestDist = d
+				bestIdx = i
+			}
+		}
+	}
+	if bestIdx < 0 && len(e.farmPlots) > 0 {
+		bestIdx = 0
+		bestDist = float32(math.Hypot(float64(e.playerX-e.farmPlots[0].WX), float64(e.playerY-e.farmPlots[0].WY)))
+	}
+	if bestIdx < 0 {
+		return "", false
+	}
+	fp := e.farmPlots[bestIdx]
+	if bestDist < 28 {
+		return e.interactFarmPlot(bestIdx, true), true
+	}
+	e.targetX = fp.WX
+	e.targetY = fp.WY + 10
+	e.hasTarget = true
+	e.targetRingAge = 0.9
+	e.pendingActionKind = "water_plot"
+	e.pendingActionIdx = bestIdx
+	e.playerBubble = "提着小蓝水壶去浇地～"
+	e.playerBubTTL = 2.6
+	return "前往浇水", true
+}
+
+// clickWorld handles a user click at logical pixel (sx, sy) on the 480x270 view.
+// Clicking a trash can rummages it; clicking a farm plot plants/waters/harvests;
+// clicking the stream skips a pebble; clicking land walks there!
 func (e *psEngine) clickWorld(sx, sy float32) {
 	wx := e.camX + sx
 	wy := e.camY + sy
 	if wx < 12 || wx >= psWorldW-12 || wy < 12 || wy >= psWorldH-12 {
 		return
 	}
+	// 1. Check click on any interactive metal Trash Can!
+	for i, tc := range e.trashCans {
+		if math.Abs(float64(wx-tc.WX)) <= 10 && wy >= tc.WY-16 && wy <= tc.WY+8 {
+			if float32(math.Hypot(float64(e.playerX-tc.WX), float64(e.playerY-tc.WY))) < 32 {
+				e.rummageTrash(i)
+				return
+			}
+			e.targetX = tc.WX
+			e.targetY = tc.WY + 12
+			if !e.canWalk(e.targetX, e.targetY) {
+				e.targetX = tc.WX - 12
+				e.targetY = tc.WY
+			}
+			e.hasTarget = true
+			e.targetRingAge = 0.85
+			e.pendingActionKind = "trash"
+			e.pendingActionIdx = i
+			return
+		}
+	}
+	// 2. Check click on any Sunshine Farm tilled soil plot!
+	for i, fp := range e.farmPlots {
+		if math.Abs(float64(wx-fp.WX)) <= 9 && math.Abs(float64(wy-fp.WY)) <= 9 {
+			if float32(math.Hypot(float64(e.playerX-fp.WX), float64(e.playerY-fp.WY))) < 34 {
+				e.interactFarmPlot(i, false)
+				return
+			}
+			e.targetX = fp.WX
+			e.targetY = fp.WY + 10
+			e.hasTarget = true
+			e.targetRingAge = 0.85
+			e.pendingActionKind = "farm_plot"
+			e.pendingActionIdx = i
+			return
+		}
+	}
+	// 3. Check click on Pelican River -> skip pebble!
 	ix, iy := int(wx), int(wy)
-	if e.mask[iy*psWorldW+ix] == psMaskWater && !isBridgeFootprint(wx, wy) {
-		// Toss a pebble into the 5-layer mountain stream!
+	if e.mask[iy*psWorldW+ix] == psMaskWater {
 		e.ripples = append(e.ripples, psWaterRipple{wx: wx, wy: wy, maxAge: 1.9, maxR: 18})
 		e.ripples = append(e.ripples, psWaterRipple{wx: wx + 3, wy: wy - 2, age: -0.22, maxAge: 1.7, maxR: 13})
 		e.playerBubble = "噗通～水波好清澈！"
 		e.playerBubTTL = 3.2
+		e.lastPlayerAction = "在鹈鹕河边打水漂"
 		return
 	}
+	e.pendingActionKind = ""
 	e.targetX = wx
 	e.targetY = wy
 	e.hasTarget = true
@@ -1945,28 +2809,20 @@ func (e *psEngine) walkToLandmark(place string) (string, bool) {
 	return "", false
 }
 
-// ==================== PURE-GO 384x216 PIXEL RENDERER ====================
+// ==================== PURE-GO 480x270 60FPS PIXEL RENDERER ====================
 
-// render draws a full 384x216 frame into e.fb using the shared depth buffer.
+// render draws a full 480x270 frame into e.fb using the shared depth buffer and O(1) lightmap.
 func (e *psEngine) render() {
 	camX := int(e.camX + 0.5)
 	camY := int(e.camY + 0.5)
 	pix := e.fb.Pix
 	depth := e.depth
+	lightMap := e.lightMap
 
-	// Atmosphere tint factors (Morning / Noon / Golden Sunset)
-	var tintR, tintG, tintB float32 = 1.0, 1.0, 1.0
-	var lampBoost float32 = 0.70
-	switch e.timeMode {
-	case "morning":
-		tintR, tintG, tintB = 0.96, 1.02, 1.06
-		lampBoost = 0.55
-	case "sunset":
-		tintR, tintG, tintB = 1.12, 0.92, 0.80
-		lampBoost = 1.55
-	}
+	// Smooth continuous automatic atmosphere tint & warm lamp glow intensity
+	tintR, tintG, tintB, lampBoost := e.atmosphereColors()
 
-	// 1. Blit prebaked terrain + animated 5-layer stream flow + stepped cloud shadows + warm lights
+	// 1. Blit prebaked terrain + animated 5-layer stream flow + stepped cloud shadows + O(1) warm lights
 	for sy := 0; sy < psViewH; sy++ {
 		wy := camY + sy
 		rowBase := sy * psViewW
@@ -1983,12 +2839,12 @@ func (e *psEngine) render() {
 			b := float32(e.terrain[tOff+2])
 
 			// Animated 5-layer mountain stream flow: delicate 1px horizontal wavelets & lacy shore foam (strict water mask!)
-			if wd := e.waterD[wIdx]; wd > 0 && !isBridgeFootprint(float32(wx), float32(wy)) {
+			if e.mask[wIdx] == psMaskWater {
+				wd := e.waterD[wIdx]
 				flowY := wy - int(e.simTime*12.0)
 				if wd >= 2 && (flowY%7 == 0) {
 					seg := (wx + (flowY/7)*11) / 5
 					if psHash2(seg, flowY/7)%100 < 24 {
-						// Crisp delicate white-cyan 1px river glint
 						r += 86
 						g += 108
 						b += 104
@@ -2014,14 +2870,17 @@ func (e *psEngine) render() {
 				}
 			}
 
-			// Warm streetlamp / shop window glow using V = m / (1 + 0.68m) soft tone curve!
-			if m := e.warmLightAt(float32(wx), float32(wy)) * lampBoost; m > 0.04 {
-				v := m / (1.0 + 0.68*m)
-				bayer := float32(psBayer4x4[wy&3][wx&3]) / 16.0
-				if v*1.15 > bayer*0.45 {
-					r += v * 112
-					g += v * 78
-					b += v * 22
+			// Warm streetlamp / shop window glow using O(1) prebaked lightmap + V = m / (1 + 0.68m)
+			if lm := lightMap[wIdx]; lm > 4 {
+				m := float32(lm) * 0.01 * lampBoost
+				if m > 0.04 {
+					v := m / (1.0 + 0.68*m)
+					bayer := float32(psBayer4x4[wy&3][wx&3]) / 16.0
+					if v*1.15 > bayer*0.45 {
+						r += v * 112
+						g += v * 78
+						b += v * 22
+					}
 				}
 			}
 
@@ -2036,6 +2895,9 @@ func (e *psEngine) render() {
 			pix[o+3] = 255
 		}
 	}
+
+	// 1b. Paint Sunshine Farm's 16 rich furrowed tilled soil plots directly on the ground plane!
+	e.renderFarmSoilPlots(camX, camY, tintR, tintG, tintB)
 
 	// 2. Render concentric white-cyan water ripples STRICTLY inside water mask ("零水上岸")!
 	for _, rp := range e.ripples {
@@ -2109,7 +2971,7 @@ func (e *psEngine) render() {
 
 			sh := e.cloudShadow(fwx, fwy)
 			inShadow := sh > float32(psBayer4x4[wy&3][wx&3])/16.0
-			warmM := e.warmLightAt(fwx, fwy) * lampBoost
+			warmM := float32(lightMap[wy*psWorldW+wx]) * 0.01 * lampBoost
 			// Author's exact soft tone-compression V = m / (1 + 0.68m) for warm honey-gold tips!
 			warmV := float32(0)
 			if warmM > 0.03 {
@@ -2192,7 +3054,7 @@ func (e *psEngine) render() {
 		}
 	}
 
-	// 6. Render Sprite-Stacked Voxel Props (Buildings, Bridge, Sakura, Pines, Lamps, Windsock)
+	// 6. Render Sprite-Stacked Voxel Props (Buildings, Bridge, Sakura, Pines, Lamps, Windsock, Farm Well, Scarecrow)
 	for _, pr := range e.props {
 		if pr.model == nil {
 			continue
@@ -2203,6 +3065,43 @@ func (e *psEngine) render() {
 			continue
 		}
 		e.renderVoxelModel(camX, camY, pr.wx, pr.wy, 0, pr.model, 0, pr.swayX, pr.swayY, tintR, tintG, tintB)
+	}
+
+	// 6b. Render Exquisite Voxel Crops & Flower Bouquets on Sunshine Farm + 4 Interactive Metal Trash Cans!
+	for _, fp := range e.farmPlots {
+		if fp.CropIdx < 0 || fp.CropIdx >= len(e.cropModels) {
+			continue
+		}
+		st := fp.Stage
+		if st < 0 {
+			st = 0
+		} else if st > 2 {
+			st = 2
+		}
+		m := e.cropModels[fp.CropIdx][st]
+		if m == nil {
+			continue
+		}
+		if int(fp.WX)+14 < camX || int(fp.WX)-14 > camX+psViewW || int(fp.WY)+14 < camY || int(fp.WY)-24 > camY+psViewH {
+			continue
+		}
+		wvx, _, _ := e.windAt(fp.WX, fp.WY)
+		sway := wvx * 0.28
+		if psCropCatalog[fp.CropIdx].IsFlower {
+			sway *= 1.45 // flower bouquets sway gracefully in the breeze!
+		}
+		e.renderVoxelModel(camX, camY, fp.WX, fp.WY, 0, m, 0, sway, 0, tintR, tintG, tintB)
+	}
+	for _, tc := range e.trashCans {
+		if int(tc.WX)+12 < camX || int(tc.WX)-12 > camX+psViewW || int(tc.WY)+12 < camY || int(tc.WY)-24 > camY+psViewH {
+			continue
+		}
+		e.drawGroundShadow(camX, camY, tc.WX+1, tc.WY+1, 5.2, 3.2)
+		m := e.trashClosedModel
+		if tc.LidOpenTTL > 0 {
+			m = e.trashOpenModel
+		}
+		e.renderVoxelModel(camX, camY, tc.WX, tc.WY, 0, m, 0, 0, 0, tintR, tintG, tintB)
 	}
 
 	// 7. Render Articulated Stardew-Grade Outlined NPCs, Remote Colleagues & A2A Courier Cat
@@ -2229,18 +3128,21 @@ func (e *psEngine) render() {
 		e.renderFloatingEnvelope(camX, camY, c.wx, c.wy, 13+bob)
 	}
 
-	// 8. Render Playable Strolling Character (YOU!) + Subtle Protagonist Marker + Fishing Rod
+	// 8. Render Playable Strolling Character (YOU!) + Subtle Protagonist Marker + Fishing Rod / Watering Can
 	playerMoving := (e.playerVX*e.playerVX + e.playerVY*e.playerVY) > 4
 	e.renderCharacter(camX, camY, e.playerX, e.playerY, e.charModels[e.playerOutfit%len(e.charModels)], e.playerFacing, e.playerBob, playerMoving, true, tintR, tintG, tintB)
 	if e.fishing.active && !e.fishing.walkingToSpot {
 		e.renderFishingRodAndBobber(camX, camY, e.playerX, e.playerY, e.fishing.bobberX, e.fishing.bobberY)
 	}
+	if e.wateringTTL > 0 {
+		e.renderWateringCan(camX, camY, e.playerX, e.playerY, e.wateringX, e.wateringY)
+	}
 
-	// 9. Render Depth-Sorted Particles (Sakura Petals with Cloud-Shadow Shift, Footstep Specks, Chimney Smoke)
+	// 9. Render Depth-Sorted Particles (Sakura Petals with Cloud-Shadow Shift, Footstep/Confetti Specks, Chimney Smoke, Water Droplets)
 	// Strictly written at physical depth = wy*cosE + wz*sinE with ZERO positive depth bias!
 	for _, pt := range e.particles {
 		sx := int(pt.wx) - camX
-		sy := int(pt.wy-pt.wz*e.sliceScale) - camY
+		sy := int(pt.wy-pt.wz) - camY
 		if sx < 1 || sx >= psViewW-1 || sy < 1 || sy >= psViewH-1 {
 			continue
 		}
@@ -2262,9 +3164,9 @@ func (e *psEngine) render() {
 			} else {
 				col = psRGB{250, 188, 210} // soft sakura blush
 			}
-		case 1: // Footstep dust/grass speck
+		case 1, 3: // Footstep dust / confetti / sparkling water droplet
 			col = pt.col
-		case 2: // Bakery chimney smoke puff
+		case 2: // Chimney smoke puff
 			fade := 1.0 - pt.age/pt.maxAge
 			o := pIdx * 4
 			col = psMixRGB(psRGB{pix[o], pix[o+1], pix[o+2]}, pt.col, fade*0.65)
@@ -2274,13 +3176,123 @@ func (e *psEngine) render() {
 		pix[o+1] = psClampU8(float32(col.G) * tintG)
 		pix[o+2] = psClampU8(float32(col.B) * tintB)
 		pix[o+3] = 255
-		// 2px wide petal/smoke silhouette for crisp 5x readability
 		if pt.kind == 0 || pt.kind == 2 {
 			o2 := o + 4
 			pix[o2+0] = pix[o+0]
 			pix[o2+1] = pix[o+1]
 			pix[o2+2] = pix[o+2]
 			pix[o2+3] = 255
+		}
+	}
+
+	// 10. Delicate diagonal pixel raindrops during automatic Sakura Rain!
+	if e.rainIntensity > 0.05 {
+		e.renderRainStreaks()
+	}
+}
+
+func (e *psEngine) renderFarmSoilPlots(camX, camY int, tintR, tintG, tintB float32) {
+	pix := e.fb.Pix
+	for _, fp := range e.farmPlots {
+		cx := int(fp.WX+0.5) - camX
+		cy := int(fp.WY+0.5) - camY
+		if cx < -10 || cx > psViewW+10 || cy < -10 || cy > psViewH+10 {
+			continue
+		}
+		// Rich furrowed tilled soil (dry warm loam vs glossy watered dark espresso!)
+		soilA, soilB, rim := psRGB{164, 108, 62}, psRGB{134, 84, 48}, psRGB{94, 58, 36}
+		if fp.Watered {
+			soilA, soilB, rim = psRGB{96, 62, 42}, psRGB{72, 46, 32}, psRGB{52, 34, 24}
+		}
+		for dy := -6; dy <= 6; dy++ {
+			sy := cy + dy
+			if sy < 0 || sy >= psViewH {
+				continue
+			}
+			for dx := -7; dx <= 7; dx++ {
+				sx := cx + dx
+				if sx < 0 || sx >= psViewW {
+					continue
+				}
+				// Rounded organic garden bed corners
+				if (dx == -7 || dx == 7) && (dy == -6 || dy == 6) {
+					continue
+				}
+				c := soilA
+				if dx == -7 || dx == 7 || dy == -6 || dy == 6 {
+					c = rim
+				} else if dy%3 == 0 {
+					c = soilB // neat horizontal hand-hoed soil furrows
+				} else if fp.Watered && (dx+dy)%5 == 0 {
+					c = psRGB{122, 92, 74} // subtle damp glint
+				}
+				o := (sy*psViewW + sx) * 4
+				pix[o+0] = psClampU8(float32(c.R) * tintR)
+				pix[o+1] = psClampU8(float32(c.G) * tintG)
+				pix[o+2] = psClampU8(float32(c.B) * tintB)
+				pix[o+3] = 255
+			}
+		}
+	}
+}
+
+func (e *psEngine) renderWateringCan(camX, camY int, px, py, tx, ty float32) {
+	pix := e.fb.Pix
+	depth := e.depth
+	dirX := float32(1)
+	if tx < px {
+		dirX = -1
+	}
+	cx := int(px+dirX*6.5+0.5) - camX
+	cy := int(py-8.0+0.5) - camY
+	d := (py+2)*psCosE + 10*psSinE
+	put := func(dx, dy int, r, g, b uint8) {
+		sx, sy := cx+dx, cy+dy
+		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
+			return
+		}
+		pIdx := sy*psViewW + sx
+		if d < depth[pIdx] {
+			return
+		}
+		depth[pIdx] = d
+		o := pIdx * 4
+		pix[o+0], pix[o+1], pix[o+2], pix[o+3] = r, g, b, 255
+	}
+	// Cute sky-blue enameled watering can with brass spout!
+	for dy := -2; dy <= 2; dy++ {
+		for dx := -2; dx <= 2; dx++ {
+			if dy == -2 || dy == 2 || dx == -2 || dx == 2 {
+				put(dx, dy, 40, 74, 108)
+			} else if dy == -1 {
+				put(dx, dy, 132, 206, 248)
+			} else {
+				put(dx, dy, 74, 158, 218)
+			}
+		}
+	}
+	sDir := int(dirX)
+	put(sDir*3, 0, 74, 158, 218)
+	put(sDir*4, 1, 226, 196, 102) // brass rose nozzle
+	put(sDir*4, 2, 144, 228, 255) // water stream glint
+	put(-sDir*3, -1, 40, 74, 108) // curved handle
+}
+
+func (e *psEngine) renderRainStreaks() {
+	pix := e.fb.Pix
+	alpha := e.rainIntensity * 0.48
+	for _, rd := range e.rainDrops {
+		steps := int(rd.length)
+		for i := 0; i < steps; i++ {
+			sx := int(rd.sx + float32(i)*0.24)
+			sy := int(rd.sy + float32(i))
+			if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
+				continue
+			}
+			o := (sy*psViewW + sx) * 4
+			pix[o+0] = psClampU8(float32(pix[o+0])*(1-alpha) + 204*alpha)
+			pix[o+1] = psClampU8(float32(pix[o+1])*(1-alpha) + 228*alpha)
+			pix[o+2] = psClampU8(float32(pix[o+2])*(1-alpha) + 246*alpha)
 		}
 	}
 }
@@ -2339,7 +3351,6 @@ func (e *psEngine) drawGroundShadow(camX, camY int, cx, cy, rx, ry float32) {
 func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVoxelModel, rotRad, swayX, swayY, tintR, tintG, tintB float32) {
 	pix := e.fb.Pix
 	depth := e.depth
-	sliceScale := e.sliceScale
 	cosR := float32(1)
 	sinR := float32(0)
 	rotated := rotRad != 0
@@ -2367,7 +3378,7 @@ func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVox
 		pwX := wx + vx
 		pwY := wy + vy
 		sx := int(pwX+0.5) - camX
-		sy := int(pwY-vz*sliceScale+0.5) - camY
+		sy := int(pwY-vz+0.5) - camY
 		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
 			continue
 		}
@@ -2407,9 +3418,9 @@ func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVox
 			g *= shade * tintG
 			b *= shade * tintB
 		} else {
-			if e.timeMode == "sunset" {
-				r = min(255, r*1.08)
-				g = min(255, g*1.04)
+			if e.timeMode == "sunset" || e.timeMode == "twilight" {
+				r = min(255, r*1.10)
+				g = min(255, g*1.05)
 			}
 		}
 
@@ -2421,7 +3432,7 @@ func (e *psEngine) renderVoxelModel(camX, camY int, wx, wy, wz float32, m *psVox
 
 		// Fill 1px sub-pixel vertical seam ONLY against deeper background (d - 0.85 < d(z-1))
 		// so vertical building walls stay 100% razor-sharp pixel art with zero downward smear!
-		if sliceScale < 1.25 && sy+1 < psViewH {
+		if sy+1 < psViewH {
 			pIdx2 := (sy+1)*psViewW + sx
 			if d-0.85 > depth[pIdx2] {
 				depth[pIdx2] = d - 0.85
@@ -2609,7 +3620,7 @@ func (e *psEngine) renderFloatingEnvelope(camX, camY int, wx, wy, wz float32) {
 	pix := e.fb.Pix
 	depth := e.depth
 	cx := int(wx+0.5) - camX
-	cy := int(wy-wz*e.sliceScale+0.5) - camY
+	cy := int(wy-wz+0.5) - camY
 	d := wy*psCosE + wz*psSinE
 	for dz := -2; dz <= 2; dz++ {
 		sy := cy - dz
@@ -2647,7 +3658,7 @@ func (e *psEngine) renderFishingRodAndBobber(camX, camY int, px, py, bx, by floa
 	depth := e.depth
 	put := func(wx, wy, wz float32, r, g, b uint8) {
 		sx := int(wx+0.5) - camX
-		sy := int(wy-wz*e.sliceScale+0.5) - camY
+		sy := int(wy-wz+0.5) - camY
 		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
 			return
 		}
@@ -2728,7 +3739,6 @@ func (e *psEngine) renderCharacter(camX, camY int, wx, wy float32, m *psCharMode
 	pix := e.fb.Pix
 	depth := e.depth
 	mask := e.charMask
-	sliceScale := e.sliceScale
 	dir := snapCardinalDir(facing)
 	inCloud := e.cloudShadow(wx, wy) > 0.45
 
@@ -2779,7 +3789,7 @@ func (e *psEngine) renderCharacter(camX, camY int, wx, wy float32, m *psCharMode
 		pwX := wx + vx
 		pwY := wy + vy
 		sx := int(pwX+0.5) - camX
-		sy := int(pwY-vz*sliceScale+0.5) - camY
+		sy := int(pwY-vz+0.5) - camY
 		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
 			continue
 		}
@@ -2839,7 +3849,6 @@ func (e *psEngine) renderOutlinedVoxelModel(camX, camY int, wx, wy, wz float32, 
 	pix := e.fb.Pix
 	depth := e.depth
 	mask := e.charMask
-	sliceScale := e.sliceScale
 	cosR := float32(math.Cos(float64(rotRad)))
 	sinR := float32(math.Sin(float64(rotRad)))
 	inCloud := e.cloudShadow(wx, wy) > 0.45
@@ -2856,7 +3865,7 @@ func (e *psEngine) renderOutlinedVoxelModel(camX, camY int, wx, wy, wz float32, 
 		pwX := wx + vx
 		pwY := wy + vy
 		sx := int(pwX+0.5) - camX
-		sy := int(pwY-vz*sliceScale+0.5) - camY
+		sy := int(pwY-vz+0.5) - camY
 		if sx < 0 || sx >= psViewW || sy < 0 || sy >= psViewH {
 			continue
 		}
@@ -2931,7 +3940,7 @@ func (e *psEngine) applyCharInkOutline(minX, minY, maxX, maxY int, stamp uint16,
 func (e *psEngine) renderProtagonistChevron(camX, camY int, wx, wy, wz float32) {
 	pix := e.fb.Pix
 	cx := int(wx+0.5) - camX
-	cy := int(wy-wz*e.sliceScale+0.5) - camY
+	cy := int(wy-wz+0.5) - camY
 	// Tiny crisp 5x3 golden downward pointer with dark outline
 	pts := [][3]int{
 		// dark rim

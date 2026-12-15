@@ -30,17 +30,18 @@ type manifestGroup struct {
 }
 
 type manifestItem struct {
-	Raw      string          `json:"raw"`
-	Names    []string        `json:"names"`
-	Scale    manifestScale   `json:"scale"`
-	Groups   []manifestGroup `json:"groups,omitempty"`
-	MergeGap int             `json:"mergeGap"`
-	Outline  bool            `json:"outline"`
-	Emissive bool            `json:"emissive"`
-	Frames   bool            `json:"frames"`
-	BgTol    float64         `json:"bgTol,omitempty"`
-	MinArea  int             `json:"minArea,omitempty"`
-	RowTol   float64         `json:"rowTol,omitempty"`
+	Raw         string          `json:"raw"`
+	Names       []string        `json:"names"`
+	Scale       manifestScale   `json:"scale"`
+	Groups      []manifestGroup `json:"groups,omitempty"`
+	FlipIndices []int           `json:"flipIndices,omitempty"`
+	MergeGap    int             `json:"mergeGap"`
+	Outline     bool            `json:"outline"`
+	Emissive    bool            `json:"emissive"`
+	Frames      bool            `json:"frames"`
+	BgTol       float64         `json:"bgTol,omitempty"`
+	MinArea     int             `json:"minArea,omitempty"`
+	RowTol      float64         `json:"rowTol,omitempty"`
 }
 
 type indexEntry struct {
@@ -392,13 +393,20 @@ func processItem(rawPath string, item manifestItem, debugDir string) ([]processe
 		}
 	}
 
-	// 4-6. Downsample + quantize + despeckle + outline
+	// 4-6. Downsample + quantize + despeckle + outline (+ optional horizontal flip)
+	flipSet := make(map[int]bool, len(item.FlipIndices))
+	for _, fi := range item.FlipIndices {
+		flipSet[fi] = true
+	}
 	results := make([]processedSprite, len(comps))
 	for i, cb := range comps {
 		palImg := downsampleComponent(rgba, fg, labels, cb, scales[i], w)
 		despecklePaletted(palImg)
 		if item.Outline {
 			applyHueShiftedOutline(palImg)
+		}
+		if flipSet[i] {
+			flipPalettedHorizontal(palImg)
 		}
 		results[i] = processedSprite{
 			name:     item.Names[i],
@@ -721,6 +729,17 @@ func despecklePaletted(img *image.Paletted) {
 					break
 				}
 			}
+		}
+	}
+}
+
+func flipPalettedHorizontal(img *image.Paletted) {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	for y := 0; y < h; y++ {
+		row := y * img.Stride
+		for x := 0; x < w/2; x++ {
+			img.Pix[row+x], img.Pix[row+w-1-x] = img.Pix[row+w-1-x], img.Pix[row+x]
 		}
 	}
 }

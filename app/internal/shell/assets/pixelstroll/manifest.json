@@ -1,0 +1,50 @@
+[
+  {"raw":"farmhouse.jpg","names":["farmhouse"],"scale":{"ref":0,"width":156},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"greenhouse.jpg","names":["greenhouse"],"scale":{"ref":0,"width":104},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"barn.jpg","names":["barn"],"scale":{"ref":0,"width":120},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"coop.jpg","names":["coop"],"scale":{"ref":0,"width":86},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"clinic.jpg","names":["clinic"],"scale":{"ref":0,"width":108},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"pierres.jpg","names":["pierres"],"scale":{"ref":0,"width":160},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"saloon.jpg","names":["saloon"],"scale":{"ref":0,"width":140},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"jodi.jpg","names":["jodi"],"scale":{"ref":0,"width":116},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"haley.jpg","names":["haley"],"scale":{"ref":0,"width":116},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"riverroad.jpg","names":["riverroad"],"scale":{"ref":0,"width":138},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"manor.jpg","names":["manor"],"scale":{"ref":0,"width":146},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"trailer.jpg","names":["trailer"],"scale":{"ref":0,"width":100},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"joja.jpg","names":["joja"],"scale":{"ref":0,"width":150},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"blacksmith.jpg","names":["blacksmith"],"scale":{"ref":0,"width":140},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"museum.jpg","names":["museum"],"scale":{"ref":0,"width":132},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"fountain.jpg","names":["fountain"],"scale":{"ref":0,"width":76},"mergeGap":8,"outline":true,"emissive":false,"frames":false},
+  {"raw":"truck.jpg","names":["truck"],"scale":{"ref":0,"width":44},"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+
+  {"raw":"trees_sakura.jpg","names":["sakura_big","sakura_med"],"groups":[{"indices":[0],"ref":0,"width":96},{"indices":[1],"ref":1,"width":74}],"mergeGap":8,"outline":true,"emissive":false,"frames":false},
+  {"raw":"trees_pine_bush.jpg","names":["pine_tall","pine_med","bush_berry","bush"],"groups":[{"indices":[0],"ref":0,"height":128},{"indices":[1],"ref":1,"height":96},{"indices":[2],"ref":2,"width":34},{"indices":[3],"ref":3,"width":28}],"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+
+  {"raw":"prop_lamp.jpg","names":["lamp"],"scale":{"ref":0,"height":58},"mergeGap":8,"outline":true,"emissive":true,"frames":false},
+  {"raw":"props_a.jpg","names":["bench","well","scarecrow","mailbox","windsock"],"groups":[{"indices":[0],"ref":0,"width":48},{"indices":[1],"ref":1,"width":36},{"indices":[2],"ref":2,"height":46},{"indices":[3],"ref":3,"height":26},{"indices":[4],"ref":4,"height":52}],"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+  {"raw":"props_b.jpg","names":["trash_closed","trash_open","sewer"],"groups":[{"indices":[0],"ref":0,"height":26},{"indices":[1],"ref":1,"height":30},{"indices":[2],"ref":2,"width":30}],"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+
+  {"raw":"decor_a.jpg","names":["barrel","crate","flowerpot","haybale","rock","stump"],"groups":[{"indices":[0],"ref":0,"height":22},{"indices":[1],"ref":1,"height":20},{"indices":[2],"ref":2,"height":16},{"indices":[3],"ref":3,"width":26},{"indices":[4],"ref":4,"width":18},{"indices":[5],"ref":5,"width":22}],"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+  {"raw":"decor_b.jpg","names":["mushrooms","lilypad","cattails","flowerpatch","signpost","log"],"groups":[{"indices":[0],"ref":0,"width":14},{"indices":[1],"ref":1,"width":14},{"indices":[2],"ref":2,"height":26},{"indices":[3],"ref":3,"width":30},{"indices":[4],"ref":4,"height":30},{"indices":[5],"ref":5,"width":36}],"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+
+  {"raw":"crops_veg.jpg","names":["crop_parsnip_0","crop_parsnip_1","crop_parsnip_2","crop_pumpkin_0","crop_pumpkin_1","crop_pumpkin_2","crop_potato_0","crop_potato_1","crop_potato_2","crop_cauliflower_0","crop_cauliflower_1","crop_cauliflower_2"],"groups":[{"indices":[0,1,2],"ref":2,"height":24},{"indices":[3,4,5],"ref":5,"width":28},{"indices":[6,7,8],"ref":8,"height":22},{"indices":[9,10,11],"ref":11,"width":26}],"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+  {"raw":"crops_flowers.jpg","names":["crop_tulip_0","crop_tulip_1","crop_tulip_2","crop_sunflower_0","crop_sunflower_1","crop_sunflower_2","crop_lavender_0","crop_lavender_1","crop_lavender_2"],"groups":[{"indices":[0,1,2],"ref":2,"height":26},{"indices":[3,4,5],"ref":5,"height":40},{"indices":[6,7,8],"ref":8,"height":30}],"mergeGap":6,"outline":true,"emissive":false,"frames":false},
+
+  {"raw":"animal_dog_shiba.jpg","names":["animal_dog_shiba_down","animal_dog_shiba_right","animal_dog_shiba_up"],"scale":{"ref":1,"height":24},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_dog_corgi.jpg","names":["animal_dog_corgi_down","animal_dog_corgi_right","animal_dog_corgi_up"],"scale":{"ref":1,"height":22},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_dog_samoyed.jpg","names":["animal_dog_samoyed_down","animal_dog_samoyed_right","animal_dog_samoyed_up"],"scale":{"ref":1,"height":26},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_cat_orange.jpg","names":["animal_cat_orange_down","animal_cat_orange_right","animal_cat_orange_up"],"scale":{"ref":1,"height":22},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_cat_calico.jpg","names":["animal_cat_calico_down","animal_cat_calico_right","animal_cat_calico_up"],"scale":{"ref":1,"height":22},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_cat_black.jpg","names":["animal_cat_black_down","animal_cat_black_right","animal_cat_black_up"],"scale":{"ref":1,"height":22},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_pig.jpg","names":["animal_pig_down","animal_pig_right","animal_pig_up"],"scale":{"ref":1,"height":24},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_sheep.jpg","names":["animal_sheep_down","animal_sheep_right","animal_sheep_up"],"scale":{"ref":1,"height":28},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_chick.jpg","names":["animal_chick_down","animal_chick_right","animal_chick_up"],"scale":{"ref":1,"height":14},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"animal_duck.jpg","names":["animal_duck_down","animal_duck_right","animal_duck_up"],"scale":{"ref":1,"height":18},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+
+  {"raw":"char_0.jpg","names":["char0_down_0","char0_down_1","char0_down_2","char0_right_0","char0_right_1","char0_right_2","char0_up_0","char0_up_1","char0_up_2"],"scale":{"ref":0,"height":52},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"char_1.jpg","names":["char1_down_0","char1_down_1","char1_down_2","char1_right_0","char1_right_1","char1_right_2","char1_up_0","char1_up_1","char1_up_2"],"scale":{"ref":0,"height":52},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"char_2.jpg","names":["char2_down_0","char2_down_1","char2_down_2","char2_right_0","char2_right_1","char2_right_2","char2_up_0","char2_up_1","char2_up_2"],"scale":{"ref":0,"height":52},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"char_3.jpg","names":["char3_down_0","char3_down_1","char3_down_2","char3_right_0","char3_right_1","char3_right_2","char3_up_0","char3_up_1","char3_up_2"],"scale":{"ref":0,"height":52},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"char_4.jpg","names":["char4_down_0","char4_down_1","char4_down_2","char4_right_0","char4_right_1","char4_right_2","char4_up_0","char4_up_1","char4_up_2"],"scale":{"ref":0,"height":58},"mergeGap":6,"outline":true,"emissive":false,"frames":true},
+  {"raw":"char_5.jpg","names":["char5_down_0","char5_down_1","char5_down_2","char5_right_0","char5_right_1","char5_right_2","char5_up_0","char5_up_1","char5_up_2"],"scale":{"ref":0,"height":52},"mergeGap":6,"outline":true,"emissive":false,"frames":true}
+]

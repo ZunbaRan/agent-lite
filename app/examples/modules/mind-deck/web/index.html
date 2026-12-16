@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星卡复习台 · MindDeck</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 840px; margin: auto; padding: clamp(14px, 3.2vw, 28px) }
+  #brand { width: 40px; height: 40px; color: var(--primary) }
+  #wordmark { font-size: 10px; letter-spacing: .19em; color: var(--primary); font-weight: 800; line-height: 1 }
+  nav { border-radius: 40px; background: var(--paper); padding: 4px; gap: 2px }
+  nav button { background: none; min-height: 36px; color: var(--muted); gap: 6px; padding: 0 15px }
+  .stats, #grades { display: grid; gap: 7px; grid-template-columns: 1fr 1.1fr 1fr 1.55fr; margin: 17px 0 }
+  .pill { border-radius: 24px; background: var(--paper); padding: 9px 13px; min-width: 0; gap: 6px; font-size: 12px }
+  .pill b { font-size: 16px; margin-left: auto }
+  .pill svg { width: 17px }
+  #quota { white-space: nowrap; font-size: 14px }
+  #quota[data-loaded]::after { content: " tokens"; font-size: 11px; font-weight: 550 }
+  .pill:first-child svg { color: var(--primary) }
+  .yellow { background: var(--sun); color: var(--sun-ink) }
+  .green { background: var(--mint); color: var(--mint-ink) }
+  .pink { background: var(--rose); color: var(--rose-ink) }
+  .purple { background: var(--tonal); color: var(--on-tonal) }
+  #review { perspective: 1100px }
+  #flash {
+    cursor: pointer; position: relative; border-radius: 34px; padding: 18px 22px;
+    display: flex; flex-direction: column; gap: 12px; min-height: clamp(300px, 56vh, 460px);
+    background: color-mix(in srgb, var(--tonal) 80%, var(--paper)); color: var(--on-tonal);
+    box-shadow: 0 8px 0 -3px color-mix(in srgb, var(--primary) 70%, var(--tonal)), 0 17px 0 -7px var(--tonal);
+    -webkit-tap-highlight-color: transparent;
+  }
+  #flash.answer { background: var(--paper); color: var(--ink) }
+  #flash.turn { animation: flip .32s cubic-bezier(.2,.9,.38,1) }
+  @keyframes flip { from { transform: rotateY(-76deg); opacity: .45 } }
+  #meta { font-size: 13px; font-weight: 650; gap: 14px }
+  #meta .row { min-width: 0 }
+  #meta svg { width: 17px }
+  #position { flex: none; font-size: 13px; letter-spacing: .06em }
+  .orbit { width: 163px; height: 92px; stroke-width: 2; color: var(--primary); overflow: visible }
+  .star { transform-origin: 82px 46px; animation: hover 4s ease-in-out infinite }
+  @keyframes hover { 50% { transform: translateY(-4px) rotate(5deg) } }
+  .center { display: grid; justify-items: center; align-content: center; text-align: center; flex: 1; gap: 10px; width: 100% }
+  #question, #answer { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; width: min(100%, 560px) }
+  #question { font-size: clamp(20px, 3.4vw, 27px); line-height: 1.5; font-weight: 700; text-wrap: balance }
+  .answer #question { font-size: 14px; font-weight: 550; color: var(--muted); text-wrap: wrap }
+  #answer { font-size: clamp(17px, 2.7vw, 21px); line-height: 1.7; font-weight: 570 }
+  #turn { align-self: center; background: var(--paper); color: var(--primary); padding: 9px 21px; border-radius: 28px; font-weight: 650 }
+  .answer #turn { background: var(--soft); padding: 5px 14px; font-size: 12px }
+  #grades { margin: 24px 0 0; grid-template-columns: repeat(4, 1fr) }
+  #grades button { padding: 9px 5px; min-height: 46px; border-radius: 16px }
+  kbd { font: 600 11px/1.6 system-ui; text-align: center; min-width: 19px; border: 1px solid currentColor; border-radius: 6px }
+  #guide { margin: 26px auto 0; justify-content: center }
+  #done, .sheet, dialog { background: var(--paper); padding: clamp(16px, 3vw, 25px); border-radius: 28px }
+  #done { min-height: 295px; background: var(--soft) }
+  #done button { margin-top: 9px }
+  form, .sheet { display: grid; gap: 14px }
+  .switch { display: flex; gap: 4px; background: var(--canvas); border-radius: 30px; padding: 3px }
+  .switch button { min-height: 34px; padding: 0 14px; font-size: 13px }
+  .switch [aria-pressed=false] { background: none; color: var(--muted) }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+  #topic { min-height: 128px }
+  #generate button { min-width: 136px }
+  #generate button:disabled svg { animation: spin 2s linear infinite }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  #search { background: var(--paper); border-radius: 24px; flex: 1 }
+  #filter { background: var(--paper); border-radius: 24px }
+  #matches { margin: 12px 4px 8px }
+  ul { padding: 0; list-style: none }
+  li { background: var(--paper); margin-top: 4px; border-radius: 9px; padding: 13px 14px 13px 18px; align-items: start !important }
+  li:first-child { border-top-left-radius: 24px; border-top-right-radius: 24px }
+  li:last-child { border-bottom-left-radius: 24px; border-bottom-right-radius: 24px }
+  details { flex: 1; min-width: 0; overflow-wrap: anywhere }
+  summary { font-weight: 600; white-space: pre-wrap }
+  details p { white-space: pre-wrap; padding: 8px 0; color: var(--muted) }
+  details small { display: block; margin-top: 6px }
+  li button { min-height: 36px; width: 36px }
+  li button:hover { background: var(--rose); color: var(--rose-ink) }
+  #more { margin: 12px auto }
+  dialog { width: min(88%,400px); border: none; color: inherit }
+  dialog::backdrop { background: #18112c80 }
+  dialog p { margin: 12px 0 22px; overflow-wrap: anywhere; max-height: 42vh; overflow: auto }
+  #notice { justify-content: center; font-size: 13px; overflow-wrap: anywhere; text-align: center; margin: 12px auto 0 }
+  @media(max-width: 760px) {
+    #quota[data-loaded]::after { content: none }
+  }
+  @media(max-width: 610px) {
+    .stats { grid-template-columns: minmax(0,1fr) minmax(0,1fr); margin: 12px 0 }
+    .pill { padding: 5px 12px }
+    nav button { padding: 0 12px }
+    nav svg { display: none }
+    #flash { padding: 16px; min-height: 290px }
+    #grades button { gap: 4px; font-size: 13px }
+    .fields { grid-template-columns: 1fr }
+  }
+  @media(max-width: 410px) {
+    #brand { display: none }
+    h1 { font-size: 18px }
+    #wordmark { font-size: 9px }
+    nav button { padding: 0 9px; font-size: 13px }
+    .pill { gap: 5px; padding: 6px 9px }
+    .pill b { font-size: 14px }
+    .pill:last-child svg, #grades kbd { display: none }
+    .pill:last-child { font-size: 11px; gap: 2px }
+    .sheet > .row { flex-wrap: wrap }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="stack" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+  <symbol id="spark" viewBox="0 0 24 24"><path d="M10 4Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-9Zm9-3v7m-3.5-3.5h7"/></symbol>
+  <symbol id="flip" viewBox="0 0 24 24"><path d="M2 10a10 10 0 0 1 17-5l2 3m0-6v6h-6M22 14A10 10 0 0 1 5 19l-2-3m0 6v-6h6"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+  <symbol id="planet" viewBox="0 0 164 92">
+    <g stroke="currentColor">
+      <ellipse cx="82" cy="49" rx="70" ry="18" transform="rotate(-16 82 49)" opacity=".52"/>
+      <path d="M20 19v12m-6-6h12m108 39v14m-7-7h14M45 5v6m-3-3h6m102 34v5m-2-2h4" stroke-width="2.6"/>
+      <circle cx="37" cy="74" r="6" fill="#ff9e8f"/><circle cx="127" cy="18" r="5" fill="#66dfc1"/>
+    </g>
+    <g class="star" stroke="#442472" transform="rotate(-9 82 46)">
+      <path fill="#ffb64c" d="M75 12Q82 0 89 12L99 30l20 4q11 3 3 12l-15 15 2 18q0 12-11 7L82 77 63 86q-10 5-9-7l3-20-15-15q-7-9 4-11l20-3Z"/>
+      <path fill="#ffde61" d="M75 10Q82-2 89 10l9 18 20 4q11 2 3 10l-15 15 2 18q0 10-10 6L82 72 64 81q-10 5-8-7l3-19-15-14q-7-8 4-10l19-3Z"/>
+      <path d="m76 21 4-7" stroke="#fff4ad" stroke-width="4"/>
+      <path d="M70 43v5m22-5v5" stroke-width="4.5"/>
+      <path d="M77 51q4 6 9 0" stroke-width="2.6"/>
+      <path d="M64 53h5m25 0h5" stroke="#ff937e" stroke-width="4"/>
+    </g>
+  </symbol>
+</svg>
+<main>
+  <header>
+    <div class="row">
+      <svg id="brand" viewBox="0 0 44 44" aria-hidden="true">
+        <rect x="4" y="7" width="26" height="33" rx="7" transform="rotate(-12 17 24)" fill="var(--tonal)"/>
+        <g transform="rotate(9 26 21)"><rect x="12" y="4" width="27" height="34" rx="7" fill="currentColor"/>
+        <path stroke="none" fill="var(--on)" d="M25 9q1 10 10 12-9 1-10 11-2-10-10-11 8-2 10-12"/></g>
+      </svg>
+      <div><h1>星卡记忆</h1><div id="wordmark">MINDDECK</div></div>
+    </div>
+    <nav aria-label="工作台">
+      <button data-view="review" aria-pressed="true"><svg><use href="#flip"/></svg>复习</button>
+      <button data-view="create" aria-pressed="false"><svg><use href="#spark"/></svg>制卡</button>
+      <button data-view="library" aria-pressed="false"><svg><use href="#stack"/></svg>卡组</button>
+    </nav>
+  </header>
+  <div class="stats" aria-label="记忆统计">
+    <span class="pill"><svg><use href="#stack"/></svg>总卡数<b id="total">—</b></span>
+    <span class="pill yellow"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg>今日待复习<b id="due">—</b></span>
+    <span class="pill green" title="连续三次评分达到 3 分"><svg viewBox="0 0 24 24"><path d="m3 13 5 5L21 5m-9 12 2 2 7-8"/></svg>已掌握<b id="mastered">—</b></span>
+    <span class="pill purple" title="今日剩余 LLM 额度（tokens）"><svg><use href="#spark"/></svg>今日 LLM 余量<b id="quota">—</b></span>
+  </div>
+  <section id="review" aria-label="翻卡复习">
+    <div id="flash" role="button" tabindex="0" hidden>
+      <div id="meta" class="row spread">
+        <div class="row"><svg><use href="#stack"/></svg><span id="deck" class="ellipsis"></span></div>
+        <span id="position"></span>
+      </div>
+      <div class="center" aria-live="polite">
+        <svg class="orbit" id="mascot" aria-hidden="true"><use href="#planet"/></svg>
+        <p id="question" dir="auto"></p>
+        <p id="answer" dir="auto" hidden></p>
+      </div>
+      <span id="turn" class="row"><svg><use href="#flip"/></svg><span id="flipLabel">翻看答案</span></span>
+    </div>
+    <div id="guide" class="row hint" hidden>先在心里回答，再点击卡片或按 <kbd>空格</kbd> 翻面</div>
+    <div id="grades" hidden aria-label="这次记得怎么样？">
+      <button data-q="1" class="pink">忘记<kbd>1</kbd></button>
+      <button data-q="3" class="yellow">困难<kbd>3</kbd></button>
+      <button data-q="4" class="green">良好<kbd>4</kbd></button>
+      <button data-q="5" class="primary">熟练<kbd>5</kbd></button>
+    </div>
+    <div id="done" class="center" hidden>
+      <svg class="orbit" aria-hidden="true"><use href="#planet"/></svg>
+      <h2 id="finishTitle"></h2><p id="next"></p>
+      <button data-view="create" class="primary"><svg><use href="#spark"/></svg>制作新卡</button>
+    </div>
+  </section>
+  <section id="create" class="sheet" hidden>
+    <div class="row spread">
+      <h2 id="createTitle">AI 一键制卡</h2>
+      <div class="switch">
+        <button aria-pressed="true" data-form="generate">AI 制卡</button>
+        <button aria-pressed="false" data-form="manual">手动新增</button>
+      </div>
+    </div>
+    <form id="generate">
+      <label>主题或笔记<textarea id="topic" rows="5" maxlength="16000" required placeholder="例如，为什么月亮有阴晴圆缺？也可以粘贴一段刚学完的笔记。"></textarea></label>
+      <div class="row spread">
+        <select id="count" aria-label="制卡数量"><option value="3">3 张卡片</option><option value="4">4 张卡片</option><option value="5">5 张卡片</option></select>
+        <button class="primary"><svg><use href="#spark"/></svg><span id="generateLabel">生成并保存</span></button>
+      </div>
+      <small>内容将发送给 Agent Lite 的模型。生成的卡片会直接加入卡组，请核对答案。</small>
+    </form>
+    <form id="manual" hidden>
+      <label>正面 · 问题<textarea id="front" rows="2" required maxlength="1000" placeholder="想考考自己什么？"></textarea></label>
+      <label>背面 · 答案<textarea id="back" rows="2" required maxlength="4000" placeholder="用自己的话解释一下"></textarea></label>
+      <div class="fields">
+        <label>卡组<input id="group" list="groups" maxlength="60" placeholder="我的卡组"></label>
+        <datalist id="groups"></datalist>
+        <label>标签<input id="tags" placeholder="用逗号分隔"></label>
+      </div>
+      <button class="primary">添加记忆卡</button>
+    </form>
+  </section>
+  <section id="library" hidden aria-label="卡组浏览">
+    <div class="row">
+      <input id="search" type="search" aria-label="搜索卡片" placeholder="搜索问题、答案或标签">
+      <select id="filter" aria-label="筛选卡组"><option value="">全部卡组</option></select>
+    </div>
+    <p id="matches" class="hint"></p>
+    <ul id="cards"></ul>
+    <button id="more" hidden>查看更多</button>
+  </section>
+  <div id="notice" class="row" role="status"><span id="message">正在读取卡组…</span><button id="retry" hidden>刷新</button></div>
+</main>
+<dialog id="confirm" aria-labelledby="deleteTitle">
+  <h2 id="deleteTitle">删除这张卡和复习记录？</h2>
+  <p id="deleteFront"></p>
+  <div class="row spread"><button id="cancel" autofocus>取消</button><button id="remove" class="pink">确认删除</button></div>
+</dialog>
+<script>
+  const host = window.AgentLite;
+  const $ = id => document.getElementById(id);
+  const all = selector => document.querySelectorAll(selector);
+  let cards = [], queue = [], completed = 0, revealed = false, busy = false;
+  let limit = 30, deleting, loadVersion = 0, quotaVersion = 0, lastDay;
+  const due = c => Date.parse(c.due_at) <= Date.now();
+  const date = c => new Date(c.due_at).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', year: 'numeric' });
+
+  function notice(message = '', error = false) {
+    $('message').textContent = message;
+    $('notice').hidden = !message;
+    $('notice').classList.toggle('error', error);
+    $('retry').hidden = !error;
+  }
+  function view(name) {
+    for (const btn of all('nav button')) {
+      const selected = btn.dataset.view === name;
+      btn.setAttribute('aria-pressed', selected);
+      $(btn.dataset.view).hidden = !selected;
+    }
+  }
+  for (const btn of all('[data-view]')) btn.onclick = () => {
+    view(btn.dataset.view);
+    if (!busy) refresh();
+  };
+  for (const btn of all('[data-form]')) btn.onclick = () => {
+    for (const tab of all('[data-form]')) {
+      tab.setAttribute('aria-pressed', tab === btn);
+      $(tab.dataset.form).hidden = tab !== btn;
+    }
+    $('createTitle').textContent = btn.dataset.form === 'manual' ? '手动新增' : 'AI 一键制卡';
+  };
+
+  async function action(name, payload) {
+    const result = await host.actions.call(name, payload);
+    if (!result.ok) throw new Error(result.message || '操作失败，请重试');
+    return result.data;
+  }
+  async function usage() {
+    const version = ++quotaVersion;
+    try {
+      const info = await host.llm.usage();
+      if (version !== quotaVersion) return;
+      $('quota').textContent = info.remaining_tokens.toLocaleString();
+      $('quota').setAttribute('data-loaded', '');
+    } catch {
+      if (version !== quotaVersion) return;
+      $('quota').textContent = '未知';
+      $('quota').removeAttribute('data-loaded');
+    }
+  }
+
+  function showCard() {
+    const current = queue[0];
+    $('flash').hidden = !current;
+    $('done').hidden = !!current;
+    $('guide').hidden = !current || revealed;
+    $('grades').hidden = !current || !revealed;
+    if (!current) {
+      $('finishTitle').textContent = cards.length ? '今天的星卡，全部点亮！' : '从第一张星卡开始';
+      const next = cards.reduce((best, c) => !best || Date.parse(c.due_at) < Date.parse(best.due_at) ? c : best, null);
+      $('next').textContent = next ? '下次复习 · ' + date(next) : '输入一个主题，或亲手写下问题和答案。';
+      return;
+    }
+    $('flash').classList.toggle('answer', revealed);
+    $('mascot').style.display = revealed ? 'none' : '';
+    $('deck').textContent = current.deck + (current.tags.length ? '  ·  ' + current.tags.map(t => '#' + t).join(' ') : '');
+    $('position').textContent = (completed + 1) + ' / ' + (completed + queue.length);
+    $('question').textContent = current.front;
+    $('answer').hidden = !revealed;
+    $('answer').textContent = revealed ? current.back : '';
+    $('flipLabel').textContent = revealed ? '回看问题' : '翻看答案';
+  }
+  function flip() {
+    if (!queue.length || busy) return;
+    revealed = !revealed;
+    showCard();
+    $('flash').classList.remove('turn');
+    void $('flash').offsetWidth;
+    $('flash').classList.add('turn');
+  }
+  $('flash').onclick = flip;
+  document.addEventListener('keydown', event => {
+    if ($('review').hidden || $('confirm').open || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if ((event.key === ' ' && !event.target.closest('button')) || (event.key === 'Enter' && event.target === $('flash'))) {
+      event.preventDefault();
+      if (!event.repeat) flip();
+    } else if (!event.repeat && revealed && ['1','3','4','5'].includes(event.key)) {
+      grade(Number(event.key));
+    }
+  });
+
+  function renderList() {
+    const query = $('search').value.trim().toLowerCase();
+    const group = $('filter').value;
+    const matches = cards.filter(c => (!group || c.deck === group) &&
+      [c.front, c.back, c.deck, ...c.tags].some(field => field.toLowerCase().includes(query)));
+    $('matches').textContent = matches.length ? matches.length + ' 张卡片 · 点击问题展开答案' :
+      cards.length ? '没有匹配的卡片，试试其他关键词或卡组。' : '卡组还是空的，去制卡吧。';
+    $('more').hidden = matches.length <= limit;
+    $('cards').replaceChildren(...matches.slice(0, limit).map(c => {
+      const row = document.createElement('li'), item = document.createElement('details');
+      const question = document.createElement('summary'), answer = document.createElement('p');
+      const meta = document.createElement('small'), del = document.createElement('button');
+      row.className = 'row';
+      question.dir = answer.dir = 'auto';
+      question.textContent = c.front;
+      answer.textContent = c.back;
+      meta.textContent = [c.deck, ...c.tags.map(t => '#' + t), due(c) ? '今日待复习' : date(c) + ' 复习',
+        c.mastered ? '已掌握' : '连续答对 ' + c.repetitions + ' 次'].join(' · ');
+      del.className = 'plain';
+      del.setAttribute('aria-label', '删除卡片 ' + c.front);
+      del.innerHTML = '<svg><use href="#trash"/></svg>';
+      del.onclick = () => {
+        if (busy) return;
+        deleting = c.id;
+        $('deleteFront').textContent = c.front;
+        $('confirm').showModal();
+      };
+      item.append(question, answer, meta);
+      row.append(item, del);
+      return row;
+    }));
+  }
+  $('search').oninput = $('filter').onchange = () => { limit = 30; renderList(); };
+  $('more').onclick = () => { limit += 30; renderList(); };
+  $('cancel').onclick = () => $('confirm').close();
+
+  function render() {
+    const previous = queue[0]?.id;
+    queue = cards.slice().reverse().filter(due).sort((a, b) => Date.parse(a.due_at) - Date.parse(b.due_at));
+    if (queue[0]?.id !== previous) revealed = false;
+    $('total').textContent = cards.length;
+    $('due').textContent = queue.length;
+    $('mastered').textContent = cards.filter(c => c.mastered).length;
+    const groups = [...new Set(cards.map(c => c.deck))];
+    const selected = $('filter').value;
+    $('filter').replaceChildren(new Option('全部卡组',''), ...groups.map(name => new Option(name,name)));
+    if (groups.includes(selected)) $('filter').value = selected;
+    $('groups').replaceChildren(...groups.map(name => new Option(name,name)));
+    showCard();
+    renderList();
+  }
+  async function refresh() {
+    if (busy) return;
+    const version = ++loadVersion;
+    usage();
+    try {
+      const loaded = [];
+      let payload = {};
+      do {
+        const page = await action('list_cards', payload);
+        if (version !== loadVersion) return;
+        loaded.push(...page.cards.reverse());
+        payload = {offset: page.next_offset};
+      } while (payload.offset);
+      const day = new Date().toDateString();
+      if (day !== lastDay) completed = 0;
+      lastDay = day;
+      cards = loaded;
+      render();
+      notice();
+    } catch (err) {
+      if (version === loadVersion) notice(err.message, true);
+    }
+  }
+  $('retry').onclick = refresh;
+  // Update from the committed action result. A failed second read must never
+  // cause a learner to submit a successful review or generation twice.
+  async function commit(name, payload, apply) {
+    if (busy) return;
+    busy = true;
+    ++loadVersion;
+    const controls = all('form :is(input,textarea,select,button), #grades button, #cards button, #remove');
+    for (const control of controls) control.disabled = true;
+    const generating = name === 'generate_cards';
+    if (generating) $('generateLabel').textContent = '制卡中…';
+    notice(generating ? '正在请宿主模型提炼知识点…' : '正在保存…');
+    try {
+      const result = await action(name, payload);
+      const feedback = apply(result);
+      revealed = false;
+      render();
+      notice(feedback);
+    } catch (err) {
+      notice(err.message, true);
+    } finally {
+      for (const control of controls) control.disabled = false;
+      busy = false;
+      if (generating) {
+        $('generateLabel').textContent = '生成并保存';
+        usage();
+      }
+    }
+  }
+  function grade(quality) {
+    if (!queue[0] || !revealed || busy) return;
+    commit('review_card', {card_id: queue[0].id, quality}, ({card}) => {
+      cards = cards.map(c => c.id === card.id ? card : c);
+      completed++;
+      return '已记录 · ' + card.interval_days + ' 天后复习' + (card.mastered ? ' · 已掌握' : '');
+    });
+  }
+  for (const btn of all('[data-q]')) btn.onclick = () => grade(Number(btn.dataset.q));
+  function added(batch) {
+    cards.unshift(...batch.slice().reverse());
+    $('search').value = $('filter').value = '';
+    view('library');
+    return '已加入 ' + batch.length + ' 张星卡，今天就可以复习。';
+  }
+  $('generate').onsubmit = event => {
+    event.preventDefault();
+    const topic = $('topic').value.trim(), count = Number($('count').value);
+    if (!topic) return notice('请先输入主题或笔记。', true);
+    commit('generate_cards', {topic, count}, result => {
+      $('topic').value = '';
+      return added(result.cards);
+    });
+  };
+  $('manual').onsubmit = event => {
+    event.preventDefault();
+    const front = $('front').value.trim(), back = $('back').value.trim();
+    if (!front || !back) return notice('请填写问题和答案。', true);
+    const deck = $('group').value.trim(), tags = $('tags').value.split(/[,，、]/).map(t => t.trim()).filter(Boolean);
+    commit('add_card', {front, back, deck, tags}, result => {
+      $('front').value = $('back').value = $('tags').value = '';
+      return added([result.card]);
+    });
+  };
+  $('remove').onclick = () => {
+    $('confirm').close();
+    commit('delete_card', {card_id: deleting}, () => {
+      cards = cards.filter(c => c.id !== deleting);
+      return '已删除这张卡片。';
+    });
+  };
+  if (host) {
+    host.onThemeChange(theme => document.documentElement.style.colorScheme = theme.mode);
+    host.ready.then(() => {
+      refresh();
+      window.addEventListener('focus', refresh);
+      setInterval(() => {
+        if (!document.hidden && lastDay && lastDay !== new Date().toDateString()) refresh();
+      }, 30000);
+    }).catch(err => notice(err.message, true));
+  } else {
+    notice('请在 Agent Lite 中打开星卡复习台。');
+  }
+</script>
+</body>
+</html>

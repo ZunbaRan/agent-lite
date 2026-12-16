@@ -515,6 +515,12 @@ func (s *Shell) SurfaceCatalog() []SurfaceSpec {
 		target := mp.Module.ID + "/" + mp.Page.ID
 		sid := "module:" + target
 		w, h := surfaceDefaultSize(sid)
+		if mp.Page.SurfaceWidth > 0 {
+			w = mp.Page.SurfaceWidth
+		}
+		if mp.Page.SurfaceHeight > 0 {
+			h = mp.Page.SurfaceHeight
+		}
 		out = append(out, SurfaceSpec{
 			ID:          sid,
 			Kind:        SurfaceKindModule,
@@ -951,7 +957,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 	case SurfaceKindProject:
 		renderProj := func() {
 			s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
-				s.consoleProjectDetailFor(spec.TargetParam)
+				s.consoleProjectDetailIn(spec.TargetParam, s.moduleSurfaceContext(host, f))
 			})
 		}
 		if host == HostFloatingCard {
@@ -1017,11 +1023,21 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 						if mod, found := s.moduleRegistry().Lookup(modID); found {
 							rendered := false
 							for _, pg := range mod.Pages {
-								if pg.ID == pageID && pg.RenderPage != nil {
+								if pg.ID != pageID {
+									continue
+								}
+								if pg.RenderPage != nil {
 									pg.RenderPage(s)
 									rendered = true
-									break
+								} else if strings.TrimSpace(pg.Entry) != "" {
+									rc := s.moduleSurfaceContext(host, f)
+									if rc.Host == HostBoard && f == nil {
+										rc.InstanceID = "console:" + mod.ID + ":" + pg.ID
+									}
+									s.renderExternalModulePage(rc, mod, pg)
+									rendered = true
 								}
+								break
 							}
 							if !rendered {
 								fine(s.tr("该模块页面未启用或已卸载。", "Module page unavailable."))

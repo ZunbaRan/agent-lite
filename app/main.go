@@ -38,6 +38,7 @@ import (
 	"agentlite/internal/eval"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
+	"agentlite/internal/modelbroker"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/sandbox"
@@ -248,6 +249,7 @@ func start() error {
 	var sugIface agent.Suggester
 	var distiller memory.Distiller
 	var wikiLLM memory.LLMFunc
+	var hostBroker *modelbroker.HostBroker
 	var backendFactory shell.BackendFactory
 	if !fake {
 		suggester = pigo.NewSuggester(string(key))
@@ -255,6 +257,15 @@ func start() error {
 		distiller = suggester
 		wikiLLM = suggester.CallModel
 		mcp.SetWikiLLM(wikiLLM)
+		defaultMod := cfg.Model
+		if defaultMod == "" {
+			defaultMod = "deepseek-v4-flash"
+		}
+		hostBroker = modelbroker.New(modelbroker.Config{
+			APIKey:       string(key),
+			DefaultModel: defaultMod,
+			FallbackFunc: wikiLLM,
+		})
 	}
 
 	var backend agent.Backend
@@ -391,7 +402,7 @@ func start() error {
 	}
 
 	sh, err = shell.New(shell.Options{
-		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Distiller: distiller, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, SessionDir: sessionDir, Memory: memStore, SessionDB: sessDB, BGStore: bgStore, WikiLLM: wikiLLM, BackendFactory: backendFactory, PB: pb,
+		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Distiller: distiller, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, SessionDir: sessionDir, Memory: memStore, SessionDB: sessDB, BGStore: bgStore, WikiLLM: wikiLLM, ModelBroker: hostBroker, BackendFactory: backendFactory, PB: pb,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
 		HasKey:    hasKey, PiOK: piOK, PiErr: piErr,
 		OnKey: func(k string) error {
@@ -402,6 +413,9 @@ func start() error {
 			setAPIKey(k)
 			if suggester != nil {
 				suggester.SetAPIKey(k)
+			}
+			if hostBroker != nil {
+				hostBroker.SetAPIKey(k)
 			}
 			if managed != nil {
 				managed.SetEnv("DEEPSEEK_API_KEY", k)
@@ -446,6 +460,7 @@ func start() error {
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	mcp.SetChatSessionController(sh)
 	mcp.SetModuleController(sh)
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { sh.CloseModules() })
 	if data.Schedules != nil {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>灵犀译馆 · 术语概览</title>
+<style>
+  :root {
+    color-scheme: var(--al-mode, light);
+    --primary: var(--al-accent, #006b60);
+    --muted: var(--al-ink2, #475e59);
+    font: 14px/1.5 system-ui, sans-serif;
+    background: var(--al-surface, #f4fbf7);
+    color: var(--al-ink, #112925);
+  }
+  body, h1, h2, p, dl, dd { margin: 0 }
+  body { padding: 12px; overflow-wrap: anywhere }
+  header, h2, .term { display: flex; gap: 12px; align-items: center }
+  header {
+    padding: 14px 16px; border-radius: 22px 22px 8px 22px;
+    background: var(--al-accentContainer, #89f7df); color: var(--al-onContainer, #003b33);
+  }
+  header div { flex: 1; min-width: 0 }
+  h1 { font-size: 18px }
+  p, span { font-size: 12px }
+  #description, h1 { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+  button {
+    border: none; font: inherit; font-weight: 600; cursor: pointer; border-radius: 24px;
+    padding: 9px 15px; background: var(--primary); color: var(--al-onAccent, white);
+  }
+  button:hover { filter: brightness(.94) }
+  button:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px }
+  h2 { font-size: 15px; margin: 14px 4px 8px }
+  span, #status { font-weight: 400; color: var(--muted) }
+  #status.error { color: var(--al-err, #ab2222) }
+  .term { background: var(--al-card, white); padding: 10px 14px; margin: 3px 0; border-radius: 8px }
+  .term:first-child { border-top-left-radius: 18px; border-top-right-radius: 18px }
+  .term:last-child { border-bottom-left-radius: 18px; border-bottom-right-radius: 18px }
+  dt, dd { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+  dt { color: var(--muted) }
+  dd { font-weight: 550 }
+  svg { color: var(--primary) }
+  #more { background: none; color: var(--primary); padding: 6px }
+  @media (max-width: 380px) { header { display: block } #open { margin-top: 8px } }
+</style>
+</head>
+<body>
+<header>
+  <div><h1 id="project">当前项目</h1><p id="description"></p></div>
+  <button id="open">打开译馆工作台</button>
+</header>
+<h2>共享术语与历史 <span id="count"></span></h2>
+<p id="status" role="status"></p>
+<dl></dl>
+<button id="more" hidden>查看更多</button>
+<script>
+  const host = window.AgentLite;
+  const byId = id => document.getElementById(id);
+  const more = byId('more'), list = document.querySelector('dl');
+  const statusLine = byId('status');
+  let keys = [], offset = 0;
+  function applyMode(theme) {
+    document.documentElement.style.colorScheme = theme?.mode || 'var(--al-mode, light)';
+  }
+  host.onThemeChange(applyMode);
+  host.ready.then(init => applyMode(init.theme)).catch(showError);
+
+  function showError(err) {
+    statusLine.textContent = err.message;
+    statusLine.classList.add('error');
+  }
+  async function loadMore() {
+    more.disabled = true;
+    try {
+      const page = keys.slice(offset, offset + 6);
+      const values = await Promise.all(page.map(key => host.storage.get(key)));
+      values.forEach((value, i) => {
+        if (value == null) return;
+        const row = document.createElement('div');
+        row.className = 'term';
+        const term = document.createElement('dt'), meaning = document.createElement('dd');
+        term.dir = meaning.dir = 'auto';
+        term.textContent = value.source ?? page[i].replace(/^term:/, '');
+        meaning.textContent = value.translation ?? (typeof value === 'string' ? value : JSON.stringify(value));
+        term.title = term.textContent;
+        meaning.title = meaning.textContent;
+        row.append(term, meaning);
+        list.append(row);
+      });
+      offset += page.length;
+      more.hidden = offset >= keys.length;
+      statusLine.classList.remove('error');
+      statusLine.textContent = keys.length ? '' : '在工作台保存第一条译文，即可在这里查阅。';
+    } catch (err) {
+      showError(err);
+    } finally {
+      more.disabled = false;
+    }
+  }
+
+  async function init() {
+    try {
+      const project = await host.project.current();
+      byId('project').textContent = project.title || project.name;
+      byId('description').textContent = project.description || '多语翻译项目';
+    } catch {
+      byId('project').textContent = '无法访问当前项目';
+      byId('description').textContent = '请检查项目范围与读取权限';
+      return;
+    }
+    keys = await host.storage.list();
+    const history = keys.filter(key => key.startsWith('history:')).sort().reverse();
+    keys = keys.filter(key => !key.startsWith('history:')).concat(history);
+    byId('count').textContent = keys.length + ' 条';
+    await loadMore();
+  }
+
+  more.addEventListener('click', loadMore);
+  byId('open').addEventListener('click', () => host.ui.openPage('studio').catch(showError));
+  init().catch(showError);
+</script>
+</body>
+</html>

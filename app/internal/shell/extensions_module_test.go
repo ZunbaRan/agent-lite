@@ -125,6 +125,9 @@ func TestExtensionsHubAndAgentLiteModuleHarness(t *testing.T) {
 		Categories: []ModuleProjectCategory{
 			{ID: "legal-case", Label: "案件项目", SortOrder: 2},
 		},
+		Actions: []ModuleActionSpec{
+			{Name: "sync_docket", Description: "Sync docket"},
+		},
 		RenderProjectPanel: func(s *Shell, p memory.ProjectMeta) {
 			ui.Text("CUSTOM_LEGAL_MODULE_PANEL:" + p.Title)
 		},

@@ -55,7 +55,19 @@ func (s *Server) addSkillTools() {
 				if plugReg != nil {
 					sb.WriteString(plugReg.CatalogSection(disApps))
 				}
+				if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
+					sb.WriteString(msp.ModuleSkillCatalogSection())
+				}
 				return textResult(sb.String(), nil)
+			}
+
+			// 0. Installed Module bundled skill (module:<id> namespace — never overwrites user skills)
+			if strings.HasPrefix(id, "module:") {
+				if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
+					if skID, content, found := msp.ReadModuleSkill(strings.TrimPrefix(id, "module:")); found {
+						return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
+					}
+				}
 			}
 
 			// 1. Installed L2 plugin playbook (plugin:<id> or direct plugin ID)
@@ -71,12 +83,22 @@ func (s *Server) addSkillTools() {
 				return textResult(sk.Content, map[string]any{"id": sk.ID, "source": sk.Source})
 			}
 
+			// 2b. Fallback lookup for module skill by bare ID/skill name without overwriting user skills
+			if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
+				if skID, content, found := msp.ReadModuleSkill(id); found {
+					return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
+				}
+			}
+
 			// 3. Actionable fallback: list valid skill IDs so the model can self-recover in 1 step
 			var sb strings.Builder
 			fmt.Fprintf(&sb, "unknown or disabled skill %q. Available skills:\n", id)
 			sb.WriteString(store.CatalogSection(disSkills))
 			if plugReg != nil {
 				sb.WriteString(plugReg.CatalogSection(disApps))
+			}
+			if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
+				sb.WriteString(msp.ModuleSkillCatalogSection())
 			}
 			return fail("%s", sb.String())
 		})

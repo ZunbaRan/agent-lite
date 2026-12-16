@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>记忆卡概览 · 星卡记忆</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  body { padding: 12px; background: var(--al-surface, var(--canvas)) }
+  header { background: var(--tonal); color: var(--on-tonal); padding: 14px 18px; border-radius: 24px 24px 8px 8px; flex-wrap: wrap }
+  h1 { font-size: 15px }
+  h1 span { font-size: 12px; font-weight: 500 }
+  header div { min-width: 0; flex: 1 1 154px }
+  b { font-size: 30px; line-height: 1.2; margin-right: 5px }
+  h2 { font-size: 14px; margin: 12px 5px 7px }
+  ul { list-style: none; padding: 0 }
+  li { border-radius: 8px; padding: 10px 14px; margin: 3px 0; background: var(--paper) }
+  li:last-child { border-radius: 8px 8px 20px 20px }
+  li small { flex: none }
+  li .today { color: var(--primary); font-weight: 650 }
+  #status { margin: 6px; overflow-wrap: anywhere }
+  @media(max-width: 390px) { header { padding: 10px 12px } button { min-height: 34px; font-size: 13px } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 class="ellipsis">记忆卡概览 <span id="project"></span></h1>
+    <p><b id="due">—</b>张今日待复习</p>
+  </div>
+  <button id="open" class="primary">进入星卡复习台 <svg viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
+</header>
+<h2 class="row spread">最近添加<small id="count">共享卡库</small></h2>
+<ul id="recent"></ul>
+<p id="status" role="status" class="hint">正在读取星卡…</p>
+<script>
+  const host = window.AgentLite;
+  const $ = id => document.getElementById(id);
+  function error(err) {
+    $('status').textContent = err.message;
+    $('status').classList.add('error');
+  }
+  let version = 0;
+  async function load() {
+    const current = ++version;
+    try {
+      const result = await host.actions.call('list_cards', {});
+      if (version !== current) return;
+      if (!result.ok) throw new Error(result.message);
+      const {cards, total, due_today} = result.data;
+      $('due').textContent = due_today;
+      $('count').textContent = '共享卡库 · 共 ' + total + ' 张';
+      $('recent').replaceChildren(...cards.slice(-3).reverse().map(c => {
+        const item = document.createElement('li'), label = document.createElement('span'), info = document.createElement('small');
+        item.className = 'row spread';
+        label.className = 'ellipsis';
+        label.textContent = c.front;
+        label.title = c.deck + ' · ' + c.front;
+        const today = Date.parse(c.due_at) <= Date.now();
+        info.textContent = today ? '待复习' : new Date(c.due_at).toLocaleDateString('zh-CN') + ' 复习';
+        info.classList.toggle('today', today);
+        item.append(label, info);
+        return item;
+      }));
+      $('status').classList.remove('error');
+      $('status').textContent = total ? '' : '进入复习台，制作第一张记忆卡。';
+    } catch (err) { error(err); }
+  }
+  if (host) {
+    host.onThemeChange(theme => document.documentElement.style.colorScheme = theme.mode);
+    host.ready.then(() => {
+      host.project.current().then(project => {
+        $('project').textContent = '· ' + (project.title || project.name || '当前项目');
+      }).catch(() => { $('project').textContent = '· 项目信息不可用'; });
+      load();
+      window.addEventListener('focus', load);
+    }).catch(error);
+    $('open').onclick = () => host.ui.openPage('deck').catch(error);
+  } else { error(new Error('请在 Agent Lite 项目中打开。')); }
+</script>
+</body>
+</html>

@@ -26,6 +26,7 @@ import (
 	"agentlite/internal/macos"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
+	"agentlite/internal/modelbroker"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/store"
@@ -175,7 +176,11 @@ type Shell struct {
 	sessDB   *memory.SessionDB
 	autoWiki *memory.AutoWikiEngine
 	bgStore  *bgmgr.Store
-	wikiLLM memory.LLMFunc
+	wikiLLM     memory.LLMFunc
+	modelBroker *modelbroker.HostBroker
+	modRT       *moduleRuntime
+	modRTMu     sync.Mutex
+	modWV       *moduleWebViewHost
 	pluginModel pluginModelGate
 	sess    sessionsState
 	sessRT  struct {
@@ -341,6 +346,7 @@ type Options struct {
 	SessionDB      *memory.SessionDB
 	BGStore        *bgmgr.Store
 	WikiLLM        memory.LLMFunc
+	ModelBroker    *modelbroker.HostBroker
 	BackendFactory BackendFactory
 	PB             *pbhost.Host
 	UIChinese    bool
@@ -397,7 +403,7 @@ func New(o Options) (*Shell, error) {
 	skSt := sysmgr.NewSkillStore(agentDir)
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, distiller: o.Distiller, dir: o.Dir, agentDir: agentDir, sessionDir: o.SessionDir, settings: st,
 		mcpStore: mcpSt, skStore: skSt, connStore: sysmgr.NewConnectorStore(agentDir, mcpSt, skSt),
-		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, backendFactory: o.BackendFactory,
+		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, modelBroker: o.ModelBroker, backendFactory: o.BackendFactory,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{},
 		rev: ui.NewSignal(uint64(0)), themeS: ui.NewSignal(theme.Pieces()),

@@ -1,0 +1,78 @@
+{
+  "schema_version": 2,
+  "id": "mind-deck",
+  "name": "星卡记忆",
+  "version": "1.0.0",
+  "min_host_version": "0.8.0",
+  "author": "Agent Lite Team",
+  "seed": "iris",
+  "description": "间隔重复记忆卡工作台：本地 Go Sidecar 驱动 SM-2 排程，调用宿主模型按主题一键制卡。",
+  "permissions": {
+    "llm": { "tiers": ["fast", "default"], "max_output_tokens": 1024, "daily_token_limit": 50000 },
+    "storage": { "max_mb": 20 },
+    "project_read": { "scope": "current" },
+    "native_execution": true
+  },
+  "pages": [
+    {
+      "id": "deck",
+      "title": "星卡复习台",
+      "subtitle": "SM-2 间隔重复 · 宿主模型自动制卡",
+      "entry": "web/index.html",
+      "board": true,
+      "surface": { "enabled": true, "width": 680, "height": 560 }
+    }
+  ],
+  "project_categories": [
+    { "id": "study-deck", "label": "知识记忆项目", "description": "沉淀知识点、复习排程与 AI 制卡", "sort_order": 35 }
+  ],
+  "project_panels": [
+    {
+      "id": "study-overview",
+      "slot": "project.businessPanel",
+      "categories": ["study-deck"],
+      "entry": "web/panel.html",
+      "height": 340,
+      "scroll_to_container": true
+    }
+  ],
+  "backend": {
+    "type": "sidecar",
+    "protocol": "http-v1",
+    "activation": "on_demand",
+    "executables": {
+      "darwin-arm64": "backend/darwin-arm64/mind-deck",
+      "darwin-amd64": "backend/darwin-amd64/mind-deck",
+      "linux-amd64": "backend/linux-amd64/mind-deck",
+      "windows-amd64": "backend/windows-amd64/mind-deck.exe"
+    }
+  },
+  "actions": [
+    {
+      "name": "list_cards", "handler": "sidecar", "read_only": true, "expose_to_agent": true,
+      "description": "列出所有记忆卡与今日待复习统计。",
+      "params_hint": "{}"
+    },
+    {
+      "name": "add_card", "handler": "sidecar", "read_only": false, "expose_to_agent": true,
+      "description": "新增一张问答记忆卡，可指定卡组与标签。",
+      "params_hint": "{\"front\":\"问题\",\"back\":\"答案\",\"deck\":\"知识库\",\"tags\":[\"概念\"]}"
+    },
+    {
+      "name": "review_card", "handler": "sidecar", "read_only": false, "expose_to_agent": true,
+      "description": "提交 0 至 5 的整数评分，按 SM-2 计算下次复习间隔与掌握度。",
+      "params_hint": "{\"card_id\":\"...\",\"quality\":4}"
+    },
+    {
+      "name": "generate_cards", "handler": "sidecar", "read_only": false, "expose_to_agent": true,
+      "description": "调用宿主模型，根据主题或笔记生成并保存 3 至 5 张精炼问答卡。",
+      "params_hint": "{\"topic\":\"主题或笔记\",\"notes\":\"可选补充资料\",\"count\":3}"
+    },
+    {
+      "name": "delete_card", "handler": "sidecar", "read_only": false, "expose_to_agent": true,
+      "description": "按 ID 删除指定记忆卡及其排程。",
+      "params_hint": "{\"card_id\":\"...\"}"
+    }
+  ],
+  "skill": { "name": "mind-deck", "entry": "SKILL.md" }
+}

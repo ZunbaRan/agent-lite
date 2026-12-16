@@ -1,0 +1,6 @@
+# Local Go builds and platform-specific release packages
+/backend/minddeck-sidecar
+/backend/minddeck-sidecar.exe
+/backend/*/mind-deck
+/backend/*/mind-deck.exe
+/*.almod

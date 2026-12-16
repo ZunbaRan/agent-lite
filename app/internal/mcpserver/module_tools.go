@@ -68,6 +68,14 @@ type ModuleController interface {
 	ModuleSkillPromptSnippet() string
 }
 
+// ModuleSkillProvider is an optional interface implemented by ModuleController
+// to expose installed module SKILL.md documents directly via `skill_read`
+// under the reserved `module:<id>` namespace without overwriting user skills.
+type ModuleSkillProvider interface {
+	ReadModuleSkill(id string) (skillID string, content string, ok bool)
+	ModuleSkillCatalogSection() string
+}
+
 // SetModuleController wires the live Shell module harness controller.
 func (s *Server) SetModuleController(ctrl ModuleController) {
 	s.moduleCtrl = ctrl
@@ -91,6 +99,7 @@ func (s *Server) addModuleTools() {
 			if s.moduleCtrl == nil {
 				return fail("module_control is not available in this runtime")
 			}
+			bgWorker := isBGWorker(ctx)
 			switch strings.ToLower(strings.TrimSpace(in.Action)) {
 			case "list", "ls":
 				mods := s.moduleCtrl.ListModules()
@@ -110,6 +119,24 @@ func (s *Server) addModuleTools() {
 				if modID == "" || op == "" {
 					return fail("module_id and operation are required for action=call")
 				}
+				if bgWorker {
+					allowed := false
+					for _, m := range s.moduleCtrl.ListModules() {
+						if m.ID != modID {
+							continue
+						}
+						for _, a := range m.Actions {
+							if a.Name == op && a.ReadOnly {
+								allowed = true
+								break
+							}
+						}
+						break
+					}
+					if !allowed {
+						return fail("background workers may only invoke declared read-only module actions")
+					}
+				}
 				res, err := s.moduleCtrl.CallModuleAction(ctx, modID, op, in.Payload)
 				if err != nil {
 					return fail("%v", err)
@@ -118,6 +145,9 @@ func (s *Server) addModuleTools() {
 				return textResult(string(b), res)
 
 			case "open_page", "page":
+				if bgWorker {
+					return fail("background workers cannot open desktop module pages")
+				}
 				modID := strings.TrimSpace(in.ModuleID)
 				pageID := strings.TrimSpace(in.PageID)
 				if modID == "" {
@@ -135,6 +165,9 @@ func (s *Server) addModuleTools() {
 				return textResult(string(b), out)
 
 			case "open_project", "project":
+				if bgWorker {
+					return fail("background workers cannot open desktop module projects")
+				}
 				projID := strings.TrimSpace(in.ProjectID)
 				if projID == "" {
 					return fail("project_id is required for action=open_project")

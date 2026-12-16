@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,8 +21,10 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"agentlite/internal/control"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
+	"agentlite/internal/modules"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 )
@@ -46,27 +50,40 @@ import (
 // dynamically installed on disk under <DataDir>/modules/<id>/module.json with
 // an optional SKILL.md and local HTTP backend endpoint for live action dispatch.
 
-// Compile-time check that *Shell satisfies mcpserver.ModuleController.
-var _ mcpserver.ModuleController = (*Shell)(nil)
+// Compile-time checks that *Shell satisfies mcpserver.ModuleController and ModuleSkillProvider.
+var (
+	_ mcpserver.ModuleController    = (*Shell)(nil)
+	_ mcpserver.ModuleSkillProvider = (*Shell)(nil)
+)
+
+// ProjectPanelViewSpec describes a module-contributed project detail panel.
+type ProjectPanelViewSpec = modules.ProjectPanelSpec
 
 // ModuleActionSpec declares one native backend operation exposed by a Module
 // to Agent Lite via `module_control(action:"call", ...)`.
 type ModuleActionSpec struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	LLMPrompt   string `json:"llm_prompt,omitempty"`
-	ParamsHint  string `json:"params_hint,omitempty"` // e.g. `{"title":"...","due":"2026-12-20"}`
-	ReadOnly    bool   `json:"read_only,omitempty"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	Handler       string `json:"handler,omitempty"` // "native" | "llm" | "sidecar" | "storage"
+	LLMPrompt     string `json:"llm_prompt,omitempty"`
+	ParamsHint    string `json:"params_hint,omitempty"` // e.g. `{"title":"...","due":"2026-12-20"}`
+	ReadOnly      bool   `json:"read_only,omitempty"`
+	ExposeToAgent bool   `json:"expose_to_agent,omitempty"`
 }
 
 // ModulePageSpec declares one standalone page owned by a developer Module.
 type ModulePageSpec struct {
-	ID         string         `json:"id"`
-	Title      string         `json:"title"`
-	Subtitle   string         `json:"subtitle,omitempty"`
-	Icon       string         `json:"icon,omitempty"`
-	Endpoint   string         `json:"endpoint,omitempty"` // optional backend HTTP path for manifest-backed pages
-	RenderPage func(s *Shell) `json:"-"`                  // optional in-process Go UI renderer
+	ID             string         `json:"id"`
+	Title          string         `json:"title"`
+	Subtitle       string         `json:"subtitle,omitempty"`
+	Icon           string         `json:"icon,omitempty"`
+	Entry          string         `json:"entry,omitempty"`    // relative web entry (e.g. web/index.html) for dynamic WebView modules
+	Endpoint       string         `json:"endpoint,omitempty"` // optional backend HTTP path for manifest-backed pages
+	Board          bool           `json:"board,omitempty"`
+	SurfaceEnabled bool           `json:"surface_enabled,omitempty"`
+	SurfaceWidth   int            `json:"surface_width,omitempty"`
+	SurfaceHeight  int            `json:"surface_height,omitempty"`
+	RenderPage     func(s *Shell) `json:"-"` // optional in-process Go UI renderer
 }
 
 // ModuleProjectCategory defines how a Module classifies & arranges project
@@ -88,31 +105,42 @@ type ModuleActionResult struct {
 // AgentLiteModule is the canonical pluggable Harness interface for developers
 // extending Agent Lite with vertical business pages and backend logic.
 type AgentLiteModule struct {
-	ID            string                  `json:"id"`
-	Name          string                  `json:"name"`
-	Version       string                  `json:"version"`
-	Description   string                  `json:"description,omitempty"`
-	Author        string                  `json:"author,omitempty"`
-	Seed          string                  `json:"seed,omitempty"`
-	BackendURL    string                  `json:"backend_url,omitempty"` // optional local HTTP backend (e.g. http://127.0.0.1:9100)
-	SourcePath    string                  `json:"source_path,omitempty"` // directory on disk for dynamically installed modules
-	Enabled       bool                    `json:"enabled"`
-	Categories    []ModuleProjectCategory `json:"project_categories,omitempty"`
-	Pages         []ModulePageSpec        `json:"pages,omitempty"`
-	Actions       []ModuleActionSpec      `json:"actions,omitempty"`
-	SkillName     string                  `json:"skill_name,omitempty"`
-	SkillMarkdown string                  `json:"skill_markdown,omitempty"`
+	ID             string                  `json:"id"`
+	Name           string                  `json:"name"`
+	Version        string                  `json:"version"`
+	Description    string                  `json:"description,omitempty"`
+	Author         string                  `json:"author,omitempty"`
+	Seed           string                  `json:"seed,omitempty"`
+	BackendURL     string                  `json:"backend_url,omitempty"` // optional local HTTP backend (loopback only)
+	Backend        modules.BackendSpec     `json:"backend,omitzero"`      // v2 backend spec (e.g. sidecar)
+	SourcePath     string                  `json:"source_path,omitempty"` // directory on disk for dynamically installed modules
+	SourceKind     string                  `json:"source_kind,omitempty"` // "marketplace" | "local_zip" | "local_dir" | ""
+	Builtin        bool                    `json:"builtin,omitempty"`
+	Generation     uint64                  `json:"generation,omitempty"`
+	PendingRestart bool                    `json:"pending_restart,omitempty"`
+	PendingVersion string                  `json:"pending_version,omitempty"`
+	Enabled        bool                    `json:"enabled"`
+	Categories     []ModuleProjectCategory `json:"project_categories,omitempty"`
+	Pages          []ModulePageSpec        `json:"pages,omitempty"`
+	ProjectPanels  []ProjectPanelViewSpec  `json:"project_panels,omitempty"`
+	Actions        []ModuleActionSpec      `json:"actions,omitempty"`
+	Permissions    modules.PermissionsSpec `json:"permissions,omitzero"`
+	SkillName      string                  `json:"skill_name,omitempty"`
+	SkillMarkdown  string                  `json:"skill_markdown,omitempty"`
 
-	// In-process Go developer hooks (nil for manifest/HTTP-backed disk modules).
+	// In-process Go developer hooks (nil for manifest/WebView/HTTP-backed disk modules).
 	RenderProjectPanel func(s *Shell, p memory.ProjectMeta)                                                        `json:"-"`
 	HandleAction       func(ctx context.Context, action string, payload map[string]any) (ModuleActionResult, error) `json:"-"`
 }
 
 type moduleRegistryState struct {
 	mu             sync.RWMutex
+	owner          *Shell
 	modules        map[string]*AgentLiteModule
+	builtinIDs     map[string]bool
 	order          []string
 	loadedDir      string
+	genCounter     uint64
 	disabledIDs    map[string]bool
 	syncedSkillIDs map[string]bool
 	lastAction     map[string]string
@@ -147,7 +175,9 @@ func (s *Shell) moduleRegistry() *moduleRegistryState {
 		return r
 	}
 	r = &moduleRegistryState{
+		owner:          s,
 		modules:        map[string]*AgentLiteModule{},
+		builtinIDs:     map[string]bool{},
 		disabledIDs:    map[string]bool{},
 		syncedSkillIDs: map[string]bool{},
 		lastAction:     map[string]string{},
@@ -156,15 +186,56 @@ func (s *Shell) moduleRegistry() *moduleRegistryState {
 	modRegs[s] = r
 	modRegMu.Unlock()
 
+	// Restore persisted disabled flags before registering builtins & disk modules.
+	if modDir := s.modulesDir(); modDir != "" {
+		st := modules.NewStateStore(modDir)
+		if recs, err := st.ListInstalled(); err == nil {
+			r.mu.Lock()
+			for id, rec := range recs {
+				if !rec.Enabled {
+					r.disabledIDs[id] = true
+				}
+			}
+			r.mu.Unlock()
+		}
+	}
+
 	builtinModMu.Lock()
 	installers := append(([]func(*Shell))(nil), builtinModuleInstallers...)
 	builtinModMu.Unlock()
 	for _, fn := range installers {
 		fn(s)
 	}
+	// Activate any pending_restart module upgrades on startup before scanning disk.
+	if modDir := s.modulesDir(); modDir != "" {
+		st := modules.NewStateStore(modDir)
+		inst := modules.NewInstaller(modDir, s.modulesDataRoot(), control.AppVersion, s.builtinModuleIDSet(), st)
+		_, _ = inst.ActivatePending()
+	}
 	r.ReloadFromDisk(s.modulesDir())
 	s.syncModuleSkills()
 	return r
+}
+
+func (s *Shell) builtinModuleIDSet() map[string]bool {
+	out := map[string]bool{}
+	modRegMu.Lock()
+	r := modRegs[s]
+	modRegMu.Unlock()
+	if r == nil {
+		return out
+	}
+	r.mu.RLock()
+	for id := range r.builtinIDs {
+		out[id] = true
+	}
+	for id, m := range r.modules {
+		if m != nil && m.SourcePath == "" {
+			out[id] = true
+		}
+	}
+	r.mu.RUnlock()
+	return out
 }
 
 func (s *Shell) moduleWorkspaceRoot() string {
@@ -226,8 +297,12 @@ func (s *Shell) RegisterModule(mod AgentLiteModule) {
 	r := s.moduleRegistry()
 	r.mu.Lock()
 	cp := mod
+	cp.Builtin = true
+	r.builtinIDs[cp.ID] = true
 	if !r.disabledIDs[cp.ID] {
 		cp.Enabled = true
+	} else {
+		cp.Enabled = false
 	}
 	if _, exists := r.modules[cp.ID]; !exists {
 		r.order = append(r.order, cp.ID)
@@ -237,14 +312,50 @@ func (s *Shell) RegisterModule(mod AgentLiteModule) {
 	s.syncModuleSkills()
 }
 
-// ReloadFromDisk scans <DataDir>/modules/<id>/module.json (and optional
-// <DataDir>/modules/<id>/SKILL.md) for dynamically installed developer modules
-// without disturbing in-process Go modules.
+// ReloadFromDisk scans <DataDir>/modules/ using the v2/v1 modules.Installer
+// outside the registry write lock, rejects any disk module colliding with a
+// built-in ID, and publishes the refreshed snapshot atomically.
 func (r *moduleRegistryState) ReloadFromDisk(dir string) int {
+	// Snapshot builtin IDs and disabled overrides without holding write lock during disk I/O.
+	r.mu.RLock()
+	builtinSet := make(map[string]bool, len(r.builtinIDs)+len(r.modules))
+	for id := range r.builtinIDs {
+		builtinSet[id] = true
+	}
+	for id, m := range r.modules {
+		if m != nil && m.SourcePath == "" {
+			builtinSet[id] = true
+		}
+	}
+	owner := r.owner
+	r.mu.RUnlock()
+
+	var dataRoot string
+	if owner != nil {
+		dataRoot = owner.modulesDataRoot()
+	}
+
+	var scanned []AgentLiteModule
+	if strings.TrimSpace(dir) != "" {
+		st := modules.NewStateStore(dir)
+		inst := modules.NewInstaller(dir, dataRoot, control.AppVersion, builtinSet, st)
+		installed, err := inst.LoadInstalled()
+		if err == nil {
+			for _, im := range installed {
+				if builtinSet[im.Manifest.ID] {
+					continue
+				}
+				scanned = append(scanned, convertInstalledModule(im))
+			}
+		}
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.loadedDir = dir
-	// Drop previous disk-backed modules before rescanning.
+	r.genCounter++
+	gen := r.genCounter
+
 	var keepOrder []string
 	for _, id := range r.order {
 		if m := r.modules[id]; m != nil && m.SourcePath == "" {
@@ -254,40 +365,20 @@ func (r *moduleRegistryState) ReloadFromDisk(dir string) int {
 		}
 	}
 	r.order = keepOrder
-	if strings.TrimSpace(dir) == "" {
-		return 0
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
+
 	loaded := 0
-	for _, ent := range entries {
-		if !ent.IsDir() {
+	for i := range scanned {
+		mod := scanned[i]
+		if r.builtinIDs[mod.ID] {
 			continue
 		}
-		modDir := filepath.Join(dir, ent.Name())
-		mPath := filepath.Join(modDir, "module.json")
-		raw, err := os.ReadFile(mPath)
-		if err != nil {
+		if existing := r.modules[mod.ID]; existing != nil && existing.SourcePath == "" {
 			continue
 		}
-		var mod AgentLiteModule
-		if err := json.Unmarshal(raw, &mod); err != nil || strings.TrimSpace(mod.ID) == "" {
-			continue
+		mod.Generation = gen
+		if r.disabledIDs[mod.ID] {
+			mod.Enabled = false
 		}
-		mod.SourcePath = modDir
-		if strings.TrimSpace(mod.SkillMarkdown) == "" {
-			if skRaw, skErr := os.ReadFile(filepath.Join(modDir, "SKILL.md")); skErr == nil {
-				if trimmed := strings.TrimSpace(string(skRaw)); trimmed != "" {
-					mod.SkillMarkdown = trimmed
-				}
-			}
-		}
-		if strings.TrimSpace(mod.SkillName) == "" && strings.TrimSpace(mod.SkillMarkdown) != "" {
-			mod.SkillName = mod.ID
-		}
-		mod.Enabled = !r.disabledIDs[mod.ID]
 		if _, exists := r.modules[mod.ID]; !exists {
 			r.order = append(r.order, mod.ID)
 		}
@@ -296,6 +387,93 @@ func (r *moduleRegistryState) ReloadFromDisk(dir string) int {
 		loaded++
 	}
 	return loaded
+}
+
+func convertInstalledModule(im modules.InstalledModule) AgentLiteModule {
+	m := im.Manifest
+	mod := AgentLiteModule{
+		ID:             m.ID,
+		Name:           m.Name,
+		Version:        m.Version,
+		Description:    m.Description,
+		Author:         m.Author,
+		Seed:           m.Seed,
+		BackendURL:     m.Backend.URL,
+		Backend:        m.Backend,
+		SourcePath:     im.Dir,
+		SourceKind:     im.Record.SourceKind,
+		PendingRestart: im.Record.PendingRestart,
+		PendingVersion: im.Record.PendingVersion,
+		Enabled:        im.Record.Enabled,
+		Permissions:    m.Permissions,
+		SkillName:      m.Skill.Name,
+		SkillMarkdown:  m.SkillMarkdown,
+	}
+	if strings.TrimSpace(mod.SkillMarkdown) == "" {
+		skillRel := strings.TrimSpace(m.Skill.Entry)
+		if skillRel == "" {
+			skillRel = "SKILL.md"
+		}
+		if !filepath.IsAbs(skillRel) && !strings.Contains(skillRel, "..") {
+			if skRaw, err := os.ReadFile(filepath.Join(im.Dir, filepath.FromSlash(skillRel))); err == nil {
+				if trimmed := strings.TrimSpace(string(skRaw)); trimmed != "" {
+					mod.SkillMarkdown = trimmed
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(mod.SkillName) == "" && strings.TrimSpace(mod.SkillMarkdown) != "" {
+		mod.SkillName = mod.ID
+	}
+	for _, c := range m.Categories {
+		catID := c.ID
+		if m.SchemaVersion >= 2 {
+			catID = modules.NamespacedCategoryID(m.ID, c.ID)
+		}
+		mod.Categories = append(mod.Categories, ModuleProjectCategory{
+			ID:          catID,
+			Label:       c.Label,
+			Description: c.Description,
+			SortOrder:   c.SortOrder,
+		})
+	}
+	for _, p := range m.Pages {
+		mod.Pages = append(mod.Pages, ModulePageSpec{
+			ID:             p.ID,
+			Title:          p.Title,
+			Subtitle:       p.Subtitle,
+			Icon:           p.Icon,
+			Entry:          p.Entry,
+			Endpoint:       p.Endpoint,
+			Board:          p.Board,
+			SurfaceEnabled: p.Surface.Enabled,
+			SurfaceWidth:   p.Surface.Width,
+			SurfaceHeight:  p.Surface.Height,
+		})
+	}
+	for _, pp := range m.ProjectPanels {
+		cp := pp
+		if m.SchemaVersion >= 2 {
+			nsCats := make([]string, 0, len(pp.Categories))
+			for _, cid := range pp.Categories {
+				nsCats = append(nsCats, modules.NamespacedCategoryID(m.ID, cid))
+			}
+			cp.Categories = nsCats
+		}
+		mod.ProjectPanels = append(mod.ProjectPanels, cp)
+	}
+	for _, a := range m.Actions {
+		mod.Actions = append(mod.Actions, ModuleActionSpec{
+			Name:          a.Name,
+			Description:   a.Description,
+			Handler:       a.Handler,
+			LLMPrompt:     a.LLMPrompt,
+			ParamsHint:    a.ParamsHint,
+			ReadOnly:      a.ReadOnly,
+			ExposeToAgent: a.ExposeToAgent,
+		})
+	}
+	return mod
 }
 
 func (r *moduleRegistryState) All() []AgentLiteModule {
@@ -322,7 +500,6 @@ func (r *moduleRegistryState) Lookup(id string) (AgentLiteModule, bool) {
 
 func (r *moduleRegistryState) SetEnabled(id string, enabled bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if enabled {
 		delete(r.disabledIDs, id)
 	} else {
@@ -331,6 +508,54 @@ func (r *moduleRegistryState) SetEnabled(id string, enabled bool) {
 	if m := r.modules[id]; m != nil {
 		m.Enabled = enabled
 	}
+	loadedDir := r.loadedDir
+	owner := r.owner
+	r.mu.Unlock()
+
+	// Persist enabled/disabled state so restarts remember user choice.
+	if loadedDir == "" && owner != nil {
+		loadedDir = owner.modulesDir()
+	}
+	if loadedDir != "" {
+		st := modules.NewStateStore(loadedDir)
+		_ = st.SetEnabled(id, enabled)
+	}
+	// Immediately revoke Gateway tokens, stop Sidecar & destroy live WebViews when disabled.
+	if !enabled && owner != nil {
+		if rt := owner.moduleRuntime(); rt != nil && rt.tokens != nil {
+			rt.tokens.RevokeModule(id)
+		}
+		owner.stopModuleSidecar(id)
+		owner.destroyModuleWebViews(id)
+	}
+}
+
+// ResolveProjectPanel finds an enabled module's declarative WebView panel
+// registered for a given project kind/category.
+func (r *moduleRegistryState) ResolveProjectPanel(kind string) (AgentLiteModule, ProjectPanelViewSpec, bool) {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return AgentLiteModule{}, ProjectPanelViewSpec{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, id := range r.order {
+		m := r.modules[id]
+		if m == nil || !m.Enabled {
+			continue
+		}
+		for _, pp := range m.ProjectPanels {
+			if strings.TrimSpace(pp.Entry) == "" {
+				continue
+			}
+			for _, cat := range pp.Categories {
+				if cat == kind || modules.NamespacedCategoryID(m.ID, cat) == kind {
+					return *m, pp, true
+				}
+			}
+		}
+	}
+	return AgentLiteModule{}, ProjectPanelViewSpec{}, false
 }
 
 // ActivePages returns all dedicated pages registered by currently enabled modules.
@@ -429,8 +654,8 @@ func buildBundledModuleSkillMarkdown(m AgentLiteModule) string {
 }
 
 // syncModuleSkills synchronizes bundled read-only skills from enabled modules
-// into s.skStore so they appear in Extensions -> Skills and skill_read(), and
-// cleans up skills from disabled/removed modules without touching user skills.
+// into s.skStore only when no non-bundled user skill owns that ID, and cleans
+// up skills from disabled/removed modules without ever touching user skills.
 func (s *Shell) syncModuleSkills() {
 	if s == nil || s.skStore == nil {
 		return
@@ -447,6 +672,11 @@ func (s *Shell) syncModuleSkills() {
 		}
 		sid := moduleSkillIDFor(m)
 		if sid == "" {
+			continue
+		}
+		// Never overwrite a pre-existing user-authored skill with the same ID;
+		// the module skill remains safely accessible via skill_read("module:<id>").
+		if existing, ok := s.skStore.Read(sid, nil); ok && !strings.Contains(existing.Content, "bundled-module-skill:") {
 			continue
 		}
 		if content := buildBundledModuleSkillMarkdown(m); content != "" {
@@ -471,11 +701,60 @@ func (s *Shell) syncModuleSkills() {
 	r.mu.Unlock()
 
 	for _, oldID := range toRemove {
+		if existing, ok := s.skStore.Read(oldID, nil); ok && !strings.Contains(existing.Content, "bundled-module-skill:") {
+			continue
+		}
 		_ = s.skStore.Delete(oldID)
 	}
 	for sid, content := range active {
 		_, _ = s.skStore.Save(sid, content)
 	}
+}
+
+// ReadModuleSkill implements mcpserver.ModuleSkillProvider, serving bundled
+// module SKILL.md directly from enabled modules under the `module:<id>` namespace.
+func (s *Shell) ReadModuleSkill(id string) (string, string, bool) {
+	id = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), "module:"))
+	if id == "" {
+		return "", "", false
+	}
+	for _, m := range s.moduleRegistry().All() {
+		if !m.Enabled {
+			continue
+		}
+		if strings.TrimSpace(m.SkillMarkdown) == "" && strings.TrimSpace(m.SkillName) == "" {
+			continue
+		}
+		sid := moduleSkillIDFor(m)
+		if m.ID == id || sid == id {
+			if content := buildBundledModuleSkillMarkdown(m); content != "" {
+				return m.ID, content, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// ModuleSkillCatalogSection implements mcpserver.ModuleSkillProvider.
+func (s *Shell) ModuleSkillCatalogSection() string {
+	var sb strings.Builder
+	for _, m := range s.moduleRegistry().All() {
+		if !m.Enabled {
+			continue
+		}
+		if strings.TrimSpace(m.SkillMarkdown) == "" && len(m.Actions) == 0 {
+			continue
+		}
+		brief := summarizeSkillBrief(m.SkillMarkdown)
+		if brief == "" {
+			brief = m.Description
+		}
+		fmt.Fprintf(&sb, "- module:%s (%s): %s\n", m.ID, m.Name, brief)
+	}
+	if sb.Len() == 0 {
+		return ""
+	}
+	return "\nInstalled Modules (read-only via module_control):\n" + sb.String()
 }
 
 func summarizeSkillBrief(md string) string {
@@ -552,7 +831,7 @@ func (s *Shell) ListModules() []mcpserver.ModuleSummary {
 
 func validateDeclaredModuleAction(mod AgentLiteModule, operation string) error {
 	if len(mod.Actions) == 0 {
-		return nil
+		return fmt.Errorf("module %q does not declare any callable actions", mod.ID)
 	}
 	allowed := make([]string, 0, len(mod.Actions))
 	for _, a := range mod.Actions {
@@ -1010,8 +1289,27 @@ func isStrictReadOnlyModuleBash(cmd string) bool {
 	return true
 }
 
+func validateLoopbackBackendURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid backend_url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("backend_url must use http or https")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("backend_url host %q must be loopback (127.0.0.1 / ::1 / localhost)", host)
+}
+
 // InvokeModuleAction dispatches a backend action to either an in-process Go
-// AgentLiteModule handler or the module's local HTTP BackendURL.
+// AgentLiteModule handler, declarative LLM/storage action, or a loopback HTTP
+// BackendURL (without following redirects).
 func (s *Shell) InvokeModuleAction(ctx context.Context, modID, action string, payload map[string]any) (ModuleActionResult, error) {
 	mod, ok := s.moduleRegistry().Lookup(modID)
 	if !ok {
@@ -1024,29 +1322,61 @@ func (s *Shell) InvokeModuleAction(ctx context.Context, modID, action string, pa
 		return mod.HandleAction(ctx, action, payload)
 	}
 	for _, spec := range mod.Actions {
-		if spec.Name == action && spec.LLMPrompt != "" {
+		if spec.Name != action {
+			continue
+		}
+		if spec.LLMPrompt != "" || strings.EqualFold(spec.Handler, "llm") {
 			input, _ := payload["text"].(string)
-			reply, err := s.CallPluginLLM(ctx, mod.ID, spec.LLMPrompt, input, 512)
+			if strings.TrimSpace(input) == "" && len(payload) > 0 {
+				if raw, err := json.Marshal(payload); err == nil {
+					input = string(raw)
+				}
+			}
+			sysPrompt := spec.LLMPrompt
+			if strings.TrimSpace(sysPrompt) == "" {
+				sysPrompt = spec.Description
+			}
+			reply, err := s.CallPluginLLM(ctx, mod.ID, sysPrompt, input, 1024)
 			if err != nil {
 				return ModuleActionResult{}, err
 			}
 			return ModuleActionResult{OK: true, Message: reply, Data: map[string]any{"text": reply}}, nil
 		}
+		if strings.EqualFold(spec.Handler, "storage") {
+			return s.invokeModuleStorageAction(mod.ID, payload)
+		}
+		if strings.EqualFold(spec.Handler, "sidecar") {
+			return s.invokeModuleSidecarAction(ctx, mod, action, payload)
+		}
+	}
+	if strings.EqualFold(mod.Backend.Type, "sidecar") {
+		return s.invokeModuleSidecarAction(ctx, mod, action, payload)
 	}
 	if strings.TrimSpace(mod.BackendURL) != "" {
-		url := strings.TrimRight(mod.BackendURL, "/") + "/actions/" + strings.TrimPrefix(action, "/")
+		if err := validateLoopbackBackendURL(mod.BackendURL); err != nil {
+			return ModuleActionResult{}, err
+		}
+		endpoint := strings.TrimRight(mod.BackendURL, "/") + "/actions/" + url.PathEscape(strings.TrimPrefix(action, "/"))
 		body, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return ModuleActionResult{}, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		client := &http.Client{Timeout: 8 * time.Second}
+		client := &http.Client{
+			Timeout: 8 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return ModuleActionResult{}, err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			return ModuleActionResult{}, fmt.Errorf("module backend redirect blocked (status %d)", resp.StatusCode)
+		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 		var out ModuleActionResult
 		if err := json.Unmarshal(raw, &out); err != nil {
@@ -1055,6 +1385,50 @@ func (s *Shell) InvokeModuleAction(ctx context.Context, modID, action string, pa
 		return out, nil
 	}
 	return ModuleActionResult{}, fmt.Errorf("module %q has no backend handler configured", modID)
+}
+
+func (s *Shell) invokeModuleStorageAction(modID string, payload map[string]any) (ModuleActionResult, error) {
+	rt := s.moduleRuntime()
+	if rt == nil {
+		return ModuleActionResult{}, fmt.Errorf("module storage unavailable")
+	}
+	op, _ := payload["op"].(string)
+	key, _ := payload["key"].(string)
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "", "list":
+		prefix, _ := payload["prefix"].(string)
+		keys, err := rt.KVList(modID, prefix)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{OK: true, Data: map[string]any{"keys": keys}}, nil
+	case "get":
+		raw, found, err := rt.KVGet(modID, key)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		var val any
+		if found {
+			_ = json.Unmarshal(raw, &val)
+		}
+		return ModuleActionResult{OK: true, Data: map[string]any{"key": key, "found": found, "value": val}}, nil
+	case "set":
+		raw, err := json.Marshal(payload["value"])
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		if err := rt.KVSet(modID, key, raw); err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{OK: true, Message: "saved", Data: map[string]any{"key": key}}, nil
+	case "delete":
+		if err := rt.KVDelete(modID, key); err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{OK: true, Message: "deleted", Data: map[string]any{"key": key}}, nil
+	default:
+		return ModuleActionResult{}, fmt.Errorf("unsupported storage op %q", op)
+	}
 }
 
 // consoleModulePageView renders a developer Module's dedicated Board page
@@ -1079,6 +1453,11 @@ func (s *Shell) consoleModulePageView() {
 	}
 	if !found {
 		s.consoleSwitchView(cViewExtensions)
+		return
+	}
+
+	if page.RenderPage == nil && strings.TrimSpace(page.Entry) != "" {
+		s.renderConsoleModuleWebPage(mod, page)
 		return
 	}
 

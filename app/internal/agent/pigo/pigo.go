@@ -220,6 +220,19 @@ func New(cfg Config) *Backend {
 		if maxConc <= 0 {
 			maxConc = 3
 		}
+		var workerExts []extensions.InlineExtension
+		if cfg.BeforeToolCall != nil {
+			beforeTool := cfg.BeforeToolCall
+			workerExts = append(workerExts, extensions.NewExtension("bgworker-tool-guard", func(api extensions.API) error {
+				api.OnToolCall(func(_ extensions.Context, ev extensions.ToolCallEvent) (*extensions.ToolCallResult, error) {
+					if block, reason := beforeTool(ev.ToolName, ev.Input); block {
+						return &extensions.ToolCallResult{Block: true, Reason: reason}, nil
+					}
+					return nil, nil
+				})
+				return nil
+			}))
+		}
 		bgExt, ctrl := bgworker.NewWithController(bgworker.Options{
 			MaxConcurrency:     maxConc,
 			DefaultTimeout:     10 * time.Minute,
@@ -228,6 +241,7 @@ func New(cfg Config) *Backend {
 			EnableBuiltinTools: &enableBuiltin, // enable read/bash/edit/write alongside MCP tools
 			NoMCP:              &enableMCP,
 			ExtraMCPEntries:    workerMCP,
+			WorkerExtensions:   workerExts,
 			StreamFn:           cfg.StreamFn,
 		})
 		inlineExts = append(inlineExts, bgExt)

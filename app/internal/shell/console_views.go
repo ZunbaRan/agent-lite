@@ -920,6 +920,10 @@ func (s *Shell) consoleProjectDetailView() {
 }
 
 func (s *Shell) consoleProjectDetailFor(projectID string) {
+	s.consoleProjectDetailIn(projectID, s.moduleSurfaceContext(HostBoard, nil))
+}
+
+func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 	ve := viewsExt(s)
 	var p memory.ProjectMeta
 	if s.mem != nil && projectID != "" {
@@ -1104,7 +1108,7 @@ func (s *Shell) consoleProjectDetailFor(projectID string) {
 			case "rules":
 				s.consoleProjectRulesTab(p)
 			default:
-				s.consoleRenderBusinessSlot(p, dm)
+				s.consoleRenderBusinessSlot(p, dm, rc)
 			}
 		},
 	)
@@ -1351,7 +1355,7 @@ func (s *Shell) consoleProjectRulesTab(p memory.ProjectMeta) {
 
 // ==================== VIEW 3: RICH DOMAIN-SPECIFIC BUSINESS PANELS ====================
 
-func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomainModule) {
+func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomainModule, rc moduleRenderCtx) {
 	ve := viewsExt(s)
 
 	var projTodos []apps.Todo
@@ -1410,6 +1414,11 @@ func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomain
 					return
 				}
 			}
+		}
+
+		if mod, panel, ok := s.moduleRegistry().ResolveProjectPanel(p.Kind); ok {
+			s.renderExternalProjectPanel(rc, mod, panel, p.ID)
+			return
 		}
 
 		switch dm.ID {

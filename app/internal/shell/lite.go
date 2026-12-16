@@ -1798,6 +1798,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						theme.Mark(5, live && s.panel != nil, c.Now())
 					}
 				})
+				s.cardRecallButton(true)
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
 					slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
@@ -1850,7 +1851,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						case draft == "" && ghost != "" && focused:
 							return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 						default:
-							return s.tr("问点什么，/ 玩法 · ⌘K 探索", "Ask Agent Lite · / · ⌘K")
+							return s.tr("问点什么 · ⌘K 探索", "Ask · ⌘K Explore")
 						}
 					}).OnPaste(func(text string) bool {
 						return s.TryPasteComposerAttachmentWithText(text)

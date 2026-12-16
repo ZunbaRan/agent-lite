@@ -80,10 +80,13 @@ func defaultGroup(cardID string) string {
 }
 
 func (s *Shell) groupOf(f *fragment) string {
-	st := s.settings.get()
-	g, ok := st.CardGroups[f.id]
+	return cardGroupFor(s.settings.get(), f.id)
+}
+
+func cardGroupFor(st Settings, id string) string {
+	g, ok := st.CardGroups[id]
 	if !ok {
-		g = defaultGroup(f.id)
+		g = defaultGroup(id)
 	}
 	if !slices.ContainsFunc(st.Groups, func(d GroupDef) bool { return d.ID == g }) {
 		return st.Groups[0].ID

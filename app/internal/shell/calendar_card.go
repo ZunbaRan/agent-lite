@@ -665,16 +665,20 @@ func (f *fragment) renderCalendarEventCard(ev apps.CalendarEvent, now time.Time)
 	})
 }
 
+func (f *fragment) ganttDays() int {
+	switch f.fields["gantt_zoom"] {
+	case "7":
+		return 7
+	case "30":
+		return 30
+	}
+	return 14
+}
+
 func (f *fragment) calendarGanttBody() {
 	s := f.s
 	now := s.data.Now()
-	days := 14
-	switch f.fields["gantt_zoom"] {
-	case "7":
-		days = 7
-	case "30":
-		days = 30
-	}
+	days := f.ganttDays()
 	projFilter := f.fields["gantt_proj"]
 
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())

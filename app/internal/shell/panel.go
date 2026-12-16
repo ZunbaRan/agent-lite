@@ -1847,6 +1847,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						})
 					}
 				})
+				s.cardRecallButton(false)
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
@@ -1925,7 +1926,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						case draft == "" && ghost != "" && focused:
 							return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 						default:
-							return s.tr("发消息 · / 玩法 · ⌘K", "Ask anything · / · ⌘K")
+							return s.tr("发消息 · ⌘K", "Message · ⌘K")
 						}
 					}).OnPaste(func(text string) bool {
 						return s.TryPasteComposerAttachmentWithText(text)

@@ -64,6 +64,8 @@ type fragment struct {
 	measuredH  int     // latest full-content height measured after layout (clamped to 2/3 screen height)
 	autoFitH   int     // last auto-fitted height applied to the OS window (prevents resize loops)
 
+	recallScope cardRecallScope // origin of session-specific cards, never persisted
+
 	// per-fragment metadata caches (avoid repeated filesystem scans in hot render paths)
 	cachedSurfID   string
 	cachedSurfSpec SurfaceSpec
@@ -342,6 +344,9 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	s.frags.z++
 	st := s.settings.get()
 	f := &fragment{s: s, inst: "f" + strconv.Itoa(s.frags.n), id: id, params: map[string]string{}, opened: time.Now(), z: s.frags.z}
+	if strings.HasPrefix(id, "pinned:") || strings.HasPrefix(id, "surface:project:") {
+		f.recallScope = s.currentRecallScope()
+	}
 	if sz, ok := st.CardSizes[id]; ok && sz[0] >= 260 && sz[1] >= 200 {
 		saved := sz
 		f.userSize = &saved

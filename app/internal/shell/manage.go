@@ -120,7 +120,7 @@ func (s *Shell) manageView() {
 func (s *Shell) lane(g cardGroup, i int) {
 	var cards []*fragment
 	for _, f := range s.frags.open {
-		if s.groupOf(f) == g.ID {
+		if !f.parked() && s.groupOf(f) == g.ID {
 			cards = append(cards, f)
 		}
 	}
@@ -297,6 +297,11 @@ func (s *Shell) newLane(i int) {
 
 // focusCard brings a card forward: its group shows, it leaves the shelf.
 func (s *Shell) focusCard(f *fragment) {
+	s.ensurePageWindow(f)
+	if f.parked() {
+		f.linkFrom(f.pane().current)
+		s.selectPage(f)
+	}
 	if g := s.groupOf(f); s.groupHidden(g) {
 		s.setGroupHidden(g, false)
 	}

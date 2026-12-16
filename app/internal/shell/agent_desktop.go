@@ -130,7 +130,9 @@ func (s *Shell) DesktopSnapshot() mcpserver.DesktopSnapshot {
 		}
 		wins := make([]mcpserver.WindowInfo, 0, len(s.frags.open))
 		for _, f := range s.frags.open {
-			wins = append(wins, s.windowInfoOf(f, maxZ))
+			if !f.parked() {
+				wins = append(wins, s.windowInfoOf(f, maxZ))
+			}
 		}
 		availW := a.work.Width
 		if a.right > a.work.X && a.right < a.work.X+a.work.Width {
@@ -163,6 +165,9 @@ func (s *Shell) MoveCard(ctx context.Context, target string, x, y *int, dx, dy i
 		}
 		if f.inBoard != "" {
 			s.DetachBoardSlot(f.inBoard, f.id)
+		}
+		if f.parked() {
+			s.focusCard(f)
 		}
 		f.stowed, f.autoStow = false, false
 		s.frags.z++
@@ -264,6 +269,9 @@ func (s *Shell) ResizeCard(ctx context.Context, target string, width, height int
 		}
 		if f.inBoard != "" {
 			s.DetachBoardSlot(f.inBoard, f.id)
+		}
+		if f.parked() {
+			s.focusCard(f)
 		}
 		f.stowed, f.autoStow = false, false
 		s.frags.z++
@@ -373,8 +381,7 @@ func (s *Shell) ArrangeDesktop(_ context.Context, action, target, group, boardID
 				err = fmt.Errorf("card %q not found", target)
 				return
 			}
-			f.stowed = true
-			s.arrange()
+			s.stowPage(f)
 			msg = "stowed " + f.title()
 		case "focus":
 			f := s.findTargetFragment(target)
@@ -382,8 +389,7 @@ func (s *Shell) ArrangeDesktop(_ context.Context, action, target, group, boardID
 				err = fmt.Errorf("card %q not found", target)
 				return
 			}
-			f.stowed, f.autoStow = false, false
-			s.cardFocused(f)
+			s.focusCard(f)
 			s.setInstWork(f.inst, "focusing", "header", false, 900*time.Millisecond)
 			if f.win != nil {
 				f.win.Show()

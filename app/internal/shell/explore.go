@@ -625,6 +625,18 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 
 	if allow(1) {
 		out = append(out, s.recallItems(ql)...)
+		for _, link := range []cardLink{{"calendar:gantt", s.tr("甘特图", "Gantt")}, {"calendar:view", s.tr("月历", "Month")}} {
+			if !s.pageAllowed(link.id) || !matchText("日程 calendar "+link.title+" "+strings.TrimPrefix(link.id, "calendar:")) {
+				continue
+			}
+			out = append(out, exploreActionItem{key: "open:" + link.id, category: "app", title: s.tr("打开日程 › ", "Open Calendar › ") + link.title, sub: s.tr("直接打开视图", "Open view"), seed: theme.SeedIris, icon: s.appIcon(link.id), run: func() {
+				if !s.pageAllowed(link.id) {
+					return
+				}
+				s.hideExplore()
+				s.openFragment(link.id, nil, "explore")
+			}})
+		}
 	}
 
 	// 0. Canonical Settings & Capabilities (weighted: Title > Synonym > Subtitle > Category)

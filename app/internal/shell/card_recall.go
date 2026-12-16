@@ -35,7 +35,7 @@ func (s *Shell) canRecall(f *fragment, st Settings) bool {
 		return false
 	}
 	id := strings.TrimPrefix(f.id, "surface:app:")
-	if len(st.DisabledApps) > 0 && (slices.Contains(st.DisabledApps, id) || slices.Contains(st.DisabledApps, s.canonicalAppID(id))) {
+	if len(st.DisabledApps) > 0 && (slices.Contains(st.DisabledApps, id) || slices.Contains(st.DisabledApps, f.appKey()) || slices.Contains(st.DisabledApps, s.canonicalAppID(id))) {
 		return false
 	}
 	if len(st.DisabledApps) > 0 && s.plugins != nil {
@@ -59,6 +59,11 @@ func (s *Shell) canRecall(f *fragment, st Settings) bool {
 	return true
 }
 
+// A breadcrumb ancestor is history, not another open tab.
+func (s *Shell) recallListed(f *fragment, st Settings) bool {
+	return s.canRecall(f, st) && (!f.parked() || !f.hierarchical() || f.page.pinned || f.stowed)
+}
+
 func (s *Shell) recallCount() int {
 	if len(s.frags.open) == 0 {
 		return 0
@@ -66,7 +71,7 @@ func (s *Shell) recallCount() int {
 	st := s.settings.get()
 	n := 0
 	for _, f := range s.frags.open {
-		if s.canRecall(f, st) {
+		if s.recallListed(f, st) {
 			n++
 		}
 	}
@@ -120,6 +125,9 @@ func (s *Shell) recallItem(f *fragment) exploreActionItem {
 			title = s.tr("未命名卡片", "Untitled card")
 		}
 		title += " · " + f.opened.Format("15:04:05")
+	case f.id == "surface:calendar":
+		group = s.tr("日程", "Calendar")
+		title = s.tr("总览", "Overview")
 	case f.id == "calendar:gantt":
 		group = s.tr("日程", "Calendar")
 		title = fmt.Sprintf(s.tr("甘特图 · %d 天", "Gantt · %d days"), f.ganttDays())
@@ -133,8 +141,13 @@ func (s *Shell) recallItem(f *fragment) exploreActionItem {
 		if spec, ok := f.lookupOwnSurface(); ok {
 			group = spec.Subtitle
 		}
+	case f.appKey() == "trace":
+		group = s.tr("执行轨迹", "Trace")
 	case f.id == "builtin:inbox":
 		title = s.tr("收件箱", "Inbox")
+	}
+	if key := f.appKey(); key != "" {
+		app = key
 	}
 	if group == "" && s.plugins != nil {
 		if p, ok := s.plugins.ByView(f.id); ok && !p.Builtin {
@@ -145,8 +158,17 @@ func (s *Shell) recallItem(f *fragment) exploreActionItem {
 		app = f.id
 	}
 	badge := s.tr("已打开", "Open")
-	if f.stowed || f.autoStow {
+	if f.page.pane != nil && f.page.pane.detached {
+		badge = s.tr("独立窗口", "Detached")
+	}
+	if f.parked() {
+		badge = s.tr("标签页", "Tab")
+	}
+	if f.stowed || f.autoStow || (f.parked() && f.pane().current.autoStow) {
 		badge = s.tr("已收起", "Stowed")
+	}
+	if f.page.pinned {
+		badge = s.tr("已固定 · ", "Pinned · ") + badge
 	}
 	return exploreActionItem{
 		key: "recall:" + inst, category: "recall", title: title, sub: group, recallGroup: app,
@@ -164,6 +186,12 @@ func (s *Shell) recallItems(q string) []exploreActionItem {
 	cards := slices.Clone(s.frags.open)
 	order := s.explore.cardOrder
 	slices.SortStableFunc(cards, func(a, b *fragment) int {
+		if a.page.pinned != b.page.pinned {
+			if a.page.pinned {
+				return -1
+			}
+			return 1
+		}
 		if order != nil {
 			return cmp.Compare(order[b.inst], order[a.inst])
 		}
@@ -174,7 +202,7 @@ func (s *Shell) recallItems(q string) []exploreActionItem {
 	var arrivals []exploreActionItem
 	byApp := map[string][]exploreActionItem{}
 	for _, f := range cards {
-		if !s.canRecall(f, st) {
+		if !s.recallListed(f, st) {
 			continue
 		}
 		it := s.recallItem(f)
@@ -182,7 +210,10 @@ func (s *Shell) recallItems(q string) []exploreActionItem {
 		if slices.ContainsFunc(terms, func(t string) bool { return !strings.Contains(text, t) }) {
 			continue
 		}
-		if order != nil && order[f.inst] == 0 {
+		if f.page.pinned {
+			it.recallGroup = "pin:" + it.recallGroup
+		}
+		if order != nil && order[f.inst] == 0 && !f.page.pinned {
 			// Keep new cards after all existing rows, including siblings of
 			// an already visible app. Regroup them on the next visit.
 			arrivals = append(arrivals, it)
@@ -228,5 +259,111 @@ func (s *Shell) recallList(q string) {
 			}).OnClick(it.run)
 		}
 	})
-	mini("recall-manage", s.tr("管理窗口布局", "Manage layout")).OnClick(func() { s.hideExplore(); s.openManage() })
+	if q == "" {
+		s.recallShortcuts(len(items) == 0)
+	}
+	ui.Row().Style(style.Gap(7), style.Wrap(true)).Children(func() {
+		mini("recall-manage", s.tr("管理窗口布局", "Manage layout")).OnClick(func() { s.hideExplore(); s.openManage() })
+		if q != "" {
+			return
+		}
+		n := 0
+		st := s.settings.get()
+		for _, f := range s.frags.open {
+			if s.showing(f) && s.canRecall(f, st) {
+				n++
+			}
+		}
+		if n == 0 {
+			return
+		}
+		mini("recall-stow", fmt.Sprintf(s.tr("收起 %d 个卡片窗口", "Stow %d card windows"), n)).OnClick(func() { s.hideExplore(); s.stowCardWindows(false) })
+		if s.panelShowing() {
+			mini("recall-stow-chat", s.tr("连同对话一起收起", "Stow cards and chat")).OnClick(func() { s.hideExplore(); s.stowAll() })
+		}
+	})
+}
+
+// Only keep identifiers for built-in destinations. Never cache a fragment,
+// query, draft, event, file name, preview or project in the closed list.
+func (s *Shell) rememberClosed(f *fragment) {
+	id := f.id
+	if id == "builtin:setting" {
+		id = settingPageID(f.params["key"])
+	}
+	switch {
+	case f.appIsResult(), f.isSplashCard(), f.recallScope.session != "", !s.recallListed(f, s.settings.get()):
+		return
+	case strings.HasPrefix(id, "surface:setting:"), strings.HasPrefix(id, "surface:settings:"):
+		if _, ok := s.LookupSurface(id); !ok {
+			return
+		}
+	case id == "calendar:gantt", id == "surface:calendar":
+	default:
+		app := s.canonicalAppID(id)
+		if app == "" || s.primaryViewFor(app) != id || strings.HasPrefix(f.appKey(), "plugin:") {
+			return
+		}
+	}
+	list := slices.DeleteFunc(s.frags.closed, func(v string) bool { return v == id })
+	s.frags.closed = append([]string{id}, list[:min(4, len(list))]...)
+}
+
+func (s *Shell) recallShortcuts(empty bool) {
+	seen := map[string]bool{}
+	section := func(label string, ids []string) {
+		var links []cardLink
+		for _, id := range ids {
+			if id == "" || seen[id] || s.frags.byID(id) != nil || !s.pageAllowed(id) {
+				continue
+			}
+			f := &fragment{s: s, id: id}
+			links = append(links, cardLink{id, f.title()})
+			seen[id] = true
+			if len(links) == 5 {
+				break
+			}
+		}
+		if len(links) == 0 {
+			return
+		}
+		ui.Column().Style(style.Gap(6)).Children(func() {
+			fine(label)
+			ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
+				for _, c := range links {
+					mini("resume-"+c.id, c.title).OnClick(func() {
+						if !s.pageAllowed(c.id) {
+							return
+						}
+						s.hideExplore()
+						s.openFragment(c.id, nil, "user")
+					})
+				}
+			})
+		})
+	}
+	section(s.tr("最近关闭", "Recently closed"), s.frags.closed)
+	if empty {
+		var frequent []string
+		for _, app := range s.settings.get().RecentApps {
+			switch app {
+			case "todo", "calendar", "timer", "note", "clip", "snippet", "reminder", "today", "settings", "inbox", "ideas", "bg-tasks":
+				frequent = append(frequent, s.primaryViewFor(app))
+			}
+		}
+		section(s.tr("常用应用", "Quick access"), append(frequent, "today:brief", "todo:list", "calendar:view", "reminder:list", "builtin:settings"))
+	}
+}
+
+func (s *Shell) toolbarCardCount() {
+	n := s.recallCount()
+	text := fmt.Sprintf(s.tr("卡片 %d", "Cards %d"), n)
+	ui.Row().Key("toolbar-cards").Style(style.Padding(3, 6), style.Radius(9), style.Cursor(style.CursorPointer), style.Hover(style.Background(theme.White.Alpha(.15)))).Role(ui.RoleButton).Label(text).Children(func() {
+		ui.Text(text).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.White), style.NoWrap(true))
+	}).OnClick(func() {
+		if s.frags.pileExpanded != "" {
+			s.collapseHandle()
+		}
+		s.openExploreTab(exploreCards)
+	})
 }

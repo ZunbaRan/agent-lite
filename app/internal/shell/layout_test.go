@@ -253,12 +253,17 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 	// Compact deck handle shows count, mode, Stow, and Layout expand button.
 	ht := ui.NewTester(func() { e.s.pileView(deckHandleKey) }, 780, 64)
 	settle(ht)
-	for _, want := range []string{"2 windows", "Tidy", "Stow", "Layout"} {
+	for _, want := range []string{"卡片 2", "Tidy", "收起卡片", "Layout"} {
 		if !ht.HasText(want) {
 			t.Errorf("compact deck handle missing %q; texts=%q", want, ht.Texts())
 		}
 	}
 
+	if err := ht.Click("卡片 2"); err != nil || !e.s.exploreOpen() || e.s.explore.tab != exploreCards {
+		t.Fatalf("click count did not open cards: %v", err)
+	}
+	e.s.hideExplore()
+	settle(ht)
 	// Clicking Expand turns the handle in-place into the full arrangement toolbar.
 	if err := ht.Click("Expand window controls"); err != nil {
 		t.Fatalf("click expand: %v", err)
@@ -267,7 +272,7 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 	if e.s.frags.pileExpanded != deckHandleKey {
 		t.Fatalf("pileExpanded = %q, want %q", e.s.frags.pileExpanded, deckHandleKey)
 	}
-	for _, want := range []string{"Tidy", "Stack", "By group", "Manage", "Stow", "Close all"} {
+	for _, want := range []string{"Tidy", "Stack", "By group", "Manage", "收起卡片", "Close all"} {
 		if !ht.HasText(want) {
 			t.Errorf("expanded handle toolbar missing %q; texts=%q", want, ht.Texts())
 		}
@@ -275,7 +280,7 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 
 	// Stowing from the expanded handle collapses the handle and moves Restore
 	// onto the main floating ball's hover petals (no second orb!).
-	if err := ht.Click("Stow"); err != nil {
+	if err := ht.Click("收起卡片"); err != nil {
 		t.Fatalf("click Stow: %v", err)
 	}
 	ht.Frame()

@@ -910,7 +910,11 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 	switch spec.Kind {
 	case SurfaceKindSettingItem:
 		if host == HostFloatingCard {
-			ui.ScrollView().Key("surf-scroll-" + spec.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			sv := ui.ScrollView().Key("surf-scroll-" + spec.ID)
+			if f != nil {
+				sv = sv.TrackScroll(f.pageScroll())
+			}
+			sv.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
@@ -918,7 +922,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 						_ = f.liveSizeSig().Get()
 					}
 					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
-						ui.Column().Key("surf-set-item-" + spec.TargetParam).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+						ui.Column().Key("surf-set-item-"+spec.TargetParam).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 							if !s.renderSettingItem(spec.TargetParam, host) {
 								fine(s.tr("该设置项暂不可用。", "This setting is unavailable."))
 							}
@@ -934,7 +938,11 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 
 	case SurfaceKindSettingsCat:
 		if host == HostFloatingCard {
-			ui.ScrollView().Key("surf-scroll-" + spec.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			sv := ui.ScrollView().Key("surf-scroll-" + spec.ID)
+			if f != nil {
+				sv = sv.TrackScroll(f.pageScroll())
+			}
+			sv.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
@@ -942,7 +950,10 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 						_ = f.liveSizeSig().Get()
 					}
 					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
-						ui.Column().Key("surf-set-cat-" + spec.TargetParam).Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+						ui.Column().Key("surf-set-cat-"+spec.TargetParam).Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+							if f != nil {
+								mini("browse-items", s.tr("查看单项设置", "Browse individual settings")).OnClick(func() { f.togglePageMenu("pages") })
+							}
 							s.renderSettingsCategoryTab(spec.TargetParam)
 						})
 					})

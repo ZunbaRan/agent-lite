@@ -108,7 +108,7 @@ func (f *fragment) traceView() {
 			theme.Mark(18, false, c.Now())
 			ui.Text("Send a message. Every hook, thought and tool call shows up here as it happens.").Style(style.TextColor(theme.Ink3), style.TextAlign(style.Center))
 			btnEl("Browse tools & hooks →", btnPrimary, true).Key("trace-browse-empty").OnClick(func() {
-				s.openFragment("builtin:tools", nil, "user")
+				f.visit("builtin:tools")
 			})
 		})
 		return
@@ -177,7 +177,7 @@ func (f *fragment) traceView() {
 	})
 	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		btnEl("Tools & hooks →", btnPrimary, true).Key("trace-browse").OnClick(func() {
-			s.openFragment("builtin:tools", nil, "user")
+			f.visit("builtin:tools")
 		})
 		fine("Click a step for details")
 	})

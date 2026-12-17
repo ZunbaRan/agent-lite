@@ -178,6 +178,8 @@ func (a *cliApp) dispatch(cmd string, args []string) error {
 		return a.cmdMode(args)
 	case "surface", "surfaces":
 		return a.cmdSurface(args)
+	case "control", "controls":
+		return a.cmdControls(args)
 	case "chat":
 		return a.cmdChat(args)
 	case "compact":
@@ -260,6 +262,8 @@ Commands:
   status
   mode [lite|chat|board|hide]
   surface   list | tear-out <surface-id> | dock <surface-id>
+  controls  list [--app <id>] | inspect <control-uri> | invoke [--args '<json>'] <uri>
+            pin <control-uri> | unpin <control-uri> | undo [--app <id>] [<ledger-id>]
   chat      send [--stream] [--no-wait] [--steer] [--timeout 60s] <message>
             history [--limit 30]
   compact   [--instructions <text>] [instructions...]

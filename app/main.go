@@ -477,6 +477,7 @@ func start() error {
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	mcp.SetChatSessionController(sh)
 	mcp.SetModuleController(sh)
+	mcp.SetAppContainer(sh.AppContainer())
 	if legacyPi {
 		if err := mcp.Start(); err != nil {
 			sh.CloseArtifactJobs()

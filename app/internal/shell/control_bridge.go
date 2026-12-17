@@ -17,6 +17,7 @@ import (
 	"agentlite/internal/memory"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
+	"agentlite/pkg/appkit"
 )
 
 // Cross-boundary optional interfaces implemented by peer engineers:
@@ -1718,4 +1719,137 @@ func (b *ControlBridge) ArrangeCards(ctx context.Context, mode string) (control.
 		b.s.setArrange(m)
 	})
 	return control.ArrangeCardsResponse{Arrange: m}, nil
+}
+
+// ---------- Addressable Controls & ActionBus (Issue #2) ----------
+
+func (b *ControlBridge) ListControls(ctx context.Context, appID string) (control.ControlsListResponse, error) {
+	var (
+		snaps  []appkit.ControlSnapshot
+		pinned []string
+		err    error
+	)
+	b.s.runOnUI(func() {
+		c := b.s.AppContainer()
+		snaps, err = c.ListControls(ctx, appID)
+		pinned = c.PinnedControls()
+	})
+	if err != nil {
+		return control.ControlsListResponse{}, mapBridgeAppKitErr(err)
+	}
+	return control.ControlsListResponse{
+		Controls: snaps,
+		Pinned:   pinned,
+		Count:    len(snaps),
+	}, nil
+}
+
+func (b *ControlBridge) InspectControl(ctx context.Context, controlURI string) (appkit.ControlSnapshot, error) {
+	if strings.TrimSpace(controlURI) == "" {
+		return appkit.ControlSnapshot{}, control.ErrInvalidArg("control uri is required")
+	}
+	var (
+		snap appkit.ControlSnapshot
+		err  error
+	)
+	b.s.runOnUI(func() {
+		snap, err = b.s.AppContainer().InspectControl(ctx, controlURI)
+	})
+	if err != nil {
+		return appkit.ControlSnapshot{}, mapBridgeAppKitErr(err)
+	}
+	return snap, nil
+}
+
+func (b *ControlBridge) InvokeControl(ctx context.Context, req control.ControlInvokeRequest) (appkit.ActionResult, error) {
+	c := b.s.AppContainer()
+	actx := appkit.WithInvocation(ctx, appkit.InvocationMeta{
+		SessionID:  strings.TrimSpace(req.SessionID),
+		Principal:  "cli",
+		ControlURI: strings.TrimSpace(req.ControlURI),
+	})
+	var (
+		res appkit.ActionResult
+		err error
+	)
+	switch {
+	case strings.TrimSpace(req.ActionURI) != "":
+		raw := strings.TrimSpace(req.ActionURI)
+		if _, _, canon, ok := appkit.ResolveActionURI(req.AppID, raw); ok {
+			raw = canon
+		}
+		res, err = c.Bus().Dispatch(actx, raw, req.Args)
+	case strings.TrimSpace(req.ControlURI) != "":
+		res, err = c.Bus().InvokeControl(actx, req.ControlURI, req.Args)
+	default:
+		return appkit.ActionResult{}, control.ErrInvalidArg("provide control_uri or action_uri")
+	}
+	if err != nil {
+		return appkit.ActionResult{}, mapBridgeAppKitErr(err)
+	}
+	b.s.runOnUI(func() {
+		b.s.invalidate()
+		b.s.refreshPinDockWindow()
+	})
+	return res, nil
+}
+
+func (b *ControlBridge) PinControl(_ context.Context, controlURI string) (appkit.ControlSnapshot, error) {
+	if strings.TrimSpace(controlURI) == "" {
+		return appkit.ControlSnapshot{}, control.ErrInvalidArg("control_uri is required")
+	}
+	var (
+		snap appkit.ControlSnapshot
+		err  error
+	)
+	b.s.runOnUI(func() {
+		snap, err = b.s.PinControlToDock(controlURI)
+	})
+	if err != nil {
+		return appkit.ControlSnapshot{}, mapBridgeAppKitErr(err)
+	}
+	return snap, nil
+}
+
+func (b *ControlBridge) UnpinControl(_ context.Context, controlURI string) (control.ControlUnpinResponse, error) {
+	if strings.TrimSpace(controlURI) == "" {
+		return control.ControlUnpinResponse{}, control.ErrInvalidArg("control_uri is required")
+	}
+	var (
+		pinned []string
+		err    error
+	)
+	b.s.runOnUI(func() {
+		err = b.s.UnpinControlFromDock(controlURI)
+		pinned = b.s.AppContainer().PinnedControls()
+	})
+	if err != nil {
+		return control.ControlUnpinResponse{}, mapBridgeAppKitErr(err)
+	}
+	return control.ControlUnpinResponse{
+		Unpinned: controlURI,
+		Pinned:   pinned,
+	}, nil
+}
+
+func (b *ControlBridge) UndoControl(ctx context.Context, req control.ControlUndoRequest) (appkit.LedgerEntry, error) {
+	entry, err := b.s.AppContainer().Bus().Undo(ctx, req.LedgerID, req.AppID)
+	if err != nil {
+		return appkit.LedgerEntry{}, mapBridgeAppKitErr(err)
+	}
+	b.s.runOnUI(func() {
+		b.s.invalidate()
+		b.s.refreshPinDockWindow()
+	})
+	return entry, nil
+}
+
+func mapBridgeAppKitErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "not found") {
+		return control.ErrNotFound(err.Error())
+	}
+	return control.ErrInvalidArg(err.Error())
 }

@@ -58,7 +58,17 @@ func (s *Server) addSkillTools() {
 				if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 					sb.WriteString(msp.ModuleSkillCatalogSection())
 				}
+				if s.appContainer != nil {
+					sb.WriteString(s.appContainer.SkillCatalogSection())
+				}
 				return textResult(sb.String(), nil)
+			}
+
+			// 0a. Unified AppKit application skill (app:<id> namespace — never overwrites user skills)
+			if strings.HasPrefix(id, "app:") && s.appContainer != nil {
+				if appID, content, found := s.appContainer.ReadAppSkill(id); found {
+					return textResult(content, map[string]any{"id": "app:" + appID, "source": "appkit"})
+				}
 			}
 
 			// 0. Installed Module bundled skill (module:<id> namespace — never overwrites user skills)
@@ -83,10 +93,15 @@ func (s *Server) addSkillTools() {
 				return textResult(sk.Content, map[string]any{"id": sk.ID, "source": sk.Source})
 			}
 
-			// 2b. Fallback lookup for module skill by bare ID/skill name without overwriting user skills
+			// 2b. Fallback lookup for module or appkit skill by bare ID without overwriting user skills
 			if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 				if skID, content, found := msp.ReadModuleSkill(id); found {
 					return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
+				}
+			}
+			if s.appContainer != nil {
+				if appID, content, found := s.appContainer.ReadAppSkill(id); found {
+					return textResult(content, map[string]any{"id": "app:" + appID, "source": "appkit"})
 				}
 			}
 
@@ -99,6 +114,9 @@ func (s *Server) addSkillTools() {
 			}
 			if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 				sb.WriteString(msp.ModuleSkillCatalogSection())
+			}
+			if s.appContainer != nil {
+				sb.WriteString(s.appContainer.SkillCatalogSection())
 			}
 			return fail("%s", sb.String())
 		})

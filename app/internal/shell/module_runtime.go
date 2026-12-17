@@ -89,6 +89,7 @@ func (s *Shell) CloseModules() {
 	if s == nil {
 		return
 	}
+	s.closeAppKit()
 	s.closeAllModuleWebViews()
 	s.modRTMu.Lock()
 	rt := s.modRT

@@ -28,6 +28,7 @@ import (
 	"agentlite/internal/pbhost"
 	"agentlite/internal/scriptcheck"
 	"agentlite/internal/sysmgr"
+	"agentlite/pkg/appkit"
 )
 
 // ConfirmRequest is what a confirm card shows.
@@ -173,6 +174,7 @@ type Server struct {
 	scriptStateMu      sync.Mutex
 	scriptState        *scriptcheck.StateStore
 	ownsScriptState    bool
+	appContainer       *appkit.Container
 }
 
 // New makes a server with every tool. Start listens.
@@ -201,6 +203,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addPluginTools()
 	s.addChatSessionTools()
 	s.addModuleTools()
+	s.addAppKitTools()
 	return s
 }
 
@@ -458,7 +461,7 @@ func (s *Server) artifactInvocation(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 			switch params.Name {
-			case "artifact_manage", "artifact_comment", "send_media", "send_file", "schedule_manage":
+			case "artifact_manage", "artifact_comment", "send_media", "send_file", "schedule_manage", "app_control":
 				if _, explicit := InvocationFromContext(ctx); !explicit {
 					ctx = WithInvocation(ctx, s.invocation(ctx))
 				}

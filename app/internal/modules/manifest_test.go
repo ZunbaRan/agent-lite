@@ -38,10 +38,86 @@ func TestManifestV2(t *testing.T) {
 	if m.SchemaVersion != 2 || m.Pages[0].Surface.Height != 300 || m.Permissions.LLM.DailyTokenLimit != 1200 || m.Permissions.Storage.MaxMB != 2 || !m.ProjectPanels[0].ScrollToContainer || m.Actions[0].ExposeToAgent || m.Categories[0].SortOrder != 2 || m.Skill.Entry != "skill/SKILL.md" {
 		t.Fatalf("lost v2 fields: %+v", m)
 	}
-	for _, raw := range []string{`null`, `{"schema_version":null,"id":"tea"}`, `{"schema_version":3,"id":"tea"}`, `{"id":"tea","schema_version":0}`, `{"id":"tea","categories":[],"project_categories":[]}`} {
+	for _, raw := range []string{`null`, `{"schema_version":null,"id":"tea"}`, `{"schema_version":4,"id":"tea"}`, `{"id":"tea","schema_version":0}`, `{"id":"tea","categories":[],"project_categories":[]}`} {
 		if _, err := ParseManifest([]byte(raw)); err == nil {
 			t.Errorf("accepted %s", raw)
 		}
+	}
+}
+
+func TestManifestV3UnifiedCollectionsControlsAndWebViewPages(t *testing.T) {
+	raw := []byte(`{
+  "schema_version": 3,
+  "id": "invoice-pilot",
+  "name": "票据管家",
+  "version": "1.0.0",
+  "seed": "moss",
+  "icon": "wallet",
+  "collections": [
+    {
+      "name": "invoices",
+      "fields": [
+        { "name": "title", "type": "text" },
+        { "name": "amount", "type": "number" },
+        { "name": "approved", "type": "bool" }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "name": "approve_next",
+      "description": "审批通过下一张待处理票据",
+      "handler": "sidecar",
+      "risk": "write",
+      "expose_to_agent": true
+    }
+  ],
+  "controls": [
+    {
+      "id": "quick-approve-btn",
+      "kind": "button",
+      "label": "一键批下一张",
+      "bind_count_query": "invoices?approved=false",
+      "action": "approve_next",
+      "detachable": true,
+      "compact_size": [220, 72]
+    }
+  ],
+  "pages": [
+    {
+      "id": "workbench",
+      "title": "票据审核台",
+      "entry": "web/index.html",
+      "board": true,
+      "surface": { "enabled": true, "width": 640, "height": 540 }
+    }
+  ]
+}`)
+	m, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("ParseManifest v3: %v", err)
+	}
+	if err := ValidateManifest(m, nil); err != nil {
+		t.Fatalf("ValidateManifest v3: %v", err)
+	}
+	if m.SchemaVersion != 3 || len(m.Collections) != 1 || len(m.Controls) != 1 || len(m.Pages) != 1 {
+		t.Fatalf("unexpected v3 manifest counts: %+v", m)
+	}
+	desc := ToAppDescriptor(m, "", "# 票据管家 Skill", nil)
+	if desc.ID != "invoice-pilot" || len(desc.Controls) != 1 || desc.Controls[0].BindCountQuery != "invoices?approved=false" {
+		t.Fatalf("ToAppDescriptor mismatch: %+v", desc)
+	}
+	if len(desc.Surfaces) != 1 || desc.Surfaces[0].Kind != "webview" {
+		t.Fatalf("expected webview surface in AppDescriptor, got %+v", desc.Surfaces)
+	}
+
+	// Reject control referencing undeclared action.
+	bad, err := ParseManifest([]byte(`{"schema_version":3,"id":"invoice-pilot","version":"1.0.0","controls":[{"id":"b1","label":"Go","action":"missing"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateManifest(bad, nil); err == nil {
+		t.Fatalf("expected error when control references undeclared action")
 	}
 }
 

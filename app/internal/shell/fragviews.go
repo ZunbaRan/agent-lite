@@ -13,6 +13,7 @@ import (
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
+	"agentlite/pkg/appkit"
 	"agentlite/pkg/kit"
 )
 
@@ -138,6 +139,7 @@ func trash(key, label string) ui.Element {
 func (f *fragment) input(key string, v *string, placeholder, label string) *ui.TextInputElement {
 	in := f.s.bindInput(f.inst+":"+key, v, func(string) {
 		f.typedAt = time.Now()
+		f.s.notifyAppKitTypingForFragment(f)
 	})
 	in.Placeholder(placeholder)
 	in.Key(key).Label(label).Style(fieldStyle())
@@ -327,24 +329,24 @@ func (f *fragment) todos() {
 		mini("td-open-rem", s.tr("提醒", "Reminders")).OnClick(func() {
 			f.visit("reminder:list")
 		})
+		f.renderQuickPinChip("surface:control:todos:complete-next", "贴磁贴", "Pin")
 	})
 	addSig := s.strSig(f.inst+":add", &f.draft)
-	f.input("add", &f.draft, s.tr("添加一条待办，按回车保存", "Add a todo, press Enter"), s.tr("添加待办", "Add a todo")).OnSubmit(func() {
+	addInp := f.input("add", &f.draft, s.tr("添加一条待办，按回车保存", "Add a todo, press Enter"), s.tr("添加待办", "Add a todo"))
+	addInp.OnSubmit(func() {
 		draft := addSig.Peek()
 		if strings.TrimSpace(draft) == "" {
 			return
 		}
-		n := apps.NewTodo{Title: draft}
-		if p, ok := apps.ParseDate(draft, s.data.Now()); ok && p.Rest != "" {
-			at := p.At
-			n.Title, n.Due, n.DueTime = p.Rest, &at, p.HasTime
-		}
-		if added, _, err := s.data.Todos.Add(n); err == nil {
-			s.action(f, "todo:item:added", fmt.Sprintf("user added todo %q", added[0].Title))
-		}
+		hctx := appkit.WithInvocation(f.s.appActionCtx(), appkit.InvocationMeta{
+			Principal:  "human",
+			ControlURI: "surface:control:todos:quick-add",
+		})
+		_, _ = s.AppContainer().Bus().Dispatch(hctx, "action://todos/quick_add", map[string]any{"title": draft})
 		s.setStr(f.inst+":add", &f.draft, "")
 		s.invalidate()
 	})
+	f.attachControlTarget(addInp.Key("add"), "todos", "quick-add", "quick_add", 10)
 	list := s.data.Todos.List(todoFilters[f.filter])
 	ui.ScrollView().Key("rows").TrackScroll(f.pageScroll()).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Gap(2), style.Padding(0, 0, 24, 0)).Children(func() {
@@ -674,36 +676,44 @@ func (f *fragment) timers() {
 		cancel := c.After(time.Second-time.Duration(now.Nanosecond()), func() { s.invalidate() })
 		ui.OnCleanup(cancel)
 	}
-	// Preset Connected Button Group row.
-	ui.Row().Style(style.Gap(5)).Children(func() {
+	// Preset Connected Button Group row (wired to AppKit ActionBus + UIKitTracker + Pin Dock).
+	ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 		for _, q := range []struct {
-			key   string
-			label string
-			d     time.Duration
-			kind  apps.TimerKind
-			focus bool
+			key     string
+			ctrlID  string
+			actName string
+			label   string
+			focus   bool
 		}{
-			{"5m", s.tr("5 分钟", "5 min"), 5 * time.Minute, apps.KindTimer, false},
-			{"10m", s.tr("10 分钟", "10 min"), 10 * time.Minute, apps.KindTimer, false},
-			{"focus25", s.tr("专注 25 分钟", "Focus 25"), apps.DefaultFocus, apps.KindFocus, true},
+			{"5m", "timer-5m", "start_preset", s.tr("5 分钟", "5 min"), false},
+			{"10m", "timer-10m", "start_preset", s.tr("10 分钟", "10 min"), false},
+			{"focus25", "focus-25", "start_focus", s.tr("专注 25 分钟", "Focus 25"), true},
 		} {
 			q := q
 			fg := theme.Ink2
+			rad := float32(10)
 			st := style.Of(style.Grow(1), style.Basis(0), style.MinHeight(30), style.Padding(4, 8), style.Cursor(style.CursorPointer))
 			if q.focus {
 				fg = seed.OnPrimary
+				rad = 999
 				st = style.Of(st, style.Grow(1.22), style.Radius(999), style.Background(seed.Primary))
 			} else {
 				st = style.Of(st, style.Radius(10), style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)))
 			}
-			ui.Box().Key(q.key).Style(st).Role(ui.RoleButton).Label(q.label).Children(func() {
+			btn := ui.Box().Key(q.key).Style(st).Role(ui.RoleButton).Label(q.label).Children(func() {
 				ui.Text(q.label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg), style.Margin(style.AutoMargin), style.SingleLine(true))
-			}).OnClick(func() {
-				if tm, err := s.data.Timers.Start(q.d, "", q.kind); err == nil {
-					s.action(f, "timer:item:started", fmt.Sprintf("user started a %s %s", apps.FormatClock(tm.Length), tm.Kind))
-				}
+			})
+			f.attachControlTarget(btn, "timers", q.ctrlID, q.actName, rad)
+			ctrlURI := appkit.ControlURI("timers", q.ctrlID, nil)
+			btn.OnClick(func() {
+				hctx := appkit.WithInvocation(s.appActionCtx(), appkit.InvocationMeta{
+					Principal:  "human",
+					ControlURI: ctrlURI,
+				})
+				_, _ = s.AppContainer().Bus().InvokeControl(hctx, ctrlURI, nil)
 			})
 		}
+		f.renderQuickPinChip("surface:control:timers:focus-25", "贴磁贴", "Pin")
 	})
 	addSig := s.strSig(f.inst+":add", &f.draft)
 	f.input("add", &f.draft, s.tr("“泡茶 4 分钟”、“专注写周报 45”", "“tea 4 min”, “focus report 45”"), s.tr("新建计时", "New timer")).OnSubmit(func() {

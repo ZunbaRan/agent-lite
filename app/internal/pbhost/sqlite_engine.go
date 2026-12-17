@@ -93,6 +93,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
 	search_text,
 	tokenize='unicode61'
 );
+
+CREATE TABLE IF NOT EXISTS kv_store (
+	table_name TEXT NOT NULL,
+	key TEXT NOT NULL,
+	value_json TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (table_name, key)
+);
 `
 	_, err := e.db.Exec(ddl)
 	if err != nil {

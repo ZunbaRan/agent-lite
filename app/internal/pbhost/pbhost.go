@@ -133,6 +133,18 @@ type Host struct {
 
 	sql     *sqliteEngine
 	schemas map[string]CollectionSpec
+
+	subsMu    sync.RWMutex
+	nextSubID uint64
+	subs      map[uint64]func(target string)
+}
+
+// DisableSubprocess forces Host to use the embedded pure-Go SQLite engine
+// instead of spawning an external pocketbase binary.
+func (h *Host) DisableSubprocess() {
+	h.mu.Lock()
+	h.disableSubp = true
+	h.mu.Unlock()
 }
 
 // NewHost creates an idle Host bound to dataDir (zero memory/processes until used).
@@ -374,7 +386,11 @@ func (h *Host) Create(ctx context.Context, collection string, data map[string]an
 	if err := h.sql.insert(ctx, collection, rec); err != nil {
 		return Record{}, err
 	}
-	return cloneRecord(rec), nil
+	out := cloneRecord(rec)
+	h.mu.Unlock()
+	h.notifyStateChanged(collection)
+	h.mu.Lock()
+	return out, nil
 }
 
 // Update merges patch into an existing record in collection.
@@ -401,7 +417,11 @@ func (h *Host) Update(ctx context.Context, collection, id string, patch map[stri
 	if err := h.sql.update(ctx, collection, cur); err != nil {
 		return Record{}, err
 	}
-	return cloneRecord(cur), nil
+	out := cloneRecord(cur)
+	h.mu.Unlock()
+	h.notifyStateChanged(collection)
+	h.mu.Lock()
+	return out, nil
 }
 
 // Delete removes a record by ID from collection.
@@ -411,7 +431,13 @@ func (h *Host) Delete(ctx context.Context, collection, id string) error {
 	if err := h.ensureStartedLocked(ctx); err != nil {
 		return err
 	}
-	return h.sql.delete(ctx, collection, id)
+	if err := h.sql.delete(ctx, collection, id); err != nil {
+		return err
+	}
+	h.mu.Unlock()
+	h.notifyStateChanged(collection)
+	h.mu.Lock()
+	return nil
 }
 
 // DeleteCollection removes an entire L2 plugin collection (in-memory cache,
@@ -450,6 +476,9 @@ func (h *Host) DeleteCollection(ctx context.Context, collection string) error {
 			}
 		}
 	}
+	h.mu.Unlock()
+	h.notifyStateChanged(collection)
+	h.mu.Lock()
 	return nil
 }
 

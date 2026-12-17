@@ -263,6 +263,58 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 		}
 		return b.ListSurfaces(ctx)
 
+	case "/v1/controls":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.ListControls(ctx, q.Get("app"))
+
+	case "/v1/controls/inspect":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.InspectControl(ctx, q.Get("uri"))
+
+	case "/v1/controls/invoke":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ControlInvokeRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.InvokeControl(ctx, req)
+
+	case "/v1/controls/pin":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ControlPinRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.PinControl(ctx, req.ControlURI)
+
+	case "/v1/controls/unpin":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ControlPinRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.UnpinControl(ctx, req.ControlURI)
+
+	case "/v1/controls/undo":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ControlUndoRequest
+		if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.UndoControl(ctx, req)
+
 	case "/v1/surface/tear-out":
 		if m != http.MethodPost {
 			return nil, methodNotAllowed(m)

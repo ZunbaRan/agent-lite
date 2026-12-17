@@ -21,6 +21,7 @@ import (
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
 	"agentlite/internal/quick"
+	"agentlite/internal/scriptcheck"
 	"agentlite/internal/store"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
@@ -1359,9 +1360,97 @@ func (h *Headless) CreateSchedule(ctx context.Context, req CreateScheduleRequest
 	return createScheduleShared(h.data, req)
 }
 
+func (h *Headless) TestScheduleScript(ctx context.Context, req TestScheduleScriptRequest) (TestScheduleScriptResponse, error) {
+	dbPath := ":memory:"
+	if strings.TrimSpace(h.dataDir) != "" {
+		dbPath = filepath.Join(h.dataDir, "scriptcheck_state.db")
+	}
+	st, err := scriptcheck.OpenStateStore(dbPath)
+	if err != nil {
+		return TestScheduleScriptResponse{}, ErrInternal("open check script state store: " + err.Error())
+	}
+	defer st.Close()
+
+	scriptSrc := strings.TrimSpace(req.CheckScript)
+	meta := scriptcheck.TaskMeta{
+		ID:    strings.TrimSpace(req.ScheduleID),
+		Title: strings.TrimSpace(req.Title),
+		Kind:  strings.TrimSpace(req.Kind),
+	}
+	mounted := slices.Clone(req.MountedProjects)
+	timeoutMs := req.ScriptTimeoutMs
+	if meta.ID != "" && h.data != nil && h.data.Schedules != nil {
+		if sc, ok := h.data.Schedules.Get(meta.ID); ok {
+			if scriptSrc == "" {
+				scriptSrc = sc.CheckScript
+			}
+			if meta.Title == "" {
+				meta.Title = sc.Title
+			}
+			if meta.Kind == "" {
+				meta.Kind = string(sc.Kind)
+			}
+			if timeoutMs <= 0 {
+				timeoutMs = sc.ScriptTimeoutMs
+			}
+			if len(mounted) == 0 {
+				mounted = slices.Clone(sc.MountedProjects)
+			}
+			meta.LastCheckAt = sc.LastCheckAt
+			meta.CheckCount = sc.CheckCount
+			meta.WakeCount = sc.WakeCount
+		}
+	}
+	if scriptSrc == "" {
+		return TestScheduleScriptResponse{}, ErrInvalidArg("check_script is required")
+	}
+	if meta.Title == "" {
+		meta.Title = "Dry-Run Check"
+	}
+	if meta.Kind == "" {
+		meta.Kind = string(apps.ScheduleInterval)
+	}
+
+	exec := scriptcheck.NewExecutor(st)
+	res, runErr := exec.Run(ctx, scriptcheck.RunRequest{
+		ScheduleID: meta.ID,
+		Script:     scriptSrc,
+		Timeout:    time.Duration(apps.NormalizeScriptTimeoutMs(timeoutMs)) * time.Millisecond,
+		DryRun:     true,
+		Task:       meta,
+		Tools: scriptcheck.BuildHostTools(scriptcheck.HostToolsConfig{
+			Data:            h.data,
+			Memory:          h.mem,
+			WorkspaceRoot:   h.workspaceDir,
+			MountedProjects: mounted,
+		}),
+	})
+	if runErr != nil {
+		return TestScheduleScriptResponse{}, ErrInvalidArg("check script error: " + runErr.Error())
+	}
+	return TestScheduleScriptResponse{
+		DryRun:          true,
+		Wake:            res.Wake,
+		Prompt:          res.Prompt,
+		PromptTruncated: res.PromptTruncated,
+		Tier:            res.Tier,
+		CompleteWatch:   res.CompleteWatch,
+		ToolCalls:       res.ToolCalls,
+		DurationMs:      res.Duration.Milliseconds(),
+		StateUpdated:    res.StateDiff.Updated,
+		StateDeleted:    res.StateDiff.Deleted,
+	}, nil
+}
+
 func (h *Headless) DeleteSchedule(ctx context.Context, id string) (DeleteResponse, error) {
 	if err := h.data.Schedules.Delete(id); err != nil {
 		return DeleteResponse{}, ErrNotFound(err.Error())
+	}
+	if strings.TrimSpace(h.dataDir) != "" {
+		if st, err := scriptcheck.OpenStateStore(filepath.Join(h.dataDir, "scriptcheck_state.db")); err == nil {
+			_ = st.DeleteScheduleState(id)
+			_ = st.Close()
+		}
 	}
 	return DeleteResponse{Deleted: true, ID: id}, nil
 }
@@ -1835,14 +1924,17 @@ func createScheduleShared(data *apps.Data, req CreateScheduleRequest) (apps.Sche
 		runAt = &t
 	}
 	sc, err := data.Schedules.Add(apps.NewSchedule{
-		Title:         title,
-		Kind:          kind,
-		Action:        apps.ScheduleAction(strings.ToLower(strings.TrimSpace(req.Action))),
-		RunAt:         runAt,
-		Interval:      interval,
-		CronExpr:      req.Cron,
-		Prompt:        req.Prompt,
-		TargetSession: req.TargetSession,
+		Title:           title,
+		Kind:            kind,
+		Action:          apps.ScheduleAction(strings.ToLower(strings.TrimSpace(req.Action))),
+		Mode:            req.Mode,
+		CheckScript:     req.CheckScript,
+		ScriptTimeoutMs: req.ScriptTimeoutMs,
+		RunAt:           runAt,
+		Interval:        interval,
+		CronExpr:        req.Cron,
+		Prompt:          req.Prompt,
+		TargetSession:   req.TargetSession,
 	})
 	if err != nil {
 		return apps.ScheduledTask{}, ErrInvalidArg(err.Error())

@@ -322,6 +322,7 @@ func (s *Shell) closeAllSessionRuntimes() {
 	if s.sessDB != nil {
 		_ = s.sessDB.Close()
 	}
+	s.closeScriptCheckStateStore()
 }
 
 // pumpSessionEvents forwards events from a dedicated side-chat backend to the
@@ -545,18 +546,36 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		if strings.HasPrefix(sessionID, "cron-") {
 			schedID := strings.TrimPrefix(sessionID, "cron-")
 			trimmed := strings.TrimSpace(replyText)
+			wakeTier := s.consumeCronWakeTier(sessionID)
 			if s.data != nil && s.data.Schedules != nil {
 				sc, hasSc := s.data.Schedules.Get(schedID)
+				dirTier, cleaned := parseDeliveryDirective(trimmed)
 				switch {
 				case e.Aborted:
 					s.data.Schedules.RecordRunSummary(schedID, "aborted", "scheduled run aborted", "")
-				case trimmed == "" || strings.EqualFold(trimmed, "NO_REPLY"):
+				case dirTier == DeliverySilent:
 					s.data.Schedules.RecordRunSummary(schedID, "ok", "NO_REPLY", "")
 				default:
-					summary := oneLine(trimmed, 180)
+					if cleaned == "" {
+						cleaned = trimmed
+					}
+					summary := oneLine(cleaned, 180)
 					s.data.Schedules.RecordRunSummary(schedID, "ok", summary, "")
 					if hasSc {
-						s.deliverScheduleOutput(sc, trimmed)
+						if dirTier == DeliveryAmbient || strings.EqualFold(wakeTier, "AMBIENT") {
+							s.recordAmbientNote(sc.Title + ": " + summary)
+							ambSc := sc
+							ambSc.DeliveryMode = "inbox"
+							s.deliverScheduleOutput(ambSc, cleaned)
+						} else if strings.EqualFold(wakeTier, "PUSH") {
+							pushSc := sc
+							if pushSc.DeliveryMode == "" || pushSc.DeliveryMode == "inbox" {
+								pushSc.DeliveryMode = "both"
+							}
+							s.deliverScheduleOutput(pushSc, cleaned)
+						} else {
+							s.deliverScheduleOutput(sc, cleaned)
+						}
 					}
 				}
 			}
@@ -1138,6 +1157,10 @@ func (s *Shell) cleanupCronSession(sessionID string, primary agent.Backend) {
 }
 
 func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
+	if sc.EffectiveMode() == apps.ScheduleModeCheckScript {
+		s.scheduleCheckScriptFired(sc)
+		return
+	}
 	s.pulseUntil = time.Now().Add(4 * time.Second)
 	s.pulseRun++
 	// Publish with empty Text so bus listeners receive the event while the

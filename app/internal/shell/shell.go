@@ -201,6 +201,7 @@ type Shell struct {
 		pendingInit map[string]chan struct{}
 	}
 	backendFactory BackendFactory
+	scriptCheck    shellScriptCheckState
 
 	// background task delegation (bgtasks.go) & message routing (routing.go)
 	bgWakeupTurn   bool

@@ -252,3 +252,47 @@ func TestCLITrailingFlagsAndActiveSurfaces(t *testing.T) {
 		t.Fatalf("logs --tail failed (%d): %s %s", code, out, errOut)
 	}
 }
+
+func TestCLIScheduleCheckScriptAddTestAndList(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("AGENT_LITE_FAKE", "1")
+	t.Setenv("AGENT_LITE_DATA", dataDir)
+
+	_, _, _ = runCLI(t, "--headless", "todo", "add", "Monitor CLI release")
+
+	script := `const tds = tools.todo_list(); state.set("n", tds.length); return { wake: true, prompt: "Found " + tds.length, tier: "PUSH" };`
+	out, errOut, code := runCLI(t, "--headless", "--json", "schedule", "add",
+		"--name", "CLI Check Script",
+		"--interval", "5m",
+		"--mode", "check_script",
+		"--script", script,
+		"--timeout-ms", "12000",
+	)
+	if code != 0 {
+		t.Fatalf("schedule add check_script failed (%d): %s %s", code, out, errOut)
+	}
+	var created apps.ScheduledTask
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("decode created schedule: %v\n%s", err, out)
+	}
+	if created.EffectiveMode() != apps.ScheduleModeCheckScript || created.ScriptTimeoutMs != 12000 {
+		t.Fatalf("unexpected CLI check_script schedule: %+v", created)
+	}
+
+	out, errOut, code = runCLI(t, "--headless", "--json", "schedule", "test", "--id", created.ID)
+	if code != 0 {
+		t.Fatalf("schedule test failed (%d): %s %s", code, out, errOut)
+	}
+	var testRes control.TestScheduleScriptResponse
+	if err := json.Unmarshal([]byte(out), &testRes); err != nil {
+		t.Fatalf("decode test response: %v\n%s", err, out)
+	}
+	if !testRes.DryRun || !testRes.Wake || testRes.Tier != "PUSH" || testRes.Prompt != "Found 1" {
+		t.Fatalf("unexpected CLI schedule test response: %+v", testRes)
+	}
+
+	listOut, errOut, code := runCLI(t, "--headless", "schedule", "list")
+	if code != 0 || !strings.Contains(listOut, "[check_script checked=0 woke=0]") {
+		t.Fatalf("schedule list missing check_script telemetry (%d): %s %s", code, listOut, errOut)
+	}
+}

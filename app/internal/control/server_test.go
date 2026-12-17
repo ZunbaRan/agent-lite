@@ -4,12 +4,14 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
 	"agentlite/internal/apps"
 	"agentlite/internal/memory"
+	"agentlite/internal/scriptcheck"
 )
 
 func TestUnixServerPermissionsStaleRecoveryAndShutdown(t *testing.T) {
@@ -220,5 +222,63 @@ func TestHeadlessParityProjectsMemorySettingsAndApps(t *testing.T) {
 	ae, ok := err.(*APIError)
 	if !ok || ae.Code != CodeUnsupportedHeadless || ae.Status != http.StatusNotImplemented {
 		t.Fatalf("unexpected error for headless tear-out: %#v", err)
+	}
+}
+
+func TestScheduleCheckScriptCreateAndDryRunEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	h, err := NewHeadless(HeadlessOptions{DataDir: dir, Isolated: true, FakeAgent: true})
+	if err != nil {
+		t.Fatalf("NewHeadless: %v", err)
+	}
+	defer h.Close()
+
+	cli := NewInProcessClient(h, TransportHeadless, nil)
+	ctx := context.Background()
+
+	_, _ = cli.Do(ctx, http.MethodPost, "/v1/apps/todos", CreateTodoRequest{Title: "Check control dry-run"}, nil)
+
+	scriptSrc := `
+		const tds = await tools.todo_list();
+		state.set("seen", tds.length);
+		return { wake: true, prompt: "Todos=" + tds.length, tier: "AMBIENT" };
+	`
+	var sc apps.ScheduledTask
+	if _, err := cli.Do(ctx, http.MethodPost, "/v1/apps/schedules", CreateScheduleRequest{
+		Title:           "Control Script Monitor",
+		IntervalSeconds: 300,
+		Mode:            "check_script",
+		CheckScript:     scriptSrc,
+		ScriptTimeoutMs: 10000,
+	}, &sc); err != nil {
+		t.Fatalf("POST /v1/apps/schedules: %v", err)
+	}
+	if sc.EffectiveMode() != apps.ScheduleModeCheckScript || sc.ScriptTimeoutMs != 10000 {
+		t.Fatalf("unexpected created schedule: %+v", sc)
+	}
+
+	var dryRes TestScheduleScriptResponse
+	if _, err := cli.Do(ctx, http.MethodPost, "/v1/apps/schedules/"+sc.ID+"/test", TestScheduleScriptRequest{}, &dryRes); err != nil {
+		t.Fatalf("POST /v1/apps/schedules/%s/test: %v", sc.ID, err)
+	}
+	if !dryRes.DryRun || !dryRes.Wake || dryRes.Prompt != "Todos=1" || dryRes.Tier != "AMBIENT" {
+		t.Fatalf("unexpected dry-run response: %+v", dryRes)
+	}
+	if got, ok := dryRes.StateUpdated["seen"].(float64); !ok || got != 1 {
+		t.Fatalf("expected proposed state_updated.seen=1, got %#v", dryRes.StateUpdated)
+	}
+
+	// Verify dry-run left SQLite state completely untouched.
+	st, err := scriptcheck.OpenStateStore(filepath.Join(dir, "scriptcheck_state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	persisted, err := st.LoadScheduleState(sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted) != 0 {
+		t.Fatalf("TestScheduleScript dry-run must never persist state, got %#v", persisted)
 	}
 }

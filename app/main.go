@@ -470,6 +470,7 @@ func start() error {
 	})
 	mcp.SetIdeasScanner(sh.RunIdeasScanNow)
 	mcp.SetScheduleTrigger(sh.TriggerSchedule)
+	mcp.SetScriptCheckStateStore(sh.ScriptCheckStateStore())
 	mcp.SetConnectorStore(sh.ConnectorStore())
 	mcp.SetArtifactCardOpener(sh.ReopenArtifactCard)
 	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)

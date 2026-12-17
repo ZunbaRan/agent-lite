@@ -72,6 +72,18 @@ type InboundMessage struct {
 	ReceivedAt   time.Time `json:"received_at"`
 }
 
+// Context returns a context tagged with remote origin "feishu" so tools invoked
+// on behalf of this inbound IM message cannot bypass desktop-only Confirm gates.
+func (m InboundMessage) Context(parent context.Context) context.Context {
+	return WithRemoteOrigin(parent, "feishu")
+}
+
+// GuardScheduleCommand rejects remote Feishu commands attempting to create, edit,
+// or dry-run a check_script without desktop confirmation.
+func (m InboundMessage) GuardScheduleCommand() error {
+	return ValidateRemoteScheduleCommand("feishu", m.Text)
+}
+
 // BridgeStatus summarizes the runtime state and counters of a FeishuBridge.
 type BridgeStatus struct {
 	Running       bool   `json:"running"`

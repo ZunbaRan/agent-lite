@@ -191,6 +191,50 @@ Use this skill when observing what the user is working on across their Mac, oper
 - Never attempt to read clipboard history; open ` + "`clip:history`" + ` with a query so the user picks.
 - Destructive tools block on a host confirmation card; if rejected by user, accept and never retry.`,
 	},
+	{
+		ID:          "agent-lite-check-script",
+		Name:        "Zero-Token Scheduled Check Scripts (Pure-Go JS Sandbox)",
+		Description: "Load BEFORE authoring or testing mode=\"check_script\" schedules via schedule_manage.",
+		Source:      "built-in",
+		Builtin:     true,
+		Content: `# agent-lite-check-script (Zero-Token Scheduled Pre-Check Sandbox)
+
+Use ` + "`schedule_manage`" + ` with ` + "`mode: \"check_script\"`" + ` for frequent polling (every 1–30m) so unchanged ticks finish at **0 LLM tokens** (L0 Silent) and only genuine deltas wake the model.
+
+## 1. Sandbox Environment & Limits
+- Pure-Go JS async function body (both ` + "`const x = tools.todo_list()`" + ` and ` + "`const x = await tools.todo_list()`" + ` work).
+- Timeout: default ` + "`15000`" + ` ms (max ` + "`30000`" + ` ms); max **8** ` + "`tools.*`" + ` calls per run; wake ` + "`prompt`" + ` cap **8 KB**.
+- ` + "`eval`" + `, ` + "`Function`" + `, raw ` + "`fetch`" + `, ` + "`fs`" + `, ` + "`process`" + `, writes, ` + "`bash`" + `, and IM/A2A sends are blocked.
+- Creating, updating, or ` + "`test_script`" + ` dry-running a check script requires desktop user confirmation (never allowed from remote IM).
+
+## 2. Host Objects
+1. **Read-Only ` + "`tools.*`" + `**:
+   - ` + "`tools.web_fetch(url)`" + ` -> response text / Markdown
+   - ` + "`tools.web_search(query)`" + ` -> search results
+   - ` + "`tools.read(path)`" + ` / ` + "`tools.glob(pattern)`" + ` -> workspace-confined read (blocks ` + "`..`" + `, ` + "`~/.ssh`" + `, ` + "`.env`" + `, ` + "`setting.json`" + `)
+   - ` + "`tools.todo_list()`" + `, ` + "`tools.reminder_list()`" + `, ` + "`tools.calendar_list()`" + `, ` + "`tools.memory_read(queryOrPath)`" + `
+2. **Transactional Cursor ` + "`state.*`" + `** (isolated per schedule ID in SQLite):
+   - ` + "`state.get(key)`" + ` (returns ` + "`null`" + ` if unset), ` + "`state.set(key, val)`" + `, ` + "`state.delete(key)`" + `, ` + "`state.keys()`" + `
+   - Committed immediately on ` + "`wake: false`" + `; on ` + "`wake: true`" + ` committed **only after** host wakeup delivery succeeds (automatic rollback prevents missed alerts).
+3. **Metadata ` + "`task.info()`" + `**:
+   - Returns ` + "`{ id, title, kind, lastCheckAt, checkCount, wakeCount }`" + `.
+
+## 3. Return Protocol
+- **No change (0 tokens)**: ` + "`return null;`" + ` or ` + "`return { wake: false };`" + `
+- **Wake model**:
+  ` + "```js" + `
+  const body = await tools.web_fetch("https://api.github.com/repos/org/repo/releases/latest");
+  const tag = JSON.parse(body).tag_name;
+  if (tag === state.get("last_tag")) return { wake: false };
+  state.set("last_tag", tag);
+  return {
+    wake: true,
+    prompt: "New release " + tag + " published. Summarize key changes for the user.",
+    tier: "AMBIENT",       // "AMBIENT" (quiet inbox, default) | "PUSH" (bubble/notification)
+    completeWatch: false   // true to auto-complete a one-shot watch task
+  };
+  ` + "```",
+	},
 }
 
 // SkillStore manages built-in and user-defined skills under <agentDir>/skills/.

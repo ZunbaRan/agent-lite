@@ -26,6 +26,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
 	"agentlite/internal/pbhost"
+	"agentlite/internal/scriptcheck"
 	"agentlite/internal/sysmgr"
 )
 
@@ -169,6 +170,9 @@ type Server struct {
 	a2aPrivacyApproved func()
 	chatSessionCtrl    ChatSessionController
 	moduleCtrl         ModuleController
+	scriptStateMu      sync.Mutex
+	scriptState        *scriptcheck.StateStore
+	ownsScriptState    bool
 }
 
 // New makes a server with every tool. Start listens.
@@ -347,14 +351,33 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Close stops listening.
+// Close stops listening and releases any owned check-script SQLite store.
 func (s *Server) Close() error {
+	s.scriptStateMu.Lock()
+	if s.ownsScriptState && s.scriptState != nil {
+		_ = s.scriptState.Close()
+		s.scriptState = nil
+		s.ownsScriptState = false
+	}
+	s.scriptStateMu.Unlock()
 	if s.http == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return s.http.Shutdown(ctx)
+}
+
+// SetScriptCheckStateStore shares a host-managed check-script SQLite StateStore
+// with schedule_manage dry-runs and cleanup.
+func (s *Server) SetScriptCheckStateStore(st *scriptcheck.StateStore) {
+	s.scriptStateMu.Lock()
+	if s.ownsScriptState && s.scriptState != nil && s.scriptState != st {
+		_ = s.scriptState.Close()
+	}
+	s.scriptState = st
+	s.ownsScriptState = false
+	s.scriptStateMu.Unlock()
 }
 
 // MCP returns the combined server with every tool (for legacy Pi and tests).
@@ -387,6 +410,7 @@ func (s *Server) SetBGTaskLookup(fn func(taskID string) (string, bool)) { s.bgTa
 type Invocation struct {
 	SessionID, TurnID, ToolCallID, Principal string
 	WorkDir                                  string // trusted runtime cwd, never supplied by the model
+	RemoteOrigin                             string // non-empty when turn originated from remote IM/A2A channel
 }
 
 type invocationKey struct{}
@@ -434,12 +458,14 @@ func (s *Server) artifactInvocation(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 			switch params.Name {
-			case "artifact_manage", "artifact_comment", "send_media", "send_file":
-				ctx = WithInvocation(ctx, s.invocation(ctx))
+			case "artifact_manage", "artifact_comment", "send_media", "send_file", "schedule_manage":
+				if _, explicit := InvocationFromContext(ctx); !explicit {
+					ctx = WithInvocation(ctx, s.invocation(ctx))
+				}
 				var args map[string]json.RawMessage
 				if json.Unmarshal(params.Arguments, &args) == nil {
 					n := len(args)
-					for _, key := range []string{"session_id", "consumer_id", "turn_id", "tool_call_id", "principal", "work_dir"} {
+					for _, key := range []string{"session_id", "consumer_id", "turn_id", "tool_call_id", "principal", "work_dir", "remote_origin"} {
 						delete(args, key)
 					}
 					if len(args) != n {

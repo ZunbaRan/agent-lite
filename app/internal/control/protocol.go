@@ -678,11 +678,36 @@ type CreateScheduleRequest struct {
 	Title           string `json:"title,omitempty"`
 	Kind            string `json:"kind,omitempty"`
 	Action          string `json:"action,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	CheckScript     string `json:"check_script,omitempty"`
+	ScriptTimeoutMs int    `json:"script_timeout_ms,omitempty"`
 	Cron            string `json:"cron,omitempty"`
 	IntervalSeconds int    `json:"interval_seconds,omitempty"`
 	RunAt           string `json:"run_at,omitempty"`
 	Prompt          string `json:"prompt,omitempty"`
 	TargetSession   string `json:"target_session,omitempty"`
+}
+
+type TestScheduleScriptRequest struct {
+	ScheduleID      string   `json:"schedule_id,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Kind            string   `json:"kind,omitempty"`
+	CheckScript     string   `json:"check_script,omitempty"`
+	ScriptTimeoutMs int      `json:"script_timeout_ms,omitempty"`
+	MountedProjects []string `json:"mounted_projects,omitempty"`
+}
+
+type TestScheduleScriptResponse struct {
+	DryRun          bool           `json:"dry_run"`
+	Wake            bool           `json:"wake"`
+	Prompt          string         `json:"prompt,omitempty"`
+	PromptTruncated bool           `json:"prompt_truncated,omitempty"`
+	Tier            string         `json:"tier,omitempty"`
+	CompleteWatch   bool           `json:"complete_watch,omitempty"`
+	ToolCalls       int            `json:"tool_calls"`
+	DurationMs      int64          `json:"duration_ms"`
+	StateUpdated    map[string]any `json:"state_updated,omitempty"`
+	StateDeleted    []string       `json:"state_deleted,omitempty"`
 }
 
 type CreateInboxRequest struct {
@@ -895,6 +920,7 @@ type Backend interface {
 
 	ListSchedules(ctx context.Context, includeCompleted bool) ([]apps.ScheduledTask, error)
 	CreateSchedule(ctx context.Context, req CreateScheduleRequest) (apps.ScheduledTask, error)
+	TestScheduleScript(ctx context.Context, req TestScheduleScriptRequest) (TestScheduleScriptResponse, error)
 	DeleteSchedule(ctx context.Context, id string) (DeleteResponse, error)
 
 	ListInbox(ctx context.Context, kind, status string) ([]apps.InboxItem, error)

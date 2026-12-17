@@ -456,3 +456,62 @@ func TestBuildSeatbeltProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateScriptReadPathAndGlob(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "workspace")
+	mounted := filepath.Join(base, "mounted")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{ws, mounted, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(ws, "status.txt"), []byte("ok"), 0o644)
+	_ = os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=1"), 0o600)
+	_ = os.WriteFile(filepath.Join(ws, "setting.json"), []byte(`{"key":"sk-1"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(mounted, "notes.md"), []byte("# Notes"), 0o644)
+	_ = os.WriteFile(filepath.Join(outside, "leak.txt"), []byte("nope"), 0o644)
+	_ = os.Symlink(filepath.Join(outside, "leak.txt"), filepath.Join(ws, "escape_link.txt"))
+
+	// Allowed paths inside workspace and mounted roots.
+	if got, err := ValidateScriptReadPath(ws, []string{mounted}, "status.txt"); err != nil || !strings.HasSuffix(got, "status.txt") {
+		t.Fatalf("expected workspace read allowed, got path=%q err=%v", got, err)
+	}
+	if got, err := ValidateScriptReadPath(ws, []string{mounted}, filepath.Join(mounted, "notes.md")); err != nil || !strings.HasSuffix(got, "notes.md") {
+		t.Fatalf("expected mounted root read allowed, got path=%q err=%v", got, err)
+	}
+
+	// Blocked paths: traversal, outside root, symlink escape, ~/.ssh, setting.json, .env.
+	blocked := []string{
+		"../outside/leak.txt",
+		filepath.Join(outside, "leak.txt"),
+		"escape_link.txt",
+		"~/.ssh/id_rsa",
+		"~/.agent_lite/setting.json",
+		".env",
+		".env.production",
+		"setting.json",
+		"id_ed25519",
+		"server.key",
+	}
+	for _, bad := range blocked {
+		if got, err := ValidateScriptReadPath(ws, []string{mounted}, bad); err == nil {
+			t.Errorf("expected ValidateScriptReadPath(%q) to fail, but got %q", bad, got)
+		}
+	}
+
+	// Glob inside workspace returns safe files and strips .env / setting.json / symlink escapes.
+	matches, err := ValidateScriptGlob(ws, []string{mounted}, "*", 50)
+	if err != nil {
+		t.Fatalf("ValidateScriptGlob(*): %v", err)
+	}
+	if len(matches) != 1 || matches[0] != "status.txt" {
+		t.Fatalf("expected only [status.txt], got %v", matches)
+	}
+	for _, badGlob := range []string{"../*", "~/.ssh/*", "/etc/*", ".env", "*/setting.json"} {
+		if got, err := ValidateScriptGlob(ws, []string{mounted}, badGlob, 50); err == nil {
+			t.Errorf("expected ValidateScriptGlob(%q) to fail, got %v", badGlob, got)
+		}
+	}
+}

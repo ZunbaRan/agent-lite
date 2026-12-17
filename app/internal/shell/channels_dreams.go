@@ -190,11 +190,15 @@ func (s *Shell) handleIncomingFeishuMessage(msg imbridge.InboundMessage) {
 	if msg.ChatID != "" {
 		src = fmt.Sprintf("%s · %s", src, msg.ChatID)
 	}
+	body := msg.Text
+	if guardErr := msg.GuardScheduleCommand(); guardErr != nil {
+		body = "[BLOCKED: " + guardErr.Error() + "]\n\n" + body
+	}
 	_, err := s.data.Inbox.Add(apps.NewInboxItem{
 		ExternalID:  extID,
 		Kind:        apps.InboxTriage,
 		Title:       title,
-		Body:        msg.Text,
+		Body:        body,
 		Source:      src,
 		FromAgentID: sender,
 		FromName:    sender,

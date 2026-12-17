@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -336,7 +337,11 @@ func (a *cliApp) cmdSchedule(args []string) error {
 			return nil
 		}
 		for _, sc := range items {
-			fmt.Fprintf(a.out, "%-12s %-10s %-14s %s\n", sc.ID, sc.Kind, sc.CronExpr, sc.Title)
+			extra := ""
+			if sc.EffectiveMode() == apps.ScheduleModeCheckScript {
+				extra = fmt.Sprintf(" [check_script checked=%d woke=%d]", sc.CheckCount, sc.WakeCount)
+			}
+			fmt.Fprintf(a.out, "%-12s %-10s %-14s %s%s\n", sc.ID, sc.Kind, sc.CronExpr, sc.Title, extra)
 		}
 		return nil
 
@@ -346,8 +351,20 @@ func (a *cliApp) cmdSchedule(args []string) error {
 		cronExpr := fs.String("cron", "", "5-field cron expression")
 		intervalStr := fs.String("interval", "", "repeat interval e.g. 10m")
 		runAt := fs.String("at", "", "one-shot run time")
+		mode := fs.String("mode", "", "schedule mode: prompt (default) or check_script")
+		script := fs.String("script", "", "inline JS check_script source")
+		scriptFile := fs.String("script-file", "", "path to JS check_script file")
+		timeoutMs := fs.Int("timeout-ms", 0, "check_script timeout in milliseconds (default 15000, max 30000)")
 		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
+		}
+		checkScript := strings.TrimSpace(*script)
+		if *scriptFile != "" {
+			raw, err := os.ReadFile(*scriptFile)
+			if err != nil {
+				return control.ErrInvalidArg("read --script-file: " + err.Error())
+			}
+			checkScript = strings.TrimSpace(string(raw))
 		}
 		prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
 		intervalSecs := 0
@@ -361,6 +378,9 @@ func (a *cliApp) cmdSchedule(args []string) error {
 		var item apps.ScheduledTask
 		if _, err := a.client.Do(a.ctx, http.MethodPost, "/v1/apps/schedules", control.CreateScheduleRequest{
 			Name:            *name,
+			Mode:            strings.TrimSpace(*mode),
+			CheckScript:     checkScript,
+			ScriptTimeoutMs: *timeoutMs,
 			Cron:            *cronExpr,
 			IntervalSeconds: intervalSecs,
 			RunAt:           *runAt,
@@ -373,7 +393,50 @@ func (a *cliApp) cmdSchedule(args []string) error {
 			a.emitJSON(item)
 			return nil
 		}
-		fmt.Fprintf(a.out, "added schedule %s: %s\n", item.ID, item.Title)
+		fmt.Fprintf(a.out, "added schedule %s (%s): %s\n", item.ID, item.EffectiveMode(), item.Title)
+		return nil
+
+	case "test", "dry-run":
+		fs := newFlagSet("schedule test")
+		id := fs.String("id", "", "existing schedule ID to dry-run")
+		title := fs.String("name", "", "optional task title for task.info()")
+		script := fs.String("script", "", "inline JS check_script source")
+		scriptFile := fs.String("script-file", "", "path to JS check_script file")
+		timeoutMs := fs.Int("timeout-ms", 0, "check_script timeout in milliseconds")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return control.ErrInvalidArg(err.Error())
+		}
+		checkScript := strings.TrimSpace(*script)
+		if *scriptFile != "" {
+			raw, err := os.ReadFile(*scriptFile)
+			if err != nil {
+				return control.ErrInvalidArg("read --script-file: " + err.Error())
+			}
+			checkScript = strings.TrimSpace(string(raw))
+		}
+		if checkScript == "" && len(fs.Args()) > 0 {
+			checkScript = strings.TrimSpace(strings.Join(fs.Args(), " "))
+		}
+		var res control.TestScheduleScriptResponse
+		if _, err := a.client.Do(a.ctx, http.MethodPost, "/v1/apps/schedules/test", control.TestScheduleScriptRequest{
+			ScheduleID:      strings.TrimSpace(*id),
+			Title:           strings.TrimSpace(*title),
+			CheckScript:     checkScript,
+			ScriptTimeoutMs: *timeoutMs,
+		}, &res); err != nil {
+			return err
+		}
+		if a.opts.JSON {
+			a.emitJSON(res)
+			return nil
+		}
+		fmt.Fprintf(a.out, "dry-run wake=%v (%dms, %d tool calls)\n", res.Wake, res.DurationMs, res.ToolCalls)
+		if res.Wake {
+			fmt.Fprintf(a.out, "tier=%s complete_watch=%v\nprompt: %s\n", res.Tier, res.CompleteWatch, res.Prompt)
+		}
+		if len(res.StateUpdated) > 0 || len(res.StateDeleted) > 0 {
+			fmt.Fprintf(a.out, "state diff (uncommitted): updated=%v deleted=%v\n", res.StateUpdated, res.StateDeleted)
+		}
 		return nil
 
 	case "rm", "delete":
@@ -392,7 +455,7 @@ func (a *cliApp) cmdSchedule(args []string) error {
 		return nil
 
 	default:
-		return control.ErrInvalidArg("unknown schedule subcommand: " + args[0] + " (use list|add|rm)")
+		return control.ErrInvalidArg("unknown schedule subcommand: " + args[0] + " (use list|add|test|rm)")
 	}
 }
 

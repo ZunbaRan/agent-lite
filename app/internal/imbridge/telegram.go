@@ -56,6 +56,18 @@ type TelegramInboundMessage struct {
 	ReceivedAt     time.Time `json:"received_at"`
 }
 
+// Context returns a context tagged with remote origin "telegram" so tools invoked
+// on behalf of this inbound IM message cannot bypass desktop-only Confirm gates.
+func (m TelegramInboundMessage) Context(parent context.Context) context.Context {
+	return WithRemoteOrigin(parent, "telegram")
+}
+
+// GuardScheduleCommand rejects remote Telegram commands attempting to create, edit,
+// or dry-run a check_script without desktop confirmation.
+func (m TelegramInboundMessage) GuardScheduleCommand() error {
+	return ValidateRemoteScheduleCommand("telegram", m.Text)
+}
+
 // TelegramStatus summarizes runtime state and counters of a TelegramBridge.
 type TelegramStatus struct {
 	Running       bool   `json:"running"`

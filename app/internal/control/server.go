@@ -417,6 +417,16 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 			return nil, methodNotAllowed(m)
 		}
 
+	case "/v1/apps/schedules/test":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req TestScheduleScriptRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.TestScheduleScript(ctx, req)
+
 	case "/v1/apps/inbox":
 		switch m {
 		case http.MethodGet:
@@ -711,9 +721,19 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 		}
 
 	case strings.HasPrefix(path, "/v1/apps/schedules/"):
-		id := unescapePath(strings.TrimPrefix(path, "/v1/apps/schedules/"))
-		if m == http.MethodDelete {
-			return b.DeleteSchedule(ctx, id)
+		parts := splitPath(strings.TrimPrefix(path, "/v1/apps/schedules/"))
+		if len(parts) == 1 && m == http.MethodDelete {
+			return b.DeleteSchedule(ctx, parts[0])
+		}
+		if len(parts) == 2 && parts[1] == "test" && m == http.MethodPost {
+			var req TestScheduleScriptRequest
+			if err := decodeOptionalJSON(r, &req); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(req.ScheduleID) == "" {
+				req.ScheduleID = parts[0]
+			}
+			return b.TestScheduleScript(ctx, req)
 		}
 
 	case strings.HasPrefix(path, "/v1/apps/inbox/"):

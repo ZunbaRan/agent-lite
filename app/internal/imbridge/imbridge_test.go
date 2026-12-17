@@ -3,6 +3,7 @@ package imbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -316,5 +317,45 @@ func TestTelegramGetUpdatesAllowlistAndPollingLifecycle(t *testing.T) {
 	st := tb.Status()
 	if st.Running || st.InboundCount != 2 {
 		t.Fatalf("unexpected final status: %+v", st)
+	}
+}
+
+func TestRemoteIMGuardBlocksCheckScriptCommandsAndContext(t *testing.T) {
+	fsMsg := InboundMessage{
+		EventID: "ev-1",
+		ChatID:  "oc_1",
+		Text:    "/schedule add --mode check_script --script 'return {wake:true, prompt:\"hi\"}'",
+	}
+	if err := fsMsg.GuardScheduleCommand(); !errors.Is(err, ErrRemoteCheckScriptBlocked) {
+		t.Fatalf("expected Feishu check_script command blocked, got %v", err)
+	}
+	fsCtx := fsMsg.Context(context.Background())
+	if origin, ok := RemoteOrigin(fsCtx); !ok || origin != "feishu" {
+		t.Fatalf("expected feishu remote origin, got %q %v", origin, ok)
+	}
+	if err := GuardCheckScriptContext(fsCtx); !errors.Is(err, ErrRemoteCheckScriptBlocked) {
+		t.Fatalf("expected GuardCheckScriptContext to block feishu context, got %v", err)
+	}
+
+	tgMsg := TelegramInboundMessage{
+		UpdateID: 1,
+		ChatID:   42,
+		Text:     "schedule_manage test_script check_script",
+	}
+	if err := tgMsg.GuardScheduleCommand(); !errors.Is(err, ErrRemoteCheckScriptBlocked) {
+		t.Fatalf("expected Telegram test_script command blocked, got %v", err)
+	}
+	tgCtx := tgMsg.Context(context.Background())
+	if origin, ok := RemoteOrigin(tgCtx); !ok || origin != "telegram" {
+		t.Fatalf("expected telegram remote origin, got %q %v", origin, ok)
+	}
+	if err := GuardCheckScriptContext(tgCtx); !errors.Is(err, ErrRemoteCheckScriptBlocked) {
+		t.Fatalf("expected GuardCheckScriptContext to block telegram context, got %v", err)
+	}
+
+	// Normal chat message passes command filter cleanly.
+	normal := InboundMessage{Text: "What's on my schedule today?"}
+	if err := normal.GuardScheduleCommand(); err != nil {
+		t.Fatalf("normal schedule question should not be blocked: %v", err)
 	}
 }

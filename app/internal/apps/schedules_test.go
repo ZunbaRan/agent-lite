@@ -134,3 +134,90 @@ func TestNextCronTime_Expressions(t *testing.T) {
 		t.Fatalf("expected error on invalid cron")
 	}
 }
+
+func TestSchedules_CheckScriptTelemetryUpdateAndCircuitBreaker(t *testing.T) {
+	dir, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	d, err := Open(dir, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.Schedules.Add(NewSchedule{
+		Title:    "Missing script",
+		Kind:     ScheduleInterval,
+		Mode:     ScheduleModeCheckScript,
+		Interval: time.Minute,
+	}); err == nil {
+		t.Fatalf("expected error when mode=check_script has empty CheckScript")
+	}
+
+	sc, err := d.Schedules.Add(NewSchedule{
+		Title:           "GitHub Release Poll",
+		Kind:            ScheduleInterval,
+		Mode:            ScheduleModeCheckScript,
+		CheckScript:     `return { wake: false };`,
+		ScriptTimeoutMs: 45000, // clamped to 30000
+		Interval:        5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("Add check_script: %v", err)
+	}
+	if sc.EffectiveMode() != ScheduleModeCheckScript || sc.ScriptTimeoutMs != MaxScriptTimeoutMs {
+		t.Fatalf("unexpected created check_script schedule: %+v", sc)
+	}
+
+	// Noop -> CheckCount=1, WakeCount=0
+	now = now.Add(5 * time.Minute)
+	sc, ok := d.Schedules.RecordCheckNoop(sc.ID, "no new tag")
+	if !ok || sc.CheckCount != 1 || sc.WakeCount != 0 || sc.LastCheckStatus != CheckStatusNoop {
+		t.Fatalf("unexpected after noop: %+v", sc)
+	}
+
+	// Wake -> CheckCount=2, WakeCount=1
+	now = now.Add(5 * time.Minute)
+	sc, ok = d.Schedules.RecordCheckWake(sc.ID, "v2.0.0 released", false)
+	if !ok || sc.CheckCount != 2 || sc.WakeCount != 1 || sc.LastCheckStatus != CheckStatusWoke {
+		t.Fatalf("unexpected after wake: %+v", sc)
+	}
+
+	// 3 consecutive errors -> circuit breaker pauses task strictly on strike 3.
+	for strike := 1; strike <= 4; strike++ {
+		now = now.Add(time.Minute)
+		got, tripped, found := d.Schedules.RecordCheckError(sc.ID, "timeout")
+		if !found {
+			t.Fatal("schedule missing")
+		}
+		wantTrip := strike == 3
+		if tripped != wantTrip {
+			t.Fatalf("strike %d: tripped=%v, want %v (paused=%v)", strike, tripped, wantTrip, got.Paused)
+		}
+		if strike >= 3 && !got.Paused {
+			t.Fatalf("expected schedule auto-paused at strike %d", strike)
+		}
+	}
+
+	// Resume resets ConsecutiveErrors to 0.
+	resumed, err := d.Schedules.SetPaused(sc.ID, false)
+	if err != nil || resumed.Paused || resumed.ConsecutiveErrors != 0 {
+		t.Fatalf("expected resume to clear Paused and ConsecutiveErrors, got %+v err=%v", resumed, err)
+	}
+
+	// Update CheckScript persists cleanly across reopen.
+	newScript := `return { wake: true, prompt: "updated" };`
+	updated, err := d.Schedules.Update(sc.ID, UpdateSchedule{CheckScript: &newScript})
+	if err != nil || updated.CheckScript != newScript {
+		t.Fatalf("Update failed: %+v err=%v", updated, err)
+	}
+	d2, err := Open(dir, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, ok := d2.Schedules.Get(sc.ID)
+	if !ok || reloaded.CheckScript != newScript || reloaded.CheckCount != 6 || reloaded.WakeCount != 1 {
+		t.Fatalf("unexpected reloaded check_script schedule: %+v", reloaded)
+	}
+}

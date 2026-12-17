@@ -9,8 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"agentlite/internal/apps"
+	"agentlite/internal/imbridge"
 	"agentlite/internal/memory"
+	"agentlite/internal/scriptcheck"
 )
 
 // SetSessionDB connects the pure-Go SQLite FTS5 verbatim archive (state.db).
@@ -96,20 +100,23 @@ func (s *Server) addWikiAndScheduleTools() {
 	}
 	addOn(s, "project_space", "Manage top-level mountable Project directories (projects/<id>/ with OVERVIEW.md, AGENTS.md, issues/parties subpages, tail-first notes.md, sources/, _links.json, external folder mounts, wiki/, deliverables/) and compliance purge. Create and purge require user confirmation.", projectHandler, s.srv, s.studioSrv, s.workerSrv)
 
-	// 4. schedule_manage (Automations: one-shot watches, Prompt-driven web monitoring, recurring cron/interval, wiki_dream, ideas_scan)
+	// 4. schedule_manage (Automations: one-shot watches, 0-token check_script & Prompt monitors, recurring cron/interval, wiki_dream, ideas_scan)
 	scheduleHandler := func(ctx context.Context, in struct {
-		Action          string   `json:"action" jsonschema:"list, create, pause, resume, run_now, complete_watch, history, or delete"`
-		ID              string   `json:"id,omitempty" jsonschema:"schedule ID (for pause/resume/run_now/complete_watch/history/delete)"`
-		Title           string   `json:"title,omitempty" jsonschema:"short title (for create)"`
+		Action          string   `json:"action" jsonschema:"list, create, update, test_script, pause, resume, run_now, complete_watch, history, or delete"`
+		ID              string   `json:"id,omitempty" jsonschema:"schedule ID (for update/test_script/pause/resume/run_now/complete_watch/history/delete)"`
+		Title           string   `json:"title,omitempty" jsonschema:"short title (for create/update)"`
 		Kind            string   `json:"kind,omitempty" jsonschema:"once, interval, or cron"`
 		TaskAction      string   `json:"task_action,omitempty" jsonschema:"notify, prompt, wiki_dream, or ideas_scan"`
-		Category        string   `json:"category,omitempty" jsonschema:"watch (one-shot condition), monitor (Prompt-driven web monitoring), recurring, or system"`
+		Mode            string   `json:"mode,omitempty" jsonschema:"prompt (default) or check_script (0-token read-only JS pre-check)"`
+		CheckScript     string   `json:"check_script,omitempty" jsonschema:"JS check script source (load skill agent-lite-check-script first)"`
+		ScriptTimeoutMs int      `json:"script_timeout_ms,omitempty" jsonschema:"check_script timeout ms (default 15000, max 30000)"`
+		Category        string   `json:"category,omitempty" jsonschema:"watch (one-shot condition), monitor (web/script monitor), recurring, or system"`
 		Condition       string   `json:"condition,omitempty" jsonschema:"completion condition for watch automations (auto-completes once satisfied)"`
 		DeliveryMode    string   `json:"delivery_mode,omitempty" jsonschema:"inbox (quiet), notify, or both"`
 		RunAt           string   `json:"run_at,omitempty" jsonschema:"for once: ISO time (2026-12-09T09:00) or relative (+30m, +2h)"`
 		IntervalSeconds int      `json:"interval_seconds,omitempty" jsonschema:"for interval: repeat interval in seconds (>=10)"`
 		CronExpr        string   `json:"cron_expr,omitempty" jsonschema:"for cron: 5-field cron (min hour dom month dow), e.g. '30 8 * * 1-5'"`
-		Prompt          string   `json:"prompt,omitempty" jsonschema:"notification body or agent prompt (for monitor: natural language instructions on which websites/topics to check)"`
+		Prompt          string   `json:"prompt,omitempty" jsonschema:"notification body or agent prompt"`
 		TargetSession   string   `json:"target_session,omitempty" jsonschema:"target session ID (default main)"`
 		MountedProjects []string `json:"mounted_projects,omitempty" jsonschema:"project slugs to mount/compile when firing"`
 		MaxRuns         int      `json:"max_runs,omitempty" jsonschema:"optional max executions for recurring task"`
@@ -144,7 +151,11 @@ func (s *Server) addWikiAndScheduleTools() {
 				if cat == "" {
 					cat = string(sc.Kind)
 				}
-				fmt.Fprintf(&sb, "- [%s] %s (%s/%s/%s, %s, next=%s, runs=%d)\n", sc.ID, sc.Title, cat, sc.Kind, sc.Action, status, nextStr, sc.RunCount)
+				extra := ""
+				if sc.EffectiveMode() == apps.ScheduleModeCheckScript {
+					extra = fmt.Sprintf(", mode=check_script, checked=%d, woke=%d", sc.CheckCount, sc.WakeCount)
+				}
+				fmt.Fprintf(&sb, "- [%s] %s (%s/%s/%s%s, %s, next=%s, runs=%d)\n", sc.ID, sc.Title, cat, sc.Kind, sc.Action, extra, status, nextStr, sc.RunCount)
 			}
 			return textResult(strings.TrimSpace(sb.String()), map[string]any{"schedules": list})
 
@@ -152,11 +163,35 @@ func (s *Server) addWikiAndScheduleTools() {
 			if isBGWorker(ctx) {
 				return fail("background workers cannot create schedules directly")
 			}
+			isScript := strings.EqualFold(strings.TrimSpace(in.Mode), apps.ScheduleModeCheckScript) || strings.TrimSpace(in.CheckScript) != ""
+			if isScript {
+				if strings.TrimSpace(in.CheckScript) == "" {
+					return fail("check_script is required when mode is check_script")
+				}
+				approved, guardErr := s.guardAndConfirmCheckScript(
+					ctx,
+					fmt.Sprintf("Create Check Script %q?", strings.TrimSpace(in.Title)),
+					"Approve Check Script",
+					in.Title,
+					in.CheckScript,
+					in.ScriptTimeoutMs,
+					false,
+				)
+				if guardErr != "" {
+					return fail("%s", guardErr)
+				}
+				if !approved {
+					return textResult("rejected by user", map[string]any{"rejected": true})
+				}
+			}
 			kind := apps.ScheduleKind(strings.ToLower(strings.TrimSpace(in.Kind)))
 			ns := apps.NewSchedule{
 				Title:           in.Title,
 				Kind:            kind,
 				Action:          apps.ScheduleAction(strings.ToLower(strings.TrimSpace(in.TaskAction))),
+				Mode:            in.Mode,
+				CheckScript:     in.CheckScript,
+				ScriptTimeoutMs: in.ScriptTimeoutMs,
 				Category:        in.Category,
 				Condition:       in.Condition,
 				DeliveryMode:    in.DeliveryMode,
@@ -183,7 +218,131 @@ func (s *Server) addWikiAndScheduleTools() {
 			if created.NextRunAt != nil {
 				nextStr = created.NextRunAt.Format("2006-01-02 15:04")
 			}
-			return textResult(fmt.Sprintf("Created schedule [%s] %q (%s/%s/%s, next=%s).", created.ID, created.Title, created.Category, created.Kind, created.Action, nextStr), created)
+			return textResult(fmt.Sprintf("Created schedule [%s] %q (%s/%s/%s, mode=%s, next=%s).", created.ID, created.Title, created.Category, created.Kind, created.Action, created.EffectiveMode(), nextStr), created)
+
+		case "update":
+			if isBGWorker(ctx) {
+				return fail("background workers cannot update schedules directly")
+			}
+			id := strings.TrimSpace(in.ID)
+			if id == "" {
+				return fail("id is required for update")
+			}
+			existing, ok := s.Data.Schedules.Get(id)
+			if !ok {
+				return fail("schedule %q not found", id)
+			}
+			touchesScript := strings.EqualFold(strings.TrimSpace(in.Mode), apps.ScheduleModeCheckScript) ||
+				strings.TrimSpace(in.CheckScript) != "" ||
+				(existing.EffectiveMode() == apps.ScheduleModeCheckScript && !strings.EqualFold(strings.TrimSpace(in.Mode), apps.ScheduleModePrompt))
+			if touchesScript {
+				scriptToConfirm := strings.TrimSpace(in.CheckScript)
+				if scriptToConfirm == "" {
+					scriptToConfirm = existing.CheckScript
+				}
+				if scriptToConfirm == "" {
+					return fail("check_script is required when mode is check_script")
+				}
+				titleToConfirm := strings.TrimSpace(in.Title)
+				if titleToConfirm == "" {
+					titleToConfirm = existing.Title
+				}
+				timeoutToConfirm := in.ScriptTimeoutMs
+				if timeoutToConfirm <= 0 {
+					timeoutToConfirm = existing.ScriptTimeoutMs
+				}
+				approved, guardErr := s.guardAndConfirmCheckScript(
+					ctx,
+					fmt.Sprintf("Update Check Script %q?", titleToConfirm),
+					"Update Check Script",
+					titleToConfirm,
+					scriptToConfirm,
+					timeoutToConfirm,
+					false,
+				)
+				if guardErr != "" {
+					return fail("%s", guardErr)
+				}
+				if !approved {
+					return textResult("rejected by user", map[string]any{"rejected": true})
+				}
+			}
+			var patch apps.UpdateSchedule
+			if strings.TrimSpace(in.Title) != "" {
+				v := in.Title
+				patch.Title = &v
+			}
+			if strings.TrimSpace(in.Kind) != "" {
+				k := apps.ScheduleKind(strings.ToLower(strings.TrimSpace(in.Kind)))
+				patch.Kind = &k
+			}
+			if strings.TrimSpace(in.TaskAction) != "" {
+				ta := apps.ScheduleAction(strings.ToLower(strings.TrimSpace(in.TaskAction)))
+				patch.Action = &ta
+			}
+			if strings.TrimSpace(in.Mode) != "" {
+				m := in.Mode
+				patch.Mode = &m
+			}
+			if strings.TrimSpace(in.CheckScript) != "" {
+				cs := in.CheckScript
+				patch.CheckScript = &cs
+			}
+			if in.ScriptTimeoutMs > 0 {
+				to := in.ScriptTimeoutMs
+				patch.ScriptTimeoutMs = &to
+			}
+			if strings.TrimSpace(in.Category) != "" {
+				c := in.Category
+				patch.Category = &c
+			}
+			if strings.TrimSpace(in.Condition) != "" {
+				cond := in.Condition
+				patch.Condition = &cond
+			}
+			if strings.TrimSpace(in.DeliveryMode) != "" {
+				dm := in.DeliveryMode
+				patch.DeliveryMode = &dm
+			}
+			if strings.TrimSpace(in.RunAt) != "" {
+				at, err := parseScheduleRunAt(in.RunAt, s.Data.Now())
+				if err != nil {
+					return fail("run_at: %v", err)
+				}
+				patch.RunAt = &at
+			}
+			if in.IntervalSeconds > 0 {
+				iv := time.Duration(in.IntervalSeconds) * time.Second
+				patch.Interval = &iv
+			}
+			if strings.TrimSpace(in.CronExpr) != "" {
+				ce := in.CronExpr
+				patch.CronExpr = &ce
+			}
+			if strings.TrimSpace(in.Prompt) != "" {
+				pr := in.Prompt
+				patch.Prompt = &pr
+			}
+			if strings.TrimSpace(in.TargetSession) != "" {
+				ts := in.TargetSession
+				patch.TargetSession = &ts
+			}
+			if len(in.MountedProjects) > 0 {
+				mp := in.MountedProjects
+				patch.MountedProjects = &mp
+			}
+			if in.MaxRuns > 0 {
+				mr := in.MaxRuns
+				patch.MaxRuns = &mr
+			}
+			updated, err := s.Data.Schedules.Update(id, patch)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(fmt.Sprintf("Updated schedule [%s] %q (mode=%s).", updated.ID, updated.Title, updated.EffectiveMode()), updated)
+
+		case "test_script":
+			return s.handleTestScheduleScript(ctx, in.ID, in.Title, in.Kind, in.CheckScript, in.ScriptTimeoutMs, in.MountedProjects)
 
 		case "complete_watch":
 			sc, err := s.Data.Schedules.CompleteWatch(in.ID, in.Prompt)
@@ -236,13 +395,14 @@ func (s *Server) addWikiAndScheduleTools() {
 			if err := s.Data.Schedules.Delete(in.ID); err != nil {
 				return fail("%v", err)
 			}
+			s.deleteScheduleScriptState(in.ID)
 			return textResult(fmt.Sprintf("Deleted schedule %s.", in.ID), map[string]any{"deleted": in.ID})
 
 		default:
-			return fail("action must be list, create, pause, resume, run_now, complete_watch, history, or delete; got %q", in.Action)
+			return fail("action must be list, create, update, test_script, pause, resume, run_now, complete_watch, history, or delete; got %q", in.Action)
 		}
 	}
-	addOn(s, "schedule_manage", "Create and manage Automations: one-shot condition watches (PRO-01), Prompt-driven web monitoring (PRO-02), recurring cron/interval tasks, wiki_dream, and ideas_scan.", scheduleHandler, s.srv, s.studioSrv, s.workerSrv)
+	addOn(s, "schedule_manage", "Create and manage Automations: one-shot watches (PRO-01), 0-token check_script & Prompt monitors (PRO-02), recurring cron/interval tasks, wiki_dream, and ideas_scan.", scheduleHandler, s.srv, s.studioSrv, s.workerSrv)
 }
 
 func (s *Server) handleSessionSearch(query, sessionKind, project string, limit int) (*Result, any, error) {
@@ -683,4 +843,248 @@ func parseScheduleRunAt(raw string, now time.Time) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("could not parse run_at %q (use RFC3339, 2006-01-02T15:04, or +30m)", raw)
+}
+
+func isRemoteIMPrincipal(principal string) bool {
+	p := strings.ToLower(strings.TrimSpace(principal))
+	switch p {
+	case "feishu", "lark", "telegram", "im", "a2a", "remote":
+		return true
+	}
+	for _, pfx := range []string{"im:", "feishu:", "lark:", "telegram:", "a2a:", "remote:"} {
+		if strings.HasPrefix(p, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// guardAndConfirmCheckScript enforces both the remote-IM / unattended boundary
+// and the mandatory desktop Confirm card (displaying full script source and
+// allowed read-only tool whitelist) before creating, editing, or dry-running a check_script.
+func (s *Server) guardAndConfirmCheckScript(
+	ctx context.Context,
+	confirmTitle, verb, schedTitle, script string,
+	timeoutMs int,
+	isDryRun bool,
+) (approved bool, errMsg string) {
+	if isBGWorker(ctx) {
+		return false, "background workers cannot create, edit, or dry-run check_script schedules"
+	}
+	if err := imbridge.GuardCheckScriptContext(ctx); err != nil {
+		return false, err.Error()
+	}
+	if rawInv, ok := InvocationFromContext(ctx); ok {
+		if strings.TrimSpace(rawInv.RemoteOrigin) != "" {
+			return false, fmt.Sprintf("remote channel (%s) cannot create, edit, or dry-run check_script schedules without desktop confirmation", rawInv.RemoteOrigin)
+		}
+		if isRemoteIMPrincipal(rawInv.Principal) {
+			return false, fmt.Sprintf("remote principal (%s) cannot create, edit, or dry-run check_script schedules without desktop confirmation", rawInv.Principal)
+		}
+	}
+	resolvedInv := s.invocation(ctx)
+	if strings.TrimSpace(resolvedInv.RemoteOrigin) != "" {
+		return false, fmt.Sprintf("remote channel (%s) cannot create, edit, or dry-run check_script schedules without desktop confirmation", resolvedInv.RemoteOrigin)
+	}
+	if isRemoteIMPrincipal(resolvedInv.Principal) {
+		return false, fmt.Sprintf("remote principal (%s) cannot create, edit, or dry-run check_script schedules without desktop confirmation", resolvedInv.Principal)
+	}
+	if s.UI == nil {
+		return false, "desktop confirmation UI is unavailable; check_script cannot bypass user confirmation in headless or remote contexts"
+	}
+
+	label := strings.TrimSpace(schedTitle)
+	if label == "" {
+		label = "Check Script"
+	}
+	detail := "Zero-token check script runs inside a pure-Go read-only sandbox before waking the model."
+	if isDryRun {
+		detail = "Dry-run executes the script once to preview wake/state diff without saving cursor state or waking the model."
+	}
+	items := []string{
+		fmt.Sprintf("Schedule: %s (timeout=%dms, max %d tool calls)", label, apps.NormalizeScriptTimeoutMs(timeoutMs), scriptcheck.MaxToolCalls),
+		"Allowed read-only tools: " + strings.Join(scriptcheck.WhitelistedTools, ", "),
+		"Blocked: writes, bash, eval/Function, show_card, external IM/A2A, ~/.ssh, .env, setting.json",
+		"Script:\n" + strings.TrimSpace(script),
+	}
+	ok := s.confirm(ctx, ConfirmRequest{
+		Title:  confirmTitle,
+		Items:  items,
+		Verb:   verb,
+		Detail: detail,
+	})
+	return ok, ""
+}
+
+func (s *Server) scriptCheckStateStore() (*scriptcheck.StateStore, error) {
+	s.scriptStateMu.Lock()
+	defer s.scriptStateMu.Unlock()
+	if s.scriptState != nil {
+		return s.scriptState, nil
+	}
+	dbPath := ":memory:"
+	if s.Data != nil && s.Data.Schedules != nil && strings.TrimSpace(s.Data.Schedules.DirPath()) != "" {
+		dbPath = filepath.Join(s.Data.Schedules.DirPath(), "scriptcheck_state.db")
+	}
+	st, err := scriptcheck.OpenStateStore(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	s.scriptState = st
+	s.ownsScriptState = true
+	return st, nil
+}
+
+func (s *Server) deleteScheduleScriptState(scheduleID string) {
+	if strings.TrimSpace(scheduleID) == "" {
+		return
+	}
+	if st, err := s.scriptCheckStateStore(); err == nil && st != nil {
+		_ = st.DeleteScheduleState(scheduleID)
+	}
+}
+
+func (s *Server) handleTestScheduleScript(
+	ctx context.Context,
+	scheduleID, title, kind, rawScript string,
+	timeoutMs int,
+	mountedProjects []string,
+) (*Result, any, error) {
+	scriptSrc := strings.TrimSpace(rawScript)
+	meta := scriptcheck.TaskMeta{
+		ID:    strings.TrimSpace(scheduleID),
+		Title: strings.TrimSpace(title),
+		Kind:  strings.TrimSpace(kind),
+	}
+	if meta.ID != "" && s.Data != nil && s.Data.Schedules != nil {
+		if sc, ok := s.Data.Schedules.Get(meta.ID); ok {
+			if scriptSrc == "" {
+				scriptSrc = sc.CheckScript
+			}
+			if meta.Title == "" {
+				meta.Title = sc.Title
+			}
+			if meta.Kind == "" {
+				meta.Kind = string(sc.Kind)
+			}
+			if timeoutMs <= 0 {
+				timeoutMs = sc.ScriptTimeoutMs
+			}
+			if len(mountedProjects) == 0 {
+				mountedProjects = sc.MountedProjects
+			}
+			meta.LastCheckAt = sc.LastCheckAt
+			meta.CheckCount = sc.CheckCount
+			meta.WakeCount = sc.WakeCount
+		}
+	}
+	if scriptSrc == "" {
+		return fail("check_script source (or an existing check_script schedule id) is required for test_script")
+	}
+	if meta.Title == "" {
+		meta.Title = "Dry-Run Check"
+	}
+
+	approved, guardErr := s.guardAndConfirmCheckScript(
+		ctx,
+		fmt.Sprintf("Dry-Run Check Script %q?", meta.Title),
+		"Run Dry-Run",
+		meta.Title,
+		scriptSrc,
+		timeoutMs,
+		true,
+	)
+	if guardErr != "" {
+		return fail("%s", guardErr)
+	}
+	if !approved {
+		return textResult("rejected by user", map[string]any{"rejected": true})
+	}
+
+	st, err := s.scriptCheckStateStore()
+	if err != nil {
+		return fail("open check script state store: %v", err)
+	}
+	inv := s.invocation(ctx)
+	wsRoot := strings.TrimSpace(inv.WorkDir)
+	if wsRoot == "" && s.memStore != nil {
+		wsRoot = s.memStore.Root()
+	}
+
+	var webSearchFn func(context.Context, string) (any, error)
+	var webFetchFn func(context.Context, string) (string, error)
+	if apiKey := s.resolveWebAPIKey(); apiKey != "" {
+		webSearchFn = func(c context.Context, q string) (any, error) {
+			res, _, _ := s.runWebSearch(c, apiKey, webSearchIn{Query: q, Count: 5}, q)
+			if res != nil && res.IsError {
+				return nil, fmt.Errorf("%s", extractCallToolResultText(res))
+			}
+			return extractCallToolResultText(res), nil
+		}
+		if s.webBaseURL != "" {
+			webFetchFn = func(c context.Context, u string) (string, error) {
+				res, _, _ := s.runWebFetch(c, apiKey, u)
+				if res != nil && res.IsError {
+					return "", fmt.Errorf("%s", extractCallToolResultText(res))
+				}
+				return extractCallToolResultText(res), nil
+			}
+		}
+	}
+
+	exec := scriptcheck.NewExecutor(st)
+	res, runErr := exec.Run(ctx, scriptcheck.RunRequest{
+		ScheduleID: meta.ID,
+		Script:     scriptSrc,
+		Timeout:    time.Duration(apps.NormalizeScriptTimeoutMs(timeoutMs)) * time.Millisecond,
+		DryRun:     true,
+		Task:       meta,
+		Tools: scriptcheck.BuildHostTools(scriptcheck.HostToolsConfig{
+			Data:            s.Data,
+			Memory:          s.memStore,
+			WorkspaceRoot:   wsRoot,
+			MountedProjects: mountedProjects,
+			WebFetch:        webFetchFn,
+			WebSearch:       webSearchFn,
+			HTTPClient:      s.webClient,
+		}),
+	})
+	if runErr != nil {
+		return fail("test_script failed: %v", runErr)
+	}
+
+	payload := map[string]any{
+		"dry_run":        true,
+		"wake":           res.Wake,
+		"prompt":         res.Prompt,
+		"tier":           res.Tier,
+		"complete_watch": res.CompleteWatch,
+		"tool_calls":     res.ToolCalls,
+		"duration_ms":    res.Duration.Milliseconds(),
+		"state_updated":  res.StateDiff.Updated,
+		"state_deleted":  res.StateDiff.Deleted,
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Dry-run complete (%dms, %d tool calls, state NOT persisted): wake=%v", res.Duration.Milliseconds(), res.ToolCalls, res.Wake)
+	if res.Wake {
+		fmt.Fprintf(&sb, " (tier=%s, completeWatch=%v)\nPrompt preview:\n%s", res.Tier, res.CompleteWatch, res.Prompt)
+	}
+	if res.StateDiff.HasChanges() {
+		diffBytes, _ := json.Marshal(res.StateDiff)
+		fmt.Fprintf(&sb, "\nProposed state diff (uncommitted): %s", string(diffBytes))
+	}
+	return textResult(sb.String(), payload)
+}
+
+func extractCallToolResultText(res *mcp.CallToolResult) string {
+	if res == nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			sb.WriteString(tc.Text)
+		}
+	}
+	return sb.String()
 }

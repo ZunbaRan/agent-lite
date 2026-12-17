@@ -762,6 +762,139 @@ func isSensitiveCredentialPath(p string) bool {
 	return false
 }
 
+func isSensitiveScriptFile(p string) bool {
+	clean := filepath.Clean(p)
+	if isSensitiveCredentialPath(clean) {
+		return true
+	}
+	low := strings.ToLower(filepath.ToSlash(clean))
+	base := strings.ToLower(filepath.Base(clean))
+
+	if base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env") {
+		return true
+	}
+	switch base {
+	case "setting.json", "settings.json", "auth.json", "credentials.json",
+		"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".netrc", ".npmrc", ".pypirc":
+		return true
+	}
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".kdbx"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	for _, seg := range []string{"/.ssh", "/.aws", "/.gnupg", "/.agent_lite/setting.json", "/.git/credentials"} {
+		if strings.HasSuffix(low, seg) || strings.Contains(low, seg+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateScriptReadPath resolves rawPath against workspaceRoot and verifies
+// that a read-only check_script is allowed to read it: the resolved target
+// (after ~ expansion, .. cleaning, and ancestor symlink resolution) must lie
+// strictly within workspaceRoot or mountedRoots, must not target any sensitive
+// credential/config file (.env, setting.json, ~/.ssh, keychains, private keys),
+// and must be approved by ClassifyToolCallWithRoots in ModeAutoSafe.
+func ValidateScriptReadPath(workspaceRoot string, mountedRoots []string, rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", fmt.Errorf("file path is required")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("invalid NUL byte in path")
+	}
+	roots := normalizeRoots(workspaceRoot, mountedRoots)
+	if len(roots) == 0 {
+		return "", fmt.Errorf("workspace root is not configured for script file access")
+	}
+	resolved := resolveTargetPath(workspaceRoot, trimmed)
+	if isSensitiveScriptFile(resolved) {
+		return "", fmt.Errorf("access to sensitive credential or config path %q is denied", rawPath)
+	}
+	if !isWithinAnyRoot(resolved, roots) {
+		return "", fmt.Errorf("path %q resolves outside allowed workspace roots", rawPath)
+	}
+	dec := ClassifyToolCallWithRoots(ModeAutoSafe, workspaceRoot, mountedRoots, "read", map[string]any{"path": resolved})
+	if !dec.Allow {
+		return "", fmt.Errorf("sandbox denied read of %q: %s", rawPath, dec.Reason)
+	}
+	return resolved, nil
+}
+
+// ValidateScriptGlob expands a glob pattern confined to workspaceRoot /
+// mountedRoots and returns up to maxMatches validated, non-sensitive file paths.
+// Patterns escaping allowed roots or explicitly targeting sensitive paths return an error.
+func ValidateScriptGlob(workspaceRoot string, mountedRoots []string, pattern string, maxMatches int) ([]string, error) {
+	trimmed := strings.TrimSpace(pattern)
+	if trimmed == "" {
+		return nil, fmt.Errorf("glob pattern is required")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return nil, fmt.Errorf("invalid NUL byte in glob pattern")
+	}
+	roots := normalizeRoots(workspaceRoot, mountedRoots)
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("workspace root is not configured for script glob access")
+	}
+	if maxMatches <= 0 {
+		maxMatches = 200
+	}
+
+	// Determine the static prefix before any glob meta-character (*, ?, [)
+	// and ensure the base directory / literal target cannot escape roots or target secrets.
+	expanded := expandHome(trimmed)
+	if !filepath.IsAbs(expanded) {
+		expanded = filepath.Join(roots[0], expanded)
+	}
+	staticPrefix := expanded
+	if idx := strings.IndexAny(expanded, "*?["); idx >= 0 {
+		staticPrefix = expanded[:idx]
+		if dir := filepath.Dir(staticPrefix); dir != "" {
+			staticPrefix = dir
+		}
+	}
+	resolvedAnchor := evalSymlinksNearestAncestor(filepath.Clean(staticPrefix))
+	if isSensitiveScriptFile(resolvedAnchor) || isSensitiveScriptFile(expanded) {
+		return nil, fmt.Errorf("glob pattern %q targets a sensitive path", pattern)
+	}
+	if !isWithinAnyRoot(resolvedAnchor, roots) {
+		return nil, fmt.Errorf("glob pattern %q escapes allowed workspace roots", pattern)
+	}
+
+	// Build clean glob pattern under resolved workspace root if relative.
+	globPat := expanded
+	if !filepath.IsAbs(trimmed) && !strings.HasPrefix(trimmed, "~") {
+		globPat = filepath.Join(roots[0], trimmed)
+	}
+	matches, err := filepath.Glob(globPat)
+	if err != nil {
+		return nil, fmt.Errorf("invalid glob pattern %q: %w", pattern, err)
+	}
+
+	out := make([]string, 0, min(len(matches), maxMatches))
+	for _, m := range matches {
+		validPath, verr := ValidateScriptReadPath(workspaceRoot, mountedRoots, m)
+		if verr != nil {
+			// If the pattern had no wildcards and targeted a sensitive/escaped file directly, propagate the error.
+			if !strings.ContainsAny(trimmed, "*?[") {
+				return nil, verr
+			}
+			continue
+		}
+		if rel, rerr := filepath.Rel(roots[0], validPath); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			out = append(out, filepath.ToSlash(rel))
+		} else {
+			out = append(out, validPath)
+		}
+		if len(out) >= maxMatches {
+			break
+		}
+	}
+	return out, nil
+}
+
 func extractString(m map[string]any, keys ...string) string {
 	if m == nil {
 		return ""

@@ -1310,13 +1310,46 @@ func (b *ControlBridge) ListSchedules(ctx context.Context, includeCompleted bool
 }
 
 func (b *ControlBridge) CreateSchedule(ctx context.Context, req control.CreateScheduleRequest) (apps.ScheduledTask, error) {
-	return control.CreateScheduleShared(b.s.data, req)
+	sc, err := control.CreateScheduleShared(b.s.data, req)
+	if err == nil {
+		b.s.onMain(func() { b.s.invalidate() })
+	}
+	return sc, err
+}
+
+func (b *ControlBridge) TestScheduleScript(ctx context.Context, req control.TestScheduleScriptRequest) (control.TestScheduleScriptResponse, error) {
+	res, err := b.s.TestCheckScript(
+		ctx,
+		req.ScheduleID,
+		req.Title,
+		req.Kind,
+		req.CheckScript,
+		req.ScriptTimeoutMs,
+		req.MountedProjects,
+	)
+	if err != nil {
+		return control.TestScheduleScriptResponse{}, control.ErrInvalidArg("check script error: " + err.Error())
+	}
+	return control.TestScheduleScriptResponse{
+		DryRun:          true,
+		Wake:            res.Wake,
+		Prompt:          res.Prompt,
+		PromptTruncated: res.PromptTruncated,
+		Tier:            res.Tier,
+		CompleteWatch:   res.CompleteWatch,
+		ToolCalls:       res.ToolCalls,
+		DurationMs:      res.Duration.Milliseconds(),
+		StateUpdated:    res.StateDiff.Updated,
+		StateDeleted:    res.StateDiff.Deleted,
+	}, nil
 }
 
 func (b *ControlBridge) DeleteSchedule(ctx context.Context, id string) (control.DeleteResponse, error) {
 	if err := b.s.data.Schedules.Delete(id); err != nil {
 		return control.DeleteResponse{}, control.ErrNotFound(err.Error())
 	}
+	b.s.deleteScheduleScriptState(id)
+	b.s.onMain(func() { b.s.invalidate() })
 	return control.DeleteResponse{Deleted: true, ID: id}, nil
 }
 

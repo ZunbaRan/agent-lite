@@ -370,12 +370,12 @@ func TestUnifiedThemeModelAndContextPillConsistency(t *testing.T) {
 	e.s.consoleSwitchView(cViewChat)
 	ct := ui.NewTester(e.s.ConsoleView, 1180, 760)
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "上下文 50%") {
-		t.Fatalf("ConsoleView expected compact unified context pill '上下文 50%%'; texts=%q", ct.Texts())
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "上下文 50% · 48.0k/96k") {
+		t.Fatalf("ConsoleView expected unified context pill '上下文 50%% · 48.0k/96k'; texts=%q", ct.Texts())
 	}
 
-	// Clicking the compact pill (>25%) triggers compaction on the active backend.
-	if err := ct.Click("上下文 50%"); err != nil {
+	// Clicking the context pill (>25%) triggers compaction on the active backend.
+	if err := ct.Click("上下文 50% · 48.0k/96k"); err != nil {
 		t.Fatalf("click compact context pill: %v", err)
 	}
 	settle(ct)

@@ -1114,6 +1114,7 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 			out = append(out, &message{role: roleUser, text: commentDisplayText(cleanAttachmentSuffix(m.Text, m.Parts)), parts: slices.Clone(m.Parts), done: true, createdAt: ts, entryID: m.EntryID})
 			continue
 		}
+		var restoredCardRefs []*inlineCardRef
 		if len(m.Steps) > 0 {
 			steps := make([]stepItem, 0, len(m.Steps))
 			for _, st := range m.Steps {
@@ -1137,6 +1138,23 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 					})
 					continue
 				}
+				baseTool := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(st.Tool, "mcp__lite__"), "mcp__studio__"), "mcp__worker__")
+				if baseTool == "open_fragment" && !st.IsError {
+					if fid, fparams, ok := parseOpenFragmentStepArgs(st.Args); ok {
+						if ref := s.buildInlineCardRef(nil, fid, fparams); ref != nil {
+							dup := false
+							for _, prev := range restoredCardRefs {
+								if prev.fragID == ref.fragID && sameStringMap(prev.params, ref.params) {
+									dup = true
+									break
+								}
+							}
+							if !dup {
+								restoredCardRefs = append(restoredCardRefs, ref)
+							}
+						}
+					}
+				}
 				if toolApp(st.Tool) == "artifact" {
 					st.Args, st.Result = "", ""
 				}
@@ -1149,6 +1167,9 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 				steps = append(steps, item)
 			}
 			out = append(out, &message{role: roleStep, done: true, steps: steps, createdAt: ts, entryID: m.EntryID})
+		}
+		for _, ref := range restoredCardRefs {
+			out = append(out, &message{role: roleCard, cardRef: ref, done: true, createdAt: ts, entryID: m.EntryID})
 		}
 		if strings.TrimSpace(m.Text) != "" || len(m.Parts) > 0 {
 			out = append(out, &message{

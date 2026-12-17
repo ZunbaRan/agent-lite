@@ -641,13 +641,18 @@ func (u *shellUI) ShowChips(chips []capability.Chip) {
 	})
 }
 
+func (s *Shell) openAgentFragment(id string, params map[string]string) (inst, sum string) {
+	f := s.openFragment(id, params, "agent")
+	s.recordAgentFragmentCardRef(f, id, params)
+	return f.inst, f.summary()
+}
+
 func (u *shellUI) OpenFragment(id string, params map[string]string) (string, string, error) {
 	s := u.sh()
 	var inst, sum string
 	done := make(chan struct{})
 	s.onMain(func() {
-		f := s.openFragment(id, params, "agent")
-		inst, sum = f.inst, f.summary()
+		inst, sum = s.openAgentFragment(id, params)
 		close(done)
 	})
 	<-done

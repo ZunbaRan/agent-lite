@@ -18,15 +18,22 @@ import (
 	"agentlite/internal/theme"
 )
 
+// reopenArtifactCardSync re-pops a saved standalone Interactive UI card
+// synchronously on the main UI thread.
+func (s *Shell) reopenArtifactCardSync(c card.Card) *fragment {
+	cp := c
+	cp.PoppedOut = false
+	cp.State = nil
+	f := s.pinCard(&cp)
+	s.invalidate()
+	return f
+}
+
 // ReopenArtifactCard re-pops a saved standalone Interactive UI card onto the
 // desktop from the main UI thread (invoked by UI or artifact_manage MCP tool).
 func (s *Shell) ReopenArtifactCard(c card.Card) {
 	s.onMain(func() {
-		cp := c
-		cp.PoppedOut = false
-		cp.State = nil
-		s.pinCard(&cp)
-		s.invalidate()
+		s.reopenArtifactCardSync(c)
 	})
 }
 

@@ -20,6 +20,7 @@ import (
 	"agentlite/internal/a2a"
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
+	"agentlite/internal/artifact"
 	"agentlite/internal/memory"
 	"agentlite/internal/theme"
 )
@@ -2258,19 +2259,21 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					}
 					ui.Text(chatTitle).Tooltip(chatTitle).Style(style.MinWidth(0), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					s.RenderUnifiedModelCapsule("chat")
-					s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
 					ui.Spacer()
-					drawerOn := s.console.rightDrawerOpen || s.console.sideTaskPaneOpen
-					iconBtn("c-rdrawer-btn", s.tr("打开 / 收起右侧面板", "Toggle Right Drawer"), lucide.PanelRight(), iconStyle{
-						size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
-						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: drawerOn,
-					}).OnClick(func() {
-						next := !drawerOn
-						s.console.rightDrawerOpen = next
-						if !next {
-							s.console.sideTaskPaneOpen = false
-						}
-						s.invalidate()
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
+						drawerOn := s.console.rightDrawerOpen || s.console.sideTaskPaneOpen
+						iconBtn("c-rdrawer-btn", s.tr("打开 / 收起右侧面板", "Toggle Right Drawer"), lucide.PanelRight(), iconStyle{
+							size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
+							on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: drawerOn,
+						}).OnClick(func() {
+							next := !drawerOn
+							s.console.rightDrawerOpen = next
+							if !next {
+								s.console.sideTaskPaneOpen = false
+							}
+							s.invalidate()
+						})
 					})
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
@@ -3191,6 +3194,8 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 	case roleCard:
 		if m.confirm != nil {
 			s.consoleConfirmCard(m)
+		} else if m.cardRef != nil {
+			s.renderInlineCardRefBubble(m, !s.isWorkbenchSessionActive())
 		} else if m.card != nil {
 			s.consoleRenderCardMessage(m)
 		} else if m.setup != "" {
@@ -4032,6 +4037,18 @@ func (s *Shell) consoleRightDrawerCites() {
 
 func (s *Shell) consoleRightDrawerFiles() {
 	accent := s.consoleAccent()
+	sid := s.activeSessID()
+	var versioned []artifact.Artifact
+	if s.artifactSvc != nil {
+		if list, err := s.artifactSvc.List(artifact.ListFilter{}); err == nil {
+			for _, a := range list {
+				if a.SessionID != "" && a.SessionID != sid {
+					continue
+				}
+				versioned = append(versioned, a)
+			}
+		}
+	}
 	var cards []apps.CardArtifact
 	var files []apps.FileArtifact
 	if s.data != nil && s.data.Artifacts != nil {
@@ -4041,8 +4058,9 @@ func (s *Shell) consoleRightDrawerFiles() {
 		}
 	}
 
+	totalCount := len(versioned) + len(cards) + len(files)
 	ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-		ui.Text(fmt.Sprintf(s.tr("交付成果 (%d)", "Deliverables (%d)"), len(cards)+len(files))).Style(
+		ui.Text(fmt.Sprintf(s.tr("交付成果 (%d)", "Deliverables (%d)"), totalCount)).Style(
 			style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1),
 		)
 		ui.Box().Key("c-rd-res-jump").Style(
@@ -4054,7 +4072,7 @@ func (s *Shell) consoleRightDrawerFiles() {
 		})
 	})
 
-	if len(cards) == 0 && len(files) == 0 {
+	if totalCount == 0 {
 		ui.Column().Key("c-rd-files-empty").Style(
 			style.Padding(20, 14), style.Radius(14), style.Gap(6),
 			style.Background(theme.SurfaceLowest), style.Align(style.Center),
@@ -4068,9 +4086,34 @@ func (s *Shell) consoleRightDrawerFiles() {
 		return
 	}
 
+	for _, a := range versioned {
+		a := a
+		kind := strings.ToUpper(artifactKind(a))
+		ui.Row().Key("c-rd-art-"+a.ID).Group().Style(
+			style.Padding(10, 12), style.Radius(12), style.Gap(9), style.Align(style.Center),
+			style.Background(theme.SurfaceLowest),
+			style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+		).Role(ui.RoleButton).Label(a.Title).Children(func() {
+			ui.Box().Style(style.Width(28), style.Height(28), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
+				ui.Icon(lucide.FileText()).Style(style.FontSize(13), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
+			})
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(a.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+				meta := kind
+				if !a.UpdatedAt.IsZero() {
+					meta += " · " + a.UpdatedAt.Format("01-02 15:04")
+				}
+				ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
+			})
+			ui.Icon(lucide.ArrowUpRight()).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.GroupHover(style.TextColor(theme.Ink)), style.NoShrink(true))
+		}).OnClick(func() {
+			_ = s.artifacts().Open(OpenArtifactIntent{SessionID: sid, ArtifactID: a.ID, Origin: "chat"})
+		})
+	}
+
 	for _, fa := range files {
 		fa := fa
-		ui.Row().Key("c-rd-fa-"+fa.ID).Style(
+		ui.Row().Key("c-rd-fa-"+fa.ID).Group().Style(
 			style.Padding(10, 12), style.Radius(12), style.Gap(9), style.Align(style.Center),
 			style.Background(theme.SurfaceLowest),
 			style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
@@ -4086,14 +4129,15 @@ func (s *Shell) consoleRightDrawerFiles() {
 				}
 				ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
 			})
+			ui.Icon(lucide.ArrowUpRight()).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.GroupHover(style.TextColor(theme.Ink)), style.NoShrink(true))
 		}).OnClick(func() {
-			s.consoleSwitchView(cViewResources)
+			_ = s.artifacts().Open(OpenArtifactIntent{SessionID: sid, Path: fa.Path, Origin: "library"})
 		})
 	}
 
 	for _, ca := range cards {
 		ca := ca
-		ui.Row().Key("c-rd-ca-"+ca.ID).Style(
+		ui.Row().Key("c-rd-ca-"+ca.ID).Group().Style(
 			style.Padding(10, 12), style.Radius(12), style.Gap(9), style.Align(style.Center),
 			style.Background(theme.SurfaceLowest),
 			style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
@@ -4106,16 +4150,108 @@ func (s *Shell) consoleRightDrawerFiles() {
 				meta := s.tr("交互卡片", "Card Artifact") + " · " + ca.UpdatedAt.Format("01-02 15:04")
 				ui.Text(meta).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
 			})
+			ui.Icon(lucide.ArrowUpRight()).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.GroupHover(style.TextColor(theme.Ink)), style.NoShrink(true))
 		}).OnClick(func() {
-			s.consoleSwitchView(cViewResources)
+			s.reopenArtifactCardSync(ca.Card)
 		})
 	}
 }
 
+// sessionDrawerActivity returns activity strictly belonging to sessID:
+//   - For Main Chat ("main"): returns global inbox items + global A2A visibility.
+//   - For Side Chats / non-main sessions: returns ONLY inbox items and
+//     background tasks created by sessID (never leaking global inbox or A2A).
+func (s *Shell) sessionDrawerActivity(sessID string) (inboxItems []apps.InboxItem, bgTasks []agent.BGTask, isMain bool) {
+	sid := normalizeSessID(sessID)
+	isMain = sid == mainSessionID
+	if s.data != nil && s.data.Inbox != nil {
+		allInbox := s.data.Inbox.List("all", "all")
+		if isMain {
+			inboxItems = allInbox
+		} else {
+			for _, it := range allInbox {
+				if strings.TrimSpace(it.SessionID) == sid {
+					inboxItems = append(inboxItems, it)
+				}
+			}
+		}
+	}
+	for _, t := range s.allBGTasks() {
+		if isMain {
+			if t.OriginSessionID == "" || t.OriginSessionID == mainSessionID {
+				bgTasks = append(bgTasks, t)
+			}
+		} else if t.OriginSessionID == sid {
+			bgTasks = append(bgTasks, t)
+		}
+	}
+	return inboxItems, bgTasks, isMain
+}
+
 func (s *Shell) consoleRightDrawerTeam() {
 	accent := s.consoleAccent()
+	sid := s.activeSessID()
+	inboxItems, bgTasks, isMain := s.sessionDrawerActivity(sid)
 
-	// LAN A2A Node status + Peers
+	if !isMain {
+		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text(fmt.Sprintf(s.tr("当前会话动态 (%d)", "Session Activity (%d)"), len(bgTasks)+len(inboxItems))).Style(
+				style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1),
+			)
+		})
+
+		if len(bgTasks) == 0 && len(inboxItems) == 0 {
+			ui.Column().Key("c-rd-sess-act-empty").Style(
+				style.Padding(20, 14), style.Radius(14), style.Gap(6),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+			).Children(func() {
+				ui.Text(s.tr("当前会话暂无动态", "No activity in this session")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Text(s.tr("仅显示本会话产生的后台任务与审批动态；全局收件箱与 LAN A2A 动态仅在主聊天中查看。", "Only background tasks and approvals from this session appear here. Global inbox & LAN A2A activity live in Main Chat.")).Style(
+					style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3),
+				)
+			})
+			return
+		}
+
+		if len(bgTasks) > 0 {
+			ui.Text(fmt.Sprintf(s.tr("后台任务 (%d)", "Background Tasks (%d)"), len(bgTasks))).Style(
+				style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3),
+			)
+			for _, t := range bgTasks {
+				t := t
+				ui.Column().Key("c-rd-bg-"+t.ID).Style(
+					style.Padding(10, 12), style.Radius(12), style.Gap(4),
+					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+				).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Text(t.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+						ui.Text(t.Status).Style(style.FontSize(10.5), style.TextColor(accent.Primary), style.NoShrink(true))
+					})
+					if strings.TrimSpace(t.Summary) != "" {
+						ui.Text(consoleExcerpt(t.Summary, 76)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true))
+					} else if strings.TrimSpace(t.ActiveTool) != "" {
+						ui.Text(s.tr("正在执行：", "Running: ")+t.ActiveTool).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
+					}
+				}).OnClick(func() {
+					s.openFragment("builtin:tasks", nil, "user")
+				})
+			}
+		}
+
+		if len(inboxItems) > 0 {
+			ui.Text(fmt.Sprintf(s.tr("会话审批与动态 (%d)", "Session Approvals & Events (%d)"), len(inboxItems))).Style(
+				style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3),
+			)
+			limit := min(8, len(inboxItems))
+			for i := 0; i < limit; i++ {
+				s.renderRightDrawerInboxRow(inboxItems[i], accent)
+			}
+		}
+		return
+	}
+
+	// Main Chat only: LAN A2A Node status + Peers + Recent A2A + Global Inbox Activity
 	var st a2a.StatusSnapshot
 	var peers []a2a.Peer
 	var a2aMsgs []a2a.Message
@@ -4182,11 +4318,7 @@ func (s *Shell) consoleRightDrawerTeam() {
 		}
 	}
 
-	// Recent Inbox items
-	var inboxItems []apps.InboxItem
-	if s.data != nil && s.data.Inbox != nil {
-		inboxItems = s.data.Inbox.List("all", "all")
-	}
+	// Recent Inbox items (Main Chat only)
 	ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Padding(4, 0, 0, 0)).Children(func() {
 		ui.Text(fmt.Sprintf(s.tr("收件箱动态 (%d)", "Inbox Activity (%d)"), len(inboxItems))).Style(
 			style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1),
@@ -4206,36 +4338,39 @@ func (s *Shell) consoleRightDrawerTeam() {
 	}
 	limit := min(8, len(inboxItems))
 	for i := 0; i < limit; i++ {
-		it := inboxItems[i]
-		ui.Column().Key("c-rd-ibx-"+it.ID).Style(
-			style.Padding(10, 12), style.Radius(12), style.Gap(4),
-			style.Background(theme.SurfaceLowest),
-			style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-		).Children(func() {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				kindLbl := consoleInboxKindLabel(s, it.Kind)
-				ui.Box().Style(style.Padding(1, 7), style.Radius(6), style.Background(accent.Container)).Children(func() {
-					ui.Text(kindLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
-				})
-				stLbl := s.tr("待处理", "Pending")
-				if it.Status == apps.InboxDone {
-					stLbl = s.tr("已处理", "Done")
-				} else if it.Status == apps.InboxSnoozed {
-					stLbl = s.tr("稍后", "Snoozed")
-				}
-				ui.Text(stLbl).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1))
-				ui.Text(it.UpdatedAt.Format("15:04")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
-			})
-			ui.Text(it.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-			if it.Resolution != "" {
-				ui.Text("✓ "+it.Resolution).Style(style.FontSize(11), style.TextColor(accent.Primary), style.SingleLine(true))
-			} else if it.Body != "" {
-				ui.Text(consoleExcerpt(it.Body, 76)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true))
-			}
-		}).OnClick(func() {
-			s.consoleSwitchView(cViewInbox)
-		})
+		s.renderRightDrawerInboxRow(inboxItems[i], accent)
 	}
+}
+
+func (s *Shell) renderRightDrawerInboxRow(it apps.InboxItem, accent theme.SeedPalette) {
+	ui.Column().Key("c-rd-ibx-"+it.ID).Style(
+		style.Padding(10, 12), style.Radius(12), style.Gap(4),
+		style.Background(theme.SurfaceLowest),
+		style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+	).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			kindLbl := consoleInboxKindLabel(s, it.Kind)
+			ui.Box().Style(style.Padding(1, 7), style.Radius(6), style.Background(accent.Container)).Children(func() {
+				ui.Text(kindLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
+			})
+			stLbl := s.tr("待处理", "Pending")
+			if it.Status == apps.InboxDone {
+				stLbl = s.tr("已处理", "Done")
+			} else if it.Status == apps.InboxSnoozed {
+				stLbl = s.tr("稍后", "Snoozed")
+			}
+			ui.Text(stLbl).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1))
+			ui.Text(it.UpdatedAt.Format("15:04")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
+		})
+		ui.Text(it.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+		if it.Resolution != "" {
+			ui.Text("✓ "+it.Resolution).Style(style.FontSize(11), style.TextColor(accent.Primary), style.SingleLine(true))
+		} else if it.Body != "" {
+			ui.Text(consoleExcerpt(it.Body, 76)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true))
+		}
+	}).OnClick(func() {
+		s.consoleSwitchView(cViewInbox)
+	})
 }
 
 func consoleInboxKindLabel(s *Shell, kind string) string {

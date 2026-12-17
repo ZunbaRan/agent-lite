@@ -105,6 +105,7 @@ type message struct {
 	needBreak      bool // roleAgent: insert paragraph break before next TextDelta after an inline presentation tool (show_chips)
 	preChipsLen    int  // roleAgent: byte length before a trailing show_chips call (used to deduplicate parrot repeats on TurnDone)
 	card           *card.Card
+	cardRef        *inlineCardRef
 	confirm        *confirmCard
 	settingCard    *inlineSettingCard
 	steps          []stepItem // roleStep: consecutive tool steps inside an Agent Loop turn

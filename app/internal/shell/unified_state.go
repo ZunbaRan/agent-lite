@@ -844,25 +844,19 @@ func (s *Shell) RenderUnifiedContextPill(key string, compact bool) {
 	}
 
 	lbl, tip, ctxPct, ctxWarn := s.formatContextMeter(u.ContextTokens, cachePct, hasCache, u, true)
-	if compact {
-		if u.ContextTokens > 0 {
-			lbl = fmt.Sprintf(s.tr("上下文 %d%%", "Context %d%%"), ctxPct)
-		} else if hasCache {
-			lbl = fmt.Sprintf("Cache %d%%", cachePct)
-		} else {
-			lbl = s.tr("上下文 0%", "Context 0%")
-		}
-	} else if u.ContextTokens == 0 && hasCache {
+	if u.ContextTokens == 0 && hasCache {
 		lbl = fmt.Sprintf("Cache %d%%", cachePct)
+	} else if compact && u.ContextTokens == 0 {
+		lbl = s.tr("上下文 0%", "Context 0%")
 	}
 
 	bg, fg := theme.SurfaceContainer, theme.Ink2
 	switch {
 	case ctxPct >= 90:
 		bg, fg = theme.ErrBg, theme.ErrFg
-	case ctxWarn || (compact && ctxPct >= 75):
+	case ctxWarn || ctxPct >= 75:
 		bg, fg = theme.WaitBg, theme.WaitFg
-	case !compact && hasCache && cachePct >= 50:
+	case compact || (hasCache && cachePct >= 50):
 		bg, fg = theme.OkBg, theme.OkFg
 	}
 
@@ -871,16 +865,18 @@ func (s *Shell) RenderUnifiedContextPill(key string, compact bool) {
 			s.compactActiveSession("")
 		} else if devMode {
 			s.openTrace(0)
+		} else if compact {
+			s.consoleToast(s.tr("上下文占用较低，暂无需压缩", "Context usage is low; compaction not needed yet"))
 		}
 	}
 
 	if compact {
 		ui.Row().Key(key).Style(
-			style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
+			style.Height(24), style.Padding(0, 8), style.Radius(999), style.Gap(5), style.Align(style.Center),
 			style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
-			ui.Text(lbl).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+			ui.Text(lbl).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
 		}).OnClick(onClick)
 		return
 	}

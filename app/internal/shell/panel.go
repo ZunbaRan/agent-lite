@@ -1296,6 +1296,8 @@ func (s *Shell) message(m *message) {
 			s.setupCard(m)
 		case m.confirm != nil:
 			s.confirmView(m.confirm)
+		case m.cardRef != nil:
+			s.renderInlineCardRefBubble(m, false)
 		case m.card != nil:
 			s.cardView(m.card)
 		}

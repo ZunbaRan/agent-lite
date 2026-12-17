@@ -241,12 +241,12 @@ func LoadSettingsFile(path string, legacyDir *store.Dir) Settings {
 }
 
 // EffectiveAgentName returns the user-configured agent display name,
-// falling back to "Agent Lite" when unset.
+// falling back to the local machine host name (ResolveMachineAgentName) when unset.
 func (s Settings) EffectiveAgentName() string {
 	if n := strings.TrimSpace(s.AgentName); n != "" {
 		return n
 	}
-	return "Agent Lite"
+	return ResolveMachineAgentName()
 }
 
 // EffectiveA2AEnabled reports whether LAN A2A should start automatically.

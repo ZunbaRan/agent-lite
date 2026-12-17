@@ -15,6 +15,8 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pigo"
+	"agentlite/internal/botpool"
+	"agentlite/internal/botroster"
 )
 
 func drainTurnDone(t *testing.T, ch <-chan agent.Event, timeout time.Duration) (events []agent.Event) {
@@ -565,5 +567,128 @@ func TestSessionStats_DropsImmediatelyAfterCompactionAndEmitsEvents(t *testing.T
 	}
 	if b.IsCompacting() {
 		t.Fatalf("expected IsCompacting() == false after Compact completes")
+	}
+}
+
+// TestKV_MultiBotRosterChurnAndDropPackZeroPrefixMutations verifies Issue #3 Red Line #1:
+// Adding/renaming/deleting peer Bots or calling use_pack + drop_pack inside a live
+// multi-step pigo.Backend tool loop produces ZERO mid-session KV-Cache prefix mutations
+// (b.PrefixMutations() == 0 && capSess.PrefixMutations() == 0).
+func TestKV_MultiBotRosterChurnAndDropPackZeroPrefixMutations(t *testing.T) {
+	_, _, _, srv := newTestMCP(t)
+	tmp := t.TempDir()
+	svc, err := botpool.OpenService(botpool.ServiceOptions{
+		StateDir: tmp + "/state",
+		MainName: "Studio-Chief",
+		PackCatalogProvider: func() []botroster.CapabilityPackSpec {
+			return []botroster.CapabilityPackSpec{
+				{Name: "arch-pack", Kind: "skill", Summary: "Architecture checklist", FullContent: "FULL_ARCH_RULES", State: botroster.StateCatalog},
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenService: %v", err)
+	}
+	defer svc.Close()
+
+	botA, err := svc.Roster.Create(botroster.CreateBotRequest{
+		Name:   "主审Bot",
+		Handle: "reviewer",
+		Role:   "Code reviewer",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetBotService(svc, func(string) (string, string) {
+		return botA.ID, botroster.FormatForegroundAddr(botA.ID)
+	})
+	capSess, err := svc.CapabilitySession(botA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozenPrompt := capSess.OnTurnStart()
+
+	var step atomic.Int32
+	streamFn := func(_ context.Context, model ai.Model, _ ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		s := ai.NewEventStream(8)
+		n := step.Add(1)
+		go func() {
+			var msg ai.Message
+			switch n {
+			case 1:
+				// Step 1 inside Turn 1: call list_bots, use_pack, and drop_pack in one multi-tool step!
+				tc1 := ai.ToolCallBlock("c-list", "mcp__studio__list_bots", map[string]any{})
+				tc2 := ai.ToolCallBlock("c-use", "mcp__studio__use_pack", map[string]any{"name": "arch-pack"})
+				tc3 := ai.ToolCallBlock("c-drop", "mcp__studio__drop_pack", map[string]any{"name": "arch-pack"})
+				msg = ai.Message{
+					Role:            ai.RoleAssistant,
+					Content:         []ai.ContentBlock{tc1, tc2, tc3},
+					ContentIsBlocks: true,
+					API:             model.API,
+					Provider:        model.Provider,
+					Model:           model.ID,
+					StopReason:      ai.StopToolUse,
+					Usage:           &ai.Usage{Input: 500, CacheRead: 4000, Output: 40},
+					Timestamp:       ai.NowMillis(),
+				}
+			default:
+				msg = ai.Message{
+					Role:            ai.RoleAssistant,
+					Content:         []ai.ContentBlock{ai.TextBlock("done")},
+					ContentIsBlocks: true,
+					API:             model.API,
+					Provider:        model.Provider,
+					Model:           model.ID,
+					StopReason:      ai.StopComplete,
+					Usage:           &ai.Usage{Input: 500, CacheRead: 4500, Output: 10},
+					Timestamp:       ai.NowMillis(),
+				}
+			}
+			s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: msg.StopReason, Message: &msg})
+			s.End(&msg)
+		}()
+		return s
+	}
+
+	coreSrv, studioSrv, _ := srv.SessionServersForKind(botA.ID, "bot")
+	b := pigo.New(pigo.Config{
+		AgentDir:     t.TempDir(),
+		Cwd:          t.TempDir(),
+		SessionDir:   t.TempDir(),
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "low",
+		SystemPrompt: frozenPrompt,
+		LiteServer:   coreSrv,
+		StudioServer: studioSrv,
+		StreamFn:     streamFn,
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("b.Start: %v", err)
+	}
+	defer b.Close()
+
+	if err := b.Prompt("Turn 1 with use_pack + drop_pack"); err != nil {
+		t.Fatalf("Prompt 1: %v", err)
+	}
+	drainTurnDone(t, b.Events(), 5*time.Second)
+
+	// Churn teammates (create, rename, delete) between turns -> active Bot's prefix stays 100% untouched!
+	peer, _ := svc.Roster.Create(botroster.CreateBotRequest{Name: "新队友", Handle: "peer1"})
+	renamed := "改名队友"
+	_, _ = svc.Roster.Update(peer.ID, botroster.UpdateBotPatch{Name: &renamed})
+	_ = svc.Roster.Delete(peer.ID)
+	capSess.OnTurnEnd()
+
+	if err := b.Prompt("Turn 2 after teammate churn and deferred drop_pack"); err != nil {
+		t.Fatalf("Prompt 2: %v", err)
+	}
+	drainTurnDone(t, b.Events(), 5*time.Second)
+
+	if muts := b.PrefixMutations(); muts != 0 {
+		t.Fatalf("expected pigo.Backend.PrefixMutations() == 0, got %d", muts)
+	}
+	if capMuts := capSess.PrefixMutations(); capMuts != 0 {
+		t.Fatalf("expected TurnCapabilitySession.PrefixMutations() == 0, got %d", capMuts)
 	}
 }

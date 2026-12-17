@@ -296,3 +296,94 @@ func TestCLIScheduleCheckScriptAddTestAndList(t *testing.T) {
 		t.Fatalf("schedule list missing check_script telemetry (%d): %s %s", code, listOut, errOut)
 	}
 }
+
+func TestCLIMultiBotIdentityGroupsAndCoordParity(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("AGENT_LITE_FAKE", "1")
+	t.Setenv("AGENT_LITE_DATA", dataDir)
+
+	// 1. identity get (defaults to machine name) -> set custom -> set --clear (reverts to machine name)
+	out, errOut, code := runCLI(t, "--headless", "identity", "get", "--json")
+	if code != 0 {
+		t.Fatalf("identity get failed (%d): %s %s", code, out, errOut)
+	}
+	var idResp control.IdentityResponse
+	if err := json.Unmarshal([]byte(out), &idResp); err != nil || !idResp.UsingMachine || idResp.EffectiveName == "" {
+		t.Fatalf("unexpected initial identity: %+v err=%v", idResp, err)
+	}
+	out, errOut, code = runCLI(t, "--headless", "identity", "set", "领航总管", "--json")
+	if code != 0 || !strings.Contains(out, `"effective_name": "领航总管"`) {
+		t.Fatalf("identity set failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "identity", "set", "--clear", "--json")
+	if code != 0 || !strings.Contains(out, `"using_machine": true`) {
+		t.Fatalf("identity set --clear failed (%d): %s %s", code, out, errOut)
+	}
+
+	// 2. bot create / list / update / stop / delete
+	out, errOut, code = runCLI(t, "--headless", "bot", "create", "安全审计员", "--handle", "sec_bot", "--role", "Seatbelt & security review", "--mcp", "github=always", "--skill", "audit=catalog", "--json")
+	if code != 0 {
+		t.Fatalf("bot create failed (%d): %s %s", code, out, errOut)
+	}
+	var created struct {
+		ID     string `json:"id"`
+		Handle string `json:"handle"`
+	}
+	_ = json.Unmarshal([]byte(out), &created)
+	if created.ID == "" || created.Handle != "sec_bot" {
+		t.Fatalf("unexpected created bot: %s", out)
+	}
+
+	out, errOut, code = runCLI(t, "--headless", "bot", "update", "@sec_bot", "--role", "Updated SecOps role", "--json")
+	if code != 0 || !strings.Contains(out, "Updated SecOps role") {
+		t.Fatalf("bot update failed (%d): %s %s", code, out, errOut)
+	}
+
+	out, errOut, code = runCLI(t, "--headless", "bot", "list", "--json")
+	if code != 0 || !strings.Contains(out, "sec_bot") {
+		t.Fatalf("bot list failed (%d): %s %s", code, out, errOut)
+	}
+
+	// 3. group create / invite / post (visible zero-echo vs user invite) / remove / list
+	out, errOut, code = runCLI(t, "--headless", "group", "create", "发布评审群", "--mode", "admin", "--members", "main", "--json")
+	if code != 0 {
+		t.Fatalf("group create failed (%d): %s %s", code, out, errOut)
+	}
+	var grp struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(out), &grp)
+
+	out, errOut, code = runCLI(t, "--headless", "group", "invite", grp.ID, "@sec_bot", "--json")
+	if code != 0 || !strings.Contains(out, created.ID) {
+		t.Fatalf("group invite failed (%d): %s %s", code, out, errOut)
+	}
+
+	out, errOut, code = runCLI(t, "--headless", "group", "post", grp.ID, "请 @sec_bot 同步结论", "--from", "main", "--intent", "visible", "--json")
+	if code != 0 || strings.Contains(out, `"wake_targets": [`) {
+		t.Fatalf("group post visible must have 0 wakeups (%d): %s %s", code, out, errOut)
+	}
+
+	out, errOut, code = runCLI(t, "--headless", "group", "remove", grp.ID, "@sec_bot", "--json")
+	if code != 0 {
+		t.Fatalf("group remove failed (%d): %s %s", code, out, errOut)
+	}
+
+	// 4. coord status / waits & bot stop / delete
+	out, errOut, code = runCLI(t, "--headless", "coord", "status", "--json")
+	if code != 0 || !strings.Contains(out, `"active_works"`) {
+		t.Fatalf("coord status failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "coord", "waits", "--json")
+	if code != 0 || !strings.Contains(out, `"count"`) {
+		t.Fatalf("coord waits failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "bot", "stop", created.ID, "--json")
+	if code != 0 || !strings.Contains(out, `"stopped": true`) {
+		t.Fatalf("bot stop failed (%d): %s %s", code, out, errOut)
+	}
+	out, errOut, code = runCLI(t, "--headless", "bot", "delete", created.ID, "--json")
+	if code != 0 || !strings.Contains(out, `"deleted": true`) {
+		t.Fatalf("bot delete failed (%d): %s %s", code, out, errOut)
+	}
+}

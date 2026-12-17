@@ -28,7 +28,9 @@ const (
 // isolated, disposable Side Chats ("side-*").
 type SessionRecord struct {
 	ID                string    `json:"id"`
-	Kind              string    `json:"kind"` // "main" | "side" | "workbench"
+	Kind              string    `json:"kind"` // "main" | "side" | "workbench" | "bot" | "bot_group"
+	BotID             string    `json:"bot_id,omitempty"`
+	GroupID           string    `json:"group_id,omitempty"`
 	Title             string    `json:"title"`
 	Project           string    `json:"project,omitempty"`          // legacy single bound slug (synced with MountedProjects)
 	MountedProjects   []string  `json:"mounted_projects,omitempty"` // dynamically mounted top-level Project directories
@@ -50,6 +52,14 @@ type SessionRecord struct {
 	PermissionMode    string    `json:"permission_mode,omitempty"` // "ask" | "auto-safe" | "full"
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// IsMainBot reports whether r is the amphibious Main Agent ("main" / Chief).
+func (r *SessionRecord) IsMainBot() bool {
+	if r == nil {
+		return false
+	}
+	return r.ID == mainSessionID || r.Kind == "main" || r.BotID == mainSessionID
 }
 
 type sessionsDisk struct {

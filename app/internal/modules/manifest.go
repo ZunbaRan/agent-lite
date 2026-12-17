@@ -7,7 +7,10 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+
+	"agentlite/internal/pbhost"
 )
 
 type ManifestV2 struct {
@@ -20,13 +23,15 @@ type ManifestV2 struct {
 	Author         string             `json:"author,omitempty"`
 	Seed           string             `json:"seed,omitempty"`
 	Icon           string             `json:"icon,omitempty"`
-	Pages          []PageSpec         `json:"pages,omitempty"`
-	Categories     []CategorySpec     `json:"project_categories,omitempty"`
-	ProjectPanels  []ProjectPanelSpec `json:"project_panels,omitempty"`
-	Actions        []ActionSpec       `json:"actions,omitempty"`
-	Skill          SkillSpec          `json:"skill,omitzero"`
-	Backend        BackendSpec        `json:"backend,omitzero"`
-	Permissions    PermissionsSpec    `json:"permissions,omitzero"`
+	Pages          []PageSpec              `json:"pages,omitempty"`
+	Categories     []CategorySpec          `json:"project_categories,omitempty"`
+	ProjectPanels  []ProjectPanelSpec      `json:"project_panels,omitempty"`
+	Collections    []pbhost.CollectionSpec `json:"collections,omitempty"`
+	Actions        []ActionSpec            `json:"actions,omitempty"`
+	Controls       []ControlSpec           `json:"controls,omitempty"`
+	Skill          SkillSpec               `json:"skill,omitzero"`
+	Backend        BackendSpec             `json:"backend,omitzero"`
+	Permissions    PermissionsSpec         `json:"permissions,omitzero"`
 
 	// Legacy inline content cannot be represented by a file path.
 	SkillMarkdown string `json:"skill_markdown,omitempty"`
@@ -69,12 +74,27 @@ type ActionSpec struct {
 	Name          string `json:"name"`
 	Description   string `json:"description,omitempty"`
 	Handler       string `json:"handler"`
+	Risk          string `json:"risk,omitempty"` // "read" | "write" | "confirm" (.almod v3)
 	LLMPrompt     string `json:"llm_prompt,omitempty"`
 	ParamsHint    string `json:"params_hint,omitempty"`
 	InputSchema   string `json:"input_schema,omitempty"`
 	OutputSchema  string `json:"output_schema,omitempty"`
 	ReadOnly      bool   `json:"read_only,omitempty"`
 	ExposeToAgent bool   `json:"expose_to_agent"`
+}
+
+// ControlSpec declares a zero-WebView native addressable/detachable micro-control in .almod v3.
+type ControlSpec struct {
+	ID             string         `json:"id"`
+	Kind           string         `json:"kind,omitempty"` // "button" | "toggle" | "field" | "select" | "kpi" | "widget"
+	Label          string         `json:"label"`
+	Subtitle       string         `json:"subtitle,omitempty"`
+	BindKVKey      string         `json:"bind_kv_key,omitempty"`
+	BindCountQuery string         `json:"bind_count_query,omitempty"`
+	Action         string         `json:"action,omitempty"`
+	DefaultArgs    map[string]any `json:"default_args,omitempty"`
+	Detachable     bool           `json:"detachable,omitempty"`
+	CompactSize    [2]int         `json:"compact_size,omitempty"`
 }
 
 type SkillSpec struct {
@@ -175,6 +195,53 @@ func ParseManifest(raw []byte) (ManifestV2, error) {
 			}
 		}
 	case 2:
+		for i := range m.Actions {
+			a := &m.Actions[i]
+			if a.Risk == "" {
+				if a.ReadOnly {
+					a.Risk = "read"
+				} else {
+					a.Risk = "write"
+				}
+			} else if a.Risk == "read" {
+				a.ReadOnly = true
+			}
+		}
+	case 3:
+		for i := range m.Actions {
+			a := &m.Actions[i]
+			if a.Handler == "" {
+				switch {
+				case a.LLMPrompt != "":
+					a.Handler = "llm"
+				case m.Backend.Type != "" || m.Backend.URL != "":
+					a.Handler = "sidecar"
+				case len(m.Collections) > 0:
+					a.Handler = "storage"
+				default:
+					a.Handler = "native"
+				}
+			}
+			if a.Risk == "" {
+				if a.ReadOnly {
+					a.Risk = "read"
+				} else {
+					a.Risk = "write"
+				}
+			}
+			if a.Risk == "read" {
+				a.ReadOnly = true
+			}
+		}
+		for i := range m.Controls {
+			c := &m.Controls[i]
+			if strings.TrimSpace(c.Kind) == "" {
+				c.Kind = "button"
+			}
+			if c.Detachable && c.CompactSize == ([2]int{}) {
+				c.CompactSize = [2]int{220, 72}
+			}
+		}
 	default:
 		return ManifestV2{}, fmt.Errorf("unsupported schema_version %d", m.SchemaVersion)
 	}
@@ -209,8 +276,13 @@ func ValidateManifest(m ManifestV2, builtinIDs map[string]bool) error {
 	if !validVersionDir(m.Version) {
 		return fmt.Errorf("invalid module version %q", m.Version)
 	}
-	if m.SchemaVersion != 0 && m.SchemaVersion != 1 && m.SchemaVersion != 2 {
+	if m.SchemaVersion != 0 && m.SchemaVersion != 1 && m.SchemaVersion != 2 && m.SchemaVersion != 3 {
 		return fmt.Errorf("unsupported schema_version %d", m.SchemaVersion)
+	}
+	if len(m.Collections) > 0 {
+		if err := (pbhost.Schema{Collections: m.Collections}).Validate(); err != nil {
+			return err
+		}
 	}
 	paths := []string{m.Icon, m.Skill.Entry}
 	seen := map[string]bool{}
@@ -242,16 +314,44 @@ func ValidateManifest(m ManifestV2, builtinIDs map[string]bool) error {
 		}
 		paths = append(paths, p.Entry)
 	}
+	declaredActions := map[string]bool{}
 	for _, a := range m.Actions {
 		if err := unique("action", a.Name); err != nil {
 			return err
 		}
+		declaredActions[a.Name] = true
 		switch a.Handler {
 		case "native", "sidecar", "llm", "storage":
 		default:
 			return fmt.Errorf("invalid handler %q for %s", a.Handler, a.Name)
 		}
+		switch a.Risk {
+		case "", "read", "write", "confirm":
+		default:
+			return fmt.Errorf("invalid risk %q for action %s", a.Risk, a.Name)
+		}
 		paths = append(paths, a.InputSchema, a.OutputSchema)
+	}
+	validCtrlKinds := []string{"button", "toggle", "field", "select", "kpi", "widget"}
+	for _, ctrl := range m.Controls {
+		if err := unique("control", ctrl.ID); err != nil {
+			return err
+		}
+		kind := ctrl.Kind
+		if kind == "" {
+			kind = "button"
+		}
+		if !slices.Contains(validCtrlKinds, kind) {
+			return fmt.Errorf("invalid control kind %q for %s", ctrl.Kind, ctrl.ID)
+		}
+		if strings.TrimSpace(ctrl.Label) == "" {
+			return fmt.Errorf("empty label for control %q", ctrl.ID)
+		}
+		if act := strings.TrimSpace(ctrl.Action); act != "" && !strings.HasPrefix(act, "action://") {
+			if !declaredActions[act] {
+				return fmt.Errorf("control %q references undeclared action %q", ctrl.ID, act)
+			}
+		}
 	}
 	for _, v := range m.Backend.Executables {
 		paths = append(paths, v)

@@ -24,6 +24,7 @@ import (
 	"agentlite/internal/memory"
 	"agentlite/internal/quick"
 	"agentlite/internal/sysmgr"
+	"agentlite/pkg/appkit"
 )
 
 const (
@@ -838,6 +839,35 @@ type CardActionRequest struct {
 	Tone   string            `json:"tone,omitempty"`
 }
 
+// Addressable Controls & ActionBus request/response types (Issue #2)
+type ControlsListResponse struct {
+	Controls []appkit.ControlSnapshot `json:"controls"`
+	Pinned   []string                 `json:"pinned"`
+	Count    int                      `json:"count"`
+}
+
+type ControlInvokeRequest struct {
+	ControlURI string         `json:"control_uri,omitempty"`
+	ActionURI  string         `json:"action_uri,omitempty"`
+	AppID      string         `json:"app_id,omitempty"`
+	Args       map[string]any `json:"args,omitempty"`
+	SessionID  string         `json:"session_id,omitempty"`
+}
+
+type ControlPinRequest struct {
+	ControlURI string `json:"control_uri"`
+}
+
+type ControlUnpinResponse struct {
+	Unpinned string   `json:"unpinned"`
+	Pinned   []string `json:"pinned"`
+}
+
+type ControlUndoRequest struct {
+	LedgerID string `json:"ledger_id,omitempty"`
+	AppID    string `json:"app_id,omitempty"`
+}
+
 // ---------- Backend Interface ----------
 
 // Backend is implemented by both shell.ControlBridge (Live IPC) and control.Headless (Standalone).
@@ -939,4 +969,12 @@ type Backend interface {
 	CloseCard(ctx context.Context, req CloseCardRequest) (CloseCardResponse, error)
 	ShowCard(ctx context.Context, req ShowCardRequest) (CardSummary, error)
 	ArrangeCards(ctx context.Context, mode string) (ArrangeCardsResponse, error)
+
+	// Addressable Controls & ActionBus (Issue #2)
+	ListControls(ctx context.Context, appID string) (ControlsListResponse, error)
+	InspectControl(ctx context.Context, controlURI string) (appkit.ControlSnapshot, error)
+	InvokeControl(ctx context.Context, req ControlInvokeRequest) (appkit.ActionResult, error)
+	PinControl(ctx context.Context, controlURI string) (appkit.ControlSnapshot, error)
+	UnpinControl(ctx context.Context, controlURI string) (ControlUnpinResponse, error)
+	UndoControl(ctx context.Context, req ControlUndoRequest) (appkit.LedgerEntry, error)
 }

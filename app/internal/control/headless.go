@@ -20,10 +20,12 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
+	"agentlite/internal/pbhost"
 	"agentlite/internal/quick"
 	"agentlite/internal/store"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
+	"agentlite/pkg/appkit"
 )
 
 // HeadlessOptions configures a standalone headless Backend.
@@ -61,6 +63,8 @@ type Headless struct {
 	skSt    *sysmgr.SkillStore
 	reg     *capability.Registry
 	mcpSrv  *mcpserver.Server
+	pb      *pbhost.Host
+	appKit  *appkit.Container
 
 	mu         sync.Mutex
 	settingsMu sync.Mutex
@@ -136,6 +140,7 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
 	h.mcpSrv.SetMemoryStore(mem)
 	h.mcpSrv.SetSessionDB(sessDB)
+	h.initAppContainer()
 	return h, nil
 }
 
@@ -151,6 +156,7 @@ func (h *Headless) Close() error {
 	if b != nil {
 		_ = b.Close()
 	}
+	h.closeAppContainer()
 	if h.sessDB != nil {
 		_ = h.sessDB.Close()
 	}

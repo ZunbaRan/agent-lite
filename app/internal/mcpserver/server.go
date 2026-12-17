@@ -27,6 +27,7 @@ import (
 	"agentlite/internal/memory"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/sysmgr"
+	"agentlite/pkg/appkit"
 )
 
 // ConfirmRequest is what a confirm card shows.
@@ -169,6 +170,7 @@ type Server struct {
 	a2aPrivacyApproved func()
 	chatSessionCtrl    ChatSessionController
 	moduleCtrl         ModuleController
+	appContainer       *appkit.Container
 }
 
 // New makes a server with every tool. Start listens.
@@ -197,6 +199,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addPluginTools()
 	s.addChatSessionTools()
 	s.addModuleTools()
+	s.addAppKitTools()
 	return s
 }
 
@@ -434,7 +437,7 @@ func (s *Server) artifactInvocation(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 			switch params.Name {
-			case "artifact_manage", "artifact_comment", "send_media", "send_file":
+			case "artifact_manage", "artifact_comment", "send_media", "send_file", "app_control":
 				ctx = WithInvocation(ctx, s.invocation(ctx))
 				var args map[string]json.RawMessage
 				if json.Unmarshal(params.Arguments, &args) == nil {

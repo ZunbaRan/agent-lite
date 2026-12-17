@@ -10,15 +10,23 @@ import (
 	"strings"
 )
 
+// ArtifactRef links a card to a versioned document without embedding its body.
+type ArtifactRef struct {
+	ID         string `json:"id"`
+	RevisionID string `json:"revision_id,omitempty"`
+	OpenMode   string `json:"open_mode,omitempty"`
+}
+
 // Card is a result, interactive UI, confirm or setup card in the chat or
 // pinned as a floating desktop card.
 type Card struct {
-	Title    string   `json:"title"`
-	Tone     string   `json:"tone,omitempty" jsonschema:"V6 HCT Seed: slate|moss|iris|terracotta|ochre|teal|rose"`
-	Width    int      `json:"width,omitempty" jsonschema:"px width; omit for mobile 376px, or 460-640 for wide split-PC modules"`
-	Pinnable *bool    `json:"pinnable,omitempty" jsonschema:"allow desktop pin (default true)"`
-	Blocks   []Block  `json:"blocks,omitempty"`
-	Actions  []Action `json:"actions,omitempty"`
+	Title       string       `json:"title"`
+	Tone        string       `json:"tone,omitempty" jsonschema:"V6 HCT Seed: slate|moss|iris|terracotta|ochre|teal|rose"`
+	Width       int          `json:"width,omitempty" jsonschema:"px width; omit for mobile 376px, or 460-640 for wide split-PC modules"`
+	Pinnable    *bool        `json:"pinnable,omitempty" jsonschema:"allow desktop pin (default true)"`
+	Blocks      []Block      `json:"blocks,omitempty"`
+	Actions     []Action     `json:"actions,omitempty"`
+	ArtifactRef *ArtifactRef `json:"artifact_ref,omitempty"`
 
 	// Host-only fields (never populated by the model).
 	Kind      string   `json:"-"` // "", "confirm", "setup", "error"
@@ -206,12 +214,14 @@ func (s SimSpec) EffectiveStep() float64 {
 
 // Action is a button on a card.
 type Action struct {
-	ID     string `json:"id,omitempty"`
-	Label  string `json:"label"`
-	Kind   string `json:"kind"`             // copy | open | ask | fill
-	Value  string `json:"value,omitempty"`  // copy: the text
-	Target string `json:"target,omitempty"` // open: a capability ID
-	Prompt string `json:"prompt,omitempty"` // ask: message to send; fill: draft prefix to prefill in input
+	ID          string       `json:"id,omitempty"`
+	Label       string       `json:"label"`
+	Kind        string       `json:"kind,omitempty"` // copy | open | ask | fill | open_artifact
+	Type        string       `json:"type,omitempty"` // alias for Kind
+	ArtifactRef *ArtifactRef `json:"artifact_ref,omitempty"`
+	Value       string       `json:"value,omitempty"`  // copy: the text
+	Target      string       `json:"target,omitempty"` // open: a capability ID
+	Prompt      string       `json:"prompt,omitempty"` // ask: message to send; fill: draft prefix to prefill in input
 }
 
 // Limits keep cards fast and focused.
@@ -343,6 +353,22 @@ func (c *Card) Normalize() []string {
 	for i := range c.Actions {
 		a := &c.Actions[i]
 		a.Kind = strings.ToLower(strings.TrimSpace(a.Kind))
+		a.Type = strings.ToLower(strings.TrimSpace(a.Type))
+		if a.Kind == "" {
+			a.Kind = a.Type
+		}
+		if a.Kind == "open_artifact" {
+			if a.Type == "" {
+				a.Type = a.Kind
+			}
+			if a.ArtifactRef == nil && strings.TrimSpace(a.Target) != "" {
+				a.Target = strings.TrimSpace(a.Target)
+				a.ArtifactRef = &ArtifactRef{ID: a.Target}
+			}
+			if a.ArtifactRef != nil && strings.TrimSpace(a.Target) == "" {
+				a.Target = a.ArtifactRef.ID
+			}
+		}
 		if strings.TrimSpace(a.ID) == "" || seenIDs[a.ID] {
 			a.ID = fmt.Sprintf("act-%d", i+1)
 		}
@@ -395,6 +421,9 @@ func (c Card) Validate(isOpenable func(id string) bool) error {
 	var errs []string
 	if strings.TrimSpace(c.Title) == "" {
 		errs = append(errs, "title is required")
+	}
+	if c.ArtifactRef != nil && strings.TrimSpace(c.ArtifactRef.ID) == "" {
+		errs = append(errs, "artifact_ref.id is required")
 	}
 	if len(c.Blocks) == 0 && len(c.Actions) == 0 {
 		errs = append(errs, "a card needs at least one block or action")
@@ -509,7 +538,22 @@ func (c Card) Validate(isOpenable func(id string) bool) error {
 			errs = append(errs, fmt.Sprintf("actions[%d]: id %q is used twice", i, a.ID))
 		}
 		ids[a.ID] = true
-		switch a.Kind {
+		kind := a.Kind
+		if kind == "" {
+			kind = a.Type
+		} else if a.Type != "" && kind != a.Type {
+			errs = append(errs, fmt.Sprintf("actions[%d]: conflicting kind and type", i))
+		}
+		if a.ArtifactRef != nil && strings.TrimSpace(a.ArtifactRef.ID) == "" {
+			errs = append(errs, fmt.Sprintf("actions[%d]: artifact_ref.id is required", i))
+		}
+		switch kind {
+		case "open_artifact":
+			if a.ArtifactRef == nil && strings.TrimSpace(a.Target) == "" {
+				errs = append(errs, fmt.Sprintf("actions[%d]: open_artifact needs target or artifact_ref.id", i))
+			} else if a.ArtifactRef != nil && strings.TrimSpace(a.Target) != "" && a.Target != a.ArtifactRef.ID {
+				errs = append(errs, fmt.Sprintf("actions[%d]: target and artifact_ref.id disagree", i))
+			}
 		case "copy":
 			if a.Value == "" {
 				errs = append(errs, fmt.Sprintf("actions[%d]: copy needs value, the text to copy", i))
@@ -527,7 +571,7 @@ func (c Card) Validate(isOpenable func(id string) bool) error {
 				errs = append(errs, fmt.Sprintf("actions[%d]: fill needs prompt, the starter text to prefill into the input box", i))
 			}
 		default:
-			errs = append(errs, fmt.Sprintf("actions[%d]: unknown kind %q; valid kinds: copy, open, ask, fill", i, a.Kind))
+			errs = append(errs, fmt.Sprintf("actions[%d]: unknown kind %q; valid kinds: copy, open, open_artifact, ask, fill", i, kind))
 		}
 	}
 	if len(errs) > 0 {

@@ -20,6 +20,9 @@ import (
 // Settings are the user's choices, kept in plaintext ~/.agent_lite/setting.json
 // (Claude Code style, zero macOS Keychain prompts across in-place upgrades).
 type Settings struct {
+	ConsoleLeftWidth  float32 `json:"console_left_width,omitempty"`
+	ConsoleRightWidth float32 `json:"console_right_width,omitempty"`
+
 	DeepSeekAPIKey  string                 `json:"deepseek_api_key,omitempty"`
 	ActiveProvider  string                 `json:"active_provider,omitempty"`  // "deepseek" | "openai-auth" | "antigravity-acp" | custom provider ID
 	CustomProviders []CustomProviderConfig `json:"custom_providers,omitempty"` // user-defined custom API providers (DS-Bot style)

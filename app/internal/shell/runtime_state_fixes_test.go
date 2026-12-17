@@ -432,6 +432,20 @@ func TestWorktreeActiveWorkDirScopePrefixRestartAndDeleteCleanup(t *testing.T) {
 	}
 }
 
+// Record the user entry inside Prompt, after the caller snapshots the branch.
+type writingPromptBackend struct{ *mockRichBackend }
+
+func (b writingPromptBackend) Prompt(text string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if strings.HasSuffix(text, "检查代码并运行测试") {
+		b.sessionMsgs = append(b.sessionMsgs, agent.SessionMessage{EntryID: "u-turn-2", Role: "user", Text: "检查代码并运行测试"})
+	} else {
+		b.sessionMsgs = append(b.sessionMsgs, agent.SessionMessage{EntryID: "u-turn-1", Role: "user", Text: "检查代码"})
+	}
+	return nil
+}
+
 // TestRealtimeUserEntryIDBackfillAndResolveTurn verifies P0-4 runtime side:
 // live user messages get their pi-go entryIDs backfilled in exact turn order,
 // and ResolveUserEntryIDForTurn matches turn #1 accurately even when turn #1's
@@ -444,11 +458,9 @@ func TestRealtimeUserEntryIDBackfillAndResolveTurn(t *testing.T) {
 	mu.Unlock()
 
 	// Turn 1: "检查代码" (substring of Turn 2!)
-	wbB.mu.Lock()
-	wbB.sessionMsgs = []agent.SessionMessage{
-		{EntryID: "u-turn-1", Role: "user", Text: "检查代码"},
-	}
-	wbB.mu.Unlock()
+	e.s.sessRT.mu.Lock()
+	e.s.sessRT.backends[wb.ID] = writingPromptBackend{wbB}
+	e.s.sessRT.mu.Unlock()
 	e.s.send("检查代码", "console-workbench")
 	waitUntil(t, 2*time.Second, func() bool {
 		e.s.runQueued()
@@ -461,7 +473,6 @@ func TestRealtimeUserEntryIDBackfillAndResolveTurn(t *testing.T) {
 	wbB.mu.Lock()
 	wbB.sessionMsgs = append(wbB.sessionMsgs,
 		agent.SessionMessage{EntryID: "a-turn-1", Role: "assistant", Text: "已完成代码检查"},
-		agent.SessionMessage{EntryID: "u-turn-2", Role: "user", Text: "检查代码并运行测试"},
 	)
 	wbB.mu.Unlock()
 	e.s.send("检查代码并运行测试", "console-workbench")

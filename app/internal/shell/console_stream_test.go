@@ -956,6 +956,20 @@ func TestConsoleStreamWbStaggerFadeCurveMonotonicAndOverlap(t *testing.T) {
 	if totalSpan < 30*time.Millisecond {
 		t.Fatalf("expected large burst to still stagger smoothly (>=30ms), got %v", totalSpan)
 	}
+
+	// 7. Rapid back-to-back bursts MUST keep mark timestamps strictly non-decreasing
+	// (preventing out-of-order character holes mid-sentence).
+	revRapid := newWbStaggerReveal(true)
+	src := ""
+	for i := range 8 {
+		src += "钟离望着窗外，嘴角有了一点不明显的弧度。"
+		revRapid.Ingest(src, t0.Add(time.Duration(i*10)*time.Millisecond))
+	}
+	for i := 1; i < len(revRapid.marks); i++ {
+		if revRapid.marks[i].bornAt.Before(revRapid.marks[i-1].bornAt) {
+			t.Fatalf("mark %d stepped backward in time: %v < %v", i, revRapid.marks[i].bornAt, revRapid.marks[i-1].bornAt)
+		}
+	}
 }
 
 func TestConsoleStreamWbSmoothScrollerConvergenceAndYield(t *testing.T) {
@@ -1050,6 +1064,18 @@ func TestConsoleStreamWbSmoothScrollerConvergenceAndYield(t *testing.T) {
 	next, _, _ := sc.Step(target-10, target+120, time.Second/60)
 	if paused := sc.ObservePosition(next-60, target+120, next); !paused || sc.following {
 		t.Fatalf("expected ObservePosition to immediately pause on upward drag (paused=%v following=%v)", paused, sc.following)
+	}
+
+	// 5b. Gentle 14px upward scroll pauses auto-follow and stays paused (never snaps back down).
+	scGentle := newWbSmoothScroller()
+	scGentle.Reset(true, 400)
+	if paused := scGentle.ObservePosition(386, 400, 400); !paused || scGentle.following {
+		t.Fatalf("expected gentle 14px upward scroll to pause auto-follow: paused=%v following=%v", paused, scGentle.following)
+	}
+	// Staying still at 386 must NOT spuriously re-engage following.
+	scGentle.ObservePosition(386, 400, 386)
+	if scGentle.following {
+		t.Fatalf("expected stationary position 14px from bottom to remain paused")
 	}
 
 	// 6. ReEngage on new user send resumes smooth tracking.

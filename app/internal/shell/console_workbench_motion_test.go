@@ -106,10 +106,13 @@ func TestWorkbenchWorklogAutoCollapseAndZeroRebuildToggle(t *testing.T) {
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	settle(ct)
 	afterDone := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"执行用时", "2 步", "所有单元测试已通过", "待确认 · 轮次 #1"} {
+	for _, want := range []string{"执行用时", "2 步", "所有单元测试已通过"} {
 		if !strings.Contains(afterDone, want) {
-			t.Fatalf("expected collapsed summary header, final answer, and smooth footer (%q) after TurnDone, got: %s", want, afterDone)
+			t.Fatalf("expected collapsed summary header and final answer (%q) after TurnDone, got: %s", want, afterDone)
 		}
+	}
+	if strings.Contains(afterDone, "待确认") {
+		t.Fatalf("must not render removed 待确认 status strip, got: %s", afterDone)
 	}
 	if strings.Contains(afterDone, "go test ./internal/shell") {
 		t.Fatalf("expected step list collapsed immediately after TurnDone, got: %s", afterDone)
@@ -344,13 +347,13 @@ func TestWorkbenchStaggeredFadeLiveRendererAndSeamlessHandoff(t *testing.T) {
 		})
 	}, 600, 460)
 
-	// Initial frame: first chunk starts staggered 180ms ease-out fade-in.
+	// Initial frame: first chunk starts native markdown.Stream word/CJK reveal & fade.
 	tt.Frame()
 	if revealed == nil || revealed.Peek() {
 		t.Fatalf("expected revealed=false while initial characters are still fading in")
 	}
-	if !tt.Animating() {
-		t.Fatalf("expected ui.OnFrame reveal loop animating while tail fades in")
+	if tt.Timers() == 0 && !tt.Animating() {
+		t.Fatalf("expected native markdown.Stream reveal timer active while tail fades in")
 	}
 
 	revBefore := e.s.revSig().Peek()
@@ -374,17 +377,17 @@ func TestWorkbenchStaggeredFadeLiveRendererAndSeamlessHandoff(t *testing.T) {
 	}
 
 	// Mark TurnDone while tail characters are still mid-fade:
-	// renderer must finish the remaining ~180ms tail fade smoothly, then hand off
-	// seamlessly to static markdown.View with 0 idle frames and 0 timers.
+	// native markdown.Stream finishes revealing & fading the tail smoothly with
+	// zero Stream->View teardown swap, then settles to 0 idle frames and 0 timers.
 	msg.done = true
 	e.s.syncStreamMsgState(msg)
 	tt.Advance(16 * time.Millisecond)
-	if !tt.Animating() {
+	if tt.Timers() == 0 && !tt.Animating() && !revealed.Peek() {
 		t.Fatalf("expected remaining tail characters to keep fading smoothly right after TurnDone")
 	}
 
-	// Advance past the 180ms + stagger window so all characters reach alpha == 1.
-	for range 25 {
+	// Advance past CatchUp (120ms) + Fade (200ms) so all characters reach alpha == 1.
+	for range 30 {
 		tt.Advance(16 * time.Millisecond)
 	}
 
@@ -493,5 +496,56 @@ func TestWorkbenchStreamingAutoFollowAndUserScrollUpPause(t *testing.T) {
 	if ext.scrollState.MaxY()-ext.scrollState.Y() > 24 {
 		t.Fatalf("expected new user send to return smoothly to bottom: y=%v maxY=%v",
 			ext.scrollState.Y(), ext.scrollState.MaxY())
+	}
+}
+
+func TestWorkbenchRightPanelClicksZeroCenterRebuild(t *testing.T) {
+	e, ct := setupWorkbenchTestEnv(t)
+	e.s.console.wbRightOpen = true
+	e.s.console.wbRightTab = "files"
+	e.s.invalidate()
+	settle(ct)
+
+	revBefore := e.s.revSig().Peek()
+	rightRevBefore := e.s.rightRevSig().Peek()
+
+	for _, tabLabel := range []string{"Changes", "Outputs", "Subagents", "Files"} {
+		if err := ct.Click(tabLabel); err != nil {
+			t.Fatalf("click right tab %q: %v", tabLabel, err)
+		}
+		settle(ct)
+	}
+
+	if got := e.s.revSig().Peek(); got != revBefore {
+		t.Fatalf("clicking right-panel tabs must NOT increment global revSig (causes left/center flicker): %d -> %d", revBefore, got)
+	}
+	if got := e.s.rightRevSig().Peek(); got <= rightRevBefore {
+		t.Fatalf("expected rightRevSig to increment on right-panel tab clicks: %d -> %d", rightRevBefore, got)
+	}
+}
+
+func TestWorkbenchSendPreservesNarrowLayoutAndExplorerWidth(t *testing.T) {
+	e, ct := setupWorkbenchTestEnv(t)
+	e.s.console.wbRightOpen = true
+	e.s.console.wbRightTab = "files"
+	e.s.console.rightWidth.Set(620)
+	e.s.invalidate()
+	settle(ct)
+
+	ext := wbExt(e.s)
+	if ext.lastMainW <= 0 || ext.lastMainW >= 500 {
+		t.Fatalf("expected narrow center pane (<500) to be recorded in lastMainW, got %v", ext.lastMainW)
+	}
+	// Trigger a center-only rebuild (simulating user send / first stream event)
+	// and verify neither narrow center layout nor right explorer width resets to 0.
+	e.s.chat.running = true
+	e.s.invalidate()
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "streaming response"})
+	settle(ct)
+	if ext.lastMainW <= 0 || ext.lastMainW >= 500 {
+		t.Fatalf("lastMainW lost narrow measurement during stream rebuild: %v", ext.lastMainW)
+	}
+	if ext.lastRightW < 540 {
+		t.Fatalf("expected wide right panel width (>=540) preserved in lastRightW, got %v", ext.lastRightW)
 	}
 }

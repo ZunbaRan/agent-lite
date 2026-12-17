@@ -317,25 +317,10 @@ func TestWorkbenchTurnActionsSettledForkAndRewind(t *testing.T) {
 		t.Fatalf("expected clipboard='第二轮回复正文', got %q", e.s.testClipboard)
 	}
 
-	// 3. Settled bar starts UNCONFIRMED by default: 待确认 -> 已确认 -> 待确认
+	// 3. Removed pointless 待确认 / 标记已确认 status strip; keep real Rewind action.
 	joined := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "待确认 · 轮次 #2") {
-		t.Fatalf("expected initial Settled bar to default to 待确认 · 轮次 #2, got: %s", joined)
-	}
-	if err := ct.Click("标记已确认"); err != nil {
-		t.Fatalf("click 标记已确认: %v", err)
-	}
-	settle(ct)
-	joined = strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "已确认 · 轮次 #2") {
-		t.Fatalf("expected Settled bar to toggle to 已确认 · 轮次 #2, got: %s", joined)
-	}
-	if err := ct.Click("取消确认"); err != nil {
-		t.Fatalf("click 取消确认: %v", err)
-	}
-	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "待确认 · 轮次 #2") {
-		t.Fatalf("expected Settled bar toggled back to 待确认 · 轮次 #2")
+	if strings.Contains(joined, "待确认") || strings.Contains(joined, "标记已确认") {
+		t.Fatalf("must not render removed 待确认/标记已确认 status strip, got: %s", joined)
 	}
 
 	// 4. Rewind modal on turn #2 -> truncates msgs before msg id=3 and restores prompt
@@ -433,10 +418,16 @@ func TestWorkbenchWorklogRealTraceAndThreadDetails(t *testing.T) {
 		t.Fatalf("expanded step missing real trace result, got: %s", joined)
 	}
 
-	// Open Thread Details popover -> verify live git branch, Sync, Add Script
-	if err := ct.Click("线程详情与工作区"); err != nil {
-		t.Fatalf("click thread details: %v", err)
+	// Thread Details header button is removed; header keeps only the single Right Panel toggle.
+	if err := ct.Click("线程详情与工作区"); err == nil {
+		t.Fatalf("expected redundant 线程详情与工作区 header button to be removed")
 	}
+	if err := ct.Click("展开 / 收起执行终端"); err == nil {
+		t.Fatalf("expected redundant 展开 / 收起执行终端 header button to be removed")
+	}
+	// Opening details programmatically still works for script modal save verification.
+	e.s.console.wbDetailsOpen = true
+	e.s.invalidate()
 	settle(ct)
 	joined = strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{"Git 分支", "feat/wb-parity", "同步 / 刷新工作区状态", "添加工作台脚本"} {
@@ -574,31 +565,24 @@ func TestWorkbenchFilesGroupingMarkdownPreviewCiteAndTerminalLog(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Diff", "Files", "Preview", "Skills", "docs/", "src/", "guide.md", "main.go", "交互终端", "执行日志"} {
+	for _, want := range []string{"Files", "Changes", "Outputs", "docs/", "src/", "guide.md", "main.go"} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("Files/Terminal view missing %q in: %s", want, joined)
+			t.Fatalf("Files view missing %q in: %s", want, joined)
+		}
+	}
+	for _, unwanted := range []string{"Terminal", "Skills", "技能", "交互终端"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("Workbench right panel must not show removed %q in: %s", unwanted, joined)
 		}
 	}
 
-	// Switch bottom terminal drawer to 执行日志 tab to verify trace logs & status badge
-	if err := ct.Click("执行日志"); err != nil {
-		t.Fatalf("click 执行日志 tab: %v", err)
-	}
-	settle(ct)
-	joined = strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"空闲 · 就绪", "custom-terminal-event-123"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("Trace logs tab missing %q in: %s", want, joined)
-		}
-	}
-
-	// Click docs/guide.md -> opens Markdown Preview with viewer badge + @ 引用到工作台
+	// Click docs/guide.md -> opens Markdown preview with relative path + @ 引用到工作台
 	if err := ct.Click("docs/guide.md"); err != nil {
 		t.Fatalf("click docs/guide.md: %v", err)
 	}
 	settle(ct)
 	joined = strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Markdown Viewer", "Workbench Guide", "@ 引用到工作台"} {
+	for _, want := range []string{"docs/guide.md", "Workbench Guide", "@ 引用到工作台"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Markdown preview missing %q in: %s", want, joined)
 		}
@@ -611,27 +595,6 @@ func TestWorkbenchFilesGroupingMarkdownPreviewCiteAndTerminalLog(t *testing.T) {
 	settle(ct)
 	if len(wbExt(e.s).chips) != 1 || wbExt(e.s).chips[0].value != filepath.Join("docs", "guide.md") {
 		t.Fatalf("expected docs/guide.md chip attached, got %+v", wbExt(e.s).chips)
-	}
-
-	// Terminal running status & Clear button
-	e.s.chat.running = true
-	e.s.chat.tool = "git_diff"
-	e.s.invalidate()
-	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "运行中 · git_diff") {
-		t.Fatalf("expected running status badge in terminal drawer")
-	}
-	e.s.chat.running = false
-	e.s.invalidate()
-	settle(ct)
-
-	if err := ct.Click("清空日志"); err != nil {
-		t.Fatalf("click 清空日志: %v", err)
-	}
-	settle(ct)
-	joined = strings.Join(ct.Texts(), " | ")
-	if strings.Contains(joined, "custom-terminal-event-123") || !strings.Contains(joined, "等待新的工作台事件") {
-		t.Fatalf("expected terminal log cleared, got: %s", joined)
 	}
 }
 

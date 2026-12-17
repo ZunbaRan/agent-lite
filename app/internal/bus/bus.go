@@ -54,6 +54,18 @@ func (b *Bus) Publish(e Event) {
 	}
 }
 
+// FormatNow returns a timestamp-only [context] block without draining the
+// global personal-app event queue. Used by isolated sessions (Workbench, Side
+// Chat, Delegated Child, SideTask) so personal desktop events never bleed across
+// contexts or get stolen from Main Chat.
+func FormatNow(now time.Time) string {
+	var s strings.Builder
+	s.WriteString("[context]\n")
+	fmt.Fprintf(&s, "- now: %s\n", now.Format("Mon 2006-01-02 15:04 -07:00"))
+	s.WriteString("[/context]\n")
+	return s.String()
+}
+
 // Take returns the context block for the next prompt and empties the queue.
 // now is always included, so the agent knows the date and time.
 func (b *Bus) Take(now time.Time) string {

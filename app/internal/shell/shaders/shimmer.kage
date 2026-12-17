@@ -1,0 +1,15 @@
+package main
+
+var Phase float
+var Base vec4
+var Shine vec4
+
+// Glyph coverage comes from Shader.Fill. Keep the band slanted and start
+// and finish off the glyphs, so the wrap back to zero is invisible.
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := rectSize()
+	x := (pos.x + 0.32*(pos.y - 0.5*size.y)) / size.x
+	d := x - (Phase*2 - 0.5)
+	col := mix(Base, Shine, exp(-d*d*28))
+	return vec4(col.rgb*col.a, col.a)
+}

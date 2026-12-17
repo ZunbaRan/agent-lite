@@ -333,15 +333,15 @@ func TestStepSummaryClassificationAndLiveStreamingAndDefaultUnsettled(t *testing
 		t.Fatalf("expected live streaming indicator, got: %s", joined)
 	}
 
-	// 3. After completion: defaults to 待确认 and hides 查看 Diff (+0 -0) when diff cache is empty
+	// 3. After completion: hides removed 待确认 status and hides 查看 Diff (+0 -0) when diff cache is empty
 	e.s.chat.running = false
 	e.s.chat.msgs[1].done = true
 	e.s.console.wbDiffCache = nil
 	e.s.invalidate()
 	settle(ct)
 	joined = strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "待确认 · 轮次 #1") {
-		t.Fatalf("expected default unconfirmed status '待确认 · 轮次 #1', got: %s", joined)
+	if strings.Contains(joined, "待确认 · 轮次 #1") {
+		t.Fatalf("must not render removed 待确认 status, got: %s", joined)
 	}
 	if strings.Contains(joined, "查看 Diff (+0 -0)") {
 		t.Fatalf("must hide meaningless '查看 Diff (+0 -0)' when no diff exists, got: %s", joined)

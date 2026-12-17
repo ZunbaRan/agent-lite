@@ -34,14 +34,11 @@ func (f *fragment) calendarView() {
 
 			// Top bar: quick jumps to Gantt / Todos / Reminders + Add Event button
 			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-				mini("cal-open-gantt", s.tr("甘特图 ↗", "Gantt ↗")).OnClick(func() {
-					s.openFragment("calendar:gantt", nil, "user")
-				})
 				mini("cal-jump-todo", s.tr("待办", "Todos")).OnClick(func() {
-					s.openFragment("todo:list", nil, "user")
+					f.visit("todo:list")
 				})
 				mini("cal-jump-rem", s.tr("提醒", "Alerts")).OnClick(func() {
-					s.openFragment("reminder:list", nil, "user")
+					f.visit("reminder:list")
 				})
 				ui.Box().Style(style.Grow(1))
 				adding := f.fields["add_ev"] == "1"
@@ -72,7 +69,7 @@ func (f *fragment) calendarView() {
 			}
 		})
 
-		ui.ScrollView().Key("cal-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.ScrollView().Key("cal-scroll").TrackScroll(f.pageScroll()).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
@@ -103,14 +100,11 @@ func (f *fragment) calendarGanttView() {
 			now := s.data.Now()
 
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				mini("gantt-open-cal", s.tr("月历 ↗", "Calendar ↗")).OnClick(func() {
-					s.openFragment("calendar:view", nil, "user")
-				})
 				mini("gantt-open-todo", s.tr("待办", "Todos")).OnClick(func() {
-					s.openFragment("todo:list", nil, "user")
+					f.visit("todo:list")
 				})
 				mini("gantt-open-rem", s.tr("提醒", "Alerts")).OnClick(func() {
-					s.openFragment("reminder:list", nil, "user")
+					f.visit("reminder:list")
 				})
 				ui.Box().Style(style.Grow(1))
 				adding := f.fields["add_ev"] == "1"
@@ -140,7 +134,7 @@ func (f *fragment) calendarGanttView() {
 			}
 		})
 
-		ui.ScrollView().Key("gantt-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.ScrollView().Key("gantt-scroll").TrackScroll(f.pageScroll()).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
@@ -665,16 +659,20 @@ func (f *fragment) renderCalendarEventCard(ev apps.CalendarEvent, now time.Time)
 	})
 }
 
+func (f *fragment) ganttDays() int {
+	switch f.fields["gantt_zoom"] {
+	case "7":
+		return 7
+	case "30":
+		return 30
+	}
+	return 14
+}
+
 func (f *fragment) calendarGanttBody() {
 	s := f.s
 	now := s.data.Now()
-	days := 14
-	switch f.fields["gantt_zoom"] {
-	case "7":
-		days = 7
-	case "30":
-		days = 30
-	}
+	days := f.ganttDays()
 	projFilter := f.fields["gantt_proj"]
 
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
@@ -926,11 +924,11 @@ func (f *fragment) calendarGanttBody() {
 								s.invalidate()
 							})
 							mini("g-open-todo-"+it.ID, s.tr("打开待办", "Open Todos")).OnClick(func() {
-								s.openFragment("todo:list", nil, "user")
+								f.visit("todo:list")
 							})
 						} else if it.Kind == "reminder" {
 							mini("g-open-rem-"+it.ID, s.tr("打开提醒", "Open Alerts")).OnClick(func() {
-								s.openFragment("reminder:list", nil, "user")
+								f.visit("reminder:list")
 							})
 						} else if it.Kind == "event" {
 							mini("g-del-ev-"+it.ID, s.tr("删除日程", "Delete")).OnClick(func() {

@@ -319,13 +319,13 @@ func (f *fragment) todos() {
 	ui.Row().Key("todo-links").Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 		fine(s.tr("联动视图：", "Linked:")).Style(style.Grow(1))
 		mini("td-open-cal", s.tr("日程", "Calendar")).OnClick(func() {
-			s.openFragment("calendar:view", nil, "user")
+			f.visit("calendar:view")
 		})
 		mini("td-open-gantt", s.tr("甘特图", "Gantt")).OnClick(func() {
-			s.openFragment("calendar:gantt", nil, "user")
+			f.visit("calendar:gantt")
 		})
 		mini("td-open-rem", s.tr("提醒", "Reminders")).OnClick(func() {
-			s.openFragment("reminder:list", nil, "user")
+			f.visit("reminder:list")
 		})
 	})
 	addSig := s.strSig(f.inst+":add", &f.draft)
@@ -346,7 +346,7 @@ func (f *fragment) todos() {
 		s.invalidate()
 	})
 	list := s.data.Todos.List(todoFilters[f.filter])
-	ui.ScrollView().Key("rows").Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().Key("rows").TrackScroll(f.pageScroll()).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Gap(2), style.Padding(0, 0, 24, 0)).Children(func() {
 			if len(list) == 0 {
 				emptyState(s.tr("暂无待办事项。", "Nothing here."))
@@ -468,7 +468,7 @@ func (f *fragment) notes() {
 		s.setStr(f.inst+":add", &f.draft, "")
 		s.invalidate()
 	})
-	ui.ScrollView().Key("rows").Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().Key("rows").TrackScroll(f.pageScroll()).Style(style.Grow(1)).Children(func() {
 		ui.Dynamic(func() {
 			q := qSig.Get()
 			if q == "" && f.query != "" {
@@ -520,13 +520,13 @@ func (f *fragment) reminders() {
 	ui.Row().Key("rem-links").Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 		fine(s.tr("联动视图：", "Linked:")).Style(style.Grow(1))
 		mini("rm-open-cal", s.tr("日程", "Calendar")).OnClick(func() {
-			s.openFragment("calendar:view", nil, "user")
+			f.visit("calendar:view")
 		})
 		mini("rm-open-gantt", s.tr("甘特图", "Gantt")).OnClick(func() {
-			s.openFragment("calendar:gantt", nil, "user")
+			f.visit("calendar:gantt")
 		})
 		mini("rm-open-todo", s.tr("待办", "Todos")).OnClick(func() {
-			s.openFragment("todo:list", nil, "user")
+			f.visit("todo:list")
 		})
 	})
 	addSig := s.strSig(f.inst+":add", &f.draft)
@@ -553,7 +553,7 @@ func (f *fragment) reminders() {
 	}
 	fired := s.data.Reminders.Unseen()
 	up := s.data.Reminders.Upcoming()
-	ui.ScrollView().Key("rows").Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().Key("rows").TrackScroll(f.pageScroll()).Style(style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Gap(2)).Children(func() {
 			if len(fired)+len(up) == 0 {
 				emptyState(s.tr("暂无提醒。", "No reminders."))
@@ -913,7 +913,7 @@ func (f *fragment) clips() {
 				})
 			}
 		}
-		ui.ScrollView().Key("rows").Style(style.Grow(1)).Children(func() {
+		ui.ScrollView().Key("rows").TrackScroll(f.pageScroll()).Style(style.Grow(1)).Children(func() {
 			ui.Column().Style(style.Gap(2), style.Padding(0, 0, 28, 0)).Children(func() {
 				if len(list) == 0 {
 					msg := s.tr("在任意应用复制文字、图片或链接后会自动出现在这里。", "Copy something in any app and it shows up here.")
@@ -1120,7 +1120,7 @@ func (f *fragment) snippets() {
 			s.openSidecar(f, "snippet_edit", "new")
 		})
 	})
-	ui.ScrollView().Key("rows").Style(style.Grow(1)).Children(func() {
+	ui.ScrollView().Key("rows").TrackScroll(f.pageScroll()).Style(style.Grow(1)).Children(func() {
 		ui.Dynamic(func() {
 			q := qSig.Get()
 			if q == "" && f.query != "" {
@@ -1237,7 +1237,7 @@ func (f *fragment) today() {
 		kit.CookieHero("today-cookie", tealSeed, 52, s.tr("查看待办清单", "Open Todos"), false, now, func() {
 			ui.Textf("%d%%", pct).Style(style.Font(theme.Display), style.FontSize(12.5), style.FontWeight(600), style.TextColor(tealSeed.OnPrimary), style.FontFeatures("tnum"))
 		}).OnClick(func() {
-			s.openFragment("todo:list", nil, "user")
+			f.visit("todo:list")
 		})
 	})
 	// Two Fig 2-style SparklineKPI tiles (Teal Seed).
@@ -1299,7 +1299,7 @@ func (f *fragment) today() {
 			btnEl("Focus on the first one", btnPlain, true).Key("today-focus").OnClick(func() {
 				if _, err := s.data.Timers.Start(apps.DefaultFocus, first.Title, apps.KindFocus); err == nil {
 					s.usage.log("today_card", map[string]any{"which": "brief", "action": "focus"})
-					s.openFragment("timer:list", nil, "today")
+					f.visit("timer:list")
 				}
 			})
 		}

@@ -31,6 +31,7 @@ const (
 type SurfaceKind string
 
 const (
+	SurfaceKindArtifact    SurfaceKind = "artifact"
 	SurfaceKindModule      SurfaceKind = "module"
 	SurfaceKindProject     SurfaceKind = "project"
 	SurfaceKindSettingsCat SurfaceKind = "settings-category"
@@ -323,6 +324,8 @@ func isCompactSettingSurface(itemID string) bool {
 // surfaceDefaultSize returns the canonical floating-card dimensions for a normalized surface ID.
 func surfaceDefaultSize(normID string) (int, int) {
 	switch {
+	case strings.HasPrefix(normID, "artifact:"):
+		return 680, 620
 	case strings.HasPrefix(normID, "setting:"):
 		itemID := strings.TrimPrefix(normID, "setting:")
 		if isCompactSettingSurface(itemID) {
@@ -701,6 +704,17 @@ func (s *Shell) LookupSurface(id string) (SurfaceSpec, bool) {
 	if norm == "" {
 		return SurfaceSpec{}, false
 	}
+	if key, ok := strings.CutPrefix(norm, "artifact:"); ok {
+		if key == "" || s.artifactSvc == nil {
+			return SurfaceSpec{}, false
+		}
+		a, err := s.artifactSvc.Get(key)
+		if err != nil || a.SessionID != "" && a.SessionID != s.activeSessID() {
+			return SurfaceSpec{}, false
+		}
+		w, h := surfaceDefaultSize(norm)
+		return SurfaceSpec{ID: norm, Kind: SurfaceKindArtifact, TargetParam: key, Title: a.Title, BoardView: cViewChat, DefaultW: w, DefaultH: h, Seed: theme.SeedMoss}, true
+	}
 	for _, spec := range s.SurfaceCatalog() {
 		if strings.EqualFold(spec.ID, norm) {
 			return spec, true
@@ -769,6 +783,20 @@ func (s *Shell) TearOutSurface(id string) (*fragment, error) {
 		s.invalidate()
 		return f, nil
 	}
+	if spec.Kind == SurfaceKindArtifact {
+		c := s.artifacts()
+		d := c.document(spec.TargetParam)
+		if d == nil || d.session != s.activeSessID() {
+			fresh, err := loadArtifact(s.artifactSvc, OpenArtifactIntent{ArtifactID: spec.TargetParam, SessionID: s.activeSessID()}, s.artifactRoots())
+			if err != nil {
+				return nil, err
+			}
+			d = c.adopt(fresh)
+		}
+		if d.host == nil || d.host.where != HostFloatingCard || s.frags.byID(SurfaceFragmentID(spec.ID)) == nil {
+			c.mount(d, HostFloatingCard)
+		}
+	}
 	fragID := SurfaceFragmentID(spec.ID)
 	f := s.openFragment(fragID, map[string]string{"surface": spec.ID}, "user")
 	s.invalidate()
@@ -802,6 +830,14 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 	}
 	s.ShowConsole("dock")
 	switch spec.Kind {
+	case SurfaceKindArtifact:
+		c := s.artifacts()
+		if d := c.document(spec.TargetParam); d != nil && d.session == s.activeSessID() {
+			c.mount(d, HostBoard)
+			s.consoleSwitchView(cViewChat)
+		} else {
+			return c.Open(OpenArtifactIntent{ArtifactID: spec.TargetParam, Host: HostBoard})
+		}
 	case SurfaceKindModule:
 		if spec.BoardView == cViewModulePage {
 			if modID, pageID, ok := strings.Cut(spec.TargetParam, "/"); ok {
@@ -908,9 +944,24 @@ func (s *Shell) surfaceGlyph(spec SurfaceSpec) string {
 // (HostFloatingCard).
 func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragment) {
 	switch spec.Kind {
+	case SurfaceKindArtifact:
+		lookDynamic(func() {
+			_ = s.revSig().Get()
+			d := s.artifacts().document(spec.TargetParam)
+			if d == nil || d.session != s.activeSessID() || d.host == nil || d.host.where != host {
+				fine(s.tr("请切回原会话", "Return to the original session"))
+				return
+			}
+			d.host.win = s.moduleSurfaceContext(host, f).Window
+			s.renderWithSurfaceHostSeed(host, spec.Seed, func() { s.renderArtifactViewer(d.host) })
+		})
 	case SurfaceKindSettingItem:
 		if host == HostFloatingCard {
-			ui.ScrollView().Key("surf-scroll-" + spec.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			sv := ui.ScrollView().Key("surf-scroll-" + spec.ID)
+			if f != nil {
+				sv = sv.TrackScroll(f.pageScroll())
+			}
+			sv.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
@@ -918,7 +969,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 						_ = f.liveSizeSig().Get()
 					}
 					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
-						ui.Column().Key("surf-set-item-" + spec.TargetParam).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+						ui.Column().Key("surf-set-item-"+spec.TargetParam).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 							if !s.renderSettingItem(spec.TargetParam, host) {
 								fine(s.tr("该设置项暂不可用。", "This setting is unavailable."))
 							}
@@ -934,7 +985,11 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 
 	case SurfaceKindSettingsCat:
 		if host == HostFloatingCard {
-			ui.ScrollView().Key("surf-scroll-" + spec.ID).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			sv := ui.ScrollView().Key("surf-scroll-" + spec.ID)
+			if f != nil {
+				sv = sv.TrackScroll(f.pageScroll())
+			}
+			sv.Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
@@ -942,7 +997,10 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 						_ = f.liveSizeSig().Get()
 					}
 					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
-						ui.Column().Key("surf-set-cat-" + spec.TargetParam).Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+						ui.Column().Key("surf-set-cat-"+spec.TargetParam).Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+							if f != nil {
+								mini("browse-items", s.tr("查看单项设置", "Browse individual settings")).OnClick(func() { f.togglePageMenu("pages") })
+							}
 							s.renderSettingsCategoryTab(spec.TargetParam)
 						})
 					})

@@ -32,7 +32,6 @@ const (
 type panelScrollState struct {
 	state           *ui.ScrollState
 	sessID          string
-	lastInnerH      float32
 	lastMsgCount    int
 	lastScrollMaxY  float32
 	savedScrollY    float32
@@ -123,7 +122,7 @@ func (s *Shell) panelPendingNextSugs() bool {
 func (s *Shell) panelOnTurnDone(turnID int) {
 	s.ps.turnDoneGen++
 	gen := s.ps.turnDoneGen
-	if s.suggester != nil && s.settings.get().smartSuggestEnabled() && !s.needsSetup() && len(s.chat.msgs) > 0 {
+	if !s.IsConsoleVisible() && s.suggester != nil && s.settings.get().smartSuggestEnabled() && !s.needsSetup() && len(s.chat.msgs) > 0 {
 		s.ps.turnDoneAt = time.Now()
 		if s.panel != nil {
 			// Fallback wake: if async SuggestNext fails or exceeds the hold window
@@ -757,7 +756,7 @@ func (s *Shell) messageVisible(m *message) bool {
 		return false
 	}
 	if m.role == roleAgent {
-		return strings.TrimSpace(m.text) != ""
+		return strings.TrimSpace(m.text) != "" || len(m.parts) > 0
 	}
 	return true
 }
@@ -773,6 +772,7 @@ func (s *Shell) hasVisibleChatMsgs() bool {
 
 func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 	hasMsgs := ui.NewMemo(func() bool {
+		_ = s.mediaTailSignal().Get()
 		_ = s.revSig().Get()
 		_ = s.streamBusySig().Get()
 		return s.hasVisibleBotIMMsgs() || s.botIMShouldShowTyping()
@@ -845,7 +845,6 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 			sessSwitched := false
 			if ps.sessID != s.sess.activeID {
 				ps.sessID = s.sess.activeID
-				ps.lastInnerH = 0
 				ps.lastMsgCount = 0
 				ps.lastScrollMaxY = 0
 				ps.savedScrollY = 0
@@ -884,10 +883,14 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 				inner.Children(func() {
 					for idx, m := range s.chat.msgs {
 						if !s.botIMMessageVisible(m) {
+							if m != nil && m.role == roleAgent {
+								s.renderMessagePartsSized(m, true)
+							}
 							continue
 						}
 						s.panelRenderMessageItem(idx, m)
 					}
+					s.renderMediaTailSized(true)
 					s.renderBotIMTypingIndicator(false, "p")
 					// Inline next-step bubbles subscribe to inSig locally so typing
 					// never rebuilds the ScrollView or interrupts markdown.Stream,
@@ -987,14 +990,15 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 			svSz := sv.Size()
 			inSz := inner.Size()
 			msgCount := len(s.chat.msgs)
+			var followTarget scrollFollowTarget
 			ui.Effect(func() {
 				sh := svSz.Get().Height
 				ih := inSz.Get().Height
 				if sh <= 0 {
 					return
 				}
+				targetBottom, targetChanged := followTarget.update(ih, sh)
 				if ih <= sh {
-					ps.lastInnerH = ih
 					ps.lastMsgCount = msgCount
 					ps.forceScroll = false
 					ps.restoringScroll = false
@@ -1002,14 +1006,12 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 					ps.lastObservedY = 0
 					return
 				}
-				targetBottom := ih - sh
 				if ps.restoringScroll {
 					restoreY := targetBottom
 					if !ps.stickToBottom && !ps.forceScroll {
 						restoreY = min(ps.savedScrollY, targetBottom)
 					}
 					ps.state.ScrollTo(0, restoreY)
-					ps.lastInnerH = ih
 					ps.lastMsgCount = msgCount
 					ps.savedScrollY = restoreY
 					ps.lastObservedY = restoreY
@@ -1018,11 +1020,9 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 					ps.restoringScroll = false
 					return
 				}
-				grew := ih > ps.lastInnerH+1
 				newMsg := msgCount > ps.lastMsgCount
 				forced := ps.forceScroll
-				if grew || newMsg || forced {
-					ps.lastInnerH = ih
+				if targetChanged || newMsg || forced {
 					ps.lastMsgCount = msgCount
 					ps.forceScroll = false
 					if !ps.stickToBottom && !forced {
@@ -1083,6 +1083,7 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 				s.applyBotIMStickerPose(abub, m.id, 0.08, 0.85)
 				abub.Children(func() {
 					s.agentText(m, 13.5)
+					s.renderMessagePartsSized(m, true)
 					s.renderBotIMStickerFlash(m.id, 6, 18, 18, 18, false)
 				})
 				if t := s.traceEndingAt(idx); t != nil {
@@ -1244,6 +1245,7 @@ func (s *Shell) message(m *message) {
 					s.renderBotIMStickerFlash(m.id, 18, 6, 18, 18, true)
 				})
 			})
+			s.renderMessagePartsSized(m, true)
 			if len(m.ctx) > 0 && s.settings.get().DeveloperMode {
 				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 					ui.Row().Style(style.Gap(2)).Children(func() {
@@ -1270,6 +1272,7 @@ func (s *Shell) message(m *message) {
 		s.applyBotIMStickerPose(abub, m.id, 0.08, 0.85)
 		abub.Children(func() {
 			s.agentText(m, 13.5)
+			s.renderMessagePartsSized(m, true)
 			s.renderBotIMStickerFlash(m.id, 6, 18, 18, 18, false)
 		})
 	case roleStep:
@@ -1438,7 +1441,7 @@ func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 		size = 13.5
 	}
 	live := s.panel != nil
-	key := fmt.Sprintf("%s:%v:%.2f", theme.Skin(), live, size)
+	key := fmt.Sprintf("%s:%.2f", s.markdownCacheKey(), size)
 	if s.ps.streamMdOpts != nil && s.ps.streamMdKey == key {
 		return s.ps.streamMdOpts
 	}
@@ -1847,55 +1850,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						})
 					}
 				})
-				lookDynamic(func() {
-					_ = s.revSig().Get()
-					slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
-					bg, fg := theme.SurfaceContainer, theme.Ink2
-					if slashOn {
-						bg, fg = theme.SecContainer, theme.OnSecContainer
-					}
-					ui.Box().Key("slash-btn").Style(
-						style.Width(26), style.Height(26), style.Radius(13), style.Margin(0, 2, 5, 0),
-						style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("玩法与快捷指令", "Playbooks & Slash Commands")).Tooltip(s.tr("打开玩法与快捷指令菜单 (/)", "Open playbooks & slash menu (/)")).Children(func() {
-						ui.Text("/").Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.Margin(style.AutoMargin))
-					}).OnClick(func() {
-						if strings.TrimSpace(s.chat.input) == "/" {
-							s.SetDraftText(s.DraftSessionID(), "")
-							s.chat.sugClosed = true
-						} else {
-							s.SetDraftText(s.DraftSessionID(), "/")
-							s.chat.sugClosed = false
-							s.chat.sel = -1
-						}
-						s.focusInput = true
-						s.invalidate()
-					})
-				})
-				lookDynamic(func() {
-					_ = s.revSig().Get()
-					_ = s.themeSig().Get()
-					hasImgs := len(s.chat.pendingImages) > 0
-					bg, fg := theme.SurfaceContainer, theme.Ink2
-					if hasImgs {
-						bg, fg = theme.SecContainer, theme.OnSecContainer
-					}
-					ui.Box().Key("panel-appshot").Style(
-						style.Width(26), style.Height(26), style.Radius(13), style.Margin(0, 0, 5, 0),
-						style.Background(bg), style.Hover(style.Background(func() style.Color {
-							if hasImgs {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("AppShot 抓取前台窗口截图", "Capture Foreground Window AppShot")).Tooltip(s.tr("AppShot 抓取前台窗口截图", "Capture foreground window screenshot (AppShot)")).Children(func() {
-						ui.Icon(lucide.Camera()).Style(style.FontSize(13), style.TextColor(fg), style.Margin(style.AutoMargin))
-					}).OnClick(func() {
-						s.triggerAppShot()
-					})
-				})
+				s.uploadPlusButton("panel-upload", 28).Style(style.Margin(0, 0, 4, 0))
 				ui.Box().Key("inwrap").Style(
 					style.Grow(1), style.MinWidth(0), style.Margin(2, 0),
 					style.Radius(12), style.Overflow(style.Clip),
@@ -1925,7 +1880,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						case draft == "" && ghost != "" && focused:
 							return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 						default:
-							return s.tr("发消息 · / 玩法 · ⌘K", "Ask anything · / · ⌘K")
+							return s.tr("发消息 · ⌘K", "Message · ⌘K")
 						}
 					}).OnPaste(func(text string) bool {
 						return s.TryPasteComposerAttachmentWithText(text)

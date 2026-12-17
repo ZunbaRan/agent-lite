@@ -3763,14 +3763,13 @@ func (s *Shell) consoleSettingsView() {
 		ve.settingsTab = "domains"
 	}
 
-	lk := curLook()
-	// Full-height left-right split layout
-	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
-		// Left full-height fixed 1D Settings Navigation Rail (212px)
-		ui.ScrollView().Key("c-set-nav-scroll").Style(style.Width(212), style.Height(style.Fill), style.NoShrink(true), style.Background(theme.Surface)).Children(func() {
+	// Full-height left-right split layout inside the white content pane (zero vertical divider!)
+	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+		// Left full-height fixed 1D Settings Navigation Rail (212px, MD3 SecContainer capsule indicator)
+		ui.ScrollView().Key("c-set-nav-scroll").Style(style.Width(212), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
 			ui.Column().Key("c-set-nav").Style(
 				style.Width(style.Fill), style.Padding(20, 12), style.Gap(3),
-				style.Background(theme.Surface),
+				style.Background(theme.SurfaceLowest),
 			).Children(func() {
 				ui.Text(s.tr("设置", "Settings")).Style(
 					style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600),
@@ -3780,9 +3779,9 @@ func (s *Shell) consoleSettingsView() {
 					act := ve.settingsTab == id && strings.TrimSpace(ia.settingsQuery) == ""
 					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 					if act {
-						bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
-					hoverBg := lk.RowHover
+					hoverBg := theme.SurfaceHigh
 					if act {
 						hoverBg = bg
 					}
@@ -3790,12 +3789,9 @@ func (s *Shell) consoleSettingsView() {
 						style.Height(36), style.Padding(0, 12), style.Radius(999), style.Gap(8), style.Align(style.Center),
 						style.Background(bg), style.Hover(style.Background(hoverBg)), style.Cursor(style.CursorPointer),
 					)
-					if act && lk.E < 0.5 {
-						st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
-					}
 					ui.Row().Key("settab-"+id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
 						ui.Icon(ico).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
-						ui.Text(lbl).Style(style.FontSize(lk.Type.Body), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						ve.settingsTab = id
 						ia.highlightSettingID = ""
@@ -3811,7 +3807,7 @@ func (s *Shell) consoleSettingsView() {
 				navItem("shortcuts", s.tr("快捷键", "Shortcuts"), lucide.Keyboard())
 				navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
 				navItem("privacy", s.tr("权限与隐私", "Permissions & Privacy"), lucide.ShieldCheck())
-				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(lk.Divider))
+				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(theme.Line))
 				navItem("domains", s.tr("工作模块", "Modules"), lucide.Layers())
 				navItem("channels", s.tr("消息渠道", "Channels"), lucide.Cable())
 				navItem("team", s.tr("团队", "Team"), lucide.Users())
@@ -3820,25 +3816,25 @@ func (s *Shell) consoleSettingsView() {
 		})
 
 		// Right column: Sticky Header (Back + Breadcrumb + Filter) + Independent ScrollView
-		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
+		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 			s.consoleSettingsStickyHeader()
-			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(lk.Canvas)).Children(func() {
+			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 				ui.Column().Key("c-set-body").Style(
 					style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(14, 28, 44, 20), style.Gap(lk.Gap),
+					style.Padding(14, 28, 44, 20), style.Gap(14),
 				).Children(func() {
 					s.consoleSettingsTopControls()
 
 					if ve.notice != "" {
 						ui.Row().Key("cv-notice").Style(
-							style.Padding(9, 14), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
-							style.Background(lk.TonalBg),
+							style.Padding(9, 14), style.Radius(12), style.Gap(8), style.Align(style.Center),
+							style.Background(accent.Container),
 						).Children(func() {
-							ui.Text(ve.notice).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(lk.TonalFg), style.Grow(1))
+							ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
 							ui.Box().Key("cv-notice-x").Style(
 								style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-								ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(lk.TonalFg))
+								ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
 							}).OnClick(func() {
 								ve.notice = ""
 								s.invalidate()

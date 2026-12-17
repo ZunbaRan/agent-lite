@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
-	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
@@ -90,7 +89,6 @@ type liteState struct {
 	// velocity-preserving critically-damped spring follow, upward-scroll yield).
 	scrollState     *ui.ScrollState
 	scrollTurnKey   string
-	lastInnerH      float32
 	lastMsgCount    int
 	lastScrollMaxY  float32
 	savedScrollY    float32
@@ -122,7 +120,6 @@ func (s *Shell) liteScrollState() *ui.ScrollState {
 
 func (s *Shell) resetLiteScroll() {
 	s.lite.scrollTurnKey = ""
-	s.lite.lastInnerH = 0
 	s.lite.lastMsgCount = 0
 	s.lite.lastScrollMaxY = 0
 	s.lite.savedScrollY = 0
@@ -137,7 +134,7 @@ func (s *Shell) resetLiteScroll() {
 // AtOnce reveal (0 timers / 0 idle frames) in headless ui.Tester runs.
 func (s *Shell) liteStreamMarkdownOpts() *markdown.Options {
 	live := s.panel != nil
-	key := fmt.Sprintf("%s:%v", theme.Skin(), live)
+	key := s.markdownCacheKey()
 	if s.lite.streamMdOpts != nil && s.lite.streamMdKey == key {
 		return s.lite.streamMdOpts
 	}
@@ -771,6 +768,7 @@ func (s *Shell) pendingConfirm() bool {
 type liteTurn struct {
 	id          int
 	promptMsgID int
+	user        *message
 	prompt      string
 	msgs        []*message
 }
@@ -786,6 +784,7 @@ func (s *Shell) liteTurns() []liteTurn {
 		}
 		t := &turns[len(turns)-1]
 		if m.role == roleUser {
+			t.user = m
 			t.prompt = m.text
 			t.promptMsgID = m.id
 		} else {
@@ -822,7 +821,7 @@ func (s *Shell) liteSuggestions() []capability.Chip {
 func (s *Shell) liteViewState() (replyTurns []liteTurn, list []suggestion, ghost string, typing, showCards, showSugs bool) {
 	turns := s.liteTurns()
 	for i, t := range turns {
-		hasVisible := false
+		hasVisible := t.user != nil && len(t.user.parts) > 0
 		for _, m := range t.msgs {
 			if !s.messageVisible(m) {
 				continue
@@ -908,6 +907,7 @@ func (s *Shell) LiteView() {
 				// 1. Floating Reply Cards (topmost slot: unclipped spring landing & dismiss, 120Hz native streaming)
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
+					_ = s.mediaTailSignal().Get()
 					replyTurns, _, _, _, showCards, _ := s.liteViewState()
 					if !s.lite.closing {
 						if showCards {
@@ -1063,7 +1063,7 @@ func (s *Shell) LiteView() {
 					}
 				})
 
-				// 6. Floating Capsule Bar (cushioned spring expand/collapse + 2-layer orbiting glow ring)
+				// 6. Floating Capsule Bar (cushioned spring expand/collapse + single-pass orbiting glow ring)
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
 					return !s.lite.barHidden && !s.lite.barClosing && !s.lite.closing
@@ -1282,14 +1282,8 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 							}
 						})
 					}
-					hasVisMsg := false
-					for _, m := range t.msgs {
-						if s.messageVisible(m) {
-							hasVisMsg = true
-							break
-						}
-					}
-					if hasVisMsg {
+					// Keep the newest turn subscribed even before the first reply.
+					{
 						// Persisted ScrollState with zero-frame rebuild immunity, velocity-preserving
 						// spring auto-scroll (240ms stream / 300ms new reply), upward-scroll yield,
 						// and soft top/bottom ui.Mask edge fade.
@@ -1297,7 +1291,6 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 						turnSwitched := s.lite.scrollTurnKey != tkey
 						if turnSwitched {
 							s.lite.scrollTurnKey = tkey
-							s.lite.lastInnerH = 0
 							s.lite.lastMsgCount = 0
 							s.lite.lastScrollMaxY = 0
 							s.lite.savedScrollY = 0
@@ -1328,8 +1321,14 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 						cardSV.Children(func() {
 							cardInner = ui.Column().Style(style.Gap(8), style.Padding(4, 2, 8, 0))
 							cardInner.Children(func() {
+								if t.user != nil {
+									s.renderMessagePartsSized(t.user, true)
+								}
 								for _, m := range t.msgs {
 									if !s.messageVisible(m) {
+										if m.role == roleAgent {
+											s.renderMessagePartsSized(m, true)
+										}
 										continue
 									}
 									visCount++
@@ -1341,12 +1340,14 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 										if m.role == roleAgent {
 											ui.Column().Style(style.FontSize(13.5), style.LineHeight(1.68)).Children(func() {
 												s.consoleRenderAgentBubbleBodyWithOpts(m, s.liteStreamMarkdownOpts())
+												s.renderMessagePartsSized(m, true)
 											})
 										} else {
 											s.message(m)
 										}
 									})
 								}
+								s.renderMediaTailSized(true)
 							})
 						})
 						// Yield auto-scroll ONLY on genuine user upward scroll — never while
@@ -1384,14 +1385,15 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 						svSz := cardSV.Size()
 						inSz := cardInner.Size()
 						msgCountSnap := visCount
+						var followTarget scrollFollowTarget
 						ui.Effect(func() {
 							sh := svSz.Get().Height
 							ih := inSz.Get().Height
 							if sh <= 0 {
 								return
 							}
+							targetBottom, targetChanged := followTarget.update(ih, sh)
 							if ih <= sh {
-								s.lite.lastInnerH = ih
 								s.lite.lastMsgCount = msgCountSnap
 								s.lite.forceScroll = false
 								s.lite.restoringScroll = false
@@ -1399,14 +1401,12 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 								s.lite.lastObservedY = 0
 								return
 							}
-							targetBottom := ih - sh
 							if s.lite.restoringScroll {
 								restoreY := targetBottom
 								if !s.lite.stickToBottom && !s.lite.forceScroll {
 									restoreY = min(s.lite.savedScrollY, targetBottom)
 								}
 								svState.ScrollTo(0, restoreY)
-								s.lite.lastInnerH = ih
 								s.lite.lastMsgCount = msgCountSnap
 								s.lite.savedScrollY = restoreY
 								s.lite.lastObservedY = restoreY
@@ -1415,11 +1415,9 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 								s.lite.restoringScroll = false
 								return
 							}
-							grew := ih > s.lite.lastInnerH+1
 							newMsg := msgCountSnap > s.lite.lastMsgCount
 							forced := s.lite.forceScroll
-							if grew || newMsg || forced {
-								s.lite.lastInnerH = ih
+							if targetChanged || newMsg || forced {
 								s.lite.lastMsgCount = msgCountSnap
 								s.lite.forceScroll = false
 								if !s.lite.stickToBottom && !forced {
@@ -1471,7 +1469,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 
 // liteBubblesView renders the reactive live execution phase pill above the Lite
 // capsule, driven purely by s.streamBusySig() + runningSig (0 full-window rebuilds,
-// GPU breathing shimmer live-only). When the reply completes (TurnDone) or hands off
+// GPU text shimmer live-only). When the reply completes (TurnDone) or hands off
 // to live streaming text, it pauses for a calm 380ms breathing beat live (immediate
 // headless) and folds away with cushioned spring physics (Spring{500ms, Bounce: 0.18}
 // + 240ms EaseInOut inner dissolve) instead of snapping out.
@@ -1579,8 +1577,8 @@ func (s *Shell) liteBubblesView() {
 				style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -3, Scale: 0.96})),
 			)
 			inner.Children(func() {
-				theme.Mark(5, s.panel != nil, c.Now())
-				lblEl := ui.Text(func() string {
+				theme.Mark(5, false, c.Now())
+				s.streamStatusLabel(func() string {
 					_ = busySig.Get()
 					_ = runSig.Get()
 					_ = s.revSig().Get()
@@ -1589,13 +1587,7 @@ func (s *Shell) liteBubblesView() {
 						return txt
 					}
 					return s.lite.phaseLastTxt
-				}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.InvFg))
-				if s.panel != nil {
-					shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
-					lblEl.Style(ui.LiveOpacity(func() float32 {
-						return 0.62 + 0.38*shimmer.Get()
-					}))
-				}
+				}, style.Of(style.FontSize(12), style.FontWeight(500)), theme.InvFg)
 				ui.Show(func() bool {
 					_ = busySig.Get()
 					_ = runSig.Get()
@@ -1725,7 +1717,7 @@ func (s *Shell) liteChips() {
 
 // liteBarMount mounts the Lite capsule once so the TextInput never loses focus
 // or IME composition across reactive updates, while animating cushioned spring
-// expand/collapse and Alma's 2-layer orbiting perimeter glow ring on the GPU.
+// expand/collapse and Alma's single-pass orbiting perimeter glow ring on the GPU.
 func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
 	c := ui.Current()
 	st := streamExt(s)
@@ -1734,7 +1726,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 	barRadius := float32(liteBarH) / 2
 
 	// Wrap with >= 8px bottom & side inset (NO style.Collapse clipping!) so the
-	// 2-layer Blur(5) orbiting halo shines unclipped and bar hide/show uses pure
+	// single-pass orbiting halo shines unclipped and bar hide/show uses pure
 	// Opacity + Scale(0.96->1) + Y(8->0) instead of guillotining the capsule.
 	barInset := ui.Column().Key("lbar-inset").Style(
 		style.Width(style.Fill),
@@ -1765,8 +1757,8 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 					case wait:
 						bdW, bdC = 1.5, theme.Sun
 					case live:
-						// Dim static focus border during execution so the 2-layer
-						// orbiting jewel comet + Blur(5) halo shines around the capsule.
+						// Dim static focus border during execution so the single-pass
+						// orbiting comet and halo shine around the capsule.
 						bdW = 1
 						if theme.Skin() == theme.SkinDark {
 							bdC = theme.Line
@@ -1798,32 +1790,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						theme.Mark(5, live && s.panel != nil, c.Now())
 					}
 				})
-				ui.Dynamic(func() {
-					_ = s.revSig().Get()
-					slashOn := strings.HasPrefix(strings.TrimSpace(inSig.Get()), "/")
-					bg, fg := theme.SurfaceContainer, theme.Ink2
-					if slashOn {
-						bg, fg = theme.SecContainer, theme.OnSecContainer
-					}
-					ui.Box().Key("lslash").Style(
-						style.Width(26), style.Height(26), style.Radius(13),
-						style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("玩法与快捷指令", "Playbooks & Slash Commands")).Tooltip(s.tr("玩法与快捷指令 (/) · ⌘K 探索", "Playbooks (/) · ⌘K Explore")).Children(func() {
-						ui.Text("/").Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.Margin(style.AutoMargin))
-					}).OnClick(func() {
-						if strings.TrimSpace(s.chat.input) == "/" {
-							s.SetDraftText(s.DraftSessionID(), "")
-							s.chat.sugClosed = true
-						} else {
-							s.SetDraftText(s.DraftSessionID(), "/")
-							s.chat.sugClosed = false
-							s.chat.sel = -1
-						}
-						s.lite.focus = true
-						s.invalidate()
-					})
-				})
+				s.uploadPlusButton("lite-upload", 28)
 				ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Dynamic(func() {
 						_ = s.revSig().Get()
@@ -1850,7 +1817,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						case draft == "" && ghost != "" && focused:
 							return "" // Layer 1 empty-box ghost prompt takes the placeholder slot cleanly
 						default:
-							return s.tr("问点什么，/ 玩法 · ⌘K 探索", "Ask Agent Lite · / · ⌘K")
+							return s.tr("问点什么 · ⌘K 探索", "Ask · ⌘K Explore")
 						}
 					}).OnPaste(func(text string) bool {
 						return s.TryPasteComposerAttachmentWithText(text)
@@ -1933,29 +1900,6 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 					return ghost != ""
 				}, func() {
 					tabKey()
-				})
-				ui.Dynamic(func() {
-					_ = s.revSig().Get()
-					_ = s.themeSig().Get()
-					hasImgs := len(s.chat.pendingImages) > 0
-					bg, fg := style.Transparent, theme.Ink2
-					if hasImgs {
-						bg, fg = theme.SecContainer, theme.OnSecContainer
-					}
-					ui.Box().Key("lappshot").Style(
-						style.Width(28), style.Height(28), style.Radius(14),
-						style.Background(bg), style.Hover(style.Background(func() style.Color {
-							if hasImgs {
-								return bg
-							}
-							return theme.SurfaceHigh
-						}())),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("AppShot 抓取前台窗口截图", "Capture Foreground Window AppShot")).Tooltip(s.tr("AppShot 抓取前台窗口截图", "Capture foreground window screenshot (AppShot)")).Children(func() {
-						ui.Icon(lucide.Camera()).Style(style.FontSize(13.5), style.TextColor(fg), style.Margin(style.AutoMargin))
-					}).OnClick(func() {
-						s.triggerAppShot()
-					})
 				})
 				ui.Dynamic(func() {
 					_ = s.themeSig().Get()
@@ -2054,7 +1998,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 				})
 			})
 
-			// 2-layer GPU orbiting jewel comet + Blur(5) outer halo matching the capsule radius.
+			// Single-pass comet and halo matching the capsule radius.
 			s.consoleComposerSheen(barRadius)
 		})
 	})

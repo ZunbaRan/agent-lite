@@ -138,7 +138,7 @@ func (s *Shell) pruneProvisionalMsgs(turnID int, keepLastIfOnly bool) {
 				out = append(out, m)
 				continue
 			}
-			if m.provisional {
+			if m.provisional && len(m.parts)==0 {
 				trimmed := strings.TrimSpace(m.text)
 				// Drop only empty stubs or an exact duplicate of the final reply.
 				if trimmed == "" || (hasFinal && trimmed == finalText) {

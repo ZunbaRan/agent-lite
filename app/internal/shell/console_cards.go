@@ -99,13 +99,15 @@ func (s *Shell) consoleRenderCardMessage(m *message) {
 	}
 
 	// Outer Quiet M3E Bright inline card aligned cleanly to the 760px chat column.
-	ui.Column().Key(fmt.Sprintf("cm-%d", m.id)).Style(
+	outer := ui.Column().Key(fmt.Sprintf("cm-%d", m.id)).Style(
 		style.Width(style.Fill), style.MinWidth(0),
 		style.Radius(18),
 		style.Background(theme.SurfaceLowest),
 		style.BorderWidth(1), style.BorderColor(theme.Outline),
 		style.Overflow(style.Clip),
-	).Children(func() {
+	)
+	width := outer.Size()
+	outer.Children(func() {
 		// ---- Card Header ----
 		ui.Row().Key(fmt.Sprintf("cc-hdr-%d", m.id)).Style(
 			style.Width(style.Fill), style.MinWidth(0),
@@ -131,7 +133,7 @@ func (s *Shell) consoleRenderCardMessage(m *message) {
 							style.TextColor(theme.Ink), style.SingleLine(true), style.MinWidth(0),
 						)
 						if metaPill != "" {
-							ui.Box().Key("cc-meta-pill").Style(
+							ui.Box().Key("cc-meta-pill").Hidden(func() bool { return width.Get().Width < 480 }).Style(
 								style.Padding(2, 8), style.Radius(999),
 								style.Background(theme.SurfaceLow), style.NoShrink(true),
 							).Children(func() {
@@ -552,42 +554,43 @@ func (s *Shell) consoleCardKVBlock(key string, pairs [][2]string) {
 }
 
 func (s *Shell) consoleCardKPIGridBlock(key string, kpis []card.KPI, seed theme.SeedPalette) {
-	cols := 3
-	switch len(kpis) {
-	case 1:
-		cols = 1
-	case 2:
-		cols = 2
-	case 4:
-		cols = 4
-	}
-	ui.Column().Key(key).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10)).Children(func() {
-		for start := 0; start < len(kpis); start += cols {
-			end := min(len(kpis), start+cols)
-			ui.Row().Key(start).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-				for j := start; j < end; j++ {
-					k := kpis[j]
-					ui.Column().Key(j).Style(
-						style.Grow(1), style.Basis(0), style.MinWidth(0),
-						style.Padding(12, 14), style.Gap(4), style.Radius(14),
-						style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
-					).Children(func() {
-						ui.Text(k.Label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true))
-						ui.Text(k.Value).Selectable().Style(
-							style.Font(theme.Display), style.FontSize(20), style.FontWeight(600),
-							style.LetterSpacing(-0.4), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.SingleLine(true),
-						)
-						if k.Delta != "" {
-							bg, fg := kpiDeltaColors(k.Tone, seed)
-							ui.Text(k.Delta).Style(
-								style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.Background(bg),
-								style.Radius(999), style.Padding(2, 8), style.AlignSelf(style.Start), style.SingleLine(true),
+	grid := ui.Column().Key(key).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10))
+	size := grid.Size()
+	grid.Children(func() {
+		ui.DynamicOn(func() int {
+			width := size.Get().Width
+			if width >= 510 {
+				return 4
+			}
+			return 2
+		}, func(cols int) {
+			for start := 0; start < len(kpis); start += cols {
+				end := min(len(kpis), start+cols)
+				ui.Row().Key(start).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+					for j := start; j < end; j++ {
+						k := kpis[j]
+						ui.Column().Key(j).Style(
+							style.Grow(1), style.Basis(0), style.MinWidth(0),
+							style.Padding(12, 14), style.Gap(4), style.Radius(14),
+							style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
+						).Children(func() {
+							ui.Text(k.Label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true))
+							ui.Text(k.Value).Selectable().Style(
+								style.Font(theme.Display), style.FontSize(20), style.FontWeight(600),
+								style.LetterSpacing(-0.4), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.SingleLine(true),
 							)
-						}
-					})
-				}
-			})
-		}
+							if k.Delta != "" {
+								bg, fg := kpiDeltaColors(k.Tone, seed)
+								ui.Text(k.Delta).Style(
+									style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.Background(bg),
+									style.Radius(999), style.Padding(2, 8), style.AlignSelf(style.Start), style.SingleLine(true),
+								)
+							}
+						})
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -595,42 +598,44 @@ func (s *Shell) consoleCardCompareBlock(key string, cmp *card.CompareSpec, seed 
 	ui.Column().Key(key).Style(
 		style.Width(style.Fill), style.MinWidth(0),
 		style.Radius(14), style.BorderWidth(1), style.BorderColor(theme.Outline),
-		style.Background(theme.SurfaceLowest), style.Overflow(style.Clip),
+		style.Background(theme.SurfaceLowest), style.Overflow(style.ScrollX),
 	).Children(func() {
-		ui.Row().Key("hdr").Style(style.Width(style.Fill), style.Padding(9, 14), style.Gap(10), style.Background(theme.SurfaceLow)).Children(func() {
-			for colIdx, h := range cmp.Headers {
-				col := theme.Ink2
-				if cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol {
-					col = seed.Primary
-				}
-				ui.Text(h).Key(colIdx).Selectable().Style(
-					style.FontSize(12), style.FontWeight(600), style.TextColor(col),
-					style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.35),
-				)
-			}
-		})
-		for rIdx, row := range cmp.Rows {
-			ui.Box().Key(fmt.Sprintf("sep-%d", rIdx)).Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-			ui.Row().Key(rIdx).Style(style.Width(style.Fill), style.Padding(9, 14), style.Gap(10), style.Align(style.Start)).Children(func() {
-				for colIdx := range cmp.Headers {
-					val := ""
-					if colIdx < len(row) {
-						val = row[colIdx]
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(float32(28+130*len(cmp.Headers)))).Children(func() {
+			ui.Row().Key("hdr").Style(style.Width(style.Fill), style.Padding(9, 14), style.Gap(10), style.Background(theme.SurfaceLow)).Children(func() {
+				for colIdx, h := range cmp.Headers {
+					col := theme.Ink2
+					if cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol {
+						col = seed.Primary
 					}
-					col, w := theme.Ink2, style.Weight(400)
-					switch {
-					case colIdx == 0:
-						col, w = theme.Ink, 600
-					case cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol:
-						col, w = theme.Ink, 600
-					}
-					ui.Text(val).Key(colIdx).Selectable().Style(
-						style.FontSize(12.5), style.FontWeight(w), style.TextColor(col),
-						style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.45),
+					ui.Text(h).Key(colIdx).Selectable().Style(
+						style.FontSize(12), style.FontWeight(600), style.TextColor(col),
+						style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.35),
 					)
 				}
 			})
-		}
+			for rIdx, row := range cmp.Rows {
+				ui.Box().Key(fmt.Sprintf("sep-%d", rIdx)).Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+				ui.Row().Key(rIdx).Style(style.Width(style.Fill), style.Padding(9, 14), style.Gap(10), style.Align(style.Start)).Children(func() {
+					for colIdx := range cmp.Headers {
+						val := ""
+						if colIdx < len(row) {
+							val = row[colIdx]
+						}
+						col, w := theme.Ink2, style.Weight(400)
+						switch {
+						case colIdx == 0:
+							col, w = theme.Ink, 600
+						case cmp.HighlightCol > 0 && colIdx == cmp.HighlightCol:
+							col, w = theme.Ink, 600
+						}
+						ui.Text(val).Key(colIdx).Selectable().Style(
+							style.FontSize(12.5), style.FontWeight(w), style.TextColor(col),
+							style.Grow(1), style.Basis(0), style.MinWidth(0), style.LineHeight(1.45),
+						)
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -771,6 +776,9 @@ func (s *Shell) consoleCardChecklistBlock(key string, blockIdx int, checks []car
 // consoleCardAction executes an Interactive UI card Action cleanly inside
 // Console without popping Mode 1 floating overlays.
 func (s *Shell) consoleCardAction(cd *card.Card, a card.Action) {
+	if a.Kind == "" {
+		a.Kind = a.Type
+	}
 	switch a.Kind {
 	case "copy":
 		val := a.Value
@@ -793,7 +801,7 @@ func (s *Shell) consoleCardAction(cd *card.Card, a card.Action) {
 		if strings.TrimSpace(a.Prompt) != "" {
 			s.send(a.Prompt, "card")
 		}
-	case "open":
+	case "open", "open_artifact":
 		s.cardAction(cd, a)
 	}
 }

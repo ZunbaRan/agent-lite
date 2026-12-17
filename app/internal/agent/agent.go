@@ -69,17 +69,17 @@ type Backend interface {
 
 // BGTask is a point-in-time snapshot of one non-blocking background worker task.
 type BGTask struct {
-	ID            string
-	Title         string
-	Mode          string // "fresh" | "fork"
-	Status        string // "queued" | "running" | "completed" | "failed" | "cancelled"
-	Model         string
-	OutputFile    string
-	ActiveTool    string
-	ToolCallCount int
-	TurnCount     int
-	TotalTokens   int
-	ElapsedMs     int64
+	ID              string
+	Title           string
+	Mode            string // "fresh" | "fork"
+	Status          string // "queued" | "running" | "completed" | "failed" | "cancelled"
+	Model           string
+	OutputFile      string
+	ActiveTool      string
+	ToolCallCount   int
+	TurnCount       int
+	TotalTokens     int
+	ElapsedMs       int64
 	Summary         string
 	Error           string
 	OriginSessionID string
@@ -189,17 +189,35 @@ type SessionStep struct {
 	Timestamp  int64 // unix milliseconds
 }
 
+// MessagePart is a lightweight attachment reference. Payload bytes stay out of
+// the reconstructed transcript.
+type MessagePart struct {
+	ID         string `json:"id,omitempty"`
+	Kind       string `json:"kind"` // image | file | artifact
+	DeliveryID string `json:"delivery_id,omitempty"`
+	AssetID    string `json:"asset_id,omitempty"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	MIME       string `json:"mime,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Caption    string `json:"caption,omitempty"`
+}
+
 // SessionMessage is a single user or assistant message reconstructed from a
 // persisted session file when switching between Main Chat, Side Chats, and
 // Workbench sessions.
 type SessionMessage struct {
-	EntryID   string        // pi-go session.Entry.ID (final leaf Entry.ID for multi-step assistant turns)
-	Role      string        // "user" | "assistant"
+	EntryID   string // pi-go session.Entry.ID (final leaf Entry.ID for multi-step assistant turns)
+	Role      string // "user" | "assistant"
 	Text      string
+	Parts     []MessagePart `json:"parts,omitempty"`
 	Steps     []SessionStep // ordered thinking & tool-call steps for Role=="assistant"
 	Model     string
-	Timestamp int64         // unix milliseconds
-	ElapsedMs int64         // total turn duration in milliseconds if known
+	Timestamp int64 // unix milliseconds
+	ElapsedMs int64 // total turn duration in milliseconds if known
 }
 
 // SessionController is optionally implemented by a Backend that supports

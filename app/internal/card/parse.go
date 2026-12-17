@@ -51,6 +51,12 @@ func ParseFlexible(raw []byte) (Card, []string, error) {
 		return Card{}, nil, fmt.Errorf("card must be a JSON object: %w", err)
 	}
 
+	// Like width, a reference may be supplied alongside a wrapped card.
+	if ref, ok := root["artifact_ref"]; ok && obj != nil && obj["artifact_ref"] == nil {
+		obj["artifact_ref"] = ref
+		fixes = append(fixes, "promoted top-level artifact_ref into card")
+	}
+
 	// Normalize blocks array flexibly before final typed unmarshal.
 	if bRaw, ok := obj["blocks"]; ok && len(bRaw) > 0 {
 		var rawBlocks []json.RawMessage

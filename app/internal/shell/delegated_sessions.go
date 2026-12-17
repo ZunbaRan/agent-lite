@@ -256,6 +256,7 @@ func (s *Shell) CreateDelegatedChatSession(ctx context.Context, req mcpserver.Cr
 	var (
 		rec         SessionRecord
 		parentTitle string
+		turnCtx     string
 		createErr   error
 	)
 
@@ -326,6 +327,7 @@ func (s *Shell) CreateDelegatedChatSession(ctx context.Context, req mcpserver.Cr
 			running: true,
 		}
 		s.sess.records = append(s.sess.records, rec)
+		turnCtx, _ = s.assembleTurnContext(id, prompt)
 		s.saveSessions()
 		s.invalidate()
 	})
@@ -342,10 +344,11 @@ func (s *Shell) CreateDelegatedChatSession(ctx context.Context, req mcpserver.Cr
 		"callback_mode", cbMode,
 	)
 
-	// Build self-contained wire prompt with <delegated_source> metadata (Qoder-style).
+	// Build self-contained wire prompt with unified session context ([context],
+	// [session_lang], [session_context]/[active_rules], [auto_recall]) + <delegated_source>.
 	wirePrompt := fmt.Sprintf(
-		"<delegated_source>\nparent_session_id: %s\nparent_title: %s\nchild_session_id: %s\n</delegated_source>\n\n%s",
-		rec.ParentID, parentTitle, rec.ID, prompt,
+		"%s<delegated_source>\nparent_session_id: %s\nparent_title: %s\nchild_session_id: %s\n</delegated_source>\n\n%s",
+		turnCtx, rec.ParentID, parentTitle, rec.ID, prompt,
 	)
 
 	// Dispatch asynchronously on the child's isolated runtime.
@@ -376,6 +379,7 @@ func (s *Shell) SendMessageToChatSession(ctx context.Context, req mcpserver.Send
 		sendErr error
 		queued  bool
 		cbMode  string
+		turnCtx string
 	)
 	s.runOnUI(func() {
 		rec := s.sessionByID(sessID)
@@ -435,6 +439,7 @@ func (s *Shell) SendMessageToChatSession(ctx context.Context, req mcpserver.Send
 		rec.UpdatedAt = now
 		rec.MsgCount++
 		rec.Preview = oneLine(prompt, 80)
+		turnCtx, _ = s.assembleTurnContext(sessID, prompt)
 		s.saveSessions()
 		s.invalidate()
 
@@ -454,7 +459,7 @@ func (s *Shell) SendMessageToChatSession(ctx context.Context, req mcpserver.Send
 	}
 	applog.Info("session", "delegated_send", "session", sessID, "queued", queued, "callback_mode", cbMode)
 
-	go s.dispatchToSessionRuntime(sessID, prompt, queued, false)
+	go s.dispatchToSessionRuntime(sessID, turnCtx+prompt, queued, false)
 	return res, nil
 }
 

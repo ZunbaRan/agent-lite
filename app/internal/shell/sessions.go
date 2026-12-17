@@ -70,13 +70,17 @@ type cachedChatState struct {
 	pendingFiles        []string
 	queuedCount         int
 	sideTaskAnnotations []sideTaskAnnotation
+	composerComments    []ComposerComment
 }
 
 type queuedPrompt struct {
-	sessID string
-	text   string
-	origin string
-	imgs   []agent.ImageAttachment
+	comments []ComposerComment
+	sessID   string
+	text     string
+	wbPrefix string
+	origin   string
+	imgs     []agent.ImageAttachment
+	files    []string
 }
 
 type appliedModelPair struct {
@@ -347,69 +351,6 @@ func (s *Shell) ResolveUserEntryIDForTurn(sessionID string, turnNum int, fallbac
 	return ""
 }
 
-// syncUserEntryIDs backfills pi-go entryIDs onto live roleUser bubbles in exact
-// chronological turn order so Rewind/Fork never have to fall back to substring matching.
-func (s *Shell) syncUserEntryIDs(sessionID string, msgs []*message) {
-	if s == nil || len(msgs) == 0 {
-		return
-	}
-	if sessionID == "" {
-		sessionID = mainSessionID
-	}
-	b := s.backendForSession(sessionID)
-	sc, ok := b.(agent.SessionController)
-	if !ok || sc == nil {
-		return
-	}
-	var uiUsers []*message
-	needFill := false
-	for _, m := range msgs {
-		if m != nil && m.role == roleUser {
-			uiUsers = append(uiUsers, m)
-			if m.entryID == "" {
-				needFill = true
-			}
-		}
-	}
-	if !needFill || len(uiUsers) == 0 {
-		return
-	}
-	sm := sc.SessionMessages()
-	var smUsers []agent.SessionMessage
-	for _, m := range sm {
-		if m.Role == "user" && strings.TrimSpace(m.EntryID) != "" {
-			smUsers = append(smUsers, m)
-		}
-	}
-	if len(smUsers) == 0 {
-		return
-	}
-	// Align by exact positional index when lengths match; otherwise align from
-	// the trailing end so newly appended live turns receive their exact entryIDs.
-	if len(uiUsers) == len(smUsers) {
-		for i := range uiUsers {
-			if uiUsers[i].entryID == "" {
-				uiUsers[i].entryID = smUsers[i].EntryID
-			}
-		}
-		return
-	}
-	uiIdx := len(uiUsers) - 1
-	smIdx := len(smUsers) - 1
-	for uiIdx >= 0 && smIdx >= 0 {
-		if uiUsers[uiIdx].entryID != "" {
-			if uiUsers[uiIdx].entryID == smUsers[smIdx].EntryID {
-				smIdx--
-			}
-			uiIdx--
-			continue
-		}
-		uiUsers[uiIdx].entryID = smUsers[smIdx].EntryID
-		uiIdx--
-		smIdx--
-	}
-}
-
 func (s *Shell) sideSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
@@ -626,13 +567,27 @@ func (s *Shell) applyBackendModelIfChanged(targetBackend agent.Backend, effModel
 	return err
 }
 
+// SessionKind returns the normalized kind ("main" | "side" | "workbench") for sessionID.
+func (s *Shell) SessionKind(sessionID string) string {
+	sessID := normalizeSessID(sessionID)
+	if sessID == mainSessionID {
+		return "main"
+	}
+	if rec := s.sessionByID(sessID); rec != nil {
+		if k := strings.ToLower(strings.TrimSpace(rec.Kind)); k != "" {
+			return k
+		}
+	}
+	return "side"
+}
+
 func sessionSigs(rec *SessionRecord) (mountSig, wtSig string) {
 	mounts := normalizedMounts(rec)
 	mountSig = strings.Join(mounts, ",")
 	if rec != nil {
-		wtSig = strings.TrimSpace(rec.WorktreePath) + "|" + strings.TrimSpace(rec.WorktreeBranch) + "|" + strings.TrimSpace(rec.WorkDir)
+		wtSig = strings.TrimSpace(rec.WorktreePath) + "|" + strings.TrimSpace(rec.WorktreeBranch) + "|" + strings.TrimSpace(rec.WorkDir) + "|" + strings.TrimSpace(rec.PermissionMode)
 	} else {
-		wtSig = "||"
+		wtSig = "|||"
 	}
 	return mountSig, wtSig
 }
@@ -736,14 +691,23 @@ func (s *Shell) enqueueCompactionPrompt(sessID, text, origin string) {
 }
 
 func (s *Shell) enqueueCompactionPromptWithImages(sessID, text, origin string, imgs []agent.ImageAttachment) {
+	s.enqueueCompactionAttachments(sessID, text, origin, imgs, nil)
+}
+func (s *Shell) enqueueCompactionAttachments(sessID, text, origin string, imgs []agent.ImageAttachment, files []string) {
+	s.enqueueCompactionAttachmentsWithContext(sessID, text, origin, imgs, files, "")
+}
+
+func (s *Shell) enqueueCompactionAttachmentsWithContext(sessID, text, origin string, imgs []agent.ImageAttachment, files []string, wbPrefix string) {
 	sessID = normalizeSessID(sessID)
 	s.ensureCompactionMaps()
 	wasEmpty := len(s.sess.compactionQueues[sessID]) == 0
 	s.sess.compactionQueues[sessID] = append(s.sess.compactionQueues[sessID], queuedPrompt{
-		sessID: sessID,
-		text:   text,
-		origin: origin,
-		imgs:   slices.Clone(imgs),
+		sessID:   sessID,
+		text:     text,
+		wbPrefix: wbPrefix,
+		origin:   origin,
+		imgs:     slices.Clone(imgs),
+		files:    slices.Clone(files),
 	})
 	s.setSessionCompacting(sessID, true)
 	if wasEmpty {
@@ -846,7 +810,7 @@ func (s *Shell) flushCompactionQueueFor(sessID string) {
 	s.syncLegacyCompactionMirror()
 
 	if sessID == s.activeSessID() {
-		s.dispatchUserMessageWithImages(next.text, next.origin, false, next.imgs)
+		s.dispatchAttachmentsWithContext(next.text, next.origin, false, next.imgs, next.files, false, next.wbPrefix)
 		return
 	}
 	s.dispatchBackgroundCompactionPrompt(sessID, next)
@@ -866,54 +830,21 @@ func (s *Shell) dispatchBackgroundCompactionPrompt(sessID string, item queuedPro
 		s.sess.cache[sessID] = st
 	}
 	now := s.data.Now()
+	cleanDisplay := commentDisplayText(item.text)
 	userMsg := &message{
 		id:        s.nextMsgID(),
 		role:      roleUser,
-		text:      item.text,
+		text:      cleanDisplay,
 		done:      true,
 		createdAt: now,
 	}
 	st.msgs = append(st.msgs, userMsg)
 	st.running = true
-	s.recordSessionActivityFor(sessID, true, item.text)
-
-	appShotPrefix := formatAppShotContextPrefix(item.imgs)
-	wirePayload := appShotPrefix + item.text
-	imgs := slices.Clone(item.imgs)
-	go func() {
-		s.waitSessionReady(sessID)
-		mu := s.sessionLock(sessID)
-		mu.Lock()
-		var err error
-		if len(imgs) > 0 {
-			if sc, ok := targetBackend.(agent.SteeringController); ok && sc != nil {
-				err = sc.PromptWithImages(wirePayload, imgs)
-			} else {
-				err = targetBackend.Prompt(wirePayload)
-			}
-		} else {
-			err = targetBackend.Prompt(wirePayload)
-		}
-		mu.Unlock()
-		if err != nil {
-			s.onMain(func() {
-				if isCompactionBusyErr(err) {
-					if c := s.sess.cache[sessID]; c != nil {
-						c.running = false
-						for i := len(c.msgs) - 1; i >= 0; i-- {
-							if c.msgs[i].id == userMsg.id {
-								c.msgs = append(c.msgs[:i], c.msgs[i+1:]...)
-								break
-							}
-						}
-					}
-					s.enqueueCompactionPromptWithImages(sessID, item.text, item.origin, imgs)
-					return
-				}
-				s.appendSessionError(sessID, s.tr("发送失败：", "Couldn't send: ")+err.Error(), item.text, "retry", false, true)
-			})
-		}
-	}()
+	s.recordSessionActivityFor(sessID, true, userMsg.text)
+	item.comments = queuedComments(item.text, item.imgs)
+	ctxPrefix, _ := s.assembleTurnContext(sessID, cleanDisplay)
+	wire := ctxPrefix + item.wbPrefix + formatAppShotContextPrefix(item.imgs) + formatAttachedFilesWirePrefix(item.files) + item.text
+	s.submitUserPrompt(userMsg, item, wire, false, false)
 }
 
 // maybeCompactMainSession triggers proactive sweet-spot compaction on Main Chat.
@@ -1078,6 +1009,9 @@ func (s *Shell) RestoreMainSession() {
 					if err != nil || !s.isMainSession() {
 						return
 					}
+					if len(s.chat.msgs) == 0 && len(msgs) == 0 {
+						s.restoreDeliveries(mainSessionID, &s.chat.msgs)
+					}
 					if len(s.chat.msgs) == 0 && len(msgs) > 0 {
 						s.hydrateRestoredMessages(msgs)
 						s.sess.scopeSent = true
@@ -1107,6 +1041,9 @@ func (s *Shell) RestoreMainSession() {
 				})
 			}()
 			return
+		}
+		if s.isMainSession() && len(s.chat.msgs) == 0 {
+			s.restoreDeliveries(mainSessionID, &s.chat.msgs)
 		}
 		// Genuinely fresh workspace with zero prior sessions: track the active live file.
 		go func() {
@@ -1174,7 +1111,7 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 			ts = time.UnixMilli(m.Timestamp)
 		}
 		if m.Role == "user" {
-			out = append(out, &message{role: roleUser, text: m.Text, done: true, createdAt: ts, entryID: m.EntryID})
+			out = append(out, &message{role: roleUser, text: commentDisplayText(cleanAttachmentSuffix(m.Text, m.Parts)), parts: slices.Clone(m.Parts), done: true, createdAt: ts, entryID: m.EntryID})
 			continue
 		}
 		if len(m.Steps) > 0 {
@@ -1200,6 +1137,9 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 					})
 					continue
 				}
+				if toolApp(st.Tool) == "artifact" {
+					st.Args, st.Result = "", ""
+				}
 				phase, lbl := s.classifyToolPhase(st.Tool)
 				item := buildRichToolStep(st.Tool, st.ToolID, st.Args, phase, lbl, stTime)
 				item.result = st.Result
@@ -1208,10 +1148,11 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 				item.done = true
 				steps = append(steps, item)
 			}
-			out = append(out, &message{role: roleStep, done: true, steps: steps, createdAt: ts})
+			out = append(out, &message{role: roleStep, done: true, steps: steps, createdAt: ts, entryID: m.EntryID})
 		}
-		if strings.TrimSpace(m.Text) != "" {
+		if strings.TrimSpace(m.Text) != "" || len(m.Parts) > 0 {
 			out = append(out, &message{
+				parts:     slices.Clone(m.Parts),
 				role:      roleAgent,
 				text:      m.Text,
 				done:      true,
@@ -1226,21 +1167,31 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 }
 
 func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
-	for _, m := range s.sessionMessagesToMsgs(msgs) {
+	restored := s.sessionMessagesToMsgs(msgs)
+	s.restoreDeliveryHistory(s.activeSessID(), &restored, msgs)
+	for _, m := range restored {
 		s.addMsg(m)
 	}
 }
 
 // chatScopePrefix emits a KV-Cache-safe tail context block on Turn 1, after
-// Compaction, or whenever mounted Project directories change — NEVER mutating
-// static SYSTEM.md so prompt-cache hit rates remain near 98%.
+// Compaction, or whenever mounted Project directories / worktree / permission
+// mode change — NEVER mutating static SYSTEM.md so prompt-cache hit rates stay high.
 func (s *Shell) chatScopePrefix() string {
+	return s.chatScopePrefixFor(s.activeSessID())
+}
+
+// chatScopePrefixFor emits the Turn-1 / post-compaction full [session_context]
+// block or a compact incremental delta for any session (active or background).
+func (s *Shell) chatScopePrefixFor(sessionID string) string {
 	var sb strings.Builder
 	needIndex := false
-	rec := s.activeSession()
-	sessID := mainSessionID
-	if rec != nil && rec.ID != "" {
-		sessID = rec.ID
+	sessID := normalizeSessID(sessionID)
+	isActive := sessID == s.activeSessID()
+
+	rec := s.sessionByID(sessID)
+	if rec == nil && isActive {
+		rec = s.activeSession()
 	}
 	mounts := normalizedMounts(rec)
 	mountSig, wtSig := sessionSigs(rec)
@@ -1251,8 +1202,32 @@ func (s *Shell) chatScopePrefix() string {
 		workDir = strings.TrimSpace(rec.WorkDir)
 	}
 
-	if !s.sess.scopeSent {
-		s.sess.scopeSent = true
+	var scopeSentPtr *bool
+	var mountedSigPtr, worktreeSigPtr *string
+	if isActive {
+		scopeSentPtr = &s.sess.scopeSent
+		mountedSigPtr = &s.sess.mountedSig
+		worktreeSigPtr = &s.sess.worktreeSig
+	} else {
+		if s.sess.cache == nil {
+			s.sess.cache = map[string]*cachedChatState{}
+		}
+		st := s.sess.cache[sessID]
+		if st == nil {
+			st = &cachedChatState{}
+			if rec != nil && rec.MsgCount > 0 {
+				st.scopeSent = true
+				st.mountedSig, st.worktreeSig = sessionSigs(rec)
+			}
+			s.sess.cache[sessID] = st
+		}
+		scopeSentPtr = &st.scopeSent
+		mountedSigPtr = &st.mountedSig
+		worktreeSigPtr = &st.worktreeSig
+	}
+
+	if !*scopeSentPtr {
+		*scopeSentPtr = true
 		needIndex = true
 		if rec == nil || rec.ID == mainSessionID {
 			sb.WriteString("[chat_scope: main]\n")
@@ -1272,13 +1247,12 @@ func (s *Shell) chatScopePrefix() string {
 		s.setSessionPostCompaction(sessID, false)
 		needIndex = true
 	}
-	mountChanged := mountSig != s.sess.mountedSig
-	wtChanged := wtSig != s.sess.worktreeSig
+	mountChanged := mountSig != *mountedSigPtr
+	wtChanged := wtSig != *worktreeSigPtr
 	if needIndex || mountChanged || wtChanged {
-		s.sess.mountedSig = mountSig
-		s.sess.worktreeSig = wtSig
+		*mountedSigPtr = mountSig
+		*worktreeSigPtr = wtSig
 		if s.mem != nil {
-			sb.WriteString("[session_context]\n")
 			kind := "main"
 			if rec != nil && rec.Kind == "workbench" {
 				kind = "workbench"
@@ -1286,7 +1260,43 @@ func (s *Shell) chatScopePrefix() string {
 				kind = "side"
 			}
 			sessDir, _ := s.mem.SessionDir(sessID)
+			sb.WriteString("[session_context]\n")
+			if !needIndex {
+				// Incremental delta: avoid re-emitting unchanged dir_model,
+				// [active_rules], [connected_connectors], and 20-item personal wiki nav.
+				fmt.Fprintf(&sb, "delta: true | session_id: %s | kind: %s\n", sessID, kind)
+				if wtChanged {
+					if wtPath != "" {
+						fmt.Fprintf(&sb, "[worktree: path=%s branch=%s]\n", wtPath, wtBranch)
+					} else if workDir != "" {
+						fmt.Fprintf(&sb, "[work_dir: %s]\n", workDir)
+					} else if sessDir != "" {
+						fmt.Fprintf(&sb, "[work_dir: %s]\n", sessDir)
+					}
+					if kind == "workbench" {
+						fmt.Fprintf(&sb, "permission_mode: %s\n", s.wbPermissionMode(rec))
+					}
+				}
+				if mountChanged {
+					if len(mounts) > 0 {
+						sb.WriteString("mounted_projects:\n")
+						for _, pid := range mounts {
+							if pd := s.mem.ReadProjectContextDigest(pid); pd != "" {
+								sb.WriteString(pd + "\n")
+							}
+						}
+					} else {
+						sb.WriteString("projects_mounted: none\n")
+					}
+				}
+				sb.WriteString("[/session_context]\n")
+				return sb.String()
+			}
+
 			fmt.Fprintf(&sb, "session_id: %s | kind: %s | session_dir: %s\n", sessID, kind, sessDir)
+			if kind == "workbench" {
+				fmt.Fprintf(&sb, "permission_mode: %s\n", s.wbPermissionMode(rec))
+			}
 			if wtPath != "" {
 				fmt.Fprintf(&sb, "[worktree: path=%s branch=%s]\n", wtPath, wtBranch)
 			} else if workDir != "" {
@@ -1307,15 +1317,21 @@ func (s *Shell) chatScopePrefix() string {
 					sb.WriteString("\n[/connected_connectors]\n")
 				}
 			}
-			if st := s.settings.get(); st.EffectiveAgentName() != "" {
-				fmt.Fprintf(&sb, "[agent_identity: name=%q id=%q lan_a2a=%v]\n", st.EffectiveAgentName(), st.AgentID, st.EffectiveA2AEnabled())
+			if kind != "workbench" {
+				if st := s.settings.get(); st.EffectiveAgentName() != "" {
+					fmt.Fprintf(&sb, "[agent_identity: name=%q id=%q lan_a2a=%v]\n", st.EffectiveAgentName(), st.AgentID, st.EffectiveA2AEnabled())
+				}
 			}
 			if kind == "side" && len(mounts) == 0 {
 				sb.WriteString("rule: unbound side chat — keep drafts in session_dir only; do NOT precipitate into any Project unless mounted.\n")
+			} else if kind == "workbench" && len(mounts) == 0 {
+				sb.WriteString("rule: unbound workbench — keep drafts in work_dir/session_dir only; do NOT precipitate into any Project unless mounted.\n")
 			}
-			if pw := s.mem.PersonalWiki(); pw != nil {
-				if nav := strings.TrimSpace(pw.ReadNavigationDigest(20)); nav != "" {
-					fmt.Fprintf(&sb, "personal_wiki_dir: %s\n%s\n", pw.Root(), nav)
+			if kind != "workbench" {
+				if pw := s.mem.PersonalWiki(); pw != nil {
+					if nav := strings.TrimSpace(pw.ReadNavigationDigest(20)); nav != "" {
+						fmt.Fprintf(&sb, "personal_wiki_dir: %s\n%s\n", pw.Root(), nav)
+					}
 				}
 			}
 			if len(mounts) > 0 {
@@ -1327,7 +1343,7 @@ func (s *Shell) chatScopePrefix() string {
 				}
 			}
 			sb.WriteString("[/session_context]\n")
-			if needIndex {
+			if needIndex && kind != "workbench" {
 				if digest := s.mem.ActiveIndexDigest(memory.DefaultDigestItems); digest != "" {
 					sb.WriteString("[active_events_l0]\n")
 					sb.WriteString(digest)
@@ -1408,6 +1424,8 @@ func (s *Shell) recordSessionActivityFor(sessionID string, isUser bool, text str
 }
 
 func (s *Shell) stashCurrentSession() {
+	s.closeLightbox()
+	s.dismissSelectionComment(true)
 	if s.sess.cache == nil {
 		s.sess.cache = map[string]*cachedChatState{}
 	}
@@ -1428,6 +1446,7 @@ func (s *Shell) stashCurrentSession() {
 		pendingFiles:        slices.Clone(s.chat.pendingFiles),
 		queuedCount:         s.chat.queuedCount,
 		sideTaskAnnotations: slices.Clone(s.chat.sideTaskAnnotations),
+		composerComments:    slices.Clone(s.composerComments()),
 	}
 	if rec := s.activeSession(); rec != nil && rec.SessionFile == "" {
 		if sc, ok := s.backendForSession(id).(agent.SessionController); ok {
@@ -1504,6 +1523,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	s.chat.pendingFiles = nil
 	s.chat.queuedCount = 0
 	s.chat.sideTaskAnnotations = nil
+	s.setComposerComments(nil)
 	s.chat.sel = -1
 	s.console.replyQuoteText = ""
 	s.console.replyQuoteFrom = ""
@@ -1601,6 +1621,7 @@ func (s *Shell) switchSession(id string) {
 	cached := s.sess.cache[target.ID]
 	if cached != nil {
 		s.chat.msgs = slices.Clone(cached.msgs)
+		s.restoreDeliveries(target.ID, &s.chat.msgs)
 		s.chat.chips = slices.Clone(cached.chips)
 		s.chat.sessionLang = cached.sessionLang
 		s.sess.scopeSent = cached.scopeSent
@@ -1612,6 +1633,7 @@ func (s *Shell) switchSession(id string) {
 		s.chat.pendingFiles = slices.Clone(cached.pendingFiles)
 		s.chat.queuedCount = cached.queuedCount
 		s.chat.sideTaskAnnotations = slices.Clone(cached.sideTaskAnnotations)
+		s.setComposerComments(cached.composerComments)
 	} else {
 		s.chat.msgs = nil
 		s.chat.chips = nil
@@ -1631,6 +1653,7 @@ func (s *Shell) switchSession(id string) {
 		s.chat.pendingFiles = nil
 		s.chat.queuedCount = 0
 		s.chat.sideTaskAnnotations = nil
+		s.setComposerComments(nil)
 	}
 	s.chat.sel = -1
 	s.console.replyQuoteText = ""
@@ -1676,13 +1699,20 @@ func (s *Shell) switchSession(id string) {
 		dedicatedAlreadyLive := s.backendFactory != nil && alreadyHasDedicated &&
 			(targetID == mainSessionID || sameFileLoaded || (!fileExists && (wasBound || curFile != "" || cached != nil)))
 
+		if needHydrate && !fileExists && !dedicatedAlreadyLive {
+			s.restoreDeliveries(targetID, &s.chat.msgs)
+		}
 		if dedicatedAlreadyLive {
 			// Backend already owns this live session: never call SwitchSession/NewSessionFile.
 			if sameFileLoaded {
 				s.markSessionBackendBound(targetID, file)
 			}
 			if needHydrate && len(s.chat.msgs) == 0 {
-				if msgs := sc.SessionMessages(); len(msgs) > 0 {
+				msgs := sc.SessionMessages()
+				if len(msgs) == 0 {
+					s.restoreDeliveries(targetID, &s.chat.msgs)
+				}
+				if len(msgs) > 0 {
 					s.hydrateRestoredMessages(msgs)
 					s.sess.scopeSent = true
 					s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(target)
@@ -1717,10 +1747,13 @@ func (s *Shell) switchSession(id string) {
 					if effModel != "" || effThinking != "" {
 						_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 					}
-					if needHydrate && len(msgs) > 0 {
+					if needHydrate && (len(msgs) > 0 || s.artifactSvc != nil) {
 						s.onMain(func() {
 							if s.sess.activeID == targetID && len(s.chat.msgs) == 0 {
 								s.hydrateRestoredMessages(msgs)
+								if len(msgs) == 0 {
+									return
+								}
 								s.sess.scopeSent = true
 								s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(s.sessionByID(targetID))
 								if s.chat.sessionLang == "" {
@@ -1768,8 +1801,13 @@ func (s *Shell) switchSession(id string) {
 				}()
 			}
 		}
-	} else if targetBackend != nil && (effModel != "" || effThinking != "") {
-		_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
+	} else {
+		if cached == nil {
+			s.restoreDeliveries(targetID, &s.chat.msgs)
+		}
+		if targetBackend != nil && (effModel != "" || effThinking != "") {
+			_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
+		}
 	}
 
 	s.rankChips()

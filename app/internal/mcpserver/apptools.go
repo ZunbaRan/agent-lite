@@ -82,9 +82,10 @@ func (s *Server) addAppTools() {
 				return fail("items must hold 1 to 20 todos, got %d", len(in.Items))
 			}
 			now := d.Now()
+			inv, _ := InvocationFromContext(ctx)
 			var news []apps.NewTodo
 			for i, it := range in.Items {
-				n := apps.NewTodo{Title: it.Title}
+				n := apps.NewTodo{Title: it.Title, SessionID: inv.SessionID}
 				if it.Due != "" {
 					at, hasTime, err := parseWhen(it.Due, now)
 					if err != nil {

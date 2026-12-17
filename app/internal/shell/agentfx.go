@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agentlite/internal/apps"
+	"agentlite/internal/mcpserver"
 )
 
 // The agent works on the cards (PROTOTYPE_V4 §2): the card it works on gets
@@ -36,7 +37,16 @@ type rowEffect struct {
 // toolInfo maps a tool to the card it touches, what it does there, and
 // whether it writes.
 func toolInfo(name string) (app, verb string, write bool) {
+	name = normalizedToolName(name)
 	app = toolApp(name)
+	switch name {
+	case "artifact_manage":
+		return app, "editing", true
+	case "artifact_comment":
+		return app, "commenting", true
+	case "send_media", "send_file":
+		return app, "delivering", true
+	}
 	_, op, _ := strings.Cut(name, "_")
 	switch op {
 	case "list", "search":
@@ -67,6 +77,11 @@ func toolInfo(name string) (app, verb string, write bool) {
 
 // toolApp is the app whose card a tool works on, or "".
 func toolApp(name string) string {
+	name = normalizedToolName(name)
+	switch name {
+	case "artifact_manage", "artifact_comment", "send_media", "send_file":
+		return "artifact"
+	}
 	app, _, ok := strings.Cut(name, "_")
 	if !ok {
 		return ""
@@ -134,6 +149,35 @@ func (s *Shell) mainWait(fn func()) {
 // beforeTool runs before each tool (mcpserver.UI.BeforeTool).
 func (s *Shell) beforeTool(ctx context.Context, name string, _ []byte) func(string, bool) {
 	app, verb, write := toolInfo(name)
+	// Immutable deliveries have no mutable desktop rows. Snapshot only
+	// counts, on the same FIFO as HandleDelivery, without a window rebuild.
+	if app == "artifact" {
+		inv, _ := mcpserver.InvocationFromContext(ctx)
+		var diff *traceDiff
+		s.onMainNoInv(func() {
+			if inv.SessionID == s.activeSessID() {
+				before, scope := s.snapshot(app)
+				diff = &traceDiff{scope: scope, before: before}
+			}
+		})
+		return func(_ string, failed bool) {
+			if failed {
+				return
+			}
+			s.onMainNoInv(func() {
+				if diff == nil || inv.SessionID != s.activeSessID() {
+					return
+				}
+				diff.after, _ = s.snapshot(app)
+				if diff.before[0].text != diff.after[0].text {
+					if s.trace.pending == nil {
+						s.trace.pending = map[string]*traceDiff{}
+					}
+					s.trace.pending[name] = diff
+				}
+			})
+		}
+	}
 	var before []diffRow
 	var scope string
 	visible := false
@@ -291,6 +335,15 @@ func (s *Shell) fx(id string) *rowEffect {
 
 // snapshot lists one app's items, as rows of text, for Before → After.
 func (s *Shell) snapshot(app string) ([]diffRow, string) {
+	if app == "artifact" {
+		n := 0
+		for _, m := range s.chat.msgs {
+			if m != nil && m.role == roleAgent {
+				n += len(m.parts)
+			}
+		}
+		return []diffRow{{"deliveries", fmt.Sprintf("%d attachments", n)}}, "Artifacts"
+	}
 	var rows []diffRow
 	now := s.data.Now()
 	switch app {

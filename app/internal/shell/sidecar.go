@@ -71,6 +71,15 @@ func (s *Shell) openSidecar(master *fragment, kind, itemID string) {
 	if master == nil || itemID == "" {
 		return
 	}
+	if s.side.master != nil && s.side.master.page.event != "" {
+		s.side.master.page.event = ""
+	}
+	if kind == "calendar_event" && master.id == "calendar:view" && master.inBoard == "" {
+		s.closeSidecar()
+		master.page.event = itemID
+		master.page.resumeEvent = ""
+		master.page.scrollY = master.pageScroll().Y()
+	}
 	changed := s.side.master != master || s.side.kind != kind || s.side.itemID != itemID
 	s.side.master = master
 	s.side.kind = kind
@@ -90,6 +99,10 @@ func (s *Shell) openSidecar(master *fragment, kind, itemID string) {
 func (s *Shell) closeSidecar() {
 	if s.side.master == nil && s.side.win == nil {
 		return
+	}
+	if f := s.side.master; f != nil && f.page.event != "" {
+		f.page.event = ""
+		f.pageScroll().ScrollTo(0, f.page.scrollY)
 	}
 	s.side.master = nil
 	s.side.kind = ""
@@ -206,7 +219,7 @@ func sidecarPlacementAvoiding(masterRect, work rect, others []rect) (pos rect, o
 }
 
 func (s *Shell) placeSidecar() {
-	if s.side.master == nil {
+	if s.side.master == nil || s.side.master.page.event != "" {
 		return
 	}
 	work := s.cardArea().work
@@ -890,7 +903,9 @@ func (s *Shell) sidecarCalendarEventBody() {
 			}
 		})
 		mini("sce-gantt", s.tr("甘特图 ↗", "Gantt ↗")).OnClick(func() {
-			s.openFragment("calendar:gantt", nil, "user")
+			if f := s.side.master; f != nil {
+				f.visit("calendar:gantt")
+			}
 		})
 	})
 	ui.Spacer()

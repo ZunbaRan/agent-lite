@@ -105,9 +105,14 @@ func TestWbPopoverBottomAccountsForTerminalDrawer(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, cmd := range []string{"/compact", "/help", "/clear", "/model", "/diff", "/files", "/terminal", "/worktree"} {
+	for _, cmd := range []string{"/compact", "/help", "/clear", "/model", "/diff", "/files"} {
 		if !strings.Contains(joined, cmd) {
-			t.Fatalf("expected slash popover to render %q when terminal drawer is open, got: %s", cmd, joined)
+			t.Fatalf("expected slash popover to render %q, got: %s", cmd, joined)
+		}
+	}
+	for _, removed := range []string{"/terminal", "/worktree"} {
+		if strings.Contains(joined, removed) {
+			t.Fatalf("removed slash command %q must not appear, got: %s", removed, joined)
 		}
 	}
 }
@@ -304,7 +309,12 @@ func TestTerminalCloseClearsWantFocusAndSingleTraceClearButton(t *testing.T) {
 	ptyExt(e.s).activeTab = ptyTabTrace
 	ptyExt(e.s).setWantFocus(true)
 
-	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
+	ct := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			_ = e.s.revSig().Get()
+			e.s.consolePTYTerminalDrawer(220, e.s.consoleWbTraceLogsView)
+		})
+	}, consoleDefaultW, 260)
 	settle(ct)
 
 	// Trace Logs tab must have only ONE clear button ("清空日志" / "Clear Logs") — no duplicate "清空" + "清空日志"

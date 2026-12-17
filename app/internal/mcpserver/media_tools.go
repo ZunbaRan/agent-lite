@@ -1,0 +1,172 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"strings"
+
+	"agentlite/internal/artifact"
+)
+
+type deliveryInput struct {
+	Path       string `json:"path,omitempty" jsonschema:"file within the workspace"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	Caption    string `json:"caption,omitempty"`
+}
+
+type commentInput struct {
+	Action     string `json:"action" jsonschema:"list|unseen|read|reply|resolve|reopen|acknowledge"`
+	ArtifactID string `json:"artifact_id"`
+	CommentID  string `json:"comment_id,omitempty" jsonschema:"read or reply target"`
+	ThreadID   string `json:"thread_id,omitempty" jsonschema:"resolve or reopen target"`
+	Body       string `json:"body,omitempty" jsonschema:"reply text"`
+	Seq        int64  `json:"seq,omitempty" jsonschema:"acknowledge through this comment sequence"`
+}
+
+func (s *Server) addMediaTools() {
+	addOn(s, "artifact_comment", "Read comments and manage threads. Only acknowledge advances your unseen cursor.", s.artifactComment, s.srv, s.studioSrv, s.workerSrv)
+	addStudioUI(s, "send_media", "Deliver media to this chat by workspace path or artifact_id. Never pass image data.", s.deliver)
+	addStudioUI(s, "send_file", "Deliver a file to this chat by workspace path or artifact_id.", s.deliver)
+}
+
+// Names are untrusted too. Do not echo inline data URLs or encoded payloads
+// disguised as titles. The original display name remains in the UI record.
+var encodedName = regexp.MustCompile(`(?i)data:|base64,|[a-z0-9+/]{40}`)
+
+func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, error) {
+	if s.artifactSvc == nil {
+		return fail("artifact service is not configured")
+	}
+	inv, _ := InvocationFromContext(ctx)
+	if inv.SessionID == "" {
+		return fail("trusted session is required")
+	}
+	if (in.Path == "") == (in.ArtifactID == "") || in.Path != "" && in.RevisionID != "" {
+		return fail("provide either path or artifact_id with optional revision_id")
+	}
+	rec := artifact.DeliveryRecord{SessionID: inv.SessionID, Role: "assistant", EntryID: inv.TurnID, ToolCallID: inv.ToolCallID, Caption: in.Caption}
+	var err error
+	if in.Path != "" {
+		root := inv.WorkDir
+		if root == "" && s.memStore != nil {
+			root = s.memStore.Root()
+		}
+		if root == "" {
+			return fail("workspace root is not configured")
+		}
+		// Keep the original path: ImportWorkspaceFile checks traversal before
+		// cleaning, opens via os.Root and already calls RecordDelivery once.
+		rec, err = s.artifactSvc.ImportWorkspaceFile(root, in.Path, rec)
+		if err != nil {
+			return fail("cannot import workspace file")
+		}
+	} else {
+		if _, err = s.scopedArtifact(inv, in.ArtifactID); err != nil {
+			return fail("%v", err)
+		}
+		rec.Kind, rec.ArtifactID, rec.RevisionID = artifact.DeliveryArtifact, in.ArtifactID, in.RevisionID
+		rec, err = s.artifactSvc.RecordDelivery(rec)
+		if err != nil {
+			return fail("%v", err)
+		}
+	}
+	if s.deliveryHandler != nil {
+		s.deliveryHandler(rec)
+	}
+
+	// This is the entire model-facing response. Do not serialize rec, even as
+	// StructuredContent: it includes caption and UI-only routing metadata.
+	name := truncateRunes(rec.Name, 80)
+	if encodedName.MatchString(name) {
+		name = rec.Kind
+	}
+	receipt, _ := json.Marshal(map[string]string{"delivery_id": rec.ID, "kind": rec.Kind, "name": name, "artifact_id": rec.ArtifactID})
+	return textResult(string(receipt), nil)
+}
+
+func (s *Server) artifactComment(ctx context.Context, in commentInput) (*Result, any, error) {
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if isBGWorker(ctx) && action != "list" && action != "read" && action != "unseen" {
+		return fail("background workers have read-only access to artifact_comment")
+	}
+	if s.artifactSvc == nil {
+		return fail("artifact service is not configured")
+	}
+	inv, _ := InvocationFromContext(ctx)
+	if inv.SessionID == "" {
+		return fail("trusted session is required")
+	}
+	a, err := s.scopedArtifact(inv, in.ArtifactID)
+	if err != nil {
+		return fail("%v", err)
+	}
+	svc := s.artifactSvc
+	switch action {
+	case "acknowledge":
+		if in.Seq <= 0 {
+			return fail("acknowledge requires a positive seq")
+		}
+		if err := svc.Acknowledge(a.ID, inv.SessionID, inv.Principal, in.Seq); err != nil {
+			return fail("%v", err)
+		}
+		return artifactResult(map[string]any{"artifact_id": a.ID, "acknowledged": true})
+	case "reply":
+		// ReplyComment checks the parent belongs to a.ID inside its transaction.
+		c, err := svc.ReplyComment(in.CommentID, artifact.CommentInput{ArtifactID: a.ID, Author: inv.Principal, Body: in.Body})
+		if err != nil {
+			return fail("%v", err)
+		}
+		return artifactResult(commentInfo(c))
+	case "list", "unseen", "read", "resolve", "reopen":
+	default:
+		return fail("unknown comment action")
+	}
+
+	comments, err := svc.ListComments(a.ID, inv.SessionID, inv.Principal, action != "unseen")
+	if err != nil {
+		return fail("%v", err)
+	}
+	items := make([]any, 0, len(comments))
+	for _, c := range comments {
+		switch action {
+		case "list", "unseen":
+			items = append(items, commentInfo(c))
+		case "read":
+			if c.ID == in.CommentID {
+				return artifactResult(commentInfo(c))
+			}
+		case "resolve", "reopen":
+			// The service mutates by thread ID alone. Verify its membership
+			// against this scoped artifact before granting the operation.
+			if c.ThreadID != in.ThreadID {
+				continue
+			}
+			status := artifact.ThreadOpen
+			if action == "resolve" {
+				err = svc.ResolveThread(c.ThreadID, inv.Principal)
+				status = artifact.ThreadResolved
+			} else {
+				err = svc.ReopenThread(c.ThreadID)
+			}
+			if err != nil {
+				return fail("%v", err)
+			}
+			return artifactResult(map[string]any{"thread_id": c.ThreadID, "status": status})
+		}
+	}
+	if action != "list" && action != "unseen" {
+		return fail("comment or thread not found in artifact")
+	}
+	return artifactResult(map[string]any{"artifact_id": a.ID, "comments": items})
+}
+
+func commentInfo(c artifact.Comment) map[string]any {
+	return map[string]any{
+		"comment_id": c.ID, "seq": c.Seq, "thread_id": c.ThreadID, "artifact_id": c.ArtifactID,
+		"revision_id": c.RevisionID, "author": c.Author, "body": c.Body, "reply_to": c.ReplyTo,
+		"status": c.Thread.Status, "path": c.Thread.Path, "anchor_state": c.Thread.Anchor.State,
+		"quote": c.Thread.Anchor.Quote, "created_at": c.CreatedAt,
+	}
+}

@@ -8,9 +8,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -433,8 +439,8 @@ func New(cfg Config) *Backend {
 		Thinking:           cfg.Thinking,
 		SystemPrompt:       cfg.SystemPrompt,
 		BuiltinTools:       true, // enable built-in read/bash/edit/write alongside MCP tools
-		NoContextFiles:     true,  // never read host AGENTS.md/CLAUDE.md
-		NoSkills:           true,  // Agent Lite uses its own progressive skill_read catalog
+		NoContextFiles:     true, // never read host AGENTS.md/CLAUDE.md
+		NoSkills:           true, // Agent Lite uses its own progressive skill_read catalog
 		NoPromptTemplates:  true,
 		Extensions:         inlineExts,
 		Env:                envCopy,
@@ -1109,6 +1115,21 @@ func (b *Backend) SessionMessages() []agent.SessionMessage {
 	return extractSessionMessages(rt)
 }
 
+// BranchEntryIDs includes entries outside the compacted context and the
+// intermediate tool results folded into an assistant bubble.
+func (b *Backend) BranchEntryIDs(leaf string) []string {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.SessionManager() == nil {
+		return nil
+	}
+	branch := rt.SessionManager().GetBranch(leaf)
+	ids := make([]string, 0, len(branch))
+	for _, entry := range branch {
+		ids = append(ids, entry.ID)
+	}
+	return ids
+}
+
 // Compact triggers pi-go's native context compaction at Agent Lite's sweet-spot
 // token threshold (well before DeepSeek's 1M context window) so Main Chat stays
 // sharp and fires OnSessionCompact for boundary Event distillation.
@@ -1448,6 +1469,44 @@ func extractMessagesFromSlice(msgs []ai.Message) []agent.SessionMessage {
 	return extractMessagesFromEntries(entries)
 }
 
+// Pi persists extension metadata under details. Decode only the parts array,
+// never the whole message (which may include large inline images).
+func messageParts(m ai.Message) []agent.MessagePart {
+	var saved, parts []agent.MessagePart
+	if details, ok := m.Details.(map[string]any); ok && details["parts"] != nil {
+		raw, err := json.Marshal(details["parts"])
+		if err != nil || json.Unmarshal(raw, &saved) != nil {
+			saved = nil
+		}
+	}
+	hasImages := false
+	for _, part := range saved {
+		switch part.Kind {
+		case "image", "file", "artifact":
+			hasImages = hasImages || part.Kind == "image"
+			parts = append(parts, part)
+		}
+	}
+	// Prefer explicit image references. Raw tool outputs are not chat attachments.
+	if hasImages || !m.ContentIsBlocks || m.Role == ai.RoleToolResult {
+		return parts
+	}
+	for _, b := range m.Content {
+		if b.Type != ai.ContentImage {
+			continue
+		}
+		part := agent.MessagePart{ID: b.ID, Kind: "image", Name: b.Name, MIME: b.MimeType}
+		// Inspect just the header of legacy user images, without decoding pixels.
+		dec := base64.NewDecoder(base64.StdEncoding, strings.NewReader(b.Data))
+		if cfg, _, err := image.DecodeConfig(io.LimitReader(dec, 64<<10)); err == nil {
+			part.Width, part.Height = cfg.Width, cfg.Height
+			part.Size = int64(base64.RawStdEncoding.DecodedLen(len(strings.TrimRight(b.Data, "="))))
+		}
+		parts = append(parts, part)
+	}
+	return parts
+}
+
 func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage {
 	edits := make(map[string]session.Entry)
 	for _, e := range entries {
@@ -1466,7 +1525,7 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 		if pending == nil {
 			return
 		}
-		if strings.TrimSpace(pending.Text) == "" && len(pending.Steps) == 0 {
+		if strings.TrimSpace(pending.Text) == "" && len(pending.Steps) == 0 && len(pending.Parts) == 0 {
 			pending = nil
 			turnStartTS, lastTS = 0, 0
 			return
@@ -1506,7 +1565,8 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 			case ai.RoleUser:
 				raw := messagePlainText(m)
 				txt := stripInternalDirectives(raw)
-				if txt == "" {
+				parts := messageParts(m)
+				if txt == "" && len(parts) == 0 {
 					// Synthetic internal hook (e.g. proactive_hook / Background Task):
 					// keep any assistant reply separate only if there was already a user turn.
 					continue
@@ -1517,6 +1577,7 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 					EntryID:   entry.ID,
 					Role:      "user",
 					Text:      txt,
+					Parts:     parts,
 					Timestamp: m.Timestamp,
 				})
 
@@ -1532,6 +1593,7 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 				} else {
 					pending.EntryID = entry.ID
 				}
+				pending.Parts = append(pending.Parts, messageParts(m)...)
 				if pending.Model == "" && m.Model != "" {
 					pending.Model = m.Model
 				}
@@ -1609,6 +1671,7 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 				if m.Timestamp > lastTS {
 					lastTS = m.Timestamp
 				}
+				pending.Parts = append(pending.Parts, messageParts(m)...)
 				resText := strings.TrimSpace(m.TextContent())
 				if len(resText) > 2000 {
 					resText = resText[:2000] + "\n… (truncated)"
@@ -1696,6 +1759,9 @@ func stripInternalDirectives(txt string) string {
 		txt = stripPaired(txt, "[context]", "[/context]")
 		txt = stripPaired(txt, "[active_events_l0]", "[/active_events_l0]")
 		txt = stripPaired(txt, "[session_context]", "[/session_context]")
+		txt = stripPaired(txt, "[user_annotations]", "[/user_annotations]")
+		txt = stripPaired(txt, "[workbench_context]", "[/workbench_context]")
+		txt = stripPaired(txt, "<delegated_source>", "</delegated_source>")
 		txt = stripPaired(txt, "[auto_recall]", "[/auto_recall]")
 		txt = stripPaired(txt, "[appshot_context]", "[/appshot_context]")
 		txt = stripPaired(txt, "[attached_files]", "[/attached_files]")

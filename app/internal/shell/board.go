@@ -192,6 +192,7 @@ func (s *Shell) AssembleBoardFocused(boardID, focusFragID string) {
 			if firstDocked == "" {
 				firstDocked = sl.FragmentID
 			}
+			s.releasePage(existing)
 			existing.inBoard = boardID
 			// Release individual OS window/GPU surface while preserving Go view state.
 			if existing.win != nil {
@@ -255,7 +256,7 @@ func (s *Shell) SplitBoard() {
 	for _, f := range s.frags.open {
 		if f.inBoard == bid {
 			f.inBoard = ""
-			if s.panel != nil && f.win == nil && !f.stowed && !f.autoStow {
+			if !s.joinPage(f) && s.panel != nil && f.win == nil {
 				s.recreateFragWindow(f)
 			}
 		}
@@ -311,24 +312,7 @@ func (s *Shell) DetachBoardSlot(boardID, fragID string) *fragment {
 }
 
 func (s *Shell) recreateFragWindow(f *fragment) {
-	w, h := s.ownCardSize(f, s.cardArea().work)
-	f.win = mygo.NewWindow(mygo.WindowOptions{
-		Title: f.title(), Panel: true, Hidden: true, Frameless: true, Transparent: true,
-		DisableShadow: true, Width: w + 2*cardPad, Height: h + 2*cardPad, DisableResize: true,
-		Content: ui.View(f.view),
-	})
-	f.win.OnMove(func() { s.cardMoved(f) })
-	f.win.OnFocus(func() { s.cardFocused(f) })
-	f.win.OnClose(func(e *mygo.CloseEvent) {
-		if s.quitting {
-			return
-		}
-		e.PreventDefault()
-		s.closeFragment(f, "user")
-	})
-	f.win.OnBlur(s.blurred)
-	f.win.Show()
-	s.toLayer(f.win)
+	s.createPageWindow(f, s.planArrange())
 }
 
 func (s *Shell) ensureBoardWindow(bp *BoardBlueprint) {

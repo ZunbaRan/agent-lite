@@ -271,7 +271,7 @@ func (s *Shell) buildA2AWakeupPrompt(item apps.InboxItem, msg a2a.Message) strin
 			"[A2A Inbox Wakeup]\n"+
 				"收到局域网对方助理「%s」(%s) 发来的回复通知（inbox_id: %s，类型: %s，hop: %d，thread_id: %s）。\n"+
 				"请按以下流程自主处理：\n"+
-				"1. 先通过 tool_search 加载并调用 inbox_manage(action:\"get\", id:%q) 从收件箱拉取完整回复内容（不要截屏或执行本机命令）。\n"+
+				"1. 直接调用 inbox_manage(action:\"get\", id:%q) 从收件箱拉取完整回复内容（不要截屏或执行本机命令）。\n"+
 				"2. 这是对方助理对你方之前发问的回信（或已达自动交互上限），**不要**再自动回发消息以免死循环。\n"+
 				"3. 调用 inbox_manage(action:\"resolve\", id:%q, resolution:\"已读取对方回复并转告主人\") 将收件箱条目标记完成。\n"+
 				"4. 直接用 1–3 句清晰的话把对方助理的回复要点完整转告给主人。",
@@ -282,7 +282,7 @@ func (s *Shell) buildA2AWakeupPrompt(item apps.InboxItem, msg a2a.Message) strin
 		"[A2A Inbox Wakeup]\n"+
 			"收到局域网对方助理「%s」(%s) 推入收件箱的新消息（inbox_id: %s，主题: %s，类型: %s，hop: %d，thread_id: %s，msg_id: %s）。\n"+
 			"请按以下流程自主处理：\n"+
-			"1. 先通过 tool_search 加载并调用 inbox_manage(action:\"get\", id:%q) 自主从收件箱取出完整消息内容。\n"+
+			"1. 直接调用 inbox_manage(action:\"get\", id:%q) 自主从收件箱取出完整消息内容。\n"+
 			"2. 判断该消息是否需要读取主人的本机隐私信息（本地文件、代码、笔记、待办、日程、项目资料、记忆、剪贴板或执行本机命令）：\n"+
 			"   - 若**不涉及**本机隐私（如打招呼、状态确认、一般咨询或公开协作讨论）：直接组织回复，加载并调用 a2a_manage(action:\"send\", target:%q, subject:%q, body:\"...\", kind:\"reply\", thread_id:%q, reply_to:%q, hop:%d) 推回给对方。\n"+
 			"   - 若**涉及**读取或透露主人任何本机隐私信息：**必须先调用** a2a_manage(action:\"request_privacy_consent\", target:%q, subject:%q, body:\"具体需要读取的文件/数据范围\") 弹出主人授权确认卡。只有主人确认同意后才可读取并回复；若主人拒绝，请礼貌通过 a2a_manage 回复对方「主人未授权分享该项本机信息」。\n"+

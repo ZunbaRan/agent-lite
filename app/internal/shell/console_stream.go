@@ -30,9 +30,9 @@ import (
 //   2. Velocity-preserving critically-damped spring auto-scroll with automatic
 //      yield when the user scrolls upward and re-arm near bottom.
 //   3. Staggered Thinking -> Answer handoff: Thinking cue rises in 120ms after
-//      the user bubble with GPU breathing shimmer, then collapses height/opacity
+//      the user bubble with GPU text shimmer, then collapses height/opacity
 //      smoothly (220ms ease-out) as the first reply token arrives.
-//   4. 120Hz GPU orbiting ConicGradient perimeter sheen around the composer
+//   4. 120Hz GPU orbiting SDF perimeter sheen around the composer
 //      while active (unmounts cleanly when idle -> 0 idle frames).
 //   5. Instant non-blocking stopActiveTurn() that unblocks pending confirm gates
 //      in 0ms and aborts the backend asynchronously.
@@ -144,7 +144,7 @@ func (st *streamAnimState) ensureMsgSigs(m *message) *msgStreamSigs {
 func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 	st := streamExt(s)
 	live := s.panel != nil
-	key := fmt.Sprintf("%s:%v", theme.Skin(), live)
+	key := s.markdownCacheKey()
 	if st.streamMdOpts != nil && st.streamMdKey == key {
 		return st.streamMdOpts
 	}
@@ -172,16 +172,16 @@ func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
 	st := streamExt(s)
 	live := s.panel != nil
-	key := fmt.Sprintf("%s:%v", theme.Skin(), live)
+	key := s.markdownCacheKey()
 	if st.wbStreamMdOpts != nil && st.wbStreamMdKey == key {
 		return st.wbStreamMdOpts
 	}
 	opts := s.wbMarkdownOpts()
 	if live {
 		opts.Reveal = &markdown.Reveal{
-			Unit:    markdown.ByCharacter,
-			CatchUp: 80 * time.Millisecond,
-			Fade:    wbRevealFadeDuration,
+			Unit:    markdown.ByWord,
+			CatchUp: 120 * time.Millisecond,
+			Fade:    200 * time.Millisecond,
 		}
 	} else {
 		opts.Reveal = &markdown.Reveal{
@@ -797,7 +797,7 @@ func (s *Shell) consoleMessageVisible(m *message) bool {
 		return false
 	}
 	if m.role == roleAgent {
-		return strings.TrimSpace(m.text) != ""
+		return strings.TrimSpace(m.text) != "" || len(m.parts) > 0
 	}
 	return true
 }
@@ -894,7 +894,7 @@ func (s *Shell) friendlyBusyLabel(raw string) string {
 }
 
 // consoleChatBusyRow renders Alma's staggered Thinking/Activity cue with
-// subtle GPU breathing shimmer and smooth height+opacity collapse on handoff
+// subtle GPU text shimmer and smooth height+opacity collapse on handoff
 // to the streaming answer. Subscribes ONLY to st.busySig (0 full rebuilds).
 func (s *Shell) consoleChatBusyRow() {
 	st := streamExt(s)
@@ -917,8 +917,8 @@ func (s *Shell) consoleChatBusyRow() {
 			}),
 		)
 		rowEl.Children(func() {
-			theme.Mark(4.5, s.panel != nil, ui.Current().Now())
-			lblEl := ui.Text(func() string {
+			theme.Mark(4.5, false, ui.Current().Now())
+			s.streamStatusLabel(func() string {
 				_ = st.busySig.Get()
 				if !s.chat.running {
 					return ""
@@ -932,22 +932,13 @@ func (s *Shell) consoleChatBusyRow() {
 					lbl = fmt.Sprintf("%s  %ds", lbl, elapsed)
 				}
 				return lbl
-			}).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-			if s.panel != nil {
-				shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
-				lblEl.Style(ui.LiveOpacity(func() float32 {
-					return 0.55 + 0.45*shimmer.Get()
-				}))
-			}
+			}, style.Of(style.FontSize(12.5), style.FontWeight(500)), theme.Ink3)
 		})
 	})
 }
 
-// consoleComposerSheen renders Alma's 2-layer GPU-composited orbiting jewel
-// comet ring (outer soft blurred halo + crisp specular-tipped core stroke)
-// around the composer perimeter while a turn is running. Reusable by both
-// IM Chat (radius 28) and Workbench (radius 20). Unmounts completely when idle
-// (0 idle frames, 0 goroutines, static border in headless tests).
+// consoleComposerSheen mounts one padded drawing for the core and halo.
+// The turn clock survives view rebuilds. An idle composer has no drawing.
 func (s *Shell) consoleComposerSheen(radius float32) {
 	if radius <= 0 {
 		radius = 28
@@ -955,113 +946,16 @@ func (s *Shell) consoleComposerSheen(radius float32) {
 	st := streamExt(s)
 	ui.Show(func() bool {
 		_ = st.runningSig.Get()
-		_ = st.busySig.Get()
 		return s.chat.running
 	}, func() {
-		accent := s.consoleAccent()
-		isDark := theme.Skin() == theme.SkinDark
-
-		if s.panel == nil {
-			// Headless tests: static subtle border highlight (zero ui.Loop frames).
-			ui.Box().Key("c-comp-sheen-ring").Style(
-				style.Position(style.Absolute),
-				style.Top(-0.5), style.Right(-0.5), style.Bottom(-0.5), style.Left(-0.5),
-				style.Radius(radius+0.5), style.BorderWidth(1.6),
-				style.BorderColor(accent.Primary.Alpha(0.35)),
-			).PassThrough(true)
-			return
-		}
-
-		var haloStops, coreStops []ui.GradientStop
-		coreW := float32(2.0)
-		if isDark {
-			coreW = 1.6
-			haloStops = []ui.GradientStop{
-				{At: 0.00, Color: style.Transparent},
-				{At: 0.68, Color: style.Transparent},
-				{At: 0.80, Color: accent.Primary.Alpha(0.20)},
-				{At: 0.90, Color: theme.PureWhite.Alpha(0.42)},
-				{At: 0.96, Color: accent.Primary.Alpha(0.16)},
-				{At: 1.00, Color: style.Transparent},
-			}
-			coreStops = []ui.GradientStop{
-				{At: 0.00, Color: style.Transparent},
-				{At: 0.66, Color: style.Transparent},
-				{At: 0.78, Color: accent.Primary.Alpha(0.25)},
-				{At: 0.88, Color: theme.PureWhite.Alpha(0.70)},
-				{At: 0.92, Color: theme.PureWhite.Alpha(0.96)},
-				{At: 0.97, Color: accent.Primary.Alpha(0.20)},
-				{At: 1.00, Color: style.Transparent},
-			}
-		} else {
-			haloStops = []ui.GradientStop{
-				{At: 0.00, Color: style.Transparent},
-				{At: 0.68, Color: style.Transparent},
-				{At: 0.80, Color: accent.Primary.Alpha(0.22)},
-				{At: 0.90, Color: accent.Primary.Alpha(0.58)},
-				{At: 0.96, Color: accent.Primary.Alpha(0.18)},
-				{At: 1.00, Color: style.Transparent},
-			}
-			coreStops = []ui.GradientStop{
-				{At: 0.00, Color: style.Transparent},
-				{At: 0.66, Color: style.Transparent},
-				{At: 0.78, Color: accent.Primary.Alpha(0.28)},
-				{At: 0.88, Color: accent.Primary.Alpha(0.95)},
-				{At: 0.92, Color: theme.PureWhite.Alpha(0.92)},
-				{At: 0.97, Color: accent.Primary.Alpha(0.25)},
-				{At: 1.00, Color: style.Transparent},
-			}
-		}
-
-		// Anchor phase to monotonic st.turnGlowStart so mid-turn ToolStart/Token #1
-		// rebuilds NEVER teleport the comet backward! ui.Loop acts purely as the
-		// 120Hz GPU frame heartbeat.
-		if st.turnGlowStart.IsZero() {
+		if s.panel != nil && st.turnGlowStart.IsZero() {
 			st.turnGlowStart = time.Now()
 		}
-		isFresh := time.Since(st.turnGlowStart) <= 200*time.Millisecond
-		clock := ui.Loop(2500*time.Millisecond, ui.Linear)
-		fadeAttr := style.Opacity(1)
-		if isFresh {
-			fadeAttr = style.Of(
-				style.Enter(style.Opacity(0)),
-				style.Opacity(1),
-				ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 220)}),
-			)
-		}
-
-		// Layer A: Soft 5px diffused outer halo that lights up corners like fiber optics.
-		ui.Box().Key("c-comp-sheen-halo").Style(
-			style.Position(style.Absolute),
-			style.Top(-2), style.Right(-2), style.Bottom(-2), style.Left(-2),
-			style.Radius(radius+2), style.BorderWidth(3.5), style.BorderColor(style.Transparent),
-			style.Blur(5),
-			fadeAttr,
-			style.Dynamic(func() style.Attr {
-				_ = clock.Get()
-				return ui.BorderGradient(ui.ConicGradient{
-					Angle: st.streamGlowAngleDeg(time.Now()),
-					Oklab: true,
-					Stops: haloStops,
-				})
-			}),
-		).PassThrough(true)
-
-		// Layer B: Crisp jewel comet perimeter stroke with specular white tip sparkle.
+		const inset = -composerGlowPad
 		ui.Box().Key("c-comp-sheen-ring").Style(
 			style.Position(style.Absolute),
-			style.Top(-0.5), style.Right(-0.5), style.Bottom(-0.5), style.Left(-0.5),
-			style.Radius(radius+0.5), style.BorderWidth(coreW), style.BorderColor(style.Transparent),
-			fadeAttr,
-			style.Dynamic(func() style.Attr {
-				_ = clock.Get()
-				return ui.BorderGradient(ui.ConicGradient{
-					Angle: st.streamGlowAngleDeg(time.Now()),
-					Oklab: true,
-					Stops: coreStops,
-				})
-			}),
-		).PassThrough(true)
+			style.Top(inset), style.Right(inset), style.Bottom(inset), style.Left(inset),
+		).PassThrough(true).Draw(s.composerRingPainter(st, radius))
 	})
 }
 
@@ -1226,13 +1120,17 @@ func (r *wbStaggerReveal) Ingest(src string, now time.Time) {
 	}
 
 	// First rune of a fresh chunk begins immediately at now; rapid back-to-back
-	// chunks chain seamlessly onto the previous tail without stepping backward.
+	// chunks chain seamlessly onto the previous tail without EVER stepping
+	// backward behind r.lastBornAt (preventing out-of-order character gaps).
 	startTime := now
 	if !r.lastBornAt.IsZero() && now.Sub(r.lastBornAt) < step {
 		startTime = r.lastBornAt.Add(step)
 		maxStart := now.Add(wbRevealMaxBacklog - step)
 		if startTime.After(maxStart) {
 			startTime = maxStart
+		}
+		if startTime.Before(r.lastBornAt) {
+			startTime = r.lastBornAt
 		}
 	}
 
@@ -1454,15 +1352,15 @@ func wbResolveMarkdownTheme(custom *markdown.Theme, winTheme *ui.Theme) markdown
 }
 
 type wbInlineRunStyle struct {
-	color   style.Color
-	bg      style.Color
-	weight  style.Weight
-	size    float32
-	font    string
-	italic  bool
-	strike  bool
-	code    bool
-	inLink  bool
+	color  style.Color
+	bg     style.Color
+	weight style.Weight
+	size   float32
+	font   string
+	italic bool
+	strike bool
+	code   bool
+	inLink bool
 }
 
 type wbInlineRun struct {
@@ -1731,22 +1629,22 @@ func wbBuildCodeBlockSpans(lines []wbCodeLineSnap, cc *markdown.CodeColors, reve
 	return spans
 }
 
-// wbRenderAgentBody renders a Workbench assistant message using per-character
-// 180ms cubic ease-out staggered fade-in while streaming (on live windows) and
-// hands off seamlessly to static markdown.View once all characters reach alpha=1.
-// In headless ui.Tester runs (s.panel == nil) it renders immediately with 0
-// timers, 0 OnFrame loops, and 0 revSig rebuilds.
+// wbRenderAgentBody renders a Workbench assistant message using MyGo's native
+// incremental markdown.Stream (word/CJK-ideograph reveal + GPU alpha fade on
+// live windows; synchronous AtOnce with 0 timers in headless ui.Tester runs).
+// Avoids custom 120Hz ui.OnFrame/ui.Spans block hijacks and settled Stream->View
+// swaps that previously caused missing glyphs, per-frame reshaping stutter, and
+// post-TurnDone layout jumps.
 func (s *Shell) wbRenderAgentBody(m *message) (*msgStreamSigs, ui.Reader[bool]) {
 	return s.wbRenderAgentBodyWithFade(m, s.panel != nil)
 }
 
 func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStreamSigs, ui.Reader[bool]) {
-	c := ui.Current()
-	now := c.Now()
 	staticOpts := s.wbMarkdownOpts()
 	st := streamExt(s)
 
-	if m.done && (!enableFade || !st.hasActiveWbReveal(m.id, now)) {
+	// Historical / already-finished messages render directly with static markdown.View.
+	if m.done {
 		markdown.View(m.text, staticOpts)
 		return nil, nil
 	}
@@ -1760,206 +1658,21 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 		st.msgSigs[m.id] = sigs
 	}
 
-	reveal := st.ensureWbReveal(m.id, enableFade)
-	reveal.Ingest(sigs.text.Peek(), now)
-
-	// Headless / no-fade path: pure reactive markdown.Stream (AtOnce, Fade=-1),
-	// zero ui.OnFrame loops and zero idle timers.
-	if !enableFade {
-		streamOpts := *staticOpts
-		streamOpts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-		md := markdown.Stream(sigs.text, sigs.done, &streamOpts)
-		return sigs, md.Revealed()
+	opts := s.wbMarkdownOpts()
+	if enableFade {
+		opts.Reveal = &markdown.Reveal{
+			Unit:    markdown.ByWord,
+			CatchUp: 120 * time.Millisecond,
+			Fade:    200 * time.Millisecond,
+		}
+	} else {
+		opts.Reveal = &markdown.Reveal{
+			Unit: markdown.AtOnce,
+			Fade: -1,
+		}
 	}
-
-	resolvedTh := wbResolveMarkdownTheme(staticOpts.Theme, c.Theme())
-	frameSig := ui.NewSignal(0)
-	settledSig := ui.NewSignal(sigs.done.Peek() && !reveal.IsFading(now))
-	revealedSig := ui.NewSignal(!reveal.IsFading(now))
-
-	var frameLoop *ui.FrameLoop
-	frameLoop = ui.OnFrame(func(f ui.Frame) bool {
-		reveal.Prune(f.Now)
-		fading := reveal.IsFading(f.Now)
-		frameSig.Set(frameSig.Peek() + 1)
-		if !fading {
-			revealedSig.Set(true)
-			if sigs.done.Peek() {
-				delete(st.wbReveals, m.id)
-				settledSig.Set(true)
-			}
-			return false
-		}
-		revealedSig.Set(false)
-		return true
-	})
-	if !reveal.IsFading(now) {
-		frameLoop.Stop()
-	}
-
-	// React to incremental text/done updates with ZERO full-window revSig rebuilds.
-	ui.Watch(func() struct {
-		txt  string
-		done bool
-	} {
-		return struct {
-			txt  string
-			done bool
-		}{sigs.text.Get(), sigs.done.Get()}
-	}, func(cur, _ struct {
-		txt  string
-		done bool
-	}) {
-		tNow := c.Now()
-		reveal.Ingest(cur.txt, tNow)
-		reveal.Prune(tNow)
-		fading := reveal.IsFading(tNow)
-		revealedSig.Set(!fading)
-		if fading {
-			if settledSig.Peek() {
-				settledSig.Set(false)
-			}
-			frameLoop.Start()
-		} else if cur.done {
-			delete(st.wbReveals, m.id)
-			settledSig.Set(true)
-		}
-	})
-
-	streamOpts := *staticOpts
-	streamOpts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-	streamOpts.Block = func(d *parser.Document, i int) bool {
-		b := d.Block(i)
-		tNow := c.Now()
-		reveal.Ingest(d.Source(), tNow)
-		if !reveal.BlockHasFading(b.Start, b.End, tNow) {
-			return false
-		}
-		switch b.Kind {
-		case parser.Paragraph:
-			baseColor := resolvedTh.Text
-			for p := b.Parent; p > 0; p = d.Block(p).Parent {
-				pb := d.Block(p)
-				if pb.Kind == parser.Quote && pb.Alert == parser.NoAlert {
-					baseColor = resolvedTh.QuoteText
-					break
-				}
-			}
-			runs, hasImage := wbExtractInlineRuns(d.Inlines(i), &resolvedTh, wbInlineRunStyle{color: baseColor}, resolvedTh.FontSize)
-			if hasImage || len(runs) == 0 {
-				return false
-			}
-			bStart, bEnd := b.Start, b.End
-			ui.Spans(func() []ui.Span {
-				fnNow := c.Now()
-				if reveal.BlockHasFading(bStart, bEnd, fnNow) {
-					_ = frameSig.Get()
-				}
-				return wbBuildStaggeredSpans(runs, reveal, baseColor, fnNow)
-			})
-			return true
-
-		case parser.Heading:
-			lvl := max(1, min(6, b.Level))
-			h := resolvedTh.Headings[lvl-1]
-			hSize := h.Size * resolvedTh.FontSize
-			base := wbInlineRunStyle{color: h.Color, weight: h.Weight, size: hSize}
-			runs, hasImage := wbExtractInlineRuns(d.Inlines(i), &resolvedTh, base, hSize)
-			if hasImage || len(runs) == 0 {
-				return false
-			}
-			bStart, bEnd := b.Start, b.End
-			hStyle := style.Of(style.FontSize(hSize), style.FontWeight(h.Weight), style.TextColor(h.Color))
-			renderHeading := func() {
-				ui.Spans(func() []ui.Span {
-					fnNow := c.Now()
-					if reveal.BlockHasFading(bStart, bEnd, fnNow) {
-						_ = frameSig.Get()
-					}
-					return wbBuildStaggeredSpans(runs, reveal, h.Color, fnNow)
-				}).Style(hStyle).Role(ui.RoleHeading).Level(lvl)
-			}
-			if !h.Rule {
-				renderHeading()
-				return true
-			}
-			ui.Column().Style(style.Gap(0.3 * resolvedTh.FontSize)).Children(func() {
-				renderHeading()
-				ui.Box().Style(style.Height(1), style.Background(resolvedTh.Rule))
-			})
-			return true
-
-		case parser.CodeBlock:
-			lang := b.Language()
-			nLines := d.LineCount(i)
-			lines := make([]wbCodeLineSnap, 0, nLines)
-			var tok syntax.Tokenizer
-			if lang != "" {
-				if l := syntax.LanguageNamed(lang); l != nil {
-					tok = l.Tokenizer
-				}
-			}
-			var state uint64
-			for l := range nLines {
-				lineStr, srcStart := d.Line(i, l)
-				var toks []syntax.Token
-				if tok != nil {
-					toks, state = tok.Tokenize(lineStr, state, nil)
-				}
-				lines = append(lines, wbCodeLineSnap{text: lineStr, srcStart: srcStart, toks: toks})
-			}
-			bStart, bEnd := b.Start, b.End
-			em := func(v float32) float32 { return v * resolvedTh.FontSize }
-			pad := em(resolvedTh.CodeBlockPadding)
-			wrapCode := streamOpts.WrapCode
-			ui.Column().Style(
-				style.Background(resolvedTh.CodeBlockBackground),
-				style.BorderWidth(1),
-				style.BorderColor(resolvedTh.CodeBlockBorder),
-				style.Radius(resolvedTh.CodeBlockRadius),
-				style.Overflow(style.Clip),
-			).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Padding(em(0.35), em(0.4), 0, pad)).Children(func() {
-					ui.Text(lang).Style(style.FontSize(em(0.8)), style.TextColor(resolvedTh.Muted)).Unselectable()
-					ui.Spacer()
-				})
-				outerStyle := style.Of(
-					style.Font(resolvedTh.CodeFont),
-					style.FontSize(em(resolvedTh.CodeSize)),
-					style.LineHeight(resolvedTh.CodeLineHeight),
-					style.TabSize(4),
-				)
-				if !wrapCode {
-					outerStyle = style.Of(outerStyle, style.Overflow(style.ScrollX))
-				}
-				ui.Column().Style(outerStyle).Children(func() {
-					innerStyle := style.Padding(em(0.25), pad, pad, pad)
-					if !wrapCode {
-						innerStyle = style.Of(innerStyle, style.NoShrink(true), style.Align(style.Start))
-					}
-					ui.Column().Style(innerStyle).Children(func() {
-						ui.Spans(func() []ui.Span {
-							fnNow := c.Now()
-							if reveal.BlockHasFading(bStart, bEnd, fnNow) {
-								_ = frameSig.Get()
-							}
-							return wbBuildCodeBlockSpans(lines, resolvedTh.CodeColors, reveal, fnNow)
-						}).Style(style.NoWrap(!wrapCode))
-					})
-				})
-			})
-			return true
-		}
-		return false
-	}
-
-	ui.Show(func() bool { return !settledSig.Get() }, func() {
-		markdown.Stream(sigs.text, sigs.done, &streamOpts)
-	})
-	ui.Show(func() bool { return settledSig.Get() }, func() {
-		markdown.View(sigs.text, staticOpts)
-	})
-	return sigs, revealedSig
+	md := markdown.Stream(sigs.text, sigs.done, opts)
+	return sigs, md.Revealed()
 }
 
 // ==================== WORKBENCH CONTINUOUS rAF SMOOTH AUTO-SCROLL ====================
@@ -1973,8 +1686,8 @@ const (
 	wbScrollDecayLambda        = 12.0 // s^-1 (~83ms time constant: smooth, zero overshoot, velocity adapts to output speed)
 	wbScrollSnapEpsilon        = 0.5  // DIPs convergence threshold to snap and stop rAF loop (0 idle frames)
 	wbScrollMaxStepDT          = 0.05 // 50ms dt cap prevents leaps after hidden/stalled frames
-	wbScrollUserUpDelta        = 3.0  // upward offset delta (DIPs) indicating user upward scroll/drag
-	wbScrollUserUpDist         = 28.0 // distance from bottom (DIPs) beyond which upward scroll pauses auto-follow
+	wbScrollUserUpDelta        = 3.0 // upward offset delta (DIPs) indicating user upward scroll/drag
+	wbScrollUserUpDist         = 8.0 // distance from bottom (DIPs) beyond which upward scroll pauses auto-follow
 	wbScrollReEngageBottomDist = 20.0 // distance from bottom (DIPs) within which scrolling back down re-arms auto-follow
 )
 
@@ -2061,7 +1774,8 @@ func (sc *wbSmoothScroller) ObservePosition(y, maxY, prevObservedY float32) (pau
 		sc.currentY = y
 		return true
 	}
-	if !sc.following && dist <= wbScrollReEngageBottomDist {
+	movedDownFromObs := y > prevObservedY+1.0
+	if !sc.following && movedDownFromObs && dist <= wbScrollReEngageBottomDist {
 		sc.following = true
 	}
 	sc.currentY = y

@@ -22,6 +22,7 @@ type Todo struct {
 	Progress        int        `json:"progress,omitempty"` // 0..100 (for Gantt timeline bar)
 	Priority        string     `json:"priority,omitempty"` // "high" | "normal" | "low"
 	ProjectID       string     `json:"project_id,omitempty"`
+	SessionID       string     `json:"session_id,omitempty"`
 	CalendarEventID string     `json:"calendar_event_id,omitempty"`
 	ReminderID      string     `json:"reminder_id,omitempty"`
 	Created         time.Time  `json:"created"`
@@ -149,9 +150,10 @@ func (t *Todos) Get(id string) (Todo, bool) {
 
 // NewTodo is input for Add.
 type NewTodo struct {
-	Title   string
-	Due     *time.Time
-	DueTime bool
+	Title     string
+	Due       *time.Time
+	DueTime   bool
+	SessionID string
 }
 
 // Add adds todos and returns them, plus an undo that removes them.
@@ -164,7 +166,8 @@ func (t *Todos) Add(items ...NewTodo) ([]Todo, func(), error) {
 			return nil, nil, fmt.Errorf("item %d has an empty title", i+1)
 		}
 		added = append(added, Todo{ID: NewID("t"), Title: title, Due: n.Due, DueTime: n.DueTime,
-			Created: now.Add(time.Duration(i) * time.Millisecond)})
+			SessionID: strings.TrimSpace(n.SessionID),
+			Created:   now.Add(time.Duration(i) * time.Millisecond)})
 	}
 	t.mu.Lock()
 	t.items = append(t.items, added...)

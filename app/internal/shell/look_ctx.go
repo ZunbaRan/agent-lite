@@ -503,15 +503,6 @@ func (s *Shell) consoleSegmentedLabeled(key string, opts, labels []string, activ
 			if isAct {
 				fg, fw = lk.SelFg, style.Weight(600)
 				st = style.Of(st, style.Background(lk.SelBg))
-				if lk.E < 0.5 {
-					if theme.Skin() == theme.SkinDark {
-						st = style.Of(st, style.BorderWidth(1), style.BorderColor(theme.PureWhite.Alpha(0.11)))
-					} else {
-						st = style.Of(st, style.Shadow(style.BoxShadow{
-							X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08),
-						}))
-					}
-				}
 			} else {
 				st = style.Of(st, style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)))
 			}

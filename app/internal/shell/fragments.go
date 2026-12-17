@@ -16,7 +16,7 @@ import (
 	"agentlite/internal/card"
 )
 
-// MaxFragments is how many cards are open at once (PROTOTYPE_V2 §4: 12).
+// MaxFragments is the normal card limit. In-progress pages are protected.
 const MaxFragments = 12
 
 // Fragment window size (mobile-adapted default proportion).
@@ -64,6 +64,9 @@ type fragment struct {
 	measuredH  int     // latest full-content height measured after layout (clamped to 2/3 screen height)
 	autoFitH   int     // last auto-fitted height applied to the OS window (prevents resize loops)
 
+	page pageState
+	recallScope cardRecallScope // origin of session-specific cards, never persisted
+
 	// per-fragment metadata caches (avoid repeated filesystem scans in hot render paths)
 	cachedSurfID   string
 	cachedSurfSpec SurfaceSpec
@@ -110,6 +113,7 @@ type fragment struct {
 type fragments struct {
 	s    *Shell
 	open []*fragment
+	closed []string // recently closed built-in destination IDs
 	n    int
 
 	z              int  // the last focus order given out
@@ -153,7 +157,7 @@ func (fs *fragments) byInst(inst string) *fragment {
 
 func (fs *fragments) byID(id string) *fragment {
 	for _, f := range fs.open {
-		if f.id == id {
+		if f.id == id || (f.id == "builtin:setting" && strings.HasPrefix(id, "surface:setting:") && id == settingPageID(f.params["key"])) {
 			return f
 		}
 	}
@@ -300,15 +304,33 @@ func (s *Shell) logUsageAsync(event string, fields map[string]any) {
 	})
 }
 
+func settingPageID(key string) string {
+	return "surface:setting:" + normalizeSettingItemID(normalizeSettingKey(key))
+}
+
 // openFragment opens id, or brings it forward with new params when it is
-// open. Past MaxFragments the oldest closes.
+// open. Past MaxFragments the oldest unprotected page closes.
 func (s *Shell) openFragment(id string, params map[string]string, by string) *fragment {
 	if id == "today:review" {
 		id, params = "today:brief", merge(params, map[string]string{"mode": "review"})
 	}
+	// Do not overwrite a previous quick setting's key when opening another.
+	if id == "builtin:setting" && params["key"] != "" {
+		sid := settingPageID(params["key"])
+		if s.frags.byID(sid) != nil || s.frags.byID(id) != nil {
+			if _, ok := s.LookupSurface(sid); ok {
+				id = sid
+			}
+		}
+	}
 	s.recordRecentAppAsync(id)
 	if f := s.frags.byID(id); f != nil {
 		f.setParams(params)
+		s.ensurePageWindow(f)
+		if f.parked() && !(by == "agent" && f.stowed) {
+			s.focusCard(f)
+			return f
+		}
 		switch {
 		case (f.stowed || f.autoStow) && by == "agent":
 			f.fresh = true
@@ -335,13 +357,24 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 		s.logUsageAsync("fragment_open", map[string]any{"id": id, "by": by, "again": true})
 		return f
 	}
-	if len(s.frags.open) >= MaxFragments {
-		s.closeFragment(s.frags.open[0], "limit")
+	// If every page is protected, temporarily exceed the limit. Never
+	// discard input or a running task because another tab was opened.
+	for len(s.frags.open) >= MaxFragments {
+		i := slices.IndexFunc(s.frags.open, func(g *fragment) bool {
+			return g.inBoard == "" && !g.hasPageDraft() && !g.page.pinned && s.working(g) == nil
+		})
+		if i < 0 {
+			break
+		}
+		s.closeFragment(s.frags.open[i], "limit")
 	}
 	s.frags.n++
 	s.frags.z++
 	st := s.settings.get()
 	f := &fragment{s: s, inst: "f" + strconv.Itoa(s.frags.n), id: id, params: map[string]string{}, opened: time.Now(), z: s.frags.z}
+	if strings.HasPrefix(id, "pinned:") || strings.HasPrefix(id, "surface:project:") || strings.HasPrefix(id, "surface:artifact:") {
+		f.recallScope = s.currentRecallScope()
+	}
 	if sz, ok := st.CardSizes[id]; ok && sz[0] >= 260 && sz[1] >= 200 {
 		saved := sz
 		f.userSize = &saved
@@ -354,52 +387,82 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 	s.frags.open = append(s.frags.open, f)
 	s.bus.Publish(bus.Event{Name: id + ":opened", Text: "user sees " + id + " (" + f.summary() + ")"})
 	s.logUsageAsync("fragment_open", map[string]any{"id": id, "by": by})
+	if s.joinPage(f) {
+		return f
+	}
 	if s.panel != nil {
 		if g := s.groupOf(f); s.groupHidden(g) {
 			s.settings.update(func(x *Settings) {
 				x.HiddenGroups = slices.DeleteFunc(x.HiddenGroups, func(h string) bool { return h == g })
 			})
 		}
-		// Compute the exact target layout frame BEFORE creating the native
-		// window so macOS allocates the GPU surface ONCE at its final target
-		// position and size (zero (0,0)/center flash and zero initial resize).
-		plan := s.planArrange()
-		initRect, hasFrame := plan.frames[f.inst]
-		if !hasFrame || initRect.Width <= 0 || initRect.Height <= 0 {
-			w, h := s.ownCardSize(f, plan.area.work)
-			initRect = rect{
-				X:      max(plan.area.work.X+8, plan.area.right-cardGap-w),
-				Y:      plan.area.top() + 28,
-				Width:  w,
-				Height: h,
-			}
-		}
-		wr := cardWindowRect(initRect, plan.area.work)
-		placed := initRect
-		f.placed = &placed
-		f.setLiveSize(initRect.Width, initRect.Height)
-		f.entranceUntil = time.Now().Add(cardEntranceDuration(st.CardMotion) + 60*time.Millisecond)
-		pos := mygo.Point{X: wr.X, Y: wr.Y}
-		f.win = mygo.NewWindow(mygo.WindowOptions{
-			Title: f.title(), Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, Position: &pos, Width: wr.Width, Height: wr.Height, DisableResize: true,
-			Content: ui.View(f.view),
-		})
-		f.win.OnMove(func() { s.cardMoved(f) })
-		f.win.OnFocus(func() { s.cardFocused(f) })
-		f.win.OnClose(func(e *mygo.CloseEvent) {
-			if s.quitting {
-				return
-			}
-			e.PreventDefault()
-			s.closeFragment(f, "user")
-		})
-		f.win.OnBlur(s.blurred)
-		s.applyArrangePlan(plan, f)
+		s.createPageWindow(f, s.planArrange())
 	} else {
-		s.arrange() // tests: the layout without windows
+		s.arrange()
 	}
 	return f
+}
+
+func (s *Shell) createPageWindow(f *fragment, plan arrangePlan) {
+	st := s.settings.get()
+	pane := f.pane()
+	initRect, hasFrame := plan.frames[f.inst]
+	if !hasFrame || initRect.Width <= 0 || initRect.Height <= 0 {
+		w, h := s.ownCardSize(f, plan.area.work)
+		initRect = rect{
+			X:      max(plan.area.work.X+8, plan.area.right-cardGap-w),
+			Y:      plan.area.top() + 28,
+			Width:  w,
+			Height: h,
+		}
+	}
+	wr := cardWindowRect(initRect, plan.area.work)
+	placed := initRect
+	f.placed = &placed
+	f.setLiveSize(initRect.Width, initRect.Height)
+	f.entranceUntil = time.Now().Add(cardEntranceDuration(st.CardMotion) + 60*time.Millisecond)
+	pos := mygo.Point{X: wr.X, Y: wr.Y}
+	f.win = mygo.NewWindow(mygo.WindowOptions{
+		Title: f.title(), Panel: true, Hidden: true, Frameless: true, Transparent: true,
+		DisableShadow: true, Position: &pos, Width: wr.Width, Height: wr.Height, DisableResize: true,
+		Content: ui.View(pane.view),
+	})
+	w := f.win
+	if f.id == SurfaceFragmentID("chat") {
+		w.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if e != nil {
+				s.handleWindowFileDrop(e.Paths, "chat")
+			}
+		})
+	}
+	w.OnMove(func() {
+		if pane.current.win == w {
+			s.cardMoved(pane.current)
+		}
+	})
+	w.OnFocus(func() {
+		if pane.current.win == w {
+			s.cardFocused(pane.current)
+		}
+	})
+	w.OnClose(func(e *mygo.CloseEvent) {
+		if s.quitting || pane.current.win != w {
+			return
+		}
+		e.PreventDefault()
+		s.requestPageClose(pane.current)
+	})
+	w.OnBlur(func() {
+		if pane.current.win != w {
+			return
+		}
+		if pane.current.page.menu != "" {
+			pane.current.page.menu = ""
+			s.invalidate()
+		}
+		s.blurred()
+	})
+	s.applyArrangePlan(plan, f)
 }
 
 func merge(a, b map[string]string) map[string]string {
@@ -420,10 +483,23 @@ func (s *Shell) closeFragment(f *fragment, by string) {
 	if s.side.master == f {
 		s.closeSidecar()
 	}
+	// Closing a hierarchical window should not reveal a previously visited
+	// ancestor. Preserve explicitly pinned, stowed or unfinished siblings.
+	if (by == "user" || by == "dock") && f.hierarchical() && !f.parked() && f.page.pane != nil {
+		for _, g := range f.peers() {
+			if !g.page.pinned && !g.stowed && !g.hasPageDraft() && s.working(g) == nil {
+				s.closeFragment(g, "history")
+			}
+		}
+	}
 	i := slices.Index(s.frags.open, f)
 	if i < 0 {
 		return
 	}
+	if by == "user" || by == "close-all" {
+		s.rememberClosed(f)
+	}
+	s.releasePage(f)
 	s.frags.open = slices.Delete(s.frags.open, i, i+1)
 	f.animGen++
 	f.gliding = false
@@ -441,7 +517,7 @@ func (s *Shell) closeFragment(f *fragment, by string) {
 	}
 	s.replay("f:" + f.inst + ":")
 	s.logUsageAsync("fragment_close", map[string]any{"id": f.id, "by": by})
-	if by != "close-all" || len(s.frags.open) == 0 {
+	if by != "history" && (by != "close-all" || len(s.frags.open) == 0) {
 		s.arrange()
 	}
 	f.rowPos = nil

@@ -1142,12 +1142,15 @@ func (s *Shell) renderUnifiedSettingsCard(f *fragment) {
 		"perm-screen",
 	}
 
-	ui.ScrollView().Key("set-scroll").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+	ui.ScrollView().Key("set-scroll").TrackScroll(f.pageScroll()).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		lookDynamic(func() {
 			_ = s.revSig().Get()
 			_ = s.themeSig().Get()
 			s.renderWithSurfaceHost(HostFloatingCard, func() {
 				ui.Column().Key("unified-set-card").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+					if f != nil && f.inBoard == "" {
+						mini("browse-categories", s.tr("按分类浏览设置", "Browse settings categories")).OnClick(func() { f.togglePageMenu("pages") })
+					}
 					for i, id := range items {
 						if i > 0 {
 							ui.Box().Key("uset-div-"+id).Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
@@ -1198,9 +1201,10 @@ func (s *Shell) renderSingleSettingSurface(settingKey string, f *fragment) {
 				})
 			}
 			mini("ss-all", s.tr("全部设置 →", "All settings →")).OnClick(func() {
-				s.openFragment("builtin:settings", nil, "user")
 				if f != nil {
-					s.closeFragment(f, "user")
+					f.visit("builtin:settings")
+				} else {
+					s.openFragment("builtin:settings", nil, "user")
 				}
 			})
 		})

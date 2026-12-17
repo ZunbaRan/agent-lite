@@ -130,3 +130,40 @@ func TestParseFlexibleHealsWeakModelSlips(t *testing.T) {
 		t.Fatalf("compare alias not healed: %+v", cd2.Blocks[0])
 	}
 }
+
+// Both spellings of open_artifact survive parsing without a capability lookup.
+func TestOpenArtifact(t *testing.T) {
+	c, _, err := ParseFlexible([]byte(`{"artifact_ref":{"id":"a"},"card":{"title":"Report","actions":[
+		{"label":"Preview","type":"open_artifact","artifact_ref":{"id":"a","revision_id":"r","open_mode":"preview"}},
+		{"label":"Latest","kind":"open_artifact","target":"b"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	if c.ArtifactRef == nil || c.ArtifactRef.ID != "a" || len(c.Actions) != 2 ||
+		c.Actions[1].ArtifactRef == nil || c.Actions[1].ArtifactRef.ID != "b" ||
+		c.Actions[0].Kind != "open_artifact" || c.Actions[0].Target != "a" ||
+		c.Actions[0].ArtifactRef == nil || *c.Actions[0].ArtifactRef != (ArtifactRef{ID: "a", RevisionID: "r", OpenMode: "preview"}) {
+		t.Fatalf("lost reference: %+v", c)
+	}
+	c.Actions = []Action{{Label: "Open", Type: "open_artifact", Target: "a"}}
+	if err := c.Validate(nil); err != nil {
+		t.Fatal(err)
+	}
+	c.Actions[0].Target = " "
+	if c.Validate(nil) == nil {
+		t.Fatal("accepted missing target")
+	}
+	c.Actions[0].ArtifactRef = &ArtifactRef{ID: "b"}
+	c.Actions[0].Target = "a"
+	if c.Validate(nil) == nil {
+		t.Fatal("accepted conflicting targets")
+	}
+	c.Actions[0].Target = "b"
+	c.ArtifactRef.ID = ""
+	if c.Validate(nil) == nil {
+		t.Fatal("accepted empty card artifact ID")
+	}
+}

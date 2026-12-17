@@ -316,21 +316,20 @@ func Resolve(c LookCtx) Look {
 		}
 
 	default: // SkinPaper
-		paperInk := style.Hex("#1A1C21")
 		if !expressive {
-			lk.Canvas = style.Hex("#F7F8FA")
+			lk.Canvas = PureWhite
 			lk.Tile = PureWhite
-			lk.TileBorder = paperInk.Alpha(0.06)
+			lk.TileBorder = style.Hex("#DDE0E8")
 			lk.TileBorderW = 1
-			lk.Divider = paperInk.Alpha(0.06)
-			lk.RowHover = paperInk.Alpha(0.035)
-			lk.Track = style.Hex("#EDEEF2")
-			lk.Thumb = PureWhite
-			lk.Field = style.Hex("#EDEEF2")
-			lk.SelBg = lk.Thumb
-			lk.SelFg = paperInk
-			lk.TonalBg = style.Hex("#EDEEF2")
-			lk.TonalFg = paperInk
+			lk.Divider = style.Hex("#E2E4EA")
+			lk.RowHover = style.Hex("#E7E9F0")
+			lk.Track = style.Hex("#EDEFF5")
+			lk.Thumb = style.Hex("#DCE2F7")
+			lk.Field = style.Hex("#EDEFF5")
+			lk.SelBg = style.Hex("#DCE2F7")
+			lk.SelFg = style.Hex("#2B3346")
+			lk.TonalBg = style.Hex("#F3F4F9")
+			lk.TonalFg = style.Hex("#2B3346")
 			lk.Wash = false
 		} else {
 			lk.Canvas = PureWhite

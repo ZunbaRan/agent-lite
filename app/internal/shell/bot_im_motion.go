@@ -227,7 +227,7 @@ func (s *Shell) botIMMessageVisible(m *message) bool {
 		return false
 	}
 	if m.role == roleAgent {
-		return m.done && strings.TrimSpace(m.text) != ""
+		return m.done && (strings.TrimSpace(m.text) != "" || len(m.parts)>0)
 	}
 	return true
 }
@@ -661,9 +661,9 @@ func (s *Shell) renderBotIMTypingIndicator(withAvatar bool, keyPrefix string) {
 		lk := curLook()
 		accent := s.consoleAccent()
 
-		var dotClock ui.Reader[float32]
-		if s.panel != nil {
-			dotClock = ui.Loop(1200*time.Millisecond, ui.Linear)
+		started := streamExt(s).turnGlowStart
+		if started.IsZero() {
+			started = ui.Current().Now()
 		}
 
 		renderBubble := func() {
@@ -694,32 +694,27 @@ func (s *Shell) renderBotIMTypingIndicator(withAvatar bool, keyPrefix string) {
 					ExitEase:     curveOut,
 				}),
 			).Children(func() {
-				ui.Row().Key(keyPrefix+"-typing-dots").Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+				ui.Box().Key(keyPrefix+"-typing-dots").Style(
+					style.Width(24.5), style.Height(5.5), style.NoShrink(true),
+				).Draw(func(p *ui.Painter, r ui.Rect) {
+					moving := s.canAnimateShader(p)
+					var phase float32
+					if moving {
+						const period = 1200 * time.Millisecond
+						phase = float32(p.Now().Sub(started)%period) / float32(period)
+						p.AnimationFrame()
+					}
 					for i := range 3 {
-						idx := i
-						dot := ui.Box().Key(fmt.Sprintf("%s-tdot-%d", keyPrefix, idx)).Style(
-							style.Width(5.5), style.Height(5.5), style.Radius(3),
-							style.Background(theme.Ink2), style.NoShrink(true),
-						)
-						if dotClock != nil {
-							dot.Style(
-								ui.LiveOpacity(func() float32 {
-									op, _ := botIMTypingDotState(dotClock.Get(), idx)
-									return op
-								}),
-								ui.LivePose(func() style.Transform {
-									_, dy := botIMTypingDotState(dotClock.Get(), idx)
-									return style.Transform{Y: dy}
-								}),
-							)
-						} else {
-							dot.Style(style.Opacity(0.55 + float32(idx)*0.15))
+						op, dy := 0.55+float32(i)*0.15, float32(0)
+						if moving {
+							op, dy = botIMTypingDotState(phase, i)
 						}
+						p.Fill(ui.Rect{X: r.X + 9.5*float32(i), Y: r.Y + dy, W: 5.5, H: 5.5}, theme.Ink2.Alpha(op), 2.75)
 					}
 				})
-				ui.Text(s.botIMTypingLabel()).Key(keyPrefix+"-typing-lbl").Style(
-					style.FontSize(fontSize), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true),
-				)
+				s.streamStatusLabel(s.botIMTypingLabel, style.Of(
+					style.FontSize(fontSize), style.FontWeight(500), style.SingleLine(true),
+				), theme.Ink2).Key(keyPrefix + "-typing-lbl")
 			})
 		}
 

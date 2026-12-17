@@ -253,12 +253,17 @@ func TestUnifiedCardHandleAndBallStowRestore(t *testing.T) {
 	// Compact deck handle shows count, mode, Stow, and Layout expand button.
 	ht := ui.NewTester(func() { e.s.pileView(deckHandleKey) }, 780, 64)
 	settle(ht)
-	for _, want := range []string{"2 windows", "Tidy", "Stow", "Layout"} {
+	for _, want := range []string{"2 cards", "Tidy", "Stow", "Layout"} {
 		if !ht.HasText(want) {
 			t.Errorf("compact deck handle missing %q; texts=%q", want, ht.Texts())
 		}
 	}
 
+	if err := ht.Click("2 cards"); err != nil || !e.s.exploreOpen() || e.s.explore.tab != exploreCards {
+		t.Fatalf("click count did not open cards: %v", err)
+	}
+	e.s.hideExplore()
+	settle(ht)
 	// Clicking Expand turns the handle in-place into the full arrangement toolbar.
 	if err := ht.Click("Expand window controls"); err != nil {
 		t.Fatalf("click expand: %v", err)

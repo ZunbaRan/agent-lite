@@ -339,6 +339,9 @@ func (s *Shell) pumpSessionEvents(sessionID string, b agent.Backend) {
 // currently focused, or updates that session's background cache silently when
 // the user is viewing a different session.
 func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
+	if toolApp(e.Tool) == "artifact" {
+		e.Args, e.Result = "", ""
+	}
 	if sessionID == "" {
 		sessionID = mainSessionID
 	}
@@ -369,10 +372,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleStep {
 				stepMsg := st.msgs[n-1]
 				if k := len(stepMsg.steps); k > 0 && stepMsg.steps[k-1].kind == "think" && !stepMsg.steps[k-1].done {
-					stepMsg.steps[k-1].text += e.Text
-					ex := thinkingOneLineSummary(stepMsg.steps[k-1].text)
-					stepMsg.steps[k-1].label = ex
-					stepMsg.steps[k-1].doneL = ex
+					stepMsg.steps[k-1].appendThinking(e.Text)
 				} else {
 					ex := thinkingOneLineSummary(e.Text)
 					stepMsg.steps = append(stepMsg.steps, stepItem{
@@ -416,13 +416,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			last = &message{id: s.nextMsgID(), role: roleAgent, createdAt: time.Now()}
 			st.msgs = append(st.msgs, last)
 		}
-		if last.needBreak && strings.TrimSpace(e.Text) != "" {
-			if strings.TrimSpace(last.text) != "" && !strings.HasSuffix(last.text, "\n") {
-				last.text += "\n\n"
-			}
-			last.needBreak = false
-		}
-		last.text += e.Text
+		last.appendTextDelta(e.Text)
 		st.tool = ""
 	case agent.ToolStart:
 		st.running = true
@@ -492,6 +486,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 	case agent.Error:
 		st.running = false
 		st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})
+		s.retryLastUser(st.msgs[len(st.msgs)-1], sessionID, st.msgs)
 		s.onDelegatedTurnFinishedLocked(sessionID, false, e.Text)
 	case agent.TurnDone:
 		st.running = false
@@ -510,6 +505,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 					m.model = effModel
 				}
 				m.done = true
+				m.deltas = deltaBuffer{}
 				if m.preChipsLen > 0 && m.preChipsLen < len(m.text) {
 					m.text = dedupePostChipsRepeat(m.text[:m.preChipsLen], m.text[m.preChipsLen:])
 					m.preChipsLen = 0
@@ -545,7 +541,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				}
 			}
 		}
-		s.syncUserEntryIDs(sessionID, st.msgs)
+		s.syncSessionEntries(sessionID, st.msgs)
 		if strings.HasPrefix(sessionID, "cron-") {
 			schedID := strings.TrimPrefix(sessionID, "cron-")
 			trimmed := strings.TrimSpace(replyText)
@@ -619,7 +615,7 @@ func pruneCachedProvisionalMsgs(msgs []*message) []*message {
 	}
 	kept := make([]*message, 0, len(msgs))
 	for i, m := range msgs {
-		if i >= start && m != nil && m.role == roleAgent && m.provisional {
+		if i >= start && m != nil && m.role == roleAgent && m.provisional && len(m.parts) == 0 {
 			if strings.TrimSpace(m.text) == "" {
 				continue
 			}
@@ -659,7 +655,7 @@ func settleCachedTurnProvisional(msgs []*message) []*message {
 	}
 	kept := make([]*message, 0, len(msgs))
 	for i, m := range msgs {
-		if i >= start && m != nil && m.role == roleAgent && m.provisional {
+		if i >= start && m != nil && m.role == roleAgent && m.provisional && len(m.parts) == 0 {
 			trimmed := strings.TrimSpace(m.text)
 			if trimmed == "" || (hasFinal && trimmed == finalText) {
 				continue
@@ -1570,11 +1566,17 @@ func (s *Shell) resumeBGCheckpoint(taskID, decision string) error {
 // Everything is wrapped inside [auto_recall]...[/auto_recall] so restored chat
 // history automatically strips it cleanly.
 func (s *Shell) autoRecallPrefix(userText string) string {
+	return s.autoRecallPrefixFor(s.activeSessID(), userText)
+}
+
+func (s *Shell) autoRecallPrefixFor(sessionID, userText string) string {
+	sessID := normalizeSessID(sessionID)
+	sessKind := s.SessionKind(sessID)
 	s.syncLegacyIsolatedScopes()
 	isolated := s.isolatedProjectSet()
-	mounts := s.SessionMountedProjects(s.sess.activeID)
+	mounts := s.SessionMountedProjects(sessID)
 	// Strictly prevent isolated projects from being recalled in Main Chat.
-	if s.isMainSession() && len(mounts) > 0 && len(isolated) > 0 {
+	if sessKind == "main" && len(mounts) > 0 && len(isolated) > 0 {
 		var filtered []string
 		for _, pid := range mounts {
 			if isolated[memory.SanitizeSlug(pid)] || isolated[pid] {
@@ -1597,7 +1599,7 @@ func (s *Shell) autoRecallPrefix(userText string) string {
 			// Isolate independent workbenches and side chats from unrelated
 			// cross-session verbatim transcript hits so conversations never bleed
 			// between parallel workbenches (LIVE-P1-7).
-			if !s.isMainSession() {
+			if sessKind != "main" {
 				body = stripPastTranscriptHits(body)
 			}
 			if body != "" {
@@ -1612,13 +1614,9 @@ func (s *Shell) autoRecallPrefix(userText string) string {
 	}
 
 	// Deterministic Project routing engine (PRD 5.1 / 5.4): handles project creation
-	// signals, 7-day cooldowns, off-topic/switch hints (Main Chat & Side Chat),
+	// signals, 7-day cooldowns, off-topic/switch hints (Main Chat, Side Chat & Workbench),
 	// passive hits, multi-project disambiguation, explicit multi-project reads,
-	// and unbound Side Chat isolation in ~1ms with zero extra LLM calls.
-	sessKind := "main"
-	if !s.isMainSession() {
-		sessKind = "side"
-	}
+	// and unbound session isolation in ~1ms with zero extra LLM calls.
 	if s.mem != nil && strings.TrimSpace(userText) != "" {
 		dec := s.mem.AnalyzeProjectRouting(memory.ProjectRoutingRequest{
 			UserText:        userText,
@@ -1648,10 +1646,6 @@ func (s *Shell) autoRecallPrefix(userText string) string {
 			if p.Archived || (!slices.Contains(mounts, p.ID) && p.ID != passiveHit) {
 				excluded = append(excluded, p.ID)
 			}
-		}
-		sessID := s.sess.activeID
-		if sessID == "" {
-			sessID = mainSessionID
 		}
 		_ = s.mem.RecordContextReceipt(memory.ContextReceipt{
 			SessionID:           sessID,

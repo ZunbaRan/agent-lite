@@ -219,12 +219,14 @@ func (s *Server) addA2AAndInboxTools() {
 			}
 			return textResult(strings.TrimSpace(sb.String()), map[string]any{"items": items, "pending": s.Data.Inbox.PendingCount()})
 		case "add":
+			inv, _ := InvocationFromContext(ctx)
 			it, err := s.Data.Inbox.Add(apps.NewInboxItem{
 				Kind:      in.Kind,
 				Title:     in.Title,
 				Body:      in.Body,
 				Source:    in.Source,
 				ProjectID: in.ProjectID,
+				SessionID: inv.SessionID,
 			})
 			if err != nil {
 				return fail("%v", err)

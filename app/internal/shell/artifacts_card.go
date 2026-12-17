@@ -2,7 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/apps"
+	"agentlite/internal/artifact"
 	"agentlite/internal/card"
 	"agentlite/internal/plugin"
 	"agentlite/internal/theme"
@@ -35,6 +35,7 @@ func (s *Shell) ReopenArtifactCard(c card.Card) {
 //  1. Apps & Boards (Mobile-App-Mode + Splittable Boards; Built-in read-only vs Custom API-backed)
 //  2. Standalone Interactive UI Cards (auto-persisted from show_card in chat)
 //  3. Formal Deliverable Files (projects/<id>/deliverables/ & artifacts/files/)
+//
 // Strictly excludes background worker scratch files (sessions/*/bg_artifacts/result.md),
 // Connectors (builtin:connectors), and Calendar/Todo/Reminder system tools.
 func (f *fragment) artifactsCardView() {
@@ -148,6 +149,7 @@ func (f *fragment) artifactsCardView() {
 						} else if tab == 4 {
 							kindFilter = "table"
 						}
+						f.versionedArtifacts(projFilter, q, kindFilter)
 						f.artifactFilesSection(wsRoot, projFilter, q, kindFilter, moss)
 					}
 					ui.Text(s.tr("注：代码 Diff、后台过程底稿与连接器不纳入成果库。", "Note: code diffs, worker scratch drafts, and Connectors stay outside Artifacts.")).
@@ -394,24 +396,7 @@ func (f *fragment) artifactFilesSection(wsRoot, projFilter, q, kindFilter string
 					s.ShowConsole("artifact-locate")
 					s.locateArtifactFile(fa)
 				})
-				if fa.Ext == ".md" || fa.Ext == ".txt" || fa.Ext == ".json" || fa.Ext == ".csv" {
-					mini("art-fprev-"+fa.ID, s.tr("预览", "Preview")).OnClick(func() {
-						if b, err := os.ReadFile(fa.Path); err == nil {
-							body := string(b)
-							if len(body) > 12000 {
-								body = body[:12000] + "\n\n...(truncated)"
-							}
-							s.pinCard(&card.Card{
-								Title:  fa.Name,
-								Tone:   theme.SeedMoss,
-								Blocks: []card.Block{{Type: "markdown", Text: body}},
-								Actions: []card.Action{
-									{ID: "copy", Label: "Copy", Kind: "copy", Value: body},
-								},
-							})
-						}
-					})
-				}
+				mini("art-fprev-"+fa.ID, s.tr("预览", "Preview")).OnClick(func() { _ = s.artifacts().Open(OpenArtifactIntent{Path: fa.Path, Origin: "library"}) })
 				if runtime.GOOS == "darwin" {
 					mini("art-freveal-"+fa.ID, "Finder").OnClick(func() {
 						_ = exec.Command("open", "-R", fa.Path).Start()
@@ -428,6 +413,39 @@ func (f *fragment) artifactFilesSection(wsRoot, projFilter, q, kindFilter string
 					s.invalidate()
 				})
 			})
+		})
+	}
+}
+
+func (f *fragment) versionedArtifacts(project, q, filter string) {
+	s := f.s
+	if s.artifactSvc == nil {
+		return
+	}
+	list, err := s.artifactSvc.List(artifact.ListFilter{ProjectID: project, Query: q})
+	if err != nil {
+		fine(err.Error())
+		return
+	}
+	first := true
+	for _, a := range list {
+		if a.SessionID != "" && a.SessionID != s.activeSessID() {
+			continue
+		}
+		kind := artifactKind(a)
+		if filter != "" && (filter == "table") != (kind == "csv" || kind == "xlsx") {
+			continue
+		}
+		if first {
+			lab(s.tr("版本化成果", "Versioned artifacts"))
+			first = false
+		}
+		ui.Row().Key("artifact-list-"+a.ID).Role(ui.RoleButton).Label(a.Title).Style(style.Padding(10), style.Radius(10), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer), style.Background(theme.Paper2), style.Hover(style.Background(theme.SurfaceHigh))).Children(func() {
+			ui.Text(a.Title).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontWeight(600), style.TextColor(theme.Ink))
+			fine(strings.ToUpper(kind))
+			statusPill(a.State, theme.SecContainer, theme.OnSecContainer)
+		}).OnClick(func() {
+			_ = s.artifacts().Open(OpenArtifactIntent{ArtifactID: a.ID, Origin: "library", Host: HostBoard})
 		})
 	}
 }

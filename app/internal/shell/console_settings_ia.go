@@ -1059,30 +1059,23 @@ func (s *Shell) consoleSettingsTopControls() {
 		}
 	}
 	if len(recents) > 0 {
-		lk := curLook()
 		ui.Row().Key("cset-recent-strip").Style(
-			style.Width(style.Fill), style.Padding(2, 2), style.Gap(8),
-			style.Align(style.Center), style.Background(style.Transparent),
+			style.Width(style.Fill), style.Padding(8, 12), style.Radius(12), style.Gap(8),
+			style.Align(style.Center), style.Background(theme.SurfaceLow),
 		).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(5), style.NoShrink(true)).Children(func() {
 				ui.Icon(lucide.Clock()).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-				ui.Text(s.tr("最近与常用", "Recent")).Style(style.FontSize(lk.Type.Caption), style.FontWeight(600), style.TextColor(theme.Ink3))
+				ui.Text(s.tr("最近与常用", "Recent")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
 			})
 			ui.Row().Style(style.Gap(6), style.Grow(1), style.MinWidth(0), style.Wrap(true)).Children(func() {
 				for _, r := range recents {
 					r := r
-					chipBg := lk.Tile
-					chipBorder := lk.TileBorder
-					chipBorderW := float32(1)
-					if lk.TileBorderW == 0 {
-						chipBorder = theme.Outline
-					}
 					ui.Row().Key("cset-rec-"+r.ID).Style(
-						style.Height(28), style.Padding(0, 11), style.Radius(999), style.Gap(4), style.Align(style.Center),
-						style.Background(chipBg), style.BorderWidth(chipBorderW), style.BorderColor(chipBorder),
-						style.Hover(style.Background(lk.RowHover.Over(chipBg))), style.Cursor(style.CursorPointer),
+						style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
+						style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(s.tr("快速定位：", "Jump to: ") + r.Title).Children(func() {
-						ui.Text(r.Title).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(r.Title).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
 					}).OnClick(func() {
 						s.NavigateToConsoleSetting(r.Tab, r.ID, ia.returnView)
 					})

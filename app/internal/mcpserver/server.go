@@ -21,6 +21,7 @@ import (
 
 	"agentlite/internal/a2a"
 	"agentlite/internal/apps"
+	"agentlite/internal/artifact"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
@@ -132,32 +133,37 @@ type Server struct {
 
 	srv       *mcp.Server // combined server (all tools; backward-compatible for tests & legacy Pi)
 	coreSrv   *mcp.Server // lean direct server (everyday tools + skill_read + plugin_records)
-	studioSrv *mcp.Server // deferred builder server (plugin_templates, plugin_validate, plugin_create)
+	studioSrv *mcp.Server // static direct server (workspace/studio/artifact/governance tools)
 	workerSrv *mcp.Server // sandboxed background worker server (skills, data, calc, studio; no UI-clobbering tools)
 	http      *http.Server
 	ln        net.Listener
 
-	agentDir       string
-	pluginsDir     string
-	bgArtifactDir  string
-	bgTaskLookup   func(taskID string) (string, bool)
-	pb             *pbhost.Host
-	onPluginReload func()
-	disabledSkills func() map[string]bool
-	disabledApps   func() map[string]bool
-	webAPIKey      func() string
-	webBaseURL     string
-	webClient      *http.Client
-	webCacheMu     sync.Mutex
-	webCache       map[string]webCacheEntry
-	memStore       *memory.Store
-	sessDB         *memory.SessionDB
-	wikiLLM        memory.LLMFunc
+	agentDir           string
+	pluginsDir         string
+	bgArtifactDir      string
+	bgTaskLookup       func(taskID string) (string, bool)
+	pb                 *pbhost.Host
+	onPluginReload     func()
+	disabledSkills     func() map[string]bool
+	disabledApps       func() map[string]bool
+	webAPIKey          func() string
+	webBaseURL         string
+	webClient          *http.Client
+	webCacheMu         sync.Mutex
+	webCache           map[string]webCacheEntry
+	memStore           *memory.Store
+	sessDB             *memory.SessionDB
+	wikiLLM            memory.LLMFunc
 	projectMounter     func(action, projectID string) ([]string, error)
 	ideasScanner       func(ctx context.Context) (string, error)
 	onScheduleTrigger  func(sc apps.ScheduledTask)
 	connStore          *sysmgr.ConnectorStore
 	artifactCardOpener func(c card.Card)
+	artifactSvc        *artifact.Service
+	artifactOpener     func(sessionID, artifactID, revisionID, mode string)
+	deliveryHandler    func(artifact.DeliveryRecord)
+	invocationResolver func(context.Context) Invocation
+	bindings           map[*mcp.Server][]toolBinding
 	a2aNode            *a2a.Node
 	a2aToggle          func(on bool, port int) (a2a.StatusSnapshot, error)
 	a2aPrivacyApproved func()
@@ -171,19 +177,20 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	impl := &mcp.Implementation{Name: "lite", Title: "Agent Lite", Version: "0.1.0"}
 	s.srv = mcp.NewServer(impl,
 		&mcp.ServerOptions{Instructions: "Agent Lite's UI and personal apps: todos, notes, reminders, timers, clipboard, snippets, skills, memory, web search, and self-built L2 apps."})
-	s.coreSrv = mcp.NewServer(impl,
-		&mcp.ServerOptions{Instructions: "Agent Lite's core UI, progressive skill reader, memory, web search, and personal apps."})
-	s.studioSrv = mcp.NewServer(&mcp.Implementation{Name: "studio", Title: "Agent Lite App Studio", Version: "0.1.0"},
-		&mcp.ServerOptions{Instructions: "L2 self-built App & PC Board Studio tools (templates, validation, creation). Load on demand via tool_search when building or editing custom apps."})
-	s.workerSrv = mcp.NewServer(&mcp.Implementation{Name: "worker", Title: "Agent Lite Background Worker", Version: "0.1.0"},
-		&mcp.ServerOptions{Instructions: "Background worker tools: skills, memory, web search, personal data (todos/notes/reminders/snippets/records), quick_calc, and L2 app studio. Write your complete report/summary cleanly; the main receptionist presents UI cards to the user upon completion."})
+	s.coreSrv = newCoreServer()
+	s.studioSrv, s.workerSrv = newStudioServer(), newWorkerServer()
+	s.bindings = make(map[*mcp.Server][]toolBinding)
 	s.addUITools()
 	s.addSkillTools()
 	s.addMemoryTools()
 	s.addWikiAndScheduleTools()
 	s.addCalendarIdeasRulesTools()
 	s.addConnectorTools()
+	for _, srv := range []*mcp.Server{s.srv, s.studioSrv, s.workerSrv} {
+		srv.AddReceivingMiddleware(s.artifactInvocation)
+	}
 	s.addArtifactTools()
+	s.addMediaTools()
 	s.addA2AAndInboxTools()
 	s.addWebTools()
 	s.addAppTools()
@@ -191,6 +198,123 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addChatSessionTools()
 	s.addModuleTools()
 	return s
+}
+
+type toolBinding struct {
+	name string
+	add  func(*mcp.Server)
+}
+
+var (
+	// workbenchExcludedCoreTools omits personal-life CRUD tools from Workbench
+	// threads so engineering sessions start with a leaner, higher-signal schema.
+	workbenchExcludedCoreTools = map[string]bool{
+		"todo_add":        true,
+		"todo_list":       true,
+		"todo_update":     true,
+		"todo_complete":   true,
+		"todo_delete":     true,
+		"reminder_set":    true,
+		"reminder_list":   true,
+		"reminder_cancel": true,
+		"timer_start":     true,
+		"timer_list":      true,
+		"timer_cancel":    true,
+		"note_add":        true,
+		"note_search":     true,
+		"note_delete":     true,
+		"snippet_add":     true,
+		"snippet_list":    true,
+		"snippet_delete":  true,
+	}
+	// workbenchExcludedStudioTools omits Bot-only personal automation / A2A tools.
+	workbenchExcludedStudioTools = map[string]bool{
+		"a2a_manage":      true,
+		"inbox_manage":    true,
+		"ideas_manage":    true,
+		"calendar_manage": true,
+		"schedule_manage": true,
+	}
+	// botExcludedStudioTools omits Workbench-only tools (which always error in Bot mode).
+	botExcludedStudioTools = map[string]bool{
+		"chat_session": true,
+	}
+)
+
+func newCoreServer() *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: "lite", Title: "Agent Lite", Version: "0.1.0"},
+		&mcp.ServerOptions{Instructions: "Agent Lite's core UI, progressive skill reader, memory, web search, and personal apps."})
+}
+
+func newWorkbenchCoreServer() *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: "lite", Title: "Agent Lite Workbench", Version: "0.1.0"},
+		&mcp.ServerOptions{Instructions: "Agent Lite Workbench core tools: UI cards, progressive skill reader, memory, quick_calc, and web_search."})
+}
+
+func newStudioServer() *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: "studio", Title: "Agent Lite Studio", Version: "0.1.0"},
+		&mcp.ServerOptions{Instructions: "Agent Lite workspace, Artifacts v2 delivery, Projects, Rules, Connectors, Modules, and L2 App Studio tools (mounted statically for KV-Cache stability)."})
+}
+func newWorkerServer() *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: "worker", Title: "Agent Lite Background Worker", Version: "0.1.0"},
+		&mcp.ServerOptions{Instructions: "Background worker tools: skills, memory, web search, personal data (todos/notes/reminders/snippets/records), quick_calc, and L2 app studio. Write your complete report/summary cleanly; the main receptionist presents UI cards to the user upon completion."})
+}
+
+// SessionServers gives a dedicated pi-go runtime its own trusted MCP scope.
+// In-memory transports start with context.Background and cannot propagate
+// a caller's context. Reuse the configured handlers, never the active tab.
+func (s *Server) SessionServers(id string, workDir ...string) (studio, worker *mcp.Server) {
+	_, studio, worker = s.sessionServersFiltered(id, "", nil, nil, workDir...)
+	return studio, worker
+}
+
+// SessionServersForKind returns mode-scoped static in-memory MCP servers for a
+// session ("main" / "side" => Bot profile; "workbench" => Workbench profile).
+// Tool sets remain 100% static across turns inside each session for KV-Cache stability.
+func (s *Server) SessionServersForKind(id, kind string, workDir ...string) (core, studio, worker *mcp.Server) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "workbench" {
+		return s.sessionServersFiltered(id, k, workbenchExcludedCoreTools, workbenchExcludedStudioTools, workDir...)
+	}
+	return s.sessionServersFiltered(id, k, nil, botExcludedStudioTools, workDir...)
+}
+
+func (s *Server) sessionServersFiltered(id, kind string, excludeCore, excludeStudio map[string]bool, workDir ...string) (core, studio, worker *mcp.Server) {
+	inv := Invocation{SessionID: id, Principal: "agent"}
+	if len(workDir) > 0 {
+		inv.WorkDir = workDir[0]
+	}
+	bind := func(src, dst *mcp.Server, exclude map[string]bool) {
+		for _, b := range s.bindings[src] {
+			if exclude != nil && exclude[b.name] {
+				continue
+			}
+			b.add(dst)
+		}
+		dst.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			scoped := s.artifactInvocation(next)
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				return scoped(WithInvocation(ctx, inv), method, req)
+			}
+		})
+	}
+	if kind == "workbench" {
+		core = newWorkbenchCoreServer()
+	} else {
+		core = newCoreServer()
+	}
+	studio, worker = newStudioServer(), newWorkerServer()
+	bind(s.coreSrv, core, excludeCore)
+	bind(s.studioSrv, studio, excludeStudio)
+	bind(s.workerSrv, worker, nil)
+	return core, studio, worker
+}
+
+func (s *Server) register(srv *mcp.Server, name string, add func(*mcp.Server)) {
+	add(srv)
+	if srv == s.coreSrv || srv == s.studioSrv || srv == s.workerSrv {
+		s.bindings[srv] = append(s.bindings[srv], toolBinding{name: name, add: add})
+	}
 }
 
 func randomToken() string {
@@ -257,6 +381,76 @@ func (s *Server) SetBGArtifactDir(dir string) { s.bgArtifactDir = dir }
 // persisted outputFile path (so bg_task_read finds custom deliverables such as
 // deliverables/*.md even when the agent passed an explicit output_file).
 func (s *Server) SetBGTaskLookup(fn func(taskID string) (string, bool)) { s.bgTaskLookup = fn }
+
+// Invocation is supplied by the host, never by tool arguments. Principal is
+// the stable consumer identity for comment acknowledgements within a session.
+type Invocation struct {
+	SessionID, TurnID, ToolCallID, Principal string
+	WorkDir                                  string // trusted runtime cwd, never supplied by the model
+}
+
+type invocationKey struct{}
+
+// WithInvocation binds a trusted scope to a server-side connection or request.
+func WithInvocation(ctx context.Context, inv Invocation) context.Context {
+	return context.WithValue(ctx, invocationKey{}, inv)
+}
+
+// InvocationFromContext reports whether the host explicitly bound a scope.
+func InvocationFromContext(ctx context.Context) (Invocation, bool) {
+	inv, ok := ctx.Value(invocationKey{}).(Invocation)
+	return inv, ok
+}
+
+// Configure these hooks before serving. Handlers run on MCP goroutines.
+// A connection's explicit invocation takes precedence over the resolver.
+func (s *Server) SetInvocationResolver(fn func(context.Context) Invocation) {
+	s.invocationResolver = fn
+}
+func (s *Server) SetArtifactService(svc *artifact.Service) { s.artifactSvc = svc }
+func (s *Server) SetArtifactOpener(fn func(sessionID, artifactID, revisionID, mode string)) {
+	s.artifactOpener = fn
+}
+func (s *Server) SetDeliveryHandler(fn func(artifact.DeliveryRecord)) { s.deliveryHandler = fn }
+
+func (s *Server) invocation(ctx context.Context) Invocation {
+	inv, ok := InvocationFromContext(ctx)
+	if !ok && s.invocationResolver != nil {
+		inv = s.invocationResolver(ctx)
+	}
+	if strings.TrimSpace(inv.SessionID) == "" {
+		return Invocation{}
+	}
+	if strings.TrimSpace(inv.Principal) == "" {
+		inv.Principal = "agent"
+	}
+	return inv
+}
+
+// Bind once before BeforeTool can wait for UI interaction. Routing fields
+// never belong to the tool schema. Discard spoofed fields before the SDK
+// validates the arguments, keeping them out of UI hooks as well.
+func (s *Server) artifactInvocation(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
+			switch params.Name {
+			case "artifact_manage", "artifact_comment", "send_media", "send_file":
+				ctx = WithInvocation(ctx, s.invocation(ctx))
+				var args map[string]json.RawMessage
+				if json.Unmarshal(params.Arguments, &args) == nil {
+					n := len(args)
+					for _, key := range []string{"session_id", "consumer_id", "turn_id", "tool_call_id", "principal", "work_dir"} {
+						delete(args, key)
+					}
+					if len(args) != n {
+						params.Arguments, _ = json.Marshal(args)
+					}
+				}
+			}
+		}
+		return next(ctx, method, req)
+	}
+}
 
 // ---------- results ----------
 
@@ -368,9 +562,13 @@ func addRawOn(s *Server, name, desc string, schema json.RawMessage, h func(ctx c
 			continue
 		}
 		if srv == s.workerSrv {
-			srv.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema}, workerWrapped)
+			s.register(srv, name, func(srv *mcp.Server) {
+				srv.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema}, workerWrapped)
+			})
 		} else {
-			srv.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema}, wrapped)
+			s.register(srv, name, func(srv *mcp.Server) {
+				srv.AddTool(&mcp.Tool{Name: name, Description: desc, InputSchema: schema}, wrapped)
+			})
 		}
 	}
 }
@@ -411,9 +609,9 @@ func addOn[In any](s *Server, name, desc string, h func(ctx context.Context, in 
 			continue
 		}
 		if srv == s.workerSrv {
-			mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, workerWrapped)
+			s.register(srv, name, func(srv *mcp.Server) { mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, workerWrapped) })
 		} else {
-			mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, wrapped)
+			s.register(srv, name, func(srv *mcp.Server) { mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc}, wrapped) })
 		}
 	}
 }

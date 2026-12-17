@@ -30,6 +30,7 @@ import (
 	"agentlite/internal/agent/pigo"
 	"agentlite/internal/applog"
 	"agentlite/internal/apps"
+	"agentlite/internal/artifact"
 	"agentlite/internal/bgmgr"
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
@@ -50,6 +51,9 @@ import (
 
 //go:embed SYSTEM.md
 var systemPrompt string
+
+//go:embed SYSTEM_WORKBENCH.md
+var workbenchSystemPrompt string
 
 //go:embed resources/icon.png
 var appIconPNG []byte
@@ -123,16 +127,11 @@ func start() error {
 	}
 	if logs, err := mygo.App.Path(mygo.PathLogs); err == nil {
 		bootCfg := shell.LoadSettingsFile(initialSettingPath(), nil)
-		frameMs := 32
-		if bootCfg.DeveloperMode || strings.TrimSpace(os.Getenv("AGENT_LITE_DEBUG")) != "" {
-			frameMs = 16
-		}
 		if lp, lerr := applog.Init(applog.Options{
 			Dir:          logs,
 			Debug:        bootCfg.DeveloperMode,
 			TeeStderr:    !mygo.App.IsPackaged() || strings.TrimSpace(os.Getenv("AGENT_LITE_LOG_STDERR")) != "",
 			CaptureCrash: true,
-			FrameStatsMs: frameMs,
 		}); lerr == nil {
 			applog.Info("boot", "agent_lite_start",
 				"version", control.AppVersion,
@@ -142,7 +141,7 @@ func start() error {
 				"arch", runtime.GOARCH,
 				"packaged", mygo.App.IsPackaged(),
 				"dev_mode", bootCfg.DeveloperMode,
-				"frame_stats_ms", os.Getenv("MYGO_FRAME_STATS"),
+				"frame_stats_ms", applog.FrameStatsMs(),
 				"data_dir", userData,
 				"app_log", lp.AppLog,
 				"crash_log", lp.CrashLog,
@@ -218,23 +217,22 @@ func start() error {
 	var sh *shell.Shell
 	ui := &lateUI{}
 	mcp := mcpserver.New(data, reg, ui)
+	artifacts, err := artifact.Open(filepath.Join(userData, "artifacts"))
+	if err != nil {
+		return fmt.Errorf("open artifacts: %w", err)
+	}
+	mcp.SetArtifactService(artifacts)
+	const mainSessionID = "main"
 	mcp.SetWebSearch(getAPIKey)
 	mcp.SetMemoryStore(memStore)
 	mcp.SetSessionDB(sessDB)
-	if legacyPi {
-		if err := mcp.Start(); err != nil {
-			return fmt.Errorf("MCP server: %w", err)
-		}
-		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { mcp.Close() })
-	}
-
 	agentDir := filepath.Join(userData, "pi-agent")
 	pluginsDir := filepath.Join(userData, "plugins")
 	bgDir := filepath.Join(userData, "bgworker")
 	pb := pbhost.NewHost(filepath.Join(userData, "pb_data"))
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = pb.Close() })
 	cwdDir := workspaceDir
-	if mainSessDir, err := memStore.SessionDir("main"); err == nil && strings.TrimSpace(mainSessDir) != "" {
+	if mainSessDir, err := memStore.SessionDir(mainSessionID); err == nil && strings.TrimSpace(mainSessDir) != "" {
 		cwdDir = mainSessDir
 	}
 	sessionDir := filepath.Join(userData, "sessions")
@@ -303,16 +301,17 @@ func start() error {
 				func() map[string]bool { return loadDisabledSet(settingPath, dir, "apps") },
 			)
 			mcp.SetBGArtifactDir(bgDir)
+			mainCore, mainStudio, mainWorker := mcp.SessionServersForKind(mainSessionID, "main", cwdDir)
 			pg := pigo.New(pigo.Config{
 				AgentDir: agentDir, Cwd: cwdDir, SessionDir: sessionDir,
 				Provider: "deepseek", Model: model, Thinking: thinking,
 				Env:                   map[string]string{"DEEPSEEK_API_KEY": string(key)},
-				LiteServer:            mcp.CoreMCP(),
-				StudioServer:          mcp.StudioMCP(),
+				LiteServer:            mainCore,
+				StudioServer:          mainStudio,
 				EnableBackgroundTasks: true,
 				BGArtifactDir:         bgDir,
 				MaxBGConcurrency:      3,
-				WorkerServer:          mcp.WorkerMCP(),
+				WorkerServer:          mainWorker,
 				OnCompact: func(sessionLabel, summary string) {
 					runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, "main", sessionLabel, summary)
 				},
@@ -336,27 +335,37 @@ func start() error {
 					sessCwd = cwdDir
 				}
 				sessModel, sessThinking := model, thinking
+				sessKind := "side"
 				if sh != nil {
 					if d := sh.ActiveWorkDirForSession(sessID); d != "" {
 						sessCwd = d
 					}
 					sessModel, sessThinking = sh.EffectiveSessionModelThinking(sessID)
+					if k := sh.SessionKind(sessID); k != "" {
+						sessKind = k
+					}
 				}
+				promptProfile := "bot"
+				if sessKind == "workbench" {
+					promptProfile = "workbench"
+				}
+				coreSrv, studio, worker := mcp.SessionServersForKind(sessID, sessKind, sessCwd)
+				// Freeze an immutable per-session SystemPrompt in memory so concurrent
+				// sessions never race on the shared agentDir/SYSTEM.md disk file.
+				sessSysPrompt := buildSystemPrompt(promptProfile, agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
 				spg := pigo.New(pigo.Config{
 					AgentDir: agentDir, Cwd: sessCwd, SessionDir: sDir,
 					Provider: "deepseek", Model: sessModel, Thinking: sessThinking,
+					SystemPrompt:          sessSysPrompt,
 					Env:                   map[string]string{"DEEPSEEK_API_KEY": getAPIKey()},
-					LiteServer:            mcp.CoreMCP(),
-					StudioServer:          mcp.StudioMCP(),
+					LiteServer:            coreSrv,
+					StudioServer:          studio,
 					EnableBackgroundTasks: true,
 					BGArtifactDir:         sBGDir,
 					MaxBGConcurrency:      2,
-					WorkerServer:          mcp.WorkerMCP(),
+					WorkerServer:          worker,
 					OnCompact: func(sessionLabel, summary string) {
 						runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, sessID, sessionLabel, summary)
-					},
-					BeforeStart: func() error {
-						return writeSystemPrompt(agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
 					},
 					BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
 						return enforceBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
@@ -430,8 +439,15 @@ func start() error {
 		OnInstall: onInstall,
 	})
 	if err != nil {
+		_ = artifacts.Close()
 		return err
 	}
+	sh.SetArtifactService(artifacts)
+	// The shared transport belongs to Main, even when another tab is visible.
+	mainInvocation := mcpserver.Invocation{SessionID: mainSessionID, Principal: "agent", WorkDir: sh.ActiveWorkDirForSession(mainSessionID)}
+	mcp.SetInvocationResolver(func(context.Context) mcpserver.Invocation { return mainInvocation })
+	mcp.SetDeliveryHandler(sh.HandleDelivery)
+	mcp.SetArtifactOpener(sh.OpenArtifact)
 	ui.set(sh.UI())
 	mcp.SetProjectMounter(func(action, projectID string) ([]string, error) {
 		targetSess := globalMountTracker.consume(action, projectID)
@@ -460,6 +476,15 @@ func start() error {
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	mcp.SetChatSessionController(sh)
 	mcp.SetModuleController(sh)
+	if legacyPi {
+		if err := mcp.Start(); err != nil {
+			sh.CloseArtifactJobs()
+			_ = artifacts.Close()
+			return fmt.Errorf("MCP server: %w", err)
+		}
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { mcp.Close() })
+	}
+
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { sh.CloseModules() })
 	if data.Schedules != nil {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
@@ -482,7 +507,11 @@ func start() error {
 			sh.RestoreMainSession()
 		}
 	}
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { backend.Close() })
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		backend.Close()
+		sh.CloseArtifactJobs()
+		_ = artifacts.Close()
+	})
 	return nil
 }
 
@@ -756,37 +785,56 @@ func loadDisabledSet(settingPath string, dir *store.Dir, kind string) map[string
 	return out
 }
 
-// writeSystemPrompt writes SYSTEM.md into agentDir before starting pi-go.
-// Progressive disclosure (3-tier): only compact 1-line skill & plugin indices
-// go into SYSTEM.md; full skill playbooks and L2 plugin schemas are loaded on
-// demand via skill_read(id).
-func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry, sh *shell.Shell) error {
-	if err := os.MkdirAll(agentDir, 0o700); err != nil {
-		return err
-	}
-	var modSnippet string
-	if sh != nil {
-		modSnippet = sh.ModuleSkillPromptSnippet()
-	}
+// buildSystemPrompt renders a static, KV-Cache-friendly system prompt for
+// either the "bot" (Personal Agent) or "workbench" (Engineering Workspace)
+// profile. Progressive disclosure (3-tier): only compact 1-line skill/module
+// indices go into the system prompt; full playbooks load on demand via skill_read.
+func buildSystemPrompt(profile, agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry, sh *shell.Shell) string {
 	disabledSkills := loadDisabledSet(settingPath, dir, "skills")
 	disabledApps := loadDisabledSet(settingPath, dir, "apps")
-	plugReg := plugin.NewRegistry(pluginsDir, reg)
-	skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(disabledSkills) + plugReg.CatalogSection(disabledApps)
-	if strings.TrimSpace(modSnippet) != "" {
-		skillsIdx += "\n" + strings.TrimSpace(modSnippet) + "\n"
+	skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(disabledSkills)
+	if profile != "workbench" {
+		if reg != nil {
+			plugReg := plugin.NewRegistry(pluginsDir, reg)
+			skillsIdx += plugReg.CatalogSection(disabledApps)
+		}
+		if sh != nil {
+			// Compact 1-line module catalog only (full playbooks load via skill_read
+			// or module_control(action:"list"), preventing multi-KB SYSTEM.md bloat).
+			if modCat := strings.TrimSpace(sh.ModuleSkillCatalogSection()); modCat != "" {
+				skillsIdx += "\n" + modCat + "\n"
+			}
+		}
 	}
 	memSnap := ""
 	if memStore != nil {
-		// Inject ONLY static USER.md into SYSTEM.md so dynamic INDEX.md/daily updates
-		// never invalidate DeepSeek's 50x prompt KV-Cache prefix.
+		// Inject ONLY static USER.md so dynamic INDEX.md/daily updates never
+		// invalidate DeepSeek's prompt KV-Cache prefix.
 		memSnap = memStore.StaticUserPrompt()
 	}
 	if strings.TrimSpace(memSnap) == "" {
 		memSnap = "(No saved user preferences yet.)"
 	}
-	prompt := strings.Replace(systemPrompt, "{{skills}}", skillsIdx, 1)
+	tmpl := systemPrompt
+	if profile == "workbench" {
+		tmpl = workbenchSystemPrompt
+	}
+	prompt := strings.Replace(tmpl, "{{skills}}", skillsIdx, 1)
 	prompt = strings.Replace(prompt, "{{memory}}", memSnap, 1)
-	prompt = strings.Replace(prompt, "{{capabilities}}", reg.SystemList(), 1)
+	if reg != nil {
+		prompt = strings.Replace(prompt, "{{capabilities}}", reg.SystemList(), 1)
+	} else {
+		prompt = strings.Replace(prompt, "{{capabilities}}", "", 1)
+	}
+	return prompt
+}
+
+// writeSystemPrompt writes the Bot SYSTEM.md into agentDir before starting pi-go.
+func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry, sh *shell.Shell) error {
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		return err
+	}
+	prompt := buildSystemPrompt("bot", agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
 	return store.WriteAtomic(filepath.Join(agentDir, "SYSTEM.md"), []byte(prompt))
 }
 

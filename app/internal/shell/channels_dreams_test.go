@@ -222,9 +222,12 @@ func TestRound2LiteAndPanelAppShotEntryAndPendingPills(t *testing.T) {
 	if !strings.Contains(strings.Join(lt.Texts(), " | "), "AppShot · Finder") {
 		t.Fatalf("expected pending image pill above Lite bar")
 	}
-	// Verify AppShot button exists by label
-	if _, ok := lt.Find("AppShot 抓取前台窗口截图"); !ok {
-		t.Fatalf("expected AppShot camera button in Mode 1 Lite capsule")
+	// Lite capsule keeps the clean '+' upload entry without AppShot camera clutter.
+	if _, ok := lt.Find("上传文件/图片"); !ok {
+		t.Fatalf("expected upload '+' button in Mode 1 Lite capsule")
+	}
+	if _, ok := lt.Find("AppShot 抓取前台窗口截图"); ok {
+		t.Fatalf("unexpected AppShot camera button in Mode 1 Lite capsule")
 	}
 
 	// Mode 2 Chat Panel
@@ -233,8 +236,11 @@ func TestRound2LiteAndPanelAppShotEntryAndPendingPills(t *testing.T) {
 	if !strings.Contains(strings.Join(pt.Texts(), " | "), "AppShot · Finder") {
 		t.Fatalf("expected pending image pill above Panel composer")
 	}
-	if _, ok := pt.Find("AppShot 抓取前台窗口截图"); !ok {
-		t.Fatalf("expected AppShot camera button in Mode 2 Panel composer")
+	if _, ok := pt.Find("上传文件/图片"); !ok {
+		t.Fatalf("expected upload '+' button in Mode 2 Panel composer")
+	}
+	if _, ok := pt.Find("AppShot 抓取前台窗口截图"); ok {
+		t.Fatalf("unexpected AppShot camera button in Mode 2 Panel composer")
 	}
 
 	// Remove pending image pill cleanly

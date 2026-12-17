@@ -123,8 +123,8 @@ func (s *Store) AnalyzeProjectRouting(req ProjectRoutingRequest) ProjectRoutingD
 		}
 	}
 
-	// 2. Unbound Side Chat isolation guard (PRD 5.1): never precipitate into any Project unless mounted.
-	if sessionKind == "side" && len(mountedMetas) == 0 {
+	// 2. Unbound Side Chat / Workbench isolation guard (PRD 5.1): never precipitate into any Project unless mounted.
+	if (sessionKind == "side" || sessionKind == "workbench") && len(mountedMetas) == 0 {
 		if len(matches) > 0 {
 			return ProjectRoutingDecision{
 				Kind:            RouteSideChatUnboundRef,

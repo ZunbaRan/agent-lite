@@ -1,0 +1,88 @@
+package mcpserver
+
+import (
+	"context"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"agentlite/internal/apps"
+	"agentlite/internal/capability"
+	"agentlite/internal/store"
+)
+
+func listServerToolNames(t *testing.T, srv *mcp.Server) map[string]bool {
+	t.Helper()
+	ctx := context.Background()
+	ct, st := mcp.NewInMemoryTransports()
+	if _, err := srv.Connect(ctx, st, nil); err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0.1.0"}, nil)
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer cs.Close()
+	res, err := cs.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	out := make(map[string]bool, len(res.Tools))
+	for _, tool := range res.Tools {
+		out[tool.Name] = true
+	}
+	return out
+}
+
+func TestSessionServersForKind_ModeScopedToolSets(t *testing.T) {
+	dir, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	data, err := apps.Open(dir, nil)
+	if err != nil {
+		t.Fatalf("apps.Open: %v", err)
+	}
+	srv := New(data, capability.New(), nil)
+
+	botCore, botStudio, _ := srv.SessionServersForKind("main", "main")
+	botCoreTools := listServerToolNames(t, botCore)
+	botStudioTools := listServerToolNames(t, botStudio)
+
+	if !botCoreTools["todo_add"] || !botCoreTools["show_card"] {
+		t.Fatalf("bot core should include personal apps and UI tools, got todo_add=%v show_card=%v", botCoreTools["todo_add"], botCoreTools["show_card"])
+	}
+	if botStudioTools["chat_session"] {
+		t.Fatalf("bot studio must exclude workbench-only chat_session")
+	}
+	if !botStudioTools["a2a_manage"] || !botStudioTools["send_file"] || !botStudioTools["send_media"] {
+		t.Fatalf("bot studio missing expected tools: a2a=%v send_file=%v send_media=%v",
+			botStudioTools["a2a_manage"], botStudioTools["send_file"], botStudioTools["send_media"])
+	}
+
+	wbCore, wbStudio, _ := srv.SessionServersForKind("wb-1", "workbench", t.TempDir())
+	wbCoreTools := listServerToolNames(t, wbCore)
+	wbStudioTools := listServerToolNames(t, wbStudio)
+
+	for _, omitted := range []string{"todo_add", "reminder_set", "timer_start", "note_add", "snippet_add"} {
+		if wbCoreTools[omitted] {
+			t.Fatalf("workbench core should omit personal tool %q", omitted)
+		}
+	}
+	for _, kept := range []string{"show_card", "skill_read", "memory", "quick_calc", "web_search"} {
+		if !wbCoreTools[kept] {
+			t.Fatalf("workbench core missing required tool %q", kept)
+		}
+	}
+	for _, omitted := range []string{"a2a_manage", "inbox_manage", "ideas_manage", "calendar_manage", "schedule_manage"} {
+		if wbStudioTools[omitted] {
+			t.Fatalf("workbench studio should omit bot-only tool %q", omitted)
+		}
+	}
+	for _, kept := range []string{"chat_session", "send_file", "send_media", "artifact_manage", "artifact_comment", "project_space", "rules_manage"} {
+		if !wbStudioTools[kept] {
+			t.Fatalf("workbench studio missing required tool %q", kept)
+		}
+	}
+}

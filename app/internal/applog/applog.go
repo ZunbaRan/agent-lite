@@ -47,13 +47,12 @@ func (l Level) String() string {
 
 // Options configures applog.Init.
 type Options struct {
-	Dir           string // directory holding agent-lite.log and crash.log
-	MaxBytes      int64  // rotate agent-lite.log above this size (default 5 MiB)
-	MaxBackups    int    // keep up to N rotated files (default 5)
-	Debug         bool   // emit DEBUG entries
-	TeeStderr     bool   // mirror log lines to os.Stderr (useful in dev)
-	CaptureCrash  bool   // wire runtime/debug.SetCrashOutput -> crash.log
-	FrameStatsMs  int    // if >0 and MYGO_FRAME_STATS is unset, set MYGO_FRAME_STATS=<ms>
+	Dir          string // directory holding agent-lite.log and crash.log
+	MaxBytes     int64  // rotate agent-lite.log above this size (default 5 MiB)
+	MaxBackups   int    // keep up to N rotated files (default 5)
+	Debug        bool   // emit DEBUG entries
+	TeeStderr    bool   // mirror log lines to os.Stderr (useful in dev)
+	CaptureCrash bool   // wire runtime/debug.SetCrashOutput -> crash.log
 }
 
 // Paths describes the active diagnostic log files on disk.
@@ -191,9 +190,12 @@ func Init(opts Options) (Paths, error) {
 	log.SetFlags(0)
 	log.SetOutput(StdLogWriter("mygo"))
 
-	// Wire MyGo slow-frame profiling when requested and not overridden by env.
-	if opts.FrameStatsMs > 0 && strings.TrimSpace(os.Getenv("MYGO_FRAME_STATS")) == "" {
-		_ = os.Setenv("MYGO_FRAME_STATS", strconv.Itoa(opts.FrameStatsMs))
+	// MyGo reads memory statistics on every profiled frame. Keep that cost
+	// independent of debug logging. Its own setting wins, including "off".
+	if strings.TrimSpace(os.Getenv("MYGO_FRAME_STATS")) == "" {
+		if v := strings.TrimSpace(os.Getenv("AGENT_LITE_FRAME_STATS")); v != "" && v != "0" {
+			_ = os.Setenv("MYGO_FRAME_STATS", v)
+		}
 	}
 
 	return ActivePaths(), nil
@@ -239,14 +241,28 @@ func ActivePaths() Paths {
 	}
 }
 
-// SetDebug enables or disables DEBUG-level logging at runtime and adjusts
-// MYGO_FRAME_STATS for newly created windows when not explicitly pinned.
+// FrameStatsMs reports the effective MyGo threshold for the boot log.
+// Keep "all" distinct from disabled, which also has a zero threshold.
+func FrameStatsMs() string {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("MYGO_FRAME_STATS")))
+	switch v {
+	case "", "0", "false", "off", "no":
+		return "0"
+	case "all":
+		return "all"
+	case "1", "true", "on", "yes":
+		return "8"
+	}
+	if ms, err := strconv.ParseFloat(v, 64); err != nil || ms < 0 {
+		return "8" // MyGo's fallback for an invalid setting
+	}
+	return v
+}
+
+// SetDebug enables or disables DEBUG-level logging at runtime.
 func SetDebug(on bool) {
 	if on {
 		global.minLevel.Store(int32(LevelDebug))
-		if strings.TrimSpace(os.Getenv("MYGO_FRAME_STATS")) == "" {
-			_ = os.Setenv("MYGO_FRAME_STATS", "16")
-		}
 	} else {
 		global.minLevel.Store(int32(LevelInfo))
 	}

@@ -211,12 +211,11 @@ func (s *Shell) consoleExtensionsView() {
 	devMode := curSettings.DeveloperMode
 	showModules := devMode || st.showModulesNav || len(mods) > 0
 
-	lk := curLook()
-	ui.Row().Key("c-ext-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
+	ui.Row().Key("c-ext-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		// Left sidebar (Qoder Extensions style)
 		ui.Column().Key("c-ext-nav").Style(
 			style.Width(216), style.Height(style.Fill), style.Padding(20, 12, 16, 12), style.Gap(4),
-			style.Background(theme.Surface), style.NoShrink(true),
+			style.Background(theme.SurfaceLow), style.NoShrink(true),
 		).Children(func() {
 			ui.Text(s.tr("扩展", "Extensions")).Style(
 				style.Font(theme.Display), style.FontSize(18), style.FontWeight(600),
@@ -227,9 +226,9 @@ func (s *Shell) consoleExtensionsView() {
 				active := st.tab == id
 				bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 				if active {
-					bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
+					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 				}
-				hoverBg := lk.RowHover
+				hoverBg := theme.SurfaceHigh
 				if active {
 					hoverBg = bg
 				}
@@ -238,14 +237,11 @@ func (s *Shell) consoleExtensionsView() {
 					style.Background(bg), style.Hover(style.Background(hoverBg)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				)
-				if active && lk.E < 0.5 {
-					rowSt = style.Of(rowSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
-				}
 				ui.Row().Key("exttab-"+id).Style(rowSt).Role(ui.RoleButton).Label(lbl).Children(func() {
 					ui.Icon(ico).Style(style.FontSize(14.5), style.TextColor(fg), style.NoShrink(true))
-					ui.Text(lbl).Style(style.FontSize(lk.Type.Body), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+					ui.Text(lbl).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
 					if count != "" {
-						ui.Text(count).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
+						ui.Text(count).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 					}
 				}).OnClick(func() {
 					st.tab = id
@@ -290,7 +286,7 @@ func (s *Shell) consoleExtensionsView() {
 		})
 
 		// Right content pane
-		ui.Box().Key("c-ext-body").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
+		ui.Box().Key("c-ext-body").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 			switch st.tab {
 			case "skills":
 				s.consoleSkillsView()

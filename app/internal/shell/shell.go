@@ -18,6 +18,7 @@ import (
 	"agentlite/internal/a2a"
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
+	"agentlite/internal/artifact"
 	"agentlite/internal/bgmgr"
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
@@ -36,6 +37,13 @@ import (
 
 // Shell holds the app's state and windows.
 type Shell struct {
+	artifactSvc *artifact.Service
+	artifactUI  *ArtifactController
+	commentUI   *composerCommentStore
+	thumbs      *artifactThumbCache
+	lightbox    *ui.Signal[*artifactLightbox]
+	mediaTail   *ui.Signal[int]
+
 	data       *apps.Data
 	reg        *capability.Registry
 	bus        *bus.Bus
@@ -157,6 +165,8 @@ type Shell struct {
 	panelSource string
 	lastBlur    time.Time
 
+	pickingAttachments bool // native picker temporarily takes focus from Lite
+
 	// ball
 	pulseUntil time.Time
 	pulseRun   uint64 // bumps when a reminder fires: the ball wobbles
@@ -211,6 +221,7 @@ type Shell struct {
 
 	// MyGo 1.0 reactive signals & context tracking
 	rev         *ui.Signal[uint64]
+	rightRev    *ui.Signal[uint64]
 	themeS      *ui.Signal[*ui.Theme]
 	strSigs     map[string]*ui.Signal[string]
 	uiCtxs      []*ui.Context
@@ -238,6 +249,13 @@ func (s *Shell) revSig() *ui.Signal[uint64] {
 		s.rev = ui.NewSignal(uint64(0))
 	}
 	return s.rev
+}
+
+func (s *Shell) rightRevSig() *ui.Signal[uint64] {
+	if s.rightRev == nil {
+		s.rightRev = ui.NewSignal(uint64(0))
+	}
+	return s.rightRev
 }
 
 func (s *Shell) themeSig() *ui.Signal[*ui.Theme] {
@@ -532,6 +550,24 @@ func (s *Shell) invalidate() {
 	}
 	r := s.revSig()
 	r.Set(r.Peek() + 1)
+}
+
+// invalidateRight refreshes ONLY the Console right panel (and any view explicitly
+// subscribed to rightRevSig) without rebuilding topbar, sidebar, or center chat.
+func (s *Shell) invalidateRight() {
+	if s.suppressInv > 0 {
+		return
+	}
+	r := s.rightRevSig()
+	r.Set(r.Peek() + 1)
+}
+
+func (s *Shell) invalidateArtifactHost(h *artifactHost) {
+	if h != nil && h.where == HostBoard {
+		s.invalidateRight()
+		return
+	}
+	s.invalidate()
 }
 
 func (s *Shell) copyText(text string) {

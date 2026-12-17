@@ -46,7 +46,8 @@ type InboxItem struct {
 	ThreadID    string    `json:"thread_id,omitempty"`     // A2A thread correlation
 	MessageKind string    `json:"message_kind,omitempty"`  // A2A message kind: chat | question | reply | ping
 	Hop         int       `json:"hop,omitempty"`           // A2A autonomous reply hop depth
-	ProjectID   string    `json:"project_id,omitempty"`    // optional triaged Project ID
+	ProjectID   string     `json:"project_id,omitempty"`    // optional triaged Project ID
+	SessionID   string     `json:"session_id,omitempty"`    // originating chat session ID, if any
 	Resolution  string     `json:"resolution,omitempty"`    // short note on how it was resolved
 	ReplyBody   string     `json:"reply_body,omitempty"`    // full text replied by our Agent / user via A2A
 	RepliedAt   *time.Time `json:"replied_at,omitempty"`    // timestamp of last outbound A2A reply
@@ -68,6 +69,7 @@ type NewInboxItem struct {
 	MessageKind string
 	Hop         int
 	ProjectID   string
+	SessionID   string
 }
 
 type inboxDisk struct {
@@ -146,6 +148,7 @@ func (ib *Inbox) Add(in NewInboxItem) (InboxItem, error) {
 		MessageKind: strings.TrimSpace(in.MessageKind),
 		Hop:         in.Hop,
 		ProjectID:   strings.TrimSpace(in.ProjectID),
+		SessionID:   strings.TrimSpace(in.SessionID),
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}

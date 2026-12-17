@@ -1,0 +1,53 @@
+package main
+
+var Phase float
+var Strength float
+var Pad float
+var Radius float
+var Primary vec3
+var Secondary vec3
+var Tip vec3
+
+// Distance clockwise from the top midpoint, in turns. Use arc length so
+// the head travels at the same speed along long edges and round corners.
+func perimeter(p, straight vec2, radius float) float {
+	q := abs(p) - straight
+	arc := 1.57079633 * radius
+	quarter := straight.x + arc + straight.y
+	at := abs(p.x)
+	if q.x > 0 {
+		at = straight.x + arc - q.y
+		if q.y > 0 {
+			at = straight.x + radius*atan2(q.x, q.y)
+		}
+	}
+	if p.y > 0 {
+		at = 2*quarter - at
+	}
+	if p.x < 0 {
+		at = -at
+	}
+	return at / (4*quarter)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	center := rectSize() * 0.5
+	p := pos - center
+	extent := center - Pad
+	r := min(Radius, min(extent.x, extent.y))
+	straight := extent - r
+	q := abs(p) - straight
+	d := length(max(q, 0)) + min(max(q.x, q.y), 0) - r
+	if d < -4 || d >= Pad {
+		return vec4(0)
+	}
+
+	behind := fract(Phase - perimeter(p, straight, r) + 0.5) - 0.5
+	tail := smoothstep(-0.055, 0, behind) * (1 - smoothstep(0, 0.29, behind))
+	head := exp(-behind*behind*2600)
+	core := 1 - smoothstep(0.25, 0.85 + 0.5/pixelScale(), abs(d))
+	halo := exp(-abs(d)*0.32) * smoothstep(-4, 0, d) * (1 - smoothstep(0.5*Pad, Pad, d))
+	alpha := Strength * min(1, core*(0.10 + 0.74*tail) + halo*(0.32*tail + 0.24*head))
+	col := mix(mix(Secondary, Primary, tail), Tip, head*core)
+	return vec4(col*alpha, alpha)
+}

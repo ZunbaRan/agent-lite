@@ -252,8 +252,9 @@ func TestDispatchAttachedFilesAndImagesAcrossModesAndSessionSwitch(t *testing.T)
 	if !strings.Contains(gotWire, "[attached_files]") || !strings.Contains(gotWire, pdfPath) {
 		t.Fatalf("expected [attached_files] with %q in wire prompt, got %q", pdfPath, gotWire)
 	}
-	if len(e.s.chat.msgs) == 0 || !strings.Contains(e.s.chat.msgs[len(e.s.chat.msgs)-1].text, pdfPath) {
-		t.Fatalf("expected visible user bubble to show attached file path %q", pdfPath)
+	m := e.s.chat.msgs[len(e.s.chat.msgs)-1]
+	if strings.Contains(m.text, pdfPath) || strings.Contains(m.text, "📎") || len(m.parts) != 1 || m.parts[0].Kind != "file" || m.parts[0].Name != "spec.pdf" || strings.Count(gotWire, pdfPath) != 1 {
+		t.Fatalf("expected one file card and a wire-only path, got %q %+v wire=%q", m.text, m.parts, gotWire)
 	}
 	e.s.chat.running = false
 

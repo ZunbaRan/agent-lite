@@ -178,10 +178,8 @@ func tabsSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labe
 	lk := curLook()
 	slate := theme.Seed(theme.SeedSlate)
 	activeBg, activeFg := seed.Container, seed.OnContainer
-	useCalmThumb := false
 	if seed.Primary == slate.Primary {
 		activeBg, activeFg = lk.SelBg, lk.SelFg
-		useCalmThumb = lk.E < 0.5
 	}
 	ui.Row().Key(key).Style(style.Gap(4)).Role(ui.RoleTabList).Children(func() {
 		for i, l := range labels {
@@ -196,9 +194,6 @@ func tabsSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labe
 			)
 			if active {
 				st = style.Of(st, style.Grow(1.15), style.Radius(999), style.Background(activeBg))
-				if useCalmThumb {
-					st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
-				}
 				fg, fw = activeFg, 600
 			} else {
 				st = style.Of(st, style.Grow(1), style.Radius(lk.RInner), style.Background(lk.Track), style.Hover(style.Background(lk.RowHover)))
@@ -223,10 +218,8 @@ func segSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), label
 	lk := curLook()
 	slate := theme.Seed(theme.SeedSlate)
 	activeBg, activeFg := seed.Container, seed.OnContainer
-	useCalmThumb := false
 	if seed.Primary == slate.Primary {
 		activeBg, activeFg = lk.SelBg, lk.SelFg
-		useCalmThumb = lk.E < 0.5
 	}
 	ui.Row().Key(key).Style(style.Gap(2), style.Padding(2), style.Radius(999), style.Background(lk.Track), style.AlignSelf(style.Start)).Children(func() {
 		for i, l := range labels {
@@ -236,9 +229,6 @@ func segSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), label
 			st := style.Of(style.Padding(2, 10), style.MinHeight(24), style.Cursor(style.CursorPointer), style.NoShrink(true), style.Radius(999))
 			if active {
 				st = style.Of(st, style.Background(activeBg))
-				if useCalmThumb {
-					st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
-				}
 				fg, w = activeFg, 600
 			} else {
 				st = style.Of(st, style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)))

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -20,13 +21,16 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/artifact"
 	"agentlite/internal/sandbox"
 	"agentlite/internal/theme"
 	"agentlite/internal/worktree"
 )
 
 func (s *Shell) wbMarkdownOpts() *markdown.Options {
-	return s.markdownOptsWithCodeBg(theme.SurfaceLow)
+	opts := s.markdownOptsWithCodeBg(theme.SurfaceLow)
+	opts.ShareSelection = true
+	return opts
 }
 
 func (s *Shell) imMarkdownOpts() *markdown.Options {
@@ -34,7 +38,7 @@ func (s *Shell) imMarkdownOpts() *markdown.Options {
 }
 
 func (s *Shell) markdownOptsWithCodeBg(codeBg style.Color) *markdown.Options {
-	return &markdown.Options{
+	opts := &markdown.Options{
 		Theme: &markdown.Theme{
 			FontSize:       13.5,
 			CodeFont:       mono,
@@ -52,6 +56,8 @@ func (s *Shell) markdownOptsWithCodeBg(codeBg style.Color) *markdown.Options {
 			Rule:           theme.Line,
 		},
 	}
+	s.configureMarkdownMedia(opts)
+	return opts
 }
 
 type wbDiffLine struct {
@@ -61,11 +67,12 @@ type wbDiffLine struct {
 }
 
 type wbDiffFile struct {
-	path  string
-	add   int
-	del   int
-	open  bool
-	lines []wbDiffLine
+	path      string
+	add       int
+	del       int
+	open      bool
+	lines     []wbDiffLine
+	selection int // first selected new-side line, zero when unset
 }
 
 // ---------------------------------------------------------------------------
@@ -125,23 +132,28 @@ type wbExtState struct {
 	scrollSessID      string
 	scrollState       *ui.ScrollState
 	scroller          *wbSmoothScroller
-	lastInnerH        float32
 	lastMsgCount      int
 	lastScrollMaxY    float32
 	savedScrollY      float32
 	lastObservedY     float32
+	lastMainW         float32
+	lastRightW        float32
 	restoringScroll   bool
 	stickToBottom     bool
 	forceScroll       bool
 	wbWantFocus       bool
 
 	// 1b. Alma-style reactive worklog & step collapse/expand signals
-	wlOpenSigs     map[int]*ui.Signal[bool]
-	wlOpenMsgPtrs  map[int]*message
-	wlUserToggled  map[int]bool
-	wlReboundY     map[int]*ui.Signal[float32]
-	stepOpenSigs   map[string]*ui.Signal[bool]
-	lastTurnDoneAt time.Time
+	wlOpenSigs        map[int]*ui.Signal[bool]
+	wlOpenMsgPtrs     map[int]*message
+	wlUserToggled     map[int]bool
+	wlMountedOpen     map[int]bool
+	wlReboundY        map[int]*ui.Signal[float32]
+	stepOpenSigs      map[string]*ui.Signal[bool]
+	stepMountedOpen   map[string]bool
+	enteredUserMsgs   map[int]bool
+	enteredFooterMsgs map[int]bool
+	lastTurnDoneAt    time.Time
 
 	// 2. 2-Column Model / Mode / Thinking / Speed popover
 	modelPopOpen bool
@@ -181,12 +193,21 @@ type wbExtState struct {
 	scriptModalOpen bool
 	scriptDraft     string
 
-	// 6. Diff surface filter & inline review annotations
-	diffSelectedFile string
-	reviewNotes      map[string][]wbReviewNote
-	reviewInputFile  string
-	reviewDraft      string
-	nextNoteID       int
+	// 6. Right panel navigation, Alma Explorer, diff filter & inline review annotations
+	rightTabScroll     *ui.ScrollState
+	headerMoreOpen     *ui.Signal[bool]
+	explorerOpen       bool
+	explorerSearchOpen bool
+	explorerQuery      string
+	explorerShowHidden bool
+	explorerCollapsed  map[string]bool
+	explorerScanRev    int
+	explorerSideBySide bool
+	diffSelectedFile   string
+	reviewNotes        map[string][]wbReviewNote
+	reviewInputFile    string
+	reviewDraft        string
+	nextNoteID         int
 
 	// 8. Terminal live log buffer
 	logs          []wbLogEntry
@@ -205,21 +226,29 @@ func wbExt(s *Shell) *wbExtState {
 		return st
 	}
 	st := &wbExtState{
-		mode:          "accept-edits",
-		speed:         "standard",
-		ctxPickerTab:  "all",
-		scrollState:   ui.NewScrollState(),
-		scroller:      newWbSmoothScroller(),
-		stickToBottom: true,
-		wlOpenSigs:    map[int]*ui.Signal[bool]{},
-		wlOpenMsgPtrs: map[int]*message{},
-		wlUserToggled: map[int]bool{},
-		wlReboundY:    map[int]*ui.Signal[float32]{},
-		stepOpenSigs:  map[string]*ui.Signal[bool]{},
-		turnEls:       map[int]ui.Element{},
-		settledSet:    map[int]bool{},
-		settledVal:    map[int]bool{},
-		reviewNotes:   map[string][]wbReviewNote{},
+		mode:           "accept-edits",
+		speed:          "standard",
+		ctxPickerTab:   "all",
+		scrollState:       ui.NewScrollState(),
+		rightTabScroll:    ui.NewScrollState(),
+		headerMoreOpen:    ui.NewSignal(false),
+		explorerOpen:      true,
+		explorerCollapsed: map[string]bool{},
+		scroller:          newWbSmoothScroller(),
+		stickToBottom:  true,
+		wlOpenSigs:        map[int]*ui.Signal[bool]{},
+		wlOpenMsgPtrs:     map[int]*message{},
+		wlUserToggled:     map[int]bool{},
+		wlMountedOpen:     map[int]bool{},
+		wlReboundY:        map[int]*ui.Signal[float32]{},
+		stepOpenSigs:      map[string]*ui.Signal[bool]{},
+		stepMountedOpen:   map[string]bool{},
+		enteredUserMsgs:   map[int]bool{},
+		enteredFooterMsgs: map[int]bool{},
+		turnEls:           map[int]ui.Element{},
+		settledSet:     map[int]bool{},
+		settledVal:     map[int]bool{},
+		reviewNotes:    map[string][]wbReviewNote{},
 		logs: []wbLogEntry{
 			{at: time.Now(), kind: "ready", text: "pi-go in-process MCP runtime active · workspace synced"},
 		},
@@ -244,6 +273,7 @@ func (s *Shell) wbNotify(msg string) {
 	ext := wbExt(s)
 	ext.noticeText = msg
 	ext.noticeAt = time.Now()
+	s.consoleToast(msg)
 }
 
 func (s *Shell) wbNow() time.Time {
@@ -349,6 +379,7 @@ func (s *Shell) wbGitInfo(force bool) (root, branch string) {
 		}
 		if !ext.gitProbing {
 			ext.gitProbing = true
+			prevRoot, prevBranch := r, b
 			cands := append([]string(nil), candidates...)
 			go func(probeKey string) {
 				pr, pb := probeGitRepo(cands)
@@ -359,7 +390,9 @@ func (s *Shell) wbGitInfo(force bool) (root, branch string) {
 				ext.gitCheckedAt = time.Now()
 				ext.gitProbing = false
 				ext.gitMu.Unlock()
-				s.onMain(s.invalidate)
+				if pr != prevRoot || pb != prevBranch {
+					s.onMain(s.invalidate)
+				}
 			}(key)
 		}
 		ext.gitMu.Unlock()
@@ -438,7 +471,7 @@ func parseHunkNewStart(line string) (int, bool) {
 func parseUnifiedDiff(raw string) []wbDiffFile {
 	var files []wbDiffFile
 	var cur *wbDiffFile
-	lineNo := 1
+	lineNo, oldLine := 1, 1
 	prevEndLine := 1
 	seenHunk := false
 
@@ -465,7 +498,10 @@ func parseUnifiedDiff(raw string) []wbDiffFile {
 			continue
 		}
 		if strings.HasPrefix(line, "@@") {
-			if newStart, ok := parseHunkNewStart(line); ok {
+			oldRange, _, _ := strings.Cut(strings.TrimPrefix(line, "@@ -"), " ")
+			start, _, _ := strings.Cut(oldRange, ",")
+			oldLine, _ = strconv.Atoi(start)
+			if newStart, ok := parseHunkNewStart(line); ok || strings.Contains(line, " +0,0 @@") {
 				if seenHunk {
 					if gap := newStart - prevEndLine; gap > 0 {
 						cur.lines = append(cur.lines, wbDiffLine{
@@ -504,11 +540,13 @@ func parseUnifiedDiff(raw string) []wbDiffFile {
 			prevEndLine = lineNo
 		case strings.HasPrefix(line, "-"):
 			cur.del++
-			cur.lines = append(cur.lines, wbDiffLine{ln: lineNo, kind: "del", text: strings.TrimPrefix(line, "-")})
+			cur.lines = append(cur.lines, wbDiffLine{ln: oldLine, kind: "del", text: strings.TrimPrefix(line, "-")})
+			oldLine++
 		case strings.HasPrefix(line, `\ No newline`):
 			continue
 		default:
 			cur.lines = append(cur.lines, wbDiffLine{ln: lineNo, kind: "ctx", text: strings.TrimPrefix(line, " ")})
+			oldLine++
 			lineNo++
 			prevEndLine = lineNo
 		}
@@ -569,20 +607,35 @@ func (s *Shell) wbSendWithChips(raw string) {
 
 func (s *Shell) wbSendWithChipsMode(raw string, steer bool) {
 	txt := strings.TrimSpace(raw)
-	if txt == "" && !s.hasPendingAttachments() {
+	ext := wbExt(s)
+	if q := strings.TrimSpace(s.console.replyQuoteText); q != "" {
+		from := strings.TrimSpace(s.console.replyQuoteFrom)
+		if from != "" {
+			txt = fmt.Sprintf("> 回复 %s：%s\n\n%s", from, q, txt)
+		} else {
+			txt = fmt.Sprintf("> 回复：%s\n\n%s", q, txt)
+		}
+		s.ClearDraftReplyQuote(s.DraftSessionID())
+	}
+	if s.chat.attached != "" {
+		if txt == "" {
+			txt = "Help me with this text"
+		}
+		txt += ":\n\n" + s.chat.attached
+		s.SetDraftAttached(s.DraftSessionID(), "")
+	}
+	if txt == "" && !s.hasPendingAttachments() && len(ext.chips) == 0 {
 		return
 	}
-	ext := wbExt(s)
-	payload := txt
+	var wbPrefix string
 	if len(ext.chips) > 0 {
 		var hdr strings.Builder
-		hdr.WriteString("[Workbench Context]\n")
+		hdr.WriteString("[workbench_context]\n")
 		for _, ch := range ext.chips {
 			hdr.WriteString(fmt.Sprintf("- (%s) %s: %s\n", ch.kind, ch.label, ch.value))
 		}
-		hdr.WriteString("\n")
-		hdr.WriteString(txt)
-		payload = hdr.String()
+		hdr.WriteString("[/workbench_context]\n")
+		wbPrefix = hdr.String()
 		ext.chips = nil
 	}
 	ext.modelPopOpen = false
@@ -594,11 +647,11 @@ func (s *Shell) wbSendWithChipsMode(raw string, steer bool) {
 	perm := s.wbPermissionMode(s.activeSession())
 	if steer {
 		s.wbAppendLog("turn", fmt.Sprintf("steer (%s) · %s", perm, summary))
-		s.sendSteer(payload, "console-workbench")
+		s.dispatchUserMessageWithWorkbenchContext(txt, "console-workbench", true, wbPrefix)
 		return
 	}
 	s.wbAppendLog("turn", fmt.Sprintf("dispatch (%s) · %s", perm, summary))
-	s.send(payload, "console-workbench")
+	s.dispatchUserMessageWithWorkbenchContext(txt, "console-workbench", false, wbPrefix)
 }
 
 // wbSupportedThinkingLevels returns the exact thinking depth options supported
@@ -806,7 +859,50 @@ func (s *Shell) syncSessionRecordMeta(rec *SessionRecord, msgs []*message) {
 	rec.UpdatedAt = s.wbNow()
 }
 
+// Prefer the actual Pi branch over the paginated UI. Older backends expose
+// only the projected messages. Visible part IDs cover pre-EntryID deliveries.
+func retainedMedia(b agent.Backend, leaf string, entries []agent.SessionMessage, msgs []*message) artifact.DeliveryBranch {
+	branch := artifact.DeliveryBranch{Entries: map[string]bool{}, DeliveryIDs: map[string]bool{}, Remap: map[string]string{}}
+	if tree, ok := b.(interface{ BranchEntryIDs(string) []string }); ok {
+		for _, id := range tree.BranchEntryIDs(leaf) {
+			branch.Entries[id] = true
+		}
+	} else {
+		if leaf != "" {
+			if sc, ok := b.(agent.SessionController); ok {
+				full := sc.SessionMessages()
+				if i := slices.IndexFunc(full, func(e agent.SessionMessage) bool { return e.EntryID == leaf }); i >= 0 {
+					entries = full[:i+1]
+				}
+			}
+		}
+		for _, e := range entries {
+			if e.EntryID != "" {
+				branch.Entries[e.EntryID] = true
+			}
+		}
+	}
+	useVisibleEntries := len(branch.Entries) == 0
+	for _, m := range msgs {
+		if m == nil {
+			continue
+		}
+		if useVisibleEntries && m.entryID != "" {
+			branch.Entries[m.entryID] = true
+		}
+		for _, p := range m.parts {
+			if p.DeliveryID != "" {
+				branch.DeliveryIDs[p.DeliveryID] = true
+			}
+		}
+	}
+	return branch
+}
+
 func (s *Shell) wbForkAtMessage(targetMsgID int) {
+	if s.deferMediaBranch(func() { s.wbForkAtMessage(targetMsgID) }) {
+		return
+	}
 	s.ensureConsoleState()
 	parentRec := s.activeSession()
 	parentID := s.sess.activeID
@@ -827,6 +923,8 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 			targetEntryID = m.entryID
 		}
 		cp := *m
+		cp.parts = slices.Clone(m.parts)
+		cp.msgPartsSig = nil
 		if len(m.steps) > 0 {
 			cp.steps = append([]stepItem(nil), m.steps...)
 		}
@@ -842,6 +940,9 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 		}
 	}
 
+	if len(copied) == 0 || copied[len(copied)-1].id != targetMsgID {
+		return
+	}
 	newTitle := baseTitle + " · Fork"
 	var newPath string
 	parentBackend := s.backendForSession(parentID)
@@ -927,6 +1028,7 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 	s.chat.pendingFiles = nil
 	s.chat.queuedCount = 0
 	s.chat.sideTaskAnnotations = nil
+	s.setComposerComments(nil)
 	s.console.view = cViewChat
 	s.closeConsoleOverlays()
 	if s.mem != nil {
@@ -946,33 +1048,37 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 		}
 	}
 
+	rollback := func(err error) {
+		// Roll back cleanly so we never leave a broken empty-context fork.
+		if idx := slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == recNew.ID }); idx >= 0 {
+			s.sess.records = slices.Delete(s.sess.records, idx, idx+1)
+		}
+		_ = s.bizDeleteWorkbenchDir(recNew.ID)
+		s.closeSessionRuntime(recNew.ID)
+		s.sess.activeID = parentID
+		if cached := s.sess.cache[parentID]; cached != nil {
+			s.chat.msgs = cached.msgs
+			s.chat.chips = cached.chips
+			s.chat.running = cached.running
+			s.chat.tool = cached.tool
+			s.chat.pendingImages = cached.pendingImages
+			s.chat.pendingFiles = cached.pendingFiles
+			s.chat.queuedCount = cached.queuedCount
+			s.chat.sideTaskAnnotations = cached.sideTaskAnnotations
+			s.setComposerComments(cached.composerComments)
+			s.sess.scopeSent = cached.scopeSent
+			s.sess.mountedSig = cached.mountedSig
+		}
+		errMsg := s.tr("加载分叉会话失败：", "Failed to switch to forked session: ") + err.Error()
+		s.wbNotify(errMsg)
+		s.consoleToast(errMsg)
+		s.invalidate()
+	}
 	targetBackend := s.backendForSession(recNew.ID)
 	if newPath != "" {
 		if sc, ok := targetBackend.(agent.SessionController); ok && sc != nil {
 			if _, err := sc.SwitchSession(newPath); err != nil {
-				// Roll back cleanly so we never leave a broken empty-context fork.
-				if idx := slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == recNew.ID }); idx >= 0 {
-					s.sess.records = slices.Delete(s.sess.records, idx, idx+1)
-				}
-				_ = s.bizDeleteWorkbenchDir(recNew.ID)
-				s.closeSessionRuntime(recNew.ID)
-				s.sess.activeID = parentID
-				if cached := s.sess.cache[parentID]; cached != nil {
-					s.chat.msgs = cached.msgs
-					s.chat.chips = cached.chips
-					s.chat.running = cached.running
-					s.chat.tool = cached.tool
-					s.chat.pendingImages = cached.pendingImages
-					s.chat.pendingFiles = cached.pendingFiles
-					s.chat.queuedCount = cached.queuedCount
-					s.chat.sideTaskAnnotations = cached.sideTaskAnnotations
-					s.sess.scopeSent = cached.scopeSent
-					s.sess.mountedSig = cached.mountedSig
-				}
-				errMsg := s.tr("加载分叉会话失败：", "Failed to switch to forked session: ") + err.Error()
-				s.wbNotify(errMsg)
-				s.consoleToast(errMsg)
-				s.invalidate()
+				rollback(err)
 				return
 			}
 			s.markSessionBackendBound(recNew.ID, newPath)
@@ -994,6 +1100,20 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 	} else if s.backendFactory == nil && targetBackend != nil {
 		go targetBackend.NewSession()
 	}
+	if s.artifactSvc != nil {
+		branch := retainedMedia(parentBackend, targetEntryID, nil, copied)
+		if err := s.artifactSvc.ForkDeliveries(parentID, recNew.ID, targetEntryID, branch); err != nil {
+			rollback(err)
+			return
+		}
+		for _, m := range copied {
+			for i, p := range m.parts {
+				if id := branch.Remap[p.DeliveryID]; id != "" {
+					m.parts[i].ID, m.parts[i].DeliveryID = id, id
+				}
+			}
+		}
+	}
 	if targetBackend != nil && (parentModel != "" || parentThinking != "") {
 		_ = targetBackend.SetModel(parentModel, parentThinking)
 	}
@@ -1010,6 +1130,13 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 func (s *Shell) wbConfirmRewind() {
 	ext := wbExt(s)
 	targetID := ext.rewindMsgID
+	if s.deferMediaBranch(func() {
+		if ext.rewindModalOpen && ext.rewindMsgID == targetID {
+			s.wbConfirmRewind()
+		}
+	}) {
+		return
+	}
 	prompt := ext.rewindPrompt
 	turnNum := ext.rewindTurnNum
 
@@ -1064,6 +1191,11 @@ func (s *Shell) wbConfirmRewind() {
 			}
 		}
 	}
+	if cut == len(s.chat.msgs) {
+		ext.rewindModalOpen = false
+		return
+	}
+	var retained []agent.SessionMessage
 	if tree, ok := targetBackend.(agent.SessionTreeController); ok && tree != nil {
 		if targetEntryID == "" {
 			ext.rewindModalOpen = false
@@ -1074,7 +1206,9 @@ func (s *Shell) wbConfirmRewind() {
 			s.invalidate()
 			return
 		}
-		if _, err := tree.RewindSessionTo(targetEntryID); err != nil {
+		var err error
+		retained, err = tree.RewindSessionTo(targetEntryID)
+		if err != nil {
 			ext.rewindModalOpen = false
 			errMsg := s.tr("回退失败：", "Rewind failed: ") + err.Error()
 			s.wbNotify(errMsg)
@@ -1085,6 +1219,19 @@ func (s *Shell) wbConfirmRewind() {
 	}
 
 	s.chat.msgs = append([]*message(nil), s.chat.msgs[:cut]...)
+	if s.artifactSvc != nil {
+		branch := retainedMedia(targetBackend, "", retained, s.chat.msgs)
+		var ids, deliveries []string
+		for id := range branch.Entries {
+			ids = append(ids, id)
+		}
+		for id := range branch.DeliveryIDs {
+			deliveries = append(deliveries, id)
+		}
+		if err := s.artifactSvc.HideDeliveriesAfter(s.activeSessID(), ids, deliveries...); err != nil {
+			s.consoleToast(s.tr("回退后隐藏附件失败：", "Failed to hide rewound attachments: ") + err.Error())
+		}
+	}
 	ext.rewindModalOpen = false
 	ext.rewindMsgID = 0
 	s.wbSetFocusedTurn(0)
@@ -1340,7 +1487,7 @@ func (s *Shell) wbTriggerWorklogRebound(wlID int) {
 // completed turn's worklog. On headless tests (s.panel == nil) it collapses
 // synchronously with zero timers; on live desktop windows it holds a calm
 // 380ms breathing beat and then flips openSig via onMainNoInv so MyGo runs the
-// full cushioned spring collapse + fast 130ms inner fade + 3px landing rebound.
+// full cushioned spring collapse + 240ms inner fade + 3px landing rebound.
 func (s *Shell) wbOnTurnDone(turnID int) {
 	s.ensureConsoleState()
 	ext := wbExt(s)
@@ -1399,13 +1546,22 @@ func (s *Shell) wbOnTurnDone(turnID int) {
 		sig := s.wbEnsureWorklogOpenSig(tgt.id, tgt.anchor, true)
 		wlID := tgt.id
 		// Calm 380ms breathing pause after TurnDone so the last streamed words finish
-		// fading in and the user's eye registers completion before the spring fold starts.
+		// fading in and the user's eye registers completion before folding.
+		// If the user manually scrolled up to read (!stickToBottom), keep the worklog
+		// open so collapsing it does not yank the reading position upward.
 		time.AfterFunc(380*time.Millisecond, func() {
 			if s.quitting {
 				return
 			}
 			s.onMainNoInv(func() {
-				if !wbExt(s).wlUserToggled[wlID] && sig.Peek() {
+				curExt := wbExt(s)
+				if !curExt.stickToBottom {
+					return
+				}
+				if !curExt.wlUserToggled[wlID] && sig.Peek() {
+					if curExt.wlMountedOpen != nil {
+						delete(curExt.wlMountedOpen, wlID)
+					}
 					sig.Set(false)
 					s.wbTriggerWorklogRebound(wlID)
 				}
@@ -1467,6 +1623,10 @@ func (s *Shell) wbShortcutSelectModel(idx int) {
 // + 2-column Model/Mode/Thinking/Permission popover + Context @ chips +
 // collapsible bottom Terminal drawer + tabbed Right Surface split panel.
 func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
+	s.detachedConversation(true, func() { s.consoleWorkbenchCenter(inSig, focusSig) })
+}
+
+func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
 	s.ensureConsoleState()
 	s.ensureWbLiveTicker()
 	ext := wbExt(s)
@@ -1479,10 +1639,21 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 
 	ui.Row().Key("c-wb-root").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		// Left/Main Workbench Column (inherits SurfaceLowest content pane)
-		ui.Column().Key("c-wb-main").Style(
+		main := ui.Column().Key("c-wb-main").Style(
 			style.Grow(1), style.MinWidth(0), style.Height(style.Fill),
 			style.Position(style.Relative), style.Background(theme.SurfaceLowest),
-		).Children(func() {
+		)
+		mainSize := main.Size()
+		narrow := ui.NewMemo(func() bool {
+			w := mainSize.Get().Width
+			if w > 0 {
+				ext.lastMainW = w
+			} else {
+				w = ext.lastMainW
+			}
+			return w > 0 && w < 500
+		})
+		main.Children(func() {
 			// 1. Minimal T3 WorkspaceBreadcrumb Header + Context Usage + Unified Window Toggles
 			ui.Row().Key("c-wb-top").Style(
 				style.Height(40), style.Padding(0, 14, 0, 18), style.Align(style.Center),
@@ -1506,22 +1677,15 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						}
 					}
 				}
-				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
 					ui.Box().Style(style.Width(18), style.Height(18), style.Radius(6), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
 						ui.Text(monoGlyph).Style(style.FontSize(9), style.FontWeight(600), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 					})
-					ui.Text(rootLbl).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.NoShrink(true))
+					ui.Text(rootLbl).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true), style.NoShrink(true))
 					ui.Text("/").Style(style.FontSize(12.5), style.TextColor(theme.Ink3.Alpha(0.45)), style.NoShrink(true))
 					ui.Text(sessTitle).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				})
 				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					if ext.noticeText != "" && time.Since(ext.noticeAt) < 6*time.Second {
-						ui.Box().Key("wb-notice-pill").Style(
-							style.Padding(3, 8), style.Radius(999), style.Background(accent.Container), style.Margin(0, 4, 0, 0),
-						).Children(func() {
-							ui.Text(ext.noticeText).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnContainer), style.SingleLine(true))
-						})
-					}
 
 					// Unified Context Occupancy / KV Cache Pill (consistent with Panel)
 					if ctxToks, cachePct, hasCache, u := s.workbenchContextUsage(); ctxToks > 0 || len(s.chat.msgs) > 0 {
@@ -1549,62 +1713,6 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						})
 					}
 
-					// Optional Git Worktree isolation toggle pill when active workspace/project is a git repo
-					wtActive := rec != nil && strings.TrimSpace(rec.WorktreePath) != ""
-					if wtActive || s.wbActiveGitDir() != "" {
-						wtLbl := s.tr("Worktree 隔离", "Worktree")
-						wtBg, wtFg := theme.SurfaceLow, theme.Ink2
-						if wtActive {
-							wtLbl = "Worktree · " + strings.TrimPrefix(rec.WorktreeBranch, "agentlite/")
-							wtBg, wtFg = theme.SecContainer, theme.OnSecContainer
-						}
-						ui.Row().Key("wb-wt-pill").Style(
-							style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
-							style.Background(wtBg), style.Hover(style.Background(theme.SurfaceHigh)),
-							style.Cursor(style.CursorPointer), style.NoShrink(true),
-						).Role(ui.RoleButton).Label(s.tr("Git Worktree 隔离", "Git Worktree Isolation")).Tooltip(
-							func() string {
-								if wtActive {
-									return s.tr("点击移除 Worktree（自动备份未提交补丁）：", "Remove Worktree with automatic diff backup: ") + rec.WorktreePath
-								}
-								return s.tr("为当前工作台创建隔离 Git Worktree", "Create isolated Git Worktree for this session")
-							}(),
-						).Children(func() {
-							ui.Icon(lucide.GitBranch()).Style(style.FontSize(12), style.TextColor(wtFg))
-							ui.Text(wtLbl).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(wtFg), style.SingleLine(true))
-						}).OnClick(func() {
-							s.wbToggleWorktree()
-						})
-					}
-					iconBtn("wb-det-btn", s.tr("线程详情与工作区", "Thread Details"), lucide.LayoutPanelTop(), iconStyle{
-						size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
-						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.wbDetailsOpen,
-					}).OnClick(func() {
-						s.console.wbDetailsOpen = !s.console.wbDetailsOpen
-						if s.console.wbDetailsOpen {
-							ext.modelPopOpen = false
-							ext.ctxPickerOpen = false
-							ext.slashPopOpen = false
-							s.wbInvalidateGitCache()
-						}
-						s.invalidate()
-					})
-					iconBtn("wb-term-btn", s.tr("展开 / 收起执行终端", "Toggle Terminal Drawer"), lucide.Terminal(), iconStyle{
-						size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
-						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.wbTermOpen,
-					}).OnClick(func() {
-						s.console.wbTermOpen = !s.console.wbTermOpen
-						if s.console.wbTermOpen {
-							ext.modelPopOpen = false
-							ext.ctxPickerOpen = false
-							ext.slashPopOpen = false
-							s.console.wbDetailsOpen = false
-							ext.wbWantFocus = false
-						} else {
-							ptyExt(s).setWantFocus(false)
-						}
-						s.invalidate()
-					})
 					iconBtn("wb-rp-btn", s.tr("打开 / 收起右侧面板", "Toggle Right Surface"), lucide.PanelRight(), iconStyle{
 						size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
 						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.wbRightOpen,
@@ -1618,7 +1726,11 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 							ext.modelPopOpen = false
 							ext.ctxPickerOpen = false
 							ext.slashPopOpen = false
-							s.console.wbRightTab = "launcher"
+							switch s.console.wbRightTab {
+							case "files", "diff", "outputs", "subagents", "preview":
+							default:
+								s.console.wbRightTab = "files"
+							}
 							s.refreshWorkbenchDiff()
 						}
 						s.invalidate()
@@ -1653,21 +1765,19 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 				sessSwitched := false
 				if ext.scrollSessID != s.sess.activeID {
 					ext.scrollSessID = s.sess.activeID
-					s.wbSetFocusedTurn(0)
+					// The new session owns fresh signals. No writes to the previous
+					// minimap while its view is being replaced.
+					ext.focusedTurnIdx = 0
+					ext.focusedTurnSig = nil
+					ext.activeTurnSig = nil
+					ext.minimapHoverSig = nil
 					ext.pendingScrollTurn = 0
 					ext.turnEls = map[int]ui.Element{}
-					if ext.activeTurnSig != nil {
-						ext.activeTurnSig.Set(0)
-					}
 					ext.minimapHoverGen++
 					if ext.minimapHoverTimer != nil {
 						ext.minimapHoverTimer.Stop()
 						ext.minimapHoverTimer = nil
 					}
-					if ext.minimapHoverSig != nil && ext.minimapHoverSig.Peek() {
-						ext.minimapHoverSig.Set(false)
-					}
-					ext.lastInnerH = 0
 					ext.lastMsgCount = 0
 					ext.lastScrollMaxY = 0
 					ext.savedScrollY = 0
@@ -1683,14 +1793,19 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					ext.wlOpenSigs = map[int]*ui.Signal[bool]{}
 					ext.wlOpenMsgPtrs = map[int]*message{}
 					ext.wlUserToggled = map[int]bool{}
+					ext.wlMountedOpen = map[int]bool{}
 					ext.wlReboundY = map[int]*ui.Signal[float32]{}
 					ext.stepOpenSigs = map[string]*ui.Signal[bool]{}
+					ext.stepMountedOpen = map[string]bool{}
+					ext.enteredUserMsgs = map[int]bool{}
+					ext.enteredFooterMsgs = map[int]bool{}
 					sessSwitched = true
 				}
 				ext.scroller.following = ext.stickToBottom
 				ext.restoringScroll = true
+				justFinishedTurn := !ext.lastTurnDoneAt.IsZero() && time.Since(ext.lastTurnDoneAt) < 350*time.Millisecond
 				if ext.pendingScrollTurn == 0 {
-					if sessSwitched || ext.lastScrollMaxY == 0 || (s.panel == nil && (ext.stickToBottom || ext.forceScroll)) {
+					if sessSwitched || ext.lastScrollMaxY == 0 || (ext.stickToBottom && ((!s.chat.running && !justFinishedTurn) || s.panel == nil)) || (s.panel == nil && ext.forceScroll) {
 						if sessSwitched || ext.stickToBottom || ext.forceScroll {
 							ext.scrollState.ScrollTo(0, math.MaxFloat32)
 						} else {
@@ -1736,25 +1851,25 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						scrollLoop.Stop()
 					}
 				}
+				// Immediate user-upward-scroll yield anywhere across the full ScrollView width
+				// (returns false so the ScrollView still processes the gesture natively).
+				sv.OnScroll(func(ev ui.ScrollEvent) bool {
+					if ext.scroller != nil && ext.scroller.OnUserWheel(ev.DY) {
+						ext.stickToBottom = false
+						ext.forceScroll = false
+						if scrollLoop != nil {
+							scrollLoop.Stop()
+						}
+					}
+					return false
+				})
 				var inner ui.Element
 				var turnCount int
 				sv.Children(func() {
 					inner = ui.Column().Style(
 						style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-						style.Padding(20, 44, 44, 44), style.Gap(24),
+						style.Padding(20, 44, 44, 44), style.When(narrow.Get, style.Padding(16, 16, 28, 16)), style.Gap(24),
 					)
-					// Immediate user-upward-scroll yield on touchpad/wheel input
-					// (returns false so the ScrollView still processes the gesture natively).
-					inner.OnScroll(func(ev ui.ScrollEvent) bool {
-						if ext.scroller != nil && ext.scroller.OnUserWheel(ev.DY) {
-							ext.stickToBottom = false
-							ext.forceScroll = false
-							if scrollLoop != nil {
-								scrollLoop.Stop()
-							}
-						}
-						return false
-					})
 					inner.Children(func() {
 						if len(s.chat.msgs) == 0 {
 							ext.turnEls = map[int]ui.Element{}
@@ -1762,6 +1877,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						} else {
 							_, turnCount = s.consoleWbTimeline()
 						}
+						s.renderMediaTail()
 						// Reactive live execution strip (subscribes ONLY to streamBusySig — 0 full rebuilds)
 						busySig := s.streamBusySig()
 						ui.Show(func() bool {
@@ -1785,8 +1901,8 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 								}),
 							)
 							rowEl.Children(func() {
-								theme.Mark(4.5, s.panel != nil, ui.Current().Now())
-								lblEl := ui.Text(func() string {
+								theme.Mark(4.5, false, ui.Current().Now())
+								s.streamStatusLabel(func() string {
 									_ = busySig.Get()
 									if !s.chat.running {
 										return ""
@@ -1803,13 +1919,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 										lbl += " · " + fmtWbDuration(time.Since(ts))
 									}
 									return lbl
-								}).Style(style.Font(mono), style.FontSize(12), style.TextColor(theme.Ink3))
-								if s.panel != nil {
-									shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
-									lblEl.Style(ui.LiveOpacity(func() float32 {
-										return 0.55 + 0.45*shimmer.Get()
-									}))
-								}
+								}, style.Of(style.Font(mono), style.FontSize(12)), theme.Ink3)
 							})
 						})
 					})
@@ -1819,11 +1929,8 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 				inSz := inner.Size()
 				wbMsgCount := len(s.chat.msgs)
 				totalTurns := turnCount
-				if totalTurns > 0 {
-					activeSig := s.wbEnsureActiveTurnSig(totalTurns)
-					if cur := activeSig.Peek(); cur <= 0 || cur > totalTurns {
-						activeSig.Set(totalTurns)
-					}
+				if sig := ext.activeTurnSig; sig != nil && (sig.Peek() <= 0 || sig.Peek() > totalTurns) {
+					ext.activeTurnSig = nil
 				}
 				syncActiveTurn := func(y, maxY float32) {
 					if totalTurns <= 0 {
@@ -1839,7 +1946,7 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						}
 					} else if y <= 2 {
 						next = 1
-					} else if y >= maxY-12 {
+					} else if y >= maxY-12 || (ext.stickToBottom && ext.scroller != nil && ext.scroller.active) {
 						next = totalTurns
 					} else {
 						svRect := sv.Bounds()
@@ -1888,9 +1995,11 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 				// Yield auto-scroll immediately on genuine user upward scroll (wheel,
 				// scrollbar drag, PageUp, or programmatic upward jump) — never while
 				// restoring a freshly mounted ScrollView or on a transient y=0 frame.
-				ui.Effect(func() {
-					y := ext.scrollState.Y()
-					maxY := ext.scrollState.MaxY()
+				type scrollPosition struct{ y, maxY float32 }
+				ui.Watch(func() scrollPosition {
+					return scrollPosition{ext.scrollState.Y(), ext.scrollState.MaxY()}
+				}, func(pos, _ scrollPosition) {
+					y, maxY := pos.y, pos.maxY
 					ext.lastScrollMaxY = maxY
 					if maxY <= 0 {
 						ext.stickToBottom = true
@@ -1932,24 +2041,29 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					syncActiveTurn(y, maxY)
 				})
 
-				// Drive continuous rAF exponential-damping auto-follow & Turn Minimap
-				// jumps via persistent ScrollState (instant in headless tests).
-				ui.Effect(func() {
-					sh := svSz.Get().Height
-					ih := inSz.Get().Height
+				// Drive continuous rAF exponential-damping auto-follow, splitter-resize
+				// scroll anchoring, and Turn Minimap jumps via persistent ScrollState.
+				type scrollMetrics struct{ viewportW, viewportH, contentH float32 }
+				var followTarget scrollFollowTarget
+				var prevViewportW, prevMaxY float32
+				ui.Watch(func() scrollMetrics {
+					svs := svSz.Get()
+					return scrollMetrics{svs.Width, svs.Height, inSz.Get().Height}
+				}, func(m, _ scrollMetrics) {
+					sw, sh, ih := m.viewportW, m.viewportH, m.contentH
 					if sh <= 0 {
 						// Wait for layout pass — NEVER clear ext.pendingScrollTurn before layout!
 						return
 					}
-					maxY := ih - sh
-					if maxY < 0 {
-						maxY = 0
-					}
+					maxY, targetChanged := followTarget.update(ih, sh)
+					widthChanged := prevViewportW > 0 && sw > 0 && math.Abs(float64(sw-prevViewportW)) > 1.0
+					oldMaxY := prevMaxY
+					prevViewportW = sw
+					prevMaxY = maxY
 					if ext.pendingScrollTurn > 0 {
 						pt := ext.pendingScrollTurn
 						ext.pendingScrollTurn = 0
 						ext.stickToBottom = pt >= totalTurns
-						ext.lastInnerH = ih
 						ext.lastMsgCount = wbMsgCount
 						ext.lastScrollMaxY = maxY
 						ext.restoringScroll = false
@@ -1991,7 +2105,6 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						return
 					}
 					if ih <= sh {
-						ext.lastInnerH = ih
 						ext.lastMsgCount = wbMsgCount
 						ext.forceScroll = false
 						ext.restoringScroll = false
@@ -2009,12 +2122,11 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						restoreY := targetBottom
 						if !ext.stickToBottom && !ext.forceScroll {
 							restoreY = min(ext.savedScrollY, targetBottom)
-						} else if s.panel != nil && !sessSwitched && ext.savedScrollY > 0 && ext.savedScrollY < targetBottom {
-							// Preserve current scroll offset across mid-stream rebuilds and glide smoothly via rAF.
+						} else if s.panel != nil && !sessSwitched && (s.chat.running || justFinishedTurn) && ext.savedScrollY > 0 && ext.savedScrollY < targetBottom {
+							// Preserve current scroll offset across mid-stream & TurnDone rebuilds and glide smoothly via rAF.
 							restoreY = ext.savedScrollY
 						}
 						ext.scrollState.ScrollTo(0, restoreY)
-						ext.lastInnerH = ih
 						ext.lastMsgCount = wbMsgCount
 						ext.savedScrollY = restoreY
 						ext.lastObservedY = restoreY
@@ -2024,18 +2136,38 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 						ext.forceScroll = false
 						ext.scroller.Reset(ext.stickToBottom || forced, restoreY)
 						syncActiveTurn(restoreY, targetBottom)
-						if s.panel != nil && (ext.stickToBottom || forced) && targetBottom > restoreY+wbScrollSnapEpsilon {
+						if s.panel != nil && (s.chat.running || justFinishedTurn || forced) && (ext.stickToBottom || forced) && targetBottom > restoreY+wbScrollSnapEpsilon {
 							if ext.scroller.SetTarget(targetBottom) && scrollLoop != nil {
 								scrollLoop.Start()
 							}
 						}
 						return
 					}
-					grew := ih > ext.lastInnerH+1
+					// When dragging the left/right splitter changes center width while scrolled up,
+					// preserve relative reading position across line re-wrapping so the current
+					// turn stays inside the viewport instead of drifting off-screen.
+					if widthChanged && oldMaxY > 0 && targetBottom > 0 {
+						if ext.stickToBottom {
+							ext.scrollState.ScrollTo(0, targetBottom)
+							ext.savedScrollY = targetBottom
+							ext.lastObservedY = targetBottom
+							ext.scroller.Reset(true, targetBottom)
+							syncActiveTurn(targetBottom, targetBottom)
+							return
+						}
+						curY := ext.scrollState.Y()
+						ratio := max(float32(0), min(float32(1), curY/oldMaxY))
+						anchoredY := min(targetBottom, ratio*targetBottom)
+						ext.scrollState.ScrollTo(0, anchoredY)
+						ext.savedScrollY = anchoredY
+						ext.lastObservedY = anchoredY
+						ext.scroller.Reset(false, anchoredY)
+						syncActiveTurn(anchoredY, targetBottom)
+						return
+					}
 					newMsg := wbMsgCount > ext.lastMsgCount
 					forced := ext.forceScroll
-					if grew || newMsg || forced {
-						ext.lastInnerH = ih
+					if targetChanged || newMsg || forced {
 						ext.lastMsgCount = wbMsgCount
 						ext.forceScroll = false
 						if !ext.stickToBottom && !forced {
@@ -2068,14 +2200,14 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 			})
 
 			// 4. Floating T3 Translucent Composer
-			s.consoleWbComposer(inSig, focusSig)
+			composer := s.consoleWbComposer(inSig, focusSig, narrow)
 
 			// 4b. Absolute-positioned Floating Model, Context & Slash Popovers (NEVER squash ScrollView or collide with Terminal Drawer!)
 			if ext.ctxPickerOpen || ext.modelPopOpen || ext.slashPopOpen {
 				mLbl, tLbl := s.wbEffectiveModelThinking(rec)
-				popBottom := wbPopoverBottom(len(ext.chips) > 0, s.console.wbTermOpen)
+				pop := wbPopoverLayout{stage: mainSize, composer: composer.Size(), terminal: s.console.wbTermOpen, chips: len(ext.chips) > 0}
 				ui.Box().Key("c-wb-pop-scrim").Style(
-					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(popBottom),
+					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(pop.bottom),
 					style.Background(style.Transparent), style.ZIndex(39),
 				).OnClick(func() {
 					ext.modelPopOpen = false
@@ -2086,22 +2218,17 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 					s.invalidate()
 				})
 				if ext.ctxPickerOpen {
-					s.consoleWbContextPicker(popBottom)
+					s.consoleWbContextPicker(pop)
 				}
 				if ext.slashPopOpen {
-					s.consoleWbSlashPopover(inSig, popBottom)
+					s.consoleWbSlashPopover(inSig, pop)
 				}
 				if ext.modelPopOpen {
-					s.consoleWbModelPopover(mLbl, tLbl, popBottom)
+					s.consoleWbModelPopover(mLbl, tLbl, pop)
 				}
 			}
 
-			// 5. Collapsible Bottom Execution Log / Terminal Drawer
-			if s.console.wbTermOpen {
-				s.consoleWbTerminalDrawer()
-			}
-
-			// 6. Rewind Confirmation Modal overlay
+			// 5. Rewind Confirmation Modal overlay
 			if ext.rewindModalOpen {
 				s.consoleWbRewindModal()
 			}
@@ -2112,12 +2239,6 @@ func (s *Shell) consoleWorkbenchView(inSig *ui.Signal[string], focusSig *ui.Sign
 			}
 		})
 
-		// Right-hand Side Task Split Pane (360px) or Right Surface Split Panel
-		if s.console.sideTaskPaneOpen {
-			s.consoleSideTaskPane()
-		} else if s.console.wbRightOpen {
-			s.consoleWbRightPanel()
-		}
 	})
 }
 
@@ -2306,9 +2427,12 @@ func (s *Shell) consoleWbTurnMinimap(sv ui.Element, svSz ui.Reader[ui.Size], scr
 
 	ui.Show(func() bool {
 		if svSz == nil {
-			return true
+			return s.panel == nil
 		}
 		w := svSz.Get().Width
+		if s.panel != nil {
+			return w >= 820
+		}
 		return w == 0 || w >= 820
 	}, func() {
 		ui.Column().Key("c-wb-minimap-wrap").PassThrough(true).Style(
@@ -2796,9 +2920,6 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 	accent := s.consoleAccent()
 	ext.turnEls = make(map[int]ui.Element)
 	focusSig := s.wbEnsureFocusedTurnSig(ext.focusedTurnIdx)
-	if focusSig.Peek() != ext.focusedTurnIdx {
-		focusSig.Set(ext.focusedTurnIdx)
-	}
 
 	// Fork provenance divider when this workbench session was forked from a parent
 	if rec := s.activeSession(); rec != nil && rec.RelationKind == "fork" && strings.TrimSpace(rec.ForkedFromTitle) != "" {
@@ -2817,15 +2938,25 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 		})
 	}
 
-	// Pre-scan to locate the last completed AI message for the Settled bar.
+	// Pre-scan to locate the last completed AI message of the LATEST turn for
+	// the Settled bar. Restricting to messages after the latest user message
+	// ensures an earlier turn never loses its footer mid-turn at TurnDone
+	// (which would otherwise shift content upward when the user scrolled up).
+	lastUserIdx := -1
+	for i, m := range s.chat.msgs {
+		if m != nil && m.role == roleUser {
+			lastUserIdx = i
+		}
+	}
 	lastAgentMsgID := 0
-	for _, m := range s.chat.msgs {
-		if m != nil && m.role == roleAgent && m.done && !m.provisional && strings.TrimSpace(m.text) != "" {
+	for i, m := range s.chat.msgs {
+		if i > lastUserIdx && m != nil && m.role == roleAgent && m.done && !m.provisional && strings.TrimSpace(m.text) != "" {
 			lastAgentMsgID = m.id
 		}
 	}
 
 	var pendingStepMsgs []*message
+	flushedTurns := make(map[int]bool)
 	var pendingStepID int
 	var pendingTurnID int
 	turnSeq := 0
@@ -2851,6 +2982,9 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 		pendingStepID = 0
 		pendingTurnID = 0
 
+		// The trace is only a fallback. A card may already have flushed
+		// this turn's actual step rows before the final assistant bubble.
+		useTrace := tID > 0 && !flushedTurns[tID]
 		readSteps := func() []stepItem {
 			var out []stepItem
 			for _, sm := range stepMsgs {
@@ -2858,7 +2992,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 					out = append(out, sm.steps...)
 				}
 			}
-			if len(out) == 0 && tID > 0 {
+			if len(out) == 0 && useTrace {
 				out = s.wbStepsFromTrace(tID)
 			}
 			return out
@@ -2867,6 +3001,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 		if len(initialSteps) == 0 {
 			return 0
 		}
+		flushedTurns[tID] = true
 		defaultOpen := !s.console.wbWorklogFolded[wlID]
 		if live && !ext.wlUserToggled[wlID] && !s.console.wbWorklogFolded[wlID] {
 			defaultOpen = true
@@ -2947,6 +3082,9 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				next := !openSig.Peek()
 				ext.wlUserToggled[wlID] = true
 				s.console.wbWorklogFolded[wlID] = !next
+				if !next && ext.wlMountedOpen != nil {
+					delete(ext.wlMountedOpen, wlID)
+				}
 				openSig.Set(next)
 				if !next {
 					s.wbTriggerWorklogRebound(wlID)
@@ -3075,21 +3213,32 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						}).OnClick(func() {
 							next := !stepOpenSig.Peek()
 							s.console.wbStepOpen[stepKey] = next
+							if !next && ext.stepMountedOpen != nil {
+								delete(ext.stepMountedOpen, stepKey)
+							}
 							stepOpenSig.Set(next)
 						})
 
-						// Smooth collapsible inline step detail (200ms style.Collapse, 0 full rebuilds)
+						// Smooth collapsible inline step detail (200ms style.Collapse, 0 full rebuilds).
+						// Only play Enter(Collapse) when newly opened, never replay on full rebuilds.
 						ui.Show(stepOpenSig, func() {
-							ui.Column().Key("wbst-body-" + stepKey).Style(
+							alreadyOpen := ext.stepMountedOpen != nil && ext.stepMountedOpen[stepKey]
+							if ext.stepMountedOpen != nil {
+								ext.stepMountedOpen[stepKey] = true
+							}
+							stepBody := ui.Column().Key("wbst-body-"+stepKey).Style(
 								style.Width(style.Fill), style.NoShrink(true),
 								ui.Animate(&ui.Transition{
 									Animation:    curve(curveOut, 200),
 									ExitDuration: 180 * time.Millisecond,
 									ExitEase:     curveOut,
 								}),
-								style.Enter(style.Collapse(true)),
 								style.Exit(style.Collapse(true)),
-							).Children(func() {
+							)
+							if !alreadyOpen {
+								stepBody.Style(style.Enter(style.Collapse(true)))
+							}
+							stepBody.Children(func() {
 								if isThink {
 									rawBody := strings.TrimSpace(st.text)
 									if rawBody == "" && ev != nil {
@@ -3153,26 +3302,27 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				}
 			}
 
-			// Cushioned elastic spring collapse choreography:
-			// Inner exits fast (130ms curveOut) so step rows dissolve to <15% opacity
-			// BEFORE the shrinking clip edge touches them (eliminating mid-glyph slicing),
-			// while outer folds height via smooth spring physics (480ms, Bounce 0.14) and
-			// triggers a tactile 3px TranslateY spring rebound settle on landing.
+			// Dissolve the rows while the container folds smoothly with zero height-bounce oscillation.
+			// Never replay Enter(Collapse/Opacity) on already-open worklogs during rebuilds.
 			ui.Show(openSig, func() {
+				alreadyOpen := ext.wlMountedOpen != nil && ext.wlMountedOpen[wlID]
+				if ext.wlMountedOpen != nil {
+					ext.wlMountedOpen[wlID] = true
+				}
 				outer := ui.Column().Key(fmt.Sprintf("wb-wl-outer-%d", wlID)).Style(
 					style.Width(style.Fill),
 					style.NoShrink(true),
 					ui.Animate(&ui.Transition{
 						Animation: ui.Animation{
-							Spring: ui.SpringOptions{
-								Duration: 480 * time.Millisecond,
-								Bounce:   0.14,
-							},
+							Duration: 240 * time.Millisecond,
+							Ease:     curveOut,
 						},
 					}),
-					style.Enter(style.Collapse(true)),
 					style.Exit(style.Collapse(true)),
 				)
+				if !alreadyOpen {
+					outer.Style(style.Enter(style.Collapse(true)))
+				}
 				outer.Children(func() {
 					inner := ui.Column().Key(fmt.Sprintf("wb-wl-inner-%d", wlID)).Style(
 						style.Width(style.Fill),
@@ -3181,12 +3331,14 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 							Opacity:      true,
 							Pose:         true,
 							Animation:    ui.Animation{Duration: 240 * time.Millisecond, Ease: curveOut},
-							ExitDuration: 130 * time.Millisecond,
-							ExitEase:     curveOut,
+							ExitDuration: 240 * time.Millisecond,
+							ExitEase:     ui.EaseInOut,
 						}),
-						style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: -6})),
 						style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -6})),
 					)
+					if !alreadyOpen {
+						inner.Style(style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: -6})))
+					}
 					inner.Children(func() {
 						if live {
 							ui.Dynamic(func() {
@@ -3226,6 +3378,9 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			}
 			continue
 		}
+		if (m.role == roleUser || m.role == roleCard || m.role == roleNotice) && len(pendingStepMsgs) > 0 {
+			flushSteps(pendingStepID, pendingStepMsgs[0], pendingTurnID, 0, false)
+		}
 		if m.role == roleUser {
 			turnSeq++
 			curTurn := turnSeq
@@ -3235,9 +3390,14 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 
 			turnEl := ui.Column().Key(fmt.Sprintf("wbu-%d", m.id)).Style(
 				style.Width(style.Fill), style.Align(style.End), style.Gap(4),
-				style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 14, Scale: 0.97})),
-				ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 180)}),
 			)
+			if s.panel != nil && ext.enteredUserMsgs != nil && !ext.enteredUserMsgs[m.id] {
+				ext.enteredUserMsgs[m.id] = true
+				turnEl.Style(
+					style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 14, Scale: 0.97})),
+					ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 180)}),
+				)
+			}
 			ext.turnEls[curTurn] = turnEl
 			turnEl.Children(func() {
 				ui.Show(func() bool {
@@ -3247,7 +3407,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.Primary), style.Padding(0, 4),
 					)
 				})
-				ui.Box().Style(
+				userBubble := ui.Box().Style(
 					style.MaxWidth(540), style.Padding(9, 15), style.Radius(20, 6, 20, 20),
 					style.Background(theme.Paper2), style.Position(style.Relative),
 					style.Dynamic(func() style.Attr {
@@ -3256,8 +3416,11 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 						}
 						return style.Of(style.BorderWidth(0))
 					}),
-				).Children(func() {
-					ui.Text(uMsg.text).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
+				)
+				s.attachTextSelectionComment(userBubble, s.messageSelection(uMsg))
+				userBubble.Children(func() {
+					ui.Text(uMsg.text).Style(style.FontSize(13.5), style.LineHeight(1.55), style.TextColor(theme.Ink))
+					s.renderMessageParts(uMsg)
 					s.consoleRenderUserBubbleShimmer(uMsg.id, 20, 6, 20, 20)
 				})
 				// User turn footer: quiet natural time + pure Copy & RotateCcw icons (zero text clutter!)
@@ -3279,7 +3442,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			})
 			continue
 		}
-		if m.role == roleAgent && strings.TrimSpace(m.text) != "" {
+		if m.role == roleAgent && (strings.TrimSpace(m.text) != "" || len(m.parts) > 0) {
 			aMsg := m
 			curTurn := max(1, turnSeq)
 			uIDForTurn := lastUserMsgID
@@ -3296,7 +3459,10 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			if aMsg.provisional {
 				ui.Column().Key(fmt.Sprintf("wba-mid-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					_ = flushSteps(aMsg.id, aMsg, aMsg.turn, aMsg.elapsed, false)
-					s.wbRenderAgentBody(aMsg)
+					prose := ui.Column().Style(style.Width(style.Fill))
+					s.attachTextSelectionComment(prose, s.messageSelection(aMsg))
+					prose.Children(func() { s.wbRenderAgentBody(aMsg) })
+					s.renderMessageParts(aMsg)
 				})
 				continue
 			}
@@ -3309,57 +3475,42 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				// zero scale, zero bounce, zero blinking cursor); seamless handoff to static
 				// markdown.View once the final character reaches alpha == 1.
 				bodyWrap := ui.Column().Key(fmt.Sprintf("wba-body-%d", aMsg.id)).Style(style.Width(style.Fill), style.Gap(10))
+				s.attachTextSelectionComment(bodyWrap, s.messageSelection(aMsg))
 				bodyWrap.Children(func() {
 					s.wbRenderAgentBody(aMsg)
+					s.renderMessageParts(aMsg)
 
 					if streaming {
 						busySig := s.streamBusySig()
 						ui.Row().Key(fmt.Sprintf("wba-stream-%d", aMsg.id)).Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							theme.Mark(4, s.panel != nil, ui.Current().Now())
-							lblEl := ui.Text(func() string {
+							theme.Mark(4, false, ui.Current().Now())
+							s.streamStatusLabel(func() string {
 								_ = busySig.Get()
 								liveElapsed := s.wbTurnDurationStr(aMsg.turn, aMsg.elapsed, nil)
 								return fmt.Sprintf(s.tr("正在流式生成 · %s", "Streaming · %s"), liveElapsed)
-							}).Style(
-								style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
-							)
-							if s.panel != nil {
-								shimmer := ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
-								lblEl.Style(ui.LiveOpacity(func() float32 {
-									return 0.55 + 0.45*shimmer.Get()
-								}))
-							}
+							}, style.Of(style.Font(mono), style.FontSize(11)), theme.Ink3)
 						})
 						return
 					}
 
 					// Restrained post-TurnDone completion chrome (4-icon action bar + Settled bar):
-					// expands cleanly with ease-out (zero bounce) so TurnDone settles calmly.
+					// NEVER use Enter(Collapse(true)) here — collapsing historical footers to 0px
+					// height on s.invalidate() rebuilds causes content-height shrinkage & scroll bounces!
 					completeOuter := ui.Column().Key(fmt.Sprintf("wba-complete-%d", aMsg.id)).Style(
 						style.Width(style.Fill), style.NoShrink(true),
 					)
-					if s.panel != nil {
-						completeOuter.Style(
-							style.Enter(style.Collapse(true)),
-							ui.Animate(&ui.Transition{
-								Animation: ui.Animation{
-									Duration: 220 * time.Millisecond,
-									Ease:     ui.EaseOut,
-								},
-							}),
-						)
-					}
 					completeOuter.Children(func() {
 						completeInner := ui.Column().Key(fmt.Sprintf("wba-complete-in-%d", aMsg.id)).Style(
 							style.Width(style.Fill), style.Gap(10), style.NoShrink(true),
 						)
-						if s.panel != nil {
+						if s.panel != nil && ext.enteredFooterMsgs != nil && !ext.enteredFooterMsgs[aMsg.id] {
+							ext.enteredFooterMsgs[aMsg.id] = true
 							completeInner.Style(
 								style.Enter(style.Opacity(0)),
 								ui.Animate(&ui.Transition{
 									Opacity: true,
 									Animation: ui.Animation{
-										Duration: 200 * time.Millisecond,
+										Duration: 180 * time.Millisecond,
 										Ease:     ui.EaseOut,
 									},
 								}),
@@ -3412,78 +3563,49 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 								}
 							})
 
-							// Last AI turn Settled bar: defaults to UNCONFIRMED until user explicitly confirms!
+							// Last AI turn actions: only render real actions (View Diff / Rewind).
 							if aMsg.id == lastAgentMsgID {
-								settled := false
-								if ext.settledSet[aMsg.id] {
-									settled = ext.settledVal[aMsg.id]
-								}
 								add, del := s.workbenchDiffTotals()
 								hasDiff := len(s.console.wbDiffCache) > 0 || add > 0 || del > 0
-								statusLbl := fmt.Sprintf(s.tr("待确认 · 轮次 #%d", "Unconfirmed · Turn #%d"), curTurn)
-								toggleLbl := s.tr("标记已确认", "Mark settled")
-								statusCol := theme.Ink3
-								statusIcon := lucide.Circle()
-								if settled {
-									statusLbl = fmt.Sprintf(s.tr("已确认 · 轮次 #%d", "Settled · Turn #%d"), curTurn)
-									toggleLbl = s.tr("取消确认", "Mark unsettled")
-									statusCol = theme.OkFg
-									statusIcon = lucide.CircleCheck()
-								}
+								if hasDiff || uIDForTurn > 0 {
+									ui.Row().Key(fmt.Sprintf("wb-settled-bar-%d", aMsg.id)).Style(
+										style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(8), style.Align(style.Center),
+										style.Justify(style.End), style.Wrap(true),
+									).Children(func() {
+										if hasDiff {
+											diffLbl := fmt.Sprintf(s.tr("查看 Diff (+%d -%d)", "View Diff (+%d -%d)"), add, del)
+											ui.Box().Key("wb-settled-diff").Style(
+												style.Padding(2, 6), style.Radius(6), style.Hover(style.Background(theme.Paper2)),
+												style.Cursor(style.CursorPointer),
+											).Role(ui.RoleButton).Label(diffLbl).Children(func() {
+												ui.Text(diffLbl).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.Hover(style.TextColor(accent.Primary)))
+											}).OnClick(func() {
+												s.console.wbRightOpen = true
+												s.console.wbDetailsOpen = false
+												s.console.sideTaskPaneOpen = false
+												s.console.wbRightTab = "diff"
+												s.refreshWorkbenchDiff()
+												s.invalidate()
+											})
+										}
 
-								ui.Row().Key(fmt.Sprintf("wb-settled-bar-%d", aMsg.id)).Style(
-									style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(8), style.Align(style.Center),
-									style.Wrap(true),
-								).Children(func() {
-									ui.Icon(statusIcon).Style(style.FontSize(12.5), style.TextColor(statusCol))
-									ui.Text(statusLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3))
-									ui.Text("·").Style(style.FontSize(12), style.TextColor(theme.Ink3.Alpha(0.5)))
-									ui.Box().Key("wb-settle-toggle").Style(
-										style.Padding(1, 4), style.Radius(5), style.Hover(style.Background(theme.Paper2)),
-										style.Cursor(style.CursorPointer),
-									).Role(ui.RoleButton).Label(toggleLbl).Children(func() {
-										ui.Text(toggleLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3), style.Hover(style.TextColor(theme.Ink)))
-									}).OnClick(func() {
-										ext.settledSet[aMsg.id] = true
-										ext.settledVal[aMsg.id] = !settled
-										s.invalidate()
+										if uIDForTurn > 0 {
+											ui.Row().Key("wb-settled-rewind").Style(
+												style.Padding(2, 6), style.Radius(6), style.Gap(4), style.Align(style.Center),
+												style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
+											).Role(ui.RoleButton).Label(s.tr("↺ 回退", "↺ Rewind")).Children(func() {
+												ui.Icon(lucide.RotateCcw()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+												ui.Text(s.tr("回退", "Rewind")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+											}).OnClick(func() {
+												ext.rewindModalOpen = true
+												ext.rewindMsgID = uIDForTurn
+												ext.rewindTurnNum = curTurn
+												ext.rewindPrompt = uPromptForTurn
+												s.invalidate()
+											})
+										}
 									})
-
-									ui.Spacer()
-
-									if hasDiff {
-										diffLbl := fmt.Sprintf(s.tr("查看 Diff (+%d -%d)", "View Diff (+%d -%d)"), add, del)
-										ui.Box().Key("wb-settled-diff").Style(
-											style.Padding(2, 6), style.Radius(6), style.Hover(style.Background(theme.Paper2)),
-											style.Cursor(style.CursorPointer),
-										).Role(ui.RoleButton).Label(diffLbl).Children(func() {
-											ui.Text(diffLbl).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.Hover(style.TextColor(accent.Primary)))
-										}).OnClick(func() {
-											s.console.wbRightOpen = true
-											s.console.wbDetailsOpen = false
-											s.console.sideTaskPaneOpen = false
-											s.console.wbRightTab = "diff"
-											s.refreshWorkbenchDiff()
-											s.invalidate()
-										})
-									}
-
-									if uIDForTurn > 0 {
-										ui.Row().Key("wb-settled-rewind").Style(
-											style.Padding(2, 6), style.Radius(6), style.Gap(4), style.Align(style.Center),
-											style.Hover(style.Background(theme.Paper2)), style.Cursor(style.CursorPointer),
-										).Role(ui.RoleButton).Label(s.tr("↺ 回退", "↺ Rewind")).Children(func() {
-											ui.Icon(lucide.RotateCcw()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-											ui.Text(s.tr("回退", "Rewind")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-										}).OnClick(func() {
-											ext.rewindModalOpen = true
-											ext.rewindMsgID = uIDForTurn
-											ext.rewindTurnNum = curTurn
-											ext.rewindPrompt = uPromptForTurn
-											s.invalidate()
-										})
-									}
-								})
+								}
 							}
 						})
 					})
@@ -3491,8 +3613,8 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 			})
 			continue
 		}
-		if m.role == roleCard && m.confirm != nil {
-			s.consoleConfirmCard(m)
+		if m.role == roleCard || m.role == roleNotice {
+			s.consoleRenderMessage(m, false)
 		}
 	}
 	if len(pendingStepMsgs) > 0 {
@@ -3511,7 +3633,7 @@ var wbModelCatalog = []string{
 	"deepseek-v4-pro",
 }
 
-func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
+func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[bool], narrow ui.Reader[bool]) ui.Element {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
 	rec := s.activeSession()
@@ -3519,14 +3641,15 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 	permMode := s.wbPermissionMode(rec)
 	activeDraftSess := s.consoleDraftSessionID()
 
-	ui.Column().Key("c-wb-comp-outer").Style(
+	return ui.Column().Key("c-wb-comp-outer").Style(
 		style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-		style.Padding(6, 28, 16, 46), style.Gap(8), style.NoShrink(true),
+		style.Padding(6, 28, 16, 46), style.When(narrow.Get, style.Padding(6, 12, 14, 12)), style.Gap(8), style.NoShrink(true),
 	).Children(func() {
 		// Pending AppShot images (with dimensions/KB), Side Task annotations & queued status badge
 		s.consoleComposerMetaStripEnhanced()
+		s.renderComposerCommentPill()
 
-		// Compact T3 Composer Card with Alma 2-layer orbiting glow ring when running
+		// Compact T3 Composer Card with Alma single-pass orbiting glow ring when running
 		ui.Box().Key("c-wb-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
 			busySig := s.streamBusySig()
 			ui.Column().Key("c-wb-comp").Style(
@@ -3536,7 +3659,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					_ = s.themeSig().Get()
 					_ = busySig.Get()
 					if s.chat.running {
-						// Dim static border while running so the 2-layer orbiting comet owns the perimeter!
+						// Dim static border while running so the single-pass orbiting comet owns the perimeter!
 						if theme.Skin() == theme.SkinDark {
 							return style.BorderColor(theme.Line)
 						}
@@ -3549,298 +3672,311 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				}),
 				style.Shadow(theme.Elev1),
 			).Children(func() {
-			// Context @ Chips Strip inside top of composer card
-			if len(ext.chips) > 0 {
-				ui.Row().Key("wb-chips-strip").Style(style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 0, 2, 0)).Children(func() {
-					for _, ch := range ext.chips {
-						ch := ch
-						ui.Row().Key("wb-chip-"+ch.id).Style(
-							style.Padding(3, 8), style.Radius(8), style.Gap(5), style.Align(style.Center),
-							style.Background(accent.Container),
-						).Children(func() {
-							ui.Text(ch.label).Style(style.Font(mono), style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnContainer))
-							ui.Box().Key("wb-chip-rm-"+ch.id).Style(
-								style.Padding(0, 3), style.Radius(4), style.Cursor(style.CursorPointer),
-								style.Hover(style.Background(theme.SurfaceHigh)),
-							).Role(ui.RoleButton).Label("移除 " + ch.label).Children(func() {
-								ui.Text("×").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.OnContainer))
-							}).OnClick(func() {
-								s.wbRemoveChip(ch.id)
-								s.invalidate()
+				// Context @ Chips Strip inside top of composer card
+				if len(ext.chips) > 0 {
+					ui.Row().Key("wb-chips-strip").Style(style.MaxHeight(96), style.Overflow(style.Scroll), style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 0, 2, 0)).Children(func() {
+						for _, ch := range ext.chips {
+							ch := ch
+							ui.Row().Key("wb-chip-"+ch.id).Style(
+								style.Padding(3, 8), style.Radius(8), style.Gap(5), style.Align(style.Center),
+								style.Background(accent.Container),
+							).Children(func() {
+								ui.Text(ch.label).Style(style.Font(mono), style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnContainer))
+								ui.Box().Key("wb-chip-rm-"+ch.id).Style(
+									style.Padding(0, 3), style.Radius(4), style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(theme.SurfaceHigh)),
+								).Role(ui.RoleButton).Label("移除 " + ch.label).Children(func() {
+									ui.Text("×").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.OnContainer))
+								}).OnClick(func() {
+									s.wbRemoveChip(ch.id)
+									s.invalidate()
+								})
 							})
-						})
-					}
-				})
-			}
-
-			wbTA := ui.TextArea(inSig).Lines(1, 5).Placeholder(
-				func() string {
-					if s.chat.running {
-						return s.tr("运行中：Enter 排队等待本轮结束，⌘Enter 立即插话纠偏…", "Running: Enter to queue, ⌘Enter to steer mid-flight…")
-					}
-					return s.tr("输入工作台指令，支持 @ 上下文引用、/ 斜杠命令与代码分析…", "Ask anything in workbench… @ context · / commands · Enter to send")
-				}(),
-			).OnChange(func() {
-				v := inSig.Peek()
-				s.console.inputDraft = v
-				s.stashConsoleDraft(s.consoleDraftSessionID(), v)
-				s.wbSyncPopoversForDraft(v)
-			}).OnPaste(func(text string) bool {
-				return s.TryPasteComposerAttachmentWithText(text)
-			}).OnTextKey(func(k ui.TextKey) bool {
-				if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen) {
-					s.closeConsoleOverlays()
-					s.invalidate()
-					return true
-				}
-				if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-					txt := strings.TrimSpace(k.Text())
-					if txt != "" || s.hasPendingAttachments() {
-						k.SetText("")
-						if s.wbTryHandleSlashCommand(txt) {
-							s.setConsoleDraft("")
-							return true
 						}
-						s.wbSendWithChipsMode(txt, k.Mods == ui.Cmd)
-					}
-					return true
+					})
 				}
-				return false
-			}).Key("console-wb-ta-"+activeDraftSess).OnFocus(func(in bool) {
-				s.console.wbCompFocused = in
-				if in {
-					ext.wbWantFocus = true
-					ptyExt(s).setWantFocus(false)
-				}
-				if focusSig != nil {
-					focusSig.Set(in)
-				}
-			}).Style(
-				style.Width(style.Fill), style.MinHeight(34), style.FontSize(13.5), style.LineHeight(1.45),
-				style.Background(style.Transparent), style.BorderWidth(0), style.Padding(2, 0),
-			)
-			noModalBlocking := !ext.modelPopOpen && !ext.ctxPickerOpen && !ext.slashPopOpen &&
-				!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen &&
-				s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !ptyExt(s).wantsFocus()
-			if ext.wbWantFocus && s.chat.running && noModalBlocking {
-				wbTA.AutoFocus()
-			}
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
-				// Paperclip trigger for @ / $ context picker
-				iconBtn("wb-ctx-btn", s.tr("+ @ 上下文", "+ @ Context"), lucide.Paperclip(), iconStyle{
-					size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 14.5,
-					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: ext.ctxPickerOpen,
-				}).OnClick(func() {
-					ext.ctxPickerOpen = !ext.ctxPickerOpen
-					if ext.ctxPickerOpen {
-						ext.modelPopOpen = false
-						ext.slashPopOpen = false
-						s.console.wbDetailsOpen = false
-					}
-					s.invalidate()
-				})
-				// "/" Slash commands entry (parity with Mode 1 / Mode 2)
-				slashBg, slashFg := style.Transparent, theme.Ink3
-				if ext.slashPopOpen {
-					slashBg, slashFg = theme.SecContainer, theme.OnSecContainer
-				}
-				ui.Box().Key("wb-slash-btn").Style(
-					style.Width(28), style.Height(28), style.Radius(999),
-					style.Background(slashBg), style.Hover(style.Background(theme.SurfaceHigh)),
-					style.Align(style.Center), style.Justify(style.Center),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("/ 斜杠命令", "/ Slash Commands")).Tooltip(s.tr("斜杠命令与快捷玩法 (/)", "Slash commands & playbooks (/)")).Children(func() {
-					ui.Text("/").Style(style.Font(mono), style.FontSize(13), style.FontWeight(600), style.TextColor(slashFg))
-				}).OnClick(func() {
-					ext.slashPopOpen = !ext.slashPopOpen
-					if ext.slashPopOpen {
-						ext.ctxPickerOpen = false
-						ext.modelPopOpen = false
-						s.console.wbDetailsOpen = false
-					}
-					s.invalidate()
-				})
-				// AppShot camera button
-				iconBtn("wb-appshot-btn", s.tr("AppShot · 抓前台窗口", "AppShot · Capture foreground window"), lucide.Camera(), iconStyle{
-					size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 14.5,
-					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: len(s.chat.pendingImages) > 0,
-				}).OnClick(func() {
-					s.captureAppShotAsync()
-				})
-				ui.Spacer()
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					// Quiet pill trigger for DeepSeek Model / Thinking / 3-Tier Permission Popover
-					trigBg := style.Transparent
-					if ext.modelPopOpen {
-						trigBg = theme.SecContainer
-					}
-					trigText := modelLbl + " " + thinkLbl
-					if permMode != string(sandbox.ModeAutoSafe) {
-						trigText += " · " + permMode
-					}
-					ui.Row().Key("wb-model-btn").Style(
-						style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(5),
-						style.Align(style.Center), style.Background(trigBg),
-						style.Hover(style.Background(theme.SurfaceHigh)),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(trigText).Children(func() {
-						ui.Icon(lucide.Sparkles()).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-						ui.Text(modelLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-						ui.Text(thinkLbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-						if permMode != string(sandbox.ModeAutoSafe) {
-							ui.Text("· "+permMode).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(accent.Primary))
+				wbTA := ui.TextArea(inSig).Lines(1, 5).Placeholder(
+					func() string {
+						if s.chat.running {
+							return s.tr("运行中：Enter 排队等待本轮结束，⌘Enter 立即插话纠偏…", "Running: Enter to queue, ⌘Enter to steer mid-flight…")
 						}
+						return s.tr("输入工作台指令，支持 @ 上下文引用、/ 斜杠命令与代码分析…", "Ask anything in workbench… @ context · / commands · Enter to send")
+					}(),
+				).OnChange(func() {
+					v := inSig.Peek()
+					s.console.inputDraft = v
+					s.stashConsoleDraft(s.consoleDraftSessionID(), v)
+					s.wbSyncPopoversForDraft(v)
+				}).OnPaste(func(text string) bool {
+					return s.TryPasteComposerAttachmentWithText(text)
+				}).OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen) {
+						s.closeConsoleOverlays()
+						s.invalidate()
+						return true
+					}
+					if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
+						txt := strings.TrimSpace(k.Text())
+						if txt != "" || s.hasPendingAttachments() {
+							k.SetText("")
+							if s.wbTryHandleSlashCommand(txt) {
+								s.setConsoleDraft("")
+								return true
+							}
+							s.wbSendWithChipsMode(txt, k.Mods == ui.Cmd)
+						}
+						return true
+					}
+					return false
+				}).Key("console-wb-ta-"+activeDraftSess).OnFocus(func(in bool) {
+					s.console.wbCompFocused = in
+					if in {
+						ext.wbWantFocus = true
+						ptyExt(s).setWantFocus(false)
+					}
+					if focusSig != nil {
+						focusSig.Set(in)
+					}
+				}).Style(
+					style.Width(style.Fill), style.MinHeight(34), style.FontSize(13.5), style.LineHeight(1.45),
+					style.Background(style.Transparent), style.BorderWidth(0), style.Padding(2, 0),
+				)
+				noModalBlocking := !ext.modelPopOpen && !ext.ctxPickerOpen && !ext.slashPopOpen &&
+					!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen &&
+					s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !ptyExt(s).wantsFocus()
+				if ext.wbWantFocus && s.chat.running && noModalBlocking {
+					wbTA.AutoFocus()
+				}
+
+				ui.Row().Style(style.Align(style.Center), style.Gap(4), style.Wrap(true)).Children(func() {
+					// Paperclip trigger for @ / $ context picker
+					iconBtn("wb-ctx-btn", s.tr("+ @ 上下文", "+ @ Context"), lucide.Paperclip(), iconStyle{
+						size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 14.5,
+						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: ext.ctxPickerOpen,
 					}).OnClick(func() {
-						ext.modelPopOpen = !ext.modelPopOpen
-						if ext.modelPopOpen {
-							ext.ctxPickerOpen = false
+						ext.ctxPickerOpen = !ext.ctxPickerOpen
+						if ext.ctxPickerOpen {
+							ext.modelPopOpen = false
 							ext.slashPopOpen = false
 							s.console.wbDetailsOpen = false
 						}
 						s.invalidate()
 					})
-
-					// Reactive Queue / Steer pills + in-place 150ms Send <-> Stop morph
-					liveText := func() string {
-						t := strings.TrimSpace(inSig.Peek())
-						if t == "" {
-							t = strings.TrimSpace(s.console.inputDraft)
+					s.uploadButton("wb-upload", 28)
+					ui.Spacer()
+					ui.Row().Style(style.Gap(8), style.MinWidth(0), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						// Quiet pill trigger for DeepSeek Model / Thinking / 3-Tier Permission Popover
+						trigBg := style.Transparent
+						if ext.modelPopOpen {
+							trigBg = theme.SecContainer
 						}
-						return t
-					}
-					ui.Row().Key("wb-comp-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						ui.Dynamic(func() {
-							_ = s.revSig().Get()
-							_ = busySig.Get()
-							draft := inSig.Get()
-							if !s.chat.running {
-								return
+						trigText := modelLbl + " " + thinkLbl
+						if permMode != string(sandbox.ModeAutoSafe) {
+							trigText += " · " + permMode
+						}
+						ui.Row().Key("wb-model-btn").Style(
+							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(5),
+							style.Align(style.Center), style.Background(trigBg),
+							style.Hover(style.Background(theme.SurfaceHigh)),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(trigText).Children(func() {
+							ui.Icon(lucide.Sparkles()).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+							ui.Text(modelLbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
+							ui.Text(thinkLbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+							if permMode != string(sandbox.ModeAutoSafe) {
+								ui.Text("· "+permMode).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(accent.Primary))
 							}
-							if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
-								return
+						}).OnClick(func() {
+							ext.modelPopOpen = !ext.modelPopOpen
+							if ext.modelPopOpen {
+								ext.ctxPickerOpen = false
+								ext.slashPopOpen = false
+								s.console.wbDetailsOpen = false
 							}
-							ui.Box().Key("wb-queue").Style(
-								style.Height(26), style.Padding(0, 10), style.Radius(999),
-								style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-								style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-								style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
-								ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
-							).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
-								ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
-							}).OnClick(func() {
-								s.wbSendWithChipsMode(liveText(), false)
-							})
-							ui.Box().Key("wb-steer").Style(
-								style.Height(26), style.Padding(0, 10), style.Radius(999),
-								style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-								style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-								style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
-								ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
-							).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
-								ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
-							}).OnClick(func() {
-								s.wbSendWithChipsMode(liveText(), true)
-							})
+							s.invalidate()
 						})
 
-						ui.Box().Key("wb-primary-action").Style(
-							style.Width(30), style.Height(30), style.Radius(15), style.NoShrink(true),
-							style.Pressed(style.Scale(0.92)),
-							style.Dynamic(func() style.Attr {
+						// Reactive Queue / Steer pills + in-place 150ms Send <-> Stop morph
+						liveText := func() string {
+							t := strings.TrimSpace(inSig.Peek())
+							if t == "" {
+								t = strings.TrimSpace(s.console.inputDraft)
+							}
+							return t
+						}
+						ui.Row().Key("wb-comp-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							ui.Dynamic(func() {
 								_ = s.revSig().Get()
-								_ = s.themeSig().Get()
 								_ = busySig.Get()
 								draft := inSig.Get()
-								if s.chat.running {
+								if !s.chat.running {
+									return
+								}
+								if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
+									return
+								}
+								ui.Box().Key("wb-queue").Style(
+									style.Height(26), style.Padding(0, 10), style.Radius(999),
+									style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+								).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
+									ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
+								}).OnClick(func() {
+									s.wbSendWithChipsMode(liveText(), false)
+								})
+								ui.Box().Key("wb-steer").Style(
+									style.Height(26), style.Padding(0, 10), style.Radius(999),
+									style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+								).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
+									ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
+								}).OnClick(func() {
+									s.wbSendWithChipsMode(liveText(), true)
+								})
+							})
+
+							ui.Box().Key("wb-primary-action").Style(
+								style.Width(30), style.Height(30), style.Radius(15), style.NoShrink(true),
+								style.Pressed(style.Scale(0.92)),
+								style.Dynamic(func() style.Attr {
+									_ = s.revSig().Get()
+									_ = s.themeSig().Get()
+									_ = busySig.Get()
+									draft := inSig.Get()
+									if s.chat.running {
+										return style.Of(
+											style.Background(theme.Ink.Alpha(0.10)),
+											style.Hover(style.Background(theme.Ink.Alpha(0.16))),
+											style.Cursor(style.CursorPointer),
+										)
+									}
+									emptyDraft := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()
+									if emptyDraft {
+										return style.Of(
+											style.Background(theme.Ink.Alpha(0.08)),
+											style.Hover(style.Background(theme.Ink.Alpha(0.08))),
+											style.Cursor(style.CursorDefault),
+										)
+									}
 									return style.Of(
-										style.Background(theme.Ink.Alpha(0.10)),
-										style.Hover(style.Background(theme.Ink.Alpha(0.16))),
+										style.Background(accent.Primary),
+										style.Hover(style.Background(accent.Primary)),
 										style.Cursor(style.CursorPointer),
 									)
-								}
-								emptyDraft := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()
-								if emptyDraft {
-									return style.Of(
-										style.Background(theme.Ink.Alpha(0.08)),
-										style.Hover(style.Background(theme.Ink.Alpha(0.08))),
-										style.Cursor(style.CursorDefault),
-									)
-								}
-								return style.Of(
-									style.Background(accent.Primary),
-									style.Hover(style.Background(accent.Primary)),
-									style.Cursor(style.CursorPointer),
-								)
-							}),
-							ui.Animate(&ui.Transition{Colors: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
-						).Role(ui.RoleButton).Label(func() string {
-							_ = s.revSig().Get()
-							_ = busySig.Get()
-							if s.chat.running {
-								return s.tr("停止", "Stop")
-							}
-							return s.tr("发送", "Send")
-						}).Children(func() {
-							// Use ui.Show keyed on s.chat.running so busySig 1s ticks, draft edits,
-							// and mid-turn ToolStart/Token#1 rebuilds NEVER re-mount or opacity-flicker
-							// the Stop icon. Only animate Enter on actual Send<->Stop state transitions.
-							ui.Show(func() bool {
+								}),
+								ui.Animate(&ui.Transition{Colors: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+							).Role(ui.RoleButton).Label(func() string {
 								_ = s.revSig().Get()
 								_ = busySig.Get()
-								return s.chat.running
-							}, func() {
-								stopIco := ui.Icon(iconStop).Key("wb-ico-stop").Style(
-									style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
-								)
-								ts := s.streamTurnStart()
-								if s.panel != nil && (ts.IsZero() || time.Since(ts) < 220*time.Millisecond) {
-									stopIco.Style(
-										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
-										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
-									)
+								if s.chat.running {
+									return s.tr("停止", "Stop")
 								}
-							}, func() {
-								sendIco := ui.Icon(iconSend).Key("wb-ico-send").Style(
-									style.FontSize(14), style.Margin(style.AutoMargin),
-									style.Dynamic(func() style.Attr {
-										_ = s.themeSig().Get()
-										draft := inSig.Get()
-										fg := accent.OnPrimary
-										if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
-											fg = theme.Ink.Alpha(0.38)
-										}
-										return style.TextColor(fg)
-									}),
-								)
-								if s.panel != nil && !ext.lastTurnDoneAt.IsZero() && time.Since(ext.lastTurnDoneAt) < 250*time.Millisecond {
-									sendIco.Style(
-										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
-										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+								return s.tr("发送", "Send")
+							}).Children(func() {
+								// Use ui.Show keyed on s.chat.running so busySig 1s ticks, draft edits,
+								// and mid-turn ToolStart/Token#1 rebuilds NEVER re-mount or opacity-flicker
+								// the Stop icon. Only animate Enter on actual Send<->Stop state transitions.
+								ui.Show(func() bool {
+									_ = s.revSig().Get()
+									_ = busySig.Get()
+									return s.chat.running
+								}, func() {
+									stopIco := ui.Icon(iconStop).Key("wb-ico-stop").Style(
+										style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
 									)
+									ts := s.streamTurnStart()
+									if s.panel != nil && (ts.IsZero() || time.Since(ts) < 220*time.Millisecond) {
+										stopIco.Style(
+											style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+											ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+										)
+									}
+								}, func() {
+									sendIco := ui.Icon(iconSend).Key("wb-ico-send").Style(
+										style.FontSize(14), style.Margin(style.AutoMargin),
+										style.Dynamic(func() style.Attr {
+											_ = s.themeSig().Get()
+											draft := inSig.Get()
+											fg := accent.OnPrimary
+											if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
+												fg = theme.Ink.Alpha(0.38)
+											}
+											return style.TextColor(fg)
+										}),
+									)
+									if s.panel != nil && !ext.lastTurnDoneAt.IsZero() && time.Since(ext.lastTurnDoneAt) < 250*time.Millisecond {
+										sendIco.Style(
+											style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+											ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+										)
+									}
+								})
+							}).OnClick(func() {
+								if s.chat.running {
+									s.stopActiveTurn()
+									return
 								}
+								txt := liveText()
+								if txt == "" && !s.hasPendingAttachments() {
+									return
+								}
+								if s.wbTryHandleSlashCommand(txt) {
+									s.setConsoleDraft("")
+									return
+								}
+								s.wbSendWithChips(txt)
 							})
-						}).OnClick(func() {
-							if s.chat.running {
-								s.stopActiveTurn()
-								return
-							}
-							txt := liveText()
-							if txt == "" && !s.hasPendingAttachments() {
-								return
-							}
-							if s.wbTryHandleSlashCommand(txt) {
-								s.setConsoleDraft("")
-								return
-							}
-							s.wbSendWithChips(txt)
 						})
 					})
 				})
 			})
-		})
 			s.consoleComposerSheen(20)
 		})
+	})
+}
+
+// Measure the mounted composer so attachments and multiline drafts move the
+// anchor. Keep room to scroll the menu even above an expanded terminal.
+type wbPopoverLayout struct {
+	stage, composer ui.Reader[ui.Size]
+	terminal, chips bool
+}
+
+func (p wbPopoverLayout) bottom() float32 {
+	b := p.composer.Get().Height
+	if b == 0 {
+		b = wbPopoverBottom(p.chips, p.terminal)
+	} else if p.terminal {
+		b += 220
+	}
+	if h := p.stage.Get().Height; h > 0 {
+		return min(b, max(0, h-160))
+	}
+	return b
+}
+
+func (p wbPopoverLayout) place(width, inset float32, right bool) style.Attr {
+	return style.Dynamic(func() style.Attr {
+		sz := p.stage.Get()
+		bottom := p.bottom()
+		// Size is zero in the first frame after a selection rebuild. Keep
+		// the next item clickable before the measurement arrives.
+		if sz.Width == 0 {
+			sz.Width = centerMin
+			sz.Height = consoleMinH - 56
+		}
+		x := max(10, min(inset, sz.Width-width-10))
+		align := style.Left(x)
+		if right {
+			align = style.Right(x)
+		}
+		return style.Of(style.Position(style.Absolute), style.Bottom(bottom), align, style.ZIndex(40),
+			style.Width(min(width, max(0, sz.Width-x-10))), style.MaxHeight(max(0, sz.Height-bottom-8)))
 	})
 }
 
@@ -4051,12 +4187,10 @@ func (s *Shell) wbBuiltInSlashCommands() []wbSlashCmd {
 		{"/model", s.tr("切换模型与思考深度", "Switch DeepSeek model & thinking depth"), func() { _ = s.wbTryHandleSlashCommand("/model") }},
 		{"/diff", s.tr("打开代码变更 Diff 面板", "Open Changes Diff panel"), func() { _ = s.wbTryHandleSlashCommand("/diff") }},
 		{"/files", s.tr("浏览当前工作区文件", "Browse workspace files"), func() { _ = s.wbTryHandleSlashCommand("/files") }},
-		{"/terminal", s.tr("展开或收起内嵌终端", "Toggle interactive terminal"), func() { _ = s.wbTryHandleSlashCommand("/terminal") }},
-		{"/worktree", s.tr("切换 Git Worktree 隔离", "Toggle Git Worktree isolation"), func() { _ = s.wbTryHandleSlashCommand("/worktree") }},
 	}
 }
 
-func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], bottomOff float32) {
+func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], pop wbPopoverLayout) {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
 
@@ -4087,9 +4221,8 @@ func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], bottomOff float3
 		listMaxH = 180
 	}
 
-	ui.Column().Key("c-wb-slash-pop").Style(
-		style.Position(style.Absolute), style.Bottom(bottomOff), style.Left(46), style.ZIndex(40),
-		style.Width(372), style.Padding(10), style.Radius(16), style.Gap(6),
+	ui.Column().Key("c-wb-slash-pop").Role(ui.RoleGroup).Label(s.tr("选择斜杠命令", "Select command")).Style(
+		pop.place(372, 46, false), style.Padding(10), style.Radius(16), style.Gap(6),
 		style.Background(theme.SurfaceContainer), style.Overflow(style.Clip),
 		style.Shadow(theme.Elev2),
 	).OnClick(func() {}).Children(func() {
@@ -4163,7 +4296,7 @@ func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], bottomOff float3
 	})
 }
 
-func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff float32) {
+func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, pop wbPopoverLayout) {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
 	rec := s.activeSession()
@@ -4176,16 +4309,15 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 		s.wbApplyModelThinking(newModel, newThink)
 	}
 
-	// Absolute-positioned floating 456px 2-column popover (MD3 SurfaceContainer + Elev2)
-	ui.Column().Key("c-wb-model-pop").Style(
-		style.Position(style.Absolute), style.Bottom(bottomOff), style.Right(36), style.ZIndex(40),
-		style.Width(456), style.Radius(16), style.Overflow(style.Clip),
+	stacked := ui.NewMemo(func() bool { w := pop.stage.Get().Width; return w > 0 && w < 476 })
+	ui.Column().Key("c-wb-model-pop").Role(ui.RoleGroup).Label(s.tr("模型和权限", "Model and permissions")).Style(
+		pop.place(456, 36, true), style.Radius(16), style.Overflow(style.Scroll),
 		style.Background(theme.SurfaceContainer),
 		style.Shadow(theme.Elev2),
 	).OnClick(func() {}).Children(func() {
-		ui.Row().Style(style.Align(style.Stretch)).Children(func() {
+		ui.Row().Style(style.Align(style.Stretch), style.Width(style.Fill), style.NoShrink(true), style.When(stacked.Get, style.Direction(style.Vertical))).Children(func() {
 			// LEFT COLUMN: DeepSeek-only models + Git Worktree isolation toggle
-			ui.Column().Key("wb-mp-left").Style(style.Width(226), style.Padding(8), style.Gap(4), style.NoShrink(true)).Children(func() {
+			ui.Column().Key("wb-mp-left").Style(style.Width(226), style.When(stacked.Get, style.Width(style.Fill)), style.Padding(8), style.Gap(4), style.NoShrink(true)).Children(func() {
 				s.bindInput("wb:model-search", &ext.modelQuery, func(string) { s.invalidate() }).
 					Placeholder(s.tr("搜索 DeepSeek 模型…", "Filter DeepSeek models…")).
 					Key("wb-model-search").
@@ -4230,49 +4362,9 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 				if shown == 0 {
 					ui.Text(s.tr("无匹配模型", "No matching models")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Padding(8, 6))
 				}
-
-				ui.Spacer()
-				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-				// Git Worktree isolation toggle right inside the Model/Mode popover
-				wtActive := rec != nil && strings.TrimSpace(rec.WorktreePath) != ""
-				wtHasRepo := wtActive || s.wbActiveGitDir() != ""
-				wtStateLbl := s.tr("关闭", "Off")
-				wtStateBg, wtStateFg := theme.SurfaceLowest, theme.Ink3
-				if wtActive {
-					wtStateLbl = strings.TrimPrefix(rec.WorktreeBranch, "agentlite/")
-					if wtStateLbl == "" {
-						wtStateLbl = s.tr("已隔离", "On")
-					}
-					wtStateBg, wtStateFg = theme.SecContainer, theme.OnSecContainer
-				} else if !wtHasRepo {
-					wtStateLbl = s.tr("未关联", "No Git")
-				}
-				ui.Row().Key("wb-pop-wt").Style(
-					style.Padding(6, 8), style.Radius(10), style.Gap(6), style.Align(style.Center),
-					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(s.tr("Git Worktree 隔离", "Git Worktree Isolation")).Children(func() {
-					ui.Icon(lucide.GitBranch()).Style(style.FontSize(12.5), style.TextColor(func() style.Color {
-						if wtActive {
-							return accent.Primary
-						}
-						return theme.Ink2
-					}()), style.NoShrink(true))
-					ui.Text(s.tr("Git Worktree", "Git Worktree")).Style(
-						style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink),
-						style.NoShrink(true), style.SingleLine(true),
-					)
-					ui.Spacer()
-					ui.Box().Style(style.Padding(1, 7), style.Radius(999), style.Background(wtStateBg), style.MinWidth(0)).Children(func() {
-						ui.Text(truncateRunes(wtStateLbl, 14, "…")).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.TextColor(wtStateFg), style.SingleLine(true))
-					})
-				}).OnClick(func() {
-					s.wbToggleWorktree()
-					ext.modelPopOpen = false
-					s.invalidate()
-				})
 			})
 
-			ui.Box().Style(style.Width(1), style.Background(theme.Line), style.NoShrink(true))
+			ui.Box().Style(style.Width(1), style.When(stacked.Get, style.Width(style.Fill), style.Height(1)), style.Background(theme.Line), style.NoShrink(true))
 
 			// RIGHT COLUMN: Real Thought_level + Real 3-Tier Permission Mode (ask / auto-safe / full)
 			ui.Column().Key("wb-mp-right").Style(style.Grow(1), style.MinWidth(0), style.Padding(10), style.Gap(9), style.Background(style.Transparent)).Children(func() {
@@ -4368,13 +4460,12 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, bottomOff
 	})
 }
 
-func (s *Shell) consoleWbContextPicker(bottomOff float32) {
+func (s *Shell) consoleWbContextPicker(pop wbPopoverLayout) {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
 
-	ui.Column().Key("c-wb-ctx-pop").Style(
-		style.Position(style.Absolute), style.Bottom(bottomOff), style.Left(46), style.ZIndex(40),
-		style.Width(380), style.Padding(10), style.Radius(16), style.Gap(8),
+	ui.Column().Key("c-wb-ctx-pop").Role(ui.RoleGroup).Label(s.tr("选择上下文", "Select context")).Style(
+		pop.place(380, 46, false), style.Padding(10), style.Radius(16), style.Gap(8),
 		style.Background(theme.SurfaceContainer), style.Overflow(style.Clip),
 		style.Shadow(theme.Elev2),
 	).OnClick(func() {}).Children(func() {
@@ -4548,8 +4639,8 @@ func (s *Shell) consoleWbRewindModal() {
 		style.Background(style.RGBA(18, 20, 26, 0.42)), style.ZIndex(50),
 		style.Align(style.Center), style.Justify(style.Center),
 	).OnClick(closeModal).Children(func() {
-		ui.Column().Key("c-wb-rewind-card").Style(
-			style.Width(400), style.Padding(22, 24), style.Radius(28), style.Gap(12),
+		ui.Column().Key("c-wb-rewind-card").Role(ui.RoleGroup).Label(s.tr("回退确认", "Confirm rewind")).Style(
+			style.Width(400), style.MaxWidth(style.Percent(94)), style.MaxHeight(style.Percent(94)), style.Overflow(style.Scroll), style.Padding(22, 24), style.Radius(28), style.Gap(12),
 			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
 			style.Shadow(theme.Elev3),
 		).OnClick(func() {}).Children(func() {
@@ -4699,8 +4790,8 @@ func (s *Shell) consoleWbScriptModal() {
 		ext.scriptModalOpen = false
 		s.invalidate()
 	}).Children(func() {
-		ui.Column().Style(
-			style.Width(410), style.Padding(22, 24), style.Radius(28), style.Gap(12),
+		ui.Column().Role(ui.RoleGroup).Label(s.tr("脚本设置", "Script settings")).Style(
+			style.Width(410), style.MaxWidth(style.Percent(94)), style.MaxHeight(style.Percent(94)), style.Overflow(style.Scroll), style.Padding(22, 24), style.Radius(28), style.Gap(12),
 			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
 			style.Shadow(theme.Elev3),
 		).OnClick(func() {}).Children(func() {
@@ -4855,111 +4946,275 @@ func (s *Shell) consoleWbTraceLogsView() {
 }
 
 // ---------------------------------------------------------------------------
-// 6 & 7. Right Surface Split Panel (Quick Tabs + Diff + Files + Preview + Skills)
+// 6 & 7. Workbench right panel and workspace tabs
 // ---------------------------------------------------------------------------
 
 func (s *Shell) consoleWbRightPanel() {
-	accent := s.consoleAccent()
-	ui.Row().Key("c-wb-right-wrap").Style(style.Height(style.Fill), style.NoShrink(true)).Children(func() {
-		ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
-		ui.Column().Key("c-wb-right").Style(
-			style.Width(consoleRightW), style.Height(style.Fill),
-			style.Background(theme.SurfaceLow), style.NoShrink(true),
-		).Children(func() {
-			// T3 Surface Topbar: MD3 primary indicator Tabs when inspecting
-			ui.Row().Style(
-				style.Height(40), style.Padding(0, 10), style.Align(style.Center),
-				style.NoShrink(true),
-			).Children(func() {
-				ui.Row().Style(style.Gap(2), style.Align(style.Center)).Children(func() {
-					if s.console.wbRightTab != "launcher" && s.console.wbRightTab != "" {
-						tabBtn := func(id, lbl string) {
-							active := s.console.wbRightTab == id
-							fg, fw := theme.Ink2, style.Weight(500)
-							barCol := style.Transparent
-							if active {
-								fg, fw = accent.Primary, style.Weight(600)
-								barCol = accent.Primary
+	ext := wbExt(s)
+	rp := ui.Column().Key("c-wb-right").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLow))
+	rpSize := rp.Size()
+	rp.Children(func() {
+		s.consoleWbHeader(rpSize)
+		switch s.console.wbRightTab {
+		case "", "launcher":
+			s.consoleWbLauncherSurface()
+		case "files", "preview":
+			hasDoc := s.artifactUI != nil && s.artifactUI.board != nil && s.artifactUI.board.doc != nil && s.artifactUI.board.doc.session == s.activeSessID()
+			showSideBySide := ui.NewMemo(func() bool {
+				if !hasDoc || !ext.explorerOpen {
+					return false
+				}
+				w := rpSize.Get().Width
+				if w > 0 {
+					ext.lastRightW = w
+				} else if ext.lastRightW > 0 {
+					w = ext.lastRightW
+				} else if s.console.rightWidth != nil && s.console.rightWidth.Peek() > 0 {
+					w = s.console.rightWidth.Peek()
+				} else {
+					return ext.explorerSideBySide
+				}
+				return w >= 540
+			})
+			ui.DynamicOn(showSideBySide.Get, func(split bool) {
+				ext.explorerSideBySide = split
+				if split {
+					ui.Row().Key("wbr-files-split").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+						ui.Box().Key("wbr-exp-col").Style(
+							style.Width(210), style.Height(style.Fill), style.NoShrink(true),
+							style.BorderWidth(0, 1, 0, 0), style.BorderColor(theme.Line),
+						).Children(func() {
+							s.consoleWbExplorerPane(true)
+						})
+						ui.Column().Key("wbr-prev-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+							s.consoleWbPreviewSurface()
+						})
+					})
+					return
+				}
+				if s.console.wbRightTab == "preview" && hasDoc {
+					s.consoleWbPreviewSurface()
+				} else {
+					s.consoleWbExplorerPane(false)
+				}
+			})
+		default:
+			ui.ScrollView().Key("c-wb-rp-body").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				switch s.console.wbRightTab {
+				case "diff":
+					s.consoleWbDiffSurface()
+				case "outputs":
+					s.consoleWbOutputsSurface()
+				case "subagents":
+					s.consoleWbSubagentsSurface()
+				default:
+					s.consoleWbExplorerPane(false)
+				}
+			})
+		}
+	})
+}
+
+func (s *Shell) wbToggleExplorerPane() {
+	ext := wbExt(s)
+	if ext.explorerSideBySide || (!ext.explorerOpen && s.console.wbRightTab == "preview" && s.console.rightWidth != nil && s.console.rightWidth.Peek() >= 540) {
+		ext.explorerOpen = !ext.explorerOpen
+		s.invalidateRight()
+		return
+	}
+	s.wbOpenDockTab("files")
+}
+
+func (s *Shell) wbToggleTerminal() {
+	s.console.wbTermOpen = false
+	ptyExt(s).setWantFocus(false)
+	s.invalidateRight()
+}
+
+func (s *Shell) wbOpenDockTab(id string) {
+	if id == "files" && s.console.wbRightTab == "files" && s.artifactUI != nil {
+		if h := s.artifactUI.board; h != nil && h.doc.session == s.activeSessID() {
+			id = "preview"
+		}
+	}
+	switch id {
+	case "files", "diff", "outputs", "subagents", "preview":
+	default:
+		id = "files"
+	}
+	wbExt(s).headerMoreOpen.Set(false)
+	s.console.wbRightTab = id
+	if id == "diff" {
+		s.refreshWorkbenchDiff()
+	}
+	s.invalidateRight()
+}
+
+type wbDockTabSpec struct {
+	id  string
+	zh  string
+	en  string
+	ico *ui.SVG
+	dot bool
+}
+
+func (s *Shell) consoleWbHeader(rpSize ui.Reader[ui.Size]) {
+	ext := wbExt(s)
+	if ext.headerMoreOpen == nil {
+		ext.headerMoreOpen = ui.NewSignal(false)
+	}
+	allTabs := []wbDockTabSpec{
+		{id: "files", zh: "文件", en: "Files", ico: lucide.FolderTree()},
+		{id: "diff", zh: "变更", en: "Changes", ico: lucide.FileDiff(), dot: len(s.console.wbDiffCache) > 0},
+		{id: "outputs", zh: "成果", en: "Outputs", ico: lucide.PanelRight()},
+		{id: "subagents", zh: "子代理", en: "Subagents", ico: lucide.Users(), dot: s.hasRunningSubagent()},
+	}
+	isActive := func(id string) bool {
+		return id == s.console.wbRightTab || (id == "files" && s.console.wbRightTab == "preview")
+	}
+
+	// 3-tier responsive mode: 0=wide (icon+label), 1=medium (icon only), 2=narrow (2 icons + vertical overflow menu)
+	tier := ui.NewMemo(func() int {
+		w := rpSize.Get().Width
+		if w > 0 {
+			ext.lastRightW = w
+		} else if ext.lastRightW > 0 {
+			w = ext.lastRightW
+		} else if s.console.rightWidth != nil && s.console.rightWidth.Peek() > 0 {
+			w = s.console.rightWidth.Peek()
+		}
+		if w <= 0 || w >= 380 {
+			return 0
+		}
+		if w >= 265 {
+			return 1
+		}
+		return 2
+	})
+
+	ui.Row().Key("wbr-header").Role(ui.RoleGroup).Label(s.tr("工作台面板", "Workbench panel")).Style(
+		style.Width(style.Fill), style.Height(40), style.NoShrink(true), style.Align(style.Center), style.Padding(0, 6), style.Gap(4),
+		style.Background(theme.SurfaceLow), style.BorderWidth(0, 0, 1, 0), style.BorderColor(theme.Line),
+	).Children(func() {
+		ui.Row().Key("wbr-tabs").Style(style.Grow(1), style.MinWidth(0), style.Height(38), style.Gap(2), style.Align(style.Center)).Children(func() {
+			ui.DynamicOn(tier.Get, func(mode int) {
+				renderTab := func(t wbDockTabSpec, showText bool) {
+					name := s.tr(t.zh, t.en)
+					active := isActive(t.id)
+					fg, bg := theme.Ink2, style.Transparent
+					if active {
+						fg, bg = theme.Ink, theme.SurfaceHigh
+					}
+					padH := float32(8)
+					if !showText {
+						padH = 7
+					}
+					b := ui.Row().Key("wbr-tab-"+t.id).Role(ui.RoleButton).Label(t.en).Tooltip(name).Focusable().Style(
+						style.Align(style.Center), style.Height(28), style.Gap(5), style.Padding(0, padH), style.Radius(9), style.NoShrink(true),
+						style.Background(bg), style.Cursor(style.CursorPointer), style.Hover(style.Background(theme.SurfaceHigh)),
+					).OnClick(func() { s.wbOpenDockTab(t.id) })
+					if active {
+						b.Current(ui.CurrentPage)
+					}
+					b.Children(func() {
+						ui.Icon(t.ico).Style(style.TextColor(fg), style.FontSize(14), style.NoShrink(true))
+						if showText {
+							ui.Text(name).Style(style.SingleLine(true), style.FontSize(12), style.FontWeight(550), style.TextColor(fg), style.NoShrink(true))
+						}
+						if t.dot {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.Blue), style.NoShrink(true))
+						}
+					})
+				}
+
+				if mode < 2 {
+					for _, t := range allTabs {
+						renderTab(t, mode == 0)
+					}
+					return
+				}
+				// Narrow (<265px): keep 2 primary icons visible + "..." vertical icon+label popover
+				visible := []wbDockTabSpec{allTabs[0], allTabs[1]}
+				overflow := []wbDockTabSpec{allTabs[2], allTabs[3]}
+				for i, ot := range overflow {
+					if isActive(ot.id) {
+						visible[1], overflow[i] = ot, visible[1]
+						break
+					}
+				}
+				for _, t := range visible {
+					renderTab(t, false)
+				}
+				moreBtn := iconBtn("wbr-tab-more", s.tr("更多面板", "More panels"), lucide.Ellipsis(), iconStyle{
+					size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
+					on: theme.SurfaceHigh, onFg: theme.Ink, isOn: ext.headerMoreOpen.Peek(),
+				}).OnClick(func() {
+					ext.headerMoreOpen.Set(!ext.headerMoreOpen.Peek())
+				})
+				ui.PopoverBase(moreBtn, ext.headerMoreOpen, func(panel ui.Element) {
+					panel.Key("wbr-tabs-more-pop").Style(
+						style.Width(148), style.Padding(5), style.Radius(12), style.Gap(2),
+						style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+						style.Shadow(theme.Elev2),
+					)
+					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+						for _, ot := range overflow {
+							ot := ot
+							name := s.tr(ot.zh, ot.en)
+							act := isActive(ot.id)
+							bg, fg := style.Transparent, theme.Ink
+							if act {
+								bg, fg = theme.SecContainer, theme.OnSecContainer
 							}
-							ui.Column().Key("wbr-tab-"+id).Style(
-								style.Padding(6, 8, 0, 8), style.Gap(5), style.Align(style.Center),
-								style.Radius(8), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(lbl).Children(func() {
-								ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-								ui.Box().Style(style.Width(22), style.Height(2), style.Radius(1), style.Background(barCol))
-							}).OnClick(func() {
-								s.console.wbRightTab = id
-								if id == "diff" {
-									s.refreshWorkbenchDiff()
+							ui.Row().Key("wbr-more-"+ot.id).Role(ui.RoleButton).Label(ot.en).Style(
+								style.Width(style.Fill), style.Height(30), style.Padding(0, 9), style.Gap(8),
+								style.Radius(8), style.Align(style.Center), style.Background(bg),
+								style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+							).Children(func() {
+								ui.Icon(ot.ico).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
+								ui.Text(name).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+								if ot.dot {
+									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.Blue), style.NoShrink(true))
 								}
-								s.invalidate()
+							}).OnClick(func() {
+								s.wbOpenDockTab(ot.id)
 							})
 						}
-						tabBtn("diff", "Diff")
-						tabBtn("files", "Files")
-						tabBtn("preview", "Preview")
-						tabBtn("skills", "Skills")
-					}
-
-					iconBtn("wbr-add", s.tr("打开面板", "Open Panel"), iconPlus, iconStyle{
-						size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13,
-						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.wbRightTab == "launcher",
-					}).OnClick(func() {
-						s.console.wbRightTab = "launcher"
-						s.invalidate()
 					})
-				})
-				ui.Spacer()
-				iconBtn("wbr-close", s.tr("关闭右侧面板", "Close Right Panel"), iconClose, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13}).OnClick(func() {
-					s.console.wbRightOpen = false
-					s.invalidate()
-				})
+				}, ui.Placement{Side: ui.SideBottom, Offset: 4, EdgeMargin: 8})
 			})
-			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
-
-			if s.console.wbRightTab == "" || s.console.wbRightTab == "launcher" {
-				s.consoleWbLauncherSurface()
-			} else {
-				ui.ScrollView().Key("c-wb-rp-body").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-					switch s.console.wbRightTab {
-					case "diff":
-						s.consoleWbDiffSurface()
-					case "files":
-						s.consoleWbFilesSurface()
-					case "preview":
-						s.consoleWbPreviewSurface()
-					case "skills":
-						s.consoleWbSkillsSurface()
-					}
-				})
-			}
+		})
+		iconBtn("wbr-close", s.tr("关闭右侧面板", "Close Right Panel"), iconClose,
+			iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14}).Style(style.NoShrink(true)).OnClick(func() {
+			s.console.wbRightOpen = false
+			s.invalidate()
 		})
 	})
 }
 
 func (s *Shell) consoleWbLauncherSurface() {
 	ui.Column().Key("wbr-launch").Style(
-		style.Grow(1), style.Width(style.Fill), style.Padding(24),
-		style.Align(style.Center), style.Justify(style.Center), style.Gap(12),
+		style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(24),
+		style.Align(style.Center), style.Justify(style.Center), style.Gap(12), style.Overflow(style.Scroll),
 	).Children(func() {
 		ui.Text(s.tr("打开面板", "Open Panel")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 		ui.Column().Style(style.Width(240), style.Gap(3)).Children(func() {
-			row := func(k, lbl string, ico *ui.SVG, fn func()) {
-				ui.Row().Key(k).Style(
-					style.Padding(8, 10), style.Radius(10), style.Align(style.Center),
+			row := func(id, name string, ico *ui.SVG) {
+				ui.Row().Key("wbl-"+id).Role(ui.RoleButton).Label(name).Focusable().Style(
+					style.Padding(8, 10), style.Radius(10), style.Gap(9), style.Align(style.Center),
 					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Row().Style(style.Gap(9), style.Align(style.Center), style.Grow(1)).Children(func() {
-						ui.Icon(ico).Style(style.FontSize(14), style.TextColor(theme.Ink2))
-						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink))
-					})
-				}).OnClick(fn)
+				).Children(func() {
+					ui.Icon(ico).Style(style.FontSize(14), style.TextColor(theme.Ink2))
+					ui.Text(name).Style(style.Grow(1), style.SingleLine(true), style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink))
+				}).OnClick(func() {
+					s.wbOpenDockTab(id)
+				})
 			}
-			row("wbl-prev", s.tr("产物预览 Preview", "Preview"), lucide.Globe(), func() { s.console.wbRightTab = "preview"; s.invalidate() })
-			row("wbl-term", s.tr("执行终端 Terminal", "Terminal"), lucide.Terminal(), func() { s.console.wbTermOpen = !s.console.wbTermOpen; s.invalidate() })
-			row("wbl-files", s.tr("工作区文件 Files", "Files"), iconRule, func() { s.console.wbRightTab = "files"; s.invalidate() })
-			row("wbl-diff", s.tr("代码变更 Diff", "Diff"), lucide.Diff(), func() { s.console.wbRightTab = "diff"; s.refreshWorkbenchDiff(); s.invalidate() })
-			row("wbl-skills", s.tr("挂载技能 Skills", "Skills"), lucide.Star(), func() { s.console.wbRightTab = "skills"; s.invalidate() })
+			row("preview", s.tr("产物预览 Preview", "Preview"), lucide.Globe())
+			row("files", s.tr("工作区文件 Files", "Files"), lucide.FolderTree())
+			row("diff", s.tr("代码变更 Diff", "Changes"), lucide.FileDiff())
+			row("outputs", s.tr("会话成果 Outputs", "Outputs"), lucide.PanelRight())
+			row("subagents", s.tr("子代理 Subagents", "Subagents"), lucide.Users())
 		})
 	})
 }
@@ -4980,7 +5235,7 @@ func (s *Shell) consoleWbDiffSurface() {
 			style.Padding(8, 12), style.Align(style.Center), style.Gap(8),
 			style.Background(theme.SurfaceLow),
 		).Children(func() {
-			ui.Text("Changes vs HEAD").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("相对 HEAD 的变更", "Changes vs HEAD")).Style(style.SingleLine(true), style.MinWidth(0), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
 				ui.Text(fmt.Sprintf("+%d", add)).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.OkFg))
@@ -4995,7 +5250,7 @@ func (s *Shell) consoleWbDiffSurface() {
 				ui.Text(s.tr("刷新", "Refresh")).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 			}).OnClick(func() {
 				s.refreshWorkbenchDiff()
-				s.invalidate()
+				s.invalidateRight()
 			})
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
@@ -5040,7 +5295,7 @@ func (s *Shell) consoleWbDiffSurface() {
 					ui.Text(fmt.Sprintf(s.tr("全部 (%d)", "All (%d)"), len(s.console.wbDiffCache))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(allFg))
 				}).OnClick(func() {
 					ext.diffSelectedFile = ""
-					s.invalidate()
+					s.invalidateRight()
 				})
 
 				for i := range s.console.wbDiffCache {
@@ -5055,11 +5310,11 @@ func (s *Shell) consoleWbDiffSurface() {
 						style.Padding(3, 9), style.Radius(999), style.Background(bg),
 						style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(chipLbl).Children(func() {
-						ui.Text(fmt.Sprintf("%s +%d -%d", chipLbl, df.add, df.del)).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(fg))
+						ui.Text(fmt.Sprintf("%s +%d -%d", chipLbl, df.add, df.del)).Style(style.SingleLine(true), style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(fg))
 					}).OnClick(func() {
 						ext.diffSelectedFile = df.path
 						s.console.wbDiffCache[i].open = true
-						s.invalidate()
+						s.invalidateRight()
 					})
 				}
 			})
@@ -5090,7 +5345,7 @@ func (s *Shell) consoleWbDiffSurface() {
 					})
 				}).OnClick(func() {
 					df.open = !df.open
-					s.invalidate()
+					s.invalidateRight()
 				})
 				if df.open {
 					ui.Column().Style(style.Background(theme.Elevated), style.Padding(4, 0)).Children(func() {
@@ -5110,14 +5365,42 @@ func (s *Shell) consoleWbDiffSurface() {
 								bg, fg, lnBg, lnFg, prefix = theme.ErrBg.Alpha(0.55), theme.ErrFg, theme.ErrBg.Alpha(0.90), theme.ErrFg, "-"
 							}
 							ui.Row().Key(fmt.Sprintf("wbdl-%d-%d", idx, li)).Style(style.Background(bg), style.Align(style.Stretch)).Children(func() {
-								ui.Box().Style(style.Width(36), style.Padding(1, 6), style.Background(lnBg), style.NoShrink(true)).Children(func() {
+								if s.artifactSvc != nil && df.selection == l.ln && l.kind != "del" {
+									lnBg, lnFg = theme.SecContainer, theme.OnSecContainer
+								}
+								number := ui.Box().Style(style.Width(36), style.Padding(1, 6), style.Background(lnBg), style.NoShrink(true)).Children(func() {
 									ui.Text(fmt.Sprintf("%3d", l.ln)).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(lnFg))
 								})
-								ui.Text(prefix + " " + l.text).Style(style.Font(mono), style.FontSize(11), style.TextColor(fg), style.Padding(1, 8), style.Grow(1), style.MinWidth(0))
+								if s.artifactSvc != nil {
+									if l.kind != "del" {
+										number.Role(ui.RoleButton).Label(fmt.Sprintf("Select %s L%d", df.path, l.ln)).Tooltip(s.tr("选起始行，再点末行 +", "Select start, then + on end line")).Style(style.Cursor(style.CursorPointer)).OnClick(func() {
+											if df.selection == l.ln {
+												df.selection = 0
+											} else {
+												df.selection = l.ln
+											}
+											s.invalidateRight()
+										})
+									}
+									commentLabel := fmt.Sprintf("Comment %s L%d", df.path, l.ln)
+									if l.kind == "del" {
+										commentLabel += " (deleted)"
+									}
+									mini(fmt.Sprintf("diff-comment-%d-%d", idx, li), "+").Style(style.Padding(0, 4), style.MinHeight(16)).Label(commentLabel).OnClick(func() {
+										first := df.selection
+										df.selection = 0
+										s.artifactDiffComment(df.path, l, first)
+									})
+								}
+								ui.Text(prefix+" "+l.text).Style(style.Font(mono), style.FontSize(11), style.TextColor(fg), style.Padding(1, 8), style.Grow(1), style.MinWidth(0))
 							})
 						}
 
-						// Inline Review Annotations section (clean tonal cards, ZERO thick border-left!)
+						if s.artifactSvc != nil {
+							s.artifactDiffReview(df.path)
+							return
+						}
+						// In-memory notes for installations without an artifact store.
 						ui.Column().Style(style.Padding(8, 10, 6, 10), style.Gap(6)).Children(func() {
 							for _, n := range notes {
 								n := n
@@ -5154,7 +5437,7 @@ func (s *Shell) consoleWbDiffSurface() {
 												}
 											}
 											ext.reviewNotes[df.path] = kept
-											s.invalidate()
+											s.invalidateRight()
 										})
 									})
 									ui.Text(n.text).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink))
@@ -5182,7 +5465,7 @@ func (s *Shell) consoleWbDiffSurface() {
 										}).OnClick(func() {
 											ext.reviewInputFile = ""
 											s.setStr("wb:review-draft", &ext.reviewDraft, "")
-											s.invalidate()
+											s.invalidateRight()
 										})
 										ui.Box().Key("wb-rn-save").Style(
 											style.Padding(4, 12), style.Radius(999), style.Background(accent.Primary),
@@ -5205,7 +5488,7 @@ func (s *Shell) consoleWbDiffSurface() {
 											s.setStr("wb:review-draft", &ext.reviewDraft, "")
 											s.wbAppendLog("review", fmt.Sprintf("annotated %s: %s", df.path, txt))
 											s.wbNotify(s.tr("已添加评审批注", "Review note saved"))
-											s.invalidate()
+											s.invalidateRight()
 										})
 									})
 								})
@@ -5218,7 +5501,7 @@ func (s *Shell) consoleWbDiffSurface() {
 								}).OnClick(func() {
 									ext.reviewInputFile = df.path
 									s.setStr("wb:review-draft", &ext.reviewDraft, "")
-									s.invalidate()
+									s.invalidateRight()
 								})
 							}
 						})
@@ -5231,8 +5514,7 @@ func (s *Shell) consoleWbDiffSurface() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Files Surface (Grouped by Subdirectory) & Preview Surface (Markdown +
-//    Code viewer badge + "@ 引用到工作台")
+// 7. Workspace files, session outputs and document preview
 // ---------------------------------------------------------------------------
 
 func (s *Shell) consoleWbFilesSurface() {
@@ -5286,9 +5568,7 @@ func (s *Shell) consoleWbFilesSurface() {
 						ui.Text(filepath.Base(ef.rel)).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 						ui.Text(ef.sizeStr).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 					}).OnClick(func() {
-						s.console.wbPreviewFile = ef.abs
-						s.console.wbRightTab = "preview"
-						s.invalidate()
+						_ = s.artifacts().Open(OpenArtifactIntent{Path: ef.abs, Origin: "files"})
 					})
 				}
 			})
@@ -5296,99 +5576,104 @@ func (s *Shell) consoleWbFilesSurface() {
 	})
 }
 
-func wbViewerType(path string) (viewerKind string, badge string) {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".md", ".markdown":
-		return "markdown", "Markdown Viewer"
-	case ".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".rs", ".json", ".yaml", ".yml", ".toml", ".sh", ".html", ".css", ".sql":
-		return "code", "Code Viewer"
-	default:
-		return "text", "Text Viewer"
-	}
+type wbOutputs struct {
+	artifacts  []artifact.Artifact
+	deliveries []artifact.DeliveryRecord
+	err        error
+}
+
+func (s *Shell) consoleWbOutputsSurface() {
+	svc, sid := s.artifactSvc, s.activeSessID()
+	ui.Column().Key("wbr-outputs").Style(style.Width(style.Fill), style.Padding(12), style.Gap(6)).Children(func() {
+		// An empty session filter would list artifacts from every thread.
+		if svc == nil || sid == "" {
+			fine(s.tr("暂无成果", "No outputs yet"))
+			return
+		}
+		load := func() wbOutputs {
+			list, err := svc.List(artifact.ListFilter{SessionID: sid})
+			if err != nil {
+				return wbOutputs{err: err}
+			}
+			deliveries, err := svc.ListDeliveries(sid)
+			return wbOutputs{artifacts: list, deliveries: deliveries, err: err}
+		}
+		render := func(out wbOutputs) {
+			if out.err != nil {
+				fine(out.err.Error())
+				return
+			}
+			if len(out.artifacts)+len(out.deliveries) == 0 {
+				fine(s.tr("暂无成果", "No outputs yet"))
+				return
+			}
+			row := func(key, name, kind string, in OpenArtifactIntent) {
+				ui.Row().Key("wbr-output-"+key).Role(ui.RoleButton).Label(name).Tooltip(name).Focusable().Style(
+					style.Padding(6, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
+					style.Background(theme.SurfaceLowest), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+				).Children(func() {
+					ui.Icon(iconRule).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+					ui.Text(name).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+					ui.Icon(iconNext).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.NoShrink(true))
+				}).OnClick(func() {
+					in.SessionID, in.Origin, in.Host = sid, "outputs", HostBoard
+					_ = s.artifacts().Open(in)
+				})
+			}
+			if len(out.artifacts) > 0 {
+				lab(s.tr("会话成果", "Artifacts"))
+				for _, a := range out.artifacts {
+					row("artifact-"+a.ID, a.Title, a.Kind, OpenArtifactIntent{ArtifactID: a.ID})
+				}
+			}
+			// Deliveries are immutable. Use the delivery ID even when the
+			// corresponding working artifact has since changed.
+			if len(out.deliveries) > 0 {
+				lab(s.tr("交付文件", "Delivered files"))
+				for _, d := range out.deliveries {
+					name := d.Name
+					if name == "" {
+						name = s.tr("未命名文件", "Untitled file")
+					}
+					row("delivery-"+d.ID, name, d.Kind, OpenArtifactIntent{DeliveryID: d.ID})
+				}
+			}
+		}
+		if s.panel == nil {
+			render(load())
+			return
+		}
+		outputs := ui.NewAsync(nil, func(context.Context, struct{}) (wbOutputs, error) { return load(), nil })
+		ui.Dynamic(func() { render(outputs.Get()) })
+	})
 }
 
 func (s *Shell) consoleWbPreviewSurface() {
-	accent := s.consoleAccent()
-	if s.console.wbPreviewFile == "" {
-		if files := s.listWorkspaceFiles(1); len(files) > 0 {
-			s.console.wbPreviewFile = files[0].abs
-		}
+	h := s.artifacts().board
+	if h == nil || h.doc.session != s.activeSessID() {
+		emptyState(s.tr("从 Files 选择文件预览。", "Select a file in Files."))
+		return
 	}
-	ui.Column().Key("wbr-prev").Style(style.Padding(14), style.Gap(10)).Children(func() {
-		viewerKind, viewerBadge := wbViewerType(s.console.wbPreviewFile)
-		if s.console.xrayMode || s.console.wbPreviewFile != "" {
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				if s.console.xrayMode {
-					ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(theme.SurfaceLowest)).Children(func() {
-						ui.Text("Slot · workbench.artifactViewer").Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
-					})
-				}
-				if s.console.wbPreviewFile != "" {
-					ui.Box().Key("wb-prev-vtype").Style(style.Padding(2, 8), style.Radius(6), style.Background(accent.Container)).Children(func() {
-						ui.Text(viewerBadge).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
-					})
-				}
-			})
-		}
-		if s.console.wbPreviewFile == "" {
-			ui.Text(s.tr("从 Files 列表选择任意工作区文档即可预览。", "Select a file from the Files surface to preview.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-			return
-		}
-
-		relName := filepath.Base(s.console.wbPreviewFile)
-		matchedRel := false
-		if rootDir := s.wbEffectiveWorkDir(s.activeSession()); rootDir != "" {
-			if r, err := filepath.Rel(rootDir, s.console.wbPreviewFile); err == nil && !strings.HasPrefix(r, "..") {
-				relName = r
-				matchedRel = true
-			}
-		}
-		if !matchedRel && s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
-			if r, err := filepath.Rel(s.mem.Root(), s.console.wbPreviewFile); err == nil && !strings.HasPrefix(r, "..") {
-				relName = r
-			}
-		}
-
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(filepath.Base(s.console.wbPreviewFile)).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-			ui.Box().Key("wb-prev-cite").Style(
-				style.Padding(4, 10), style.Radius(999), style.Background(theme.SecContainer),
-				style.Cursor(style.CursorPointer), style.NoShrink(true),
-			).Role(ui.RoleButton).Label(s.tr("@ 引用到工作台", "@ Cite in Workbench")).Children(func() {
-				ui.Text(s.tr("@ 引用到工作台", "@ Cite in Workbench")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.OnSecContainer))
-			}).OnClick(func() {
-				s.wbAddChip(wbContextChip{
-					kind:  "file",
-					id:    "file:" + relName,
-					label: "@" + relName,
-					value: relName,
-				})
-				s.wbNotify(s.tr("已引用至工作台：", "Cited in workbench: ") + relName)
-				s.invalidate()
-			})
-		})
-
-		raw, err := os.ReadFile(s.console.wbPreviewFile)
-		if err != nil {
-			ui.Text(err.Error()).Style(style.FontSize(12), style.TextColor(theme.TomatoD))
-			return
-		}
-		if !utf8.Valid(raw) {
-			ui.Box().Style(style.Padding(12), style.Radius(12), style.Background(theme.SurfaceLowest)).Children(func() {
-				ui.Text(s.tr("二进制文件，暂不支持文本预览。", "Binary file — text preview unavailable.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-			})
-			return
-		}
-		txt := truncateRunes(string(raw), 3500, "\n…(truncated)")
-		ui.Box().Style(style.Padding(12, 14), style.Radius(14), style.Background(theme.SurfaceLowest)).Children(func() {
-			if viewerKind == "markdown" {
-				markdown.View(txt, s.wbMarkdownOpts())
-			} else {
-				ui.Text(txt).Style(style.Font(mono), style.FontSize(11), style.LineHeight(1.55), style.TextColor(theme.Ink2))
-			}
-		})
-	})
+	if s.console.xrayMode {
+		fine("Slot · workbench.artifactViewer")
+	}
+	// A detached Chat surface is its own native window. Leave the
+	// console's editor and WebView mounted only in their owner.
+	if s.currentSurfaceHost() == HostFloatingCard {
+		mini("av-chat-pop", h.doc.meta.Title).OnClick(func() { _, _ = s.TearOutSurface("artifact:" + h.doc.meta.ID) })
+		return
+	}
+	h.win = s.console.win
+	// Capture the file scope only while constructing this viewer's options.
+	// Conversation Markdown must keep resolving against its own session.
+	prev := s.console.markdownPreview
+	s.console.markdownPreview = h.doc
+	defer func() { s.console.markdownPreview = prev }()
+	if h.where == HostBoard && s.isWorkbenchSessionActive() && (s.console.wbRightTab == "preview" || s.console.wbRightTab == "files") {
+		s.renderWorkbenchArtifact(h)
+		return
+	}
+	s.renderArtifactViewer(h)
 }
 
 func (s *Shell) consoleWbSkillsSurface() {

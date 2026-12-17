@@ -80,10 +80,13 @@ func defaultGroup(cardID string) string {
 }
 
 func (s *Shell) groupOf(f *fragment) string {
-	st := s.settings.get()
-	g, ok := st.CardGroups[f.id]
+	return cardGroupFor(s.settings.get(), f.id)
+}
+
+func cardGroupFor(st Settings, id string) string {
+	g, ok := st.CardGroups[id]
 	if !ok {
-		g = defaultGroup(f.id)
+		g = defaultGroup(id)
 	}
 	if !slices.ContainsFunc(st.Groups, func(d GroupDef) bool { return d.ID == g }) {
 		return st.Groups[0].ID
@@ -136,7 +139,7 @@ func (s *Shell) groupHidden(g string) bool {
 // showing reports whether a card is on screen as a card (not a pill, not
 // in a hidden group).
 func (s *Shell) showing(f *fragment) bool {
-	return f.inBoard == "" && !f.stowed && !f.autoStow && !s.groupHidden(s.groupOf(f))
+	return !f.parked() && f.inBoard == "" && !f.stowed && !f.autoStow && !s.groupHidden(s.groupOf(f))
 }
 
 // cardArea is where cards go: the display of the panel (or the capsule,
@@ -208,7 +211,7 @@ func (s *Shell) planArrange() arrangePlan {
 	// The shelf: cards the user stowed, then cards with no room.
 	var shelved []string
 	for _, f := range s.frags.open {
-		if f.stowed && !s.groupHidden(s.groupOf(f)) {
+		if !f.parked() && f.stowed && !s.groupHidden(s.groupOf(f)) {
 			shelved = append(shelved, f.inst)
 		}
 	}
@@ -863,6 +866,9 @@ func (s *Shell) finishCardDrag(f *fragment) {
 	b := rect{X: wb.X + cardPad, Y: wb.Y + cardPad, Width: wb.Width - 2*cardPad, Height: wb.Height - 2*cardPad}
 	work := s.cardArea().work
 	st := s.settings.get()
+	if f.pane().detached && s.dropOnSibling(f, mygo.Screen.CursorScreenPoint()) {
+		return
+	}
 
 	if f.dragFromStack {
 		f.dragFromStack = false
@@ -885,17 +891,8 @@ func (s *Shell) finishCardDrag(f *fragment) {
 		return
 	}
 	curGroup := s.groupOf(f)
-	// Dropped on another group's pile: join that group and compact into it.
-	for g, p := range s.frags.tops {
-		if g == curGroup || g == deckHandleKey {
-			continue
-		}
-		if b.X+b.Width/2 >= p.X && b.X+b.Width/2 <= p.X+pileW+3*pileStepX && b.Y >= p.Y-40 && b.Y <= p.Y+pileH+3*pilePeek {
-			f.loose = nil
-			s.moveToGroup(f, g)
-			return
-		}
-	}
+	// In By group mode, cards belong strictly to their own group and must not be
+	// magnetically pulled into another group's pile when dragged near/over it.
 	otherPiled := 0
 	for _, o := range s.frags.open {
 		if o != f && s.showing(o) && s.groupOf(o) == curGroup && o.loose == nil {
@@ -1073,12 +1070,17 @@ func (s *Shell) setArrange(mode string) {
 }
 
 // stowAll sends every open card — and the main Chat panel if open — to the shelf.
-func (s *Shell) stowAll() {
-	s.closeSidecar()
-	s.SplitBoard()
+func (s *Shell) stowAll() { s.stowCardWindows(true) }
+
+func (s *Shell) stowCardWindows(includeChat bool) {
+	if includeChat {
+		s.closeSidecar()
+		s.SplitBoard()
+	}
+	st := s.settings.get()
 	running := false
 	for _, f := range s.frags.open {
-		if s.groupHidden(s.groupOf(f)) || f.stowed {
+		if s.groupHidden(s.groupOf(f)) || f.stowed || (!includeChat && !s.recallListed(f, st)) {
 			continue
 		}
 		if f.win != nil && !f.autoStow {
@@ -1091,10 +1093,10 @@ func (s *Shell) stowAll() {
 			running = true
 		}
 	}
-	if s.panelShowing() {
+	if includeChat && s.panelShowing() {
 		s.stowPanel()
 	}
-	s.frags.allStowed = true
+	s.frags.allStowed = includeChat
 	s.logUsageAsync("cards_stow", map[string]any{"n": s.dockWindowCount()})
 	s.arrange()
 	if running || s.chat.running {
@@ -1118,6 +1120,9 @@ func (s *Shell) restoreAll() {
 }
 
 func (s *Shell) restoreCard(f *fragment) {
+	if f.parked() {
+		s.selectPage(f)
+	}
 	f.stowed, f.fresh, f.newN = false, false, 0
 	if f.autoStow {
 		// No room for it: make room by stowing the oldest card showing.
@@ -1142,7 +1147,7 @@ func (s *Shell) restoreCard(f *fragment) {
 func (s *Shell) stowedCount() int {
 	n := 0
 	for _, f := range s.frags.open {
-		if f.stowed && !s.groupHidden(s.groupOf(f)) {
+		if !f.parked() && f.stowed && !s.groupHidden(s.groupOf(f)) {
 			n++
 		}
 	}
@@ -1155,7 +1160,7 @@ func (s *Shell) stowedCount() int {
 // dockWindowCount reports all active desktop windows managed by the Dock:
 // every open fragment card plus the main Chat panel when open or stowed.
 func (s *Shell) dockWindowCount() int {
-	n := len(s.frags.open)
+	n := s.paneCount()
 	if s.panelShowing() || s.panelStowed {
 		n++
 	}
@@ -1163,8 +1168,18 @@ func (s *Shell) dockWindowCount() int {
 }
 
 func (s *Shell) closeAllCards() {
+	kept := 0
 	for _, f := range slices.Clone(s.frags.open) {
+		if f.hasPageDraft() {
+			f.stowed = true
+			kept++
+			continue
+		}
 		s.closeFragment(f, "close-all")
+	}
+	if kept > 0 {
+		s.arrange()
+		s.toast(fmt.Sprintf(s.tr("已收起 %d 张有草稿的卡片", "Stowed %d cards with drafts"), kept))
 	}
 	if s.panelShowing() || s.panelStowed {
 		s.hidePanel()
@@ -1534,7 +1549,7 @@ func (s *Shell) dockView() {
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
 		ui.Dynamic(func() {
 			_ = s.revSig().Get()
-			n := len(s.frags.open)
+			n := s.recallCount()
 
 			// Default collapsed state: a compact draggable dark circle dot with a
 			// window-count badge so it never crowds the desktop. Holding & dragging
@@ -1665,7 +1680,7 @@ func (s *Shell) dockView() {
 				}
 				row = ui.Row().Key(fmt.Sprintf("dock-%d-%v", s.frags.dockRun, s.frags.dockClosing)).Style(rowSt).Role(ui.RoleToolbar).Label("Arrange windows")
 				row.Children(func() {
-					ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(style.Hex("#C9C4D2")), style.Padding(0, 10, 0, 8), style.NoWrap(true))
+					s.toolbarCardCount()
 					dockButton("Tidy", iconTidy, mode == "tidy", func() { s.setArrange("tidy") })
 					dockButton("Stack", iconStack, mode == "stack", func() { s.setArrange("stack") })
 					dockButton("By group", iconGroup, mode == "group", func() { s.setArrange("group") })
@@ -1673,7 +1688,7 @@ func (s *Shell) dockView() {
 					if k := s.stowedCount(); k > 0 {
 						dockButton(fmt.Sprintf("Restore %d", k), iconStow, true, s.restoreAll)
 					} else {
-						dockButton("Stow", iconStow, false, s.stowAll)
+						dockButton("Stow", iconStow, false, func() { s.stowCardWindows(false) })
 					}
 					for _, g := range s.groups() {
 						if !s.groupHidden(g.ID) {
@@ -1694,7 +1709,7 @@ func (s *Shell) dockView() {
 							style.Background(style.RGBA(255, 255, 255, 0.1)),
 							style.Hover(style.Background(style.RGBA(255, 255, 255, 0.16))),
 							style.Cursor(style.CursorPointer),
-						).Label("Show group "+g.Name).Role(ui.RoleButton).Children(func() {
+						).Label("Show group " + g.Name).Role(ui.RoleButton).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 								ui.Box().Style(style.Width(8), style.Height(8), style.Radius(3), style.Background(g.Tone.Fill))
 								ui.Textf("%s · %d", g.Name, k).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.White), style.NoWrap(true))

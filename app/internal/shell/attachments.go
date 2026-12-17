@@ -9,16 +9,23 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/artifact"
+	"agentlite/internal/theme"
 )
 
 const (
@@ -34,10 +41,10 @@ var (
 	clipboardReadText  = func() string { return mygo.Clipboard.ReadText() }
 )
 
-// hasPendingAttachments reports whether any images or local file paths are
+// hasPendingAttachments reports whether any images, comments or local file paths are
 // queued on the active composer.
 func (s *Shell) hasPendingAttachments() bool {
-	return len(s.chat.pendingImages) > 0 || len(s.chat.pendingFiles) > 0
+	return len(s.chat.pendingImages) > 0 || len(s.chat.pendingFiles) > 0 || s.hasComposerComments()
 }
 
 // imageMimeForPath returns the direct multimodal MIME type for common raster
@@ -82,8 +89,17 @@ func convertImageToPNGMacOS(srcPath string) ([]byte, error) {
 // downscaleImageBytes shrinks oversized images proportionally so max(w,h) <= maxEdge
 // and encodes as JPEG so vision models reliably accept large Retina screenshots/photos.
 func downscaleImageBytes(raw []byte, mime string) ([]byte, string, error) {
-	if len(raw) <= maxDirectImageBytes {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", err
+	}
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	if len(raw) <= maxDirectImageBytes && pixels <= 24<<20 && max(cfg.Width, cfg.Height) <= maxImageEdgePx {
 		return raw, mime, nil
+	}
+	// Bound the full decode even for tiny compressed inputs.
+	if pixels > 100<<20 || max(cfg.Width, cfg.Height) > 65535 {
+		return nil, "", fmt.Errorf("image too large to decode: %d×%d", cfg.Width, cfg.Height)
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
@@ -121,11 +137,11 @@ func downscaleImageBytes(raw []byte, mime string) ([]byte, string, error) {
 		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: q}); err != nil {
 			return nil, "", err
 		}
-		if buf.Len() <= maxDirectImageBytes || q == 58 {
+		if buf.Len() <= maxDirectImageBytes {
 			return buf.Bytes(), "image/jpeg", nil
 		}
 	}
-	return raw, mime, nil
+	return nil, "", fmt.Errorf("image exceeds inline limit")
 }
 
 func loadImageAttachmentFromFile(absPath string) (agent.ImageAttachment, bool) {
@@ -150,12 +166,9 @@ func loadImageAttachmentFromFile(absPath string) (agent.ImageAttachment, bool) {
 			return agent.ImageAttachment{}, false
 		}
 	}
-	if len(raw) > maxDirectImageBytes {
-		scaled, scaledMime, err := downscaleImageBytes(raw, mime)
-		if err != nil || len(scaled) > maxDirectImageBytes {
-			return agent.ImageAttachment{}, false
-		}
-		raw, mime = scaled, scaledMime
+	raw, mime, err = downscaleImageBytes(raw, mime)
+	if err != nil {
+		return agent.ImageAttachment{}, false
 	}
 	return agent.ImageAttachment{
 		Data:     base64.StdEncoding.EncodeToString(raw),
@@ -186,6 +199,43 @@ func (s *Shell) appendPendingImageUnique(att agent.ImageAttachment) bool {
 	}
 	s.chat.pendingImages = append(s.chat.pendingImages, att)
 	return true
+}
+
+func (s *Shell) uploadButton(key string, size float32) ui.Element {
+	return iconBtn(key, s.tr("上传文件/图片", "Upload files or images"), lucide.FileUp(), iconStyle{
+		size: size, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 15,
+	}).OnClick(s.pickComposerAttachments)
+}
+
+func (s *Shell) uploadPlusButton(key string, size float32) ui.Element {
+	return iconBtn(key, s.tr("上传文件/图片", "Upload files or images"), iconPlus, iconStyle{
+		size: size, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 15,
+	}).OnClick(s.pickComposerAttachments)
+}
+
+func (s *Shell) pickComposerAttachments() {
+	if s.panel == nil || s.pickingAttachments {
+		return
+	}
+	s.pickingAttachments = true
+	sid := s.DraftSessionID()
+	opts := mygo.OpenDialogOptions{Parent: mygo.FocusedWindow(), Title: s.tr("上传文件/图片", "Upload files or images"), Multiple: true}
+	go func() {
+		paths, err := mygo.Dialog.Open(opts)
+		s.onMainNoInv(func() {
+			s.pickingAttachments = false
+			if err == nil && len(paths) == 0 {
+				return
+			}
+			if err != nil {
+				s.notifyAppShotToast(err.Error())
+			} else if sid != s.DraftSessionID() {
+				s.notifyAppShotToast(s.tr("会话已切换，请重新选择附件", "Chat changed. Please select attachments again."))
+			} else {
+				s.AttachPaths(paths)
+			}
+		})
+	}()
 }
 
 // AttachPaths attaches dropped or pasted local paths to the active composer:
@@ -235,13 +285,9 @@ func (s *Shell) AttachClipboardImage(pngBytes []byte) bool {
 	if len(pngBytes) == 0 {
 		return false
 	}
-	raw, mime := pngBytes, "image/png"
-	if len(raw) > maxDirectImageBytes {
-		scaled, scaledMime, err := downscaleImageBytes(raw, mime)
-		if err != nil {
-			return false
-		}
-		raw, mime = scaled, scaledMime
+	raw, mime, err := downscaleImageBytes(pngBytes, "image/png")
+	if err != nil {
+		return false
 	}
 	n := len(s.chat.pendingImages) + 1
 	lbl := s.tr("粘贴图片", "Pasted Image")
@@ -268,10 +314,8 @@ func (s *Shell) TryPasteComposerAttachment() bool {
 // TryPasteComposerAttachmentWithText implements ui.TextInput/TextArea OnPaste:
 //  1. If the clipboard contains local Finder file URLs, attaches images directly
 //     and other files/folders by path (returning true to consume paste).
-//  2. If the paste carries non-empty plain text (from text/code/spreadsheet),
-//     returns false so native text paste inserts it normally.
-//  3. If the clipboard holds an image (screenshot / Copy Image), attaches it as
-//     an ImageAttachment and returns true.
+//  2. Preserve plain text except for an image's companion URL or filename.
+//  3. Consume only when an image was actually attached.
 func (s *Shell) TryPasteComposerAttachmentWithText(pastedText string) bool {
 	if paths, err := clipboardReadFiles(); err == nil && len(paths) > 0 {
 		var existing []string
@@ -289,18 +333,26 @@ func (s *Shell) TryPasteComposerAttachmentWithText(pastedText string) bool {
 			return true
 		}
 	}
-	if strings.TrimSpace(pastedText) != "" {
+	text := strings.TrimSpace(pastedText)
+	if text == "" {
+		text = strings.TrimSpace(clipboardReadText())
+	}
+	if text != "" && !imageClipboardLabel(text) {
 		return false
 	}
-	if strings.TrimSpace(clipboardReadText()) != "" {
+	return s.AttachClipboardImage(clipboardReadImage())
+}
+
+func imageClipboardLabel(text string) bool {
+	if strings.IndexFunc(text, unicode.IsSpace) >= 0 {
 		return false
 	}
-	if img := clipboardReadImage(); len(img) > 0 {
-		if s.AttachClipboardImage(img) {
-			return true
-		}
+	if u, err := url.Parse(text); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+		// Browser image URLs may have no extension or use a CDN query.
+		return true
 	}
-	return false
+	mime, convert := imageMimeForPath(text)
+	return (mime != "" || convert) && len(text) > len(filepath.Ext(text)) && !strings.ContainsAny(text, "/\\:=<>")
 }
 
 // handleWindowFileDrop handles OS drag-and-drop onto any Agent Lite chat surface.
@@ -369,25 +421,39 @@ func humanFileSizeCompact(n int64) string {
 	}
 }
 
-// formatAttachedFilesDisplay formats compact user-visible lines appended to the
-// chat bubble so conversation history clearly records which local paths were sent.
-func formatAttachedFilesDisplay(files []string) string {
-	if len(files) == 0 {
-		return ""
+// Older prompts ended with a generated paragraph of absolute paths. Remove
+// only matching lines in that suffix, leaving prose and unmatched paths alone.
+func cleanAttachmentSuffix(text string, parts []agent.MessagePart) string {
+	if len(parts) == 0 || !strings.Contains(text, "📎 ") {
+		return text
 	}
-	var sb strings.Builder
-	for i, p := range files {
-		if i > 0 {
-			sb.WriteByte('\n')
-		}
-		prefix := "📎 "
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			prefix = "📁 "
-		}
-		sb.WriteString(prefix)
-		sb.WriteString(p)
+	start := 0
+	if i := strings.LastIndex(text, "\n\n"); i >= 0 {
+		start = i + 2
 	}
-	return sb.String()
+	names := map[string]int{}
+	for _, p := range parts {
+		if p.Kind == artifact.DeliveryFile {
+			names[p.Name]++
+		}
+	}
+	var keep []string
+	for _, line := range strings.Split(text[start:], "\n") {
+		path, file := strings.CutPrefix(line, "📎 ")
+		if !file && !strings.HasPrefix(line, "📁 ") {
+			return text
+		}
+		name := filepath.Base(path)
+		if file && filepath.IsAbs(path) && names[name] > 0 {
+			names[name]--
+		} else {
+			keep = append(keep, line)
+		}
+	}
+	if len(keep) == 0 {
+		return strings.TrimSuffix(text[:start], "\n\n")
+	}
+	return text[:start] + strings.Join(keep, "\n")
 }
 
 // formatAttachedFilesWirePrefix emits a structured [attached_files]...[/attached_files]
@@ -411,4 +477,135 @@ func formatAttachedFilesWirePrefix(files []string) string {
 	}
 	sb.WriteString("[/attached_files]\n")
 	return sb.String()
+}
+
+func (s *Shell) reserveUserMedia(m *message, imgs []agent.ImageAttachment, files []string) {
+	if len(imgs)+len(files) == 0 {
+		return
+	}
+	for _, img := range imgs {
+		part := agent.MessagePart{Kind: artifact.DeliveryImage, Name: img.Label, MIME: img.MimeType, Size: int64(base64.StdEncoding.DecodedLen(len(img.Data)))}
+		// Reserve the aspect ratio at dispatch, never parse pixels in a view.
+		header := base64.NewDecoder(base64.StdEncoding, strings.NewReader(img.Data))
+		if cfg, _, err := image.DecodeConfig(io.LimitReader(header, 64<<10)); err == nil {
+			part.Width, part.Height = cfg.Width, cfg.Height
+		}
+		m.parts = append(m.parts, part)
+	}
+	for _, f := range files {
+		m.parts = append(m.parts, agent.MessagePart{Kind: artifact.DeliveryFile, Name: filepath.Base(f)})
+	}
+}
+
+func (s *Shell) archiveUserMedia(sid string, m *message, imgs []agent.ImageAttachment, files []string) {
+	c := s.thumbs
+	if c == nil || len(imgs)+len(files) == 0 {
+		return
+	}
+	entry := m.entryID
+	unavailable := s.tr("仅发送路径，无法归档", "Path sent, preview unavailable")
+	tooLarge := s.tr("仅发送路径，文件超过归档上限", "Path sent, file exceeds archive limit")
+	if !s.persistMedia(m, func() {
+		var parts []agent.MessagePart
+		for _, img := range imgs {
+			data, err := base64.StdEncoding.DecodeString(img.Data)
+			if err != nil {
+				continue
+			}
+			hash, err := c.svc.Blobs.Put(data)
+			if err != nil {
+				continue
+			}
+			d, err := c.svc.RecordDelivery(artifact.DeliveryRecord{SessionID: sid, Role: "user", EntryID: entry, Kind: artifact.DeliveryImage, Name: img.Label, MIME: img.MimeType, AssetID: hash})
+			if err == nil {
+				parts = append(parts, deliveryPart(d))
+			}
+		}
+		for _, path := range files {
+			part := agent.MessagePart{Kind: artifact.DeliveryFile, Name: filepath.Base(path), Caption: unavailable}
+			raw, err := c.svc.ReadWorkspaceFile(filepath.Dir(path), part.Name)
+			if err == artifact.ErrTooLarge {
+				part.Caption = tooLarge
+			}
+			if err == nil {
+				if hash, e := c.svc.Blobs.Put(raw); e == nil {
+					d, e := c.svc.RecordDelivery(artifact.DeliveryRecord{SessionID: sid, Role: "user", EntryID: entry, Kind: artifact.DeliveryFile, AssetID: hash, Name: part.Name, MIME: artifact.DetectMIME(path, raw)})
+					if e == nil {
+						part = deliveryPart(d)
+					}
+				}
+			}
+			parts = append(parts, part)
+		}
+		s.onMainNoInv(func() {
+			m.parts = parts
+			m.partsChanged()
+			if entry == "" {
+				s.bindUserMedia(sid, m)
+			}
+		})
+	}) {
+		s.consoleToast(s.tr("附件队列已满", "Attachment queue full"))
+	}
+}
+
+func (s *Shell) bindUserMedia(sid string, m *message) {
+	c, entry := s.thumbs, m.entryID
+	if entry == "" || c == nil {
+		return
+	}
+	var ids []string
+	for _, part := range m.parts {
+		if part.DeliveryID != "" {
+			ids = append(ids, part.DeliveryID)
+		}
+	}
+	if len(ids) > 0 {
+		s.persistMedia(m, func() {
+			for _, id := range ids {
+				_ = c.svc.BindUserDelivery(sid, id, entry)
+			}
+		})
+	}
+}
+
+// Fork and rewind need the committed rows as well as the updated UI parts.
+// Keep the UI responsive while the serial writer finishes a large upload.
+func (s *Shell) persistMedia(m *message, write func()) bool {
+	if s.thumbs == nil {
+		return false
+	}
+	m.mediaWrites++
+	if !s.thumbs.persist(func() {
+		write()
+		s.onMainNoInv(m.finishMediaWrite)
+	}) {
+		m.mediaWrites--
+		return false
+	}
+	return true
+}
+
+func (m *message) finishMediaWrite() {
+	m.mediaWrites--
+	if m.mediaWrites == 0 && m.afterMedia != nil {
+		resume := m.afterMedia
+		m.afterMedia = nil
+		resume()
+	}
+}
+
+func (s *Shell) deferMediaBranch(resume func()) bool {
+	for _, m := range s.chat.msgs {
+		if m != nil && m.mediaWrites > 0 {
+			sid := s.activeSessID()
+			m.afterMedia = func() {
+				if s.activeSessID() == sid && slices.Contains(s.chat.msgs, m) {
+					resume()
+				}
+			}
+			return true
+		}
+	}
+	return false
 }

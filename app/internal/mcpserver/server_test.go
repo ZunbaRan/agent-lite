@@ -118,7 +118,7 @@ func TestToolList(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	want := "show_chips open_fragment update_fragment close_fragment show_card bg_task_read skill_read memory web_search catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_uninstall plugin_records"
+	want := "show_chips open_fragment update_fragment close_fragment show_card bg_task_read skill_read memory web_search catalog_list quick_calc clip_copy todo_list todo_add todo_complete todo_update todo_delete note_add note_search note_delete reminder_set reminder_list reminder_cancel timer_start timer_list timer_cancel snippet_list snippet_add snippet_delete plugin_templates plugin_validate plugin_create plugin_uninstall plugin_records artifact_manage artifact_comment send_media send_file"
 	for _, w := range strings.Fields(want) {
 		if !strings.Contains(" "+strings.Join(names, " ")+" ", " "+w+" ") {
 			t.Errorf("missing tool %s", w)
@@ -528,12 +528,22 @@ func TestWorkerMCPSandboxAndBGTaskRead(t *testing.T) {
 	}
 }
 
+// Exercise the HTTP handler without requiring a loopback listener.
+type webTestTransport struct{ http.Handler }
+
+func (h webTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
 func TestWebSearchAndFetch(t *testing.T) {
 	var gotAuth string
 	var gotSearch dsSearchRequest
 	var gotFetch dsFetchRequest
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -570,8 +580,7 @@ func TestWebSearchAndFetch(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	defer ts.Close()
+	})
 
 	st, _ := store.Open(t.TempDir())
 	sh, _ := time.LoadLocation("Asia/Shanghai")
@@ -583,7 +592,8 @@ func TestWebSearchAndFetch(t *testing.T) {
 	s := New(d, capability.New(), &fakeUI{})
 	apiKey := ""
 	s.SetWebSearch(func() string { return apiKey })
-	s.SetWebSearchBaseURL(ts.URL)
+	s.SetWebSearchBaseURL("https://search.test")
+	s.webClient = &http.Client{Transport: webTestTransport{handler}}
 	t.Setenv("DEEPSEEK_API_KEY", "")
 
 	ct, stt := mcp.NewInMemoryTransports()

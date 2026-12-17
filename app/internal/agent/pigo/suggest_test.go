@@ -46,6 +46,16 @@ func TestStripInternalDirectives_ProactiveHookAndMultilineContext(t *testing.T) 
 	if got := stripInternalDirectives(normalWithBlocks); got != "帮我回顾下目前的里程碑" {
 		t.Fatalf("normal user prompt corrupted: got %q", got)
 	}
+
+	wbAndAnnotations := "[context]\n- now: Thu 2026-12-17 14:45 +08:00\n[/context]\n[session_context]\ndelta: true\n[/session_context]\n[workbench_context]\n- (file) main.go: /repo/main.go\n[/workbench_context]\n[user_annotations]\n<user_annotations>\n<annotation number=\"1\"><comment>fix</comment></annotation>\n</user_annotations>\n[/user_annotations]\n请重构这个入口\n\n💬 1 条注释"
+	if got := stripInternalDirectives(wbAndAnnotations); got != "请重构这个入口\n\n💬 1 条注释" {
+		t.Fatalf("workbench + user_annotations failed to strip cleanly: got %q", got)
+	}
+
+	delegated := "[context]\n- now: Thu 2026-12-17 14:45 +08:00\n[/context]\n[session_lang: zh]\n[session_context]\nsession_id: child-1\n[/session_context]\n<delegated_source>\nparent_session_id: wb-1\nparent_title: 主工作台\nchild_session_id: child-1\n</delegated_source>\n\n跑一下全量回归测试"
+	if got := stripInternalDirectives(delegated); got != "跑一下全量回归测试" {
+		t.Fatalf("delegated_source failed to strip cleanly: got %q", got)
+	}
 }
 
 func TestParseNextSuggestions_SuppressesDuplicateGhost(t *testing.T) {

@@ -128,7 +128,7 @@ func (f *fragment) mcpManagerView() {
 							statusPill(fmt.Sprintf("%d tools · direct", toolCount), theme.RunBg, theme.RunFg)
 							ui.Spacer()
 							mini("tools", "Tools →").OnClick(func() {
-								s.openFragment("builtin:tools", nil, "user")
+								f.visit("builtin:tools")
 							})
 						} else {
 							expIdx := max(0, slices.Index(sysmgr.Exposures, srv.EffectiveExposure()))

@@ -42,6 +42,7 @@ type traceEvent struct {
 	start  time.Time
 	dur    time.Duration
 	text   string // thinking, or the reply's text
+	deltas deltaBuffer
 	args   string // pretty JSON
 	result string
 	toolID string
@@ -166,6 +167,7 @@ func (t *traceTurn) closeStreams() {
 	for _, e := range t.events {
 		if (e.kind == evThink || e.kind == evText) && e.status == stRun {
 			e.status, e.dur = stOK, time.Since(e.start)
+			e.deltas = deltaBuffer{}
 		}
 	}
 }
@@ -183,14 +185,14 @@ func (s *Shell) traceAgent(e agent.Event) {
 			t.closeStreams()
 			ev = s.traceAdd(t, evThink, "reasoning", stRun)
 		}
-		ev.text += e.Text
+		ev.deltas.append(&ev.text, e.Text)
 	case agent.TextDelta:
 		ev := t.last(evText)
 		if ev == nil {
 			t.closeStreams()
 			ev = s.traceAdd(t, evText, "assistant message", stRun)
 		}
-		ev.text += e.Text
+		ev.deltas.append(&ev.text, e.Text)
 	case agent.ToolStart:
 		t.closeStreams()
 		ev := s.traceAdd(t, evTool, e.Tool, stRun)

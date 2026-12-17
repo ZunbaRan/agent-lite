@@ -173,6 +173,11 @@ func (s *Shell) refreshNextSuggestions() {
 	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() || len(s.chat.msgs) == 0 {
 		return
 	}
+	// Workbench mode does not display nextGhost/nextItems; skip the background
+	// LLM call and its delayed post-turn s.invalidate() rebuild.
+	if s.IsConsoleVisible() && s.isWorkbenchSessionActive() {
+		return
+	}
 	if s.sug.nextCancel != nil {
 		s.sug.nextCancel()
 		s.sug.nextCancel = nil

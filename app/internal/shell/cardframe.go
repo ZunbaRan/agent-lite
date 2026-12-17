@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/plugindsl"
 	"agentlite/internal/theme"
@@ -494,22 +495,43 @@ const cardPad = 16
 
 // view is a card's window content.
 func (f *fragment) view() {
+	// Direct mounts are also used by the headless renderer.
+	if f.parked() {
+		(&cardPane{current: f}).view()
+		return
+	}
+	f.pane().view()
+}
+
+func (p *cardPane) view() {
 	c := ui.Current()
-	s := f.s
+	s := p.current.s
 	s.attachView(c)
 	c.SetTheme(theme.Pieces())
 	c.Root().Style(style.Background(style.Transparent))
 	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
-	ui.Shortcut(0, ui.KeyEscape, func() { s.closeFragment(f, "user") })
+	ui.Shortcut(ui.Alt, ui.KeyLeft, func() { p.current.travel(false) })
+	ui.Shortcut(ui.Alt, ui.KeyRight, func() { p.current.travel(true) })
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		f := p.current
+		if f.page.menu != "" {
+			f.page.menu = ""
+			s.invalidate()
+			return
+		}
+		s.requestPageClose(f)
+	})
 
 	type frameKey struct {
+		page   *fragment
 		stowed bool
 		run    uint64
 		motion string
 	}
 	fk := ui.NewMemo(func() frameKey {
 		_ = s.revSig().Get()
-		return frameKey{
+		f := p.current
+		return frameKey{page: f,
 			stowed: f.stowed || f.autoStow,
 			run:    f.run,
 			motion: s.settings.get().CardMotion,
@@ -519,6 +541,7 @@ func (f *fragment) view() {
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
 		ui.Dynamic(func() {
 			k := fk.Get()
+			f := k.page
 			if k.stowed {
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
@@ -526,7 +549,7 @@ func (f *fragment) view() {
 				})
 				return
 			}
-			f.cardShellView(k.motion, k.run)
+			ui.Column().Key("page-"+f.inst).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { f.cardShellView(k.motion, k.run) })
 		})
 	})
 }
@@ -659,7 +682,9 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 				})
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
+					_ = f.liveSizeSig().Get()
 					f.toastView()
+					f.pageMenu()
 				})
 				ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
 					s.drainToasts()
@@ -743,19 +768,22 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 	seed := f.seed()
 	// V6 Material 3 Expressive clean paper header: zero thick candy bar;
 	// 4-leaf Clover identity badge in the App's Seed Container + crisp title.
-	hdrRow := ui.Row().Key("fh").Style(style.Padding(10, 10, 8, 12), style.Gap(8), style.MinHeight(44), style.Align(style.Center), style.Background(style.Transparent)).DragWindow()
+	hdrRow := ui.Row().Key("fh").Style(style.Padding(9, 8, 7, 10), style.Gap(4), style.MinHeight(44), style.Align(style.Center), style.Background(style.Transparent)).DragWindow()
 	if s.settings.get().DeveloperMode {
 		hdrRow.Tooltip(f.sub())
 	}
 	hdrRow.Children(func() {
+		f.navArrows()
 		ico := s.appIcon(f.id)
 		if _, isSurface := ParseSurfaceFragmentID(f.id); isSurface {
 			if spec, found := f.lookupOwnSurface(); found {
 				ico = s.surfaceIcon(spec)
 			}
 		}
-		kit.CloverIcon("clover", seed, ico, 30)
-		ui.Text(f.title()).Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(600), style.LetterSpacing(-0.2), style.LineHeight(1.1), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+		if f.liveSizeSig().Peek()[0] >= 410 || f.appKey() == "" {
+			kit.CloverIcon("clover", seed, ico, 26)
+		}
+		f.pageTitle()
 		if w != nil {
 			label, fg := "Agent · "+w.verb, seed.OnContainer
 			if w.wait {
@@ -814,6 +842,10 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				ui.Animate(&ui.Transition{Colors: true, Radius: true, Animation: snap}),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Label(dockLbl).Tooltip(s.tr("收回卡片并在看板中定位到此模块/内置应用", "Dock card back into Board")).Role(ui.RoleButton).Children(func() {
+				if f.appKey() != "" && f.liveSizeSig().Peek()[0] < 380 {
+					ui.Icon(lucide.PanelsTopLeft()).Style(style.FontSize(14), style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin))
+					return
+				}
 				ui.Text(dockLbl).Style(
 					style.FontSize(11), style.FontWeight(500),
 					style.TextColor(seed.OnContainer),
@@ -823,10 +855,12 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				_ = s.DockFragmentToBoard(f)
 			})
 		}
+		f.pageActions()
 		iconBtn("close", s.tr("关闭 "+f.title(), "Close "+f.title()), iconClose, iconStyle{size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, turn: 90, iconPx: 13}).OnClick(func() {
-			s.closeFragment(f, "user")
+			s.requestPageClose(f)
 		})
 	})
+	f.pageTabs()
 }
 
 // cardBentoTier maps a logical card width to its responsive Bento breakpoint
@@ -1152,6 +1186,19 @@ type cardToastState struct {
 
 // body is the card's content.
 func (f *fragment) body() {
+	if f.page.event != "" && f.s.side.master == f {
+		ui.ScrollView().Key("inline-event").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.Column().Style(style.Gap(10)).Children(func() {
+				f.s.sidecarCalendarEventBody()
+				mini("event-detach", f.s.tr("独立打开详情", "Open details separately")).OnClick(func() {
+					f.page.event = ""
+					f.s.placeSidecar()
+					f.s.invalidate()
+				})
+			})
+		})
+		return
+	}
 	switch f.id {
 	case "builtin:catalog":
 		f.catalog()

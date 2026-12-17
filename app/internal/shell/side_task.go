@@ -16,11 +16,11 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/bus"
 	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 )
 
-const sideTaskPaneWidth = 360
 
 // ErrSideTaskDepthLimit is returned when attempting to spawn a Side Task from
 // another Side Task (strict 1-level parent-child depth limit).
@@ -217,14 +217,15 @@ func (s *Shell) SendSideTaskPrompt(sideID, text string) {
 		createdAt: now,
 	})
 
-	wire := text
-	if !st.scopeSent {
-		st.scopeSent = true
+	firstTurn := !st.scopeSent
+	ctxPrefix := bus.FormatNow(now) + s.lockSessionLangPrefixFor(sideID) + s.chatScopePrefixFor(sideID)
+	wire := ctxPrefix + text
+	if firstTurn {
 		parentTitle := rec.ForkedFromTitle
 		if p := s.sessionByID(rec.ParentID); p != nil && strings.TrimSpace(p.Title) != "" {
 			parentTitle = p.Title
 		}
-		wire = text + fmt.Sprintf(
+		wire = wire + fmt.Sprintf(
 			"\n\n[side_task_scope: id=%s | parent=%s | title=%s — focused child side-task inheriting parent context; keep replies concise and easy to quote back into the parent thread.]",
 			sideID, parentTitle, rec.Title,
 		)
@@ -592,8 +593,12 @@ func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
 	if !s.hasPendingAttachments() {
 		return
 	}
-	accent := s.consoleAccent()
-	ui.Row().Key(keyPrefix+"-pimg-strip").Style(
+	height := float32(96)
+	if floating {
+		height = 64
+	}
+	ui.Row().Key(keyPrefix+"-pimg-strip").Role(ui.RoleScroll).Label(s.tr("待发送附件", "Pending attachments")).Style(
+		style.MaxHeight(height), style.Overflow(style.Scroll), style.NoShrink(true), style.Width(style.Fill),
 		style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 2),
 	).Children(func() {
 		for idx, img := range s.chat.pendingImages {
@@ -601,10 +606,6 @@ func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
 			lbl := strings.TrimSpace(img.Label)
 			if lbl == "" {
 				lbl = fmt.Sprintf("Image #%d", idx+1)
-			}
-			ico := lucide.Image()
-			if img.AppName != "" || img.WindowTitle != "" {
-				ico = lucide.Camera()
 			}
 			tip := lbl
 			if img.FilePath != "" {
@@ -619,7 +620,7 @@ func (s *Shell) pendingImagesStrip(keyPrefix string, floating bool) {
 				pillSt = style.Of(pillSt, style.Shadow(theme.Elev1))
 			}
 			ui.Row().Key(fmt.Sprintf("%s-pimg-%d", keyPrefix, idx)).Style(pillSt).Tooltip(tip).Children(func() {
-				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
+				s.composerThumb(img)
 				ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.MinWidth(0))
 				ui.Box().Key(fmt.Sprintf("%s-pimg-rm-%d", keyPrefix, idx)).Style(
 					style.Width(16), style.Height(16), style.Radius(8),
@@ -686,6 +687,7 @@ func (s *Shell) consoleComposerMetaStrip() {
 	accent := s.consoleAccent()
 
 	ui.Row().Key("c-comp-meta-strip").Style(
+		style.MaxHeight(96), style.Overflow(style.Scroll), style.NoShrink(true), style.Width(style.Fill),
 		style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 2),
 	).Children(func() {
 		if hasQueue {
@@ -789,7 +791,7 @@ func (s *Shell) consoleComposerMetaStrip() {
 
 // ---------- Right-Hand Side Task Split Pane UI (Quiet M3E Bright) ----------
 
-// consoleSideTaskPane renders the 360px right-hand Side Task Split Pane (used in
+// consoleSideTaskPane renders the right-hand Side Task Split Pane (used in
 // Workbench mode). In IM Chat, consoleSideTaskBody is embedded dynamically as the
 // "支线" tab inside consoleRightDrawer so no standalone topbar button is needed.
 func (s *Shell) consoleSideTaskPane() {
@@ -800,10 +802,9 @@ func (s *Shell) consoleSideTaskPane() {
 	}
 	tasks := s.sideTasksForParent(parentID)
 
-	ui.Row().Key("c-stask-wrap").Style(style.Height(style.Fill), style.NoShrink(true)).Children(func() {
-		ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
+	ui.Row().Key("c-stask-wrap").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Key("c-stask-pane").Style(
-			style.Width(sideTaskPaneWidth), style.Height(style.Fill),
+			style.Width(style.Fill), style.Height(style.Fill),
 			style.Background(theme.SurfaceLow), style.NoShrink(true),
 		).Children(func() {
 			// Header
@@ -862,9 +863,6 @@ func (s *Shell) consoleSideTaskBody() {
 	}
 
 	stSig := s.strSig("console:sidetask-input", &s.console.sideTaskDraft)
-	if s.console.sideTaskDraft != stSig.Peek() {
-		stSig.Set(s.console.sideTaskDraft)
-	}
 
 	ui.Column().Key("c-stask-body").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 		// Tabs strip + compact "+ 新建" when parent has active Side Tasks

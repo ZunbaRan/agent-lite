@@ -94,7 +94,7 @@ func (s *Shell) updatePiles() {
 	}
 	mode := s.settings.get().Arrange
 	stowed := s.stowedCount()
-	totalN := len(s.frags.open)
+	totalN := s.paneCount()
 	for g := range want {
 		g := g
 		expanded := s.frags.pileExpanded == g
@@ -322,20 +322,19 @@ func (s *Shell) compactGroupHandleView(g string) ui.Element {
 func (s *Shell) compactDeckHandleView() ui.Element {
 	mode := s.settings.get().Arrange
 	modeName, modeIcon := arrangeModeLabel(mode)
-	n := len(s.frags.open)
 	p := ui.Row().Key("decklet").Style(style.Margin(pilePad), style.Height(pileCompactH), style.Padding(0, 5, 0, 9), style.Gap(7), style.Radius(999), style.Align(style.Center), style.AlignSelf(style.Start), style.Background(style.RGBA(23, 21, 28, 0.90)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, 0.11)), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 22, Spread: -10, Color: style.RGBA(0, 0, 0, 0.65)})).Role(ui.RoleToolbar).Label("Window controls")
 	s.enter(p, "pl:"+deckHandleKey, poseDealIn, style.Transform{}, curve(curveSpring, 550))
 	p.Children(func() {
 		ui.Icon(modeIcon).Style(style.FontSize(12.5), style.TextColor(theme.Sun))
-		ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.White), style.NoWrap(true))
+		s.toolbarCardCount()
 		ui.Text("· "+modeName).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.Hex("#B8B2C4")), style.NoWrap(true))
 		if k := s.stowedCount(); k > 0 {
 			pileButton(fmt.Sprintf("Restore %d", k), "Restore stowed windows").OnClick(func() {
 				s.restoreAll()
 			})
 		} else {
-			pileButton("Stow", "Stow all windows").OnClick(func() {
-				s.stowAll()
+			pileButton("Stow", s.tr("收起卡片（保留对话窗口）", "Stow cards (keep chat open)")).OnClick(func() {
+				s.stowCardWindows(false)
 			})
 		}
 		ui.Box().Style(style.Width(1), style.Height(13), style.Background(style.RGBA(255, 255, 255, 0.16)), style.Margin(0, 1))
@@ -348,7 +347,6 @@ func (s *Shell) compactDeckHandleView() ui.Element {
 
 func (s *Shell) expandedHandleView(g string) ui.Element {
 	mode := s.settings.get().Arrange
-	n := len(s.frags.open)
 	// Match the compact handle's exact sleek pill DNA: slim 30px height,
 	// full-pill Radius(999), matching dark glass surface & compact pill chips.
 	rowSt := style.Of(
@@ -384,7 +382,7 @@ func (s *Shell) expandedHandleView(g string) ui.Element {
 				ui.Text(fmt.Sprint(len(cards))).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(grp.Tone.On), style.Background(grp.Tone.Fill), style.Radius(999), style.Padding(0, 6), style.LineHeight(1.5))
 			})
 		} else {
-			ui.Text(countWord(n, "window", "windows")).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Hex("#C9C4D2")), style.Padding(0, 4, 0, 0), style.NoWrap(true))
+			s.toolbarCardCount()
 		}
 		ui.Box().Style(style.Width(1), style.Height(13), style.Background(style.RGBA(255, 255, 255, 0.14)), style.Margin(0, 1))
 
@@ -403,7 +401,7 @@ func (s *Shell) expandedHandleView(g string) ui.Element {
 		} else {
 			handleBarButton("Stow", iconStow, false, func() {
 				s.collapseHandle()
-				s.stowAll()
+				s.stowCardWindows(false)
 			})
 		}
 		for _, grp := range s.groups() {
@@ -425,7 +423,7 @@ func (s *Shell) expandedHandleView(g string) ui.Element {
 				style.Background(style.RGBA(255, 255, 255, 0.12)),
 				style.Hover(style.Background(style.RGBA(255, 255, 255, 0.22))),
 				style.Cursor(style.CursorPointer),
-			).Label("Show group "+grp.Name).Role(ui.RoleButton).Children(func() {
+			).Label("Show group " + grp.Name).Role(ui.RoleButton).Children(func() {
 				ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(grp.Tone.Fill))
 					ui.Textf("%s · %d", grp.Name, k).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.White), style.NoWrap(true))

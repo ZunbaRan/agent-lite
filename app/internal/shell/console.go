@@ -1,10 +1,7 @@
 package shell
 
 import (
-	"bytes"
-	"encoding/base64"
 	"fmt"
-	"image"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
@@ -43,7 +40,14 @@ const (
 	consoleMinW     = 940
 	consoleMinH     = 620
 	consoleSubrailW = 238
-	consoleRightW   = 344
+	consoleRightW   = 360
+	consoleLeftMin  = 188
+	consoleLeftMax  = 360
+	consoleRightMin = 235
+	consoleRightMax = 960
+	centerMin       = 360
+	consoleSplitGap = 6 // Keep the entire native grip outside adjacent WebViews.
+	consoleInset    = 10
 )
 
 const (
@@ -68,8 +72,10 @@ const (
 )
 
 type consoleState struct {
-	win  *mygo.Window
-	open bool
+	leftWidth, rightWidth *ui.Signal[float32]
+	cancelWidthSave       func()
+	win                   *mygo.Window
+	open                  bool
 
 	view             string
 	subrailOpen      bool
@@ -92,11 +98,11 @@ type consoleState struct {
 	activeProjectID    string
 	activeBuiltinAppID string // built-in utility app currently docked inside Board (cViewBuiltinApp)
 	boardAppFrags      map[string]*fragment
-	projectDetailTab string // "business" | "files" | "rules"
-	newProjOpen      bool
-	newProjName      string
-	newProjKind      string // "product-dev" | "client-delivery" | "growth-campaign" | "general"
-	newProjDesc      string
+	projectDetailTab   string // "business" | "files" | "rules"
+	newProjOpen        bool
+	newProjName        string
+	newProjKind        string // "product-dev" | "client-delivery" | "growth-campaign" | "general"
+	newProjDesc        string
 
 	// Universal File Space state (strictly separated from Artifacts/资源库)
 	fileSpaceScope   string // "team" | "personal"
@@ -108,6 +114,7 @@ type consoleState struct {
 	newTodoDraft string
 
 	// Mode 3: T3-style Workbench UI state
+	lastChatW       float32
 	wbDetailsOpen   bool
 	wbTermOpen      bool
 	wbRightOpen     bool
@@ -115,6 +122,7 @@ type consoleState struct {
 	wbWorklogFolded map[int]bool
 	wbStepOpen      map[string]bool
 	wbPreviewFile   string
+	markdownPreview *artifactDocState // scoped to synchronous viewer construction
 	wbDiffCache     []wbDiffFile
 	wbDiffLoadedAt  time.Time
 
@@ -123,6 +131,7 @@ type consoleState struct {
 	feedMode     string // "rich" | "brief"
 	xrayMode     bool
 	toastMsg     string
+	toastSig     *ui.Signal[string]
 	toastUntil   time.Time
 	toastGen     uint64
 	newWBOpen    bool
@@ -134,7 +143,7 @@ type consoleState struct {
 	activeModuleID     string
 	activeModulePageID string
 
-	// Bucket A: IM Chat Right Drawer (372px, IM Chat only)
+	// Bucket A: IM Chat Right Drawer
 	rightDrawerOpen bool
 	rightDrawerTab  string // "cites" | "files" | "team"
 	focusedCiteIdx  int
@@ -154,6 +163,83 @@ type consoleState struct {
 	replyQuoteFrom  string
 	replyQuoteMsgID int
 	reviewConfirmID int
+}
+
+func (s *Shell) ensureConsoleWidths() {
+	if s.console.leftWidth != nil {
+		return
+	}
+	prefs := s.settings.get()
+	left, right := prefs.ConsoleLeftWidth, prefs.ConsoleRightWidth
+	if left == 0 {
+		left = consoleSubrailW
+	}
+	if right == 0 {
+		right = consoleRightW
+	}
+	s.console.leftWidth = ui.NewSignal(min(max(left, consoleLeftMin), consoleLeftMax))
+	s.console.rightWidth = ui.NewSignal(min(max(right, consoleRightMin), consoleRightMax))
+}
+
+// Only user edits fire OnChange. Layout clamping never overwrites a preference.
+func (s *Shell) scheduleWidthSave() {
+	if cancel := s.console.cancelWidthSave; cancel != nil {
+		cancel()
+	}
+	s.console.cancelWidthSave = ui.Current().After(350*time.Millisecond, func() {
+		s.console.cancelWidthSave = nil
+		left, right := s.console.leftWidth.Peek(), s.console.rightWidth.Peek()
+		s.settings.update(func(p *Settings) {
+			p.ConsoleLeftWidth, p.ConsoleRightWidth = left, right
+		})
+	})
+}
+
+func (s *Shell) consoleRightVisible(wb bool) bool {
+	if wb {
+		return s.console.sideTaskPaneOpen || s.console.wbRightOpen
+	}
+	return s.console.rightDrawerOpen || s.console.sideTaskPaneOpen ||
+		s.console.wbRightOpen && s.console.wbRightTab == "preview" && s.artifactUI != nil &&
+			s.artifactUI.board != nil && s.artifactUI.board.doc.session == s.activeSessID()
+}
+
+func (s *Shell) consoleRightPanel(wb bool) {
+	switch {
+	case wb && s.console.sideTaskPaneOpen:
+		s.consoleSideTaskPane()
+	case wb:
+		s.consoleWbRightPanel()
+	case s.console.rightDrawerOpen || s.console.sideTaskPaneOpen:
+		s.consoleRightDrawer()
+	default:
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLow)).Children(func() {
+			mini("av-close", s.tr("关闭预览", "Close preview")).OnClick(func() { s.console.wbRightOpen = false; s.invalidate() })
+			s.consoleWbPreviewSurface()
+		})
+	}
+}
+
+func (s *Shell) consoleRightSplit(center, right func()) {
+	ui.Split(s.console.rightWidth, center, func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.BorderWidth(0, 0, 0, 1), style.BorderColor(func() style.Color {
+			_ = s.themeSig().Get()
+			return theme.Line
+		})).Children(right)
+	}).Second().Gap(consoleSplitGap).Reset(consoleRightW).
+		Limits(ui.SplitLimits{FirstMin: centerMin, SecondMin: consoleRightMin, SecondMax: consoleRightMax}).
+		Key("console-right-split").Role(ui.RoleGroup).Label(s.tr("调整右侧面板宽度", "Resize right panel")).
+		Style(style.Width(style.Fill), style.Height(style.Fill)).OnChange(s.scheduleWidthSave)
+}
+
+// Detached Chat modules share Console's preferred right width.
+func (s *Shell) detachedConversation(wb bool, center func()) {
+	s.ensureConsoleWidths()
+	if s.consoleRightVisible(wb) && ui.Current().Size().Peek().Width >= centerMin+consoleRightMin+consoleSplitGap {
+		s.consoleRightSplit(center, func() { s.consoleRightPanel(wb) })
+	} else {
+		center()
+	}
 }
 
 func (s *Shell) ensureConsoleState() {
@@ -237,7 +323,15 @@ func (s *Shell) isConsoleXray() bool {
 	return s.console.xrayMode
 }
 
-// consoleToast shows a transient toast overlay inside the Console window.
+func (s *Shell) ensureConsoleToastSig() *ui.Signal[string] {
+	if s.console.toastSig == nil {
+		s.console.toastSig = ui.NewSignal(s.console.toastMsg)
+	}
+	return s.console.toastSig
+}
+
+// consoleToast shows a transient toast overlay inside the Console window
+// reactively via toastSig (ZERO full-window s.invalidate() rebuilds).
 func (s *Shell) consoleToast(msg string) {
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
@@ -248,13 +342,14 @@ func (s *Shell) consoleToast(msg string) {
 	gen := s.console.toastGen
 	s.console.toastMsg = msg
 	s.console.toastUntil = time.Now().Add(2600 * time.Millisecond)
+	s.ensureConsoleToastSig().Set(msg)
 	s.invalidate()
 	if s.panel != nil {
 		time.AfterFunc(2650*time.Millisecond, func() {
-			s.onMain(func() {
+			s.onMainNoInv(func() {
 				if s.console.toastGen == gen {
 					s.console.toastMsg = ""
-					s.invalidate()
+					s.ensureConsoleToastSig().Set("")
 				}
 			})
 		})
@@ -327,6 +422,7 @@ func (s *Shell) ShowConsole(source string) {
 
 // HideConsole hides the desktop Console window cleanly without quitting Agent Lite.
 func (s *Shell) HideConsole() {
+	s.closeLightbox()
 	s.console.open = false
 	s.closeConsoleOverlays()
 	if s.console.win != nil && s.console.win.IsVisible() {
@@ -404,6 +500,7 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 	s.chat.pendingFiles = nil
 	s.chat.queuedCount = 0
 	s.chat.sideTaskAnnotations = nil
+	s.setComposerComments(nil)
 	s.saveSessions()
 	s.console.view = cViewChat
 	s.console.wbRightOpen = false
@@ -569,6 +666,7 @@ func (s *Shell) ConsoleView() {
 	s.attachView(c)
 	c.SetTheme(theme.Pieces())
 	s.ensureConsoleState()
+	s.mountLightbox()
 
 	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
 		s.console.subrailOpen = !s.console.subrailOpen
@@ -619,109 +717,196 @@ func (s *Shell) ConsoleView() {
 	imFocusSig := s.console.imFocusSig
 	wbFocusSig := s.console.wbFocusSig
 
-	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+	s.ensureConsoleWidths()
+	// Subscribe inside the panes. Only visibility changes replace a split,
+	// so tool events and message revisions cannot dispose its pressed grip.
+	pane := func(render func()) func() {
+		return func() {
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				_ = s.themeSig().Get()
+				withLookCtx(s.resolveLookCtx(HostBoard, s.currentConsoleViewSeed()), 0, render)
+			})
+		}
+	}
+	center := pane(func() {
+		switch s.console.view {
+		case cViewAttention:
+			s.consoleAttentionView()
+		case cViewProjects:
+			s.consoleProjectsView()
+		case cViewProjectDetail:
+			s.consoleProjectDetailView()
+		case cViewFiles:
+			s.consoleFilesView()
+		case cViewInbox:
+			s.consoleInboxView()
+		case cViewIdeas:
+			s.consoleIdeasView()
+		case cViewTasks:
+			s.consoleTasksView()
+		case cViewCalendar:
+			s.consoleCalendarView()
+		case cViewSkills:
+			s.consoleSkillsView()
+		case cViewResources:
+			s.consoleResourcesView()
+		case cViewAutomations:
+			s.consoleAutomationsView()
+		case cViewHooks:
+			s.consoleHooksView()
+		case cViewSettings:
+			s.consoleSettingsView()
+		case cViewBuiltinApp:
+			s.consoleBuiltinAppView()
+		case cViewExtensions:
+			s.consoleExtensionsView()
+		case cViewModulePage:
+			s.consoleModulePageView()
+		default:
+			if s.isWorkbenchSessionActive() {
+				s.consoleWorkbenchCenter(inSig, wbFocusSig)
+			} else {
+				s.consoleChatCenter(inSig, imFocusSig)
+			}
+		}
+	})
+	type rightPaneScope struct {
+		sessID   string
+		isWB     bool
+		view     string
+		wbOpen   bool
+		wbTab    string
+		botOpen  bool
+		botTab   string
+		sideOpen bool
+		sideID   string
+		doc      *artifactDocState
+		liveRev  uint64
+	}
+	rightScope := ui.NewMemo(func() rightPaneScope {
+		rev := s.revSig().Get()
+		isWB := s.isWorkbenchSessionActive()
+		var doc *artifactDocState
+		if s.artifactUI != nil && s.artifactUI.board != nil {
+			doc = s.artifactUI.board.doc
+		}
+		sc := rightPaneScope{
+			sessID:   s.activeSessID(),
+			isWB:     isWB,
+			view:     s.console.view,
+			wbOpen:   s.console.wbRightOpen,
+			wbTab:    s.console.wbRightTab,
+			botOpen:  s.console.rightDrawerOpen,
+			botTab:   s.console.rightDrawerTab,
+			sideOpen: s.console.sideTaskPaneOpen,
+			sideID:   s.console.activeSideTaskID,
+			doc:      doc,
+		}
+		// Keep Workbench Files/Preview completely isolated from center chat/stream
+		// revSig rebuilds so sending a message or streaming never tears down the
+		// Explorer, flashes Markdown images, or remounts WebViews.
+		needsLiveRev := sc.sideOpen || !isWB || (sc.wbTab != "files" && sc.wbTab != "preview")
+		if needsLiveRev {
+			sc.liveRev = rev
+		}
+		return sc
+	})
+	right := func() {
 		ui.Dynamic(func() {
-			_ = s.revSig().Get()
+			sc := rightScope.Get()
+			_ = s.rightRevSig().Get()
 			_ = s.themeSig().Get()
-
 			withLookCtx(s.resolveLookCtx(HostBoard, s.currentConsoleViewSeed()), 0, func() {
-				ui.Box().Key("console-root-wrap").Style(
-				style.Width(style.Fill), style.Height(style.Fill),
-				style.Position(style.Relative), style.Background(theme.Surface),
+				s.consoleRightPanel(sc.isWB)
+			})
+		})
+	}
+	window := c.Size()
+	leftOpen := ui.NewMemo(func() bool {
+		_ = s.revSig().Get()
+		return s.console.view == cViewChat && s.console.subrailOpen &&
+			window.Get().Width >= consoleLeftMin+centerMin+consoleSplitGap+consoleInset
+	})
+	rightOpen := ui.NewMemo(func() bool {
+		_ = s.revSig().Get()
+		minWidth := float32(centerMin + consoleRightMin + consoleSplitGap + 2*consoleInset)
+		if leftOpen.Get() {
+			minWidth += consoleLeftMin + consoleSplitGap - consoleInset
+		}
+		return s.console.view == cViewChat && s.consoleRightVisible(s.isWorkbenchSessionActive()) &&
+			window.Get().Width >= minWidth
+	})
+	surfaceBg := func() style.Color {
+		_ = s.themeSig().Get()
+		return theme.Surface
+	}
+	stage := func(left bool) {
+		ui.Column().Key("console-stage").Style(
+			style.Width(style.Fill), style.MinWidth(0), style.Height(style.Fill),
+			style.Background(surfaceBg), style.Position(style.Relative),
+		).Children(func() {
+			pane(func() {
+				if s.console.hubMenuOpen || s.console.addMenuOpen {
+					ui.Box().Key("c-stage-pop-scrim").Style(
+						style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+						style.Background(style.Transparent), style.ZIndex(28),
+					).OnClick(func() { s.closeConsolePopovers(); s.invalidate() })
+				}
+			})()
+			inset := float32(consoleInset)
+			if left {
+				inset = 0
+			}
+			ui.Box().Key("console-body").Style(
+				style.Grow(1), style.MinHeight(0), style.MinWidth(0),
+				style.Background(func() style.Color {
+					_ = s.themeSig().Get()
+					return theme.SurfaceLowest
+				}), style.Radius(24), style.Overflow(style.Clip),
+				style.Margin(0, consoleInset, consoleInset, inset),
 			).Children(func() {
-				ui.Column().Key("console-root").Style(
-					style.Width(style.Fill), style.Height(style.Fill),
-					style.Background(theme.Surface), style.Position(style.Relative),
-				).Children(func() {
-					// Full-width Topbar above Sidebar + Content so the centered nav bubble
-					// stays mathematically dead-center regardless of sidebar toggle state.
+				ui.DynamicOn(rightOpen.Get, func(open bool) {
+					if open {
+						s.consoleRightSplit(center, right)
+					} else {
+						center()
+					}
+				})
+			})
+		})
+	}
+	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Box().Key("console-root-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Position(style.Relative)).Children(func() {
+			ui.Column().Key("console-root").Style(style.Width(style.Fill), style.Height(style.Fill),
+				style.Background(surfaceBg), style.Position(style.Relative)).Children(func() {
+				pane(func() {
 					s.consoleTopBar()
 					if s.console.xrayMode {
 						s.consoleXrayBanner()
 					}
-
-					ui.Row().Key("console-main-row").Style(
-						style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
-						style.Background(theme.Surface),
-					).Children(func() {
-						// Left collapsible Subrail (shown in Chat / Workbench view)
-						subrailVisible := s.console.view == cViewChat && s.console.subrailOpen
-						if subrailVisible {
-							s.consoleSubrail(searchSig)
+				})()
+				ui.Row().Key("console-main-row").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+					ui.DynamicOn(leftOpen.Get, func(left bool) {
+						if !left {
+							stage(false)
+							return
 						}
-
-						// Main content stage: Content Pane (SurfaceLowest)
-						ui.Column().Key("console-stage").Style(
-							style.Grow(1), style.MinWidth(0), style.Height(style.Fill),
-							style.Background(theme.Surface), style.Position(style.Relative),
-						).Children(func() {
-							// Outside-click dismissal scrim over the main content stage
-							if s.console.hubMenuOpen || s.console.addMenuOpen {
-								ui.Box().Key("c-stage-pop-scrim").Style(
-									style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
-									style.Background(style.Transparent), style.ZIndex(28),
-								).OnClick(func() {
-									s.closeConsolePopovers()
-									s.invalidate()
-								})
+						sidebar := pane(func() { lookDynamic(func() { s.consoleSubrail(searchSig, searchSig.Get()) }) })
+						sp := ui.Split(s.console.leftWidth, sidebar, func() { stage(true) }).Gap(consoleSplitGap).Reset(consoleSubrailW)
+						sp.Key("console-left-split").Role(ui.RoleGroup).Label(s.tr("调整左侧栏宽度", "Resize left sidebar")).
+							Style(style.Width(style.Fill), style.Height(style.Fill)).OnChange(s.scheduleWidthSave)
+						ui.Effect(func() {
+							reserve := float32(centerMin + consoleInset)
+							if rightOpen.Get() {
+								reserve += consoleRightMin + consoleSplitGap
 							}
-
-							// Active View Body — Adaptive Look Canvas rounded content pane
-							paneMargin := style.Margin(0, 10, 10, 10)
-							if subrailVisible {
-								paneMargin = style.Margin(0, 10, 10, 0)
-							}
-							ui.Box().Key("console-body").Style(
-								style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
-								style.Background(curLook().Canvas), style.Radius(24),
-								style.Overflow(style.Clip), paneMargin,
-							).Children(func() {
-								switch s.console.view {
-								case cViewAttention:
-									s.consoleAttentionView()
-								case cViewProjects:
-									s.consoleProjectsView()
-								case cViewProjectDetail:
-									s.consoleProjectDetailView()
-								case cViewFiles:
-									s.consoleFilesView()
-								case cViewInbox:
-									s.consoleInboxView()
-								case cViewIdeas:
-									s.consoleIdeasView()
-								case cViewTasks:
-									s.consoleTasksView()
-								case cViewCalendar:
-									s.consoleCalendarView()
-								case cViewSkills:
-									s.consoleSkillsView()
-								case cViewResources:
-									s.consoleResourcesView()
-								case cViewAutomations:
-									s.consoleAutomationsView()
-								case cViewHooks:
-									s.consoleHooksView()
-								case cViewSettings:
-									s.consoleSettingsView()
-								case cViewBuiltinApp:
-									s.consoleBuiltinAppView()
-								case cViewExtensions:
-									s.consoleExtensionsView()
-								case cViewModulePage:
-									s.consoleModulePageView()
-								default:
-									if s.isWorkbenchSessionActive() {
-										s.consoleWorkbenchView(inSig, wbFocusSig)
-									} else {
-										s.consoleChatView(inSig, imFocusSig)
-									}
-								}
-							})
+							sp.Limits(ui.SplitLimits{FirstMin: consoleLeftMin, FirstMax: consoleLeftMax, SecondMin: reserve})
 						})
 					})
 				})
-
-				// Root-level Modals & Transient Toast Overlay
+			})
+			pane(func() {
 				if s.console.feedOpen {
 					s.consoleFeedModal()
 				}
@@ -731,9 +916,9 @@ func (s *Shell) ConsoleView() {
 				if s.console.reviewConfirmID != 0 {
 					s.consoleReviewModal()
 				}
-				s.consoleToastOverlay()
-			})
-			})
+			})()
+			s.consoleToastOverlay()
+			s.renderSelectionCommentOverlay()
 		})
 	})
 }
@@ -829,9 +1014,9 @@ func (s *Shell) consoleTopBar() {
 
 				// Right cluster — clean pure-icon utilities (Bell, Feed, Search ⌘K, Skin, Settings)
 				ui.Row().Key("c-top-right").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true), style.Justify(style.End)).Children(func() {
-					// Bell icon ONLY (zero text; subtle dot indicator when items need attention)
-					attnActive := s.console.view == cViewAttention
-					attnCount := s.attentionCount()
+					// Bell icon ONLY — single unified Todos/Inbox entry in topbar
+					attnActive := s.console.view == cViewInbox || s.console.view == cViewAttention
+					attnCount := s.consolePendingCount()
 					attnBg, attnFg := style.Transparent, theme.Ink2
 					if attnActive {
 						attnBg, attnFg = theme.SecContainer, theme.OnSecContainer
@@ -845,7 +1030,7 @@ func (s *Shell) consoleTopBar() {
 							return theme.SurfaceHigh
 						}())),
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("需要我", "My Attention")).Tooltip(s.tr("需要我处理的确认、待办与提醒", "My Attention: approvals, inbox & alerts")).Children(func() {
+					).Role(ui.RoleButton).Label(s.tr("待办与收件箱", "Todos & Inbox")).Tooltip(s.tr("待办与协同收件箱", "Todos & Inbox")).Children(func() {
 						ui.Icon(lucide.Bell()).Style(style.FontSize(14.5), style.TextColor(attnFg), style.Margin(style.AutoMargin))
 						if attnCount > 0 {
 							ui.Box().Key("c-attn-badge").Style(
@@ -855,10 +1040,10 @@ func (s *Shell) consoleTopBar() {
 							)
 						}
 					}).OnClick(func() {
-						if s.console.view == cViewAttention {
+						if attnActive {
 							s.consoleSwitchView(cViewChat)
 						} else {
-							s.consoleSwitchView(cViewAttention)
+							s.consoleSwitchView(cViewInbox)
 						}
 					})
 
@@ -869,19 +1054,6 @@ func (s *Shell) consoleTopBar() {
 						s.console.feedOpen = next
 						s.invalidate()
 					})
-
-					// Right Drawer toggle (IM Chat ONLY — houses 引用 · 成果 · 待办 · 动态 & dynamic /btw 支线)
-					if s.console.view == cViewChat && !s.isWorkbenchSessionActive() {
-						drawerOn := s.console.rightDrawerOpen || s.console.sideTaskPaneOpen
-						topIconBtn("c-rdrawer-btn", s.tr("展开 / 收起右侧边栏（引用 · 成果 · 待办 · 动态）", "Toggle Right Drawer"), lucide.PanelRight(), drawerOn, 0, func() {
-							next := !drawerOn
-							s.console.rightDrawerOpen = next
-							if !next {
-								s.console.sideTaskPaneOpen = false
-							}
-							s.invalidate()
-						})
-					}
 
 					// Visible Global Search (⌘K) pill
 					ui.Row().Key("c-cmdk-btn").Style(
@@ -925,8 +1097,7 @@ func (s *Shell) consoleTopBar() {
 			})
 
 			// True mathematical center overlay for primary navigation wrapped in a
-			// crisp adaptive track + white thumb pill — stays fixed dead-center regardless of sidebar state.
-			lk := curLook()
+			// crisp pill bubble — stays fixed dead-center regardless of sidebar state.
 			ui.Row().Key("c-center-overlay").Style(
 				style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Left(0), style.Right(0),
 				style.Align(style.Center), style.Justify(style.Center), style.ZIndex(40),
@@ -934,15 +1105,16 @@ func (s *Shell) consoleTopBar() {
 				ui.Box().Key("c-center-nav-wrap").Style(style.Position(style.Relative), style.NoShrink(true)).Children(func() {
 					ui.Row().Key("c-center-nav").Style(
 						style.Padding(3, 4), style.Gap(2), style.Radius(999),
-						style.Background(lk.Track),
+						style.Background(theme.SurfaceContainer),
+						style.BorderWidth(1), style.BorderColor(theme.Line),
 						style.Align(style.Center), style.NoShrink(true),
 					).Children(func() {
 						navPill := func(id, label string, active bool, dot bool, onClick func()) {
 							bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 							if active {
-								bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
+								bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 							}
-							hoverBg := lk.RowHover
+							hoverBg := theme.SurfaceHigh
 							if active {
 								hoverBg = bg
 							}
@@ -952,14 +1124,7 @@ func (s *Shell) consoleTopBar() {
 								style.Hover(style.Background(hoverBg)),
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							)
-							if active && lk.E < 0.5 {
-								if theme.Skin() == theme.SkinDark {
-									st = style.Of(st, style.BorderWidth(1), style.BorderColor(theme.PureWhite.Alpha(0.11)))
-								} else {
-									st = style.Of(st, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
-								}
-							}
-							ui.Row().Key("cnav-"+id).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
+							ui.Row().Key("cnav-" + id).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
 								ui.Text(label).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 								if dot {
 									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary))
@@ -975,30 +1140,22 @@ func (s *Shell) consoleTopBar() {
 						hubLabel := s.consoleHubLabel()
 						hubBg, hubFg := style.Transparent, theme.Ink2
 						if hubActive {
-							hubBg, hubFg = lk.SelBg, lk.SelFg
+							hubBg, hubFg = theme.SecContainer, theme.OnSecContainer
 						} else if s.console.hubMenuOpen {
-							hubBg, hubFg = lk.RowHover, theme.Ink
+							hubBg, hubFg = theme.SurfaceHigh, theme.Ink
 						}
-						hubHover := lk.RowHover
+						hubHover := theme.SurfaceHigh
 						if hubActive {
 							hubHover = hubBg
 						}
 						hubSt := style.Of(
-							style.Height(30), style.Padding(0, 10), style.Radius(999), style.Gap(5),
+							style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(4),
 							style.Align(style.Center), style.Background(hubBg),
 							style.Hover(style.Background(hubHover)),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						)
-						if hubActive && lk.E < 0.5 {
-							if theme.Skin() == theme.SkinDark {
-								hubSt = style.Of(hubSt, style.BorderWidth(1), style.BorderColor(theme.PureWhite.Alpha(0.11)))
-							} else {
-								hubSt = style.Of(hubSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
-							}
-						}
 						ui.Row().Key("cnav-hub").Style(hubSt).Role(ui.RoleButton).Label(s.tr("更多模块", "More")).Children(func() {
 							if hubLabel != "" {
-								ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(lk.Identity.Primary), style.NoShrink(true))
 								ui.Text(hubLabel).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(hubFg), style.SingleLine(true))
 							}
 							ui.Icon(lucide.ChevronDown()).Style(style.FontSize(13), style.TextColor(hubFg))
@@ -1045,7 +1202,7 @@ func (s *Shell) consoleHeaderTitle() string {
 
 func (s *Shell) isConsoleHubView() bool {
 	switch s.console.view {
-	case cViewInbox, cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks, cViewBuiltinApp, cViewExtensions, cViewModulePage:
+	case cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks, cViewBuiltinApp, cViewExtensions, cViewModulePage:
 		return true
 	}
 	return false
@@ -1162,11 +1319,6 @@ func (s *Shell) consoleHubPopover() {
 					autoCnt = fmt.Sprint(n)
 				}
 			}
-			ibxBadge := ""
-			if n := s.consolePendingCount(); n > 0 {
-				ibxBadge = fmt.Sprint(n)
-			}
-			row(cViewInbox, s.tr("待办", "Todos"), lucide.Inbox(), ibxBadge)
 			row(cViewFiles, s.tr("文件", "Files"), lucide.FolderOpen(), "")
 			row(cViewIdeas, s.tr("点子", "Ideas"), lucide.Lightbulb(), ideasCnt)
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
@@ -1233,12 +1385,11 @@ func (s *Shell) consoleMainUnreadCount() int {
 	return n
 }
 
-func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
+func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 	accent := s.consoleAccent()
 	inMain := s.isMainSession()
 	wbs := s.workbenchSessions()
 	sides := s.regularSideSessions()
-	rawQ := searchSig.Get()
 	s.console.searchInput = rawQ
 	q := strings.ToLower(strings.TrimSpace(rawQ))
 
@@ -1319,11 +1470,11 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 	}
 	sharedDotColor := theme.Seed(theme.SeedTeal).Primary
 
-	ui.Row().Key("c-subrail-wrap").Style(style.Height(style.Fill), style.NoShrink(true)).Children(func() {
+	ui.Row().Key("c-subrail-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
 		ui.Column().Key("c-subrail").Style(
-			style.Width(consoleSubrailW), style.Height(style.Fill),
+			style.Width(style.Fill), style.Height(style.Fill),
 			style.Background(theme.Surface),
-			style.Padding(2, 10, 12, 10), style.Gap(6), style.NoShrink(true),
+			style.Padding(2, 4, 12, 10), style.Gap(6), style.NoShrink(true),
 			style.Position(style.Relative),
 		).Children(func() {
 			// Top row: Search bar (SurfaceContainer pill, zero border)
@@ -1353,14 +1504,13 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 				})
 			})
 
-			// Main Chat item (adaptive SelBg pill indicator)
+			// Main Chat item (MD3 SecContainer pill indicator)
 			if mainMatches {
-				srLk := curLook()
 				mainBg, mainFg, mainIconFg, mainFw := style.Transparent, theme.Ink, theme.Ink2, style.Weight(500)
 				if inMain {
-					mainBg, mainFg, mainIconFg, mainFw = srLk.SelBg, srLk.SelFg, srLk.SelFg, style.Weight(600)
+					mainBg, mainFg, mainIconFg, mainFw = theme.SecContainer, theme.OnSecContainer, theme.OnSecContainer, style.Weight(600)
 				}
-				mainHover := srLk.RowHover
+				mainHover := theme.SurfaceHigh
 				if inMain {
 					mainHover = mainBg
 				}
@@ -1370,9 +1520,6 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 					style.Hover(style.Background(mainHover)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				)
-				if inMain && srLk.E < 0.5 {
-					mainSt = style.Of(mainSt, style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: theme.Ink.Alpha(0.08)}))
-				}
 				ui.Row().Key("c-sr-main").Style(mainSt).Role(ui.RoleButton).Label(s.tr("主聊天", "Main Chat")).Children(func() {
 					ui.Icon(lucide.MessageSquare()).Style(style.FontSize(15), style.TextColor(mainIconFg), style.NoShrink(true))
 					ui.Text(s.tr("主聊天", "Main Chat")).Style(
@@ -1549,8 +1696,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 										renaming := s.console.renamingSessID == wb.ID
 										bg, fg := style.Transparent, theme.Ink2
 										if active {
-											srLk := curLook()
-											bg, fg = srLk.SelBg, srLk.SelFg
+											bg, fg = theme.SecContainer, theme.OnSecContainer
 										}
 										wbShared := len(normalizedMounts(&wb)) > 0
 
@@ -1673,8 +1819,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string]) {
 						active := s.sess.activeID == side.ID
 						bg, fg := style.Transparent, theme.Ink2
 						if active {
-							srLk := curLook()
-							bg, fg = srLk.SelBg, srLk.SelFg
+							bg, fg = theme.SecContainer, theme.OnSecContainer
 						}
 						sideShared := len(normalizedMounts(&side)) > 0
 						ui.Row().Key("c-side-"+side.ID).Group().Style(
@@ -1761,8 +1906,7 @@ func (s *Shell) renderSidebarChildTree(parentID string, depth int, q string) {
 			running := s.isSessionRunningLocked(ch.ID)
 			bg, fg := style.Transparent, theme.Ink2
 			if active {
-				srLk := curLook()
-				bg, fg = srLk.SelBg, srLk.SelFg
+				bg, fg = theme.SecContainer, theme.OnSecContainer
 			}
 			ui.Row().Key("c-child-"+ch.ID).Group().Style(
 				style.Padding(4, 6, 4, 4), style.Radius(999), style.Gap(5), style.Align(style.Center),
@@ -1890,25 +2034,6 @@ func (s *Shell) consoleInsertMention(ref, toast string) {
 	s.consoleToast(toast)
 }
 
-func decodeImageMeta(img agent.ImageAttachment) (w, h, kb int) {
-	raw := strings.TrimSpace(img.Data)
-	if raw == "" {
-		return 0, 0, 0
-	}
-	if idx := strings.Index(raw, ","); idx >= 0 && strings.Contains(raw[:idx], "base64") {
-		raw = raw[idx+1:]
-	}
-	decoded, err := base64.StdEncoding.DecodeString(raw)
-	if err != nil {
-		return 0, 0, 0
-	}
-	kb = max(1, (len(decoded)+1023)/1024)
-	if cfg, _, err := image.DecodeConfig(bytes.NewReader(decoded)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-		return cfg.Width, cfg.Height, kb
-	}
-	return 0, 0, kb
-}
-
 // consoleComposerMetaStripEnhanced renders Quiet M3E pills above the Mode 3
 // composer (queued indicator, Side Task quotes, and rich AppShot image badges
 // showing dimensions / payload size and text-model fallback hints).
@@ -1925,7 +2050,8 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 	activeModel, _ := s.wbEffectiveModelThinking(rec)
 	textOnlyModel := strings.Contains(strings.ToLower(activeModel), "pro")
 
-	ui.Row().Key("c-comp-meta-strip").Style(
+	ui.Row().Key("c-comp-meta-strip").Role(ui.RoleScroll).Label(s.tr("待发送附件", "Pending attachments")).Style(
+		style.MaxHeight(96), style.Overflow(style.Scroll), style.NoShrink(true), style.Width(style.Fill),
 		style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 2),
 	).Children(func() {
 		if hasQueue {
@@ -1975,41 +2101,20 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 			if lbl == "" {
 				lbl = fmt.Sprintf("Image #%d", idx+1)
 			}
-			w, h, kb := decodeImageMeta(img)
-			meta := ""
-			if w > 0 && h > 0 {
-				meta = fmt.Sprintf("%d×%d", w, h)
-				if kb > 0 {
-					meta += fmt.Sprintf(" · %dKB", kb)
-				}
-			} else if kb > 0 {
-				meta = fmt.Sprintf("%dKB", kb)
-			}
 			tip := lbl
 			if img.FilePath != "" {
 				tip = img.FilePath
 			}
-			if meta != "" {
-				tip += " (" + meta + ")"
-			}
 			if textOnlyModel {
 				tip += s.tr(" · 当前模型为文本模式，发送时将自动附带上下文/路径", " · Text-only model: context/path metadata will be included")
 			}
-			ico := lucide.Image()
-			if img.AppName != "" || img.WindowTitle != "" {
-				ico = lucide.Camera()
-			}
 			ui.Row().Key(fmt.Sprintf("c-pimg-%d", idx)).Style(
+				style.MaxWidth(style.Percent(100)),
 				style.Padding(3, 8), style.Radius(10), style.Gap(5), style.Align(style.Center),
 				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 			).Tooltip(tip).Children(func() {
-				ui.Icon(ico).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
-				ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
-				if meta != "" {
-					ui.Box().Style(style.Padding(1, 5), style.Radius(6), style.Background(theme.SurfaceLow), style.NoShrink(true)).Children(func() {
-						ui.Text(meta).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
-					})
-				}
+				s.composerThumb(img)
+				ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.MaxWidth(180), style.MinWidth(0), style.TextColor(theme.Ink), style.SingleLine(true))
 				if textOnlyModel {
 					ui.Box().Style(style.Padding(1, 5), style.Radius(6), style.Background(theme.WaitBg), style.NoShrink(true)).Children(func() {
 						ui.Text(s.tr("窗口摘要", "AX Summary")).Style(style.FontSize(9.5), style.FontWeight(500), style.TextColor(theme.WaitFg), style.SingleLine(true))
@@ -2072,20 +2177,45 @@ func (s *Shell) consoleComposerMetaStripEnhanced() {
 	})
 }
 
+// The composer and a reflowing timeline can both move the bottom edge.
+// Track this separately from the scroll observer's last user position.
+type scrollFollowTarget float32
+
+func (prev *scrollFollowTarget) update(contentH, viewportH float32) (float32, bool) {
+	nextMaxY := max(float32(0), contentH-viewportH)
+	delta := nextMaxY - float32(*prev)
+	*prev = scrollFollowTarget(nextMaxY)
+	return nextMaxY, delta > 0.5 || delta < -0.5
+}
+
 func (s *Shell) consoleChatContextPill() {
 	s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
 }
 
 func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
+	s.detachedConversation(false, func() { s.consoleChatCenter(inSig, focusSig) })
+}
+
+func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
 	accent := s.consoleAccent()
 	ia := iaExt(s)
 	activeRec := s.activeSession()
 	mounts := normalizedMounts(activeRec)
 
-	chatLk := curLook()
-	ui.Row().Key("c-chat-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(chatLk.Canvas)).Children(func() {
-		// Left: IM Main Chat Column (inherits adaptive Canvas)
-		ui.Column().Key("c-chat-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(chatLk.Canvas), style.Position(style.Relative)).Children(func() {
+	ui.Row().Key("c-chat-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+		// Left: IM Main Chat Column (inherits white SurfaceLowest content pane)
+		chat := ui.Column().Key("c-chat-col").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest), style.Position(style.Relative))
+		chatSize := chat.Size()
+		narrow := ui.NewMemo(func() bool {
+			w := chatSize.Get().Width
+			if w > 0 {
+				s.console.lastChatW = w
+			} else {
+				w = s.console.lastChatW
+			}
+			return w > 0 && w < 500
+		})
+		chat.Children(func() {
 			// Outside-click dismissal scrim inside IM Chat column for Model & Attach popovers
 			if (ia.modelPopOpen && ia.modelPopAnchor == "chat") || s.console.attachMenuOpen {
 				ui.Box().Key("c-chat-pop-scrim").Style(
@@ -2101,7 +2231,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			ui.Box().Key("c-chat-hdr-wrap").Style(style.Width(style.Fill), style.Position(style.Relative), style.ZIndex(25), style.NoShrink(true)).Children(func() {
 				ui.Row().Key("c-chat-hdr").Style(
 					style.Height(42), style.Padding(0, 20), style.Gap(10), style.Align(style.Center),
-					style.Background(theme.SurfaceLowest),
+					style.When(narrow.Get, style.Padding(0, 12), style.Gap(5)), style.Background(theme.SurfaceLowest),
 				).Children(func() {
 					chatTitle := s.tr("主聊天 · 个人助理", "Main Chat · Assistant")
 					if !s.isMainSession() && activeRec != nil && strings.TrimSpace(activeRec.Title) != "" {
@@ -2126,17 +2256,27 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						})
 						s.consolePill(s.tr("独立子会话", "Child Session"), accent.Container, accent.OnContainer)
 					}
-					ui.Text(chatTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(chatTitle).Tooltip(chatTitle).Style(style.MinWidth(0), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					s.RenderUnifiedModelCapsule("chat")
 					s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
 					ui.Spacer()
-					ui.Text(s.tr("支持直接交代任务，或自然语言改设置", "Ask anything or adjust settings naturally")).
-						Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+					drawerOn := s.console.rightDrawerOpen || s.console.sideTaskPaneOpen
+					iconBtn("c-rdrawer-btn", s.tr("打开 / 收起右侧面板", "Toggle Right Drawer"), lucide.PanelRight(), iconStyle{
+						size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
+						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: drawerOn,
+					}).OnClick(func() {
+						next := !drawerOn
+						s.console.rightDrawerOpen = next
+						if !next {
+							s.console.sideTaskPaneOpen = false
+						}
+						s.invalidate()
+					})
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 				if ia.modelPopOpen && ia.modelPopAnchor == "chat" {
-					ui.Box().Key("c-chat-mpop-pos").Style(
-						style.Position(style.Absolute), style.Top(44), style.Left(140), style.ZIndex(50),
+					ui.Box().Key("c-chat-mpop-pos").Role(ui.RoleGroup).Label(s.tr("模型选择", "Model selection")).Style(
+						style.Position(style.Absolute), style.Top(44), style.Left(func() float32 { return min(140, max(10, chatSize.Get().Width-330)) }), style.ZIndex(50),
 					).Children(func() {
 						s.consoleModelPopover(cViewChat)
 					})
@@ -2190,7 +2330,6 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			sessSwitched := false
 			if stAnim.imScrollSessID != s.sess.activeID {
 				stAnim.imScrollSessID = s.sess.activeID
-				stAnim.lastInnerH = 0
 				stAnim.lastMsgCount = 0
 				stAnim.lastScrollMaxY = 0
 				stAnim.savedScrollY = 0
@@ -2221,7 +2360,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			chatSV.Children(func() {
 				chatInner = ui.Column().Style(
 					style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(20, 28, 36, 28), style.Gap(14),
+					style.Padding(20, 28, 36, 28), style.When(narrow.Get, style.Padding(16, 12, 28, 12)), style.Gap(14),
 				)
 				chatInner.Children(func() {
 					s.syncBotIMMotionState()
@@ -2244,11 +2383,15 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 						}
 						for _, m := range s.chat.msgs {
 							if !s.botIMMessageVisible(m) {
+								if m != nil && m.role == roleAgent {
+									s.renderMessageParts(m)
+								}
 								continue
 							}
 							s.consoleRenderMessage(m, m.id == lastAgentID)
 						}
 					}
+					s.renderMediaTail()
 					s.renderBotIMTypingIndicator(true, "c")
 				})
 			})
@@ -2289,14 +2432,15 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			chatSVSz := chatSV.Size()
 			chatInSz := chatInner.Size()
 			chatMsgSig := len(s.chat.msgs)
+			var followTarget scrollFollowTarget
 			ui.Effect(func() {
 				sh := chatSVSz.Get().Height
 				ih := chatInSz.Get().Height
 				if sh <= 0 {
 					return
 				}
+				targetBottom, targetChanged := followTarget.update(ih, sh)
 				if ih <= sh {
-					stAnim.lastInnerH = ih
 					stAnim.lastMsgCount = chatMsgSig
 					stAnim.forceScroll = false
 					stAnim.restoringScroll = false
@@ -2304,14 +2448,12 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					stAnim.lastObservedY = 0
 					return
 				}
-				targetBottom := ih - sh
 				if stAnim.restoringScroll {
 					restoreY := targetBottom
 					if !stAnim.stickToBottom && !stAnim.forceScroll {
 						restoreY = min(stAnim.savedScrollY, targetBottom)
 					}
 					stAnim.imScrollState.ScrollTo(0, restoreY)
-					stAnim.lastInnerH = ih
 					stAnim.lastMsgCount = chatMsgSig
 					stAnim.savedScrollY = restoreY
 					stAnim.lastObservedY = restoreY
@@ -2320,11 +2462,9 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					stAnim.restoringScroll = false
 					return
 				}
-				grew := ih > stAnim.lastInnerH+1
 				newMsg := chatMsgSig > stAnim.lastMsgCount
 				forced := stAnim.forceScroll
-				if grew || newMsg || forced {
-					stAnim.lastInnerH = ih
+				if targetChanged || newMsg || forced {
 					stAnim.lastMsgCount = chatMsgSig
 					stAnim.forceScroll = false
 					if !stAnim.stickToBottom && !forced {
@@ -2351,7 +2491,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 			// Floating Quiet M3E Composer (compact single-line capsule, auto-expands on newline)
 			compOuterStyle := style.Of(
 				style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-				style.Padding(8, 28, 18, 28), style.NoShrink(true),
+				style.Padding(8, 28, 18, 28), style.When(narrow.Get, style.Padding(8, 12, 14, 12)), style.NoShrink(true),
 			)
 			if s.console.attachMenuOpen {
 				compOuterStyle = style.Of(compOuterStyle, style.Position(style.Relative), style.ZIndex(30))
@@ -2365,6 +2505,7 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 
 					// Pending AppShot images, Side Task quote pills & queued status badge
 					s.consoleComposerMetaStripEnhanced()
+					s.renderComposerCommentPill()
 
 					// Attached clipboard/reference snippet (carried seamlessly from L2 Chat)
 					if s.chat.attached != "" {
@@ -2474,17 +2615,18 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 					})
 
 					activeDraftSess := s.consoleDraftSessionID()
+					running := streamExt(s).runningSig
 					ui.Box().Key("c-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
 						ui.Row().Key("c-comp-box").Style(
-							style.Padding(7, 9, 7, 12), style.Radius(28), style.Gap(8),
+							style.Padding(7, 9, 7, 12), style.Radius(28), style.Gap(8), style.When(narrow.Get, style.Gap(3), style.Padding(7, 6)),
 							style.Background(theme.SurfaceLowest), style.BorderWidth(1),
 							style.Dynamic(func() style.Attr {
 								_ = s.revSig().Get()
-								_ = s.streamBusySig().Get()
+								_ = running.Get()
 								_ = s.themeSig().Get()
 								border := theme.Outline
 								if s.chat.running {
-									// Dim static focus border while executing so the 2-layer orbiting
+									// Dim static focus border while executing so the single-pass orbiting
 									// comet ring owns the composer perimeter cleanly on Paper & Dark.
 									if theme.Skin() == theme.SkinDark {
 										border = theme.Line
@@ -2503,144 +2645,140 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 							}),
 							style.Shadow(theme.Elev1),
 						).Children(func() {
-						// Left '+' attach / @mention button
-						iconBtn("c-comp-attach", s.tr("引用项目或工作区文件", "Attach project or workspace file"), iconPlus, iconStyle{
-							size: 30, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 15,
-							on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.attachMenuOpen,
-						}).OnClick(func() {
-							next := !s.console.attachMenuOpen
-							s.closeConsolePopovers()
-							s.console.attachMenuOpen = next
-							s.invalidate()
-						})
-
-						// AppShot foreground window screenshot button
-						iconBtn("c-comp-appshot", s.tr("AppShot · 抓前台窗口", "AppShot · Capture foreground window"), lucide.Camera(), iconStyle{
-							size: 30, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14.5,
-							on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: len(s.chat.pendingImages) > 0,
-						}).OnClick(func() {
-							s.captureAppShotAsync()
-						})
-
-						ui.TextArea(inSig).Lines(1, 4).Placeholder(
-							func() string {
-								if s.chat.running {
-									return s.tr("运行中：Enter 排队等待本轮结束，⌘Enter 插话纠偏…", "Running: Enter to queue, ⌘Enter to steer mid-flight…")
-								}
-								return s.tr("直接说想推进的事，Enter 发送，Shift+Enter 换行…", "Ask anything… Enter to send, Shift+Enter for newline")
-							}(),
-						).OnChange(func() {
-							v := inSig.Peek()
-							s.console.inputDraft = v
-							s.stashConsoleDraft(s.consoleDraftSessionID(), v)
-						}).OnPaste(func(text string) bool {
-							return s.TryPasteComposerAttachmentWithText(text)
-						}).OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-								txt := strings.TrimSpace(k.Text())
-								if txt != "" || s.hasPendingAttachments() {
-									k.SetText("")
-									s.consoleSendIMWithMode(txt, k.Mods == ui.Cmd)
-								}
-								return true
-							}
-							return false
-						}).Key("console-im-ta-"+activeDraftSess).OnFocus(func(in bool) {
-							s.console.imCompFocused = in
-							if focusSig != nil {
-								focusSig.Set(in)
-							}
-						}).Style(
-							style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.FontSize(13.5), style.LineHeight(1.4),
-							style.Background(style.Transparent), style.BorderWidth(0), style.Padding(5, 0),
-						)
-
-						// Reactive action buttons subscribe to inSig without rebuilding TextArea;
-						// the 32x32 primary action circle morphs smoothly in-place (150ms ease-out)
-						// between Send and Stop to match Alma's tactile send choreography.
-						ui.Row().Key("c-comp-actions").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							lookDynamic(func() {
-								_ = s.revSig().Get()
-								draft := inSig.Get()
-								if !s.chat.running {
-									return
-								}
-								if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
-									return
-								}
-								ui.Box().Key("c-queue").Style(
-									style.Height(28), style.Padding(0, 10), style.Radius(999),
-									style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-									style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
-									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
-								).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
-									ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
-								}).OnClick(func() {
-									txt := strings.TrimSpace(inSig.Peek())
-									if txt == "" {
-										txt = strings.TrimSpace(s.console.inputDraft)
-									}
-									s.consoleSendIMWithMode(txt, false)
-								})
-								ui.Box().Key("c-steer").Style(
-									style.Height(28), style.Padding(0, 10), style.Radius(999),
-									style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
-									style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
-									style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
-									ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
-								).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
-									ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
-								}).OnClick(func() {
-									txt := strings.TrimSpace(inSig.Peek())
-									if txt == "" {
-										txt = strings.TrimSpace(s.console.inputDraft)
-									}
-									s.consoleSendIMWithMode(txt, true)
-								})
+							// Left '+' attach / @mention button
+							iconBtn("c-comp-attach", s.tr("引用项目或工作区文件", "Attach project or workspace file"), iconPlus, iconStyle{
+								size: 30, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 15,
+								on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.attachMenuOpen,
+							}).OnClick(func() {
+								next := !s.console.attachMenuOpen
+								s.closeConsolePopovers()
+								s.console.attachMenuOpen = next
+								s.invalidate()
 							})
 
-							ui.Box().Key("c-primary-action").Style(
-								style.Width(32), style.Height(32), style.Radius(16), style.NoShrink(true),
-								style.Pressed(style.Scale(0.92)),
-								style.Dynamic(func() style.Attr {
-									_ = s.revSig().Get()
-									_ = s.themeSig().Get()
-									draft := inSig.Get()
+							s.uploadButton("c-comp-upload", 30)
+
+							ui.TextArea(inSig).Lines(1, 4).Placeholder(
+								func() string {
 									if s.chat.running {
-										return style.Of(
-											style.Background(theme.Ink.Alpha(0.10)),
-											style.Hover(style.Background(theme.Ink.Alpha(0.16))),
-											style.Cursor(style.CursorPointer),
-										)
+										return s.tr("运行中：Enter 排队等待本轮结束，⌘Enter 插话纠偏…", "Running: Enter to queue, ⌘Enter to steer mid-flight…")
 									}
-									emptyDraft := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()
-									if emptyDraft {
-										return style.Of(
-											style.Background(theme.Ink.Alpha(0.08)),
-											style.Hover(style.Background(theme.Ink.Alpha(0.08))),
-											style.Cursor(style.CursorDefault),
-										)
+									return s.tr("直接说想推进的事，Enter 发送，Shift+Enter 换行…", "Ask anything… Enter to send, Shift+Enter for newline")
+								}(),
+							).OnChange(func() {
+								v := inSig.Peek()
+								s.console.inputDraft = v
+								s.stashConsoleDraft(s.consoleDraftSessionID(), v)
+							}).OnPaste(func(text string) bool {
+								return s.TryPasteComposerAttachmentWithText(text)
+							}).OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
+									txt := strings.TrimSpace(k.Text())
+									if txt != "" || s.hasPendingAttachments() {
+										k.SetText("")
+										s.consoleSendIMWithMode(txt, k.Mods == ui.Cmd)
 									}
-									return style.Of(
-										style.Background(accent.Primary),
-										style.Hover(style.Background(accent.Primary)),
-										style.Cursor(style.CursorPointer),
-									)
-								}),
-								ui.Animate(&ui.Transition{Colors: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
-							).Role(ui.RoleButton).Label(func() string {
-								_ = s.revSig().Get()
-								if s.chat.running {
-									return s.tr("停止", "Stop")
+									return true
 								}
-								return s.tr("发送", "Send")
-							}).Children(func() {
+								return false
+							}).Key("console-im-ta-"+activeDraftSess).OnFocus(func(in bool) {
+								s.console.imCompFocused = in
+								if focusSig != nil {
+									focusSig.Set(in)
+								}
+							}).Style(
+								style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.FontSize(13.5), style.LineHeight(1.4),
+								style.Background(style.Transparent), style.BorderWidth(0), style.Padding(5, 0),
+							)
+
+							// Reactive action buttons subscribe to inSig without rebuilding TextArea;
+							// the 32x32 primary action circle morphs smoothly in-place (150ms ease-out)
+							// between Send and Stop to match Alma's tactile send choreography.
+							ui.Row().Key("c-comp-actions").Style(style.Gap(6), style.When(narrow.Get, style.Gap(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								lookDynamic(func() {
 									_ = s.revSig().Get()
-									_ = s.streamBusySig().Get()
-									_ = s.themeSig().Get()
+									draft := inSig.Get()
+									if !s.chat.running {
+										return
+									}
+									if strings.TrimSpace(draft) == "" && !s.hasPendingAttachments() {
+										return
+									}
+									ui.Box().Key("c-queue").Style(
+										style.Height(28), style.Padding(0, 10), style.Radius(999),
+										style.Background(theme.SurfaceContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+										style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+									).Role(ui.RoleButton).Label(s.tr("排队", "Queue")).Tooltip(s.tr("Enter · 排队等待本轮结束", "Enter · Queue after current turn")).Children(func() {
+										ui.Text(s.tr("排队", "Queue")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.Margin(style.AutoMargin, 0))
+									}).OnClick(func() {
+										txt := strings.TrimSpace(inSig.Peek())
+										if txt == "" {
+											txt = strings.TrimSpace(s.console.inputDraft)
+										}
+										s.consoleSendIMWithMode(txt, false)
+									})
+									ui.Box().Key("c-steer").Style(
+										style.Height(28), style.Padding(0, 10), style.Radius(999),
+										style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
+										style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center),
+										style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.92})),
+										ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: curve(curveOut, 150)}),
+									).Role(ui.RoleButton).Label(s.tr("插话纠偏", "Steer")).Tooltip(s.tr("⌘Enter · 立即插话纠偏当前执行", "⌘Enter · Steer running turn")).Children(func() {
+										ui.Text(s.tr("插话纠偏", "Steer")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.OnSecContainer), style.Margin(style.AutoMargin, 0))
+									}).OnClick(func() {
+										txt := strings.TrimSpace(inSig.Peek())
+										if txt == "" {
+											txt = strings.TrimSpace(s.console.inputDraft)
+										}
+										s.consoleSendIMWithMode(txt, true)
+									})
+								})
+
+								ui.Box().Key("c-primary-action").Style(
+									style.Width(32), style.Height(32), style.Radius(16), style.NoShrink(true),
+									style.Pressed(style.Scale(0.92)),
+									style.Dynamic(func() style.Attr {
+										_ = s.revSig().Get()
+										_ = running.Get()
+										_ = s.themeSig().Get()
+										draft := inSig.Get()
+										if s.chat.running {
+											return style.Of(
+												style.Background(theme.Ink.Alpha(0.10)),
+												style.Hover(style.Background(theme.Ink.Alpha(0.16))),
+												style.Cursor(style.CursorPointer),
+											)
+										}
+										emptyDraft := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()
+										if emptyDraft {
+											return style.Of(
+												style.Background(theme.Ink.Alpha(0.08)),
+												style.Hover(style.Background(theme.Ink.Alpha(0.08))),
+												style.Cursor(style.CursorDefault),
+											)
+										}
+										return style.Of(
+											style.Background(accent.Primary),
+											style.Hover(style.Background(accent.Primary)),
+											style.Cursor(style.CursorPointer),
+										)
+									}),
+									ui.Animate(&ui.Transition{Colors: true, Pose: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+								).Role(ui.RoleButton).Label(func() string {
+									_ = s.revSig().Get()
+									_ = running.Get()
 									if s.chat.running {
+										return s.tr("停止", "Stop")
+									}
+									return s.tr("发送", "Send")
+								}).Children(func() {
+									ui.Show(func() bool {
+										_ = s.revSig().Get()
+										_ = running.Get()
+										return s.chat.running
+									}, func() {
 										stopIco := ui.Icon(iconStop).Key("c-ico-stop").Style(
 											style.FontSize(11), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin),
 										)
@@ -2650,53 +2788,47 @@ func (s *Shell) consoleChatView(inSig *ui.Signal[string], focusSig *ui.Signal[bo
 												ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
 											)
 										}
+									}, func() {
+										sendIco := ui.Icon(iconSend).Key("c-ico-send").Style(
+											style.FontSize(14), style.Margin(style.AutoMargin),
+											style.Dynamic(func() style.Attr {
+												_ = s.themeSig().Get()
+												fg := accent.OnPrimary
+												if strings.TrimSpace(inSig.Get()) == "" && !s.hasPendingAttachments() {
+													fg = theme.Ink.Alpha(0.38)
+												}
+												return style.TextColor(fg)
+											}),
+										)
+										if s.panel != nil {
+											sendIco.Style(
+												style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
+												ui.Animate(&ui.Transition{Colors: true, Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
+											)
+										}
+									})
+								}).OnClick(func() {
+									if s.chat.running {
+										s.stopActiveTurn()
 										return
 									}
-									sendIco := ui.Icon(iconSend).Key("c-ico-send").Style(
-										style.FontSize(14), style.Margin(style.AutoMargin),
-										style.Dynamic(func() style.Attr {
-											_ = s.themeSig().Get()
-											fg := accent.OnPrimary
-											if strings.TrimSpace(inSig.Get()) == "" && !s.hasPendingAttachments() {
-												fg = theme.Ink.Alpha(0.38)
-											}
-											return style.TextColor(fg)
-										}),
-									)
-									if s.panel != nil {
-										sendIco.Style(
-											style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.84})),
-											ui.Animate(&ui.Transition{Colors: true, Pose: true, Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}}),
-										)
+									txt := strings.TrimSpace(inSig.Peek())
+									if txt == "" {
+										txt = strings.TrimSpace(s.console.inputDraft)
 									}
+									if txt == "" && !s.hasPendingAttachments() {
+										return
+									}
+									s.consoleSendIM(txt)
 								})
-							}).OnClick(func() {
-								if s.chat.running {
-									s.stopActiveTurn()
-									return
-								}
-								txt := strings.TrimSpace(inSig.Peek())
-								if txt == "" {
-									txt = strings.TrimSpace(s.console.inputDraft)
-								}
-								if txt == "" && !s.hasPendingAttachments() {
-									return
-								}
-								s.consoleSendIM(txt)
 							})
 						})
-					})
 						s.consoleComposerSheen(28)
 					})
 				})
 			})
 		})
 
-		// Unified Right Drawer (houses 引用 · 成果 · 待办 · 动态 + dynamic /btw 支线)
-		if s.console.rightDrawerOpen || s.console.sideTaskPaneOpen {
-			ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
-			s.consoleRightDrawer()
-		}
 	})
 }
 
@@ -2917,7 +3049,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
 			})
 			bubbleEl := ui.Column().Key(fmt.Sprintf("c-ubub-%d", m.id)).Style(
-				style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
+				style.MinWidth(0), style.MaxWidth(maxW), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
 				style.Background(accent.Container), style.Origin(0.92, 0.85), style.Position(style.Relative),
 			)
 			if s.applyBotIMStickerPose(bubbleEl, m.id, 0.92, 0.85) || s.isBotIMBubbleStickerArmed(m.id) {
@@ -2927,6 +3059,7 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 					Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
 				})
 			}
+			s.attachTextSelectionComment(bubbleEl, s.messageSelection(m))
 			bubbleEl.Children(func() {
 				if quote != "" {
 					ui.Row().Key(fmt.Sprintf("cmq-%d", m.id)).Style(
@@ -2934,12 +3067,13 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 						style.Background(theme.SurfaceLowest),
 					).Children(func() {
 						ui.Icon(lucide.Reply()).Style(style.FontSize(11.5), style.TextColor(accent.Primary), style.NoShrink(true))
-						ui.Text(quote).Selectable().Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+						ui.Text(quote).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 					})
 				}
 				if body != "" {
-					ui.Text(body).Selectable().Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
+					ui.Text(body).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
 				}
+				s.renderMessageParts(m)
 				s.renderBotIMStickerFlash(m.id, 18, 6, 18, 18, true)
 			})
 		})
@@ -2960,27 +3094,34 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 				Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
 			})
 		}
+		rowSize := rowEl.Size()
+		compact := ui.NewMemo(func() bool { w := rowSize.Get().Width; return w > 0 && w < 490 })
 		rowEl.Children(func() {
 			// Circular AI avatar (Primary)
 			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(accent.Primary), style.Margin(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
 				ui.Icon(iconSpark).Style(style.FontSize(13.5), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
 			})
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Start), style.Gap(4)).Children(func() {
-				// Adaptive AI bubble: lk.Tile (+ TileBorder in calm board; soft tint in expressive)
-				ui.Row().Style(style.Gap(6), style.Align(style.End)).Children(func() {
+				// Auto-sized AI bubble: MD3 SurfaceLow fill only (zero border, zero shadow!)
+				ui.Row().Style(style.Gap(6), style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.Align(style.End),
+					style.When(compact.Get, style.Direction(style.Vertical), style.Align(style.Start))).Children(func() {
 					var streamSigs *msgStreamSigs
 					var revealed ui.Reader[bool]
-					msgLk := curLook()
 					agentBubbleEl := ui.Column().Key(fmt.Sprintf("c-abub-%d", m.id)).Style(
-						style.MaxWidth(maxW), style.Padding(13, 17), style.Radius(6, 18, 18, 18), style.Gap(10),
-						style.Background(msgLk.Tile), style.BorderWidth(msgLk.TileBorderW), style.BorderColor(msgLk.TileBorder),
+						style.MinWidth(0), style.MaxWidth(maxW), style.Padding(13, 17),
+						style.When(compact.Get, style.MaxWidth(style.Percent(100)), style.Padding(10, 12)), style.Radius(6, 18, 18, 18), style.Gap(10),
+						style.Background(theme.SurfaceLow),
 						style.Position(style.Relative),
 					)
 					if s.applyBotIMStickerPose(agentBubbleEl, m.id, 0.08, 0.85) {
 						s.markBotIMEnterSeen(m.id)
 					}
+					s.attachTextSelectionComment(agentBubbleEl, s.messageSelection(m))
 					agentBubbleEl.Children(func() {
-						streamSigs, revealed = s.consoleRenderAgentBubbleBody(m)
+						opts := *s.imStreamMarkdownOpts()
+						opts.ShareSelection = true
+						streamSigs, revealed = s.consoleRenderAgentBubbleBodyWithOpts(m, &opts)
+						s.renderMessageParts(m)
 						if m.settingCard != nil {
 							s.consoleInlineSettingCard(m)
 						}
@@ -3064,6 +3205,9 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		}
 		ui.Box().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Padding(6, 12), style.Radius(10), style.Background(theme.SurfaceLow)).Children(func() {
 			ui.Text(m.text).Style(style.FontSize(12), style.TextColor(fg))
+			if m.action != nil {
+				btnEl(m.actionL, btnPrimary, true).Key("notice-act").Style(style.AlignSelf(style.Start)).OnClick(m.action)
+			}
 		})
 	}
 }
@@ -3344,7 +3488,7 @@ func (s *Shell) consoleReviewModal() {
 	})
 }
 
-// ==================== IM RIGHT DRAWER (372px, IM CHAT ONLY) ====================
+// ==================== IM RIGHT DRAWER (IM CHAT ONLY) ====================
 
 type consoleCiteItem struct {
 	Title       string
@@ -3563,10 +3707,11 @@ func (s *Shell) consoleRightDrawer() {
 		tab = "cites"
 	}
 
-	todoBadge := s.consolePendingCount()
+	sessInbox, sessTodos := s.sessionDrawerTodos(parentID)
+	todoBadge := len(sessInbox) + len(sessTodos)
 
 	ui.Column().Key("c-rdrawer").Style(
-		style.Width(consoleRightW), style.Height(style.Fill),
+		style.Width(style.Fill), style.Height(style.Fill),
 		style.Background(theme.SurfaceLow), style.NoShrink(true),
 	).Children(func() {
 		// MD3 Tabs: compact labels (引用 / 成果 / 待办 / 动态 + dynamic 支线 for /btw)
@@ -3600,7 +3745,7 @@ func (s *Shell) consoleRightDrawer() {
 					if id != "btw" {
 						s.console.sideTaskPaneOpen = false
 					}
-					s.invalidate()
+					s.invalidateRight()
 				})
 			}
 			todoBadgeStr := ""
@@ -3655,25 +3800,46 @@ func (s *Shell) consoleRightDrawer() {
 	})
 }
 
+func (s *Shell) sessionDrawerTodos(sessID string) ([]apps.InboxItem, []apps.Todo) {
+	sid := strings.TrimSpace(sessID)
+	if sid == "" {
+		sid = mainSessionID
+	}
+	var inboxOut []apps.InboxItem
+	if s.data != nil && s.data.Inbox != nil {
+		for _, it := range s.data.Inbox.List("", apps.InboxPending) {
+			if strings.TrimSpace(it.SessionID) == sid {
+				inboxOut = append(inboxOut, it)
+			}
+		}
+	}
+	var todosOut []apps.Todo
+	if s.data != nil && s.data.Todos != nil {
+		for _, td := range s.data.Todos.List(apps.FilterOpen) {
+			if strings.TrimSpace(td.SessionID) == sid {
+				todosOut = append(todosOut, td)
+			}
+		}
+	}
+	return inboxOut, todosOut
+}
+
 func (s *Shell) consoleRightDrawerTodos() {
 	accent := s.consoleAccent()
-	var pendingInbox []apps.InboxItem
-	if s.data != nil && s.data.Inbox != nil {
-		pendingInbox = s.data.Inbox.List("", apps.InboxPending)
+	parentID := s.sess.activeID
+	if parentID == "" {
+		parentID = mainSessionID
 	}
-	var openTodos []apps.Todo
-	if s.data != nil && s.data.Todos != nil {
-		openTodos = s.data.Todos.List(apps.FilterOpen)
-	}
+	pendingInbox, openTodos := s.sessionDrawerTodos(parentID)
 
 	ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-		ui.Text(s.tr("待办与待审批", "Todos & Approvals")).Style(
+		ui.Text(s.tr("当前会话待办", "Session Todos")).Style(
 			style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1),
 		)
 		ui.Box().Style(
 			style.Padding(2, 8), style.Radius(999), style.Hover(style.Background(theme.SurfaceHigh)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
-		).Role(ui.RoleButton).Label(s.tr("前往待办", "Open Todos")).Children(func() {
+		).Role(ui.RoleButton).Label(s.tr("前往全部待办", "Open All Todos")).Children(func() {
 			ui.Text(s.tr("全部 →", "All →")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(accent.Primary))
 		}).OnClick(func() {
 			s.consoleSwitchView(cViewInbox)
@@ -3685,8 +3851,8 @@ func (s *Shell) consoleRightDrawerTodos() {
 			style.Padding(20, 14), style.Radius(14), style.Gap(6),
 			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
 		).Children(func() {
-			ui.Text(s.tr("暂无待办或待审批事项", "All caught up")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("协作审批、A2A 请求与个人待办都会实时汇总在这里，不再打断对话流。", "Approvals, A2A requests, and personal todos appear here without cluttering chat.")).Style(
+			ui.Text(s.tr("当前会话暂无待办", "No todos in this session")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("本会话中创建的待办与审批会显示在这里，不会混入其他会话或全局收件箱。", "Todos and approvals created in this conversation appear here.")).Style(
 				style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3),
 			)
 		})
@@ -3822,7 +3988,7 @@ func (s *Shell) consoleRightDrawerCites() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				// Clean 18x18 circular number badge (PrimaryContainer)
 				ui.Box().Style(style.Width(18), style.Height(18), style.Radius(9), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-					ui.Text(fmt.Sprint(i + 1)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
+					ui.Text(fmt.Sprint(i+1)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 				})
 				ui.Text(item.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 				ui.Box().Style(style.Padding(2, 6), style.Radius(6), style.Background(theme.SurfaceLow), style.NoShrink(true)).Children(func() {
@@ -4225,7 +4391,7 @@ func (s *Shell) consoleFeedModal() {
 							style.Padding(4, 11), style.Radius(999), style.Background(bg),
 							style.Cursor(style.CursorPointer),
 						)
-						ui.Box().Key("c-feed-m-"+id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
+						ui.Box().Key("c-feed-m-" + id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
 							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
 						}).OnClick(func() {
 							s.console.feedMode = id
@@ -4562,7 +4728,7 @@ func (s *Shell) consoleNewWorkbenchModal() {
 				ui.Text(s.tr("本地工作目录（可选，留空使用当前会话目录）", "Local Working Directory (Optional, defaults to session dir)")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					s.bindInput("console:newwb-workdir", &s.console.newWBWorkDir, nil).
-						Placeholder(s.tr("例如：~/projects/my-repo（可绑定真实 Git 仓库与 Worktree）", "e.g., ~/projects/my-repo (bind real Git repo & Worktree)")).
+						Placeholder(s.tr("例如：~/projects/my-repo（留空使用默认工作区）", "e.g., ~/projects/my-repo (leave empty for default workspace)")).
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEnter && k.Mods == 0 {
 								s.console.newWBWorkDir = k.Text()
@@ -4607,32 +4773,36 @@ func (s *Shell) consoleNewWorkbenchModal() {
 // ==================== CONSOLE TRANSIENT TOAST OVERLAY ====================
 
 func (s *Shell) consoleToastOverlay() {
-	if strings.TrimSpace(s.console.toastMsg) == "" {
-		return
-	}
-	if !s.console.toastUntil.IsZero() && s.panel != nil && time.Now().After(s.console.toastUntil) {
-		return
-	}
-	// Positioned cleanly at bottom-right so it NEVER overlaps Chat model capsule,
-	// Settings breadcrumb, or the centered Chat composer.
-	bottomOff := float32(20)
-	if s.console.view == cViewChat {
-		bottomOff = 84
-	}
-	ui.Column().Key("c-toast-wrap").Style(
-		style.Position(style.Absolute), style.Bottom(bottomOff), style.Right(24),
-		style.Align(style.End), style.ZIndex(70),
-	).PassThrough(true).Children(func() {
-		ui.Row().Key("c-toast-pill").Style(
-			style.Padding(9, 16), style.Radius(999), style.Gap(8), style.Align(style.Center),
-			style.Background(theme.InvBg),
-			style.Shadow(theme.Elev3),
-			style.Cursor(style.CursorPointer),
-		).Children(func() {
-			ui.Text(s.console.toastMsg).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.InvFg), style.SingleLine(true))
-		}).OnClick(func() {
-			s.console.toastMsg = ""
-			s.invalidate()
+	toastSig := s.ensureConsoleToastSig()
+	ui.DynamicOn(toastSig.Get, func(msg string) {
+		msg = strings.TrimSpace(msg)
+		if msg == "" {
+			return
+		}
+		if !s.console.toastUntil.IsZero() && s.panel != nil && time.Now().After(s.console.toastUntil) {
+			return
+		}
+		// Positioned cleanly at bottom-right so it NEVER overlaps Chat model capsule,
+		// Settings breadcrumb, or the centered Chat composer.
+		bottomOff := float32(20)
+		if s.console.view == cViewChat {
+			bottomOff = 84
+		}
+		ui.Column().Key("c-toast-wrap").Style(
+			style.Position(style.Absolute), style.Bottom(bottomOff), style.Right(24),
+			style.Align(style.End), style.ZIndex(70),
+		).PassThrough(true).Children(func() {
+			ui.Row().Key("c-toast-pill").Style(
+				style.Padding(9, 16), style.Radius(999), style.Gap(8), style.Align(style.Center),
+				style.Background(theme.InvBg),
+				style.Shadow(theme.Elev3),
+				style.Cursor(style.CursorPointer),
+			).Children(func() {
+				ui.Text(msg).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.InvFg), style.SingleLine(true))
+			}).OnClick(func() {
+				s.console.toastMsg = ""
+				toastSig.Set("")
+			})
 		})
 	})
 }

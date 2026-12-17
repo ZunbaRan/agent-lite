@@ -50,6 +50,8 @@ type exploreFileHit struct {
 }
 
 type exploreActionItem struct {
+	recallGroup string // only for live desktop cards
+
 	key      string
 	category string // "app" | "playbook" | "chat" | "personal" | "project" | "inbox" | "file"
 	title    string
@@ -66,11 +68,13 @@ type exploreActionItem struct {
 }
 
 type exploreState struct {
+	cardOrder map[string]int // stable fragment instances for this visit
+
 	win   *mygo.Window
 	open  bool
 	run   uint64
 	query string
-	tab   int // 0: All | 1: Apps | 2: Chats | 3: Personal | 4: Projects/Wiki | 5: Files | 6: Inbox
+	tab   int // 0: All | 1: Apps | 2: Chats | 3: Personal | 4: Projects/Wiki | 5: Files | 6: Inbox | 7: Settings | 8: Cards
 	sel   int
 	focus bool
 
@@ -124,12 +128,19 @@ func (s *Shell) toggleExplore() {
 	s.openExplore()
 }
 
-func (s *Shell) openExplore() {
+func (s *Shell) openExplore() { s.openExploreTab(0) }
+
+func (s *Shell) openExploreTab(tab int) {
+	s.cancelExploreAsync()
+	s.explore.cardOrder = make(map[string]int, len(s.frags.open))
+	for _, f := range s.frags.open {
+		s.explore.cardOrder[f.inst] = f.z + 1
+	}
 	s.hidePetals()
 	s.explore.open = true
 	s.explore.run++
 	s.explore.sel = 0
-	s.explore.tab = 0
+	s.explore.tab = tab
 	s.explore.focus = true
 	s.explore.query = ""
 	s.explore.aiAnswer = ""
@@ -180,6 +191,7 @@ func (s *Shell) hideExplore() {
 		return
 	}
 	s.explore.open = false
+	s.explore.cardOrder = nil
 	s.explore.focus = false
 	s.cancelExploreAsync()
 	if s.explore.win != nil {
@@ -189,6 +201,8 @@ func (s *Shell) hideExplore() {
 }
 
 func (s *Shell) cancelExploreAsync() {
+	s.explore.aiGen++
+	s.explore.fileGen++
 	if s.explore.fileTimer != nil {
 		s.explore.fileTimer.Stop()
 		s.explore.fileTimer = nil
@@ -205,6 +219,18 @@ func (s *Shell) cancelExploreAsync() {
 	s.explore.aiLoading = false
 }
 
+func (s *Shell) switchExploreTab(tab int) {
+	prev := s.explore.tab
+	s.explore.tab, s.explore.sel = tab, 0
+	if tab == exploreCards {
+		s.cancelExploreAsync()
+	} else if prev == exploreCards {
+		s.setExploreQuery(s.explore.query)
+		return
+	}
+	s.invalidate()
+}
+
 func (s *Shell) setExploreQuery(q string) {
 	s.setStr("explore:q", &s.explore.query, q)
 	s.explore.sel = 0
@@ -219,7 +245,7 @@ func (s *Shell) setExploreQuery(q string) {
 		s.explore.aiFollowUps = nil
 		s.explore.aiErr = ""
 	}
-	if trimmed == "" {
+	if trimmed == "" || s.explore.tab == exploreCards {
 		if s.explore.fileTimer != nil {
 			s.explore.fileTimer.Stop()
 		}
@@ -576,6 +602,9 @@ func (s *Shell) runExploreInChat(prompt string) {
 // Playbooks, FTS5 Chat History, Personal Data, Projects/Wiki/Artifacts, Inbox,
 // and async mdfind local files.
 func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
+	if tab == exploreCards {
+		return s.recallItems(q)
+	}
 	ql := strings.ToLower(strings.TrimSpace(q))
 	if ql == "" {
 		return nil
@@ -593,6 +622,22 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 
 	var out []exploreActionItem
 	allow := func(tabIdx int) bool { return tab == 0 || tab == tabIdx }
+
+	if allow(1) {
+		out = append(out, s.recallItems(ql)...)
+		for _, link := range []cardLink{{"calendar:gantt", s.tr("甘特图", "Gantt")}, {"calendar:view", s.tr("月历", "Month")}} {
+			if !s.pageAllowed(link.id) || !matchText("日程 calendar "+link.title+" "+strings.TrimPrefix(link.id, "calendar:")) {
+				continue
+			}
+			out = append(out, exploreActionItem{key: "open:" + link.id, category: "app", title: s.tr("打开日程 › ", "Open Calendar › ") + link.title, sub: s.tr("直接打开视图", "Open view"), seed: theme.SeedIris, icon: s.appIcon(link.id), run: func() {
+				if !s.pageAllowed(link.id) {
+					return
+				}
+				s.hideExplore()
+				s.openFragment(link.id, nil, "explore")
+			}})
+		}
+	}
 
 	// 0. Canonical Settings & Capabilities (weighted: Title > Synonym > Subtitle > Category)
 	if tab == 0 || tab == 7 {
@@ -1034,6 +1079,9 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 // triggerExploreAIAnswer runs a fast, grounded Flash synthesis right inside the
 // top M3 Expressive "Agent Lite 探索问答" card using the matched local sources.
 func (s *Shell) triggerExploreAIAnswer(query string, items []exploreActionItem) {
+	if s.explore.tab == exploreCards {
+		return
+	}
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return
@@ -1060,7 +1108,7 @@ func (s *Shell) triggerExploreAIAnswer(query string, items []exploreActionItem) 
 	var refs strings.Builder
 	refCount := 0
 	for _, it := range items {
-		if it.category == "app" || it.category == "playbook" {
+		if it.category == "app" || it.category == "playbook" || it.category == "recall" {
 			continue
 		}
 		refCount++
@@ -1150,7 +1198,13 @@ func (s *Shell) exploreView() {
 						ui.Icon(lucide.Search()).Style(style.FontSize(14), style.TextColor(slate.Primary), style.Margin(style.AutoMargin))
 					})
 					in := ui.TextInput(qSig).
-						Placeholder(s.tr("搜索设置、工具、应用、历史聊天、项目或本机文件，回车问助理…", "Search settings, tools, apps, chats, projects, files, or press Enter to ask…")).
+						Placeholder(func() string {
+							_ = s.revSig().Get()
+							if s.explore.tab == exploreCards {
+								return s.tr("按卡片名称、日期或状态查找…", "Find a card by name, date or status…")
+							}
+							return s.tr("搜索卡片、设置、应用、聊天记录、项目或本机文件…", "Search cards, settings, apps, chats, projects or files…")
+						}).
 						OnChange(func() {
 							s.setExploreQuery(qSig.Peek())
 						}).
@@ -1179,14 +1233,12 @@ func (s *Shell) exploreView() {
 								s.hideExplore()
 								return true
 							case k.Key == ui.KeyTab && k.Mods == 0:
-								order := []int{0, 7, 1, 2, 3, 4, 5, 6}
+								order := []int{0, exploreCards, 7, 1, 2, 3, 4, 5, 6}
 								curIdx := slices.Index(order, s.explore.tab)
 								if curIdx < 0 {
 									curIdx = 0
 								}
-								s.explore.tab = order[(curIdx+1)%len(order)]
-								s.explore.sel = 0
-								s.invalidate()
+								s.switchExploreTab(order[(curIdx+1)%len(order)])
 								return true
 							case k.Key == ui.KeyEnter && k.Mods == ui.Alt:
 								if s.explore.sel >= 0 && s.explore.sel < len(items) && items[s.explore.sel].floatRun != nil {
@@ -1201,8 +1253,11 @@ func (s *Shell) exploreView() {
 									}
 									return true
 								}
-								if s.explore.sel >= 0 && s.explore.sel < len(items) && (s.explore.tab != 0 || items[s.explore.sel].category == "setting") {
+								if s.explore.sel >= 0 && s.explore.sel < len(items) && (s.explore.tab != 0 || items[s.explore.sel].category == "setting" || items[s.explore.sel].category == "recall") {
 									items[s.explore.sel].run()
+									return true
+								}
+								if s.explore.tab == exploreCards {
 									return true
 								}
 								if s.explore.aiAnswer != "" && s.explore.aiQuery == curQ {
@@ -1228,11 +1283,15 @@ func (s *Shell) exploreView() {
 						mini("exp-clear", s.tr("清除", "Clear")).OnClick(func() {
 							s.setExploreQuery("")
 						})
+						_ = s.revSig().Get()
+						if s.explore.tab == exploreCards {
+							return
+						}
 						ui.Box().Key("exp-ask-pill").Style(
 							style.Padding(5, 11), style.Radius(999), style.Background(slate.Primary),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						).Role(ui.RoleButton).Label(s.tr("问助理", "Ask Agent")).Children(func() {
-							ui.Text(s.tr("↵ 问助理", "↵ Ask")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(slate.OnPrimary), style.NoWrap(true))
+							ui.Text(s.tr("问助理", "Ask")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(slate.OnPrimary), style.NoWrap(true))
 						}).OnClick(func() {
 							items := s.collectExploreResults(trimmed, s.explore.tab)
 							s.triggerExploreAIAnswer(trimmed, items)
@@ -1254,6 +1313,7 @@ func (s *Shell) exploreView() {
 						lbl string
 					}{
 						{0, s.tr("全部", "All")},
+						{exploreCards, fmt.Sprintf(s.tr("卡片 %d", "Cards %d"), s.recallCount())},
 						{7, s.tr("设置", "Settings")},
 						{1, s.tr("应用", "Apps")},
 						{2, s.tr("聊天记录", "Chats")},
@@ -1277,18 +1337,22 @@ func (s *Shell) exploreView() {
 							).Role(ui.RoleButton).Label(lbl).Children(func() {
 								ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.NoWrap(true))
 							}).OnClick(func() {
-								s.explore.tab = idx
-								s.explore.sel = 0
-								s.invalidate()
+								s.switchExploreTab(idx)
 							})
 						}
 					})
 					ui.Box().Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
 					// 3. Scrollable Main Body: Empty Explore Desktop / Category Browse OR Global Search + Agent Lite Q&A
-					ui.ScrollView().Key("exp-body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+					bodyKey := "exp-body"
+					if s.explore.tab == exploreCards {
+						bodyKey = fmt.Sprintf("exp-cards-%d", s.explore.run)
+					}
+					ui.ScrollView().Key(bodyKey).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 						ui.Column().Style(style.Padding(14, 18, 18, 18), style.Gap(14)).Children(func() {
-							if trimmed == "" {
+							if s.explore.tab == exploreCards {
+								s.recallList(trimmed)
+							} else if trimmed == "" {
 								if s.explore.tab == 0 || s.explore.tab == 1 {
 									s.exploreEmptyBody()
 								} else {
@@ -1305,8 +1369,20 @@ func (s *Shell) exploreView() {
 				// 4. Bottom Keyboard Hint Footer
 				ui.Box().Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 				ui.Row().Key("exp-foot").Style(style.Padding(8, 18), style.Background(theme.Surface), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Text(s.tr("探索 · 固定常用应用到悬浮球，或直接搜索全局历史与本机文件", "Explore · Pin favorite apps to the orb, or search history & local files")).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
-					ui.Text("↑↓ · ↵ · ⌥↵ 浮卡 · Tab · Esc").Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoWrap(true))
+					ui.Text(func() string {
+						_ = s.revSig().Get()
+						if s.explore.tab == exploreCards {
+							return s.tr("只查找已打开和已收起的卡片，回车返回选中的卡片", "Search open and stowed cards only. Press Enter to resume.")
+						}
+						return s.tr("探索 · 固定常用应用到悬浮球，或直接搜索全局历史与本机文件", "Explore · Pin favorite apps to the orb, or search history & local files")
+					}).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
+					ui.Text(func() string {
+						_ = s.revSig().Get()
+						if s.explore.tab == exploreCards {
+							return "↑↓ · ↵ · Tab · Esc"
+						}
+						return "↑↓ · ↵ · ⌥↵ 浮卡 · Tab · Esc"
+					}).Style(style.Font(mono), style.FontSize(10), style.TextColor(theme.Ink3), style.NoWrap(true))
 				})
 			})
 		})
@@ -1317,6 +1393,9 @@ func (s *Shell) exploreView() {
 // tab when the search box is empty, so clicking "设置 / 聊天记录 / 笔记/待办 /
 // 项目/知识 / 本机文件 / 收件箱" shows ONLY that category instead of the 4 App grids.
 func (s *Shell) collectExploreCategoryBrowse(tab int) []exploreActionItem {
+	if tab == exploreCards {
+		return s.recallItems("")
+	}
 	var out []exploreActionItem
 	switch tab {
 	case 7: // Settings
@@ -1828,7 +1907,7 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 			hasSettings = true
 			continue
 		}
-		if it.category != "app" && it.category != "playbook" {
+		if it.category != "app" && it.category != "playbook" && it.category != "recall" {
 			refs = append(refs, it)
 		}
 	}
@@ -1912,6 +1991,7 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 		})
 	}
 
+	renderSection([]string{"recall"}, s.tr("返回已打开的卡片", "Return to open cards"))
 	if hasSettings {
 		renderSection([]string{"setting"}, s.tr("设置", "Settings"))
 	}
@@ -1929,7 +2009,9 @@ func (s *Shell) exploreResultsBody(query string, items []exploreActionItem) {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 					ui.Text(s.tr("Agent Lite 探索问答", "Agent Lite Instant Answer")).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 					refSub := s.tr("回车或点击右侧按钮，结合本机记录即时回答", "Press Enter to synthesize an instant answer from local context")
-					if len(refs) > 0 {
+					if i := s.explore.sel; i >= 0 && i < len(items) && items[i].category == "recall" {
+						refSub = s.tr("回车返回选中卡片，点击「综合回答」提问", "Enter returns to the card. Click Synthesize to ask.")
+					} else if len(refs) > 0 {
 						refSub = fmt.Sprintf(s.tr("已检索到 %d 条相关本机参考资料", "Found %d local references"), len(refs))
 					}
 					ui.Text(refSub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))

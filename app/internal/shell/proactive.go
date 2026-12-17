@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/bus"
 )
 
 // Proactive Personal Agent Hook Engine:
@@ -220,21 +221,14 @@ func (s *Shell) sendGreetingWithContext(text, origin string, alreadyAddedUserBub
 	s.setChatInput("")
 	s.chat.hasAnswer = false
 
-	var apps []string
-	for _, q := range s.bus.Queued() {
-		apps = append(apps, eventApp(q))
-	}
-	ctxBlock := s.bus.Take(s.data.Now())
-	langPrefix := s.lockSessionLangPrefix()
-	scopePrefix := s.chatScopePrefix()
-	autoRecall := s.autoRecallPrefix(text)
+	ctxPrefix, apps := s.assembleTurnContext(activeSessID, text)
 	mountedProjects := s.SessionMountedProjects(activeSessID)
 	perms := s.currentPermissions()
 	targetBackend := s.backendForSession(activeSessID)
 
 	var userMsg *message
 	if !alreadyAddedUserBubble {
-		t := s.traceBegin(text, ctxBlock)
+		t := s.traceBegin(text, ctxPrefix)
 		userMsg = s.addMsg(&message{role: roleUser, text: text, done: true, turn: t.id, ctx: apps})
 		s.recordSessionActivity(true, text)
 		s.pro.userTurns++
@@ -262,7 +256,7 @@ func (s *Shell) sendGreetingWithContext(text, origin string, alreadyAddedUserBub
 		s.onMain(func() {
 			s.pro.pendingGreeting = false
 		})
-		if err := targetBackend.Prompt(ctxBlock + langPrefix + scopePrefix + autoRecall + greetBlock + text); err != nil {
+		if err := targetBackend.Prompt(ctxPrefix + greetBlock + text); err != nil {
 			retryText := text
 			s.onMain(func() {
 				if s.sess.activeID == activeSessID {
@@ -455,7 +449,13 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 	s.pro.activeTurn = true
 	s.clearSmartSuggestions(true)
 
-	ctxBlock := s.bus.Take(s.data.Now())
+	activeSessID := s.activeSessID()
+	var ctxBlock string
+	if activeSessID == mainSessionID && s.bus != nil {
+		ctxBlock = s.bus.Take(s.data.Now())
+	} else {
+		ctxBlock = bus.FormatNow(s.data.Now())
+	}
 	langPrefix := s.lockSessionLangPrefix()
 	scopePrefix := s.chatScopePrefix()
 	directive := fmt.Sprintf(
@@ -476,7 +476,6 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 	s.toolCalls, s.toolErrors = 0, 0
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	s.invalidate()
-	activeSessID := s.sess.activeID
 	targetBackend := s.backendForSession(activeSessID)
 	go func() {
 		if err := targetBackend.Prompt(ctxBlock + langPrefix + scopePrefix + directive); err != nil {

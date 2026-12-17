@@ -216,6 +216,14 @@ func (a *cliApp) dispatch(cmd string, args []string) error {
 		return a.cmdQuick(args)
 	case "memory", "mem":
 		return a.cmdMemory(args)
+	case "identity":
+		return a.cmdIdentity(args)
+	case "bot", "bots":
+		return a.cmdBot(args)
+	case "group", "groups":
+		return a.cmdGroup(args)
+	case "coord":
+		return a.cmdCoord(args)
 	case "logs", "log":
 		return a.cmdLogs(args)
 	default:
@@ -284,6 +292,10 @@ Commands:
             events | conflicts [--project <id>] | resolve <slug> <resolution>
             dream [propose|list|apply <id>|discard <id>] | rules [toggle <slug> <on|off>]
   card      list | open <frag-id> | close [<frag-id>|--all] | show --title <t> --body <b> | arrange <tidy|stack|group|free>
+  identity  [get|set <name>|--clear]
+  bot       [list|create <name> [--handle h] [--role r] [--private]|update <id>|stop <id>|delete <id>]
+  group     [list|create <name> [--mode admin|everyone] [--members ...]|invite <gid> <bid>|remove <gid> <bid>|post <gid> <msg>]
+  coord     [status|waits [<bot_id>]|resume <work_id>|stop <work_id>|--bot <bot_id>]
   quick     <expr>
 `)
 }

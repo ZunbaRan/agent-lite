@@ -141,9 +141,6 @@ func (s *Shell) applyClipRecordSetting(record bool) {
 
 func (s *Shell) applyAgentNameSetting(name string) {
 	n := strings.TrimSpace(name)
-	if n == "" {
-		n = "Agent Lite"
-	}
 	if s.settings != nil {
 		s.settings.update(func(x *Settings) { x.AgentName = n })
 	}
@@ -152,6 +149,7 @@ func (s *Shell) applyAgentNameSetting(name string) {
 	s.setStr("console:set:agentname", &ve.agentNameDraft, n)
 	s.sess.scopeSent = false
 	s.syncA2AIdentity()
+	s.syncMainBotIdentity()
 	s.recordSettingTouch("a2a-name")
 	s.invalidate()
 }
@@ -805,19 +803,22 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		ve := viewsExt(s)
 		if !ve.agentNameLoaded {
 			ve.agentNameLoaded = true
-			s.setStr("console:set:agentname", &ve.agentNameDraft, st.EffectiveAgentName())
+			s.setStr("console:set:agentname", &ve.agentNameDraft, strings.TrimSpace(st.AgentName))
 		}
 		node := s.A2ANode()
 		snap := node.Status()
+		machineName := ResolveMachineAgentName()
+		placeholder := s.tr("默认使用机器名：", "Default machine name: ") + machineName
 
 		s.renderSettingCardChrome("a2a-name", "c-set-a2a", host, func() {
 			saveIdentity := func() {
 				name := strings.TrimSpace(s.strSig("console:set:agentname", &ve.agentNameDraft).Peek())
-				if name == "" {
-					name = "Agent Lite"
-				}
 				s.applyAgentNameSetting(name)
-				s.viewsSetNotice(s.tr("已更新对外 Agent 身份名称：", "Updated Agent identity: ") + name)
+				if name == "" {
+					s.viewsSetNotice(s.tr("已恢复默认机器名身份：", "Reverted to machine identity: ") + machineName)
+				} else {
+					s.viewsSetNotice(s.tr("已更新对外 Agent 身份名称：", "Updated Agent identity: ") + name)
+				}
 			}
 
 			if host == HostBoard {
@@ -851,7 +852,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(s.tr("对外名称：", "Agent Name:")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
 				s.bindInput("console:set:agentname", &ve.agentNameDraft, nil).
-					Placeholder(s.tr("如：小陆的助理", "Agent display name")).
+					Placeholder(placeholder).
 					OnSubmit(saveIdentity).Key("a2a-name-in").Label(s.tr("助理名称", "Agent name")).
 					Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
 				s.consoleQuietBtn("a2a-name-save", s.tr("保存身份", "Save"), saveIdentity)
@@ -1702,8 +1703,8 @@ func (s *Shell) SetSettingValue(id string, value any) (SettingItemSnapshot, erro
 
 	case "a2a-name":
 		str, ok := value.(string)
-		if !ok || strings.TrimSpace(str) == "" {
-			return SettingItemSnapshot{}, fmt.Errorf("a2a-name requires non-empty string value")
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("a2a-name requires string value")
 		}
 		s.applyAgentNameSetting(str)
 

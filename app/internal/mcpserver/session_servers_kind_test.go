@@ -53,12 +53,22 @@ func TestSessionServersForKind_ModeScopedToolSets(t *testing.T) {
 	if !botCoreTools["todo_add"] || !botCoreTools["show_card"] {
 		t.Fatalf("bot core should include personal apps and UI tools, got todo_add=%v show_card=%v", botCoreTools["todo_add"], botCoreTools["show_card"])
 	}
-	if botStudioTools["chat_session"] {
-		t.Fatalf("bot studio must exclude workbench-only chat_session")
+	if !botStudioTools["chat_session"] || !botStudioTools["bot_admin"] || !botStudioTools["list_bots"] || !botStudioTools["message_bot"] {
+		t.Fatalf("main chief studio must expose chat_session, bot_admin, and multi-bot tools: chat_session=%v bot_admin=%v list_bots=%v",
+			botStudioTools["chat_session"], botStudioTools["bot_admin"], botStudioTools["list_bots"])
 	}
 	if !botStudioTools["a2a_manage"] || !botStudioTools["send_file"] || !botStudioTools["send_media"] {
 		t.Fatalf("bot studio missing expected tools: a2a=%v send_file=%v send_media=%v",
 			botStudioTools["a2a_manage"], botStudioTools["send_file"], botStudioTools["send_media"])
+	}
+
+	_, sideStudio, _ := srv.SessionServersForKind("side-1", "side")
+	sideStudioTools := listServerToolNames(t, sideStudio)
+	if sideStudioTools["chat_session"] || sideStudioTools["bot_admin"] {
+		t.Fatalf("non-main side/specialist bot studio must exclude chat_session and bot_admin")
+	}
+	if !sideStudioTools["list_bots"] || !sideStudioTools["message_bot"] || !sideStudioTools["note_bot"] {
+		t.Fatalf("non-main bot studio missing peer coordination tools")
 	}
 
 	wbCore, wbStudio, _ := srv.SessionServersForKind("wb-1", "workbench", t.TempDir())

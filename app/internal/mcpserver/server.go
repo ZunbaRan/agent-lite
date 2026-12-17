@@ -22,6 +22,7 @@ import (
 	"agentlite/internal/a2a"
 	"agentlite/internal/apps"
 	"agentlite/internal/artifact"
+	"agentlite/internal/botpool"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
@@ -169,6 +170,8 @@ type Server struct {
 	a2aPrivacyApproved func()
 	chatSessionCtrl    ChatSessionController
 	moduleCtrl         ModuleController
+	botSvc             *botpool.Service
+	botCallerResolver  BotCallerResolver
 }
 
 // New makes a server with every tool. Start listens.
@@ -197,6 +200,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addPluginTools()
 	s.addChatSessionTools()
 	s.addModuleTools()
+	s.addBotCoordTools()
 	return s
 }
 
@@ -235,9 +239,11 @@ var (
 		"calendar_manage": true,
 		"schedule_manage": true,
 	}
-	// botExcludedStudioTools omits Workbench-only tools (which always error in Bot mode).
-	botExcludedStudioTools = map[string]bool{
+	// nonMainBotExcludedStudioTools omits Workbench-only and Chief-only tools from
+	// regular side/specialist Bot sessions (while "main" Chief retains full access).
+	nonMainBotExcludedStudioTools = map[string]bool{
 		"chat_session": true,
+		"bot_admin":    true,
 	}
 )
 
@@ -276,7 +282,11 @@ func (s *Server) SessionServersForKind(id, kind string, workDir ...string) (core
 	if k == "workbench" {
 		return s.sessionServersFiltered(id, k, workbenchExcludedCoreTools, workbenchExcludedStudioTools, workDir...)
 	}
-	return s.sessionServersFiltered(id, k, nil, botExcludedStudioTools, workDir...)
+	if strings.TrimSpace(id) == "main" || k == "main" {
+		// Amphibious Chief ("main") spans Muse, Thread (chat_session), and Multi-Bot (bot_admin).
+		return s.sessionServersFiltered(id, k, nil, nil, workDir...)
+	}
+	return s.sessionServersFiltered(id, k, nil, nonMainBotExcludedStudioTools, workDir...)
 }
 
 func (s *Server) sessionServersFiltered(id, kind string, excludeCore, excludeStudio map[string]bool, workDir ...string) (core, studio, worker *mcp.Server) {

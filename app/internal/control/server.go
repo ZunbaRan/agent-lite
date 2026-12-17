@@ -619,6 +619,144 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 			return nil, err
 		}
 		return b.ArrangeCards(ctx, req.Mode)
+
+	case "/v1/identity":
+		switch m {
+		case http.MethodGet:
+			return b.GetIdentity(ctx)
+		case http.MethodPost, http.MethodPut:
+			var req SetIdentityRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.SetIdentity(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/bots":
+		switch m {
+		case http.MethodGet:
+			incPriv := true
+			if raw := strings.TrimSpace(q.Get("include_private")); raw != "" {
+				incPriv = queryBool(q, "include_private")
+			}
+			return b.ListBots(ctx, incPriv)
+		case http.MethodPost:
+			var req BotCreateRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateBot(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/bots/update":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req BotUpdateRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.UpdateBot(ctx, req)
+
+	case "/v1/bots/stop":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req BotActionRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.StopBot(ctx, req.ID)
+
+	case "/v1/bots/delete":
+		if m != http.MethodPost && m != http.MethodDelete {
+			return nil, methodNotAllowed(m)
+		}
+		var req BotActionRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.DeleteBot(ctx, req.ID)
+
+	case "/v1/groups":
+		switch m {
+		case http.MethodGet:
+			return b.ListGroups(ctx)
+		case http.MethodPost:
+			var req GroupCreateRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return b.CreateGroup(ctx, req)
+		default:
+			return nil, methodNotAllowed(m)
+		}
+
+	case "/v1/groups/invite":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req GroupMemberRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.InviteGroupMember(ctx, req)
+
+	case "/v1/groups/remove":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req GroupMemberRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.RemoveGroupMember(ctx, req)
+
+	case "/v1/groups/post":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req GroupPostRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.PostGroupMessage(ctx, req)
+
+	case "/v1/coord/status":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.CoordStatus(ctx)
+
+	case "/v1/coord/waits":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return b.CoordWaits(ctx, strings.TrimSpace(q.Get("bot_id")))
+
+	case "/v1/coord/resume":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req CoordWorkActionRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.CoordResume(ctx, req.WorkID)
+
+	case "/v1/coord/stop":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req CoordWorkActionRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return b.CoordStop(ctx, req)
 	}
 
 	// Parameterized paths

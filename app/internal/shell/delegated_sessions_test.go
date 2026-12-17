@@ -47,27 +47,51 @@ func TestDelegatedChildSessionLifecycleTreeGuardsAndSupervise(t *testing.T) {
 			case <-pumpDone:
 				return
 			default:
-				e.s.runQueued()
+				e.s.runOnUI(func() { e.s.runQueued() })
 				time.Sleep(5 * time.Millisecond)
 			}
 		}
 	}()
 	defer close(pumpDone)
 
-	// 0. Bot / Personal Chat mode (main & side) MUST be blocked from spawning parent-child threads!
-	if blocked, _ := e.s.CheckDelegationPolicyForSession(mainSessionID, "chat_session", map[string]any{"action": "create"}); !blocked {
-		t.Fatalf("expected main (bot mode) to be blocked from spawning parent-child threads")
+	// 0. Non-main side chats MUST be blocked from spawning parent-child threads,
+	// whereas Main Chief Agent ("main") IS unlocked as the cross-mode super-coordinator!
+	var sideID string
+	e.s.runOnUI(func() {
+		e.s.startSideChat("普通旁聊", "")
+		sideID = e.s.sess.activeID
+	})
+	if blocked, _ := e.s.CheckDelegationPolicyForSession(sideID, "chat_session", map[string]any{"action": "create"}); !blocked {
+		t.Fatalf("expected non-main side chat to be blocked from spawning parent-child threads")
 	}
 	if _, err := e.s.CreateDelegatedChatSession(ctx, mcpserver.CreateChatSessionRequest{
-		CallerSessionID: mainSessionID,
-		Title:           "不应允许的Bot子会话",
+		CallerSessionID: sideID,
+		Title:           "不应允许的旁聊子会话",
 		Prompt:          "test",
 	}); err == nil {
-		t.Fatalf("expected CreateDelegatedChatSession to fail for main (bot mode)")
+		t.Fatalf("expected CreateDelegatedChatSession to fail for non-main side chat")
+	}
+	if blocked, reason := e.s.CheckDelegationPolicyForSession(mainSessionID, "chat_session", map[string]any{"action": "create"}); blocked {
+		t.Fatalf("expected main chief agent unlocked to spawn child threads, got blocked: %s", reason)
+	}
+	mainChild, err := e.s.CreateDelegatedChatSession(ctx, mcpserver.CreateChatSessionRequest{
+		CallerSessionID: mainSessionID,
+		Title:           "主Agent派生的工作台子线程",
+		Prompt:          "从主聊天跨模式创建子会话",
+		CallbackMode:    "none",
+	})
+	if err != nil || mainChild.ParentID != mainSessionID || mainChild.Kind != "workbench" {
+		t.Fatalf("expected main chief CreateDelegatedChatSession to succeed: info=%+v err=%v", mainChild, err)
+	}
+	if waitMain, err := e.s.WaitChatSessions(ctx, []string{mainChild.SessionID}, 2*time.Second, "all"); err != nil || waitMain.TimedOut {
+		t.Fatalf("WaitChatSessions(mainChild) failed: res=%+v err=%v", waitMain, err)
 	}
 
 	// 1. Start a Workbench (workspace) session and spawn an independent child session under it.
-	wb := e.s.StartWorkbenchSession("架构排查工作台")
+	var wb SessionRecord
+	e.s.runOnUI(func() {
+		wb = e.s.StartWorkbenchSession("架构排查工作台")
+	})
 	if blocked, reason := e.s.CheckDelegationPolicyForSession(wb.ID, "chat_session", map[string]any{"action": "create"}); blocked {
 		t.Fatalf("expected workbench session allowed to spawn child thread, blocked: %s", reason)
 	}

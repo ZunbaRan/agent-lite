@@ -128,8 +128,12 @@ func isWorkbenchRecord(rec *SessionRecord) bool {
 	return rec != nil && rec.Kind == "workbench"
 }
 
+func isBoardExclusiveBotRecord(rec *SessionRecord) bool {
+	return rec != nil && rec.ID != mainSessionID && (rec.Kind == "bot" || rec.Kind == "bot_group")
+}
+
 func isBotSessionRecord(rec *SessionRecord) bool {
-	return rec != nil && rec.Kind != "workbench" && rec.RelationKind != "side_task"
+	return rec != nil && rec.Kind != "workbench" && !isBoardExclusiveBotRecord(rec) && rec.RelationKind != "side_task"
 }
 
 // rememberBotSession records the most recently active non-workbench Bot session
@@ -162,7 +166,7 @@ func (s *Shell) preferredBotSessionID() string {
 func (s *Shell) botSideSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.ID != mainSessionID && r.Kind != "workbench" && r.RelationKind != "side_task" {
+		if r.ID != mainSessionID && r.Kind != "workbench" && r.Kind != "bot" && r.Kind != "bot_group" && r.RelationKind != "side_task" {
 			out = append(out, r)
 		}
 	}
@@ -184,6 +188,13 @@ func (s *Shell) botSideSessions() []SessionRecord {
 // (or Main Chat).
 func (s *Shell) EnsureChatSafeSession() (switched bool, prevSessionID string) {
 	rec := s.activeSession()
+	if isBoardExclusiveBotRecord(rec) {
+		prevSessionID = rec.ID
+		s.flushActiveDraft()
+		s.switchSession(mainSessionID)
+		s.applySessionDraftToLive(mainSessionID)
+		return true, prevSessionID
+	}
 	if !isWorkbenchRecord(rec) {
 		s.rememberBotSession(rec)
 		return false, ""
@@ -249,6 +260,11 @@ func (s *Shell) botIMShouldShowTyping() bool {
 
 // botIMTypingLabel returns the localized IM typing indicator copy.
 func (s *Shell) botIMTypingLabel() string {
+	if rec := s.activeSession(); rec != nil && (rec.Kind == "bot" || rec.Kind == "bot_group") {
+		if name := strings.TrimSpace(s.activeBotTypingSpeakerName(rec)); name != "" {
+			return fmt.Sprintf(s.tr("%s 正在输入…", "%s is typing…"), name)
+		}
+	}
 	return s.tr("正在输入…", "Typing…")
 }
 

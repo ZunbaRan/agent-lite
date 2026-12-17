@@ -286,11 +286,12 @@ func (s *Shell) ZoomDownMode(source string) string {
 }
 
 // EnsureLiteSafeSession guards L1 Lite from silently firing a casual message
-// into a coding Workbench session. When the active session is a workbench, it
-// stashes the workbench draft and switches safely back to Main Chat.
+// into a coding Workbench, specialist Bot, or Multi-Bot Group session. When the
+// active session is Board-exclusive, it stashes the draft and anchors safely
+// back to the amphibious Main Chat ("main").
 func (s *Shell) EnsureLiteSafeSession() (switched bool, prevSessionID string) {
 	rec := s.activeSession()
-	if rec == nil || rec.Kind != "workbench" {
+	if rec == nil || rec.ID == mainSessionID || (rec.Kind != "workbench" && rec.Kind != "bot" && rec.Kind != "bot_group") {
 		return false, ""
 	}
 	prevSessionID = rec.ID
@@ -315,8 +316,13 @@ func (s *Shell) ActiveSessionBadgeLabel() string {
 		title = s.tr("旁聊", "Side Chat")
 	}
 	prefix := s.tr("旁聊 · ", "Side · ")
-	if rec.Kind == "workbench" {
+	switch rec.Kind {
+	case "workbench":
 		prefix = s.tr("工作台 · ", "Workbench · ")
+	case "bot":
+		prefix = "Bot · "
+	case "bot_group":
+		prefix = s.tr("群聊 · ", "Group · ")
 	}
 	return prefix + oneLine(title, 22)
 }

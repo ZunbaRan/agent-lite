@@ -16,6 +16,10 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pigo"
 	"agentlite/internal/apps"
+	"agentlite/internal/botcoord"
+	"agentlite/internal/botpool"
+	"agentlite/internal/botroom"
+	"agentlite/internal/botroster"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
 	"agentlite/internal/mcpserver"
@@ -61,6 +65,7 @@ type Headless struct {
 	skSt    *sysmgr.SkillStore
 	reg     *capability.Registry
 	mcpSrv  *mcpserver.Server
+	botSvc  *botpool.Service
 
 	mu         sync.Mutex
 	settingsMu sync.Mutex
@@ -136,6 +141,19 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
 	h.mcpSrv.SetMemoryStore(mem)
 	h.mcpSrv.SetSessionDB(sessDB)
+	privRoot := filepath.Join(dataDir, "private-bots")
+	if !isolated {
+		privRoot = ""
+	}
+	if botSvc, berr := botpool.OpenService(botpool.ServiceOptions{
+		StateDir:        filepath.Join(dataDir, "state"),
+		PrivateBotsRoot: privRoot,
+		GlobalWorkspace: workspaceDir,
+		MainName:        h.effectiveAgentName(),
+	}); berr == nil {
+		h.botSvc = botSvc
+		h.mcpSrv.SetBotService(botSvc, nil)
+	}
 	return h, nil
 }
 
@@ -153,6 +171,9 @@ func (h *Headless) Close() error {
 	}
 	if h.sessDB != nil {
 		_ = h.sessDB.Close()
+	}
+	if h.botSvc != nil {
+		_ = h.botSvc.Close()
 	}
 	return nil
 }
@@ -186,7 +207,7 @@ func (h *Headless) readSettingsMapLocked() map[string]any {
 		"auto_approve_local": true,
 		"update_alerts":      true,
 		"developer_mode":     false,
-		"agent_name":         "Agent Lite",
+		"agent_name":         "",
 	}
 	if b, err := os.ReadFile(h.settingPath); err == nil && len(b) > 0 {
 		var disk map[string]any
@@ -876,7 +897,7 @@ func (h *Headless) buildSettingItems(st map[string]any) []SettingItemSnapshot {
 		{ID: "clip-record", Tab: "privacy", TabLabel: "Permissions & Privacy", Title: "Record Clipboard History", Subtitle: "Pause or resume local clipboard history", Type: "bool", Value: !mapBool(st, "clip_paused", false)},
 		{ID: "domain-modules", Tab: "domains", TabLabel: "Business Modules", Title: "Domain Modules & Workspace Slots", Subtitle: "Toggle product, delivery & growth modules", Type: "composite", Value: mapStringSlice(st, "disabled_apps")},
 		{ID: "channels-launchd", Tab: "channels", TabLabel: "Channels & Dreams", Title: "Launch at Login, Channels & Memory Dreams", Subtitle: "Configure launchd daemon & channels", Type: "composite", Value: mapStr(st, "mode", "lite")},
-		{ID: "a2a-name", Tab: "team", TabLabel: "Team & A2A", Title: "Assistant Name & LAN A2A Collaboration", Subtitle: "External display name", Type: "string", Value: mapStr(st, "agent_name", "Agent Lite")},
+		{ID: "a2a-name", Tab: "team", TabLabel: "Team & A2A", Title: "Assistant Name & LAN A2A Collaboration", Subtitle: "External display name", Type: "string", Value: h.effectiveAgentNameFromMap(st)},
 		{ID: "rules-optional", Tab: "rules", TabLabel: "Global & Rules", Title: "Team & Personal Rules (USER.md)", Subtitle: "Manage team guidelines and personal rules", Type: "composite", Value: "rules"},
 	}
 
@@ -1093,11 +1114,15 @@ func (h *Headless) SetSetting(ctx context.Context, id string, value any) (Settin
 			}
 			m["clip_paused"] = !b
 		case "a2a-name":
-			s := coerceString(value)
-			if s == "" {
-				return ErrInvalidArg("agent name cannot be empty")
-			}
+			s := strings.TrimSpace(coerceString(value))
 			m["agent_name"] = s
+			if h.botSvc != nil {
+				eff := s
+				if eff == "" {
+					eff = botroster.ResolveMachineAgentName()
+				}
+				h.botSvc.Roster.SyncMainName(eff)
+			}
 		default:
 			return ErrNotFound("unsupported or read-only setting: " + id)
 		}
@@ -2123,6 +2148,260 @@ func ListArtifactsShared(data *apps.Data, workspaceDir, kind, projectID, query s
 }
 func QuickEvalShared(now time.Time, query string) (QuickResponse, error) {
 	return quickEvalShared(now, query)
+}
+
+func (h *Headless) effectiveAgentNameFromMap(st map[string]any) string {
+	if raw := strings.TrimSpace(mapStr(st, "agent_name", "")); raw != "" {
+		return raw
+	}
+	return botroster.ResolveMachineAgentName()
+}
+
+func (h *Headless) effectiveAgentName() string {
+	return h.effectiveAgentNameFromMap(h.readSettingsMap())
+}
+
+// ---------- Identity, Multi-Bot, Group & Coordination Headless Handlers ----------
+
+func (h *Headless) GetIdentity(ctx context.Context) (IdentityResponse, error) {
+	st := h.readSettingsMap()
+	cfgName := strings.TrimSpace(mapStr(st, "agent_name", ""))
+	machName := botroster.ResolveMachineAgentName()
+	eff := cfgName
+	if eff == "" {
+		eff = machName
+	}
+	return IdentityResponse{
+		EffectiveName:  eff,
+		ConfiguredName: cfgName,
+		MachineName:    machName,
+		UsingMachine:   cfgName == "",
+		AgentID:        strings.TrimSpace(mapStr(st, "agent_id", "")),
+	}, nil
+}
+
+func (h *Headless) SetIdentity(ctx context.Context, req SetIdentityRequest) (IdentityResponse, error) {
+	next := strings.TrimSpace(req.Name)
+	if req.Clear {
+		next = ""
+	}
+	_, err := h.updateSettingsMap(func(m map[string]any) error {
+		m["agent_name"] = next
+		return nil
+	})
+	if err != nil {
+		return IdentityResponse{}, err
+	}
+	if h.botSvc != nil {
+		eff := next
+		if eff == "" {
+			eff = botroster.ResolveMachineAgentName()
+		}
+		h.botSvc.Roster.SyncMainName(eff)
+	}
+	return h.GetIdentity(ctx)
+}
+
+func (h *Headless) ListBots(ctx context.Context, includePrivate bool) (BotsListResponse, error) {
+	if h.botSvc == nil {
+		return BotsListResponse{}, ErrInternal("bot service unavailable")
+	}
+	bots := h.botSvc.Roster.List(includePrivate)
+	return BotsListResponse{Bots: bots, Count: len(bots)}, nil
+}
+
+func (h *Headless) CreateBot(ctx context.Context, req BotCreateRequest) (botroster.BotProfile, error) {
+	if h.botSvc == nil {
+		return botroster.BotProfile{}, ErrInternal("bot service unavailable")
+	}
+	bp, err := h.botSvc.Roster.Create(botroster.CreateBotRequest{
+		Name:           req.Name,
+		Handle:         req.Handle,
+		Role:           req.Role,
+		SystemPrompt:   req.SystemPrompt,
+		Private:        req.Private,
+		Model:          req.Model,
+		Thinking:       req.Thinking,
+		WorkDir:        req.WorkDir,
+		PermissionMode: req.PermissionMode,
+		MCPStates:      req.MCPStates,
+		SkillStates:    req.SkillStates,
+	})
+	if err != nil {
+		return botroster.BotProfile{}, ErrInvalidArg(err.Error())
+	}
+	return bp, nil
+}
+
+func (h *Headless) UpdateBot(ctx context.Context, req BotUpdateRequest) (botroster.BotProfile, error) {
+	if h.botSvc == nil {
+		return botroster.BotProfile{}, ErrInternal("bot service unavailable")
+	}
+	target, ok := h.botSvc.Roster.Get(req.ID, true)
+	if !ok {
+		return botroster.BotProfile{}, ErrNotFound("bot not found: " + req.ID)
+	}
+	bp, err := h.botSvc.Roster.Update(target.ID, botroster.UpdateBotPatch{
+		Name:           req.Name,
+		Handle:         req.Handle,
+		Role:           req.Role,
+		SystemPrompt:   req.SystemPrompt,
+		Private:        req.Private,
+		Model:          req.Model,
+		Thinking:       req.Thinking,
+		WorkDir:        req.WorkDir,
+		PermissionMode: req.PermissionMode,
+		MCPStates:      req.MCPStates,
+		SkillStates:    req.SkillStates,
+	})
+	if err != nil {
+		return botroster.BotProfile{}, ErrInvalidArg(err.Error())
+	}
+	h.botSvc.InvalidateCapabilitySession(target.ID)
+	return bp, nil
+}
+
+func (h *Headless) StopBot(ctx context.Context, id string) (botroster.BotProfile, error) {
+	if h.botSvc == nil {
+		return botroster.BotProfile{}, ErrInternal("bot service unavailable")
+	}
+	target, ok := h.botSvc.Roster.Get(id, true)
+	if !ok {
+		return botroster.BotProfile{}, ErrNotFound("bot not found: " + id)
+	}
+	bp, err := h.botSvc.Roster.Stop(target.ID)
+	if err != nil {
+		return botroster.BotProfile{}, ErrInvalidArg(err.Error())
+	}
+	return bp, nil
+}
+
+func (h *Headless) DeleteBot(ctx context.Context, id string) (DeleteResponse, error) {
+	if h.botSvc == nil {
+		return DeleteResponse{}, ErrInternal("bot service unavailable")
+	}
+	target, ok := h.botSvc.Roster.Get(id, true)
+	if !ok {
+		return DeleteResponse{}, ErrNotFound("bot not found: " + id)
+	}
+	if err := h.botSvc.Roster.Delete(target.ID); err != nil {
+		return DeleteResponse{}, ErrInvalidArg(err.Error())
+	}
+	return DeleteResponse{ID: target.ID, Deleted: true}, nil
+}
+
+func (h *Headless) ListGroups(ctx context.Context) (GroupsListResponse, error) {
+	if h.botSvc == nil {
+		return GroupsListResponse{}, ErrInternal("bot service unavailable")
+	}
+	grps := h.botSvc.Rooms.ListGroups()
+	return GroupsListResponse{Groups: grps, Count: len(grps)}, nil
+}
+
+func (h *Headless) CreateGroup(ctx context.Context, req GroupCreateRequest) (botroom.GroupProfile, error) {
+	if h.botSvc == nil {
+		return botroom.GroupProfile{}, ErrInternal("bot service unavailable")
+	}
+	grp, err := h.botSvc.Rooms.CreateGroup(botroom.CreateGroupRequest{
+		Name:               req.Name,
+		Mode:               botroom.ParseRoomMode(req.Mode),
+		AdminBotID:         req.AdminBotID,
+		MemberIDs:          req.Members,
+		ScopeKey:           req.ScopeKey,
+		BridgePrivateBrief: req.BridgePrivateBrief,
+	})
+	if err != nil {
+		return botroom.GroupProfile{}, ErrInvalidArg(err.Error())
+	}
+	return grp, nil
+}
+
+func (h *Headless) InviteGroupMember(ctx context.Context, req GroupMemberRequest) (botroom.GroupProfile, error) {
+	if h.botSvc == nil {
+		return botroom.GroupProfile{}, ErrInternal("bot service unavailable")
+	}
+	grp, err := h.botSvc.Rooms.InviteMember(req.GroupID, req.BotID)
+	if err != nil {
+		return botroom.GroupProfile{}, ErrInvalidArg(err.Error())
+	}
+	return grp, nil
+}
+
+func (h *Headless) RemoveGroupMember(ctx context.Context, req GroupMemberRequest) (botroom.GroupProfile, error) {
+	if h.botSvc == nil {
+		return botroom.GroupProfile{}, ErrInternal("bot service unavailable")
+	}
+	grp, err := h.botSvc.Rooms.RemoveMember(req.GroupID, req.BotID)
+	if err != nil {
+		return botroom.GroupProfile{}, ErrInvalidArg(err.Error())
+	}
+	return grp, nil
+}
+
+func (h *Headless) PostGroupMessage(ctx context.Context, req GroupPostRequest) (GroupPostResponse, error) {
+	if h.botSvc == nil {
+		return GroupPostResponse{}, ErrInternal("bot service unavailable")
+	}
+	grp, ok := h.botSvc.Rooms.GetGroup(req.GroupID)
+	if !ok {
+		return GroupPostResponse{}, ErrNotFound("group not found: " + req.GroupID)
+	}
+	entry, disp, err := h.botSvc.PostToGroup(ctx, req.SenderID, grp.ID, req.Message, req.Intent, req.Targets)
+	if err != nil {
+		return GroupPostResponse{}, ErrInvalidArg(err.Error())
+	}
+	return GroupPostResponse{Entry: entry, Dispatched: disp}, nil
+}
+
+func (h *Headless) CoordStatus(ctx context.Context) (botcoord.StatusSnapshot, error) {
+	if h.botSvc == nil {
+		return botcoord.StatusSnapshot{}, ErrInternal("bot service unavailable")
+	}
+	return h.botSvc.Coord.Status()
+}
+
+func (h *Headless) CoordWaits(ctx context.Context, botID string) (CoordWaitsResponse, error) {
+	if h.botSvc == nil {
+		return CoordWaitsResponse{}, ErrInternal("bot service unavailable")
+	}
+	waits, err := h.botSvc.Coord.ListOpenWaits(botID)
+	if err != nil {
+		return CoordWaitsResponse{}, ErrInternal(err.Error())
+	}
+	return CoordWaitsResponse{Waits: waits, Count: len(waits)}, nil
+}
+
+func (h *Headless) CoordResume(ctx context.Context, workID string) (botcoord.WorkRecord, error) {
+	if h.botSvc == nil {
+		return botcoord.WorkRecord{}, ErrInternal("bot service unavailable")
+	}
+	if strings.TrimSpace(workID) == "" {
+		return botcoord.WorkRecord{}, ErrInvalidArg("work_id is required")
+	}
+	wk, err := h.botSvc.Coord.ResumeWork(workID)
+	if err != nil {
+		return botcoord.WorkRecord{}, ErrInvalidArg(err.Error())
+	}
+	return wk, nil
+}
+
+func (h *Headless) CoordStop(ctx context.Context, req CoordWorkActionRequest) (DeleteResponse, error) {
+	if h.botSvc == nil {
+		return DeleteResponse{}, ErrInternal("bot service unavailable")
+	}
+	if strings.TrimSpace(req.BotID) != "" {
+		if err := h.botSvc.Coord.StopBotWorks(req.BotID); err != nil {
+			return DeleteResponse{}, ErrInvalidArg(err.Error())
+		}
+		return DeleteResponse{ID: req.BotID, Deleted: true}, nil
+	}
+	if strings.TrimSpace(req.WorkID) == "" {
+		return DeleteResponse{}, ErrInvalidArg("work_id or bot_id is required")
+	}
+	if _, err := h.botSvc.Coord.StopWork(req.WorkID); err != nil {
+		return DeleteResponse{}, ErrInvalidArg(err.Error())
+	}
+	return DeleteResponse{ID: req.WorkID, Deleted: true}, nil
 }
 
 // headlessUI is a minimal no-op mcpserver.UI for standalone pigo runs.

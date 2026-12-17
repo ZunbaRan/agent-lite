@@ -353,6 +353,11 @@ func start() error {
 				// Freeze an immutable per-session SystemPrompt in memory so concurrent
 				// sessions never race on the shared agentDir/SYSTEM.md disk file.
 				sessSysPrompt := buildSystemPrompt(promptProfile, agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
+				if sh != nil {
+					if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
+						sessSysPrompt = botPrompt + "\n\n" + sessSysPrompt
+					}
+				}
 				spg := pigo.New(pigo.Config{
 					AgentDir: agentDir, Cwd: sessCwd, SessionDir: sDir,
 					Provider: "deepseek", Model: sessModel, Thinking: sessThinking,
@@ -476,6 +481,7 @@ func start() error {
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	mcp.SetChatSessionController(sh)
 	mcp.SetModuleController(sh)
+	mcp.SetBotService(sh.BotService(), sh.ResolveSessionBotCaller)
 	if legacyPi {
 		if err := mcp.Start(); err != nil {
 			sh.CloseArtifactJobs()
@@ -485,7 +491,12 @@ func start() error {
 		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { mcp.Close() })
 	}
 
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { sh.CloseModules() })
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		sh.CloseModules()
+		if bs := sh.BotService(); bs != nil {
+			_ = bs.Close()
+		}
+	})
 	if data.Schedules != nil {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}
@@ -694,10 +705,14 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 	globalMountTracker.record(sessionID, toolName, input)
 	mode := sandbox.ModeAutoSafe
 	var mountedRoots []string
+	privRoot := sandbox.DefaultPrivateBotsRoot()
+	isPrivate := false
 	if sh != nil {
 		mode, mountedRoots = sh.SessionSandboxPolicy(sessionID)
+		privRoot = sh.PrivateBotsRoot()
+		isPrivate = sh.IsPrivateBotSession(sessionID)
 	}
-	dec := sandbox.ClassifyToolCallWithRoots(mode, workspaceDir, mountedRoots, toolName, input)
+	dec := sandbox.ClassifySessionToolCall(mode, workspaceDir, mountedRoots, privRoot, isPrivate, toolName, input)
 	if dec.Deny {
 		return true, dec.Reason
 	}

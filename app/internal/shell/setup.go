@@ -25,6 +25,25 @@ func (s *Shell) setupCard(m *message) {
 			case "key":
 				cardTitle("Connect DeepSeek")
 				ui.Text("Agent Lite runs on the DeepSeek API. Paste your key to start.").Style(style.LineHeight(1.45))
+				machineName := ResolveMachineAgentName()
+				if !s.chat.setupNameInit {
+					s.chat.setupNameInit = true
+					prefill := machineName
+					if s.settings != nil {
+						if cur := strings.TrimSpace(s.settings.get().AgentName); cur != "" {
+							prefill = cur
+						}
+					}
+					s.setStr("chat:setupAgentName", &s.chat.setupAgentName, prefill)
+				}
+				ui.Column().Style(style.Gap(5)).Children(func() {
+					ui.Text(s.tr("为主 Agent 起个名字", "Name your Chief Agent")).Style(style.FontSize(12), style.FontWeight(600))
+					s.bindInput("chat:setupAgentName", &s.chat.setupAgentName, nil).
+						Placeholder(s.tr("默认使用机器名：", "Default machine name: ") + machineName).
+						OnSubmit(s.confirmSetupAgentName).
+						Label(s.tr("为主 Agent 起个名字", "Chief Agent name")).
+						Style(fieldStyle(), style.Width(style.Fill))
+				})
 				keySig := s.strSig("chat:keyInput", &s.chat.keyInput)
 				ui.Column().Style(style.Gap(5)).Children(func() {
 					ui.Text("API key").Style(style.FontSize(12), style.FontWeight(600))
@@ -54,6 +73,23 @@ func (s *Shell) setupCard(m *message) {
 				}
 				fine(s.tr("明文保存于 ~/.agent_lite/setting.json（仅发送至 api.deepseek.com，升级不弹钥匙串）。", "Saved in ~/.agent_lite/setting.json. Sent only to api.deepseek.com."))
 				ui.Link("Get a key", "https://platform.deepseek.com/api_keys").Style(style.FontSize(12))
+			case "identity":
+				machineName := ResolveMachineAgentName()
+				if !s.chat.setupNameInit {
+					s.chat.setupNameInit = true
+					s.setStr("chat:setupAgentName", &s.chat.setupAgentName, s.settings.get().EffectiveAgentName())
+				}
+				cardTitle(s.tr("为主 Agent 起个名字", "Name your Chief Agent"))
+				ui.Text(s.tr("主 Agent 是统管对话、工作台与专职 Bot 团队的总协调者（Chief）。回车即可直接采用本机机器名。", "Your Chief Agent coordinates Muse chats, Workbench threads, and specialist Bots. Press Enter to adopt your machine name.")).Style(style.LineHeight(1.45))
+				ui.Row().Style(style.Gap(6)).Children(func() {
+					s.bindInput("chat:setupAgentName", &s.chat.setupAgentName, nil).
+						Placeholder(s.tr("默认使用机器名：", "Default machine name: ") + machineName).
+						OnSubmit(s.confirmSetupAgentName).
+						Label(s.tr("为主 Agent 起个名字", "Chief Agent name")).
+						Style(fieldStyle(), style.Grow(1))
+					btnEl(s.tr("确认", "Confirm"), btnPrimary, false).Key("setup-identity-save").
+						OnClick(s.confirmSetupAgentName)
+				})
 			case "permissions":
 				s.permissionsBody(true, nil)
 			case "pi":
@@ -103,10 +139,37 @@ func okLine(s string) {
 	})
 }
 
+func (s *Shell) confirmSetupAgentName() {
+	chosen := strings.TrimSpace(s.chat.setupAgentName)
+	if sig, ok := s.strSigs["chat:setupAgentName"]; ok && sig != nil {
+		if v := strings.TrimSpace(sig.Peek()); v != "" || s.chat.setupAgentName != "" {
+			chosen = v
+		}
+	}
+	if chosen == "" {
+		chosen = ResolveMachineAgentName()
+	}
+	s.applyAgentNameSetting(chosen)
+	if strings.TrimSpace(s.chat.keyInput) != "" {
+		s.saveKey()
+	}
+}
+
 func (s *Shell) saveKey() {
 	key := strings.TrimSpace(s.chat.keyInput)
 	if key == "" {
 		return
+	}
+	chosen := strings.TrimSpace(s.chat.setupAgentName)
+	if sig, ok := s.strSigs["chat:setupAgentName"]; ok && sig != nil {
+		if v := strings.TrimSpace(sig.Peek()); v != "" {
+			chosen = v
+		}
+	}
+	if chosen != "" {
+		s.applyAgentNameSetting(chosen)
+	} else if s.settings != nil && strings.TrimSpace(s.settings.get().AgentName) == "" {
+		s.applyAgentNameSetting(ResolveMachineAgentName())
 	}
 	s.setStr("chat:keyInput", &s.chat.keyInput, "")
 	if s.onKey == nil {

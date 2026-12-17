@@ -20,6 +20,9 @@ import (
 	"time"
 
 	"agentlite/internal/apps"
+	"agentlite/internal/botcoord"
+	"agentlite/internal/botroom"
+	"agentlite/internal/botroster"
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
 	"agentlite/internal/quick"
@@ -838,6 +841,101 @@ type CardActionRequest struct {
 	Tone   string            `json:"tone,omitempty"`
 }
 
+// ---------- Identity, Multi-Bot, Group & Coordination Contracts ----------
+
+type IdentityResponse struct {
+	EffectiveName  string `json:"effective_name"`
+	ConfiguredName string `json:"configured_name,omitempty"`
+	MachineName    string `json:"machine_name"`
+	UsingMachine   bool   `json:"using_machine"`
+	AgentID        string `json:"agent_id,omitempty"`
+}
+
+type SetIdentityRequest struct {
+	Name  string `json:"name"`
+	Clear bool   `json:"clear,omitempty"`
+}
+
+type BotsListResponse struct {
+	Bots  []botroster.BotProfile `json:"bots"`
+	Count int                    `json:"count"`
+}
+
+type BotCreateRequest struct {
+	Name           string                                `json:"name"`
+	Handle         string                                `json:"handle,omitempty"`
+	Role           string                                `json:"role,omitempty"`
+	SystemPrompt   string                                `json:"system_prompt,omitempty"`
+	Private        bool                                  `json:"private,omitempty"`
+	Model          string                                `json:"model,omitempty"`
+	Thinking       string                                `json:"thinking,omitempty"`
+	WorkDir        string                                `json:"work_dir,omitempty"`
+	PermissionMode string                                `json:"permission_mode,omitempty"`
+	MCPStates      map[string]botroster.CapabilityState `json:"mcp_states,omitempty"`
+	SkillStates    map[string]botroster.CapabilityState `json:"skill_states,omitempty"`
+}
+
+type BotUpdateRequest struct {
+	ID             string                                `json:"id"`
+	Name           *string                               `json:"name,omitempty"`
+	Handle         *string                               `json:"handle,omitempty"`
+	Role           *string                               `json:"role,omitempty"`
+	SystemPrompt   *string                               `json:"system_prompt,omitempty"`
+	Private        *bool                                 `json:"private,omitempty"`
+	Model          *string                               `json:"model,omitempty"`
+	Thinking       *string                               `json:"thinking,omitempty"`
+	WorkDir        *string                               `json:"work_dir,omitempty"`
+	PermissionMode *string                               `json:"permission_mode,omitempty"`
+	MCPStates      map[string]botroster.CapabilityState `json:"mcp_states,omitempty"`
+	SkillStates    map[string]botroster.CapabilityState `json:"skill_states,omitempty"`
+}
+
+type BotActionRequest struct {
+	ID string `json:"id"`
+}
+
+type GroupsListResponse struct {
+	Groups []botroom.GroupProfile `json:"groups"`
+	Count  int                    `json:"count"`
+}
+
+type GroupCreateRequest struct {
+	Name               string   `json:"name"`
+	Mode               string   `json:"mode,omitempty"` // "admin" | "everyone"
+	AdminBotID         string   `json:"admin_bot_id,omitempty"`
+	Members            []string `json:"members,omitempty"`
+	ScopeKey           string   `json:"scope_key,omitempty"`
+	BridgePrivateBrief bool     `json:"bridge_private_brief,omitempty"`
+}
+
+type GroupMemberRequest struct {
+	GroupID string `json:"group_id"`
+	BotID   string `json:"bot_id"`
+}
+
+type GroupPostRequest struct {
+	GroupID  string   `json:"group_id"`
+	SenderID string   `json:"sender_id,omitempty"` // empty / "user" for human invite, or Bot ID
+	Message  string   `json:"message"`
+	Intent   string   `json:"intent,omitempty"` // "visible" | "request"
+	Targets  []string `json:"targets,omitempty"`
+}
+
+type GroupPostResponse struct {
+	Entry      botroom.LedgerEntry       `json:"entry"`
+	Dispatched []botcoord.DispatchResult `json:"dispatched,omitempty"`
+}
+
+type CoordWaitsResponse struct {
+	Waits []botcoord.WaitRecord `json:"waits"`
+	Count int                   `json:"count"`
+}
+
+type CoordWorkActionRequest struct {
+	WorkID string `json:"work_id,omitempty"`
+	BotID  string `json:"bot_id,omitempty"`
+}
+
 // ---------- Backend Interface ----------
 
 // Backend is implemented by both shell.ControlBridge (Live IPC) and control.Headless (Standalone).
@@ -939,4 +1037,22 @@ type Backend interface {
 	CloseCard(ctx context.Context, req CloseCardRequest) (CloseCardResponse, error)
 	ShowCard(ctx context.Context, req ShowCardRequest) (CardSummary, error)
 	ArrangeCards(ctx context.Context, mode string) (ArrangeCardsResponse, error)
+
+	// Identity, Multi-Bot Roster, Groups & Coordination
+	GetIdentity(ctx context.Context) (IdentityResponse, error)
+	SetIdentity(ctx context.Context, req SetIdentityRequest) (IdentityResponse, error)
+	ListBots(ctx context.Context, includePrivate bool) (BotsListResponse, error)
+	CreateBot(ctx context.Context, req BotCreateRequest) (botroster.BotProfile, error)
+	UpdateBot(ctx context.Context, req BotUpdateRequest) (botroster.BotProfile, error)
+	StopBot(ctx context.Context, id string) (botroster.BotProfile, error)
+	DeleteBot(ctx context.Context, id string) (DeleteResponse, error)
+	ListGroups(ctx context.Context) (GroupsListResponse, error)
+	CreateGroup(ctx context.Context, req GroupCreateRequest) (botroom.GroupProfile, error)
+	InviteGroupMember(ctx context.Context, req GroupMemberRequest) (botroom.GroupProfile, error)
+	RemoveGroupMember(ctx context.Context, req GroupMemberRequest) (botroom.GroupProfile, error)
+	PostGroupMessage(ctx context.Context, req GroupPostRequest) (GroupPostResponse, error)
+	CoordStatus(ctx context.Context) (botcoord.StatusSnapshot, error)
+	CoordWaits(ctx context.Context, botID string) (CoordWaitsResponse, error)
+	CoordResume(ctx context.Context, workID string) (botcoord.WorkRecord, error)
+	CoordStop(ctx context.Context, req CoordWorkActionRequest) (DeleteResponse, error)
 }

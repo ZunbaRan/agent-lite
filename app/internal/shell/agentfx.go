@@ -79,6 +79,8 @@ func toolInfo(name string) (app, verb string, write bool) {
 func toolApp(name string) string {
 	name = normalizedToolName(name)
 	switch name {
+	case "note_bot":
+		return ""
 	case "artifact_manage", "artifact_comment", "send_media", "send_file":
 		return "artifact"
 	}

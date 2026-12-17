@@ -549,7 +549,7 @@ func (s *Shell) workbenchSessions() []SessionRecord {
 func (s *Shell) regularSideSessions() []SessionRecord {
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.ID != mainSessionID && r.Kind != "workbench" && r.RelationKind != "side_task" && r.RelationKind != "delegated" {
+		if r.ID != mainSessionID && r.Kind != "workbench" && r.Kind != "bot" && r.Kind != "bot_group" && r.RelationKind != "side_task" && r.RelationKind != "delegated" {
 			out = append(out, r)
 		}
 	}
@@ -1461,8 +1461,13 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 		}
 		return a.side.ID > b.side.ID
 	})
-	mainMatches := q == "" || strings.Contains(strings.ToLower(s.tr("主聊天", "Main Chat")), q)
+	effAgentName := ResolveMachineAgentName()
+	if s.settings != nil {
+		effAgentName = s.settings.get().EffectiveAgentName()
+	}
+	mainMatches := q == "" || strings.Contains(strings.ToLower(s.tr("主聊天", "Main Chat")+" "+effAgentName+" chief"), q)
 	mainUnread := s.consoleMainUnreadCount()
+	coordBadge := s.activeCoordBadgeCount()
 	mainShared := false
 	if mainRec := s.mainSession(); mainRec != nil && len(normalizedMounts(mainRec)) > 0 {
 		mainShared = true
@@ -1523,9 +1528,28 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 				)
 				ui.Row().Key("c-sr-main").Style(mainSt).Role(ui.RoleButton).Label(s.tr("主聊天", "Main Chat")).Children(func() {
 					ui.Icon(lucide.MessageSquare()).Style(style.FontSize(15), style.TextColor(mainIconFg), style.NoShrink(true))
-					ui.Text(s.tr("主聊天", "Main Chat")).Style(
-						style.FontSize(13.5), style.FontWeight(mainFw), style.TextColor(mainFg), style.Grow(1), style.SingleLine(true),
-					)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(0)).Children(func() {
+						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+							ui.Text(effAgentName).Style(
+								style.FontSize(13), style.FontWeight(mainFw), style.TextColor(mainFg), style.SingleLine(true),
+							)
+							ui.Box().Key("c-sr-main-chief").Style(
+								style.Padding(0, 5), style.Radius(999),
+								style.Background(accent.Container), style.NoShrink(true),
+							).Children(func() {
+								ui.Text("Chief").Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(accent.OnContainer))
+							})
+						})
+						ui.Text(s.tr("主聊天", "Main Chat")).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
+					})
+					if coordBadge > 0 {
+						ui.Box().Key("c-sr-main-coord").Style(
+							style.Padding(1, 6), style.Radius(999),
+							style.Background(theme.SurfaceContainer), style.NoShrink(true),
+						).Tooltip(s.tr("在途跨 Bot 协同任务", "Active Multi-Bot coordination")).Children(func() {
+							ui.Text(fmt.Sprint(coordBadge)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.Primary))
+						})
+					}
 					if mainShared {
 						ui.Box().Key("c-sr-main-shared").Style(
 							style.Width(6), style.Height(6), style.Radius(3),
@@ -1600,15 +1624,22 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 						s.startSideChat("", "")
 						s.consoleSwitchView(cViewChat)
 					})
+					addOpt("add-bot", s.tr("新建专职 Bot", "New Specialist Bot"), s.tr("独立 MCP/Skill · 分片记忆", "Dedicated MCP/Skill · Context shard"), lucide.Bot(), func() {
+						s.openCreateBotModal()
+					})
+					addOpt("add-bot-group", s.tr("组建 Bot 群聊", "New Bot Group"), s.tr("多 Bot 零回声协同讨论", "Zero-echo Multi-Bot room"), lucide.Users(), func() {
+						s.openCreateBotGroupModal()
+					})
 					addOpt("add-wb", s.tr("新工作台", "New Workbench"), s.tr("深度任务 · 变更 · 终端", "Deep tasks · Changes · Terminal"), lucide.Folder(), func() {
 						s.openNewWorkbenchModal()
 					})
 				})
 			}
 
-			// Scrollable thread list (Side chats + unpinned quiet "工作台" collapsible tab)
+			// Scrollable thread list (Bots & Groups + Side chats + unpinned quiet "工作台" collapsible tab)
 			ui.ScrollView().Key("c-sr-list").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
+					s.renderSubrailBotsAndGroupsSection(q)
 					if q != "" && !mainMatches && len(filteredWBs) == 0 && len(filteredSides) == 0 {
 						ui.Column().Key("c-sr-empty").Style(
 							style.Padding(20, 12), style.Radius(14), style.Gap(8),
@@ -2007,6 +2038,13 @@ func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	s.console.attachMenuOpen = false
 	s.ClearDraft(s.DraftSessionID())
 	s.markStreamUserSend()
+	if curRec := s.activeSession(); curRec != nil && curRec.Kind == "bot_group" {
+		s.sendBotGroupUserMessage(curRec, txt)
+		return
+	}
+	if !steer && s.handleBotNewPartCommand(s.activeSession(), txt) {
+		return
+	}
 	if !steer && !s.isWorkbenchSessionActive() && !s.hasPendingAttachments() && s.tryHandleConsoleSettingNL(txt) {
 		return
 	}
@@ -2259,6 +2297,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					}
 					ui.Text(chatTitle).Tooltip(chatTitle).Style(style.MinWidth(0), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					s.RenderUnifiedModelCapsule("chat")
+					s.renderBotHeaderCapsules(activeRec)
 					ui.Spacer()
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
@@ -2367,7 +2406,9 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 				)
 				chatInner.Children(func() {
 					s.syncBotIMMotionState()
-					if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() {
+					if activeRec != nil && activeRec.Kind == "bot_group" {
+						s.renderBotGroupConversation(activeRec)
+					} else if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() {
 						s.consoleChatEmptyHero()
 					} else {
 						// Quiet centered time divider for active thread
@@ -2870,6 +2911,7 @@ func (s *Shell) consoleAttachPopover() {
 			})
 		})
 
+		s.renderAttachBotMentions()
 		if len(projects) > 0 {
 			ui.Text(s.tr("项目空间", "Projects")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
@@ -3761,6 +3803,9 @@ func (s *Shell) consoleRightDrawer() {
 			tabBtn("files", s.tr("成果", "Files"), "")
 			tabBtn("todos", s.tr("待办", "Todos"), todoBadgeStr)
 			tabBtn("team", s.tr("动态", "Feed"), "")
+			if s.hasBotConfigDrawerTab() {
+				tabBtn("botcfg", s.tr("Bot 配置", "Bot Config"), "")
+			}
 			if hasBTW {
 				btwBadge := ""
 				if len(sideTasks) > 0 {
@@ -3791,6 +3836,8 @@ func (s *Shell) consoleRightDrawer() {
 		ui.ScrollView().Key("c-rd-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Padding(14, 14, 24, 14), style.Gap(10)).Children(func() {
 				switch tab {
+				case "botcfg":
+					s.consoleRightDrawerBotConfig()
 				case "files":
 					s.consoleRightDrawerFiles()
 				case "todos":

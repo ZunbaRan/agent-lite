@@ -518,10 +518,103 @@ func extractGitSubcommand(args []string) (string, []string) {
 	return "", nil
 }
 
+// DefaultPrivateBotsRoot returns ~/.agent_lite/private-bots (or AGENT_LITE_PRIVATE_BOTS_ROOT).
+func DefaultPrivateBotsRoot() string {
+	if env := strings.TrimSpace(os.Getenv("AGENT_LITE_PRIVATE_BOTS_ROOT")); env != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".agent_lite", "private-bots")
+	}
+	return filepath.Join(home, ".agent_lite", "private-bots")
+}
+
+// SeatbeltOptions configures macOS Seatbelt SBPL generation with kernel-level
+// Private Bot directory isolation for non-Private sessions.
+type SeatbeltOptions struct {
+	AllowedReadDirs  []string
+	AllowedWriteDirs []string
+	DeniedSubpaths   []string
+	AllowNetwork     bool
+	IsPrivateSession bool
+	PrivateBotsRoot  string // defaults to DefaultPrivateBotsRoot() when empty
+}
+
+// ClassifySessionToolCall extends ClassifyToolCallWithRoots with an unconditional
+// application-layer block preventing non-Private sessions from reading, writing,
+// or executing shell commands targeting <private-bots-root> even in ModeFull.
+func ClassifySessionToolCall(mode Mode, workspaceRoot string, mountedRoots []string, privateBotsRoot string, isPrivateSession bool, toolName string, input map[string]any) Decision {
+	if !isPrivateSession {
+		privRoot := strings.TrimSpace(privateBotsRoot)
+		if privRoot == "" {
+			privRoot = DefaultPrivateBotsRoot()
+		}
+		cleanPriv := resolveTargetPath("", privRoot)
+		if cleanPriv != "" {
+			privRoots := []string{cleanPriv}
+			rawPath := extractString(input, "path", "file_path", "filePath", "target_file", "dir", "directory")
+			if rawPath != "" {
+				resolved := resolveTargetPath(workspaceRoot, rawPath)
+				if isWithinAnyRoot(resolved, privRoots) {
+					return deny(fmt.Sprintf("access to Private Bot vault (%s) is strictly denied for non-private sessions", cleanPriv))
+				}
+			}
+			cmd := extractString(input, "command", "cmd", "script")
+			if cmd != "" && (strings.Contains(cmd, "private-bots") || referencesProtectedRoot(cmd, workspaceRoot, privRoots)) {
+				return deny(fmt.Sprintf("shell access to Private Bot vault (%s) is strictly denied for non-private sessions", cleanPriv))
+			}
+		}
+	}
+	return ClassifyToolCallWithRoots(mode, workspaceRoot, mountedRoots, toolName, input)
+}
+
+func referencesProtectedRoot(cmd, workspaceRoot string, protectedRoots []string) bool {
+	for _, seg := range splitShellSegments(cmd) {
+		for _, tok := range tokenizeSegment(seg) {
+			if strings.HasPrefix(tok, "-") || isEnvAssign(tok) {
+				continue
+			}
+			if looksLikeExternalPath(tok) || strings.Contains(tok, "/") {
+				resolved := resolveTargetPath(workspaceRoot, tok)
+				if isWithinAnyRoot(resolved, protectedRoots) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// BuildSessionSeatbeltProfile generates a macOS sandbox-exec SBPL profile that
+// automatically appends `(deny file-read* file-write* (subpath "<private-bots-root>"))`
+// for all non-Private sessions, blocking shell subprocesses at the XNU kernel layer.
+func BuildSessionSeatbeltProfile(opts SeatbeltOptions) string {
+	denied := append([]string(nil), opts.DeniedSubpaths...)
+	if !opts.IsPrivateSession {
+		privRoot := strings.TrimSpace(opts.PrivateBotsRoot)
+		if privRoot == "" {
+			privRoot = DefaultPrivateBotsRoot()
+		}
+		if privRoot != "" {
+			denied = append(denied, privRoot)
+		}
+	}
+	return BuildSeatbeltProfileWithDeny(opts.AllowedReadDirs, opts.AllowedWriteDirs, denied, opts.AllowNetwork)
+}
+
 // BuildSeatbeltProfile generates a macOS sandbox-exec SBPL profile allowing
 // read access to allowedReadDirs, read+write access to allowedWriteDirs, and
 // optional network access.
 func BuildSeatbeltProfile(allowedReadDirs, allowedWriteDirs []string, allowNetwork bool) string {
+	return BuildSeatbeltProfileWithDeny(allowedReadDirs, allowedWriteDirs, nil, allowNetwork)
+}
+
+// BuildSeatbeltProfileWithDeny generates a macOS sandbox-exec SBPL profile and
+// appends explicit `(deny file-read* file-write* (subpath ...))` directives AFTER
+// all allow rules so Seatbelt's last-match-wins evaluator enforces kernel-level
+// subpath isolation even when a parent directory was allowed.
+func BuildSeatbeltProfileWithDeny(allowedReadDirs, allowedWriteDirs, deniedSubpaths []string, allowNetwork bool) string {
 	var b strings.Builder
 	b.WriteString("(version 1)\n")
 	b.WriteString("(deny default)\n\n")
@@ -587,6 +680,21 @@ func BuildSeatbeltProfile(allowedReadDirs, allowedWriteDirs []string, allowNetwo
 		b.WriteByte('\n')
 	}
 
+	if len(deniedSubpaths) > 0 {
+		b.WriteString("; Kernel-enforced denied subpaths (e.g. Private Bot one-way vault isolation)\n")
+		seen := map[string]bool{}
+		for _, dir := range deniedSubpaths {
+			for _, clean := range expandSBPLCanonicalVariants(dir) {
+				if clean == "" || seen[clean] {
+					continue
+				}
+				seen[clean] = true
+				fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %q))\n", clean)
+			}
+		}
+		b.WriteByte('\n')
+	}
+
 	if allowNetwork {
 		b.WriteString("; Network access enabled\n")
 		b.WriteString("(allow network*)\n")
@@ -602,14 +710,29 @@ func cleanSBPLDir(dir string) string {
 	if dir == "" {
 		return ""
 	}
+	dir = escapeSBPLPath(dir)
 	dir = expandHome(dir)
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	if eval, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = eval
-	}
+	dir = evalSymlinksNearestAncestor(filepath.Clean(dir))
 	return escapeSBPLPath(filepath.Clean(dir))
+}
+
+func expandSBPLCanonicalVariants(dir string) []string {
+	raw := strings.TrimSpace(dir)
+	if raw == "" {
+		return nil
+	}
+	raw = escapeSBPLPath(expandHome(raw))
+	if abs, err := filepath.Abs(raw); err == nil {
+		raw = filepath.Clean(abs)
+	}
+	canon := evalSymlinksNearestAncestor(raw)
+	if canon != raw && canon != "" {
+		return []string{escapeSBPLPath(canon), escapeSBPLPath(raw)}
+	}
+	return []string{escapeSBPLPath(canon)}
 }
 
 func escapeSBPLPath(p string) string {

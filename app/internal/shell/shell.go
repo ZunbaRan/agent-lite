@@ -20,6 +20,7 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/artifact"
 	"agentlite/internal/bgmgr"
+	"agentlite/internal/botpool"
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
@@ -188,6 +189,7 @@ type Shell struct {
 	bgStore  *bgmgr.Store
 	wikiLLM     memory.LLMFunc
 	modelBroker *modelbroker.HostBroker
+	botSvc      *botpool.Service
 	modRT       *moduleRuntime
 	modRTMu     sync.Mutex
 	modWV       *moduleWebViewHost
@@ -365,6 +367,7 @@ type Options struct {
 	BGStore        *bgmgr.Store
 	WikiLLM        memory.LLMFunc
 	ModelBroker    *modelbroker.HostBroker
+	BotService     *botpool.Service
 	BackendFactory BackendFactory
 	PB             *pbhost.Host
 	UIChinese    bool
@@ -421,7 +424,7 @@ func New(o Options) (*Shell, error) {
 	skSt := sysmgr.NewSkillStore(agentDir)
 	s := &Shell{data: o.Data, reg: o.Registry, bus: o.Bus, backend: o.Backend, suggester: o.Suggester, distiller: o.Distiller, dir: o.Dir, agentDir: agentDir, sessionDir: o.SessionDir, settings: st,
 		mcpStore: mcpSt, skStore: skSt, connStore: sysmgr.NewConnectorStore(agentDir, mcpSt, skSt),
-		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, modelBroker: o.ModelBroker, backendFactory: o.BackendFactory,
+		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, modelBroker: o.ModelBroker, botSvc: o.BotService, backendFactory: o.BackendFactory,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
 		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{},
 		rev: ui.NewSignal(uint64(0)), themeS: ui.NewSignal(theme.Pieces()),
@@ -432,6 +435,7 @@ func New(o Options) (*Shell, error) {
 	s.frags.s = s
 	s.chat.sel = -1
 	s.initSessions()
+	s.initBotService()
 	s.clip.self = macos.SelfBundleID()
 	s.chat.status = agent.Starting
 	if o.Backend != nil {

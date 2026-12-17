@@ -178,9 +178,11 @@ type chat struct {
 	queuedCount         int                     // number of follow-up messages queued behind an active running turn
 	sideTaskAnnotations []sideTaskAnnotation    // numbered Side Task excerpts quoted back into parent composer
 
-	keyInput   string
-	keyError   string
-	installing bool
+	keyInput       string
+	keyError       string
+	setupAgentName string
+	setupNameInit  bool
+	installing     bool
 
 	// suggestions (suggest.go)
 	focusIn   bool

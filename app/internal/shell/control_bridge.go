@@ -12,6 +12,9 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
+	"agentlite/internal/botcoord"
+	"agentlite/internal/botroom"
+	"agentlite/internal/botroster"
 	"agentlite/internal/card"
 	"agentlite/internal/control"
 	"agentlite/internal/memory"
@@ -1069,11 +1072,7 @@ func (b *ControlBridge) applySettingFallbackLocked(rawLower, canon string, value
 		b.s.invalidate()
 	case "a2a-name":
 		name := strings.TrimSpace(fmt.Sprint(value))
-		if name == "" {
-			return control.ErrInvalidArg("agent name cannot be empty")
-		}
-		b.s.settings.update(func(x *Settings) { x.AgentName = name })
-		b.s.invalidate()
+		b.s.applyAgentNameSetting(name)
 	default:
 		return control.ErrNotFound("unsupported setting: " + canon)
 	}
@@ -1685,4 +1684,267 @@ func (b *ControlBridge) ArrangeCards(ctx context.Context, mode string) (control.
 		b.s.setArrange(m)
 	})
 	return control.ArrangeCardsResponse{Arrange: m}, nil
+}
+
+// ---------- Identity, Multi-Bot, Group & Coordination Live Bridge ----------
+
+func (b *ControlBridge) GetIdentity(ctx context.Context) (control.IdentityResponse, error) {
+	var resp control.IdentityResponse
+	b.s.runOnUI(func() {
+		st := b.s.Settings()
+		cfgName := strings.TrimSpace(st.AgentName)
+		mach := ResolveMachineAgentName()
+		resp = control.IdentityResponse{
+			EffectiveName:  st.EffectiveAgentName(),
+			ConfiguredName: cfgName,
+			MachineName:    mach,
+			UsingMachine:   cfgName == "",
+			AgentID:        strings.TrimSpace(st.AgentID),
+		}
+	})
+	return resp, nil
+}
+
+func (b *ControlBridge) SetIdentity(ctx context.Context, req control.SetIdentityRequest) (control.IdentityResponse, error) {
+	next := strings.TrimSpace(req.Name)
+	if req.Clear {
+		next = ""
+	}
+	b.s.runOnUI(func() {
+		b.s.applyAgentNameSetting(next)
+	})
+	return b.GetIdentity(ctx)
+}
+
+func (b *ControlBridge) ListBots(ctx context.Context, includePrivate bool) (control.BotsListResponse, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return control.BotsListResponse{}, control.ErrInternal("bot service unavailable")
+	}
+	bots := svc.Roster.List(includePrivate)
+	return control.BotsListResponse{Bots: bots, Count: len(bots)}, nil
+}
+
+func (b *ControlBridge) CreateBot(ctx context.Context, req control.BotCreateRequest) (botroster.BotProfile, error) {
+	var (
+		out botroster.BotProfile
+		err error
+	)
+	b.s.runOnUI(func() {
+		out, _, err = b.s.CreateSpecialistBotSession(botroster.CreateBotRequest{
+			Name:           req.Name,
+			Handle:         req.Handle,
+			Role:           req.Role,
+			SystemPrompt:   req.SystemPrompt,
+			Private:        req.Private,
+			Model:          req.Model,
+			Thinking:       req.Thinking,
+			WorkDir:        req.WorkDir,
+			PermissionMode: req.PermissionMode,
+			MCPStates:      req.MCPStates,
+			SkillStates:    req.SkillStates,
+		})
+	})
+	if err != nil {
+		return botroster.BotProfile{}, control.ErrInvalidArg(err.Error())
+	}
+	return out, nil
+}
+
+func (b *ControlBridge) UpdateBot(ctx context.Context, req control.BotUpdateRequest) (botroster.BotProfile, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return botroster.BotProfile{}, control.ErrInternal("bot service unavailable")
+	}
+	target, ok := svc.Roster.Get(req.ID, true)
+	if !ok {
+		return botroster.BotProfile{}, control.ErrNotFound("bot not found: " + req.ID)
+	}
+	var (
+		out botroster.BotProfile
+		err error
+	)
+	b.s.runOnUI(func() {
+		out, err = b.s.UpdateBotProfileAndSession(target.ID, botroster.UpdateBotPatch{
+			Name:           req.Name,
+			Handle:         req.Handle,
+			Role:           req.Role,
+			SystemPrompt:   req.SystemPrompt,
+			Private:        req.Private,
+			Model:          req.Model,
+			Thinking:       req.Thinking,
+			WorkDir:        req.WorkDir,
+			PermissionMode: req.PermissionMode,
+			MCPStates:      req.MCPStates,
+			SkillStates:    req.SkillStates,
+		})
+	})
+	if err != nil {
+		return botroster.BotProfile{}, control.ErrInvalidArg(err.Error())
+	}
+	return out, nil
+}
+
+func (b *ControlBridge) StopBot(ctx context.Context, id string) (botroster.BotProfile, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return botroster.BotProfile{}, control.ErrInternal("bot service unavailable")
+	}
+	target, ok := svc.Roster.Get(id, true)
+	if !ok {
+		return botroster.BotProfile{}, control.ErrNotFound("bot not found: " + id)
+	}
+	bp, err := svc.Roster.Stop(target.ID)
+	if err != nil {
+		return botroster.BotProfile{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.runOnUI(func() { b.s.invalidate() })
+	return bp, nil
+}
+
+func (b *ControlBridge) DeleteBot(ctx context.Context, id string) (control.DeleteResponse, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return control.DeleteResponse{}, control.ErrInternal("bot service unavailable")
+	}
+	target, ok := svc.Roster.Get(id, true)
+	if !ok {
+		return control.DeleteResponse{}, control.ErrNotFound("bot not found: " + id)
+	}
+	var err error
+	b.s.runOnUI(func() {
+		err = b.s.DeleteSpecialistBotSession(target.ID)
+	})
+	if err != nil {
+		return control.DeleteResponse{}, control.ErrInvalidArg(err.Error())
+	}
+	return control.DeleteResponse{ID: target.ID, Deleted: true}, nil
+}
+
+func (b *ControlBridge) ListGroups(ctx context.Context) (control.GroupsListResponse, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return control.GroupsListResponse{}, control.ErrInternal("bot service unavailable")
+	}
+	grps := svc.Rooms.ListGroups()
+	return control.GroupsListResponse{Groups: grps, Count: len(grps)}, nil
+}
+
+func (b *ControlBridge) CreateGroup(ctx context.Context, req control.GroupCreateRequest) (botroom.GroupProfile, error) {
+	var (
+		grp botroom.GroupProfile
+		err error
+	)
+	b.s.runOnUI(func() {
+		grp, _, err = b.s.CreateBotGroupSession(botroom.CreateGroupRequest{
+			Name:               req.Name,
+			Mode:               botroom.ParseRoomMode(req.Mode),
+			AdminBotID:         req.AdminBotID,
+			MemberIDs:          req.Members,
+			ScopeKey:           req.ScopeKey,
+			BridgePrivateBrief: req.BridgePrivateBrief,
+		})
+	})
+	if err != nil {
+		return botroom.GroupProfile{}, control.ErrInvalidArg(err.Error())
+	}
+	return grp, nil
+}
+
+func (b *ControlBridge) InviteGroupMember(ctx context.Context, req control.GroupMemberRequest) (botroom.GroupProfile, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return botroom.GroupProfile{}, control.ErrInternal("bot service unavailable")
+	}
+	grp, err := svc.Rooms.InviteMember(req.GroupID, req.BotID)
+	if err != nil {
+		return botroom.GroupProfile{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.runOnUI(func() { b.s.invalidate() })
+	return grp, nil
+}
+
+func (b *ControlBridge) RemoveGroupMember(ctx context.Context, req control.GroupMemberRequest) (botroom.GroupProfile, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return botroom.GroupProfile{}, control.ErrInternal("bot service unavailable")
+	}
+	grp, err := svc.Rooms.RemoveMember(req.GroupID, req.BotID)
+	if err != nil {
+		return botroom.GroupProfile{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.runOnUI(func() { b.s.invalidate() })
+	return grp, nil
+}
+
+func (b *ControlBridge) PostGroupMessage(ctx context.Context, req control.GroupPostRequest) (control.GroupPostResponse, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return control.GroupPostResponse{}, control.ErrInternal("bot service unavailable")
+	}
+	grp, ok := svc.Rooms.GetGroup(req.GroupID)
+	if !ok {
+		return control.GroupPostResponse{}, control.ErrNotFound("group not found: " + req.GroupID)
+	}
+	entry, disp, err := svc.PostToGroup(ctx, req.SenderID, grp.ID, req.Message, req.Intent, req.Targets)
+	if err != nil {
+		return control.GroupPostResponse{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.runOnUI(func() { b.s.invalidate() })
+	return control.GroupPostResponse{Entry: entry, Dispatched: disp}, nil
+}
+
+func (b *ControlBridge) CoordStatus(ctx context.Context) (botcoord.StatusSnapshot, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return botcoord.StatusSnapshot{}, control.ErrInternal("bot service unavailable")
+	}
+	return svc.Coord.Status()
+}
+
+func (b *ControlBridge) CoordWaits(ctx context.Context, botID string) (control.CoordWaitsResponse, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return control.CoordWaitsResponse{}, control.ErrInternal("bot service unavailable")
+	}
+	waits, err := svc.Coord.ListOpenWaits(botID)
+	if err != nil {
+		return control.CoordWaitsResponse{}, control.ErrInternal(err.Error())
+	}
+	return control.CoordWaitsResponse{Waits: waits, Count: len(waits)}, nil
+}
+
+func (b *ControlBridge) CoordResume(ctx context.Context, workID string) (botcoord.WorkRecord, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return botcoord.WorkRecord{}, control.ErrInternal("bot service unavailable")
+	}
+	wk, err := svc.Coord.ResumeWork(workID)
+	if err != nil {
+		return botcoord.WorkRecord{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.runOnUI(func() { b.s.invalidate() })
+	return wk, nil
+}
+
+func (b *ControlBridge) CoordStop(ctx context.Context, req control.CoordWorkActionRequest) (control.DeleteResponse, error) {
+	svc := b.s.BotService()
+	if svc == nil {
+		return control.DeleteResponse{}, control.ErrInternal("bot service unavailable")
+	}
+	if strings.TrimSpace(req.BotID) != "" {
+		if err := svc.Coord.StopBotWorks(req.BotID); err != nil {
+			return control.DeleteResponse{}, control.ErrInvalidArg(err.Error())
+		}
+		b.s.runOnUI(func() { b.s.invalidate() })
+		return control.DeleteResponse{ID: req.BotID, Deleted: true}, nil
+	}
+	if strings.TrimSpace(req.WorkID) == "" {
+		return control.DeleteResponse{}, control.ErrInvalidArg("work_id or bot_id is required")
+	}
+	if _, err := svc.Coord.StopWork(req.WorkID); err != nil {
+		return control.DeleteResponse{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.runOnUI(func() { b.s.invalidate() })
+	return control.DeleteResponse{ID: req.WorkID, Deleted: true}, nil
 }

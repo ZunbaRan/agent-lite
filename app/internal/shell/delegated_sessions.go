@@ -129,8 +129,8 @@ func (s *Shell) CheckDelegationPolicyForSession(sessionID, toolName string, inpu
 	})
 
 	if isCreate {
-		if caller == nil || caller.Kind != "workbench" {
-			return true, "Independent child sessions (父子线程) are only available in Workbench (workspace) mode, not in Bot / Personal Chat mode. Use bg_task_dispatch for background workers in chat, or switch to a Workbench session for parent-child threads."
+		if caller == nil || (caller.Kind != "workbench" && caller.ID != mainSessionID && !caller.IsMainBot()) {
+			return true, "Independent child sessions (父子线程) can only be spawned from Workbench (workspace) sessions or the Main Chief Agent (main), not from non-main side/specialist Bot threads."
 		}
 		if caller.RelationKind == "delegated" && !nestedAllowed {
 			return true, "Nested delegation is disabled (chatSession.nestedDelegation=false): delegated child sessions cannot spawn further child sessions. Ask the user to enable 「允许多层委派」 in Settings → Developer Mode, or execute the work directly."
@@ -269,8 +269,8 @@ func (s *Shell) CreateDelegatedChatSession(ctx context.Context, req mcpserver.Cr
 			callerID = mainSessionID
 		}
 		caller := s.sessionByID(callerID)
-		if caller == nil || caller.Kind != "workbench" {
-			createErr = fmt.Errorf("independent child sessions (父子线程) are only available in workbench (workspace) mode, not bot/chat mode")
+		if caller == nil || (caller.Kind != "workbench" && caller.ID != mainSessionID && !caller.IsMainBot()) {
+			createErr = fmt.Errorf("independent child sessions (父子线程) are only available from workbench sessions or main chief agent")
 			return
 		}
 		parentTitle = caller.Title

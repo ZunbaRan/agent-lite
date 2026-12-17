@@ -456,3 +456,75 @@ func TestBuildSeatbeltProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestSeatbeltPrivateBotsKernelAndAppLayerDeny(t *testing.T) {
+	baseDir := t.TempDir()
+	pubDir := filepath.Join(baseDir, "public-ws")
+	privRoot := filepath.Join(baseDir, "private-bots")
+	secretDir := filepath.Join(privRoot, "bot-secret", "workspace")
+	if err := os.MkdirAll(pubDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pubFile := filepath.Join(pubDir, "hello.txt")
+	secretFile := filepath.Join(secretDir, "ledger.txt")
+	_ = os.WriteFile(pubFile, []byte("PUBLIC_OK"), 0o600)
+	_ = os.WriteFile(secretFile, []byte("TOP_SECRET_PRIVATE_BOT_DATA"), 0o600)
+
+	// 1. Application-level tool classification MUST deny non-private sessions even in ModeFull!
+	decRead := ClassifySessionToolCall(ModeFull, pubDir, nil, privRoot, false, "read_file", map[string]any{"path": secretFile})
+	if !decRead.Deny {
+		t.Fatalf("expected non-private read of private-bots denied even in ModeFull, got %+v", decRead)
+	}
+	decBash := ClassifySessionToolCall(ModeFull, pubDir, nil, privRoot, false, "bash", map[string]any{"command": "cat " + secretFile})
+	if !decBash.Deny {
+		t.Fatalf("expected non-private bash reading private-bots denied even in ModeFull, got %+v", decBash)
+	}
+	// Private session accessing its own vault is allowed.
+	decPriv := ClassifySessionToolCall(ModeAutoSafe, secretDir, nil, privRoot, true, "read_file", map[string]any{"path": secretFile})
+	if !decPriv.Allow {
+		t.Fatalf("expected private bot allowed to read its own workspace, got %+v", decPriv)
+	}
+
+	// 2. Seatbelt SBPL profile for non-private session MUST contain `(deny file-read* file-write* (subpath "..."))`
+	// AFTER parent allow rules, and enforce real XNU kernel denial via sandbox-exec on macOS!
+	nonPrivProfile := BuildSessionSeatbeltProfile(SeatbeltOptions{
+		AllowedReadDirs:  []string{baseDir},
+		AllowedWriteDirs: []string{baseDir},
+		AllowNetwork:     false,
+		IsPrivateSession: false,
+		PrivateBotsRoot:  privRoot,
+	})
+	if !strings.Contains(nonPrivProfile, `(deny file-read* file-write* (subpath `) {
+		t.Fatalf("missing private-bots Seatbelt deny directive:\n%s", nonPrivProfile)
+	}
+
+	privProfile := BuildSessionSeatbeltProfile(SeatbeltOptions{
+		AllowedReadDirs:  []string{secretDir},
+		AllowedWriteDirs: []string{secretDir},
+		AllowNetwork:     false,
+		IsPrivateSession: true,
+		PrivateBotsRoot:  privRoot,
+	})
+	if strings.Contains(privProfile, `(deny file-read* file-write* (subpath `) {
+		t.Fatalf("private session profile must not deny private-bots root:\n%s", privProfile)
+	}
+
+	if runtime.GOOS == "darwin" {
+		if sbExec, err := exec.LookPath("sandbox-exec"); err == nil {
+			// Public file under baseDir is readable by non-private session:
+			pubOut, err := exec.Command(sbExec, "-p", nonPrivProfile, "/bin/cat", pubFile).CombinedOutput()
+			if err != nil || string(pubOut) != "PUBLIC_OK" {
+				t.Fatalf("expected non-private session to read public file: err=%v out=%q", err, string(pubOut))
+			}
+			// Secret file under baseDir/private-bots MUST BE BLOCKED BY MACOS KERNEL!
+			secOut, err := exec.Command(sbExec, "-p", nonPrivProfile, "/bin/cat", secretFile).CombinedOutput()
+			if err == nil || strings.Contains(string(secOut), "TOP_SECRET") {
+				t.Fatalf("CRITICAL KERNEL ISOLATION FAILURE: sandbox-exec allowed reading private-bots secret! out=%q\nprofile:\n%s",
+					string(secOut), nonPrivProfile)
+			}
+		}
+	}
+}

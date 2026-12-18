@@ -351,10 +351,8 @@ func TestConsoleFileSpaceTeamPersonalAndDomainSync(t *testing.T) {
 		t.Fatalf("expected Settings -> connectors, got view=%q tab=%q", e.s.console.view, ve.settingsTab)
 	}
 
-	// Disable growth-campaign domain in Settings -> File Space hides bm-brand & bm-marketing
-	if err := ct.Click("工作模块"); err != nil {
-		t.Fatalf("click domains tab: %v", err)
-	}
+	// Disable growth-campaign domain via Developer Project Templates -> File Space hides bm-brand & bm-marketing
+	e.s.NavigateToConsoleSetting("domains", "domain-modules", cViewFiles)
 	settle(ct)
 	if err := ct.Click("增长与内容"); err != nil {
 		t.Fatalf("toggle growth-campaign off: %v", err)
@@ -686,11 +684,22 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 	e.s.consoleSwitchView(cViewSettings)
 	settle(ct)
 
-	// Tab 1: 工作模块
+	// Default Settings navigation is clean (Bots, 连接器, 团队, 规则; developer slots hidden unless DeveloperMode=true)
+	navTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"Bots", "团队", "规则", "连接器"} {
+		if !strings.Contains(navTxt, want) {
+			t.Fatalf("Settings nav missing %q; got: %s", want, navTxt)
+		}
+	}
+	if strings.Contains(navTxt, "工作模块") {
+		t.Fatalf("confusing 工作模块 tab must be removed from primary Settings nav; got: %s", navTxt)
+	}
+	e.s.NavigateToConsoleSetting("domains", "domain-modules", cViewChat)
+	settle(ct)
 	domTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"工作模块", "团队", "规则", "连接器", "domain.registry", "project.businessPanel"} {
+	for _, want := range []string{"domain.registry", "project.businessPanel"} {
 		if !strings.Contains(domTxt, want) {
-			t.Fatalf("Settings domains tab missing %q; got: %s", want, domTxt)
+			t.Fatalf("Developer slots tab missing %q; got: %s", want, domTxt)
 		}
 	}
 

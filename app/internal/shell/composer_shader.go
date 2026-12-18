@@ -2,6 +2,8 @@ package shell
 
 import (
 	_ "embed"
+	"math"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -18,6 +20,8 @@ var (
 	ringSource string
 	//go:embed shaders/shimmer.kage
 	shimmerSource string
+	//go:embed shaders/lamp.kage
+	lampSource string
 
 	composerRing  = shader.MustCompile(ringSource)
 	ringPhase     = composerRing.Uniform("Phase")
@@ -32,6 +36,12 @@ var (
 	shimmerPhase  = statusShimmer.Uniform("Phase")
 	shimmerBase   = statusShimmer.Uniform("Base")
 	shimmerShine  = statusShimmer.Uniform("Shine")
+
+	sidebarLamp       = shader.MustCompile(lampSource)
+	lampUniformX      = sidebarLamp.Uniform("X")
+	lampUniformPower  = sidebarLamp.Uniform("Strength")
+	lampUniformRadius = sidebarLamp.Uniform("Radius")
+	lampUniformHot    = sidebarLamp.Uniform("Hot")
 )
 
 const composerGlowPad = 9
@@ -40,10 +50,37 @@ func (s *Shell) canAnimateShader(p *ui.Painter) bool {
 	return s.panel != nil && s.chat.running && !p.ReduceMotion() && p.Accelerated()
 }
 
+func (s *Shell) isAnyShellWindowFocused() bool {
+	if s.panel == nil {
+		return true
+	}
+	if s.console.win != nil && s.console.win.IsFocused() {
+		return true
+	}
+	if s.panel.IsFocused() {
+		return true
+	}
+	if s.lite.win != nil && s.lite.win.IsFocused() {
+		return true
+	}
+	return false
+}
+
+// requestShaderTick requests full-rate 60/120Hz frames when any Agent Lite window
+// is focused, and throttles natively to 20fps via p.AnimationFrameRate(20) when
+// unfocused to save GPU/battery while an agent works in the background.
+func (s *Shell) requestShaderTick(p *ui.Painter) {
+	if s.isAnyShellWindowFocused() {
+		p.AnimationFrame()
+		return
+	}
+	p.AnimationFrameRate(20)
+}
+
 func ringValues(radius float32, accent theme.SeedPalette) *shader.Values {
 	// A white tip disappears against a light field.
 	tip := accent.Primary.Mix(accent.Container, 0.75)
-	if theme.Skin() == theme.SkinDark {
+	if theme.IsDark() {
 		tip = theme.PureWhite
 	}
 	return composerRing.NewValues().Float(ringPad, composerGlowPad).Float(ringRadius, radius).
@@ -70,7 +107,7 @@ func (s *Shell) composerRingPainter(st *streamAnimState, radius float32) func(*u
 		t := min(1, max(0, float32(now.Sub(st.turnGlowStart))/float32(220*time.Millisecond)))
 		values.Float(ringPhase, phase).Float(ringStrength, t*(2-t))
 		composerRing.Draw(p, r, shader.Options{Values: values})
-		p.AnimationFrame()
+		s.requestShaderTick(p)
 	}
 }
 
@@ -114,6 +151,107 @@ func (s *Shell) streamStatusLabel(label func() string, font style.Attr, base sty
 		statusShimmer.Fill(p, r, shader.Options{Values: values.Float(shimmerPhase, phase)}, func() {
 			p.Text(layout, r.X, r.Y, theme.PureWhite)
 		})
-		p.AnimationFrame()
+		s.requestShaderTick(p)
 	})
+}
+
+type lampTrackState struct {
+	curX      float32
+	targetX   float32
+	strength  float32
+	hovering  bool
+	init      bool
+	lastFrame time.Time
+}
+
+var (
+	lampTrackMu sync.Mutex
+	lampTracks  = map[string]*lampTrackState{}
+)
+
+// attachSidebarLamp adds a restrained 72px OKLab hover-glide spotlight across
+// sidebar rows (Chief / Specialist Bots / Groups / Workbenches). It requests
+// zero frames at rest and disables automatically under ReduceMotion or headless tests.
+func (s *Shell) attachSidebarLamp(key string, radius float32, el ui.Element) ui.Element {
+	if s.panel == nil {
+		return el
+	}
+	lampTrackMu.Lock()
+	tr := lampTracks[key]
+	if tr == nil {
+		tr = &lampTrackState{}
+		lampTracks[key] = tr
+	}
+	lampTrackMu.Unlock()
+
+	accent := s.consoleAccent()
+	el.OnPointerMove(func(x, _ float32) {
+		b := el.Bounds()
+		relX := x - b.X
+		lampTrackMu.Lock()
+		tr.targetX = relX
+		if !tr.init {
+			tr.curX = relX
+			tr.init = true
+		}
+		tr.hovering = true
+		lampTrackMu.Unlock()
+		if el.Valid() {
+			el.Repaint()
+		}
+	}).OnHover(func(in bool) {
+		if !in {
+			lampTrackMu.Lock()
+			tr.hovering = false
+			lampTrackMu.Unlock()
+			if el.Valid() {
+				el.Repaint()
+			}
+		}
+	})
+
+	vals := sidebarLamp.NewValues().Float(lampUniformRadius, radius)
+	el.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if p.ReduceMotion() || !p.Accelerated() || r.W <= 0 || r.H <= 0 {
+			return
+		}
+		now := p.Now()
+		lampTrackMu.Lock()
+		dt := float64(1.0 / 60.0)
+		if !tr.lastFrame.IsZero() {
+			if d := now.Sub(tr.lastFrame).Seconds(); d > 0 && d < 0.25 {
+				dt = d
+			}
+		}
+		tr.lastFrame = now
+		decay := float32(math.Pow(0.78, dt*60.0))
+		tr.curX = tr.targetX + (tr.curX-tr.targetX)*decay
+		goalStr := float32(0)
+		if tr.hovering {
+			goalStr = 1
+		}
+		tr.strength = goalStr + (tr.strength-goalStr)*decay
+		curX, strength, hovering := tr.curX, tr.strength, tr.hovering
+		diffX := float32(math.Abs(float64(tr.curX - tr.targetX)))
+		if !hovering && strength < 0.008 {
+			tr.strength = 0
+			strength = 0
+		}
+		lampTrackMu.Unlock()
+
+		if strength <= 0.005 {
+			return
+		}
+		hotAlpha := float32(0.085)
+		if theme.IsDark() {
+			hotAlpha = 0.12
+		}
+		hot := accent.Primary.MixOklab(theme.PureWhite, 0.35).Alpha(hotAlpha)
+		vals.Float(lampUniformX, curX).Float(lampUniformPower, strength).Color(lampUniformHot, hot)
+		sidebarLamp.Draw(p, r, shader.Options{Values: vals})
+		if diffX > 0.15 || (hovering && strength < 0.992) || (!hovering && strength > 0.008) {
+			p.AnimationFrame()
+		}
+	})
+	return el
 }

@@ -1,17 +1,24 @@
 package modelbroker
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"math"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"pi-go/pkg/ai"
 	"pi-go/pkg/ai/deepseek"
@@ -113,7 +120,7 @@ func TestCompleteRegistry(t *testing.T) {
 			t.Error(err)
 		}
 		if body.Model != "deepseek-v4-flash" || body.Tools != nil || body.Thinking.Type != "disabled" || body.MaxTokens != 40 || body.Temperature != 0.4 ||
-			!slices.Equal(body.Messages, []Message{{"system", "sys\n\nextra"}, {"user", "one"}, {"assistant", "two"}, {"user", "three"}}) {
+			!reflect.DeepEqual(body.Messages, []Message{{Role: "system", Content: "sys\n\nextra"}, {Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}, {Role: "user", Content: "three"}}) {
 			t.Errorf("request %+v", body)
 		}
 		const sse = `data: {"choices":[{"index":0,"delta":{"content":"你"}}]}
@@ -127,7 +134,7 @@ data: [DONE]
 	})}
 	b.reg.RegisterAPIDriver(driver)
 	temp := 0.4
-	req := ChatRequest{System: "sys", Messages: []Message{{"system", "extra"}, {"user", "one"}, {"assistant", "two"}, {"user", "three"}}, Temperature: &temp, MaxOutputTokens: 80}
+	req := ChatRequest{System: "sys", Messages: []Message{{Role: "system", Content: "extra"}, {Role: "user", Content: "one"}, {Role: "assistant", Content: "two"}, {Role: "user", Content: "three"}}, Temperature: &temp, MaxOutputTokens: 80}
 	resp, err := b.Complete(t.Context(), Caller{ModuleID: "m", MaxOutputTokens: 40}, req)
 	if err != nil || resp.Tier != TierDefault || resp.Text != "你好" || resp.Usage != (Usage{11, 2, 13}) {
 		t.Fatal(resp, err)
@@ -156,7 +163,7 @@ func TestValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []ChatRequest{
-		{}, {Messages: []Message{{"tool", "a"}}}, {Messages: []Message{{"mcp", "b"}}},
+		{}, {Messages: []Message{{Role: "tool", Content: "a"}}}, {Messages: []Message{{Role: "mcp", Content: "b"}}},
 		{System: "一二", Messages: request().Messages}, {Messages: request().Messages, MaxOutputTokens: -1},
 		{Tier: "other", Messages: request().Messages}, {Messages: request().Messages, ResponseFormat: &ResponseFormat{Type: "xml"}},
 	} {
@@ -525,4 +532,175 @@ func TestUpstreamToolRejected(t *testing.T) {
 	}); err != ErrModelUnavailable {
 		t.Fatal(err)
 	}
+}
+
+func makeMiniPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	img.SetNRGBA(2, 2, color.NRGBA{R: 255, G: 80, B: 40, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestTierVisionAndMultimodalMessages(t *testing.T) {
+	ctx := t.Context()
+	pngBytes := makeMiniPNG(t)
+	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+
+	var sawImageURLs []string
+	var sawModel string
+
+	b := New(Config{
+		APIKey:       "vision-key",
+		DefaultModel: "deepseek-chat", // text-only default; TierVision must still resolve vision-capable model!
+		BaseURL:      "https://vision.invalid/v1",
+	})
+	driver := openai.New()
+	driver.Client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		sawModel, _ = payload["model"].(string)
+		if msgs, ok := payload["messages"].([]any); ok {
+			for _, rawM := range msgs {
+				m, _ := rawM.(map[string]any)
+				if parts, ok := m["content"].([]any); ok {
+					for _, rawP := range parts {
+						p, _ := rawP.(map[string]any)
+						if p["type"] == "image_url" {
+							if iu, ok := p["image_url"].(map[string]any); ok {
+								if u, _ := iu["url"].(string); u != "" {
+									sawImageURLs = append(sawImageURLs, u)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		const sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"seen\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":300,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n"
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, nil
+	})}
+	b.reg.RegisterAPIDriver(driver)
+
+	// Default caller (empty AllowedTiers) cannot access TierVision unless permitted.
+	if _, err := b.Complete(ctx, Caller{ModuleID: "unpriv"}, ChatRequest{
+		Tier:     TierVision,
+		Messages: []Message{{Role: "user", Content: "look"}},
+	}); err != ErrPermissionDenied {
+		t.Fatalf("expected ErrPermissionDenied for unprivileged TierVision call, got %v", err)
+	}
+
+	priv := Caller{ModuleID: "vision-mod", AllowedTiers: []Tier{TierFast, TierVision}}
+	caps := b.Capabilities(ctx, priv)
+	if !caps.Available || len(caps.Tiers) != 2 || caps.Tiers[1].Tier != TierVision || caps.Tiers[1].Model != "deepseek-v4-flash" {
+		t.Fatalf("unexpected TierVision capabilities: %+v", caps)
+	}
+
+	resp, err := b.Complete(ctx, priv, ChatRequest{
+		Tier: TierVision,
+		Messages: []Message{{
+			Role:          "user",
+			Content:       "Compare both images",
+			Images:        [][]byte{pngBytes},
+			ImageDataURLs: []string{dataURL},
+		}},
+	})
+	if err != nil || resp.Text != "seen" || resp.Tier != TierVision || sawModel != "deepseek-v4-flash" {
+		t.Fatalf("TierVision Complete: resp=%+v sawModel=%q err=%v", resp, sawModel, err)
+	}
+	if len(sawImageURLs) != 2 || sawImageURLs[0] != dataURL || sawImageURLs[1] != dataURL {
+		t.Fatalf("expected 2 serialized data:image/png URLs on wire, got %v", sawImageURLs)
+	}
+
+	// Reject invalid multimodal payloads cleanly.
+	for _, bad := range []Message{
+		{Role: "assistant", Content: "no", Images: [][]byte{pngBytes}},
+		{Role: "user", Content: "bad url", ImageDataURLs: []string{"https://example.com/a.png"}},
+		{Role: "user", Content: "bad b64", ImageDataURLs: []string{"data:image/png;base64,!!!not-base64!!!"}},
+	} {
+		if _, err := b.Complete(ctx, priv, ChatRequest{Tier: TierVision, Messages: []Message{bad}}); err != ErrInvalidRequest {
+			t.Fatalf("expected ErrInvalidRequest for %+v, got %v", bad, err)
+		}
+	}
+}
+
+func TestGenerateFastTitleAndEvaluateVisualQA(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("GenerateFastTitle_uses_TierFast_MaxOutput32_and_strips_quotes_punctuation", func(t *testing.T) {
+		var gotTier Tier
+		var gotMax int
+		b := New(Config{
+			APIKey: "key",
+			StreamFunc: func(_ context.Context, m ai.Model, _ ai.TranscriptContext, opts ai.StreamOptions) *ai.EventStream {
+				if m.ID == "deepseek-v4-flash" {
+					gotTier = TierFast
+				}
+				gotMax = opts.MaxTokens
+				return reply(`"《季度预算与现金流复盘报告！》。"`, &ai.Usage{Input: 20, Output: 8})
+			},
+		})
+		title, err := GenerateFastTitle(ctx, b, "帮我整理一下 Q4 季度预算与现金流复盘报告的重点结论", "zh")
+		if err != nil {
+			t.Fatalf("GenerateFastTitle error: %v", err)
+		}
+		if gotTier != TierFast || gotMax != 32 {
+			t.Fatalf("expected TierFast & MaxTokens=32, got tier=%s max=%d", gotTier, gotMax)
+		}
+		n := utf8.RuneCountInString(title)
+		if n < 6 || n > 14 {
+			t.Fatalf("expected 6-14 rune title, got %d (%q)", n, title)
+		}
+		if strings.ContainsAny(title, "\"'《》。！!.,") {
+			t.Fatalf("expected quotes & punctuation stripped from title, got %q", title)
+		}
+		if _, err := GenerateFastTitle(ctx, b, "   ", "en"); err != ErrInvalidRequest {
+			t.Fatalf("expected ErrInvalidRequest on blank userText, got %v", err)
+		}
+	})
+
+	t.Run("EvaluateVisualQA_text_and_multimodal", func(t *testing.T) {
+		pngBytes := makeMiniPNG(t)
+		var sawImages int
+		b := New(Config{
+			APIKey: "key",
+			StreamFunc: func(_ context.Context, _ ai.Model, tx ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+				sawImages = 0
+				var body strings.Builder
+				for _, m := range tx.Messages {
+					body.WriteString(m.TextContent())
+					for _, blk := range m.Content {
+						if blk.Type == ai.ContentImage {
+							sawImages++
+						}
+					}
+				}
+				if strings.Contains(body.String(), "overlapping button") {
+					return reply("```json\n{\"passed\": false, \"issues\": [\"Submit button overlaps footer\", \"Contrast below 4.5:1\"]}\n```", nil)
+				}
+				return reply(`{"passed": true, "issues": []}`, nil)
+			},
+		})
+
+		passed, issues, err := EvaluateVisualQA(ctx, b, "Toolbar rendered cleanly with all 4 icons visible.", "All 4 toolbar icons visible; no overlap.")
+		if err != nil || !passed || len(issues) != 0 {
+			t.Fatalf("expected QA pass, got passed=%v issues=%v err=%v", passed, issues, err)
+		}
+
+		passed, issues, err = EvaluateVisualQAWithImages(ctx, b, "OCR shows overlapping button at bottom right", "No overlapping controls", pngBytes)
+		if err != nil || passed || len(issues) != 2 || sawImages != 1 {
+			t.Fatalf("expected QA failure with 2 issues & 1 attached image, got passed=%v issues=%v sawImages=%d err=%v",
+				passed, issues, sawImages, err)
+		}
+	})
 }

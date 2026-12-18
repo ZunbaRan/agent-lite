@@ -484,6 +484,9 @@ func start() error {
 	mcp.SetModuleController(sh)
 	mcp.SetAppContainer(sh.AppContainer())
 	mcp.SetBotService(sh.BotService(), sh.ResolveSessionBotCaller)
+	mcp.SetVisionOCR(sh.RunVisionOCR)
+	mcp.SetArtifactVisualQA(sh.RunOutOfBandArtifactVisualQA)
+	mcp.SetComputerUseDriver(sh.ComputerUseDriver())
 	if legacyPi {
 		if err := mcp.Start(); err != nil {
 			sh.CloseArtifactJobs()

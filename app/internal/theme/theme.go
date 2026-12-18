@@ -30,13 +30,24 @@ const (
 
 // Skins supported by Theme 2.0.
 const (
-	SkinPaper = "paper" // Warm Paper (default)
-	SkinDark  = "dark"  // Dark Ink
-	SkinGlass = "glass" // Frosted Glass
+	SkinPaper    = "paper"    // Warm Paper (default)
+	SkinDark     = "dark"     // Dark Ink
+	SkinSoftDark = "softdark" // Soft Dark (low-glare cool blue-slate)
+	SkinGlass    = "glass"    // Frosted Glass (Tahoe NativeGlass)
 )
 
 // Skins lists the selectable skins in UI order.
-var Skins = []string{SkinPaper, SkinDark, SkinGlass}
+var Skins = []string{SkinPaper, SkinDark, SkinSoftDark, SkinGlass}
+
+// IsDarkSkin reports whether skin is a dark-surface palette ("dark" or "softdark").
+func IsDarkSkin(skin string) bool {
+	return skin == SkinDark || skin == SkinSoftDark
+}
+
+// IsDark reports whether the currently active skin uses a dark surface palette.
+func IsDark() bool {
+	return IsDarkSkin(Skin())
+}
 
 var registerOnce sync.Once
 
@@ -73,6 +84,11 @@ var (
 	Outline          = style.Hex("#DDE0E8")
 	SecContainer     = style.Hex("#DCE2F7")
 	OnSecContainer   = style.Hex("#2B3346")
+
+	// Recessed code-block well & adaptive inline-code wash (strictly between Canvas and Card).
+	CodeBlockBg   = style.Hex("#F4F5F9")
+	CodeBlockEdge = style.Hex("#E5E7EE")
+	InlineCodeBg  = Ink.Alpha(0.07)
 
 	// Legacy aliases kept in sync with MD3 surface tokens.
 	Paper    = Surface
@@ -152,7 +168,7 @@ func Skin() string {
 // SetSkin switches the active skin and refreshes all semantic tokens.
 func SetSkin(skin string) {
 	switch skin {
-	case SkinDark, SkinGlass:
+	case SkinDark, SkinSoftDark, SkinGlass:
 	default:
 		skin = SkinPaper
 	}
@@ -173,6 +189,9 @@ func SetSkin(skin string) {
 		Outline = style.Hex("#3F4350")
 		SecContainer = style.Hex("#3A4358")
 		OnSecContainer = style.Hex("#DCE2F7")
+		CodeBlockBg = style.Hex("#1E2027")
+		CodeBlockEdge = style.Hex("#2C2F3A")
+		InlineCodeBg = Ink.Alpha(0.10)
 		Paper = Surface
 		Paper2 = SurfaceContainer
 		Paper3 = SurfaceHigh
@@ -192,6 +211,42 @@ func SetSkin(skin string) {
 		WaitBg, WaitFg = style.RGBA(251, 191, 36, 0.16), style.Hex("#FCD34D")
 		ErrBg, ErrFg = style.RGBA(240, 156, 130, 0.18), style.Hex("#FAD0C3")
 
+	case SkinSoftDark:
+		// Alma-calibrated low-glare cool blue-slate dark palette (12.28:1 AAA contrast, reduced halation).
+		Ink = style.Hex("#E2E2E7")
+		Ink2 = style.Hex("#B9B9C1")
+		Ink3 = style.Hex("#96969F")
+		Surface = style.Hex("#222226")
+		SurfaceLowest = style.Hex("#1E1E22")
+		SurfaceLow = style.Hex("#242429")
+		SurfaceContainer = style.Hex("#2A2A2F")
+		SurfaceHigh = style.Hex("#34343A")
+		SurfaceHighest = style.Hex("#3C3C43")
+		Outline = style.Hex("#3A3A41")
+		SecContainer = style.Hex("#394052")
+		OnSecContainer = style.Hex("#E2E6F5")
+		CodeBlockBg = style.Hex("#26262B")
+		CodeBlockEdge = style.Hex("#333339")
+		InlineCodeBg = Ink.Alpha(0.10)
+		Paper = Surface
+		Paper2 = SurfaceContainer
+		Paper3 = SurfaceHigh
+		Line = style.Hex("#333339")
+		White = SurfaceLowest
+		Elevated = SurfaceLowest
+		InvBg = style.Hex("#E2E2E7")
+		InvFg = style.Hex("#1A1A1E")
+		Blue = style.Hex("#96B5EE")
+		TomatoD = style.Hex("#F28B82")
+		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: -2, Color: style.RGBA(0, 0, 0, 0.32)}
+		Elev2 = style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -8, Color: style.RGBA(0, 0, 0, 0.42)}
+		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(0, 0, 0, 0.55)}
+
+		OkBg, OkFg = style.RGBA(52, 211, 153, 0.16), style.Hex("#86EBC0")
+		RunBg, RunFg = style.RGBA(196, 179, 242, 0.18), style.Hex("#E3D9FB")
+		WaitBg, WaitFg = style.RGBA(251, 191, 36, 0.16), style.Hex("#FDE073")
+		ErrBg, ErrFg = style.RGBA(242, 139, 130, 0.18), style.Hex("#FACAC5")
+
 	case SkinGlass:
 		Ink = style.Hex("#1A1C21")
 		Ink2 = style.Hex("#44474F")
@@ -205,6 +260,9 @@ func SetSkin(skin string) {
 		Outline = style.RGBA(221, 224, 232, 0.85)
 		SecContainer = style.RGBA(220, 226, 247, 0.90)
 		OnSecContainer = style.Hex("#2B3346")
+		CodeBlockBg = style.RGBA(244, 245, 249, 0.80)
+		CodeBlockEdge = style.RGBA(225, 228, 236, 0.85)
+		InlineCodeBg = Ink.Alpha(0.07)
 		Paper = Surface
 		Paper2 = SurfaceContainer
 		Paper3 = SurfaceHigh
@@ -237,6 +295,9 @@ func SetSkin(skin string) {
 		Outline = style.Hex("#DDE0E8")
 		SecContainer = style.Hex("#DCE2F7")
 		OnSecContainer = style.Hex("#2B3346")
+		CodeBlockBg = style.Hex("#F4F5F9")
+		CodeBlockEdge = style.Hex("#E5E7EE")
+		InlineCodeBg = Ink.Alpha(0.07)
 		Paper = Surface
 		Paper2 = SurfaceContainer
 		Paper3 = SurfaceHigh
@@ -261,7 +322,7 @@ func SetSkin(skin string) {
 
 func buildThemeLocked(skin string) *ui.Theme {
 	var t *ui.Theme
-	if skin == SkinDark {
+	if IsDarkSkin(skin) {
 		t = ui.DarkTheme()
 	} else {
 		t = ui.LightTheme()
@@ -269,8 +330,8 @@ func buildThemeLocked(skin string) *ui.Theme {
 	t.Background = Surface
 	t.Surface = SurfaceContainer
 	t.SurfaceHover = SurfaceHigh
-	if skin == SkinDark {
-		t.SurfacePressed = style.Hex("#383447")
+	if IsDarkSkin(skin) {
+		t.SurfacePressed = SurfaceHighest
 		t.AccentHover = style.Hex("#E4DFD4")
 		t.AccentPressed = style.Hex("#CFC9BC")
 	} else {
@@ -286,7 +347,12 @@ func buildThemeLocked(skin string) *ui.Theme {
 	t.Danger = TomatoD
 	t.Warning = style.Hex("#D99A00")
 	t.Success = Mint
-	t.Selection = Blue.Alpha(0.24)
+	// OKLab/OKLCH perceptual cool-slate selection (H ~ 250°) preserving syntax-highlight ink contrast.
+	if IsDarkSkin(skin) {
+		t.Selection = style.Hex("#526E9E").Alpha(0.46)
+	} else {
+		t.Selection = style.Hex("#BFD3F5").Alpha(0.58)
+	}
 	t.Focus = Ink.Alpha(0.55)
 	t.Inverse, t.InverseText = InvBg, InvFg
 	t.Scrollbar = Ink.Alpha(0.25)
@@ -294,6 +360,16 @@ func buildThemeLocked(skin string) *ui.Theme {
 	t.FontSize = 13
 	t.Font = Body
 	return t
+}
+
+// SelectionForSeed returns an OKLab-blended selection highlight matched to a
+// card's HCT Seed while keeping underlying ink & syntax highlights legible.
+func SelectionForSeed(seed string) style.Color {
+	sp := Seed(seed)
+	if IsDark() {
+		return SurfaceContainer.MixOklab(sp.Primary, 0.42).Alpha(0.48)
+	}
+	return PureWhite.MixOklab(sp.Container, 0.72).Alpha(0.62)
 }
 
 // Pieces returns the active *ui.Theme matching the current skin.
@@ -314,10 +390,10 @@ func Pieces() *ui.Theme {
 
 // Shadow is the prototype's --sh for floating things.
 func Shadow(e ui.Element) ui.Element {
-	if Skin() == SkinDark {
-		return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 30, Spread: -10, Color: style.RGBA(0, 0, 0, 0.58)}))
+	if IsDark() {
+		return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 30, Spread: -10, Color: style.RGBA(0, 0, 0, 0.55)}))
 	}
-	return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(0, 0, 0, 0.35)}))
+	return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(20, 22, 30, 0.28)}))
 }
 
 // Mark draws the four-dot mark (tomato, sun, blue, mint). dot is a dot's
@@ -328,12 +404,13 @@ func Mark(dot float32, busy bool, now time.Time) ui.Element {
 
 // MarkGap draws the four-dot mark with the given dot spacing. When busy, it
 // uses GPU-composited ui.Loop + ui.LivePose animations so callers NEVER trigger
-// view-tree rebuilds while streaming!
+// view-tree rebuilds while streaming! Honors system ReduceMotion automatically.
 func MarkGap(dot, gap float32, busy bool, _ time.Time) ui.Element {
+	anim := busy && !ui.Current().Preferences().ReduceMotion
 	colors := [4]style.Color{style.Hex("#F09C82"), style.Hex("#E4BD73"), style.Hex("#8FAEE6"), style.Hex("#79C7CE")}
 	sz := dot*2 + gap
 	box := ui.Column().Style(style.Gap(gap), style.Width(sz), style.Height(sz))
-	if busy {
+	if anim {
 		rot := ui.Loop(4400*time.Millisecond, ui.Linear)
 		box.Style(style.Origin(0.5, 0.5), ui.LivePose(func() style.Transform {
 			return style.Transform{Rotate: rot.Get() * 360}
@@ -345,7 +422,7 @@ func MarkGap(dot, gap float32, busy bool, _ time.Time) ui.Element {
 				for col := range 2 {
 					i := r*2 + col
 					b := ui.Box().Key(col).Style(style.Width(dot), style.Height(dot), style.Radius(dot/2), style.Background(colors[i]))
-					if busy {
+					if anim {
 						// Staggered period per dot gives organic breathing motion purely on GPU.
 						dur := time.Duration(920+i*140) * time.Millisecond
 						hop := ui.Loop(dur, ui.Bounce(ui.EaseInOut))

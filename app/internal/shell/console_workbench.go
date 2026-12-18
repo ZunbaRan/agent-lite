@@ -28,35 +28,41 @@ import (
 )
 
 func (s *Shell) wbMarkdownOpts() *markdown.Options {
-	opts := s.markdownOptsWithCodeBg(theme.SurfaceLow)
+	opts := s.markdownOptsWithCodeBg(theme.CodeBlockBg)
 	opts.ShareSelection = true
 	return opts
 }
 
 func (s *Shell) imMarkdownOpts() *markdown.Options {
-	return s.markdownOptsWithCodeBg(theme.SurfaceContainer)
+	return s.markdownOptsWithCodeBg(theme.CodeBlockBg)
 }
 
-func (s *Shell) markdownOptsWithCodeBg(codeBg style.Color) *markdown.Options {
+func (s *Shell) markdownOptsWithCodeBg(codeBlockBg style.Color) *markdown.Options {
 	opts := &markdown.Options{
 		Theme: &markdown.Theme{
-			FontSize:       13.5,
-			CodeFont:       mono,
-			LineHeight:     1.72,
-			Text:           theme.Ink,
-			Muted:          theme.Ink3,
-			Link:           theme.Blue,
-			LinkWeight:     500,
-			StrongWeight:   600,
-			Code:           theme.Ink,
-			CodeBackground: codeBg,
-			InlineCodeSize: 0.88,
-			BlockSpacing:   0.72,
-			ItemSpacing:    0.35,
-			Rule:           theme.Line,
+			FontSize:            13.5,
+			CodeFont:            mono,
+			LineHeight:          1.72,
+			Text:                theme.Ink,
+			Muted:               theme.Ink3,
+			Link:                theme.Blue,
+			LinkWeight:          500,
+			StrongWeight:        600,
+			Code:                theme.Ink,
+			CodeBackground:      theme.InlineCodeBg,
+			CodeBlockBackground: codeBlockBg,
+			CodeBlockBorder:     theme.CodeBlockEdge,
+			CodeBlockRadius:     10,
+			InlineCodeSize:      0.89,
+			BlockSpacing:        0.72,
+			ItemSpacing:         0.35,
+			Rule:                theme.Line,
+			TableBorder:         theme.CodeBlockEdge,
+			TableHeader:         theme.SurfaceLow,
 		},
 	}
 	s.configureMarkdownMedia(opts)
+	s.configureMarkdownMermaid(opts)
 	return opts
 }
 
@@ -1696,21 +1702,15 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 						} else if hasCache && cachePct >= 50 {
 							ctxBg, ctxFg = theme.OkBg, theme.OkFg
 						}
-						ui.Box().Key("wb-ctx-usage").Style(
+						wbCtxPill := ui.Box().Key("wb-ctx-usage").Style(
 							style.Height(24), style.Padding(0, 8), style.Radius(999),
 							style.Background(ctxBg), style.Hover(style.Background(theme.SurfaceHigh)),
 							style.Align(style.Center), style.Justify(style.Center),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
 						).Role(ui.RoleButton).Label(ctxLbl).Tooltip(ctxTip).Children(func() {
 							ui.Text(ctxLbl).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(ctxFg), style.SingleLine(true))
-						}).OnClick(func() {
-							if ctxPct > 25 {
-								s.compactActiveSession("")
-							} else {
-								s.wbNotify(s.tr("上下文占用较低，暂无需压缩", "Context usage is low; compaction not needed yet"))
-								s.invalidate()
-							}
 						})
+						s.attachContextStewardPopover(wbCtxPill, "wb-ctx-usage", ctxPct, cachePct, hasCache, u)
 					}
 
 					iconBtn("wb-rp-btn", s.tr("打开 / 收起右侧面板", "Toggle Right Surface"), lucide.PanelRight(), iconStyle{
@@ -2197,6 +2197,18 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 				if totalTurns > 1 {
 					s.consoleWbTurnMinimap(sv, svSz, scrollLoop)
 				}
+				// Emergent 3-state floating Scroll-to-Bottom pill
+				s.renderFloatingScrollPill("c-wb-scroll-pill", ext.scrollState, 0, func() {
+					ext.stickToBottom = true
+					ext.forceScroll = true
+					maxY := max(0, ext.scrollState.MaxY())
+					if ext.scroller != nil {
+						ext.scroller.ReEngage(ext.scrollState.Y(), maxY)
+					}
+					ext.scrollState.ScrollTo(0, maxY, ui.Animation{
+						Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+					})
+				})
 			})
 
 			// 4. Floating T3 Translucent Composer
@@ -2340,6 +2352,7 @@ func (s *Shell) consoleWbTurnMinimap(sv ui.Element, svSz ui.Reader[ui.Size], scr
 		if turnIdx > totalTurns {
 			turnIdx = totalTurns
 		}
+		s.fireMinimapRatchetHaptic(turnIdx, totalTurns)
 		s.wbSetFocusedTurn(turnIdx)
 		ext.stickToBottom = turnIdx >= totalTurns
 		ext.forceScroll = false
@@ -3660,7 +3673,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					_ = busySig.Get()
 					if s.chat.running {
 						// Dim static border while running so the single-pass orbiting comet owns the perimeter!
-						if theme.Skin() == theme.SkinDark {
+						if theme.IsDark() {
 							return style.BorderColor(theme.Line)
 						}
 						return style.BorderColor(theme.Outline.Alpha(0.5))

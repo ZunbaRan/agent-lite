@@ -10,7 +10,6 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/sysmgr"
@@ -77,13 +76,20 @@ type consoleIAState struct {
 	modelPopOpen   bool
 	modelPopAnchor string // "overview" | "chat"
 
-	// Inline MCP add form & persistent Connectors sub-tab ("all" | "conns" | "mcp")
-	connSubTab   string
-	mcpAddOpen   bool
-	mcpAddName   string
-	mcpAddTarget string
-	mcpAddExpIdx int
-	mcpAddErr    string
+	// Inline MCP add form, custom Connector form & expanded Connector manifest drawer
+	connSubTab          string
+	connExpandedID      string
+	connShowDocID       string
+	customConnOpen      bool
+	customConnName      string
+	customConnHosts     string
+	customConnAuth      string // "api_key" | "oauth"
+	customConnErr       string
+	mcpAddOpen          bool
+	mcpAddName          string
+	mcpAddTarget        string
+	mcpAddExpIdx        int
+	mcpAddErr           string
 }
 
 var (
@@ -175,8 +181,10 @@ func (s *Shell) settingsTabLabel(tab string) string {
 		return s.tr("连接器", "Connectors")
 	case "privacy":
 		return s.tr("权限与隐私", "Permissions & Privacy")
+	case "bots":
+		return "Bots"
 	case "domains":
-		return s.tr("工作模块", "Modules")
+		return s.tr("项目模板与调试", "Project Templates")
 	case "channels":
 		return s.tr("消息渠道", "Channels")
 	case "team":
@@ -566,12 +574,20 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			Synonyms: "launchd login autostart startup daemon channel dream 开机 自启 启动 守护 渠道 记忆",
 		},
 		{
+			ID:       "bots-team",
+			Tab:      "bots",
+			TabLabel: s.settingsTabLabel("bots"),
+			Title:    s.tr("Bots 团队与独立 MCP / Skill 能力", "Bots Team & Per-Bot Capabilities"),
+			Subtitle: s.tr("集中管理专职 Bot 的模型、工作目录、专属指令及 MCP / Skill 开关", "Manage specialist Bots, instructions, and per-Bot MCP / Skill switches"),
+			Synonyms: "bot bots multi-bot group skill mcp 专职 机器人 群聊 能力 提示词",
+		},
+		{
 			ID:       "domain-modules",
 			Tab:      "domains",
 			TabLabel: s.settingsTabLabel("domains"),
-			Title:    s.tr("业务模块开关与工作区边界", "Domain Modules & Workspace Slots"),
-			Subtitle: s.tr("启停研发、交付、增长模块并联动项目与文件目录", "Toggle product, delivery & growth workspace modules"),
-			Synonyms: "domain module slot business 业务 模块 边界 研发 交付 增长 扩展槽",
+			Title:    s.tr("项目模板预设与开发者调试槽", "Project Templates & Dev Slots"),
+			Subtitle: s.tr("启停研发、交付、增长项目模板及架构透视调试槽", "Toggle project templates and X-Ray debug slots"),
+			Synonyms: "domain module slot business 项目 模板 边界 研发 交付 增长 扩展槽",
 		},
 	}
 
@@ -751,7 +767,7 @@ func (s *Shell) consoleSettingsMCPSection() {
 	s.consoleSettingHighlightCard("mcp-list", "c-set-mcp", func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-				ui.Text(s.tr("外部 MCP 工具服务", "External MCP Tool Servers")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Text("MCP").Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Text(s.tr("右侧总开关控制启停；暴露策略分 4 档：Direct 直连（对话随时可见）· Code 脚本 · Defer 按需加载 · Hide 隐藏（后台运行但不暴露给模型）。", "Switch starts/stops the server; Exposure has 4 modes: Direct · Code · Defer · Hide (runs hidden).")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 			})
 			addLbl := s.tr("+ 添加 MCP", "+ Add MCP")
@@ -1041,47 +1057,6 @@ func (s *Shell) consoleSettingsTopControls() {
 			})
 		})
 		return
-	}
-
-	// Compact single-row 「最近修改与常用设置」 strip (keeps page light & lets below cards stay above fold)
-	catalog := s.consoleSettingCatalog()
-	byID := make(map[string]consoleSettingDef, len(catalog))
-	for _, d := range catalog {
-		byID[d.ID] = d
-	}
-	var recents []consoleSettingDef
-	for _, id := range ia.recentSettingIDs {
-		if d, ok := byID[id]; ok {
-			recents = append(recents, d)
-		}
-		if len(recents) >= 3 {
-			break
-		}
-	}
-	if len(recents) > 0 {
-		ui.Row().Key("cset-recent-strip").Style(
-			style.Width(style.Fill), style.Padding(8, 12), style.Radius(12), style.Gap(8),
-			style.Align(style.Center), style.Background(theme.SurfaceLow),
-		).Children(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(5), style.NoShrink(true)).Children(func() {
-				ui.Icon(lucide.Clock()).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-				ui.Text(s.tr("最近与常用", "Recent")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
-			})
-			ui.Row().Style(style.Gap(6), style.Grow(1), style.MinWidth(0), style.Wrap(true)).Children(func() {
-				for _, r := range recents {
-					r := r
-					ui.Row().Key("cset-rec-"+r.ID).Style(
-						style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
-						style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(s.tr("快速定位：", "Jump to: ") + r.Title).Children(func() {
-						ui.Text(r.Title).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
-					}).OnClick(func() {
-						s.NavigateToConsoleSetting(r.Tab, r.ID, ia.returnView)
-					})
-				}
-			})
-		})
 	}
 }
 

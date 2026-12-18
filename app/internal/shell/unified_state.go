@@ -701,18 +701,21 @@ func (s *Shell) ApplyThemeSkin(skin string) error {
 	switch norm {
 	case "light", theme.SkinPaper:
 		norm = theme.SkinPaper
+	case "soft", "soft-dark", "soft_dark", theme.SkinSoftDark:
+		norm = theme.SkinSoftDark
 	case theme.SkinDark:
 		norm = theme.SkinDark
 	case theme.SkinGlass:
 		norm = theme.SkinGlass
 	default:
-		return fmt.Errorf("unsupported theme skin %q (want paper, dark, or glass)", skin)
+		return fmt.Errorf("unsupported theme skin %q (want paper, softdark, dark, or glass)", skin)
 	}
 	theme.SetSkin(norm)
 	if s.settings != nil {
 		s.settings.update(func(x *Settings) { x.Theme = norm })
 	}
 	s.themeSig().Set(theme.Pieces())
+	s.syncAllWindowVibrancy()
 	s.recordSettingTouch("theme-skin")
 	s.invalidate()
 	return nil
@@ -866,33 +869,25 @@ func (s *Shell) RenderUnifiedContextPill(key string, compact bool) {
 		bg, fg = theme.OkBg, theme.OkFg
 	}
 
-	onClick := func() {
-		if ctxPct > 25 {
-			s.compactActiveSession("")
-		} else if devMode {
-			s.openTrace(0)
-		} else if compact {
-			s.consoleToast(s.tr("上下文占用较低，暂无需压缩", "Context usage is low; compaction not needed yet"))
-		}
-	}
-
 	if compact {
-		ui.Row().Key(key).Style(
+		pill := ui.Row().Key(key).Style(
 			style.Height(24), style.Padding(0, 8), style.Radius(999), style.Gap(5), style.Align(style.Center),
 			style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
 			ui.Text(lbl).Style(style.Font(mono), style.FontSize(10), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
-		}).OnClick(onClick)
+		})
+		s.attachContextStewardPopover(pill, key, ctxPct, cachePct, hasCache, u)
 		return
 	}
 
-	ui.Box().Key(key).Style(
+	pill := ui.Box().Key(key).Style(
 		style.Padding(1, 5), style.Radius(999), style.Background(bg),
 		style.NoShrink(true), style.Cursor(style.CursorPointer),
 	).Role(ui.RoleButton).Label(lbl).Tooltip(tip).Children(func() {
 		ui.Text(lbl).Style(style.FontSize(9.5), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(fg), style.SingleLine(true))
-	}).OnClick(onClick)
+	})
+	s.attachContextStewardPopover(pill, key, ctxPct, cachePct, hasCache, u)
 }
 
 // RenderUnifiedModelCapsule renders the shared Model + Thinking Depth capsule

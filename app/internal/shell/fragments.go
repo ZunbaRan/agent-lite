@@ -311,6 +311,10 @@ func settingPageID(key string) string {
 // openFragment opens id, or brings it forward with new params when it is
 // open. Past MaxFragments the oldest unprotected page closes.
 func (s *Shell) openFragment(id string, params map[string]string, by string) *fragment {
+	return s.openFragmentInit(id, params, by, nil)
+}
+
+func (s *Shell) openFragmentInit(id string, params map[string]string, by string, initFn func(*fragment)) *fragment {
 	if id == "today:review" {
 		id, params = "today:brief", merge(params, map[string]string{"mode": "review"})
 	}
@@ -384,6 +388,9 @@ func (s *Shell) openFragment(id string, params map[string]string, by string) *fr
 		f.stowed, f.fresh = true, true
 	}
 	f.setParams(params)
+	if initFn != nil {
+		initFn(f)
+	}
 	s.frags.open = append(s.frags.open, f)
 	s.bus.Publish(bus.Event{Name: id + ":opened", Text: "user sees " + id + " (" + f.summary() + ")"})
 	s.logUsageAsync("fragment_open", map[string]any{"id": id, "by": by})

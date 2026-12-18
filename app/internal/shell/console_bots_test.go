@@ -173,15 +173,15 @@ func TestBoardMultiBotUIAndLiveControlBridgeParity(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 
-	// 1. Subrail renders Chief name + Chief badge + Bots & 群聊 items.
+	// 1. Subrail renders main agent name + Bots section items (including groups).
 	subTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"MacStudio总管", "Chief", "Bots & 群聊", "前端专家", "架构评审室"} {
+	for _, want := range []string{"MacStudio总管", "Bots", "前端专家", "架构评审室"} {
 		if !strings.Contains(subTxt, want) {
 			t.Fatalf("Board subrail missing %q in: %s", want, subTxt)
 		}
 	}
 
-	// 2. Switch to specialist Bot -> click `MCP · N / Skill · M` capsule -> opens Right Drawer on `botcfg`!
+	// 2. Switch to specialist Bot -> click `MCP · N / Skill · M` capsule -> opens dedicated Settings -> Bots tab!
 	e.s.switchSession(feRec.ID)
 	e.s.invalidate()
 	settle(ct)
@@ -199,15 +199,31 @@ func TestBoardMultiBotUIAndLiveControlBridgeParity(t *testing.T) {
 		t.Fatalf("click capability summary capsule: %v", err)
 	}
 	settle(ct)
-	if !e.s.console.rightDrawerOpen || e.s.console.rightDrawerTab != "botcfg" {
-		t.Fatalf("expected rightDrawerOpen on botcfg, got open=%v tab=%q", e.s.console.rightDrawerOpen, e.s.console.rightDrawerTab)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "bots" {
+		t.Fatalf("expected dedicated Settings -> bots tab, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
 	}
-	drawerTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Bot 配置", "身份与专属指令", "独立模型与隐私沙箱", "独立 MCP / Skill 能力矩阵"} {
-		if !strings.Contains(drawerTxt, want) {
-			t.Fatalf("Bot Config drawer missing %q in: %s", want, drawerTxt)
+	botSetTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"Bots 团队与能力设置", "基础身份、模型与工作目录", "MCP 与 Skill 能力开关"} {
+		if !strings.Contains(botSetTxt, want) {
+			t.Fatalf("Settings -> Bots tab missing %q in: %s", want, botSetTxt)
 		}
 	}
+	// Verify selecting Main Chat in Settings -> Bots NEVER exposes or lets user edit Main Bot's prompt!
+	botUIExt(e.s).settingsBotID = botroster.MainBotID
+	botUIExt(e.s).cfgBotID = ""
+	e.s.invalidate()
+	settle(ct)
+	mainSetTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(mainSetTxt, "主聊天内置系统提示词与协调规则不对外公开") {
+		t.Fatalf("expected Main Chat locked prompt notice, got: %s", mainSetTxt)
+	}
+	if strings.Contains(mainSetTxt, "Chief Coordinator") || strings.Contains(mainSetTxt, "专属指令（Instructions）") {
+		t.Fatalf("Main Chat internal prompt/role leaked into Settings -> Bots UI: %s", mainSetTxt)
+	}
+
+	e.s.consoleSwitchView(cViewChat)
+	e.s.switchSession(feRec.ID)
+	settle(ct)
 
 	// Test /new-part rollover on specialist Bot preserves logical address.
 	origSess, _ := svc.Roster.ResolveLogicalSession(botroster.FormatForegroundAddr(feBot.ID))

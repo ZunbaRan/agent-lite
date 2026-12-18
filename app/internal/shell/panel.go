@@ -642,7 +642,7 @@ func (s *Shell) header() {
 					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: expOn,
 				}).OnClick(s.toggleExplore)
 				iconBtn("new", s.tr("新建旁聊 (⌘N)", "New side chat (⌘N)"), iconPlus, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, turn: 90, iconPx: 13.5}).OnClick(s.newChat)
-				isDark := theme.Skin() == theme.SkinDark
+				isDark := theme.IsDark()
 				skinIcon := lucide.Moon()
 				skinTip := s.tr("切换至深墨模式", "Switch to Dark Ink")
 				if isDark {
@@ -650,8 +650,10 @@ func (s *Shell) header() {
 					skinTip = s.tr("切换至纸面模式", "Switch to Paper")
 				}
 				iconBtn("p-skin", skinTip, skinIcon, iconStyle{size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13}).OnClick(func() {
-					next := theme.SkinDark
-					if theme.Skin() == theme.SkinDark {
+					next := theme.SkinSoftDark
+					if theme.Skin() == theme.SkinSoftDark {
+						next = theme.SkinDark
+					} else if theme.Skin() == theme.SkinDark {
 						next = theme.SkinPaper
 					}
 					_ = s.ApplyThemeSkin(next)
@@ -1442,7 +1444,7 @@ func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 	if size <= 0 {
 		size = 13.5
 	}
-	live := s.panel != nil
+	live := s.panel != nil && !s.reduceMotion()
 	key := fmt.Sprintf("%s:%.2f", s.markdownCacheKey(), size)
 	if s.ps.streamMdOpts != nil && s.ps.streamMdKey == key {
 		return s.ps.streamMdOpts
@@ -1472,10 +1474,14 @@ func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 // typography (capped at 600 weight, clean tonal inline code chips).
 func (s *Shell) markdownOpts() *markdown.Options {
 	s.ps.md.Theme = &markdown.Theme{
-		Link:           theme.Blue,
-		LinkWeight:     500,
-		StrongWeight:   600,
-		CodeBackground: theme.SurfaceContainer,
+		Link:                theme.Blue,
+		LinkWeight:          500,
+		StrongWeight:        600,
+		Code:                theme.Ink,
+		CodeBackground:      theme.InlineCodeBg,
+		CodeBlockBackground: theme.CodeBlockBg,
+		CodeBlockBorder:     theme.CodeBlockEdge,
+		CodeBlockRadius:     10,
 	}
 	return &s.ps.md
 }
@@ -1824,7 +1830,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					if s.chat.running {
 						// Dim static focus border while executing so the 2-layer orbiting
 						// jewel comet ring owns the composer perimeter cleanly on Paper & Dark.
-						if theme.Skin() == theme.SkinDark {
+						if theme.IsDark() {
 							bd = theme.Line
 						} else {
 							bd = theme.Outline.Alpha(0.5)

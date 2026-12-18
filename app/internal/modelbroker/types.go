@@ -25,6 +25,7 @@ const (
 	TierFast    Tier = "fast"
 	TierDefault Tier = "default"
 	TierQuality Tier = "quality"
+	TierVision  Tier = "vision"
 )
 
 // Caller identifies the module/instance making a Broker request.
@@ -39,8 +40,10 @@ type Caller struct {
 
 // Message is one chat turn sent to the Broker.
 type Message struct {
-	Role    string `json:"role"` // "system" | "user" | "assistant"
-	Content string `json:"content"`
+	Role          string   `json:"role"` // "system" | "user" | "assistant"
+	Content       string   `json:"content"`
+	Images        [][]byte `json:"images,omitempty"`          // optional raw PNG/JPEG/GIF/WebP bytes (user turns)
+	ImageDataURLs []string `json:"image_data_urls,omitempty"` // optional data:image/...;base64,... URLs (user turns)
 }
 
 // ResponseFormat optionally requests structured JSON output.

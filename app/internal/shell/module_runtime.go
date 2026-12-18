@@ -166,7 +166,7 @@ func (rt *moduleRuntime) ThemeSnapshot(moduleID string) map[string]any {
 			acc = theme.Resolve(theme.LookCtx{Seed: seed}).Accent
 		}
 	}
-	dark := theme.Skin() == theme.SkinDark
+	dark := theme.IsDark()
 	mode := "light"
 	if dark {
 		mode = "dark"

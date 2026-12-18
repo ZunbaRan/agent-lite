@@ -65,6 +65,8 @@ func (s *Shell) Run() {
 
 	s.setUpTray()
 	s.registerShortcut()
+	s.syncAllWindowVibrancy()
+	s.syncDoubleTapCmdWatcher()
 	if s.settings.get().Ball {
 		s.showBall()
 	}
@@ -84,6 +86,7 @@ func (s *Shell) Run() {
 	s.initA2A()
 	s.initFeishuBridge()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		s.stopDoubleTapCmdWatcher()
 		s.stopFeishuBridge()
 		s.stopA2A()
 	})
@@ -676,7 +679,7 @@ func (s *Shell) ballView() {
 				orbSt = style.Of(orbSt, style.Background(style.Transparent))
 			} else {
 				orbBg := theme.PureInk
-				if theme.Skin() == theme.SkinDark {
+				if theme.IsDark() {
 					orbBg = theme.SurfaceContainer
 				}
 				orbSt = style.Of(orbSt,

@@ -50,7 +50,7 @@ type artifactGranter interface {
 }
 
 func artifactGrant(p artifactGranter, kind, title string, x *artifactSnapshot) (string, error) {
-	return artifactGrantThemed(p, kind, title, x, theme.Skin() == theme.SkinDark)
+	return artifactGrantThemed(p, kind, title, x, theme.IsDark())
 }
 
 func artifactGrantThemed(p artifactGranter, kind, title string, x *artifactSnapshot, dark bool) (string, error) {
@@ -153,7 +153,7 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 	if x.buffer != nil {
 		version = x.buffer.Version()
 	}
-	dark := theme.Skin() == theme.SkinDark
+	dark := theme.IsDark()
 	var marks *webAnnotations
 	if h.web != nil {
 		marks = h.web.webAnnotations
@@ -166,6 +166,13 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 		if err != nil {
 			return false
 		}
+		targetSessID := d.session
+		p.SetPromptHandler(func(prompt string) error {
+			s.onMain(func() {
+				s.handleInteractiveWidgetPrompt(targetSessID, prompt)
+			})
+			return nil
+		})
 		url, err := artifactGrantPage(p, d.kind, d.meta.Title, x, dark, h.slide)
 		if err != nil {
 			_ = p.Close()
@@ -346,7 +353,9 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 		})
 		artifactIconTool("web-zoom-plus", "+", "", s.tr("放大", "Zoom in"), lucide.Plus(), false, false).OnClick(func() { change(10) })
 	}
-	if d.kind != "pdf" && d.kind != "docx" && d.kind != "pptx" {
+	isOfficeOrPDF := d.kind == "pdf" || d.kind == "docx" || d.kind == "pptx"
+	isLiveWeb := (d.kind == "html" || d.kind == "svg") && s.panel != nil && h.win != nil
+	if !isOfficeOrPDF && !isLiveWeb {
 		if tier == 2 {
 			s.artifactActionOverflow("av-web-more", []artifactAction{
 				{key: "zoom-in", label: "+", text: s.tr("放大", "Zoom in"), icon: lucide.Plus(), onClick: func(ui.Rect) { change(10) }},
@@ -440,6 +449,9 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 				a := artifact.Anchor{Type: "pdf", Data: map[string]any{"page": n}}
 				s.inlineArtifactComment(h, artifactSelection(d, d.current(), a, "pdf", artifactAnchorLabel(a), "", button.Bounds()))
 			})
+		})
+		artifactIconTool("av-pdf-ocr", "OCR", "OCR", s.tr("Apple Vision 提取本页扫描文字", "Extract scanned text via Apple Vision"), lucide.ScanText(), showText, false).OnClick(func() {
+			s.ocrCurrentArtifactWebViewPage(h)
 		})
 	}
 	ui.Dynamic(func() {

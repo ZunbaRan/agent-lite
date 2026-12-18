@@ -132,3 +132,22 @@ func TestResolveContrastAllSeedsAllSkins(t *testing.T) {
 		t.Errorf("OnColor(white) expected dark ink, got %+v", got)
 	}
 }
+
+func TestSoftDarkAndCodeBlockTokens(t *testing.T) {
+	defer SetSkin(SkinPaper)
+	SetSkin(SkinSoftDark)
+	if !IsDark() || !IsDarkSkin(SkinSoftDark) {
+		t.Fatalf("expected IsDark() == true for SkinSoftDark")
+	}
+	softCR := ContrastRatio(Ink, Surface)
+	if softCR < 10.5 || softCR > 14.2 {
+		t.Errorf("SoftDark Ink/Surface contrast %.2f outside target low-glare AAA window [10.5, 14.2]", softCR)
+	}
+	if relativeLuminance(CodeBlockBg) <= relativeLuminance(Surface) || relativeLuminance(CodeBlockBg) >= relativeLuminance(SurfaceContainer) {
+		t.Errorf("SoftDark CodeBlockBg luminance should sit strictly between Surface and SurfaceContainer")
+	}
+	SetSkin(SkinDark)
+	if relativeLuminance(CodeBlockBg) <= relativeLuminance(Surface) || relativeLuminance(CodeBlockBg) >= relativeLuminance(SurfaceContainer) {
+		t.Errorf("Dark CodeBlockBg luminance should sit strictly between Surface and SurfaceContainer")
+	}
+}

@@ -775,52 +775,43 @@ func (s *Shell) pinCard(cd *card.Card) *fragment {
 	}
 	s.frags.n++
 	id := "pinned:" + strconv.Itoa(s.frags.n)
-	f := s.openFragment(id, nil, "user")
-	f.pinnedCard = cd
 	cd.PoppedOut = true
-	if f.win != nil && strings.TrimSpace(cd.Title) != "" {
+	f := s.openFragmentInit(id, nil, "user", func(f *fragment) {
+		f.pinnedCard = cd
+		// Pre-measure and anchor target bounds BEFORE createPageWindow so the OS
+		// Metal window is created once at its exact final (X, Y, W, H) with zero
+		// mid-animation SetBounds / IOSurface reallocation or secondary glide.
+		a := s.cardArea()
+		wantW, wantH := s.ownCardSize(f, a.work)
+		availW := a.right - a.work.X - cardGap - 12
+		if availW >= 340 && wantW > availW {
+			wantW = availW
+		}
+		right := a.right
+		if s.settings.get().Arrange == "group" {
+			for _, o := range s.frags.open {
+				if o == f || o.loose == nil || !s.showing(o) {
+					continue
+				}
+				if o.loose.X < right && o.loose.X-cardGap >= a.work.X+wantW {
+					right = min(right, o.loose.X)
+				}
+			}
+			x := max(a.work.X+12, right-cardGap-wantW)
+			y := min(a.top()+16, max(a.top(), a.bottom()-wantH))
+			r := rect{X: x, Y: y, Width: wantW, Height: wantH}
+			f.loose = &r
+			f.placed = &r
+		} else {
+			x := max(a.work.X+12, a.right-cardGap-wantW)
+			y := min(a.top()+28, max(a.top()+8, a.bottom()-wantH))
+			r := rect{X: x, Y: y, Width: wantW, Height: wantH}
+			f.placed = &r
+		}
+	})
+	if f != nil && f.win != nil && strings.TrimSpace(cd.Title) != "" {
 		f.win.SetTitle(cd.Title)
 	}
-	// Size to full natural content height (capped at 2/3 screen height) and ideal
-	// width (mobile-adapted by default, or explicit split-PC module width).
-	a := s.cardArea()
-	wantW, wantH := s.ownCardSize(f, a.work)
-	// Clamp width so wide comparison/table cards NEVER overlap the Chat Panel on the right.
-	availW := a.right - a.work.X - cardGap - 12
-	if availW >= 340 && wantW > availW {
-		wantW = availW
-	}
-	right := a.right
-	if s.settings.get().Arrange == "group" {
-		// Keep a newly popped-out card expanded beside Chat (and step left of
-		// any already-open loose cards so multi-card UX splits fan out cleanly
-		// side-by-side instead of stacking on the same pixel).
-		for _, o := range s.frags.open {
-			if o == f || o.loose == nil || !s.showing(o) {
-				continue
-			}
-			if o.loose.X < right && o.loose.X-cardGap >= a.work.X+wantW {
-				right = min(right, o.loose.X)
-			}
-		}
-		x := max(a.work.X+12, right-cardGap-wantW)
-		y := min(a.top()+16, max(a.top(), a.bottom()-wantH))
-		r := rect{X: x, Y: y, Width: wantW, Height: wantH}
-		f.loose = &r
-		f.placed = &r
-	} else {
-		x := max(a.work.X+12, a.right-cardGap-wantW)
-		y := min(a.top()+28, max(a.top()+8, a.bottom()-wantH))
-		r := rect{X: x, Y: y, Width: wantW, Height: wantH}
-		f.placed = &r
-	}
-	if f.win != nil && f.placed != nil {
-		f.moving = true
-		f.win.SetBounds(rect{X: f.placed.X - cardPad, Y: f.placed.Y - cardPad, Width: f.placed.Width + 2*cardPad, Height: f.placed.Height + 2*cardPad})
-		f.moving = false
-	}
-	s.arrange()
-	s.invalidate()
 	return f
 }
 

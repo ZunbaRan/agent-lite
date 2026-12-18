@@ -108,7 +108,7 @@ func seedForSkin(name, skin string) SeedPalette {
 	if strings.TrimSpace(name) != "" {
 		id = CanonicalSeed(name)
 	}
-	if skin == SkinDark {
+	if IsDarkSkin(skin) {
 		return darkSeed(id)
 	}
 	return lightSeed(id)
@@ -137,7 +137,7 @@ func Resolve(c LookCtx) Look {
 		skin = Skin()
 	}
 	switch skin {
-	case SkinDark, SkinGlass:
+	case SkinDark, SkinSoftDark, SkinGlass:
 	default:
 		skin = SkinPaper
 	}
@@ -273,6 +273,43 @@ func Resolve(c LookCtx) Look {
 			lk.RowHover = identity.OnContainer.Alpha(0.06)
 			lk.Track = darkLowest.MixOklab(identity.Container.Alpha(1), 0.14)
 			lk.Thumb = style.Hex("#2E313D")
+			lk.Field = lk.Track
+			lk.SelBg = solidCont
+			lk.SelFg = identity.OnContainer
+			lk.TonalBg = solidCont
+			lk.TonalFg = identity.OnContainer
+			lk.Wash = true
+		}
+
+	case SkinSoftDark:
+		softInk := style.Hex("#E2E2E7")
+		softLowest := style.Hex("#1E1E22")
+		softTile := style.Hex("#26262B")
+		if !expressive {
+			lk.Canvas = softLowest
+			lk.Tile = softTile
+			lk.TileBorder = PureWhite.Alpha(0.075)
+			lk.TileBorderW = 1
+			lk.Divider = style.Hex("#333339")
+			lk.RowHover = PureWhite.Alpha(0.05)
+			lk.Track = style.Hex("#2A2A2F")
+			lk.Thumb = style.Hex("#3C3C43")
+			lk.Field = style.Hex("#2A2A2F")
+			lk.SelBg = lk.Thumb
+			lk.SelFg = softInk
+			lk.TonalBg = style.Hex("#2D2D33")
+			lk.TonalFg = softInk
+			lk.Wash = false
+		} else {
+			solidCont := identity.Container.Over(softTile)
+			lk.Canvas = softLowest
+			lk.Tile = softLowest.MixOklab(identity.Container.Alpha(1), 0.17*e)
+			lk.TileBorder = style.Transparent
+			lk.TileBorderW = 0
+			lk.Divider = identity.OnContainer.Alpha(0.10)
+			lk.RowHover = identity.OnContainer.Alpha(0.06)
+			lk.Track = softLowest.MixOklab(identity.Container.Alpha(1), 0.14)
+			lk.Thumb = style.Hex("#34343A")
 			lk.Field = lk.Track
 			lk.SelBg = solidCont
 			lk.SelFg = identity.OnContainer

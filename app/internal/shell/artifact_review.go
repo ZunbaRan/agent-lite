@@ -424,7 +424,7 @@ func (s *Shell) artifactDiffReview(path string) {
 // versioned review action when its offsets describe immutable content.
 func artifactSelection(d *artifactDocState, x *artifactSnapshot, a artifact.Anchor, kind, location, quote string, rect ui.Rect) SelectionAnchor {
 	sel := SelectionAnchor{SourceKind: kind, SourceTitle: d.meta.Title, Location: location, SelectedText: quote,
-		ArtifactID: d.meta.ID, RevisionID: x.rev.ID, Anchor: a, Rect: rect}
+		ArtifactID: d.meta.ID, RevisionID: x.rev.ID, Anchor: a, Rect: rect, AllowSideQuestion: true}
 	if x.buffer != nil && x.buffer.Modified() {
 		sel.RevisionID = ""
 	}

@@ -563,7 +563,13 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 					summary := oneLine(cleaned, 180)
 					s.data.Schedules.RecordRunSummary(schedID, "ok", summary, "")
 					if hasSc {
-						if dirTier == DeliveryAmbient || strings.EqualFold(wakeTier, "AMBIENT") {
+						isFeedSched := strings.EqualFold(strings.TrimSpace(sc.DeliveryMode), "feed") ||
+							(s.data != nil && s.data.Feeds != nil && s.data.Feeds.HasSourceForSchedule(sc.ID))
+						if isFeedSched {
+							feedSc := sc
+							feedSc.DeliveryMode = "feed"
+							s.deliverScheduleOutput(feedSc, cleaned)
+						} else if dirTier == DeliveryAmbient || strings.EqualFold(wakeTier, "AMBIENT") {
 							s.recordAmbientNote(sc.Title + ": " + summary)
 							ambSc := sc
 							ambSc.DeliveryMode = "inbox"
@@ -1097,6 +1103,17 @@ func (s *Shell) deliverScheduleOutput(sc apps.ScheduledTask, body string) {
 	mode := strings.ToLower(strings.TrimSpace(sc.DeliveryMode))
 	if mode == "" {
 		mode = "inbox"
+	}
+	// Standalone 「动态」 (Feed) delivery: scheduled monitoring tasks bound to FeedSources
+	// (or with DeliveryMode="feed") populate Feeds exclusively and NEVER pollute Todos/Inbox.
+	if s.data != nil && s.data.Feeds != nil && (mode == "feed" || s.data.Feeds.HasSourceForSchedule(sc.ID)) {
+		posts := s.data.Feeds.IngestScheduleOutput(sc, body)
+		if len(posts) > 0 && s.IsConsoleVisible() {
+			s.consoleToast(s.tr("动态已更新：", "Feed updated: ") + posts[0].Title)
+		}
+		if mode == "feed" {
+			return
+		}
 	}
 	if (mode == "inbox" || mode == "both") && s.data != nil && s.data.Inbox != nil {
 		projID := ""

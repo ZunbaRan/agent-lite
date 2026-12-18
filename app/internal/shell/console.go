@@ -55,6 +55,7 @@ const (
 	cViewOverview      = "overview"
 	cViewChat          = "chat"
 	cViewAttention     = "attention"
+	cViewFeed          = "feed"
 	cViewProjects      = "projects"
 	cViewProjectDetail = "project-detail"
 	cViewFiles         = "files"
@@ -145,9 +146,14 @@ type consoleState struct {
 	activeModulePageID string
 
 	// Bucket A: IM Chat Right Drawer
-	rightDrawerOpen bool
-	rightDrawerTab  string // "cites" | "files" | "team"
-	focusedCiteIdx  int
+	rightDrawerOpen       bool
+	rightDrawerTab        string // "cites" | "files" | "team"
+	focusedCiteIdx        int
+	rdFilesCacheSessID    string
+	rdFilesCacheAt        time.Time
+	rdFilesCacheVersioned []artifact.Artifact
+	rdFilesCacheCards     []apps.CardArtifact
+	rdFilesCacheFiles     []apps.FileArtifact
 
 	// Parent-Child Side Task Split Pane (side_task.go)
 	sideTaskPaneOpen bool
@@ -734,6 +740,8 @@ func (s *Shell) ConsoleView() {
 		switch s.console.view {
 		case cViewAttention:
 			s.consoleAttentionView()
+		case cViewFeed:
+			s.consoleFeedView()
 		case cViewProjects:
 			s.consoleProjectsView()
 		case cViewProjectDetail:
@@ -878,7 +886,9 @@ func (s *Shell) ConsoleView() {
 		})
 	}
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Box().Key("console-root-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Position(style.Relative)).Children(func() {
+		rootWrap := ui.Box().Key("console-root-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.Position(style.Relative))
+		rootWrap.Children(func() {
+			s.mountConsoleSessionShortcuts(rootWrap)
 			ui.Column().Key("console-root").Style(style.Width(style.Fill), style.Height(style.Fill),
 				style.Background(surfaceBg), style.Position(style.Relative)).Children(func() {
 				pane(func() {
@@ -1013,11 +1023,11 @@ func (s *Shell) consoleTopBar() {
 
 				ui.Spacer()
 
-				// Right cluster — clean pure-icon utilities (Bell, Feed, Search ⌘K, Skin, Settings)
+				// Right cluster — clean pure-icon utilities (Bell = My Attention, RSS = Standalone Feed, Search ⌘K, Skin, Settings)
 				ui.Row().Key("c-top-right").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true), style.Justify(style.End)).Children(func() {
-					// Bell icon ONLY — single unified Todos/Inbox entry in topbar
-					attnActive := s.console.view == cViewInbox || s.console.view == cViewAttention
-					attnCount := s.consolePendingCount()
+					// Bell icon ONLY — dedicated 「需要我」 (My Attention: approvals, paused bg tasks, unread replies)
+					attnActive := s.console.view == cViewAttention
+					attnCount := s.attentionCount()
 					attnBg, attnFg := style.Transparent, theme.Ink2
 					if attnActive {
 						attnBg, attnFg = theme.SecContainer, theme.OnSecContainer
@@ -1031,7 +1041,7 @@ func (s *Shell) consoleTopBar() {
 							return theme.SurfaceHigh
 						}())),
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(s.tr("待办与收件箱", "Todos & Inbox")).Tooltip(s.tr("待办与协同收件箱", "Todos & Inbox")).Children(func() {
+					).Role(ui.RoleButton).Label(s.tr("需要我", "My Attention")).Tooltip(s.tr("需要我处理的确认、后台暂停与协作提醒", "My Attention: approvals, alerts & unread")).Children(func() {
 						ui.Icon(lucide.Bell()).Style(style.FontSize(14.5), style.TextColor(attnFg), style.Margin(style.AutoMargin))
 						if attnCount > 0 {
 							ui.Box().Key("c-attn-badge").Style(
@@ -1044,16 +1054,42 @@ func (s *Shell) consoleTopBar() {
 						if attnActive {
 							s.consoleSwitchView(cViewChat)
 						} else {
-							s.consoleSwitchView(cViewInbox)
+							s.consoleSwitchView(cViewAttention)
 						}
 					})
 
-					// Feed icon ONLY (zero text)
-					topIconBtn("c-feed-btn", s.tr("动态", "Feed"), lucide.Rss(), s.console.feedOpen, 0, func() {
-						next := !s.console.feedOpen
+					// Feed icon ONLY — standalone 「动态」 view backed by scheduled monitoring tasks (decoupled from 待办)
+					feedActive := s.console.view == cViewFeed
+					feedUnread := s.feedUnreadBadgeCount()
+					feedBg, feedFg := style.Transparent, theme.Ink2
+					if feedActive {
+						feedBg, feedFg = theme.SecContainer, theme.OnSecContainer
+					}
+					ui.Box().Key("c-feed-btn").Style(
+						style.Width(30), style.Height(30), style.Radius(999), style.Position(style.Relative),
+						style.Background(feedBg), style.Hover(style.Background(func() style.Color {
+							if feedActive {
+								return feedBg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("动态", "Feed")).Tooltip(s.tr("动态（定时监控推送与信息源）", "Feed (scheduled monitoring updates)")).Children(func() {
+						ui.Icon(lucide.Rss()).Style(style.FontSize(14.5), style.TextColor(feedFg), style.Margin(style.AutoMargin))
+						if feedUnread > 0 {
+							ui.Box().Key("c-feed-badge").Style(
+								style.Position(style.Absolute), style.Top(5), style.Right(5),
+								style.Width(6), style.Height(6), style.Radius(3),
+								style.Background(accent.Primary),
+							)
+						}
+					}).OnClick(func() {
 						s.closeConsolePopovers()
-						s.console.feedOpen = next
-						s.invalidate()
+						if feedActive {
+							s.consoleSwitchView(cViewChat)
+						} else {
+							s.consoleSwitchView(cViewFeed)
+						}
 					})
 
 					// Visible Global Search (⌘K) pill
@@ -1074,17 +1110,22 @@ func (s *Shell) consoleTopBar() {
 						_ = s.SwitchMode(ModeChat, "console")
 					})
 
-					// Quick Skin Toggle (Paper <-> Dark) via unified ApplyThemeSkin
-					isDark := theme.Skin() == theme.SkinDark
+					// Quick Skin Cycle (Paper -> SoftDark -> Dark -> Paper) via unified ApplyThemeSkin
+					isDark := theme.IsDark()
 					skinIcon := lucide.Moon()
-					skinTip := s.tr("切换至深墨模式", "Switch to Dark Ink")
-					if isDark {
+					skinTip := s.tr("切换至柔暗模式", "Switch to Soft Dark")
+					if theme.Skin() == theme.SkinSoftDark {
+						skinTip = s.tr("切换至深墨模式", "Switch to Dark Ink")
+					} else if isDark {
 						skinIcon = lucide.Sun()
 						skinTip = s.tr("切换至纸面模式", "Switch to Paper")
 					}
 					topIconBtn("c-skin", skinTip, skinIcon, false, 0, func() {
-						next := theme.SkinDark
-						if theme.Skin() == theme.SkinDark {
+						next := theme.SkinSoftDark
+						switch theme.Skin() {
+						case theme.SkinSoftDark:
+							next = theme.SkinDark
+						case theme.SkinDark:
 							next = theme.SkinPaper
 						}
 						_ = s.ApplyThemeSkin(next)
@@ -1203,7 +1244,7 @@ func (s *Shell) consoleHeaderTitle() string {
 
 func (s *Shell) isConsoleHubView() bool {
 	switch s.console.view {
-	case cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks, cViewBuiltinApp, cViewExtensions, cViewModulePage:
+	case cViewInbox, cViewFiles, cViewIdeas, cViewTasks, cViewCalendar, cViewSkills, cViewResources, cViewAutomations, cViewHooks, cViewBuiltinApp, cViewExtensions, cViewModulePage:
 		return true
 	}
 	return false
@@ -1320,6 +1361,11 @@ func (s *Shell) consoleHubPopover() {
 					autoCnt = fmt.Sprint(n)
 				}
 			}
+			ibxCnt := ""
+			if n := s.consolePendingCount(); n > 0 {
+				ibxCnt = fmt.Sprint(n)
+			}
+			row(cViewInbox, s.tr("待办", "Todos"), lucide.Inbox(), ibxCnt)
 			row(cViewFiles, s.tr("文件", "Files"), lucide.FolderOpen(), "")
 			row(cViewIdeas, s.tr("点子", "Ideas"), lucide.Lightbulb(), ideasCnt)
 			row(cViewCalendar, s.tr("日程", "Calendar"), lucide.Calendar(), calCnt)
@@ -1476,13 +1522,16 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 	}
 	sharedDotColor := theme.Seed(theme.SeedTeal).Primary
 
+	s.resetQuickSidebarTargets()
 	ui.Row().Key("c-subrail-wrap").Style(style.Width(style.Fill), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
-		ui.Column().Key("c-subrail").Style(
+		subrailCol := ui.Column().Key("c-subrail").Style(
 			style.Width(style.Fill), style.Height(style.Fill),
 			style.Background(theme.Surface),
 			style.Padding(2, 4, 12, 10), style.Gap(6), style.NoShrink(true),
 			style.Position(style.Relative),
-		).Children(func() {
+		)
+		s.applyTahoeSidebarGlass(subrailCol, s.console.win)
+		subrailCol.Children(func() {
 			// Top row: Search bar (SurfaceContainer pill, zero border)
 			ui.Row().Key("c-sr-top").Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				ui.Row().Key("c-sr-search").Style(
@@ -1521,26 +1570,23 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 					mainHover = mainBg
 				}
 				mainSt := style.Of(
-					style.Height(40), style.Padding(0, 13), style.Radius(999), style.Gap(10), style.Align(style.Center),
+					style.MinHeight(44), style.Padding(8, 13), style.Radius(999), style.Gap(10), style.Align(style.Center),
 					style.Background(mainBg),
 					style.Hover(style.Background(mainHover)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				)
-				ui.Row().Key("c-sr-main").Style(mainSt).Role(ui.RoleButton).Label(s.tr("主聊天", "Main Chat")).Children(func() {
+				mainSlot := s.registerQuickSidebarTarget(mainSessionID)
+				mainRow := ui.Row().Key("c-sr-main").Style(mainSt).Role(ui.RoleButton).Label(s.tr("主聊天", "Main Chat")).Children(func() {
 					ui.Icon(lucide.MessageSquare()).Style(style.FontSize(15), style.TextColor(mainIconFg), style.NoShrink(true))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(0)).Children(func() {
-						ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-							ui.Text(effAgentName).Style(
-								style.FontSize(13), style.FontWeight(mainFw), style.TextColor(mainFg), style.SingleLine(true),
-							)
-							ui.Box().Key("c-sr-main-chief").Style(
-								style.Padding(0, 5), style.Radius(999),
-								style.Background(accent.Container), style.NoShrink(true),
-							).Children(func() {
-								ui.Text("Chief").Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(accent.OnContainer))
-							})
-						})
-						ui.Text(s.tr("主聊天", "Main Chat")).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
+					// Optical vertical centering: Latin cap-height on line 1 + CJK descent padding on line 2
+					// biases the ink bounding box ~2.5px upward; top 3px compensation aligns ink dead-center.
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1.5), style.Padding(1.5, 0, 0, 0), style.Justify(style.Center)).Children(func() {
+						ui.Text(effAgentName).Style(
+							style.FontSize(13), style.FontWeight(mainFw), style.LineHeight(1.18), style.TextColor(mainFg), style.SingleLine(true),
+						)
+						ui.Text(s.tr("主聊天", "Main Chat")).Style(
+							style.FontSize(10.5), style.LineHeight(1.15), style.TextColor(theme.Ink3), style.SingleLine(true),
+						)
 					})
 					if coordBadge > 0 {
 						ui.Box().Key("c-sr-main-coord").Style(
@@ -1564,10 +1610,12 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 							ui.Text(fmt.Sprint(mainUnread)).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(accent.OnContainer))
 						})
 					}
+					s.renderHoldCmdBadge(mainSlot)
 				}).OnClick(func() {
 					s.switchSession(mainSessionID)
 					s.consoleSwitchView(cViewChat)
 				})
+				s.attachSidebarLamp("sr:main", 999, mainRow)
 			}
 
 			// Transparent scrim inside subrail when Add popover is open so clicking
@@ -1604,6 +1652,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 					style.Shadow(theme.Elev2),
 					style.NoShrink(true),
 					style.Position(style.Relative), style.ZIndex(40),
+					radixPopoverMotion(1, 0, -6),
 				).Children(func() {
 					addOpt := func(k, title, sub string, ico *ui.SVG, fn func()) {
 						ui.Row().Key(k).Style(
@@ -1636,9 +1685,12 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 				})
 			}
 
-			// Scrollable thread list (Bots & Groups + Side chats + unpinned quiet "工作台" collapsible tab)
+			// Scrollable thread list (Working N + Bots & Groups + Side chats + unpinned quiet "工作台" collapsible tab)
 			ui.ScrollView().Key("c-sr-list").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
+					if q == "" {
+						s.renderSubrailWorkingSection()
+					}
 					s.renderSubrailBotsAndGroupsSection(q)
 					if q != "" && !mainMatches && len(filteredWBs) == 0 && len(filteredSides) == 0 {
 						ui.Column().Key("c-sr-empty").Style(
@@ -1777,7 +1829,8 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 											continue
 										}
 
-										ui.Row().Key("c-wbs-"+wb.ID).Group().Style(
+										wbSlot := s.registerQuickSidebarTarget(wb.ID)
+										wbRow := ui.Row().Key("c-wbs-"+wb.ID).Group().Style(
 											style.Padding(5, 6, 5, 10), style.Radius(999), style.Gap(4), style.Align(style.Center),
 											style.Background(bg), style.Hover(style.Background(func() style.Color {
 												if active {
@@ -1785,7 +1838,10 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 												}
 												return theme.SurfaceHigh
 											}())),
-										).Children(func() {
+											staggeredSidebarRowMotion(0),
+										)
+										s.attachSidebarLamp("sr:wb:"+wb.ID, 999, wbRow)
+										wbRow.Children(func() {
 											ui.Row().Key("c-wbs-open-"+wb.ID).Style(
 												style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center),
 												style.Padding(1, 0), style.Cursor(style.CursorPointer),
@@ -1829,6 +1885,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 												s.setStr("console:wb-rename", &s.console.renameDraft, wb.Title)
 												s.invalidate()
 											})
+											s.renderHoldCmdBadge(wbSlot)
 											ui.Box().Key("c-wbs-del-"+wb.ID).Style(
 												style.Width(18), style.Height(18), style.Radius(999),
 												style.Opacity(0), style.GroupHover(style.Opacity(1)),
@@ -1854,7 +1911,8 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 							bg, fg = theme.SecContainer, theme.OnSecContainer
 						}
 						sideShared := len(normalizedMounts(&side)) > 0
-						ui.Row().Key("c-side-"+side.ID).Group().Style(
+						sideSlot := s.registerQuickSidebarTarget(side.ID)
+						sideRow := ui.Row().Key("c-side-"+side.ID).Group().Style(
 							style.Padding(5, 8, 5, 11), style.Radius(999), style.Gap(5), style.Align(style.Center),
 							style.Background(bg), style.Hover(style.Background(func() style.Color {
 								if active {
@@ -1862,7 +1920,10 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 								}
 								return theme.SurfaceHigh
 							}())),
-						).Children(func() {
+							staggeredSidebarRowMotion(0),
+						)
+						s.attachSidebarLamp("sr:side:"+side.ID, 999, sideRow)
+						sideRow.Children(func() {
 							ui.Row().Key("c-side-open-"+side.ID).Style(
 								style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center),
 								style.Padding(2, 0), style.Cursor(style.CursorPointer),
@@ -1894,6 +1955,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 								s.consoleSwitchView(cViewChat)
 							})
 
+							s.renderHoldCmdBadge(sideSlot)
 							ui.Box().Key("c-side-del-"+side.ID).Style(
 								style.Width(20), style.Height(20), style.Radius(999),
 								style.Opacity(0), style.GroupHover(style.Opacity(1)),
@@ -2054,6 +2116,7 @@ func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 		return
 	}
 	s.send(txt, "console")
+	s.maybeAsyncAutoTitleSession(s.activeSessID(), txt)
 	s.markLatestUserMsgShimmer()
 }
 
@@ -2387,19 +2450,24 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 				stAnim.imScrollState.ScrollTo(0, stAnim.savedScrollY)
 			}
 			maskSolid := style.RGB(0, 0, 0)
-			chatSV := ui.ScrollView().Key("c-chat-scroll").TrackScroll(stAnim.imScrollState).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Mask(ui.Mask{
-				Image: ui.LinearGradient{
-					Angle: 180,
-					Stops: []ui.GradientStop{
-						{At: 0.00, Color: style.Transparent},
-						{At: 0.025, Color: maskSolid},
-						{At: 0.96, Color: maskSolid},
-						{At: 1.00, Color: style.Transparent},
-					},
-				},
-			})
+			chatStage := ui.Box().Key("c-chat-scroll-stage").Style(
+				style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Position(style.Relative),
+			)
+			var chatSV ui.Element
 			var chatInner ui.Element
-			chatSV.Children(func() {
+			chatStage.Children(func() {
+				chatSV = ui.ScrollView().Key("c-chat-scroll").TrackScroll(stAnim.imScrollState).Style(style.Width(style.Fill), style.Height(style.Fill)).Mask(ui.Mask{
+					Image: ui.LinearGradient{
+						Angle: 180,
+						Stops: []ui.GradientStop{
+							{At: 0.00, Color: style.Transparent},
+							{At: 0.025, Color: maskSolid},
+							{At: 0.96, Color: maskSolid},
+							{At: 1.00, Color: style.Transparent},
+						},
+					},
+				})
+				chatSV.Children(func() {
 				chatInner = ui.Column().Style(
 					style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 					style.Padding(20, 28, 36, 28), style.When(narrow.Get, style.Padding(16, 12, 28, 12)), style.Gap(14),
@@ -2425,7 +2493,9 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 								lastAgentID = m.id
 							}
 						}
-						for _, m := range s.chat.msgs {
+						visMsgs, hiddenBefore, expandMore := s.windowedChatMessages(s.activeSessID(), s.chat.msgs)
+						s.renderLoadEarlierMessagesPill("c-chat-load-more", hiddenBefore, expandMore)
+						for _, m := range visMsgs {
 							if !s.botIMMessageVisible(m) {
 								if m != nil && m.role == roleAgent {
 									s.renderMessageParts(m)
@@ -2438,6 +2508,15 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					s.renderMediaTail()
 					s.renderBotIMTypingIndicator(true, "c")
 				})
+			})
+			s.renderFloatingScrollPill("c-chat-scroll-pill", stAnim.imScrollState, 0, func() {
+				stAnim.stickToBottom = true
+				stAnim.forceScroll = true
+				maxY := max(0, stAnim.imScrollState.MaxY())
+				stAnim.imScrollState.ScrollTo(0, maxY, ui.Animation{
+					Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+				})
+			})
 			})
 			// Yield auto-scroll ONLY on genuine user upward scroll — never while
 			// restoring a freshly mounted ScrollView or on a transient y=0 frame.
@@ -2672,7 +2751,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 								if s.chat.running {
 									// Dim static focus border while executing so the single-pass orbiting
 									// comet ring owns the composer perimeter cleanly on Paper & Dark.
-									if theme.Skin() == theme.SkinDark {
+									if theme.IsDark() {
 										border = theme.Line
 									} else {
 										border = theme.Outline.Alpha(0.5)
@@ -4085,25 +4164,36 @@ func (s *Shell) consoleRightDrawerCites() {
 func (s *Shell) consoleRightDrawerFiles() {
 	accent := s.consoleAccent()
 	sid := s.activeSessID()
-	var versioned []artifact.Artifact
-	if s.artifactSvc != nil {
-		if list, err := s.artifactSvc.List(artifact.ListFilter{}); err == nil {
-			for _, a := range list {
-				if a.SessionID != "" && a.SessionID != sid {
-					continue
+	now := time.Now()
+	if s.console.rdFilesCacheSessID != sid || now.Sub(s.console.rdFilesCacheAt) > 1200*time.Millisecond {
+		var versioned []artifact.Artifact
+		if s.artifactSvc != nil {
+			if list, err := s.artifactSvc.List(artifact.ListFilter{}); err == nil {
+				for _, a := range list {
+					if a.SessionID != "" && a.SessionID != sid {
+						continue
+					}
+					versioned = append(versioned, a)
 				}
-				versioned = append(versioned, a)
 			}
 		}
-	}
-	var cards []apps.CardArtifact
-	var files []apps.FileArtifact
-	if s.data != nil && s.data.Artifacts != nil {
-		cards = s.data.Artifacts.ListCards("", "")
-		if s.mem != nil {
-			files = s.data.Artifacts.ListFiles(s.mem.Root(), "", "")
+		var cards []apps.CardArtifact
+		var files []apps.FileArtifact
+		if s.data != nil && s.data.Artifacts != nil {
+			cards = s.data.Artifacts.ListCards("", "")
+			if s.mem != nil {
+				files = s.data.Artifacts.ListFiles(s.mem.Root(), "", "")
+			}
 		}
+		s.console.rdFilesCacheSessID = sid
+		s.console.rdFilesCacheAt = now
+		s.console.rdFilesCacheVersioned = versioned
+		s.console.rdFilesCacheCards = cards
+		s.console.rdFilesCacheFiles = files
 	}
+	versioned := s.console.rdFilesCacheVersioned
+	cards := s.console.rdFilesCacheCards
+	files := s.console.rdFilesCacheFiles
 
 	totalCount := len(versioned) + len(cards) + len(files)
 	ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {

@@ -387,8 +387,8 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
 				ui.Text(s.tr("外观主题", "Theme")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-				skinIDs := []string{theme.SkinPaper, theme.SkinDark, theme.SkinGlass}
-				skinLabels := []string{s.tr("纸面", "Paper"), s.tr("深墨", "Dark"), s.tr("磨砂", "Glass")}
+				skinIDs := []string{theme.SkinPaper, theme.SkinSoftDark, theme.SkinDark, theme.SkinGlass}
+				skinLabels := []string{s.tr("纸面", "Paper"), s.tr("柔暗", "Soft"), s.tr("深墨", "Dark"), s.tr("磨砂", "Glass")}
 				skinIdx := 0
 				for i, id := range skinIDs {
 					if theme.Skin() == id {
@@ -970,9 +970,99 @@ func (s *Shell) renderSingleMCPSettingItem(srvName string, host SurfaceHost) boo
 
 func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 	accent := s.consoleAccent()
+	ia := iaExt(s)
 	s.renderSettingCardChrome("conn-feishu", "c-set-conns", host, func() {
-		ui.Text(s.tr("外部数据源与云盘连接器", "External Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-		ui.Text(s.tr("遵循最小权限原则：默认以只读模式接入，可随时暂停、断开或调整读写授权。", "Least-privilege by default (read-only). Pause, resume, or disconnect anytime.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(200), style.Gap(2)).Children(func() {
+				ui.Text(s.tr("连接器", "Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Text(s.tr("受控接入边界：每个连接器由固定能力清单、逐动作批准档位（允许 / 询问 / 禁止）、后台开关、配额与审计组成。",
+					"Bounded integrations: closed action manifest, per-action Allow / Ask / Deny policies, background gate, quotas & audit.")).
+					Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			})
+			addLbl := s.tr("+ 自定义连接器", "+ Custom Connector")
+			if ia.customConnOpen {
+				addLbl = s.tr("取消", "Cancel")
+			}
+			s.consoleQuietBtn("cset-conn-custom-btn", addLbl, func() {
+				ia.customConnOpen = !ia.customConnOpen
+				ia.customConnErr = ""
+				if ia.customConnAuth == "" {
+					ia.customConnAuth = "api_key"
+				}
+				s.invalidate()
+			})
+		})
+
+		if ia.customConnOpen && s.connStore != nil {
+			ui.Column().Key("cset-custom-conn-form").Style(
+				style.Padding(12, 14), style.Radius(12), style.Gap(8), style.Background(theme.SurfaceLow),
+			).Children(func() {
+				ui.Text(s.tr("打包自定义连接器（凭证经保险库隔离，仅支持 API Key / OAuth 2.0 与 HTTPS 裸域名白名单）",
+					"Package Custom Connector (API Key / OAuth 2.0 + HTTPS domain allowlist only)")).
+					Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+				if ia.customConnErr != "" {
+					ui.Text(ia.customConnErr).Style(style.FontSize(11.5), style.TextColor(theme.TomatoD))
+				}
+				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+					s.bindInput("console:conn:cname", &ia.customConnName, nil).
+						Placeholder(s.tr("服务名称（如 Acme DMS）", "Service name")).
+						Key("cset-cc-name").Style(style.Width(190), s.consoleInputStyle())
+					s.bindInput("console:conn:chosts", &ia.customConnHosts, nil).
+						Placeholder(s.tr("HTTPS 域名白名单（如 api.acme.com）", "Allowed HTTPS host, e.g. api.acme.com")).
+						Key("cset-cc-hosts").Style(style.Grow(1), style.MinWidth(220), s.consoleInputStyle())
+				})
+				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+					ui.Text(s.tr("鉴权方案：", "Auth:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+					for _, opt := range []struct{ id, lbl string }{
+						{"api_key", "API Key (Vault Surrogate)"},
+						{"oauth", "OAuth 2.0 Code"},
+					} {
+						opt := opt
+						act := ia.customConnAuth == opt.id
+						bg, fg := theme.SurfaceLowest, theme.Ink2
+						if act {
+							bg, fg = theme.SecContainer, theme.OnSecContainer
+						}
+						ui.Row().Key("cset-cc-auth-" + opt.id).Style(
+							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(opt.lbl).Children(func() {
+							ui.Text(opt.lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg))
+						}).OnClick(func() {
+							ia.customConnAuth = opt.id
+							s.invalidate()
+						})
+					}
+					ui.Spacer()
+					s.consolePrimaryBtn("cset-cc-save", s.tr("注册连接器", "Register"), func() {
+						name := strings.TrimSpace(s.strSig("console:conn:cname", &ia.customConnName).Peek())
+						rawHosts := strings.TrimSpace(s.strSig("console:conn:chosts", &ia.customConnHosts).Peek())
+						var hosts []string
+						for _, part := range strings.FieldsFunc(rawHosts, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+							if strings.TrimSpace(part) != "" {
+								hosts = append(hosts, strings.TrimSpace(part))
+							}
+						}
+						created, err := s.connStore.RegisterCustomConnector(sysmgr.CustomConnectorSpec{
+							Name:         name,
+							AuthKind:     ia.customConnAuth,
+							AllowedHosts: hosts,
+						})
+						if err != nil {
+							ia.customConnErr = err.Error()
+							s.invalidate()
+							return
+						}
+						ia.customConnOpen = false
+						ia.customConnErr = ""
+						ia.connExpandedID = created.ID
+						s.setStr("console:conn:cname", &ia.customConnName, "")
+						s.setStr("console:conn:chosts", &ia.customConnHosts, "")
+						s.viewsSetNotice(s.tr("已创建自定义受控连接器：", "Registered custom connector: ") + created.Name)
+					})
+				})
+			})
+		}
 
 		if s.connStore == nil {
 			ui.Text(s.tr("当前运行环境未启用连接器存储。", "Connector store not initialized.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
@@ -988,64 +1078,222 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 				stLbl, stBg, stFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
 			case sysmgr.ConnPaused:
 				stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
+			case sysmgr.ConnReauthRequired:
+				stLbl, stBg, stFg = s.tr("需重新授权", "Reauth Required"), theme.SurfaceContainer, theme.TomatoD
 			}
 			permLbl := s.tr("只读", "Read-only")
 			if c.Permission == sysmgr.PermReadWrite {
-				permLbl = s.tr("读写", "Read/Write")
+				permLbl = s.tr("分级读写", "Action-Scoped")
 			}
+			expanded := ia.connExpandedID == c.ID
 
-			s.consoleRow("sconn-"+c.ID, nil, func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(c.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
-						s.consolePill(stLbl, stBg, stFg)
-						if c.Status != sysmgr.ConnDisconnected {
-							s.consolePill(permLbl, lk.TonalBg, lk.TonalFg)
+			ui.Column().Key("sconn-wrap-" + c.ID).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				s.consoleRow("sconn-"+c.ID, nil, func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Text(c.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+							s.consolePill(stLbl, stBg, stFg)
+							if c.Status != sysmgr.ConnDisconnected {
+								s.consolePill(permLbl, lk.TonalBg, lk.TonalFg)
+							}
+							if c.Preferred {
+								s.consolePill(s.tr("首选", "Preferred"), accent.Container, accent.OnContainer)
+							}
+							if c.AllowBackground {
+								s.consolePill(s.tr("后台可用", "Background On"), theme.SurfaceContainer, theme.Ink2)
+							}
+							if len(c.Actions) > 0 {
+								s.consolePill(fmt.Sprintf(s.tr("%d 项能力", "%d actions"), len(c.Actions)), theme.SurfaceLow, theme.Ink3)
+							}
+						})
+						ui.Text(c.Description).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+					})
+
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						expLbl := s.tr("权限与清单", "Policies & Manifest")
+						if expanded {
+							expLbl = s.tr("收起", "Collapse")
+						}
+						s.consoleQuietBtn("conn-exp-"+c.ID, expLbl, func() {
+							if expanded {
+								ia.connExpandedID = ""
+							} else {
+								ia.connExpandedID = c.ID
+							}
+							s.invalidate()
+						})
+
+						switch c.Status {
+						case sysmgr.ConnDisconnected, sysmgr.ConnReauthRequired:
+							connLbl := s.tr("连接 (只读)", "Connect")
+							if c.Status == sysmgr.ConnReauthRequired {
+								connLbl = s.tr("重新授权", "Reconnect")
+							}
+							s.consoleTintedBtn("conn-on-"+c.ID, connLbl, func() {
+								_, _ = s.connStore.Connect(c.ID, nil)
+								s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
+							})
+						case sysmgr.ConnConnected:
+							nextPerm := sysmgr.PermReadWrite
+							permBtnLbl := s.tr("升为读写", "Allow Write")
+							if c.Permission == sysmgr.PermReadWrite {
+								nextPerm = sysmgr.PermReadOnly
+								permBtnLbl = s.tr("切回只读", "Read-only")
+							}
+							s.consoleTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
+								_, _ = s.connStore.SetPermission(c.ID, nextPerm)
+								s.invalidate()
+							})
+							s.consoleQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
+								_, _ = s.connStore.Pause(c.ID)
+								s.invalidate()
+							})
+							s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
+								_, _ = s.connStore.Disconnect(c.ID)
+								s.invalidate()
+							})
+						case sysmgr.ConnPaused:
+							s.consoleTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
+								_, _ = s.connStore.Resume(c.ID)
+								s.invalidate()
+							})
+							s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
+								_, _ = s.connStore.Disconnect(c.ID)
+								s.invalidate()
+							})
 						}
 					})
-					ui.Text(c.Description).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 				})
 
-				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					switch c.Status {
-					case sysmgr.ConnDisconnected:
-						s.consoleTintedBtn("conn-on-"+c.ID, s.tr("连接 (只读)", "Connect"), func() {
-							_, _ = s.connStore.Connect(c.ID, nil)
-							s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
-						})
-					case sysmgr.ConnConnected:
-						nextPerm := sysmgr.PermReadWrite
-						permBtnLbl := s.tr("升为读写", "Allow Write")
-						if c.Permission == sysmgr.PermReadWrite {
-							nextPerm = sysmgr.PermReadOnly
-							permBtnLbl = s.tr("切回只读", "Read-only")
-						}
-						s.consoleTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
-							_, _ = s.connStore.SetPermission(c.ID, nextPerm)
-							s.invalidate()
-						})
-						s.consoleQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
-							_, _ = s.connStore.Pause(c.ID)
-							s.invalidate()
-						})
-						s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
-							_, _ = s.connStore.Disconnect(c.ID)
-							s.invalidate()
-						})
-					case sysmgr.ConnPaused:
-						s.consoleTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
-							_, _ = s.connStore.Resume(c.ID)
-							s.invalidate()
-						})
-						s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
-							_, _ = s.connStore.Disconnect(c.ID)
-							s.invalidate()
-						})
-					}
-				})
+				if expanded {
+					s.renderConnectorManifestPanel(c, ia)
+				}
 			})
 		})
-		_ = accent
+	})
+}
+
+func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIAState) {
+	ui.Column().Key("conn-manifest-" + c.ID).Style(
+		style.Padding(12, 14), style.Radius(12), style.Gap(10),
+		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+	).Children(func() {
+		// 1. Background Sync, Preferred & Quota / CONNECTOR.md header bar
+		ui.Row().Style(style.Align(style.Center), style.Gap(14), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(s.tr("允许后台定时任务调用", "Background Sync")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink))
+				s.consoleToggleSwitch("conn-bg-"+c.ID, c.Name+" background sync", c.AllowBackground, func() {
+					_, _ = s.connStore.SetAllowBackground(c.ID, !c.AllowBackground)
+					s.invalidate()
+				})
+			})
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(s.tr("设为同类任务首选", "Preferred")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink))
+				s.consoleToggleSwitch("conn-pref-"+c.ID, c.Name+" preferred", c.Preferred, func() {
+					_, _ = s.connStore.SetPreferred(c.ID, !c.Preferred)
+					s.invalidate()
+				})
+			})
+			if c.Quota != nil && (c.Quota.PerMinute > 0 || c.Quota.PerDay > 0) {
+				s.consolePill(
+					fmt.Sprintf(s.tr("配额 %d/分 · %d/天", "Quota %d/min · %d/day"), c.Quota.PerMinute, c.Quota.PerDay),
+					theme.SurfaceLowest, theme.Ink2,
+				)
+			}
+			ui.Spacer()
+			showDoc := ia.connShowDocID == c.ID
+			docLbl := s.tr("查看 CONNECTOR.md", "View CONNECTOR.md")
+			if showDoc {
+				docLbl = s.tr("收起手册", "Hide Manual")
+			}
+			s.consoleQuietBtn("conn-doc-"+c.ID, docLbl, func() {
+				if showDoc {
+					ia.connShowDocID = ""
+				} else {
+					ia.connShowDocID = c.ID
+				}
+				s.invalidate()
+			})
+		})
+
+		if ia.connShowDocID == c.ID {
+			if doc, err := s.connStore.ReadDoc(c.ID); err == nil && strings.TrimSpace(doc) != "" {
+				ui.Box().Style(
+					style.Padding(10, 12), style.Radius(10), style.Background(theme.SurfaceLowest),
+					style.BorderWidth(1), style.BorderColor(theme.Line),
+				).Children(func() {
+					ui.Text(strings.TrimSpace(doc)).Style(style.Font(mono), style.FontSize(11), style.LineHeight(1.5), style.TextColor(theme.Ink2))
+				})
+			}
+		}
+
+		// 2. Per-Action Allow / Ask / Deny Matrix
+		if len(c.Actions) > 0 {
+			ui.Text(s.tr("动作权限清单（与 OAuth Scope 分离，清单外能力不可调用）", "Per-Action Permissions (decoupled from OAuth scope)")).
+				Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+			for _, act := range c.Actions {
+				act := act
+				effPol := c.EffectiveActionPolicy(act)
+				ui.Row().Key("conn-act-" + c.ID + "-" + act.ID).Style(
+					style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
+					style.Background(theme.SurfaceLowest),
+				).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(act.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+							ui.Text(act.ID).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+						})
+						if act.CLIPath != "" {
+							ui.Text(act.CLIPath).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+						}
+					})
+					ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
+						for _, pOpt := range []struct {
+							pol sysmgr.ConnectorActionPolicy
+							lbl string
+						}{
+							{sysmgr.ActionAllow, s.tr("允许", "Allow")},
+							{sysmgr.ActionAsk, s.tr("询问", "Ask")},
+							{sysmgr.ActionDeny, s.tr("禁止", "Deny")},
+						} {
+							pOpt := pOpt
+							sel := effPol == pOpt.pol
+							bg, fg := theme.SurfaceLow, theme.Ink2
+							if sel {
+								bg, fg = theme.SecContainer, theme.OnSecContainer
+							}
+							ui.Row().Key(fmt.Sprintf("conn-pol-%s-%s-%s", c.ID, act.ID, pOpt.pol)).Style(
+								style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+								style.Background(bg), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(act.Title + " " + pOpt.lbl).Children(func() {
+								ui.Text(pOpt.lbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg))
+							}).OnClick(func() {
+								_, _ = s.connStore.SetActionPolicy(c.ID, act.ID, pOpt.pol)
+								s.invalidate()
+							})
+						}
+					})
+				})
+			}
+		}
+
+		// 3. Action-granular Audit Trail
+		if len(c.RecentAccess) > 0 {
+			ui.Text(s.tr("最近动作审计日志", "Recent Action Audit")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+			for idx, logItem := range c.RecentAccess {
+				if idx >= 4 {
+					break
+				}
+				line := fmt.Sprintf("%s · %s [%s]", logItem.At.Format("15:04:05"), logItem.Action, logItem.Decision)
+				if logItem.Approver != "" {
+					line += " · " + logItem.Approver
+				}
+				if logItem.Detail != "" {
+					line += " (" + logItem.Detail + ")"
+				}
+				ui.Text(line).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+			}
+		}
 	})
 }
 

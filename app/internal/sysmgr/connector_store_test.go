@@ -94,3 +94,82 @@ func TestConnectorStore_CuratedLifecycle_And_StandardPluginImport(t *testing.T) 
 		t.Fatalf("unexpected ActiveSummaryForPrompt:\n%s", sum)
 	}
 }
+
+func TestConnectorManifest_PerActionPolicies_BackgroundGate_Quota_And_CustomVault(t *testing.T) {
+	tmp := t.TempDir()
+	agentDir := filepath.Join(tmp, "agent")
+	cs := NewConnectorStore(agentDir, NewMCPStore(agentDir), NewSkillStore(agentDir))
+
+	// 1. CONNECTOR.md is readable even while disconnected.
+	doc, err := cs.ReadDoc("feishu")
+	if err != nil || !strings.Contains(doc, "lark-cli") {
+		t.Fatalf("expected ReadDoc while disconnected, got doc=%q err=%v", doc, err)
+	}
+
+	// 2. Connect feishu (starts Read-only: all write actions clamped to Deny).
+	if _, err := cs.Connect("feishu", nil); err != nil {
+		t.Fatal(err)
+	}
+	if res := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "docs.read"}); !res.Allowed {
+		t.Fatalf("expected docs.read allowed in read_only, got %+v", res)
+	}
+	if res := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "docs.edit_shared"}); res.Allowed || res.Decision != ActionDeny {
+		t.Fatalf("expected docs.edit_shared denied in read_only, got %+v", res)
+	}
+	// Undeclared action is strictly nonexistent.
+	if res := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "shell.exec"}); res.ErrorCode != "action_not_in_manifest" || !res.TerminalForAttempt {
+		t.Fatalf("expected undeclared action blocked, got %+v", res)
+	}
+
+	// 3. Enable action-scoped write policies -> docs.edit_shared is Ask with custom confirm label; drive.delete stays Deny.
+	_, _ = cs.SetPermission("feishu", PermReadWrite)
+	askRes := cs.EvaluateAndAuditAction(ConnectorEvalRequest{
+		ConnectorID:  "feishu",
+		ActionID:     "docs.edit_shared",
+		ParamSummary: "doc=tok_123",
+	})
+	if askRes.Decision != ActionAsk || askRes.ConfirmLabel != "确认修改" {
+		t.Fatalf("expected Ask with custom confirm label, got %+v", askRes)
+	}
+	// Parameter-bound preapproval covers exact params ONLY.
+	_, _ = cs.GrantPreapproval("feishu", "docs.edit_shared", "doc=tok_123", "lu")
+	if okRes := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "docs.edit_shared", ParamSummary: "doc=tok_123"}); !okRes.Allowed {
+		t.Fatalf("expected preapproved params allowed, got %+v", okRes)
+	}
+	if diffRes := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "docs.edit_shared", ParamSummary: "doc=tok_999"}); diffRes.Decision != ActionAsk {
+		t.Fatalf("expected changed params to invalidate preapproval, got %+v", diffRes)
+	}
+
+	// 4. Background Sync defaults to OFF and must be explicitly enabled.
+	if bgRes := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "docs.read", IsBackground: true}); bgRes.ErrorCode != "background_sync_disabled" {
+		t.Fatalf("expected background call blocked when AllowBackground=false, got %+v", bgRes)
+	}
+	_, _ = cs.SetAllowBackground("feishu", true)
+	if bgRes := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "docs.read", IsBackground: true}); !bgRes.Allowed {
+		t.Fatalf("expected background call allowed when AllowBackground=true, got %+v", bgRes)
+	}
+
+	// 5. Reauthorization lifecycle never auto-replays writes.
+	_, _ = cs.MarkReauthRequired("feishu", "token revoked")
+	reauthRes := cs.EvaluateAndAuditAction(ConnectorEvalRequest{ConnectorID: "feishu", ActionID: "docs.read"})
+	if reauthRes.ErrorCode != "reauthorization_required" || reauthRes.AutoReplayWrite {
+		t.Fatalf("unexpected reauth result: %+v", reauthRes)
+	}
+
+	// 6. Custom Connector packaging validates auth scheme & HTTPS bare domain hosts.
+	if _, err := cs.RegisterCustomConnector(CustomConnectorSpec{Name: "BadCookie", AuthKind: "cookie", AllowedHosts: []string{"api.acme.com"}}); err == nil {
+		t.Fatal("expected cookie auth rejected")
+	}
+	if _, err := cs.RegisterCustomConnector(CustomConnectorSpec{Name: "BadIP", AuthKind: "api_key", AllowedHosts: []string{"192.168.1.10"}}); err == nil {
+		t.Fatal("expected raw IP literal rejected")
+	}
+	custom, err := cs.RegisterCustomConnector(CustomConnectorSpec{
+		Name:         "Acme DMS",
+		AuthKind:     "api_key",
+		AllowedHosts: []string{"https://api.acme.com/v1"},
+		SecretRef:    "vault://acme_dms_key",
+	})
+	if err != nil || custom.ID != "custom-acme-dms" || len(custom.AllowedHosts) != 1 || custom.AllowedHosts[0] != "api.acme.com" {
+		t.Fatalf("unexpected custom connector: %+v err=%v", custom, err)
+	}
+}

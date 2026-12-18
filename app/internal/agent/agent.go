@@ -291,3 +291,41 @@ type HookController interface {
 	LastTurnHooks() []HookExecution
 	HookConfigPath() string
 }
+
+// ContextImageItem describes an image block in the active session branch along
+// with its estimated context token cost and user-controlled offload state.
+type ContextImageItem struct {
+	ID         string // stable key e.g. "<entryID>:<imgIdx>"
+	EntryID    string
+	ImageIndex int
+	Turn       int
+	Role       string
+	MimeType   string
+	ByteSize   int
+	EstTokens  int
+	Offloaded  bool
+	ThumbPNG   []byte // optional small <=96px thumbnail PNG for UI popover
+}
+
+// TokenEconSnapshot reports cumulative creation-time stdout compression savings,
+// active vs. offloaded context images, and compaction archive verification state.
+type TokenEconSnapshot struct {
+	SavedTokens        int64
+	CompressedCommands int64
+	TotalImages        int
+	ActiveImages       int
+	OffloadedImages    int
+	OffloadedTokens    int
+	LastArchivePath    string
+	LastGapVerified    bool
+}
+
+// TokenEconProvider is optionally implemented by a Backend that supports
+// creation-time tool output compression, KV-Cache-safe context image offloading,
+// and lossless compaction archiving with gap verification.
+type TokenEconProvider interface {
+	TokenEconStats() TokenEconSnapshot
+	ContextImages() []ContextImageItem
+	SetContextImageOffloaded(id string, offloaded bool) error
+	KeepLatestContextImages(keepN int) (changed int, err error)
+}

@@ -6,7 +6,9 @@ package preview
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"agentlite/internal/artifact/formats"
 )
@@ -24,32 +27,44 @@ import (
 var ErrResourceTooLarge = errors.New("preview: resource exceeds 32 MiB")
 
 const (
-	MaxResourceBytes = 32 << 20
-	maxGranted       = 96 << 20
-	maxTTL           = 10 * time.Minute
-	tokenLength      = 32
-	baseCSP          = "default-src 'none'; base-uri 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; worker-src 'none'; font-src 'none'; media-src 'none'; img-src data:; style-src 'unsafe-inline'; "
-	staticCSP        = baseCSP + "script-src 'none'; frame-src 'none'; frame-ancestors 'none'; sandbox"
+	MaxResourceBytes  = 32 << 20
+	maxGranted        = 96 << 20
+	maxTTL            = 10 * time.Minute
+	tokenLength       = 32
+	maxWidgetPrompt   = 4000
+	widgetPromptLimit = 1200 * time.Millisecond
+	widgetPromptPath  = "/__agentlite/widget-prompt"
+	widgetGrantHeader = "X-AgentLite-Grant"
+	baseCSP           = "default-src 'none'; base-uri 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; worker-src 'none'; font-src 'none'; media-src 'none'; img-src data:; style-src 'unsafe-inline'; "
+	widgetBaseCSP     = "default-src 'none'; base-uri 'none'; object-src 'none'; connect-src 'self'; form-action 'none'; worker-src 'none'; font-src 'none'; media-src 'none'; img-src data:; style-src 'unsafe-inline'; "
+	staticCSP         = baseCSP + "script-src 'none'; frame-src 'none'; frame-ancestors 'none'; sandbox"
 	// staticDocCSP keeps document scripts 100% blocked via script-src 'none'
 	// and keeps an opaque sandbox origin, while allowing host-side WKWebView
 	// callAsyncJavaScript (which macOS WebKit blocks under bare `sandbox`).
-	staticDocCSP     = baseCSP + "script-src 'none'; frame-src 'none'; frame-ancestors 'none'; sandbox allow-scripts"
-	playgroundCSP    = baseCSP + "script-src 'unsafe-inline'; frame-src about:; frame-ancestors 'none'; sandbox allow-scripts"
+	staticDocCSP  = baseCSP + "script-src 'none'; frame-src 'none'; frame-ancestors 'none'; sandbox allow-scripts"
+	playgroundCSP = baseCSP + "script-src 'unsafe-inline'; frame-src about:; frame-ancestors 'none'; sandbox allow-scripts"
+	widgetCSP     = widgetBaseCSP + "script-src 'unsafe-inline'; frame-src about:; frame-ancestors 'none'; sandbox allow-scripts"
 )
 
 type grant struct {
-	mime, csp string
-	data      []byte
-	until     time.Time
+	mime, csp   string
+	data        []byte
+	until       time.Time
+	promptToken string
+	onPrompt    func(string) error
 }
 type PreviewServer struct {
-	server *http.Server
-	host   string
-	mu     sync.Mutex
-	grants map[string]grant
-	used   int
-	closed bool
-	timer  *time.Timer
+	server       *http.Server
+	host         string
+	mu           sync.Mutex
+	grants       map[string]grant
+	promptGrants map[string]string
+	onPrompt     func(string) error
+	lastPromptAt time.Time
+	nowFn        func() time.Time
+	used         int
+	closed       bool
+	timer        *time.Timer
 }
 
 func Start() (*PreviewServer, error) {
@@ -61,10 +76,25 @@ func Start() (*PreviewServer, error) {
 }
 
 func serve(ln net.Listener) *PreviewServer {
-	s := &PreviewServer{host: ln.Addr().String(), grants: map[string]grant{}}
+	s := &PreviewServer{host: ln.Addr().String(), grants: map[string]grant{}, promptGrants: map[string]string{}}
 	s.server = &http.Server{Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
 	go s.server.Serve(ln)
 	return s
+}
+
+func (s *PreviewServer) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+// SetPromptHandler enables the bidirectional window.sendPrompt bridge on all
+// subsequent interactive HTML grants served by this PreviewServer.
+func (s *PreviewServer) SetPromptHandler(fn func(prompt string) error) {
+	s.mu.Lock()
+	s.onPrompt = fn
+	s.mu.Unlock()
 }
 
 func (s *PreviewServer) Close() error {
@@ -74,8 +104,12 @@ func (s *PreviewServer) Close() error {
 		s.timer.Stop()
 	}
 	clear(s.grants)
+	clear(s.promptGrants)
 	s.used = 0
 	s.mu.Unlock()
+	if s.server == nil {
+		return nil
+	}
 	return s.server.Close()
 }
 
@@ -87,10 +121,13 @@ func (s *PreviewServer) pruneLocked() {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	now := time.Now()
+	now := s.now()
 	var next time.Time
 	for id, g := range s.grants {
 		if !g.until.After(now) {
+			if g.promptToken != "" {
+				delete(s.promptGrants, g.promptToken)
+			}
 			delete(s.grants, id)
 			s.used -= len(g.data)
 			continue
@@ -100,7 +137,11 @@ func (s *PreviewServer) pruneLocked() {
 		}
 	}
 	if !next.IsZero() {
-		s.timer = time.AfterFunc(time.Until(next), func() { s.mu.Lock(); defer s.mu.Unlock(); s.pruneLocked() })
+		delay := next.Sub(now)
+		if delay < time.Millisecond {
+			delay = time.Millisecond
+		}
+		s.timer = time.AfterFunc(delay, func() { s.mu.Lock(); defer s.mu.Unlock(); s.pruneLocked() })
 	}
 }
 
@@ -110,6 +151,10 @@ func (s *PreviewServer) Grant(contentType string, data []byte, ttl time.Duration
 }
 
 func (s *PreviewServer) grant(contentType string, data []byte, ttl time.Duration, csp string) (string, error) {
+	return s.grantWithPrompt(contentType, data, ttl, csp, "", nil)
+}
+
+func (s *PreviewServer) grantWithPrompt(contentType string, data []byte, ttl time.Duration, csp, promptToken string, onPrompt func(string) error) (string, error) {
 	if len(data) > MaxResourceBytes {
 		return "", ErrResourceTooLarge
 	}
@@ -131,10 +176,27 @@ func (s *PreviewServer) grant(contentType string, data []byte, ttl time.Duration
 	if s.closed {
 		return "", http.ErrServerClosed
 	}
+	if s.grants == nil {
+		s.grants = map[string]grant{}
+	}
+	if s.promptGrants == nil {
+		s.promptGrants = map[string]string{}
+	}
 	if s.used+len(data) > maxGranted || len(s.grants) >= 512 {
 		return "", errors.New("preview: grant limit exceeded")
 	}
-	s.grants[token] = grant{mime.FormatMediaType(typ, params), csp, append([]byte(nil), data...), time.Now().Add(ttl)}
+	until := s.now().Add(ttl)
+	s.grants[token] = grant{
+		mime:        mime.FormatMediaType(typ, params),
+		csp:         csp,
+		data:        append([]byte(nil), data...),
+		until:       until,
+		promptToken: promptToken,
+		onPrompt:    onPrompt,
+	}
+	if promptToken != "" {
+		s.promptGrants[promptToken] = token
+	}
 	s.used += len(data)
 	s.pruneLocked()
 	return s.Origin() + "/r/" + token, nil
@@ -148,11 +210,35 @@ func (s *PreviewServer) GrantStaticDocument(doc string, ttl time.Duration) (stri
 }
 
 // GrantInteractiveHTML accepts only the source, never a caller-supplied wrapper.
+// When SetPromptHandler has been configured, it automatically provisions a
+// per-grant secret token, widgetCSP (connect-src 'self'), and window.sendPrompt.
 func (s *PreviewServer) GrantInteractiveHTML(source string, ttl time.Duration) (string, error) {
 	if len(source) > MaxResourceBytes {
 		return "", ErrResourceTooLarge
 	}
+	s.mu.Lock()
+	hasPrompt := s.onPrompt != nil
+	s.mu.Unlock()
+	if hasPrompt {
+		return s.GrantInteractiveWidget(source, ttl, nil)
+	}
 	return s.grant("text/html", []byte(UntrustedSandboxHTML(source)), ttl, playgroundCSP)
+}
+
+// GrantInteractiveWidget grants an interactive HTML document wired with a
+// per-grant cryptographic prompt token, widgetCSP (connect-src 'self'),
+// window.sendPrompt(text), and ResizeObserver height reporting.
+func (s *PreviewServer) GrantInteractiveWidget(source string, ttl time.Duration, onPrompt func(prompt string) error) (string, error) {
+	if len(source) > MaxResourceBytes {
+		return "", ErrResourceTooLarge
+	}
+	var secret [24]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return "", err
+	}
+	promptToken := base64.RawURLEncoding.EncodeToString(secret[:])
+	doc := injectWidgetBootstrapHTML(source, promptToken)
+	return s.grantWithPrompt("text/html", []byte(doc), ttl, widgetCSP, promptToken, onPrompt)
 }
 
 // GrantHTMLDocument permits scripts only for canonical escaped srcdoc shells.
@@ -183,6 +269,10 @@ func (s *PreviewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if r.URL.Path == widgetPromptPath && r.RequestURI == r.URL.Path && r.URL.RawPath == "" {
+		s.handleWidgetPrompt(w, r)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		h.Set("Allow", "GET, HEAD")
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -194,8 +284,9 @@ func (s *PreviewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	g, ok := s.grants[r.URL.Path[3:]]
+	now := s.now()
 	s.mu.Unlock()
-	if !ok || !time.Now().Before(g.until) {
+	if !ok || !now.Before(g.until) {
 		http.NotFound(w, r)
 		return
 	}
@@ -310,6 +401,136 @@ const frameSuffix = `"></iframe></body></html>`
 func UntrustedSandboxHTML(source string) string {
 	inner := `<meta http-equiv="Content-Security-Policy" content="` + baseCSP + `script-src 'unsafe-inline'; frame-src 'none'"><meta name="referrer" content="no-referrer">` + source
 	return framePrefix + html.EscapeString(inner) + frameSuffix
+}
+
+func injectWidgetBootstrapHTML(source, promptToken string) string {
+	script := `<meta charset="utf-8"><meta name="referrer" content="no-referrer"><script>(function(){` +
+		`var __lastPromptAt=0;` +
+		`var __grantToken="` + promptToken + `";` +
+		`window.sendPrompt = async function(text){` +
+		`if(typeof text !== 'string'){throw new TypeError('sendPrompt expects a string');}` +
+		`var trimmed=text.trim();` +
+		`if(trimmed.length<1||trimmed.length>` + strconv.Itoa(maxWidgetPrompt) + `){throw new RangeError('sendPrompt length must be 1..4000');}` +
+		`if(!(!navigator.userActivation || navigator.userActivation.isActive)&&!window.__agentLiteTestBypassActivation){throw new Error('sendPrompt requires user activation');}` +
+		`var now=Date.now();` +
+		`if(now-__lastPromptAt<1200){throw new Error('sendPrompt debounced (1200ms)');}` +
+		`__lastPromptAt=now;` +
+		`var res=await fetch("/__agentlite/widget-prompt",{method:"POST",headers:{"Content-Type":"application/json","X-AgentLite-Grant":__grantToken},body:JSON.stringify({prompt:trimmed})});` +
+		`if(!res.ok){throw new Error("sendPrompt HTTP "+res.status);}` +
+		`return true;` +
+		`};` +
+		`try{Object.defineProperty(window,"sendPrompt",{configurable:false,writable:false});}catch(_){}` +
+		`var __syncHeight=function(){if(document&&document.documentElement){window.__agentLiteContentHeight=document.documentElement.scrollHeight;}};` +
+		`__syncHeight();` +
+		`if(typeof ResizeObserver==="function"){` +
+		`var __ro=new ResizeObserver(__syncHeight);` +
+		`if(document&&document.documentElement){__ro.observe(document.documentElement);}` +
+		`else{window.addEventListener("DOMContentLoaded",function(){if(document&&document.documentElement){__ro.observe(document.documentElement);}__syncHeight();});}` +
+		`}` +
+		`})();</script>`
+	trimmed := strings.TrimLeft(source, " \t\r\n")
+	if len(trimmed) >= 9 && strings.EqualFold(trimmed[:9], "<!doctype") {
+		if end := strings.IndexByte(trimmed, '>'); end >= 0 {
+			return trimmed[:end+1] + script + trimmed[end+1:]
+		}
+	}
+	return "<!doctype html>" + script + source
+}
+
+func (s *PreviewServer) handleWidgetPrompt(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" && origin != "null" && origin != s.Origin() {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if origin == "null" || origin == s.Origin() {
+		h.Set("Access-Control-Allow-Origin", origin)
+		h.Set("Vary", "Origin")
+	}
+	if r.Method == http.MethodOptions {
+		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		h.Set("Access-Control-Allow-Headers", "Content-Type, "+widgetGrantHeader)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		h.Set("Allow", "POST, OPTIONS")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	token := strings.TrimSpace(r.Header.Get(widgetGrantHeader))
+	if len(token) != tokenLength {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	checkNow := s.now()
+	grantID, exists := s.promptGrants[token]
+	g, ok := s.grants[grantID]
+	validGrant := !s.closed && exists && ok && g.promptToken != "" &&
+		subtle.ConstantTimeCompare([]byte(token), []byte(g.promptToken)) == 1 &&
+		checkNow.Before(g.until) && (g.onPrompt != nil || s.onPrompt != nil)
+	s.mu.Unlock()
+	if !validGrant {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	var payload struct {
+		Prompt *string `json:"prompt"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	if err := dec.Decode(&payload); err != nil || payload.Prompt == nil {
+		http.Error(w, "invalid widget prompt JSON", http.StatusBadRequest)
+		return
+	}
+	prompt := strings.TrimSpace(*payload.Prompt)
+	if !utf8.ValidString(prompt) || strings.IndexByte(prompt, 0) >= 0 {
+		http.Error(w, "invalid UTF-8 prompt", http.StatusBadRequest)
+		return
+	}
+	nRunes := utf8.RuneCountInString(prompt)
+	if nRunes < 1 || nRunes > maxWidgetPrompt {
+		http.Error(w, "prompt must be 1..4000 runes", http.StatusBadRequest)
+		return
+	}
+
+	s.mu.Lock()
+	now := s.now()
+	grantID, exists = s.promptGrants[token]
+	g, ok = s.grants[grantID]
+	if s.closed || !exists || !ok || g.promptToken == "" ||
+		subtle.ConstantTimeCompare([]byte(token), []byte(g.promptToken)) != 1 ||
+		!now.Before(g.until) {
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	fn := g.onPrompt
+	if fn == nil {
+		fn = s.onPrompt
+	}
+	if fn == nil {
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if !s.lastPromptAt.IsZero() && now.Sub(s.lastPromptAt) < widgetPromptLimit {
+		s.mu.Unlock()
+		http.Error(w, "widget prompt rate limited", http.StatusTooManyRequests)
+		return
+	}
+	s.lastPromptAt = now
+	s.mu.Unlock()
+
+	if err := fn(prompt); err != nil {
+		http.Error(w, "prompt rejected", http.StatusInternalServerError)
+		return
+	}
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
 // officeHTML emits only fixed elements, escaped text and validated CSS values.

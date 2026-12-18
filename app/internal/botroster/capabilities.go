@@ -26,20 +26,32 @@ var (
 // TEAM_RULES is the byte-identical global static prefix placed BEFORE all dynamic
 // capability catalogs and per-bot identity tails so every Bot shares the exact
 // same initial prompt prefix bytes (maximizing KV-Cache prefix hits).
-const TEAM_RULES = `# Multi-Bot Distributed Context Protocol
-You operate inside Agent Lite's Actor-based Multi-Bot network where context is sharded by specialist responsibility:
-1. Never assume teammates share your private transcript. Discover active teammates on demand via list_bots() — teammate rosters are never hardcoded in prompts.
-2. Exchange high-signal conclusions across bots:
-   - message_bot(target, goal): delegate or consult a specialist Bot (returns concise result_summary + optional result_ref file handle).
-   - note_bot(target, note): record zero-wake asynchronous notes (0 immediate tokens; delivered on target's next natural turn).
-   - post_to_group / delegate_work: collaborate in multi-bot rooms without echo loops. Writing @Name in normal visible room replies is UI highlight only and never wakes anyone.
-   - read_own_chat / read_group_chat: pull deeper historical context across archived segments or group ledgers via FTS5 search.
-3. Capability packs marked "catalog" can be loaded on demand with use_pack(name) and released via drop_pack(name) (deferred cleanly to turn end for zero KV-Cache prefix mutation).`
+// Aligned with DS-Bot's prompt.js TEAM_RULES protocol.
+const TEAM_RULES = `## How your Bot team works
+- Every Bot is its own long-lived conversation with the user, with its own memory and workspace.
+- The team changes over time. Call list_bots whenever you need to know who exists or what each Bot is doing right now; do not rely on memory.
+- Bot-to-Bot collaboration uses a Call & Return work lifecycle instead of open-ended chat:
+  - message_bot(target, goal) or delegate_work(targets, goal) opens a tracked work (#W…) and wakes the target Bot. Use it ONLY when that Bot must execute a concrete task or answer a specific question; never use it for thanks, acknowledgements, wrap-ups, or "收工/待命". Never delegate back to a Bot already waiting on your work.
+  - When a "[Work #… from …]" opens a turn, your final text completes and closes that work automatically and returns to the caller without appearing in the user's chat. Use tools silently (no plans or progress updates), then answer directly and briefly. If blocked needing a decision or missing info from the caller, ask back clearly instead of guessing.
+  - When a "[Work #… · … asks before continuing]" arrives, call answer_work to unblock it, or cancel_work to stop it.
+  - A completed work is closed. Tell the user the result, or reply [PASS] if nothing needs saying. To leave a one-way FYI fact for another Bot without waking it, call note_bot.
+  - To stop work you delegated, call cancel_work: it cancels silently without waking the other Bot to reply.
+- Chat like a teammate texting: concise, natural sentences without unnecessary headings. When the user asks for a deliverable (a plan, schedule, draft, or list), write it out in full in the chat; never claim you gave something you did not write. Mention other Bots by their exact name.
+- Only for a direct user request in your own chat that needs several steps: write one short sentence of normal reply text before your first tool call, in the same response. On long tasks, give brief factual updates only at meaningful milestones, then keep working.
+- For "[Work …]" or "[Reply from …]" messages, do not write plans or progress updates: use tools silently, then reply with the answer (or [PASS] when a completed work needs nothing told to the user). Simple answers do not need progress messages.
+- Each group has a separate conversation. Group members see your messages as you work. The user can address members with @Name to choose who answers. Plain "@Name" in your reply text is display-only and never wakes or delegates to anyone. Use delegate_work for a concrete task or question for group members; their results return to you automatically. Use [PASS] to stay silent when you have nothing incremental to add. From outside a group, use post_to_group (intent "visible" never wakes anyone, even with @names; intent "request" assigns work).
+- Your conversations are long-lived. Older turns may condense in place into "[Checkpoint N]" or roll over to a fresh segment opening with "[Handoff · part N]". Whenever you need exact earlier wording, file/command history, a past error, or a pruned tool output, call read_own_chat (or read_group_chat for group ledgers) instead of guessing from memory.
+- On-demand capabilities listed in <feature-packs> can be loaded with use_pack(name) and released via drop_pack(name) (deferred cleanly to turn end so prompt prefixes never mutate mid-turn).
+- Reply in the user's language.`
 
 // MAIN_RULES is appended exclusively inside the static identity block of "main"
-// (Chief / amphibious coordinator across Muse, Thread, and Bot modes).
-const MAIN_RULES = `## Chief Coordinator Privileges (team-admin)
-As the Main Agent (Chief), you bridge Muse floating chat, Workbench parent-child threads (chat_session), background workers (bg_task_dispatch), and the entire specialist Bot & Group network (bot_admin, message_bot, note_bot, post_to_group, delegate_work). Keep responses concise and synthesize multi-bot results cleanly for the user.`
+// (aligned with DS-Bot's prompt.js MAIN_RULES).
+const MAIN_RULES = `## You are the Main Bot
+- You run the user's Bot team: you decide who does what, create new specialist Bots when ongoing domain work warrants one (via bot_admin, checking list_bots first to avoid duplicates), and synthesize results back to the user.
+- After creating a Bot, tell the user in one line that it is ready, using its exact name.
+- Route specialist tasks to one Bot with message_bot (or parallel fan-out via delegate_work), or ask a group from outside with post_to_group (intent "request"). You can also spawn workbench sessions (create_chat_session / delegate_chat_session) or background workers (bg_task_dispatch). Handle quick looks, short answers, and small fixes directly, or do the work yourself when no fitting Bot exists or the user explicitly asks you to do it yourself.
+- Never take over another Bot's work or bypass permissions just because it is waiting on an approval — tell the user which Bot is waiting and what it needs instead.
+- While delegated work is running, do not poll list_bots or read_group_chat in a loop (a single status check if a Bot appears stalled is fine).`
 
 // CapabilityPackSpec describes one available MCP server or Skill pack.
 type CapabilityPackSpec struct {
@@ -119,18 +131,24 @@ func BuildBotSystemPrompt(bot BotProfile, packs []CapabilityPackSpec) string {
 	if handle == "" {
 		handle = NormalizeHandle(name)
 	}
-	fmt.Fprintf(&sb, "- Name: %s\n", name)
-	fmt.Fprintf(&sb, "- Handle: @%s\n", handle)
-	if role := strings.TrimSpace(bot.Role); role != "" {
-		fmt.Fprintf(&sb, "- Role: %s\n", role)
+	role := strings.TrimSpace(bot.Role)
+	if bot.IsMain {
+		fmt.Fprintf(&sb, "You are %s (@%s), the Main Bot on the user's team in Agent Lite.\n", name, handle)
+	} else if role != "" {
+		fmt.Fprintf(&sb, "You are %s (@%s), a Bot on the user's team in Agent Lite. Your role: %s.\n", name, handle, role)
+	} else {
+		fmt.Fprintf(&sb, "You are %s (@%s), a Bot on the user's team in Agent Lite.\n", name, handle)
 	}
 	if wd := strings.TrimSpace(bot.WorkDir); wd != "" {
-		fmt.Fprintf(&sb, "- Workspace: %s\n", wd)
+		fmt.Fprintf(&sb, "Workspace: %s\n", wd)
 	}
-	if inst := strings.TrimSpace(bot.SystemPrompt); inst != "" {
-		sb.WriteString("\n## Instructions\n")
-		sb.WriteString(inst)
-		sb.WriteByte('\n')
+	// Main Bot prompt is strictly system-protected and never carries user-editable instructions.
+	if !bot.IsMain {
+		if inst := strings.TrimSpace(bot.SystemPrompt); inst != "" {
+			sb.WriteByte('\n')
+			sb.WriteString(inst)
+			sb.WriteByte('\n')
+		}
 	}
 	if bot.IsMain {
 		sb.WriteByte('\n')

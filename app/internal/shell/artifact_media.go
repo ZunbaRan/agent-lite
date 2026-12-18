@@ -454,7 +454,7 @@ func (s *Shell) markdownScope() markdownMedia {
 
 func (s *Shell) markdownCacheKey() string {
 	m := s.markdownScope()
-	return fmt.Sprintf("%s:%t:%q:%q:%q:%p", theme.Skin(), s.panel != nil, m.sid, m.root, m.source, m.cache)
+	return fmt.Sprintf("%s:%t:%t:%q:%q:%q:%p", theme.Skin(), s.panel != nil, s.reduceMotion(), m.sid, m.root, m.source, m.cache)
 }
 
 func (s *Shell) configureMarkdownMedia(opts *markdown.Options) {

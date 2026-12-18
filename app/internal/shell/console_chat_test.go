@@ -116,27 +116,41 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 		}
 	}
 
-	// Open 「动态」 (Feed) modal -> shows active projects, pending inbox, context receipts, A2A status.
+	// Open standalone 「动态」 (Feed) view -> backed by scheduled monitoring tasks, strictly decoupled from 待办 (Inbox).
+	_, _ = e.data.Feeds.AddSource(apps.NewFeedSource{
+		Name:           "Alpha 行业监控",
+		Target:         "example.com · Alpha",
+		SchedulePreset: "workday_morning",
+	})
+	_, _ = e.data.Feeds.AddPost(apps.NewFeedPost{
+		SourceName: "Alpha 行业监控",
+		Title:      "Alpha 监管规范最新公告",
+		Overview:   "已由周期定时任务抓取并整理核心摘要。",
+		URL:        "https://example.com/alpha-update",
+	})
 	if err := ct.Click("动态"); err != nil {
 		t.Fatalf("click Feed button: %v", err)
 	}
 	settle(ct)
-	if !e.s.console.feedOpen {
-		t.Fatalf("expected feedOpen=true")
+	if e.s.console.view != cViewFeed {
+		t.Fatalf("expected standalone cViewFeed view, got %q", e.s.console.view)
 	}
 	feedTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"工作区与团队动态", "Alpha 核心重构", "请求查看 Alpha 接口规范文档", "核对 Alpha 接口规范与计费字段", "在线 A2A 同事节点"} {
+	for _, want := range []string{"依托周期定时任务持续巡检", "Alpha 监管规范最新公告", "Alpha 核心重构", "+ 添加监控源"} {
 		if !strings.Contains(feedTxt, want) {
-			t.Fatalf("feed modal missing %q in %s", want, feedTxt)
+			t.Fatalf("standalone feed view missing %q in %s", want, feedTxt)
 		}
 	}
-	// Jump from Feed modal directly to project detail.
+	if strings.Contains(feedTxt, "添加待办") || strings.Contains(feedTxt, "请求查看 Alpha 接口规范文档") {
+		t.Fatalf("standalone feed view must NEVER leak Todos/Inbox items: %s", feedTxt)
+	}
+	// Jump from Feed project section directly to project detail.
 	if err := ct.Click("Alpha 核心重构"); err != nil {
-		t.Fatalf("click project in Feed modal: %v", err)
+		t.Fatalf("click project in Feed view: %v", err)
 	}
 	settle(ct)
-	if e.s.console.view != cViewProjectDetail || e.s.console.activeProjectID != "proj-alpha" || e.s.console.feedOpen {
-		t.Fatalf("expected jump to project detail and close feed, view=%q proj=%q feedOpen=%v", e.s.console.view, e.s.console.activeProjectID, e.s.console.feedOpen)
+	if e.s.console.view != cViewProjectDetail || e.s.console.activeProjectID != "proj-alpha" {
+		t.Fatalf("expected jump to project detail, view=%q proj=%q", e.s.console.view, e.s.console.activeProjectID)
 	}
 	if got := e.s.consoleHeaderTitle(); got != "Alpha 核心重构" {
 		t.Fatalf("expected project title in topbar header, got %q", got)
@@ -152,13 +166,12 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 	if err := ct.Click("扩展边界透视"); err == nil {
 		t.Fatalf("X-Ray toggle should be removed from Console main topbar")
 	}
-	// X-Ray toggle lives cleanly inside Settings -> 工作模块.
-	if err := ct.Click("设置"); err != nil {
-		t.Fatalf("click settings button: %v", err)
-	}
+	// X-Ray toggle is hidden by default for regular users and appears only when DeveloperMode is enabled.
+	e.s.settings.update(func(x *Settings) { x.DeveloperMode = true })
+	e.s.NavigateToConsoleSetting("domains", "domain-modules", cViewChat)
 	settle(ct)
 	if err := ct.Click("扩展边界透视"); err != nil {
-		t.Fatalf("click X-Ray toggle in Settings: %v", err)
+		t.Fatalf("click X-Ray toggle in Developer Settings: %v", err)
 	}
 	settle(ct)
 	if !e.s.isConsoleXray() {

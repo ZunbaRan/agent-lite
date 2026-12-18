@@ -90,7 +90,7 @@ func TestSessionServersForKind_ModeScopedToolSets(t *testing.T) {
 			t.Fatalf("workbench studio should omit bot-only tool %q", omitted)
 		}
 	}
-	for _, kept := range []string{"chat_session", "send_file", "send_media", "artifact_manage", "artifact_comment", "project_space", "rules_manage"} {
+	for _, kept := range []string{"chat_session", "send_file", "send_media", "send_widget", "image_ocr", "artifact_visual_qa", "desktop_inspect", "desktop_act", "desktop_screenshot", "artifact_manage", "artifact_comment", "project_space", "rules_manage"} {
 		if !wbStudioTools[kept] {
 			t.Fatalf("workbench studio missing required tool %q", kept)
 		}

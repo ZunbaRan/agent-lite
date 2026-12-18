@@ -368,6 +368,7 @@ var canonicalSettingsCategories = []string{
 	"shortcuts",
 	"connectors",
 	"privacy",
+	"bots",
 	"domains",
 	"channels",
 	"team",
@@ -1155,6 +1156,8 @@ func (s *Shell) renderSettingsCategoryTab(tab string) {
 		s.consoleSettingsRulesTab()
 	case "connectors":
 		s.consoleSettingsConnectorsTab()
+	case "bots":
+		s.consoleSettingsBotsTab()
 	default:
 		s.consoleSettingsDomainsTab()
 	}

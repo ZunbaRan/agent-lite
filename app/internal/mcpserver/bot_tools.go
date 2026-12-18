@@ -392,6 +392,9 @@ func (s *Server) addBotCoordTools() {
 				if !ok {
 					return fail("bot %q not found", in.BotID)
 				}
+				if target.IsMain && (strings.TrimSpace(in.SystemPrompt) != "" || strings.TrimSpace(in.Role) != "") {
+					return fail("%v", botroster.ErrMainPromptProtected)
+				}
 				var patch botroster.UpdateBotPatch
 				if strings.TrimSpace(in.Name) != "" {
 					v := in.Name

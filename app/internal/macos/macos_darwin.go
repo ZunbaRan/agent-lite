@@ -622,10 +622,20 @@ type BrowserPage struct {
 }
 
 // ActiveBrowserPage queries the frontmost running browser listed in
-// candidateOwners (never launching closed browsers) with a short 800ms timeout
-// and returns its active tab title + query-stripped URL.
+// candidateOwners (never launching closed browsers), preferring in-process
+// AXManualAccessibility AXWebArea extraction when Accessibility is granted and
+// falling back cleanly to osascript with a short 800ms timeout.
 func ActiveBrowserPage(candidateOwners []string) BrowserPage {
+	if len(candidateOwners) == 0 {
+		if page, ok := activeBrowserPageAX(nil); ok && page.URL != "" {
+			return page
+		}
+		return BrowserPage{}
+	}
 	for _, owner := range candidateOwners {
+		if page, ok := activeBrowserPageAX([]string{owner}); ok && page.URL != "" {
+			return page
+		}
 		browser, script := browserActiveTabScript(owner)
 		if script == "" {
 			continue

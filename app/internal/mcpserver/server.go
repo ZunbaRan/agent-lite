@@ -178,6 +178,12 @@ type Server struct {
 	appContainer       *appkit.Container
 	botSvc             *botpool.Service
 	botCallerResolver  BotCallerResolver
+	visionMu           sync.RWMutex
+	visionOCR          func(ctx context.Context, pngOrFilePath string, rawBytes []byte, langs []string) (string, error)
+	visualQA           func(ctx context.Context, artID string, filePath string, kind string, checklist string) (VisualQAReport, error)
+	cuMu               sync.Mutex
+	cuDriver           ComputerUseDriver
+	cuApproved         map[string]bool
 }
 
 // New makes a server with every tool. Start listens.
@@ -200,6 +206,8 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	}
 	s.addArtifactTools()
 	s.addMediaTools()
+	s.addWidgetAndVisionTools()
+	s.addComputerUseTools()
 	s.addA2AAndInboxTools()
 	s.addWebTools()
 	s.addAppTools()
@@ -471,7 +479,7 @@ func (s *Server) artifactInvocation(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 			switch params.Name {
-			case "artifact_manage", "artifact_comment", "send_media", "send_file", "schedule_manage", "app_control":
+			case "artifact_manage", "artifact_comment", "send_media", "send_file", "send_widget", "image_ocr", "artifact_visual_qa", "desktop_inspect", "desktop_act", "desktop_screenshot", "schedule_manage", "app_control":
 				if _, explicit := InvocationFromContext(ctx); !explicit {
 					ctx = WithInvocation(ctx, s.invocation(ctx))
 				}

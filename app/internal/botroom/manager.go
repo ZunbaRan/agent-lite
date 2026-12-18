@@ -749,6 +749,7 @@ func (m *Manager) BuildMemberTurnFeed(groupID, botID, ownChatBrief string) (Memb
 	bridgeBrief := g.BridgePrivateBrief
 	groupMode := g.Mode
 	groupName := g.Name
+	adminBotID := g.AdminBotID
 	m.mu.Unlock()
 
 	allEntries, err := m.ReadLedger(groupID, false)
@@ -787,7 +788,14 @@ func (m *Manager) BuildMemberTurnFeed(groupID, botID, ownChatBrief string) (Memb
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "[Group Room: %s (%s) | Mode: %s]\n", groupName, groupID, groupMode)
+	fmt.Fprintf(&sb, "[Group post from %s (%s) · mode=%s]\n", groupName, groupID, groupMode)
+	if bp.ID == adminBotID {
+		if groupMode == ModeAdmin {
+			sb.WriteString("You are this group's admin. Plain messages come to you first: answer them, or assign tasks to members with delegate_work.\n")
+		} else {
+			sb.WriteString("You are this group's admin.\n")
+		}
+	}
 	if injectBrief {
 		sb.WriteString("[Own Chat Brief (same-scope context)]\n")
 		sb.WriteString(strings.TrimSpace(ownChatBrief))
@@ -799,10 +807,9 @@ func (m *Manager) BuildMemberTurnFeed(groupID, botID, ownChatBrief string) (Memb
 	for _, e := range unseen {
 		fmt.Fprintf(&sb, "[#%d %s · %s (%s)]: %s\n", e.Seq, e.Kind, e.SenderName, e.SenderID, e.Text)
 	}
+	sb.WriteString("Use delegate_work to assign tasks to group members; their results return to you automatically once finished. Plain \"@Name\" in your message text is display-only and never wakes or delegates to other members.\n")
+	sb.WriteString("Reply for the group (no name prefix; [PASS] to stay silent).\n")
 	allowPass := groupMode == ModeEveryone
-	if allowPass {
-		sb.WriteString("[Protocol: If teammates already covered your angle and you have no incremental value, reply with exact `[PASS]` to abstain silently.]\n")
-	}
 
 	m.mu.Lock()
 	if gLive, ok := m.groups[strings.TrimSpace(groupID)]; ok && gLive != nil {

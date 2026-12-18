@@ -566,6 +566,9 @@ func (s *Shell) botIMStickerElapsed(msgID int) (time.Duration, bool) {
 // applyBotIMStickerPose attaches the one-shot pure-2D sticker slap-in + jelly
 // rebound pose to el on live windows. Returns true if attached.
 func (s *Shell) applyBotIMStickerPose(el ui.Element, msgID int, originX, originY float32) bool {
+	if ui.Current().Preferences().ReduceMotion {
+		return false
+	}
 	elapsed, active := s.botIMStickerElapsed(msgID)
 	if !active {
 		return false
@@ -596,6 +599,9 @@ func (s *Shell) applyBotIMStickerPose(el ui.Element, msgID int, originX, originY
 // clipped inside a Bot IM bubble (both outgoing user bubbles and incoming agent
 // replies). Zero double-band halos, zero loops, zero headless frames.
 func (s *Shell) renderBotIMStickerFlash(msgID int, tl, tr, br, bl float32, isUser bool) {
+	if ui.Current().Preferences().ReduceMotion {
+		return
+	}
 	elapsed, active := s.botIMStickerElapsed(msgID)
 	if !active {
 		return
@@ -606,7 +612,7 @@ func (s *Shell) renderBotIMStickerFlash(msgID int, tl, tr, br, bl float32, isUse
 	}
 
 	var peak, mid float32
-	if theme.Skin() == theme.SkinDark {
+	if theme.IsDark() {
 		if isUser {
 			peak, mid = 0.24, 0.07
 		} else {

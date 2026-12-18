@@ -174,7 +174,7 @@ func consoleViewSeed(view string) string {
 	switch view {
 	case cViewChat, cViewSettings, cViewProjects, cViewProjectDetail:
 		return theme.SeedSlate
-	case cViewAutomations, cViewTasks:
+	case cViewAutomations, cViewTasks, cViewFeed:
 		return theme.SeedIris
 	case cViewCalendar, cViewOverview, cViewBuiltinApp:
 		return theme.SeedTeal

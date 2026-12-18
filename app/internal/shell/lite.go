@@ -133,7 +133,7 @@ func (s *Shell) resetLiteScroll() {
 // with Alma's 120Hz per-word GPU fade on live desktop windows and synchronous
 // AtOnce reveal (0 timers / 0 idle frames) in headless ui.Tester runs.
 func (s *Shell) liteStreamMarkdownOpts() *markdown.Options {
-	live := s.panel != nil
+	live := s.panel != nil && !s.reduceMotion()
 	key := s.markdownCacheKey()
 	if s.lite.streamMdOpts != nil && s.lite.streamMdKey == key {
 		return s.lite.streamMdOpts
@@ -1760,7 +1760,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						// Dim static focus border during execution so the single-pass
 						// orbiting comet and halo shine around the capsule.
 						bdW = 1
-						if theme.Skin() == theme.SkinDark {
+						if theme.IsDark() {
 							bdC = theme.Line
 						} else {
 							bdC = theme.Outline.Alpha(0.5)

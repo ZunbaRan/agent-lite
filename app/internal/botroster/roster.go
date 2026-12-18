@@ -17,6 +17,7 @@ var (
 	ErrBotNotFound          = errors.New("bot not found")
 	ErrCannotDeleteMain     = errors.New("cannot delete main chief bot")
 	ErrMainCannotBePrivate  = errors.New("main chief bot cannot be marked private")
+	ErrMainPromptProtected  = errors.New("main bot prompt and role are system-protected and cannot be edited")
 	ErrDuplicateHandle      = errors.New("bot handle already in use")
 	ErrDisjointWorkspaceReq = errors.New("private bot workspace overlaps with an existing workspace")
 )
@@ -205,7 +206,8 @@ func (r *Roster) ensureMainLocked(mainName string) {
 			Name:          mainName,
 			Handle:        h,
 			AvatarSeed:    "chief-main",
-			Role:          "Chief Coordinator (Main Agent across Muse, Thread & Bot modes)",
+			Role:          "Main Bot",
+			SystemPrompt:  "",
 			IsMain:        true,
 			Private:       false,
 			MCPStates:     map[string]CapabilityState{},
@@ -221,6 +223,9 @@ func (r *Roster) ensureMainLocked(mainName string) {
 	existing.IsMain = true
 	existing.Private = false
 	existing.Stopped = false
+	// Main Bot's prompt & role are system-protected and never exposed or editable.
+	existing.Role = "Main Bot"
+	existing.SystemPrompt = ""
 	if strings.TrimSpace(existing.Name) == "" {
 		existing.Name = mainName
 	}
@@ -520,9 +525,15 @@ func (r *Roster) Update(id string, patch UpdateBotPatch) (BotProfile, error) {
 		bp.AvatarSeed = strings.TrimSpace(*patch.AvatarSeed)
 	}
 	if patch.Role != nil {
+		if bp.IsMain {
+			return BotProfile{}, ErrMainPromptProtected
+		}
 		bp.Role = strings.TrimSpace(*patch.Role)
 	}
 	if patch.SystemPrompt != nil {
+		if bp.IsMain {
+			return BotProfile{}, ErrMainPromptProtected
+		}
 		bp.SystemPrompt = strings.TrimSpace(*patch.SystemPrompt)
 	}
 	if patch.Model != nil {

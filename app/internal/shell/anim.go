@@ -19,9 +19,81 @@ var (
 	curveVelvet = ui.CubicBezier(0.22, 1, 0.36, 1)    // --velvet: critically-damped 120Hz settle, zero tail hitch
 	curveGlide  = ui.CubicBezier(0.22, 1.25, 0.36, 1) // --glide: windows sliding
 	curveSnap   = ui.CubicBezier(0.3, 1.25, 0.4, 1)   // --snap
-	curveOut    = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: a soft landing
-	curveIn     = ui.CubicBezier(0.55, 0, 0.85, 0.25) // --in: snappy accelerating tuck-in exit
+	curveOut       = ui.CubicBezier(0.16, 1, 0.3, 1)    // --out: Alma/Radix expo-out landing
+	curveIn        = ui.CubicBezier(0.55, 0, 0.85, 0.25) // --in: snappy accelerating tuck-in exit
+	curveRadixExit = ui.CubicBezier(0.4, 0, 0.7, 0.2)   // asymmetric crisp popover exit
+	curveEaseOut   = ui.CubicBezier(0, 0, 0.58, 1)      // fast opacity ramp
+	curveMenuPop   = ui.CubicBezier(0.23, 1, 0.32, 1)   // quintic-out context menu pop
 )
+
+// reduceMotion reports whether macOS / desktop Reduce Motion is active on a live window.
+// Safe to call outside a ui.View in headless unit tests (returns false when s.panel == nil).
+func (s *Shell) reduceMotion() bool {
+	if s == nil || s.panel == nil {
+		return false
+	}
+	return ui.Current().Preferences().ReduceMotion
+}
+
+// radixPopoverMotion returns Alma's asymmetric presence.radix popover choreography:
+//   - Enter: 420ms CubicBezier(0.16,1,0.3,1) Pose from Scale(0.94) + 180ms Opacity ramp
+//   - Exit:  220ms CubicBezier(0.4,0,0.7,0.2) to Scale(0.96), Flip-aware around anchor.
+func radixPopoverMotion(originX, originY, offsetY float32) style.Attr {
+	return style.Of(
+		style.Origin(originX, originY),
+		style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: offsetY, Scale: 0.94})),
+		style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: offsetY * 0.6, Scale: 0.96})),
+		ui.Animate(&ui.Transition{
+			Pose:         true,
+			Flip:         true,
+			Animation:    ui.Animation{Duration: 420 * time.Millisecond, Ease: curveOut},
+			ExitDuration: 220 * time.Millisecond,
+			ExitEase:     curveRadixExit,
+		}),
+		ui.Animate(&ui.Transition{
+			Opacity:      true,
+			Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: curveEaseOut},
+			ExitDuration: 160 * time.Millisecond,
+			ExitEase:     curveRadixExit,
+		}),
+	)
+}
+
+// menuPopMotion returns a crisp 180ms/120ms context/overflow menu transition.
+func menuPopMotion(originX, originY float32) style.Attr {
+	return style.Of(
+		style.Origin(originX, originY),
+		style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: -4, Scale: 0.95})),
+		style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -2, Scale: 0.97})),
+		ui.Animate(&ui.Transition{
+			Pose:         true,
+			Opacity:      true,
+			Flip:         true,
+			Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: curveMenuPop},
+			ExitDuration: 120 * time.Millisecond,
+			ExitEase:     curveRadixExit,
+		}),
+	)
+}
+
+// staggeredSidebarRowMotion gives collapsible sidebar groups (Bots, Groups, Workbenches)
+// a subtle 14ms per-row staggered unfold and smooth height collapse without snapping.
+func staggeredSidebarRowMotion(idx int) style.Attr {
+	delay := time.Duration(min(idx, 10)*14) * time.Millisecond
+	return style.Of(
+		style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: -5}), style.Collapse(true)),
+		style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: -4}), style.Collapse(true)),
+		ui.Animate(&ui.Transition{
+			Pose:         true,
+			Opacity:      true,
+			Height:       true,
+			Animation:    ui.Animation{Duration: 210 * time.Millisecond, Delay: delay, Ease: curveVelvet},
+			ExitDuration: 170 * time.Millisecond,
+			ExitDelay:    -1,
+			ExitEase:     curveRadixExit,
+		}),
+	)
+}
 
 func curve(e ui.Easing, ms int) ui.Animation {
 	return ui.Animation{Duration: time.Duration(ms) * time.Millisecond, Ease: e}
@@ -229,6 +301,9 @@ func hinge(e ui.Element, run uint64) {
 // translation, and rotation remain 100% phase-locked with 4× fewer animation
 // subscriptions and zero mid-flight restarts across unrelated s.rev ticks.
 func applyCardEntrance(e ui.Element, motion string, _ uint64) {
+	if ui.Current().Preferences().ReduceMotion {
+		return
+	}
 	ox, oy := cardEntranceOrigin(motion)
 	dur := cardEntranceDuration(motion)
 	prog := ui.Keyframes([]ui.Keyframe{

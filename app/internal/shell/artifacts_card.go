@@ -19,14 +19,29 @@ import (
 )
 
 // reopenArtifactCardSync re-pops a saved standalone Interactive UI card
-// synchronously on the main UI thread.
+// synchronously on the main UI thread without spawning duplicate windows or
+// firing redundant full-Console rebuilds mid-entrance.
 func (s *Shell) reopenArtifactCardSync(c card.Card) *fragment {
+	title := strings.TrimSpace(c.Title)
+	if title != "" {
+		for _, f := range s.frags.open {
+			if f.pinnedCard != nil && strings.TrimSpace(f.pinnedCard.Title) == title && len(f.pinnedCard.Blocks) == len(c.Blocks) {
+				if f.stowed || f.autoStow {
+					s.restoreCard(f)
+				} else if f.win != nil {
+					s.frags.z++
+					f.z = s.frags.z
+					f.win.Show()
+					s.toLayer(f.win)
+				}
+				return f
+			}
+		}
+	}
 	cp := c
 	cp.PoppedOut = false
 	cp.State = nil
-	f := s.pinCard(&cp)
-	s.invalidate()
-	return f
+	return s.pinCard(&cp)
 }
 
 // ReopenArtifactCard re-pops a saved standalone Interactive UI card onto the

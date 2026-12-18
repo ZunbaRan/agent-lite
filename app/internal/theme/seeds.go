@@ -76,7 +76,7 @@ func CanonicalSeed(name string) string {
 // (accepting a Seed ID, app ID, fragment ID, or legacy tone name).
 func Seed(name string) SeedPalette {
 	id := CanonicalSeed(name)
-	if Skin() == SkinDark {
+	if IsDark() {
 		return darkSeed(id)
 	}
 	return lightSeed(id)

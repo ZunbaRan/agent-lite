@@ -231,7 +231,7 @@ func viewsExt(s *Shell) *viewsExtState {
 		calCat:                "meeting",
 		resFilter:             "all",
 		resPromoted:           map[string]string{},
-		settingsTab:           "domains",
+		settingsTab:           "models",
 		addRuleTier:           "personal",
 	}
 	consoleViewsExt[s] = st
@@ -3760,7 +3760,7 @@ func (s *Shell) consoleSettingsView() {
 	ve := viewsExt(s)
 	ia := iaExt(s)
 	if ve.settingsTab == "" {
-		ve.settingsTab = "domains"
+		ve.settingsTab = "models"
 	}
 
 	// Full-height left-right split layout inside the white content pane (zero vertical divider!)
@@ -3808,7 +3808,7 @@ func (s *Shell) consoleSettingsView() {
 				navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
 				navItem("privacy", s.tr("权限与隐私", "Permissions & Privacy"), lucide.ShieldCheck())
 				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(theme.Line))
-				navItem("domains", s.tr("工作模块", "Modules"), lucide.Layers())
+				navItem("bots", "Bots", lucide.Bot())
 				navItem("channels", s.tr("消息渠道", "Channels"), lucide.Cable())
 				navItem("team", s.tr("团队", "Team"), lucide.Users())
 				navItem("rules", s.tr("规则", "Rules"), iconRule)
@@ -3864,8 +3864,12 @@ func (s *Shell) consoleSettingsView() {
 						s.consoleSettingsRulesTab()
 					case "connectors":
 						s.consoleSettingsConnectorsTab()
-					default:
+					case "bots":
+						s.consoleSettingsBotsTab()
+					case "domains":
 						s.consoleSettingsDomainsTab()
+					default:
+						s.consoleSettingsModelsTab()
 					}
 				})
 			})
@@ -4158,8 +4162,8 @@ func (s *Shell) consoleSettingsConnectorsTab() {
 	}
 	s.consoleFilterChips("cset-conn-sub", []string{
 		s.tr("全部", "All"),
-		s.tr("外部数据源连接器", "Connectors"),
-		s.tr("外部 MCP 工具服务", "External MCP"),
+		s.tr("连接器", "Connectors"),
+		"MCP",
 	}, connSubIdx, func(i int) {
 		ia.connSubTab = connSubIDs[i]
 		ia.highlightSettingID = ""

@@ -163,11 +163,14 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 		t.Fatalf("expected toggling '记录剪贴板历史' OFF to set ClipPaused=true")
 	}
 
-	// 5. MCP section inside Settings -> Connectors stays pinned on mcp sub-tab (zero teleporting)
+	// 5. MCP section inside Settings -> Connectors stays pinned on mcp sub-tab (zero teleporting, crisp short labels)
 	e.s.NavigateToConsoleSetting("connectors", "mcp-list", cViewOverview)
 	settle(ct)
 	connTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"外部 MCP 工具服务", "postgres-ro", "Direct · 直连", "Defer · 按需", "Hide · 隐藏"} {
+	if strings.Contains(connTxt, "最近与常用") {
+		t.Fatalf("Settings must no longer render removed '最近与常用' strip; got: %s", connTxt)
+	}
+	for _, want := range []string{"连接器", "MCP", "postgres-ro", "Direct · 直连", "Defer · 按需", "Hide · 隐藏"} {
 		if !strings.Contains(connTxt, want) {
 			t.Fatalf("Connectors/MCP tab missing %q; got: %s", want, connTxt)
 		}

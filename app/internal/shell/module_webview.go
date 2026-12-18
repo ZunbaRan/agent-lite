@@ -163,7 +163,7 @@ func (s *Shell) moduleViewTheme(modID string, host SurfaceHost) (string, string)
 		lookHost = theme.HostCard
 	}
 	canvas := theme.Resolve(theme.LookCtx{Host: lookHost}).Canvas
-	bg := colorToHex(canvas, theme.Skin() == theme.SkinDark)
+	bg := colorToHex(canvas, theme.IsDark())
 	snapshot["canvas"] = bg
 	raw, _ := json.Marshal(snapshot)
 	return string(raw), bg

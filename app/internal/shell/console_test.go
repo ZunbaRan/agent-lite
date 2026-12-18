@@ -118,8 +118,9 @@ func TestConsoleViewsWorkbenchAndModeSwitch(t *testing.T) {
 	e.s.themeSig().Set(theme.Pieces())
 	e.s.consoleSwitchView(cViewSettings)
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "project.businessPanel") {
-		t.Fatalf("Settings view missing developer slot registry")
+	setTexts := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(setTexts, "模型") || !strings.Contains(setTexts, "Bots") || !strings.Contains(setTexts, "连接器") {
+		t.Fatalf("Settings view missing canonical sections; got: %s", setTexts)
 	}
 
 	// 6. Collapse back to Mode 1 (Lite)

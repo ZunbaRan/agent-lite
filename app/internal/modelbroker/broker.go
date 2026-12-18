@@ -2,12 +2,15 @@ package modelbroker
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"pi-go/pkg/ai"
@@ -25,6 +28,7 @@ type FallbackFunc = func(ctx context.Context, system, input string, maxTokens in
 type Config struct {
 	APIKey               string
 	DefaultModel         string
+	VisionModel          string
 	GlobalConcurrency    int
 	PerModuleConcurrency int
 	RPM                  int
@@ -119,6 +123,12 @@ func (b *HostBroker) SetDefaultModel(id string) {
 	b.cfg.DefaultModel = defaultModel(id)
 }
 
+func (b *HostBroker) SetVisionModel(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cfg.VisionModel = strings.TrimSpace(id)
+}
+
 func (b *HostBroker) SetFallbackFunc(fn FallbackFunc) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -166,9 +176,28 @@ func (b *HostBroker) resolve(cfg Config, tier Tier) (ai.Model, bool) {
 		id = flashModel
 	case TierQuality:
 		id = proModel
+	case TierVision:
+		if strings.TrimSpace(cfg.VisionModel) != "" {
+			id = strings.TrimSpace(cfg.VisionModel)
+		} else {
+			id = flashModel
+		}
 	}
 	model, ok := b.reg.ResolveModel(deepseek.ProviderID, id)
-	if !ok && tier == TierQuality {
+	if tier == TierVision {
+		if !ok || !model.SupportsImages() {
+			if dm, dok := b.reg.ResolveModel(deepseek.ProviderID, cfg.DefaultModel); dok && dm.SupportsImages() {
+				model, ok = dm, true
+				id = dm.ID
+			} else if fm, fok := b.reg.ResolveModel(deepseek.ProviderID, flashModel); fok && fm.SupportsImages() {
+				model, ok = fm, true
+				id = fm.ID
+			} else if !ok {
+				id = cfg.DefaultModel
+				model, ok = b.reg.ResolveModel(deepseek.ProviderID, id)
+			}
+		}
+	} else if !ok && tier == TierQuality {
 		id = cfg.DefaultModel
 		model, ok = b.reg.ResolveModel(deepseek.ProviderID, id)
 	}
@@ -190,7 +219,7 @@ func (b *HostBroker) Capabilities(_ context.Context, c Caller) Capabilities {
 	if strings.TrimSpace(c.ModuleID) == "" {
 		return caps
 	}
-	for _, tier := range []Tier{TierFast, TierDefault, TierQuality} {
+	for _, tier := range []Tier{TierFast, TierDefault, TierQuality, TierVision} {
 		if !allowed(c, tier) {
 			continue
 		}
@@ -271,6 +300,64 @@ func (b *HostBroker) reserve(c Caller, input, output int) (func(int), error) {
 	}, nil
 }
 
+const (
+	maxImagesPerMessage = 16
+	maxImagePayloadSize = 12 << 20
+)
+
+func estimateBrokerImageTokens(byteLen int) int {
+	est := byteLen / 750
+	if est < 256 {
+		return 256
+	}
+	if est > 1600 {
+		return 1600
+	}
+	return est
+}
+
+func detectBrokerImageMIME(raw []byte) string {
+	ct := http.DetectContentType(raw)
+	if idx := strings.IndexByte(ct, ';'); idx > 0 {
+		ct = strings.TrimSpace(ct[:idx])
+	}
+	if strings.HasPrefix(ct, "image/") {
+		return ct
+	}
+	return "image/png"
+}
+
+func parseBrokerImageDataURL(raw string) (mime, b64 string, decodedBytes int, ok bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(s), "data:image/") {
+		return "", "", 0, false
+	}
+	semi := strings.Index(s, ";base64,")
+	if semi < 0 {
+		return "", "", 0, false
+	}
+	mime = strings.ToLower(strings.TrimSpace(s[len("data:"):semi]))
+	if !strings.HasPrefix(mime, "image/") || len(mime) <= len("image/") {
+		return "", "", 0, false
+	}
+	b64 = strings.TrimSpace(s[semi+len(";base64,"):])
+	if b64 == "" {
+		return "", "", 0, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(b64, "="))
+		if err != nil || len(decoded) == 0 {
+			return "", "", 0, false
+		}
+		b64 = base64.StdEncoding.EncodeToString(decoded)
+	}
+	if len(decoded) == 0 || len(decoded) > maxImagePayloadSize {
+		return "", "", 0, false
+	}
+	return mime, b64, len(decoded), true
+}
+
 func prepare(cfg Config, req ChatRequest) (ai.TranscriptContext, int, error) {
 	if len(req.Messages) == 0 || req.MaxOutputTokens < 0 {
 		return ai.TranscriptContext{}, 0, ErrInvalidRequest
@@ -279,6 +366,7 @@ func prepare(cfg Config, req ChatRequest) (ai.TranscriptContext, int, error) {
 		return ai.TranscriptContext{}, 0, ErrInvalidRequest
 	}
 	chars := utf8.RuneCountInString(req.System)
+	extraImageTokens := 0
 	var systems []string
 	if req.System != "" {
 		systems = append(systems, req.System)
@@ -289,11 +377,43 @@ func prepare(cfg Config, req ChatRequest) (ai.TranscriptContext, int, error) {
 		if chars > cfg.MaxInputChars {
 			return ai.TranscriptContext{}, 0, ErrInvalidRequest
 		}
+		hasImages := len(msg.Images) > 0 || len(msg.ImageDataURLs) > 0
+		if hasImages && msg.Role != "user" {
+			return ai.TranscriptContext{}, 0, ErrInvalidRequest
+		}
 		switch msg.Role {
 		case "system":
 			systems = append(systems, msg.Content)
 		case "user":
-			messages = append(messages, ai.NewUserTextMessage(msg.Content))
+			if !hasImages {
+				messages = append(messages, ai.NewUserTextMessage(msg.Content))
+				continue
+			}
+			if len(msg.Images)+len(msg.ImageDataURLs) > maxImagesPerMessage {
+				return ai.TranscriptContext{}, 0, ErrInvalidRequest
+			}
+			blocks := make([]ai.ContentBlock, 0, 1+len(msg.Images)+len(msg.ImageDataURLs))
+			if msg.Content != "" {
+				blocks = append(blocks, ai.TextBlock(msg.Content))
+			}
+			for _, rawImg := range msg.Images {
+				if len(rawImg) == 0 || len(rawImg) > maxImagePayloadSize {
+					return ai.TranscriptContext{}, 0, ErrInvalidRequest
+				}
+				mime := detectBrokerImageMIME(rawImg)
+				b64 := base64.StdEncoding.EncodeToString(rawImg)
+				blocks = append(blocks, ai.ImageBlock(b64, mime))
+				extraImageTokens += estimateBrokerImageTokens(len(rawImg))
+			}
+			for _, durl := range msg.ImageDataURLs {
+				mime, b64, decLen, ok := parseBrokerImageDataURL(durl)
+				if !ok {
+					return ai.TranscriptContext{}, 0, ErrInvalidRequest
+				}
+				blocks = append(blocks, ai.ImageBlock(b64, mime))
+				extraImageTokens += estimateBrokerImageTokens(decLen)
+			}
+			messages = append(messages, ai.NewUserBlocksMessage(blocks))
 		case "assistant":
 			messages = append(messages, ai.Message{
 				Role: ai.RoleAssistant, ContentIsBlocks: true, StopReason: ai.StopComplete,
@@ -314,8 +434,8 @@ func prepare(cfg Config, req ChatRequest) (ai.TranscriptContext, int, error) {
 		}
 	}
 	// Without provider usage, conservatively count one token per Unicode
-	// character, including the broker's structured-output instruction.
-	chars += max(0, len(systems)-1) * 2
+	// character, including structured-output instructions and attached images.
+	chars += max(0, len(systems)-1)*2 + extraImageTokens
 	return ai.NormalizeContext(strings.Join(systems, "\n\n"), nil, messages), max(chars, 1), nil
 }
 
@@ -373,7 +493,7 @@ func (b *HostBroker) run(ctx context.Context, c Caller, req ChatRequest, emit fu
 		req.Tier = TierDefault
 	}
 	switch req.Tier {
-	case TierFast, TierDefault, TierQuality:
+	case TierFast, TierDefault, TierQuality, TierVision:
 	default:
 		return resp, ErrInvalidRequest
 	}
@@ -539,4 +659,218 @@ func fallbackStream(ctx context.Context, fn FallbackFunc, tx ai.TranscriptContex
 		stream.End(&final)
 	}()
 	return stream
+}
+
+// --- Role-Based Model Slot Helpers ---
+
+func containsCJKRune(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeFastTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			s = t
+			break
+		}
+	}
+	for _, pfx := range []string{"Title:", "title:", "标题：", "标题:", "Topic:", "topic:"} {
+		if strings.HasPrefix(s, pfx) {
+			s = strings.TrimSpace(s[len(pfx):])
+		}
+	}
+	// Strip quotes, markdown emphasis/headings, brackets, and punctuation.
+	var cleaned []rune
+	for _, r := range s {
+		switch r {
+		case '"', '\'', '`', '“', '”', '‘', '’', '«', '»', '《', '》', '【', '】',
+			'[', ']', '(', ')', '{', '}', '*', '#', '_',
+			'.', ',', '!', '?', ':', ';', '。', '，', '！', '？', '：', '；', '、', '…', '~', '～':
+			continue
+		case '\t', '\r', '\n':
+			cleaned = append(cleaned, ' ')
+		default:
+			if unicode.IsControl(r) {
+				continue
+			}
+			cleaned = append(cleaned, r)
+		}
+	}
+	// Collapse consecutive spaces and leading/trailing dashes.
+	fields := strings.Fields(string(cleaned))
+	s = strings.Trim(strings.Join(fields, " "), "-—–/\\| ")
+	if s == "" {
+		return ""
+	}
+
+	runes := []rune(s)
+	const maxTitleRunes = 14
+	if len(runes) > maxTitleRunes {
+		if containsCJKRune(s) {
+			runes = runes[:maxTitleRunes]
+		} else {
+			// Prefer word-boundary cut within 14 chars when possible, otherwise hard-cut at 14 runes.
+			cut := string(runes[:maxTitleRunes])
+			if sp := strings.LastIndexByte(cut, ' '); sp >= 6 {
+				cut = cut[:sp]
+			}
+			runes = []rune(strings.TrimSpace(cut))
+		}
+	}
+	return strings.TrimSpace(string(runes))
+}
+
+// GenerateFastTitle generates a crisp 6–14 character conversation title without
+// quotes or punctuation using TierFast (MaxOutputTokens: 32).
+func GenerateFastTitle(ctx context.Context, b Broker, userText string, lang string) (string, error) {
+	if b == nil {
+		return "", ErrModelUnavailable
+	}
+	trimmed := strings.TrimSpace(userText)
+	if trimmed == "" {
+		return "", ErrInvalidRequest
+	}
+	if runes := []rune(trimmed); len(runes) > 800 {
+		trimmed = string(runes[:800])
+	}
+
+	lowLang := strings.ToLower(strings.TrimSpace(lang))
+	wantZh := strings.HasPrefix(lowLang, "zh") || (lowLang == "" && containsCJKRune(trimmed))
+	sysPrompt := "Generate a crisp 6-14 character title summarizing the user's message. Output ONLY the plain title with NO quotes and NO punctuation."
+	if wantZh {
+		sysPrompt = "请将用户消息概括为 6 到 14 个字的简短中文标题。只输出纯标题文字，不要任何引号、书名号或标点符号。"
+	}
+
+	temp := 0.2
+	caller := Caller{
+		ModuleID:        "host.fast_title",
+		CallerKind:      "native",
+		AllowedTiers:    []Tier{TierFast, TierDefault},
+		MaxOutputTokens: 32,
+	}
+	resp, err := b.Complete(ctx, caller, ChatRequest{
+		Tier:            TierFast,
+		System:          sysPrompt,
+		Messages:        []Message{{Role: "user", Content: trimmed}},
+		MaxOutputTokens: 32,
+		Temperature:     &temp,
+	})
+	if err != nil {
+		return "", err
+	}
+	title := sanitizeFastTitle(resp.Text)
+	if title == "" {
+		return "", ErrInvalidStructuredOutput
+	}
+	return title, nil
+}
+
+// GenerateFastTitle is a convenience method delegating to standalone GenerateFastTitle.
+func (b *HostBroker) GenerateFastTitle(ctx context.Context, userText, lang string) (string, error) {
+	return GenerateFastTitle(ctx, b, userText, lang)
+}
+
+// EvaluateVisualQA evaluates a UI description/OCR dump against a QA checklist
+// using TierVision (falling back to TierDefault when text-only) and returns
+// structured (passed, issues, err).
+func EvaluateVisualQA(ctx context.Context, b Broker, descriptionOrOCR string, checklist string) (passed bool, issues []string, err error) {
+	return EvaluateVisualQAWithImages(ctx, b, descriptionOrOCR, checklist)
+}
+
+// EvaluateVisualQAWithImages evaluates a UI description/OCR dump and optional
+// raw PNG/JPEG screenshots against a QA checklist using TierVision.
+func EvaluateVisualQAWithImages(ctx context.Context, b Broker, descriptionOrOCR string, checklist string, images ...[]byte) (passed bool, issues []string, err error) {
+	if b == nil {
+		return false, nil, ErrModelUnavailable
+	}
+	desc := strings.TrimSpace(descriptionOrOCR)
+	var cleanImgs [][]byte
+	for _, img := range images {
+		if len(img) > 0 {
+			cleanImgs = append(cleanImgs, img)
+		}
+	}
+	if desc == "" && len(cleanImgs) == 0 {
+		return false, nil, ErrInvalidRequest
+	}
+	chk := strings.TrimSpace(checklist)
+	if chk == "" {
+		chk = "Verify layout integrity, readable labels, absence of error states, and expected UI elements."
+	}
+
+	var prompt strings.Builder
+	prompt.WriteString("Checklist:\n")
+	prompt.WriteString(chk)
+	if desc != "" {
+		prompt.WriteString("\n\nObserved UI / OCR:\n")
+		prompt.WriteString(desc)
+	}
+
+	temp := 0.0
+	caller := Caller{
+		ModuleID:        "host.visual_qa",
+		CallerKind:      "native",
+		AllowedTiers:    []Tier{TierVision, TierDefault, TierFast},
+		MaxOutputTokens: 512,
+	}
+	req := ChatRequest{
+		Tier:   TierVision,
+		System: `Evaluate the UI state against the checklist. Return strictly JSON: {"passed": true|false, "issues": ["specific defect 1", ...]}. Use an empty array [] for "issues" when passed is true.`,
+		Messages: []Message{{
+			Role:    "user",
+			Content: prompt.String(),
+			Images:  cleanImgs,
+		}},
+		MaxOutputTokens: 512,
+		Temperature:     &temp,
+		ResponseFormat:  &ResponseFormat{Type: "json_object"},
+	}
+	resp, err := b.Complete(ctx, caller, req)
+	if (err == ErrModelUnavailable || err == ErrPermissionDenied) && len(cleanImgs) == 0 {
+		req.Tier = TierDefault
+		resp, err = b.Complete(ctx, caller, req)
+	}
+	if err != nil {
+		return false, nil, err
+	}
+
+	var parsed struct {
+		Passed *bool    `json:"passed"`
+		Issues []string `json:"issues"`
+		Errors []string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(stripFence(resp.Text)), &parsed); err != nil || parsed.Passed == nil {
+		return false, nil, ErrInvalidStructuredOutput
+	}
+	rawIssues := parsed.Issues
+	if len(rawIssues) == 0 && len(parsed.Errors) > 0 {
+		rawIssues = parsed.Errors
+	}
+	var outIssues []string
+	for _, iss := range rawIssues {
+		if t := strings.TrimSpace(iss); t != "" {
+			outIssues = append(outIssues, t)
+		}
+	}
+	if !*parsed.Passed && len(outIssues) == 0 {
+		outIssues = []string{"visual QA checklist failed"}
+	}
+	if *parsed.Passed {
+		return true, outIssues, nil
+	}
+	return false, outIssues, nil
+}
+
+// EvaluateVisualQA is a convenience method on HostBroker delegating to standalone EvaluateVisualQAWithImages.
+func (b *HostBroker) EvaluateVisualQA(ctx context.Context, descriptionOrOCR, checklist string, images ...[]byte) (bool, []string, error) {
+	return EvaluateVisualQAWithImages(ctx, b, descriptionOrOCR, checklist, images...)
 }

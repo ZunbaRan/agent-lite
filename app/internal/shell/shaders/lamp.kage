@@ -1,0 +1,29 @@
+package main
+
+var X float
+var Strength float
+var Radius float
+var Hot vec4
+
+// Subtle 72px OKLab-tinted radial hover spotlight gliding across sidebar rows.
+// Returns premultiplied alpha and draws zero frames once settled at rest.
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := rectSize()
+	center := vec2(X, size.y*0.5)
+	dx := (pos.x - center.x) / 38.0
+	dy := (pos.y - center.y) / max(14.0, size.y*0.85)
+	d2 := dx*dx + dy*dy
+	if d2 >= 1.4 {
+		return vec4(0)
+	}
+	// Smooth rounded-rect SDF clip so glow stays strictly inside the row pill corners.
+	half := size * 0.5
+	r := min(Radius, min(half.x, half.y))
+	q := abs(pos-half) - (half - r)
+	sdf := length(max(q, 0)) + min(max(q.x, q.y), 0) - r
+	edge := 1.0 - smoothstep(-1.0, 0.5, sdf)
+
+	falloff := exp(-d2 * 2.6) * (1.0 - smoothstep(0.65, 1.35, d2))
+	a := Hot.a * clamp(Strength*falloff*edge, 0.0, 1.0)
+	return vec4(Hot.rgb*a, a)
+}

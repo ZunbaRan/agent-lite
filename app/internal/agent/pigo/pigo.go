@@ -92,6 +92,7 @@ type Config struct {
 	ExtraMCPEntries    []pimcp.ServerEntry
 	AutoEnableCodemode *bool
 	StreamFn           ai.StreamFn
+	StreamStallTimeout time.Duration // 0 => DefaultStreamStallTimeout (95s); < 0 disables stall watchdog
 	Registry           *ai.Registry
 	BeforeStart        func() error
 	BeforeToolCall     func(toolName string, input map[string]any) (block bool, reason string)
@@ -126,6 +127,8 @@ type Backend struct {
 	bgEnv           map[string]string
 	subEnv          map[string]string
 	hooks           *hookManager
+	tokenEcon       *tokenEconState
+	armor           *streamArmor
 	prefixMutations *atomic.Int64
 	compacting      atomic.Bool
 	stats           *statsCache
@@ -394,26 +397,62 @@ func New(cfg Config) *Backend {
 			return nil
 		}))
 	}
+	hooks := newHookManager(cfg.AgentDir, cfg.Env, cfg.Logf)
+	inlineExts = append(inlineExts, hooks.Extension())
+
+	b := &Backend{
+		cfg:             cfg,
+		bgCtrl:          bgCtrl,
+		subagentCtrl:    subagentCtrl,
+		bgProcMgr:       bgProcMgr,
+		bgEnv:           bgEnv,
+		subEnv:          subEnv,
+		hooks:           hooks,
+		tokenEcon:       newTokenEconState(cfg),
+		armor:           newStreamArmor(cfg.StreamStallTimeout),
+		prefixMutations: prefixMutations,
+		stats:           stats,
+		events:          make(chan agent.Event, 1024),
+		done:            make(chan struct{}),
+	}
+
+	inlineExts = append(inlineExts, b.armor.Extension())
 	{
 		onCompact := cfg.OnCompact
-		inlineExts = append(inlineExts, extensions.NewExtension("memory-compaction-flush", func(api extensions.API) error {
+		inlineExts = append(inlineExts, extensions.NewExtension("token-economy", func(api extensions.API) error {
+			api.OnToolResult(func(_ extensions.Context, ev extensions.ToolResultEvent) (*extensions.ToolResultPatch, error) {
+				return b.handleBashStdoutCompress(ev)
+			})
+			api.OnContext(func(ctx extensions.Context, ev extensions.ContextEvent) ([]ai.Message, error) {
+				return b.applyImageOffloadToContext(ctx, ev)
+			})
+			api.OnSessionBeforeCompact(func(ctx extensions.Context, _ extensions.SessionBeforeCompactEvent) (*extensions.SessionBeforeCompactResult, error) {
+				var sm *session.Manager
+				if ctx != nil {
+					sm = ctx.SessionManager()
+				}
+				b.writeCompactionArchive(sm)
+				return nil, nil
+			})
 			api.OnSessionCompact(func(ctx extensions.Context, ev extensions.SessionCompactEvent) error {
 				stats.invalidate()
+				var sm *session.Manager
+				if ctx != nil {
+					sm = ctx.SessionManager()
+				}
+				finalSummary := b.verifyAndPatchCompactionSummary(sm, ev.CompactionEntry)
 				if onCompact != nil {
 					label := ""
-					if sm := ctx.SessionManager(); sm != nil {
+					if sm != nil {
 						label = sm.SessionName()
 					}
-					onCompact(label, ev.CompactionEntry.Summary)
+					onCompact(label, finalSummary)
 				}
 				return nil
 			})
 			return nil
 		}))
 	}
-
-	hooks := newHookManager(cfg.AgentDir, cfg.Env, cfg.Logf)
-	inlineExts = append(inlineExts, hooks.Extension())
 
 	beforeStart := func() error {
 		for _, d := range []string{cfg.AgentDir, cfg.Cwd, cfg.SessionDir, cfg.BGArtifactDir, subArtifactDir, bgProcLogDir} {
@@ -429,7 +468,7 @@ func New(cfg Config) *Backend {
 		return nil
 	}
 
-	inner := sdk.New(sdk.Config{
+	b.inner = sdk.New(sdk.Config{
 		AgentDir:           cfg.AgentDir,
 		Cwd:                cfg.Cwd,
 		SessionDir:         cfg.SessionDir,
@@ -446,27 +485,12 @@ func New(cfg Config) *Backend {
 		Env:                envCopy,
 		ExtraMCPEntries:    extra,
 		AutoEnableCodemode: cfg.AutoEnableCodemode,
-		StreamFn:           cfg.StreamFn,
+		StreamFn:           b.wrapStreamFn(cfg.StreamFn),
 		Registry:           cfg.Registry,
 		BeforeStart:        beforeStart,
 		TrimToolPrefix:     "mcp__lite__",
 		Logf:               cfg.Logf,
 	})
-
-	b := &Backend{
-		cfg:             cfg,
-		inner:           inner,
-		bgCtrl:          bgCtrl,
-		subagentCtrl:    subagentCtrl,
-		bgProcMgr:       bgProcMgr,
-		bgEnv:           bgEnv,
-		subEnv:          subEnv,
-		hooks:           hooks,
-		prefixMutations: prefixMutations,
-		stats:           stats,
-		events:          make(chan agent.Event, 1024),
-		done:            make(chan struct{}),
-	}
 	go b.pumpEvents()
 	return b
 }
@@ -527,6 +551,14 @@ func (b *Backend) attachRuntimeSubscriptions() {
 				ev.TokensAfter = sev.CompactionResult.EstimatedTokensAfter
 				if ev.Text == "" {
 					ev.Text = sev.CompactionResult.Summary
+					if sm := rt.SessionManager(); sm != nil {
+						for _, ce := range sm.BuildContextEntries() {
+							if ce.Type == session.EntryTypeCompaction && ce.Summary != "" {
+								ev.Text = ce.Summary
+								break
+							}
+						}
+					}
 				}
 			}
 			b.emitEvent(ev)
@@ -655,9 +687,21 @@ func (b *Backend) pumpEvents() {
 		select {
 		case <-b.done:
 			return
-		case ev := <-src:
+		case ev, ok := <-src:
+			if !ok {
+				return
+			}
 			mapped := mapEvent(ev)
+			if mapped.Kind == agent.TextDelta {
+				mapped.Text = ScrubDSMLTags(mapped.Text)
+				if mapped.Text == "" {
+					continue
+				}
+			}
 			if mapped.Kind == agent.TurnDone {
+				if errMsg := b.armor.takePendingError(); errMsg != "" {
+					b.emitEvent(agent.Event{Kind: agent.Error, Text: errMsg})
+				}
 				b.invalidateStats()
 				mapped.EntryID = b.CurrentLeafEntryID()
 			}
@@ -1642,12 +1686,12 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 								Timestamp: m.Timestamp,
 							})
 						case ai.ContentText:
-							if t := strings.TrimSpace(blk.Text); t != "" {
+							if t := strings.TrimSpace(ScrubDSMLTags(blk.Text)); t != "" {
 								stepTextParts = append(stepTextParts, t)
 							}
 						}
 					}
-				} else if t := strings.TrimSpace(m.RawText); t != "" {
+				} else if t := strings.TrimSpace(ScrubDSMLTags(m.RawText)); t != "" {
 					stepTextParts = append(stepTextParts, t)
 				}
 
@@ -1826,4 +1870,5 @@ var (
 	_ agent.SessionTreeController   = (*Backend)(nil)
 	_ agent.SteeringController      = (*Backend)(nil)
 	_ agent.HookController          = (*Backend)(nil)
+	_ agent.TokenEconProvider       = (*Backend)(nil)
 )

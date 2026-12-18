@@ -217,7 +217,12 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 		})
 		return
 	case "html", "svg":
-		if s.renderArtifactWeb(h) {
+		if s.panel != nil && h.win != nil {
+			s.artifactPage(h, func() {
+				if x.buffer != nil {
+					s.renderArtifactEditor(h)
+				}
+			})
 			return
 		}
 	case "image":

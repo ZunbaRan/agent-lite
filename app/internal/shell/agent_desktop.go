@@ -480,12 +480,16 @@ func (s *Shell) ControlApp(_ context.Context, setting, value string) (string, er
 	s.mainWait(func() {
 		switch k {
 		case "theme":
-			if v != theme.SkinPaper && v != theme.SkinDark && v != theme.SkinGlass {
-				err = fmt.Errorf("theme must be paper, dark, or glass")
+			if v == "soft" || v == "soft-dark" || v == "soft_dark" {
+				v = theme.SkinSoftDark
+			}
+			if v != theme.SkinPaper && v != theme.SkinSoftDark && v != theme.SkinDark && v != theme.SkinGlass {
+				err = fmt.Errorf("theme must be paper, softdark, dark, or glass")
 				return
 			}
 			s.settings.update(func(x *Settings) { x.Theme = v })
 			theme.SetSkin(v)
+			s.syncAllWindowVibrancy()
 			s.invalidate()
 			msg = "theme switched to " + v
 		case "mode":

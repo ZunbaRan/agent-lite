@@ -43,8 +43,11 @@ type Settings struct {
 	Model          string            `json:"model"`
 	Thinking       string            `json:"thinking"`
 	Language       string            `json:"language,omitempty"` // "zh" (default) or "en"
-	Theme          string            `json:"theme,omitempty"`    // "paper", "dark", or "glass"
+	Theme          string            `json:"theme,omitempty"`    // "paper", "softdark", "dark", or "glass"
 	Shortcut       string            `json:"shortcut"`
+	DoubleTapCmdShot *bool           `json:"double_tap_cmd_shot,omitempty"` // nil = enabled: double-tap ⌘ captures foreground window screenshot + browser AX context into composer
+	AuxModel         string          `json:"aux_model,omitempty"`           // optional fast auxiliary model slot (1s session auto-title, triage)
+	VisionModel      string          `json:"vision_model,omitempty"`        // optional vision fallback/QA model slot
 	Ball           bool              `json:"ball"`
 	DockIcon       *bool             `json:"dock_icon,omitempty"`   // nil = enabled by default (show icon in macOS Dock & Cmd+Tab)
 	BallPos        *Point            `json:"ball_pos,omitempty"`    // top-left; nil = the bottom-right corner

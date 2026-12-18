@@ -374,13 +374,21 @@ func TestUnifiedThemeModelAndContextPillConsistency(t *testing.T) {
 		t.Fatalf("ConsoleView expected unified context pill '上下文 50%% · 48.0k/96k'; texts=%q", ct.Texts())
 	}
 
-	// Clicking the context pill (>25%) triggers compaction on the active backend.
+	// Clicking the context pill opens the Context & Steward Inspector Popover,
+	// and clicking "立即压缩" triggers compaction on the active backend.
 	if err := ct.Click("上下文 50% · 48.0k/96k"); err != nil {
 		t.Fatalf("click compact context pill: %v", err)
 	}
 	settle(ct)
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "上下文与分段管家") {
+		t.Fatalf("expected Context & Steward popover to open; texts=%q", ct.Texts())
+	}
+	if err := ct.Click("立即压缩"); err != nil {
+		t.Fatalf("click 立即压缩 inside Context & Steward popover: %v", err)
+	}
+	settle(ct)
 	// compactActiveSession runs compaction asynchronously; verify compaction flag/backend was triggered.
 	if !e.s.isSessionCompacting(mainSessionID) && mainB.compacts() == 0 {
-		t.Fatalf("expected clicking context pill (>25%%) to trigger compactActiveSession")
+		t.Fatalf("expected clicking 立即压缩 in context popover to trigger compactActiveSession")
 	}
 }

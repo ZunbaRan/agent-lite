@@ -76,6 +76,7 @@ func TestConsoleViewSeedAndSurfaceCatalogParity(t *testing.T) {
 		cViewProjects:    theme.SeedSlate,
 		cViewAutomations: theme.SeedIris,
 		cViewTasks:       theme.SeedIris,
+		cViewFeed:        theme.SeedIris,
 		cViewCalendar:    theme.SeedTeal,
 		cViewIdeas:       theme.SeedOchre,
 		cViewResources:   theme.SeedRose,

@@ -143,7 +143,7 @@ func (st *streamAnimState) ensureMsgSigs(m *message) *msgStreamSigs {
 // AtOnce reveal (0 timers / 0 idle frames) in headless ui.Tester runs.
 func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 	st := streamExt(s)
-	live := s.panel != nil
+	live := s.panel != nil && !s.reduceMotion()
 	key := s.markdownCacheKey()
 	if st.streamMdOpts != nil && st.streamMdKey == key {
 		return st.streamMdOpts
@@ -171,7 +171,7 @@ func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 // live windows and synchronous AtOnce reveal in headless ui.Tester runs.
 func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
 	st := streamExt(s)
-	live := s.panel != nil
+	live := s.panel != nil && !s.reduceMotion()
 	key := s.markdownCacheKey()
 	if st.wbStreamMdOpts != nil && st.wbStreamMdKey == key {
 		return st.wbStreamMdOpts
@@ -349,6 +349,12 @@ func safeKeyframes(frames []ui.Keyframe, opts ...ui.KeyframeOptions) ui.Reader[f
 	if !ok {
 		return ui.NewSignal(finalVal)
 	}
+	if ui.Current().Preferences().ReduceMotion {
+		nonMotion := len(opts) > 0 && opts[0].NonMotion
+		if !nonMotion {
+			return ui.NewSignal(finalVal)
+		}
+	}
 	return ui.Keyframes(clean, opts...)
 }
 
@@ -471,7 +477,7 @@ func (s *Shell) consoleRenderUserBubbleShimmer(msgID int, tl, tr, br, bl float32
 	}
 
 	var stops []ui.GradientStop
-	if theme.Skin() == theme.SkinDark {
+	if theme.IsDark() {
 		stops = []ui.GradientStop{
 			{At: 0.00, Color: theme.PureWhite.Alpha(0)},
 			{At: 0.32, Color: theme.PureWhite.Alpha(0.06)},
@@ -1659,7 +1665,7 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 	}
 
 	opts := s.wbMarkdownOpts()
-	if enableFade {
+	if enableFade && !s.reduceMotion() {
 		opts.Reveal = &markdown.Reveal{
 			Unit:    markdown.ByWord,
 			CatchUp: 120 * time.Millisecond,

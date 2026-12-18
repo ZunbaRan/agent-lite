@@ -1234,7 +1234,7 @@ func (s *Shell) paintKoiPondCanvas(p *ui.Painter, r ui.Rect, st *koiPondState) {
 		p.AnimationFrameRate(60)
 	}
 
-	dark := theme.Skin() == theme.SkinDark
+	dark := theme.IsDark()
 
 	p.Clip(r, 16, func() {
 		// 1. Luminous jade-aqua radial pond water gradient

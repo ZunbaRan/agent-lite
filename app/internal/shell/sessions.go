@@ -1540,6 +1540,7 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 		_, _ = s.mem.SessionDir(id)
 	}
 	s.sess.records = append(s.sess.records, rec)
+	s.recordSessionNavVisit(id)
 	s.sess.activeID = id
 	s.syncLegacyCompactionMirror()
 	s.sess.scopeSent = false
@@ -1625,6 +1626,7 @@ func (s *Shell) switchSession(id string) {
 	if target == nil {
 		return
 	}
+	s.recordSessionNavVisit(id)
 	// Remember the outgoing Bot session before leaving it (e.g. before entering a workbench).
 	s.rememberBotSession(s.activeSession())
 	// Floating Chat (ModeChat / ModePanel) supports Bot threads ONLY.

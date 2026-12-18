@@ -451,21 +451,26 @@ func (f *fragment) renderQuickPinChip(controlURI, labelZH, labelEN string) {
 	s := f.s
 	pinned := s.AppContainer().IsPinned(controlURI)
 	lbl := s.tr(labelZH, labelEN)
+	accent := s.consoleAccent()
+	bg, hoverBg, fg := theme.Paper2, theme.Paper3, theme.Ink2
 	if pinned {
-		lbl = s.tr("已贴磁贴栏", "Pinned")
+		lbl = s.tr("已贴磁贴栏 · 取消", "Pinned · Unpin")
+		bg, hoverBg, fg = accent.Container, accent.Container.Alpha(0.85), accent.OnContainer
 	}
 	ui.Row().Key("qpin:" + controlURI).Style(
 		style.Padding(2.5, 8), style.Radius(999), style.Gap(4), style.Align(style.Center),
-		style.Background(theme.Paper2), style.Cursor(style.CursorPointer), style.NoShrink(true),
-		style.Hover(style.Background(theme.Paper3)),
+		style.Background(bg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+		style.Hover(style.Background(hoverBg)),
 	).Role(ui.RoleButton).Label(lbl).Children(func() {
-		ui.Icon(lucide.Pin()).Style(style.FontSize(10.5), style.TextColor(theme.Ink2))
-		ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+		ui.Icon(lucide.Pin()).Style(style.FontSize(10.5), style.TextColor(fg))
+		ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 	}).OnClick(func() {
 		if pinned {
 			_ = s.UnpinControlFromDock(controlURI)
+			s.consoleToast(s.tr("已从桌面磁贴栏移除", "Removed from Pin Dock"))
 		} else {
 			_, _ = s.PinControlToDock(controlURI)
+			s.consoleToast(s.tr("已固定到屏幕右上角「桌面磁贴栏」", "Pinned to top-right Pin Dock"))
 		}
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 	"agentlite/pkg/appkit"
 	"agentlite/pkg/uikit"
@@ -72,6 +73,7 @@ func (s *Shell) PinControlToDock(rawControlURI string) (appkit.ControlSnapshot, 
 		return appkit.ControlSnapshot{}, err
 	}
 	s.syncPinDockWindow()
+	macos.PerformHaptic(macos.HapticAlignment)
 	s.invalidate()
 	return snap, nil
 }
@@ -85,6 +87,7 @@ func (s *Shell) UnpinControlFromDock(rawControlURI string) error {
 		return err
 	}
 	s.syncPinDockWindow()
+	macos.PerformHaptic(macos.HapticAlignment)
 	s.invalidate()
 	return nil
 }
@@ -188,6 +191,8 @@ func (s *Shell) syncPinDockWindow() {
 		st.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:         "Agent Lite Pin Dock",
 			Panel:         true,
+			AlwaysOnTop:   true,
+			SkipTaskbar:   true,
 			Hidden:        true,
 			Frameless:     true,
 			Transparent:   true,
@@ -197,6 +202,7 @@ func (s *Shell) syncPinDockWindow() {
 			Height:        bounds.Height,
 			Content:       ui.View(s.PinDockView),
 		})
+		st.win.SetAlwaysOnTop(true)
 	}
 	if st.win.Bounds() != bounds {
 		st.win.SetBounds(bounds)

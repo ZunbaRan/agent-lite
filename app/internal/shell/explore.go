@@ -63,8 +63,9 @@ type exploreActionItem struct {
 	filePath string // non-empty for local files ("让助理读" action)
 	getBool  func() bool
 	setBool  func(bool)
-	run      func()
-	floatRun func() // optional secondary action: open as standalone floating card
+	run       func()
+	floatRun  func() // optional secondary action: open as standalone floating card
+	besideRun func() // optional Cmd+Enter action: open beside in Side Task / right split
 }
 
 type exploreState struct {
@@ -639,39 +640,33 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 		}
 	}
 
-	// 0. Canonical Settings & Capabilities (weighted: Title > Synonym > Subtitle > Category)
-	if tab == 0 || tab == 7 {
-		setHits := s.searchConsoleSettings(q)
-		limit := 4
-		if tab == 7 {
-			limit = 12
-		}
-		for i, sh := range setHits {
-			if i >= limit {
-				break
+	// 1. Apps & Playbooks (tab 1) — ranked ABOVE Settings so exact app queries like "待办" surface first.
+	if allow(1) {
+		if matchText("桌面磁贴栏 磁贴 桌面微控件 pin dock") {
+			pinnedN := len(s.AppContainer().PinnedControls())
+			sub := s.tr("在屏幕右上角打开轻量微控件磁贴栏（若为空自动固定待办速览）", "Show top-right desktop Pin Dock (pins Todos KPI if empty)")
+			if pinnedN > 0 {
+				sub = fmt.Sprintf(s.tr("当前已固定 %d 个微控件 · 点击定位并置顶显示", "%d controls pinned · click to bring to front"), pinnedN)
 			}
-			sh := sh
 			out = append(out, exploreActionItem{
-				key:      "setting:" + sh.ID,
-				category: "setting",
-				title:    sh.Title,
-				sub:      s.tr("设置 › ", "Settings › ") + sh.TabLabel + " · " + sh.Subtitle,
-				badge:    sh.TabLabel,
-				seed:     theme.SeedSlate,
-				icon:     iconGear,
-				getBool:  sh.GetBool,
-				setBool:  sh.SetBool,
+				key:      "open:pindock",
+				category: "app",
+				title:    s.tr("桌面磁贴栏", "Desktop Pin Dock"),
+				sub:      sub,
+				badge:    s.tr("磁贴", "Pin Dock"),
+				seed:     theme.SeedTeal,
+				icon:     lucide.Pin(),
 				run: func() {
-					ret := s.console.view
 					s.hideExplore()
-					s.NavigateToConsoleSetting(sh.Tab, sh.ID, ret)
+					if len(s.AppContainer().PinnedControls()) == 0 {
+						_, _ = s.PinControlToDock("surface:control:todos:open-kpi")
+					} else {
+						s.syncPinDockWindow()
+					}
+					s.consoleToast(s.tr("已在屏幕右上角显示「桌面磁贴栏」", "Desktop Pin Dock shown at top-right"))
 				},
 			})
 		}
-	}
-
-	// 1. Apps & Playbooks (tab 1)
-	if allow(1) {
 		count := 0
 		for _, ap := range s.exploreAppCatalog() {
 			if !matchText(ap.Title + " " + ap.Sub + " " + ap.ID + " " + ap.Keywords) {
@@ -709,6 +704,37 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 				seed:     pb.Seed,
 				icon:     lucide.Zap(),
 				run:      func() { s.runExploreInChat(pb.Prompt) },
+			})
+		}
+	}
+
+	// 1b. Canonical Settings & Capabilities (weighted: Title > Synonym > Subtitle > Category)
+	if tab == 0 || tab == 7 {
+		setHits := s.searchConsoleSettings(q)
+		limit := 4
+		if tab == 7 {
+			limit = 12
+		}
+		for i, sh := range setHits {
+			if i >= limit {
+				break
+			}
+			sh := sh
+			out = append(out, exploreActionItem{
+				key:      "setting:" + sh.ID,
+				category: "setting",
+				title:    sh.Title,
+				sub:      s.tr("设置 › ", "Settings › ") + sh.TabLabel + " · " + sh.Subtitle,
+				badge:    sh.TabLabel,
+				seed:     theme.SeedSlate,
+				icon:     iconGear,
+				getBool:  sh.GetBool,
+				setBool:  sh.SetBool,
+				run: func() {
+					ret := s.console.view
+					s.hideExplore()
+					s.NavigateToConsoleSetting(sh.Tab, sh.ID, ret)
+				},
 			})
 		}
 	}
@@ -751,6 +777,13 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 						} else {
 							s.showPanel("explore")
 						}
+					},
+					besideRun: func() {
+						s.hideExplore()
+						s.ShowConsole("explore-beside")
+						s.consoleSwitchView(cViewChat)
+						_, _ = s.StartSideTask(s.activeSessID(), truncateRunes(sessTitle, 28, "…"))
+						s.setStr("console:sidetask-input", &s.console.sideTaskDraft, "> "+oneLine(h.Content, 160)+"\n\n")
 					},
 				})
 			}
@@ -1240,6 +1273,27 @@ func (s *Shell) exploreView() {
 								}
 								s.switchExploreTab(order[(curIdx+1)%len(order)])
 								return true
+							case k.Key == ui.KeyEnter && k.Mods == ui.Cmd:
+								if s.explore.sel >= 0 && s.explore.sel < len(items) {
+									it := items[s.explore.sel]
+									switch {
+									case it.besideRun != nil:
+										it.besideRun()
+										return true
+									case it.floatRun != nil:
+										it.floatRun()
+										return true
+									}
+								}
+								if curQ != "" {
+									s.hideExplore()
+									s.ShowConsole("explore-beside")
+									s.consoleSwitchView(cViewChat)
+									_, _ = s.StartSideTask(s.activeSessID(), truncateRunes(curQ, 28, "…"))
+									s.setStr("console:sidetask-input", &s.console.sideTaskDraft, curQ)
+									return true
+								}
+								return false
 							case k.Key == ui.KeyEnter && k.Mods == ui.Alt:
 								if s.explore.sel >= 0 && s.explore.sel < len(items) && items[s.explore.sel].floatRun != nil {
 									items[s.explore.sel].floatRun()

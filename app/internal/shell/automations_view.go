@@ -21,16 +21,14 @@ import (
 const defaultCheckScriptStarter = `const todos = await tools.todo_list();
 const openCount = todos.filter(t => !t.done).length;
 const prev = state.get("open_count");
-if (openCount === prev) {
-  return { wake: false };
-}
 state.set("open_count", openCount);
-if (openCount === 0) {
+// First run records baseline at 0 LLM tokens; subsequent runs wake only on changes.
+if (prev === null || openCount === prev || openCount === 0) {
   return { wake: false };
 }
 return {
   wake: true,
-  prompt: "Open todos changed to " + openCount + ". Summarize urgent items concisely.",
+  prompt: "Open todos changed (" + prev + " -> " + openCount + "). Summarize urgent items concisely.",
   tier: "AMBIENT"
 };`
 
@@ -708,7 +706,12 @@ func (s *Shell) consoleAutomationsView() {
 								})
 							})
 
-							s.bindArea("auto:in:script", &st.checkScript, nil).
+							s.bindArea("auto:in:script", &st.checkScript, func(string) {
+								if st.testSummary != "" || st.testPrompt != "" || st.testStateDiff != "" {
+									st.clearTestPreview()
+									s.invalidate()
+								}
+							}).
 								Lines(6, 12).
 								Placeholder("const body = await tools.web_fetch(\"https://example.com/feed.xml\");\nif (body === state.get(\"last\")) return { wake: false };\nstate.set(\"last\", body);\nreturn { wake: true, prompt: \"Feed updated\", tier: \"AMBIENT\" };").
 								Key("auto-in-script").
@@ -860,8 +863,8 @@ func (s *Shell) consoleAutomationsView() {
 									key, lbl, sub, kind, mode, title, expr, prompt, script string
 								}{
 									{
-										"auto-qp-script", s.tr("零 Token 预检巡检", "Zero-Token Check Script"), "interval · 15m",
-										"hourly", apps.ScheduleModeCheckScript, s.tr("高频零成本预检", "Zero-Token Status Poll"), "15m",
+										"auto-qp-script", s.tr("零 Token 预检巡检", "Zero-Token Check Script"), "cron · */15 * * * *",
+										"cron", apps.ScheduleModeCheckScript, s.tr("高频零成本预检", "Zero-Token Status Poll"), "*/15 * * * *",
 										"", defaultCheckScriptStarter,
 									},
 									{

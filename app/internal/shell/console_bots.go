@@ -563,6 +563,11 @@ func botAvatarInitial(name string) string {
 		return "B"
 	}
 	rs := []rune(trimmed)
+	for _, r := range rs {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return string(r)
+		}
+	}
 	return strings.ToUpper(string(rs[0]))
 }
 
@@ -856,14 +861,25 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 		})
 
 		ui.Box().Key("c-bots-quick-new").Style(
-			style.Width(18), style.Height(18), style.Radius(999),
-			style.Opacity(0), style.GroupHover(style.Opacity(1)),
-			style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+			style.Padding(2, 6), style.Radius(999),
+			style.Background(theme.SurfaceLow),
+			style.Hover(style.Background(theme.SurfaceContainer)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Role(ui.RoleButton).Label(s.tr("新建专职 Bot", "New Specialist Bot")).Tooltip(s.tr("新建专职 Bot", "New Bot")).Children(func() {
-			ui.Icon(iconPlus).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+			ui.Text("+Bot").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2))
 		}).OnClick(func() {
 			s.openCreateBotModal()
+		})
+
+		ui.Box().Key("c-bots-quick-grp").Style(
+			style.Padding(2, 6), style.Radius(999),
+			style.Background(theme.SurfaceLow),
+			style.Hover(style.Background(theme.SurfaceContainer)),
+			style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Role(ui.RoleButton).Label(s.tr("组建 Bot 群聊", "Create Multi-Bot Group")).Tooltip(s.tr("组建 Bot 群聊", "New Group")).Children(func() {
+			ui.Text(s.tr("+群", "+Grp")).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+		}).OnClick(func() {
+			s.openCreateBotGroupModal()
 		})
 
 		chev := iconNext
@@ -896,9 +912,10 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 			})
 		}
 
-		for _, bp := range specialistBots {
+		for bIdx, bp := range specialistBots {
 			bp := bp
 			sid := botSessionID(bp.ID)
+			botSlot := s.registerQuickSidebarTarget(sid)
 			rec := s.sessionByID(sid)
 			active := s.sess.activeID == sid
 			running := s.isSessionRunningLocked(sid)
@@ -908,7 +925,7 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 				bg, fg = theme.SecContainer, theme.OnSecContainer
 			}
 
-			ui.Row().Key("c-bot-item-"+bp.ID).Group().Style(
+			botRow := ui.Row().Key("c-bot-item-"+bp.ID).Group().Style(
 				style.Padding(5, 6, 5, 8), style.Radius(12), style.Gap(7), style.Align(style.Center),
 				style.Background(bg),
 				style.Hover(style.Background(func() style.Color {
@@ -917,7 +934,10 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 					}
 					return theme.SurfaceHigh
 				}())),
-			).Children(func() {
+				staggeredSidebarRowMotion(bIdx),
+			)
+			s.attachSidebarLamp("sr:bot:"+bp.ID, 12, botRow)
+			botRow.Children(func() {
 				ui.Row().Key("c-bot-open-"+bp.ID).Style(
 					style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center),
 					style.Cursor(style.CursorPointer),
@@ -967,6 +987,7 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 					s.consoleSwitchView(cViewChat)
 				})
 
+				s.renderHoldCmdBadge(botSlot)
 				ui.Box().Key("c-bot-del-"+bp.ID).Style(
 					style.Width(18), style.Height(18), style.Radius(999),
 					style.Opacity(0), style.GroupHover(style.Opacity(1)),
@@ -981,9 +1002,10 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 			})
 		}
 
-		for _, grp := range groups {
+		for gIdx, grp := range groups {
 			grp := grp
 			sid := groupSessionID(grp.ID)
+			grpSlot := s.registerQuickSidebarTarget(sid)
 			active := s.sess.activeID == sid
 			bg, fg := style.Transparent, theme.Ink2
 			if active {
@@ -994,7 +1016,7 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 				modeTag = "Everyone"
 			}
 
-			ui.Row().Key("c-grp-item-"+grp.ID).Group().Style(
+			grpRow := ui.Row().Key("c-grp-item-"+grp.ID).Group().Style(
 				style.Padding(5, 6, 5, 8), style.Radius(12), style.Gap(7), style.Align(style.Center),
 				style.Background(bg),
 				style.Hover(style.Background(func() style.Color {
@@ -1003,7 +1025,10 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 					}
 					return theme.SurfaceHigh
 				}())),
-			).Children(func() {
+				staggeredSidebarRowMotion(len(specialistBots)+gIdx),
+			)
+			s.attachSidebarLamp("sr:grp:"+grp.ID, 12, grpRow)
+			grpRow.Children(func() {
 				ui.Row().Key("c-grp-open-"+grp.ID).Style(
 					style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center),
 					style.Cursor(style.CursorPointer),
@@ -1032,6 +1057,7 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 					s.consoleSwitchView(cViewChat)
 				})
 
+				s.renderHoldCmdBadge(grpSlot)
 				ui.Box().Key("c-grp-del-"+grp.ID).Style(
 					style.Width(18), style.Height(18), style.Radius(999),
 					style.Opacity(0), style.GroupHover(style.Opacity(1)),
@@ -1151,12 +1177,17 @@ func (s *Shell) renderCreateGroupInlineCard() {
 			}
 		}
 		if len(members) == 0 {
-			members = []string{botroster.MainBotID}
+			s.consoleToast(s.tr("请至少勾选 1 位群成员", "Select at least 1 group member"))
+			return
+		}
+		adminID := members[0]
+		if slices.Contains(members, botroster.MainBotID) {
+			adminID = botroster.MainBotID
 		}
 		_, rec, err := s.CreateBotGroupSession(botroom.CreateGroupRequest{
 			Name:       name,
 			Mode:       botroom.ParseRoomMode(bu.newGroupMode),
-			AdminBotID: botroster.MainBotID,
+			AdminBotID: adminID,
 			MemberIDs:  members,
 		})
 		if err != nil {
@@ -1204,19 +1235,23 @@ func (s *Shell) renderCreateGroupInlineCard() {
 			}
 		})
 
+		selectedCount := 0
 		ui.Column().Style(style.Gap(3)).Children(func() {
 			for _, b := range availableBots {
 				b := b
 				checked := bu.newGroupMembers[b.ID]
+				if checked {
+					selectedCount++
+				}
 				ui.Row().Key("c-newgrp-mem-"+b.ID).Style(
 					style.Padding(3, 6), style.Radius(8), style.Gap(6), style.Align(style.Center),
 					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(b.Name).Children(func() {
-					mark := "○"
+				).Role(ui.RoleCheckBox).Checked(checked).Label(b.Name).Children(func() {
+					mark := "☐"
 					if checked {
-						mark = "●"
+						mark = "☑"
 					}
-					ui.Text(mark).Style(style.FontSize(11), style.TextColor(accent.Primary))
+					ui.Text(mark).Style(style.FontSize(12), style.TextColor(accent.Primary))
 					ui.Text(b.Name + " (@" + b.Handle + ")").Style(style.FontSize(11.5), style.TextColor(theme.Ink), style.SingleLine(true))
 				}).OnClick(func() {
 					bu.newGroupMembers[b.ID] = !checked
@@ -1225,7 +1260,8 @@ func (s *Shell) renderCreateGroupInlineCard() {
 			}
 		})
 
-		ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Justify(style.End)).Children(func() {
+			ui.Text(fmt.Sprintf(s.tr("已选 %d 位", "%d selected"), selectedCount)).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1))
 			s.consoleQuietBtn("c-newgrp-cancel", s.tr("取消", "Cancel"), func() {
 				bu.createGroupOpen = false
 				s.invalidate()
@@ -1283,6 +1319,10 @@ func (s *Shell) renderBotHeaderCapsules(activeRec *SessionRecord) {
 			ui.Icon(lucide.Users()).Style(style.FontSize(11), style.TextColor(theme.Ink2))
 			ui.Text(fmt.Sprintf(s.tr("%d 成员", "%d Bots"), len(grp.MemberIDs))).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2))
 		}).OnClick(func() {
+			s.ensureConsoleWidths()
+			if !s.console.wbRightOpen && s.console.rightWidth != nil && s.console.rightWidth.Peek() > 440 {
+				s.console.rightWidth.Set(consoleRightW)
+			}
 			s.console.rightDrawerOpen = true
 			s.console.rightDrawerTab = "botcfg"
 			s.invalidate()
@@ -1332,7 +1372,12 @@ func (s *Shell) renderBotHeaderCapsules(activeRec *SessionRecord) {
 	).Role(ui.RoleButton).Label(capLabel).Tooltip(s.tr("打开右侧「Bot 配置」抽屉", "Open Bot Config drawer")).Children(func() {
 		ui.Icon(lucide.SlidersHorizontal()).Style(style.FontSize(11), style.TextColor(accent.Primary), style.NoShrink(true))
 		ui.Text(capLabel).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+		ui.Text(s.tr("配置", "Config")).Style(style.FontSize(10.5), style.FontWeight(650), style.TextColor(accent.Primary), style.SingleLine(true))
 	}).OnClick(func() {
+		s.ensureConsoleWidths()
+		if !s.console.wbRightOpen && s.console.rightWidth != nil && s.console.rightWidth.Peek() > 440 {
+			s.console.rightWidth.Set(consoleRightW)
+		}
 		s.console.rightDrawerOpen = true
 		s.console.rightDrawerTab = "botcfg"
 		s.invalidate()
@@ -1357,8 +1402,8 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord) {
 			style.Align(style.Center), style.Background(theme.SurfaceLow),
 		).Children(func() {
 			ui.Text(grp.Name).Style(style.Font(theme.Display), style.FontSize(20), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(fmt.Sprintf(s.tr("三态零回声群聊 · 模式：%s · 成员 %d 位（输入 @Handle 点名，Bot 公开回复 @Name 仅高亮零误唤醒）",
-				"3-Way Zero-Echo Room · Mode: %s · %d Bots (@Handle to invite; Bot visible @Name never echoes)"),
+			ui.Text(fmt.Sprintf(s.tr("多 Bot 协作群聊 · 模式：%s · 成员 %d 位（输入 @Handle 点名发言；Bot 回复中提及他人仅高亮不循环唤醒）",
+				"Multi-Bot Room · Mode: %s · %d Bots (@Handle to invite; Bot replies mentioning peers never loop)"),
 				grp.Mode, len(grp.MemberIDs))).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
 		})
 		return
@@ -1419,10 +1464,27 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord) {
 		case e.SenderKind == "user":
 			ui.Row().Key(fmt.Sprintf("c-gm-u-%d", e.Seq)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 				ui.Column().Style(
-					style.MaxWidth(520), style.Padding(10, 16), style.Radius(18, 6, 18, 18),
+					style.MaxWidth(520), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
 					style.Background(accent.Container),
 				).Children(func() {
 					ui.Text(e.Text).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
+					mentionIDs := e.Mentions
+					if len(mentionIDs) == 0 && len(e.WakeTargets) > 0 && strings.Contains(e.Text, "@") {
+						mentionIDs = e.WakeTargets
+					}
+					if len(mentionIDs) > 0 {
+						ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
+							for _, mid := range mentionIDs {
+								lbl := "@" + mid
+								pal := accent
+								if mb, ok := s.botSvc.Roster.Get(mid, false); ok {
+									lbl = "@" + mb.Handle + " · " + mb.Name
+									pal = botAvatarPalette(mb.AvatarSeed)
+								}
+								s.consolePill(lbl, pal.Container, pal.OnContainer)
+							}
+						})
+					}
 				})
 			})
 

@@ -38,12 +38,13 @@ type Service struct {
 	Rooms  *botroom.Manager
 	Pool   *Pool
 
-	mu          sync.Mutex
-	stateDir    string
-	capSessions map[string]*botroster.TurnCapabilitySession
-	packCatFn   func() []botroster.CapabilityPackSpec
-	packLoader  botroster.PackLoader
-	onWakeReady func()
+	mu                 sync.Mutex
+	stateDir           string
+	capSessions        map[string]*botroster.TurnCapabilitySession
+	packCatFn          func() []botroster.CapabilityPackSpec
+	packLoader         botroster.PackLoader
+	onWakeReady        func()
+	liveWorkerAttached bool
 }
 
 // OpenService initializes the complete Multi-Bot persistence & runtime stack under opts.StateDir.
@@ -132,6 +133,88 @@ func (s *Service) SetOnWakeReady(fn func()) {
 	s.mu.Lock()
 	s.onWakeReady = fn
 	s.mu.Unlock()
+}
+
+// SetLiveWorkerAttached marks whether an execution runtime worker is actively
+// draining Coord.PopNextReady() and settling calls in real time.
+func (s *Service) SetLiveWorkerAttached(on bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.liveWorkerAttached = on
+	s.mu.Unlock()
+}
+
+// HasLiveWorker reports whether a live execution worker is attached.
+func (s *Service) HasLiveWorker() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.liveWorkerAttached
+}
+
+// SettledCallView summarizes one settled cross-Bot call returned to a synchronous caller.
+type SettledCallView struct {
+	CallID         string `json:"call_id"`
+	CalleeBotID    string `json:"callee_bot_id"`
+	CalleeName     string `json:"callee_name,omitempty"`
+	Status         string `json:"status"`
+	DeliveryStatus string `json:"delivery_status"`
+	ResultSummary  string `json:"result_summary"`
+	ResultRef      string `json:"result_ref,omitempty"`
+}
+
+// WaitCallsSettled blocks until all specified callIDs reach a terminal status
+// ('done', 'failed', or 'stopped') or ctx expires (capped at 60s).
+func (s *Service) WaitCallsSettled(ctx context.Context, callIDs []string) ([]SettledCallView, error) {
+	if s == nil || s.Coord == nil || len(callIDs) == 0 {
+		return nil, nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	tk := time.NewTicker(40 * time.Millisecond)
+	defer tk.Stop()
+
+	db := s.Coord.DB()
+	for {
+		out := make([]SettledCallView, 0, len(callIDs))
+		allDone := true
+		for _, cid := range callIDs {
+			cid = strings.TrimSpace(cid)
+			if cid == "" {
+				continue
+			}
+			var v SettledCallView
+			err := db.QueryRow(`
+				SELECT call_id, callee_bot_id, status, delivery_status, result_summary, result_ref
+				FROM calls WHERE call_id = ?`, cid).Scan(
+				&v.CallID, &v.CalleeBotID, &v.Status, &v.DeliveryStatus, &v.ResultSummary, &v.ResultRef)
+			if err != nil {
+				allDone = false
+				break
+			}
+			if v.Status != "done" && v.Status != "failed" && v.Status != "stopped" {
+				allDone = false
+				break
+			}
+			if bp, ok := s.Roster.Get(v.CalleeBotID, true); ok {
+				v.CalleeName = bp.Name
+			}
+			out = append(out, v)
+		}
+		if allDone {
+			return out, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return out, waitCtx.Err()
+		case <-tk.C:
+		}
+	}
 }
 
 // SetPackRuntime wires the global capability pack catalog & dynamic loader.

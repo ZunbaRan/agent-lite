@@ -121,6 +121,18 @@ func (s *Server) addBotCoordTools() {
 			if err != nil {
 				return fail("%v", err)
 			}
+			if blockingWait && s.botSvc.HasLiveWorker() && res.CallID != "" {
+				if settled, werr := s.botSvc.WaitCallsSettled(ctx, []string{res.CallID}); werr == nil && len(settled) > 0 {
+					out := map[string]any{
+						"dispatch":       res,
+						"settled":        settled[0],
+						"result_summary": settled[0].ResultSummary,
+						"result_ref":     settled[0].ResultRef,
+					}
+					raw, _ := json.Marshal(out)
+					return textResult(string(raw), out)
+				}
+			}
 			raw, _ := json.Marshal(res)
 			return textResult(string(raw), res)
 		})
@@ -205,6 +217,19 @@ func (s *Server) addBotCoordTools() {
 				return fail("%v", err)
 			}
 			out := map[string]any{"dispatched": res, "count": len(res)}
+			if blockingWait && s.botSvc.HasLiveWorker() {
+				var cids []string
+				for _, d := range res {
+					if d.CallID != "" {
+						cids = append(cids, d.CallID)
+					}
+				}
+				if len(cids) > 0 {
+					if settled, werr := s.botSvc.WaitCallsSettled(ctx, cids); werr == nil {
+						out["settled"] = settled
+					}
+				}
+			}
 			raw, _ := json.Marshal(out)
 			return textResult(string(raw), out)
 		})

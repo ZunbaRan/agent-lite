@@ -361,7 +361,8 @@ func (s *Shell) assembleTurnContext(sessionID, cleanUserText string) (prefix str
 	langPrefix := s.lockSessionLangPrefixFor(sessID)
 	scopePrefix := s.chatScopePrefixFor(sessID)
 	autoRecall := s.autoRecallPrefixFor(sessID, cleanUserText)
-	return ctxBlock + langPrefix + scopePrefix + autoRecall, ctxApps
+	botInbox := s.drainBotForegroundInboxPrefix(sessID)
+	return ctxBlock + langPrefix + scopePrefix + autoRecall + botInbox, ctxApps
 }
 
 // send sends text to the agent with the context block in front.
@@ -726,6 +727,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		s.markWbUserSend()
 		s.markPanelUserSend()
 		s.recordSessionActivity(true, fullDisplayText)
+		s.recordBotOwnChatTurn(activeSessID, true, fullDisplayText)
 		if _, ok := s.backendForSession(activeSessID).(agent.SteeringController); steer && ok {
 			s.notice(s.tr("已发送插话纠偏指令，将在当前步骤边界生效", "Steering guidance sent — applies at next tool boundary"), false)
 		} else {
@@ -759,6 +761,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 	s.markWbUserSend()
 	s.markPanelUserSend()
 	s.recordSessionActivity(true, fullDisplayText)
+	s.recordBotOwnChatTurn(activeSessID, true, fullDisplayText)
 	s.pro.userTurns++
 	s.cancelProactivePending()
 	s.settings.recordPrompt(cleanQueryText)
@@ -1073,6 +1076,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			if !e.Aborted && strings.TrimSpace(last.text) != "" {
 				s.markStreamTurnJelly(last.id)
 				s.recordSessionActivity(false, last.text)
+				s.recordBotOwnChatTurn(s.activeSessID(), false, last.text)
 			}
 		}
 		s.onDelegatedTurnFinishedLocked(s.activeSessID(), e.Aborted, "")

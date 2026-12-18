@@ -588,6 +588,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		}
 		if !e.Aborted && strings.TrimSpace(replyText) != "" {
 			s.recordSessionActivityFor(sessionID, false, replyText)
+			s.recordBotOwnChatTurn(sessionID, false, replyText)
 		}
 		s.onDelegatedTurnFinishedLocked(sessionID, e.Aborted, "")
 		// Mark unread and surface a lightweight notification linking back to this session.

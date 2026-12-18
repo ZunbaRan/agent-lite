@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -16,6 +18,7 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/botcoord"
 	"agentlite/internal/botpool"
 	"agentlite/internal/botroom"
 	"agentlite/internal/botroster"
@@ -59,9 +62,12 @@ type botUIState struct {
 	spilledCache     map[string]string
 	activeGroupTyper map[string]string // groupId -> currently typing bot name
 
-	// Exclusive room:<groupId>:<botId> backends (no pumpSessionEvents dual-reader race)
+	// Exclusive room:<groupId>:<botId> & task:<workId> backends (no pumpSessionEvents dual-reader race)
 	roomBackendMu sync.Mutex
 	roomBackends  map[string]agent.Backend
+
+	coordWorkerActive atomic.Bool
+	coordWorkerDirty  atomic.Bool
 }
 
 var (
@@ -137,14 +143,284 @@ func (s *Shell) initBotService() {
 				})
 			},
 			OnWakeReady: func() {
+				s.kickBotCoordWorker()
 				s.onMain(func() {})
 			},
 		})
 		if err == nil {
+			svc.SetLiveWorkerAttached(s.backendFactory != nil)
 			s.botSvc = svc
 		}
+	} else if s.botSvc != nil {
+		s.botSvc.SetLiveWorkerAttached(s.backendFactory != nil)
 	}
 	s.syncBotSessionsFromService()
+}
+
+// kickBotCoordWorker drains queued Multi-Bot coordination tasks (`message_bot`,
+// `delegate_work`, and `post_to_group(intent="request")`) asynchronously against
+// isolated specialist Bot runtimes whenever a live BackendFactory is attached.
+func (s *Shell) kickBotCoordWorker() {
+	if s == nil || s.botSvc == nil || s.backendFactory == nil {
+		return
+	}
+	bu := botUIExt(s)
+	bu.coordWorkerDirty.Store(true)
+	if !bu.coordWorkerActive.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer bu.coordWorkerActive.Store(false)
+		for bu.coordWorkerDirty.Swap(false) {
+			for {
+				item, ok, err := s.botSvc.Coord.PopNextReady()
+				if err != nil || !ok {
+					break
+				}
+				s.executeCoordReadyItem(item)
+			}
+		}
+	}()
+}
+
+func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
+	if s == nil || s.botSvc == nil || s.botSvc.Coord == nil {
+		return
+	}
+	wk, err := s.botSvc.Coord.GetWork(item.WorkID)
+	if err != nil || wk.Status == "paused" || wk.Status == "stopped" {
+		return
+	}
+	inboxItems, _ := s.botSvc.Coord.DrainPreStepInbox(wk.WorkID)
+
+	// Find any open call targeting this child work.
+	var callID, callerBotID string
+	_ = s.botSvc.Coord.DB().QueryRow(`
+		SELECT call_id, caller_bot_id FROM calls
+		WHERE child_work_id = ? AND status = 'open'
+		ORDER BY created_at DESC LIMIT 1`, wk.WorkID).Scan(&callID, &callerBotID)
+	if callID == "" {
+		for _, it := range inboxItems {
+			if it.CallID != "" && (it.Kind == "request" || it.Kind == "revise") {
+				callID = it.CallID
+				callerBotID = it.FromBotID
+			}
+		}
+	}
+	if callID == "" {
+		// Parent barrier wakeup (`barrier_resolved`): if in a group room, post a visible closing summary!
+		if item.Reason == "barrier_resolved" && wk.RoomID != "" {
+			var receipts []string
+			for _, it := range inboxItems {
+				if it.Kind == "result" {
+					receipts = append(receipts, it.PayloadJSON)
+				}
+			}
+			if len(receipts) > 0 {
+				roomSessID, ok := s.botSvc.Roster.ResolveLogicalSession(botroster.FormatRoomAddr(wk.RoomID, wk.BotID))
+				if ok && roomSessID != "" {
+					if b := s.roomBackendForGroupMember(roomSessID); b != nil {
+						closingPrompt := "You delegated work to specialist peers in this group and all receipts have arrived:\n" +
+							strings.Join(receipts, "\n") + "\nSynthesize a concise closing summary for the group."
+						if reply := s.runIsolatedGroupMemberTurn(b, closingPrompt); strings.TrimSpace(reply) != "" {
+							_, _ = s.botSvc.Rooms.PostBotVisible(wk.RoomID, wk.BotID, reply)
+							s.onMain(func() {})
+						}
+					}
+				}
+			}
+		}
+		return
+	}
+
+	// Build prompt for the specialist callee Bot (`task:<workId>` or `room:<roomId>:<botId>`).
+	goalText := strings.TrimSpace(wk.GoalText)
+	var extraCtx, notesBuf []string
+	for _, it := range inboxItems {
+		var payload map[string]any
+		_ = json.Unmarshal([]byte(it.PayloadJSON), &payload)
+		switch it.Kind {
+		case "request", "revise":
+			if g, _ := payload["goal"].(string); strings.TrimSpace(g) != "" {
+				goalText = strings.TrimSpace(g)
+			}
+			if c, _ := payload["context"].(string); strings.TrimSpace(c) != "" {
+				extraCtx = append(extraCtx, strings.TrimSpace(c))
+			}
+		case "note":
+			if n, _ := payload["note"].(string); strings.TrimSpace(n) != "" {
+				notesBuf = append(notesBuf, fmt.Sprintf("- [note from %s]: %s", it.FromBotID, strings.TrimSpace(n)))
+			}
+		}
+	}
+	callerLabel := callerBotID
+	if cb, ok := s.botSvc.Roster.Get(callerBotID, true); ok {
+		callerLabel = fmt.Sprintf("%s (@%s)", cb.Name, cb.Handle)
+	}
+	var pb strings.Builder
+	if len(notesBuf) > 0 {
+		pb.WriteString("<bot_inbox_notes>\n" + strings.Join(notesBuf, "\n") + "\n</bot_inbox_notes>\n\n")
+	}
+	fmt.Fprintf(&pb, "[Delegated Task %s from %s]\nGoal: %s\n", callID, callerLabel, goalText)
+	if len(extraCtx) > 0 {
+		fmt.Fprintf(&pb, "Context:\n%s\n", strings.Join(extraCtx, "\n"))
+	}
+	pb.WriteString("\nProvide a direct, high-signal specialist response.")
+
+	physSessID := "task-" + wk.WorkID
+	if wk.RoomID != "" {
+		if rs, ok := s.botSvc.Roster.ResolveLogicalSession(botroster.FormatRoomAddr(wk.RoomID, wk.BotID)); ok && rs != "" {
+			physSessID = rs
+		}
+	}
+	if wk.RoomID != "" {
+		if bp, ok := s.botSvc.Roster.Get(wk.BotID, true); ok {
+			s.onMain(func() {
+				botUIExt(s).activeGroupTyper[wk.RoomID] = bp.Name
+			})
+		}
+	}
+
+	b := s.roomBackendForGroupMember(physSessID)
+	reply := ""
+	status := "done"
+	if b != nil {
+		reply = s.runIsolatedGroupMemberTurn(b, pb.String())
+	}
+	if strings.TrimSpace(reply) == "" {
+		status = "failed"
+		reply = "specialist bot returned empty output"
+	}
+
+	// Index delegated task completion into FTS5 + Cold JSONL so read_own_chat(mode="call_id") finds it!
+	if s.botSvc.Rooms != nil && s.botSvc.Rooms.FTS() != nil {
+		_, _ = s.botSvc.Rooms.FTS().RecordOwnChat(wk.BotID, physSessID, 1, callID, "assistant", reply)
+	}
+	if s.botSvc.Pool != nil {
+		_ = s.botSvc.Pool.AppendColdMessage(physSessID, botpool.ColdMessage{
+			Role:      "assistant",
+			SenderID:  wk.BotID,
+			Text:      reply,
+			CallID:    callID,
+			CreatedAt: time.Now(),
+		})
+	}
+
+	if wk.RoomID != "" {
+		_, _, _ = s.botSvc.Rooms.SettleGroupCall(wk.RoomID, wk.BotID, callID, callerBotID, reply)
+		s.onMain(func() {
+			delete(botUIExt(s).activeGroupTyper, wk.RoomID)
+		})
+	} else {
+		_, _ = s.botSvc.Coord.SettleCall(botcoord.SettleRequest{
+			CallID:     callID,
+			Status:     status,
+			ResultText: reply,
+		})
+	}
+	s.kickBotCoordWorker()
+}
+
+// recordBotOwnChatTurn persists 1-on-1 user/assistant messages for Main Chief ("main")
+// and specialist Bot sessions ("bot-sess-<botId>") into VaultFTS (`bots_vault_fts.sqlite`)
+// and `bot_transcripts/` cold JSONL so `read_own_chat` works across live & rolled-over Parts.
+func (s *Shell) recordBotOwnChatTurn(sessionID string, isUser bool, text string) {
+	if s == nil || s.botSvc == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = mainSessionID
+	}
+	var botID string
+	if sid == mainSessionID {
+		botID = botroster.MainBotID
+	} else if strings.HasPrefix(sid, "bot-sess-") {
+		botID = strings.TrimPrefix(sid, "bot-sess-")
+	} else {
+		return
+	}
+	bp, ok := s.botSvc.Roster.Get(botID, true)
+	if !ok {
+		return
+	}
+	partNum := len(bp.Segments) + 1
+	physSess := strings.TrimSpace(bp.ActiveSession)
+	if physSess == "" {
+		physSess = sid
+	}
+	role := "assistant"
+	senderID := bp.ID
+	senderName := bp.Name
+	if isUser {
+		role = "user"
+		senderID = "user"
+		senderName = "User"
+	}
+	if s.botSvc.Rooms != nil && s.botSvc.Rooms.FTS() != nil {
+		_, _ = s.botSvc.Rooms.FTS().RecordOwnChat(bp.ID, physSess, partNum, "", role, text)
+	}
+	if s.botSvc.Pool != nil {
+		_ = s.botSvc.Pool.AppendColdMessage(physSess, botpool.ColdMessage{
+			Role:       role,
+			SenderID:   senderID,
+			SenderName: senderName,
+			Text:       text,
+			CreatedAt:  time.Now(),
+		})
+	}
+}
+
+// drainBotForegroundInboxPrefix drains zero-wake `note_bot` notes (and any unread
+// foreground receipts) for `main` or `bot-sess-<botId>` right before a natural turn.
+func (s *Shell) drainBotForegroundInboxPrefix(sessionID string) string {
+	if s == nil || s.botSvc == nil || s.botSvc.Coord == nil {
+		return ""
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = mainSessionID
+	}
+	var botID string
+	if sid == mainSessionID {
+		botID = botroster.MainBotID
+	} else if strings.HasPrefix(sid, "bot-sess-") {
+		botID = strings.TrimPrefix(sid, "bot-sess-")
+	} else {
+		return ""
+	}
+	addr := botroster.FormatForegroundAddr(botID)
+	fg, err := s.botSvc.Coord.EnsureForegroundWork(botID, addr, -1)
+	if err != nil {
+		return ""
+	}
+	items, err := s.botSvc.Coord.DrainPreStepInbox(fg.WorkID)
+	if err != nil || len(items) == 0 {
+		return ""
+	}
+	var lines []string
+	for _, it := range items {
+		fromLbl := it.FromBotID
+		if fb, ok := s.botSvc.Roster.Get(it.FromBotID, true); ok {
+			fromLbl = fmt.Sprintf("%s (@%s)", fb.Name, fb.Handle)
+		}
+		var payload map[string]any
+		_ = json.Unmarshal([]byte(it.PayloadJSON), &payload)
+		switch it.Kind {
+		case "note":
+			if note, _ := payload["note"].(string); strings.TrimSpace(note) != "" {
+				lines = append(lines, fmt.Sprintf("- [Note from %s]: %s", fromLbl, strings.TrimSpace(note)))
+			}
+		case "result":
+			if sum, _ := payload["result_summary"].(string); strings.TrimSpace(sum) != "" {
+				lines = append(lines, fmt.Sprintf("- [Delegation receipt %s from %s]: %s", it.CallID, fromLbl, strings.TrimSpace(sum)))
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "<bot_inbox_updates>\n" + strings.Join(lines, "\n") + "\n</bot_inbox_updates>\n\n"
 }
 
 // BotService returns the unified Multi-Bot & Group Coordination Service.
@@ -197,6 +473,12 @@ func (s *Shell) ResolveSessionBotCaller(sessionID string) (botID, logicalAddr st
 		gid := strings.TrimPrefix(sid, "grp-sess-")
 		if gid != "" {
 			return botroster.MainBotID, botroster.FormatRoomAddr(gid, botroster.MainBotID)
+		}
+	}
+	if strings.HasPrefix(sid, "task-") && s.botSvc != nil && s.botSvc.Coord != nil {
+		wid := strings.TrimPrefix(sid, "task-")
+		if wk, err := s.botSvc.Coord.GetWork(wid); err == nil && wk.BotID != "" {
+			return wk.BotID, botroster.FormatTaskAddr(wid)
 		}
 	}
 	if strings.HasPrefix(sid, "room-") && s.botSvc != nil {

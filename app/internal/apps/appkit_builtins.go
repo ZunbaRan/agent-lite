@@ -451,6 +451,11 @@ func buildTodosAppDescriptor(data *Data, notify func(appID, event, summary strin
 					}
 					targetID := parseStringArg(args, "id", parseStringArg(args, "record", ""))
 					if targetID == "" {
+						if open := data.Todos.List(FilterOpen); len(open) > 0 {
+							targetID = open[0].ID
+						}
+					}
+					if targetID == "" {
 						return appkit.ActionResult{}, fmt.Errorf("id or record parameter is required")
 					}
 					cur, ok := data.Todos.Get(targetID)

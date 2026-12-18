@@ -9,6 +9,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -230,9 +231,11 @@ type Shell struct {
 	uiCtxs      []*ui.Context
 	suppressInv int
 
-	queueMu sync.Mutex
-	queue   []func()
-	testMu  sync.Mutex // tests: mainWait's stand-in for the main thread
+	queueMu   sync.Mutex
+	queue     []func()
+	testMu    sync.Mutex   // tests: mainWait's stand-in for the main thread
+	uiGID     atomic.Int64 // live MyGo UI goroutine ID for re-entrant-safe runOnUI
+	testUIGID atomic.Int64 // testMu owner goroutine ID for re-entrant-safe runOnUI
 }
 
 // runQueued runs what onMain queued (tests only) and returns how many ran.
@@ -271,6 +274,11 @@ func (s *Shell) themeSig() *ui.Signal[*ui.Theme] {
 // attachView binds a window or Tester *ui.Context so queued onMain callbacks
 // drain cleanly and background goroutines can post updates via c.Post.
 func (s *Shell) attachView(c *ui.Context) {
+	if s.panel != nil {
+		if gid := currentGoroutineID(); gid != 0 {
+			s.uiGID.Store(gid)
+		}
+	}
 	s.suppressInv++
 	s.runQueued()
 	s.suppressInv--

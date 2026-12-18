@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -58,17 +59,53 @@ func NewControlBridge(s *Shell, dataDir, sockPath string) *ControlBridge {
 	return &ControlBridge{s: s, dataDir: dataDir, sockPath: sockPath}
 }
 
+func currentGoroutineID() int64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	const prefix = "goroutine "
+	if n <= len(prefix) {
+		return 0
+	}
+	var id int64
+	for i := len(prefix); i < n; i++ {
+		c := buf[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + int64(c-'0')
+	}
+	return id
+}
+
 // runOnUI executes fn synchronously on the UI thread when windows are live,
 // or under s.testMu when running headless (s.panel == nil) so it never deadlocks.
+// Re-entering runOnUI from the active UI goroutine (or active testMu owner) runs
+// fn inline immediately so nested callers can never deadlock the main thread.
 func (s *Shell) runOnUI(fn func()) {
+	gid := currentGoroutineID()
 	if s.panel == nil {
+		if gid != 0 && s.testUIGID.Load() == gid {
+			fn()
+			return
+		}
 		s.testMu.Lock()
-		defer s.testMu.Unlock()
+		s.testUIGID.Store(gid)
+		defer func() {
+			s.testUIGID.Store(0)
+			s.testMu.Unlock()
+		}()
+		fn()
+		return
+	}
+	if gid != 0 && s.uiGID.Load() == gid {
 		fn()
 		return
 	}
 	done := make(chan struct{})
 	s.panel.Update(func() {
+		if innerGID := currentGoroutineID(); innerGID != 0 {
+			s.uiGID.Store(innerGID)
+		}
 		defer close(done)
 		fn()
 		// s.panel.Update only triggers contentChanged() on s.panel; explicitly
@@ -400,7 +437,9 @@ func (b *ControlBridge) ChatSend(ctx context.Context, req control.ChatSendReques
 
 	var (
 		sessID         string
+		groupID        string
 		beforeMsgCount int
+		beforeGroupSeq int64
 		retErr         error
 	)
 	start := time.Now()
@@ -411,8 +450,19 @@ func (b *ControlBridge) ChatSend(ctx context.Context, req control.ChatSendReques
 				return
 			}
 			b.s.switchSession(target)
+			if b.s.IsConsoleVisible() {
+				b.s.consoleSwitchView(cViewChat)
+			}
 		}
 		sessID = b.s.activeSessID()
+		if rec := b.s.sessionByID(sessID); rec != nil && rec.Kind == "bot_group" && rec.GroupID != "" {
+			groupID = rec.GroupID
+			if b.s.botSvc != nil {
+				if grp, ok := b.s.botSvc.Rooms.GetGroup(groupID); ok {
+					beforeGroupSeq = grp.LatestSeq
+				}
+			}
+		}
 		beforeMsgCount = len(b.s.chat.msgs)
 		if req.Steer {
 			b.s.sendSteer(text, "cli")
@@ -451,7 +501,18 @@ func (b *ControlBridge) ChatSend(ctx context.Context, req control.ChatSendReques
 		)
 		b.s.runOnUI(func() {
 			running = b.s.chat.running
-			reply = collectLatestReply(b.s.chat.msgs, beforeMsgCount)
+			if groupID != "" && b.s.botSvc != nil {
+				entries, _ := b.s.botSvc.Rooms.ReadLedger(groupID, false)
+				var parts []string
+				for _, e := range entries {
+					if e.Seq > beforeGroupSeq && e.SenderKind != "user" && strings.TrimSpace(e.Text) != "" {
+						parts = append(parts, fmt.Sprintf("[%s]: %s", e.SenderName, strings.TrimSpace(e.Text)))
+					}
+				}
+				reply = strings.Join(parts, "\n\n")
+			} else {
+				reply = collectLatestReply(b.s.chat.msgs, beforeMsgCount)
+			}
 			u = b.s.sessionUsage()
 		})
 		if emit != nil && len(reply) > sentLen {
@@ -691,9 +752,18 @@ func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.D
 			retErr = control.ErrNotFound("session not found: " + id)
 			return
 		}
-		if rec.Kind == "workbench" {
+		switch rec.Kind {
+		case "workbench":
 			b.s.deleteWorkbenchSession(id)
-		} else {
+		case "bot":
+			if err := b.s.DeleteSpecialistBotSession(rec.BotID); err != nil {
+				retErr = control.ErrInternal(err.Error())
+			}
+		case "bot_group":
+			if err := b.s.DeleteBotGroupSession(rec.GroupID); err != nil {
+				retErr = control.ErrInternal(err.Error())
+			}
+		default:
 			b.s.deleteSideChat(id)
 		}
 	})
@@ -710,34 +780,54 @@ func (b *ControlBridge) SessionMessages(ctx context.Context, id string, limit in
 		if strings.TrimSpace(id) == "" {
 			id = b.s.activeSessID()
 		}
-		if b.s.sessionByID(id) == nil {
+		rec := b.s.sessionByID(id)
+		if rec == nil {
 			retErr = control.ErrNotFound("session not found: " + id)
 			return
 		}
-		var msgs []*message
-		if id == b.s.activeSessID() {
-			msgs = b.s.chat.msgs
-		} else if cached := b.s.sess.cache[id]; cached != nil {
-			msgs = cached.msgs
-		}
 		var out []control.ChatMessageSummary
-		for _, m := range msgs {
-			if m == nil || (m.role != roleUser && m.role != roleAgent) {
-				continue
+		if rec.Kind == "bot_group" && rec.GroupID != "" && b.s.botSvc != nil {
+			entries, _ := b.s.botSvc.Rooms.ReadLedger(rec.GroupID, false)
+			for _, e := range entries {
+				role := "assistant"
+				txt := e.Text
+				if e.SenderKind == "user" {
+					role = "user"
+				} else if e.SenderName != "" {
+					txt = fmt.Sprintf("[%s]: %s", e.SenderName, e.Text)
+				}
+				out = append(out, control.ChatMessageSummary{
+					ID:        int(e.Seq),
+					Role:      role,
+					Text:      txt,
+					CreatedAt: e.CreatedAt,
+				})
 			}
-			r := "assistant"
-			if m.role == roleUser {
-				r = "user"
+		} else {
+			var msgs []*message
+			if id == b.s.activeSessID() {
+				msgs = b.s.chat.msgs
+			} else if cached := b.s.sess.cache[id]; cached != nil {
+				msgs = cached.msgs
 			}
-			out = append(out, control.ChatMessageSummary{
-				ID:        m.id,
-				EntryID:   m.entryID,
-				Role:      r,
-				Text:      m.text,
-				Model:     m.model,
-				CreatedAt: m.createdAt,
-				ElapsedMs: m.elapsed.Milliseconds(),
-			})
+			for _, m := range msgs {
+				if m == nil || (m.role != roleUser && m.role != roleAgent) {
+					continue
+				}
+				r := "assistant"
+				if m.role == roleUser {
+					r = "user"
+				}
+				out = append(out, control.ChatMessageSummary{
+					ID:        m.id,
+					EntryID:   m.entryID,
+					Role:      r,
+					Text:      m.text,
+					Model:     m.model,
+					CreatedAt: m.createdAt,
+					ElapsedMs: m.elapsed.Milliseconds(),
+				})
+			}
 		}
 		if limit > 0 && len(out) > limit {
 			out = out[len(out)-limit:]

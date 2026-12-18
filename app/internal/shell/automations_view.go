@@ -913,7 +913,7 @@ func (s *Shell) consoleAutomationsView() {
 									return
 								}
 
-								compactRow := p.Tier == BentoCompact
+								compactRow := p.Tier == BentoCompact || p.Tier == BentoMedium
 								s.consoleList("auto-tasks-list", len(filtered), func(i int) {
 									sc := filtered[i]
 									isScript := sc.EffectiveMode() == apps.ScheduleModeCheckScript
@@ -929,7 +929,7 @@ func (s *Shell) consoleAutomationsView() {
 
 									s.consoleRow("auto-row-"+sc.ID, nil, func() {
 										ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
-											ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(compactRow)).Children(func() {
+											ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
 												if !sc.Completed {
 													s.consoleToggleSwitch("auto-sw-"+sc.ID, fmt.Sprintf("Toggle %s", sc.Title), isOn, func() {
 														if err := s.automationsSetEnabled(sc.ID, !isOn); err != nil {
@@ -938,7 +938,11 @@ func (s *Shell) consoleAutomationsView() {
 														}
 													})
 												}
-												ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Gap(3)).Children(func() {
+												minInfoW := float32(240)
+												if compactRow {
+													minInfoW = 260
+												}
+												ui.Column().Style(style.Grow(1), style.MinWidth(minInfoW), style.Overflow(style.Clip), style.Gap(3)).Children(func() {
 													ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 														ui.Text(sc.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 														s.consolePill(s.automationExprLabel(sc), lk.TonalBg, lk.TonalFg)

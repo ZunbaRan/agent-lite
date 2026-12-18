@@ -285,7 +285,8 @@ Commands:
   note      list [--q ...] | add [--title ...] [--tag ...] <body> | rm <id>
   reminder  list [--all] | add --at <rfc3339|10m> <text> | rm <id>
   timer     list | start [--label ...] <duration> | stop <id>
-  schedule  list [--all] | add --cron <expr> --name <name> <prompt> | rm <id>
+  schedule  list [--all] | add [--mode prompt|check_script] [--script <js>] --cron <expr> --name <name> [<prompt>]
+            test [--script <js> | --script-file <path>] | rm <id>
   inbox     list | add <title> | resolve <id> | rm <id>
   idea      list | scan | dismiss <id>
   artifact  list [--kind cards|files|all] | rm <id>

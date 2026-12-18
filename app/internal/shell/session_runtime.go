@@ -323,6 +323,7 @@ func (s *Shell) closeAllSessionRuntimes() {
 		_ = s.sessDB.Close()
 	}
 	s.closeScriptCheckStateStore()
+	s.closeBotRoomBackends()
 }
 
 // pumpSessionEvents forwards events from a dedicated side-chat backend to the

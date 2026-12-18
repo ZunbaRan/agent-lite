@@ -49,7 +49,14 @@ fi
 if [[ "$INSTALL" == "1" ]]; then
   echo "→ Updating /Applications/Agent Lite.app in-place via ditto..."
   pkill -x "Agent Lite" || true
-  sleep 1
+  for _ in 1 2 3 4 5; do
+    pgrep -x "Agent Lite" >/dev/null 2>&1 || break
+    sleep 0.3
+  done
+  if pgrep -x "Agent Lite" >/dev/null 2>&1; then
+    pkill -9 -x "Agent Lite" || true
+    sleep 0.5
+  fi
   ditto "$APP_DIR/build/darwin-arm64/Agent Lite.app" "/Applications/Agent Lite.app"
   install -m 0755 "$APP_DIR/build/darwin-arm64/agent-lite" "/Applications/Agent Lite.app/Contents/MacOS/agent-lite-cli"
   mkdir -p "$HOME/.local/bin"

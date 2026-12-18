@@ -58,6 +58,10 @@ type botUIState struct {
 	expandedTraceSeq map[string]bool // "<groupId>:<seq>" -> expanded
 	spilledCache     map[string]string
 	activeGroupTyper map[string]string // groupId -> currently typing bot name
+
+	// Exclusive room:<groupId>:<botId> backends (no pumpSessionEvents dual-reader race)
+	roomBackendMu sync.Mutex
+	roomBackends  map[string]agent.Backend
 }
 
 var (
@@ -84,6 +88,7 @@ func botUIExt(s *Shell) *botUIState {
 		expandedTraceSeq: map[string]bool{},
 		spilledCache:     map[string]string{},
 		activeGroupTyper: map[string]string{},
+		roomBackends:     map[string]agent.Backend{},
 	}
 	botUIStates[s] = st
 	return st
@@ -172,6 +177,8 @@ func (s *Shell) IsPrivateBotSession(sessionID string) bool {
 }
 
 // ResolveSessionBotCaller maps a Shell/MCP sessionID to its trusted (botID, logicalAddress).
+// Uses deterministic prefixes and thread-safe Roster lookups first so it never
+// needs to block on the UI thread during session switches or backend startup.
 func (s *Shell) ResolveSessionBotCaller(sessionID string) (botID, logicalAddr string) {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" || sid == mainSessionID {
@@ -179,6 +186,33 @@ func (s *Shell) ResolveSessionBotCaller(sessionID string) (botID, logicalAddr st
 	}
 	if s == nil {
 		return botroster.MainBotID, botroster.MainBotID
+	}
+	if strings.HasPrefix(sid, "bot-sess-") {
+		bid := strings.TrimPrefix(sid, "bot-sess-")
+		if bid != "" {
+			return bid, botroster.FormatForegroundAddr(bid)
+		}
+	}
+	if strings.HasPrefix(sid, "grp-sess-") {
+		gid := strings.TrimPrefix(sid, "grp-sess-")
+		if gid != "" {
+			return botroster.MainBotID, botroster.FormatRoomAddr(gid, botroster.MainBotID)
+		}
+	}
+	if strings.HasPrefix(sid, "room-") && s.botSvc != nil {
+		// room-<roomId>-<botId>-p1
+		for _, b := range s.botSvc.Roster.List(true) {
+			if strings.Contains(sid, "-"+b.ID+"-") {
+				return b.ID, botroster.FormatForegroundAddr(b.ID)
+			}
+		}
+	}
+	if s.botSvc != nil {
+		for _, b := range s.botSvc.Roster.List(true) {
+			if b.ActiveSession == sid || b.ID == sid {
+				return b.ID, botroster.FormatForegroundAddr(b.ID)
+			}
+		}
 	}
 	var rec *SessionRecord
 	s.runOnUI(func() {
@@ -196,21 +230,6 @@ func (s *Shell) ResolveSessionBotCaller(sessionID string) (botID, logicalAddr st
 		case "bot_group":
 			if rec.GroupID != "" {
 				return botroster.MainBotID, botroster.FormatRoomAddr(rec.GroupID, botroster.MainBotID)
-			}
-		}
-	}
-	if strings.HasPrefix(sid, "room-") && s.botSvc != nil {
-		// room-<roomId>-<botId>-p1
-		for _, b := range s.botSvc.Roster.List(true) {
-			if strings.Contains(sid, "-"+b.ID+"-") {
-				return b.ID, botroster.FormatForegroundAddr(b.ID)
-			}
-		}
-	}
-	if s.botSvc != nil {
-		for _, b := range s.botSvc.Roster.List(true) {
-			if b.ActiveSession == sid || b.ID == sid {
-				return b.ID, botroster.FormatForegroundAddr(b.ID)
 			}
 		}
 	}
@@ -606,8 +625,18 @@ func (s *Shell) sendBotGroupUserMessage(rec *SessionRecord, text string) {
 	groupID := rec.GroupID
 	targets := slices.Clone(entry.WakeTargets)
 
+	if firstBot, ok := s.botSvc.Roster.Get(targets[0], false); ok && !firstBot.Stopped {
+		botUIExt(s).activeGroupTyper[groupID] = firstBot.Name
+	}
+	s.chat.running = true
+	s.invalidate()
+
 	// Dispatch woken member turns asynchronously against their isolated room:<groupId>:<botId> sessions.
 	go func() {
+		defer s.onMain(func() {
+			delete(botUIExt(s).activeGroupTyper, groupID)
+			s.chat.running = len(botUIExt(s).activeGroupTyper) > 0
+		})
 		for _, botID := range targets {
 			bp, ok := s.botSvc.Roster.Get(botID, false)
 			if !ok || bp.Stopped {
@@ -626,20 +655,80 @@ func (s *Shell) sendBotGroupUserMessage(rec *SessionRecord, text string) {
 			if !ok || roomSessID == "" {
 				continue
 			}
-			b := s.backendForSession(roomSessID)
+			b := s.roomBackendForGroupMember(roomSessID)
 			reply := ""
 			if b != nil {
 				reply = s.runIsolatedGroupMemberTurn(b, feed.FormattedPrompt)
 			}
 			if strings.TrimSpace(reply) != "" {
 				_, _ = s.botSvc.Rooms.PostBotVisible(groupID, bp.ID, reply)
+				s.onMain(func() {})
 			}
-			s.onMain(func() {
-				delete(botUIExt(s).activeGroupTyper, groupID)
-				s.chat.running = len(botUIExt(s).activeGroupTyper) > 0
-			})
 		}
 	}()
+}
+
+// roomBackendForGroupMember returns an isolated agent.Backend for a room:<groupId>:<botId>
+// logical session WITHOUT attaching pumpSessionEvents, so runIsolatedGroupMemberTurn is
+// the sole consumer of b.Events() and never races with a background event pump.
+func (s *Shell) roomBackendForGroupMember(roomSessID string) agent.Backend {
+	if s == nil {
+		return nil
+	}
+	if s.backendFactory == nil {
+		return s.backend
+	}
+	bu := botUIExt(s)
+	bu.roomBackendMu.Lock()
+	if bu.roomBackends == nil {
+		bu.roomBackends = map[string]agent.Backend{}
+	}
+	if existing, ok := bu.roomBackends[roomSessID]; ok && existing != nil {
+		bu.roomBackendMu.Unlock()
+		return existing
+	}
+	bu.roomBackendMu.Unlock()
+
+	var sessDir, bgDir string
+	if s.mem != nil {
+		if d, err := s.mem.SessionDir(roomSessID); err == nil {
+			sessDir = d
+			bgDir = d + "/bg_artifacts"
+		}
+	}
+	b, err := s.backendFactory(roomSessID, sessDir, bgDir)
+	if err != nil || b == nil {
+		return nil
+	}
+	if effModel, effThinking := s.EffectiveSessionModelThinking(roomSessID); effModel != "" || effThinking != "" {
+		_ = b.SetModel(effModel, effThinking)
+	}
+
+	bu.roomBackendMu.Lock()
+	if existing, ok := bu.roomBackends[roomSessID]; ok && existing != nil {
+		bu.roomBackendMu.Unlock()
+		go b.Close()
+		return existing
+	}
+	bu.roomBackends[roomSessID] = b
+	bu.roomBackendMu.Unlock()
+	return b
+}
+
+func (s *Shell) closeBotRoomBackends() {
+	if s == nil {
+		return
+	}
+	bu := botUIExt(s)
+	bu.roomBackendMu.Lock()
+	all := bu.roomBackends
+	bu.roomBackends = map[string]agent.Backend{}
+	bu.roomBackendMu.Unlock()
+	for _, b := range all {
+		if b != nil {
+			_ = b.Close()
+		}
+	}
 }
 
 func (s *Shell) runIsolatedGroupMemberTurn(b agent.Backend, prompt string) string {

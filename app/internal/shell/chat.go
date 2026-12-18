@@ -369,6 +369,13 @@ func (s *Shell) assembleTurnContext(sessionID, cleanUserText string) (prefix str
 // SteeringController.FollowUp (queueing behind the running turn) cleanly.
 func (s *Shell) send(text, origin string) {
 	applog.Info("chat", "user_send", "origin", origin, "session", s.activeSessID(), "chars", len([]rune(text)), "running", s.chat.running)
+	if curRec := s.activeSession(); curRec != nil && curRec.Kind == "bot_group" {
+		s.sendBotGroupUserMessage(curRec, text)
+		return
+	}
+	if s.handleBotNewPartCommand(s.activeSession(), text) {
+		return
+	}
 	s.dispatchUserMessage(text, origin, false)
 }
 

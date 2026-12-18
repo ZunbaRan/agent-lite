@@ -44,6 +44,7 @@ type FieldBind struct {
 	ArgKey      string // payload key for Action (defaults to "text" or control ID)
 	ExtraArgs   map[string]any
 	Params      map[string]string
+	Width       float32
 	Grow        float32
 	ClearOnSend bool
 	OnChange    func(val string)
@@ -543,10 +544,15 @@ func TextField(ctx *Context, id string, bind FieldBind) *ui.TextInputElement {
 		}
 	})
 	el := inp.Key("field:" + id).Label(lbl)
+	sizeSt := style.Of(style.Grow(grow), style.MinWidth(0))
+	if bind.Width > 0 {
+		sizeSt = style.Of(style.Width(bind.Width), style.MinWidth(0))
+	}
 	el.Style(
-		style.Grow(grow), style.MinWidth(0),
-		style.Padding(7, 11), style.Radius(lk.RField),
+		sizeSt,
+		style.Height(34), style.Padding(0, 12), style.Radius(lk.RField),
 		style.FontSize(lk.Type.Body), style.TextColor(theme.Ink),
+		style.PlaceholderColor(theme.Ink3),
 		style.Background(lk.Field),
 		style.BorderWidth(1), style.BorderColor(lk.Divider),
 		style.Focused(style.BorderColor(lk.Identity.Primary), style.Background(theme.SurfaceLowest)),

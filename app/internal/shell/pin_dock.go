@@ -358,8 +358,9 @@ func (s *Shell) renderPinDockCell(container *appkit.Container, tracker *uikit.Ta
 				Label:       snap.Label,
 				Action:      snap.Action,
 				Params:      params,
+				Width:       160,
 				ClearOnSend: true,
-			}).Style(style.Width(160))
+			})
 
 		default: // "button", "widget", "select"
 			sub := snap.Subtitle

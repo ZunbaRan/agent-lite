@@ -58,6 +58,61 @@ var workbenchSystemPrompt string
 //go:embed resources/icon.png
 var appIconPNG []byte
 
+var (
+	openEventsMu    sync.Mutex
+	openEventsShell *shell.Shell
+	pendingOpenURLs []string
+	pendingOpenFile []string
+)
+
+func enqueueOpenURL(rawURL string) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return
+	}
+	openEventsMu.Lock()
+	sh := openEventsShell
+	if sh == nil {
+		pendingOpenURLs = append(pendingOpenURLs, rawURL)
+		openEventsMu.Unlock()
+		return
+	}
+	openEventsMu.Unlock()
+	sh.DispatchOpenURL(rawURL)
+}
+
+func enqueueOpenFile(rawPath string) {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		return
+	}
+	openEventsMu.Lock()
+	sh := openEventsShell
+	if sh == nil {
+		pendingOpenFile = append(pendingOpenFile, rawPath)
+		openEventsMu.Unlock()
+		return
+	}
+	openEventsMu.Unlock()
+	sh.DispatchOpenFile(rawPath)
+}
+
+func bindShellOpenEvents(sh *shell.Shell) {
+	openEventsMu.Lock()
+	openEventsShell = sh
+	urls := pendingOpenURLs
+	files := pendingOpenFile
+	pendingOpenURLs = nil
+	pendingOpenFile = nil
+	openEventsMu.Unlock()
+	for _, u := range urls {
+		sh.DispatchOpenURL(u)
+	}
+	for _, f := range files {
+		sh.DispatchOpenFile(f)
+	}
+}
+
 func initialSettingPath() string {
 	if d := strings.TrimSpace(os.Getenv("AGENT_LITE_DATA")); d != "" {
 		return filepath.Join(d, "setting.json")
@@ -86,6 +141,9 @@ func main() {
 	}
 	bootCfg := shell.LoadSettingsFile(initialSettingPath(), nil)
 	mygo.App.SetActivationPolicy(shell.DockActivationPolicy(bootCfg.EffectiveDockIcon()))
+	mygo.App.SetOpenFileExtensions(".almod")
+	mygo.App.OnOpenURL(enqueueOpenURL)
+	mygo.App.OnOpenFile(enqueueOpenFile)
 	mygo.App.OnWindowAllClosed(func() {})
 	theme.RegisterFonts()
 
@@ -515,6 +573,7 @@ func start() error {
 		_, _ = data.Schedules.EnsureBuiltinIdeasSchedule()
 	}
 	sh.Run()
+	bindShellOpenEvents(sh)
 	ctrlSock := control.DefaultSocketPath(userData)
 	if envSock := strings.TrimSpace(os.Getenv("AGENT_LITE_SOCKET")); envSock != "" {
 		ctrlSock = envSock
@@ -714,6 +773,13 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 		}
 		if block, reason := sh.CheckA2AToolPrivacyForSession(sessionID, toolName, input); block {
 			return true, reason
+		}
+		if strings.EqualFold(strings.TrimSpace(toolName), "bash") && sh.ConnectorStore() != nil {
+			if cmdStr, _ := input["command"].(string); cmdStr != "" {
+				if block, reason := sh.ConnectorStore().CheckControlledBashBypass(cmdStr); block {
+					return true, reason
+				}
+			}
 		}
 	}
 	globalMountTracker.record(sessionID, toolName, input)

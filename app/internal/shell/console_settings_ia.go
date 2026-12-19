@@ -80,6 +80,8 @@ type consoleIAState struct {
 	connSubTab          string
 	connExpandedID      string
 	connShowDocID       string
+	connProbeNotice     map[string]string
+	connCfgDrafts       map[string]string
 	customConnOpen      bool
 	customConnName      string
 	customConnHosts     string

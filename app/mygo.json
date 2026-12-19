@@ -2,9 +2,22 @@
   "name": "Agent Lite",
   "slug": "agent-lite",
   "identifier": "dev.agentlite.app",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "copyright": "© 2026 Agent Lite",
   "out": "build",
+  "urlSchemes": [
+    "agentlite"
+  ],
+  "fileAssociations": [
+    {
+      "ext": [
+        "almod"
+      ],
+      "name": "Agent Lite Module Package",
+      "mimeType": "application/x-agent-lite-almod",
+      "role": "Viewer"
+    }
+  ],
   "macos": {
     "minimumSystemVersion": "13.0",
     "infoPlist": {

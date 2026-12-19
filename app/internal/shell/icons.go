@@ -199,6 +199,8 @@ func (s *Shell) appIcon(idOrView string) *ui.SVG {
 		return lucide.LayoutGrid()
 	case low == "builtin:apps":
 		return lucide.Layers()
+	case low == "modules-market" || low == "builtin:modules":
+		return lucide.Blocks()
 	case low == "builtin:settings" || low == "builtin:setting":
 		return lucide.Settings()
 	case low == "builtin:update":

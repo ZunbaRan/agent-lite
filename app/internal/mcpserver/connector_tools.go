@@ -79,12 +79,12 @@ func (s *Server) SetConnectorStore(cs *sysmgr.ConnectorStore) {
 
 func (s *Server) addConnectorTools() {
 	handler := func(ctx context.Context, in struct {
-		Action     string            `json:"action" jsonschema:"list, request_connect, import_plugin, set_permission, pause, resume, or disconnect"`
-		ID         string            `json:"id,omitempty" jsonschema:"connector ID (e.g. feishu, google-workspace, github, notion, linear, local-data, or imported plugin ID)"`
+		Action     string            `json:"action" jsonschema:"list, read_doc, probe, configure, request_connect, import_plugin, set_permission, pause, resume, or disconnect"`
+		ID         string            `json:"id,omitempty" jsonschema:"connector ID (e.g. feishu, wechat, notion, apple-pim, obsidian, github, gitlab, jira, email, linear, slack, local-data, google-workspace, or custom-<slug>)"`
 		Reason     string            `json:"reason,omitempty" jsonschema:"for request_connect: one concise sentence explaining what connecting immediately unlocks for the user"`
 		PluginDir  string            `json:"plugin_dir,omitempty" jsonschema:"for import_plugin: absolute path to a standard Claude Code / Codex / Antigravity plugin directory (plugin.json + mcp.json + skills/)"`
 		Permission string            `json:"permission,omitempty" jsonschema:"for set_permission: read_only or read_write"`
-		Config     map[string]string `json:"config,omitempty" jsonschema:"optional config keys such as mcp_url"`
+		Config     map[string]string `json:"config,omitempty" jsonschema:"optional config keys (e.g. vault_path, root_path, base_url, webhook_url, mcp_url)"`
 	}) (*Result, any, error) {
 		if s.connStore == nil {
 			return fail("connector store is not configured")
@@ -93,7 +93,7 @@ func (s *Server) addConnectorTools() {
 		if act == "" {
 			act = "list"
 		}
-		if isBGWorker(ctx) && act != "list" {
+		if isBGWorker(ctx) && act != "list" && act != "read_doc" && act != "probe" {
 			return fail("background workers have read-only access to connector_manage (action=%q blocked)", act)
 		}
 
@@ -116,6 +116,31 @@ func (s *Server) addConnectorTools() {
 				fmt.Fprintf(&sb, "- [%s] %s (%s | %s | %s%s) — %s\n", c.ID, c.Name, c.Status, c.Permission, c.Source, extra, c.Description)
 			}
 			return textResult(strings.TrimSpace(sb.String()), map[string]any{"connectors": list})
+
+		case "read_doc":
+			doc, err := s.connStore.ReadDoc(in.ID)
+			if err != nil {
+				return fail("%v", err)
+			}
+			conn, _ := s.connStore.Get(in.ID)
+			return textResult(doc, map[string]any{"id": conn.ID, "status": conn.Status, "permission": conn.Permission, "doc": doc})
+
+		case "probe":
+			pr, err := s.connStore.ProbeEnvironment(in.ID)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(fmt.Sprintf("[%s] ready=%v — %s", pr.ConnectorID, pr.Ready, pr.Detail), pr)
+
+		case "configure":
+			if len(in.Config) == 0 {
+				return fail("config map is required for action=configure")
+			}
+			updated, err := s.connStore.UpdateConfig(in.ID, in.Config)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(fmt.Sprintf("已更新连接器「%s」配置项。", updated.Name), updated)
 
 		case "request_connect":
 			// Muse-style Just-in-Time 1-Click Connector card (PRD CON-01 / CON-03).
@@ -222,13 +247,110 @@ func (s *Server) addConnectorTools() {
 			return textResult(fmt.Sprintf("已断开连接器「%s」，已清除凭证并重置为只读默认状态。", updated.Name), updated)
 
 		default:
-			return fail("connector action must be list, request_connect, import_plugin, set_permission, pause, resume, or disconnect; got %q", act)
+			return fail("connector action must be list, read_doc, probe, configure, request_connect, import_plugin, set_permission, pause, resume, or disconnect; got %q", act)
 		}
 	}
-	addOn(s, "connector_manage", "Manage independent Just-in-Time Connectors (compatible with Claude Code / Codex / Antigravity Plugin+MCP packages; NOT apps or artifacts). Use request_connect to pop a 1-Click Read-only authorization card when an unconnected external service is needed.", handler, s.srv, s.studioSrv, s.workerSrv)
+	addOn(s, "connector_manage", "Manage independent Muse-style Just-in-Time Connectors (feishu, wechat, notion, apple-pim, obsidian, github, gitlab, jira, email, linear, slack, local-data, google-workspace, or custom connectors). Use read_doc to read CONNECTOR.md (always readable even when disconnected), probe to check local CLI/Vault readiness, or request_connect to pop a 1-Click Read-only authorization card.", handler, s.srv, s.studioSrv, s.workerSrv)
 
+	s.addConnectorExecuteTool()
 	s.addGitHubConnectorTool()
 	s.addEmailConnectorTool()
+}
+
+func (s *Server) evaluateConnectorGate(ctx context.Context, connID, actionID, paramSummary string, savePreapproval bool) (bool, string, error) {
+	if s.connStore == nil {
+		return true, "", nil
+	}
+	res := s.connStore.EvaluateAndAuditAction(sysmgr.ConnectorEvalRequest{
+		ConnectorID:  connID,
+		ActionID:     actionID,
+		ParamSummary: paramSummary,
+		IsBackground: isBGWorker(ctx),
+	})
+	if res.Allowed {
+		return true, "", nil
+	}
+	if res.Decision != sysmgr.ActionAsk {
+		msg := res.Reason
+		if res.ErrorCode != "" {
+			msg = fmt.Sprintf("[%s] %s", res.ErrorCode, res.Reason)
+		}
+		return false, "", fmt.Errorf("%s", msg)
+	}
+	if isBGWorker(ctx) {
+		return false, "", fmt.Errorf("[approval_required_in_background] %s requires interactive user approval or an exact parameter preapproval", actionID)
+	}
+	conn, _ := s.connStore.Get(connID)
+	verb := res.ConfirmLabel
+	if verb == "" {
+		verb = "批准执行"
+	}
+	items := []string{
+		"连接器：" + conn.Name + " (" + conn.ID + ")",
+		"受控动作：" + actionID,
+	}
+	if strings.TrimSpace(paramSummary) != "" {
+		items = append(items, "参数摘要："+paramSummary)
+	}
+	if !s.confirm(ctx, ConfirmRequest{
+		Title:  fmt.Sprintf("允许「%s」执行 %s？", conn.Name, actionID),
+		Items:  items,
+		Verb:   verb,
+		Detail: "Muse 受控连接器逐动作边界保护（拒绝口令：" + res.RejectLabel + "）。",
+	}) {
+		return false, "rejected by user", nil
+	}
+	if savePreapproval && strings.TrimSpace(paramSummary) != "" {
+		_, _ = s.connStore.GrantPreapproval(conn.ID, actionID, paramSummary, "user")
+	}
+	recheck := s.connStore.EvaluateAndAuditAction(sysmgr.ConnectorEvalRequest{
+		ConnectorID:  connID,
+		ActionID:     actionID,
+		ParamSummary: paramSummary,
+		IsBackground: false,
+		ApprovedBy:   "user",
+	})
+	if !recheck.Allowed {
+		return false, "", fmt.Errorf("[%s] %s", recheck.ErrorCode, recheck.Reason)
+	}
+	return true, "", nil
+}
+
+func (s *Server) addConnectorExecuteTool() {
+	handler := func(ctx context.Context, in struct {
+		ConnectorID     string         `json:"connector_id" jsonschema:"connector ID (e.g. feishu, wechat, notion, apple-pim, obsidian, github, gitlab, jira, email, linear, slack, local-data, google-workspace, or custom-<slug>)"`
+		ActionID        string         `json:"action_id" jsonschema:"declared action ID from CONNECTOR.md (e.g. docs.read, msg.send_wecom, page.search, calendar.read, vault.search, mr.list, issue.search, sqlite.query)"`
+		Params          map[string]any `json:"params,omitempty" jsonschema:"action parameters object matching CONNECTOR.md"`
+		SavePreapproval bool           `json:"save_preapproval,omitempty" jsonschema:"when true and user approves an Ask action, save an exact parameter-hash preapproval for future scheduled runs"`
+	}) (*Result, any, error) {
+		if s.connStore == nil {
+			return fail("connector store is not configured")
+		}
+		cid := sysmgr.NormalizeSkillID(in.ConnectorID)
+		aid := strings.TrimSpace(in.ActionID)
+		if cid == "" || aid == "" {
+			return fail("connector_id and action_id are required")
+		}
+		paramBytes, _ := json.Marshal(in.Params)
+		paramSum := string(paramBytes)
+		if len(paramSum) > 240 {
+			paramSum = paramSum[:240]
+		}
+		ok, rejectedMsg, err := s.evaluateConnectorGate(ctx, cid, aid, paramSum, in.SavePreapproval)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if !ok {
+			return textResult(rejectedMsg, map[string]any{"rejected": true, "connector_id": cid, "action_id": aid})
+		}
+		diskCfg := s.loadConnectorSettings()
+		outTxt, structured, execErr := s.connStore.ExecuteControlledAction(ctx, cid, aid, in.Params, diskCfg.GitHub, diskCfg.Email)
+		if execErr != nil {
+			return fail("%v", execErr)
+		}
+		return textResult(outTxt, structured)
+	}
+	addOn(s, "connector_execute", "Execute a bounded action declared in a Muse Connector's CONNECTOR.md manifest (enforcing live connection state, background sync gate, per-action Allow/Ask/Deny policy, parameter preapprovals, rate quotas, and audit logs).", handler, s.srv, s.studioSrv, s.workerSrv)
 }
 
 func (s *Server) addGitHubConnectorTool() {
@@ -275,7 +397,21 @@ func (s *Server) addGitHubConnectorTool() {
 
 		client := sysmgr.NewGitHubClient(cfg)
 		if s.connStore != nil {
-			s.connStore.RecordAccess("github", act, strings.TrimSpace(in.Owner+"/"+in.Repo))
+			if ghConn, ok := s.connStore.Get("github"); ok && ghConn.Status != sysmgr.ConnDisconnected {
+				mappedAct := "repo.read"
+				if act == "create_issue" {
+					mappedAct = "issue.create"
+				}
+				allowed, rejMsg, gerr := s.evaluateConnectorGate(ctx, "github", mappedAct, strings.TrimSpace(in.Owner+"/"+in.Repo+":"+in.Title), false)
+				if gerr != nil {
+					return fail("%v", gerr)
+				}
+				if !allowed {
+					return textResult(rejMsg, map[string]any{"rejected": true})
+				}
+			} else {
+				s.connStore.RecordAccess("github", act, strings.TrimSpace(in.Owner+"/"+in.Repo))
+			}
 		}
 
 		switch act {
@@ -422,6 +558,26 @@ func (s *Server) addEmailConnectorTool() {
 			return fail("background workers have read-only access to email_connector (send_mail blocked)")
 		}
 
+		if s.connStore != nil {
+			if emConn, ok := s.connStore.Get("email"); ok && emConn.Status != sysmgr.ConnDisconnected {
+				mappedAct := "mail.list"
+				switch act {
+				case "search_mail":
+					mappedAct = "mail.search"
+				case "read_mail":
+					mappedAct = "mail.read"
+				case "send_mail":
+					mappedAct = "mail.send"
+				}
+				allowed, rejMsg, gerr := s.evaluateConnectorGate(ctx, "email", mappedAct, strings.TrimSpace(strings.Join(in.To, ",")+" "+in.Subject+" "+in.Query), false)
+				if gerr != nil {
+					return fail("%v", gerr)
+				}
+				if !allowed {
+					return textResult(rejMsg, map[string]any{"rejected": true})
+				}
+			}
+		}
 		client := sysmgr.NewEmailClient(cfg)
 		if v, ok := connectorOptsByServer.Load(s); ok {
 			if tlsCfg := v.(*connectorRuntimeOpts).emailTLS; tlsCfg != nil {

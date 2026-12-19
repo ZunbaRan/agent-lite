@@ -149,3 +149,33 @@ func TestMarketplaceBoundaries(t *testing.T) {
 		t.Fatal("network index referenced local file")
 	}
 }
+
+func TestBuiltinIntranetOfflineCatalogFallback(t *testing.T) {
+	t.Setenv("AGENT_LITE_MARKETPLACE_URL", "")
+	i := testInstaller(t)
+	c := NewMarketplaceClient(i)
+	// Simulate an isolated corporate intranet with zero access to raw.githubusercontent.com.
+	c.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		}),
+	}
+	results, err := c.Search(t.Context(), []MarketplaceSource{DefaultMarketplaceSource()}, "")
+	mustOK(t, err)
+	if len(results) == 0 || results[0].ID != "smart-translator" {
+		t.Fatalf("expected embedded offline fallback module smart-translator, got: %+v", results)
+	}
+	rel, ok := results[0].LatestRelease()
+	if !ok {
+		t.Fatal("missing latest release in embedded catalog")
+	}
+	rec, err := c.DownloadAndInstall(t.Context(), results[0], rel, InstallOptions{})
+	mustOK(t, err)
+	if rec.ID != "smart-translator" || rec.Version != "1.0.0" {
+		t.Fatalf("unexpected offline install record: %+v", rec)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

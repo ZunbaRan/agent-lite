@@ -2371,6 +2371,26 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					s.renderBotHeaderCapsules(activeRec)
 					ui.Spacer()
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						if s.sessionHasUserTurn(s.activeSessID()) {
+							ui.Row().Key("c-chat-solidify-btn").Style(
+								style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
+								style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+								style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).
+								Label(s.tr("固化为技能", "Save as Skill")).
+								Tooltip(s.tr("将当前会话的指令与工具链提炼为可复用个人技能（SKILL.md）", "Distill this session's prompts & tool chain into a reusable SKILL.md")).
+								Children(func() {
+									ui.Icon(lucide.BookmarkPlus()).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+									ui.Text(s.tr("固化技能", "Save Skill")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+								}).OnClick(func() {
+								s.solidifyActiveSessionSkillFromUI()
+							})
+							iconBtn("c-chat-trace-btn", s.tr("导出当前会话脱敏诊断 Trace（自动抹除密钥）", "Export sanitized diagnostic trace (secrets scrubbed)"), lucide.FileCode(), iconStyle{
+								size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
+							}).OnClick(func() {
+								s.exportActiveSessionTraceFromUI()
+							})
+						}
 						s.RenderUnifiedContextPill("c-chat-ctx-pill", true)
 						drawerOn := s.console.rightDrawerOpen || s.console.sideTaskPaneOpen
 						iconBtn("c-rdrawer-btn", s.tr("打开 / 收起右侧面板", "Toggle Right Drawer"), lucide.PanelRight(), iconStyle{

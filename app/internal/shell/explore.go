@@ -390,11 +390,12 @@ func (s *Shell) exploreAppCatalog() []exploreAppEntry {
 		{ID: "ideas", Title: s.tr("主动洞察", "Ideas"), Sub: s.tr("定时巡检与轻提示工作建议", "Proactive workspace ideas"), Seed: theme.SeedOchre, Group: "ai", Keywords: "ideas schedule monitor cron 洞察 定时 监控 自动化 盯"},
 		{ID: "bg-tasks", Title: s.tr("后台任务", "Background Tasks"), Sub: s.tr("长任务并发执行与进度追踪", "Async background workers"), Seed: theme.SeedIris, Group: "ai", Keywords: "background worker task 后台 任务 并发 调研"},
 		{ID: "apps", Title: s.tr("我的应用", "My Apps"), Sub: s.tr("管理内置与助理为你造的小应用", "Built-in & custom mini-apps"), Seed: theme.SeedTeal, Group: "ai", Keywords: "app plugin custom 应用 小应用 造应用 插件"},
+		{ID: "modules-market", Title: s.tr("模块市场", "Modules Marketplace"), Sub: s.tr("安装与开发自定义 Module（支持内网/离线 .almod 与宿主模型调用）", "Install & scaffold custom HostBroker modules (online, intranet & .almod)"), Seed: theme.SeedIris, Group: "ai", Keywords: "module modules marketplace almod sdk 模块 模块市场 商店 扩展 插件 内网"},
 
 		// Group 3: 知识与成果
 		{ID: "workspace", Title: s.tr("工作区与项目", "Workspace & Projects"), Sub: s.tr("主聊、旁聊、项目挂载与记忆库", "Sessions, projects & memory"), Seed: theme.SeedIris, Group: "knowledge", Keywords: "workspace project memory wiki 工作区 项目 旁聊 记忆 知识库"},
 		{ID: "artifacts", Title: s.tr("成果库", "Artifacts"), Sub: s.tr("沉淀的交互卡片与正式交付文件", "Saved cards & deliverables"), Seed: theme.SeedMoss, Group: "knowledge", Keywords: "artifact deliverable card 成果 报告 交付 卡片"},
-		{ID: "connectors", Title: s.tr("连接器", "Connectors"), Sub: s.tr("一键接入飞书、GitHub 等外部服务", "External read-only services"), Seed: theme.SeedTeal, Group: "knowledge", Keywords: "connector feishu lark github notion 连接器 飞书 外部"},
+		{ID: "connectors", Title: s.tr("连接器", "Connectors"), Sub: s.tr("一键接入飞书、微信/企微、Notion、GitLab 等内网与本地服务", "Bounded external & intranet/local connectors"), Seed: theme.SeedTeal, Group: "knowledge", Keywords: "connector feishu lark wechat wecom notion obsidian apple gitlab jira github email 连接器 飞书 微信 企业微信 内网 外部"},
 		{ID: "rules", Title: s.tr("规则治理", "Rules"), Sub: s.tr("三层规则优先级与上下文回执", "L1/L2/L3 rules & receipts"), Seed: theme.SeedSlate, Group: "knowledge", Keywords: "rule policy AGENTS 规则 约束 审计 治理"},
 
 		// Group 4: 本机与系统
@@ -523,7 +524,14 @@ func (s *Shell) openExploreApp(appID string) {
 		case "skills-manager":
 			s.consoleSwitchView(cViewSkills)
 			return
+		case "modules-market":
+			s.OpenModulesMarketplace("", "")
+			return
 		}
+	}
+	if appID == "modules-market" {
+		s.OpenModulesMarketplace("", "")
+		return
 	}
 	if appID == "workspace" {
 		s.openFragment("builtin:workspace", nil, "explore")
@@ -667,6 +675,59 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 				},
 			})
 		}
+		if matchText("固化 提炼 技能 工作流 solidify workflow skill save") {
+			out = append(out, exploreActionItem{
+				key:      "act:solidify-skill",
+				category: "playbook",
+				title:    s.tr("将当前对话固化为个人技能 (SKILL.md)", "Save Current Chat as Personal Skill"),
+				sub:      s.tr("自动提炼当前会话的指令目标与工具调用链路，脱敏保存至技能库复用", "Distill active session prompts & tool chain into a sanitized reusable SKILL.md"),
+				badge:    s.tr("固化", "Solidify"),
+				seed:     theme.SeedIris,
+				icon:     lucide.BookmarkPlus(),
+				run: func() {
+					inConsole := s.IsConsoleVisible()
+					s.hideExplore()
+					s.solidifyActiveSessionSkillFromUI()
+					if inConsole {
+						s.consoleSwitchView(cViewSkills)
+					}
+				},
+			})
+		}
+		if matchText("固化 转为 动态 监控 定时 solidify feed monitor schedule") {
+			out = append(out, exploreActionItem{
+				key:      "act:solidify-feed",
+				category: "playbook",
+				title:    s.tr("将当前对话转为每日动态监控源", "Turn Current Chat into Daily Feed Monitor"),
+				sub:      s.tr("以当前会话主题一键创建周期动态监控源，持续跟踪后续进展", "Create a recurring scheduled Feed source from the current conversation topic"),
+				badge:    s.tr("动态", "Feed"),
+				seed:     theme.SeedOchre,
+				icon:     lucide.Rss(),
+				run: func() {
+					inConsole := s.IsConsoleVisible()
+					s.hideExplore()
+					s.solidifyActiveSessionFeedFromUI()
+					if inConsole {
+						s.consoleSwitchView(cViewFeed)
+					}
+				},
+			})
+		}
+		if matchText("导出 诊断 脱敏 日志 trace diagnostic export debug bug") {
+			out = append(out, exploreActionItem{
+				key:      "act:export-trace",
+				category: "app",
+				title:    s.tr("导出当前会话脱敏诊断 Trace", "Export Sanitized Session Diagnostic Trace"),
+				sub:      s.tr("自动抹除 API Key / PAT / Webhook 密钥与本机账户路径，生成 JSON 诊断包并复制路径", "Scrubs API keys, tokens, passwords & home path into ~/Downloads/agent-lite-trace-*.json"),
+				badge:    s.tr("诊断", "Trace"),
+				seed:     theme.SeedSlate,
+				icon:     lucide.FileCode(),
+				run: func() {
+					s.hideExplore()
+					s.exportActiveSessionTraceFromUI()
+				},
+			})
+		}
 		count := 0
 		for _, ap := range s.exploreAppCatalog() {
 			if !matchText(ap.Title + " " + ap.Sub + " " + ap.ID + " " + ap.Keywords) {
@@ -704,6 +765,33 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 				seed:     pb.Seed,
 				icon:     lucide.Zap(),
 				run:      func() { s.runExploreInChat(pb.Prompt) },
+			})
+		}
+		for _, pk := range s.StarterPacks() {
+			if !matchText(pk.Title + " " + pk.Summary + " " + pk.Tag + " " + pk.Keywords) {
+				continue
+			}
+			pk := pk
+			badge := s.tr("场景包", "Pack")
+			if s.IsStarterPackInstalled(pk.ID) {
+				badge = s.tr("场景包 · 已启用", "Pack · Active")
+			}
+			out = append(out, exploreActionItem{
+				key:      "pack:" + pk.ID,
+				category: "playbook",
+				title:    pk.Title,
+				sub:      pk.Summary,
+				badge:    badge,
+				seed:     pk.Seed,
+				icon:     lucide.PackageCheck(),
+				run: func() {
+					inConsole := s.IsConsoleVisible()
+					s.hideExplore()
+					s.applyStarterPackFromUI(pk.ID)
+					if inConsole {
+						s.consoleSwitchView(cViewFeed)
+					}
+				},
 			})
 		}
 	}
@@ -1855,6 +1943,47 @@ func (s *Shell) exploreEmptyBody() {
 						ui.Text(pb.Title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.NoWrap(true))
 					}).OnClick(func() {
 						s.runExploreInChat(pb.Prompt)
+					})
+				}
+			})
+		})
+
+		ui.Column().Key("exp-starter-packs").Style(style.Gap(7)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(lucide.PackageCheck()).Style(style.FontSize(12), style.TextColor(slate.Primary))
+				ui.Text(s.tr("一键场景包 · 自动配好专职 Bot 与 0 Token 动态巡检", "One-Click Starter Packs · Bots + 0-Token Feeds")).
+					Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2))
+			})
+			ui.Row().Style(style.Gap(7), style.Wrap(true)).Children(func() {
+				for _, pk := range s.StarterPacks() {
+					pk := pk
+					installed := s.IsStarterPackInstalled(pk.ID)
+					sp := theme.Seed(pk.Seed)
+					bg := theme.SurfaceLowest
+					bd := theme.Outline
+					if installed {
+						bg = theme.OkBg
+						bd = theme.OkFg.Alpha(0.25)
+					}
+					ui.Row().Key("exp-pack-" + pk.ID).Group().Style(
+						style.Padding(6, 12, 6, 10), style.Radius(999), style.Gap(6), style.Align(style.Center),
+						style.Background(bg), style.BorderWidth(1), style.BorderColor(bd),
+						style.Hover(style.Background(theme.SecContainer), style.BorderColor(sp.Primary.Alpha(0.32))),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(pk.Title).Tooltip(pk.Summary).Children(func() {
+						tagTxt := pk.Tag
+						if installed {
+							tagTxt = s.tr("已启用", "Active")
+						}
+						ui.Text(tagTxt).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(sp.Primary), style.NoWrap(true))
+						ui.Text(pk.Title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.NoWrap(true))
+					}).OnClick(func() {
+						inConsole := s.IsConsoleVisible()
+						s.hideExplore()
+						s.applyStarterPackFromUI(pk.ID)
+						if inConsole {
+							s.consoleSwitchView(cViewFeed)
+						}
 					})
 				}
 			})

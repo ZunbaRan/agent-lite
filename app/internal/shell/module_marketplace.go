@@ -139,6 +139,19 @@ func (h *modulesHub) installed(mods []AgentLiteModule) {
 		})
 		s.consoleTintedBtn("ext-mod-shop", s.tr("前往商店", "Browse Marketplace"), func() { h.selectTab(hubMarket) })
 		s.consoleQuietBtn("ext-mod-import", s.tr("本地导入", "Local import"), func() { h.selectTab(hubLocal) })
+		s.consoleQuietBtn("ext-mod-scaffold", s.tr("生成开发模板 (SDK)", "Generate SDK Template"), func() {
+			outDir, err := s.ScaffoldModuleTemplate("", "intranet-helper", s.tr("内网业务助手模块", "Intranet Helper Module"))
+			if err != nil {
+				h.problem = err.Error()
+				s.invalidate()
+				return
+			}
+			s.copyText(outDir)
+			h.selectTab(hubLocal)
+			s.setStr("mod-local-path", &h.path, outDir)
+			h.previewLocal()
+			s.viewsSetNotice(s.tr("已生成 Module 开发模板并载入预览（路径已复制）：", "Generated Module SDK template & loaded preview (path copied): ") + outDir)
+		})
 	})
 	s.consoleCard("ext-mod-list", func() {
 		if len(mods) == 0 {

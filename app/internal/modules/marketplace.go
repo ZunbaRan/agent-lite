@@ -80,7 +80,7 @@ func (m MarketplaceModule) LatestRelease() (ReleaseSpec, bool) {
 func DefaultMarketplaceSource() MarketplaceSource {
 	location := strings.TrimSpace(os.Getenv("AGENT_LITE_MARKETPLACE_URL"))
 	if location == "" {
-		location = "https://raw.githubusercontent.com/ZunbaRan/agent-lite/main/marketplace/index.json"
+		location = OfficialMarketplaceURL
 	}
 	return MarketplaceSource{ID: "official", Name: "Agent Lite", URL: location, Enabled: true, Builtin: true, AddedAt: time.Now().UTC()}
 }
@@ -246,6 +246,11 @@ func (c *MarketplaceClient) Search(ctx context.Context, sources []MarketplaceSou
 			continue
 		}
 		index, err := c.FetchIndex(ctx, source.URL)
+		if err != nil && source.Builtin && source.URL == OfficialMarketplaceURL {
+			if fallbackURL, ferr := MaterializeEmbeddedCatalog(c.Installer.modulesDir); ferr == nil {
+				index, err = c.FetchIndex(ctx, fallbackURL)
+			}
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("source %s: %w", source.ID, err))
 			continue

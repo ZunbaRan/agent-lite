@@ -22,6 +22,7 @@ type feedUIState struct {
 	tab            string // "posts" | "sources"
 	sourceFilterID string // "" = all
 	addOpen        bool
+	packsOpen      bool
 	newName        string
 	newTarget      string
 	newPreset      string // "workday_morning" | "daily_morning" | "daily_evening" | "every_2h"
@@ -191,6 +192,15 @@ func (s *Shell) consoleFeedView() {
 					})
 				}
 
+				packsLbl := s.tr("场景包", "Starter Packs")
+				if fu.packsOpen {
+					packsLbl = s.tr("收起场景包", "Hide Packs")
+				}
+				s.consoleQuietBtn("c-feed-packs-btn", packsLbl, func() {
+					fu.packsOpen = !fu.packsOpen
+					s.invalidate()
+				})
+
 				addLbl := s.tr("+ 添加监控源", "+ Add Source")
 				if fu.addOpen {
 					addLbl = s.tr("取消", "Cancel")
@@ -200,6 +210,10 @@ func (s *Shell) consoleFeedView() {
 					s.invalidate()
 				})
 			})
+
+			if fu.packsOpen {
+				s.renderStarterPacksCard(fu)
+			}
 
 			// 2. Inline "+ 添加监控源" Form (writes FeedSource + underlying ScheduledTask!)
 			if fu.addOpen {
@@ -579,6 +593,9 @@ func (s *Shell) renderFeedPostsSection(fu *feedUIState, posts []apps.FeedPost, s
 }
 
 func (s *Shell) renderFeedStarterTemplates(fu *feedUIState) {
+	if fu == nil || !fu.packsOpen {
+		s.renderStarterPacksCard(fu)
+	}
 	templates := []struct {
 		id     string
 		name   string

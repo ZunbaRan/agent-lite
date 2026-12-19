@@ -66,6 +66,7 @@ type Headless struct {
 	sessDB  *memory.SessionDB
 	mcpSt   *sysmgr.MCPStore
 	skSt    *sysmgr.SkillStore
+	connSt  *sysmgr.ConnectorStore
 	reg     *capability.Registry
 	mcpSrv  *mcpserver.Server
 	pb      *pbhost.Host
@@ -144,7 +145,9 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 		reg:          reg,
 		backend:      opts.Backend,
 	}
+	h.connSt = sysmgr.NewConnectorStore(agentDir, h.mcpSt, h.skSt)
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
+	h.mcpSrv.SetConnectorStore(h.connSt)
 	h.mcpSrv.SetMemoryStore(mem)
 	h.mcpSrv.SetSessionDB(sessDB)
 	h.mcpSrv.SetAllowedRootsResolver(func(sessionID string) []string {

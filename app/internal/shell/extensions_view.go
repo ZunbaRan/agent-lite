@@ -208,8 +208,7 @@ func (s *Shell) consoleExtensionsView() {
 	pluginBundles := s.scanStandardAgentPlugins()
 	modReg := s.moduleRegistry()
 	mods := modReg.All()
-	devMode := curSettings.DeveloperMode
-	showModules := devMode || st.showModulesNav || len(mods) > 0
+	showModules := true
 
 	ui.Row().Key("c-ext-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 		// Left sidebar (Qoder Extensions style)

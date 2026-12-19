@@ -1201,6 +1201,19 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 				)
 			}
 			ui.Spacer()
+			s.consoleQuietBtn("conn-probe-"+c.ID, s.tr("探测本机环境", "Probe Env"), func() {
+				if ia.connProbeNotice == nil {
+					ia.connProbeNotice = map[string]string{}
+				}
+				if pr, err := s.connStore.ProbeEnvironment(c.ID); err == nil {
+					prefix := "⚠ "
+					if pr.Ready {
+						prefix = "✓ "
+					}
+					ia.connProbeNotice[c.ID] = prefix + pr.Detail
+				}
+				s.invalidate()
+			})
 			showDoc := ia.connShowDocID == c.ID
 			docLbl := s.tr("查看 CONNECTOR.md", "View CONNECTOR.md")
 			if showDoc {
@@ -1215,6 +1228,76 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 				s.invalidate()
 			})
 		})
+
+		if ia.connProbeNotice != nil && ia.connProbeNotice[c.ID] != "" {
+			ui.Text(ia.connProbeNotice[c.ID]).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+		}
+
+		if len(c.ConfigFields) > 0 {
+			if ia.connCfgDrafts == nil {
+				ia.connCfgDrafts = map[string]string{}
+			}
+			ui.Column().Key("conn-cfg-" + c.ID).Style(
+				style.Padding(10, 12), style.Radius(10), style.Gap(8),
+				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+			).Children(func() {
+				ui.Text(s.tr("连接参数配置（本地加密保存，模型不可直接读取密钥明文）", "Connection Parameters (stored locally; secrets hidden from prompts)")).
+					Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+				for _, fld := range c.ConfigFields {
+					fld := fld
+					dKey := c.ID + "::" + fld.Key
+					if ia.connCfgDrafts == nil {
+						ia.connCfgDrafts = map[string]string{}
+					}
+					if _, hasDraft := ia.connCfgDrafts[dKey]; !hasDraft {
+						ia.connCfgDrafts[dKey] = c.Config[fld.Key]
+						s.setStr("conn:cfg:"+dKey, nil, c.Config[fld.Key])
+					}
+					ui.Column().Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
+						ui.Text(fld.Label).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+						inp := s.bindInput("conn:cfg:"+dKey, nil, func(v string) {
+							if ia.connCfgDrafts == nil {
+								ia.connCfgDrafts = map[string]string{}
+							}
+							ia.connCfgDrafts[dKey] = v
+						}).Placeholder(fld.Placeholder)
+						if fld.Secret {
+							inp.Password(true)
+						}
+						inp.Key("conn-inp-" + dKey).Style(
+							style.Height(30), style.Width(style.Fill), style.Padding(0, 10), style.Radius(8),
+							style.FontSize(12), style.TextColor(theme.Ink),
+							style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+						)
+					})
+				}
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					s.consoleTintedBtn("conn-cfg-save-"+c.ID, s.tr("保存参数", "Save Params"), func() {
+						patch := map[string]string{}
+						for _, fld := range c.ConfigFields {
+							dKey := c.ID + "::" + fld.Key
+							if v, ok := ia.connCfgDrafts[dKey]; ok {
+								patch[fld.Key] = v
+							}
+						}
+						if len(patch) > 0 {
+							_, _ = s.connStore.UpdateConfig(c.ID, patch)
+						}
+						if ia.connProbeNotice == nil {
+							ia.connProbeNotice = map[string]string{}
+						}
+						if pr, err := s.connStore.ProbeEnvironment(c.ID); err == nil {
+							prefix := "✓ 已保存 · "
+							if !pr.Ready {
+								prefix = "已保存 · "
+							}
+							ia.connProbeNotice[c.ID] = prefix + pr.Detail
+						}
+						s.invalidate()
+					})
+				})
+			})
+		}
 
 		if ia.connShowDocID == c.ID {
 			if doc, err := s.connStore.ReadDoc(c.ID); err == nil && strings.TrimSpace(doc) != "" {

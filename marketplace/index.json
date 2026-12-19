@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "name": "Agent Lite Official Modules",
+  "modules": [
+    {
+      "id": "smart-translator",
+      "name": "灵犀译馆",
+      "author": "Agent Lite Team",
+      "description": "使用宿主大模型（HostBroker）实时流式双语翻译、术语库沉淀与项目侧栏对照，支持内网与离线导入。",
+      "tags": [
+        "翻译",
+        "LLM",
+        "HostBroker",
+        "内网可用"
+      ],
+      "min_host_version": "0.8.0",
+      "latest_version": "1.0.0",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "min_host_version": "0.8.0",
+          "download_url": "./packages/smart-translator-1.0.0.almod",
+          "sha256": "e1cb13a54bdca9ce41543124b3c29cc2aba958131d2e11d382dde1944f3809d9",
+          "size_bytes": 9309,
+          "changelog": "纯静态 WebView 示范模块，通过 HostBroker 流式调用宿主 Provider 并隔离保存私有术语。"
+        }
+      ]
+    }
+  ]
+}

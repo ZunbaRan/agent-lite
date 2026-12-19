@@ -75,11 +75,12 @@ type Headless struct {
 	mu         sync.Mutex
 	settingsMu sync.Mutex
 	sessMu     sync.Mutex
-	chatMu     sync.Mutex
-	backend    agent.Backend
-	backendErr error
-	running    bool
-	lastUsage  agent.SessionUsage
+	chatMu       sync.Mutex
+	backend      agent.Backend
+	sessBackends map[string]agent.Backend
+	backendErr   error
+	running      bool
+	lastUsage    agent.SessionUsage
 }
 
 // NewHeadless opens all persistent stores for dataDir and returns a standalone Backend.
@@ -146,6 +147,23 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
 	h.mcpSrv.SetMemoryStore(mem)
 	h.mcpSrv.SetSessionDB(sessDB)
+	h.mcpSrv.SetAllowedRootsResolver(func(sessionID string) []string {
+		var roots []string
+		h.sessMu.Lock()
+		disk := h.loadSessionsLocked()
+		for _, s := range disk.Sessions {
+			if s.ID == sessionID && strings.TrimSpace(s.WorkDir) != "" {
+				roots = append(roots, strings.TrimSpace(s.WorkDir))
+				break
+			}
+		}
+		h.sessMu.Unlock()
+		if sd, err := mem.SessionDir(sessionID); err == nil {
+			roots = append(roots, sd)
+		}
+		roots = append(roots, workspaceDir)
+		return roots
+	})
 	h.initAppContainer()
 	privRoot := filepath.Join(dataDir, "private-bots")
 	if !isolated {
@@ -171,9 +189,16 @@ func (h *Headless) Close() error {
 	h.mu.Lock()
 	b := h.backend
 	h.backend = nil
+	sbs := h.sessBackends
+	h.sessBackends = nil
 	h.mu.Unlock()
 	if b != nil {
 		_ = b.Close()
+	}
+	for _, sb := range sbs {
+		if sb != nil {
+			_ = sb.Close()
+		}
 	}
 	h.closeAppContainer()
 	if h.sessDB != nil {
@@ -501,6 +526,76 @@ func (h *Headless) ensureBackendLocked() (agent.Backend, error) {
 	return h.backend, nil
 }
 
+func (h *Headless) ensureBackendForSessionLocked(rec SessionSummary) (agent.Backend, error) {
+	if h.backend != nil || h.fakeAgent {
+		return h.ensureBackendLocked()
+	}
+	if h.sessBackends == nil {
+		h.sessBackends = map[string]agent.Backend{}
+	}
+	if existing, ok := h.sessBackends[rec.ID]; ok && existing != nil {
+		return existing, nil
+	}
+	st := h.readSettingsMap()
+	apiKey := h.effectiveAPIKey(st)
+	if apiKey == "" {
+		return nil, ErrInvalidArg("DeepSeek API key not configured (set via `agent-lite setting set api-key sk-...`, DEEPSEEK_API_KEY, or AGENT_LITE_FAKE=1)")
+	}
+	model := mapStr(st, "model", "deepseek-v4-flash")
+	thinking := mapStr(st, "thinking", "low")
+	h.mcpSrv.SetWebSearch(func() string { return apiKey })
+	h.mcpSrv.SetSkillRuntime(h.agentDir, filepath.Join(h.dataDir, "plugins"), nil, nil)
+
+	sDir := h.sessionDir
+	if rec.ID != "" && rec.ID != "main" {
+		sDir = filepath.Join(h.workspaceDir, "sessions", rec.ID)
+	}
+	_ = os.MkdirAll(sDir, 0o700)
+
+	effCwd := strings.TrimSpace(rec.WorkDir)
+	if effCwd == "" {
+		if rec.ID == "" || rec.ID == "main" {
+			effCwd = h.workspaceDir
+		} else {
+			effCwd = sDir
+		}
+	}
+	_ = os.MkdirAll(effCwd, 0o700)
+
+	kind := strings.ToLower(strings.TrimSpace(rec.Kind))
+	if kind == "" {
+		if rec.ID == "main" {
+			kind = "main"
+		} else {
+			kind = "side"
+		}
+	}
+	coreSrv, studioSrv, workerSrv := h.mcpSrv.SessionServersForKind(rec.ID, kind, effCwd)
+	sysPrompt := h.buildHeadlessSystemPrompt(rec.ID, kind)
+
+	pg := pigo.New(pigo.Config{
+		AgentDir:              h.agentDir,
+		Cwd:                   effCwd,
+		SessionDir:            sDir,
+		Provider:              "deepseek",
+		Model:                 model,
+		Thinking:              thinking,
+		SystemPrompt:          sysPrompt,
+		Env:                   map[string]string{"DEEPSEEK_API_KEY": apiKey},
+		LiteServer:            coreSrv,
+		StudioServer:          studioSrv,
+		EnableBackgroundTasks: true,
+		BGArtifactDir:         filepath.Join(sDir, "bg_artifacts"),
+		MaxBGConcurrency:      2,
+		WorkerServer:          workerSrv,
+	})
+	if err := pg.Start(); err != nil {
+		return nil, ErrInternal("start pigo backend: " + err.Error())
+	}
+	h.sessBackends[rec.ID] = pg
+	return pg, nil
+}
+
 func (h *Headless) ChatSend(ctx context.Context, req ChatSendRequest, emit StreamEmitter) (ChatSendResponse, error) {
 	text := strings.TrimSpace(req.Text)
 	if text == "" {
@@ -519,8 +614,15 @@ func (h *Headless) ChatSend(ctx context.Context, req ChatSendRequest, emit Strea
 	var targetRec *SessionSummary
 	for i := range disk.Sessions {
 		if disk.Sessions[i].ID == sessID {
-			targetRec = &disk.Sessions[i]
+			cp := disk.Sessions[i]
+			targetRec = &cp
 			break
+		}
+	}
+	if targetRec == nil {
+		if resolved, ok := h.resolveOrMaterializeBotSessionLocked(&disk, sessID); ok {
+			sessID = resolved.ID
+			targetRec = &resolved
 		}
 	}
 	if targetRec == nil {
@@ -531,7 +633,7 @@ func (h *Headless) ChatSend(ctx context.Context, req ChatSendRequest, emit Strea
 	h.sessMu.Unlock()
 
 	h.mu.Lock()
-	b, err := h.ensureBackendLocked()
+	b, err := h.ensureBackendForSessionLocked(*targetRec)
 	if err != nil {
 		h.mu.Unlock()
 		return ChatSendResponse{}, err
@@ -803,7 +905,7 @@ func (h *Headless) SessionMessages(ctx context.Context, id string, limit int) (S
 	h.mu.Lock()
 	b := h.backend
 	h.mu.Unlock()
-	if sc, ok := b.(agent.SessionController); ok && sc != nil {
+	if sc, ok := b.(agent.SessionController); ok && sc != nil && (found.SessionFile == "" || sc.CurrentSessionFile() == found.SessionFile) {
 		for _, m := range sc.SessionMessages() {
 			out = append(out, ChatMessageSummary{
 				EntryID:   m.EntryID,
@@ -812,6 +914,19 @@ func (h *Headless) SessionMessages(ctx context.Context, id string, limit int) (S
 				Model:     m.Model,
 				CreatedAt: time.UnixMilli(m.Timestamp),
 				ElapsedMs: m.ElapsedMs,
+			})
+		}
+	}
+	if len(out) == 0 && strings.TrimSpace(found.SessionFile) != "" {
+		for idx, dm := range pigo.ReadSessionFileMessages(found.SessionFile) {
+			out = append(out, ChatMessageSummary{
+				ID:        idx + 1,
+				EntryID:   dm.EntryID,
+				Role:      dm.Role,
+				Text:      dm.Text,
+				Model:     dm.Model,
+				CreatedAt: time.UnixMilli(dm.Timestamp),
+				ElapsedMs: dm.ElapsedMs,
 			})
 		}
 	}
@@ -2328,7 +2443,121 @@ func (h *Headless) CreateBot(ctx context.Context, req BotCreateRequest) (botrost
 	if err != nil {
 		return botroster.BotProfile{}, ErrInvalidArg(err.Error())
 	}
+	h.sessMu.Lock()
+	disk := h.loadSessionsLocked()
+	_, _ = h.resolveOrMaterializeBotSessionLocked(&disk, bp.ID)
+	h.sessMu.Unlock()
 	return bp, nil
+}
+
+func (h *Headless) resolveBotProfileForSession(raw string) (botroster.BotProfile, bool) {
+	if h == nil || h.botSvc == nil {
+		return botroster.BotProfile{}, false
+	}
+	q := strings.TrimSpace(raw)
+	if q == "" || q == "main" {
+		return botroster.BotProfile{}, false
+	}
+	q = strings.TrimPrefix(q, "bot-sess-")
+	if strings.HasPrefix(q, "sess-bot-") {
+		// active_session format: sess-bot-xxxxxxxx-part1 -> bot-xxxxxxxx
+		rem := strings.TrimPrefix(q, "sess-")
+		if idx := strings.Index(rem, "-part"); idx > 0 {
+			q = rem[:idx]
+		} else {
+			q = rem
+		}
+	}
+	bp, ok := h.botSvc.Roster.Get(q, true)
+	if !ok || bp.ID == botroster.MainBotID {
+		return botroster.BotProfile{}, false
+	}
+	return bp, true
+}
+
+func (h *Headless) resolveOrMaterializeBotSessionLocked(disk *headlessSessionsDisk, rawID string) (SessionSummary, bool) {
+	bp, ok := h.resolveBotProfileForSession(rawID)
+	if !ok {
+		return SessionSummary{}, false
+	}
+	canonID := "bot-sess-" + bp.ID
+	for i := range disk.Sessions {
+		if disk.Sessions[i].ID == canonID {
+			if strings.TrimSpace(disk.Sessions[i].WorkDir) == "" && strings.TrimSpace(bp.WorkDir) != "" {
+				disk.Sessions[i].WorkDir = strings.TrimSpace(bp.WorkDir)
+				_ = h.saveSessionsLocked(*disk)
+			}
+			return disk.Sessions[i], true
+		}
+	}
+	now := h.data.Now()
+	rec := SessionSummary{
+		ID:        canonID,
+		Kind:      "bot",
+		Title:     bp.Name,
+		WorkDir:   strings.TrimSpace(bp.WorkDir),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	disk.Sessions = append(disk.Sessions, rec)
+	_ = h.saveSessionsLocked(*disk)
+	return rec, true
+}
+
+func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
+	memSnap := ""
+	if h.mem != nil {
+		memSnap = strings.TrimSpace(h.mem.StaticUserPrompt())
+	}
+	if memSnap == "" {
+		memSnap = "(No saved user preferences yet.)"
+	}
+	if kind == "bot" {
+		if bp, ok := h.resolveBotProfileForSession(sessID); ok {
+			var prefix string
+			if cs, err := h.botSvc.CapabilitySession(bp.ID); err == nil {
+				prefix = cs.OnTurnStart()
+			} else {
+				prefix = botroster.BuildBotSystemPrompt(bp, nil)
+			}
+			tail := "## Specialist Execution & Verification Rules\n" +
+				"- You have full local execution (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`, `subagent`, `bg_proc_*`) plus `quick_calc`, `web_search`, `memory`, `artifact_manage`, `send_file`, `send_media`, `send_widget`, and `show_card`.\n" +
+				"- Use `quick_calc` for arithmetic, unit conversions, and time zones; verify code changes with real tests (`pytest`, `go test -race`, `node --test`) and keep git repos clean (`__pycache__`/temp files removed before final commits).\n" +
+				"- For interactive multi-variable calculators/dashboards, deliver self-contained zero-CDN HTML/CSS/JS/SVG via `send_widget` (run `artifact_visual_qa` at most once; do not run Playwright screenshot loops unless asked).\n" +
+				"- User Profile (USER.md):\n" + memSnap
+			return strings.TrimSpace(prefix) + "\n\n" + tail
+		}
+	}
+	renderTemplate := func(raw string, isWB bool) string {
+		disabled := map[string]bool{}
+		if isWB {
+			for _, ex := range []string{"agent-lite-design", "agent-lite-app-builder", "agent-lite-proactive", "agent-lite-check-script", "koi-pond", "pixel-stroll", "legal-practice"} {
+				disabled[ex] = true
+			}
+		}
+		skillsIdx := ""
+		if h.skSt != nil {
+			skillsIdx = h.skSt.CatalogSection(disabled)
+		}
+		out := strings.Replace(raw, "{{skills}}", skillsIdx, 1)
+		out = strings.Replace(out, "{{memory}}", memSnap, 1)
+		if h.reg != nil {
+			out = strings.Replace(out, "{{capabilities}}", h.reg.SystemList(), 1)
+		} else {
+			out = strings.Replace(out, "{{capabilities}}", "", 1)
+		}
+		return out
+	}
+	if kind == "workbench" {
+		if b, err := os.ReadFile(filepath.Join(h.agentDir, "SYSTEM_WORKBENCH.md")); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+			return renderTemplate(string(b), true)
+		}
+		return "You are Agent Lite in Workbench (Workspace) Mode — a focused engineering and document-production agent. Default cwd is the bound workspace directory. Deliver code, files, and traditional versioned Artifacts cleanly without personal-life CRUD tools."
+	}
+	if b, err := os.ReadFile(filepath.Join(h.agentDir, "SYSTEM.md")); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+		return renderTemplate(string(b), false)
+	}
+	return "You are Agent Lite, a high-precision local AI agent on macOS. Use quick_calc for arithmetic/timezones, verify work with local tools, and respond concisely in the user's language."
 }
 
 func (h *Headless) UpdateBot(ctx context.Context, req BotUpdateRequest) (botroster.BotProfile, error) {

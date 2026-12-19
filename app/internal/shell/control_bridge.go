@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/agent/pigo"
 	"agentlite/internal/apps"
 	"agentlite/internal/botcoord"
 	"agentlite/internal/botroom"
@@ -444,9 +445,9 @@ func (b *ControlBridge) ChatSend(ctx context.Context, req control.ChatSendReques
 	)
 	start := time.Now()
 	b.s.runOnUI(func() {
-		if target := strings.TrimSpace(req.SessionID); target != "" && target != b.s.activeSessID() {
+		if target := b.resolveSessionIDLocked(req.SessionID); target != "" && target != b.s.activeSessID() {
 			if b.s.sessionByID(target) == nil {
-				retErr = control.ErrNotFound("session not found: " + target)
+				retErr = control.ErrNotFound("session not found: " + strings.TrimSpace(req.SessionID))
 				return
 			}
 			b.s.switchSession(target)
@@ -679,6 +680,45 @@ func (b *ControlBridge) ListSessions(ctx context.Context) (control.SessionsRespo
 	return resp, nil
 }
 
+// resolveSessionIDLocked accepts canonical Shell session IDs ("main", "wb-*",
+// "side-*", "bot-sess-*", "grp-sess-*") as well as Bot IDs ("bot-*"), Bot
+// ActiveSession segment IDs ("sess-bot-*"), Bot @handles, and Group IDs ("grp-*")
+// so CLI commands work seamlessly with IDs returned by `bot list` / `group list`.
+func (b *ControlBridge) resolveSessionIDLocked(raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return ""
+	}
+	if b.s.sessionByID(id) != nil {
+		return id
+	}
+	if b.s.botSvc != nil {
+		if b.s.botSvc.Roster != nil {
+			handleCand := strings.TrimPrefix(strings.ToLower(id), "@")
+			for _, bp := range b.s.botSvc.Roster.List(true) {
+				if bp.ID == id || bp.ActiveSession == id || strings.EqualFold(bp.Handle, handleCand) {
+					if bp.IsMain {
+						return mainSessionID
+					}
+					cand := "bot-sess-" + bp.ID
+					if b.s.sessionByID(cand) != nil {
+						return cand
+					}
+				}
+			}
+		}
+		if b.s.botSvc.Rooms != nil {
+			if grp, ok := b.s.botSvc.Rooms.GetGroup(id); ok {
+				cand := "grp-sess-" + grp.ID
+				if b.s.sessionByID(cand) != nil {
+					return cand
+				}
+			}
+		}
+	}
+	return id
+}
+
 func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRequest) (control.SessionSummary, error) {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	if kind == "" {
@@ -690,14 +730,7 @@ func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRe
 	var resp control.SessionSummary
 	b.s.runOnUI(func() {
 		if kind == "workbench" {
-			rec := b.s.StartWorkbenchSession(req.Title)
-			if wd := strings.TrimSpace(req.WorkDir); wd != "" {
-				if r := b.s.sessionByID(rec.ID); r != nil {
-					r.WorkDir = wd
-					b.s.saveSessions()
-					rec = *r
-				}
-			}
+			rec := b.s.StartWorkbenchSession(req.Title, req.WorkDir)
 			if proj := memory.SanitizeSlug(req.Project); proj != "" {
 				_ = b.s.MountProject(rec.ID, proj)
 				if r := b.s.sessionByID(rec.ID); r != nil {
@@ -707,12 +740,8 @@ func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRe
 			resp = sessionSummaryFromRecord(rec)
 			return
 		}
-		b.s.startSideChat(req.Title, req.Project)
+		b.s.startSideChat(req.Title, req.Project, req.WorkDir)
 		if r := b.s.activeSession(); r != nil {
-			if wd := strings.TrimSpace(req.WorkDir); wd != "" {
-				r.WorkDir = wd
-				b.s.saveSessions()
-			}
 			resp = sessionSummaryFromRecord(*r)
 		}
 	})
@@ -720,18 +749,19 @@ func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRe
 }
 
 func (b *ControlBridge) SwitchSession(ctx context.Context, id string) (control.SwitchSessionResponse, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
+	rawID := strings.TrimSpace(id)
+	if rawID == "" {
 		return control.SwitchSessionResponse{}, control.ErrInvalidArg("session id is required")
 	}
 	var resp control.SwitchSessionResponse
 	var retErr error
 	b.s.runOnUI(func() {
-		if b.s.sessionByID(id) == nil {
-			retErr = control.ErrNotFound("session not found: " + id)
+		target := b.resolveSessionIDLocked(rawID)
+		if b.s.sessionByID(target) == nil {
+			retErr = control.ErrNotFound("session not found: " + rawID)
 			return
 		}
-		b.s.switchSession(id)
+		b.s.switchSession(target)
 		if b.s.IsConsoleVisible() {
 			b.s.consoleSwitchView(cViewChat)
 		}
@@ -741,20 +771,26 @@ func (b *ControlBridge) SwitchSession(ctx context.Context, id string) (control.S
 }
 
 func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.DeleteResponse, error) {
-	id = strings.TrimSpace(id)
-	if id == "" || id == mainSessionID {
+	rawID := strings.TrimSpace(id)
+	if rawID == "" || rawID == mainSessionID {
 		return control.DeleteResponse{}, control.ErrInvalidArg("cannot delete main session")
 	}
+	var resolvedID string
 	var retErr error
 	b.s.runOnUI(func() {
-		rec := b.s.sessionByID(id)
+		resolvedID = b.resolveSessionIDLocked(rawID)
+		if resolvedID == mainSessionID {
+			retErr = control.ErrInvalidArg("cannot delete main session")
+			return
+		}
+		rec := b.s.sessionByID(resolvedID)
 		if rec == nil {
-			retErr = control.ErrNotFound("session not found: " + id)
+			retErr = control.ErrNotFound("session not found: " + rawID)
 			return
 		}
 		switch rec.Kind {
 		case "workbench":
-			b.s.deleteWorkbenchSession(id)
+			b.s.deleteWorkbenchSession(resolvedID)
 		case "bot":
 			if err := b.s.DeleteSpecialistBotSession(rec.BotID); err != nil {
 				retErr = control.ErrInternal(err.Error())
@@ -764,25 +800,28 @@ func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.D
 				retErr = control.ErrInternal(err.Error())
 			}
 		default:
-			b.s.deleteSideChat(id)
+			b.s.deleteSideChat(resolvedID)
 		}
 	})
 	if retErr != nil {
 		return control.DeleteResponse{}, retErr
 	}
-	return control.DeleteResponse{Deleted: true, ID: id}, nil
+	return control.DeleteResponse{Deleted: true, ID: resolvedID}, nil
 }
 
 func (b *ControlBridge) SessionMessages(ctx context.Context, id string, limit int) (control.SessionMessagesResponse, error) {
 	var resp control.SessionMessagesResponse
 	var retErr error
 	b.s.runOnUI(func() {
-		if strings.TrimSpace(id) == "" {
+		rawID := strings.TrimSpace(id)
+		if rawID == "" {
 			id = b.s.activeSessID()
+		} else {
+			id = b.resolveSessionIDLocked(rawID)
 		}
 		rec := b.s.sessionByID(id)
 		if rec == nil {
-			retErr = control.ErrNotFound("session not found: " + id)
+			retErr = control.ErrNotFound("session not found: " + rawID)
 			return
 		}
 		var out []control.ChatMessageSummary
@@ -828,6 +867,21 @@ func (b *ControlBridge) SessionMessages(ctx context.Context, id string, limit in
 					ElapsedMs: m.elapsed.Milliseconds(),
 				})
 			}
+			// Cold session fallback: reconstruct directly from persisted JSONL session_file.
+			if len(out) == 0 && strings.TrimSpace(rec.SessionFile) != "" {
+				diskMsgs := pigo.ReadSessionFileMessages(rec.SessionFile)
+				for idx, dm := range diskMsgs {
+					out = append(out, control.ChatMessageSummary{
+						ID:        idx + 1,
+						EntryID:   dm.EntryID,
+						Role:      dm.Role,
+						Text:      dm.Text,
+						Model:     dm.Model,
+						CreatedAt: time.UnixMilli(dm.Timestamp),
+						ElapsedMs: dm.ElapsedMs,
+					})
+				}
+			}
 		}
 		if limit > 0 && len(out) > limit {
 			out = out[len(out)-limit:]
@@ -841,12 +895,15 @@ func (b *ControlBridge) SessionStats(ctx context.Context, id string) (control.Se
 	var resp control.SessionStatsResponse
 	var retErr error
 	b.s.runOnUI(func() {
-		if strings.TrimSpace(id) == "" {
+		rawID := strings.TrimSpace(id)
+		if rawID == "" {
 			id = b.s.activeSessID()
+		} else {
+			id = b.resolveSessionIDLocked(rawID)
 		}
 		rec := b.s.sessionByID(id)
 		if rec == nil {
-			retErr = control.ErrNotFound("session not found: " + id)
+			retErr = control.ErrNotFound("session not found: " + rawID)
 			return
 		}
 		var u agent.SessionUsage

@@ -70,8 +70,11 @@ type botUIState struct {
 	activeGroupTyper map[string]string // groupId -> currently typing bot name
 
 	// Exclusive room:<groupId>:<botId> & task:<workId> backends (no pumpSessionEvents dual-reader race)
-	roomBackendMu sync.Mutex
-	roomBackends  map[string]agent.Backend
+	roomBackendMu  sync.Mutex
+	roomBackends   map[string]agent.Backend
+	coordSessMu    sync.Mutex
+	coordSessLocks map[string]*sync.Mutex
+	coordSem       chan struct{}
 
 	coordWorkerActive atomic.Bool
 	coordWorkerDirty  atomic.Bool
@@ -102,6 +105,8 @@ func botUIExt(s *Shell) *botUIState {
 		spilledCache:     map[string]string{},
 		activeGroupTyper: map[string]string{},
 		roomBackends:     map[string]agent.Backend{},
+		coordSessLocks:   map[string]*sync.Mutex{},
+		coordSem:         make(chan struct{}, 4),
 	}
 	botUIStates[s] = st
 	return st
@@ -164,9 +169,25 @@ func (s *Shell) initBotService() {
 	s.syncBotSessionsFromService()
 }
 
+func (bu *botUIState) lockCoordSession(physSessID string) *sync.Mutex {
+	bu.coordSessMu.Lock()
+	if bu.coordSessLocks == nil {
+		bu.coordSessLocks = map[string]*sync.Mutex{}
+	}
+	mu, ok := bu.coordSessLocks[physSessID]
+	if !ok {
+		mu = &sync.Mutex{}
+		bu.coordSessLocks[physSessID] = mu
+	}
+	bu.coordSessMu.Unlock()
+	mu.Lock()
+	return mu
+}
+
 // kickBotCoordWorker drains queued Multi-Bot coordination tasks (`message_bot`,
-// `delegate_work`, and `post_to_group(intent="request")`) asynchronously against
-// isolated specialist Bot runtimes whenever a live BackendFactory is attached.
+// `delegate_work`, and `post_to_group(intent="request")`) in parallel across up
+// to 4 concurrent specialist Bot runtimes (while serializing per physical Bot
+// session) whenever a live BackendFactory is attached.
 func (s *Shell) kickBotCoordWorker() {
 	if s == nil || s.botSvc == nil || s.backendFactory == nil {
 		return
@@ -179,13 +200,21 @@ func (s *Shell) kickBotCoordWorker() {
 	go func() {
 		defer bu.coordWorkerActive.Store(false)
 		for bu.coordWorkerDirty.Swap(false) {
+			var wg sync.WaitGroup
 			for {
 				item, ok, err := s.botSvc.Coord.PopNextReady()
 				if err != nil || !ok {
 					break
 				}
-				s.executeCoordReadyItem(item)
+				bu.coordSem <- struct{}{}
+				wg.Add(1)
+				go func(it botcoord.ReadyItem) {
+					defer wg.Done()
+					defer func() { <-bu.coordSem }()
+					s.executeCoordReadyItem(it)
+				}(item)
 			}
+			wg.Wait()
 		}
 	}()
 }
@@ -288,12 +317,14 @@ func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
 		}
 	}
 
+	physSessMu := botUIExt(s).lockCoordSession(physSessID)
 	b := s.roomBackendForGroupMember(physSessID)
 	reply := ""
 	status := "done"
 	if b != nil {
 		reply = s.runIsolatedGroupMemberTurn(b, pb.String())
 	}
+	physSessMu.Unlock()
 	if strings.TrimSpace(reply) == "" {
 		status = "failed"
 		reply = "specialist bot returned empty output"

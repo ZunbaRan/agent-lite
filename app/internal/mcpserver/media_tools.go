@@ -49,17 +49,24 @@ func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, e
 	rec := artifact.DeliveryRecord{SessionID: inv.SessionID, Role: "assistant", EntryID: inv.TurnID, ToolCallID: inv.ToolCallID, Caption: in.Caption}
 	var err error
 	if in.Path != "" {
-		root := inv.WorkDir
-		if root == "" && s.memStore != nil {
-			root = s.memStore.Root()
-		}
-		if root == "" {
+		roots := s.allowedRootsFor(inv)
+		if len(roots) == 0 {
 			return fail("workspace root is not configured")
 		}
 		// Keep the original path: ImportWorkspaceFile checks traversal before
 		// cleaning, opens via os.Root and already calls RecordDelivery once.
-		rec, err = s.artifactSvc.ImportWorkspaceFile(root, in.Path, rec)
-		if err != nil {
+		imported := false
+		for _, root := range roots {
+			var impErr error
+			rec, impErr = s.artifactSvc.ImportWorkspaceFile(root, in.Path, rec)
+			if impErr == nil {
+				imported = true
+				err = nil
+				break
+			}
+			err = impErr
+		}
+		if !imported {
 			return fail("cannot import workspace file")
 		}
 	} else {

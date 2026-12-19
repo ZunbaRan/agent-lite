@@ -1485,6 +1485,21 @@ func (b *Backend) HookConfigPath() string {
 	return b.hooks.ConfigPath()
 }
 
+// ReadSessionFileMessages reconstructs user and assistant messages from a
+// persisted pi-go JSONL session file on disk without mutating any live runtime.
+func ReadSessionFileMessages(sessionPath string) []agent.SessionMessage {
+	p := strings.TrimSpace(sessionPath)
+	if p == "" {
+		return nil
+	}
+	dir := filepath.Dir(p)
+	sm, err := session.Open(p, dir, dir)
+	if err != nil || sm == nil {
+		return nil
+	}
+	return extractMessagesFromEntries(sm.GetBranch(""))
+}
+
 func extractSessionMessages(rt *runtime.SessionRuntime) []agent.SessionMessage {
 	sm := rt.SessionManager()
 	if sm == nil {

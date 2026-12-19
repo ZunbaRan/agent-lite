@@ -75,19 +75,19 @@ func TestSessionServersForKind_ModeScopedToolSets(t *testing.T) {
 	wbCoreTools := listServerToolNames(t, wbCore)
 	wbStudioTools := listServerToolNames(t, wbStudio)
 
-	for _, omitted := range []string{"todo_add", "reminder_set", "timer_start", "note_add", "snippet_add"} {
+	for _, omitted := range []string{"todo_add", "reminder_set", "timer_start", "note_add", "snippet_add", "show_card", "show_chips", "open_fragment", "ui_control", "plugin_records"} {
 		if wbCoreTools[omitted] {
-			t.Fatalf("workbench core should omit personal tool %q", omitted)
+			t.Fatalf("workbench core should omit personal/card/app tool %q", omitted)
 		}
 	}
-	for _, kept := range []string{"show_card", "skill_read", "memory", "quick_calc", "web_search"} {
+	for _, kept := range []string{"skill_read", "memory", "quick_calc", "web_search"} {
 		if !wbCoreTools[kept] {
 			t.Fatalf("workbench core missing required tool %q", kept)
 		}
 	}
-	for _, omitted := range []string{"a2a_manage", "inbox_manage", "ideas_manage", "calendar_manage", "schedule_manage"} {
+	for _, omitted := range []string{"a2a_manage", "inbox_manage", "ideas_manage", "calendar_manage", "schedule_manage", "plugin_create", "plugin_validate", "plugin_templates", "plugin_uninstall", "app_control", "module_control", "list_bots", "message_bot", "delegate_work", "bot_admin"} {
 		if wbStudioTools[omitted] {
-			t.Fatalf("workbench studio should omit bot-only tool %q", omitted)
+			t.Fatalf("workbench studio should omit card/custom-app/bot tool %q", omitted)
 		}
 	}
 	for _, kept := range []string{"chat_session", "send_file", "send_media", "send_widget", "image_ocr", "artifact_visual_qa", "desktop_inspect", "desktop_act", "desktop_screenshot", "artifact_manage", "artifact_comment", "project_space", "rules_manage"} {

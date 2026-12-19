@@ -262,6 +262,15 @@ func (s *Shell) ActiveWorkDirForSession(sessionID string) string {
 			return custom
 		}
 	}
+	if s.botSvc != nil && s.botSvc.Roster != nil {
+		if botID, _ := s.ResolveSessionBotCaller(id); botID != "" && botID != "main" {
+			if bp, ok := s.botSvc.Roster.Get(botID, true); ok && strings.TrimSpace(bp.WorkDir) != "" {
+				if fi, err := os.Stat(strings.TrimSpace(bp.WorkDir)); err == nil && fi.IsDir() {
+					return strings.TrimSpace(bp.WorkDir)
+				}
+			}
+		}
+	}
 	if s.mem != nil {
 		if sd, err := s.mem.SessionDir(id); err == nil && strings.TrimSpace(sd) != "" {
 			return sd
@@ -578,6 +587,48 @@ func (s *Shell) applyBackendModelIfChanged(targetBackend agent.Backend, effModel
 }
 
 // SessionKind returns the normalized kind ("main" | "side" | "workbench") for sessionID.
+// AllowedRootsForSession returns all directories legitimately accessible by
+// file-delivery and visual-QA tools in sessionID: its active working directory
+// (WorktreePath / WorkDir / Bot WorkDir), its private session directory, any
+// mounted project directories, and the global workspace root.
+func (s *Shell) AllowedRootsForSession(sessionID string) []string {
+	if s == nil {
+		return nil
+	}
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		id = mainSessionID
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	add(s.ActiveWorkDirForSession(id))
+	if rec := s.sessionByID(id); rec != nil {
+		add(rec.WorktreePath)
+		add(rec.WorkDir)
+	}
+	add(s.bizWorkbenchDir(id))
+	if s.mem != nil {
+		if sd, err := s.mem.SessionDir(id); err == nil {
+			add(sd)
+		}
+		add(s.mem.Root())
+	}
+	return out
+}
+
 func (s *Shell) SessionKind(sessionID string) string {
 	sessID := normalizeSessID(sessionID)
 	if sessID == mainSessionID {
@@ -587,6 +638,9 @@ func (s *Shell) SessionKind(sessionID string) string {
 		if k := strings.ToLower(strings.TrimSpace(rec.Kind)); k != "" {
 			return k
 		}
+	}
+	if strings.HasPrefix(sessID, "bot-sess-") || strings.HasPrefix(sessID, "task-") || strings.HasPrefix(sessID, "room-") {
+		return "bot"
 	}
 	return "side"
 }
@@ -1506,7 +1560,7 @@ func (s *Shell) abortActiveTurnForSwitch() {
 
 // startSideChat opens a brand-new isolated Side Chat (optionally mounted to a
 // Project) without disturbing or aborting any running Main Chat turn.
-func (s *Shell) startSideChat(title, eventSlug string) {
+func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 	if s.backendFactory == nil {
 		s.abortActiveTurnForSwitch()
 	}
@@ -1527,12 +1581,17 @@ func (s *Shell) startSideChat(title, eventSlug string) {
 	if slug != "" {
 		mounts = []string{slug}
 	}
+	var wd string
+	if len(workDir) > 0 {
+		wd = strings.TrimSpace(workDir[0])
+	}
 	rec := SessionRecord{
 		ID:              id,
 		Kind:            "side",
 		Title:           title,
 		Project:         slug,
 		MountedProjects: mounts,
+		WorkDir:         wd,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}

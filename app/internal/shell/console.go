@@ -454,7 +454,7 @@ func (s *Shell) SwitchToLiteFromConsole() {
 
 // StartWorkbenchSession creates a new T3-style Workbench session backed by pi-go
 // and switches the Console straight into Mode 3 Workbench.
-func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
+func (s *Shell) StartWorkbenchSession(title string, workDir ...string) SessionRecord {
 	s.ensureConsoleState()
 	s.rememberBotSession(s.activeSession())
 	now := s.data.Now()
@@ -487,12 +487,20 @@ func (s *Shell) StartWorkbenchSession(title string) SessionRecord {
 		}
 		wbID = fmt.Sprintf("wb-%d-%d", now.UnixNano(), n)
 	}
+	var wd string
+	if len(workDir) > 0 {
+		wd = strings.TrimSpace(workDir[0])
+	}
 	rec := SessionRecord{
 		ID:        wbID,
 		Kind:      "workbench",
 		Title:     strings.TrimSpace(title),
+		WorkDir:   wd,
 		CreatedAt: now,
 		UpdatedAt: now,
+	}
+	if wd != "" {
+		_ = s.bizSetWorkbenchDir(wbID, wd)
 	}
 	s.sess.records = append(s.sess.records, rec)
 	s.sess.activeID = rec.ID

@@ -54,13 +54,59 @@ func init() {
 	}
 }
 
+var (
+	reFixedOffset = regexp.MustCompile(`(?i)^(?:utc|gmt)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$`)
+	reLeadISODate = regexp.MustCompile(`(?i)^\s*(?:convert\s+)?(\d{4}-\d{2}-\d{2})\s+`)
+	reInlineOnISO = regexp.MustCompile(`(?i)\s+on\s+(\d{4}-\d{2}-\d{2})\b`)
+	reLeadConvert = regexp.MustCompile(`(?i)^\s*convert\s+`)
+	reParenNote   = regexp.MustCompile(`\s*[（(][^）)]*[）)]\s*`)
+	reClockMath   = regexp.MustCompile(`(?i)^\s*(\d{1,2}):(\d{2})\s*([+-])\s*(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|小时|m|min|mins|minute|minutes|分钟)\s*$`)
+)
+
+func loadZoneLocation(zone string) (*time.Location, error) {
+	if m := reFixedOffset.FindStringSubmatch(strings.TrimSpace(zone)); m != nil {
+		sign := 1
+		if m[1] == "-" {
+			sign = -1
+		}
+		hh, _ := strconv.Atoi(m[2])
+		mm := 0
+		if m[3] != "" {
+			mm, _ = strconv.Atoi(m[3])
+		}
+		if hh <= 14 && mm < 60 {
+			lbl := fmt.Sprintf("UTC%s%d", m[1], hh)
+			if mm > 0 {
+				lbl = fmt.Sprintf("UTC%s%02d:%02d", m[1], hh, mm)
+			}
+			return time.FixedZone(lbl, sign*(hh*3600+mm*60)), nil
+		}
+	}
+	return time.LoadLocation(zone)
+}
+
 func findCity(s string) (zone string, ok bool) {
-	orig := strings.TrimSpace(s)
+	orig := strings.TrimSpace(reParenNote.ReplaceAllString(s, " "))
+	orig = strings.Join(strings.Fields(orig), " ")
 	low := strings.ToLower(orig)
 	low = strings.TrimSuffix(low, " time")
 	low = strings.TrimSuffix(low, "时间")
 	if z, ok := cities[low]; ok {
 		return z, true
+	}
+	if reFixedOffset.MatchString(orig) {
+		return strings.ToUpper(strings.ReplaceAll(orig, " ", "")), true
+	}
+	// Strip trailing inline UTC/GMT annotation like "Beijing UTC+8" -> "Beijing".
+	if idx := strings.Index(low, " utc"); idx > 0 {
+		if z, ok := findCity(orig[:idx]); ok {
+			return z, true
+		}
+	}
+	if idx := strings.Index(low, " gmt"); idx > 0 {
+		if z, ok := findCity(orig[:idx]); ok {
+			return z, true
+		}
 	}
 	// Accept canonical IANA time zone IDs directly (e.g. "Asia/Tokyo", "America/New_York").
 	if strings.Contains(orig, "/") {
@@ -82,8 +128,8 @@ func zoneDisplayName(zone string) string {
 }
 
 var (
-	// "3pm Tokyo in Beijing", "15:00 london to new york", "9am PST in Beijing"
-	reZoneConv = regexp.MustCompile(`(?i)^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+([a-z0-9_/. ãé-]+?)\s+(?:in|to|=)\s+([a-z0-9_/. ãé-]+?)\s*$`)
+	// "3pm Tokyo in Beijing", "15:00 london to new york", "09:30 EST (UTC-5) to Beijing UTC+8 and Tokyo UTC+9"
+	reZoneConv = regexp.MustCompile(`(?i)^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+(.+?)\s+(?:in|to|=)\s+(.+?)\s*$`)
 	// "time difference between Asia/Shanghai and Asia/Tokyo in hours"
 	reZoneDiff = regexp.MustCompile(`(?i)^\s*(?:current\s+)?time\s+diff(?:erence)?\s+(?:between\s+)?([a-z0-9_/. ãé-]+?)\s+(?:and|vs\.?|to)\s+([a-z0-9_/. ãé-]+?)(?:\s+in\s+hours?)?\s*$`)
 	// "TIME Tokyo in Beijing" (current time in city A compared with city B)
@@ -99,28 +145,98 @@ var (
 )
 
 func askZone(q string, now time.Time) (Answer, bool) {
-	if m := reZoneConv.FindStringSubmatch(q); m != nil {
+	if m := reClockMath.FindStringSubmatch(q); m != nil {
+		hh, _ := strconv.Atoi(m[1])
+		mm, _ := strconv.Atoi(m[2])
+		if hh <= 23 && mm <= 59 {
+			delta, err := strconv.ParseFloat(m[4], 64)
+			if err == nil {
+				unit := strings.ToLower(m[5])
+				mins := int(delta*60 + 0.5)
+				if strings.HasPrefix(unit, "m") || unit == "分钟" {
+					mins = int(delta + 0.5)
+				}
+				if m[3] == "-" {
+					mins = -mins
+				}
+				base := time.Date(2000, 1, 10, hh, mm, 0, 0, time.UTC)
+				res := base.Add(time.Duration(mins) * time.Minute)
+				dayDiff := int(res.Sub(time.Date(2000, 1, 10, 0, 0, 0, 0, time.UTC)).Hours()/24)
+				if res.Day() < 10 {
+					dayDiff = res.Day() - 10
+				} else {
+					dayDiff = res.Day() - 10
+				}
+				suffix := ""
+				if dayDiff > 0 {
+					suffix = fmt.Sprintf(" (+%dd)", dayDiff)
+				} else if dayDiff < 0 {
+					suffix = fmt.Sprintf(" (%dd)", dayDiff)
+				}
+				out := res.Format("15:04") + suffix
+				return Answer{Kind: Zone, Text: out, Copy: res.Format("15:04")}, true
+			}
+		}
+	}
+	qClean := reLeadConvert.ReplaceAllString(q, "")
+	if dm := reLeadISODate.FindStringSubmatch(qClean); dm != nil {
+		if parsedDay, err := time.ParseInLocation("2006-01-02", dm[1], now.Location()); err == nil {
+			now = time.Date(parsedDay.Year(), parsedDay.Month(), parsedDay.Day(), 12, 0, 0, 0, now.Location())
+			qClean = strings.TrimSpace(qClean[len(dm[0]):])
+		}
+	} else if dm := reInlineOnISO.FindStringSubmatch(qClean); dm != nil {
+		if parsedDay, err := time.ParseInLocation("2006-01-02", dm[1], now.Location()); err == nil {
+			now = time.Date(parsedDay.Year(), parsedDay.Month(), parsedDay.Day(), 12, 0, 0, 0, now.Location())
+			qClean = strings.TrimSpace(reInlineOnISO.ReplaceAllString(qClean, " "))
+		}
+	}
+	if m := reZoneConv.FindStringSubmatch(qClean); m != nil {
 		fromZ, ok1 := findCity(m[4])
-		toZ, ok2 := findCity(m[5])
-		if !ok1 || !ok2 {
-			return Answer{}, false
-		}
-		h, _ := strconv.Atoi(m[1])
-		min := 0
-		if m[2] != "" {
-			min, _ = strconv.Atoi(m[2])
-		}
-		switch strings.ToLower(m[3]) {
-		case "pm":
-			if h < 12 {
-				h += 12
+		if ok1 {
+			h, _ := strconv.Atoi(m[1])
+			min := 0
+			if m[2] != "" {
+				min, _ = strconv.Atoi(m[2])
 			}
-		case "am":
-			if h == 12 {
-				h = 0
+			switch strings.ToLower(m[3]) {
+			case "pm":
+				if h < 12 {
+					h += 12
+				}
+			case "am":
+				if h == 12 {
+					h = 0
+				}
+			}
+			if toZ, ok2 := findCity(m[5]); ok2 {
+				return convertZone(h, min, fromZ, toZ, now)
+			}
+			// Multi-target conversion: e.g. "to Beijing UTC+8 and Tokyo UTC+9"
+			if strings.Contains(strings.ToLower(m[5]), " and ") {
+				rawTargets := regexp.MustCompile(`(?i)\s+and\s+`).Split(m[5], -1)
+				if len(rawTargets) >= 2 && len(rawTargets) <= 5 {
+					var texts, copies []string
+					allOK := true
+					for _, rt := range rawTargets {
+						tz, okT := findCity(rt)
+						if !okT {
+							allOK = false
+							break
+						}
+						ans, okC := convertZone(h, min, fromZ, tz, now)
+						if !okC {
+							allOK = false
+							break
+						}
+						texts = append(texts, ans.Text)
+						copies = append(copies, ans.Copy)
+					}
+					if allOK {
+						return Answer{Kind: Zone, Text: strings.Join(texts, "; "), Copy: strings.Join(copies, "; ")}, true
+					}
+				}
 			}
 		}
-		return convertZone(h, min, fromZ, toZ, now)
 	}
 	if m := reZoneConvZh.FindStringSubmatch(q); m != nil {
 		fromZ, ok1 := findCity(m[1])
@@ -181,7 +297,7 @@ func askZone(q string, now time.Time) (Answer, bool) {
 }
 
 func nowIn(zone string, now time.Time) (Answer, bool) {
-	loc, err := time.LoadLocation(zone)
+	loc, err := loadZoneLocation(zone)
 	if err != nil {
 		return Answer{}, false
 	}
@@ -194,8 +310,8 @@ func nowIn(zone string, now time.Time) (Answer, bool) {
 }
 
 func diffZones(zoneA, zoneB string, now time.Time) (Answer, bool) {
-	locA, err1 := time.LoadLocation(zoneA)
-	locB, err2 := time.LoadLocation(zoneB)
+	locA, err1 := loadZoneLocation(zoneA)
+	locB, err2 := loadZoneLocation(zoneB)
 	if err1 != nil || err2 != nil {
 		return Answer{}, false
 	}
@@ -224,8 +340,8 @@ func convertZone(h, min int, fromZ, toZ string, now time.Time) (Answer, bool) {
 	if h > 23 || min > 59 {
 		return Answer{}, false
 	}
-	from, err1 := time.LoadLocation(fromZ)
-	to, err2 := time.LoadLocation(toZ)
+	from, err1 := loadZoneLocation(fromZ)
+	to, err2 := loadZoneLocation(toZ)
 	if err1 != nil || err2 != nil {
 		return Answer{}, false
 	}

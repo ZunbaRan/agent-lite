@@ -352,10 +352,18 @@ func start() error {
 				coreSrv, studio, worker := mcp.SessionServersForKind(sessID, sessKind, sessCwd)
 				// Freeze an immutable per-session SystemPrompt in memory so concurrent
 				// sessions never race on the shared agentDir/SYSTEM.md disk file.
-				sessSysPrompt := buildSystemPrompt(promptProfile, agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
-				if sh != nil {
+				var sessSysPrompt string
+				if sh != nil && sessKind == "bot" {
 					if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
-						sessSysPrompt = botPrompt + "\n\n" + sessSysPrompt
+						sessSysPrompt = botPrompt + "\n\n" + buildSpecialistBotExecutionTail(memStore)
+					}
+				}
+				if sessSysPrompt == "" {
+					sessSysPrompt = buildSystemPrompt(promptProfile, agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
+					if sh != nil {
+						if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
+							sessSysPrompt = botPrompt + "\n\n" + sessSysPrompt
+						}
 					}
 				}
 				spg := pigo.New(pigo.Config{
@@ -451,6 +459,7 @@ func start() error {
 	// The shared transport belongs to Main, even when another tab is visible.
 	mainInvocation := mcpserver.Invocation{SessionID: mainSessionID, Principal: "agent", WorkDir: sh.ActiveWorkDirForSession(mainSessionID)}
 	mcp.SetInvocationResolver(func(context.Context) mcpserver.Invocation { return mainInvocation })
+	mcp.SetAllowedRootsResolver(sh.AllowedRootsForSession)
 	mcp.SetDeliveryHandler(sh.HandleDelivery)
 	mcp.SetArtifactOpener(sh.OpenArtifact)
 	ui.set(sh.UI())
@@ -805,12 +814,49 @@ func loadDisabledSet(settingPath string, dir *store.Dir, kind string) map[string
 	return out
 }
 
+var workbenchExcludedSkills = map[string]bool{
+	"agent-lite-design":       true,
+	"agent-lite-app-builder":  true,
+	"agent-lite-proactive":    true,
+	"agent-lite-check-script": true,
+	"koi-pond":                true,
+	"pixel-stroll":            true,
+	"legal-practice":          true,
+}
+
+func buildSpecialistBotExecutionTail(memStore *memory.Store) string {
+	memSnap := ""
+	if memStore != nil {
+		memSnap = strings.TrimSpace(memStore.StaticUserPrompt())
+	}
+	if memSnap == "" {
+		memSnap = "(No saved user preferences yet.)"
+	}
+	return `## Specialist Execution & Verification Rules
+- You have full local execution (` + "`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`, `subagent`, `bg_proc_*`" + `) plus ` + "`quick_calc`, `web_search`, `memory`, `artifact_manage`, `send_file`, `send_media`, `send_widget`, and `show_card`" + `.
+- Use ` + "`quick_calc`" + ` for arithmetic, unit conversions, and time zones; verify code changes with real tests (` + "`pytest`, `go test -race`, `node --test`" + `) and keep git repos clean (` + "`__pycache__`" + `/temp files removed before final commits).
+- For interactive multi-variable calculators/dashboards, deliver self-contained zero-CDN HTML/CSS/JS/SVG via ` + "`send_widget`" + ` (run ` + "`artifact_visual_qa`" + ` at most once; do not run Playwright screenshot loops unless asked).
+- Honor ` + "`[active_rules]`" + ` priority (L1 > L2 > L3 > Project > turn) and ` + "`[auto_recall]`" + ` project boundaries (never write into unmounted projects; never read ` + "`clipboard.json`" + `).
+- User Profile (USER.md):
+` + memSnap
+}
+
 // buildSystemPrompt renders a static, KV-Cache-friendly system prompt for
 // either the "bot" (Personal Agent) or "workbench" (Engineering Workspace)
 // profile. Progressive disclosure (3-tier): only compact 1-line skill/module
 // indices go into the system prompt; full playbooks load on demand via skill_read.
 func buildSystemPrompt(profile, agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry, sh *shell.Shell) string {
 	disabledSkills := loadDisabledSet(settingPath, dir, "skills")
+	if profile == "workbench" {
+		merged := make(map[string]bool, len(disabledSkills)+len(workbenchExcludedSkills))
+		for k, v := range disabledSkills {
+			merged[k] = v
+		}
+		for k := range workbenchExcludedSkills {
+			merged[k] = true
+		}
+		disabledSkills = merged
+	}
 	disabledApps := loadDisabledSet(settingPath, dir, "apps")
 	skillsIdx := sysmgr.NewSkillStore(agentDir).CatalogSection(disabledSkills)
 	if profile != "workbench" {

@@ -350,11 +350,17 @@ func evalQuickCalcBatch(raw string, now time.Time) (string, string, bool) {
 	})
 	var parts []string
 	for _, p := range rawParts {
-		if p = strings.TrimSpace(p); p != "" {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		// Also split comma-separated top-level variable assignments like "P=2400000, r=0.0385/12, n=240".
+		if subAssigns, ok := splitTopLevelCommaAssignments(p); ok {
+			parts = append(parts, subAssigns...)
+		} else {
 			parts = append(parts, p)
 		}
 	}
-	if len(parts) == 0 || len(parts) > 16 {
+	if len(parts) == 0 || len(parts) > 20 {
 		return "", "", false
 	}
 
@@ -405,6 +411,40 @@ func evalQuickCalcBatch(raw string, now time.Time) (string, string, bool) {
 		}
 	}
 	return strings.Join(texts, "; "), strings.Join(copies, "; "), true
+}
+
+func splitTopLevelCommaAssignments(s string) ([]string, bool) {
+	if !strings.Contains(s, ",") || !strings.Contains(s, "=") {
+		return nil, false
+	}
+	var segs []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				segs = append(segs, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	segs = append(segs, strings.TrimSpace(s[start:]))
+	if len(segs) < 2 {
+		return nil, false
+	}
+	for _, seg := range segs {
+		if _, _, ok := splitCalcAssignment(seg); !ok {
+			return nil, false
+		}
+	}
+	return segs, true
 }
 
 func splitCalcAssignment(stmt string) (name, rhs string, ok bool) {

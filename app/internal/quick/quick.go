@@ -32,7 +32,7 @@ type Answer struct {
 // are evaluated left-to-right and returned together.
 func Ask(q string, now time.Time) (Answer, bool) {
 	q = strings.TrimSpace(q)
-	if q == "" || len([]rune(q)) > 200 {
+	if q == "" || len([]rune(q)) > 600 {
 		return Answer{}, false
 	}
 	if strings.ContainsAny(q, ";；") {
@@ -43,7 +43,7 @@ func Ask(q string, now time.Time) (Answer, bool) {
 				parts = append(parts, p)
 			}
 		}
-		if len(parts) >= 2 && len(parts) <= 8 {
+		if len(parts) >= 2 && len(parts) <= 12 {
 			var texts, copies []string
 			var kind Kind
 			allOK := true
@@ -73,7 +73,7 @@ func Ask(q string, now time.Time) (Answer, bool) {
 
 func askSingle(q string, now time.Time) (Answer, bool) {
 	q = strings.TrimSpace(q)
-	if q == "" || len([]rune(q)) > 120 {
+	if q == "" || len([]rune(q)) > 240 {
 		return Answer{}, false
 	}
 	q = strings.TrimRight(q, " \t?？=")

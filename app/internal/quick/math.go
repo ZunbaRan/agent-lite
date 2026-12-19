@@ -12,13 +12,28 @@ import (
 var (
 	rePercentOf = regexp.MustCompile(`(?i)^\s*([\d.,]+)\s*%\s*(?:of|的)\s*([\d.,]+)\s*$`)
 	reAsPercent = regexp.MustCompile(`(?i)^\s*(.+?)\s*(?:as\s+a?\s*percent(?:age)?|in\s+percent(?:age)?|as\s*%|in\s*%|百分比|占多少%|是多少%)\s*$`)
-	reMathChars = regexp.MustCompile(`^[\d\s.,+\-*/×÷x^()%]+$|^[\d\s.,+\-*/×÷x^()%]*(sqrt)[\d\s.,+\-*/×÷x^()%]*$`)
-	reHasOp     = regexp.MustCompile(`[\d)]\s*[+\-*/×÷x^%]|sqrt|\)\s*\(`)
-	reThousands = regexp.MustCompile(`(\d),(\d{3})`)
+	reMathChars = regexp.MustCompile(`^[\d\s.,+\-*/×÷x^()%]+$|^[\d\s.,+\-*/×÷x^()%]*(sqrt|round|floor|ceil|abs|min|max|pow)[\d\s.,+\-*/×÷x^()%a-z]*$`)
+	reHasOp     = regexp.MustCompile(`[\d)]\s*[+\-*/×÷x^%]|sqrt|round|floor|ceil|abs|min|max|pow|\)\s*\(`)
+	reTimesX    = regexp.MustCompile(`([\d)])\s*x\s*([\d(])`)
 	rePlusPct   = regexp.MustCompile(`^(.+?)\s*([+\-])\s*([\d.]+)\s*%$`)
+	reRoundTo   = regexp.MustCompile(`(?i)^\s*(.+?)\s*(?:,?\s*round(?:ed)?\s+to\s+(\d+)\s*(?:decimal(?:\s+places?)?|decimals|dp)?|保留\s*(\d+)\s*位小数)\s*$`)
 )
 
 func askMath(q string, _ time.Time) (Answer, bool) {
+	if m := reRoundTo.FindStringSubmatch(q); m != nil {
+		dStr := m[2]
+		if dStr == "" {
+			dStr = m[3]
+		}
+		if d, err := strconv.Atoi(dStr); err == nil && d >= 0 && d <= 10 {
+			if v, err := Eval(strings.TrimSpace(m[1])); err == nil {
+				p10 := math.Pow(10, float64(d))
+				rv := math.Round(v*p10) / p10
+				formatted := strconv.FormatFloat(rv, 'f', d, 64)
+				return Answer{Kind: Math, Text: formatted, Copy: formatted}, true
+			}
+		}
+	}
 	if m := reAsPercent.FindStringSubmatch(q); m != nil {
 		inner := strings.TrimSpace(m[1])
 		if v, err := Eval(inner); err == nil {
@@ -91,11 +106,25 @@ func parseNum(s string) (float64, error) {
 // Eval evaluates an arithmetic expression: + - * / ^ (or ** and ×÷x),
 // parentheses, unary minus, a trailing % on a number (divides by 100), and
 // sqrt(…).
+func stripThousands(s string) string {
+	b := []byte(s)
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); i++ {
+		if b[i] == ',' && i > 0 && b[i-1] >= '0' && b[i-1] <= '9' &&
+			i+3 < len(b) && b[i+1] >= '0' && b[i+1] <= '9' && b[i+2] >= '0' && b[i+2] <= '9' && b[i+3] >= '0' && b[i+3] <= '9' &&
+			(i+4 == len(b) || b[i+4] < '0' || b[i+4] > '9') {
+			continue
+		}
+		out = append(out, b[i])
+	}
+	return string(out)
+}
+
 func Eval(expr string) (float64, error) {
 	s := strings.ToLower(expr)
-	s = reThousands.ReplaceAllString(s, "$1$2")
-	s = reThousands.ReplaceAllString(s, "$1$2")
-	s = strings.NewReplacer("×", "*", "÷", "/", "**", "^", "x", "*").Replace(s)
+	s = stripThousands(s)
+	s = strings.NewReplacer("×", "*", "÷", "/", "**", "^").Replace(s)
+	s = reTimesX.ReplaceAllString(s, "$1*$2")
 	p := &parser{s: s}
 	v, err := p.expr()
 	if err != nil {
@@ -247,6 +276,81 @@ func (p *parser) atom() (float64, error) {
 			return 0, fmt.Errorf("sqrt of a negative number")
 		}
 		v = math.Sqrt(a)
+	case c >= 'a' && c <= 'z':
+		j := p.i
+		for j < len(p.s) && p.s[j] >= 'a' && p.s[j] <= 'z' {
+			j++
+		}
+		fn := p.s[p.i:j]
+		p.i = j
+		if p.peek() != '(' {
+			return 0, fmt.Errorf("unexpected %q", fn)
+		}
+		p.i++
+		var args []float64
+		for {
+			a, err := p.expr()
+			if err != nil {
+				return 0, err
+			}
+			args = append(args, a)
+			if p.peek() == ',' {
+				p.i++
+				continue
+			}
+			break
+		}
+		if p.peek() != ')' {
+			return 0, fmt.Errorf("missing ) in %s", fn)
+		}
+		p.i++
+		switch fn {
+		case "round":
+			if len(args) == 1 {
+				v = math.Round(args[0])
+			} else if len(args) == 2 {
+				pow10 := math.Pow(10, math.Round(args[1]))
+				v = math.Round(args[0]*pow10) / pow10
+			} else {
+				return 0, fmt.Errorf("round expects 1 or 2 args")
+			}
+		case "floor":
+			if len(args) != 1 {
+				return 0, fmt.Errorf("floor expects 1 arg")
+			}
+			v = math.Floor(args[0])
+		case "ceil":
+			if len(args) != 1 {
+				return 0, fmt.Errorf("ceil expects 1 arg")
+			}
+			v = math.Ceil(args[0])
+		case "abs":
+			if len(args) != 1 {
+				return 0, fmt.Errorf("abs expects 1 arg")
+			}
+			v = math.Abs(args[0])
+		case "pow":
+			if len(args) != 2 {
+				return 0, fmt.Errorf("pow expects 2 args")
+			}
+			v = math.Pow(args[0], args[1])
+		case "min":
+			v = args[0]
+			for _, x := range args[1:] {
+				if x < v {
+					v = x
+				}
+			}
+		case "max":
+			v = args[0]
+			for _, x := range args[1:] {
+				if x > v {
+					v = x
+				}
+			}
+		default:
+			return 0, fmt.Errorf("unknown function %q", fn)
+		}
 	case c >= '0' && c <= '9' || c == '.':
 		j := p.i
 		for j < len(p.s) && (p.s[j] >= '0' && p.s[j] <= '9' || p.s[j] == '.') {

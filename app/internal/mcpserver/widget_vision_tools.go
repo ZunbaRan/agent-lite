@@ -154,14 +154,32 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 	return artifactResult(out)
 }
 
-func (s *Server) workspaceRootFor(inv Invocation) string {
-	if root := strings.TrimSpace(inv.WorkDir); root != "" {
-		return root
+func (s *Server) allowedRootsFor(inv Invocation) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	add(inv.WorkDir)
+	if s.allowedRootsResolver != nil && strings.TrimSpace(inv.SessionID) != "" {
+		for _, r := range s.allowedRootsResolver(inv.SessionID) {
+			add(r)
+		}
 	}
 	if s.memStore != nil {
-		return strings.TrimSpace(s.memStore.Root())
+		add(s.memStore.Root())
 	}
-	return ""
+	return out
 }
 
 func (s *Server) resolveTargetBytes(ctx context.Context, rawPath, rawArtifactID string) (safePath string, wsRoot string, data []byte, art *artifact.Artifact, err error) {
@@ -174,10 +192,10 @@ func (s *Server) resolveTargetBytes(ctx context.Context, rawPath, rawArtifactID 
 	if (pathArg == "") == (artID == "") {
 		return "", "", nil, nil, errors.New("provide either path or artifact_id")
 	}
-	wsRoot = s.workspaceRootFor(inv)
+	roots := s.allowedRootsFor(inv)
 
 	if pathArg != "" {
-		if wsRoot == "" {
+		if len(roots) == 0 {
 			return "", "", nil, nil, errors.New("workspace root is not configured")
 		}
 		for _, part := range strings.FieldsFunc(pathArg, func(r rune) bool { return r == '/' || r == '\\' }) {
@@ -185,60 +203,80 @@ func (s *Server) resolveTargetBytes(ctx context.Context, rawPath, rawArtifactID 
 				return "", "", nil, nil, errors.New("path traversal outside workspace is not allowed")
 			}
 		}
-		rootAbs, err := filepath.Abs(wsRoot)
-		if err != nil {
-			return "", "", nil, nil, err
-		}
-		rel := pathArg
-		if filepath.IsAbs(rel) {
-			rel, err = filepath.Rel(rootAbs, rel)
-			if err != nil {
-				return "", "", nil, nil, errors.New("path is outside workspace")
+		var firstErr error
+		matchedAnyRoot := false
+		for _, rootAbs := range roots {
+			rel := pathArg
+			if filepath.IsAbs(rel) {
+				var relErr error
+				rel, relErr = filepath.Rel(rootAbs, rel)
+				if relErr != nil {
+					continue
+				}
 			}
+			if !filepath.IsLocal(rel) || strings.Contains(rel, ":") {
+				continue
+			}
+			matchedAnyRoot = true
+			root, openErr := os.OpenRoot(rootAbs)
+			if openErr != nil {
+				if firstErr == nil {
+					firstErr = openErr
+				}
+				continue
+			}
+			st, statErr := root.Stat(rel)
+			if statErr != nil {
+				_ = root.Close()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("cannot read workspace file: %w", statErr)
+				}
+				continue
+			}
+			if !st.Mode().IsRegular() {
+				_ = root.Close()
+				return "", "", nil, nil, errors.New("path must reference a regular file")
+			}
+			if st.Size() > maxVisionFileBytes {
+				_ = root.Close()
+				return "", "", nil, nil, errors.New("file exceeds 32 MiB limit")
+			}
+			f, fErr := root.Open(rel)
+			if fErr != nil {
+				_ = root.Close()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("cannot open workspace file: %w", fErr)
+				}
+				continue
+			}
+			buf, rErr := io.ReadAll(io.LimitReader(f, maxVisionFileBytes+1))
+			_ = f.Close()
+			_ = root.Close()
+			if rErr != nil {
+				return "", "", nil, nil, rErr
+			}
+			if len(buf) > maxVisionFileBytes {
+				return "", "", nil, nil, errors.New("file exceeds 32 MiB limit")
+			}
+			candidate := filepath.Join(rootAbs, rel)
+			if evalRoot, e1 := filepath.EvalSymlinks(rootAbs); e1 == nil {
+				if evalTarget, e2 := filepath.EvalSymlinks(candidate); e2 == nil {
+					relEval, e3 := filepath.Rel(evalRoot, evalTarget)
+					if e3 != nil || !filepath.IsLocal(relEval) {
+						return "", "", nil, nil, errors.New("symlink escapes workspace")
+					}
+					candidate = evalTarget
+				}
+			}
+			return candidate, rootAbs, buf, nil, nil
 		}
-		if !filepath.IsLocal(rel) || strings.Contains(rel, ":") {
+		if !matchedAnyRoot {
 			return "", "", nil, nil, errors.New("path is outside workspace")
 		}
-		root, err := os.OpenRoot(rootAbs)
-		if err != nil {
-			return "", "", nil, nil, err
+		if firstErr != nil {
+			return "", "", nil, nil, firstErr
 		}
-		defer root.Close()
-
-		st, err := root.Stat(rel)
-		if err != nil {
-			return "", "", nil, nil, fmt.Errorf("cannot read workspace file: %w", err)
-		}
-		if !st.Mode().IsRegular() {
-			return "", "", nil, nil, errors.New("path must reference a regular file")
-		}
-		if st.Size() > maxVisionFileBytes {
-			return "", "", nil, nil, errors.New("file exceeds 32 MiB limit")
-		}
-		f, err := root.Open(rel)
-		if err != nil {
-			return "", "", nil, nil, fmt.Errorf("cannot open workspace file: %w", err)
-		}
-		defer f.Close()
-		buf, err := io.ReadAll(io.LimitReader(f, maxVisionFileBytes+1))
-		if err != nil {
-			return "", "", nil, nil, err
-		}
-		if len(buf) > maxVisionFileBytes {
-			return "", "", nil, nil, errors.New("file exceeds 32 MiB limit")
-		}
-
-		candidate := filepath.Join(rootAbs, rel)
-		if evalRoot, e1 := filepath.EvalSymlinks(rootAbs); e1 == nil {
-			if evalTarget, e2 := filepath.EvalSymlinks(candidate); e2 == nil {
-				relEval, e3 := filepath.Rel(evalRoot, evalTarget)
-				if e3 != nil || !filepath.IsLocal(relEval) {
-					return "", "", nil, nil, errors.New("symlink escapes workspace")
-				}
-				candidate = evalTarget
-			}
-		}
-		return candidate, rootAbs, buf, nil, nil
+		return "", "", nil, nil, errors.New("path is outside workspace")
 	}
 
 	if s.artifactSvc == nil {

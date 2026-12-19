@@ -382,6 +382,9 @@ func (s *Shell) ComputerUseDriver() mcpserver.ComputerUseDriver {
 }
 
 func (d shellComputerUseDriver) Inspect(_ context.Context, app string, maxDepth int) (mcpserver.DesktopInspectResult, error) {
+	if pid, _, _, rerr := macos.ResolveTargetAppPID(app); rerr == nil && pid == os.Getpid() {
+		return mcpserver.DesktopInspectResult{}, fmt.Errorf("cannot run AX desktop_inspect against Agent Lite's own process (PID %d); use ui_control or app_control to inspect Agent Lite surfaces", pid)
+	}
 	snap, err := macos.InspectAppAX(app, maxDepth)
 	if err != nil {
 		return mcpserver.DesktopInspectResult{}, err
@@ -411,6 +414,9 @@ func (d shellComputerUseDriver) Inspect(_ context.Context, app string, maxDepth 
 }
 
 func (d shellComputerUseDriver) Act(_ context.Context, req mcpserver.DesktopActRequest) (mcpserver.DesktopActResult, error) {
+	if pid, _, _, rerr := macos.ResolveTargetAppPID(req.App); rerr == nil && pid == os.Getpid() {
+		return mcpserver.DesktopActResult{}, fmt.Errorf("cannot run AX desktop_act against Agent Lite's own process (PID %d); use ui_control or app_control to operate Agent Lite surfaces", pid)
+	}
 	out, err := macos.PerformBackgroundAction(req.App, macos.BackgroundAction{
 		Kind:        req.Action,
 		Ref:         req.Ref,

@@ -164,8 +164,9 @@ type Server struct {
 	artifactCardOpener func(c card.Card)
 	artifactSvc        *artifact.Service
 	artifactOpener     func(sessionID, artifactID, revisionID, mode string)
-	deliveryHandler    func(artifact.DeliveryRecord)
-	invocationResolver func(context.Context) Invocation
+	deliveryHandler      func(artifact.DeliveryRecord)
+	invocationResolver   func(context.Context) Invocation
+	allowedRootsResolver func(sessionID string) []string
 	bindings           map[*mcp.Server][]toolBinding
 	a2aNode            *a2a.Node
 	a2aToggle          func(on bool, port int) (a2a.StatusSnapshot, error)
@@ -225,8 +226,9 @@ type toolBinding struct {
 }
 
 var (
-	// workbenchExcludedCoreTools omits personal-life CRUD tools from Workbench
-	// threads so engineering sessions start with a leaner, higher-signal schema.
+	// workbenchExcludedCoreTools omits personal-life CRUD tools, floating Card UI
+	// tools, and L2 Custom App record tools from Workbench threads so engineering
+	// sessions run with a razor-lean, mainstream Agent-Thread schema.
 	workbenchExcludedCoreTools = map[string]bool{
 		"todo_add":        true,
 		"todo_list":       true,
@@ -245,17 +247,88 @@ var (
 		"snippet_add":     true,
 		"snippet_list":    true,
 		"snippet_delete":  true,
+		"show_card":       true,
+		"show_chips":      true,
+		"open_fragment":   true,
+		"update_fragment": true,
+		"close_fragment":  true,
+		"ui_control":      true,
+		"catalog_list":    true,
+		"plugin_records":  true,
+		"clip_copy":       true,
 	}
-	// workbenchExcludedStudioTools omits Bot-only personal automation / A2A tools.
+	// workbenchExcludedStudioTools omits personal automation, A2A, L2 Custom App
+	// builder, AppKit/Module UI, and Multi-Bot tools from Workbench threads,
+	// retaining only pure workspace, child-thread, connector, and traditional Artifact tools.
 	workbenchExcludedStudioTools = map[string]bool{
-		"a2a_manage":      true,
-		"inbox_manage":    true,
-		"ideas_manage":    true,
-		"calendar_manage": true,
-		"schedule_manage": true,
+		"a2a_manage":       true,
+		"inbox_manage":     true,
+		"ideas_manage":     true,
+		"calendar_manage":  true,
+		"schedule_manage":  true,
+		"plugin_templates": true,
+		"plugin_validate":  true,
+		"plugin_create":    true,
+		"plugin_uninstall": true,
+		"app_control":      true,
+		"module_control":   true,
+		"list_bots":        true,
+		"message_bot":      true,
+		"note_bot":         true,
+		"post_to_group":    true,
+		"delegate_work":    true,
+		"read_own_chat":    true,
+		"read_group_chat":  true,
+		"use_pack":         true,
+		"drop_pack":        true,
+		"bot_admin":        true,
+	}
+	// specialistBotExcludedCoreTools trims personal-life CRUD, floating window
+	// layout tools, and L2 Custom App record tools from dedicated specialist Bots
+	// (`kind == "bot"`), while keeping show_card, quick_calc, web_search, memory, and skill_read.
+	specialistBotExcludedCoreTools = map[string]bool{
+		"todo_add":        true,
+		"todo_list":       true,
+		"todo_update":     true,
+		"todo_complete":   true,
+		"todo_delete":     true,
+		"reminder_set":    true,
+		"reminder_list":   true,
+		"reminder_cancel": true,
+		"timer_start":     true,
+		"timer_list":      true,
+		"timer_cancel":    true,
+		"note_add":        true,
+		"note_search":     true,
+		"note_delete":     true,
+		"snippet_add":     true,
+		"snippet_list":    true,
+		"snippet_delete":  true,
+		"show_chips":      true,
+		"open_fragment":   true,
+		"update_fragment": true,
+		"close_fragment":  true,
+		"ui_control":      true,
+		"catalog_list":    true,
+		"plugin_records":  true,
+	}
+	// specialistBotExcludedStudioTools trims Chief-only, Workbench-only, and heavy
+	// L2 Custom App builder schemas from specialist Bots (`kind == "bot"`).
+	specialistBotExcludedStudioTools = map[string]bool{
+		"chat_session":     true,
+		"bot_admin":        true,
+		"plugin_templates": true,
+		"plugin_validate":  true,
+		"plugin_create":    true,
+		"plugin_uninstall": true,
+		"a2a_manage":       true,
+		"inbox_manage":     true,
+		"ideas_manage":     true,
+		"calendar_manage":  true,
+		"module_control":   true,
 	}
 	// nonMainBotExcludedStudioTools omits Workbench-only and Chief-only tools from
-	// regular side/specialist Bot sessions (while "main" Chief retains full access).
+	// regular Muse side chats (while "main" Chief retains full access).
 	nonMainBotExcludedStudioTools = map[string]bool{
 		"chat_session": true,
 		"bot_admin":    true,
@@ -269,7 +342,7 @@ func newCoreServer() *mcp.Server {
 
 func newWorkbenchCoreServer() *mcp.Server {
 	return mcp.NewServer(&mcp.Implementation{Name: "lite", Title: "Agent Lite Workbench", Version: "0.1.0"},
-		&mcp.ServerOptions{Instructions: "Agent Lite Workbench core tools: UI cards, progressive skill reader, memory, quick_calc, and web_search."})
+		&mcp.ServerOptions{Instructions: "Agent Lite Workbench core tools: progressive skill reader, memory, quick_calc, and web_search."})
 }
 
 func newStudioServer() *mcp.Server {
@@ -300,6 +373,9 @@ func (s *Server) SessionServersForKind(id, kind string, workDir ...string) (core
 	if strings.TrimSpace(id) == "main" || k == "main" {
 		// Amphibious Chief ("main") spans Muse, Thread (chat_session), and Multi-Bot (bot_admin).
 		return s.sessionServersFiltered(id, k, nil, nil, workDir...)
+	}
+	if k == "bot" {
+		return s.sessionServersFiltered(id, k, specialistBotExcludedCoreTools, specialistBotExcludedStudioTools, workDir...)
 	}
 	return s.sessionServersFiltered(id, k, nil, nonMainBotExcludedStudioTools, workDir...)
 }
@@ -457,6 +533,9 @@ func (s *Server) SetArtifactOpener(fn func(sessionID, artifactID, revisionID, mo
 	s.artifactOpener = fn
 }
 func (s *Server) SetDeliveryHandler(fn func(artifact.DeliveryRecord)) { s.deliveryHandler = fn }
+func (s *Server) SetAllowedRootsResolver(fn func(sessionID string) []string) {
+	s.allowedRootsResolver = fn
+}
 
 func (s *Server) invocation(ctx context.Context) Invocation {
 	inv, ok := InvocationFromContext(ctx)

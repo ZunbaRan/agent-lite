@@ -1821,6 +1821,8 @@ func stripInternalDirectives(txt string) string {
 		txt = stripPaired(txt, "[user_annotations]", "[/user_annotations]")
 		txt = stripPaired(txt, "[workbench_context]", "[/workbench_context]")
 		txt = stripPaired(txt, "<delegated_source>", "</delegated_source>")
+		txt = stripPaired(txt, "<bot_inbox_updates>", "</bot_inbox_updates>")
+		txt = stripPaired(txt, "<bot_inbox_notes>", "</bot_inbox_notes>")
 		txt = stripPaired(txt, "[auto_recall]", "[/auto_recall]")
 		txt = stripPaired(txt, "[appshot_context]", "[/appshot_context]")
 		txt = stripPaired(txt, "[attached_files]", "[/attached_files]")

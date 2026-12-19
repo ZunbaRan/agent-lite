@@ -17,21 +17,21 @@ import (
 type Result = mcp.CallToolResult
 
 type idsIn struct {
-	IDs []string `json:"ids" jsonschema:"item IDs from a list result"`
+	IDs []string `json:"ids" jsonschema:"item IDs"`
 }
 
 type todoItemIn struct {
 	Title string `json:"title" jsonschema:"short task text"`
-	Due   string `json:"due,omitempty" jsonschema:"optional due: ISO 8601 local time (2026-11-11T16:00) or a date (2026-11-11)"`
+	Due   string `json:"due,omitempty" jsonschema:"ISO 8601 local time or YYYY-MM-DD"`
 }
 
 func (s *Server) addAppTools() {
 	d := s.Data
 
 	// ----- todos -----
-	add(s, "todo_list", "List todos. Filters: open, today (overdue, due today, undated), overdue, done, all.",
+	add(s, "todo_list", "List todos (open, today, overdue, done, all).",
 		func(ctx context.Context, in struct {
-			Filter string `json:"filter,omitempty" jsonschema:"open (default), today, overdue, done or all"`
+			Filter string `json:"filter,omitempty" jsonschema:"open|today|overdue|done|all"`
 		}) (*Result, any, error) {
 			f := apps.Filter(in.Filter)
 			if f == "" {
@@ -74,9 +74,9 @@ func (s *Server) addAppTools() {
 			return textResult(b.String(), map[string]any{"todos": rows})
 		})
 
-	add(s, "todo_add", "Add one or more todos in one call (1 to 20).",
+	add(s, "todo_add", "Add 1-20 todos.",
 		func(ctx context.Context, in struct {
-			Items []todoItemIn `json:"items" jsonschema:"the todos to add"`
+			Items []todoItemIn `json:"items" jsonschema:"todos to add"`
 		}) (*Result, any, error) {
 			if len(in.Items) == 0 || len(in.Items) > 20 {
 				return fail("items must hold 1 to 20 todos, got %d", len(in.Items))
@@ -123,12 +123,12 @@ func (s *Server) addAppTools() {
 			return textResult(fmt.Sprintf("completed %d", len(changed)), nil)
 		})
 
-	add(s, "todo_update", "Change todos: a new title, a new due date, or clear_due to remove it. Use it to reschedule.",
+	add(s, "todo_update", "Update or reschedule todos (title, due, or clear_due).",
 		func(ctx context.Context, in struct {
 			IDs      []string `json:"ids" jsonschema:"todo IDs"`
-			Title    string   `json:"title,omitempty" jsonschema:"new title (only with one ID)"`
-			Due      string   `json:"due,omitempty" jsonschema:"new due: ISO 8601 local time or a date"`
-			ClearDue bool     `json:"clear_due,omitempty" jsonschema:"remove the due date"`
+			Title    string   `json:"title,omitempty" jsonschema:"new title (single ID)"`
+			Due      string   `json:"due,omitempty" jsonschema:"ISO 8601 time or date"`
+			ClearDue bool     `json:"clear_due,omitempty" jsonschema:"clear due date"`
 		}) (*Result, any, error) {
 			if bad := s.unknown(in.IDs, func(id string) bool { _, ok := d.Todos.Get(id); return ok }); bad != "" {
 				return fail("unknown todo IDs %s; call todo_list for valid IDs", bad)
@@ -158,7 +158,7 @@ func (s *Server) addAppTools() {
 			return textResult(fmt.Sprintf("updated %d", len(changed)), nil)
 		})
 
-	add(s, "todo_delete", "Delete todos. The app asks the user to confirm; if the result says \"rejected by user\", accept it and do not retry.",
+	add(s, "todo_delete", "Delete todos (asks the user to confirm; do not retry if rejected).",
 		func(ctx context.Context, in idsIn) (*Result, any, error) {
 			var items []string
 			for _, id := range in.IDs {
@@ -186,8 +186,8 @@ func (s *Server) addAppTools() {
 	// ----- notes -----
 	add(s, "note_add", "Save a note.",
 		func(ctx context.Context, in struct {
-			Text string   `json:"text" jsonschema:"the note text; first line is its title"`
-			Tags []string `json:"tags,omitempty" jsonschema:"optional tags"`
+			Text string   `json:"text" jsonschema:"note text (line 1 = title)"`
+			Tags []string `json:"tags,omitempty" jsonschema:"tags"`
 		}) (*Result, any, error) {
 			n, undo, err := d.Notes.Add(in.Text, in.Tags)
 			if err != nil {
@@ -198,9 +198,9 @@ func (s *Server) addAppTools() {
 			return textResult("saved note "+n.ID, nil)
 		})
 
-	add(s, "note_search", "Search notes by words; an empty query lists the newest.",
+	add(s, "note_search", "Search notes (empty lists newest).",
 		func(ctx context.Context, in struct {
-			Query string `json:"query,omitempty" jsonschema:"words to find"`
+			Query string `json:"query,omitempty" jsonschema:"query"`
 		}) (*Result, any, error) {
 			list := d.Notes.Recent(in.Query, 20)
 			var b strings.Builder
@@ -211,7 +211,7 @@ func (s *Server) addAppTools() {
 			return textResult(b.String(), nil)
 		})
 
-	add(s, "note_delete", "Delete notes. The app asks the user to confirm; if the result says \"rejected by user\", accept it.",
+	add(s, "note_delete", "Delete notes (asks the user to confirm; accept rejection).",
 		func(ctx context.Context, in idsIn) (*Result, any, error) {
 			var items []string
 			for _, id := range in.IDs {
@@ -236,10 +236,10 @@ func (s *Server) addAppTools() {
 		})
 
 	// ----- reminders -----
-	add(s, "reminder_set", "Set a reminder. It fires a notification at the time.",
+	add(s, "reminder_set", "Set a timed reminder notification.",
 		func(ctx context.Context, in struct {
-			Text string `json:"text" jsonschema:"what to remind about"`
-			At   string `json:"at" jsonschema:"ISO 8601 local time, as 2026-11-11T16:00"`
+			Text string `json:"text" jsonschema:"reminder text"`
+			At   string `json:"at" jsonschema:"ISO 8601 local time"`
 		}) (*Result, any, error) {
 			now := d.Now()
 			at, hasTime, err := parseWhen(in.At, now)
@@ -270,7 +270,7 @@ func (s *Server) addAppTools() {
 			return textResult(b.String(), nil)
 		})
 
-	add(s, "reminder_cancel", "Cancel reminders. The app asks the user to confirm; if the result says \"rejected by user\", accept it.",
+	add(s, "reminder_cancel", "Cancel reminders (asks the user to confirm; accept rejection).",
 		func(ctx context.Context, in idsIn) (*Result, any, error) {
 			var items []string
 			now := d.Now()
@@ -296,11 +296,11 @@ func (s *Server) addAppTools() {
 		})
 
 	// ----- timers -----
-	add(s, "timer_start", "Start a countdown timer or a focus session (kind focus, 25 minutes by default).",
+	add(s, "timer_start", "Start a countdown or focus timer (focus defaults to 25m).",
 		func(ctx context.Context, in struct {
-			Minutes float64 `json:"minutes,omitempty" jsonschema:"length in minutes (1 second to 24 hours); focus defaults to 25"`
-			Label   string  `json:"label,omitempty" jsonschema:"what it is for"`
-			Kind    string  `json:"kind,omitempty" jsonschema:"timer (default) or focus"`
+			Minutes float64 `json:"minutes,omitempty" jsonschema:"minutes (focus defaults to 25)"`
+			Label   string  `json:"label,omitempty" jsonschema:"label"`
+			Kind    string  `json:"kind,omitempty" jsonschema:"timer|focus"`
 		}) (*Result, any, error) {
 			kind := apps.TimerKind(in.Kind)
 			if kind == "" {
@@ -346,9 +346,9 @@ func (s *Server) addAppTools() {
 		})
 
 	// ----- snippets -----
-	add(s, "snippet_list", "List saved snippets (texts the user pastes often), with their {placeholders}.",
+	add(s, "snippet_list", "List saved snippets and {placeholders}.",
 		func(ctx context.Context, in struct {
-			Query string `json:"query,omitempty" jsonschema:"words to find"`
+			Query string `json:"query,omitempty" jsonschema:"query"`
 		}) (*Result, any, error) {
 			list := d.Snippets.List(in.Query)
 			var b strings.Builder
@@ -359,10 +359,10 @@ func (s *Server) addAppTools() {
 			return textResult(b.String(), nil)
 		})
 
-	add(s, "snippet_add", "Save a snippet. Put parts that change each time in {braces}.",
+	add(s, "snippet_add", "Save a snippet (use {braces} for placeholders).",
 		func(ctx context.Context, in struct {
-			Title string `json:"title" jsonschema:"short name, as Home address"`
-			Text  string `json:"text" jsonschema:"the text, with optional {placeholders}"`
+			Title string `json:"title" jsonschema:"short name"`
+			Text  string `json:"text" jsonschema:"text with optional {placeholders}"`
 		}) (*Result, any, error) {
 			sn, err := d.Snippets.Add(in.Title, in.Text)
 			if err != nil {
@@ -375,7 +375,7 @@ func (s *Server) addAppTools() {
 			return textResult("saved snippet "+sn.ID, nil)
 		})
 
-	add(s, "snippet_delete", "Delete snippets. The app asks the user to confirm; if the result says \"rejected by user\", accept it.",
+	add(s, "snippet_delete", "Delete snippets (asks the user to confirm; accept rejection).",
 		func(ctx context.Context, in idsIn) (*Result, any, error) {
 			var items []string
 			for _, id := range in.IDs {

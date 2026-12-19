@@ -1,0 +1,67 @@
+{
+  "schema_version": 3,
+  "id": "artifact-studio",
+  "name": "Design & Office Studio",
+  "version": "1.0.0",
+  "min_host_version": "0.9.1",
+  "description": "纯 Go 内置设计与办公产物工坊：包含 Design 无限画布 (.dc.html)、Design System 设计系统、Slides 演示文稿、Sheets 多表公式工作簿、Whiteboard 无限白板与 Verify 设计/实现双栏验收器，支持圈点红批与内网评审。",
+  "author": "Agent Lite Official (Apache-2.0 Open Artifacts Editors + Clean-Room Verify)",
+  "seed": "#C96442",
+  "skill": {
+    "name": "artifact-studio",
+    "entry": "SKILL.md"
+  },
+  "artifact_types": [
+    {
+      "slug": "design",
+      "title": "Design 无限画布",
+      "detect": "project/canvas.json",
+      "content_dir": "project"
+    },
+    {
+      "slug": "design-system",
+      "title": "Design System 品牌与规范",
+      "detect": "project/design-system.json",
+      "content_dir": "project"
+    },
+    {
+      "slug": "slides",
+      "title": "Slides 演示文稿",
+      "detect": "project/deck.json",
+      "content_dir": "project"
+    },
+    {
+      "slug": "sheets",
+      "title": "Sheets 公式工作簿",
+      "detect": "sheet/sheet.json",
+      "content_dir": "sheet",
+      "store": "workbook"
+    },
+    {
+      "slug": "whiteboard",
+      "title": "Whiteboard 无限白板",
+      "detect": "db/board/meta.json",
+      "content_dir": "db",
+      "store": "db"
+    },
+    {
+      "slug": "verify",
+      "title": "Verify 设计与实现验收",
+      "detect": "project/verify.json",
+      "content_dir": "project"
+    }
+  ],
+  "permissions": {
+    "llm": {
+      "tiers": ["quick", "default", "complex"],
+      "max_output_tokens": 8192
+    },
+    "project_read": {
+      "scope": "active_project"
+    },
+    "project_write": {
+      "scope": "artifact_folder"
+    },
+    "lan": true
+  }
+}

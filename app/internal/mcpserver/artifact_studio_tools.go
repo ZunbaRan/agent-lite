@@ -1,0 +1,351 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"agentlite/internal/modules/oabridge"
+)
+
+// SetArtifactStudio connects a host-managed `*oabridge.Server` (from Desktop Shell)
+// and an optional callback invoked whenever an artifact is created or opened in a session.
+func (s *Server) SetArtifactStudio(srv *oabridge.Server, onOpened func(sessionID string, res oabridge.OpenResult)) {
+	s.studioMu.Lock()
+	if s.ownsStudioSrv && s.studioBridge != nil && s.studioBridge != srv {
+		_ = s.studioBridge.Close()
+	}
+	s.studioBridge = srv
+	s.ownsStudioSrv = false
+	s.onStudioOpened = onOpened
+	s.studioMu.Unlock()
+}
+
+func (s *Server) ensureStudioBridge() *oabridge.Server {
+	s.studioMu.Lock()
+	defer s.studioMu.Unlock()
+	if s.studioBridge == nil {
+		s.studioBridge = oabridge.NewServer(nil, "", nil)
+		s.ownsStudioSrv = true
+	}
+	return s.studioBridge
+}
+
+var nonSlugCharsRe = regexp.MustCompile(`[^a-z0-9\p{Han}_-]+`)
+
+func slugifyArtifactFolder(title, artType string) string {
+	raw := strings.ToLower(strings.TrimSpace(title))
+	raw = nonSlugCharsRe.ReplaceAllString(raw, "-")
+	raw = strings.Trim(raw, "-")
+	if raw == "" {
+		raw = artType + "-studio"
+	}
+	runes := []rune(raw)
+	if len(runes) > 36 {
+		raw = string(runes[:36])
+	}
+	return raw
+}
+
+func (s *Server) resolveStudioRoot(ctx context.Context, rawRoot, rawFolder, title, artType string, creating bool) string {
+	inv, _ := InvocationFromContext(ctx)
+	baseDir := strings.TrimSpace(inv.WorkDir)
+	if baseDir == "" && s.memStore != nil {
+		baseDir = filepath.Join(s.memStore.Root(), "workspace")
+	}
+	if baseDir == "" {
+		baseDir = "."
+	}
+	target := strings.TrimSpace(rawRoot)
+	if target == "" {
+		target = strings.TrimSpace(rawFolder)
+	}
+	if target == "" {
+		if !creating {
+			// Auto-pick most recent artifact in workspace if omitted
+			if found := oabridge.ScanWorkspaceArtifacts(baseDir); len(found) > 0 {
+				return found[0].Root
+			}
+		}
+		target = filepath.Join(baseDir, slugifyArtifactFolder(title, artType))
+	} else if !filepath.IsAbs(target) {
+		target = filepath.Join(baseDir, target)
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return filepath.Clean(target)
+	}
+	return abs
+}
+
+type artifactStudioInput struct {
+	Action      string               `json:"action" jsonschema:"Operation: create | open | list | write_files | check | generate | install_design_system | upload | db_read | db_write | sheet_read | sheet_update | sheet_export | comments_read | comments_reply | comments_resolve | share_lan."`
+	Type        string               `json:"type,omitempty" jsonschema:"Artifact type for action=create: design | design-system | slides | sheets | whiteboard | verify."`
+	Title       string               `json:"title,omitempty" jsonschema:"Human-readable title for action=create."`
+	Root        string               `json:"root,omitempty" jsonschema:"Artifact folder path (absolute or relative to session workspace)."`
+	Folder      string               `json:"folder,omitempty" jsonschema:"Alias for root when creating a new subfolder inside workspace."`
+	SourceRoot  string               `json:"source_root,omitempty" jsonschema:"Source design-system artifact folder for action=install_design_system."`
+	Namespace   string               `json:"namespace,omitempty" jsonschema:"Design system namespace folder under project/ds/<namespace>."`
+	Files       map[string]*string   `json:"files,omitempty" jsonschema:"Map of project-relative paths to UTF-8 text (or null to delete) for action=write_files."`
+	File        string               `json:"file,omitempty" jsonschema:"Local file path for action=upload, or output path for action=sheet_export."`
+	Group       string               `json:"group,omitempty" jsonschema:"Asset group name when uploading into a design-system (e.g. Logos, Icons)."`
+	Path        string               `json:"path,omitempty" jsonschema:"Document path (elements/n1) or collection (elements) for action=db_read."`
+	Writes      []oabridge.DbWriteOp `json:"writes,omitempty" jsonschema:"Batch of {op: set|update|delete, path, data?, patch?, ifMatch?} for action=db_write."`
+	Payload     map[string]any       `json:"payload,omitempty" jsonschema:"Workbook read/update payload for sheet_read or sheet_update ({kind:'applyEdits', base, edits:[...]})."`
+	AtRevision  *int                 `json:"at_revision,omitempty" jsonschema:"Optional workbook revision for sheet_read."`
+	Format      string               `json:"format,omitempty" jsonschema:"Export format for sheet_export: xlsx (default) | csv."`
+	Sheet       string               `json:"sheet,omitempty" jsonschema:"Target sheet name for CSV sheet_export."`
+	ThreadID    string               `json:"thread_id,omitempty" jsonschema:"Comment thread ID for comments_reply or comments_resolve."`
+	Text        string               `json:"text,omitempty" jsonschema:"Reply text for comments_reply."`
+	Resolve     *bool                `json:"resolve,omitempty" jsonschema:"Whether to resolve (true) or reopen (false) the thread."`
+	All         bool                 `json:"all,omitempty" jsonschema:"Include resolved threads in comments_read."`
+	Enabled     *bool                `json:"enabled,omitempty" jsonschema:"Enable or disable intranet LAN review for action=share_lan."`
+	Role        string               `json:"role,omitempty" jsonschema:"LAN guest permission role for share_lan: commenter (default: view + play prototype + pin/draw comments) | editor (allow co-editing) | viewer (read-only)."`
+	ResetToken  bool                 `json:"reset_token,omitempty" jsonschema:"Rotate LAN invite link token and disconnect previous guests."`
+}
+
+func (s *Server) addArtifactStudioTools() {
+	addStudio(s, "artifact_studio",
+		"Pure-Go Design & Office Studio runtime (zero Node.js). Creates, edits, checks, exports, and shares interactive workspace artifacts rendered live in Workboard's right split pane: `design` (Claude Design-grade infinite canvas of `.dc.html` artboards & prototypes), `design-system` (`tokens.json` -> `tokens.css` brand & component kit), `slides` (1920x1080 decks), `sheets` (Excel-compatible multi-sheet formula workbook), `whiteboard` (`db/elements` infinite board), and `verify` (side-by-side design-vs-build acceptance viewer). Supports red-pen comment threads and intranet LAN review links.",
+		func(ctx context.Context, in artifactStudioInput) (*mcp.CallToolResult, any, error) {
+			bridge := s.ensureStudioBridge()
+			inv, _ := InvocationFromContext(ctx)
+			act := strings.ToLower(strings.TrimSpace(in.Action))
+			if act == "" {
+				act = "list"
+			}
+			bgWorker := isBGWorker(ctx)
+			if bgWorker {
+				switch act {
+				case "list", "scan", "check", "db_read", "sheet_read", "comments_read":
+				default:
+					return fail("background workers only have read/check access to artifact_studio")
+				}
+			}
+
+			respond := func(v any) (*mcp.CallToolResult, any, error) {
+				b, _ := json.Marshal(v)
+				return textResult(string(b), v)
+			}
+
+			switch act {
+			case "create", "open":
+				creating := act == "create"
+				artType := strings.ToLower(strings.TrimSpace(in.Type))
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, artType, creating)
+				res, err := bridge.Open(oabridge.OpenRequest{
+					Root:      root,
+					Type:      artType,
+					Title:     in.Title,
+					SessionID: inv.SessionID,
+					Create:    creating,
+				})
+				if err != nil {
+					return fail("%v", err)
+				}
+				s.studioMu.Lock()
+				cb := s.onStudioOpened
+				s.studioMu.Unlock()
+				if cb != nil && !bgWorker {
+					cb(inv.SessionID, res)
+				}
+				return respond(res)
+
+			case "list", "scan":
+				openList := bridge.ListOpen()
+				wsDir := strings.TrimSpace(inv.WorkDir)
+				var detected []oabridge.DetectedArtifact
+				if wsDir != "" {
+					detected = oabridge.ScanWorkspaceArtifacts(wsDir)
+				}
+				return respond(map[string]any{
+					"open":      openList,
+					"workspace": detected,
+				})
+
+			case "write_files", "write":
+				if len(in.Files) == 0 {
+					return fail("files map is required for action=write_files")
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				hashes, err := bridge.WriteProjectFiles(root, in.Files)
+				if err != nil {
+					return fail("%v", err)
+				}
+				if res, oerr := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); oerr == nil {
+					s.studioMu.Lock()
+					cb := s.onStudioOpened
+					s.studioMu.Unlock()
+					if cb != nil {
+						cb(inv.SessionID, res)
+					}
+				}
+				return respond(map[string]any{"ok": true, "root": root, "hashes": hashes})
+
+			case "check":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				chk, err := bridge.Check(root)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"root": root, "check": chk})
+
+			case "generate", "generate_tokens":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeDesignSystem, false)
+				written, err := bridge.GenerateDesignSystem(root)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"ok": true, "root": root, "generated": written})
+
+			case "install_design_system":
+				if strings.TrimSpace(in.SourceRoot) == "" {
+					return fail("source_root is required for action=install_design_system")
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				srcRoot := s.resolveStudioRoot(ctx, in.SourceRoot, "", "", oabridge.TypeDesignSystem, false)
+				if err := oabridge.InstallDesignSystemInto(root, srcRoot, in.Namespace); err != nil {
+					return fail("%v", err)
+				}
+				bridge.NotifyExternalChange(root)
+				return respond(map[string]any{"ok": true, "root": root, "source_root": srcRoot, "namespace": in.Namespace})
+
+			case "upload":
+				if strings.TrimSpace(in.File) == "" {
+					return fail("file path is required for action=upload")
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				filePath := strings.TrimSpace(in.File)
+				if !filepath.IsAbs(filePath) && strings.TrimSpace(inv.WorkDir) != "" {
+					filePath = filepath.Join(inv.WorkDir, filePath)
+				}
+				up, err := bridge.UploadFile(root, filePath, in.Group)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"upload": up})
+
+			case "db_read":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeWhiteboard, false)
+				res, err := bridge.AgentDBRead(root, in.Path)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"root": root, "result": res})
+
+			case "db_write":
+				if len(in.Writes) == 0 {
+					return fail("writes array is required for action=db_write")
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeWhiteboard, false)
+				res, err := bridge.AgentDBWrite(root, in.Writes)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(res)
+
+			case "sheet_read":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeSheets, false)
+				var payload any = map[string]any{"kind": "readSheets"}
+				if len(in.Payload) > 0 {
+					payload = in.Payload
+				}
+				res, err := bridge.AgentSheetRead(root, payload, in.AtRevision)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(res)
+
+			case "sheet_update", "sheet_edit":
+				if len(in.Payload) == 0 {
+					return fail("payload ({kind:'applyEdits', base, edits:[...]}) is required for action=sheet_update")
+				}
+				if _, hasKind := in.Payload["kind"]; !hasKind {
+					in.Payload["kind"] = "applyEdits"
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeSheets, false)
+				res, err := bridge.AgentSheetUpdate(root, in.Payload)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(res)
+
+			case "sheet_export":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeSheets, false)
+				outFile := strings.TrimSpace(in.File)
+				if outFile != "" && !filepath.IsAbs(outFile) {
+					baseDir := strings.TrimSpace(inv.WorkDir)
+					if baseDir == "" {
+						baseDir = filepath.Dir(root)
+					}
+					outFile = filepath.Join(baseDir, outFile)
+				}
+				outPath, err := bridge.AgentSheetExport(root, in.Format, in.Sheet, outFile)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"ok": true, "file": outPath})
+
+			case "comments_read":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				threads, err := bridge.AgentCommentsRead(root, in.All)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"threads": threads})
+
+			case "comments_reply":
+				if strings.TrimSpace(in.ThreadID) == "" || strings.TrimSpace(in.Text) == "" {
+					return fail("thread_id and text are required for action=comments_reply")
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				resolve := in.Resolve != nil && *in.Resolve
+				t, err := bridge.AgentCommentsReply(root, strings.TrimSpace(in.ThreadID), in.Text, resolve)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"thread": t})
+
+			case "comments_resolve":
+				if strings.TrimSpace(in.ThreadID) == "" {
+					return fail("thread_id is required for action=comments_resolve")
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				resolved := in.Resolve == nil || *in.Resolve
+				t, err := bridge.AgentCommentsResolve(root, strings.TrimSpace(in.ThreadID), resolved)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(map[string]any{"thread": t})
+
+			case "share_lan":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				if _, err := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); err != nil {
+					return fail("%v", err)
+				}
+				if in.Enabled == nil && in.Role == "" && !in.ResetToken {
+					info, err := bridge.GetLANShare(root)
+					if err != nil {
+						return fail("%v", err)
+					}
+					return respond(info)
+				}
+				enabled := true
+				if in.Enabled != nil {
+					enabled = *in.Enabled
+				}
+				info, err := bridge.SetLANShare(root, enabled, strings.ToLower(strings.TrimSpace(in.Role)), in.ResetToken)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(info)
+
+			default:
+				return fail("unknown artifact_studio action %q", in.Action)
+			}
+		})
+}

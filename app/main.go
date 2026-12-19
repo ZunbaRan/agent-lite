@@ -40,6 +40,7 @@ import (
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
 	"agentlite/internal/modelbroker"
+	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/sandbox"
@@ -549,6 +550,7 @@ func start() error {
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	mcp.SetChatSessionController(sh)
 	mcp.SetModuleController(sh)
+	mcp.SetArtifactStudio(sh.ArtifactStudioServer(), sh.OnStudioArtifactOpened)
 	mcp.SetAppContainer(sh.AppContainer())
 	mcp.SetBotService(sh.BotService(), sh.ResolveSessionBotCaller)
 	mcp.SetVisionOCR(sh.RunVisionOCR)
@@ -899,9 +901,9 @@ func buildSpecialistBotExecutionTail(memStore *memory.Store) string {
 		memSnap = "(No saved user preferences yet.)"
 	}
 	return `## Specialist Execution & Verification Rules
-- You have full local execution (` + "`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`, `subagent`, `bg_proc_*`" + `) plus ` + "`quick_calc`, `web_search`, `memory`, `artifact_manage`, `send_file`, `send_media`, `send_widget`, and `show_card`" + `.
+- You have full local execution (` + "`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`, `subagent`, `bg_proc_*`" + `) plus ` + "`quick_calc`, `web_search`, `memory`, `artifact_studio`, `artifact_manage`, `send_file`, `send_media`, `send_widget`, and `show_card`" + `.
 - Use ` + "`quick_calc`" + ` for arithmetic, unit conversions, and time zones; verify code changes with real tests (` + "`pytest`, `go test -race`, `node --test`" + `) and keep git repos clean (` + "`__pycache__`" + `/temp files removed before final commits).
-- For interactive multi-variable calculators/dashboards, deliver self-contained zero-CDN HTML/CSS/JS/SVG via ` + "`send_widget`" + ` (run ` + "`artifact_visual_qa`" + ` at most once; do not run Playwright screenshot loops unless asked).
+- For Design & Office Studio projects (` + "`design` `.dc.html` artboards/prototypes, `design-system` `tokens.json`, `slides` 1920x1080 decks, `sheets` formula workbooks, `whiteboard` diagrams, or `verify` acceptance boards" + `), ALWAYS call ` + "`skill_read(\"artifact-studio\")`" + ` FIRST (before calling ` + "`artifact_studio`" + `), build/validate via ` + "`artifact_studio`" + ` (` + "`check`" + ` ` + "`problems: 0`" + `), and finish directly without external headless browser loops. For quick single-file inline calculators/simulators, use ` + "`send_widget`" + ` (run ` + "`artifact_visual_qa`" + ` at most once; do not run Playwright screenshot loops unless asked).
 - Honor ` + "`[active_rules]`" + ` priority (L1 > L2 > L3 > Project > turn) and ` + "`[auto_recall]`" + ` project boundaries (never write into unmounted projects; never read ` + "`clipboard.json`" + `).
 - User Profile (USER.md):
 ` + memSnap
@@ -937,6 +939,10 @@ func buildSystemPrompt(profile, agentDir, pluginsDir, settingPath string, dir *s
 				skillsIdx += "\n" + modCat + "\n"
 			}
 		}
+	} else if sh == nil {
+		skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
+	} else if _, _, ok := sh.ReadModuleSkill(oabridge.BuiltinModuleID); ok {
+		skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
 	}
 	memSnap := ""
 	if memStore != nil {

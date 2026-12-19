@@ -348,6 +348,7 @@ func (c *ArtifactController) open(in OpenArtifactIntent, diff *wbDiffLine, ready
 				prev.live, prev.conflict = d.live, nil
 			}
 		}
+		s.clearStudioPreferForSession(in.SessionID)
 		c.present(d, in)
 		if ready != nil && c.board != nil {
 			ready(c.board)

@@ -8,10 +8,25 @@ import (
 	"regexp"
 	"strings"
 
+	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/plugin"
 	"agentlite/internal/plugindsl"
 	"agentlite/internal/sysmgr"
 )
+
+const builtinArtifactStudioCatalogLine = "- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share interactive Design (.dc.html), Design System (tokens.json), Slides, Sheets, Whiteboard, and Verify artifacts via artifact_studio.\n"
+
+func readBuiltinStudioSkillFallback(id string) (string, string, bool) {
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), "module:"))
+	if clean != oabridge.BuiltinModuleID {
+		return "", "", false
+	}
+	files, err := oabridge.BuiltinModuleFiles()
+	if err != nil || len(files["SKILL.md"]) == 0 {
+		return "", "", false
+	}
+	return oabridge.BuiltinModuleID, string(files["SKILL.md"]), true
+}
 
 var validBGTaskID = regexp.MustCompile(`^bg-[0-9]{1,8}$`)
 
@@ -57,6 +72,8 @@ func (s *Server) addSkillTools() {
 				}
 				if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 					sb.WriteString(msp.ModuleSkillCatalogSection())
+				} else {
+					sb.WriteString("\nInstalled Modules:\n" + builtinArtifactStudioCatalogLine)
 				}
 				if s.appContainer != nil {
 					sb.WriteString(s.appContainer.SkillCatalogSection())
@@ -77,6 +94,8 @@ func (s *Server) addSkillTools() {
 					if skID, content, found := msp.ReadModuleSkill(strings.TrimPrefix(id, "module:")); found {
 						return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 					}
+				} else if skID, content, found := readBuiltinStudioSkillFallback(id); found {
+					return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 				}
 			}
 
@@ -98,6 +117,8 @@ func (s *Server) addSkillTools() {
 				if skID, content, found := msp.ReadModuleSkill(id); found {
 					return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 				}
+			} else if skID, content, found := readBuiltinStudioSkillFallback(id); found {
+				return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 			}
 			if s.appContainer != nil {
 				if appID, content, found := s.appContainer.ReadAppSkill(id); found {
@@ -114,6 +135,8 @@ func (s *Server) addSkillTools() {
 			}
 			if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 				sb.WriteString(msp.ModuleSkillCatalogSection())
+			} else {
+				sb.WriteString("\nInstalled Modules:\n" + builtinArtifactStudioCatalogLine)
 			}
 			if s.appContainer != nil {
 				sb.WriteString(s.appContainer.SkillCatalogSection())

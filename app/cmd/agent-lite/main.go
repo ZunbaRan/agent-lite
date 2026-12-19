@@ -208,6 +208,8 @@ func (a *cliApp) dispatch(cmd string, args []string) error {
 		return a.cmdIdea(args)
 	case "artifact", "artifacts":
 		return a.cmdArtifact(args)
+	case "studio":
+		return a.cmdStudio(args)
 	case "clip", "clips":
 		return a.cmdClip(args)
 	case "skill", "skills":
@@ -290,6 +292,7 @@ Commands:
   inbox     list | add <title> | resolve <id> | rm <id>
   idea      list | scan | dismiss <id>
   artifact  list [--kind cards|files|all] | rm <id>
+  studio    scan [<workspace-dir>] | check <artifact-dir> | inspect <artifact-dir>
   clip      list [--q ...] | add <text> | rm <id>
   skill     list | enable <name> | disable <name>
   mcp       list | enable <name> | disable <name>

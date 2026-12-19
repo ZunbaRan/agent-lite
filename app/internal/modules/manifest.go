@@ -31,6 +31,7 @@ type ManifestV2 struct {
 	Controls       []ControlSpec           `json:"controls,omitempty"`
 	Skill          SkillSpec               `json:"skill,omitzero"`
 	Backend        BackendSpec             `json:"backend,omitzero"`
+	ArtifactTypes  []ArtifactTypeSpec      `json:"artifact_types,omitempty"`
 	Permissions    PermissionsSpec         `json:"permissions,omitzero"`
 
 	// Legacy inline content cannot be represented by a file path.
@@ -110,13 +111,24 @@ type BackendSpec struct {
 	URL         string            `json:"url,omitempty"`
 }
 
+// ArtifactTypeSpec declares an interactive local file-backed artifact studio type.
+type ArtifactTypeSpec struct {
+	Slug       string `json:"slug"`
+	Title      string `json:"title"`
+	Detect     string `json:"detect"`
+	ContentDir string `json:"content_dir,omitempty"`
+	Store      string `json:"store,omitempty"`
+	Entry      string `json:"entry,omitempty"`
+}
+
 type PermissionsSpec struct {
-	LLM             LLMPermission         `json:"llm,omitzero"`
-	Storage         StoragePermission     `json:"storage,omitzero"`
-	ProjectRead     ProjectReadPermission `json:"project_read,omitzero"`
-	Network         NetworkPermission     `json:"network,omitzero"`
-	LAN             bool                  `json:"lan,omitempty"`
-	NativeExecution bool                  `json:"native_execution,omitempty"`
+	LLM             LLMPermission          `json:"llm,omitzero"`
+	Storage         StoragePermission      `json:"storage,omitzero"`
+	ProjectRead     ProjectReadPermission  `json:"project_read,omitzero"`
+	ProjectWrite    ProjectWritePermission `json:"project_write,omitzero"`
+	Network         NetworkPermission      `json:"network,omitzero"`
+	LAN             bool                   `json:"lan,omitempty"`
+	NativeExecution bool                   `json:"native_execution,omitempty"`
 }
 
 type LLMPermission struct {
@@ -130,6 +142,10 @@ type StoragePermission struct {
 }
 
 type ProjectReadPermission struct {
+	Scope string `json:"scope,omitempty"`
+}
+
+type ProjectWritePermission struct {
 	Scope string `json:"scope,omitempty"`
 }
 
@@ -352,6 +368,15 @@ func ValidateManifest(m ManifestV2, builtinIDs map[string]bool) error {
 				return fmt.Errorf("control %q references undeclared action %q", ctrl.ID, act)
 			}
 		}
+	}
+	for _, at := range m.ArtifactTypes {
+		if err := unique("artifact_type", at.Slug); err != nil {
+			return err
+		}
+		if strings.TrimSpace(at.Detect) == "" {
+			return fmt.Errorf("artifact_type %q missing detect marker", at.Slug)
+		}
+		paths = append(paths, at.Detect, at.ContentDir, at.Entry)
 	}
 	for _, v := range m.Backend.Executables {
 		paths = append(paths, v)

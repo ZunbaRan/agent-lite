@@ -2524,9 +2524,9 @@ func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 				prefix = botroster.BuildBotSystemPrompt(bp, nil)
 			}
 			tail := "## Specialist Execution & Verification Rules\n" +
-				"- You have full local execution (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`, `subagent`, `bg_proc_*`) plus `quick_calc`, `web_search`, `memory`, `artifact_manage`, `send_file`, `send_media`, `send_widget`, and `show_card`.\n" +
+				"- You have full local execution (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`, `subagent`, `bg_proc_*`) plus `quick_calc`, `web_search`, `memory`, `artifact_studio`, `artifact_manage`, `send_file`, `send_media`, `send_widget`, and `show_card`.\n" +
 				"- Use `quick_calc` for arithmetic, unit conversions, and time zones; verify code changes with real tests (`pytest`, `go test -race`, `node --test`) and keep git repos clean (`__pycache__`/temp files removed before final commits).\n" +
-				"- For interactive multi-variable calculators/dashboards, deliver self-contained zero-CDN HTML/CSS/JS/SVG via `send_widget` (run `artifact_visual_qa` at most once; do not run Playwright screenshot loops unless asked).\n" +
+				"- For Design & Office Studio projects (`design` `.dc.html` artboards/prototypes, `design-system` `tokens.json`, `slides` 1920x1080 decks, `sheets` formula workbooks, `whiteboard` diagrams, or `verify` acceptance boards), ALWAYS call `skill_read(\"artifact-studio\")` FIRST (before calling `artifact_studio`), build/validate via `artifact_studio` (`check` `problems: 0`), and finish directly without external headless browser loops. For quick single-file inline calculators/simulators, deliver self-contained zero-CDN HTML/CSS/JS/SVG via `send_widget` (run `artifact_visual_qa` at most once; do not run Playwright screenshot loops unless asked).\n" +
 				"- User Profile (USER.md):\n" + memSnap
 			return strings.TrimSpace(prefix) + "\n\n" + tail
 		}
@@ -2542,6 +2542,7 @@ func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 		if h.skSt != nil {
 			skillsIdx = h.skSt.CatalogSection(disabled)
 		}
+		skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
 		out := strings.Replace(raw, "{{skills}}", skillsIdx, 1)
 		out = strings.Replace(out, "{{memory}}", memSnap, 1)
 		if h.reg != nil {

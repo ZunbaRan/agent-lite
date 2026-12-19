@@ -4972,7 +4972,7 @@ func (s *Shell) consoleWbRightPanel() {
 		case "", "launcher":
 			s.consoleWbLauncherSurface()
 		case "files", "preview":
-			hasDoc := s.artifactUI != nil && s.artifactUI.board != nil && s.artifactUI.board.doc != nil && s.artifactUI.board.doc.session == s.activeSessID()
+			hasDoc := (s.artifactUI != nil && s.artifactUI.board != nil && s.artifactUI.board.doc != nil && s.artifactUI.board.doc.session == s.activeSessID()) || s.hasActiveStudioArtifact()
 			showSideBySide := ui.NewMemo(func() bool {
 				if !hasDoc || !ext.explorerOpen {
 					return false
@@ -5045,8 +5045,8 @@ func (s *Shell) wbToggleTerminal() {
 }
 
 func (s *Shell) wbOpenDockTab(id string) {
-	if id == "files" && s.console.wbRightTab == "files" && s.artifactUI != nil {
-		if h := s.artifactUI.board; h != nil && h.doc.session == s.activeSessID() {
+	if id == "files" && s.console.wbRightTab == "files" {
+		if (s.artifactUI != nil && s.artifactUI.board != nil && s.artifactUI.board.doc != nil && s.artifactUI.board.doc.session == s.activeSessID()) || s.hasActiveStudioArtifact() {
 			id = "preview"
 		}
 	}
@@ -5598,9 +5598,29 @@ type wbOutputs struct {
 func (s *Shell) consoleWbOutputsSurface() {
 	svc, sid := s.artifactSvc, s.activeSessID()
 	ui.Column().Key("wbr-outputs").Style(style.Width(style.Fill), style.Padding(12), style.Gap(6)).Children(func() {
+		studioItems := s.workspaceStudioArtifacts()
+		if len(studioItems) > 0 {
+			lab(s.tr("工坊交互产物", "Studio Artifacts"))
+			for _, stItem := range studioItems {
+				stItem := stItem
+				label := stItem.Title + " · " + stItem.Type
+				ui.Row().Key("wbr-studio-out-"+filepath.Base(stItem.Root)).Role(ui.RoleButton).Label(label).Tooltip(stItem.Root).Focusable().Style(
+					style.Padding(6, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
+					style.Background(theme.SurfaceLowest), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+				).Children(func() {
+					ui.Icon(iconRule).Style(style.FontSize(12.5), style.TextColor(theme.Tomato), style.NoShrink(true))
+					ui.Text(label).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+					ui.Icon(iconNext).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.NoShrink(true))
+				}).OnClick(func() {
+					s.wbSelectStudioArtifact(stItem.Root)
+				})
+			}
+		}
 		// An empty session filter would list artifacts from every thread.
 		if svc == nil || sid == "" {
-			fine(s.tr("暂无成果", "No outputs yet"))
+			if len(studioItems) == 0 {
+				fine(s.tr("暂无成果", "No outputs yet"))
+			}
 			return
 		}
 		load := func() wbOutputs {
@@ -5617,7 +5637,9 @@ func (s *Shell) consoleWbOutputsSurface() {
 				return
 			}
 			if len(out.artifacts)+len(out.deliveries) == 0 {
-				fine(s.tr("暂无成果", "No outputs yet"))
+				if len(studioItems) == 0 {
+					fine(s.tr("暂无成果", "No outputs yet"))
+				}
 				return
 			}
 			row := func(key, name, kind string, in OpenArtifactIntent) {
@@ -5662,10 +5684,39 @@ func (s *Shell) consoleWbOutputsSurface() {
 }
 
 func (s *Shell) consoleWbPreviewSurface() {
+	if studioRes, studioAll, ok := s.activeStudioArtifactForWorkbench(); ok {
+		if s.console.xrayMode {
+			fine("Slot · workbench.artifactViewer (artifact-studio)")
+		}
+		if s.currentSurfaceHost() == HostFloatingCard {
+			mini("av-studio-pop", studioRes.Title).OnClick(func() { _ = openSafeFeedURL(studioRes.ViewURL) })
+			return
+		}
+		s.renderWorkbenchStudioArtifact(studioRes, studioAll)
+		return
+	}
 	h := s.artifacts().board
 	if h == nil || h.doc.session != s.activeSessID() {
 		emptyState(s.tr("从 Files 选择文件预览。", "Select a file in Files."))
 		return
+	}
+	if studioAll := s.workspaceStudioArtifacts(); len(studioAll) > 0 {
+		ui.Row().Key("wbr-back-to-studio").Style(
+			style.Width(style.Fill), style.Padding(5, 10), style.Gap(6), style.Align(style.Center),
+			style.Background(theme.SurfaceLowest), style.BorderWidth(0, 0, 1, 0), style.BorderColor(theme.Line),
+		).Children(func() {
+			ui.Text(s.tr("当前工作区包含交互工坊画布：", "Studio artifacts available:")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+			for _, item := range studioAll {
+				item := item
+				ui.Box().Key("wbr-jump-st-"+filepath.Base(item.Root)).Role(ui.RoleButton).Label(item.Title).Style(
+					style.Padding(2, 8), style.Radius(999), style.Background(theme.RunBg), style.Cursor(style.CursorPointer),
+				).Children(func() {
+					ui.Text(item.Title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.RunFg))
+				}).OnClick(func() {
+					s.wbSelectStudioArtifact(item.Root)
+				})
+			}
+		})
 	}
 	if s.console.xrayMode {
 		fine("Slot · workbench.artifactViewer")

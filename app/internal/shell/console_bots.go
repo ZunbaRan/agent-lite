@@ -73,7 +73,7 @@ type botUIState struct {
 	roomBackendMu  sync.Mutex
 	roomBackends   map[string]agent.Backend
 	coordSessMu    sync.Mutex
-	coordSessLocks map[string]*sync.Mutex
+	coordSessLocks map[string]*coordSessLock
 	coordSem       chan struct{}
 
 	coordWorkerActive atomic.Bool
@@ -105,7 +105,7 @@ func botUIExt(s *Shell) *botUIState {
 		spilledCache:     map[string]string{},
 		activeGroupTyper: map[string]string{},
 		roomBackends:     map[string]agent.Backend{},
-		coordSessLocks:   map[string]*sync.Mutex{},
+		coordSessLocks:   map[string]*coordSessLock{},
 		coordSem:         make(chan struct{}, 4),
 	}
 	botUIStates[s] = st
@@ -169,19 +169,34 @@ func (s *Shell) initBotService() {
 	s.syncBotSessionsFromService()
 }
 
-func (bu *botUIState) lockCoordSession(physSessID string) *sync.Mutex {
+type coordSessLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (bu *botUIState) lockCoordSession(physSessID string) func() {
 	bu.coordSessMu.Lock()
 	if bu.coordSessLocks == nil {
-		bu.coordSessLocks = map[string]*sync.Mutex{}
+		bu.coordSessLocks = map[string]*coordSessLock{}
 	}
-	mu, ok := bu.coordSessLocks[physSessID]
+	entry, ok := bu.coordSessLocks[physSessID]
 	if !ok {
-		mu = &sync.Mutex{}
-		bu.coordSessLocks[physSessID] = mu
+		entry = &coordSessLock{}
+		bu.coordSessLocks[physSessID] = entry
 	}
+	entry.refs++
 	bu.coordSessMu.Unlock()
-	mu.Lock()
-	return mu
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		bu.coordSessMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(bu.coordSessLocks, physSessID)
+		}
+		bu.coordSessMu.Unlock()
+	}
 }
 
 // kickBotCoordWorker drains queued Multi-Bot coordination tasks (`message_bot`,
@@ -317,14 +332,17 @@ func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
 		}
 	}
 
-	physSessMu := botUIExt(s).lockCoordSession(physSessID)
+	unlockSess := botUIExt(s).lockCoordSession(physSessID)
 	b := s.roomBackendForGroupMember(physSessID)
 	reply := ""
 	status := "done"
 	if b != nil {
 		reply = s.runIsolatedGroupMemberTurn(b, pb.String())
 	}
-	physSessMu.Unlock()
+	if wk.RoomID == "" {
+		s.releaseCoordTaskBackend(physSessID)
+	}
+	unlockSess()
 	if strings.TrimSpace(reply) == "" {
 		status = "failed"
 		reply = "specialist bot returned empty output"
@@ -1040,11 +1058,36 @@ func (s *Shell) roomBackendForGroupMember(roomSessID string) agent.Backend {
 	return b
 }
 
+func (s *Shell) releaseCoordTaskBackend(physSessID string) {
+	if s == nil || !strings.HasPrefix(physSessID, "task-") {
+		return
+	}
+	botUIMu.Lock()
+	bu := botUIStates[s]
+	botUIMu.Unlock()
+	if bu == nil {
+		return
+	}
+	bu.roomBackendMu.Lock()
+	b := bu.roomBackends[physSessID]
+	delete(bu.roomBackends, physSessID)
+	bu.roomBackendMu.Unlock()
+	if b != nil {
+		_ = b.Close()
+	}
+}
+
 func (s *Shell) closeBotRoomBackends() {
 	if s == nil {
 		return
 	}
-	bu := botUIExt(s)
+	botUIMu.Lock()
+	bu := botUIStates[s]
+	delete(botUIStates, s)
+	botUIMu.Unlock()
+	if bu == nil {
+		return
+	}
 	bu.roomBackendMu.Lock()
 	all := bu.roomBackends
 	bu.roomBackends = map[string]agent.Backend{}

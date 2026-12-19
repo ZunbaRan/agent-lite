@@ -56,6 +56,16 @@ func TestStripInternalDirectives_ProactiveHookAndMultilineContext(t *testing.T) 
 	if got := stripInternalDirectives(delegated); got != "跑一下全量回归测试" {
 		t.Fatalf("delegated_source failed to strip cleanly: got %q", got)
 	}
+
+	botInbox := "[context]\n- now: Sat 2026-12-19 22:00 +09:00\n[/context]\n<bot_inbox_updates>\n- [Delegation receipt call-7 from 法务Bot]: 审查无风险\n</bot_inbox_updates>\n\n把法务结论同步给客户"
+	if got := stripInternalDirectives(botInbox); got != "把法务结论同步给客户" {
+		t.Fatalf("bot_inbox_updates failed to strip cleanly: got %q", got)
+	}
+
+	botNotes := "<bot_inbox_notes>\n- [note from main]: 重点检查违约金条款\n</bot_inbox_notes>\n\n[Work #call-9 from Chief (@main)]\nGoal: 核对合同第 8 条"
+	if got := stripInternalDirectives(botNotes); got != "[Work #call-9 from Chief (@main)]\nGoal: 核对合同第 8 条" {
+		t.Fatalf("bot_inbox_notes failed to strip cleanly: got %q", got)
+	}
 }
 
 func TestParseNextSuggestions_SuppressesDuplicateGhost(t *testing.T) {

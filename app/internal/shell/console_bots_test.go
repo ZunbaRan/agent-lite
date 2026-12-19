@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -265,5 +266,93 @@ func TestBoardMultiBotUIAndLiveControlBridgeParity(t *testing.T) {
 	var statusSnap map[string]any
 	if _, err := cli.Do(context.Background(), http.MethodGet, "/v1/coord/status", nil, &statusSnap); err != nil {
 		t.Fatalf("ControlBridge GET /v1/coord/status failed: %v", err)
+	}
+}
+
+
+type closeTrackingBackend struct {
+	agent.Backend
+	closed atomic.Int32
+}
+
+func (b *closeTrackingBackend) Close() error {
+	b.closed.Add(1)
+	return b.Backend.Close()
+}
+
+func TestCoordTaskBackendReleaseAndBotUIStateCleanup(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	dir, _ := store.Open(t.TempDir())
+	data, _ := apps.Open(dir, nil)
+	created := map[string]*closeTrackingBackend{}
+	s, err := New(Options{
+		Data:     data,
+		Registry: capability.New(),
+		Bus:      bus.New(),
+		Backend:  agent.NewFake(),
+		BackendFactory: func(sessionID, _, _ string) (agent.Backend, error) {
+			tb := &closeTrackingBackend{Backend: agent.NewFake()}
+			created[sessionID] = tb
+			return tb, nil
+		},
+		Dir:    dir,
+		HasKey: true,
+		PiOK:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.BotService() != nil {
+		defer s.BotService().Close()
+	}
+
+	// Allocate both a one-shot task-* backend and a persistent room-* backend.
+	unlock := botUIExt(s).lockCoordSession("task-work-123")
+	taskBackend := s.roomBackendForGroupMember("task-work-123")
+	if taskBackend == nil {
+		t.Fatal("expected non-nil task backend")
+	}
+	s.releaseCoordTaskBackend("task-work-123")
+	unlock()
+
+	roomBackend := s.roomBackendForGroupMember("room-grp1-bot1")
+	if roomBackend == nil {
+		t.Fatal("expected non-nil room backend")
+	}
+
+	bu := botUIExt(s)
+	bu.roomBackendMu.Lock()
+	_, taskStillCached := bu.roomBackends["task-work-123"]
+	_, roomStillCached := bu.roomBackends["room-grp1-bot1"]
+	bu.roomBackendMu.Unlock()
+	if taskStillCached {
+		t.Fatal("ephemeral task-work-123 backend remained in roomBackends after settlement")
+	}
+	if !roomStillCached {
+		t.Fatal("persistent room-grp1-bot1 backend should stay cached until closeBotRoomBackends")
+	}
+	if created["task-work-123"].closed.Load() != 1 {
+		t.Fatalf("expected task-work-123 backend Close() called once, got %d", created["task-work-123"].closed.Load())
+	}
+
+	bu.coordSessMu.Lock()
+	lockEntries := len(bu.coordSessLocks)
+	bu.coordSessMu.Unlock()
+	if lockEntries != 0 {
+		t.Fatalf("expected coordSessLocks cleaned up when unlocked, got %d entries", lockEntries)
+	}
+
+	// Teardown should close remaining room-* backends and remove s from botUIStates.
+	s.closeBotRoomBackends()
+	if created["room-grp1-bot1"].closed.Load() != 1 {
+		t.Fatalf("expected room-grp1-bot1 backend Close() called once on teardown, got %d", created["room-grp1-bot1"].closed.Load())
+	}
+	botUIMu.Lock()
+	_, leakedState := botUIStates[s]
+	botUIMu.Unlock()
+	if leakedState {
+		t.Fatal("botUIStates leaked *Shell entry after closeBotRoomBackends")
 	}
 }

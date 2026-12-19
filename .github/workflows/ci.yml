@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, "feat/**"]
+  push:
+    branches: [main, "feat/**"]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core-and-windows:
+    name: Core Tests (Linux) & Windows Cross-Compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout agent-lite
+        uses: actions/checkout@v4
+        with:
+          path: agent-lite
+
+      - name: Checkout sibling pi-go (SSH deploy key)
+        if: ${{ secrets.PI_GO_DEPLOY_KEY != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ZunbaRan/pi-go
+          path: pi-go
+          ssh-key: ${{ secrets.PI_GO_DEPLOY_KEY }}
+
+      - name: Checkout sibling pi-go (HTTPS fallback)
+        if: ${{ secrets.PI_GO_DEPLOY_KEY == '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ZunbaRan/pi-go
+          path: pi-go
+          token: ${{ secrets.PI_GO_READ_TOKEN || github.token }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agent-lite/app/go.mod
+          cache-dependency-path: |
+            agent-lite/app/go.sum
+            pi-go/go.sum
+
+      - name: Core MCP budget & multi-bot runtime unit tests
+        working-directory: agent-lite/app
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -v -run TestCoreMCPSchemaBudget ./internal/mcpserver
+          go test ./internal/mcpserver ./internal/agent/... ./internal/botcoord/... ./internal/botpool/... ./internal/botroom/... ./internal/botroster/... ./internal/memory/... ./internal/modules/...
+
+      - name: Cross-compile Windows amd64
+        working-directory: agent-lite/app
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: go build ./...
+
+  macos-shell:
+    name: macOS App Build & Shell Regression
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout agent-lite
+        uses: actions/checkout@v4
+        with:
+          path: agent-lite
+
+      - name: Checkout sibling pi-go (SSH deploy key)
+        if: ${{ secrets.PI_GO_DEPLOY_KEY != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ZunbaRan/pi-go
+          path: pi-go
+          ssh-key: ${{ secrets.PI_GO_DEPLOY_KEY }}
+
+      - name: Checkout sibling pi-go (HTTPS fallback)
+        if: ${{ secrets.PI_GO_DEPLOY_KEY == '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ZunbaRan/pi-go
+          path: pi-go
+          token: ${{ secrets.PI_GO_READ_TOKEN || github.token }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agent-lite/app/go.mod
+          cache-dependency-path: |
+            agent-lite/app/go.sum
+            pi-go/go.sum
+
+      - name: Build full macOS application
+        working-directory: agent-lite/app
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./...
+
+      - name: Run Multi-Bot & Shell hygiene regression tests
+        working-directory: agent-lite/app
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -v -run "TestMachineIdentitySetupAnd3x3RoutingGuards|TestBoardMultiBotUIAndLiveControlBridgeParity|TestCoordTaskBackendReleaseAndBotUIStateCleanup" ./internal/shell

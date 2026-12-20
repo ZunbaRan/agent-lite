@@ -84,6 +84,8 @@ var providerProtocolOptions = []providerProtocolOption{
 	{ID: "google-generative-ai", ShortLabel: "Google Gemini", FullLabel: "Google Gemini", EndpointPh: "https://generativelanguage.googleapis.com/v1beta"},
 }
 
+var deepSeekBuiltinModels = []string{"deepseek-v4-flash", "deepseek-v4-pro"}
+
 var providerRouteIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 type providerUIState struct {
@@ -121,10 +123,12 @@ type providerUIState struct {
 	probeResult      *ProviderProbeResult
 
 	// OpenAI Auth transient UI state
-	openAIChallenge   *AuthChallenge
-	openAINotice      string
-	openAIError       string
-	openAIConfirmOut  bool
+	openAIChallenge     *AuthChallenge
+	openAICallbackDraft string
+	openAINotice        string
+	openAIError         string
+	openAIConfirmOut    bool
+	lastOpenedAuthURL   string
 
 	// Antigravity ACP transient UI state
 	acpChallenges      map[string]*AuthChallenge // accountID -> active challenge
@@ -165,6 +169,7 @@ func providerUI(s *Shell) *providerUIState {
 // SetProviderAuthBridge attaches the live pi-go backend implementation for
 // Custom API testing, OpenAI OAuth, and Antigravity ACP Google Auth.
 func (s *Shell) SetProviderAuthBridge(bridge ProviderAuthBridge) {
+	s.providerBridge = bridge
 	p := providerUI(s)
 	p.bridge = bridge
 	s.invalidate()
@@ -430,7 +435,7 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 		{
 			key: "prov-row-deepseek", monogram: "DS", title: "DeepSeek API",
 			subtitle: dsSub, badgeText: dsBadge, badgeBg: dsBg, badgeFg: dsFg,
-			extraMeta: fmt.Sprintf(s.tr("%d 模型", "%d models"), len(Models)),
+			extraMeta: fmt.Sprintf(s.tr("%d 模型", "%d models"), len(deepSeekBuiltinModels)),
 			onClick: func() {
 				p.page = "deepseek"
 				p.dsNotice = ""
@@ -609,9 +614,9 @@ func (s *Shell) renderDeepSeekProviderView(st Settings, p *providerUIState) {
 
 		// Built-in DeepSeek models list
 		ui.Column().Style(style.Gap(5)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("内置模型 (%d)", "Built-in Models (%d)"), len(Models))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+			ui.Text(fmt.Sprintf(s.tr("内置模型 (%d)", "Built-in Models (%d)"), len(deepSeekBuiltinModels))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-				for _, m := range Models {
+				for _, m := range deepSeekBuiltinModels {
 					s.consolePill(m, theme.SurfaceLowest, theme.Ink2)
 				}
 			})
@@ -801,20 +806,13 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 				s.invalidate()
 				return
 			}
-			if p.bridge != nil {
-				firstModel := ""
-				if len(cfg.Models) > 0 {
-					firstModel = cfg.Models[0].ID
-				}
-				res := p.bridge.TestCustomProvider(cfg, firstModel)
-				p.probeResult = &res
-			} else {
-				p.probeResult = &ProviderProbeResult{
-					OK:      true,
-					Pending: true,
-					Error:   s.tr("本地格式校验通过（待 pi-go 自定义 API 驱动接入后执行真实连通探针）", "Local format valid (live probe activates once pi-go driver connects)"),
-				}
+			bridge := s.ensureProviderBridge()
+			firstModel := ""
+			if len(cfg.Models) > 0 {
+				firstModel = cfg.Models[0].ID
 			}
+			res := bridge.TestCustomProvider(cfg, firstModel)
+			p.probeResult = &res
 			s.invalidate()
 		})
 		s.consoleQuietBtn("prov-discover-models", s.tr("拉取远程模型", "Fetch models"), func() {
@@ -824,31 +822,24 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 				s.invalidate()
 				return
 			}
-			if p.bridge != nil {
-				list, err := p.bridge.DiscoverCustomModels(cfg)
-				if err != nil {
-					p.probeResult = &ProviderProbeResult{OK: false, Error: err.Error()}
-				} else {
-					added := 0
-					seen := map[string]bool{}
-					for _, m := range p.draftModels {
-						seen[m.ID] = true
-					}
-					for _, m := range list {
-						if !seen[m.ID] {
-							p.draftModels = append(p.draftModels, m)
-							seen[m.ID] = true
-							added++
-						}
-					}
-					p.probeResult = &ProviderProbeResult{OK: true, Models: list, Error: fmt.Sprintf(s.tr("已发现 %d 个模型，新增 %d 个", "Found %d models, added %d"), len(list), added)}
-				}
+			bridge := s.ensureProviderBridge()
+			list, err := bridge.DiscoverCustomModels(cfg)
+			if err != nil {
+				p.probeResult = &ProviderProbeResult{OK: false, Error: err.Error()}
 			} else {
-				p.probeResult = &ProviderProbeResult{
-					OK:      true,
-					Pending: true,
-					Error:   s.tr("远程拉取将在 pi-go 接入后自动可用，当前可直接在下方手动添加模型 ID。", "Remote discovery activates with pi-go; you can add model IDs manually below."),
+				added := 0
+				seen := map[string]bool{}
+				for _, m := range p.draftModels {
+					seen[m.ID] = true
 				}
+				for _, m := range list {
+					if !seen[m.ID] {
+						p.draftModels = append(p.draftModels, m)
+						seen[m.ID] = true
+						added++
+					}
+				}
+				p.probeResult = &ProviderProbeResult{OK: true, Models: list, Error: fmt.Sprintf(s.tr("已发现 %d 个模型，新增 %d 个", "Found %d models, added %d"), len(list), added)}
 			}
 			s.invalidate()
 		})
@@ -1021,6 +1012,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 							x.CustomProviders = out
 						})
 					}
+					s.syncCustomProvidersToBackend()
 					p.page = ""
 					p.draftConfirmDel = false
 					s.consoleToast(s.tr("已移除自定义服务商：", "Removed custom provider: ") + target)
@@ -1064,6 +1056,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 					}
 				})
 			}
+			s.syncCustomProvidersToBackend()
 			s.recordSettingTouch("providers")
 			p.page = ""
 			p.draftError = ""
@@ -1112,8 +1105,15 @@ func openAIStateHint(s *Shell, state string) string {
 }
 
 func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
+	accent := s.consoleAccent()
 	oa := effectiveOpenAIState(st)
+	// Recover cleanly from a stale "signing-in" state if no live challenge exists.
+	if oa.State == "signing-in" && p.openAIChallenge == nil {
+		oa.State = "signed-out"
+	}
 	badgeText, badgeBg, badgeFg := openAIStatePill(s, oa.State)
+	bridge := s.ensureProviderBridge()
+	manualBridge, hasManualBridge := bridge.(openAIManualCallbackBridge)
 
 	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 		s.consoleGhostBtn("prov-oa-back", s.tr("← 返回服务商", "← Providers"), func() {
@@ -1130,6 +1130,7 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 	updateOA := func(next ProviderOAuthState) {
 		if s.settings != nil {
 			s.settings.update(func(x *Settings) { x.OpenAIAuth = next })
+			syncProviderModelsToGlobalCatalog(s.settings.get())
 		}
 		s.recordSettingTouch("providers")
 		s.invalidate()
@@ -1139,29 +1140,20 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 		p.openAIError = ""
 		p.openAINotice = ""
 		p.openAIConfirmOut = false
-		if p.bridge != nil {
-			next, ch, err := p.bridge.OpenAISignIn(consent)
-			if err != nil {
-				p.openAIError = err.Error()
-				s.invalidate()
-				return
-			}
-			if ch.State != "" {
-				chCopy := ch
-				p.openAIChallenge = &chCopy
-			}
-			updateOA(next)
+		s.setStr("prov:oa:callback", &p.openAICallbackDraft, "")
+		next, ch, err := bridge.OpenAISignIn(consent)
+		if err != nil {
+			p.openAIChallenge = nil
+			p.openAIError = err.Error()
+			s.invalidate()
 			return
 		}
-		// Frontend-ready preview state before pi-go OAuth bridge is attached.
-		p.openAIChallenge = &AuthChallenge{
-			State:     "waiting",
-			AuthURL:   "https://auth.openai.com/oauth/authorize",
-			ExpiresAt: time.Now().Add(5 * time.Minute),
-			Message:   s.tr("等待 pi-go OpenAI OAuth 回调接入；点击「取消」可随时中止。", "Waiting for pi-go OpenAI OAuth bridge; click Cancel anytime."),
+		if next.State == "connected" {
+			p.openAIChallenge = nil
+		} else if ch.State != "" {
+			chCopy := ch
+			p.openAIChallenge = &chCopy
 		}
-		next := oa
-		next.State = "signing-in"
 		updateOA(next)
 	}
 
@@ -1189,6 +1181,9 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 					if !oa.PlanUsage {
 						usageTxt = s.tr("Plan 额度使用：未开启", "Plan usage: disabled")
 					}
+					if oa.LastCheckedAt != "" {
+						usageTxt += " · " + oa.LastCheckedAt
+					}
 					ui.Text(usageTxt).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 				}
 			})
@@ -1203,10 +1198,9 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 					s.consolePrimaryBtn("prov-oa-signin", lbl, func() { startSignIn(false) })
 				case "signing-in":
 					s.consoleQuietBtn("prov-oa-cancel", s.tr("取消", "Cancel"), func() {
-						if p.bridge != nil {
-							_ = p.bridge.OpenAICancelSignIn()
-						}
+						_ = bridge.OpenAICancelSignIn()
 						p.openAIChallenge = nil
+						s.setStr("prov:oa:callback", &p.openAICallbackDraft, "")
 						next := oa
 						next.State = "signed-out"
 						updateOA(next)
@@ -1218,22 +1212,17 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 				case "connected":
 					s.consoleQuietBtn("prov-oa-refresh", s.tr("刷新模型", "Refresh models"), func() {
 						p.openAIError = ""
-						if p.bridge != nil {
-							models, err := p.bridge.OpenAIRefreshModels()
-							if err != nil {
-								p.openAIError = err.Error()
-							} else {
-								next := oa
-								next.Models = models
-								next.LastCheckedAt = time.Now().Format("15:04:05")
-								p.openAINotice = fmt.Sprintf(s.tr("已同步 %d 个可用模型", "Synced %d available models"), len(models))
-								updateOA(next)
-								return
-							}
-						} else {
-							p.openAINotice = s.tr("待 pi-go OpenAI OAuth 驱动接入后将拉取最新订阅模型列表。", "Model sync will activate once pi-go OpenAI OAuth is wired.")
+						models, err := bridge.OpenAIRefreshModels()
+						if err != nil {
+							p.openAIError = err.Error()
+							s.invalidate()
+							return
 						}
-						s.invalidate()
+						next := oa
+						next.Models = models
+						next.LastCheckedAt = time.Now().Format("15:04:05")
+						p.openAINotice = fmt.Sprintf(s.tr("已同步 %d 个可用模型", "Synced %d available models"), len(models))
+						updateOA(next)
 					})
 				}
 
@@ -1251,17 +1240,22 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 						}).OnClick(func() {
 							p.openAIConfirmOut = false
 							p.openAIChallenge = nil
-							if p.bridge != nil {
-								next, err := p.bridge.OpenAISignOut()
-								if err != nil {
-									p.openAIError = err.Error()
-									s.invalidate()
-									return
-								}
-								updateOA(next)
+							s.setStr("prov:oa:callback", &p.openAICallbackDraft, "")
+							next, err := bridge.OpenAISignOut()
+							if err != nil {
+								p.openAIError = err.Error()
+								s.invalidate()
 								return
 							}
-							updateOA(ProviderOAuthState{State: "signed-out"})
+							p.openAINotice = ""
+							p.openAIError = ""
+							if s.settings != nil {
+								curM := s.settings.get().Model
+								if strings.HasPrefix(curM, "openai/") || strings.HasPrefix(curM, "openai-codex/") {
+									s.applyDefaultModelThinking(deepSeekBuiltinModels[0], s.settings.get().Thinking)
+								}
+							}
+							updateOA(next)
 						})
 					} else {
 						s.consoleGhostBtn("prov-oa-signout", s.tr("退出登录", "Sign out"), func() {
@@ -1273,18 +1267,99 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 			})
 		})
 
-		// Active OAuth challenge strip (signing-in)
-		if oa.State == "signing-in" && p.openAIChallenge != nil {
-			s.renderAuthChallengeBox("prov-oa-ch", p.openAIChallenge)
+		// Official OAuth mode selector (Codex ChatGPT Plan vs ChatGPT Direct API) when signed out
+		if hasManualBridge && (oa.State == "signed-out" || oa.State == "needs-sign-in") {
+			curMode := manualBridge.OpenAIAuthMode()
+			type modeOpt struct {
+				id, label string
+			}
+			opts := []modeOpt{
+				{openAIAuthModeCodex, s.tr("ChatGPT Plan（Codex OAuth）", "ChatGPT Plan (Codex)")},
+				{openAIAuthModeChatGPT, s.tr("ChatGPT Direct API（动态 OAuth）", "ChatGPT Direct API")},
+			}
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Text(s.tr("授权方式", "OAuth flow")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
+				ui.Row().Style(style.Padding(3), style.Gap(3), style.Radius(10), style.Background(theme.SurfaceContainer)).Children(func() {
+					for _, opt := range opts {
+						opt := opt
+						act := curMode == opt.id
+						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+						if act {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						ui.Row().Key("prov-oa-mode-"+opt.id).Style(
+							style.Height(24), style.Padding(0, 9), style.Radius(8), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(opt.label).Children(func() {
+							ui.Text(opt.label).Style(style.FontSize(11), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							manualBridge.OpenAISetAuthMode(opt.id)
+							p.openAIError = ""
+							s.invalidate()
+						})
+					}
+				})
+			})
 		}
 
-		// Connected models chips
+		// Active OAuth challenge strip + manual callback URL/code paste fallback (signing-in)
+		if oa.State == "signing-in" && p.openAIChallenge != nil {
+			s.renderAuthChallengeBox("prov-oa-ch", p.openAIChallenge)
+
+			if hasManualBridge {
+				submitManualCallback := func() {
+					raw := strings.TrimSpace(s.strSig("prov:oa:callback", &p.openAICallbackDraft).Peek())
+					if err := manualBridge.OpenAISubmitCallback(raw); err != nil {
+						p.openAIError = err.Error()
+						s.invalidate()
+						return
+					}
+					p.openAIError = ""
+					p.openAINotice = s.tr("正在校验并交换 OpenAI 授权令牌…", "Exchanging OpenAI authorization code…")
+					s.invalidate()
+				}
+				ui.Column().Key("prov-oa-cb-fallback").Style(
+					style.Padding(10, 12), style.Radius(10), style.Gap(6),
+					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+				).Children(func() {
+					ui.Text(s.tr("浏览器未自动跳回？粘贴回调链接或授权码完成登录：", "Browser didn't redirect? Paste the callback URL or authorization code:")).
+						Style(style.FontSize(11), style.TextColor(theme.Ink3))
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						s.bindInput("prov:oa:callback", &p.openAICallbackDraft, func(string) {
+							p.openAIError = ""
+						}).Placeholder("http://localhost:1455/auth/callback?code=...&state=...").
+							OnSubmit(submitManualCallback).
+							Key("prov-oa-cb-in").Label(s.tr("回调链接或授权码", "Callback URL or code")).
+							Style(style.Grow(1), s.consoleInputStyle())
+						s.consolePrimaryBtn("prov-oa-cb-submit", s.tr("完成授权", "Complete"), submitManualCallback)
+					})
+				})
+			}
+		}
+
+		// Connected models chips (clickable to switch active default model immediately)
 		if len(oa.Models) > 0 {
+			curModel := strings.TrimSpace(st.Model)
 			ui.Column().Style(style.Gap(5)).Children(func() {
-				ui.Text(fmt.Sprintf(s.tr("可用模型 (%d)", "Available Models (%d)"), len(oa.Models))).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+				ui.Text(fmt.Sprintf(s.tr("可用模型 (%d) · 点击切换默认模型", "Available Models (%d) · Click to select"), len(oa.Models))).
+					Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
 				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 					for _, m := range oa.Models {
-						s.consolePill(m, theme.SurfaceLowest, theme.Ink2)
+						m := m
+						active := curModel == m
+						bg, fg := theme.SurfaceLowest, theme.Ink2
+						if active {
+							bg, fg = accent.Container, accent.OnContainer
+						}
+						ui.Row().Key("prov-oa-mdl-"+m).Style(
+							style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(m).Children(func() {
+							ui.Text(m).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+						}).OnClick(func() {
+							s.applyDefaultModelThinking(m, st.Thinking)
+							s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + m)
+						})
 					}
 				})
 			})
@@ -1324,6 +1399,7 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 			s.settings.update(func(x *Settings) {
 				x.AntigravityACP.Accounts = updated
 			})
+			syncProviderModelsToGlobalCatalog(s.settings.get())
 		}
 		s.recordSettingTouch("providers")
 		s.invalidate()
@@ -1465,9 +1541,7 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 					switch acc.State {
 					case "waiting":
 						s.consoleQuietBtn("prov-acp-cancel-"+acc.ID, s.tr("取消", "Cancel"), func() {
-							if p.bridge != nil {
-								_ = p.bridge.AntigravityCancelSignIn(acc.ID)
-							}
+							_ = s.ensureProviderBridge().AntigravityCancelSignIn(acc.ID)
 							delete(p.acpChallenges, acc.ID)
 							next := acc
 							next.State = "signed-out"
@@ -1476,19 +1550,20 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 					case "connected":
 						s.consoleQuietBtn("prov-acp-ref-"+acc.ID, s.tr("刷新", "Refresh"), func() {
 							p.acpError = ""
-							if p.bridge != nil {
-								next, err := p.bridge.AntigravityRefresh(acc.ID)
-								if err != nil {
-									p.acpError = err.Error()
-									s.invalidate()
-									return
-								}
-								upsertAccount(next)
-								p.acpNotice = s.tr("已刷新模型与配额状态", "Refreshed models & quota")
+							next, err := s.ensureProviderBridge().AntigravityRefresh(acc.ID)
+							if err != nil {
+								p.acpError = err.Error()
+								s.invalidate()
 								return
 							}
-							p.acpNotice = s.tr("待 pi-go Antigravity ACP 驱动接入后将实时刷新配额与模型。", "Live quota & model refresh activates once pi-go ACP is wired.")
-							s.invalidate()
+							if next.Label == "" {
+								next.Label = acc.Label
+							}
+							if next.ConfigDir == "" {
+								next.ConfigDir = acc.ConfigDir
+							}
+							upsertAccount(next)
+							p.acpNotice = s.tr("已刷新模型与配额状态", "Refreshed models & quota")
 						})
 						if p.acpConfirmOutID == acc.ID {
 							s.consoleQuietBtn("prov-acp-out-keep-"+acc.ID, s.tr("保留", "Keep"), func() {
@@ -1503,21 +1578,16 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 							}).OnClick(func() {
 								p.acpConfirmOutID = ""
 								delete(p.acpChallenges, acc.ID)
-								if p.bridge != nil {
-									next, err := p.bridge.AntigravitySignOut(acc.ID)
-									if err != nil {
-										p.acpError = err.Error()
-										s.invalidate()
-										return
-									}
-									upsertAccount(next)
+								next, err := s.ensureProviderBridge().AntigravitySignOut(acc.ID)
+								if err != nil {
+									p.acpError = err.Error()
+									s.invalidate()
 									return
 								}
-								next := acc
-								next.State = "signed-out"
-								next.Email = ""
-								next.Models = nil
-								next.QuotaPct = 0
+								if next.Label == "" {
+									next.Label = acc.Label
+								}
+								next.ConfigDir = acc.ConfigDir
 								upsertAccount(next)
 							})
 						} else {
@@ -1530,29 +1600,21 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 						s.consolePrimaryBtn("prov-acp-login-"+acc.ID, s.tr("Google 登录", "Sign in with Google"), func() {
 							p.acpError = ""
 							p.acpNotice = ""
-							if p.bridge != nil {
-								next, challenge, err := p.bridge.AntigravitySignIn(acc.ID, acc.ConfigDir)
-								if err != nil {
-									p.acpError = err.Error()
-									s.invalidate()
-									return
-								}
-								if challenge.State != "" {
-									cCopy := challenge
-									p.acpChallenges[acc.ID] = &cCopy
-								}
-								upsertAccount(next)
+							next, challenge, err := s.ensureProviderBridge().AntigravitySignIn(acc.ID, acc.ConfigDir)
+							if err != nil {
+								p.acpError = err.Error()
+								s.invalidate()
 								return
 							}
-							p.acpChallenges[acc.ID] = &AuthChallenge{
-								State:      "waiting",
-								AuthURL:    "https://accounts.google.com/o/oauth2/v2/auth",
-								DeviceCode: "AGY-DEMO-CODE",
-								ExpiresAt:  time.Now().Add(5 * time.Minute),
-								Message:    s.tr("前端 Google OAuth 引导流程已就绪，待 pi-go Antigravity ACP 驱动接入后将拉起真实授权。", "Guided Google OAuth UI is ready; live flow activates when pi-go ACP lands."),
+							if next.Label == "" {
+								next.Label = acc.Label
 							}
-							next := acc
-							next.State = "waiting"
+							if next.State == "connected" {
+								delete(p.acpChallenges, acc.ID)
+							} else if challenge.State != "" {
+								cCopy := challenge
+								p.acpChallenges[acc.ID] = &cCopy
+							}
 							upsertAccount(next)
 						})
 					}

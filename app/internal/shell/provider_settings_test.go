@@ -1,11 +1,24 @@
 package shell
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"pi-go/pkg/ai"
+	"pi-go/pkg/ai/oauth"
 
 	"agentlite/internal/theme"
 )
@@ -346,5 +359,497 @@ func TestProviderSettingsCustomAPIAndAuthFlows(t *testing.T) {
 	settle(ct)
 	if got := e.s.settings.get().AntigravityACP.Args; got != "acp --profile work" {
 		t.Fatalf("expected saved ACP args, got %q", got)
+	}
+}
+
+func makeTestOpenAIJWT(accountID, email, name, plan string) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"sub":   "user_test_42",
+		"email": email,
+		"name":  name,
+		"https://api.openai.com/profile": map[string]any{
+			"email": email,
+			"name":  name,
+		},
+		oauth.OpenAIJWTAuthClaim: map[string]any{
+			"chatgpt_account_id": accountID,
+			"chatgpt_plan_type":  plan,
+		},
+	})
+	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	sig := base64.RawURLEncoding.EncodeToString([]byte("test-sig"))
+	return hdr + "." + payload + "." + sig
+}
+
+func assertValidOpenAIPKCEAuthURL(t *testing.T, rawURL string) *url.URL {
+	t.Helper()
+	if rawURL == "" {
+		t.Fatal("expected non-empty OpenAI OAuth AuthURL")
+	}
+	if rawURL == "https://auth.openai.com/oauth/authorize" {
+		t.Fatalf("AuthURL must never be a bare authorize URL without PKCE query params: %q", rawURL)
+	}
+	if err := validateOpenAIAuthURLParams(rawURL); err != nil {
+		t.Fatalf("validateOpenAIAuthURLParams(%q) failed: %v", rawURL, err)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("parse AuthURL: %v", err)
+	}
+	q := u.Query()
+	for _, k := range []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope"} {
+		if strings.TrimSpace(q.Get(k)) == "" {
+			t.Fatalf("AuthURL missing required parameter %q: %s", k, rawURL)
+		}
+	}
+	if q.Get("response_type") != "code" {
+		t.Fatalf("response_type = %q, want code", q.Get("response_type"))
+	}
+	if q.Get("code_challenge_method") != "S256" {
+		t.Fatalf("code_challenge_method = %q, want S256", q.Get("code_challenge_method"))
+	}
+	if len(q.Get("code_challenge")) < 40 {
+		t.Fatalf("code_challenge looks too short: %q", q.Get("code_challenge"))
+	}
+	return u
+}
+
+func waitForCondition(t *testing.T, ct *ui.Tester, timeout time.Duration, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		settle(ct)
+		if check() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	settle(ct)
+	if !check() {
+		t.Fatalf("condition not satisfied within %v", timeout)
+	}
+}
+
+func TestValidateOpenAIAuthURLRejectsBareURL(t *testing.T) {
+	err := validateOpenAIAuthURLParams("https://auth.openai.com/oauth/authorize")
+	if err == nil {
+		t.Fatal("expected bare authorize URL to be rejected")
+	}
+	for _, want := range []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected error %q to report missing parameter %q", err.Error(), want)
+		}
+	}
+}
+
+func TestOpenAIOAuthCodexPKCEAutoCallbackRefreshAndSignOut(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
+
+	e, _ := newConsoleViewsTestEnv(t)
+	bridge, ok := e.s.providerBridge.(*PiGoProviderBridge)
+	if !ok || bridge == nil {
+		t.Fatalf("expected shell.New to attach *PiGoProviderBridge by default, got %T", e.s.providerBridge)
+	}
+
+	var mu sync.Mutex
+	var seenChallenge string
+	var openedURL string
+	var tokenExchanges atomic.Int32
+	var refreshCalls atomic.Int32
+
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		switch r.FormValue("grant_type") {
+		case "authorization_code":
+			tokenExchanges.Add(1)
+			if r.FormValue("client_id") != oauth.OpenAICodexClientID {
+				http.Error(w, "bad client_id", http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("code") != "codex_auth_code_99" {
+				http.Error(w, "bad code", http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			wantChallenge := seenChallenge
+			mu.Unlock()
+			if oauth.ComputePKCEChallenge(r.FormValue("code_verifier")) != wantChallenge {
+				http.Error(w, "PKCE S256 verification failed", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  makeTestOpenAIJWT("acct_codex_01", "dev@example.com", "Dev User", "plus"),
+				"refresh_token": "test_codex_refresh_tok_1",
+				"expires_in":    3600,
+			})
+		case "refresh_token":
+			refreshCalls.Add(1)
+			if r.FormValue("refresh_token") != "test_codex_refresh_tok_1" {
+				http.Error(w, "bad refresh_token", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  makeTestOpenAIJWT("acct_codex_01", "dev@example.com", "Dev User", "plus"),
+				"refresh_token": "test_codex_refresh_tok_2",
+				"expires_in":    7200,
+			})
+		default:
+			http.Error(w, "unexpected grant_type", http.StatusBadRequest)
+		}
+	}))
+	defer tokenSrv.Close()
+
+	bridge.OpenAICodexOpts = oauth.OpenAICodexOptions{
+		CallbackPort: -1, // bind ephemeral loopback port in tests
+		TokenURL:     tokenSrv.URL,
+		HTTPClient:   tokenSrv.Client(),
+	}
+	bridge.OpenBrowser = func(rawURL string) error {
+		mu.Lock()
+		openedURL = rawURL
+		mu.Unlock()
+		return nil
+	}
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 1280)
+	settle(ct)
+
+	// Navigate to Settings -> Models -> OpenAI Auth (ChatGPT Plan)
+	viewsExt(e.s).settingsTab = "models"
+	e.s.consoleSwitchView(cViewSettings)
+	settle(ct)
+	if err := ct.Click("OpenAI Auth（ChatGPT Plan）"); err != nil {
+		t.Fatalf("open OpenAI Auth page: %v", err)
+	}
+	settle(ct)
+
+	// Click Sign in with OpenAI -> starts loopback server and opens full PKCE URL.
+	if err := ct.Click("使用 OpenAI 登录"); err != nil {
+		t.Fatalf("click 使用 OpenAI 登录: %v", err)
+	}
+	settle(ct)
+
+	p := providerUI(e.s)
+	if p.openAIChallenge == nil {
+		t.Fatalf("expected active OAuth challenge after clicking sign in, openAIError=%q", p.openAIError)
+	}
+	mu.Lock()
+	gotOpened := openedURL
+	mu.Unlock()
+	if gotOpened == "" || gotOpened != p.openAIChallenge.AuthURL {
+		t.Fatalf("expected OpenBrowser to receive challenge AuthURL, opened=%q challenge=%q", gotOpened, p.openAIChallenge.AuthURL)
+	}
+
+	u := assertValidOpenAIPKCEAuthURL(t, p.openAIChallenge.AuthURL)
+	q := u.Query()
+	if q.Get("client_id") != oauth.OpenAICodexClientID {
+		t.Fatalf("client_id = %q, want %q", q.Get("client_id"), oauth.OpenAICodexClientID)
+	}
+	if !strings.HasPrefix(q.Get("redirect_uri"), "http://localhost:") || !strings.HasSuffix(q.Get("redirect_uri"), "/auth/callback") {
+		t.Fatalf("unexpected redirect_uri: %q", q.Get("redirect_uri"))
+	}
+	mu.Lock()
+	seenChallenge = q.Get("code_challenge")
+	mu.Unlock()
+
+	// Verify signing-in UI exposes both browser link and manual callback fallback.
+	signingTxt := collectText(ct)
+	if !strings.Contains(signingTxt, "在浏览器中打开授权页面 ↗") || !strings.Contains(signingTxt, "完成授权") {
+		t.Fatalf("expected signing-in challenge & manual fallback UI, got:\n%s", signingTxt)
+	}
+
+	// Simulate browser hitting the live local loopback callback listener.
+	cbURL, err := url.Parse(q.Get("redirect_uri"))
+	if err != nil {
+		t.Fatalf("parse redirect_uri: %v", err)
+	}
+	cbURL.Host = strings.Replace(cbURL.Host, "localhost", "127.0.0.1", 1)
+	cbQ := cbURL.Query()
+	cbQ.Set("code", "codex_auth_code_99")
+	cbQ.Set("state", q.Get("state"))
+	cbURL.RawQuery = cbQ.Encode()
+
+	resp, err := http.Get(cbURL.String())
+	if err != nil {
+		t.Fatalf("GET loopback callback: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("callback HTTP status = %d, want 200", resp.StatusCode)
+	}
+
+	// Wait for async token exchange + UI update on main loop.
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().OpenAIAuth.State == "connected"
+	})
+
+	oa := e.s.settings.get().OpenAIAuth
+	if oa.AccountEmail != "dev@example.com" {
+		t.Fatalf("AccountEmail = %q, want dev@example.com", oa.AccountEmail)
+	}
+	if !strings.Contains(oa.AccountName, "Dev User") || !strings.Contains(oa.AccountName, "ChatGPT Plus") {
+		t.Fatalf("AccountName = %q, want Dev User (ChatGPT Plus)", oa.AccountName)
+	}
+	if !oa.PlanUsage || !slices.Contains(oa.Models, "openai-codex/gpt-5.4") {
+		t.Fatalf("expected connected PlanUsage and openai-codex/gpt-5.4 model, got %+v", oa)
+	}
+	if !slices.Contains(Models, "openai-codex/gpt-5.4") {
+		t.Fatalf("expected global Models catalog to include openai-codex/gpt-5.4, got %v", Models)
+	}
+	if tokenExchanges.Load() != 1 {
+		t.Fatalf("expected 1 token exchange call, got %d", tokenExchanges.Load())
+	}
+
+	// Verify credentials are stored in auth.json (mode 0600) and NEVER leaked to setting.json.
+	authPath := filepath.Join(e.s.agentDir, "auth.json")
+	info, err := os.Stat(authPath)
+	if err != nil {
+		t.Fatalf("expected auth.json at %s: %v", authPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("auth.json mode = %o, want 0600", info.Mode().Perm())
+	}
+	store, err := ai.LoadAuthStorage(authPath)
+	if err != nil {
+		t.Fatalf("LoadAuthStorage: %v", err)
+	}
+	cred, ok := store.Read(oauth.OpenAICodexProviderID, nil)
+	if !ok || cred.Type != ai.CredentialOAuth || cred.AccountID != "acct_codex_01" {
+		t.Fatalf("unexpected stored oauth credential: ok=%v type=%q accountId=%q", ok, cred.Type, cred.AccountID)
+	}
+	settingRaw, _ := os.ReadFile(e.s.SettingsPath())
+	if strings.Contains(string(settingRaw), "test_codex_refresh_tok_1") || strings.Contains(string(settingRaw), cred.Access) {
+		t.Fatal("raw OAuth token must NEVER be persisted in setting.json")
+	}
+
+	// Force token expiry and click "刷新模型" -> triggers pi-go token refresh.
+	cred.Expires = 1
+	if err := store.Set(oauth.OpenAICodexProviderID, cred); err != nil {
+		t.Fatalf("expire cred: %v", err)
+	}
+	if err := ct.Click("刷新模型"); err != nil {
+		t.Fatalf("click 刷新模型: %v", err)
+	}
+	settle(ct)
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("expected 1 OAuth refresh call, got %d (openAIError=%q)", refreshCalls.Load(), p.openAIError)
+	}
+
+	// Click an OpenAI model pill to switch default model, then sign out and verify cleanup.
+	if err := ct.Click("openai-codex/gpt-5.4"); err != nil {
+		t.Fatalf("click model pill openai-codex/gpt-5.4: %v", err)
+	}
+	settle(ct)
+	if got := e.s.settings.get().Model; got != "openai-codex/gpt-5.4" {
+		t.Fatalf("expected active model openai-codex/gpt-5.4, got %q", got)
+	}
+
+	if err := ct.Click("退出登录"); err != nil {
+		t.Fatalf("arm sign out: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("确认退出"); err != nil {
+		t.Fatalf("confirm sign out: %v", err)
+	}
+	settle(ct)
+
+	if st := e.s.settings.get().OpenAIAuth.State; st != "signed-out" {
+		t.Fatalf("expected signed-out after sign out, got %q", st)
+	}
+	if got := e.s.settings.get().Model; got != "deepseek-v4-flash" {
+		t.Fatalf("expected default model fallback to deepseek-v4-flash on sign out, got %q", got)
+	}
+	_ = store.Reload()
+	if _, stillExists := store.Read(oauth.OpenAICodexProviderID, nil); stillExists {
+		t.Fatal("expected openai-codex credential to be removed from auth.json on sign out")
+	}
+	if slices.Contains(Models, "openai-codex/gpt-5.4") {
+		t.Fatalf("expected openai-codex/gpt-5.4 removed from global Models after sign out, got %v", Models)
+	}
+}
+
+func TestOpenAIOAuthChatGPTDirectAndManualCallbackFallback(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
+
+	e, _ := newConsoleViewsTestEnv(t)
+	bridge := e.s.providerBridge.(*PiGoProviderBridge)
+
+	var mu sync.Mutex
+	var seenChallenge string
+
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if r.FormValue("client_id") != "dyn_issued_client_77" {
+			http.Error(w, "wrong issued client_id", http.StatusBadRequest)
+			return
+		}
+		if r.FormValue("code") != "manual_code_55" {
+			http.Error(w, "wrong code", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		wantCh := seenChallenge
+		mu.Unlock()
+		if oauth.ComputePKCEChallenge(r.FormValue("code_verifier")) != wantCh {
+			http.Error(w, "PKCE mismatch", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  makeTestOpenAIJWT("acct_direct_02", "pro@example.com", "Pro User", "pro"),
+			"refresh_token": "test_direct_refresh_1",
+			"id_token":      "eyJ.fake.idtoken",
+			"scope":         oauth.OpenAIChatGPTScope,
+			"expires_in":    3600,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	bridge.OpenAIChatGPTOpts = oauth.OpenAIChatGPTOptions{
+		AgentDir:     e.s.agentDir,
+		CallbackPort: -1,
+		TokenURL:     tokenSrv.URL,
+		HTTPClient:   tokenSrv.Client(),
+	}
+	bridge.OpenBrowser = func(string) error { return nil }
+
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 1280)
+	settle(ct)
+
+	viewsExt(e.s).settingsTab = "models"
+	e.s.consoleSwitchView(cViewSettings)
+	settle(ct)
+	if err := ct.Click("OpenAI Auth（ChatGPT Plan）"); err != nil {
+		t.Fatalf("open OpenAI Auth: %v", err)
+	}
+	settle(ct)
+
+	// Switch to ChatGPT Direct API dynamic-client OAuth flow.
+	if err := ct.Click("ChatGPT Direct API（动态 OAuth）"); err != nil {
+		t.Fatalf("switch to ChatGPT Direct API flow: %v", err)
+	}
+	settle(ct)
+	if bridge.OpenAIAuthMode() != oauth.OpenAIProviderID {
+		t.Fatalf("OpenAIAuthMode = %q, want %q", bridge.OpenAIAuthMode(), oauth.OpenAIProviderID)
+	}
+
+	if err := ct.Click("使用 OpenAI 登录"); err != nil {
+		t.Fatalf("click 使用 OpenAI 登录: %v", err)
+	}
+	settle(ct)
+
+	p := providerUI(e.s)
+	if p.openAIChallenge == nil {
+		t.Fatalf("expected challenge, err=%q", p.openAIError)
+	}
+	u := assertValidOpenAIPKCEAuthURL(t, p.openAIChallenge.AuthURL)
+	q := u.Query()
+	if q.Get("client_id") != oauth.DynamicAgentClientID {
+		t.Fatalf("client_id = %q, want %q", q.Get("client_id"), oauth.DynamicAgentClientID)
+	}
+	if !strings.Contains(q.Get("scope"), oauth.DirectTokenScope) {
+		t.Fatalf("scope %q missing %q", q.Get("scope"), oauth.DirectTokenScope)
+	}
+	if !strings.HasPrefix(q.Get("ext_agent_host_id"), "urn:uuid:") {
+		t.Fatalf("ext_agent_host_id = %q, want urn:uuid:*", q.Get("ext_agent_host_id"))
+	}
+	mu.Lock()
+	seenChallenge = q.Get("code_challenge")
+	mu.Unlock()
+
+	// Paste full redirect URL into manual fallback input (without touching loopback HTTP).
+	manualURL := q.Get("redirect_uri") + "?code=manual_code_55&state=" + url.QueryEscape(q.Get("state")) + "&client_id=dyn_issued_client_77"
+	e.s.setStr("prov:oa:callback", &p.openAICallbackDraft, manualURL)
+	e.s.invalidate()
+	settle(ct)
+
+	if err := ct.Click("完成授权"); err != nil {
+		t.Fatalf("click 完成授权: %v", err)
+	}
+
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().OpenAIAuth.State == "connected"
+	})
+
+	oa := e.s.settings.get().OpenAIAuth
+	if oa.AccountEmail != "pro@example.com" || !slices.Contains(oa.Models, "openai/gpt-5.4") {
+		t.Fatalf("unexpected connected direct OpenAI state: %+v", oa)
+	}
+
+	store, err := ai.LoadAuthStorage(filepath.Join(e.s.agentDir, "auth.json"))
+	if err != nil {
+		t.Fatalf("LoadAuthStorage: %v", err)
+	}
+	cred, ok := store.Read(oauth.OpenAIProviderID, nil)
+	if !ok || cred.ClientID != "dyn_issued_client_77" {
+		t.Fatalf("expected stored openai credential with ClientID=dyn_issued_client_77, got ok=%v clientId=%q", ok, cred.ClientID)
+	}
+
+	// Clean sign out removes stored direct OAuth credential.
+	if _, err := bridge.OpenAISignOut(); err != nil {
+		t.Fatalf("OpenAISignOut: %v", err)
+	}
+	_ = store.Reload()
+	if _, exists := store.Read(oauth.OpenAIProviderID, nil); exists {
+		t.Fatal("expected openai credential removed on sign out")
+	}
+}
+
+func TestCustomProviderLiveProbeDiscoveryAndModelsJSONSync(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer test-gw-key" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen3-coder","context_window":256000},{"id":"gpt-5-mini"}]}`))
+	}))
+	defer srv.Close()
+
+	agentDir := t.TempDir()
+	bridge := NewPiGoProviderBridge(agentDir)
+	bridge.HTTPClient = srv.Client()
+
+	cfg := CustomProviderConfig{
+		ID:          "corp-gw",
+		DisplayName: "Corp Gateway",
+		Protocol:    "openai-responses",
+		BaseURL:     srv.URL + "/v1",
+		APIKey:      "test-gw-key",
+		Enabled:     true,
+	}
+
+	probe := bridge.TestCustomProvider(cfg, "")
+	if !probe.OK || len(probe.Models) != 2 {
+		t.Fatalf("expected successful probe with 2 models, got %+v", probe)
+	}
+
+	cfg.Models = probe.Models
+	if err := bridge.SyncCustomProviders([]CustomProviderConfig{cfg}); err != nil {
+		t.Fatalf("SyncCustomProviders: %v", err)
+	}
+
+	reg := ai.NewRegistry()
+	if err := reg.LoadModelsJSON(filepath.Join(agentDir, "models.json")); err != nil {
+		t.Fatalf("LoadModelsJSON: %v", err)
+	}
+	m, ok := reg.ResolveModel("corp-gw", "qwen3-coder")
+	if !ok || m.API != "openai-responses" || m.ContextWindow != 256000 {
+		t.Fatalf("expected synced custom model corp-gw/qwen3-coder, got ok=%v model=%+v", ok, m)
 	}
 }

@@ -190,8 +190,9 @@ type Shell struct {
 	bgStore  *bgmgr.Store
 	wikiLLM     memory.LLMFunc
 	modelBroker *modelbroker.HostBroker
-	botSvc      *botpool.Service
-	modRT       *moduleRuntime
+	botSvc         *botpool.Service
+	providerBridge ProviderAuthBridge
+	modRT          *moduleRuntime
 	modRTMu     sync.Mutex
 	modWV       *moduleWebViewHost
 	pluginModel pluginModelGate
@@ -445,6 +446,7 @@ func New(o Options) (*Shell, error) {
 	s.chat.sel = -1
 	s.initSessions()
 	s.initBotService()
+	s.initProviderAuthBridge()
 	s.clip.self = macos.SelfBundleID()
 	s.chat.status = agent.Starting
 	if o.Backend != nil {

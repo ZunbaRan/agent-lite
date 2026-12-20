@@ -33,6 +33,7 @@ import (
 	"pi-go/ext/subagent"
 	piagent "pi-go/pkg/agent"
 	"pi-go/pkg/ai"
+	"pi-go/pkg/ai/oauth"
 	"pi-go/pkg/compaction"
 	"pi-go/pkg/extensions"
 	pimcp "pi-go/pkg/mcp"
@@ -44,7 +45,7 @@ import (
 )
 
 // Version is shown in Setup/Settings to identify the built-in runtime.
-const Version = "pi-go 1.9.1 (built-in)"
+const Version = "pi-go 1.9.2 (built-in)"
 
 // Config configures an in-process pi-go backend.
 type Config struct {
@@ -134,17 +135,20 @@ type Backend struct {
 	stats           *statsCache
 	events          chan agent.Event
 
-	mu      sync.Mutex
-	unsubRT func()
-	closed  bool
-	done    chan struct{}
+	mu                sync.Mutex
+	unsubRT           func()
+	closed            bool
+	done              chan struct{}
+	managedCustomProv map[string]bool
 }
 
 // New constructs a Backend. Call Start before sending prompts.
 func New(cfg Config) *Backend {
+	oauth.RegisterRefreshers()
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
+	cfg.Provider, cfg.Model = resolveInitialProviderModel(cfg)
 	var extra []pimcp.ServerEntry
 	if cfg.LiteServer != nil {
 		extra = append(extra, pimcp.ServerEntry{
@@ -765,35 +769,215 @@ func (b *Backend) NewSession() error {
 
 // CurrentModelThinking reports the live runtime's currently applied (model, thinking).
 func (b *Backend) CurrentModelThinking() (model, thinking string) {
-	rt := b.inner.Runtime()
-	if rt == nil || rt.Agent() == nil {
-		return "", ""
-	}
-	return rt.Agent().Model().ID, string(rt.Agent().ThinkingLevel())
+	_, m, t := b.CurrentProviderModelThinking()
+	return m, t
 }
 
-// SetModel switches model and/or thinking level, skipping no-op updates so
-// session switches never write duplicate model_change/thinking_level_change
+// CurrentProviderModelThinking reports the live runtime's currently applied
+// (provider, model, thinking).
+func (b *Backend) CurrentProviderModelThinking() (provider, model, thinking string) {
+	rt := b.inner.Runtime()
+	if rt == nil || rt.Agent() == nil {
+		return "", "", ""
+	}
+	m := rt.Agent().Model()
+	return m.Provider, m.ID, string(rt.Agent().ThinkingLevel())
+}
+
+// ReloadAuth refreshes <AgentDir>/auth.json (OpenAI OAuth / API keys) and
+// <AgentDir>/models.json (Custom API providers) into the live registry without
+// restarting the active session.
+func (b *Backend) ReloadAuth() error {
+	rt := b.inner.Runtime()
+	if rt == nil {
+		return nil
+	}
+	agentDir := strings.TrimSpace(b.cfg.AgentDir)
+	if agentDir == "" {
+		return nil
+	}
+	reg := rt.Registry()
+	if reg == nil {
+		return nil
+	}
+	oauth.RegisterRefreshers()
+
+	authPath := filepath.Join(agentDir, "auth.json")
+	if store := reg.AuthStorage(); store != nil {
+		if err := store.Reload(); err != nil {
+			return err
+		}
+	} else {
+		store, err := ai.LoadAuthStorage(authPath)
+		if err != nil {
+			return err
+		}
+		reg.SetAuthStorage(store)
+	}
+
+	modelsPath := filepath.Join(agentDir, "models.json")
+	currentCustom := readModelsJSONProviderIDs(modelsPath)
+	b.mu.Lock()
+	for prev := range b.managedCustomProv {
+		if !currentCustom[prev] && !isBuiltinProviderID(prev) {
+			reg.UnregisterProvider(prev)
+		}
+	}
+	b.managedCustomProv = currentCustom
+	b.mu.Unlock()
+
+	if err := reg.LoadModelsJSON(modelsPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+// AvailableModels returns all models currently callable with configured auth
+// (including OpenAI OAuth, Antigravity ACP, DeepSeek, and Custom API providers).
+func (b *Backend) AvailableModels() []ai.Model {
+	_ = b.ReloadAuth()
+	rt := b.inner.Runtime()
+	if rt == nil {
+		return nil
+	}
+	return rt.GetAvailableModels()
+}
+
+// SetModel switches model and/or thinking level across DeepSeek, OpenAI OAuth
+// (openai / openai-codex), Antigravity ACP, and Custom API providers, skipping
+// true no-op updates so session switches never write duplicate model_change
 // entries into the session JSONL.
 func (b *Backend) SetModel(model, thinking string) error {
-	normModel := strings.TrimSpace(model)
-	if slash := strings.IndexByte(normModel, '/'); slash > 0 {
-		normModel = normModel[slash+1:]
-	}
+	_ = b.ReloadAuth()
+
+	rawModel := strings.TrimSpace(model)
 	normThinking := strings.TrimSpace(thinking)
-	curM, curT := b.CurrentModelThinking()
+	curProv, curM, curT := b.CurrentProviderModelThinking()
+
+	targetSpec := rawModel
+	reqProv := ""
+	reqModel := rawModel
+	if rt := b.inner.Runtime(); rt != nil && rawModel != "" {
+		reg := rt.Registry()
+		if slash := strings.IndexByte(rawModel, '/'); slash > 0 {
+			candProv := rawModel[:slash]
+			candMod := rawModel[slash+1:]
+			if _, hasP := reg.Provider(candProv); hasP {
+				reqProv = candProv
+				reqModel = candMod
+			}
+		}
+		if reqProv == "" {
+			if curProv != "" && reg.HasConfiguredAuth(curProv, b.cfg.Env) {
+				if m, ok := reg.ResolveModel(curProv, rawModel); ok {
+					reqProv = m.Provider
+					reqModel = m.ID
+					targetSpec = m.Provider + "/" + m.ID
+				}
+			}
+			if reqProv == "" {
+				if matched, ok := findModelAcrossRegistry(reg, rawModel, b.cfg.Env); ok {
+					reqProv = matched.Provider
+					reqModel = matched.ID
+					targetSpec = matched.Provider + "/" + matched.ID
+				} else if m, ok := reg.ResolveModel(curProv, rawModel); ok {
+					reqProv = m.Provider
+					reqModel = m.ID
+					targetSpec = m.Provider + "/" + m.ID
+				}
+			}
+		}
+	}
+
 	if curM != "" || curT != "" {
-		modelSame := normModel == "" || strings.EqualFold(curM, normModel)
+		provSame := reqProv == "" || strings.EqualFold(curProv, reqProv)
+		modelSame := reqModel == "" || strings.EqualFold(curM, reqModel)
 		thinkSame := normThinking == "" || strings.EqualFold(curT, normThinking)
-		if modelSame && thinkSame {
+		if provSame && modelSame && thinkSame {
 			return nil
 		}
 	}
-	err := b.inner.SetModel(model, thinking)
+
+	err := b.inner.SetModel(targetSpec, thinking)
 	if err == nil {
 		b.invalidateStats()
 	}
 	return err
+}
+
+func isBuiltinProviderID(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "deepseek", "openai", "openai-codex", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
+func readModelsJSONProviderIDs(path string) map[string]bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var parsed struct {
+		Providers map[string]json.RawMessage `json:"providers"`
+	}
+	if err := json.Unmarshal(ai.StripJSONComments(raw), &parsed); err != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(parsed.Providers))
+	for id := range parsed.Providers {
+		out[id] = true
+	}
+	return out
+}
+
+func resolveInitialProviderModel(cfg Config) (string, string) {
+	prov := strings.TrimSpace(cfg.Provider)
+	mod := strings.TrimSpace(cfg.Model)
+	if mod == "" {
+		return prov, mod
+	}
+	if slash := strings.IndexByte(mod, '/'); slash > 0 {
+		candProv := strings.TrimSpace(mod[:slash])
+		candMod := strings.TrimSpace(mod[slash+1:])
+		if candProv != "" && candMod != "" {
+			if isBuiltinProviderID(candProv) {
+				return candProv, candMod
+			}
+			if cfg.Registry != nil {
+				if _, ok := cfg.Registry.Provider(candProv); ok {
+					return candProv, candMod
+				}
+			}
+			if strings.TrimSpace(cfg.AgentDir) != "" {
+				ids := readModelsJSONProviderIDs(filepath.Join(cfg.AgentDir, "models.json"))
+				if ids[candProv] {
+					return candProv, candMod
+				}
+			}
+		}
+	}
+	return prov, mod
+}
+
+func findModelAcrossRegistry(reg *ai.Registry, modelID string, env map[string]string) (ai.Model, bool) {
+	if reg == nil || strings.TrimSpace(modelID) == "" {
+		return ai.Model{}, false
+	}
+	// Prefer providers that currently have configured auth (e.g. logged-in openai-codex or openai).
+	avail := reg.AvailableModels(env)
+	for _, m := range avail {
+		if strings.EqualFold(m.ID, modelID) {
+			return m, true
+		}
+	}
+	for _, m := range reg.AllModels() {
+		if strings.EqualFold(m.ID, modelID) {
+			return m, true
+		}
+	}
+	return ai.Model{}, false
 }
 
 // IsCompacting reports whether context compaction is currently running.

@@ -267,3 +267,174 @@ func TestBoardMultiBotUIAndLiveControlBridgeParity(t *testing.T) {
 		t.Fatalf("ControlBridge GET /v1/coord/status failed: %v", err)
 	}
 }
+
+func TestConsoleBotsMasterDetailSwitchingAndCreation(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+
+	for _, skin := range []string{theme.SkinPaper, theme.SkinDark} {
+		t.Run(skin, func(t *testing.T) {
+			theme.SetSkin(skin)
+			e := newEnv(t)
+			if e.s.BotService() != nil {
+				defer e.s.BotService().Close()
+			}
+			e.s.applyAgentNameSetting("Agent Lite")
+			e.s.ShowConsole("test")
+
+			_, _, err := e.s.CreateSpecialistBotSession(botroster.CreateBotRequest{
+				Name:         "架构评审官",
+				Handle:       "arch_reviewer",
+				Role:         "System design & concurrency reviewer",
+				SystemPrompt: "Review concurrency safety first.",
+				Model:        "deepseek-v4-pro",
+			})
+			if err != nil {
+				t.Fatalf("create arch bot: %v", err)
+			}
+			_, _, err = e.s.CreateSpecialistBotSession(botroster.CreateBotRequest{
+				Name:         "测试猎手",
+				Handle:       "test_hunter",
+				Role:         "Automated QA & regression specialist",
+				SystemPrompt: "Find edge cases and write crisp tests.",
+			})
+			if err != nil {
+				t.Fatalf("create test bot: %v", err)
+			}
+
+			ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 960)
+			e.s.OpenBotSettings("")
+			settle(ct)
+
+			// Verify left list + right detail side-by-side layout.
+			leftArch, ok := ct.Find("架构评审官")
+			if !ok {
+				t.Fatalf("missing 架构评审官 in left Bot list")
+			}
+			leftHunter, ok := ct.Find("测试猎手")
+			if !ok {
+				t.Fatalf("missing 测试猎手 in left Bot list")
+			}
+			// Vertical list: 测试猎手 sits below 架构评审官
+			if leftHunter.Y <= leftArch.Y {
+				t.Fatalf("expected vertical left Bot list: arch=%+v hunter=%+v", leftArch, leftHunter)
+			}
+
+			saveBtn, ok := ct.Find("保存 Bot 配置")
+			if !ok {
+				t.Fatalf("missing 保存 Bot 配置 in right detail pane")
+			}
+			openChatBtn, ok := ct.Find("进入对话 →")
+			if !ok {
+				t.Fatalf("missing 进入对话 → in right detail pane")
+			}
+			if saveBtn.X <= leftArch.X+leftArch.W || openChatBtn.X <= leftArch.X+leftArch.W {
+				t.Fatalf("expected master-detail side-by-side split: left=%+v save=%+v openChat=%+v", leftArch, saveBtn, openChatBtn)
+			}
+			for _, pair := range []struct {
+				name string
+				r    ui.Rect
+			}{
+				{"进入对话 →", openChatBtn},
+				{"保存 Bot 配置", saveBtn},
+			} {
+				if pair.r.X+pair.r.W > float32(consoleDefaultW) {
+					t.Fatalf("Bot detail button %q overflows viewport %d: %+v", pair.name, consoleDefaultW, pair.r)
+				}
+			}
+
+			// Switch to 测试猎手 via left list click and verify right detail updates.
+			if err := ct.Click("测试猎手"); err != nil {
+				t.Fatalf("click 测试猎手 in left list: %v", err)
+			}
+			settle(ct)
+			if got := botUIExt(e.s).cfgHandle; got != "test_hunter" {
+				t.Fatalf("expected right detail switched to test_hunter, got cfgHandle=%q", got)
+			}
+
+			// Switch to Main Chat via left list click and verify locked notice appears without leaking prompt.
+			if err := ct.Click("Agent Lite (主聊天)"); err != nil {
+				t.Fatalf("click Main Chat in left list: %v", err)
+			}
+			settle(ct)
+			mainTxt := strings.Join(ct.Texts(), " | ")
+			if !strings.Contains(mainTxt, "主聊天内置系统提示词与协调规则不对外公开") {
+				t.Fatalf("expected Main Chat locked prompt notice after clicking left list item, got: %s", mainTxt)
+			}
+			if strings.Contains(mainTxt, "专属指令（Instructions）") {
+				t.Fatalf("Main Chat leaked specialist instructions editor")
+			}
+
+			// Click "+ 新建专职 Bot" in left pane -> create form renders in right detail pane.
+			if err := ct.Click("+ 新建专职 Bot"); err != nil {
+				t.Fatalf("click + 新建专职 Bot: %v", err)
+			}
+			settle(ct)
+			createBtn, ok := ct.Find("创建并配置")
+			if !ok {
+				t.Fatalf("expected 创建并配置 button in right detail creation form")
+			}
+			if createBtn.X <= leftArch.X+leftArch.W || createBtn.X+createBtn.W > float32(consoleDefaultW) {
+				t.Fatalf("create Bot button invalid geometry: left=%+v create=%+v", leftArch, createBtn)
+			}
+			bu := botUIExt(e.s)
+			e.s.setStr("bot:new:name", &bu.newBotName, "文档编辑")
+			e.s.setStr("bot:new:handle", &bu.newBotHandle, "doc_writer")
+			e.s.setStr("bot:new:role", &bu.newBotRole, "Technical docs")
+			if err := ct.Click("创建并配置"); err != nil {
+				t.Fatalf("click 创建并配置: %v", err)
+			}
+			settle(ct)
+			if bu.settingsNewOpen {
+				t.Fatalf("expected new Bot form closed after creation")
+			}
+			if _, ok := ct.Find("文档编辑"); !ok {
+				t.Fatalf("newly created Bot 文档编辑 missing from left list")
+			}
+			if bu.cfgHandle != "doc_writer" {
+				t.Fatalf("expected newly created Bot selected in right detail, got cfgHandle=%q", bu.cfgHandle)
+			}
+		})
+	}
+}
+
+func TestConsoleBotsCompactLayoutDegradation(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+	if e.s.BotService() != nil {
+		defer e.s.BotService().Close()
+	}
+	_, _, err := e.s.CreateSpecialistBotSession(botroster.CreateBotRequest{
+		Name:   "架构评审官",
+		Handle: "arch_pro",
+		Role:   "Architecture",
+	})
+	if err != nil {
+		t.Fatalf("create specialist bot: %v", err)
+	}
+
+	const narrowW = 420
+	ct := ui.NewTester(func() {
+		withLookCtx(theme.LookCtx{Host: theme.HostCard, Width: narrowW, Seed: theme.SeedSlate, Skin: theme.SkinPaper}, 0, func() {
+			e.s.renderWithSurfaceHost(HostFloatingCard, func() {
+				e.s.consoleSettingsBotsTab()
+			})
+		})
+	}, narrowW, 960)
+	settle(ct)
+
+	pill, ok := ct.Find("架构评审官")
+	if !ok {
+		t.Fatalf("missing compact Bot pill")
+	}
+	saveBtn, ok := ct.Find("保存 Bot 配置")
+	if !ok {
+		t.Fatalf("missing detail 保存 Bot 配置 in compact layout")
+	}
+	if saveBtn.Y <= pill.Y {
+		t.Fatalf("expected compact fallback to stack Bot detail below selector: pill=%+v save=%+v", pill, saveBtn)
+	}
+	if saveBtn.X+saveBtn.W > narrowW {
+		t.Fatalf("compact Bot detail button overflows narrow width %d: %+v", narrowW, saveBtn)
+	}
+}

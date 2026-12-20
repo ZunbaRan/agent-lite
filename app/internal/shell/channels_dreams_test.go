@@ -107,8 +107,12 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 		}
 	}
 
-	// 1. A2A Pairing Token: click 随机生成 and verify persisted + synced to A2A node
+	// 1. A2A Pairing Token: switch left list to 局域网 A2A 配对密钥, click 随机生成, verify persisted + synced to A2A node
 	_ = e.s.A2ANode()
+	if err := ct.Click("局域网 A2A 配对密钥"); err != nil {
+		t.Fatalf("select 局域网 A2A 配对密钥 in left list: %v", err)
+	}
+	settle(ct)
 	if err := ct.Click("随机生成"); err != nil {
 		t.Fatalf("click 随机生成: %v", err)
 	}
@@ -176,7 +180,11 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 		t.Fatalf("expected Feishu inbound message surfaced in My Attention")
 	}
 
-	// 3. Safe Memory Dreams: click 生成整理提案（不改原文件）, verify async proposal completes & live USER.md untouched, then Apply with backup
+	// 3. Safe Memory Dreams: switch left list to Safe Memory Dreams, click 生成整理提案（不改原文件）, verify async proposal completes & live USER.md untouched, then Apply with backup
+	settle(ct)
+	if err := ct.Click("Safe Memory Dreams · 记忆整理审阅"); err != nil {
+		t.Fatalf("select Safe Memory Dreams in left list: %v", err)
+	}
 	settle(ct)
 	if err := ct.Click("生成整理提案（不改原文件）"); err != nil {
 		t.Fatalf("click 生成整理提案: %v", err)
@@ -267,5 +275,142 @@ func TestRound2ChannelsDreamsQuietM3ECompliance(t *testing.T) {
 	}
 	if regexp.MustCompile(`style\.BoxShadow\{`).MatchString(content) {
 		t.Fatalf("channels_dreams.go violates Quiet M3E: hand-written BoxShadow")
+	}
+}
+
+func TestChannelsMasterDetailLayoutAndNoOverflow(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+
+	for _, skin := range []string{theme.SkinPaper, theme.SkinDark} {
+		t.Run(skin, func(t *testing.T) {
+			theme.SetSkin(skin)
+			e := newEnv(t)
+			defer e.s.stopFeishuBridge()
+			chDreamsExt(e.s).launchdPlistDir = t.TempDir()
+
+			ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 960)
+			e.s.consoleSwitchView(cViewSettings)
+			settle(ct)
+			if err := ct.Click("消息渠道"); err != nil {
+				t.Fatalf("click 消息渠道: %v", err)
+			}
+			settle(ct)
+
+			// Verify left list + right detail side-by-side geometry on default Feishu view.
+			leftFeishu, ok := ct.Find("飞书 Bot 渠道桥接")
+			if !ok {
+				t.Fatalf("missing Feishu item in left list")
+			}
+			saveBtn, ok := ct.Find("保存配置")
+			if !ok {
+				t.Fatalf("missing 保存配置 in right detail pane")
+			}
+			testBtn, ok := ct.Find("发送测试消息")
+			if !ok {
+				t.Fatalf("missing 发送测试消息 in right detail pane")
+			}
+			if saveBtn.X <= leftFeishu.X+leftFeishu.W {
+				t.Fatalf("expected master-detail side-by-side layout: left=%+v, detailSave=%+v", leftFeishu, saveBtn)
+			}
+			for _, pair := range []struct {
+				name string
+				r    ui.Rect
+			}{
+				{"保存配置", saveBtn},
+				{"发送测试消息", testBtn},
+			} {
+				if pair.r.X+pair.r.W > float32(consoleDefaultW) {
+					t.Fatalf("button %q overflows viewport width %d: %+v", pair.name, consoleDefaultW, pair.r)
+				}
+			}
+
+			// Toggle OpenAPI credentials inside Feishu detail without overflow.
+			if err := ct.Click("OpenAPI 凭据 ▾"); err != nil {
+				t.Fatalf("click OpenAPI 凭据 ▾: %v", err)
+			}
+			settle(ct)
+			if hideBtn, ok := ct.Find("收起凭据 ▴"); !ok || hideBtn.X+hideBtn.W > float32(consoleDefaultW) {
+				t.Fatalf("OpenAPI toggle button clipped or missing: ok=%v rect=%+v", ok, hideBtn)
+			}
+
+			// Switch to macOS launchd daemon detail.
+			if err := ct.Click("macOS 后台常驻守护 (launchd)"); err != nil {
+				t.Fatalf("click launchd item: %v", err)
+			}
+			settle(ct)
+			if instBtn, ok := ct.Find("安装常驻守护"); !ok || instBtn.X <= leftFeishu.X+leftFeishu.W || instBtn.X+instBtn.W > float32(consoleDefaultW) {
+				t.Fatalf("launchd install button invalid geometry: ok=%v rect=%+v", ok, instBtn)
+			}
+			// Feishu detail action should no longer be rendered when launchd is active.
+			if _, ok := ct.Find("发送测试消息"); ok {
+				t.Fatalf("expected Feishu detail hidden while launchd detail is active")
+			}
+
+			// Switch to A2A Pairing Token detail.
+			if err := ct.Click("局域网 A2A 配对密钥"); err != nil {
+				t.Fatalf("click A2A item: %v", err)
+			}
+			settle(ct)
+			for _, lbl := range []string{"随机生成", "保存密钥"} {
+				r, ok := ct.Find(lbl)
+				if !ok || r.X <= leftFeishu.X+leftFeishu.W || r.X+r.W > float32(consoleDefaultW) {
+					t.Fatalf("A2A button %q invalid geometry: ok=%v rect=%+v", lbl, ok, r)
+				}
+			}
+
+			// Switch to Safe Memory Dreams detail.
+			if err := ct.Click("Safe Memory Dreams · 记忆整理审阅"); err != nil {
+				t.Fatalf("click Dreams item: %v", err)
+			}
+			settle(ct)
+			if buildBtn, ok := ct.Find("生成整理提案（不改原文件）"); !ok || buildBtn.X <= leftFeishu.X+leftFeishu.W || buildBtn.X+buildBtn.W > float32(consoleDefaultW) {
+				t.Fatalf("Dreams build button invalid geometry: ok=%v rect=%+v", ok, buildBtn)
+			}
+
+			// Portal highlight to channels-launchd automatically switches selection to launchd and shows 已定位.
+			e.s.NavigateToConsoleSetting("channels", "channels-launchd", cViewOverview)
+			settle(ct)
+			if !strings.Contains(strings.Join(ct.Texts(), " | "), "已定位") {
+				t.Fatalf("expected 已定位 badge after NavigateToConsoleSetting(channels-launchd)")
+			}
+			if _, ok := ct.Find("安装常驻守护"); !ok {
+				t.Fatalf("expected launchd detail auto-selected on channels-launchd portal jump")
+			}
+		})
+	}
+}
+
+func TestChannelsCompactLayoutDegradation(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+	defer e.s.stopFeishuBridge()
+	chDreamsExt(e.s).launchdPlistDir = t.TempDir()
+
+	// Render inside a narrow HostFloatingCard (420px wide -> DensityCompact)
+	const narrowW = 420
+	ct := ui.NewTester(func() {
+		withLookCtx(theme.LookCtx{Host: theme.HostCard, Width: narrowW, Seed: theme.SeedSlate, Skin: theme.SkinPaper}, 0, func() {
+			e.s.renderWithSurfaceHost(HostFloatingCard, func() {
+				e.s.consoleSettingsChannelsDreamsTab()
+			})
+		})
+	}, narrowW, 820)
+	settle(ct)
+
+	navBtn, ok := ct.Find("局域网 A2A 配对密钥")
+	if !ok {
+		t.Fatalf("missing compact nav pill for A2A")
+	}
+	saveBtn, ok := ct.Find("保存配置")
+	if !ok {
+		t.Fatalf("missing Feishu detail button in compact view")
+	}
+	// Detail must sit below the top compact selector (stacked, not squeezed side-by-side).
+	if saveBtn.Y <= navBtn.Y {
+		t.Fatalf("expected compact fallback to stack detail below selector: nav=%+v, detailSave=%+v", navBtn, saveBtn)
+	}
+	if saveBtn.X+saveBtn.W > narrowW {
+		t.Fatalf("compact detail button overflows narrow width %d: %+v", narrowW, saveBtn)
 	}
 }

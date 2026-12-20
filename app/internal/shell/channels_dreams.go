@@ -51,10 +51,14 @@ type channelsDreamsState struct {
 	launchdErr       bool
 
 	// Safe Memory Dreams UI state
-	dreamBusy        bool
-	dreamFeedback    string
-	dreamErr         bool
-	dreamExpandedID  string
+	dreamBusy       bool
+	dreamFeedback   string
+	dreamErr        bool
+	dreamExpandedID string
+
+	// Master-Detail navigation state ("feishu" | "launchd" | "a2a" | "dreams")
+	selectedItem      string
+	lastHighlightedID string
 }
 
 var (
@@ -286,17 +290,278 @@ func (s *Shell) ensureChannelsDreamsLoaded() *channelsDreamsState {
 	return cd
 }
 
+const (
+	chItemFeishu  = "feishu"
+	chItemLaunchd = "launchd"
+	chItemA2A     = "a2a"
+	chItemDreams  = "dreams"
+)
+
+// useMasterDetailLayout reports whether the active surface is wide enough for
+// a left-list / right-detail split (standard Board and wide surfaces). Compact
+// widths and narrow floating cards degrade cleanly to stacked top-selector + detail.
+func (s *Shell) useMasterDetailLayout(lk theme.Look) bool {
+	if lk.Density == theme.DensityCompact {
+		return false
+	}
+	if s.currentSurfaceHost() == HostFloatingCard {
+		return lk.Density == theme.DensityExpanded || lk.Density == theme.DensityWide
+	}
+	return lk.Host != theme.HostCard && lk.Host != theme.HostBoardSlot
+}
+
+type channelNavItem struct {
+	id          string
+	icon        *ui.SVG
+	title       string
+	shortTitle  string
+	statusText  string
+	dotColor    style.Color
+	statusColor style.Color
+}
+
 func (s *Shell) consoleSettingsChannelsDreamsTab() {
 	cd := s.ensureChannelsDreamsLoaded()
-	s.consoleFeishuCard(cd)
-	s.consoleLaunchdCard(cd)
-	s.consoleA2APairingCard(cd)
-	s.consoleMemoryDreamsCard(cd)
+	lk := curLook()
+
+	// Honor deep-link / portal highlight targeting "channels-launchd"
+	curHL := iaExt(s).highlightSettingID
+	if curHL == "channels-launchd" && cd.lastHighlightedID != curHL {
+		cd.selectedItem = chItemLaunchd
+		cd.lastHighlightedID = curHL
+	} else if curHL == "" {
+		cd.lastHighlightedID = ""
+	}
+
+	switch cd.selectedItem {
+	case chItemFeishu, chItemLaunchd, chItemA2A, chItemDreams:
+	default:
+		cd.selectedItem = chItemFeishu
+	}
+
+	// Snapshot live statuses for left-list indicators
+	feishuSt := s.feishuBridgeStatus()
+	feishuStatusText := s.tr("未启用", "Stopped")
+	feishuDot, feishuStatusFg := theme.Ink3, theme.Ink3
+	if feishuSt.Running {
+		feishuStatusText = s.tr("运行中", "Running")
+		feishuDot, feishuStatusFg = theme.OkFg, theme.OkFg
+	}
+
+	ldSt := cd.launchdStatus
+	ldStatusText := s.tr("未安装", "Not Installed")
+	ldDot, ldStatusFg := theme.Ink3, theme.Ink3
+	switch {
+	case ldSt.Installed && ldSt.Loaded:
+		ldStatusText = s.tr("运行中", "Loaded")
+		ldDot, ldStatusFg = theme.OkFg, theme.OkFg
+	case ldSt.Installed:
+		ldStatusText = s.tr("已安装", "Installed")
+		ldDot, ldStatusFg = theme.WaitFg, theme.WaitFg
+	}
+
+	savedTok := ""
+	if s.settings != nil {
+		savedTok = strings.TrimSpace(s.settings.get().A2APairingToken)
+	}
+	a2aStatusText := s.tr("未设密钥", "No Token")
+	a2aDot, a2aStatusFg := theme.Ink3, theme.Ink3
+	if savedTok != "" {
+		a2aStatusText = s.tr("已开启鉴权", "Enforced")
+		a2aDot, a2aStatusFg = theme.OkFg, theme.OkFg
+	}
+
+	pendingDreams, appliedDreams := 0, 0
+	if s.mem != nil {
+		if list, err := s.mem.ListDreamProposals(); err == nil {
+			for _, p := range list {
+				switch p.Status {
+				case memory.DreamStatusPending:
+					pendingDreams++
+				case memory.DreamStatusApplied:
+					appliedDreams++
+				}
+			}
+		}
+	}
+	dreamsStatusText := s.tr("就绪", "Ready")
+	dreamsDot, dreamsStatusFg := theme.Ink3, theme.Ink3
+	if pendingDreams > 0 {
+		dreamsStatusText = fmt.Sprintf(s.tr("待审 %d 份", "%d Pending"), pendingDreams)
+		dreamsDot, dreamsStatusFg = lk.Accent.Primary, lk.Accent.Primary
+	} else if appliedDreams > 0 {
+		dreamsStatusText = fmt.Sprintf(s.tr("已应用 %d 份", "%d Applied"), appliedDreams)
+		dreamsDot, dreamsStatusFg = theme.OkFg, theme.OkFg
+	}
+
+	items := []channelNavItem{
+		{
+			id:          chItemFeishu,
+			icon:        lucide.Webhook(),
+			title:       s.tr("飞书 Bot 渠道桥接", "Feishu Bot Channel Bridge"),
+			shortTitle:  s.tr("飞书 Bot 渠道桥接", "Feishu Bot"),
+			statusText:  feishuStatusText,
+			dotColor:    feishuDot,
+			statusColor: feishuStatusFg,
+		},
+		{
+			id:          chItemLaunchd,
+			icon:        lucide.Activity(),
+			title:       s.tr("macOS 后台常驻守护 (launchd)", "macOS Background Daemon (launchd)"),
+			shortTitle:  s.tr("macOS 后台常驻守护", "macOS Daemon"),
+			statusText:  ldStatusText,
+			dotColor:    ldDot,
+			statusColor: ldStatusFg,
+		},
+		{
+			id:          chItemA2A,
+			icon:        lucide.Lock(),
+			title:       s.tr("局域网 A2A 配对密钥", "LAN A2A Pairing Token"),
+			shortTitle:  s.tr("局域网 A2A 配对密钥", "A2A Token"),
+			statusText:  a2aStatusText,
+			dotColor:    a2aDot,
+			statusColor: a2aStatusFg,
+		},
+		{
+			id:          chItemDreams,
+			icon:        lucide.Sparkles(),
+			title:       s.tr("Safe Memory Dreams · 记忆整理审阅", "Safe Memory Dreams"),
+			shortTitle:  s.tr("Safe Memory Dreams", "Memory Dreams"),
+			statusText:  dreamsStatusText,
+			dotColor:    dreamsDot,
+			statusColor: dreamsStatusFg,
+		},
+	}
+
+	renderDetail := func() {
+		switch cd.selectedItem {
+		case chItemLaunchd:
+			s.consoleLaunchdCard(cd)
+		case chItemA2A:
+			s.consoleA2APairingCard(cd)
+		case chItemDreams:
+			s.consoleMemoryDreamsCard(cd)
+		default:
+			s.consoleFeishuCard(cd)
+		}
+	}
+
+	if s.useMasterDetailLayout(lk) {
+		ui.Row().Key("c-set-ch-split").Style(
+			style.Width(style.Fill), style.MinWidth(0), style.Gap(16), style.Align(style.Stretch),
+		).Children(func() {
+			// Left Master List Pane (fixed 236px, single adaptive lk.Tile container)
+			ui.Column().Key("c-set-ch-master").Style(
+				style.Width(236), style.NoShrink(true),
+				style.Padding(12, 10), style.Radius(lk.ROuter), style.Gap(4),
+				style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
+			).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Padding(2, 8, 6, 8), style.Align(style.Center), style.Gap(6)).Children(func() {
+					ui.Text(s.tr("渠道与后台服务", "Channels & Services")).Style(
+						style.FontSize(lk.Type.Caption), style.FontWeight(600), style.TextColor(theme.Ink3),
+						style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+					)
+					ui.Text(fmt.Sprintf("%d", len(items))).Style(
+						style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(theme.Ink3), style.NoShrink(true),
+					)
+				})
+
+				for _, it := range items {
+					it := it
+					act := cd.selectedItem == it.id
+					bg, hoverBg := style.Transparent, lk.RowHover
+					fg, iconFg, fw := theme.Ink, theme.Ink3, style.Weight(500)
+					barCol := style.Transparent
+					if act {
+						bg, hoverBg = lk.SelBg, lk.SelBg
+						fg, iconFg, fw = lk.SelFg, lk.Accent.Primary, style.Weight(600)
+						barCol = lk.Accent.Primary
+					}
+					ui.Row().Key("ch-nav-"+it.id).Style(
+						style.Width(style.Fill), style.MinWidth(0), style.Padding(9, 10, 9, 6),
+						style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(hoverBg)),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(it.title).Children(func() {
+						ui.Box().Style(
+							style.Width(3), style.Height(24), style.Radius(999),
+							style.Background(barCol), style.NoShrink(true),
+						)
+						ui.Icon(it.icon).Style(style.FontSize(14), style.TextColor(iconFg), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+							ui.Text(it.title).Style(
+								style.FontSize(12.5), style.LineHeight(1.3), style.FontWeight(fw), style.TextColor(fg),
+							)
+							ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+								ui.Box().Style(
+									style.Width(6), style.Height(6), style.Radius(3),
+									style.Background(it.dotColor), style.NoShrink(true),
+								)
+								ui.Text(it.statusText).Style(
+									style.FontSize(lk.Type.Caption), style.FontWeight(500),
+									style.TextColor(it.statusColor), style.SingleLine(true),
+								)
+							})
+						})
+					}).OnClick(func() {
+						cd.selectedItem = it.id
+						s.invalidate()
+					})
+				}
+			})
+
+			// Right Detail Pane (Grow(1), MinWidth(0))
+			ui.Column().Key("c-set-ch-detail").Style(
+				style.Grow(1), style.MinWidth(0), style.Gap(12),
+			).Children(func() {
+				renderDetail()
+			})
+		})
+		return
+	}
+
+	// Compact / narrow floating card fallback: top wrapping selector bar + bottom detail
+	ui.Column().Key("c-set-ch-compact").Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Gap(12),
+	).Children(func() {
+		s.consoleCard("c-set-ch-compact-nav", func() {
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				for _, it := range items {
+					it := it
+					act := cd.selectedItem == it.id
+					bg, hoverBg := lk.TonalBg, lk.RowHover
+					fg, fw := theme.Ink2, style.Weight(500)
+					if act {
+						bg, hoverBg = lk.SelBg, lk.SelBg
+						fg, fw = lk.SelFg, style.Weight(600)
+					}
+					ui.Row().Key("ch-cnav-"+it.id).Style(
+						style.Padding(6, 10), style.Radius(999), style.Gap(6), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(hoverBg)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(it.title).Children(func() {
+						ui.Box().Style(
+							style.Width(6), style.Height(6), style.Radius(3),
+							style.Background(it.dotColor), style.NoShrink(true),
+						)
+						ui.Text(it.shortTitle).Style(
+							style.FontSize(lk.Type.Meta), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true),
+						)
+					}).OnClick(func() {
+						cd.selectedItem = it.id
+						s.invalidate()
+					})
+				}
+			})
+		})
+		renderDetail()
+	})
 }
 
 // 1. Feishu Bot Channel Card (internal/imbridge)
 func (s *Shell) consoleFeishuCard(cd *channelsDreamsState) {
 	status := s.feishuBridgeStatus()
+	lk := curLook()
 
 	readFormCfg := func(enabled bool) imbridge.FeishuConfig {
 		return imbridge.FeishuConfig{
@@ -330,131 +595,151 @@ func (s *Shell) consoleFeishuCard(cd *channelsDreamsState) {
 	}
 
 	s.consoleCard("c-set-feishu", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("飞书 Bot 渠道桥接", "Feishu Bot Channel Bridge")).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink))
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					ui.Text(s.tr("飞书 Bot 渠道桥接", "Feishu Bot Channel Bridge")).Style(
+						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
 					if status.Running {
 						s.consolePill(s.tr("运行中 · ", "Running · ")+status.ListenAddr, theme.OkBg, theme.OkFg)
 					} else {
-						s.consolePill(s.tr("未启用", "Stopped"), theme.SurfaceContainer, theme.Ink3)
+						s.consolePill(s.tr("未启用", "Stopped"), lk.TonalBg, theme.Ink3)
 					}
 				})
-				ui.Text(s.tr("通过自定义 Webhook 推送测试/提醒，并监听飞书事件回调直接路由至「需要我」与收件箱。", "Send alerts via Webhook and route inbound Feishu events straight into My Attention & Inbox.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				ui.Text(s.tr("通过自定义 Webhook 推送测试/提醒，并监听飞书事件回调直接路由至「需要我」与收件箱。", "Send alerts via Webhook and route inbound Feishu events straight into My Attention & Inbox.")).Style(
+					style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3),
+				)
 			})
 			s.consoleToggleSwitch("feishu-enable-tog", s.tr("启用飞书桥接", "Enable Feishu Bridge"), cd.feishuEnabled, func() {
 				saveAndApply(!cd.feishuEnabled)
 			})
 		})
 
-		// Primary fields: Webhook URL + ListenAddr
-		ui.Column().Style(style.Gap(8)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text("Webhook URL").Style(style.Width(96), style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
+		// Primary fields: stacked label + full-width input to prevent any horizontal clipping
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text("Webhook URL").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 				s.bindInput("ch:feishu:webhook", &cd.feishuWebhook, nil).
 					Placeholder("https://open.feishu.cn/open-apis/bot/v2/hook/...").
-					Key("feishu-webhook-in").Style(style.Grow(1), s.consoleInputStyle())
+					Key("feishu-webhook-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 			})
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(s.tr("回调监听地址", "Listen Addr")).Style(style.Width(96), style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
-				s.bindInput("ch:feishu:listen", &cd.feishuListenAddr, nil).
-					Placeholder(imbridge.DefaultListenAddr).
-					Key("feishu-listen-in").Style(style.Grow(1), s.consoleInputStyle())
-				advLbl := s.tr("OpenAPI 凭据 ▾", "OpenAPI ▾")
-				if cd.feishuAdvanced {
-					advLbl = s.tr("收起凭据 ▴", "Hide ▴")
-				}
-				s.consoleQuietBtn("feishu-adv-btn", advLbl, func() {
-					cd.feishuAdvanced = !cd.feishuAdvanced
-					s.invalidate()
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(s.tr("回调监听地址", "Listen Addr")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					s.bindInput("ch:feishu:listen", &cd.feishuListenAddr, nil).
+						Placeholder(imbridge.DefaultListenAddr).
+						Key("feishu-listen-in").Style(style.Grow(1), style.MinWidth(140), s.consoleInputStyle())
+					advLbl := s.tr("OpenAPI 凭据 ▾", "OpenAPI ▾")
+					if cd.feishuAdvanced {
+						advLbl = s.tr("收起凭据 ▴", "Hide ▴")
+					}
+					s.consoleQuietBtn("feishu-adv-btn", advLbl, func() {
+						cd.feishuAdvanced = !cd.feishuAdvanced
+						s.invalidate()
+					})
 				})
 			})
 		})
 
-		// Optional AppID / AppSecret / VerificationToken (compact SurfaceLow sub-block)
+		// Optional AppID / AppSecret / VerificationToken (compact tonal sub-block)
 		if cd.feishuAdvanced {
 			ui.Column().Key("feishu-adv-box").Style(
-				style.Padding(10, 12), style.Radius(12), style.Gap(8), style.Background(theme.SurfaceLow),
+				style.Width(style.Fill), style.MinWidth(0),
+				style.Padding(12), style.Radius(lk.RInner), style.Gap(10), style.Background(lk.TonalBg),
 			).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text("App ID").Style(style.Width(92), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
-					s.bindInput("ch:feishu:appid", &cd.feishuAppID, nil).
-						Placeholder("cli_xxxxxxxx").
-						Key("feishu-appid-in").Style(style.Grow(1), s.consoleInputStyle())
-					ui.Text("App Secret").Style(style.Width(72), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
-					s.bindInput("ch:feishu:secret", &cd.feishuAppSecret, nil).
-						Placeholder(s.tr("可选", "optional")).
-						Key("feishu-secret-in").Style(style.Grow(1), s.consoleInputStyle())
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Wrap(true)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
+						ui.Text("App ID").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+						s.bindInput("ch:feishu:appid", &cd.feishuAppID, nil).
+							Placeholder("cli_xxxxxxxx").
+							Key("feishu-appid-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+					})
+					ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
+						ui.Text("App Secret").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+						s.bindInput("ch:feishu:secret", &cd.feishuAppSecret, nil).
+							Placeholder(s.tr("可选", "optional")).
+							Key("feishu-secret-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+					})
 				})
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text("Verify Token").Style(style.Width(92), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+					ui.Text("Verify Token").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 					s.bindInput("ch:feishu:vtok", &cd.feishuVerifyTok, nil).
 						Placeholder(s.tr("飞书事件订阅 Verification Token（可选）", "Feishu event Verification Token (optional)")).
-						Key("feishu-vtok-in").Style(style.Grow(1), s.consoleInputStyle())
+						Key("feishu-vtok-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 				})
 			})
 		}
 
-		// Runtime counters + Action bar
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+		// Runtime counters + Action bar (fully wrapping, zero overflow)
+		ui.Row().Style(
+			style.Width(style.Fill), style.MinWidth(0),
+			style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true),
+		).Children(func() {
 			if status.Running || status.InboundCount > 0 || status.OutboundCount > 0 {
 				ui.Text(fmt.Sprintf(s.tr("收件 %d · 发送 %d", "In %d · Out %d"), status.InboundCount, status.OutboundCount)).Style(
 					style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
 				)
+			} else {
+				ui.Box().Style(style.Width(1), style.Height(1))
 			}
-			ui.Spacer()
-			s.consoleTintedBtn("feishu-save-btn", s.tr("保存配置", "Save Config"), func() {
-				saveAndApply(cd.feishuEnabled)
-			})
-			testLbl := s.tr("发送测试消息", "Send Test Message")
-			if cd.feishuTesting {
-				testLbl = s.tr("发送中…", "Sending…")
-			}
-			s.consolePrimaryBtn("feishu-test-btn", testLbl, func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				s.consoleTintedBtn("feishu-save-btn", s.tr("保存配置", "Save Config"), func() {
+					saveAndApply(cd.feishuEnabled)
+				})
+				testLbl := s.tr("发送测试消息", "Send Test Message")
 				if cd.feishuTesting {
-					return
+					testLbl = s.tr("发送中…", "Sending…")
 				}
-				cfg := readFormCfg(cd.feishuEnabled)
-				if cfg.WebhookURL == "" {
-					cd.feishuErr = true
-					cd.feishuFeedback = s.tr("请先填写飞书自定义机器人 Webhook URL", "Please enter a Feishu Webhook URL first")
-					s.invalidate()
-					return
-				}
-				cd.feishuTesting = true
-				cd.feishuErr = false
-				cd.feishuFeedback = s.tr("正在发送测试消息…", "Sending test message…")
-				s.invalidate()
-				go func() {
-					br := imbridge.NewFeishuBridge(cfg)
-					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-					defer cancel()
-					err := br.SendWebhookText(ctx,
-						s.tr("Agent Lite 渠道连通性测试", "Agent Lite Channel Test"),
-						s.tr("来自 Agent Lite 的测试消息：飞书 Webhook 通道工作正常。", "Test message from Agent Lite: Feishu webhook channel is reachable."),
-					)
-					s.onMain(func() {
-						cd.feishuTesting = false
-						if err != nil {
-							cd.feishuErr = true
-							cd.feishuFeedback = s.tr("发送失败：", "Send failed: ") + err.Error()
-						} else {
-							cd.feishuErr = false
-							cd.feishuFeedback = s.tr("测试消息已成功发送至飞书", "Test message sent to Feishu")
-						}
+				s.consolePrimaryBtn("feishu-test-btn", testLbl, func() {
+					if cd.feishuTesting {
+						return
+					}
+					cfg := readFormCfg(cd.feishuEnabled)
+					if cfg.WebhookURL == "" {
+						cd.feishuErr = true
+						cd.feishuFeedback = s.tr("请先填写飞书自定义机器人 Webhook URL", "Please enter a Feishu Webhook URL first")
 						s.invalidate()
-					})
-				}()
+						return
+					}
+					cd.feishuTesting = true
+					cd.feishuErr = false
+					cd.feishuFeedback = s.tr("正在发送测试消息…", "Sending test message…")
+					s.invalidate()
+					go func() {
+						br := imbridge.NewFeishuBridge(cfg)
+						ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+						defer cancel()
+						err := br.SendWebhookText(ctx,
+							s.tr("Agent Lite 渠道连通性测试", "Agent Lite Channel Test"),
+							s.tr("来自 Agent Lite 的测试消息：飞书 Webhook 通道工作正常。", "Test message from Agent Lite: Feishu webhook channel is reachable."),
+						)
+						s.onMain(func() {
+							cd.feishuTesting = false
+							if err != nil {
+								cd.feishuErr = true
+								cd.feishuFeedback = s.tr("发送失败：", "Send failed: ") + err.Error()
+							} else {
+								cd.feishuErr = false
+								cd.feishuFeedback = s.tr("测试消息已成功发送至飞书", "Test message sent to Feishu")
+							}
+							s.invalidate()
+						})
+					}()
+				})
 			})
 		})
 
 		if cd.feishuFeedback != "" {
-			bg, fg := theme.SurfaceLow, theme.Ink2
+			bg, fg := lk.TonalBg, theme.Ink2
 			if cd.feishuErr {
 				bg, fg = theme.ErrBg, theme.ErrFg
 			}
-			ui.Row().Key("feishu-fb").Style(style.Padding(7, 10), style.Radius(10), style.Background(bg), style.Align(style.Center)).Children(func() {
-				ui.Text(cd.feishuFeedback).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1))
+			ui.Row().Key("feishu-fb").Style(
+				style.Width(style.Fill), style.MinWidth(0),
+				style.Padding(7, 10), style.Radius(lk.RInner), style.Background(bg), style.Align(style.Center),
+			).Children(func() {
+				ui.Text(cd.feishuFeedback).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1), style.MinWidth(0))
 			})
 		}
 	})
@@ -464,32 +749,36 @@ func (s *Shell) consoleFeishuCard(cd *channelsDreamsState) {
 func (s *Shell) consoleLaunchdCard(cd *channelsDreamsState) {
 	st := cd.launchdStatus
 	exePath, _ := os.Executable()
+	lk := curLook()
 
 	s.consoleSettingHighlightCard("channels-launchd", "c-set-launchd", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("macOS 后台常驻守护 (launchd)", "macOS Background Daemon (launchd)")).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					switch {
-					case st.Installed && st.Loaded:
-						s.consolePill(s.tr("已安装 · 运行中", "Installed · Loaded"), theme.OkBg, theme.OkFg)
-					case st.Installed:
-						s.consolePill(s.tr("已安装 · 未加载", "Installed · Idle"), theme.WaitBg, theme.WaitFg)
-					default:
-						s.consolePill(s.tr("未安装", "Not Installed"), theme.SurfaceContainer, theme.Ink3)
-					}
-				})
-				ui.Text(s.tr("注册用户级 LaunchAgent，实现登录自启与崩溃自动拉起，保障定时任务与渠道监听在线。", "Register a user LaunchAgent for auto-start at login and automatic keep-alive.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text(s.tr("macOS 后台常驻守护 (launchd)", "macOS Background Daemon (launchd)")).Style(
+					style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
+				)
+				switch {
+				case st.Installed && st.Loaded:
+					s.consolePill(s.tr("已安装 · 运行中", "Installed · Loaded"), theme.OkBg, theme.OkFg)
+				case st.Installed:
+					s.consolePill(s.tr("已安装 · 未加载", "Installed · Idle"), theme.WaitBg, theme.WaitFg)
+				default:
+					s.consolePill(s.tr("未安装", "Not Installed"), lk.TonalBg, theme.Ink3)
+				}
 			})
+			ui.Text(s.tr("注册用户级 LaunchAgent，实现登录自启与崩溃自动拉起，保障定时任务与渠道监听在线。", "Register a user LaunchAgent for auto-start at login and automatic keep-alive.")).Style(
+				style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3),
+			)
 		})
 
-		// Compact info block (SurfaceLow, zero border/shadow)
+		// Compact info block (tonal surface, zero border/shadow)
 		ui.Column().Key("launchd-meta").Style(
-			style.Padding(10, 12), style.Radius(12), style.Gap(4), style.Background(theme.SurfaceLow),
+			style.Width(style.Fill), style.MinWidth(0),
+			style.Padding(10, 12), style.Radius(lk.RInner), style.Gap(6), style.Background(lk.TonalBg),
 		).Children(func() {
 			rowInfo := func(k, v string) {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(k).Style(style.Width(76), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.NoShrink(true))
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(k).Style(style.Width(64), style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.NoShrink(true))
 					ui.Text(v).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				})
 			}
@@ -510,25 +799,77 @@ func (s *Shell) consoleLaunchdCard(cd *channelsDreamsState) {
 			}
 		})
 
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Row().Style(
+			style.Width(style.Fill), style.MinWidth(0),
+			style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true),
+		).Children(func() {
 			s.consoleQuietBtn("launchd-refresh-btn", s.tr("刷新状态", "Refresh"), func() {
 				s.refreshLaunchdStatusSync(s.panel != nil)
 				cd.launchdErr = false
 				cd.launchdFeedback = s.tr("已刷新 launchd 守护状态", "Refreshed launchd status")
 				s.invalidate()
 			})
-			ui.Spacer()
-			if st.Installed {
-				s.consoleQuietBtn("launchd-uninstall-btn", s.tr("卸载守护", "Uninstall Daemon"), func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				if st.Installed {
+					s.consoleQuietBtn("launchd-uninstall-btn", s.tr("卸载守护", "Uninstall Daemon"), func() {
+						if cd.launchdBusy {
+							return
+						}
+						cd.launchdBusy = true
+						s.invalidate()
+						runLaunchctl := s.panel != nil
+						dir := cd.launchdPlistDir
+						go func() {
+							err := launchd.Uninstall(dir, launchd.DefaultLabel, runLaunchctl)
+							next := launchd.Status(dir, launchd.DefaultLabel, runLaunchctl)
+							s.onMain(func() {
+								cd.launchdBusy = false
+								cd.launchdStatus = next
+								cd.launchdChecked = true
+								if err != nil {
+									cd.launchdErr = true
+									cd.launchdFeedback = s.tr("卸载失败：", "Uninstall failed: ") + err.Error()
+								} else {
+									cd.launchdErr = false
+									cd.launchdFeedback = s.tr("已卸载 macOS 常驻守护", "Uninstalled macOS LaunchAgent")
+								}
+								s.invalidate()
+							})
+						}()
+					})
+				}
+				installLbl := s.tr("安装常驻守护", "Install Daemon")
+				if st.Installed {
+					installLbl = s.tr("重新安装守护", "Reinstall Daemon")
+				}
+				if cd.launchdBusy {
+					installLbl = s.tr("处理中…", "Working…")
+				}
+				s.consolePrimaryBtn("launchd-install-btn", installLbl, func() {
 					if cd.launchdBusy {
+						return
+					}
+					bin, err := os.Executable()
+					if err != nil || strings.TrimSpace(bin) == "" {
+						cd.launchdErr = true
+						cd.launchdFeedback = s.tr("无法获取当前可执行文件路径", "Failed to resolve executable path")
+						s.invalidate()
 						return
 					}
 					cd.launchdBusy = true
 					s.invalidate()
 					runLaunchctl := s.panel != nil
 					dir := cd.launchdPlistDir
+					logPath := s.launchdLogPath()
 					go func() {
-						err := launchd.Uninstall(dir, launchd.DefaultLabel, runLaunchctl)
+						cfg := launchd.Config{
+							Label:      launchd.DefaultLabel,
+							BinaryPath: bin,
+							KeepAlive:  true,
+							RunAtLoad:  true,
+							LogPath:    logPath,
+						}
+						plistPath, err := launchd.Install(dir, cfg, runLaunchctl)
 						next := launchd.Status(dir, launchd.DefaultLabel, runLaunchctl)
 						s.onMain(func() {
 							cd.launchdBusy = false
@@ -536,73 +877,28 @@ func (s *Shell) consoleLaunchdCard(cd *channelsDreamsState) {
 							cd.launchdChecked = true
 							if err != nil {
 								cd.launchdErr = true
-								cd.launchdFeedback = s.tr("卸载失败：", "Uninstall failed: ") + err.Error()
+								cd.launchdFeedback = s.tr("安装失败：", "Install failed: ") + err.Error()
 							} else {
 								cd.launchdErr = false
-								cd.launchdFeedback = s.tr("已卸载 macOS 常驻守护", "Uninstalled macOS LaunchAgent")
+								cd.launchdFeedback = s.tr("已安装常驻守护：", "Installed LaunchAgent: ") + filepath.Base(plistPath)
 							}
 							s.invalidate()
 						})
 					}()
 				})
-			}
-			installLbl := s.tr("安装常驻守护", "Install Daemon")
-			if st.Installed {
-				installLbl = s.tr("重新安装守护", "Reinstall Daemon")
-			}
-			if cd.launchdBusy {
-				installLbl = s.tr("处理中…", "Working…")
-			}
-			s.consolePrimaryBtn("launchd-install-btn", installLbl, func() {
-				if cd.launchdBusy {
-					return
-				}
-				bin, err := os.Executable()
-				if err != nil || strings.TrimSpace(bin) == "" {
-					cd.launchdErr = true
-					cd.launchdFeedback = s.tr("无法获取当前可执行文件路径", "Failed to resolve executable path")
-					s.invalidate()
-					return
-				}
-				cd.launchdBusy = true
-				s.invalidate()
-				runLaunchctl := s.panel != nil
-				dir := cd.launchdPlistDir
-				logPath := s.launchdLogPath()
-				go func() {
-					cfg := launchd.Config{
-						Label:      launchd.DefaultLabel,
-						BinaryPath: bin,
-						KeepAlive:  true,
-						RunAtLoad:  true,
-						LogPath:    logPath,
-					}
-					plistPath, err := launchd.Install(dir, cfg, runLaunchctl)
-					next := launchd.Status(dir, launchd.DefaultLabel, runLaunchctl)
-					s.onMain(func() {
-						cd.launchdBusy = false
-						cd.launchdStatus = next
-						cd.launchdChecked = true
-						if err != nil {
-							cd.launchdErr = true
-							cd.launchdFeedback = s.tr("安装失败：", "Install failed: ") + err.Error()
-						} else {
-							cd.launchdErr = false
-							cd.launchdFeedback = s.tr("已安装常驻守护：", "Installed LaunchAgent: ") + filepath.Base(plistPath)
-						}
-						s.invalidate()
-					})
-				}()
 			})
 		})
 
 		if cd.launchdFeedback != "" {
-			bg, fg := theme.SurfaceLow, theme.Ink2
+			bg, fg := lk.TonalBg, theme.Ink2
 			if cd.launchdErr {
 				bg, fg = theme.ErrBg, theme.ErrFg
 			}
-			ui.Row().Key("launchd-fb").Style(style.Padding(7, 10), style.Radius(10), style.Background(bg), style.Align(style.Center)).Children(func() {
-				ui.Text(cd.launchdFeedback).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1))
+			ui.Row().Key("launchd-fb").Style(
+				style.Width(style.Fill), style.MinWidth(0),
+				style.Padding(7, 10), style.Radius(lk.RInner), style.Background(bg), style.Align(style.Center),
+			).Children(func() {
+				ui.Text(cd.launchdFeedback).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1), style.MinWidth(0))
 			})
 		}
 	})
@@ -610,6 +906,7 @@ func (s *Shell) consoleLaunchdCard(cd *channelsDreamsState) {
 
 // 3. LAN A2A Pairing Token Card (internal/a2a)
 func (s *Shell) consoleA2APairingCard(cd *channelsDreamsState) {
+	lk := curLook()
 	savedTok := ""
 	if s.settings != nil {
 		savedTok = strings.TrimSpace(s.settings.get().A2APairingToken)
@@ -627,37 +924,50 @@ func (s *Shell) consoleA2APairingCard(cd *channelsDreamsState) {
 	}
 
 	s.consoleCard("c-set-a2a-token", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("局域网 A2A 配对密钥", "LAN A2A Pairing Token")).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					if enforced {
-						s.consolePill(s.tr("已开启密钥鉴权", "Token Enforced"), theme.OkBg, theme.OkFg)
-					} else {
-						s.consolePill(s.tr("未设密钥", "No Token"), theme.SurfaceContainer, theme.Ink3)
-					}
-				})
-				ui.Text(s.tr("设置后，所有入站与出站局域网 A2A 请求均通过 X-AgentLite-Token 校验，防止同网段误连。", "When set, all LAN A2A endpoints require matching X-AgentLite-Token header.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text(s.tr("局域网 A2A 配对密钥", "LAN A2A Pairing Token")).Style(
+					style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
+				)
+				if enforced {
+					s.consolePill(s.tr("已开启密钥鉴权", "Token Enforced"), theme.OkBg, theme.OkFg)
+				} else {
+					s.consolePill(s.tr("未设密钥", "No Token"), lk.TonalBg, theme.Ink3)
+				}
 			})
+			ui.Text(s.tr("设置后，所有入站与出站局域网 A2A 请求均通过 X-AgentLite-Token 校验，防止同网段误连。", "When set, all LAN A2A endpoints require matching X-AgentLite-Token header.")).Style(
+				style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3),
+			)
 		})
 
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+			ui.Text(s.tr("共享配对密钥（X-AgentLite-Token）", "Shared Pairing Token (X-AgentLite-Token)")).Style(
+				style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2),
+			)
 			s.bindInput("ch:a2a:token", &cd.a2aTokenDraft, nil).
-				Placeholder(s.tr("留空则不校验；点击右侧可随机生成共享密钥", "Leave empty to disable; click Generate for a random secret")).
-				OnSubmit(saveToken).Key("a2a-token-in").Style(style.Grow(1), s.consoleInputStyle())
-			s.consoleTintedBtn("a2a-token-gen", s.tr("随机生成", "Generate"), func() {
-				tok := generatePairingToken()
-				s.setStr("ch:a2a:token", &cd.a2aTokenDraft, tok)
-				s.setA2APairingToken(tok)
-				s.viewsSetNotice(s.tr("已生成并应用新的 A2A 配对密钥", "Generated & applied new A2A pairing token"))
-			})
-			if enforced {
-				s.consoleQuietBtn("a2a-token-clear", s.tr("清除", "Clear"), func() {
-					s.setStr("ch:a2a:token", &cd.a2aTokenDraft, "")
-					s.setA2APairingToken("")
-					s.viewsSetNotice(s.tr("已清除 A2A 配对密钥", "Cleared A2A pairing token"))
+				Placeholder(s.tr("留空则不校验；点击下方可随机生成共享密钥", "Leave empty to disable; click Generate for a random secret")).
+				OnSubmit(saveToken).Key("a2a-token-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+		})
+
+		ui.Row().Style(
+			style.Width(style.Fill), style.MinWidth(0),
+			style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true),
+		).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				s.consoleTintedBtn("a2a-token-gen", s.tr("随机生成", "Generate"), func() {
+					tok := generatePairingToken()
+					s.setStr("ch:a2a:token", &cd.a2aTokenDraft, tok)
+					s.setA2APairingToken(tok)
+					s.viewsSetNotice(s.tr("已生成并应用新的 A2A 配对密钥", "Generated & applied new A2A pairing token"))
 				})
-			}
+				if enforced {
+					s.consoleQuietBtn("a2a-token-clear", s.tr("清除", "Clear"), func() {
+						s.setStr("ch:a2a:token", &cd.a2aTokenDraft, "")
+						s.setA2APairingToken("")
+						s.viewsSetNotice(s.tr("已清除 A2A 配对密钥", "Cleared A2A pairing token"))
+					})
+				}
+			})
 			s.consolePrimaryBtn("a2a-token-save", s.tr("保存密钥", "Save Token"), saveToken)
 		})
 	})
@@ -665,7 +975,8 @@ func (s *Shell) consoleA2APairingCard(cd *channelsDreamsState) {
 
 // 4. Safe Memory Dreams Card (internal/memory)
 func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
-	accent := s.consoleAccent()
+	lk := curLook()
+	accent := lk.Accent
 
 	var allProposals []memory.DreamProposal
 	var pending []memory.DreamProposal
@@ -685,69 +996,78 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 	}
 
 	s.consoleCard("c-set-dreams", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					ui.Icon(lucide.Sparkles()).Style(style.FontSize(14.5), style.TextColor(accent.Primary), style.NoShrink(true))
-					ui.Text(s.tr("Safe Memory Dreams · 记忆整理审阅", "Safe Memory Dreams")).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("Safe Memory Dreams · 记忆整理审阅", "Safe Memory Dreams")).Style(
+						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
 					if len(pending) > 0 {
-						s.consolePill(fmt.Sprintf(s.tr("待审 %d 份", "%d Pending"), len(pending)), theme.SecContainer, theme.OnSecContainer)
+						s.consolePill(fmt.Sprintf(s.tr("待审 %d 份", "%d Pending"), len(pending)), lk.SelBg, lk.SelFg)
 					} else if appliedCnt > 0 {
 						s.consolePill(fmt.Sprintf(s.tr("已应用 %d 份", "%d Applied"), appliedCnt), theme.OkBg, theme.OkFg)
 					}
 				})
-				ui.Text(s.tr("先克隆分析 USER.md、近期日记与知识库，生成零破坏提案供你审阅；确认应用前自动备份原文件。", "Clone-first consolidation preview across USER.md, daily notes & wiki; automatically backs up before applying.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				ui.Text(s.tr("先克隆分析 USER.md、近期日记与知识库，生成零破坏提案供你审阅；确认应用前自动备份原文件。", "Clone-first consolidation preview across USER.md, daily notes & wiki; automatically backs up before applying.")).Style(
+					style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3),
+				)
 			})
-			genLbl := s.tr("生成整理提案（不改原文件）", "Build Proposal (Safe)")
-			if cd.dreamBusy {
-				genLbl = s.tr("分析中…", "Analyzing…")
-			}
-			s.consolePrimaryBtn("dreams-build-btn", genLbl, func() {
-				if s.mem == nil || cd.dreamBusy {
-					return
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				genLbl := s.tr("生成整理提案（不改原文件）", "Build Proposal (Safe)")
+				if cd.dreamBusy {
+					genLbl = s.tr("分析中…", "Analyzing…")
 				}
-				cd.dreamBusy = true
-				cd.dreamErr = false
-				cd.dreamFeedback = ""
-				s.invalidate()
-				mem := s.mem
-				go func() {
-					prop, err := mem.BuildDreamProposal()
-					s.onMain(func() {
-						cd.dreamBusy = false
-						if err != nil {
-							cd.dreamErr = true
-							cd.dreamFeedback = s.tr("生成提案失败：", "Build proposal failed: ") + err.Error()
-						} else {
-							cd.dreamErr = false
-							cd.dreamExpandedID = prop.ID
-							cd.dreamFeedback = s.tr("已生成安全整理提案（未改动任何原记忆文件）：", "Built non-destructive proposal: ") + prop.Summary
-						}
-						s.invalidate()
-					})
-				}()
+				s.consolePrimaryBtn("dreams-build-btn", genLbl, func() {
+					if s.mem == nil || cd.dreamBusy {
+						return
+					}
+					cd.dreamBusy = true
+					cd.dreamErr = false
+					cd.dreamFeedback = ""
+					s.invalidate()
+					mem := s.mem
+					go func() {
+						prop, err := mem.BuildDreamProposal()
+						s.onMain(func() {
+							cd.dreamBusy = false
+							if err != nil {
+								cd.dreamErr = true
+								cd.dreamFeedback = s.tr("生成提案失败：", "Build proposal failed: ") + err.Error()
+							} else {
+								cd.dreamErr = false
+								cd.dreamExpandedID = prop.ID
+								cd.dreamFeedback = s.tr("已生成安全整理提案（未改动任何原记忆文件）：", "Built non-destructive proposal: ") + prop.Summary
+							}
+							s.invalidate()
+						})
+					}()
+				})
 			})
 		})
 
 		if cd.dreamFeedback != "" {
-			bg, fg := theme.SurfaceLow, theme.Ink2
+			bg, fg := lk.TonalBg, theme.Ink2
 			if cd.dreamErr {
 				bg, fg = theme.ErrBg, theme.ErrFg
 			}
-			ui.Row().Key("dreams-fb").Style(style.Padding(7, 10), style.Radius(10), style.Background(bg), style.Align(style.Center)).Children(func() {
-				ui.Text(cd.dreamFeedback).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1))
+			ui.Row().Key("dreams-fb").Style(
+				style.Width(style.Fill), style.MinWidth(0),
+				style.Padding(7, 10), style.Radius(lk.RInner), style.Background(bg), style.Align(style.Center),
+			).Children(func() {
+				ui.Text(cd.dreamFeedback).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1), style.MinWidth(0))
 			})
 		}
 
 		if len(pending) == 0 {
-			emptyNote := s.tr("暂无待审阅的整理提案。点击右上角按钮可立即扫描记忆并预览整理建议（绝不修改原文件）。", "No pending consolidation proposals. Click Build Proposal to preview safely.")
+			emptyNote := s.tr("暂无待审阅的整理提案。点击上方按钮可立即扫描记忆并预览整理建议（绝不修改原文件）。", "No pending consolidation proposals. Click Build Proposal to preview safely.")
 			if len(allProposals) > 0 {
 				emptyNote = fmt.Sprintf(s.tr("当前无待审提案（历史记录 %d 份，已应用 %d 份）。", "No pending proposals (%d total, %d applied)."), len(allProposals), appliedCnt)
 			}
 			ui.Box().Key("dreams-empty").Style(
-				style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Background(theme.SurfaceLow),
+				style.Width(style.Fill), style.MinWidth(0), style.Padding(12, 14), style.Radius(lk.RInner), style.Background(lk.TonalBg),
 			).Children(func() {
-				ui.Text(emptyNote).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				ui.Text(emptyNote).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 			})
 			return
 		}
@@ -756,26 +1076,28 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 			prop := prop
 			expanded := cd.dreamExpandedID == prop.ID
 			ui.Column().Key("dream-prop-"+prop.ID).Style(
-				style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.SurfaceLow),
+				style.Width(style.Fill), style.MinWidth(0), style.Padding(12, 14), style.Radius(lk.RInner), style.Gap(8),
+				style.Background(lk.TonalBg),
 			).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text(prop.Summary).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Text(fmt.Sprintf("%s · %s", prop.ID, prop.CreatedAt.Local().Format("2006-01-02 15:04"))).Style(
 							style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3),
 						)
 					})
-					s.consolePill(fmt.Sprintf(s.tr("去重 %d", "Dedup %d"), prop.DuplicatesRemoved), theme.SurfaceContainer, theme.Ink2)
-					s.consolePill(fmt.Sprintf(s.tr("陈旧 %d", "Stale %d"), prop.StaleCount), theme.SurfaceContainer, theme.Ink2)
-					s.consolePill(fmt.Sprintf(s.tr("晋升主题 %d", "Topics %d"), len(prop.PromotedTopics)), accent.Container, accent.OnContainer)
+					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						s.consolePill(fmt.Sprintf(s.tr("去重 %d", "Dedup %d"), prop.DuplicatesRemoved), lk.Tile, theme.Ink2)
+						s.consolePill(fmt.Sprintf(s.tr("陈旧 %d", "Stale %d"), prop.StaleCount), lk.Tile, theme.Ink2)
+						s.consolePill(fmt.Sprintf(s.tr("晋升主题 %d", "Topics %d"), len(prop.PromotedTopics)), accent.Container, accent.OnContainer)
+					})
 				})
 
 				if len(prop.PromotedTopics) > 0 {
-					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 						ui.Text(s.tr("拟新建 Wiki 主题：", "Promote to Wiki:")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 						for _, tp := range prop.PromotedTopics {
-							s.consolePill(fmt.Sprintf("#%s (%d)", tp.Title, tp.Mentions), theme.SurfaceLowest, theme.Ink)
+							s.consolePill(fmt.Sprintf("#%s (%d)", tp.Title, tp.Mentions), lk.Tile, theme.Ink)
 						}
 					})
 				}
@@ -783,10 +1105,10 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 				// Compact diff summary / expandable preview
 				diffSummary := formatDreamDiffPreview(prop, expanded, s.uiChinese)
 				ui.Column().Key("dream-diff-"+prop.ID).Style(
-					style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Gap(4),
-					style.Background(theme.SurfaceLowest),
+					style.Width(style.Fill), style.MinWidth(0), style.Padding(8, 10), style.Radius(lk.RField), style.Gap(4),
+					style.Background(lk.Tile),
 				).Children(func() {
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(8)).Children(func() {
 						ui.Text(s.tr("USER.md 变更预览", "USER.md Diff Preview")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
 						ui.Spacer()
 						togLbl := s.tr("展开详情", "Expand")
@@ -795,7 +1117,7 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 						}
 						ui.Box().Key("dream-exp-"+prop.ID).Style(
 							style.Padding(2, 8), style.Radius(999),
-							style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+							style.Hover(style.Background(lk.RowHover)), style.Cursor(style.CursorPointer), style.NoShrink(true),
 						).Role(ui.RoleButton).Label(togLbl).Children(func() {
 							ui.Text(togLbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(accent.Primary))
 						}).OnClick(func() {
@@ -811,8 +1133,10 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 				})
 
 				// Actions: Apply (with auto-backup) & Discard
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Spacer()
+				ui.Row().Style(
+					style.Width(style.Fill), style.MinWidth(0),
+					style.Align(style.Center), style.Justify(style.End), style.Gap(8), style.Wrap(true),
+				).Children(func() {
 					s.consoleQuietBtn("dream-discard-"+prop.ID, s.tr("丢弃", "Discard"), func() {
 						if s.mem == nil {
 							return

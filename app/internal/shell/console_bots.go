@@ -2053,12 +2053,14 @@ func (s *Shell) OpenBotSettings(targetBotID string) {
 	s.invalidate()
 }
 
-// consoleSettingsBotsTab renders the dedicated full-width Settings -> Bots page:
-//   - Top Bot selector strip (Main Chat + all specialist Bots + "+ 新建专职 Bot")
+// consoleSettingsBotsTab renders the dedicated Settings -> Bots page in a
+// Master-Detail split (left Bot list + right Bot detail) on wide/standard Board
+// surfaces, gracefully degrading to a compact top selector + detail stack on
+// narrow/floating card widths:
 //   - Strict protection on Main Chat: NEVER exposes or allows editing of Main Chat's
 //     built-in system prompt or internal coordinator role
 //   - Full spacious editing of specialist Bot identity, model, workdir, instructions,
-//     and filterable MCP / Skill capabilities.
+//     and filterable MCP / Skill capabilities with zero horizontal clipping.
 func (s *Shell) consoleSettingsBotsTab() {
 	if s.botSvc == nil {
 		s.consoleCard("c-set-bots-empty", func() {
@@ -2067,7 +2069,8 @@ func (s *Shell) consoleSettingsBotsTab() {
 		return
 	}
 	bu := botUIExt(s)
-	accent := s.consoleAccent()
+	lk := curLook()
+	accent := lk.Accent
 	allBots := s.botSvc.Roster.List(true)
 	if len(allBots) == 0 {
 		return
@@ -2093,399 +2096,594 @@ func (s *Shell) consoleSettingsBotsTab() {
 		bu.settingsBotID = selectedID
 	}
 
-	// 1. Bot Roster Selector Card + Inline Creation Sheet
-	s.consoleCard("c-set-bots-roster", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(s.tr("Bots 团队与能力设置", "Bots Team & Capability Settings")).Style(style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Text(s.tr("集中管理每个专职 Bot 的模型、工作目录、专属指令及独立 MCP / Skill 开关。", "Manage each specialist Bot's model, working folder, instructions, and per-Bot MCP / Skill switches.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-			})
-			newLbl := s.tr("+ 新建专职 Bot", "+ New Bot")
-			if bu.settingsNewOpen {
-				newLbl = s.tr("收起新建", "Cancel")
-			}
-			s.consolePrimaryBtn("cset-bot-new-btn", newLbl, func() {
-				bu.settingsNewOpen = !bu.settingsNewOpen
-				if bu.settingsNewOpen {
-					s.setStr("bot:new:name", &bu.newBotName, "")
-					s.setStr("bot:new:handle", &bu.newBotHandle, "")
-					s.setStr("bot:new:role", &bu.newBotRole, "")
-					s.setStr("bot:new:prompt", &bu.newBotPrompt, "")
-				}
-				s.invalidate()
-			})
-		})
-
+	toggleNewForm := func() {
+		bu.settingsNewOpen = !bu.settingsNewOpen
 		if bu.settingsNewOpen {
-			submitNew := func() {
-				name := strings.TrimSpace(s.strSig("bot:new:name", &bu.newBotName).Peek())
-				if name == "" {
-					s.viewsSetNotice(s.tr("请输入专职 Bot 名称", "Bot name is required"))
-					return
-				}
-				handle := strings.TrimSpace(s.strSig("bot:new:handle", &bu.newBotHandle).Peek())
-				role := strings.TrimSpace(s.strSig("bot:new:role", &bu.newBotRole).Peek())
-				prompt := strings.TrimSpace(s.strSig("bot:new:prompt", &bu.newBotPrompt).Peek())
-				created, _, err := s.CreateSpecialistBotSession(botroster.CreateBotRequest{
-					Name:         name,
-					Handle:       handle,
-					Role:         role,
-					SystemPrompt: prompt,
-				})
-				if err != nil {
-					s.viewsSetNotice(err.Error())
-					return
-				}
-				bu.settingsNewOpen = false
-				bu.settingsBotID = created.ID
-				bu.cfgBotID = ""
-				s.viewsSetNotice(s.tr("已创建专职 Bot：", "Created specialist Bot: ") + created.Name)
+			s.setStr("bot:new:name", &bu.newBotName, "")
+			s.setStr("bot:new:handle", &bu.newBotHandle, "")
+			s.setStr("bot:new:role", &bu.newBotRole, "")
+			s.setStr("bot:new:prompt", &bu.newBotPrompt, "")
+		}
+		s.invalidate()
+	}
+
+	botModelSubtitle := func(b botroster.BotProfile) string {
+		handlePart := "@" + strings.TrimSpace(b.Handle)
+		if strings.TrimSpace(b.Handle) == "" {
+			handlePart = "@" + b.ID
+		}
+		if b.IsMain {
+			return handlePart + " · " + s.tr("主聊天", "Main")
+		}
+		mod := strings.TrimSpace(b.Model)
+		if mod == "" {
+			mod = s.tr("继承全局", "Default")
+		} else {
+			mod = strings.TrimPrefix(mod, "deepseek-")
+		}
+		return handlePart + " · " + mod
+	}
+
+	renderNewBotCard := func() {
+		submitNew := func() {
+			name := strings.TrimSpace(s.strSig("bot:new:name", &bu.newBotName).Peek())
+			if name == "" {
+				s.viewsSetNotice(s.tr("请输入专职 Bot 名称", "Bot name is required"))
+				return
 			}
-			ui.Column().Key("cset-bot-new-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8), style.Background(theme.SurfaceLow),
-			).Children(func() {
-				ui.Row().Style(style.Gap(8)).Children(func() {
-					s.bindInput("bot:new:name", &bu.newBotName, nil).
-						Placeholder(s.tr("名称（如：架构评审官）", "Name")).
-						OnSubmit(submitNew).Key("cset-nb-name").Style(style.Grow(1), s.consoleInputStyle())
-					s.bindInput("bot:new:handle", &bu.newBotHandle, nil).
-						Placeholder(s.tr("@handle（可选）", "@handle (optional)")).
-						OnSubmit(submitNew).Key("cset-nb-handle").Style(style.Width(170), s.consoleInputStyle())
-				})
-				s.bindInput("bot:new:role", &bu.newBotRole, nil).
-					Placeholder(s.tr("一句话职责（供团队自动发现路由）", "One-line specialist role")).
-					OnSubmit(submitNew).Key("cset-nb-role").Style(style.Width(style.Fill), s.consoleInputStyle())
-				s.bindArea("bot:new:prompt", &bu.newBotPrompt, nil).Lines(2, 5).
-					Placeholder(s.tr("专属指令（领域规范、评审清单或交付要求）…", "Specialist instructions…")).
-					Key("cset-nb-prompt").Style(style.Width(style.Fill), s.consoleInputStyle())
-				ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
-					s.consolePrimaryBtn("cset-nb-save", s.tr("创建并配置", "Create Bot"), submitNew)
-				})
+			handle := strings.TrimSpace(s.strSig("bot:new:handle", &bu.newBotHandle).Peek())
+			role := strings.TrimSpace(s.strSig("bot:new:role", &bu.newBotRole).Peek())
+			prompt := strings.TrimSpace(s.strSig("bot:new:prompt", &bu.newBotPrompt).Peek())
+			created, _, err := s.CreateSpecialistBotSession(botroster.CreateBotRequest{
+				Name:         name,
+				Handle:       handle,
+				Role:         role,
+				SystemPrompt: prompt,
 			})
+			if err != nil {
+				s.viewsSetNotice(err.Error())
+				return
+			}
+			bu.settingsNewOpen = false
+			bu.settingsBotID = created.ID
+			bu.cfgBotID = ""
+			s.viewsSetNotice(s.tr("已创建专职 Bot：", "Created specialist Bot: ") + created.Name)
 		}
 
-		// Bot Selector Pills
-		ui.Row().Key("cset-bot-pills").Style(style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
-			for _, b := range allBots {
-				b := b
-				act := b.ID == selectedID
-				pal := botAvatarPalette(b.AvatarSeed)
-				bg, fg, fw := theme.SurfaceLow, theme.Ink2, style.Weight(500)
-				if act {
-					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-				}
-				lbl := b.Name
-				if b.IsMain {
-					lbl = fmt.Sprintf("%s (%s)", b.Name, s.tr("主聊天", "Main"))
-				}
-				ui.Row().Key("cset-bpill-"+b.ID).Style(
-					style.Height(32), style.Padding(0, 12), style.Radius(999), style.Gap(6), style.Align(style.Center),
-					style.Background(bg), style.Hover(style.Background(func() style.Color {
-						if act {
-							return bg
-						}
-						return theme.SurfaceHigh
-					}())), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(pal.Primary))
-					ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-				}).OnClick(func() {
-					bu.settingsBotID = b.ID
-					bu.cfgBotID = ""
+		s.consoleCard("cset-bot-new-form", func() {
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("新建专职 Bot", "New Specialist Bot")).Style(
+						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
+					ui.Text(s.tr("配置独立角色、@Handle 与领域指令，创建后即可定制专属模型和 MCP / Skill 能力。", "Define a dedicated role, @handle, and specialist instructions.")).Style(
+						style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3),
+					)
+				})
+				s.consoleQuietBtn("cset-nb-cancel", s.tr("取消", "Cancel"), func() {
+					bu.settingsNewOpen = false
 					s.invalidate()
 				})
-			}
-		})
-	})
-
-	bp, ok := s.botSvc.Roster.Get(selectedID, true)
-	if !ok {
-		return
-	}
-
-	if bu.cfgBotID != bp.ID {
-		bu.cfgBotID = bp.ID
-		s.setStr("botcfg:name", &bu.cfgName, bp.Name)
-		s.setStr("botcfg:handle", &bu.cfgHandle, bp.Handle)
-		if !bp.IsMain {
-			s.setStr("botcfg:role", &bu.cfgRole, bp.Role)
-			s.setStr("botcfg:prompt", &bu.cfgPrompt, bp.SystemPrompt)
-			s.setStr("botcfg:workdir", &bu.cfgWorkDir, bp.WorkDir)
-		} else {
-			s.setStr("botcfg:role", &bu.cfgRole, "")
-			s.setStr("botcfg:prompt", &bu.cfgPrompt, "")
-			s.setStr("botcfg:workdir", &bu.cfgWorkDir, "")
-		}
-	}
-
-	// MAIN CHAT: Strictly hide & lock internal coordinator prompt and role!
-	if bp.IsMain {
-		s.consoleCard("c-set-bot-main-locked", func() {
-			saveMain := func() {
-				name := strings.TrimSpace(s.strSig("botcfg:name", &bu.cfgName).Peek())
-				handle := strings.TrimSpace(s.strSig("botcfg:handle", &bu.cfgHandle).Peek())
-				patch := botroster.UpdateBotPatch{
-					Name:   &name,
-					Handle: &handle,
-				}
-				if _, err := s.UpdateBotProfileAndSession(bp.ID, patch); err != nil {
-					s.viewsSetNotice(err.Error())
-					return
-				}
-				s.viewsSetNotice(s.tr("已更新主聊天显示名称", "Updated Main Chat display name"))
-			}
-
-			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Text(s.tr("主聊天身份", "Main Chat Identity")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
-				s.consolePill(s.tr("内置保护", "System Protected"), accent.Container, accent.OnContainer)
 			})
-			ui.Row().Style(style.Gap(10)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
-					ui.Text(s.tr("显示名称", "Display Name")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-					s.bindInput("botcfg:name", &bu.cfgName, nil).
-						Placeholder(ResolveMachineAgentName()).
-						OnSubmit(saveMain).Key("cset-main-name").Style(style.Width(style.Fill), s.consoleInputStyle())
+
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Wrap(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
+					ui.Text(s.tr("名称", "Name")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+					s.bindInput("bot:new:name", &bu.newBotName, nil).
+						Placeholder(s.tr("名称（如：架构评审官）", "Name")).
+						OnSubmit(submitNew).Key("cset-nb-name").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 				})
-				ui.Column().Style(style.Width(220), style.Gap(4)).Children(func() {
+				ui.Column().Style(style.Width(176), style.MinWidth(140), style.Gap(4)).Children(func() {
+					ui.Text("@Handle").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+					s.bindInput("bot:new:handle", &bu.newBotHandle, nil).
+						Placeholder(s.tr("@handle（可选）", "@handle (optional)")).
+						OnSubmit(submitNew).Key("cset-nb-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+				})
+			})
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(s.tr("一句话职责", "Specialist Role")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+				s.bindInput("bot:new:role", &bu.newBotRole, nil).
+					Placeholder(s.tr("一句话职责（供团队自动发现路由）", "One-line specialist role")).
+					OnSubmit(submitNew).Key("cset-nb-role").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+			})
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(s.tr("专属指令", "Instructions")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+				s.bindArea("bot:new:prompt", &bu.newBotPrompt, nil).Lines(3, 6).
+					Placeholder(s.tr("专属指令（领域规范、评审清单或交付要求）…", "Specialist instructions…")).
+					Key("cset-nb-prompt").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+			})
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Justify(style.End), style.Gap(8), style.Wrap(true)).Children(func() {
+				s.consolePrimaryBtn("cset-nb-save", s.tr("创建并配置", "Create Bot"), submitNew)
+			})
+		})
+	}
+
+	renderSelectedBotDetail := func() {
+		if bu.settingsNewOpen {
+			renderNewBotCard()
+			return
+		}
+
+		bp, ok := s.botSvc.Roster.Get(selectedID, true)
+		if !ok {
+			return
+		}
+
+		if bu.cfgBotID != bp.ID {
+			bu.cfgBotID = bp.ID
+			s.setStr("botcfg:name", &bu.cfgName, bp.Name)
+			s.setStr("botcfg:handle", &bu.cfgHandle, bp.Handle)
+			if !bp.IsMain {
+				s.setStr("botcfg:role", &bu.cfgRole, bp.Role)
+				s.setStr("botcfg:prompt", &bu.cfgPrompt, bp.SystemPrompt)
+				s.setStr("botcfg:workdir", &bu.cfgWorkDir, bp.WorkDir)
+			} else {
+				s.setStr("botcfg:role", &bu.cfgRole, "")
+				s.setStr("botcfg:prompt", &bu.cfgPrompt, "")
+				s.setStr("botcfg:workdir", &bu.cfgWorkDir, "")
+			}
+		}
+
+		// MAIN CHAT: Strictly hide & lock internal coordinator prompt and role!
+		if bp.IsMain {
+			s.consoleCard("c-set-bot-main-locked", func() {
+				saveMain := func() {
+					name := strings.TrimSpace(s.strSig("botcfg:name", &bu.cfgName).Peek())
+					handle := strings.TrimSpace(s.strSig("botcfg:handle", &bu.cfgHandle).Peek())
+					patch := botroster.UpdateBotPatch{
+						Name:   &name,
+						Handle: &handle,
+					}
+					if _, err := s.UpdateBotProfileAndSession(bp.ID, patch); err != nil {
+						s.viewsSetNotice(err.Error())
+						return
+					}
+					s.viewsSetNotice(s.tr("已更新主聊天显示名称", "Updated Main Chat display name"))
+				}
+
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+					ui.Text(s.tr("主聊天身份", "Main Chat Identity")).Style(
+						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(120),
+					)
+					s.consolePill(s.tr("内置保护", "System Protected"), accent.Container, accent.OnContainer)
+				})
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Wrap(true)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
+						ui.Text(s.tr("显示名称", "Display Name")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+						s.bindInput("botcfg:name", &bu.cfgName, nil).
+							Placeholder(ResolveMachineAgentName()).
+							OnSubmit(saveMain).Key("cset-main-name").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+					})
+					ui.Column().Style(style.Width(176), style.MinWidth(140), style.Gap(4)).Children(func() {
+						ui.Text("@Handle").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+						s.bindInput("botcfg:handle", &bu.cfgHandle, nil).
+							OnSubmit(saveMain).Key("cset-main-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+					})
+				})
+				ui.Row().Key("cset-main-prompt-lock").Style(
+					style.Width(style.Fill), style.MinWidth(0),
+					style.Padding(10, 12), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
+					style.Background(lk.TonalBg),
+				).Children(func() {
+					ui.Icon(lucide.ShieldCheck()).Style(style.FontSize(14), style.TextColor(accent.Primary), style.NoShrink(true))
+					ui.Text(s.tr("主聊天内置系统提示词与协调规则不对外公开，且不可查看或编辑；默认模型与全局连接器/MCP 请在对应设置页调整。",
+						"Main Chat's built-in system instructions and coordination rules are confidential and non-editable.")).
+						Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.5), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0))
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+					s.consolePrimaryBtn("cset-main-save", s.tr("保存名称", "Save Identity"), saveMain)
+				})
+			})
+			return
+		}
+
+		// SPECIALIST BOT: Full Configuration Cards (Identity/Model/WorkDir + Instructions + Filterable MCP/Skill Matrix)
+		saveSpec := func() {
+			name := strings.TrimSpace(s.strSig("botcfg:name", &bu.cfgName).Peek())
+			handle := strings.TrimSpace(s.strSig("botcfg:handle", &bu.cfgHandle).Peek())
+			role := strings.TrimSpace(s.strSig("botcfg:role", &bu.cfgRole).Peek())
+			prompt := strings.TrimSpace(s.strSig("botcfg:prompt", &bu.cfgPrompt).Peek())
+			wd := strings.TrimSpace(s.strSig("botcfg:workdir", &bu.cfgWorkDir).Peek())
+			patch := botroster.UpdateBotPatch{
+				Name:         &name,
+				Handle:       &handle,
+				Role:         &role,
+				SystemPrompt: &prompt,
+				WorkDir:      &wd,
+			}
+			if _, err := s.UpdateBotProfileAndSession(bp.ID, patch); err != nil {
+				s.viewsSetNotice(err.Error())
+				return
+			}
+			s.viewsSetNotice(s.tr("已保存 Bot 设置：", "Saved Bot settings: ") + name)
+		}
+
+		// Card A: Specialist Identity, Model & Working Directory
+		pal := botAvatarPalette(bp.AvatarSeed)
+		s.consoleCard("c-set-bot-profile", func() {
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.MinWidth(160), style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Box().Style(style.Width(9), style.Height(9), style.Radius(5), style.Background(pal.Primary), style.NoShrink(true))
+					ui.Text(s.tr("基础身份、模型与工作目录", "Identity, Model & Working Folder")).Style(
+						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0),
+					)
+				})
+				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					s.consoleQuietBtn("cset-bot-open-chat", s.tr("进入对话 →", "Open Chat →"), func() {
+						s.OpenBotOrGroupInBoard(bp.ID)
+					})
+					s.consoleMutedGhostBtn("cset-bot-del", s.tr("删除 Bot", "Delete Bot"), true, func() {
+						delName := bp.Name
+						_ = s.DeleteSpecialistBotSession(bp.ID)
+						bu.settingsBotID = ""
+						bu.cfgBotID = ""
+						s.viewsSetNotice(s.tr("已删除专职 Bot：", "Deleted Bot: ") + delName)
+					})
+				})
+			})
+
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Wrap(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
+					ui.Text(s.tr("名称", "Name")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+					s.bindInput("botcfg:name", &bu.cfgName, nil).
+						OnSubmit(saveSpec).Key("cset-bot-name").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+				})
+				ui.Column().Style(style.Width(176), style.MinWidth(140), style.Gap(4)).Children(func() {
 					ui.Text("@Handle").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
 					s.bindInput("botcfg:handle", &bu.cfgHandle, nil).
-						OnSubmit(saveMain).Key("cset-main-handle").Style(style.Width(style.Fill), s.consoleInputStyle())
+						OnSubmit(saveSpec).Key("cset-bot-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 				})
 			})
-			ui.Row().Key("cset-main-prompt-lock").Style(
-				style.Padding(10, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
-				style.Background(theme.SurfaceLow),
-			).Children(func() {
-				ui.Icon(lucide.ShieldCheck()).Style(style.FontSize(14), style.TextColor(accent.Primary), style.NoShrink(true))
-				ui.Text(s.tr("主聊天内置系统提示词与协调规则不对外公开，且不可查看或编辑；默认模型与全局连接器/MCP 请在对应设置页调整。",
-					"Main Chat's built-in system instructions and coordination rules are confidential and non-editable.")).
-					Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2), style.Grow(1))
+
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(s.tr("一句话职责（供团队 list_bots 自动发现）", "Role (for list_bots discovery)")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+				s.bindInput("botcfg:role", &bu.cfgRole, nil).
+					Placeholder(s.tr("如：负责 Go 并发与架构评审", "e.g. Go concurrency & architecture reviewer")).
+					OnSubmit(saveSpec).Key("cset-bot-role").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 			})
-			ui.Row().Style(style.Justify(style.End)).Children(func() {
-				s.consolePrimaryBtn("cset-main-save", s.tr("保存名称", "Save Identity"), saveMain)
+
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(s.tr("独立默认工作目录", "Working Folder")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+				s.bindInput("botcfg:workdir", &bu.cfgWorkDir, nil).
+					Placeholder(s.tr("留空则使用默认工作区", "Empty = default workspace")).
+					OnSubmit(saveSpec).Key("cset-bot-wd").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 			})
-		})
-		return
-	}
 
-	// SPECIALIST BOT: Full Configuration Cards (Identity/Model/WorkDir + Instructions + Filterable MCP/Skill Matrix)
-	saveSpec := func() {
-		name := strings.TrimSpace(s.strSig("botcfg:name", &bu.cfgName).Peek())
-		handle := strings.TrimSpace(s.strSig("botcfg:handle", &bu.cfgHandle).Peek())
-		role := strings.TrimSpace(s.strSig("botcfg:role", &bu.cfgRole).Peek())
-		prompt := strings.TrimSpace(s.strSig("botcfg:prompt", &bu.cfgPrompt).Peek())
-		wd := strings.TrimSpace(s.strSig("botcfg:workdir", &bu.cfgWorkDir).Peek())
-		patch := botroster.UpdateBotPatch{
-			Name:         &name,
-			Handle:       &handle,
-			Role:         &role,
-			SystemPrompt: &prompt,
-			WorkDir:      &wd,
-		}
-		if _, err := s.UpdateBotProfileAndSession(bp.ID, patch); err != nil {
-			s.viewsSetNotice(err.Error())
-			return
-		}
-		s.viewsSetNotice(s.tr("已保存 Bot 设置：", "Saved Bot settings: ") + name)
-	}
-
-	// Card A: Specialist Identity, Model & Working Directory
-	s.consoleCard("c-set-bot-profile", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text(s.tr("基础身份、模型与工作目录", "Identity, Model & Working Folder")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
-			s.consoleQuietBtn("cset-bot-open-chat", s.tr("进入对话 →", "Open Chat →"), func() {
-				s.OpenBotOrGroupInBoard(bp.ID)
-			})
-			s.consoleGhostBtn("cset-bot-del", s.tr("删除 Bot", "Delete Bot"), func() {
-				delName := bp.Name
-				_ = s.DeleteSpecialistBotSession(bp.ID)
-				bu.settingsBotID = ""
-				bu.cfgBotID = ""
-				s.viewsSetNotice(s.tr("已删除专职 Bot：", "Deleted Bot: ") + delName)
-			})
-		})
-
-		ui.Row().Style(style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
-				ui.Text(s.tr("名称", "Name")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-				s.bindInput("botcfg:name", &bu.cfgName, nil).
-					OnSubmit(saveSpec).Key("cset-bot-name").Style(style.Width(style.Fill), s.consoleInputStyle())
-			})
-			ui.Column().Style(style.Width(200), style.Gap(4)).Children(func() {
-				ui.Text("@Handle").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-				s.bindInput("botcfg:handle", &bu.cfgHandle, nil).
-					OnSubmit(saveSpec).Key("cset-bot-handle").Style(style.Width(style.Fill), s.consoleInputStyle())
-			})
-		})
-
-		ui.Column().Style(style.Gap(4)).Children(func() {
-			ui.Text(s.tr("一句话职责（供团队 list_bots 自动发现）", "Role (for list_bots discovery)")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-			s.bindInput("botcfg:role", &bu.cfgRole, nil).
-				Placeholder(s.tr("如：负责 Go 并发与架构评审", "e.g. Go concurrency & architecture reviewer")).
-				OnSubmit(saveSpec).Key("cset-bot-role").Style(style.Width(style.Fill), s.consoleInputStyle())
-		})
-
-		ui.Column().Style(style.Gap(4)).Children(func() {
-			ui.Text(s.tr("独立默认工作目录", "Working Folder")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-			s.bindInput("botcfg:workdir", &bu.cfgWorkDir, nil).
-				Placeholder(s.tr("留空则使用默认工作区", "Empty = default workspace")).
-				OnSubmit(saveSpec).Key("cset-bot-wd").Style(style.Width(style.Fill), s.consoleInputStyle())
-		})
-
-		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-			ui.Text(s.tr("专属模型：", "Model:")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-			for _, mod := range []string{"", "deepseek-v4-flash", "deepseek-v4-pro"} {
-				mod := mod
-				sel := bp.Model == mod
-				lbl := mod
-				if lbl == "" {
-					lbl = s.tr("继承全局默认", "Inherit Default")
-				}
-				bg, fg := theme.SurfaceLow, theme.Ink2
-				if sel {
-					bg, fg = theme.SecContainer, theme.OnSecContainer
-				}
-				ui.Row().Key("cset-bot-mod-"+lbl).Style(
-					style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-					style.Background(bg), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg))
-				}).OnClick(func() {
-					v := mod
-					_, _ = s.UpdateBotProfileAndSession(bp.ID, botroster.UpdateBotPatch{Model: &v})
-				})
-			}
-		})
-
-		ui.Column().Style(style.Gap(4)).Children(func() {
-			ui.Text(s.tr("专属指令（Instructions）", "Specialist Instructions")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-			s.bindArea("botcfg:prompt", &bu.cfgPrompt, nil).Lines(4, 10).
-				Placeholder(s.tr("定义该专职 Bot 的领域规范、检查清单或回答风格…", "Domain rules, checklists, or output format…")).
-				Key("cset-bot-prompt").Style(style.Width(style.Fill), s.consoleInputStyle())
-		})
-
-		ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
-			s.consolePrimaryBtn("cset-bot-save", s.tr("保存 Bot 配置", "Save Bot Profile"), saveSpec)
-		})
-	})
-
-	// Card B: Spacious Per-Bot MCP & Skill Configuration with Filter & Search
-	packs := s.collectCapabilityPacks()
-	alwaysCnt, catalogCnt, offCnt := s.countBotPackStates(bp, packs)
-	capFilter := bu.settingsCapFilter
-	if capFilter == "" {
-		capFilter = "all"
-	}
-	s.consoleCard("c-set-bot-caps", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(s.tr("MCP 与 Skill 能力开关", "Per-Bot MCP & Skill Capabilities")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Text(fmt.Sprintf(
-					s.tr("已配置 %d 常驻 · %d 按需加载 · %d 关闭（切换在下一轮生效，不打断当前轮 KV 缓存）。",
-						"%d always · %d on-demand · %d off (applies cleanly between turns)."),
-					alwaysCnt, catalogCnt, offCnt,
-				)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-			})
-			ui.Row().Style(
-				style.Width(210), style.Height(32), style.Padding(0, 10), style.Radius(999), style.Gap(6),
-				style.Align(style.Center), style.Background(theme.SurfaceContainer),
-			).Children(func() {
-				ui.Icon(iconSearch).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				s.bindInput("bot:set:capq", &bu.settingsCapQuery, func(string) { s.invalidate() }).
-					Placeholder(s.tr("搜索 MCP 或 Skill…", "Filter MCP / Skill…")).
-					Key("cset-bot-capq").Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.Background(style.Transparent), style.BorderWidth(0))
-			})
-		})
-
-		filterIDs := []string{"all", "mcp", "skill"}
-		filterIdx := 0
-		for i, id := range filterIDs {
-			if id == capFilter {
-				filterIdx = i
-				break
-			}
-		}
-		s.consoleFilterChips("cset-bot-cap-filter", []string{
-			s.tr("全部", "All"),
-			"MCP",
-			"Skill",
-		}, filterIdx, func(i int) {
-			bu.settingsCapFilter = filterIDs[i]
-			s.invalidate()
-		})
-
-		q := strings.ToLower(strings.TrimSpace(bu.settingsCapQuery))
-		var filtered []botroster.CapabilityPackSpec
-		for _, p := range packs {
-			if capFilter != "all" && p.Kind != capFilter {
-				continue
-			}
-			if q != "" && !strings.Contains(strings.ToLower(p.Name+" "+p.Summary), q) {
-				continue
-			}
-			filtered = append(filtered, p)
-		}
-
-		if len(filtered) == 0 {
-			ui.Text(s.tr("没有匹配的 MCP 或 Skill 项。", "No matching MCP servers or skills.")).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Padding(8, 2))
-			return
-		}
-
-		s.consoleList("cset-bot-cap-list", len(filtered), func(i int) {
-			p := filtered[i]
-			curState := p.State
-			if p.Kind == "mcp" {
-				if st, has := bp.MCPStates[p.Name]; has {
-					curState = st
-				}
-			} else {
-				if st, has := bp.SkillStates[p.Name]; has {
-					curState = st
-				}
-			}
-			s.consoleRow("cset-bcap-"+p.Kind+"-"+p.Name, nil, func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(p.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-						s.consolePill(strings.ToUpper(p.Kind), theme.SurfaceContainer, theme.Ink2)
-					})
-					if sum := strings.TrimSpace(p.Summary); sum != "" {
-						ui.Text(oneLine(sum, 92)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-					}
-				})
-				ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
-					for _, opt := range []struct {
-						st  botroster.CapabilityState
-						lbl string
-					}{
-						{botroster.StateAlways, s.tr("常驻", "Always")},
-						{botroster.StateCatalog, s.tr("按需", "On-Demand")},
-						{botroster.StateOff, s.tr("关闭", "Off")},
-					} {
-						opt := opt
-						sel := curState == opt.st
-						bg, fg := theme.SurfaceLow, theme.Ink2
-						if sel {
-							bg, fg = theme.SecContainer, theme.OnSecContainer
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Children(func() {
+				ui.Text(s.tr("专属模型", "Dedicated Model")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+					for _, mod := range []string{"", "deepseek-v4-flash", "deepseek-v4-pro"} {
+						mod := mod
+						sel := bp.Model == mod
+						lbl := mod
+						if lbl == "" {
+							lbl = s.tr("继承全局默认", "Inherit Default")
 						}
-						ui.Row().Key(fmt.Sprintf("cset-bcap-%s-%s-%s", p.Kind, p.Name, opt.st)).Style(
-							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(p.Name + " " + opt.lbl).Children(func() {
-							ui.Text(opt.lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg))
+						bg, fg, fw := lk.TonalBg, theme.Ink2, style.Weight(500)
+						hoverBg := lk.RowHover
+						if sel {
+							bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
+							hoverBg = bg
+						}
+						ui.Row().Key("cset-bot-mod-"+lbl).Style(
+							style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+							style.Background(bg), style.Hover(style.Background(hoverBg)),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(lbl).Children(func() {
+							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 						}).OnClick(func() {
-							var patch botroster.UpdateBotPatch
-							if p.Kind == "mcp" {
-								patch.MCPStates = map[string]botroster.CapabilityState{p.Name: opt.st}
-							} else {
-								patch.SkillStates = map[string]botroster.CapabilityState{p.Name: opt.st}
-							}
-							_, _ = s.UpdateBotProfileAndSession(bp.ID, patch)
+							v := mod
+							_, _ = s.UpdateBotProfileAndSession(bp.ID, botroster.UpdateBotPatch{Model: &v})
 						})
 					}
 				})
 			})
+
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Text(s.tr("专属指令（Instructions）", "Specialist Instructions")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+				s.bindArea("botcfg:prompt", &bu.cfgPrompt, nil).Lines(4, 10).
+					Placeholder(s.tr("定义该专职 Bot 的领域规范、检查清单或回答风格…", "Domain rules, checklists, or output format…")).
+					Key("cset-bot-prompt").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
+			})
+
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Justify(style.End), style.Gap(8), style.Wrap(true)).Children(func() {
+				s.consolePrimaryBtn("cset-bot-save", s.tr("保存 Bot 配置", "Save Bot Profile"), saveSpec)
+			})
 		})
+
+		// Card B: Spacious Per-Bot MCP & Skill Configuration with Filter & Search
+		packs := s.collectCapabilityPacks()
+		alwaysCnt, catalogCnt, offCnt := s.countBotPackStates(bp, packs)
+		capFilter := bu.settingsCapFilter
+		if capFilter == "" {
+			capFilter = "all"
+		}
+		s.consoleCard("c-set-bot-caps", func() {
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("MCP 与 Skill 能力开关", "Per-Bot MCP & Skill Capabilities")).Style(
+						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
+					ui.Text(fmt.Sprintf(
+						s.tr("已配置 %d 常驻 · %d 按需加载 · %d 关闭（切换在下一轮生效，不打断当前轮 KV 缓存）。",
+							"%d always · %d on-demand · %d off (applies cleanly between turns)."),
+						alwaysCnt, catalogCnt, offCnt,
+					)).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+				})
+
+				filterIDs := []string{"all", "mcp", "skill"}
+				filterIdx := 0
+				for i, id := range filterIDs {
+					if id == capFilter {
+						filterIdx = i
+						break
+					}
+				}
+				ui.Row().Style(
+					style.Width(style.Fill), style.MinWidth(0),
+					style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true),
+				).Children(func() {
+					s.consoleFilterChips("cset-bot-cap-filter", []string{
+						s.tr("全部", "All"),
+						"MCP",
+						"Skill",
+					}, filterIdx, func(i int) {
+						bu.settingsCapFilter = filterIDs[i]
+						s.invalidate()
+					})
+					ui.Row().Style(
+						style.Width(196), style.MinWidth(140), style.Height(30), style.Padding(0, 10), style.Radius(999), style.Gap(6),
+						style.Align(style.Center), style.Background(lk.Field),
+					).Children(func() {
+						ui.Icon(iconSearch).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.NoShrink(true))
+						s.bindInput("bot:set:capq", &bu.settingsCapQuery, func(string) { s.invalidate() }).
+							Placeholder(s.tr("搜索 MCP 或 Skill…", "Filter MCP / Skill…")).
+							Key("cset-bot-capq").Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.Background(style.Transparent), style.BorderWidth(0))
+					})
+				})
+			})
+
+			q := strings.ToLower(strings.TrimSpace(bu.settingsCapQuery))
+			var filtered []botroster.CapabilityPackSpec
+			for _, p := range packs {
+				if capFilter != "all" && p.Kind != capFilter {
+					continue
+				}
+				if q != "" && !strings.Contains(strings.ToLower(p.Name+" "+p.Summary), q) {
+					continue
+				}
+				filtered = append(filtered, p)
+			}
+
+			if len(filtered) == 0 {
+				ui.Text(s.tr("没有匹配的 MCP 或 Skill 项。", "No matching MCP servers or skills.")).Style(style.FontSize(12), style.TextColor(theme.Ink3), style.Padding(8, 2))
+				return
+			}
+
+			s.consoleList("cset-bot-cap-list", len(filtered), func(i int) {
+				p := filtered[i]
+				curState := p.State
+				if p.Kind == "mcp" {
+					if st, has := bp.MCPStates[p.Name]; has {
+						curState = st
+					}
+				} else {
+					if st, has := bp.SkillStates[p.Name]; has {
+						curState = st
+					}
+				}
+				s.consoleRow("cset-bcap-"+p.Kind+"-"+p.Name, nil, func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(p.Name).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+							s.consolePill(strings.ToUpper(p.Kind), lk.TonalBg, theme.Ink2)
+						})
+						if sum := strings.TrimSpace(p.Summary); sum != "" {
+							ui.Text(oneLine(sum, 72)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+						}
+					})
+					ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
+						for _, opt := range []struct {
+							st  botroster.CapabilityState
+							lbl string
+						}{
+							{botroster.StateAlways, s.tr("常驻", "Always")},
+							{botroster.StateCatalog, s.tr("按需", "On-Demand")},
+							{botroster.StateOff, s.tr("关闭", "Off")},
+						} {
+							opt := opt
+							sel := curState == opt.st
+							bg, fg, fw := lk.TonalBg, theme.Ink2, style.Weight(500)
+							if sel {
+								bg, fg, fw = lk.SelBg, lk.SelFg, style.Weight(600)
+							}
+							ui.Row().Key(fmt.Sprintf("cset-bcap-%s-%s-%s", p.Kind, p.Name, opt.st)).Style(
+								style.Height(26), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+								style.Background(bg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(p.Name + " " + opt.lbl).Children(func() {
+								ui.Text(opt.lbl).Style(style.FontSize(11), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+							}).OnClick(func() {
+								var patch botroster.UpdateBotPatch
+								if p.Kind == "mcp" {
+									patch.MCPStates = map[string]botroster.CapabilityState{p.Name: opt.st}
+								} else {
+									patch.SkillStates = map[string]botroster.CapabilityState{p.Name: opt.st}
+								}
+								_, _ = s.UpdateBotProfileAndSession(bp.ID, patch)
+							})
+						}
+					})
+				})
+			})
+		})
+	}
+
+	newLbl := s.tr("+ 新建专职 Bot", "+ New Bot")
+	if bu.settingsNewOpen {
+		newLbl = s.tr("收起新建", "Cancel")
+	}
+
+	if s.useMasterDetailLayout(lk) {
+		ui.Row().Key("c-set-bots-split").Style(
+			style.Width(style.Fill), style.MinWidth(0), style.Gap(16), style.Align(style.Stretch),
+		).Children(func() {
+			// Left Master Bot List Pane (fixed 236px, single adaptive lk.Tile container)
+			ui.Column().Key("c-set-bots-roster").Style(
+				style.Width(236), style.NoShrink(true),
+				style.Padding(14, 10), style.Radius(lk.ROuter), style.Gap(8),
+				style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
+			).Children(func() {
+				// Header + compact "+ 新建专职 Bot" CTA
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(0, 6), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						ui.Text(s.tr("Bots 团队与能力设置", "Bots Team & Capability Settings")).Style(
+							style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink),
+							style.Grow(1), style.MinWidth(0), style.LineHeight(1.3),
+						)
+						ui.Text(fmt.Sprintf("%d", len(allBots))).Style(
+							style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(theme.Ink3), style.NoShrink(true),
+						)
+					})
+
+					btnBg, btnFg := accent.Primary, accent.OnPrimary
+					btnHover := accent.Primary.Alpha(0.90)
+					if bu.settingsNewOpen {
+						btnBg, btnFg = lk.TonalBg, theme.Ink
+						btnHover = lk.RowHover
+					}
+					ui.Row().Key("cset-bot-new-btn").Style(
+						style.Width(style.Fill), style.Height(30), style.Padding(0, 12), style.Radius(999),
+						style.Align(style.Center), style.Justify(style.Center), style.Gap(6),
+						style.Background(btnBg), style.Hover(style.Background(btnHover)),
+						style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(newLbl).Children(func() {
+						ui.Text(newLbl).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(btnFg), style.SingleLine(true))
+					}).OnClick(toggleNewForm)
+				})
+
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(lk.Divider))
+
+				// Vertical Bot List
+				ui.Column().Key("cset-bot-list").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+					for _, b := range allBots {
+						b := b
+						act := !bu.settingsNewOpen && b.ID == selectedID
+						pal := botAvatarPalette(b.AvatarSeed)
+						bg, hoverBg := style.Transparent, lk.RowHover
+						fg, subFg, fw := theme.Ink, theme.Ink3, style.Weight(500)
+						barCol := style.Transparent
+						if act {
+							bg, hoverBg = lk.SelBg, lk.SelBg
+							fg, subFg, fw = lk.SelFg, lk.SelFg.Alpha(0.76), style.Weight(600)
+							barCol = lk.Accent.Primary
+						}
+						lbl := b.Name
+						if b.IsMain {
+							lbl = fmt.Sprintf("%s (%s)", b.Name, s.tr("主聊天", "Main"))
+						}
+						ui.Row().Key("cset-bpill-"+b.ID).Style(
+							style.Width(style.Fill), style.MinWidth(0), style.Padding(8, 10, 8, 6),
+							style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
+							style.Background(bg), style.Hover(style.Background(hoverBg)),
+							style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(lbl).Children(func() {
+							ui.Box().Style(
+								style.Width(3), style.Height(24), style.Radius(999),
+								style.Background(barCol), style.NoShrink(true),
+							)
+							ui.Box().Style(
+								style.Width(8), style.Height(8), style.Radius(4),
+								style.Background(pal.Primary), style.NoShrink(true),
+							)
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(5)).Children(func() {
+									ui.Text(b.Name).Style(
+										style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg),
+										style.SingleLine(true), style.Grow(1), style.MinWidth(0),
+									)
+									if b.IsMain {
+										tagBg, tagFg := lk.TonalBg, theme.Ink3
+										if act {
+											tagBg, tagFg = lk.Tile.Alpha(0.70), lk.SelFg
+										}
+										ui.Box().Style(style.Padding(1, 6), style.Radius(999), style.Background(tagBg), style.NoShrink(true)).Children(func() {
+											ui.Text(s.tr("主聊天", "Main")).Style(style.FontSize(10), style.FontWeight(500), style.TextColor(tagFg), style.SingleLine(true))
+										})
+									}
+								})
+								ui.Text(botModelSubtitle(b)).Style(
+									style.FontSize(lk.Type.Caption), style.TextColor(subFg), style.SingleLine(true),
+								)
+							})
+						}).OnClick(func() {
+							bu.settingsNewOpen = false
+							bu.settingsBotID = b.ID
+							bu.cfgBotID = ""
+							s.invalidate()
+						})
+					}
+				})
+			})
+
+			// Right Detail Pane (Grow(1), MinWidth(0))
+			ui.Column().Key("c-set-bots-detail").Style(
+				style.Grow(1), style.MinWidth(0), style.Gap(14),
+			).Children(func() {
+				renderSelectedBotDetail()
+			})
+		})
+		return
+	}
+
+	// Compact / narrow floating card fallback: top wrapping selector card + detail below
+	ui.Column().Key("c-set-bots-compact").Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Gap(12),
+	).Children(func() {
+		s.consoleCard("c-set-bots-roster", func() {
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("Bots 团队与能力设置", "Bots Team & Capability Settings")).Style(
+						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
+					ui.Text(s.tr("集中管理每个专职 Bot 的模型、工作目录、专属指令及独立 MCP / Skill 开关。", "Manage each specialist Bot's model, working folder, instructions, and per-Bot MCP / Skill switches.")).Style(
+						style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3),
+					)
+				})
+				s.consolePrimaryBtn("cset-bot-new-btn", newLbl, toggleNewForm)
+			})
+
+			ui.Row().Key("cset-bot-pills").Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
+				for _, b := range allBots {
+					b := b
+					act := !bu.settingsNewOpen && b.ID == selectedID
+					pal := botAvatarPalette(b.AvatarSeed)
+					bg, hoverBg := lk.TonalBg, lk.RowHover
+					fg, fw := theme.Ink2, style.Weight(500)
+					if act {
+						bg, hoverBg = lk.SelBg, lk.SelBg
+						fg, fw = lk.SelFg, style.Weight(600)
+					}
+					lbl := b.Name
+					if b.IsMain {
+						lbl = fmt.Sprintf("%s (%s)", b.Name, s.tr("主聊天", "Main"))
+					}
+					ui.Row().Key("cset-bpill-"+b.ID).Style(
+						style.Height(30), style.Padding(0, 11), style.Radius(999), style.Gap(6), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(hoverBg)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(lbl).Children(func() {
+						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(pal.Primary), style.NoShrink(true))
+						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+					}).OnClick(func() {
+						bu.settingsNewOpen = false
+						bu.settingsBotID = b.ID
+						bu.cfgBotID = ""
+						s.invalidate()
+					})
+				}
+			})
+		})
+		renderSelectedBotDetail()
 	})
 }
 

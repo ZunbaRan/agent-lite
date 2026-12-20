@@ -2460,6 +2460,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 			if stAnim.imScrollState == nil {
 				stAnim.imScrollState = ui.NewScrollState()
 			}
+			springCtrl := s.ensureConsoleSpringScroll()
 			sessSwitched := false
 			if stAnim.imScrollSessID != s.sess.activeID {
 				stAnim.imScrollSessID = s.sess.activeID
@@ -2470,6 +2471,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 				stAnim.stickToBottom = true
 				stAnim.forceScroll = false
 				sessSwitched = true
+				springCtrl.Reset(0)
 			}
 			stAnim.restoringScroll = true
 			if sessSwitched || stAnim.stickToBottom || stAnim.forceScroll {
@@ -2481,6 +2483,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 			chatStage := ui.Box().Key("c-chat-scroll-stage").Style(
 				style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Position(style.Relative),
 			)
+			springMount := springCtrl.BeginMount(s.imSpringScrollEnabled())
 			var chatSV ui.Element
 			var chatInner ui.Element
 			chatStage.Children(func() {
@@ -2503,8 +2506,9 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 				chatInner.Children(func() {
 					s.syncBotIMMotionState()
 					if activeRec != nil && activeRec.Kind == "bot_group" {
-						s.renderBotGroupConversation(activeRec)
+						s.renderBotGroupConversation(activeRec, springMount)
 					} else if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() {
+						springCtrl.Reset(0)
 						s.consoleChatEmptyHero()
 					} else {
 						// Quiet centered time divider for active thread
@@ -2530,16 +2534,21 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 								}
 								continue
 							}
-							s.consoleRenderMessage(m, m.id == lastAgentID)
+							m := m
+							springMount.WrapRow(fmt.Sprintf("c-im-spr-%d", m.id), func() {
+								s.consoleRenderMessage(m, m.id == lastAgentID)
+							})
 						}
 					}
 					s.renderMediaTail()
 					s.renderBotIMTypingIndicator(true, "c")
 				})
 			})
+			springMount.Attach(chatSV, stAnim.imScrollState, func() bool { return stAnim.restoringScroll }, s.imSpringScrollLive())
 			s.renderFloatingScrollPill("c-chat-scroll-pill", stAnim.imScrollState, 0, func() {
 				stAnim.stickToBottom = true
 				stAnim.forceScroll = true
+				springCtrl.Reset(peekScrollY(stAnim.imScrollState))
 				maxY := max(0, stAnim.imScrollState.MaxY())
 				stAnim.imScrollState.ScrollTo(0, maxY, ui.Animation{
 					Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
@@ -2597,6 +2606,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					stAnim.restoringScroll = false
 					stAnim.savedScrollY = 0
 					stAnim.lastObservedY = 0
+					springCtrl.Reset(0)
 					return
 				}
 				if stAnim.restoringScroll {
@@ -2611,6 +2621,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					stAnim.lastScrollMaxY = targetBottom
 					stAnim.forceScroll = false
 					stAnim.restoringScroll = false
+					springCtrl.Reset(float64(restoreY))
 					return
 				}
 				newMsg := chatMsgSig > stAnim.lastMsgCount
@@ -2621,10 +2632,14 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					if !stAnim.stickToBottom && !forced {
 						return
 					}
+					if forced {
+						springCtrl.Reset(peekScrollY(stAnim.imScrollState))
+					}
 					if s.panel == nil {
 						stAnim.imScrollState.ScrollTo(0, targetBottom)
 						stAnim.savedScrollY = targetBottom
 						stAnim.lastObservedY = targetBottom
+						springCtrl.Reset(float64(targetBottom))
 						return
 					}
 					// Velocity-preserving critically-damped 120Hz spring scroll glide:

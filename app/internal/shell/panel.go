@@ -31,6 +31,7 @@ const (
 
 type panelScrollState struct {
 	state           *ui.ScrollState
+	spring          *imSpringScrollController
 	sessID          string
 	lastMsgCount    int
 	lastScrollMaxY  float32
@@ -60,11 +61,15 @@ func (s *Shell) panelScroll() *panelScrollState {
 	if s.ps.scroll == nil {
 		s.ps.scroll = &panelScrollState{
 			state:         ui.NewScrollState(),
+			spring:        newIMSpringScrollController(),
 			stickToBottom: true,
 		}
 	}
 	if s.ps.scroll.state == nil {
 		s.ps.scroll.state = ui.NewScrollState()
+	}
+	if s.ps.scroll.spring == nil {
+		s.ps.scroll.spring = newIMSpringScrollController()
 	}
 	return s.ps.scroll
 }
@@ -73,6 +78,7 @@ func (s *Shell) markPanelUserSend() {
 	ps := s.panelScroll()
 	ps.stickToBottom = true
 	ps.forceScroll = true
+	ps.spring.Reset(peekScrollY(ps.state))
 	s.ps.turnDoneAt = time.Time{}
 	s.ps.turnDoneGen++
 }
@@ -824,6 +830,9 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 			return
 		}
 		if !hasMsgs.Get() {
+			if s.ps.scroll != nil && s.ps.scroll.spring != nil {
+				s.ps.scroll.spring.Reset(0)
+			}
 			ui.ScrollView().Key("messages").Style(style.Grow(1), style.Height(style.Fill), style.Padding(8, 18, 16, 18)).Children(func() {
 				lookDynamic(func() {
 					_ = s.revSig().Get()
@@ -844,6 +853,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 			// (zero y=0 flash on rebuild!), critically-damped spring follow,
 			// upward-scroll yield, and subtle top/bottom edge fade mask.
 			ps := s.panelScroll()
+			springCtrl := s.ensurePanelSpringScroll()
 			sessSwitched := false
 			if ps.sessID != s.sess.activeID {
 				ps.sessID = s.sess.activeID
@@ -854,6 +864,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 				ps.stickToBottom = true
 				ps.forceScroll = false
 				sessSwitched = true
+				springCtrl.Reset(0)
 			}
 			ps.restoringScroll = true
 			if sessSwitched || ps.stickToBottom || ps.forceScroll {
@@ -877,6 +888,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 				},
 			})
 
+			springMount := springCtrl.BeginMount(s.imSpringScrollEnabled())
 			var inner ui.Element
 			sv.Children(func() {
 				inner = ui.Column().Style(
@@ -890,7 +902,10 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 							}
 							continue
 						}
-						s.panelRenderMessageItem(idx, m)
+						idx, m := idx, m
+						springMount.WrapRow(fmt.Sprintf("p-im-spr-%d", m.id), func() {
+							s.panelRenderMessageItem(idx, m)
+						})
 					}
 					s.renderMediaTailSized(true)
 					s.renderBotIMTypingIndicator(false, "p")
@@ -956,6 +971,8 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 				})
 			})
 
+			springMount.Attach(sv, ps.state, func() bool { return ps.restoringScroll }, s.imSpringScrollLive())
+
 			// Yield auto-scroll ONLY on genuine user upward scroll (> 56px),
 			// re-arming within 24px of bottom; never misread mount frames.
 			ui.Effect(func() {
@@ -1006,6 +1023,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 					ps.restoringScroll = false
 					ps.savedScrollY = 0
 					ps.lastObservedY = 0
+					springCtrl.Reset(0)
 					return
 				}
 				if ps.restoringScroll {
@@ -1020,6 +1038,7 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 					ps.lastScrollMaxY = targetBottom
 					ps.forceScroll = false
 					ps.restoringScroll = false
+					springCtrl.Reset(float64(restoreY))
 					return
 				}
 				newMsg := msgCount > ps.lastMsgCount
@@ -1030,10 +1049,14 @@ func (s *Shell) messagesMount(inSig *ui.Signal[string]) {
 					if !ps.stickToBottom && !forced {
 						return
 					}
+					if forced {
+						springCtrl.Reset(peekScrollY(ps.state))
+					}
 					if s.panel == nil {
 						ps.state.ScrollTo(0, targetBottom)
 						ps.savedScrollY = targetBottom
 						ps.lastObservedY = targetBottom
+						springCtrl.Reset(float64(targetBottom))
 						return
 					}
 					// Velocity-preserving critically-damped 120Hz spring glide:

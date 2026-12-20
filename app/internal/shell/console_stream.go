@@ -71,6 +71,7 @@ type streamAnimState struct {
 
 	// Persisted ScrollState so ScrollView NEVER resets to y=0 on rebuild.
 	imScrollState   *ui.ScrollState
+	imSpring        *imSpringScrollController
 	imScrollSessID  string
 	lastInnerH      float32
 	lastMsgCount    int
@@ -110,6 +111,7 @@ func streamExt(s *Shell) *streamAnimState {
 		jellyPending:   map[int]bool{},
 		jellyStarted:   map[int]time.Time{},
 		imScrollState:  ui.NewScrollState(),
+		imSpring:       newIMSpringScrollController(),
 		stickToBottom:  true,
 	}
 	streamAnims[s] = st
@@ -272,6 +274,9 @@ func (s *Shell) markStreamUserMsg(msgID int) {
 	st := streamExt(s)
 	st.stickToBottom = true
 	st.forceScroll = true
+	if st.imSpring != nil && st.imScrollState != nil {
+		st.imSpring.Reset(peekScrollY(st.imScrollState))
+	}
 	if msgID <= 0 {
 		return
 	}
@@ -644,6 +649,9 @@ func (s *Shell) markStreamUserSend() {
 	st := streamExt(s)
 	st.stickToBottom = true
 	st.forceScroll = true
+	if st.imSpring != nil && st.imScrollState != nil {
+		st.imSpring.Reset(peekScrollY(st.imScrollState))
+	}
 }
 
 // beginStreamTurn initializes turn motion state when a new prompt or autonomous

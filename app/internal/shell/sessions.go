@@ -1601,6 +1601,7 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 	s.sess.records = append(s.sess.records, rec)
 	s.recordSessionNavVisit(id)
 	s.sess.activeID = id
+	s.resetIMSpringScrolls()
 	s.syncLegacyCompactionMirror()
 	s.sess.scopeSent = false
 	s.sess.mountedSig = ""
@@ -1708,6 +1709,7 @@ func (s *Shell) switchSession(id string) {
 
 	target.Unread = false
 	s.sess.activeID = target.ID
+	s.resetIMSpringScrolls()
 	s.rememberBotSession(target)
 	s.syncLegacyCompactionMirror()
 	cached := s.sess.cache[target.ID]

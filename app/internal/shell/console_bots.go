@@ -941,6 +941,7 @@ func (s *Shell) sendBotGroupUserMessage(rec *SessionRecord, text string) {
 	}
 	rec.Preview = oneLine(text, 64)
 	rec.UpdatedAt = time.Now()
+	s.ensureConsoleSpringScroll().Reset(peekScrollY(streamExt(s).imScrollState))
 	s.saveSessions()
 	s.invalidate()
 
@@ -1684,7 +1685,7 @@ func (s *Shell) renderBotHeaderCapsules(activeRec *SessionRecord) {
 	})
 }
 
-func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord) {
+func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord, springMount *imSpringScrollMount) {
 	if activeRec == nil || activeRec.GroupID == "" || s.botSvc == nil {
 		return
 	}
@@ -1697,6 +1698,7 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord) {
 	bu := botUIExt(s)
 
 	if len(entries) == 0 {
+		s.ensureConsoleSpringScroll().Reset(0)
 		ui.Column().Key("c-grp-empty").Style(
 			style.Padding(36, 18), style.Radius(16), style.Gap(8),
 			style.Align(style.Center), style.Background(theme.SurfaceLow),
@@ -1716,75 +1718,79 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord) {
 			// Compact collapsible coordination trace strip (with spilled handoff-results/<callId>.txt preview!)
 			traceKey := fmt.Sprintf("%s:%d", grp.ID, e.Seq)
 			expanded := bu.expandedTraceSeq[traceKey]
-			ui.Column().Key("c-coord-trace-"+traceKey).Style(
-				style.Padding(8, 12), style.Radius(12), style.Gap(6),
-				style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Cursor(style.CursorPointer)).
-					Role(ui.RoleButton).Label(s.tr("展开协同轨迹详情", "Toggle coordination trace")).Children(func() {
-					badge := s.tr("协同委派", "Delegated")
-					if e.Kind == botroom.KindResult {
-						badge = s.tr("协同回执", "Receipt")
-					}
-					s.consolePill(badge, accent.Container, accent.OnContainer)
-					ui.Text(e.SenderName + ": " + oneLine(e.Text, 68)).Style(
-						style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink),
-						style.Grow(1), style.MinWidth(0), style.SingleLine(true),
-					)
-					if e.ResultRef != "" {
-						ui.Text(s.tr("查看全文", "Full output")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.Primary))
-					}
-				}).OnClick(func() {
-					bu.expandedTraceSeq[traceKey] = !expanded
-					if !expanded && e.ResultRef != "" && bu.spilledCache[e.ResultRef] == "" {
-						if raw, err := os.ReadFile(e.ResultRef); err == nil {
-							txt := string(raw)
-							if rs := []rune(txt); len(rs) > 2000 {
-								txt = string(rs[:2000]) + "\n…"
-							}
-							bu.spilledCache[e.ResultRef] = txt
+			springMount.WrapRow("c-im-spr-coord-"+traceKey, func() {
+				ui.Column().Key("c-coord-trace-"+traceKey).Style(
+					style.Padding(8, 12), style.Radius(12), style.Gap(6),
+					style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+				).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Cursor(style.CursorPointer)).
+						Role(ui.RoleButton).Label(s.tr("展开协同轨迹详情", "Toggle coordination trace")).Children(func() {
+						badge := s.tr("协同委派", "Delegated")
+						if e.Kind == botroom.KindResult {
+							badge = s.tr("协同回执", "Receipt")
 						}
-					}
-					s.invalidate()
-				})
-
-				if expanded {
-					detail := e.Text
-					if e.ResultRef != "" && bu.spilledCache[e.ResultRef] != "" {
-						detail = bu.spilledCache[e.ResultRef]
-					}
-					ui.Box().Style(
-						style.Padding(8, 10), style.Radius(8), style.Background(theme.SurfaceLowest),
-					).Children(func() {
-						ui.Text(detail).Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+						s.consolePill(badge, accent.Container, accent.OnContainer)
+						ui.Text(e.SenderName + ": " + oneLine(e.Text, 68)).Style(
+							style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink),
+							style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+						)
+						if e.ResultRef != "" {
+							ui.Text(s.tr("查看全文", "Full output")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.Primary))
+						}
+					}).OnClick(func() {
+						bu.expandedTraceSeq[traceKey] = !expanded
+						if !expanded && e.ResultRef != "" && bu.spilledCache[e.ResultRef] == "" {
+							if raw, err := os.ReadFile(e.ResultRef); err == nil {
+								txt := string(raw)
+								if rs := []rune(txt); len(rs) > 2000 {
+									txt = string(rs[:2000]) + "\n…"
+								}
+								bu.spilledCache[e.ResultRef] = txt
+							}
+						}
+						s.invalidate()
 					})
-				}
+
+					if expanded {
+						detail := e.Text
+						if e.ResultRef != "" && bu.spilledCache[e.ResultRef] != "" {
+							detail = bu.spilledCache[e.ResultRef]
+						}
+						ui.Box().Style(
+							style.Padding(8, 10), style.Radius(8), style.Background(theme.SurfaceLowest),
+						).Children(func() {
+							ui.Text(detail).Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+						})
+					}
+				})
 			})
 
 		case e.SenderKind == "user":
-			ui.Row().Key(fmt.Sprintf("c-gm-u-%d", e.Seq)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
-				ui.Column().Style(
-					style.MaxWidth(520), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
-					style.Background(accent.Container),
-				).Children(func() {
-					ui.Text(e.Text).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
-					mentionIDs := e.Mentions
-					if len(mentionIDs) == 0 && len(e.WakeTargets) > 0 && strings.Contains(e.Text, "@") {
-						mentionIDs = e.WakeTargets
-					}
-					if len(mentionIDs) > 0 {
-						ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
-							for _, mid := range mentionIDs {
-								lbl := "@" + mid
-								pal := accent
-								if mb, ok := s.botSvc.Roster.Get(mid, false); ok {
-									lbl = "@" + mb.Handle + " · " + mb.Name
-									pal = botAvatarPalette(mb.AvatarSeed)
+			springMount.WrapRow(fmt.Sprintf("c-im-spr-gmu-%d", e.Seq), func() {
+				ui.Row().Key(fmt.Sprintf("c-gm-u-%d", e.Seq)).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+					ui.Column().Style(
+						style.MaxWidth(520), style.Padding(10, 16), style.Radius(18, 6, 18, 18), style.Gap(6),
+						style.Background(accent.Container),
+					).Children(func() {
+						ui.Text(e.Text).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(accent.OnContainer))
+						mentionIDs := e.Mentions
+						if len(mentionIDs) == 0 && len(e.WakeTargets) > 0 && strings.Contains(e.Text, "@") {
+							mentionIDs = e.WakeTargets
+						}
+						if len(mentionIDs) > 0 {
+							ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
+								for _, mid := range mentionIDs {
+									lbl := "@" + mid
+									pal := accent
+									if mb, ok := s.botSvc.Roster.Get(mid, false); ok {
+										lbl = "@" + mb.Handle + " · " + mb.Name
+										pal = botAvatarPalette(mb.AvatarSeed)
+									}
+									s.consolePill(lbl, pal.Container, pal.OnContainer)
 								}
-								s.consolePill(lbl, pal.Container, pal.OnContainer)
-							}
-						})
-					}
+							})
+						}
+					})
 				})
 			})
 
@@ -1801,44 +1807,46 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord) {
 			}
 			pal := botAvatarPalette(seed)
 
-			ui.Row().Key(fmt.Sprintf("c-gm-b-%d", e.Seq)).Style(
-				style.Width(style.Fill), style.Gap(10), style.Align(style.Start),
-			).Children(func() {
-				ui.Box().Style(
-					style.Width(30), style.Height(30), style.Radius(10),
-					style.Background(pal.Container), style.NoShrink(true),
+			springMount.WrapRow(fmt.Sprintf("c-im-spr-gmb-%d", e.Seq), func() {
+				ui.Row().Key(fmt.Sprintf("c-gm-b-%d", e.Seq)).Style(
+					style.Width(style.Fill), style.Gap(10), style.Align(style.Start),
 				).Children(func() {
-					ui.Text(botAvatarInitial(e.SenderName)).Style(
-						style.FontSize(13), style.FontWeight(700), style.TextColor(pal.OnContainer),
-						style.Margin(style.AutoMargin),
-					)
-				})
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MaxWidth(580), style.Gap(4)).Children(func() {
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(e.SenderName).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-						if handleTag != "" {
-							ui.Text(handleTag).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-						}
-						if roleTag != "" {
-							s.consolePill(oneLine(roleTag, 22), theme.SurfaceLow, theme.Ink2)
-						}
-					})
-					ui.Column().Style(
-						style.Padding(10, 14), style.Radius(6, 16, 16, 16), style.Gap(6),
-						style.Background(theme.SurfaceLow),
+					ui.Box().Style(
+						style.Width(30), style.Height(30), style.Radius(10),
+						style.Background(pal.Container), style.NoShrink(true),
 					).Children(func() {
-						ui.Text(e.Text).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(theme.Ink))
-						if len(e.Mentions) > 0 {
-							ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
-								for _, mid := range e.Mentions {
-									lbl := "@" + mid
-									if mb, ok := s.botSvc.Roster.Get(mid, false); ok {
-										lbl = "@" + mb.Handle
+						ui.Text(botAvatarInitial(e.SenderName)).Style(
+							style.FontSize(13), style.FontWeight(700), style.TextColor(pal.OnContainer),
+							style.Margin(style.AutoMargin),
+						)
+					})
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MaxWidth(580), style.Gap(4)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(e.SenderName).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+							if handleTag != "" {
+								ui.Text(handleTag).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+							}
+							if roleTag != "" {
+								s.consolePill(oneLine(roleTag, 22), theme.SurfaceLow, theme.Ink2)
+							}
+						})
+						ui.Column().Style(
+							style.Padding(10, 14), style.Radius(6, 16, 16, 16), style.Gap(6),
+							style.Background(theme.SurfaceLow),
+						).Children(func() {
+							ui.Text(e.Text).Style(style.FontSize(13.5), style.LineHeight(1.65), style.TextColor(theme.Ink))
+							if len(e.Mentions) > 0 {
+								ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
+									for _, mid := range e.Mentions {
+										lbl := "@" + mid
+										if mb, ok := s.botSvc.Roster.Get(mid, false); ok {
+											lbl = "@" + mb.Handle
+										}
+										s.consolePill(lbl, pal.Container, pal.OnContainer)
 									}
-									s.consolePill(lbl, pal.Container, pal.OnContainer)
-								}
-							})
-						}
+								})
+							}
+						})
 					})
 				})
 			})

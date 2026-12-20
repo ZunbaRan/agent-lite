@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/applog"
 	"agentlite/internal/macos"
@@ -861,47 +862,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		return true
 
 	case "rules-optional":
-		ve := viewsExt(s)
-		if s.mem == nil {
-			s.renderSettingCardChrome("rules-optional", "c-set-rules-l2", host, func() {
-				ui.Text(s.tr("记忆工作区尚未初始化。", "Memory workspace unavailable.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-			})
-			return true
-		}
-		snap := s.mem.ListRules()
-		s.renderSettingCardChrome("rules-optional", "c-set-rules-l2", host, func() {
-			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				ui.Text(fmt.Sprintf(s.tr("L2 · 团队可选规则（%d）", "L2 · Optional Rules (%d)"), len(snap.Optional))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Spacer()
-				s.consoleQuietBtn("set-add-opt", s.tr("+ 新增可选规则", "+ Add Optional"), func() {
-					ve.addRuleOpen = true
-					ve.addRuleTier = "optional"
-					s.invalidate()
-				})
-			})
-			if host == HostFloatingCard && ve.addRuleOpen {
-				s.renderInlineAddRuleForm(snap)
-			}
-			if len(snap.Optional) == 0 {
-				ui.Text(s.tr("暂无团队可选规则，可点击右上角添加。", "No optional rules yet.")).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
-			} else {
-				s.consoleList("sopt-list", len(snap.Optional), func(i int) {
-					opt := snap.Optional[i]
-					s.consoleRow("sopt-"+opt.Slug, nil, func() {
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(opt.Title).Style(style.FontSize(curLook().Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
-							ui.Text(oneLine(opt.Content, 110)).Style(style.FontSize(curLook().Type.Meta), style.TextColor(theme.Ink3))
-						})
-						s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
-							_, _ = s.mem.ToggleOptionalRule(opt.Slug, !opt.Enabled)
-							s.sess.scopeSent = false
-							s.recordSettingTouch("rules-optional")
-							s.invalidate()
-						})
-					})
-				})
-			}
-		})
+		s.renderOptionalRulesSettingSection(host)
 		return true
 	}
 	return false
@@ -968,16 +929,439 @@ func (s *Shell) renderSingleMCPSettingItem(srvName string, host SurfaceHost) boo
 	return true
 }
 
+// ==================== RESPONSIVE SETTINGS CARD GRID HELPERS ====================
+
+// settingsGridCardStyle returns crisp Paper/Dark/SoftDark/Glass card styling
+// for top-level (depth-0) settings cards placed directly on the canvas
+// (strictly obeying the One-Container Rule — never nested inside an outer box).
+func settingsGridCardStyle(lk theme.Look, highlighted bool) style.Attr {
+	borderCol := lk.TileBorder
+	borderW := lk.TileBorderW
+	if borderW <= 0 {
+		borderW = 1
+		borderCol = theme.Outline
+	}
+	hoverBg := theme.Surface
+	hoverBorder := theme.Outline
+	if theme.IsDark() {
+		hoverBg = lk.RowHover.Over(lk.Tile)
+		hoverBorder = theme.PureWhite.Alpha(0.15)
+	} else {
+		hoverBorder = lk.Accent.Primary.Alpha(0.28)
+	}
+	if highlighted {
+		borderCol = lk.Accent.Primary.Alpha(0.55)
+		borderW = 1.5
+		hoverBorder = borderCol
+	}
+	return style.Of(
+		style.Width(style.Fill),
+		style.Grow(1),
+		style.MinWidth(0),
+		style.Padding(14, 16),
+		style.Radius(lk.ROuter),
+		style.Gap(10),
+		style.Background(lk.Tile),
+		style.BorderWidth(borderW),
+		style.BorderColor(borderCol),
+		style.Hover(style.Of(
+			style.Background(hoverBg),
+			style.BorderColor(hoverBorder),
+		)),
+	)
+}
+
+// renderSettingHighlightBanner displays the canonical "已定位" deep-link banner
+// for borderless card-grid setting sections (One-Container Rule compliant).
+func (s *Shell) renderSettingHighlightBanner(settingID, key string) {
+	if settingID == "" || !s.isSettingHighlighted(settingID) {
+		return
+	}
+	lk := curLook()
+	ui.Row().Key(key).Style(
+		style.Width(style.Fill), style.Align(style.Center), style.Gap(8),
+		style.Padding(7, 12), style.Radius(lk.RInner),
+		style.Background(lk.Accent.Container.Over(lk.Tile)),
+		style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.32)),
+	).Children(func() {
+		s.consolePill(s.tr("已定位", "Located"), lk.Accent.Primary, lk.Accent.OnPrimary)
+		ui.Text(s.tr("已为你定位到此设置项", "Navigated directly to this setting")).Style(
+			style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(lk.Accent.OnContainer),
+		)
+	})
+}
+
+// renderSettingsCardGrid lays out count equal-width, equal-height cards in a
+// responsive 2-column grid on standard/wide boards and 1 column on narrow
+// panes or floating cards, with an optional full-width slot immediately below
+// any row (e.g. an expanded connector manifest inspector).
+func (s *Shell) renderSettingsCardGrid(
+	key string,
+	host SurfaceHost,
+	minTwoColW float32,
+	count int,
+	renderCard func(i int),
+	renderAfterRow func(rowStart, rowEnd int),
+) {
+	if count <= 0 {
+		return
+	}
+	container := ui.Box().Key(key).Style(style.Width(style.Fill), style.Position(style.Relative))
+	boxSize := container.Size()
+	container.Children(func() {
+		lookDynamic(func() {
+			w := boxSize.Get().Width
+			if w <= 0 {
+				w = s.currentSurfaceWidth()
+			}
+			cols := 1
+			if w >= minTwoColW && (host != HostFloatingCard || w >= minTwoColW+40) {
+				cols = 2
+			}
+			ui.Column().Key(fmt.Sprintf("%s-c%d", key, cols)).Style(
+				style.Width(style.Fill), style.Gap(12),
+			).Children(func() {
+				for r := 0; r < count; r += cols {
+					rowEnd := min(r+cols, count)
+					if cols == 1 {
+						idx := r
+						ui.Column().Key(fmt.Sprintf("%s-cell-%d", key, idx)).Style(
+							style.Width(style.Fill), style.MinWidth(0),
+						).Children(func() {
+							withContainerDepth(0, func() {
+								renderCard(idx)
+							})
+						})
+					} else {
+						ui.Row().Key(fmt.Sprintf("%s-row-%d", key, r)).Style(
+							style.Width(style.Fill), style.Gap(12), style.Align(style.Stretch),
+						).Children(func() {
+							for c := 0; c < cols; c++ {
+								idx := r + c
+								if idx < count {
+									ui.Column().Key(fmt.Sprintf("%s-cell-%d", key, idx)).Style(
+										style.Grow(1), style.Basis(0), style.MinWidth(0),
+									).Children(func() {
+										withContainerDepth(0, func() {
+											renderCard(idx)
+										})
+									})
+								} else {
+									// Empty track preserves uniform half-width on odd trailing row.
+									ui.Box().Key(fmt.Sprintf("%s-sp-%d", key, r)).Style(
+										style.Grow(1), style.Basis(0), style.MinWidth(0),
+									)
+								}
+							}
+						})
+					}
+					if renderAfterRow != nil {
+						renderAfterRow(r, rowEnd)
+					}
+				}
+			})
+		})
+	})
+}
+
+func connectorVisualMeta(c sysmgr.Connector) (glyph, seedName string) {
+	switch c.ID {
+	case "feishu":
+		return "飞", theme.SeedTeal
+	case "wechat":
+		return "微", theme.SeedMoss
+	case "notion":
+		return "N", theme.SeedSlate
+	case "apple-pim":
+		return "历", theme.SeedTerracotta
+	case "obsidian":
+		return "O", theme.SeedIris
+	case "github":
+		return "GH", theme.SeedSlate
+	case "gitlab":
+		return "GL", theme.SeedTerracotta
+	case "jira":
+		return "J", theme.SeedSlate
+	case "email":
+		return "@", theme.SeedOchre
+	case "linear":
+		return "L", theme.SeedIris
+	case "slack":
+		return "#", theme.SeedRose
+	case "local-data":
+		return "DB", theme.SeedMoss
+	case "google-workspace":
+		return "G", theme.SeedTeal
+	}
+	seedName = theme.SeedSlate
+	switch c.Category {
+	case "workspace":
+		seedName = theme.SeedTeal
+	case "comms":
+		seedName = theme.SeedMoss
+	case "dev":
+		seedName = theme.SeedSlate
+	case "knowledge":
+		seedName = theme.SeedIris
+	case "local":
+		seedName = theme.SeedOchre
+	case "plugin":
+		seedName = theme.SeedRose
+	}
+	rs := []rune(strings.TrimSpace(c.Name))
+	if len(rs) > 0 {
+		glyph = strings.ToUpper(string(rs[0]))
+	} else {
+		glyph = "C"
+	}
+	return glyph, seedName
+}
+
+func renderConnectorMonogram(lk theme.Look, glyph, seedName string) {
+	seed := theme.Seed(seedName)
+	bg := seed.Container.Over(lk.Tile)
+	fontSize := float32(13)
+	if len([]rune(glyph)) >= 2 {
+		fontSize = 11
+	}
+	ui.Box().Style(
+		style.Width(32), style.Height(32), style.Radius(10),
+		style.Background(bg),
+		style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.20)),
+		style.NoShrink(true),
+	).Children(func() {
+		ui.Text(glyph).Style(
+			style.Font(theme.Display), style.FontSize(fontSize), style.FontWeight(700),
+			style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin),
+		)
+	})
+}
+
+func stripLeadingMarkdownHeading(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(raw), "\r\n", "\n"), "\n")
+	var kept []string
+	skippedHeading := false
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if !skippedHeading && strings.HasPrefix(t, "#") {
+			skippedHeading = true
+			continue
+		}
+		if t == "" && len(kept) == 0 {
+			continue
+		}
+		kept = append(kept, strings.TrimPrefix(strings.TrimPrefix(t, "- "), "* "))
+	}
+	out := strings.TrimSpace(strings.Join(kept, " · "))
+	if out == "" {
+		return strings.TrimSpace(raw)
+	}
+	return out
+}
+
+func (s *Shell) renderOptionalRulesSettingSection(host SurfaceHost) {
+	ve := viewsExt(s)
+	lk := curLook()
+	ui.Column().Key("c-set-rules-l2").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		s.renderSettingHighlightBanner("rules-optional", "c-set-rules-l2-hl")
+
+		if s.mem == nil {
+			ui.Column().Style(settingsGridCardStyle(lk, false)).Children(func() {
+				ui.Text(s.tr("记忆工作区尚未初始化。", "Memory workspace unavailable.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			})
+			return
+		}
+		snap := s.mem.ListRules()
+		enabledCount := 0
+		for _, opt := range snap.Optional {
+			if opt.Enabled {
+				enabledCount++
+			}
+		}
+
+		// Section header directly on canvas (One-Container Rule)
+		ui.Row().Key("c-set-rules-l2-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(200), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(7), style.Wrap(true)).Children(func() {
+					ui.Icon(lucide.SlidersHorizontal()).Style(style.FontSize(14), style.TextColor(lk.Accent.Primary), style.NoShrink(true))
+					ui.Text(fmt.Sprintf(s.tr("L2 · 团队可选规则（%d）", "L2 · Optional Rules (%d)"), len(snap.Optional))).Style(
+						style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
+					if enabledCount > 0 {
+						s.consolePill(fmt.Sprintf(s.tr("%d 已启用", "%d active"), enabledCount), theme.OkBg, theme.OkFg)
+					}
+				})
+				ui.Text(s.tr("按业务场景随时启停的团队协作规范（org/rules/*.md），严格服从 L1 强制红线。",
+					"Toggleable team rulebooks per workflow (org/rules/*.md), strictly subordinate to L1.")).
+					Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+			})
+			s.consoleQuietBtn("set-add-opt", s.tr("+ 新增可选规则", "+ Add Optional"), func() {
+				ve.addRuleOpen = true
+				ve.addRuleTier = "optional"
+				ve.rulesEditOptSlug = ""
+				ve.rulesEditOptEnabled = true
+				s.setStr("console:rule:title", &ve.addRuleTitle, "")
+				s.setStr("console:rule:body", &ve.addRuleBody, "")
+				s.invalidate()
+			})
+		})
+
+		if host == HostFloatingCard && ve.addRuleOpen {
+			s.renderInlineAddRuleForm(snap)
+		}
+
+		if len(snap.Optional) == 0 {
+			ui.Row().Key("sopt-empty").Style(
+				style.Width(style.Fill), style.Padding(16, 18), style.Radius(lk.ROuter), style.Gap(12), style.Align(style.Center),
+				style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.TileBorder),
+			).Children(func() {
+				seed := theme.Seed(theme.SeedSlate)
+				ui.Box().Style(
+					style.Width(36), style.Height(36), style.Radius(10),
+					style.Background(seed.Container.Over(lk.Tile)), style.NoShrink(true),
+				).Children(func() {
+					ui.Icon(lucide.BookOpen()).Style(style.FontSize(16), style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin))
+				})
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Text(s.tr("暂无团队可选规则", "No Optional Rules Yet")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("暂无团队可选规则，可点击右上角添加法务口径、邮件规范或代码评审标准。", "No optional rules yet. Add toggleable rulebooks for legal, email, or review standards.")).
+						Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+				})
+				s.consoleTintedBtn("sopt-empty-add", s.tr("创建规则", "Create Rule"), func() {
+					ve.addRuleOpen = true
+					ve.addRuleTier = "optional"
+					ve.rulesEditOptSlug = ""
+					ve.rulesEditOptEnabled = true
+					s.setStr("console:rule:title", &ve.addRuleTitle, "")
+					s.setStr("console:rule:body", &ve.addRuleBody, "")
+					s.invalidate()
+				})
+			})
+			return
+		}
+
+		s.renderSettingsCardGrid("sopt-grid", host, 560, len(snap.Optional), func(i int) {
+			opt := snap.Optional[i]
+			cardLook := curLook()
+			seed := theme.Seed(theme.SeedTeal)
+			iconBg, iconFg := theme.SurfaceContainer, theme.Ink3
+			stLbl, stBg, stFg := s.tr("已停用", "Disabled"), theme.SurfaceContainer, theme.Ink3
+			if theme.IsDark() {
+				stFg = theme.Ink2
+			}
+			if opt.Enabled {
+				iconBg, iconFg = seed.Container.Over(cardLook.Tile), seed.OnContainer
+				stLbl, stBg, stFg = s.tr("已启用", "Active"), theme.OkBg, theme.OkFg
+			}
+			editing := ve.addRuleOpen && ve.addRuleTier == "optional" && ve.rulesEditOptSlug == opt.Slug
+
+			ui.Column().Key("sopt-"+opt.Slug).Style(settingsGridCardStyle(cardLook, editing)).Children(func() {
+				withContainerDepth(1, func() {
+					// Top row: icon badge + title + enable toggle switch
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+						ui.Box().Style(
+							style.Width(28), style.Height(28), style.Radius(8),
+							style.Background(iconBg), style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(lucide.BookOpen()).Style(style.FontSize(14), style.TextColor(iconFg), style.Margin(style.AutoMargin))
+						})
+						ui.Text(opt.Title).Style(
+							style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink),
+							style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+						)
+						s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
+							_, _ = s.mem.ToggleOptionalRule(opt.Slug, !opt.Enabled)
+							s.sess.scopeSent = false
+							s.recordSettingTouch("rules-optional")
+							s.invalidate()
+						})
+					})
+
+					// Middle: readable summary
+					summary := consoleExcerpt(stripLeadingMarkdownHeading(opt.Content), 100)
+					ui.Text(summary).Style(
+						style.FontSize(12), style.LineHeight(1.48), style.TextColor(theme.Ink2),
+					)
+
+					ui.Spacer()
+					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(cardLook.Divider))
+
+					// Footer: status pill + slug + edit/delete
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						s.consolePill(stLbl, stBg, stFg)
+						ui.Text(opt.Slug).Style(
+							style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3),
+							style.SingleLine(true), style.Grow(1), style.MinWidth(0),
+						)
+						s.consoleGhostBtn("sopt-edit-"+opt.Slug, s.tr("编辑", "Edit"), func() {
+							ve.addRuleOpen = true
+							ve.addRuleTier = "optional"
+							ve.rulesEditOptSlug = opt.Slug
+							ve.rulesEditOptEnabled = opt.Enabled
+							s.setStr("console:rule:title", &ve.addRuleTitle, opt.Title)
+							s.setStr("console:rule:body", &ve.addRuleBody, stripLeadingMarkdownHeading(opt.Content))
+							s.invalidate()
+						}).Label(s.tr("编辑 ", "Edit ") + opt.Title)
+						s.consoleMutedGhostBtn("sopt-del-"+opt.Slug, s.tr("删除", "Delete"), true, func() {
+							if err := s.mem.DeleteOptionalRule(opt.Slug); err != nil {
+								s.viewsSetNotice(err.Error())
+								return
+							}
+							if ve.rulesEditOptSlug == opt.Slug {
+								ve.addRuleOpen = false
+								ve.rulesEditOptSlug = ""
+							}
+							s.sess.scopeSent = false
+							s.recordSettingTouch("rules-optional")
+							s.viewsSetNotice(s.tr("已删除可选规则：", "Deleted optional rule: ") + opt.Title)
+						}).Label(s.tr("删除 ", "Delete ") + opt.Title)
+					})
+				})
+			})
+		}, nil)
+	})
+}
+
 func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 	accent := s.consoleAccent()
 	ia := iaExt(s)
-	s.renderSettingCardChrome("conn-feishu", "c-set-conns", host, func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(200), style.Gap(2)).Children(func() {
-				ui.Text(s.tr("连接器", "Connectors")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+	lk := curLook()
+
+	var conns []sysmgr.Connector
+	connectedCnt := 0
+	if s.connStore != nil {
+		conns = s.connStore.List()
+		for _, c := range conns {
+			if c.Status == sysmgr.ConnConnected {
+				connectedCnt++
+			}
+		}
+	}
+
+	// Render directly on the canvas (no outer wrapper box — strict One-Container Rule).
+	ui.Column().Key("c-set-conns").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+		s.renderSettingHighlightBanner("conn-feishu", "c-set-conns-hl")
+
+		// Header row: Title + connected count + subtitle + "+ 自定义连接器"
+		ui.Row().Key("c-set-conns-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+					ui.Text(s.tr("连接器", "Connectors")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+					if len(conns) > 0 {
+						if connectedCnt > 0 {
+							s.consolePill(fmt.Sprintf(s.tr("%d / %d 已连接", "%d / %d connected"), connectedCnt, len(conns)), theme.OkBg, theme.OkFg)
+						} else {
+							cntFg := theme.Ink3
+							if theme.IsDark() {
+								cntFg = theme.Ink2
+							}
+							s.consolePill(fmt.Sprintf(s.tr("%d 个可用", "%d available"), len(conns)), theme.SurfaceContainer, cntFg)
+						}
+					}
+				})
 				ui.Text(s.tr("受控接入边界：每个连接器由固定能力清单、逐动作批准档位（允许 / 询问 / 禁止）、后台开关、配额与审计组成。",
 					"Bounded integrations: closed action manifest, per-action Allow / Ask / Deny policies, background gate, quotas & audit.")).
-					Style(style.FontSize(12), style.TextColor(theme.Ink3))
+					Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 			})
 			addLbl := s.tr("+ 自定义连接器", "+ Custom Connector")
 			if ia.customConnOpen {
@@ -995,11 +1379,12 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 
 		if ia.customConnOpen && s.connStore != nil {
 			ui.Column().Key("cset-custom-conn-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8), style.Background(theme.SurfaceLow),
+				style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(10),
+				style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.35)),
 			).Children(func() {
 				ui.Text(s.tr("打包自定义连接器（凭证经保险库隔离，仅支持 API Key / OAuth 2.0 与 HTTPS 裸域名白名单）",
 					"Package Custom Connector (API Key / OAuth 2.0 + HTTPS domain allowlist only)")).
-					Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+					Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
 				if ia.customConnErr != "" {
 					ui.Text(ia.customConnErr).Style(style.FontSize(11.5), style.TextColor(theme.TomatoD))
 				}
@@ -1019,7 +1404,7 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 					} {
 						opt := opt
 						act := ia.customConnAuth == opt.id
-						bg, fg := theme.SurfaceLowest, theme.Ink2
+						bg, fg := theme.SurfaceContainer, theme.Ink2
 						if act {
 							bg, fg = theme.SecContainer, theme.OnSecContainer
 						}
@@ -1065,51 +1450,106 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 		}
 
 		if s.connStore == nil {
-			ui.Text(s.tr("当前运行环境未启用连接器存储。", "Connector store not initialized.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			ui.Column().Style(settingsGridCardStyle(lk, false)).Children(func() {
+				ui.Text(s.tr("当前运行环境未启用连接器存储。", "Connector store not initialized.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			})
 			return
 		}
-		conns := s.connStore.List()
-		lk := curLook()
-		s.consoleList("sconn-list", len(conns), func(i int) {
+
+		// Responsive 2-column (Board) / 1-column (Narrow / Floating Card) Connector Card Grid
+		s.renderSettingsCardGrid("sconn-grid", host, 580, len(conns), func(i int) {
 			c := conns[i]
-			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), lk.TonalBg, theme.Ink3
+			cardLook := curLook()
+			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), theme.SurfaceContainer, theme.Ink3
+			if theme.IsDark() {
+				stFg = theme.Ink2
+			}
+			statusDot := style.Color{}
 			switch c.Status {
 			case sysmgr.ConnConnected:
 				stLbl, stBg, stFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
+				statusDot = theme.OkFg
 			case sysmgr.ConnPaused:
 				stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
+				statusDot = theme.WaitFg
 			case sysmgr.ConnReauthRequired:
-				stLbl, stBg, stFg = s.tr("需重新授权", "Reauth Required"), theme.SurfaceContainer, theme.TomatoD
+				stLbl, stBg, stFg = s.tr("需重新授权", "Reauth Required"), theme.ErrBg, theme.ErrFg
+				statusDot = theme.ErrFg
 			}
 			permLbl := s.tr("只读", "Read-only")
 			if c.Permission == sysmgr.PermReadWrite {
 				permLbl = s.tr("分级读写", "Action-Scoped")
 			}
 			expanded := ia.connExpandedID == c.ID
+			glyph, seedName := connectorVisualMeta(c)
 
-			ui.Column().Key("sconn-wrap-" + c.ID).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				s.consoleRow("sconn-"+c.ID, nil, func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-							ui.Text(c.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
-							s.consolePill(stLbl, stBg, stFg)
-							if c.Status != sysmgr.ConnDisconnected {
-								s.consolePill(permLbl, lk.TonalBg, lk.TonalFg)
-							}
-							if c.Preferred {
-								s.consolePill(s.tr("首选", "Preferred"), accent.Container, accent.OnContainer)
-							}
-							if c.AllowBackground {
-								s.consolePill(s.tr("后台可用", "Background On"), theme.SurfaceContainer, theme.Ink2)
-							}
-							if len(c.Actions) > 0 {
-								s.consolePill(fmt.Sprintf(s.tr("%d 项能力", "%d actions"), len(c.Actions)), theme.SurfaceLow, theme.Ink3)
-							}
+			capBg, capFg := theme.SurfaceLow, theme.Ink3
+			if theme.IsDark() {
+				capBg, capFg = theme.SurfaceContainer, theme.Ink2
+			}
+
+			ui.Column().Key("sconn-"+c.ID).Style(settingsGridCardStyle(cardLook, expanded)).Children(func() {
+				withContainerDepth(1, func() {
+					// Top row: Monogram badge + Title & Status pills + Right capability count tag
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(10)).Children(func() {
+						renderConnectorMonogram(cardLook, glyph, seedName)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Text(c.Name).Style(
+									style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink),
+									style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+								)
+								if len(c.Actions) > 0 {
+									ui.Box().Style(
+										style.Padding(2, 7), style.Radius(999),
+										style.Background(capBg), style.NoShrink(true),
+									).Children(func() {
+										ui.Text(fmt.Sprintf(s.tr("%d 项能力", "%d actions"), len(c.Actions))).Style(
+											style.FontSize(10.5), style.FontWeight(500), style.TextColor(capFg), style.SingleLine(true),
+										)
+									})
+								}
+							})
+							ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								// Connection status capsule
+								ui.Row().Style(
+									style.Padding(2, 8), style.Radius(999), style.Gap(5),
+									style.Align(style.Center), style.Background(stBg), style.NoShrink(true),
+								).Children(func() {
+									if statusDot.A > 0 {
+										ui.Box().Style(
+											style.Width(5), style.Height(5), style.Radius(2.5),
+											style.Background(statusDot), style.NoShrink(true),
+										)
+									}
+									ui.Text(stLbl).Style(
+										style.FontSize(cardLook.Type.Caption), style.FontWeight(500),
+										style.TextColor(stFg), style.SingleLine(true),
+									)
+								})
+								if c.Status != sysmgr.ConnDisconnected {
+									s.consolePill(permLbl, cardLook.TonalBg, cardLook.TonalFg)
+								}
+								if c.Preferred {
+									s.consolePill(s.tr("首选", "Preferred"), accent.Container.Over(cardLook.Tile), accent.OnContainer)
+								}
+								if c.AllowBackground {
+									s.consolePill(s.tr("后台可用", "Background On"), theme.SurfaceContainer, theme.Ink2)
+								}
+							})
 						})
-						ui.Text(c.Description).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 					})
 
-					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					// Middle section: concise 2-line description + Spacer to align footer baseline
+					ui.Text(consoleExcerpt(c.Description, 70)).Style(
+						style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink2),
+					)
+
+					ui.Spacer()
+					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(cardLook.Divider))
+
+					// Footer bar: Left "权限与清单" (Quiet outlined), Right primary/lifecycle action (Tonal pill)
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 						expLbl := s.tr("权限与清单", "Policies & Manifest")
 						if expanded {
 							expLbl = s.tr("收起", "Collapse")
@@ -1123,61 +1563,87 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 							s.invalidate()
 						})
 
-						switch c.Status {
-						case sysmgr.ConnDisconnected, sysmgr.ConnReauthRequired:
-							connLbl := s.tr("连接 (只读)", "Connect")
-							if c.Status == sysmgr.ConnReauthRequired {
-								connLbl = s.tr("重新授权", "Reconnect")
+						ui.Spacer()
+
+						ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							switch c.Status {
+							case sysmgr.ConnDisconnected, sysmgr.ConnReauthRequired:
+								connLbl := s.tr("连接 (只读)", "Connect")
+								if c.Status == sysmgr.ConnReauthRequired {
+									connLbl = s.tr("重新授权", "Reconnect")
+								}
+								s.consoleTintedBtn("conn-on-"+c.ID, connLbl, func() {
+									_, _ = s.connStore.Connect(c.ID, nil)
+									s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
+								})
+							case sysmgr.ConnConnected:
+								nextPerm := sysmgr.PermReadWrite
+								permBtnLbl := s.tr("升为读写", "Allow Write")
+								if c.Permission == sysmgr.PermReadWrite {
+									nextPerm = sysmgr.PermReadOnly
+									permBtnLbl = s.tr("切回只读", "Read-only")
+								}
+								s.consoleTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
+									_, _ = s.connStore.SetPermission(c.ID, nextPerm)
+									s.invalidate()
+								})
+								s.consoleQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
+									_, _ = s.connStore.Pause(c.ID)
+									s.invalidate()
+								})
+								s.consoleMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
+									_, _ = s.connStore.Disconnect(c.ID)
+									s.invalidate()
+								})
+							case sysmgr.ConnPaused:
+								s.consoleTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
+									_, _ = s.connStore.Resume(c.ID)
+									s.invalidate()
+								})
+								s.consoleMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
+									_, _ = s.connStore.Disconnect(c.ID)
+									s.invalidate()
+								})
 							}
-							s.consoleTintedBtn("conn-on-"+c.ID, connLbl, func() {
-								_, _ = s.connStore.Connect(c.ID, nil)
-								s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
-							})
-						case sysmgr.ConnConnected:
-							nextPerm := sysmgr.PermReadWrite
-							permBtnLbl := s.tr("升为读写", "Allow Write")
-							if c.Permission == sysmgr.PermReadWrite {
-								nextPerm = sysmgr.PermReadOnly
-								permBtnLbl = s.tr("切回只读", "Read-only")
-							}
-							s.consoleTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
-								_, _ = s.connStore.SetPermission(c.ID, nextPerm)
-								s.invalidate()
-							})
-							s.consoleQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
-								_, _ = s.connStore.Pause(c.ID)
-								s.invalidate()
-							})
-							s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
-								_, _ = s.connStore.Disconnect(c.ID)
-								s.invalidate()
-							})
-						case sysmgr.ConnPaused:
-							s.consoleTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
-								_, _ = s.connStore.Resume(c.ID)
-								s.invalidate()
-							})
-							s.consoleGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), func() {
-								_, _ = s.connStore.Disconnect(c.ID)
-								s.invalidate()
-							})
-						}
+						})
 					})
 				})
-
-				if expanded {
-					s.renderConnectorManifestPanel(c, ia)
-				}
 			})
+		}, func(rowStart, rowEnd int) {
+			// Render full-width manifest drawer directly beneath the row of the expanded connector
+			// so sibling cards never stretch awkwardly and the action matrix stays roomy.
+			for idx := rowStart; idx < rowEnd; idx++ {
+				if conns[idx].ID == ia.connExpandedID {
+					s.renderConnectorManifestPanel(conns[idx], ia)
+					break
+				}
+			}
 		})
 	})
 }
 
 func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIAState) {
+	lk := curLook()
+	glyph, seedName := connectorVisualMeta(c)
 	ui.Column().Key("conn-manifest-" + c.ID).Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(10),
-		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(12),
+		style.Background(lk.Tile), style.BorderWidth(1.2), style.BorderColor(lk.Accent.Primary.Alpha(0.36)),
 	).Children(func() {
+		// Inspector header identifying the expanded connector
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+			renderConnectorMonogram(lk, glyph, seedName)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(c.Name + " · " + s.tr("权限与能力清单", "Policies & Manifest")).Style(
+					style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+				)
+				ui.Text(c.Description).Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(theme.Ink3))
+			})
+			s.consoleQuietBtn("conn-manifest-close-"+c.ID, s.tr("关闭", "Close"), func() {
+				ia.connExpandedID = ""
+				s.invalidate()
+			})
+		})
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(lk.Divider))
 		// 1. Background Sync, Preferred & Quota / CONNECTOR.md header bar
 		ui.Row().Style(style.Align(style.Center), style.Gap(14), style.Wrap(true)).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
@@ -1197,7 +1663,7 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 			if c.Quota != nil && (c.Quota.PerMinute > 0 || c.Quota.PerDay > 0) {
 				s.consolePill(
 					fmt.Sprintf(s.tr("配额 %d/分 · %d/天", "Quota %d/min · %d/day"), c.Quota.PerMinute, c.Quota.PerDay),
-					theme.SurfaceLowest, theme.Ink2,
+					theme.SurfaceContainer, theme.Ink2,
 				)
 			}
 			ui.Spacer()
@@ -1238,8 +1704,8 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 				ia.connCfgDrafts = map[string]string{}
 			}
 			ui.Column().Key("conn-cfg-" + c.ID).Style(
-				style.Padding(10, 12), style.Radius(10), style.Gap(8),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+				style.Width(style.Fill), style.Padding(12, 14), style.Radius(lk.RInner), style.Gap(8),
+				style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(lk.Divider),
 			).Children(func() {
 				ui.Text(s.tr("连接参数配置（本地加密保存，模型不可直接读取密钥明文）", "Connection Parameters (stored locally; secrets hidden from prompts)")).
 					Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
@@ -1267,7 +1733,7 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 						inp.Key("conn-inp-" + dKey).Style(
 							style.Height(30), style.Width(style.Fill), style.Padding(0, 10), style.Radius(8),
 							style.FontSize(12), style.TextColor(theme.Ink),
-							style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+							style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider),
 						)
 					})
 				}
@@ -1302,27 +1768,24 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 		if ia.connShowDocID == c.ID {
 			if doc, err := s.connStore.ReadDoc(c.ID); err == nil && strings.TrimSpace(doc) != "" {
 				ui.Box().Style(
-					style.Padding(10, 12), style.Radius(10), style.Background(theme.SurfaceLowest),
-					style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RInner),
+					style.Background(theme.CodeBlockBg), style.BorderWidth(1), style.BorderColor(theme.CodeBlockEdge),
 				).Children(func() {
 					ui.Text(strings.TrimSpace(doc)).Style(style.Font(mono), style.FontSize(11), style.LineHeight(1.5), style.TextColor(theme.Ink2))
 				})
 			}
 		}
 
-		// 2. Per-Action Allow / Ask / Deny Matrix
+		// 2. Per-Action Allow / Ask / Deny Matrix (flat divider list inside inspector — One-Container Rule)
 		if len(c.Actions) > 0 {
 			ui.Text(s.tr("动作权限清单（与 OAuth Scope 分离，清单外能力不可调用）", "Per-Action Permissions (decoupled from OAuth scope)")).
 				Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
-			for _, act := range c.Actions {
-				act := act
+			s.consoleList("conn-acts-"+c.ID, len(c.Actions), func(i int) {
+				act := c.Actions[i]
 				effPol := c.EffectiveActionPolicy(act)
-				ui.Row().Key("conn-act-" + c.ID + "-" + act.ID).Style(
-					style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-					style.Background(theme.SurfaceLowest),
-				).Children(func() {
+				s.consoleRow("conn-act-"+c.ID+"-"+act.ID, nil, func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 							ui.Text(act.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
 							ui.Text(act.ID).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
 						})
@@ -1341,7 +1804,7 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 						} {
 							pOpt := pOpt
 							sel := effPol == pOpt.pol
-							bg, fg := theme.SurfaceLow, theme.Ink2
+							bg, fg := theme.SurfaceContainer, theme.Ink2
 							if sel {
 								bg, fg = theme.SecContainer, theme.OnSecContainer
 							}
@@ -1357,7 +1820,7 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 						}
 					})
 				})
-			}
+			})
 		}
 
 		// 3. Action-granular Audit Trail
@@ -1382,16 +1845,25 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 
 func (s *Shell) renderInlineAddRuleForm(snap memory.RulesSnapshot) {
 	ve := viewsExt(s)
+	lk := curLook()
 	formTitle := s.tr("新增个人规则（追加至 USER.md）", "Add Personal Rule (USER.md)")
 	if ve.addRuleTier == "optional" {
-		formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
+		if ve.rulesEditOptSlug != "" {
+			formTitle = s.tr("编辑 L2 团队可选规则", "Edit L2 Optional Rule")
+		} else {
+			formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
+		}
 	}
-	ui.Column().Key("set-rule-form-inline").Style(style.Padding(10, 12), style.Radius(12), style.Background(theme.SurfaceLow), style.Gap(8)).Children(func() {
+	ui.Column().Key("set-rule-form-inline").Style(
+		style.Width(style.Fill), style.Padding(12, 14), style.Radius(lk.ROuter),
+		style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.35)), style.Gap(8),
+	).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
 			ui.Text(formTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consoleQuietBtn("rule-cancel-in", s.tr("取消", "Cancel"), func() {
 				ve.addRuleOpen = false
+				ve.rulesEditOptSlug = ""
 				s.invalidate()
 			})
 		})
@@ -1402,7 +1874,7 @@ func (s *Shell) renderInlineAddRuleForm(snap memory.RulesSnapshot) {
 		}
 		s.bindArea("console:rule:body", &ve.addRuleBody, nil).Lines(2, 4).
 			Placeholder(s.tr("输入规则条目（服从 L1 强制红线）…", "Rule content…")).
-			Key("rule-in-b-f").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line), style.FontSize(12))
+			Key("rule-in-b-f").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider), style.FontSize(12))
 		ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
 			s.consolePrimaryBtn("rule-save-btn-f", s.tr("保存规则", "Save Rule"), func() {
 				content := strings.TrimSpace(s.strSig("console:rule:body", &ve.addRuleBody).Peek())
@@ -1414,15 +1886,25 @@ func (s *Shell) renderInlineAddRuleForm(snap memory.RulesSnapshot) {
 					if t == "" {
 						return
 					}
-					if _, err := s.mem.SetOptionalRule("", t, content, true); err != nil {
+					enabled := true
+					if ve.rulesEditOptSlug != "" {
+						enabled = ve.rulesEditOptEnabled
+					}
+					if _, err := s.mem.SetOptionalRule(ve.rulesEditOptSlug, t, content, enabled); err != nil {
 						s.viewsSetNotice(err.Error())
 						return
 					}
+					wasEdit := ve.rulesEditOptSlug != ""
 					s.setStr("console:rule:title", &ve.addRuleTitle, "")
 					s.setStr("console:rule:body", &ve.addRuleBody, "")
 					ve.addRuleOpen = false
+					ve.rulesEditOptSlug = ""
 					s.sess.scopeSent = false
-					s.viewsSetNotice(s.tr("已新增并启用 L2 规则：", "Added optional rule: ") + t)
+					if wasEdit {
+						s.viewsSetNotice(s.tr("已更新 L2 规则：", "Updated optional rule: ") + t)
+					} else {
+						s.viewsSetNotice(s.tr("已新增并启用 L2 规则：", "Added optional rule: ") + t)
+					}
 					return
 				}
 				if conflicts := memory.CheckRuleConflict(content); len(conflicts) > 0 {

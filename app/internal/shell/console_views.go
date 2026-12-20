@@ -185,15 +185,22 @@ type viewsExtState struct {
 	resPromoted      map[string]string // artifact key -> target folder ID
 
 	// Settings 4-tab state
-	settingsTab     string // "domains" | "team" | "rules" | "connectors"
-	addRuleOpen     bool
-	addRuleTier     string // "optional" | "personal"
-	addRuleTitle    string
-	addRuleBody     string
-	agentNameDraft  string
-	agentNameLoaded bool
-	peerAddrDraft   string
-	a2aDiscovering  bool
+	settingsTab         string // "domains" | "team" | "rules" | "connectors"
+	addRuleOpen         bool
+	addRuleTier         string // "optional" | "personal"
+	addRuleTitle        string
+	addRuleBody         string
+	rulesL1RawOpen      bool
+	rulesEditOptSlug    string
+	rulesEditOptEnabled bool
+	rulesL3RawOpen      bool
+	rulesL3RawDraft     string
+	rulesEditPersLine   int // -1 when not editing an individual personal rule card
+	rulesEditPersDraft  string
+	agentNameDraft      string
+	agentNameLoaded     bool
+	peerAddrDraft       string
+	a2aDiscovering      bool
 }
 
 var (
@@ -233,6 +240,7 @@ func viewsExt(s *Shell) *viewsExtState {
 		resPromoted:           map[string]string{},
 		settingsTab:           "models",
 		addRuleTier:           "personal",
+		rulesEditPersLine:     -1,
 	}
 	consoleViewsExt[s] = st
 	return st
@@ -3818,10 +3826,16 @@ func (s *Shell) consoleSettingsView() {
 		// Right column: Sticky Header (Back + Breadcrumb + Filter) + Independent ScrollView
 		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 			s.consoleSettingsStickyHeader()
+			maxBodyW := float32(800)
+			bodyGap := float32(14)
+			if ve.settingsTab == "connectors" || ve.settingsTab == "rules" {
+				maxBodyW = 860
+				bodyGap = 18
+			}
 			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 				ui.Column().Key("c-set-body").Style(
-					style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(14, 28, 44, 20), style.Gap(14),
+					style.MaxWidth(maxBodyW), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+					style.Padding(14, 28, 44, 20), style.Gap(bodyGap),
 				).Children(func() {
 					s.consoleSettingsTopControls()
 
@@ -4027,29 +4041,293 @@ func (s *Shell) consoleSettingsTeamTab() {
 	})
 }
 
+type parsedMandatoryRule struct {
+	Code    string // e.g. "L1-01"
+	Title   string
+	Tag     string
+	Summary string
+	Raw     string
+	Seed    string
+}
+
+type parsedPersonalRule struct {
+	LineIdx   int
+	Section   string
+	Title     string
+	Body      string
+	CleanText string
+}
+
+func stripMarkdownListPrefix(line string) (prefix, rest string) {
+	trimmed := strings.TrimSpace(line)
+	for _, p := range []string{"- ", "* ", "• ", "+ "} {
+		if strings.HasPrefix(trimmed, p) {
+			return p, strings.TrimSpace(strings.TrimPrefix(trimmed, p))
+		}
+	}
+	// Numbered list like "1. foo" or "2) foo"
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	if i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' ' {
+		return trimmed[:i+2], strings.TrimSpace(trimmed[i+2:])
+	}
+	return "", trimmed
+}
+
+func splitRuleTitleAndBody(text string) (title, body string) {
+	t := strings.TrimSpace(text)
+	// Pattern 1: **Bold Title** rest
+	if strings.HasPrefix(t, "**") {
+		if end := strings.Index(t[2:], "**"); end > 0 {
+			cand := strings.TrimSpace(t[2 : 2+end])
+			rem := strings.TrimSpace(t[2+end+2:])
+			rem = strings.TrimLeft(rem, ":：-— ")
+			if cand != "" && rem != "" {
+				return cand, strings.TrimSpace(rem)
+			}
+		}
+	}
+	// Pattern 2: Short Label：Body or Label: Body (avoid splitting URLs)
+	for _, sep := range []string{"：", ": "} {
+		if idx := strings.Index(t, sep); idx > 0 {
+			cand := strings.TrimSpace(t[:idx])
+			rem := strings.TrimSpace(t[idx+len(sep):])
+			if rem != "" && len([]rune(cand)) <= 16 && !strings.Contains(cand, "http") {
+				return cand, rem
+			}
+		}
+	}
+	// Pattern 3: Placeholder label with trailing colon (e.g. "长期约束：")
+	if strings.HasSuffix(t, "：") || strings.HasSuffix(t, ":") {
+		cand := strings.TrimSpace(strings.TrimRight(t, "：:"))
+		if cand != "" && len([]rune(cand)) <= 16 && !strings.Contains(cand, "http") {
+			return cand, ""
+		}
+	}
+	return "", t
+}
+
+func parseMandatoryRules(raw string, zh bool) []parsedMandatoryRule {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	curSection := ""
+	var out []parsedMandatoryRule
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "#") {
+			hd := strings.TrimSpace(strings.TrimLeft(t, "#"))
+			if strings.HasPrefix(t, "##") && hd != "" {
+				curSection = hd
+			}
+			continue
+		}
+		_, item := stripMarkdownListPrefix(t)
+		if item == "" {
+			continue
+		}
+		idx := len(out) + 1
+		code := fmt.Sprintf("L1-%02d", idx)
+		low := strings.ToLower(item)
+		var r parsedMandatoryRule
+		switch {
+		case strings.Contains(low, "destructive actions") || strings.Contains(low, "irreversible external sends"):
+			r = parsedMandatoryRule{
+				Code: code,
+				Seed: theme.SeedTerracotta,
+				Raw:  item,
+			}
+			if zh {
+				r.Title = "高危与外发二次确认"
+				r.Tag = "审批红线"
+				r.Summary = "破坏性操作、合规清理与不可逆对外发送前，必须先获得你的明确确认。"
+			} else {
+				r.Title = "Confirm High-Risk Actions"
+				r.Tag = "Approval Gate"
+				r.Summary = item
+			}
+		case strings.Contains(low, "api keys") || strings.Contains(low, "raw clipboard"):
+			r = parsedMandatoryRule{
+				Code: code,
+				Seed: theme.SeedSlate,
+				Raw:  item,
+			}
+			if zh {
+				r.Title = "凭证与隐私零泄露"
+				r.Tag = "安全隔离"
+				r.Summary = "严禁存储或泄露 API 密钥、访问凭证、敏感凭据及原始剪贴板历史。"
+			} else {
+				r.Title = "Zero Secret Leakage"
+				r.Tag = "Secrets"
+				r.Summary = item
+			}
+		case strings.Contains(low, "contract clauses") || strings.Contains(low, "verbatim transcripts"):
+			r = parsedMandatoryRule{
+				Code: code,
+				Seed: theme.SeedTeal,
+				Raw:  item,
+			}
+			if zh {
+				r.Title = "引用事实先核验原文"
+				r.Tag = "事实溯源"
+				r.Summary = "引用具体合同条款、金额、日期或法务结论前，必须核对原始文件或逐字记录。"
+			} else {
+				r.Title = "Verify Citations Against Source"
+				r.Tag = "Evidence"
+				r.Summary = item
+			}
+		case strings.Contains(low, "lower-tier rules") || strings.Contains(low, "strictly subordinated"):
+			r = parsedMandatoryRule{
+				Code: code,
+				Seed: theme.SeedIris,
+				Raw:  item,
+			}
+			if zh {
+				r.Title = "L1 最高优先级锁定"
+				r.Tag = "层级约束"
+				r.Summary = "所有下层规则（团队可选规则、个人偏好、项目规则及单轮指令）均严格服从本强制红线。"
+			} else {
+				r.Title = "L1 Priority Supremacy"
+				r.Tag = "Hierarchy"
+				r.Summary = item
+			}
+		default:
+			title, body := splitRuleTitleAndBody(item)
+			if title == "" {
+				if zh {
+					title = fmt.Sprintf("强制条款 #%d", idx)
+				} else {
+					title = fmt.Sprintf("Mandatory Rule #%d", idx)
+				}
+			}
+			tag := curSection
+			if tag == "" {
+				if zh {
+					tag = "强制红线"
+				} else {
+					tag = "Mandatory"
+				}
+			}
+			r = parsedMandatoryRule{
+				Code:    code,
+				Title:   title,
+				Tag:     tag,
+				Summary: body,
+				Raw:     item,
+				Seed:    theme.SeedSlate,
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func parsePersonalRules(raw string) []parsedPersonalRule {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	curSection := ""
+	var out []parsedPersonalRule
+	for i, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "#") {
+			hd := strings.TrimSpace(strings.TrimLeft(t, "#"))
+			if hd != "" {
+				curSection = hd
+			}
+			continue
+		}
+		_, clean := stripMarkdownListPrefix(t)
+		if clean == "" {
+			continue
+		}
+		title, body := splitRuleTitleAndBody(clean)
+		out = append(out, parsedPersonalRule{
+			LineIdx:   i,
+			Section:   curSection,
+			Title:     title,
+			Body:      body,
+			CleanText: clean,
+		})
+	}
+	return out
+}
+
+func updatePersonalRuleLine(raw string, lineIdx int, newBody string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	if lineIdx < 0 || lineIdx >= len(lines) {
+		return raw
+	}
+	prefix, _ := stripMarkdownListPrefix(lines[lineIdx])
+	cleanNew := strings.TrimSpace(newBody)
+	if prefix != "" && !strings.HasPrefix(cleanNew, "-") && !strings.HasPrefix(cleanNew, "*") && !strings.HasPrefix(cleanNew, "#") {
+		lines[lineIdx] = prefix + cleanNew
+	} else {
+		lines[lineIdx] = cleanNew
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
+}
+
+func deletePersonalRuleLine(raw string, lineIdx int) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	if lineIdx < 0 || lineIdx >= len(lines) {
+		return raw
+	}
+	next := make([]string, 0, len(lines)-1)
+	for i, ln := range lines {
+		if i == lineIdx {
+			continue
+		}
+		next = append(next, ln)
+	}
+	res := strings.TrimSpace(strings.Join(next, "\n"))
+	if res == "" {
+		return ""
+	}
+	return res + "\n"
+}
+
 func (s *Shell) consoleSettingsRulesTab() {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
+	lk := curLook()
+	host := s.currentSurfaceHost()
+
 	if s.mem == nil {
-		s.consoleCard("c-set-rules-nil", func() {
+		ui.Column().Key("c-set-rules-nil").Style(settingsGridCardStyle(lk, false)).Children(func() {
 			ui.Text(s.tr("记忆工作区尚未初始化。", "Memory workspace unavailable.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 		})
 		return
 	}
 	snap := s.mem.ListRules()
 
-	// Pinned inline Add Rule form at top so opening it never scrolls Save off-screen
+	// Pinned inline Add / Edit Rule form at top so opening it never scrolls Save off-screen
 	if ve.addRuleOpen {
-		s.consoleCard("set-rule-form", func() {
-			formTitle := s.tr("新增个人规则（追加至 USER.md）", "Add Personal Rule (USER.md)")
-			if ve.addRuleTier == "optional" {
+		formTitle := s.tr("新增个人规则（追加至 USER.md）", "Add Personal Rule (USER.md)")
+		if ve.addRuleTier == "optional" {
+			if ve.rulesEditOptSlug != "" {
+				formTitle = s.tr("编辑 L2 团队可选规则", "Edit L2 Optional Rule")
+			} else {
 				formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
 			}
+		}
+		ui.Column().Key("set-rule-form").Style(
+			style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(10),
+			style.Background(lk.Tile), style.BorderWidth(1.2), style.BorderColor(lk.Accent.Primary.Alpha(0.40)),
+		).Children(func() {
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
 				ui.Text(formTitle).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Spacer()
 				s.consoleQuietBtn("rule-cancel", s.tr("取消", "Cancel"), func() {
 					ve.addRuleOpen = false
+					ve.rulesEditOptSlug = ""
 					s.invalidate()
 				})
 			})
@@ -4060,7 +4338,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 			}
 			s.bindArea("console:rule:body", &ve.addRuleBody, nil).Lines(2, 4).
 				Placeholder(s.tr("输入规则条目（服从 L1 强制红线）…", "Rule content…")).
-				Key("rule-in-b").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.FontSize(12))
+				Key("rule-in-b").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(lk.RField), style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider), style.FontSize(12))
 			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
 				s.consolePrimaryBtn("rule-save-btn", s.tr("保存规则", "Save Rule"), func() {
 					content := strings.TrimSpace(s.strSig("console:rule:body", &ve.addRuleBody).Peek())
@@ -4072,15 +4350,25 @@ func (s *Shell) consoleSettingsRulesTab() {
 						if t == "" {
 							return
 						}
-						if _, err := s.mem.SetOptionalRule("", t, content, true); err != nil {
+						enabled := true
+						if ve.rulesEditOptSlug != "" {
+							enabled = ve.rulesEditOptEnabled
+						}
+						if _, err := s.mem.SetOptionalRule(ve.rulesEditOptSlug, t, content, enabled); err != nil {
 							s.viewsSetNotice(err.Error())
 							return
 						}
+						wasEdit := ve.rulesEditOptSlug != ""
 						s.setStr("console:rule:title", &ve.addRuleTitle, "")
 						s.setStr("console:rule:body", &ve.addRuleBody, "")
 						ve.addRuleOpen = false
+						ve.rulesEditOptSlug = ""
 						s.sess.scopeSent = false
-						s.viewsSetNotice(s.tr("已新增并启用 L2 规则：", "Added optional rule: ") + t)
+						if wasEdit {
+							s.viewsSetNotice(s.tr("已更新 L2 规则：", "Updated optional rule: ") + t)
+						} else {
+							s.viewsSetNotice(s.tr("已新增并启用 L2 规则：", "Added optional rule: ") + t)
+						}
 						return
 					}
 					if conflicts := memory.CheckRuleConflict(content); len(conflicts) > 0 {
@@ -4107,39 +4395,283 @@ func (s *Shell) consoleSettingsRulesTab() {
 		})
 	}
 
-	// Layer 1: Mandatory Locked Rules
-	s.consoleCard("c-set-rules-l1", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Icon(lucide.Lock()).Style(style.FontSize(14), style.TextColor(accent.Primary))
-			ui.Text(s.tr("L1 · 全局强制规则（锁定不可绕过）", "L1 · Global Mandatory Rules (Locked)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
-			s.consolePill(s.tr("锁定", "Locked"), accent.Container, accent.OnContainer)
-		})
-		ui.Box().Style(style.Padding(10, 12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
-			ui.Text(snap.Mandatory.Content).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
-		})
-	})
-
-	// Layer 2: Optional Toggleable Domain Rules (unified setting item renderer)
-	s.renderSettingItem("rules-optional", s.currentSurfaceHost())
-
-	// Layer 3: Personal Rules (USER.md) + Add Personal/Optional Rule Form
-	s.consoleCard("c-set-rules-l3", func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("L3 · 个人规则（USER.md）", "L3 · Personal Rules (USER.md)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			s.consolePrimaryBtn("set-add-pers", s.tr("+ 添加个人规则", "+ Add Personal Rule"), func() {
-				ve.addRuleOpen = true
-				ve.addRuleTier = "personal"
+	// ==================== LAYER 1: GLOBAL MANDATORY RULES (LOCKED CARD GRID) ====================
+	l1Cards := parseMandatoryRules(snap.Mandatory.Content, s.uiChinese)
+	ui.Column().Key("c-set-rules-l1").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		ui.Row().Key("c-set-rules-l1-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(7), style.Wrap(true)).Children(func() {
+					ui.Icon(lucide.Lock()).Style(style.FontSize(14), style.TextColor(accent.Primary), style.NoShrink(true))
+					ui.Text(s.tr("L1 · 全局强制规则（锁定不可绕过）", "L1 · Global Mandatory Rules (Locked)")).Style(
+						style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
+					s.consolePill(s.tr("锁定", "Locked"), accent.Container.Over(lk.Tile), accent.OnContainer)
+				})
+				ui.Text(s.tr("最高优先级安全与合规红线（org/AGENTS.md），任何下层规则或单轮指令均无法覆盖。",
+					"Highest-priority safety & compliance redlines (org/AGENTS.md), enforced above all lower tiers.")).
+					Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+			})
+			rawLbl := s.tr("查看原文", "View Raw")
+			if ve.rulesL1RawOpen {
+				rawLbl = s.tr("隐藏原文", "Hide Raw")
+			}
+			s.consoleGhostBtn("rules-l1-raw-tog", rawLbl, func() {
+				ve.rulesL1RawOpen = !ve.rulesL1RawOpen
 				s.invalidate()
 			})
 		})
-		body := snap.Personal.Content
-		if body == "" {
-			body = s.tr("尚未配置个人规则偏好。", "No personal rules yet.")
+
+		s.renderSettingsCardGrid("rules-l1-grid", host, 560, len(l1Cards), func(i int) {
+			rc := l1Cards[i]
+			cardLook := curLook()
+			seed := theme.Seed(rc.Seed)
+			tagBg, tagFg := theme.SurfaceContainer, theme.Ink2
+
+			ui.Column().Key(fmt.Sprintf("rule-l1-card-%d", i)).Style(settingsGridCardStyle(cardLook, false)).Children(func() {
+				withContainerDepth(1, func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Box().Style(
+							style.Width(28), style.Height(28), style.Radius(8),
+							style.Background(seed.Container.Over(cardLook.Tile)), style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(lucide.ShieldCheck()).Style(style.FontSize(14), style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin))
+						})
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text(rc.Title).Style(
+								style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+							)
+							ui.Text(rc.Code).Style(
+								style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(seed.Primary),
+							)
+						})
+						s.consolePill(rc.Tag, tagBg, tagFg)
+					})
+					ui.Text(rc.Summary).Style(
+						style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2),
+					)
+					ui.Spacer()
+				})
+			})
+		}, nil)
+
+		if ve.rulesL1RawOpen && strings.TrimSpace(snap.Mandatory.Content) != "" {
+			ui.Column().Key("rules-l1-raw-box").Style(
+				style.Width(style.Fill), style.Padding(12, 14), style.Radius(lk.RInner), style.Gap(6),
+				style.Background(theme.CodeBlockBg), style.BorderWidth(1), style.BorderColor(theme.CodeBlockEdge),
+			).Children(func() {
+				ui.Text("org/AGENTS.md").Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3))
+				ui.Text(snap.Mandatory.Content).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+			})
 		}
-		ui.Box().Style(style.Padding(10, 12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
-			ui.Text(body).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+	})
+
+	// ==================== LAYER 2: OPTIONAL TOGGLEABLE RULES (CARD GRID) ====================
+	s.renderSettingItem("rules-optional", host)
+
+	// ==================== LAYER 3: PERSONAL RULES (USER.md CARD GRID) ====================
+	persCards := parsePersonalRules(snap.Personal.Content)
+	ui.Column().Key("c-set-rules-l3").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		ui.Row().Key("c-set-rules-l3-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(7), style.Wrap(true)).Children(func() {
+					ui.Icon(lucide.Sparkles()).Style(style.FontSize(14), style.TextColor(lk.Accent.Primary), style.NoShrink(true))
+					ui.Text(s.tr("L3 · 个人规则（USER.md）", "L3 · Personal Rules (USER.md)")).Style(
+						style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink),
+					)
+					if len(persCards) > 0 {
+						cntFg := theme.Ink3
+						if theme.IsDark() {
+							cntFg = theme.Ink2
+						}
+						s.consolePill(fmt.Sprintf(s.tr("%d 条偏好", "%d rules"), len(persCards)), theme.SurfaceContainer, cntFg)
+					}
+				})
+				ui.Text(s.tr("个人写作风格、输出偏好与长期工作约束，点击卡片可直接编辑或删改，完整同步至 USER.md。",
+					"Personal preferences and standing constraints synced directly with USER.md. Click any card to edit.")).
+					Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+			})
+			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				rawBtnLbl := s.tr("编辑全文", "Edit Raw")
+				if ve.rulesL3RawOpen {
+					rawBtnLbl = s.tr("收起全文", "Close Raw")
+				}
+				s.consoleQuietBtn("set-edit-user-raw", rawBtnLbl, func() {
+					ve.rulesL3RawOpen = !ve.rulesL3RawOpen
+					if ve.rulesL3RawOpen {
+						s.setStr("console:rule:l3raw", &ve.rulesL3RawDraft, snap.Personal.Content)
+					}
+					s.invalidate()
+				})
+				s.consolePrimaryBtn("set-add-pers", s.tr("+ 添加个人规则", "+ Add Personal Rule"), func() {
+					ve.addRuleOpen = true
+					ve.addRuleTier = "personal"
+					ve.rulesEditOptSlug = ""
+					ve.rulesEditPersLine = -1
+					s.setStr("console:rule:body", &ve.addRuleBody, "")
+					s.invalidate()
+				})
+			})
 		})
+
+		if ve.rulesL3RawOpen {
+			ui.Column().Key("rules-l3-raw-editor").Style(
+				style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(10),
+				style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.35)),
+			).Children(func() {
+				ui.Row().Style(style.Align(style.Center)).Children(func() {
+					ui.Text("USER.md · "+s.tr("完整 Markdown 编辑", "Full Markdown Editor")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Spacer()
+					s.consolePrimaryBtn("rules-l3-raw-save", s.tr("保存 USER.md", "Save USER.md"), func() {
+						body := strings.TrimSpace(s.strSig("console:rule:l3raw", &ve.rulesL3RawDraft).Peek())
+						if body != "" {
+							if conflicts := memory.CheckRuleConflict(body); len(conflicts) > 0 {
+								s.viewsSetNotice(strings.Join(conflicts, "; "))
+								return
+							}
+							body += "\n"
+						}
+						if _, err := s.mem.Write("user", "", body); err != nil {
+							s.viewsSetNotice(err.Error())
+							return
+						}
+						ve.rulesL3RawOpen = false
+						ve.rulesEditPersLine = -1
+						s.sess.scopeSent = false
+						s.viewsSetNotice(s.tr("已保存 USER.md 全文", "Saved USER.md"))
+					})
+				})
+				s.bindArea("console:rule:l3raw", &ve.rulesL3RawDraft, nil).Lines(5, 10).
+					Placeholder(s.tr("直接编辑 USER.md 内容…", "Edit raw USER.md…")).
+					Key("rules-l3-raw-in").Style(
+					style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RField),
+					style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider),
+					style.Font(mono), style.FontSize(11.5),
+				)
+			})
+		}
+
+		if len(persCards) == 0 {
+			ui.Row().Key("spers-empty").Style(
+				style.Width(style.Fill), style.Padding(16, 18), style.Radius(lk.ROuter), style.Gap(12), style.Align(style.Center),
+				style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.TileBorder),
+			).Children(func() {
+				seed := theme.Seed(theme.SeedIris)
+				ui.Box().Style(
+					style.Width(36), style.Height(36), style.Radius(10),
+					style.Background(seed.Container.Over(lk.Tile)), style.NoShrink(true),
+				).Children(func() {
+					ui.Icon(lucide.Sparkles()).Style(style.FontSize(16), style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin))
+				})
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Text(s.tr("尚未配置个人规则偏好", "No Personal Rules Yet")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("记录你的汇报格式、称呼偏好或长期工作习惯，每次新会话都会自动生效。", "Capture your preferred tone, report format, or standing habits for every new session.")).
+						Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+				})
+				s.consoleTintedBtn("spers-empty-add", s.tr("添加第一条偏好", "Add First Preference"), func() {
+					ve.addRuleOpen = true
+					ve.addRuleTier = "personal"
+					ve.rulesEditOptSlug = ""
+					s.setStr("console:rule:body", &ve.addRuleBody, "")
+					s.invalidate()
+				})
+			})
+			return
+		}
+
+		s.renderSettingsCardGrid("rules-l3-grid", host, 560, len(persCards), func(i int) {
+			pr := persCards[i]
+			cardLook := curLook()
+			seed := theme.Seed(theme.SeedIris)
+			isEditing := ve.rulesEditPersLine == pr.LineIdx
+			secLbl := pr.Section
+			if secLbl == "" {
+				secLbl = fmt.Sprintf(s.tr("偏好 #%d", "Rule #%d"), i+1)
+			}
+
+			ui.Column().Key(fmt.Sprintf("spers-card-%d", pr.LineIdx)).Style(settingsGridCardStyle(cardLook, isEditing)).Children(func() {
+				withContainerDepth(1, func() {
+					// Top row: category badge + edit/delete actions
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						s.consolePill(secLbl, seed.Container.Over(cardLook.Tile), seed.OnContainer)
+						ui.Spacer()
+						if !isEditing {
+							s.consoleGhostBtn(fmt.Sprintf("spers-edit-%d", pr.LineIdx), s.tr("编辑", "Edit"), func() {
+								ve.rulesEditPersLine = pr.LineIdx
+								s.setStr("console:rule:persedit", &ve.rulesEditPersDraft, pr.CleanText)
+								s.invalidate()
+							}).Label(fmt.Sprintf(s.tr("编辑个人规则 %d", "Edit Personal Rule %d"), i+1))
+							s.consoleMutedGhostBtn(fmt.Sprintf("spers-del-%d", pr.LineIdx), s.tr("删除", "Delete"), true, func() {
+								nextBody := deletePersonalRuleLine(snap.Personal.Content, pr.LineIdx)
+								if _, err := s.mem.Write("user", "", nextBody); err != nil {
+									s.viewsSetNotice(err.Error())
+									return
+								}
+								if ve.rulesEditPersLine == pr.LineIdx {
+									ve.rulesEditPersLine = -1
+								}
+								s.sess.scopeSent = false
+								s.viewsSetNotice(s.tr("已从 USER.md 移除该个人规则", "Removed personal rule from USER.md"))
+							}).Label(fmt.Sprintf(s.tr("删除个人规则 %d", "Delete Personal Rule %d"), i+1))
+						}
+					})
+
+					if isEditing {
+						s.bindArea("console:rule:persedit", &ve.rulesEditPersDraft, nil).Lines(2, 4).
+							Placeholder(s.tr("编辑个人规则内容…", "Edit personal rule…")).
+							Key(fmt.Sprintf("spers-in-%d", pr.LineIdx)).Style(
+							style.Width(style.Fill), style.Padding(8, 10), style.Radius(cardLook.RField),
+							style.Background(cardLook.Field), style.BorderWidth(1), style.BorderColor(cardLook.Divider),
+							style.FontSize(12),
+						)
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Justify(style.End)).Children(func() {
+							s.consoleQuietBtn(fmt.Sprintf("spers-cancel-%d", pr.LineIdx), s.tr("取消", "Cancel"), func() {
+								ve.rulesEditPersLine = -1
+								s.invalidate()
+							})
+							s.consolePrimaryBtn(fmt.Sprintf("spers-save-%d", pr.LineIdx), s.tr("保存修改", "Save"), func() {
+								updated := strings.TrimSpace(s.strSig("console:rule:persedit", &ve.rulesEditPersDraft).Peek())
+								if updated == "" {
+									return
+								}
+								if conflicts := memory.CheckRuleConflict(updated); len(conflicts) > 0 {
+									s.viewsSetNotice(strings.Join(conflicts, "; "))
+									return
+								}
+								nextBody := updatePersonalRuleLine(snap.Personal.Content, pr.LineIdx, updated)
+								if _, err := s.mem.Write("user", "", nextBody); err != nil {
+									s.viewsSetNotice(err.Error())
+									return
+								}
+								ve.rulesEditPersLine = -1
+								s.sess.scopeSent = false
+								s.viewsSetNotice(s.tr("已更新个人规则至 USER.md", "Updated personal rule in USER.md"))
+							})
+						})
+					} else {
+						// Clickable body for quick inline editing
+						ui.Column().Key(fmt.Sprintf("spers-body-%d", pr.LineIdx)).Style(
+							style.Width(style.Fill), style.Gap(4), style.Cursor(style.CursorPointer),
+						).Children(func() {
+							if pr.Title != "" {
+								ui.Text(pr.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+								if pr.Body != "" {
+									ui.Text(pr.Body).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
+								} else {
+									ui.Text(s.tr("点击补充具体约束内容…", "Click to add details…")).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+								}
+							} else {
+								ui.Text(pr.Body).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(theme.Ink))
+							}
+						}).OnClick(func() {
+							ve.rulesEditPersLine = pr.LineIdx
+							s.setStr("console:rule:persedit", &ve.rulesEditPersDraft, pr.CleanText)
+							s.invalidate()
+						})
+					}
+					ui.Spacer()
+				})
+			})
+		}, nil)
 	})
 }
 

@@ -922,9 +922,9 @@ func (s *Shell) consoleSettingsMCPSection() {
 func settingsTabMaxWidth(tab string) float32 {
 	switch tab {
 	case "connectors", "rules", "channels", "bots":
-		return 860
+		return 1180
 	default:
-		return 800
+		return 840
 	}
 }
 
@@ -948,8 +948,8 @@ func (s *Shell) consoleSettingsStickyHeader() {
 		style.Width(style.Fill), style.Background(theme.SurfaceLowest), style.NoShrink(true),
 	).Children(func() {
 		ui.Row().Key("cset-head-bar").Style(
-			style.MaxWidth(settingsTabMaxWidth(ve.settingsTab)), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-			style.Padding(14, 28, 12, 20), style.Align(style.Center), style.Gap(10),
+			style.MaxWidth(settingsTabMaxWidth(ve.settingsTab)), style.Width(style.Fill),
+			style.Padding(14, 28, 12, 28), style.Align(style.Center), style.Gap(10),
 		).Children(func() {
 			if ia.returnView != "" && ia.returnView != cViewSettings {
 				backLbl := s.tr("← 返回对话", "← Back to Chat")

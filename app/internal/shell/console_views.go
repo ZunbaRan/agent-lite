@@ -3833,8 +3833,8 @@ func (s *Shell) consoleSettingsView() {
 			}
 			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 				ui.Column().Key("c-set-body").Style(
-					style.MaxWidth(maxBodyW), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(14, 28, 44, 20), style.Gap(bodyGap),
+					style.MaxWidth(maxBodyW), style.Width(style.Fill),
+					style.Padding(14, 28, 44, 28), style.Gap(bodyGap),
 				).Children(func() {
 					s.consoleSettingsTopControls()
 

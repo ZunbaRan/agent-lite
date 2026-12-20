@@ -958,9 +958,9 @@ func settingsGridCardStyle(lk theme.Look, highlighted bool) style.Attr {
 		style.Width(style.Fill),
 		style.Grow(1),
 		style.MinWidth(0),
-		style.Padding(14, 16),
+		style.Padding(13, 14),
 		style.Radius(lk.ROuter),
-		style.Gap(10),
+		style.Gap(9),
 		style.Background(lk.Tile),
 		style.BorderWidth(borderW),
 		style.BorderColor(borderCol),
@@ -969,6 +969,65 @@ func settingsGridCardStyle(lk theme.Look, highlighted bool) style.Attr {
 			style.BorderColor(hoverBorder),
 		)),
 	)
+}
+
+// Compact card-footer buttons tailored for 3-column settings cards (~280px inner width).
+func (s *Shell) consoleCardTintedBtn(key, label string, onClick func()) ui.Element {
+	lk := curLook()
+	bg := lk.Accent.Container.Over(lk.Tile)
+	fg := lk.Accent.OnContainer
+	hoverBg := bg.Mix(theme.Ink, 0.06)
+	return ui.Row().Key(key).Style(
+		style.Height(28), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+		style.Background(bg), style.Hover(style.Background(hoverBg)),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	).Role(ui.RoleButton).Label(label).Children(func() {
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+	}).OnClick(onClick)
+}
+
+func (s *Shell) consoleCardQuietBtn(key, label string, onClick func()) ui.Element {
+	lk := curLook()
+	bdCol := theme.Outline
+	fg := theme.Ink2
+	if lk.E >= 0.5 {
+		bdCol = lk.Identity.Primary.Alpha(0.30)
+		fg = lk.Identity.OnContainer
+	}
+	return ui.Row().Key(key).Style(
+		style.Height(28), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+		style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(bdCol),
+		style.Hover(style.Background(lk.RowHover)),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	).Role(ui.RoleButton).Label(label).Children(func() {
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+	}).OnClick(onClick)
+}
+
+func (s *Shell) consoleCardGhostBtn(key, label string, onClick func()) ui.Element {
+	lk := curLook()
+	return ui.Row().Key(key).Style(
+		style.Height(26), style.Padding(0, 7), style.Radius(999), style.Align(style.Center),
+		style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	).Role(ui.RoleButton).Label(label).Children(func() {
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(lk.Accent.Primary), style.SingleLine(true))
+	}).OnClick(onClick)
+}
+
+func (s *Shell) consoleCardMutedGhostBtn(key, label string, danger bool, onClick func()) ui.Element {
+	lk := curLook()
+	hoverBg := lk.RowHover
+	if danger {
+		hoverBg = theme.ErrBg
+	}
+	return ui.Row().Key(key).Style(
+		style.Height(26), style.Padding(0, 7), style.Radius(999), style.Align(style.Center),
+		style.Background(style.Transparent), style.Hover(style.Background(hoverBg)),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	).Role(ui.RoleButton).Label(label).Children(func() {
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+	}).OnClick(onClick)
 }
 
 // renderSettingHighlightBanner displays the canonical "已定位" deep-link banner
@@ -991,10 +1050,34 @@ func (s *Shell) renderSettingHighlightBanner(settingID, key string) {
 	})
 }
 
+// settingsCardGridCols computes the responsive column count for Settings card grids:
+//   - Wide/standard Board (availW >= minThreeColW, default 860): 3 columns (~305-320px/card)
+//   - Medium Board (minTwoColW .. < minThreeColW, default 560..859): 2 columns
+//   - Narrow Board (< minTwoColW) or HostFloatingCard: 1 column
+func settingsCardGridCols(host SurfaceHost, availW, minTwoColW, minThreeColW float32) int {
+	if host == HostFloatingCard {
+		return 1
+	}
+	if minTwoColW <= 0 {
+		minTwoColW = 560
+	}
+	if minThreeColW <= 0 {
+		minThreeColW = 860
+	}
+	if availW >= minThreeColW {
+		return 3
+	}
+	if availW >= minTwoColW {
+		return 2
+	}
+	return 1
+}
+
 // renderSettingsCardGrid lays out count equal-width, equal-height cards in a
-// responsive 2-column grid on standard/wide boards and 1 column on narrow
-// panes or floating cards, with an optional full-width slot immediately below
-// any row (e.g. an expanded connector manifest inspector).
+// responsive 3-column grid on wide/standard boards (>= 860px), 2 columns on
+// medium panes (560..<860px), and 1 column on narrow panes or floating cards,
+// with an optional full-width slot immediately below any row (e.g. an expanded
+// connector manifest inspector).
 func (s *Shell) renderSettingsCardGrid(
 	key string,
 	host SurfaceHost,
@@ -1006,6 +1089,7 @@ func (s *Shell) renderSettingsCardGrid(
 	if count <= 0 {
 		return
 	}
+	const minThreeColW float32 = 860
 	container := ui.Box().Key(key).Style(style.Width(style.Fill), style.Position(style.Relative))
 	boxSize := container.Size()
 	container.Children(func() {
@@ -1013,11 +1097,17 @@ func (s *Shell) renderSettingsCardGrid(
 			w := boxSize.Get().Width
 			if w <= 0 {
 				w = s.currentSurfaceWidth()
+				if host == HostBoard {
+					if s.console.view == cViewSettings {
+						maxW := settingsTabMaxWidth(viewsExt(s).settingsTab)
+						if w > maxW {
+							w = maxW
+						}
+					}
+					w = max(0, w-56) // c-set-body horizontal padding (28 + 28)
+				}
 			}
-			cols := 1
-			if w >= minTwoColW && (host != HostFloatingCard || w >= minTwoColW+40) {
-				cols = 2
-			}
+			cols := settingsCardGridCols(host, w, minTwoColW, minThreeColW)
 			ui.Column().Key(fmt.Sprintf("%s-c%d", key, cols)).Style(
 				style.Width(style.Fill), style.Gap(12),
 			).Children(func() {
@@ -1047,8 +1137,8 @@ func (s *Shell) renderSettingsCardGrid(
 										})
 									})
 								} else {
-									// Empty track preserves uniform half-width on odd trailing row.
-									ui.Box().Key(fmt.Sprintf("%s-sp-%d", key, r)).Style(
+									// Empty track preserves uniform 1/cols width on incomplete trailing rows.
+									ui.Box().Key(fmt.Sprintf("%s-sp-%d-%d", key, r, c)).Style(
 										style.Grow(1), style.Basis(0), style.MinWidth(0),
 									)
 								}
@@ -1120,12 +1210,12 @@ func connectorVisualMeta(c sysmgr.Connector) (glyph, seedName string) {
 func renderConnectorMonogram(lk theme.Look, glyph, seedName string) {
 	seed := theme.Seed(seedName)
 	bg := seed.Container.Over(lk.Tile)
-	fontSize := float32(13)
+	fontSize := float32(12.5)
 	if len([]rune(glyph)) >= 2 {
-		fontSize = 11
+		fontSize = 10.5
 	}
 	ui.Box().Style(
-		style.Width(32), style.Height(32), style.Radius(10),
+		style.Width(30), style.Height(30), style.Radius(9),
 		style.Background(bg),
 		style.BorderWidth(1), style.BorderColor(seed.Primary.Alpha(0.20)),
 		style.NoShrink(true),
@@ -1258,7 +1348,7 @@ func (s *Shell) renderOptionalRulesSettingSection(host SurfaceHost) {
 			ui.Column().Key("sopt-"+opt.Slug).Style(settingsGridCardStyle(cardLook, editing)).Children(func() {
 				withContainerDepth(1, func() {
 					// Top row: icon badge + title + enable toggle switch
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 						ui.Box().Style(
 							style.Width(28), style.Height(28), style.Radius(8),
 							style.Background(iconBg), style.NoShrink(true),
@@ -1266,7 +1356,7 @@ func (s *Shell) renderOptionalRulesSettingSection(host SurfaceHost) {
 							ui.Icon(lucide.BookOpen()).Style(style.FontSize(14), style.TextColor(iconFg), style.Margin(style.AutoMargin))
 						})
 						ui.Text(opt.Title).Style(
-							style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink),
+							style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink),
 							style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 						)
 						s.consoleToggleSwitch("sopt-tog-"+opt.Slug, opt.Title, opt.Enabled, func() {
@@ -1278,7 +1368,7 @@ func (s *Shell) renderOptionalRulesSettingSection(host SurfaceHost) {
 					})
 
 					// Middle: readable summary
-					summary := consoleExcerpt(stripLeadingMarkdownHeading(opt.Content), 100)
+					summary := consoleExcerpt(stripLeadingMarkdownHeading(opt.Content), 84)
 					ui.Text(summary).Style(
 						style.FontSize(12), style.LineHeight(1.48), style.TextColor(theme.Ink2),
 					)
@@ -1287,34 +1377,36 @@ func (s *Shell) renderOptionalRulesSettingSection(host SurfaceHost) {
 					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(cardLook.Divider))
 
 					// Footer: status pill + slug + edit/delete
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
 						s.consolePill(stLbl, stBg, stFg)
 						ui.Text(opt.Slug).Style(
 							style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3),
 							style.SingleLine(true), style.Grow(1), style.MinWidth(0),
 						)
-						s.consoleGhostBtn("sopt-edit-"+opt.Slug, s.tr("编辑", "Edit"), func() {
-							ve.addRuleOpen = true
-							ve.addRuleTier = "optional"
-							ve.rulesEditOptSlug = opt.Slug
-							ve.rulesEditOptEnabled = opt.Enabled
-							s.setStr("console:rule:title", &ve.addRuleTitle, opt.Title)
-							s.setStr("console:rule:body", &ve.addRuleBody, stripLeadingMarkdownHeading(opt.Content))
-							s.invalidate()
-						}).Label(s.tr("编辑 ", "Edit ") + opt.Title)
-						s.consoleMutedGhostBtn("sopt-del-"+opt.Slug, s.tr("删除", "Delete"), true, func() {
-							if err := s.mem.DeleteOptionalRule(opt.Slug); err != nil {
-								s.viewsSetNotice(err.Error())
-								return
-							}
-							if ve.rulesEditOptSlug == opt.Slug {
-								ve.addRuleOpen = false
-								ve.rulesEditOptSlug = ""
-							}
-							s.sess.scopeSent = false
-							s.recordSettingTouch("rules-optional")
-							s.viewsSetNotice(s.tr("已删除可选规则：", "Deleted optional rule: ") + opt.Title)
-						}).Label(s.tr("删除 ", "Delete ") + opt.Title)
+						ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							s.consoleCardGhostBtn("sopt-edit-"+opt.Slug, s.tr("编辑", "Edit"), func() {
+								ve.addRuleOpen = true
+								ve.addRuleTier = "optional"
+								ve.rulesEditOptSlug = opt.Slug
+								ve.rulesEditOptEnabled = opt.Enabled
+								s.setStr("console:rule:title", &ve.addRuleTitle, opt.Title)
+								s.setStr("console:rule:body", &ve.addRuleBody, stripLeadingMarkdownHeading(opt.Content))
+								s.invalidate()
+							}).Label(s.tr("编辑 ", "Edit ") + opt.Title)
+							s.consoleCardMutedGhostBtn("sopt-del-"+opt.Slug, s.tr("删除", "Delete"), true, func() {
+								if err := s.mem.DeleteOptionalRule(opt.Slug); err != nil {
+									s.viewsSetNotice(err.Error())
+									return
+								}
+								if ve.rulesEditOptSlug == opt.Slug {
+									ve.addRuleOpen = false
+									ve.rulesEditOptSlug = ""
+								}
+								s.sess.scopeSent = false
+								s.recordSettingTouch("rules-optional")
+								s.viewsSetNotice(s.tr("已删除可选规则：", "Deleted optional rule: ") + opt.Title)
+							}).Label(s.tr("删除 ", "Delete ") + opt.Title)
+						})
 					})
 				})
 			})
@@ -1456,8 +1548,8 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 			return
 		}
 
-		// Responsive 2-column (Board) / 1-column (Narrow / Floating Card) Connector Card Grid
-		s.renderSettingsCardGrid("sconn-grid", host, 580, len(conns), func(i int) {
+		// Responsive 3-column (>=860) / 2-column (560..859) / 1-column (<560 or Floating Card) Connector Card Grid
+		s.renderSettingsCardGrid("sconn-grid", host, 560, len(conns), func(i int) {
 			c := conns[i]
 			cardLook := curLook()
 			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), theme.SurfaceContainer, theme.Ink3
@@ -1490,30 +1582,30 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 
 			ui.Column().Key("sconn-"+c.ID).Style(settingsGridCardStyle(cardLook, expanded)).Children(func() {
 				withContainerDepth(1, func() {
-					// Top row: Monogram badge + Title & Status pills + Right capability count tag
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(10)).Children(func() {
+					// Top row: Monogram badge + Title & Status pills + Right compact capability count tag
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(8)).Children(func() {
 						renderConnectorMonogram(cardLook, glyph, seedName)
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
-							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
 								ui.Text(c.Name).Style(
-									style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink),
+									style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink),
 									style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 								)
 								if len(c.Actions) > 0 {
 									ui.Box().Style(
-										style.Padding(2, 7), style.Radius(999),
+										style.Padding(2, 6), style.Radius(999),
 										style.Background(capBg), style.NoShrink(true),
 									).Children(func() {
 										ui.Text(fmt.Sprintf(s.tr("%d 项能力", "%d actions"), len(c.Actions))).Style(
-											style.FontSize(10.5), style.FontWeight(500), style.TextColor(capFg), style.SingleLine(true),
+											style.FontSize(10), style.FontWeight(500), style.TextColor(capFg), style.SingleLine(true),
 										)
 									})
 								}
 							})
-							ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
-								// Connection status capsule
+							ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								// Connection status capsule directly beneath title
 								ui.Row().Style(
-									style.Padding(2, 8), style.Radius(999), style.Gap(5),
+									style.Padding(2, 7), style.Radius(999), style.Gap(4),
 									style.Align(style.Center), style.Background(stBg), style.NoShrink(true),
 								).Children(func() {
 									if statusDot.A > 0 {
@@ -1523,7 +1615,7 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 										)
 									}
 									ui.Text(stLbl).Style(
-										style.FontSize(cardLook.Type.Caption), style.FontWeight(500),
+										style.FontSize(10.5), style.FontWeight(500),
 										style.TextColor(stFg), style.SingleLine(true),
 									)
 								})
@@ -1540,21 +1632,21 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 						})
 					})
 
-					// Middle section: concise 2-line description + Spacer to align footer baseline
-					ui.Text(consoleExcerpt(c.Description, 70)).Style(
+					// Middle section: concise description + Spacer to align footer baseline across 3-col row
+					ui.Text(consoleExcerpt(c.Description, 60)).Style(
 						style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink2),
 					)
 
 					ui.Spacer()
 					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(cardLook.Divider))
 
-					// Footer bar: Left "权限与清单" (Quiet outlined), Right primary/lifecycle action (Tonal pill)
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+					// Footer bar: Left "权限与清单" (Compact quiet), Right primary/lifecycle action (Compact tonal)
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6), style.Wrap(true)).Children(func() {
 						expLbl := s.tr("权限与清单", "Policies & Manifest")
 						if expanded {
 							expLbl = s.tr("收起", "Collapse")
 						}
-						s.consoleQuietBtn("conn-exp-"+c.ID, expLbl, func() {
+						s.consoleCardQuietBtn("conn-exp-"+c.ID, expLbl, func() {
 							if expanded {
 								ia.connExpandedID = ""
 							} else {
@@ -1563,16 +1655,14 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 							s.invalidate()
 						})
 
-						ui.Spacer()
-
-						ui.Row().Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
 							switch c.Status {
 							case sysmgr.ConnDisconnected, sysmgr.ConnReauthRequired:
 								connLbl := s.tr("连接 (只读)", "Connect")
 								if c.Status == sysmgr.ConnReauthRequired {
 									connLbl = s.tr("重新授权", "Reconnect")
 								}
-								s.consoleTintedBtn("conn-on-"+c.ID, connLbl, func() {
+								s.consoleCardTintedBtn("conn-on-"+c.ID, connLbl, func() {
 									_, _ = s.connStore.Connect(c.ID, nil)
 									s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
 								})
@@ -1583,24 +1673,24 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 									nextPerm = sysmgr.PermReadOnly
 									permBtnLbl = s.tr("切回只读", "Read-only")
 								}
-								s.consoleTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
+								s.consoleCardTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
 									_, _ = s.connStore.SetPermission(c.ID, nextPerm)
 									s.invalidate()
 								})
-								s.consoleQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
+								s.consoleCardQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
 									_, _ = s.connStore.Pause(c.ID)
 									s.invalidate()
 								})
-								s.consoleMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
+								s.consoleCardMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
 									_, _ = s.connStore.Disconnect(c.ID)
 									s.invalidate()
 								})
 							case sysmgr.ConnPaused:
-								s.consoleTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
+								s.consoleCardTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
 									_, _ = s.connStore.Resume(c.ID)
 									s.invalidate()
 								})
-								s.consoleMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
+								s.consoleCardMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
 									_, _ = s.connStore.Disconnect(c.ID)
 									s.invalidate()
 								})

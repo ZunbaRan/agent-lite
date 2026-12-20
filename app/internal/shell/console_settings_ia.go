@@ -922,7 +922,7 @@ func (s *Shell) consoleSettingsMCPSection() {
 func settingsTabMaxWidth(tab string) float32 {
 	switch tab {
 	case "connectors", "rules", "channels", "bots":
-		return 1180
+		return 1020
 	default:
 		return 840
 	}

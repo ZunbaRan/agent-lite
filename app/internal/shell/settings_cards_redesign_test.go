@@ -332,3 +332,47 @@ func TestRulesMarkdownParsersPure(t *testing.T) {
 		t.Fatalf("unexpected deleted USER.md: %q", deleted)
 	}
 }
+
+func TestSettingsTabMaxWidthAnd3ColGridBreakpoints(t *testing.T) {
+	for _, tab := range []string{"bots", "channels", "connectors", "rules"} {
+		if got := settingsTabMaxWidth(tab); got != 1020 {
+			t.Fatalf("settingsTabMaxWidth(%q) = %v, want 1020", tab, got)
+		}
+	}
+	for _, tab := range []string{"models", "appearance", "shortcuts", "privacy"} {
+		if got := settingsTabMaxWidth(tab); got != 840 {
+			t.Fatalf("settingsTabMaxWidth(%q) = %v, want 840", tab, got)
+		}
+	}
+
+	cases := []struct {
+		host SurfaceHost
+		w    float32
+		want int
+	}{
+		{HostBoard, 964, 3},
+		{HostBoard, 860, 3},
+		{HostBoard, 859, 2},
+		{HostBoard, 560, 2},
+		{HostBoard, 559, 1},
+		{HostFloatingCard, 1200, 1},
+		{HostFloatingCard, 420, 1},
+	}
+	for _, tc := range cases {
+		if got := settingsCardGridCols(tc.host, tc.w, 560, 860); got != tc.want {
+			t.Fatalf("settingsCardGridCols(%v, %.0f) = %d, want %d", tc.host, tc.w, got, tc.want)
+		}
+	}
+
+	// Verify 3-column wide render (4 L1 cards -> 1 full row of 3 + 1 trailing card with 2 equal-width spacers).
+	e, _ := newConsoleViewsTestEnv(t)
+	wide := ui.NewTester(e.s.ConsoleView, 1400, 960)
+	e.s.NavigateToConsoleSetting("rules", "", cViewChat)
+	settle(wide)
+	wideTxt := strings.Join(wide.Texts(), " | ")
+	for _, want := range []string{"L1-01", "L1-02", "L1-03", "L1-04"} {
+		if !strings.Contains(wideTxt, want) {
+			t.Fatalf("wide 3-col rules render missing %q; got: %s", want, wideTxt)
+		}
+	}
+}

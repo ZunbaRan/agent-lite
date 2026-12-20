@@ -4428,7 +4428,7 @@ func (s *Shell) consoleSettingsRulesTab() {
 
 			ui.Column().Key(fmt.Sprintf("rule-l1-card-%d", i)).Style(settingsGridCardStyle(cardLook, false)).Children(func() {
 				withContainerDepth(1, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
 						ui.Box().Style(
 							style.Width(28), style.Height(28), style.Radius(8),
 							style.Background(seed.Container.Over(cardLook.Tile)), style.NoShrink(true),
@@ -4440,10 +4440,10 @@ func (s *Shell) consoleSettingsRulesTab() {
 								style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
 							)
 							ui.Text(rc.Code).Style(
-								style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(seed.Primary),
+								style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(seed.Primary), style.SingleLine(true),
 							)
 						})
-						s.consolePill(rc.Tag, tagBg, tagFg)
+						s.consolePill(consoleExcerpt(rc.Tag, 12), tagBg, tagFg)
 					})
 					ui.Text(rc.Summary).Style(
 						style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2),
@@ -4589,28 +4589,29 @@ func (s *Shell) consoleSettingsRulesTab() {
 
 			ui.Column().Key(fmt.Sprintf("spers-card-%d", pr.LineIdx)).Style(settingsGridCardStyle(cardLook, isEditing)).Children(func() {
 				withContainerDepth(1, func() {
-					// Top row: category badge + edit/delete actions
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-						s.consolePill(secLbl, seed.Container.Over(cardLook.Tile), seed.OnContainer)
-						ui.Spacer()
+					// Top row: category badge + compact edit/delete actions
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6), style.Wrap(true)).Children(func() {
+						s.consolePill(consoleExcerpt(secLbl, 14), seed.Container.Over(cardLook.Tile), seed.OnContainer)
 						if !isEditing {
-							s.consoleGhostBtn(fmt.Sprintf("spers-edit-%d", pr.LineIdx), s.tr("编辑", "Edit"), func() {
-								ve.rulesEditPersLine = pr.LineIdx
-								s.setStr("console:rule:persedit", &ve.rulesEditPersDraft, pr.CleanText)
-								s.invalidate()
-							}).Label(fmt.Sprintf(s.tr("编辑个人规则 %d", "Edit Personal Rule %d"), i+1))
-							s.consoleMutedGhostBtn(fmt.Sprintf("spers-del-%d", pr.LineIdx), s.tr("删除", "Delete"), true, func() {
-								nextBody := deletePersonalRuleLine(snap.Personal.Content, pr.LineIdx)
-								if _, err := s.mem.Write("user", "", nextBody); err != nil {
-									s.viewsSetNotice(err.Error())
-									return
-								}
-								if ve.rulesEditPersLine == pr.LineIdx {
-									ve.rulesEditPersLine = -1
-								}
-								s.sess.scopeSent = false
-								s.viewsSetNotice(s.tr("已从 USER.md 移除该个人规则", "Removed personal rule from USER.md"))
-							}).Label(fmt.Sprintf(s.tr("删除个人规则 %d", "Delete Personal Rule %d"), i+1))
+							ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								s.consoleCardGhostBtn(fmt.Sprintf("spers-edit-%d", pr.LineIdx), s.tr("编辑", "Edit"), func() {
+									ve.rulesEditPersLine = pr.LineIdx
+									s.setStr("console:rule:persedit", &ve.rulesEditPersDraft, pr.CleanText)
+									s.invalidate()
+								}).Label(fmt.Sprintf(s.tr("编辑个人规则 %d", "Edit Personal Rule %d"), i+1))
+								s.consoleCardMutedGhostBtn(fmt.Sprintf("spers-del-%d", pr.LineIdx), s.tr("删除", "Delete"), true, func() {
+									nextBody := deletePersonalRuleLine(snap.Personal.Content, pr.LineIdx)
+									if _, err := s.mem.Write("user", "", nextBody); err != nil {
+										s.viewsSetNotice(err.Error())
+										return
+									}
+									if ve.rulesEditPersLine == pr.LineIdx {
+										ve.rulesEditPersLine = -1
+									}
+									s.sess.scopeSent = false
+									s.viewsSetNotice(s.tr("已从 USER.md 移除该个人规则", "Removed personal rule from USER.md"))
+								}).Label(fmt.Sprintf(s.tr("删除个人规则 %d", "Delete Personal Rule %d"), i+1))
+							})
 						}
 					})
 

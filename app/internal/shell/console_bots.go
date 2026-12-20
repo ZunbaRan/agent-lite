@@ -2525,7 +2525,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 
 	if s.useMasterDetailLayout(lk) {
 		ui.Row().Key("c-set-bots-split").Style(
-			style.Width(style.Fill), style.MinWidth(0), style.Gap(16), style.Align(style.Stretch),
+			style.Width(style.Fill), style.MinWidth(0), style.Gap(16), style.Align(style.Start),
 		).Children(func() {
 			// Left Master Bot List Pane (fixed 236px, single adaptive lk.Tile container)
 			ui.Column().Key("c-set-bots-roster").Style(

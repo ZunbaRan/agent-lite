@@ -3826,10 +3826,9 @@ func (s *Shell) consoleSettingsView() {
 		// Right column: Sticky Header (Back + Breadcrumb + Filter) + Independent ScrollView
 		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 			s.consoleSettingsStickyHeader()
-			maxBodyW := float32(800)
+			maxBodyW := settingsTabMaxWidth(ve.settingsTab)
 			bodyGap := float32(14)
 			if ve.settingsTab == "connectors" || ve.settingsTab == "rules" {
-				maxBodyW = 860
 				bodyGap = 18
 			}
 			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {

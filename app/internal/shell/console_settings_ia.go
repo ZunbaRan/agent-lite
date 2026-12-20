@@ -919,6 +919,15 @@ func (s *Shell) consoleSettingsMCPSection() {
 
 // ==================== SETTINGS STICKY HEADER + TOP BODY (FILTER / RECENT) ====================
 
+func settingsTabMaxWidth(tab string) float32 {
+	switch tab {
+	case "connectors", "rules", "channels", "bots":
+		return 860
+	default:
+		return 800
+	}
+}
+
 // consoleSettingsStickyHeader stays permanently pinned above the Settings
 // ScrollView so Back button, Breadcrumb, and Cross-Category Filter never scroll
 // out of reach on long pages.
@@ -939,7 +948,7 @@ func (s *Shell) consoleSettingsStickyHeader() {
 		style.Width(style.Fill), style.Background(theme.SurfaceLowest), style.NoShrink(true),
 	).Children(func() {
 		ui.Row().Key("cset-head-bar").Style(
-			style.MaxWidth(800), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+			style.MaxWidth(settingsTabMaxWidth(ve.settingsTab)), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 			style.Padding(14, 28, 12, 20), style.Align(style.Center), style.Gap(10),
 		).Children(func() {
 			if ia.returnView != "" && ia.returnView != cViewSettings {

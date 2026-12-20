@@ -125,9 +125,10 @@ type pondFish struct {
 	ColorIdx        int
 	Scale           float32 // 1.08 .. 1.30
 	X, Y            float32 // normalized 0..1 inside pond
-	TargetX         float32 // synced target for remote room fish
-	TargetY         float32
-	HasRemoteTarget bool
+	TargetX           float32 // synced target for remote room fish
+	TargetY           float32
+	HasRemoteTarget   bool
+	HermiteControlled bool
 	Angle           float32 // radians
 	Speed           float32 // normalized units / sec
 	TurnVel         float32 // smooth angular steering
@@ -180,6 +181,7 @@ type koiPondState struct {
 	mu             sync.Mutex
 	loaded         bool
 	room           *koiLANRoom
+	netSampleFn    func(now time.Time) ([]koiFishWire, string)
 	myMood         string
 	feedCount      int
 	fish           []*pondFish
@@ -392,8 +394,19 @@ func (st *koiPondState) stepPhysics(s *Shell, now time.Time) {
 		dt = 0.05 // cap step when resuming from hidden window
 	}
 
+	if st.netSampleFn != nil {
+		wires, selfID := st.netSampleFn(now)
+		st.applyHermiteRemoteFishLocked(wires, selfID, now, dt)
+	}
+
 	// 1. Update each fish's free-swimming steering + pellet attraction (or smooth room interpolation for remote fish).
 	for _, f := range st.fish {
+		if !f.IsSelf && f.HermiteControlled {
+			if f.BubbleText != "" && now.After(f.BubbleUntil) {
+				f.BubbleText = ""
+			}
+			continue
+		}
 		if !f.IsSelf && f.HasRemoteTarget {
 			dx := f.TargetX - f.X
 			dy := f.TargetY - f.Y

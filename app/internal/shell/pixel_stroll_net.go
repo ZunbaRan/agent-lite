@@ -13,7 +13,10 @@ import (
 	"time"
 
 	"agentlite/internal/a2a"
+	"agentlite/internal/lanhub"
 )
+
+const psFlagFishing uint32 = 1 << 0
 
 // ==================== PIXEL STROLL LAN MULTIPLAYER (HOST / JOIN) ====================
 //
@@ -66,19 +69,71 @@ type psNetEvent struct {
 }
 
 type psPlayerWire struct {
-	Scene     string  `json:"scene,omitempty"`
-	Effect    string  `json:"effect,omitempty"`
-	ID        string  `json:"id"`
-	Name      string  `json:"name"`
-	Outfit    int     `json:"outfit"`
-	Status    string  `json:"status"`
-	X         float32 `json:"x"`
-	Y         float32 `json:"y"`
-	Facing    float32 `json:"facing"`
-	Moving    bool    `json:"moving"`
-	Fishing   bool    `json:"fishing"`
-	Bubble    string  `json:"bubble,omitempty"`
-	BubbleSeq int64   `json:"bubble_seq,omitempty"`
+	Scene        string  `json:"scene,omitempty"`
+	Effect       string  `json:"effect,omitempty"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Outfit       int     `json:"outfit"`
+	Status       string  `json:"status"`
+	X            float32 `json:"x"`
+	Y            float32 `json:"y"`
+	VX           float32 `json:"vx,omitempty"`
+	VY           float32 `json:"vy,omitempty"`
+	Facing       float32 `json:"facing"`
+	Moving       bool    `json:"moving"`
+	Fishing      bool    `json:"fishing"`
+	Bubble       string  `json:"bubble,omitempty"`
+	BubbleSeq    int64   `json:"bubble_seq,omitempty"`
+	Seq          uint64  `json:"seq,omitempty"`
+	ServerTimeMs int64   `json:"server_time_ms,omitempty"`
+}
+
+func psWireToEntity(w psPlayerWire) lanhub.EntityState {
+	var flags uint32
+	if w.Fishing {
+		flags |= psFlagFishing
+	}
+	return lanhub.EntityState{
+		ID:           w.ID,
+		Name:         w.Name,
+		Scene:        w.Scene,
+		Seq:          w.Seq,
+		ServerTimeMs: w.ServerTimeMs,
+		X:            w.X,
+		Y:            w.Y,
+		VX:           w.VX,
+		VY:           w.VY,
+		Angle:        w.Facing,
+		Moving:       w.Moving,
+		ActionFlags:  flags,
+		Outfit:       w.Outfit,
+		Status:       w.Status,
+		Effect:       w.Effect,
+		Bubble:       w.Bubble,
+		BubbleSeq:    w.BubbleSeq,
+	}
+}
+
+func psEntityToWire(st lanhub.EntityState) psPlayerWire {
+	return psPlayerWire{
+		Scene:        st.Scene,
+		Effect:       st.Effect,
+		ID:           st.ID,
+		Name:         st.Name,
+		Outfit:       st.Outfit,
+		Status:       st.Status,
+		X:            st.X,
+		Y:            st.Y,
+		VX:           st.VX,
+		VY:           st.VY,
+		Facing:       st.Angle,
+		Moving:       st.Moving,
+		Fishing:      st.ActionFlags&psFlagFishing != 0,
+		Bubble:       st.Bubble,
+		BubbleSeq:    st.BubbleSeq,
+		Seq:          st.Seq,
+		ServerTimeMs: st.ServerTimeMs,
+	}
 }
 
 type psRoomInfo struct {
@@ -126,6 +181,7 @@ type psRemotePlayer struct {
 	Outfit    int
 	Status    string
 	X, Y      float32 // smoothly interpolated display coordinates
+	VX, VY    float32
 	TargetX   float32
 	TargetY   float32
 	Facing    float32
@@ -148,14 +204,17 @@ type psLANRoom struct {
 	myStatus    string
 	myBubbleSeq int64
 
-	// Host HTTP server
+	// Host HTTP + 30Hz TCP_NODELAY WebSocket room server
 	httpLn     net.Listener
 	httpSrv    *http.Server
 	hostStopCh chan struct{}
+	hubRoom    *lanhub.Room
+	hostInterp *lanhub.EntityInterpolator
 
-	// Client sync loop
+	// Client 30Hz WebSocket + fallback HTTP sync loop
 	clientStopCh chan struct{}
 	httpClient   *http.Client
+	wsClient     *lanhub.RoomClient
 	lastEventSeq int64
 	outboxEvents []psNetEvent
 	cachedSelfID string
@@ -264,6 +323,130 @@ func (s *Shell) pixelStrollStartHost(roomName string) (string, error) {
 	ip := psDetectLocalIPv4()
 	addr := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
 
+	r := st.room
+	hostInterp := lanhub.NewEntityInterpolator(lanhub.InterpolatorConfig{
+		TickHz:        30.0,
+		MinInterpMs:   55.0,
+		MaxInterpMs:   130.0,
+		MaxExtrapMs:   120.0,
+		SnapThreshold: 260.0,
+		StaleTTL:      psPeerStaleTTL,
+	}, nil)
+
+	hubRoom, _ := s.LANHub().CreateRoom(lanhub.RoomSpec{
+		RoomID:      "pixel-stroll-host",
+		ModuleID:    pixelStrollModuleID,
+		Kind:        "game",
+		Name:        roomName,
+		TickHz:      30,
+		DefaultRole: "player",
+		HostID:      selfID,
+		HostName:    selfName,
+		BuildHostWorld: func() (map[string]any, *lanhub.EntityState) {
+			hw := s.buildSelfPlayerWire(st)
+			st.mu.Lock()
+			dp, wm := st.eng.dayPhase, st.eng.weatherMode
+			wt, ri := st.eng.weatherTimer, st.eng.rainIntensity
+			st.mu.Unlock()
+			r.mu.Lock()
+			rName, hName, bCnt := r.roomName, r.hostName, len(r.bottles)
+			r.mu.Unlock()
+			ent := psWireToEntity(hw)
+			ent.ServerTimeMs = time.Now().UnixMilli()
+			return map[string]any{
+				"room_name":      rName,
+				"host_name":      hName,
+				"day_phase":      dp,
+				"weather_mode":   wm,
+				"weather_timer":  wt,
+				"rain_intensity": ri,
+				"bottle_count":   bCnt,
+			}, &ent
+		},
+		OnClientEntity: func(peer lanhub.Participant, ent lanhub.EntityState) {
+			now := time.Now()
+			w := psEntityToWire(ent)
+			r.mu.Lock()
+			r.hostPlayers[peer.ID] = &psHostPlayerRec{wire: w, lastSeen: now}
+			r.mu.Unlock()
+			hostInterp.IngestBatch([]lanhub.EntityState{ent}, selfID, now)
+			sampled := hostInterp.Sample(now)
+			wires := make([]psPlayerWire, 0, len(sampled))
+			for _, es := range sampled {
+				wires = append(wires, psEntityToWire(es))
+			}
+			st.mu.Lock()
+			st.eng.applyHermiteRemotePlayers(wires, selfID, 0)
+			st.mu.Unlock()
+		},
+		OnPeersChanged: func(peers []lanhub.Participant) {
+			alive := make(map[string]bool, len(peers))
+			for _, p := range peers {
+				alive[p.ID] = true
+			}
+			r.mu.Lock()
+			for id := range r.hostPlayers {
+				if !alive[id] {
+					delete(r.hostPlayers, id)
+					hostInterp.Remove(id)
+				}
+			}
+			r.mu.Unlock()
+			sampled := hostInterp.Sample(time.Now())
+			wires := make([]psPlayerWire, 0, len(sampled))
+			for _, es := range sampled {
+				wires = append(wires, psEntityToWire(es))
+			}
+			st.mu.Lock()
+			st.eng.applyHermiteRemotePlayers(wires, selfID, 0)
+			st.mu.Unlock()
+		},
+		OnRoomEvent: func(actor lanhub.Participant, ev lanhub.RoomEvent) map[string]any {
+			netEv := psNetEvent{
+				Scene:     ev.Scene,
+				Kind:      ev.Kind,
+				ActorID:   actor.ID,
+				ActorName: actor.Name,
+				X:         ev.X,
+				Y:         ev.Y,
+				Text:      ev.Text,
+				TargetID:  ev.TargetID,
+			}
+			var reply map[string]any
+			r.mu.Lock()
+			switch netEv.Kind {
+			case "note_add":
+				if txt := strings.TrimSpace(netEv.Text); txt != "" {
+					n := r.addNoteLocked(netEv.ActorName, txt)
+					reply = map[string]any{"note": n}
+				}
+			case "note_like":
+				r.likeNoteLocked(netEv.TargetID)
+			case "bottle_toss":
+				if txt := strings.TrimSpace(netEv.Text); txt != "" {
+					b := r.tossBottleLocked(netEv.ActorName, txt)
+					reply = map[string]any{"bottle": b}
+				}
+			case "bottle_fish":
+				if b, ok := r.popBottleLocked(); ok {
+					reply = map[string]any{"fished_bottle": b}
+				}
+			case "ripple", "wave":
+				r.appendEventLocked(netEv)
+			}
+			r.mu.Unlock()
+			if netEv.Kind == "ripple" || netEv.Kind == "wave" {
+				st.mu.Lock()
+				st.eng.applyRemoteEvent(netEv)
+				st.mu.Unlock()
+			}
+			return reply
+		},
+	}, false)
+	if hubRoom != nil {
+		hubRoom.SetCustomAddr(addr)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stroll/info", func(w http.ResponseWriter, r *http.Request) {
 		s.handlePixelStrollInfoHTTP(w, r, st)
@@ -274,10 +457,16 @@ func (s *Shell) pixelStrollStartHost(roomName string) (string, error) {
 	mux.HandleFunc("/stroll/leave", func(w http.ResponseWriter, r *http.Request) {
 		s.handlePixelStrollLeaveHTTP(w, r, st)
 	})
+	mux.HandleFunc("/stroll/ws", func(w http.ResponseWriter, req *http.Request) {
+		if hubRoom == nil {
+			http.Error(w, "ws room closed", http.StatusServiceUnavailable)
+			return
+		}
+		hubRoom.ServeWS(w, req, "player")
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 4 * time.Second}
 	stopCh := make(chan struct{})
 
-	r := st.room
 	r.mu.Lock()
 	r.mode = "host"
 	r.roomName = roomName
@@ -287,11 +476,21 @@ func (s *Shell) pixelStrollStartHost(roomName string) (string, error) {
 	r.httpLn = ln
 	r.httpSrv = srv
 	r.hostStopCh = stopCh
+	r.hubRoom = hubRoom
+	r.hostInterp = hostInterp
 	r.hostPlayers = map[string]*psHostPlayerRec{}
 	r.mu.Unlock()
 
 	st.mu.Lock()
-	st.eng.playerBubble = "小镇主机已开启！欢迎同事加入～"
+	st.eng.netSampleFn = func(now time.Time) ([]psPlayerWire, string) {
+		sampled := hostInterp.Sample(now)
+		out := make([]psPlayerWire, 0, len(sampled))
+		for _, es := range sampled {
+			out = append(out, psEntityToWire(es))
+		}
+		return out, selfID
+	}
+	st.eng.playerBubble = "小镇主机已开启（30Hz 实时帧同步）！欢迎同事加入～"
 	st.eng.playerBubTTL = 3.6
 	st.mu.Unlock()
 
@@ -321,6 +520,20 @@ func (s *Shell) pixelStrollStartHost(roomName string) (string, error) {
 }
 
 func (s *Shell) pixelStrollAnnounceHostToLAN(node *a2a.Node, roomName, hostID, hostName, addr string) {
+	if hub := s.LANHub(); hub != nil {
+		hub.BroadcastRoomAnnounce(lanhub.RoomSummary{
+			RoomID:    "stroll-" + hostID,
+			ModuleID:  pixelStrollModuleID,
+			Kind:      "game",
+			Name:      roomName,
+			HostID:    hostID,
+			HostName:  hostName,
+			HostAddr:  addr,
+			WSURL:     "ws://" + addr + "/stroll/ws",
+			TickHz:    30,
+			PeerCount: 1,
+		})
+	}
 	if node == nil {
 		return
 	}
@@ -383,7 +596,7 @@ func (s *Shell) pixelStrollJoinHost(addr string) (psRoomInfo, error) {
 	s.pixelStrollLeaveRoom()
 
 	// Cache identity on caller goroutine before launching background sync loop.
-	_, _ = st.selfIdentity(s)
+	selfID, selfName := st.selfIdentity(s)
 
 	stopCh := make(chan struct{})
 	r := st.room
@@ -398,25 +611,149 @@ func (s *Shell) pixelStrollJoinHost(addr string) (psRoomInfo, error) {
 	r.outboxEvents = nil
 	r.mu.Unlock()
 
+	// Seed initial notes/world immediately via HTTP, then upgrade to 30Hz TCP_NODELAY WebSocket!
+	s.pixelStrollClientSyncOnce(st, addr)
+
+	var wsClient *lanhub.RoomClient
+	wsClient, _ = lanhub.DialRoomClient(lanhub.RoomClientConfig{
+		WSURL:  "ws://" + addr + "/stroll/ws",
+		PeerID: selfID,
+		Name:   selfName,
+		Kind:   "human",
+		TickCfg: lanhub.InterpolatorConfig{
+			TickHz:        30.0,
+			MinInterpMs:   55.0,
+			MaxInterpMs:   130.0,
+			MaxExtrapMs:   120.0,
+			SnapThreshold: 260.0,
+			StaleTTL:      psPeerStaleTTL,
+		},
+		OnStatus: func(connected bool, errText string) {
+			r.mu.Lock()
+			if connected {
+				r.lastErr = ""
+			} else if errText != "" {
+				r.lastErr = errText
+			}
+			r.mu.Unlock()
+		},
+		OnWorld: func(world map[string]any) {
+			rName, _ := world["room_name"].(string)
+			hName, _ := world["host_name"].(string)
+			bCntF, hasBCnt := world["bottle_count"].(float64)
+			r.mu.Lock()
+			r.lastErr = ""
+			if rName != "" {
+				r.roomName = rName
+			}
+			if hName != "" {
+				r.hostName = hName
+			}
+			if hasBCnt && len(r.bottles) != int(bCntF) {
+				r.bottles = make([]psDriftBottle, max(0, int(bCntF)))
+			}
+			r.mu.Unlock()
+
+			wm, _ := world["weather_mode"].(string)
+			dp, _ := world["day_phase"].(float64)
+			wt, _ := world["weather_timer"].(float64)
+			ri, _ := world["rain_intensity"].(float64)
+
+			var sampled []lanhub.EntityState
+			if wsClient != nil {
+				sampled = wsClient.Interpolator().Sample(time.Now())
+			}
+			wires := make([]psPlayerWire, 0, len(sampled))
+			for _, es := range sampled {
+				wires = append(wires, psEntityToWire(es))
+			}
+
+			st.mu.Lock()
+			if _, known := psWeather[wm]; known {
+				st.eng.weatherMode = wm
+				st.eng.dayPhase = float32(dp)
+				if wt > 0 {
+					st.eng.weatherTimer = float32(wt)
+					st.eng.rainIntensity = clampF32(float32(ri), 0, 1)
+				}
+				st.eng.gust = psGust(st.eng.weatherMode, st.eng.weatherTimer)
+			}
+			st.eng.applyHermiteRemotePlayers(wires, selfID, 0)
+			st.mu.Unlock()
+		},
+		OnEvent: func(ev lanhub.RoomEvent) {
+			switch ev.Kind {
+			case "note_add":
+				if txt := strings.TrimSpace(ev.Text); txt != "" {
+					r.mu.Lock()
+					r.addNoteLocked(ev.ActorName, txt)
+					r.mu.Unlock()
+				}
+			case "note_like":
+				r.mu.Lock()
+				r.likeNoteLocked(ev.TargetID)
+				r.mu.Unlock()
+			case "ripple", "wave":
+				st.mu.Lock()
+				st.eng.applyRemoteEvent(psNetEvent{
+					Scene:     ev.Scene,
+					Kind:      ev.Kind,
+					ActorID:   ev.ActorID,
+					ActorName: ev.ActorName,
+					X:         ev.X,
+					Y:         ev.Y,
+					Text:      ev.Text,
+				})
+				st.mu.Unlock()
+			}
+		},
+	})
+
+	r.mu.Lock()
+	r.wsClient = wsClient
+	r.mu.Unlock()
+
 	st.mu.Lock()
+	if wsClient != nil {
+		rc := wsClient
+		st.eng.netSampleFn = func(now time.Time) ([]psPlayerWire, string) {
+			sampled := rc.Interpolator().Sample(now)
+			out := make([]psPlayerWire, 0, len(sampled))
+			for _, es := range sampled {
+				out = append(out, psEntityToWire(es))
+			}
+			return out, selfID
+		}
+	}
 	st.eng.playerBubble = "空降「" + info.RoomName + "」啦！"
 	st.eng.playerBubTTL = 3.4
 	st.mu.Unlock()
 
-	// Run one immediate sync so remote players & notes appear right away, then 150ms ticker.
-	go func() {
-		s.pixelStrollClientSyncOnce(st, addr)
-		tk := time.NewTicker(150 * time.Millisecond)
+	// Stream local player kinematics at 30 Hz (33ms) over TCP_NODELAY WebSocket;
+	// fallback to HTTP /stroll/sync only if connecting to a legacy host without /stroll/ws.
+	go func(rc *lanhub.RoomClient) {
+		if rc != nil && rc.Connected() {
+			rc.SendEntity(psWireToEntity(s.buildSelfPlayerWire(st)))
+		}
+		tk := time.NewTicker(33 * time.Millisecond)
 		defer tk.Stop()
+		fallbackTick := 0
 		for {
 			select {
 			case <-stopCh:
 				return
 			case <-tk.C:
-				s.pixelStrollClientSyncOnce(st, addr)
+				if rc != nil && rc.Connected() {
+					rc.SendEntity(psWireToEntity(s.buildSelfPlayerWire(st)))
+				} else {
+					fallbackTick++
+					if fallbackTick%5 == 1 {
+						s.pixelStrollClientSyncOnce(st, addr)
+					}
+				}
 			}
 		}
-	}()
+	}(wsClient)
 
 	s.pixelStrollInvalidate()
 	return info, nil
@@ -438,6 +775,8 @@ func (s *Shell) pixelStrollLeaveRoom() {
 	ln := r.httpLn
 	hStop := r.hostStopCh
 	cStop := r.clientStopCh
+	hubRm := r.hubRoom
+	wsCli := r.wsClient
 	r.mode = "solo"
 	r.roomName = ""
 	r.hostAddr = ""
@@ -447,6 +786,9 @@ func (s *Shell) pixelStrollLeaveRoom() {
 	r.httpLn = nil
 	r.hostStopCh = nil
 	r.clientStopCh = nil
+	r.hubRoom = nil
+	r.hostInterp = nil
+	r.wsClient = nil
 	r.hostPlayers = map[string]*psHostPlayerRec{}
 	r.outboxEvents = nil
 	r.mu.Unlock()
@@ -456,6 +798,12 @@ func (s *Shell) pixelStrollLeaveRoom() {
 	}
 	if cStop != nil {
 		close(cStop)
+	}
+	if wsCli != nil {
+		_ = wsCli.Close()
+	}
+	if hubRm != nil {
+		hubRm.Close()
 	}
 	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -482,20 +830,44 @@ func (s *Shell) pixelStrollLeaveRoom() {
 
 	st.mu.Lock()
 	if st.eng != nil {
+		st.eng.netSampleFn = nil
 		st.eng.remotePlayers = nil
 	}
 	st.mu.Unlock()
 	s.pixelStrollInvalidate()
 }
 
-// ScanLANHosts discovers open Pixel Stroll hosts on the LAN by probing A2A peers.
+// ScanLANHosts discovers open Pixel Stroll hosts on the LAN via UDP subnet beacons + A2A peers.
 func (s *Shell) pixelStrollScanLANHosts() {
 	st := s.pixelStroll()
 	node := s.A2ANode()
-	if node == nil {
-		return
-	}
+	hub := s.LANHub()
 	go func() {
+		if hub != nil {
+			uCtx, uCancel := context.WithTimeout(context.Background(), 380*time.Millisecond)
+			sums := hub.DiscoverLANRooms(uCtx, pixelStrollModuleID)
+			uCancel()
+			for _, sum := range sums {
+				if sum.HostAddr == "" {
+					continue
+				}
+				st.room.mu.Lock()
+				if st.room.hostAddr != sum.HostAddr {
+					st.room.discovered[sum.HostAddr] = psDiscoveredHost{
+						RoomName:    sum.Name,
+						HostName:    sum.HostName,
+						Addr:        sum.HostAddr,
+						PlayerCount: max(1, sum.PeerCount),
+						LastSeen:    time.Now(),
+					}
+				}
+				st.room.mu.Unlock()
+			}
+		}
+		if node == nil {
+			s.pixelStrollInvalidate()
+			return
+		}
 		dCtx, dCancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
 		node.Discover(dCtx, 0)
 		dCancel()
@@ -593,6 +965,8 @@ func (s *Shell) buildSelfPlayerWire(st *pixelStrollState) psPlayerWire {
 		Outfit:  e.playerOutfit,
 		X:       e.playerX,
 		Y:       e.playerY,
+		VX:      e.playerVX,
+		VY:      e.playerVY,
 		Facing:  e.playerFacing,
 		Moving:  moving,
 		Fishing: e.fishing.active,
@@ -921,13 +1295,28 @@ func (st *pixelStrollState) emitRoomEvent(s *Shell, kind string, x, y float32, t
 	ev := psNetEvent{Scene: scene, Kind: kind, ActorID: selfID, ActorName: selfName, X: x, Y: y, Text: text}
 	rm := st.room
 	rm.mu.Lock()
-	switch rm.mode {
+	mode := rm.mode
+	hubRm := rm.hubRoom
+	wsCli := rm.wsClient
+	switch mode {
 	case "host":
 		rm.appendEventLocked(ev)
 	case "client":
-		rm.outboxEvents = append(rm.outboxEvents, ev)
+		if wsCli == nil || !wsCli.Connected() {
+			rm.outboxEvents = append(rm.outboxEvents, ev)
+		}
 	}
 	rm.mu.Unlock()
+
+	if mode == "host" && hubRm != nil {
+		hubRm.EmitRoomEvent(lanhub.Participant{ID: selfID, Name: selfName}, lanhub.RoomEvent{
+			Scene: scene, Kind: kind, ActorID: selfID, ActorName: selfName, X: x, Y: y, Text: text,
+		})
+	} else if mode == "client" && wsCli != nil && wsCli.Connected() {
+		wsCli.SendEvent(lanhub.RoomEvent{
+			Scene: scene, Kind: kind, ActorID: selfID, ActorName: selfName, X: x, Y: y, Text: text,
+		})
+	}
 }
 
 func (st *pixelStrollState) postBulletinNote(s *Shell, text string) (psTownNote, bool) {
@@ -939,15 +1328,30 @@ func (st *pixelStrollState) postBulletinNote(s *Shell, text string) (psTownNote,
 	rm := st.room
 	rm.mu.Lock()
 	var note psTownNote
-	if rm.mode == "client" {
-		rm.outboxEvents = append(rm.outboxEvents, psNetEvent{
-			Kind: "note_add", ActorID: selfID, ActorName: selfName, Text: text,
-		})
-		note = rm.addNoteLocked(selfName, text) // optimistic local preview until next 150ms sync
+	mode := rm.mode
+	hubRm := rm.hubRoom
+	wsCli := rm.wsClient
+	if mode == "client" {
+		if wsCli == nil || !wsCli.Connected() {
+			rm.outboxEvents = append(rm.outboxEvents, psNetEvent{
+				Kind: "note_add", ActorID: selfID, ActorName: selfName, Text: text,
+			})
+		}
+		note = rm.addNoteLocked(selfName, text)
 	} else {
 		note = rm.addNoteLocked(selfName, text)
 	}
 	rm.mu.Unlock()
+
+	if mode == "host" && hubRm != nil {
+		hubRm.EmitRoomEvent(lanhub.Participant{ID: selfID, Name: selfName}, lanhub.RoomEvent{
+			Kind: "note_add", ActorID: selfID, ActorName: selfName, Text: text,
+		})
+	} else if mode == "client" && wsCli != nil && wsCli.Connected() {
+		wsCli.SendEvent(lanhub.RoomEvent{
+			Kind: "note_add", ActorID: selfID, ActorName: selfName, Text: text,
+		})
+	}
 
 	st.mu.Lock()
 	st.eng.playerBubble = "在公告栏贴了一张新便签！"
@@ -962,12 +1366,25 @@ func (st *pixelStrollState) likeBulletinNote(s *Shell, noteID string) {
 	rm := st.room
 	rm.mu.Lock()
 	rm.likeNoteLocked(noteID)
-	if rm.mode == "client" {
+	mode := rm.mode
+	hubRm := rm.hubRoom
+	wsCli := rm.wsClient
+	if mode == "client" && (wsCli == nil || !wsCli.Connected()) {
 		rm.outboxEvents = append(rm.outboxEvents, psNetEvent{
 			Kind: "note_like", ActorID: selfID, ActorName: selfName, TargetID: noteID,
 		})
 	}
 	rm.mu.Unlock()
+
+	if mode == "host" && hubRm != nil {
+		hubRm.EmitRoomEvent(lanhub.Participant{ID: selfID, Name: selfName}, lanhub.RoomEvent{
+			Kind: "note_like", ActorID: selfID, ActorName: selfName, TargetID: noteID,
+		})
+	} else if mode == "client" && wsCli != nil && wsCli.Connected() {
+		wsCli.SendEvent(lanhub.RoomEvent{
+			Kind: "note_like", ActorID: selfID, ActorName: selfName, TargetID: noteID,
+		})
+	}
 }
 
 func (st *pixelStrollState) tossDriftBottle(s *Shell, text string) (psDriftBottle, bool) {
@@ -979,15 +1396,25 @@ func (st *pixelStrollState) tossDriftBottle(s *Shell, text string) (psDriftBottl
 	rm := st.room
 	rm.mu.Lock()
 	var b psDriftBottle
-	if rm.mode == "client" {
-		rm.outboxEvents = append(rm.outboxEvents, psNetEvent{
-			Kind: "bottle_toss", ActorID: selfID, ActorName: selfName, Text: text,
-		})
+	mode := rm.mode
+	wsCli := rm.wsClient
+	if mode == "client" {
+		if wsCli == nil || !wsCli.Connected() {
+			rm.outboxEvents = append(rm.outboxEvents, psNetEvent{
+				Kind: "bottle_toss", ActorID: selfID, ActorName: selfName, Text: text,
+			})
+		}
 		b = psDriftBottle{Author: selfName, Text: text, CreatedAt: time.Now().Format("15:04")}
 	} else {
 		b = rm.tossBottleLocked(selfName, text)
 	}
 	rm.mu.Unlock()
+
+	if mode == "client" && wsCli != nil && wsCli.Connected() {
+		wsCli.SendEvent(lanhub.RoomEvent{
+			Kind: "bottle_toss", ActorID: selfID, ActorName: selfName, Text: text,
+		})
+	}
 
 	st.mu.Lock()
 	rx := streamCenterX(668)
@@ -1005,41 +1432,43 @@ func (st *pixelStrollState) requestBottleOnCatch(s *Shell) (psDriftBottle, bool)
 	selfID, selfName := st.selfIdentity(s)
 	rm := st.room
 	rm.mu.Lock()
-	defer rm.mu.Unlock()
-	if rm.mode == "client" {
-		if len(rm.bottles) > 0 {
+	mode := rm.mode
+	wsCli := rm.wsClient
+	hasBottles := len(rm.bottles) > 0
+	if mode != "client" {
+		b, ok := rm.popBottleLocked()
+		rm.mu.Unlock()
+		return b, ok
+	}
+	if wsCli == nil || !wsCli.Connected() {
+		if hasBottles {
 			rm.outboxEvents = append(rm.outboxEvents, psNetEvent{
 				Kind: "bottle_fish", ActorID: selfID, ActorName: selfName,
 			})
 		}
+		rm.mu.Unlock()
 		return psDriftBottle{}, false
 	}
-	return rm.popBottleLocked()
+	rm.mu.Unlock()
+
+	if !hasBottles {
+		return psDriftBottle{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	rep, err := wsCli.CallEvent(ctx, lanhub.RoomEvent{
+		Kind: "bottle_fish", ActorID: selfID, ActorName: selfName,
+	})
+	if err == nil && rep != nil && rep["fished_bottle"] != nil {
+		raw, _ := json.Marshal(rep["fished_bottle"])
+		var b psDriftBottle
+		if json.Unmarshal(raw, &b) == nil && b.Text != "" {
+			return b, true
+		}
+	}
+	return psDriftBottle{}, false
 }
 
 func psDetectLocalIPv4() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return "127.0.0.1"
-	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok || ipNet.IP == nil {
-				continue
-			}
-			v4 := ipNet.IP.To4()
-			if v4 != nil && !v4.IsLoopback() {
-				return v4.String()
-			}
-		}
-	}
-	return "127.0.0.1"
+	return lanhub.PrimaryLANIPv4()
 }

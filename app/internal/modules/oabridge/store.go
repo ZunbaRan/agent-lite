@@ -18,15 +18,21 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"agentlite/internal/modules/oabridge/designcore"
+	"agentlite/internal/modules/oabridge/docscore"
+	"agentlite/internal/modules/oabridge/dscore"
+	"agentlite/internal/modules/oabridge/sheetscore"
+	"agentlite/internal/modules/oabridge/slidescore"
+	"agentlite/internal/modules/oabridge/wbcore"
 	"github.com/google/uuid"
 )
 
 const (
+	TypeDocs         = "docs"
 	TypeDesign       = "design"
 	TypeDesignSystem = "design-system"
 	TypeSlides       = "slides"
@@ -42,6 +48,7 @@ const (
 )
 
 var validStudioTypes = map[string]bool{
+	TypeDocs:         true,
 	TypeDesign:       true,
 	TypeDesignSystem: true,
 	TypeSlides:       true,
@@ -54,6 +61,8 @@ func IsStudioType(t string) bool { return validStudioTypes[t] }
 
 func StudioTypeTitle(t string) string {
 	switch t {
+	case TypeDocs:
+		return "协作云文档 (Docs)"
 	case TypeDesign:
 		return "Design 无限画布"
 	case TypeDesignSystem:
@@ -69,6 +78,75 @@ func StudioTypeTitle(t string) string {
 	default:
 		return t
 	}
+}
+
+// CheckFinding represents one project validation error/warning/info.
+type CheckFinding struct {
+	File    string `json:"file"`
+	Level   string `json:"level"` // "error" | "warning" | "info"
+	Message string `json:"message"`
+	Line    int    `json:"line,omitempty"`
+}
+
+// ScaffoldArtifact initializes a new Studio project folder on disk using the
+// corresponding self-owned pure-Go subpackage engine.
+func ScaffoldArtifact(absRoot, artType, title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = filepath.Base(absRoot)
+	}
+	switch artType {
+	case TypeDocs:
+		return docscore.Scaffold(absRoot, title)
+	case TypeSheets:
+		return sheetscore.Scaffold(absRoot, title)
+	case TypeWhiteboard:
+		return wbcore.Scaffold(absRoot, title)
+	case TypeDesign:
+		return designcore.Scaffold(absRoot, title)
+	case TypeSlides:
+		return slidescore.Scaffold(absRoot, title)
+	case TypeDesignSystem:
+		return dscore.Scaffold(absRoot, title)
+	case TypeVerify:
+		return scaffoldVerify(absRoot, title)
+	default:
+		return fmt.Errorf("unknown studio artifact type %q", artType)
+	}
+}
+
+func scaffoldVerify(absRoot, title string) error {
+	proj := NewProjectStore(absRoot)
+	dst, err := proj.ResolveJailed(path.Join("project", "verify.json"))
+	if err != nil {
+		return err
+	}
+	if _, statErr := os.Stat(dst); statErr == nil {
+		return nil
+	}
+	doc := map[string]any{
+		"v":     1,
+		"title": title,
+		"spec": map[string]any{
+			"label": "设计定稿",
+			"url":   "",
+			"file":  "",
+			"image": "",
+		},
+		"build": map[string]any{
+			"label": "实现产物",
+			"url":   "",
+			"file":  "",
+			"image": "",
+		},
+		"checks":   []any{},
+		"evidence": []any{},
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(dst, append(raw, '\n'), 0o644)
 }
 
 // HTTPError carries an HTTP status, Open Artifacts error code, and optional extra payload.
@@ -121,8 +199,12 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmpName, dst)
 }
 
-// DetectType inspects `root` for one of the 6 studio marker files.
+// DetectType inspects `root` for one of the 7 explicit studio marker files.
+// Plain folders containing ordinary `.md` files without `project/doc.json` are never matched.
 func DetectType(root string) string {
+	if docscore.IsDocsFolder(root) {
+		return TypeDocs
+	}
 	checks := []struct {
 		typ    string
 		marker string
@@ -144,6 +226,9 @@ func DetectType(root string) string {
 
 // ReadIndexTitle extracts the human-readable title from an artifact folder's marker file.
 func ReadIndexTitle(root, artType string) string {
+	if artType == TypeDocs {
+		return docscore.ReadTitle(root)
+	}
 	var marker string
 	switch artType {
 	case TypeDesign:
@@ -251,6 +336,23 @@ func ScanWorkspaceArtifacts(workspaceDir string) []DetectedArtifact {
 }
 
 func folderMarkerMtime(root, typ string) time.Time {
+	if typ == TypeDocs {
+		var latest time.Time
+		if st, err := os.Stat(filepath.Join(root, filepath.FromSlash(docscore.MarkerRelPath))); err == nil {
+			latest = st.ModTime()
+		}
+		if entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(docscore.PagesRelDir))); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
+					continue
+				}
+				if info, ierr := ent.Info(); ierr == nil && info.ModTime().After(latest) {
+					latest = info.ModTime()
+				}
+			}
+		}
+		return latest
+	}
 	var p string
 	switch typ {
 	case TypeDesign:
@@ -262,10 +364,17 @@ func folderMarkerMtime(root, typ string) time.Time {
 	case TypeVerify:
 		p = filepath.Join(root, "project", "verify.json")
 	case TypeSheets:
-		p = filepath.Join(root, "sheet", "edits.jsonl")
-		if _, err := os.Stat(p); err != nil {
-			p = filepath.Join(root, "sheet", "sheet.json")
+		var latest time.Time
+		for _, rel := range []string{
+			sheetscore.WorkbookRelPath,
+			filepath.FromSlash(sheetscore.MarkerRelPath),
+			filepath.FromSlash(sheetscore.LegacyEditsRelPath),
+		} {
+			if st, err := os.Stat(filepath.Join(root, rel)); err == nil && st.ModTime().After(latest) {
+				latest = st.ModTime()
+			}
 		}
+		return latest
 	case TypeWhiteboard:
 		p = filepath.Join(root, "db", "board", "meta.json")
 	}
@@ -1184,6 +1293,74 @@ func (d *DbStore) Write(writes []DbWriteOp) (epoch string, seq int64, changes ma
 	}
 	if len(conflicts) > 0 {
 		return "", 0, nil, nil, newHTTPError(409, "conflict", "Documents changed since they were read.", map[string]any{"paths": conflicts})
+	}
+
+	// Auto-sync `board/meta.order` when `elements/<id>` documents are added or deleted
+	// in a batch that did not explicitly write `board/meta`.
+	if !stagedSet["board/meta"] {
+		if metaDoc, merr := d.readDocUnlocked("board/meta"); merr == nil && metaDoc != nil {
+			var orderList []string
+			orderValid := false
+			if rawOrder, exists := metaDoc["order"]; !exists || rawOrder == nil {
+				orderValid = true
+			} else if arr, ok := rawOrder.([]any); ok {
+				orderValid = true
+				for _, item := range arr {
+					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+						orderList = append(orderList, s)
+					}
+				}
+			} else if sarr, ok := rawOrder.([]string); ok {
+				orderValid = true
+				orderList = append(orderList, sarr...)
+			}
+			if orderValid {
+				metaChanged := false
+				inOrder := make(map[string]bool, len(orderList))
+				for _, id := range orderList {
+					inOrder[id] = true
+				}
+				removed := map[string]bool{}
+				for _, w := range writes {
+					parts, verr := validateDbDocPath(w.Path, false)
+					if verr != nil || len(parts) != 2 || parts[0] != "elements" {
+						continue
+					}
+					elID := parts[1]
+					normPath := "elements/" + elID
+					if !stagedSet[normPath] {
+						continue
+					}
+					if staged[normPath] == nil {
+						if inOrder[elID] && !removed[elID] {
+							removed[elID] = true
+							metaChanged = true
+						}
+					} else {
+						if removed[elID] {
+							delete(removed, elID)
+						}
+						if !inOrder[elID] {
+							inOrder[elID] = true
+							orderList = append(orderList, elID)
+							metaChanged = true
+						}
+					}
+				}
+				if metaChanged {
+					nextOrder := make([]any, 0, len(orderList))
+					for _, id := range orderList {
+						if !removed[id] {
+							nextOrder = append(nextOrder, id)
+						}
+					}
+					clonedMeta := maps.Clone(metaDoc)
+					clonedMeta["order"] = nextOrder
+					staged["board/meta"] = clonedMeta
+					stagedSet["board/meta"] = true
+				}
+			}
+		}
 	}
 
 	changes = map[string]map[string]any{}
@@ -2112,782 +2289,13 @@ func (h *HistoryStore) Restore(n int, filterPaths []string, author HistoryAuthor
 	return newN, changes, nil
 }
 
-// ---------- Sheet Workbook Host (`sheet/`) ----------
+// ---------- Sheet Workbook Host Aliases (`sheetscore`) ----------
 
-type SheetMeta struct {
-	ID        string `json:"id"`
-	CreatedAt string `json:"createdAt"`
-	Title     string `json:"title"`
-}
+// SheetViewer aliases sheetscore.Viewer for source compatibility across oabridge callers.
+type SheetViewer = sheetscore.Viewer
 
-type SheetViewer struct {
-	ID      string
-	Name    string
-	CanEdit bool
-	IsOwner bool
-}
-
-type SheetHost struct {
-	mu          sync.Mutex
-	proj        *ProjectStore
-	wasm        *wasmSheetsEngine
-	cores       *coresVM
-	meta        SheetMeta
-	newest      int
-	locale      string
-	sessionPtr  uint32
-	edits       []StoredEdit
-	timeZone    string
-	peopleNames map[string]string
-	onFrame     func(frame map[string]any)
-}
-
-func NewSheetHost(proj *ProjectStore, title string, onFrame func(map[string]any)) (*SheetHost, error) {
-	wasmEng, err := getWasmSheetsEngine()
-	if err != nil {
-		return nil, err
-	}
-	cores, err := getCoresVM()
-	if err != nil {
-		return nil, err
-	}
-	newest, locale, err := cores.EngineInfo()
-	if err != nil {
-		return nil, err
-	}
-	ptr, err := wasmEng.NewSession()
-	if err != nil {
-		return nil, err
-	}
-	sh := &SheetHost{
-		proj:        proj,
-		wasm:        wasmEng,
-		cores:       cores,
-		newest:      newest,
-		locale:      locale,
-		sessionPtr:  ptr,
-		peopleNames: map[string]string{"owner": "Owner"},
-		onFrame:     onFrame,
-	}
-	if err := sh.ensureMetaUnlocked(title); err != nil {
-		wasmEng.FreeSession(ptr)
-		return nil, err
-	}
-	if err := sh.reloadUnlocked(); err != nil {
-		wasmEng.FreeSession(ptr)
-		return nil, err
-	}
-	return sh, nil
-}
-
-func (s *SheetHost) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sessionPtr != 0 {
-		s.wasm.FreeSession(s.sessionPtr)
-		s.sessionPtr = 0
-	}
-}
-
-func (s *SheetHost) Title() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.meta.Title
-}
-
-func (s *SheetHost) Revision() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.edits)
-}
-
-func (s *SheetHost) ensureMetaUnlocked(fallbackTitle string) error {
-	metaAbs, err := s.proj.ResolveJailed(path.Join("sheet", "sheet.json"))
-	if err != nil {
-		return err
-	}
-	if raw, rerr := os.ReadFile(metaAbs); rerr == nil {
-		var m SheetMeta
-		if json.Unmarshal(raw, &m) == nil && m.ID != "" {
-			if strings.TrimSpace(m.Title) == "" {
-				m.Title = "Untitled sheet"
-			}
-			s.meta = m
-			return nil
-		}
-	}
-	t := strings.TrimSpace(fallbackTitle)
-	if t == "" {
-		t = "Untitled sheet"
-	}
-	m := SheetMeta{
-		ID:        uuid.NewString(),
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		Title:     t,
-	}
-	raw, _ := json.MarshalIndent(m, "", "  ")
-	if err := writeFileAtomic(metaAbs, append(raw, '\n'), 0o644); err != nil {
-		return err
-	}
-	s.meta = m
-	return nil
-}
-
-func (s *SheetHost) reloadUnlocked() error {
-	editsAbs, err := s.proj.ResolveJailed(path.Join("sheet", "edits.jsonl"))
-	if err != nil {
-		return err
-	}
-	var edits []StoredEdit
-	if raw, rerr := os.ReadFile(editsAbs); rerr == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			var e StoredEdit
-			if json.Unmarshal([]byte(line), &e) != nil || e.Revision != len(edits)+1 {
-				break
-			}
-			edits = append(edits, e)
-		}
-	}
-	newPtr, err := s.wasm.NewSession()
-	if err != nil {
-		return err
-	}
-	var allOps []any
-	for _, e := range edits {
-		allOps = append(allOps, e.Ops...)
-	}
-	if len(allOps) > 0 {
-		req, _ := json.Marshal(map[string]any{"kind": "apply", "ops": allOps})
-		ansStr, aerr := s.wasm.SessionAnswerJSON(newPtr, string(req))
-		if aerr != nil {
-			s.wasm.FreeSession(newPtr)
-			return aerr
-		}
-		var ans map[string]any
-		_ = json.Unmarshal([]byte(ansStr), &ans)
-		if ans["kind"] != "applied" {
-			s.wasm.FreeSession(newPtr)
-			return fmt.Errorf("sheet edits failed to apply: %v", ans["refusal"])
-		}
-	}
-	if s.sessionPtr != 0 {
-		s.wasm.FreeSession(s.sessionPtr)
-	}
-	s.sessionPtr = newPtr
-	s.edits = edits
-	s.timeZone = ""
-	for _, e := range edits {
-		s.noteTimeZoneUnlocked(e)
-	}
-	return nil
-}
-
-func (s *SheetHost) noteTimeZoneUnlocked(e StoredEdit) bool {
-	before := s.timeZone
-	for _, opRaw := range e.Ops {
-		op, ok := opRaw.(map[string]any)
-		if !ok {
-			continue
-		}
-		tz, _ := op["timeZone"].(string)
-		switch op["kind"] {
-		case "setTimeZone":
-			s.timeZone = tz
-		case "adoptTimeZone":
-			if s.timeZone == "" {
-				s.timeZone = tz
-			}
-		}
-	}
-	return s.timeZone != before
-}
-
-func (s *SheetHost) listWidgetsUnlocked() []SheetWidget {
-	dir, err := s.proj.ResolveJailed(path.Join("sheet", "widgets"))
-	if err != nil {
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	var out []SheetWidget
-	for _, ent := range entries {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
-			continue
-		}
-		raw, rerr := os.ReadFile(filepath.Join(dir, ent.Name()))
-		if rerr != nil {
-			continue
-		}
-		var w SheetWidget
-		if json.Unmarshal(raw, &w) == nil && w.ID != "" {
-			out = append(out, w)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
-func (s *SheetHost) widgetsMapUnlocked() (map[string]SheetWidget, map[string]string) {
-	list := s.listWidgetsUnlocked()
-	byID := make(map[string]SheetWidget, len(list))
-	pub := make(map[string]string, len(list))
-	for _, w := range list {
-		byID[w.ID] = w
-		if w.Published != nil {
-			pub[w.ID] = *w.Published
-		}
-	}
-	return byID, pub
-}
-
-func (s *SheetHost) actorOfUnlocked(by string) map[string]any {
-	if by == "agent" {
-		return map[string]any{"personId": s.cores.PersonID("owner"), "isAgent": true}
-	}
-	return map[string]any{"personId": s.cores.PersonID(by), "isAgent": false}
-}
-
-func (s *SheetHost) SnapshotFrames(v SheetViewer) []map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if v.Name != "" {
-		s.peopleNames[v.ID] = v.Name
-	}
-	return []map[string]any{
-		s.snapshotForUnlocked(v),
-		s.clockFrameUnlocked(),
-	}
-}
-
-func (s *SheetHost) snapshotForUnlocked(v SheetViewer) map[string]any {
-	widgets := s.listWidgetsUnlocked()
-	wSummaries := make([]map[string]any, 0, len(widgets))
-	for _, w := range widgets {
-		wSummaries = append(wSummaries, map[string]any{"id": w.ID, "pub": w.Pub})
-	}
-	return map[string]any{
-		"phase":               "snapshot",
-		"workbookId":          s.meta.ID,
-		"createdAt":           s.meta.CreatedAt,
-		"revision":            len(s.edits),
-		"newestFormatVersion": s.newest,
-		"clock":               s.cores.ClockReading(s.timeZone),
-		"widgets":             wSummaries,
-		"viewer": map[string]any{
-			"personId": s.cores.PersonID(v.ID),
-			"canEdit":  v.CanEdit,
-			"isOwner":  v.IsOwner,
-		},
-	}
-}
-
-func (s *SheetHost) clockFrameUnlocked() map[string]any {
-	c := maps.Clone(s.cores.ClockReading(s.timeZone))
-	c["phase"] = "clock"
-	return c
-}
-
-func (s *SheetHost) appendEditUnlocked(v, base int, ops []any, opID, by string) (StoredEdit, error) {
-	edit := StoredEdit{
-		Revision: len(s.edits) + 1,
-		V:        v,
-		Base:     base,
-		Ops:      ops,
-		OpID:     opID,
-		By:       by,
-		At:       time.Now().UTC().Format(time.RFC3339),
-	}
-	line, err := json.Marshal(edit)
-	if err != nil {
-		return StoredEdit{}, err
-	}
-	editsAbs, err := s.proj.ResolveJailed(path.Join("sheet", "edits.jsonl"))
-	if err != nil {
-		return StoredEdit{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(editsAbs), 0o755); err != nil {
-		return StoredEdit{}, err
-	}
-	f, err := os.OpenFile(editsAbs, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return StoredEdit{}, err
-	}
-	_, werr := f.Write(append(line, '\n'))
-	_ = f.Close()
-	if werr != nil {
-		return StoredEdit{}, werr
-	}
-	s.edits = append(s.edits, edit)
-	tzChanged := s.noteTimeZoneUnlocked(edit)
-	if s.onFrame != nil {
-		s.onFrame(map[string]any{
-			"phase":    "edit",
-			"revision": edit.Revision,
-			"v":        edit.V,
-			"base":     edit.Base,
-			"ops":      edit.Ops,
-			"actor":    s.actorOfUnlocked(edit.By),
-		})
-		if tzChanged {
-			s.onFrame(s.clockFrameUnlocked())
-		}
-	}
-	return edit, nil
-}
-
-func (s *SheetHost) applyOpsUnlocked(ops []any) (bool, string) {
-	req, _ := json.Marshal(map[string]any{"kind": "apply", "ops": ops})
-	ansStr, err := s.wasm.SessionAnswerJSON(s.sessionPtr, string(req))
-	if err != nil {
-		return false, "engineError"
-	}
-	var ans map[string]any
-	_ = json.Unmarshal([]byte(ansStr), &ans)
-	if ans["kind"] == "applied" {
-		return true, ""
-	}
-	ref, _ := ans["refusal"].(string)
-	if ref == "" {
-		ref, _ = ans["kind"].(string)
-	}
-	return false, ref
-}
-
-// PageRead handles `POST _api/sheet/read`.
-func (s *SheetHost) PageRead(req map[string]any, v SheetViewer) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if v.Name != "" {
-		s.peopleNames[v.ID] = v.Name
-	}
-	kind, _ := req["kind"].(string)
-	switch kind {
-	case "snapshot":
-		return s.snapshotForUnlocked(v)
-	case "load":
-		from := 0
-		if f, ok := asInt(req["from"]); ok && f >= 0 {
-			from = min(f, len(s.edits))
-		}
-		return s.loadPageUnlocked(from, len(s.edits))
-	case "loadAtRevision":
-		rev, ok := asInt(req["revision"])
-		if !ok || rev < 0 || rev > len(s.edits) {
-			return map[string]any{"kind": "refused", "refusal": "unknownRevision"}
-		}
-		return s.loadPageUnlocked(0, rev)
-	case "people":
-		colors := []string{"#3987e5", "#d95926", "#0ca30c", "#8173e3", "#d55181", "#199e70"}
-		var people []map[string]any
-		seen := map[string]bool{}
-		addPerson := func(id, name string) {
-			pid := s.cores.PersonID(id)
-			if seen[pid] {
-				return
-			}
-			seen[pid] = true
-			people = append(people, map[string]any{
-				"personId": pid,
-				"name":     name,
-				"color":    colors[(len(seen)-1)%len(colors)],
-			})
-		}
-		addPerson("owner", s.peopleNames["owner"])
-		for id, name := range s.peopleNames {
-			addPerson(id, name)
-		}
-		return map[string]any{"kind": "people", "people": people}
-	case "versions", "namedVersions", "versionsWithChanges":
-		return map[string]any{"kind": kind, "rows": s.versionRowsUnlocked(kind == "namedVersions")}
-	case "sheets":
-		_, pub := s.widgetsMapUnlocked()
-		ans, err := s.cores.SheetAgentRead(s.edits, s.timeZone, map[string]any{"kind": "readSheets"}, nil, pub)
-		if err != nil {
-			return map[string]any{"kind": "refused", "refusal": "engineError"}
-		}
-		return map[string]any{
-			"kind":     "sheets",
-			"revision": len(s.edits),
-			"locale":   s.locale,
-			"sheets":   ans["sheets"],
-		}
-	case "editsThatRestore", "editsThatUndo":
-		return map[string]any{"kind": "editsToTakeBack", "revision": len(s.edits), "edits": []any{}}
-	case "cellHistory", "rowHistory":
-		return map[string]any{"kind": "cellHistory", "rows": []any{}, "truncated": false}
-	case "xlsxCharts":
-		return map[string]any{"kind": "xlsxCharts", "descriptions": []any{}}
-	default:
-		return map[string]any{"kind": "refused", "refusal": "unknownReadKind"}
-	}
-}
-
-func (s *SheetHost) loadPageUnlocked(from, rev int) map[string]any {
-	slice := s.edits[from:rev]
-	v := s.newest
-	if len(slice) > 0 {
-		v = 0
-		for _, e := range slice {
-			if e.V > v {
-				v = e.V
-			}
-		}
-	}
-	ops := []any{}
-	for _, e := range slice {
-		ops = append(ops, e.Ops...)
-	}
-	return map[string]any{
-		"kind":     "loadPage",
-		"from":     from,
-		"revision": rev,
-		"v":        v,
-		"ops":      ops,
-		"next":     nil,
-	}
-}
-
-func (s *SheetHost) versionRowsUnlocked(namedOnly bool) []map[string]any {
-	namesAbs, _ := s.proj.ResolveJailed(path.Join("sheet", "version-names.json"))
-	named := map[int]string{}
-	if raw, err := os.ReadFile(namesAbs); err == nil {
-		var m map[string]string
-		if json.Unmarshal(raw, &m) == nil {
-			for k, val := range m {
-				if rev, err := strconv.Atoi(k); err == nil && rev >= 1 && rev <= len(s.edits) && val != "" {
-					named[rev] = val
-				}
-			}
-		}
-	}
-	var rows []map[string]any
-	for i := len(s.edits) - 1; i >= 0 && len(rows) < 50; i-- {
-		e := s.edits[i]
-		name := named[e.Revision]
-		if namedOnly && name == "" {
-			continue
-		}
-		row := map[string]any{
-			"revision":      e.Revision,
-			"firstRevision": e.Revision,
-			"firstSeq":      e.Revision,
-			"at":            e.At,
-			"authors":       []any{s.actorOfUnlocked(e.By)},
-			"content":       map[string]any{"acts": []any{}},
-		}
-		if name != "" {
-			row["name"] = name
-		}
-		rows = append(rows, row)
-	}
-	return rows
-}
-
-// PageSend handles `POST _api/sheet/send`.
-func (s *SheetHost) PageSend(req map[string]any, v SheetViewer) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !v.CanEdit {
-		return map[string]any{"kind": "refused", "refusal": "notWriter"}
-	}
-	if kind, hasKind := req["kind"].(string); hasKind {
-		if kind == "setVersionName" {
-			rev, ok := asInt(req["revision"])
-			name, _ := req["name"].(string)
-			if !ok || rev < 1 || rev > len(s.edits) {
-				return map[string]any{"kind": "refused", "refusal": "unknownRevision"}
-			}
-			namesAbs, _ := s.proj.ResolveJailed(path.Join("sheet", "version-names.json"))
-			m := map[string]string{}
-			if raw, err := os.ReadFile(namesAbs); err == nil {
-				_ = json.Unmarshal(raw, &m)
-			}
-			trimmed := strings.TrimSpace(name)
-			if trimmed == "" {
-				delete(m, strconv.Itoa(rev))
-			} else {
-				m[strconv.Itoa(rev)] = trimmed
-			}
-			rawOut, _ := json.MarshalIndent(m, "", "  ")
-			_ = writeFileAtomic(namesAbs, append(rawOut, '\n'), 0o644)
-			var retName any
-			if trimmed != "" {
-				retName = trimmed
-			}
-			return map[string]any{"kind": "versionNamed", "revision": rev, "name": retName}
-		}
-		return map[string]any{"kind": "refused", "refusal": "unreadableEdit"}
-	}
-
-	opID, _ := req["opId"].(string)
-	if opID != "" {
-		for i := len(s.edits) - 1; i >= 0; i-- {
-			if s.edits[i].OpID == opID {
-				return map[string]any{"kind": "saved", "revision": s.edits[i].Revision}
-			}
-		}
-	}
-
-	// Page high-level edits (e.g. initial addSheet on blank workbook)
-	if editsVal, hasEdits := req["edits"]; hasEdits {
-		base, ok := asInt(req["base"])
-		if !ok || base != len(s.edits) {
-			return map[string]any{"kind": "refused", "refusal": "baseIsNotTheRevision", "revision": len(s.edits)}
-		}
-		widgetsByID, _ := s.widgetsMapUnlocked()
-		rec, _, err := s.cores.SheetRecordEdits(s.edits, editsVal, v.ID, widgetsByID)
-		if err != nil || rec == nil {
-			return map[string]any{"kind": "refused", "refusal": "changedNothing", "revision": base}
-		}
-		if applied, why := s.applyOpsUnlocked(rec.Ops); !applied {
-			return map[string]any{"kind": "refused", "refusal": why, "revision": len(s.edits)}
-		}
-		saved, err := s.appendEditUnlocked(rec.V, base, rec.Ops, opID, v.ID)
-		if err != nil {
-			return map[string]any{"kind": "refused", "refusal": "ioError"}
-		}
-		return map[string]any{"kind": "saved", "revision": saved.Revision}
-	}
-
-	ver, okV := asInt(req["v"])
-	base, okB := asInt(req["base"])
-	ops, okO := req["ops"].([]any)
-	if !okV || !okB || !okO || len(ops) == 0 {
-		return map[string]any{"kind": "refused", "refusal": "unreadableEdit"}
-	}
-	if ver > s.newest {
-		return map[string]any{"kind": "refused", "refusal": "unknownFormatVersion"}
-	}
-	if base > len(s.edits) {
-		return map[string]any{"kind": "refused", "refusal": "pageIsBehind"}
-	}
-	if applied, why := s.applyOpsUnlocked(ops); !applied {
-		if base < len(s.edits) {
-			why = "changedSince"
-		}
-		return map[string]any{"kind": "refused", "refusal": why}
-	}
-	saved, err := s.appendEditUnlocked(ver, base, ops, opID, v.ID)
-	if err != nil {
-		return map[string]any{"kind": "refused", "refusal": "ioError"}
-	}
-	return map[string]any{"kind": "saved", "revision": saved.Revision}
-}
-
-// PageWidget handles `POST _api/sheet/widget`.
-func (s *SheetHost) PageWidget(req map[string]any, v SheetViewer) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	verb, _ := req["verb"].(string)
-	switch verb {
-	case "create":
-		if !v.CanEdit {
-			return map[string]any{"kind": "refused", "refusal": "notWriter"}
-		}
-		code, ok := req["code"].(string)
-		if !ok {
-			return map[string]any{"kind": "refused", "refusal": "unreadableRequest"}
-		}
-		errs, errTexts, _, err := s.cores.ValidateChartCode(code)
-		if err != nil {
-			return map[string]any{"kind": "refused", "refusal": "compileFailed"}
-		}
-		wid := uuid.NewString()
-		pub := 1
-		var published *string
-		if len(errs) > 0 {
-			pub = 0
-		} else {
-			c := code
-			published = &c
-		}
-		w := SheetWidget{
-			ID:        wid,
-			Code:      code,
-			Pub:       pub,
-			Published: published,
-			Errors:    errs,
-			At:        time.Now().UTC().Format(time.RFC3339),
-		}
-		if wAbs, rerr := s.proj.ResolveJailed(path.Join("sheet", "widgets", wid+".json")); rerr == nil {
-			raw, _ := json.MarshalIndent(w, "", "  ")
-			_ = writeFileAtomic(wAbs, append(raw, '\n'), 0o644)
-		}
-		if pub > 0 && s.onFrame != nil {
-			s.onFrame(map[string]any{"phase": "widget", "id": wid, "pub": pub})
-		}
-		return map[string]any{
-			"kind": "widget",
-			"widget": map[string]any{
-				"id":     wid,
-				"code":   code,
-				"pub":    pub,
-				"errors": errTexts,
-			},
-		}
-	case "read":
-		id, _ := req["id"].(string)
-		byID, _ := s.widgetsMapUnlocked()
-		w, ok := byID[id]
-		if !ok {
-			return map[string]any{"kind": "refused", "refusal": "unknownWidget"}
-		}
-		_, errTexts, _, _ := s.cores.ValidateChartCode(w.Code)
-		return map[string]any{
-			"kind": "widget",
-			"widget": map[string]any{
-				"id":     w.ID,
-				"code":   w.Code,
-				"pub":    w.Pub,
-				"errors": errTexts,
-			},
-		}
-	case "projection":
-		id, _ := req["id"].(string)
-		byID, _ := s.widgetsMapUnlocked()
-		w, ok := byID[id]
-		if !ok {
-			return map[string]any{"kind": "refused", "refusal": "notAWidget"}
-		}
-		if w.Published == nil {
-			return map[string]any{"kind": "refused", "refusal": "unpublished"}
-		}
-		_, _, mod, err := s.cores.ValidateChartCode(*w.Published)
-		if err != nil || mod == "" {
-			return map[string]any{"kind": "refused", "refusal": "compileFailed"}
-		}
-		return map[string]any{"kind": "projection", "id": id, "module": mod}
-	case "delete":
-		if !v.CanEdit {
-			return map[string]any{"kind": "refused", "refusal": "notWriter"}
-		}
-		id, _ := req["id"].(string)
-		if wAbs, rerr := s.proj.ResolveJailed(path.Join("sheet", "widgets", id+".json")); rerr == nil {
-			_ = os.Remove(wAbs)
-		}
-		return map[string]any{"kind": "deleted"}
-	default:
-		return map[string]any{"kind": "refused", "refusal": "unknownVerb"}
-	}
-}
-
-func (s *SheetHost) ensureFirstSheetUnlocked() error {
-	if len(s.edits) > 0 {
-		return nil
-	}
-	widgetsByID, _ := s.widgetsMapUnlocked()
-	rec, _, err := s.cores.SheetRecordEdits(s.edits, []any{map[string]any{"kind": "addSheet", "name": "Sheet1"}}, "owner", widgetsByID)
-	if err != nil || rec == nil {
-		return err
-	}
-	if ok, why := s.applyOpsUnlocked(rec.Ops); !ok {
-		return fmt.Errorf("init Sheet1 refused: %s", why)
-	}
-	_, err = s.appendEditUnlocked(rec.V, 0, rec.Ops, "", "agent")
-	return err
-}
-
-// AgentRead runs a high-level sheet read (`readSheets`, `readCells`, etc.).
-func (s *SheetHost) AgentRead(payload any, atRev *int) (map[string]any, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if atRev == nil {
-		if err := s.ensureFirstSheetUnlocked(); err != nil {
-			return nil, err
-		}
-	}
-	_, pub := s.widgetsMapUnlocked()
-	return s.cores.SheetAgentRead(s.edits, s.timeZone, payload, atRev, pub)
-}
-
-// AgentUpdate applies a high-level `{kind: "applyEdits", base, edits}` batch as `"agent"`.
-func (s *SheetHost) AgentUpdate(payload map[string]any) (map[string]any, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	wasBlank := len(s.edits) == 0
-	if err := s.ensureFirstSheetUnlocked(); err != nil {
-		return nil, err
-	}
-	base, ok := asInt(payload["base"])
-	if !ok {
-		base = len(s.edits)
-	}
-	if wasBlank && base == 0 {
-		base = len(s.edits)
-	}
-	if base != len(s.edits) {
-		return nil, fmt.Errorf("baseIsNotTheRevision: sheet is at revision %d, not %d", len(s.edits), base)
-	}
-	editsVal, ok := payload["edits"]
-	if !ok {
-		return nil, errors.New("payload.edits is required")
-	}
-	widgetsByID, _ := s.widgetsMapUnlocked()
-	rec, changedNothing, err := s.cores.SheetRecordEdits(s.edits, editsVal, "owner", widgetsByID)
-	if err != nil {
-		return nil, err
-	}
-	if rec == nil {
-		return map[string]any{"revision": len(s.edits), "changedNothing": changedNothing}, nil
-	}
-	if ok, why := s.applyOpsUnlocked(rec.Ops); !ok {
-		return nil, fmt.Errorf("sheet refused edit: %s", why)
-	}
-	saved, err := s.appendEditUnlocked(rec.V, base, rec.Ops, "", "agent")
-	if err != nil {
-		return nil, err
-	}
-	res := map[string]any{"revision": saved.Revision}
-	if len(changedNothing) > 0 {
-		res["changedNothing"] = changedNothing
-	}
-	return res, nil
-}
-
-// AgentExport exports the current workbook to `.xlsx` or `.csv`.
-func (s *SheetHost) AgentExport(format, sheetName, outFile string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ensureFirstSheetUnlocked(); err != nil {
-		return "", err
-	}
-	var filename string
-	var data []byte
-	if strings.EqualFold(format, "csv") {
-		fn, csvText, err := s.cores.SheetExportCSV(s.edits, sheetName)
-		if err != nil {
-			return "", err
-		}
-		filename = fn
-		data = []byte(csvText)
-	} else {
-		_, pub := s.widgetsMapUnlocked()
-		fn, xlsxBytes, err := s.cores.SheetExportXLSX(s.edits, s.meta.Title, pub)
-		if err != nil {
-			return "", err
-		}
-		filename = fn
-		data = xlsxBytes
-	}
-	dst := strings.TrimSpace(outFile)
-	if dst == "" {
-		exportsDir, err := s.proj.ResolveJailed("exports")
-		if err != nil {
-			return "", err
-		}
-		dst = filepath.Join(exportsDir, filename)
-	}
-	if err := writeFileAtomic(dst, data, 0o644); err != nil {
-		return "", err
-	}
-	return dst, nil
-}
+// SheetHost aliases sheetscore.Host (100% pure-Go .xlsx & formula engine).
+type SheetHost = sheetscore.Host
 
 // ---------- Media Type Helpers ----------
 
@@ -2920,6 +2328,8 @@ var knownMimeByExt = map[string]string{
 	".md":    "text/markdown; charset=utf-8",
 	".csv":   "text/csv; charset=utf-8",
 	".xlsx":  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".docx":  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".pptx":  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 
 func mimeOfPath(p string) string {

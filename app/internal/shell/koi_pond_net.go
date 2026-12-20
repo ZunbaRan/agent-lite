@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"agentlite/internal/a2a"
+	"agentlite/internal/lanhub"
 )
 
 // ==================== KOI POND LAN ROOM (HOST / JOIN) ====================
@@ -30,15 +32,56 @@ const (
 )
 
 type koiFishWire struct {
-	ID        string  `json:"id"`
-	Name      string  `json:"name"`
-	Mood      string  `json:"mood"`
-	ColorIdx  int     `json:"color_idx"`
-	X         float32 `json:"x"`
-	Y         float32 `json:"y"`
-	Angle     float32 `json:"angle"`
-	Bubble    string  `json:"bubble,omitempty"`
-	BubbleSeq int64   `json:"bubble_seq,omitempty"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	Mood         string  `json:"mood"`
+	ColorIdx     int     `json:"color_idx"`
+	X            float32 `json:"x"`
+	Y            float32 `json:"y"`
+	VX           float32 `json:"vx,omitempty"`
+	VY           float32 `json:"vy,omitempty"`
+	Angle        float32 `json:"angle"`
+	Bubble       string  `json:"bubble,omitempty"`
+	BubbleSeq    int64   `json:"bubble_seq,omitempty"`
+	Seq          uint64  `json:"seq,omitempty"`
+	ServerTimeMs int64   `json:"server_time_ms,omitempty"`
+}
+
+func koiWireToEntity(w koiFishWire) lanhub.EntityState {
+	return lanhub.EntityState{
+		ID:           w.ID,
+		Name:         w.Name,
+		Seq:          w.Seq,
+		ServerTimeMs: w.ServerTimeMs,
+		X:            w.X,
+		Y:            w.Y,
+		VX:           w.VX,
+		VY:           w.VY,
+		Angle:        w.Angle,
+		Moving:       true,
+		ColorIdx:     w.ColorIdx,
+		Status:       w.Mood,
+		Bubble:       w.Bubble,
+		BubbleSeq:    w.BubbleSeq,
+	}
+}
+
+func koiEntityToWire(st lanhub.EntityState) koiFishWire {
+	return koiFishWire{
+		ID:           st.ID,
+		Name:         st.Name,
+		Mood:         st.Status,
+		ColorIdx:     st.ColorIdx,
+		X:            st.X,
+		Y:            st.Y,
+		VX:           st.VX,
+		VY:           st.VY,
+		Angle:        st.Angle,
+		Bubble:       st.Bubble,
+		BubbleSeq:    st.BubbleSeq,
+		Seq:          st.Seq,
+		ServerTimeMs: st.ServerTimeMs,
+	}
 }
 
 type koiRoomInfo struct {
@@ -102,8 +145,11 @@ type koiLANRoom struct {
 	httpLn       net.Listener
 	httpSrv      *http.Server
 	hostStopCh   chan struct{}
+	hubRoom      *lanhub.Room
+	hostInterp   *lanhub.EntityInterpolator
 	clientStopCh chan struct{}
 	httpClient   *http.Client
+	wsClient     *lanhub.RoomClient
 
 	lastEventSeq int64
 	outboxEvents []koiNetEvent
@@ -165,6 +211,99 @@ func (s *Shell) koiPondStartHost(roomName string) (string, error) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	addr := net.JoinHostPort(psDetectLocalIPv4(), fmt.Sprintf("%d", port))
 
+	rm := st.room
+	hostInterp := lanhub.NewEntityInterpolator(lanhub.InterpolatorConfig{
+		TickHz:        30.0,
+		MinInterpMs:   55.0,
+		MaxInterpMs:   130.0,
+		MaxExtrapMs:   120.0,
+		SnapThreshold: 0.65,
+		StaleTTL:      koiPondPeerStaleTTL,
+	}, nil)
+
+	hubRoom, _ := s.LANHub().CreateRoom(lanhub.RoomSpec{
+		RoomID:      "koi-pond-host",
+		ModuleID:    koiPondModuleID,
+		Kind:        "game",
+		Name:        roomName,
+		TickHz:      30,
+		DefaultRole: "player",
+		HostID:      selfID,
+		HostName:    selfName,
+		BuildHostWorld: func() (map[string]any, *lanhub.EntityState) {
+			hw := s.buildSelfFishWire(st)
+			rm.mu.Lock()
+			rName, hName := rm.roomName, rm.hostName
+			rm.mu.Unlock()
+			ent := koiWireToEntity(hw)
+			ent.ServerTimeMs = time.Now().UnixMilli()
+			return map[string]any{
+				"room_name": rName,
+				"host_name": hName,
+			}, &ent
+		},
+		OnClientEntity: func(peer lanhub.Participant, ent lanhub.EntityState) {
+			now := time.Now()
+			w := koiEntityToWire(ent)
+			rm.mu.Lock()
+			rm.hostMembers[peer.ID] = &koiHostFishRec{wire: w, lastSeen: now}
+			rm.mu.Unlock()
+			hostInterp.IngestBatch([]lanhub.EntityState{ent}, selfID, now)
+			sampled := hostInterp.Sample(now)
+			wires := make([]koiFishWire, 0, len(sampled))
+			for _, es := range sampled {
+				wires = append(wires, koiEntityToWire(es))
+			}
+			st.mu.Lock()
+			st.applyHermiteRemoteFishLocked(wires, selfID, now, 0)
+			st.mu.Unlock()
+		},
+		OnPeersChanged: func(peers []lanhub.Participant) {
+			alive := make(map[string]bool, len(peers))
+			for _, p := range peers {
+				alive[p.ID] = true
+			}
+			rm.mu.Lock()
+			for id := range rm.hostMembers {
+				if !alive[id] {
+					delete(rm.hostMembers, id)
+					hostInterp.Remove(id)
+				}
+			}
+			rm.mu.Unlock()
+			now := time.Now()
+			sampled := hostInterp.Sample(now)
+			wires := make([]koiFishWire, 0, len(sampled))
+			for _, es := range sampled {
+				wires = append(wires, koiEntityToWire(es))
+			}
+			st.mu.Lock()
+			st.applyHermiteRemoteFishLocked(wires, selfID, now, 0)
+			st.mu.Unlock()
+		},
+		OnRoomEvent: func(actor lanhub.Participant, ev lanhub.RoomEvent) map[string]any {
+			netEv := koiNetEvent{
+				Kind:      ev.Kind,
+				ActorID:   actor.ID,
+				ActorName: actor.Name,
+				Text:      ev.Text,
+				Count:     ev.Count,
+				X:         ev.X,
+				Y:         ev.Y,
+			}
+			rm.mu.Lock()
+			rm.appendEventLocked(netEv)
+			rm.mu.Unlock()
+			st.mu.Lock()
+			st.applyRemoteEventLocked(s, netEv, time.Now())
+			st.mu.Unlock()
+			return nil
+		},
+	}, false)
+	if hubRoom != nil {
+		hubRoom.SetCustomAddr(addr)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/pond/info", func(w http.ResponseWriter, r *http.Request) {
 		s.handleKoiPondInfoHTTP(w, r, st)
@@ -175,10 +314,16 @@ func (s *Shell) koiPondStartHost(roomName string) (string, error) {
 	mux.HandleFunc("/pond/leave", func(w http.ResponseWriter, r *http.Request) {
 		s.handleKoiPondLeaveHTTP(w, r, st)
 	})
+	mux.HandleFunc("/pond/ws", func(w http.ResponseWriter, req *http.Request) {
+		if hubRoom == nil {
+			http.Error(w, "ws pond closed", http.StatusServiceUnavailable)
+			return
+		}
+		hubRoom.ServeWS(w, req, "player")
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 4 * time.Second}
 	stopCh := make(chan struct{})
 
-	rm := st.room
 	rm.mu.Lock()
 	rm.mode = "host"
 	rm.roomName = roomName
@@ -188,8 +333,21 @@ func (s *Shell) koiPondStartHost(roomName string) (string, error) {
 	rm.httpLn = ln
 	rm.httpSrv = srv
 	rm.hostStopCh = stopCh
+	rm.hubRoom = hubRoom
+	rm.hostInterp = hostInterp
 	rm.hostMembers = map[string]*koiHostFishRec{}
 	rm.mu.Unlock()
+
+	st.mu.Lock()
+	st.netSampleFn = func(now time.Time) ([]koiFishWire, string) {
+		sampled := hostInterp.Sample(now)
+		out := make([]koiFishWire, 0, len(sampled))
+		for _, es := range sampled {
+			out = append(out, koiEntityToWire(es))
+		}
+		return out, selfID
+	}
+	st.mu.Unlock()
 
 	go func() {
 		_ = srv.Serve(ln)
@@ -216,6 +374,20 @@ func (s *Shell) koiPondStartHost(roomName string) (string, error) {
 }
 
 func (s *Shell) koiPondAnnounceHostToLAN(node *a2a.Node, roomName, hostID, hostName, addr string) {
+	if hub := s.LANHub(); hub != nil {
+		hub.BroadcastRoomAnnounce(lanhub.RoomSummary{
+			RoomID:    "pond-" + hostID,
+			ModuleID:  koiPondModuleID,
+			Kind:      "game",
+			Name:      roomName,
+			HostID:    hostID,
+			HostName:  hostName,
+			HostAddr:  addr,
+			WSURL:     "ws://" + addr + "/pond/ws",
+			TickHz:    30,
+			PeerCount: 1,
+		})
+	}
 	if node == nil {
 		return
 	}
@@ -276,7 +448,7 @@ func (s *Shell) koiPondJoinHost(addr string) (koiRoomInfo, error) {
 	}
 
 	s.koiPondLeaveRoom()
-	_, _ = st.cachedSelfIdentity(s)
+	selfID, selfName := st.cachedSelfIdentity(s)
 
 	stopCh := make(chan struct{})
 	rm := st.room
@@ -291,19 +463,116 @@ func (s *Shell) koiPondJoinHost(addr string) (koiRoomInfo, error) {
 	rm.outboxEvents = nil
 	rm.mu.Unlock()
 
-	go func() {
-		s.koiPondClientSyncOnce(st, addr)
-		tk := time.NewTicker(180 * time.Millisecond)
+	// Seed initial fish & history immediately, then upgrade to 30Hz TCP_NODELAY WebSocket!
+	s.koiPondClientSyncOnce(st, addr)
+
+	var wsClient *lanhub.RoomClient
+	wsClient, _ = lanhub.DialRoomClient(lanhub.RoomClientConfig{
+		WSURL:  "ws://" + addr + "/pond/ws",
+		PeerID: selfID,
+		Name:   selfName,
+		Kind:   "human",
+		TickCfg: lanhub.InterpolatorConfig{
+			TickHz:        30.0,
+			MinInterpMs:   55.0,
+			MaxInterpMs:   130.0,
+			MaxExtrapMs:   120.0,
+			SnapThreshold: 0.65,
+			StaleTTL:      koiPondPeerStaleTTL,
+		},
+		OnStatus: func(connected bool, errText string) {
+			rm.mu.Lock()
+			if connected {
+				rm.lastErr = ""
+			} else if errText != "" {
+				rm.lastErr = errText
+			}
+			rm.mu.Unlock()
+		},
+		OnWorld: func(world map[string]any) {
+			rName, _ := world["room_name"].(string)
+			hName, _ := world["host_name"].(string)
+			rm.mu.Lock()
+			rm.lastErr = ""
+			if rName != "" {
+				rm.roomName = rName
+			}
+			if hName != "" {
+				rm.hostName = hName
+			}
+			rm.mu.Unlock()
+
+			now := time.Now()
+			var sampled []lanhub.EntityState
+			if wsClient != nil {
+				sampled = wsClient.Interpolator().Sample(now)
+			}
+			wires := make([]koiFishWire, 0, len(sampled))
+			for _, es := range sampled {
+				wires = append(wires, koiEntityToWire(es))
+			}
+			st.mu.Lock()
+			st.applyHermiteRemoteFishLocked(wires, selfID, now, 0)
+			st.mu.Unlock()
+		},
+		OnEvent: func(ev lanhub.RoomEvent) {
+			now := time.Now()
+			st.mu.Lock()
+			st.applyRemoteEventLocked(s, koiNetEvent{
+				Seq:       ev.Seq,
+				Kind:      ev.Kind,
+				ActorID:   ev.ActorID,
+				ActorName: ev.ActorName,
+				Text:      ev.Text,
+				Count:     ev.Count,
+				X:         ev.X,
+				Y:         ev.Y,
+			}, now)
+			st.mu.Unlock()
+		},
+	})
+
+	rm.mu.Lock()
+	rm.wsClient = wsClient
+	rm.mu.Unlock()
+
+	st.mu.Lock()
+	if wsClient != nil {
+		rc := wsClient
+		st.netSampleFn = func(now time.Time) ([]koiFishWire, string) {
+			sampled := rc.Interpolator().Sample(now)
+			out := make([]koiFishWire, 0, len(sampled))
+			for _, es := range sampled {
+				out = append(out, koiEntityToWire(es))
+			}
+			return out, selfID
+		}
+	}
+	st.mu.Unlock()
+
+	go func(rc *lanhub.RoomClient) {
+		if rc != nil && rc.Connected() {
+			rc.SendEntity(koiWireToEntity(s.buildSelfFishWire(st)))
+		}
+		tk := time.NewTicker(33 * time.Millisecond)
 		defer tk.Stop()
+		fallbackTick := 0
 		for {
 			select {
 			case <-stopCh:
 				return
 			case <-tk.C:
-				s.koiPondClientSyncOnce(st, addr)
+				if rc != nil && rc.Connected() {
+					rc.SendEntity(koiWireToEntity(s.buildSelfFishWire(st)))
+				} else {
+					fallbackTick++
+					if fallbackTick%6 == 1 {
+						s.koiPondClientSyncOnce(st, addr)
+					}
+				}
 			}
 		}
-	}()
+	}(wsClient)
 
 	s.koiPondInvalidate()
 	return info, nil
@@ -325,6 +594,8 @@ func (s *Shell) koiPondLeaveRoom() {
 	ln := rm.httpLn
 	hStop := rm.hostStopCh
 	cStop := rm.clientStopCh
+	hubRm := rm.hubRoom
+	wsCli := rm.wsClient
 	rm.mode = "solo"
 	rm.roomName = ""
 	rm.hostAddr = ""
@@ -334,6 +605,9 @@ func (s *Shell) koiPondLeaveRoom() {
 	rm.httpLn = nil
 	rm.hostStopCh = nil
 	rm.clientStopCh = nil
+	rm.hubRoom = nil
+	rm.hostInterp = nil
+	rm.wsClient = nil
 	rm.hostMembers = map[string]*koiHostFishRec{}
 	rm.outboxEvents = nil
 	rm.mu.Unlock()
@@ -343,6 +617,12 @@ func (s *Shell) koiPondLeaveRoom() {
 	}
 	if cStop != nil {
 		close(cStop)
+	}
+	if wsCli != nil {
+		_ = wsCli.Close()
+	}
+	if hubRm != nil {
+		hubRm.Close()
 	}
 	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -369,6 +649,7 @@ func (s *Shell) koiPondLeaveRoom() {
 
 	// Remove remote room fish cleanly, keeping only your own koi.
 	st.mu.Lock()
+	st.netSampleFn = nil
 	kept := st.fish[:0]
 	for _, f := range st.fish {
 		if f.IsSelf {
@@ -394,6 +675,7 @@ func (s *Shell) koiPondScanRooms() {
 	s.koiPondInvalidate()
 
 	node := s.A2ANode()
+	hub := s.LANHub()
 	go func(n *a2a.Node) {
 		defer func() {
 			st.mu.Lock()
@@ -401,6 +683,27 @@ func (s *Shell) koiPondScanRooms() {
 			st.mu.Unlock()
 			s.koiPondInvalidate()
 		}()
+		if hub != nil {
+			uCtx, uCancel := context.WithTimeout(context.Background(), 380*time.Millisecond)
+			sums := hub.DiscoverLANRooms(uCtx, koiPondModuleID)
+			uCancel()
+			for _, sum := range sums {
+				if sum.HostAddr == "" {
+					continue
+				}
+				st.room.mu.Lock()
+				if st.room.hostAddr != sum.HostAddr {
+					st.room.discovered[sum.HostAddr] = koiDiscoveredRoom{
+						RoomName:  sum.Name,
+						HostName:  sum.HostName,
+						Addr:      sum.HostAddr,
+						FishCount: max(1, sum.PeerCount),
+						LastSeen:  time.Now(),
+					}
+				}
+				st.room.mu.Unlock()
+			}
+		}
 		if n == nil {
 			return
 		}
@@ -481,6 +784,12 @@ func (s *Shell) buildSelfFishWire(st *koiPondState) koiFishWire {
 		if f.IsSelf {
 			w.X = f.X
 			w.Y = f.Y
+			spd := f.Speed
+			if spd <= 0 {
+				spd = 0.070
+			}
+			w.VX = float32(math.Cos(float64(f.Angle))) * spd
+			w.VY = float32(math.Sin(float64(f.Angle))) * spd
 			w.Angle = f.Angle
 			w.ColorIdx = f.ColorIdx
 			if f.BubbleText != "" && now.Before(f.BubbleUntil) {
@@ -703,17 +1012,98 @@ func (st *koiPondState) emitRoomEvent(s *Shell, ev koiNetEvent) int {
 	ev.ActorName = selfName
 
 	rm.mu.Lock()
-	defer rm.mu.Unlock()
-	switch rm.mode {
+	mode := rm.mode
+	hubRm := rm.hubRoom
+	wsCli := rm.wsClient
+	var peerCnt int
+	switch mode {
 	case "host":
 		rm.appendEventLocked(ev)
-		return len(rm.hostMembers)
+		peerCnt = len(rm.hostMembers)
+		if hubRm != nil && len(hubRm.Peers()) > peerCnt {
+			peerCnt = len(hubRm.Peers())
+		}
 	case "client":
-		rm.outboxEvents = append(rm.outboxEvents, ev)
-		return 1
-	default:
-		return 0
+		if wsCli == nil || !wsCli.Connected() {
+			rm.outboxEvents = append(rm.outboxEvents, ev)
+		}
+		peerCnt = 1
 	}
+	rm.mu.Unlock()
+
+	if mode == "host" && hubRm != nil {
+		hubRm.EmitRoomEvent(lanhub.Participant{ID: selfID, Name: selfName}, lanhub.RoomEvent{
+			Kind: ev.Kind, ActorID: selfID, ActorName: selfName, Text: ev.Text, Count: ev.Count, X: ev.X, Y: ev.Y,
+		})
+	} else if mode == "client" && wsCli != nil && wsCli.Connected() {
+		wsCli.SendEvent(lanhub.RoomEvent{
+			Kind: ev.Kind, ActorID: selfID, ActorName: selfName, Text: ev.Text, Count: ev.Count, X: ev.X, Y: ev.Y,
+		})
+	}
+	return peerCnt
+}
+
+func (st *koiPondState) applyHermiteRemoteFishLocked(wires []koiFishWire, selfID string, now time.Time, dt float32) {
+	seen := make(map[string]bool, len(wires))
+	for _, w := range wires {
+		if w.ID == "" || w.ID == selfID {
+			continue
+		}
+		seen[w.ID] = true
+		var existing *pondFish
+		for _, f := range st.fish {
+			if !f.IsSelf && f.ID == w.ID {
+				existing = f
+				break
+			}
+		}
+		if existing == nil {
+			existing = &pondFish{
+				ID:        w.ID,
+				Name:      w.Name,
+				Mood:      w.Mood,
+				ColorIdx:  fishColorForID(w.ID),
+				Scale:     1.12 + st.nextFloat()*0.18,
+				X:         clampF32(w.X, 0.08, 0.92),
+				Y:         clampF32(w.Y, 0.10, 0.90),
+				Angle:     w.Angle,
+				Speed:     0.068,
+				TailPhase: st.nextFloat() * 6.28,
+				LastSeen:  now,
+			}
+			st.fish = append(st.fish, existing)
+		}
+		existing.Name = w.Name
+		if w.Mood != "" {
+			existing.Mood = w.Mood
+		}
+		existing.X = clampF32(w.X, 0.05, 0.95)
+		existing.Y = clampF32(w.Y, 0.07, 0.93)
+		existing.TargetX = existing.X
+		existing.TargetY = existing.Y
+		existing.Angle = w.Angle
+		existing.HasRemoteTarget = true
+		existing.HermiteControlled = true
+		existing.LastSeen = now
+		if dt > 0 {
+			spd := float32(math.Hypot(float64(w.VX), float64(w.VY)))
+			existing.TailPhase += dt * (5.2 + spd*32.0)
+		}
+		if w.Bubble != "" && w.BubbleSeq != existing.LastBubbleSeq {
+			existing.LastBubbleSeq = w.BubbleSeq
+			existing.BubbleText = w.Bubble
+			existing.BubbleStarted = now
+			existing.BubbleUntil = now.Add(koiPondBubbleTTL)
+			st.spawnBubblesForFishLocked(existing, 6, now)
+		}
+	}
+	kept := st.fish[:0]
+	for _, f := range st.fish {
+		if f.IsSelf || seen[f.ID] {
+			kept = append(kept, f)
+		}
+	}
+	st.fish = kept
 }
 
 func (st *koiPondState) applyRemoteFishLocked(wires []koiFishWire, selfID string, now time.Time) {

@@ -602,6 +602,15 @@ func (s *Shell) artifactActionOverflow(key string, actions []artifactAction) {
 	}, ui.Placement{Side: ui.SideBottom, Offset: 4, EdgeMargin: 8})
 }
 
+func isStudioPromotableArtifactKind(kind string) bool {
+	switch kind {
+	case "markdown", "docx", "xlsx", "csv":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Shell) artifactUtilityStrip(h *artifactHost, modes []string, review *ui.Signal[bool]) {
 	d := h.doc
 	bar := ui.Row().Key("av-tools").Style(
@@ -687,6 +696,26 @@ func (s *Shell) artifactUtilityStrip(h *artifactHost, modes []string, review *ui
 		})
 		if h.where == HostBoard && s.isWorkbenchSessionActive() && !h.versions {
 			s.artifactPreviewIssues(h, true)
+		}
+		if s.isArtifactStudioEnabled() && d.history == nil && !h.versions && isStudioPromotableArtifactKind(d.kind) {
+			studioLbl := s.tr("转入工坊共创", "Open in Studio")
+			ui.DynamicOn(tier.Get, func(t int) {
+				if t == 2 || (t == 1 && d.kind == "docx" && h.mode == "preview") {
+					artifactIconTool("av-open-in-studio", studioLbl, "", studioLbl, lucide.Blocks(), false, false).OnClick(func() {
+						if err := s.promoteSingleArtifactToStudio(d); err != nil {
+							s.consoleToast(err.Error())
+						}
+					})
+					return
+				}
+				mini("av-open-in-studio", studioLbl).Style(
+					style.MinHeight(23), style.Height(23), style.Padding(0, 7),
+				).OnClick(func() {
+					if err := s.promoteSingleArtifactToStudio(d); err != nil {
+						s.consoleToast(err.Error())
+					}
+				})
+			})
 		}
 		if d.meta.ID != "" && !h.versions {
 			s.artifactReviewButton(h, review)

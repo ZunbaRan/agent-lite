@@ -2,9 +2,11 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -12,7 +14,9 @@ import (
 
 	"github.com/egoist/mygo/style"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/control"
+	"agentlite/internal/lanhub"
 	"agentlite/internal/modelbroker"
 	"agentlite/internal/modules"
 	"agentlite/internal/modules/gateway"
@@ -29,10 +33,12 @@ type moduleRuntime struct {
 	tokens        *gateway.TokenManager
 	gw            *gateway.Gateway
 	gwStarted     bool
+	lan           *lanhub.Hub
 	sup           *supervisor.Supervisor
 	sidecarTokens map[string]string
 	kvMu          sync.Mutex
 	kvStores      map[string]*modules.KVStore
+	blobStores    map[string]*modules.BlobStore
 }
 
 func (s *Shell) moduleRuntime() *moduleRuntime {
@@ -56,12 +62,23 @@ func (s *Shell) moduleRuntime() *moduleRuntime {
 		installer:     inst,
 		marketplace:   mp,
 		tokens:        tokens,
+		lan:           lanhub.NewHub(),
 		sup:           supervisor.New(supervisor.SupervisorConfig{}),
 		sidecarTokens: map[string]string{},
 		kvStores:      map[string]*modules.KVStore{},
+		blobStores:    map[string]*modules.BlobStore{},
 	}
 	s.modRT = rt
 	return rt
+}
+
+// LANHub returns the shared pure-Go LAN Realtime & Collaboration Hub for this Shell.
+func (s *Shell) LANHub() *lanhub.Hub {
+	rt := s.moduleRuntime()
+	if rt == nil {
+		return nil
+	}
+	return rt.lan
 }
 
 func (s *Shell) ensureModuleGateway() (*gateway.Gateway, error) {
@@ -75,6 +92,7 @@ func (s *Shell) ensureModuleGateway() (*gateway.Gateway, error) {
 		return rt.gw, nil
 	}
 	gw := gateway.New(rt, s.ModelBroker(), rt.tokens)
+	gw.SetLANHub(rt.lan)
 	if err := gw.Start(); err != nil {
 		return nil, err
 	}
@@ -90,6 +108,8 @@ func (s *Shell) CloseModules() {
 		return
 	}
 	s.closeArtifactStudio()
+	s.pixelStrollLeaveRoom()
+	s.koiPondLeaveRoom()
 	s.closeAppKit()
 	s.closeAllModuleWebViews()
 	s.modRTMu.Lock()
@@ -102,9 +122,13 @@ func (s *Shell) CloseModules() {
 	gw := rt.gw
 	rt.gw = nil
 	rt.gwStarted = false
+	lan := rt.lan
 	sup := rt.sup
 	rt.sidecarTokens = map[string]string{}
 	rt.mu.Unlock()
+	if lan != nil {
+		_ = lan.Close()
+	}
 	if sup != nil {
 		_ = sup.StopAll()
 	}
@@ -177,10 +201,12 @@ func (rt *moduleRuntime) ThemeSnapshot(moduleID string) map[string]any {
 		lang = "zh"
 	}
 	return map[string]any{
+		"skin":            theme.Skin(),
 		"mode":            mode,
 		"lang":            lang,
 		"canvas":          colorToHex(lk.Canvas, dark),
 		"surface":         colorToHex(theme.Surface, dark),
+		"surfaceLowest":   colorToHex(theme.SurfaceLowest, dark),
 		"surfaceVariant":  colorToHex(theme.SurfaceContainer, dark),
 		"card":            colorToHex(theme.Paper2, dark),
 		"ink":             colorToHex(theme.Ink, dark),
@@ -192,7 +218,7 @@ func (rt *moduleRuntime) ThemeSnapshot(moduleID string) map[string]any {
 		"onContainer":     colorToHex(acc.OnContainer, dark),
 		"border":          colorToHex(theme.Line, dark),
 		"ok":              colorToHex(theme.OkFg, dark),
-		"warn":            colorToHex(theme.Ink2, dark),
+		"warn":            colorToHex(theme.WaitFg, dark),
 		"err":             colorToHex(theme.ErrFg, dark),
 	}
 }
@@ -262,6 +288,172 @@ func (rt *moduleRuntime) OpenModuleSurface(moduleID, pageID string) error {
 		rt.s.TearOutSurface(sid)
 	})
 	return nil
+}
+
+func (rt *moduleRuntime) blobFor(modID string) *modules.BlobStore {
+	rt.kvMu.Lock()
+	defer rt.kvMu.Unlock()
+	if bs, ok := rt.blobStores[modID]; ok {
+		return bs
+	}
+	maxMB := 32
+	if mod, ok := rt.s.moduleRegistry().Lookup(modID); ok && mod.Permissions.Storage.MaxMB > 0 {
+		maxMB = mod.Permissions.Storage.MaxMB
+	}
+	bs := modules.NewBlobStore(rt.s.modulesDataRoot(), modID, maxMB)
+	rt.blobStores[modID] = bs
+	return bs
+}
+
+func (rt *moduleRuntime) BlobPut(moduleID string, data []byte, contentType string) (gateway.BlobDescriptor, error) {
+	meta, err := rt.blobFor(moduleID).Put(data, contentType)
+	if err != nil {
+		return gateway.BlobDescriptor{}, err
+	}
+	return gateway.BlobDescriptor{
+		ID:          meta.ID,
+		ContentType: meta.ContentType,
+		SizeBytes:   meta.SizeBytes,
+	}, nil
+}
+
+func (rt *moduleRuntime) BlobGet(moduleID, blobID string) (gateway.BlobDescriptor, []byte, bool, error) {
+	meta, raw, found, err := rt.blobFor(moduleID).Get(blobID)
+	if err != nil || !found {
+		return gateway.BlobDescriptor{}, nil, found, err
+	}
+	return gateway.BlobDescriptor{
+		ID:          meta.ID,
+		ContentType: meta.ContentType,
+		SizeBytes:   meta.SizeBytes,
+	}, raw, true, nil
+}
+
+func (rt *moduleRuntime) BlobList(moduleID string) ([]gateway.BlobDescriptor, error) {
+	list, err := rt.blobFor(moduleID).List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]gateway.BlobDescriptor, 0, len(list))
+	for _, m := range list {
+		out = append(out, gateway.BlobDescriptor{
+			ID:          m.ID,
+			ContentType: m.ContentType,
+			SizeBytes:   m.SizeBytes,
+		})
+	}
+	return out, nil
+}
+
+func (rt *moduleRuntime) BlobDelete(moduleID, blobID string) error {
+	return rt.blobFor(moduleID).Delete(blobID)
+}
+
+func (rt *moduleRuntime) WakeAgentSession(moduleID string, req gateway.AgentWakeRequest) error {
+	if rt.s == nil || rt.s.quitting {
+		return fmt.Errorf("host unavailable")
+	}
+	var imgs []agent.ImageAttachment
+	bs := rt.blobFor(moduleID)
+	for i, bid := range req.BlobIDs {
+		if meta, ok := bs.ResolvePath(strings.TrimSpace(bid)); ok && strings.HasPrefix(meta.ContentType, "image/") {
+			if raw, err := os.ReadFile(meta.FilePath); err == nil && len(raw) > 0 {
+				imgs = append(imgs, agent.ImageAttachment{
+					Data:     base64.StdEncoding.EncodeToString(raw),
+					MimeType: meta.ContentType,
+					Label:    fmt.Sprintf("%s-blob-%d", moduleID, i+1),
+				})
+			}
+		}
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = moduleID
+	}
+	rt.s.onMain(func() {
+		if req.Deliver == "draft" {
+			rt.s.setChatInput(req.Prompt)
+			rt.s.toast(rt.s.tr("已将模块内容填入输入框", "Drafted module prompt in composer"))
+			rt.s.invalidate()
+			return
+		}
+		rt.s.toast(fmt.Sprintf(rt.s.tr("收到模块回执：%s", "Received module event: %s"), title))
+		rt.s.dispatchUserMessageWithImages(req.Prompt, "module-wake:"+moduleID, false, imgs)
+	})
+	return nil
+}
+
+func (rt *moduleRuntime) ShowToast(_ string, message string) error {
+	if rt.s == nil {
+		return nil
+	}
+	msg := strings.TrimSpace(message)
+	if runes := []rune(msg); len(runes) > 180 {
+		msg = string(runes[:180]) + "…"
+	}
+	rt.s.onMain(func() { rt.s.toast(msg) })
+	return nil
+}
+
+func (rt *moduleRuntime) CopyClipboard(_ string, text string) error {
+	if rt.s == nil {
+		return nil
+	}
+	errCh := make(chan error, 1)
+	rt.s.onMain(func() {
+		errCh <- rt.s.UI().CopyText(text)
+	})
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(2 * time.Second):
+		return nil
+	}
+}
+
+func (rt *moduleRuntime) OpenExternalURL(_ string, rawURL string) error {
+	if !openSafeFeedURL(rawURL) {
+		return fmt.Errorf("refused unsafe or unsupported external URL")
+	}
+	return nil
+}
+
+func (rt *moduleRuntime) HostActorIdentity(moduleID string) (string, string) {
+	id, name := "host-"+moduleID, "Agent Lite User"
+	if rt.s != nil && rt.s.settings != nil {
+		cfg := rt.s.settings.get()
+		if cfg.AgentID != "" {
+			id = cfg.AgentID
+		}
+		if n := strings.TrimSpace(cfg.EffectiveAgentName()); n != "" {
+			name = n
+		}
+	}
+	return id, name
+}
+
+func (rt *moduleRuntime) LANPeersSnapshot(_ string) []map[string]any {
+	if rt.s == nil {
+		return nil
+	}
+	// Do not force-start A2A if user never enabled it; read existing node if initialized.
+	node := rt.s.a2aNode
+	if node == nil {
+		return nil
+	}
+	peers := node.Peers()
+	out := make([]map[string]any, 0, len(peers))
+	for _, p := range peers {
+		out = append(out, map[string]any{
+			"agent_id":   p.AgentID,
+			"agent_name": p.AgentName,
+			"hostname":   p.Hostname,
+			"addr":       p.Addr,
+			"status":     p.Status,
+			"latency_ms": p.LatencyMs,
+		})
+	}
+	return out
 }
 
 // ---------- High-level Shell APIs for Marketplace & Grants ----------
@@ -566,6 +758,7 @@ func (s *Shell) UninstallModule(modID string, purgeData bool) error {
 	}
 	rt.kvMu.Lock()
 	delete(rt.kvStores, modID)
+	delete(rt.blobStores, modID)
 	rt.kvMu.Unlock()
 	s.afterModuleMutation(modID)
 	return nil

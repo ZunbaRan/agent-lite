@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"agentlite/internal/lanhub"
 	"agentlite/internal/modelbroker"
 	"golang.org/x/net/html"
 )
@@ -39,9 +40,11 @@ type HostHooks interface {
 }
 
 type Gateway struct {
-	hooks  HostHooks
-	broker modelbroker.Broker
-	tokens *TokenManager
+	hooks     HostHooks
+	broker    modelbroker.Broker
+	tokens    *TokenManager
+	wsTickets *wsTicketStore
+	lan       *lanhub.Hub
 
 	mu     sync.Mutex
 	server *http.Server
@@ -51,7 +54,12 @@ func New(hooks HostHooks, broker modelbroker.Broker, tokens *TokenManager) *Gate
 	if tokens == nil {
 		tokens = NewTokenManager()
 	}
-	return &Gateway{hooks: hooks, broker: broker, tokens: tokens}
+	return &Gateway{
+		hooks:     hooks,
+		broker:    broker,
+		tokens:    tokens,
+		wsTickets: newWSTicketStore(),
+	}
 }
 
 func (g *Gateway) Tokens() *TokenManager { return g.tokens }
@@ -144,11 +152,18 @@ func (g *Gateway) handler(port int) http.Handler {
 		}
 		path := r.URL.Path
 		switch {
+		case r.Method == "GET" && strings.HasPrefix(path, "/v1/lan/ws/"):
+			g.serveLANWebSocket(w, r)
 		case strings.HasPrefix(path, "/v1/"):
 			g.api(w, r)
 		case r.Method == "GET" && path == sdkPath:
 			h.Set("Content-Type", "text/javascript; charset=utf-8")
 			io.WriteString(w, sdkJS)
+		case r.Method == "GET" && path == collabSDKPath:
+			h.Set("Content-Type", "text/javascript; charset=utf-8")
+			io.WriteString(w, lanhub.CollabOverlayJS())
+		case r.Method == "GET" && strings.HasPrefix(path, "/m-blob/"):
+			g.serveModuleBlobPublic(w, r)
 		case r.Method == "GET" && strings.HasPrefix(path, "/m/"):
 			h.Set("Content-Security-Policy", csp)
 			g.static(w, r)
@@ -310,12 +325,22 @@ func (g *Gateway) api(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := g.hooks.CurrentProjectDTO(module, grant.ProjectID)
 		respond(w, result, err)
+	case path == "/v1/storage/blobs" || strings.HasPrefix(path, "/v1/storage/blobs/"):
+		if allow, set := grant.Permissions["storage"]; set && !allow {
+			forbidden(w)
+			return
+		}
+		g.handleBlobsAPI(w, r, module)
 	case path == "/v1/storage/kv" || strings.HasPrefix(path, "/v1/storage/kv/"):
 		if allow, set := grant.Permissions["storage"]; set && !allow {
 			forbidden(w)
 			return
 		}
 		g.storage(w, r, module)
+	case strings.HasPrefix(path, "/v1/agent/"):
+		g.handleAgentSPI(w, r, grant)
+	case strings.HasPrefix(path, "/v1/lan/"):
+		g.handleLANSPI(ctx, w, r, grant)
 	case strings.HasPrefix(path, "/v1/actions/") && r.Method == "POST":
 		name := strings.TrimPrefix(path, "/v1/actions/")
 		if !validSegment(name) {
@@ -329,6 +354,8 @@ func (g *Gateway) api(w http.ResponseWriter, r *http.Request) {
 		delete(payload, "module_id")
 		result, err := g.hooks.InvokeAction(ctx, module, name, payload)
 		respond(w, result, err)
+	case g.handleExtendedUISPI(w, r, module):
+		return
 	case (path == "/v1/ui/open-page" || path == "/v1/ui/open-surface") && r.Method == "POST":
 		var req struct {
 			PageID string `json:"page_id"`

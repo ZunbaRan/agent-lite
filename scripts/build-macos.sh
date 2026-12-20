@@ -60,6 +60,13 @@ if [[ "$INSTALL" == "1" ]]; then
   ditto "$APP_DIR/build/darwin-arm64/Agent Lite.app" "/Applications/Agent Lite.app"
   rm -f "/Applications/Agent Lite.app/Contents/MacOS/agent-lite-cli" "$HOME/.local/bin/agent-lite"
   install -m 0755 "$APP_DIR/build/darwin-arm64/agent-lite" "/Applications/Agent Lite.app/Contents/MacOS/agent-lite-cli"
+  if [[ -n "$IDENT" ]]; then
+    codesign --force --options runtime --sign "$IDENT" "/Applications/Agent Lite.app/Contents/MacOS/agent-lite-cli" || true
+    codesign --force --options runtime --sign "$IDENT" "/Applications/Agent Lite.app" || true
+  else
+    codesign --force --sign - "/Applications/Agent Lite.app/Contents/MacOS/agent-lite-cli" || true
+    codesign --force --sign - "/Applications/Agent Lite.app" || true
+  fi
   mkdir -p "$HOME/.local/bin"
   install -m 0755 "$APP_DIR/build/darwin-arm64/agent-lite" "$HOME/.local/bin/agent-lite"
   open "/Applications/Agent Lite.app"

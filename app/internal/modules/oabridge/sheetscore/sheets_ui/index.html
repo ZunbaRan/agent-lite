@@ -1,0 +1,1452 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>公式工作簿</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --m3-surface:#F8F9FC;
+  --m3-lowest:#FFFFFF;
+  --m3-low:#F3F4F9;
+  --m3-container:#EDEFF5;
+  --m3-high:#E7E9F0;
+  --m3-highest:#E1E3EA;
+  --m3-ink:#1A1C21;
+  --m3-ink-2:#44474F;
+  --m3-ink-3:#6B6E77;
+  --m3-outline:#DDE0E8;
+  --m3-line:#E2E4EA;
+  --m3-primary:#335CBD;
+  --m3-on-primary:#FFFFFF;
+  --m3-primary-container:#DAE2FF;
+  --m3-on-primary-container:#1E3F8E;
+  --m3-sec-container:#DCE2F7;
+  --m3-on-sec-container:#2B3346;
+  --m3-iris:#6D5A9E;
+  --m3-on-iris:#FFFFFF;
+  --m3-iris-container:#ECE7F8;
+  --m3-on-iris-container:#3F3166;
+  --m3-elev-1:0 2px 6px -2px rgba(26,28,33,.08);
+  --m3-elev-2:0 8px 24px -8px rgba(26,28,33,.16);
+  --m3-elev-3:0 24px 48px -16px rgba(26,28,33,.24);
+  --seed-moss:#55612E;
+  --seed-moss-container:#E7EDD6;
+  --seed-on-moss-container:#333C19;
+  --bg:var(--m3-surface);
+  --surface:var(--m3-lowest);
+  --surface-subtle:var(--m3-container);
+  --ink:var(--m3-ink);
+  --muted:var(--m3-ink-2);
+  --line:var(--m3-line);
+  --accent:var(--m3-primary);
+  --accent-ink:var(--m3-on-primary);
+  --pass:#146C38;
+  --pass-bg:#DDF3E4;
+  --reject:#A62922;
+  --reject-bg:#FCE8E6;
+  --warn:#7A4708;
+  --warn-bg:#FDECC8;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-al-skin]){
+    --m3-surface:#222226;
+    --m3-lowest:#1E1E22;
+    --m3-low:#242429;
+    --m3-container:#2A2A2F;
+    --m3-high:#34343A;
+    --m3-highest:#3C3C43;
+    --m3-ink:#E2E2E7;
+    --m3-ink-2:#B9B9C1;
+    --m3-ink-3:#96969F;
+    --m3-outline:#3A3A41;
+    --m3-line:#333339;
+    --m3-primary:#96B5EE;
+    --m3-on-primary:#14223D;
+    --m3-primary-container:rgba(150,181,238,.16);
+    --m3-on-primary-container:#C6D8FA;
+    --m3-sec-container:#394052;
+    --m3-on-sec-container:#E2E6F5;
+    --m3-iris:#C4B3F2;
+    --m3-on-iris:#241942;
+    --m3-iris-container:rgba(196,179,242,.18);
+    --m3-on-iris-container:#E3D9FB;
+    --m3-elev-1:0 2px 8px -2px rgba(0,0,0,.32);
+    --m3-elev-2:0 10px 28px -8px rgba(0,0,0,.42);
+    --m3-elev-3:0 24px 48px -16px rgba(0,0,0,.55);
+    --seed-moss:#B4C87B;
+    --seed-moss-container:rgba(180,200,123,.16);
+    --seed-on-moss-container:#D8E6AF;
+    --pass:#86EBC0;
+    --pass-bg:rgba(52,211,153,.18);
+    --reject:#FACAC5;
+    --reject-bg:rgba(242,139,130,.20);
+    --warn:#FDE073;
+    --warn-bg:rgba(251,191,36,.18);
+  }
+}
+html:root[data-theme="light"],html:root[data-al-skin="paper"],html:root[data-al-skin="glass"]{
+  --seed-moss:#55612E;
+  --seed-moss-container:#E7EDD6;
+  --seed-on-moss-container:#333C19;
+}
+html:root[data-theme="dark"],html:root[data-al-skin="softdark"],html:root[data-al-skin="dark"]{
+  --seed-moss:#B4C87B;
+  --seed-moss-container:rgba(180,200,123,.16);
+  --seed-on-moss-container:#D8E6AF;
+}
+*{box-sizing:border-box;}
+b,strong{font-weight:600;}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-surface);color:var(--m3-ink);font:400 13px/1.45 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;user-select:none;}
+.app{display:grid;grid-template-rows:auto auto auto 1fr;width:100vw;height:100vh;overflow:hidden;background:var(--m3-surface);}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;padding:7px 14px 3px;background:var(--m3-surface);border:none;z-index:30;}
+.brand-group{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 240px;}
+.seed-dot{width:7px;height:7px;border-radius:50%;background:var(--seed-moss);flex-shrink:0;}
+.badge{display:inline-block;vertical-align:middle;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.4;background:var(--m3-container);color:var(--m3-ink-2);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;border:none;}
+.badge.brand{background:var(--seed-moss-container);color:var(--seed-on-moss-container);font-weight:600;}
+.badge.pass{background:var(--pass-bg);color:var(--pass);}
+.badge.warn{background:var(--warn-bg);color:var(--warn);}
+.badge.reject{background:var(--reject-bg);color:var(--reject);}
+.wb-title-input{border:1px solid transparent;background:transparent;color:var(--m3-ink);font:inherit;font-size:15px;font-weight:600;padding:4px 10px;border-radius:12px;min-width:110px;max-width:300px;width:100%;outline:none;text-overflow:ellipsis;user-select:text;}
+.wb-title-input:hover:not(:disabled){background:var(--m3-high);}
+.wb-title-input:focus{background:var(--m3-lowest);border-color:var(--m3-primary);box-shadow:var(--m3-elev-1);}
+.top-actions{display:flex;align-items:center;gap:7px;flex-shrink:0;}
+.btn{border:1px solid var(--m3-outline);background:transparent;color:var(--m3-ink-2);padding:5px 13px;border-radius:18px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;word-break:keep-all;flex-shrink:0;box-shadow:none;transition:background 0.14s var(--al-out,ease),border-color 0.14s var(--al-out,ease),color 0.14s var(--al-out,ease),transform 0.14s var(--al-spring,ease);}
+.btn:active:not(:disabled){transform:scale(0.97);}
+.btn:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink);}
+.btn.tonal{background:var(--m3-sec-container);border-color:transparent;color:var(--m3-on-sec-container);}
+.btn.tonal:hover:not(:disabled){filter:brightness(0.97);}
+.btn.iris{background:var(--m3-iris-container);border-color:transparent;color:var(--m3-on-iris-container);}
+.btn.iris:hover:not(:disabled){filter:brightness(0.97);}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--m3-ink-2);}
+.btn.ghost:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink);}
+.btn.primary{background:var(--m3-primary);border-color:transparent;color:var(--m3-on-primary);font-weight:500;}
+.btn.primary:hover:not(:disabled){filter:brightness(1.05);}
+.btn.active{background:var(--m3-sec-container);border-color:transparent;color:var(--m3-on-sec-container);font-weight:600;}
+.btn.sm{padding:4px 11px;font-size:11.5px;border-radius:14px;white-space:nowrap;word-break:keep-all;flex-shrink:0;}
+.btn.danger{background:var(--reject-bg);border-color:transparent;color:var(--reject);}
+.btn:disabled{opacity:0.42;cursor:not-allowed;}
+.toolbar{display:flex;align-items:center;gap:7px;padding:3px 14px;background:var(--m3-surface);border:none;overflow-x:auto;scrollbar-width:none;z-index:25;}
+.toolbar::-webkit-scrollbar{display:none;}
+.tb-cluster{display:inline-flex;align-items:center;gap:2px;padding:3px;background:var(--m3-container);border-radius:16px;flex-shrink:0;}
+.tb-btn{border:none;background:transparent;color:var(--m3-ink-2);min-width:28px;height:26px;padding:0 10px;border-radius:13px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;word-break:keep-all;flex-shrink:0;transition:background 0.12s var(--al-out,ease),color 0.12s var(--al-out,ease);}
+.tb-btn:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink);}
+.tb-btn.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600;}
+.tb-btn.tonal-pill{background:var(--m3-sec-container);color:var(--m3-on-sec-container);height:32px;padding:0 13px;border-radius:16px;font-weight:500;}
+.tb-btn.tonal-pill:hover:not(:disabled){filter:brightness(0.97);}
+.tb-btn.quiet-pill{background:var(--m3-container);color:var(--m3-ink-2);height:32px;padding:0 13px;border-radius:16px;}
+.tb-btn.quiet-pill:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink);}
+.tb-btn:disabled{opacity:0.38;cursor:not-allowed;}
+.color-bar{display:inline-block;width:13px;height:3px;border-radius:2px;margin-top:1px;}
+.formulabar{display:flex;align-items:center;gap:8px;padding:4px 14px 8px;background:var(--m3-surface);border:none;z-index:20;}
+.addr-box{width:92px;height:32px;border:none;border-radius:16px;background:var(--m3-container);color:var(--m3-ink);font:inherit;font-size:12px;font-weight:600;text-align:center;padding:0 10px;outline:none;flex-shrink:0;user-select:text;}
+.addr-box:focus{background:var(--m3-lowest);box-shadow:0 0 0 1.5px var(--m3-primary),var(--m3-elev-1);}
+.fx-input-wrap{position:relative;flex:1;min-width:0;height:32px;display:flex;align-items:center;gap:6px;padding:0 14px;background:var(--m3-lowest);border:1px solid var(--m3-outline);border-radius:16px;box-shadow:var(--m3-elev-1);transition:border-color 0.14s ease;}
+.fx-input-wrap:focus-within{border-color:var(--m3-primary);}
+.fx-badge{font-family:"Georgia","Times New Roman",serif;font-style:italic;font-weight:600;font-size:13.5px;color:var(--m3-ink-3);padding-right:2px;flex-shrink:0;}
+.fx-input{width:100%;height:100%;border:none;border-radius:14px;background:transparent;color:var(--m3-ink);font:400 12.5px/30px "JetBrains Mono","SF Mono","Menlo","PingFang SC",monospace;padding:0 2px;outline:none;user-select:text;}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) auto;min-width:0;min-height:0;position:relative;overflow:hidden;}
+.main-panel{display:flex;flex-direction:column;min-width:0;min-height:0;margin:0 10px 10px 10px;border-radius:24px;background:var(--m3-lowest);border:none;box-shadow:none;overflow:hidden;}
+.grid-stage{flex:1;position:relative;min-width:0;min-height:0;overflow:hidden;background:var(--m3-lowest);outline:none;}
+.grid-stage.al-blur-settle{animation-duration:150ms !important;}
+#grid-canvas{display:block;width:100%;height:100%;cursor:cell;}
+.cell-editor{position:absolute;display:none;border:2px solid var(--m3-primary);border-radius:8px;background:var(--m3-lowest);color:var(--m3-ink);font:400 13px/20px "Inter",-apple-system,"PingFang SC",sans-serif;padding:1px 7px;outline:none;box-shadow:var(--m3-elev-2);z-index:18;user-select:text;min-width:72px;}
+.cell-editor.open{display:block;}
+.fn-suggest{position:absolute;display:none;min-width:270px;max-width:360px;max-height:216px;overflow-y:auto;background:var(--m3-container);border:none;border-radius:16px;box-shadow:var(--m3-elev-2);padding:6px;z-index:45;}
+.fn-suggest.open{display:block;transform-origin:top left;animation:alSheetsPopoverIn 0.18s var(--al-out,cubic-bezier(0.16,1,0.3,1));}
+.fn-item{padding:6px 10px;border-radius:10px;cursor:pointer;display:flex;flex-direction:column;gap:1px;}
+.fn-item:hover,.fn-item.active{background:var(--m3-high);}
+.fn-sig{font-family:"JetBrains Mono","SF Mono",monospace;font-size:11.5px;font-weight:600;color:var(--m3-primary);}
+.fn-desc{font-size:11px;color:var(--m3-ink-2);}
+.chart-layer{position:absolute;inset:26px 12px 12px 50px;pointer-events:none;overflow:hidden;z-index:12;}
+.chart-card{position:absolute;pointer-events:auto;background:var(--m3-lowest);border:1px solid var(--m3-outline);border-radius:16px;box-shadow:var(--m3-elev-2);display:flex;flex-direction:column;overflow:hidden;transition:border-color 0.12s ease;}
+.chart-card.selected{border-color:var(--m3-primary);border-width:1.5px;}
+.chart-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 12px;background:var(--m3-low);border-bottom:1px solid var(--m3-line);cursor:grab;min-height:36px;}
+.chart-head:active{cursor:grabbing;}
+.chart-title-wrap{display:flex;align-items:center;gap:7px;min-width:0;}
+.chart-title{font-size:12.5px;font-weight:600;color:var(--m3-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.chart-range-tag{font-size:10.5px;font-weight:500;color:var(--m3-ink-2);background:var(--m3-container);border:none;border-radius:10px;padding:2px 8px;max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:1;}
+.chart-tools{display:flex;align-items:center;gap:4px;flex-shrink:0;}
+.seg{display:inline-flex;align-items:center;gap:2px;padding:3px;background:var(--m3-container);border-radius:16px;position:relative;}
+.seg.chart-type-seg{padding:2px;border-radius:13px;}
+.seg button{border:0;background:transparent;color:var(--m3-ink-2);padding:5px 14px;border-radius:13px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;word-break:keep-all;flex-shrink:0;transition:background 0.14s var(--al-out,ease),color 0.14s var(--al-out,ease);}
+.seg button:hover:not(.active){background:var(--m3-high);color:var(--m3-ink);}
+.seg button.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600;}
+.chart-tool-btn, .seg.chart-type-seg .chart-tool-btn{border:0;background:transparent;color:var(--m3-ink-2);padding:3px 8px;border-radius:10px;font:inherit;font-size:11px;font-weight:500;cursor:pointer;white-space:nowrap;word-break:keep-all;flex-shrink:0;}
+.chart-tool-btn:hover{background:var(--m3-high);color:var(--m3-ink);}
+.chart-tool-btn.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600;}
+.chart-body{flex:1;min-height:0;position:relative;padding:8px 10px 10px;}
+.chart-body svg{width:100%;height:100%;display:block;overflow:visible;}
+.chart-resize-handle{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;display:flex;align-items:flex-end;justify-content:flex-end;padding:4px;color:var(--m3-ink-3);opacity:0.7;}
+.chart-tooltip{position:fixed;pointer-events:none;display:none;background:var(--m3-container);color:var(--m3-ink);border:none;border-radius:12px;padding:5px 12px;max-width:280px;font-size:11.5px;font-weight:500;line-height:1.4;box-shadow:var(--m3-elev-2);z-index:90;white-space:normal;word-break:break-word;}
+.v-scrollbar{position:absolute;top:26px;right:0;bottom:12px;width:11px;background:transparent;z-index:15;}
+.h-scrollbar{position:absolute;left:50px;right:11px;bottom:0;height:11px;background:transparent;z-index:15;}
+.scroll-thumb{position:absolute;background:var(--m3-ink-3);opacity:0.32;border-radius:4px;transition:opacity 0.12s;}
+.scroll-thumb:hover,.scroll-thumb.dragging{opacity:0.62;}
+.v-scrollbar .scroll-thumb{right:2px;width:7px;min-height:28px;}
+.h-scrollbar .scroll-thumb{bottom:2px;height:7px;min-width:28px;}
+.collab-anchors{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:4;}
+.collab-cell-anchor{position:absolute;pointer-events:none;}
+.right-rail{width:316px;background:var(--m3-low);border-radius:24px;margin:0 10px 10px 0;border:none;box-shadow:none;display:none;flex-direction:column;min-height:0;overflow:hidden;z-index:22;}
+.right-rail.open{display:flex;}
+.rail-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 6px;background:transparent;border:none;font-weight:600;font-size:13.5px;color:var(--m3-ink);}
+.rail-tabs{display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--m3-line);background:transparent;}
+.rail-tab-btn{border:none;border-bottom:2px solid transparent;background:transparent;color:var(--m3-ink-2);padding:7px 2px 8px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;}
+.rail-tab-btn:hover{color:var(--m3-ink);}
+.rail-tab-btn.active{color:var(--m3-primary);font-weight:600;border-bottom-color:var(--m3-primary);}
+.rail-compose{padding:12px 16px;border-bottom:1px solid var(--m3-line);display:flex;flex-direction:column;gap:8px;background:transparent;}
+.rail-anchor-pill{display:inline-block;max-width:100%;font-size:11px;font-weight:500;line-height:1.45;color:var(--m3-ink-2);background:var(--m3-container);padding:5px 10px;border-radius:12px;align-self:flex-start;border:none;white-space:normal;word-break:break-word;}
+.rail-textarea{width:100%;min-height:62px;resize:vertical;border:1px solid var(--m3-outline);border-radius:14px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:12px;padding:9px 12px;outline:none;box-shadow:var(--m3-elev-1);user-select:text;}
+.rail-textarea:focus{border-color:var(--m3-primary);}
+.rail-list{flex:1;overflow-y:auto;padding:4px 16px 14px;display:flex;flex-direction:column;gap:0;}
+.cmt-card{border:none;border-bottom:1px solid var(--m3-line);border-radius:0;padding:12px 0;background:transparent;box-shadow:none;display:flex;flex-direction:column;gap:7px;}
+.cmt-card:last-child{border-bottom:none;}
+.cmt-card.resolved{opacity:0.62;}
+.cmt-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;}
+.cmt-cell-btn{border:none;background:var(--m3-container);color:var(--m3-ink);font:inherit;font-size:11.5px;font-weight:500;padding:4px 10px;border-radius:10px;cursor:pointer;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.cmt-cell-btn:hover{background:var(--m3-high);}
+.cmt-msg{font-size:12px;line-height:1.5;color:var(--m3-ink);word-break:break-word;user-select:text;}
+.cmt-author{font-weight:600;color:var(--m3-ink-2);margin-right:5px;}
+.cmt-reply-row{display:flex;gap:6px;margin-top:2px;}
+.cmt-reply-input{flex:1;min-width:0;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:11.5px;padding:5px 11px;outline:none;box-shadow:var(--m3-elev-1);user-select:text;}
+.cmt-reply-input:focus{border-color:var(--m3-primary);}
+.cmt-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;}
+.empty-hint{text-align:center;color:var(--m3-ink-3);font-size:12px;padding:28px 12px;line-height:1.6;}
+.bottombar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:40px;padding:0 16px 0 12px;background:var(--m3-low);border-top:1px solid var(--m3-line);z-index:25;}
+.sheet-tabs{display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;min-width:0;flex:1;}
+.sheet-tabs::-webkit-scrollbar{display:none;}
+.sheet-tab{display:inline-flex;align-items:center;gap:5px;height:28px;max-width:264px;padding:0 12px;border-radius:16px;border:none;background:transparent;color:var(--m3-ink-2);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:background 0.14s var(--al-out,ease),color 0.14s var(--al-out,ease);}
+.sheet-tab:hover{background:var(--m3-high);color:var(--m3-ink);}
+.sheet-tab.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600;box-shadow:none;}
+.sheet-tab-name{max-width:220px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tab-act{opacity:0.6;font-size:10.5px;padding:1px 4px;border-radius:6px;flex-shrink:0;white-space:nowrap;}
+.tab-act:hover{opacity:1;background:var(--m3-high);}
+.status-agg{display:flex;align-items:center;gap:12px;font-size:11.5px;color:var(--m3-ink-2);white-space:nowrap;flex-shrink:0;}
+.status-agg strong{color:var(--m3-ink);font-weight:600;}
+@keyframes alSheetsPopoverIn{from{opacity:0;transform:translateY(-4px) scale(0.96);}to{opacity:1;transform:translateY(0) scale(1);}}
+@keyframes alSheetsModalIn{from{opacity:0;transform:translateY(6px) scale(0.96);}to{opacity:1;transform:translateY(0) scale(1);}}
+@keyframes alSheetsShimmer{0%{background-position:100% 50%;}100%{background-position:-100% 50%;}}
+.al-text-shimmer{background-image:linear-gradient(110deg,currentColor 28%,var(--m3-primary) 50%,currentColor 72%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:alSheetsShimmer 1.3s linear infinite;}
+.dropdown{position:relative;display:inline-flex;}
+.dropdown-menu{position:absolute;top:calc(100% + 6px);right:0;min-width:190px;background:var(--m3-container);border:none;border-radius:16px;box-shadow:var(--m3-elev-2);padding:6px;display:none;flex-direction:column;gap:2px;z-index:70;transform-origin:top right;}
+.dropdown-menu.left{right:auto;left:0;transform-origin:top left;}
+.dropdown-menu.open{display:flex;animation:alSheetsPopoverIn 0.2s var(--al-out,cubic-bezier(0.16,1,0.3,1));}
+.dropdown-item{border:0;background:transparent;color:var(--m3-ink);text-align:left;padding:7px 11px;border-radius:10px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;}
+.dropdown-item:hover{background:var(--m3-high);}
+.dropdown-sep{height:1px;background:var(--m3-line);margin:3px 6px;}
+.swatch-grid{display:grid;grid-template-columns:repeat(6,24px);gap:6px;padding:6px;}
+.swatch-btn{width:24px;height:24px;border-radius:12px;border:1px solid var(--m3-outline);cursor:pointer;padding:0;}
+.swatch-btn:hover{transform:scale(1.1);}
+.modal-backdrop{position:fixed;inset:0;background:rgba(26,28,33,0.32);display:none;align-items:center;justify-content:center;padding:16px;z-index:80;}
+.modal-backdrop.open{display:flex;}
+.modal-backdrop.open .modal-card{animation:alSheetsModalIn 0.22s var(--al-out,cubic-bezier(0.16,1,0.3,1));}
+.modal-card{width:min(448px,100%);background:var(--m3-low);border:none;border-radius:28px;box-shadow:var(--m3-elev-3);padding:22px;display:flex;flex-direction:column;gap:13px;}
+.modal-title{margin:0;font-size:15.5px;font-weight:600;color:var(--m3-ink);}
+.form-field{display:flex;flex-direction:column;gap:6px;}
+.form-field label{font-size:12px;font-weight:500;color:var(--m3-ink-2);}
+.form-input,.form-select{width:100%;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:12.5px;padding:8px 14px;outline:none;box-shadow:var(--m3-elev-1);user-select:text;}
+.form-input:focus,.form-select:focus{border-color:var(--m3-primary);}
+.modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;}
+.toast{position:fixed;bottom:48px;left:50%;transform:translateX(-50%) translateY(10px);max-width:min(440px,calc(100vw - 32px));background:var(--m3-ink);color:var(--m3-lowest);padding:8px 16px;border-radius:12px;font-size:12px;font-weight:500;line-height:1.45;word-break:break-word;text-align:center;box-shadow:var(--m3-elev-3);opacity:0;pointer-events:none;transition:opacity 0.16s var(--al-out,ease),transform 0.18s var(--al-spring,ease);z-index:95;}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+@media (prefers-reduced-motion:reduce){.dropdown-menu.open,.fn-suggest.open,.modal-backdrop.open .modal-card,.al-text-shimmer{animation:none !important;}.al-text-shimmer{-webkit-text-fill-color:currentColor;}}
+</style>
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+<div class="brand-group">
+<span class="seed-dot" aria-hidden="true"></span>
+<span class="badge brand">表格工作簿</span>
+<input id="wb-title-input" class="wb-title-input" type="text" value="未命名工作簿" aria-label="工作簿标题" />
+<span id="save-badge" class="badge pass">已保存</span>
+<span id="role-badge" class="badge" style="display:none;">只读</span>
+</div>
+<div class="top-actions">
+<button id="ask-agent-btn" class="btn iris" type="button" title="让 Agent 自动生成公式、建模或分析当前选区">✦ 让 Agent 分析</button>
+<input id="import-file-input" type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none;" />
+<button id="import-btn" class="btn" type="button">导入 (.xlsx/.csv)</button>
+<button id="share-btn" class="btn" type="button">局域网共享</button>
+<button id="toggle-comments-btn" class="btn tonal" type="button">批注讨论 (<span id="cmt-count">0</span>)</button>
+<div id="export-dropdown" class="dropdown">
+<button id="export-btn" class="btn primary" type="button">导出 ▾</button>
+<div id="export-menu" class="dropdown-menu">
+<button class="dropdown-item" type="button" data-export="xlsx">
+<span>导出 Excel 工作簿</span><span style="color:var(--m3-ink-2)">.xlsx</span>
+</button>
+<button class="dropdown-item" type="button" data-export="csv">
+<span>导出当前工作表</span><span style="color:var(--m3-ink-2)">.csv</span>
+</button>
+</div>
+</div>
+</div>
+</header>
+<div id="fmt-toolbar" class="toolbar">
+<div class="tb-cluster">
+<button id="undo-btn" class="tb-btn" type="button" title="撤销 (Ctrl/Cmd+Z)" disabled>↶ 撤销</button>
+<button id="redo-btn" class="tb-btn" type="button" title="重做 (Ctrl/Cmd+Shift+Z)" disabled>↷ 重做</button>
+</div>
+<div class="tb-cluster">
+<button class="tb-btn" type="button" data-numfmt="general" title="常规数字格式">常规</button>
+<button class="tb-btn" type="button" data-numfmt="¥#,##0.00" title="人民币货币格式">¥ 货币</button>
+<button class="tb-btn" type="button" data-numfmt="0.00%" title="百分比格式">% 百分比</button>
+<button class="tb-btn" type="button" data-numfmt="#,##0" title="千分位整数">#,##0</button>
+<button id="dec-inc-btn" class="tb-btn" type="button" title="增加小数位数">+.00</button>
+<button id="dec-dec-btn" class="tb-btn" type="button" title="减少小数位数">-.0</button>
+</div>
+<div class="tb-cluster">
+<button id="bold-btn" class="tb-btn" type="button" title="加粗 (Ctrl/Cmd+B)" style="font-weight:600;">B 粗体</button>
+<button id="italic-btn" class="tb-btn" type="button" title="斜体 (Ctrl/Cmd+I)" style="font-style:italic;">I 斜体</button>
+<div id="text-color-dd" class="dropdown">
+<button id="text-color-btn" class="tb-btn" type="button" title="文字颜色">
+<span style="display:flex;flex-direction:column;align-items:center;line-height:1.05;">
+<span style="font-weight:600;">A</span>
+<span id="text-color-ind" class="color-bar" style="background:var(--m3-ink);"></span>
+</span>
+<span>字色</span>
+</button>
+<div id="text-color-menu" class="dropdown-menu left">
+<div id="text-swatches" class="swatch-grid"></div>
+</div>
+</div>
+<div id="fill-color-dd" class="dropdown">
+<button id="fill-color-btn" class="tb-btn" type="button" title="单元格填充背景色">
+<span style="display:flex;flex-direction:column;align-items:center;line-height:1.05;">
+<span>▧</span>
+<span id="fill-color-ind" class="color-bar" style="background:#edf2ee;"></span>
+</span>
+<span>底色</span>
+</button>
+<div id="fill-color-menu" class="dropdown-menu left">
+<div id="fill-swatches" class="swatch-grid"></div>
+</div>
+</div>
+</div>
+<div class="tb-cluster">
+<button class="tb-btn" type="button" data-align="left" title="左对齐">左对齐</button>
+<button class="tb-btn" type="button" data-align="center" title="居中对齐">居中</button>
+<button class="tb-btn" type="button" data-align="right" title="右对齐">右对齐</button>
+</div>
+<div class="tb-cluster">
+<div id="freeze-dd" class="dropdown">
+<button id="freeze-btn" class="tb-btn" type="button" title="冻结行列窗格">冻结窗格 ▾</button>
+<div id="freeze-menu" class="dropdown-menu left">
+<button class="dropdown-item" type="button" data-freeze="row1">冻结首行</button>
+<button class="dropdown-item" type="button" data-freeze="col1">冻结首列</button>
+<button class="dropdown-item" type="button" data-freeze="active">冻结至当前单元格左上</button>
+<div class="dropdown-sep"></div>
+<button class="dropdown-item" type="button" data-freeze="none">取消冻结</button>
+</div>
+</div>
+<button id="autofit-btn" class="tb-btn" type="button" title="根据选中列内容自适应调整列宽">自适应列宽</button>
+</div>
+<button id="insert-chart-btn" class="tb-btn tonal-pill" type="button">+ 插入图表</button>
+<button id="pin-comment-btn" class="tb-btn quiet-pill" type="button">+ 单元格批注</button>
+</div>
+<div class="formulabar">
+<input id="addr-input" class="addr-box" type="text" value="A1" aria-label="单元格地址" />
+<div class="fx-input-wrap">
+<span class="fx-badge">fx</span>
+<input id="fx-input" class="fx-input" type="text" placeholder="输入数值、文本或 Excel 公式（例如 =SUM(B2:B10)、=VLOOKUP(...)）" aria-label="公式栏" />
+</div>
+</div>
+<div class="workspace">
+<div id="main-panel" class="main-panel">
+<div id="grid-stage" class="grid-stage" tabindex="0">
+<canvas id="grid-canvas"></canvas>
+<input id="cell-editor" class="cell-editor" type="text" autocomplete="off" spellcheck="false" />
+<div id="fn-suggest" class="fn-suggest al-scroll-fade"></div>
+<div id="chart-layer" class="chart-layer"></div>
+<div id="collab-anchors" class="collab-anchors"></div>
+<div id="v-scrollbar" class="v-scrollbar"><div id="v-thumb" class="scroll-thumb"></div></div>
+<div id="h-scrollbar" class="h-scrollbar"><div id="h-thumb" class="scroll-thumb"></div></div>
+</div>
+<footer class="bottombar">
+<div class="sheet-tabs" id="sheet-tabs">
+<button id="add-sheet-btn" class="btn sm tonal" type="button" title="新建工作表">+ 新建工作表</button>
+<div id="tabs-container" style="display:flex;align-items:center;gap:5px;"></div>
+</div>
+<div id="status-agg" class="status-agg">
+<span>就绪 · 50,000 行 × 104 列虚拟网格</span>
+</div>
+</footer>
+</div>
+<aside id="right-rail" class="right-rail">
+<div class="rail-head">
+<span>批注讨论</span>
+<button id="close-rail-btn" class="btn sm ghost" type="button">收起</button>
+</div>
+<div id="rail-filter-tabs" class="rail-tabs" data-al-tabs role="tablist">
+<button type="button" class="rail-tab-btn active" data-cmt-filter="all">全部</button>
+<button type="button" class="rail-tab-btn" data-cmt-filter="open">待处理</button>
+<button type="button" class="rail-tab-btn" data-cmt-filter="resolved">已解决</button>
+</div>
+<div class="rail-compose">
+<span id="rail-anchor-label" class="rail-anchor-pill">锚点：Sheet1!A1</span>
+<textarea id="new-cmt-text" class="rail-textarea" placeholder="针对当前选中单元格添加评审批注，或发给 Agent 修改公式与数据…"></textarea>
+<div style="display:flex;justify-content:flex-end;gap:6px;">
+<button id="add-cmt-only-btn" class="btn sm tonal" type="button">添加批注</button>
+<button id="add-cmt-agent-btn" class="btn sm iris" type="button">✦ 添加并发给 Agent</button>
+</div>
+</div>
+<div id="rail-list" class="rail-list al-scroll-fade"></div>
+</aside>
+</div>
+</div>
+<div id="chart-tooltip" class="chart-tooltip"></div>
+<div id="chart-modal" class="modal-backdrop">
+<div class="modal-card">
+<h3 id="chart-modal-heading" class="modal-title">插入数据图表</h3>
+<div class="form-field">
+<label id="chart-type-label">图表类型</label>
+<div id="chart-modal-type-seg" class="seg" data-al-seg role="tablist" aria-labelledby="chart-type-label" style="align-self:flex-start;">
+<button type="button" class="active" data-modal-chart-type="bar">柱状</button>
+<button type="button" data-modal-chart-type="line">折线</button>
+<button type="button" data-modal-chart-type="pie">饼图</button>
+</div>
+<input id="chart-type-select" type="hidden" value="bar" />
+</div>
+<div class="form-field">
+<label for="chart-title-field">图表标题</label>
+<input id="chart-title-field" class="form-input" type="text" placeholder="例如：各季度营收与利润趋势" />
+</div>
+<div class="form-field">
+<label for="chart-range-field">数据区域（支持跨表引用，首行/首列自动识别为图例与分类）</label>
+<input id="chart-range-field" class="form-input" type="text" placeholder="例如：Sheet1!A1:D5" />
+</div>
+<div class="modal-foot">
+<button id="chart-cancel-btn" class="btn" type="button">取消</button>
+<button id="chart-save-btn" class="btn primary" type="button">确认生成</button>
+</div>
+</div>
+</div>
+<div id="dialog-modal" class="modal-backdrop">
+<div class="modal-card">
+<h3 id="dialog-title" class="modal-title">操作</h3>
+<div id="dialog-body" style="display:flex;flex-direction:column;gap:10px;"></div>
+<div class="modal-foot">
+<button id="dialog-cancel-btn" class="btn" type="button">关闭</button>
+<button id="dialog-ok-btn" class="btn primary" type="button">确定</button>
+</div>
+</div>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+(function () { 'use strict'; const TOTAL_ROWS = 50000;const TOTAL_COLS = 104; // A .. CZ
+const DEFAULT_COL_W = 104; const DEFAULT_ROW_H = 24;const HEADER_W = 50; const HEADER_H = 26;
+const CHART_PALETTE_LIGHT = ['#335CBD', '#2D7278', '#6D5A9E', '#916B23', '#55612E', '#B8563A', '#9E5263'];
+const CHART_PALETTE_DARK = ['#96B5EE', '#79C7CE', '#C4B3F2', '#E4BD73', '#B4C87B', '#F09C82', '#E89CAD'];
+const TEXT_SWATCHES = [
+'', '#1a1c21', '#44474f', '#335cbd', '#2d7278', '#55612e', '#6d5a9e', '#916b23', '#b8563a', '#9e5263', '#e2e2e7', '#96b5ee'
+]; const FILL_SWATCHES = [
+'', '#dae2ff', '#dfefef', '#e7edd6', '#ece7f8', '#f6ecd6', '#f9e6df', '#f6e5e9', '#f3f4f9', '#edeff5', '#2a2a2f', '#394052'
+]; const FORMULA_CATALOG = [
+['SUM(区域1, ...)', '对区域或数值求和'], ['AVERAGE(区域1, ...)', '计算算术平均值'],
+['MEDIAN(区域)', '计算中位数'], ['MIN(区域)', '返回最小值'],
+['MAX(区域)', '返回最大值'], ['COUNT(区域)', '统计数值单元格个数'],
+['COUNTA(区域)', '统计非空单元格个数'], ['COUNTBLANK(区域)', '统计空白单元格个数'],
+['SUMIFS(求和区, 条件区1, 条件1, ...)', '多条件求和'], ['SUMIF(条件区, 条件, [求和区])', '单条件求和'],
+['COUNTIFS(条件区1, 条件1, ...)', '多条件计数'], ['COUNTIF(条件区, 条件)', '单条件计数'],
+['AVERAGEIFS(均值区, 条件区1, 条件1, ...)', '多条件平均值'], ['VLOOKUP(查找值, 区域, 列号, [近似匹配])', '按首列垂直查找'],
+['XLOOKUP(查找值, 查找列, 返回列, [未找到值])', '现代双向精准查找'], ['HLOOKUP(查找值, 区域, 行号, [近似匹配])', '按首行水平查找'],
+['INDEX(区域, 行号, [列号])', '返回区域交叉处的值'], ['MATCH(查找值, 查找向量, [匹配类型])', '返回查找项相对位置'],
+['IF(条件, 真值, [假值])', '条件分支判断'], ['IFS(条件1, 值1, ...)', '多级条件分支判断'],
+['IFERROR(表达式, 错误替补值)', '捕获公式错误并返回替补值'], ['IFNA(表达式, NA替补值)', '捕获 #N/A 并返回替补值'],
+['AND(条件1, 条件2, ...)', '所有条件为真时返回 TRUE'], ['OR(条件1, 条件2, ...)', '任一条件为真时返回 TRUE'],
+['ROUND(数值, 小数位数)', '四舍五入到指定位数'], ['ROUNDUP(数值, 小数位数)', '远离零方向向上舍入'],
+['ROUNDDOWN(数值, 小数位数)', '靠近零方向向下舍入'], ['SUMPRODUCT(数组1, 数组2, ...)', '对应元素相乘后求和'],
+['NPV(折现率, 现金流1, ...)', '计算净现值'], ['IRR(现金流区域, [猜测值])', '计算内部收益率'],
+['PMT(利率, 期数, 现值, [终值])', '计算每期等额还款额'], ['PV(利率, 期数, 每期金额, [终值])', '计算现值'],
+['FV(利率, 期数, 每期金额, [现值])', '计算终值'], ['TEXTJOIN(分隔符, 忽略空值, 区域...)', '按分隔符拼接文本'],
+['CONCAT(文本1, 文本2, ...)', '连接多个文本或区域'], ['TEXT(数值, 格式代码)', '按格式代码格式化数值'],
+['LEFT(文本, 字符数)', '截取左侧字符'], ['RIGHT(文本, 字符数)', '截取右侧字符'],
+['MID(文本, 起始位置, 长度)', '截取中间字符'], ['SUBSTITUTE(文本, 旧文本, 新文本)', '替换指定文本内容'],
+['TODAY()', '返回当前日期序列号'], ['DATE(年, 月, 日)', '构造日期序列号'],
+['EOMONTH(开始日期, 月数)', '返回指定月数后的月末日期'], ['DAYS(结束日期, 开始日期)', '计算两个日期相差天数']
+]; const $ = (id) => document.getElementById(id);const clientId = 'sheets_' + Math.random().toString(36).slice(2, 10); const state = { session: null,
+title: '未命名工作簿', revision: 1,
+sheets: [{ name: 'Sheet1',
+frozenRows: 0, frozenCols: 0,
+colWidths: {}, rowHeights: {},
+cells: {} }], charts: [],
+activeSheetIdx: 0, scrollX: 0,
+scrollY: 0, sel: { r1: 0, c1: 0, r2: 0, c2: 0, ar: 0, ac: 0 },
+editing: false, editRow: 0,
+editCol: 0, editOrigin: 'cell', // 'cell' | 'fx'
+selectedChartId: null, editingChartId: null,
+comments: [], cmtFilter: 'all', rightRailOpen: false,
+undoStack: [], redoStack: [],
+saving: false, palette: null,
+colPrefix: new Float64Array(TOTAL_COLS + 1), rowCustomMap: [],
+fnMatches: [], fnActiveIdx: 0,
+dragMode: null, // 'select' | 'fill' | 'col-resize' | 'chart-move' | 'chart-resize' | 'vscroll' | 'hscroll'
+dragMeta: null, fillPreview: null,
+knownChartIds: new Set(), chartsHydrated: false
+}; let sheetsMotionSeq = 0;
+function setSheetsBusy(el, busy) { if (!el) return; el.classList.toggle('al-text-shimmer', !!busy);
+if (busy) el.setAttribute('data-al-busy', 'true'); else el.removeAttribute('data-al-busy'); }
+function setModalChartType(t) { const next = (t === 'line' || t === 'pie') ? t : 'bar';
+$('chart-type-select').value = next;
+$('chart-modal-type-seg')?.querySelectorAll('button[data-modal-chart-type]').forEach((b) => {
+b.classList.toggle('active', b.dataset.modalChartType === next); }); } function colToName(col) { let n = col + 1;let s = ''; while (n > 0) { const rem = (n - 1) % 26;
+s = String.fromCharCode(65 + rem) + s; n = Math.floor((n - 1) / 26);} return s || 'A';
+} function nameToCol(str) { const clean = String(str || '').trim().replace(/^\$/, '').toUpperCase();if (!/^[A-Z]+$/.test(clean)) return -1; let col = 0;
+for (let i = 0; i < clean.length; i++) { col = col * 26 + (clean.charCodeAt(i) - 64); }return col - 1; }
+function cellRef(r, c) { return colToName(c) + (r + 1); }function rangeRef(r1, c1, r2, c2) { const nr1 = Math.min(r1, r2), nr2 = Math.max(r1, r2);
+const nc1 = Math.min(c1, c2), nc2 = Math.max(c1, c2);
+if (nr1 === nr2 && nc1 === nc2) return cellRef(nr1, nc1); return cellRef(nr1, nc1) + ':' + cellRef(nr2, nc2);
+} function parseCellAddr(ref) { const m = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})$/.exec(String(ref || '').trim());if (!m) return null; const c = nameToCol(m[1]);
+const r = parseInt(m[2], 10) - 1; if (c < 0 || c >= TOTAL_COLS || r < 0 || r >= TOTAL_ROWS) return null;return { r, c }; }
+function splitSheetRange(raw) { const s = String(raw || '').trim(); if (!s) return { sheet: '', local: '' };
+if (s.startsWith("'")) { let i = 1, name = ''; while (i < s.length) { if (s[i] === "'") {if (s[i + 1] === "'") { name += "'"; i += 2; continue; } i++;break; }
+name += s[i++]; }if (s[i] === '!') return { sheet: name, local: s.slice(i + 1).trim() }; }const bang = s.indexOf('!');
+if (bang > 0) return { sheet: s.slice(0, bang).trim(), local: s.slice(bang + 1).trim() };return { sheet: '', local: s }; }
+function parseRangeAddr(raw) { const { sheet, local } = splitSheetRange(raw); const parts = local.split(':');
+if (parts.length === 1) { const p = parseCellAddr(parts[0]); if (!p) return null;return { sheet, r1: p.r, c1: p.c, r2: p.r, c2: p.c }; }
+if (parts.length === 2) { const a = parseCellAddr(parts[0]); const b = parseCellAddr(parts[1]);if (!a || !b) return null; return { sheet,
+r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c),
+r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c)
+}; }return null; }function activeSheet() { if (!state.sheets.length) {
+state.sheets = [{ name: 'Sheet1', frozenRows: 0, frozenCols: 0, colWidths: {}, rowHeights: {}, cells: {} }]; }
+if (state.activeSheetIdx < 0 || state.activeSheetIdx >= state.sheets.length) { state.activeSheetIdx = 0;} return state.sheets[state.activeSheetIdx];
+} function sheetByName(name) { if (!name) return activeSheet();const low = name.toLowerCase(); return state.sheets.find((s) => s.name === name) ||
+state.sheets.find((s) => s.name.toLowerCase() === low) ||
+null; }function canEdit() { const role = state.session?.viewer?.role || 'owner';return role === 'owner' || role === 'editor'; }
+function canComment() { const role = state.session?.viewer?.role || 'owner';return role === 'owner' || role === 'editor' || role === 'commenter'; }
+function showToast(msg) { const el = $('toast'); el.textContent = msg;el.classList.add('show'); clearTimeout(showToast._t);
+showToast._t = setTimeout(() => el.classList.remove('show'), 2300); }function escapeHtml(s) { return String(s ?? '')
+.replace(/&/g, '&amp;')
+.replace(/</g, '&lt;')
+.replace(/>/g, '&gt;')
+.replace(/"/g, '&quot;'); }function parseCssColorRGB(str) { const s = String(str || '').trim();
+if (s.startsWith('#')) { let h = s.slice(1); if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];if (h.length >= 6) { return [
+parseInt(h.slice(0, 2), 16) || 0, parseInt(h.slice(2, 4), 16) || 0,
+parseInt(h.slice(4, 6), 16) || 0
+]; }} const m = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(s);if (m) return [Number(m[1]), Number(m[2]), Number(m[3])]; return [255, 255, 255];
+} function relLuminance(colorStr) { const [r, g, b] = parseCssColorRGB(colorStr);return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; }
+function withAlpha(colorStr, alpha) { const [r, g, b] = parseCssColorRGB(colorStr);
+return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${alpha})`;
+} function refreshSkinPalette() { const cs = getComputedStyle(document.documentElement);const pick = (k, fb) => (cs.getPropertyValue(k) || '').trim() || fb;
+const surface = pick('--m3-lowest', pick('--surface', '#FFFFFF')); const isDark = relLuminance(surface) < 0.42;const accent = pick('--m3-primary', pick('--accent', isDark ? '#96B5EE' : '#335CBD'));
+const line = pick('--m3-line', pick('--line', isDark ? '#333339' : '#E2E4EA'));
+state.palette = { bg: pick('--m3-surface', pick('--bg', isDark ? '#222226' : '#F8F9FC')),
+surface, subtle: pick('--m3-low', isDark ? '#242429' : '#F3F4F9'),
+ink: pick('--m3-ink', pick('--ink', isDark ? '#E2E2E7' : '#1A1C21')), muted: pick('--m3-ink-2', pick('--muted', isDark ? '#B9B9C1' : '#44474F')),
+line, gridLine: line,
+accent, accentInk: pick('--m3-on-primary', pick('--accent-ink', isDark ? '#14223D' : '#FFFFFF')),
+selFill: withAlpha(accent, isDark ? 0.18 : 0.11), hdrActive: pick('--m3-sec-container', withAlpha(accent, isDark ? 0.22 : 0.14)),
+chartSeries: isDark ? CHART_PALETTE_DARK : CHART_PALETTE_LIGHT,
+pass: pick('--pass', isDark ? '#86EBC0' : '#146C38'), reject: pick('--reject', isDark ? '#FACAC5' : '#A62922'),
+rejectBg: pick('--reject-bg', isDark ? 'rgba(242,139,130,0.2)' : '#FCE8E6'),
+warn: pick('--warn', isDark ? '#FDE073' : '#7A4708'), isDark
+}; }function rebuildMetrics() { const sh = activeSheet(); const cw = sh.colWidths || {};let x = 0; state.colPrefix[0] = 0;
+for (let c = 0; c < TOTAL_COLS; c++) { const w = Number(cw[c] ?? cw[String(c)]) || DEFAULT_COL_W;
+x += Math.max(40, Math.min(1200, w)); state.colPrefix[c + 1] = x;} const rh = sh.rowHeights || {};
+const custom = []; for (const k of Object.keys(rh)) { const r = parseInt(k, 10);const h = Number(rh[k]);
+if (r >= 0 && r < TOTAL_ROWS && h > 0 && h !== DEFAULT_ROW_H) { custom.push({ r, h, delta: h - DEFAULT_ROW_H });} }
+custom.sort((a, b) => a.r - b.r); state.rowCustomMap = custom;} function colLeft(c) { if (c <= 0) return 0;
+if (c >= TOTAL_COLS) return state.colPrefix[TOTAL_COLS]; return state.colPrefix[c];} function colWidth(c) { if (c < 0 || c >= TOTAL_COLS) return DEFAULT_COL_W;
+return state.colPrefix[c + 1] - state.colPrefix[c]; }function colAtX(docX) { if (docX <= 0) return 0; const maxX = state.colPrefix[TOTAL_COLS];
+if (docX >= maxX) return TOTAL_COLS - 1; let lo = 0, hi = TOTAL_COLS - 1;
+while (lo <= hi) { const mid = (lo + hi) >> 1; if (state.colPrefix[mid + 1] <= docX) lo = mid + 1;
+else if (state.colPrefix[mid] > docX) hi = mid - 1; else return mid;} return Math.min(TOTAL_COLS - 1, Math.max(0, lo));
+} function rowTop(r) { if (r <= 0) return 0;let y = r * DEFAULT_ROW_H;for (let i = 0; i < state.rowCustomMap.length; i++) { const item = state.rowCustomMap[i];
+if (item.r >= r) break; y += item.delta;} return y;} function rowHeight(r) { const sh = activeSheet();
+const h = Number(sh.rowHeights?.[r] ?? sh.rowHeights?.[String(r)]); return h > 0 ? h : DEFAULT_ROW_H;} function rowAtY(docY) { if (docY <= 0) return 0;
+if (!state.rowCustomMap.length) { return Math.min(TOTAL_ROWS - 1, Math.max(0, Math.floor(docY / DEFAULT_ROW_H)));
+} let approx = Math.min(TOTAL_ROWS - 1, Math.max(0, Math.floor(docY / DEFAULT_ROW_H)));while (approx > 0 && rowTop(approx) > docY) approx--;
+while (approx + 1 < TOTAL_ROWS && rowTop(approx + 1) <= docY) approx++; return approx;} function totalGridWidth() { return state.colPrefix[TOTAL_COLS]; }
+function totalGridHeight() { return rowTop(TOTAL_ROWS); }
+function frozenWidthPx() { const fc = Math.max(0, Math.min(12, Number(activeSheet().frozenCols) || 0));return colLeft(fc); }
+function frozenHeightPx() { const fr = Math.max(0, Math.min(30, Number(activeSheet().frozenRows) || 0));return rowTop(fr); }
+function cellScreenRect(r, c) { const sh = activeSheet(); const fr = Number(sh.frozenRows) || 0;
+const fc = Number(sh.frozenCols) || 0; const fw = frozenWidthPx();const fh = frozenHeightPx();
+const sx = c < fc ? HEADER_W + colLeft(c) : HEADER_W + fw + (colLeft(c) - fw - state.scrollX);
+const sy = r < fr ? HEADER_H + rowTop(r) : HEADER_H + fh + (rowTop(r) - fh - state.scrollY);return { x: sx, y: sy, w: colWidth(c), h: rowHeight(r) }; }
+function hitTestGrid(canvasX, canvasY) { const sh = activeSheet(); const fr = Number(sh.frozenRows) || 0;
+const fc = Number(sh.frozenCols) || 0; const fw = frozenWidthPx();
+const fh = frozenHeightPx(); if (canvasX < HEADER_W && canvasY < HEADER_H) { return { zone: 'corner' };} let c = 0;
+if (canvasX >= HEADER_W) { if (fc > 0 && canvasX < HEADER_W + fw) { c = colAtX(canvasX - HEADER_W);
+} else { c = colAtX(fw + (canvasX - HEADER_W - fw) + state.scrollX); }} let r = 0;
+if (canvasY >= HEADER_H) { if (fr > 0 && canvasY < HEADER_H + fh) { r = rowAtY(canvasY - HEADER_H);
+} else { r = rowAtY(fh + (canvasY - HEADER_H - fh) + state.scrollY); }} if (canvasY < HEADER_H) { const rect = cellScreenRect(0, c);
+if (Math.abs(canvasX - (rect.x + rect.w)) <= 5) { return { zone: 'col-resize', c }; }if (c > 0) { const prevRect = cellScreenRect(0, c - 1);
+if (Math.abs(canvasX - (prevRect.x + prevRect.w)) <= 5) { return { zone: 'col-resize', c: c - 1 }; }} return { zone: 'col-header', c };
+} if (canvasX < HEADER_W) { return { zone: 'row-header', r };} return { zone: 'cell', r, c };} function formatDisplayCell(cell) { if (!cell) return '';
+if (cell.w !== undefined && cell.w !== null && String(cell.w) !== '') { return String(cell.w);} const v = cell.v;
+if (v === null || v === undefined) return ''; if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+if (typeof v === 'number') { const fmt = cell.s?.numFmt || ''; if (!fmt) return String(v);
+if (fmt.includes('%')) { const dec = (fmt.split('.')[1] || '').replace(/[^0#]/g, '').length;return (v * 100).toFixed(dec) + '%'; }
+const dec = fmt.includes('.') ? (fmt.split('.')[1] || '').replace(/[^0#]/g, '').length : 0;
+let numStr = Math.abs(v).toFixed(dec); if (fmt.includes(',')) { const parts = numStr.split('.');
+parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ','); numStr = parts.join('.');} const pre = fmt.includes('¥') ? '¥' : (fmt.includes('$') ? '$' : '');
+return (v < 0 ? '-' : '') + pre + numStr; }return String(v); }let rafPending = false; function scheduleRender() { if (rafPending) return;
+rafPending = true; requestAnimationFrame(() => { rafPending = false;renderCanvasGrid(); updateScrollbars();positionChartLayer(); syncCollabAnchors();}); }
+function commentedCellsOnActiveSheet() { const sh = activeSheet(); const set = new Set();
+for (const th of state.comments) { if (th.status === 'resolved') continue;
+const anc = String(th.anchor || ''); const { sheet, local } = splitSheetRange(anc.replace(/^cell:/, ''));
+if (!sheet || sheet.toLowerCase() === sh.name.toLowerCase()) { const first = local.split(':')[0];if (first) set.add(first.toUpperCase()); }} return set;
+} function extractFormulaRefHighlights() { if (!state.editing) return [];
+const raw = ($('cell-editor').classList.contains('open') ? $('cell-editor').value : $('fx-input').value) || '';
+if (!raw.trim().startsWith('=')) return []; const sh = activeSheet();
+const re = /(?:'([^']+)'|([A-Za-z0-9_\u4e00-\u9fa5]+))?!(\$?[A-Za-z]{1,3}\$?\d{1,7}(?::\$?[A-Za-z]{1,3}\$?\d{1,7})?)|(\$?[A-Za-z]{1,3}\$?\d{1,7}(?::\$?[A-Za-z]{1,3}\$?\d{1,7})?)(?!\s*\()/g;
+const out = []; let m;let colorIdx = 0; while ((m = re.exec(raw)) !== null) { const refSheet = m[1] || m[2] || '';
+if (refSheet && refSheet.toLowerCase() !== sh.name.toLowerCase()) continue; const rngStr = m[3] || m[4];
+const seriesCols = state.palette?.chartSeries || CHART_PALETTE_LIGHT;
+const parsed = parseRangeAddr(rngStr); if (parsed) { out.push({...parsed, color: seriesCols[colorIdx % seriesCols.length]
+}); colorIdx++;} }return out; }function renderCanvasGrid() { const canvas = $('grid-canvas'); const stage = $('grid-stage');
+if (!canvas || !stage) return; if (!state.palette) refreshSkinPalette();const pal = state.palette; const rect = stage.getBoundingClientRect();
+const W = Math.max(1, Math.floor(rect.width)); const H = Math.max(1, Math.floor(rect.height));
+const dpr = window.devicePixelRatio || 1; const targetW = Math.round(W * dpr);const targetH = Math.round(H * dpr);
+if (canvas.width !== targetW || canvas.height !== targetH) { canvas.width = targetW; canvas.height = targetH;} const ctx = canvas.getContext('2d');
+ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);ctx.clearRect(0, 0, W, H);ctx.fillStyle = pal.surface; ctx.fillRect(0, 0, W, H);
+const sh = activeSheet(); const cells = sh.cells || {};const fr = Math.max(0, Math.min(30, Number(sh.frozenRows) || 0));
+const fc = Math.max(0, Math.min(12, Number(sh.frozenCols) || 0)); const fw = frozenWidthPx();
+const fh = frozenHeightPx(); const sr1 = Math.min(state.sel.r1, state.sel.r2);
+const sr2 = Math.max(state.sel.r1, state.sel.r2); const sc1 = Math.min(state.sel.c1, state.sel.c2);
+const sc2 = Math.max(state.sel.c1, state.sel.c2); const cmtSet = commentedCellsOnActiveSheet();const refHighlights = extractFormulaRefHighlights();
+function drawQuadrant(clipX, clipY, clipW, clipH, rStart, rEnd, cStart, cEnd, offX, offY) {
+if (clipW <= 0 || clipH <= 0 || rStart > rEnd || cStart > cEnd) return; ctx.save();ctx.beginPath(); ctx.rect(clipX, clipY, clipW, clipH);
+ctx.clip(); ctx.lineWidth = 1;for (let r = rStart; r <= rEnd; r++) { const sy = Math.floor(offY + rowTop(r)); const rh = rowHeight(r);
+if (sy + rh < clipY) continue; if (sy > clipY + clipH) break;
+for (let c = cStart; c <= cEnd; c++) { const sx = Math.floor(offX + colLeft(c)); const cw = colWidth(c);
+if (sx + cw < clipX) continue; if (sx > clipX + clipW) break;const ref = cellRef(r, c); const cell = cells[ref];
+const bg = cell?.s?.bg; if (bg) { ctx.fillStyle = bg;ctx.fillRect(sx, sy, cw, rh); }} }if (sr2 >= rStart && sr1 <= rEnd && sc2 >= cStart && sc1 <= cEnd) {
+const qr1 = Math.max(sr1, rStart), qr2 = Math.min(sr2, rEnd);const qc1 = Math.max(sc1, cStart), qc2 = Math.min(sc2, cEnd); const bx = offX + colLeft(qc1);
+const by = offY + rowTop(qr1); const bw = (colLeft(qc2) + colWidth(qc2)) - colLeft(qc1);
+const bh = (rowTop(qr2) + rowHeight(qr2)) - rowTop(qr1); ctx.fillStyle = pal.selFill;ctx.fillRect(bx, by, bw, bh); }
+ctx.strokeStyle = pal.gridLine; ctx.beginPath();for (let c = cStart; c <= cEnd + 1; c++) { const sx = Math.floor(offX + colLeft(c)) + 0.5;
+if (sx < clipX - 1) continue; if (sx > clipX + clipW + 1) break;ctx.moveTo(sx, clipY); ctx.lineTo(sx, clipY + clipH);
+} for (let r = rStart; r <= rEnd + 1; r++) { const sy = Math.floor(offY + rowTop(r)) + 0.5;if (sy < clipY - 1) continue; if (sy > clipY + clipH + 1) break;
+ctx.moveTo(clipX, sy); ctx.lineTo(clipX + clipW, sy);} ctx.stroke();
+ctx.textBaseline = 'middle'; for (let r = rStart; r <= rEnd; r++) { const sy = Math.floor(offY + rowTop(r));
+const rh = rowHeight(r); if (sy + rh < clipY) continue;if (sy > clipY + clipH) break;
+for (let c = cStart; c <= cEnd; c++) { const sx = Math.floor(offX + colLeft(c)); const cw = colWidth(c);
+if (sx + cw < clipX) continue; if (sx > clipX + clipW) break;const ref = cellRef(r, c); if (cmtSet.has(ref)) { ctx.fillStyle = pal.accent;
+ctx.beginPath(); ctx.moveTo(sx + cw - 7, sy + 1);ctx.lineTo(sx + cw - 1, sy + 1); ctx.lineTo(sx + cw - 1, sy + 7);ctx.closePath(); ctx.fill();
+} const cell = cells[ref];if (!cell) continue; const txt = formatDisplayCell(cell);if (!txt) continue; const st = cell.s || {};
+const isErr = cell.t === 'e' || (typeof cell.v === 'string' && cell.v.startsWith('#') && (cell.v.endsWith('!') || cell.v.endsWith('?')));
+if (isErr) { ctx.fillStyle = pal.rejectBg; ctx.fillRect(sx + 1, sy + 1, cw - 2, rh - 2);
+} const fSize = st.fontSize ? Math.max(9, Math.min(28, Number(st.fontSize))) : 12.5;
+const weight = st.bold ? '600' : '400'; const italic = st.italic ? 'italic ' : '';
+ctx.font = `${italic}${weight} ${fSize}px "Inter", -apple-system, "PingFang SC", sans-serif`;
+if (isErr) { ctx.fillStyle = pal.reject; } else if (st.color) { ctx.fillStyle = st.color;
+} else if (st.bg && relLuminance(st.bg) > 0.62) { ctx.fillStyle = '#1A1C21';
+} else if (st.bg && relLuminance(st.bg) < 0.28) { ctx.fillStyle = '#F2F3F7'; } else { ctx.fillStyle = pal.ink;} let align = st.align || '';
+if (!align) { if (isErr || cell.t === 'b') align = 'center'; else if (cell.t === 'n') align = 'right';else align = 'left'; }ctx.save(); ctx.beginPath();
+ctx.rect(sx + 3, sy + 1, Math.max(0, cw - 6), Math.max(0, rh - 2)); ctx.clip();let tx = sx + 7; if (align === 'right') { ctx.textAlign = 'right';
+tx = sx + cw - 7; } else if (align === 'center') { ctx.textAlign = 'center';tx = sx + cw / 2; } else { ctx.textAlign = 'left';
+} ctx.fillText(txt, tx, sy + rh / 2 + 0.5);ctx.restore(); }} for (const hl of refHighlights) { const bx = offX + colLeft(hl.c1);
+const by = offY + rowTop(hl.r1); const bw = (colLeft(hl.c2) + colWidth(hl.c2)) - colLeft(hl.c1);
+const bh = (rowTop(hl.r2) + rowHeight(hl.r2)) - rowTop(hl.r1); ctx.save();ctx.strokeStyle = hl.color; ctx.lineWidth = 1.6;
+ctx.setLineDash([4, 3]); ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+ctx.fillStyle = withAlpha(hl.color, 0.08); ctx.fillRect(bx + 1, by + 1, bw - 2, bh - 2);ctx.restore(); }
+const bx = offX + colLeft(sc1); const by = offY + rowTop(sr1);const bw = (colLeft(sc2) + colWidth(sc2)) - colLeft(sc1);
+const bh = (rowTop(sr2) + rowHeight(sr2)) - rowTop(sr1);if (sr1 !== sr2 || sc1 !== sc2) { const ax = offX + colLeft(state.sel.ac);
+const ay = offY + rowTop(state.sel.ar); const aw = colWidth(state.sel.ac);const ah = rowHeight(state.sel.ar);
+if (!cells[cellRef(state.sel.ar, state.sel.ac)]?.s?.bg) { ctx.fillStyle = withAlpha(pal.surface, 0.55);ctx.fillRect(ax + 1, ay + 1, aw - 2, ah - 2); }
+} ctx.strokeStyle = pal.accent;ctx.lineWidth = 2; ctx.strokeRect(bx, by, bw, bh);
+if (state.fillPreview) { const fp = state.fillPreview; const fx = offX + colLeft(fp.c1);
+const fy = offY + rowTop(fp.r1); const fwRect = (colLeft(fp.c2) + colWidth(fp.c2)) - colLeft(fp.c1);
+const fhRect = (rowTop(fp.r2) + rowHeight(fp.r2)) - rowTop(fp.r1); ctx.save();ctx.strokeStyle = pal.accent; ctx.lineWidth = 1.5;
+ctx.setLineDash([5, 3]); ctx.strokeRect(fx, fy, fwRect, fhRect);ctx.restore(); }if (canEdit() && !state.editing) { const hx = bx + bw; const hy = by + bh;
+ctx.fillStyle = pal.surface; ctx.fillRect(hx - 4.5, hy - 4.5, 9, 9);ctx.fillStyle = pal.accent; ctx.fillRect(hx - 3.5, hy - 3.5, 7, 7);} ctx.restore();
+} const scrollDocX0 = fw + state.scrollX;const scrollDocY0 = fh + state.scrollY; const visCStart = Math.max(fc, colAtX(scrollDocX0));
+const visCEnd = Math.min(TOTAL_COLS - 1, colAtX(scrollDocX0 + Math.max(0, W - HEADER_W - fw)) + 1);const visRStart = Math.max(fr, rowAtY(scrollDocY0));
+const visREnd = Math.min(TOTAL_ROWS - 1, rowAtY(scrollDocY0 + Math.max(0, H - HEADER_H - fh)) + 1);drawQuadrant( HEADER_W + fw, HEADER_H + fh,
+W - HEADER_W - fw, H - HEADER_H - fh, visRStart, visREnd, visCStart, visCEnd,
+HEADER_W - state.scrollX, HEADER_H - state.scrollY
+); if (fr > 0) { drawQuadrant(
+HEADER_W + fw, HEADER_H, W - HEADER_W - fw, fh,
+0, fr - 1, visCStart, visCEnd, HEADER_W - state.scrollX, HEADER_H
+); }if (fc > 0) { drawQuadrant(
+HEADER_W, HEADER_H + fh, fw, H - HEADER_H - fh,
+visRStart, visREnd, 0, fc - 1, HEADER_W, HEADER_H - state.scrollY
+); }if (fr > 0 && fc > 0) { drawQuadrant(
+HEADER_W, HEADER_H, fw, fh,
+0, fr - 1, 0, fc - 1, HEADER_W, HEADER_H
+); }ctx.fillStyle = pal.subtle; ctx.fillRect(HEADER_W, 0, W - HEADER_W, HEADER_H);
+function drawColHeaders(clipX, clipW, cStart, cEnd, offX) { if (clipW <= 0 || cStart > cEnd) return;ctx.save(); ctx.beginPath();
+ctx.rect(clipX, 0, clipW, HEADER_H); ctx.clip();ctx.font = '600 11.5px "Inter", -apple-system, sans-serif'; ctx.textAlign = 'center';
+ctx.textBaseline = 'middle'; for (let c = cStart; c <= cEnd; c++) { const sx = Math.floor(offX + colLeft(c));
+const cw = colWidth(c); if (sx + cw < clipX) continue;if (sx > clipX + clipW) break; const active = c >= sc1 && c <= sc2;
+if (active) { ctx.fillStyle = pal.hdrActive; ctx.fillRect(sx, 0, cw, HEADER_H);ctx.fillStyle = pal.accent; ctx.fillRect(sx, HEADER_H - 2, cw, 2);
+} ctx.strokeStyle = pal.line;ctx.beginPath(); ctx.moveTo(sx + cw + 0.5, 0);ctx.lineTo(sx + cw + 0.5, HEADER_H); ctx.stroke();
+ctx.fillStyle = active ? pal.accent : pal.muted; ctx.fillText(colToName(c), sx + cw / 2, HEADER_H / 2 + 0.5);} ctx.restore();
+} if (fc > 0) drawColHeaders(HEADER_W, fw, 0, fc - 1, HEADER_W);drawColHeaders(HEADER_W + fw, W - HEADER_W - fw, visCStart, visCEnd, HEADER_W - state.scrollX);
+ctx.fillStyle = pal.subtle; ctx.fillRect(0, HEADER_H, HEADER_W, H - HEADER_H);
+function drawRowHeaders(clipY, clipH, rStart, rEnd, offY) { if (clipH <= 0 || rStart > rEnd) return;ctx.save(); ctx.beginPath();
+ctx.rect(0, clipY, HEADER_W, clipH); ctx.clip();ctx.font = '500 11px "Inter", -apple-system, sans-serif'; ctx.textAlign = 'center';
+ctx.textBaseline = 'middle'; for (let r = rStart; r <= rEnd; r++) { const sy = Math.floor(offY + rowTop(r));
+const rh = rowHeight(r); if (sy + rh < clipY) continue;if (sy > clipY + clipH) break; const active = r >= sr1 && r <= sr2;
+if (active) { ctx.fillStyle = pal.hdrActive; ctx.fillRect(0, sy, HEADER_W, rh);ctx.fillStyle = pal.accent; ctx.fillRect(HEADER_W - 2, sy, 2, rh);
+} ctx.strokeStyle = pal.line;ctx.beginPath(); ctx.moveTo(0, sy + rh + 0.5);ctx.lineTo(HEADER_W, sy + rh + 0.5); ctx.stroke();
+ctx.fillStyle = active ? pal.accent : pal.muted; ctx.fillText(String(r + 1), HEADER_W / 2, sy + rh / 2 + 0.5);} ctx.restore();
+} if (fr > 0) drawRowHeaders(HEADER_H, fh, 0, fr - 1, HEADER_H);drawRowHeaders(HEADER_H + fh, H - HEADER_H - fh, visRStart, visREnd, HEADER_H - state.scrollY);
+ctx.fillStyle = pal.subtle; ctx.fillRect(0, 0, HEADER_W, HEADER_H);ctx.fillStyle = withAlpha(pal.muted, 0.35); ctx.beginPath();
+ctx.moveTo(HEADER_W - 6, HEADER_H - 15); ctx.lineTo(HEADER_W - 6, HEADER_H - 5);ctx.lineTo(HEADER_W - 16, HEADER_H - 5); ctx.closePath();
+ctx.fill(); ctx.strokeStyle = pal.line;ctx.lineWidth = 1; ctx.beginPath();ctx.moveTo(0, HEADER_H + 0.5); ctx.lineTo(W, HEADER_H + 0.5);
+ctx.moveTo(HEADER_W + 0.5, 0); ctx.lineTo(HEADER_W + 0.5, H);ctx.stroke(); if (fr > 0) { ctx.strokeStyle = withAlpha(pal.accent, 0.65);
+ctx.lineWidth = 2; ctx.beginPath();ctx.moveTo(0, HEADER_H + fh); ctx.lineTo(W, HEADER_H + fh);ctx.stroke(); }
+if (fc > 0) { ctx.strokeStyle = withAlpha(pal.accent, 0.65); ctx.lineWidth = 2;ctx.beginPath(); ctx.moveTo(HEADER_W + fw, 0);
+ctx.lineTo(HEADER_W + fw, H); ctx.stroke();} ctx.restore();} function clampScroll(nx, ny) { const stage = $('grid-stage');
+const W = Math.max(100, stage.clientWidth - HEADER_W - frozenWidthPx());const H = Math.max(100, stage.clientHeight - HEADER_H - frozenHeightPx());
+const maxX = Math.max(0, totalGridWidth() - frozenWidthPx() - W);const maxY = Math.max(0, totalGridHeight() - frozenHeightPx() - H);
+state.scrollX = Math.max(0, Math.min(maxX, Math.round(nx)));state.scrollY = Math.max(0, Math.min(maxY, Math.round(ny))); }
+function ensureCellVisible(r, c) { const sh = activeSheet(); const fr = Number(sh.frozenRows) || 0;
+const fc = Number(sh.frozenCols) || 0; const fw = frozenWidthPx();const fh = frozenHeightPx(); const stage = $('grid-stage');
+const viewW = Math.max(60, stage.clientWidth - HEADER_W - fw - 14);const viewH = Math.max(40, stage.clientHeight - HEADER_H - fh - 14); let nx = state.scrollX;
+let ny = state.scrollY; if (c >= fc) { const cx = colLeft(c) - fw;const cw = colWidth(c); if (cx < nx) nx = cx;
+else if (cx + cw > nx + viewW) nx = cx + cw - viewW; }if (r >= fr) { const ry = rowTop(r) - fh; const rh = rowHeight(r);
+if (ry < ny) ny = ry; else if (ry + rh > ny + viewH) ny = ry + rh - viewH;} clampScroll(nx, ny);} function updateScrollbars() { const stage = $('grid-stage');
+const vTrack = $('v-scrollbar'); const hTrack = $('h-scrollbar');const vThumb = $('v-thumb'); const hThumb = $('h-thumb');
+const vTrackH = Math.max(40, vTrack.clientHeight); const totalH = totalGridHeight();const viewH = Math.max(40, stage.clientHeight - HEADER_H);
+const vThumbH = Math.max(28, Math.round((viewH / totalH) * vTrackH));const maxScrollY = Math.max(1, totalH - viewH);
+const vTop = Math.min(vTrackH - vThumbH, Math.round((state.scrollY / maxScrollY) * (vTrackH - vThumbH)));
+vThumb.style.height = vThumbH + 'px'; vThumb.style.top = Math.max(0, vTop) + 'px';
+const hTrackW = Math.max(40, hTrack.clientWidth); const totalW = totalGridWidth();const viewW = Math.max(40, stage.clientWidth - HEADER_W);
+const hThumbW = Math.max(28, Math.round((viewW / totalW) * hTrackW));const maxScrollX = Math.max(1, totalW - viewW);
+const hLeft = Math.min(hTrackW - hThumbW, Math.round((state.scrollX / maxScrollX) * (hTrackW - hThumbW)));
+hThumb.style.width = hThumbW + 'px'; hThumb.style.left = Math.max(0, hLeft) + 'px';
+} function rawCellInputString(r, c) { const cell = activeSheet().cells?.[cellRef(r, c)];if (!cell) return ''; if (cell.f) return cell.f;
+if (cell.v === null || cell.v === undefined) return '';if (typeof cell.v === 'boolean') return cell.v ? 'TRUE' : 'FALSE'; return String(cell.v);
+} function syncUIFromSelection() { const { r1, c1, r2, c2, ar, ac } = state.sel;$('addr-input').value = rangeRef(r1, c1, r2, c2);
+if (!state.editing) { $('fx-input').value = rawCellInputString(ar, ac); }const sh = activeSheet(); const activeCell = sh.cells?.[cellRef(ar, ac)];
+const st = activeCell?.s || {}; $('bold-btn').classList.toggle('active', !!st.bold);$('italic-btn').classList.toggle('active', !!st.italic);
+document.querySelectorAll('[data-numfmt]').forEach((b) => {
+const curFmt = st.numFmt || 'general';
+b.classList.toggle('active', curFmt === b.dataset.numfmt);
+});
+document.querySelectorAll('[data-align]').forEach((b) => { b.classList.toggle('active', st.align === b.dataset.align);
+}); $('rail-anchor-label').textContent = '锚点：' + sh.name + '!' + rangeRef(r1, c1, r2, c2);updateAggregateStatusBar(); }
+function updateAggregateStatusBar() { const el = $('status-agg'); const sh = activeSheet();
+const cells = sh.cells || {}; const sr1 = Math.min(state.sel.r1, state.sel.r2);
+const sr2 = Math.max(state.sel.r1, state.sel.r2); const sc1 = Math.min(state.sel.c1, state.sel.c2);
+const sc2 = Math.max(state.sel.c1, state.sel.c2); let sum = 0;let numCount = 0; let nonEmptyCount = 0;let minVal = Infinity; let maxVal = -Infinity;
+const maxCellsScan = 25000; const span = (sr2 - sr1 + 1) * (sc2 - sc1 + 1);if (span <= maxCellsScan) { for (let r = sr1; r <= sr2; r++) {
+for (let c = sc1; c <= sc2; c++) { const cell = cells[cellRef(r, c)];
+if (!cell || cell.v === null || cell.v === undefined || cell.v === '') continue; nonEmptyCount++;
+if (typeof cell.v === 'number' && isFinite(cell.v)) { sum += cell.v; numCount++;if (cell.v < minVal) minVal = cell.v; if (cell.v > maxVal) maxVal = cell.v;} }
+} } else { for (const key of Object.keys(cells)) {const p = parseCellAddr(key); if (!p || p.r < sr1 || p.r > sr2 || p.c < sc1 || p.c > sc2) continue;
+const cell = cells[key]; if (!cell || cell.v === null || cell.v === undefined || cell.v === '') continue;
+nonEmptyCount++; if (typeof cell.v === 'number' && isFinite(cell.v)) { sum += cell.v;numCount++; if (cell.v < minVal) minVal = cell.v;
+if (cell.v > maxVal) maxVal = cell.v; }} }const fmtN = (n) => Number(n.toFixed(4)).toLocaleString('zh-CN'); const rngTxt = rangeRef(sr1, sc1, sr2, sc2);
+if (numCount > 0) { const avg = sum / numCount;
+let html = `<span>选中 <strong>${escapeHtml(rngTxt)}</strong></span>` +
+`<span>求和: <strong>${fmtN(sum)}</strong></span>` +
+`<span>平均值: <strong>${fmtN(avg)}</strong></span>` +
+`<span>计数: <strong>${nonEmptyCount}</strong></span>`;
+if (numCount >= 2) { html += `<span>最小: <strong>${fmtN(minVal)}</strong></span>` +
+`<span>最大: <strong>${fmtN(maxVal)}</strong></span>`;
+} el.innerHTML = html;
+} else if (nonEmptyCount > 0) { el.innerHTML = `<span>选中 <strong>${escapeHtml(rngTxt)}</strong></span>` +
+`<span>计数: <strong>${nonEmptyCount}</strong></span>`;
+} else { const totalUsed = Object.keys(cells).length;
+el.innerHTML = `<span>单元格 <strong>${escapeHtml(rngTxt)}</strong></span>` +
+`<span>当前表非空: <strong>${totalUsed}</strong></span>`;
+} }function startEditingCell(r, c, initialText, origin) { if (!canEdit()) { showToast('当前为只读/批注模式，无法直接修改单元格');return; }
+ensureCellVisible(r, c); state.editing = true;state.editRow = r; state.editCol = c;state.editOrigin = origin || 'cell';
+const val = initialText !== undefined ? initialText : rawCellInputString(r, c); $('fx-input').value = val;
+const inp = $('cell-editor'); if (state.editOrigin === 'cell') { const rect = cellScreenRect(r, c);
+inp.style.left = Math.max(HEADER_W, rect.x) + 'px'; inp.style.top = Math.max(HEADER_H, rect.y) + 'px';
+inp.style.width = Math.max(110, rect.w + 18) + 'px'; inp.style.height = Math.max(24, rect.h + 2) + 'px';inp.value = val; inp.classList.add('open');
+inp.focus(); inp.setSelectionRange(val.length, val.length);} else { inp.classList.remove('open'); $('fx-input').focus();} updateFormulaSuggest(val);
+scheduleRender(); }function cancelEditing() { state.editing = false; $('cell-editor').classList.remove('open');
+hideFormulaSuggest(); $('fx-input').value = rawCellInputString(state.sel.ar, state.sel.ac);$('grid-stage').focus(); scheduleRender();
+} async function commitEditing(moveDR, moveDC) { if (!state.editing) return;const r = state.editRow; const c = state.editCol;
+const raw = (state.editOrigin === 'cell' ? $('cell-editor').value : $('fx-input').value);state.editing = false; $('cell-editor').classList.remove('open');
+hideFormulaSuggest(); const prevRaw = rawCellInputString(r, c);if (raw !== prevRaw) { const parsedVal = coerceEditInputValue(raw); await applyEditsWithUndo([
+{ kind: 'writeCells',
+sheet: activeSheet().name, topLeft: cellRef(r, c),
+rows: [[parsedVal]]
+} ]);} if (state.editing) return;if (moveDR || moveDC) { moveActiveSelection(moveDR, moveDC, false);} else { syncUIFromSelection(); scheduleRender();} $('grid-stage').focus();
+} function coerceEditInputValue(raw) { if (raw === '' || raw === null || raw === undefined) return null;const s = String(raw); if (s.startsWith("'")) return s;
+const t = s.trim(); if (t.startsWith('=')) return t;if (/^(true|false)$/i.test(t)) return t.toUpperCase() === 'TRUE';
+if (/^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(t)) { const num = Number(t);if (isFinite(num)) return num; }return s; }
+function updateFormulaSuggest(text) { const box = $('fn-suggest'); const s = String(text || '');if (!s.trim().startsWith('=')) { hideFormulaSuggest(); return;
+} const activeInput = state.editOrigin === 'cell' ? $('cell-editor') : $('fx-input');
+const caret = activeInput.selectionStart ?? s.length; const before = s.slice(0, caret);
+const m = /([A-Za-z_][A-Za-z0-9_.]*)$/.exec(before); if (!m) { hideFormulaSuggest();return; }
+const prefix = m[1].toUpperCase(); const matches = FORMULA_CATALOG.filter(([sig]) => sig.startsWith(prefix));
+if (!matches.length) { hideFormulaSuggest(); return;} state.fnMatches = matches.slice(0, 8);
+state.fnActiveIdx = 0; box.innerHTML = state.fnMatches.map(([sig, desc], idx) =>
+`<div class="fn-item ${idx === 0 ? 'active' : ''}" data-fn-idx="${idx}">` +
+`<span class="fn-sig">${escapeHtml(sig)}</span>` +
+`<span class="fn-desc">${escapeHtml(desc)}</span>` +
+`</div>`
+).join(''); const cellRect = cellScreenRect(state.editRow, state.editCol);
+box.style.left = Math.min(window.innerWidth - 360, Math.max(HEADER_W, cellRect.x)) + 'px';
+box.style.top = (cellRect.y + cellRect.h + 4) + 'px'; box.classList.add('open');} function hideFormulaSuggest() { state.fnMatches = [];
+$('fn-suggest').classList.remove('open'); }function acceptFormulaSuggestion(idx) { const item = state.fnMatches[idx]; if (!item) return false;
+const fnName = item[0].split('(')[0];const inp = state.editOrigin === 'cell' ? $('cell-editor') : $('fx-input'); const s = inp.value;
+const caret = inp.selectionStart ?? s.length; const before = s.slice(0, caret);
+const after = s.slice(caret); const replaced = before.replace(/([A-Za-z_][A-Za-z0-9_.]*)$/, fnName + '(');
+inp.value = replaced + after; $('fx-input').value = inp.value;if ($('cell-editor').classList.contains('open')) $('cell-editor').value = inp.value; inp.focus();
+inp.setSelectionRange(replaced.length, replaced.length); hideFormulaSuggest();scheduleRender(); return true;
+} function isFormulaExpectingRef(val, caretPos) { const before = String(val || '').slice(0, caretPos);if (!before.trim().startsWith('=')) return false;
+return /[=+\-*/^&(,<>:\s]$/.test(before) || /([=+\-*/^&(,<>]\s*)(?:'[^']+'!|[A-Za-z0-9_\u4e00-\u9fa5]+!)?\$?[A-Za-z]{1,3}\$?\d{1,7}(?::\$?[A-Za-z]{1,3}\$?\d{1,7})?$/.test(before);
+} function positionChartLayer() { const sh = activeSheet();const layer = $('chart-layer'); const cards = layer.querySelectorAll('.chart-card');
+cards.forEach((card) => { const ch = state.charts.find((x) => x.id === card.dataset.chartId); if (!ch) return;
+card.style.left = Math.round(ch.x - state.scrollX) + 'px';card.style.top = Math.round(ch.y - state.scrollY) + 'px'; card.style.width = Math.round(ch.w) + 'px';
+card.style.height = Math.round(ch.h) + 'px'; });void sh; }function extractChartDataset(rangeStr) { const { sheet, local } = splitSheetRange(rangeStr);
+const targetSheet = sheetByName(sheet) || activeSheet(); const parsed = parseRangeAddr(local);
+if (!parsed || !targetSheet) { return { categories: [], series: [] }; }const { r1, c1, r2, c2 } = parsed; const numRows = r2 - r1 + 1;
+const numCols = c2 - c1 + 1; const cells = targetSheet.cells || {};const valAt = (r, c) => cells[cellRef(r, c)]?.v;
+const dispAt = (r, c) => formatDisplayCell(cells[cellRef(r, c)]);
+if (numCols === 1) { const startOff = (numRows > 1 && typeof valAt(r1, c1) === 'string') ? 1 : 0;
+const sName = startOff === 1 ? dispAt(r1, c1) : '数值'; const cats = [];const vals = []; for (let r = r1 + startOff; r <= r2; r++) { cats.push('行 ' + (r + 1));
+vals.push(Number(valAt(r, c1)) || 0); }return { categories: cats, series: [{ name: sName, values: vals }] }; }
+if (numRows === 1) { const cats = []; const vals = [];
+for (let c = c1; c <= c2; c++) { cats.push(colToName(c) + (r1 + 1)); vals.push(Number(valAt(r1, c)) || 0);
+} return { categories: cats, series: [{ name: '数值', values: vals }] };} let hasHeaderRow = false;
+for (let c = c1 + 1; c <= c2; c++) { if (typeof valAt(r1, c) === 'string') { hasHeaderRow = true; break; } }
+const dataRowStart = hasHeaderRow ? r1 + 1 : r1; const categories = [];
+for (let r = dataRowStart; r <= r2; r++) { categories.push(dispAt(r, c1) || ('项 ' + (r - dataRowStart + 1)));} const series = [];
+for (let c = c1 + 1; c <= c2; c++) { const name = hasHeaderRow ? (dispAt(r1, c) || colToName(c)) : colToName(c);
+const values = []; for (let r = dataRowStart; r <= r2; r++) { const raw = valAt(r, c);values.push(typeof raw === 'number' && isFinite(raw) ? raw : 0); }
+series.push({ name, values }); }return { categories, series }; }function formatAxisTick(n) { const abs = Math.abs(n);
+if (abs >= 1e8) return (n / 1e8).toFixed(1).replace(/\.0$/, '') + '亿';if (abs >= 1e4) return (n / 1e4).toFixed(1).replace(/\.0$/, '') + '万';
+if (abs >= 1000) return Math.round(n).toLocaleString('zh-CN'); if (Number.isInteger(n)) return String(n);return n.toFixed(1); }
+function buildChartSVG(ch) { if (!state.palette) refreshSkinPalette(); const pal = state.palette;
+const W = Math.max(200, ch.w - 16); const H = Math.max(120, ch.h - 48);const ds = extractChartDataset(ch.range);
+if (!ds.categories.length || !ds.series.length) { return `<svg viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${pal.muted}" font-size="12">暂无数值数据（${escapeHtml(ch.range)}）</text></svg>`;
+} if (ch.type === 'pie') { return buildPieChartSVG(W, H, ds, pal);} if (ch.type === 'line') { return buildLineChartSVG(W, H, ds, pal);
+} return buildBarChartSVG(W, H, ds, pal);} function buildBarChartSVG(W, H, ds, pal) { const legendH = ds.series.length > 1 ? 20 : 4;
+const padL = 48, padR = 14, padT = 12 + legendH, padB = 28; const plotW = Math.max(60, W - padL - padR);
+const plotH = Math.max(50, H - padT - padB); let maxV = 0, minV = 0;
+ds.series.forEach((s) => s.values.forEach((v) => { if (v > maxV) maxV = v; if (v < minV) minV = v;})); if (maxV === 0 && minV === 0) maxV = 100;
+const topV = maxV > 0 ? maxV * 1.12 : 0; const botV = minV < 0 ? minV * 1.12 : 0;
+const span = (topV - botV) || 1; const yOf = (v) => padT + plotH - ((v - botV) / span) * plotH;const zeroY = yOf(0);
+const seriesCols = pal.chartSeries || CHART_PALETTE_LIGHT;
+let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+if (ds.series.length > 1) { let lx = padL;ds.series.forEach((s, si) => { const col = seriesCols[si % seriesCols.length];
+svg += `<rect x="${lx}" y="4" width="10" height="10" rx="3" fill="${col}"/>`;
+svg += `<text x="${lx + 14}" y="13" fill="${pal.muted}" font-size="11">${escapeHtml(s.name)}</text>`;
+lx += 24 + s.name.length * 11; });} const ticks = 4;for (let t = 0; t <= ticks; t++) { const val = botV + (span * t) / ticks;
+const y = Math.round(yOf(val)) + 0.5;
+svg += `<line x1="${padL}" y1="${y}" x2="${padL + plotW}" y2="${y}" stroke="${pal.line}" stroke-dasharray="${t === 0 ? '' : '3,3'}"/>`;
+svg += `<text x="${padL - 6}" y="${y + 3.5}" text-anchor="end" fill="${pal.muted}" font-size="10.5">${escapeHtml(formatAxisTick(val))}</text>`;
+} const catCount = ds.categories.length;const groupW = plotW / catCount; const sCount = ds.series.length;
+const barAreaW = groupW * 0.72; const barW = Math.max(4, Math.min(38, (barAreaW / sCount) - 2));
+ds.categories.forEach((cat, ci) => { const gx = padL + ci * groupW + (groupW - (barW * sCount + (sCount - 1) * 2)) / 2;
+ds.series.forEach((s, si) => { const v = s.values[ci] || 0;const col = seriesCols[si % seriesCols.length]; const bx = gx + si * (barW + 2);
+const vy = yOf(v); const top = Math.min(vy, zeroY);const bh = Math.max(1.5, Math.abs(zeroY - vy));
+const tip = `${cat} · ${s.name}: ${v.toLocaleString('zh-CN')}`;
+svg += `<rect x="${bx.toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="${col}" data-tip="${escapeHtml(tip)}"/>`;
+}); const label = cat.length > 8 ? cat.slice(0, 7) + '…' : cat;
+svg += `<text x="${(padL + (ci + 0.5) * groupW).toFixed(1)}" y="${padT + plotH + 17}" text-anchor="middle" fill="${pal.muted}" font-size="10.5">${escapeHtml(label)}</text>`;
+});
+svg += `</svg>`;
+return svg; }function buildLineChartSVG(W, H, ds, pal) { const legendH = ds.series.length > 1 ? 20 : 4;
+const padL = 48, padR = 16, padT = 12 + legendH, padB = 28; const plotW = Math.max(60, W - padL - padR);
+const plotH = Math.max(50, H - padT - padB); let maxV = 0, minV = 0;
+ds.series.forEach((s) => s.values.forEach((v) => { if (v > maxV) maxV = v; if (v < minV) minV = v;})); if (maxV === 0 && minV === 0) maxV = 100;
+const topV = maxV > 0 ? maxV * 1.12 : 0; const botV = minV < 0 ? minV * 1.12 : 0;
+const span = (topV - botV) || 1; const yOf = (v) => padT + plotH - ((v - botV) / span) * plotH;
+const seriesCols = pal.chartSeries || CHART_PALETTE_LIGHT;
+let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+if (ds.series.length > 1) { let lx = padL;ds.series.forEach((s, si) => { const col = seriesCols[si % seriesCols.length];
+svg += `<circle cx="${lx + 5}" cy="9" r="4.5" fill="${col}"/>`;
+svg += `<text x="${lx + 14}" y="13" fill="${pal.muted}" font-size="11">${escapeHtml(s.name)}</text>`;
+lx += 24 + s.name.length * 11; });} const ticks = 4;for (let t = 0; t <= ticks; t++) { const val = botV + (span * t) / ticks;
+const y = Math.round(yOf(val)) + 0.5;
+svg += `<line x1="${padL}" y1="${y}" x2="${padL + plotW}" y2="${y}" stroke="${pal.line}" stroke-dasharray="${t === 0 ? '' : '3,3'}"/>`;
+svg += `<text x="${padL - 6}" y="${y + 3.5}" text-anchor="end" fill="${pal.muted}" font-size="10.5">${escapeHtml(formatAxisTick(val))}</text>`;
+} const catCount = ds.categories.length;const xOf = (ci) => catCount <= 1 ? padL + plotW / 2 : padL + (ci / (catCount - 1)) * plotW;
+ds.series.forEach((s, si) => { const col = seriesCols[si % seriesCols.length];
+const pts = s.values.map((v, ci) => `${xOf(ci).toFixed(1)},${yOf(v).toFixed(1)}`);
+if (pts.length >= 2) { const areaPts = `${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} ` + pts.join(' ') + ` ${xOf(catCount - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+svg += `<polygon points="${areaPts}" fill="${col}" fill-opacity="0.10"/>`;
+svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+} s.values.forEach((v, ci) => { const cx = xOf(ci).toFixed(1);const cy = yOf(v).toFixed(1);
+const tip = `${ds.categories[ci]} · ${s.name}: ${v.toLocaleString('zh-CN')}`;
+svg += `<circle cx="${cx}" cy="${cy}" r="3.8" fill="${pal.surface}" stroke="${col}" stroke-width="2.2" data-tip="${escapeHtml(tip)}"/>`;
+}); });ds.categories.forEach((cat, ci) => { const label = cat.length > 8 ? cat.slice(0, 7) + '…' : cat;
+svg += `<text x="${xOf(ci).toFixed(1)}" y="${padT + plotH + 17}" text-anchor="middle" fill="${pal.muted}" font-size="10.5">${escapeHtml(label)}</text>`;
+});
+svg += `</svg>`;
+return svg; }function buildPieChartSVG(W, H, ds, pal) { const vals = ds.series[0].values.map((v) => Math.max(0, v));
+const total = vals.reduce((a, b) => a + b, 0);
+if (total <= 0) { return `<svg viewBox="0 0 ${W} ${H}"><text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${pal.muted}" font-size="12">饼图需正数值区域</text></svg>`;
+} const cx = Math.min(W * 0.36, H * 0.52 + 12);const cy = H / 2; const R = Math.max(32, Math.min(cx - 14, H * 0.42));const rInner = R * 0.54;
+const seriesCols = pal.chartSeries || CHART_PALETTE_LIGHT;
+let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+let angle = -Math.PI / 2; vals.forEach((v, i) => { if (v <= 0) return;const frac = v / total; const sweep = frac * Math.PI * 2;
+const endAngle = angle + sweep; const col = seriesCols[i % seriesCols.length];
+const cat = ds.categories[i] || ('项 ' + (i + 1)); const pct = (frac * 100).toFixed(1) + '%';
+const tip = `${cat}: ${v.toLocaleString('zh-CN')} (${pct})`;
+if (frac >= 0.9999) { svg += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="${col}" data-tip="${escapeHtml(tip)}"/>`;
+svg += `<circle cx="${cx}" cy="${cy}" r="${rInner}" fill="${pal.surface}"/>`;
+} else { const x1 = cx + R * Math.cos(angle), y1 = cy + R * Math.sin(angle);const x2 = cx + R * Math.cos(endAngle), y2 = cy + R * Math.sin(endAngle);
+const ix2 = cx + rInner * Math.cos(endAngle), iy2 = cy + rInner * Math.sin(endAngle);
+const ix1 = cx + rInner * Math.cos(angle), iy1 = cy + rInner * Math.sin(angle);const large = sweep > Math.PI ? 1 : 0;
+const d = `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${R} ${R} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} ` +
+`L ${ix2.toFixed(2)} ${iy2.toFixed(2)} A ${rInner} ${rInner} 0 ${large} 0 ${ix1.toFixed(2)} ${iy1.toFixed(2)} Z`;
+svg += `<path d="${d}" fill="${col}" stroke="${pal.surface}" stroke-width="1.5" data-tip="${escapeHtml(tip)}"/>`;
+} angle = endAngle;});
+svg += `<text x="${cx}" y="${cy - 3}" text-anchor="middle" fill="${pal.muted}" font-size="10">总计</text>`;
+svg += `<text x="${cx}" y="${cy + 12}" text-anchor="middle" fill="${pal.ink}" font-size="12" font-weight="600">${escapeHtml(formatAxisTick(total))}</text>`;
+const legX = cx + R + 20; const maxItems = Math.min(7, ds.categories.length);const startY = Math.max(16, cy - (maxItems * 19) / 2 + 8);
+for (let i = 0; i < maxItems; i++) { const v = vals[i] || 0; const pct = ((v / total) * 100).toFixed(1) + '%';
+const col = seriesCols[i % seriesCols.length]; const ly = startY + i * 19;const name = (ds.categories[i] || '').slice(0, 9);
+svg += `<rect x="${legX}" y="${ly - 8}" width="9" height="9" rx="2.5" fill="${col}"/>`;
+svg += `<text x="${legX + 14}" y="${ly}" fill="${pal.ink}" font-size="11">${escapeHtml(name)}</text>`;
+svg += `<text x="${W - 8}" y="${ly}" text-anchor="end" fill="${pal.muted}" font-size="11">${pct}</text>`;
+}
+svg += `</svg>`;
+return svg; }function renderCharts() { const layer = $('chart-layer'); const sh = activeSheet();const visibleCharts = (state.charts || []).filter((ch) =>
+!ch.sheet || ch.sheet.toLowerCase() === sh.name.toLowerCase()
+); const editable = canEdit();const keepIds = new Set(visibleCharts.map((ch) => String(ch.id)));
+Array.from(layer.querySelectorAll('.chart-card')).forEach((el) => {
+if (!keepIds.has(el.dataset.chartId) || el.dataset.editable !== String(editable)) el.remove();
+});
+visibleCharts.forEach((ch) => { const cid = String(ch.id);const title = ch.title || '数据图表';
+let card = Array.from(layer.querySelectorAll('.chart-card')).find((el) => el.dataset.chartId === cid);
+const isNew = !state.knownChartIds.has(cid); state.knownChartIds.add(cid);
+if (!card) { card = document.createElement('div'); card.className = 'chart-card';
+card.dataset.chartId = cid; card.dataset.editable = String(editable);
+card.innerHTML = `<div class="chart-head" data-chart-drag="${escapeHtml(cid)}">` +
+`<div class="chart-title-wrap"><span class="chart-title"></span><span class="chart-range-tag"></span></div>` +
+`<div class="chart-tools">` +
+`<div class="seg chart-type-seg" data-al-seg role="tablist" aria-label="图表类型">` +
+`<button type="button" class="chart-tool-btn" data-chart-type="bar" data-id="${escapeHtml(cid)}">柱状</button>` +
+`<button type="button" class="chart-tool-btn" data-chart-type="line" data-id="${escapeHtml(cid)}">折线</button>` +
+`<button type="button" class="chart-tool-btn" data-chart-type="pie" data-id="${escapeHtml(cid)}">饼图</button>` +
+`</div>` +
+(editable ? `<button type="button" class="chart-tool-btn" data-chart-edit="${escapeHtml(cid)}" title="编辑图表">设置</button>` : '') +
+(editable ? `<button type="button" class="chart-tool-btn" data-chart-del="${escapeHtml(cid)}" title="删除图表">✕</button>` : '') +
+`</div></div><div class="chart-body"></div>` +
+(editable ? `<div class="chart-resize-handle" data-chart-resize="${escapeHtml(cid)}">◢</div>` : '');
+layer.appendChild(card);
+if (state.chartsHydrated && isNew) { requestAnimationFrame(() => { window.AgentLiteMotion?.sheenOnce?.(card, 'chart:' + cid); }); }
+}
+card.classList.toggle('selected', state.selectedChartId === ch.id);
+card.style.left = Math.round(ch.x - state.scrollX) + 'px';card.style.top = Math.round(ch.y - state.scrollY) + 'px';
+card.style.width = Math.round(ch.w) + 'px';card.style.height = Math.round(ch.h) + 'px';
+const titleEl = card.querySelector('.chart-title'); if (titleEl) { titleEl.textContent = title; titleEl.title = title; }
+const rngEl = card.querySelector('.chart-range-tag'); if (rngEl) { rngEl.textContent = ch.range || ''; rngEl.title = ch.range || ''; }
+card.querySelectorAll('button[data-chart-type]').forEach((b) => { b.classList.toggle('active', b.dataset.chartType === (ch.type || 'bar')); });
+const bodyEl = card.querySelector('.chart-body'); if (bodyEl) bodyEl.innerHTML = buildChartSVG(ch);
+}); }function syncCollabAnchors() { const box = $('collab-anchors'); if (!box) return;
+const sh = activeSheet(); const ar = state.sel.ar, ac = state.sel.ac;const rect = cellScreenRect(ar, ac); const ref = sh.name + '!' + cellRef(ar, ac);
+box.innerHTML = `<div class="collab-cell-anchor" data-collab-anchor="cell:${escapeHtml(ref)}" ` +
+`style="left:${rect.x}px;top:${rect.y}px;width:${rect.w}px;height:${rect.h}px;"></div>`;
+} function renderSheetTabs() { const container = $('tabs-container');
+const editable = canEdit(); $('add-sheet-btn').style.display = editable ? 'inline-flex' : 'none';
+container.innerHTML = state.sheets.map((sh, idx) => { const active = idx === state.activeSheetIdx ? 'active' : '';
+return `<button type="button" class="sheet-tab ${active}" data-sheet-idx="${idx}" title="${escapeHtml(sh.name)}">` +
+`<span class="sheet-tab-name">${escapeHtml(sh.name)}</span>` +
+(editable ? `<span class="tab-act" data-tab-rename="${idx}" title="重命名工作表">✎</span>` : '') +
+(editable && state.sheets.length > 1 ? `<span class="tab-act" data-tab-del="${idx}" title="删除工作表">✕</span>` : '') +
+`</button>`;
+}).join(''); }function renderCommentsRail() { const openThreads = state.comments.filter((t) => t.status !== 'resolved');
+$('cmt-count').textContent = String(openThreads.length);
+$('rail-filter-tabs')?.querySelectorAll('.rail-tab-btn').forEach((b) => {
+b.classList.toggle('active', b.dataset.cmtFilter === state.cmtFilter);
+});
+const list = $('rail-list');
+const filtered = state.comments.filter((t) => {
+if (state.cmtFilter === 'open') return t.status !== 'resolved';
+if (state.cmtFilter === 'resolved') return t.status === 'resolved';
+return true;
+});
+if (!filtered.length) { list.innerHTML = `<div class="empty-hint">暂无匹配的单元格批注。<br/>选中任意单元格后输入批注，可一键发给 Agent 自动修改公式或扩充表格数据。</div>`;
+return; }const sorted = [...filtered].sort((a, b) => { if ((a.status === 'resolved') !== (b.status === 'resolved')) {
+return a.status === 'resolved' ? 1 : -1; }return (b.n || 0) - (a.n || 0); });list.innerHTML = sorted.map((th) => { const resolved = th.status === 'resolved';
+const anchorClean = String(th.anchor || '').replace(/^cell:/, '') || th.label || 'Sheet1!A1';const msgsHtml = (th.messages || []).map((m) =>
+`<div class="cmt-msg"><span class="cmt-author">${escapeHtml(m.author?.name || '协作成员')}:</span>${escapeHtml(m.text || '')}</div>`
+).join('');
+return `<div class="cmt-card ${resolved ? 'resolved' : ''}" data-thread-id="${escapeHtml(th.id)}">` +
+`<div class="cmt-top">` +
+`<button type="button" class="cmt-cell-btn" data-jump-anchor="${escapeHtml(anchorClean)}" title="${escapeHtml(anchorClean)}">📍 ${escapeHtml(anchorClean)}</button>` +
+`<span class="badge ${resolved ? '' : 'warn'}">#${th.n || ''} ${resolved ? '已解决' : '待处理'}</span>` +
+`</div>` +
+msgsHtml +
+(!resolved && canComment() ? (
+`<div class="cmt-reply-row">` +
+`<input type="text" class="cmt-reply-input" data-reply-for="${escapeHtml(th.id)}" placeholder="回复批注…" />` +
+`<button type="button" class="btn sm tonal" data-cmt-act="reply" data-id="${escapeHtml(th.id)}">回复</button>` +
+`</div>` +
+`<div class="cmt-actions">` +
+`<button type="button" class="btn sm ghost" data-cmt-act="resolve" data-id="${escapeHtml(th.id)}">标记解决</button>` +
+`<button type="button" class="btn sm iris" data-cmt-act="send" data-id="${escapeHtml(th.id)}">✦ 发给 Agent</button>` +
+`</div>`
+) : '') +
+`</div>`;
+}).join(''); }async function apiJson(url, opts) { const res = await fetch(url, opts); const text = await res.text();
+let data = {}; try { data = text ? JSON.parse(text) : {}; } catch (_) {}if (!res.ok) { throw new Error(data.message || ('请求失败 (' + res.status + ')')); }
+return data; }function setSaveBadge(kind, label) { const b = $('save-badge'); b.className = 'badge ' + kind;b.textContent = label; }
+function applyServerState(snap) { if (!snap || !Array.isArray(snap.sheets)) return;const prevSheetName = state.sheets[state.activeSheetIdx]?.name;
+state.title = snap.title || state.title || '未命名工作簿'; state.revision = Number(snap.revision) || state.revision;
+state.sheets = snap.sheets.map((s) => ({ name: s.name || 'Sheet1',
+frozenRows: Number(s.frozenRows) || 0, frozenCols: Number(s.frozenCols) || 0,
+colWidths: s.colWidths || {}, rowHeights: s.rowHeights || {},
+cells: s.cells || {} }));state.charts = Array.isArray(snap.charts) ? snap.charts : [];
+if (!state.chartsHydrated) { state.charts.forEach((c) => { if (c?.id) state.knownChartIds.add(String(c.id)); }); }
+if (prevSheetName) { const idx = state.sheets.findIndex((s) => s.name === prevSheetName);
+state.activeSheetIdx = idx >= 0 ? idx : Math.min(state.activeSheetIdx, state.sheets.length - 1);} else { state.activeSheetIdx = 0; }
+if (document.activeElement !== $('wb-title-input')) { $('wb-title-input').value = state.title; }document.title = state.title + ' — 公式工作簿'; rebuildMetrics();
+renderSheetTabs(); renderCharts();state.chartsHydrated = true; syncUIFromSelection(); setSaveBadge('pass', '已保存 · v' + state.revision);scheduleRender(); }
+function captureRangeUndoSnapshot(edits) { const inverse = [];for (const ed of edits) { const sh = sheetByName(ed.sheet) || activeSheet(); if (!sh) continue;
+if (ed.kind === 'writeCells' && Array.isArray(ed.rows)) { const p = parseCellAddr(ed.topLeft || 'A1');
+if (!p) continue; const prevRows = ed.rows.map((row, dr) =>
+row.map((_, dc) => { const cell = sh.cells?.[cellRef(p.r + dr, p.c + dc)]; if (!cell) return null;return cell.f ? cell.f : (cell.v ?? null); })
+); inverse.push({ kind: 'writeCells', sheet: sh.name, topLeft: cellRef(p.r, p.c), rows: prevRows });
+} else if (ed.kind === 'clearRange') { const ranges = ed.ranges || (ed.range ? [ed.range] : []);
+for (const rng of ranges) { const pr = parseRangeAddr(rng); if (!pr) continue;const prevRows = []; for (let r = pr.r1; r <= pr.r2; r++) { const row = [];
+for (let c = pr.c1; c <= pr.c2; c++) { const cell = sh.cells?.[cellRef(r, c)];row.push(cell ? (cell.f || cell.v || null) : null); }prevRows.push(row); }
+inverse.push({ kind: 'writeCells', sheet: sh.name, topLeft: cellRef(pr.r1, pr.c1), rows: prevRows }); }} }return inverse; }
+function updateUndoButtons() { $('undo-btn').disabled = !canEdit() || state.undoStack.length === 0;
+$('redo-btn').disabled = !canEdit() || state.redoStack.length === 0; }async function sendEdits(edits) { if (!canEdit()) { showToast('当前角色没有编辑权限');
+return false; }state.saving = true; setSaveBadge('warn', '保存中…');
+try { const opId = 'op_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+const ans = await apiJson('_api/sheet/send', { method: 'POST',
+headers: { 'content-type': 'application/json' }, body: JSON.stringify({ opId, base: state.revision,
+edits
+})
+}); if (ans.kind === 'refused') { if (ans.refusal === 'baseIsNotTheRevision') {await loadWorkbookState(); return sendEdits(edits);
+} throw new Error(ans.message || ans.refusal || '写入被拒绝');} if (ans.state && Array.isArray(ans.state.sheets)) { applyServerState(ans.state);
+} else { await loadWorkbookState(); }return true; } catch (err) { setSaveBadge('reject', '保存失败');showToast('保存失败：' + err.message); return false;
+} finally { state.saving = false; }} async function applyEditsWithUndo(edits) { const inv = captureRangeUndoSnapshot(edits);const ok = await sendEdits(edits);
+if (ok && inv.length > 0) { state.undoStack.push({ undo: inv, redo: edits });if (state.undoStack.length > 50) state.undoStack.shift(); state.redoStack = [];
+updateUndoButtons(); }return ok; }async function performUndo() { const entry = state.undoStack.pop(); if (!entry) return;
+if (await sendEdits(entry.undo)) { state.redoStack.push(entry); }updateUndoButtons(); }
+async function performRedo() { const entry = state.redoStack.pop(); if (!entry) return;if (await sendEdits(entry.redo)) { state.undoStack.push(entry); }
+updateUndoButtons(); }
+function shiftFormulaA1(formula, dr, dc) { return formula.replace(/('(?:[^']|'')+'!|[A-Za-z0-9_\u4e00-\u9fa5]+!)?(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?!\s*\()/g,
+(match, sheetPre, absCol, colLetters, absRow, rowDigits) => { const c = nameToCol(colLetters);
+const r = parseInt(rowDigits, 10) - 1; if (c < 0 || c >= 16384 || r < 0) return match;const nc = absCol ? c : Math.max(0, Math.min(TOTAL_COLS - 1, c + dc));
+const nr = absRow ? r : Math.max(0, Math.min(TOTAL_ROWS - 1, r + dr));return (sheetPre || '') + absCol + colToName(nc) + absRow + (nr + 1); }); }
+async function executeFillHandle(src, dst) { const sh = activeSheet(); const cells = sh.cells || {};
+const srcH = src.r2 - src.r1 + 1; const srcW = src.c2 - src.c1 + 1;const outRows = []; for (let r = dst.r1; r <= dst.r2; r++) { const rowVals = [];
+for (let c = dst.c1; c <= dst.c2; c++) { if (r >= src.r1 && r <= src.r2 && c >= src.c1 && c <= src.c2) {
+const existing = cells[cellRef(r, c)]; rowVals.push(existing ? (existing.f || existing.v || null) : null);continue; }
+const sr = src.r1 + (((r - src.r1) % srcH) + srcH) % srcH;const sc = src.c1 + (((c - src.c1) % srcW) + srcW) % srcW; const baseCell = cells[cellRef(sr, sc)];
+if (baseCell?.f) { rowVals.push(shiftFormulaA1(baseCell.f, r - sr, c - sc)); continue;
+} if (r > src.r2 && srcH >= 2) { const c0 = cells[cellRef(src.r1, sc)], c1 = cells[cellRef(src.r1 + 1, sc)];
+if (typeof c0?.v === 'number' && typeof c1?.v === 'number') { const step = c1.v - c0.v;rowVals.push(Number((c0.v + step * (r - src.r1)).toFixed(8))); continue;
+} }if (c > src.c2 && srcW >= 2) { const c0 = cells[cellRef(sr, src.c1)], c1 = cells[cellRef(sr, src.c1 + 1)];
+if (typeof c0?.v === 'number' && typeof c1?.v === 'number') { const step = c1.v - c0.v;rowVals.push(Number((c0.v + step * (c - src.c1)).toFixed(8))); continue;
+} }if (typeof baseCell?.v === 'string') { const qm = /^(.*?)(\d+)$/.exec(baseCell.v);if (qm && (srcH === 1 || srcW === 1)) { const delta = (r - sr) + (c - sc);
+const nextNum = parseInt(qm[2], 10) + delta; if (nextNum >= 0) { rowVals.push(qm[1] + nextNum);continue; }} }
+rowVals.push(baseCell ? (baseCell.v ?? null) : null); }outRows.push(rowVals); }
+state.sel = { r1: dst.r1, c1: dst.c1, r2: dst.r2, c2: dst.c2, ar: src.r1, ac: src.c1 };await applyEditsWithUndo([{ kind: 'writeCells',
+sheet: sh.name, topLeft: cellRef(dst.r1, dst.c1),
+rows: outRows
+}]); }function isNearFillHandle(mx, my) { if (!canEdit() || state.editing) return false;
+const sr2 = Math.max(state.sel.r1, state.sel.r2); const sc2 = Math.max(state.sel.c1, state.sel.c2);
+const rect = cellScreenRect(sr2, sc2); const hx = rect.x + rect.w;const hy = rect.y + rect.h; return Math.abs(mx - hx) <= 6 && Math.abs(my - hy) <= 6;
+} $('grid-canvas').addEventListener('mousemove', (e) => { if (state.dragMode) return;
+const rect = $('grid-canvas').getBoundingClientRect(); const mx = e.clientX - rect.left;
+const my = e.clientY - rect.top; if (isNearFillHandle(mx, my)) { $('grid-canvas').style.cursor = 'crosshair';return; }const hit = hitTestGrid(mx, my);
+if (hit.zone === 'col-resize') { $('grid-canvas').style.cursor = 'col-resize';
+} else if (hit.zone === 'col-header' || hit.zone === 'row-header' || hit.zone === 'corner') {
+$('grid-canvas').style.cursor = 'pointer'; } else { $('grid-canvas').style.cursor = 'cell';} });
+$('grid-canvas').addEventListener('mousedown', async (e) => { if (e.button !== 0) return;
+const rect = $('grid-canvas').getBoundingClientRect(); const mx = e.clientX - rect.left;const my = e.clientY - rect.top; state.selectedChartId = null;
+renderCharts(); if (isNearFillHandle(mx, my)) { e.preventDefault();
+const sr1 = Math.min(state.sel.r1, state.sel.r2); const sr2 = Math.max(state.sel.r1, state.sel.r2);
+const sc1 = Math.min(state.sel.c1, state.sel.c2); const sc2 = Math.max(state.sel.c1, state.sel.c2);
+state.dragMode = 'fill'; state.dragMeta = { r1: sr1, c1: sc1, r2: sr2, c2: sc2 };state.fillPreview = { r1: sr1, c1: sc1, r2: sr2, c2: sc2 }; return;
+} const hit = hitTestGrid(mx, my);if (state.editing && hit.zone === 'cell') { const inp = state.editOrigin === 'cell' ? $('cell-editor') : $('fx-input');
+const caret = inp.selectionStart ?? inp.value.length;if (isFormulaExpectingRef(inp.value, caret)) { e.preventDefault(); const refStr = cellRef(hit.r, hit.c);
+const before = inp.value.slice(0, caret); const after = inp.value.slice(caret);inp.value = before + refStr + after; $('fx-input').value = inp.value;
+if ($('cell-editor').classList.contains('open')) $('cell-editor').value = inp.value;const newPos = before.length + refStr.length; inp.focus();
+inp.setSelectionRange(newPos, newPos); scheduleRender();return; }await commitEditing(0, 0); } else if (state.editing) { await commitEditing(0, 0);
+} $('grid-stage').focus();if (hit.zone === 'col-resize') { e.preventDefault(); state.dragMode = 'col-resize';
+state.dragMeta = { c: hit.c, startX: e.clientX, origW: colWidth(hit.c) }; return;} if (hit.zone === 'corner') { const sh = activeSheet();
+let maxR = 19, maxC = 9; for (const k of Object.keys(sh.cells || {})) { const p = parseCellAddr(k);
+if (p) { if (p.r > maxR) maxR = p.r; if (p.c > maxC) maxC = p.c;} }state.sel = { r1: 0, c1: 0, r2: maxR, c2: maxC, ar: 0, ac: 0 }; syncUIFromSelection();
+scheduleRender(); return;} if (hit.zone === 'col-header') { let maxR = 49;for (const k of Object.keys(activeSheet().cells || {})) { const p = parseCellAddr(k);
+if (p && p.r > maxR) maxR = p.r; }state.sel = { r1: 0, c1: hit.c, r2: maxR, c2: hit.c, ar: 0, ac: hit.c }; syncUIFromSelection();scheduleRender(); return;
+} if (hit.zone === 'row-header') { let maxC = 12;for (const k of Object.keys(activeSheet().cells || {})) { const p = parseCellAddr(k);
+if (p && p.c > maxC) maxC = p.c; }state.sel = { r1: hit.r, c1: 0, r2: hit.r, c2: maxC, ar: hit.r, ac: 0 }; syncUIFromSelection();scheduleRender(); return;
+} if (hit.zone === 'cell') { if (e.shiftKey) {state.sel.r2 = hit.r; state.sel.c2 = hit.c;
+} else { state.sel = { r1: hit.r, c1: hit.c, r2: hit.r, c2: hit.c, ar: hit.r, ac: hit.c }; }state.dragMode = 'select'; syncUIFromSelection();
+scheduleRender(); }});$('grid-canvas').addEventListener('dblclick', (e) => { const rect = $('grid-canvas').getBoundingClientRect();
+const hit = hitTestGrid(e.clientX - rect.left, e.clientY - rect.top);
+if (hit.zone === 'col-resize' && canEdit()) { void sendEdits([{ kind: 'fitColumns', sheet: activeSheet().name, columns: colToName(hit.c) }]);return; }
+if (hit.zone === 'cell') { startEditingCell(hit.r, hit.c, undefined, 'cell'); }}); window.addEventListener('mousemove', (e) => { if (!state.dragMode) return;
+if (state.dragMode === 'select') { const rect = $('grid-canvas').getBoundingClientRect();
+const hit = hitTestGrid( Math.max(HEADER_W + 2, Math.min(rect.width - 2, e.clientX - rect.left)),
+Math.max(HEADER_H + 2, Math.min(rect.height - 2, e.clientY - rect.top))
+); if (hit.zone === 'cell' && (hit.r !== state.sel.r2 || hit.c !== state.sel.c2)) {state.sel.r2 = hit.r; state.sel.c2 = hit.c;
+ensureCellVisible(hit.r, hit.c); syncUIFromSelection();scheduleRender(); }return; }
+if (state.dragMode === 'fill') { const rect = $('grid-canvas').getBoundingClientRect();const hit = hitTestGrid( Math.max(HEADER_W + 2, e.clientX - rect.left),
+Math.max(HEADER_H + 2, e.clientY - rect.top)
+); if (hit.zone === 'cell') { const src = state.dragMeta;const dRow = Math.max(src.r1 - hit.r, hit.r - src.r2, 0);
+const dCol = Math.max(src.c1 - hit.c, hit.c - src.c2, 0); if (dRow >= dCol) { state.fillPreview = {r1: Math.min(src.r1, hit.r), c1: src.c1,
+r2: Math.max(src.r2, hit.r), c2: src.c2
+}; } else { state.fillPreview = {r1: src.r1, c1: Math.min(src.c1, hit.c),
+r2: src.r2, c2: Math.max(src.c2, hit.c)
+}; }scheduleRender(); }return; }if (state.dragMode === 'col-resize') { const { c, startX, origW } = state.dragMeta;
+const nextW = Math.max(44, Math.min(800, Math.round(origW + (e.clientX - startX))));activeSheet().colWidths[c] = nextW; rebuildMetrics();
+scheduleRender(); return;} if (state.dragMode === 'chart-move') { const ch = state.charts.find((x) => x.id === state.dragMeta.id);
+if (!ch) return; ch.x = Math.max(0, Math.round(state.dragMeta.origX + (e.clientX - state.dragMeta.startX)));
+ch.y = Math.max(0, Math.round(state.dragMeta.origY + (e.clientY - state.dragMeta.startY)));positionChartLayer(); return;
+} if (state.dragMode === 'chart-resize') { const ch = state.charts.find((x) => x.id === state.dragMeta.id);
+if (!ch) return; ch.w = Math.max(240, Math.round(state.dragMeta.origW + (e.clientX - state.dragMeta.startX)));
+ch.h = Math.max(175, Math.round(state.dragMeta.origH + (e.clientY - state.dragMeta.startY))); renderCharts();return; }
+if (state.dragMode === 'vscroll') { const trackH = Math.max(40, $('v-scrollbar').clientHeight);const thumbH = $('v-thumb').offsetHeight;
+const ratio = (e.clientY - state.dragMeta.startY) / Math.max(1, trackH - thumbH);
+const totalH = totalGridHeight(); const viewH = Math.max(40, $('grid-stage').clientHeight - HEADER_H);
+clampScroll(state.scrollX, state.dragMeta.origScroll + ratio * Math.max(0, totalH - viewH)); scheduleRender();return; }
+if (state.dragMode === 'hscroll') { const trackW = Math.max(40, $('h-scrollbar').clientWidth);const thumbW = $('h-thumb').offsetWidth;
+const ratio = (e.clientX - state.dragMeta.startX) / Math.max(1, trackW - thumbW);
+const totalW = totalGridWidth(); const viewW = Math.max(40, $('grid-stage').clientWidth - HEADER_W);
+clampScroll(state.dragMeta.origScroll + ratio * Math.max(0, totalW - viewW), state.scrollY); scheduleRender();} });
+window.addEventListener('mouseup', async () => { if (!state.dragMode) return; const mode = state.dragMode;
+const meta = state.dragMeta; const fp = state.fillPreview;state.dragMode = null; state.dragMeta = null;
+state.fillPreview = null; $('v-thumb').classList.remove('dragging');$('h-thumb').classList.remove('dragging');
+if (mode === 'fill' && fp && (fp.r1 !== meta.r1 || fp.r2 !== meta.r2 || fp.c1 !== meta.c1 || fp.c2 !== meta.c2)) {await executeFillHandle(meta, fp);
+} else if (mode === 'col-resize' && canEdit()) { const w = activeSheet().colWidths[meta.c];
+if (w && w !== meta.origW) { await sendEdits([{ kind: 'setColWidth', sheet: activeSheet().name, col: meta.c, px: w, width: w }]);
+} } else if ((mode === 'chart-move' || mode === 'chart-resize') && canEdit()) {const ch = state.charts.find((x) => x.id === meta.id);
+if (ch && (ch.x !== meta.origX || ch.y !== meta.origY || ch.w !== meta.origW || ch.h !== meta.origH)) {await sendEdits([{ kind: 'updateChart',
+id: ch.id, sheet: ch.sheet,
+x: ch.x, y: ch.y,
+w: ch.w, h: ch.h
+}]); }} scheduleRender();}); $('grid-stage').addEventListener('wheel', (e) => { if (e.target.closest('.fn-suggest')) return;
+e.preventDefault(); const dx = e.shiftKey && e.deltaX === 0 ? e.deltaY : e.deltaX;
+const dy = e.shiftKey && e.deltaX === 0 ? 0 : e.deltaY; clampScroll(state.scrollX + dx, state.scrollY + dy);
+if (state.editing && state.editOrigin === 'cell') { const rect = cellScreenRect(state.editRow, state.editCol);
+$('cell-editor').style.left = rect.x + 'px'; $('cell-editor').style.top = rect.y + 'px';} scheduleRender();
+}, { passive: false }); $('v-thumb').addEventListener('mousedown', (e) => { e.preventDefault();e.stopPropagation(); $('v-thumb').classList.add('dragging');
+state.dragMode = 'vscroll'; state.dragMeta = { startY: e.clientY, origScroll: state.scrollY };
+}); $('h-thumb').addEventListener('mousedown', (e) => { e.preventDefault();e.stopPropagation(); $('h-thumb').classList.add('dragging');
+state.dragMode = 'hscroll'; state.dragMeta = { startX: e.clientX, origScroll: state.scrollX };}); function moveActiveSelection(dr, dc, extend) { if (extend) {
+const nr = Math.max(0, Math.min(TOTAL_ROWS - 1, state.sel.r2 + dr));const nc = Math.max(0, Math.min(TOTAL_COLS - 1, state.sel.c2 + dc)); state.sel.r2 = nr;
+state.sel.c2 = nc; ensureCellVisible(nr, nc);} else { const nr = Math.max(0, Math.min(TOTAL_ROWS - 1, state.sel.ar + dr));
+const nc = Math.max(0, Math.min(TOTAL_COLS - 1, state.sel.ac + dc));state.sel = { r1: nr, c1: nc, r2: nr, c2: nc, ar: nr, ac: nc }; ensureCellVisible(nr, nc);
+} syncUIFromSelection();scheduleRender(); }$('grid-stage').addEventListener('keydown', async (e) => { if (state.editing || e.target?.matches?.('input, textarea')) return;
+const mod = e.metaKey || e.ctrlKey; if (mod && e.key.toLowerCase() === 'z') { e.preventDefault();if (e.shiftKey) await performRedo(); else await performUndo();
+return; }if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); await performRedo();return; }
+if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); void toggleSelectionStyle('bold');return; }
+if (mod && e.key.toLowerCase() === 'i') { e.preventDefault(); void toggleSelectionStyle('italic');return; }
+if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); const sh = activeSheet();
+let maxR = 19, maxC = 8; for (const k of Object.keys(sh.cells || {})) { const p = parseCellAddr(k);
+if (p) { if (p.r > maxR) maxR = p.r; if (p.c > maxC) maxC = p.c; } }
+state.sel = { r1: 0, c1: 0, r2: maxR, c2: maxC, ar: state.sel.ar, ac: state.sel.ac }; syncUIFromSelection();scheduleRender(); return;
+} switch (e.key) { case 'ArrowUp':
+e.preventDefault(); moveActiveSelection(-1, 0, e.shiftKey);return; case 'ArrowDown':
+e.preventDefault(); moveActiveSelection(1, 0, e.shiftKey);return; case 'ArrowLeft':
+e.preventDefault(); moveActiveSelection(0, -1, e.shiftKey);return; case 'ArrowRight':
+e.preventDefault(); moveActiveSelection(0, 1, e.shiftKey);return; case 'Tab':
+e.preventDefault(); moveActiveSelection(0, e.shiftKey ? -1 : 1, false);return; case 'Enter':
+e.preventDefault(); if (e.shiftKey) moveActiveSelection(-1, 0, false);else startEditingCell(state.sel.ar, state.sel.ac, undefined, 'cell'); return;case 'F2':
+e.preventDefault(); startEditingCell(state.sel.ar, state.sel.ac, undefined, 'cell');return; case 'Backspace':
+case 'Delete':
+e.preventDefault(); if (state.selectedChartId && canEdit()) { const cid = state.selectedChartId;
+state.selectedChartId = null; await sendEdits([{ kind: 'deleteChart', id: cid }]);return; }
+if (canEdit()) { const rng = rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
+await applyEditsWithUndo([{ kind: 'clearRange', sheet: activeSheet().name, range: rng }]); }return; }
+if (!mod && !e.altKey && e.key.length === 1) { e.preventDefault();startEditingCell(state.sel.ar, state.sel.ac, e.key, 'cell'); }
+}); function handleEditorInputKeydown(e) { if (state.fnMatches.length > 0) {if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation();
+state.fnActiveIdx = (state.fnActiveIdx + 1) % state.fnMatches.length; highlightFnSuggestItem();return; }if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation();
+state.fnActiveIdx = (state.fnActiveIdx - 1 + state.fnMatches.length) % state.fnMatches.length;highlightFnSuggestItem(); return;
+} if (e.key === 'Tab') { e.preventDefault(); e.stopPropagation();acceptFormulaSuggestion(state.fnActiveIdx); return;} }
+if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); void commitEditing(e.shiftKey ? -1 : 1, 0);
+} else if (e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); void commitEditing(0, e.shiftKey ? -1 : 1);
+} else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelEditing();} }
+function highlightFnSuggestItem() { $('fn-suggest').querySelectorAll('.fn-item').forEach((el, idx) => {
+el.classList.toggle('active', idx === state.fnActiveIdx); });} $('cell-editor').addEventListener('keydown', handleEditorInputKeydown);
+$('cell-editor').addEventListener('input', () => { $('fx-input').value = $('cell-editor').value;updateFormulaSuggest($('cell-editor').value); scheduleRender();
+}); $('fx-input').addEventListener('focus', () => { if (!state.editing && canEdit()) {state.editing = true; state.editRow = state.sel.ar;
+state.editCol = state.sel.ac; state.editOrigin = 'fx';scheduleRender(); }}); $('fx-input').addEventListener('keydown', handleEditorInputKeydown);
+$('fx-input').addEventListener('input', () => { if ($('cell-editor').classList.contains('open')) {$('cell-editor').value = $('fx-input').value; }
+updateFormulaSuggest($('fx-input').value); scheduleRender();}); $('fn-suggest').addEventListener('mousedown', (e) => { e.preventDefault();
+const item = e.target.closest('.fn-item[data-fn-idx]');if (item) acceptFormulaSuggestion(Number(item.dataset.fnIdx)); });
+$('addr-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault();
+const raw = $('addr-input').value.trim(); const { sheet, local } = splitSheetRange(raw);
+if (sheet) { const sIdx = state.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase());
+if (sIdx >= 0 && sIdx !== state.activeSheetIdx) { state.activeSheetIdx = sIdx; rebuildMetrics();renderSheetTabs(); renderCharts();window.AgentLiteMotion?.blurSettle?.($('grid-stage'));} }const parsed = parseRangeAddr(local);
+if (parsed) { state.sel = { r1: parsed.r1, c1: parsed.c1, r2: parsed.r2, c2: parsed.c2, ar: parsed.r1, ac: parsed.c1 };
+ensureCellVisible(parsed.r1, parsed.c1); syncUIFromSelection();scheduleRender(); } else { showToast('无效的单元格或区域地址');syncUIFromSelection(); }
+$('grid-stage').focus(); }});document.addEventListener('copy', (e) => { if (state.editing || e.target.matches('input, textarea')) return;
+const sh = activeSheet(); const sr1 = Math.min(state.sel.r1, state.sel.r2);
+const sr2 = Math.max(state.sel.r1, state.sel.r2); const sc1 = Math.min(state.sel.c1, state.sel.c2);
+const sc2 = Math.max(state.sel.c1, state.sel.c2); const lines = [];for (let r = sr1; r <= sr2; r++) { const cols = [];
+for (let c = sc1; c <= sc2; c++) { cols.push(formatDisplayCell(sh.cells?.[cellRef(r, c)]).replace(/\t|\r?\n/g, ' '));} lines.push(cols.join('\t'));
+} e.clipboardData.setData('text/plain', lines.join('\n'));e.preventDefault(); showToast('已复制选区 ' + rangeRef(sr1, sc1, sr2, sc2));});
+document.addEventListener('cut', async (e) => { if (state.editing || e.target.matches('input, textarea') || !canEdit()) return;
+document.execCommand('copy'); e.preventDefault();const rng = rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
+await applyEditsWithUndo([{ kind: 'clearRange', sheet: activeSheet().name, range: rng }]); });
+document.addEventListener('paste', async (e) => { if (state.editing || e.target.matches('input, textarea') || !canEdit()) return;
+const text = e.clipboardData?.getData('text/plain'); if (!text) return;
+e.preventDefault(); const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+if (rawLines.length > 1 && rawLines[rawLines.length - 1] === '') rawLines.pop();
+const rows = rawLines.map((line) => line.split('\t').map((v) => coerceEditInputValue(v)));
+if (!rows.length) return; const sr = Math.min(state.sel.r1, state.sel.r2);
+const sc = Math.min(state.sel.c1, state.sel.c2); const maxW = Math.max(...rows.map((r) => r.length));state.sel = { r1: sr,
+c1: sc, r2: Math.min(TOTAL_ROWS - 1, sr + rows.length - 1),
+c2: Math.min(TOTAL_COLS - 1, sc + maxW - 1), ar: sr,
+ac: sc
+}; await applyEditsWithUndo([{ kind: 'writeCells',
+sheet: activeSheet().name, topLeft: cellRef(sr, sc),
+rows
+}]); });async function formatSelectedRange(fmtObj) { if (state.editing) await commitEditing(0, 0);
+if (!canEdit()) return; const rng = rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);await sendEdits([{ kind: 'formatCells',
+sheet: activeSheet().name, ranges: [rng],
+format: fmtObj
+}]); }async function toggleSelectionStyle(prop) { const sh = activeSheet();const cur = sh.cells?.[cellRef(state.sel.ar, state.sel.ac)]?.s?.[prop];
+await formatSelectedRange({ [prop]: !cur }); }$('undo-btn').addEventListener('click', () => void performUndo());
+$('redo-btn').addEventListener('click', () => void performRedo());$('bold-btn').addEventListener('click', () => void toggleSelectionStyle('bold'));
+$('italic-btn').addEventListener('click', () => void toggleSelectionStyle('italic'));
+document.querySelectorAll('[data-numfmt]').forEach((btn) => { btn.addEventListener('click', () => {
+void formatSelectedRange({ numFmt: btn.dataset.numfmt }); });});
+$('dec-inc-btn').addEventListener('click', () => { const cur = activeSheet().cells?.[cellRef(state.sel.ar, state.sel.ac)]?.s?.numFmt || '0';
+const isPct = cur.includes('%'); const isCur = cur.includes('¥');
+const dec = cur.includes('.') ? (cur.split('.')[1] || '').replace(/[^0#]/g, '').length + 1 : 1;const zeros = '0'.repeat(Math.min(6, dec));
+const pat = (isCur ? '¥#,##0.' : '#,##0.') + zeros + (isPct ? '%' : '');void formatSelectedRange({ numFmt: isPct ? ('0.' + zeros + '%') : pat }); });
+$('dec-dec-btn').addEventListener('click', () => { const cur = activeSheet().cells?.[cellRef(state.sel.ar, state.sel.ac)]?.s?.numFmt || '0.00';
+const isPct = cur.includes('%'); const isCur = cur.includes('¥');const curDec = cur.includes('.') ? (cur.split('.')[1] || '').replace(/[^0#]/g, '').length : 0;
+const dec = Math.max(0, curDec - 1);if (dec === 0) { void formatSelectedRange({ numFmt: isPct ? '0%' : (isCur ? '¥#,##0' : '#,##0') });
+} else { const zeros = '0'.repeat(dec);void formatSelectedRange({ numFmt: isPct ? ('0.' + zeros + '%') : ((isCur ? '¥#,##0.' : '#,##0.') + zeros) });} });
+document.querySelectorAll('[data-align]').forEach((btn) => { btn.addEventListener('click', () => {void formatSelectedRange({ align: btn.dataset.align }); });
+}); function initColorMenus() { $('text-swatches').innerHTML = TEXT_SWATCHES.map((hex) =>
+`<button type="button" class="swatch-btn" data-tcol="${hex}" title="${hex || '默认字色'}" ` +
+`style="background:${hex || 'var(--m3-lowest)'};color:var(--m3-ink-3);font-size:11px;">${hex ? '' : '✕'}</button>`
+).join(''); $('fill-swatches').innerHTML = FILL_SWATCHES.map((hex) =>
+`<button type="button" class="swatch-btn" data-fcol="${hex}" title="${hex || '清除底色'}" ` +
+`style="background:${hex || 'var(--m3-lowest)'};color:var(--m3-ink-3);font-size:11px;">${hex ? '' : '✕'}</button>`
+).join('');$('text-swatches').addEventListener('click', (e) => { const b = e.target.closest('button[data-tcol]');
+if (!b) return; $('text-color-menu').classList.remove('open');$('text-color-ind').style.background = b.dataset.tcol || 'var(--ink)';
+void formatSelectedRange({ color: b.dataset.tcol || 'none' }); });
+$('fill-swatches').addEventListener('click', (e) => { const b = e.target.closest('button[data-fcol]');
+if (!b) return; $('fill-color-menu').classList.remove('open');$('fill-color-ind').style.background = b.dataset.fcol || 'transparent';
+void formatSelectedRange({ bg: b.dataset.fcol || 'none' }); });} function wireDropdown(btnId, menuId) { $(btnId).addEventListener('click', (e) => {
+e.stopPropagation(); const wasOpen = $(menuId).classList.contains('open');closeAllDropdowns(); if (!wasOpen) $(menuId).classList.add('open');}); }
+function closeAllDropdowns() { document.querySelectorAll('.dropdown-menu.open').forEach((m) => m.classList.remove('open'));
+} wireDropdown('export-btn', 'export-menu');wireDropdown('text-color-btn', 'text-color-menu'); wireDropdown('fill-color-btn', 'fill-color-menu');
+wireDropdown('freeze-btn', 'freeze-menu'); document.addEventListener('click', () => closeAllDropdowns());
+$('freeze-menu').addEventListener('click', (e) => { const b = e.target.closest('button[data-freeze]');if (!b || !canEdit()) return; closeAllDropdowns();
+const mode = b.dataset.freeze; let rows = 0, cols = 0;if (mode === 'row1') rows = 1; else if (mode === 'col1') cols = 1;
+else if (mode === 'active') { rows = state.sel.ar; cols = state.sel.ac; }void sendEdits([{ kind: 'setFreeze', sheet: activeSheet().name, rows, cols }]); });
+$('autofit-btn').addEventListener('click', () => { if (!canEdit()) return;
+const sc1 = Math.min(state.sel.c1, state.sel.c2); const sc2 = Math.max(state.sel.c1, state.sel.c2);void sendEdits([{ kind: 'fitColumns',
+sheet: activeSheet().name, columns: colToName(sc1) + ':' + colToName(sc2)
+}]); });$('insert-chart-btn').addEventListener('click', () => { if (!canEdit()) { showToast('只读模式下无法插入图表');return; }
+state.editingChartId = null; $('chart-modal-heading').textContent = '插入数据图表';
+setModalChartType('bar'); $('chart-title-field').value = state.title + ' 数据趋势';
+const sh = activeSheet(); let defaultRange = rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
+if (state.sel.r1 === state.sel.r2 && state.sel.c1 === state.sel.c2) { let maxR = 0, maxC = 0, hasAny = false;
+for (const k of Object.keys(sh.cells || {})) { const p = parseCellAddr(k); if (p) { hasAny = true;if (p.r > maxR) maxR = p.r; if (p.c > maxC) maxC = p.c;} }
+defaultRange = hasAny ? rangeRef(0, 0, Math.min(maxR, 25), Math.min(maxC, 8)) : 'A1:D5'; }
+$('chart-range-field').value = sh.name + '!' + defaultRange; $('chart-modal').classList.add('open');
+}); $('chart-modal-type-seg')?.addEventListener('click', (e) => { const b = e.target.closest('button[data-modal-chart-type]');
+if (b) setModalChartType(b.dataset.modalChartType); });
+$('chart-cancel-btn').addEventListener('click', () => $('chart-modal').classList.remove('open'));
+$('chart-modal').addEventListener('click', (e) => { if (e.target === $('chart-modal')) $('chart-modal').classList.remove('open');
+}); $('chart-save-btn').addEventListener('click', async () => { const type = $('chart-type-select').value;
+const title = $('chart-title-field').value.trim() || '数据图表'; const rng = $('chart-range-field').value.trim();
+if (!rng) { showToast('请填写数据区域，例如 Sheet1!A1:D5'); return;} $('chart-modal').classList.remove('open');
+const sh = activeSheet(); if (state.editingChartId) { await sendEdits([{kind: 'updateChart', id: state.editingChartId,
+sheet: sh.name, type,
+title, range: rng
+}]); } else { const offset = (state.charts.length % 4) * 26;await sendEdits([{ kind: 'addChart',
+sheet: sh.name, type,
+title, range: rng,
+x: Math.round(state.scrollX + 430 + offset), y: Math.round(state.scrollY + 28 + offset),
+w: 450, h: 285
+}]); }});$('chart-layer').addEventListener('mousedown', (e) => { const card = e.target.closest('.chart-card[data-chart-id]');
+if (!card) return; const cid = card.dataset.chartId;state.selectedChartId = cid; card.classList.add('selected');
+const resizeHandle = e.target.closest('[data-chart-resize]');if (resizeHandle && canEdit()) { e.preventDefault(); e.stopPropagation();
+const ch = state.charts.find((x) => x.id === cid); if (ch) { state.dragMode = 'chart-resize';
+state.dragMeta = { id: cid, startX: e.clientX, startY: e.clientY, origX: ch.x, origY: ch.y, origW: ch.w, origH: ch.h };} return;
+} if (e.target.closest('button')) return;const dragHead = e.target.closest('[data-chart-drag]'); if (dragHead && canEdit()) { e.preventDefault();
+e.stopPropagation(); const ch = state.charts.find((x) => x.id === cid);if (ch) { state.dragMode = 'chart-move';
+state.dragMeta = { id: cid, startX: e.clientX, startY: e.clientY, origX: ch.x, origY: ch.y, origW: ch.w, origH: ch.h };} }});
+$('chart-layer').addEventListener('click', async (e) => { const typeBtn = e.target.closest('button[data-chart-type]');
+if (typeBtn && canEdit()) { const card = typeBtn.closest('.chart-card');
+card?.querySelectorAll('button[data-chart-type]').forEach((b) => b.classList.toggle('active', b === typeBtn));
+await sendEdits([{ kind: 'updateChart', id: typeBtn.dataset.id,
+type: typeBtn.dataset.chartType
+}]); if (card) window.AgentLiteMotion?.blurSettle?.(card.querySelector('.chart-body')); return;} const editBtn = e.target.closest('button[data-chart-edit]');
+if (editBtn && canEdit()) { const ch = state.charts.find((x) => x.id === editBtn.dataset.chartEdit);if (!ch) return; state.editingChartId = ch.id;
+$('chart-modal-heading').textContent = '编辑图表配置'; setModalChartType(ch.type || 'bar');
+$('chart-title-field').value = ch.title || ''; $('chart-range-field').value = ch.range || '';$('chart-modal').classList.add('open'); return;
+} const delBtn = e.target.closest('button[data-chart-del]');
+if (delBtn && canEdit()) { await sendEdits([{ kind: 'deleteChart', id: delBtn.dataset.chartDel }]); }
+}); $('chart-layer').addEventListener('mousemove', (e) => { const tipEl = e.target.closest('[data-tip]');
+const tooltip = $('chart-tooltip'); if (tipEl) { tooltip.textContent = tipEl.getAttribute('data-tip');tooltip.style.display = 'block';
+tooltip.style.left = Math.min(window.innerWidth - 220, e.clientX + 12) + 'px';
+tooltip.style.top = Math.max(8, e.clientY - 28) + 'px'; } else { tooltip.style.display = 'none';} });
+$('chart-layer').addEventListener('mouseleave', () => { $('chart-tooltip').style.display = 'none'; });
+$('wb-title-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('wb-title-input').blur(); }
+}); $('wb-title-input').addEventListener('change', async () => { if (!canEdit()) {$('wb-title-input').value = state.title; return;
+} const next = $('wb-title-input').value.trim();if (!next || next === state.title) { $('wb-title-input').value = state.title; return;
+} await sendEdits([{ kind: 'setTitle', title: next }]);}); $('add-sheet-btn').addEventListener('click', async () => { if (!canEdit()) return;
+let idx = state.sheets.length + 1; let name = 'Sheet' + idx;while (sheetByName(name)) { idx++; name = 'Sheet' + idx; }
+if (await sendEdits([{ kind: 'addSheet', name }])) { const newIdx = state.sheets.findIndex((s) => s.name === name);
+if (newIdx >= 0) { state.activeSheetIdx = newIdx; state.scrollX = 0;state.scrollY = 0; state.sel = { r1: 0, c1: 0, r2: 0, c2: 0, ar: 0, ac: 0 };
+rebuildMetrics(); renderSheetTabs();renderCharts(); syncUIFromSelection();scheduleRender(); window.AgentLiteMotion?.blurSettle?.($('grid-stage')); }} });
+$('tabs-container').addEventListener('click', async (e) => { const ren = e.target.closest('[data-tab-rename]');
+if (ren && canEdit()) { e.stopPropagation(); const idx = Number(ren.dataset.tabRename);const sh = state.sheets[idx]; if (!sh) return;
+openInputDialog('重命名工作表', '工作表名称', sh.name, async (newName) => {
+if (newName && newName !== sh.name) { await sendEdits([{ kind: 'renameSheet', sheet: sh.name, name: newName }]);} });return; }
+const del = e.target.closest('[data-tab-del]'); if (del && canEdit()) { e.stopPropagation();
+const idx = Number(del.dataset.tabDel); const sh = state.sheets[idx];
+if (!sh || state.sheets.length <= 1) return; await sendEdits([{ kind: 'deleteSheet', sheet: sh.name }]);return; }
+const tab = e.target.closest('.sheet-tab[data-sheet-idx]'); if (!tab) return;
+const nextIdx = Number(tab.dataset.sheetIdx); if (nextIdx === state.activeSheetIdx) return;
+if (state.editing) await commitEditing(0, 0); state.activeSheetIdx = nextIdx;state.scrollX = 0; state.scrollY = 0;
+state.sel = { r1: 0, c1: 0, r2: 0, c2: 0, ar: 0, ac: 0 }; rebuildMetrics();renderSheetTabs(); renderCharts();syncUIFromSelection(); scheduleRender();
+window.AgentLiteMotion?.blurSettle?.($('grid-stage'));
+}); $('import-btn').addEventListener('click', () => { if (!canEdit()) {showToast('只读模式下无法导入文件'); return;} $('import-file-input').value = '';
+$('import-file-input').click(); });function arrayBufferToBase64(buf) { const bytes = new Uint8Array(buf); let bin = '';const chunk = 0x8000;
+for (let i = 0; i < bytes.length; i += chunk) { bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));} return btoa(bin);
+} $('import-file-input').addEventListener('change', async (e) => {const file = e.target.files?.[0]; if (!file) return;
+setSaveBadge('warn', '导入中…'); setSheetsBusy($('import-btn'), true); try { const buf = await file.arrayBuffer();
+const isCSV = /\.csv$/i.test(file.name); const ans = await apiJson('_api/sheet/send', { method: 'POST',
+headers: { 'content-type': 'application/json' }, body: JSON.stringify({kind: 'import', format: isCSV ? 'csv' : 'xlsx',
+name: file.name, sheet: isCSV ? file.name.replace(/\.csv$/i, '') : '',
+base64: arrayBufferToBase64(buf)
+})
+}); if (ans.kind === 'refused') { throw new Error(ans.refusal || '导入失败');} if (ans.state) applyServerState(ans.state);
+else await loadWorkbookState(); window.AgentLiteMotion?.blurSettle?.($('grid-stage')); showToast('已导入「' + file.name + '」');} catch (err) { setSaveBadge('reject', '导入失败'); showToast('导入失败：' + err.message);} finally { setSheetsBusy($('import-btn'), false); } });
+$('export-menu').addEventListener('click', async (e) => { const btn = e.target.closest('button[data-export]');if (!btn) return; closeAllDropdowns();
+if (state.editing) await commitEditing(0, 0); const fmt = btn.dataset.export;setSheetsBusy($('export-btn'), true); try { const ans = await apiJson('_api/sheet/read', {
+method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ kind: 'export',
+format: fmt, sheet: activeSheet().name
+})
+}); if (ans.kind !== 'export' || !ans.base64) { throw new Error(ans.refusal || '导出失败');} const bin = atob(ans.base64);
+const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+const blob = new Blob([bytes], { type: ans.contentType || 'application/octet-stream' });
+const url = URL.createObjectURL(blob); const a = document.createElement('a');
+a.href = url; a.download = ans.fileName || (fmt === 'csv' ? (activeSheet().name + '.csv') : 'workbook.xlsx');document.body.appendChild(a); a.click();
+a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);window.AgentLiteMotion?.sheenOnce?.($('export-btn'), 'export:' + (++sheetsMotionSeq)); showToast('已导出 ' + a.download); } catch (err) { showToast('导出失败：' + err.message);} finally { setTimeout(() => setSheetsBusy($('export-btn'), false), 360); } });
+let dialogConfirmFn = null;function openInputDialog(title, label, initial, onConfirm) { $('dialog-title').textContent = title;$('dialog-body').innerHTML =
+`<div class="form-field"><label>${escapeHtml(label)}</label>` +
+`<input id="dialog-text-field" class="form-input" type="text" value="${escapeHtml(initial || '')}" /></div>`;
+$('dialog-ok-btn').style.display = 'inline-flex'; $('dialog-ok-btn').textContent = '确定';
+dialogConfirmFn = () => { const val = $('dialog-text-field')?.value.trim() || ''; closeDialog();onConfirm(val); };
+$('dialog-modal').classList.add('open'); setTimeout(() => $('dialog-text-field')?.focus(), 20);
+} function closeDialog() { $('dialog-modal').classList.remove('open');dialogConfirmFn = null; }$('dialog-cancel-btn').addEventListener('click', closeDialog);
+$('dialog-modal').addEventListener('click', (e) => { if (e.target === $('dialog-modal')) closeDialog(); });
+$('dialog-ok-btn').addEventListener('click', () => { if (dialogConfirmFn) dialogConfirmFn();else closeDialog(); });
+$('ask-agent-btn').addEventListener('click', () => { const sh = activeSheet();
+const rng = sh.name + '!' + rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
+$('dialog-title').textContent = '✦ 让 Agent 建模 / 分析选区'; $('dialog-body').innerHTML =
+`<div class="badge" style="align-self:flex-start;">当前选区：${escapeHtml(rng)}</div>` +
+`<div class="form-field"><label>建模或公式需求</label>` +
+`<textarea id="agent-prompt-field" class="rail-textarea" style="min-height:84px;">请基于工作表 ${escapeHtml(rng)} 构建财务预测公式（使用 SUM / AVERAGE / VLOOKUP 等标准 Excel 公式）并插入可视化图表。</textarea></div>`;
+$('dialog-ok-btn').style.display = 'inline-flex'; $('dialog-ok-btn').textContent = '发送给 Agent';
+dialogConfirmFn = async () => { const prompt = $('agent-prompt-field')?.value.trim(); if (!prompt) return;
+closeDialog(); setSheetsBusy($('ask-agent-btn'), true); try { await apiJson('_api/agent/send', {method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ deliver: 'send',
+request: { kind: 'request',
+title: '表格建模需求 (' + rng + ')', prompt,
+context: { sheet: sh.name, range: rng } }})
+}); window.AgentLiteMotion?.sheenOnce?.($('ask-agent-btn'), 'agent-analyze:' + (++sheetsMotionSeq)); showToast('已发送给 Agent，计算完成后表格将实时自动更新');} catch (err) { showToast('发送失败：' + err.message); } finally { setTimeout(() => setSheetsBusy($('ask-agent-btn'), false), 800); }}; $('dialog-modal').classList.add('open');
+}); $('share-btn').addEventListener('click', async () => { $('dialog-title').textContent = '局域网协同与评审共享';
+$('dialog-ok-btn').style.display = 'none'; let info = null;try { const res = await fetch('_api/share', { headers: { accept: 'application/json' } });
+if (res.ok) info = await res.json(); } catch (_) {}const renderShareBody = (share) => { if (!share) { $('dialog-body').innerHTML =
+`<p style="margin:0;font-size:12.5px;color:var(--muted);line-height:1.6;">` +
+`开启局域网共享后，同一办公网同事可通过浏览器打开分享链接实时查看公式工作簿、打点单元格批注或多人协同编辑。</p>` +
+`<div class="form-field"><label>当前本地访问地址</label>` +
+`<input class="form-input" type="text" readonly value="${escapeHtml(location.href)}" onclick="this.select()" /></div>`;
+return; }const isOwner = (state.session?.viewer?.role || 'owner') === 'owner'; $('dialog-body').innerHTML =
+`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">` +
+`<span>局域网共享状态：<strong style="color:${share.enabled ? 'var(--pass)' : 'var(--muted)'}">${share.enabled ? '已开启' : '未开启'}</strong>（在线访客 ${share.guests || 0} 人）</span>` +
+(isOwner ? `<button id="lan-toggle-btn" type="button" class="btn sm ${share.enabled ? '' : 'primary'}">${share.enabled ? '关闭共享' : '开启共享'}</button>` : '') +
+`</div>` +
+(isOwner ? (
+`<div class="form-field"><label>访客协同权限</label>` +
+`<select id="lan-role-select" class="form-select">` +
+`<option value="commenter" ${share.role === 'commenter' ? 'selected' : ''}>仅查看与单元格批注（默认安全模式）</option>` +
+`<option value="editor" ${share.role === 'editor' ? 'selected' : ''}>允许协同编辑表格与公式</option>` +
+`<option value="viewer" ${share.role === 'viewer' ? 'selected' : ''}>仅只读浏览与导出</option>` +
+`</select></div>`
+) : '') +
+(share.enabled && share.url ? (
+`<div class="form-field"><label>局域网邀请链接（点击复制发给同事）</label>` +
+`<div style="display:flex;gap:6px;">` +
+`<input id="lan-url-field" class="form-input" type="text" readonly value="${escapeHtml(share.url)}" />` +
+`<button id="lan-copy-btn" type="button" class="btn">复制</button>` +
+`</div></div>`
+) : '');$('lan-toggle-btn')?.addEventListener('click', async () => { const role = $('lan-role-select')?.value || share.role || 'commenter';
+try { const next = await apiJson('_api/share', {method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ enabled: !share.enabled, role })
+}); renderShareBody(next);} catch (err) { showToast(err.message); } });
+$('lan-role-select')?.addEventListener('change', async (ev) => { if (!share.enabled) return;try { const next = await apiJson('_api/share', {
+method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ enabled: true, role: ev.target.value })
+}); renderShareBody(next);showToast('已更新访客权限'); } catch (err) { showToast(err.message); }
+}); $('lan-copy-btn')?.addEventListener('click', () => { const inp = $('lan-url-field');if (!inp) return; inp.select();
+navigator.clipboard?.writeText(inp.value); showToast('已复制局域网共享链接');}); };renderShareBody(info); $('dialog-modal').classList.add('open');
+}); function setRightRailOpen(open) { state.rightRailOpen = open;
+$('right-rail').classList.toggle('open', open); $('toggle-comments-btn').classList.toggle('active', open);setTimeout(() => scheduleRender(), 10); }
+$('toggle-comments-btn').addEventListener('click', () => setRightRailOpen(!state.rightRailOpen));
+$('close-rail-btn').addEventListener('click', () => setRightRailOpen(false));
+$('rail-filter-tabs')?.addEventListener('click', (e) => {
+const b = e.target.closest('button[data-cmt-filter]');
+if (!b) return;
+state.cmtFilter = b.dataset.cmtFilter;
+renderCommentsRail();
+});
+$('pin-comment-btn').addEventListener('click', () => { setRightRailOpen(true); $('new-cmt-text').focus();
+}); async function createCellComment(sendToAgent) { if (!canComment()) {showToast('只读访客无法添加批注'); return;} const text = $('new-cmt-text').value.trim();
+if (!text) { showToast('请输入批注内容'); return;} const sh = activeSheet();const rng = rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
+const anchor = sh.name + '!' + rng; const curCell = sh.cells?.[cellRef(state.sel.ar, state.sel.ac)];const detail = curCell
+? (curCell.f ? `${curCell.f} (当前值: ${formatDisplayCell(curCell)})` : formatDisplayCell(curCell))
+: ''; try { const created = await apiJson('_api/comments/create', {method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ input: { anchor, label: anchor,
+detail, location: { sheet: sh.name, range: rng, cell: cellRef(state.sel.ar, state.sel.ac) },
+text, to: sendToAgent ? ['agent'] : []
+} })
+}); $('new-cmt-text').value = '';if (created?.thread) { state.comments.push(created.thread);if (sendToAgent) { setSheetsBusy($('add-cmt-agent-btn'), true); setSheetsBusy($('ask-agent-btn'), true);
+try { await apiJson('_api/comments/send', {
+method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ threadId: created.thread.id, userText: text })
+}); } finally { setSheetsBusy($('add-cmt-agent-btn'), false); setTimeout(() => setSheetsBusy($('ask-agent-btn'), false), 800); } }} await loadComments();renderCommentsRail();
+if (created?.thread?.id) { const newCard = $('rail-list').querySelector(`.cmt-card[data-thread-id="${CSS.escape(created.thread.id)}"]`);
+if (newCard) window.AgentLiteMotion?.sheenOnce?.(newCard, 'cmt:' + created.thread.id); }
+scheduleRender();
+showToast(sendToAgent ? '已添加单元格批注并发给 Agent' : '已添加单元格批注'); } catch (err) { showToast('批注提交失败：' + err.message);} }
+$('add-cmt-only-btn').addEventListener('click', () => void createCellComment(false));
+$('add-cmt-agent-btn').addEventListener('click', () => void createCellComment(true));
+$('rail-list').addEventListener('click', async (e) => { const jumpBtn = e.target.closest('button[data-jump-anchor]');
+if (jumpBtn) { const { sheet, local } = splitSheetRange(jumpBtn.dataset.jumpAnchor);
+if (sheet) { const idx = state.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase());
+if (idx >= 0 && idx !== state.activeSheetIdx) { state.activeSheetIdx = idx; rebuildMetrics();renderSheetTabs(); renderCharts();window.AgentLiteMotion?.blurSettle?.($('grid-stage'));} }
+const parsed = parseRangeAddr(local);if (parsed) { state.sel = { r1: parsed.r1, c1: parsed.c1, r2: parsed.r2, c2: parsed.c2, ar: parsed.r1, ac: parsed.c1 };
+ensureCellVisible(parsed.r1, parsed.c1); syncUIFromSelection();scheduleRender(); }return; }
+const actBtn = e.target.closest('button[data-cmt-act]'); if (!actBtn) return;const threadId = actBtn.dataset.id; const act = actBtn.dataset.cmtAct;
+try { if (act === 'reply') {
+const inp = $('rail-list').querySelector(`input[data-reply-for="${CSS.escape(threadId)}"]`);
+const txt = inp?.value.trim() || ''; if (!txt) return;await apiJson('_api/comments/reply', { method: 'POST',
+headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threadId, text: txt })
+}); await loadComments();} else if (act === 'resolve') { await apiJson('_api/comments/resolve', {
+method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ threadId, resolved: true })
+}); await loadComments();showToast('已标记批注为解决'); } else if (act === 'send') { const cardEl = actBtn.closest('.cmt-card');setSheetsBusy(actBtn, true); setSheetsBusy($('ask-agent-btn'), true);
+try { await apiJson('_api/comments/send', {
+method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ threadId })
+}); window.AgentLiteMotion?.sheenOnce?.(cardEl || actBtn, 'cmt-send:' + threadId + ':' + (++sheetsMotionSeq)); showToast('已将该单元格批注发给 Agent 处理'); } finally { setSheetsBusy(actBtn, false); setTimeout(() => setSheetsBusy($('ask-agent-btn'), false), 800); } } renderCommentsRail();scheduleRender(); } catch (err) { showToast('操作失败：' + err.message);} });
+const skinObserver = new MutationObserver(() => { refreshSkinPalette(); renderCharts();scheduleRender(); });
+skinObserver.observe(document.documentElement, { attributes: true,
+attributeFilter: ['data-al-skin', 'data-theme', 'data-mode', 'class', 'style']
+}); window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => {refreshSkinPalette(); renderCharts();scheduleRender(); });
+const resizeObs = new ResizeObserver(() => { clampScroll(state.scrollX, state.scrollY); scheduleRender();}); resizeObs.observe($('grid-stage'));
+async function loadWorkbookState() { const snap = await apiJson('_api/sheet/read', {method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ kind: 'state' })
+}); applyServerState(snap);} async function loadComments() { try {
+const res = await apiJson('_api/comments'); state.comments = Array.isArray(res.threads) ? res.threads : [];} catch (_) { state.comments = []; }
+} function applyRoleRestrictions() { const editable = canEdit();const role = state.session?.viewer?.role || 'owner'; $('wb-title-input').disabled = !editable;
+$('fx-input').readOnly = !editable; $('import-btn').disabled = !editable;
+$('insert-chart-btn').disabled = !editable; if (!editable) { const rb = $('role-badge');
+rb.style.display = 'inline-block'; rb.textContent = role === 'commenter' ? '仅批注模式' : '只读浏览';} updateUndoButtons();
+} function connectSSE() { const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
+es.addEventListener('sheet', async (ev) => { if (state.saving) return;try { const payload = JSON.parse(ev.data || '{}');
+if (payload && Array.isArray(payload.sheets)) { applyServerState(payload); return;} } catch (_) {}try { await loadWorkbookState(); } catch (_) {} });
+es.addEventListener('comments', (ev) => { try { const threads = JSON.parse(ev.data || '[]');
+if (Array.isArray(threads)) { state.comments = threads; renderCommentsRail();scheduleRender(); }} catch (_) {} });} (async function boot() { initColorMenus();
+refreshSkinPalette(); rebuildMetrics();scheduleRender(); try { state.session = await apiJson('_api/session');} catch (_) {} applyRoleRestrictions();
+try { await Promise.all([loadWorkbookState(), loadComments()]);} catch (err) { showToast('加载工作簿失败：' + err.message); }renderCommentsRail(); connectSSE();
+if (!state.editing) $('grid-stage').focus(); })();})();
+</script>
+</body>
+</html>

@@ -1,0 +1,3022 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>无限白板 — 协同架构与创意画布</title>
+<style>
+:root{color-scheme:light dark;--al-spring:cubic-bezier(0.2,1.5,0.35,1);--al-velvet:cubic-bezier(0.22,1,0.36,1);--al-glide:cubic-bezier(0.22,1.25,0.36,1);--al-out:cubic-bezier(0.16,1,0.3,1);--al-radix-exit:cubic-bezier(0.4,0,0.7,0.2);--al-menu-pop:cubic-bezier(0.23,1,0.32,1);--m3-surface:#F8F9FC;--m3-lowest:#FFFFFF;--m3-low:#F3F4F9;--m3-container:#EDEFF5;--m3-high:#E7E9F0;--m3-highest:#E1E3EA;--m3-ink:#1A1C21;--m3-ink-2:#44474F;--m3-ink-3:#6B6E77;--m3-outline:#DDE0E8;--m3-line:#E2E4EA;--m3-primary:#335CBD;--m3-on-primary:#FFFFFF;--m3-primary-container:#DAE2FF;--m3-on-primary-container:#1E3F8E;--m3-sec-container:#DCE2F7;--m3-on-sec-container:#2B3346;--m3-iris:#6D5A9E;--m3-on-iris:#FFFFFF;--m3-iris-container:#ECE7F8;--m3-on-iris-container:#3F3166;--m3-elev-1:0 2px 6px -2px rgba(26,28,33,.08);--m3-elev-2:0 8px 24px -8px rgba(26,28,33,.16);--m3-elev-3:0 24px 48px -16px rgba(26,28,33,.24);--bg:var(--m3-surface);--surface:var(--m3-lowest);--surface-subtle:var(--m3-container);--ink:var(--m3-ink);--muted:var(--m3-ink-2);--line:var(--m3-line);--accent:var(--m3-primary);--accent-ink:var(--m3-on-primary);--pass:#146C38;--pass-bg:#DDF3E4;--reject:#A62922;--reject-bg:#FCE8E6;--warn:#7A4708;--warn-bg:#FDECC8;--wb-stage:var(--m3-lowest);--wb-dot:rgba(26, 28, 33, 0.14);--wb-snap:#E11D48;}
+@media (prefers-color-scheme:dark){:root{--m3-surface:#222226;--m3-lowest:#1E1E22;--m3-low:#242429;--m3-container:#2A2A2F;--m3-high:#34343A;--m3-highest:#3C3C43;--m3-ink:#E2E2E7;--m3-ink-2:#B9B9C1;--m3-ink-3:#96969F;--m3-outline:#3A3A41;--m3-line:#333339;--m3-primary:#96B5EE;--m3-on-primary:#14223D;--m3-primary-container:rgba(150,181,238,.16);--m3-on-primary-container:#C6D8FA;--m3-sec-container:#394052;--m3-on-sec-container:#E2E6F5;--m3-iris:#C4B3F2;--m3-on-iris:#241942;--m3-iris-container:rgba(196,179,242,.18);--m3-on-iris-container:#E3D9FB;--m3-elev-1:0 2px 8px -2px rgba(0,0,0,.32);--m3-elev-2:0 10px 28px -8px rgba(0,0,0,.42);--m3-elev-3:0 24px 48px -16px rgba(0,0,0,.55);--pass:#86EBC0;--pass-bg:rgba(52, 211, 153, 0.18);--reject:#FACAC5;--reject-bg:rgba(242, 139, 130, 0.20);--warn:#FDE073;--warn-bg:rgba(251, 191, 36, 0.18);--wb-dot:rgba(255, 255, 255, 0.13);--wb-snap:#FB7185;}
+}
+html:root[data-al-skin="paper"]{color-scheme:light;--m3-surface:#F8F9FC;--m3-lowest:#FFFFFF;--m3-low:#F3F4F9;--m3-container:#EDEFF5;--m3-high:#E7E9F0;--m3-highest:#E1E3EA;--m3-ink:#1A1C21;--m3-ink-2:#44474F;--m3-ink-3:#6B6E77;--m3-outline:#DDE0E8;--m3-line:#E2E4EA;--m3-primary:#335CBD;--m3-on-primary:#FFFFFF;--m3-primary-container:#DAE2FF;--m3-on-primary-container:#1E3F8E;--m3-sec-container:#DCE2F7;--m3-on-sec-container:#2B3346;--m3-iris:#6D5A9E;--m3-on-iris:#FFFFFF;--m3-iris-container:#ECE7F8;--m3-on-iris-container:#3F3166;--m3-elev-1:0 2px 6px -2px rgba(26,28,33,.08);--m3-elev-2:0 8px 24px -8px rgba(26,28,33,.16);--m3-elev-3:0 24px 48px -16px rgba(26,28,33,.24);--wb-dot:rgba(26, 28, 33, 0.14);}
+html:root[data-al-skin="softdark"]{color-scheme:dark;--m3-surface:#222226;--m3-lowest:#1E1E22;--m3-low:#242429;--m3-container:#2A2A2F;--m3-high:#34343A;--m3-highest:#3C3C43;--m3-ink:#E2E2E7;--m3-ink-2:#B9B9C1;--m3-ink-3:#96969F;--m3-outline:#3A3A41;--m3-line:#333339;--m3-primary:#96B5EE;--m3-on-primary:#14223D;--m3-primary-container:rgba(150,181,238,.16);--m3-on-primary-container:#C6D8FA;--m3-sec-container:#394052;--m3-on-sec-container:#E2E6F5;--m3-iris:#C4B3F2;--m3-on-iris:#241942;--m3-iris-container:rgba(196,179,242,.18);--m3-on-iris-container:#E3D9FB;--m3-elev-1:0 2px 8px -2px rgba(0,0,0,.32);--m3-elev-2:0 10px 28px -8px rgba(0,0,0,.42);--m3-elev-3:0 24px 48px -16px rgba(0,0,0,.55);--wb-dot:rgba(255, 255, 255, 0.13);}
+html:root[data-al-skin="dark"]{color-scheme:dark;--m3-surface:#1B1C22;--m3-lowest:#15161B;--m3-low:#1F2027;--m3-container:#252730;--m3-high:#2E313D;--m3-highest:#363946;--m3-ink:#F2F3F7;--m3-ink-2:#A6ACBC;--m3-ink-3:#788092;--m3-outline:#3F4350;--m3-line:rgba(255,255,255,.085);--m3-primary:#8FAEE6;--m3-on-primary:#14223D;--m3-primary-container:rgba(143,174,230,.16);--m3-on-primary-container:#C6D8FA;--m3-sec-container:#3A4358;--m3-on-sec-container:#DCE2F7;--m3-iris:#C4B3F2;--m3-on-iris:#241942;--m3-iris-container:rgba(196,179,242,.18);--m3-on-iris-container:#E0D5FA;--m3-elev-1:0 2px 8px -2px rgba(0,0,0,.35);--m3-elev-2:0 10px 28px -8px rgba(0,0,0,.45);--m3-elev-3:0 24px 48px -16px rgba(0,0,0,.60);--wb-dot:rgba(255, 255, 255, 0.12);}
+html:root[data-al-skin="glass"]{color-scheme:light;--m3-surface:#EEF1F8;--m3-lowest:rgba(255,255,255,.90);--m3-low:rgba(243,244,249,.76);--m3-container:rgba(237,239,245,.78);--m3-high:rgba(231,233,240,.88);--m3-highest:rgba(225,227,234,.90);--m3-ink:#1A1C21;--m3-ink-2:#44474F;--m3-ink-3:#6B6E77;--m3-outline:rgba(221,224,232,.88);--m3-line:rgba(226,228,234,.85);--m3-primary:#335CBD;--m3-on-primary:#FFFFFF;--m3-primary-container:rgba(218,226,255,.90);--m3-on-primary-container:#1E3F8E;--m3-sec-container:rgba(220,226,247,.92);--m3-on-sec-container:#2B3346;--m3-iris:#6D5A9E;--m3-on-iris:#FFFFFF;--m3-iris-container:rgba(236,231,248,.92);--m3-on-iris-container:#3F3166;--m3-elev-1:0 2px 6px -2px rgba(26,28,33,.08);--m3-elev-2:0 8px 24px -8px rgba(26,28,33,.16);--m3-elev-3:0 24px 48px -16px rgba(26,28,33,.24);--wb-dot:rgba(26, 28, 33, 0.14);}
+*{box-sizing:border-box;}
+b,strong{font-weight:600;}
+html, body{margin:0;width:100%;height:100%;background:var(--m3-surface);color:var(--m3-ink);font:400 13px/1.5 "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;overflow:hidden;user-select:none;-webkit-font-smoothing:antialiased;}
+.app{display:grid;grid-template-rows:48px 1fr;width:100vw;height:100vh;background:var(--m3-surface);overflow:hidden;}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 14px;background:var(--m3-surface);border:none;border-bottom:none;box-shadow:none;z-index:40;}
+.top-left, .top-center, .top-right{display:flex;align-items:center;gap:7px;min-width:0;}
+.top-left{flex:1 1 200px;gap:8px;}
+.top-center{flex-shrink:0;}
+.top-right{flex:0 1 auto;justify-content:flex-end;}
+.seed-dot{width:7px;height:7px;border-radius:50%;background:var(--m3-iris);flex-shrink:0;}
+.brand-label{font-size:12.5px;font-weight:600;color:var(--m3-ink-2);white-space:nowrap;flex-shrink:0;}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2.5px 9px;border-radius:14px;font-size:11px;font-weight:600;background:var(--m3-container);color:var(--m3-ink-2);white-space:nowrap;word-break:keep-all;flex-shrink:0;max-width:220px;overflow:hidden;text-overflow:ellipsis;}
+.badge.brand{background:var(--m3-sec-container);color:var(--m3-on-sec-container);}
+.badge.pass{background:var(--pass-bg);color:var(--pass);}
+.badge.warn{background:var(--warn-bg);color:var(--warn);}
+.badge.reject{background:var(--reject-bg);color:var(--reject);}
+.title-input{border:1px solid transparent;background:transparent;color:var(--m3-ink);font:inherit;font-size:14px;font-weight:600;padding:4px 10px;border-radius:12px;min-width:80px;max-width:260px;flex:1 1 100px;width:100%;outline:none;text-overflow:ellipsis;}
+.title-input:hover:not(:read-only){background:var(--m3-high);}
+.title-input:focus:not(:read-only){background:var(--m3-lowest);border-color:var(--m3-primary);}
+.btn{position:relative;overflow:hidden;border:1px solid var(--m3-outline);background:transparent;color:var(--m3-ink-2);padding:5px 12px;border-radius:18px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;word-break:keep-all;flex-shrink:0;box-shadow:none;transition:background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.16s var(--al-spring);}
+.btn:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink);}
+.btn.primary{background:var(--m3-primary);border-color:transparent;color:var(--m3-on-primary);font-weight:500;}
+.btn.primary:hover:not(:disabled){background:var(--m3-primary);color:var(--m3-on-primary);filter:brightness(1.05);}
+.btn.active{background:var(--m3-sec-container);border-color:transparent;color:var(--m3-on-sec-container);font-weight:600;}
+.btn.active:hover:not(:disabled){background:var(--m3-sec-container);filter:brightness(0.97);}
+.btn.iris-tonal{background:var(--m3-iris-container);border-color:transparent;color:var(--m3-on-iris-container);font-weight:600;}
+.btn.iris-tonal:hover:not(:disabled){background:var(--m3-iris-container);color:var(--m3-on-iris-container);filter:brightness(0.97);}
+.btn.sm{padding:4px 11px;font-size:11.5px;border-radius:16px;}
+.btn.danger{color:var(--reject);background:var(--reject-bg);border-color:transparent;}
+.btn:disabled{opacity:0.38;cursor:not-allowed;}
+.count-pill{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 6px;border-radius:12px;font-size:10.5px;font-weight:600;white-space:nowrap;flex-shrink:0;background:var(--m3-primary-container);color:var(--m3-on-primary-container);}
+.workspace{display:grid;grid-template-columns:minmax(0, 1fr) 320px;width:100%;height:100%;min-height:0;overflow:hidden;position:relative;background:var(--m3-surface);}
+.workspace.rail-collapsed{grid-template-columns:minmax(0, 1fr);}
+.workspace.rail-collapsed .right-rail{display:none;}
+.canvas-wrap{position:relative;min-width:0;min-height:0;margin:0 10px 10px 10px;border-radius:24px;background:var(--m3-lowest);border:none;box-shadow:none;overflow:hidden;touch-action:none;}
+.canvas-wrap.cursor-grab{cursor:grab;}
+.canvas-wrap.cursor-grabbing{cursor:grabbing;}
+.canvas-wrap.cursor-crosshair{cursor:crosshair;}
+.canvas-wrap.cursor-text{cursor:text;}
+.canvas-wrap.cursor-pin{cursor:cell;}
+#wb-svg{position:absolute;inset:0;display:block;width:100%;height:100%;overflow:hidden;}
+.wb-node{cursor:move;}
+.wb-node[data-type="arrow"]{cursor:pointer;}
+.wb-hit-pad{fill:none;stroke:transparent;stroke-width:16px;pointer-events:stroke;}
+.tool-palette{position:absolute;left:12px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:3px;padding:6px;background:var(--m3-container);border:none;border-radius:18px;box-shadow:var(--m3-elev-2);z-index:25;max-height:calc(100% - 24px);overflow-y:auto;}
+.tool-btn{position:relative;width:38px;height:38px;border:none;border-radius:12px;background:transparent;color:var(--m3-ink-2);display:flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;padding:0;box-shadow:none;transition:background 0.14s ease, color 0.14s ease, transform 0.16s var(--al-spring);}
+.tool-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;}
+.tool-btn:hover:not(.active){background:var(--m3-high);color:var(--m3-ink);}
+.tool-btn.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600;box-shadow:none;}
+.tool-sep{height:1px;background:var(--m3-line);margin:2px 6px;flex-shrink:0;}
+.tool-kbd{position:absolute;right:4px;bottom:3px;font-size:8.5px;font-weight:600;opacity:0.65;line-height:1;}
+.inspector{position:absolute;top:12px;left:50%;transform:translateX(-50%);display:none;align-items:center;flex-wrap:wrap;gap:6px;padding:6px 12px;max-width:calc(100% - 140px);background:var(--m3-container);border:none;border-radius:14px;box-shadow:var(--m3-elev-2);z-index:28;}
+.inspector.open{display:flex;animation:alInspectorIn 220ms var(--al-out) both;}
+.insp-group{display:inline-flex;align-items:center;gap:4px;}
+.insp-sep{width:1px;height:18px;background:var(--m3-line);margin:0 2px;}
+.swatch{width:20px;height:20px;border-radius:50%;border:2px solid rgba(128, 128, 128, 0.35);flex-shrink:0;cursor:pointer;padding:0;transition:transform 0.12s var(--al-spring), border-color 0.12s ease;}
+.swatch:hover{transform:scale(1.12);}
+.swatch.active{border-color:var(--m3-primary);box-shadow:0 0 0 2px var(--m3-lowest), 0 0 0 3.5px var(--m3-primary);}
+.color-picker-wrap{position:relative;width:20px;height:20px;border-radius:50%;flex-shrink:0;overflow:hidden;border:1.5px dashed var(--m3-ink-3);cursor:pointer;}
+.color-picker-wrap input[type="color"]{position:absolute;inset:-6px;width:32px;height:32px;border:0;padding:0;cursor:pointer;opacity:0.9;}
+.insp-select{border:1px solid var(--m3-outline);background:var(--m3-lowest);color:var(--m3-ink);border-radius:12px;padding:3px 10px;font:inherit;font-size:11.5px;font-weight:500;outline:none;cursor:pointer;}
+.inline-editor{position:absolute;display:none;z-index:35;border:2px solid var(--m3-primary);border-radius:14px;background:var(--m3-lowest);color:var(--m3-ink);box-shadow:var(--m3-elev-2);padding:8px 11px;font:500 14px/1.42 "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;resize:both;outline:none;min-width:110px;min-height:40px;user-select:text;}
+.inline-editor.open{display:block;}
+.camera-bar{position:absolute;left:64px;bottom:14px;display:inline-flex;align-items:center;gap:3px;padding:4px 8px;background:var(--m3-container);border:none;border-radius:16px;box-shadow:var(--m3-elev-2);z-index:24;white-space:nowrap;}
+.cam-btn{border:0;background:transparent;color:var(--m3-ink);padding:4px 10px;border-radius:12px;font:inherit;font-size:12px;font-weight:500;white-space:nowrap;word-break:keep-all;flex-shrink:0;cursor:pointer;font-variant-numeric:tabular-nums;transition:background 0.14s ease, transform 0.16s var(--al-spring);}
+.cam-btn:hover{background:var(--m3-high);}
+.cam-meta{padding:0 8px;font-size:11px;color:var(--m3-ink-2);border-left:1px solid var(--m3-line);font-variant-numeric:tabular-nums;white-space:nowrap;}
+.minimap-card{position:absolute;right:14px;bottom:14px;width:188px;background:var(--m3-container);border:none;border-radius:16px;box-shadow:var(--m3-elev-2);overflow:hidden;z-index:24;}
+.minimap-card.collapsed{width:auto;}
+.minimap-card.collapsed #minimap-canvas{display:none;}
+.minimap-head{display:flex;align-items:center;justify-content:space-between;padding:5px 10px;font-size:11px;font-weight:600;color:var(--m3-ink-2);border-bottom:1px solid var(--m3-line);}
+.minimap-card.collapsed .minimap-head{border-bottom:0;}
+#minimap-canvas{display:block;width:188px;height:114px;cursor:pointer;}
+.right-rail{background:var(--m3-low);border:none;border-radius:24px;margin:0 10px 10px 0;box-shadow:none;display:flex;flex-direction:column;min-height:0;overflow:hidden;z-index:30;}
+.rail-header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 8px;border:none;background:transparent;font-size:13px;font-weight:600;}
+.rail-composer{padding:4px 16px 12px;border-bottom:1px solid var(--m3-line);display:flex;flex-direction:column;gap:8px;background:transparent;}
+.anchor-tag{display:inline-flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 11px;border-radius:12px;min-width:0;background:var(--m3-container);border:none;color:var(--m3-primary);font-size:11.5px;font-weight:500;}
+.textarea-sm{width:100%;min-height:64px;border:1px solid var(--m3-outline);border-radius:14px;background:var(--m3-lowest);color:var(--m3-ink);box-shadow:var(--m3-elev-1);padding:8px 12px;font:inherit;font-size:12.5px;resize:vertical;outline:none;user-select:text;}
+.textarea-sm:focus, .text-input:focus{border-color:var(--m3-primary);}
+.text-input{width:100%;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);padding:5px 12px;font:inherit;font-size:12px;outline:none;user-select:text;}
+.rail-tabs{position:relative;display:flex;align-items:center;gap:16px;padding:2px 16px 0;border-bottom:1px solid var(--m3-line);background:transparent;}
+.rail-tab-btn{position:relative;z-index:1;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--m3-ink-2);padding:7px 2px 9px;border-radius:0;font:inherit;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;box-shadow:none;transition:color 0.14s ease, border-color 0.14s ease;}
+.rail-tab-btn:hover:not(.active){color:var(--m3-ink);}
+.rail-tab-btn.active{color:var(--m3-primary);border-bottom-color:var(--m3-primary);font-weight:600;}
+.rail-list{flex:1;overflow-y:auto;padding:0 16px 14px;display:flex;flex-direction:column;gap:0;}
+.cmt-card{position:relative;overflow:hidden;border:none;border-bottom:1px solid var(--m3-line);border-radius:0;background:transparent;box-shadow:none;padding:12px 0;display:flex;flex-direction:column;gap:8px;}
+.cmt-card.focused{border:none;border-bottom:1px solid var(--m3-line);box-shadow:none;}
+.cmt-head{display:flex;align-items:center;justify-content:space-between;gap:6px;}
+.cmt-context-block{background:var(--m3-container);border:none;border-radius:10px;padding:7px 10px;display:flex;flex-direction:column;gap:3px;box-shadow:none;}
+.cmt-anchor-line{font-size:11px;font-weight:500;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--m3-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.cmt-quote-text{font-size:11.5px;color:var(--m3-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.msg-row{font-size:12.5px;line-height:1.45;word-break:break-word;user-select:text;}
+.msg-meta{display:flex;justify-content:space-between;font-size:11px;color:var(--m3-ink-3);}
+.empty-hint{text-align:center;color:var(--m3-ink-3);font-size:12px;line-height:1.65;padding:28px 10px;}
+.board-item,.note-item,.asset-item{border-radius:12px;}
+.modal-backdrop{position:fixed;inset:0;background:rgba(26, 28, 33, 0.32);display:none;place-items:center;z-index:90;padding:16px;}
+.modal-backdrop.open{display:grid;animation:alBackdropIn 180ms var(--al-out) both;}
+.modal-card{width:min(480px, 100%);background:var(--m3-low);border:none;border-radius:24px;box-shadow:var(--m3-elev-3);padding:20px 22px;display:flex;flex-direction:column;gap:14px;}
+.modal-backdrop.open .modal-card{animation:alModalIn 240ms var(--al-out) both;}
+.modal-title{font-size:15px;font-weight:600;margin:0;}
+.share-url-row{display:flex;gap:6px;align-items:center;}
+.toast{position:fixed;bottom:20px;left:50%;transform:translate(-50%, 12px);background:var(--m3-ink);color:var(--m3-lowest);border:none;padding:8px 16px;border-radius:12px;max-width:min(520px, calc(100vw - 32px));line-height:1.45;font-size:12.5px;font-weight:500;box-shadow:var(--m3-elev-3);opacity:0;pointer-events:none;transition:opacity 0.2s var(--al-out), transform 0.22s var(--al-spring);z-index:120;}
+.toast.show{opacity:1;transform:translate(-50%, 0);}
+.btn:active:not(:disabled), .tool-btn:active:not(:disabled), .cam-btn:active:not(:disabled){transform:scale(0.97);}
+@keyframes alInspectorIn{from{opacity:0;transform:translateX(-50%) scale(0.96) translateY(-4px)}to{opacity:1;transform:translateX(-50%) scale(1) translateY(0)}}
+@keyframes alBackdropIn{from{opacity:0}to{opacity:1}}
+@keyframes alModalIn{from{opacity:0;transform:scale(0.96) translateY(6px)}to{opacity:1;transform:scale(1) translateY(0)}}
+@keyframes alSheenSweep{0%{transform:translateX(-130%) skewX(-20deg)}100%{transform:translateX(260%) skewX(-20deg)}}
+@keyframes alBlurSettle{0%{opacity:0.76;filter:blur(2.2px);transform:translateY(3px)}100%{opacity:1;filter:blur(0);transform:none}}
+@keyframes alTextShimmer{0%{background-position:120% 0}100%{background-position:-120% 0}}
+.al-sheen-fallback{position:relative;overflow:hidden}
+.al-sheen-fallback::after{content:"";position:absolute;inset:0;width:46%;background:linear-gradient(90deg,transparent,rgba(255,255,255,0.68),transparent);pointer-events:none;animation:alSheenSweep 760ms cubic-bezier(0.22,0.08,0.25,1) both}
+html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-skin="dark"] .al-sheen-fallback::after{background:linear-gradient(90deg,transparent,rgba(255,255,255,0.20),transparent)}
+.al-settle-fallback{animation:alBlurSettle 190ms var(--al-out) both}
+.al-text-shimmer{background:linear-gradient(110deg,currentColor 32%,var(--m3-iris) 50%,currentColor 68%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:alTextShimmer 1.35s linear infinite}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important}}
+</style>
+</head><body><div class="app" id="app"><header class="topbar"><div class="top-left"><span class="seed-dot" aria-hidden="true"></span><span class="brand-label">无限白板</span><input type="text" class="title-input" id="board-title-input" value="系统架构与流程白板" aria-label="白板标题" /><span class="badge pass" id="save-badge"><span id="save-badge-text">已保存</span></span><span class="badge warn" id="role-badge" style="display:none"></span></div>
+<div class="top-center"><button type="button" class="btn sm" id="undo-btn" title="撤销 (⌘Z)" disabled>↶ 撤销</button>
+<button type="button" class="btn sm" id="redo-btn" title="重做 (⇧⌘Z)" disabled>↷ 重做</button>
+<button type="button" class="btn sm active" id="snap-btn" title="智能对齐辅助线与网格吸附">对齐吸附</button>
+<button type="button" class="btn sm iris-tonal" id="ask-agent-btn" title="向 Agent 发送白板协同绘图或优化指令"><span>✦ 让 Agent 绘图</span></button>
+</div><div class="top-right"><button type="button" class="btn sm primary" id="export-svg-btn" title="导出独立矢量 SVG 文件"><span>导出 SVG</span></button>
+<button type="button" class="btn sm" id="export-png-btn" title="渲染 2x 视网膜高清 PNG 图片"><span>导出高清 PNG</span></button>
+<button type="button" class="btn sm" id="share-btn" title="开启局域网多人实时评审与协作">局域网共享</button>
+<button type="button" class="btn sm active" id="toggle-rail-btn"><span>批注讨论</span><span class="count-pill" id="cmt-count-pill">0</span></button>
+</div></header>
+<div class="workspace" id="workspace"><div class="canvas-wrap" id="canvas-wrap"><aside class="tool-palette al-scroll-fade" id="tool-palette" aria-label="绘图工具栏"><button type="button" class="tool-btn active" data-tool="select" title="选择与框选 (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6.5 2L9 19.5z"/></svg>
+<span class="tool-kbd">V</span></button>
+<button type="button" class="tool-btn" data-tool="pan" title="抓手平移画布 (H / 按住空格拖拽)"><svg viewBox="0 0 24 24"><path d="M18 11V6a1.5 1.5 0 0 0-3 0v4M15 10V4.5a1.5 1.5 0 0 0-3 0V10m0 0V5.5a1.5 1.5 0 0 0-3 0V12m0 0l-1.8-1.8a1.6 1.6 0 0 0-2.3 2.2L9.5 18c1.2 1.4 2.7 2 4.7 2h.8a5 5 0 0 0 5-5v-4a1.5 1.5 0 0 0-3 0"/></svg>
+<span class="tool-kbd">H</span></button>
+<div class="tool-sep"></div>
+<button type="button" class="tool-btn" data-tool="rect" title="矩形节点 (R)"><svg viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="1.5"/></svg>
+<span class="tool-kbd">R</span></button>
+<button type="button" class="tool-btn" data-tool="rounded" title="圆角框节点 (U)"><svg viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="5"/></svg>
+<span class="tool-kbd">U</span></button>
+<button type="button" class="tool-btn" data-tool="diamond" title="菱形判断节点 (D)"><svg viewBox="0 0 24 24"><polygon points="12,3.5 21,12 12,20.5 3,12"/></svg>
+<span class="tool-kbd">D</span></button>
+<button type="button" class="tool-btn" data-tool="ellipse" title="椭圆/圆形节点 (O)"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg>
+<span class="tool-kbd">O</span></button>
+<button type="button" class="tool-btn" data-tool="note" title="便签贴 (N)"><svg viewBox="0 0 24 24"><path d="M5 4h10l4 4v12H5z"/><path d="M15 4v4h4"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="15.5" x2="13.5" y2="15.5"/></svg>
+<span class="tool-kbd">N</span></button>
+<button type="button" class="tool-btn" data-tool="container" title="分组容器框 (G)"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3" stroke-dasharray="3 2.5"/><path d="M3.5 9h7"/></svg>
+<span class="tool-kbd">G</span></button>
+<div class="tool-sep"></div>
+<button type="button" class="tool-btn" data-tool="arrow" title="连线箭头 · 四向磁吸锚点 (A)"><svg viewBox="0 0 24 24"><path d="M5 18C9 18 9 6 18.5 6"/><polyline points="14.5,3 19,6 14.5,9"/><circle cx="4.5" cy="18" r="1.8"/></svg>
+<span class="tool-kbd">A</span></button>
+<button type="button" class="tool-btn" data-tool="text" title="自由文本 (T)"><svg viewBox="0 0 24 24"><path d="M5 6V4.5h14V6"/><line x1="12" y1="4.5" x2="12" y2="19.5"/><line x1="8.5" y1="19.5" x2="15.5" y2="19.5"/></svg>
+<span class="tool-kbd">T</span></button>
+<button type="button" class="tool-btn" data-tool="stroke" title="手绘笔 · 贝塞尔平滑笔迹 (P)"><svg viewBox="0 0 24 24"><path d="M4 17.5c2.5-4 5.5 2 8.5-2.5s4-8 7.5-9.5"/></svg>
+<span class="tool-kbd">P</span></button>
+<button type="button" class="tool-btn" data-tool="image" title="插入图片素材"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M20.5 15.5l-4.5-4.5L7 19.5"/></svg>
+</button><div class="tool-sep"></div>
+<button type="button" class="tool-btn" data-tool="comment" title="打点批注 (C)"><svg viewBox="0 0 24 24"><path d="M12 4a7.5 7.5 0 0 1 7.5 7.5c0 4.1-3.4 7.5-7.5 7.5H5.5L4.5 13v-1.5A7.5 7.5 0 0 1 12 4z"/><line x1="12" y1="8.5" x2="12" y2="14.5"/><line x1="9" y1="11.5" x2="15" y2="11.5"/></svg>
+<span class="tool-kbd">C</span></button>
+</aside><input type="file" id="image-file-input" accept="image/*" style="display:none" /><div class="inspector" id="style-inspector" role="toolbar" aria-label="图元样式属性栏"><div class="insp-group" id="insp-fill-group" title="填充配色"><button type="button" class="swatch" data-fill="blue" style="background:#5B8DEF" title="科技蓝"></button>
+<button type="button" class="swatch" data-fill="green" style="background:#38B26F" title="翡翠绿"></button>
+<button type="button" class="swatch" data-fill="yellow" style="background:#F2C138" title="暖阳黄"></button>
+<button type="button" class="swatch" data-fill="peach" style="background:#F29157" title="蜜桃橙"></button>
+<button type="button" class="swatch" data-fill="pink" style="background:#E66CA3" title="樱花粉"></button>
+<button type="button" class="swatch" data-fill="purple" style="background:#9470E8" title="星云紫"></button>
+<button type="button" class="swatch" data-fill="white" style="background:#FFFFFF" title="纯净白"></button>
+<label class="color-picker-wrap" title="自定义填充色"><input type="color" id="insp-custom-fill" value="#e8f0fe" /></label>
+</div><div class="insp-group" id="insp-shape-group" style="display:none"><div class="insp-sep"></div>
+<select class="insp-select" id="insp-shape-kind" title="切换几何形状"><option value="rect">矩形</option><option value="rounded">圆角框</option><option value="diamond">菱形</option><option value="ellipse">椭圆</option><option value="pill">胶囊形</option><option value="hexagon">六边形</option><option value="parallelogram">平行四边形</option><option value="cylinder">圆柱数据库</option></select>
+</div><div class="insp-group" id="insp-arrow-group" style="display:none"><div class="insp-sep"></div>
+<select class="insp-select" id="insp-arrow-route" title="连线路由样式"><option value="curved">平滑曲线</option><option value="orthogonal">正交折线</option><option value="straight">直线连接</option></select>
+<select class="insp-select" id="insp-arrow-head" title="箭头端点样式"><option value="end">单向箭头</option><option value="both">双向箭头</option><option value="none">无箭头线</option></select>
+</div><div class="insp-sep"></div>
+<div class="insp-group" title="描边与线条颜色"><select class="insp-select" id="insp-stroke-color" title="线条颜色"><option value="">默认描边</option><option value="ink">深墨色</option><option value="terracotta">陶土橙</option><option value="blue">群青蓝</option><option value="green">松石绿</option><option value="purple">电光紫</option><option value="#DC3C3D">朱砂红</option></select>
+<select class="insp-select" id="insp-stroke-width" title="线条粗细"><option value="1.5">细线 1.5</option><option value="2.2">标准 2.2</option><option value="3.5">粗线 3.5</option><option value="5">加粗 5.0</option></select>
+<button type="button" class="btn sm" id="insp-dash-btn" title="切换实线 / 虚线">虚线</button>
+</div><div class="insp-sep"></div>
+<div class="insp-group" title="字号大小"><select class="insp-select" id="insp-font-size" title="文字字号"><option value="12">小号 12</option><option value="14.5">标准 14</option><option value="18">中号 18</option><option value="24">大标题 24</option><option value="32">特大 32</option></select>
+</div><div class="insp-sep"></div>
+<div class="insp-group"><button type="button" class="btn sm" id="insp-front-btn" title="置于顶层">置顶</button>
+<button type="button" class="btn sm" id="insp-back-btn" title="置于底层">置底</button>
+<button type="button" class="btn sm" id="insp-dup-btn" title="复制图元 (⌘D)">复制</button>
+<button type="button" class="btn sm" id="insp-pin-btn" title="针对此节点发起批注">批注</button>
+<button type="button" class="btn sm danger" id="insp-del-btn" title="删除选中图元 (Delete)">删除</button>
+</div></div>
+<textarea class="inline-editor" id="inline-editor" placeholder="输入节点文字（Shift+Enter 换行，失焦或 ⌘+Enter 完成）…"></textarea><svg id="wb-svg" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="wb-dot-pattern" width="24" height="24" patternUnits="userSpaceOnUse"><circle id="wb-dot-circle" cx="12" cy="12" r="1.2" fill="var(--wb-dot)" /></pattern><filter id="wb-drop-shadow" x="-14%" y="-14%" width="128%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0F172A" flood-opacity="0.10" /></filter><filter id="wb-sticky-shadow" x="-16%" y="-16%" width="132%" height="136%"><feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.16" /></filter></defs><rect id="wb-grid-bg" x="0" y="0" width="100%" height="100%" fill="url(#wb-dot-pattern)" /><g id="wb-camera"><g id="wb-elements"></g><g id="wb-pins"></g><g id="wb-guides"></g><g id="wb-selection-ui"></g></g></svg>
+<div class="camera-bar"><button type="button" class="cam-btn" id="zoom-out-btn" title="缩小">−</button>
+<button type="button" class="cam-btn" id="zoom-reset-btn" title="重置为 100%">100%</button>
+<button type="button" class="cam-btn" id="zoom-in-btn" title="放大">+</button>
+<button type="button" class="cam-btn" id="zoom-fit-btn" title="适应全部画布内容">适应画布</button>
+<span class="cam-meta" id="board-stats-label">0 个图元</span></div>
+<div class="minimap-card" id="minimap-card"><div class="minimap-head"><span>缩略导航</span><button type="button" class="cam-btn" id="toggle-minimap-btn" style="padding:1px 5px;font-size:10.5px;">收起</button>
+</div><canvas id="minimap-canvas" width="372" height="228"></canvas></div>
+</div><aside class="right-rail" id="right-rail"><div class="rail-header"><span>批注讨论 (<span id="rail-open-count">0</span>)</span><button type="button" class="btn sm" id="rail-pin-mode-btn" title="切换到打点批注工具">+ 图元打点</button>
+</div><div class="rail-composer"><div class="anchor-tag" id="composer-anchor-box"><span id="composer-anchor-label" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">锚点：全局白板</span><button type="button" class="cam-btn" id="clear-anchor-btn" style="padding:0 4px;font-size:11px;display:none;">清除</button>
+</div><textarea class="textarea-sm" id="new-comment-input" placeholder="输入针对选中节点或架构方案的评审意见…"></textarea><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="auto-send-agent-chk" /><span>提交并立即发给 Agent</span></label>
+<button type="button" class="btn sm primary" id="create-comment-btn"><span>添加批注</span></button>
+</div></div>
+<div class="rail-tabs" id="wb-cmt-tabs" data-al-tabs role="tablist"><button type="button" class="rail-tab-btn active" data-filter="open">待处理 (<span id="wb-cnt-open">0</span>)</button><button type="button" class="rail-tab-btn" data-filter="resolved">已解决 (<span id="wb-cnt-resolved">0</span>)</button><button type="button" class="rail-tab-btn" data-filter="all">全部</button></div>
+<div class="rail-list al-scroll-fade" id="comment-list"></div>
+</aside></div>
+</div><div class="modal-backdrop" id="share-modal"><div class="modal-card"><div style="display:flex;justify-content:space-between;align-items:center;"><h3 class="modal-title">局域网多人协同与评审共享</h3>
+<button type="button" class="btn sm" id="close-share-btn">关闭</button>
+</div><p style="margin:0;font-size:12px;color:var(--muted);">
+开启后，同一内网的同事可通过浏览器直接打开链接查看实时白板、显示彩色署名光标，并打点批注或协同绘图。
+</p>
+<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;"><label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;"><input type="checkbox" id="share-enabled-chk" /><span>开启局域网共享链接</span></label>
+<select class="insp-select" id="share-role-select" style="padding:5px 8px;font-size:12px;"><option value="commenter">评审批注（不可改源文件）</option><option value="editor">协同改稿（允许共同编辑）</option><option value="viewer">仅只读浏览</option></select>
+</div><div id="share-url-section" style="display:none;flex-direction:column;gap:6px;"><span style="font-size:11.5px;color:var(--muted);">内网邀请链接（同事打开输入署名即可加入）：</span><div class="share-url-row"><input type="text" class="text-input" id="share-url-input" readonly /><button type="button" class="btn sm primary" id="copy-share-url-btn">复制链接</button>
+</div><span style="font-size:11px;color:var(--muted);" id="share-guests-info"></span></div>
+</div></div>
+<div class="modal-backdrop" id="agent-modal"><div class="modal-card"><div style="display:flex;justify-content:space-between;align-items:center;"><h3 class="modal-title">✦ 让 Agent 协助绘制或优化白板</h3>
+<button type="button" class="btn sm" id="close-agent-btn">关闭</button>
+</div><div style="display:flex;flex-wrap:wrap;gap:5px;" id="agent-presets"><button type="button" class="btn sm" data-prompt="请基于当前白板节点，补充完整的上下游架构模块、异常降级分支与说明便签。">补全上下游架构</button>
+<button type="button" class="btn sm" data-prompt="请重新梳理当前白板布局，按从左到右的清晰分层结构对齐排列并优化连线标签。">自动分层排版</button>
+<button type="button" class="btn sm" data-prompt="请围绕当前选中节点拆解详细的执行子步骤与关键风险便签。">拆解选中节点流程</button>
+</div><textarea class="textarea-sm" id="agent-prompt-input" style="min-height:84px;" placeholder="描述你想绘制的流程图、系统架构图或针对选中节点的修改指令…"></textarea><div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn sm" id="cancel-agent-btn">取消</button>
+<button type="button" class="btn sm primary" id="submit-agent-btn"><span>发送给 Agent</span></button>
+</div></div>
+</div><div class="toast" id="toast"></div>
+<script>
+(function () {
+'use strict';
+function randomHex(bytesLen) {
+const arr = new Uint8Array(bytesLen);
+if (window.crypto && window.crypto.getRandomValues) {
+window.crypto.getRandomValues(arr); } else {
+for (let i = 0; i < bytesLen; i++) arr[i] = Math.floor(Math.random() * 256);
+}
+return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+const clientId = 'wb_' + randomHex(6);
+const $ = (id) => document.getElementById(id);
+const LIGHT_PALETTE = {
+blue:   { fill: '#E8F0FE', stroke: '#4A77D4', text: '#172B4D' },
+green:  { fill: '#E3F7EC', stroke: '#2E8B57', text: '#123824' },
+yellow: { fill: '#FFF6D1', stroke: '#D49B1F', text: '#3D2E05' },
+peach:  { fill: '#FFE9D6', stroke: '#D9733E', text: '#43200D' },
+orange: { fill: '#FFE9D6', stroke: '#D9733E', text: '#43200D' },
+pink:   { fill: '#FCE7F1', stroke: '#CC4E87', text: '#421429' },
+purple: { fill: '#EFE8FD', stroke: '#7B52C7', text: '#281847' },
+white:  { fill: '#FFFFFF', stroke: '#94A3B8', text: '#1A1C21' }
+};
+const DARK_PALETTE = {
+blue:   { fill: '#1E2D4A', stroke: '#6E9BF2', text: '#E8F0FE' },
+green:  { fill: '#193629', stroke: '#57C487', text: '#E2F8EC' },
+yellow: { fill: '#3B3116', stroke: '#E6B84C', text: '#FFF4CE' },
+peach:  { fill: '#3E271B', stroke: '#EB8C5B', text: '#FFEAD9' },
+orange: { fill: '#3E271B', stroke: '#EB8C5B', text: '#FFEAD9' },
+pink:   { fill: '#3D1F30', stroke: '#E574A7', text: '#FCE7F2' },
+purple: { fill: '#2C2247', stroke: '#A684F5', text: '#F1ECFE' },
+white:  { fill: '#292A32', stroke: '#676B7E', text: '#E6E7EC' }
+};
+const INK_LIGHT = {
+ink: '#1E293B',
+terracotta: '#C96442',
+blue: '#335CBD',
+green: '#1F7A4C',
+purple: '#6D4AFF'
+};
+const INK_DARK = {
+ink: '#D8DCE6',
+terracotta: '#F08C69',
+blue: '#86AEFF',
+green: '#6EE7B7',
+purple: '#B794F4'
+};
+const SHAPE_ALIASES = {
+shape: 'rect', rect: 'rect', rectangle: 'rect', box: 'rect',
+rounded: 'rounded', roundrect: 'rounded', card: 'rounded',
+ellipse: 'ellipse', circle: 'ellipse', oval: 'ellipse',
+diamond: 'diamond', rhombus: 'diamond',
+pill: 'pill', capsule: 'pill',
+hexagon: 'hexagon', parallelogram: 'parallelogram', cylinder: 'cylinder', database: 'cylinder'
+};
+const state = {
+session: null,
+meta: { v: 1, title: '系统架构与流程白板', order: [] },
+elements: {}, // id -> raw normalized element object
+comments: [],
+camera: { panX: 80, panY: 60, zoom: 1 },
+tool: 'select',
+spaceDown: false,
+snapEnabled: true,
+selectedIds: new Set(),
+hoveredNodeId: null,
+hoveredPort: null, // { id, side, x, y }
+activeInteraction: null,
+editingId: null,
+guides: [], // [{ x1, y1, x2, y2 }]
+marquee: null, // { x, y, w, h }
+draftElement: null, // preview element during creation
+commentAnchor: null, // { anchor, label, quote, x, y, elementId }
+commentFilter: 'open',
+focusedThreadId: null,
+railCollapsed: false,
+minimapCollapsed: false,
+undoStack: [],
+redoStack: [],
+savingCount: 0,
+initialFitted: false
+};
+function isDarkSkin() {
+const skin = document.documentElement.getAttribute('data-al-skin') || '';
+const theme = document.documentElement.getAttribute('data-theme') || '';
+if (skin === 'softdark' || skin === 'dark' || theme === 'dark') return true;
+if (skin === 'paper' || skin === 'glass' || theme === 'light') return false;
+return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+}
+function resolveNodeColors(el, forLightExport) {
+const dark = !forLightExport && isDarkSkin();
+const palMap = dark ? DARK_PALETTE : LIGHT_PALETTE;
+const cat = elCategory(el);
+const raw = String(el.color || el.fill || '').trim().toLowerCase();
+const fallbackKey = cat === 'note' ? 'yellow' : (cat === 'container' ? 'white' : 'blue');
+let pal = palMap[raw];
+if (!pal) {
+if (raw.startsWith('#') && (raw.length === 4 || raw.length === 7)) {
+pal = { fill: raw, stroke: dark ? '#94A3B8' : '#475569', text: '#1A1C21' }; } else {
+pal = palMap[fallbackKey];
+}
+}
+let stroke = pal.stroke;
+if (el.stroke) stroke = resolveInkColor(el.stroke, stroke, forLightExport);
+return { fill: pal.fill, stroke, text: pal.text };
+}
+function resolveInkColor(raw, fallback, forLightExport) {
+const dark = !forLightExport && isDarkSkin();
+const map = dark ? INK_DARK : INK_LIGHT;
+const s = String(raw || '').trim().toLowerCase();
+if (!s) return fallback || map.ink;
+if (map[s]) return map[s];
+if (s.startsWith('#') && (s.length === 4 || s.length === 7)) return s;
+return fallback || map.ink;
+}
+function escapeHtml(s) {
+return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+}
+function showToast(msg) {
+const t = $('toast');
+t.textContent = msg;
+t.classList.add('show');
+clearTimeout(showToast._timer);
+showToast._timer = setTimeout(() => t.classList.remove('show'), 2300);
+}
+function viewerRole() {
+return state.session?.viewer?.role || 'owner';
+}
+function canEditBoard() {
+const r = viewerRole();
+return r === 'owner' || r === 'editor';
+}
+function canCommentBoard() {
+const r = viewerRole();
+return r === 'owner' || r === 'editor' || r === 'commenter';
+}
+const _localPingBook = new Set();
+function alSheen(el, key) {
+if (!el) return false;
+if (window.AgentLiteMotion?.sheenOnce) {
+return window.AgentLiteMotion?.sheenOnce(el, key);
+}
+if (key && _localPingBook.has(key)) return false;
+if (key) _localPingBook.add(key);
+el.classList.remove('al-sheen-fallback');
+void el.offsetWidth;
+el.classList.add('al-sheen-fallback');
+el.addEventListener('animationend', () => el.classList.remove('al-sheen-fallback'), { once: true });
+return true;
+}
+function alBlurSettle(el) {
+if (!el) return;
+if (window.AgentLiteMotion?.blurSettle) {
+window.AgentLiteMotion?.blurSettle(el);
+return;
+}
+el.classList.remove('al-settle-fallback');
+void el.offsetWidth;
+el.classList.add('al-settle-fallback');
+const clear = () => el.classList.remove('al-settle-fallback');
+el.addEventListener('animationend', clear, { once: true });
+setTimeout(clear, 230);
+}
+function setBtnBusyShimmer(btn, busy) {
+if (!btn) return;
+const target = btn.querySelector('span') || btn;
+target.classList.toggle('al-text-shimmer', Boolean(busy));
+if (busy) btn.setAttribute('data-al-busy', 'true');
+else btn.removeAttribute('data-al-busy');
+}
+function setSaveStatus(kind, label) {
+const badge = $('save-badge');
+badge.className = 'badge ' + kind;
+const txt = $('save-badge-text') || badge;
+txt.textContent = label;
+const busy = Boolean(state.savingCount > 0 || String(label || '').includes('…'));
+txt.classList.toggle('al-text-shimmer', busy);
+badge.classList.toggle('is-busy', busy);
+if (busy) badge.setAttribute('data-al-busy', 'true');
+else badge.removeAttribute('data-al-busy');
+}
+function safeCapture(el, pid) {
+try { el.setPointerCapture(pid); } catch (_) {}
+}
+function cssEsc(s) {
+return (window.CSS && CSS.escape) ? CSS.escape(String(s)) : String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+}
+async function apiJson(url, init) {
+const res = await fetch(url, init);
+if (!res.ok) {
+let msg = 'HTTP ' + res.status;
+try {
+const err = await res.json();
+if (err && err.message) msg = err.message; } catch (_) {}
+const e = new Error(msg);
+e.status = res.status;
+throw e;
+}
+return res.json();
+}
+function elCategory(el) {
+if (!el || typeof el !== 'object') return 'shape';
+const t = String(el.type || el.kind || el.shape || '').toLowerCase().trim();
+if (t === 'note' || t === 'sticky') return 'note';
+if (t === 'container' || t === 'frame' || t === 'group' || t === 'section') return 'container';
+if (t === 'text' || t === 'label') return 'text';
+if (t === 'arrow' || t === 'line' || t === 'edge' || t === 'connector') return 'arrow';
+if (t === 'image' || t === 'img') return 'image';
+if (t === 'stroke' || t === 'freedraw' || t === 'path') return 'stroke';
+return 'shape';
+}
+function normalizeElem(raw) {
+if (!raw || typeof raw !== 'object') return null;
+const copy = JSON.parse(JSON.stringify(raw));
+delete copy.id;
+const cat = elCategory(copy);
+if (cat === 'shape') {
+const rawT = String(copy.type || '').toLowerCase().trim();
+const rawK = String(copy.kind || copy.shape || '').toLowerCase().trim();
+copy.type = 'shape';
+copy.kind = SHAPE_ALIASES[rawK] || (rawT !== 'shape' ? SHAPE_ALIASES[rawT] : '') || 'rect';
+copy.x = Number.isFinite(Number(copy.x)) ? Number(copy.x) : 120;
+copy.y = Number.isFinite(Number(copy.y)) ? Number(copy.y) : 120;
+copy.w = Math.max(32, Number(copy.w || copy.width) || 200);
+copy.h = Math.max(28, Number(copy.h || copy.height) || 88);
+copy.text = typeof copy.text === 'string' ? copy.text : String(copy.label || '');
+copy.color = copy.color || copy.fill || 'blue'; } else if (cat === 'note') {
+copy.type = 'note';
+copy.x = Number.isFinite(Number(copy.x)) ? Number(copy.x) : 120;
+copy.y = Number.isFinite(Number(copy.y)) ? Number(copy.y) : 120;
+copy.w = Math.max(60, Number(copy.w || copy.width) || 200);
+copy.h = Math.max(60, Number(copy.h || copy.height) || 160);
+copy.text = typeof copy.text === 'string' ? copy.text : '';
+copy.color = copy.color || copy.fill || 'yellow';
+copy.tilt = Number(copy.tilt) || 0; } else if (cat === 'container') {
+copy.type = 'container';
+copy.x = Number.isFinite(Number(copy.x)) ? Number(copy.x) : 80;
+copy.y = Number.isFinite(Number(copy.y)) ? Number(copy.y) : 80;
+copy.w = Math.max(100, Number(copy.w || copy.width) || 480);
+copy.h = Math.max(80, Number(copy.h || copy.height) || 300);
+copy.text = typeof copy.text === 'string' ? copy.text : String(copy.label || '分组区域');
+copy.color = copy.color || copy.fill || 'white'; } else if (cat === 'text') {
+copy.type = 'text';
+copy.x = Number.isFinite(Number(copy.x)) ? Number(copy.x) : 120;
+copy.y = Number.isFinite(Number(copy.y)) ? Number(copy.y) : 120;
+copy.text = typeof copy.text === 'string' ? copy.text : '';
+copy.color = copy.color || 'ink'; } else if (cat === 'image') {
+copy.type = 'image';
+copy.x = Number.isFinite(Number(copy.x)) ? Number(copy.x) : 120;
+copy.y = Number.isFinite(Number(copy.y)) ? Number(copy.y) : 120;
+copy.w = Math.max(40, Number(copy.w || copy.width) || 280);
+copy.h = Math.max(40, Number(copy.h || copy.height) || 190);
+copy.src = String(copy.src || copy.url || ''); } else if (cat === 'stroke') {
+copy.type = 'stroke';
+const pts = Array.isArray(copy.points) ? copy.points.map((p) => (
+Array.isArray(p) ? [Number(p[0]) || 0, Number(p[1]) || 0] : [Number(p?.x) || 0, Number(p?.y) || 0]
+)) : [];
+copy.points = pts;
+copy.color = copy.color || copy.stroke || 'ink';
+copy.strokeWidth = Number(copy.strokeWidth) || 3;
+syncStrokeBounds(copy); } else if (cat === 'arrow') {
+copy.type = 'arrow';
+copy.from = normalizeEndpoint(copy.from ?? copy.start, [100, 100]);
+copy.to = normalizeEndpoint(copy.to ?? copy.end, [240, 100]);
+copy.head = copy.head || 'end';
+copy.route = copy.route || 'curved';
+copy.dash = Boolean(copy.dash);
+copy.color = copy.color || 'ink';
+if (copy.label === undefined && typeof copy.text === 'string') {
+copy.label = copy.text;
+}
+delete copy.text;
+}
+return copy;
+}
+function normalizeEndpoint(v, fallback) {
+if (typeof v === 'string' && v.trim()) return v.trim();
+if (Array.isArray(v) && v.length >= 2) return [Number(v[0]) || 0, Number(v[1]) || 0];
+if (v && typeof v === 'object') {
+if (typeof v.id === 'string' && v.id.trim()) return v.id.trim();
+if (Number.isFinite(Number(v.x)) && Number.isFinite(Number(v.y))) return [Number(v.x), Number(v.y)];
+}
+return fallback;
+}
+function syncStrokeBounds(el) {
+const pts = el.points || [];
+if (!pts.length) {
+el.x = Number(el.x) || 0; el.y = Number(el.y) || 0; el.w = 20; el.h = 20;
+return;
+}
+let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+for (const p of pts) {
+if (p[0] < minX) minX = p[0];
+if (p[1] < minY) minY = p[1];
+if (p[0] > maxX) maxX = p[0];
+if (p[1] > maxY) maxY = p[1];
+}
+el.x = Math.round(minX * 10) / 10;
+el.y = Math.round(minY * 10) / 10;
+el.w = Math.max(8, Math.round((maxX - minX) * 10) / 10);
+el.h = Math.max(8, Math.round((maxY - minY) * 10) / 10);
+}
+function elFontSize(el) {
+if (Number.isFinite(Number(el.fontSize)) && Number(el.fontSize) >= 8) return Number(el.fontSize);
+const sz = String(el.size || '').toLowerCase();
+if (sz === 'sm') return 12.5;
+if (sz === 'lg') return 20;
+if (sz === 'xl') return 28;
+const cat = elCategory(el);
+if (cat === 'text') return 18;
+if (cat === 'container') return 13;
+return 14.5;
+}
+function displayUnits(str) {
+let u = 0;
+for (const ch of String(str || '')) {
+const code = ch.codePointAt(0) || 0;
+u += (code >= 0x2E80) ? 1.85 : (ch >= 'A' && ch <= 'Z' ? 1.12 : 0.95);
+}
+return u;
+}
+function wrapLines(text, maxWidthPx, fontSize) {
+const maxU = Math.max(4, maxWidthPx / (fontSize * 0.56));
+const paras = String(text || '').replace(/\r\n/g, '\n').split('\n');
+const out = [];
+for (const p of paras) {
+if (!p.trim()) { out.push(''); continue; }
+let cur = '', curU = 0;
+for (const ch of p) {
+const u = (ch.codePointAt(0) >= 0x2E80) ? 1.85 : 0.96;
+if (curU + u > maxU && cur.length > 0) {
+out.push(cur.trimEnd());
+cur = ch === ' ' ? '' : ch;
+curU = ch === ' ' ? 0 : u; } else {
+cur += ch;
+curU += u;
+}
+}
+if (cur) out.push(cur.trimEnd());
+}
+return out;
+}
+function getElementBox(id, el) {
+el = el || state.elements[id];
+if (!el) return { x: 0, y: 0, w: 0, h: 0 };
+const cat = elCategory(el);
+if (cat === 'text') {
+const fs = elFontSize(el);
+const lines = String(el.text || '文本').split('\n');
+let maxU = 3;
+for (const l of lines) maxU = Math.max(maxU, displayUnits(l));
+return {
+x: el.x,
+y: el.y,
+w: Math.max(48, maxU * fs * 0.60 + 14),
+h: Math.max(26, lines.length * fs * 1.38 + 8)
+};
+}
+if (cat === 'stroke') {
+syncStrokeBounds(el);
+return { x: el.x, y: el.y, w: el.w, h: el.h };
+}
+if (cat === 'arrow') {
+const g = computeArrowGeom(el);
+return { x: g.minX, y: g.minY, w: Math.max(16, g.maxX - g.minX), h: Math.max(16, g.maxY - g.minY) };
+}
+return { x: el.x, y: el.y, w: el.w, h: el.h };
+}
+function orderedElementIds() {
+const all = Object.keys(state.elements);
+const seen = new Set();
+const ordered = [];
+for (const id of (state.meta.order || [])) {
+if (state.elements[id] && !seen.has(id)) {
+seen.add(id);
+ordered.push(id);
+}
+}
+all.sort();
+for (const id of all) {
+if (!seen.has(id)) {
+seen.add(id);
+ordered.push(id);
+}
+}
+const containers = [], middle = [], arrows = [];
+for (const id of ordered) {
+const cat = elCategory(state.elements[id]);
+if (cat === 'container') containers.push(id);
+else if (cat === 'arrow') arrows.push(id);
+else middle.push(id);
+}
+return [...containers, ...middle, ...arrows];
+}
+function getNodePorts(id, el) {
+el = el || state.elements[id];
+if (!el) return [];
+const cat = elCategory(el);
+if (cat === 'arrow' || cat === 'stroke') return [];
+const b = getElementBox(id, el);
+const cx = b.x + b.w * 0.5;
+const cy = b.y + b.h * 0.5;
+return [
+{ id, side: 'N', x: cx, y: b.y },
+{ id, side: 'E', x: b.x + b.w, y: cy },
+{ id, side: 'S', x: cx, y: b.y + b.h },
+{ id, side: 'W', x: b.x, y: cy }
+];
+}
+function portCoord(nodeEl, nodeId, side) {
+const b = getElementBox(nodeId, nodeEl);
+const cx = b.x + b.w * 0.5;
+const cy = b.y + b.h * 0.5;
+if (side === 'N') return { x: cx, y: b.y };
+if (side === 'S') return { x: cx, y: b.y + b.h };
+if (side === 'W') return { x: b.x, y: cy };
+return { x: b.x + b.w, y: cy };
+}
+function sideNormal(side) {
+if (side === 'N') return { x: 0, y: -1 };
+if (side === 'S') return { x: 0, y: 1 };
+if (side === 'W') return { x: -1, y: 0 };
+if (side === 'E') return { x: 1, y: 0 };
+return { x: 0, y: 0 };
+}
+function computeArrowGeom(el, elemMap) {
+const map = elemMap || state.elements;
+const fromIsNode = typeof el.from === 'string' && map[el.from];
+const toIsNode = typeof el.to === 'string' && map[el.to];
+const fromNode = fromIsNode ? map[el.from] : null;
+const toNode = toIsNode ? map[el.to] : null;
+const c1 = fromNode
+? { x: fromNode.x + (fromNode.w || 160) * 0.5, y: fromNode.y + (fromNode.h || 80) * 0.5 }
+: { x: Array.isArray(el.from) ? el.from[0] : 100, y: Array.isArray(el.from) ? el.from[1] : 100 };
+const c2 = toNode
+? { x: toNode.x + (toNode.w || 160) * 0.5, y: toNode.y + (toNode.h || 80) * 0.5 }
+: { x: Array.isArray(el.to) ? el.to[0] : c1.x + 140, y: Array.isArray(el.to) ? el.to[1] : c1.y };
+const dx = c2.x - c1.x;
+const dy = c2.y - c1.y;
+let fSide = fromNode ? (el.fromSide || '') : '';
+let tSide = toNode ? (el.toSide || '') : '';
+if (fromNode && !fSide) {
+fSide = Math.abs(dx) >= Math.abs(dy) * 0.85 ? (dx >= 0 ? 'E' : 'W') : (dy >= 0 ? 'S' : 'N');
+}
+if (toNode && !tSide) {
+tSide = Math.abs(dx) >= Math.abs(dy) * 0.85 ? (dx >= 0 ? 'W' : 'E') : (dy >= 0 ? 'N' : 'S');
+}
+const p1 = fromNode ? portCoord(fromNode, el.from, fSide) : c1;
+const p2 = toNode ? portCoord(toNode, el.to, tSide) : c2;
+let pathD = '';
+let mid = { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
+let angleEnd = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+let angleStart = Math.atan2(p1.y - p2.y, p1.x - p2.x);
+let minX = Math.min(p1.x, p2.x) - 16, minY = Math.min(p1.y, p2.y) - 16;
+let maxX = Math.max(p1.x, p2.x) + 16, maxY = Math.max(p1.y, p2.y) + 16;
+const grow = (px, py) => {
+if (px - 16 < minX) minX = px - 16;
+if (py - 16 < minY) minY = py - 16;
+if (px + 16 > maxX) maxX = px + 16;
+if (py + 16 > maxY) maxY = py + 16;
+};
+const route = el.route || 'curved';
+if (route === 'straight') {
+pathD = `M ${fmt(p1.x)} ${fmt(p1.y)} L ${fmt(p2.x)} ${fmt(p2.y)}`; } else if (route === 'orthogonal') {
+const pts = orthogonalPoints(p1, p2, fSide, tSide);
+for (const wp of pts) grow(wp.x, wp.y);
+pathD = roundedOrthoPath(pts, 10);
+mid = polylineMid(pts);
+if (pts.length >= 2) {
+const a = pts[pts.length - 2], b = pts[pts.length - 1];
+angleEnd = Math.atan2(b.y - a.y, b.x - a.x);
+angleStart = Math.atan2(pts[0].y - pts[1].y, pts[0].x - pts[1].x);
+} } else {
+const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+const pull = Math.max(36, Math.min(160, dist * 0.42));
+let n1 = sideNormal(fSide);
+let n2 = sideNormal(tSide);
+if (!n1.x && !n1.y) {
+n1 = Math.abs(p2.x - p1.x) >= Math.abs(p2.y - p1.y)
+? { x: p2.x >= p1.x ? 1 : -1, y: 0 }
+: { x: 0, y: p2.y >= p1.y ? 1 : -1 };
+}
+if (!n2.x && !n2.y) n2 = { x: -n1.x, y: -n1.y };
+const cp1 = { x: p1.x + n1.x * pull, y: p1.y + n1.y * pull };
+const cp2 = { x: p2.x + n2.x * pull, y: p2.y + n2.y * pull };
+grow(cp1.x, cp1.y);
+grow(cp2.x, cp2.y);
+pathD = `M ${fmt(p1.x)} ${fmt(p1.y)} C ${fmt(cp1.x)} ${fmt(cp1.y)}, ${fmt(cp2.x)} ${fmt(cp2.y)}, ${fmt(p2.x)} ${fmt(p2.y)}`;
+mid = {
+x: 0.125 * p1.x + 0.375 * cp1.x + 0.375 * cp2.x + 0.125 * p2.x,
+y: 0.125 * p1.y + 0.375 * cp1.y + 0.375 * cp2.y + 0.125 * p2.y
+};
+const txE = p2.x - cp2.x, tyE = p2.y - cp2.y;
+angleEnd = Math.hypot(txE, tyE) > 0.1 ? Math.atan2(tyE, txE) : Math.atan2(p2.y - p1.y, p2.x - p1.x);
+const txS = p1.x - cp1.x, tyS = p1.y - cp1.y;
+angleStart = Math.hypot(txS, tyS) > 0.1 ? Math.atan2(tyS, txS) : Math.atan2(p1.y - p2.y, p1.x - p2.x);
+}
+return { pathD, p1, p2, mid, angleStart, angleEnd, minX, minY, maxX, maxY, fSide, tSide };
+}
+function orthogonalPoints(p1, p2, fSide, tSide) {
+const stub = 26;
+let n1 = sideNormal(fSide);
+let n2 = sideNormal(tSide);
+if (!n1.x && !n1.y) n1 = Math.abs(p2.x - p1.x) >= Math.abs(p2.y - p1.y) ? { x: p2.x >= p1.x ? 1 : -1, y: 0 } : { x: 0, y: p2.y >= p1.y ? 1 : -1 };
+if (!n2.x && !n2.y) n2 = { x: -n1.x, y: -n1.y };
+const s1 = { x: p1.x + n1.x * stub, y: p1.y + n1.y * stub };
+const s2 = { x: p2.x + n2.x * stub, y: p2.y + n2.y * stub };
+const raw = [p1];
+if (n1.x !== 0 && n2.x !== 0) {
+let midX = (s1.x + s2.x) * 0.5;
+if ((n1.x > 0 && p2.x >= p1.x) || (n1.x < 0 && p2.x <= p1.x)) midX = (p1.x + p2.x) * 0.5;
+raw.push({ x: midX, y: p1.y }, { x: midX, y: p2.y }); } else if (n1.y !== 0 && n2.y !== 0) {
+let midY = (s1.y + s2.y) * 0.5;
+if ((n1.y > 0 && p2.y >= p1.y) || (n1.y < 0 && p2.y <= p1.y)) midY = (p1.y + p2.y) * 0.5;
+raw.push({ x: p1.x, y: midY }, { x: p2.x, y: midY }); } else if (n1.x !== 0) {
+raw.push({ x: p2.x, y: p1.y }); } else {
+raw.push({ x: p1.x, y: p2.y });
+}
+raw.push(p2);
+const out = [];
+for (const pt of raw) {
+if (!out.length || Math.hypot(pt.x - out[out.length - 1].x, pt.y - out[out.length - 1].y) > 0.5) {
+out.push(pt);
+}
+}
+return out.length >= 2 ? out : [p1, p2];
+}
+function roundedOrthoPath(pts, radius) {
+if (!pts.length) return '';
+if (pts.length === 1) return `M ${fmt(pts[0].x)} ${fmt(pts[0].y)}`;
+let d = `M ${fmt(pts[0].x)} ${fmt(pts[0].y)}`;
+for (let i = 1; i < pts.length - 1; i++) {
+const prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
+const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+const d2 = Math.hypot(next.x - cur.x, next.y - cur.y);
+const r = Math.min(radius, d1 * 0.45, d2 * 0.45);
+if (r < 1) {
+d += ` L ${fmt(cur.x)} ${fmt(cur.y)}`;
+continue;
+}
+const inX = cur.x - ((cur.x - prev.x) / d1) * r;
+const inY = cur.y - ((cur.y - prev.y) / d1) * r;
+const outX = cur.x + ((next.x - cur.x) / d2) * r;
+const outY = cur.y + ((next.y - cur.y) / d2) * r;
+d += ` L ${fmt(inX)} ${fmt(inY)} Q ${fmt(cur.x)} ${fmt(cur.y)} ${fmt(outX)} ${fmt(outY)}`;
+}
+const last = pts[pts.length - 1];
+return d + ` L ${fmt(last.x)} ${fmt(last.y)}`;
+}
+function polylineMid(pts) {
+let total = 0;
+const segs = [];
+for (let i = 0; i < pts.length - 1; i++) {
+const l = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+segs.push(l);
+total += l;
+}
+if (total <= 0.1) return pts[0] || { x: 0, y: 0 };
+const half = total * 0.5;
+let acc = 0;
+for (let i = 0; i < segs.length; i++) {
+if (acc + segs[i] >= half && segs[i] > 0) {
+const t = (half - acc) / segs[i];
+return {
+x: pts[i].x + (pts[i + 1].x - pts[i].x) * t,
+y: pts[i].y + (pts[i + 1].y - pts[i].y) * t
+};
+}
+acc += segs[i];
+}
+return pts[pts.length - 1];
+}
+function smoothStrokePath(pts) {
+if (!pts || !pts.length) return '';
+if (pts.length === 1) return `M ${fmt(pts[0][0])} ${fmt(pts[0][1])} L ${fmt(pts[0][0] + 0.5)} ${fmt(pts[0][1] + 0.5)}`;
+if (pts.length === 2) return `M ${fmt(pts[0][0])} ${fmt(pts[0][1])} L ${fmt(pts[1][0])} ${fmt(pts[1][1])}`;
+let d = `M ${fmt(pts[0][0])} ${fmt(pts[0][1])}`;
+for (let i = 1; i < pts.length - 1; i++) {
+const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
+d += ` Q ${fmt(pts[i][0])} ${fmt(pts[i][1])} ${fmt(mx)} ${fmt(my)}`;
+}
+const last = pts[pts.length - 1];
+return d + ` L ${fmt(last[0])} ${fmt(last[1])}`;
+}
+function simplifyPointsRDP(pts, epsilon) {
+if (pts.length <= 3) return pts;
+let dmax = 0, index = 0;
+const start = pts[0], end = pts[pts.length - 1];
+const dx = end[0] - start[0], dy = end[1] - start[1];
+const lenSq = dx * dx + dy * dy;
+for (let i = 1; i < pts.length - 1; i++) {
+let dist = 0;
+if (lenSq === 0) {
+dist = Math.hypot(pts[i][0] - start[0], pts[i][1] - start[1]); } else {
+const t = Math.max(0, Math.min(1, ((pts[i][0] - start[0]) * dx + (pts[i][1] - start[1]) * dy) / lenSq));
+dist = Math.hypot(pts[i][0] - (start[0] + t * dx), pts[i][1] - (start[1] + t * dy));
+}
+if (dist > dmax) { index = i; dmax = dist; }
+}
+if (dmax > epsilon) {
+const left = simplifyPointsRDP(pts.slice(0, index + 1), epsilon);
+const right = simplifyPointsRDP(pts.slice(index), epsilon);
+return left.slice(0, -1).concat(right);
+}
+return [start, end];
+}
+function fmt(n) {
+return Math.round((Number(n) || 0) * 100) / 100;
+}
+function screenToWorld(clientX, clientY) {
+const rect = $('wb-svg').getBoundingClientRect();
+return {
+x: (clientX - rect.left - state.camera.panX) / state.camera.zoom,
+y: (clientY - rect.top - state.camera.panY) / state.camera.zoom
+};
+}
+function worldToScreen(wx, wy) {
+const rect = $('wb-svg').getBoundingClientRect();
+return {
+x: rect.left + state.camera.panX + wx * state.camera.zoom,
+y: rect.top + state.camera.panY + wy * state.camera.zoom
+};
+}
+function updateCameraTransform() {
+const { panX, panY, zoom } = state.camera;
+$('wb-camera').setAttribute('transform', `translate(${fmt(panX)} ${fmt(panY)}) scale(${fmt(zoom)})`);
+const pat = $('wb-dot-pattern');
+const step = 24 * zoom;
+pat.setAttribute('width', String(Math.max(6, step)));
+pat.setAttribute('height', String(Math.max(6, step)));
+pat.setAttribute('patternTransform', `translate(${fmt(panX % step)} ${fmt(panY % step)})`);
+const dot = $('wb-dot-circle');
+dot.setAttribute('cx', String(Math.max(3, step * 0.5)));
+dot.setAttribute('cy', String(Math.max(3, step * 0.5)));
+dot.setAttribute('r', String(Math.max(0.8, Math.min(2.0, 1.15 * Math.sqrt(zoom)))));
+$('zoom-reset-btn').textContent = Math.round(zoom * 100) + '%';
+if (state.editingId) positionInlineEditor();
+renderMinimap();
+}
+function zoomAtScreenPoint(factor, clientX, clientY) {
+const rect = $('wb-svg').getBoundingClientRect();
+const sx = clientX !== undefined ? (clientX - rect.left) : rect.width * 0.5;
+const sy = clientY !== undefined ? (clientY - rect.top) : rect.height * 0.5;
+const prevZoom = state.camera.zoom;
+const nextZoom = Math.max(0.15, Math.min(4.0, prevZoom * factor));
+const wx = (sx - state.camera.panX) / prevZoom;
+const wy = (sy - state.camera.panY) / prevZoom;
+state.camera.zoom = nextZoom;
+state.camera.panX = sx - wx * nextZoom;
+state.camera.panY = sy - wy * nextZoom;
+updateCameraTransform();
+}
+function computeBoardBounds() {
+const ids = Object.keys(state.elements);
+if (!ids.length) return { minX: 0, minY: 0, maxX: 960, maxY: 540, empty: true };
+let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+for (const id of ids) {
+const b = getElementBox(id);
+if (b.x < minX) minX = b.x;
+if (b.y < minY) minY = b.y;
+if (b.x + b.w > maxX) maxX = b.x + b.w;
+if (b.y + b.h > maxY) maxY = b.y + b.h;
+}
+return { minX, minY, maxX, maxY, empty: false };
+}
+function fitCanvasToContent() {
+const rect = $('wb-svg').getBoundingClientRect();
+if (rect.width < 40 || rect.height < 40) return;
+const b = computeBoardBounds();
+if (b.empty) {
+state.camera = { panX: 80, panY: 60, zoom: 1 };
+updateCameraTransform();
+return;
+}
+const padX = 110, padY = 90;
+const contentW = Math.max(240, b.maxX - b.minX);
+const contentH = Math.max(160, b.maxY - b.minY);
+const availW = Math.max(200, rect.width - padX * 2);
+const availH = Math.max(160, rect.height - padY * 2);
+const zoom = Math.max(0.25, Math.min(1.25, Math.min(availW / contentW, availH / contentH)));
+state.camera.zoom = zoom;
+state.camera.panX = (rect.width - contentW * zoom) * 0.5 - b.minX * zoom + 20;
+state.camera.panY = (rect.height - contentH * zoom) * 0.5 - b.minY * zoom;
+updateCameraTransform();
+}
+function focusElementSmooth(id) {
+const el = state.elements[id];
+if (!el) return;
+const rect = $('wb-svg').getBoundingClientRect();
+const b = getElementBox(id, el);
+const cx = b.x + b.w * 0.5;
+const cy = b.y + b.h * 0.5;
+const zoom = Math.max(0.75, Math.min(1.35, state.camera.zoom));
+state.camera.zoom = zoom;
+state.camera.panX = rect.width * 0.5 - cx * zoom;
+state.camera.panY = rect.height * 0.5 - cy * zoom;
+state.selectedIds = new Set([id]);
+updateCameraTransform();
+renderAll();
+}
+function renderElementInnerSVG(id, el, forLightExport) {
+const cat = elCategory(el);
+const sw = Number(el.strokeWidth) || (cat === 'arrow' ? 2.2 : (cat === 'stroke' ? 3 : 1.75));
+const dashAttr = el.dash ? ' stroke-dasharray="6 4"' : '';
+if (cat === 'container') {
+const c = resolveNodeColors(el, forLightExport);
+const containerDash = (el.dash || !el.color || el.color === 'white') ? ' stroke-dasharray="6 4"' : '';
+const fs = elFontSize(el);
+const title = String(el.text || '').split('\n')[0].trim();
+const pillW = Math.max(58, Math.min(el.w - 20, displayUnits(title) * fs * 0.60 + 22));
+return (
+`<rect x="${fmt(el.x)}" y="${fmt(el.y)}" width="${fmt(el.w)}" height="${fmt(el.h)}" rx="14" fill="${c.fill}" fill-opacity="${forLightExport ? '0.52' : '0.38'}" stroke="${c.stroke}" stroke-width="${fmt(sw)}"${containerDash}/>` +
+(title
+? `<rect x="${fmt(el.x + 12)}" y="${fmt(el.y + 10)}" width="${fmt(pillW)}" height="25" rx="7" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.2"/>` +
+`<text x="${fmt(el.x + 21)}" y="${fmt(el.y + 26.5)}" fill="${c.text}" font-size="${fmt(fs)}" font-weight="600">${escapeHtml(title)}</text>`
+: '')
+);
+}
+if (cat === 'shape') {
+const c = resolveNodeColors(el, forLightExport);
+const x = el.x, y = el.y, w = el.w, h = el.h;
+const cx = x + w * 0.5, cy = y + h * 0.5;
+const kind = el.kind || 'rect';
+const shadow = forLightExport ? ' filter="url(#wb-export-shadow)"' : ' filter="url(#wb-drop-shadow)"';
+let shapeSvg = '';
+if (kind === 'ellipse') {
+shapeSvg = `<ellipse cx="${fmt(cx)}" cy="${fmt(cy)}" rx="${fmt(w * 0.5)}" ry="${fmt(h * 0.5)}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${fmt(sw)}"${dashAttr}${shadow}/>`; } else if (kind === 'diamond') {
+shapeSvg = `<polygon points="${fmt(cx)},${fmt(y)} ${fmt(x + w)},${fmt(cy)} ${fmt(cx)},${fmt(y + h)} ${fmt(x)},${fmt(cy)}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${fmt(sw)}" stroke-linejoin="round"${dashAttr}${shadow}/>`; } else if (kind === 'hexagon') {
+const ins = Math.min(w * 0.22, 32);
+shapeSvg = `<polygon points="${fmt(x + ins)},${fmt(y)} ${fmt(x + w - ins)},${fmt(y)} ${fmt(x + w)},${fmt(cy)} ${fmt(x + w - ins)},${fmt(y + h)} ${fmt(x + ins)},${fmt(y + h)} ${fmt(x)},${fmt(cy)}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${fmt(sw)}" stroke-linejoin="round"${dashAttr}${shadow}/>`; } else if (kind === 'parallelogram') {
+const sk = Math.min(w * 0.18, 28);
+shapeSvg = `<polygon points="${fmt(x + sk)},${fmt(y)} ${fmt(x + w)},${fmt(y)} ${fmt(x + w - sk)},${fmt(y + h)} ${fmt(x)},${fmt(y + h)}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${fmt(sw)}" stroke-linejoin="round"${dashAttr}${shadow}/>`; } else if (kind === 'cylinder') {
+const ry = Math.min(15, h * 0.18);
+shapeSvg =
+`<path d="M ${fmt(x)} ${fmt(y + ry)} L ${fmt(x)} ${fmt(y + h - ry)} A ${fmt(w * 0.5)} ${fmt(ry)} 0 0 0 ${fmt(x + w)} ${fmt(y + h - ry)} L ${fmt(x + w)} ${fmt(y + ry)} A ${fmt(w * 0.5)} ${fmt(ry)} 0 0 0 ${fmt(x)} ${fmt(y + ry)} Z" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${fmt(sw)}"${dashAttr}${shadow}/>` +
+`<ellipse cx="${fmt(cx)}" cy="${fmt(y + ry)}" rx="${fmt(w * 0.5)}" ry="${fmt(ry)}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${fmt(sw)}"${dashAttr}/>`; } else {
+const rx = kind === 'pill' ? Math.min(w, h) * 0.5 : (kind === 'rounded' ? 16 : 7);
+shapeSvg = `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" rx="${fmt(rx)}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${fmt(sw)}"${dashAttr}${shadow}/>`;
+}
+if (el.text && String(el.text).trim() && state.editingId !== id) {
+const fs = elFontSize(el);
+const innerW = kind === 'diamond' ? w * 0.62 - 10 : w - 26;
+const lines = wrapLines(el.text, innerW, fs);
+const lineH = fs * 1.38;
+const startY = cy - ((lines.length - 1) * lineH) * 0.5;
+shapeSvg += `<text x="${fmt(cx)}" y="${fmt(startY)}" text-anchor="middle" dominant-baseline="central" fill="${c.text}" font-size="${fmt(fs)}">`;
+lines.forEach((ln, idx) => {
+const weight = (idx === 0 && lines.length > 1) ? '600' : '500';
+const subFs = (idx > 0 && lines.length > 1) ? Math.max(11.5, fs - 1.5) : fs;
+shapeSvg += `<tspan x="${fmt(cx)}" y="${fmt(startY + idx * lineH)}" font-weight="${weight}" font-size="${fmt(subFs)}">${escapeHtml(ln)}</tspan>`;
+});
+shapeSvg += '</text>';
+}
+return shapeSvg;
+}
+if (cat === 'note') {
+const c = resolveNodeColors(el, forLightExport);
+const x = el.x, y = el.y, w = el.w, h = el.h, fold = 18;
+const cx = x + w * 0.5, cy = y + h * 0.5;
+const shadow = forLightExport ? ' filter="url(#wb-export-shadow)"' : ' filter="url(#wb-sticky-shadow)"';
+const tiltOpen = el.tilt ? `<g transform="rotate(${fmt(el.tilt)} ${fmt(cx)} ${fmt(cy)})">` : '';
+const tiltClose = el.tilt ? '</g>' : '';
+let txtSvg = '';
+if (el.text && String(el.text).trim() && state.editingId !== id) {
+const fs = elFontSize(el);
+const lines = wrapLines(el.text, w - 30, fs);
+const lineH = fs * 1.44;
+const startY = y + 27;
+txtSvg += `<text x="${fmt(x + 15)}" y="${fmt(startY)}" fill="${c.text}" font-size="${fmt(fs)}">`;
+lines.forEach((ln, idx) => {
+if (startY + idx * lineH > y + h - 8) return;
+const weight = (idx === 0 && lines.length > 1) ? '600' : '400';
+txtSvg += `<tspan x="${fmt(x + 15)}" y="${fmt(startY + idx * lineH)}" font-weight="${weight}">${escapeHtml(ln)}</tspan>`;
+});
+txtSvg += '</text>';
+}
+return (
+tiltOpen +
+`<path d="M ${fmt(x)} ${fmt(y)} L ${fmt(x + w - fold)} ${fmt(y)} L ${fmt(x + w)} ${fmt(y + fold)} L ${fmt(x + w)} ${fmt(y + h)} L ${fmt(x)} ${fmt(y + h)} Z" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.4" stroke-linejoin="round"${shadow}/>` +
+`<path d="M ${fmt(x + w - fold)} ${fmt(y)} L ${fmt(x + w - fold)} ${fmt(y + fold)} L ${fmt(x + w)} ${fmt(y + fold)} Z" fill="${c.stroke}" fill-opacity="0.28" stroke="${c.stroke}" stroke-width="1.1" stroke-linejoin="round"/>` +
+txtSvg +
+tiltClose
+);
+}
+if (cat === 'text') {
+if (state.editingId === id) return '';
+const col = resolveInkColor(el.color, '', forLightExport);
+const fs = elFontSize(el);
+const lines = String(el.text || '双击编辑文本').split('\n');
+const lineH = fs * 1.38;
+const weight = fs >= 22 ? '600' : '500';
+const startY = el.y + fs;
+let out = `<text x="${fmt(el.x)}" y="${fmt(startY)}" fill="${col}" font-size="${fmt(fs)}" font-weight="${weight}">`;
+lines.forEach((ln, idx) => {
+out += `<tspan x="${fmt(el.x)}" y="${fmt(startY + idx * lineH)}">${escapeHtml(ln)}</tspan>`;
+});
+return out + '</text>';
+}
+if (cat === 'image') {
+const clipId = 'wb-img-clip-' + id.replace(/[^a-zA-Z0-9_-]/g, '_');
+const src = el._exportDataUrl || el.src || '';
+return (
+`<clipPath id="${clipId}"><rect x="${fmt(el.x)}" y="${fmt(el.y)}" width="${fmt(el.w)}" height="${fmt(el.h)}" rx="10"/></clipPath>` +
+`<rect x="${fmt(el.x)}" y="${fmt(el.y)}" width="${fmt(el.w)}" height="${fmt(el.h)}" rx="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.4"/>` +
+(src ? `<image href="${escapeHtml(src)}" x="${fmt(el.x)}" y="${fmt(el.y)}" width="${fmt(el.w)}" height="${fmt(el.h)}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})"/>` : '')
+);
+}
+if (cat === 'stroke') {
+const col = resolveInkColor(el.stroke || el.color, '', forLightExport);
+const d = el.d || smoothStrokePath(el.points || []);
+if (!d) return '';
+return (
+(forLightExport ? '' : `<path class="wb-hit-pad" d="${escapeHtml(d)}"/>`) +
+`<path d="${escapeHtml(d)}" fill="none" stroke="${col}" stroke-width="${fmt(sw)}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`
+);
+}
+if (cat === 'arrow') {
+const g = computeArrowGeom(el);
+const col = resolveInkColor(el.stroke || el.color, '', forLightExport);
+const headSize = Math.max(9.5, sw * 4.2);
+let out = '';
+if (!forLightExport) {
+out += `<path class="wb-hit-pad" d="${g.pathD}"/>`;
+}
+out += `<path d="${g.pathD}" fill="none" stroke="${col}" stroke-width="${fmt(sw)}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`;
+if (el.head === 'end' || el.head === 'both' || !el.head) {
+out += arrowHeadPolygon(g.p2, g.angleEnd, headSize, col);
+}
+if (el.head === 'start' || el.head === 'both') {
+out += arrowHeadPolygon(g.p1, g.angleStart, headSize, col);
+}
+const lbl = String(el.label || '').trim();
+if (lbl && state.editingId !== id) {
+const fs = 12;
+const pillW = displayUnits(lbl) * fs * 0.58 + 18;
+const pillH = 22;
+const pillBg = (!forLightExport && isDarkSkin()) ? '#24252C' : '#FFFFFF';
+out +=
+`<rect x="${fmt(g.mid.x - pillW * 0.5)}" y="${fmt(g.mid.y - pillH * 0.5)}" width="${fmt(pillW)}" height="${pillH}" rx="11" fill="${pillBg}" stroke="${col}" stroke-opacity="0.45" stroke-width="1.2"/>` +
+`<text x="${fmt(g.mid.x)}" y="${fmt(g.mid.y)}" text-anchor="middle" dominant-baseline="central" fill="${col}" font-size="${fs}" font-weight="600">${escapeHtml(lbl)}</text>`;
+}
+return out;
+}
+return '';
+}
+function arrowHeadPolygon(tip, angle, size, col) {
+const sp = 0.48;
+const x1 = tip.x - size * Math.cos(angle - sp);
+const y1 = tip.y - size * Math.sin(angle - sp);
+const x2 = tip.x - size * Math.cos(angle + sp);
+const y2 = tip.y - size * Math.sin(angle + sp);
+const xm = tip.x - size * 0.72 * Math.cos(angle);
+const ym = tip.y - size * 0.72 * Math.sin(angle);
+return `<polygon points="${fmt(tip.x)},${fmt(tip.y)} ${fmt(x1)},${fmt(y1)} ${fmt(xm)},${fmt(ym)} ${fmt(x2)},${fmt(y2)}" fill="${col}"/>`;
+}
+function renderScene() {
+const ids = orderedElementIds();
+let html = '';
+for (const id of ids) {
+const el = state.elements[id];
+const cat = elCategory(el);
+const escId = escapeHtml(id);
+html +=
+`<g id="node-${escId}" class="wb-node" data-node-id="${escId}" data-element-id="${escId}" data-id="${escId}" data-type="${cat}">` +
+renderElementInnerSVG(id, el, false) +
+`</g>`;
+}
+if (state.draftElement) {
+html += `<g class="wb-draft" opacity="0.86">${renderElementInnerSVG('__draft__', state.draftElement, false)}</g>`;
+}
+$('wb-elements').innerHTML = html;
+$('board-stats-label').textContent = ids.length + ' 个图元';
+renderCommentPins();
+renderGuidesAndOverlays();
+renderSelectionOverlay();
+syncInspectorUI();
+renderMinimap();
+}
+function renderCommentPins() {
+const openThreads = (state.comments || []).filter((t) => t.status !== 'resolved');
+let html = '';
+for (const t of openThreads) {
+const pos = resolveCommentWorldPos(t);
+if (!pos) continue;
+const focused = t.id === state.focusedThreadId;
+const fill = focused ? '#E11D48' : 'var(--accent)';
+html +=
+`<g class="wb-comment-pin" data-thread-id="${escapeHtml(t.id)}" transform="translate(${fmt(pos.x)} ${fmt(pos.y)})" style="cursor:pointer;">` +
+`<path d="M 0 0 C -11 -8 -13 -24 0 -24 C 13 -24 11 -8 0 0 Z" fill="${fill}" stroke="#FFFFFF" stroke-width="1.5"/>` +
+`<text x="0" y="-13.5" text-anchor="middle" dominant-baseline="central" fill="#FFFFFF" font-size="10" font-weight="600">${escapeHtml(t.n)}</text>` +
+`</g>`;
+}
+$('wb-pins').innerHTML = html;
+}
+function resolveCommentWorldPos(thread) {
+const anchor = String(thread.anchor || '');
+const loc = thread.location || {};
+const elId = loc.elementId || (anchor.startsWith('node:') ? anchor.slice(5) : '');
+if (elId && state.elements[elId]) {
+const b = getElementBox(elId);
+return { x: b.x + b.w - 4, y: b.y + 4, elementId: elId };
+}
+if (Number.isFinite(Number(loc.x)) && Number.isFinite(Number(loc.y))) {
+return { x: Number(loc.x), y: Number(loc.y), elementId: '' };
+}
+const m = /^board:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(anchor);
+if (m) return { x: Number(m[1]), y: Number(m[2]), elementId: '' };
+return null;
+}
+function renderGuidesAndOverlays() {
+let html = '';
+const invZ = 1 / state.camera.zoom;
+for (const g of state.guides) {
+html += `<line x1="${fmt(g.x1)}" y1="${fmt(g.y1)}" x2="${fmt(g.x2)}" y2="${fmt(g.y2)}" stroke="var(--wb-snap)" stroke-width="${fmt(1.2 * invZ)}" stroke-dasharray="${fmt(4 * invZ)} ${fmt(3 * invZ)}"/>`;
+}
+if (state.marquee) {
+const m = state.marquee;
+html += `<rect x="${fmt(m.x)}" y="${fmt(m.y)}" width="${fmt(m.w)}" height="${fmt(m.h)}" fill="var(--accent)" fill-opacity="0.11" stroke="var(--accent)" stroke-width="${fmt(1.2 * invZ)}"/>`;
+}
+$('wb-guides').innerHTML = html;
+}
+function renderSelectionOverlay() {
+const invZ = 1 / state.camera.zoom;
+let html = '';
+if (state.tool === 'arrow' || state.activeInteraction?.kind === 'arrow-end') {
+const portTargetIds = new Set();
+if (state.hoveredNodeId && state.elements[state.hoveredNodeId]) portTargetIds.add(state.hoveredNodeId);
+if (state.hoveredPort?.id && state.elements[state.hoveredPort.id]) portTargetIds.add(state.hoveredPort.id);
+if (state.tool === 'arrow') {
+for (const id of Object.keys(state.elements)) {
+const cat = elCategory(state.elements[id]);
+if (cat !== 'arrow' && cat !== 'stroke') portTargetIds.add(id);
+}
+}
+for (const id of portTargetIds) {
+const ports = getNodePorts(id);
+for (const p of ports) {
+const active = state.hoveredPort && state.hoveredPort.id === p.id && state.hoveredPort.side === p.side;
+const r = (active ? 6.5 : 4.2) * invZ;
+html += `<circle cx="${fmt(p.x)}" cy="${fmt(p.y)}" r="${fmt(r)}" fill="${active ? 'var(--accent)' : '#FFFFFF'}" stroke="var(--accent)" stroke-width="${fmt(1.8 * invZ)}" data-port-node="${escapeHtml(p.id)}" data-port-side="${p.side}" style="cursor:crosshair;"/>`;
+}
+}
+}
+const sel = Array.from(state.selectedIds).filter((id) => state.elements[id]);
+if (!sel.length) {
+$('wb-selection-ui').innerHTML = html;
+return;
+}
+if (sel.length === 1) {
+const id = sel[0];
+const el = state.elements[id];
+const cat = elCategory(el);
+if (cat === 'arrow') {
+const g = computeArrowGeom(el);
+const hr = 5.5 * invZ;
+html +=
+`<circle cx="${fmt(g.p1.x)}" cy="${fmt(g.p1.y)}" r="${fmt(hr)}" fill="#FFFFFF" stroke="var(--accent)" stroke-width="${fmt(2 * invZ)}" data-arrow-end="from" style="cursor:grab;"/>` +
+`<circle cx="${fmt(g.p2.x)}" cy="${fmt(g.p2.y)}" r="${fmt(hr)}" fill="var(--accent)" stroke="#FFFFFF" stroke-width="${fmt(2 * invZ)}" data-arrow-end="to" style="cursor:grab;"/>`;
+$('wb-selection-ui').innerHTML = html;
+return;
+}
+const b = getElementBox(id, el);
+const pad = 4 * invZ;
+const bx = b.x - pad, by = b.y - pad, bw = b.w + pad * 2, bh = b.h + pad * 2;
+html += `<rect x="${fmt(bx)}" y="${fmt(by)}" width="${fmt(bw)}" height="${fmt(bh)}" rx="${fmt(4 * invZ)}" fill="none" stroke="var(--accent)" stroke-width="${fmt(1.5 * invZ)}" pointer-events="none"/>`;
+if (cat !== 'text' && canEditBoard()) {
+const hs = 7.5 * invZ;
+const handles = [
+['nw', bx, by, 'nwse-resize'],
+['n', bx + bw * 0.5, by, 'ns-resize'],
+['ne', bx + bw, by, 'nesw-resize'],
+['e', bx + bw, by + bh * 0.5, 'ew-resize'],
+['se', bx + bw, by + bh, 'nwse-resize'],
+['s', bx + bw * 0.5, by + bh, 'ns-resize'],
+['sw', bx, by + bh, 'nesw-resize'],
+['w', bx, by + bh * 0.5, 'ew-resize']
+];
+for (const [dir, hx, hy, cur] of handles) {
+html += `<rect x="${fmt(hx - hs * 0.5)}" y="${fmt(hy - hs * 0.5)}" width="${fmt(hs)}" height="${fmt(hs)}" rx="${fmt(1.8 * invZ)}" fill="#FFFFFF" stroke="var(--accent)" stroke-width="${fmt(1.5 * invZ)}" data-resize-dir="${dir}" style="cursor:${cur};"/>`;
+}
+for (const p of getNodePorts(id, el)) {
+const off = 13 * invZ;
+const n = sideNormal(p.side);
+const px = p.x + n.x * off, py = p.y + n.y * off;
+html += `<circle cx="${fmt(px)}" cy="${fmt(py)}" r="${fmt(4.2 * invZ)}" fill="var(--accent)" fill-opacity="0.82" stroke="#FFFFFF" stroke-width="${fmt(1.2 * invZ)}" data-quick-connect="${escapeHtml(id)}" data-quick-side="${p.side}" style="cursor:crosshair;"/>`;
+}
+} } else {
+let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+for (const id of sel) {
+const b = getElementBox(id);
+html += `<rect x="${fmt(b.x - 2 * invZ)}" y="${fmt(b.y - 2 * invZ)}" width="${fmt(b.w + 4 * invZ)}" height="${fmt(b.h + 4 * invZ)}" fill="none" stroke="var(--accent)" stroke-opacity="0.55" stroke-width="${fmt(1.1 * invZ)}" pointer-events="none"/>`;
+minX = Math.min(minX, b.x); minY = Math.min(minY, b.y);
+maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h);
+}
+html += `<rect x="${fmt(minX - 5 * invZ)}" y="${fmt(minY - 5 * invZ)}" width="${fmt(maxX - minX + 10 * invZ)}" height="${fmt(maxY - minY + 10 * invZ)}" fill="none" stroke="var(--accent)" stroke-width="${fmt(1.5 * invZ)}" stroke-dasharray="${fmt(5 * invZ)} ${fmt(3 * invZ)}" pointer-events="none"/>`;
+}
+$('wb-selection-ui').innerHTML = html;
+}
+function getMinimapTransform() {
+const cvs = $('minimap-canvas');
+const cw = cvs.width, ch = cvs.height;
+const b = computeBoardBounds();
+const svgRect = $('wb-svg').getBoundingClientRect();
+const vpLeft = -state.camera.panX / state.camera.zoom;
+const vpTop = -state.camera.panY / state.camera.zoom;
+const vpRight = vpLeft + (svgRect.width || 960) / state.camera.zoom;
+const vpBottom = vpTop + (svgRect.height || 540) / state.camera.zoom;
+const minX = Math.min(b.minX, vpLeft) - 60;
+const minY = Math.min(b.minY, vpTop) - 60;
+const maxX = Math.max(b.maxX, vpRight) + 60;
+const maxY = Math.max(b.maxY, vpBottom) + 60;
+const spanW = Math.max(300, maxX - minX);
+const spanH = Math.max(200, maxY - minY);
+const scale = Math.min((cw - 16) / spanW, (ch - 16) / spanH);
+const offX = (cw - spanW * scale) * 0.5 - minX * scale;
+const offY = (ch - spanH * scale) * 0.5 - minY * scale;
+return { cw, ch, scale, offX, offY, vpLeft, vpTop, vpW: vpRight - vpLeft, vpH: vpBottom - vpTop };
+}
+function renderMinimap() {
+if (state.minimapCollapsed) return;
+const cvs = $('minimap-canvas');
+if (!cvs) return;
+const ctx = cvs.getContext('2d');
+const tf = getMinimapTransform();
+const dark = isDarkSkin();
+ctx.clearRect(0, 0, tf.cw, tf.ch);
+ctx.fillStyle = dark ? '#1A1B20' : '#F4F6FB';
+ctx.fillRect(0, 0, tf.cw, tf.ch);
+for (const id of orderedElementIds()) {
+const el = state.elements[id];
+const cat = elCategory(el);
+if (cat === 'arrow') {
+const g = computeArrowGeom(el);
+ctx.strokeStyle = resolveInkColor(el.color, '', false);
+ctx.lineWidth = 1.6;
+ctx.beginPath();
+ctx.moveTo(tf.offX + g.p1.x * tf.scale, tf.offY + g.p1.y * tf.scale);
+ctx.lineTo(tf.offX + g.p2.x * tf.scale, tf.offY + g.p2.y * tf.scale);
+ctx.stroke();
+continue;
+}
+const box = getElementBox(id, el);
+const rx = tf.offX + box.x * tf.scale;
+const ry = tf.offY + box.y * tf.scale;
+const rw = Math.max(3, box.w * tf.scale);
+const rh = Math.max(3, box.h * tf.scale);
+if (cat === 'stroke') {
+ctx.strokeStyle = resolveInkColor(el.color, '', false);
+ctx.lineWidth = 1.5;
+ctx.strokeRect(rx, ry, rw, rh); } else {
+const c = resolveNodeColors(el, false);
+ctx.fillStyle = c.fill;
+ctx.strokeStyle = c.stroke;
+ctx.lineWidth = 1.2;
+ctx.fillRect(rx, ry, rw, rh);
+ctx.strokeRect(rx, ry, rw, rh);
+}
+}
+const vx = tf.offX + tf.vpLeft * tf.scale;
+const vy = tf.offY + tf.vpTop * tf.scale;
+const vw = Math.max(10, tf.vpW * tf.scale);
+const vh = Math.max(8, tf.vpH * tf.scale);
+ctx.strokeStyle = dark ? '#96B5EE' : '#335CBD';
+ctx.fillStyle = dark ? 'rgba(150, 181, 238, 0.12)' : 'rgba(51, 92, 189, 0.10)';
+ctx.lineWidth = 2;
+ctx.fillRect(vx, vy, vw, vh);
+ctx.strokeRect(vx, vy, vw, vh);
+}
+function cloneSnapshot() {
+return {
+elements: JSON.parse(JSON.stringify(state.elements)),
+order: [...(state.meta.order || [])]
+};
+}
+function pushUndoSnapshot(snap) {
+state.undoStack.push(snap || cloneSnapshot());
+if (state.undoStack.length > 60) state.undoStack.shift();
+state.redoStack = [];
+updateUndoButtons();
+}
+function updateUndoButtons() {
+const editable = canEditBoard();
+$('undo-btn').disabled = !editable || state.undoStack.length === 0;
+$('redo-btn').disabled = !editable || state.redoStack.length === 0;
+}
+function ensureOrderSynced() {
+const existing = new Set(Object.keys(state.elements));
+const nextOrder = [];
+const seen = new Set();
+for (const id of (state.meta.order || [])) {
+if (existing.has(id) && !seen.has(id)) {
+seen.add(id);
+nextOrder.push(id);
+}
+}
+for (const id of Object.keys(state.elements)) {
+if (!seen.has(id)) {
+seen.add(id);
+nextOrder.push(id);
+}
+}
+state.meta.order = nextOrder;
+}
+async function postJson(url, bodyObj) {
+return apiJson(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(bodyObj) });
+}
+async function persistWrites(writes) {
+if (!writes.length || !canEditBoard()) return;
+state.savingCount++;
+setSaveStatus('warn', '保存中…');
+try {
+await postJson('_api/db/write', { client: clientId, writes });
+state.savingCount = Math.max(0, state.savingCount - 1);
+if (state.savingCount === 0) setSaveStatus('pass', '已保存'); } catch (err) {
+state.savingCount = Math.max(0, state.savingCount - 1);
+setSaveStatus('reject', '保存失败');
+showToast('保存失败：' + err.message);
+}
+}
+async function diffAndPersistFromSnapshot(prevSnap) {
+ensureOrderSynced();
+const writes = [];
+const allIds = new Set([...Object.keys(prevSnap.elements), ...Object.keys(state.elements)]);
+for (const id of allIds) {
+const before = prevSnap.elements[id];
+const after = state.elements[id];
+if (!after && before) {
+writes.push({ op: 'delete', path: 'elements/' + id }); } else if (after && (!before || JSON.stringify(before) !== JSON.stringify(after))) {
+writes.push({ op: 'set', path: 'elements/' + id, data: after });
+}
+}
+if (JSON.stringify(prevSnap.order) !== JSON.stringify(state.meta.order)) {
+writes.push({ op: 'set', path: 'board/meta', data: { v: 1, title: state.meta.title, order: state.meta.order } });
+}
+if (writes.length) await persistWrites(writes);
+}
+async function stepHistory(isRedo) {
+const srcStack = isRedo ? state.redoStack : state.undoStack;
+const dstStack = isRedo ? state.undoStack : state.redoStack;
+if (!canEditBoard() || !srcStack.length) return;
+commitInlineEdit();
+const current = cloneSnapshot();
+const target = srcStack.pop();
+dstStack.push(current);
+state.elements = JSON.parse(JSON.stringify(target.elements));
+state.meta.order = [...target.order];
+state.selectedIds = new Set(Array.from(state.selectedIds).filter((id) => state.elements[id]));
+updateUndoButtons();
+renderScene();
+await diffAndPersistFromSnapshot(current);
+}
+const applyUndo = () => stepHistory(false);
+const applyRedo = () => stepHistory(true);
+function findNearestMagneticPort(wx, wy, excludeNodeId) {
+const threshold = 24 / state.camera.zoom;
+let best = null;
+let bestDist = threshold;
+const ids = orderedElementIds().reverse();
+for (const id of ids) {
+if (id === excludeNodeId) continue;
+const el = state.elements[id];
+const cat = elCategory(el);
+if (cat === 'arrow' || cat === 'stroke' || cat === 'container') continue;
+for (const p of getNodePorts(id, el)) {
+const d = Math.hypot(wx - p.x, wy - p.y);
+if (d < bestDist) {
+bestDist = d;
+best = p;
+}
+}
+const b = getElementBox(id, el);
+if (!best && wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) {
+let nearP = null, nearD = Infinity;
+for (const p of getNodePorts(id, el)) {
+const d = Math.hypot(wx - p.x, wy - p.y);
+if (d < nearD) { nearD = d; nearP = p; }
+}
+if (nearP) return nearP;
+}
+}
+return best;
+}
+function computeAlignmentSnaps(movingIds, dx, dy, origBoxes) {
+if (!state.snapEnabled) return { dx, dy, guides: [] };
+let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+for (const id of movingIds) {
+const ob = origBoxes[id];
+if (!ob) continue;
+minX = Math.min(minX, ob.x + dx);
+minY = Math.min(minY, ob.y + dy);
+maxX = Math.max(maxX, ob.x + ob.w + dx);
+maxY = Math.max(maxY, ob.y + ob.h + dy);
+}
+if (!Number.isFinite(minX)) return { dx, dy, guides: [] };
+const midX = (minX + maxX) * 0.5;
+const midY = (minY + maxY) * 0.5;
+const thresh = 6 / state.camera.zoom;
+let bestX = null, bestY = null;
+let errX = thresh, errY = thresh;
+for (const otherId of Object.keys(state.elements)) {
+if (movingIds.has(otherId)) continue;
+const cat = elCategory(state.elements[otherId]);
+if (cat === 'arrow' || cat === 'stroke') continue;
+const tb = getElementBox(otherId);
+const tMidX = tb.x + tb.w * 0.5;
+const tMidY = tb.y + tb.h * 0.5;
+const xPairs = [
+[minX, tb.x], [minX, tb.x + tb.w], [midX, tMidX], [maxX, tb.x], [maxX, tb.x + tb.w]
+];
+for (const [src, dst] of xPairs) {
+const diff = dst - src;
+if (Math.abs(diff) < errX) {
+errX = Math.abs(diff);
+bestX = { diff, lineX: dst, y1: Math.min(minY, tb.y) - 24, y2: Math.max(maxY, tb.y + tb.h) + 24 };
+}
+}
+const yPairs = [
+[minY, tb.y], [minY, tb.y + tb.h], [midY, tMidY], [maxY, tb.y], [maxY, tb.y + tb.h]
+];
+for (const [src, dst] of yPairs) {
+const diff = dst - src;
+if (Math.abs(diff) < errY) {
+errY = Math.abs(diff);
+bestY = { diff, lineY: dst, x1: Math.min(minX, tb.x) - 24, x2: Math.max(maxX, tb.x + tb.w) + 24 };
+}
+}
+}
+const guides = [];
+let outDx = dx, outDy = dy;
+if (bestX) {
+outDx += bestX.diff;
+guides.push({ x1: bestX.lineX, y1: bestX.y1, x2: bestX.lineX, y2: bestX.y2 }); } else {
+const snappedX = Math.round(minX / 8) * 8;
+outDx += (snappedX - minX);
+}
+if (bestY) {
+outDy += bestY.diff;
+guides.push({ x1: bestY.x1, y1: bestY.lineY, x2: bestY.x2, y2: bestY.lineY }); } else {
+const snappedY = Math.round(minY / 8) * 8;
+outDy += (snappedY - minY);
+}
+return { dx: outDx, dy: outDy, guides };
+}
+function setTool(tool) {
+commitInlineEdit();
+if (tool === 'image') {
+if (!canEditBoard()) {
+showToast('当前为评审批注模式，无法直接上传图元');
+return;
+}
+$('image-file-input').value = '';
+$('image-file-input').click();
+return;
+}
+state.tool = tool;
+Array.from($('tool-palette').querySelectorAll('.tool-btn')).forEach((btn) => {
+btn.classList.toggle('active', btn.dataset.tool === tool);
+});
+updateCanvasCursor();
+renderSelectionOverlay();
+}
+function updateCanvasCursor() {
+const wrap = $('canvas-wrap');
+wrap.classList.remove('cursor-grab', 'cursor-grabbing', 'cursor-crosshair', 'cursor-text', 'cursor-pin');
+if (state.activeInteraction?.kind === 'pan') {
+wrap.classList.add('cursor-grabbing'); } else if (state.spaceDown || state.tool === 'pan') {
+wrap.classList.add('cursor-grab'); } else if (state.tool === 'text') {
+wrap.classList.add('cursor-text'); } else if (state.tool === 'comment') {
+wrap.classList.add('cursor-pin'); } else if (state.tool !== 'select') {
+wrap.classList.add('cursor-crosshair');
+}
+}
+function requireEditableOrToast() {
+if (canEditBoard()) return true;
+showToast('当前为评审批注模式，请使用「打点批注 (C)」添加评审意见');
+return false;
+}
+function newElementId(prefix) {
+return (prefix || 'n') + '_' + randomHex(4);
+}
+$('canvas-wrap').addEventListener('pointerdown', (e) => {
+if (e.target.closest('.tool-palette, .inspector, .camera-bar, .minimap-card, .inline-editor')) return;
+if (state.editingId) commitInlineEdit();
+const svgEl = $('wb-svg');
+const world = screenToWorld(e.clientX, e.clientY);
+if (e.button === 1 || state.spaceDown || state.tool === 'pan') {
+e.preventDefault();
+state.activeInteraction = {
+kind: 'pan',
+pointerId: e.pointerId,
+startClientX: e.clientX,
+startClientY: e.clientY,
+origPanX: state.camera.panX,
+origPanY: state.camera.panY
+};
+safeCapture(svgEl, e.pointerId);
+updateCanvasCursor();
+return;
+}
+if (e.button !== 0) return;
+const pinEl = e.target.closest('.wb-comment-pin');
+if (pinEl) {
+const tid = pinEl.getAttribute('data-thread-id');
+state.focusedThreadId = tid;
+if (state.railCollapsed) toggleRightRail(false);
+renderCommentPins();
+renderRightRail();
+return;
+}
+if (state.tool === 'comment') {
+if (!canCommentBoard()) {
+showToast('当前为只读模式，无法添加批注');
+return;
+}
+const hitNode = e.target.closest('.wb-node');
+const hitId = hitNode ? hitNode.getAttribute('data-node-id') : '';
+prepareCommentAnchor(hitId, world.x, world.y);
+setTool('select');
+return;
+}
+const resizeHandle = e.target.closest('[data-resize-dir]');
+if (resizeHandle && state.selectedIds.size === 1) {
+if (!requireEditableOrToast()) return;
+const id = Array.from(state.selectedIds)[0];
+const el = state.elements[id];
+const box = getElementBox(id, el);
+state.activeInteraction = {
+kind: 'resize',
+pointerId: e.pointerId,
+id,
+dir: resizeHandle.getAttribute('data-resize-dir'),
+startWorld: world,
+origElem: JSON.parse(JSON.stringify(el)),
+origBox: box,
+prevSnap: cloneSnapshot()
+};
+safeCapture(svgEl, e.pointerId);
+return;
+}
+const arrowHandle = e.target.closest('[data-arrow-end]');
+if (arrowHandle && state.selectedIds.size === 1) {
+if (!requireEditableOrToast()) return;
+const id = Array.from(state.selectedIds)[0];
+state.activeInteraction = {
+kind: 'arrow-end',
+pointerId: e.pointerId,
+id,
+which: arrowHandle.getAttribute('data-arrow-end'),
+prevSnap: cloneSnapshot(),
+moved: false
+};
+safeCapture(svgEl, e.pointerId);
+return;
+}
+const quickConn = e.target.closest('[data-quick-connect]');
+if (quickConn || state.tool === 'arrow') {
+if (!requireEditableOrToast()) return;
+let fromVal = [fmt(world.x), fmt(world.y)];
+let fromSide = '';
+let excludeId = '';
+if (quickConn) {
+excludeId = quickConn.getAttribute('data-quick-connect');
+fromSide = quickConn.getAttribute('data-quick-side') || 'E';
+fromVal = excludeId; } else {
+const snapPort = findNearestMagneticPort(world.x, world.y, '');
+if (snapPort) {
+fromVal = snapPort.id;
+fromSide = snapPort.side;
+excludeId = snapPort.id;
+}
+}
+state.draftElement = {
+type: 'arrow',
+from: fromVal,
+fromSide,
+to: [fmt(world.x), fmt(world.y)],
+toSide: '',
+route: 'curved',
+head: 'end',
+dash: false,
+color: 'ink',
+label: ''
+};
+state.activeInteraction = {
+kind: 'create-arrow',
+pointerId: e.pointerId,
+excludeId,
+startWorld: world
+};
+safeCapture(svgEl, e.pointerId);
+renderScene();
+return;
+}
+if (state.tool === 'text') {
+if (!requireEditableOrToast()) return;
+const prevSnap = cloneSnapshot();
+const id = newElementId('txt');
+state.elements[id] = {
+type: 'text',
+x: Math.round(world.x),
+y: Math.round(world.y - 10),
+text: '双击输入标题或说明',
+fontSize: 18,
+color: 'ink'
+};
+state.meta.order.push(id);
+pushUndoSnapshot(prevSnap);
+state.selectedIds = new Set([id]);
+setTool('select');
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+openInlineEditor(id, true);
+return;
+}
+if (state.tool === 'stroke') {
+if (!requireEditableOrToast()) return;
+const pt = [fmt(world.x), fmt(world.y)];
+state.draftElement = {
+type: 'stroke',
+points: [pt],
+color: 'ink',
+strokeWidth: 3,
+dash: false,
+x: pt[0], y: pt[1], w: 2, h: 2
+};
+state.activeInteraction = {
+kind: 'create-stroke',
+pointerId: e.pointerId
+};
+safeCapture(svgEl, e.pointerId);
+renderScene();
+return;
+}
+if (['rect', 'rounded', 'diamond', 'ellipse', 'note', 'container'].includes(state.tool)) {
+if (!requireEditableOrToast()) return;
+const t = state.tool;
+const isNote = t === 'note';
+const isCont = t === 'container';
+state.draftElement = isCont
+? { type: 'container', x: world.x, y: world.y, w: 8, h: 8, text: '核心服务分组', color: 'white' }
+: isNote
+? { type: 'note', x: world.x, y: world.y, w: 8, h: 8, text: '', color: 'yellow', tilt: 0 }
+: { type: 'shape', kind: t, x: world.x, y: world.y, w: 8, h: 8, text: '', color: t === 'diamond' ? 'peach' : (t === 'ellipse' ? 'green' : 'blue') };
+state.activeInteraction = {
+kind: 'create-box',
+pointerId: e.pointerId,
+toolKind: t,
+startWorld: world
+};
+safeCapture(svgEl, e.pointerId);
+return;
+}
+const hitNode = e.target.closest('.wb-node');
+if (hitNode) {
+const id = hitNode.getAttribute('data-node-id');
+if (e.shiftKey) {
+if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+else state.selectedIds.add(id);
+renderGuidesAndOverlays();
+renderSelectionOverlay();
+syncInspectorUI();
+return;
+}
+if (!state.selectedIds.has(id)) {
+state.selectedIds = new Set([id]);
+}
+renderGuidesAndOverlays();
+renderSelectionOverlay();
+syncInspectorUI();
+if (!canEditBoard()) return;
+const movingIds = new Set(state.selectedIds);
+for (const selId of Array.from(state.selectedIds)) {
+const selEl = state.elements[selId];
+if (elCategory(selEl) === 'container' && !e.altKey) {
+const cb = getElementBox(selId, selEl);
+for (const childId of Object.keys(state.elements)) {
+if (childId === selId) continue;
+const childCat = elCategory(state.elements[childId]);
+if (childCat === 'arrow') continue;
+const b = getElementBox(childId);
+if (b.x >= cb.x && b.y >= cb.y && b.x + b.w <= cb.x + cb.w && b.y + b.h <= cb.y + cb.h) {
+movingIds.add(childId);
+}
+}
+}
+}
+const origElems = {};
+const origBoxes = {};
+for (const mid of movingIds) {
+origElems[mid] = JSON.parse(JSON.stringify(state.elements[mid]));
+origBoxes[mid] = getElementBox(mid);
+}
+state.activeInteraction = {
+kind: 'move',
+pointerId: e.pointerId,
+startWorld: world,
+movingIds,
+origElems,
+origBoxes,
+prevSnap: cloneSnapshot(),
+moved: false
+};
+return;
+}
+if (!e.shiftKey) state.selectedIds.clear();
+state.marquee = { x: world.x, y: world.y, w: 0, h: 0 };
+state.activeInteraction = {
+kind: 'marquee',
+pointerId: e.pointerId,
+startWorld: world,
+baseSelection: new Set(state.selectedIds),
+captured: false
+};
+renderGuidesAndOverlays();
+renderSelectionOverlay();
+syncInspectorUI();
+});
+$('canvas-wrap').addEventListener('pointermove', (e) => {
+const world = screenToWorld(e.clientX, e.clientY);
+const act = state.activeInteraction;
+if (!act) {
+const hitNode = e.target.closest('.wb-node');
+const nextHoverNode = hitNode ? hitNode.getAttribute('data-node-id') : null;
+const hoverChanged = nextHoverNode !== state.hoveredNodeId;
+state.hoveredNodeId = nextHoverNode;
+if (state.tool === 'arrow') {
+const p = findNearestMagneticPort(world.x, world.y, '');
+const prevKey = state.hoveredPort ? (state.hoveredPort.id + ':' + state.hoveredPort.side) : '';
+const nextKey = p ? (p.id + ':' + p.side) : '';
+if (prevKey !== nextKey || hoverChanged) {
+state.hoveredPort = p;
+renderSelectionOverlay();
+}
+}
+return;
+}
+if (act.kind === 'pan') {
+state.camera.panX = act.origPanX + (e.clientX - act.startClientX);
+state.camera.panY = act.origPanY + (e.clientY - act.startClientY);
+updateCameraTransform();
+return;
+}
+if (act.kind === 'marquee') {
+const x = Math.min(act.startWorld.x, world.x);
+const y = Math.min(act.startWorld.y, world.y);
+const w = Math.abs(world.x - act.startWorld.x);
+const h = Math.abs(world.y - act.startWorld.y);
+if (!act.captured && Math.hypot(w, h) >= 2 / state.camera.zoom) {
+act.captured = true;
+safeCapture($('wb-svg'), act.pointerId);
+}
+state.marquee = { x, y, w, h };
+const nextSel = new Set(act.baseSelection);
+for (const id of Object.keys(state.elements)) {
+const b = getElementBox(id);
+if (b.x + b.w >= x && b.x <= x + w && b.y + b.h >= y && b.y <= y + h) {
+nextSel.add(id);
+}
+}
+state.selectedIds = nextSel;
+renderGuidesAndOverlays();
+renderSelectionOverlay();
+syncInspectorUI();
+return;
+}
+if (act.kind === 'move') {
+const rawDx = world.x - act.startWorld.x;
+const rawDy = world.y - act.startWorld.y;
+if (!act.moved && Math.hypot(rawDx, rawDy) < 2 / state.camera.zoom) return;
+act.moved = true;
+safeCapture($('wb-svg'), act.pointerId);
+const snapped = computeAlignmentSnaps(act.movingIds, rawDx, rawDy, act.origBoxes);
+state.guides = snapped.guides;
+for (const id of act.movingIds) {
+const orig = act.origElems[id];
+const el = state.elements[id];
+const cat = elCategory(el);
+if (cat === 'stroke') {
+el.points = (orig.points || []).map((pt) => [fmt(pt[0] + snapped.dx), fmt(pt[1] + snapped.dy)]);
+syncStrokeBounds(el); } else if (cat === 'arrow') {
+if (Array.isArray(orig.from)) el.from = [fmt(orig.from[0] + snapped.dx), fmt(orig.from[1] + snapped.dy)];
+if (Array.isArray(orig.to)) el.to = [fmt(orig.to[0] + snapped.dx), fmt(orig.to[1] + snapped.dy)]; } else {
+el.x = fmt(orig.x + snapped.dx);
+el.y = fmt(orig.y + snapped.dy);
+}
+}
+renderScene();
+return;
+}
+if (act.kind === 'resize') {
+const el = state.elements[act.id];
+if (!el) return;
+const dx = world.x - act.startWorld.x;
+const dy = world.y - act.startWorld.y;
+const ob = act.origBox;
+let x = ob.x, y = ob.y, w = ob.w, h = ob.h;
+const minW = 36, minH = 28;
+if (act.dir.includes('e')) w = Math.max(minW, ob.w + dx);
+if (act.dir.includes('s')) h = Math.max(minH, ob.h + dy);
+if (act.dir.includes('w')) {
+const nx = Math.min(ob.x + ob.w - minW, ob.x + dx);
+w = ob.w + (ob.x - nx);
+x = nx;
+}
+if (act.dir.includes('n')) {
+const ny = Math.min(ob.y + ob.h - minH, ob.y + dy);
+h = ob.h + (ob.y - ny);
+y = ny;
+}
+if (elCategory(el) === 'stroke') {
+const sx = ob.w > 1 ? w / ob.w : 1;
+const sy = ob.h > 1 ? h / ob.h : 1;
+el.points = (act.origElem.points || []).map((pt) => [
+fmt(x + (pt[0] - ob.x) * sx),
+fmt(y + (pt[1] - ob.y) * sy)
+]);
+syncStrokeBounds(el); } else {
+el.x = fmt(x); el.y = fmt(y); el.w = fmt(w); el.h = fmt(h);
+}
+act.moved = true;
+renderScene();
+return;
+}
+if (act.kind === 'arrow-end') {
+const el = state.elements[act.id];
+if (!el) return;
+const otherId = act.which === 'from' ? (typeof el.to === 'string' ? el.to : '') : (typeof el.from === 'string' ? el.from : '');
+const port = findNearestMagneticPort(world.x, world.y, otherId);
+state.hoveredPort = port;
+if (act.which === 'from') {
+el.from = port ? port.id : [fmt(world.x), fmt(world.y)];
+el.fromSide = port ? port.side : ''; } else {
+el.to = port ? port.id : [fmt(world.x), fmt(world.y)];
+el.toSide = port ? port.side : '';
+}
+act.moved = true;
+renderScene();
+return;
+}
+if (act.kind === 'create-arrow' && state.draftElement) {
+const port = findNearestMagneticPort(world.x, world.y, act.excludeId);
+state.hoveredPort = port;
+state.draftElement.to = port ? port.id : [fmt(world.x), fmt(world.y)];
+state.draftElement.toSide = port ? port.side : '';
+renderScene();
+return;
+}
+if (act.kind === 'create-stroke' && state.draftElement) {
+const pts = state.draftElement.points;
+const last = pts[pts.length - 1];
+if (!last || Math.hypot(world.x - last[0], world.y - last[1]) >= 2.4 / state.camera.zoom) {
+pts.push([fmt(world.x), fmt(world.y)]);
+syncStrokeBounds(state.draftElement);
+renderScene();
+}
+return;
+}
+if (act.kind === 'create-box' && state.draftElement) {
+const x = Math.min(act.startWorld.x, world.x);
+const y = Math.min(act.startWorld.y, world.y);
+const w = Math.max(12, Math.abs(world.x - act.startWorld.x));
+const h = Math.max(12, Math.abs(world.y - act.startWorld.y));
+state.draftElement.x = fmt(x);
+state.draftElement.y = fmt(y);
+state.draftElement.w = fmt(w);
+state.draftElement.h = fmt(h);
+renderScene();
+}
+});
+function finishPointerInteraction(e) {
+const act = state.activeInteraction;
+if (!act) return;
+state.activeInteraction = null;
+state.guides = [];
+state.hoveredPort = null;
+updateCanvasCursor();
+if (act.kind === 'marquee') {
+state.marquee = null;
+renderGuidesAndOverlays();
+return;
+}
+if ((act.kind === 'move' || act.kind === 'resize' || act.kind === 'arrow-end') && act.moved) {
+pushUndoSnapshot(act.prevSnap);
+renderScene();
+void diffAndPersistFromSnapshot(act.prevSnap);
+return;
+}
+if (act.kind === 'create-box' && state.draftElement) {
+const prevSnap = cloneSnapshot();
+const draft = state.draftElement;
+state.draftElement = null;
+const t = act.toolKind;
+if (draft.w < 28 && draft.h < 28) {
+if (t === 'container') { draft.w = 460; draft.h = 280; }
+else if (t === 'note') { draft.w = 210; draft.h = 156; draft.text = '输入便签要点…'; }
+else if (t === 'diamond') { draft.w = 180; draft.h = 110; draft.text = '条件判断'; }
+else { draft.w = 210; draft.h = 88; draft.text = '新模块节点'; }
+draft.x = fmt(act.startWorld.x - draft.w * 0.5);
+draft.y = fmt(act.startWorld.y - draft.h * 0.5);
+}
+const id = newElementId(t === 'note' ? 'note' : (t === 'container' ? 'grp' : 'n'));
+state.elements[id] = normalizeElem(draft);
+if (t === 'container') state.meta.order.unshift(id);
+else state.meta.order.push(id);
+pushUndoSnapshot(prevSnap);
+state.selectedIds = new Set([id]);
+setTool('select');
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+openInlineEditor(id, true);
+return;
+}
+if (act.kind === 'create-arrow' && state.draftElement) {
+const draft = state.draftElement;
+state.draftElement = null;
+const g = computeArrowGeom(draft);
+if (Math.hypot(g.p2.x - g.p1.x, g.p2.y - g.p1.y) < 12 && draft.from === draft.to) {
+renderScene();
+return;
+}
+const prevSnap = cloneSnapshot();
+const id = newElementId('a');
+state.elements[id] = normalizeElem(draft);
+state.meta.order.push(id);
+pushUndoSnapshot(prevSnap);
+state.selectedIds = new Set([id]);
+setTool('select');
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+return;
+}
+if (act.kind === 'create-stroke' && state.draftElement) {
+const draft = state.draftElement;
+state.draftElement = null;
+draft.points = simplifyPointsRDP(draft.points, 1.4 / state.camera.zoom);
+syncStrokeBounds(draft);
+const prevSnap = cloneSnapshot();
+const id = newElementId('ink');
+state.elements[id] = normalizeElem(draft);
+state.meta.order.push(id);
+pushUndoSnapshot(prevSnap);
+state.selectedIds = new Set([id]);
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+return;
+}
+if (act.kind === 'move' && !act.moved) {
+renderGuidesAndOverlays();
+renderSelectionOverlay();
+syncInspectorUI();
+return;
+}
+renderScene();
+}
+$('canvas-wrap').addEventListener('pointerup', finishPointerInteraction);
+$('canvas-wrap').addEventListener('pointercancel', finishPointerInteraction);
+$('canvas-wrap').addEventListener('dblclick', (e) => {
+if (e.target.closest('.tool-palette, .inspector, .camera-bar, .minimap-card, .inline-editor')) return;
+if (!requireEditableOrToast()) return;
+const hitNode = e.target.closest('.wb-node');
+if (hitNode) {
+const id = hitNode.getAttribute('data-node-id');
+const el = state.elements[id];
+if (el && elCategory(el) !== 'image' && elCategory(el) !== 'stroke') {
+openInlineEditor(id, false);
+}
+return;
+}
+const world = screenToWorld(e.clientX, e.clientY);
+const prevSnap = cloneSnapshot();
+const id = newElementId('txt');
+state.elements[id] = {
+type: 'text',
+x: Math.round(world.x),
+y: Math.round(world.y - 10),
+text: '',
+fontSize: 18,
+color: 'ink'
+};
+state.meta.order.push(id);
+pushUndoSnapshot(prevSnap);
+state.selectedIds = new Set([id]);
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+openInlineEditor(id, true);
+});
+$('canvas-wrap').addEventListener('wheel', (e) => {
+if (e.target.closest('.tool-palette, .inspector, .inline-editor')) return;
+e.preventDefault();
+if (e.ctrlKey || e.metaKey || (!e.shiftKey && Math.abs(e.deltaX) === 0)) {
+const step = Math.max(-180, Math.min(180, e.deltaY));
+zoomAtScreenPoint(Math.exp(-step * 0.0025), e.clientX, e.clientY); } else {
+state.camera.panX -= (e.shiftKey && e.deltaX === 0) ? e.deltaY : e.deltaX;
+state.camera.panY -= (e.shiftKey && e.deltaX === 0) ? 0 : e.deltaY;
+updateCameraTransform();
+}
+}, { passive: false });
+function openInlineEditor(id, selectAll) {
+const el = state.elements[id];
+if (!el || !canEditBoard()) return;
+state.editingId = id;
+state.editingPrevSnap = cloneSnapshot();
+const ta = $('inline-editor');
+const cat = elCategory(el);
+ta.value = cat === 'arrow' ? (el.label || '') : (el.text || '');
+ta.classList.add('open');
+positionInlineEditor();
+renderScene();
+setTimeout(() => {
+ta.focus();
+if (selectAll) ta.select();
+else ta.setSelectionRange(ta.value.length, ta.value.length);
+}, 10);
+}
+function positionInlineEditor() {
+const id = state.editingId;
+const el = state.elements[id];
+const ta = $('inline-editor');
+if (!el || !ta.classList.contains('open')) return;
+const wrapRect = $('canvas-wrap').getBoundingClientRect();
+const cat = elCategory(el);
+const z = state.camera.zoom;
+if (cat === 'arrow') {
+const g = computeArrowGeom(el);
+const sc = worldToScreen(g.mid.x, g.mid.y);
+ta.style.left = Math.round(sc.x - wrapRect.left - 80) + 'px';
+ta.style.top = Math.round(sc.y - wrapRect.top - 20) + 'px';
+ta.style.width = '160px';
+ta.style.height = '40px';
+ta.style.fontSize = '13px';
+return;
+}
+if (cat === 'container') {
+const sc = worldToScreen(el.x + 12, el.y + 8);
+ta.style.left = Math.round(sc.x - wrapRect.left) + 'px';
+ta.style.top = Math.round(sc.y - wrapRect.top) + 'px';
+ta.style.width = Math.max(160, Math.round(Math.min(280, el.w * z - 24))) + 'px';
+ta.style.height = '38px';
+ta.style.fontSize = '13.5px';
+return;
+}
+const b = getElementBox(id, el);
+const sc = worldToScreen(b.x, b.y);
+ta.style.left = Math.round(sc.x - wrapRect.left) + 'px';
+ta.style.top = Math.round(sc.y - wrapRect.top) + 'px';
+ta.style.width = Math.max(130, Math.round(b.w * z)) + 'px';
+ta.style.height = Math.max(46, Math.round(b.h * z)) + 'px';
+ta.style.fontSize = Math.max(12, Math.min(34, Math.round(elFontSize(el) * z))) + 'px';
+}
+function commitInlineEdit(cancel) {
+const id = state.editingId;
+if (!id) return;
+const ta = $('inline-editor');
+ta.classList.remove('open');
+state.editingId = null;
+const el = state.elements[id];
+const prevSnap = state.editingPrevSnap;
+state.editingPrevSnap = null;
+if (!el || cancel) {
+renderScene();
+return;
+}
+const val = ta.value;
+const cat = elCategory(el);
+if (cat === 'arrow') {
+el.label = val.trim(); } else if (cat === 'text' && !val.trim()) {
+delete state.elements[id];
+state.selectedIds.delete(id); } else {
+el.text = val;
+}
+renderScene();
+if (prevSnap && JSON.stringify(prevSnap.elements[id]) !== JSON.stringify(state.elements[id])) {
+pushUndoSnapshot(prevSnap);
+void diffAndPersistFromSnapshot(prevSnap);
+}
+}
+$('inline-editor').addEventListener('blur', () => commitInlineEdit(false));
+$('inline-editor').addEventListener('keydown', (e) => {
+e.stopPropagation();
+if (e.key === 'Escape') {
+e.preventDefault();
+commitInlineEdit(true); } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (state.editingId && elCategory(state.elements[state.editingId]) === 'arrow'))) {
+e.preventDefault();
+commitInlineEdit(false);
+}
+});
+function syncInspectorUI() {
+const bar = $('style-inspector');
+const sel = Array.from(state.selectedIds).filter((id) => state.elements[id]);
+if (!sel.length || !canEditBoard()) {
+bar.classList.remove('open');
+return;
+}
+bar.classList.add('open');
+const first = state.elements[sel[0]];
+const cat = elCategory(first);
+$('insp-fill-group').style.display = (cat === 'arrow' || cat === 'stroke' || cat === 'text' || cat === 'image') ? 'none' : 'inline-flex';
+$('insp-shape-group').style.display = cat === 'shape' ? 'inline-flex' : 'none';
+$('insp-arrow-group').style.display = cat === 'arrow' ? 'inline-flex' : 'none';
+Array.from(bar.querySelectorAll('.swatch')).forEach((sw) => {
+sw.classList.toggle('active', sw.dataset.fill === (first.color || ''));
+});
+if (cat === 'shape') $('insp-shape-kind').value = first.kind || 'rect';
+if (cat === 'arrow') {
+$('insp-arrow-route').value = first.route || 'curved';
+$('insp-arrow-head').value = first.head || 'end';
+}
+$('insp-stroke-color').value = (cat === 'arrow' || cat === 'stroke' || cat === 'text') ? (first.color || '') : (first.stroke || '');
+$('insp-dash-btn').classList.toggle('active', Boolean(first.dash));
+}
+function mutateSelected(mutator) {
+if (!requireEditableOrToast() || !state.selectedIds.size) return;
+const prevSnap = cloneSnapshot();
+for (const id of state.selectedIds) {
+const el = state.elements[id];
+if (el) mutator(el, id);
+}
+pushUndoSnapshot(prevSnap);
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+}
+$('insp-fill-group').addEventListener('click', (e) => {
+const sw = e.target.closest('.swatch[data-fill]');
+if (!sw) return;
+mutateSelected((el) => { el.color = sw.dataset.fill; });
+});
+$('insp-custom-fill').addEventListener('change', (e) => {
+mutateSelected((el) => { el.color = e.target.value; });
+});
+$('insp-shape-kind').addEventListener('change', (e) => {
+mutateSelected((el) => { if (elCategory(el) === 'shape') el.kind = e.target.value; });
+});
+$('insp-arrow-route').addEventListener('change', (e) => {
+mutateSelected((el) => { if (elCategory(el) === 'arrow') el.route = e.target.value; });
+});
+$('insp-arrow-head').addEventListener('change', (e) => {
+mutateSelected((el) => { if (elCategory(el) === 'arrow') el.head = e.target.value; });
+});
+$('insp-stroke-color').addEventListener('change', (e) => {
+const val = e.target.value;
+mutateSelected((el) => {
+const cat = elCategory(el);
+if (cat === 'arrow' || cat === 'stroke' || cat === 'text') el.color = val || 'ink';
+else {
+if (val) el.stroke = val;
+else delete el.stroke;
+}
+});
+});
+$('insp-stroke-width').addEventListener('change', (e) => {
+const w = Number(e.target.value) || 2.2;
+mutateSelected((el) => { el.strokeWidth = w; });
+});
+$('insp-dash-btn').addEventListener('click', () => {
+const first = state.elements[Array.from(state.selectedIds)[0]];
+const nextDash = !first?.dash;
+mutateSelected((el) => { el.dash = nextDash; });
+});
+$('insp-font-size').addEventListener('change', (e) => {
+const fs = Number(e.target.value) || 14.5;
+mutateSelected((el) => { el.fontSize = fs; });
+});
+$('insp-front-btn').addEventListener('click', () => {
+if (!requireEditableOrToast() || !state.selectedIds.size) return;
+const prevSnap = cloneSnapshot();
+ensureOrderSynced();
+const sel = Array.from(state.selectedIds);
+state.meta.order = state.meta.order.filter((id) => !state.selectedIds.has(id)).concat(sel);
+pushUndoSnapshot(prevSnap);
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+});
+$('insp-back-btn').addEventListener('click', () => {
+if (!requireEditableOrToast() || !state.selectedIds.size) return;
+const prevSnap = cloneSnapshot();
+ensureOrderSynced();
+const sel = Array.from(state.selectedIds);
+state.meta.order = sel.concat(state.meta.order.filter((id) => !state.selectedIds.has(id)));
+pushUndoSnapshot(prevSnap);
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+});
+function duplicateSelection() {
+if (!requireEditableOrToast() || !state.selectedIds.size) return;
+const prevSnap = cloneSnapshot();
+const idMap = {};
+const nextSel = new Set();
+for (const id of state.selectedIds) {
+const el = state.elements[id];
+if (!el) continue;
+const newId = newElementId(elCategory(el) === 'arrow' ? 'a' : 'n');
+idMap[id] = newId;
+const clone = JSON.parse(JSON.stringify(el));
+const cat = elCategory(clone);
+if (cat === 'stroke') {
+clone.points = (clone.points || []).map((p) => [p[0] + 28, p[1] + 28]);
+syncStrokeBounds(clone); } else if (cat !== 'arrow') {
+clone.x = fmt((clone.x || 0) + 28);
+clone.y = fmt((clone.y || 0) + 28);
+}
+state.elements[newId] = clone;
+state.meta.order.push(newId);
+nextSel.add(newId);
+}
+for (const oldId of Object.keys(idMap)) {
+const newId = idMap[oldId];
+const el = state.elements[newId];
+if (elCategory(el) === 'arrow') {
+if (typeof el.from === 'string' && idMap[el.from]) el.from = idMap[el.from];
+else if (Array.isArray(el.from)) el.from = [el.from[0] + 28, el.from[1] + 28];
+if (typeof el.to === 'string' && idMap[el.to]) el.to = idMap[el.to];
+else if (Array.isArray(el.to)) el.to = [el.to[0] + 28, el.to[1] + 28];
+}
+}
+pushUndoSnapshot(prevSnap);
+state.selectedIds = nextSel;
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+showToast('已复制 ' + nextSel.size + ' 个图元');
+}
+function deleteSelection() {
+if (!requireEditableOrToast() || !state.selectedIds.size) return;
+const prevSnap = cloneSnapshot();
+const delSet = new Set(state.selectedIds);
+for (const id of delSet) {
+delete state.elements[id];
+}
+for (const id of Object.keys(state.elements)) {
+const el = state.elements[id];
+if (elCategory(el) === 'arrow') {
+if (typeof el.from === 'string' && delSet.has(el.from) && typeof el.to === 'string' && delSet.has(el.to)) {
+delete state.elements[id]; } else {
+if (typeof el.from === 'string' && delSet.has(el.from)) {
+const oldNode = prevSnap.elements[el.from];
+el.from = oldNode ? [fmt(oldNode.x + (oldNode.w || 120) * 0.5), fmt(oldNode.y + (oldNode.h || 60) * 0.5)] : [100, 100];
+}
+if (typeof el.to === 'string' && delSet.has(el.to)) {
+const oldNode = prevSnap.elements[el.to];
+el.to = oldNode ? [fmt(oldNode.x + (oldNode.w || 120) * 0.5), fmt(oldNode.y + (oldNode.h || 60) * 0.5)] : [220, 100];
+}
+}
+}
+}
+state.selectedIds.clear();
+pushUndoSnapshot(prevSnap);
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+}
+$('insp-dup-btn').addEventListener('click', duplicateSelection);
+$('insp-del-btn').addEventListener('click', deleteSelection);
+$('insp-pin-btn').addEventListener('click', () => {
+const firstId = Array.from(state.selectedIds)[0];
+if (!firstId) return;
+const b = getElementBox(firstId);
+prepareCommentAnchor(firstId, b.x + b.w * 0.5, b.y);
+});
+$('image-file-input').addEventListener('change', async (e) => {
+const file = e.target.files && e.target.files[0];
+if (!file || !requireEditableOrToast()) return;
+showToast('正在上传图片素材…');
+try {
+const buf = await file.arrayBuffer();
+const qs = '?name=' + encodeURIComponent(file.name);
+const init = {
+method: 'POST',
+headers: { 'content-type': file.type || 'application/octet-stream' },
+body: buf
+};
+let uploaded = null;
+try {
+uploaded = await apiJson('_api/upload' + qs, init); } catch (err) {
+if (err.status === 404) uploaded = await apiJson('_api/assets' + qs, init);
+else throw err;
+}
+const srcUrl = uploaded?.url || (uploaded?.id ? '/_blob/' + uploaded.id : '');
+if (!srcUrl) throw new Error('未返回有效的图片地址');
+const dims = await new Promise((resolve) => {
+const img = new Image();
+img.onload = () => resolve({ w: img.naturalWidth || 320, h: img.naturalHeight || 200 });
+img.onerror = () => resolve({ w: 320, h: 200 });
+img.src = srcUrl;
+});
+const maxW = 360;
+const scale = dims.w > maxW ? maxW / dims.w : 1;
+const w = Math.max(80, Math.round(dims.w * scale));
+const h = Math.max(60, Math.round(dims.h * scale));
+const svgRect = $('wb-svg').getBoundingClientRect();
+const center = screenToWorld(svgRect.left + svgRect.width * 0.5, svgRect.top + svgRect.height * 0.5);
+const prevSnap = cloneSnapshot();
+const id = newElementId('img');
+state.elements[id] = {
+type: 'image',
+x: Math.round(center.x - w * 0.5),
+y: Math.round(center.y - h * 0.5),
+w,
+h,
+src: srcUrl
+};
+state.meta.order.push(id);
+pushUndoSnapshot(prevSnap);
+state.selectedIds = new Set([id]);
+renderScene();
+void diffAndPersistFromSnapshot(prevSnap);
+showToast('已插入图片「' + file.name + '」'); } catch (err) {
+showToast('图片上传失败：' + err.message);
+}
+});
+async function buildStandaloneSVGString(inlineImages) {
+const ids = orderedElementIds();
+const b = computeBoardBounds();
+const pad = 56;
+const vbX = Math.floor(b.minX - pad);
+const vbY = Math.floor(b.minY - pad);
+const vbW = Math.max(360, Math.ceil((b.maxX - b.minX) + pad * 2));
+const vbH = Math.max(240, Math.ceil((b.maxY - b.minY) + pad * 2));
+if (inlineImages) {
+await Promise.all(ids.map(async (id) => {
+const el = state.elements[id];
+if (elCategory(el) === 'image' && el.src && !el.src.startsWith('data:')) {
+try {
+const resp = await fetch(el.src);
+const blob = await resp.blob();
+el._exportDataUrl = await new Promise((res) => {
+const fr = new FileReader();
+fr.onload = () => res(fr.result);
+fr.onerror = () => res(el.src);
+fr.readAsDataURL(blob);
+}); } catch (_) {}
+}
+}));
+}
+let body = '';
+for (const id of ids) {
+const el = state.elements[id];
+const escId = escapeHtml(id);
+body += `  <g id="node-${escId}" data-node-id="${escId}">${renderElementInnerSVG(id, el, true)}</g>\n`;
+delete el._exportDataUrl;
+}
+const svg =
+`<?xml version="1.0" encoding="UTF-8"?>\n` +
+`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vbX} ${vbY} ${vbW} ${vbH}" width="${vbW}" height="${vbH}" font-family="Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif">\n` +
+`  <title>${escapeHtml(state.meta.title || '无限白板')}</title>\n` +
+`  <defs>\n` +
+`    <pattern id="wb-exp-dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1.15" fill="#CBD5E1" fill-opacity="0.72"/></pattern>\n` +
+`    <filter id="wb-export-shadow" x="-14%" y="-14%" width="128%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0F172A" flood-opacity="0.09"/></filter>\n` +
+`  </defs>\n` +
+`  <rect x="${vbX}" y="${vbY}" width="${vbW}" height="${vbH}" fill="#F8F9FC"/>\n` +
+`  <rect x="${vbX}" y="${vbY}" width="${vbW}" height="${vbH}" fill="url(#wb-exp-dots)"/>\n` +
+body +
+`</svg>\n`;
+return { svg, width: vbW, height: vbH };
+}
+function triggerDownloadBlob(blob, fileName) {
+const url = URL.createObjectURL(blob);
+const a = document.createElement('a');
+a.href = url;
+a.download = fileName;
+document.body.appendChild(a);
+a.click();
+a.remove();
+setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+function safeFileStem() {
+return (state.meta.title || 'whiteboard').replace(/[\\/:*?"<>|]/g, '_').trim() || 'whiteboard';
+}
+$('export-svg-btn').addEventListener('click', async () => {
+commitInlineEdit();
+const btn = $('export-svg-btn');
+setBtnBusyShimmer(btn, true);
+try {
+const { svg } = await buildStandaloneSVGString(false);
+triggerDownloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), safeFileStem() + '.svg');
+alSheen(btn, 'wb-exp-svg:' + Date.now());
+showToast('已导出矢量 SVG 文件');
+} finally {
+setBtnBusyShimmer(btn, false);
+}
+});
+$('export-png-btn').addEventListener('click', async () => {
+commitInlineEdit();
+const btn = $('export-png-btn');
+setBtnBusyShimmer(btn, true);
+showToast('正在渲染 2x 高清 PNG…');
+try {
+const { svg, width, height } = await buildStandaloneSVGString(true);
+const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+const url = URL.createObjectURL(svgBlob);
+const img = await new Promise((resolve, reject) => {
+const im = new Image();
+im.onload = () => resolve(im);
+im.onerror = () => reject(new Error('SVG 光栅化失败'));
+im.src = url;
+});
+URL.revokeObjectURL(url);
+const scale = 2;
+const cvs = document.createElement('canvas');
+cvs.width = Math.min(8192, Math.round(width * scale));
+cvs.height = Math.min(8192, Math.round(height * scale));
+const ctx = cvs.getContext('2d');
+ctx.fillStyle = '#F8F9FC';
+ctx.fillRect(0, 0, cvs.width, cvs.height);
+ctx.drawImage(img, 0, 0, cvs.width, cvs.height);
+cvs.toBlob((pngBlob) => {
+if (pngBlob) {
+triggerDownloadBlob(pngBlob, safeFileStem() + '.png');
+alSheen(btn, 'wb-exp-png:' + Date.now());
+showToast('已导出 2x 高清 PNG 图片');
+}
+}, 'image/png'); } catch (err) {
+showToast('导出 PNG 失败：' + err.message);
+} finally {
+setBtnBusyShimmer(btn, false);
+}
+});
+function toggleRightRail(forceCollapsed) {
+state.railCollapsed = forceCollapsed !== undefined ? forceCollapsed : !state.railCollapsed;
+$('workspace').classList.toggle('rail-collapsed', state.railCollapsed);
+$('toggle-rail-btn').classList.toggle('active', !state.railCollapsed);
+setTimeout(() => updateCameraTransform(), 20);
+}
+function prepareCommentAnchor(elementId, wx, wy) {
+if (state.railCollapsed) toggleRightRail(false);
+if (elementId && state.elements[elementId]) {
+const el = state.elements[elementId];
+const quote = String(el.text || el.label || '').replace(/\s+/g, ' ').trim();
+const shortTitle = quote ? (quote.length > 22 ? quote.slice(0, 22) + '…' : quote) : ('图元 ' + elementId);
+state.commentAnchor = {
+anchor: 'node:' + elementId,
+label: shortTitle,
+quote: quote || ('白板节点 ' + elementId),
+elementId,
+x: fmt(wx),
+y: fmt(wy)
+};
+$('composer-anchor-label').textContent = '锚点节点：「' + shortTitle + '」';
+$('clear-anchor-btn').style.display = 'inline-block'; } else {
+state.commentAnchor = {
+anchor: `board:${Math.round(wx)},${Math.round(wy)}`,
+label: `画布位置 (${Math.round(wx)}, ${Math.round(wy)})`,
+quote: '',
+elementId: '',
+x: Math.round(wx),
+y: Math.round(wy)
+};
+$('composer-anchor-label').textContent = `锚点：画布 (${Math.round(wx)}, ${Math.round(wy)})`;
+$('clear-anchor-btn').style.display = 'inline-block';
+}
+$('new-comment-input').focus();
+}
+function resetCommentAnchor() {
+state.commentAnchor = null;
+$('composer-anchor-label').textContent = '锚点：全局白板';
+$('clear-anchor-btn').style.display = 'none';
+}
+$('clear-anchor-btn').addEventListener('click', resetCommentAnchor);
+$('toggle-rail-btn').addEventListener('click', () => toggleRightRail());
+$('rail-pin-mode-btn').addEventListener('click', () => setTool('comment'));
+$('create-comment-btn').addEventListener('click', async () => {
+if (!canCommentBoard()) {
+showToast('当前为只读模式，无法提交批注');
+return;
+}
+const text = $('new-comment-input').value.trim();
+if (!text) {
+showToast('请输入批注或讨论内容');
+return;
+}
+let anc = state.commentAnchor;
+if (!anc && state.selectedIds.size === 1) {
+const selId = Array.from(state.selectedIds)[0];
+const el = state.elements[selId];
+const b = getElementBox(selId, el);
+const quote = String(el?.text || el?.label || '').replace(/\s+/g, ' ').trim();
+anc = {
+anchor: 'node:' + selId,
+label: quote ? (quote.slice(0, 22)) : ('节点 ' + selId),
+quote,
+elementId: selId,
+x: fmt(b.x + b.w),
+y: fmt(b.y)
+};
+}
+const input = {
+anchor: anc ? anc.anchor : 'board:global',
+label: anc ? anc.label : (state.meta.title || '全局白板'),
+detail: anc?.quote || '',
+location: anc ? { elementId: anc.elementId, x: anc.x, y: anc.y, quote: anc.quote } : {},
+text
+};
+const sendNow = $('auto-send-agent-chk').checked;
+const createBtn = $('create-comment-btn');
+setBtnBusyShimmer(createBtn, true);
+if (sendNow) setSaveStatus('brand', '✦ 正在发送给 Agent…');
+try {
+const res = await postJson('_api/comments/create', { input });
+$('new-comment-input').value = '';
+resetCommentAnchor();
+if (res?.thread) {
+state.comments.push(res.thread);
+state.focusedThreadId = res.thread.id;
+if (sendNow) {
+const snap = anc?.elementId && state.elements[anc.elementId]
+? { id: anc.elementId, element: state.elements[anc.elementId] }
+: null;
+await postJson('_api/comments/send', { threadId: res.thread.id, userText: text, selectionSnapshot: snap });
+showToast('已添加批注并发送给 Agent 处理'); } else {
+showToast('已添加白板批注 #' + res.thread.n);
+}
+}
+renderCommentPins();
+renderRightRail();
+if (res?.thread?.id) {
+const cardEl = $('comment-list').querySelector(`.cmt-card[data-thread-card="${cssEsc(res.thread.id)}"]`);
+alSheen(cardEl, 'wb-thread:' + res.thread.id);
+}
+} catch (err) {
+showToast('添加批注失败：' + err.message);
+} finally {
+setBtnBusyShimmer(createBtn, false);
+if (sendNow && state.savingCount === 0) setSaveStatus('pass', '已保存');
+}
+});
+function formatShortTime(iso) {
+if (!iso) return '';
+const d = new Date(iso);
+if (isNaN(d.getTime())) return '';
+return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function renderRightRail() {
+const all = Array.isArray(state.comments) ? state.comments : [];
+const openList = all.filter((t) => t.status !== 'resolved');
+const resolvedList = all.filter((t) => t.status === 'resolved');
+$('cmt-count-pill').textContent = String(openList.length);
+$('rail-open-count').textContent = String(openList.length);
+$('wb-cnt-open').textContent = String(openList.length);
+$('wb-cnt-resolved').textContent = String(resolvedList.length);
+Array.from($('wb-cmt-tabs').querySelectorAll('.rail-tab-btn')).forEach((btn) => {
+btn.classList.toggle('active', btn.dataset.filter === state.commentFilter);
+});
+let list = openList;
+if (state.commentFilter === 'resolved') list = resolvedList;
+else if (state.commentFilter === 'all') list = all;
+const commentable = canCommentBoard();
+const box = $('comment-list');
+if (!list.length) {
+box.innerHTML = state.commentFilter === 'resolved'
+? '<div class="empty-hint">暂无已解决的批注记录。</div>'
+: '<div class="empty-hint">暂无批注讨论。<br/>点击左侧「打点批注 (C)」在任意白板节点上打点，即可一键派发给 Agent 定向修改架构图。</div>';
+return;
+}
+box.innerHTML = list.map((t) => {
+const msgs = Array.isArray(t.messages) ? t.messages : [];
+const anchorText = t.anchor || t.label || 'board:global';
+const quote = t.detail || t.label || '';
+const focused = t.id === state.focusedThreadId;
+const isResolved = t.status === 'resolved';
+return (
+`<div class="cmt-card${focused ? ' focused' : ''}" data-thread-card="${escapeHtml(t.id)}" data-collab-anchor="comment:${escapeHtml(t.n)}">` +
+`<div class="cmt-head">` +
+`<button type="button" class="btn sm${focused ? ' active' : ''}" data-cmt-act="locate" data-thread-id="${escapeHtml(t.id)}" aria-label="#${escapeHtml(t.n)} 定位">#${escapeHtml(t.n)} 定位</button>` +
+`<div style="display:flex;gap:4px;">` +
+(commentable && !isResolved ? `<button type="button" class="btn sm iris-tonal" data-cmt-act="send-agent" data-thread-id="${escapeHtml(t.id)}">发给 Agent</button>` : '') +
+(commentable ? `<button type="button" class="btn sm" data-cmt-act="${isResolved ? 'reopen' : 'resolve'}" data-thread-id="${escapeHtml(t.id)}">${isResolved ? '重开' : '解决'}</button>` : '') +
+`</div>` +
+`</div>` +
+`<div class="cmt-context-block">` +
+`<div class="cmt-anchor-line">${escapeHtml(anchorText)}</div>` +
+(quote && quote !== anchorText ? `<div class="cmt-quote-text">${escapeHtml(quote)}</div>` : '') +
+`</div>` +
+msgs.map((m) =>
+`<div class="msg-row">` +
+`<div class="msg-meta"><strong style="color:var(--m3-ink);">${escapeHtml(m.author?.name || '协作成员')}</strong><span>${escapeHtml(formatShortTime(m.at))}</span></div>` +
+`<div>${escapeHtml(m.text || '')}</div>` +
+`</div>`
+).join('') +
+(commentable
+? `<div style="display:flex;gap:5px;margin-top:3px;">` +
+`<input type="text" class="text-input" data-reply-for="${escapeHtml(t.id)}" placeholder="回复此批注…" />` +
+`<button type="button" class="btn sm" data-cmt-act="reply" data-thread-id="${escapeHtml(t.id)}">回复</button>` +
+`</div>`
+: '') +
+`</div>`
+);
+}).join('');
+}
+$('wb-cmt-tabs').addEventListener('click', (e) => {
+const btn = e.target.closest('.rail-tab-btn[data-filter]');
+if (!btn || btn.dataset.filter === state.commentFilter) return;
+state.commentFilter = btn.dataset.filter;
+renderRightRail();
+alBlurSettle($('comment-list'));
+});
+$('comment-list').addEventListener('click', async (e) => {
+const btn = e.target.closest('button[data-cmt-act]');
+if (!btn) return;
+const act = btn.dataset.cmtAct;
+const threadId = btn.dataset.threadId;
+const thread = (state.comments || []).find((t) => t.id === threadId);
+if (!thread) return;
+if (act === 'locate') {
+state.focusedThreadId = threadId;
+const pos = resolveCommentWorldPos(thread);
+if (pos?.elementId && state.elements[pos.elementId]) {
+focusElementSmooth(pos.elementId); } else if (pos) {
+const rect = $('wb-svg').getBoundingClientRect();
+state.camera.panX = rect.width * 0.5 - pos.x * state.camera.zoom;
+state.camera.panY = rect.height * 0.5 - pos.y * state.camera.zoom;
+updateCameraTransform();
+}
+renderCommentPins();
+renderRightRail();
+alBlurSettle($('canvas-wrap'));
+return;
+}
+try {
+if (act === 'reply') {
+const inp = $('comment-list').querySelector(`input[data-reply-for="${cssEsc(threadId)}"]`);
+const text = (inp?.value || '').trim();
+if (!text) return;
+await postJson('_api/comments/reply', { threadId, text });
+await loadComments(); } else if (act === 'resolve' || act === 'reopen') {
+const resolved = act === 'resolve';
+await postJson('_api/comments/resolve', { threadId, resolved });
+await loadComments();
+showToast(resolved ? '已标记批注 #' + thread.n + ' 为已解决' : '已重新打开批注 #' + thread.n); } else if (act === 'send-agent') {
+setBtnBusyShimmer(btn, true);
+setSaveStatus('brand', '✦ 正在发送给 Agent…');
+try {
+const pos = resolveCommentWorldPos(thread);
+const snap = pos?.elementId && state.elements[pos.elementId]
+? { id: pos.elementId, element: state.elements[pos.elementId] }
+: null;
+await postJson('_api/comments/send', { threadId, selectionSnapshot: snap });
+const cardEl = $('comment-list').querySelector(`.cmt-card[data-thread-card="${cssEsc(threadId)}"]`);
+alSheen(cardEl || btn, 'wb-send:' + threadId + ':' + Date.now());
+showToast('已将批注 #' + thread.n + ' 发送给 Agent');
+} finally {
+setBtnBusyShimmer(btn, false);
+if (state.savingCount === 0) setSaveStatus('pass', '已保存');
+}
+} } catch (err) {
+showToast('操作失败：' + err.message);
+}
+});
+async function refreshShareModal() {
+try {
+const info = await postJson('_api/share');
+$('share-enabled-chk').checked = Boolean(info.enabled);
+$('share-role-select').value = info.role || 'commenter';
+const urlBox = $('share-url-section');
+if (info.enabled && info.url) {
+urlBox.style.display = 'flex';
+$('share-url-input').value = info.url;
+$('share-guests-info').textContent = `当前已有 ${info.guests || 0} 位内网协作成员加入`; } else {
+urlBox.style.display = 'none';
+} } catch (_) {
+$('share-url-section').style.display = 'flex';
+$('share-url-input').value = window.location.href;
+$('share-guests-info').textContent = '提示：可通过工作台顶栏或 artifact_studio share_lan 开启内网专属邀请链接。';
+}
+}
+async function updateShareSettings() {
+if (viewerRole() !== 'owner') {
+showToast('仅白板创建者可更改局域网共享权限');
+return;
+}
+try {
+const info = await apiJson('_api/share', {
+enabled: $('share-enabled-chk').checked,
+role: $('share-role-select').value
+});
+$('share-url-section').style.display = (info.enabled && info.url) ? 'flex' : 'none';
+if (info.url) $('share-url-input').value = info.url;
+showToast(info.enabled ? '已开启局域网共享链接' : '已关闭局域网共享'); } catch (err) {
+showToast('共享设置未生效：' + err.message);
+}
+}
+$('share-btn').addEventListener('click', () => {
+$('share-modal').classList.add('open');
+void refreshShareModal();
+});
+$('close-share-btn').addEventListener('click', () => $('share-modal').classList.remove('open'));
+$('share-modal').addEventListener('click', (e) => { if (e.target === $('share-modal')) $('share-modal').classList.remove('open'); });
+$('share-enabled-chk').addEventListener('change', updateShareSettings);
+$('share-role-select').addEventListener('change', updateShareSettings);
+$('copy-share-url-btn').addEventListener('click', async () => {
+const val = $('share-url-input').value;
+if (!val) return;
+try {
+await navigator.clipboard.writeText(val);
+showToast('已复制共享链接到剪贴板'); } catch (_) {
+$('share-url-input').select();
+document.execCommand('copy');
+showToast('已复制共享链接');
+}
+});
+$('ask-agent-btn').addEventListener('click', () => {
+$('agent-modal').classList.add('open');
+$('agent-prompt-input').focus();
+});
+$('close-agent-btn').addEventListener('click', () => $('agent-modal').classList.remove('open'));
+$('cancel-agent-btn').addEventListener('click', () => $('agent-modal').classList.remove('open'));
+$('agent-modal').addEventListener('click', (e) => { if (e.target === $('agent-modal')) $('agent-modal').classList.remove('open'); });
+$('agent-presets').addEventListener('click', (e) => {
+const b = e.target.closest('button[data-prompt]');
+if (b) {
+$('agent-prompt-input').value = b.dataset.prompt;
+$('agent-prompt-input').focus();
+}
+});
+$('submit-agent-btn').addEventListener('click', async () => {
+const prompt = $('agent-prompt-input').value.trim();
+if (!prompt) return;
+const sel = Array.from(state.selectedIds);
+const selContext = sel.map((id) => ({ id, ...state.elements[id] }));
+const fullPrompt = sel.length
+? `${prompt}\n\n当前用户在白板中选中的节点 (${sel.join(', ')})：${JSON.stringify(selContext)}`
+: prompt;
+const submitBtn = $('submit-agent-btn');
+setBtnBusyShimmer(submitBtn, true);
+setSaveStatus('brand', '✦ 正在发送给 Agent…');
+try {
+await postJson('_api/agent/send', {
+deliver: 'send',
+request: {
+kind: 'whiteboard_assist',
+title: '白板协同绘图请求',
+prompt: fullPrompt,
+context: { selectedIds: sel }
+}
+});
+$('agent-modal').classList.remove('open');
+$('agent-prompt-input').value = '';
+alSheen($('ask-agent-btn'), 'wb-ask:' + Date.now());
+showToast('已发送给 Agent，画布将通过实时同步自动呈现更新'); } catch (err) {
+showToast('发送失败：' + err.message);
+} finally {
+setBtnBusyShimmer(submitBtn, false);
+if (state.savingCount === 0) setSaveStatus('pass', '已保存');
+}
+});
+$('tool-palette').addEventListener('click', (e) => {
+const btn = e.target.closest('.tool-btn[data-tool]');
+if (btn) setTool(btn.dataset.tool);
+});
+$('undo-btn').addEventListener('click', () => void applyUndo());
+$('redo-btn').addEventListener('click', () => void applyRedo());
+$('snap-btn').addEventListener('click', () => {
+state.snapEnabled = !state.snapEnabled;
+$('snap-btn').classList.toggle('active', state.snapEnabled);
+showToast(state.snapEnabled ? '已开启智能对齐辅助线' : '已关闭智能对齐吸附');
+});
+$('zoom-in-btn').addEventListener('click', () => zoomAtScreenPoint(1.2));
+$('zoom-out-btn').addEventListener('click', () => zoomAtScreenPoint(1 / 1.2));
+$('zoom-reset-btn').addEventListener('click', () => {
+const rect = $('wb-svg').getBoundingClientRect();
+zoomAtScreenPoint(1 / state.camera.zoom, rect.left + rect.width * 0.5, rect.top + rect.height * 0.5);
+});
+$('zoom-fit-btn').addEventListener('click', fitCanvasToContent);
+$('toggle-minimap-btn').addEventListener('click', () => {
+state.minimapCollapsed = !state.minimapCollapsed;
+$('minimap-card').classList.toggle('collapsed', state.minimapCollapsed);
+$('toggle-minimap-btn').textContent = state.minimapCollapsed ? '展开' : '收起';
+if (!state.minimapCollapsed) renderMinimap();
+});
+function jumpMinimap(e) {
+const cvs = $('minimap-canvas');
+const rect = cvs.getBoundingClientRect();
+const cx = ((e.clientX - rect.left) / rect.width) * cvs.width;
+const cy = ((e.clientY - rect.top) / rect.height) * cvs.height;
+const tf = getMinimapTransform();
+const wx = (cx - tf.offX) / tf.scale;
+const wy = (cy - tf.offY) / tf.scale;
+const svgRect = $('wb-svg').getBoundingClientRect();
+state.camera.panX = svgRect.width * 0.5 - wx * state.camera.zoom;
+state.camera.panY = svgRect.height * 0.5 - wy * state.camera.zoom;
+updateCameraTransform();
+}
+let minimapDragging = false;
+$('minimap-canvas').addEventListener('pointerdown', (e) => {
+minimapDragging = true;
+safeCapture($('minimap-canvas'), e.pointerId);
+jumpMinimap(e);
+});
+$('minimap-canvas').addEventListener('pointermove', (e) => { if (minimapDragging) jumpMinimap(e); });
+$('minimap-canvas').addEventListener('pointerup', () => { minimapDragging = false; });
+$('board-title-input').addEventListener('keydown', (e) => {
+if (e.key === 'Enter') { e.preventDefault(); $('board-title-input').blur(); }
+});
+$('board-title-input').addEventListener('change', async () => {
+if (!canEditBoard()) return;
+const nextTitle = $('board-title-input').value.trim();
+if (!nextTitle || nextTitle === state.meta.title) {
+$('board-title-input').value = state.meta.title || '系统架构与流程白板';
+return;
+}
+state.meta.title = nextTitle;
+document.title = nextTitle + ' — 无限白板';
+await persistWrites([{ op: 'update', path: 'board/meta', patch: { title: nextTitle } }]);
+showToast('已更新白板标题');
+});
+document.addEventListener('keydown', (e) => {
+const tag = (e.target && e.target.tagName) || '';
+const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable;
+if (inInput) return;
+if (e.code === 'Space' && !state.spaceDown) {
+state.spaceDown = true;
+updateCanvasCursor();
+e.preventDefault();
+return;
+}
+const mod = e.metaKey || e.ctrlKey;
+const k = e.key.toLowerCase();
+if (mod && k === 'z') {
+e.preventDefault();
+if (e.shiftKey) void applyRedo();
+else void applyUndo();
+return;
+}
+if (mod && k === 'y') {
+e.preventDefault();
+void applyRedo();
+return;
+}
+if (mod && k === 'd') {
+e.preventDefault();
+duplicateSelection();
+return;
+}
+if (mod && k === 'a') {
+e.preventDefault();
+state.selectedIds = new Set(Object.keys(state.elements));
+renderScene();
+return;
+}
+if (e.key === 'Backspace' || e.key === 'Delete') {
+if (state.selectedIds.size) {
+e.preventDefault();
+deleteSelection();
+}
+return;
+}
+if (e.key === 'Escape') {
+state.selectedIds.clear();
+setTool('select');
+renderScene();
+return;
+}
+if (!mod && !e.altKey) {
+const map = {
+v: 'select', h: 'pan', r: 'rect', u: 'rounded',
+d: 'diamond', o: 'ellipse', n: 'note', g: 'container',
+a: 'arrow', t: 'text', p: 'stroke', c: 'comment'
+};
+if (map[k]) {
+e.preventDefault();
+setTool(map[k]);
+}
+}
+});
+document.addEventListener('keyup', (e) => {
+if (e.code === 'Space') {
+state.spaceDown = false;
+updateCanvasCursor();
+}
+});
+window.addEventListener('resize', () => updateCameraTransform());
+if (typeof MutationObserver === 'function') {
+const skinObs = new MutationObserver(() => renderScene());
+skinObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-al-skin', 'data-theme', 'data-mode'] });
+}
+function syncSessionChrome() {
+const role = viewerRole();
+const editable = canEditBoard();
+$('board-title-input').readOnly = !editable;
+const roleBadge = $('role-badge');
+if (role !== 'owner') {
+roleBadge.style.display = 'inline-flex';
+const roleZh = role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读浏览';
+roleBadge.textContent = (state.session?.viewer?.name || '协作成员') + ' · ' + roleZh; } else {
+roleBadge.style.display = 'none';
+}
+if (!editable) {
+setSaveStatus('warn', canCommentBoard() ? '评审批注模式' : '只读浏览');
+}
+updateUndoButtons();
+}
+async function loadBoardData() {
+try {
+state.session = await apiJson('_api/session'); } catch (_) {}
+try {
+const metaRes = await apiJson('_api/db/get?path=board/meta');
+if (metaRes && metaRes.data && typeof metaRes.data === 'object') {
+state.meta = {
+v: metaRes.data.v || 1,
+title: metaRes.data.title || state.session?.artifact?.title || '系统架构与流程白板',
+order: Array.isArray(metaRes.data.order) ? metaRes.data.order.map(String) : []
+}; } else if (state.session?.artifact?.title) {
+state.meta.title = state.session.artifact.title;
+} } catch (_) {}
+$('board-title-input').value = state.meta.title || '系统架构与流程白板';
+document.title = (state.meta.title || '系统架构与流程白板') + ' — 无限白板';
+try {
+const listRes = await apiJson('_api/db/list?collection=elements');
+const nextElems = {};
+for (const doc of (listRes?.documents || [])) {
+if (!doc || typeof doc.path !== 'string' || !doc.data) continue;
+const id = doc.path.replace(/^elements\//, '');
+const norm = normalizeElem(doc.data);
+if (id && norm) nextElems[id] = norm;
+}
+state.elements = nextElems;
+ensureOrderSynced(); } catch (_) {}
+syncSessionChrome();
+await loadComments();
+renderScene();
+if (!state.initialFitted) {
+state.initialFitted = true;
+requestAnimationFrame(fitCanvasToContent);
+}
+}
+async function loadComments() {
+try {
+const res = await apiJson('_api/comments');
+state.comments = Array.isArray(res.threads) ? res.threads : []; } catch (_) {
+state.comments = [];
+}
+renderCommentPins();
+renderRightRail();
+}
+function applyRemoteDbChanges(payload) {
+if (!payload || typeof payload !== 'object' || !payload.changes) return;
+const changes = payload.changes;
+for (const [docPath, val] of Object.entries(changes)) {
+if (docPath === 'board/meta' && val && typeof val === 'object') {
+if (val.title) {
+state.meta.title = String(val.title);
+if (document.activeElement !== $('board-title-input')) {
+$('board-title-input').value = state.meta.title;
+}
+document.title = state.meta.title + ' — 无限白板';
+}
+if (Array.isArray(val.order)) {
+state.meta.order = val.order.map(String);
+} } else if (docPath.startsWith('elements/')) {
+const id = docPath.slice('elements/'.length);
+if (!val) {
+delete state.elements[id];
+state.selectedIds.delete(id); } else {
+const norm = normalizeElem(val);
+if (norm) state.elements[id] = norm;
+}
+}
+}
+ensureOrderSynced();
+renderScene();
+}
+function connectLiveSSE() {
+try {
+const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
+es.addEventListener('db', (ev) => {
+try {
+const payload = JSON.parse(ev.data || '{}');
+if (payload.author === clientId) return;
+applyRemoteDbChanges(payload); } catch (_) {
+void loadBoardData();
+}
+});
+es.addEventListener('comments', (ev) => {
+try {
+const threads = JSON.parse(ev.data || '[]');
+if (Array.isArray(threads)) {
+state.comments = threads;
+renderCommentPins();
+renderRightRail();
+} } catch (_) {
+void loadComments();
+}
+}); } catch (_) {}
+}
+function renderAll() {
+renderScene();
+renderRightRail();
+}
+void loadBoardData().then(connectLiveSSE);
+})();
+</script>
+</body>
+</html>

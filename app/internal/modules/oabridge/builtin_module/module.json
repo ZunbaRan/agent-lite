@@ -2,16 +2,22 @@
   "schema_version": 3,
   "id": "artifact-studio",
   "name": "Design & Office Studio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "min_host_version": "0.9.1",
-  "description": "纯 Go 内置设计与办公产物工坊：包含 Design 无限画布 (.dc.html)、Design System 设计系统、Slides 演示文稿、Sheets 多表公式工作簿、Whiteboard 无限白板与 Verify 设计/实现双栏验收器，支持圈点红批与内网评审。",
-  "author": "Agent Lite Official (Apache-2.0 Open Artifacts Editors + Clean-Room Verify)",
+  "description": "100% 自研纯 Go 零 Node 协作工坊扩展：覆盖 Docs 多页签协作云文档（修订建议与 Word 直出）、Design 无限画布（原生标准 HTML5/CSS3/JS 多画板与交互原型）、Design System 设计系统（WCAG 对比度与令牌编译）、Slides 演示文稿（原生 16:9 .pptx 直出）、Sheets 多表公式工作簿（原生 workbook.xlsx 与 85+ 公式 + Canvas 2D 网格）、Whiteboard 无限白板与 Verify 设计/实现双栏验收器，支持圈点红批与局域网多人协同共创。",
+  "author": "Agent Lite Official (100% Self-Owned Clean-Room Pure-Go Studio Engines)",
   "seed": "#C96442",
   "skill": {
     "name": "artifact-studio",
     "entry": "SKILL.md"
   },
   "artifact_types": [
+    {
+      "slug": "docs",
+      "title": "协作云文档 (Docs)",
+      "detect": "project/doc.json",
+      "content_dir": "project"
+    },
     {
       "slug": "design",
       "title": "Design 无限画布",

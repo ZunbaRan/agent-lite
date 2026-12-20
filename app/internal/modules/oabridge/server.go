@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -17,7 +18,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -25,7 +25,13 @@ import (
 	"sync"
 	"time"
 
+	"agentlite/internal/lanhub"
 	"agentlite/internal/modelbroker"
+	"agentlite/internal/modules/oabridge/designcore"
+	"agentlite/internal/modules/oabridge/docscore"
+	"agentlite/internal/modules/oabridge/sheetscore"
+	"agentlite/internal/modules/oabridge/slidescore"
+	"agentlite/internal/modules/oabridge/wbcore"
 	"github.com/google/uuid"
 )
 
@@ -36,11 +42,6 @@ const (
 	RoleViewer    = "viewer"
 
 	secureContextShim = `<script>if(window.crypto&&!crypto.randomUUID)crypto.randomUUID=function(){var b=crypto.getRandomValues(new Uint8Array(16)),h='',i;b[6]=b[6]&15|64;b[8]=b[8]&63|128;for(i=0;i<16;i++){h+=(b[i]+256).toString(16).slice(1);if(i==3||i==5||i==7||i==9)h+='-'}return h};</script>`
-)
-
-var (
-	stableAssetAttrRe = regexp.MustCompile(`(\s(?:src|href)=["'])\./assets/`)
-	hashedAssetNameRe = regexp.MustCompile(`-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$`)
 )
 
 // Viewer describes who is accessing an artifact page.
@@ -121,16 +122,32 @@ type OpenArtifact struct {
 	DB       *DbStore
 	Comments *CommentStore
 	History  *HistoryStore
-	Sheet    *SheetHost
+	Sheet    *sheetscore.Host
+	Doc      *docscore.Host
+	Collab   *lanhub.Room
 
-	mu           sync.Mutex
-	clients      map[string]*eventClient
-	peers        map[string]*peerState
-	lastFiles    map[string]FileHashEntry
-	lastDB       map[string]string
-	lastComments string
-	lan          lanDiskState
-	agentBusy    bool
+	mu             sync.Mutex
+	clients        map[string]*eventClient
+	peers          map[string]*peerState
+	lastFiles      map[string]FileHashEntry
+	lastDB         map[string]string
+	lastComments   string
+	lan            lanDiskState
+	agentBusy      bool
+	lastWebWriteAt time.Time
+	lastAgentTouch time.Time
+	trajSeq        uint64
+}
+
+// MarkAgentDiskTouch records that an explicit oabridge Agent method just emitted
+// its own trajectory for a disk mutation, preventing duplicate rescan trajectories.
+func (a *OpenArtifact) MarkAgentDiskTouch() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.lastAgentTouch = time.Now()
+	a.mu.Unlock()
 }
 
 // OpenRequest configures opening or creating a studio artifact folder.
@@ -165,6 +182,7 @@ type Server struct {
 	loopbackLn  net.Listener
 	lanSrv      *http.Server
 	lanLn       net.Listener
+	lanHub      *lanhub.Hub
 
 	byID         map[string]*OpenArtifact
 	byToken      map[string]*OpenArtifact
@@ -185,12 +203,18 @@ func NewServer(broker modelbroker.Broker, downloadsDir string, onWake func(WakeE
 		broker:       broker,
 		downloads:    downloadsDir,
 		onWake:       onWake,
+		lanHub:       lanhub.NewHub(),
 		byID:         map[string]*OpenArtifact{},
 		byToken:      map[string]*OpenArtifact{},
 		byRoot:       map[string]*OpenArtifact{},
 		byShareToken: map[string]*OpenArtifact{},
 		stopWatch:    make(chan struct{}),
 	}
+}
+
+// LANHub returns the Studio server's embedded realtime collaboration hub.
+func (s *Server) LANHub() *lanhub.Hub {
+	return s.lanHub
 }
 
 func (s *Server) SetBroker(b modelbroker.Broker) {
@@ -297,6 +321,9 @@ func (s *Server) Close() error {
 		if art.Sheet != nil {
 			art.Sheet.Close()
 		}
+		if art.Collab != nil {
+			art.Collab.Close()
+		}
 		art.mu.Lock()
 		for _, cl := range art.clients {
 			cl.close()
@@ -317,6 +344,9 @@ func (s *Server) Close() error {
 	}
 	if lanSrv != nil {
 		_ = lanSrv.Close()
+	}
+	if s.lanHub != nil {
+		_ = s.lanHub.Close()
 	}
 	return nil
 }
@@ -351,7 +381,7 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		artType = detected
 	}
 	if !IsStudioType(artType) {
-		return OpenResult{}, fmt.Errorf("unknown or missing studio artifact type %q (expected design, design-system, slides, sheets, whiteboard, or verify)", artType)
+		return OpenResult{}, fmt.Errorf("unknown or missing studio artifact type %q (expected docs, design, design-system, slides, sheets, whiteboard, or verify)", artType)
 	}
 
 	title := strings.TrimSpace(req.Title)
@@ -359,26 +389,8 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		if title == "" {
 			title = filepath.Base(absRoot)
 		}
-		cores, cerr := getCoresVM()
-		if cerr != nil {
-			return OpenResult{}, cerr
-		}
-		contentDir, files, serr := cores.Scaffold(artType, title)
-		if serr != nil {
+		if serr := ScaffoldArtifact(absRoot, artType, title); serr != nil {
 			return OpenResult{}, serr
-		}
-		proj := NewProjectStore(absRoot)
-		for relName, content := range files {
-			dst, rerr := proj.ResolveJailed(path.Join(contentDir, relName))
-			if rerr != nil {
-				return OpenResult{}, rerr
-			}
-			if _, statErr := os.Stat(dst); statErr == nil {
-				continue
-			}
-			if werr := writeFileAtomic(dst, []byte(content), 0o644); werr != nil {
-				return OpenResult{}, werr
-			}
 		}
 	}
 	if title == "" {
@@ -411,16 +423,26 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		peers:     map[string]*peerState{},
 	}
 	switch artType {
+	case TypeDocs:
+		dh, derr := docscore.NewHost(absRoot, func(ev string, payload any) {
+			s.emit(art, ev, payload, "")
+		})
+		if derr != nil {
+			return OpenResult{}, derr
+		}
+		art.Doc = dh
+		art.History = NewHistoryStore(proj)
 	case TypeWhiteboard:
 		art.DB = NewDbStore(proj)
 		art.History = NewHistoryStore(proj)
 	case TypeSheets:
-		sh, serr := NewSheetHost(proj, title, func(frame map[string]any) {
-			s.emit(art, "sheet", frame, "")
-		})
+		sh, serr := sheetscore.NewHost(absRoot)
 		if serr != nil {
 			return OpenResult{}, serr
 		}
+		sh.SetFrameCallback(func(frame map[string]any) {
+			s.emit(art, "sheet", frame, "")
+		})
 		art.Sheet = sh
 	default:
 		art.History = NewHistoryStore(proj)
@@ -432,6 +454,18 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 	}
 	art.lastComments = readRawIfExists(filepath.Join(absRoot, "comments.json"))
 	art.loadLANState()
+	if s.lanHub != nil {
+		collabRoom, _ := s.lanHub.CreateRoom(lanhub.RoomSpec{
+			RoomID:      art.ID,
+			ModuleID:    BuiltinModuleID,
+			Kind:        "collab",
+			Name:        title,
+			DefaultRole: RoleCommenter,
+			HostID:      "owner",
+			HostName:    "创建者",
+		}, false)
+		art.Collab = collabRoom
+	}
 
 	metaBytes, _ := json.MarshalIndent(map[string]any{
 		"id":    art.ID,
@@ -449,6 +483,9 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		}
 		if prev.Sheet != nil {
 			prev.Sheet.Close()
+		}
+		if prev.Collab != nil {
+			prev.Collab.Close()
 		}
 	}
 	s.byID[art.ID] = art
@@ -612,37 +649,7 @@ func (s *Server) lanInfoLocked(art *OpenArtifact) LANShareInfo {
 }
 
 func detectLANIPv4s() []string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var primary, tailnet []string
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			ipNet, ok := addr.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip4 := ipNet.IP.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
-				continue
-			}
-			s := ip4.String()
-			if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-				tailnet = append(tailnet, s)
-			} else {
-				primary = append(primary, s)
-			}
-		}
-	}
-	return append(primary, tailnet...)
+	return lanhub.DetectLANIPv4s()
 }
 
 func (a *OpenArtifact) loadLANState() {
@@ -703,6 +710,9 @@ func (s *Server) watchLoop() {
 				art.mu.Lock()
 				hasClients := len(art.clients) > 0
 				art.mu.Unlock()
+				if !hasClients && art.Collab != nil && len(art.Collab.Peers()) > 0 {
+					hasClients = true
+				}
 				if hasClients {
 					active = append(active, art)
 				}
@@ -755,6 +765,8 @@ func (s *Server) rescanArtifact(art *OpenArtifact) {
 			}
 		}
 		art.lastDB = nowDB
+		recentAgentTouch := time.Since(art.lastAgentTouch) < 850*time.Millisecond
+		recentWebWrite := time.Since(art.lastWebWriteAt) < 850*time.Millisecond
 		art.mu.Unlock()
 		if len(dbChanges) > 0 {
 			epoch, seq := art.DB.Order()
@@ -764,6 +776,9 @@ func (s *Server) rescanArtifact(art *OpenArtifact) {
 				"epoch":   epoch,
 				"seq":     seq + 1,
 			}, "")
+			if !recentAgentTouch && !recentWebWrite {
+				art.EmitAgentTrajectory("db_rescan", "", art.Title, fmt.Sprintf("同步更新了 %d 处白板图元", len(dbChanges)), "done")
+			}
 		}
 		return
 	}
@@ -793,6 +808,8 @@ func (s *Server) rescanArtifact(art *OpenArtifact) {
 		}
 	}
 	art.lastFiles = nextListing
+	recentAgentTouch := time.Since(art.lastAgentTouch) < 850*time.Millisecond
+	recentWebWrite := time.Since(art.lastWebWriteAt) < 850*time.Millisecond
 	art.mu.Unlock()
 
 	if len(changes) > 0 {
@@ -804,6 +821,38 @@ func (s *Server) rescanArtifact(art *OpenArtifact) {
 			"changes": changes,
 			"author":  "agent",
 		}, "")
+		if art.Doc != nil {
+			if docState, derr := art.Doc.ReadState(); derr == nil {
+				s.emit(art, "doc", docState, "")
+			}
+			if !recentAgentTouch && !recentWebWrite {
+				sort.Strings(changedPaths)
+				emittedDoc := false
+				for _, rel := range changedPaths {
+					if strings.HasPrefix(rel, "project/pages/") && strings.HasSuffix(strings.ToLower(rel), ".md") {
+						tKey, tLabel := targetForStudioPath(art.Type, rel)
+						art.EmitAgentTrajectory("doc_rescan", tKey, tLabel, "同步更新了文档页签 "+tLabel, "done")
+						emittedDoc = true
+						break
+					}
+				}
+				if !emittedDoc {
+					art.EmitAgentTrajectory("doc_rescan", "", art.Title, "同步更新了云文档内容", "done")
+				}
+			}
+			return
+		}
+		if !recentAgentTouch && !recentWebWrite {
+			sort.Strings(changedPaths)
+			for _, rel := range changedPaths {
+				if (strings.HasSuffix(rel, "/canvas.json") || strings.HasSuffix(rel, "/deck.json")) && len(changedPaths) > 1 {
+					continue
+				}
+				tKey, tLabel := targetForStudioPath(art.Type, rel)
+				art.EmitAgentTrajectory("file_edit", tKey, tLabel, "修改了 "+tLabel, "done")
+				break
+			}
+		}
 	}
 }
 
@@ -927,22 +976,56 @@ func roleAllowsWrite(role, route string) bool {
 		return true
 	}
 	switch route {
-	case "_api/presence", "_api/room/emit", "_api/sheet/read":
+	case "_api/presence", "_api/room/emit", "_api/sheet/read", "_api/sheet/state",
+		"_api/sheet/export", "_api/doc/export", "_api/slides/export", "_api/wb/export.svg",
+		"_api/share":
+		// Note: _api/share enforces RoleOwner inside handler when mutating sharing state.
 		return true
 	case "_api/sheet/widget":
 		// Read/projection checked inside handler for non-editors
 		return true
 	case "_api/comments/create", "_api/comments/reply", "_api/comments/edit",
 		"_api/comments/react", "_api/comments/resolve", "_api/comments/move",
-		"_api/comments/remove", "_api/comments/send":
+		"_api/comments/remove", "_api/comments/send", "_api/collab/agent-act",
+		"_api/doc/suggest", "_api/agent/send":
 		return role == RoleCommenter || role == RoleEditor
-	case "_api/publish", "_api/assets", "_api/db/write", "_api/sheet/send",
+	case "_api/publish", "_api/assets", "_api/upload", "_api/db/write",
+		"_api/sheet/send", "_api/sheet/update", "_api/sheet/import",
 		"_api/history/restore", "_api/history/note", "_api/history/dismiss",
-		"_api/design/system-copy":
+		"_api/design/system-copy", "_api/ds/generate":
 		return role == RoleEditor
 	default:
+		if strings.HasPrefix(route, "_api/doc/") {
+			return role == RoleEditor
+		}
 		return false
 	}
+}
+
+func isAgentActorRequest(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-AgentLite-Actor-Kind")), "agent") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("kind")), "agent")
+}
+
+func agentIdentityForViewer(r *http.Request, viewer Viewer) (actorID, actorName, ownerName string) {
+	ownerName = viewer.Name
+	if viewer.Role == RoleOwner && ownerName == "Owner" {
+		ownerName = "创建者"
+	}
+	actorName = strings.TrimSpace(r.Header.Get("X-AgentLite-Actor-Name"))
+	if actorName == "" {
+		if viewer.Role == RoleOwner {
+			actorName = "✦ Agent Lite"
+		} else {
+			actorName = "✦ " + ownerName + " 的 Agent"
+		}
+	} else if !strings.HasPrefix(actorName, "✦") {
+		actorName = "✦ " + actorName
+	}
+	actorID = "agent:" + viewer.ID
+	return actorID, actorName, ownerName
 }
 
 func (s *Server) viewerForRequest(art *OpenArtifact, r *http.Request, isLANListener bool) (Viewer, error) {
@@ -954,6 +1037,33 @@ func (s *Server) viewerForRequest(art *OpenArtifact, r *http.Request, isLANListe
 	if !art.lan.Enabled || art.lan.Token == "" {
 		return Viewer{}, newHTTPError(403, "not_granted", "此产物尚未开启局域网共享评审。", nil)
 	}
+	role := art.lan.Role
+	if role == "" {
+		role = RoleCommenter
+	}
+	// Support headless LAN peer Agents via X-AgentLite-Share-Token or ?share_token=<token>.
+	shareTok := strings.TrimSpace(r.Header.Get("X-AgentLite-Share-Token"))
+	if shareTok == "" {
+		shareTok = strings.TrimSpace(r.URL.Query().Get("share_token"))
+	}
+	if shareTok != "" && subtle.ConstantTimeCompare([]byte(shareTok), []byte(art.lan.Token)) == 1 {
+		actorName := strings.TrimSpace(r.Header.Get("X-AgentLite-Actor-Name"))
+		if actorName == "" {
+			actorName = strings.TrimSpace(r.URL.Query().Get("name"))
+		}
+		if actorName == "" {
+			actorName = "局域网协作成员"
+		}
+		if runes := []rune(actorName); len(runes) > 36 {
+			actorName = string(runes[:36])
+		}
+		idSuffix := sha256Hex([]byte(actorName))[:8]
+		return Viewer{
+			ID:   "peer-" + idSuffix,
+			Name: actorName,
+			Role: role,
+		}, nil
+	}
 	ck, err := r.Cookie(guestCookieName(art.Root))
 	if err != nil || ck.Value == "" {
 		return Viewer{}, newHTTPError(403, "not_granted", "请通过分享链接输入署名后访问。", nil)
@@ -961,10 +1071,6 @@ func (s *Server) viewerForRequest(art *OpenArtifact, r *http.Request, isLANListe
 	idx := slices.IndexFunc(art.lan.Guests, func(g lanGuestRecord) bool { return g.Secret == ck.Value })
 	if idx < 0 {
 		return Viewer{}, newHTTPError(403, "not_granted", "评审会话已过期或链接已重置，请重新打开分享链接。", nil)
-	}
-	role := art.lan.Role
-	if role == "" {
-		role = RoleCommenter
 	}
 	g := art.lan.Guests[idx]
 	return Viewer{
@@ -979,10 +1085,10 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 		return newHTTPError(403, "not_granted", "Unknown loopback Host.", nil)
 	}
 	rawPath := strings.TrimPrefix(r.URL.Path, "/")
-	if rawPath == "" || rawPath == "favicon.ico" {
+	if rawPath == "" || rawPath == "favicon.ico" || strings.HasSuffix(rawPath, "/favicon.ico") {
 		setBaseHeaders(w)
-		if rawPath == "favicon.ico" {
-			w.WriteHeader(http.StatusNotFound)
+		if rawPath != "" {
+			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -998,32 +1104,20 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 		}
 	}
 
-	// 1. Shared static editor bundles: `/_open-artifacts/editors/<type>/assets/...`
-	if len(segments) >= 5 && segments[0] == "_open-artifacts" && segments[1] == "editors" && segments[3] == "assets" {
-		editorType := segments[2]
-		if !IsStudioType(editorType) {
-			return newHTTPError(404, "not_found", "Unknown editor type.", nil)
-		}
-		relAsset := path.Join(append([]string{"editors", editorType, "assets"}, segments[4:]...)...)
-		data, ok := ReadEmbeddedAsset(relAsset)
-		if !ok {
-			return newHTTPError(404, "not_found", "Asset not found.", nil)
-		}
+	// 0. Multiplayer cursor & AI Agent trajectory overlay JS SDK: `/_lan/collab-overlay.js`
+	if rawPath == "_lan/collab-overlay.js" {
+		js := lanhub.CollabOverlayJS()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", mimeOfPath(relAsset))
-		if hashedAssetNameRe.MatchString(path.Base(relAsset)) {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
+			_, _ = io.WriteString(w, js)
 		}
 		return nil
 	}
 
-	// 2. LAN share invite link: `/s/<shareToken>`
+	// 1. LAN share invite link: `/s/<shareToken>`
 	if len(segments) == 2 && segments[0] == "s" {
 		return s.handleShareInvite(w, r, segments[1])
 	}
@@ -1075,14 +1169,13 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 	}
 
 	if len(rest) > 0 && rest[len(rest)-1] == "support.js" {
-		data, ok := ReadEmbeddedAsset("support.js")
-		if !ok {
-			return newHTTPError(404, "not_found", "support.js not found.", nil)
-		}
+		data := designcore.SupportJS()
 		setBaseHeaders(w)
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
 		return nil
 	}
 
@@ -1108,11 +1201,10 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 
 	file := rel
 	if file == "" || file == "index.html" {
-		rawHTML, ok := ReadEmbeddedAsset(path.Join("editors", art.Type, "index.html"))
-		if !ok {
-			return newHTTPError(503, "unavailable", fmt.Sprintf("Editor %q missing from embedded bundle.", art.Type), nil)
+		page, ok := EditorHTMLForType(art.Type)
+		if !ok || page == "" {
+			return newHTTPError(503, "unavailable", fmt.Sprintf("Editor %q unavailable.", art.Type), nil)
 		}
-		page := stableAssetAttrRe.ReplaceAllString(string(rawHTML), "${1}/_open-artifacts/editors/"+art.Type+"/assets/")
 		skin := NormalizeHostSkin(r.URL.Query().Get("al_skin"))
 		if skin == "" && !isLANListener {
 			skin = s.HostSkin()
@@ -1128,31 +1220,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 		return nil
 	}
 
-	data, ok := ReadEmbeddedAsset(path.Join("editors", art.Type, file))
-	if !ok {
-		return newHTTPError(404, "not_found", "Not found.", nil)
-	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", mimeOfPath(file))
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(data)
-	}
-	return nil
-}
-
-func injectHeadShim(htmlText string) string {
-	lower := strings.ToLower(htmlText)
-	idx := strings.Index(lower, "<head")
-	if idx < 0 {
-		return secureContextShim + htmlText
-	}
-	gt := strings.IndexByte(htmlText[idx:], '>')
-	if gt < 0 {
-		return secureContextShim + htmlText
-	}
-	pos := idx + gt + 1
-	return htmlText[:pos] + secureContextShim + htmlText[pos:]
+	return newHTTPError(404, "not_found", "Not found.", nil)
 }
 
 func (s *Server) handleBlobServe(w http.ResponseWriter, r *http.Request, id string, isLANListener bool) error {
@@ -1371,6 +1439,9 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		if art.Sheet != nil {
 			stores["sheet"] = true
 		}
+		if art.Doc != nil {
+			stores["doc"] = true
+		}
 		if viewer.Role == RoleOwner && hasBroker {
 			stores["sample"] = true
 		}
@@ -1427,6 +1498,7 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		}
 		if len(hashes) > 0 {
 			art.mu.Lock()
+			art.lastWebWriteAt = time.Now()
 			if art.lastFiles == nil {
 				art.lastFiles = map[string]FileHashEntry{}
 			}
@@ -1447,8 +1519,22 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			}
 			art.Title = ReadIndexTitle(art.Root, art.Type)
 			art.mu.Unlock()
+			authorKind := "person"
+			if isAgentActorRequest(r) {
+				authorKind = "agent"
+				aID, aName, oName := agentIdentityForViewer(r, viewer)
+				sort.Strings(touched)
+				for _, rel := range touched {
+					if (strings.HasSuffix(rel, "/canvas.json") || strings.HasSuffix(rel, "/deck.json")) && len(touched) > 1 {
+						continue
+					}
+					tKey, tLabel := targetForStudioPath(art.Type, rel)
+					art.EmitAgentTrajectoryAs(aID, aName, oName, "publish", tKey, tLabel, "更新了 "+tLabel, "done", 0, 0)
+					break
+				}
+			}
 			if art.History != nil {
-				art.History.RecordProjectFiles(touched, HistoryAuthor{Kind: "person", ID: viewer.ID, Name: viewer.Name}, 0)
+				art.History.RecordProjectFiles(touched, HistoryAuthor{Kind: authorKind, ID: viewer.ID, Name: viewer.Name}, 0)
 			}
 			s.emit(art, "files", map[string]any{
 				"changes": hashes,
@@ -1457,7 +1543,7 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		}
 		return sendJSON(w, http.StatusOK, map[string]any{"hashes": hashes})
 
-	case "_api/assets":
+	case "_api/assets", "_api/upload":
 		if r.Method != http.MethodPost {
 			return newHTTPError(405, "invalid", "POST only.", nil)
 		}
@@ -1486,6 +1572,66 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 
 	case "_api/events":
 		return s.handleEventsStream(art, w, r, viewer)
+
+	case "_api/collab/ws":
+		if art.Collab == nil {
+			return newHTTPError(503, "unavailable", "Collab room is not initialized.", nil)
+		}
+		q := r.URL.Query()
+		tab := strings.TrimSpace(q.Get("tab"))
+		peerID := viewer.ID
+		if tab != "" {
+			if len(tab) > 12 {
+				tab = tab[:12]
+			}
+			peerID = peerID + "-" + tab
+		}
+		dispName := viewer.Name
+		if viewer.Role == RoleOwner && dispName == "Owner" {
+			dispName = "创建者"
+		}
+		if viewer.Role == RoleOwner && strings.TrimSpace(q.Get("name")) != "" {
+			dispName = strings.TrimSpace(q.Get("name"))
+		}
+		kind := "human"
+		ownerName := dispName
+		if isAgentActorRequest(r) {
+			kind = "agent"
+			_, dispName, ownerName = agentIdentityForViewer(r, viewer)
+		}
+		r2 := r.Clone(r.Context())
+		q2 := r2.URL.Query()
+		q2.Set("peer_id", peerID)
+		q2.Set("name", dispName)
+		q2.Set("kind", kind)
+		q2.Set("owner", ownerName)
+		r2.URL.RawQuery = q2.Encode()
+		art.Collab.ServeWS(w, r2, viewer.Role)
+		return nil
+
+	case "_api/collab/agent-act":
+		if r.Method != http.MethodPost {
+			return newHTTPError(405, "invalid", "POST only.", nil)
+		}
+		if art.Collab == nil {
+			return newHTTPError(503, "unavailable", "Collab room is not initialized.", nil)
+		}
+		var act lanhub.AgentTrajectoryEvent
+		if err := readJSONBody(r, 128<<10, &act); err != nil {
+			return err
+		}
+		aID, aName, oName := agentIdentityForViewer(r, viewer)
+		if strings.TrimSpace(act.ActorID) == "" {
+			act.ActorID = aID
+		}
+		if strings.TrimSpace(act.ActorName) == "" {
+			act.ActorName = aName
+		}
+		if strings.TrimSpace(act.OwnerName) == "" {
+			act.OwnerName = oName
+		}
+		art.EmitAgentTrajectoryAs(act.ActorID, act.ActorName, act.OwnerName, act.ActionKind, act.TargetKey, act.TargetLabel, act.Summary, act.Phase, act.NormX, act.NormY)
+		return sendJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	case "_api/presence":
 		if r.Method != http.MethodPost {
@@ -1631,6 +1777,7 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			return err
 		}
 		art.mu.Lock()
+		art.lastWebWriteAt = time.Now()
 		art.lastDB = art.DB.ReadAllText()
 		art.Title = ReadIndexTitle(art.Root, art.Type)
 		art.mu.Unlock()
@@ -1641,6 +1788,10 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 				"epoch":   epoch,
 				"seq":     seq,
 			}, body.Client)
+			if isAgentActorRequest(r) {
+				aID, aName, oName := agentIdentityForViewer(r, viewer)
+				art.EmitAgentTrajectoryAs(aID, aName, oName, "db_write", "", art.Title, fmt.Sprintf("更新了 %d 处白板图元", len(changes)), "done", 0, 0)
+			}
 		}
 		return sendJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
@@ -1663,11 +1814,35 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		if err := readJSONBody(r, 20<<20, &body); err != nil {
 			return err
 		}
-		thread, err := art.Comments.Create(body.Input, CommentAuthor{Kind: "person", Name: viewer.Name})
+		author := CommentAuthor{Kind: "person", Name: viewer.Name}
+		isAgent := isAgentActorRequest(r)
+		if isAgent {
+			_, aName, _ := agentIdentityForViewer(r, viewer)
+			author = CommentAuthor{Kind: "agent", Name: strings.TrimSpace(strings.TrimPrefix(aName, "✦"))}
+		}
+		thread, err := art.Comments.Create(body.Input, author)
 		if err != nil {
 			return err
 		}
 		s.syncCommentsCacheAndBroadcast(art)
+		if isAgent {
+			aID, aName, oName := agentIdentityForViewer(r, viewer)
+			lbl := strings.TrimSpace(thread.Label)
+			summary := fmt.Sprintf("添加了批注 #%d", thread.N)
+			if lbl != "" {
+				summary = fmt.Sprintf("在「%s」添加了批注 #%d", lbl, thread.N)
+			}
+			art.EmitAgentTrajectoryAs(aID, aName, oName, "comment_create", "comment:"+strconv.Itoa(thread.N), fmt.Sprintf("#%d %s", thread.N, lbl), summary, "done", 0, 0)
+		} else if art.Collab != nil {
+			disp := viewer.Name
+			if viewer.Role == RoleOwner && disp == "Owner" {
+				disp = "创建者"
+			}
+			art.Collab.EmitRoomEvent(lanhub.Participant{ID: viewer.ID, Name: disp, Role: viewer.Role}, lanhub.RoomEvent{
+				Kind:    "comment_create",
+				Payload: map[string]any{"n": thread.N, "label": thread.Label},
+			})
+		}
 		return sendJSON(w, http.StatusOK, map[string]any{"thread": thread})
 
 	case "_api/comments/reply":
@@ -1684,11 +1859,21 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		if err := readJSONBody(r, 20<<20, &body); err != nil {
 			return err
 		}
-		thread, err := art.Comments.Reply(body.ThreadID, body.Text, CommentAuthor{Kind: "person", Name: viewer.Name}, body.To, body.Assignee, body.Annotation, false)
+		author := CommentAuthor{Kind: "person", Name: viewer.Name}
+		isAgent := isAgentActorRequest(r)
+		if isAgent {
+			_, aName, _ := agentIdentityForViewer(r, viewer)
+			author = CommentAuthor{Kind: "agent", Name: strings.TrimSpace(strings.TrimPrefix(aName, "✦"))}
+		}
+		thread, err := art.Comments.Reply(body.ThreadID, body.Text, author, body.To, body.Assignee, body.Annotation, false)
 		if err != nil {
 			return err
 		}
 		s.syncCommentsCacheAndBroadcast(art)
+		if isAgent {
+			aID, aName, oName := agentIdentityForViewer(r, viewer)
+			art.EmitAgentTrajectoryAs(aID, aName, oName, "comment_reply", "comment:"+strconv.Itoa(thread.N), fmt.Sprintf("#%d", thread.N), fmt.Sprintf("回复了批注 #%d", thread.N), "done", 0, 0)
+		}
 		return sendJSON(w, http.StatusOK, map[string]any{"thread": thread})
 
 	case "_api/comments/asset":
@@ -1745,11 +1930,25 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		if err := readJSONBody(r, 256<<10, &body); err != nil {
 			return err
 		}
-		thread, err := art.Comments.SetResolved(body.ThreadID, body.Resolved, CommentAuthor{Kind: "person", Name: viewer.Name})
+		author := CommentAuthor{Kind: "person", Name: viewer.Name}
+		isAgent := isAgentActorRequest(r)
+		if isAgent {
+			_, aName, _ := agentIdentityForViewer(r, viewer)
+			author = CommentAuthor{Kind: "agent", Name: strings.TrimSpace(strings.TrimPrefix(aName, "✦"))}
+		}
+		thread, err := art.Comments.SetResolved(body.ThreadID, body.Resolved, author)
 		if err != nil {
 			return err
 		}
 		s.syncCommentsCacheAndBroadcast(art)
+		if isAgent {
+			aID, aName, oName := agentIdentityForViewer(r, viewer)
+			verb := "标记解决批注 #" + strconv.Itoa(thread.N)
+			if !body.Resolved {
+				verb = "重新打开批注 #" + strconv.Itoa(thread.N)
+			}
+			art.EmitAgentTrajectoryAs(aID, aName, oName, "comment_resolve", "comment:"+strconv.Itoa(thread.N), fmt.Sprintf("#%d", thread.N), verb, "done", 0, 0)
+		}
 		return sendJSON(w, http.StatusOK, map[string]any{"thread": thread})
 
 	case "_api/comments/move":
@@ -1933,6 +2132,103 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 	case "_api/history/dismiss":
 		return sendJSON(w, http.StatusOK, map[string]any{"ok": true})
 
+	// ---------- LAN Share Info / Toggle Route ----------
+	case "_api/share":
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			info, err := s.GetLANShare(art.ID)
+			if err != nil {
+				return err
+			}
+			return sendJSON(w, http.StatusOK, info)
+		}
+		if r.Method != http.MethodPost {
+			return newHTTPError(405, "invalid", "GET or POST only.", nil)
+		}
+		var body struct {
+			Enabled    *bool  `json:"enabled"`
+			Role       string `json:"role"`
+			ResetToken bool   `json:"reset_token"`
+			ResetAlt   bool   `json:"resetToken"`
+		}
+		if err := readJSONBody(r, 16<<10, &body); err != nil {
+			return err
+		}
+		if body.Enabled == nil && strings.TrimSpace(body.Role) == "" && !body.ResetToken && !body.ResetAlt {
+			info, err := s.GetLANShare(art.ID)
+			if err != nil {
+				return err
+			}
+			return sendJSON(w, http.StatusOK, info)
+		}
+		if viewer.Role != RoleOwner {
+			return newHTTPError(403, "not_granted", "仅创建者可更改局域网共享权限。", nil)
+		}
+		enabled := true
+		if body.Enabled != nil {
+			enabled = *body.Enabled
+		}
+		info, err := s.SetLANShare(art.ID, enabled, strings.ToLower(strings.TrimSpace(body.Role)), body.ResetToken || body.ResetAlt)
+		if err != nil {
+			return err
+		}
+		return sendJSON(w, http.StatusOK, info)
+
+	// ---------- Slides PowerPoint (.pptx) Export Route ----------
+	case "_api/slides/export":
+		if art.Type != TypeSlides {
+			return newHTTPError(404, "not_found", "This artifact is not a Slides deck.", nil)
+		}
+		fileName, data, err := slidescore.ExportPPTX(art.Root)
+		if err != nil {
+			return err
+		}
+		setBaseHeaders(w)
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q; filename*=UTF-8''%s`, "presentation.pptx", url.PathEscape(fileName)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+		return nil
+
+	// ---------- Design System Compile Route ----------
+	case "_api/ds/generate":
+		if r.Method != http.MethodPost {
+			return newHTTPError(405, "invalid", "POST only.", nil)
+		}
+		if art.Type != TypeDesignSystem {
+			return newHTTPError(404, "not_found", "This artifact is not a Design System.", nil)
+		}
+		written, err := s.GenerateDesignSystem(art.Root)
+		if err != nil {
+			return err
+		}
+		return sendJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"files":     written,
+			"generated": written,
+		})
+
+	// ---------- Whiteboard Standalone SVG Export Route ----------
+	case "_api/wb/export.svg":
+		if art.DB == nil {
+			return newHTTPError(404, "not_found", "This artifact is not a Whiteboard.", nil)
+		}
+		svgBytes, err := wbcore.ExportSVG(art.DB.ReadAllText())
+		if err != nil {
+			return err
+		}
+		setBaseHeaders(w)
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="whiteboard.svg"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(svgBytes)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(svgBytes)
+		}
+		return nil
+
 	// ---------- Design System Copy Route ----------
 	case "_api/design/system-copy":
 		var body struct {
@@ -1943,68 +2239,6 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			return err
 		}
 		return s.handleDesignSystemCopy(art, body.Namespace, body.Action, viewer, w)
-
-	// ---------- Sheets Workbook Routes ----------
-	case "_api/sheet/read", "_api/sheet/send", "_api/sheet/widget", "_api/sheet/import":
-		if art.Sheet == nil {
-			return newHTTPError(404, "not_found", "This artifact is not a Sheet.", nil)
-		}
-		if r.Method != http.MethodPost {
-			return newHTTPError(405, "invalid", "POST only.", nil)
-		}
-		sv := SheetViewer{
-			ID:      viewer.ID,
-			Name:    viewer.Name,
-			CanEdit: viewer.Role == RoleOwner || viewer.Role == RoleEditor,
-			IsOwner: viewer.Role == RoleOwner,
-		}
-		if route == "_api/sheet/import" {
-			if !sv.CanEdit {
-				return newHTTPError(403, "not_writer", "Only editors can import an Excel file.", nil)
-			}
-			defer r.Body.Close()
-			raw, err := io.ReadAll(io.LimitReader(r.Body, 50<<20))
-			if err != nil || len(raw) < 4 {
-				return newHTTPError(400, "invalid", "Invalid .xlsx upload.", nil)
-			}
-			name := filepath.Base(r.URL.Query().Get("name"))
-			if !strings.HasSuffix(strings.ToLower(name), ".xlsx") {
-				name += ".xlsx"
-			}
-			dst, rerr := art.Proj.ResolveJailed(path.Join("sheet", "imports", name))
-			if rerr != nil {
-				return rerr
-			}
-			if werr := writeFileAtomic(dst, raw, 0o644); werr != nil {
-				return werr
-			}
-			relPath := "sheet/imports/" + name
-			s.fireWake(WakeEvent{
-				ArtifactID:    art.ID,
-				ArtifactType:  art.Type,
-				ArtifactTitle: art.Sheet.Title(),
-				Root:          art.Root,
-				SessionID:     art.SessionID,
-				SenderName:    viewer.Name,
-				SenderRole:    viewer.Role,
-				Title:         "导入 Excel 文件 " + name,
-				Prompt:        fmt.Sprintf("用户在 Sheets 工作簿 (%s) 中选择了导入 Excel 文件 `%s`，请解析该文件并将内容写入当前工作簿。", art.Root, filepath.Join(art.Root, relPath)),
-				Deliver:       "send",
-			})
-			return sendJSON(w, http.StatusOK, map[string]any{"path": relPath, "sentToAgent": true})
-		}
-		var reqMap map[string]any
-		if err := readJSONBody(r, 64<<20, &reqMap); err != nil {
-			return err
-		}
-		switch route {
-		case "_api/sheet/read":
-			return sendJSON(w, http.StatusOK, art.Sheet.PageRead(reqMap, sv))
-		case "_api/sheet/send":
-			return sendJSON(w, http.StatusOK, art.Sheet.PageSend(reqMap, sv))
-		case "_api/sheet/widget":
-			return sendJSON(w, http.StatusOK, art.Sheet.PageWidget(reqMap, sv))
-		}
 
 	// ---------- HostBroker Model Sampling Routes (`_api/sample*`) ----------
 	case "_api/sample/state":
@@ -2036,6 +2270,55 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			return newHTTPError(403, "not_granted", "Only the owner can use connectors.", nil)
 		}
 		return sendJSON(w, http.StatusOK, map[string]any{"servers": []any{}})
+	}
+
+	if strings.HasPrefix(route, "_api/sheet/") {
+		if art.Sheet == nil {
+			return newHTTPError(404, "not_found", "This artifact is not a Sheet.", nil)
+		}
+		sv := SheetViewer{
+			ID:      viewer.ID,
+			Name:    viewer.Name,
+			CanEdit: viewer.Role == RoleOwner || viewer.Role == RoleEditor,
+			IsOwner: viewer.Role == RoleOwner,
+		}
+		handled, summary, err := art.Sheet.ServeAPI(route, w, r, sv)
+		if err != nil {
+			return err
+		}
+		if handled {
+			if summary != "" && isAgentActorRequest(r) {
+				aID, aName, oName := agentIdentityForViewer(r, viewer)
+				art.EmitAgentTrajectoryAs(aID, aName, oName, "sheet_api", "", art.Sheet.Title(), summary, "done", 0, 0)
+			}
+			return nil
+		}
+	}
+
+	if strings.HasPrefix(route, "_api/doc/") {
+		if art.Doc == nil {
+			return newHTTPError(404, "not_found", "This artifact is not a Docs project.", nil)
+		}
+		canEdit := viewer.Role == RoleOwner || viewer.Role == RoleEditor || (route == "_api/doc/suggest" && viewer.Role == RoleCommenter)
+		handled, summary, err := art.Doc.ServeAPI(route, w, r, viewer.ID, viewer.Name, canEdit)
+		if err != nil {
+			return err
+		}
+		if handled {
+			if r.Method == http.MethodPost && route != "_api/doc/export" && summary != "" {
+				nextListing, _ := art.Proj.List()
+				art.mu.Lock()
+				art.lastWebWriteAt = time.Now()
+				art.lastFiles = nextListing
+				art.Title = ReadIndexTitle(art.Root, art.Type)
+				art.mu.Unlock()
+			}
+			if summary != "" && isAgentActorRequest(r) {
+				aID, aName, oName := agentIdentityForViewer(r, viewer)
+				art.EmitAgentTrajectoryAs(aID, aName, oName, "doc_api", "", art.Title, summary, "done", 0, 0)
+			}
+			return nil
+		}
 	}
 
 	return newHTTPError(404, "not_found", fmt.Sprintf("Unknown route %s.", route), nil)
@@ -2341,6 +2624,7 @@ func (s *Server) handleSampleStream(art *OpenArtifact, w http.ResponseWriter, r 
 
 	callID := "smp_" + randomHex(8)
 	writeLine(map[string]any{"t": "start", "sample": callID})
+	art.EmitAgentTrajectory("sample", "", art.Title, "正在执行画布 AI 生成…", "start")
 
 	caller := modelbroker.Caller{
 		ModuleID:        BuiltinModuleID,
@@ -2396,6 +2680,7 @@ func (s *Server) handleSampleStream(art *OpenArtifact, w http.ResponseWriter, r 
 		"truncated":        false,
 		"modelTierApplied": appliedTier,
 	})
+	art.EmitAgentTrajectory("sample", "", art.Title, "完成画布 AI 生成", "done")
 	return nil
 }
 

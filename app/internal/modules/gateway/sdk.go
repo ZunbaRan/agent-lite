@@ -30,6 +30,13 @@ const sdkJS = `(() => {
   function applyTheme(theme) {
     if (!theme) return;
     themeVersion++;
+    if (typeof theme.skin === 'string' && theme.skin) {
+      document.documentElement.setAttribute('data-al-skin', theme.skin);
+    }
+    if (typeof theme.mode === 'string' && (theme.mode === 'dark' || theme.mode === 'light')) {
+      document.documentElement.setAttribute('data-theme', theme.mode);
+      document.documentElement.style.colorScheme = theme.mode;
+    }
     const vars = theme.cssVars || theme.css_vars || theme.vars || theme.css || theme.colors || theme;
     for (const [key, value] of Object.entries(vars)) {
       if (typeof value !== 'string' && typeof value !== 'number') continue;
@@ -145,6 +152,29 @@ const sdkJS = `(() => {
     return iterator;
   }
 
+  let collabScriptPromise = null;
+  function ensureCollabRuntime() {
+    if (window.AgentLiteCollab) return Promise.resolve(window.AgentLiteCollab);
+    if (collabScriptPromise) return collabScriptPromise;
+    collabScriptPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/_sdk/agentlite-collab.js';
+      s.onload = () => resolve(window.AgentLiteCollab);
+      s.onerror = () => reject(new Error('Failed to load agentlite-collab.js'));
+      (document.head || document.documentElement).appendChild(s);
+    });
+    return collabScriptPromise;
+  }
+
+  function toBase64(bytes) {
+    let bin = '';
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    for (let i = 0; i < u8.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
   const keyPath = key => 'storage/kv/' + encodeURIComponent(key);
   const host = {
     ready, on,
@@ -172,10 +202,66 @@ const sdkJS = `(() => {
       del: key => json(keyPath(key), 'DELETE'),
       list: async (prefix = '') => (await json('storage/kv?prefix=' + encodeURIComponent(prefix))).keys
     },
+    blobs: {
+      async put(data, contentType = 'application/octet-stream') {
+        if (typeof Blob !== 'undefined' && data instanceof Blob) {
+          const buf = await data.arrayBuffer();
+          return json('storage/blobs', 'POST', {data_base64: toBase64(buf), content_type: data.type || contentType});
+        }
+        if (typeof data === 'string') {
+          return json('storage/blobs', 'POST', {data_base64: data, content_type: contentType});
+        }
+        return json('storage/blobs', 'POST', {data_base64: toBase64(data), content_type: contentType});
+      },
+      list: async () => (await json('storage/blobs')).blobs,
+      del: id => json('storage/blobs/' + encodeURIComponent(id), 'DELETE'),
+    },
+    agent: {
+      wake: ({title = '', prompt, deliver = 'send', blobIds = []}) =>
+        json('agent/wake', 'POST', {title, prompt, deliver, blob_ids: blobIds}),
+      draft: (prompt, title = '') =>
+        json('agent/wake', 'POST', {title, prompt, deliver: 'draft'}),
+      reportActivity: (activity, roomId = '') =>
+        json('agent/activity', 'POST', {room_id: roomId, activity}),
+    },
+    lan: {
+      info: () => json('lan/info'),
+      rooms: () => json('lan/rooms'),
+      discover: () => json('lan/rooms/discover', 'POST', {}),
+      openRoom: (opts = {}) => json('lan/rooms/open', 'POST', opts),
+      closeRoom: roomId => json('lan/rooms/' + encodeURIComponent(roomId), 'DELETE'),
+      async wsUrlForRoom(roomIdOrRemoteWsUrl, name = '') {
+        const {ticket} = await json('lan/ws-ticket', 'POST', {name});
+        const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+        if (/^wss?:\/\//i.test(roomIdOrRemoteWsUrl)) {
+          return proto + location.host + '/v1/lan/ws/_remote?ticket=' + encodeURIComponent(ticket) + '&ws_url=' + encodeURIComponent(roomIdOrRemoteWsUrl);
+        }
+        return proto + location.host + '/v1/lan/ws/' + encodeURIComponent(roomIdOrRemoteWsUrl) + '?ticket=' + encodeURIComponent(ticket);
+      },
+      async createInterpolator(opts) {
+        const rt = await ensureCollabRuntime();
+        return rt.createInterpolator(opts);
+      },
+    },
+    collab: {
+      async mountOverlay(roomIdOrWsUrl, opts = {}) {
+        const rt = await ensureCollabRuntime();
+        let wsUrl = roomIdOrWsUrl;
+        if (!/^wss?:\/\//i.test(wsUrl)) {
+          wsUrl = await host.lan.wsUrlForRoom(roomIdOrWsUrl, opts.name || '');
+        }
+        return rt.mountCollabOverlay({...opts, wsUrl});
+      },
+      reportAgentActivity: (activity, roomId = '') =>
+        json('agent/activity', 'POST', {room_id: roomId, activity}),
+    },
     project: {current: () => json('project/current')},
     ui: {
       openPage: page_id => json('ui/open-page', 'POST', {page_id}),
-      openSurface: page_id => json('ui/open-surface', 'POST', {page_id})
+      openSurface: page_id => json('ui/open-surface', 'POST', {page_id}),
+      toast: message => json('ui/toast', 'POST', {message}),
+      copyText: text => json('ui/clipboard', 'POST', {text}),
+      openExternal: url => json('ui/open-external', 'POST', {url}),
     }
   };
   window.AgentLite = {...host, host};

@@ -14,10 +14,23 @@ import (
 	"agentlite/internal/sysmgr"
 )
 
-const builtinArtifactStudioCatalogLine = "- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share interactive Design (.dc.html), Design System (tokens.json), Slides, Sheets, Whiteboard, and Verify artifacts via artifact_studio.\n"
+const builtinArtifactStudioCatalogLine = "- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share interactive Docs, Design (.html), Design System (tokens.json), Slides, Sheets, Whiteboard, and Verify artifacts via artifact_studio.\n"
 
-func readBuiltinStudioSkillFallback(id string) (string, string, bool) {
-	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), "module:"))
+func normalizeModuleSkillID(id string) string {
+	clean := strings.TrimSpace(id)
+	for _, pfx := range []string{"module:", "plugin:", "app:"} {
+		if strings.HasPrefix(clean, pfx) {
+			return strings.TrimSpace(strings.TrimPrefix(clean, pfx))
+		}
+	}
+	return clean
+}
+
+func (s *Server) readBuiltinStudioSkillFallback(id string) (string, string, bool) {
+	if !s.isArtifactStudioEnabled() {
+		return "", "", false
+	}
+	clean := normalizeModuleSkillID(id)
 	if clean != oabridge.BuiltinModuleID {
 		return "", "", false
 	}
@@ -43,7 +56,7 @@ func (s *Server) SetSkillRuntime(agentDir, pluginsDir string, disabledSkills, di
 }
 
 type skillReadIn struct {
-	ID string `json:"id" jsonschema:"skill ID from Skills index (e.g. agent-lite-design, plugin:<id>); empty to list"`
+	ID string `json:"id" jsonschema:"skill ID (e.g. module:artifact-studio, plugin:<id>); empty to list"`
 }
 
 func (s *Server) addSkillTools() {
@@ -72,7 +85,7 @@ func (s *Server) addSkillTools() {
 				}
 				if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 					sb.WriteString(msp.ModuleSkillCatalogSection())
-				} else {
+				} else if s.isArtifactStudioEnabled() {
 					sb.WriteString("\nInstalled Modules:\n" + builtinArtifactStudioCatalogLine)
 				}
 				if s.appContainer != nil {
@@ -94,7 +107,7 @@ func (s *Server) addSkillTools() {
 					if skID, content, found := msp.ReadModuleSkill(strings.TrimPrefix(id, "module:")); found {
 						return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 					}
-				} else if skID, content, found := readBuiltinStudioSkillFallback(id); found {
+				} else if skID, content, found := s.readBuiltinStudioSkillFallback(id); found {
 					return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 				}
 			}
@@ -112,16 +125,17 @@ func (s *Server) addSkillTools() {
 				return textResult(sk.Content, map[string]any{"id": sk.ID, "source": sk.Source})
 			}
 
-			// 2b. Fallback lookup for module or appkit skill by bare ID without overwriting user skills
+			// 2b. Fallback lookup for module or appkit skill by bare ID or plugin:/module:/app: alias without overwriting user skills
+			bareID := normalizeModuleSkillID(id)
 			if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
-				if skID, content, found := msp.ReadModuleSkill(id); found {
+				if skID, content, found := msp.ReadModuleSkill(bareID); found {
 					return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 				}
-			} else if skID, content, found := readBuiltinStudioSkillFallback(id); found {
+			} else if skID, content, found := s.readBuiltinStudioSkillFallback(bareID); found {
 				return textResult(content, map[string]any{"id": "module:" + skID, "source": "module"})
 			}
 			if s.appContainer != nil {
-				if appID, content, found := s.appContainer.ReadAppSkill(id); found {
+				if appID, content, found := s.appContainer.ReadAppSkill(bareID); found {
 					return textResult(content, map[string]any{"id": "app:" + appID, "source": "appkit"})
 				}
 			}
@@ -135,7 +149,7 @@ func (s *Server) addSkillTools() {
 			}
 			if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 				sb.WriteString(msp.ModuleSkillCatalogSection())
-			} else {
+			} else if s.isArtifactStudioEnabled() {
 				sb.WriteString("\nInstalled Modules:\n" + builtinArtifactStudioCatalogLine)
 			}
 			if s.appContainer != nil {

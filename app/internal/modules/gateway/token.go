@@ -49,6 +49,8 @@ type TokenManager struct {
 
 func NewTokenManager() *TokenManager { return &TokenManager{} }
 
+func readCryptoRand(p []byte) (int, error) { return rand.Read(p) }
+
 func (m *TokenManager) Issue(grant SessionGrant) (string, error) {
 	if strings.TrimSpace(grant.ModuleID) == "" || (grant.CallerKind != "webview" && grant.CallerKind != "sidecar") {
 		return "", errors.New("invalid module or caller kind")

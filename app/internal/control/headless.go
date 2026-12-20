@@ -16,6 +16,7 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pigo"
 	"agentlite/internal/apps"
+	"agentlite/internal/artifact"
 	"agentlite/internal/botcoord"
 	"agentlite/internal/botpool"
 	"agentlite/internal/botroom"
@@ -24,6 +25,8 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
+	"agentlite/internal/modules"
+	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/quick"
 	"agentlite/internal/scriptcheck"
@@ -67,11 +70,12 @@ type Headless struct {
 	mcpSt   *sysmgr.MCPStore
 	skSt    *sysmgr.SkillStore
 	connSt  *sysmgr.ConnectorStore
-	reg     *capability.Registry
-	mcpSrv  *mcpserver.Server
-	pb      *pbhost.Host
-	appKit  *appkit.Container
-	botSvc  *botpool.Service
+	reg       *capability.Registry
+	mcpSrv    *mcpserver.Server
+	artifacts *artifact.Service
+	pb        *pbhost.Host
+	appKit    *appkit.Container
+	botSvc    *botpool.Service
 
 	mu         sync.Mutex
 	settingsMu sync.Mutex
@@ -147,9 +151,15 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	}
 	h.connSt = sysmgr.NewConnectorStore(agentDir, h.mcpSt, h.skSt)
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
+	if artSvc, aerr := artifact.Open(filepath.Join(dataDir, "artifacts")); aerr == nil {
+		h.artifacts = artSvc
+		h.mcpSrv.SetArtifactService(artSvc)
+	}
 	h.mcpSrv.SetConnectorStore(h.connSt)
 	h.mcpSrv.SetMemoryStore(mem)
 	h.mcpSrv.SetSessionDB(sessDB)
+	h.mcpSrv.SetArtifactStudioEnabled(h.IsArtifactStudioEnabled)
+	h.mcpSrv.SetSkillRuntime(agentDir, filepath.Join(dataDir, "plugins"), h.disabledSkillsMap, h.disabledAppsMap)
 	h.mcpSrv.SetAllowedRootsResolver(func(sessionID string) []string {
 		var roots []string
 		h.sessMu.Lock()
@@ -204,6 +214,10 @@ func (h *Headless) Close() error {
 		}
 	}
 	h.closeAppContainer()
+	if h.artifacts != nil {
+		_ = h.artifacts.Close()
+		h.artifacts = nil
+	}
 	if h.sessDB != nil {
 		_ = h.sessDB.Close()
 	}
@@ -547,7 +561,7 @@ func (h *Headless) ensureBackendForSessionLocked(rec SessionSummary) (agent.Back
 	model := mapStr(st, "model", "deepseek-v4-flash")
 	thinking := mapStr(st, "thinking", "low")
 	h.mcpSrv.SetWebSearch(func() string { return apiKey })
-	h.mcpSrv.SetSkillRuntime(h.agentDir, filepath.Join(h.dataDir, "plugins"), nil, nil)
+	h.mcpSrv.SetSkillRuntime(h.agentDir, filepath.Join(h.dataDir, "plugins"), h.disabledSkillsMap, h.disabledAppsMap)
 
 	sDir := h.sessionDir
 	if rec.ID != "" && rec.ID != "main" {
@@ -2507,6 +2521,119 @@ func (h *Headless) resolveOrMaterializeBotSessionLocked(disk *headlessSessionsDi
 	return rec, true
 }
 
+func (h *Headless) disabledSkillsMap() map[string]bool {
+	out := map[string]bool{}
+	if h == nil {
+		return out
+	}
+	st := h.readSettingsMap()
+	for _, id := range mapStringSlice(st, "disabled_skills") {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func (h *Headless) disabledAppsMap() map[string]bool {
+	out := map[string]bool{}
+	if h == nil {
+		return out
+	}
+	st := h.readSettingsMap()
+	for _, id := range mapStringSlice(st, "disabled_apps") {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func isModuleDisabledInStateJSON(statePath, modID string) (bool, bool) {
+	b, err := os.ReadFile(statePath)
+	if err != nil || len(b) == 0 {
+		return false, false
+	}
+	var root map[string]any
+	if json.Unmarshal(b, &root) != nil || root == nil {
+		return false, false
+	}
+	checkVal := func(v any) (bool, bool) {
+		switch tv := v.(type) {
+		case bool:
+			return !tv, true
+		case map[string]any:
+			if en, ok := tv["enabled"].(bool); ok {
+				return !en, true
+			}
+			if dis, ok := tv["disabled"].(bool); ok {
+				return dis, true
+			}
+		}
+		return false, false
+	}
+	for _, key := range []string{modID, "module:" + modID, "plugin:" + modID} {
+		if v, exists := root[key]; exists {
+			if dis, ok := checkVal(v); ok {
+				return dis, true
+			}
+		}
+		if mods, ok := root["modules"].(map[string]any); ok {
+			if v, exists := mods[key]; exists {
+				if dis, ok := checkVal(v); ok {
+					return dis, true
+				}
+			}
+		}
+	}
+	if disList, ok := root["disabled"].([]any); ok {
+		for _, item := range disList {
+			if s, ok := item.(string); ok {
+				s = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s), "module:"), "plugin:")
+				if s == modID {
+					return true, true
+				}
+			}
+		}
+	}
+	return false, false
+}
+
+// IsArtifactStudioEnabled reports whether the built-in `artifact-studio` module
+// is enabled in Headless settings and module registry state files.
+func (h *Headless) IsArtifactStudioEnabled() bool {
+	if h == nil {
+		return false
+	}
+	modID := oabridge.BuiltinModuleID
+	for _, m := range []map[string]bool{h.disabledAppsMap(), h.disabledSkillsMap()} {
+		if m[modID] || m["module:"+modID] || m["plugin:"+modID] {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for _, base := range []string{h.workspaceDir, h.dataDir} {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			continue
+		}
+		modDir := filepath.Clean(filepath.Join(base, "modules"))
+		if seen[modDir] {
+			continue
+		}
+		seen[modDir] = true
+		if rec, found, err := modules.NewStateStore(modDir).GetInstalled(modID); err == nil && found && !rec.Enabled {
+			return false
+		}
+		if dis, ok := isModuleDisabledInStateJSON(filepath.Join(modDir, "state.json"), modID); ok && dis {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 	memSnap := ""
 	if h.mem != nil {
@@ -2515,6 +2642,7 @@ func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 	if memSnap == "" {
 		memSnap = "(No saved user preferences yet.)"
 	}
+	studioEnabled := h.IsArtifactStudioEnabled()
 	if kind == "bot" {
 		if bp, ok := h.resolveBotProfileForSession(sessID); ok {
 			var prefix string
@@ -2523,16 +2651,20 @@ func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 			} else {
 				prefix = botroster.BuildBotSystemPrompt(bp, nil)
 			}
+			studioLine := ""
+			if studioEnabled {
+				studioLine = "- For Design & Office Studio projects (`docs` multi-tab cloud documents with Track-Changes, `design` standard HTML5 `.html` artboards/prototypes, `design-system` `tokens.json`, `slides` 1920x1080 decks, `sheets` formula workbooks, `whiteboard` diagrams, or `verify` acceptance boards), ALWAYS call `skill_read(\"module:artifact-studio\")` FIRST (before calling `artifact_studio`), build/validate via `artifact_studio` (`check` `problems: 0`), and finish directly without external headless browser loops. For quick single-file inline calculators/simulators, deliver self-contained zero-CDN HTML/CSS/JS/SVG via `send_widget` (run `artifact_visual_qa` at most once; do not run Playwright screenshot loops unless asked).\n"
+			}
 			tail := "## Specialist Execution & Verification Rules\n" +
 				"- You have full local execution (`bash`, `read`, `write`, `edit`, `grep`, `find`, `ls`, `subagent`, `bg_proc_*`) plus `quick_calc`, `web_search`, `memory`, `artifact_studio`, `artifact_manage`, `send_file`, `send_media`, `send_widget`, and `show_card`.\n" +
 				"- Use `quick_calc` for arithmetic, unit conversions, and time zones; verify code changes with real tests (`pytest`, `go test -race`, `node --test`) and keep git repos clean (`__pycache__`/temp files removed before final commits).\n" +
-				"- For Design & Office Studio projects (`design` `.dc.html` artboards/prototypes, `design-system` `tokens.json`, `slides` 1920x1080 decks, `sheets` formula workbooks, `whiteboard` diagrams, or `verify` acceptance boards), ALWAYS call `skill_read(\"artifact-studio\")` FIRST (before calling `artifact_studio`), build/validate via `artifact_studio` (`check` `problems: 0`), and finish directly without external headless browser loops. For quick single-file inline calculators/simulators, deliver self-contained zero-CDN HTML/CSS/JS/SVG via `send_widget` (run `artifact_visual_qa` at most once; do not run Playwright screenshot loops unless asked).\n" +
+				studioLine +
 				"- User Profile (USER.md):\n" + memSnap
 			return strings.TrimSpace(prefix) + "\n\n" + tail
 		}
 	}
 	renderTemplate := func(raw string, isWB bool) string {
-		disabled := map[string]bool{}
+		disabled := h.disabledSkillsMap()
 		if isWB {
 			for _, ex := range []string{"agent-lite-design", "agent-lite-app-builder", "agent-lite-proactive", "agent-lite-check-script", "koi-pond", "pixel-stroll", "legal-practice"} {
 				disabled[ex] = true
@@ -2542,7 +2674,9 @@ func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 		if h.skSt != nil {
 			skillsIdx = h.skSt.CatalogSection(disabled)
 		}
-		skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
+		if studioEnabled {
+			skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Docs, Design (.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
+		}
 		out := strings.Replace(raw, "{{skills}}", skillsIdx, 1)
 		out = strings.Replace(out, "{{memory}}", memSnap, 1)
 		if h.reg != nil {
@@ -2550,18 +2684,28 @@ func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 		} else {
 			out = strings.Replace(out, "{{capabilities}}", "", 1)
 		}
+		if !studioEnabled {
+			var filtered []string
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "module:artifact-studio") {
+					continue
+				}
+				filtered = append(filtered, line)
+			}
+			out = strings.Join(filtered, "\n")
+		}
 		return out
 	}
 	if kind == "workbench" {
 		if b, err := os.ReadFile(filepath.Join(h.agentDir, "SYSTEM_WORKBENCH.md")); err == nil && len(strings.TrimSpace(string(b))) > 0 {
 			return renderTemplate(string(b), true)
 		}
-		return "You are Agent Lite in Workbench (Workspace) Mode — a focused engineering and document-production agent. Default cwd is the bound workspace directory. Deliver code, files, and traditional versioned Artifacts cleanly without personal-life CRUD tools."
+		return renderTemplate(DefaultWorkbenchSystemPrompt, true)
 	}
 	if b, err := os.ReadFile(filepath.Join(h.agentDir, "SYSTEM.md")); err == nil && len(strings.TrimSpace(string(b))) > 0 {
 		return renderTemplate(string(b), false)
 	}
-	return "You are Agent Lite, a high-precision local AI agent on macOS. Use quick_calc for arithmetic/timezones, verify work with local tools, and respond concisely in the user's language."
+	return renderTemplate(DefaultSystemPrompt, false)
 }
 
 func (h *Headless) UpdateBot(ctx context.Context, req BotUpdateRequest) (botroster.BotProfile, error) {

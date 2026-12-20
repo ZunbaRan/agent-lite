@@ -1,127 +1,58 @@
-// Package oabridge implements Agent Lite's zero-Node, pure-Go Design & Office
-// Studio runtime compatible with Open Artifacts static editors (Apache-2.0)
-// and Agent Lite's clean-room Verify side-by-side acceptance viewer.
+// Package oabridge implements Agent Lite's 100% self-owned, zero-Node, pure-Go
+// (`CGO_ENABLED=0`) Design & Office Collaborative Studio runtime across 7 Studio
+// project types: `docs`, `design`, `design-system`, `slides`, `sheets`,
+// `whiteboard`, and `verify`.
 package oabridge
 
 import (
-	"archive/zip"
-	"bytes"
 	"embed"
-	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"agentlite/internal/modules"
+	"agentlite/internal/modules/oabridge/designcore"
+	"agentlite/internal/modules/oabridge/docscore"
+	"agentlite/internal/modules/oabridge/dscore"
+	"agentlite/internal/modules/oabridge/sheetscore"
+	"agentlite/internal/modules/oabridge/slidescore"
+	"agentlite/internal/modules/oabridge/wbcore"
 )
 
-//go:embed assets/assets.zip
-var embeddedAssetsZip []byte
+//go:embed verify_ui/index.html
+var embeddedVerifyHTML string
 
 //go:embed builtin_module/*
 var embeddedBuiltinModuleFS embed.FS
 
 const (
 	BuiltinModuleID      = "artifact-studio"
-	BuiltinModuleVersion = "1.0.0"
+	BuiltinModuleVersion = "2.0.0"
 )
 
-type assetArchive struct {
-	once  sync.Once
-	err   error
-	files map[string]*zip.File
-	wasm  []byte
-	cores []byte
-}
-
-var globalAssets assetArchive
-
-func (a *assetArchive) init() error {
-	a.once.Do(func() {
-		zr, err := zip.NewReader(bytes.NewReader(embeddedAssetsZip), int64(len(embeddedAssetsZip)))
-		if err != nil {
-			a.err = fmt.Errorf("open embedded studio assets.zip: %w", err)
-			return
-		}
-		a.files = make(map[string]*zip.File, len(zr.File))
-		for _, f := range zr.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			clean := path.Clean(strings.TrimPrefix(f.Name, "./"))
-			a.files[clean] = f
-			if a.wasm == nil && strings.HasPrefix(clean, "editors/sheets/assets/open_artifacts_sheets_bg") && strings.HasSuffix(clean, ".wasm") {
-				data, rerr := readZipEntry(f)
-				if rerr != nil {
-					a.err = rerr
-					return
-				}
-				a.wasm = data
-			}
-		}
-		if cf, ok := a.files["oa_cores.bundle.js"]; ok {
-			data, rerr := readZipEntry(cf)
-			if rerr != nil {
-				a.err = rerr
-				return
-			}
-			a.cores = data
-		} else {
-			a.err = errors.New("missing oa_cores.bundle.js in embedded studio assets.zip")
-		}
-	})
-	return a.err
-}
-
-func readZipEntry(f *zip.File) ([]byte, error) {
-	rc, err := f.Open()
-	if err != nil {
-		return nil, err
+// EditorHTMLForType returns the self-owned single-file Chinese 4-skin Web editor
+// HTML for one of the 7 Studio artifact types.
+func EditorHTMLForType(artType string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(artType)) {
+	case TypeDocs:
+		return docscore.EditorHTML(), true
+	case TypeSheets:
+		return sheetscore.EditorHTML(), true
+	case TypeWhiteboard:
+		return wbcore.EditorHTML(), true
+	case TypeDesign:
+		return designcore.EditorHTML(), true
+	case TypeSlides:
+		return slidescore.EditorHTML(), true
+	case TypeDesignSystem:
+		return dscore.EditorHTML(), true
+	case TypeVerify:
+		return embeddedVerifyHTML, true
+	default:
+		return "", false
 	}
-	defer rc.Close()
-	return io.ReadAll(rc)
-}
-
-// ReadEmbeddedAsset reads one static file from the embedded studio zip archive.
-func ReadEmbeddedAsset(rel string) ([]byte, bool) {
-	if err := globalAssets.init(); err != nil {
-		return nil, false
-	}
-	clean := path.Clean(strings.TrimPrefix(rel, "/"))
-	if clean == "." || strings.HasPrefix(clean, "..") {
-		return nil, false
-	}
-	f, ok := globalAssets.files[clean]
-	if !ok {
-		return nil, false
-	}
-	data, err := readZipEntry(f)
-	if err != nil {
-		return nil, false
-	}
-	return data, true
-}
-
-func sheetsWasmBytes() ([]byte, error) {
-	if err := globalAssets.init(); err != nil {
-		return nil, err
-	}
-	if len(globalAssets.wasm) == 0 {
-		return nil, errors.New("open_artifacts_sheets_bg.wasm not found in embedded assets")
-	}
-	return globalAssets.wasm, nil
-}
-
-func coresBundleBytes() ([]byte, error) {
-	if err := globalAssets.init(); err != nil {
-		return nil, err
-	}
-	return globalAssets.cores, nil
 }
 
 // BuiltinModuleFiles returns the embedded module.json, SKILL.md, LICENSE, and NOTICE.

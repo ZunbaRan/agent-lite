@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -15,13 +18,16 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/artifact/formats"
+	"agentlite/internal/mcpserver"
 	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/theme"
 )
 
 const (
-	artifactStudioModuleID = oabridge.BuiltinModuleID
-	artifactStudioPageID   = "studio"
+	artifactStudioModuleID        = oabridge.BuiltinModuleID
+	artifactStudioPageID          = "studio"
+	studioDisabledFallbackMessage = mcpserver.StudioDisabledFallbackMessage
 )
 
 func init() {
@@ -68,6 +74,40 @@ func (s *Shell) studioState() *studioShellState {
 	return st
 }
 
+func (s *Shell) isArtifactStudioEnabled() bool {
+	if s == nil {
+		return false
+	}
+	mod, ok := s.moduleRegistry().Lookup(artifactStudioModuleID)
+	return ok && mod.Enabled
+}
+
+// IsArtifactStudioEnabled implements mcpserver.ArtifactStudioEnableChecker.
+func (s *Shell) IsArtifactStudioEnabled() bool {
+	return s.isArtifactStudioEnabled()
+}
+
+func studioTypeShortBadge(typ string) string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case oabridge.TypeDocs:
+		return "文档"
+	case oabridge.TypeDesign:
+		return "设计"
+	case oabridge.TypeDesignSystem:
+		return "规范"
+	case oabridge.TypeSlides:
+		return "演示"
+	case oabridge.TypeSheets:
+		return "表格"
+	case oabridge.TypeWhiteboard:
+		return "白板"
+	case oabridge.TypeVerify:
+		return "验收"
+	default:
+		return "工坊"
+	}
+}
+
 // ArtifactStudioServer returns the pure-Go oabridge runtime bound to this Shell's
 // HostBroker and session wakeup router.
 func (s *Shell) ArtifactStudioServer() *oabridge.Server {
@@ -83,9 +123,50 @@ func (s *Shell) ArtifactStudioServer() *oabridge.Server {
 	skin := theme.Skin()
 	srv := oabridge.NewServer(s.ModelBroker(), "", s.handleStudioWakeEvent)
 	srv.SetHostSkin(skin)
+	mcpserver.RegisterStudioServerEnabledFunc(srv, s.isArtifactStudioEnabled)
 	st.srv = srv
 	st.lastSkin = skin
 	return st.srv
+}
+
+func (s *Shell) destroyAllStudioWebViews() {
+	if s == nil {
+		return
+	}
+	studioStateMu.Lock()
+	st := studioStates[s]
+	studioStateMu.Unlock()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	if len(st.webviews) == 0 && len(st.onWinClose) == 0 {
+		st.mu.Unlock()
+		return
+	}
+	wvs := make([]*mygo.WebView, 0, len(st.webviews))
+	for k, wv := range st.webviews {
+		delete(st.webviews, k)
+		if wv != nil {
+			wvs = append(wvs, wv)
+		}
+	}
+	offs := make([]func(), 0, len(st.onWinClose))
+	for w, off := range st.onWinClose {
+		delete(st.onWinClose, w)
+		if off != nil {
+			offs = append(offs, off)
+		}
+	}
+	st.mu.Unlock()
+	for _, off := range offs {
+		off()
+	}
+	for _, wv := range wvs {
+		if !wv.IsDestroyed() {
+			wv.Destroy()
+		}
+	}
 }
 
 func (s *Shell) closeArtifactStudio() {
@@ -127,6 +208,7 @@ func (s *Shell) closeArtifactStudio() {
 		}
 	}
 	if srv != nil {
+		mcpserver.RegisterStudioServerEnabledFunc(srv, nil)
 		_ = srv.Close()
 	}
 }
@@ -134,7 +216,7 @@ func (s *Shell) closeArtifactStudio() {
 // OnStudioArtifactOpened is called when `artifact_studio` creates or opens an artifact
 // inside a session so Workboard's right split pane focuses it immediately.
 func (s *Shell) OnStudioArtifactOpened(sessionID string, res oabridge.OpenResult) {
-	if s == nil || strings.TrimSpace(res.Root) == "" {
+	if !s.isArtifactStudioEnabled() || strings.TrimSpace(res.Root) == "" {
 		return
 	}
 	st := s.studioState()
@@ -158,18 +240,24 @@ func (s *Shell) OnStudioArtifactOpened(sessionID string, res oabridge.OpenResult
 	})
 }
 
-func (s *Shell) clearStudioPreferForSession(sessionID string) {
+// SetStudioPreference controls whether Workbench's right split pane prefers
+// displaying an interactive Studio project over the open native single-file viewer.
+func (s *Shell) SetStudioPreference(sessionID string, prefer bool) {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	st := s.studioState()
 	st.mu.Lock()
-	st.preferStudio[sessionID] = false
+	st.preferStudio[strings.TrimSpace(sessionID)] = prefer
 	st.mu.Unlock()
 }
 
+func (s *Shell) clearStudioPreferForSession(sessionID string) {
+	s.SetStudioPreference(sessionID, false)
+}
+
 func (s *Shell) wbSelectStudioArtifact(root string) {
-	if s == nil || strings.TrimSpace(root) == "" {
+	if !s.isArtifactStudioEnabled() || strings.TrimSpace(root) == "" {
 		return
 	}
 	sid := s.activeSessID()
@@ -228,7 +316,7 @@ func (s *Shell) handleStudioWakeEvent(ev oabridge.WakeEvent) {
 
 // workspaceStudioArtifacts discovers all studio artifacts in the active session's workspace.
 func (s *Shell) workspaceStudioArtifacts() []oabridge.DetectedArtifact {
-	if s == nil {
+	if !s.isArtifactStudioEnabled() {
 		return nil
 	}
 	rec := s.activeSession()
@@ -279,11 +367,16 @@ func shortenStudioPillTitle(title string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
-func (s *Shell) activeStudioArtifactForWorkbench() (oabridge.OpenResult, []oabridge.DetectedArtifact, bool) {
-	if s == nil {
-		return oabridge.OpenResult{}, nil, false
+func (s *Shell) hasTraditionalWorkbenchDoc(sessionID string) bool {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return false
 	}
-	if mod, ok := s.moduleRegistry().Lookup(artifactStudioModuleID); ok && !mod.Enabled {
+	return s.artifactUI != nil && s.artifactUI.board != nil && s.artifactUI.board.doc != nil && s.artifactUI.board.doc.session == sessionID
+}
+
+func (s *Shell) activeStudioArtifactForWorkbench() (oabridge.OpenResult, []oabridge.DetectedArtifact, bool) {
+	if !s.isArtifactStudioEnabled() {
+		s.destroyAllStudioWebViews()
 		return oabridge.OpenResult{}, nil, false
 	}
 	sid := s.activeSessID()
@@ -297,8 +390,7 @@ func (s *Shell) activeStudioArtifactForWorkbench() (oabridge.OpenResult, []oabri
 	prefer := st.preferStudio[sid]
 	st.mu.Unlock()
 
-	hasTradDoc := s.artifactUI != nil && s.artifactUI.board != nil && s.artifactUI.board.doc != nil && s.artifactUI.board.doc.session == sid
-	if hasTradDoc && !prefer {
+	if s.hasTraditionalWorkbenchDoc(sid) && !prefer {
 		return oabridge.OpenResult{}, list, false
 	}
 
@@ -476,6 +568,20 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 
 			ui.Spacer()
 
+			if slot == "wb.preview" && s.hasTraditionalWorkbenchDoc(s.activeSessID()) {
+				backText := s.tr("返回文件预览", "Back to File")
+				ui.Box().Key("studio-back-file-"+res.ID).Role(ui.RoleButton).Label(backText).Style(
+					style.Padding(3, 8), style.Radius(8), style.Background(theme.SurfaceContainer),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Children(func() {
+					ui.Text(backText).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2))
+				}).OnClick(func() {
+					s.SetStudioPreference(s.activeSessID(), false)
+					s.invalidateRight()
+					s.invalidate()
+				})
+			}
+
 			// LAN Intranet Review Toggle + Default `commenter` <-> `editor` Permission Switch
 			lanBg, lanFg := theme.SurfaceContainer, theme.Ink2
 			lanText := s.tr("内网评审", "LAN")
@@ -605,20 +711,25 @@ func (s *Shell) artifactStudioModuleWithShell() AgentLiteModule {
 		Version:       oabridge.BuiltinModuleVersion,
 		Author:        "Agent Lite Official",
 		Seed:          "#C96442",
-		Description:   "纯 Go 零 Node 内置工坊：覆盖 Design 无限画布 (.dc.html)、Design System 设计系统、Slides 演示文稿、Sheets 多表公式工作簿、Whiteboard 无限白板与 Verify 设计/实现双栏验收器，支持圈点红批与内网评审。",
+		Description:   "100% 自研纯 Go 零 Node 协作工坊扩展：覆盖 Docs 多页签协作云文档（修订建议与 Word 直出）、Design 无限画布（原生标准 HTML5 画板与原型）、Design System 设计系统、Slides 演示文稿（原生 .pptx 直出）、Sheets 多表公式工作簿（原生 workbook.xlsx）、Whiteboard 无限白板与 Verify 设计/实现双栏验收器，支持圈点红批与局域网多人协同共创。",
 		Enabled:       true,
 		SkillName:     artifactStudioModuleID,
 		SkillMarkdown: skillMD,
 		Actions: []ModuleActionSpec{
 			{Name: "list", Description: "列出当前已打开与工作区内的所有设计与办公工坊产物", ReadOnly: true},
-			{Name: "create", Description: "新建一套工坊产物（type: design|design-system|slides|sheets|whiteboard|verify）", ParamsHint: `{"type":"design","title":"结账流程改版"}`},
+			{Name: "create", Description: "新建一套工坊产物（type: docs|design|design-system|slides|sheets|whiteboard|verify）", ParamsHint: `{"type":"docs","title":"Q4 产品规划方案"}`},
+			{Name: "doc_read", Description: "读取协作云文档页签正文、目录大纲、字数统计与修订建议状态", ParamsHint: `{"root":"..."}`, ReadOnly: true},
+			{Name: "doc_write", Description: "新建或更新协作云文档页签 Markdown 正文", ParamsHint: `{"root":"...","tab_id":"main","tab_title":"正文","content":"# 标题\n"}`},
+			{Name: "doc_suggest", Description: "向协作云文档提交一条修订建议卡片（红绿对比，用户可接受或拒绝）", ParamsHint: `{"root":"...","tab_id":"main","anchor":"...","original":"...","replacement":"...","rationale":"..."}`},
+			{Name: "doc_export", Description: "将协作云文档导出为 .docx 或 .md 文件", ParamsHint: `{"root":"...","format":"docx","tab_id":"","file":""}`},
+			{Name: "slides_export", Description: "将 Slides 演示文稿导出为原生 16:9 PowerPoint (.pptx) 文件", ParamsHint: `{"root":"...","file":""}`},
 			{Name: "share_lan", Description: "开启或切换局域网内网评审链接权限（role: commenter|editor|viewer）", ParamsHint: `{"root":"...","enabled":true,"role":"commenter"}`},
 		},
 		Pages: []ModulePageSpec{
 			{
 				ID:         artifactStudioPageID,
 				Title:      "设计与办公工坊",
-				Subtitle:   "Design · Design System · Slides · Sheets · Whiteboard · Verify",
+				Subtitle:   "Docs · Design · Design System · Slides · Sheets · Whiteboard · Verify",
 				Board:      true,
 				RenderPage: func(sh *Shell) { sh.renderArtifactStudioBoardPage() },
 			},
@@ -630,6 +741,9 @@ func (s *Shell) artifactStudioModuleWithShell() AgentLiteModule {
 }
 
 func (s *Shell) handleArtifactStudioModuleAction(action string, payload map[string]any) (ModuleActionResult, error) {
+	if !s.isArtifactStudioEnabled() {
+		return ModuleActionResult{}, errors.New(studioDisabledFallbackMessage)
+	}
 	srv := s.ArtifactStudioServer()
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "list", "status":
@@ -685,6 +799,75 @@ func (s *Shell) handleArtifactStudioModuleAction(action string, payload map[stri
 			Message: info.URL,
 			Data:    map[string]any{"lan": info},
 		}, nil
+	case "doc_read":
+		root, _ := payload["root"].(string)
+		state, err := srv.AgentDocRead(root)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{
+			OK:   true,
+			Data: map[string]any{"doc": state},
+		}, nil
+	case "doc_write":
+		root, _ := payload["root"].(string)
+		tabID, _ := payload["tab_id"].(string)
+		tabTitle, _ := payload["tab_title"].(string)
+		content, _ := payload["content"].(string)
+		if strings.TrimSpace(tabID) == "" && strings.TrimSpace(tabTitle) == "" {
+			tabID = "main"
+		}
+		state, err := srv.AgentDocWrite(root, tabID, tabTitle, content)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{
+			OK:      true,
+			Message: "已更新协作云文档页签",
+			Data:    map[string]any{"doc": state},
+		}, nil
+	case "doc_suggest":
+		root, _ := payload["root"].(string)
+		tabID, _ := payload["tab_id"].(string)
+		anchor, _ := payload["anchor"].(string)
+		original, _ := payload["original"].(string)
+		replacement, _ := payload["replacement"].(string)
+		rationale, _ := payload["rationale"].(string)
+		sug, err := srv.AgentDocSuggest(root, tabID, anchor, original, replacement, rationale)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{
+			OK:      true,
+			Message: "已提交协作云文档修订建议",
+			Data:    map[string]any{"suggestion": sug},
+		}, nil
+	case "doc_export":
+		root, _ := payload["root"].(string)
+		format, _ := payload["format"].(string)
+		tabID, _ := payload["tab_id"].(string)
+		outFile, _ := payload["file"].(string)
+		path, err := srv.AgentDocExport(root, format, tabID, outFile)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{
+			OK:      true,
+			Message: path,
+			Data:    map[string]any{"file": path},
+		}, nil
+	case "slides_export":
+		root, _ := payload["root"].(string)
+		outFile, _ := payload["file"].(string)
+		path, err := srv.AgentSlidesExport(root, outFile)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		return ModuleActionResult{
+			OK:      true,
+			Message: path,
+			Data:    map[string]any{"file": path},
+		}, nil
 	default:
 		return ModuleActionResult{}, fmt.Errorf("unknown artifact-studio action %q", action)
 	}
@@ -719,6 +902,7 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 				slug  string
 				label string
 			}{
+				{oabridge.TypeDocs, "+ Docs 云文档"},
 				{oabridge.TypeDesign, "+ Design 画布"},
 				{oabridge.TypeDesignSystem, "+ Design System"},
 				{oabridge.TypeSlides, "+ Slides 演示"},
@@ -778,6 +962,490 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 			}
 		}
 
-		emptyState(s.tr("点击上方按钮，或在对话中让 Agent 创建 Design / Slides / Sheets / Whiteboard / Verify 产物。", "Click a button above or ask the Agent to create a Design, Slides, Sheets, Whiteboard, or Verify artifact."))
+		emptyState(s.tr("点击上方按钮，或在对话中让 Agent 创建 Docs / Design / Slides / Sheets / Whiteboard / Verify 产物。", "Click a button above or ask the Agent to create a Docs, Design, Slides, Sheets, Whiteboard, or Verify artifact."))
 	})
+}
+
+var studioSlugDiscardRe = regexp.MustCompile(`[^a-z0-9\p{Han}_-]+`)
+
+func sanitizeStudioDerivedSlug(rawTitle string) string {
+	name := strings.TrimSpace(rawTitle)
+	if ext := strings.ToLower(filepath.Ext(name)); ext != "" {
+		switch ext {
+		case ".md", ".markdown", ".docx", ".xlsx", ".csv", ".txt":
+			name = strings.TrimSuffix(name, filepath.Ext(name))
+		}
+	}
+	slug := strings.ToLower(strings.TrimSpace(name))
+	slug = studioSlugDiscardRe.ReplaceAllString(slug, "-")
+	slug = strings.Trim(slug, "-")
+	if slug == "" {
+		slug = "artifact"
+	}
+	if rs := []rune(slug); len(rs) > 32 {
+		slug = strings.Trim(string(rs[:32]), "-")
+	}
+	if slug == "" {
+		slug = "artifact"
+	}
+	return slug
+}
+
+func allocateDerivedStudioFolder(baseDir, rawTitle string) string {
+	slug := sanitizeStudioDerivedSlug(rawTitle)
+	candidate := filepath.Join(baseDir, "studio-"+slug)
+	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+		return candidate
+	}
+	for i := 2; i < 1000; i++ {
+		next := filepath.Join(baseDir, fmt.Sprintf("studio-%s-%d", slug, i))
+		if _, err := os.Stat(next); errors.Is(err, os.ErrNotExist) {
+			return next
+		}
+	}
+	return filepath.Join(baseDir, "studio-"+slug+"-copy")
+}
+
+func (s *Shell) studioBaseWorkDirForDoc(sid string, d *artifactDocState) string {
+	if rec := s.sessionByID(sid); rec != nil {
+		if wt := strings.TrimSpace(rec.WorktreePath); wt != "" {
+			return wt
+		}
+		if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
+			return wd
+		}
+		if awd := strings.TrimSpace(s.ActiveWorkDir(rec)); awd != "" {
+			return awd
+		}
+	}
+	if d != nil {
+		if r := strings.TrimSpace(d.root); r != "" {
+			return r
+		}
+		if wp := strings.TrimSpace(d.meta.WorkingPath); wp != "" {
+			return filepath.Dir(wp)
+		}
+	}
+	if pty := strings.TrimSpace(s.defaultPTYWorkDir()); pty != "" {
+		return pty
+	}
+	if s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
+		return filepath.Join(s.mem.Root(), "workspace")
+	}
+	return os.TempDir()
+}
+
+func studioCellValue(c formats.Cell, fromCSV bool) any {
+	if f := strings.TrimSpace(c.Formula); f != "" {
+		return "=" + strings.TrimPrefix(f, "=")
+	}
+	disp := c.Display
+	raw := strings.TrimSpace(c.Raw)
+	if c.Kind == formats.KindEmpty || (raw == "" && disp == "") {
+		return nil
+	}
+	switch c.Kind {
+	case formats.KindBool:
+		return strings.EqualFold(raw, "true") || raw == "1" || strings.EqualFold(strings.TrimSpace(disp), "true")
+	case formats.KindNumber:
+		if v, err := strconv.ParseFloat(raw, 64); err == nil {
+			return v
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(disp), 64); err == nil {
+			return v
+		}
+	}
+	if fromCSV {
+		trimmed := strings.TrimSpace(disp)
+		if trimmed == "" {
+			return nil
+		}
+		if strings.HasPrefix(trimmed, "=") && len(trimmed) > 1 {
+			return trimmed
+		}
+		if !(len(trimmed) > 1 && trimmed[0] == '0' && trimmed[1] != '.') {
+			if v, err := strconv.ParseFloat(trimmed, 64); err == nil {
+				return v
+			}
+		}
+	}
+	return disp
+}
+
+func tableDataToStudioRows(t formats.TableData, fromCSV bool) [][]any {
+	maxCols := 0
+	var rawRows [][]any
+	if len(t.Cells) > 0 {
+		for _, row := range t.Cells {
+			lastNonEmpty := -1
+			converted := make([]any, len(row))
+			for j, cell := range row {
+				v := studioCellValue(cell, fromCSV)
+				converted[j] = v
+				if v != nil {
+					lastNonEmpty = j
+				}
+			}
+			if lastNonEmpty >= 0 {
+				converted = converted[:lastNonEmpty+1]
+				if len(converted) > maxCols {
+					maxCols = len(converted)
+				}
+			} else {
+				converted = nil
+			}
+			rawRows = append(rawRows, converted)
+		}
+	} else {
+		for _, row := range t.Rows {
+			lastNonEmpty := -1
+			converted := make([]any, len(row))
+			for j, txt := range row {
+				v := studioCellValue(formats.Cell{Display: txt, Raw: txt, Kind: formats.KindString}, fromCSV)
+				converted[j] = v
+				if v != nil {
+					lastNonEmpty = j
+				}
+			}
+			if lastNonEmpty >= 0 {
+				converted = converted[:lastNonEmpty+1]
+				if len(converted) > maxCols {
+					maxCols = len(converted)
+				}
+			} else {
+				converted = nil
+			}
+			rawRows = append(rawRows, converted)
+		}
+	}
+	for len(rawRows) > 0 && len(rawRows[len(rawRows)-1]) == 0 {
+		rawRows = rawRows[:len(rawRows)-1]
+	}
+	if len(rawRows) == 0 || maxCols == 0 {
+		return nil
+	}
+	rect := make([][]any, len(rawRows))
+	for i, r := range rawRows {
+		padded := make([]any, maxCols)
+		copy(padded, r)
+		rect[i] = padded
+	}
+	return rect
+}
+
+func formatDocxRunsMarkdown(p formats.Paragraph) string {
+	if len(p.Runs) == 0 {
+		return strings.TrimSpace(p.Text)
+	}
+	var sb strings.Builder
+	for _, r := range p.Runs {
+		txt := r.Text
+		if txt == "" {
+			continue
+		}
+		switch {
+		case r.Code:
+			sb.WriteString("`" + txt + "`")
+		case r.Bold && r.Italic:
+			sb.WriteString("***" + txt + "***")
+		case r.Bold:
+			sb.WriteString("**" + txt + "**")
+		case r.Italic:
+			sb.WriteString("*" + txt + "*")
+		default:
+			sb.WriteString(txt)
+		}
+	}
+	out := strings.TrimSpace(sb.String())
+	if out == "" {
+		return strings.TrimSpace(p.Text)
+	}
+	return out
+}
+
+func renderDocxParagraphMarkdown(p formats.Paragraph) string {
+	body := formatDocxRunsMarkdown(p)
+	if body == "" {
+		return ""
+	}
+	if p.Level >= 1 && p.Level <= 6 {
+		return strings.Repeat("#", p.Level) + " " + body
+	}
+	if p.Code {
+		return "```\n" + body + "\n```"
+	}
+	if p.Quote {
+		return "> " + strings.ReplaceAll(body, "\n", "\n> ")
+	}
+	if p.List {
+		indent := strings.Repeat("  ", max(0, p.ListLevel))
+		if p.Ordered {
+			num := p.Start
+			if num <= 0 {
+				num = 1
+			}
+			return fmt.Sprintf("%s%d. %s", indent, num, body)
+		}
+		return indent + "- " + body
+	}
+	return body
+}
+
+func docxSnapshotToMarkdown(x *artifactSnapshot) string {
+	if x == nil {
+		return ""
+	}
+	doc := x.office.document
+	if len(doc.Blocks) == 0 && len(doc.Paragraphs) == 0 && len(x.raw) > 0 {
+		if parsed, err := formats.ParseDOCX(x.raw); err == nil {
+			doc = parsed
+		}
+	}
+	var parts []string
+	if len(doc.Blocks) > 0 {
+		for _, b := range doc.Blocks {
+			if b.Paragraph != nil {
+				if line := renderDocxParagraphMarkdown(*b.Paragraph); line != "" {
+					parts = append(parts, line)
+				}
+			} else if b.Table != nil && len(b.Table.Rows) > 0 {
+				cols := 0
+				for _, tr := range b.Table.Rows {
+					if len(tr.Cells) > cols {
+						cols = len(tr.Cells)
+					}
+				}
+				if cols == 0 {
+					continue
+				}
+				var tblLines []string
+				for rIdx, tr := range b.Table.Rows {
+					cells := make([]string, cols)
+					for cIdx := 0; cIdx < cols; cIdx++ {
+						if cIdx < len(tr.Cells) && tr.Cells[cIdx] != nil {
+							var cellParts []string
+							for _, cb := range tr.Cells[cIdx].Blocks {
+								if cb.Paragraph != nil {
+									if t := strings.TrimSpace(formatDocxRunsMarkdown(*cb.Paragraph)); t != "" {
+										cellParts = append(cellParts, t)
+									}
+								}
+							}
+							cellText := strings.Join(cellParts, " ")
+							cellText = strings.ReplaceAll(cellText, "|", `\|`)
+							cellText = strings.ReplaceAll(cellText, "\n", " ")
+							cells[cIdx] = cellText
+						}
+					}
+					tblLines = append(tblLines, "| "+strings.Join(cells, " | ")+" |")
+					if rIdx == 0 {
+						seps := make([]string, cols)
+						for i := range seps {
+							seps[i] = "---"
+						}
+						tblLines = append(tblLines, "| "+strings.Join(seps, " | ")+" |")
+					}
+				}
+				parts = append(parts, strings.Join(tblLines, "\n"))
+			}
+		}
+	} else if len(doc.Paragraphs) > 0 {
+		for _, p := range doc.Paragraphs {
+			if line := renderDocxParagraphMarkdown(p); line != "" {
+				parts = append(parts, line)
+			}
+		}
+	} else if strings.TrimSpace(doc.Text) != "" {
+		parts = append(parts, strings.TrimSpace(doc.Text))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// promoteSingleArtifactToStudio performs a one-way, non-destructive upgrade of a
+// single-file native Artifact (`.md`, `.docx`, `.xlsx`, `.csv`) into a separate
+// `<sessionWorkspace>/studio-<sanitizedTitle>/` Studio project folder, leaving the
+// original single file and its SQLite Revision chain 100% untouched.
+func (s *Shell) promoteSingleArtifactToStudio(d *artifactDocState) error {
+	if s == nil || d == nil {
+		return errors.New("artifact document unavailable")
+	}
+	if !s.isArtifactStudioEnabled() {
+		return errors.New(studioDisabledFallbackMessage)
+	}
+	sid := strings.TrimSpace(d.session)
+	if sid == "" {
+		sid = s.activeSessID()
+	}
+	title := strings.TrimSpace(d.meta.Title)
+	if title == "" && d.relative != "" {
+		title = filepath.Base(d.relative)
+	}
+	if title == "" {
+		title = "未命名产物"
+	}
+	baseDir := s.studioBaseWorkDirForDoc(sid, d)
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+		return err
+	}
+	targetRoot := allocateDerivedStudioFolder(baseDir, title)
+	x := d.current()
+	srv := s.ArtifactStudioServer()
+
+	switch d.kind {
+	case "csv", "xlsx":
+		openRes, err := srv.Open(oabridge.OpenRequest{
+			Root:      targetRoot,
+			Type:      oabridge.TypeSheets,
+			Title:     title,
+			SessionID: sid,
+			Create:    true,
+		})
+		if err != nil {
+			return err
+		}
+		var tables []formats.TableData
+		fromCSV := d.kind == "csv"
+		if fromCSV {
+			var raw []byte
+			if x.buffer != nil {
+				raw = []byte(x.buffer.String())
+			} else {
+				raw = x.raw
+			}
+			if td, perr := formats.ParseCSV(raw); perr == nil {
+				td.Name = "Sheet1"
+				tables = []formats.TableData{td}
+			}
+		} else {
+			if len(x.raw) > 0 {
+				impDir := filepath.Join(openRes.Root, "sheet", "imports")
+				if mkErr := os.MkdirAll(impDir, 0o755); mkErr == nil {
+					impName := filepath.Base(title)
+					if !strings.HasSuffix(strings.ToLower(impName), ".xlsx") {
+						impName += ".xlsx"
+					}
+					_ = os.WriteFile(filepath.Join(impDir, impName), x.raw, 0o644)
+				}
+			}
+			if x.office.err == nil && len(x.office.sheets) > 0 {
+				tables = x.office.sheets
+			} else if wb, perr := formats.ParseXLSX(x.raw); perr == nil {
+				tables = wb.Sheets
+			}
+		}
+		if len(tables) > 0 {
+			initState, rerr := srv.AgentSheetRead(openRes.Root, map[string]any{"kind": "readSheets"}, nil)
+			baseRev := 1
+			if rerr == nil {
+				switch rv := initState["revision"].(type) {
+				case int:
+					baseRev = rv
+				case float64:
+					baseRev = int(rv)
+				}
+			}
+			var edits []any
+			usedNames := map[string]bool{"Sheet1": true}
+			for i, tbl := range tables {
+				sheetName := strings.TrimSpace(tbl.Name)
+				if sheetName == "" {
+					if i == 0 {
+						sheetName = "Sheet1"
+					} else {
+						sheetName = fmt.Sprintf("Sheet%d", i+1)
+					}
+				}
+				if i == 0 && sheetName != "Sheet1" {
+					if !usedNames[sheetName] {
+						edits = append(edits, map[string]any{"kind": "addSheet", "name": sheetName})
+						usedNames[sheetName] = true
+					}
+				} else if i > 0 {
+					if usedNames[sheetName] {
+						sheetName = fmt.Sprintf("%s_%d", sheetName, i+1)
+					}
+					usedNames[sheetName] = true
+					edits = append(edits, map[string]any{"kind": "addSheet", "name": sheetName})
+				}
+				if rows := tableDataToStudioRows(tbl, fromCSV); len(rows) > 0 {
+					edits = append(edits, map[string]any{
+						"kind":    "writeCells",
+						"sheet":   sheetName,
+						"topLeft": "A1",
+						"rows":    rows,
+					})
+				}
+			}
+			if len(edits) > 0 {
+				_, _ = srv.AgentSheetUpdate(openRes.Root, map[string]any{
+					"kind":  "applyEdits",
+					"base":  baseRev,
+					"edits": edits,
+				})
+			}
+		}
+		s.OnStudioArtifactOpened(s.activeSessID(), openRes)
+		return nil
+
+	case "markdown", "docx":
+		openRes, err := srv.Open(oabridge.OpenRequest{
+			Root:      targetRoot,
+			Type:      oabridge.TypeDocs,
+			Title:     title,
+			SessionID: sid,
+			Create:    true,
+		})
+		if err != nil {
+			return err
+		}
+		if d.kind == "markdown" {
+			var md string
+			if x.buffer != nil {
+				md = x.buffer.String()
+			} else {
+				md = string(x.raw)
+			}
+			if _, werr := srv.AgentDocWrite(openRes.Root, "main", "正文", md); werr != nil {
+				return werr
+			}
+		} else {
+			importedNonEmpty := false
+			if len(x.raw) > 0 {
+				if tabID, rawState, ierr := srv.AgentDocImportDOCX(openRes.Root, title, x.raw); ierr == nil {
+					if rawJSON, merr := json.Marshal(rawState); merr == nil {
+						var parsed struct {
+							Tabs []struct {
+								ID      string `json:"id"`
+								Content string `json:"content"`
+							} `json:"tabs"`
+						}
+						if json.Unmarshal(rawJSON, &parsed) == nil {
+							for _, tb := range parsed.Tabs {
+								if tb.ID == tabID && strings.TrimSpace(tb.Content) != "" {
+									importedNonEmpty = true
+									break
+								}
+							}
+						}
+					}
+					if importedNonEmpty && tabID != "" && tabID != "main" {
+						if art, ok := srv.GetByRoot(openRes.Root); ok && art != nil && art.Doc != nil {
+							_, _ = art.Doc.DeleteTab("main")
+						}
+					}
+				}
+			}
+			if !importedNonEmpty {
+				md := docxSnapshotToMarkdown(x)
+				if _, werr := srv.AgentDocWrite(openRes.Root, "main", "正文", md); werr != nil {
+					return werr
+				}
+			}
+		}
+		s.OnStudioArtifactOpened(s.activeSessID(), openRes)
+		return nil
+
+	default:
+		return fmt.Errorf("artifact kind %q does not support Studio promotion", d.kind)
+	}
 }

@@ -1,139 +1,100 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build & package the static frontend bundle for Agent Lite's built-in
-# Design & Office Studio ("artifact-studio" / oabridge).
+# Pure-Go Zero-Bloat Verifier for Agent Lite's Self-Owned Design & Office Studio
+# ("artifact-studio" / oabridge v2.0.0).
 #
-# Upstream static editors & *-core models come from JimLiu/open-artifact
-# (Apache-2.0). No Node.js is required at runtime on user machines; this
-# script is only run at compile/update time by maintainers.
+# Both `./scripts/build-artifact-studio.sh` and `./scripts/build-artifact-studio.sh --verify`
+# validate with ZERO Node.js or external repository dependencies that:
+# 1. Legacy upstream bloat (`assets.zip`, `cores_vm.go`, `wasm_sheets.go`, `studio-web`,
+#    and `wazero` in `app/go.mod`) has been completely removed.
+# 2. All 7 clean-room self-owned `*_ui/index.html` editors exist and total < 900 KB.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UPSTREAM_DIR="${OPEN_ARTIFACT_UPSTREAM:-/Users/lu/.gemini/antigravity/brain/c5cd9de3-bcb2-46f6-97a3-23abd6f76bc5/scratch/open-artifact-upstream}"
-OUT_DIR="${ROOT_DIR}/app/internal/modules/oabridge/assets"
-BUILTIN_MOD_DIR="${ROOT_DIR}/app/internal/modules/oabridge/builtin_module"
-VERIFY_HTML="${ROOT_DIR}/app/internal/modules/oabridge/verify_ui/index.html"
+OABRIDGE_DIR="${ROOT_DIR}/app/internal/modules/oabridge"
+GO_MOD="${ROOT_DIR}/app/go.mod"
 
-if [[ ! -d "${UPSTREAM_DIR}/packages/sheets-core" ]]; then
-  echo "ERROR: OPEN_ARTIFACT_UPSTREAM not found at ${UPSTREAM_DIR}" >&2
-  echo "Clone https://github.com/JimLiu/open-artifact (Apache-2.0) and run 'npm ci' first." >&2
-  exit 1
-fi
-
-if [[ ! -f "${UPSTREAM_DIR}/dist/server/support.js" || ! -d "${UPSTREAM_DIR}/dist/server/editors/design" ]]; then
-  echo "==> Building upstream support.js & static editors..."
-  (
-    cd "${UPSTREAM_DIR}"
-    node scripts/build.mjs --only support
-    node scripts/build.mjs --only editors
+verify_zero_bloat() {
+  local forbidden_paths=(
+    "${OABRIDGE_DIR}/assets/assets.zip"
+    "${OABRIDGE_DIR}/assets"
+    "${OABRIDGE_DIR}/cores_vm.go"
+    "${OABRIDGE_DIR}/wasm_sheets.go"
+    "${ROOT_DIR}/studio-web"
   )
-fi
 
-STAGE_DIR="$(mktemp -d)"
-trap 'rm -rf "${STAGE_DIR}" "${UPSTREAM_DIR}/.agentlite-cores-entry.ts"' EXIT
+  for p in "${forbidden_paths[@]}"; do
+    if [[ -e "${p}" ]]; then
+      echo "ERROR: legacy Studio bloat path still exists: ${p}" >&2
+      exit 1
+    fi
+  done
 
-echo "==> Bundling platform-neutral *-core models for pure-Go goja runtime..."
-cat > "${UPSTREAM_DIR}/.agentlite-cores-entry.ts" <<'EOF'
-import * as design from './packages/design-core/src/index.ts';
-import * as designSystem from './packages/design-system-core/src/index.ts';
-import * as slides from './packages/slides-core/src/index.ts';
-import * as sheets from './packages/sheets-core/src/index.ts';
+  if [[ ! -s "${GO_MOD}" ]]; then
+    echo "ERROR: missing ${GO_MOD}" >&2
+    exit 1
+  fi
+  if grep -i "wazero" "${GO_MOD}" | grep -qv "// indirect"; then
+    echo "ERROR: ${GO_MOD} still has a direct wazero requirement" >&2
+    exit 1
+  fi
+  if command -v go >/dev/null 2>&1; then
+    local oa_deps
+    oa_deps="$(cd "${ROOT_DIR}/app" && go list -deps ./internal/modules/oabridge/...)"
+    if grep -Eiq 'wazero|dop251/goja' <<<"${oa_deps}"; then
+      echo "ERROR: oabridge still depends on wazero or goja" >&2
+      exit 1
+    fi
+  fi
 
-export {
-  design,
-  designSystem,
-  slides,
-  sheets,
-};
+  local ui_files=(
+    "${OABRIDGE_DIR}/docscore/docs_ui/index.html"
+    "${OABRIDGE_DIR}/sheetscore/sheets_ui/index.html"
+    "${OABRIDGE_DIR}/wbcore/wb_ui/index.html"
+    "${OABRIDGE_DIR}/designcore/design_ui/index.html"
+    "${OABRIDGE_DIR}/slidescore/slides_ui/index.html"
+    "${OABRIDGE_DIR}/dscore/ds_ui/index.html"
+    "${OABRIDGE_DIR}/verify_ui/index.html"
+  )
 
-export const whiteboard = {
-  BOARD_META_PATH: 'board/meta',
-  BOARD_INKS_PATH: 'board/inks',
-  checkBoardDocuments(docs: Map<string, Record<string, unknown>>, opts?: { describe?: (p: string) => string; blobExists?: (id: string) => boolean }) {
-    const desc = opts?.describe ?? ((p: string) => `db/${p}.json`);
-    const findings: Array<{ path: string; level: 'error' | 'warning' | 'info'; message: string }> = [];
-    const meta = docs.get('board/meta');
-    if (!meta) {
-      findings.push({ path: 'board/meta', level: 'error', message: `Missing ${desc('board/meta')}.` });
-      return findings;
-    }
-    if (!Array.isArray(meta.order)) {
-      findings.push({ path: 'board/meta', level: 'error', message: 'board/meta.order must be an array of element ids.' });
-    }
-    const validTypes = new Set(['shape', 'note', 'container', 'text', 'arrow', 'image', 'stroke']);
-    for (const [docPath, doc] of docs.entries()) {
-      if (!docPath.startsWith('elements/')) continue;
-      const expectedId = docPath.slice('elements/'.length);
-      if (typeof doc.type !== 'string' || !doc.type) {
-        findings.push({ path: docPath, level: 'error', message: 'Element is missing a string "type".' });
-        continue;
-      }
-      if (!validTypes.has(doc.type)) {
-        findings.push({ path: docPath, level: 'error', message: `Unsupported whiteboard element type "${String(doc.type)}" (expected shape, note, container, text, arrow, image, or stroke).` });
-      }
-      if (doc.id !== undefined && doc.id !== expectedId) {
-        findings.push({ path: docPath, level: 'warning', message: `Element id "${String(doc.id)}" differs from document path "${expectedId}".` });
-      }
-      if (doc.type === 'shape' && typeof doc.kind !== 'string') {
-        findings.push({ path: docPath, level: 'error', message: 'Shape element requires string "kind" (e.g. "rect", "rounded", "ellipse", "diamond").' });
-      }
-      if (doc.type === 'arrow') {
-        for (const epKey of ['from', 'to'] as const) {
-          const ep = doc[epKey];
-          if (typeof ep === 'string') {
-            if (!docs.has(`elements/${ep}`)) {
-              findings.push({ path: docPath, level: 'warning', message: `Arrow ${epKey} references missing element "${ep}".` });
-            }
-          } else if (!Array.isArray(ep) || ep.length !== 2) {
-            findings.push({ path: docPath, level: 'error', message: `Arrow requires "${epKey}" as an element id string or [x, y] coordinate pair.` });
-          }
-        }
-      }
-      if (doc.type === 'image' && typeof doc.src === 'string' && opts?.blobExists) {
-        const m = /^\/?_blob\/([0-9a-f]{32})$/.exec(doc.src);
-        if (m && !opts.blobExists(m[1]!)) {
-          findings.push({ path: docPath, level: 'error', message: `Image upload ${doc.src} does not exist.` });
-        }
-      }
-    }
-    return findings;
-  },
-};
-EOF
+  local total_bytes=0
+  for f in "${ui_files[@]}"; do
+    if [[ ! -s "${f}" ]]; then
+      echo "ERROR: missing or empty self-owned Studio editor: ${f}" >&2
+      exit 1
+    fi
+    local sz
+    sz="$(wc -c < "${f}" | tr -d '[:space:]')"
+    total_bytes=$((total_bytes + sz))
+  done
 
-(
-  cd "${UPSTREAM_DIR}"
-  npx esbuild .agentlite-cores-entry.ts \
-    --bundle \
-    --target=es2020 \
-    --format=iife \
-    --global-name=__OACores \
-    --minify \
-    --outfile="${STAGE_DIR}/oa_cores.bundle.js"
-)
+  for aux in \
+    "${OABRIDGE_DIR}/designcore/support.js" \
+    "${OABRIDGE_DIR}/builtin_module/module.json" \
+    "${OABRIDGE_DIR}/builtin_module/SKILL.md" \
+    "${OABRIDGE_DIR}/builtin_module/NOTICE"; do
+    if [[ ! -s "${aux}" ]]; then
+      echo "ERROR: missing or empty required Studio module asset: ${aux}" >&2
+      exit 1
+    fi
+  done
 
-echo "==> Staging 5 Apache-2.0 editors + clean-room Verify viewer + LICENSE/NOTICE..."
-mkdir -p "${STAGE_DIR}/editors/verify" "${OUT_DIR}" "${BUILTIN_MOD_DIR}"
-cp "${UPSTREAM_DIR}/dist/server/support.js" "${STAGE_DIR}/support.js"
-for editor in design design-system slides sheets whiteboard; do
-  cp -R "${UPSTREAM_DIR}/dist/server/editors/${editor}" "${STAGE_DIR}/editors/${editor}"
-done
-cp "${VERIFY_HTML}" "${STAGE_DIR}/editors/verify/index.html"
-cp "${UPSTREAM_DIR}/LICENSE" "${STAGE_DIR}/LICENSE"
-cp "${UPSTREAM_DIR}/NOTICE" "${STAGE_DIR}/NOTICE"
-cp "${UPSTREAM_DIR}/LICENSE" "${BUILTIN_MOD_DIR}/LICENSE"
-cp "${UPSTREAM_DIR}/NOTICE" "${BUILTIN_MOD_DIR}/NOTICE"
+  local max_bytes=$((900 * 1024))
+  if (( total_bytes >= max_bytes )); then
+    echo "ERROR: 7 Studio editors total ${total_bytes} bytes (>= ${max_bytes} bytes / 900 KB budget)" >&2
+    exit 1
+  fi
 
-rm -f "${OUT_DIR}/assets.zip"
-(
-  cd "${STAGE_DIR}"
-  find . -name '.DS_Store' -delete
-  zip -9 -q -r "${OUT_DIR}/assets.zip" \
-    support.js \
-    oa_cores.bundle.js \
-    LICENSE \
-    NOTICE \
-    editors
-)
+  local total_kb=$(( (total_bytes + 1023) / 1024 ))
+  echo "OK: verified 7 self-owned Studio editors (${total_bytes} bytes / ~${total_kb} KB < 900 KB, zero assets.zip, zero wazero, zero Node.js)"
+}
 
-echo "==> Packaged ${OUT_DIR}/assets.zip ($(du -h "${OUT_DIR}/assets.zip" | awk '{print $1}'))"
+case "${1:-}" in
+  ""|"--verify")
+    verify_zero_bloat
+    ;;
+  *)
+    echo "Usage: $0 [--verify]" >&2
+    exit 1
+    ;;
+esac

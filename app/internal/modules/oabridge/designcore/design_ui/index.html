@@ -1,0 +1,3042 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>无限画板与交互原型工坊</title>
+  <link rel="icon" href="data:," />
+  <style>
+:root{color-scheme:light dark;--al-spring:cubic-bezier(0.2,1.5,0.35,1);--al-velvet:cubic-bezier(0.22,1,0.36,1);--al-glide:cubic-bezier(0.22,1.25,0.36,1);--al-out:cubic-bezier(0.16,1,0.3,1);--al-radix-exit:cubic-bezier(0.4,0,0.7,0.2);--al-menu-pop:cubic-bezier(0.23,1,0.32,1);--m3-surface:#F8F9FC;--m3-lowest:#FFFFFF;--m3-low:#F3F4F9;--m3-container:#EDEFF5;--m3-high:#E7E9F0;--m3-highest:#E1E3EA;--m3-ink:#1A1C21;--m3-ink-2:#44474F;--m3-ink-3:#6B6E77;--m3-outline:#DDE0E8;--m3-line:#E2E4EA;--m3-primary:#335CBD;--m3-on-primary:#FFFFFF;--m3-primary-container:#DAE2FF;--m3-on-primary-container:#1E3F8E;--m3-sec-container:#DCE2F7;--m3-on-sec-container:#2B3346;--m3-iris:#6D5A9E;--m3-on-iris:#FFFFFF;--m3-iris-container:#ECE7F8;--m3-on-iris-container:#3F3166;--m3-elev-1:0 2px 6px -2px rgba(26,28,33,.08);--m3-elev-2:0 8px 24px -8px rgba(26,28,33,.16);--m3-elev-3:0 24px 48px -16px rgba(26,28,33,.24);--bg:var(--m3-surface);--surface:var(--m3-lowest);--surface-subtle:var(--m3-container);--surface-elevated:var(--m3-lowest);--ink:var(--m3-ink);--muted:var(--m3-ink-2);--subtle-ink:var(--m3-ink-3);--line:var(--m3-line);--line-strong:var(--m3-outline);--accent:var(--m3-primary);--accent-ink:var(--m3-on-primary);--accent-soft:var(--m3-primary-container);--pass:#146C38;--pass-bg:#DDF3E4;--reject:#A62922;--reject-bg:#FCE8E6;--warn:#7A4708;--warn-bg:#FDECC8;--redpen:#E03E36;--redpen-soft:rgba(224,62,54,0.14);--dot-grid:rgba(26,28,33,0.12);--code-bg:var(--m3-lowest)}
+@media (prefers-color-scheme:dark){
+:root{--m3-surface:#222226;--m3-lowest:#1E1E22;--m3-low:#242429;--m3-container:#2A2A2F;--m3-high:#34343A;--m3-highest:#3C3C43;--m3-ink:#E2E2E7;--m3-ink-2:#B9B9C1;--m3-ink-3:#96969F;--m3-outline:#3A3A41;--m3-line:#333339;--m3-primary:#96B5EE;--m3-on-primary:#14223D;--m3-primary-container:rgba(150,181,238,.16);--m3-on-primary-container:#C6D8FA;--m3-sec-container:#394052;--m3-on-sec-container:#E2E6F5;--m3-iris:#C4B3F2;--m3-on-iris:#241942;--m3-iris-container:rgba(196,179,242,.18);--m3-on-iris-container:#E3D9FB;--m3-elev-1:0 2px 8px -2px rgba(0,0,0,.32);--m3-elev-2:0 10px 28px -8px rgba(0,0,0,.42);--m3-elev-3:0 24px 48px -16px rgba(0,0,0,.55);--pass:#86EBC0;--pass-bg:rgba(52,211,153,0.18);--reject:#FACAC5;--reject-bg:rgba(242,139,130,0.20);--warn:#FDE073;--warn-bg:rgba(251,191,36,0.18);--redpen:#F25F57;--redpen-soft:rgba(242,95,87,0.18);--dot-grid:rgba(255,255,255,0.11)}
+}
+html:root[data-al-skin="paper"]{color-scheme:light;--m3-surface:#F8F9FC;--m3-lowest:#FFFFFF;--m3-low:#F3F4F9;--m3-container:#EDEFF5;--m3-high:#E7E9F0;--m3-highest:#E1E3EA;--m3-ink:#1A1C21;--m3-ink-2:#44474F;--m3-ink-3:#6B6E77;--m3-outline:#DDE0E8;--m3-line:#E2E4EA;--m3-primary:#335CBD;--m3-on-primary:#FFFFFF;--m3-primary-container:#DAE2FF;--m3-on-primary-container:#1E3F8E;--m3-sec-container:#DCE2F7;--m3-on-sec-container:#2B3346;--m3-iris:#6D5A9E;--m3-on-iris:#FFFFFF;--m3-iris-container:#ECE7F8;--m3-on-iris-container:#3F3166;--m3-elev-1:0 2px 6px -2px rgba(26,28,33,.08);--m3-elev-2:0 8px 24px -8px rgba(26,28,33,.16);--m3-elev-3:0 24px 48px -16px rgba(26,28,33,.24);--dot-grid:rgba(26,28,33,0.12)}
+html:root[data-al-skin="softdark"]{color-scheme:dark;--m3-surface:#222226;--m3-lowest:#1E1E22;--m3-low:#242429;--m3-container:#2A2A2F;--m3-high:#34343A;--m3-highest:#3C3C43;--m3-ink:#E2E2E7;--m3-ink-2:#B9B9C1;--m3-ink-3:#96969F;--m3-outline:#3A3A41;--m3-line:#333339;--m3-primary:#96B5EE;--m3-on-primary:#14223D;--m3-primary-container:rgba(150,181,238,.16);--m3-on-primary-container:#C6D8FA;--m3-sec-container:#394052;--m3-on-sec-container:#E2E6F5;--m3-iris:#C4B3F2;--m3-on-iris:#241942;--m3-iris-container:rgba(196,179,242,.18);--m3-on-iris-container:#E3D9FB;--m3-elev-1:0 2px 8px -2px rgba(0,0,0,.32);--m3-elev-2:0 10px 28px -8px rgba(0,0,0,.42);--m3-elev-3:0 24px 48px -16px rgba(0,0,0,.55);--dot-grid:rgba(255,255,255,0.11)}
+html:root[data-al-skin="dark"]{color-scheme:dark;--m3-surface:#1B1C22;--m3-lowest:#15161B;--m3-low:#1F2027;--m3-container:#252730;--m3-high:#2E313D;--m3-highest:#363946;--m3-ink:#F2F3F7;--m3-ink-2:#A6ACBC;--m3-ink-3:#788092;--m3-outline:#3F4350;--m3-line:rgba(255,255,255,.085);--m3-primary:#8FAEE6;--m3-on-primary:#14223D;--m3-primary-container:rgba(143,174,230,.16);--m3-on-primary-container:#C6D8FA;--m3-sec-container:#3A4358;--m3-on-sec-container:#DCE2F7;--m3-iris:#C4B3F2;--m3-on-iris:#241942;--m3-iris-container:rgba(196,179,242,.18);--m3-on-iris-container:#E0D5FA;--m3-elev-1:0 2px 8px -2px rgba(0,0,0,.35);--m3-elev-2:0 10px 28px -8px rgba(0,0,0,.45);--m3-elev-3:0 24px 48px -16px rgba(0,0,0,.60);--dot-grid:rgba(255,255,255,0.10)}
+html:root[data-al-skin="glass"]{color-scheme:light;--m3-surface:#EEF1F8;--m3-lowest:rgba(255,255,255,.90);--m3-low:rgba(243,244,249,.76);--m3-container:rgba(237,239,245,.78);--m3-high:rgba(231,233,240,.88);--m3-highest:rgba(225,227,234,.90);--m3-ink:#1A1C21;--m3-ink-2:#44474F;--m3-ink-3:#6B6E77;--m3-outline:rgba(221,224,232,.88);--m3-line:rgba(226,228,234,.85);--m3-primary:#335CBD;--m3-on-primary:#FFFFFF;--m3-primary-container:rgba(218,226,255,.90);--m3-on-primary-container:#1E3F8E;--m3-sec-container:rgba(220,226,247,.92);--m3-on-sec-container:#2B3346;--m3-iris:#6D5A9E;--m3-on-iris:#FFFFFF;--m3-iris-container:rgba(236,231,248,.92);--m3-on-iris-container:#3F3166;--m3-elev-1:0 2px 6px -2px rgba(26,28,33,.08);--m3-elev-2:0 8px 24px -8px rgba(26,28,33,.16);--m3-elev-3:0 24px 48px -16px rgba(26,28,33,.24);--dot-grid:rgba(26,28,33,0.12)}
+*{box-sizing:border-box}
+b,strong{font-weight:600}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-surface);color:var(--m3-ink);font:400 13px/1.5 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none}
+button,input,textarea,select{font:inherit;color:inherit}
+.app{display:grid;grid-template-rows:48px 1fr;width:100vw;height:100vh;overflow:hidden;background:var(--m3-surface)}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 14px;background:var(--m3-surface);border:none;border-bottom:none;box-shadow:none;z-index:40;min-width:0}
+.top-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 210px}
+.seed-dot{width:7px;height:7px;border-radius:50%;background:var(--m3-iris);flex-shrink:0}
+.brand-label{font-size:12.5px;font-weight:600;color:var(--m3-ink-2);white-space:nowrap;flex-shrink:0}
+.brand-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:18px;font-size:11px;font-weight:600;background:var(--m3-sec-container);color:var(--m3-on-sec-container);white-space:nowrap;word-break:keep-all;flex-shrink:0}
+.canvas-title-input{border:1px solid transparent;background:transparent;color:var(--m3-ink);font-size:14px;font-weight:600;padding:4px 10px;border-radius:12px;min-width:72px;max-width:220px;flex:1 1 90px;width:100%;outline:none;text-overflow:ellipsis}
+.canvas-title-input:hover:not(:read-only){background:var(--m3-high)}
+.canvas-title-input:focus:not(:read-only){background:var(--m3-lowest);border-color:var(--m3-primary)}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:14px;font-size:11px;font-weight:600;background:var(--m3-container);color:var(--m3-ink-2);white-space:nowrap;word-break:keep-all;flex-shrink:0;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.badge.pass{background:var(--pass-bg);color:var(--pass)}
+.badge.warn{background:var(--warn-bg);color:var(--warn)}
+.badge.reject{background:var(--reject-bg);color:var(--reject)}
+.badge.accent{background:var(--m3-primary-container);color:var(--m3-on-primary-container)}
+.top-center{display:flex;align-items:center;justify-content:center;gap:8px;flex-shrink:0}
+.mode-seg{position:relative;display:inline-flex;align-items:center;background:var(--m3-container);border:none;border-radius:18px;padding:3px;gap:2px;box-shadow:none;flex-shrink:0}
+.mode-btn{position:relative;z-index:1;border:none;background:transparent;color:var(--m3-ink-2);padding:5px 12px;border-radius:15px;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;word-break:keep-all;flex-shrink:0;box-shadow:none;transition:background 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
+.mode-btn:hover:not(.active){background:var(--m3-high);color:var(--m3-ink)}
+.mode-btn.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600;border:none;box-shadow:none}
+.top-right{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex:0 1 auto;min-width:0}
+.btn{position:relative;overflow:hidden;border:1px solid var(--m3-outline);background:transparent;color:var(--m3-ink-2);padding:5px 12px;border-radius:18px;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;word-break:keep-all;flex-shrink:0;box-shadow:none;transition:background 0.14s ease,border-color 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
+.btn:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink)}
+.btn.active{background:var(--m3-sec-container);border-color:transparent;color:var(--m3-on-sec-container);font-weight:600}
+.btn.active:hover:not(:disabled){background:var(--m3-sec-container);filter:brightness(0.97)}
+.btn.primary{background:var(--m3-primary);border-color:transparent;color:var(--m3-on-primary);font-weight:500}
+.btn.primary:hover:not(:disabled){background:var(--m3-primary);color:var(--m3-on-primary);filter:brightness(1.05)}
+.btn.agent{background:var(--m3-iris-container);border-color:transparent;color:var(--m3-on-iris-container);font-weight:600}
+.btn.agent:hover:not(:disabled){background:var(--m3-iris-container);color:var(--m3-on-iris-container);filter:brightness(0.97)}
+.btn.pass{background:var(--pass-bg);border-color:transparent;color:var(--pass)}
+.btn.reject{background:var(--reject-bg);border-color:transparent;color:var(--reject)}
+.btn.sm{padding:4px 10px;font-size:11.5px;border-radius:16px}
+.btn.xs{padding:3px 9px;font-size:11px;border-radius:14px}
+.btn:disabled{opacity:0.38;cursor:not-allowed}
+.icon-btn{border:none;background:transparent;color:var(--m3-ink-2);padding:4px 8px;border-radius:12px;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;word-break:keep-all;flex-shrink:0;transition:background 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
+.icon-btn:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink)}
+.dropdown{position:relative}
+.dropdown-menu{position:absolute;top:calc(100% + 6px);right:0;min-width:228px;background:var(--m3-container);border:none;border-radius:16px;box-shadow:var(--m3-elev-2);padding:6px;display:none;flex-direction:column;gap:2px;z-index:90;transform-origin:top right}
+.dropdown-menu.align-left{left:0;right:auto;transform-origin:top left}
+.dropdown-menu.open{display:flex;animation:alPopoverIn 220ms var(--al-out) both}
+.dropdown-item{border:0;background:transparent;color:var(--m3-ink);text-align:left;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:500;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;white-space:nowrap;transition:background 0.12s ease,transform 0.16s var(--al-spring)}
+.dropdown-item:hover:not(:disabled){background:var(--m3-high)}
+.dropdown-item small{color:var(--m3-ink-3);font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0}
+.dropdown-sep{height:1px;background:var(--m3-line);margin:3px 6px}
+.workspace{display:grid;grid-template-columns:228px minmax(0,1fr) 320px;min-width:0;min-height:0;overflow:hidden;position:relative;background:var(--m3-surface)}
+.workspace.hide-left{grid-template-columns:minmax(0,1fr) 320px}
+.workspace.hide-right{grid-template-columns:228px minmax(0,1fr)}
+.workspace.hide-left.hide-right{grid-template-columns:minmax(0,1fr)}
+.left-rail{background:var(--m3-surface);border:none;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 0 10px 8px}
+.workspace.hide-left .left-rail{display:none}
+.rail-block{padding:10px 6px;display:flex;flex-direction:column;gap:6px;border:none;min-height:0}
+.rail-block + .rail-block{border-top:1px solid var(--m3-line)}
+.rail-block.grow{flex:1;overflow:hidden}
+.rail-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;font-weight:600;color:var(--m3-ink-2);padding:0 8px}
+.board-nav-list{display:flex;flex-direction:column;gap:4px;overflow-y:auto;padding-right:2px}
+.board-nav-item,.board-item{position:relative;overflow:hidden;display:flex;flex-direction:column;gap:3px;padding:9px 11px;border-radius:12px;border:none;cursor:pointer;background:transparent;box-shadow:none;transition:background 0.14s ease,color 0.14s ease}
+.board-nav-item:hover:not(.active),.board-item:hover:not(.active){background:var(--m3-high)}
+.board-nav-item.active,.board-item.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);border:none;box-shadow:none}
+.board-nav-top{display:flex;align-items:center;gap:6px;min-width:0}
+.board-nav-title{flex:1;min-width:0;font-size:12.5px;font-weight:500;color:var(--m3-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.board-nav-item.active .board-nav-title,.board-item.active .board-nav-title{color:var(--m3-on-sec-container);font-weight:600}
+.board-nav-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;font-size:11px;color:var(--m3-ink-3);font-variant-numeric:tabular-nums}
+.board-nav-meta>span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.board-nav-meta>span:last-child{flex-shrink:0;white-space:nowrap}
+.board-nav-item.active .board-nav-meta,.board-item.active .board-nav-meta{color:var(--m3-on-sec-container);opacity:0.84}
+.board-nav-ops{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;opacity:0;pointer-events:none;transition:opacity 150ms ease}
+.board-nav-item:hover .board-nav-ops,.board-nav-item.active .board-nav-ops,.board-item:hover .board-nav-ops,.board-item.active .board-nav-ops{opacity:1;pointer-events:auto}
+.board-op-btn{border:none;background:rgba(127,132,148,0.12);color:var(--m3-ink-2);white-space:nowrap;word-break:keep-all;flex-shrink:0;padding:2px 7px;font-size:11px;font-weight:500;line-height:1.4;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:background 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
+.board-op-btn:hover:not(:disabled){background:var(--m3-highest);color:var(--m3-ink)}
+.board-item.active .board-op-btn{background:rgba(51,92,189,0.14);color:var(--m3-on-sec-container)}
+.board-item.active .board-op-btn:hover:not(:disabled){background:rgba(51,92,189,0.24)}
+.note-nav-list{display:flex;flex-direction:column;gap:3px;max-height:140px;overflow-y:auto}
+.note-nav-item,.note-item,.asset-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 10px;border-radius:12px;border:none;font-size:11.5px;cursor:pointer;background:transparent;color:var(--m3-ink);min-width:0}
+.note-nav-item:hover,.note-item:hover,.asset-item:hover{background:var(--m3-high)}
+.note-swatch-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
+.left-footer{margin-top:auto;padding:10px 12px 2px;background:transparent;border-top:1px solid var(--m3-line);font-size:11px;color:var(--m3-ink-2);display:flex;flex-direction:column;gap:4px}
+.center-column{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative;overflow:hidden;margin:0 10px 10px 10px;border-radius:24px;background:var(--m3-lowest);border:none;box-shadow:none}
+.canvas-viewport{flex:1;position:relative;overflow:hidden;background-color:var(--m3-lowest);background-image:radial-gradient(circle,var(--dot-grid) 1.15px,transparent 1.15px);background-size:22px 22px;cursor:grab;touch-action:none}
+.canvas-viewport.panning{cursor:grabbing}
+.canvas-viewport.mode-inspect{cursor:default}
+.canvas-viewport.mode-redpen{cursor:crosshair}
+.canvas-world{position:absolute;top:0;left:0;width:0;height:0;transform-origin:0 0;will-change:transform}
+.artboard-unit{position:absolute;display:flex;flex-direction:column;user-select:none}
+.artboard-header{display:flex;align-items:center;justify-content:space-between;gap:10px;height:32px;margin-bottom:7px;padding:0 10px;border-radius:12px;cursor:move;color:var(--m3-ink-2);box-shadow:none;transition:background 0.12s ease,color 0.12s ease}
+.artboard-unit:hover .artboard-header,
+.artboard-unit.selected .artboard-header{background:var(--m3-low);color:var(--m3-ink);box-shadow:none}
+.artboard-unit.selected .artboard-title-text{color:var(--m3-primary);font-weight:600}
+.artboard-head-left{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden}
+.device-chip{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:10px;background:var(--m3-container);color:var(--m3-ink-2);white-space:nowrap;flex-shrink:0}
+.artboard-title-text{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artboard-file-tag{font-size:11px;color:var(--m3-ink-3);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;flex-shrink:0}
+.artboard-head-right{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.dim-pill-btn{border:1px solid var(--m3-outline);background:var(--m3-lowest);color:var(--m3-ink-2);padding:2px 9px;border-radius:12px;font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0;cursor:pointer;transition:background 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
+.dim-pill-btn:hover{background:var(--m3-high);color:var(--m3-ink)}
+.artboard-bezel{position:relative;background:#FFFFFF;border:1px solid var(--m3-outline);border-radius:16px;box-shadow:none;overflow:visible;transition:border-color 0.14s ease}
+.artboard-unit.selected .artboard-bezel{border-color:var(--m3-primary);outline:2px solid var(--m3-primary);outline-offset:2px;box-shadow:none}
+.artboard-bezel.is-mobile{border-radius:20px;padding:10px;background:#1C1D22;border:2px solid #383A45}
+.artboard-bezel.is-tablet{border-radius:20px;padding:8px;background:#23252C;border:2px solid #3B3E4A}
+.device-chrome-bar{display:flex;align-items:center;justify-content:space-between;height:26px;padding:0 12px;background:var(--m3-low);border-bottom:1px solid var(--m3-line);border-radius:15px 15px 0 0;font-size:11px;color:var(--m3-ink-3)}
+.traffic-dots{display:inline-flex;gap:5px}
+.traffic-dots i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.traffic-dots i:nth-child(1){background:#ED6A5E}
+.traffic-dots i:nth-child(2){background:#F4BF4F}
+.traffic-dots i:nth-child(3){background:#61C554}
+.mobile-notch{width:96px;height:16px;border-radius:8px;background:#0D0E11;margin:0 auto 7px}
+.board-screen{position:relative;overflow:hidden;background:#FFFFFF}
+.artboard-bezel.is-desktop .board-screen{border-radius:0 0 15px 15px}
+.artboard-bezel.is-card .board-screen{border-radius:15px}
+.artboard-bezel.is-mobile .board-screen{border-radius:14px}
+.artboard-bezel.is-tablet .board-screen{border-radius:13px}
+.board-iframe{display:block;border:0;width:100%;height:100%;background:#FFFFFF}
+.board-hit-layer{position:absolute;inset:0;z-index:6;background:transparent}
+.mode-play-active .board-hit-layer{pointer-events:none}
+.inspect-box{position:absolute;border:2px solid var(--m3-primary);background:rgba(51,92,189,0.09);border-radius:6px;pointer-events:none;display:none;z-index:8;box-shadow:none}
+.inspect-box.pinned{border-color:var(--m3-iris,#6D5A9E);background:rgba(109,90,158,0.12);box-shadow:none}
+.inspect-tag{position:absolute;left:-2px;top:-24px;background:var(--m3-primary);color:var(--m3-on-primary);font-size:10.5px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 8px;border-radius:10px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-shadow:none;pointer-events:none}
+.inspect-box.pinned .inspect-tag{background:var(--m3-iris,#6D5A9E);color:var(--m3-on-iris,#FFFFFF)}
+.redpen-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:9}
+.board-pins-layer{position:absolute;inset:0;pointer-events:none;z-index:12}
+.comment-pin{position:absolute;transform:translate(-50%,-100%);min-width:24px;height:24px;padding:0 7px;border-radius:14px 14px 14px 4px;background:var(--m3-primary);color:var(--m3-on-primary);border:2px solid #FFFFFF;font-size:11px;font-weight:600;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;box-shadow:var(--m3-elev-2);cursor:pointer;pointer-events:auto;transition:transform 0.16s var(--al-spring)}
+.comment-pin.is-redpen{background:var(--redpen);color:#FFFFFF}
+.comment-pin:hover,
+.comment-pin.active{transform:translate(-50%,-100%) scale(1.14);z-index:15}
+.resize-handle{position:absolute;z-index:14;opacity:0;transition:opacity 0.12s ease}
+.artboard-unit.selected .resize-handle,
+.artboard-unit:hover .resize-handle{opacity:1}
+.resize-handle.rh-e{top:32px;right:-7px;bottom:12px;width:10px;cursor:ew-resize}
+.resize-handle.rh-s{left:12px;right:12px;bottom:-7px;height:10px;cursor:ns-resize}
+.resize-handle.rh-se{right:-7px;bottom:-7px;width:14px;height:14px;border-radius:50%;background:var(--m3-primary);border:2px solid var(--m3-lowest);box-shadow:none;cursor:nwse-resize}
+.canvas-note{position:absolute;border-radius:16px;box-shadow:none;display:flex;flex-direction:column;border:1px solid rgba(26,28,33,0.10);overflow:hidden;color:#1F2329}
+.canvas-note[data-color="yellow"]{background:#FFF4B8}
+.canvas-note[data-color="peach"]{background:#FFDCC4}
+.canvas-note[data-color="green"]{background:#D7F5DF}
+.canvas-note[data-color="blue"]{background:#D8EAFF}
+.canvas-note[data-color="pink"]{background:#FAD9E8}
+.canvas-note-head{display:flex;align-items:center;justify-content:space-between;padding:5px 10px;background:rgba(0,0,0,0.045);cursor:move;font-size:11px;font-weight:600;color:rgba(24,26,32,0.72)}
+.note-colors{display:inline-flex;gap:4px;align-items:center}
+.note-color-btn{width:11px;height:11px;border-radius:50%;border:1px solid rgba(0,0,0,0.22);padding:0;cursor:pointer}
+.canvas-note-body{flex:1;width:100%;border:0;resize:none;background:transparent;color:#1B1E24;padding:9px 11px 11px;font-size:12.5px;line-height:1.5;outline:none;user-select:text}
+.redpen-subbar{position:absolute;top:12px;left:50%;transform:translateX(-50%);max-width:calc(100% - 28px);background:var(--m3-container);border:none;border-radius:14px;box-shadow:var(--m3-elev-2);padding:5px 12px;display:none;align-items:center;flex-wrap:wrap;gap:7px;z-index:25;font-size:12px}
+.redpen-subbar.open{display:inline-flex}
+.swatch-pill{width:16px;height:16px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;flex-shrink:0}
+.swatch-pill.active{border-color:var(--m3-ink);transform:scale(1.12)}
+.mode-hint-banner,.mode-banner{position:absolute;top:12px;left:14px;max-width:calc(100% - 28px);background:var(--m3-low);border:none;border-radius:12px;padding:6px 14px;font-size:11.5px;line-height:1.45;color:var(--m3-ink-2);box-shadow:none;z-index:22;pointer-events:none;display:flex;align-items:center;gap:6px}
+.canvas-hud{position:absolute;right:14px;bottom:14px;display:flex;align-items:center;gap:4px;background:var(--m3-container);border:none;border-radius:16px;padding:4px 8px;box-shadow:var(--m3-elev-2);z-index:25;white-space:nowrap}
+.zoom-readout{min-width:48px;text-align:center;font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;padding:3px 7px;border-radius:10px;white-space:nowrap}
+.zoom-readout:hover{background:var(--m3-high)}
+.pin-popover{position:fixed;width:340px;background:var(--m3-low);border:none;border-radius:16px;box-shadow:var(--m3-elev-2);padding:14px;display:none;flex-direction:column;gap:10px;z-index:120;user-select:text;transform-origin:top left}
+.pin-popover.open{display:flex;animation:alPopoverIn 220ms var(--al-out) both}
+.pin-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.anchor-code-chip{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:500;padding:3px 10px;border-radius:10px;background:var(--m3-container);color:var(--m3-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:272px}
+.quote-preview{font-size:11.5px;color:var(--m3-ink-2);background:var(--m3-container);border:none;padding:7px 10px;border-radius:10px;max-height:56px;overflow:hidden}
+.redpen-thumb-wrap{border:none;border-radius:10px;overflow:hidden;background:var(--m3-container);max-height:132px;display:none;align-items:center;justify-content:center}
+.redpen-thumb-wrap.show{display:flex}
+.redpen-thumb-wrap img{max-width:100%;max-height:130px;object-fit:contain;display:block}
+.quick-chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip-btn{border:1px solid var(--m3-outline);background:var(--m3-lowest);color:var(--m3-ink-2);font-size:11px;font-weight:500;padding:3px 9px;border-radius:14px;white-space:nowrap;word-break:keep-all;flex-shrink:0;cursor:pointer;transition:background 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
+.chip-btn:hover{background:var(--m3-high);color:var(--m3-ink)}
+.textarea-input,.text-input{width:100%;border:1px solid var(--m3-outline);background:var(--m3-lowest);color:var(--m3-ink);font-size:12.5px;outline:none;user-select:text}
+.text-input{border-radius:12px;padding:6px 12px;box-shadow:none}
+.textarea-input{min-height:72px;border-radius:14px;padding:9px 12px;box-shadow:var(--m3-elev-1);resize:vertical;line-height:1.5}
+.textarea-input:focus,.text-input:focus{border-color:var(--m3-primary);background:var(--m3-lowest)}
+.source-drawer{height:292px;background:var(--m3-low);border-top:1px solid var(--m3-line);display:none;flex-direction:column;min-height:180px;z-index:30}
+.source-drawer.open{display:flex}
+.center-column.left-code-split{flex-direction:row}
+.center-column.left-code-split .source-drawer{width:440px;height:auto;border-top:0;border-right:1px solid var(--m3-line);order:-1}
+.drawer-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 14px;background:var(--m3-low);border-bottom:1px solid var(--m3-line);flex-shrink:0}
+.code-editor-wrap{flex:1;display:flex;min-height:0;background:var(--m3-lowest);position:relative}
+.line-gutter{width:44px;padding:10px 6px 10px 0;text-align:right;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--m3-ink-3);background:var(--m3-low);border-right:1px solid var(--m3-line);overflow:hidden;user-select:none}
+.code-textarea{flex:1;border:0;resize:none;padding:10px 14px;background:transparent;color:var(--m3-ink);font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC",monospace;outline:none;tab-size:2;white-space:pre;overflow:auto;user-select:text}
+.right-rail{background:var(--m3-low);border:none;border-radius:24px;margin:0 10px 10px 0;box-shadow:none;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.workspace.hide-right .right-rail{display:none}
+.right-rail-top{padding:14px 16px 0;border-bottom:1px solid var(--m3-line);display:flex;flex-direction:column;gap:8px}
+.filter-tabs{position:relative;display:flex;align-items:center;gap:16px;background:transparent;padding:0;border-radius:0}
+.filter-tab-btn{position:relative;z-index:1;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--m3-ink-2);padding:6px 2px 9px;border-radius:0;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;box-shadow:none;transition:color 0.14s ease,border-color 0.14s ease}
+.filter-tab-btn:hover:not(.active){color:var(--m3-ink)}
+.filter-tab-btn.active{background:transparent;color:var(--m3-primary);border-bottom-color:var(--m3-primary);font-weight:600;box-shadow:none}
+.threads-scroll{flex:1;overflow-y:auto;padding:0 16px 14px;display:flex;flex-direction:column;gap:0}
+.thread-card{position:relative;overflow:hidden;border:none;border-bottom:1px solid var(--m3-line);border-radius:0;background:transparent;box-shadow:none;padding:12px 0;display:flex;flex-direction:column;gap:8px;cursor:pointer}
+.thread-card.selected{border:none;border-bottom:1px solid var(--m3-line);box-shadow:none}
+.thread-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.thread-num-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap;flex-shrink:0;background:var(--m3-primary-container);color:var(--m3-on-primary-container)}
+.thread-card.selected .thread-num-pill{background:var(--m3-primary);color:var(--m3-on-primary)}
+.thread-num-pill.is-redpen{background:var(--redpen);color:#FFFFFF}
+.thread-context-block{background:var(--m3-container);border:none;border-radius:10px;padding:7px 10px;display:flex;flex-direction:column;gap:3px;box-shadow:none}
+.thread-anchor-line{font-size:11px;font-weight:500;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--m3-primary);background:transparent;border:none;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread-quote-text{font-size:11.5px;color:var(--m3-ink-2);line-height:1.45;overflow:hidden}
+.thread-shot{border:none;border-radius:10px;overflow:hidden;background:var(--m3-container);max-height:136px;display:flex;align-items:center;justify-content:center}
+.thread-shot img{max-width:100%;max-height:134px;object-fit:contain;display:block}
+.msg-row{display:flex;flex-direction:column;gap:2px;font-size:12.5px;user-select:text}
+.msg-author-bar{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--m3-ink-3)}
+.msg-author-name{font-weight:600;color:var(--m3-ink)}
+.msg-author-name.is-agent{color:var(--m3-iris)}
+.empty-state{text-align:center;color:var(--m3-ink-3);font-size:12px;line-height:1.65;padding:28px 12px;border:none;background:transparent}
+.modal-backdrop{position:fixed;inset:0;background:rgba(26,28,33,0.32);display:none;align-items:center;justify-content:center;padding:20px;z-index:200}
+.modal-backdrop.open{display:flex;animation:alBackdropIn 180ms var(--al-out) both}
+.modal-card{width:min(560px,100%);max-height:86vh;background:var(--m3-low);border:none;border-radius:24px;box-shadow:var(--m3-elev-3);display:flex;flex-direction:column;overflow:hidden;user-select:text}
+.modal-backdrop.open .modal-card{animation:alModalIn 240ms var(--al-out) both}
+.modal-card.wide{width:min(860px,100%)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 22px;border-bottom:1px solid var(--m3-line);font-size:15px;font-weight:600}
+.modal-body{padding:18px 22px;overflow-y:auto;display:flex;flex-direction:column;gap:12px}
+.modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:14px 22px;border-top:1px solid var(--m3-line);background:transparent}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field-label{display:flex;flex-direction:column;gap:5px;font-size:12px;font-weight:500;color:var(--m3-ink-2)}
+.history-layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:12px;min-height:360px;max-height:58vh}
+.history-list{border:none;border-radius:16px;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:4px;background:var(--m3-lowest)}
+.history-item{padding:9px 12px;border-radius:12px;border:none;cursor:pointer;display:flex;flex-direction:column;gap:3px;transition:background 0.14s ease,color 0.14s ease}
+.history-item:hover:not(.active){background:var(--m3-high)}
+.history-item.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container)}
+.diff-viewer{border:none;border-radius:16px;background:var(--m3-lowest);padding:12px 14px;overflow:auto;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
+.diff-line-add{background:var(--pass-bg);color:var(--pass);display:block;padding:0 4px}
+.diff-line-del{background:var(--reject-bg);color:var(--reject);display:block;padding:0 4px}
+.play-fullscreen{position:fixed;inset:0;background:#101116;color:#F2F3F7;z-index:260;display:none;flex-direction:column}
+.play-fullscreen.open{display:flex}
+.play-top{height:48px;padding:0 16px;background:#181A21;border:none;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.play-stage{flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;padding:20px}
+.play-frame-box{background:#FFFFFF;border-radius:16px;overflow:hidden;box-shadow:var(--m3-elev-3);transition:width 0.18s ease,height 0.18s ease}
+.play-frame-box iframe{width:100%;height:100%;border:0;display:block;background:#FFFFFF}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(14px);background:var(--m3-ink);color:var(--m3-lowest);border:none;padding:8px 16px;border-radius:12px;max-width:min(520px,calc(100vw - 32px));line-height:1.45;font-size:12.5px;font-weight:500;box-shadow:var(--m3-elev-3);opacity:0;pointer-events:none;transition:opacity 0.2s var(--al-out),transform 0.22s var(--al-spring);z-index:400}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.btn:active:not(:disabled),.mode-btn:active:not(:disabled),.icon-btn:active:not(:disabled),.chip-btn:active:not(:disabled),.dim-pill-btn:active:not(:disabled),.dropdown-item:active:not(:disabled),.board-op-btn:active:not(:disabled){transform:scale(0.97)}
+@keyframes alPopoverIn{from{opacity:0;transform:scale(0.95) translateY(-4px)}to{opacity:1;transform:scale(1) translateY(0)}}
+@keyframes alBackdropIn{from{opacity:0}to{opacity:1}}
+@keyframes alModalIn{from{opacity:0;transform:scale(0.96) translateY(6px)}to{opacity:1;transform:scale(1) translateY(0)}}
+@keyframes alSheenSweep{0%{transform:translateX(-130%) skewX(-20deg)}100%{transform:translateX(260%) skewX(-20deg)}}
+@keyframes alBlurSettle{0%{opacity:0.76;filter:blur(2.2px);transform:translateY(3px)}100%{opacity:1;filter:blur(0);transform:none}}
+@keyframes alTextShimmer{0%{background-position:120% 0}100%{background-position:-120% 0}}
+.al-sheen-fallback{position:relative;overflow:hidden}
+.al-sheen-fallback::after{content:"";position:absolute;inset:0;width:46%;background:linear-gradient(90deg,transparent,rgba(255,255,255,0.68),transparent);pointer-events:none;animation:alSheenSweep 760ms cubic-bezier(0.22,0.08,0.25,1) both}
+html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-skin="dark"] .al-sheen-fallback::after{background:linear-gradient(90deg,transparent,rgba(255,255,255,0.20),transparent)}
+.al-settle-fallback{animation:alBlurSettle 190ms var(--al-out) both}
+.al-text-shimmer{background:linear-gradient(110deg,currentColor 32%,var(--m3-iris) 50%,currentColor 68%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:alTextShimmer 1.35s linear infinite}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important}}
+</style>
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+<div class="top-left">
+<button type="button" class="icon-btn" id="toggle-left-btn" title="切换左侧画板导航栏">☰</button>
+<span class="seed-dot" aria-hidden="true"></span>
+<span class="brand-label">无限画板</span>
+<input type="text" class="canvas-title-input" id="canvas-title-input" value="产品交互原型画布" aria-label="画布标题" />
+<span class="badge pass" id="save-status-badge"><span id="save-status-text">已保存</span></span>
+<span class="badge accent" id="viewer-role-badge" style="display:none;"></span>
+</div>
+<div class="top-center">
+<div class="mode-seg" id="mode-seg" data-al-seg role="tablist" aria-label="画布交互模式">
+<button type="button" class="mode-btn active" data-mode="inspect" title="悬停高亮任意 DOM 元素并打点批注 (快捷键 1)">
+<span>◎</span><span>点选元素批注</span>
+</button>
+<button type="button" class="mode-btn" data-mode="redpen" title="红笔框选或自由圈画区域截图批注 (快捷键 2)">
+<span>✎</span><span>红笔圈画批注</span>
+</button>
+<button type="button" class="mode-btn" data-mode="play" title="直接点击和操作画板内的真实 HTML/JS 原型 (快捷键 3)">
+<span>▷</span><span>交互试玩</span>
+</button>
+</div>
+</div>
+<div class="top-right">
+<div class="dropdown" id="new-board-dropdown">
+<button type="button" class="btn primary" id="new-board-menu-btn">+ 新建画板 ▾</button>
+<div class="dropdown-menu align-left" id="new-board-menu">
+<button type="button" class="dropdown-item" data-preset="desktop-1440"><span>桌面端宽屏画板</span><small>1440×900</small></button>
+<button type="button" class="dropdown-item" data-preset="desktop-1280"><span>桌面端标准工作台</span><small>1280×800</small></button>
+<button type="button" class="dropdown-item" data-preset="tablet-768"><span>平板端竖屏画板</span><small>768×1024</small></button>
+<button type="button" class="dropdown-item" data-preset="mobile-390"><span>移动端手机画板</span><small>390×844</small></button>
+<button type="button" class="dropdown-item" data-preset="card-640"><span>组件卡片画板</span><small>640×420</small></button>
+<div class="dropdown-sep"></div>
+<button type="button" class="dropdown-item" data-preset="custom"><span>自定义尺寸与模板…</span><small>HTML5</small></button>
+<button type="button" class="dropdown-item" data-preset="sticky-note"><span>+ 添加画布便签贴</span><small>便签</small></button>
+</div>
+</div>
+<button type="button" class="btn" id="toggle-code-btn" title="打开/收起选中画板的 HTML/CSS/JS 实时源码编辑器">源码编辑</button>
+<button type="button" class="btn" id="fullscreen-play-btn" title="全屏沉浸式交互试玩">全屏试玩</button>
+<button type="button" class="btn" id="history-btn" title="查看历史版本时间线与一键回滚">历史版本</button>
+<button type="button" class="btn" id="share-btn" title="开启局域网多人彩标与评审批注共享">局域网共享</button>
+<div class="dropdown" id="export-dropdown">
+<button type="button" class="btn" id="export-menu-btn">导出 HTML ▾</button>
+<div class="dropdown-menu" id="export-menu">
+<button type="button" class="dropdown-item" data-export="current"><span>导出当前选中画板</span><small>.html</small></button>
+<button type="button" class="dropdown-item" data-export="bundle"><span>导出全画布离线预览合集</span><small>.html</small></button>
+<div class="dropdown-sep"></div>
+<button type="button" class="dropdown-item" data-export="downloads" id="export-downloads-item"><span>保存至系统下载目录</span><small>本地下载</small></button>
+</div>
+</div>
+<button type="button" class="btn active" id="toggle-right-btn" title="展开/收起右侧批注讨论栏">
+<span>批注讨论</span>
+<span class="badge accent" id="open-comments-count">0</span>
+</button>
+</div>
+</header>
+<div class="workspace" id="workspace">
+<aside class="left-rail">
+<section class="rail-block grow">
+<div class="rail-head">
+<span>画板列表 (<span id="board-count-num">0</span>)</span>
+<button type="button" class="icon-btn" id="quick-add-board-btn" title="新建自定义画板">+ 新建</button>
+</div>
+<div class="board-nav-list al-scroll-fade" id="board-nav-list"></div>
+</section>
+<section class="rail-block">
+<div class="rail-head">
+<span>画布便签 (<span id="note-count-num">0</span>)</span>
+<button type="button" class="icon-btn" id="add-note-btn" title="在画布上添加便签贴">+ 便签</button>
+</div>
+<div class="note-nav-list al-scroll-fade" id="note-nav-list"></div>
+</section>
+<section class="rail-block">
+<div class="rail-head">
+<span>图片素材与设计规范</span>
+<button type="button" class="icon-btn" id="upload-asset-btn" title="上传本地图片生成 /_blob/ 引用">上传素材</button>
+</div>
+<div id="ds-status-box" style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+原生支持标准 HTML5 / CSS3 / JS，无需特定框架。
+</div>
+<input type="file" id="asset-file-input" accept="image/*,.svg,.woff2,.woff" style="display:none;" />
+</section>
+<footer class="left-footer">
+<div id="active-board-summary">当前画板：—</div>
+<div style="color:var(--subtle-ink);">空格 + 拖拽平移 · 滚轮/捏合缩放</div>
+</footer>
+</aside>
+<main class="center-column" id="center-column">
+<div class="canvas-viewport mode-inspect" id="canvas-viewport" data-canvas-surface="true">
+<div class="mode-hint-banner mode-banner" id="mode-hint-banner">
+◎ 点选元素批注：悬停画板自动识别 DOM 元素与尺寸，点击即可打点并一键发给 Agent 修改
+</div>
+<div class="redpen-subbar" id="redpen-subbar">
+<span style="font-weight:600;color:var(--redpen);">✎ 红笔工具：</span>
+<button type="button" class="btn xs active" data-rp-tool="box">矩形红框</button>
+<button type="button" class="btn xs" data-rp-tool="free">自由圈画</button>
+<span style="width:1px;height:14px;background:var(--line);"></span>
+<button type="button" class="swatch-pill active" data-rp-color="#E03E36" style="background:#E03E36;" title="朱砂红"></button>
+<button type="button" class="swatch-pill" data-rp-color="#D97706" style="background:#D97706;" title="琥珀橙"></button>
+<button type="button" class="swatch-pill" data-rp-color="#2563EB" style="background:#2563EB;" title="审阅蓝"></button>
+<button type="button" class="btn xs" id="clear-redpen-btn">清除笔迹</button>
+</div>
+<div class="canvas-world" id="canvas-world"></div>
+<div class="canvas-hud">
+<button type="button" class="icon-btn" id="zoom-out-btn" title="缩小画布 (-)">−</button>
+<span class="zoom-readout" id="zoom-readout" title="点击重置为 100%">100%</span>
+<button type="button" class="icon-btn" id="zoom-in-btn" title="放大画布 (+)">+</button>
+<span style="width:1px;height:15px;background:var(--line);margin:0 2px;"></span>
+<button type="button" class="btn xs" id="fit-all-btn" title="缩放并居中显示所有画板">全部适应</button>
+<button type="button" class="btn xs" id="focus-board-btn" title="聚焦当前选中画板">聚焦画板</button>
+</div>
+</div>
+<section class="source-drawer" id="source-drawer">
+<div class="drawer-bar">
+<div style="display:flex;align-items:center;gap:8px;min-width:0;">
+<strong style="font-size:12px;">源码编辑</strong>
+<select id="code-target-select" class="text-input" style="width:auto;padding:2px 8px;font-size:12px;height:26px;"></select>
+<span class="badge" id="code-metrics-badge">0 行</span>
+</div>
+<div style="display:flex;align-items:center;gap:6px;">
+<button type="button" class="btn xs" id="code-insert-blob-btn">插入图片素材</button>
+<button type="button" class="btn xs" id="code-dock-toggle-btn" title="切换底部抽屉或左侧分栏布局">切换左侧分栏</button>
+<button type="button" class="btn xs primary" id="code-save-btn">保存发布 (⌘S)</button>
+<button type="button" class="icon-btn" id="code-close-btn" title="收起源码面板">✕</button>
+</div>
+</div>
+<div class="code-editor-wrap" id="code-editor-wrap">
+<div class="line-gutter" id="code-gutter">1</div>
+<textarea class="code-textarea" id="code-textarea" spellcheck="false" placeholder="在此编写标准 HTML5 / CSS3 / JavaScript 画板源码…"></textarea>
+</div>
+</section>
+</main>
+<aside class="right-rail">
+<div class="right-rail-top">
+<div style="display:flex;align-items:center;justify-content:space-between;">
+<strong style="font-size:12.5px;">批注讨论与 Agent 改稿</strong>
+<button type="button" class="btn xs" id="new-general-cmt-btn">+ 全局批注</button>
+</div>
+<div class="filter-tabs" id="cmt-filter-tabs" data-al-tabs role="tablist">
+<button type="button" class="filter-tab-btn active" data-filter="open">待处理 (<span id="cnt-open">0</span>)</button>
+<button type="button" class="filter-tab-btn" data-filter="resolved">已解决 (<span id="cnt-resolved">0</span>)</button>
+<button type="button" class="filter-tab-btn" data-filter="all">全部</button>
+</div>
+<div id="general-cmt-box" style="display:none;flex-direction:column;gap:6px;padding:6px 0 10px;">
+<textarea class="textarea-input" id="general-cmt-input" placeholder="输入针对当前画板或整体流程的修改意见…"></textarea>
+<div style="display:flex;justify-content:flex-end;gap:6px;">
+<button type="button" class="btn xs" id="general-cmt-save-btn">仅保存</button>
+<button type="button" class="btn xs agent" id="general-cmt-agent-btn"><span>✦ 发给 Agent 修改</span></button>
+</div>
+</div>
+</div>
+<div class="threads-scroll al-scroll-fade" id="threads-scroll"></div>
+</aside>
+</div>
+</div>
+<div class="pin-popover" id="pin-popover">
+<div class="pin-pop-head">
+<span class="anchor-code-chip" id="pin-anchor-chip">Main.html · body</span>
+<button type="button" class="icon-btn" id="pin-close-btn" title="关闭">✕</button>
+</div>
+<div class="quote-preview" id="pin-quote-preview" style="display:none;"></div>
+<div class="redpen-thumb-wrap" id="pin-thumb-wrap">
+<img id="pin-thumb-img" alt="红笔圈画截图预览" />
+</div>
+<div class="quick-chips" id="pin-quick-chips">
+<button type="button" class="chip-btn" data-prompt="请强化该元素的视觉对比度与字号层级">强化视觉层级</button>
+<button type="button" class="chip-btn" data-prompt="请优化此处的内边距、对齐节奏与圆角细节">优化间距圆角</button>
+<button type="button" class="chip-btn" data-prompt="请为该组件补充真实的点击交互反馈与状态切换">补充交互状态</button>
+</div>
+<textarea class="textarea-input" id="pin-comment-input" placeholder="输入批注说明或希望 Agent 执行的改稿要求…"></textarea>
+<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+<button type="button" class="btn sm" id="pin-save-only-btn">保存批注</button>
+<button type="button" class="btn sm agent" id="pin-send-agent-btn"><span>✦ 发给 Agent 修改</span></button>
+</div>
+</div>
+<div class="modal-backdrop" id="board-modal">
+<div class="modal-card">
+<div class="modal-head">
+<span id="board-modal-title">新建标准 HTML5 画板</span>
+<button type="button" class="icon-btn" data-close-modal="board-modal">✕</button>
+</div>
+<div class="modal-body">
+<div class="form-grid">
+<label class="field-label">
+<span>画板显示名称</span>
+<input type="text" class="text-input" id="bm-title-input" placeholder="例如：结账确认页 · 桌面端" />
+</label>
+<label class="field-label">
+<span>HTML 文件名</span>
+<input type="text" class="text-input" id="bm-file-input" placeholder="例如：Checkout.html" />
+</label>
+</div>
+<div class="form-grid">
+<label class="field-label">
+<span>宽度 (px)</span>
+<input type="number" class="text-input" id="bm-w-input" min="200" max="4800" value="1440" />
+</label>
+<label class="field-label">
+<span>高度 (px)</span>
+<input type="number" class="text-input" id="bm-h-input" min="160" max="6000" value="900" />
+</label>
+</div>
+<label class="field-label" id="bm-tpl-wrap">
+<span>起始 HTML5 模板</span>
+<select class="text-input" id="bm-tpl-select">
+<option value="workbench">高密度 SaaS 数据工作台（带交互筛选）</option>
+<option value="mobile">移动端卡片流与底部操作栏</option>
+<option value="landing">产品价值主张与双栏对比页</option>
+<option value="component">独立 UI 组件多态卡片</option>
+<option value="blank">极简空白标准 HTML5 画板</option>
+</select>
+</label>
+</div>
+<div class="modal-foot">
+<button type="button" class="btn" data-close-modal="board-modal">取消</button>
+<button type="button" class="btn primary" id="bm-submit-btn">确认创建</button>
+</div>
+</div>
+</div>
+<div class="modal-backdrop" id="history-modal">
+<div class="modal-card wide">
+<div class="modal-head">
+<span>历史版本与快照回滚</span>
+<button type="button" class="icon-btn" data-close-modal="history-modal">✕</button>
+</div>
+<div class="modal-body al-scroll-fade">
+<div class="history-layout">
+<div class="history-list al-scroll-fade" id="history-list"></div>
+<div style="display:flex;flex-direction:column;gap:8px;min-width:0;">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+<strong id="history-detail-title" style="font-size:12.5px;">选择一个版本查看变更对比</strong>
+<button type="button" class="btn sm primary" id="history-restore-btn" disabled>回滚到此版本</button>
+</div>
+<div style="display:flex;gap:6px;">
+<input type="text" class="text-input" id="history-note-input" placeholder="为选中版本添加备注说明…" disabled />
+<button type="button" class="btn sm" id="history-note-save-btn" disabled>保存备注</button>
+</div>
+<div class="diff-viewer" id="history-diff-viewer" style="flex:1;">暂无变更记录</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="modal-backdrop" id="share-modal">
+<div class="modal-card">
+<div class="modal-head">
+<span>局域网实时评审与多人彩标共享</span>
+<button type="button" class="icon-btn" data-close-modal="share-modal">✕</button>
+</div>
+<div class="modal-body">
+<div style="font-size:12.5px;color:var(--muted);line-height:1.55;">
+开启后，同一局域网内的产品、设计与研发同事无需安装客户端，打开链接输入署名即可实时查看画板、试玩交互原型、同步多人彩色光标并打点/红笔圈画唤醒 Agent 改稿。
+</div>
+<div id="share-controls-area" style="display:flex;flex-direction:column;gap:10px;"></div>
+<div style="border-top:1px solid var(--m3-line);padding-top:10px;">
+<div style="font-size:12px;font-weight:600;margin-bottom:6px;">当前在线与已加入成员</div>
+<div id="share-participants-list" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+</div>
+</div>
+<div class="modal-foot">
+<button type="button" class="btn" data-close-modal="share-modal">关闭</button>
+</div>
+</div>
+</div>
+<div class="play-fullscreen" id="play-fullscreen">
+<div class="play-top">
+<div style="display:flex;align-items:center;gap:8px;">
+<span class="brand-pill" style="background:#16A34A;color:#fff;">▷ 交互试玩</span>
+<select id="play-board-select" class="text-input" style="background:#232631;color:#F2F3F7;border-color:#383C4A;width:auto;padding:4px 10px;"></select>
+</div>
+<div style="display:flex;align-items:center;gap:6px;" id="play-size-seg">
+<button type="button" class="btn sm active" data-psize="native">画板原始尺寸</button>
+<button type="button" class="btn sm" data-psize="1440x900">桌面 1440</button>
+<button type="button" class="btn sm" data-psize="768x1024">平板 768</button>
+<button type="button" class="btn sm" data-psize="390x844">手机 390</button>
+</div>
+<div style="display:flex;align-items:center;gap:8px;">
+<button type="button" class="btn sm" id="play-reload-btn">重置原型状态</button>
+<button type="button" class="btn sm reject" id="play-exit-btn">退出全屏 (Esc)</button>
+</div>
+</div>
+<div class="play-stage">
+<div class="play-frame-box" id="play-frame-box">
+<iframe id="play-iframe" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title="全屏交互原型试玩"></iframe>
+</div>
+</div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+(function(){
+'use strict';
+const $=(id)=>document.getElementById(id);
+const clientId='design_'+Math.random().toString(36).slice(2,10);
+const state={
+session:null,
+canvasDoc:null,
+boards:[],
+notes:[],
+fileHashes:{},
+boardHtml:{},
+selectedBoardId:'',
+mode:'inspect',
+panX:48,
+panY:72,
+zoom:0.72,
+initialFitted:false,
+hoveredTarget:null,
+pinnedDraft:null,
+redPenTool:'box',
+redPenColor:'#E03E36',
+redPenMarksByBoard:{},
+activeDraw:null,
+codeOpen:false,
+codeDockLeft:false,
+codeTargetFile:'',
+codeDirty:false,
+codePreviewTimer:null,
+comments:[],
+commentFilter:'open',
+selectedThreadId:'',
+historyVersions:[],
+selectedHistoryN:0,
+boardModalEditId:'',
+saving:false
+};
+const enc=encodeURIComponent;function esc(s){
+return String(s==null?'':s)
+.replace(/&/g,'&amp;')
+.replace(/</g,'&lt;')
+.replace(/>/g,'&gt;')
+.replace(/"/g,'&quot;')
+.replace(/'/g,'&#39;');
+}
+function showToast(msg){
+const el=$('toast');
+el.textContent=msg;
+el.classList.add('show');
+clearTimeout(showToast._t);
+showToast._t=setTimeout(()=>el.classList.remove('show'),2400);
+}
+function viewerRole(){
+return state.session?.viewer?.role||'owner';
+}
+function canEdit(){
+const r=viewerRole();
+return r==='owner'||r==='editor';
+}
+function canComment(){
+const r=viewerRole();
+return r==='owner'||r==='editor'||r==='commenter';
+}
+async function apiJson(url,opts){
+const res=await fetch(url,opts);
+const text=await res.text();
+let data={};
+if(text){
+try{data=JSON.parse(text);}catch(_){data={message:text};}
+}
+if(!res.ok){
+const err=new Error(data.message||('请求失败 ('+res.status+')'));
+err.status=res.status;
+throw err;
+}
+return data;
+}
+const apiPost=(u,b)=>apiJson(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+async function fetchProjectText(relInProject){
+const clean=String(relInProject).replace(/^\/+/,'').replace(/^project\//,'');
+const fullPath='project/'+clean;
+const res=await fetch('_api/file?path='+enc(fullPath),{cache:'no-store'});
+if(!res.ok){
+throw new Error('读取 '+fullPath+' 失败 ('+res.status+')');
+}
+const sha=res.headers.get('x-open-artifacts-sha256')||'';
+if(sha)state.fileHashes[fullPath]=sha;
+return await res.text();
+}
+const _localPingBook=new Set();
+function alSheen(el,key){
+if(!el)return false;
+if(window.AgentLiteMotion?.sheenOnce){
+return window.AgentLiteMotion?.sheenOnce(el,key);
+}
+if(key&&_localPingBook.has(key))return false;
+if(key)_localPingBook.add(key);
+el.classList.remove('al-sheen-fallback');
+void el.offsetWidth;
+el.classList.add('al-sheen-fallback');
+el.addEventListener('animationend',()=>el.classList.remove('al-sheen-fallback'),{once:true});
+return true;
+}
+function alBlurSettle(el){
+if(!el)return;
+if(window.AgentLiteMotion?.blurSettle){
+window.AgentLiteMotion?.blurSettle(el);
+return;
+}
+el.classList.remove('al-settle-fallback');
+void el.offsetWidth;
+el.classList.add('al-settle-fallback');
+const clear=()=>el.classList.remove('al-settle-fallback');
+el.addEventListener('animationend',clear,{once:true});
+setTimeout(clear,230);
+}
+function setBtnBusyShimmer(btn,busy){
+if(!btn)return;
+const target=btn.querySelector('span')||btn;
+target.classList.toggle('al-text-shimmer',Boolean(busy));
+if(busy)btn.setAttribute('data-al-busy','true');
+else btn.removeAttribute('data-al-busy');
+}
+function setSaveStatus(kind,label){
+const el=$('save-status-badge');
+el.className='badge '+kind;
+const txt=$('save-status-text')||el;
+txt.textContent=label;
+const busy=Boolean(state.saving||String(label||'').includes('…'));
+txt.classList.toggle('al-text-shimmer',busy);
+el.classList.toggle('is-busy',busy);
+if(busy)el.setAttribute('data-al-busy','true');
+else el.removeAttribute('data-al-busy');
+}
+async function publishProjectFiles(fileMap,toastText){
+if(!canEdit()){
+showToast('当前为评审模式，仅创建者或协同编辑者可修改源文件');
+return false;
+}
+state.saving=true;
+setSaveStatus('warn','保存中…');
+try{
+const batch={};
+for(const[rawKey,val]of Object.entries(fileMap)){
+const full=rawKey.startsWith('project/')?rawKey:('project/'+rawKey.replace(/^\/+/,''));
+batch[full]=val===null?null:{content:String(val)};
+}
+const out=await apiPost('_api/publish',{client:clientId,files:batch});
+if(out&&out.hashes){
+for(const[k,h]of Object.entries(out.hashes)){
+if(h)state.fileHashes[k]=h;
+else delete state.fileHashes[k];
+}
+}
+setSaveStatus('pass','已保存');
+if(toastText)showToast(toastText);
+return true;
+}catch(err){
+setSaveStatus('reject','保存失败');
+showToast('保存失败：'+err.message);
+return false;
+}finally{
+state.saving=false;
+}
+}
+function inferDeviceKind(w,h,explicit){
+const e=String(explicit||'').toLowerCase();
+if(e==='mobile'||e==='tablet'||e==='card'||e==='desktop')return e;
+if(w<=460&&h>=620)return 'mobile';
+if(w>=680&&w<=900&&h>=920)return 'tablet';
+if(w<=760&&h<=560)return 'card';
+return 'desktop';
+}
+function deviceLabelCN(kind){
+switch(kind){
+case 'mobile':return '手机端';
+case 'tablet':return '平板端';
+case 'card':return '组件卡';
+default:return '桌面端';
+}
+}
+function parseCanvasManifest(doc){
+const d=(doc&&typeof doc==='object'&&!Array.isArray(doc))?doc:{};
+const boardsOut=[];
+const byKey=new Map();
+const rawBoards=d.boards!==undefined?d.boards:d.artboards;
+let autoX=0;
+const addEntry=(key,obj)=>{
+const m=(obj&&typeof obj==='object')?obj:{};
+const rawFile=String(m.file||m.path||m.src||key||'').trim().replace(/^\.\//,'').replace(/^project\//,'');
+if(!rawFile)return;
+const w=Math.max(180,Number(m.w||m.width)||1280);
+const h=Math.max(140,Number(m.h||m.height)||800);
+const x=Number.isFinite(Number(m.x))?Number(m.x):autoX;
+const y=Number.isFinite(Number(m.y))?Number(m.y):0;
+autoX=Math.max(autoX,x+w+80);
+const id=String(m.id||key||rawFile);
+const item={
+id,
+key:String(key||rawFile),
+file:rawFile,
+title:String(m.title||m.name||rawFile.replace(/(\.dc)?\.html$/i,'')),
+x,
+y,
+w,
+h,
+device:inferDeviceKind(w,h,m.device),
+is_interactive:m.is_interactive!==false
+};
+byKey.set(item.key,item);
+byKey.set(item.file,item);
+byKey.set(item.id,item);
+boardsOut.push(item);
+};
+if(Array.isArray(rawBoards)){
+rawBoards.forEach((b,idx)=>{
+if(typeof b==='string')addEntry(b,{file:b});
+else if(b&&typeof b==='object')addEntry(b.id||b.file||b.path||('board_'+(idx+1)),b);
+});
+}else if(rawBoards&&typeof rawBoards==='object'){
+const orderArr=Array.isArray(d.order)?d.order.map(String):[];
+const visited=new Set();
+orderArr.forEach((k)=>{
+if(Object.prototype.hasOwnProperty.call(rawBoards,k)&&!visited.has(k)){
+visited.add(k);
+addEntry(k,rawBoards[k]);
+}
+});
+Object.keys(rawBoards).forEach((k)=>{
+if(!visited.has(k)){
+visited.add(k);
+addEntry(k,rawBoards[k]);
+}
+});
+}
+const notesOut=[];
+const rawNotes=d.notes;
+if(Array.isArray(rawNotes)){
+rawNotes.forEach((n,idx)=>{
+if(!n||typeof n!=='object')return;
+notesOut.push({
+id:String(n.id||('note_'+(idx+1))),
+x:Number(n.x)||0,
+y:Number(n.y)||-150,
+w:Math.max(180,Number(n.w)||300),
+h:Math.max(96,Number(n.h)||120),
+color:String(n.color||'yellow'),
+text:String(n.text||'')
+});
+});
+}else if(rawNotes&&typeof rawNotes==='object'){
+Object.entries(rawNotes).forEach(([k,n])=>{
+if(!n||typeof n!=='object')return;
+notesOut.push({
+id:String(n.id||k),
+x:Number(n.x)||0,
+y:Number(n.y)||-150,
+w:Math.max(180,Number(n.w)||300),
+h:Math.max(96,Number(n.h)||120),
+color:String(n.color||'yellow'),
+text:String(n.text||'')
+});
+});
+}
+return{
+base:d,
+title:String(d.title||state.session?.artifact?.title||'产品交互原型画布'),
+boards:boardsOut,
+notes:notesOut,
+designSystems:Array.isArray(d.designSystems)?d.designSystems:[]
+};
+}
+function serializeCanvasManifest(){
+const base=(state.canvasDoc&&typeof state.canvasDoc==='object')?Object.assign({},state.canvasDoc):{};
+base.v=base.v||3;
+base.createdOnFiles=base.createdOnFiles||{v:1,at:new Date().toISOString()};
+base.title=$('canvas-title-input').value.trim()||base.title||'产品交互原型画布';
+base.launch=base.launch||{view:'canvas'};
+base.pages=Array.isArray(base.pages)?base.pages:[];
+const boardsMap={};
+const order=[];
+for(const b of state.boards){
+const key=b.file;
+order.push(key);
+const entry={
+x:Math.round(b.x),
+y:Math.round(b.y),
+w:Math.round(b.w),
+h:Math.round(b.h),
+title:b.title,
+device:b.device,
+is_interactive:b.is_interactive!==false
+};
+boardsMap[key]=entry;
+}
+base.boards=boardsMap;
+base.order=order;
+const notesMap={};
+for(const n of state.notes){
+notesMap[n.id]={
+id:n.id,
+x:Math.round(n.x),
+y:Math.round(n.y),
+w:Math.round(n.w),
+h:Math.round(n.h),
+color:n.color||'yellow',
+text:n.text||''
+};
+}
+base.notes=notesMap;
+base.designSystems=Array.isArray(base.designSystems)?base.designSystems:[];
+delete base.artboards;
+state.canvasDoc=base;
+return JSON.stringify(base,null,2)+'\n';
+}
+function artifactBasePath(){
+let p=window.location.pathname||'/';
+if(!p.endsWith('/'))p+='/';
+return p;
+}
+function buildBoardSrcdoc(boardFile,rawHtml){
+const cleanFile=String(boardFile||'').replace(/^\/+/,'').replace(/^project\//,'');
+const slashIdx=cleanFile.lastIndexOf('/');
+const subDir=slashIdx>=0?cleanFile.slice(0,slashIdx+1):'';
+const baseHref=artifactBasePath()+'project/'+subDir;
+const helperShim=
+'<base href="'+esc(baseHref)+'" /><style id="__al_design_frame_helper__">.__al_target_flash__{outline:3px solid var(--m3-iris, #6D5A9E) !important;outline-offset:3px !important;transition:outline-color 0.3s ease !important;}</style><script id="__al_design_frame_guard__">(function(){document.addEventListener("click",function(e){var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(!a)return;var h=a.getAttribute("href")||"";if(h==="#"||h.charAt(0)==="#"){e.preventDefault();if(h.length>1){var t=document.querySelector(h);if(t&&t.scrollIntoView)t.scrollIntoView({behavior:"smooth"});}}},true);})();<\/script>';
+const str=String(rawHtml||'');
+if(/<base\b/i.test(str)){
+return str;
+}
+const headMatch=/<head(?:\s[^>]*)?>/i.exec(str);
+if(headMatch){
+const insertPos=headMatch.index+headMatch[0].length;
+return str.slice(0,insertPos)+helperShim+str.slice(insertPos);
+}
+const htmlMatch=/<html(?:\s[^>]*)?>/i.exec(str);
+if(htmlMatch){
+const insertPos=htmlMatch.index+htmlMatch[0].length;
+return str.slice(0,insertPos)+'<head>'+helperShim+'</head>'+str.slice(insertPos);
+}
+return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />'+helperShim+'</head><body>'+str+'</body></html>';
+}
+function applyCameraTransform(){
+const z=Math.max(0.15,Math.min(3.0,state.zoom));
+state.zoom=z;
+const px=Math.round(state.panX*10)/10;
+const py=Math.round(state.panY*10)/10;
+$('canvas-world').style.transform='translate3d('+px+'px, '+py+'px, 0) scale('+z+')';
+const vp=$('canvas-viewport');
+const step=Math.max(11,Math.round(22*z));
+vp.style.backgroundSize=step+'px '+step+'px';
+vp.style.backgroundPosition=(px%step)+'px '+(py%step)+'px';
+$('zoom-readout').textContent=Math.round(z*100)+'%';
+}
+function fitAllArtboards(animate){
+const vp=$('canvas-viewport');
+const vw=vp.clientWidth||900;
+const vh=vp.clientHeight||680;
+if(!state.boards.length){
+state.panX=60;
+state.panY=80;
+state.zoom=1;
+applyCameraTransform();
+return;
+}
+let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+for(const b of state.boards){
+minX=Math.min(minX,b.x);
+minY=Math.min(minY,b.y-42);
+maxX=Math.max(maxX,b.x+b.w);
+maxY=Math.max(maxY,b.y+b.h+24);
+}
+for(const n of state.notes){
+minX=Math.min(minX,n.x);
+minY=Math.min(minY,n.y);
+maxX=Math.max(maxX,n.x+n.w);
+maxY=Math.max(maxY,n.y+n.h);
+}
+const contentW=Math.max(200,maxX-minX);
+const contentH=Math.max(200,maxY-minY);
+const padX=72;
+const padY=74;
+const scaleX=(vw-padX*2)/contentW;
+const scaleY=(vh-padY*2)/contentH;
+const nextZoom=Math.max(0.22,Math.min(1.0,Math.min(scaleX,scaleY)));
+state.zoom=nextZoom;
+state.panX=(vw-contentW*nextZoom)*0.5-minX*nextZoom;
+state.panY=(vh-contentH*nextZoom)*0.5-minY*nextZoom+12;
+if(animate){
+$('canvas-world').style.transition='transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)';
+setTimeout(()=>{$('canvas-world').style.transition='';},240);
+}
+applyCameraTransform();
+}
+function focusArtboard(boardId,animate){
+const b=state.boards.find((x)=>x.id===boardId||x.file===boardId);
+if(!b)return;
+const prevId=state.selectedBoardId;
+state.selectedBoardId=b.id;
+syncSelectedBoardClasses();
+const vp=$('canvas-viewport');
+const vw=vp.clientWidth||900;
+const vh=vp.clientHeight||680;
+const scaleX=(vw-120)/b.w;
+const scaleY=(vh-130)/(b.h+44);
+const nextZoom=Math.max(0.28,Math.min(1.0,Math.min(scaleX,scaleY)));
+state.zoom=nextZoom;
+state.panX=(vw-b.w*nextZoom)*0.5-b.x*nextZoom;
+state.panY=(vh-b.h*nextZoom)*0.5-b.y*nextZoom+16;
+if(animate!==false){
+$('canvas-world').style.transition='transform 0.24s cubic-bezier(0.16, 1, 0.3, 1)';
+setTimeout(()=>{$('canvas-world').style.transition='';},260);
+}
+applyCameraTransform();
+renderLeftNavigator();
+if(prevId&&prevId!==b.id){
+const unit=document.querySelector('.artboard-unit[data-board-id="'+CSS.escape(b.id)+'"]');
+alBlurSettle(unit);
+}
+}
+function zoomAtPoint(newZoom,clientX,clientY){
+const vpRect=$('canvas-viewport').getBoundingClientRect();
+const cx=clientX-vpRect.left;
+const cy=clientY-vpRect.top;
+const clamped=Math.max(0.18,Math.min(2.5,newZoom));
+const worldX=(cx-state.panX)/state.zoom;
+const worldY=(cy-state.panY)/state.zoom;
+state.zoom=clamped;
+state.panX=cx-worldX*clamped;
+state.panY=cy-worldY*clamped;
+applyCameraTransform();
+}
+function getSelectedBoard(){
+return state.boards.find((b)=>b.id===state.selectedBoardId)||state.boards[0]||null;
+}
+function syncSelectedBoardClasses(){
+const cur=getSelectedBoard();
+if(cur)state.selectedBoardId=cur.id;
+document.querySelectorAll('.artboard-unit').forEach((el)=>{
+el.classList.toggle('selected',Boolean(cur&&el.dataset.boardId===cur.id));
+});
+$('active-board-summary').textContent=cur
+?('当前画板：'+cur.title+' ('+cur.w+'×'+cur.h+')')
+:'当前暂无画板';
+}
+function renderCanvasWorld(){
+const world=$('canvas-world');
+const existingUnits=new Map();
+Array.from(world.querySelectorAll('.artboard-unit')).forEach((el)=>{
+existingUnits.set(el.dataset.boardId,el);
+});
+const existingNotes=new Map();
+Array.from(world.querySelectorAll('.canvas-note')).forEach((el)=>{
+existingNotes.set(el.dataset.noteId,el);
+});
+const activeBoardIds=new Set();
+for(const b of state.boards){
+activeBoardIds.add(b.id);
+let unit=existingUnits.get(b.id);
+if(!unit){
+unit=createArtboardDOM(b);
+world.appendChild(unit);
+}
+updateArtboardDOM(unit,b);
+}
+existingUnits.forEach((el,id)=>{
+if(!activeBoardIds.has(id))el.remove();
+});
+const activeNoteIds=new Set();
+for(const n of state.notes){
+activeNoteIds.add(n.id);
+let noteEl=existingNotes.get(n.id);
+if(!noteEl){
+noteEl=createStickyNoteDOM(n);
+world.appendChild(noteEl);
+}
+updateStickyNoteDOM(noteEl,n);
+}
+existingNotes.forEach((el,id)=>{
+if(!activeNoteIds.has(id))el.remove();
+});
+syncSelectedBoardClasses();
+renderAllBoardCommentPins();
+renderAllBoardRedPenMarks();
+}
+function createArtboardDOM(b){
+const unit=document.createElement('div');
+unit.className='artboard-unit';
+unit.dataset.boardId=b.id;
+unit.dataset.boardPath=b.file;
+unit.innerHTML=
+'<div class="artboard-header" data-drag-board="true"><div class="artboard-head-left"><span class="device-chip"></span><span class="artboard-title-text"></span><span class="artboard-file-tag"></span></div><div class="artboard-head-right"><button type="button" class="dim-pill-btn" data-board-act="resize-modal" title="修改画板标题与尺寸"></button><button type="button" class="icon-btn" data-board-act="edit-code" title="编辑此画板 HTML 源码">&lt;/&gt;</button><button type="button" class="icon-btn" data-board-act="play-full" title="全屏试玩此画板">▷</button></div></div><div class="artboard-bezel"><div class="device-chrome-bar"><span class="traffic-dots"><i></i><i></i><i></i></span><span class="chrome-url-text"></span><span>HTML5</span></div><div class="mobile-notch" style="display:none;"></div><div class="board-screen"><iframe class="board-iframe" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe><svg class="redpen-svg" xmlns="http://www.w3.org/2000/svg"></svg><div class="inspect-box"><span class="inspect-tag"></span></div><div class="board-hit-layer"></div><div class="board-pins-layer"></div></div><div class="resize-handle rh-e" data-resize="e"></div><div class="resize-handle rh-s" data-resize="s"></div><div class="resize-handle rh-se" data-resize="se" title="拖拽调整画板宽高"></div></div>';
+const iframe=unit.querySelector('.board-iframe');
+iframe.addEventListener('load',()=>{
+attachIframeCollabPointerForwarder(unit,iframe);
+});
+const hitLayer=unit.querySelector('.board-hit-layer');
+bindArtboardHitEvents(unit,hitLayer);
+return unit;
+}
+function attachIframeCollabPointerForwarder(unit,iframe){
+try{
+const doc=iframe.contentDocument;
+if(!doc||doc.__alPtrForwarded)return;
+doc.__alPtrForwarded=true;
+doc.addEventListener('mousemove',(ev)=>{
+if(state.mode!=='play')return;
+const rect=iframe.getBoundingClientRect();
+const scaleX=rect.width/Math.max(1,iframe.offsetWidth||1);
+const scaleY=rect.height/Math.max(1,iframe.offsetHeight||1);
+const cx=rect.left+ev.clientX*scaleX;
+const cy=rect.top+ev.clientY*scaleY;
+window.dispatchEvent(new MouseEvent('mousemove',{clientX:cx,clientY:cy,bubbles:true}));
+},{passive:true});
+}catch(_){}
+}
+function updateArtboardDOM(unit,b){
+unit.dataset.boardId=b.id;
+unit.dataset.boardPath=b.file;
+unit.style.left=Math.round(b.x)+'px';
+unit.style.top=Math.round(b.y)+'px';
+const dev=inferDeviceKind(b.w,b.h,b.device);
+b.device=dev;
+unit.querySelector('.device-chip').textContent=deviceLabelCN(dev);
+unit.querySelector('.artboard-title-text').textContent=b.title;
+unit.querySelector('.artboard-file-tag').textContent=b.file;
+unit.querySelector('.dim-pill-btn').textContent=Math.round(b.w)+' × '+Math.round(b.h);
+const bezel=unit.querySelector('.artboard-bezel');
+bezel.className='artboard-bezel is-'+dev;
+const chromeBar=unit.querySelector('.device-chrome-bar');
+const notch=unit.querySelector('.mobile-notch');
+chromeBar.style.display=dev==='desktop'?'flex':'none';
+chromeBar.querySelector('.chrome-url-text').textContent='project/'+b.file;
+notch.style.display=dev==='mobile'?'block':'none';
+const screen=unit.querySelector('.board-screen');
+screen.style.width=Math.round(b.w)+'px';
+screen.style.height=Math.round(b.h)+'px';
+const svg=unit.querySelector('.redpen-svg');
+svg.setAttribute('viewBox','0 0 '+Math.round(b.w)+' '+Math.round(b.h));
+const iframe=unit.querySelector('.board-iframe');
+iframe.title=b.title+' ('+b.file+')';
+const rawHtml=state.boardHtml[b.file];
+if(typeof rawHtml==='string'&&iframe.__loadedRawHtml!==rawHtml){
+iframe.__loadedRawHtml=rawHtml;
+iframe.srcdoc=buildBoardSrcdoc(b.file,rawHtml);
+}
+}
+function createStickyNoteDOM(n){
+const el=document.createElement('div');
+el.className='canvas-note';
+el.dataset.noteId=n.id;
+el.innerHTML=
+'<div class="canvas-note-head" data-drag-note="true"><span>画布便签</span><div class="note-colors"><button type="button" class="note-color-btn" data-nc="yellow" style="background:#FFE675;" title="柠檬黄"></button><button type="button" class="note-color-btn" data-nc="peach" style="background:#FFC49B;" title="珊瑚橙"></button><button type="button" class="note-color-btn" data-nc="green" style="background:#AEEBBF;" title="薄荷绿"></button><button type="button" class="note-color-btn" data-nc="blue" style="background:#B5D8FF;" title="晴空蓝"></button><button type="button" class="note-color-btn" data-nc="pink" style="background:#F7B7D3;" title="樱花粉"></button><button type="button" class="icon-btn" data-del-note="true" title="删除便签" style="color:#4B505C;padding:0 4px;">✕</button></div></div><textarea class="canvas-note-body" placeholder="记录设计探索方向、评审结论或待办要点…"></textarea>';
+const ta=el.querySelector('.canvas-note-body');
+ta.addEventListener('mousedown',(e)=>e.stopPropagation());
+ta.addEventListener('pointerdown',(e)=>e.stopPropagation());
+ta.addEventListener('change',()=>{
+const item=state.notes.find((x)=>x.id===el.dataset.noteId);
+if(!item||!canEdit())return;
+item.text=ta.value;
+void saveCanvasManifestQuiet();
+renderLeftNavigator();
+});
+el.addEventListener('click',(e)=>{
+const cBtn=e.target.closest('button[data-nc]');
+if(cBtn&&canEdit()){
+const item=state.notes.find((x)=>x.id===el.dataset.noteId);
+if(item){
+item.color=cBtn.dataset.nc;
+el.dataset.color=item.color;
+void saveCanvasManifestQuiet();
+renderLeftNavigator();
+}
+return;
+}
+if(e.target.closest('button[data-del-note]')&&canEdit()){
+state.notes=state.notes.filter((x)=>x.id!==el.dataset.noteId);
+renderCanvasWorld();
+renderLeftNavigator();
+void saveCanvasManifestQuiet('已删除画布便签');
+}
+});
+return el;
+}
+function updateStickyNoteDOM(el,n){
+el.style.left=Math.round(n.x)+'px';
+el.style.top=Math.round(n.y)+'px';
+el.style.width=Math.round(n.w)+'px';
+el.style.minHeight=Math.round(n.h)+'px';
+el.dataset.color=n.color||'yellow';
+const ta=el.querySelector('.canvas-note-body');
+ta.readOnly=!canEdit();
+if(document.activeElement!==ta){
+ta.value=n.text||'';
+}
+}
+async function saveCanvasManifestQuiet(toastMsg){
+if(!canEdit())return;
+const jsonText=serializeCanvasManifest();
+await publishProjectFiles({'project/canvas.json':jsonText},toastMsg);
+}
+function computeCssSelector(el,doc){
+if(!el||el.nodeType!==1)return 'body';
+const tag=el.tagName.toLowerCase();
+if(tag==='html'||tag==='body')return 'body';
+if(el.id)return '#'+CSS.escape(el.id);
+const parts=[];
+let cur=el;
+while(cur&&cur.nodeType===1&&cur!==doc.documentElement&&cur!==doc.body&&parts.length<4){
+let seg=cur.tagName.toLowerCase();
+if(cur.id){
+parts.unshift('#'+CSS.escape(cur.id));
+break;
+}
+const classes=Array.from(cur.classList||[])
+.filter((c)=>c&&!c.startsWith('__al'))
+.slice(0,2);
+if(classes.length){
+seg+='.'+classes.map((c)=>CSS.escape(c)).join('.');
+}
+const parent=cur.parentElement;
+if(parent){
+const sameSibs=Array.from(parent.children).filter((s)=>s.tagName===cur.tagName);
+if(sameSibs.length>1){
+const idx=sameSibs.indexOf(cur)+1;
+if(!classes.length||parent.querySelectorAll(':scope > '+seg).length>1){
+seg+=':nth-of-type('+idx+')';
+}
+}
+}
+parts.unshift(seg);
+const candidate=parts.join(' > ');
+try{
+if(doc.querySelectorAll(candidate).length===1)return candidate;
+}catch(_){}
+cur=parent;
+}
+return parts.join(' > ')||tag;
+}
+function inspectBoardAt(unit,b,clientX,clientY){
+const screen=unit.querySelector('.board-screen');
+const iframe=unit.querySelector('.board-iframe');
+const sRect=screen.getBoundingClientRect();
+const localX=(clientX-sRect.left)/state.zoom;
+const localY=(clientY-sRect.top)/state.zoom;
+if(localX<0||localY<0||localX>b.w||localY>b.h)return null;
+try{
+const doc=iframe.contentDocument;
+const win=iframe.contentWindow;
+if(!doc||!doc.body)return null;
+let el=doc.elementFromPoint(localX,localY)||doc.body;
+if(el===doc.documentElement)el=doc.body;
+const r=el.getBoundingClientRect();
+const selector=computeCssSelector(el,doc);
+const cls=Array.from(el.classList||[]).filter((c)=>!c.startsWith('__al')).slice(0,2).join('.');
+const shortTag=el.tagName.toLowerCase()+(el.id?('#'+el.id):(cls?('.'+cls):''));
+const badge=shortTag+' · '+Math.round(r.width)+'×'+Math.round(r.height);
+const rawText=String(el.innerText||el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('placeholder')||'')
+.replace(/\s+/g,' ')
+.trim()
+.slice(0,110);
+let styles={};
+if(win&&win.getComputedStyle){
+const cs=win.getComputedStyle(el);
+styles={
+color:cs.color,
+backgroundColor:cs.backgroundColor,
+fontSize:cs.fontSize,
+fontWeight:cs.fontWeight,
+borderRadius:cs.borderRadius,
+padding:cs.padding
+};
+}
+return{
+boardId:b.id,
+file:b.file,
+boardTitle:b.title,
+selector,
+shortTag,
+badge,
+text:rawText,
+rect:{
+x:Math.max(0,Math.round(r.left)),
+y:Math.max(0,Math.round(r.top)),
+w:Math.max(12,Math.round(r.width)),
+h:Math.max(12,Math.round(r.height))
+},
+styles,
+htmlSnippet:(el.outerHTML||'').slice(0,320)
+};
+}catch(_){
+return{
+boardId:b.id,
+file:b.file,
+boardTitle:b.title,
+selector:'point('+Math.round(localX)+','+Math.round(localY)+')',
+shortTag:'画板坐标',
+badge:b.file+' · '+Math.round(localX)+','+Math.round(localY),
+text:'',
+rect:{x:Math.max(0,Math.round(localX-32)),y:Math.max(0,Math.round(localY-18)),w:64,h:36},
+styles:{}
+};
+}
+}
+function showInspectOverlay(unit,info,pinned){
+document.querySelectorAll('.inspect-box').forEach((box)=>{
+if(!pinned&&!box.classList.contains('pinned'))box.style.display='none';
+});
+if(!unit||!info)return;
+const box=unit.querySelector('.inspect-box');
+const tag=box.querySelector('.inspect-tag');
+box.style.display='block';
+box.classList.toggle('pinned',Boolean(pinned));
+box.style.left=info.rect.x+'px';
+box.style.top=info.rect.y+'px';
+box.style.width=info.rect.w+'px';
+box.style.height=info.rect.h+'px';
+tag.textContent=info.badge;
+tag.style.top=info.rect.y<26?'2px':'-24px';
+}
+function clearAllInspectOverlays(){
+document.querySelectorAll('.inspect-box').forEach((box)=>{
+box.classList.remove('pinned');
+box.style.display='none';
+});
+}
+function renderBoardRedPenSVG(boardId){
+const unit=document.querySelector('.artboard-unit[data-board-id="'+CSS.escape(boardId)+'"]');
+if(!unit)return;
+const svg=unit.querySelector('.redpen-svg');
+const marks=(state.redPenMarksByBoard[boardId]||[]).slice();
+if(state.activeDraw&&state.activeDraw.boardId===boardId&&state.activeDraw.currentMark){
+marks.push(state.activeDraw.currentMark);
+}
+svg.innerHTML=marks.map((m)=>{
+const col=esc(m.color||'#E03E36');
+if(m.kind==='box'){
+return '<rect x="'+m.x+'" y="'+m.y+'" width="'+Math.max(2,m.w)+'" height="'+Math.max(2,m.h)+'" rx="6" fill="'+col+'" fill-opacity="0.10" stroke="'+col+'" stroke-width="3" />';
+}
+if(m.kind==='free'&&Array.isArray(m.points)&&m.points.length>1){
+const d=m.points.map((pt,idx)=>(idx===0?'M':'L')+pt[0].toFixed(1)+' '+pt[1].toFixed(1)).join(' ');
+return '<path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />';
+}
+return '';
+}).join('');
+}
+function renderAllBoardRedPenMarks(){
+for(const b of state.boards)renderBoardRedPenSVG(b.id);
+}
+function captureRedPenRegionPNG(b,unit,frame,marks){
+const pad=28;
+const cropX=Math.max(0,Math.floor(frame.x-pad));
+const cropY=Math.max(0,Math.floor(frame.y-pad));
+const cropW=Math.min(b.w-cropX,Math.max(160,Math.ceil(frame.w+pad*2)));
+const cropH=Math.min(b.h-cropY,Math.max(110,Math.ceil(frame.h+pad*2)));
+const scale=Math.min(2,Math.max(1,960/Math.max(cropW,cropH)));
+const canvas=document.createElement('canvas');
+canvas.width=Math.max(160,Math.round(cropW*scale));
+canvas.height=Math.max(110,Math.round(cropH*scale));
+const ctx=canvas.getContext('2d');
+ctx.scale(scale,scale);
+ctx.fillStyle='#F6F7FB';
+ctx.fillRect(0,0,cropW,cropH);
+try{
+const iframe=unit.querySelector('.board-iframe');
+const doc=iframe.contentDocument;
+const win=iframe.contentWindow;
+if(doc&&doc.body&&win){
+const bodyCS=win.getComputedStyle(doc.body);
+if(bodyCS.backgroundColor&&bodyCS.backgroundColor!=='rgba(0, 0, 0, 0)'){
+ctx.fillStyle=bodyCS.backgroundColor;
+ctx.fillRect(0,0,cropW,cropH);
+}
+const nodes=Array.from(doc.body.querySelectorAll('*')).slice(0,260);
+for(const el of nodes){
+const r=el.getBoundingClientRect();
+if(r.width<2||r.height<2)continue;
+if(r.right<cropX||r.left>cropX+cropW||r.bottom<cropY||r.top>cropY+cropH)continue;
+const cs=win.getComputedStyle(el);
+if(cs.display==='none'||cs.visibility==='hidden'||Number(cs.opacity)===0)continue;
+const lx=r.left-cropX;
+const ly=r.top-cropY;
+const rad=Math.min(18,parseFloat(cs.borderRadius)||0);
+if(cs.backgroundColor&&cs.backgroundColor!=='rgba(0, 0, 0, 0)'&&cs.backgroundColor!=='transparent'){
+ctx.fillStyle=cs.backgroundColor;
+roundRectPath(ctx,lx,ly,r.width,r.height,rad);
+ctx.fill();
+}
+const bw=parseFloat(cs.borderTopWidth)||0;
+if(bw>0&&cs.borderTopColor&&cs.borderTopColor!=='rgba(0, 0, 0, 0)'){
+ctx.strokeStyle=cs.borderTopColor;
+ctx.lineWidth=Math.min(3,bw);
+roundRectPath(ctx,lx,ly,r.width,r.height,rad);
+ctx.stroke();
+}
+let directText='';
+for(const cn of el.childNodes){
+if(cn.nodeType===3&&cn.nodeValue.trim())directText+=cn.nodeValue.trim()+' ';
+}
+directText=directText.trim();
+if(directText){
+const fSize=Math.max(10,Math.min(32,parseFloat(cs.fontSize)||13));
+const fWeight=cs.fontWeight||'500';
+ctx.font=fWeight+' '+fSize+'px -apple-system, "PingFang SC", sans-serif';
+ctx.fillStyle=cs.color||'#1A1C21';
+ctx.textBaseline='top';
+const padL=parseFloat(cs.paddingLeft)||0;
+const padT=parseFloat(cs.paddingTop)||0;
+ctx.fillText(directText.slice(0,48),lx+padL,ly+padT+2,Math.max(24,r.width-padL));
+}
+}
+}
+}catch(_){}
+for(const m of marks){
+ctx.strokeStyle=m.color||'#E03E36';
+ctx.lineWidth=3.2;
+ctx.lineJoin='round';
+ctx.lineCap='round';
+if(m.kind==='box'){
+const mx=m.x-cropX;
+const my=m.y-cropY;
+ctx.fillStyle='rgba(224, 62, 54, 0.10)';
+roundRectPath(ctx,mx,my,m.w,m.h,6);
+ctx.fill();
+ctx.stroke();
+}else if(m.kind==='free'&&Array.isArray(m.points)&&m.points.length>1){
+ctx.beginPath();
+m.points.forEach((pt,idx)=>{
+const px=pt[0]-cropX;
+const py=pt[1]-cropY;
+if(idx===0)ctx.moveTo(px,py);
+else ctx.lineTo(px,py);
+});
+ctx.stroke();
+}
+}
+ctx.fillStyle='rgba(224, 62, 54, 0.94)';
+roundRectPath(ctx,8,8,Math.min(cropW-16,210),22,6);
+ctx.fill();
+ctx.fillStyle='#FFFFFF';
+ctx.font='600 11px -apple-system, "PingFang SC", sans-serif';
+ctx.textBaseline='middle';
+ctx.fillText('红笔圈画 · '+b.file+' ('+Math.round(frame.w)+'×'+Math.round(frame.h)+')',14,19);
+return{
+dataUrl:canvas.toDataURL('image/png'),
+width:Math.round(cropW),
+height:Math.round(cropH),
+frame:{x:Math.round(frame.x),y:Math.round(frame.y),w:Math.round(frame.w),h:Math.round(frame.h)}
+};
+}
+function roundRectPath(ctx,x,y,w,h,r){
+const rad=Math.max(0,Math.min(r,Math.min(w,h)/2));
+ctx.beginPath();
+ctx.moveTo(x+rad,y);
+ctx.arcTo(x+w,y,x+w,y+h,rad);
+ctx.arcTo(x+w,y+h,x,y+h,rad);
+ctx.arcTo(x,y+h,x,y,rad);
+ctx.arcTo(x,y,x+w,y,rad);
+ctx.closePath();
+}
+function bindArtboardHitEvents(unit,hitLayer){
+hitLayer.addEventListener('pointermove',(e)=>{
+const b=state.boards.find((x)=>x.id===unit.dataset.boardId);
+if(!b)return;
+if(state.mode==='inspect'){
+if($('pin-popover').classList.contains('open'))return;
+const info=inspectBoardAt(unit,b,e.clientX,e.clientY);
+state.hoveredTarget=info;
+showInspectOverlay(unit,info,false);
+return;
+}
+if(state.mode==='redpen'&&state.activeDraw&&state.activeDraw.boardId===b.id){
+const sRect=unit.querySelector('.board-screen').getBoundingClientRect();
+const lx=Math.max(0,Math.min(b.w,(e.clientX-sRect.left)/state.zoom));
+const ly=Math.max(0,Math.min(b.h,(e.clientY-sRect.top)/state.zoom));
+const ad=state.activeDraw;
+if(ad.tool==='box'){
+ad.currentMark={
+kind:'box',
+id:ad.markId,
+color:ad.color,
+x:Math.round(Math.min(ad.startX,lx)),
+y:Math.round(Math.min(ad.startY,ly)),
+w:Math.round(Math.abs(lx-ad.startX)),
+h:Math.round(Math.abs(ly-ad.startY))
+};
+}else{
+ad.points.push([lx,ly]);
+ad.currentMark={
+kind:'free',
+id:ad.markId,
+color:ad.color,
+points:ad.points
+};
+}
+renderBoardRedPenSVG(b.id);
+}
+});
+hitLayer.addEventListener('pointerleave',()=>{
+if(state.mode==='inspect'&&!$('pin-popover').classList.contains('open')){
+state.hoveredTarget=null;
+clearAllInspectOverlays();
+}
+});
+hitLayer.addEventListener('pointerdown',(e)=>{
+if(e.button!==0||state.spacePressed)return;
+const b=state.boards.find((x)=>x.id===unit.dataset.boardId);
+if(!b)return;
+state.selectedBoardId=b.id;
+syncSelectedBoardClasses();
+renderLeftNavigator();
+if(!canComment()){
+showToast('当前为只读浏览权限，无法发起批注');
+return;
+}
+if(state.mode==='inspect'){
+e.stopPropagation();
+const info=inspectBoardAt(unit,b,e.clientX,e.clientY);
+if(!info)return;
+showInspectOverlay(unit,info,true);
+openPinPopover({
+boardId:b.id,
+file:b.file,
+anchor:b.file+' · '+info.selector,
+label:b.title+' · '+info.shortTag,
+quote:info.text||info.badge,
+rect:info.rect,
+annotation:null,
+snapshot:{
+board:b.file,
+selector:info.selector,
+badge:info.badge,
+text:info.text,
+rect:info.rect,
+styles:info.styles,
+htmlSnippet:info.htmlSnippet
+}
+},e.clientX,e.clientY);
+return;
+}
+if(state.mode==='redpen'){
+e.stopPropagation();
+hitLayer.setPointerCapture(e.pointerId);
+const sRect=unit.querySelector('.board-screen').getBoundingClientRect();
+const lx=Math.max(0,Math.min(b.w,(e.clientX-sRect.left)/state.zoom));
+const ly=Math.max(0,Math.min(b.h,(e.clientY-sRect.top)/state.zoom));
+state.activeDraw={
+pointerId:e.pointerId,
+boardId:b.id,
+tool:state.redPenTool,
+color:state.redPenColor,
+markId:'m_'+Math.random().toString(36).slice(2,8),
+startX:lx,
+startY:ly,
+points:[[lx,ly]],
+currentMark:null
+};
+}
+});
+hitLayer.addEventListener('pointerup',(e)=>{
+if(state.mode!=='redpen'||!state.activeDraw)return;
+const ad=state.activeDraw;
+state.activeDraw=null;
+try{hitLayer.releasePointerCapture(e.pointerId);}catch(_){}
+const b=state.boards.find((x)=>x.id===ad.boardId);
+if(!b||!ad.currentMark)return;
+let bbox={x:0,y:0,w:0,h:0};
+if(ad.currentMark.kind==='box'){
+bbox={x:ad.currentMark.x,y:ad.currentMark.y,w:ad.currentMark.w,h:ad.currentMark.h};
+}else{
+let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+for(const pt of ad.currentMark.points){
+minX=Math.min(minX,pt[0]);minY=Math.min(minY,pt[1]);
+maxX=Math.max(maxX,pt[0]);maxY=Math.max(maxY,pt[1]);
+}
+bbox={x:Math.round(minX),y:Math.round(minY),w:Math.round(maxX-minX),h:Math.round(maxY-minY)};
+}
+if(bbox.w<10&&bbox.h<10){
+renderBoardRedPenSVG(b.id);
+return;
+}
+if(!state.redPenMarksByBoard[b.id])state.redPenMarksByBoard[b.id]=[];
+state.redPenMarksByBoard[b.id].push(ad.currentMark);
+renderBoardRedPenSVG(b.id);
+const sRect=unit.querySelector('.board-screen').getBoundingClientRect();
+const centerClientX=sRect.left+(bbox.x+bbox.w*0.5)*state.zoom;
+const centerClientY=sRect.top+(bbox.y+bbox.h*0.5)*state.zoom;
+const centerEl=inspectBoardAt(unit,b,centerClientX,centerClientY);
+const allMarks=state.redPenMarksByBoard[b.id].slice();
+const captured=captureRedPenRegionPNG(b,unit,bbox,allMarks);
+const anchorSelector=centerEl?centerEl.selector:('region('+bbox.x+','+bbox.y+','+bbox.w+'x'+bbox.h+')');
+openPinPopover({
+boardId:b.id,
+file:b.file,
+anchor:b.file+' · '+anchorSelector,
+label:b.title+' · 红笔圈画 ('+bbox.w+'×'+bbox.h+')',
+quote:centerEl&&centerEl.text?('圈选区域含：「'+centerEl.text+'」'):('红笔圈选区域 '+bbox.x+','+bbox.y+' · '+bbox.w+'×'+bbox.h),
+rect:bbox,
+pngDataUrl:captured.dataUrl,
+annotation:{
+version:1,
+space:{kind:'design-canvas',unit:'px',board:b.file},
+frame:captured.frame,
+picture:{
+png:captured.dataUrl,
+width:captured.width,
+height:captured.height
+},
+marks:allMarks
+},
+snapshot:{
+board:b.file,
+region:bbox,
+centerSelector:centerEl?centerEl.selector:'',
+centerText:centerEl?centerEl.text:''
+}
+},e.clientX,e.clientY);
+});
+}
+function openPinPopover(draft,clientX,clientY){
+state.pinnedDraft=draft;
+const pop=$('pin-popover');
+$('pin-anchor-chip').textContent=draft.anchor;
+const qEl=$('pin-quote-preview');
+if(draft.quote){
+qEl.style.display='block';
+qEl.textContent=draft.quote;
+}else{
+qEl.style.display='none';
+}
+const thumbWrap=$('pin-thumb-wrap');
+if(draft.pngDataUrl){
+$('pin-thumb-img').src=draft.pngDataUrl;
+thumbWrap.classList.add('show');
+}else{
+$('pin-thumb-img').removeAttribute('src');
+thumbWrap.classList.remove('show');
+}
+$('pin-comment-input').value='';
+pop.classList.add('open');
+const vw=window.innerWidth;
+const vh=window.innerHeight;
+const left=Math.max(14,Math.min(vw-352,clientX+16));
+const top=Math.max(58,Math.min(vh-340,clientY-24));
+pop.style.left=left+'px';
+pop.style.top=top+'px';
+setTimeout(()=>$('pin-comment-input').focus(),20);
+}
+function closePinPopover(){
+$('pin-popover').classList.remove('open');
+state.pinnedDraft=null;
+clearAllInspectOverlays();
+state.redPenMarksByBoard={};
+renderAllBoardRedPenMarks();
+}
+async function submitPinnedComment(sendToAgent){
+const draft=state.pinnedDraft;
+if(!draft)return;
+const text=$('pin-comment-input').value.trim();
+if(!text){
+showToast('请填写批注或改稿要求');
+$('pin-comment-input').focus();
+return;
+}
+const activeBtn=sendToAgent?$('pin-send-agent-btn'):$('pin-save-only-btn');
+setBtnBusyShimmer(activeBtn,true);
+if(sendToAgent)setSaveStatus('accent','✦ 正在唤醒 Agent…');
+try{
+const payload={
+input:{
+anchor:draft.anchor,
+label:draft.label,
+detail:draft.quote||'',
+location:{
+board:draft.file,
+boardId:draft.boardId,
+selector:draft.snapshot?.selector||draft.snapshot?.centerSelector||'',
+rect:draft.rect
+},
+text,
+to:sendToAgent?['agent']:undefined,
+annotation:draft.annotation||undefined
+}
+};
+const created=await apiPost('_api/comments/create',payload);
+const thread=created?.thread;
+if(thread){
+state.comments=state.comments.filter((t)=>t.id!==thread.id).concat([thread]);
+state.selectedThreadId=thread.id;
+}
+if(sendToAgent&&thread?.id){
+await apiPost('_api/comments/send',{
+threadId:thread.id,
+userText:text,
+selectionSnapshot:draft.snapshot||null
+});
+}
+closePinPopover();
+renderRightComments();
+renderAllBoardCommentPins();
+if(thread?.id){
+const cardEl=$('threads-scroll').querySelector('.thread-card[data-thread-card="'+CSS.escape(thread.id)+'"]');
+alSheen(cardEl,'thread:'+thread.id);
+}
+showToast(sendToAgent?'已创建批注并唤醒 Agent 执行修改':'已固定批注 #'+(thread?.n||''));
+}catch(err){
+showToast('提交批注失败：'+err.message);
+}finally{
+setBtnBusyShimmer(activeBtn,false);
+if(sendToAgent&&!state.saving)setSaveStatus('pass','已保存');
+}
+}
+function parseThreadBoardAndSelector(t){
+const loc=(t&&t.location&&typeof t.location==='object')?t.location:{};
+let boardFile=String(loc.board||'');
+let selector=String(loc.selector||'');
+const anchor=String(t?.anchor||'');
+if(!boardFile&&anchor){
+if(anchor.includes(' · ')){
+const idx=anchor.indexOf(' · ');
+boardFile=anchor.slice(0,idx).trim();
+if(!selector)selector=anchor.slice(idx+3).trim();
+}else if(anchor.includes('#')){
+const idx=anchor.indexOf('#');
+boardFile=anchor.slice(0,idx).trim();
+}else if(/\.html$/i.test(anchor)){
+boardFile=anchor.trim();
+}
+}
+if(!boardFile&&t?.messages?.[0]?.annotation?.space?.board){
+boardFile=String(t.messages[0].annotation.space.board);
+}
+boardFile=boardFile.replace(/^project\//,'');
+return{boardFile,selector,rect:loc.rect||t?.messages?.[0]?.annotation?.frame||null};
+}
+function renderAllBoardCommentPins(){
+const openThreads=state.comments.filter((t)=>t.status!=='resolved');
+for(const b of state.boards){
+const unit=document.querySelector('.artboard-unit[data-board-id="'+CSS.escape(b.id)+'"]');
+if(!unit)continue;
+const layer=unit.querySelector('.board-pins-layer');
+const matching=openThreads.filter((t)=>{
+const info=parseThreadBoardAndSelector(t);
+return info.boardFile===b.file||info.boardFile===b.id;
+});
+layer.innerHTML=matching.map((t,idx)=>{
+const info=parseThreadBoardAndSelector(t);
+let px=36+(idx*34)%Math.max(80,b.w-60);
+let py=38;
+if(info.rect&&Number.isFinite(Number(info.rect.x))){
+px=Math.max(18,Math.min(b.w-18,Number(info.rect.x)+Math.min(28,(Number(info.rect.w)||24)*0.5)));
+py=Math.max(24,Math.min(b.h-10,Number(info.rect.y)+8));
+}
+const hasRedPen=Boolean(t.messages&&t.messages.some((m)=>m.annotation&&m.annotation.picture));
+const activeCls=t.id===state.selectedThreadId?' active':'';
+const rpCls=hasRedPen?' is-redpen':'';
+return '<button type="button" class="comment-pin'+rpCls+activeCls+'" data-pin-thread="'+esc(t.id)+'" aria-label="#'+esc(t.n)+' 批注" style="left:'+Math.round(px)+'px;top:'+Math.round(py)+'px;">#'+esc(t.n)+'</button>';
+}).join('');
+}
+}
+function locateAndHighlightThread(threadId){
+const t=state.comments.find((x)=>x.id===threadId);
+if(!t)return;
+state.selectedThreadId=t.id;
+renderRightComments();
+renderAllBoardCommentPins();
+const info=parseThreadBoardAndSelector(t);
+const board=state.boards.find((b)=>b.file===info.boardFile||b.id===info.boardFile)||getSelectedBoard();
+if(!board)return;
+focusArtboard(board.id,true);
+const unit=document.querySelector('.artboard-unit[data-board-id="'+CSS.escape(board.id)+'"]');
+if(!unit)return;
+const iframe=unit.querySelector('.board-iframe');
+if(info.selector&&!info.selector.startsWith('region(')&&!info.selector.startsWith('point(')){
+try{
+const doc=iframe.contentDocument;
+if(doc){
+const targetEl=doc.querySelector(info.selector);
+if(targetEl){
+targetEl.scrollIntoView({behavior:'smooth',block:'center'});
+targetEl.classList.add('__al_target_flash__');
+setTimeout(()=>targetEl.classList.remove('__al_target_flash__'),1800);
+const r=targetEl.getBoundingClientRect();
+showInspectOverlay(unit,{
+badge:info.selector,
+rect:{x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)}
+},true);
+setTimeout(clearAllInspectOverlays,1900);
+return;
+}
+}
+}catch(_){}
+}
+if(info.rect&&Number.isFinite(Number(info.rect.x))){
+showInspectOverlay(unit,{
+badge:'#'+t.n+' '+(t.label||''),
+rect:{
+x:Number(info.rect.x)||0,
+y:Number(info.rect.y)||0,
+w:Math.max(24,Number(info.rect.w)||120),
+h:Math.max(24,Number(info.rect.h)||60)
+}
+},true);
+setTimeout(clearAllInspectOverlays,1900);
+}
+}
+function formatTimeHHMM(iso){
+if(!iso)return '';
+try{
+const d=new Date(iso);
+if(isNaN(d.getTime()))return '';
+return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+}catch(_){
+return '';
+}
+}
+function renderRightComments(){
+const all=Array.isArray(state.comments)?state.comments:[];
+const openList=all.filter((t)=>t.status!=='resolved');
+const resolvedList=all.filter((t)=>t.status==='resolved');
+$('open-comments-count').textContent=String(openList.length);
+$('cnt-open').textContent=String(openList.length);
+$('cnt-resolved').textContent=String(resolvedList.length);
+Array.from($('cmt-filter-tabs').querySelectorAll('button')).forEach((btn)=>{
+btn.classList.toggle('active',btn.dataset.filter===state.commentFilter);
+});
+let list=openList;
+if(state.commentFilter==='resolved')list=resolvedList;
+else if(state.commentFilter==='all')list=all;
+const box=$('threads-scroll');
+const commentable=canComment();
+if(!list.length){
+box.innerHTML=
+'<div class="empty-state">'+
+(state.commentFilter==='resolved'
+?'暂无已解决的批注记录。'
+:'当前暂无待处理批注。<br/>使用顶部「点选元素批注」点击任意按钮/卡片，或用「红笔圈画批注」框选区域，即可一键发给 Agent 精准改稿。')+
+'</div>';
+return;
+}
+box.innerHTML=list.map((t)=>{
+const msgs=Array.isArray(t.messages)?t.messages:[];
+const firstAnn=msgs.find((m)=>m.annotation&&m.annotation.picture);
+const shotUrl=firstAnn
+?('_api/comments/asset?thread='+enc(t.id)+'&message='+enc(firstAnn.id)+'&file='+enc(firstAnn.annotation.picture.file||'marked.png'))
+:'';
+const isResolved=t.status==='resolved';
+const selectedCls=t.id===state.selectedThreadId?' selected':'';
+const delivered=t.agent&&t.agent.status==='delivered';
+return(
+'<div class="thread-card'+selectedCls+'" data-thread-card="'+esc(t.id)+'" data-collab-anchor="comment:'+esc(t.n)+'"><div class="thread-head"><div style="display:flex;align-items:center;gap:5px;"><span class="thread-num-pill'+(shotUrl?' is-redpen':'')+'">#'+esc(t.n)+'</span>'+
+(delivered?'<span class="badge accent">已唤醒 Agent</span>':'')+
+(isResolved?'<span class="badge pass">已解决</span>':'')+
+'</div><div style="display:flex;align-items:center;gap:3px;">'+
+(commentable
+?'<button type="button" class="btn xs agent" data-tact="send-agent" data-tid="'+esc(t.id)+'" title="再次唤醒 Agent 处理此批注">发给 Agent</button><button type="button" class="btn xs" data-tact="toggle-resolve" data-tid="'+esc(t.id)+'" data-resolved="'+(isResolved?'1':'0')+'">'+(isResolved?'重开':'解决')+'</button><button type="button" class="icon-btn" data-tact="remove" data-tid="'+esc(t.id)+'" title="删除批注">✕</button>'
+:'')+
+'</div></div><div class="thread-context-block"><div class="thread-anchor-line" title="'+esc(t.anchor)+'">'+esc(t.anchor||t.label)+'</div>'+
+(t.detail?'<div class="thread-quote-text">'+esc(t.detail)+'</div>':'')+'</div>'+
+(shotUrl?'<div class="thread-shot"><img src="'+esc(shotUrl)+'" alt="红笔批注截图" loading="lazy" /></div>':'')+
+msgs.map((m)=>{
+const isAgent=m.author?.kind==='agent';
+return(
+'<div class="msg-row"><div class="msg-author-bar"><span class="msg-author-name'+(isAgent?' is-agent':'')+'">'+esc((isAgent?'✦ ':'')+(m.author?.name||'协作成员'))+'</span><span>'+esc(formatTimeHHMM(m.at))+'</span></div><div>'+esc(m.text||'')+'</div></div>'
+);
+}).join('')+
+(commentable
+?'<div style="display:flex;gap:5px;margin-top:3px;" data-stop-card="true"><input type="text" class="text-input" style="padding:4px 8px;font-size:12px;" data-reply-for="'+esc(t.id)+'" placeholder="补充回复说明…" /><button type="button" class="btn xs" data-tact="reply" data-tid="'+esc(t.id)+'">回复</button></div>'
+:'')+
+'</div>'
+);
+}).join('');
+}
+function renderLeftNavigator(){
+$('board-count-num').textContent=String(state.boards.length);
+$('note-count-num').textContent=String(state.notes.length);
+const editable=canEdit();
+$('board-nav-list').innerHTML=state.boards.map((b)=>{
+const active=b.id===state.selectedBoardId;
+return(
+'<div class="board-nav-item board-item'+(active?' active':'')+'" data-nav-board="'+esc(b.id)+'"><div class="board-nav-top"><span class="board-nav-title" title="'+esc(b.title)+'">'+esc(b.title)+'</span>'+
+(editable
+?'<span class="board-nav-ops"><button type="button" class="board-op-btn" data-nav-act="dup" data-bid="'+esc(b.id)+'" title="复制画板">复制</button>'+
+(state.boards.length>1
+?'<button type="button" class="board-op-btn" data-nav-act="del" data-bid="'+esc(b.id)+'" title="删除画板">删除</button>'
+:'')+
+'</span>'
+:'')+
+'</div><div class="board-nav-meta"><span>'+esc(deviceLabelCN(b.device))+' · '+esc(b.file)+'</span><span>'+Math.round(b.w)+'×'+Math.round(b.h)+'</span></div></div>'
+);
+}).join('');
+const colorHex={yellow:'#FFE675',peach:'#FFC49B',green:'#AEEBBF',blue:'#B5D8FF',pink:'#F7B7D3'};
+if(!state.notes.length){
+$('note-nav-list').innerHTML='<div style="font-size:11.5px;color:var(--subtle-ink);padding:4px 8px;">暂无画布便签</div>';
+}else{
+$('note-nav-list').innerHTML=state.notes.map((n)=>
+'<div class="note-nav-item note-item" data-nav-note="'+esc(n.id)+'"><span style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;"><i class="note-swatch-dot" style="background:'+(colorHex[n.color]||colorHex.yellow)+';"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+esc((n.text||'空白便签').slice(0,26))+'</span></span></div>'
+).join('');
+}
+const dsList=Array.isArray(state.canvasDoc?.designSystems)?state.canvasDoc.designSystems:[];
+if(dsList.length){
+$('ds-status-box').innerHTML=dsList.map((ds)=>
+'<div class="asset-item" style="cursor:default;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">规范：<strong>'+esc(ds.title||ds.namespace)+'</strong></span><span class="badge pass">./ds/'+esc(ds.namespace||'ds')+'/tokens.css</span></div>'
+).join('');
+}
+refreshCodeTargetOptions();
+}
+function refreshCodeTargetOptions(){
+const sel=$('code-target-select');
+const prev=state.codeTargetFile;
+const opts=state.boards.map((b)=>
+'<option value="'+esc(b.file)+'">'+esc(b.file+' — '+b.title)+'</option>'
+);
+opts.push('<option value="canvas.json">canvas.json — 画布布局清单</option>');
+sel.innerHTML=opts.join('');
+if(prev&&(prev==='canvas.json'||state.boards.some((b)=>b.file===prev))){
+sel.value=prev;
+}else{
+const cur=getSelectedBoard();
+sel.value=cur?cur.file:'canvas.json';
+state.codeTargetFile=sel.value;
+}
+}
+function updateCodeGutter(){
+const text=$('code-textarea').value||'';
+const lines=text.split('\n').length;
+const bytes=new Blob([text]).size;
+$('code-metrics-badge').textContent=lines+' 行 · '+(bytes>=1024?(bytes/1024).toFixed(1)+' KB':bytes+' B');
+const maxLines=Math.min(lines,999);
+const nums=[];
+for(let i=1;i<=maxLines;i++)nums.push(i);
+$('code-gutter').innerHTML=nums.join('<br/>');
+}
+function openSourceDrawerFor(file){
+const wasOpen=state.codeOpen;
+state.codeOpen=true;
+$('source-drawer').classList.add('open');
+$('toggle-code-btn').classList.add('active');
+refreshCodeTargetOptions();
+const target=file||getSelectedBoard()?.file||'canvas.json';
+state.codeTargetFile=target;
+$('code-target-select').value=target;
+loadTargetIntoCodeEditor(target);
+alBlurSettle(wasOpen?$('code-editor-wrap'):$('source-drawer'));
+}
+function loadTargetIntoCodeEditor(target){
+state.codeTargetFile=target;
+state.codeDirty=false;
+const ta=$('code-textarea');
+ta.readOnly=!canEdit();
+if(target==='canvas.json'){
+ta.value=serializeCanvasManifest();
+}else{
+ta.value=state.boardHtml[target]||'';
+}
+updateCodeGutter();
+}
+async function saveSourceDrawerNow(){
+if(!canEdit()||!state.codeOpen)return;
+const target=state.codeTargetFile;
+const content=$('code-textarea').value;
+if(target==='canvas.json'){
+let parsed=null;
+try{
+parsed=JSON.parse(content);
+}catch(err){
+showToast('canvas.json JSON 语法有误：'+err.message);
+return;
+}
+const ok=await publishProjectFiles({'project/canvas.json':content},'已更新 canvas.json');
+if(ok){
+state.codeDirty=false;
+await reloadAllProjectState(false);
+}
+return;
+}
+state.boardHtml[target]=content;
+renderCanvasWorld();
+const ok=await publishProjectFiles({['project/'+target]:content},'已保存并发布 '+target);
+if(ok)state.codeDirty=false;
+}
+function generateBoardTemplateHTML(tplKind,title,w,h){
+const t=esc(title||"新画板");
+const wrap=(css,body)=>"<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n<title>"+t+"</title>\n<style>*{box-sizing:border-box}"+css+"</style>\n</head>\n<body>\n"+body+"\n</body>\n</html>\n";
+if(tplKind==="blank")return wrap("body{margin:0;padding:32px;font:14px/1.6 -apple-system,sans-serif;background:#F7F8FC;color:#1A1C21}.card{background:#FFF;border:1px solid #E2E4EA;border-radius:14px;padding:24px}","<div class=\"card\"><h1 style=\"margin:0 0 8px;font-size:22px\">"+t+"</h1><p style=\"margin:0;color:#555966\">画板尺寸 "+w+" × "+h+" · 标准 HTML5 / CSS3 / JS</p></div>");
+if(tplKind==="mobile")return wrap("body{margin:0;padding:18px;font:14px/1.5 -apple-system,sans-serif;background:#F4F6FA;color:#181A20;display:flex;flex-direction:column;gap:14px;min-height:100vh}.card{background:#FFF;border:1px solid #E2E5EE;border-radius:16px;padding:16px}.price{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:4px}.primary-btn{margin-top:auto;border:0;border-radius:16px;background:#335CBD;color:#FFF;padding:13px;font-weight:600;cursor:pointer}","<div style=\"display:flex;justify-content:space-between;align-items:center\"><strong style=\"font-size:17px;font-weight:600\">"+t+"</strong><span style=\"font-size:11.5px;background:#DCE2F7;color:#2B3346;padding:3px 9px;border-radius:12px;font-weight:600\">实时预览</span></div><div class=\"card\"><div style=\"font-size:12px;color:#5E6270\">本月预计结算总额</div><div class=\"price\">¥ 48,620.00</div></div><div class=\"card\"><div style=\"font-weight:600;margin-bottom:4px\">订单风控与免密校验</div><div style=\"font-size:12.5px;color:#5E6270\">已通过设备指纹与实时额度核验</div></div><button type=\"button\" class=\"primary-btn\" onclick=\"this.textContent='已确认提交'\">立即确认提交</button>");
+if(tplKind==="component")return wrap("body{margin:0;padding:28px;font:14px/1.55 -apple-system,sans-serif;background:#F3F4F8;color:#191B22;display:grid;place-items:center;min-height:100vh}.comp-box{width:100%;max-width:540px;background:#FFF;border:1px solid #DFE2EC;border-radius:16px;padding:22px 24px}.btn-row{display:flex;gap:10px;margin-top:18px}.btn-pri{background:#335CBD;color:#fff;border:0;padding:9px 18px;border-radius:16px;font-weight:600;cursor:pointer}.btn-sec{background:#DCE2F7;color:#2B3346;border:0;padding:9px 16px;border-radius:16px;font-weight:600;cursor:pointer}","<div class=\"comp-box\"><div style=\"font-size:11.5px;font-weight:600;color:#335CBD\">组件规格卡片</div><h2 style=\"margin:6px 0 8px;font-size:19px;font-weight:600\">"+t+"</h2><p style=\"margin:0;color:#555966;font-size:13.5px\">支持悬停检查 DOM 选择器与排版属性，可在源码抽屉实时调整样式。</p><div class=\"btn-row\"><button type=\"button\" class=\"btn-pri\">主要操作按钮</button><button type=\"button\" class=\"btn-sec\">次要辅助操作</button></div></div>");
+return wrap("body{margin:0;padding:32px 38px;font:14px/1.55 -apple-system,sans-serif;background:#F4F5F9;color:#181A20}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:20px}.card{background:#FFF;border:1px solid #E1E4ED;border-radius:16px;padding:18px 20px}.num{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:6px}.cta{background:#335CBD;color:#FFF;border:0;border-radius:16px;padding:9px 18px;font-weight:600;cursor:pointer}","<header class=\"top\"><div><h1 style=\"margin:0;font-size:22px;font-weight:600\">"+t+"</h1><div style=\"color:#585C6A;font-size:13px;margin-top:3px\">高密度核心业务指标与交付看板</div></div><button type=\"button\" class=\"cta\">新建发布计划</button></header><section class=\"grid\"><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">日均处理请求</div><div class=\"num\">1,284,900</div></div><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">端到端平均延迟</div><div class=\"num\">28.4 ms</div></div><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">自动化拦截准确率</div><div class=\"num\">99.94%</div></div></section><section class=\"card\"><strong style=\"font-weight:600\">核心流程说明</strong><p style=\"margin:8px 0 0;color:#4B4F5C\">本画板采用标准 HTML5 + CSS Grid 构建，可直接点选任意卡片打点批注或切换至交互试玩模式验证行为。</p></section>");
+}
+function nextUniqueBoardFilename(stem){
+const cleanStem=String(stem||'Screen').replace(/[^A-Za-z0-9_-]/g,'')||'Screen';
+const used=new Set(state.boards.map((b)=>b.file.toLowerCase()));
+if(!used.has((cleanStem+'.html').toLowerCase()))return cleanStem+'.html';
+for(let i=2;i<200;i++){
+const cand=cleanStem+i+'.html';
+if(!used.has(cand.toLowerCase()))return cand;
+}
+return cleanStem+'_'+Date.now()+'.html';
+}
+async function quickCreatePresetBoard(preset){
+if(!canEdit()){
+showToast('当前为评审模式，无法新建画板');
+return;
+}
+if(preset==='sticky-note'){
+await addStickyNoteOnCanvas();
+return;
+}
+if(preset==='custom'){
+openBoardModalForCreate();
+return;
+}
+const defs={
+'desktop-1440':{w:1440,h:900,stem:'Desktop',title:'桌面端宽屏画板',tpl:'workbench'},
+'desktop-1280':{w:1280,h:800,stem:'Workbench',title:'桌面端标准工作台',tpl:'workbench'},
+'tablet-768':{w:768,h:1024,stem:'Tablet',title:'平板端竖屏视图',tpl:'workbench'},
+'mobile-390':{w:390,h:844,stem:'MobileView',title:'移动端手机视图',tpl:'mobile'},
+'card-640':{w:640,h:420,stem:'ComponentCard',title:'组件规格展示卡',tpl:'component'}
+};
+const cfg=defs[preset]||defs['desktop-1440'];
+const file=nextUniqueBoardFilename(cfg.stem);
+let nextX=0;
+for(const b of state.boards)nextX=Math.max(nextX,b.x+b.w+80);
+const htmlContent=generateBoardTemplateHTML(cfg.tpl,cfg.title,cfg.w,cfg.h);
+const newBoard={
+id:file,
+key:file,
+file,
+title:cfg.title+' · '+cfg.w+'×'+cfg.h,
+x:nextX,
+y:0,
+w:cfg.w,
+h:cfg.h,
+device:inferDeviceKind(cfg.w,cfg.h),
+is_interactive:true
+};
+state.boardHtml[file]=htmlContent;
+state.boards.push(newBoard);
+state.selectedBoardId=newBoard.id;
+renderCanvasWorld();
+renderLeftNavigator();
+focusArtboard(newBoard.id,true);
+const newNavEl=$('board-nav-list').querySelector('.board-item[data-nav-board="'+CSS.escape(newBoard.id)+'"]');
+alSheen(newNavEl,'board-new:'+newBoard.id);
+const manifestJSON=serializeCanvasManifest();
+await publishProjectFiles({
+['project/'+file]:htmlContent,
+'project/canvas.json':manifestJSON
+},'已新建画板 '+file);
+}
+async function addStickyNoteOnCanvas(){
+if(!canEdit()){
+showToast('当前为评审模式，无法新建便签');
+return;
+}
+const cur=getSelectedBoard();
+const nx=cur?cur.x:0;
+const ny=cur?(cur.y-148):-148;
+const id='note_'+Math.random().toString(36).slice(2,7);
+state.notes.push({
+id,
+x:nx+(state.notes.length*26)%240,
+y:ny,
+w:320,
+h:112,
+color:['yellow','peach','green','blue','pink'][state.notes.length%5],
+text:'在此记录设计评审结论或探索灵感…'
+});
+renderCanvasWorld();
+renderLeftNavigator();
+await saveCanvasManifestQuiet('已添加画布便签');
+}
+function openBoardModalForCreate(){
+state.boardModalEditId='';
+$('board-modal-title').textContent='新建标准 HTML5 画板';
+$('bm-title-input').value='新功能交互方案';
+$('bm-file-input').value=nextUniqueBoardFilename('Feature');
+$('bm-file-input').readOnly=false;
+$('bm-w-input').value='1440';
+$('bm-h-input').value='900';
+$('bm-tpl-wrap').style.display='flex';
+$('bm-submit-btn').textContent='确认创建';
+$('board-modal').classList.add('open');
+}
+function openBoardModalForEdit(boardId){
+const b=state.boards.find((x)=>x.id===boardId);
+if(!b||!canEdit())return;
+state.boardModalEditId=b.id;
+$('board-modal-title').textContent='修改画板属性与尺寸';
+$('bm-title-input').value=b.title;
+$('bm-file-input').value=b.file;
+$('bm-file-input').readOnly=true;
+$('bm-w-input').value=String(Math.round(b.w));
+$('bm-h-input').value=String(Math.round(b.h));
+$('bm-tpl-wrap').style.display='none';
+$('bm-submit-btn').textContent='保存修改';
+$('board-modal').classList.add('open');
+}
+function setInteractionMode(mode){
+if(!['inspect','redpen','play'].includes(mode))return;
+state.mode=mode;
+closePinPopover();
+Array.from($('mode-seg').querySelectorAll('.mode-btn')).forEach((b)=>{
+b.classList.toggle('active',b.dataset.mode===mode);
+});
+const vp=$('canvas-viewport');
+vp.classList.toggle('mode-inspect',mode==='inspect');
+vp.classList.toggle('mode-redpen',mode==='redpen');
+vp.classList.toggle('mode-play-active',mode==='play');
+$('redpen-subbar').classList.toggle('open',mode==='redpen');
+const hints={
+inspect:'◎ 点选元素批注：悬停画板自动识别 DOM 元素与尺寸，点击即可打点并一键发给 Agent 修改',
+redpen:'✎ 红笔圈画批注：在任意画板上拖拽绘制红框或自由圈画，自动生成带红批截图的修改单发给 Agent',
+play:'▷ 交互试玩模式：已解锁画板内全部真实按钮、表单与 JS 交互（按住空格键可拖拽平移画布）'
+};
+$('mode-hint-banner').textContent=hints[mode];
+}
+function bindCanvasGestures(){
+const vp=$('canvas-viewport');
+let drag=null;
+window.addEventListener('keydown',(e)=>{
+if(e.code==='Space'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)){
+state.spacePressed=true;
+vp.style.cursor='grab';
+}
+if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){
+if(state.codeOpen){
+e.preventDefault();
+void saveSourceDrawerNow();
+}
+}
+if(e.key==='Escape'){
+if($('play-fullscreen').classList.contains('open')){
+$('play-fullscreen').classList.remove('open');
+}else if($('pin-popover').classList.contains('open')){
+closePinPopover();
+}else{
+document.querySelectorAll('.modal-backdrop.open').forEach((m)=>m.classList.remove('open'));
+}
+}
+if(!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
+if(e.key==='1')setInteractionMode('inspect');
+else if(e.key==='2')setInteractionMode('redpen');
+else if(e.key==='3')setInteractionMode('play');
+else if(e.key==='0')fitAllArtboards(true);
+}
+});
+window.addEventListener('keyup',(e)=>{
+if(e.code==='Space'){
+state.spacePressed=false;
+vp.style.cursor='';
+}
+});
+vp.addEventListener('wheel',(e)=>{
+e.preventDefault();
+if(e.ctrlKey||e.metaKey){
+const factor=Math.exp(-e.deltaY*0.0045);
+zoomAtPoint(state.zoom*factor,e.clientX,e.clientY);
+}else{
+state.panX-=e.deltaX;
+state.panY-=e.deltaY;
+applyCameraTransform();
+}
+},{passive:false});
+vp.addEventListener('pointerdown',(e)=>{
+const pinBtn=e.target.closest('button[data-pin-thread]');
+if(pinBtn){
+e.stopPropagation();
+locateAndHighlightThread(pinBtn.dataset.pinThread);
+return;
+}
+const actBtn=e.target.closest('button[data-board-act]');
+if(actBtn){
+e.stopPropagation();
+const unit=actBtn.closest('.artboard-unit');
+const bid=unit?.dataset.boardId;
+const b=state.boards.find((x)=>x.id===bid);
+if(!b)return;
+state.selectedBoardId=b.id;
+syncSelectedBoardClasses();
+renderLeftNavigator();
+const act=actBtn.dataset.boardAct;
+if(act==='resize-modal')openBoardModalForEdit(b.id);
+else if(act==='edit-code')openSourceDrawerFor(b.file);
+else if(act==='play-full')openFullscreenPlay(b.id);
+return;
+}
+const rh=e.target.closest('.resize-handle[data-resize]');
+if(rh&&canEdit()&&e.button===0){
+e.stopPropagation();
+const unit=rh.closest('.artboard-unit');
+const b=state.boards.find((x)=>x.id===unit?.dataset.boardId);
+if(!b)return;
+state.selectedBoardId=b.id;
+syncSelectedBoardClasses();
+vp.setPointerCapture(e.pointerId);
+drag={
+kind:'resize-board',
+pointerId:e.pointerId,
+dir:rh.dataset.resize,
+board:b,
+unit,
+startX:e.clientX,
+startY:e.clientY,
+origW:b.w,
+origH:b.h
+};
+return;
+}
+const boardHead=e.target.closest('[data-drag-board]');
+if(boardHead&&e.button===0&&!state.spacePressed){
+const unit=boardHead.closest('.artboard-unit');
+const b=state.boards.find((x)=>x.id===unit?.dataset.boardId);
+if(!b)return;
+state.selectedBoardId=b.id;
+syncSelectedBoardClasses();
+renderLeftNavigator();
+if(!canEdit())return;
+vp.setPointerCapture(e.pointerId);
+drag={
+kind:'move-board',
+pointerId:e.pointerId,
+board:b,
+unit,
+startX:e.clientX,
+startY:e.clientY,
+origX:b.x,
+origY:b.y,
+moved:false
+};
+return;
+}
+const noteHead=e.target.closest('[data-drag-note]');
+if(noteHead&&e.button===0&&!e.target.closest('button')&&canEdit()){
+const noteEl=noteHead.closest('.canvas-note');
+const n=state.notes.find((x)=>x.id===noteEl?.dataset.noteId);
+if(!n)return;
+vp.setPointerCapture(e.pointerId);
+drag={
+kind:'move-note',
+pointerId:e.pointerId,
+note:n,
+noteEl,
+startX:e.clientX,
+startY:e.clientY,
+origX:n.x,
+origY:n.y,
+moved:false
+};
+return;
+}
+if(e.button===1||state.spacePressed||e.target===vp||e.target===$('canvas-world')){
+if($('pin-popover').classList.contains('open'))closePinPopover();
+vp.setPointerCapture(e.pointerId);
+vp.classList.add('panning');
+drag={
+kind:'pan',
+pointerId:e.pointerId,
+startX:e.clientX,
+startY:e.clientY,
+origPanX:state.panX,
+origPanY:state.panY
+};
+}
+});
+vp.addEventListener('pointermove',(e)=>{
+if(!drag)return;
+if(drag.kind==='pan'){
+state.panX=drag.origPanX+(e.clientX-drag.startX);
+state.panY=drag.origPanY+(e.clientY-drag.startY);
+applyCameraTransform();
+return;
+}
+const dx=(e.clientX-drag.startX)/state.zoom;
+const dy=(e.clientY-drag.startY)/state.zoom;
+if(drag.kind==='move-board'){
+const snap=e.altKey?1:10;
+drag.board.x=Math.round((drag.origX+dx)/snap)*snap;
+drag.board.y=Math.round((drag.origY+dy)/snap)*snap;
+drag.unit.style.left=drag.board.x+'px';
+drag.unit.style.top=drag.board.y+'px';
+drag.moved=true;
+return;
+}
+if(drag.kind==='resize-board'){
+const snap=e.altKey?1:4;
+if(drag.dir.includes('e')){
+drag.board.w=Math.max(240,Math.round((drag.origW+dx)/snap)*snap);
+}
+if(drag.dir.includes('s')){
+drag.board.h=Math.max(180,Math.round((drag.origH+dy)/snap)*snap);
+}
+updateArtboardDOM(drag.unit,drag.board);
+syncSelectedBoardClasses();
+renderLeftNavigator();
+drag.moved=true;
+return;
+}
+if(drag.kind==='move-note'){
+drag.note.x=Math.round(drag.origX+dx);
+drag.note.y=Math.round(drag.origY+dy);
+drag.noteEl.style.left=drag.note.x+'px';
+drag.noteEl.style.top=drag.note.y+'px';
+drag.moved=true;
+}
+});
+const finishDrag=(e)=>{
+if(!drag)return;
+const finished=drag;
+drag=null;
+vp.classList.remove('panning');
+try{vp.releasePointerCapture(e.pointerId);}catch(_){}
+if((finished.kind==='move-board'||finished.kind==='resize-board'||finished.kind==='move-note')&&finished.moved){
+void saveCanvasManifestQuiet();
+}
+};
+vp.addEventListener('pointerup',finishDrag);
+vp.addEventListener('pointercancel',finishDrag);
+}
+function openFullscreenPlay(boardId){
+const target=state.boards.find((b)=>b.id===boardId)||getSelectedBoard();
+if(!target)return;
+const sel=$('play-board-select');
+sel.innerHTML=state.boards.map((b)=>
+'<option value="'+esc(b.id)+'">'+esc(b.title+' ('+b.w+'×'+b.h+')')+'</option>'
+).join('');
+sel.value=target.id;
+$('play-fullscreen').classList.add('open');
+loadFullscreenPlayBoard(target.id,'native');
+}
+function loadFullscreenPlayBoard(boardId,sizePreset){
+const b=state.boards.find((x)=>x.id===boardId)||getSelectedBoard();
+if(!b)return;
+let w=b.w,h=b.h;
+if(sizePreset&&sizePreset!=='native'){
+const parts=sizePreset.split('x');
+w=Number(parts[0])||b.w;
+h=Number(parts[1])||b.h;
+}
+const box=$('play-frame-box');
+box.style.width=w+'px';
+box.style.height=h+'px';
+$('play-iframe').srcdoc=buildBoardSrcdoc(b.file,state.boardHtml[b.file]||'');
+alBlurSettle(box);
+}
+async function openHistoryModal(){
+$('history-modal').classList.add('open');
+try{
+const res=await apiJson('_api/history');
+state.historyVersions=Array.isArray(res.versions)?res.versions:[];
+renderHistoryList();
+}catch(err){
+$('history-list').innerHTML='<div class="empty-state">读取历史版本失败：'+esc(err.message)+'</div>';
+}
+}
+function renderHistoryList(){
+const list=$('history-list');
+if(!state.historyVersions.length){
+list.innerHTML='<div class="empty-state">当前暂无历史快照，编辑并保存画板后将自动生成版本记录。</div>';
+$('history-diff-viewer').textContent='暂无版本差异';
+$('history-restore-btn').disabled=true;
+return;
+}
+if(!state.selectedHistoryN||!state.historyVersions.some((v)=>v.n===state.selectedHistoryN)){
+state.selectedHistoryN=state.historyVersions[0].n;
+}
+list.innerHTML=state.historyVersions.map((v)=>{
+const active=v.n===state.selectedHistoryN;
+const filesCnt=Array.isArray(v.files)?v.files.length:0;
+const who=v.author?.kind==='agent'?('✦ '+(v.author.name||'Agent')):(v.author?.name||'创建者');
+return(
+'<div class="history-item'+(active?' active':'')+'" data-ver-n="'+v.n+'"><div style="display:flex;justify-content:space-between;font-weight:600;font-size:12px;"><span>版本 #'+v.n+'</span><span style="font-weight:500;opacity:0.78;">'+esc(formatTimeHHMM(v.at))+'</span></div><div style="font-size:11px;opacity:0.82;">'+esc(who)+' · 变更 '+filesCnt+' 个文件</div>'+
+(v.note?'<div style="font-size:11px;color:var(--m3-primary);">备注：'+esc(v.note)+'</div>':'')+
+'</div>'
+);
+}).join('');
+void loadHistoryVersionDiff(state.selectedHistoryN);
+}
+async function loadHistoryVersionDiff(n){
+const ver=state.historyVersions.find((v)=>v.n===n);
+if(!ver)return;
+const editable=canEdit();
+$('history-detail-title').textContent='版本 #'+ver.n+' 变更对比';
+$('history-restore-btn').disabled=!editable;
+$('history-note-input').disabled=!editable;
+$('history-note-save-btn').disabled=!editable;
+$('history-note-input').value=ver.note||'';
+const firstPath=ver.files?.[0]?.path||('project/'+(getSelectedBoard()?.file||'canvas.json'));
+try{
+const diff=await apiJson('_api/history/diff?n='+enc(n)+'&path='+enc(firstPath));
+const beforeLines=String(diff.before||'').split('\n');
+const afterLines=String(diff.after||'').split('\n');
+const beforeSet=new Set(beforeLines);
+const afterSet=new Set(afterLines);
+const out=['文件: '+firstPath,''];
+beforeLines.slice(0,120).forEach((ln)=>{
+if(!afterSet.has(ln)&&ln.trim())out.push('<span class="diff-line-del">- '+esc(ln)+'</span>');
+});
+afterLines.slice(0,160).forEach((ln)=>{
+if(!beforeSet.has(ln)&&ln.trim())out.push('<span class="diff-line-add">+ '+esc(ln)+'</span>');
+else out.push(esc('  '+ln));
+});
+$('history-diff-viewer').innerHTML=out.join('\n');
+alBlurSettle($('history-diff-viewer'));
+}catch(_){
+$('history-diff-viewer').textContent='无法读取该版本差异详情';
+}
+}
+async function openShareModal(){
+$('share-modal').classList.add('open');
+const area=$('share-controls-area');
+const partBox=$('share-participants-list');
+area.innerHTML='<div style="font-size:12px;color:var(--muted);">正在读取局域网共享状态…</div>';
+try{
+const pRes=await apiJson('_api/participants');
+const parts=Array.isArray(pRes.participants)?pRes.participants:[];
+partBox.innerHTML=parts.map((p)=>
+'<span class="badge '+(p.owner?'accent':'pass')+'">'+esc(p.name||p.id)+(p.owner?' (创建者)':'')+'</span>'
+).join('')||'<span class="badge">仅创建者在线</span>';
+}catch(_){
+partBox.innerHTML='<span class="badge">在线</span>';
+}
+try{
+const info=await apiJson('_api/share');
+renderShareInfoControls(info);
+}catch(_){
+const curUrl=window.location.href;
+area.innerHTML=
+'<div style="padding:12px 14px;border-radius:16px;background:var(--m3-lowest);border:none;display:flex;flex-direction:column;gap:8px;"><div style="font-size:12px;font-weight:600;">当前画布访问地址</div><div style="display:flex;gap:6px;"><input type="text" class="text-input" id="fallback-share-url" readonly value="'+esc(curUrl)+'" /><button type="button" class="btn sm primary" id="copy-fallback-url-btn">复制链接</button></div><div style="font-size:11.5px;color:var(--m3-ink-2);">提示：也可点击宿主右上角工具栏「内网评审」一键生成 `/s/&lt;token&gt;` 局域网邀请链接。</div></div>';
+$('copy-fallback-url-btn')?.addEventListener('click',()=>{
+navigator.clipboard?.writeText(curUrl);
+showToast('已复制访问链接');
+});
+}
+}
+function renderShareInfoControls(info){
+const area=$('share-controls-area');
+const isOwner=viewerRole()==='owner';
+const enabled=Boolean(info&&info.enabled);
+const role=info?.role||'commenter';
+const shareUrl=info?.url||window.location.href;
+area.innerHTML=
+'<div style="padding:14px;border-radius:16px;background:var(--m3-lowest);border:none;display:flex;flex-direction:column;gap:10px;"><div style="display:flex;align-items:center;justify-content:space-between;"><div><div style="font-weight:600;font-size:13px;">局域网评审链接状态：'+(enabled?'<span style="color:var(--pass);">已开启</span>':'<span style="color:var(--m3-ink-2);">未开启</span>')+'</div><div style="font-size:11.5px;color:var(--m3-ink-2);">已加入访客：'+(info?.guests||0)+' 人</div></div>'+
+(isOwner
+?'<button type="button" class="btn sm '+(enabled?'reject':'primary')+'" id="toggle-lan-share-btn">'+(enabled?'暂停共享':'开启局域网共享')+'</button>'
+:'')+
+'</div>'+
+(isOwner
+?'<label class="field-label"><span>访客默认权限</span><select class="text-input" id="lan-role-select"><option value="commenter"'+(role==='commenter'?' selected':'')+'>仅批注与交互试玩（推荐，防止误改源码）</option><option value="editor"'+(role==='editor'?' selected':'')+'>允许协同改稿与批注</option><option value="viewer"'+(role==='viewer'?' selected':'')+'>仅只读浏览与试玩</option></select></label>'
+:'')+
+(enabled
+?'<div style="display:flex;gap:6px;"><input type="text" class="text-input" readonly value="'+esc(shareUrl)+'" /><button type="button" class="btn sm primary" id="copy-lan-url-btn">复制邀请链接</button></div>'
+:'')+
+'</div>';
+$('toggle-lan-share-btn')?.addEventListener('click',async()=>{
+try{
+const nextRole=$('lan-role-select')?.value||role;
+const updated=await apiPost('_api/share',{enabled:!enabled,role:nextRole});
+renderShareInfoControls(updated);
+showToast(!enabled?'已开启局域网共享评审':'已暂停局域网共享');
+}catch(err){
+showToast('设置共享失败：'+err.message);
+}
+});
+$('lan-role-select')?.addEventListener('change',async(e)=>{
+if(!enabled)return;
+try{
+const updated=await apiPost('_api/share',{enabled:true,role:e.target.value});
+renderShareInfoControls(updated);
+showToast('已切换局域网访客权限');
+}catch(err){
+showToast('切换权限失败：'+err.message);
+}
+});
+$('copy-lan-url-btn')?.addEventListener('click',()=>{
+navigator.clipboard?.writeText(shareUrl);
+showToast('已复制局域网评审邀请链接');
+});
+}
+function buildOfflineBundleHTML(){
+const title=$('canvas-title-input').value.trim()||'产品交互原型画布';
+const cards=state.boards.map((b)=>{
+const raw=state.boardHtml[b.file]||'';
+return(
+'<section class="bundle-board"><header><strong>'+esc(b.title)+'</strong><span>'+esc(b.file)+' · '+Math.round(b.w)+'×'+Math.round(b.h)+'</span></header><iframe style="width:'+Math.round(b.w)+'px;height:'+Math.round(b.h)+'px;" srcdoc="'+esc(raw)+'"></iframe></section>'
+);
+}).join('\n');
+return '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8" />\n<title>'+esc(title)+' — 原型合集</title>\n<style>body{margin:0;padding:32px;background:#18191F;color:#ECEDF2;font:14px/1.5 -apple-system,"PingFang SC",sans-serif}h1{margin:0 0 24px;font-size:22px}.row{display:flex;flex-wrap:wrap;gap:36px;align-items:flex-start}.bundle-board header{display:flex;justify-content:space-between;margin-bottom:8px;font-size:13px;color:#A5AAB8}.bundle-board iframe{border:1px solid #323542;border-radius:12px;background:#fff;display:block}</style>\n</head>\n<body>\n<h1>'+esc(title)+'</h1>\n<div class="row">\n'+cards+'\n</div>\n</body>\n</html>\n';
+}
+function triggerBrowserDownload(filename,content){
+const blob=new Blob([content],{type:'text/html;charset=utf-8'});
+const url=URL.createObjectURL(blob);
+const a=document.createElement('a');
+a.href=url;
+a.download=filename;
+document.body.appendChild(a);
+a.click();
+a.remove();
+setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+async function handleExportAction(kind){
+const cur=getSelectedBoard();
+const expBtn=$('export-menu-btn');
+if(kind==='current'){
+if(!cur)return;
+triggerBrowserDownload(cur.file.replace(/\.dc\.html$/i,'.html'),state.boardHtml[cur.file]||'');
+alSheen(expBtn,'export-cur:'+cur.file+':'+Date.now());
+showToast('已导出 '+cur.file);
+return;
+}
+const bundleHtml=buildOfflineBundleHTML();
+const safeName=(($('canvas-title-input').value.trim()||'design-canvas').replace(/[\\/:*?"<>|\s]+/g,'-'))+'-合集.html';
+if(kind==='bundle'){
+triggerBrowserDownload(safeName,bundleHtml);
+alSheen(expBtn,'export-bundle:'+Date.now());
+showToast('已导出全画布离线预览合集');
+return;
+}
+if(kind==='downloads'){
+setBtnBusyShimmer(expBtn,true);
+try{
+const out=await apiJson('_api/downloads?name='+enc(safeName),{
+method:'POST',
+headers:{'content-type':'text/html; charset=utf-8'},
+body:bundleHtml
+});
+alSheen(expBtn,'export-dl:'+Date.now());
+showToast('已保存至下载目录：'+(out.savedTo||safeName));
+}catch(err){
+showToast('保存失败：'+err.message);
+}finally{
+setBtnBusyShimmer(expBtn,false);
+}
+}
+}
+async function reloadAllProjectState(allowAutoFit){
+let rawCanvas='';
+try{
+rawCanvas=await fetchProjectText('canvas.json');
+}catch(_){
+rawCanvas='{"v":3,"title":"产品交互原型画布","boards":{},"order":[],"notes":{}}';
+}
+let parsedDoc={};
+try{parsedDoc=JSON.parse(rawCanvas);}catch(_){parsedDoc={};}
+const parsed=parseCanvasManifest(parsedDoc);
+state.canvasDoc=parsedDoc;
+state.boards=parsed.boards;
+state.notes=parsed.notes;
+if(document.activeElement!==$('canvas-title-input')){
+$('canvas-title-input').value=parsed.title;
+}
+document.title=parsed.title+' — 无限画板与交互原型工坊';
+if(!state.selectedBoardId||!state.boards.some((b)=>b.id===state.selectedBoardId)){
+state.selectedBoardId=state.boards[0]?.id||'';
+}
+await Promise.all(state.boards.map(async(b)=>{
+try{
+state.boardHtml[b.file]=await fetchProjectText(b.file);
+}catch(_){
+state.boardHtml[b.file]='<!doctype html><html lang="zh-CN"><body style="padding:24px;font-family:sans-serif;color:#888;">画板文件 '+esc(b.file)+' 尚未创建</body></html>';
+}
+}));
+renderCanvasWorld();
+renderLeftNavigator();
+if(state.codeOpen&&!state.codeDirty){
+loadTargetIntoCodeEditor(state.codeTargetFile);
+}
+if(allowAutoFit&&!state.initialFitted){
+state.initialFitted=true;
+requestAnimationFrame(()=>fitAllArtboards(false));
+}
+}
+async function loadComments(){
+try{
+const res=await apiJson('_api/comments');
+state.comments=Array.isArray(res.threads)?res.threads:[];
+}catch(_){
+state.comments=[];
+}
+renderRightComments();
+renderAllBoardCommentPins();
+}
+function applyRolePermissionsUI(){
+const editable=canEdit();
+const role=viewerRole();
+$('canvas-title-input').readOnly=!editable;
+$('new-board-menu-btn').disabled=!editable;
+$('quick-add-board-btn').disabled=!editable;
+$('add-note-btn').disabled=!editable;
+$('upload-asset-btn').disabled=!editable;
+$('export-downloads-item').style.display=role==='owner'?'flex':'none';
+const roleBadge=$('viewer-role-badge');
+if(role!=='owner'){
+roleBadge.style.display='inline-flex';
+const roleCN=role==='editor'?'协同编辑':role==='commenter'?'评审批注':'只读浏览';
+roleBadge.textContent=(state.session?.viewer?.name||'协作成员')+' · '+roleCN;
+if(!editable)setSaveStatus('warn',role==='commenter'?'评审批注模式':'只读浏览');
+}else{
+roleBadge.style.display='none';
+}
+}
+function connectLiveSSE(){
+const es=new EventSource('_api/events?client='+enc(clientId));
+es.addEventListener('files',async()=>{
+if(!state.saving&&!state.codeDirty){
+try{await reloadAllProjectState(false);}catch(_){}
+}
+});
+es.addEventListener('comments',(ev)=>{
+try{
+const threads=JSON.parse(ev.data||'[]');
+if(Array.isArray(threads)){
+state.comments=threads;
+renderRightComments();
+renderAllBoardCommentPins();
+}
+}catch(_){}
+});
+}
+function bindToolbarAndPanels(){
+$('toggle-left-btn').addEventListener('click',()=>{
+$('workspace').classList.toggle('hide-left');
+});
+$('toggle-right-btn').addEventListener('click',()=>{
+const hidden=$('workspace').classList.toggle('hide-right');
+$('toggle-right-btn').classList.toggle('active',!hidden);
+});
+$('canvas-title-input').addEventListener('keydown',(e)=>{
+if(e.key==='Enter'){e.preventDefault();$('canvas-title-input').blur();}
+});
+$('canvas-title-input').addEventListener('change',async()=>{
+if(!canEdit())return;
+const next=$('canvas-title-input').value.trim();
+if(!next)return;
+document.title=next+' — 无限画板与交互原型工坊';
+await saveCanvasManifestQuiet('已更新画布标题');
+});
+$('mode-seg').addEventListener('click',(e)=>{
+const btn=e.target.closest('.mode-btn[data-mode]');
+if(btn)setInteractionMode(btn.dataset.mode);
+});
+$('redpen-subbar').addEventListener('click',(e)=>{
+const toolBtn=e.target.closest('button[data-rp-tool]');
+if(toolBtn){
+state.redPenTool=toolBtn.dataset.rpTool;
+Array.from($('redpen-subbar').querySelectorAll('button[data-rp-tool]')).forEach((b)=>{
+b.classList.toggle('active',b===toolBtn);
+});
+return;
+}
+const colBtn=e.target.closest('button[data-rp-color]');
+if(colBtn){
+state.redPenColor=colBtn.dataset.rpColor;
+Array.from($('redpen-subbar').querySelectorAll('.swatch-pill')).forEach((b)=>{
+b.classList.toggle('active',b===colBtn);
+});
+return;
+}
+if(e.target.id==='clear-redpen-btn'){
+state.redPenMarksByBoard={};
+renderAllBoardRedPenMarks();
+}
+});
+$('new-board-menu-btn').addEventListener('click',(e)=>{
+e.stopPropagation();
+$('export-menu').classList.remove('open');
+$('new-board-menu').classList.toggle('open');
+});
+$('export-menu-btn').addEventListener('click',(e)=>{
+e.stopPropagation();
+$('new-board-menu').classList.remove('open');
+$('export-menu').classList.toggle('open');
+});
+document.addEventListener('click',(e)=>{
+if(!e.target.closest('#new-board-dropdown'))$('new-board-menu').classList.remove('open');
+if(!e.target.closest('#export-dropdown'))$('export-menu').classList.remove('open');
+});
+$('new-board-menu').addEventListener('click',(e)=>{
+const item=e.target.closest('button[data-preset]');
+if(!item)return;
+$('new-board-menu').classList.remove('open');
+void quickCreatePresetBoard(item.dataset.preset);
+});
+$('export-menu').addEventListener('click',(e)=>{
+const item=e.target.closest('button[data-export]');
+if(!item)return;
+$('export-menu').classList.remove('open');
+void handleExportAction(item.dataset.export);
+});
+$('zoom-in-btn').addEventListener('click',()=>{
+const r=$('canvas-viewport').getBoundingClientRect();
+zoomAtPoint(state.zoom*1.2,r.left+r.width*0.5,r.top+r.height*0.5);
+});
+$('zoom-out-btn').addEventListener('click',()=>{
+const r=$('canvas-viewport').getBoundingClientRect();
+zoomAtPoint(state.zoom/1.2,r.left+r.width*0.5,r.top+r.height*0.5);
+});
+$('zoom-readout').addEventListener('click',()=>{
+const r=$('canvas-viewport').getBoundingClientRect();
+zoomAtPoint(1.0,r.left+r.width*0.5,r.top+r.height*0.5);
+});
+$('fit-all-btn').addEventListener('click',()=>fitAllArtboards(true));
+$('focus-board-btn').addEventListener('click',()=>{
+const cur=getSelectedBoard();
+if(cur)focusArtboard(cur.id,true);
+});
+$('quick-add-board-btn').addEventListener('click',openBoardModalForCreate);
+$('add-note-btn').addEventListener('click',()=>{void addStickyNoteOnCanvas();});
+$('board-nav-list').addEventListener('click',async(e)=>{
+const opBtn=e.target.closest('button[data-nav-act]');
+if(opBtn&&canEdit()){
+e.stopPropagation();
+const bid=opBtn.dataset.bid;
+const b=state.boards.find((x)=>x.id===bid);
+if(!b)return;
+if(opBtn.dataset.navAct==='dup'){
+const copyFile=nextUniqueBoardFilename(b.file.replace(/(\.dc)?\.html$/i,'')+'Copy');
+const copyHtml=state.boardHtml[b.file]||'';
+const copyBoard=Object.assign({},b,{
+id:copyFile,
+key:copyFile,
+file:copyFile,
+title:b.title+' (副本)',
+x:b.x+b.w+80
+});
+state.boardHtml[copyFile]=copyHtml;
+state.boards.push(copyBoard);
+state.selectedBoardId=copyBoard.id;
+renderCanvasWorld();
+renderLeftNavigator();
+focusArtboard(copyBoard.id,true);
+const dupNavEl=$('board-nav-list').querySelector('.board-item[data-nav-board="'+CSS.escape(copyBoard.id)+'"]');
+alSheen(dupNavEl,'board-dup:'+copyBoard.id);
+await publishProjectFiles({
+['project/'+copyFile]:copyHtml,
+'project/canvas.json':serializeCanvasManifest()
+},'已复制画板为 '+copyFile);
+return;
+}
+if(opBtn.dataset.navAct==='del'&&state.boards.length>1){
+state.boards=state.boards.filter((x)=>x.id!==bid);
+delete state.boardHtml[b.file];
+state.selectedBoardId=state.boards[0]?.id||'';
+renderCanvasWorld();
+renderLeftNavigator();
+await publishProjectFiles({
+['project/'+b.file]:null,
+'project/canvas.json':serializeCanvasManifest()
+},'已删除画板 '+b.file);
+return;
+}
+}
+const navItem=e.target.closest('.board-nav-item[data-nav-board]');
+if(navItem){
+focusArtboard(navItem.dataset.navBoard,true);
+if(state.codeOpen&&!state.codeDirty){
+const cur=getSelectedBoard();
+if(cur)loadTargetIntoCodeEditor(cur.file);
+}
+}
+});
+$('note-nav-list').addEventListener('click',(e)=>{
+const item=e.target.closest('.note-nav-item[data-nav-note]');
+if(!item)return;
+const n=state.notes.find((x)=>x.id===item.dataset.navNote);
+if(!n)return;
+const vp=$('canvas-viewport');
+state.panX=(vp.clientWidth*0.5)-(n.x+n.w*0.5)*state.zoom;
+state.panY=(vp.clientHeight*0.5)-(n.y+n.h*0.5)*state.zoom;
+applyCameraTransform();
+});
+$('upload-asset-btn').addEventListener('click',()=>{
+if(!canEdit())return;
+$('asset-file-input').value='';
+$('asset-file-input').click();
+});
+$('code-insert-blob-btn').addEventListener('click',()=>{
+if(!canEdit())return;
+$('asset-file-input').value='';
+$('asset-file-input').click();
+});
+$('asset-file-input').addEventListener('change',async(e)=>{
+const file=e.target.files&&e.target.files[0];
+if(!file)return;
+try{
+const buf=await file.arrayBuffer();
+const out=await apiJson('_api/assets?name='+enc(file.name),{
+method:'POST',
+headers:{'content-type':file.type||'application/octet-stream'},
+body:buf
+});
+const tag='<img src="'+out.url+'" alt="'+esc(file.name)+'" style="max-width:100%;border-radius:8px;" />';
+if(state.codeOpen&&state.codeTargetFile!=='canvas.json'){
+const ta=$('code-textarea');
+const pos=ta.selectionStart??ta.value.length;
+ta.setRangeText(tag,pos,ta.selectionEnd??pos,'end');
+state.codeDirty=true;
+updateCodeGutter();
+showToast('已上传素材并插入源码：'+out.url);
+}else{
+navigator.clipboard?.writeText(tag);
+showToast('素材已上传 ('+out.url+')，<img> 标签已复制到剪贴板');
+}
+}catch(err){
+showToast('上传素材失败：'+err.message);
+}
+});
+$('toggle-code-btn').addEventListener('click',()=>{
+if(state.codeOpen){
+state.codeOpen=false;
+$('source-drawer').classList.remove('open');
+$('toggle-code-btn').classList.remove('active');
+}else{
+openSourceDrawerFor(getSelectedBoard()?.file);
+}
+});
+$('code-close-btn').addEventListener('click',()=>{
+state.codeOpen=false;
+$('source-drawer').classList.remove('open');
+$('toggle-code-btn').classList.remove('active');
+});
+$('code-dock-toggle-btn').addEventListener('click',()=>{
+state.codeDockLeft=!state.codeDockLeft;
+$('center-column').classList.toggle('left-code-split',state.codeDockLeft);
+$('code-dock-toggle-btn').textContent=state.codeDockLeft?'切换底部抽屉':'切换左侧分栏';
+alBlurSettle($('source-drawer'));
+});
+$('code-target-select').addEventListener('change',(e)=>{
+loadTargetIntoCodeEditor(e.target.value);
+alBlurSettle($('code-editor-wrap'));
+});
+$('code-textarea').addEventListener('scroll',()=>{
+$('code-gutter').scrollTop=$('code-textarea').scrollTop;
+});
+$('code-textarea').addEventListener('keydown',(e)=>{
+if(e.key==='Tab'){
+e.preventDefault();
+const ta=$('code-textarea');
+const s=ta.selectionStart||0;
+ta.setRangeText('  ',s,ta.selectionEnd||s,'end');
+state.codeDirty=true;
+updateCodeGutter();
+}
+});
+$('code-textarea').addEventListener('input',()=>{
+state.codeDirty=true;
+updateCodeGutter();
+if(state.codeTargetFile&&state.codeTargetFile!=='canvas.json'){
+clearTimeout(state.codePreviewTimer);
+state.codePreviewTimer=setTimeout(()=>{
+state.boardHtml[state.codeTargetFile]=$('code-textarea').value;
+renderCanvasWorld();
+},220);
+}
+});
+$('code-save-btn').addEventListener('click',()=>{void saveSourceDrawerNow();});
+$('pin-close-btn').addEventListener('click',closePinPopover);
+$('pin-quick-chips').addEventListener('click',(e)=>{
+const chip=e.target.closest('button[data-prompt]');
+if(!chip)return;
+$('pin-comment-input').value=chip.dataset.prompt;
+$('pin-comment-input').focus();
+});
+$('pin-save-only-btn').addEventListener('click',()=>{void submitPinnedComment(false);});
+$('pin-send-agent-btn').addEventListener('click',()=>{void submitPinnedComment(true);});
+$('cmt-filter-tabs').addEventListener('click',(e)=>{
+const btn=e.target.closest('button[data-filter]');
+if(!btn||btn.dataset.filter===state.commentFilter)return;
+state.commentFilter=btn.dataset.filter;
+renderRightComments();
+alBlurSettle($('threads-scroll'));
+});
+$('new-general-cmt-btn').addEventListener('click',()=>{
+if(!canComment()){showToast('只读权限无法添加批注');return;}
+const box=$('general-cmt-box');
+box.style.display=box.style.display==='none'?'flex':'none';
+if(box.style.display==='flex')$('general-cmt-input').focus();
+});
+async function submitGeneralComment(sendToAgent){
+const text=$('general-cmt-input').value.trim();
+if(!text)return;
+const cur=getSelectedBoard();
+const anchor=cur?cur.file:'canvas.json';
+const label=cur?cur.title:'全局画布';
+const activeBtn=sendToAgent?$('general-cmt-agent-btn'):$('general-cmt-save-btn');
+setBtnBusyShimmer(activeBtn,true);
+if(sendToAgent)setSaveStatus('accent','✦ 正在唤醒 Agent…');
+try{
+const created=await apiPost('_api/comments/create',{
+input:{
+anchor,
+label,
+location:{board:cur?cur.file:''},
+text,
+to:sendToAgent?['agent']:undefined
+}
+});
+$('general-cmt-input').value='';
+$('general-cmt-box').style.display='none';
+if(created?.thread){
+state.comments.push(created.thread);
+if(sendToAgent){
+await apiPost('_api/comments/send',{threadId:created.thread.id,userText:text});
+}
+}
+renderRightComments();
+renderAllBoardCommentPins();
+if(created?.thread?.id){
+const cardEl=$('threads-scroll').querySelector('.thread-card[data-thread-card="'+CSS.escape(created.thread.id)+'"]');
+alSheen(cardEl,'thread:'+created.thread.id);
+}
+showToast(sendToAgent?'已发送全局批注给 Agent 修改':'已添加批注');
+}catch(err){
+showToast('发送失败：'+err.message);
+}finally{
+setBtnBusyShimmer(activeBtn,false);
+if(sendToAgent&&!state.saving)setSaveStatus('pass','已保存');
+}
+}
+$('general-cmt-save-btn').addEventListener('click',()=>{void submitGeneralComment(false);});
+$('general-cmt-agent-btn').addEventListener('click',()=>{void submitGeneralComment(true);});
+$('threads-scroll').addEventListener('click',async(e)=>{
+const actBtn=e.target.closest('button[data-tact]');
+if(actBtn){
+e.stopPropagation();
+const act=actBtn.dataset.tact;
+const tid=actBtn.dataset.tid;
+try{
+if(act==='send-agent'){
+setBtnBusyShimmer(actBtn,true);
+setSaveStatus('accent','✦ 正在唤醒 Agent…');
+try{
+await apiPost('_api/comments/send',{threadId:tid});
+await loadComments();
+const cardEl=$('threads-scroll').querySelector('.thread-card[data-thread-card="'+CSS.escape(tid)+'"]');
+alSheen(cardEl,'send-agent:'+tid+':'+Date.now());
+showToast('已将该条批注发给 Agent 修改');
+}finally{
+setBtnBusyShimmer(actBtn,false);
+if(!state.saving)setSaveStatus('pass','已保存');
+}
+}else if(act==='toggle-resolve'){
+const nowRes=actBtn.dataset.resolved==='1';
+await apiPost('_api/comments/resolve',{threadId:tid,resolved:!nowRes});
+await loadComments();
+showToast(!nowRes?'已标记批注为解决':'已重新打开批注');
+}else if(act==='remove'){
+await apiPost('_api/comments/remove',{threadId:tid});
+await loadComments();
+showToast('已删除该条批注');
+}else if(act==='reply'){
+const inp=$('threads-scroll').querySelector('input[data-reply-for="'+CSS.escape(tid)+'"]');
+const txt=(inp?.value||'').trim();
+if(!txt)return;
+await apiPost('_api/comments/reply',{threadId:tid,text:txt});
+await loadComments();
+}
+}catch(err){
+showToast('操作失败：'+err.message);
+}
+return;
+}
+if(e.target.closest('[data-stop-card]'))return;
+const card=e.target.closest('.thread-card[data-thread-card]');
+if(card){
+locateAndHighlightThread(card.dataset.threadCard);
+}
+});
+document.querySelectorAll('button[data-close-modal]').forEach((btn)=>{
+btn.addEventListener('click',()=>$(btn.dataset.closeModal).classList.remove('open'));
+});
+document.querySelectorAll('.modal-backdrop').forEach((bd)=>{
+bd.addEventListener('click',(e)=>{
+if(e.target===bd)bd.classList.remove('open');
+});
+});
+$('bm-submit-btn').addEventListener('click',async()=>{
+if(!canEdit())return;
+const title=$('bm-title-input').value.trim()||'新画板';
+let file=$('bm-file-input').value.trim().replace(/^project\//,'');
+if(!file)file=nextUniqueBoardFilename('Screen');
+if(!/\.html$/i.test(file))file+='.html';
+const w=Math.max(200,Math.min(4800,Number($('bm-w-input').value)||1440));
+const h=Math.max(160,Math.min(6000,Number($('bm-h-input').value)||900));
+if(state.boardModalEditId){
+const target=state.boards.find((b)=>b.id===state.boardModalEditId);
+if(target){
+target.title=title;
+target.w=w;
+target.h=h;
+target.device=inferDeviceKind(w,h);
+renderCanvasWorld();
+renderLeftNavigator();
+$('board-modal').classList.remove('open');
+await saveCanvasManifestQuiet('已更新画板尺寸与标题');
+}
+return;
+}
+let nextX=0;
+for(const b of state.boards)nextX=Math.max(nextX,b.x+b.w+80);
+const tpl=$('bm-tpl-select').value||'workbench';
+const htmlText=generateBoardTemplateHTML(tpl,title,w,h);
+const created={
+id:file,
+key:file,
+file,
+title,
+x:nextX,
+y:0,
+w,
+h,
+device:inferDeviceKind(w,h),
+is_interactive:true
+};
+state.boardHtml[file]=htmlText;
+state.boards.push(created);
+state.selectedBoardId=created.id;
+$('board-modal').classList.remove('open');
+renderCanvasWorld();
+renderLeftNavigator();
+focusArtboard(created.id,true);
+const createdNavEl=$('board-nav-list').querySelector('.board-item[data-nav-board="'+CSS.escape(created.id)+'"]');
+alSheen(createdNavEl,'board-new:'+created.id);
+await publishProjectFiles({
+['project/'+file]:htmlText,
+'project/canvas.json':serializeCanvasManifest()
+},'已创建画板 '+file);
+});
+$('fullscreen-play-btn').addEventListener('click',()=>openFullscreenPlay(state.selectedBoardId));
+$('play-exit-btn').addEventListener('click',()=>$('play-fullscreen').classList.remove('open'));
+$('play-board-select').addEventListener('change',(e)=>{
+const activeSize=$('play-size-seg').querySelector('.btn.active')?.dataset.psize||'native';
+loadFullscreenPlayBoard(e.target.value,activeSize);
+});
+$('play-size-seg').addEventListener('click',(e)=>{
+const btn=e.target.closest('button[data-psize]');
+if(!btn)return;
+Array.from($('play-size-seg').querySelectorAll('button')).forEach((b)=>b.classList.toggle('active',b===btn));
+loadFullscreenPlayBoard($('play-board-select').value,btn.dataset.psize);
+});
+$('play-reload-btn').addEventListener('click',()=>{
+const activeSize=$('play-size-seg').querySelector('.btn.active')?.dataset.psize||'native';
+loadFullscreenPlayBoard($('play-board-select').value,activeSize);
+showToast('已重置交互原型状态');
+});
+$('history-btn').addEventListener('click',()=>{void openHistoryModal();});
+$('history-list').addEventListener('click',(e)=>{
+const item=e.target.closest('.history-item[data-ver-n]');
+if(!item)return;
+state.selectedHistoryN=Number(item.dataset.verN);
+renderHistoryList();
+});
+$('history-note-save-btn').addEventListener('click',async()=>{
+if(!state.selectedHistoryN||!canEdit())return;
+try{
+const note=$('history-note-input').value.trim();
+await apiPost('_api/history/note',{n:state.selectedHistoryN,note});
+const v=state.historyVersions.find((x)=>x.n===state.selectedHistoryN);
+if(v)v.note=note;
+renderHistoryList();
+showToast('已保存版本备注');
+}catch(err){
+showToast('保存备注失败：'+err.message);
+}
+});
+$('history-restore-btn').addEventListener('click',async()=>{
+if(!state.selectedHistoryN||!canEdit())return;
+try{
+await apiPost('_api/history/restore',{n:state.selectedHistoryN,client:clientId});
+$('history-modal').classList.remove('open');
+state.codeDirty=false;
+await reloadAllProjectState(false);
+showToast('已回滚至版本 #'+state.selectedHistoryN);
+}catch(err){
+showToast('回滚失败：'+err.message);
+}
+});
+$('share-btn').addEventListener('click',()=>{void openShareModal();});
+}
+(async function boot(){
+bindCanvasGestures();
+bindToolbarAndPanels();
+applyCameraTransform();
+try{
+state.session=await apiJson('_api/session');
+}catch(_){}
+applyRolePermissionsUI();
+try{
+await Promise.all([reloadAllProjectState(true),loadComments()]);
+}catch(err){
+showToast('加载画布出错：'+err.message);
+}
+connectLiveSSE();
+})();
+})();
+</script>
+</body>
+</html>

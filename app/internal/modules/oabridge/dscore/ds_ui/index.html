@@ -1,0 +1,1514 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>设计系统工坊 · Design System</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --m3-surface: #F8F9FC;
+  --m3-lowest: #FFFFFF;
+  --m3-low: #F3F4F9;
+  --m3-container: #EDEFF5;
+  --m3-high: #E7E9F0;
+  --m3-highest: #E1E3EA;
+  --m3-ink: #1A1C21;
+  --m3-ink-2: #44474F;
+  --m3-ink-3: #6B6E77;
+  --m3-outline: #DDE0E8;
+  --m3-line: #E2E4EA;
+  --m3-primary: #335CBD;
+  --m3-on-primary: #FFFFFF;
+  --m3-sec-container: #DCE2F7;
+  --m3-on-sec-container: #2B3346;
+  --m3-iris: #6D5A9E;
+  --m3-on-iris: #FFFFFF;
+  --m3-iris-container: #ECE7F8;
+  --m3-on-iris-container: #3F3166;
+  --m3-elev-1: 0 2px 6px -2px rgba(26, 28, 33, 0.08);
+  --m3-elev-2: 0 8px 24px -8px rgba(26, 28, 33, 0.16);
+  --m3-elev-3: 0 24px 48px -16px rgba(26, 28, 33, 0.24);
+  --m3-teal: #2D7278;
+  --seed-dot: var(--m3-teal);
+  --pass: #1F6E3D;
+  --pass-bg: #DDF3E4;
+  --reject: #6E2B19;
+  --reject-bg: #F9E6DF;
+  --warn: #8C5311;
+  --warn-bg: #FDECC8;
+  --bg: var(--m3-surface);
+  --surface: var(--m3-lowest);
+  --surface-subtle: var(--m3-container);
+  --ink: var(--m3-ink);
+  --muted: var(--m3-ink-2);
+  --line: var(--m3-line);
+  --accent: var(--m3-primary);
+  --accent-ink: var(--m3-on-primary);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-al-skin]) {
+    --m3-surface: #222226;
+    --m3-lowest: #1E1E22;
+    --m3-low: #242429;
+    --m3-container: #2A2A2F;
+    --m3-high: #34343A;
+    --m3-highest: #3C3C43;
+    --m3-ink: #E2E2E7;
+    --m3-ink-2: #B9B9C1;
+    --m3-ink-3: #96969F;
+    --m3-outline: #3A3A41;
+    --m3-line: #333339;
+    --m3-primary: #96B5EE;
+    --m3-on-primary: #14223D;
+    --m3-sec-container: #394052;
+    --m3-on-sec-container: #E2E6F5;
+    --m3-iris: #C4B3F2;
+    --m3-on-iris: #241942;
+    --m3-iris-container: rgba(196, 179, 242, 0.16);
+    --m3-on-iris-container: #E0D5FA;
+    --m3-elev-1: 0 2px 8px -2px rgba(0, 0, 0, 0.32);
+    --m3-elev-2: 0 10px 28px -8px rgba(0, 0, 0, 0.42);
+    --m3-elev-3: 0 24px 48px -16px rgba(0, 0, 0, 0.55);
+    --m3-teal: #79C7CE;
+    --seed-dot: var(--m3-teal);
+    --pass: #86EBC0;
+    --pass-bg: rgba(52, 211, 153, 0.16);
+    --reject: #FACAC5;
+    --reject-bg: rgba(242, 139, 130, 0.18);
+    --warn: #FDE073;
+    --warn-bg: rgba(251, 191, 36, 0.16);
+  }
+}
+:root[data-theme="dark"] {
+  --seed-dot: var(--m3-teal, #79C7CE);
+}
+* { box-sizing: border-box }
+strong, b, h1, h2, h3, h4, th { font-weight: 600 }
+html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(--m3-ink); font: 400 13.5px/1.6 var(--font-sans); overflow: hidden; -webkit-font-smoothing: antialiased }
+.app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh; width: 100vw; overflow: hidden; background: var(--m3-surface) }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 8px 16px 4px; background: var(--m3-surface); border: 0; z-index: 20 }
+.brand-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 260px }
+.seed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--seed-dot); flex-shrink: 0 }
+.module-label { font-size: 13px; font-weight: 600; color: var(--m3-ink-2); white-space: nowrap; flex-shrink: 0 }
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 14px; border: 0; font-size: 11.5px; font-weight: 500; background: var(--m3-container); color: var(--m3-ink-2); white-space: nowrap; word-break: keep-all; flex-shrink: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums }
+.badge.pass { background: var(--pass-bg); color: var(--pass) }
+.badge.warn { background: var(--warn-bg); color: var(--warn) }
+.badge.reject { background: var(--reject-bg); color: var(--reject) }
+.title-input { border: 1px solid transparent; background: transparent; color: var(--m3-ink); font: inherit; font-size: 15px; font-weight: 600; padding: 4px 10px; border-radius: 14px; min-width: 130px; max-width: 280px; outline: none; text-overflow: ellipsis; transition: background 0.12s ease, border-color 0.12s ease }
+.title-input:hover { background: var(--m3-container) }
+.title-input:focus { background: var(--m3-lowest); border-color: var(--m3-primary) }
+.ns-input-wrap { display: inline-flex; align-items: center; gap: 4px; padding: 3px 11px; border-radius: 14px; background: var(--m3-container); border: 0; font-size: 11.5px; font-weight: 500; color: var(--m3-ink-2); white-space: nowrap; flex-shrink: 0 }
+.ns-input { border: 0; background: transparent; color: var(--m3-ink); font: 500 11.5px/1.2 var(--font-mono); width: 72px; outline: none }
+.top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end }
+.btn { border: 0; background: var(--m3-container); color: var(--m3-ink-2); padding: 6px 14px; border-radius: 18px; font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1.35; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; word-break: keep-all; flex-shrink: 0; box-shadow: none; transition: background 0.12s ease, color 0.12s ease }
+.btn:hover:not(:disabled) { background: var(--m3-high); color: var(--m3-ink) }
+.btn.primary { background: var(--m3-primary); color: var(--m3-on-primary); font-weight: 500 }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.05); color: var(--m3-on-primary) }
+.btn.primary[data-al-busy="true"] { background: var(--m3-sec-container); color: var(--m3-on-sec-container) }
+.btn.tonal { background: var(--m3-sec-container); color: var(--m3-on-sec-container); font-weight: 600 }
+.btn.tonal:hover:not(:disabled) { filter: brightness(0.97) }
+.btn.agent-tonal { background: var(--m3-iris-container); color: var(--m3-on-iris-container); font-weight: 600 }
+.btn.agent-tonal:hover:not(:disabled) { filter: brightness(0.97) }
+.btn.pass { background: var(--pass-bg); color: var(--pass) }
+.btn.reject { background: var(--reject-bg); color: var(--reject) }
+.btn.sm { padding: 4px 11px; font-size: 11.5px; line-height: 1.35; border-radius: 14px; white-space: nowrap; word-break: keep-all; flex-shrink: 0 }
+.btn:disabled { opacity: 0.38; cursor: not-allowed }
+.nav-strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 16px 10px; background: var(--m3-surface); border: 0; min-height: 40px }
+.nav-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 18px; background: var(--m3-container); border: 0; box-shadow: none; overflow-x: auto; max-width: 100%; white-space: nowrap; flex-shrink: 0; position: relative }
+.nav-tab { border: 0; background: transparent; color: var(--m3-ink-2); font: inherit; font-size: 12.5px; font-weight: 500; padding: 5px 14px; border-radius: 15px; cursor: pointer; white-space: nowrap; word-break: keep-all; flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; box-shadow: none; transition: background 0.12s ease, color 0.12s ease }
+.nav-tab:hover { color: var(--m3-ink); background: var(--m3-high) }
+.nav-tab.active { background: var(--m3-sec-container); color: var(--m3-on-sec-container); font-weight: 600; border: 0; box-shadow: none }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 0; overflow: hidden; margin: 0 10px 10px 10px; border-radius: 24px; background: var(--m3-lowest); border: 0; box-shadow: none }
+.main-scroll { overflow-y: auto; padding: 22px 26px 36px; min-width: 0; background: var(--m3-lowest); box-shadow: none }
+.container { max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px }
+.metric-strip { background: var(--m3-low); border-radius: 16px; border: 0; box-shadow: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 14px 0 }
+.metric-cell { padding: 2px 20px; border: 0; box-shadow: none; background: transparent; display: flex; flex-direction: column; gap: 3px; min-width: 0 }
+.metric-cell + .metric-cell { border-left: 1px solid var(--m3-line) }
+.metric-label { font-size: 12px; color: var(--m3-ink-2); font-weight: 500 }
+.metric-val { font-size: 22px; font-weight: 600; color: var(--m3-ink); margin-top: 2px; font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap }
+.metric-sub { font-size: 11px; color: var(--m3-ink-3); font-weight: 400 }
+@media (max-width: 640px) {
+  .metric-strip { display: flex; flex-wrap: wrap; gap: 6px; background: transparent; padding: 0; border-radius: 0 }
+  .metric-cell { flex-direction: row; align-items: baseline; gap: 6px; background: var(--m3-low); border-radius: 12px; padding: 5px 12px }
+  .metric-cell + .metric-cell { border-left: 0 }
+  .metric-val { font-size: 13.5px; margin-top: 0 }
+  .metric-sub { display: none }
+}
+@media (max-width: 340px) {
+  .metric-strip { display: none }
+}
+.panel-card { background: transparent; border: 0; border-top: 1px solid var(--m3-line); border-radius: 0; padding: 20px 0 4px; box-shadow: none }
+.panel-card:first-child { border-top: 0; padding-top: 0 }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px }
+.panel-title { font-size: 14px; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 8px; color: var(--m3-ink) }
+.panel-desc { font-size: 12px; color: var(--m3-ink-3); margin: 3px 0 0 }
+.contrast-lab { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: stretch; background: var(--m3-low); border-radius: 16px; padding: 16px 18px; border: 0; box-shadow: none }
+@media (max-width: 860px) { .contrast-lab { grid-template-columns: 1fr } }
+.lab-controls { display: flex; flex-direction: column; gap: 11px; justify-content: center }
+.lab-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.select-input, .text-input { border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 14px; padding: 5px 12px; font: inherit; font-size: 12px; max-width: 100%; outline: none; box-shadow: none }
+.select-input:focus, .text-input:focus { border-color: var(--m3-primary) }
+#lab-fg-sel, #lab-bg-sel { max-width: 220px; text-overflow: ellipsis }
+.lab-preview { border-radius: 14px; padding: 14px 16px; border: 0; box-shadow: none; display: flex; flex-direction: column; justify-content: space-between; gap: 8px }
+.color-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(292px, 1fr)); gap: 12px }
+.swatch-card { background: var(--m3-low); border: 0; border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; box-shadow: none; transition: background 0.14s ease }
+.swatch-card:hover { background: var(--m3-container) }
+.swatch-pair { display: grid; grid-template-columns: 1fr 1fr; height: 76px; border: 0 }
+.swatch-half { position: relative; padding: 8px 10px; display: flex; flex-direction: column; justify-content: space-between }
+.swatch-half + .swatch-half { border-left: 1px solid rgba(128,128,128,0.14) }
+.swatch-mode-tag { font-size: 10.5px; font-weight: 500; padding: 2px 8px; border-radius: 12px; width: fit-content; border: 0; white-space: nowrap; word-break: keep-all; flex-shrink: 0 }
+.swatch-wcag-pill { font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 12px; width: fit-content; font-variant-numeric: tabular-nums; border: 0; white-space: nowrap; word-break: keep-all; flex-shrink: 0 }
+.swatch-body { padding: 11px 13px 13px; display: flex; flex-direction: column; gap: 8px; min-width: 0 }
+.swatch-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0 }
+.var-chip { display: inline-block; max-width: 100%; min-width: 0; font: 500 12px/1.35 var(--font-mono); color: var(--m3-ink); background: var(--m3-container); padding: 3px 10px; border-radius: 12px; cursor: pointer; border: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; transition: background 0.12s ease }
+.swatch-head .var-chip { flex: 0 1 auto; max-width: 192px }
+.swatch-card:hover .var-chip { background: var(--m3-high) }
+.var-chip:hover { background: var(--m3-sec-container); color: var(--m3-on-sec-container) }
+.swatch-usage { font-size: 11.5px; color: var(--m3-ink-2); min-height: 17px; overflow-wrap: anywhere }
+.swatch-editors { display: grid; grid-template-columns: 1fr 1fr; gap: 7px }
+.hex-picker-box { display: flex; align-items: center; gap: 6px; background: var(--m3-container); border: 0; border-radius: 12px; padding: 4px 10px; box-shadow: none }
+.swatch-card:hover .hex-picker-box { background: var(--m3-high) }
+.hex-picker-box input[type="color"] { border: 0; padding: 0; width: 18px; height: 18px; border-radius: 50%; background: transparent; cursor: pointer; flex-shrink: 0 }
+.hex-picker-box input[type="text"] { border: 0; background: transparent; color: var(--m3-ink); font: 500 11.5px/1.2 var(--font-mono); width: 100%; min-width: 0; outline: none }
+.type-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 250px; gap: 14px; align-items: center; padding: 13px 0; border-bottom: 1px solid var(--m3-line) }
+.type-row:last-child { border-bottom: 0 }
+@media (max-width: 860px) { .type-row { grid-template-columns: 1fr } }
+.type-controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px }
+.mini-field label { display: block; font-size: 11px; font-weight: 500; color: var(--m3-ink-2); margin-bottom: 3px }
+.mini-field input { width: 100%; border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 10px; padding: 5px 8px; font: 500 11.5px var(--font-mono); outline: none }
+.mini-field input:focus { border-color: var(--m3-primary) }
+.two-col { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px }
+@media (max-width: 880px) { .two-col { grid-template-columns: 1fr } }
+.space-row { display: grid; grid-template-columns: 120px 88px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--m3-line) }
+.space-row:last-child { border-bottom: 0 }
+.space-bar-track { height: 12px; background: var(--m3-container); border-radius: 6px; overflow: hidden; display: flex; align-items: center }
+.space-bar-fill { height: 100%; background: var(--m3-primary); border-radius: 6px; transition: width 0.16s ease }
+.radius-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px }
+.radius-card { border: 0; background: var(--m3-low); border-radius: 16px; padding: 13px; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; box-shadow: none }
+.radius-shape { width: 72px; height: 34px; background: var(--m3-lowest); border: 2px solid var(--m3-primary) }
+.upload-dropzone { border: 1px dashed var(--m3-outline); background: var(--m3-low); border-radius: 16px; padding: 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-top: 12px }
+.asset-card { border: 0; background: var(--m3-low); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; box-shadow: none }
+.asset-thumb { height: 116px; background: repeating-conic-gradient(var(--m3-container) 0% 25%, var(--m3-lowest) 0% 50%) 50% / 16px 16px; display: flex; align-items: center; justify-content: center; padding: 10px }
+.asset-thumb img { max-width: 100%; max-height: 100%; object-fit: contain }
+.asset-meta { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px }
+.sandbox-dual { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px }
+@media (max-width: 920px) { .sandbox-dual { grid-template-columns: 1fr } }
+.sandbox-pane { border-radius: 16px; border: 1px solid var(--m3-outline); padding: 18px; display: flex; flex-direction: column; gap: 16px; box-shadow: none }
+.sb-section-label { font-size: 11px; font-weight: 600; opacity: 0.78; letter-spacing: 0.02em; margin-bottom: 7px }
+.sb-btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.sb-state-table { width: 100%; border-collapse: collapse; font-size: 12px }
+.sb-state-table th, .sb-state-table td { padding: 7px 6px; text-align: left; border-bottom: 1px solid rgba(128,128,128,0.16) }
+.code-box { margin: 0; padding: 16px; border-radius: 16px; background: var(--m3-low); border: 0; color: var(--m3-ink); font: 400 12px/1.6 var(--font-mono); overflow: auto; max-height: 58vh; white-space: pre; box-shadow: none }
+.json-editor { width: 100%; min-height: 420px; padding: 16px; border-radius: 16px; background: var(--m3-low); border: 1px solid var(--m3-outline); color: var(--m3-ink); font: 400 12px/1.6 var(--font-mono); resize: vertical; outline: none; box-shadow: none }
+.json-editor:focus { border-color: var(--m3-primary); background: var(--m3-lowest) }
+.right-rail { width: 316px; background: var(--m3-low); border-left: 1px solid var(--m3-line); display: flex; flex-direction: column; min-height: 0; box-shadow: none }
+.right-rail.collapsed { display: none }
+.rail-head { padding: 12px 14px 8px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 13px; color: var(--m3-ink) }
+.rail-tabs { display: flex; align-items: center; gap: 16px; padding: 0 14px; border-bottom: 1px solid var(--m3-line) }
+.rail-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--m3-ink-2); font: inherit; font-size: 12px; font-weight: 500; padding: 7px 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px }
+.rail-tab:hover { color: var(--m3-ink) }
+.rail-tab.active { color: var(--m3-primary); border-bottom-color: var(--m3-primary); font-weight: 600 }
+.rail-list { flex: 1; overflow-y: auto; padding: 0 14px; display: flex; flex-direction: column; gap: 0 }
+.cmt-card { border: 0; border-bottom: 1px solid var(--m3-line); background: transparent; border-radius: 0; padding: 12px 0; display: flex; flex-direction: column; gap: 7px; box-shadow: none }
+.cmt-card:last-child { border-bottom: 0 }
+.cmt-quote { background: var(--m3-container); border: 0; border-radius: 12px; padding: 6px 10px; font-size: 11.5px; color: var(--m3-ink-2); display: flex; align-items: center; justify-content: space-between; gap: 6px }
+.cmt-quote-main { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; line-height: 1.4 }
+.rail-compose { padding: 12px 14px; border-top: 1px solid var(--m3-line); display: flex; flex-direction: column; gap: 8px; background: transparent }
+.rail-compose textarea { width: 100%; min-height: 64px; border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 14px; padding: 9px 13px; font: inherit; font-size: 12px; resize: vertical; outline: none; box-shadow: var(--m3-elev-1) }
+.rail-compose textarea:focus { border-color: var(--m3-primary) }
+.inline-drawer { border: 0; background: var(--m3-low); border-radius: 16px; padding: 14px 16px; margin-bottom: 14px; display: none; gap: 10px; flex-wrap: wrap; align-items: flex-end; box-shadow: none }
+.inline-drawer.open { display: flex }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(26, 28, 33, 0.32); display: none; align-items: center; justify-content: center; z-index: 90; padding: 16px }
+.modal-backdrop.open { display: flex }
+.modal-card { width: min(500px, 100%); max-height: 82vh; overflow-y: auto; background: var(--m3-low); border: 0; border-radius: 20px; padding: 20px 22px; box-shadow: var(--m3-elev-3); display: flex; flex-direction: column; gap: 12px; transform-origin: center top }
+.modal-backdrop.open .modal-card { animation: alDsModalIn 240ms var(--al-out, cubic-bezier(0.16, 1, 0.3, 1)) both }
+.modal-item { background: var(--m3-lowest); border: 1px solid var(--m3-outline); border-radius: 16px; padding: 10px 13px; display: flex; justify-content: space-between; align-items: center; gap: 8px }
+.seg { display: inline-flex; background: var(--m3-container); padding: 3px; border-radius: 18px; border: 0; box-shadow: none; white-space: nowrap; flex-shrink: 0; max-width: 100%; overflow-x: auto; position: relative }
+.seg button { border: 0; background: transparent; color: var(--m3-ink-2); padding: 4px 12px; font: inherit; font-size: 12px; font-weight: 500; border-radius: 15px; cursor: pointer; box-shadow: none; white-space: nowrap; word-break: keep-all; flex-shrink: 0 }
+.seg button:hover { color: var(--m3-ink) }
+.seg button.active { background: var(--m3-sec-container); color: var(--m3-on-sec-container); font-weight: 600; box-shadow: none }
+.toast { position: fixed; right: 18px; bottom: 16px; background: var(--m3-ink); color: var(--m3-lowest); padding: 8px 16px; border-radius: 12px; max-width: min(420px, calc(100vw - 36px)); line-height: 1.45; font-size: 12px; font-weight: 500; box-shadow: var(--m3-elev-3); opacity: 0; transform: translateY(6px); transition: all 0.16s ease; pointer-events: none; z-index: 120 }
+.toast.show { opacity: 1; transform: translateY(0) }
+@keyframes alDsModalIn {
+  from { opacity: 0; transform: translateY(5px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop.open .modal-card { animation: none !important; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+<div class="brand-left">
+<span class="seed-dot" aria-hidden="true"></span>
+<span class="module-label">设计系统</span>
+<input id="ds-title-input" class="title-input" type="text" value="企业设计系统" aria-label="设计系统名称" />
+<span class="ns-input-wrap" title="CSS 变量命名空间前缀">
+<span>前缀 --</span>
+<input id="ds-ns-input" class="ns-input" type="text" value="ds" aria-label="命名空间前缀" />
+</span>
+<span id="save-pill" class="badge pass">已保存</span>
+<span id="role-pill" class="badge" style="display:none"></span>
+</div>
+<div class="top-actions">
+<button type="button" class="btn primary" id="compile-btn" title="将 tokens.json 编译为 tokens.css 与 manifest.json"><span id="compile-btn-label">编译令牌规范</span></button>
+<button type="button" class="btn" id="history-btn">历史版本</button>
+<button type="button" class="btn" id="share-btn">局域网共享</button>
+<button type="button" class="btn" id="toggle-comments-btn">批注讨论 (<span id="cmt-count">0</span>)</button>
+</div>
+</header>
+<nav class="nav-strip">
+<div class="nav-tabs" id="nav-tabs" data-al-seg>
+<button type="button" class="nav-tab active" data-tab="colors">色彩与对比度</button>
+<button type="button" class="nav-tab" data-tab="typography">字体与排版</button>
+<button type="button" class="nav-tab" data-tab="spacing">间距与圆角</button>
+<button type="button" class="nav-tab" data-tab="assets">品牌素材 (_blobs)</button>
+<button type="button" class="nav-tab" data-tab="sandbox">组件多态沙盒</button>
+<button type="button" class="nav-tab" data-tab="css">CSS 变量预览</button>
+</div>
+<div style="display:flex;align-items:center;gap:8px;">
+<span class="badge" id="token-total-badge">0 项设计令牌</span>
+</div>
+</nav>
+<div class="workspace">
+<main class="main-scroll al-scroll-fade" id="main-scroll">
+<div class="container" id="tab-container"></div>
+</main>
+<aside class="right-rail collapsed" id="right-rail">
+<div class="rail-head">
+<span>批注讨论</span>
+<button type="button" class="btn sm" id="close-rail-btn">收起</button>
+</div>
+<div class="rail-tabs" id="rail-tabs" data-al-tabs>
+<button type="button" class="rail-tab active" data-cmt-tab="open">待处理 (<span id="rail-open-cnt">0</span>)</button>
+<button type="button" class="rail-tab" data-cmt-tab="resolved">已解决 (<span id="rail-resolved-cnt">0</span>)</button>
+</div>
+<div class="rail-list al-scroll-fade" id="rail-list"></div>
+<div class="rail-compose">
+<div class="cmt-quote">
+<span class="cmt-quote-main">锚点：<strong id="cmt-anchor-label">全局设计系统</strong></span>
+<button type="button" class="btn sm" id="reset-anchor-btn" style="padding:2px 9px;flex-shrink:0;">重置</button>
+</div>
+<textarea id="cmt-input" placeholder="输入评审意见（例如：将品牌主色深色模式对比度提升至 AAA，或补齐语义色阶）…"></textarea>
+<div style="display:flex;gap:6px;justify-content:flex-end;">
+<button type="button" class="btn sm" id="add-cmt-btn">仅存批注</button>
+<button type="button" class="btn sm agent-tonal" id="send-agent-cmt-btn">发给 Agent 修改</button>
+</div>
+</div>
+</aside>
+</div>
+</div>
+<div class="modal-backdrop" id="modal-backdrop">
+<div class="modal-card" id="modal-card"></div>
+</div>
+<input type="file" id="asset-file-input" style="display:none" multiple accept="image/*,.svg,.woff,.woff2,.ttf,.otf" />
+<div class="toast" id="toast"></div>
+<script>
+(function () {
+'use strict';
+const clientId = Array.from(crypto.getRandomValues(new Uint8Array(8)))
+.map((b) => b.toString(16).padStart(2, '0')).join('');
+const state = {
+session: null,
+activeTab: 'colors',
+codeSubTab: 'css',
+sandboxState: 'all',
+labMode: 'light',
+labFg: 'ink',
+labBg: 'surface',
+fileHashes: {},
+dsIndex: { v: 1, title: '企业设计系统', namespace: 'ds', groups: ['品牌标识', '图标与插画'], assetGroups: {} },
+rawTokensDoc: null,
+model: {
+colors: [],
+families: { sans: '', mono: '', serif: '' },
+typeStyles: [],
+spacing: [],
+radius: [],
+shadows: []
+},
+compiledCSS: '',
+manifestText: '',
+componentPreviews: [],
+comments: [],
+cmtFilter: 'open',
+activeAnchor: 'ds:global',
+activeAnchorLabel: '全局设计系统',
+addColorOpen: false,
+saving: false
+};
+const $ = (id) => document.getElementById(id);
+function escapeHtml(s) {
+return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[c]));
+}
+function showToast(msg) {
+const el = $('toast');
+el.textContent = msg;
+el.classList.add('show');
+clearTimeout(showToast._t);
+showToast._t = setTimeout(() => el.classList.remove('show'), 2400);
+}
+function canEdit() {
+const role = state.session?.viewer?.role || 'owner';
+return role === 'owner' || role === 'editor';
+}
+function canComment() {
+const role = state.session?.viewer?.role || 'owner';
+return role === 'owner' || role === 'editor' || role === 'commenter';
+}
+async function apiJson(url, init) {
+const res = await fetch(url, Object.assign({ cache: 'no-store' }, init || {}));
+if (!res.ok) {
+let msg = 'HTTP ' + res.status;
+try {
+const j = await res.json();
+if (j && j.message) msg = j.message;
+} catch (_) {}
+const err = new Error(msg);
+err.status = res.status;
+throw err;
+}
+return res.json();
+}
+async function readTextFile(relPath) {
+const res = await fetch('_api/file?path=' + encodeURIComponent(relPath), { cache: 'no-store' });
+if (!res.ok) return null;
+const sha = res.headers.get('x-open-artifacts-sha256');
+if (sha) state.fileHashes[relPath] = sha;
+return res.text();
+}
+function parseHexRGB(str) {
+if (!str || typeof str !== 'string') return null;
+const s = str.trim();
+const m6 = /^#([0-9a-fA-F]{6})$/.exec(s);
+if (m6) {
+const n = parseInt(m6[1], 16);
+return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+const m3 = /^#([0-9a-fA-F]{3})$/.exec(s);
+if (m3) {
+const h = m3[1];
+return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+}
+const mRgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s);
+if (mRgb) {
+return [Number(mRgb[1]), Number(mRgb[2]), Number(mRgb[3])];
+}
+return null;
+}
+function toHex6(str, fallback) {
+const rgb = parseHexRGB(str);
+if (!rgb) return fallback || '#335CBD';
+return '#' + rgb.map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+function relativeLuminance(rgb) {
+if (!rgb) return 0;
+const lin = rgb.map((c) => {
+const v = c / 255;
+return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+});
+return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+function contrastRatio(hexA, hexB) {
+const a = parseHexRGB(hexA);
+const b = parseHexRGB(hexB);
+if (!a || !b) return 1;
+const la = relativeLuminance(a);
+const lb = relativeLuminance(b);
+const lighter = Math.max(la, lb);
+const darker = Math.min(la, lb);
+return (lighter + 0.05) / (darker + 0.05);
+}
+function wcagLevelInfo(ratio) {
+const rText = ratio.toFixed(2) + ':1';
+if (ratio >= 7.0) return { tier: 'AAA', text: 'AAA ' + rText, cls: 'pass', fg: '#0E532B', bg: '#D7F5E2' };
+if (ratio >= 4.5) return { tier: 'AA', text: 'AA ' + rText, cls: 'pass', fg: '#146C38', bg: '#E3F7EA' };
+if (ratio >= 3.0) return { tier: 'AA-L', text: 'AA大字 ' + rText, cls: 'warn', fg: '#7A4708', bg: '#FDECC8' };
+return { tier: 'FAIL', text: '未达标 ' + rText, cls: 'reject', fg: '#9E221B', bg: '#FCE8E6' };
+}
+function readableInkOn(hexBg) {
+return contrastRatio(hexBg, '#FFFFFF') >= contrastRatio(hexBg, '#16181D') ? '#FFFFFF' : '#16181D';
+}
+function slugifyVar(name) {
+return String(name || '').trim().replace(/^--+/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
+}
+function parseTokensDocToModel(doc) {
+const m = {
+colors: [],
+families: {
+sans: '"Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
+mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+serif: '"Songti SC", "Noto Serif SC", Georgia, serif'
+},
+typeStyles: [],
+spacing: [],
+radius: [],
+shadows: []
+};
+if (!doc || typeof doc !== 'object') return m;
+const pushColor = (name, light, dark, usage) => {
+const slug = slugifyVar(name);
+if (!slug) return;
+m.colors.push({
+name: slug,
+light: light || dark || '#335CBD',
+dark: dark || light || '#335CBD',
+usage: usage || ''
+});
+};
+if (doc.color && Array.isArray(doc.color.tokens)) {
+doc.color.tokens.forEach((t) => {
+if (!t || !t.name) return;
+const val = t.value ?? t.$value;
+let l = '', d = '';
+if (val && typeof val === 'object') {
+l = val.light || val.default || '';
+d = val.dark || t.dark || l;
+} else {
+l = String(val || '');
+d = String(t.dark || t.$extensions?.mode?.dark || l);
+}
+pushColor(t.name, l, d, t.usage || t.$description || '');
+});
+} else if (doc.color && typeof doc.color === 'object') {
+const walkColor = (node, prefix) => {
+Object.keys(node).forEach((k) => {
+if (k.startsWith('$') || k === 'themes') return;
+const child = node[k];
+if (!child || typeof child !== 'object') return;
+const next = prefix ? (prefix + '-' + k) : k;
+if ('$value' in child || 'value' in child) {
+const rv = child.$value ?? child.value;
+let l = '', d = '';
+if (rv && typeof rv === 'object') {
+l = rv.light || rv.default || '';
+d = rv.dark || l;
+} else {
+l = String(rv || '');
+d = String(child.dark || child.$extensions?.mode?.dark || l);
+}
+pushColor(next, l, d, child.usage || child.$description || '');
+} else {
+walkColor(child, next);
+}
+});
+};
+walkColor(doc.color, '');
+}
+const typeNode = doc.type || doc.typography;
+if (typeNode && typeof typeNode === 'object') {
+if (typeNode.families && typeof typeNode.families === 'object') {
+if (typeNode.families.sans) m.families.sans = String(typeNode.families.sans);
+if (typeNode.families.mono) m.families.mono = String(typeNode.families.mono);
+if (typeNode.families.serif) m.families.serif = String(typeNode.families.serif);
+}
+if (Array.isArray(typeNode.groups)) {
+typeNode.groups.forEach((g) => {
+(g.styles || []).forEach((st) => {
+if (!st || !st.name) return;
+m.typeStyles.push({
+name: slugifyVar(st.name),
+fontSize: String(st.fontSize || '14px'),
+lineHeight: String(st.lineHeight || '22px'),
+fontWeight: Number(st.fontWeight || 400),
+usage: String(st.usage || '')
+});
+});
+});
+}
+}
+if (!m.typeStyles.length) {
+m.typeStyles = [
+{ name: 'display', fontSize: '36px', lineHeight: '44px', fontWeight: 600, usage: '主视觉与封面大标题' },
+{ name: 'h1', fontSize: '28px', lineHeight: '36px', fontWeight: 600, usage: '一级页面标题' },
+{ name: 'h2', fontSize: '20px', lineHeight: '28px', fontWeight: 600, usage: '二级模块标题' },
+{ name: 'body', fontSize: '14px', lineHeight: '22px', fontWeight: 400, usage: '标准正文段落' },
+{ name: 'caption', fontSize: '12px', lineHeight: '18px', fontWeight: 500, usage: '表头与辅助标签' }
+];
+}
+const extractSimpleList = (sec, fallbackNamePrefix) => {
+const out = [];
+if (!sec || typeof sec !== 'object') return out;
+if (Array.isArray(sec.tokens)) {
+sec.tokens.forEach((t) => {
+if (!t || !t.name) return;
+const v = t.value ?? t.$value;
+out.push({ name: slugifyVar(t.name), value: String(typeof v === 'object' ? (v.light || '') : (v ?? '')), usage: String(t.usage || t.$description || '') });
+});
+} else {
+Object.keys(sec).forEach((k) => {
+if (k.startsWith('$')) return;
+const item = sec[k];
+if (item && typeof item === 'object' && ('$value' in item || 'value' in item)) {
+out.push({ name: slugifyVar(fallbackNamePrefix ? (fallbackNamePrefix + '-' + k) : k), value: String(item.$value ?? item.value ?? ''), usage: String(item.usage || item.$description || '') });
+} else if (typeof item === 'string' || typeof item === 'number') {
+out.push({ name: slugifyVar(k), value: String(item), usage: '' });
+}
+});
+}
+return out;
+};
+m.spacing = extractSimpleList(doc.spacing || doc.space, 'space');
+m.radius = extractSimpleList(doc.radius || doc.radii, 'radius');
+m.shadows = extractSimpleList(doc.shadow || doc.shadows, 'shadow');
+return m;
+}
+function buildTokensDocFromModel() {
+const title = ($('ds-title-input')?.value || state.dsIndex.title || '企业设计系统').trim();
+const ns = slugifyVar($('ds-ns-input')?.value || state.dsIndex.namespace || 'ds') || 'ds';
+return {
+name: title,
+namespace: ns,
+version: 1,
+color: {
+themes: [
+{ id: 'light', name: '浅色模式 (Light)' },
+{ id: 'dark', name: '深色模式 (Dark)' }
+],
+tokens: state.model.colors.map((c) => ({
+name: c.name,
+value: { light: c.light, dark: c.dark || c.light },
+usage: c.usage || ''
+}))
+},
+type: {
+families: Object.assign({}, state.model.families),
+groups: [
+{
+name: '核心层级',
+family: 'sans',
+styles: state.model.typeStyles.map((st) => ({
+name: st.name,
+fontSize: st.fontSize,
+lineHeight: st.lineHeight,
+fontWeight: Number(st.fontWeight) || 400,
+usage: st.usage || ''
+}))
+}
+]
+},
+spacing: {
+tokens: state.model.spacing.map((s) => ({ name: s.name, value: s.value, usage: s.usage || '' }))
+},
+radius: {
+tokens: state.model.radius.map((r) => ({ name: r.name, value: r.value, usage: r.usage || '' }))
+},
+shadow: {
+tokens: state.model.shadows.map((sh) => ({ name: sh.name, value: sh.value, usage: sh.usage || '' }))
+}
+};
+}
+function compileFallbackCSS(doc) {
+const ns = slugifyVar(doc.namespace || 'ds') || 'ds';
+const lines = [];
+const darkLines = [];
+lines.push('/* ' + (doc.name || 'Design System') + ' — Tokens (namespace: ' + ns + ') */');
+lines.push(':root,\n:root[data-theme="light"] {');
+const emit = (k, light, dark) => {
+const slug = slugifyVar(k);
+if (!slug || !light) return;
+lines.push('  --' + slug + ': ' + light + ';');
+if (!slug.startsWith(ns + '-')) lines.push('  --' + ns + '-' + slug + ': ' + light + ';');
+if (dark && dark !== light) {
+darkLines.push('  --' + slug + ': ' + dark + ';');
+if (!slug.startsWith(ns + '-')) darkLines.push('  --' + ns + '-' + slug + ': ' + dark + ';');
+}
+};
+(doc.color?.tokens || []).forEach((c) => emit(c.name, c.value?.light, c.value?.dark));
+const fams = doc.type?.families || {};
+Object.keys(fams).forEach((fk) => { if (fams[fk]) emit('font-' + fk, fams[fk], ''); });
+(doc.type?.groups?.[0]?.styles || []).forEach((st) => {
+emit('type-' + st.name + '-size', st.fontSize, '');
+emit('type-' + st.name + '-line-height', st.lineHeight, '');
+emit('type-' + st.name + '-weight', String(st.fontWeight || 400), '');
+});
+(doc.spacing?.tokens || []).forEach((s) => emit(s.name, s.value, ''));
+(doc.radius?.tokens || []).forEach((r) => emit(r.name, r.value, ''));
+(doc.shadow?.tokens || []).forEach((sh) => emit(sh.name, sh.value, ''));
+lines.push('}');
+if (darkLines.length) {
+lines.push('\n[data-theme="dark"],\n.dark {');
+darkLines.forEach((l) => lines.push(l));
+lines.push('}');
+}
+return lines.join('\n') + '\n';
+}
+let compileSeq = 0;
+async function saveAndGenerate(reasonMsg) {
+if (!canEdit()) {
+showToast('当前为只读/评审模式，无法直接修改设计令牌');
+return;
+}
+state.saving = true;
+const cBtn = $('compile-btn');
+const cLbl = $('compile-btn-label');
+if (cBtn) cBtn.dataset.alBusy = 'true';
+if (cLbl) {
+cLbl.textContent = '编译令牌规范…';
+cLbl.classList.add('al-text-shimmer');
+}
+$('save-pill').textContent = '保存中…';
+$('save-pill').className = 'badge warn';
+try {
+const doc = buildTokensDocFromModel();
+state.rawTokensDoc = doc;
+state.dsIndex.title = doc.name;
+state.dsIndex.namespace = doc.namespace;
+state.dsIndex.updatedAt = new Date().toISOString();
+const filesPayload = {
+'project/tokens.json': { content: JSON.stringify(doc, null, 2) + '\n' },
+'project/design-system.json': { content: JSON.stringify(state.dsIndex, null, 2) + '\n' }
+};
+const pubRes = await apiJson('_api/publish', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ client: clientId, files: filesPayload })
+});
+if (pubRes?.hashes) Object.assign(state.fileHashes, pubRes.hashes);
+let serverCompiled = false;
+try {
+await apiJson('_api/ds/generate', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: '{}'
+});
+serverCompiled = true;
+} catch (genErr) {
+if (genErr.status === 404) {
+const cssText = compileFallbackCSS(doc);
+state.compiledCSS = cssText;
+await apiJson('_api/publish', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({
+client: clientId,
+files: { 'project/tokens.css': { content: cssText } }
+})
+});
+}
+}
+if (serverCompiled) {
+const [cssRaw, manRaw] = await Promise.all([
+readTextFile('project/tokens.css'),
+readTextFile('project/manifest.json')
+]);
+if (cssRaw !== null) state.compiledCSS = cssRaw;
+if (manRaw !== null) state.manifestText = manRaw;
+}
+$('save-pill').textContent = '已保存';
+$('save-pill').className = 'badge pass';
+updateHeaderStats();
+if (reasonMsg) showToast(reasonMsg);
+} catch (err) {
+$('save-pill').textContent = '保存异常';
+$('save-pill').className = 'badge reject';
+showToast('保存失败：' + err.message);
+} finally {
+state.saving = false;
+if (cBtn) delete cBtn.dataset.alBusy;
+if (cLbl) {
+cLbl.classList.remove('al-text-shimmer');
+cLbl.textContent = '编译令牌规范';
+}
+}
+}
+function findColorHex(mode, candidates, fallback) {
+for (let i = 0; i < candidates.length; i++) {
+const needle = candidates[i];
+const hit = state.model.colors.find((c) => c.name === needle || c.name.includes(needle));
+if (hit) {
+const val = mode === 'dark' ? (hit.dark || hit.light) : hit.light;
+if (parseHexRGB(val)) return val;
+}
+}
+return fallback;
+}
+function autoPairContrast(colorItem, mode) {
+const val = mode === 'dark' ? (colorItem.dark || colorItem.light) : colorItem.light;
+const surf = findColorHex(mode, ['surface', 'bg-canvas', 'canvas', 'bg'], mode === 'dark' ? '#20222A' : '#FFFFFF');
+const ink = findColorHex(mode, ['ink', 'text', 'fg'], mode === 'dark' ? '#F2F4F8' : '#17191F');
+const onPrimary = findColorHex(mode, ['brand-on-primary', 'on-primary', 'accent-ink'], mode === 'dark' ? '#12151E' : '#FFFFFF');
+const n = colorItem.name.toLowerCase();
+if (n.includes('surface') || n.includes('bg') || n.includes('canvas')) {
+return { against: '正文色', ratio: contrastRatio(val, ink) };
+}
+if (n === 'brand-primary' || n === 'primary' || n === 'accent') {
+const rBtn = contrastRatio(val, onPrimary);
+const rSurf = contrastRatio(val, surf);
+return { against: rBtn >= rSurf ? '按钮字' : '表面底', ratio: Math.max(rBtn, rSurf) };
+}
+return { against: '表面底', ratio: contrastRatio(val, surf) };
+}
+function updateHeaderStats() {
+const total = state.model.colors.length + state.model.typeStyles.length +
+state.model.spacing.length + state.model.radius.length + state.model.shadows.length;
+$('token-total-badge').textContent = total + ' 项设计令牌';
+const role = state.session?.viewer?.role;
+const rp = $('role-pill');
+if (role && role !== 'owner') {
+rp.style.display = 'inline-flex';
+rp.textContent = (state.session?.viewer?.name || '协作成员') + ' · ' +
+(role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读浏览');
+} else {
+rp.style.display = 'none';
+}
+const openCmts = state.comments.filter((t) => t.status !== 'resolved').length;
+$('cmt-count').textContent = String(openCmts);
+}
+function renderActiveTab() {
+updateHeaderStats();
+[...$('nav-tabs').querySelectorAll('.nav-tab')].forEach((b) => {
+b.classList.toggle('active', b.dataset.tab === state.activeTab);
+});
+const box = $('tab-container');
+switch (state.activeTab) {
+case 'colors': box.innerHTML = renderColorsTab(); break;
+case 'typography': box.innerHTML = renderTypographyTab(); break;
+case 'spacing': box.innerHTML = renderSpacingTab(); break;
+case 'assets': box.innerHTML = renderAssetsTab(); break;
+case 'sandbox': box.innerHTML = renderSandboxTab(); break;
+case 'css': box.innerHTML = renderCSSTab(); break;
+}
+}
+function renderContrastLabInner() {
+const colors = state.model.colors;
+const fgItem = colors.find((c) => c.name === state.labFg) || colors[3] || colors[0];
+const bgItem = colors.find((c) => c.name === state.labBg) || colors[1] || colors[0];
+const fgHex = fgItem ? (state.labMode === 'dark' ? (fgItem.dark || fgItem.light) : fgItem.light) : '#17191F';
+const bgHex = bgItem ? (state.labMode === 'dark' ? (bgItem.dark || bgItem.light) : bgItem.light) : '#FFFFFF';
+const labRatio = contrastRatio(fgHex, bgHex);
+const labInfo = wcagLevelInfo(labRatio);
+const optsFg = colors.map((c) => '<option value="' + escapeHtml(c.name) + '"' + (fgItem && c.name === fgItem.name ? ' selected' : '') + '>--' + escapeHtml(c.name) + '</option>').join('');
+const optsBg = colors.map((c) => '<option value="' + escapeHtml(c.name) + '"' + (bgItem && c.name === bgItem.name ? ' selected' : '') + '>--' + escapeHtml(c.name) + '</option>').join('');
+return '<div class="lab-controls"><div class="lab-row"><label style="font-size:12px;color:var(--muted);min-width:64px;">前景色：</label><select id="lab-fg-sel" class="select-input">' + optsFg + '</select><span class="badge">' + escapeHtml(fgHex) + '</span><label style="font-size:12px;color:var(--muted);min-width:64px;margin-left:6px;">背景色：</label><select id="lab-bg-sel" class="select-input">' + optsBg + '</select><span class="badge">' + escapeHtml(bgHex) + '</span></div><div class="lab-row"><span class="badge ' + (labRatio >= 4.5 ? 'pass' : 'reject') + '">常规正文 AA (≥4.5) ' + (labRatio >= 4.5 ? '✓ 通过' : '✕ 未通过') + '</span><span class="badge ' + (labRatio >= 7.0 ? 'pass' : 'warn') + '">常规正文 AAA (≥7.0) ' + (labRatio >= 7.0 ? '✓ 通过' : '— 未达') + '</span><span class="badge ' + (labRatio >= 3.0 ? 'pass' : 'reject') + '">大号标题 AA (≥3.0) ' + (labRatio >= 3.0 ? '✓ 通过' : '✕ 未通过') + '</span></div></div><div class="lab-preview" style="background:' + escapeHtml(bgHex) + ';color:' + escapeHtml(fgHex) + '"><div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:16px;">季度核心营收 ¥1,284,500</strong><span class="swatch-wcag-pill" style="background:' + labInfo.bg + ';color:' + labInfo.fg + '">' + escapeHtml(labInfo.text) + '</span></div><div style="font-size:12.5px;opacity:0.92;">正文排版示例：清晰、克制、零视觉噪音的企业级设计令牌体系。</div></div>';
+}
+function renderColorsTab() {
+const colors = state.model.colors;
+let aaaCount = 0, aaCount = 0, dualModeCount = 0;
+colors.forEach((c) => {
+if (c.dark && c.dark.toLowerCase() !== c.light.toLowerCase()) dualModeCount++;
+const rL = autoPairContrast(c, 'light').ratio;
+if (rL >= 7.0) aaaCount++;
+if (rL >= 4.5) aaCount++;
+});
+const cardsHtml = colors.map((c, idx) => {
+const lHex = toHex6(c.light, '#FFFFFF');
+const dHex = toHex6(c.dark || c.light, lHex);
+const lInk = readableInkOn(lHex);
+const dInk = readableInkOn(dHex);
+const lPair = autoPairContrast(c, 'light');
+const dPair = autoPairContrast(c, 'dark');
+const lWcag = wcagLevelInfo(lPair.ratio);
+const dWcag = wcagLevelInfo(dPair.ratio);
+return (
+'<div class="swatch-card" data-collab-anchor="token:' + escapeHtml(c.name) + '"><div class="swatch-pair"><div class="swatch-half" style="background:' + escapeHtml(lHex) + ';color:' + lInk + '"><span class="swatch-mode-tag" style="background:rgba(0,0,0,0.14);color:' + lInk + '">浅色模式</span><span class="swatch-wcag-pill" style="background:' + lWcag.bg + ';color:' + lWcag.fg + '" title="对比' + lPair.against + ' WCAG 2.1 比率">' + escapeHtml(lWcag.text) + '</span></div><div class="swatch-half" style="background:' + escapeHtml(dHex) + ';color:' + dInk + '"><span class="swatch-mode-tag" style="background:rgba(255,255,255,0.16);color:' + dInk + '">深色模式</span><span class="swatch-wcag-pill" style="background:' + dWcag.bg + ';color:' + dWcag.fg + '" title="对比' + dPair.against + ' WCAG 2.1 比率">' + escapeHtml(dWcag.text) + '</span></div></div><div class="swatch-body"><div class="swatch-head"><button type="button" class="var-chip" data-copy-var="--' + escapeHtml(c.name) + '" title="--' + escapeHtml(c.name) + '（点击复制 CSS 变量名）">--' + escapeHtml(c.name) + '</button><div style="display:flex;gap:4px;flex-shrink:0;"><button type="button" class="btn sm" data-pin-token="' + escapeHtml(c.name) + '" title="针对此色彩令牌发起批注">批注</button>' +
+(canEdit() ? '<button type="button" class="btn sm" data-del-color="' + idx + '" title="删除令牌">✕</button>' : '') +
+'</div></div><div class="swatch-usage">' + escapeHtml(c.usage || '品牌与界面色彩令牌') + '</div><div class="swatch-editors"><label class="hex-picker-box" title="修改浅色模式色值"><input type="color" value="' + escapeHtml(lHex) + '" data-color-idx="' + idx + '" data-color-mode="light"' + (canEdit() ? '' : ' disabled') + ' /><input type="text" value="' + escapeHtml(c.light) + '" data-hex-idx="' + idx + '" data-color-mode="light"' + (canEdit() ? '' : ' readonly') + ' /></label><label class="hex-picker-box" title="修改深色模式色值"><input type="color" value="' + escapeHtml(dHex) + '" data-color-idx="' + idx + '" data-color-mode="dark"' + (canEdit() ? '' : ' disabled') + ' /><input type="text" value="' + escapeHtml(c.dark || c.light) + '" data-hex-idx="' + idx + '" data-color-mode="dark"' + (canEdit() ? '' : ' readonly') + ' /></label></div></div></div>'
+);
+}).join('');
+return (
+'<div class="metric-strip" id="ds-metric-strip"><div class="metric-cell"><div class="metric-label">色彩令牌总数</div><div class="metric-val">' + colors.length + '<span class="metric-sub">Light + Dark 双主题</span></div></div><div class="metric-cell"><div class="metric-label">深色模式独立适配</div><div class="metric-val">' + dualModeCount + '<span class="metric-sub">/ ' + colors.length + ' 项已配对</span></div></div><div class="metric-cell"><div class="metric-label">WCAG 2.1 AA 达标 (≥4.5:1)</div><div class="metric-val" style="color:var(--pass)">' + aaCount + '<span class="metric-sub">常规正文无障碍基线</span></div></div><div class="metric-cell"><div class="metric-label">WCAG 2.1 AAA 卓越 (≥7.0:1)</div><div class="metric-val" style="color:var(--m3-primary)">' + aaaCount + '<span class="metric-sub">高可读性增强标准</span></div></div></div><section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">前景 × 背景 WCAG 2.1 对比度实时校验器</h2><p class="panel-desc">任意组合前景色与背景容器令牌，自动核验浅色 / 深色模式下的正文与大字标题可读性等级。</p></div><div class="seg" id="lab-mode-seg" data-al-seg><button type="button" data-lab-mode="light" class="' + (state.labMode === 'light' ? 'active' : '') + '">浅色模式基准</button><button type="button" data-lab-mode="dark" class="' + (state.labMode === 'dark' ? 'active' : '') + '">深色模式基准</button></div></div><div class="contrast-lab" id="ds-contrast-lab">' + renderContrastLabInner() + '</div></section><section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">品牌与语义调色盘 (' + colors.length + ')</h2><p class="panel-desc">点击色块直接调色，自动同步写入 project/tokens.json 并重新编译 project/tokens.css。</p></div>' +
+(canEdit() ? '<button type="button" class="btn tonal" id="toggle-add-color-btn">+ 新增色彩令牌</button>' : '') +
+'</div><div class="inline-drawer ' + (state.addColorOpen ? 'open' : '') + '" id="add-color-drawer"><div class="mini-field" style="flex:1 1 150px;"><label>令牌名称 (不含 --)</label><input id="new-color-name" type="text" placeholder="如 brand-accent" /></div><div class="mini-field" style="width:110px;"><label>浅色 HEX</label><input id="new-color-light" type="text" value="#2952B3" /></div><div class="mini-field" style="width:110px;"><label>深色 HEX</label><input id="new-color-dark" type="text" value="#8EB0F5" /></div><div class="mini-field" style="flex:1 1 180px;"><label>用途说明</label><input id="new-color-usage" type="text" placeholder="如 重点强调标签与图表主色" /></div><button type="button" class="btn tonal" id="confirm-add-color-btn">保存令牌</button></div><div class="color-grid">' + cardsHtml + '</div></section>'
+);
+}
+function renderTypographyTab() {
+const fams = state.model.families;
+const rows = state.model.typeStyles.map((st, idx) => (
+'<div class="type-row" data-collab-anchor="type:' + escapeHtml(st.name) + '"><div style="min-width:0;"><span class="var-chip" data-copy-var="--type-' + escapeHtml(st.name) + '-size" title="--type-' + escapeHtml(st.name) + '（点击复制 CSS 变量名）">--type-' + escapeHtml(st.name) + '</span><div style="font-size:11.5px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere;">' + escapeHtml(st.usage || st.name) + '</div></div><div style="font-size:' + escapeHtml(st.fontSize) + ';line-height:' + escapeHtml(st.lineHeight) + ';font-weight:' + escapeHtml(st.fontWeight) + ';font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">智简设计系统 · 营收 ¥128,450.00 (+24.6%)</div><div class="type-controls"><div class="mini-field"><label>字号</label><input type="text" data-type-idx="' + idx + '" data-type-key="fontSize" value="' + escapeHtml(st.fontSize) + '"' + (canEdit() ? '' : ' readonly') + ' /></div><div class="mini-field"><label>行高</label><input type="text" data-type-idx="' + idx + '" data-type-key="lineHeight" value="' + escapeHtml(st.lineHeight) + '"' + (canEdit() ? '' : ' readonly') + ' /></div><div class="mini-field"><label>字重</label><input type="number" step="100" min="100" max="900" data-type-idx="' + idx + '" data-type-key="fontWeight" value="' + escapeHtml(st.fontWeight) + '"' + (canEdit() ? '' : ' readonly') + ' /></div></div></div>'
+)).join('');
+return (
+'<section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">字体族栈 (Font Families)</h2><p class="panel-desc">优先使用本机高质量中英文字体栈，确保内网零外部 CDN 依赖与 100% 离线渲染一致性。</p></div></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;"><div class="mini-field"><label>无衬线主字体 (--font-sans)</label><input type="text" data-fam-key="sans" value="' + escapeHtml(fams.sans) + '"' + (canEdit() ? '' : ' readonly') + ' /></div><div class="mini-field"><label>等宽代码与数字字体 (--font-mono)</label><input type="text" data-fam-key="mono" value="' + escapeHtml(fams.mono) + '"' + (canEdit() ? '' : ' readonly') + ' /></div></div></section><section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">字阶与行高韵律 (Type Scale)</h2><p class="panel-desc">所有指标数字默认开启 tabular-nums 等宽数字对齐。</p></div></div><div>' + rows + '</div></section>'
+);
+}
+function renderSpacingTab() {
+const spRows = state.model.spacing.map((s, idx) => {
+const px = Math.min(240, Math.max(4, parseFloat(s.value) || 8));
+return (
+'<div class="space-row"><span class="var-chip" data-copy-var="--' + escapeHtml(s.name) + '" title="--' + escapeHtml(s.name) + '（点击复制）">--' + escapeHtml(s.name) + '</span><input class="text-input" style="font-family:var(--font-mono);padding:3px 7px;" type="text" data-space-idx="' + idx + '" value="' + escapeHtml(s.value) + '"' + (canEdit() ? '' : ' readonly') + ' /><div class="space-bar-track"><div class="space-bar-fill" style="width:' + Math.min(100, Math.round(px * 1.8)) + '%"></div></div><span style="font-size:11px;color:var(--muted);">' + escapeHtml(s.usage || '') + '</span></div>'
+);
+}).join('');
+const radCards = state.model.radius.map((r, idx) => (
+'<div class="radius-card"><div class="radius-shape" style="border-radius:' + escapeHtml(r.value) + '"></div><span class="var-chip" data-copy-var="--' + escapeHtml(r.name) + '" title="--' + escapeHtml(r.name) + '（点击复制）">--' + escapeHtml(r.name) + '</span><input class="text-input" style="width:90px;text-align:center;font-family:var(--font-mono);padding:3px 6px;" type="text" data-radius-idx="' + idx + '" value="' + escapeHtml(r.value) + '"' + (canEdit() ? '' : ' readonly') + ' /></div>'
+)).join('');
+const shCards = state.model.shadows.map((sh, idx) => (
+'<div style="padding:14px;border:0;border-radius:16px;background:var(--m3-low);box-shadow:' + escapeHtml(sh.value) + ';display:flex;flex-direction:column;gap:7px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0;"><span class="var-chip" data-copy-var="--' + escapeHtml(sh.name) + '" title="--' + escapeHtml(sh.name) + '（点击复制）">--' + escapeHtml(sh.name) + '</span><span style="font-size:11px;color:var(--muted);flex-shrink:0;">' + escapeHtml(sh.usage || '投影层级') + '</span></div><input class="text-input" style="font-family:var(--font-mono);" type="text" data-shadow-idx="' + idx + '" value="' + escapeHtml(sh.value) + '"' + (canEdit() ? '' : ' readonly') + ' /></div>'
+)).join('');
+return (
+'<div class="two-col"><section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">空间间距阶梯 (Spacing)</h2><p class="panel-desc">基于 4px / 8px 栅格模数控制组件内边距与容器呼吸感。</p></div>' +
+(canEdit() ? '<button type="button" class="btn sm" id="add-space-btn">+ 新增间距</button>' : '') +
+'</div><div>' + spRows + '</div></section><div style="display:flex;flex-direction:column;gap:16px;"><section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">圆角体系 (Border Radius)</h2><p class="panel-desc">保持外层容器圆角 = 内层控件圆角 + 内边距。</p></div></div><div class="radius-grid">' + radCards + '</div></section><section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">海拔与阴影 (Elevation)</h2></div></div><div style="display:flex;flex-direction:column;gap:10px;">' + shCards + '</div></section></div></div>'
+);
+}
+function renderAssetsTab() {
+const groups = Array.isArray(state.dsIndex.groups) && state.dsIndex.groups.length
+? state.dsIndex.groups : ['品牌标识', '图标与插画'];
+const agMap = state.dsIndex.assetGroups || {};
+const groupOptions = groups.map((g) => '<option value="' + escapeHtml(g) + '">' + escapeHtml(g) + '</option>').join('');
+let sectionsHtml = '';
+let totalAssets = 0;
+groups.forEach((g) => {
+const grp = agMap[g] || {};
+const filesObj = grp.files || {};
+const names = Object.keys(filesObj);
+totalAssets += names.length;
+if (!names.length) return;
+const cards = names.map((fn) => {
+const item = filesObj[fn] || {};
+const url = '/_blob/' + encodeURIComponent(item.blob || '');
+const isImg = String(item.contentType || fn).match(/image|\.svg|\.png|\.jpg|\.jpeg|\.webp|\.gif/i);
+return (
+'<div class="asset-card"><div class="asset-thumb">' +
+(isImg ? '<img src="' + escapeHtml(url) + '" alt="' + escapeHtml(fn) + '" />' : '<span class="badge">' + escapeHtml(fn.split('.').pop() || 'FILE') + '</span>') +
+'</div><div class="asset-meta"><strong style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escapeHtml(fn) + '">' + escapeHtml(fn) + '</strong><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><span style="font-size:10.5px;color:var(--muted);font-family:var(--font-mono);">' + escapeHtml((item.blob || '').slice(0, 10)) + '…</span><button type="button" class="btn sm" data-copy-var="' + escapeHtml(url) + '">复制链接</button></div></div></div>'
+);
+}).join('');
+sectionsHtml += '<div style="margin-top:14px;"><h3 style="font-size:13px;margin:0 0 8px;">' + escapeHtml(g) + ' (' + names.length + ')</h3><div class="asset-grid">' + cards + '</div></div>';
+});
+if (!totalAssets) {
+sectionsHtml = '<div style="padding:28px;text-align:center;color:var(--muted);font-size:12.5px;">暂无已上传的品牌素材。点击上方「上传品牌素材」将 Logo、SVG 图标或字体存入内容寻址 `_blobs/` 仓库。</div>';
+}
+return (
+'<section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">品牌素材库 (_blobs 内容寻址存储)</h2><p class="panel-desc">上传的 SVG 标志、图标或字体自动生成不可变 `/_blob/&lt;sha256&gt;` 路径，可直接用于 Design 画板与 Slides 幻灯片。</p></div></div><div class="upload-dropzone"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><label style="font-size:12px;color:var(--muted);">归属分组：</label><select id="asset-group-sel" class="select-input">' + groupOptions + '</select><input id="new-group-input" class="text-input" type="text" placeholder="或输入新分组名称…" style="width:150px;" /></div><button type="button" class="btn tonal" id="trigger-upload-btn"' + (canEdit() ? '' : ' disabled') + '>+ 上传品牌素材</button></div>' +
+sectionsHtml +
+'</section>'
+);
+}
+function renderSandboxPaneForMode(mode) {
+const bg = findColorHex(mode, ['bg-canvas', 'bg'], mode === 'dark' ? '#16171D' : '#F4F6FB');
+const surf = findColorHex(mode, ['surface'], mode === 'dark' ? '#20222A' : '#FFFFFF');
+const subtle = findColorHex(mode, ['surface-subtle'], mode === 'dark' ? '#292C36' : '#EBEEF5');
+const ink = findColorHex(mode, ['ink', 'ink-primary'], mode === 'dark' ? '#F2F4F8' : '#17191F');
+const muted = findColorHex(mode, ['ink-muted', 'muted'], mode === 'dark' ? '#B2B7C4' : '#4A4F5C');
+const border = findColorHex(mode, ['border', 'line'], mode === 'dark' ? '#363A47' : '#DCE0EC');
+const primary = findColorHex(mode, ['brand-primary', 'accent', 'primary'], mode === 'dark' ? '#8EB0F5' : '#2952B3');
+const onPrimary = findColorHex(mode, ['brand-on-primary', 'on-primary'], readableInkOn(primary));
+const ok = findColorHex(mode, ['semantic-success', 'success'], mode === 'dark' ? '#7FE7B8' : '#136C38');
+const warn = findColorHex(mode, ['semantic-warning', 'warning'], mode === 'dark' ? '#FCD34D' : '#8A4F08');
+const danger = findColorHex(mode, ['semantic-danger', 'danger'], mode === 'dark' ? '#FCA5A5' : '#A8251E');
+const radMd = state.model.radius.find((r) => r.name.includes('md'))?.value || '10px';
+const radLg = state.model.radius.find((r) => r.name.includes('lg'))?.value || '14px';
+const stFilter = state.sandboxState;
+const states = [
+{ id: 'default', label: '默认态', style: '' },
+{ id: 'hover', label: '悬停态', style: 'filter:brightness(1.06);' },
+{ id: 'active', label: '按下态', style: 'transform:scale(0.98);filter:brightness(0.94);' },
+{ id: 'disabled', label: '禁用态', style: 'opacity:0.38;cursor:not-allowed;' }
+].filter((s) => stFilter === 'all' || stFilter === s.id);
+const stateRows = states.map((st) => (
+'<tr><td style="color:' + muted + ';font-weight:500;white-space:nowrap;">' + st.label + '</td><td><button type="button" style="background:' + primary + ';color:' + onPrimary + ';border:0;padding:6px 14px;border-radius:18px;font-weight:500;font-size:12px;white-space:nowrap;word-break:keep-all;' + st.style + '">确认发布</button></td><td><button type="button" style="background:' + subtle + ';color:' + ink + ';border:0;padding:6px 14px;border-radius:18px;font-weight:500;font-size:12px;white-space:nowrap;word-break:keep-all;' + st.style + '">次级操作</button></td><td><button type="button" style="background:transparent;color:' + danger + ';border:1px solid ' + danger + ';padding:6px 12px;border-radius:18px;font-weight:500;font-size:12px;white-space:nowrap;word-break:keep-all;' + st.style + '">回滚</button></td></tr>'
+)).join('');
+return (
+'<div class="sandbox-pane" style="background:' + bg + ';color:' + ink + ';border-color:' + border + ';border-radius:' + radLg + ';"><div style="display:flex;justify-content:space-between;align-items:center;"><strong>' + (mode === 'light' ? '☀ 浅色主题沙盒' : '☾ 深色主题沙盒') + '</strong><span style="font-size:11px;font-family:var(--font-mono);color:' + muted + ';">surface ' + escapeHtml(surf) + '</span></div><div style="background:' + surf + ';border:0;border-radius:' + radLg + ';padding:14px;"><div class="sb-section-label">按钮四态交互矩阵（默认 / 悬停 / 按下 / 禁用）</div><table class="sb-state-table"><tbody>' + stateRows + '</tbody></table></div><div style="background:' + surf + ';border:0;border-radius:' + radLg + ';padding:14px;display:flex;flex-direction:column;gap:10px;"><div class="sb-section-label">表单输入、焦点环与指标条</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;"><input type="text" readonly value="常态输入框" style="background:' + bg + ';color:' + ink + ';border:1px solid ' + border + ';border-radius:' + radMd + ';padding:6px 10px;font-size:12px;" /><input type="text" readonly value="激活聚焦态 (Focus)" style="background:' + surf + ';color:' + ink + ';border:1.5px solid ' + primary + ';border-radius:' + radMd + ';padding:6px 10px;font-size:12px;" /></div><div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;background:' + subtle + ';border-radius:' + radMd + ';font-variant-numeric:tabular-nums;"><div><div style="font-size:11px;color:' + muted + ';">月度经常性收入 (MRR)</div><div style="font-size:19px;font-weight:600;">¥2,486,900</div></div><div style="display:flex;gap:6px;"><span style="font-size:11px;font-weight:500;padding:2px 9px;border-radius:12px;white-space:nowrap;border:1px solid ' + ok + ';color:' + ok + ';">+18.4% 达标</span><span style="font-size:11px;font-weight:500;padding:2px 9px;border-radius:12px;white-space:nowrap;border:1px solid ' + warn + ';color:' + warn + ';">待复核</span></div></div></div></div>'
+);
+}
+function renderSandboxTab() {
+let customHtml = '';
+if (state.componentPreviews.length) {
+customHtml = (
+'<section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">项目自定义组件 (project/components/*)</h2></div></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">' +
+state.componentPreviews.map((cp) => (
+'<div style="border:0;border-radius:16px;overflow:hidden;background:var(--m3-low);"><div style="padding:8px 12px;border-bottom:1px solid var(--m3-line);font-size:12px;font-weight:600;display:flex;justify-content:space-between;"><span>' + escapeHtml(cp.name) + '</span><span style="color:var(--muted);font-family:var(--font-mono);font-size:11px;">' + escapeHtml(cp.path) + '</span></div><div style="padding:12px;">' + cp.html + '</div></div>'
+)).join('') +
+'</div></section>'
+);
+}
+return (
+'<section class="panel-card"><div class="panel-head"><div><h2 class="panel-title">浅色 / 深色双主题与交互多态沙盒</h2><p class="panel-desc">实时绑定当前设计令牌，左右同屏验证 Light 与 Dark 模式下的默认、悬停、按下与禁用四态表现。</p></div><div class="seg" id="sandbox-state-seg" data-al-seg><button type="button" data-sb-state="all" class="' + (state.sandboxState === 'all' ? 'active' : '') + '">全部多态矩阵</button><button type="button" data-sb-state="default" class="' + (state.sandboxState === 'default' ? 'active' : '') + '">默认</button><button type="button" data-sb-state="hover" class="' + (state.sandboxState === 'hover' ? 'active' : '') + '">悬停</button><button type="button" data-sb-state="active" class="' + (state.sandboxState === 'active' ? 'active' : '') + '">按下</button><button type="button" data-sb-state="disabled" class="' + (state.sandboxState === 'disabled' ? 'active' : '') + '">禁用</button></div></div><div class="sandbox-dual" id="ds-sandbox-dual">' +
+renderSandboxPaneForMode('light') +
+renderSandboxPaneForMode('dark') +
+'</div></section>' +
+customHtml
+);
+}
+function renderCSSBodyInner() {
+const cssText = state.compiledCSS || compileFallbackCSS(buildTokensDocFromModel());
+const jsonText = JSON.stringify(state.rawTokensDoc || buildTokensDocFromModel(), null, 2);
+return state.codeSubTab === 'tokens'
+? '<div><textarea id="raw-tokens-editor" class="json-editor"' + (canEdit() ? '' : ' readonly') + '>' + escapeHtml(jsonText) + '</textarea>' +
+(canEdit() ? '<div style="margin-top:10px;display:flex;justify-content:flex-end;"><button type="button" class="btn tonal" id="save-raw-tokens-btn">保存并编译 tokens.json</button></div>' : '') +
+'</div>'
+: '<pre class="code-box" id="code-preview-box">' + escapeHtml(state.codeSubTab === 'manifest' ? (state.manifestText || '{}') : cssText) + '</pre>';
+}
+function renderCSSTab() {
+const ns = slugifyVar($('ds-ns-input')?.value || state.dsIndex.namespace || 'ds') || 'ds';
+const linkTag = '<link rel="stylesheet" href="./ds/' + ns + '/tokens.css">';
+return (
+'<section class="panel-card"><div class="panel-head"><div class="seg" id="code-sub-seg" data-al-seg><button type="button" data-code-tab="css" class="' + (state.codeSubTab === 'css' ? 'active' : '') + '">编译产物 tokens.css</button><button type="button" data-code-tab="manifest" class="' + (state.codeSubTab === 'manifest' ? 'active' : '') + '">清单 manifest.json</button><button type="button" data-code-tab="tokens" class="' + (state.codeSubTab === 'tokens' ? 'active' : '') + '">源文件 tokens.json</button></div><div style="display:flex;gap:7px;flex-wrap:wrap;"><button type="button" class="btn sm" data-copy-var="' + escapeHtml(linkTag) + '">复制 &lt;link&gt; 引入标签</button><button type="button" class="btn sm" id="copy-code-btn">复制当前代码</button><button type="button" class="btn sm tonal" id="download-css-btn">下载 tokens.css</button></div></div><div id="ds-code-body">' +
+renderCSSBodyInner() +
+'</div></section>'
+);
+}
+function renderCommentsRail() {
+updateHeaderStats();
+$('cmt-anchor-label').textContent = state.activeAnchorLabel;
+const openThreads = state.comments.filter((t) => t.status !== 'resolved');
+const resolvedThreads = state.comments.filter((t) => t.status === 'resolved');
+if ($('rail-open-cnt')) $('rail-open-cnt').textContent = String(openThreads.length);
+if ($('rail-resolved-cnt')) $('rail-resolved-cnt').textContent = String(resolvedThreads.length);
+[...$('rail-tabs').querySelectorAll('.rail-tab')].forEach((b) => {
+b.classList.toggle('active', b.dataset.cmtTab === state.cmtFilter);
+});
+const list = $('rail-list');
+const threads = state.cmtFilter === 'resolved' ? resolvedThreads : openThreads;
+if (!threads.length) {
+list.innerHTML = '<div style="padding:24px 8px;text-align:center;color:var(--m3-ink-3);font-size:12px;">' +
+(state.cmtFilter === 'resolved' ? '暂无已解决批注记录。' : '暂无未解决批注。<br/>可点击任意色彩色块上的「批注」胶囊定向提出修改建议并一键发给 Agent。') + '</div>';
+return;
+}
+list.innerHTML = threads.map((t) => {
+const msgs = (t.messages || []).map((m) => (
+'<div style="font-size:12.5px;line-height:1.55;"><strong>' + escapeHtml(m.author?.name || '成员') + '：</strong>' + escapeHtml(m.text || '') + '</div>'
+)).join('');
+return (
+'<div class="cmt-card" data-thread-id="' + escapeHtml(t.id) + '"><div class="cmt-quote"><span class="cmt-quote-main">#' + escapeHtml(t.n || '') + ' · ' + escapeHtml(t.label || t.anchor) + '</span>' +
+(state.cmtFilter !== 'resolved' ? '<div style="display:flex;gap:4px;flex-shrink:0;"><button type="button" class="btn sm agent-tonal" data-cmt-send="' + escapeHtml(t.id) + '">发给 Agent</button><button type="button" class="btn sm" data-cmt-resolve="' + escapeHtml(t.id) + '">解决</button></div>' : '<span class="badge pass">已解决</span>') +
+'</div>' +
+msgs +
+'</div>'
+);
+}).join('');
+}
+function closeModal() { $('modal-backdrop').classList.remove('open'); }
+async function openHistoryModal() {
+const card = $('modal-card');
+card.innerHTML = '<div style="font-weight:600;font-size:15px;">历史版本快照</div><div style="color:var(--muted);font-size:12px;">正在加载版本记录…</div>';
+$('modal-backdrop').classList.add('open');
+try {
+const res = await apiJson('_api/history');
+const vers = Array.isArray(res.versions) ? res.versions : [];
+const listHtml = vers.length
+? vers.map((v) => (
+'<div class="modal-item"><div><strong>版本 #' + v.n + '</strong> · <span style="font-size:12px;color:var(--muted);">' + escapeHtml(v.author?.name || '作者') + '</span><div style="font-size:11px;color:var(--muted);">' + escapeHtml(v.at || '') + ' (' + ((v.files || []).length) + ' 个文件变更)</div></div>' +
+(canEdit() ? '<button type="button" class="btn sm tonal" data-restore-n="' + v.n + '">回滚至此版</button>' : '') +
+'</div>'
+)).join('')
+: '<div style="color:var(--muted);font-size:12.5px;padding:12px 0;">当前尚无历史变更快照，编辑设计令牌后将自动生成版本记录。</div>';
+card.innerHTML =
+'<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">历史版本快照</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div><div style="display:flex;flex-direction:column;gap:8px;max-height:54vh;overflow-y:auto;">' + listHtml + '</div>';
+} catch (err) {
+card.innerHTML = '<div>加载历史版本失败：' + escapeHtml(err.message) + '</div><button type="button" class="btn sm" id="modal-close-btn">关闭</button>';
+}
+}
+async function openShareModal() {
+const card = $('modal-card');
+card.innerHTML = '<div style="font-weight:600;font-size:15px;">局域网多人评审共享</div><div style="color:var(--muted);font-size:12px;">正在读取内网共享状态…</div>';
+$('modal-backdrop').classList.add('open');
+let share = null;
+let parts = [];
+try { share = await apiJson('_api/share'); } catch (_) {}
+try {
+const pRes = await apiJson('_api/participants');
+parts = Array.isArray(pRes.participants) ? pRes.participants : [];
+} catch (_) {}
+renderShareModalCard(share, parts);
+}
+function renderShareModalCard(share, parts) {
+const card = $('modal-card');
+const isOwner = (state.session?.viewer?.role || 'owner') === 'owner';
+const partsHtml = parts.map((p) => '<span class="badge">' + escapeHtml(p.name === 'Owner' ? '创建者' : p.name) + '</span>').join(' ');
+if (!share) {
+card.innerHTML =
+'<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">局域网多人评审共享</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div><p style="margin:0;font-size:12.5px;color:var(--muted);">开启后，同一内网的同事可通过专属链接进入画布查看实时色彩令牌、同步多色署名光标并提交批注。</p>' +
+(isOwner ? '<div style="font-size:12px;padding:10px;border-radius:8px;background:var(--surface-subtle);">可在工作台侧栏点击「分享」或对 Agent 发送「开启设计系统局域网共享」立即生成内网评审链接。</div>' : '') +
+'<div><div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">当前参与成员：</div>' + (partsHtml || '<span class="badge">创建者</span>') + '</div>';
+return;
+}
+const role = share.role || 'commenter';
+card.innerHTML =
+'<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">局域网多人评审共享</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div><div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--surface-subtle);border-radius:9px;"><div><strong>内网评审链接状态</strong><div style="font-size:11.5px;color:var(--muted);">' + (share.enabled ? '已开启局域网访问' : '当前未开启') + '</div></div>' +
+(isOwner ? '<button type="button" class="btn ' + (share.enabled ? 'reject' : 'primary') + '" id="toggle-lan-share-btn" data-next="' + (!share.enabled) + '" data-role="' + escapeHtml(role) + '">' + (share.enabled ? '关闭共享' : '开启局域网共享') + '</button>' : '') +
+'</div>' +
+(isOwner ? (
+'<div style="display:flex;align-items:center;gap:8px;"><label style="font-size:12px;color:var(--muted);">访客默认权限：</label><select id="lan-role-select" class="select-input"><option value="commenter"' + (role === 'commenter' ? ' selected' : '') + '>评审批注（可试玩与提批注，不改源文件）</option><option value="editor"' + (role === 'editor' ? ' selected' : '') + '>协同编辑（允许共同修改设计令牌）</option><option value="viewer"' + (role === 'viewer' ? ' selected' : '') + '>只读浏览</option></select></div>'
+) : '') +
+(share.enabled && share.url ? (
+'<div style="display:flex;gap:6px;"><input type="text" class="text-input" style="flex:1;font-family:var(--font-mono);" readonly value="' + escapeHtml(share.url) + '" /><button type="button" class="btn primary" data-copy-var="' + escapeHtml(share.url) + '">复制链接</button></div>'
+) : '') +
+'<div><div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">已加入成员 (' + parts.length + ')：</div><div style="display:flex;gap:6px;flex-wrap:wrap;">' + partsHtml + '</div></div>';
+}
+async function uploadAssetFiles(fileList) {
+if (!canEdit() || !fileList || !fileList.length) return;
+const customGrp = ($('new-group-input')?.value || '').trim();
+const grp = customGrp || $('asset-group-sel')?.value || '品牌标识';
+for (let i = 0; i < fileList.length; i++) {
+const f = fileList[i];
+const buf = await f.arrayBuffer();
+const hdrs = { 'content-type': f.type || 'application/octet-stream' };
+let res = null;
+try {
+res = await apiJson('_api/upload?name=' + encodeURIComponent(f.name), { method: 'POST', headers: hdrs, body: buf });
+} catch (e1) {
+if (e1.status === 404) {
+res = await apiJson('_api/assets?name=' + encodeURIComponent(f.name), { method: 'POST', headers: hdrs, body: buf });
+} else {
+throw e1;
+}
+}
+if (res && res.id) {
+if (!Array.isArray(state.dsIndex.groups)) state.dsIndex.groups = [];
+if (!state.dsIndex.groups.includes(grp)) state.dsIndex.groups.push(grp);
+if (!state.dsIndex.assetGroups) state.dsIndex.assetGroups = {};
+if (!state.dsIndex.assetGroups[grp]) {
+state.dsIndex.assetGroups[grp] = { name: grp, tile: 'm', order: [], files: {} };
+}
+const gObj = state.dsIndex.assetGroups[grp];
+if (!gObj.files) gObj.files = {};
+gObj.files[f.name] = {
+name: f.name,
+blob: res.id,
+contentType: res.contentType || f.type || 'application/octet-stream',
+size: res.sizeBytes || res.size || f.size
+};
+if (!Array.isArray(gObj.order)) gObj.order = [];
+if (!gObj.order.includes(f.name)) gObj.order.push(f.name);
+}
+}
+await saveAndGenerate('已上传素材并同步至设计系统清单');
+renderActiveTab();
+}
+$('nav-tabs').addEventListener('click', (e) => {
+const btn = e.target.closest('.nav-tab[data-tab]');
+if (!btn || btn.dataset.tab === state.activeTab) return;
+state.activeTab = btn.dataset.tab;
+renderActiveTab();
+window.AgentLiteMotion?.blurSettle?.($('tab-container'));
+});
+$('ds-title-input').addEventListener('change', () => { void saveAndGenerate('已更新设计系统标题'); });
+$('ds-ns-input').addEventListener('change', () => {
+$('ds-ns-input').value = slugifyVar($('ds-ns-input').value) || 'ds';
+void saveAndGenerate('已更新命名空间前缀并重编译');
+});
+$('compile-btn').addEventListener('click', async () => {
+const seq = ++compileSeq;
+await saveAndGenerate('已完成 tokens.css 与 manifest.json 编译');
+renderActiveTab();
+const sheenTarget = $('ds-metric-strip') || $('tab-container').firstElementChild;
+if (sheenTarget) window.AgentLiteMotion?.sheenOnce?.(sheenTarget, 'ds-compile:' + seq);
+});
+$('history-btn').addEventListener('click', () => { void openHistoryModal(); });
+$('share-btn').addEventListener('click', () => { void openShareModal(); });
+$('toggle-comments-btn').addEventListener('click', () => {
+$('right-rail').classList.toggle('collapsed');
+});
+$('close-rail-btn').addEventListener('click', () => {
+$('right-rail').classList.add('collapsed');
+});
+$('rail-tabs').addEventListener('click', (e) => {
+const tb = e.target.closest('.rail-tab[data-cmt-tab]');
+if (!tb) return;
+state.cmtFilter = tb.dataset.cmtTab;
+renderCommentsRail();
+});
+$('tab-container').addEventListener('click', async (e) => {
+const copyBtn = e.target.closest('[data-copy-var]');
+if (copyBtn) {
+const val = copyBtn.dataset.copyVar;
+try { await navigator.clipboard.writeText(val); } catch (_) {}
+showToast('已复制：' + val);
+return;
+}
+const labModeBtn = e.target.closest('button[data-lab-mode]');
+if (labModeBtn) {
+if (state.labMode === labModeBtn.dataset.labMode) return;
+state.labMode = labModeBtn.dataset.labMode;
+const seg = $('lab-mode-seg');
+if (seg) [...seg.querySelectorAll('button[data-lab-mode]')].forEach((b) => b.classList.toggle('active', b.dataset.labMode === state.labMode));
+const labBox = $('ds-contrast-lab');
+if (labBox) {
+labBox.innerHTML = renderContrastLabInner();
+window.AgentLiteMotion?.blurSettle?.(labBox);
+} else {
+renderActiveTab();
+}
+return;
+}
+const sbBtn = e.target.closest('button[data-sb-state]');
+if (sbBtn) {
+if (state.sandboxState === sbBtn.dataset.sbState) return;
+state.sandboxState = sbBtn.dataset.sbState;
+const seg = $('sandbox-state-seg');
+if (seg) [...seg.querySelectorAll('button[data-sb-state]')].forEach((b) => b.classList.toggle('active', b.dataset.sbState === state.sandboxState));
+const sbBox = $('ds-sandbox-dual');
+if (sbBox) {
+sbBox.innerHTML = renderSandboxPaneForMode('light') + renderSandboxPaneForMode('dark');
+window.AgentLiteMotion?.blurSettle?.(sbBox);
+} else {
+renderActiveTab();
+}
+return;
+}
+const codeTabBtn = e.target.closest('button[data-code-tab]');
+if (codeTabBtn) {
+if (state.codeSubTab === codeTabBtn.dataset.codeTab) return;
+state.codeSubTab = codeTabBtn.dataset.codeTab;
+const seg = $('code-sub-seg');
+if (seg) [...seg.querySelectorAll('button[data-code-tab]')].forEach((b) => b.classList.toggle('active', b.dataset.codeTab === state.codeSubTab));
+const codeBox = $('ds-code-body');
+if (codeBox) {
+codeBox.innerHTML = renderCSSBodyInner();
+window.AgentLiteMotion?.blurSettle?.(codeBox);
+} else {
+renderActiveTab();
+}
+return;
+}
+if (e.target.id === 'toggle-add-color-btn') {
+state.addColorOpen = !state.addColorOpen;
+renderActiveTab();
+return;
+}
+if (e.target.id === 'confirm-add-color-btn') {
+const name = slugifyVar($('new-color-name')?.value);
+const light = ($('new-color-light')?.value || '#2952B3').trim();
+const dark = ($('new-color-dark')?.value || light).trim();
+const usage = ($('new-color-usage')?.value || '').trim();
+if (!name) { showToast('请填写色彩令牌名称'); return; }
+state.model.colors.push({ name, light, dark, usage });
+state.addColorOpen = false;
+await saveAndGenerate('已新增色彩令牌 --' + name);
+renderActiveTab();
+const addedCard = [...$('tab-container').querySelectorAll('.swatch-card')].find((el) => el.dataset.collabAnchor === 'token:' + name);
+if (addedCard) window.AgentLiteMotion?.sheenOnce?.(addedCard, 'ds-swatch:' + name + ':' + (++compileSeq));
+return;
+}
+const delCol = e.target.closest('button[data-del-color]');
+if (delCol && canEdit()) {
+const idx = Number(delCol.dataset.delColor);
+if (state.model.colors.length <= 1) { showToast('至少保留一项色彩令牌'); return; }
+const removed = state.model.colors.splice(idx, 1)[0];
+renderActiveTab();
+await saveAndGenerate('已移除 --' + (removed?.name || ''));
+return;
+}
+const pinBtn = e.target.closest('button[data-pin-token]');
+if (pinBtn) {
+const tok = pinBtn.dataset.pinToken;
+state.activeAnchor = 'token:' + tok;
+state.activeAnchorLabel = '--' + tok;
+$('right-rail').classList.remove('collapsed');
+renderCommentsRail();
+$('cmt-input').focus();
+return;
+}
+if (e.target.id === 'add-space-btn' && canEdit()) {
+const nextN = state.model.spacing.length + 1;
+state.model.spacing.push({ name: 'space-' + (nextN * 2), value: (nextN * 8) + 'px', usage: '扩展间距' });
+renderActiveTab();
+await saveAndGenerate('已新增间距令牌');
+return;
+}
+if (e.target.id === 'trigger-upload-btn') {
+$('asset-file-input').value = '';
+$('asset-file-input').click();
+return;
+}
+if (e.target.id === 'copy-code-btn') {
+const txt = $('code-preview-box')?.textContent || $('raw-tokens-editor')?.value || '';
+try { await navigator.clipboard.writeText(txt); } catch (_) {}
+showToast('已复制代码内容');
+return;
+}
+if (e.target.id === 'download-css-btn') {
+const css = state.compiledCSS || compileFallbackCSS(buildTokensDocFromModel());
+const blob = new Blob([css], { type: 'text/css;charset=utf-8' });
+const a = document.createElement('a');
+a.href = URL.createObjectURL(blob);
+a.download = 'tokens.css';
+a.click();
+URL.revokeObjectURL(a.href);
+showToast('已导出 tokens.css');
+return;
+}
+if (e.target.id === 'save-raw-tokens-btn' && canEdit()) {
+try {
+const parsed = JSON.parse($('raw-tokens-editor').value);
+state.rawTokensDoc = parsed;
+state.model = parseTokensDocToModel(parsed);
+if (parsed.name) $('ds-title-input').value = parsed.name;
+if (parsed.namespace) $('ds-ns-input').value = slugifyVar(parsed.namespace);
+await saveAndGenerate('已保存并编译 tokens.json');
+renderActiveTab();
+} catch (err) {
+showToast('JSON 语法错误：' + err.message);
+}
+}
+});
+$('tab-container').addEventListener('change', async (e) => {
+const t = e.target;
+if (t.id === 'lab-fg-sel') { state.labFg = t.value; renderActiveTab(); return; }
+if (t.id === 'lab-bg-sel') { state.labBg = t.value; renderActiveTab(); return; }
+if (t.dataset.colorIdx !== undefined) {
+const idx = Number(t.dataset.colorIdx);
+const mode = t.dataset.colorMode;
+if (state.model.colors[idx]) {
+const tokName = state.model.colors[idx].name;
+state.model.colors[idx][mode] = t.value.toUpperCase();
+await saveAndGenerate('已更新 --' + tokName + ' 并重编译');
+renderActiveTab();
+const card = [...$('tab-container').querySelectorAll('.swatch-card')].find((el) => el.dataset.collabAnchor === 'token:' + tokName);
+if (card) window.AgentLiteMotion?.sheenOnce?.(card, 'ds-swatch:' + tokName + ':' + (++compileSeq));
+}
+return;
+}
+if (t.dataset.hexIdx !== undefined) {
+const idx = Number(t.dataset.hexIdx);
+const mode = t.dataset.colorMode;
+if (state.model.colors[idx] && t.value.trim()) {
+const tokName = state.model.colors[idx].name;
+state.model.colors[idx][mode] = t.value.trim();
+await saveAndGenerate('已更新 --' + tokName);
+renderActiveTab();
+const card = [...$('tab-container').querySelectorAll('.swatch-card')].find((el) => el.dataset.collabAnchor === 'token:' + tokName);
+if (card) window.AgentLiteMotion?.sheenOnce?.(card, 'ds-swatch:' + tokName + ':' + (++compileSeq));
+}
+return;
+}
+if (t.dataset.famKey) {
+state.model.families[t.dataset.famKey] = t.value.trim();
+await saveAndGenerate('已更新字体族配置');
+return;
+}
+if (t.dataset.typeIdx !== undefined) {
+const st = state.model.typeStyles[Number(t.dataset.typeIdx)];
+if (st) {
+st[t.dataset.typeKey] = t.dataset.typeKey === 'fontWeight' ? (Number(t.value) || 400) : t.value.trim();
+renderActiveTab();
+await saveAndGenerate('已更新字阶 --type-' + st.name);
+}
+return;
+}
+if (t.dataset.spaceIdx !== undefined) {
+const sp = state.model.spacing[Number(t.dataset.spaceIdx)];
+if (sp) { sp.value = t.value.trim(); renderActiveTab(); await saveAndGenerate('已更新间距 --' + sp.name); }
+return;
+}
+if (t.dataset.radiusIdx !== undefined) {
+const rd = state.model.radius[Number(t.dataset.radiusIdx)];
+if (rd) { rd.value = t.value.trim(); renderActiveTab(); await saveAndGenerate('已更新圆角 --' + rd.name); }
+return;
+}
+if (t.dataset.shadowIdx !== undefined) {
+const sh = state.model.shadows[Number(t.dataset.shadowIdx)];
+if (sh) { sh.value = t.value.trim(); renderActiveTab(); await saveAndGenerate('已更新阴影 --' + sh.name); }
+}
+});
+$('asset-file-input').addEventListener('change', (e) => {
+if (e.target.files?.length) {
+void uploadAssetFiles(e.target.files).catch((err) => showToast('上传失败：' + err.message));
+}
+});
+$('reset-anchor-btn').addEventListener('click', () => {
+state.activeAnchor = 'ds:global';
+state.activeAnchorLabel = '全局设计系统';
+$('cmt-anchor-label').textContent = state.activeAnchorLabel;
+});
+async function createComment(sendToAgent) {
+if (!canComment()) { showToast('当前只读角色无法提交批注'); return; }
+const text = $('cmt-input').value.trim();
+if (!text) { showToast('请先输入批注或修改要求'); return; }
+try {
+const res = await apiJson('_api/comments/create', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({
+input: {
+anchor: state.activeAnchor,
+label: state.activeAnchorLabel,
+text,
+to: sendToAgent ? ['agent'] : undefined
+}
+})
+});
+$('cmt-input').value = '';
+if (res?.thread) {
+state.comments.push(res.thread);
+if (sendToAgent) {
+await apiJson('_api/comments/send', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ threadId: res.thread.id, userText: text })
+});
+showToast('已将批注发给 Agent 修改');
+} else {
+showToast('已添加批注');
+}
+}
+renderCommentsRail();
+if (res?.thread) {
+const newCard = [...$('rail-list').querySelectorAll('.cmt-card')].find((el) => el.dataset.threadId === String(res.thread.id));
+if (newCard) window.AgentLiteMotion?.sheenOnce?.(newCard, 'ds-cmt:' + res.thread.id);
+}
+} catch (err) {
+showToast('提交批注失败：' + err.message);
+}
+}
+$('add-cmt-btn').addEventListener('click', () => { void createComment(false); });
+$('send-agent-cmt-btn').addEventListener('click', () => { void createComment(true); });
+$('rail-list').addEventListener('click', async (e) => {
+const sendBtn = e.target.closest('button[data-cmt-send]');
+if (sendBtn) {
+try {
+await apiJson('_api/comments/send', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ threadId: sendBtn.dataset.cmtSend })
+});
+showToast('已唤醒 Agent 处理该条批注');
+} catch (err) { showToast('发送失败：' + err.message); }
+return;
+}
+const resBtn = e.target.closest('button[data-cmt-resolve]');
+if (resBtn) {
+try {
+await apiJson('_api/comments/resolve', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ threadId: resBtn.dataset.cmtResolve, resolved: true })
+});
+await loadComments();
+renderCommentsRail();
+showToast('已标记为解决');
+} catch (err) { showToast('操作失败：' + err.message); }
+}
+});
+$('modal-backdrop').addEventListener('click', async (e) => {
+if (e.target === $('modal-backdrop') || e.target.id === 'modal-close-btn') {
+closeModal();
+return;
+}
+const copyBtn = e.target.closest('[data-copy-var]');
+if (copyBtn) {
+try { await navigator.clipboard.writeText(copyBtn.dataset.copyVar); } catch (_) {}
+showToast('已复制链接');
+return;
+}
+const restoreBtn = e.target.closest('button[data-restore-n]');
+if (restoreBtn && canEdit()) {
+const n = Number(restoreBtn.dataset.restoreN);
+try {
+await apiJson('_api/history/restore', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ n, client: clientId })
+});
+closeModal();
+await loadAllProjectFiles();
+renderActiveTab();
+showToast('已恢复到版本 #' + n);
+} catch (err) { showToast('回滚失败：' + err.message); }
+return;
+}
+if (e.target.id === 'toggle-lan-share-btn') {
+const enabled = e.target.dataset.next === 'true';
+const role = $('lan-role-select')?.value || e.target.dataset.role || 'commenter';
+try {
+const nextShare = await apiJson('_api/share', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ enabled, role })
+});
+const pRes = await apiJson('_api/participants').catch(() => ({ participants: [] }));
+renderShareModalCard(nextShare, pRes.participants || []);
+showToast(enabled ? '已开启局域网评审链接' : '已关闭局域网共享');
+} catch (err) { showToast('共享设置失败：' + err.message); }
+}
+});
+$('modal-card').addEventListener('change', async (e) => {
+if (e.target.id === 'lan-role-select') {
+try {
+const nextShare = await apiJson('_api/share', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ enabled: true, role: e.target.value })
+});
+const pRes = await apiJson('_api/participants').catch(() => ({ participants: [] }));
+renderShareModalCard(nextShare, pRes.participants || []);
+showToast('已更新访客权限');
+} catch (_) {}
+}
+});
+async function loadAllProjectFiles() {
+const [dsRaw, tokRaw, cssRaw, manRaw, filesListing] = await Promise.all([
+readTextFile('project/design-system.json'),
+readTextFile('project/tokens.json'),
+readTextFile('project/tokens.css'),
+readTextFile('project/manifest.json'),
+apiJson('_api/files').catch(() => ({ files: {} }))
+]);
+if (dsRaw) {
+try {
+const parsedDS = JSON.parse(dsRaw);
+state.dsIndex = Object.assign(state.dsIndex, parsedDS);
+} catch (_) {}
+}
+if (tokRaw) {
+try {
+const parsedTok = JSON.parse(tokRaw);
+state.rawTokensDoc = parsedTok;
+state.model = parseTokensDocToModel(parsedTok);
+if (parsedTok.name && !dsRaw) state.dsIndex.title = parsedTok.name;
+if (parsedTok.namespace) state.dsIndex.namespace = parsedTok.namespace;
+} catch (_) {}
+}
+if (cssRaw !== null) state.compiledCSS = cssRaw;
+if (manRaw !== null) state.manifestText = manRaw;
+$('ds-title-input').value = state.dsIndex.title || state.session?.artifact?.title || '企业设计系统';
+$('ds-ns-input').value = slugifyVar(state.dsIndex.namespace || 'ds') || 'ds';
+const allFiles = Object.keys(filesListing.files || {});
+const previewPaths = allFiles.filter((p) => p.startsWith('project/components/') && p.endsWith('.html'));
+const previews = [];
+for (let i = 0; i < Math.min(previewPaths.length, 12); i++) {
+const p = previewPaths[i];
+const html = await readTextFile(p);
+if (html) {
+const segs = p.replace(/^project\/components\//, '').split('/');
+previews.push({ name: segs[0].replace(/\.html$/i, ''), path: p, html });
+}
+}
+state.componentPreviews = previews;
+}
+async function loadComments() {
+try {
+const res = await apiJson('_api/comments');
+state.comments = Array.isArray(res.threads) ? res.threads : [];
+} catch (_) {
+state.comments = [];
+}
+}
+function connectSSE() {
+const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
+es.addEventListener('files', async () => {
+if (state.saving) return;
+await loadAllProjectFiles();
+renderActiveTab();
+});
+es.addEventListener('comments', (ev) => {
+try {
+const threads = JSON.parse(ev.data || '[]');
+if (Array.isArray(threads)) {
+state.comments = threads;
+renderCommentsRail();
+}
+} catch (_) {}
+});
+}
+(async function boot() {
+try { state.session = await apiJson('_api/session'); } catch (_) {}
+await Promise.all([loadAllProjectFiles(), loadComments()]);
+renderActiveTab();
+renderCommentsRail();
+connectSSE();
+})();
+})();
+</script>
+</body>
+</html>

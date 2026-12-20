@@ -3,93 +3,142 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Verify — Design vs Build Acceptance</title>
+  <title>设计与实现对照验收</title>
   <style>
     :root {
-      color-scheme: light dark;
-      --bg: #f6f4ef;
-      --surface: #ffffff;
-      --surface-subtle: #efece5;
-      --ink: #1e1d1a;
-      --muted: #6e6b63;
-      --line: #e2dfd7;
-      --accent: #c96442;
-      --accent-ink: #ffffff;
-      --pass: #14744a;
-      --pass-bg: rgba(20, 116, 74, 0.14);
-      --reject: #bf322c;
-      --reject-bg: rgba(191, 50, 44, 0.14);
-      --warn: #915800;
-      --warn-bg: rgba(145, 88, 0, 0.14);
-      --shadow: 0 2px 10px rgba(24, 22, 18, 0.06);
+      color-scheme: light;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+      --m3-surface: #F8F9FC;
+      --m3-lowest: #FFFFFF;
+      --m3-low: #F3F4F9;
+      --m3-container: #EDEFF5;
+      --m3-high: #E7E9F0;
+      --m3-highest: #E1E3EA;
+      --m3-ink: #1A1C21;
+      --m3-ink-2: #44474F;
+      --m3-ink-3: #6B6E77;
+      --m3-outline: #DDE0E8;
+      --m3-line: #E2E4EA;
+      --m3-primary: #335CBD;
+      --m3-on-primary: #FFFFFF;
+      --m3-primary-container: #DAE2FF;
+      --m3-on-primary-container: #1E3F8E;
+      --m3-sec-container: #DCE2F7;
+      --m3-on-sec-container: #2B3346;
+      --m3-iris: #6D5A9E;
+      --m3-on-iris: #FFFFFF;
+      --m3-iris-container: #ECE7F8;
+      --m3-on-iris-container: #3F3166;
+      --m3-moss: #55612E;
+      --m3-elev-1: 0 2px 6px -2px rgba(26, 28, 33, 0.08);
+      --m3-elev-2: 0 8px 24px -8px rgba(26, 28, 33, 0.16);
+      --m3-elev-3: 0 24px 48px -16px rgba(26, 28, 33, 0.24);
+      --pass: #1F6E3D;
+      --pass-bg: #DDF3E4;
+      --reject: #6E2B19;
+      --reject-bg: #F9E6DF;
+      --warn: #8C5311;
+      --warn-bg: #FDECC8;
+      --m3-r-pill: 18px;
+      --m3-r-row: 12px;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #171615;
-        --surface: #21201e;
-        --surface-subtle: #2a2926;
-        --ink: #f1efe9;
-        --muted: #9f9c93;
-        --line: #34322e;
-        --accent: #d97757;
-        --accent-ink: #ffffff;
-        --pass: #74e3ad;
-        --pass-bg: rgba(53, 185, 127, 0.2);
-        --reject: #ff948d;
-        --reject-bg: rgba(239, 95, 89, 0.22);
-        --warn: #f2ba5c;
-        --warn-bg: rgba(229, 162, 60, 0.22);
-        --shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+      :root:not([data-al-skin]) {
+        color-scheme: dark;
+        --m3-surface: #222226;
+        --m3-lowest: #1E1E22;
+        --m3-low: #242429;
+        --m3-container: #2A2A2F;
+        --m3-high: #34343A;
+        --m3-highest: #3C3C43;
+        --m3-ink: #E2E2E7;
+        --m3-ink-2: #B9B9C1;
+        --m3-ink-3: #96969F;
+        --m3-outline: #3A3A41;
+        --m3-line: #333339;
+        --m3-primary: #96B5EE;
+        --m3-on-primary: #14223D;
+        --m3-primary-container: rgba(150, 181, 238, 0.16);
+        --m3-on-primary-container: #C6D8FA;
+        --m3-sec-container: #394052;
+        --m3-on-sec-container: #E2E6F5;
+        --m3-iris: #C4B3F2;
+        --m3-on-iris: #241942;
+        --m3-iris-container: rgba(196, 179, 242, 0.18);
+        --m3-on-iris-container: #E3D9FB;
+        --m3-moss: #B4C87B;
+        --m3-elev-1: 0 2px 8px -2px rgba(0, 0, 0, 0.32);
+        --m3-elev-2: 0 10px 28px -8px rgba(0, 0, 0, 0.42);
+        --m3-elev-3: 0 24px 48px -16px rgba(0, 0, 0, 0.55);
+        --pass: #86EBC0;
+        --pass-bg: rgba(52, 211, 153, 0.16);
+        --reject: #FACAC5;
+        --reject-bg: rgba(242, 139, 130, 0.18);
+        --warn: #FDE073;
+        --warn-bg: rgba(251, 191, 36, 0.16);
       }
     }
     * { box-sizing: border-box; }
+    b, strong { font-weight: 600; }
     html, body {
       margin: 0;
       height: 100%;
-      background: var(--bg);
-      color: var(--ink);
-      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      background: var(--m3-surface);
+      color: var(--m3-ink);
+      font: 400 13px/1.5 var(--font-sans);
       overflow: hidden;
     }
     .app {
       display: grid;
-      grid-template-rows: auto 1fr auto;
+      grid-template-rows: auto minmax(0, 1fr);
       height: 100vh;
       width: 100vw;
+      background: var(--m3-surface);
       overflow: hidden;
-    }
-    .app.checklist-full {
-      grid-template-rows: auto 1fr;
     }
     header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 6px 10px;
-      min-height: 44px;
-      padding: 6px 12px;
-      background: var(--surface);
-      border-bottom: 1px solid var(--line);
+      gap: 8px 12px;
+      min-height: 48px;
+      padding: 8px 16px;
+      background: var(--m3-surface);
+      border: 0;
+      box-shadow: none;
       z-index: 10;
     }
     .title-wrap {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 9px;
       min-width: 0;
       flex: 1 1 220px;
+    }
+    .seed-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--m3-moss, #55612E);
+      flex-shrink: 0;
     }
     .badge {
       display: inline-flex;
       align-items: center;
-      padding: 2px 8px;
-      border-radius: 999px;
+      padding: 3px 10px;
+      border-radius: 14px;
       font-size: 11px;
       font-weight: 600;
-      letter-spacing: 0.02em;
-      background: var(--surface-subtle);
-      color: var(--muted);
+      letter-spacing: 0.01em;
+      background: var(--m3-container);
+      color: var(--m3-ink-2);
+      border: 0;
+      box-shadow: none;
+      white-space: nowrap;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
       flex-shrink: 0;
     }
     .badge.pass { background: var(--pass-bg); color: var(--pass); }
@@ -99,6 +148,7 @@
       margin: 0;
       font-size: 14px;
       font-weight: 600;
+      color: var(--m3-ink);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -107,57 +157,116 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 8px;
       min-width: 0;
     }
     .seg {
       display: inline-flex;
-      background: var(--surface-subtle);
-      padding: 2px;
-      border-radius: 8px;
-      border: 1px solid var(--line);
+      align-items: center;
+      gap: 2px;
+      background: var(--m3-container);
+      padding: 3px;
+      border-radius: var(--m3-r-pill, 18px);
+      border: 0;
+      box-shadow: none;
       flex-shrink: 0;
     }
     .seg button {
       border: 0;
       background: transparent;
-      color: var(--muted);
-      padding: 4px 8px;
-      font: inherit;
-      font-size: 11.5px;
-      font-weight: 500;
-      border-radius: 6px;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .seg button.active {
-      background: var(--surface);
-      color: var(--ink);
-      box-shadow: var(--shadow);
-    }
-    .btn {
-      border: 1px solid var(--line);
-      background: var(--surface);
-      color: var(--ink);
-      padding: 5px 11px;
-      border-radius: 8px;
+      color: var(--m3-ink-2);
+      padding: 4px 11px;
       font: inherit;
       font-size: 12px;
+      font-weight: 500;
+      border-radius: 15px;
+      box-shadow: none;
+      cursor: pointer;
+      white-space: nowrap;
+      word-break: keep-all;
+      flex-shrink: 0;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+    .seg button:hover:not(.active) {
+      background: var(--m3-high);
+      color: var(--m3-ink);
+    }
+    .seg button.active {
+      background: var(--m3-sec-container);
+      color: var(--m3-on-sec-container);
       font-weight: 600;
+      box-shadow: none;
+    }
+    .btn {
+      border: 1px solid var(--m3-outline);
+      background: transparent;
+      color: var(--m3-ink-2);
+      padding: 5px 13px;
+      border-radius: var(--m3-r-pill, 18px);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
+      white-space: nowrap;
+      word-break: keep-all;
+      flex-shrink: 0;
+      box-shadow: none;
+      transition: background-color 0.14s ease, color 0.14s ease;
     }
-    .btn:hover { filter: brightness(0.98); }
+    .btn:hover:not(:disabled) {
+      background: var(--m3-high);
+      color: var(--m3-ink);
+    }
+    .btn.tonal {
+      border: 0;
+      background: var(--m3-sec-container);
+      color: var(--m3-on-sec-container);
+      padding: 6px 14px;
+    }
+    .btn.tonal:hover:not(:disabled) {
+      background: var(--m3-high);
+    }
+    .btn.ghost {
+      border: 0;
+      background: transparent;
+      color: var(--m3-primary);
+      padding: 6px 12px;
+    }
+    .btn.ghost:hover:not(:disabled) {
+      background: var(--m3-high);
+    }
     .btn.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: var(--accent-ink);
+      border: 0;
+      background: var(--m3-primary);
+      color: var(--m3-on-primary);
+      padding: 6px 15px;
+      font-weight: 500;
+    }
+    .btn.primary:hover:not(:disabled) {
+      filter: brightness(0.95);
     }
     .btn:disabled {
-      opacity: 0.48;
+      opacity: 0.38;
       cursor: not-allowed;
+    }
+    .workspace-panel {
+      margin: 0 10px 10px 10px;
+      border-radius: 24px;
+      background: var(--m3-lowest);
+      border: 0;
+      box-shadow: none;
+      overflow: hidden;
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto;
+      min-height: 0;
+      min-width: 0;
+    }
+    .app.checklist-full .workspace-panel {
+      grid-template-rows: minmax(0, 1fr);
     }
     .stage {
       position: relative;
@@ -165,7 +274,7 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 1px;
-      background: var(--line);
+      background: var(--m3-line);
       min-height: 0;
       min-width: 0;
     }
@@ -183,7 +292,7 @@
     .pane {
       display: flex;
       flex-direction: column;
-      background: var(--bg);
+      background: var(--m3-lowest);
       min-width: 0;
       min-height: 0;
       position: relative;
@@ -193,12 +302,16 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 6px 10px;
-      background: var(--surface-subtle);
-      border-bottom: 1px solid var(--line);
-      font-size: 11px;
-      color: var(--muted);
+      padding: 8px 16px;
+      background: var(--m3-lowest);
+      border-bottom: 1px solid var(--m3-line);
+      font-size: 12px;
+      color: var(--m3-ink-2);
       min-width: 0;
+    }
+    .pane-head strong {
+      font-weight: 600;
+      color: var(--m3-ink);
     }
     .pane-head strong, .pane-head span {
       overflow: hidden;
@@ -212,7 +325,8 @@
       align-items: stretch;
       justify-content: center;
       overflow: hidden;
-      padding: 10px;
+      padding: 12px;
+      background: var(--m3-low);
       position: relative;
       min-width: 0;
       min-height: 0;
@@ -220,11 +334,11 @@
     .viewport-box {
       width: 100%;
       height: 100%;
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 10px;
+      background: var(--m3-lowest);
+      border: 0;
+      border-radius: 14px;
       overflow: hidden;
-      box-shadow: var(--shadow);
+      box-shadow: none;
       display: flex;
       flex-direction: column;
       position: relative;
@@ -242,7 +356,7 @@
       width: 100%;
       height: 100%;
       display: block;
-      background: #fff;
+      background: #FFFFFF;
     }
     .viewport-box img {
       max-width: 100%;
@@ -254,13 +368,14 @@
     .empty-pane {
       margin: auto;
       text-align: center;
-      color: var(--muted);
-      max-width: 300px;
+      color: var(--m3-ink-3);
+      max-width: 320px;
       padding: 20px;
+      font-size: 12.5px;
     }
     .overlay-layer {
       position: absolute;
-      inset: 10px;
+      inset: 12px;
       pointer-events: none;
       display: flex;
       justify-content: center;
@@ -269,19 +384,20 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 11px;
+      font-size: 11.5px;
       flex-shrink: 0;
     }
     .drawer {
-      background: var(--surface);
-      border-top: 1px solid var(--line);
+      background: var(--m3-lowest);
+      border-top: 1px solid var(--m3-line);
       max-height: 44vh;
       display: flex;
       flex-direction: column;
-      min-height: 140px;
+      min-height: 148px;
       min-width: 0;
     }
     .app.checklist-full .drawer {
+      border-top: 0;
       max-height: none;
       height: 100%;
       min-height: 0;
@@ -291,29 +407,28 @@
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 6px 10px;
-      padding: 7px 12px;
-      border-bottom: 1px solid var(--line);
-      background: var(--surface-subtle);
+      gap: 8px 12px;
+      padding: 9px 18px;
+      border-bottom: 1px solid var(--m3-line);
+      background: var(--m3-lowest);
     }
     .drawer-body {
       overflow-y: auto;
-      padding: 10px 12px 14px;
+      padding: 12px 18px 16px;
       display: grid;
       grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-      gap: 12px;
+      gap: 20px;
       min-width: 0;
     }
     @media (max-width: 860px) {
       .drawer-body { grid-template-columns: minmax(0, 1fr); }
     }
     .section-title {
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--muted);
-      margin: 0 0 8px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: var(--m3-ink-2);
+      margin: 0 0 6px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -321,19 +436,27 @@
     .check-list, .evidence-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 0;
     }
     .check-card {
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 9px 11px;
-      background: var(--bg);
+      border: 0;
+      border-bottom: 1px solid var(--m3-line);
+      border-radius: 0;
+      padding: 10px 6px;
+      background: transparent;
+      box-shadow: none;
       display: flex;
       flex-direction: column;
       gap: 6px;
+      transition: background-color 0.14s ease;
     }
-    .check-card.verdict-pass { border-color: rgba(27, 138, 90, 0.45); }
-    .check-card.verdict-reject { border-color: rgba(207, 62, 56, 0.55); }
+    .check-card:last-child {
+      border-bottom: 0;
+    }
+    .check-card:hover {
+      background: var(--m3-low);
+      border-radius: var(--m3-r-row, 12px);
+    }
     .check-top {
       display: flex;
       align-items: flex-start;
@@ -349,95 +472,122 @@
     .check-title {
       font-weight: 600;
       font-size: 13px;
+      color: var(--m3-ink);
       overflow-wrap: anywhere;
     }
     .check-detail {
-      color: var(--muted);
+      color: var(--m3-ink-2);
       font-size: 12px;
       margin-top: 2px;
       overflow-wrap: anywhere;
     }
     .verdict-btns {
       display: inline-flex;
-      gap: 4px;
+      align-items: center;
+      gap: 6px;
       flex-shrink: 0;
     }
     .vbtn {
-      border: 1px solid var(--line);
-      background: var(--surface);
-      color: var(--muted);
-      border-radius: 6px;
-      padding: 3px 8px;
+      border: 0;
+      background: var(--m3-container);
+      color: var(--m3-ink-2);
+      border-radius: 14px;
+      padding: 4px 11px;
       font: inherit;
-      font-size: 11px;
-      font-weight: 600;
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      word-break: keep-all;
+      flex-shrink: 0;
+      box-shadow: none;
       cursor: pointer;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+    .vbtn:hover:not(:disabled):not(.active) {
+      background: var(--m3-high);
+      color: var(--m3-ink);
     }
     .vbtn.pass.active {
       background: var(--pass-bg);
-      border-color: var(--pass);
       color: var(--pass);
+      font-weight: 600;
     }
     .vbtn.reject.active {
       background: var(--reject-bg);
-      border-color: var(--reject);
       color: var(--reject);
+      font-weight: 600;
     }
     .note-input {
       width: 100%;
-      border: 1px solid var(--line);
-      background: var(--surface);
-      color: var(--ink);
-      border-radius: 7px;
-      padding: 5px 8px;
+      border: 1px solid var(--m3-outline);
+      background: var(--m3-lowest);
+      color: var(--m3-ink);
+      border-radius: var(--m3-r-row, 12px);
+      padding: 6px 14px;
       font: inherit;
       font-size: 12px;
+      box-shadow: var(--m3-elev-1);
+      outline: none;
+    }
+    .note-input:focus {
+      border-color: var(--m3-primary);
     }
     .evidence-item {
-      border: 1px solid var(--line);
-      border-radius: 9px;
-      background: var(--bg);
+      border: 0;
+      border-bottom: 1px solid var(--m3-line);
+      border-radius: 0;
+      background: transparent;
       overflow: hidden;
     }
+    .evidence-item:last-child {
+      border-bottom: 0;
+    }
     .evidence-item summary {
-      padding: 7px 10px;
+      padding: 9px 4px;
       cursor: pointer;
       font-weight: 600;
-      font-size: 12px;
+      font-size: 12.5px;
+      color: var(--m3-ink);
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       list-style: none;
     }
     .evidence-item pre {
-      margin: 0;
-      padding: 8px 10px;
-      border-top: 1px solid var(--line);
-      background: var(--surface-subtle);
-      font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      margin: 0 0 10px;
+      padding: 10px 12px;
+      border: 0;
+      border-radius: 12px;
+      background: var(--m3-low);
+      color: var(--m3-ink-2);
+      font: 400 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       overflow-x: auto;
       max-height: 160px;
       white-space: pre-wrap;
     }
     .comment-box {
-      margin-top: 10px;
+      margin-top: 12px;
       display: flex;
-      gap: 6px;
+      align-items: center;
+      gap: 8px;
     }
     .toast {
       position: fixed;
-      bottom: 16px;
-      right: 16px;
-      background: var(--ink);
-      color: var(--bg);
-      padding: 8px 14px;
-      border-radius: 9px;
+      bottom: 20px;
+      right: 20px;
+      background: var(--m3-ink);
+      color: var(--m3-lowest);
+      padding: 8px 16px;
+      border-radius: var(--m3-r-row, 12px);
+      max-width: min(440px, calc(100vw - 32px));
+      line-height: 1.45;
       font-size: 12px;
       font-weight: 500;
-      box-shadow: var(--shadow);
+      box-shadow: var(--m3-elev-3);
       opacity: 0;
       transform: translateY(6px);
-      transition: all 0.18s ease;
+      transition: opacity 0.18s ease, transform 0.18s ease;
       pointer-events: none;
       z-index: 100;
     }
@@ -451,59 +601,61 @@
   <div class="app" id="app">
     <header>
       <div class="title-wrap">
-        <span class="badge">VERIFY</span>
-        <h1 id="doc-title">Design vs Build Acceptance</h1>
-        <span class="badge" id="summary-pill">Loading…</span>
+        <span class="seed-dot" aria-hidden="true"></span>
+        <h1 id="doc-title">设计与实现对照验收</h1>
+        <span class="badge" id="summary-pill">加载中…</span>
         <span class="badge" id="role-pill" style="display:none"></span>
       </div>
       <div class="toolbar">
-        <div class="seg" id="mode-seg">
+        <div class="seg" id="mode-seg" data-al-seg>
           <button type="button" data-mode="split" class="active">左右对照</button>
           <button type="button" data-mode="overlay">叠影对比</button>
           <button type="button" data-mode="list">仅验收单</button>
         </div>
-        <div class="seg" id="vp-seg">
+        <div class="seg" id="vp-seg" data-al-seg>
           <button type="button" data-vp="100%" class="active">自适应</button>
           <button type="button" data-vp="1280px">1280</button>
           <button type="button" data-vp="768px">768</button>
           <button type="button" data-vp="390px">390</button>
         </div>
-        <button type="button" class="btn primary" id="send-agent-btn">发送验收结论给 Agent</button>
+        <button type="button" class="btn primary" id="send-agent-btn">通过验收</button>
       </div>
     </header>
 
-    <main class="stage" id="stage"></main>
+    <main class="workspace-panel" id="workspace-panel">
+      <div class="stage" id="stage"></div>
 
-    <section class="drawer" id="drawer">
-      <div class="drawer-head">
-        <div style="display:flex;align-items:center;gap:8px;">
-          <strong style="font-size:12px;">逐项验收清单与自动化证据</strong>
-          <span style="color:var(--muted);font-size:11px;" id="drawer-hint">标记驳回项并填写原因后，可一键发回给当前会话定向返工</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <button type="button" class="btn" id="all-pass-btn" style="padding:3px 9px;font-size:11px;">全部通过</button>
-          <button type="button" class="btn" id="toggle-drawer-btn" style="padding:3px 9px;font-size:11px;">折叠面板</button>
-        </div>
-      </div>
-      <div class="drawer-body" id="drawer-body">
-        <div>
-          <div class="section-title">
-            <span>视觉与交互验收项 (<span id="checks-count">0</span>)</span>
+      <section class="drawer" id="drawer">
+        <div class="drawer-head">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <strong style="font-size:12.5px;font-weight:600;">逐项验收清单与自动化证据</strong>
+            <span style="color:var(--m3-ink-3);font-size:11.5px;" id="drawer-hint">标记驳回项并填写原因后，可一键发回给当前会话定向返工</span>
           </div>
-          <div class="check-list" id="check-list"></div>
-          <div class="comment-box">
-            <input type="text" class="note-input" id="extra-note-input" placeholder="补充整体评审备注或新增验收问题…" />
-            <button type="button" class="btn" id="add-comment-btn">记录批注</button>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="btn tonal" id="all-pass-btn">全部通过</button>
+            <button type="button" class="btn ghost" id="toggle-drawer-btn">折叠面板</button>
           </div>
         </div>
-        <div>
-          <div class="section-title">
-            <span>构建 / 测试证据 & 评审记录</span>
+        <div class="drawer-body al-scroll-fade" id="drawer-body">
+          <div>
+            <div class="section-title">
+              <span>视觉与交互验收项 (<span id="checks-count">0</span>)</span>
+            </div>
+            <div class="check-list" id="check-list"></div>
+            <div class="comment-box">
+              <input type="text" class="note-input" id="extra-note-input" placeholder="补充整体评审备注或新增验收问题…" />
+              <button type="button" class="btn tonal" id="add-comment-btn">记录批注</button>
+            </div>
           </div>
-          <div class="evidence-list" id="evidence-list"></div>
+          <div>
+            <div class="section-title">
+              <span>构建 / 测试证据 & 评审记录</span>
+            </div>
+            <div class="evidence-list" id="evidence-list"></div>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </main>
   </div>
   <div class="toast" id="toast"></div>
 
@@ -517,9 +669,9 @@
         verifySha: null,
         doc: {
           v: 1,
-          title: 'Design vs Build Verification',
-          spec: { label: '设计定稿 / Spec', url: '', file: '', image: '' },
-          build: { label: '实现产物 / Live Build', url: '', file: '', image: '' },
+          title: '设计与实现对照验收',
+          spec: { label: '设计定稿', url: '', file: '', image: '' },
+          build: { label: '实现产物', url: '', file: '', image: '' },
           checks: [],
           evidence: []
         },
@@ -571,9 +723,9 @@
         if (parsed && typeof parsed === 'object') {
           state.doc = Object.assign({
             v: 1,
-            title: state.session?.artifact?.title || 'Design vs Build Verification',
-            spec: { label: '设计定稿 / Spec' },
-            build: { label: '实现产物 / Live Build' },
+            title: state.session?.artifact?.title || '设计与实现对照验收',
+            spec: { label: '设计定稿' },
+            build: { label: '实现产物' },
             checks: [],
             evidence: []
           }, parsed);
@@ -682,7 +834,7 @@
       function escapeAttr(s) { return escapeHtml(s); }
 
       function renderSummary() {
-        $('doc-title').textContent = state.doc.title || state.session?.artifact?.title || 'Verify';
+        $('doc-title').textContent = state.doc.title || state.session?.artifact?.title || '设计与实现对照验收';
         const checks = Array.isArray(state.doc.checks) ? state.doc.checks : [];
         const pass = checks.filter((c) => c.verdict === 'pass').length;
         const reject = checks.filter((c) => c.verdict === 'reject').length;
@@ -690,12 +842,14 @@
         const pill = $('summary-pill');
         pill.textContent = pass + ' 通过 · ' + reject + ' 驳回 · ' + pending + ' 待检';
         pill.className = 'badge ' + (reject > 0 ? 'reject' : (checks.length > 0 && pending === 0 ? 'pass' : 'warn'));
+        const sendBtn = $('send-agent-btn');
+        if (sendBtn) sendBtn.textContent = reject > 0 ? ('驳回返工 (' + reject + ')') : '通过验收';
 
         const role = state.session?.viewer?.role;
         const rolePill = $('role-pill');
         if (role && role !== 'owner') {
           rolePill.style.display = 'inline-flex';
-          rolePill.textContent = (state.session?.viewer?.name || 'Guest') + ' · ' + (role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读');
+          rolePill.textContent = (state.session?.viewer?.name || '访客') + ' · ' + (role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读');
         } else {
           rolePill.style.display = 'none';
         }
@@ -752,9 +906,9 @@
 
         stage.className = 'stage';
         stage.innerHTML =
-          '<div class="pane">' +
+          '<div class="pane" data-collab-anchor="verify-pane:0">' +
             '<div class="pane-head">' +
-              '<strong>' + escapeHtml(spec.label || '设计定稿 / Spec') + '</strong>' +
+              '<strong>' + escapeHtml(spec.label || '设计定稿') + '</strong>' +
               '<span>' + escapeHtml(spec.url || spec.file || spec.image || '') + '</span>' +
             '</div>' +
             '<div class="pane-body">' +
@@ -763,9 +917,9 @@
               '</div>' +
             '</div>' +
           '</div>' +
-          '<div class="pane">' +
+          '<div class="pane" data-collab-anchor="verify-pane:1">' +
             '<div class="pane-head">' +
-              '<strong>' + escapeHtml(build.label || '实现产物 / Live Build') + '</strong>' +
+              '<strong>' + escapeHtml(build.label || '实现产物') + '</strong>' +
               '<span>' + escapeHtml(build.url || build.file || build.image || '') + '</span>' +
             '</div>' +
             '<div class="pane-body">' +
@@ -784,7 +938,7 @@
         const writable = canWriteDoc();
 
         if (!checks.length) {
-          list.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:8px 0;">暂无验收条目。Agent 会在交付时写入 project/verify.json 的 checks 清单。</div>';
+          list.innerHTML = '<div style="color:var(--m3-ink-3);font-size:12px;padding:8px 0;">暂无验收条目。Agent 会在交付时写入 project/verify.json 的 checks 清单。</div>';
         } else {
           list.innerHTML = checks.map((item, idx) => {
             const verdict = item.verdict || 'pending';
@@ -793,7 +947,7 @@
                 '<div class="check-top">' +
                   '<div>' +
                     (item.category ? '<span class="badge" style="margin-right:6px;">' + escapeHtml(item.category) + '</span>' : '') +
-                    '<span class="check-title">' + escapeHtml(item.title || ('Check #' + (idx + 1))) + '</span>' +
+                    '<span class="check-title">' + escapeHtml(item.title || ('验收项 #' + (idx + 1))) + '</span>' +
                     (item.detail ? '<div class="check-detail">' + escapeHtml(item.detail) + '</div>' : '') +
                   '</div>' +
                   '<div class="verdict-btns">' +
@@ -817,7 +971,7 @@
           return (
             '<details class="evidence-item"' + (idx === 0 ? ' open' : '') + '>' +
               '<summary>' +
-                '<span>' + escapeHtml(ev.title || ev.command || 'Evidence') + '</span>' +
+                '<span>' + escapeHtml(ev.title || ev.command || '证据记录') + '</span>' +
                 '<span class="badge ' + st + '">' + escapeHtml(ev.status || 'info') + '</span>' +
               '</summary>' +
               '<pre>' + escapeHtml((ev.command ? '$ ' + ev.command + '\n' : '') + (ev.output || '')) + '</pre>' +
@@ -829,20 +983,21 @@
           evHtml += openThreads.map((t) => {
             const last = (t.messages && t.messages[t.messages.length - 1]) || {};
             return (
-              '<div class="check-card">' +
-                '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);">' +
-                  '<span>批注 · ' + escapeHtml(last.author?.name || 'Reviewer') + '</span>' +
+              '<div class="check-card" data-thread-id="' + escapeAttr(t.id || '') + '">' +
+                '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--m3-ink-3);">' +
+                  '<span>批注 · ' + escapeHtml(last.author?.name || '评审人') + '</span>' +
                   '<span>' + escapeHtml(t.label || t.anchor || '') + '</span>' +
                 '</div>' +
-                '<div style="font-size:12px;">' + escapeHtml(last.text || '') + '</div>' +
+                '<div style="font-size:12px;color:var(--m3-ink);">' + escapeHtml(last.text || '') + '</div>' +
               '</div>'
             );
           }).join('');
         }
         if (!evHtml) {
-          evHtml = '<div style="color:var(--muted);font-size:12px;padding:8px 0;">暂无构建输出或评审批注。</div>';
+          evHtml = '<div style="color:var(--m3-ink-3);font-size:12px;padding:8px 0;">暂无构建输出或评审批注。</div>';
         }
         evList.innerHTML = evHtml;
+        window.AgentLiteMotion?.updateScrollFade($('drawer-body'));
       }
 
       function renderAll() {
@@ -851,6 +1006,7 @@
         renderDrawer();
       }
 
+      let verdictSeq = 0;
       $('check-list').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-act]');
         if (!btn || !canWriteDoc()) return;
@@ -859,7 +1015,12 @@
         const item = state.doc.checks[idx];
         if (!item) return;
         item.verdict = item.verdict === act ? 'pending' : act;
+        renderSummary();
         renderDrawer();
+        if (item.verdict !== 'pending') {
+          const card = $('check-list').querySelector('.check-card[data-idx="' + idx + '"]');
+          if (card) window.AgentLiteMotion?.sheenOnce(card, 'check:' + idx + ':' + item.verdict);
+        }
         void saveVerifyDoc();
       });
 
@@ -876,7 +1037,9 @@
       $('all-pass-btn').addEventListener('click', () => {
         if (!canWriteDoc() || !Array.isArray(state.doc.checks)) return;
         state.doc.checks.forEach((c) => { c.verdict = 'pass'; });
+        renderSummary();
         renderDrawer();
+        window.AgentLiteMotion?.sheenOnce($('summary-pill'), 'all-pass:' + (++verdictSeq));
         void saveVerifyDoc();
       });
 
@@ -885,22 +1048,29 @@
         $('drawer-body').style.display = state.drawerCollapsed ? 'none' : 'grid';
         $('drawer').style.minHeight = state.drawerCollapsed ? '0' : '150px';
         $('toggle-drawer-btn').textContent = state.drawerCollapsed ? '展开面板' : '折叠面板';
+        if (!state.drawerCollapsed) {
+          window.AgentLiteMotion?.blurSettle($('drawer-body'));
+          window.AgentLiteMotion?.updateScrollFade($('drawer-body'));
+        }
       });
 
       $('mode-seg').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-mode]');
-        if (!btn) return;
+        if (!btn || btn.dataset.mode === state.mode) return;
         state.mode = btn.dataset.mode;
         [...$('mode-seg').querySelectorAll('button')].forEach((b) => b.classList.toggle('active', b === btn));
         renderStage();
+        window.AgentLiteMotion?.blurSettle(state.mode === 'list' ? $('drawer') : $('stage'));
+        window.AgentLiteMotion?.updateScrollFade($('drawer-body'));
       });
 
       $('vp-seg').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-vp]');
-        if (!btn) return;
+        if (!btn || btn.dataset.vp === state.viewport) return;
         state.viewport = btn.dataset.vp;
         [...$('vp-seg').querySelectorAll('button')].forEach((b) => b.classList.toggle('active', b === btn));
         renderStage();
+        if (state.mode !== 'list') window.AgentLiteMotion?.blurSettle($('stage'));
       });
 
       $('add-comment-btn').addEventListener('click', async () => {
@@ -926,6 +1096,10 @@
           inp.value = '';
           if (res && res.thread) state.comments.push(res.thread);
           renderDrawer();
+          if (res?.thread?.id && typeof CSS !== 'undefined' && CSS.escape) {
+            const row = $('evidence-list').querySelector('[data-thread-id="' + CSS.escape(res.thread.id) + '"]');
+            if (row) window.AgentLiteMotion?.sheenOnce(row, 'row:' + res.thread.id);
+          }
           showToast('已记录评审批注');
         } catch (err) {
           showToast('记录失败: ' + err.message);
@@ -960,6 +1134,8 @@
         }
         const promptText = lines.join('\n');
 
+        const sendBtn = $('send-agent-btn');
+        if (sendBtn) sendBtn.setAttribute('data-al-busy', 'true');
         try {
           if (state.session?.viewer?.role !== 'owner' && canComment()) {
             const created = await apiJson('_api/comments/create', {
@@ -996,9 +1172,14 @@
             });
           }
           $('extra-note-input').value = '';
+          const vKey = 'verdict-submit:' + (++verdictSeq);
+          window.AgentLiteMotion?.sheenOnce(sendBtn, vKey);
+          window.AgentLiteMotion?.sheenOnce($('summary-pill'), vKey + ':pill');
           showToast('已将验收结论发送给 Agent 会话');
         } catch (err) {
           showToast('发送失败: ' + err.message);
+        } finally {
+          if (sendBtn) sendBtn.removeAttribute('data-al-busy');
         }
       });
 
@@ -1035,6 +1216,8 @@
         } catch (_) {}
         await Promise.all([loadVerifyDoc(), loadComments()]);
         renderAll();
+        window.AgentLiteMotion?.staggerRows($('check-list'), '.check-card');
+        window.AgentLiteMotion?.updateScrollFade($('drawer-body'));
         connectEvents();
       })();
     })();

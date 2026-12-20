@@ -1,6 +1,7 @@
 package oabridge
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -49,7 +50,7 @@ func TestAllSixStudioTypesAndPureGoEngines(t *testing.T) {
 
 	// Verify built-in module pre-install works cleanly.
 	modDir := filepath.Join(tmp, "modules")
-	if err := EnsureBuiltinModuleInstalled(modDir, tmp, "0.9.2"); err != nil {
+	if err := EnsureBuiltinModuleInstalled(modDir, tmp, "0.10.0"); err != nil {
 		t.Fatalf("EnsureBuiltinModuleInstalled: %v", err)
 	}
 
@@ -156,12 +157,17 @@ class Component extends DCLogic {
 </script>
 </body>
 </html>`
-	canvasJSON := `{"v":3,"createdOnFiles":{"v":1,"at":"2026-12-19T12:00:00Z"},"title":"Demo design","launch":{"view":"canvas"},"pages":[],"boards":{"Main.dc.html":{"x":0,"y":0,"w":1280,"h":800,"is_interactive":true}},"order":["Main.dc.html"],"notes":{},"designSystems":[]}`
+	canvasJSON := `{"v":3,"createdOnFiles":{"v":1,"at":"2026-12-19T12:00:00Z"},"title":"Demo design","launch":{"view":"canvas"},"pages":[],"boards":{"Main.dc.html":{"x":0,"y":0,"w":1280,"h":800,"is_interactive":true},"Standard.html":{"x":1360,"y":0,"w":390,"h":844,"is_interactive":true}},"order":["Main.dc.html","Standard.html"],"notes":{},"designSystems":[]}`
+	standardHTML := `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>原生 HTML5 画板</title></head><body><h1>无需 x-dc 的标准 HTML5 画板</h1></body></html>`
 	if _, err := srv.WriteProjectFiles(designRoot, map[string]*string{
-		"Main.dc.html": &mainDC,
-		"canvas.json":  &canvasJSON,
+		"Main.dc.html":  &mainDC,
+		"Standard.html": &standardHTML,
+		"canvas.json":   &canvasJSON,
 	}); err != nil {
 		t.Fatalf("WriteProjectFiles(design): %v", err)
+	}
+	if tKey, _ := targetForStudioPath(TypeDesign, "project/Standard.html"); tKey != "board:Standard.html" {
+		t.Fatalf("expected targetForStudioPath(design, project/Standard.html) = board:Standard.html, got %q", tKey)
 	}
 	if err := InstallDesignSystemInto(designRoot, dsRoot, "atelier"); err != nil {
 		t.Fatalf("InstallDesignSystemInto: %v", err)
@@ -269,6 +275,51 @@ class Component extends DCLogic {
 	wbChk, err := srv.Check(wbRoot)
 	if err != nil || wbChk.Problems != 0 {
 		t.Fatalf("Check(whiteboard) expected 0 problems, err=%v res=%+v", err, wbChk)
+	}
+
+	// 4b. Test Pure-Go Slides PowerPoint (.pptx) export via AgentSlidesExport and _api/slides/export!
+	slidesRoot := filepath.Join(tmp, "ws", "slides-demo")
+	pptxPath, err := srv.AgentSlidesExport(slidesRoot, "")
+	if err != nil {
+		t.Fatalf("AgentSlidesExport: %v", err)
+	}
+	pptxRaw, err := os.ReadFile(pptxPath)
+	if err != nil || len(pptxRaw) < 1024 {
+		t.Fatalf("expected valid exported .pptx archive, err=%v len=%d", err, len(pptxRaw))
+	}
+	pzr, err := zip.NewReader(bytes.NewReader(pptxRaw), int64(len(pptxRaw)))
+	if err != nil {
+		t.Fatalf("open exported .pptx zip: %v", err)
+	}
+	var hasPresXML, hasSlide1XML bool
+	for _, zf := range pzr.File {
+		if zf.Name == "ppt/presentation.xml" {
+			hasPresXML = true
+		}
+		if zf.Name == "ppt/slides/slide1.xml" {
+			hasSlide1XML = true
+		}
+	}
+	if !hasPresXML || !hasSlide1XML {
+		t.Fatalf("exported .pptx missing ppt/presentation.xml (%v) or ppt/slides/slide1.xml (%v)", hasPresXML, hasSlide1XML)
+	}
+	slidesArt, _ := srv.GetByRoot(slidesRoot)
+	pptxHTTPReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/slides/"+slidesArt.Token+"/_api/slides/export?format=pptx", nil)
+	pptxHTTPReq.Host = "127.0.0.1:8787"
+	pptxHTTPRec := httptest.NewRecorder()
+	lbHandler.ServeHTTP(pptxHTTPRec, pptxHTTPReq)
+	if pptxHTTPRec.Code != http.StatusOK || pptxHTTPRec.Body.Len() < 1024 {
+		t.Fatalf("GET _api/slides/export failed: status=%d len=%d", pptxHTTPRec.Code, pptxHTTPRec.Body.Len())
+	}
+
+	// Test POST _api/ds/generate HTTP endpoint
+	dsArt, _ := srv.GetByRoot(dsRoot)
+	dsGenReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787/design-system/"+dsArt.Token+"/_api/ds/generate", strings.NewReader("{}"))
+	dsGenReq.Host = "127.0.0.1:8787"
+	dsGenRec := httptest.NewRecorder()
+	lbHandler.ServeHTTP(dsGenRec, dsGenReq)
+	if dsGenRec.Code != http.StatusOK || !strings.Contains(dsGenRec.Body.String(), `"ok":true`) {
+		t.Fatalf("POST _api/ds/generate failed: status=%d body=%s", dsGenRec.Code, dsGenRec.Body.String())
 	}
 
 	// 5. Test HostBroker `_api/sample` NDJSON streaming + path-traversal & ifMatch 409 conflict!

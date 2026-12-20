@@ -266,6 +266,7 @@ func (s *Server) resolveTargetBytes(ctx context.Context, rawPath, rawArtifactID 
 						return "", "", nil, nil, errors.New("symlink escapes workspace")
 					}
 					candidate = evalTarget
+					rootAbs = evalRoot
 				}
 			}
 			return candidate, rootAbs, buf, nil, nil
@@ -644,6 +645,78 @@ func qaCheckHTML(src, filePath, wsRoot string) (issues, suggestions []string) {
 	return issues, suggestions
 }
 
+var reStudioBlobID = regexp.MustCompile(`^[0-9a-zA-Z_-]{8,128}$`)
+
+func findStudioRootWithinWorkspace(filePath, wsRoot string) string {
+	if filePath == "" || wsRoot == "" {
+		return ""
+	}
+	dir := filepath.Clean(filepath.Dir(filePath))
+	wsClean := filepath.Clean(wsRoot)
+	for {
+		rel, err := filepath.Rel(wsClean, dir)
+		if err != nil || (!filepath.IsLocal(rel) && rel != ".") {
+			return ""
+		}
+		for _, marker := range []string{
+			".artifact.json",
+			filepath.Join("project", "canvas.json"),
+			filepath.Join("project", "deck.json"),
+			filepath.Join("project", "doc.json"),
+			filepath.Join("project", "design-system.json"),
+			filepath.Join("project", "verify.json"),
+			filepath.Join("db", "board", "meta.json"),
+		} {
+			if st, serr := os.Stat(filepath.Join(dir, marker)); serr == nil && st.Mode().IsRegular() {
+				return dir
+			}
+		}
+		if st, serr := os.Stat(filepath.Join(dir, "_blobs")); serr == nil && st.IsDir() {
+			return dir
+		}
+		if dir == wsClean {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+func studioBlobExistsOnDisk(studioRoot, wsRoot, blobID string) bool {
+	if studioRoot == "" || wsRoot == "" || !reStudioBlobID.MatchString(blobID) {
+		return false
+	}
+	for _, sub := range []string{
+		"_blobs",
+		filepath.Join("project", "_blobs"),
+		filepath.Join("project", "assets"),
+	} {
+		dir := filepath.Join(studioRoot, sub)
+		rel, err := filepath.Rel(wsRoot, dir)
+		if err != nil || (!filepath.IsLocal(rel) && rel != ".") {
+			continue
+		}
+		entries, rerr := os.ReadDir(dir)
+		if rerr != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ent.IsDir() {
+				continue
+			}
+			name := ent.Name()
+			if name == blobID || strings.HasPrefix(name, blobID+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func checkLocalResourceRef(tagName, attrName, val, filePath, wsRoot string) (issue, suggestion string) {
 	if val == "" {
 		return fmt.Sprintf("empty %s attribute on <%s>", attrName, tagName),
@@ -675,17 +748,47 @@ func checkLocalResourceRef(tagName, attrName, val, filePath, wsRoot string) (iss
 		return "", ""
 	}
 	if filePath != "" && wsRoot != "" {
-		baseDir := filepath.Dir(filePath)
-		candidate := filepath.Join(baseDir, filepath.FromSlash(target))
-		if strings.HasPrefix(target, "/") {
-			candidate = filepath.Join(wsRoot, filepath.FromSlash(strings.TrimPrefix(target, "/")))
+		if evalWS, err := filepath.EvalSymlinks(wsRoot); err == nil {
+			wsRoot = evalWS
 		}
-		if rel, err := filepath.Rel(wsRoot, candidate); err == nil && filepath.IsLocal(rel) {
-			if st, statErr := os.Stat(candidate); statErr == nil && st.Mode().IsRegular() {
-				if tagName != "a" {
-					return "", fmt.Sprintf("Local asset %s=%q exists in workspace; inline it if delivering as a standalone sandboxed HTML widget.", attrName, val)
-				}
+		if evalFP, err := filepath.EvalSymlinks(filePath); err == nil {
+			filePath = evalFP
+		}
+		studioRoot := findStudioRootWithinWorkspace(filePath, wsRoot)
+		if studioRoot != "" && (strings.HasPrefix(target, "/_blob/") || strings.HasPrefix(target, "_blob/")) {
+			blobID := strings.TrimPrefix(strings.TrimPrefix(target, "/_blob/"), "_blob/")
+			if idx := strings.IndexByte(blobID, '.'); idx > 0 && !studioBlobExistsOnDisk(studioRoot, wsRoot, blobID) {
+				blobID = blobID[:idx]
+			}
+			if studioBlobExistsOnDisk(studioRoot, wsRoot, blobID) {
 				return "", ""
+			}
+		}
+		baseDir := filepath.Dir(filePath)
+		var candidates []string
+		if strings.HasPrefix(target, "/") {
+			trimmed := filepath.FromSlash(strings.TrimPrefix(target, "/"))
+			if studioRoot != "" {
+				candidates = append(candidates,
+					filepath.Join(studioRoot, trimmed),
+					filepath.Join(studioRoot, "project", trimmed),
+				)
+			}
+			candidates = append(candidates, filepath.Join(wsRoot, trimmed))
+		} else {
+			candidates = append(candidates, filepath.Join(baseDir, filepath.FromSlash(target)))
+		}
+		for _, candidate := range candidates {
+			if rel, err := filepath.Rel(wsRoot, candidate); err == nil && filepath.IsLocal(rel) {
+				if st, statErr := os.Stat(candidate); statErr == nil && st.Mode().IsRegular() {
+					if studioRoot != "" {
+						return "", ""
+					}
+					if tagName != "a" {
+						return "", fmt.Sprintf("Local asset %s=%q exists in workspace; inline it if delivering as a standalone sandboxed HTML widget.", attrName, val)
+					}
+					return "", ""
+				}
 			}
 		}
 	}

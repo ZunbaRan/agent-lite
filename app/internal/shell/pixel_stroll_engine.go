@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"agentlite/internal/pixelart"
 )
@@ -281,6 +282,7 @@ type psEngine struct {
 	npcs          []*psNPC
 	animals       []*psFarmAnimal
 	remotePlayers []*psRemotePlayer
+	netSampleFn   func(now time.Time) ([]psPlayerWire, string)
 	couriers      []*psCourier
 	fishing       psFishingState
 	particles     []psParticle
@@ -1829,21 +1831,26 @@ func (e *psEngine) step(dt float32, keyX, keyY float32) {
 		}
 	}
 
-	// 5b. Smoothly interpolate remote LAN colleagues
-	for _, rp := range e.remotePlayers {
-		dx := rp.TargetX - rp.X
-		dy := rp.TargetY - rp.Y
-		rp.X += dx * min(1, dt*10.0)
-		rp.Y += dy * min(1, dt*10.0)
-		if rp.Moving || (dx*dx+dy*dy) > 4.0 {
-			rp.WalkBob += dt * 7.2
-		} else {
-			rp.WalkBob = 0
-		}
-		if rp.BubbleTTL > 0 {
-			rp.BubbleTTL -= dt
-			if rp.BubbleTTL <= 0 {
-				rp.Bubble = ""
+	// 5b. Smoothly interpolate remote LAN colleagues (CS 1.6-grade 30Hz Cubic Hermite + dead-reckoning when active)
+	if e.netSampleFn != nil {
+		sampled, selfID := e.netSampleFn(time.Now())
+		e.applyHermiteRemotePlayers(sampled, selfID, dt)
+	} else {
+		for _, rp := range e.remotePlayers {
+			dx := rp.TargetX - rp.X
+			dy := rp.TargetY - rp.Y
+			rp.X += dx * min(1, dt*10.0)
+			rp.Y += dy * min(1, dt*10.0)
+			if rp.Moving || (dx*dx+dy*dy) > 4.0 {
+				rp.WalkBob += dt * 7.2
+			} else {
+				rp.WalkBob = 0
+			}
+			if rp.BubbleTTL > 0 {
+				rp.BubbleTTL -= dt
+				if rp.BubbleTTL <= 0 {
+					rp.Bubble = ""
+				}
 			}
 		}
 	}
@@ -3182,6 +3189,58 @@ func (e *psEngine) drawGroundShadow(camX, camY int, cx, cy, rx, ry float32) {
 }
 
 // ==================== MULTIPLAYER, A2A COURIER & ACTIVE FISHING ====================
+
+func (e *psEngine) applyHermiteRemotePlayers(wires []psPlayerWire, selfID string, dt float32) {
+	existing := make(map[string]*psRemotePlayer, len(e.remotePlayers))
+	for _, rp := range e.remotePlayers {
+		existing[rp.ID] = rp
+	}
+	next := make([]*psRemotePlayer, 0, len(wires))
+	for _, w := range wires {
+		if w.ID == "" || w.ID == selfID || w.Scene != e.scene {
+			continue
+		}
+		rp, ok := existing[w.ID]
+		if !ok {
+			rp = &psRemotePlayer{ID: w.ID}
+		}
+		rp.Name = w.Name
+		rp.Outfit = w.Outfit
+		rp.Status = w.Status
+		rp.Effect = w.Effect
+		rp.X = w.X
+		rp.Y = w.Y
+		rp.TargetX = w.X
+		rp.TargetY = w.Y
+		rp.VX = w.VX
+		rp.VY = w.VY
+		rp.Facing = w.Facing
+		rp.Moving = w.Moving
+		rp.Fishing = w.Fishing
+		speed := float32(math.Hypot(float64(w.VX), float64(w.VY)))
+		if dt > 0 {
+			if w.Moving || speed > 3.0 {
+				cadence := max(5.2, min(9.6, speed*0.095))
+				rp.WalkBob += dt * cadence
+			} else {
+				rp.WalkBob = 0
+			}
+			if rp.BubbleTTL > 0 {
+				rp.BubbleTTL -= dt
+				if rp.BubbleTTL <= 0 {
+					rp.Bubble = ""
+				}
+			}
+		}
+		if w.Bubble != "" && (w.BubbleSeq != rp.BubbleSeq || w.Bubble != rp.Bubble) {
+			rp.Bubble = w.Bubble
+			rp.BubbleSeq = w.BubbleSeq
+			rp.BubbleTTL = 4.5
+		}
+		next = append(next, rp)
+	}
+	e.remotePlayers = next
+}
 
 func (e *psEngine) syncRemotePlayers(wires []psPlayerWire, selfID string) {
 	existing := make(map[string]*psRemotePlayer, len(e.remotePlayers))

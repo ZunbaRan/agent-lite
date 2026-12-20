@@ -1,0 +1,2023 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="utf-8" />
+ <meta name="viewport" content="width=device-width, initial-scale=1" />
+ <title>演示文稿工坊 · Slides</title>
+ <style>
+:root {
+  color-scheme: light dark;
+  --m3-surface: #F8F9FC;
+  --m3-lowest: #FFFFFF;
+  --m3-low: #F3F4F9;
+  --m3-container: #EDEFF5;
+  --m3-high: #E7E9F0;
+  --m3-highest: #E1E3EA;
+  --m3-ink: #1A1C21;
+  --m3-ink-2: #44474F;
+  --m3-ink-3: #6B6E77;
+  --m3-outline: #DDE0E8;
+  --m3-line: #E2E4EA;
+  --m3-primary: #335CBD;
+  --m3-on-primary: #FFFFFF;
+  --m3-sec-container: #DCE2F7;
+  --m3-on-sec-container: #2B3346;
+  --m3-iris: #6D5A9E;
+  --m3-on-iris: #FFFFFF;
+  --m3-iris-container: #ECE7F8;
+  --m3-on-iris-container: #3F3166;
+  --m3-elev-1: 0 2px 6px -2px rgba(26, 28, 33, 0.08);
+  --m3-elev-2: 0 8px 24px -8px rgba(26, 28, 33, 0.16);
+  --m3-elev-3: 0 24px 48px -16px rgba(26, 28, 33, 0.24);
+  --m3-ochre: #916B23;
+  --seed-dot: var(--m3-ochre);
+  --pass: #1F6E3D;
+  --pass-bg: #DDF3E4;
+  --reject: #6E2B19;
+  --reject-bg: #F9E6DF;
+  --warn: #8C5311;
+  --warn-bg: #FDECC8;
+  --bg: var(--m3-surface);
+  --surface: var(--m3-lowest);
+  --surface-subtle: var(--m3-container);
+  --ink: var(--m3-ink);
+  --muted: var(--m3-ink-2);
+  --line: var(--m3-line);
+  --accent: var(--m3-primary);
+  --accent-ink: var(--m3-on-primary);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-al-skin]) {
+    --m3-surface: #222226;
+    --m3-lowest: #1E1E22;
+    --m3-low: #242429;
+    --m3-container: #2A2A2F;
+    --m3-high: #34343A;
+    --m3-highest: #3C3C43;
+    --m3-ink: #E2E2E7;
+    --m3-ink-2: #B9B9C1;
+    --m3-ink-3: #96969F;
+    --m3-outline: #3A3A41;
+    --m3-line: #333339;
+    --m3-primary: #96B5EE;
+    --m3-on-primary: #14223D;
+    --m3-sec-container: #394052;
+    --m3-on-sec-container: #E2E6F5;
+    --m3-iris: #C4B3F2;
+    --m3-on-iris: #241942;
+    --m3-iris-container: rgba(196, 179, 242, 0.16);
+    --m3-on-iris-container: #E0D5FA;
+    --m3-elev-1: 0 2px 8px -2px rgba(0, 0, 0, 0.32);
+    --m3-elev-2: 0 10px 28px -8px rgba(0, 0, 0, 0.42);
+    --m3-elev-3: 0 24px 48px -16px rgba(0, 0, 0, 0.55);
+    --m3-ochre: #E4BD73;
+    --seed-dot: var(--m3-ochre);
+    --pass: #86EBC0;
+    --pass-bg: rgba(52, 211, 153, 0.16);
+    --reject: #FACAC5;
+    --reject-bg: rgba(242, 139, 130, 0.18);
+    --warn: #FDE073;
+    --warn-bg: rgba(251, 191, 36, 0.16);
+  }
+}
+:root[data-theme="dark"] {
+  --seed-dot: var(--m3-ochre, #E4BD73);
+}
+* { box-sizing: border-box }
+:where(.topbar, .subbar, .thumb-rail, .notes-bar, .source-drawer, .right-rail, .modal-card, .present-controls) :is(strong, b, h1, h2, h3, h4, th) { font-weight: 600 }
+html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(--m3-ink); font: 400 13px/1.5 var(--font-sans); overflow: hidden; -webkit-font-smoothing: antialiased }
+.app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh; width: 100vw; overflow: hidden; background: var(--m3-surface) }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 50px; padding: 8px 14px 4px; background: var(--m3-surface); border: 0; z-index: 30 }
+.brand-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 220px }
+.seed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--seed-dot); flex-shrink: 0 }
+.module-label { font-size: 13px; font-weight: 600; color: var(--m3-ink-2); white-space: nowrap; flex-shrink: 0 }
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 14px; border: 0; font-size: 11.5px; font-weight: 500; background: var(--m3-container); color: var(--m3-ink-2); white-space: nowrap; word-break: keep-all; flex-shrink: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums }
+.badge.pass { background: var(--pass-bg); color: var(--pass) }
+.badge.warn { background: var(--warn-bg); color: var(--warn) }
+.badge.reject { background: var(--reject-bg); color: var(--reject) }
+.deck-title-input { border: 1px solid transparent; background: transparent; color: var(--m3-ink); font: inherit; font-size: 15px; font-weight: 600; padding: 4px 10px; border-radius: 14px; min-width: 130px; max-width: 280px; width: 100%; outline: none; text-overflow: ellipsis; transition: background 0.12s ease, border-color 0.12s ease }
+.deck-title-input:hover { background: var(--m3-container) }
+.deck-title-input:focus { background: var(--m3-lowest); border-color: var(--m3-primary) }
+.seg { display: inline-flex; background: var(--m3-container); padding: 3px; border-radius: 18px; border: 0; box-shadow: none; white-space: nowrap; flex-shrink: 0; position: relative }
+.seg button { border: 0; background: transparent; color: var(--m3-ink-2); padding: 4px 13px; font: inherit; font-size: 12px; font-weight: 500; border-radius: 15px; cursor: pointer; white-space: nowrap; word-break: keep-all; flex-shrink: 0; box-shadow: none }
+.seg button:hover { color: var(--m3-ink) }
+.seg button.active { background: var(--m3-sec-container); color: var(--m3-on-sec-container); font-weight: 600; box-shadow: none }
+.top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex: 1 1 240px; flex-wrap: wrap }
+.btn { border: 0; background: var(--m3-container); color: var(--m3-ink-2); padding: 6px 13px; border-radius: 18px; font: inherit; font-size: 12px; font-weight: 500; line-height: 1.35; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; word-break: keep-all; flex-shrink: 0; box-shadow: none; transition: background 0.12s ease, color 0.12s ease }
+.btn:hover:not(:disabled) { background: var(--m3-high); color: var(--m3-ink) }
+.btn.primary { background: var(--m3-primary); color: var(--m3-on-primary); font-weight: 500 }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.05); color: var(--m3-on-primary) }
+.btn.tonal { background: var(--m3-sec-container); color: var(--m3-on-sec-container); font-weight: 600 }
+.btn.tonal:hover:not(:disabled) { filter: brightness(0.97) }
+.btn.agent-tonal { background: var(--m3-iris-container); color: var(--m3-on-iris-container); font-weight: 600 }
+.btn.agent-tonal:hover:not(:disabled) { filter: brightness(0.97) }
+.btn.pass { background: var(--pass-bg); color: var(--pass) }
+.btn.reject { background: var(--reject-bg); color: var(--reject) }
+.btn.sm { padding: 4px 11px; font-size: 11.5px; line-height: 1.35; border-radius: 14px; white-space: nowrap; word-break: keep-all; flex-shrink: 0 }
+.btn:disabled { opacity: 0.38; cursor: not-allowed }
+.pill-cluster { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 18px; background: var(--m3-container); border: 0; box-shadow: none; white-space: nowrap; flex-shrink: 0 }
+.pill-cluster .btn { background: transparent; padding: 4px 11px; font-size: 11.5px; color: var(--m3-ink-2); border-radius: 15px }
+.pill-cluster .btn:hover:not(:disabled) { background: var(--m3-high); color: var(--m3-ink) }
+.dropdown { position: relative }
+.dropdown-menu { position: absolute; top: calc(100% + 6px); right: 0; min-width: 220px; background: var(--m3-container); border: 0; border-radius: 16px; box-shadow: var(--m3-elev-2); padding: 6px; display: none; flex-direction: column; gap: 2px; z-index: 80; transform-origin: top right }
+.dropdown-menu.open { display: flex; animation: alSlidesPopoverIn 220ms var(--al-out, cubic-bezier(0.16, 1, 0.3, 1)) both }
+.dropdown-item { border: 0; background: transparent; color: var(--m3-ink); text-align: left; padding: 8px 11px; border-radius: 10px; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 10px; white-space: nowrap }
+.dropdown-item:hover { background: var(--m3-high) }
+.dropdown-item .badge { background: var(--m3-lowest) }
+.dropdown-sep { height: 1px; background: var(--m3-line); margin: 3px 6px }
+.subbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 38px; padding: 2px 14px 8px; background: var(--m3-surface); border: 0; z-index: 25; overflow-x: auto }
+.tool-group { display: flex; align-items: center; gap: 7px; flex-shrink: 0 }
+.color-dot-input { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; flex-shrink: 0 }
+.workspace { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 0; overflow: hidden }
+.thumb-rail { background: var(--m3-surface); border: 0; display: flex; flex-direction: column; min-height: 0; user-select: none }
+.rail-top { padding: 4px 12px 8px; border: 0; display: flex; flex-direction: column; gap: 7px }
+.rail-actions-row { display: flex; align-items: center; gap: 2px; background: var(--m3-container); border-radius: 16px; padding: 3px; border: 0 }
+.rail-actions-row .btn { flex: 1 1 auto; justify-content: center; height: 26px; padding: 2px 5px; line-height: 1.2; font-size: 11px; background: transparent; border-radius: 13px; white-space: nowrap; word-break: keep-all; flex-shrink: 0 }
+.rail-actions-row .btn:hover:not(:disabled) { background: var(--m3-high); color: var(--m3-ink) }
+.rail-actions-row .btn.danger-quiet:hover:not(:disabled) { background: var(--reject-bg); color: var(--reject) }
+.thumb-list { flex: 1; overflow-y: auto; padding: 6px 12px 12px; display: flex; flex-direction: column; gap: 8px }
+.thumb-card { border: 2px solid transparent; border-radius: 14px; background: var(--m3-low); padding: 8px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; box-shadow: none; transition: background 0.14s ease, border-color 0.14s ease; position: relative }
+.thumb-card:hover { background: var(--m3-container) }
+.thumb-card.active { background: var(--m3-sec-container); border-color: var(--m3-sec-container); box-shadow: none }
+.thumb-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px }
+.thumb-num { font-weight: 600; color: var(--m3-ink-3); font-variant-numeric: tabular-nums; flex-shrink: 0 }
+.thumb-card.active .thumb-num { color: var(--m3-on-sec-container) }
+.thumb-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--m3-ink) }
+.thumb-card.active .thumb-title { color: var(--m3-on-sec-container); font-weight: 600 }
+.thumb-viewport { width: 192px; height: 108px; border-radius: 8px; overflow: hidden; position: relative; background: #F7F8FC; border: 1px solid var(--m3-outline); margin: 0 auto }
+.thumb-scaler { width: 1920px; height: 1080px; transform: scale(0.1); transform-origin: 0 0; pointer-events: none; overflow: hidden }
+.stage-panel { margin: 0 10px 10px 0; border-radius: 24px; background: var(--m3-lowest); border: 0; box-shadow: none; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 0; min-width: 0 }
+.center-col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--m3-low); box-shadow: none; position: relative }
+.stage-viewport { flex: 1; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 20px 24px; position: relative }
+.stage-frame { box-sizing: content-box; position: relative; border-radius: 12px; border: 1px solid var(--m3-outline); outline: 0; box-shadow: none; background: #F7F8FC; flex-shrink: 0; overflow: hidden }
+.stage-scaler { width: 1920px; height: 1080px; transform-origin: 0 0; position: relative; overflow: hidden }
+.slide-scope-root { width: 1920px; height: 1080px; position: relative; overflow: hidden }
+.slide-scope-root [contenteditable="true"] { outline: 2px dashed rgba(51, 92, 189, 0.65); outline-offset: 4px; border-radius: 4px; cursor: text }
+.slide-scope-root .__slide_selected_el__ { outline: 2.5px solid #335CBD !important; outline-offset: 4px }
+.slide-scope-root .__slide_hover_inspect__ { outline: 3px solid #E03E36 !important; outline-offset: 3px; cursor: crosshair !important }
+.redpen-canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 12; display: none; cursor: crosshair }
+.redpen-canvas.active { display: block }
+.pins-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 14 }
+.slide-pin { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 50%; background: #E03E36; color: #FFFFFF; border: 2px solid #FFFFFF; font-size: 11px; font-weight: 600; display: flex; align-items: center; justify-content: center; box-shadow: var(--m3-elev-1); pointer-events: auto; cursor: pointer }
+.notes-bar { background: var(--m3-lowest); border-top: 1px solid var(--m3-line); padding: 8px 16px; display: flex; align-items: center; gap: 10px }
+.notes-bar.hidden { display: none }
+.notes-input { flex: 1; border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 12px; padding: 6px 14px; font: inherit; font-size: 12px; outline: none; box-shadow: var(--m3-elev-1) }
+.notes-input:focus { border-color: var(--m3-primary) }
+.source-drawer { height: 290px; background: var(--m3-lowest); border-top: 1px solid var(--m3-line); display: none; flex-direction: column; min-height: 180px }
+.source-drawer.open { display: flex }
+.source-head { padding: 7px 16px; background: var(--m3-low); border-bottom: 1px solid var(--m3-line); display: flex; align-items: center; justify-content: space-between; gap: 10px }
+.source-editors { flex: 1; display: grid; grid-template-columns: 1.35fr 1fr; gap: 1px; background: var(--m3-line); min-height: 0 }
+.source-pane { background: var(--m3-lowest); display: flex; flex-direction: column; min-height: 0 }
+.source-pane-label { padding: 5px 12px; font-size: 11px; font-weight: 500; color: var(--m3-ink-2); border-bottom: 1px solid var(--m3-line); font-family: var(--font-mono) }
+.source-textarea { flex: 1; width: 100%; border: 0; background: var(--m3-lowest); color: var(--m3-ink); padding: 10px 12px; font: 400 12px/1.55 var(--font-mono); resize: none; outline: none }
+.right-rail { width: 316px; background: var(--m3-lowest); border-left: 1px solid var(--m3-line); display: flex; flex-direction: column; min-height: 0; box-shadow: none }
+.right-rail.collapsed { display: none }
+.rail-head { padding: 12px 14px 8px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 13px; color: var(--m3-ink) }
+.rail-tabs { display: flex; align-items: center; gap: 16px; padding: 0 14px; border-bottom: 1px solid var(--m3-line) }
+.rail-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--m3-ink-2); font: inherit; font-size: 12px; font-weight: 500; padding: 7px 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px }
+.rail-tab:hover { color: var(--m3-ink) }
+.rail-tab.active { color: var(--m3-primary); border-bottom-color: var(--m3-primary); font-weight: 600 }
+.rail-list { flex: 1; overflow-y: auto; padding: 0 14px; display: flex; flex-direction: column; gap: 0 }
+.cmt-card { border: 0; border-bottom: 1px solid var(--m3-line); background: transparent; border-radius: 0; padding: 12px 0; display: flex; flex-direction: column; gap: 7px; box-shadow: none }
+.cmt-card:last-child { border-bottom: 0 }
+.cmt-quote { background: var(--m3-container); border: 0; border-radius: 12px; padding: 6px 10px; font-size: 11.5px; color: var(--m3-ink-2); display: flex; align-items: center; justify-content: space-between; gap: 6px }
+.cmt-quote-main { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; line-height: 1.4 }
+.cmt-shot { width: 100%; max-height: 130px; object-fit: contain; border-radius: 10px; border: 1px solid var(--m3-outline); background: #111 }
+.rail-compose { padding: 12px 14px; border-top: 1px solid var(--m3-line); background: transparent; display: flex; flex-direction: column; gap: 8px }
+.rail-compose textarea { width: 100%; min-height: 64px; border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 14px; padding: 9px 13px; font: inherit; font-size: 12px; resize: vertical; outline: none; box-shadow: var(--m3-elev-1) }
+.rail-compose textarea:focus { border-color: var(--m3-primary) }
+.present-overlay { position: fixed; inset: 0; background: #07080C; z-index: 200; display: none; flex-direction: column; align-items: center; justify-content: center; overflow: hidden }
+.present-overlay.open { display: flex }
+.present-stage-wrap { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative }
+.present-notes-hud { width: min(1100px, 92vw); margin-bottom: 10px; padding: 10px 16px; border-radius: 14px; background: rgba(20, 23, 32, 0.92); border: 1px solid rgba(255, 255, 255, 0.14); color: #E5E8F0; font-size: 13.5px; line-height: 1.5; display: none }
+.present-notes-hud.open { display: block }
+.present-controls { display: flex; align-items: center; gap: 10px; padding: 7px 14px; margin-bottom: 12px; border-radius: 18px; background: rgba(24, 27, 36, 0.88); border: 1px solid rgba(255, 255, 255, 0.15); color: #F2F4F8; font-size: 12px; flex-wrap: nowrap }
+.present-controls button { border: 0; background: rgba(255, 255, 255, 0.12); color: #FFFFFF; padding: 4px 11px; border-radius: 14px; font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap; word-break: keep-all; flex-shrink: 0 }
+.present-controls button:hover { background: rgba(255, 255, 255, 0.22) }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(26, 28, 33, 0.32); display: none; align-items: center; justify-content: center; z-index: 150; padding: 16px }
+.modal-backdrop.open { display: flex }
+.modal-card { width: min(560px, 100%); max-height: 84vh; overflow-y: auto; background: var(--m3-low); border: 0; border-radius: 20px; padding: 20px 22px; box-shadow: var(--m3-elev-3); display: flex; flex-direction: column; gap: 12px; transform-origin: center top }
+.modal-backdrop.open .modal-card { animation: alSlidesModalIn 240ms var(--al-out, cubic-bezier(0.16, 1, 0.3, 1)) both }
+.modal-item { background: var(--m3-lowest); border: 1px solid var(--m3-outline); border-radius: 14px; padding: 10px 13px; display: flex; justify-content: space-between; align-items: center; gap: 8px }
+.tpl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
+.tpl-btn { border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 14px; padding: 13px; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 5px; box-shadow: none; transition: border-color 0.12s ease, background 0.12s ease }
+.tpl-btn:hover { border-color: var(--m3-primary); background: var(--m3-container) }
+.text-input, .select-input { border: 0; background: var(--m3-container); color: var(--m3-ink); border-radius: 14px; padding: 5px 12px; font: inherit; font-size: 12px; font-weight: 500; outline: none; box-shadow: none }
+.text-input:focus, .select-input:focus { outline: 1.5px solid var(--m3-primary) }
+.toast { position: fixed; right: 18px; bottom: 16px; background: var(--m3-ink); color: var(--m3-lowest); padding: 8px 16px; border-radius: 12px; max-width: min(420px, calc(100vw - 36px)); line-height: 1.45; font-size: 12px; font-weight: 500; box-shadow: var(--m3-elev-3); opacity: 0; transform: translateY(6px); transition: all 0.16s ease; pointer-events: none; z-index: 250 }
+.toast.show { opacity: 1; transform: translateY(0) }
+@keyframes alSlidesPopoverIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.95); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes alSlidesModalIn {
+  from { opacity: 0; transform: translateY(5px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dropdown-menu.open, .modal-backdrop.open .modal-card { animation: none !important; }
+}
+#print-deck-root { display: none }
+@page { size: 1920px 1080px; margin: 0 }
+@media print { html, body { width: 1920px !important; height: auto !important; overflow: visible !important; background: #FFFFFF !important }
+.app, .present-overlay, .modal-backdrop, .toast, #__al_collab_root__ { display: none !important }
+#print-deck-root { display: block !important; width: 1920px !important }
+.print-slide-page { width: 1920px !important; height: 1080px !important; overflow: hidden !important; page-break-after: always; break-after: page; position: relative }
+}
+</style>
+ <style id="scoped-deck-css"></style>
+</head>
+<body>
+ <div class="app">
+  <header class="topbar">
+   <div class="brand-left">
+    <span class="seed-dot" aria-hidden="true"></span>
+    <span class="module-label">演示文稿</span>
+    <input id="deck-title-input" class="deck-title-input" type="text" value="季度战略汇报" aria-label="演示文稿标题" />
+    <span class="badge" id="slide-counter-pill">1 / 1</span>
+    <span class="badge pass" id="save-pill">已保存</span>
+    <span class="badge" id="role-pill" style="display:none"></span>
+   </div>
+   <div class="seg" id="mode-seg" data-al-seg>
+    <button type="button" data-mode="edit" class="active">直接编辑</button>
+    <button type="button" data-mode="annotate">点选·红笔批注</button>
+    <button type="button" data-mode="source">HTML 源码</button>
+   </div>
+   <div class="top-actions">
+    <button type="button" class="btn primary" id="present-btn">▷ 全屏放映</button>
+    <div class="dropdown" id="export-dropdown">
+     <button type="button" class="btn" id="export-menu-btn"><span id="export-btn-label">导出 ▾</span></button>
+     <div class="dropdown-menu" id="export-menu">
+      <button type="button" class="dropdown-item" data-export="pptx">
+       <span>导出 PowerPoint (.pptx)</span>
+       <span class="badge">原生 OOXML</span>
+      </button>
+      <button type="button" class="dropdown-item" data-export="pdf">
+       <span>打印 / 导出高清 PDF</span>
+       <span class="badge">16:9 矢量</span>
+      </button>
+      <div class="dropdown-sep"></div>
+      <button type="button" class="dropdown-item" data-export="html">
+       <span>导出单文件放映 HTML</span>
+       <span class="badge">离线可用</span>
+      </button>
+     </div>
+    </div>
+    <button type="button" class="btn" id="history-btn">历史版本</button>
+    <button type="button" class="btn" id="share-btn">局域网共享</button>
+    <button type="button" class="btn" id="toggle-comments-btn">批注讨论 (<span id="cmt-count">0</span>)</button>
+   </div>
+  </header>
+  <div class="subbar">
+   <!-- Edit tools -->
+   <div class="tool-group" id="edit-tools-group">
+    <div class="pill-cluster">
+     <button type="button" class="btn sm" id="insert-text-btn">+ 插入文本块</button>
+     <button type="button" class="btn sm" id="insert-img-btn">+ 插入图片</button>
+    </div>
+    <div class="pill-cluster">
+     <button type="button" class="btn sm" data-style-act="fontDown" title="减小选中元素字号">A-</button>
+     <button type="button" class="btn sm" data-style-act="fontUp" title="增大选中元素字号">A+</button>
+     <button type="button" class="btn sm" data-style-act="bold" title="切换粗体" style="font-weight:600">B</button>
+     <button type="button" class="btn sm" data-style-act="alignL" title="左对齐">左对齐</button>
+     <button type="button" class="btn sm" data-style-act="alignC" title="居中对齐">居中</button>
+    </div>
+    <div class="pill-cluster" style="padding:3px 12px;gap:10px;">
+     <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:500;color:var(--m3-ink-2);cursor:pointer;">
+      <span>字色</span>
+      <input type="color" id="fg-color-picker" class="color-dot-input" value="#17191F" />
+     </label>
+     <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:500;color:var(--m3-ink-2);cursor:pointer;">
+      <span>背景</span>
+      <input type="color" id="bg-color-picker" class="color-dot-input" value="#F7F8FC" />
+     </label>
+    </div>
+   </div>
+   <!-- Annotate tools -->
+   <div class="tool-group" id="annotate-tools-group" style="display:none;">
+    <div class="seg" id="ann-kind-seg" data-al-seg>
+     <button type="button" data-ann="element" class="active">点选元素锚点</button>
+     <button type="button" data-ann="box">红框圈选区域</button>
+     <button type="button" data-ann="pen">红笔自由圈画</button>
+    </div>
+    <button type="button" class="btn sm" id="clear-marks-btn">清空红笔痕迹</button>
+    <span style="font-size:11.5px;color:var(--m3-ink-3);">在画面上点选元素或红笔圈画后，在右侧填写要求并点击「发给 Agent 修改」</span>
+   </div>
+   <!-- Zoom & Notes toggle -->
+   <div class="tool-group" style="margin-left:auto;">
+    <button type="button" class="btn sm" id="toggle-notes-btn">演讲者备注</button>
+    <select id="zoom-select" class="select-input" style="padding:4px 11px;font-size:11.5px;" aria-label="画布缩放比例">
+     <option value="fit" selected>适应窗口 (1920×1080)</option>
+     <option value="0.5">50%</option>
+     <option value="0.65">65%</option>
+     <option value="0.8">80%</option>
+     <option value="1">100%</option>
+    </select>
+   </div>
+  </div>
+  <div class="workspace">
+   <!-- Left Slide Thumbnail Rail -->
+   <aside class="thumb-rail">
+    <div class="rail-top">
+     <button type="button" class="btn tonal" id="new-slide-btn" style="width:100%;justify-content:center;">+ 新建幻灯片</button>
+     <div class="rail-actions-row">
+      <button type="button" class="btn sm" id="move-up-btn" title="上移当前页">上移</button>
+      <button type="button" class="btn sm" id="move-down-btn" title="下移当前页">下移</button>
+      <button type="button" class="btn sm" id="dup-slide-btn" title="复制当前页">复制本页</button>
+      <button type="button" class="btn sm danger-quiet" id="del-slide-btn" title="删除当前页">删除本页</button>
+     </div>
+    </div>
+    <div class="thumb-list al-scroll-fade" id="thumb-list"></div>
+   </aside>
+   <!-- Main 24px Rounded Inset Panel -->
+   <main class="stage-panel" id="stage-panel">
+    <!-- Center 1920x1080 Widescreen Stage -->
+    <section class="center-col">
+     <div class="stage-viewport" id="stage-viewport">
+      <div class="stage-frame" id="stage-frame" style="width:960px;height:540px;">
+       <div class="stage-scaler" id="stage-scaler" style="transform:scale(0.5);">
+        <div id="slide-stage-root" class="slide-scope-root open-artifacts-slide" data-slide-id=""></div>
+       </div>
+       <canvas id="redpen-canvas" class="redpen-canvas" width="960" height="540"></canvas>
+       <div id="pins-overlay" class="pins-overlay"></div>
+      </div>
+     </div>
+     <div class="notes-bar" id="notes-bar">
+      <span class="badge">演讲者备注</span>
+      <input id="notes-input" class="notes-input" type="text" placeholder="在此编写本页演讲提示词（放映时可按 N 键查看，保存为 <aside> 标签）…" />
+     </div>
+     <div class="source-drawer" id="source-drawer">
+      <div class="source-head">
+       <strong style="font-size:12px;">幻灯片源码与共享样式编辑器 (1920×1080 坐标系)</strong>
+       <div style="display:flex;gap:7px;">
+        <button type="button" class="btn sm tonal" id="apply-source-btn">保存并应用源码 (⌘S)</button>
+        <button type="button" class="btn sm" id="close-source-btn">收起源码</button>
+       </div>
+      </div>
+      <div class="source-editors">
+       <div class="source-pane">
+        <div class="source-pane-label" id="source-html-label">project/slides/01-cover.html</div>
+        <textarea id="source-html-ta" class="source-textarea" spellcheck="false"></textarea>
+       </div>
+       <div class="source-pane">
+        <div class="source-pane-label">project/deck.css (全局共享样式)</div>
+        <textarea id="source-css-ta" class="source-textarea" spellcheck="false"></textarea>
+       </div>
+      </div>
+     </div>
+    </section>
+    <!-- Right Comments & Red-Pen Rail -->
+    <aside class="right-rail collapsed" id="right-rail">
+     <div class="rail-head">
+      <span>批注讨论</span>
+      <button type="button" class="btn sm" id="close-rail-btn">收起</button>
+     </div>
+     <div class="rail-tabs" id="rail-tabs" data-al-tabs>
+      <button type="button" class="rail-tab active" data-cmt-tab="open">待处理 (<span id="rail-open-cnt">0</span>)</button>
+      <button type="button" class="rail-tab" data-cmt-tab="resolved">已解决 (<span id="rail-resolved-cnt">0</span>)</button>
+     </div>
+     <div class="rail-list al-scroll-fade" id="rail-list"></div>
+     <div class="rail-compose">
+      <div class="cmt-quote">
+       <span class="cmt-quote-main">锚点：<strong id="cmt-anchor-label">当前幻灯片</strong></span>
+       <span id="marks-count-badge" class="badge warn" style="display:none">0 处红笔标记</span>
+      </div>
+      <textarea id="cmt-input" placeholder="输入针对本页或圈选区域的改稿意见（如：将三张指标卡改为深色对比底，字号放大）…"></textarea>
+      <div style="display:flex;gap:6px;justify-content:flex-end;">
+       <button type="button" class="btn sm" id="save-cmt-btn">仅存批注</button>
+       <button type="button" class="btn sm agent-tonal" id="send-cmt-agent-btn">发给 Agent 修改</button>
+      </div>
+     </div>
+    </aside>
+   </main>
+  </div>
+ </div>
+ <!-- Fullscreen Presentation Overlay -->
+ <div class="present-overlay" id="present-overlay" tabindex="-1">
+  <div class="present-stage-wrap" id="present-stage-wrap">
+   <div class="stage-frame" id="present-frame" style="border:0;box-shadow:none;outline:0;border-radius:0;">
+    <div class="stage-scaler" id="present-scaler">
+     <div id="present-slide-root" class="slide-scope-root"></div>
+    </div>
+   </div>
+  </div>
+  <div class="present-notes-hud" id="present-notes-hud"></div>
+  <div class="present-controls">
+   <button type="button" id="pres-prev-btn">← 上一页</button>
+   <span id="pres-counter" style="font-variant-numeric:tabular-nums;min-width:56px;text-align:center;">1 / 1</span>
+   <button type="button" id="pres-next-btn">下一页 →</button>
+   <button type="button" id="pres-notes-btn">演讲备注 (N)</button>
+   <button type="button" id="pres-exit-btn">退出放映 (Esc)</button>
+  </div>
+ </div>
+ <!-- Modal for New Slide Templates / History / LAN Share -->
+ <div class="modal-backdrop" id="modal-backdrop">
+  <div class="modal-card" id="modal-card"></div>
+ </div>
+ <!-- Hidden Print Root & File Input -->
+ <div id="print-deck-root"></div>
+ <input type="file" id="slide-img-input" style="display:none" accept="image/*" />
+ <div class="toast" id="toast"></div>
+ <script>
+  (function () {
+   'use strict';
+   const SLIDE_W = 1920;
+   const SLIDE_H = 1080;
+   const clientId = Array.from(crypto.getRandomValues(new Uint8Array(8)))
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+   const state = {
+    session: null,
+    deck: {
+     v: 5,
+     title: '季度战略汇报',
+     lists: 'css',
+     format: { v: 1, shared: ['project/deck.css'] },
+     order: [],
+     slides: []
+    },
+    deckCSS: '',
+    slidesById: {}, // id -> { id, title, file, html }
+    fileHashes: {},
+    activeId: '',
+    mode: 'edit', // 'edit' | 'annotate' | 'source'
+    zoomMode: 'fit',
+    scale: 0.5,
+    annTool: 'element', // 'element' | 'box' | 'pen'
+    marks: [], // red-pen marks in 1920x1080 space
+    drawingMark: null,
+    selectedEl: null,
+    inspectAnchor: '',
+    inspectLabel: '',
+    inspectQuote: '',
+    inspectPoint: null,
+    comments: [],
+    cmtFilter: 'open',
+    presenting: false,
+    presentNotesOpen: false,
+    dirty: false,
+    saving: false
+   };
+   const $ = (id) => document.getElementById(id);
+   function escapeHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+   }
+   function showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove('show'), 2400);
+   }
+   function canEdit() {
+    const role = state.session?.viewer?.role || 'owner';
+    return role === 'owner' || role === 'editor';
+   }
+   function canComment() {
+    const role = state.session?.viewer?.role || 'owner';
+    return role === 'owner' || role === 'editor' || role === 'commenter';
+   }
+   async function apiJson(url, init) {
+    const res = await fetch(url, Object.assign({ cache: 'no-store' }, init || {}));
+    if (!res.ok) {
+     let msg = 'HTTP ' + res.status;
+     try {
+      const j = await res.json();
+      if (j && j.message) msg = j.message;
+     } catch (_) {}
+     const err = new Error(msg);
+     err.status = res.status;
+     throw err;
+    }
+    return res.json();
+   }
+   async function readTextFile(relPath) {
+    const res = await fetch('_api/file?path=' + encodeURIComponent(relPath), { cache: 'no-store' });
+    if (!res.ok) return null;
+    const sha = res.headers.get('x-open-artifacts-sha256');
+    if (sha) state.fileHashes[relPath] = sha;
+    return res.text();
+   }
+   function scopeSlideCSS(rawCss, scopeSelector) {
+    if (!rawCss || !rawCss.trim()) return '';
+    const cleaned = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    let out = '';
+    let pos = 0;
+    while (pos < cleaned.length) {
+     const open = cleaned.indexOf('{', pos);
+     if (open < 0) break;
+     const selRaw = cleaned.slice(pos, open).trim();
+     pos = open + 1;
+     let depth = 1;
+     const bodyStart = pos;
+     while (pos < cleaned.length && depth > 0) {
+      if (cleaned[pos] === '{') depth++;
+      else if (cleaned[pos] === '}') depth--;
+      pos++;
+     }
+     const body = cleaned.slice(bodyStart, pos - 1);
+     if (!selRaw) continue;
+     if (selRaw.startsWith('@keyframes') || selRaw.startsWith('@font-face')) {
+      out += selRaw + '{' + body + '}\n';
+      continue;
+     }
+     if (selRaw.startsWith('@media')) {
+      out += selRaw + '{' + scopeSlideCSS(body, scopeSelector) + '}\n';
+      continue;
+     }
+     if (selRaw.startsWith('@')) continue;
+     const scopedSels = selRaw.split(',').map((s) => {
+      s = s.trim();
+      if (!s) return '';
+      if (s === ':root' || s === 'html' || s === 'body') return scopeSelector;
+      if (s.startsWith('body ') || s.startsWith('html ')) return scopeSelector + ' ' + s.slice(5);
+      return scopeSelector + ' ' + s;
+     }).filter(Boolean).join(', ');
+     if (scopedSels) out += scopedSels + ' {' + body + '}\n';
+    }
+    return out;
+   }
+   function prepareSlideRenderFragment(rawHtml) {
+    if (!rawHtml) return '<section class="slide"><h1>空白幻灯片</h1></section>';
+    const styles = [];
+    let bodyHtml = rawHtml.replace(/<style[^>]*>([\s\S]*?)<\/style>/gi, (_, css) => {
+     styles.push(css);
+     return '';
+    });
+    bodyHtml = bodyHtml.replace(/<script[\s\S]*?<\/script>/gi, '');
+    const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(bodyHtml);
+    if (bodyMatch) bodyHtml = bodyMatch[1];
+    const scopedInline = styles.length
+     ? '<style>' + scopeSlideCSS(styles.join('\n'), '.slide-scope-root') + '</style>'
+     : '';
+    return scopedInline + bodyHtml.trim();
+   }
+   function extractSlideTitleFromHTML(htmlText, fallbackId) {
+    const m = /<(?:h1|h2)[^>]*>([\s\S]*?)<\/(?:h1|h2)>/i.exec(htmlText || '');
+    if (m) {
+     const txt = m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+     if (txt) return txt.slice(0, 32);
+    }
+    return fallbackId || '幻灯片';
+   }
+   function extractSpeakerNotes(htmlText) {
+    const m = /<aside[^>]*>([\s\S]*?)<\/aside>/i.exec(htmlText || '');
+    if (!m) return '';
+    return m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+   }
+   function upsertSpeakerNotesInHTML(htmlText, noteText) {
+    const escaped = escapeHtml(noteText.trim());
+    if (/<aside[^>]*>[\s\S]*?<\/aside>/i.test(htmlText)) {
+     if (!escaped) return htmlText.replace(/\s*<aside[^>]*>[\s\S]*?<\/aside>/i, '');
+     return htmlText.replace(/<aside([^>]*)>[\s\S]*?<\/aside>/i, '<aside$1>' + escaped + '</aside>');
+    }
+    if (!escaped) return htmlText;
+    if (/<\/section>\s*$/i.test(htmlText)) {
+     return htmlText.replace(/<\/section>\s*$/i, '  <aside>' + escaped + '</aside>\n</section>\n');
+    }
+    return htmlText + '\n<aside>' + escaped + '</aside>\n';
+   }
+   function resolveDeckEntries(deckObj, allPathsSet) {
+    const byId = {};
+    const orderIds = [];
+    const reg = (idHint, fileHint, titleHint) => {
+     let id = String(idHint || '').trim();
+     let file = String(fileHint || '').trim().replace(/^\/+/, '').replace(/^project\//, '');
+     if (!id && !file) return '';
+     if (!file) {
+      if (/\.html?$/i.test(id)) {
+       file = id.replace(/^project\//, '');
+       id = file.split('/').pop().replace(/\.html?$/i, '');
+      } else if (allPathsSet.has('project/' + id + '.html') && !allPathsSet.has('project/slides/' + id + '.html')) {
+       file = id + '.html';
+      } else {
+       file = 'slides/' + id + '.html';
+      }
+     } else if (!/\.html?$/i.test(file)) {
+      file = 'slides/' + file.replace(/^slides\//, '') + '.html';
+     }
+     if (!id) id = file.split('/').pop().replace(/\.html?$/i, '');
+     const cur = byId[id] || { id, file, title: '' };
+     if (fileHint || !cur.file) cur.file = file;
+     if (titleHint) cur.title = String(titleHint).trim();
+     byId[id] = cur;
+     return id;
+    };
+    const rawSlides = deckObj.slides || deckObj.pages;
+    const fallbackOrder = [];
+    if (Array.isArray(rawSlides)) {
+     rawSlides.forEach((it) => {
+      if (typeof it === 'string') {
+       const id = reg(it, '', '');
+       if (id) fallbackOrder.push(id);
+      } else if (it && typeof it === 'object') {
+       const id = reg(it.id || it.slug || it.name, it.file || it.path || it.src, it.title || it.label);
+       if (id) fallbackOrder.push(id);
+      }
+     });
+    } else if (rawSlides && typeof rawSlides === 'object') {
+     Object.keys(rawSlides).sort().forEach((k) => {
+      const v = rawSlides[k];
+      const id = typeof v === 'string' ? reg(k, v, '') : reg(k, v?.file || v?.path, v?.title);
+      if (id) fallbackOrder.push(id);
+     });
+    }
+    if (Array.isArray(deckObj.order)) {
+     deckObj.order.forEach((it) => {
+      const id = typeof it === 'string' ? reg(it, '', '') : reg(it?.id, it?.file, it?.title);
+      if (id && !orderIds.includes(id)) orderIds.push(id);
+     });
+    }
+    if (!orderIds.length) {
+     fallbackOrder.forEach((id) => { if (!orderIds.includes(id)) orderIds.push(id); });
+    }
+    return orderIds.map((id) => byId[id]);
+   }
+   async function loadDeckFromServer() {
+    const [filesRes, deckRaw, cssRaw] = await Promise.all([
+     apiJson('_api/files').catch(() => ({ files: {} })),
+     readTextFile('project/deck.json'),
+     readTextFile('project/deck.css')
+    ]);
+    const pathSet = new Set(Object.keys(filesRes.files || {}));
+    if (deckRaw) {
+     try {
+      const parsed = JSON.parse(deckRaw);
+      state.deck = Object.assign({
+       v: 5,
+       title: '季度战略汇报',
+       lists: 'css',
+       format: { v: 1, shared: ['project/deck.css'] },
+       order: []
+      }, parsed);
+     } catch (_) {}
+    }
+    state.deckCSS = cssRaw || '';
+    $('scoped-deck-css').textContent = scopeSlideCSS(state.deckCSS, '.slide-scope-root');
+    let entries = resolveDeckEntries(state.deck, pathSet);
+    if (!entries.length) {
+     Array.from(pathSet).sort().forEach((p) => {
+      if (p.startsWith('project/slides/') && p.endsWith('.html')) {
+       const file = p.slice('project/'.length);
+       const id = file.split('/').pop().replace(/\.html$/i, '');
+       entries.push({ id, file, title: '' });
+      }
+     });
+    }
+    const nextMap = {};
+    await Promise.all(entries.map(async (ent) => {
+     const html = (await readTextFile('project/' + ent.file)) || ('<section id="' + escapeHtml(ent.id) + '" class="slide"><h1>' + escapeHtml(ent.title || ent.id) + '</h1></section>\n');
+     nextMap[ent.id] = {
+      id: ent.id,
+      file: ent.file,
+      title: ent.title || extractSlideTitleFromHTML(html, ent.id),
+      html
+     };
+    }));
+    state.slidesById = nextMap;
+    state.deck.order = entries.map((e) => e.id);
+    if (!state.activeId || !state.slidesById[state.activeId]) {
+     state.activeId = state.deck.order[0] || '';
+    }
+    $('deck-title-input').value = state.deck.title || state.session?.artifact?.title || '演示文稿';
+   }
+   function serializeDeckManifest() {
+    const order = state.deck.order.filter((id) => !!state.slidesById[id]);
+    const slidesMeta = order.map((id) => {
+     const s = state.slidesById[id];
+     return {
+      id: s.id,
+      title: extractSlideTitleFromHTML(s.html, s.title || s.id),
+      file: s.file
+     };
+    });
+    const out = Object.assign({}, state.deck, {
+     v: state.deck.v || 5,
+     title: ($('deck-title-input').value || state.deck.title || '演示文稿').trim(),
+     order,
+     cover: order[0] || '',
+     slides: slidesMeta
+    });
+    return JSON.stringify(out, null, 2) + '\n';
+   }
+   async function publishFiles(filesMap, toastMsg) {
+    if (!canEdit()) {
+     showToast('当前为评审/只读权限，无法直接修改幻灯片源文件');
+     return;
+    }
+    state.saving = true;
+    $('save-pill').textContent = '保存中…';
+    $('save-pill').className = 'badge warn';
+    try {
+     const res = await apiJson('_api/publish', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client: clientId, files: filesMap })
+     });
+     if (res?.hashes) Object.assign(state.fileHashes, res.hashes);
+     state.dirty = false;
+     $('save-pill').textContent = '已保存';
+     $('save-pill').className = 'badge pass';
+     if (toastMsg) showToast(toastMsg);
+    } catch (err) {
+     $('save-pill').textContent = '同步失败';
+     $('save-pill').className = 'badge reject';
+     showToast('保存失败：' + err.message);
+    } finally {
+     state.saving = false;
+    }
+   }
+   function currentSlide() {
+    return state.slidesById[state.activeId] || null;
+   }
+   function captureStageDOMToSlideHTML() {
+    const cur = currentSlide();
+    if (!cur || state.mode !== 'edit') return;
+    const root = $('slide-stage-root');
+    const sec = root.querySelector('section') || root.firstElementChild;
+    if (!sec) return;
+    const clone = sec.cloneNode(true);
+    clone.querySelectorAll('[contenteditable]').forEach((el) => el.removeAttribute('contenteditable'));
+    clone.querySelectorAll('.__slide_selected_el__, .__slide_hover_inspect__').forEach((el) => {
+     el.classList.remove('__slide_selected_el__', '__slide_hover_inspect__');
+     if (!el.className) el.removeAttribute('class');
+    });
+    const origStyles = [];
+    (cur.html || '').replace(/<style[^>]*>[\s\S]*?<\/style>/gi, (m) => { origStyles.push(m); return ''; });
+    let nextHtml = (origStyles.length ? origStyles.join('\n') + '\n' : '') + clone.outerHTML + '\n';
+    nextHtml = upsertSpeakerNotesInHTML(nextHtml, $('notes-input').value);
+    cur.html = nextHtml;
+    cur.title = extractSlideTitleFromHTML(nextHtml, cur.id);
+   }
+   let autoSaveTimer = null;
+   function scheduleAutoSave() {
+    if (!canEdit()) return;
+    state.dirty = true;
+    $('save-pill').textContent = '待保存…';
+    $('save-pill').className = 'badge warn';
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(async () => {
+     captureStageDOMToSlideHTML();
+     const cur = currentSlide();
+     if (!cur) return;
+     $('source-html-ta').value = cur.html;
+     renderThumbnails();
+     await publishFiles({
+      ['project/' + cur.file]: { content: cur.html },
+      'project/deck.json': { content: serializeDeckManifest() }
+     });
+    }, 520);
+   }
+   async function flushSaveNow() {
+    clearTimeout(autoSaveTimer);
+    if (!state.dirty || !canEdit()) return;
+    captureStageDOMToSlideHTML();
+    const cur = currentSlide();
+    if (!cur) return;
+    await publishFiles({
+     ['project/' + cur.file]: { content: cur.html },
+     'project/deck.json': { content: serializeDeckManifest() }
+    });
+   }
+   function updateStageScale() {
+    const vp = $('stage-viewport');
+    if (!vp) return;
+    const padX = 48, padY = 40;
+    const availW = Math.max(240, vp.clientWidth - padX);
+    const availH = Math.max(160, vp.clientHeight - padY);
+    let k = Math.min(availW / SLIDE_W, availH / SLIDE_H);
+    if (state.zoomMode !== 'fit') {
+     const parsed = parseFloat(state.zoomMode);
+     if (parsed > 0) k = parsed;
+    }
+    k = Math.max(0.15, Math.min(1.5, k));
+    state.scale = k;
+    const w = Math.round(SLIDE_W * k);
+    const h = Math.round(SLIDE_H * k);
+    const frame = $('stage-frame');
+    const scaler = $('stage-scaler');
+    frame.style.width = w + 'px';
+    frame.style.height = h + 'px';
+    scaler.style.transform = 'scale(' + k.toFixed(5) + ')';
+    const canvas = $('redpen-canvas');
+    if (canvas.width !== w || canvas.height !== h) {
+     canvas.width = w;
+     canvas.height = h;
+    }
+    drawRedPenOverlay();
+    renderStagePins();
+   }
+   function updatePresentScale() {
+    if (!state.presenting) return;
+    const wrap = $('present-stage-wrap');
+    const availW = Math.max(320, wrap.clientWidth);
+    const availH = Math.max(200, wrap.clientHeight);
+    const k = Math.min(availW / SLIDE_W, availH / SLIDE_H);
+    $('present-frame').style.width = Math.round(SLIDE_W * k) + 'px';
+    $('present-frame').style.height = Math.round(SLIDE_H * k) + 'px';
+    $('present-scaler').style.transform = 'scale(' + k.toFixed(5) + ')';
+   }
+   if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => {
+     updateStageScale();
+     updatePresentScale();
+    });
+    ro.observe($('stage-viewport'));
+    ro.observe(document.body);
+   } else {
+    window.addEventListener('resize', () => { updateStageScale(); updatePresentScale(); });
+   }
+   function renderHeaderStatus() {
+    const idx = Math.max(0, state.deck.order.indexOf(state.activeId));
+    const total = Math.max(1, state.deck.order.length);
+    $('slide-counter-pill').textContent = (idx + 1) + ' / ' + total;
+    const role = state.session?.viewer?.role;
+    const rp = $('role-pill');
+    if (role && role !== 'owner') {
+     rp.style.display = 'inline-flex';
+     rp.textContent = (state.session?.viewer?.name || '访客') + ' · ' +
+      (role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读浏览');
+    } else {
+     rp.style.display = 'none';
+    }
+    const openCmts = state.comments.filter((t) => t.status !== 'resolved').length;
+    $('cmt-count').textContent = String(openCmts);
+    const editable = canEdit();
+    ['new-slide-btn', 'move-up-btn', 'move-down-btn', 'dup-slide-btn', 'del-slide-btn',
+    'insert-text-btn', 'insert-img-btn', 'apply-source-btn'].forEach((id) => {
+     if ($(id)) $(id).disabled = !editable;
+    });
+    $('notes-input').readOnly = !editable;
+    $('deck-title-input').readOnly = !editable;
+   }
+   function renderThumbnails() {
+    const list = $('thumb-list');
+    list.innerHTML = state.deck.order.map((id, idx) => {
+     const s = state.slidesById[id];
+     if (!s) return '';
+     const active = id === state.activeId;
+     const titleTxt = s.title || id;
+     return (
+      '<div class="thumb-card ' + (active ? 'active' : '') + '" data-slide-id="' + escapeHtml(id) + '">' +
+       '<div class="thumb-header">' +
+        '<span class="thumb-num">' + String(idx + 1).padStart(2, '0') + '</span>' +
+        '<span class="thumb-title" title="' + escapeHtml(titleTxt) + '">' + escapeHtml(titleTxt) + '</span>' +
+       '</div>' +
+       '<div class="thumb-viewport">' +
+        '<div class="thumb-scaler slide-scope-root">' + prepareSlideRenderFragment(s.html) + '</div>' +
+       '</div>' +
+      '</div>'
+     );
+    }).join('');
+   }
+   function renderActiveSlideStage() {
+    renderHeaderStatus();
+    const cur = currentSlide();
+    const root = $('slide-stage-root');
+    state.selectedEl = null;
+    if (!cur) {
+     root.dataset.slideId = '';
+     root.innerHTML = '';
+     return;
+    }
+    root.dataset.slideId = cur.id;
+    root.innerHTML = prepareSlideRenderFragment(cur.html);
+    $('notes-input').value = extractSpeakerNotes(cur.html);
+    $('source-html-label').textContent = 'project/' + cur.file;
+    $('source-html-ta').value = cur.html;
+    $('source-css-ta').value = state.deckCSS;
+    if (state.mode === 'edit' && canEdit()) {
+     enableInlineEditingOnStage();
+    }
+    resetAnnotationTarget();
+    updateStageScale();
+    if (state.presenting) renderPresentationSlide();
+   }
+   function enableInlineEditingOnStage() {
+    const root = $('slide-stage-root');
+    const candidates = root.querySelectorAll('h1, h2, h3, h4, p, li, td, th, blockquote, div, span');
+    candidates.forEach((el) => {
+     if (el.tagName === 'ASIDE' || el.closest('aside')) return;
+     const hasBlockChild = Array.from(el.children).some((c) =>
+      ['DIV', 'SECTION', 'UL', 'OL', 'TABLE', 'H1', 'H2', 'H3', 'H4', 'P'].includes(c.tagName)
+     );
+     if (!hasBlockChild && (el.textContent || '').trim().length > 0) {
+      el.setAttribute('contenteditable', 'true');
+      el.setAttribute('spellcheck', 'false');
+     }
+    });
+   }
+   function applyModeUI() {
+    [...$('mode-seg').querySelectorAll('button')].forEach((b) => {
+     b.classList.toggle('active', b.dataset.mode === state.mode);
+    });
+    $('edit-tools-group').style.display = state.mode === 'edit' ? 'flex' : 'none';
+    $('annotate-tools-group').style.display = state.mode === 'annotate' ? 'flex' : 'none';
+    $('source-drawer').classList.toggle('open', state.mode === 'source');
+    const canvas = $('redpen-canvas');
+    const needCanvas = state.mode === 'annotate' && (state.annTool === 'box' || state.annTool === 'pen');
+    canvas.classList.toggle('active', needCanvas);
+    if (state.mode === 'annotate') {
+     $('right-rail').classList.remove('collapsed');
+    }
+    renderActiveSlideStage();
+   }
+   const SLIDE_TEMPLATES = {
+    cover: (num, deckTitle) => ({
+     slug: String(num).padStart(2, '0') + '-cover',
+     title: '章节封面',
+     html: `<section id="${String(num).padStart(2, '0')}-cover" class="slide slide-cover" style="background:#141824;color:#F4F6FB;">
+ <div class="eyebrow">${escapeHtml(deckTitle)} · 专题篇章</div>
+ <h1 class="cover-title">新一代核心业务架构与增长引擎</h1>
+ <p class="cover-sub">以确定性工程标准与实时协同闭环驱动交付质量跃升</p>
+ <aside>本章节聚焦技术架构演进与核心产品体验升级。</aside>
+</section>\n`
+    }),
+    twocol: (num) => ({
+     slug: String(num).padStart(2, '0') + '-comparison',
+     title: '双栏方案对比',
+     html: `<section id="${String(num).padStart(2, '0')}-comparison" class="slide" style="background:#F7F8FC;color:#17191F;">
+ <div class="slide-header">
+  <div style="font-size:20px;font-weight:700;color:#2952B3;">方案架构演进对比</div>
+  <h2>从重型外部依赖转向全自研原生引擎</h2>
+ </div>
+ <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;flex:1;margin-top:36px;">
+  <div style="background:#FFFFFF;border:1px solid #DCE0EC;border-radius:20px;padding:44px;display:flex;flex-direction:column;gap:18px;">
+   <div style="font-size:22px;font-weight:700;color:#8A4F08;">传统打包方案（演进前）</div>
+   <h3 style="margin:0;font-size:34px;">多运行时嵌套与高体积开销</h3>
+   <ul style="margin:0;padding-left:28px;font-size:23px;line-height:1.7;color:#4A4F5C;">
+    <li>前端多套异构框架打包体积超过 50 MB</li>
+    <li>跨语言桥接链路长，离线导出格式受限</li>
+    <li>深浅主题切换存在闪烁与英文残留</li>
+   </ul>
+  </div>
+  <div style="background:#FFFFFF;border:2px solid #2952B3;border-radius:20px;padding:44px;display:flex;flex-direction:column;gap:18px;">
+   <div style="font-size:22px;font-weight:700;color:#136C38;">全自研纯 Go 引擎（当前方案）</div>
+   <h3 style="margin:0;font-size:34px;">零外部依赖 · 原生 OOXML 直出</h3>
+   <ul style="margin:0;padding-left:28px;font-size:23px;line-height:1.7;color:#17191F;">
+    <li>全部 7 套编辑器总大小控制在 900 KB 以内</li>
+    <li>纯 Go 原生直出标准 .pptx / .xlsx / .docx</li>
+    <li>四套 Quiet-M3E 皮肤与局域网彩标毫秒级同步</li>
+   </ul>
+  </div>
+ </div>
+ <aside>对比演进前后的体积、性能以及原生文档格式互通能力。</aside>
+</section>\n`
+    }),
+    metrics: (num) => ({
+     slug: String(num).padStart(2, '0') + '-metrics',
+     title: '关键量化指标',
+     html: `<section id="${String(num).padStart(2, '0')}-metrics" class="slide" style="background:#F7F8FC;color:#17191F;">
+ <div class="slide-header">
+  <div style="font-size:20px;font-weight:700;color:#2952B3;">量化收益看板</div>
+  <h2>核心性能与客户采用率指标</h2>
+ </div>
+ <div class="kpi-row">
+  <div class="kpi-card" style="background:#FFFFFF;border:1px solid #DCE0EC;">
+   <div class="kpi-label">安装包体积缩减</div>
+   <div class="kpi-num">-98.4%</div>
+   <div class="kpi-desc">静态资源从 51.8 MB 精简至不足 0.8 MB，冷启动瞬时完成。</div>
+  </div>
+  <div class="kpi-card" style="background:#FFFFFF;border:1px solid #DCE0EC;">
+   <div class="kpi-label">评审改稿闭环耗时</div>
+   <div class="kpi-num">35 秒</div>
+   <div class="kpi-desc">红笔圈选直达 Agent 会话自动改稿并实时推送刷新。</div>
+  </div>
+  <div class="kpi-card" style="background:#FFFFFF;border:1px solid #DCE0EC;">
+   <div class="kpi-label">跨端格式兼容率</div>
+   <div class="kpi-num">100%</div>
+   <div class="kpi-desc">原生兼容 PowerPoint、WPS 演示与 Apple Keynote。</div>
+  </div>
+ </div>
+ <table style="width:100%;border-collapse:collapse;background:#FFFFFF;border-radius:16px;overflow:hidden;font-size:22px;margin-top:24px;">
+  <thead>
+   <tr style="background:#E9EFFC;color:#17191F;text-align:left;">
+    <th style="padding:18px 24px;">考核维度</th>
+    <th style="padding:18px 24px;">上期基线</th>
+    <th style="padding:18px 24px;">本期达成</th>
+    <th style="padding:18px 24px;">状态</th>
+   </tr>
+  </thead>
+  <tbody>
+   <tr style="border-top:1px solid #DCE0EC;">
+    <td style="padding:16px 24px;font-weight:600;">首屏渲染耗时 (P95)</td>
+    <td style="padding:16px 24px;">420 ms</td>
+    <td style="padding:16px 24px;font-weight:700;color:#2952B3;">38 ms</td>
+    <td style="padding:16px 24px;color:#136C38;font-weight:600;">超额达成</td>
+   </tr>
+   <tr style="border-top:1px solid #DCE0EC;">
+    <td style="padding:16px 24px;font-weight:600;">内网离线可用率</td>
+    <td style="padding:16px 24px;">92.0%</td>
+    <td style="padding:16px 24px;font-weight:700;color:#2952B3;">100.0%</td>
+    <td style="padding:16px 24px;color:#136C38;font-weight:600;">零外部请求</td>
+   </tr>
+  </tbody>
+ </table>
+ <aside>结合上方卡片与下方对比表，说明性能与兼容性的双重收益。</aside>
+</section>\n`
+    }),
+    timeline: (num) => ({
+     slug: String(num).padStart(2, '0') + '-timeline',
+     title: '里程碑推进路线图',
+     html: `<section id="${String(num).padStart(2, '0')}-timeline" class="slide" style="background:#F7F8FC;color:#17191F;">
+ <div class="slide-header">
+  <div style="font-size:20px;font-weight:700;color:#2952B3;">实施路线图</div>
+  <h2>四阶段关键里程碑与交付节奏</h2>
+ </div>
+ <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:28px;margin:auto 0;">
+  <div style="background:#FFFFFF;border:1px solid #DCE0EC;border-top:6px solid #2952B3;border-radius:16px;padding:32px;">
+   <div style="font-size:19px;font-weight:700;color:#2952B3;">阶段一 · Q1</div>
+   <h3 style="font-size:28px;margin:12px 0;">底座收敛</h3>
+   <p style="font-size:20px;line-height:1.55;color:#525866;margin:0;">完成纯 Go 存储层、内容寻址素材库与安全沙箱隔离。</p>
+  </div>
+  <div style="background:#FFFFFF;border:1px solid #DCE0EC;border-top:6px solid #2952B3;border-radius:16px;padding:32px;">
+   <div style="font-size:19px;font-weight:700;color:#2952B3;">阶段二 · Q2</div>
+   <h3 style="font-size:28px;margin:12px 0;">自研工坊</h3>
+   <p style="font-size:20px;line-height:1.55;color:#525866;margin:0;">上线文档、表格、演示、白板与设计系统全中文编辑器。</p>
+  </div>
+  <div style="background:#FFFFFF;border:1px solid #DCE0EC;border-top:6px solid #136C38;border-radius:16px;padding:32px;">
+   <div style="font-size:19px;font-weight:700;color:#136C38;">阶段三 · Q3</div>
+   <h3 style="font-size:28px;margin:12px 0;">多人协同</h3>
+   <p style="font-size:20px;line-height:1.55;color:#525866;margin:0;">开放局域网多色光标、Agent 彗星轨迹与红笔批注回执。</p>
+  </div>
+  <div style="background:#FFFFFF;border:1px solid #DCE0EC;border-top:6px solid #525866;border-radius:16px;padding:32px;">
+   <div style="font-size:19px;font-weight:700;color:#525866;">阶段四 · Q4</div>
+   <h3 style="font-size:28px;margin:12px 0;">规模推广</h3>
+   <p style="font-size:20px;line-height:1.55;color:#525866;margin:0;">沉淀企业品牌设计令牌规范库，覆盖全员日常办公交付。</p>
+  </div>
+ </div>
+ <div style="font-size:20px;color:#525866;display:flex;justify-content:space-between;border-top:1px solid #DCE0EC;padding-top:20px;">
+  <span>当前进度：阶段三联调验收已完成</span>
+  <span>责任人：核心平台架构组</span>
+ </div>
+ <aside>按四个季度梳理核心交付物，明确当前所处阶段与下一步推广动作。</aside>
+</section>\n`
+    })
+   };
+   function uniqueSlideId(baseSlug) {
+    let cand = baseSlug.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase() || 'slide';
+    let n = 2;
+    while (state.slidesById[cand]) {
+     cand = baseSlug + '-' + n;
+     n++;
+    }
+    return cand;
+   }
+   async function createSlideFromTemplate(tplKey) {
+    if (!canEdit()) return;
+    await flushSaveNow();
+    const builder = SLIDE_TEMPLATES[tplKey] || SLIDE_TEMPLATES.metrics;
+    const seed = builder(state.deck.order.length + 1, state.deck.title || '战略汇报');
+    const id = uniqueSlideId(seed.slug);
+    const file = 'slides/' + id + '.html';
+    const html = seed.html.replace(/id="[^"]+"/, 'id="' + id + '"');
+    state.slidesById[id] = { id, file, title: extractSlideTitleFromHTML(html, seed.title), html };
+    const curIdx = state.deck.order.indexOf(state.activeId);
+    if (curIdx >= 0) state.deck.order.splice(curIdx + 1, 0, id);
+    else state.deck.order.push(id);
+    state.activeId = id;
+    closeModal();
+    renderThumbnails();
+    renderActiveSlideStage();
+    const addedCard = [...$('thumb-list').querySelectorAll('.thumb-card')].find((el) => el.dataset.slideId === id);
+    if (addedCard) window.AgentLiteMotion?.sheenOnce?.(addedCard, 'slide-new:' + id);
+    window.AgentLiteMotion?.blurSettle?.($('slide-stage-root'));
+    await publishFiles({
+     ['project/' + file]: { content: html },
+     'project/deck.json': { content: serializeDeckManifest() }
+    }, '已新建幻灯片「' + state.slidesById[id].title + '」');
+   }
+   function openNewSlideModal() {
+    if (!canEdit()) return;
+    $('modal-card').innerHTML =
+     '<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">新建 1920×1080 宽屏幻灯片</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div>' +
+     '<div class="tpl-grid">' +
+      '<button type="button" class="tpl-btn" data-add-tpl="cover"><strong>封面页 (Cover)</strong><span style="font-size:11.5px;color:var(--muted);">深色高对比篇章封面，含眉标、主标题与副标题</span></button>' +
+      '<button type="button" class="tpl-btn" data-add-tpl="twocol"><strong>双栏对比页 (Two-Column)</strong><span style="font-size:11.5px;color:var(--muted);">左右对照卡片布局，适合架构对比与优劣分析</span></button>' +
+      '<button type="button" class="tpl-btn" data-add-tpl="metrics"><strong>核心指标页 (Metrics)</strong><span style="font-size:11.5px;color:var(--muted);">三栏等宽数字 KPI 卡片 + 数据明细对比表格</span></button>' +
+      '<button type="button" class="tpl-btn" data-add-tpl="timeline"><strong>里程碑时间轴 (Timeline)</strong><span style="font-size:11.5px;color:var(--muted);">四阶段横向路线图，清晰展示节奏与交付物</span></button>' +
+     '</div>';
+    $('modal-backdrop').classList.add('open');
+   }
+   async function moveActiveSlide(delta) {
+    if (!canEdit()) return;
+    await flushSaveNow();
+    const idx = state.deck.order.indexOf(state.activeId);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= state.deck.order.length) return;
+    const arr = state.deck.order;
+    const tmp = arr[idx];
+    arr[idx] = arr[nextIdx];
+    arr[nextIdx] = tmp;
+    renderThumbnails();
+    renderHeaderStatus();
+    await publishFiles({ 'project/deck.json': { content: serializeDeckManifest() } }, '已调整幻灯片顺序');
+   }
+   async function duplicateActiveSlide() {
+    if (!canEdit()) return;
+    await flushSaveNow();
+    const cur = currentSlide();
+    if (!cur) return;
+    const newId = uniqueSlideId(cur.id + '-copy');
+    const file = 'slides/' + newId + '.html';
+    const html = cur.html.replace(/id="[^"]+"/, 'id="' + newId + '"');
+    state.slidesById[newId] = { id: newId, file, title: cur.title + ' (副本)', html };
+    const idx = state.deck.order.indexOf(cur.id);
+    state.deck.order.splice(idx + 1, 0, newId);
+    state.activeId = newId;
+    renderThumbnails();
+    renderActiveSlideStage();
+    const dupCard = [...$('thumb-list').querySelectorAll('.thumb-card')].find((el) => el.dataset.slideId === newId);
+    if (dupCard) window.AgentLiteMotion?.sheenOnce?.(dupCard, 'slide-dup:' + newId);
+    window.AgentLiteMotion?.blurSettle?.($('slide-stage-root'));
+    await publishFiles({
+     ['project/' + file]: { content: html },
+     'project/deck.json': { content: serializeDeckManifest() }
+    }, '已复制当前页');
+   }
+   async function deleteActiveSlide() {
+    if (!canEdit()) return;
+    if (state.deck.order.length <= 1) {
+     showToast('演示文稿至少需保留 1 页幻灯片');
+     return;
+    }
+    await flushSaveNow();
+    const cur = currentSlide();
+    if (!cur) return;
+    const idx = state.deck.order.indexOf(cur.id);
+    state.deck.order.splice(idx, 1);
+    delete state.slidesById[cur.id];
+    state.activeId = state.deck.order[Math.min(idx, state.deck.order.length - 1)];
+    renderThumbnails();
+    renderActiveSlideStage();
+    await publishFiles({
+     ['project/' + cur.file]: null,
+     'project/deck.json': { content: serializeDeckManifest() }
+    }, '已删除幻灯片');
+   }
+   function resetAnnotationTarget() {
+    const cur = currentSlide();
+    state.marks = [];
+    state.drawingMark = null;
+    state.inspectAnchor = cur ? ('slide:' + cur.id) : 'slides:deck';
+    state.inspectLabel = cur ? ('第 ' + (state.deck.order.indexOf(cur.id) + 1) + ' 页 · ' + (cur.title || cur.id)) : '演示文稿';
+    state.inspectQuote = '';
+    state.inspectPoint = null;
+    $('cmt-anchor-label').textContent = state.inspectLabel;
+    $('marks-count-badge').style.display = 'none';
+    drawRedPenOverlay();
+   }
+   function drawRedPenOverlay() {
+    const canvas = $('redpen-canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const k = state.scale;
+    const allMarks = state.drawingMark ? state.marks.concat([state.drawingMark]) : state.marks;
+    ctx.save();
+    ctx.strokeStyle = '#E03E36';
+    ctx.fillStyle = 'rgba(224, 62, 54, 0.10)';
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    allMarks.forEach((m) => {
+     if (m.kind === 'box') {
+      const x = m.x * k, y = m.y * k, w = m.w * k, h = m.h * k;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+     } else if (m.kind === 'pen' && Array.isArray(m.points) && m.points.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(m.points[0][0] * k, m.points[0][1] * k);
+      for (let i = 1; i < m.points.length; i++) {
+       ctx.lineTo(m.points[i][0] * k, m.points[i][1] * k);
+      }
+      ctx.stroke();
+     }
+    });
+    ctx.restore();
+   }
+   function buildAnnotatedSlidePNG() {
+    if (!state.marks.length) return null;
+    const outW = 960, outH = 540, ratio = 0.5;
+    const off = document.createElement('canvas');
+    off.width = outW;
+    off.height = outH;
+    const ctx = off.getContext('2d');
+    if (!ctx) return null;
+    const root = $('slide-stage-root');
+    const sec = root.querySelector('section') || root;
+    const rootRect = root.getBoundingClientRect();
+    const cs = getComputedStyle(sec);
+    ctx.fillStyle = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : '#F7F8FC';
+    ctx.fillRect(0, 0, outW, outH);
+    const nodes = sec.querySelectorAll('div, h1, h2, h3, h4, p, li, th, td');
+    nodes.forEach((el) => {
+     if (el.closest('aside')) return;
+     const r = el.getBoundingClientRect();
+     if (!r.width || !r.height) return;
+     const x = ((r.left - rootRect.left) / state.scale) * ratio;
+     const y = ((r.top - rootRect.top) / state.scale) * ratio;
+     const w = (r.width / state.scale) * ratio;
+     const h = (r.height / state.scale) * ratio;
+     const ecs = getComputedStyle(el);
+     if (ecs.backgroundColor && ecs.backgroundColor !== 'rgba(0, 0, 0, 0)') {
+      ctx.fillStyle = ecs.backgroundColor;
+      ctx.fillRect(x, y, w, h);
+     }
+     if (parseFloat(ecs.borderTopWidth) > 0) {
+      ctx.strokeStyle = ecs.borderTopColor || '#DCE0EC';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, y, w, h);
+     }
+     const hasBlockChild = Array.from(el.children).some((c) => ['DIV', 'UL', 'OL', 'TABLE', 'H1', 'H2', 'H3', 'P'].includes(c.tagName));
+     if (!hasBlockChild) {
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt) {
+       const fPx = Math.max(9, Math.round((parseFloat(ecs.fontSize) || 24) * ratio));
+       ctx.fillStyle = ecs.color || '#17191F';
+       ctx.font = (parseInt(ecs.fontWeight, 10) >= 600 ? 'bold ' : '') + fPx + 'px sans-serif';
+       ctx.fillText(txt.slice(0, 48), x + 4, y + fPx + 2, Math.max(40, w - 8));
+      }
+     }
+    });
+    ctx.strokeStyle = '#E03E36';
+    ctx.fillStyle = 'rgba(224, 62, 54, 0.14)';
+    ctx.lineWidth = 3;
+    state.marks.forEach((m) => {
+     if (m.kind === 'box') {
+      ctx.fillRect(m.x * ratio, m.y * ratio, m.w * ratio, m.h * ratio);
+      ctx.strokeRect(m.x * ratio, m.y * ratio, m.w * ratio, m.h * ratio);
+     } else if (m.kind === 'pen' && m.points.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(m.points[0][0] * ratio, m.points[0][1] * ratio);
+      for (let i = 1; i < m.points.length; i++) ctx.lineTo(m.points[i][0] * ratio, m.points[i][1] * ratio);
+      ctx.stroke();
+     }
+    });
+    const dataUrl = off.toDataURL('image/png');
+    return {
+     version: 1,
+     space: { kind: 'slides-stage', unit: 'px', slide: state.activeId },
+     frame: { x: 0, y: 0, w: SLIDE_W, h: SLIDE_H },
+     picture: { png: dataUrl.split(',')[1], width: outW, height: outH },
+     marks: state.marks
+    };
+   }
+   function renderStagePins() {
+    const box = $('pins-overlay');
+    const cur = currentSlide();
+    if (!cur) { box.innerHTML = ''; return; }
+    const openOnSlide = state.comments.filter((t) =>
+     t.status !== 'resolved' &&
+     (t.location?.slideId === cur.id || (t.anchor || '').startsWith('slide:' + cur.id))
+    );
+    box.innerHTML = openOnSlide.map((t, i) => {
+     const nx = typeof t.location?.nx === 'number' ? t.location.nx : Math.min(0.92, 0.82 + (i % 3) * 0.04);
+     const ny = typeof t.location?.ny === 'number' ? t.location.ny : Math.min(0.88, 0.14 + i * 0.08);
+     return '<button type="button" class="slide-pin" style="left:' + (nx * 100).toFixed(1) + '%;top:' + (ny * 100).toFixed(1) + '%" data-pin-thread="' + escapeHtml(t.id) + '" title="#' + t.n + ' ' + escapeHtml(t.label || '') + '">' + t.n + '</button>';
+    }).join('');
+   }
+   function renderPresentationSlide() {
+    const cur = currentSlide();
+    if (!cur) return;
+    $('present-slide-root').innerHTML = prepareSlideRenderFragment(cur.html);
+    const idx = state.deck.order.indexOf(cur.id);
+    $('pres-counter').textContent = (idx + 1) + ' / ' + state.deck.order.length;
+    const notes = extractSpeakerNotes(cur.html);
+    $('present-notes-hud').textContent = notes ? ('演讲提示：' + notes) : '本页暂无演讲者备注';
+    $('present-notes-hud').classList.toggle('open', state.presentNotesOpen);
+    updatePresentScale();
+   }
+   async function enterPresentation() {
+    await flushSaveNow();
+    state.presenting = true;
+    const ov = $('present-overlay');
+    ov.classList.add('open');
+    renderPresentationSlide();
+    try {
+     if (ov.requestFullscreen && !document.fullscreenElement) {
+      await ov.requestFullscreen();
+     }
+    } catch (_) {}
+    ov.focus();
+   }
+   async function exitPresentation() {
+    state.presenting = false;
+    $('present-overlay').classList.remove('open');
+    try {
+     if (document.fullscreenElement) await document.exitFullscreen();
+    } catch (_) {}
+   }
+   function stepPresentation(delta) {
+    const idx = state.deck.order.indexOf(state.activeId);
+    const next = Math.max(0, Math.min(state.deck.order.length - 1, idx + delta));
+    if (next === idx) return;
+    state.activeId = state.deck.order[next];
+    renderThumbnails();
+    renderActiveSlideStage();
+    window.AgentLiteMotion?.blurSettle?.($('present-slide-root'));
+    window.AgentLiteMotion?.blurSettle?.($('slide-stage-root'));
+   }
+   document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && state.presenting) {
+     state.presenting = false;
+     $('present-overlay').classList.remove('open');
+    }
+   });
+   async function handleExport(kind) {
+    $('export-menu').classList.remove('open');
+    await flushSaveNow();
+    if (kind === 'pptx') {
+     const expBtn = $('export-menu-btn');
+     const expLbl = $('export-btn-label');
+     if (expBtn) expBtn.dataset.alBusy = 'true';
+     if (expLbl) {
+      expLbl.textContent = '导出 .pptx…';
+      expLbl.classList.add('al-text-shimmer');
+     }
+     clearTimeout(handleExport._pptxTimer);
+     const a = document.createElement('a');
+     a.href = '_api/slides/export?format=pptx';
+     a.style.display = 'none';
+     document.body.appendChild(a);
+     a.click();
+     a.remove();
+     showToast('正在导出原生 PowerPoint (.pptx)…');
+     handleExport._pptxTimer = setTimeout(() => {
+      if (expBtn) delete expBtn.dataset.alBusy;
+      if (expLbl) {
+       expLbl.classList.remove('al-text-shimmer');
+       expLbl.textContent = '导出 ▾';
+      }
+     }, 950);
+     return;
+    }
+    if (kind === 'pdf') {
+     const printRoot = $('print-deck-root');
+     printRoot.innerHTML = state.deck.order.map((id) => {
+      const s = state.slidesById[id];
+      return s ? ('<div class="print-slide-page slide-scope-root">' + prepareSlideRenderFragment(s.html) + '</div>') : '';
+     }).join('');
+     setTimeout(() => window.print(), 60);
+     return;
+    }
+    if (kind === 'html') {
+     const slidesHtml = state.deck.order.map((id, i) => {
+      const s = state.slidesById[id];
+      return '<div class="deck-page" data-idx="' + i + '" style="display:' + (i === 0 ? 'block' : 'none') + '">' + (s ? s.html : '') + '</div>';
+     }).join('\n');
+     const standalone = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(state.deck.title || '演示文稿')}</title>
+<style>
+ html, body { margin:0; height:100%; background:#090A0F; overflow:hidden; display:flex; align-items:center; justify-content:center; }
+ #stage { width:1920px; height:1080px; transform-origin:center center; position:relative; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,0.6); }
+ aside { display:none; }
+ ${state.deckCSS}
+</style>
+</head>
+<body>
+<div id="stage">${slidesHtml}</div>
+<script>
+ let cur = 0;
+ const pages = document.querySelectorAll('.deck-page');
+ function fit() {
+  const k = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+  document.getElementById('stage').style.transform = 'scale(' + k + ')';
+ }
+ function go(n) {
+  cur = Math.max(0, Math.min(pages.length - 1, n));
+  pages.forEach((p, i) => p.style.display = i === cur ? 'block' : 'none');
+ }
+ window.addEventListener('resize', fit);
+ window.addEventListener('keydown', (e) => {
+  if (['ArrowRight', 'ArrowDown', ' ', 'PageDown'].includes(e.key)) go(cur + 1);
+  if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) go(cur - 1);
+ });
+ fit();
+<\/script>
+</body>
+</html>`;
+     const blob = new Blob([standalone], { type: 'text/html;charset=utf-8' });
+     const a = document.createElement('a');
+     a.href = URL.createObjectURL(blob);
+     a.download = (state.deck.title || 'presentation') + '.html';
+     a.click();
+     URL.revokeObjectURL(a.href);
+     showToast('已导出单文件离线放映 HTML');
+    }
+   }
+   function renderCommentsRail() {
+    renderHeaderStatus();
+    renderStagePins();
+    const openThreads = state.comments.filter((t) => t.status !== 'resolved');
+    const resolvedThreads = state.comments.filter((t) => t.status === 'resolved');
+    if ($('rail-open-cnt')) $('rail-open-cnt').textContent = String(openThreads.length);
+    if ($('rail-resolved-cnt')) $('rail-resolved-cnt').textContent = String(resolvedThreads.length);
+    [...$('rail-tabs').querySelectorAll('.rail-tab')].forEach((b) => {
+     b.classList.toggle('active', b.dataset.cmtTab === state.cmtFilter);
+    });
+    const list = $('rail-list');
+    const shown = state.cmtFilter === 'resolved' ? resolvedThreads : openThreads;
+    if (!shown.length) {
+     list.innerHTML = '<div style="padding:24px 8px;text-align:center;color:var(--m3-ink-3);font-size:12px;">' +
+      (state.cmtFilter === 'resolved' ? '暂无已解决批注记录。' : '暂无未解决批注。<br/>切换到顶部「点选·红笔批注」模式，可在画面上框选区域并一键发给 Agent 修改。') + '</div>';
+     return;
+    }
+    list.innerHTML = shown.map((t) => {
+     const firstMsg = (t.messages && t.messages[0]) || {};
+     const hasPic = firstMsg.annotation && firstMsg.annotation.picture && firstMsg.annotation.picture.file;
+     const picUrl = hasPic
+      ? ('_api/comments/asset?thread=' + encodeURIComponent(t.id) + '&message=' + encodeURIComponent(firstMsg.id) + '&file=' + encodeURIComponent(firstMsg.annotation.picture.file))
+      : '';
+     const quoteTxt = t.detail || t.location?.quote || '';
+     const msgsHtml = (t.messages || []).map((m) => (
+      '<div style="font-size:12.5px;line-height:1.55;"><strong>' + escapeHtml(m.author?.name || '评审') + '：</strong>' + escapeHtml(m.text || '') + '</div>'
+     )).join('');
+     return (
+      '<div class="cmt-card" data-thread-id="' + escapeHtml(t.id) + '" data-thread-slide="' + escapeHtml(t.location?.slideId || '') + '">' +
+       '<div class="cmt-quote">' +
+        '<span class="cmt-quote-main">#' + t.n + ' · ' + escapeHtml(t.label || t.anchor) + '</span>' +
+        (state.cmtFilter !== 'resolved' ? (
+         '<div style="display:flex;gap:4px;flex-shrink:0;">' +
+          '<button type="button" class="btn sm agent-tonal" data-cmt-send="' + escapeHtml(t.id) + '">发给 Agent</button>' +
+          '<button type="button" class="btn sm" data-cmt-resolve="' + escapeHtml(t.id) + '">解决</button>' +
+         '</div>'
+        ) : '<span class="badge pass">已解决</span>') +
+       '</div>' +
+       (quoteTxt ? '<div class="cmt-quote" style="font-style:normal;color:var(--m3-ink-3);">「' + escapeHtml(quoteTxt.slice(0, 64)) + '」</div>' : '') +
+       (picUrl ? '<img class="cmt-shot" src="' + escapeHtml(picUrl) + '" alt="红笔圈画快照" />' : '') +
+       msgsHtml +
+      '</div>'
+     );
+    }).join('');
+   }
+   async function submitSlideComment(sendToAgent) {
+    if (!canComment()) { showToast('当前只读角色无法提交批注'); return; }
+    const text = $('cmt-input').value.trim();
+    if (!text) { showToast('请先输入批注或改稿要求'); return; }
+    await flushSaveNow();
+    const cur = currentSlide();
+    const ann = buildAnnotatedSlidePNG();
+    let nx = 0.86, ny = 0.16;
+    if (state.inspectPoint) {
+     nx = state.inspectPoint.nx;
+     ny = state.inspectPoint.ny;
+    } else if (state.marks.length && state.marks[0].kind === 'box') {
+     nx = Math.min(0.95, Math.max(0.05, (state.marks[0].x + state.marks[0].w / 2) / SLIDE_W));
+     ny = Math.min(0.95, Math.max(0.05, state.marks[0].y / SLIDE_H));
+    }
+    try {
+     const res = await apiJson('_api/comments/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+       input: {
+        anchor: state.inspectAnchor || ('slide:' + (cur?.id || 'cover')),
+        label: state.inspectLabel || (cur?.title || '幻灯片'),
+        detail: state.inspectQuote || undefined,
+        location: { slideId: cur?.id || '', file: cur?.file || '', nx, ny, quote: state.inspectQuote || undefined },
+        text,
+        to: sendToAgent ? ['agent'] : undefined,
+        annotation: ann || undefined
+       }
+      })
+     });
+     $('cmt-input').value = '';
+     resetAnnotationTarget();
+     if (res?.thread) {
+      state.comments.push(res.thread);
+      if (sendToAgent) {
+       await apiJson('_api/comments/send', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ threadId: res.thread.id, userText: text })
+       });
+       showToast('已将红笔批注发给 Agent 修改');
+      } else {
+       showToast('已记录批注 #' + res.thread.n);
+      }
+     }
+     renderCommentsRail();
+     if (res?.thread) {
+      const newCard = [...$('rail-list').querySelectorAll('.cmt-card')].find((el) => el.dataset.threadId === String(res.thread.id));
+      if (newCard) window.AgentLiteMotion?.sheenOnce?.(newCard, 'slide-cmt:' + res.thread.id);
+     }
+    } catch (err) {
+     showToast('提交批注失败：' + err.message);
+    }
+   }
+   function closeModal() { $('modal-backdrop').classList.remove('open'); }
+   async function openHistoryModal() {
+    await flushSaveNow();
+    const card = $('modal-card');
+    card.innerHTML = '<strong style="font-size:15px;">历史版本快照</strong><div style="color:var(--muted);font-size:12px;">正在读取历史记录…</div>';
+    $('modal-backdrop').classList.add('open');
+    try {
+     const res = await apiJson('_api/history');
+     const vers = Array.isArray(res.versions) ? res.versions : [];
+     const rows = vers.length
+      ? vers.map((v) => (
+        '<div class="modal-item">' +
+         '<div><strong>版本 #' + v.n + '</strong> · <span style="font-size:12px;color:var(--muted);">' + escapeHtml(v.author?.name || '作者') + '</span>' +
+         '<div style="font-size:11px;color:var(--muted);">' + escapeHtml(v.at || '') + ' (' + ((v.files || []).length) + ' 处文件变更)</div></div>' +
+         (canEdit() ? '<button type="button" class="btn sm tonal" data-restore-n="' + v.n + '">恢复此版本</button>' : '') +
+        '</div>'
+       )).join('')
+      : '<div style="color:var(--muted);font-size:12.5px;padding:12px 0;">尚无历史版本快照，编辑保存幻灯片后自动记录版本。</div>';
+     card.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">历史版本快照</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div>' +
+      '<div style="display:flex;flex-direction:column;gap:8px;max-height:55vh;overflow-y:auto;">' + rows + '</div>';
+    } catch (err) {
+     card.innerHTML = '<div>读取失败：' + escapeHtml(err.message) + '</div><button type="button" class="btn sm" id="modal-close-btn">关闭</button>';
+    }
+   }
+   async function openShareModal() {
+    const card = $('modal-card');
+    card.innerHTML = '<strong style="font-size:15px;">局域网多人评审共享</strong><div style="color:var(--muted);font-size:12px;">正在获取共享信息…</div>';
+    $('modal-backdrop').classList.add('open');
+    let share = null, parts = [];
+    try { share = await apiJson('_api/share'); } catch (_) {}
+    try {
+     const pRes = await apiJson('_api/participants');
+     parts = Array.isArray(pRes.participants) ? pRes.participants : [];
+    } catch (_) {}
+    renderShareCard(share, parts);
+   }
+   function renderShareCard(share, parts) {
+    const card = $('modal-card');
+    const isOwner = (state.session?.viewer?.role || 'owner') === 'owner';
+    const partsHtml = parts.map((p) => '<span class="badge">' + escapeHtml(p.name === 'Owner' ? '创建者' : p.name) + '</span>').join(' ');
+    if (!share) {
+     card.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">局域网多人评审共享</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div>' +
+      '<p style="margin:0;font-size:12.5px;color:var(--muted);">开启局域网共享后，内网同事可在浏览器中同步查看幻灯片、显示多色署名光标并进行红笔圈画评审。</p>' +
+      (isOwner ? '<div style="font-size:12px;padding:10px;border-radius:8px;background:var(--surface-subtle);">可在工作台侧栏点击「分享」或对 Agent 发送「开启演示文稿局域网共享」获取内网链接。</div>' : '') +
+      '<div><div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">在线成员：</div>' + (partsHtml || '<span class="badge">创建者</span>') + '</div>';
+     return;
+    }
+    const role = share.role || 'commenter';
+    card.innerHTML =
+     '<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">局域网多人评审共享</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div>' +
+     '<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--surface-subtle);border-radius:9px;">' +
+      '<div><strong>内网评审开关</strong><div style="font-size:11.5px;color:var(--muted);">' + (share.enabled ? '已开启内网实时共享' : '未开启') + '</div></div>' +
+      (isOwner ? '<button type="button" class="btn ' + (share.enabled ? 'reject' : 'primary') + '" id="toggle-lan-btn" data-next="' + (!share.enabled) + '" data-role="' + escapeHtml(role) + '">' + (share.enabled ? '关闭共享' : '开启局域网共享') + '</button>' : '') +
+     '</div>' +
+     (isOwner ? (
+      '<div style="display:flex;align-items:center;gap:8px;">' +
+       '<label style="font-size:12px;color:var(--muted);">默认访客权限：</label>' +
+       '<select id="lan-role-sel" class="select-input">' +
+        '<option value="commenter"' + (role === 'commenter' ? ' selected' : '') + '>评审批注（红笔批注与放映，不改源文件）</option>' +
+        '<option value="editor"' + (role === 'editor' ? ' selected' : '') + '>协同编辑（允许共同编辑幻灯片）</option>' +
+        '<option value="viewer"' + (role === 'viewer' ? ' selected' : '') + '>只读放映</option>' +
+       '</select>' +
+      '</div>'
+     ) : '') +
+     (share.enabled && share.url ? (
+      '<div style="display:flex;gap:6px;">' +
+       '<input type="text" class="text-input" style="flex:1;font-family:var(--font-mono);" readonly value="' + escapeHtml(share.url) + '" />' +
+       '<button type="button" class="btn primary" data-copy-text="' + escapeHtml(share.url) + '">复制链接</button>' +
+      '</div>'
+     ) : '') +
+     '<div><div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">参与成员 (' + parts.length + ')：</div><div style="display:flex;gap:6px;flex-wrap:wrap;">' + partsHtml + '</div></div>';
+   }
+   $('deck-title-input').addEventListener('change', async () => {
+    if (!canEdit()) return;
+    state.deck.title = $('deck-title-input').value.trim() || '演示文稿';
+    await publishFiles({ 'project/deck.json': { content: serializeDeckManifest() } }, '已更新文稿标题');
+   });
+   $('mode-seg').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-mode]');
+    if (!btn || btn.dataset.mode === state.mode) return;
+    await flushSaveNow();
+    state.mode = btn.dataset.mode;
+    applyModeUI();
+   });
+   $('zoom-select').addEventListener('change', (e) => {
+    state.zoomMode = e.target.value;
+    updateStageScale();
+   });
+   $('toggle-notes-btn').addEventListener('click', () => {
+    $('notes-bar').classList.toggle('hidden');
+    updateStageScale();
+   });
+   $('notes-input').addEventListener('input', () => { scheduleAutoSave(); });
+   $('thumb-list').addEventListener('click', async (e) => {
+    const card = e.target.closest('.thumb-card[data-slide-id]');
+    if (!card || card.dataset.slideId === state.activeId) return;
+    await flushSaveNow();
+    state.activeId = card.dataset.slideId;
+    renderThumbnails();
+    renderActiveSlideStage();
+    window.AgentLiteMotion?.blurSettle?.($('slide-stage-root'));
+    renderCommentsRail();
+   });
+   $('new-slide-btn').addEventListener('click', openNewSlideModal);
+   $('move-up-btn').addEventListener('click', () => { void moveActiveSlide(-1); });
+   $('move-down-btn').addEventListener('click', () => { void moveActiveSlide(1); });
+   $('dup-slide-btn').addEventListener('click', () => { void duplicateActiveSlide(); });
+   $('del-slide-btn').addEventListener('click', () => { void deleteActiveSlide(); });
+   $('slide-stage-root').addEventListener('input', () => {
+    if (state.mode === 'edit') scheduleAutoSave();
+   });
+   $('slide-stage-root').addEventListener('mouseover', (e) => {
+    if (state.mode !== 'annotate' || state.annTool !== 'element') return;
+    const target = e.target.closest('h1,h2,h3,h4,p,li,td,th,img,table,div,span');
+    $('slide-stage-root').querySelectorAll('.__slide_hover_inspect__').forEach((el) => el.classList.remove('__slide_hover_inspect__'));
+    if (target && target !== $('slide-stage-root')) target.classList.add('__slide_hover_inspect__');
+   });
+   $('slide-stage-root').addEventListener('mouseout', () => {
+    $('slide-stage-root').querySelectorAll('.__slide_hover_inspect__').forEach((el) => el.classList.remove('__slide_hover_inspect__'));
+   });
+   $('slide-stage-root').addEventListener('click', (e) => {
+    const root = $('slide-stage-root');
+    if (state.mode === 'edit') {
+     root.querySelectorAll('.__slide_selected_el__').forEach((el) => el.classList.remove('__slide_selected_el__'));
+     const el = e.target.closest('[contenteditable="true"], img, div, section');
+     if (el && el !== root) {
+      state.selectedEl = el;
+      if (el.tagName !== 'SECTION') el.classList.add('__slide_selected_el__');
+     }
+     return;
+    }
+    if (state.mode === 'annotate' && state.annTool === 'element') {
+     e.preventDefault();
+     const el = e.target.closest('h1,h2,h3,h4,p,li,td,th,img,table,div,span') || root;
+     const cur = currentSlide();
+     const tag = el.tagName.toLowerCase();
+     const quote = (el.textContent || el.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+     const rootRect = root.getBoundingClientRect();
+     const r = el.getBoundingClientRect();
+     state.inspectPoint = {
+      nx: Math.min(0.95, Math.max(0.05, (r.left - rootRect.left + r.width / 2) / Math.max(1, rootRect.width))),
+      ny: Math.min(0.95, Math.max(0.05, (r.top - rootRect.top + 10) / Math.max(1, rootRect.height)))
+     };
+     state.inspectAnchor = 'slide:' + (cur?.id || 'cover') + '#' + tag;
+     state.inspectLabel = (cur?.id || '') + ' · <' + tag + '>' + (quote ? ('「' + quote.slice(0, 14) + '」') : '');
+     state.inspectQuote = quote;
+     $('cmt-anchor-label').textContent = state.inspectLabel;
+     $('right-rail').classList.remove('collapsed');
+     $('cmt-input').focus();
+     showToast('已锚定元素：' + state.inspectLabel);
+    }
+   });
+   $('edit-tools-group').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-style-act]');
+    if (!btn || !canEdit()) return;
+    const el = state.selectedEl || $('slide-stage-root').querySelector('h1, h2');
+    if (!el) { showToast('请先在幻灯片上点击选中一个文本或区块'); return; }
+    const cs = getComputedStyle(el);
+    const act = btn.dataset.styleAct;
+    if (act === 'fontUp' || act === 'fontDown') {
+     const curPx = parseFloat(cs.fontSize) || 28;
+     el.style.fontSize = Math.max(12, Math.min(140, Math.round(curPx + (act === 'fontUp' ? 4 : -4)))) + 'px';
+    } else if (act === 'bold') {
+     el.style.fontWeight = (parseInt(cs.fontWeight, 10) >= 600) ? '400' : '700';
+    } else if (act === 'alignL') {
+     el.style.textAlign = 'left';
+    } else if (act === 'alignC') {
+     el.style.textAlign = 'center';
+    }
+    scheduleAutoSave();
+   });
+   $('fg-color-picker').addEventListener('input', (e) => {
+    if (!canEdit() || !state.selectedEl) return;
+    state.selectedEl.style.color = e.target.value;
+    scheduleAutoSave();
+   });
+   $('bg-color-picker').addEventListener('input', (e) => {
+    if (!canEdit()) return;
+    const target = state.selectedEl || $('slide-stage-root').querySelector('section');
+    if (target) {
+     target.style.background = e.target.value;
+     scheduleAutoSave();
+    }
+   });
+   $('insert-text-btn').addEventListener('click', () => {
+    if (!canEdit()) return;
+    const sec = $('slide-stage-root').querySelector('section');
+    if (!sec) return;
+    const p = document.createElement('p');
+    p.style.cssText = 'font-size:26px;line-height:1.5;margin:16px 0;';
+    p.textContent = '点击此处编辑新增要点内容';
+    p.setAttribute('contenteditable', 'true');
+    const aside = sec.querySelector('aside');
+    if (aside) sec.insertBefore(p, aside);
+    else sec.appendChild(p);
+    p.focus();
+    scheduleAutoSave();
+   });
+   $('insert-img-btn').addEventListener('click', () => {
+    if (!canEdit()) return;
+    $('slide-img-input').value = '';
+    $('slide-img-input').click();
+   });
+   $('slide-img-input').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f || !canEdit()) return;
+    try {
+     const buf = await f.arrayBuffer();
+     const hdrs = { 'content-type': f.type || 'application/octet-stream' };
+     let res = null;
+     try {
+      res = await apiJson('_api/upload?name=' + encodeURIComponent(f.name), { method: 'POST', headers: hdrs, body: buf });
+     } catch (e1) {
+      if (e1.status === 404) {
+       res = await apiJson('_api/assets?name=' + encodeURIComponent(f.name), { method: 'POST', headers: hdrs, body: buf });
+      } else throw e1;
+     }
+     if (res?.url) {
+      const sec = $('slide-stage-root').querySelector('section');
+      if (sec) {
+       const img = document.createElement('img');
+       img.src = res.url;
+       img.alt = f.name;
+       img.style.cssText = 'max-width:640px;max-height:420px;border-radius:14px;object-fit:contain;margin:16px 0;';
+       const aside = sec.querySelector('aside');
+       if (aside) sec.insertBefore(img, aside);
+       else sec.appendChild(img);
+       scheduleAutoSave();
+       showToast('已插入图片 ' + f.name);
+      }
+     }
+    } catch (err) {
+     showToast('上传图片失败：' + err.message);
+    }
+   });
+   $('ann-kind-seg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-ann]');
+    if (!btn) return;
+    state.annTool = btn.dataset.ann;
+    [...$('ann-kind-seg').querySelectorAll('button')].forEach((b) => b.classList.toggle('active', b === btn));
+    $('redpen-canvas').classList.toggle('active', state.annTool === 'box' || state.annTool === 'pen');
+   });
+   $('clear-marks-btn').addEventListener('click', () => { resetAnnotationTarget(); });
+   function canvasCoords1920(ev) {
+    const rect = $('redpen-canvas').getBoundingClientRect();
+    return [
+     Math.max(0, Math.min(SLIDE_W, Math.round((ev.clientX - rect.left) / state.scale))),
+     Math.max(0, Math.min(SLIDE_H, Math.round((ev.clientY - rect.top) / state.scale)))
+    ];
+   }
+   $('redpen-canvas').addEventListener('pointerdown', (e) => {
+    if (state.mode !== 'annotate') return;
+    const [x, y] = canvasCoords1920(e);
+    $('redpen-canvas').setPointerCapture(e.pointerId);
+    if (state.annTool === 'box') {
+     state.drawingMark = { kind: 'box', id: 'm' + Date.now(), x0: x, y0: y, x, y, w: 2, h: 2, color: '#E03E36' };
+    } else if (state.annTool === 'pen') {
+     state.drawingMark = { kind: 'pen', id: 'm' + Date.now(), points: [[x, y]], color: '#E03E36' };
+    }
+   });
+   $('redpen-canvas').addEventListener('pointermove', (e) => {
+    if (!state.drawingMark) return;
+    const [x, y] = canvasCoords1920(e);
+    if (state.drawingMark.kind === 'box') {
+     state.drawingMark.x = Math.min(state.drawingMark.x0, x);
+     state.drawingMark.y = Math.min(state.drawingMark.y0, y);
+     state.drawingMark.w = Math.max(4, Math.abs(x - state.drawingMark.x0));
+     state.drawingMark.h = Math.max(4, Math.abs(y - state.drawingMark.y0));
+    } else if (state.drawingMark.kind === 'pen') {
+     state.drawingMark.points.push([x, y]);
+    }
+    drawRedPenOverlay();
+   });
+   $('redpen-canvas').addEventListener('pointerup', () => {
+    if (!state.drawingMark) return;
+    const m = state.drawingMark;
+    delete m.x0;
+    delete m.y0;
+    state.marks.push(m);
+    state.drawingMark = null;
+    const cur = currentSlide();
+    state.inspectAnchor = 'slide:' + (cur?.id || 'cover') + '#region';
+    state.inspectLabel = (cur?.id || '') + ' · 红笔圈画区域';
+    $('cmt-anchor-label').textContent = state.inspectLabel;
+    $('marks-count-badge').style.display = 'inline-flex';
+    $('marks-count-badge').textContent = state.marks.length + ' 处红笔标记';
+    drawRedPenOverlay();
+    $('right-rail').classList.remove('collapsed');
+    $('cmt-input').focus();
+   });
+   $('apply-source-btn').addEventListener('click', async () => {
+    if (!canEdit()) return;
+    const cur = currentSlide();
+    if (!cur) return;
+    cur.html = $('source-html-ta').value;
+    cur.title = extractSlideTitleFromHTML(cur.html, cur.id);
+    state.deckCSS = $('source-css-ta').value;
+    $('scoped-deck-css').textContent = scopeSlideCSS(state.deckCSS, '.slide-scope-root');
+    renderThumbnails();
+    renderActiveSlideStage();
+    await publishFiles({
+     ['project/' + cur.file]: { content: cur.html },
+     'project/deck.css': { content: state.deckCSS },
+     'project/deck.json': { content: serializeDeckManifest() }
+    }, '已应用并保存幻灯片源码');
+   });
+   $('close-source-btn').addEventListener('click', () => {
+    state.mode = 'edit';
+    applyModeUI();
+   });
+   $('export-menu-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    $('export-menu').classList.toggle('open');
+   });
+   document.addEventListener('click', (e) => {
+    if (!e.target.closest('#export-dropdown')) $('export-menu').classList.remove('open');
+   });
+   $('export-menu').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-export]');
+    if (btn) void handleExport(btn.dataset.export);
+   });
+   $('present-btn').addEventListener('click', () => { void enterPresentation(); });
+   $('pres-prev-btn').addEventListener('click', () => stepPresentation(-1));
+   $('pres-next-btn').addEventListener('click', () => stepPresentation(1));
+   $('pres-notes-btn').addEventListener('click', () => {
+    state.presentNotesOpen = !state.presentNotesOpen;
+    $('present-notes-hud').classList.toggle('open', state.presentNotesOpen);
+   });
+   $('pres-exit-btn').addEventListener('click', () => { void exitPresentation(); });
+   $('history-btn').addEventListener('click', () => { void openHistoryModal(); });
+   $('share-btn').addEventListener('click', () => { void openShareModal(); });
+   $('toggle-comments-btn').addEventListener('click', () => { $('right-rail').classList.toggle('collapsed'); });
+   $('close-rail-btn').addEventListener('click', () => { $('right-rail').classList.add('collapsed'); });
+   $('rail-tabs').addEventListener('click', (e) => {
+    const tb = e.target.closest('.rail-tab[data-cmt-tab]');
+    if (!tb) return;
+    state.cmtFilter = tb.dataset.cmtTab;
+    renderCommentsRail();
+   });
+   $('save-cmt-btn').addEventListener('click', () => { void submitSlideComment(false); });
+   $('send-cmt-agent-btn').addEventListener('click', () => { void submitSlideComment(true); });
+   $('pins-overlay').addEventListener('click', (e) => {
+    const pin = e.target.closest('.slide-pin');
+    if (pin) $('right-rail').classList.remove('collapsed');
+   });
+   $('rail-list').addEventListener('click', async (e) => {
+    const sendBtn = e.target.closest('button[data-cmt-send]');
+    if (sendBtn) {
+     try {
+      await flushSaveNow();
+      await apiJson('_api/comments/send', {
+       method: 'POST',
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify({ threadId: sendBtn.dataset.cmtSend })
+      });
+      showToast('已将该条批注发给 Agent 修改');
+     } catch (err) { showToast('发送失败：' + err.message); }
+     return;
+    }
+    const resBtn = e.target.closest('button[data-cmt-resolve]');
+    if (resBtn) {
+     try {
+      await apiJson('_api/comments/resolve', {
+       method: 'POST',
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify({ threadId: resBtn.dataset.cmtResolve, resolved: true })
+      });
+      await loadComments();
+      renderCommentsRail();
+      showToast('已标记批注为解决');
+     } catch (err) { showToast('操作失败：' + err.message); }
+     return;
+    }
+    const card = e.target.closest('.cmt-card[data-thread-slide]');
+    if (card && card.dataset.threadSlide && state.slidesById[card.dataset.threadSlide]) {
+     const switched = card.dataset.threadSlide !== state.activeId;
+     await flushSaveNow();
+     state.activeId = card.dataset.threadSlide;
+     renderThumbnails();
+     renderActiveSlideStage();
+     if (switched) window.AgentLiteMotion?.blurSettle?.($('slide-stage-root'));
+    }
+   });
+   $('modal-backdrop').addEventListener('click', async (e) => {
+    if (e.target === $('modal-backdrop') || e.target.id === 'modal-close-btn') {
+     closeModal();
+     return;
+    }
+    const tplBtn = e.target.closest('button[data-add-tpl]');
+    if (tplBtn) {
+     await createSlideFromTemplate(tplBtn.dataset.addTpl);
+     return;
+    }
+    const copyBtn = e.target.closest('[data-copy-text]');
+    if (copyBtn) {
+     try { await navigator.clipboard.writeText(copyBtn.dataset.copyText); } catch (_) {}
+     showToast('已复制分享链接');
+     return;
+    }
+    const restoreBtn = e.target.closest('button[data-restore-n]');
+    if (restoreBtn && canEdit()) {
+     const n = Number(restoreBtn.dataset.restoreN);
+     try {
+      await apiJson('_api/history/restore', {
+       method: 'POST',
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify({ n, client: clientId })
+      });
+      closeModal();
+      await loadDeckFromServer();
+      renderThumbnails();
+      renderActiveSlideStage();
+      showToast('已恢复至历史版本 #' + n);
+     } catch (err) { showToast('恢复失败：' + err.message); }
+     return;
+    }
+    if (e.target.id === 'toggle-lan-btn') {
+     const enabled = e.target.dataset.next === 'true';
+     const role = $('lan-role-sel')?.value || e.target.dataset.role || 'commenter';
+     try {
+      const nextShare = await apiJson('_api/share', {
+       method: 'POST',
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify({ enabled, role })
+      });
+      const pRes = await apiJson('_api/participants').catch(() => ({ participants: [] }));
+      renderShareCard(nextShare, pRes.participants || []);
+      showToast(enabled ? '已开启局域网评审共享' : '已关闭共享');
+     } catch (err) { showToast('设置失败：' + err.message); }
+    }
+   });
+   $('modal-card').addEventListener('change', async (e) => {
+    if (e.target.id === 'lan-role-sel') {
+     try {
+      const nextShare = await apiJson('_api/share', {
+       method: 'POST',
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify({ enabled: true, role: e.target.value })
+      });
+      const pRes = await apiJson('_api/participants').catch(() => ({ participants: [] }));
+      renderShareCard(nextShare, pRes.participants || []);
+      showToast('已更新访客权限');
+     } catch (_) {}
+    }
+   });
+   document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+     e.preventDefault();
+     if (state.mode === 'source') $('apply-source-btn').click();
+     else void flushSaveNow();
+     return;
+    }
+    if (state.presenting) {
+     if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter'].includes(e.key)) {
+      e.preventDefault();
+      stepPresentation(1);
+     } else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) {
+      e.preventDefault();
+      stepPresentation(-1);
+     } else if (e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      state.presentNotesOpen = !state.presentNotesOpen;
+      $('present-notes-hud').classList.toggle('open', state.presentNotesOpen);
+     } else if (e.key === 'Escape') {
+      e.preventDefault();
+      void exitPresentation();
+     }
+    }
+   });
+   async function loadComments() {
+    try {
+     const res = await apiJson('_api/comments');
+     state.comments = Array.isArray(res.threads) ? res.threads : [];
+    } catch (_) {
+     state.comments = [];
+    }
+   }
+   function connectSSE() {
+    const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
+    es.addEventListener('files', async () => {
+     if (state.saving || state.dirty) return;
+     await loadDeckFromServer();
+     renderThumbnails();
+     renderActiveSlideStage();
+    });
+    es.addEventListener('comments', (ev) => {
+     try {
+      const threads = JSON.parse(ev.data || '[]');
+      if (Array.isArray(threads)) {
+       state.comments = threads;
+       renderCommentsRail();
+      }
+     } catch (_) {}
+    });
+   }
+   (async function boot() {
+    try { state.session = await apiJson('_api/session'); } catch (_) {}
+    await Promise.all([loadDeckFromServer(), loadComments()]);
+    renderThumbnails();
+    renderActiveSlideStage();
+    renderCommentsRail();
+    connectSSE();
+   })();
+  })();
+ </script>
+</body>
+</html>

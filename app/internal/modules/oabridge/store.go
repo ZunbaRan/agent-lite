@@ -1432,11 +1432,20 @@ type CommentAnnotation struct {
 	PicturePath     string             `json:"-"`
 }
 
+// CommentReplyRef optionally points a reply at the message it answers, so the
+// rail can render a "回复 @name：" prefix and jump to the target.
+type CommentReplyRef struct {
+	ID      string `json:"id"`
+	Author  string `json:"author"`
+	Excerpt string `json:"excerpt,omitempty"`
+}
+
 type CommentMessage struct {
 	ID         string             `json:"id"`
 	Author     CommentAuthor      `json:"author"`
 	Text       string             `json:"text"`
 	At         string             `json:"at"`
+	ReplyTo    *CommentReplyRef   `json:"replyTo,omitempty"`
 	EditedAt   string             `json:"editedAt,omitempty"`
 	To         []string           `json:"to,omitempty"`
 	Reactions  []CommentReaction  `json:"reactions,omitempty"`
@@ -1768,6 +1777,12 @@ func (c *CommentStore) Create(inp CommentCreateInput, author CommentAuthor) (Com
 }
 
 func (c *CommentStore) Reply(threadID, text string, author CommentAuthor, to []string, assignee *string, annotation map[string]any, resolve bool) (CommentThread, error) {
+	return c.ReplyTo(threadID, text, author, to, assignee, annotation, resolve, nil)
+}
+
+// ReplyTo appends a reply that may target an earlier message of the same thread.
+// A target that is empty or no longer exists is dropped rather than rejected.
+func (c *CommentStore) ReplyTo(threadID, text string, author CommentAuthor, to []string, assignee *string, annotation map[string]any, resolve bool, replyTo *CommentReplyRef) (CommentThread, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	disk := c.loadUnlocked()
@@ -1786,6 +1801,14 @@ func (c *CommentStore) Reply(threadID, text string, author CommentAuthor, to []s
 		To:         to,
 		Assignee:   assignee,
 		Annotation: ann,
+	}
+	if replyTo != nil && strings.TrimSpace(replyTo.ID) != "" &&
+		slices.ContainsFunc(disk.Threads[idx].Messages, func(m CommentMessage) bool { return m.ID == replyTo.ID }) {
+		ex := []rune(strings.TrimSpace(replyTo.Excerpt))
+		if len(ex) > 80 {
+			ex = ex[:80]
+		}
+		msg.ReplyTo = &CommentReplyRef{ID: replyTo.ID, Author: strings.TrimSpace(replyTo.Author), Excerpt: string(ex)}
 	}
 	disk.Threads[idx].Messages = append(disk.Threads[idx].Messages, msg)
 	if resolve {

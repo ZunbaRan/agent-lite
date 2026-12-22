@@ -151,7 +151,7 @@ func (s *Server) resolveStudioRoot(ctx context.Context, rawRoot, rawFolder, titl
 }
 
 type artifactStudioInput struct {
-	Action      string               `json:"action" jsonschema:"Operation: create | open | list | write_files | check | generate | install_design_system | upload | db_read | db_write | sheet_read | sheet_update | sheet_export | slides_export | doc_read | doc_write | doc_suggest | doc_export | comments_read | comments_reply | comments_resolve | share_lan."`
+	Action      string               `json:"action" jsonschema:"Operation: create | open | list | write_files | check | delta_check | delta | inspect | generate | install_design_system | upload | db_read | db_write | sheet_read | sheet_update | sheet_export | slides_export | doc_read | doc_write | doc_suggest | doc_export | comments_read | comments_reply | comments_resolve | share_lan."`
 	Type        string               `json:"type,omitempty" jsonschema:"Artifact type for action=create: design | design-system | slides | sheets | whiteboard | verify | docs."`
 	Title       string               `json:"title,omitempty" jsonschema:"Human-readable title for action=create."`
 	Root        string               `json:"root,omitempty" jsonschema:"Artifact folder path (absolute or relative to session workspace)."`
@@ -181,6 +181,10 @@ type artifactStudioInput struct {
 	Enabled     *bool                `json:"enabled,omitempty" jsonschema:"Enable or disable intranet LAN review for action=share_lan."`
 	Role        string               `json:"role,omitempty" jsonschema:"LAN guest permission role for share_lan: commenter (default: view + play prototype + pin/draw comments) | editor (allow co-editing) | viewer (read-only)."`
 	ResetToken  bool                 `json:"reset_token,omitempty" jsonschema:"Rotate LAN invite link token and disconnect previous guests."`
+	ReaderID    string               `json:"reader_id,omitempty" jsonschema:"Optional reader watermark ID for delta_check / delta (defaults to current session ID)."`
+	Scope       string               `json:"scope,omitempty" jsonschema:"Delta slice filter for action=delta: all (default) | comments | files."`
+	MarkRead    *bool                `json:"mark_read,omitempty" jsonschema:"Advance watermark on action=delta (default true)."`
+	Query       string               `json:"query,omitempty" jsonschema:"Keyword search query for action=inspect."`
 }
 
 func (s *Server) addArtifactStudioTools() {
@@ -199,7 +203,7 @@ func (s *Server) addArtifactStudioTools() {
 			bgWorker := isBGWorker(ctx)
 			if bgWorker {
 				switch act {
-				case "list", "scan", "check", "db_read", "sheet_read", "doc_read", "comments_read":
+				case "list", "scan", "check", "delta_check", "inspect", "db_read", "sheet_read", "doc_read", "comments_read":
 				default:
 					return fail("background workers only have read/check access to artifact_studio")
 				}
@@ -492,6 +496,54 @@ func (s *Server) addArtifactStudioTools() {
 					return fail("%v", err)
 				}
 				return respond(info)
+
+			case "delta_check", "beacon":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				if _, err := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); err != nil {
+					return fail("%v", err)
+				}
+				art, ok := bridge.GetByRoot(root)
+				if !ok || art == nil {
+					return fail("artifact not open at %s", root)
+				}
+				readerID := strings.TrimSpace(in.ReaderID)
+				if readerID == "" {
+					readerID = strings.TrimSpace(inv.SessionID)
+				}
+				if readerID == "" {
+					readerID = "default"
+				}
+				return respond(bridge.CheckStudioChanges(art, readerID))
+
+			case "delta":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				if _, err := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); err != nil {
+					return fail("%v", err)
+				}
+				art, ok := bridge.GetByRoot(root)
+				if !ok || art == nil {
+					return fail("artifact not open at %s", root)
+				}
+				readerID := strings.TrimSpace(in.ReaderID)
+				if readerID == "" {
+					readerID = strings.TrimSpace(inv.SessionID)
+				}
+				if readerID == "" {
+					readerID = "default"
+				}
+				markRead := in.MarkRead == nil || *in.MarkRead
+				return respond(bridge.BuildStudioDelta(art, readerID, in.Scope, markRead))
+
+			case "inspect":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
+				if _, err := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); err != nil {
+					return fail("%v", err)
+				}
+				art, ok := bridge.GetByRoot(root)
+				if !ok || art == nil {
+					return fail("artifact not open at %s", root)
+				}
+				return respond(bridge.InspectStudio(art, in.Query, true))
 
 			default:
 				return fail("unknown artifact_studio action %q", in.Action)

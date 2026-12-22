@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	MaxUnpackedBytes = 64 << 20
+	MaxUnpackedBytes = 128 << 20
 	MaxArchiveBytes  = MaxUnpackedBytes + 4<<20
 	MaxModuleFiles   = 1000
 )

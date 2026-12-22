@@ -290,7 +290,7 @@ section.slide aside {
     <h3 style="margin:0 0 12px;font-size:26px;">本阶段关键行动结论</h3>
     <ul style="margin:0;padding-left:28px;font-size:22px;line-height:1.65;color:#2C313D;">
       <li>完成全套自研零依赖办公与设计引擎切换，安装包体积大幅精简并实现 100% 离线可用。</li>
-      <li>打通内网局域网实时多色光标评审与红笔圈画批注闭环，评审反馈直达 Agent 自动改稿。</li>
+      <li>打通内网局域网实时多色光标评审与红笔圈画评论闭环，评审反馈直达 Agent 自动改稿。</li>
     </ul>
   </div>
   <aside>重点解读三项核心量化指标（ARR 增速、交付周期、SLA 可用性），强调质量与效率同步提升。</aside>

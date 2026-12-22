@@ -100,8 +100,6 @@ html:root[data-theme="dark"],html:root[data-al-skin="softdark"],html:root[data-a
 b,strong{font-weight:600;}
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-surface);color:var(--m3-ink);font:400 13px/1.45 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;user-select:none;}
 .app{display:grid;grid-template-rows:auto auto auto 1fr;width:100vw;height:100vh;overflow:hidden;background:var(--m3-surface);}
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;padding:7px 14px 3px;background:var(--m3-surface);border:none;z-index:30;}
-.brand-group{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 240px;}
 .seed-dot{width:7px;height:7px;border-radius:50%;background:var(--seed-moss);flex-shrink:0;}
 .badge{display:inline-block;vertical-align:middle;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:600;line-height:1.4;background:var(--m3-container);color:var(--m3-ink-2);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0;border:none;}
 .badge.brand{background:var(--seed-moss-container);color:var(--seed-on-moss-container);font-weight:600;}
@@ -111,7 +109,6 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 .wb-title-input{border:1px solid transparent;background:transparent;color:var(--m3-ink);font:inherit;font-size:15px;font-weight:600;padding:4px 10px;border-radius:12px;min-width:110px;max-width:300px;width:100%;outline:none;text-overflow:ellipsis;user-select:text;}
 .wb-title-input:hover:not(:disabled){background:var(--m3-high);}
 .wb-title-input:focus{background:var(--m3-lowest);border-color:var(--m3-primary);box-shadow:var(--m3-elev-1);}
-.top-actions{display:flex;align-items:center;gap:7px;flex-shrink:0;}
 .btn{border:1px solid var(--m3-outline);background:transparent;color:var(--m3-ink-2);padding:5px 13px;border-radius:18px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;word-break:keep-all;flex-shrink:0;box-shadow:none;transition:background 0.14s var(--al-out,ease),border-color 0.14s var(--al-out,ease),color 0.14s var(--al-out,ease),transform 0.14s var(--al-spring,ease);}
 .btn:active:not(:disabled){transform:scale(0.97);}
 .btn:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink);}
@@ -188,31 +185,8 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 .h-scrollbar .scroll-thumb{bottom:2px;height:7px;min-width:28px;}
 .collab-anchors{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:4;}
 .collab-cell-anchor{position:absolute;pointer-events:none;}
-.right-rail{width:316px;background:var(--m3-low);border-radius:24px;margin:0 10px 10px 0;border:none;box-shadow:none;display:none;flex-direction:column;min-height:0;overflow:hidden;z-index:22;}
-.right-rail.open{display:flex;}
-.rail-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 6px;background:transparent;border:none;font-weight:600;font-size:13.5px;color:var(--m3-ink);}
-.rail-tabs{display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--m3-line);background:transparent;}
-.rail-tab-btn{border:none;border-bottom:2px solid transparent;background:transparent;color:var(--m3-ink-2);padding:7px 2px 8px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;}
-.rail-tab-btn:hover{color:var(--m3-ink);}
-.rail-tab-btn.active{color:var(--m3-primary);font-weight:600;border-bottom-color:var(--m3-primary);}
-.rail-compose{padding:12px 16px;border-bottom:1px solid var(--m3-line);display:flex;flex-direction:column;gap:8px;background:transparent;}
-.rail-anchor-pill{display:inline-block;max-width:100%;font-size:11px;font-weight:500;line-height:1.45;color:var(--m3-ink-2);background:var(--m3-container);padding:5px 10px;border-radius:12px;align-self:flex-start;border:none;white-space:normal;word-break:break-word;}
 .rail-textarea{width:100%;min-height:62px;resize:vertical;border:1px solid var(--m3-outline);border-radius:14px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:12px;padding:9px 12px;outline:none;box-shadow:var(--m3-elev-1);user-select:text;}
 .rail-textarea:focus{border-color:var(--m3-primary);}
-.rail-list{flex:1;overflow-y:auto;padding:4px 16px 14px;display:flex;flex-direction:column;gap:0;}
-.cmt-card{border:none;border-bottom:1px solid var(--m3-line);border-radius:0;padding:12px 0;background:transparent;box-shadow:none;display:flex;flex-direction:column;gap:7px;}
-.cmt-card:last-child{border-bottom:none;}
-.cmt-card.resolved{opacity:0.62;}
-.cmt-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;}
-.cmt-cell-btn{border:none;background:var(--m3-container);color:var(--m3-ink);font:inherit;font-size:11.5px;font-weight:500;padding:4px 10px;border-radius:10px;cursor:pointer;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.cmt-cell-btn:hover{background:var(--m3-high);}
-.cmt-msg{font-size:12px;line-height:1.5;color:var(--m3-ink);word-break:break-word;user-select:text;}
-.cmt-author{font-weight:600;color:var(--m3-ink-2);margin-right:5px;}
-.cmt-reply-row{display:flex;gap:6px;margin-top:2px;}
-.cmt-reply-input{flex:1;min-width:0;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:11.5px;padding:5px 11px;outline:none;box-shadow:var(--m3-elev-1);user-select:text;}
-.cmt-reply-input:focus{border-color:var(--m3-primary);}
-.cmt-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;}
-.empty-hint{text-align:center;color:var(--m3-ink-3);font-size:12px;padding:28px 12px;line-height:1.6;}
 .bottombar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:40px;padding:0 16px 0 12px;background:var(--m3-low);border-top:1px solid var(--m3-line);z-index:25;}
 .sheet-tabs{display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;min-width:0;flex:1;}
 .sheet-tabs::-webkit-scrollbar{display:none;}
@@ -256,27 +230,39 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 <body>
 <div class="app">
 <header class="topbar">
-<div class="brand-group">
+<div class="brand-group lo-tb-left">
 <span class="seed-dot" aria-hidden="true"></span>
-<span class="badge brand">表格工作簿</span>
+<span class="lo-type-label">表格</span>
 <input id="wb-title-input" class="wb-title-input" type="text" value="未命名工作簿" aria-label="工作簿标题" />
 <span id="save-badge" class="badge pass">已保存</span>
 <span id="role-badge" class="badge" style="display:none;">只读</span>
 </div>
-<div class="top-actions">
-<button id="ask-agent-btn" class="btn iris" type="button" title="让 Agent 自动生成公式、建模或分析当前选区">✦ 让 Agent 分析</button>
-<input id="import-file-input" type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none;" />
-<button id="import-btn" class="btn" type="button">导入 (.xlsx/.csv)</button>
-<button id="share-btn" class="btn" type="button">局域网共享</button>
-<button id="toggle-comments-btn" class="btn tonal" type="button">批注讨论 (<span id="cmt-count">0</span>)</button>
-<div id="export-dropdown" class="dropdown">
-<button id="export-btn" class="btn primary" type="button">导出 ▾</button>
-<div id="export-menu" class="dropdown-menu">
-<button class="dropdown-item" type="button" data-export="xlsx">
-<span>导出 Excel 工作簿</span><span style="color:var(--m3-ink-2)">.xlsx</span>
+<div class="lo-tb-center"></div>
+<div class="top-actions lo-tb-right">
+<button id="share-btn" class="lo-top-btn" type="button">
+<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+<span>共享</span>
 </button>
-<button class="dropdown-item" type="button" data-export="csv">
-<span>导出当前工作表</span><span style="color:var(--m3-ink-2)">.csv</span>
+<button id="toggle-comments-btn" class="lo-top-btn tonal" type="button" title="展开/收起评论栏" aria-pressed="false">
+<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+<span>评论</span>
+<span id="cmt-count" class="lo-cnt-badge" hidden>0</span>
+</button>
+<input id="import-file-input" type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none;" />
+<div id="export-dropdown" class="dropdown lo-more-wrap">
+<button id="export-btn" class="lo-icon-btn" type="button" title="更多操作" aria-label="更多操作">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+</button>
+<div id="export-menu" class="dropdown-menu lo-more-menu">
+<button id="import-btn" class="lo-more-item" type="button">
+<span>导入表格</span><small>.xlsx / .csv</small>
+</button>
+<div class="lo-more-sep"></div>
+<button class="lo-more-item" type="button" data-export="xlsx">
+<span>导出 Excel 工作簿</span><small>.xlsx</small>
+</button>
+<button class="lo-more-item" type="button" data-export="csv">
+<span>导出当前工作表</span><small>.csv</small>
 </button>
 </div>
 </div>
@@ -342,7 +328,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 <button id="autofit-btn" class="tb-btn" type="button" title="根据选中列内容自适应调整列宽">自适应列宽</button>
 </div>
 <button id="insert-chart-btn" class="tb-btn tonal-pill" type="button">+ 插入图表</button>
-<button id="pin-comment-btn" class="tb-btn quiet-pill" type="button">+ 单元格批注</button>
+<button id="pin-comment-btn" class="tb-btn quiet-pill" type="button">+ 单元格评论</button>
 </div>
 <div class="formulabar">
 <input id="addr-input" class="addr-box" type="text" value="A1" aria-label="单元格地址" />
@@ -372,26 +358,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 </div>
 </footer>
 </div>
-<aside id="right-rail" class="right-rail">
-<div class="rail-head">
-<span>批注讨论</span>
-<button id="close-rail-btn" class="btn sm ghost" type="button">收起</button>
-</div>
-<div id="rail-filter-tabs" class="rail-tabs" data-al-tabs role="tablist">
-<button type="button" class="rail-tab-btn active" data-cmt-filter="all">全部</button>
-<button type="button" class="rail-tab-btn" data-cmt-filter="open">待处理</button>
-<button type="button" class="rail-tab-btn" data-cmt-filter="resolved">已解决</button>
-</div>
-<div class="rail-compose">
-<span id="rail-anchor-label" class="rail-anchor-pill">锚点：Sheet1!A1</span>
-<textarea id="new-cmt-text" class="rail-textarea" placeholder="针对当前选中单元格添加评审批注，或发给 Agent 修改公式与数据…"></textarea>
-<div style="display:flex;justify-content:flex-end;gap:6px;">
-<button id="add-cmt-only-btn" class="btn sm tonal" type="button">添加批注</button>
-<button id="add-cmt-agent-btn" class="btn sm iris" type="button">✦ 添加并发给 Agent</button>
-</div>
-</div>
-<div id="rail-list" class="rail-list al-scroll-fade"></div>
-</aside>
+<aside id="right-rail" class="right-rail lo-rail collapsed"><div class="lo-rail-mount" id="lo-rail-mount"></div></aside>
 </div>
 </div>
 <div id="chart-tooltip" class="chart-tooltip"></div>
@@ -475,7 +442,7 @@ scrollY: 0, sel: { r1: 0, c1: 0, r2: 0, c2: 0, ar: 0, ac: 0 },
 editing: false, editRow: 0,
 editCol: 0, editOrigin: 'cell', // 'cell' | 'fx'
 selectedChartId: null, editingChartId: null,
-comments: [], cmtFilter: 'all', rightRailOpen: false,
+comments: [], rail: null, rightRailOpen: false,
 undoStack: [], redoStack: [],
 saving: false, palette: null,
 colPrefix: new Float64Array(TOTAL_COLS + 1), rowCustomMap: [],
@@ -719,7 +686,7 @@ const curFmt = st.numFmt || 'general';
 b.classList.toggle('active', curFmt === b.dataset.numfmt);
 });
 document.querySelectorAll('[data-align]').forEach((b) => { b.classList.toggle('active', st.align === b.dataset.align);
-}); $('rail-anchor-label').textContent = '锚点：' + sh.name + '!' + rangeRef(r1, c1, r2, c2);updateAggregateStatusBar(); }
+}); state.rail?.refreshAnchor();updateAggregateStatusBar(); }
 function updateAggregateStatusBar() { const el = $('status-agg'); const sh = activeSheet();
 const cells = sh.cells || {}; const sr1 = Math.min(state.sel.r1, state.sel.r2);
 const sr2 = Math.max(state.sel.r1, state.sel.r2); const sc1 = Math.min(state.sel.c1, state.sel.c2);
@@ -745,7 +712,7 @@ if (numCount >= 2) { html += `<span>最小: <strong>${fmtN(minVal)}</strong></sp
 } else { const totalUsed = Object.keys(cells).length;
 el.innerHTML = `<span>单元格 <strong>${escapeHtml(rngTxt)}</strong></span>` +
 `<span>当前表非空: <strong>${totalUsed}</strong></span>`;
-} }function startEditingCell(r, c, initialText, origin) { if (!canEdit()) { showToast('当前为只读/批注模式，无法直接修改单元格');return; }
+} }function startEditingCell(r, c, initialText, origin) { if (!canEdit()) { showToast('当前为只读/评论模式，无法直接修改单元格');return; }
 ensureCellVisible(r, c); state.editing = true;state.editRow = r; state.editCol = c;state.editOrigin = origin || 'cell';
 const val = initialText !== undefined ? initialText : rawCellInputString(r, c); $('fx-input').value = val;
 const inp = $('cell-editor'); if (state.editOrigin === 'cell') { const rect = cellScreenRect(r, c);
@@ -940,41 +907,8 @@ return `<button type="button" class="sheet-tab ${active}" data-sheet-idx="${idx}
 (editable ? `<span class="tab-act" data-tab-rename="${idx}" title="重命名工作表">✎</span>` : '') +
 (editable && state.sheets.length > 1 ? `<span class="tab-act" data-tab-del="${idx}" title="删除工作表">✕</span>` : '') +
 `</button>`;
-}).join(''); }function renderCommentsRail() { const openThreads = state.comments.filter((t) => t.status !== 'resolved');
-$('cmt-count').textContent = String(openThreads.length);
-$('rail-filter-tabs')?.querySelectorAll('.rail-tab-btn').forEach((b) => {
-b.classList.toggle('active', b.dataset.cmtFilter === state.cmtFilter);
-});
-const list = $('rail-list');
-const filtered = state.comments.filter((t) => {
-if (state.cmtFilter === 'open') return t.status !== 'resolved';
-if (state.cmtFilter === 'resolved') return t.status === 'resolved';
-return true;
-});
-if (!filtered.length) { list.innerHTML = `<div class="empty-hint">暂无匹配的单元格批注。<br/>选中任意单元格后输入批注，可一键发给 Agent 自动修改公式或扩充表格数据。</div>`;
-return; }const sorted = [...filtered].sort((a, b) => { if ((a.status === 'resolved') !== (b.status === 'resolved')) {
-return a.status === 'resolved' ? 1 : -1; }return (b.n || 0) - (a.n || 0); });list.innerHTML = sorted.map((th) => { const resolved = th.status === 'resolved';
-const anchorClean = String(th.anchor || '').replace(/^cell:/, '') || th.label || 'Sheet1!A1';const msgsHtml = (th.messages || []).map((m) =>
-`<div class="cmt-msg"><span class="cmt-author">${escapeHtml(m.author?.name || '协作成员')}:</span>${escapeHtml(m.text || '')}</div>`
-).join('');
-return `<div class="cmt-card ${resolved ? 'resolved' : ''}" data-thread-id="${escapeHtml(th.id)}">` +
-`<div class="cmt-top">` +
-`<button type="button" class="cmt-cell-btn" data-jump-anchor="${escapeHtml(anchorClean)}" title="${escapeHtml(anchorClean)}">📍 ${escapeHtml(anchorClean)}</button>` +
-`<span class="badge ${resolved ? '' : 'warn'}">#${th.n || ''} ${resolved ? '已解决' : '待处理'}</span>` +
-`</div>` +
-msgsHtml +
-(!resolved && canComment() ? (
-`<div class="cmt-reply-row">` +
-`<input type="text" class="cmt-reply-input" data-reply-for="${escapeHtml(th.id)}" placeholder="回复批注…" />` +
-`<button type="button" class="btn sm tonal" data-cmt-act="reply" data-id="${escapeHtml(th.id)}">回复</button>` +
-`</div>` +
-`<div class="cmt-actions">` +
-`<button type="button" class="btn sm ghost" data-cmt-act="resolve" data-id="${escapeHtml(th.id)}">标记解决</button>` +
-`<button type="button" class="btn sm iris" data-cmt-act="send" data-id="${escapeHtml(th.id)}">✦ 发给 Agent</button>` +
-`</div>`
-) : '') +
-`</div>`;
-}).join(''); }async function apiJson(url, opts) { const res = await fetch(url, opts); const text = await res.text();
+}).join(''); }function syncComments() { state.rail?.setStudioThreads(state.comments); scheduleRender(); }
+async function apiJson(url, opts) { const res = await fetch(url, opts); const text = await res.text();
 let data = {}; try { data = text ? JSON.parse(text) : {}; } catch (_) {}if (!res.ok) { throw new Error(data.message || ('请求失败 (' + res.status + ')')); }
 return data; }function setSaveBadge(kind, label) { const b = $('save-badge'); b.className = 'badge ' + kind;b.textContent = label; }
 function applyServerState(snap) { if (!snap || !Array.isArray(snap.sheets)) return;const prevSheetName = state.sheets[state.activeSheetIdx]?.name;
@@ -1326,25 +1260,11 @@ $('dialog-modal').classList.add('open'); setTimeout(() => $('dialog-text-field')
 } function closeDialog() { $('dialog-modal').classList.remove('open');dialogConfirmFn = null; }$('dialog-cancel-btn').addEventListener('click', closeDialog);
 $('dialog-modal').addEventListener('click', (e) => { if (e.target === $('dialog-modal')) closeDialog(); });
 $('dialog-ok-btn').addEventListener('click', () => { if (dialogConfirmFn) dialogConfirmFn();else closeDialog(); });
-$('ask-agent-btn').addEventListener('click', () => { const sh = activeSheet();
-const rng = sh.name + '!' + rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
-$('dialog-title').textContent = '✦ 让 Agent 建模 / 分析选区'; $('dialog-body').innerHTML =
-`<div class="badge" style="align-self:flex-start;">当前选区：${escapeHtml(rng)}</div>` +
-`<div class="form-field"><label>建模或公式需求</label>` +
-`<textarea id="agent-prompt-field" class="rail-textarea" style="min-height:84px;">请基于工作表 ${escapeHtml(rng)} 构建财务预测公式（使用 SUM / AVERAGE / VLOOKUP 等标准 Excel 公式）并插入可视化图表。</textarea></div>`;
-$('dialog-ok-btn').style.display = 'inline-flex'; $('dialog-ok-btn').textContent = '发送给 Agent';
-dialogConfirmFn = async () => { const prompt = $('agent-prompt-field')?.value.trim(); if (!prompt) return;
-closeDialog(); setSheetsBusy($('ask-agent-btn'), true); try { await apiJson('_api/agent/send', {method: 'POST', headers: { 'content-type': 'application/json' },
-body: JSON.stringify({ deliver: 'send',
-request: { kind: 'request',
-title: '表格建模需求 (' + rng + ')', prompt,
-context: { sheet: sh.name, range: rng } }})
-}); window.AgentLiteMotion?.sheenOnce?.($('ask-agent-btn'), 'agent-analyze:' + (++sheetsMotionSeq)); showToast('已发送给 Agent，计算完成后表格将实时自动更新');} catch (err) { showToast('发送失败：' + err.message); } finally { setTimeout(() => setSheetsBusy($('ask-agent-btn'), false), 800); }}; $('dialog-modal').classList.add('open');
-}); $('share-btn').addEventListener('click', async () => { $('dialog-title').textContent = '局域网协同与评审共享';
+$('share-btn').addEventListener('click', async () => { $('dialog-title').textContent = '局域网协同与评审共享';
 $('dialog-ok-btn').style.display = 'none'; let info = null;try { const res = await fetch('_api/share', { headers: { accept: 'application/json' } });
 if (res.ok) info = await res.json(); } catch (_) {}const renderShareBody = (share) => { if (!share) { $('dialog-body').innerHTML =
 `<p style="margin:0;font-size:12.5px;color:var(--muted);line-height:1.6;">` +
-`开启局域网共享后，同一办公网同事可通过浏览器打开分享链接实时查看公式工作簿、打点单元格批注或多人协同编辑。</p>` +
+`开启局域网共享后，同一办公网同事可通过浏览器打开分享链接实时查看公式工作簿、评论单元格或多人协同编辑。</p>` +
 `<div class="form-field"><label>当前本地访问地址</label>` +
 `<input class="form-input" type="text" readonly value="${escapeHtml(location.href)}" onclick="this.select()" /></div>`;
 return; }const isOwner = (state.session?.viewer?.role || 'owner') === 'owner'; $('dialog-body').innerHTML =
@@ -1355,7 +1275,7 @@ return; }const isOwner = (state.session?.viewer?.role || 'owner') === 'owner'; $
 (isOwner ? (
 `<div class="form-field"><label>访客协同权限</label>` +
 `<select id="lan-role-select" class="form-select">` +
-`<option value="commenter" ${share.role === 'commenter' ? 'selected' : ''}>仅查看与单元格批注（默认安全模式）</option>` +
+`<option value="commenter" ${share.role === 'commenter' ? 'selected' : ''}>仅查看与评论（默认安全模式）</option>` +
 `<option value="editor" ${share.role === 'editor' ? 'selected' : ''}>允许协同编辑表格与公式</option>` +
 `<option value="viewer" ${share.role === 'viewer' ? 'selected' : ''}>仅只读浏览与导出</option>` +
 `</select></div>`
@@ -1376,56 +1296,37 @@ body: JSON.stringify({ enabled: true, role: ev.target.value })
 }); renderShareBody(next);showToast('已更新访客权限'); } catch (err) { showToast(err.message); }
 }); $('lan-copy-btn')?.addEventListener('click', () => { const inp = $('lan-url-field');if (!inp) return; inp.select();
 navigator.clipboard?.writeText(inp.value); showToast('已复制局域网共享链接');}); };renderShareBody(info); $('dialog-modal').classList.add('open');
-}); function setRightRailOpen(open) { state.rightRailOpen = open;
-$('right-rail').classList.toggle('open', open); $('toggle-comments-btn').classList.toggle('active', open);setTimeout(() => scheduleRender(), 10); }
+}); const railPref = LoComments.railPref(location.pathname);
+function setRightRailOpen(open) { state.rightRailOpen = open; railPref.set(open);
+$('right-rail').classList.toggle('collapsed', !open);
+const tb = $('toggle-comments-btn'); tb.classList.toggle('active', open); tb.setAttribute('aria-pressed', String(open));
+setTimeout(() => scheduleRender(), 10); }
 $('toggle-comments-btn').addEventListener('click', () => setRightRailOpen(!state.rightRailOpen));
-$('close-rail-btn').addEventListener('click', () => setRightRailOpen(false));
-$('rail-filter-tabs')?.addEventListener('click', (e) => {
-const b = e.target.closest('button[data-cmt-filter]');
-if (!b) return;
-state.cmtFilter = b.dataset.cmtFilter;
-renderCommentsRail();
-});
-$('pin-comment-btn').addEventListener('click', () => { setRightRailOpen(true); $('new-cmt-text').focus();
-}); async function createCellComment(sendToAgent) { if (!canComment()) {showToast('只读访客无法添加批注'); return;} const text = $('new-cmt-text').value.trim();
-if (!text) { showToast('请输入批注内容'); return;} const sh = activeSheet();const rng = rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
+$('pin-comment-btn').addEventListener('click', () => { setRightRailOpen(true); state.rail.refreshAnchor(); state.rail.focusComposer(); });
+function currentAnchor() { const sh = activeSheet(); return sh.name + '!' + rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2); }
+async function createCellComment(text) { const sh = activeSheet();const rng = rangeRef(state.sel.r1, state.sel.c1, state.sel.r2, state.sel.c2);
 const anchor = sh.name + '!' + rng; const curCell = sh.cells?.[cellRef(state.sel.ar, state.sel.ac)];const detail = curCell
 ? (curCell.f ? `${curCell.f} (当前值: ${formatDisplayCell(curCell)})` : formatDisplayCell(curCell))
-: ''; try { const created = await apiJson('_api/comments/create', {method: 'POST', headers: { 'content-type': 'application/json' },
+: ''; const created = await apiJson('_api/comments/create', {method: 'POST', headers: { 'content-type': 'application/json' },
 body: JSON.stringify({ input: { anchor, label: anchor,
 detail, location: { sheet: sh.name, range: rng, cell: cellRef(state.sel.ar, state.sel.ac) },
-text, to: sendToAgent ? ['agent'] : []
+text, to: []
 } })
-}); $('new-cmt-text').value = '';if (created?.thread) { state.comments.push(created.thread);if (sendToAgent) { setSheetsBusy($('add-cmt-agent-btn'), true); setSheetsBusy($('ask-agent-btn'), true);
-try { await apiJson('_api/comments/send', {
-method: 'POST', headers: { 'content-type': 'application/json' },
-body: JSON.stringify({ threadId: created.thread.id, userText: text })
-}); } finally { setSheetsBusy($('add-cmt-agent-btn'), false); setTimeout(() => setSheetsBusy($('ask-agent-btn'), false), 800); } }} await loadComments();renderCommentsRail();
-if (created?.thread?.id) { const newCard = $('rail-list').querySelector(`.cmt-card[data-thread-id="${CSS.escape(created.thread.id)}"]`);
-if (newCard) window.AgentLiteMotion?.sheenOnce?.(newCard, 'cmt:' + created.thread.id); }
-scheduleRender();
-showToast(sendToAgent ? '已添加单元格批注并发给 Agent' : '已添加单元格批注'); } catch (err) { showToast('批注提交失败：' + err.message);} }
-$('add-cmt-only-btn').addEventListener('click', () => void createCellComment(false));
-$('add-cmt-agent-btn').addEventListener('click', () => void createCellComment(true));
-$('rail-list').addEventListener('click', async (e) => { const jumpBtn = e.target.closest('button[data-jump-anchor]');
-if (jumpBtn) { const { sheet, local } = splitSheetRange(jumpBtn.dataset.jumpAnchor);
+}); if (!created?.thread) throw new Error('评论未保存');
+await loadComments(); return created.thread; }
+function jumpToThread(th) { const { sheet, local } = splitSheetRange(String(th.anchor || '').replace(/^cell:/, '') || th.label || '');
 if (sheet) { const idx = state.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase());
 if (idx >= 0 && idx !== state.activeSheetIdx) { state.activeSheetIdx = idx; rebuildMetrics();renderSheetTabs(); renderCharts();window.AgentLiteMotion?.blurSettle?.($('grid-stage'));} }
 const parsed = parseRangeAddr(local);if (parsed) { state.sel = { r1: parsed.r1, c1: parsed.c1, r2: parsed.r2, c2: parsed.c2, ar: parsed.r1, ac: parsed.c1 };
-ensureCellVisible(parsed.r1, parsed.c1); syncUIFromSelection();scheduleRender(); }return; }
-const actBtn = e.target.closest('button[data-cmt-act]'); if (!actBtn) return;const threadId = actBtn.dataset.id; const act = actBtn.dataset.cmtAct;
-try { if (act === 'reply') {
-const inp = $('rail-list').querySelector(`input[data-reply-for="${CSS.escape(threadId)}"]`);
-const txt = inp?.value.trim() || ''; if (!txt) return;await apiJson('_api/comments/reply', { method: 'POST',
-headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threadId, text: txt })
-}); await loadComments();} else if (act === 'resolve') { await apiJson('_api/comments/resolve', {
-method: 'POST', headers: { 'content-type': 'application/json' },
-body: JSON.stringify({ threadId, resolved: true })
-}); await loadComments();showToast('已标记批注为解决'); } else if (act === 'send') { const cardEl = actBtn.closest('.cmt-card');setSheetsBusy(actBtn, true); setSheetsBusy($('ask-agent-btn'), true);
-try { await apiJson('_api/comments/send', {
-method: 'POST', headers: { 'content-type': 'application/json' },
-body: JSON.stringify({ threadId })
-}); window.AgentLiteMotion?.sheenOnce?.(cardEl || actBtn, 'cmt-send:' + threadId + ':' + (++sheetsMotionSeq)); showToast('已将该单元格批注发给 Agent 处理'); } finally { setSheetsBusy(actBtn, false); setTimeout(() => setSheetsBusy($('ask-agent-btn'), false), 800); } } renderCommentsRail();scheduleRender(); } catch (err) { showToast('操作失败：' + err.message);} });
+ensureCellVisible(parsed.r1, parsed.c1); syncUIFromSelection();scheduleRender(); } }
+state.rail = LoComments.mountStudio($('lo-rail-mount'), { docKey: location.pathname,
+viewer: () => state.session?.viewer, canComment,
+anchor: () => (activeSheet() ? { label: currentAnchor(), clearable: false } : null),
+onClose: () => setRightRailOpen(false),
+onCount: (n) => { const b = $('cmt-count'); b.textContent = String(n); b.hidden = n === 0; },
+emptyHint: '选中单元格后在下方输入；@ 提及 AI 助手可修改公式或扩充数据。',
+create: createCellComment, reload: loadComments, jump: jumpToThread });
+setRightRailOpen(railPref.get());
 const skinObserver = new MutationObserver(() => { refreshSkinPalette(); renderCharts();scheduleRender(); });
 skinObserver.observe(document.documentElement, { attributes: true,
 attributeFilter: ['data-al-skin', 'data-theme', 'data-mode', 'class', 'style']
@@ -1435,17 +1336,17 @@ async function loadWorkbookState() { const snap = await apiJson('_api/sheet/read
 body: JSON.stringify({ kind: 'state' })
 }); applyServerState(snap);} async function loadComments() { try {
 const res = await apiJson('_api/comments'); state.comments = Array.isArray(res.threads) ? res.threads : [];} catch (_) { state.comments = []; }
-} function applyRoleRestrictions() { const editable = canEdit();const role = state.session?.viewer?.role || 'owner'; $('wb-title-input').disabled = !editable;
+syncComments(); } function applyRoleRestrictions() { const editable = canEdit();const role = state.session?.viewer?.role || 'owner'; $('wb-title-input').disabled = !editable;
 $('fx-input').readOnly = !editable; $('import-btn').disabled = !editable;
 $('insert-chart-btn').disabled = !editable; if (!editable) { const rb = $('role-badge');
-rb.style.display = 'inline-block'; rb.textContent = role === 'commenter' ? '仅批注模式' : '只读浏览';} updateUndoButtons();
+rb.style.display = 'inline-block'; rb.textContent = role === 'commenter' ? '可评论' : '只读';} state.rail?.refresh(); updateUndoButtons();
 } function connectSSE() { const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
 es.addEventListener('sheet', async (ev) => { if (state.saving) return;try { const payload = JSON.parse(ev.data || '{}');
 if (payload && Array.isArray(payload.sheets)) { applyServerState(payload); return;} } catch (_) {}try { await loadWorkbookState(); } catch (_) {} });
 es.addEventListener('comments', (ev) => { try { const threads = JSON.parse(ev.data || '[]');
-if (Array.isArray(threads)) { state.comments = threads; renderCommentsRail();scheduleRender(); }} catch (_) {} });} (async function boot() { initColorMenus();
+if (Array.isArray(threads)) { state.comments = threads; syncComments(); }} catch (_) {} });} (async function boot() { initColorMenus();
 refreshSkinPalette(); rebuildMetrics();scheduleRender(); try { state.session = await apiJson('_api/session');} catch (_) {} applyRoleRestrictions();
-try { await Promise.all([loadWorkbookState(), loadComments()]);} catch (err) { showToast('加载工作簿失败：' + err.message); }renderCommentsRail(); connectSSE();
+try { await Promise.all([loadWorkbookState(), loadComments()]);} catch (err) { showToast('加载工作簿失败：' + err.message); } connectSSE();
 if (!state.editing) $('grid-stage').focus(); })();})();
 </script>
 </body>

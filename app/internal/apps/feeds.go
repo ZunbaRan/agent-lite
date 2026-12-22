@@ -53,6 +53,7 @@ type FeedPost struct {
 	Title      string    `json:"title"`
 	Overview   string    `json:"overview"`
 	URL        string    `json:"url,omitempty"`
+	Images     []string  `json:"images,omitempty"`
 	Tags       []string  `json:"tags,omitempty"`
 	Read       bool      `json:"read"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -66,6 +67,7 @@ type NewFeedPost struct {
 	Title      string
 	Overview   string
 	URL        string
+	Images     []string
 	Tags       []string
 }
 
@@ -133,7 +135,7 @@ func buildFeedMonitorPrompt(name, target string) string {
 		"请巡检动态监控源「%s」（监控目标与关键词：%s）。\n"+
 			"要求：\n"+
 			"1. 检索该监控源最新、有实质信息增量的进展或公告；若无新变化请直接输出 NO_REPLY；\n"+
-			"2. 若有新动态，请按条目输出，每条包含清晰标题、核心摘要（Overview，1-2 句话点明关键变化）及原文 URL 链接。",
+			"2. 若有新动态，请按条目输出，每条包含清晰标题、核心摘要（Overview，1-2 句话点明关键变化）及原文 URL 链接；若有关键配图、图表或封面图，可附带 Markdown 图片语法 ![配图](图片URL)。",
 		name, target,
 	)
 }
@@ -323,6 +325,7 @@ func (f *Feeds) AddPost(in NewFeedPost) (FeedPost, error) {
 		Title:      title,
 		Overview:   overview,
 		URL:        strings.TrimSpace(in.URL),
+		Images:     sanitizeFeedImages(in.Images),
 		Tags:       slices.Clone(in.Tags),
 		Read:       false,
 		CreatedAt:  now,
@@ -353,11 +356,95 @@ func (f *Feeds) AddPost(in NewFeedPost) (FeedPost, error) {
 	return post, nil
 }
 
-var feedURLRe = regexp.MustCompile(`https?://[^\s)\]>'"` + "`" + `]+`)
+var (
+	feedURLRe   = regexp.MustCompile(`https?://[^\s)\]>'"` + "`" + `]+`)
+	feedMDImgRe = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+)
+
+const maxFeedPostImages = 8
+
+func isFeedImageExt(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if q := strings.IndexAny(u, "?#"); q >= 0 {
+		u = u[:q]
+	}
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"} {
+		if strings.HasSuffix(u, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeFeedImages(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		v = strings.TrimRight(v, ".,;，。；！")
+		if v == "" {
+			continue
+		}
+		lower := strings.ToLower(v)
+		valid := strings.HasPrefix(lower, "https://") ||
+			strings.HasPrefix(lower, "http://") ||
+			strings.HasPrefix(lower, "data:image/") ||
+			strings.HasPrefix(lower, "file://") ||
+			isFeedImageExt(lower)
+		if !valid || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if len(out) >= maxFeedPostImages {
+			break
+		}
+	}
+	return out
+}
+
+func extractFeedImagesAndArticleURL(body string) (images []string, articleURL string) {
+	var rawImgs []string
+	imgSet := map[string]bool{}
+	for _, m := range feedMDImgRe.FindAllStringSubmatch(body, -1) {
+		if len(m) > 1 {
+			u := strings.TrimRight(strings.TrimSpace(m[1]), ".,;，。；！")
+			if u != "" {
+				rawImgs = append(rawImgs, u)
+				imgSet[u] = true
+			}
+		}
+	}
+	var fallbackURL string
+	for _, m := range feedURLRe.FindAllString(body, -1) {
+		u := strings.TrimRight(strings.TrimSpace(m), ".,;，。；！")
+		if u == "" {
+			continue
+		}
+		if fallbackURL == "" {
+			fallbackURL = u
+		}
+		if imgSet[u] || isFeedImageExt(u) {
+			rawImgs = append(rawImgs, u)
+			imgSet[u] = true
+			continue
+		}
+		if articleURL == "" {
+			articleURL = u
+		}
+	}
+	if articleURL == "" {
+		articleURL = fallbackURL
+	}
+	return sanitizeFeedImages(rawImgs), articleURL
+}
 
 // IngestScheduleOutput parses a completed ScheduledTask's output into one or
-// more structured FeedPosts (extracting title, overview, and first URL) and
-// updates the linked FeedSource's LastRunAt.
+// more structured FeedPosts (extracting title, overview, images, and primary URL)
+// and updates the linked FeedSource's LastRunAt.
 func (f *Feeds) IngestScheduleOutput(sc ScheduledTask, rawBody string) []FeedPost {
 	body := strings.TrimSpace(rawBody)
 	if body == "" || strings.EqualFold(body, "NO_REPLY") {
@@ -374,13 +461,13 @@ func (f *Feeds) IngestScheduleOutput(sc ScheduledTask, rawBody string) []FeedPos
 		srcName = "定时动态"
 	}
 
-	// Extract first URL if present in output.
-	firstURL := ""
-	if m := feedURLRe.FindString(body); m != "" {
-		firstURL = strings.TrimRight(m, ".,;，。；！")
+	images, firstURL := extractFeedImagesAndArticleURL(body)
+	cleanedBody := strings.TrimSpace(feedMDImgRe.ReplaceAllString(body, ""))
+	if cleanedBody == "" {
+		cleanedBody = body
 	}
 
-	lines := strings.Split(body, "\n")
+	lines := strings.Split(cleanedBody, "\n")
 	title := ""
 	var rest []string
 	for _, ln := range lines {
@@ -397,7 +484,7 @@ func (f *Feeds) IngestScheduleOutput(sc ScheduledTask, rawBody string) []FeedPos
 	}
 	overview := strings.TrimSpace(strings.Join(rest, "\n"))
 	if overview == "" {
-		overview = body
+		overview = cleanedBody
 	}
 	if title == "" {
 		title = srcName + " · 最新巡检摘要"
@@ -410,6 +497,7 @@ func (f *Feeds) IngestScheduleOutput(sc ScheduledTask, rawBody string) []FeedPos
 		Title:      title,
 		Overview:   overview,
 		URL:        firstURL,
+		Images:     images,
 	})
 	if err != nil {
 		return nil
@@ -430,6 +518,8 @@ func (f *Feeds) ListPosts(sourceID string, unreadOnly bool) []FeedPost {
 		if unreadOnly && p.Read {
 			continue
 		}
+		p.Images = slices.Clone(p.Images)
+		p.Tags = slices.Clone(p.Tags)
 		out = append(out, p)
 	}
 	f.mu.RUnlock()

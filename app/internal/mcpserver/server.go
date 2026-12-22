@@ -27,6 +27,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
 	"agentlite/internal/modules/oabridge"
+	"agentlite/internal/modules/strictoffice"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/scriptcheck"
 	"agentlite/internal/sysmgr"
@@ -191,6 +192,12 @@ type Server struct {
 	studioBridge   *oabridge.Server
 	ownsStudioSrv  bool
 	onStudioOpened func(sessionID string, res oabridge.OpenResult)
+
+	strictOfficeMu       sync.Mutex
+	strictOfficeBridge   *strictoffice.Server
+	strictOfficeProvider func() *strictoffice.Server
+	ownsStrictOfficeSrv  bool
+	onStrictOfficeOpened func(sessionID string, res strictoffice.OpenFileResult)
 }
 
 // New makes a server with every tool. Start listens.
@@ -222,6 +229,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addChatSessionTools()
 	s.addModuleTools()
 	s.addArtifactStudioTools()
+	s.addStrictOfficeTools()
 	s.addAppKitTools()
 	s.addBotCoordTools()
 	return s
@@ -471,6 +479,13 @@ func (s *Server) Close() error {
 		s.ownsStudioSrv = false
 	}
 	s.studioMu.Unlock()
+	s.strictOfficeMu.Lock()
+	if s.ownsStrictOfficeSrv && s.strictOfficeBridge != nil {
+		_ = s.strictOfficeBridge.Close()
+		s.strictOfficeBridge = nil
+		s.ownsStrictOfficeSrv = false
+	}
+	s.strictOfficeMu.Unlock()
 	if s.http == nil {
 		return nil
 	}

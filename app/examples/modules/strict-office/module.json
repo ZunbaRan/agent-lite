@@ -1,0 +1,108 @@
+{
+  "schema_version": 2,
+  "id": "strict-office",
+  "name": "严谨 Office 协作套件",
+  "version": "1.0.0",
+  "min_host_version": "0.10.0",
+  "author": "Agent Lite Official (Apache-2.0 · Powered by GenOffice)",
+  "seed": "#2B579A",
+  "description": "基于 Apache-2.0 GenOffice 引擎与 Agent Lite 内网协作底座的高保真 Office 模块：支持复杂 Word (.docx) 红线修订与页边批注气泡、Excel (.xlsx)、PowerPoint (.pptx)、PDF 原位无损渲染、1.2s 自动保存、三层渐进增量读取与内网 @Agent 楼中楼评论协作。",
+  "pages": [
+    {
+      "id": "office",
+      "title": "严谨 Office 协作套件",
+      "subtitle": "Word (.docx) · Excel (.xlsx) · PowerPoint (.pptx) · PDF 原位无损渲染与内网评论",
+      "entry": "web/index.html",
+      "board": true
+    }
+  ],
+  "skill": {
+    "name": "strict-office",
+    "entry": "SKILL.md"
+  },
+  "actions": [
+    {
+      "name": "list",
+      "description": "列出当前已打开的严谨 Office 文档与渲染器就绪状态",
+      "handler": "native",
+      "read_only": true,
+      "expose_to_agent": true
+    },
+    {
+      "name": "open",
+      "description": "在严谨 Office 编辑器中原位挂载并打开本地 .docx / .xlsx / .pptx / .pdf 文件",
+      "handler": "native",
+      "params_hint": "{\"path\":\"/abs/path/contract.docx\"}",
+      "expose_to_agent": true
+    },
+    {
+      "name": "create",
+      "description": "新建标准 OOXML / PDF 严谨文档（kind: docs|sheets|slides|pdf）",
+      "handler": "native",
+      "params_hint": "{\"kind\":\"docs\",\"title\":\"补充协议\"}",
+      "expose_to_agent": true
+    },
+    {
+      "name": "delta_check",
+      "description": "第 1 层轻量变更信标：O(1) 检查文档版本、原生 Word 批注或内网评论是否有新增变动",
+      "handler": "native",
+      "params_hint": "{\"file_id\":\"...\"}",
+      "read_only": true,
+      "expose_to_agent": true
+    },
+    {
+      "name": "delta",
+      "description": "第 2 层渐进增量切片：仅读取自上次水位线以来变动的段落、红线修订或评论串",
+      "handler": "native",
+      "params_hint": "{\"file_id\":\"...\",\"scope\":\"all\",\"mark_read\":true}",
+      "read_only": true,
+      "expose_to_agent": true
+    },
+    {
+      "name": "inspect",
+      "description": "第 3 层定向检索：按关键词、段落区间或 word/comments.xml 原生批注精确提取上下文",
+      "handler": "native",
+      "params_hint": "{\"file_id\":\"...\",\"query\":\"争议解决\",\"docx_comments\":true}",
+      "read_only": true,
+      "expose_to_agent": true
+    },
+    {
+      "name": "annotate_docx",
+      "description": "向 .docx 原件无损写入 Word 页边上下文批注气泡（word/comments.xml）",
+      "handler": "native",
+      "params_hint": "{\"file_id\":\"...\",\"annotations\":[{\"anchor_quote\":\"...\",\"text\":\"审阅意见\"}]}",
+      "expose_to_agent": true
+    },
+    {
+      "name": "comments_read",
+      "description": "读取文档的内网协作评论列表与楼中楼回复串",
+      "handler": "native",
+      "params_hint": "{\"file_id\":\"...\"}",
+      "read_only": true,
+      "expose_to_agent": true
+    },
+    {
+      "name": "comments_reply",
+      "description": "在文档的内网评论串内闭环回复处理结果（支持楼中楼 reply_to_id 与一键标记已解决）",
+      "handler": "native",
+      "params_hint": "{\"file_id\":\"...\",\"comment_id\":\"...\",\"body\":\"已完成条款审阅并添加页边批注。\"}",
+      "expose_to_agent": true
+    },
+    {
+      "name": "share_lan",
+      "description": "开启或关闭文档的局域网多人协同审阅直达链接",
+      "handler": "native",
+      "params_hint": "{\"file_id\":\"...\",\"enabled\":true}",
+      "expose_to_agent": true
+    }
+  ],
+  "permissions": {
+    "project_read": {
+      "scope": "active"
+    },
+    "project_write": {
+      "scope": "active"
+    },
+    "lan": true
+  }
+}

@@ -25,6 +25,32 @@
           "changelog": "纯静态 WebView 示范模块，通过 HostBroker 流式调用宿主 Provider 并隔离保存私有术语。"
         }
       ]
+    },
+    {
+      "id": "strict-office",
+      "name": "严谨 Office 协作套件",
+      "author": "Agent Lite Official (Apache-2.0 · GenOffice)",
+      "description": "基于 Apache-2.0 GenOffice 引擎与内网协作底座的高保真 Office 模块：支持复杂 Word (.docx) 红线修订与页边批注气泡、Excel (.xlsx)、PPT (.pptx)、PDF 原位无损编辑、三层渐进增量读取与内网 @Agent 楼中楼评论。",
+      "tags": [
+        "Office",
+        "Word",
+        "合同审阅",
+        "OOXML",
+        "局域网协作",
+        "Apache-2.0"
+      ],
+      "min_host_version": "0.10.0",
+      "latest_version": "1.0.0",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "min_host_version": "0.10.0",
+          "download_url": "./packages/strict-office-1.0.0.almod",
+          "sha256": "0c837a669eca54bf04e770fa6b1ebcca9e9245e7b674d1d194bb8ba0484f79ca",
+          "size_bytes": 29571901,
+          "changelog": "首发可选安装包（不占用 12MB 基础安装包体积）：集成 GenOffice 四大渲染引擎（Docs/Sheets/Slides/PDF）、1.2s 自动保存、页边批注气泡无损写入、三层渐进增量读取与内网 @Agent 楼中楼评论。"
+        }
+      ]
     }
   ]
 }

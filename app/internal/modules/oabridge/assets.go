@@ -29,7 +29,7 @@ var embeddedBuiltinModuleFS embed.FS
 
 const (
 	BuiltinModuleID      = "artifact-studio"
-	BuiltinModuleVersion = "2.0.0"
+	BuiltinModuleVersion = "2.1.0"
 )
 
 // EditorHTMLForType returns the self-owned single-file Chinese 4-skin Web editor

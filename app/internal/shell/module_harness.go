@@ -151,9 +151,22 @@ var (
 	modRegMu sync.Mutex
 	modRegs  = map[*Shell]*moduleRegistryState{}
 
-	builtinModMu            sync.Mutex
-	builtinModuleInstallers []func(*Shell)
+	builtinModMu              sync.Mutex
+	builtinModuleInstallers   []func(*Shell)
+	installedModuleEnhancers  = map[string]func(*Shell, *AgentLiteModule){}
 )
+
+// registerInstalledModuleEnhancer binds an optional in-process native Go
+// enhancer to an installable disk module ID (e.g. `strict-office`), keeping the
+// base binary 100% free of heavy external assets until the `.almod` is installed.
+func registerInstalledModuleEnhancer(modID string, fn func(*Shell, *AgentLiteModule)) {
+	if strings.TrimSpace(modID) == "" || fn == nil {
+		return
+	}
+	builtinModMu.Lock()
+	installedModuleEnhancers[strings.TrimSpace(modID)] = fn
+	builtinModMu.Unlock()
+}
 
 // registerBuiltinModuleInstaller registers a compiled-in module installer hook
 // (typically from init() in a dedicated module_*.go file) so new vertical
@@ -379,6 +392,12 @@ func (r *moduleRegistryState) ReloadFromDisk(dir string) int {
 		if r.disabledIDs[mod.ID] {
 			mod.Enabled = false
 		}
+		builtinModMu.Lock()
+		enh := installedModuleEnhancers[mod.ID]
+		builtinModMu.Unlock()
+		if enh != nil && owner != nil {
+			enh(owner, &mod)
+		}
 		if _, exists := r.modules[mod.ID]; !exists {
 			r.order = append(r.order, mod.ID)
 		}
@@ -527,6 +546,9 @@ func (r *moduleRegistryState) SetEnabled(id string, enabled bool) {
 		}
 		owner.stopModuleSidecar(id)
 		owner.destroyModuleWebViews(id)
+		if id == strictOfficeModuleID {
+			owner.closeStrictOffice()
+		}
 	}
 }
 

@@ -365,7 +365,8 @@ html:root[data-mode][data-al-skin="glass"] {
 b, strong { font-weight: 600; }
 
 /* Non-blocking LAN Collab HUD placement */
-#__al_collab_hud__ { left: 236px !important; bottom: 54px !important; pointer-events: none !important; }
+#__al_collab_hud__ { left: 16px !important; bottom: 54px !important; pointer-events: none !important; }
+body:has(.left-rail) #__al_collab_hud__ { left: 236px !important; }
 #__al_collab_hud__ .__al_hud_pill, #__al_collab_hud__ .__al_hud_feed { pointer-events: auto !important; }
 
 /* Shared Quiet-M3E + Adaptive Look Utility Classes */
@@ -740,7 +741,7 @@ const studioMotionScript = `<script id="__agentlite_motion_craft__">(function(){
 	`var SEG_SEL='.seg,.m3-seg,.mode-seg,#mode-seg,[data-al-seg]';` +
 	`var TAB_SEL='.drawer-tabs,.tabs-row,.filter-tabs,.rail-tabs,[data-al-tabs]';` +
 	`var SCROLL_SEL='.al-scroll-fade,.threads-scroll,.rail-list,.drawer-body,.board-list';` +
-	`var ROW_SEL='[data-thread-id]:not(button):not(input):not(textarea),[data-comment-id]:not(button),[data-sug-id]:not(button),.thread-card,.comment-card,.sug-card,.suggestion-card';` +
+	`var ROW_SEL='[data-sug-id]:not(button),.sug-card,.suggestion-card';` +
 	`function reducedMotion(){try{return!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);}catch(_){return false;}}` +
 	`function recordPing(key){if(pingBook.has(key))return false;if(pingBook.size>4096){var first=pingBook.values().next().value;pingBook.delete(first);}pingBook.add(key);return true;}` +
 	`function sheenOnce(el,id){` +
@@ -891,9 +892,9 @@ const studioMotionScript = `<script id="__agentlite_motion_craft__">(function(){
 	`function isCtaBtn(btn){` +
 	`if(!btn||btn.disabled)return false;` +
 	`var cl=btn.classList;` +
-	`if(cl.contains('m3-btn-primary')||cl.contains('btn-primary')||cl.contains('primary')||cl.contains('btn-iris')||cl.contains('iris-tonal'))return true;` +
+	`if(btn.hasAttribute('data-al-cta')||cl.contains('m3-btn-primary')||cl.contains('btn-primary')||cl.contains('primary')||cl.contains('btn-iris')||cl.contains('iris-tonal'))return true;` +
 	`var tx=(btn.textContent||'').trim();` +
-	`return tx.indexOf('发给 Agent')!==-1||tx.indexOf('通过验收')!==-1||tx.indexOf('导出')!==-1||tx==='接受'||tx.indexOf('接受 ')===0;` +
+	`return tx.indexOf('通过验收')!==-1||tx.indexOf('导出')!==-1||tx==='接受'||tx.indexOf('接受 ')===0;` +
 	`}` +
 	`function mountObservers(){` +
 	`document.addEventListener('pointerdown',function(e){` +
@@ -951,6 +952,56 @@ const studioMotionScript = `<script id="__agentlite_motion_craft__">(function(){
 	`window.AgentLiteMotion={__v:1,pingBook:pingBook,hasSeen:function(id){return pingBook.has(String(id));},reducedMotion:reducedMotion,sheenOnce:sheenOnce,blurSettle:blurSettle,staggerRows:staggerRows,updateScrollFade:updateScrollFade,syncFlip:syncFlip,refresh:refresh};` +
 	`})();</script>`
 
+const studioViewerShimScript = `<script id="__agentlite_viewer_shim__">(function(){` +
+	`if(window.__LO_VIEWER_SHIM__)return;window.__LO_VIEWER_SHIM__=true;` +
+	`var vid="";` +
+	`try{vid=localStorage.getItem("agentlite_viewer_id")||sessionStorage.getItem("agentlite_viewer_id")||"";}catch(_){}` +
+	`if(!vid||vid.length<6){` +
+	`vid="";var b=new Uint8Array(6);` +
+	`if(window.crypto&&crypto.getRandomValues)crypto.getRandomValues(b);` +
+	`else for(var i=0;i<6;i++)b[i]=Math.floor(Math.random()*256);` +
+	`for(var j=0;j<6;j++)vid+=(b[j]+256).toString(16).slice(1);` +
+	`try{localStorage.setItem("agentlite_viewer_id",vid);}catch(_){}` +
+	`try{sessionStorage.setItem("agentlite_viewer_id",vid);}catch(_){}` +
+	`}` +
+	`window.__LO_VIEWER_ID__=vid;` +
+	`function getSavedAuthor(){try{return localStorage.getItem("agentlite_author")||sessionStorage.getItem("agentlite_author")||localStorage.getItem("lanoffice_author")||"";}catch(_){return "";}}` +
+	`window.__LO_GET_AUTHOR__=getSavedAuthor;` +
+	`if(window.fetch){` +
+	`var origFetch=window.fetch;` +
+	`window.fetch=function(input,init){` +
+	`try{` +
+	`var raw=typeof input==="string"?input:(input&&input.url?input.url:"");` +
+	`var u=new URL(raw,window.location.href);` +
+	`if(u.origin===window.location.origin){` +
+	`init=Object.assign({},init||{});` +
+	`var h=new Headers(init.headers||(typeof input!=="string"&&input&&input.headers)||undefined);` +
+	`if(!h.has("X-AgentLite-Viewer-ID"))h.set("X-AgentLite-Viewer-ID",vid);` +
+	`var nm=getSavedAuthor();` +
+	`if(nm&&!h.has("X-AgentLite-Viewer-Name"))h.set("X-AgentLite-Viewer-Name",encodeURIComponent(nm));` +
+	`init.headers=h;` +
+	`}` +
+	`}catch(_){}` +
+	`return origFetch.call(this,input,init);` +
+	`};` +
+	`}` +
+	`if(window.EventSource){` +
+	`var OrigES=window.EventSource;` +
+	`window.EventSource=function(url,cfg){` +
+	`try{` +
+	`var u=new URL(url,window.location.href);` +
+	`if(u.origin===window.location.origin&&u.pathname.indexOf("/_api/")>=0){` +
+	`if(!u.searchParams.get("al_vid"))u.searchParams.set("al_vid",vid);` +
+	`var nm=getSavedAuthor();if(nm&&!u.searchParams.get("al_name"))u.searchParams.set("al_name",nm);` +
+	`url=u.toString();` +
+	`}` +
+	`}catch(_){}` +
+	`return new OrigES(url,cfg);` +
+	`};` +
+	`window.EventSource.prototype=OrigES.prototype;` +
+	`}` +
+	`})();</script>`
+
 const studioCollabBootScript = `<script id="__agentlite_collab_boot__">(function(){` +
 	`function boot(){` +
 	`if(window.__AL_STUDIO_COLLAB_MOUNTED__)return;` +
@@ -960,7 +1011,9 @@ const studioCollabBootScript = `<script id="__agentlite_collab_boot__">(function
 	`var wsUrlObj=new URL("_api/collab/ws",window.location.href);` +
 	`wsUrlObj.protocol=(window.location.protocol==="https:"?"wss:":"ws:");` +
 	`wsUrlObj.searchParams.set("tab",tab);` +
-	`if(qs.get("al_name"))wsUrlObj.searchParams.set("name",qs.get("al_name"));` +
+	`if(window.__LO_VIEWER_ID__)wsUrlObj.searchParams.set("al_vid",window.__LO_VIEWER_ID__);` +
+	`var prefNm=qs.get("al_name")||(window.__LO_GET_AUTHOR__?window.__LO_GET_AUTHOR__():"");` +
+	`if(prefNm)wsUrlObj.searchParams.set("name",prefNm);` +
 	`if(qs.get("al_kind"))wsUrlObj.searchParams.set("kind",qs.get("al_kind"));` +
 	`function mount(){if(window.AgentLiteCollab&&window.AgentLiteCollab.mountCollabOverlay){window.__AL_STUDIO_COLLAB__=window.AgentLiteCollab.mountCollabOverlay({wsUrl:wsUrlObj.toString(),surface:window.location.pathname,showHud:true});}}` +
 	`if(window.AgentLiteCollab){mount();return;}` +
@@ -969,12 +1022,158 @@ const studioCollabBootScript = `<script id="__agentlite_collab_boot__">(function
 	`if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",boot,{once:true});}else{boot();}` +
 	`})();</script>`
 
+// studioSharedAssets loads the comment rail that Studio shares with GenOffice
+// (threads, replies, folding, @mention, Markdown, identity). The script is
+// synchronous on purpose: every editor mounts window.LoComments while it boots.
+const studioSharedAssets = `<link rel="stylesheet" href="/_lan/lo-comments.css"><script src="/_lan/lo-comments.js"></script>`
+
+const studioIdentityScript = `<script id="__agentlite_studio_identity__">(function(){` +
+	`if(window.__LO_STUDIO_IDENTITY__)return;window.__LO_STUDIO_IDENTITY__=true;` +
+	`function displayOf(v){if(!v)return"局域网成员";if(v.role==="owner"&&(!v.name||v.name==="Owner"))return"本机主办";return v.name||"局域网成员";}` +
+	`function mountHubBack(hubUrl){` +
+	`var ret="";try{ret=sessionStorage.getItem("agentlite_hub_return")||"";}catch(_){}` +
+	`if(!ret&&hubUrl)ret=hubUrl;` +
+	`if(!ret&&(location.hostname==="127.0.0.1"||location.hostname==="localhost"))ret="/";` +
+	`var existing=document.getElementById("__lo_hub_back_btn__");` +
+	`if(!ret){if(existing)existing.style.display="none";return;}` +
+	`if(existing){existing.href=ret;existing.style.display="inline-grid";return;}` +
+	`var a=document.createElement("a");` +
+	`a.id="__lo_hub_back_btn__";a.className="lo-icon-btn";a.href=ret;a.title="返回工作台";a.setAttribute("aria-label","返回工作台");` +
+	`a.innerHTML='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';` +
+	`var left=document.querySelector("header.topbar .lo-tb-left");` +
+	`var topbar=document.querySelector("header.topbar");` +
+	`if(left){left.insertBefore(a,left.firstChild);}` +
+	`else if(topbar){topbar.insertBefore(a,topbar.firstChild);}` +
+	`}` +
+	`function remountCollab(name){` +
+	`if(window.__AL_STUDIO_COLLAB__&&typeof window.__AL_STUDIO_COLLAB__.destroy==="function"){try{window.__AL_STUDIO_COLLAB__.destroy();}catch(_){}}` +
+	`var u=new URL(window.location.href);u.searchParams.set("al_name",name);window.history.replaceState(null,"",u.toString());` +
+	`if(!(window.AgentLiteCollab&&window.AgentLiteCollab.mountCollabOverlay))return;` +
+	`var tab="";try{tab=sessionStorage.getItem("__al_tab_id__")||"";}catch(_){}` +
+	`var ws=new URL("_api/collab/ws",window.location.href);ws.protocol=(window.location.protocol==="https:"?"wss:":"ws:");` +
+	`if(tab)ws.searchParams.set("tab",tab);if(window.__LO_VIEWER_ID__)ws.searchParams.set("al_vid",window.__LO_VIEWER_ID__);ws.searchParams.set("name",name);` +
+	`window.__AL_STUDIO_COLLAB__=window.AgentLiteCollab.mountCollabOverlay({wsUrl:ws.toString(),surface:window.location.pathname,showHud:true});` +
+	`}` +
+	`function mountPill(viewer,hubUrl){` +
+	`mountHubBack(hubUrl);` +
+	`var L=window.LoComments;` +
+	`if(!L||document.getElementById("__lo_identity_pill__"))return;` +
+	`var btn=document.createElement("button");` +
+	`btn.id="__lo_identity_pill__";btn.type="button";` +
+	`L.identity.paintButton(btn,displayOf(viewer));` +
+	`var topRight=document.querySelector("header.topbar .lo-tb-right");` +
+	`var topbar=document.querySelector("header.topbar");` +
+	`if(topRight){topRight.appendChild(btn);}` +
+	`else if(topbar){topbar.appendChild(btn);}` +
+	`else{btn.style.position="fixed";btn.style.top="10px";btn.style.right="14px";btn.style.zIndex="2147483001";document.body.appendChild(btn);}` +
+	`btn.addEventListener("click",function(){` +
+	`L.identity.openPopover(btn,{name:btn.dataset.fullName,onSave:function(next){` +
+	`return fetch("_api/viewer/rename",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:next})})` +
+	`.then(function(res){return res.json();})` +
+	`.then(function(d){if(!d||!d.ok)throw new Error("rename failed");` +
+	`viewer.name=d.name;L.identity.paintButton(btn,d.name);remountCollab(d.name);` +
+	`window.dispatchEvent(new CustomEvent("lo:viewer-renamed",{detail:{name:d.name}}));` +
+	`return d.name;});` +
+	`}});` +
+	`});` +
+	`}` +
+	`function wireMoreMenus(){` +
+	`document.addEventListener("click",function(e){` +
+	`var trig=e.target.closest("[data-lo-more-btn]");` +
+	`if(trig){e.stopPropagation();var wrap=trig.closest(".lo-more-wrap");var menu=wrap&&wrap.querySelector(".lo-more-menu");if(!menu)return;var was=menu.classList.contains("open");document.querySelectorAll(".lo-more-menu.open").forEach(function(m){m.classList.remove("open");});if(!was)menu.classList.add("open");return;}` +
+	`if(!e.target.closest(".lo-more-menu")){document.querySelectorAll(".lo-more-menu.open").forEach(function(m){m.classList.remove("open");});}` +
+	`});` +
+	`}` +
+	`function boot(){wireMoreMenus();fetch("_api/session").then(function(r){return r.ok?r.json():null;}).then(function(d){if(d&&d.viewer)mountPill(d.viewer,d.hub_url||"");}).catch(function(){});}` +
+	`if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",boot,{once:true});}else{boot();}` +
+	`})();</script>`
+
+// studioChromeCSS is the one topbar + comment-rail shell shared by all six
+// editors. It is injected after each editor's own <style>, so plain selectors
+// win on specificity and no !important is needed.
+const studioChromeCSS = `<style id="__agentlite_studio_chrome__">
+/* ---- Topbar: title takes the slack, actions never truncate ---- */
+header.topbar{height:48px;min-height:48px;padding:0 14px;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;background:var(--m3-surface);border-bottom:1px solid var(--m3-line);position:relative;z-index:30}
+header.topbar > .lo-tb-left{display:flex;align-items:center;gap:7px;min-width:0;justify-self:start;max-width:100%}
+header.topbar > .lo-tb-center{display:flex;align-items:center;justify-content:center;gap:6px;min-width:0}
+header.topbar > .lo-tb-right{display:flex;align-items:center;justify-content:flex-end;gap:6px;justify-self:end}
+header.topbar > .lo-tb-center:empty{display:none}
+.lo-icon-btn{width:28px;height:28px;padding:0;border-radius:7px;border:0;background:transparent;color:var(--m3-ink-2);display:inline-grid;place-items:center;cursor:pointer;flex-shrink:0;text-decoration:none;transition:background .12s,color .12s}
+.lo-icon-btn:hover{background:var(--m3-container);color:var(--m3-ink)}
+.lo-icon-btn.active{background:var(--m3-container);color:var(--m3-ink)}
+.lo-icon-btn:disabled{opacity:.38;cursor:default;pointer-events:none}
+.lo-tb-sep{width:1px;height:15px;background:var(--m3-line);margin:0 2px;flex-shrink:0}
+.lo-type-label{font-size:12.5px;font-weight:500;color:var(--m3-ink-2);white-space:nowrap;flex-shrink:0}
+header.topbar input[type="text"]:not(.ns-input){field-sizing:content;width:auto;min-width:64px;max-width:280px;flex:0 1 auto;background:transparent;border:1px solid transparent;box-shadow:none;padding:3px 6px;border-radius:6px;color:var(--m3-ink);font-size:13.5px;font-weight:600;text-overflow:ellipsis}
+header.topbar input[type="text"]:not(.ns-input):hover,header.topbar input[type="text"]:not(.ns-input):focus{background:var(--m3-container);outline:none}
+
+/* Save status reads from its state class: saved ✓ / saving (pulsing dot) / failed */
+.topbar :is(#save-status,#save-badge,#save-pill,#save-status-badge){background:transparent;border:0;box-shadow:none;padding:0 2px;color:var(--m3-ink-3);font-size:12px;font-weight:400;white-space:nowrap;flex-shrink:0;display:inline-flex;align-items:center;gap:5px}
+.topbar :is(#save-status,#save-badge,#save-pill,#save-status-badge)::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.6}
+.topbar :is(#save-status,#save-badge,#save-pill,#save-status-badge).pass::before{content:"✓";width:auto;height:auto;border-radius:0;background:none;opacity:.85}
+.topbar :is(#save-status,#save-badge,#save-pill,#save-status-badge).warn{color:var(--warn,#B45309)}
+.topbar :is(#save-status,#save-badge,#save-pill,#save-status-badge).warn::before{animation:lo-save-pulse 1.1s ease-in-out infinite}
+.topbar :is(#save-status,#save-badge,#save-pill,#save-status-badge).reject{color:var(--reject,#DC2626);font-weight:500}
+@keyframes lo-save-pulse{0%,100%{opacity:.25}50%{opacity:.9}}
+.topbar :is(#role-pill,#role-badge,#viewer-role-badge){padding:2px 7px;border:0;border-radius:6px;background:var(--m3-container);color:var(--m3-ink-2);font-size:11px;font-weight:500;line-height:1.4;white-space:nowrap;flex-shrink:0}
+.topbar #slide-counter-pill{background:transparent;border:0;padding:0 4px;color:var(--m3-ink-3);font-size:12px;font-weight:400;flex-shrink:0}
+
+.lo-top-btn{height:30px;padding:0 10px;border-radius:8px;border:0;background:transparent;color:var(--m3-ink-2);font:500 12.5px/1 var(--font-sans,sans-serif);display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;flex-shrink:0;transition:background .12s,color .12s}
+.lo-top-btn:hover{background:var(--m3-container);color:var(--m3-ink)}
+.lo-top-btn.tonal,.lo-top-btn.active{background:var(--m3-container);color:var(--m3-ink)}
+.lo-top-btn.iris{background:var(--m3-iris-container);color:var(--m3-on-iris-container)}
+.lo-top-btn.iris:hover{filter:brightness(1.06)}
+.lo-top-btn.primary{background:var(--m3-primary);color:var(--m3-on-primary);font-weight:600}
+.lo-top-btn.primary:hover{filter:brightness(1.05)}
+.lo-cnt-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:17px;padding:0 5px;border-radius:999px;background:var(--m3-primary);color:var(--m3-on-primary);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.lo-cnt-badge[hidden]{display:none}
+header.topbar .lo-avatar-btn{margin-left:2px}
+.lo-more-wrap{position:relative;display:inline-flex}
+.lo-more-menu{position:absolute;top:calc(100% + 7px);right:0;z-index:1200;min-width:218px;padding:6px;border-radius:12px;background:var(--m3-lowest);border:1px solid var(--m3-line);box-shadow:var(--m3-elev-3);display:none;flex-direction:column;gap:2px}
+.lo-more-menu.open{display:flex}
+.lo-more-item{width:100%;border:0;background:transparent;color:var(--m3-ink);border-radius:8px;padding:8px 10px;font:400 12.5px/1.35 var(--font-sans,sans-serif);display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer;text-align:left}
+.lo-more-item:hover{background:var(--m3-container)}
+.lo-more-item small{color:var(--m3-ink-3);font-size:11.5px}
+.lo-more-sep{height:1px;background:var(--m3-line);margin:4px 4px}
+.lo-rail-x{width:26px;height:26px;padding:0;border-radius:7px;border:0;background:transparent;color:var(--m3-ink-2);display:inline-grid;place-items:center;cursor:pointer;flex-shrink:0;margin-left:6px;transition:background .12s,color .12s}
+.lo-rail-x:hover{background:var(--m3-container);color:var(--m3-ink)}
+
+/* Narrow windows: icon-only actions first, then drop the type label */
+@media (max-width:980px){
+header.topbar{gap:8px;padding:0 10px}
+header.topbar .lo-top-btn:has(svg) > span:not(.lo-cnt-badge){display:none}
+header.topbar .lo-top-btn:has(svg){padding:0 8px}
+header.topbar input[type="text"]:not(.ns-input){max-width:180px}
+}
+@media (max-width:760px){
+header.topbar .lo-type-label,header.topbar .seed-dot,header.topbar .ns-input-wrap{display:none}
+header.topbar > .lo-tb-center{overflow-x:auto;justify-content:flex-start;scrollbar-width:none}
+header.topbar input[type="text"]:not(.ns-input){max-width:120px}
+}
+
+/* ---- Comment rail shell: resizable width, one surface, drawer on narrow windows ---- */
+:root{--lo-rail-w-eff:min(var(--lo-rail-w,320px),max(280px,45vw))}
+aside.right-rail.lo-rail{position:relative;flex:0 0 auto;width:var(--lo-rail-w-eff,320px);min-width:0;min-height:0;padding:0;display:flex;flex-direction:column;overflow:hidden;background:var(--m3-lowest);border:0;border-left:1px solid var(--m3-line)}
+aside.right-rail.lo-rail.collapsed,aside.right-rail.lo-rail[hidden]{display:none}
+aside.right-rail.lo-rail > .lo-rail-mount{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+aside.right-rail.lo-rail > .lo-rail-mount[hidden]{display:none}
+.lo-rail-resizer{position:absolute;top:0;left:0;bottom:0;width:8px;cursor:col-resize;z-index:30;touch-action:none;background:transparent}
+.lo-rail-resizer::after{content:"";position:absolute;top:0;bottom:0;left:0;width:2px;background:transparent;transition:background-color .14s ease}
+.lo-rail-resizer:hover::after,.lo-rail-resizer.dragging::after,.lo-rail-resizer:focus-visible::after{background:var(--m3-primary,#335CBD)}
+body.lo-rail-resizing,body.lo-rail-resizing *{user-select:none!important;cursor:col-resize!important}
+body.lo-rail-resizing iframe{pointer-events:none!important}
+@media (max-width:1100px){
+aside.right-rail.lo-rail{position:fixed;top:48px;right:0;bottom:0;z-index:900;width:min(360px,92vw);box-shadow:var(--m3-elev-3,0 12px 32px rgba(0,0,0,.24))}
+.lo-rail-resizer{display:none}
+}
+</style>`
+
 // InjectEditorHTML injects the optional LAN non-HTTPS `crypto.randomUUID` shim,
 // the Agent Lite Theme 2.0 `matchMedia` / `data-theme` / `data-al-skin` early bridge,
 // the 4-skin Quiet-M3E CSS custom property sheet, and the LAN multiplayer cursor +
 // AI Agent trajectory overlay bootstrapper into an editor's `index.html`.
 func InjectEditorHTML(htmlText string, skin string, needSecureShim bool) string {
-	early := buildThemeBridgeScript(skin)
+	early := studioViewerShimScript + buildThemeBridgeScript(skin)
 	if needSecureShim {
 		early = secureContextShim + early
 	}
@@ -991,7 +1190,7 @@ func InjectEditorHTML(htmlText string, skin string, needSecureShim bool) string 
 		out = early + out
 	}
 
-	tail := agentLiteStudioThemeCSS + studioMotionScript + studioCollabBootScript
+	tail := agentLiteStudioThemeCSS + studioSharedAssets + studioChromeCSS + studioMotionScript + studioCollabBootScript + studioIdentityScript
 	lower = strings.ToLower(out)
 	if endHead := strings.Index(lower, "</head>"); endHead >= 0 {
 		out = out[:endHead] + tail + out[endHead:]

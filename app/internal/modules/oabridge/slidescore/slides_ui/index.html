@@ -89,8 +89,6 @@
 :where(.topbar, .subbar, .thumb-rail, .notes-bar, .source-drawer, .right-rail, .modal-card, .present-controls) :is(strong, b, h1, h2, h3, h4, th) { font-weight: 600 }
 html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(--m3-ink); font: 400 13px/1.5 var(--font-sans); overflow: hidden; -webkit-font-smoothing: antialiased }
 .app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh; width: 100vw; overflow: hidden; background: var(--m3-surface) }
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 50px; padding: 8px 14px 4px; background: var(--m3-surface); border: 0; z-index: 30 }
-.brand-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 220px }
 .seed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--seed-dot); flex-shrink: 0 }
 .module-label { font-size: 13px; font-weight: 600; color: var(--m3-ink-2); white-space: nowrap; flex-shrink: 0 }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 14px; border: 0; font-size: 11.5px; font-weight: 500; background: var(--m3-container); color: var(--m3-ink-2); white-space: nowrap; word-break: keep-all; flex-shrink: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums }
@@ -104,7 +102,6 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 .seg button { border: 0; background: transparent; color: var(--m3-ink-2); padding: 4px 13px; font: inherit; font-size: 12px; font-weight: 500; border-radius: 15px; cursor: pointer; white-space: nowrap; word-break: keep-all; flex-shrink: 0; box-shadow: none }
 .seg button:hover { color: var(--m3-ink) }
 .seg button.active { background: var(--m3-sec-container); color: var(--m3-on-sec-container); font-weight: 600; box-shadow: none }
-.top-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex: 1 1 240px; flex-wrap: wrap }
 .btn { border: 0; background: var(--m3-container); color: var(--m3-ink-2); padding: 6px 13px; border-radius: 18px; font: inherit; font-size: 12px; font-weight: 500; line-height: 1.35; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; word-break: keep-all; flex-shrink: 0; box-shadow: none; transition: background 0.12s ease, color 0.12s ease }
 .btn:hover:not(:disabled) { background: var(--m3-high); color: var(--m3-ink) }
 .btn.primary { background: var(--m3-primary); color: var(--m3-on-primary); font-weight: 500 }
@@ -172,22 +169,6 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 .source-pane { background: var(--m3-lowest); display: flex; flex-direction: column; min-height: 0 }
 .source-pane-label { padding: 5px 12px; font-size: 11px; font-weight: 500; color: var(--m3-ink-2); border-bottom: 1px solid var(--m3-line); font-family: var(--font-mono) }
 .source-textarea { flex: 1; width: 100%; border: 0; background: var(--m3-lowest); color: var(--m3-ink); padding: 10px 12px; font: 400 12px/1.55 var(--font-mono); resize: none; outline: none }
-.right-rail { width: 316px; background: var(--m3-lowest); border-left: 1px solid var(--m3-line); display: flex; flex-direction: column; min-height: 0; box-shadow: none }
-.right-rail.collapsed { display: none }
-.rail-head { padding: 12px 14px 8px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 13px; color: var(--m3-ink) }
-.rail-tabs { display: flex; align-items: center; gap: 16px; padding: 0 14px; border-bottom: 1px solid var(--m3-line) }
-.rail-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--m3-ink-2); font: inherit; font-size: 12px; font-weight: 500; padding: 7px 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px }
-.rail-tab:hover { color: var(--m3-ink) }
-.rail-tab.active { color: var(--m3-primary); border-bottom-color: var(--m3-primary); font-weight: 600 }
-.rail-list { flex: 1; overflow-y: auto; padding: 0 14px; display: flex; flex-direction: column; gap: 0 }
-.cmt-card { border: 0; border-bottom: 1px solid var(--m3-line); background: transparent; border-radius: 0; padding: 12px 0; display: flex; flex-direction: column; gap: 7px; box-shadow: none }
-.cmt-card:last-child { border-bottom: 0 }
-.cmt-quote { background: var(--m3-container); border: 0; border-radius: 12px; padding: 6px 10px; font-size: 11.5px; color: var(--m3-ink-2); display: flex; align-items: center; justify-content: space-between; gap: 6px }
-.cmt-quote-main { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; line-height: 1.4 }
-.cmt-shot { width: 100%; max-height: 130px; object-fit: contain; border-radius: 10px; border: 1px solid var(--m3-outline); background: #111 }
-.rail-compose { padding: 12px 14px; border-top: 1px solid var(--m3-line); background: transparent; display: flex; flex-direction: column; gap: 8px }
-.rail-compose textarea { width: 100%; min-height: 64px; border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 14px; padding: 9px 13px; font: inherit; font-size: 12px; resize: vertical; outline: none; box-shadow: var(--m3-elev-1) }
-.rail-compose textarea:focus { border-color: var(--m3-primary) }
 .present-overlay { position: fixed; inset: 0; background: #07080C; z-index: 200; display: none; flex-direction: column; align-items: center; justify-content: center; overflow: hidden }
 .present-overlay.open { display: flex }
 .present-stage-wrap { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative }
@@ -232,42 +213,51 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 <body>
  <div class="app">
   <header class="topbar">
-   <div class="brand-left">
+   <div class="brand-left lo-tb-left">
     <span class="seed-dot" aria-hidden="true"></span>
-    <span class="module-label">演示文稿</span>
+    <span class="lo-type-label">幻灯片</span>
     <input id="deck-title-input" class="deck-title-input" type="text" value="季度战略汇报" aria-label="演示文稿标题" />
     <span class="badge" id="slide-counter-pill">1 / 1</span>
     <span class="badge pass" id="save-pill">已保存</span>
     <span class="badge" id="role-pill" style="display:none"></span>
    </div>
-   <div class="seg" id="mode-seg" data-al-seg>
-    <button type="button" data-mode="edit" class="active">直接编辑</button>
-    <button type="button" data-mode="annotate">点选·红笔批注</button>
-    <button type="button" data-mode="source">HTML 源码</button>
+   <div class="lo-tb-center">
+    <div class="seg" id="mode-seg" data-al-seg>
+     <button type="button" data-mode="edit" class="active">直接编辑</button>
+     <button type="button" data-mode="annotate">点选 / 红笔圈画</button>
+     <button type="button" data-mode="source">HTML 源码</button>
+    </div>
    </div>
-   <div class="top-actions">
-    <button type="button" class="btn primary" id="present-btn">▷ 全屏放映</button>
-    <div class="dropdown" id="export-dropdown">
-     <button type="button" class="btn" id="export-menu-btn"><span id="export-btn-label">导出 ▾</span></button>
-     <div class="dropdown-menu" id="export-menu">
-      <button type="button" class="dropdown-item" data-export="pptx">
-       <span>导出 PowerPoint (.pptx)</span>
-       <span class="badge">原生 OOXML</span>
+   <div class="top-actions lo-tb-right">
+    <button type="button" class="lo-top-btn primary" id="present-btn">▷ 放映</button>
+    <button type="button" class="lo-top-btn" id="share-btn">
+     <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+     <span>共享</span>
+    </button>
+    <button type="button" class="lo-top-btn tonal" id="toggle-comments-btn" title="展开/收起评论栏" aria-pressed="false">
+     <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+     <span>评论</span>
+     <span class="lo-cnt-badge" id="cmt-count" hidden>0</span>
+    </button>
+    <div class="dropdown lo-more-wrap" id="export-dropdown">
+     <button type="button" class="lo-icon-btn" id="export-menu-btn" title="更多操作" aria-label="更多操作">
+      <span id="export-btn-label" style="display:none">导出</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+     </button>
+     <div class="dropdown-menu lo-more-menu" id="export-menu">
+      <button type="button" class="lo-more-item" id="history-btn"><span>历史版本</span></button>
+      <div class="lo-more-sep"></div>
+      <button type="button" class="lo-more-item" data-export="pptx">
+       <span>导出 PowerPoint</span><small>.pptx</small>
       </button>
-      <button type="button" class="dropdown-item" data-export="pdf">
-       <span>打印 / 导出高清 PDF</span>
-       <span class="badge">16:9 矢量</span>
+      <button type="button" class="lo-more-item" data-export="pdf">
+       <span>打印 / 导出 PDF</span><small>.pdf</small>
       </button>
-      <div class="dropdown-sep"></div>
-      <button type="button" class="dropdown-item" data-export="html">
-       <span>导出单文件放映 HTML</span>
-       <span class="badge">离线可用</span>
+      <button type="button" class="lo-more-item" data-export="html">
+       <span>导出单文件放映网页</span><small>.html</small>
       </button>
      </div>
     </div>
-    <button type="button" class="btn" id="history-btn">历史版本</button>
-    <button type="button" class="btn" id="share-btn">局域网共享</button>
-    <button type="button" class="btn" id="toggle-comments-btn">批注讨论 (<span id="cmt-count">0</span>)</button>
    </div>
   </header>
   <div class="subbar">
@@ -303,7 +293,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
      <button type="button" data-ann="pen">红笔自由圈画</button>
     </div>
     <button type="button" class="btn sm" id="clear-marks-btn">清空红笔痕迹</button>
-    <span style="font-size:11.5px;color:var(--m3-ink-3);">在画面上点选元素或红笔圈画后，在右侧填写要求并点击「发给 Agent 修改」</span>
+    <span style="font-size:11.5px;color:var(--m3-ink-3);">在画面上点选元素或红笔圈画后，在右侧评论栏写下要求；@ 提及 AI 助手即可让它修改</span>
    </div>
    <!-- Zoom & Notes toggle -->
    <div class="tool-group" style="margin-left:auto;">
@@ -368,28 +358,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
       </div>
      </div>
     </section>
-    <!-- Right Comments & Red-Pen Rail -->
-    <aside class="right-rail collapsed" id="right-rail">
-     <div class="rail-head">
-      <span>批注讨论</span>
-      <button type="button" class="btn sm" id="close-rail-btn">收起</button>
-     </div>
-     <div class="rail-tabs" id="rail-tabs" data-al-tabs>
-      <button type="button" class="rail-tab active" data-cmt-tab="open">待处理 (<span id="rail-open-cnt">0</span>)</button>
-      <button type="button" class="rail-tab" data-cmt-tab="resolved">已解决 (<span id="rail-resolved-cnt">0</span>)</button>
-     </div>
-     <div class="rail-list al-scroll-fade" id="rail-list"></div>
-     <div class="rail-compose">
-      <div class="cmt-quote">
-       <span class="cmt-quote-main">锚点：<strong id="cmt-anchor-label">当前幻灯片</strong></span>
-       <span id="marks-count-badge" class="badge warn" style="display:none">0 处红笔标记</span>
-      </div>
-      <textarea id="cmt-input" placeholder="输入针对本页或圈选区域的改稿意见（如：将三张指标卡改为深色对比底，字号放大）…"></textarea>
-      <div style="display:flex;gap:6px;justify-content:flex-end;">
-       <button type="button" class="btn sm" id="save-cmt-btn">仅存批注</button>
-       <button type="button" class="btn sm agent-tonal" id="send-cmt-agent-btn">发给 Agent 修改</button>
-      </div>
-     </div>
+    <aside class="right-rail lo-rail collapsed" id="right-rail"><div class="lo-rail-mount" id="lo-rail-mount"></div>
     </aside>
    </main>
   </div>
@@ -453,7 +422,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
     inspectQuote: '',
     inspectPoint: null,
     comments: [],
-    cmtFilter: 'open',
+    rail: null,
     presenting: false,
     presentNotesOpen: false,
     dirty: false,
@@ -838,13 +807,10 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
     const rp = $('role-pill');
     if (role && role !== 'owner') {
      rp.style.display = 'inline-flex';
-     rp.textContent = (state.session?.viewer?.name || '访客') + ' · ' +
-      (role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读浏览');
+     rp.textContent = role === 'editor' ? '可编辑' : role === 'commenter' ? '可评论' : '只读';
     } else {
      rp.style.display = 'none';
     }
-    const openCmts = state.comments.filter((t) => t.status !== 'resolved').length;
-    $('cmt-count').textContent = String(openCmts);
     const editable = canEdit();
     ['new-slide-btn', 'move-up-btn', 'move-down-btn', 'dup-slide-btn', 'del-slide-btn',
     'insert-text-btn', 'insert-img-btn', 'apply-source-btn'].forEach((id) => {
@@ -920,9 +886,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
     const canvas = $('redpen-canvas');
     const needCanvas = state.mode === 'annotate' && (state.annTool === 'box' || state.annTool === 'pen');
     canvas.classList.toggle('active', needCanvas);
-    if (state.mode === 'annotate') {
-     $('right-rail').classList.remove('collapsed');
-    }
+    if (state.mode === 'annotate') setRailOpen(true);
     renderActiveSlideStage();
    }
    const SLIDE_TEMPLATES = {
@@ -1041,7 +1005,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
   <div style="background:#FFFFFF;border:1px solid #DCE0EC;border-top:6px solid #136C38;border-radius:16px;padding:32px;">
    <div style="font-size:19px;font-weight:700;color:#136C38;">阶段三 · Q3</div>
    <h3 style="font-size:28px;margin:12px 0;">多人协同</h3>
-   <p style="font-size:20px;line-height:1.55;color:#525866;margin:0;">开放局域网多色光标、Agent 彗星轨迹与红笔批注回执。</p>
+   <p style="font-size:20px;line-height:1.55;color:#525866;margin:0;">开放局域网多色光标、Agent 彗星轨迹与红笔圈画回执。</p>
   </div>
   <div style="background:#FFFFFF;border:1px solid #DCE0EC;border-top:6px solid #525866;border-radius:16px;padding:32px;">
    <div style="font-size:19px;font-weight:700;color:#525866;">阶段四 · Q4</div>
@@ -1166,8 +1130,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
     state.inspectLabel = cur ? ('第 ' + (state.deck.order.indexOf(cur.id) + 1) + ' 页 · ' + (cur.title || cur.id)) : '演示文稿';
     state.inspectQuote = '';
     state.inspectPoint = null;
-    $('cmt-anchor-label').textContent = state.inspectLabel;
-    $('marks-count-badge').style.display = 'none';
+    state.rail?.refreshAnchor();
     drawRedPenOverlay();
    }
    function drawRedPenOverlay() {
@@ -1415,102 +1378,69 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
    function renderCommentsRail() {
     renderHeaderStatus();
     renderStagePins();
-    const openThreads = state.comments.filter((t) => t.status !== 'resolved');
-    const resolvedThreads = state.comments.filter((t) => t.status === 'resolved');
-    if ($('rail-open-cnt')) $('rail-open-cnt').textContent = String(openThreads.length);
-    if ($('rail-resolved-cnt')) $('rail-resolved-cnt').textContent = String(resolvedThreads.length);
-    [...$('rail-tabs').querySelectorAll('.rail-tab')].forEach((b) => {
-     b.classList.toggle('active', b.dataset.cmtTab === state.cmtFilter);
-    });
-    const list = $('rail-list');
-    const shown = state.cmtFilter === 'resolved' ? resolvedThreads : openThreads;
-    if (!shown.length) {
-     list.innerHTML = '<div style="padding:24px 8px;text-align:center;color:var(--m3-ink-3);font-size:12px;">' +
-      (state.cmtFilter === 'resolved' ? '暂无已解决批注记录。' : '暂无未解决批注。<br/>切换到顶部「点选·红笔批注」模式，可在画面上框选区域并一键发给 Agent 修改。') + '</div>';
-     return;
-    }
-    list.innerHTML = shown.map((t) => {
-     const firstMsg = (t.messages && t.messages[0]) || {};
-     const hasPic = firstMsg.annotation && firstMsg.annotation.picture && firstMsg.annotation.picture.file;
-     const picUrl = hasPic
-      ? ('_api/comments/asset?thread=' + encodeURIComponent(t.id) + '&message=' + encodeURIComponent(firstMsg.id) + '&file=' + encodeURIComponent(firstMsg.annotation.picture.file))
-      : '';
-     const quoteTxt = t.detail || t.location?.quote || '';
-     const msgsHtml = (t.messages || []).map((m) => (
-      '<div style="font-size:12.5px;line-height:1.55;"><strong>' + escapeHtml(m.author?.name || '评审') + '：</strong>' + escapeHtml(m.text || '') + '</div>'
-     )).join('');
-     return (
-      '<div class="cmt-card" data-thread-id="' + escapeHtml(t.id) + '" data-thread-slide="' + escapeHtml(t.location?.slideId || '') + '">' +
-       '<div class="cmt-quote">' +
-        '<span class="cmt-quote-main">#' + t.n + ' · ' + escapeHtml(t.label || t.anchor) + '</span>' +
-        (state.cmtFilter !== 'resolved' ? (
-         '<div style="display:flex;gap:4px;flex-shrink:0;">' +
-          '<button type="button" class="btn sm agent-tonal" data-cmt-send="' + escapeHtml(t.id) + '">发给 Agent</button>' +
-          '<button type="button" class="btn sm" data-cmt-resolve="' + escapeHtml(t.id) + '">解决</button>' +
-         '</div>'
-        ) : '<span class="badge pass">已解决</span>') +
-       '</div>' +
-       (quoteTxt ? '<div class="cmt-quote" style="font-style:normal;color:var(--m3-ink-3);">「' + escapeHtml(quoteTxt.slice(0, 64)) + '」</div>' : '') +
-       (picUrl ? '<img class="cmt-shot" src="' + escapeHtml(picUrl) + '" alt="红笔圈画快照" />' : '') +
-       msgsHtml +
-      '</div>'
-     );
-    }).join('');
+    state.rail?.setStudioThreads(state.comments);
+    state.rail?.refreshAnchor();
    }
-   async function submitSlideComment(sendToAgent) {
-    if (!canComment()) { showToast('当前只读角色无法提交批注'); return; }
-    const text = $('cmt-input').value.trim();
-    if (!text) { showToast('请先输入批注或改稿要求'); return; }
+   // What a new comment attaches to: the picked element / red-pen region on the
+   // current slide, else the slide itself.
+   function annotationTarget() {
+    const cur = currentSlide();
+    const slideAnchor = 'slide:' + (cur?.id || 'cover');
+    const picked = !!cur && (state.inspectAnchor || '').startsWith(slideAnchor + '#');
+    const slideLabel = cur ? ('第 ' + (state.deck.order.indexOf(cur.id) + 1) + ' 页 · ' + (cur.title || cur.id)) : '演示文稿';
+    return {
+     picked,
+     anchor: picked ? state.inspectAnchor : slideAnchor,
+     label: picked && state.inspectLabel ? state.inspectLabel : slideLabel,
+     quote: picked ? state.inspectQuote : ''
+    };
+   }
+   async function createSlideComment(text) {
     await flushSaveNow();
     const cur = currentSlide();
+    const target = annotationTarget();
     const ann = buildAnnotatedSlidePNG();
     let nx = 0.86, ny = 0.16;
-    if (state.inspectPoint) {
+    if (target.picked && state.inspectPoint) {
      nx = state.inspectPoint.nx;
      ny = state.inspectPoint.ny;
     } else if (state.marks.length && state.marks[0].kind === 'box') {
      nx = Math.min(0.95, Math.max(0.05, (state.marks[0].x + state.marks[0].w / 2) / SLIDE_W));
      ny = Math.min(0.95, Math.max(0.05, state.marks[0].y / SLIDE_H));
     }
-    try {
-     const res = await apiJson('_api/comments/create', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-       input: {
-        anchor: state.inspectAnchor || ('slide:' + (cur?.id || 'cover')),
-        label: state.inspectLabel || (cur?.title || '幻灯片'),
-        detail: state.inspectQuote || undefined,
-        location: { slideId: cur?.id || '', file: cur?.file || '', nx, ny, quote: state.inspectQuote || undefined },
-        text,
-        to: sendToAgent ? ['agent'] : undefined,
-        annotation: ann || undefined
-       }
-      })
-     });
-     $('cmt-input').value = '';
-     resetAnnotationTarget();
-     if (res?.thread) {
-      state.comments.push(res.thread);
-      if (sendToAgent) {
-       await apiJson('_api/comments/send', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ threadId: res.thread.id, userText: text })
-       });
-       showToast('已将红笔批注发给 Agent 修改');
-      } else {
-       showToast('已记录批注 #' + res.thread.n);
+    const res = await apiJson('_api/comments/create', {
+     method: 'POST',
+     headers: { 'content-type': 'application/json' },
+     body: JSON.stringify({
+      input: {
+       anchor: target.anchor,
+       label: target.label,
+       detail: target.quote || undefined,
+       location: { slideId: cur?.id || '', file: cur?.file || '', nx, ny, quote: target.quote || undefined },
+       text,
+       annotation: ann || undefined
       }
-     }
-     renderCommentsRail();
-     if (res?.thread) {
-      const newCard = [...$('rail-list').querySelectorAll('.cmt-card')].find((el) => el.dataset.threadId === String(res.thread.id));
-      if (newCard) window.AgentLiteMotion?.sheenOnce?.(newCard, 'slide-cmt:' + res.thread.id);
-     }
-    } catch (err) {
-     showToast('提交批注失败：' + err.message);
-    }
+     })
+    });
+    if (!res?.thread) throw new Error('评论未保存');
+    resetAnnotationTarget();
+    await reloadComments();
+    return res.thread;
+   }
+   async function jumpToThread(th) {
+    const slideId = th.location?.slideId || '';
+    if (!slideId || !state.slidesById[slideId] || slideId === state.activeId) return;
+    await flushSaveNow();
+    state.activeId = slideId;
+    renderThumbnails();
+    renderActiveSlideStage();
+    window.AgentLiteMotion?.blurSettle?.($('slide-stage-root'));
+    renderCommentsRail();
+   }
+   function startCommentOnTarget() {
+    setRailOpen(true);
+    state.rail.refreshAnchor();
+    state.rail.focusComposer();
    }
    function closeModal() { $('modal-backdrop').classList.remove('open'); }
    async function openHistoryModal() {
@@ -1572,7 +1502,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
       '<div style="display:flex;align-items:center;gap:8px;">' +
        '<label style="font-size:12px;color:var(--muted);">默认访客权限：</label>' +
        '<select id="lan-role-sel" class="select-input">' +
-        '<option value="commenter"' + (role === 'commenter' ? ' selected' : '') + '>评审批注（红笔批注与放映，不改源文件）</option>' +
+        '<option value="commenter"' + (role === 'commenter' ? ' selected' : '') + '>可评论（红笔圈画与放映，不改源文件）</option>' +
         '<option value="editor"' + (role === 'editor' ? ' selected' : '') + '>协同编辑（允许共同编辑幻灯片）</option>' +
         '<option value="viewer"' + (role === 'viewer' ? ' selected' : '') + '>只读放映</option>' +
        '</select>' +
@@ -1660,9 +1590,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
      state.inspectAnchor = 'slide:' + (cur?.id || 'cover') + '#' + tag;
      state.inspectLabel = (cur?.id || '') + ' · <' + tag + '>' + (quote ? ('「' + quote.slice(0, 14) + '」') : '');
      state.inspectQuote = quote;
-     $('cmt-anchor-label').textContent = state.inspectLabel;
-     $('right-rail').classList.remove('collapsed');
-     $('cmt-input').focus();
+     startCommentOnTarget();
      showToast('已锚定元素：' + state.inspectLabel);
     }
    });
@@ -1797,12 +1725,8 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
     const cur = currentSlide();
     state.inspectAnchor = 'slide:' + (cur?.id || 'cover') + '#region';
     state.inspectLabel = (cur?.id || '') + ' · 红笔圈画区域';
-    $('cmt-anchor-label').textContent = state.inspectLabel;
-    $('marks-count-badge').style.display = 'inline-flex';
-    $('marks-count-badge').textContent = state.marks.length + ' 处红笔标记';
     drawRedPenOverlay();
-    $('right-rail').classList.remove('collapsed');
-    $('cmt-input').focus();
+    startCommentOnTarget();
    });
    $('apply-source-btn').addEventListener('click', async () => {
     if (!canEdit()) return;
@@ -1845,58 +1769,39 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
    $('pres-exit-btn').addEventListener('click', () => { void exitPresentation(); });
    $('history-btn').addEventListener('click', () => { void openHistoryModal(); });
    $('share-btn').addEventListener('click', () => { void openShareModal(); });
-   $('toggle-comments-btn').addEventListener('click', () => { $('right-rail').classList.toggle('collapsed'); });
-   $('close-rail-btn').addEventListener('click', () => { $('right-rail').classList.add('collapsed'); });
-   $('rail-tabs').addEventListener('click', (e) => {
-    const tb = e.target.closest('.rail-tab[data-cmt-tab]');
-    if (!tb) return;
-    state.cmtFilter = tb.dataset.cmtTab;
-    renderCommentsRail();
-   });
-   $('save-cmt-btn').addEventListener('click', () => { void submitSlideComment(false); });
-   $('send-cmt-agent-btn').addEventListener('click', () => { void submitSlideComment(true); });
+   const railPref = LoComments.railPref(location.pathname);
+   function setRailOpen(open) {
+    $('right-rail').classList.toggle('collapsed', !open);
+    const tb = $('toggle-comments-btn');
+    tb.classList.toggle('active', open);
+    tb.setAttribute('aria-pressed', String(open));
+    railPref.set(open);
+   }
+   $('toggle-comments-btn').addEventListener('click', () => { setRailOpen($('right-rail').classList.contains('collapsed')); });
    $('pins-overlay').addEventListener('click', (e) => {
     const pin = e.target.closest('.slide-pin');
-    if (pin) $('right-rail').classList.remove('collapsed');
+    if (!pin) return;
+    setRailOpen(true);
+    state.rail.reveal(pin.dataset.pinThread);
    });
-   $('rail-list').addEventListener('click', async (e) => {
-    const sendBtn = e.target.closest('button[data-cmt-send]');
-    if (sendBtn) {
-     try {
-      await flushSaveNow();
-      await apiJson('_api/comments/send', {
-       method: 'POST',
-       headers: { 'content-type': 'application/json' },
-       body: JSON.stringify({ threadId: sendBtn.dataset.cmtSend })
-      });
-      showToast('已将该条批注发给 Agent 修改');
-     } catch (err) { showToast('发送失败：' + err.message); }
-     return;
-    }
-    const resBtn = e.target.closest('button[data-cmt-resolve]');
-    if (resBtn) {
-     try {
-      await apiJson('_api/comments/resolve', {
-       method: 'POST',
-       headers: { 'content-type': 'application/json' },
-       body: JSON.stringify({ threadId: resBtn.dataset.cmtResolve, resolved: true })
-      });
-      await loadComments();
-      renderCommentsRail();
-      showToast('已标记批注为解决');
-     } catch (err) { showToast('操作失败：' + err.message); }
-     return;
-    }
-    const card = e.target.closest('.cmt-card[data-thread-slide]');
-    if (card && card.dataset.threadSlide && state.slidesById[card.dataset.threadSlide]) {
-     const switched = card.dataset.threadSlide !== state.activeId;
-     await flushSaveNow();
-     state.activeId = card.dataset.threadSlide;
-     renderThumbnails();
-     renderActiveSlideStage();
-     if (switched) window.AgentLiteMotion?.blurSettle?.($('slide-stage-root'));
-    }
+   state.rail = LoComments.mountStudio($('lo-rail-mount'), {
+    docKey: location.pathname,
+    viewer: () => state.session?.viewer,
+    canComment,
+    anchor: () => {
+     const target = annotationTarget();
+     const marks = state.marks.length ? ' · ' + state.marks.length + ' 处红笔标记' : '';
+     return { label: target.label + marks, clearable: target.picked || state.marks.length > 0 };
+    },
+    onClearAnchor: resetAnnotationTarget,
+    onClose: () => setRailOpen(false),
+    onCount: (n) => { const b = $('cmt-count'); b.textContent = String(n); b.hidden = n === 0; },
+    emptyHint: '切换到「点选 / 红笔圈画」可在画面上圈出要改的位置，再在下方写评论。',
+    create: createSlideComment,
+    reload: reloadComments,
+    jump: (th) => { void jumpToThread(th); }
    });
+   setRailOpen(railPref.get());
    $('modal-backdrop').addEventListener('click', async (e) => {
     if (e.target === $('modal-backdrop') || e.target.id === 'modal-close-btn') {
      closeModal();
@@ -1991,6 +1896,10 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
      state.comments = [];
     }
    }
+   async function reloadComments() {
+    await loadComments();
+    renderCommentsRail();
+   }
    function connectSSE() {
     const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
     es.addEventListener('files', async () => {
@@ -2015,6 +1924,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
     renderThumbnails();
     renderActiveSlideStage();
     renderCommentsRail();
+    state.rail.refresh();
     connectSSE();
    })();
   })();

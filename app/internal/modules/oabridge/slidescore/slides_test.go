@@ -289,11 +289,11 @@ func TestEditorHTML(t *testing.T) {
 		"+ 新建幻灯片",
 		"复制本页",
 		"删除本页",
-		"全屏放映",
+		"放映",
 		"_api/slides/export?format=pptx",
 		"@page",
 		"历史版本",
-		"局域网共享",
+		"共享",
 		"_api/comments",
 		"_api/events",
 	} {

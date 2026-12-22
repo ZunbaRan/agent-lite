@@ -2,11 +2,17 @@ package shell
 
 import (
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -26,6 +32,10 @@ type feedUIState struct {
 	newName        string
 	newTarget      string
 	newPreset      string // "workday_morning" | "daily_morning" | "daily_evening" | "every_2h"
+
+	thumbMu  sync.Mutex
+	thumbs   map[string]ui.ImageSource
+	fetching map[string]bool
 }
 
 var (
@@ -48,9 +58,136 @@ func feedUI(s *Shell) *feedUIState {
 	st = &feedUIState{
 		tab:       "posts",
 		newPreset: "workday_morning",
+		thumbs:    map[string]ui.ImageSource{},
+		fetching:  map[string]bool{},
 	}
 	feedUIStates[s] = st
 	return st
+}
+
+func isPublicFeedHTTPURL(u *url.URL) bool {
+	if u == nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveLocalFeedImagePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "file://") {
+		if u, err := url.Parse(trimmed); err == nil && u.Path != "" {
+			trimmed = u.Path
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "http://") ||
+		strings.HasPrefix(strings.ToLower(trimmed), "https://") ||
+		strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		return ""
+	}
+	if info, err := os.Stat(trimmed); err == nil && !info.IsDir() {
+		return trimmed
+	}
+	return ""
+}
+
+func openFeedImageTarget(raw string) bool {
+	if local := resolveLocalFeedImagePath(raw); local != "" {
+		var cmd *exec.Cmd
+		switch runtime.GOOS {
+		case "darwin":
+			cmd = exec.Command("open", local)
+		case "windows":
+			cmd = exec.Command("cmd", "/c", "start", "", local)
+		default:
+			cmd = exec.Command("xdg-open", local)
+		}
+		return cmd.Start() == nil
+	}
+	return openSafeFeedURL(raw)
+}
+
+func feedImageShortLabel(raw string, idx int) string {
+	if local := resolveLocalFeedImagePath(raw); local != "" {
+		return filepath.Base(local)
+	}
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" {
+		base := filepath.Base(strings.TrimRight(u.Path, "/"))
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+		return u.Hostname()
+	}
+	return fmt.Sprintf("Image %d", idx+1)
+}
+
+func (s *Shell) feedImageThumb(fu *feedUIState, raw string) ui.ImageSource {
+	if s == nil || fu == nil || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	if local := resolveLocalFeedImagePath(raw); local != "" {
+		return s.clipThumb(local)
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !isPublicFeedHTTPURL(u) {
+		return nil
+	}
+	key := u.String()
+	fu.thumbMu.Lock()
+	if src, ok := fu.thumbs[key]; ok {
+		fu.thumbMu.Unlock()
+		return src
+	}
+	if fu.fetching[key] {
+		fu.thumbMu.Unlock()
+		return nil
+	}
+	fu.fetching[key] = true
+	fu.thumbMu.Unlock()
+
+	go func(target string) {
+		var decoded ui.ImageSource
+		client := &http.Client{Timeout: 5 * time.Second}
+		if resp, err := client.Get(target); err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				if data, rErr := io.ReadAll(io.LimitReader(resp.Body, 3<<20)); rErr == nil && len(data) > 0 {
+					if img, dErr := ui.DecodeImage(data); dErr == nil {
+						decoded = img
+					}
+				}
+			}
+		}
+		fu.thumbMu.Lock()
+		delete(fu.fetching, target)
+		if len(fu.thumbs) >= 32 {
+			evict := 16
+			for k := range fu.thumbs {
+				delete(fu.thumbs, k)
+				evict--
+				if evict <= 0 {
+					break
+				}
+			}
+		}
+		fu.thumbs[target] = decoded
+		fu.thumbMu.Unlock()
+		if decoded != nil {
+			s.onMain(func() { s.invalidate() })
+		}
+	}(key)
+	return nil
 }
 
 func openSafeFeedURL(raw string) bool {
@@ -489,6 +626,9 @@ func (s *Shell) renderFeedPostsSection(fu *feedUIState, posts []apps.FeedPost, s
 				}
 				s.consolePill(post.SourceName, accent.Container, accent.OnContainer)
 				ui.Text(post.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+				if len(post.Images) > 0 {
+					s.consolePill(fmt.Sprintf("%d 图", len(post.Images)), theme.SurfaceContainer, theme.Ink2)
+				}
 				if post.URL != "" {
 					ui.Text("↗").Style(style.FontSize(12), style.TextColor(accent.Primary), style.NoShrink(true))
 				}
@@ -525,6 +665,9 @@ func (s *Shell) renderFeedPostsSection(fu *feedUIState, posts []apps.FeedPost, s
 					if post.URL != "" {
 						prompt += "\n链接：" + post.URL
 					}
+					if len(post.Images) > 0 {
+						prompt += "\n附图：" + strings.Join(post.Images, " , ")
+					}
 					s.switchSession(mainSessionID)
 					s.consoleSwitchView(cViewChat)
 					s.setStr("console:input", &s.console.inputDraft, prompt)
@@ -542,6 +685,52 @@ func (s *Shell) renderFeedPostsSection(fu *feedUIState, posts []apps.FeedPost, s
 			ui.Text(post.Title).Style(style.FontSize(14.5), style.FontWeight(650), style.TextColor(theme.Ink))
 			if post.Overview != "" {
 				ui.Text(post.Overview).Style(style.FontSize(13), style.LineHeight(1.6), style.TextColor(theme.Ink2))
+			}
+			if len(post.Images) > 0 {
+				ui.Row().Key("c-fpost-imgs-" + post.ID).Style(
+					style.Gap(8), style.Wrap(true), style.Align(style.Center),
+				).Children(func() {
+					for imgIdx, imgRef := range post.Images {
+						imgIdx, imgRef := imgIdx, imgRef
+						thumb := s.feedImageThumb(fu, imgRef)
+						label := feedImageShortLabel(imgRef, imgIdx)
+						if thumb != nil {
+							ui.Box().Key(fmt.Sprintf("c-fpost-img-%s-%d", post.ID, imgIdx)).Style(
+								style.Width(136), style.Height(88), style.Radius(12),
+								style.Background(theme.SurfaceLowest),
+								style.BorderWidth(1), style.BorderColor(theme.Line),
+								style.Overflow(style.Clip),
+								style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(label).Children(func() {
+								ui.Image(func() ui.ImageSource { return thumb }).Fit(ui.Cover).Style(
+									style.Width(style.Fill), style.Height(style.Fill),
+								)
+							}).OnClick(func() {
+								if s.data != nil && s.data.Feeds != nil {
+									s.data.Feeds.MarkRead(post.ID)
+								}
+								_ = openFeedImageTarget(imgRef)
+								s.invalidate()
+							})
+						} else {
+							ui.Row().Key(fmt.Sprintf("c-fpost-imgchip-%s-%d", post.ID, imgIdx)).Style(
+								style.Padding(6, 10), style.Radius(10), style.Gap(6), style.Align(style.Center),
+								style.Background(theme.SurfaceLowest),
+								style.BorderWidth(1), style.BorderColor(theme.Line),
+								style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(label).Children(func() {
+								ui.Icon(lucide.Image()).Style(style.FontSize(13), style.TextColor(accent.Primary))
+								ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+							}).OnClick(func() {
+								if s.data != nil && s.data.Feeds != nil {
+									s.data.Feeds.MarkRead(post.ID)
+								}
+								_ = openFeedImageTarget(imgRef)
+								s.invalidate()
+							})
+						}
+					}
+				})
 			}
 			if post.URL != "" {
 				ui.Row().Key("c-fpost-url-" + post.ID).Style(

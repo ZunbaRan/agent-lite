@@ -697,6 +697,16 @@ func (s *Shell) artifactUtilityStrip(h *artifactHost, modes []string, review *ui
 		if h.where == HostBoard && s.isWorkbenchSessionActive() && !h.versions {
 			s.artifactPreviewIssues(h, true)
 		}
+		if s.isStrictOfficeEnabled() && d.history == nil && !h.versions && isStrictOfficeArtifactKind(d.kind) {
+			soLbl := s.tr("严谨 Office", "Strict Office")
+			mini("av-open-in-strict-office", soLbl).Style(
+				style.MinHeight(23), style.Height(23), style.Padding(0, 7),
+			).OnClick(func() {
+				if err := s.openDocInStrictOffice(d); err != nil {
+					s.consoleToast(err.Error())
+				}
+			})
+		}
 		if s.isArtifactStudioEnabled() && d.history == nil && !h.versions && isStudioPromotableArtifactKind(d.kind) {
 			studioLbl := s.tr("转入工坊共创", "Open in Studio")
 			ui.DynamicOn(tier.Get, func(t int) {

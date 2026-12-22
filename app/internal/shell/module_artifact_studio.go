@@ -228,6 +228,9 @@ func (s *Shell) OnStudioArtifactOpened(sessionID string, res oabridge.OpenResult
 	}
 	st.boardRoot = res.Root
 	st.mu.Unlock()
+	if sid != "" {
+		s.SetStrictOfficePreference(sid, false)
+	}
 
 	s.onMain(func() {
 		if sid == "" || sid == s.activeSessID() {
@@ -277,6 +280,9 @@ func (s *Shell) wbSelectStudioArtifact(root string) {
 	}
 	st.boardRoot = res.Root
 	st.mu.Unlock()
+	if sid != "" {
+		s.SetStrictOfficePreference(sid, false)
+	}
 	s.console.wbRightTab = "preview"
 	s.invalidateRight()
 }

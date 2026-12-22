@@ -5684,6 +5684,17 @@ func (s *Shell) consoleWbOutputsSurface() {
 }
 
 func (s *Shell) consoleWbPreviewSurface() {
+	if soRes, soAll, ok := s.activeStrictOfficeForWorkbench(); ok {
+		if s.console.xrayMode {
+			fine("Slot · workbench.artifactViewer (strict-office)")
+		}
+		if s.currentSurfaceHost() == HostFloatingCard {
+			mini("av-strictoffice-pop", soRes.Name).OnClick(func() { _ = openSafeFeedURL(soRes.ViewURL) })
+			return
+		}
+		s.renderWorkbenchStrictOffice(soRes, soAll)
+		return
+	}
 	if studioRes, studioAll, ok := s.activeStudioArtifactForWorkbench(); ok {
 		if s.console.xrayMode {
 			fine("Slot · workbench.artifactViewer (artifact-studio)")

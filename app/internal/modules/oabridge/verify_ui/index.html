@@ -644,7 +644,7 @@
             <div class="check-list" id="check-list"></div>
             <div class="comment-box">
               <input type="text" class="note-input" id="extra-note-input" placeholder="补充整体评审备注或新增验收问题…" />
-              <button type="button" class="btn tonal" id="add-comment-btn">记录批注</button>
+              <button type="button" class="btn tonal" id="add-comment-btn">记录评论</button>
             </div>
           </div>
           <div>
@@ -743,7 +743,7 @@
 
       async function saveVerifyDoc() {
         if (!canWriteDoc()) {
-          showToast('当前为只读/批注角色，请通过下方批注框提交评审意见');
+          showToast('当前为只读/评论角色，请通过下方评论框提交评审意见');
           return;
         }
         state.saving = true;
@@ -849,7 +849,7 @@
         const rolePill = $('role-pill');
         if (role && role !== 'owner') {
           rolePill.style.display = 'inline-flex';
-          rolePill.textContent = (state.session?.viewer?.name || '访客') + ' · ' + (role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读');
+          rolePill.textContent = (state.session?.viewer?.name || '访客') + ' · ' + (role === 'editor' ? '协同编辑' : role === 'commenter' ? '可评论' : '只读');
         } else {
           rolePill.style.display = 'none';
         }
@@ -985,7 +985,7 @@
             return (
               '<div class="check-card" data-thread-id="' + escapeAttr(t.id || '') + '">' +
                 '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--m3-ink-3);">' +
-                  '<span>批注 · ' + escapeHtml(last.author?.name || '评审人') + '</span>' +
+                  '<span>评论 · ' + escapeHtml(last.author?.name || '评审人') + '</span>' +
                   '<span>' + escapeHtml(t.label || t.anchor || '') + '</span>' +
                 '</div>' +
                 '<div style="font-size:12px;color:var(--m3-ink);">' + escapeHtml(last.text || '') + '</div>' +
@@ -994,7 +994,7 @@
           }).join('');
         }
         if (!evHtml) {
-          evHtml = '<div style="color:var(--m3-ink-3);font-size:12px;padding:8px 0;">暂无构建输出或评审批注。</div>';
+          evHtml = '<div style="color:var(--m3-ink-3);font-size:12px;padding:8px 0;">暂无构建输出或评审意见。</div>';
         }
         evList.innerHTML = evHtml;
         window.AgentLiteMotion?.updateScrollFade($('drawer-body'));
@@ -1075,7 +1075,7 @@
 
       $('add-comment-btn').addEventListener('click', async () => {
         if (!canComment()) {
-          showToast('当前角色无批注权限');
+          showToast('当前角色无评论权限');
           return;
         }
         const inp = $('extra-note-input');
@@ -1094,13 +1094,13 @@
             })
           });
           inp.value = '';
-          if (res && res.thread) state.comments.push(res.thread);
+          if (res && res.thread) state.comments = state.comments.filter((t) => t.id !== res.thread.id).concat([res.thread]);
           renderDrawer();
           if (res?.thread?.id && typeof CSS !== 'undefined' && CSS.escape) {
             const row = $('evidence-list').querySelector('[data-thread-id="' + CSS.escape(res.thread.id) + '"]');
             if (row) window.AgentLiteMotion?.sheenOnce(row, 'row:' + res.thread.id);
           }
-          showToast('已记录评审批注');
+          showToast('已记录评审意见');
         } catch (err) {
           showToast('记录失败: ' + err.message);
         }

@@ -16,11 +16,6 @@ html:root[data-al-skin="glass"]{color-scheme:light;--m3-surface:#EEF1F8;--m3-low
 b,strong{font-weight:600;}
 html, body{margin:0;width:100%;height:100%;background:var(--m3-surface);color:var(--m3-ink);font:400 13px/1.5 "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;overflow:hidden;user-select:none;-webkit-font-smoothing:antialiased;}
 .app{display:grid;grid-template-rows:48px 1fr;width:100vw;height:100vh;background:var(--m3-surface);overflow:hidden;}
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 14px;background:var(--m3-surface);border:none;border-bottom:none;box-shadow:none;z-index:40;}
-.top-left, .top-center, .top-right{display:flex;align-items:center;gap:7px;min-width:0;}
-.top-left{flex:1 1 200px;gap:8px;}
-.top-center{flex-shrink:0;}
-.top-right{flex:0 1 auto;justify-content:flex-end;}
 .seed-dot{width:7px;height:7px;border-radius:50%;background:var(--m3-iris);flex-shrink:0;}
 .brand-label{font-size:12.5px;font-weight:600;color:var(--m3-ink-2);white-space:nowrap;flex-shrink:0;}
 .badge{display:inline-flex;align-items:center;gap:4px;padding:2.5px 9px;border-radius:14px;font-size:11px;font-weight:600;background:var(--m3-container);color:var(--m3-ink-2);white-space:nowrap;word-break:keep-all;flex-shrink:0;max-width:220px;overflow:hidden;text-overflow:ellipsis;}
@@ -42,11 +37,11 @@ html, body{margin:0;width:100%;height:100%;background:var(--m3-surface);color:va
 .btn.sm{padding:4px 11px;font-size:11.5px;border-radius:16px;}
 .btn.danger{color:var(--reject);background:var(--reject-bg);border-color:transparent;}
 .btn:disabled{opacity:0.38;cursor:not-allowed;}
-.count-pill{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 6px;border-radius:12px;font-size:10.5px;font-weight:600;white-space:nowrap;flex-shrink:0;background:var(--m3-primary-container);color:var(--m3-on-primary-container);}
-.workspace{display:grid;grid-template-columns:minmax(0, 1fr) 320px;width:100%;height:100%;min-height:0;overflow:hidden;position:relative;background:var(--m3-surface);}
+.workspace{display:grid;grid-template-columns:minmax(0, 1fr) var(--lo-rail-w-eff, 320px);width:100%;height:100%;min-height:0;overflow:hidden;position:relative;background:var(--m3-surface);}
 .workspace.rail-collapsed{grid-template-columns:minmax(0, 1fr);}
 .workspace.rail-collapsed .right-rail{display:none;}
-.canvas-wrap{position:relative;min-width:0;min-height:0;margin:0 10px 10px 10px;border-radius:24px;background:var(--m3-lowest);border:none;box-shadow:none;overflow:hidden;touch-action:none;}
+@media (max-width:1100px){.workspace{grid-template-columns:minmax(0, 1fr);}}
+.canvas-wrap{position:relative;min-width:0;min-height:0;margin:0 10px 10px 10px;border-radius:24px;background:var(--m3-lowest);border:none;box-shadow:none;overflow:hidden;touch-action:none;overscroll-behavior:none;}
 .canvas-wrap.cursor-grab{cursor:grab;}
 .canvas-wrap.cursor-grabbing{cursor:grabbing;}
 .canvas-wrap.cursor-crosshair{cursor:crosshair;}
@@ -85,27 +80,9 @@ html, body{margin:0;width:100%;height:100%;background:var(--m3-surface);color:va
 .minimap-head{display:flex;align-items:center;justify-content:space-between;padding:5px 10px;font-size:11px;font-weight:600;color:var(--m3-ink-2);border-bottom:1px solid var(--m3-line);}
 .minimap-card.collapsed .minimap-head{border-bottom:0;}
 #minimap-canvas{display:block;width:188px;height:114px;cursor:pointer;}
-.right-rail{background:var(--m3-low);border:none;border-radius:24px;margin:0 10px 10px 0;box-shadow:none;display:flex;flex-direction:column;min-height:0;overflow:hidden;z-index:30;}
-.rail-header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 8px;border:none;background:transparent;font-size:13px;font-weight:600;}
-.rail-composer{padding:4px 16px 12px;border-bottom:1px solid var(--m3-line);display:flex;flex-direction:column;gap:8px;background:transparent;}
-.anchor-tag{display:inline-flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 11px;border-radius:12px;min-width:0;background:var(--m3-container);border:none;color:var(--m3-primary);font-size:11.5px;font-weight:500;}
 .textarea-sm{width:100%;min-height:64px;border:1px solid var(--m3-outline);border-radius:14px;background:var(--m3-lowest);color:var(--m3-ink);box-shadow:var(--m3-elev-1);padding:8px 12px;font:inherit;font-size:12.5px;resize:vertical;outline:none;user-select:text;}
 .textarea-sm:focus, .text-input:focus{border-color:var(--m3-primary);}
 .text-input{width:100%;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);padding:5px 12px;font:inherit;font-size:12px;outline:none;user-select:text;}
-.rail-tabs{position:relative;display:flex;align-items:center;gap:16px;padding:2px 16px 0;border-bottom:1px solid var(--m3-line);background:transparent;}
-.rail-tab-btn{position:relative;z-index:1;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--m3-ink-2);padding:7px 2px 9px;border-radius:0;font:inherit;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;box-shadow:none;transition:color 0.14s ease, border-color 0.14s ease;}
-.rail-tab-btn:hover:not(.active){color:var(--m3-ink);}
-.rail-tab-btn.active{color:var(--m3-primary);border-bottom-color:var(--m3-primary);font-weight:600;}
-.rail-list{flex:1;overflow-y:auto;padding:0 16px 14px;display:flex;flex-direction:column;gap:0;}
-.cmt-card{position:relative;overflow:hidden;border:none;border-bottom:1px solid var(--m3-line);border-radius:0;background:transparent;box-shadow:none;padding:12px 0;display:flex;flex-direction:column;gap:8px;}
-.cmt-card.focused{border:none;border-bottom:1px solid var(--m3-line);box-shadow:none;}
-.cmt-head{display:flex;align-items:center;justify-content:space-between;gap:6px;}
-.cmt-context-block{background:var(--m3-container);border:none;border-radius:10px;padding:7px 10px;display:flex;flex-direction:column;gap:3px;box-shadow:none;}
-.cmt-anchor-line{font-size:11px;font-weight:500;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--m3-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.cmt-quote-text{font-size:11.5px;color:var(--m3-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.msg-row{font-size:12.5px;line-height:1.45;word-break:break-word;user-select:text;}
-.msg-meta{display:flex;justify-content:space-between;font-size:11px;color:var(--m3-ink-3);}
-.empty-hint{text-align:center;color:var(--m3-ink-3);font-size:12px;line-height:1.65;padding:28px 10px;}
 .board-item,.note-item,.asset-item{border-radius:12px;}
 .modal-backdrop{position:fixed;inset:0;background:rgba(26, 28, 33, 0.32);display:none;place-items:center;z-index:90;padding:16px;}
 .modal-backdrop.open{display:grid;animation:alBackdropIn 180ms var(--al-out) both;}
@@ -129,15 +106,14 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 .al-text-shimmer{background:linear-gradient(110deg,currentColor 32%,var(--m3-iris) 50%,currentColor 68%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:alTextShimmer 1.35s linear infinite}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important}}
 </style>
-</head><body><div class="app" id="app"><header class="topbar"><div class="top-left"><span class="seed-dot" aria-hidden="true"></span><span class="brand-label">无限白板</span><input type="text" class="title-input" id="board-title-input" value="系统架构与流程白板" aria-label="白板标题" /><span class="badge pass" id="save-badge"><span id="save-badge-text">已保存</span></span><span class="badge warn" id="role-badge" style="display:none"></span></div>
-<div class="top-center"><button type="button" class="btn sm" id="undo-btn" title="撤销 (⌘Z)" disabled>↶ 撤销</button>
-<button type="button" class="btn sm" id="redo-btn" title="重做 (⇧⌘Z)" disabled>↷ 重做</button>
-<button type="button" class="btn sm active" id="snap-btn" title="智能对齐辅助线与网格吸附">对齐吸附</button>
-<button type="button" class="btn sm iris-tonal" id="ask-agent-btn" title="向 Agent 发送白板协同绘图或优化指令"><span>✦ 让 Agent 绘图</span></button>
-</div><div class="top-right"><button type="button" class="btn sm primary" id="export-svg-btn" title="导出独立矢量 SVG 文件"><span>导出 SVG</span></button>
-<button type="button" class="btn sm" id="export-png-btn" title="渲染 2x 视网膜高清 PNG 图片"><span>导出高清 PNG</span></button>
-<button type="button" class="btn sm" id="share-btn" title="开启局域网多人实时评审与协作">局域网共享</button>
-<button type="button" class="btn sm active" id="toggle-rail-btn"><span>批注讨论</span><span class="count-pill" id="cmt-count-pill">0</span></button>
+</head><body><div class="app" id="app"><header class="topbar"><div class="top-left lo-tb-left"><span class="seed-dot" aria-hidden="true"></span><span class="lo-type-label">白板</span><input type="text" class="title-input" id="board-title-input" value="系统架构与流程白板" aria-label="白板标题" /><span class="badge pass" id="save-badge"><span id="save-badge-text">已保存</span></span><span class="badge warn" id="role-badge" style="display:none"></span></div>
+<div class="top-center lo-tb-center"><button type="button" class="lo-icon-btn" id="undo-btn" title="撤销 (⌘Z)" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></svg></button>
+<button type="button" class="lo-icon-btn" id="redo-btn" title="重做 (⇧⌘Z)" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13"/></svg></button>
+<span class="lo-tb-sep"></span>
+<button type="button" class="lo-icon-btn active" id="snap-btn" title="智能对齐辅助线与网格吸附"><svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><line x1="12" y1="3.5" x2="12" y2="20.5"/><line x1="3.5" y1="12" x2="20.5" y2="12"/></svg></button>
+</div><div class="top-right lo-tb-right"><button type="button" class="lo-top-btn" id="share-btn" title="开启局域网多人实时评审与协作"><svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg><span>共享</span></button>
+<button type="button" class="lo-top-btn tonal" id="toggle-rail-btn" aria-pressed="false" title="展开/收起评论栏"><svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>评论</span><span class="lo-cnt-badge" id="cmt-count-pill" hidden>0</span></button>
+<div class="lo-more-wrap"><button type="button" class="lo-icon-btn" data-lo-more-btn="1" title="更多操作" aria-label="更多操作"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button><div class="lo-more-menu"><button type="button" class="lo-more-item" id="export-svg-btn"><span>导出矢量图</span><small>.svg</small></button><button type="button" class="lo-more-item" id="export-png-btn"><span>导出高清图片</span><small>.png</small></button></div></div>
 </div></header>
 <div class="workspace" id="workspace"><div class="canvas-wrap" id="canvas-wrap"><aside class="tool-palette al-scroll-fade" id="tool-palette" aria-label="绘图工具栏"><button type="button" class="tool-btn active" data-tool="select" title="选择与框选 (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6.5 2L9 19.5z"/></svg>
 <span class="tool-kbd">V</span></button>
@@ -165,7 +141,7 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 <span class="tool-kbd">P</span></button>
 <button type="button" class="tool-btn" data-tool="image" title="插入图片素材"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M20.5 15.5l-4.5-4.5L7 19.5"/></svg>
 </button><div class="tool-sep"></div>
-<button type="button" class="tool-btn" data-tool="comment" title="打点批注 (C)"><svg viewBox="0 0 24 24"><path d="M12 4a7.5 7.5 0 0 1 7.5 7.5c0 4.1-3.4 7.5-7.5 7.5H5.5L4.5 13v-1.5A7.5 7.5 0 0 1 12 4z"/><line x1="12" y1="8.5" x2="12" y2="14.5"/><line x1="9" y1="11.5" x2="15" y2="11.5"/></svg>
+<button type="button" class="tool-btn" data-tool="comment" title="打点评论 (C)"><svg viewBox="0 0 24 24"><path d="M12 4a7.5 7.5 0 0 1 7.5 7.5c0 4.1-3.4 7.5-7.5 7.5H5.5L4.5 13v-1.5A7.5 7.5 0 0 1 12 4z"/><line x1="12" y1="8.5" x2="12" y2="14.5"/><line x1="9" y1="11.5" x2="15" y2="11.5"/></svg>
 <span class="tool-kbd">C</span></button>
 </aside><input type="file" id="image-file-input" accept="image/*" style="display:none" /><div class="inspector" id="style-inspector" role="toolbar" aria-label="图元样式属性栏"><div class="insp-group" id="insp-fill-group" title="填充配色"><button type="button" class="swatch" data-fill="blue" style="background:#5B8DEF" title="科技蓝"></button>
 <button type="button" class="swatch" data-fill="green" style="background:#38B26F" title="翡翠绿"></button>
@@ -190,7 +166,7 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 <div class="insp-group"><button type="button" class="btn sm" id="insp-front-btn" title="置于顶层">置顶</button>
 <button type="button" class="btn sm" id="insp-back-btn" title="置于底层">置底</button>
 <button type="button" class="btn sm" id="insp-dup-btn" title="复制图元 (⌘D)">复制</button>
-<button type="button" class="btn sm" id="insp-pin-btn" title="针对此节点发起批注">批注</button>
+<button type="button" class="btn sm" id="insp-pin-btn" title="针对此节点发起评论">评论</button>
 <button type="button" class="btn sm danger" id="insp-del-btn" title="删除选中图元 (Delete)">删除</button>
 </div></div>
 <textarea class="inline-editor" id="inline-editor" placeholder="输入节点文字（Shift+Enter 换行，失焦或 ⌘+Enter 完成）…"></textarea><svg id="wb-svg" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="wb-dot-pattern" width="24" height="24" patternUnits="userSpaceOnUse"><circle id="wb-dot-circle" cx="12" cy="12" r="1.2" fill="var(--wb-dot)" /></pattern><filter id="wb-drop-shadow" x="-14%" y="-14%" width="128%" height="132%"><feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0F172A" flood-opacity="0.10" /></filter><filter id="wb-sticky-shadow" x="-16%" y="-16%" width="132%" height="136%"><feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.16" /></filter></defs><rect id="wb-grid-bg" x="0" y="0" width="100%" height="100%" fill="url(#wb-dot-pattern)" /><g id="wb-camera"><g id="wb-elements"></g><g id="wb-pins"></g><g id="wb-guides"></g><g id="wb-selection-ui"></g></g></svg>
@@ -201,33 +177,18 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 <span class="cam-meta" id="board-stats-label">0 个图元</span></div>
 <div class="minimap-card" id="minimap-card"><div class="minimap-head"><span>缩略导航</span><button type="button" class="cam-btn" id="toggle-minimap-btn" style="padding:1px 5px;font-size:10.5px;">收起</button>
 </div><canvas id="minimap-canvas" width="372" height="228"></canvas></div>
-</div><aside class="right-rail" id="right-rail"><div class="rail-header"><span>批注讨论 (<span id="rail-open-count">0</span>)</span><button type="button" class="btn sm" id="rail-pin-mode-btn" title="切换到打点批注工具">+ 图元打点</button>
-</div><div class="rail-composer"><div class="anchor-tag" id="composer-anchor-box"><span id="composer-anchor-label" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">锚点：全局白板</span><button type="button" class="cam-btn" id="clear-anchor-btn" style="padding:0 4px;font-size:11px;display:none;">清除</button>
-</div><textarea class="textarea-sm" id="new-comment-input" placeholder="输入针对选中节点或架构方案的评审意见…"></textarea><div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="auto-send-agent-chk" /><span>提交并立即发给 Agent</span></label>
-<button type="button" class="btn sm primary" id="create-comment-btn"><span>添加批注</span></button>
-</div></div>
-<div class="rail-tabs" id="wb-cmt-tabs" data-al-tabs role="tablist"><button type="button" class="rail-tab-btn active" data-filter="open">待处理 (<span id="wb-cnt-open">0</span>)</button><button type="button" class="rail-tab-btn" data-filter="resolved">已解决 (<span id="wb-cnt-resolved">0</span>)</button><button type="button" class="rail-tab-btn" data-filter="all">全部</button></div>
-<div class="rail-list al-scroll-fade" id="comment-list"></div>
-</aside></div>
+</div><aside class="right-rail lo-rail" id="right-rail"><div class="lo-rail-mount" id="lo-rail-mount"></div></aside></div>
 </div><div class="modal-backdrop" id="share-modal"><div class="modal-card"><div style="display:flex;justify-content:space-between;align-items:center;"><h3 class="modal-title">局域网多人协同与评审共享</h3>
 <button type="button" class="btn sm" id="close-share-btn">关闭</button>
 </div><p style="margin:0;font-size:12px;color:var(--muted);">
-开启后，同一内网的同事可通过浏览器直接打开链接查看实时白板、显示彩色署名光标，并打点批注或协同绘图。
+开启后，同一内网的同事可通过浏览器直接打开链接查看实时白板、显示彩色署名光标，并打点评论或协同绘图。
 </p>
 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;"><label style="display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;"><input type="checkbox" id="share-enabled-chk" /><span>开启局域网共享链接</span></label>
-<select class="insp-select" id="share-role-select" style="padding:5px 8px;font-size:12px;"><option value="commenter">评审批注（不可改源文件）</option><option value="editor">协同改稿（允许共同编辑）</option><option value="viewer">仅只读浏览</option></select>
+<select class="insp-select" id="share-role-select" style="padding:5px 8px;font-size:12px;"><option value="commenter">仅评论（不可改源文件）</option><option value="editor">协同改稿（允许共同编辑）</option><option value="viewer">仅只读浏览</option></select>
 </div><div id="share-url-section" style="display:none;flex-direction:column;gap:6px;"><span style="font-size:11.5px;color:var(--muted);">内网邀请链接（同事打开输入署名即可加入）：</span><div class="share-url-row"><input type="text" class="text-input" id="share-url-input" readonly /><button type="button" class="btn sm primary" id="copy-share-url-btn">复制链接</button>
 </div><span style="font-size:11px;color:var(--muted);" id="share-guests-info"></span></div>
 </div></div>
-<div class="modal-backdrop" id="agent-modal"><div class="modal-card"><div style="display:flex;justify-content:space-between;align-items:center;"><h3 class="modal-title">✦ 让 Agent 协助绘制或优化白板</h3>
-<button type="button" class="btn sm" id="close-agent-btn">关闭</button>
-</div><div style="display:flex;flex-wrap:wrap;gap:5px;" id="agent-presets"><button type="button" class="btn sm" data-prompt="请基于当前白板节点，补充完整的上下游架构模块、异常降级分支与说明便签。">补全上下游架构</button>
-<button type="button" class="btn sm" data-prompt="请重新梳理当前白板布局，按从左到右的清晰分层结构对齐排列并优化连线标签。">自动分层排版</button>
-<button type="button" class="btn sm" data-prompt="请围绕当前选中节点拆解详细的执行子步骤与关键风险便签。">拆解选中节点流程</button>
-</div><textarea class="textarea-sm" id="agent-prompt-input" style="min-height:84px;" placeholder="描述你想绘制的流程图、系统架构图或针对选中节点的修改指令…"></textarea><div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn sm" id="cancel-agent-btn">取消</button>
-<button type="button" class="btn sm primary" id="submit-agent-btn"><span>发送给 Agent</span></button>
-</div></div>
-</div><div class="toast" id="toast"></div>
+<div class="toast" id="toast"></div>
 <script>
 (function () {
 'use strict';
@@ -301,7 +262,6 @@ guides: [], // [{ x1, y1, x2, y2 }]
 marquee: null, // { x, y, w, h }
 draftElement: null, // preview element during creation
 commentAnchor: null, // { anchor, label, quote, x, y, elementId }
-commentFilter: 'open',
 focusedThreadId: null,
 railCollapsed: false,
 minimapCollapsed: false,
@@ -413,9 +373,6 @@ else badge.removeAttribute('data-al-busy');
 }
 function safeCapture(el, pid) {
 try { el.setPointerCapture(pid); } catch (_) {}
-}
-function cssEsc(s) {
-return (window.CSS && CSS.escape) ? CSS.escape(String(s)) : String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
 }
 async function apiJson(url, init) {
 const res = await fetch(url, init);
@@ -1478,7 +1435,7 @@ function setTool(tool) {
 commitInlineEdit();
 if (tool === 'image') {
 if (!canEditBoard()) {
-showToast('当前为评审批注模式，无法直接上传图元');
+showToast('当前为仅评论模式，无法直接上传图元');
 return;
 }
 $('image-file-input').value = '';
@@ -1505,7 +1462,7 @@ wrap.classList.add('cursor-crosshair');
 }
 function requireEditableOrToast() {
 if (canEditBoard()) return true;
-showToast('当前为评审批注模式，请使用「打点批注 (C)」添加评审意见');
+showToast('当前为仅评论模式，请使用「打点评论 (C)」添加评审意见');
 return false;
 }
 function newElementId(prefix) {
@@ -1537,12 +1494,12 @@ const tid = pinEl.getAttribute('data-thread-id');
 state.focusedThreadId = tid;
 if (state.railCollapsed) toggleRightRail(false);
 renderCommentPins();
-renderRightRail();
+state.rail.reveal(tid);
 return;
 }
 if (state.tool === 'comment') {
 if (!canCommentBoard()) {
-showToast('当前为只读模式，无法添加批注');
+showToast('当前为只读模式，无法添加评论');
 return;
 }
 const hitNode = e.target.closest('.wb-node');
@@ -2017,16 +1974,45 @@ renderScene();
 void diffAndPersistFromSnapshot(prevSnap);
 openInlineEditor(id, true);
 });
+let lastPinchZoomAt = 0;
+let safariGestureScale = 1;
 $('canvas-wrap').addEventListener('wheel', (e) => {
 if (e.target.closest('.tool-palette, .inspector, .inline-editor')) return;
 e.preventDefault();
-if (e.ctrlKey || e.metaKey || (!e.shiftKey && Math.abs(e.deltaX) === 0)) {
-const step = Math.max(-180, Math.min(180, e.deltaY));
-zoomAtScreenPoint(Math.exp(-step * 0.0025), e.clientX, e.clientY); } else {
-state.camera.panX -= (e.shiftKey && e.deltaX === 0) ? e.deltaY : e.deltaX;
-state.camera.panY -= (e.shiftKey && e.deltaX === 0) ? 0 : e.deltaY;
-updateCameraTransform();
+const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 800 : 1);
+const dx = e.deltaX * unit;
+const dy = e.deltaY * unit;
+if (e.ctrlKey || e.metaKey) {
+lastPinchZoomAt = performance.now();
+const step = Math.max(-120, Math.min(120, dy));
+const k = Math.abs(dy) < 25 ? 0.0085 : 0.003;
+zoomAtScreenPoint(Math.exp(-step * k), e.clientX, e.clientY);
+return;
 }
+if (performance.now() - lastPinchZoomAt < 90) return;
+state.camera.panX -= (e.shiftKey && dx === 0) ? dy : dx;
+state.camera.panY -= (e.shiftKey && dx === 0) ? 0 : dy;
+updateCameraTransform();
+}, { passive: false });
+$('canvas-wrap').addEventListener('gesturestart', (e) => {
+e.preventDefault();
+safariGestureScale = e.scale || 1;
+lastPinchZoomAt = performance.now();
+}, { passive: false });
+$('canvas-wrap').addEventListener('gesturechange', (e) => {
+e.preventDefault();
+const cur = e.scale || 1;
+const factor = safariGestureScale > 0 ? (cur / safariGestureScale) : 1;
+safariGestureScale = cur;
+lastPinchZoomAt = performance.now();
+if (Number.isFinite(factor) && factor > 0.2 && factor < 5) {
+zoomAtScreenPoint(factor, e.clientX, e.clientY);
+}
+}, { passive: false });
+$('canvas-wrap').addEventListener('gestureend', (e) => {
+e.preventDefault();
+safariGestureScale = 1;
+lastPinchZoomAt = performance.now();
 }, { passive: false });
 function openInlineEditor(id, selectAll) {
 const el = state.elements[id];
@@ -2118,6 +2104,7 @@ commitInlineEdit(false);
 }
 });
 function syncInspectorUI() {
+state.rail?.refreshAnchor();
 const bar = $('style-inspector');
 const sel = Array.from(state.selectedIds).filter((id) => state.elements[id]);
 if (!sel.length || !canEditBoard()) {
@@ -2445,28 +2432,46 @@ showToast('导出 PNG 失败：' + err.message);
 setBtnBusyShimmer(btn, false);
 }
 });
+const railPref = LoComments.railPref(location.pathname);
 function toggleRightRail(forceCollapsed) {
 state.railCollapsed = forceCollapsed !== undefined ? forceCollapsed : !state.railCollapsed;
+railPref.set(!state.railCollapsed);
 $('workspace').classList.toggle('rail-collapsed', state.railCollapsed);
-$('toggle-rail-btn').classList.toggle('active', !state.railCollapsed);
+const btn = $('toggle-rail-btn');
+btn.classList.toggle('active', !state.railCollapsed);
+btn.setAttribute('aria-pressed', String(!state.railCollapsed));
 setTimeout(() => updateCameraTransform(), 20);
 }
+// What a new comment attaches to: an explicit pin, else the single selected node, else the whole board.
+function currentCommentAnchor() {
+if (state.commentAnchor) return state.commentAnchor;
+if (state.selectedIds.size !== 1) return null;
+const selId = Array.from(state.selectedIds)[0];
+const el = state.elements[selId];
+if (!el) return null;
+const b = getElementBox(selId, el);
+const quote = String(el.text || el.label || '').replace(/\s+/g, ' ').trim();
+return {
+anchor: 'node:' + selId,
+label: quote ? quote.slice(0, 22) : ('节点 ' + selId),
+quote,
+elementId: selId,
+x: fmt(b.x + b.w),
+y: fmt(b.y)
+};
+}
 function prepareCommentAnchor(elementId, wx, wy) {
-if (state.railCollapsed) toggleRightRail(false);
 if (elementId && state.elements[elementId]) {
 const el = state.elements[elementId];
 const quote = String(el.text || el.label || '').replace(/\s+/g, ' ').trim();
-const shortTitle = quote ? (quote.length > 22 ? quote.slice(0, 22) + '…' : quote) : ('图元 ' + elementId);
 state.commentAnchor = {
 anchor: 'node:' + elementId,
-label: shortTitle,
+label: quote ? (quote.length > 22 ? quote.slice(0, 22) + '…' : quote) : ('图元 ' + elementId),
 quote: quote || ('白板节点 ' + elementId),
 elementId,
 x: fmt(wx),
 y: fmt(wy)
-};
-$('composer-anchor-label').textContent = '锚点节点：「' + shortTitle + '」';
-$('clear-anchor-btn').style.display = 'inline-block'; } else {
+}; } else {
 state.commentAnchor = {
 anchor: `board:${Math.round(wx)},${Math.round(wy)}`,
 label: `画布位置 (${Math.round(wx)}, ${Math.round(wy)})`,
@@ -2475,163 +2480,35 @@ elementId: '',
 x: Math.round(wx),
 y: Math.round(wy)
 };
-$('composer-anchor-label').textContent = `锚点：画布 (${Math.round(wx)}, ${Math.round(wy)})`;
-$('clear-anchor-btn').style.display = 'inline-block';
 }
-$('new-comment-input').focus();
+if (state.railCollapsed) toggleRightRail(false);
+state.rail.refreshAnchor();
+state.rail.focusComposer();
 }
 function resetCommentAnchor() {
 state.commentAnchor = null;
-$('composer-anchor-label').textContent = '锚点：全局白板';
-$('clear-anchor-btn').style.display = 'none';
+state.rail.refreshAnchor();
 }
-$('clear-anchor-btn').addEventListener('click', resetCommentAnchor);
-$('toggle-rail-btn').addEventListener('click', () => toggleRightRail());
-$('rail-pin-mode-btn').addEventListener('click', () => setTool('comment'));
-$('create-comment-btn').addEventListener('click', async () => {
-if (!canCommentBoard()) {
-showToast('当前为只读模式，无法提交批注');
-return;
-}
-const text = $('new-comment-input').value.trim();
-if (!text) {
-showToast('请输入批注或讨论内容');
-return;
-}
-let anc = state.commentAnchor;
-if (!anc && state.selectedIds.size === 1) {
-const selId = Array.from(state.selectedIds)[0];
-const el = state.elements[selId];
-const b = getElementBox(selId, el);
-const quote = String(el?.text || el?.label || '').replace(/\s+/g, ' ').trim();
-anc = {
-anchor: 'node:' + selId,
-label: quote ? (quote.slice(0, 22)) : ('节点 ' + selId),
-quote,
-elementId: selId,
-x: fmt(b.x + b.w),
-y: fmt(b.y)
-};
-}
-const input = {
+async function createComment(text) {
+const anc = currentCommentAnchor();
+const res = await postJson('_api/comments/create', {
+input: {
 anchor: anc ? anc.anchor : 'board:global',
 label: anc ? anc.label : (state.meta.title || '全局白板'),
 detail: anc?.quote || '',
 location: anc ? { elementId: anc.elementId, x: anc.x, y: anc.y, quote: anc.quote } : {},
 text
-};
-const sendNow = $('auto-send-agent-chk').checked;
-const createBtn = $('create-comment-btn');
-setBtnBusyShimmer(createBtn, true);
-if (sendNow) setSaveStatus('brand', '✦ 正在发送给 Agent…');
-try {
-const res = await postJson('_api/comments/create', { input });
-$('new-comment-input').value = '';
-resetCommentAnchor();
-if (res?.thread) {
-state.comments.push(res.thread);
+}
+});
+if (!res?.thread) throw new Error('评论未能保存');
+state.commentAnchor = null;
+state.comments = (state.comments || []).filter((t) => t.id !== res.thread.id).concat([res.thread]);
 state.focusedThreadId = res.thread.id;
-if (sendNow) {
-const snap = anc?.elementId && state.elements[anc.elementId]
-? { id: anc.elementId, element: state.elements[anc.elementId] }
-: null;
-await postJson('_api/comments/send', { threadId: res.thread.id, userText: text, selectionSnapshot: snap });
-showToast('已添加批注并发送给 Agent 处理'); } else {
-showToast('已添加白板批注 #' + res.thread.n);
+renderComments();
+return res.thread;
 }
-}
-renderCommentPins();
-renderRightRail();
-if (res?.thread?.id) {
-const cardEl = $('comment-list').querySelector(`.cmt-card[data-thread-card="${cssEsc(res.thread.id)}"]`);
-alSheen(cardEl, 'wb-thread:' + res.thread.id);
-}
-} catch (err) {
-showToast('添加批注失败：' + err.message);
-} finally {
-setBtnBusyShimmer(createBtn, false);
-if (sendNow && state.savingCount === 0) setSaveStatus('pass', '已保存');
-}
-});
-function formatShortTime(iso) {
-if (!iso) return '';
-const d = new Date(iso);
-if (isNaN(d.getTime())) return '';
-return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-}
-function renderRightRail() {
-const all = Array.isArray(state.comments) ? state.comments : [];
-const openList = all.filter((t) => t.status !== 'resolved');
-const resolvedList = all.filter((t) => t.status === 'resolved');
-$('cmt-count-pill').textContent = String(openList.length);
-$('rail-open-count').textContent = String(openList.length);
-$('wb-cnt-open').textContent = String(openList.length);
-$('wb-cnt-resolved').textContent = String(resolvedList.length);
-Array.from($('wb-cmt-tabs').querySelectorAll('.rail-tab-btn')).forEach((btn) => {
-btn.classList.toggle('active', btn.dataset.filter === state.commentFilter);
-});
-let list = openList;
-if (state.commentFilter === 'resolved') list = resolvedList;
-else if (state.commentFilter === 'all') list = all;
-const commentable = canCommentBoard();
-const box = $('comment-list');
-if (!list.length) {
-box.innerHTML = state.commentFilter === 'resolved'
-? '<div class="empty-hint">暂无已解决的批注记录。</div>'
-: '<div class="empty-hint">暂无批注讨论。<br/>点击左侧「打点批注 (C)」在任意白板节点上打点，即可一键派发给 Agent 定向修改架构图。</div>';
-return;
-}
-box.innerHTML = list.map((t) => {
-const msgs = Array.isArray(t.messages) ? t.messages : [];
-const anchorText = t.anchor || t.label || 'board:global';
-const quote = t.detail || t.label || '';
-const focused = t.id === state.focusedThreadId;
-const isResolved = t.status === 'resolved';
-return (
-`<div class="cmt-card${focused ? ' focused' : ''}" data-thread-card="${escapeHtml(t.id)}" data-collab-anchor="comment:${escapeHtml(t.n)}">` +
-`<div class="cmt-head">` +
-`<button type="button" class="btn sm${focused ? ' active' : ''}" data-cmt-act="locate" data-thread-id="${escapeHtml(t.id)}" aria-label="#${escapeHtml(t.n)} 定位">#${escapeHtml(t.n)} 定位</button>` +
-`<div style="display:flex;gap:4px;">` +
-(commentable && !isResolved ? `<button type="button" class="btn sm iris-tonal" data-cmt-act="send-agent" data-thread-id="${escapeHtml(t.id)}">发给 Agent</button>` : '') +
-(commentable ? `<button type="button" class="btn sm" data-cmt-act="${isResolved ? 'reopen' : 'resolve'}" data-thread-id="${escapeHtml(t.id)}">${isResolved ? '重开' : '解决'}</button>` : '') +
-`</div>` +
-`</div>` +
-`<div class="cmt-context-block">` +
-`<div class="cmt-anchor-line">${escapeHtml(anchorText)}</div>` +
-(quote && quote !== anchorText ? `<div class="cmt-quote-text">${escapeHtml(quote)}</div>` : '') +
-`</div>` +
-msgs.map((m) =>
-`<div class="msg-row">` +
-`<div class="msg-meta"><strong style="color:var(--m3-ink);">${escapeHtml(m.author?.name || '协作成员')}</strong><span>${escapeHtml(formatShortTime(m.at))}</span></div>` +
-`<div>${escapeHtml(m.text || '')}</div>` +
-`</div>`
-).join('') +
-(commentable
-? `<div style="display:flex;gap:5px;margin-top:3px;">` +
-`<input type="text" class="text-input" data-reply-for="${escapeHtml(t.id)}" placeholder="回复此批注…" />` +
-`<button type="button" class="btn sm" data-cmt-act="reply" data-thread-id="${escapeHtml(t.id)}">回复</button>` +
-`</div>`
-: '') +
-`</div>`
-);
-}).join('');
-}
-$('wb-cmt-tabs').addEventListener('click', (e) => {
-const btn = e.target.closest('.rail-tab-btn[data-filter]');
-if (!btn || btn.dataset.filter === state.commentFilter) return;
-state.commentFilter = btn.dataset.filter;
-renderRightRail();
-alBlurSettle($('comment-list'));
-});
-$('comment-list').addEventListener('click', async (e) => {
-const btn = e.target.closest('button[data-cmt-act]');
-if (!btn) return;
-const act = btn.dataset.cmtAct;
-const threadId = btn.dataset.threadId;
-const thread = (state.comments || []).find((t) => t.id === threadId);
-if (!thread) return;
-if (act === 'locate') {
-state.focusedThreadId = threadId;
+function jumpToComment(thread) {
+state.focusedThreadId = thread.id;
 const pos = resolveCommentWorldPos(thread);
 if (pos?.elementId && state.elements[pos.elementId]) {
 focusElementSmooth(pos.elementId); } else if (pos) {
@@ -2641,40 +2518,35 @@ state.camera.panY = rect.height * 0.5 - pos.y * state.camera.zoom;
 updateCameraTransform();
 }
 renderCommentPins();
-renderRightRail();
 alBlurSettle($('canvas-wrap'));
-return;
 }
-try {
-if (act === 'reply') {
-const inp = $('comment-list').querySelector(`input[data-reply-for="${cssEsc(threadId)}"]`);
-const text = (inp?.value || '').trim();
-if (!text) return;
-await postJson('_api/comments/reply', { threadId, text });
-await loadComments(); } else if (act === 'resolve' || act === 'reopen') {
-const resolved = act === 'resolve';
-await postJson('_api/comments/resolve', { threadId, resolved });
-await loadComments();
-showToast(resolved ? '已标记批注 #' + thread.n + ' 为已解决' : '已重新打开批注 #' + thread.n); } else if (act === 'send-agent') {
-setBtnBusyShimmer(btn, true);
-setSaveStatus('brand', '✦ 正在发送给 Agent…');
-try {
-const pos = resolveCommentWorldPos(thread);
-const snap = pos?.elementId && state.elements[pos.elementId]
-? { id: pos.elementId, element: state.elements[pos.elementId] }
-: null;
-await postJson('_api/comments/send', { threadId, selectionSnapshot: snap });
-const cardEl = $('comment-list').querySelector(`.cmt-card[data-thread-card="${cssEsc(threadId)}"]`);
-alSheen(cardEl || btn, 'wb-send:' + threadId + ':' + Date.now());
-showToast('已将批注 #' + thread.n + ' 发送给 Agent');
-} finally {
-setBtnBusyShimmer(btn, false);
-if (state.savingCount === 0) setSaveStatus('pass', '已保存');
+function renderComments() {
+renderCommentPins();
+state.rail.setStudioThreads(state.comments || []);
 }
-} } catch (err) {
-showToast('操作失败：' + err.message);
-}
+state.rail = LoComments.mountStudio($('lo-rail-mount'), {
+docKey: location.pathname,
+viewer: () => state.session?.viewer,
+canComment: canCommentBoard,
+anchor: () => {
+const anc = currentCommentAnchor();
+if (!anc) return { label: '全局白板', clearable: false };
+return { label: anc.elementId ? '节点「' + anc.label + '」' : anc.label, clearable: Boolean(state.commentAnchor) };
+},
+onClearAnchor: resetCommentAnchor,
+onClose: () => toggleRightRail(true),
+onCount: (n) => {
+const badge = $('cmt-count-pill');
+badge.textContent = String(n);
+badge.hidden = n === 0;
+},
+emptyHint: '用左侧「打点评论 (C)」在任意节点上打点，或直接在下方输入。',
+create: createComment,
+reload: loadComments,
+jump: jumpToComment
 });
+$('toggle-rail-btn').addEventListener('click', () => toggleRightRail());
+toggleRightRail(!railPref.get());
 async function refreshShareModal() {
 try {
 const info = await postJson('_api/share');
@@ -2725,51 +2597,6 @@ showToast('已复制共享链接到剪贴板'); } catch (_) {
 $('share-url-input').select();
 document.execCommand('copy');
 showToast('已复制共享链接');
-}
-});
-$('ask-agent-btn').addEventListener('click', () => {
-$('agent-modal').classList.add('open');
-$('agent-prompt-input').focus();
-});
-$('close-agent-btn').addEventListener('click', () => $('agent-modal').classList.remove('open'));
-$('cancel-agent-btn').addEventListener('click', () => $('agent-modal').classList.remove('open'));
-$('agent-modal').addEventListener('click', (e) => { if (e.target === $('agent-modal')) $('agent-modal').classList.remove('open'); });
-$('agent-presets').addEventListener('click', (e) => {
-const b = e.target.closest('button[data-prompt]');
-if (b) {
-$('agent-prompt-input').value = b.dataset.prompt;
-$('agent-prompt-input').focus();
-}
-});
-$('submit-agent-btn').addEventListener('click', async () => {
-const prompt = $('agent-prompt-input').value.trim();
-if (!prompt) return;
-const sel = Array.from(state.selectedIds);
-const selContext = sel.map((id) => ({ id, ...state.elements[id] }));
-const fullPrompt = sel.length
-? `${prompt}\n\n当前用户在白板中选中的节点 (${sel.join(', ')})：${JSON.stringify(selContext)}`
-: prompt;
-const submitBtn = $('submit-agent-btn');
-setBtnBusyShimmer(submitBtn, true);
-setSaveStatus('brand', '✦ 正在发送给 Agent…');
-try {
-await postJson('_api/agent/send', {
-deliver: 'send',
-request: {
-kind: 'whiteboard_assist',
-title: '白板协同绘图请求',
-prompt: fullPrompt,
-context: { selectedIds: sel }
-}
-});
-$('agent-modal').classList.remove('open');
-$('agent-prompt-input').value = '';
-alSheen($('ask-agent-btn'), 'wb-ask:' + Date.now());
-showToast('已发送给 Agent，画布将通过实时同步自动呈现更新'); } catch (err) {
-showToast('发送失败：' + err.message);
-} finally {
-setBtnBusyShimmer(submitBtn, false);
-if (state.savingCount === 0) setSaveStatus('pass', '已保存');
 }
 });
 $('tool-palette').addEventListener('click', (e) => {
@@ -2909,14 +2736,14 @@ $('board-title-input').readOnly = !editable;
 const roleBadge = $('role-badge');
 if (role !== 'owner') {
 roleBadge.style.display = 'inline-flex';
-const roleZh = role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读浏览';
-roleBadge.textContent = (state.session?.viewer?.name || '协作成员') + ' · ' + roleZh; } else {
+roleBadge.textContent = role === 'editor' ? '可编辑' : role === 'commenter' ? '可评论' : '只读'; } else {
 roleBadge.style.display = 'none';
 }
 if (!editable) {
-setSaveStatus('warn', canCommentBoard() ? '评审批注模式' : '只读浏览');
+setSaveStatus('warn', canCommentBoard() ? '仅评论模式' : '只读浏览');
 }
 updateUndoButtons();
+state.rail.refresh();
 }
 async function loadBoardData() {
 try {
@@ -2958,8 +2785,7 @@ const res = await apiJson('_api/comments');
 state.comments = Array.isArray(res.threads) ? res.threads : []; } catch (_) {
 state.comments = [];
 }
-renderCommentPins();
-renderRightRail();
+renderComments();
 }
 function applyRemoteDbChanges(payload) {
 if (!payload || typeof payload !== 'object' || !payload.changes) return;
@@ -3004,8 +2830,7 @@ try {
 const threads = JSON.parse(ev.data || '[]');
 if (Array.isArray(threads)) {
 state.comments = threads;
-renderCommentPins();
-renderRightRail();
+renderComments();
 } } catch (_) {
 void loadComments();
 }
@@ -3013,7 +2838,7 @@ void loadComments();
 }
 function renderAll() {
 renderScene();
-renderRightRail();
+renderComments();
 }
 void loadBoardData().then(connectLiveSSE);
 })();

@@ -337,28 +337,44 @@ func (c *WSConn) writeFrame(opcode byte, payload []byte) error {
 	}
 
 	_ = c.conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
-	if _, err := c.conn.Write(hdr[:pos]); err != nil {
-		return err
-	}
 	if len(body) > 0 {
-		if _, err := c.conn.Write(body); err != nil {
+		bufs := net.Buffers{hdr[:pos], body}
+		if _, err := bufs.WriteTo(c.conn); err != nil {
+			return err
+		}
+	} else {
+		if _, err := c.conn.Write(hdr[:pos]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// SendBinary writes a raw binary WebSocket frame directly using writev (TCP_NODELAY) for
+// zero-copy low-latency tile/frame streaming.
+func (c *WSConn) SendBinary(payload []byte) error {
+	return c.writeFrame(wsOpBinary, payload)
+}
+
 // ReadMessage reads the next complete text or binary WebSocket message, handling
 // fragmentation and control frames (ping/pong/close) transparently.
 func (c *WSConn) ReadMessage() ([]byte, error) {
+	_, payload, err := c.ReadMessageTyped()
+	return payload, err
+}
+
+// ReadMessageTyped reads the next complete WebSocket message and reports whether it was binary.
+func (c *WSConn) ReadMessageTyped() (bool, []byte, error) {
 	var msgBuf []byte
+	isBinary := false
 	for {
 		if c.closed.Load() {
-			return nil, net.ErrClosed
+			return false, nil, net.ErrClosed
 		}
+		_ = c.conn.SetReadDeadline(time.Now().Add(75 * time.Second))
 		var b01 [2]byte
 		if _, err := io.ReadFull(c.br, b01[:]); err != nil {
-			return nil, err
+			return false, nil, err
 		}
 		fin := (b01[0] & 0x80) != 0
 		opcode := b01[0] & 0x0F
@@ -369,30 +385,30 @@ func (c *WSConn) ReadMessage() ([]byte, error) {
 		case 126:
 			var ext [2]byte
 			if _, err := io.ReadFull(c.br, ext[:]); err != nil {
-				return nil, err
+				return false, nil, err
 			}
 			length = uint64(binary.BigEndian.Uint16(ext[:]))
 		case 127:
 			var ext [8]byte
 			if _, err := io.ReadFull(c.br, ext[:]); err != nil {
-				return nil, err
+				return false, nil, err
 			}
 			length = binary.BigEndian.Uint64(ext[:])
 		}
-		if length > 4<<20 {
+		if length > 16<<20 {
 			_ = c.Close()
-			return nil, errors.New("websocket frame exceeds 4MB limit")
+			return false, nil, errors.New("websocket frame exceeds 16MB limit")
 		}
 		var maskKey [4]byte
 		if masked {
 			if _, err := io.ReadFull(c.br, maskKey[:]); err != nil {
-				return nil, err
+				return false, nil, err
 			}
 		}
 		payload := make([]byte, int(length))
 		if length > 0 {
 			if _, err := io.ReadFull(c.br, payload); err != nil {
-				return nil, err
+				return false, nil, err
 			}
 			if masked {
 				for i := range payload {
@@ -404,25 +420,26 @@ func (c *WSConn) ReadMessage() ([]byte, error) {
 		switch opcode {
 		case wsOpClose:
 			_ = c.Close()
-			return nil, io.EOF
+			return false, nil, io.EOF
 		case wsOpPing:
 			_ = c.writeFrame(wsOpPong, payload)
 			continue
 		case wsOpPong:
 			continue
 		case wsOpText, wsOpBinary:
+			isBinary = opcode == wsOpBinary
 			msgBuf = append(msgBuf[:0], payload...)
 			if fin {
-				return msgBuf, nil
+				return isBinary, msgBuf, nil
 			}
 		case wsOpContinuation:
 			msgBuf = append(msgBuf, payload...)
-			if len(msgBuf) > 4<<20 {
+			if len(msgBuf) > 16<<20 {
 				_ = c.Close()
-				return nil, errors.New("fragmented websocket message exceeds 4MB limit")
+				return false, nil, errors.New("fragmented websocket message exceeds 16MB limit")
 			}
 			if fin {
-				return msgBuf, nil
+				return isBinary, msgBuf, nil
 			}
 		}
 	}

@@ -415,6 +415,9 @@ func (h *Hub) Close() error {
 	return nil
 }
 
+// Handler returns the Hub's HTTP/WebSocket handler so callers can mount it on a shared server.
+func (h *Hub) Handler() http.Handler { return h.httpHandler() }
+
 func (h *Hub) httpHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -425,10 +428,7 @@ func (h *Hub) httpHandler() http.Handler {
 			return
 		}
 		p := strings.TrimPrefix(r.URL.Path, "/")
-		if p == "_lan/collab-overlay.js" {
-			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(CollabOverlayJS()))
+		if ServeSharedAsset(w, r, p) {
 			return
 		}
 		if p == "rooms" && r.Method == http.MethodGet {

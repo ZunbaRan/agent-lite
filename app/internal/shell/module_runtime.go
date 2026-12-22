@@ -108,6 +108,7 @@ func (s *Shell) CloseModules() {
 		return
 	}
 	s.closeArtifactStudio()
+	s.closeStrictOffice()
 	s.pixelStrollLeaveRoom()
 	s.koiPondLeaveRoom()
 	s.closeAppKit()

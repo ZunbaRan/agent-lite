@@ -89,8 +89,6 @@
 strong, b, h1, h2, h3, h4, th { font-weight: 600 }
 html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(--m3-ink); font: 400 13.5px/1.6 var(--font-sans); overflow: hidden; -webkit-font-smoothing: antialiased }
 .app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh; width: 100vw; overflow: hidden; background: var(--m3-surface) }
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 8px 16px 4px; background: var(--m3-surface); border: 0; z-index: 20 }
-.brand-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 260px }
 .seed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--seed-dot); flex-shrink: 0 }
 .module-label { font-size: 13px; font-weight: 600; color: var(--m3-ink-2); white-space: nowrap; flex-shrink: 0 }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 14px; border: 0; font-size: 11.5px; font-weight: 500; background: var(--m3-container); color: var(--m3-ink-2); white-space: nowrap; word-break: keep-all; flex-shrink: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums }
@@ -102,7 +100,6 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 .title-input:focus { background: var(--m3-lowest); border-color: var(--m3-primary) }
 .ns-input-wrap { display: inline-flex; align-items: center; gap: 4px; padding: 3px 11px; border-radius: 14px; background: var(--m3-container); border: 0; font-size: 11.5px; font-weight: 500; color: var(--m3-ink-2); white-space: nowrap; flex-shrink: 0 }
 .ns-input { border: 0; background: transparent; color: var(--m3-ink); font: 500 11.5px/1.2 var(--font-mono); width: 72px; outline: none }
-.top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end }
 .btn { border: 0; background: var(--m3-container); color: var(--m3-ink-2); padding: 6px 14px; border-radius: 18px; font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1.35; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; word-break: keep-all; flex-shrink: 0; box-shadow: none; transition: background 0.12s ease, color 0.12s ease }
 .btn:hover:not(:disabled) { background: var(--m3-high); color: var(--m3-ink) }
 .btn.primary { background: var(--m3-primary); color: var(--m3-on-primary); font-weight: 500 }
@@ -205,21 +202,6 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 .code-box { margin: 0; padding: 16px; border-radius: 16px; background: var(--m3-low); border: 0; color: var(--m3-ink); font: 400 12px/1.6 var(--font-mono); overflow: auto; max-height: 58vh; white-space: pre; box-shadow: none }
 .json-editor { width: 100%; min-height: 420px; padding: 16px; border-radius: 16px; background: var(--m3-low); border: 1px solid var(--m3-outline); color: var(--m3-ink); font: 400 12px/1.6 var(--font-mono); resize: vertical; outline: none; box-shadow: none }
 .json-editor:focus { border-color: var(--m3-primary); background: var(--m3-lowest) }
-.right-rail { width: 316px; background: var(--m3-low); border-left: 1px solid var(--m3-line); display: flex; flex-direction: column; min-height: 0; box-shadow: none }
-.right-rail.collapsed { display: none }
-.rail-head { padding: 12px 14px 8px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 13px; color: var(--m3-ink) }
-.rail-tabs { display: flex; align-items: center; gap: 16px; padding: 0 14px; border-bottom: 1px solid var(--m3-line) }
-.rail-tab { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--m3-ink-2); font: inherit; font-size: 12px; font-weight: 500; padding: 7px 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px }
-.rail-tab:hover { color: var(--m3-ink) }
-.rail-tab.active { color: var(--m3-primary); border-bottom-color: var(--m3-primary); font-weight: 600 }
-.rail-list { flex: 1; overflow-y: auto; padding: 0 14px; display: flex; flex-direction: column; gap: 0 }
-.cmt-card { border: 0; border-bottom: 1px solid var(--m3-line); background: transparent; border-radius: 0; padding: 12px 0; display: flex; flex-direction: column; gap: 7px; box-shadow: none }
-.cmt-card:last-child { border-bottom: 0 }
-.cmt-quote { background: var(--m3-container); border: 0; border-radius: 12px; padding: 6px 10px; font-size: 11.5px; color: var(--m3-ink-2); display: flex; align-items: center; justify-content: space-between; gap: 6px }
-.cmt-quote-main { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; line-height: 1.4 }
-.rail-compose { padding: 12px 14px; border-top: 1px solid var(--m3-line); display: flex; flex-direction: column; gap: 8px; background: transparent }
-.rail-compose textarea { width: 100%; min-height: 64px; border: 1px solid var(--m3-outline); background: var(--m3-lowest); color: var(--m3-ink); border-radius: 14px; padding: 9px 13px; font: inherit; font-size: 12px; resize: vertical; outline: none; box-shadow: var(--m3-elev-1) }
-.rail-compose textarea:focus { border-color: var(--m3-primary) }
 .inline-drawer { border: 0; background: var(--m3-low); border-radius: 16px; padding: 14px 16px; margin-bottom: 14px; display: none; gap: 10px; flex-wrap: wrap; align-items: flex-end; box-shadow: none }
 .inline-drawer.open { display: flex }
 .modal-backdrop { position: fixed; inset: 0; background: rgba(26, 28, 33, 0.32); display: none; align-items: center; justify-content: center; z-index: 90; padding: 16px }
@@ -245,9 +227,9 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 <body>
 <div class="app">
 <header class="topbar">
-<div class="brand-left">
+<div class="brand-left lo-tb-left">
 <span class="seed-dot" aria-hidden="true"></span>
-<span class="module-label">设计系统</span>
+<span class="lo-type-label">设计系统</span>
 <input id="ds-title-input" class="title-input" type="text" value="企业设计系统" aria-label="设计系统名称" />
 <span class="ns-input-wrap" title="CSS 变量命名空间前缀">
 <span>前缀 --</span>
@@ -256,11 +238,26 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 <span id="save-pill" class="badge pass">已保存</span>
 <span id="role-pill" class="badge" style="display:none"></span>
 </div>
-<div class="top-actions">
-<button type="button" class="btn primary" id="compile-btn" title="将 tokens.json 编译为 tokens.css 与 manifest.json"><span id="compile-btn-label">编译令牌规范</span></button>
-<button type="button" class="btn" id="history-btn">历史版本</button>
-<button type="button" class="btn" id="share-btn">局域网共享</button>
-<button type="button" class="btn" id="toggle-comments-btn">批注讨论 (<span id="cmt-count">0</span>)</button>
+<div class="lo-tb-center"></div>
+<div class="top-actions lo-tb-right">
+<button type="button" class="lo-top-btn primary" id="compile-btn" title="将 tokens.json 编译为 tokens.css 与 manifest.json"><span id="compile-btn-label">编译令牌</span></button>
+<button type="button" class="lo-top-btn" id="share-btn">
+<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+<span>共享</span>
+</button>
+<button type="button" class="lo-top-btn tonal" id="toggle-comments-btn" title="展开/收起评论栏" aria-pressed="false">
+<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+<span>评论</span>
+<span id="cmt-count" class="lo-cnt-badge" hidden>0</span>
+</button>
+<div class="lo-more-wrap">
+<button type="button" class="lo-icon-btn" data-lo-more-btn="1" title="更多操作" aria-label="更多操作">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+</button>
+<div class="lo-more-menu">
+<button type="button" class="lo-more-item" id="history-btn"><span>历史版本</span></button>
+</div>
+</div>
 </div>
 </header>
 <nav class="nav-strip">
@@ -280,27 +277,7 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
 <main class="main-scroll al-scroll-fade" id="main-scroll">
 <div class="container" id="tab-container"></div>
 </main>
-<aside class="right-rail collapsed" id="right-rail">
-<div class="rail-head">
-<span>批注讨论</span>
-<button type="button" class="btn sm" id="close-rail-btn">收起</button>
-</div>
-<div class="rail-tabs" id="rail-tabs" data-al-tabs>
-<button type="button" class="rail-tab active" data-cmt-tab="open">待处理 (<span id="rail-open-cnt">0</span>)</button>
-<button type="button" class="rail-tab" data-cmt-tab="resolved">已解决 (<span id="rail-resolved-cnt">0</span>)</button>
-</div>
-<div class="rail-list al-scroll-fade" id="rail-list"></div>
-<div class="rail-compose">
-<div class="cmt-quote">
-<span class="cmt-quote-main">锚点：<strong id="cmt-anchor-label">全局设计系统</strong></span>
-<button type="button" class="btn sm" id="reset-anchor-btn" style="padding:2px 9px;flex-shrink:0;">重置</button>
-</div>
-<textarea id="cmt-input" placeholder="输入评审意见（例如：将品牌主色深色模式对比度提升至 AAA，或补齐语义色阶）…"></textarea>
-<div style="display:flex;gap:6px;justify-content:flex-end;">
-<button type="button" class="btn sm" id="add-cmt-btn">仅存批注</button>
-<button type="button" class="btn sm agent-tonal" id="send-agent-cmt-btn">发给 Agent 修改</button>
-</div>
-</div>
+<aside class="right-rail lo-rail collapsed" id="right-rail"><div class="lo-rail-mount" id="lo-rail-mount"></div>
 </aside>
 </div>
 </div>
@@ -337,7 +314,7 @@ compiledCSS: '',
 manifestText: '',
 componentPreviews: [],
 comments: [],
-cmtFilter: 'open',
+rail: null,
 activeAnchor: 'ds:global',
 activeAnchorLabel: '全局设计系统',
 addColorOpen: false,
@@ -755,13 +732,10 @@ const role = state.session?.viewer?.role;
 const rp = $('role-pill');
 if (role && role !== 'owner') {
 rp.style.display = 'inline-flex';
-rp.textContent = (state.session?.viewer?.name || '协作成员') + ' · ' +
-(role === 'editor' ? '协同编辑' : role === 'commenter' ? '评审批注' : '只读浏览');
+rp.textContent = role === 'editor' ? '可编辑' : role === 'commenter' ? '可评论' : '只读';
 } else {
 rp.style.display = 'none';
 }
-const openCmts = state.comments.filter((t) => t.status !== 'resolved').length;
-$('cmt-count').textContent = String(openCmts);
 }
 function renderActiveTab() {
 updateHeaderStats();
@@ -809,7 +783,7 @@ const dPair = autoPairContrast(c, 'dark');
 const lWcag = wcagLevelInfo(lPair.ratio);
 const dWcag = wcagLevelInfo(dPair.ratio);
 return (
-'<div class="swatch-card" data-collab-anchor="token:' + escapeHtml(c.name) + '"><div class="swatch-pair"><div class="swatch-half" style="background:' + escapeHtml(lHex) + ';color:' + lInk + '"><span class="swatch-mode-tag" style="background:rgba(0,0,0,0.14);color:' + lInk + '">浅色模式</span><span class="swatch-wcag-pill" style="background:' + lWcag.bg + ';color:' + lWcag.fg + '" title="对比' + lPair.against + ' WCAG 2.1 比率">' + escapeHtml(lWcag.text) + '</span></div><div class="swatch-half" style="background:' + escapeHtml(dHex) + ';color:' + dInk + '"><span class="swatch-mode-tag" style="background:rgba(255,255,255,0.16);color:' + dInk + '">深色模式</span><span class="swatch-wcag-pill" style="background:' + dWcag.bg + ';color:' + dWcag.fg + '" title="对比' + dPair.against + ' WCAG 2.1 比率">' + escapeHtml(dWcag.text) + '</span></div></div><div class="swatch-body"><div class="swatch-head"><button type="button" class="var-chip" data-copy-var="--' + escapeHtml(c.name) + '" title="--' + escapeHtml(c.name) + '（点击复制 CSS 变量名）">--' + escapeHtml(c.name) + '</button><div style="display:flex;gap:4px;flex-shrink:0;"><button type="button" class="btn sm" data-pin-token="' + escapeHtml(c.name) + '" title="针对此色彩令牌发起批注">批注</button>' +
+'<div class="swatch-card" data-collab-anchor="token:' + escapeHtml(c.name) + '"><div class="swatch-pair"><div class="swatch-half" style="background:' + escapeHtml(lHex) + ';color:' + lInk + '"><span class="swatch-mode-tag" style="background:rgba(0,0,0,0.14);color:' + lInk + '">浅色模式</span><span class="swatch-wcag-pill" style="background:' + lWcag.bg + ';color:' + lWcag.fg + '" title="对比' + lPair.against + ' WCAG 2.1 比率">' + escapeHtml(lWcag.text) + '</span></div><div class="swatch-half" style="background:' + escapeHtml(dHex) + ';color:' + dInk + '"><span class="swatch-mode-tag" style="background:rgba(255,255,255,0.16);color:' + dInk + '">深色模式</span><span class="swatch-wcag-pill" style="background:' + dWcag.bg + ';color:' + dWcag.fg + '" title="对比' + dPair.against + ' WCAG 2.1 比率">' + escapeHtml(dWcag.text) + '</span></div></div><div class="swatch-body"><div class="swatch-head"><button type="button" class="var-chip" data-copy-var="--' + escapeHtml(c.name) + '" title="--' + escapeHtml(c.name) + '（点击复制 CSS 变量名）">--' + escapeHtml(c.name) + '</button><div style="display:flex;gap:4px;flex-shrink:0;"><button type="button" class="btn sm" data-pin-token="' + escapeHtml(c.name) + '" title="针对此色彩令牌发表评论">评论</button>' +
 (canEdit() ? '<button type="button" class="btn sm" data-del-color="' + idx + '" title="删除令牌">✕</button>' : '') +
 '</div></div><div class="swatch-usage">' + escapeHtml(c.usage || '品牌与界面色彩令牌') + '</div><div class="swatch-editors"><label class="hex-picker-box" title="修改浅色模式色值"><input type="color" value="' + escapeHtml(lHex) + '" data-color-idx="' + idx + '" data-color-mode="light"' + (canEdit() ? '' : ' disabled') + ' /><input type="text" value="' + escapeHtml(c.light) + '" data-hex-idx="' + idx + '" data-color-mode="light"' + (canEdit() ? '' : ' readonly') + ' /></label><label class="hex-picker-box" title="修改深色模式色值"><input type="color" value="' + escapeHtml(dHex) + '" data-color-idx="' + idx + '" data-color-mode="dark"' + (canEdit() ? '' : ' disabled') + ' /><input type="text" value="' + escapeHtml(c.dark || c.light) + '" data-hex-idx="' + idx + '" data-color-mode="dark"' + (canEdit() ? '' : ' readonly') + ' /></label></div></div></div>'
 );
@@ -949,33 +923,7 @@ renderCSSBodyInner() +
 }
 function renderCommentsRail() {
 updateHeaderStats();
-$('cmt-anchor-label').textContent = state.activeAnchorLabel;
-const openThreads = state.comments.filter((t) => t.status !== 'resolved');
-const resolvedThreads = state.comments.filter((t) => t.status === 'resolved');
-if ($('rail-open-cnt')) $('rail-open-cnt').textContent = String(openThreads.length);
-if ($('rail-resolved-cnt')) $('rail-resolved-cnt').textContent = String(resolvedThreads.length);
-[...$('rail-tabs').querySelectorAll('.rail-tab')].forEach((b) => {
-b.classList.toggle('active', b.dataset.cmtTab === state.cmtFilter);
-});
-const list = $('rail-list');
-const threads = state.cmtFilter === 'resolved' ? resolvedThreads : openThreads;
-if (!threads.length) {
-list.innerHTML = '<div style="padding:24px 8px;text-align:center;color:var(--m3-ink-3);font-size:12px;">' +
-(state.cmtFilter === 'resolved' ? '暂无已解决批注记录。' : '暂无未解决批注。<br/>可点击任意色彩色块上的「批注」胶囊定向提出修改建议并一键发给 Agent。') + '</div>';
-return;
-}
-list.innerHTML = threads.map((t) => {
-const msgs = (t.messages || []).map((m) => (
-'<div style="font-size:12.5px;line-height:1.55;"><strong>' + escapeHtml(m.author?.name || '成员') + '：</strong>' + escapeHtml(m.text || '') + '</div>'
-)).join('');
-return (
-'<div class="cmt-card" data-thread-id="' + escapeHtml(t.id) + '"><div class="cmt-quote"><span class="cmt-quote-main">#' + escapeHtml(t.n || '') + ' · ' + escapeHtml(t.label || t.anchor) + '</span>' +
-(state.cmtFilter !== 'resolved' ? '<div style="display:flex;gap:4px;flex-shrink:0;"><button type="button" class="btn sm agent-tonal" data-cmt-send="' + escapeHtml(t.id) + '">发给 Agent</button><button type="button" class="btn sm" data-cmt-resolve="' + escapeHtml(t.id) + '">解决</button></div>' : '<span class="badge pass">已解决</span>') +
-'</div>' +
-msgs +
-'</div>'
-);
-}).join('');
+state.rail?.setStudioThreads(state.comments);
 }
 function closeModal() { $('modal-backdrop').classList.remove('open'); }
 async function openHistoryModal() {
@@ -1017,7 +965,7 @@ const isOwner = (state.session?.viewer?.role || 'owner') === 'owner';
 const partsHtml = parts.map((p) => '<span class="badge">' + escapeHtml(p.name === 'Owner' ? '创建者' : p.name) + '</span>').join(' ');
 if (!share) {
 card.innerHTML =
-'<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">局域网多人评审共享</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div><p style="margin:0;font-size:12.5px;color:var(--muted);">开启后，同一内网的同事可通过专属链接进入画布查看实时色彩令牌、同步多色署名光标并提交批注。</p>' +
+'<div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:15px;">局域网多人评审共享</strong><button type="button" class="btn sm" id="modal-close-btn">关闭</button></div><p style="margin:0;font-size:12.5px;color:var(--muted);">开启后，同一内网的同事可通过专属链接进入画布查看实时色彩令牌、同步多色署名光标并发表评论。</p>' +
 (isOwner ? '<div style="font-size:12px;padding:10px;border-radius:8px;background:var(--surface-subtle);">可在工作台侧栏点击「分享」或对 Agent 发送「开启设计系统局域网共享」立即生成内网评审链接。</div>' : '') +
 '<div><div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">当前参与成员：</div>' + (partsHtml || '<span class="badge">创建者</span>') + '</div>';
 return;
@@ -1028,7 +976,7 @@ card.innerHTML =
 (isOwner ? '<button type="button" class="btn ' + (share.enabled ? 'reject' : 'primary') + '" id="toggle-lan-share-btn" data-next="' + (!share.enabled) + '" data-role="' + escapeHtml(role) + '">' + (share.enabled ? '关闭共享' : '开启局域网共享') + '</button>' : '') +
 '</div>' +
 (isOwner ? (
-'<div style="display:flex;align-items:center;gap:8px;"><label style="font-size:12px;color:var(--muted);">访客默认权限：</label><select id="lan-role-select" class="select-input"><option value="commenter"' + (role === 'commenter' ? ' selected' : '') + '>评审批注（可试玩与提批注，不改源文件）</option><option value="editor"' + (role === 'editor' ? ' selected' : '') + '>协同编辑（允许共同修改设计令牌）</option><option value="viewer"' + (role === 'viewer' ? ' selected' : '') + '>只读浏览</option></select></div>'
+'<div style="display:flex;align-items:center;gap:8px;"><label style="font-size:12px;color:var(--muted);">访客默认权限：</label><select id="lan-role-select" class="select-input"><option value="commenter"' + (role === 'commenter' ? ' selected' : '') + '>可评论（可试玩与评论，不改源文件）</option><option value="editor"' + (role === 'editor' ? ' selected' : '') + '>协同编辑（允许共同修改设计令牌）</option><option value="viewer"' + (role === 'viewer' ? ' selected' : '') + '>只读浏览</option></select></div>'
 ) : '') +
 (share.enabled && share.url ? (
 '<div style="display:flex;gap:6px;"><input type="text" class="text-input" style="flex:1;font-family:var(--font-mono);" readonly value="' + escapeHtml(share.url) + '" /><button type="button" class="btn primary" data-copy-var="' + escapeHtml(share.url) + '">复制链接</button></div>'
@@ -1096,18 +1044,47 @@ if (sheenTarget) window.AgentLiteMotion?.sheenOnce?.(sheenTarget, 'ds-compile:' 
 });
 $('history-btn').addEventListener('click', () => { void openHistoryModal(); });
 $('share-btn').addEventListener('click', () => { void openShareModal(); });
-$('toggle-comments-btn').addEventListener('click', () => {
-$('right-rail').classList.toggle('collapsed');
+const railPref = LoComments.railPref(location.pathname);
+function setRailOpen(open) {
+$('right-rail').classList.toggle('collapsed', !open);
+const tb = $('toggle-comments-btn');
+tb.classList.toggle('active', open);
+tb.setAttribute('aria-pressed', String(open));
+railPref.set(open);
+}
+$('toggle-comments-btn').addEventListener('click', () => { setRailOpen($('right-rail').classList.contains('collapsed')); });
+function setCommentAnchor(anchor, label) {
+state.activeAnchor = anchor;
+state.activeAnchorLabel = label;
+state.rail.refreshAnchor();
+}
+async function createComment(text) {
+const res = await apiJson('_api/comments/create', {
+method: 'POST',
+headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ input: { anchor: state.activeAnchor, label: state.activeAnchorLabel, text } })
 });
-$('close-rail-btn').addEventListener('click', () => {
-$('right-rail').classList.add('collapsed');
+if (!res?.thread) throw new Error('评论未保存');
+await reloadComments();
+return res.thread;
+}
+state.rail = LoComments.mountStudio($('lo-rail-mount'), {
+docKey: location.pathname,
+viewer: () => state.session?.viewer,
+canComment,
+anchor: () => ({ label: state.activeAnchorLabel, clearable: state.activeAnchor !== 'ds:global' }),
+onClearAnchor: () => setCommentAnchor('ds:global', '全局设计系统'),
+onClose: () => setRailOpen(false),
+onCount: (n) => { const b = $('cmt-count'); b.textContent = String(n); b.hidden = n === 0; },
+emptyHint: '点击色块上的「评论」可针对某个令牌提出修改建议。',
+create: createComment,
+reload: reloadComments,
+jump: (th) => {
+const el = [...document.querySelectorAll('[data-collab-anchor]')].find((n) => n.dataset.collabAnchor === th.anchor);
+if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
 });
-$('rail-tabs').addEventListener('click', (e) => {
-const tb = e.target.closest('.rail-tab[data-cmt-tab]');
-if (!tb) return;
-state.cmtFilter = tb.dataset.cmtTab;
-renderCommentsRail();
-});
+setRailOpen(railPref.get());
 $('tab-container').addEventListener('click', async (e) => {
 const copyBtn = e.target.closest('[data-copy-var]');
 if (copyBtn) {
@@ -1192,11 +1169,9 @@ return;
 const pinBtn = e.target.closest('button[data-pin-token]');
 if (pinBtn) {
 const tok = pinBtn.dataset.pinToken;
-state.activeAnchor = 'token:' + tok;
-state.activeAnchorLabel = '--' + tok;
-$('right-rail').classList.remove('collapsed');
-renderCommentsRail();
-$('cmt-input').focus();
+setRailOpen(true);
+setCommentAnchor('token:' + tok, '--' + tok);
+state.rail.focusComposer();
 return;
 }
 if (e.target.id === 'add-space-btn' && canEdit()) {
@@ -1306,80 +1281,6 @@ if (e.target.files?.length) {
 void uploadAssetFiles(e.target.files).catch((err) => showToast('上传失败：' + err.message));
 }
 });
-$('reset-anchor-btn').addEventListener('click', () => {
-state.activeAnchor = 'ds:global';
-state.activeAnchorLabel = '全局设计系统';
-$('cmt-anchor-label').textContent = state.activeAnchorLabel;
-});
-async function createComment(sendToAgent) {
-if (!canComment()) { showToast('当前只读角色无法提交批注'); return; }
-const text = $('cmt-input').value.trim();
-if (!text) { showToast('请先输入批注或修改要求'); return; }
-try {
-const res = await apiJson('_api/comments/create', {
-method: 'POST',
-headers: { 'content-type': 'application/json' },
-body: JSON.stringify({
-input: {
-anchor: state.activeAnchor,
-label: state.activeAnchorLabel,
-text,
-to: sendToAgent ? ['agent'] : undefined
-}
-})
-});
-$('cmt-input').value = '';
-if (res?.thread) {
-state.comments.push(res.thread);
-if (sendToAgent) {
-await apiJson('_api/comments/send', {
-method: 'POST',
-headers: { 'content-type': 'application/json' },
-body: JSON.stringify({ threadId: res.thread.id, userText: text })
-});
-showToast('已将批注发给 Agent 修改');
-} else {
-showToast('已添加批注');
-}
-}
-renderCommentsRail();
-if (res?.thread) {
-const newCard = [...$('rail-list').querySelectorAll('.cmt-card')].find((el) => el.dataset.threadId === String(res.thread.id));
-if (newCard) window.AgentLiteMotion?.sheenOnce?.(newCard, 'ds-cmt:' + res.thread.id);
-}
-} catch (err) {
-showToast('提交批注失败：' + err.message);
-}
-}
-$('add-cmt-btn').addEventListener('click', () => { void createComment(false); });
-$('send-agent-cmt-btn').addEventListener('click', () => { void createComment(true); });
-$('rail-list').addEventListener('click', async (e) => {
-const sendBtn = e.target.closest('button[data-cmt-send]');
-if (sendBtn) {
-try {
-await apiJson('_api/comments/send', {
-method: 'POST',
-headers: { 'content-type': 'application/json' },
-body: JSON.stringify({ threadId: sendBtn.dataset.cmtSend })
-});
-showToast('已唤醒 Agent 处理该条批注');
-} catch (err) { showToast('发送失败：' + err.message); }
-return;
-}
-const resBtn = e.target.closest('button[data-cmt-resolve]');
-if (resBtn) {
-try {
-await apiJson('_api/comments/resolve', {
-method: 'POST',
-headers: { 'content-type': 'application/json' },
-body: JSON.stringify({ threadId: resBtn.dataset.cmtResolve, resolved: true })
-});
-await loadComments();
-renderCommentsRail();
-showToast('已标记为解决');
-} catch (err) { showToast('操作失败：' + err.message); }
-}
-});
 $('modal-backdrop').addEventListener('click', async (e) => {
 if (e.target === $('modal-backdrop') || e.target.id === 'modal-close-btn') {
 closeModal();
@@ -1484,6 +1385,10 @@ state.comments = Array.isArray(res.threads) ? res.threads : [];
 state.comments = [];
 }
 }
+async function reloadComments() {
+await loadComments();
+renderCommentsRail();
+}
 function connectSSE() {
 const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
 es.addEventListener('files', async () => {
@@ -1506,6 +1411,7 @@ try { state.session = await apiJson('_api/session'); } catch (_) {}
 await Promise.all([loadAllProjectFiles(), loadComments()]);
 renderActiveTab();
 renderCommentsRail();
+state.rail.refresh();
 connectSSE();
 })();
 })();

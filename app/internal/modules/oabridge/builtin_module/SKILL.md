@@ -12,7 +12,7 @@ description: >-
   magnetic arrows), and `verify` (side-by-side design-vs-build acceptance viewer).
 ---
 
-# Design & Office Studio (`artifact_studio` v2.0)
+# Design & Office Studio (`artifact_studio` v2.1)
 
 Agent Lite ships a 100% self-owned, clean-room, zero-Node, pure-Go (`CGO_ENABLED=0`) **Design & Office Studio** extension runtime (`artifact-studio`).
 
@@ -37,12 +37,13 @@ Agent Lite ships a 100% self-owned, clean-room, zero-Node, pure-Go (`CGO_ENABLED
    - **`verify`**: write `<root>/project/verify.json` pairing `spec` vs `build` with `checks` and `evidence`, then validate via `{ action: "check", root }`.
 3. **Upload local images/fonts/videos**:
    - Use `{ action: "upload", root, file: "/abs/path/to/image.png" }` (add `group: "Logos"` for `design-system`). Embed the returned `/_blob/<32-hex>` URL in `<img src="/_blob/...">` or whiteboard `image` elements.
-4. **Respond to Element-Pin & Red-Pen Annotations**:
-   - When a user or LAN colleague clicks an element / draws a red box and clicks **发给 Agent 修改**, you receive the exact comment text, DOM/cell/node anchor, and any annotated screenshot path.
-   - Read open threads with `{ action: "comments_read", root }`, apply the surgical fix, and reply/resolve via `{ action: "comments_reply", root, thread_id, text, resolve: true }`.
-5. **Share & Live Multiplayer Collaboration on Intranet LAN (Optional)**:
-   - `{ action: "share_lan", root, enabled: true, role: "commenter" | "editor" | "viewer" }` (defaults to `"commenter"` so colleagues can view, play prototypes, and pin/draw comments safely).
-   - All 7 Studio editors render live multi-color collaborator cursors and `✦ Agent Lite` purple comet trajectories automatically.
+4. **Respond to `@Agent` Threaded Comments, Element-Pin & Red-Pen Annotations**:
+   - Users and LAN colleagues can highlight text, pin DOM/cell/canvas elements, draw Red-Pen regions, reply to specific messages (`回复 @成员`), and mention `@Agent` directly inside the unified resizable/collapsible comment rail (`lo-comments`).
+   - Any comment or nested follow-up reply containing `@Agent` wakes the bound session automatically with the full thread conversation context and any annotated screenshot path.
+   - Read open threads with `{ action: "comments_read", root }` (or check incremental changes first via `{ action: "delta_check", root }` -> `{ action: "delta", root, scope: "comments" | "files" | "all" }` -> `{ action: "inspect", root, query: "..." }` to save context tokens!), apply the surgical fix, and reply via `{ action: "comments_reply", root, thread_id, text, resolve: true }` (set `resolve: false` when answering a pure question).
+5. **Zero-Friction Intranet LAN Multiplayer Collaboration (Optional)**:
+   - `{ action: "share_lan", root, enabled: true, role: "commenter" | "editor" | "viewer" }` (defaults to `"commenter"`).
+   - LAN guests enter `/s/<token>` directly without any blocking sign-in modal (auto-assigned `局域网成员-XXX`, renamable inline from the topbar avatar pill), with live 30Hz multi-color collaborator cursors and `✦ Agent Lite` HUD activity feed.
 6. **Fast Completion Discipline (No Redundant Browser Loops)**:
    - `{ action: "check", root }` validates all 7 Studio types in pure Go in-process, and `sheet_read` evaluates all 85+ Excel formulas in pure Go. Once `check` returns `problems: 0` (or `sheet_read` confirms zero formula errors), finish immediately without launching external headless browser loops unless explicitly requested.
 

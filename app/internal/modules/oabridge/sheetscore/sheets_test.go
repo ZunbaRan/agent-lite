@@ -618,7 +618,7 @@ func TestEditorHTMLSelfOwnedChineseAndSkinReady(t *testing.T) {
 		`新建工作表`,
 		`插入图表`,
 		`局域网共享`,
-		`批注讨论`,
+		`lo-rail-mount`,
 		`求和`,
 		`平均值`,
 		`计数`,

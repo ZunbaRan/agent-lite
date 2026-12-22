@@ -113,7 +113,7 @@ func Scaffold(absRoot, title string) error {
 				"w":     460,
 				"h":     104,
 				"color": "yellow",
-				"text":  "画板原生支持 100% 标准 HTML5 / CSS3 / JS。顶部切换「点选元素批注」「红笔圈画批注」或「▷ 交互试玩」，可一键将修改意见发给 Agent。",
+				"text":  "画板原生支持 100% 标准 HTML5 / CSS3 / JS。顶部切换「点选元素」「红笔圈画」或「▷ 交互试玩」，在评论里 @Agent 即可让它按意见修改。",
 			},
 		},
 		"designSystems": []any{},

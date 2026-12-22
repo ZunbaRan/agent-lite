@@ -629,7 +629,11 @@ const collabOverlayBundleJS = `(function () {
     }
 
     function upsertCursor(c) {
-      if (!c || !c.peer_id || c.peer_id === selfId) return;
+      if (!c || !c.peer_id || c.peer_id === selfId) return null;
+      if (c.kind === 'agent') {
+        removeCursor(c.peer_id);
+        return null;
+      }
       if (c.visible === false) {
         removeCursor(c.peer_id);
         return;
@@ -714,27 +718,6 @@ const collabOverlayBundleJS = `(function () {
       act._localAt = Date.now();
       activities.push(act);
       if (activities.length > 32) activities.shift();
-
-      const pt = upsertCursor({
-        peer_id: act.actor_id || 'agent:host',
-        name: act.actor_name || '✦ Agent Lite',
-        kind: 'agent',
-        owner_name: act.owner_name || '',
-        color: act.color || '#6D5A9E',
-        target_key: act.target_key || '',
-        nx: act.nx || 0.54,
-        ny: act.ny || 0.42,
-        rx: act.rx || 0.5,
-        ry: act.ry || 0.36,
-        has_rel: Boolean(act.has_rel || act.target_key),
-        badge: act.summary || act.target_label || '',
-        clicking: act.phase === 'act',
-        visible: true,
-      });
-
-      if (pt && pt.rect && (act.phase === 'act' || act.phase === 'start')) {
-        spawnSpotlight(pt.rect);
-      }
       updateHud();
     }
 
@@ -891,6 +874,11 @@ const collabOverlayBundleJS = `(function () {
             break;
           case 'agent_act':
             handleAgentActivity(msg.activity);
+            break;
+          case 'event':
+            if (typeof opts.onEvent === 'function') {
+              try { opts.onEvent(msg.event); } catch (_) {}
+            }
             break;
         }
       });

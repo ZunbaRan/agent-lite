@@ -174,11 +174,18 @@ func TestDeriskThemeBridgeChineseChromePatchAndPlainMarkdownIsolation(t *testing
 		`html:root[data-theme][data-al-skin="glass"]`,
 		`id="__agentlite_collab_boot__"`,
 		`/_lan/collab-overlay.js`,
+		`<link rel="stylesheet" href="/_lan/lo-comments.css">`,
+		`<script src="/_lan/lo-comments.js"></script>`,
+		`id="__agentlite_studio_chrome__"`,
+		`id="__agentlite_studio_identity__"`,
 		`crypto.randomUUID`,
 	} {
 		if !strings.Contains(injected, want) {
 			t.Fatalf("InjectEditorHTML missing expected 4-skin/collab bridge token %q", want)
 		}
+	}
+	if strings.Index(injected, "/_lan/lo-comments.js") > strings.Index(injected, "</head>") {
+		t.Fatalf("shared comment rail must be injected inside <head>")
 	}
 	if strings.Contains(injected, "__AL_CHROME_I18N_OBS__") {
 		t.Fatalf("InjectEditorHTML must not contain obsolete upstream-English MutationObserver dictionary hack")

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,8 +27,7 @@ import (
 	"time"
 
 	"agentlite/internal/lanhub"
-	"agentlite/internal/modelbroker"
-	"agentlite/internal/modules/oabridge/designcore"
+		"agentlite/internal/modules/oabridge/designcore"
 	"agentlite/internal/modules/oabridge/docscore"
 	"agentlite/internal/modules/oabridge/sheetscore"
 	"agentlite/internal/modules/oabridge/slidescore"
@@ -174,9 +174,12 @@ type OpenResult struct {
 // optional intranet review listener (`0.0.0.0:0`).
 type Server struct {
 	mu          sync.RWMutex
-	broker      modelbroker.Broker
+	broker       Broker
+	hubReturnURL string
 	downloads   string
 	hostSkin    string
+	agentName   string
+	mentionRe   *regexp.Regexp
 	onWake      func(WakeEvent)
 	loopbackSrv *http.Server
 	loopbackLn  net.Listener
@@ -189,11 +192,26 @@ type Server struct {
 	byRoot       map[string]*OpenArtifact
 	byShareToken map[string]*OpenArtifact
 
+	defaultLANEnabled bool
+	defaultLANRole    string
+	externalLANPort   int
+
+	watermarksPath string
+	watermarks     map[string]map[string]StudioWatermark
+
 	stopWatch chan struct{}
 	watchOnce sync.Once
 }
 
-func NewServer(broker modelbroker.Broker, downloadsDir string, onWake func(WakeEvent)) *Server {
+func compileAgentMentionRe(name string) *regexp.Regexp {
+	if strings.TrimSpace(name) == "" {
+		name = "Agent"
+	}
+	escaped := regexp.QuoteMeta(strings.TrimSpace(name))
+	return regexp.MustCompile(fmt.Sprintf(`(?i)@(?:%s|agent\s*lite|agent|ai|助手)(?:\b|[\s，,。：:！？!\?\p{Han}]|$)`, escaped))
+}
+
+func NewServer(broker Broker, downloadsDir string, onWake func(WakeEvent)) *Server {
 	if strings.TrimSpace(downloadsDir) == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			downloadsDir = filepath.Join(home, "Downloads")
@@ -202,12 +220,15 @@ func NewServer(broker modelbroker.Broker, downloadsDir string, onWake func(WakeE
 	return &Server{
 		broker:       broker,
 		downloads:    downloadsDir,
+		agentName:    "Agent",
+		mentionRe:    compileAgentMentionRe("Agent"),
 		onWake:       onWake,
 		lanHub:       lanhub.NewHub(),
 		byID:         map[string]*OpenArtifact{},
 		byToken:      map[string]*OpenArtifact{},
 		byRoot:       map[string]*OpenArtifact{},
 		byShareToken: map[string]*OpenArtifact{},
+		watermarks:   map[string]map[string]StudioWatermark{},
 		stopWatch:    make(chan struct{}),
 	}
 }
@@ -217,7 +238,7 @@ func (s *Server) LANHub() *lanhub.Hub {
 	return s.lanHub
 }
 
-func (s *Server) SetBroker(b modelbroker.Broker) {
+func (s *Server) SetBroker(b Broker) {
 	s.mu.Lock()
 	s.broker = b
 	s.mu.Unlock()
@@ -227,6 +248,102 @@ func (s *Server) SetWakeHandler(fn func(WakeEvent)) {
 	s.mu.Lock()
 	s.onWake = fn
 	s.mu.Unlock()
+}
+
+// SetAgentName configures the primary AI assistant name matched by @mentions inside Studio comments.
+func (s *Server) SetAgentName(name string) {
+	s.mu.Lock()
+	if strings.TrimSpace(name) == "" {
+		name = "Agent"
+	}
+	s.agentName = strings.TrimSpace(name)
+	s.mentionRe = compileAgentMentionRe(s.agentName)
+	s.mu.Unlock()
+}
+
+func (s *Server) mentionsAgent(text string) bool {
+	s.mu.RLock()
+	re := s.mentionRe
+	s.mu.RUnlock()
+	if re == nil {
+		return false
+	}
+	return re.MatchString(text)
+}
+
+func (s *Server) GetByID(id string) (*OpenArtifact, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if art, ok := s.byID[id]; ok {
+		return art, true
+	}
+	if art, ok := s.byToken[id]; ok {
+		return art, true
+	}
+	return nil, false
+}
+
+// ResolveRef locates an open Studio artifact by ID, token, folder basename, title, or absolute path.
+func (s *Server) ResolveRef(ref string) (*OpenArtifact, bool) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, false
+	}
+	if art, ok := s.GetByID(ref); ok {
+		return art, true
+	}
+	absRef, _ := filepath.Abs(ref)
+	baseRef := filepath.Base(ref)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if absRef != "" {
+		if art, ok := s.byRoot[absRef]; ok {
+			return art, true
+		}
+	}
+	for _, art := range s.byID {
+		if strings.EqualFold(filepath.Base(art.Root), ref) ||
+			strings.EqualFold(filepath.Base(art.Root), baseRef) ||
+			strings.EqualFold(art.Title, ref) ||
+			strings.EqualFold(ReadIndexTitle(art.Root, art.Type), ref) {
+			return art, true
+		}
+	}
+	return nil, false
+}
+
+// EmitAgentStep broadcasts a live AI Agent cursor/activity badge into a Studio artifact's LAN room.
+func (s *Server) EmitAgentStep(artifactID, agentName, phase, summary string) {
+	art, ok := s.GetByID(artifactID)
+	if !ok || art == nil {
+		return
+	}
+	if strings.TrimSpace(agentName) == "" {
+		agentName = "Agent Lite"
+	}
+	art.EmitAgentTrajectoryAs("agent:host", "✦ "+agentName, "", "edit_file", art.Type+":"+art.Title, art.Title, summary, phase, 0.52, 0.38)
+}
+
+// ReplyFromAgent writes an AI Agent reply directly into a Studio comment thread and broadcasts it live.
+func (s *Server) ReplyFromAgent(artifactID, threadID, agentName, replyText string, resolve bool) error {
+	art, ok := s.GetByID(artifactID)
+	if !ok || art == nil {
+		return fmt.Errorf("studio artifact not found: %s", artifactID)
+	}
+	if strings.TrimSpace(agentName) == "" {
+		agentName = "Agent Lite"
+	}
+	replyText = strings.TrimSpace(replyText)
+	if replyText == "" {
+		return errors.New("empty reply")
+	}
+	thread, err := art.Comments.Reply(threadID, replyText, CommentAuthor{Kind: "agent", Name: agentName}, nil, nil, nil, resolve)
+	if err != nil {
+		return err
+	}
+	s.syncCommentsCacheAndBroadcast(art)
+	art.EmitAgentTrajectoryAs("agent:host", "✦ "+agentName, "", "comment_reply", "comment:"+strconv.Itoa(thread.N), fmt.Sprintf("#%d", thread.N), fmt.Sprintf("已在评论 #%d 回复", thread.N), "done", 0.52, 0.38)
+	return nil
 }
 
 // SetHostSkin updates the active Agent Lite Theme 2.0 skin (`paper`, `softdark`, `dark`, `glass`)
@@ -242,6 +359,26 @@ func (s *Server) HostSkin() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.hostSkin
+}
+
+// SetDefaultLANShare configures whether opened Studio artifacts automatically enable
+// zero-login LAN collaborative access when no `.sharing.json` exists yet on disk.
+func (s *Server) SetDefaultLANShare(enabled bool, role string) {
+	s.mu.Lock()
+	s.defaultLANEnabled = enabled
+	if strings.TrimSpace(role) == "" {
+		role = RoleEditor
+	}
+	s.defaultLANRole = role
+	s.mu.Unlock()
+}
+
+// SetExternalLANPort informs Server that LAN HTTP/WS requests are already served on
+// an external listener port (such as LanOffice's 0.0.0.0:7890), avoiding an extra random listener.
+func (s *Server) SetExternalLANPort(port int) {
+	s.mu.Lock()
+	s.externalLANPort = port
+	s.mu.Unlock()
 }
 
 func (s *Server) Start() error {
@@ -290,6 +427,9 @@ func (s *Server) BaseURL() string {
 }
 
 func (s *Server) ensureLANListenerLocked() (int, error) {
+	if s.externalLANPort > 0 {
+		return s.externalLANPort, nil
+	}
 	if s.lanLn != nil {
 		return s.lanLn.Addr().(*net.TCPAddr).Port, nil
 	}
@@ -308,6 +448,31 @@ func (s *Server) ensureLANListenerLocked() (int, error) {
 	s.lanSrv = srv
 	go srv.Serve(ln)
 	return port, nil
+}
+
+// CloseArtifact unregisters one open artifact from the live Studio server without deleting disk files.
+func (s *Server) CloseArtifact(root string) error {
+	absRoot, err := filepath.Abs(strings.TrimSpace(root))
+	if err != nil {
+		absRoot = root
+	}
+	s.mu.Lock()
+	art, ok := s.byRoot[absRoot]
+	if !ok {
+		s.mu.Unlock()
+		return os.ErrNotExist
+	}
+	delete(s.byRoot, absRoot)
+	delete(s.byID, art.ID)
+	delete(s.byToken, art.Token)
+	if art.lan.Token != "" {
+		delete(s.byShareToken, art.lan.Token)
+	}
+	s.mu.Unlock()
+	if art.Collab != nil {
+		art.Collab.Close()
+	}
+	return nil
 }
 
 func (s *Server) Close() error {
@@ -353,6 +518,29 @@ func (s *Server) Close() error {
 
 func folderIDOf(absRoot string) string {
 	return "art_" + sha256Hex([]byte(absRoot))[:16]
+}
+
+func readPersistedArtifactToken(absRoot string) string {
+	raw, err := os.ReadFile(filepath.Join(absRoot, ".artifact.json"))
+	if err != nil {
+		return ""
+	}
+	var meta struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(raw, &meta) != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(meta.Token)
+	if len(tok) < 16 || len(tok) > 64 {
+		return ""
+	}
+	for _, r := range tok {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '-' || r == '_') {
+			return ""
+		}
+	}
+	return tok
 }
 
 // Open opens an existing artifact folder or scaffolds a new one if `req.Create` (or marker missing with `req.Type` set).
@@ -410,9 +598,13 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 	s.mu.Unlock()
 
 	proj := NewProjectStore(absRoot)
+	artToken := readPersistedArtifactToken(absRoot)
+	if artToken == "" {
+		artToken = randomHex(16)
+	}
 	art := &OpenArtifact{
 		ID:        folderIDOf(absRoot),
-		Token:     randomHex(16),
+		Token:     artToken,
 		Type:      artType,
 		Root:      absRoot,
 		Title:     title,
@@ -453,7 +645,22 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		art.lastDB = art.DB.ReadAllText()
 	}
 	art.lastComments = readRawIfExists(filepath.Join(absRoot, "comments.json"))
-	art.loadLANState()
+	hasDiskLAN := art.loadLANState()
+	s.mu.RLock()
+	defLANEnabled := s.defaultLANEnabled
+	defLANRole := s.defaultLANRole
+	s.mu.RUnlock()
+	if !hasDiskLAN && defLANEnabled {
+		if defLANRole == "" {
+			defLANRole = RoleEditor
+		}
+		art.lan.Enabled = true
+		art.lan.Role = defLANRole
+		if art.lan.Token == "" {
+			art.lan.Token = randomHex(18)
+		}
+		art.saveLANStateLocked()
+	}
 	if s.lanHub != nil {
 		collabRoom, _ := s.lanHub.CreateRoom(lanhub.RoomSpec{
 			RoomID:      art.ID,
@@ -469,6 +676,7 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 
 	metaBytes, _ := json.MarshalIndent(map[string]any{
 		"id":    art.ID,
+		"token": art.Token,
 		"type":  art.Type,
 		"title": art.Title,
 	}, "", "  ")
@@ -529,6 +737,38 @@ func (s *Server) ListOpen() []OpenResult {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
 	return out
+}
+
+// HubSignals reports the lightweight collaboration signals a workbench card shows
+// for an open artifact: open comment threads, threads still waiting on the Agent,
+// and the most recent modification time of the artifact folder's top-level files.
+func (s *Server) HubSignals(id string) (openComments, awaitingAgent int, updatedAtMs int64) {
+	art, ok := s.GetByID(id)
+	if !ok || art == nil {
+		return 0, 0, 0
+	}
+	if art.Comments != nil {
+		for _, t := range art.Comments.List(false) {
+			if t.Status == "resolved" {
+				continue
+			}
+			openComments++
+			if t.Agent != nil && t.Agent.Status == "delivered" && len(t.Messages) > 0 &&
+				t.Messages[len(t.Messages)-1].Author.Kind != "agent" {
+				awaitingAgent++
+			}
+		}
+	}
+	if entries, err := os.ReadDir(art.Root); err == nil {
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && !info.IsDir() {
+				if ms := info.ModTime().UnixMilli(); ms > updatedAtMs {
+					updatedAtMs = ms
+				}
+			}
+		}
+	}
+	return openComments, awaitingAgent, updatedAtMs
 }
 
 func (s *Server) GetByRoot(root string) (*OpenArtifact, bool) {
@@ -630,10 +870,13 @@ func (s *Server) lanInfoLocked(art *OpenArtifact) LANShareInfo {
 		Guests:    len(st.Guests),
 		AllowEdit: role == RoleEditor,
 	}
-	if !st.Enabled || s.lanLn == nil || st.Token == "" {
+	port := s.externalLANPort
+	if port <= 0 && s.lanLn != nil {
+		port = s.lanLn.Addr().(*net.TCPAddr).Port
+	}
+	if !st.Enabled || port <= 0 || st.Token == "" {
 		return info
 	}
-	port := s.lanLn.Addr().(*net.TCPAddr).Port
 	info.Port = port
 	ips := detectLANIPv4s()
 	for _, ip := range ips {
@@ -652,11 +895,11 @@ func detectLANIPv4s() []string {
 	return lanhub.DetectLANIPv4s()
 }
 
-func (a *OpenArtifact) loadLANState() {
+func (a *OpenArtifact) loadLANState() bool {
 	raw, err := os.ReadFile(filepath.Join(a.Root, ".sharing.json"))
 	if err != nil {
 		a.lan = lanDiskState{Role: RoleCommenter}
-		return
+		return false
 	}
 	var st lanDiskState
 	if json.Unmarshal(raw, &st) == nil {
@@ -664,9 +907,10 @@ func (a *OpenArtifact) loadLANState() {
 			st.Role = RoleCommenter
 		}
 		a.lan = st
-		return
+		return true
 	}
 	a.lan = lanDiskState{Role: RoleCommenter}
+	return false
 }
 
 func (a *OpenArtifact) saveLANStateLocked() {
@@ -675,6 +919,111 @@ func (a *OpenArtifact) saveLANStateLocked() {
 		return
 	}
 	_ = writeFileAtomic(filepath.Join(a.Root, ".sharing.json"), append(raw, '\n'), 0o600)
+}
+
+const (
+	guestDisplayNameCookie = "agentlite_display_name"
+	viewerIDHeader         = "X-AgentLite-Viewer-ID"
+	viewerNameHeader       = "X-AgentLite-Viewer-Name"
+)
+
+func sanitizeViewerID(raw string) string {
+	s := strings.TrimSpace(raw)
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '-' || r == '_' {
+			b.WriteRune(r)
+			if b.Len() >= 24 {
+				break
+			}
+		}
+	}
+	if b.Len() < 4 {
+		return ""
+	}
+	return b.String()
+}
+
+func readClientViewerID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if id := sanitizeViewerID(r.Header.Get(viewerIDHeader)); id != "" {
+		return id
+	}
+	if id := sanitizeViewerID(r.URL.Query().Get("al_vid")); id != "" {
+		return id
+	}
+	return ""
+}
+
+func decodeHeaderOrQueryName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if unesc, err := url.QueryUnescape(raw); err == nil {
+		if n := sanitizeViewerName(unesc); n != "" {
+			return n
+		}
+	}
+	return sanitizeViewerName(raw)
+}
+
+func readExplicitViewerName(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if n := decodeHeaderOrQueryName(r.Header.Get(viewerNameHeader)); n != "" {
+		return n
+	}
+	if n := sanitizeViewerName(r.URL.Query().Get("al_name")); n != "" {
+		return n
+	}
+	if n := sanitizeViewerName(r.URL.Query().Get("name")); n != "" {
+		return n
+	}
+	return ""
+}
+
+func clientFingerprintID(r *http.Request) string {
+	if r == nil {
+		return "anon0000"
+	}
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return sha256Hex([]byte(host + "|" + r.UserAgent()))[:8]
+}
+
+func sanitizeViewerName(raw string) string {
+	name := strings.TrimSpace(raw)
+	name = strings.Map(func(r rune) rune {
+		if r < 32 || r == '<' || r == '>' || r == '"' || r == '\'' {
+			return -1
+		}
+		return r
+	}, name)
+	if runes := []rune(name); len(runes) > 40 {
+		name = string(runes[:40])
+	}
+	return strings.TrimSpace(name)
+}
+
+func readPreferredDisplayName(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if n := readExplicitViewerName(r); n != "" {
+		return n
+	}
+	if ck, err := r.Cookie(guestDisplayNameCookie); err == nil && ck.Value != "" {
+		if n := decodeHeaderOrQueryName(ck.Value); n != "" {
+			return n
+		}
+	}
+	return ""
 }
 
 func guestCookieName(root string) string {
@@ -976,7 +1325,7 @@ func roleAllowsWrite(role, route string) bool {
 		return true
 	}
 	switch route {
-	case "_api/presence", "_api/room/emit", "_api/sheet/read", "_api/sheet/state",
+	case "_api/presence", "_api/room/emit", "_api/viewer/rename", "_api/sheet/read", "_api/sheet/state",
 		"_api/sheet/export", "_api/doc/export", "_api/slides/export", "_api/wb/export.svg",
 		"_api/share":
 		// Note: _api/share enforces RoleOwner inside handler when mutating sharing state.
@@ -1028,25 +1377,88 @@ func agentIdentityForViewer(r *http.Request, viewer Viewer) (actorID, actorName,
 	return actorID, actorName, ownerName
 }
 
+func isHostMachineRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	ipStr := ip.String()
+	for _, localIP := range lanhub.DetectLANIPv4s() {
+		if localIP == ipStr {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) SetHubReturnURL(u string) {
+	s.mu.Lock()
+	s.hubReturnURL = strings.TrimSpace(u)
+	s.mu.Unlock()
+}
+
+func (s *Server) hubReturnURLFor(r *http.Request) string {
+	s.mu.RLock()
+	u := s.hubReturnURL
+	s.mu.RUnlock()
+	if u == "" || !isHostMachineRequest(r) {
+		return ""
+	}
+	return u
+}
+
+func hubReturnURLForRequest(r *http.Request) string {
+	if !isHostMachineRequest(r) {
+		return ""
+	}
+	host := r.Host
+	h, port, err := net.SplitHostPort(host)
+	if err != nil {
+		h = host
+		port = ""
+	}
+	if h == "127.0.0.1" || strings.EqualFold(h, "localhost") || h == "::1" {
+		return "/"
+	}
+	if port != "" {
+		return "http://127.0.0.1:" + port + "/"
+	}
+	return "http://127.0.0.1/"
+}
+
 func (s *Server) viewerForRequest(art *OpenArtifact, r *http.Request, isLANListener bool) (Viewer, error) {
 	if !isLANListener {
-		return Viewer{ID: "owner", Name: "Owner", Role: RoleOwner}, nil
+		name := "Owner"
+		if pref := readPreferredDisplayName(r); pref != "" {
+			name = pref
+		}
+		return Viewer{ID: "owner", Name: name, Role: RoleOwner}, nil
 	}
 	art.mu.Lock()
 	defer art.mu.Unlock()
-	if !art.lan.Enabled || art.lan.Token == "" {
+	if !art.lan.Enabled {
 		return Viewer{}, newHTTPError(403, "not_granted", "此产物尚未开启局域网共享评审。", nil)
 	}
 	role := art.lan.Role
 	if role == "" {
 		role = RoleCommenter
 	}
-	// Support headless LAN peer Agents via X-AgentLite-Share-Token or ?share_token=<token>.
+	// 1. Support headless LAN peer Agents via X-AgentLite-Share-Token or ?share_token=<token>.
 	shareTok := strings.TrimSpace(r.Header.Get("X-AgentLite-Share-Token"))
 	if shareTok == "" {
 		shareTok = strings.TrimSpace(r.URL.Query().Get("share_token"))
 	}
-	if shareTok != "" && subtle.ConstantTimeCompare([]byte(shareTok), []byte(art.lan.Token)) == 1 {
+	if shareTok != "" && art.lan.Token != "" && subtle.ConstantTimeCompare([]byte(shareTok), []byte(art.lan.Token)) == 1 {
 		actorName := strings.TrimSpace(r.Header.Get("X-AgentLite-Actor-Name"))
 		if actorName == "" {
 			actorName = strings.TrimSpace(r.URL.Query().Get("name"))
@@ -1064,18 +1476,63 @@ func (s *Server) viewerForRequest(art *OpenArtifact, r *http.Request, isLANListe
 			Role: role,
 		}, nil
 	}
-	ck, err := r.Cookie(guestCookieName(art.Root))
-	if err != nil || ck.Value == "" {
-		return Viewer{}, newHTTPError(403, "not_granted", "请通过分享链接输入署名后访问。", nil)
+
+	explicitName := readExplicitViewerName(r)
+
+	// 2. Existing guest cookie record (when browser accepts cookies).
+	if ck, err := r.Cookie(guestCookieName(art.Root)); err == nil && ck.Value != "" {
+		if idx := slices.IndexFunc(art.lan.Guests, func(g lanGuestRecord) bool { return g.Secret == ck.Value }); idx >= 0 {
+			g := art.lan.Guests[idx]
+			name := g.Name
+			if explicitName != "" {
+				name = explicitName
+			}
+			return Viewer{
+				ID:   "guest-" + g.ID,
+				Name: name,
+				Role: role,
+			}, nil
+		}
 	}
-	idx := slices.IndexFunc(art.lan.Guests, func(g lanGuestRecord) bool { return g.Secret == ck.Value })
-	if idx < 0 {
-		return Viewer{}, newHTTPError(403, "not_granted", "评审会话已过期或链接已重置，请重新打开分享链接。", nil)
+
+	// 3. Zero-login / cookie-free direct LAN access (supports cookie-blocking WebViews,
+	//    direct /<type>/<token>/ links shared between colleagues, and daemon restarts).
+	vid := readClientViewerID(r)
+	if vid != "" {
+		if idx := slices.IndexFunc(art.lan.Guests, func(g lanGuestRecord) bool { return g.Secret == "cid:"+vid }); idx >= 0 {
+			g := art.lan.Guests[idx]
+			name := g.Name
+			if explicitName != "" {
+				name = explicitName
+			}
+			return Viewer{
+				ID:   "guest-" + g.ID,
+				Name: name,
+				Role: role,
+			}, nil
+		}
 	}
-	g := art.lan.Guests[idx]
+	if vid == "" {
+		if ck, err := r.Cookie(guestCookieName(art.Root)); err == nil && ck.Value != "" {
+			vid = sha256Hex([]byte(ck.Value))[:8]
+		} else {
+			vid = clientFingerprintID(r)
+		}
+	}
+	name := explicitName
+	if name == "" {
+		name = readPreferredDisplayName(r)
+	}
+	if name == "" {
+		suffix := strings.ToUpper(vid)
+		if len(suffix) > 3 {
+			suffix = suffix[:3]
+		}
+		name = "局域网成员-" + suffix
+	}
 	return Viewer{
-		ID:   "guest-" + g.ID,
-		Name: g.Name,
+		ID:   "guest-" + vid,
+		Name: name,
 		Role: role,
 	}, nil
 }
@@ -1104,16 +1561,9 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 		}
 	}
 
-	// 0. Multiplayer cursor & AI Agent trajectory overlay JS SDK: `/_lan/collab-overlay.js`
-	if rawPath == "_lan/collab-overlay.js" {
-		js := lanhub.CollabOverlayJS()
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = io.WriteString(w, js)
-		}
+	// 0. Shared `/_lan/*` front-end assets: multiplayer cursor & AI Agent trajectory
+	// overlay SDK (`collab-overlay.js`) and the unified comment rail (`lo-comments.js|css`).
+	if lanhub.ServeSharedAsset(w, r, rawPath) {
 		return nil
 	}
 
@@ -1300,24 +1750,21 @@ func (s *Server) handleShareInvite(w http.ResponseWriter, r *http.Request, share
 		return nil
 	}
 
-	if r.Method == http.MethodPost {
-		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
-		vals, _ := url.ParseQuery(string(raw))
-		name := strings.TrimSpace(vals.Get("name"))
-		name = strings.Map(func(r rune) rune {
-			if r < 32 || r == '<' || r == '>' || r == '"' || r == '\'' {
-				return -1
-			}
-			return r
-		}, name)
-		if len([]rune(name)) > 40 {
-			name = string([]rune(name)[:40])
+	mintAndRedirect := func(requestedName string) {
+		gid := randomHex(4)
+		name := sanitizeViewerName(requestedName)
+		if name == "" {
+			name = readPreferredDisplayName(r)
 		}
 		if name == "" {
-			name = "内网评审员"
+			suffix := strings.ToUpper(gid)
+			if len(suffix) > 3 {
+				suffix = suffix[:3]
+			}
+			name = "局域网成员-" + suffix
 		}
 		guest := lanGuestRecord{
-			ID:     randomHex(4),
+			ID:     gid,
 			Secret: randomHex(20),
 			Name:   name,
 			Joined: time.Now().UTC().Format(time.RFC3339),
@@ -1340,6 +1787,16 @@ func (s *Server) handleShareInvite(w http.ResponseWriter, r *http.Request, share
 		})
 		w.Header().Set("Location", fmt.Sprintf("/%s/%s/?lang=zh-Hans", artType, artToken))
 		w.WriteHeader(http.StatusSeeOther)
+	}
+
+	if r.Method == http.MethodPost {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+		vals, _ := url.ParseQuery(string(raw))
+		name := sanitizeViewerName(vals.Get("name"))
+		if name == "" {
+			name = "内网评审员"
+		}
+		mintAndRedirect(name)
 		return nil
 	}
 
@@ -1355,22 +1812,10 @@ func (s *Server) handleShareInvite(w http.ResponseWriter, r *http.Request, share
 		}
 	}
 
-	roleDesc := "查看画布、试玩交互原型并打点圈画批注（不会误改源文件）"
-	if role == RoleEditor {
-		roleDesc = "协同改稿与批注评审（修改将实时同步写回源文件）"
-	} else if role == RoleViewer {
-		roleDesc = "只读浏览与交互试玩"
-	}
-	bodyHTML := fmt.Sprintf(
-		`<h1>%s</h1><p>邀请你进入 <strong>%s</strong> 进行内网评审：%s。</p>`+
-			`<form method="POST"><label>你的署名（将显示在批注与光标旁）</label>`+
-			`<input name="name" placeholder="例如：产品-阿泽 / 设计-小林" maxlength="40" autofocus required />`+
-			`<button type="submit">进入评审画布</button></form>`,
-		htmlEscape(artTitle), htmlEscape(StudioTypeTitle(artType)), htmlEscape(roleDesc),
-	)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, wrapLANCardHTML(artTitle+" — 内网评审", bodyHTML))
+	// Zero-friction LAN entry: auto-issue a guest session and enter immediately; users can rename inside the editor.
+	_ = role
+	_ = artTitle
+	mintAndRedirect(r.URL.Query().Get("name"))
 	return nil
 }
 
@@ -1451,10 +1896,92 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 				"title": ReadIndexTitle(art.Root, art.Type),
 				"type":  art.Type,
 			},
-			"viewer": viewer,
-			"agent":  s.agentStatusOf(art),
+			"viewer":         viewer,
+			"agent":          s.agentStatusOf(art),
+			"hub_url":        s.hubReturnURLFor(r),
 			"uploadMaxBytes": uploadMax,
 			"stores":         stores,
+		})
+
+	case "_api/viewer/rename":
+		if r.Method != http.MethodPost {
+			return newHTTPError(405, "invalid", "POST only.", nil)
+		}
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := readJSONBody(r, 4096, &body); err != nil {
+			return err
+		}
+		newName := sanitizeViewerName(body.Name)
+		if newName == "" {
+			return newHTTPError(400, "invalid", "署名不能为空。", nil)
+		}
+		matchedCookie := false
+		if ck, err := r.Cookie(guestCookieName(art.Root)); err == nil && ck.Value != "" {
+			art.mu.Lock()
+			for i := range art.lan.Guests {
+				if art.lan.Guests[i].Secret == ck.Value {
+					art.lan.Guests[i].Name = newName
+					art.saveLANStateLocked()
+					matchedCookie = true
+					break
+				}
+			}
+			art.mu.Unlock()
+		}
+		if !matchedCookie && viewer.Role != RoleOwner {
+			vid := readClientViewerID(r)
+			if vid == "" {
+				vid = sanitizeViewerID(strings.TrimPrefix(viewer.ID, "guest-"))
+			}
+			if vid != "" {
+				secret := "cid:" + vid
+				art.mu.Lock()
+				updatedRec := false
+				for i := range art.lan.Guests {
+					if art.lan.Guests[i].Secret == secret {
+						art.lan.Guests[i].Name = newName
+						updatedRec = true
+						break
+					}
+				}
+				if !updatedRec {
+					art.lan.Guests = append(art.lan.Guests, lanGuestRecord{
+						ID:     vid,
+						Secret: secret,
+						Name:   newName,
+						Joined: time.Now().UTC().Format(time.RFC3339),
+					})
+					if len(art.lan.Guests) > 200 {
+						art.lan.Guests = art.lan.Guests[len(art.lan.Guests)-200:]
+					}
+				}
+				art.saveLANStateLocked()
+				art.mu.Unlock()
+				http.SetCookie(w, &http.Cookie{
+					Name:     guestCookieName(art.Root),
+					Value:    secret,
+					Path:     "/",
+					HttpOnly: true,
+					SameSite: http.SameSiteLaxMode,
+					MaxAge:   365 * 24 * 3600,
+				})
+			}
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     guestDisplayNameCookie,
+			Value:    url.QueryEscape(newName),
+			Path:     "/",
+			HttpOnly: false,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   365 * 24 * 3600,
+		})
+		updated := Viewer{ID: viewer.ID, Name: newName, Role: viewer.Role}
+		return sendJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"name":   newName,
+			"viewer": updated,
 		})
 
 	case "_api/files":
@@ -1590,8 +2117,8 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		if viewer.Role == RoleOwner && dispName == "Owner" {
 			dispName = "创建者"
 		}
-		if viewer.Role == RoleOwner && strings.TrimSpace(q.Get("name")) != "" {
-			dispName = strings.TrimSpace(q.Get("name"))
+		if qName := sanitizeViewerName(q.Get("name")); qName != "" {
+			dispName = qName
 		}
 		kind := "human"
 		ownerName := dispName
@@ -1843,6 +2370,11 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 				Payload: map[string]any{"n": thread.N, "label": thread.Label},
 			})
 		}
+		if !isAgent && s.mentionsAgent(body.Input.Text) {
+			_, _ = art.Comments.MarkDelivered(thread.ID, "delivered")
+			s.syncCommentsCacheAndBroadcast(art)
+			s.deliverCommentWake(art, thread, viewer, body.Input.Text, nil)
+		}
 		return sendJSON(w, http.StatusOK, map[string]any{"thread": thread})
 
 	case "_api/comments/reply":
@@ -1850,11 +2382,12 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			return newHTTPError(405, "invalid", "POST only.", nil)
 		}
 		var body struct {
-			ThreadID   string         `json:"threadId"`
-			Text       string         `json:"text"`
-			To         []string       `json:"to"`
-			Assignee   *string        `json:"assignee"`
-			Annotation map[string]any `json:"annotation"`
+			ThreadID   string           `json:"threadId"`
+			Text       string           `json:"text"`
+			To         []string         `json:"to"`
+			Assignee   *string          `json:"assignee"`
+			Annotation map[string]any   `json:"annotation"`
+			ReplyTo    *CommentReplyRef `json:"replyTo"`
 		}
 		if err := readJSONBody(r, 20<<20, &body); err != nil {
 			return err
@@ -1865,7 +2398,7 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			_, aName, _ := agentIdentityForViewer(r, viewer)
 			author = CommentAuthor{Kind: "agent", Name: strings.TrimSpace(strings.TrimPrefix(aName, "✦"))}
 		}
-		thread, err := art.Comments.Reply(body.ThreadID, body.Text, author, body.To, body.Assignee, body.Annotation, false)
+		thread, err := art.Comments.ReplyTo(body.ThreadID, body.Text, author, body.To, body.Assignee, body.Annotation, false, body.ReplyTo)
 		if err != nil {
 			return err
 		}
@@ -1873,6 +2406,10 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		if isAgent {
 			aID, aName, oName := agentIdentityForViewer(r, viewer)
 			art.EmitAgentTrajectoryAs(aID, aName, oName, "comment_reply", "comment:"+strconv.Itoa(thread.N), fmt.Sprintf("#%d", thread.N), fmt.Sprintf("回复了批注 #%d", thread.N), "done", 0, 0)
+		} else if s.mentionsAgent(body.Text) {
+			_, _ = art.Comments.MarkDelivered(thread.ID, "delivered")
+			s.syncCommentsCacheAndBroadcast(art)
+			s.deliverCommentWake(art, thread, viewer, body.Text, nil)
 		}
 		return sendJSON(w, http.StatusOK, map[string]any{"thread": thread})
 
@@ -2363,11 +2900,22 @@ func (s *Server) deliverCommentWake(art *OpenArtifact, thread CommentThread, vie
 		words = strings.TrimSpace(last.Text)
 	}
 	var lines []string
-	lines = append(lines, fmt.Sprintf("[Studio %s 批注回执 · %s]", StudioTypeTitle(art.Type), ReadIndexTitle(art.Root, art.Type)))
-	lines = append(lines, fmt.Sprintf("- 产物目录: `%s`", art.Root))
-	lines = append(lines, fmt.Sprintf("- 批注线程 ID: `%s` (锚点: `%s`, 位置标签: `%s`)", thread.ID, thread.Anchor, thread.Label))
-	lines = append(lines, fmt.Sprintf("- 提交人: %s (%s)", viewer.Name, viewer.Role))
-	lines = append(lines, fmt.Sprintf("- 修改要求: %s", words))
+	lines = append(lines, fmt.Sprintf("[Studio %s 评论协同请求 · %s]", StudioTypeTitle(art.Type), ReadIndexTitle(art.Root, art.Type)))
+	lines = append(lines, fmt.Sprintf("- 产物类型: `%s`", art.Type))
+	lines = append(lines, fmt.Sprintf("- 产物目录（绝对路径）: `%s`", art.Root))
+	lines = append(lines, fmt.Sprintf("- 评论线程 ID: `%s` (编号 #%d, 锚点: `%s`, 位置标签: `%s`)", thread.ID, thread.N, thread.Anchor, thread.Label))
+	lines = append(lines, fmt.Sprintf("- 发起人: %s (%s)", viewer.Name, viewer.Role))
+	if len(thread.Messages) > 1 {
+		lines = append(lines, "- 该锚点下的完整多人讨论记录（按时间顺序）:")
+		for i, m := range thread.Messages {
+			tag := m.Author.Name
+			if m.Author.Kind == "agent" {
+				tag = "✦ " + tag + " (AI)"
+			}
+			lines = append(lines, fmt.Sprintf("  %d. [%s] %s", i+1, tag, strings.TrimSpace(m.Text)))
+		}
+	}
+	lines = append(lines, fmt.Sprintf("- 最新指令: %s", words))
 
 	var images []string
 	picPath := ""
@@ -2394,7 +2942,7 @@ func (s *Server) deliverCommentWake(art *OpenArtifact, thread CommentThread, vie
 			lines = append(lines, fmt.Sprintf("- 选中元素快照: `%s`", string(sb)))
 		}
 	}
-	lines = append(lines, "请针对该锚点位置完成精准修改，随后调用 `artifact_studio` 的 `comments_reply`（可设 `resolve: true`）回复处理结果。")
+	lines = append(lines, "说明：若用户仅提问或咨询，请勿修改产物文件，直接调用 `artifact_studio` 的 `comments_reply`（设 `resolve: false`）在当前评论线程内回复解答；若用户要求修改画布/文档/表格/幻灯片/设计稿，请精准编辑上方产物目录内的对应文件（或对 docs 使用 `doc_suggest` 提交修订建议），随后调用 `artifact_studio` 的 `comments_reply` 回复处理结果。")
 
 	s.fireWake(WakeEvent{
 		ArtifactID:    art.ID,
@@ -2604,21 +3152,21 @@ func (s *Server) handleSampleStream(art *OpenArtifact, w http.ResponseWriter, r 
 		return nil
 	}
 
-	tier := modelbroker.TierDefault
+	tier := TierDefault
 	appliedTier := "default"
 	switch body.ModelTier {
 	case "quick":
-		tier = modelbroker.TierFast
+		tier = TierFast
 		appliedTier = "quick"
 	case "complex":
-		tier = modelbroker.TierQuality
+		tier = TierQuality
 		appliedTier = "complex"
 	}
 
-	var respFmt *modelbroker.ResponseFormat
+	var respFmt *ResponseFormat
 	if body.Options != nil {
 		if fmtOpt, _ := body.Options["format"].(string); fmtOpt == "json" {
-			respFmt = &modelbroker.ResponseFormat{Type: "json_object"}
+			respFmt = &ResponseFormat{Type: "json_object"}
 		}
 	}
 
@@ -2626,21 +3174,21 @@ func (s *Server) handleSampleStream(art *OpenArtifact, w http.ResponseWriter, r 
 	writeLine(map[string]any{"t": "start", "sample": callID})
 	art.EmitAgentTrajectory("sample", "", art.Title, "正在执行画布 AI 生成…", "start")
 
-	caller := modelbroker.Caller{
+	caller := Caller{
 		ModuleID:        BuiltinModuleID,
 		InstanceID:      art.ID,
 		CallerKind:      "webview",
-		AllowedTiers:    []modelbroker.Tier{modelbroker.TierFast, modelbroker.TierDefault, modelbroker.TierQuality, modelbroker.TierVision},
+		AllowedTiers:    []Tier{TierFast, TierDefault, TierQuality, TierVision},
 		MaxOutputTokens: 8192,
 	}
 	var full strings.Builder
-	err := broker.Stream(r.Context(), caller, modelbroker.ChatRequest{
+	err := broker.Stream(r.Context(), caller, ChatRequest{
 		Tier:           tier,
 		System:         systemPrompt,
 		Messages:       msgs,
 		ResponseFormat: respFmt,
 		Stream:         true,
-	}, func(ev modelbroker.ChatEvent) error {
+	}, func(ev ChatEvent) error {
 		switch ev.Type {
 		case "delta":
 			if ev.Text != "" {
@@ -2684,16 +3232,16 @@ func (s *Server) handleSampleStream(art *OpenArtifact, w http.ResponseWriter, r 
 	return nil
 }
 
-func parseSampleInputToMessages(input any) (string, []modelbroker.Message) {
+func parseSampleInputToMessages(input any) (string, []Message) {
 	switch v := input.(type) {
 	case string:
 		if strings.TrimSpace(v) == "" {
 			return "", nil
 		}
-		return "", []modelbroker.Message{{Role: "user", Content: v}}
+		return "", []Message{{Role: "user", Content: v}}
 	case []any:
 		var sys []string
-		var msgs []modelbroker.Message
+		var msgs []Message
 		for _, item := range v {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -2707,16 +3255,16 @@ func parseSampleInputToMessages(input any) (string, []modelbroker.Message) {
 			if role == "system" {
 				sys = append(sys, content)
 			} else if role == "assistant" {
-				msgs = append(msgs, modelbroker.Message{Role: "assistant", Content: content})
+				msgs = append(msgs, Message{Role: "assistant", Content: content})
 			} else {
-				msgs = append(msgs, modelbroker.Message{Role: "user", Content: content})
+				msgs = append(msgs, Message{Role: "user", Content: content})
 			}
 		}
 		return strings.Join(sys, "\n\n"), msgs
 	case map[string]any:
 		sys, _ := v["system"].(string)
 		if p, ok := v["prompt"].(string); ok && strings.TrimSpace(p) != "" {
-			return sys, []modelbroker.Message{{Role: "user", Content: p}}
+			return sys, []Message{{Role: "user", Content: p}}
 		}
 		if mList, ok := v["messages"].([]any); ok {
 			moreSys, msgs := parseSampleInputToMessages(mList)

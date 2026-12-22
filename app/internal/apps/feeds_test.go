@@ -75,3 +75,84 @@ func TestFeeds_ScheduleSync_And_DigestIngestion(t *testing.T) {
 		t.Fatal("expected linked ScheduledTask deleted with FeedSource")
 	}
 }
+
+func TestFeeds_VisualImageGalleryIngestionAndSanitization(t *testing.T) {
+	tempPath := t.TempDir()
+	dir, err := store.Open(tempPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	d, err := Open(dir, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	src, err := d.Feeds.AddSource(NewFeedSource{
+		Name:           "视觉设计雷达",
+		Target:         "example.com/design",
+		SchedulePreset: "daily_morning",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := d.Schedules.Get(src.ScheduleID)
+
+	rawDigest := "# Material 3 Expressive 视觉组件更新\n" +
+		"![主视觉](https://cdn.example.com/m3e-cover.png)\n" +
+		"新增弹性形状过渡与高对比度动态色板：https://cdn.example.com/m3e-chart.webp\n" +
+		"详情链接：https://design.example.com/blog/m3e-2026"
+	ingested := d.Feeds.IngestScheduleOutput(sc, rawDigest)
+	if len(ingested) != 1 {
+		t.Fatalf("expected 1 ingested post, got %d", len(ingested))
+	}
+	got := ingested[0]
+	if got.URL != "https://design.example.com/blog/m3e-2026" {
+		t.Fatalf("expected non-image article URL, got %q", got.URL)
+	}
+	if len(got.Images) != 2 || got.Images[0] != "https://cdn.example.com/m3e-cover.png" || got.Images[1] != "https://cdn.example.com/m3e-chart.webp" {
+		t.Fatalf("unexpected extracted images: %+v", got.Images)
+	}
+
+	// Explicit AddPost sanitizes, deduplicates, rejects javascript: schemes, and caps at 8 images.
+	explicit, err := d.Feeds.AddPost(NewFeedPost{
+		SourceID:   src.ID,
+		SourceName: src.Name,
+		Title:      "多图巡检合集",
+		Overview:   "附图验证",
+		Images: []string{
+			" https://img.example.com/1.png ",
+			"https://img.example.com/1.png",
+			"javascript:alert(1)",
+			"/tmp/local-capture.jpg",
+			"https://img.example.com/3.png",
+			"https://img.example.com/4.png",
+			"https://img.example.com/5.png",
+			"https://img.example.com/6.png",
+			"https://img.example.com/7.png",
+			"https://img.example.com/8.png",
+			"https://img.example.com/9.png",
+			"https://img.example.com/10.png",
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddPost with images: %v", err)
+	}
+	if len(explicit.Images) != 8 {
+		t.Fatalf("expected sanitized & capped 8 images, got %d: %+v", len(explicit.Images), explicit.Images)
+	}
+
+	// Re-open store to verify JSON persistence of Images.
+	dir2, err := store.Open(tempPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := Open(dir2, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := d2.Feeds.ListPosts("", false)
+	if len(reloaded) != 2 || len(reloaded[0].Images) != 8 || len(reloaded[1].Images) != 2 {
+		t.Fatalf("unexpected reloaded posts with images: %+v", reloaded)
+	}
+}

@@ -1,0 +1,14 @@
+Agent Lite Strict Office Module (`strict-office`)
+Copyright 2026 Agent Lite Contributors
+
+This optional installable module is licensed under the Apache License, Version 2.0.
+
+Third-Party Attribution:
+- Web document renderers under `web/office-dist/` (`docs`, `pdf`, `slides`, `sheets`)
+  are built from GenOffice (https://github.com/genspark-ai/genoffice),
+  Copyright MainFunc / Genspark AI Contributors, licensed under the
+  Apache License, Version 2.0.
+- Modifications & Host Bridges by Agent Lite Contributors:
+  Pure-Go OOXML progressive delta sync, lossless native Word contextual
+  annotation injection, 30Hz LAN collaboration room overlay, and unified
+  Agent Lite nested `@Agent` comment rail integration.

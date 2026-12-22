@@ -19,8 +19,6 @@ b,strong{font-weight:600}
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-surface);color:var(--m3-ink);font:400 13px/1.5 "Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none}
 button,input,textarea,select{font:inherit;color:inherit}
 .app{display:grid;grid-template-rows:48px 1fr;width:100vw;height:100vh;overflow:hidden;background:var(--m3-surface)}
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 14px;background:var(--m3-surface);border:none;border-bottom:none;box-shadow:none;z-index:40;min-width:0}
-.top-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 210px}
 .seed-dot{width:7px;height:7px;border-radius:50%;background:var(--m3-iris);flex-shrink:0}
 .brand-label{font-size:12.5px;font-weight:600;color:var(--m3-ink-2);white-space:nowrap;flex-shrink:0}
 .brand-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:18px;font-size:11px;font-weight:600;background:var(--m3-sec-container);color:var(--m3-on-sec-container);white-space:nowrap;word-break:keep-all;flex-shrink:0}
@@ -32,12 +30,10 @@ button,input,textarea,select{font:inherit;color:inherit}
 .badge.warn{background:var(--warn-bg);color:var(--warn)}
 .badge.reject{background:var(--reject-bg);color:var(--reject)}
 .badge.accent{background:var(--m3-primary-container);color:var(--m3-on-primary-container)}
-.top-center{display:flex;align-items:center;justify-content:center;gap:8px;flex-shrink:0}
 .mode-seg{position:relative;display:inline-flex;align-items:center;background:var(--m3-container);border:none;border-radius:18px;padding:3px;gap:2px;box-shadow:none;flex-shrink:0}
 .mode-btn{position:relative;z-index:1;border:none;background:transparent;color:var(--m3-ink-2);padding:5px 12px;border-radius:15px;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;word-break:keep-all;flex-shrink:0;box-shadow:none;transition:background 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
 .mode-btn:hover:not(.active){background:var(--m3-high);color:var(--m3-ink)}
 .mode-btn.active{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600;border:none;box-shadow:none}
-.top-right{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex:0 1 auto;min-width:0}
 .btn{position:relative;overflow:hidden;border:1px solid var(--m3-outline);background:transparent;color:var(--m3-ink-2);padding:5px 12px;border-radius:18px;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;word-break:keep-all;flex-shrink:0;box-shadow:none;transition:background 0.14s ease,border-color 0.14s ease,color 0.14s ease,transform 0.16s var(--al-spring)}
 .btn:hover:not(:disabled){background:var(--m3-high);color:var(--m3-ink)}
 .btn.active{background:var(--m3-sec-container);border-color:transparent;color:var(--m3-on-sec-container);font-weight:600}
@@ -61,10 +57,11 @@ button,input,textarea,select{font:inherit;color:inherit}
 .dropdown-item:hover:not(:disabled){background:var(--m3-high)}
 .dropdown-item small{color:var(--m3-ink-3);font-size:11px;font-variant-numeric:tabular-nums;flex-shrink:0}
 .dropdown-sep{height:1px;background:var(--m3-line);margin:3px 6px}
-.workspace{display:grid;grid-template-columns:228px minmax(0,1fr) 320px;min-width:0;min-height:0;overflow:hidden;position:relative;background:var(--m3-surface)}
-.workspace.hide-left{grid-template-columns:minmax(0,1fr) 320px}
+.workspace{display:grid;grid-template-columns:228px minmax(0,1fr) var(--lo-rail-w-eff,320px);min-width:0;min-height:0;overflow:hidden;position:relative;background:var(--m3-surface)}
+.workspace.hide-left{grid-template-columns:minmax(0,1fr) var(--lo-rail-w-eff,320px)}
 .workspace.hide-right{grid-template-columns:228px minmax(0,1fr)}
 .workspace.hide-left.hide-right{grid-template-columns:minmax(0,1fr)}
+@media (max-width:1100px){.workspace,.workspace.hide-right{grid-template-columns:228px minmax(0,1fr)}.workspace.hide-left,.workspace.hide-left.hide-right{grid-template-columns:minmax(0,1fr)}}
 .left-rail{background:var(--m3-surface);border:none;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 0 10px 8px}
 .workspace.hide-left .left-rail{display:none}
 .rail-block{padding:10px 6px;display:flex;flex-direction:column;gap:6px;border:none;min-height:0}
@@ -187,29 +184,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .code-editor-wrap{flex:1;display:flex;min-height:0;background:var(--m3-lowest);position:relative}
 .line-gutter{width:44px;padding:10px 6px 10px 0;text-align:right;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--m3-ink-3);background:var(--m3-low);border-right:1px solid var(--m3-line);overflow:hidden;user-select:none}
 .code-textarea{flex:1;border:0;resize:none;padding:10px 14px;background:transparent;color:var(--m3-ink);font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC",monospace;outline:none;tab-size:2;white-space:pre;overflow:auto;user-select:text}
-.right-rail{background:var(--m3-low);border:none;border-radius:24px;margin:0 10px 10px 0;box-shadow:none;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .workspace.hide-right .right-rail{display:none}
-.right-rail-top{padding:14px 16px 0;border-bottom:1px solid var(--m3-line);display:flex;flex-direction:column;gap:8px}
-.filter-tabs{position:relative;display:flex;align-items:center;gap:16px;background:transparent;padding:0;border-radius:0}
-.filter-tab-btn{position:relative;z-index:1;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--m3-ink-2);padding:6px 2px 9px;border-radius:0;font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0;cursor:pointer;box-shadow:none;transition:color 0.14s ease,border-color 0.14s ease}
-.filter-tab-btn:hover:not(.active){color:var(--m3-ink)}
-.filter-tab-btn.active{background:transparent;color:var(--m3-primary);border-bottom-color:var(--m3-primary);font-weight:600;box-shadow:none}
-.threads-scroll{flex:1;overflow-y:auto;padding:0 16px 14px;display:flex;flex-direction:column;gap:0}
-.thread-card{position:relative;overflow:hidden;border:none;border-bottom:1px solid var(--m3-line);border-radius:0;background:transparent;box-shadow:none;padding:12px 0;display:flex;flex-direction:column;gap:8px;cursor:pointer}
-.thread-card.selected{border:none;border-bottom:1px solid var(--m3-line);box-shadow:none}
-.thread-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.thread-num-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap;flex-shrink:0;background:var(--m3-primary-container);color:var(--m3-on-primary-container)}
-.thread-card.selected .thread-num-pill{background:var(--m3-primary);color:var(--m3-on-primary)}
-.thread-num-pill.is-redpen{background:var(--redpen);color:#FFFFFF}
-.thread-context-block{background:var(--m3-container);border:none;border-radius:10px;padding:7px 10px;display:flex;flex-direction:column;gap:3px;box-shadow:none}
-.thread-anchor-line{font-size:11px;font-weight:500;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--m3-primary);background:transparent;border:none;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.thread-quote-text{font-size:11.5px;color:var(--m3-ink-2);line-height:1.45;overflow:hidden}
-.thread-shot{border:none;border-radius:10px;overflow:hidden;background:var(--m3-container);max-height:136px;display:flex;align-items:center;justify-content:center}
-.thread-shot img{max-width:100%;max-height:134px;object-fit:contain;display:block}
-.msg-row{display:flex;flex-direction:column;gap:2px;font-size:12.5px;user-select:text}
-.msg-author-bar{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--m3-ink-3)}
-.msg-author-name{font-weight:600;color:var(--m3-ink)}
-.msg-author-name.is-agent{color:var(--m3-iris)}
 .empty-state{text-align:center;color:var(--m3-ink-3);font-size:12px;line-height:1.65;padding:28px 12px;border:none;background:transparent}
 .modal-backdrop{position:fixed;inset:0;background:rgba(26,28,33,0.32);display:none;align-items:center;justify-content:center;padding:20px;z-index:200}
 .modal-backdrop.open{display:flex;animation:alBackdropIn 180ms var(--al-out) both}
@@ -255,29 +230,37 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 <body>
 <div class="app">
 <header class="topbar">
-<div class="top-left">
-<button type="button" class="icon-btn" id="toggle-left-btn" title="切换左侧画板导航栏">☰</button>
+<div class="top-left lo-tb-left">
+<button type="button" class="lo-icon-btn" id="toggle-left-btn" title="切换左侧画板导航栏" aria-label="切换侧栏">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+</button>
 <span class="seed-dot" aria-hidden="true"></span>
-<span class="brand-label">无限画板</span>
+<span class="lo-type-label">设计画布</span>
 <input type="text" class="canvas-title-input" id="canvas-title-input" value="产品交互原型画布" aria-label="画布标题" />
 <span class="badge pass" id="save-status-badge"><span id="save-status-text">已保存</span></span>
 <span class="badge accent" id="viewer-role-badge" style="display:none;"></span>
 </div>
-<div class="top-center">
+<div class="top-center lo-tb-center">
 <div class="mode-seg" id="mode-seg" data-al-seg role="tablist" aria-label="画布交互模式">
-<button type="button" class="mode-btn active" data-mode="inspect" title="悬停高亮任意 DOM 元素并打点批注 (快捷键 1)">
-<span>◎</span><span>点选元素批注</span>
+<button type="button" class="mode-btn active" data-mode="inspect" title="悬停高亮任意 DOM 元素并打点评论 (快捷键 1)">
+<span>◎</span><span>点选元素</span>
 </button>
-<button type="button" class="mode-btn" data-mode="redpen" title="红笔框选或自由圈画区域截图批注 (快捷键 2)">
-<span>✎</span><span>红笔圈画批注</span>
+<button type="button" class="mode-btn" data-mode="redpen" title="红笔框选或自由圈画区域并截图评论 (快捷键 2)">
+<span>✎</span><span>红笔圈画</span>
 </button>
 <button type="button" class="mode-btn" data-mode="play" title="直接点击和操作画板内的真实 HTML/JS 原型 (快捷键 3)">
 <span>▷</span><span>交互试玩</span>
 </button>
 </div>
+<button type="button" class="lo-icon-btn" id="toggle-code-btn" title="源码编辑">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+</button>
+<button type="button" class="lo-icon-btn" id="fullscreen-play-btn" title="全屏试玩">
+<svg width="14.5" height="14.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+</button>
 </div>
-<div class="top-right">
-<div class="dropdown" id="new-board-dropdown">
+<div class="top-right lo-tb-right">
+<div class="dropdown" id="new-board-dropdown" style="display:none;">
 <button type="button" class="btn primary" id="new-board-menu-btn">+ 新建画板 ▾</button>
 <div class="dropdown-menu align-left" id="new-board-menu">
 <button type="button" class="dropdown-item" data-preset="desktop-1440"><span>桌面端宽屏画板</span><small>1440×900</small></button>
@@ -290,26 +273,31 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 <button type="button" class="dropdown-item" data-preset="sticky-note"><span>+ 添加画布便签贴</span><small>便签</small></button>
 </div>
 </div>
-<button type="button" class="btn" id="toggle-code-btn" title="打开/收起选中画板的 HTML/CSS/JS 实时源码编辑器">源码编辑</button>
-<button type="button" class="btn" id="fullscreen-play-btn" title="全屏沉浸式交互试玩">全屏试玩</button>
-<button type="button" class="btn" id="history-btn" title="查看历史版本时间线与一键回滚">历史版本</button>
-<button type="button" class="btn" id="share-btn" title="开启局域网多人彩标与评审批注共享">局域网共享</button>
-<div class="dropdown" id="export-dropdown">
-<button type="button" class="btn" id="export-menu-btn">导出 HTML ▾</button>
-<div class="dropdown-menu" id="export-menu">
-<button type="button" class="dropdown-item" data-export="current"><span>导出当前选中画板</span><small>.html</small></button>
-<button type="button" class="dropdown-item" data-export="bundle"><span>导出全画布离线预览合集</span><small>.html</small></button>
-<div class="dropdown-sep"></div>
-<button type="button" class="dropdown-item" data-export="downloads" id="export-downloads-item"><span>保存至系统下载目录</span><small>本地下载</small></button>
-</div>
-</div>
-<button type="button" class="btn active" id="toggle-right-btn" title="展开/收起右侧批注讨论栏">
-<span>批注讨论</span>
-<span class="badge accent" id="open-comments-count">0</span>
+<button type="button" class="lo-top-btn" id="share-btn" title="开启局域网多人彩标与评论共享">
+<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+<span>共享</span>
 </button>
+<button type="button" class="lo-top-btn" id="toggle-right-btn" title="展开/收起评论栏" aria-pressed="false">
+<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+<span>评论</span>
+<span class="lo-cnt-badge" id="open-comments-count" hidden>0</span>
+</button>
+<div class="dropdown lo-more-wrap" id="export-dropdown">
+<button type="button" class="lo-icon-btn" id="export-menu-btn" title="更多操作" aria-label="更多操作">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+</button>
+<div class="dropdown-menu lo-more-menu" id="export-menu">
+<button type="button" class="lo-more-item" id="history-btn"><span>历史版本</span></button>
+<div class="lo-more-sep"></div>
+<button type="button" class="lo-more-item" data-export="current"><span>导出当前选中画板</span><small>.html</small></button>
+<button type="button" class="lo-more-item" data-export="bundle"><span>导出全画布离线预览合集</span><small>.html</small></button>
+<div class="lo-more-sep"></div>
+<button type="button" class="lo-more-item" data-export="downloads" id="export-downloads-item"><span>保存至系统下载目录</span><small>本地下载</small></button>
+</div>
+</div>
 </div>
 </header>
-<div class="workspace" id="workspace">
+<div class="workspace hide-right" id="workspace">
 <aside class="left-rail">
 <section class="rail-block grow">
 <div class="rail-head">
@@ -343,7 +331,7 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 <main class="center-column" id="center-column">
 <div class="canvas-viewport mode-inspect" id="canvas-viewport" data-canvas-surface="true">
 <div class="mode-hint-banner mode-banner" id="mode-hint-banner">
-◎ 点选元素批注：悬停画板自动识别 DOM 元素与尺寸，点击即可打点并一键发给 Agent 修改
+◎ 点选元素：悬停画板自动识别 DOM 元素与尺寸，点击即可就地评论，@Agent 可让助手修改
 </div>
 <div class="redpen-subbar" id="redpen-subbar">
 <span style="font-weight:600;color:var(--redpen);">✎ 红笔工具：</span>
@@ -385,27 +373,7 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 </div>
 </section>
 </main>
-<aside class="right-rail">
-<div class="right-rail-top">
-<div style="display:flex;align-items:center;justify-content:space-between;">
-<strong style="font-size:12.5px;">批注讨论与 Agent 改稿</strong>
-<button type="button" class="btn xs" id="new-general-cmt-btn">+ 全局批注</button>
-</div>
-<div class="filter-tabs" id="cmt-filter-tabs" data-al-tabs role="tablist">
-<button type="button" class="filter-tab-btn active" data-filter="open">待处理 (<span id="cnt-open">0</span>)</button>
-<button type="button" class="filter-tab-btn" data-filter="resolved">已解决 (<span id="cnt-resolved">0</span>)</button>
-<button type="button" class="filter-tab-btn" data-filter="all">全部</button>
-</div>
-<div id="general-cmt-box" style="display:none;flex-direction:column;gap:6px;padding:6px 0 10px;">
-<textarea class="textarea-input" id="general-cmt-input" placeholder="输入针对当前画板或整体流程的修改意见…"></textarea>
-<div style="display:flex;justify-content:flex-end;gap:6px;">
-<button type="button" class="btn xs" id="general-cmt-save-btn">仅保存</button>
-<button type="button" class="btn xs agent" id="general-cmt-agent-btn"><span>✦ 发给 Agent 修改</span></button>
-</div>
-</div>
-</div>
-<div class="threads-scroll al-scroll-fade" id="threads-scroll"></div>
-</aside>
+<aside class="right-rail lo-rail" id="right-rail"><div class="lo-rail-mount" id="lo-rail-mount"></div></aside>
 </div>
 </div>
 <div class="pin-popover" id="pin-popover">
@@ -422,10 +390,9 @@ html:root[data-al-skin="softdark"] .al-sheen-fallback::after,html:root[data-al-s
 <button type="button" class="chip-btn" data-prompt="请优化此处的内边距、对齐节奏与圆角细节">优化间距圆角</button>
 <button type="button" class="chip-btn" data-prompt="请为该组件补充真实的点击交互反馈与状态切换">补充交互状态</button>
 </div>
-<textarea class="textarea-input" id="pin-comment-input" placeholder="输入批注说明或希望 Agent 执行的改稿要求…"></textarea>
-<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-<button type="button" class="btn sm" id="pin-save-only-btn">保存批注</button>
-<button type="button" class="btn sm agent" id="pin-send-agent-btn"><span>✦ 发给 Agent 修改</span></button>
+<textarea class="textarea-input" id="pin-comment-input" data-lo-mention placeholder="输入评论，@Agent 可直接让助手改稿…（Enter 发送）"></textarea>
+<div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;">
+<button type="button" class="btn sm primary" id="pin-save-only-btn">发布</button>
 </div>
 </div>
 <div class="modal-backdrop" id="board-modal">
@@ -571,13 +538,13 @@ codeTargetFile:'',
 codeDirty:false,
 codePreviewTimer:null,
 comments:[],
-commentFilter:'open',
 selectedThreadId:'',
 historyVersions:[],
 selectedHistoryN:0,
 boardModalEditId:'',
 saving:false
 };
+const railPref=LoComments.railPref(location.pathname);
 const enc=encodeURIComponent;function esc(s){
 return String(s==null?'':s)
 .replace(/&/g,'&amp;')
@@ -978,6 +945,7 @@ function getSelectedBoard(){
 return state.boards.find((b)=>b.id===state.selectedBoardId)||state.boards[0]||null;
 }
 function syncSelectedBoardClasses(){
+state.rail?.refreshAnchor();
 const cur=getSelectedBoard();
 if(cur)state.selectedBoardId=cur.id;
 document.querySelectorAll('.artboard-unit').forEach((el)=>{
@@ -1454,7 +1422,7 @@ state.selectedBoardId=b.id;
 syncSelectedBoardClasses();
 renderLeftNavigator();
 if(!canComment()){
-showToast('当前为只读浏览权限，无法发起批注');
+showToast('当前为只读浏览权限，无法发表评论');
 return;
 }
 if(state.mode==='inspect'){
@@ -1597,20 +1565,21 @@ clearAllInspectOverlays();
 state.redPenMarksByBoard={};
 renderAllBoardRedPenMarks();
 }
-async function submitPinnedComment(sendToAgent){
+async function submitPinnedComment(){
 const draft=state.pinnedDraft;
 if(!draft)return;
 const text=$('pin-comment-input').value.trim();
 if(!text){
-showToast('请填写批注或改稿要求');
+showToast('请填写评论或改稿要求');
 $('pin-comment-input').focus();
 return;
 }
-const activeBtn=sendToAgent?$('pin-send-agent-btn'):$('pin-save-only-btn');
-setBtnBusyShimmer(activeBtn,true);
-if(sendToAgent)setSaveStatus('accent','✦ 正在唤醒 Agent…');
+const btn=$('pin-save-only-btn');
+if(btn.disabled)return;
+btn.disabled=true;
+setBtnBusyShimmer(btn,true);
 try{
-const payload={
+const created=await apiPost('_api/comments/create',{
 input:{
 anchor:draft.anchor,
 label:draft.label,
@@ -1622,36 +1591,21 @@ selector:draft.snapshot?.selector||draft.snapshot?.centerSelector||'',
 rect:draft.rect
 },
 text,
-to:sendToAgent?['agent']:undefined,
 annotation:draft.annotation||undefined
 }
-};
-const created=await apiPost('_api/comments/create',payload);
-const thread=created?.thread;
-if(thread){
-state.comments=state.comments.filter((t)=>t.id!==thread.id).concat([thread]);
-state.selectedThreadId=thread.id;
-}
-if(sendToAgent&&thread?.id){
-await apiPost('_api/comments/send',{
-threadId:thread.id,
-userText:text,
-selectionSnapshot:draft.snapshot||null
 });
-}
+const thread=created?.thread;
 closePinPopover();
-renderRightComments();
-renderAllBoardCommentPins();
-if(thread?.id){
-const cardEl=$('threads-scroll').querySelector('.thread-card[data-thread-card="'+CSS.escape(thread.id)+'"]');
-alSheen(cardEl,'thread:'+thread.id);
+if(thread){
+state.selectedThreadId=thread.id;
+upsertThread(thread);
+revealThreadInRail(thread.id);
 }
-showToast(sendToAgent?'已创建批注并唤醒 Agent 执行修改':'已固定批注 #'+(thread?.n||''));
 }catch(err){
-showToast('提交批注失败：'+err.message);
+showToast('发布评论失败：'+err.message);
 }finally{
-setBtnBusyShimmer(activeBtn,false);
-if(sendToAgent&&!state.saving)setSaveStatus('pass','已保存');
+btn.disabled=false;
+setBtnBusyShimmer(btn,false);
 }
 }
 function parseThreadBoardAndSelector(t){
@@ -1698,7 +1652,7 @@ py=Math.max(24,Math.min(b.h-10,Number(info.rect.y)+8));
 const hasRedPen=Boolean(t.messages&&t.messages.some((m)=>m.annotation&&m.annotation.picture));
 const activeCls=t.id===state.selectedThreadId?' active':'';
 const rpCls=hasRedPen?' is-redpen':'';
-return '<button type="button" class="comment-pin'+rpCls+activeCls+'" data-pin-thread="'+esc(t.id)+'" aria-label="#'+esc(t.n)+' 批注" style="left:'+Math.round(px)+'px;top:'+Math.round(py)+'px;">#'+esc(t.n)+'</button>';
+return '<button type="button" class="comment-pin'+rpCls+activeCls+'" data-pin-thread="'+esc(t.id)+'" aria-label="#'+esc(t.n)+' 评论" style="left:'+Math.round(px)+'px;top:'+Math.round(py)+'px;">#'+esc(t.n)+'</button>';
 }).join('');
 }
 }
@@ -1706,7 +1660,6 @@ function locateAndHighlightThread(threadId){
 const t=state.comments.find((x)=>x.id===threadId);
 if(!t)return;
 state.selectedThreadId=t.id;
-renderRightComments();
 renderAllBoardCommentPins();
 const info=parseThreadBoardAndSelector(t);
 const board=state.boards.find((b)=>b.file===info.boardFile||b.id===info.boardFile)||getSelectedBoard();
@@ -1748,72 +1701,61 @@ h:Math.max(24,Number(info.rect.h)||60)
 setTimeout(clearAllInspectOverlays,1900);
 }
 }
-function formatTimeHHMM(iso){
-if(!iso)return '';
-try{
-const d=new Date(iso);
-if(isNaN(d.getTime()))return '';
-return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
-}catch(_){
-return '';
+function syncComments(){
+state.rail.setStudioThreads(state.comments);
+renderAllBoardCommentPins();
 }
+function upsertThread(thread){
+state.comments=state.comments.filter((t)=>t.id!==thread.id).concat([thread]);
+syncComments();
 }
-function renderRightComments(){
-const all=Array.isArray(state.comments)?state.comments:[];
-const openList=all.filter((t)=>t.status!=='resolved');
-const resolvedList=all.filter((t)=>t.status==='resolved');
-$('open-comments-count').textContent=String(openList.length);
-$('cnt-open').textContent=String(openList.length);
-$('cnt-resolved').textContent=String(resolvedList.length);
-Array.from($('cmt-filter-tabs').querySelectorAll('button')).forEach((btn)=>{
-btn.classList.toggle('active',btn.dataset.filter===state.commentFilter);
+function setRailOpen(open){
+$('workspace').classList.toggle('hide-right',!open);
+const btn=$('toggle-right-btn');
+btn.classList.toggle('active',open);
+btn.setAttribute('aria-pressed',String(open));
+railPref.set(open);
+}
+function revealThreadInRail(threadId){
+setRailOpen(true);
+state.rail.reveal(threadId);
+}
+function railAnchor(){
+const cur=getSelectedBoard();
+return {label:cur?'画板：'+cur.title:'全局画布',clearable:false};
+}
+async function createGeneralComment(text){
+const cur=getSelectedBoard();
+const created=await apiPost('_api/comments/create',{
+input:{
+anchor:cur?cur.file:'canvas.json',
+label:cur?cur.title:'全局画布',
+location:{board:cur?cur.file:''},
+text
+}
 });
-let list=openList;
-if(state.commentFilter==='resolved')list=resolvedList;
-else if(state.commentFilter==='all')list=all;
-const box=$('threads-scroll');
-const commentable=canComment();
-if(!list.length){
-box.innerHTML=
-'<div class="empty-state">'+
-(state.commentFilter==='resolved'
-?'暂无已解决的批注记录。'
-:'当前暂无待处理批注。<br/>使用顶部「点选元素批注」点击任意按钮/卡片，或用「红笔圈画批注」框选区域，即可一键发给 Agent 精准改稿。')+
-'</div>';
-return;
+if(!created?.thread)throw new Error('服务器未返回评论');
+upsertThread(created.thread);
+return created.thread;
 }
-box.innerHTML=list.map((t)=>{
-const msgs=Array.isArray(t.messages)?t.messages:[];
-const firstAnn=msgs.find((m)=>m.annotation&&m.annotation.picture);
-const shotUrl=firstAnn
-?('_api/comments/asset?thread='+enc(t.id)+'&message='+enc(firstAnn.id)+'&file='+enc(firstAnn.annotation.picture.file||'marked.png'))
-:'';
-const isResolved=t.status==='resolved';
-const selectedCls=t.id===state.selectedThreadId?' selected':'';
-const delivered=t.agent&&t.agent.status==='delivered';
-return(
-'<div class="thread-card'+selectedCls+'" data-thread-card="'+esc(t.id)+'" data-collab-anchor="comment:'+esc(t.n)+'"><div class="thread-head"><div style="display:flex;align-items:center;gap:5px;"><span class="thread-num-pill'+(shotUrl?' is-redpen':'')+'">#'+esc(t.n)+'</span>'+
-(delivered?'<span class="badge accent">已唤醒 Agent</span>':'')+
-(isResolved?'<span class="badge pass">已解决</span>':'')+
-'</div><div style="display:flex;align-items:center;gap:3px;">'+
-(commentable
-?'<button type="button" class="btn xs agent" data-tact="send-agent" data-tid="'+esc(t.id)+'" title="再次唤醒 Agent 处理此批注">发给 Agent</button><button type="button" class="btn xs" data-tact="toggle-resolve" data-tid="'+esc(t.id)+'" data-resolved="'+(isResolved?'1':'0')+'">'+(isResolved?'重开':'解决')+'</button><button type="button" class="icon-btn" data-tact="remove" data-tid="'+esc(t.id)+'" title="删除批注">✕</button>'
-:'')+
-'</div></div><div class="thread-context-block"><div class="thread-anchor-line" title="'+esc(t.anchor)+'">'+esc(t.anchor||t.label)+'</div>'+
-(t.detail?'<div class="thread-quote-text">'+esc(t.detail)+'</div>':'')+'</div>'+
-(shotUrl?'<div class="thread-shot"><img src="'+esc(shotUrl)+'" alt="红笔批注截图" loading="lazy" /></div>':'')+
-msgs.map((m)=>{
-const isAgent=m.author?.kind==='agent';
-return(
-'<div class="msg-row"><div class="msg-author-bar"><span class="msg-author-name'+(isAgent?' is-agent':'')+'">'+esc((isAgent?'✦ ':'')+(m.author?.name||'协作成员'))+'</span><span>'+esc(formatTimeHHMM(m.at))+'</span></div><div>'+esc(m.text||'')+'</div></div>'
-);
-}).join('')+
-(commentable
-?'<div style="display:flex;gap:5px;margin-top:3px;" data-stop-card="true"><input type="text" class="text-input" style="padding:4px 8px;font-size:12px;" data-reply-for="'+esc(t.id)+'" placeholder="补充回复说明…" /><button type="button" class="btn xs" data-tact="reply" data-tid="'+esc(t.id)+'">回复</button></div>'
-:'')+
-'</div>'
-);
-}).join('');
+function mountCommentRail(){
+state.rail=LoComments.mountStudio($('lo-rail-mount'),{
+docKey:location.pathname,
+viewer:()=>state.session?.viewer,
+canComment,
+anchor:railAnchor,
+onClose:()=>setRailOpen(false),
+onCount:(n)=>{
+const badge=$('open-comments-count');
+badge.textContent=String(n);
+badge.hidden=n===0;
+},
+emptyHint:'用「点选元素」点击画板中的任意元素，或用「红笔圈画」框选区域，即可就地评论；@Agent 可让助手改稿。',
+create:createGeneralComment,
+reload:loadComments,
+jump:(thread)=>locateAndHighlightThread(thread.id)
+});
+setRailOpen(railPref.get());
 }
 function renderLeftNavigator(){
 $('board-count-num').textContent=String(state.boards.length);
@@ -1929,7 +1871,7 @@ const wrap=(css,body)=>"<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta ch
 if(tplKind==="blank")return wrap("body{margin:0;padding:32px;font:14px/1.6 -apple-system,sans-serif;background:#F7F8FC;color:#1A1C21}.card{background:#FFF;border:1px solid #E2E4EA;border-radius:14px;padding:24px}","<div class=\"card\"><h1 style=\"margin:0 0 8px;font-size:22px\">"+t+"</h1><p style=\"margin:0;color:#555966\">画板尺寸 "+w+" × "+h+" · 标准 HTML5 / CSS3 / JS</p></div>");
 if(tplKind==="mobile")return wrap("body{margin:0;padding:18px;font:14px/1.5 -apple-system,sans-serif;background:#F4F6FA;color:#181A20;display:flex;flex-direction:column;gap:14px;min-height:100vh}.card{background:#FFF;border:1px solid #E2E5EE;border-radius:16px;padding:16px}.price{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:4px}.primary-btn{margin-top:auto;border:0;border-radius:16px;background:#335CBD;color:#FFF;padding:13px;font-weight:600;cursor:pointer}","<div style=\"display:flex;justify-content:space-between;align-items:center\"><strong style=\"font-size:17px;font-weight:600\">"+t+"</strong><span style=\"font-size:11.5px;background:#DCE2F7;color:#2B3346;padding:3px 9px;border-radius:12px;font-weight:600\">实时预览</span></div><div class=\"card\"><div style=\"font-size:12px;color:#5E6270\">本月预计结算总额</div><div class=\"price\">¥ 48,620.00</div></div><div class=\"card\"><div style=\"font-weight:600;margin-bottom:4px\">订单风控与免密校验</div><div style=\"font-size:12.5px;color:#5E6270\">已通过设备指纹与实时额度核验</div></div><button type=\"button\" class=\"primary-btn\" onclick=\"this.textContent='已确认提交'\">立即确认提交</button>");
 if(tplKind==="component")return wrap("body{margin:0;padding:28px;font:14px/1.55 -apple-system,sans-serif;background:#F3F4F8;color:#191B22;display:grid;place-items:center;min-height:100vh}.comp-box{width:100%;max-width:540px;background:#FFF;border:1px solid #DFE2EC;border-radius:16px;padding:22px 24px}.btn-row{display:flex;gap:10px;margin-top:18px}.btn-pri{background:#335CBD;color:#fff;border:0;padding:9px 18px;border-radius:16px;font-weight:600;cursor:pointer}.btn-sec{background:#DCE2F7;color:#2B3346;border:0;padding:9px 16px;border-radius:16px;font-weight:600;cursor:pointer}","<div class=\"comp-box\"><div style=\"font-size:11.5px;font-weight:600;color:#335CBD\">组件规格卡片</div><h2 style=\"margin:6px 0 8px;font-size:19px;font-weight:600\">"+t+"</h2><p style=\"margin:0;color:#555966;font-size:13.5px\">支持悬停检查 DOM 选择器与排版属性，可在源码抽屉实时调整样式。</p><div class=\"btn-row\"><button type=\"button\" class=\"btn-pri\">主要操作按钮</button><button type=\"button\" class=\"btn-sec\">次要辅助操作</button></div></div>");
-return wrap("body{margin:0;padding:32px 38px;font:14px/1.55 -apple-system,sans-serif;background:#F4F5F9;color:#181A20}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:20px}.card{background:#FFF;border:1px solid #E1E4ED;border-radius:16px;padding:18px 20px}.num{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:6px}.cta{background:#335CBD;color:#FFF;border:0;border-radius:16px;padding:9px 18px;font-weight:600;cursor:pointer}","<header class=\"top\"><div><h1 style=\"margin:0;font-size:22px;font-weight:600\">"+t+"</h1><div style=\"color:#585C6A;font-size:13px;margin-top:3px\">高密度核心业务指标与交付看板</div></div><button type=\"button\" class=\"cta\">新建发布计划</button></header><section class=\"grid\"><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">日均处理请求</div><div class=\"num\">1,284,900</div></div><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">端到端平均延迟</div><div class=\"num\">28.4 ms</div></div><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">自动化拦截准确率</div><div class=\"num\">99.94%</div></div></section><section class=\"card\"><strong style=\"font-weight:600\">核心流程说明</strong><p style=\"margin:8px 0 0;color:#4B4F5C\">本画板采用标准 HTML5 + CSS Grid 构建，可直接点选任意卡片打点批注或切换至交互试玩模式验证行为。</p></section>");
+return wrap("body{margin:0;padding:32px 38px;font:14px/1.55 -apple-system,sans-serif;background:#F4F5F9;color:#181A20}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:20px}.card{background:#FFF;border:1px solid #E1E4ED;border-radius:16px;padding:18px 20px}.num{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:6px}.cta{background:#335CBD;color:#FFF;border:0;border-radius:16px;padding:9px 18px;font-weight:600;cursor:pointer}","<header class=\"top\"><div><h1 style=\"margin:0;font-size:22px;font-weight:600\">"+t+"</h1><div style=\"color:#585C6A;font-size:13px;margin-top:3px\">高密度核心业务指标与交付看板</div></div><button type=\"button\" class=\"cta\">新建发布计划</button></header><section class=\"grid\"><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">日均处理请求</div><div class=\"num\">1,284,900</div></div><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">端到端平均延迟</div><div class=\"num\">28.4 ms</div></div><div class=\"card\"><div style=\"font-size:12px;color:#585C6A\">自动化拦截准确率</div><div class=\"num\">99.94%</div></div></section><section class=\"card\"><strong style=\"font-weight:600\">核心流程说明</strong><p style=\"margin:8px 0 0;color:#4B4F5C\">本画板采用标准 HTML5 + CSS Grid 构建，可直接点选任意卡片打点评论或切换至交互试玩模式验证行为。</p></section>");
 }
 function nextUniqueBoardFilename(stem){
 const cleanStem=String(stem||'Screen').replace(/[^A-Za-z0-9_-]/g,'')||'Screen';
@@ -2053,8 +1995,8 @@ vp.classList.toggle('mode-redpen',mode==='redpen');
 vp.classList.toggle('mode-play-active',mode==='play');
 $('redpen-subbar').classList.toggle('open',mode==='redpen');
 const hints={
-inspect:'◎ 点选元素批注：悬停画板自动识别 DOM 元素与尺寸，点击即可打点并一键发给 Agent 修改',
-redpen:'✎ 红笔圈画批注：在任意画板上拖拽绘制红框或自由圈画，自动生成带红批截图的修改单发给 Agent',
+inspect:'◎ 点选元素：悬停画板自动识别 DOM 元素与尺寸，点击即可就地评论，@Agent 可让助手修改',
+redpen:'✎ 红笔圈画：在任意画板上拖拽绘制红框或自由圈画，自动附上圈画截图发表评论',
 play:'▷ 交互试玩模式：已解锁画板内全部真实按钮、表单与 JS 交互（按住空格键可拖拽平移画布）'
 };
 $('mode-hint-banner').textContent=hints[mode];
@@ -2111,6 +2053,7 @@ const pinBtn=e.target.closest('button[data-pin-thread]');
 if(pinBtn){
 e.stopPropagation();
 locateAndHighlightThread(pinBtn.dataset.pinThread);
+revealThreadInRail(pinBtn.dataset.pinThread);
 return;
 }
 const actBtn=e.target.closest('button[data-board-act]');
@@ -2390,7 +2333,7 @@ area.innerHTML=
 :'')+
 '</div>'+
 (isOwner
-?'<label class="field-label"><span>访客默认权限</span><select class="text-input" id="lan-role-select"><option value="commenter"'+(role==='commenter'?' selected':'')+'>仅批注与交互试玩（推荐，防止误改源码）</option><option value="editor"'+(role==='editor'?' selected':'')+'>允许协同改稿与批注</option><option value="viewer"'+(role==='viewer'?' selected':'')+'>仅只读浏览与试玩</option></select></label>'
+?'<label class="field-label"><span>访客默认权限</span><select class="text-input" id="lan-role-select"><option value="commenter"'+(role==='commenter'?' selected':'')+'>仅评论与交互试玩（推荐，防止误改源码）</option><option value="editor"'+(role==='editor'?' selected':'')+'>允许协同改稿与评论</option><option value="viewer"'+(role==='viewer'?' selected':'')+'>仅只读浏览与试玩</option></select></label>'
 :'')+
 (enabled
 ?'<div style="display:flex;gap:6px;"><input type="text" class="text-input" readonly value="'+esc(shareUrl)+'" /><button type="button" class="btn sm primary" id="copy-lan-url-btn">复制邀请链接</button></div>'
@@ -2521,8 +2464,7 @@ state.comments=Array.isArray(res.threads)?res.threads:[];
 }catch(_){
 state.comments=[];
 }
-renderRightComments();
-renderAllBoardCommentPins();
+syncComments();
 }
 function applyRolePermissionsUI(){
 const editable=canEdit();
@@ -2536,9 +2478,7 @@ $('export-downloads-item').style.display=role==='owner'?'flex':'none';
 const roleBadge=$('viewer-role-badge');
 if(role!=='owner'){
 roleBadge.style.display='inline-flex';
-const roleCN=role==='editor'?'协同编辑':role==='commenter'?'评审批注':'只读浏览';
-roleBadge.textContent=(state.session?.viewer?.name||'协作成员')+' · '+roleCN;
-if(!editable)setSaveStatus('warn',role==='commenter'?'评审批注模式':'只读浏览');
+roleBadge.textContent=role==='editor'?'可编辑':role==='commenter'?'可评论':'只读';
 }else{
 roleBadge.style.display='none';
 }
@@ -2555,8 +2495,7 @@ try{
 const threads=JSON.parse(ev.data||'[]');
 if(Array.isArray(threads)){
 state.comments=threads;
-renderRightComments();
-renderAllBoardCommentPins();
+syncComments();
 }
 }catch(_){}
 });
@@ -2566,8 +2505,7 @@ $('toggle-left-btn').addEventListener('click',()=>{
 $('workspace').classList.toggle('hide-left');
 });
 $('toggle-right-btn').addEventListener('click',()=>{
-const hidden=$('workspace').classList.toggle('hide-right');
-$('toggle-right-btn').classList.toggle('active',!hidden);
+setRailOpen($('workspace').classList.contains('hide-right'));
 });
 $('canvas-title-input').addEventListener('keydown',(e)=>{
 if(e.key==='Enter'){e.preventDefault();$('canvas-title-input').blur();}
@@ -2805,110 +2743,12 @@ if(!chip)return;
 $('pin-comment-input').value=chip.dataset.prompt;
 $('pin-comment-input').focus();
 });
-$('pin-save-only-btn').addEventListener('click',()=>{void submitPinnedComment(false);});
-$('pin-send-agent-btn').addEventListener('click',()=>{void submitPinnedComment(true);});
-$('cmt-filter-tabs').addEventListener('click',(e)=>{
-const btn=e.target.closest('button[data-filter]');
-if(!btn||btn.dataset.filter===state.commentFilter)return;
-state.commentFilter=btn.dataset.filter;
-renderRightComments();
-alBlurSettle($('threads-scroll'));
-});
-$('new-general-cmt-btn').addEventListener('click',()=>{
-if(!canComment()){showToast('只读权限无法添加批注');return;}
-const box=$('general-cmt-box');
-box.style.display=box.style.display==='none'?'flex':'none';
-if(box.style.display==='flex')$('general-cmt-input').focus();
-});
-async function submitGeneralComment(sendToAgent){
-const text=$('general-cmt-input').value.trim();
-if(!text)return;
-const cur=getSelectedBoard();
-const anchor=cur?cur.file:'canvas.json';
-const label=cur?cur.title:'全局画布';
-const activeBtn=sendToAgent?$('general-cmt-agent-btn'):$('general-cmt-save-btn');
-setBtnBusyShimmer(activeBtn,true);
-if(sendToAgent)setSaveStatus('accent','✦ 正在唤醒 Agent…');
-try{
-const created=await apiPost('_api/comments/create',{
-input:{
-anchor,
-label,
-location:{board:cur?cur.file:''},
-text,
-to:sendToAgent?['agent']:undefined
-}
-});
-$('general-cmt-input').value='';
-$('general-cmt-box').style.display='none';
-if(created?.thread){
-state.comments.push(created.thread);
-if(sendToAgent){
-await apiPost('_api/comments/send',{threadId:created.thread.id,userText:text});
-}
-}
-renderRightComments();
-renderAllBoardCommentPins();
-if(created?.thread?.id){
-const cardEl=$('threads-scroll').querySelector('.thread-card[data-thread-card="'+CSS.escape(created.thread.id)+'"]');
-alSheen(cardEl,'thread:'+created.thread.id);
-}
-showToast(sendToAgent?'已发送全局批注给 Agent 修改':'已添加批注');
-}catch(err){
-showToast('发送失败：'+err.message);
-}finally{
-setBtnBusyShimmer(activeBtn,false);
-if(sendToAgent&&!state.saving)setSaveStatus('pass','已保存');
-}
-}
-$('general-cmt-save-btn').addEventListener('click',()=>{void submitGeneralComment(false);});
-$('general-cmt-agent-btn').addEventListener('click',()=>{void submitGeneralComment(true);});
-$('threads-scroll').addEventListener('click',async(e)=>{
-const actBtn=e.target.closest('button[data-tact]');
-if(actBtn){
-e.stopPropagation();
-const act=actBtn.dataset.tact;
-const tid=actBtn.dataset.tid;
-try{
-if(act==='send-agent'){
-setBtnBusyShimmer(actBtn,true);
-setSaveStatus('accent','✦ 正在唤醒 Agent…');
-try{
-await apiPost('_api/comments/send',{threadId:tid});
-await loadComments();
-const cardEl=$('threads-scroll').querySelector('.thread-card[data-thread-card="'+CSS.escape(tid)+'"]');
-alSheen(cardEl,'send-agent:'+tid+':'+Date.now());
-showToast('已将该条批注发给 Agent 修改');
-}finally{
-setBtnBusyShimmer(actBtn,false);
-if(!state.saving)setSaveStatus('pass','已保存');
-}
-}else if(act==='toggle-resolve'){
-const nowRes=actBtn.dataset.resolved==='1';
-await apiPost('_api/comments/resolve',{threadId:tid,resolved:!nowRes});
-await loadComments();
-showToast(!nowRes?'已标记批注为解决':'已重新打开批注');
-}else if(act==='remove'){
-await apiPost('_api/comments/remove',{threadId:tid});
-await loadComments();
-showToast('已删除该条批注');
-}else if(act==='reply'){
-const inp=$('threads-scroll').querySelector('input[data-reply-for="'+CSS.escape(tid)+'"]');
-const txt=(inp?.value||'').trim();
-if(!txt)return;
-await apiPost('_api/comments/reply',{threadId:tid,text:txt});
-await loadComments();
-}
-}catch(err){
-showToast('操作失败：'+err.message);
-}
-return;
-}
-if(e.target.closest('[data-stop-card]'))return;
-const card=e.target.closest('.thread-card[data-thread-card]');
-if(card){
-locateAndHighlightThread(card.dataset.threadCard);
-}
+$('pin-save-only-btn').addEventListener('click',()=>{void submitPinnedComment();});
+$('pin-comment-input').addEventListener('keydown',(e)=>{
+if(e.key!=='Enter'||e.shiftKey||e.defaultPrevented)return;
+if(e.isComposing||e.keyCode===229)return;
+e.preventDefault();
+void submitPinnedComment();
 });
 document.querySelectorAll('button[data-close-modal]').forEach((btn)=>{
 btn.addEventListener('click',()=>$(btn.dataset.closeModal).classList.remove('open'));
@@ -3024,11 +2864,13 @@ $('share-btn').addEventListener('click',()=>{void openShareModal();});
 (async function boot(){
 bindCanvasGestures();
 bindToolbarAndPanels();
+mountCommentRail();
 applyCameraTransform();
 try{
 state.session=await apiJson('_api/session');
 }catch(_){}
 applyRolePermissionsUI();
+state.rail.refresh();
 try{
 await Promise.all([reloadAllProjectState(true),loadComments()]);
 }catch(err){

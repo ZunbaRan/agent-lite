@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"agentlite/internal/control"
+	"agentlite/internal/memory"
+	"agentlite/internal/project"
 	"agentlite/internal/serve"
 )
 
@@ -57,6 +59,9 @@ func (s *Shell) teamCore() (*control.TeamDevice, *serve.Host, string) {
 		dir = control.DefaultDataDir()
 	}
 	if t.dev == nil || t.devDir != dir {
+		if t.dev != nil {
+			t.dev.Close() // its link belongs to the directory left behind
+		}
 		t.dev = control.NewTeamDevice(dir, t.host)
 		t.devDir = dir
 	}
@@ -109,6 +114,9 @@ func (s *Shell) HostTeamServerAsAdmin(ctx context.Context, req control.HostServe
 // background when the stored preference says it is hosted here (it is set by
 // starting the server and cleared by stopping it). Off by default.
 func (s *Shell) StartHostedTeamServerIfEnabled() {
+	// Attach the workspace first: a device that is already connected starts
+	// its link and its replicas' first sync here, at launch.
+	s.teamProjects()
 	dev, _, dir := s.teamCore()
 	if !control.LoadServerClient(dir).Host.Enabled {
 		return
@@ -129,8 +137,11 @@ func (s *Shell) StartHostedTeamServerIfEnabled() {
 func (s *Shell) Close() {
 	t := &s.team
 	t.mu.Lock()
-	host := t.host
+	host, dev := t.host, t.dev
 	t.mu.Unlock()
+	if dev != nil {
+		dev.Close()
+	}
 	if host == nil {
 		return
 	}
@@ -173,6 +184,7 @@ func teamJoinCommand(url, code string) string {
 var _ control.TeamBackend = (*ControlBridge)(nil)
 
 func (b *ControlBridge) teamDevice() *control.TeamDevice {
+	b.s.teamProjects() // the workspace is attached before the device is used
 	dev, _, _ := b.s.teamCore()
 	return dev
 }
@@ -234,4 +246,70 @@ func (b *ControlBridge) HostServerStop(ctx context.Context) (control.HostServerS
 	res, err := b.teamDevice().HostServerStop(ctx)
 	b.s.teamChanged()
 	return res, err
+}
+
+// ---------- Team Projects ----------
+
+func (b *ControlBridge) refreshUI() {
+	b.s.runOnUI(func() { b.s.invalidate() })
+}
+
+func (b *ControlBridge) ProjectInfo(ctx context.Context, id string) (project.Info, error) {
+	return b.teamDevice().ProjectInfo(ctx, id)
+}
+
+func (b *ControlBridge) PublishProject(ctx context.Context, id string) (project.Info, error) {
+	dev := b.teamDevice()
+	old := memory.SanitizeSlug(id)
+	if b.s.mem != nil {
+		old = b.s.mem.ResolveProjectAlias(id)
+	}
+	inf, err := dev.PublishProject(ctx, id)
+	if err != nil {
+		return inf, err
+	}
+	b.s.runOnUI(func() {
+		b.s.teamRekeyUI(old, inf.ID)
+		b.s.invalidate()
+	})
+	return inf, nil
+}
+
+func (b *ControlBridge) JoinTeamProject(ctx context.Context, id string) (project.Info, error) {
+	inf, err := b.teamDevice().JoinTeamProject(ctx, id)
+	b.refreshUI()
+	return inf, err
+}
+
+func (b *ControlBridge) LeaveTeamProject(ctx context.Context, id string, quit bool) (control.DeleteResponse, error) {
+	res, err := b.teamDevice().LeaveTeamProject(ctx, id, quit)
+	if err == nil {
+		b.s.runOnUI(func() {
+			b.s.UnmountProjectFromAllSessions(res.ID)
+			b.s.invalidate()
+		})
+	}
+	return res, err
+}
+
+func (b *ControlBridge) PinProject(ctx context.Context, id string, pinned bool) (project.Info, error) {
+	inf, err := b.teamDevice().PinProject(ctx, id, pinned)
+	b.refreshUI()
+	return inf, err
+}
+
+func (b *ControlBridge) ListProjectMembers(ctx context.Context, id string) ([]project.Member, error) {
+	return b.teamDevice().ListProjectMembers(ctx, id)
+}
+
+func (b *ControlBridge) SetProjectMember(ctx context.Context, id string, req control.ProjectMemberRequest) ([]project.Member, error) {
+	members, err := b.teamDevice().SetProjectMember(ctx, id, req)
+	b.refreshUI()
+	return members, err
+}
+
+func (b *ControlBridge) RemoveProjectMember(ctx context.Context, id, uid string) ([]project.Member, error) {
+	members, err := b.teamDevice().RemoveProjectMember(ctx, id, uid)
+	b.refreshUI()
+	return members, err
 }

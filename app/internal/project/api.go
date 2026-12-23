@@ -1,0 +1,181 @@
+package project
+
+import (
+	"crypto/rand"
+	"encoding/base32"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+// This file holds what the team server (project.Shared behind /v2/projects/*)
+// and the device (project.Remote, the replica syncer) both speak: request and
+// response bodies, and the errors of that conversation.
+
+var (
+	// ErrGone is returned for a Team Project that was purged on the server.
+	ErrGone = errors.New("project: this team project was purged")
+	// ErrInvalid wraps a request the server refuses as malformed.
+	ErrInvalid = errors.New("project: invalid request")
+)
+
+// Actor is the authenticated caller of a Shared operation. The server fills
+// it from the bearer token; nothing a client sends can change it.
+type Actor struct {
+	UID         string
+	Handle      string
+	DisplayName string
+}
+
+// At returns the actor as it is written into files: "@handle".
+func (a Actor) At() string { return "@" + a.Handle }
+
+// Name returns the display name, or the handle when there is none.
+func (a Actor) Name() string {
+	if n := strings.TrimSpace(a.DisplayName); n != "" {
+		return n
+	}
+	return a.Handle
+}
+
+// ChangeEvent is what Shared reports after a committed change, for the
+// WebSocket fan-out. Kind is "project" (files, header, lifecycle) or
+// "members".
+type ChangeEvent struct {
+	Kind      string
+	ProjectID string
+	Seq       uint64
+	Notify    []string // user IDs to tell
+}
+
+// ManifestResponse is the body of GET /v2/projects/{id}/manifest.
+type ManifestResponse struct {
+	Entries   []FileEntry `json:"entries"`
+	Seq       uint64      `json:"change_seq"`
+	MyRole    Role        `json:"my_role"`
+	PrefixRev string      `json:"prefix_rev,omitempty"`
+	Archived  bool        `json:"archived,omitempty"`
+	Purged    bool        `json:"purged,omitempty"`
+}
+
+// WriteResult is the body of a file or typed write.
+type WriteResult struct {
+	Path   string `json:"path,omitempty"`
+	SHA256 string `json:"sha256"`
+	Seq    uint64 `json:"change_seq"`
+}
+
+// ContentRequest is the body of PUT .../overview, /rules, /subpages/{name}
+// and /wiki/{slug}.
+type ContentRequest struct {
+	Content      string `json:"content"`
+	ExpectedHash string `json:"expected_hash"`
+}
+
+// NoteRequest is the body of POST .../notes. The author is never part of it.
+type NoteRequest struct {
+	Text   string `json:"text"`
+	Source string `json:"source,omitempty"`
+	Key    string `json:"key,omitempty"` // idempotency key
+}
+
+// LinksRequest is the body of PUT .../links.
+type LinksRequest struct {
+	Links        json.RawMessage `json:"links"` // []memory.SourceLink
+	ExpectedHash string          `json:"expected_hash"`
+}
+
+// MemberRequest is the body of PUT .../members/{uid}.
+type MemberRequest struct {
+	Role string `json:"role"`
+}
+
+// PatchRequest is the body of PATCH /v2/projects/{id}. Nil fields are kept.
+type PatchRequest struct {
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Kind        *string `json:"kind,omitempty"`
+}
+
+// BizResponse is the body of GET .../biz and of POST .../biz/ops.
+type BizResponse struct {
+	Data   BizData `json:"data"`
+	SHA256 string  `json:"sha256"`
+	Seq    uint64  `json:"change_seq"`
+}
+
+// TodoResponse is the body of a todo operation.
+type TodoResponse struct {
+	Todo Todo   `json:"todo"`
+	Seq  uint64 `json:"change_seq"`
+}
+
+// ModuleDataRequest is the body of PUT .../modules/{module_id}.
+type ModuleDataRequest struct {
+	Data         json.RawMessage `json:"data"`
+	ExpectedHash string          `json:"expected_hash"`
+}
+
+// ModuleDataResponse is the body of GET .../modules/{module_id}.
+type ModuleDataResponse struct {
+	Data   json.RawMessage `json:"data,omitempty"`
+	SHA256 string          `json:"sha256"`
+}
+
+// ImportMeta is the "meta" part of POST /v2/projects/import. The files follow
+// as "file" parts whose filename is the slash-separated project path.
+type ImportMeta struct {
+	Title       string  `json:"title"`
+	Kind        string  `json:"kind,omitempty"`
+	Description string  `json:"description,omitempty"`
+	Biz         BizData `json:"biz,omitempty"`   // the project's business slot data
+	Todos       []Todo  `json:"todos,omitempty"` // the project's todos
+}
+
+// ImportFile is one file of a project being published.
+type ImportFile struct {
+	Path string
+	Data []byte
+}
+
+// TeamProjectID reports whether id has the shape of a server project ID.
+func TeamProjectID(id string) bool {
+	if !strings.HasPrefix(id, "t-") || len(id) != 12 {
+		return false
+	}
+	for _, r := range id[2:] {
+		if !(r >= 'a' && r <= 'z') && !(r >= '2' && r <= '7') {
+			return false
+		}
+	}
+	return true
+}
+
+var lowerBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+// newTeamProjectID returns "t-" followed by 10 lowercase base32 characters.
+func newTeamProjectID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "t-" + lowerBase32.EncodeToString(b[:])[:10]
+}
+
+// newItemID returns prefix-<time>-<random>: sortable by creation, unique
+// across the members who create items at the same moment.
+func newItemID(prefix string, now time.Time) string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return prefix + "-" + strings.ToLower(strings.TrimLeft(base32Time(now), "a")) + "-" + hex.EncodeToString(b[:])
+}
+
+func base32Time(t time.Time) string {
+	ms := uint64(t.UnixMilli())
+	var raw [8]byte
+	for i := 7; i >= 0; i-- {
+		raw[i] = byte(ms)
+		ms >>= 8
+	}
+	return lowerBase32.EncodeToString(raw[:])
+}

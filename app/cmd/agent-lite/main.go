@@ -292,6 +292,8 @@ Commands:
   setting   list | get <setting-id> | set <setting-id> <value>
   project   list [--all] | create [--dir <path>] [--scope personal|shared|isolated] [--isolated] <name>
             scope <id> <scope> | mount <id> | unmount <id> | delete <id>
+            info <id> | publish <id> | join <id> | leave <id> [--quit] | pin <id> | unpin <id>
+            members <id> | member add <id> <user> [--role owner|editor|viewer] | member rm <id> <user>
   todo      list [--filter today|open|done|all|overdue] | add [--due ...] [--priority ...] [--project ...] <title>
             toggle <id> | rm <id>
   note      list [--q ...] | add [--title ...] [--tag ...] <body> | rm <id>

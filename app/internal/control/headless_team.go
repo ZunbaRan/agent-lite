@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"agentlite/internal/hybrid/link"
+	"agentlite/internal/project"
 	"agentlite/internal/store"
 )
 
@@ -206,6 +208,10 @@ type TeamDevice struct {
 	dataDir string
 	host    TeamHost
 	mu      sync.Mutex
+
+	projects *project.Team // set by AttachWorkspace
+	lnk      *link.Link    // runs while a server is connected
+	lnkStop  func()        // cancels the syncs the link started
 }
 
 // NewTeamDevice returns the team side of the device whose data directory is
@@ -388,6 +394,7 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 	if err != nil {
 		return ServerStatusResponse{}, err
 	}
+	h.connectProjects(saved)
 	out := statusFromServerClient(saved)
 	out.Reachable = true
 	return out, nil
@@ -408,14 +415,14 @@ func applyRedeem(c *ServerClientConfig, baseURL, deviceName string, res ServerRe
 
 // ServerLeave revokes this device's token on the server (best effort) and
 // forgets the connection. The device ID and the host preferences are kept.
-// deleteReplicas is accepted for the Team Project replicas of a later
-// milestone; this build keeps none.
+// Team Project replicas stay on disk as read-only caches unless
+// deleteReplicas is set.
 func (h *TeamDevice) ServerLeave(ctx context.Context, deleteReplicas bool) (ServerStatusResponse, error) {
-	_ = deleteReplicas
 	cfg := h.loadServerClient()
 	if !cfg.Connected() {
 		return ServerStatusResponse{}, errNoTeamServer()
 	}
+	h.disconnectProjects(deleteReplicas)
 	if cli, err := h.teamClient(cfg); err == nil {
 		revokeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, _ = cli.Do(revokeCtx, http.MethodDelete, "/v2/auth/devices/"+url.PathEscape(cfg.DeviceID), nil, nil)
@@ -646,9 +653,12 @@ func (h *TeamDevice) joinHostedServer(st HostServerStatusResponse, req HostServe
 		}
 		return ErrInternal("join hosted server: " + err.Error())
 	}
-	_, err = h.updateServerClient(func(c *ServerClientConfig) {
+	saved, err := h.updateServerClient(func(c *ServerClientConfig) {
 		applyRedeem(c, st.LocalURL, deviceName, res)
 	})
+	if err == nil {
+		h.connectProjects(saved)
+	}
 	return err
 }
 

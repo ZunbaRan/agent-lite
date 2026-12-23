@@ -18,6 +18,7 @@ import (
 	"agentlite/internal/applog"
 	"agentlite/internal/control"
 	"agentlite/internal/lanhub"
+	"agentlite/internal/project"
 )
 
 // Options configures a Server.
@@ -49,6 +50,8 @@ type Server struct {
 	meta    Meta
 	db      *sql.DB
 	tenants *tenantSet
+	shared  *project.Shared // Team Projects: <data>/shared + the project tables
+	hub     *wsHub          // /v2/ws connections
 
 	clockMu sync.RWMutex
 	clock   func() time.Time
@@ -107,6 +110,17 @@ func New(opts Options) (*Server, error) {
 		stopCh:      make(chan struct{}),
 	}
 	s.tenants = newTenantSet(s)
+	s.hub = newWSHub()
+	shared, err := project.OpenShared(filepath.Join(abs, "shared"), db, project.SharedOptions{
+		Now:      s.now,
+		OnChange: s.onProjectChange,
+		Online:   s.onlineUsers,
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("serve: shared projects: %w", err)
+	}
+	s.shared = shared
 	if err := s.ensureBootstrap(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("serve: bootstrap: %w", err)
@@ -225,6 +239,7 @@ func (s *Server) Stop() error {
 		}
 		cancel()
 	}
+	s.hub.closeAll() // hijacked connections are not part of Shutdown
 	s.wg.Wait()
 	s.tenants.closeAll()
 	if cerr := s.db.Close(); cerr != nil {
@@ -395,6 +410,12 @@ func (s *Server) Handler() http.Handler {
 		switch {
 		case strings.HasPrefix(path, "/v1/"):
 			s.handleV1(w, r)
+		case path == "/v2/ws":
+			s.handleWS(w, r)
+		case path == "/v2/projects" || strings.HasPrefix(path, "/v2/projects/"):
+			s.handleProjects(w, r)
+		case strings.HasPrefix(path, "/v2/blobs/"):
+			s.handleBlobs(w, r)
 		case strings.HasPrefix(path, "/v2/"):
 			data, err := s.dispatchV2(r, strings.TrimSuffix(path, "/"))
 			if err != nil {

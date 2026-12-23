@@ -169,6 +169,7 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 		backend:      opts.Backend,
 	}
 	h.connSt = sysmgr.NewConnectorStore(agentDir, h.mcpSt, h.skSt)
+	h.team.AttachWorkspace(mem, h.headlessTeamHooks())
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
 	if artSvc, aerr := artifact.Open(filepath.Join(dataDir, "artifacts")); aerr == nil {
 		h.artifacts = artSvc
@@ -219,6 +220,7 @@ func (h *Headless) Close() error {
 	if h == nil {
 		return nil
 	}
+	h.team.Close()
 	h.mu.Lock()
 	b := h.backend
 	h.backend = nil
@@ -1355,6 +1357,21 @@ func (h *Headless) CreateProject(ctx context.Context, req CreateProjectRequest) 
 	desc := strings.TrimSpace(req.Description)
 	if desc == "" {
 		desc = strings.TrimSpace(req.Summary)
+	}
+	if req.Publish {
+		// A Team Project is created on the server, which names it.
+		if !strings.EqualFold(strings.TrimSpace(req.Scope), "shared") {
+			return memory.ProjectMeta{}, ErrInvalidArg("only a shared project can be created on the team server")
+		}
+		team, terr := h.team.connectedTeam()
+		if terr != nil {
+			return memory.ProjectMeta{}, terr
+		}
+		inf, cerr := team.CreateShared(ctx, project.CreateInput{Title: title, Kind: req.Kind, Description: desc})
+		if cerr != nil {
+			return memory.ProjectMeta{}, ProjectAPIError(cerr)
+		}
+		return inf.ProjectMeta, nil
 	}
 	meta, err := h.mem.CreateProjectSpace(id, title, req.Kind, desc)
 	if err != nil {

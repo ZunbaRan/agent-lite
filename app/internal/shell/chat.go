@@ -1064,6 +1064,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			s.notifyWbStepsChange()
 		}
 		s.panelOnTurnDone(turnID)
+		s.SyncTeamProjects() // push what the turn wrote into Team Project replicas
 		if last := s.lastCompletedAgentMsg(turnID); last != nil {
 			if e.EntryID != "" {
 				last.entryID = e.EntryID

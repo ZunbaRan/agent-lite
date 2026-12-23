@@ -969,6 +969,10 @@ func (s *Shell) MountProject(sessionID, projectID string) error {
 		return fmt.Errorf("project id is required")
 	}
 	if s.mem != nil {
+		// The ID a project had before it was published still mounts it.
+		if cur := s.mem.ResolveProjectAlias(slug); cur != "" {
+			slug = cur
+		}
 		if _, err := s.mem.GetProject(slug); err != nil {
 			// Also allow mounting legacy events/<slug> seamlessly if present.
 			if _, _, evErr := s.mem.Read("event", slug); evErr != nil {
@@ -991,6 +995,7 @@ func (s *Shell) MountProject(sessionID, projectID string) error {
 				s.sess.records[i].Project = slug
 			}
 			s.saveSessions()
+			s.teamProjectMounted(slug) // a mounted Team Project is hydrated in full
 			s.invalidate()
 			return nil
 		}

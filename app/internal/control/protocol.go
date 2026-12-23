@@ -25,6 +25,7 @@ import (
 	"agentlite/internal/botroster"
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
+	"agentlite/internal/project"
 	"agentlite/internal/quick"
 	"agentlite/internal/sysmgr"
 	"agentlite/pkg/appkit"
@@ -666,6 +667,9 @@ type CreateProjectRequest struct {
 	WorkDir     string `json:"work_dir,omitempty"`
 	Scope       string `json:"scope,omitempty"`
 	Isolated    bool   `json:"isolated,omitempty"`
+	// Publish creates a "shared" project on the connected team server
+	// instead of as a local Team Draft.
+	Publish bool `json:"publish,omitempty"`
 }
 
 type ProjectScopeRequest struct {
@@ -1366,4 +1370,13 @@ type TeamBackend interface {
 	HostServerStatus(ctx context.Context) (HostServerStatusResponse, error)
 	HostServerStart(ctx context.Context, req HostServerStartRequest) (HostServerStatusResponse, error)
 	HostServerStop(ctx context.Context) (HostServerStatusResponse, error)
+	// Team Projects of the connected server on this device.
+	ProjectInfo(ctx context.Context, id string) (project.Info, error)
+	PublishProject(ctx context.Context, id string) (project.Info, error)
+	JoinTeamProject(ctx context.Context, id string) (project.Info, error)
+	LeaveTeamProject(ctx context.Context, id string, quit bool) (DeleteResponse, error)
+	PinProject(ctx context.Context, id string, pinned bool) (project.Info, error)
+	ListProjectMembers(ctx context.Context, id string) ([]project.Member, error)
+	SetProjectMember(ctx context.Context, id string, req ProjectMemberRequest) ([]project.Member, error)
+	RemoveProjectMember(ctx context.Context, id, uid string) ([]project.Member, error)
 }

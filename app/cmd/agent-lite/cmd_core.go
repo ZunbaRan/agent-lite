@@ -542,6 +542,9 @@ func (a *cliApp) cmdProject(args []string) error {
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
+	if handled, err := a.cmdProjectTeam(args); handled {
+		return err
+	}
 	switch strings.ToLower(args[0]) {
 	case "list", "ls":
 		fs := newFlagSet("project list")
@@ -585,12 +588,16 @@ func (a *cliApp) cmdProject(args []string) error {
 		scope := fs.String("scope", "", "personal|shared|isolated")
 		isolated := fs.Bool("isolated", false, "create as isolated project")
 		summary := fs.String("summary", "", "project description")
+		publish := fs.Bool("publish", false, "create a shared project on the connected team server")
 		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		name := strings.TrimSpace(strings.Join(fs.Args(), " "))
 		if name == "" && *id == "" {
 			return control.ErrInvalidArg("usage: agent-lite project create [--isolated] [--scope ...] <name>")
+		}
+		if *publish && strings.TrimSpace(*scope) == "" {
+			*scope = "shared"
 		}
 		var res memory.ProjectMeta
 		if _, err := a.client.Do(a.ctx, http.MethodPost, "/v1/projects", control.CreateProjectRequest{
@@ -600,6 +607,7 @@ func (a *cliApp) cmdProject(args []string) error {
 			WorkDir:  *dir,
 			Scope:    *scope,
 			Isolated: *isolated,
+			Publish:  *publish,
 		}, &res); err != nil {
 			return err
 		}
@@ -677,7 +685,7 @@ func (a *cliApp) cmdProject(args []string) error {
 		return nil
 
 	default:
-		return control.ErrInvalidArg("unknown project subcommand: " + args[0] + " (use list|create|scope|mount|unmount|delete)")
+		return control.ErrInvalidArg("unknown project subcommand: " + args[0] + " (use list|create|scope|mount|unmount|delete|info|publish|join|leave|pin|unpin|members|member)")
 	}
 }
 

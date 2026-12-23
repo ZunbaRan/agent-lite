@@ -227,6 +227,10 @@ func (f *fragment) workspaceSessionsTab() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 							ui.Text(p.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 							sub := fmt.Sprintf(s.tr("原件 %d · Wiki %d 页", "%d sources · %d wiki"), p.SourceCount, p.WikiPages)
+							if inf, ok := s.teamProjectInfo(p.ID); ok {
+								// A Team Project replica: say so, with the caller's role.
+								sub = s.tr("团队 · ", "Team · ") + s.roleLabel(inf.MyRole) + " · " + sub
+							}
 							if p.ExternalMounts > 0 {
 								sub += fmt.Sprintf(s.tr(" · 外部目录 %d", " · %d ext"), p.ExternalMounts)
 							}
@@ -280,7 +284,7 @@ func (f *fragment) workspaceSessionsTab() {
 								f.fields["confirm_purge_prj"] = ""
 								if s.mem != nil {
 									if rec, err := s.mem.PurgeProject(p.ID, s.sessDB); err != nil {
-										s.toast(err.Error())
+										s.toast(s.teamErrText(err))
 									} else {
 										s.UnmountProjectFromAllSessions(p.ID)
 										s.toast(fmt.Sprintf(s.tr("已合规清除 #%s（脱敏 %d 条记录，会话未中断）", "Purged %s (%d rows redacted)"), p.Title, rec.RedactedDBRows))
@@ -307,7 +311,7 @@ func (f *fragment) workspaceSessionsTab() {
 							}).OnClick(func() {
 								if s.mem != nil {
 									if err := s.mem.ArchiveProjectSpace(p.ID); err != nil {
-										s.toast(err.Error())
+										s.toast(s.teamErrText(err))
 									} else {
 										s.UnmountProjectFromAllSessions(p.ID)
 										s.toast(s.tr("已归档项目（会话未中断）：", "Archived (sessions kept): ") + p.Title)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"agentlite/internal/applog"
+	"agentlite/internal/project"
 )
 
 // Server exposes a control.Backend over a user-only Unix domain socket (0600).
@@ -862,6 +863,11 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 
 	case strings.HasPrefix(path, "/v1/projects/"):
 		parts := splitPath(strings.TrimPrefix(path, "/v1/projects/"))
+		if tb, ok := b.(TeamBackend); ok && len(parts) >= 2 {
+			if data, handled, err := dispatchTeamProject(ctx, r, parts, tb); handled {
+				return data, err
+			}
+		}
 		if len(parts) == 1 && m == http.MethodDelete {
 			return b.DeleteProject(ctx, parts[0])
 		}
@@ -998,6 +1004,75 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 	}
 
 	return nil, ErrNotFound("unknown endpoint: " + m + " " + path)
+}
+
+// dispatchTeamProject serves /v1/projects/{id}/{info,publish,join,leave,pin,
+// members}. handled is false for every other project route.
+func dispatchTeamProject(ctx context.Context, r *http.Request, parts []string, tb TeamBackend) (data any, handled bool, err error) {
+	m := r.Method
+	id := parts[0]
+	post := func() error {
+		if m != http.MethodPost {
+			return methodNotAllowed(m)
+		}
+		return nil
+	}
+	switch {
+	case len(parts) == 2 && parts[1] == "info":
+		if m != http.MethodGet {
+			return nil, true, methodNotAllowed(m)
+		}
+		data, err = tb.ProjectInfo(ctx, id)
+	case len(parts) == 2 && parts[1] == "publish":
+		if err = post(); err == nil {
+			data, err = tb.PublishProject(ctx, id)
+		}
+	case len(parts) == 2 && parts[1] == "join":
+		if err = post(); err == nil {
+			data, err = tb.JoinTeamProject(ctx, id)
+		}
+	case len(parts) == 2 && parts[1] == "leave":
+		if err = post(); err == nil {
+			var req ProjectLeaveRequest
+			if err = decodeOptionalJSON(r, &req); err == nil {
+				data, err = tb.LeaveTeamProject(ctx, id, req.Quit)
+			}
+		}
+	case len(parts) == 2 && parts[1] == "pin":
+		if err = post(); err == nil {
+			var req ProjectPinRequest
+			if err = decodeJSON(r, &req); err == nil {
+				data, err = tb.PinProject(ctx, id, req.Pinned)
+			}
+		}
+	case len(parts) == 2 && parts[1] == "members":
+		var members []project.Member
+		switch m {
+		case http.MethodGet:
+			members, err = tb.ListProjectMembers(ctx, id)
+		case http.MethodPost, http.MethodPut:
+			var req ProjectMemberRequest
+			if err = decodeJSON(r, &req); err == nil {
+				members, err = tb.SetProjectMember(ctx, id, req)
+			}
+		default:
+			return nil, true, methodNotAllowed(m)
+		}
+		data = ProjectMembersResponse{Members: members}
+	case len(parts) == 3 && parts[1] == "members":
+		if m != http.MethodDelete {
+			return nil, true, methodNotAllowed(m)
+		}
+		var members []project.Member
+		members, err = tb.RemoveProjectMember(ctx, id, parts[2])
+		data = ProjectMembersResponse{Members: members}
+	default:
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	return data, true, nil
 }
 
 // dispatchTeam serves /v1/server/*: this device's connection to a team

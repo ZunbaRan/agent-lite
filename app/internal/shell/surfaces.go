@@ -716,6 +716,13 @@ func (s *Shell) LookupSurface(id string) (SurfaceSpec, bool) {
 		w, h := surfaceDefaultSize(norm)
 		return SurfaceSpec{ID: norm, Kind: SurfaceKindArtifact, TargetParam: key, Title: a.Title, BoardView: cViewChat, DefaultW: w, DefaultH: h, Seed: theme.SeedMoss}, true
 	}
+	// A project that was published to a team server was re-keyed to the
+	// server's ID; project_aliases.json keeps "project:<old-id>" resolving.
+	if pid, ok := strings.CutPrefix(norm, "project:"); ok && s.mem != nil {
+		if cur := s.mem.ResolveProjectAlias(pid); cur != "" && cur != pid {
+			norm = "project:" + cur
+		}
+	}
 	for _, spec := range s.SurfaceCatalog() {
 		if strings.EqualFold(spec.ID, norm) {
 			return spec, true

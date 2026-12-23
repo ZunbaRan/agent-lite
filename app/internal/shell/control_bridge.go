@@ -20,6 +20,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/control"
 	"agentlite/internal/memory"
+	"agentlite/internal/project"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 	"agentlite/pkg/appkit"
@@ -1310,6 +1311,22 @@ func (b *ControlBridge) CreateProject(ctx context.Context, req control.CreatePro
 	desc := strings.TrimSpace(req.Description)
 	if desc == "" {
 		desc = strings.TrimSpace(req.Summary)
+	}
+	if req.Publish {
+		// A Team Project is created on the server, which names it.
+		if !strings.EqualFold(strings.TrimSpace(req.Scope), "shared") {
+			return memory.ProjectMeta{}, control.ErrInvalidArg("only a shared project can be created on the team server")
+		}
+		team := b.s.teamProjects()
+		if team == nil || !team.Connected() {
+			return memory.ProjectMeta{}, control.ErrInvalidArg("no team server connected (run `agent-lite server join <url> --code <code>`)")
+		}
+		inf, cerr := team.CreateShared(ctx, project.CreateInput{Title: title, Kind: req.Kind, Description: desc})
+		if cerr != nil {
+			return memory.ProjectMeta{}, control.ProjectAPIError(cerr)
+		}
+		b.s.runOnUI(func() { b.s.invalidate() })
+		return inf.ProjectMeta, nil
 	}
 	meta, err := b.s.mem.CreateProjectSpace(id, title, req.Kind, desc)
 	if err != nil {

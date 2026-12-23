@@ -609,6 +609,7 @@ func (s *Shell) consoleInputStyle() style.Attr {
 func (s *Shell) consoleProjectsView() {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
+	teamOn := s.teamConnected()
 	var allProjects []memory.ProjectMeta
 	if s.mem != nil {
 		allProjects = s.mem.ListProjects(false)
@@ -710,6 +711,9 @@ func (s *Shell) consoleProjectsView() {
 							})
 						}
 					})
+					if teamOn && ve.newProjScope == "shared" {
+						s.teamCreateNowToggle()
+					}
 					// Project Type Selector (fixed at creation; includes developer-installed Module categories)
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						ui.Text(s.tr("项目类型：", "Type:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
@@ -754,14 +758,23 @@ func (s *Shell) consoleProjectsView() {
 								s.viewsSetNotice(s.tr("记忆工作区尚未初始化", "Memory workspace unavailable"))
 								return
 							}
-							id := fmt.Sprintf("proj-%d", time.Now().UnixNano()%1000000)
-							meta, err := s.mem.CreateProjectSpace(id, title, s.console.newProjKind, desc)
+							// "团队共享" with a server connected is created there, unless
+							// the user asked for a local draft.
+							meta, onServer, err := s.teamCreateShared(ve.newProjScope, title, s.console.newProjKind, desc)
 							if err != nil {
-								s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + err.Error())
+								s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + s.teamErrText(err))
 								return
 							}
-							ve.projectScopes[meta.ID] = ve.newProjScope
-							_ = s.bizSetProjectScope(meta.ID, ve.newProjScope)
+							if !onServer {
+								id := fmt.Sprintf("proj-%d", time.Now().UnixNano()%1000000)
+								meta, err = s.mem.CreateProjectSpace(id, title, s.console.newProjKind, desc)
+								if err != nil {
+									s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + err.Error())
+									return
+								}
+								ve.projectScopes[meta.ID] = ve.newProjScope
+								_ = s.bizSetProjectScope(meta.ID, ve.newProjScope)
+							}
 							s.setStr("console:newproj:name", &s.console.newProjName, "")
 							s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
 							s.console.newProjOpen = false
@@ -772,6 +785,10 @@ func (s *Shell) consoleProjectsView() {
 						})
 					})
 				})
+			}
+
+			if filter == "all" || filter == "shared" {
+				s.teamJoinableSection()
 			}
 
 			if len(projects) == 0 {
@@ -812,7 +829,7 @@ func (s *Shell) consoleProjectsView() {
 							lk := curLook()
 							dm := ve.projectDomain(p)
 							sc := ve.projectScope(p)
-							members := ve.membersFor(p)
+							members := s.projectMembersFor(p)
 							glyph, badgeLabel, projSeed := s.resolveProjectIdentity(p)
 							if sc == "isolated" {
 								glyph = "密"
@@ -832,6 +849,9 @@ func (s *Shell) consoleProjectsView() {
 										scBg, scFg = theme.SurfaceContainer, theme.Ink2
 									}
 									s.consolePill(s.scopeLabel(sc), scBg, scFg)
+									if sc == "shared" && p.Origin == nil && teamOn {
+										s.consolePill(s.tr("未发布", "Not Published"), theme.WaitBg, theme.WaitFg)
+									}
 									if badgeLabel != "" && (dm.ID != "general" || badgeLabel != dm.Badge) {
 										s.consolePill(badgeLabel, theme.SurfaceContainer, theme.Ink2)
 									}
@@ -950,7 +970,8 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 	}
 	dm := ve.projectDomain(p)
 	sc := ve.projectScope(p)
-	members := ve.membersFor(p)
+	members := s.projectMembersFor(p)
+	isTeam := s.isTeamProject(p.ID)
 	projGlyph, projLabel, projSeed := s.resolveProjectIdentity(p)
 	if sc == "isolated" {
 		projGlyph = "密"
@@ -1005,7 +1026,7 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 								return
 							}
 							if err := s.mem.ArchiveProjectSpace(p.ID); err != nil {
-								s.viewsSetNotice(s.tr("归档失败：", "Archive failed: ") + err.Error())
+								s.viewsSetNotice(s.tr("归档失败：", "Archive failed: ") + s.teamErrText(err))
 								return
 							}
 							s.UnmountProjectFromAllSessions(p.ID)
@@ -1023,11 +1044,11 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 							if s.mem == nil {
 								return
 							}
-							s.UnmountProjectFromAllSessions(p.ID)
 							if _, err := s.mem.PurgeProject(p.ID, s.sessDB); err != nil {
-								s.viewsSetNotice(s.tr("删除失败：", "Delete failed: ") + err.Error())
+								s.viewsSetNotice(s.tr("删除失败：", "Delete failed: ") + s.teamErrText(err))
 								return
 							}
+							s.UnmountProjectFromAllSessions(p.ID)
 							_ = s.bizDeleteProject(p.ID)
 							delete(ve.projectScopes, p.ID)
 							delete(ve.projectDomainOverride, p.ID)
@@ -1058,13 +1079,31 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 						s.consolePill(projLabel, theme.SurfaceContainer, theme.Ink2)
 					}
 					s.consoleAvatarStack(members)
+					s.teamMetaControls(p, sc)
 					ui.Spacer()
 					s.consoleQuietBtn("pd-invite-btn", s.tr("+ 邀请成员", "+ Invite"), func() {
+						if isTeam {
+							// Members of a Team Project are the server's users:
+							// the owner picks them in the member manager.
+							tp := teamProj(s)
+							if inf, ok := s.teamProjectInfo(p.ID); !ok || !inf.MyRole.CanManage() {
+								s.viewsSetNotice(s.tr("仅项目所有者可以管理成员", "Only an owner can manage members"))
+								return
+							}
+							if tp.membersOpen == p.ID {
+								tp.membersOpen = ""
+							} else {
+								tp.membersOpen = p.ID
+							}
+							s.invalidate()
+							return
+						}
 						ve.inviteOpen = !ve.inviteOpen
 						s.invalidate()
 					})
 				})
-				if ve.inviteOpen {
+				s.teamMemberManager(p)
+				if ve.inviteOpen && !isTeam {
 					addMember := func() {
 						name := strings.TrimSpace(s.strSig("console:proj:invite", &ve.inviteDraft).Peek())
 						if name == "" {
@@ -1153,7 +1192,13 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 			if txt == "" || s.mem == nil {
 				return
 			}
-			_ = s.mem.AppendProjectNote(p.ID, "我", "console", txt)
+			// The author of a note in a Team Project is stamped by the
+			// server from the signed-in user (@handle); "我" is what a local
+			// project records.
+			if err := s.mem.AppendProjectNote(p.ID, "我", "console", txt); err != nil {
+				s.viewsSetNotice(s.tr("记录失败：", "Could not add the note: ") + s.teamErrText(err))
+				return
+			}
 			s.setStr("console:proj:note", &ve.projNoteDraft, "")
 			s.viewsSetNotice(s.tr("已记录协作进展至项目轨迹", "Appended note to project timeline"))
 		}
@@ -1378,31 +1423,23 @@ func (s *Shell) consoleProjectRulesTab(p memory.ProjectMeta) {
 func (s *Shell) consoleRenderBusinessSlot(p memory.ProjectMeta, dm consoleDomainModule, rc moduleRenderCtx) {
 	ve := viewsExt(s)
 
-	var projTodos []apps.Todo
+	// A Team Project shows its shared todos.json; a local project shows the
+	// personal todos tagged with it.
+	projTodos := s.projectTodos(p)
 	openTodos, doneTodos := 0, 0
-	if s.data != nil && s.data.Todos != nil {
-		for _, td := range s.data.Todos.List(apps.FilterAll) {
-			if td.ProjectID == p.ID {
-				projTodos = append(projTodos, td)
-				if td.Done {
-					doneTodos++
-				} else {
-					openTodos++
-				}
-			}
+	for _, td := range projTodos {
+		if td.Done {
+			doneTodos++
+		} else {
+			openTodos++
 		}
 	}
 
 	addProjectTodo := func(title string) {
-		title = strings.TrimSpace(title)
-		if title == "" || s.data == nil || s.data.Todos == nil {
+		if strings.TrimSpace(title) == "" {
 			return
 		}
-		added, _, err := s.data.Todos.Add(apps.NewTodo{Title: title})
-		if err == nil && len(added) > 0 {
-			zero := 0
-			_, _ = s.data.Todos.SetScheduleMeta(added[0].ID, nil, nil, p.ID, "", &zero)
-		}
+		s.projectTodoAdd(p, title)
 		s.setStr("console:proj:todo", &ve.projTodoDraft, "")
 		s.invalidate()
 	}
@@ -1469,7 +1506,7 @@ func (s *Shell) consoleKPITile(k, lbl, val, meta string) {
 func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, openTodos, doneTodos int, addProjectTodo func(string)) {
 	lk := curLook()
 	ve := viewsExt(s)
-	members := ve.membersFor(p)
+	members := s.projectMembersFor(p)
 
 	// Clean Project Summary (from OVERVIEW.md when available)
 	overview := ""
@@ -1549,8 +1586,7 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 					s.consoleList("gen-td-list", len(projTodos), func(i int) {
 						td := projTodos[i]
 						s.consoleRow("gtd-"+td.ID, func() {
-							_, _, _ = s.data.Todos.SetDone([]string{td.ID}, !td.Done)
-							s.invalidate()
+							s.projectTodoSet(p, td, td.Progress, !td.Done)
 						}, func() {
 							chkBg := style.Transparent
 							chkBd := theme.Outline

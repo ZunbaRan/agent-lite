@@ -1,0 +1,1105 @@
+package project
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"agentlite/internal/memory"
+)
+
+// Team is the device side of Team Projects: the registry of a workspace that
+// may be connected to a team server. Joined Team Projects are replicas,
+// ordinary project directories at <workspace>/projects/<t-id>/ marked by
+// _meta/replica.json, so everything that reads projects works on them
+// unchanged. Team keeps them equal to the server (pull), sends local changes
+// up (typed writes through Remote, the outbound scanner for files an agent
+// wrote directly) and keeps a small outbox for what may be created offline.
+//
+// With no server connected a Team is inert: no overlay is installed on the
+// memory.Store, no goroutine runs, and every project is served by Local.
+type Team struct {
+	mem   *memory.Store
+	local *Local
+	hooks TeamHooks
+
+	mu      sync.Mutex
+	cli     *Client
+	conn    ServerConn
+	offline bool
+	bypass  map[string]int // slug → depth of local-only sections
+
+	syncMu sync.Mutex // one pull or scan at a time
+}
+
+// TeamHooks connects a Team to device state it does not own. Every hook is
+// optional.
+type TeamHooks struct {
+	LocalHooks
+	// Mounted reports whether a local thread mounts the project, which makes
+	// the replica hydrate every file.
+	Mounted func(projectID string) bool
+	// Rekeyed runs after a published project moved from oldID to newID, so
+	// the owner of sessions, schedules and business data can follow.
+	Rekeyed func(oldID, newID string)
+	// Removed runs after a replica was deleted (left, removed, purged).
+	Removed func(projectID string)
+	// Changed runs after a replica's content changed.
+	Changed func(projectID string)
+	// Notice reports something the user should read, such as a conflict copy.
+	Notice func(projectID, text string)
+}
+
+var (
+	_ Registry              = (*Team)(nil)
+	_ memory.ProjectOverlay = (*Team)(nil)
+)
+
+// NewTeam builds the registry of the workspace mem. It starts disconnected.
+func NewTeam(mem *memory.Store, hooks TeamHooks) *Team {
+	return &Team{mem: mem, local: NewLocal(mem, hooks.LocalHooks), hooks: hooks, bypass: map[string]int{}}
+}
+
+// Local returns the store of local projects.
+func (t *Team) Local() *Local { return t.local }
+
+// Memory returns the workspace's store.
+func (t *Team) Memory() *memory.Store { return t.mem }
+
+// Connect attaches the workspace to a server: it installs the replica
+// overlay and finishes a publish that a crash interrupted. It does not touch
+// the network; call SyncAll for that.
+func (t *Team) Connect(conn ServerConn) {
+	if t == nil || t.mem == nil {
+		return
+	}
+	t.mu.Lock()
+	t.conn = conn
+	t.cli = NewClient(conn)
+	t.offline = false
+	t.mu.Unlock()
+	t.mem.SetProjectOverlay(t)
+	t.resumeRekeys()
+}
+
+// Disconnect detaches the workspace from its server. Replicas stay on disk as
+// read-only caches unless deleteReplicas is set.
+func (t *Team) Disconnect(deleteReplicas bool) {
+	if t == nil || t.mem == nil {
+		return
+	}
+	ids := t.Replicas()
+	t.mu.Lock()
+	t.cli = nil
+	t.conn = ServerConn{}
+	t.mu.Unlock()
+	t.mem.SetProjectOverlay(nil)
+	if deleteReplicas {
+		for _, id := range ids {
+			_, _ = t.dropReplica(id, nil, false)
+		}
+	}
+}
+
+// Connected reports whether a server is configured.
+func (t *Team) Connected() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cli != nil
+}
+
+// Conn returns the current connection (zero when disconnected).
+func (t *Team) Conn() ServerConn {
+	if t == nil {
+		return ServerConn{}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.conn
+}
+
+// Online reports whether the last request reached the server.
+func (t *Team) Online() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cli != nil && !t.offline
+}
+
+func (t *Team) setOnline(on bool) {
+	t.mu.Lock()
+	t.offline = !on
+	t.mu.Unlock()
+}
+
+// noteErr records whether err means the server is unreachable.
+func (t *Team) noteErr(err error) error {
+	if err == nil {
+		t.setOnline(true)
+	} else if errors.Is(err, ErrOffline) {
+		t.setOnline(false)
+	}
+	return err
+}
+
+func (t *Team) client() (*Client, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cli == nil {
+		return nil, fmt.Errorf("%w: no team server connected", ErrOffline)
+	}
+	return t.cli, nil
+}
+
+// ---------- Registry ----------
+
+// For returns the store for a project: Remote while connected, else Local.
+func (t *Team) For(id string) Store { return t.All() }
+
+// All returns the store over every project of the workspace.
+func (t *Team) All() Store {
+	if !t.Connected() {
+		return t.local
+	}
+	return &Remote{Local: t.local, t: t}
+}
+
+// Me returns the signed-in identity while connected, else the local one.
+func (t *Team) Me() Member {
+	c := t.Conn()
+	if c.Handle == "" {
+		return t.local.me()
+	}
+	return Member{UID: c.UID, Handle: c.Handle, DisplayName: c.DisplayName, Role: RoleOwner}
+}
+
+// ---------- memory.ProjectOverlay ----------
+
+// Dir: replicas live in the ordinary projects directory.
+func (t *Team) Dir(string) (string, bool, bool) { return "", false, false }
+
+// List: replicas are listed by the store itself.
+func (t *Team) List(bool) []string { return nil }
+
+// Mutator routes the writes of a replica to the server. Local projects, and a
+// replica inside a local-only section, keep the store's own code path.
+func (t *Team) Mutator(slug string) (memory.ProjectBackend, bool) {
+	if !TeamProjectID(slug) {
+		return nil, false
+	}
+	t.mu.Lock()
+	skip := t.cli == nil || t.bypass[slug] > 0
+	t.mu.Unlock()
+	if skip || !t.isReplica(slug) {
+		return nil, false
+	}
+	return &Remote{Local: t.local, t: t}, true
+}
+
+// localOnly runs fn with the overlay stepping aside for slug, for the changes
+// that belong to this device alone.
+func (t *Team) localOnly(slug string, fn func()) {
+	t.mu.Lock()
+	t.bypass[slug]++
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		if t.bypass[slug]--; t.bypass[slug] <= 0 {
+			delete(t.bypass, slug)
+		}
+		t.mu.Unlock()
+	}()
+	fn()
+}
+
+// ---------- Replica files ----------
+
+const (
+	replicaOriginFile  = "replica.json"
+	replicaStateFile   = "replica_files.json"
+	replicaMembersFile = "members.json"
+	replicaOutboxFile  = "outbox.json"
+)
+
+// replicaFile is one manifest row as the replica knows it.
+type replicaFile struct {
+	SHA       string    `json:"sha256"` // the server's version
+	Seq       uint64    `json:"seq"`
+	Size      int64     `json:"size"`
+	Type      string    `json:"type,omitempty"`
+	Summary   string    `json:"summary,omitempty"`
+	UpdatedBy string    `json:"updated_by,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// Local is the hash the local copy had when the syncer last wrote or
+	// checked it; "" means the file has not been fetched.
+	Local string `json:"local,omitempty"`
+}
+
+type replicaState struct {
+	Files     map[string]replicaFile `json:"files"`
+	PrefixRev string                 `json:"prefix_rev,omitempty"`
+}
+
+type outboxItem struct {
+	Kind string       `json:"kind"` // "note" | "todo"
+	Note *NoteRequest `json:"note,omitempty"`
+	Todo *TodoOp      `json:"todo,omitempty"`
+}
+
+func (t *Team) dir(slug string) string {
+	return filepath.Join(t.mem.Root(), "projects", slug)
+}
+
+func (t *Team) metaPath(slug, name string) string {
+	return filepath.Join(t.dir(slug), "_meta", name)
+}
+
+func (t *Team) isReplica(slug string) bool {
+	if !TeamProjectID(slug) {
+		return false
+	}
+	_, err := os.Stat(t.metaPath(slug, replicaOriginFile))
+	return err == nil
+}
+
+// Replicas returns the IDs of the Team Projects joined on this device.
+func (t *Team) Replicas() []string {
+	entries, err := os.ReadDir(filepath.Join(t.mem.Root(), "projects"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() && t.isReplica(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func readJSON(p string, v any) bool {
+	b, err := os.ReadFile(p)
+	return err == nil && json.Unmarshal(b, v) == nil
+}
+
+func writeJSON(p string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(p, b)
+}
+
+func (t *Team) origin(slug string) memory.ProjectOrigin {
+	var o memory.ProjectOrigin
+	readJSON(t.metaPath(slug, replicaOriginFile), &o)
+	return o
+}
+
+func (t *Team) saveOrigin(slug string, o memory.ProjectOrigin) error {
+	o.ProjectID = slug
+	return writeJSON(t.metaPath(slug, replicaOriginFile), o)
+}
+
+func (t *Team) role(slug string) Role {
+	if r, ok := ParseRole(t.origin(slug).Role); ok {
+		return r
+	}
+	return RoleViewer
+}
+
+func (t *Team) loadState(slug string) replicaState {
+	var st replicaState
+	readJSON(t.metaPath(slug, replicaStateFile), &st)
+	if st.Files == nil {
+		st.Files = map[string]replicaFile{}
+	}
+	return st
+}
+
+func (t *Team) saveState(slug string, st replicaState) error {
+	return writeJSON(t.metaPath(slug, replicaStateFile), st)
+}
+
+func (t *Team) manifestSHA(slug, rel string) (string, bool) {
+	f, ok := t.loadState(slug).Files[rel]
+	return f.SHA, ok
+}
+
+func sortEntries(list []FileEntry) {
+	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
+}
+
+// decorate adds what only the server knows to a replica's Info.
+func (t *Team) decorate(inf Info) Info {
+	c := t.Conn()
+	inf.Published = true
+	inf.EffScope = ScopeShared
+	inf.Stale = !t.Online()
+	inf.Me = Member{UID: c.UID, Handle: c.Handle, DisplayName: c.DisplayName, Role: inf.MyRole}
+	var members []Member
+	if readJSON(t.metaPath(inf.ID, replicaMembersFile), &members) && len(members) > 0 {
+		inf.Members = members
+	} else {
+		inf.Members = []Member{inf.Me}
+	}
+	return inf
+}
+
+// alwaysHydrated reports whether a file is fetched on every replica: what the
+// prompt, the views and search read. Everything else is fetched for a pinned
+// or mounted project, or on first use.
+func alwaysHydrated(rel string) bool {
+	if strings.HasPrefix(rel, "wiki/") || strings.HasPrefix(rel, "modules_data/") {
+		return true
+	}
+	switch rel {
+	case "_meta/project.json", "todos.json", "biz.json", "sources/_links.json":
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(rel), ".md")
+}
+
+func (t *Team) hydrateAll(slug string, o memory.ProjectOrigin) bool {
+	return o.Pinned || (t.hooks.Mounted != nil && t.hooks.Mounted(slug))
+}
+
+// setWritable makes a replica's shared tree writable, or read-only for a
+// viewer so that a stray local write fails at the filesystem. _meta stays
+// writable: it holds this device's own bookkeeping.
+func setWritable(dir string, writable bool) {
+	dirMode, fileMode := fs.FileMode(0o700), fs.FileMode(0o600)
+	if !writable {
+		dirMode, fileMode = 0o500, 0o400
+	}
+	var dirs []string
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != dir && (d.Name() == "_meta" || d.Name() == "_conflicts") {
+				return filepath.SkipDir
+			}
+			if writable {
+				_ = os.Chmod(p, dirMode) // before descending
+			} else if p != dir {
+				dirs = append(dirs, p) // after their content
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			_ = os.Chmod(p, fileMode)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Chmod(dirs[i], dirMode)
+	}
+}
+
+// storePrefix keeps a prefix revision the server cut, where
+// EnsurePrefixRevision looks for a replica's.
+func storePrefix(dir string, block PrefixBlock) error {
+	if !validRev(block.Rev) || revOf(block.Text) != block.Rev {
+		return fmt.Errorf("project: the server sent an invalid prefix revision %q", block.Rev)
+	}
+	prefixMu.Lock()
+	defer prefixMu.Unlock()
+	if err := writeFileAtomic(filepath.Join(prefixDir(dir), block.Rev+".txt"), []byte(block.Text)); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(prefixDir(dir), "current.json"), prefixCurrent{
+		ProjectID:       block.ProjectID,
+		Rev:             block.Rev,
+		CreatedAt:       prefixNow().UTC(),
+		InContextTokens: block.InContextTokens,
+		InContextFiles:  block.InContextFiles,
+		ManifestCount:   block.ManifestCount,
+	})
+}
+
+// ---------- Pull ----------
+
+// SyncAll flushes the outbox of, pushes local changes of, and pulls every
+// replica. It returns the first error; an unreachable server is ErrOffline.
+func (t *Team) SyncAll(ctx context.Context) error {
+	if !t.Connected() {
+		return nil
+	}
+	var first error
+	for _, id := range t.Replicas() {
+		if err := t.Sync(ctx, id); err != nil && first == nil {
+			first = err
+		}
+		if errors.Is(first, ErrOffline) {
+			break
+		}
+	}
+	return first
+}
+
+// Sync brings one replica up to date in both directions.
+func (t *Team) Sync(ctx context.Context, id string) error {
+	slug := t.mem.ResolveProjectAlias(id)
+	if !t.isReplica(slug) {
+		return fmt.Errorf("%w: %s is not a joined Team Project", ErrNotFound, id)
+	}
+	t.syncMu.Lock()
+	defer t.syncMu.Unlock()
+	if err := t.flushOutbox(ctx, slug); err != nil {
+		return err
+	}
+	if err := t.pushLocked(ctx, slug); err != nil {
+		return err
+	}
+	return t.pullLocked(ctx, slug)
+}
+
+// HandleChanged is the WebSocket's "changed" frame: pull the project it
+// names. A "members" frame for a project with no replica needs nothing here;
+// the project shows up among those that can be joined.
+func (t *Team) HandleChanged(ctx context.Context, kind, id string, seq uint64) {
+	slug := memory.SanitizeSlug(id)
+	if !t.isReplica(slug) {
+		if t.hooks.Changed != nil {
+			t.hooks.Changed(slug)
+		}
+		return
+	}
+	t.syncMu.Lock()
+	err := t.pullLocked(ctx, slug)
+	t.syncMu.Unlock()
+	if err != nil && !errors.Is(err, ErrOffline) && t.hooks.Notice != nil && !errors.Is(err, ErrGone) {
+		t.hooks.Notice(slug, "同步团队项目失败："+err.Error())
+	}
+}
+
+func (t *Team) pullAfterWrite(ctx context.Context, slug string) error {
+	t.syncMu.Lock()
+	defer t.syncMu.Unlock()
+	if err := t.pullLocked(ctx, slug); err != nil && !errors.Is(err, ErrOffline) {
+		return err
+	}
+	return nil // the write is on the server; a failed pull is retried at the next sync
+}
+
+// conflictCopy moves a local file aside into _conflicts/.
+func (t *Team) conflictCopy(slug, rel string) string {
+	dir := t.dir(slug)
+	handle := t.Conn().Handle
+	if handle == "" {
+		handle = "me"
+	}
+	dst := filepath.Join("_conflicts", filepath.FromSlash(rel)+"."+handle+"."+time.Now().Format("20060102-150405"))
+	abs := filepath.Join(dir, dst)
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return ""
+	}
+	if err := os.Rename(filepath.Join(dir, filepath.FromSlash(rel)), abs); err != nil {
+		return ""
+	}
+	return filepath.ToSlash(dst)
+}
+
+func (t *Team) notice(slug, text string) {
+	if t.hooks.Notice != nil {
+		t.hooks.Notice(slug, text)
+	}
+}
+
+// fetchInto downloads rel into the replica and records it in st.
+func (t *Team) fetchInto(ctx context.Context, c *Client, slug, rel string, st *replicaState) error {
+	abs, err := safeJoin(t.dir(slug), rel)
+	if err != nil {
+		return err
+	}
+	have, _ := hashFile(abs)
+	data, sum, same, err := c.GetFile(ctx, slug, rel, have)
+	if err != nil {
+		return err
+	}
+	if !same {
+		if err := writeFileAtomic(abs, data); err != nil {
+			return err
+		}
+	}
+	f := st.Files[rel]
+	f.Local = sum
+	if f.SHA == "" {
+		f.SHA = sum
+	}
+	st.Files[rel] = f
+	return nil
+}
+
+// hydrateOne fetches a single file that was only a manifest row so far.
+func (t *Team) hydrateOne(ctx context.Context, slug, rel string) error {
+	c, err := t.client()
+	if err != nil {
+		return err
+	}
+	t.syncMu.Lock()
+	defer t.syncMu.Unlock()
+	st := t.loadState(slug)
+	viewer := !t.role(slug).CanEdit()
+	if viewer {
+		setWritable(t.dir(slug), true)
+		defer setWritable(t.dir(slug), false)
+	}
+	if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil {
+		return t.noteErr(err)
+	}
+	return t.saveState(slug, st)
+}
+
+// pullLocked applies what changed on the server since the replica's sequence.
+// Every step is idempotent by hash, so a pull that was cut short is simply
+// run again.
+func (t *Team) pullLocked(ctx context.Context, slug string) error {
+	c, err := t.client()
+	if err != nil {
+		return err
+	}
+	o := t.origin(slug)
+	st := t.loadState(slug)
+	since := o.Seq
+	if len(st.Files) == 0 {
+		since = 0 // first pull, or the bookkeeping was lost
+	}
+	res, err := c.Manifest(ctx, slug, since)
+	switch {
+	case errors.Is(err, ErrGone):
+		_, _ = t.dropReplica(slug, nil, true)
+		return nil
+	case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotFound):
+		// No longer a member: the replica goes, private threads stay.
+		t.setOnline(true)
+		_, _ = t.dropReplica(slug, nil, false)
+		return nil
+	case err != nil:
+		return t.noteErr(err)
+	}
+	t.setOnline(true)
+	if res.Purged {
+		_, _ = t.dropReplica(slug, nil, true)
+		return nil
+	}
+
+	dir := t.dir(slug)
+	setWritable(dir, true)
+	all := t.hydrateAll(slug, o)
+	changed := false
+	for _, e := range res.Entries {
+		rel, perr := cleanRelPath(e.Path)
+		if perr != nil || !SharedPath(rel) {
+			continue
+		}
+		abs, perr := safeJoin(dir, rel)
+		if perr != nil {
+			continue
+		}
+		prev, had := st.Files[rel]
+		localSum, lerr := hashFile(abs)
+		exists := lerr == nil
+		// A local copy the syncer did not write and the scanner has not
+		// pushed yet is the user's work: never overwrite it silently.
+		dirty := exists && !TypedOnlyPath(rel) && localSum != prev.Local && localSum != e.SHA256
+
+		if e.Deleted {
+			if exists {
+				if dirty {
+					if kept := t.conflictCopy(slug, rel); kept != "" {
+						t.notice(slug, fmt.Sprintf("%s 已被 %s 在服务器上删除；你的本地修改保存在 %s", rel, e.UpdatedBy, kept))
+					}
+				} else {
+					_ = os.Remove(abs)
+				}
+				changed = true
+			}
+			delete(st.Files, rel)
+			continue
+		}
+
+		f := replicaFile{SHA: e.SHA256, Seq: e.Seq, Size: e.Size, Type: e.Type, Summary: e.Summary,
+			UpdatedBy: e.UpdatedBy, UpdatedAt: e.UpdatedAt, Local: prev.Local}
+		st.Files[rel] = f
+		wanted := all || alwaysHydrated(rel) || (had && prev.Local != "") || exists
+		if !wanted || (exists && localSum == e.SHA256) {
+			if exists && localSum == e.SHA256 {
+				f.Local = e.SHA256
+				st.Files[rel] = f
+			}
+			continue
+		}
+		if dirty {
+			if kept := t.conflictCopy(slug, rel); kept != "" {
+				t.notice(slug, fmt.Sprintf("%s 同时被 %s 修改；服务器版本已恢复，你的版本保存在 %s", rel, e.UpdatedBy, kept))
+			}
+		}
+		if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue // deleted again meanwhile; the next manifest says so
+			}
+			_ = t.saveState(slug, st)
+			return t.noteErr(err)
+		}
+		changed = true
+	}
+
+	// A project that became pinned or mounted: fetch what was left as rows.
+	if all {
+		for rel, f := range st.Files {
+			if f.Local != "" {
+				continue
+			}
+			if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil && !errors.Is(err, ErrNotFound) {
+				_ = t.saveState(slug, st)
+				return t.noteErr(err)
+			}
+			changed = true
+		}
+	}
+
+	if res.PrefixRev != "" && (res.PrefixRev != st.PrefixRev || CurrentPrefixRev(dir) != res.PrefixRev) {
+		var block PrefixBlock
+		if err := c.call(ctx, http.MethodGet, projectPath(slug, "prefix")+"?rev="+res.PrefixRev, nil, &block); err == nil {
+			if storePrefix(dir, block) == nil {
+				st.PrefixRev = res.PrefixRev
+			}
+		}
+	}
+
+	seqMoved := res.Seq != o.Seq || string(res.MyRole) != o.Role
+	if _, err := os.Stat(t.metaPath(slug, replicaMembersFile)); seqMoved || err != nil {
+		if inf, err := c.Info(ctx, slug); err == nil {
+			_ = writeJSON(t.metaPath(slug, replicaMembersFile), inf.Members)
+		}
+	}
+
+	if err := t.saveState(slug, st); err != nil {
+		return err
+	}
+	conn := t.Conn()
+	o.ServerID, o.ServerURL = conn.ServerID, conn.URL
+	o.Seq, o.Role, o.SyncedAt = res.Seq, string(res.MyRole), time.Now()
+	if err := t.saveOrigin(slug, o); err != nil {
+		return err
+	}
+	if res.Archived {
+		return t.archiveLocal(slug) // archived for everyone: follow
+	}
+	if !res.MyRole.CanEdit() {
+		setWritable(dir, false)
+	}
+	if (changed || seqMoved) && t.hooks.Changed != nil {
+		t.hooks.Changed(slug)
+	}
+	return nil
+}
+
+// ---------- Push: the outbound scanner ----------
+
+// PushLocal sends the files of a replica that were changed directly on disk
+// (an agent writing into deliverables/, say) to the server.
+func (t *Team) PushLocal(ctx context.Context, id string) error {
+	slug := t.mem.ResolveProjectAlias(id)
+	if !t.isReplica(slug) {
+		return nil
+	}
+	t.syncMu.Lock()
+	defer t.syncMu.Unlock()
+	return t.pushLocked(ctx, slug)
+}
+
+func (t *Team) pushLocked(ctx context.Context, slug string) error {
+	c, err := t.client()
+	if err != nil {
+		return err
+	}
+	dir := t.dir(slug)
+	st := t.loadState(slug)
+	if len(st.Files) == 0 {
+		return nil // never pulled: nothing to compare with
+	}
+	role := t.role(slug)
+	if !role.CanEdit() {
+		// Putting the server's version back needs a writable tree.
+		setWritable(dir, true)
+		defer setWritable(dir, false)
+	}
+
+	type local struct{ sum string }
+	found := map[string]local{}
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == dir {
+			return nil
+		}
+		rel, rerr := filepath.Rel(dir, p)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") || rel == "_conflicts" || rel == "_meta" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !SharedPath(rel) || TypedOnlyPath(rel) {
+			return nil
+		}
+		if sum, herr := hashFile(p); herr == nil {
+			found[rel] = local{sum: sum}
+		}
+		return nil
+	})
+
+	dirtyState := false
+	// restore puts the server's version back after a refused push.
+	restore := func(rel, why string) error {
+		kept := t.conflictCopy(slug, rel)
+		f, known := st.Files[rel]
+		if known {
+			f.Local = ""
+			st.Files[rel] = f
+			if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+		dirtyState = true
+		if kept != "" {
+			t.notice(slug, fmt.Sprintf("%s %s；你的版本保存在 %s", rel, why, kept))
+		}
+		return nil
+	}
+	refused := func(rel string, err error) (bool, error) {
+		var ce *ConflictError
+		switch {
+		case errors.As(err, &ce):
+			who := ce.CurrentBy
+			if who == "" {
+				who = "其他成员"
+			}
+			return true, restore(rel, "已被 "+who+" 修改，服务器版本已恢复")
+		case errors.Is(err, ErrForbidden), errors.Is(err, ErrInvalid):
+			return true, restore(rel, "不能由你修改，已恢复为服务器版本")
+		}
+		return false, err
+	}
+
+	var pushErr error
+	for rel, lf := range found {
+		f, known := st.Files[rel]
+		if known && (lf.sum == f.Local || lf.sum == f.SHA) {
+			if f.Local != lf.sum {
+				f.Local = lf.sum
+				st.Files[rel], dirtyState = f, true
+			}
+			continue
+		}
+		if !role.CanEdit() {
+			if pushErr = restore(rel, "是只读副本中的本地修改，已恢复为服务器版本"); pushErr != nil {
+				break
+			}
+			continue
+		}
+		if known && f.Local == "" {
+			// Created locally where the server has a file this device never
+			// fetched: that is a conflict, not an overwrite.
+			if pushErr = restore(rel, "与服务器上的同名文件冲突，服务器版本已恢复"); pushErr != nil {
+				break
+			}
+			continue
+		}
+		data, rerr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if rerr != nil {
+			continue
+		}
+		res, werr := c.PutFile(ctx, slug, rel, data, f.SHA)
+		if werr != nil {
+			if handled, herr := refused(rel, werr); handled && herr == nil {
+				continue
+			} else if herr != nil {
+				werr = herr
+			}
+			pushErr = werr
+			break
+		}
+		f.SHA, f.Local, f.Size, f.Seq = res.SHA256, res.SHA256, int64(len(data)), res.Seq
+		f.UpdatedBy, f.UpdatedAt = "@"+t.Conn().Handle, time.Now()
+		if f.Type == "" {
+			f.Type = fileType(filepath.Base(rel))
+		}
+		st.Files[rel], dirtyState = f, true
+	}
+
+	// A fetched file that is gone locally was deleted by the user.
+	if pushErr == nil && role.CanEdit() {
+		for rel, f := range st.Files {
+			if f.Local == "" || TypedOnlyPath(rel) || rel == "OVERVIEW.md" {
+				continue
+			}
+			if _, ok := found[rel]; ok {
+				continue
+			}
+			if _, serr := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel))); serr == nil || !os.IsNotExist(serr) {
+				continue
+			}
+			if _, derr := c.DeleteFile(ctx, slug, rel, f.SHA); derr != nil {
+				if errors.Is(derr, ErrOffline) {
+					pushErr = derr
+					break
+				}
+				// Refused or changed meanwhile: the next pull brings it back.
+				f.Local = ""
+				st.Files[rel], dirtyState = f, true
+				continue
+			}
+			delete(st.Files, rel)
+			dirtyState = true
+		}
+	}
+
+	if dirtyState {
+		if err := t.saveState(slug, st); err != nil {
+			return err
+		}
+	}
+	return t.noteErr(pushErr)
+}
+
+// ---------- Typed writes with an offline outbox ----------
+
+// writer returns the client for a typed write after the checks that need no
+// server: the caller's role as of the last sync.
+func (t *Team) writer(slug, need string) (*Client, error) {
+	c, err := t.client()
+	if err != nil {
+		return nil, err
+	}
+	role := t.role(slug)
+	if need == needManage && !role.CanManage() {
+		return nil, fmt.Errorf("%w: only an owner of %s can do this", ErrForbidden, slug)
+	}
+	if need == needEdit && !role.CanEdit() {
+		return nil, fmt.Errorf("%w: a %s cannot change the shared content of %s", ErrForbidden, role, slug)
+	}
+	return c, nil
+}
+
+func (t *Team) queue(slug string, item outboxItem) error {
+	var box []outboxItem
+	readJSON(t.metaPath(slug, replicaOutboxFile), &box)
+	return writeJSON(t.metaPath(slug, replicaOutboxFile), append(box, item))
+}
+
+// Outbox returns how many offline creations of a project wait for the server.
+func (t *Team) Outbox(id string) int {
+	var box []outboxItem
+	readJSON(t.metaPath(t.mem.ResolveProjectAlias(id), replicaOutboxFile), &box)
+	return len(box)
+}
+
+// flushOutbox replays what was created offline. The keys make a replay that
+// already reached the server a no-op there.
+func (t *Team) flushOutbox(ctx context.Context, slug string) error {
+	p := t.metaPath(slug, replicaOutboxFile)
+	var box []outboxItem
+	if !readJSON(p, &box) || len(box) == 0 {
+		return nil
+	}
+	c, err := t.client()
+	if err != nil {
+		return err
+	}
+	for len(box) > 0 {
+		item := box[0]
+		var err error
+		switch {
+		case item.Kind == "note" && item.Note != nil:
+			err = c.call(ctx, http.MethodPost, projectPath(slug, "notes"), item.Note, nil)
+		case item.Kind == "todo" && item.Todo != nil:
+			err = c.call(ctx, http.MethodPost, projectPath(slug, "todos", "ops"), item.Todo, nil)
+		}
+		if errors.Is(err, ErrOffline) {
+			_ = writeJSON(p, box)
+			return t.noteErr(err)
+		}
+		if err != nil {
+			t.notice(slug, "离线时创建的内容未能提交到服务器："+err.Error())
+		}
+		box = box[1:]
+	}
+	t.setOnline(true)
+	return os.Remove(p)
+}
+
+// AppendNote appends a note to a Team Project. Offline, the note goes to the
+// outbox and into the replica's notes.md so that it reads back at once.
+func (t *Team) AppendNote(ctx context.Context, id, source, text string) error {
+	slug := t.mem.ResolveProjectAlias(id)
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("%w: a note needs text", ErrInvalid)
+	}
+	c, err := t.writer(slug, needEdit)
+	if err != nil {
+		return err
+	}
+	req := NoteRequest{Text: text, Source: source, Key: newItemID("note", time.Now())}
+	err = t.noteErr(c.call(ctx, http.MethodPost, projectPath(slug, "notes"), req, nil))
+	if errors.Is(err, ErrOffline) {
+		if qerr := t.queue(slug, outboxItem{Kind: "note", Note: &req}); qerr != nil {
+			return qerr
+		}
+		var lerr error
+		t.localOnly(slug, func() {
+			lerr = t.mem.AppendProjectNote(slug, "@"+t.Conn().Handle, strings.TrimSpace(source), text)
+		})
+		return lerr
+	}
+	if err != nil {
+		return err
+	}
+	return t.pullAfterWrite(ctx, slug)
+}
+
+// ApplyTodoOp applies one change to the shared todos. Offline, adding a todo
+// goes to the outbox; every other change needs the server.
+func (t *Team) ApplyTodoOp(ctx context.Context, id string, op TodoOp) (Todo, error) {
+	slug := t.mem.ResolveProjectAlias(id)
+	c, err := t.writer(slug, needEdit)
+	if err != nil {
+		return Todo{}, err
+	}
+	if op.Op == TodoAdd && (op.Todo == nil || strings.TrimSpace(op.Todo.ID) == "") {
+		key := op.Key
+		op = NewTodoOp(TodoAdd, "", op.Todo)
+		if strings.TrimSpace(key) != "" {
+			op.Key = key
+		}
+	}
+	if strings.TrimSpace(op.Key) == "" {
+		op.Key = newItemID("todo-op", time.Now())
+	}
+	var res TodoResponse
+	err = t.noteErr(c.call(ctx, http.MethodPost, projectPath(slug, "todos", "ops"), op, &res))
+	if errors.Is(err, ErrOffline) && op.Op == TodoAdd {
+		p := filepath.Join(t.dir(slug), "todos.json")
+		b, _ := os.ReadFile(p)
+		todos, perr := ParseTodos(b)
+		if perr != nil {
+			return Todo{}, perr
+		}
+		todos, added, aerr := ApplyTodoOpTo(todos, op, slug, "@"+t.Conn().Handle, time.Now())
+		if aerr != nil {
+			return Todo{}, aerr
+		}
+		if qerr := t.queue(slug, outboxItem{Kind: "todo", Todo: &op}); qerr != nil {
+			return Todo{}, qerr
+		}
+		return added, writeJSON(p, todos)
+	}
+	if err != nil {
+		return Todo{}, err
+	}
+	return res.Todo, t.pullAfterWrite(ctx, slug)
+}
+
+// ---------- Members ----------
+
+// SetMember adds a member (by user ID or @handle) or changes a role.
+func (t *Team) SetMember(ctx context.Context, id, user string, role Role) ([]Member, error) {
+	slug := t.mem.ResolveProjectAlias(id)
+	c, err := t.writer(slug, needManage)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Members []Member `json:"members"`
+	}
+	if err := c.call(ctx, http.MethodPut, projectPath(slug, "members", pathUser(user)), MemberRequest{Role: string(role)}, &out); err != nil {
+		return nil, t.noteErr(err)
+	}
+	_ = writeJSON(t.metaPath(slug, replicaMembersFile), out.Members)
+	return out.Members, t.pullAfterWrite(ctx, slug)
+}
+
+// RemoveMember removes a member (by user ID or @handle).
+func (t *Team) RemoveMember(ctx context.Context, id, user string) ([]Member, error) {
+	slug := t.mem.ResolveProjectAlias(id)
+	c, err := t.writer(slug, needView)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Members []Member `json:"members"`
+	}
+	if err := c.call(ctx, http.MethodDelete, projectPath(slug, "members", pathUser(user)), nil, &out); err != nil {
+		return nil, t.noteErr(err)
+	}
+	return out.Members, t.pullAfterWrite(ctx, slug)
+}
+
+func pathUser(user string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(strings.TrimSpace(user), "@"), "/", "")
+}
+
+// RefreshMembers fetches the members of a replica now.
+func (t *Team) RefreshMembers(ctx context.Context, id string) ([]Member, error) {
+	slug := t.mem.ResolveProjectAlias(id)
+	c, err := t.client()
+	if err != nil {
+		return nil, err
+	}
+	inf, err := c.Info(ctx, slug)
+	if err != nil {
+		return nil, t.noteErr(err)
+	}
+	if t.isReplica(slug) {
+		_ = writeJSON(t.metaPath(slug, replicaMembersFile), inf.Members)
+	}
+	return inf.Members, nil
+}
+
+// dropReplica deletes a replica from this device. scrub also removes what
+// personal memory recorded about the project (a compliance purge).
+func (t *Team) dropReplica(slug string, sdb *memory.SessionDB, scrub bool) (memory.PurgeReceipt, error) {
+	var receipt memory.PurgeReceipt
+	var err error
+	if !t.isReplica(slug) {
+		return receipt, fmt.Errorf("%w: %s is not a joined Team Project", ErrNotFound, slug)
+	}
+	setWritable(t.dir(slug), true)
+	if scrub {
+		t.localOnly(slug, func() { receipt, err = t.mem.PurgeProject(slug, sdb) })
+	}
+	if rerr := os.RemoveAll(t.dir(slug)); rerr != nil && err == nil {
+		err = rerr
+	}
+	_ = os.RemoveAll(filepath.Join(t.mem.Root(), "projects_archive", slug))
+	if receipt.ProjectID == "" {
+		receipt.ProjectID = slug
+	}
+	if t.hooks.Removed != nil {
+		t.hooks.Removed(slug)
+	}
+	if t.hooks.Changed != nil {
+		t.hooks.Changed(slug)
+	}
+	return receipt, err
+}

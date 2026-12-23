@@ -17,6 +17,7 @@ import (
 
 	"agentlite/internal/apps"
 	"agentlite/internal/memory"
+	"agentlite/internal/project"
 	"agentlite/internal/store"
 	"agentlite/internal/theme"
 )
@@ -383,6 +384,11 @@ func (s *Shell) bizDefaultGrowthKPIs() []bizKPIItem {
 }
 
 func (s *Shell) bizProjectLocked(st *bizExtState, slug string) *bizProjectData {
+	// A Team Project's business data is the replica's biz.json; it never
+	// enters console_biz.json.
+	if data := s.bizTeamData(slug); data != nil {
+		return data
+	}
 	s.bizLoadLocked(st)
 	slug = bizNormalizeSlug(slug)
 	proj, ok := st.disk.Projects[slug]
@@ -415,6 +421,12 @@ func (s *Shell) bizStateFor(slug string) *bizProjectData {
 // ==================== CRUD METHODS (PERSIST + INVALIDATE) ====================
 
 func (s *Shell) bizAddPR(slug, title, branch, author string) *bizPRItem {
+	if handled, ok := s.bizTeamOp(slug, project.BizPRAdd, "", "", project.BizArgs{Title: title, Branch: branch, Author: author}); handled {
+		if !ok || strings.TrimSpace(title) == "" {
+			return nil
+		}
+		return &bizPRItem{Title: strings.TrimSpace(title)}
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return nil
@@ -455,6 +467,9 @@ func (s *Shell) bizAddPR(slug, title, branch, author string) *bizPRItem {
 }
 
 func (s *Shell) bizCyclePRStatus(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizPRCycle, id, s.bizTeamStatus(slug, "pr", id), project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -485,6 +500,9 @@ func (s *Shell) bizCyclePRStatus(slug, id string) bool {
 }
 
 func (s *Shell) bizDeletePR(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizPRDelete, id, "", project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -501,6 +519,12 @@ func (s *Shell) bizDeletePR(slug, id string) bool {
 }
 
 func (s *Shell) bizAddMilestone(slug, title, owner, dueDate string) *bizMilestoneItem {
+	if handled, ok := s.bizTeamOp(slug, project.BizMilestoneAdd, "", "", project.BizArgs{Title: title, Owner: owner, DueDate: dueDate}); handled {
+		if !ok || strings.TrimSpace(title) == "" {
+			return nil
+		}
+		return &bizMilestoneItem{Title: strings.TrimSpace(title)}
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return nil
@@ -532,6 +556,9 @@ func (s *Shell) bizAddMilestone(slug, title, owner, dueDate string) *bizMileston
 }
 
 func (s *Shell) bizCycleMilestoneStatus(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizMilestoneCycle, id, s.bizTeamStatus(slug, "ms", id), project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -563,6 +590,9 @@ func (s *Shell) bizCycleMilestoneStatus(slug, id string) bool {
 }
 
 func (s *Shell) bizDeleteMilestone(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizMilestoneDelete, id, "", project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -579,6 +609,12 @@ func (s *Shell) bizDeleteMilestone(slug, id string) bool {
 }
 
 func (s *Shell) bizAddDeliverable(slug, title, kind string) *bizDeliverableItem {
+	if handled, ok := s.bizTeamOp(slug, project.BizDeliverableAdd, "", "", project.BizArgs{Title: title, Kind: kind}); handled {
+		if !ok || strings.TrimSpace(title) == "" {
+			return nil
+		}
+		return &bizDeliverableItem{Title: strings.TrimSpace(title)}
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return nil
@@ -606,6 +642,9 @@ func (s *Shell) bizAddDeliverable(slug, title, kind string) *bizDeliverableItem 
 }
 
 func (s *Shell) bizCycleDeliverableStatus(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizDeliverableCycle, id, s.bizTeamStatus(slug, "dl", id), project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -636,6 +675,9 @@ func (s *Shell) bizCycleDeliverableStatus(slug, id string) bool {
 }
 
 func (s *Shell) bizDeleteDeliverable(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizDeliverableDelete, id, "", project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -652,6 +694,12 @@ func (s *Shell) bizDeleteDeliverable(slug, id string) bool {
 }
 
 func (s *Shell) bizAddContentRow(slug, title, channel, owner string) *bizContentItem {
+	if handled, ok := s.bizTeamOp(slug, project.BizContentAdd, "", "", project.BizArgs{Title: title, Channel: channel, Owner: owner}); handled {
+		if !ok || strings.TrimSpace(title) == "" {
+			return nil
+		}
+		return &bizContentItem{Title: strings.TrimSpace(title)}
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return nil
@@ -683,6 +731,9 @@ func (s *Shell) bizAddContentRow(slug, title, channel, owner string) *bizContent
 }
 
 func (s *Shell) bizCycleContentStatus(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizContentCycle, id, s.bizTeamStatus(slug, "cnt", id), project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -712,6 +763,9 @@ func (s *Shell) bizCycleContentStatus(slug, id string) bool {
 }
 
 func (s *Shell) bizDeleteContentRow(slug, id string) bool {
+	if handled, ok := s.bizTeamOp(slug, project.BizContentDelete, id, "", project.BizArgs{}); handled {
+		return ok
+	}
 	st := bizExt(s)
 	st.mu.Lock()
 	proj := s.bizProjectLocked(st, slug)
@@ -728,6 +782,19 @@ func (s *Shell) bizDeleteContentRow(slug, id string) bool {
 }
 
 func (s *Shell) bizUpdateKPI(slug, id, value, delta string) bool {
+	if s.isTeamProject(slug) {
+		if strings.TrimSpace(value) == "" {
+			return false
+		}
+		label := ""
+		for _, k := range s.bizStateFor(slug).GrowthKPIs {
+			if k.ID == id {
+				label = k.Label
+			}
+		}
+		_, ok := s.bizTeamOp(slug, project.BizKPIUpdate, id, "", project.BizArgs{Value: value, Delta: delta, Label: label})
+		return ok
+	}
 	value = strings.TrimSpace(value)
 	delta = strings.TrimSpace(delta)
 	if value == "" {
@@ -877,23 +944,15 @@ func (s *Shell) consoleBizProductDevPersisted(p memory.ProjectMeta, projTodos []
 								switch stage {
 								case 0:
 									s.consoleQuietBtn("kbm-"+td.ID, s.tr("进入联调 →", "Start →"), func() {
-										p50 := 50
-										_, _ = s.data.Todos.SetScheduleMeta(td.ID, nil, nil, p.ID, "", &p50)
-										s.invalidate()
+										s.projectTodoSet(p, td, 50, false)
 									})
 								case 1:
 									s.consoleQuietBtn("kbm-"+td.ID, s.tr("验收通过 ✓", "Accept ✓"), func() {
-										p100 := 100
-										_, _ = s.data.Todos.SetScheduleMeta(td.ID, nil, nil, p.ID, "", &p100)
-										_, _, _ = s.data.Todos.SetDone([]string{td.ID}, true)
-										s.invalidate()
+										s.projectTodoSet(p, td, 100, true)
 									})
 								default:
 									s.consoleQuietBtn("kbm-"+td.ID, s.tr("重开", "Reopen"), func() {
-										p0 := 0
-										_, _, _ = s.data.Todos.SetDone([]string{td.ID}, false)
-										_, _ = s.data.Todos.SetScheduleMeta(td.ID, nil, nil, p.ID, "", &p0)
-										s.invalidate()
+										s.projectTodoSet(p, td, 0, false)
 									})
 								}
 							}

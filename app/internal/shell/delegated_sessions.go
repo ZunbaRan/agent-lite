@@ -767,14 +767,20 @@ func (s *Shell) onDelegatedTurnFinishedLocked(sessID string, aborted bool, errTe
 
 	applog.Info("session", "supervise_callback", "child", rec.ID, "parent", parentID, "status", statusStr)
 
-	parentRunning := s.isSessionRunningLocked(parentID)
-	if s.activeSessID() == parentID {
+	s.startCallbackTurnLocked(parentID, cbText)
+}
+
+// startCallbackTurnLocked gives sessID a turn that the user did not type, or
+// queues the text behind the turn it is running. Call it on the UI thread.
+func (s *Shell) startCallbackTurnLocked(sessID, wireText string) {
+	running := s.isSessionRunningLocked(sessID)
+	if s.activeSessID() == sessID {
 		s.chat.running = true
-		if !parentRunning {
+		if !running {
 			s.beginStreamTurn()
 		}
-	} else if pst := s.sess.cache[parentID]; pst != nil {
-		pst.running = true
+	} else if st := s.sess.cache[sessID]; st != nil {
+		st.running = true
 	}
-	go s.dispatchToSessionRuntime(parentID, cbText, parentRunning, false)
+	go s.dispatchToSessionRuntime(sessID, wireText, running, false)
 }

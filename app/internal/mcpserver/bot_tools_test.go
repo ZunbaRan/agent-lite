@@ -198,3 +198,48 @@ func TestStudioMCPMultiBotCoordinationTools(t *testing.T) {
 		t.Fatal("expected non-main bot blocked from calling bot_admin")
 	}
 }
+
+func TestBotCallsRememberTheChatTheyWereMadeIn(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := apps.Open(st, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(d, capability.New(), &fakeUI{})
+	svc, err := botpool.OpenService(botpool.ServiceOptions{
+		StateDir: filepath.Join(dir, "state"), PrivateBotsRoot: filepath.Join(dir, "private-bots"), MainName: "Chief",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if _, err := svc.Roster.Create(botroster.CreateBotRequest{Name: "Archie", Handle: "arch"}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetBotService(svc, func(string) (string, string) {
+		return "main", botroster.FormatForegroundAddr("main")
+	})
+
+	_, studio, _ := s.SessionServersForKind("side-7", "side")
+	ct, stt := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := studio.Connect(ctx, stt, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if txt, isErr := call(t, cs, "message_bot", map[string]any{"target": "@arch", "goal": "Look at the parser", "wait": false}); isErr {
+		t.Fatalf("message_bot: %s", txt)
+	}
+	list, err := svc.Coord.ListExchanges(0)
+	if err != nil || len(list) != 1 || list[0].OriginSession != "side-7" {
+		t.Fatalf("exchanges: %+v, err %v", list, err)
+	}
+}

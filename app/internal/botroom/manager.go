@@ -581,6 +581,12 @@ func (m *Manager) PostBotVisible(groupID, botID, text string) (LedgerEntry, erro
 // DelegateInGroup creates a structured `call` envelope in the group ledger and
 // establishes BFS-protected `calls + waits` in botcoord across targetMemberIDs.
 func (m *Manager) DelegateInGroup(groupID, callerBotID string, targetMemberIDs []string, goal, parentWorkID string) (LedgerEntry, []botcoord.DispatchResult, error) {
+	return m.DelegateInGroupFrom(groupID, callerBotID, targetMemberIDs, goal, parentWorkID, "")
+}
+
+// DelegateInGroupFrom is DelegateInGroup for a caller that spoke in
+// originSession, where a late receipt has to go.
+func (m *Manager) DelegateInGroupFrom(groupID, callerBotID string, targetMemberIDs []string, goal, parentWorkID, originSession string) (LedgerEntry, []botcoord.DispatchResult, error) {
 	if m.coord == nil {
 		return LedgerEntry{}, nil, errors.New("botroom: coordinator not attached")
 	}
@@ -635,6 +641,7 @@ func (m *Manager) DelegateInGroup(groupID, callerBotID string, targetMemberIDs [
 			RoomID:            gp.ID,
 			Goal:              goal,
 			BlockingWait:      true,
+			OriginSession:     originSession,
 		})
 	}
 

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -96,6 +97,7 @@ type CallRecord struct {
 	ResultRef      string `json:"result_ref,omitempty"`
 	CreatedAt      int64  `json:"created_at"`
 	SettledAt      int64  `json:"settled_at,omitempty"`
+	OriginSession  string `json:"origin_session,omitempty"` // conversation the caller spoke in
 }
 
 // WaitRecord mirrors one row in the waits table.
@@ -123,6 +125,10 @@ type InboxItem struct {
 	PayloadJSON string `json:"payload_json"`
 	ReadAt      int64  `json:"read_at,omitempty"`
 	CreatedAt   int64  `json:"created_at"`
+
+	// Taken from the call the item belongs to; empty for notes and revisions.
+	ReturnAddress string `json:"return_address,omitempty"`
+	OriginSession string `json:"origin_session,omitempty"`
 }
 
 // ReadyItem represents one runnable work item popped or listed from ready.
@@ -151,6 +157,7 @@ type DispatchRequest struct {
 	BlockingWait      bool // true => creates required=1 wait edge and checks DetectWaitCycle
 	Required          *bool
 	DedupKey          string
+	OriginSession     string // conversation the caller spoke in; defaults to "main"
 }
 
 // DispatchResult reports the outcome of DispatchCall.
@@ -209,6 +216,9 @@ type Coordinator struct {
 	stagnationThreshold int
 	addrResolver        AddressResolver
 	db                  *sql.DB
+
+	revision atomic.Uint64
+	onChange atomic.Pointer[func()]
 }
 
 // Open opens or initializes the SQLite WAL coordination database.
@@ -242,6 +252,10 @@ func Open(cfg Config) (*Coordinator, error) {
 	if _, err := db.Exec(coordSchemaDDL); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("botcoord: init schema: %w", err)
+	}
+	if err := migrateOriginSession(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("botcoord: migrate calls: %w", err)
 	}
 
 	return &Coordinator{
@@ -523,7 +537,13 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 	if goal == "" {
 		return DispatchResult{}, errors.New("goal is required")
 	}
+	origin := strings.TrimSpace(req.OriginSession)
+	if origin == "" {
+		origin = defaultOriginSession
+	}
 
+	changed := false
+	defer func() { c.changed(changed) }() // after the lock is released
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -601,9 +621,10 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 			return DispatchResult{}, err
 		}
 		payload, _ := json.Marshal(map[string]any{
-			"goal":     goal,
-			"context":  req.Context,
-			"revision": newRev,
+			"goal":           goal,
+			"context":        req.Context,
+			"origin_session": origin,
+			"revision":       newRev,
 			"advisory": fmt.Sprintf("这是对当前在途任务的补充说明（revision %d），请勿推倒重来，在现有进展基础上增量合并。", newRev),
 		})
 		dedup := strings.TrimSpace(req.DedupKey)
@@ -624,6 +645,7 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 		if err := tx.Commit(); err != nil {
 			return DispatchResult{}, err
 		}
+		changed = true
 		return DispatchResult{
 			ParentWorkID: parentWork.WorkID,
 			ChildWorkID:  existing.WorkID,
@@ -713,9 +735,9 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 	_, err = tx.Exec(`
 		INSERT INTO calls (
 			call_id, parent_work_id, child_work_id, caller_bot_id, callee_bot_id,
-			return_address, status, delivery_status, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, 'open', 'pending', ?)`,
-		callID, parentWork.WorkID, childWorkID, callerBot, calleeBot, returnAddr, now)
+			return_address, status, delivery_status, created_at, origin_session
+		) VALUES (?, ?, ?, ?, ?, ?, 'open', 'pending', ?, ?)`,
+		callID, parentWork.WorkID, childWorkID, callerBot, calleeBot, returnAddr, now, origin)
 	if err != nil {
 		return DispatchResult{}, err
 	}
@@ -764,6 +786,7 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 	if err := tx.Commit(); err != nil {
 		return DispatchResult{}, err
 	}
+	changed = true
 	return DispatchResult{
 		CallID:       callID,
 		WaitID:       waitID,
@@ -829,6 +852,8 @@ func (c *Coordinator) SettleCall(req SettleRequest) (SettleResult, error) {
 		return SettleResult{}, err
 	}
 
+	changed := false
+	defer func() { c.changed(changed) }() // after the lock is released
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -958,7 +983,7 @@ func (c *Coordinator) SettleCall(req SettleRequest) (SettleResult, error) {
 			"result_summary": summary,
 			"result_ref":     refPath,
 		})
-		if _, err := insertInboxTx(tx, call.ParentWorkID, "res:"+callID, "result", call.CalleeBotID, callID, true, string(resPayload), now); err != nil {
+		if _, err := insertInboxTx(tx, call.ParentWorkID, resultKey(callID), "result", call.CalleeBotID, callID, true, string(resPayload), now); err != nil {
 			return SettleResult{}, err
 		}
 	}
@@ -987,6 +1012,7 @@ func (c *Coordinator) SettleCall(req SettleRequest) (SettleResult, error) {
 	if err := tx.Commit(); err != nil {
 		return SettleResult{}, err
 	}
+	changed = true
 	return SettleResult{
 		CallID:            callID,
 		ParentWorkID:      call.ParentWorkID,
@@ -1092,6 +1118,13 @@ func (c *Coordinator) SendNote(fromBotID, toBotID, toLogicalAddr, noteText, dedu
 // DrainPreStepInbox drains all unread inbox items (notes, results, revises, requests)
 // for workID in strict seq order and marks them read.
 func (c *Coordinator) DrainPreStepInbox(workID string) ([]InboxItem, error) {
+	return c.TakeInbox(workID, nil)
+}
+
+// TakeInbox reads workID's unread items in seq order and marks read only those
+// that want accepts; the others stay unread for whoever they are meant for. A
+// nil want takes everything. want must not call back into the Coordinator.
+func (c *Coordinator) TakeInbox(workID string, want func(InboxItem) bool) ([]InboxItem, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -1102,10 +1135,11 @@ func (c *Coordinator) DrainPreStepInbox(workID string) ([]InboxItem, error) {
 	defer tx.Rollback()
 
 	rows, err := tx.Query(`
-		SELECT work_id, seq, dedup_key, kind, from_bot_id, call_id, wake, payload_json, read_at, created_at
-		FROM inbox
-		WHERE work_id = ? AND read_at = 0
-		ORDER BY seq ASC`, strings.TrimSpace(workID))
+		SELECT i.work_id, i.seq, i.dedup_key, i.kind, i.from_bot_id, i.call_id, i.wake, i.payload_json,
+		       i.read_at, i.created_at, COALESCE(c.return_address, ''), COALESCE(c.origin_session, '')
+		FROM inbox i LEFT JOIN calls c ON c.call_id = i.call_id
+		WHERE i.work_id = ? AND i.read_at = 0
+		ORDER BY i.seq ASC`, strings.TrimSpace(workID))
 	if err != nil {
 		return nil, err
 	}
@@ -1113,18 +1147,20 @@ func (c *Coordinator) DrainPreStepInbox(workID string) ([]InboxItem, error) {
 	for rows.Next() {
 		var it InboxItem
 		var wakeInt int
-		if err := rows.Scan(&it.WorkID, &it.Seq, &it.DedupKey, &it.Kind, &it.FromBotID, &it.CallID, &wakeInt, &it.PayloadJSON, &it.ReadAt, &it.CreatedAt); err != nil {
+		if err := rows.Scan(&it.WorkID, &it.Seq, &it.DedupKey, &it.Kind, &it.FromBotID, &it.CallID, &wakeInt, &it.PayloadJSON, &it.ReadAt, &it.CreatedAt, &it.ReturnAddress, &it.OriginSession); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		it.Wake = wakeInt != 0
-		items = append(items, it)
+		if want == nil || want(it) {
+			items = append(items, it)
+		}
 	}
 	rows.Close()
 
-	if len(items) > 0 {
-		now := time.Now().UnixMilli()
-		if _, err := tx.Exec(`UPDATE inbox SET read_at = ? WHERE work_id = ? AND read_at = 0`, now, strings.TrimSpace(workID)); err != nil {
+	now := time.Now().UnixMilli()
+	for _, it := range items {
+		if _, err := tx.Exec(`UPDATE inbox SET read_at = ? WHERE work_id = ? AND seq = ?`, now, it.WorkID, it.Seq); err != nil {
 			return nil, err
 		}
 	}
@@ -1420,6 +1456,8 @@ func (c *Coordinator) ReconcileOrphans() (int, error) {
 	if c == nil || c.db == nil {
 		return 0, nil
 	}
+	changed := false
+	defer func() { c.changed(changed) }() // after the lock is released
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -1502,6 +1540,7 @@ func (c *Coordinator) ReconcileOrphans() (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	changed = total > 0
 	return total, nil
 }
 

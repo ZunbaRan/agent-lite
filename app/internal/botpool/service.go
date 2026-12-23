@@ -45,6 +45,21 @@ type Service struct {
 	packLoader         botroster.PackLoader
 	onWakeReady        func()
 	liveWorkerAttached bool
+	syncWaits          map[string]int  // callID -> tool calls blocked on it
+	quietCalls         map[string]bool // callIDs whose waiting turn was stopped
+}
+
+type originSessionKey struct{}
+
+// WithOriginSession records the conversation a cross-Bot call is made from, so
+// its receipt and its pills belong there and not in the caller's main chat.
+func WithOriginSession(ctx context.Context, sessionID string) context.Context {
+	return context.WithValue(ctx, originSessionKey{}, strings.TrimSpace(sessionID))
+}
+
+func originSession(ctx context.Context) string {
+	id, _ := ctx.Value(originSessionKey{}).(string)
+	return id
 }
 
 // OpenService initializes the complete Multi-Bot persistence & runtime stack under opts.StateDir.
@@ -111,6 +126,8 @@ func OpenService(opts ServiceOptions) (*Service, error) {
 		Pool:        pool,
 		stateDir:    stateDir,
 		capSessions: map[string]*botroster.TurnCapabilitySession{},
+		syncWaits:   map[string]int{},
+		quietCalls:  map[string]bool{},
 		packCatFn:   opts.PackCatalogProvider,
 		packLoader:  opts.PackLoader,
 		onWakeReady: opts.OnWakeReady,
@@ -169,12 +186,38 @@ type SettledCallView struct {
 
 // WaitCallsSettled blocks until all specified callIDs reach a terminal status
 // ('done', 'failed', or 'stopped') or ctx expires (capped at 60s).
+//
+// Results it returns are marked read. Results it gives up on stay unread and
+// wake the caller when they arrive, see DeliversLate.
 func (s *Service) WaitCallsSettled(ctx context.Context, callIDs []string) ([]SettledCallView, error) {
+	return s.waitCallsSettled(ctx, callIDs, 60*time.Second)
+}
+
+func (s *Service) waitCallsSettled(ctx context.Context, callIDs []string, limit time.Duration) (views []SettledCallView, err error) {
 	if s == nil || s.Coord == nil || len(callIDs) == 0 {
 		return nil, nil
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	s.addSyncWait(callIDs, 1)
+	defer func() {
+		if err == nil {
+			_ = s.Coord.MarkResultsRead(callIDs)
+			s.addSyncWait(callIDs, -1)
+			return
+		}
+		if ctx.Err() != nil {
+			s.quiet(callIDs) // the turn was stopped: do not start another one
+			s.addSyncWait(callIDs, -1)
+			return
+		}
+		// A result may have come in after the last look but before this wait
+		// ended, when the worker still left it to us.
+		s.addSyncWait(callIDs, -1)
+		if woke, rerr := s.Coord.RequeueUnread(callIDs); rerr == nil && woke {
+			s.notifyWake()
+		}
+	}()
 
 	tk := time.NewTicker(40 * time.Millisecond)
 	defer tk.Stop()
@@ -224,6 +267,43 @@ func (s *Service) SetPackRuntime(catFn func() []botroster.CapabilityPackSpec, lo
 	s.packLoader = loader
 	s.capSessions = map[string]*botroster.TurnCapabilitySession{}
 	s.mu.Unlock()
+}
+
+func (s *Service) addSyncWait(callIDs []string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range callIDs {
+		id = strings.TrimSpace(id)
+		if s.syncWaits[id] += n; s.syncWaits[id] <= 0 {
+			delete(s.syncWaits, id)
+		}
+	}
+}
+
+func (s *Service) quiet(callIDs []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range callIDs {
+		s.quietCalls[strings.TrimSpace(id)] = true
+	}
+}
+
+// SyncWaiting reports whether a tool call is blocked on callID and will hand
+// the result to the caller itself.
+func (s *Service) SyncWaiting(callID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.syncWaits[strings.TrimSpace(callID)] > 0
+}
+
+// DeliversLate reports whether the result of callID should start a turn of its
+// caller. It should not while a tool call still waits for it, nor when the user
+// stopped the turn that waited; then the caller's next turn picks it up.
+func (s *Service) DeliversLate(callID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimSpace(callID)
+	return s.syncWaits[id] == 0 && !s.quietCalls[id]
 }
 
 func (s *Service) notifyWake() {
@@ -281,6 +361,7 @@ func (s *Service) MessageBot(ctx context.Context, callerBotID, callerReturnAddr,
 		Context:          extraCtx,
 		SpawnTask:        spawnTask,
 		BlockingWait:     blockingWait,
+		OriginSession:    originSession(ctx),
 	})
 	if err != nil {
 		return botcoord.DispatchResult{}, err
@@ -330,7 +411,7 @@ func (s *Service) PostToGroup(ctx context.Context, callerBotID, groupID, message
 				}
 			}
 		}
-		entry, disp, err := s.Rooms.DelegateInGroup(groupID, caller.ID, targets, message, "")
+		entry, disp, err := s.Rooms.DelegateInGroupFrom(groupID, caller.ID, targets, message, "", originSession(ctx))
 		if err == nil {
 			s.notifyWake()
 		}
@@ -348,7 +429,7 @@ func (s *Service) DelegateWork(ctx context.Context, callerBotID, callerReturnAdd
 		return nil, errors.New("targets is required for delegate_work")
 	}
 	if strings.TrimSpace(roomID) != "" {
-		_, disp, err := s.Rooms.DelegateInGroup(roomID, callerBotID, targets, goal, "")
+		_, disp, err := s.Rooms.DelegateInGroupFrom(roomID, callerBotID, targets, goal, "", originSession(ctx))
 		if err == nil {
 			s.notifyWake()
 		}
@@ -371,6 +452,7 @@ func (s *Service) DelegateWork(ctx context.Context, callerBotID, callerReturnAdd
 			Goal:             goal,
 			SpawnTask:        true,
 			BlockingWait:     blockingWait,
+			OriginSession:    originSession(ctx),
 		})
 	}
 	var (

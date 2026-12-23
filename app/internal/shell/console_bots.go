@@ -43,6 +43,7 @@ type botUIState struct {
 	newBotRole      string
 	newBotPrompt    string
 	newBotPrivate   bool
+	newBotMascot    string // "" picks one by the new Bot's ID
 
 	createGroupOpen bool
 	newGroupName    string
@@ -74,6 +75,12 @@ type botUIState struct {
 	coordSessMu    sync.Mutex
 	coordSessLocks map[string]*sync.Mutex
 	coordSem       chan struct{}
+
+	// Messages between Bots, as last read from the coordinator
+	exchanges      []botcoord.Exchange
+	exchangesRev   uint64
+	exchangesKnown bool
+	inspector      botInspectorState
 
 	coordWorkerActive atomic.Bool
 	coordWorkerDirty  atomic.Bool
@@ -159,6 +166,7 @@ func (s *Shell) initBotService() {
 			},
 		})
 		if err == nil {
+			svc.Coord.SetOnChange(func() { s.onMain(func() {}) })
 			if s.backendFactory != nil && svc.Coord != nil {
 				_, _ = svc.Coord.ReconcileOrphans()
 			}
@@ -203,23 +211,27 @@ func (s *Shell) kickBotCoordWorker() {
 		return
 	}
 	go func() {
-		defer bu.coordWorkerActive.Store(false)
-		for bu.coordWorkerDirty.Swap(false) {
-			var wg sync.WaitGroup
-			for {
-				item, ok, err := s.botSvc.Coord.PopNextReady()
-				if err != nil || !ok {
-					break
+		for {
+			for bu.coordWorkerDirty.Swap(false) {
+				for {
+					item, ok, err := s.botSvc.Coord.PopNextReady()
+					if err != nil || !ok {
+						break
+					}
+					// Do not wait for the batch: a long task must not hold up
+					// what is dispatched, or settles, while it runs.
+					bu.coordSem <- struct{}{}
+					go func(it botcoord.ReadyItem) {
+						defer func() { <-bu.coordSem }()
+						s.executeCoordReadyItem(it)
+					}(item)
 				}
-				bu.coordSem <- struct{}{}
-				wg.Add(1)
-				go func(it botcoord.ReadyItem) {
-					defer wg.Done()
-					defer func() { <-bu.coordSem }()
-					s.executeCoordReadyItem(it)
-				}(item)
 			}
-			wg.Wait()
+			bu.coordWorkerActive.Store(false)
+			// Work announced since the last look found this worker still active.
+			if !bu.coordWorkerDirty.Load() || !bu.coordWorkerActive.CompareAndSwap(false, true) {
+				return
+			}
 		}
 	}()
 }
@@ -236,14 +248,24 @@ func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
 	if err != nil || wk.Status == "paused" || wk.Status == "stopped" {
 		return
 	}
-	inboxItems, _ := s.botSvc.Coord.DrainPreStepInbox(wk.WorkID)
-
 	// Find any open call targeting this child work.
 	var callID, callerBotID string
 	_ = s.botSvc.Coord.DB().QueryRow(`
 		SELECT call_id, caller_bot_id FROM calls
 		WHERE child_work_id = ? AND status = 'open'
 		ORDER BY created_at DESC LIMIT 1`, wk.WorkID).Scan(&callID, &callerBotID)
+	if item.Reason == "barrier_resolved" && wk.RoomID == "" {
+		// Everything this Bot waited for has settled. What no tool call took
+		// back is late and gets a turn of its own.
+		s.onMain(func() { s.deliverLateReceipts(wk.WorkID) })
+	}
+	if callID == "" && wk.RoomID == "" {
+		return // nothing to execute; what is unread waits for the next turn
+	}
+	// Results are for the turn that asked, not for this one.
+	inboxItems, _ := s.botSvc.Coord.TakeInbox(wk.WorkID, func(it botcoord.InboxItem) bool {
+		return it.Kind != "result" || wk.RoomID != ""
+	})
 	if callID == "" {
 		for _, it := range inboxItems {
 			if it.CallID != "" && (it.Kind == "request" || it.Kind == "revise") {
@@ -331,7 +353,11 @@ func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
 	reply := ""
 	status := "done"
 	if b != nil {
-		reply = s.runIsolatedGroupMemberTurn(b, pb.String())
+		if wk.RoomID != "" {
+			reply = s.runIsolatedGroupMemberTurn(b, pb.String())
+		} else {
+			reply = s.runIsolatedTurn(b, pb.String(), delegatedTurnLimit, func() bool { return !s.callOpen(callID) })
+		}
 	}
 	physSessMu.Unlock()
 	if strings.TrimSpace(reply) == "" {
@@ -418,22 +444,18 @@ func (s *Shell) recordBotOwnChatTurn(sessionID string, isUser bool, text string)
 	}
 }
 
-// drainBotForegroundInboxPrefix drains zero-wake `note_bot` notes (and any unread
-// foreground receipts) for `main` or `bot-sess-<botId>` right before a natural turn.
+// drainBotForegroundInboxPrefix takes what waits for the Bot behind sessionID
+// right before a natural turn: zero-wake `note_bot` notes in its own chat, and
+// in every chat the receipts of the calls made there.
 func (s *Shell) drainBotForegroundInboxPrefix(sessionID string) string {
 	if s == nil || s.botSvc == nil || s.botSvc.Coord == nil {
 		return ""
 	}
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		sid = mainSessionID
-	}
-	var botID string
-	if sid == mainSessionID {
-		botID = botroster.MainBotID
-	} else if strings.HasPrefix(sid, "bot-sess-") {
-		botID = strings.TrimPrefix(sid, "bot-sess-")
-	} else {
+	sid := normalizeSessID(sessionID)
+	botID, ownChat := botroster.MainBotID, sid == mainSessionID
+	if strings.HasPrefix(sid, "bot-sess-") {
+		botID, ownChat = strings.TrimPrefix(sid, "bot-sess-"), true
+	} else if !ownChat && !s.takesReceipts(sid) {
 		return ""
 	}
 	addr := botroster.FormatForegroundAddr(botID)
@@ -441,7 +463,16 @@ func (s *Shell) drainBotForegroundInboxPrefix(sessionID string) string {
 	if err != nil {
 		return ""
 	}
-	items, err := s.botSvc.Coord.DrainPreStepInbox(fg.WorkID)
+	items, err := s.botSvc.Coord.TakeInbox(fg.WorkID, func(it botcoord.InboxItem) bool {
+		if it.Kind != "result" {
+			return ownChat
+		}
+		if s.botSvc.SyncWaiting(it.CallID) {
+			return false
+		}
+		origin := normalizeSessID(it.OriginSession)
+		return origin == sid || (ownChat && !s.takesReceipts(origin))
+	})
 	if err != nil || len(items) == 0 {
 		return ""
 	}
@@ -887,20 +918,6 @@ func botAvatarPalette(seed string) theme.SeedPalette {
 	return theme.Seed(theme.SeedNames[idx])
 }
 
-func botAvatarInitial(name string) string {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
-		return "B"
-	}
-	rs := []rune(trimmed)
-	for _, r := range rs {
-		if r >= 0x4E00 && r <= 0x9FFF {
-			return string(r)
-		}
-	}
-	return strings.ToUpper(string(rs[0]))
-}
-
 // handleBotNewPartCommand executes Steward `/new-part` seamless Part rollover
 // on main or any specialist Bot session, preserving the logical address.
 func (s *Shell) handleBotNewPartCommand(rec *SessionRecord, raw string) bool {
@@ -1068,6 +1085,24 @@ func (s *Shell) closeBotRoomBackends() {
 }
 
 func (s *Shell) runIsolatedGroupMemberTurn(b agent.Backend, prompt string) string {
+	return s.runIsolatedTurn(b, prompt, 45*time.Second, nil)
+}
+
+// delegatedTurnLimit bounds one delegated task. The caller's tool call stops
+// waiting after a minute; the result then reaches it as a late receipt.
+const delegatedTurnLimit = 30 * time.Minute
+
+// callOpen reports whether somebody still waits for the outcome of callID. It
+// is false once the Bot was stopped or deleted.
+func (s *Shell) callOpen(callID string) bool {
+	var status string
+	err := s.botSvc.Coord.DB().QueryRow(`SELECT status FROM calls WHERE call_id = ?`, callID).Scan(&status)
+	return err == nil && status == "open"
+}
+
+// runIsolatedTurn runs one prompt on b and returns what it said. It ends the
+// turn at limit, or when stopped, asked every other second, reports true.
+func (s *Shell) runIsolatedTurn(b agent.Backend, prompt string, limit time.Duration, stopped func() bool) string {
 	if b == nil {
 		return ""
 	}
@@ -1077,8 +1112,14 @@ func (s *Shell) runIsolatedGroupMemberTurn(b agent.Backend, prompt string) strin
 		return ""
 	}
 	var sb strings.Builder
-	timeout := time.NewTimer(45 * time.Second)
+	timeout := time.NewTimer(limit)
 	defer timeout.Stop()
+	var poll <-chan time.Time // never fires without stopped
+	if stopped != nil {
+		tk := time.NewTicker(2 * time.Second)
+		defer tk.Stop()
+		poll = tk.C
+	}
 	for {
 		select {
 		case ev, ok := <-evCh:
@@ -1091,7 +1132,15 @@ func (s *Shell) runIsolatedGroupMemberTurn(b agent.Backend, prompt string) strin
 			case agent.TurnDone, agent.Error:
 				return strings.TrimSpace(sb.String())
 			}
+		case <-poll:
+			if stopped() {
+				_ = b.Abort()
+				return ""
+			}
 		case <-timeout.C:
+			if stopped != nil {
+				_ = b.Abort()
+			}
 			return strings.TrimSpace(sb.String())
 		}
 	}
@@ -1200,7 +1249,6 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 			rec := s.sessionByID(sid)
 			active := s.sess.activeID == sid
 			running := s.isSessionRunningLocked(sid)
-			pal := botAvatarPalette(bp.AvatarSeed)
 			bg, fg := style.Transparent, theme.Ink2
 			if active {
 				bg, fg = theme.SecContainer, theme.OnSecContainer
@@ -1223,15 +1271,7 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 					style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center),
 					style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(bp.Name).Children(func() {
-					ui.Box().Style(
-						style.Width(22), style.Height(22), style.Radius(7),
-						style.Background(pal.Container), style.NoShrink(true),
-					).Children(func() {
-						ui.Text(botAvatarInitial(bp.Name)).Style(
-							style.FontSize(11), style.FontWeight(700), style.TextColor(pal.OnContainer),
-							style.Margin(style.AutoMargin),
-						)
-					})
+					s.mascotAvatar(bp, 24, s.botMotion(bp))
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(0)).Children(func() {
 						ui.Text(bp.Name).Style(
 							style.FontSize(12.5), style.FontWeight(func() style.Weight {
@@ -1478,8 +1518,8 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord, springMount
 		return
 	}
 
-	for _, e := range entries {
-		e := e
+	for i, e := range entries {
+		e, latest := e, i == len(entries)-1
 		switch {
 		case e.Kind == botroom.KindCall || e.Kind == botroom.KindResult:
 			// Compact collapsible coordination trace strip (with spilled handoff-results/<callId>.txt preview!)
@@ -1547,13 +1587,11 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord, springMount
 						if len(mentionIDs) > 0 {
 							ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
 								for _, mid := range mentionIDs {
-									lbl := "@" + mid
-									pal := accent
 									if mb, ok := s.botSvc.Roster.Get(mid, false); ok {
-										lbl = "@" + mb.Handle + " · " + mb.Name
-										pal = botAvatarPalette(mb.AvatarSeed)
+										s.botMentionChip(mb, "@"+mb.Handle+" · "+mb.Name)
+										continue
 									}
-									s.consolePill(lbl, pal.Container, pal.OnContainer)
+									s.consolePill("@"+mid, accent.Container, accent.OnContainer)
 								}
 							})
 						}
@@ -1564,29 +1602,26 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord, springMount
 		default:
 			// Multi-Bot bubble with per-Bot seed-colored avatar, Role tag, and @Mention highlight badges
 			bp, hasBot := s.botSvc.Roster.Get(e.SenderID, false)
-			seed := e.SenderID
+			if !hasBot {
+				bp = botroster.BotProfile{ID: e.SenderID, Name: e.SenderName, AvatarSeed: e.SenderID}
+			}
+			motion := mascotStill
+			if latest {
+				motion = s.botMotion(bp)
+			}
 			roleTag := ""
 			handleTag := ""
 			if hasBot {
-				seed = bp.AvatarSeed
 				roleTag = bp.Role
 				handleTag = "@" + bp.Handle
 			}
-			pal := botAvatarPalette(seed)
+			pal := botAvatarPalette(bp.AvatarSeed)
 
 			springMount.WrapRow(fmt.Sprintf("c-im-spr-gmb-%d", e.Seq), func() {
 				ui.Row().Key(fmt.Sprintf("c-gm-b-%d", e.Seq)).Style(
 					style.Width(style.Fill), style.Gap(10), style.Align(style.Start),
 				).Children(func() {
-					ui.Box().Style(
-						style.Width(30), style.Height(30), style.Radius(10),
-						style.Background(pal.Container), style.NoShrink(true),
-					).Children(func() {
-						ui.Text(botAvatarInitial(e.SenderName)).Style(
-							style.FontSize(13), style.FontWeight(700), style.TextColor(pal.OnContainer),
-							style.Margin(style.AutoMargin),
-						)
-					})
+					s.mascotAvatar(bp, 30, motion)
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MaxWidth(580), style.Gap(4)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Text(e.SenderName).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
@@ -1605,11 +1640,11 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord, springMount
 							if len(e.Mentions) > 0 {
 								ui.Row().Style(style.Gap(4), style.Wrap(true)).Children(func() {
 									for _, mid := range e.Mentions {
-										lbl := "@" + mid
 										if mb, ok := s.botSvc.Roster.Get(mid, false); ok {
-											lbl = "@" + mb.Handle
+											s.botMentionChip(mb, "@"+mb.Handle)
+											continue
 										}
-										s.consolePill(lbl, pal.Container, pal.OnContainer)
+										s.consolePill("@"+mid, pal.Container, pal.OnContainer)
 									}
 								})
 							}
@@ -1633,14 +1668,13 @@ func (s *Shell) renderAttachBotMentions() {
 	ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 		for _, b := range bots {
 			b := b
-			pal := botAvatarPalette(b.AvatarSeed)
 			lbl := "@" + b.Handle
 			ui.Row().Key("c-att-bot-"+b.ID).Style(
 				style.Padding(4, 10), style.Radius(10), style.Gap(5), style.Align(style.Center),
 				style.Background(theme.SurfaceLowest), style.Hover(style.Background(theme.SurfaceHigh)),
 				style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(lbl).Children(func() {
-				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(pal.Primary))
+				s.mascotAvatar(b, 18, mascotStill)
 				ui.Text(b.Name + " (" + lbl + ")").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
 			}).OnClick(func() {
 				s.consoleInsertMention("@"+b.Handle, fmt.Sprintf(s.tr("已提及 %s", "Mentioned %s"), b.Name))
@@ -1878,6 +1912,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 			s.setStr("bot:new:handle", &bu.newBotHandle, "")
 			s.setStr("bot:new:role", &bu.newBotRole, "")
 			s.setStr("bot:new:prompt", &bu.newBotPrompt, "")
+			bu.newBotMascot = ""
 		}
 		s.invalidate()
 	}
@@ -1899,6 +1934,18 @@ func (s *Shell) consoleSettingsBotsTab() {
 		return handlePart + " · " + mod
 	}
 
+	// A click saves at once, like the model choice next to it.
+	mascotField := func(key string, b botroster.BotProfile) {
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+			ui.Text(s.tr("形象", "Mascot")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
+			s.mascotPicker(key, b, b.MascotKind(), func(kind string) {
+				if _, err := s.UpdateBotProfileAndSession(b.ID, botroster.UpdateBotPatch{Mascot: &kind}); err != nil {
+					s.viewsSetNotice(err.Error())
+				}
+			})
+		})
+	}
+
 	renderNewBotCard := func() {
 		submitNew := func() {
 			name := strings.TrimSpace(s.strSig("bot:new:name", &bu.newBotName).Peek())
@@ -1914,6 +1961,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 				Handle:       handle,
 				Role:         role,
 				SystemPrompt: prompt,
+				Mascot:       bu.newBotMascot,
 			})
 			if err != nil {
 				s.viewsSetNotice(err.Error())
@@ -1955,6 +2003,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 						OnSubmit(submitNew).Key("cset-nb-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 				})
 			})
+			s.newBotMascotField("cset-nb-mascot")
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(s.tr("一句话职责", "Specialist Role")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
 				s.bindInput("bot:new:role", &bu.newBotRole, nil).
@@ -2035,6 +2084,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 							OnSubmit(saveMain).Key("cset-main-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 					})
 				})
+				mascotField("cset-main-mascot", bp)
 				ui.Row().Key("cset-main-prompt-lock").Style(
 					style.Width(style.Fill), style.MinWidth(0),
 					style.Padding(10, 12), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
@@ -2074,11 +2124,10 @@ func (s *Shell) consoleSettingsBotsTab() {
 		}
 
 		// Card A: Specialist Identity, Model & Working Directory
-		pal := botAvatarPalette(bp.AvatarSeed)
 		s.consoleCard("c-set-bot-profile", func() {
 			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 				ui.Row().Style(style.Grow(1), style.MinWidth(160), style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Box().Style(style.Width(9), style.Height(9), style.Radius(5), style.Background(pal.Primary), style.NoShrink(true))
+					s.mascotAvatar(bp, 32, s.botMotion(bp))
 					ui.Text(s.tr("基础身份、模型与工作目录", "Identity, Model & Working Folder")).Style(
 						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0),
 					)
@@ -2109,6 +2158,8 @@ func (s *Shell) consoleSettingsBotsTab() {
 						OnSubmit(saveSpec).Key("cset-bot-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 				})
 			})
+
+			mascotField("cset-bot-mascot", bp)
 
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(s.tr("一句话职责（供团队 list_bots 自动发现）", "Role (for list_bots discovery)")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
@@ -2343,7 +2394,6 @@ func (s *Shell) consoleSettingsBotsTab() {
 					for _, b := range allBots {
 						b := b
 						act := !bu.settingsNewOpen && b.ID == selectedID
-						pal := botAvatarPalette(b.AvatarSeed)
 						bg, hoverBg := style.Transparent, lk.RowHover
 						fg, subFg, fw := theme.Ink, theme.Ink3, style.Weight(500)
 						barCol := style.Transparent
@@ -2366,10 +2416,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 								style.Width(3), style.Height(24), style.Radius(999),
 								style.Background(barCol), style.NoShrink(true),
 							)
-							ui.Box().Style(
-								style.Width(8), style.Height(8), style.Radius(4),
-								style.Background(pal.Primary), style.NoShrink(true),
-							)
+							s.mascotAvatar(b, 24, mascotStill)
 							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 								ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(5)).Children(func() {
 									ui.Text(b.Name).Style(
@@ -2431,7 +2478,6 @@ func (s *Shell) consoleSettingsBotsTab() {
 				for _, b := range allBots {
 					b := b
 					act := !bu.settingsNewOpen && b.ID == selectedID
-					pal := botAvatarPalette(b.AvatarSeed)
 					bg, hoverBg := lk.TonalBg, lk.RowHover
 					fg, fw := theme.Ink2, style.Weight(500)
 					if act {
@@ -2447,7 +2493,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 						style.Background(bg), style.Hover(style.Background(hoverBg)),
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(pal.Primary), style.NoShrink(true))
+						s.mascotAvatar(b, 18, mascotStill)
 						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						bu.settingsNewOpen = false
@@ -2507,6 +2553,7 @@ func (s *Shell) renderRightDrawerGroupConfig(groupID string) {
 				style.Padding(6, 8), style.Radius(10), style.Gap(8), style.Align(style.Center),
 				style.Background(theme.SurfaceLow), style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(b.Name).Children(func() {
+				s.mascotAvatar(b, 20, mascotStill)
 				ui.Text(b.Name + " (@" + b.Handle + ")").Style(style.FontSize(12), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 				tag := s.tr("移出", "Remove")
 				if !inGroup {

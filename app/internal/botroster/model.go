@@ -65,6 +65,7 @@ type BotProfile struct {
 	Segments       []SegmentMeta              `json:"segments"`        // historical Part rollover chain
 	ScopeKey       string                     `json:"scope_key"`       // anti-contamination scope key (normalized WorkDir / tag)
 	Stopped        bool                       `json:"stopped,omitempty"`
+	Mascot         string                     `json:"mascot,omitempty"`
 	CreatedAt      time.Time                  `json:"created_at"`
 	UpdatedAt      time.Time                  `json:"updated_at"`
 }

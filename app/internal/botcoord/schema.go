@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS calls (
 	result_summary TEXT NOT NULL DEFAULT '',
 	result_ref TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
-	settled_at INTEGER NOT NULL DEFAULT 0
+	settled_at INTEGER NOT NULL DEFAULT 0,
+	origin_session TEXT NOT NULL DEFAULT 'main'
 );
 
 CREATE INDEX IF NOT EXISTS idx_calls_parent ON calls(parent_work_id, status);

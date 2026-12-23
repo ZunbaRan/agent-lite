@@ -46,6 +46,12 @@ func (s *Server) resolveBotCaller(ctx context.Context) (botID, logicalAddr strin
 	return botroster.MainBotID, botroster.MainBotID
 }
 
+// withOriginSession passes on the conversation the tool was called from. Side
+// chats and workbenches act as the main Bot, so callerID alone cannot tell.
+func (s *Server) withOriginSession(ctx context.Context) context.Context {
+	return botpool.WithOriginSession(ctx, s.invocation(ctx).SessionID)
+}
+
 // addBotCoordTools mounts all Multi-Bot distributed-context operators and
 // turn-frozen capability pack tools onto StudioMCP (ZERO bytes added to CoreMCP,
 // strictly preserving CoreMCP <= 11,500 B).
@@ -117,7 +123,7 @@ func (s *Server) addBotCoordTools() {
 			if in.Wait != nil {
 				blockingWait = *in.Wait
 			}
-			res, err := s.botSvc.MessageBot(ctx, callerID, callerAddr, in.Target, in.Goal, in.Context, spawnTask, blockingWait)
+			res, err := s.botSvc.MessageBot(s.withOriginSession(ctx), callerID, callerAddr, in.Target, in.Goal, in.Context, spawnTask, blockingWait)
 			if err != nil {
 				return fail("%v", err)
 			}
@@ -182,7 +188,7 @@ func (s *Server) addBotCoordTools() {
 			if intent == "" {
 				intent = "visible"
 			}
-			entry, disp, err := s.botSvc.PostToGroup(ctx, callerID, grp.ID, in.Message, intent, in.Targets)
+			entry, disp, err := s.botSvc.PostToGroup(s.withOriginSession(ctx), callerID, grp.ID, in.Message, intent, in.Targets)
 			if err != nil {
 				return fail("%v", err)
 			}
@@ -212,7 +218,7 @@ func (s *Server) addBotCoordTools() {
 			if in.Wait != nil {
 				blockingWait = *in.Wait
 			}
-			res, err := s.botSvc.DelegateWork(ctx, callerID, callerAddr, in.RoomID, in.Targets, in.Goal, blockingWait)
+			res, err := s.botSvc.DelegateWork(s.withOriginSession(ctx), callerID, callerAddr, in.RoomID, in.Targets, in.Goal, blockingWait)
 			if err != nil {
 				return fail("%v", err)
 			}

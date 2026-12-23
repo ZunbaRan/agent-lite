@@ -318,6 +318,7 @@ func (s *Shell) closeConsoleOverlays() {
 	s.console.feedOpen = false
 	s.console.newWBOpen = false
 	s.closeBotCreateModal()
+	s.closeBotInspector()
 	s.console.reviewConfirmID = 0
 	s.console.renamingSessID = ""
 	wbE := wbExt(s)
@@ -724,7 +725,7 @@ func (s *Shell) ConsoleView() {
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		wbE := wbExt(s)
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
-			s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
+			s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.botInspectorOpen() || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
 			s.console.renamingSessID != "" || iaExt(s).modelPopOpen ||
 			wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen || wbE.rewindModalOpen || wbE.scriptModalOpen {
 			s.closeConsoleOverlays()
@@ -947,6 +948,7 @@ func (s *Shell) ConsoleView() {
 					s.consoleNewWorkbenchModal()
 				}
 				s.consoleBotCreateModal()
+				s.consoleBotInspector()
 				if s.console.reviewConfirmID != 0 {
 					s.consoleReviewModal()
 				}
@@ -2291,6 +2293,10 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						})
 						s.consolePill(s.tr("独立子会话", "Child Session"), accent.Container, accent.OnContainer)
 					}
+					if activeRec != nil && activeRec.Kind == "bot" && activeRec.BotID != "" {
+						b := s.botProfileOrStub(activeRec.BotID)
+						s.mascotAvatar(b, 24, s.botMotion(b))
+					}
 					ui.Text(chatTitle).Tooltip(chatTitle).Style(style.MinWidth(0), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					s.snapshotLineageChip("c-chat-lineage", activeRec)
 					s.RenderUnifiedModelCapsule("chat")
@@ -2432,9 +2438,11 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 				)
 				chatInner.Children(func() {
 					s.syncBotIMMotionState()
+					botPills := s.sessionBotPills(activeRec)
+					s.renderBotChatHeaderPill(activeRec, botPills)
 					if activeRec != nil && activeRec.Kind == "bot_group" {
 						s.renderBotGroupConversation(activeRec, springMount)
-					} else if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() {
+					} else if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() && len(botPills) == 0 {
 						springCtrl.Reset(0)
 						s.consoleChatEmptyHero()
 					} else {
@@ -2454,14 +2462,18 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						}
 						visMsgs, hiddenBefore, expandMore := s.windowedChatMessages(s.activeSessID(), s.chat.msgs)
 						s.renderLoadEarlierMessagesPill("c-chat-load-more", hiddenBefore, expandMore)
-						for _, m := range visMsgs {
+						for _, item := range mergeBotPills(visMsgs, botPills, hiddenBefore > 0, s.botIMMessageVisible) {
+							if pill := item.pill; pill != nil {
+								springMount.WrapRow("c-im-spr-pill-"+pill.key, func() { s.renderBotPill(pill) })
+								continue
+							}
+							m := item.msg
 							if !s.botIMMessageVisible(m) {
 								if m != nil && m.role == roleAgent {
 									s.renderMessageParts(m)
 								}
 								continue
 							}
-							m := m
 							springMount.WrapRow(fmt.Sprintf("c-im-spr-%d", m.id), func() {
 								s.consoleRenderMessage(m, m.id == lastAgentID)
 							})
@@ -3194,10 +3206,8 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		rowSize := rowEl.Size()
 		compact := ui.NewMemo(func() bool { w := rowSize.Get().Width; return w > 0 && w < 490 })
 		rowEl.Children(func() {
-			// Circular AI avatar (Primary)
-			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(15), style.Background(accent.Primary), style.Margin(2, 0, 0, 0), style.NoShrink(true)).Children(func() {
-				ui.Icon(iconSpark).Style(style.FontSize(13.5), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
-			})
+			// Only the last reply is animated at rest.
+			s.chatAgentAvatar(accent, showCitations)
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Start), style.Gap(4)).Children(func() {
 				// Auto-sized AI bubble: MD3 SurfaceLow fill only (zero border, zero shadow!)
 				ui.Row().Style(style.Gap(6), style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.Align(style.End),

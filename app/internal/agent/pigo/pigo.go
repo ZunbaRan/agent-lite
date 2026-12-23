@@ -2122,6 +2122,7 @@ func stripInternalDirectives(txt string) string {
 		txt = stripPaired(txt, "[contextual_greeting_context]", "[/contextual_greeting_context]")
 		txt = stripPaired(txt, "[proactive_hook", "[/proactive_hook]")
 		txt = stripPaired(txt, "[snapshot_seed", "[/snapshot_seed]")
+		txt = stripPaired(txt, "<bot_inbox_updates>", "</bot_inbox_updates>")
 		lines := strings.Split(txt, "\n")
 		i := 0
 		for i < len(lines) {

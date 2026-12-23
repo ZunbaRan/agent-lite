@@ -1880,7 +1880,7 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 						style.Padding(20, 44, 44, 44), style.When(narrow.Get, style.Padding(16, 16, 28, 16)), style.Gap(24),
 					)
 					inner.Children(func() {
-						if len(s.chat.msgs) == 0 {
+						if len(s.chat.msgs) == 0 && len(s.sessionBotPills(s.activeSession())) == 0 {
 							ext.turnEls = map[int]ui.Element{}
 							s.consoleWbEmptyState()
 						} else {
@@ -3386,10 +3386,15 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 		}).OnClick(fn)
 	}
 
-	for _, m := range s.chat.msgs {
-		if m == nil {
+	// Steps are drawn with the reply they lead to, so a notice from the middle
+	// of a turn goes right above that turn's work log.
+	timeline := mergeBotPills(s.chat.msgs, s.sessionBotPills(s.activeSession()), false, func(m *message) bool { return m.role != roleStep })
+	for _, item := range timeline {
+		if item.pill != nil {
+			s.renderBotPill(item.pill)
 			continue
 		}
+		m := item.msg
 		if m.role == roleStep {
 			if pendingStepID == 0 {
 				pendingStepID = m.id
@@ -3768,7 +3773,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					style.Background(style.Transparent), style.BorderWidth(0), style.Padding(2, 0),
 				)
 				noModalBlocking := !ext.modelPopOpen && !ext.ctxPickerOpen && !ext.slashPopOpen &&
-					!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen && !s.botCreateOpen() &&
+					!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen && !s.botCreateOpen() && !s.botInspectorOpen() &&
 					s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !ptyExt(s).wantsFocus()
 				if ext.wbWantFocus && s.chat.running && noModalBlocking {
 					wbTA.AutoFocus()

@@ -18,6 +18,9 @@ const (
 	DefaultMaxInlineResultBytes = 2048
 	// DefaultStagnationThreshold pauses a wait chain after 3 consecutive identical ProgressSignatures.
 	DefaultStagnationThreshold = 3
+
+	// spillMarker separates a spilled result's preview from its file pointer.
+	spillMarker = "\n… [spilled "
 )
 
 var (
@@ -157,6 +160,6 @@ func spillResultIfNeeded(handoffDir, callID, fullText string, maxInline int) (su
 	rs := []rune(trimmed)
 	previewLimit := min(len(rs), maxInline/2)
 	preview := strings.TrimSpace(string(rs[:previewLimit]))
-	summary = fmt.Sprintf("%s\n… [spilled %d bytes to result_ref: %s]", preview, len(trimmed), target)
+	summary = fmt.Sprintf("%s%s%d bytes to result_ref: %s]", preview, spillMarker, len(trimmed), target)
 	return summary, target, nil
 }

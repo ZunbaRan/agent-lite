@@ -744,12 +744,7 @@ func (s *Shell) renderBotIMTypingIndicator(withAvatar bool, keyPrefix string) {
 			ui.Row().Key(keyPrefix+"-typing-row").Style(
 				style.Width(style.Fill), style.Gap(12), style.Align(style.Center),
 			).Children(func() {
-				ui.Box().Style(
-					style.Width(30), style.Height(30), style.Radius(15),
-					style.Background(accent.Primary), style.NoShrink(true),
-				).Children(func() {
-					ui.Icon(iconSpark).Style(style.FontSize(13.5), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
-				})
+				s.chatAgentAvatar(accent, true)
 				renderBubble()
 			})
 			return

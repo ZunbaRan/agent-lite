@@ -38,6 +38,7 @@ func (s *Shell) openBotCreateModal(group bool) {
 	s.setStr("bot:new:role", &bu.newBotRole, "")
 	s.setStr("bot:new:prompt", &bu.newBotPrompt, "")
 	bu.newBotPrivate = false
+	bu.newBotMascot = ""
 	s.setStr("grp:new:name", &bu.newGroupName, "")
 	bu.newGroupMode = string(botroom.ModeAdmin)
 	bu.newGroupMembers = map[string]bool{botroster.MainBotID: true}
@@ -121,6 +122,7 @@ func (s *Shell) renderCreateBotForm() {
 			Handle:       handle,
 			Role:         role,
 			SystemPrompt: prompt,
+			Mascot:       bu.newBotMascot,
 		})
 		if err != nil {
 			s.consoleToast(err.Error())
@@ -149,6 +151,7 @@ func (s *Shell) renderCreateBotForm() {
 			Placeholder(s.tr("一句话职责定位", "One-line role summary")).
 			OnSubmit(submit).Key("c-newbot-role").Label(s.tr("职责定位", "Bot role")).
 			Style(s.consoleInputStyle(), style.Width(style.Fill))
+		s.newBotMascotField("c-newbot-mascot")
 		ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
 			s.consoleQuietBtn("c-newbot-cancel", s.tr("取消", "Cancel"), func() {
 				s.closeBotCreateModal()
@@ -255,6 +258,7 @@ func (s *Shell) renderCreateGroupForm() {
 						mark = "☑"
 					}
 					ui.Text(mark).Style(style.FontSize(12), style.TextColor(accent.Primary))
+					s.mascotAvatar(b, 20, mascotStill)
 					ui.Text(b.Name + " (@" + b.Handle + ")").Style(style.FontSize(11.5), style.TextColor(theme.Ink), style.SingleLine(true))
 				}).OnClick(func() {
 					bu.newGroupMembers[b.ID] = !checked

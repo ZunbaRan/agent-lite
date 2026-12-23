@@ -50,6 +50,7 @@ type CreateBotRequest struct {
 	Name           string
 	Handle         string
 	AvatarSeed     string
+	Mascot         string // one of Mascots; "" picks by ID
 	Role           string
 	SystemPrompt   string
 	Private        bool
@@ -67,6 +68,7 @@ type UpdateBotPatch struct {
 	Name           *string
 	Handle         *string
 	AvatarSeed     *string
+	Mascot         *string
 	Role           *string
 	SystemPrompt   *string
 	Private        *bool
@@ -468,6 +470,7 @@ func (r *Roster) Create(req CreateBotRequest) (BotProfile, error) {
 		Name:           name,
 		Handle:         handle,
 		AvatarSeed:     seed,
+		Mascot:         NormalizeMascot(req.Mascot),
 		Role:           strings.TrimSpace(req.Role),
 		SystemPrompt:   strings.TrimSpace(req.SystemPrompt),
 		IsMain:         id == MainBotID,
@@ -523,6 +526,9 @@ func (r *Roster) Update(id string, patch UpdateBotPatch) (BotProfile, error) {
 	}
 	if patch.AvatarSeed != nil {
 		bp.AvatarSeed = strings.TrimSpace(*patch.AvatarSeed)
+	}
+	if patch.Mascot != nil {
+		bp.Mascot = NormalizeMascot(*patch.Mascot)
 	}
 	if patch.Role != nil {
 		if bp.IsMain {

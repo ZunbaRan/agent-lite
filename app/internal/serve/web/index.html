@@ -87,6 +87,27 @@
     </section>
 
     <section class="card">
+      <h2>My synced threads</h2>
+      <p class="muted small">Only you can see these. Threads you did not sync stay on your own computer.</p>
+      <form id="thread-form" class="inline">
+        <input id="thread-title" placeholder="Title of a new thread" maxlength="120">
+        <button class="btn" type="submit">New thread</button>
+      </form>
+      <ul id="threads" class="list"></ul>
+      <div id="thread-view" hidden>
+        <h3 id="thread-name"></h3>
+        <div id="thread-log" class="chat" role="log" aria-live="polite" tabindex="0"></div>
+        <form id="thread-input" class="inline">
+          <label for="thread-text" class="grow">Message
+            <textarea id="thread-text" rows="2" required></textarea>
+          </label>
+          <button class="btn primary" type="submit">Send</button>
+          <button id="thread-stop" class="btn" type="button" disabled>Stop</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
       <h2 id="devices-title">My devices</h2>
       <p class="muted small">Revoking a device signs it out at its next request.</p>
       <ul id="devices" class="list"></ul>

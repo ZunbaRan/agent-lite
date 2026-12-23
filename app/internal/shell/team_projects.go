@@ -98,6 +98,7 @@ func (s *Shell) teamProjects() *project.Team {
 	}
 	// First use (or a new workspace): attach it. A device that is already
 	// connected to a server starts its link here.
+	dev.AttachHooks(s.deviceHooks())
 	return dev.AttachWorkspace(s.mem, s.teamProjectHooks())
 }
 

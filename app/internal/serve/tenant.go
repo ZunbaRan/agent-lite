@@ -278,7 +278,7 @@ const (
 func tenantToolGuard(workspace string, serverShell bool) func(sessionID, cwd, toolName string, input map[string]any) (bool, string) {
 	return func(_ string, cwd, toolName string, input map[string]any) (bool, string) {
 		switch strings.ToLower(strings.TrimSpace(toolName)) {
-		case "bash", "powershell", "shell", "exec", "run_command", "terminal":
+		case "bash", "powershell", "shell", "exec", "run_command", "terminal", "bg_proc_start":
 			if !serverShell {
 				return true, errShellDisabled
 			}

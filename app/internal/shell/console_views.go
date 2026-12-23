@@ -1261,7 +1261,11 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 				).Role(ui.RoleButton).Label(r.Title).Children(func() {
 					s.consolePill(kindLbl, accent.Container, accent.OnContainer)
 					if isTeam {
-						s.consolePill(s.tr("仅本机", "Local Only"), theme.SurfaceContainer, theme.Ink2)
+						badge := s.sessionBadge(&r)
+						if badge == "" {
+							badge = s.tr("仅本机", "Local Only")
+						}
+						s.consolePill(badge, theme.SurfaceContainer, theme.Ink2)
 					}
 					ui.Text(r.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 					ui.Text(r.UpdatedAt.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))

@@ -844,7 +844,7 @@ func (s *Server) revokeDevice(actor *identity, deviceID string) error {
 	if deviceID == "" {
 		return control.ErrInvalidArg("device id is required")
 	}
-	return s.inTx(func(tx *sql.Tx) error {
+	err := s.inTx(func(tx *sql.Tx) error {
 		var owner string
 		err := tx.QueryRow(`SELECT uid FROM devices WHERE device_id = ?`, deviceID).Scan(&owner)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -866,6 +866,12 @@ func (s *Server) revokeDevice(actor *identity, deviceID string) error {
 		}
 		return auditTx(tx, now, actorUID, "device.revoke", deviceID, "")
 	})
+	if err != nil {
+		return err
+	}
+	// Its connection would go on carrying the user's threads and tool calls.
+	s.hub.drop("", deviceID)
+	return nil
 }
 
 // patchUser changes a display name (self or admin) and, for admins, a role
@@ -938,6 +944,8 @@ func (s *Server) patchUser(actor identity, uid string, patch control.ServerUserP
 	}
 	if disabled {
 		// A disabled user's tokens are rejected from now on; stop their tenant.
+		s.hub.drop(uid, "")
+		s.threads.StopUser(uid)
 		s.tenants.unload(uid, true)
 	} else {
 		out.Online = s.onlineSet()[uid]

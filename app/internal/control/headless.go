@@ -100,6 +100,7 @@ type Headless struct {
 	backend      agent.Backend
 	sessBackends map[string]agent.Backend
 	backendErr   error
+	ready        chan struct{} // closed when NewHeadless is done
 	running      bool
 	lastUsage    agent.SessionUsage
 }
@@ -167,8 +168,11 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 		skSt:         sysmgr.NewSkillStore(agentDir),
 		reg:          reg,
 		backend:      opts.Backend,
+		ready:        make(chan struct{}),
 	}
+	defer close(h.ready)
 	h.connSt = sysmgr.NewConnectorStore(agentDir, h.mcpSt, h.skSt)
+	h.team.AttachHooks(h.headlessDeviceHooks())
 	h.team.AttachWorkspace(mem, h.headlessTeamHooks())
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
 	if artSvc, aerr := artifact.Open(filepath.Join(dataDir, "artifacts")); aerr == nil {
@@ -568,6 +572,9 @@ func (h *Headless) ensureBackendLocked() (agent.Backend, error) {
 }
 
 func (h *Headless) ensureBackendForSessionLocked(rec SessionSummary) (agent.Backend, error) {
+	if isSynced(rec) {
+		return h.remoteBackendLocked(rec)
+	}
 	if h.backend != nil || h.fakeAgent {
 		return h.ensureBackendLocked()
 	}
@@ -699,6 +706,9 @@ func (h *Headless) ChatSend(ctx context.Context, req ChatSendRequest, emit Strea
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if isSynced(*targetRec) {
+		drainEvents(b)
+	}
 	start := time.Now()
 	prompt := text
 	if seed := PendingSnapshotSeed(h.mem, targetRec.ID, targetRec.ForkedFrom, targetRec.MsgCount); seed != "" {
@@ -715,6 +725,9 @@ loop:
 	for {
 		select {
 		case <-runCtx.Done():
+			if isSynced(*targetRec) {
+				return ChatSendResponse{}, ErrInternal("stopped waiting; the turn goes on at the team server: " + runCtx.Err().Error())
+			}
 			_ = b.Abort()
 			return ChatSendResponse{}, ErrInternal("chat timed out or cancelled: " + runCtx.Err().Error())
 		case ev, ok := <-evCh:
@@ -806,7 +819,11 @@ func (h *Headless) Compact(ctx context.Context, req CompactRequest) (CompactResp
 	if sessID == "" {
 		sessID = disk.ActiveID
 	}
+	synced := slices.ContainsFunc(disk.Sessions, func(r SessionSummary) bool { return r.ID == sessID && isSynced(r) })
 	h.sessMu.Unlock()
+	if synced {
+		return CompactResponse{}, ErrInvalidArg(errSyncedCompact.Error())
+	}
 
 	h.mu.Lock()
 	b, err := h.ensureBackendLocked()
@@ -843,6 +860,7 @@ func (h *Headless) Compact(ctx context.Context, req CompactRequest) (CompactResp
 // ---------- Sessions ----------
 
 func (h *Headless) ListSessions(ctx context.Context) (SessionsResponse, error) {
+	h.refreshThreadStubs(ctx)
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
 	disk := h.loadSessionsLocked()
@@ -852,6 +870,9 @@ func (h *Headless) ListSessions(ctx context.Context) (SessionsResponse, error) {
 func (h *Headless) NewSession(ctx context.Context, req NewSessionRequest) (SessionSummary, error) {
 	if err := h.confinePath("work_dir", req.WorkDir); err != nil {
 		return SessionSummary{}, err
+	}
+	if req.Home == HomeServer {
+		return h.newSyncedSession(ctx, req)
 	}
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
@@ -921,6 +942,12 @@ func (h *Headless) DeleteSession(ctx context.Context, id string) (DeleteResponse
 	if id == "" || id == "main" {
 		return DeleteResponse{}, ErrInvalidArg("cannot delete main session")
 	}
+	if rec, err := h.sessionRecord(id); err == nil && isSynced(rec) {
+		if err := h.deleteSyncedSession(ctx, rec); err != nil {
+			return DeleteResponse{}, err
+		}
+		id = rec.ID
+	}
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
 	disk := h.loadSessionsLocked()
@@ -957,6 +984,13 @@ func (h *Headless) SessionMessages(ctx context.Context, id string, limit int) (S
 		return SessionMessagesResponse{}, ErrNotFound("session not found: " + id)
 	}
 	var out []ChatMessageSummary
+	if isSynced(*found) {
+		msgs, err := h.remoteMessages(ctx, *found)
+		if err != nil {
+			return SessionMessagesResponse{}, err
+		}
+		return SessionMessagesResponse{SessionID: id, Messages: MessageSummaries(msgs, limit)}, nil
+	}
 	h.mu.Lock()
 	b := h.backend
 	h.mu.Unlock()

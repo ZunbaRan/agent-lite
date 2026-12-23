@@ -398,6 +398,19 @@ func (s *Server) SessionServersForKind(id, kind string, workDir ...string) (core
 	return s.sessionServersFiltered(id, k, nil, nonMainBotExcludedStudioTools, workDir...)
 }
 
+// SessionServersRouted is SessionServersForKind for a synced thread on a team
+// server: route sees every request first and answers the calls of tools that
+// run on the user's device. The tool list is the same with or without it.
+func (s *Server) SessionServersRouted(id, kind string, route mcp.Middleware, workDir ...string) (core, studio, worker *mcp.Server) {
+	core, studio, worker = s.SessionServersForKind(id, kind, workDir...)
+	if route != nil {
+		for _, srv := range []*mcp.Server{core, studio, worker} {
+			srv.AddReceivingMiddleware(route)
+		}
+	}
+	return core, studio, worker
+}
+
 func (s *Server) sessionServersFiltered(id, kind string, excludeCore, excludeStudio map[string]bool, workDir ...string) (core, studio, worker *mcp.Server) {
 	inv := Invocation{SessionID: id, Principal: "agent"}
 	if len(workDir) > 0 {

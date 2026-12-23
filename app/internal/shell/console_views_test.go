@@ -703,7 +703,9 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 		}
 	}
 
-	// Tab 2: 团队 (A2A identity & status)
+	// Tab 2: 团队 (Team Server cards + A2A identity & status)
+	ct.Resize(consoleDefaultW, 1600)
+	defer ct.Resize(consoleDefaultW, consoleDefaultH)
 	if err := ct.Click("团队"); err != nil {
 		t.Fatalf("switch to team tab: %v", err)
 	}

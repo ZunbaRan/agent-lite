@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"agentlite/internal/exec"
 	"agentlite/internal/hybrid/link"
 	"agentlite/internal/project"
 	"agentlite/internal/store"
@@ -130,49 +131,7 @@ func NewULID(t time.Time) string {
 // PathWithin reports whether p lies inside root once symbolic links are
 // resolved. A relative p is taken relative to root. A path that starts with
 // "~" is never inside: tools expand it to the home of the server's OS user.
-func PathWithin(root, p string) bool {
-	root = strings.TrimSpace(root)
-	p = strings.TrimSpace(p)
-	if root == "" || p == "" || strings.HasPrefix(p, "~") {
-		return false
-	}
-	root = resolveNearestAncestor(root)
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
-	}
-	p = resolveNearestAncestor(p)
-	rel, err := filepath.Rel(root, p)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-// resolveNearestAncestor cleans p and resolves the symbolic links of its
-// longest existing prefix, so a path that does not exist yet is still judged
-// by where it would really be created.
-func resolveNearestAncestor(p string) string {
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
-	}
-	p = filepath.Clean(p)
-	if eval, err := filepath.EvalSymlinks(p); err == nil {
-		return filepath.Clean(eval)
-	}
-	var tail []string
-	cur := p
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return p
-		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
-		cur = parent
-		if eval, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Clean(filepath.Join(append([]string{eval}, tail...)...))
-		}
-	}
-}
+func PathWithin(root, p string) bool { return exec.PathWithin(root, p) }
 
 // confinePath refuses a working directory outside ConfineRoot. With no
 // ConfineRoot (every desktop and CLI use) it accepts everything, as before.
@@ -212,6 +171,9 @@ type TeamDevice struct {
 	projects *project.Team // set by AttachWorkspace
 	lnk      *link.Link    // runs while a server is connected
 	lnkStop  func()        // cancels the syncs the link started
+
+	hooks    DeviceHooks
+	executor *exec.LocalExecutor // created by Executor
 }
 
 // NewTeamDevice returns the team side of the device whose data directory is
@@ -423,6 +385,9 @@ func (h *TeamDevice) ServerLeave(ctx context.Context, deleteReplicas bool) (Serv
 		return ServerStatusResponse{}, errNoTeamServer()
 	}
 	h.disconnectProjects(deleteReplicas)
+	if fn := h.deviceHooks().OnThreads; fn != nil {
+		fn(nil) // the threads stay on the server; this device cannot reach them
+	}
 	if cli, err := h.teamClient(cfg); err == nil {
 		revokeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, _ = cli.Do(revokeCtx, http.MethodDelete, "/v2/auth/devices/"+url.PathEscape(cfg.DeviceID), nil, nil)

@@ -322,7 +322,7 @@ func CollectProjectUpdate(dir, projectID, rev, role, author string) ProjectUpdat
 			return nil
 		}
 		rel := filepath.ToSlash(relOS)
-		if rel == "notes.md" || rel == "sources/_links.json" {
+		if rel == "notes.md" || rel == "sources/_links.json" || rel == project.AutomationsFile {
 			return nil
 		}
 		fi, ierr := d.Info()

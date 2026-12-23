@@ -267,5 +267,5 @@ func (s *Shell) vaultMountRefusal(rec *SessionRecord, slug string) error {
 	if strings.TrimSpace(s.mem.StaticUserPrompt()) == "" {
 		return nil
 	}
-	return fmt.Errorf("保密项目需在独立会话中打开：project %q is isolated and cannot be mounted onto a conversation that already carries your personal profile; open it from the project page (进入项目对话 / 在工作台打开) instead", slug)
+	return fmt.Errorf("%w: 保密项目需在独立会话中打开：project %q is isolated and cannot be mounted onto a conversation that already carries your personal profile; open it from the project page (进入项目对话 / 在工作台打开) instead", project.ErrVault, slug)
 }

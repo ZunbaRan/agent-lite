@@ -27,22 +27,27 @@ const (
 	StatusChg       EventKind = "status"           // Status
 	CompactionStart EventKind = "compaction_start" // Text: reason ("manual" | "threshold" | "overflow")
 	CompactionEnd   EventKind = "compaction_end"   // TokensBefore, TokensAfter, IsError, Aborted, Text
+
+	// UserInput is a message a user sent to a synced thread. Only the event log
+	// of a synced thread has it, so that every device and the web console can
+	// show the whole conversation. Text is the message, EntryID its key.
+	UserInput EventKind = "user_input"
 )
 
 // Event is something the agent did.
 type Event struct {
-	Kind         EventKind
-	Text         string
-	Tool         string
-	ToolID       string // pairs a ToolStart with its ToolEnd
-	Args         string // the tool's arguments, JSON (ToolStart)
-	Result       string // the tool's result text, cut short (ToolEnd)
-	IsError      bool
-	Aborted      bool
-	Status       Status
-	EntryID      string // active session leaf entry ID (e.g. on TurnDone)
-	TokensBefore int    // pre-compaction context tokens (CompactionEnd)
-	TokensAfter  int    // post-compaction estimated context tokens (CompactionEnd)
+	Kind         EventKind `json:"kind"`
+	Text         string    `json:"text,omitempty"`
+	Tool         string    `json:"tool,omitempty"`
+	ToolID       string    `json:"tool_id,omitempty"` // pairs a ToolStart with its ToolEnd
+	Args         string    `json:"args,omitempty"`    // the tool's arguments, JSON (ToolStart)
+	Result       string    `json:"result,omitempty"`  // the tool's result text, cut short (ToolEnd)
+	IsError      bool      `json:"is_error,omitempty"`
+	Aborted      bool      `json:"aborted,omitempty"`
+	Status       Status    `json:"status,omitempty"`
+	EntryID      string    `json:"entry_id,omitempty"`      // active session leaf entry ID (e.g. on TurnDone)
+	TokensBefore int       `json:"tokens_before,omitempty"` // pre-compaction context tokens (CompactionEnd)
+	TokensAfter  int       `json:"tokens_after,omitempty"`  // post-compaction estimated context tokens (CompactionEnd)
 }
 
 // Backend runs the agent. Methods may be called from any goroutine; events

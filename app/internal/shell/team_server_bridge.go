@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"agentlite/internal/apps"
 	"agentlite/internal/control"
 	"agentlite/internal/memory"
 	"agentlite/internal/project"
@@ -423,4 +424,20 @@ func (b *ControlBridge) PublishProjectArtifact(ctx context.Context, req control.
 		b.collabChanged(req.ProjectID)
 	}
 	return out, err
+}
+
+func (b *ControlBridge) DeviceExecutorStatus(ctx context.Context) (control.DeviceExecutorStatusResponse, error) {
+	return b.teamDevice().DeviceExecutorStatus(ctx)
+}
+
+func (b *ControlBridge) ListProjectAutomations(ctx context.Context, projectID string) ([]apps.ScheduledTask, error) {
+	return b.teamDevice().ListProjectAutomations(ctx, projectID)
+}
+
+func (b *ControlBridge) SaveProjectAutomation(ctx context.Context, projectID string, req control.ProjectAutomationRequest) (apps.ScheduledTask, error) {
+	return b.teamDevice().SaveProjectAutomation(ctx, projectID, req)
+}
+
+func (b *ControlBridge) DeleteProjectAutomation(ctx context.Context, projectID, id string) (control.DeleteResponse, error) {
+	return b.teamDevice().DeleteProjectAutomation(ctx, projectID, id)
 }

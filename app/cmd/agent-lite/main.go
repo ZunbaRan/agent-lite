@@ -240,6 +240,8 @@ func (a *cliApp) dispatch(cmd string, args []string) error {
 		return a.cmdLogs(args)
 	case "server":
 		return a.cmdServer(args)
+	case "device":
+		return a.cmdDevice(args)
 	default:
 		return control.ErrInvalidArg("unknown command: " + cmd + " (run `agent-lite --help`)")
 	}
@@ -287,8 +289,9 @@ Commands:
   chat      send [--stream] [--no-wait] [--steer] [--timeout 60s] <message>
             history [--limit 30]
   compact   [--instructions <text>] [instructions...]
-  session   list | new [--kind side|workbench] [--project <id>] [--dir <path>] <title>
+  session   list | new [--kind side|workbench] [--project <id>] [--dir <path>] [--synced[=server|mac]] <title>
             switch <id> | delete <id> | stats [<id>]
+            promote <id> [--full] [--to server|mac] [--title T]   continue a local session as a synced one
   setting   list | get <setting-id> | set <setting-id> <value>
   project   list [--all] | create [--dir <path>] [--scope personal|shared|isolated] [--isolated] <name>
             scope <id> <scope> | mount <id> | unmount <id> | delete <id>
@@ -329,5 +332,8 @@ Team server:
   server    join <url> --code <code> [--name <display>] [--handle <handle>]
             status | leave | invite [--role member|admin] [--ttl 72h]
             users | devices | revoke <device_id> | host [status|start|stop]
+  device    status | attach [--thread <id>]
+            Run the device tools of your synced sessions on this computer until Ctrl+C;
+            --thread first binds that session to this computer
 `)
 }

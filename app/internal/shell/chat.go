@@ -345,6 +345,9 @@ func (s *Shell) lockSessionLangPrefixFor(sessionID string) string {
 // from Main Chat.
 func (s *Shell) assembleTurnContext(sessionID, cleanUserText string) (prefix string, ctxApps []string) {
 	sessID := normalizeSessID(sessionID)
+	if isSyncedRec(s.sessionByID(sessID)) {
+		return "", nil // what this Mac knows about the user stays here
+	}
 	now := time.Now()
 	if s.data != nil {
 		now = s.data.Now()
@@ -847,6 +850,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 	}
 	s.traceAgent(e)
 	switch e.Kind {
+	case agent.UserInput: // sent from another device
+		s.addMsg(&message{role: roleUser, text: e.Text, done: true})
+		s.recordSessionActivity(true, e.Text)
 	case agent.StatusChg:
 		c.status = e.Status
 		if e.Status == agent.Offline {

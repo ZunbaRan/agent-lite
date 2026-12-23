@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"agentlite/internal/apps"
 )
 
 // Client speaks /v1/* HTTP/JSON over either a live Unix domain socket OR an
@@ -371,4 +373,57 @@ func (w *pipeResponseWriter) Write(p []byte) (int, error) {
 
 func (w *pipeResponseWriter) Flush() {
 	w.signalReady()
+}
+
+// ---------- Synced sessions ----------
+
+// PromoteSession continues a Local Only session as a synced one.
+func (c *Client) PromoteSession(ctx context.Context, req PromoteSessionRequest) (SessionSummary, error) {
+	var out SessionSummary
+	_, err := c.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(req.SessionID)+"/promote", req, &out)
+	return out, err
+}
+
+// RebindSessionDevice binds a synced session to a device; "" means the
+// device that serves this client.
+func (c *Client) RebindSessionDevice(ctx context.Context, sessionID, deviceID string) (SessionSummary, error) {
+	var out SessionSummary
+	_, err := c.Do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(sessionID)+"/device", RebindSessionRequest{DeviceID: deviceID}, &out)
+	return out, err
+}
+
+// DeviceExecutorStatus describes the device as an executor of synced threads.
+func (c *Client) DeviceExecutorStatus(ctx context.Context) (DeviceExecutorStatusResponse, error) {
+	var out DeviceExecutorStatusResponse
+	_, err := c.Do(ctx, http.MethodGet, "/v1/device/status", nil, &out)
+	return out, err
+}
+
+func automationsPath(projectID string) string {
+	return "/v1/projects/" + url.PathEscape(projectID) + "/automations"
+}
+
+// ListProjectAutomations lists the automations of a Team Project.
+func (c *Client) ListProjectAutomations(ctx context.Context, projectID string) (ProjectAutomationsResponse, error) {
+	var out ProjectAutomationsResponse
+	_, err := c.Do(ctx, http.MethodGet, automationsPath(projectID), nil, &out)
+	return out, err
+}
+
+// SaveProjectAutomation creates an automation, or changes the one req.ID names.
+func (c *Client) SaveProjectAutomation(ctx context.Context, projectID string, req ProjectAutomationRequest) (apps.ScheduledTask, error) {
+	method, path := http.MethodPost, automationsPath(projectID)
+	if req.ID != "" {
+		method, path = http.MethodPatch, path+"/"+url.PathEscape(req.ID)
+	}
+	var out apps.ScheduledTask
+	_, err := c.Do(ctx, method, path, req, &out)
+	return out, err
+}
+
+// DeleteProjectAutomation deletes an automation.
+func (c *Client) DeleteProjectAutomation(ctx context.Context, projectID, id string) (DeleteResponse, error) {
+	var out DeleteResponse
+	_, err := c.Do(ctx, http.MethodDelete, automationsPath(projectID)+"/"+url.PathEscape(id), nil, &out)
+	return out, err
 }

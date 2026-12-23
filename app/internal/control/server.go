@@ -250,6 +250,17 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 		return dispatchTeam(ctx, r, path, tb)
 	}
 
+	if path == "/v1/device" || path == "/v1/device/status" {
+		tb, ok := b.(TeamBackend)
+		if !ok {
+			return nil, ErrNotFound("unknown endpoint: " + m + " " + path)
+		}
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return tb.DeviceExecutorStatus(ctx)
+	}
+
 	switch path {
 	case "/v1/status":
 		if m != http.MethodGet {
@@ -839,6 +850,11 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 		if len(parts) == 1 && m == http.MethodDelete {
 			return b.DeleteSession(ctx, parts[0])
 		}
+		if tb, ok := b.(TeamBackend); ok {
+			if data, handled, err := dispatchSessionTeam(ctx, r, parts, tb); handled {
+				return data, err
+			}
+		}
 		if len(parts) == 2 && parts[1] == "messages" && m == http.MethodGet {
 			return b.SessionMessages(ctx, parts[0], queryInt(q, "limit", 50))
 		}
@@ -868,6 +884,9 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 				return data, err
 			}
 			if data, handled, err := dispatchTeamCollab(ctx, r, parts, tb); handled {
+				return data, err
+			}
+			if data, handled, err := dispatchAutomations(ctx, r, parts, tb); handled {
 				return data, err
 			}
 		}

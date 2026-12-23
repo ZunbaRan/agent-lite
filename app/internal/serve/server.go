@@ -15,10 +15,14 @@ import (
 	"sync"
 	"time"
 
+	"pi-go/pkg/ai"
+
 	"agentlite/internal/applog"
 	"agentlite/internal/control"
+	"agentlite/internal/exec"
 	"agentlite/internal/lanhub"
 	"agentlite/internal/project"
+	"agentlite/internal/thread"
 )
 
 // Options configures a Server.
@@ -39,6 +43,18 @@ type Options struct {
 	IdleUnload time.Duration
 	// FakeAgent gives tenants the fake agent backend (tests).
 	FakeAgent bool
+	// FailForwardTimeout is how long a tool call waits for a device whose
+	// connection was lost. 0 means exec.FailForwardTimeout.
+	FailForwardTimeout time.Duration
+	// ThreadIdleUnload is how long an idle synced thread keeps its agent.
+	// 0 means thread.IdleUnload.
+	ThreadIdleUnload time.Duration
+	// ThreadStreamFn replaces the model of synced threads (tests).
+	ThreadStreamFn ai.StreamFn
+	// AutomationLoopback lets project_refresh fetch from this machine itself
+	// (tests). Otherwise a project's editors could reach the services that
+	// only listen on the server's own loopback address.
+	AutomationLoopback bool
 	// Logf receives one line per notable event. nil logs through applog.
 	Logf func(format string, args ...any)
 }
@@ -53,6 +69,9 @@ type Server struct {
 	shared  *project.Shared // Team Projects: <data>/shared + the project tables
 	hub     *wsHub          // /v2/ws connections
 	rooms   *roomSet        // collaboration rooms of shared deliverables
+	router  *exec.Router    // tool calls of synced threads to their devices
+	threads *thread.Registry
+	autoMu  sync.Mutex // guards every project's automations.json
 
 	clockMu sync.RWMutex
 	clock   func() time.Time
@@ -113,6 +132,8 @@ func New(opts Options) (*Server, error) {
 	s.tenants = newTenantSet(s)
 	s.hub = newWSHub()
 	s.rooms = newRoomSet()
+	s.router = s.newRouter()
+	s.threads = s.newThreadRegistry()
 	shared, err := project.OpenShared(filepath.Join(abs, "shared"), db, project.SharedOptions{
 		Now:      s.now,
 		OnChange: s.onProjectChange,
@@ -216,8 +237,30 @@ func (s *Server) Start() error {
 			}
 		}()
 	}
+	s.wg.Add(2)
+	go s.runEvery(time.Minute, func() {
+		if n := s.threads.UnloadIdle(); n > 0 {
+			s.logf("unloaded %d idle thread(s)", n)
+		}
+	})
+	go s.runEvery(schedulerInterval, s.RunDueAutomations)
 	s.logf("team server %q listening on %s", s.meta.Name, ln.Addr())
 	return nil
+}
+
+// runEvery calls fn on a timer until the server stops. The caller adds it to s.wg.
+func (s *Server) runEvery(every time.Duration, fn func()) {
+	defer s.wg.Done()
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-tick.C:
+			fn()
+		}
+	}
 }
 
 // Stop shuts the server down: it stops accepting, gives requests in flight
@@ -245,6 +288,7 @@ func (s *Server) Stop() error {
 	s.hub.closeAll() // hijacked connections are not part of Shutdown
 	s.rooms.closeAll()
 	s.wg.Wait()
+	s.threads.Close() // before the tenants their agents run in
 	s.tenants.closeAll()
 	if cerr := s.shared.Close(); cerr != nil {
 		err = cerr
@@ -421,6 +465,8 @@ func (s *Server) Handler() http.Handler {
 			s.handleWS(w, r)
 		case path == "/v2/projects" || strings.HasPrefix(path, "/v2/projects/"):
 			s.handleProjects(w, r)
+		case path == "/v2/threads" || strings.HasPrefix(path, "/v2/threads/"):
+			s.handleThreads(w, r)
 		case strings.HasPrefix(path, "/v2/blobs/"):
 			s.handleBlobs(w, r)
 		case strings.HasPrefix(path, "/v2/"):

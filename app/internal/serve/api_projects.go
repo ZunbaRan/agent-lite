@@ -354,6 +354,9 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 			bad()
 		}
 
+	case "automations":
+		s.handleAutomations(w, r, a, pid, tail)
+
 	case "prefix":
 		if r.Method != http.MethodGet {
 			bad()

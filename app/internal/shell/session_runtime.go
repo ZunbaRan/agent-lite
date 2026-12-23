@@ -36,6 +36,9 @@ func (s *Shell) backendForSession(sessionID string) agent.Backend {
 	if sessionID == "" || sessionID == mainSessionID {
 		return s.backend
 	}
+	if isSyncedRec(s.sessionByID(sessionID)) {
+		return s.syncedBackend(sessionID)
+	}
 	if s.backendFactory == nil {
 		return s.backend
 	}
@@ -188,7 +191,7 @@ func (s *Shell) RestartSessionBackend(sessID string) {
 	if sessID == "" {
 		sessID = s.sess.activeID
 	}
-	if sessID == "" || sessID == mainSessionID || s.backendFactory == nil {
+	if sessID == "" || sessID == mainSessionID || s.backendFactory == nil || isSyncedRec(s.sessionByID(sessID)) {
 		return
 	}
 	s.sessRT.mu.Lock()
@@ -362,6 +365,9 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		s.sess.cache[sessionID] = st
 	}
 	switch e.Kind {
+	case agent.UserInput: // sent from another device
+		st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleUser, text: e.Text, done: true, createdAt: time.Now()})
+		s.recordSessionActivityFor(sessionID, true, e.Text)
 	case agent.StatusChg:
 		if e.Status == agent.Busy {
 			st.running = true

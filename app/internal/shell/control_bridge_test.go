@@ -123,8 +123,14 @@ func TestControlBridgeLiveUnixRoundTrip(t *testing.T) {
 		t.Fatalf("expected project %q isolated", proj.ID)
 	}
 	var mnt control.ProjectMountResponse
+	if _, err := cli.Do(ctx, http.MethodPost, "/v1/projects/"+proj.ID+"/mount", nil, &mnt); err == nil || !strings.Contains(err.Error(), "保密项目需在独立会话中打开") {
+		t.Fatalf("expected vault mount onto main v1 session to be refused, got: %v", err)
+	}
+	if _, err := cli.Do(ctx, http.MethodPost, "/v1/projects/"+proj.ID+"/scope", map[string]string{"scope": "personal"}, nil); err != nil {
+		t.Fatalf("set project scope to personal: %v", err)
+	}
 	if _, err := cli.Do(ctx, http.MethodPost, "/v1/projects/"+proj.ID+"/mount", nil, &mnt); err != nil {
-		t.Fatalf("mount project: %v", err)
+		t.Fatalf("mount personal project: %v", err)
 	}
 	if len(mnt.Mounted) != 1 || mnt.Mounted[0] != proj.ID {
 		t.Fatalf("unexpected mounted projects: %+v", mnt)

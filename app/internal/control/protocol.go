@@ -597,8 +597,11 @@ type NewSessionRequest struct {
 	// AnchorProject creates the session for a project: it is anchored before
 	// its backend starts. Empty means Project. Additive and optional.
 	AnchorProject string `json:"anchor_project,omitempty"`
-	// Reserved for server-home threads and snapshot forks; this build stores
-	// ForkedFrom on the record and ignores the others.
+	// Home "server" creates a synced session on the connected team server.
+	// Anything else, and always the default, is Local Only. SyncMode is then
+	// "server" (default) or "device": coding and desktop tools run on this
+	// device. BoundDevice may only name this device; bind the session to
+	// another one afterwards.
 	Home        string `json:"home,omitempty"`
 	SyncMode    string `json:"sync_mode,omitempty"`
 	BoundDevice string `json:"bound_device,omitempty"`
@@ -1397,4 +1400,12 @@ type TeamBackend interface {
 	// Shared deliverables.
 	ListProjectArtifacts(ctx context.Context, projectID string) ([]project.Artifact, error)
 	PublishProjectArtifact(ctx context.Context, req PublishArtifactRequest) (project.Artifact, error)
+	// Synced sessions, and this device as the executor of their tools.
+	PromoteSession(ctx context.Context, req PromoteSessionRequest) (SessionSummary, error)
+	RebindSessionDevice(ctx context.Context, sessionID, deviceID string) (SessionSummary, error)
+	DeviceExecutorStatus(ctx context.Context) (DeviceExecutorStatusResponse, error)
+	// Automations of a Team Project. They run on the server.
+	ListProjectAutomations(ctx context.Context, projectID string) ([]apps.ScheduledTask, error)
+	SaveProjectAutomation(ctx context.Context, projectID string, req ProjectAutomationRequest) (apps.ScheduledTask, error)
+	DeleteProjectAutomation(ctx context.Context, projectID, id string) (DeleteResponse, error)
 }

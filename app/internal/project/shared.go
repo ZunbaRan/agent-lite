@@ -196,6 +196,9 @@ func (s *Shared) access(a Actor, pid, need string) (projectRow, Role, error) {
 		return projectRow{}, "", err
 	}
 	role, ok := s.roleOf(pid, a.UID)
+	if a.system {
+		role, ok = RoleEditor, true
+	}
 	if !ok {
 		return projectRow{}, "", fmt.Errorf("%w: you are not a member of %s", ErrForbidden, pid)
 	}
@@ -275,7 +278,52 @@ func (s *Shared) info(a Actor, r projectRow, role Role) (Info, error) {
 	}, nil
 }
 
+// ProjectDir returns the directory of a project the caller can read and the
+// caller's role. The path is for code on this server only.
+func (s *Shared) ProjectDir(a Actor, pid string) (string, Role, error) {
+	s.lock()
+	defer s.unlock()
+	r, role, err := s.access(a, pid, needView)
+	if err != nil {
+		return "", "", err
+	}
+	return s.dir(r), role, nil
+}
+
+// ActiveIDs returns the IDs of all projects that are not archived, for the
+// server's own housekeeping.
+func (s *Shared) ActiveIDs() ([]string, error) {
+	s.lock()
+	defer s.unlock()
+	rows, err := s.db.Query(`SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// CanEdit reports, as an error, why the caller cannot change a project.
+func (s *Shared) CanEdit(a Actor, pid string) error {
+	s.lock()
+	defer s.unlock()
+	_, _, err := s.access(a, pid, needEdit)
+	return err
+}
+
 // ---------- The manifest and the change feed ----------
+
+// AutomationsFile holds a project's automations. It is server state: it is
+// not part of the tree members replicate and has its own endpoint.
+const AutomationsFile = "automations.json"
 
 // SharedPath reports whether a project-relative path is part of the tree
 // members share. Device-local and app-managed files are not: of _meta/ only
@@ -294,7 +342,7 @@ func SharedPath(rel string) bool {
 		return false
 	}
 	switch parts[0] {
-	case "_conflicts":
+	case "_conflicts", AutomationsFile:
 		return false
 	case "_meta":
 		return rel == "_meta/project.json"

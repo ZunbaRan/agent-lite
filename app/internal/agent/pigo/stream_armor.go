@@ -735,6 +735,12 @@ func (b *Backend) wrapStreamFn(base ai.StreamFn) ai.StreamFn {
 			return s
 		}
 
+		// OpenAI's Responses API takes its prompt cache key from the session ID.
+		// Other providers cache by prefix or use the ID as an identity.
+		if b.cfg.CacheKey != "" && strings.Contains(model.API, "responses") {
+			sOpts.SessionID = b.cfg.CacheKey
+		}
+
 		reqCtx, reqCancel := context.WithCancel(sCtx)
 		upstream := fn(reqCtx, model, tx, sOpts)
 		if upstream == nil {

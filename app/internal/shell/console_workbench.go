@@ -3667,6 +3667,9 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 		style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 		style.Padding(6, 28, 16, 46), style.When(narrow.Get, style.Padding(6, 12, 14, 12)), style.Gap(8), style.NoShrink(true),
 	).Children(func() {
+		// Where the session lives (only while a team server is connected)
+		s.renderScopePill()
+
 		// Pending AppShot images (with dimensions/KB), Side Task annotations & queued status badge
 		s.consoleComposerMetaStripEnhanced()
 		s.renderComposerCommentPill()

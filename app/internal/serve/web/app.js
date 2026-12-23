@@ -9,6 +9,7 @@
   var me = null;
   var info = null;
   var refreshTimer = null;
+  var open = null; // the synced thread on screen: { id, seq, timer, node, busy }
 
   function $(id) { return document.getElementById(id); }
 
@@ -120,6 +121,7 @@
 
   function showSignIn() {
     me = null;
+    closeThread();
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
     $("app").hidden = true;
     $("me").hidden = true;
@@ -210,6 +212,7 @@
     loadServer();
     loadUsers();
     loadWorkspace();
+    loadThreads();
     loadDevices();
     if (me.role === "admin") { loadInvites(); }
   }
@@ -320,6 +323,151 @@
       $("todo-title").value = "";
       loadTodos();
     }).catch(fail);
+  });
+
+  // ---------- Synced threads ----------
+  //
+  // The page reads a thread's event log over REST. A browser cannot put the
+  // token on a WebSocket request, and the token must not be in a URL.
+
+  function loadThreads() {
+    api("GET", "/v2/threads").then(function (res) {
+      var list = $("threads");
+      clear(list);
+      var threads = res.threads || [];
+      threads.forEach(function (t) {
+        var li = el("li");
+        var main = el("span", "grow", t.title || t.id);
+        var where = t.sync_mode === "device"
+          ? "tools on " + (t.device_name || "a device") + (t.device_online ? " (online)" : " (offline)")
+          : "server only";
+        main.appendChild(el("span", "sub", t.kind + " · " + where + " · " + fmtTime(t.updated_at)));
+        li.appendChild(main);
+        if (t.running) { li.appendChild(el("span", "pill on", "working")); }
+        var show = el("button", "btn small", "Open");
+        show.type = "button";
+        show.setAttribute("aria-label", "Open " + (t.title || t.id));
+        show.addEventListener("click", function () { openThread(t.id, t.title); });
+        li.appendChild(show);
+        var rm = el("button", "btn small danger", "Delete");
+        rm.type = "button";
+        rm.setAttribute("aria-label", "Delete " + (t.title || t.id));
+        rm.addEventListener("click", function () {
+          if (!window.confirm("Delete \"" + (t.title || t.id) + "\" on every device?")) { return; }
+          api("DELETE", "/v2/threads/" + encodeURIComponent(t.id)).then(function () {
+            if (open && open.id === t.id) { closeThread(); }
+            loadThreads();
+          }).catch(fail);
+        });
+        li.appendChild(rm);
+        list.appendChild(li);
+      });
+      if (!threads.length) { emptyRow(list, "No synced threads."); }
+    }).catch(fail);
+  }
+
+  function closeThread() {
+    if (open && open.timer) { clearTimeout(open.timer); }
+    open = null;
+    $("thread-view").hidden = true;
+    clear($("thread-log"));
+  }
+
+  function openThread(id, title) {
+    closeThread();
+    open = { id: id, seq: 0, timer: null, node: null, busy: false };
+    $("thread-name").textContent = title || id;
+    $("thread-view").hidden = false;
+    pollThread(open);
+  }
+
+  function bubble(cls, text) {
+    var n = el("div", "msg " + cls, text);
+    $("thread-log").appendChild(n);
+    return n;
+  }
+
+  function showEvent(cur, ev) {
+    switch (ev.kind) {
+      case "user_input":
+        cur.node = null;
+        bubble("user", ev.text);
+        break;
+      case "text_delta":
+        if (!cur.node) { cur.node = bubble("agent", ""); }
+        cur.node.textContent += ev.text || "";
+        break;
+      case "tool_start":
+        cur.node = null;
+        bubble("tool", ev.tool);
+        break;
+      case "tool_end":
+        if (ev.is_error) { bubble("tool", (ev.tool || "tool") + " failed"); }
+        break;
+      case "error":
+        cur.node = null;
+        bubble("tool error", ev.text);
+        break;
+      case "turn_done":
+        cur.node = null;
+        break;
+    }
+  }
+
+  // pollThread reads what is new, then again: soon while the agent works.
+  function pollThread(cur) {
+    if (open !== cur) { return; }
+    clearTimeout(cur.timer);
+    var path = "/v2/threads/" + encodeURIComponent(cur.id) + "/events?limit=500&since=" + cur.seq;
+    api("GET", path).then(function (res) {
+      if (open !== cur) { return; }
+      var log = $("thread-log");
+      var atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      (res.events || []).forEach(function (env) {
+        if (env.seq <= cur.seq) { return; }
+        cur.seq = env.seq;
+        showEvent(cur, env.event);
+      });
+      if (atEnd) { log.scrollTop = log.scrollHeight; }
+      cur.busy = !!res.running;
+      $("thread-stop").disabled = !cur.busy;
+      var more = res.events && res.events.length && cur.seq < res.last_seq;
+      cur.timer = setTimeout(function () { pollThread(cur); }, more ? 0 : cur.busy ? 700 : 5000);
+    }).catch(function (err) {
+      if (open !== cur) { return; }
+      if (err.status === 404) { closeThread(); loadThreads(); return; }
+      if (err.status === 401) { fail(err); return; }
+      cur.timer = setTimeout(function () { pollThread(cur); }, 5000);
+    });
+  }
+
+  $("thread-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    api("POST", "/v2/threads", { kind: "side", title: $("thread-title").value.trim(), sync_mode: "server" }).then(function (t) {
+      $("thread-title").value = "";
+      loadThreads();
+      openThread(t.id, t.title);
+    }).catch(fail);
+  });
+
+  $("thread-input").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var cur = open;
+    var text = $("thread-text").value.trim();
+    if (!cur || !text) { return; }
+    var bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    var key = Array.prototype.map.call(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+    var button = $("thread-input").querySelector("button[type=submit]");
+    button.disabled = true;
+    api("POST", "/v2/threads/" + encodeURIComponent(cur.id) + "/input", { key: key, text: text }).then(function () {
+      $("thread-text").value = "";
+      pollThread(cur);
+    }).catch(fail).then(function () { button.disabled = false; });
+  });
+
+  $("thread-stop").addEventListener("click", function () {
+    if (open) { api("POST", "/v2/threads/" + encodeURIComponent(open.id) + "/abort", {}).catch(fail); }
   });
 
   function loadDevices() {

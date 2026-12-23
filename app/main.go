@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	gomcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pi"
@@ -37,6 +38,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/control"
 	"agentlite/internal/eval"
+	devexec "agentlite/internal/exec"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
 	"agentlite/internal/modelbroker"
@@ -613,6 +615,24 @@ func start() error {
 		applog.Info("ipc", "control_server_listening", "socket", ctrlSock)
 		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = ctrlSrv.Close() })
 	}
+	// Synced threads bound to this Mac run their tools with the app's own MCP
+	// servers, behind the same permission guard as local sessions.
+	sh.SetDeviceHooks(control.DeviceHooks{
+		CallMCP: func(ctx context.Context, b devexec.Binding, tool string, args map[string]any) (string, bool, error) {
+			core, studio, _ := mcp.SessionServersForKind(sh.SessionIDForThread(b.ThreadID), b.Kind, b.Cwd)
+			return devexec.CallServerTool(ctx, []*gomcp.Server{core, studio}, tool, args)
+		},
+		BeforeToolCall: func(b devexec.Binding, tool string, args map[string]any) (bool, string) {
+			return enforceBeforeToolCall(sh, sh.SessionIDForThread(b.ThreadID), workspaceDir, tool, args)
+		},
+		PersonalAdditions: func(kind string) string {
+			profile := "bot"
+			if kind == "workbench" {
+				profile = "workbench"
+			}
+			return buildPersonalAdditions(profile, agentDir, pluginsDir, settingPath, dir, reg, sh)
+		},
+	})
 	// The team server this Mac hosts (Settings -> Team): bring it back when
 	// it was running at the last quit, and stop it cleanly on the way out.
 	sh.StartHostedTeamServerIfEnabled()

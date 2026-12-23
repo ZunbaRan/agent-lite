@@ -71,6 +71,7 @@ type Shell struct {
 	plugins    *plugin.Registry
 	pb         *pbhost.Host
 
+	synced           syncedState
 	chat             chat
 	frags            fragments
 	pulse            pulseState

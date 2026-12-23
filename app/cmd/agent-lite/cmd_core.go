@@ -382,7 +382,11 @@ func (a *cliApp) cmdSession(args []string) error {
 			if s.ID == res.ActiveID {
 				mark = "*"
 			}
-			fmt.Fprintf(a.out, "%s %-18s %-10s %s (%d msgs)\n", mark, s.ID, s.Kind, s.Title, s.MsgCount)
+			synced := ""
+			if s.Home == control.HomeServer {
+				synced = " [synced: " + s.SyncMode + "]"
+			}
+			fmt.Fprintf(a.out, "%s %-18s %-10s %s (%d msgs)%s\n", mark, s.ID, s.Kind, s.Title, s.MsgCount, synced)
 		}
 		return nil
 
@@ -391,16 +395,27 @@ func (a *cliApp) cmdSession(args []string) error {
 		kind := fs.String("kind", "side", "side or workbench")
 		project := fs.String("project", "", "project slug")
 		dir := fs.String("dir", "", "working directory")
+		titleFlag := fs.String("title", "", "session title")
+		var synced syncedFlag
+		fs.Var(&synced, "synced", "keep the session on the team server: --synced or --synced=mac")
 		if err := parseFlags(fs, args[1:]); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		if title == "" {
+			title = strings.TrimSpace(*titleFlag)
+		}
+		home := ""
+		if synced.mode != "" {
+			home = control.HomeServer
+		}
 		var res control.SessionSummary
 		if _, err := a.client.Do(a.ctx, http.MethodPost, "/v1/sessions/new", control.NewSessionRequest{
 			Kind:    *kind,
 			Title:   title,
 			Project: *project,
 			WorkDir: *dir,
+			Home:    home, SyncMode: synced.mode,
 		}, &res); err != nil {
 			return err
 		}
@@ -409,6 +424,7 @@ func (a *cliApp) cmdSession(args []string) error {
 			return nil
 		}
 		fmt.Fprintf(a.out, "created session %s (%s): %s\n", res.ID, res.Kind, res.Title)
+		a.printSyncedHint(res)
 		return nil
 
 	case "switch":
@@ -441,6 +457,9 @@ func (a *cliApp) cmdSession(args []string) error {
 		fmt.Fprintf(a.out, "deleted session %s\n", res.ID)
 		return nil
 
+	case "promote":
+		return a.cmdSessionPromote(args[1:])
+
 	case "stats":
 		id := a.opts.Session
 		if len(args) >= 2 {
@@ -462,7 +481,7 @@ func (a *cliApp) cmdSession(args []string) error {
 		return nil
 
 	default:
-		return control.ErrInvalidArg("unknown session subcommand: " + args[0] + " (use list|new|switch|delete|stats)")
+		return control.ErrInvalidArg("unknown session subcommand: " + args[0] + " (use list|new|switch|delete|promote|stats)")
 	}
 }
 

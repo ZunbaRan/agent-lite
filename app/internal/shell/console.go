@@ -630,6 +630,7 @@ func (s *Shell) renameWorkbenchSession(id, newTitle string) bool {
 	rec.Title = newTitle
 	rec.UpdatedAt = s.data.Now()
 	s.saveSessions()
+	s.pushSyncedTitle(rec)
 	s.console.renamingSessID = ""
 	s.consoleToast(fmt.Sprintf(s.tr("已重命名为「%s」", "Renamed to %q"), newTitle))
 	return true
@@ -1872,6 +1873,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 														return 500
 													}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 												)
+												s.renderSessionBadge(&wb)
 												if wbShared {
 													ui.Box().Key("c-th-shared-"+wb.ID).Style(
 														style.Width(6), style.Height(6), style.Radius(3),
@@ -1954,6 +1956,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 										return 500
 									}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 								)
+								s.renderSessionBadge(&side)
 								if sideShared {
 									ui.Box().Key("c-side-shared-"+side.ID).Style(
 										style.Width(6), style.Height(6), style.Radius(3),
@@ -2680,6 +2683,9 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					if s.console.attachMenuOpen {
 						s.consoleAttachPopover()
 					}
+
+					// Where the session lives (only while a team server is connected)
+					s.renderScopePill()
 
 					// Pending AppShot images, Side Task quote pills & queued status badge
 					s.consoleComposerMetaStripEnhanced()

@@ -112,6 +112,23 @@ type Config struct {
 	// when it differs from the block of the previous turn. nil keeps today's
 	// behaviour.
 	ProjectUpdate func() string
+
+	// RoutedBuiltins replaces the built-in read/bash/edit/write with tools of
+	// the same names and schemas that run elsewhere (exec.RoutedCodingTools) or
+	// under a guard of their own. Background workers and subagents get the same
+	// tools, so no child of the session touches this machine's disk behind the
+	// router's back. Empty keeps the built-in tools.
+	RoutedBuiltins []piagent.Tool
+	// DevicesDigest returns the [devices] block: which device the session's
+	// tools run on and whether it is connected. It is delivered on the
+	// transcript side, only when it differs from the previous turn's.
+	DevicesDigest func() string
+	// DeviceReport returns the [device_report] block of late tool outcomes, and
+	// forgets it: the block is delivered once.
+	DeviceReport func() string
+	// CacheKey optionally names the prompt prefix this session shares with
+	// others. Providers that route by session ID receive it as such.
+	CacheKey string
 }
 
 type statsCache struct {
@@ -240,7 +257,7 @@ func New(cfg Config) *Backend {
 				Source: "in-memory",
 			})
 		}
-		enableBuiltin := true
+		enableBuiltin := len(cfg.RoutedBuiltins) == 0
 		enableMCP := false
 		maxConc := cfg.MaxBGConcurrency
 		if maxConc <= 0 {
@@ -267,6 +284,7 @@ func New(cfg Config) *Backend {
 			EnableBuiltinTools: &enableBuiltin, // enable read/bash/edit/write alongside MCP tools
 			NoMCP:              &enableMCP,
 			ExtraMCPEntries:    workerMCP,
+			CustomTools:        cfg.RoutedBuiltins,
 			WorkerExtensions:   workerExts,
 			StreamFn:           cfg.StreamFn,
 		})
@@ -320,6 +338,7 @@ func New(cfg Config) *Backend {
 			DefaultContext:  subagent.ContextFresh,
 			ArtifactDir:     subArtifactDir,
 			Env:             subEnv,
+			CustomTools:     cfg.RoutedBuiltins,
 			ChildExtensions: childExts,
 			StreamFn:        cfg.StreamFn,
 		})
@@ -341,6 +360,7 @@ func New(cfg Config) *Backend {
 		lastBGDigest := ""
 		lastPrefixHash := ""
 		lastProjectUpdate := ""
+		lastDevices := ""
 		firstTurnMessages := cfg.FirstTurnMessages
 		projectUpdate := cfg.ProjectUpdate
 		inlineExts = append(inlineExts, extensions.NewExtension("kv-cache-prefix-freeze", func(api extensions.API) error {
@@ -349,6 +369,7 @@ func New(cfg Config) *Backend {
 				lastBGDigest = ""
 				lastPrefixHash = ""
 				lastProjectUpdate = ""
+				lastDevices = ""
 				pfMu.Unlock()
 				stats.invalidate()
 				return nil
@@ -356,7 +377,8 @@ func New(cfg Config) *Backend {
 			api.OnBeforeAgentStart(func(ctx extensions.Context, ev extensions.BeforeAgentStartEvent) (*extensions.BeforeAgentStartResult, error) {
 				// tail collects this turn's transcript-side messages. Only one
 				// custom message can be returned, so they are concatenated in a
-				// fixed order: member profile, project update, background tasks.
+				// fixed order: member profile, project update, devices, device
+				// report, background tasks.
 				var tail []string
 				tailType := ""
 				if firstTurnMessages != nil {
@@ -377,6 +399,29 @@ func New(cfg Config) *Backend {
 						tail = append(tail, upd)
 						if tailType == "" {
 							tailType = "project_update"
+						}
+					}
+				}
+				if cfg.DevicesDigest != nil {
+					// Presence can return to an earlier state, so only the previous
+					// block counts, not whether the transcript has the same text.
+					dev := strings.TrimSpace(cfg.DevicesDigest())
+					pfMu.Lock()
+					devChanged := dev != lastDevices
+					lastDevices = dev
+					pfMu.Unlock()
+					if devChanged && dev != "" {
+						tail = append(tail, dev)
+						if tailType == "" {
+							tailType = "devices"
+						}
+					}
+				}
+				if cfg.DeviceReport != nil {
+					if rep := strings.TrimSpace(cfg.DeviceReport()); rep != "" {
+						tail = append(tail, rep)
+						if tailType == "" {
+							tailType = "device_report"
 						}
 					}
 				}
@@ -526,7 +571,10 @@ func New(cfg Config) *Backend {
 		Model:              cfg.Model,
 		Thinking:           cfg.Thinking,
 		SystemPrompt:       cfg.SystemPrompt,
-		BuiltinTools:       true, // enable built-in read/bash/edit/write alongside MCP tools
+		// The built-in read/bash/edit/write alongside MCP tools, or the same
+		// four, routed.
+		BuiltinTools:       len(cfg.RoutedBuiltins) == 0,
+		CustomTools:        cfg.RoutedBuiltins,
 		NoContextFiles:     true, // never read host AGENTS.md/CLAUDE.md
 		NoSkills:           true, // Agent Lite uses its own progressive skill_read catalog
 		NoPromptTemplates:  true,

@@ -56,8 +56,8 @@ type SessionRecord struct {
 	// Additive fields of the multi-user / project layout work. All are
 	// omitempty: a record written by v0.10.1 loads unchanged and a record that
 	// never sets them serializes exactly as before.
-	Home        string `json:"home,omitempty"`         // "" (this device) | "server"
-	SyncMode    string `json:"sync_mode,omitempty"`    // "" | "mirror" | "remote"
+	Home        string `json:"home,omitempty"`         // "" (Local Only) | "server" (synced)
+	SyncMode    string `json:"sync_mode,omitempty"`    // of a synced session: "server" | "device"
 	ServerID    string `json:"server_id,omitempty"`    // the thread's ID on its home server
 	BoundDevice string `json:"bound_device,omitempty"` // device a server-home thread runs its tools on
 	// AnchorProject is the project the thread was created for. With
@@ -1591,6 +1591,9 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 		}
 	}
 	id := fmt.Sprintf("side-%d", now.UnixNano()%1e9)
+	for seq := 1; s.sessionByID(id) != nil; seq++ {
+		id = fmt.Sprintf("side-%d-%d", now.UnixNano()%1e9, seq)
+	}
 	slug := memory.SanitizeSlug(eventSlug)
 	var mounts []string
 	if slug != "" {
@@ -1646,36 +1649,7 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 	s.rankChips()
 	s.saveSessions()
 
-	targetBackend := s.backendForSession(id)
-	effModel, effThinking := s.EffectiveSessionModelThinking(id)
-	if sc, ok := targetBackend.(agent.SessionController); ok {
-		doneInit := s.beginSessionInit(id)
-		go func() {
-			mu := s.sessionLock(id)
-			mu.Lock()
-			defer mu.Unlock()
-			defer doneInit()
-			if f, err := sc.NewSessionFile(title); err == nil && f != "" {
-				s.markSessionBackendBound(id, f)
-				s.onMain(func() {
-					for i := range s.sess.records {
-						if s.sess.records[i].ID == id {
-							s.sess.records[i].SessionFile = f
-							s.saveSessions()
-							break
-						}
-					}
-				})
-			} else {
-				s.markSessionBackendBound(id, "")
-			}
-			if effModel != "" || effThinking != "" {
-				_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
-			}
-		}()
-	} else if s.backendFactory == nil && targetBackend != nil {
-		go targetBackend.NewSession()
-	}
+	s.startLocalSession(id, title)
 	s.focusInput = true
 	s.invalidate()
 	// Never trigger an unsolicited auto-greeting LLM turn on brand-new Console
@@ -1943,6 +1917,10 @@ func (s *Shell) deleteSideChat(id string) {
 	rec := s.sess.records[idx]
 	mounts := normalizedMounts(&rec)
 	transcript := s.collectSessionTranscript(id, rec)
+	if isSyncedRec(&rec) {
+		s.deleteSyncedThread(rec.ServerID)
+		transcript = "" // a synced thread's words are not copied into project notes
+	}
 	if !rec.Promoted && len(mounts) > 0 && rec.MsgCount >= 4 && s.mem != nil && s.distiller != nil && transcript != "" {
 		boundSlug := mounts[0]
 		go func(r SessionRecord, tr, targetSlug string) {

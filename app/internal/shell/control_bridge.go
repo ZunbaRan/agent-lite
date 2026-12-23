@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -740,6 +741,9 @@ func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRe
 	if kind != "side" && kind != "workbench" {
 		return control.SessionSummary{}, control.ErrInvalidArg("kind must be side or workbench")
 	}
+	if req.Home == control.HomeServer {
+		return b.newSyncedSession(ctx, kind, req)
+	}
 	// A session created for a project is anchored before its backend starts;
 	// when that is not possible both entry points fall back to a dynamic mount.
 	proj := memory.SanitizeSlug(req.AnchorProject)
@@ -841,6 +845,9 @@ func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.D
 }
 
 func (b *ControlBridge) SessionMessages(ctx context.Context, id string, limit int) (control.SessionMessagesResponse, error) {
+	if resp, ok, err := b.syncedMessages(ctx, id, limit); ok {
+		return resp, err
+	}
 	var resp control.SessionMessagesResponse
 	var retErr error
 	b.s.runOnUI(func() {
@@ -1378,7 +1385,11 @@ func (b *ControlBridge) MountProject(ctx context.Context, projectID, sessionID s
 			sessionID = b.s.activeSessID()
 		}
 		if err := b.s.MountProject(sessionID, projectID); err != nil {
-			retErr = control.ErrNotFound(err.Error())
+			if errors.Is(err, project.ErrVault) {
+				retErr = control.ErrInvalidArg(err.Error())
+			} else {
+				retErr = control.ErrNotFound(err.Error())
+			}
 			return
 		}
 		resp = control.ProjectMountResponse{

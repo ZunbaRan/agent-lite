@@ -30,6 +30,10 @@ const (
 	ActionPrompt    ScheduleAction = "prompt"     // run an agent prompt (also drives Prompt-based web monitoring & watches)
 	ActionWikiDream ScheduleAction = "wiki_dream" // run Knowledge-Wiki Analyzer->Organizer dreaming pass
 	ActionIdeasScan ScheduleAction = "ideas_scan" // built-in hourly read-all / write-ideas-only background analyzer
+
+	// ActionProjectRefresh copies an external document into a Team Project's
+	// sources/ when it changed. It runs on the team server, without a model.
+	ActionProjectRefresh ScheduleAction = "project_refresh"
 )
 
 const (
@@ -94,6 +98,23 @@ type ScheduledTask struct {
 	LastError         string              `json:"last_error,omitempty"`
 	History           []ScheduleRunRecord `json:"history,omitempty"`
 	CreatedAt         time.Time           `json:"created_at"`
+
+	// Set on the automations of a Team Project, which live on the team server
+	// and never in schedules.json.
+	ProjectID string          `json:"project_id,omitempty"`
+	RunsOn    string          `json:"runs_on,omitempty"` // "" (this device) | "server"
+	Refresh   *ProjectRefresh `json:"refresh,omitempty"` // for "project_refresh"
+}
+
+// RunsOnServer is the ScheduledTask.RunsOn of a project automation.
+const RunsOnServer = "server"
+
+// ProjectRefresh says what a project_refresh keeps up to date. Exactly one of
+// URLOrPath and Content is set.
+type ProjectRefresh struct {
+	URLOrPath string `json:"url_or_path,omitempty"` // http(s) URL, or a file of the same project
+	Content   string `json:"content,omitempty"`     // the text itself
+	Target    string `json:"target"`                // "sources/<name>"
 }
 
 // EffectiveMode returns "check_script" or "prompt" (defaulting legacy empty Mode to "prompt").

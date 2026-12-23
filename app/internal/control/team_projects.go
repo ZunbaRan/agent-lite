@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	"agentlite/internal/exec"
 	"agentlite/internal/hybrid/link"
 	"agentlite/internal/hybrid/wire"
 	"agentlite/internal/memory"
@@ -82,16 +84,28 @@ func (h *TeamDevice) connectProjects(cfg ServerClientConfig) {
 	// Stopping the link cancels a sync it started, so Stop never waits on
 	// the network.
 	base, stop := context.WithCancel(context.Background())
+	executor := h.Executor()
 	lnk := link.New(link.Options{
 		URL: cfg.URL, Token: cfg.Token, DeviceID: cfg.DeviceID,
+		AppVersion: AppVersion, DeviceName: cfg.DeviceName, Platform: runtime.GOOS,
+		Roles:    []string{wire.RoleClient, wire.RoleExecutor},
+		ToolHash: exec.ToolHash(), L1Hash: CanonicalL1Hash(),
+		OnWelcome: executor.HandleWelcome,
+		OnCall:    executor.HandleCall,
+		OnCancel:  executor.HandleCancel,
 		OnConnect: func(wire.Welcome) {
 			ctx, cancel := context.WithTimeout(base, 2*time.Minute)
 			defer cancel()
+			h.syncThreads(ctx)
 			_ = team.SyncAll(ctx)
 		},
 		OnChanged: func(c wire.Changed) {
 			ctx, cancel := context.WithTimeout(base, 2*time.Minute)
 			defer cancel()
+			if c.Kind == wire.KindThreads || c.Kind == wire.KindDevices {
+				h.syncThreads(ctx)
+				return
+			}
 			team.HandleChanged(ctx, c.Kind, c.ID, c.Seq)
 		},
 	})
@@ -128,6 +142,12 @@ func (h *TeamDevice) Close() {
 		return
 	}
 	h.stopLink()
+	h.mu.Lock()
+	executor := h.executor
+	h.mu.Unlock()
+	if executor != nil {
+		executor.Close()
+	}
 }
 
 // LinkConnected reports whether the WebSocket link is up.

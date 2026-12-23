@@ -27,6 +27,15 @@ type Actor struct {
 	UID         string
 	Handle      string
 	DisplayName string
+
+	system bool // see AutomationActor
+}
+
+// AutomationActor is who the server writes as when it runs a project's own
+// automations. It is an editor of every project and stands for no user, so
+// nothing personal can reach a project through it.
+func AutomationActor() Actor {
+	return Actor{UID: "automation", Handle: "automation", DisplayName: "Automation", system: true}
 }
 
 // At returns the actor as it is written into files: "@handle".

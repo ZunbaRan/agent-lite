@@ -57,6 +57,9 @@ type ControlBridge struct {
 
 // NewControlBridge wraps s as a live control.Backend.
 func NewControlBridge(s *Shell, dataDir, sockPath string) *ControlBridge {
+	// The team routes (team_server_bridge.go) and Settings -> Team keep
+	// server_client.json in the same data directory the socket reports.
+	s.SetTeamDataDir(dataDir)
 	return &ControlBridge{s: s, dataDir: dataDir, sockPath: sockPath}
 }
 

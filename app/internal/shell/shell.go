@@ -207,6 +207,10 @@ type Shell struct {
 	backendFactory BackendFactory
 	scriptCheck    shellScriptCheckState
 
+	// the embedded team server and this device's team connection
+	// (team_server_bridge.go, team_server_gui.go)
+	team teamServerState
+
 	// background task delegation (bgtasks.go) & message routing (routing.go)
 	bgWakeupTurn   bool
 	bgDismissedSig string

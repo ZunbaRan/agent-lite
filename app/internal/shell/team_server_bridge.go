@@ -1,0 +1,237 @@
+package shell
+
+import (
+	"context"
+	"log"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"agentlite/internal/control"
+	"agentlite/internal/serve"
+)
+
+// The desktop app's side of the team server.
+//
+// All of it goes through one control.TeamDevice per Shell: the same value
+// control.Headless uses. It reads and writes <dataDir>/server_client.json and
+// drives one embedded serve.Host. Settings -> Team (team_server_gui.go) and
+// the live control socket (ControlBridge, below) share that one TeamDevice,
+// so `agent-lite server ...` talking to the running app and the buttons in
+// the app see and change the same hosted server and the same connection.
+
+// teamServerState is the Shell's team server state. core fields are guarded
+// by mu; ui belongs to the UI thread.
+type teamServerState struct {
+	mu       sync.Mutex
+	dataDir  string        // explicit data directory; "" derives it from the Shell
+	hostOpts serve.Options // FakeAgent and Logf for the embedded host (tests)
+	host     *serve.Host
+	dev      *control.TeamDevice
+	devDir   string
+
+	// inline runs team actions and refreshes on the calling goroutine
+	// instead of a worker (tests).
+	inline bool
+
+	ui teamUIState
+}
+
+// teamCore returns the Shell's TeamDevice, its embedded host and the data
+// directory they use, creating them on first use.
+func (s *Shell) teamCore() (*control.TeamDevice, *serve.Host, string) {
+	t := &s.team
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.host == nil {
+		t.host = serve.NewHost(t.hostOpts)
+	}
+	dir := strings.TrimSpace(t.dataDir)
+	if dir == "" && s.dir != nil && s.dir.Path() != "" {
+		// The app keeps its stores in <userData>/data; server_client.json
+		// lives next to setting.json, in <userData>.
+		dir = filepath.Dir(s.dir.Path())
+	}
+	if dir == "" {
+		dir = control.DefaultDataDir()
+	}
+	if t.dev == nil || t.devDir != dir {
+		t.dev = control.NewTeamDevice(dir, t.host)
+		t.devDir = dir
+	}
+	return t.dev, t.host, dir
+}
+
+// SetTeamDataDir sets the directory that holds server_client.json. It is
+// ignored while the embedded server runs: the running server and the stored
+// preferences must stay in one place.
+func (s *Shell) SetTeamDataDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	t := &s.team
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.host != nil && t.host.Server() != nil {
+		return
+	}
+	t.dataDir = dir
+}
+
+// teamChanged tells the Settings -> Team cards that the team state changed
+// outside of them (the control socket, startup) so that they reload.
+func (s *Shell) teamChanged() {
+	s.onMain(func() { s.team.ui.loaded = false })
+}
+
+// teamHostAndJoin starts the embedded team server if it is not running and
+// connects this device to it as its admin, with no code typed.
+func (s *Shell) teamHostAndJoin(ctx context.Context, req control.HostServerStartRequest) (control.HostServerStatusResponse, error) {
+	dev, _, _ := s.teamCore()
+	req.JoinAsAdmin = true
+	return dev.HostServerStart(ctx, req)
+}
+
+// HostTeamServerAsAdmin is the one-click "Host & Auto-Join as Local Admin":
+// it starts the embedded team server (empty request fields fall back on the
+// stored preferences), registers this Mac as an admin device through
+// Server.EnsureLocalAdminDevice, stores the token in server_client.json and
+// refreshes Settings -> Team. With the server already running it only joins.
+func (s *Shell) HostTeamServerAsAdmin(ctx context.Context, req control.HostServerStartRequest) (control.HostServerStatusResponse, error) {
+	st, err := s.teamHostAndJoin(ctx, req)
+	s.teamChanged()
+	return st, err
+}
+
+// StartHostedTeamServerIfEnabled starts the embedded team server in the
+// background when the stored preference says it is hosted here (it is set by
+// starting the server and cleared by stopping it). Off by default.
+func (s *Shell) StartHostedTeamServerIfEnabled() {
+	dev, _, dir := s.teamCore()
+	if !control.LoadServerClient(dir).Host.Enabled {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := dev.HostServerStart(ctx, control.HostServerStartRequest{}); err != nil {
+			log.Printf("team server: start at launch: %v", err)
+		}
+		s.teamChanged()
+	}()
+}
+
+// Close stops the embedded team server, if one runs. The stored "hosted
+// here" preference is kept, so the next launch hosts it again. Call it when
+// the app quits.
+func (s *Shell) Close() {
+	t := &s.team
+	t.mu.Lock()
+	host := t.host
+	t.mu.Unlock()
+	if host == nil {
+		return
+	}
+	if _, err := host.HostStop(); err != nil {
+		log.Printf("team server: stop: %v", err)
+	}
+}
+
+// teamPrimaryURL is the address to hand to teammates: the first LAN URL of
+// the hosted server, or its local URL when it is not reachable from the LAN.
+func teamPrimaryURL(h control.HostServerStatusResponse) string {
+	if len(h.LANURLs) > 0 {
+		return h.LANURLs[0]
+	}
+	return h.LocalURL
+}
+
+// teamShareURL returns the address a teammate should use for the server this
+// device is connected to. The device that hosts the server is connected over
+// loopback, which is of no use to anyone else: for it the hosted server's
+// LAN address is returned.
+func (s *Shell) teamShareURL(connURL, connServerID string) string {
+	_, host, _ := s.teamCore()
+	if connServerID != "" && host.Server() != nil {
+		if hs := host.HostStatus(); hs.Running && hs.ServerID == connServerID {
+			if u := teamPrimaryURL(hs); u != "" {
+				return u
+			}
+		}
+	}
+	return connURL
+}
+
+func teamJoinCommand(url, code string) string {
+	return "agent-lite server join " + url + " --code " + code
+}
+
+// ---------- control.TeamBackend ----------
+
+var _ control.TeamBackend = (*ControlBridge)(nil)
+
+func (b *ControlBridge) teamDevice() *control.TeamDevice {
+	dev, _, _ := b.s.teamCore()
+	return dev
+}
+
+func (b *ControlBridge) ServerStatus(ctx context.Context) (control.ServerStatusResponse, error) {
+	return b.teamDevice().ServerStatus(ctx)
+}
+
+func (b *ControlBridge) ServerJoin(ctx context.Context, req control.ServerJoinRequest) (control.ServerStatusResponse, error) {
+	res, err := b.teamDevice().ServerJoin(ctx, req)
+	b.s.teamChanged()
+	return res, err
+}
+
+func (b *ControlBridge) ServerLeave(ctx context.Context, deleteReplicas bool) (control.ServerStatusResponse, error) {
+	res, err := b.teamDevice().ServerLeave(ctx, deleteReplicas)
+	b.s.teamChanged()
+	return res, err
+}
+
+func (b *ControlBridge) ServerCreateInvite(ctx context.Context, req control.ServerInviteRequest) (control.ServerInvite, error) {
+	inv, err := b.teamDevice().ServerCreateInvite(ctx, req)
+	if err != nil {
+		return inv, err
+	}
+	if inv.Code != "" {
+		_, _, dir := b.s.teamCore()
+		cfg := control.LoadServerClient(dir)
+		inv.JoinCommand = teamJoinCommand(b.s.teamShareURL(cfg.URL, cfg.ServerID), inv.Code)
+	}
+	return inv, nil
+}
+
+func (b *ControlBridge) ServerListUsers(ctx context.Context) ([]control.ServerUser, error) {
+	return b.teamDevice().ServerListUsers(ctx)
+}
+
+func (b *ControlBridge) ServerListDevices(ctx context.Context) ([]control.ServerDevice, error) {
+	return b.teamDevice().ServerListDevices(ctx)
+}
+
+func (b *ControlBridge) ServerRevokeDevice(ctx context.Context, deviceID string) (control.DeleteResponse, error) {
+	res, err := b.teamDevice().ServerRevokeDevice(ctx, deviceID)
+	b.s.teamChanged()
+	return res, err
+}
+
+func (b *ControlBridge) HostServerStatus(ctx context.Context) (control.HostServerStatusResponse, error) {
+	return b.teamDevice().HostServerStatus(ctx)
+}
+
+func (b *ControlBridge) HostServerStart(ctx context.Context, req control.HostServerStartRequest) (control.HostServerStatusResponse, error) {
+	res, err := b.teamDevice().HostServerStart(ctx, req)
+	b.s.teamChanged()
+	return res, err
+}
+
+func (b *ControlBridge) HostServerStop(ctx context.Context) (control.HostServerStatusResponse, error) {
+	res, err := b.teamDevice().HostServerStop(ctx)
+	b.s.teamChanged()
+	return res, err
+}

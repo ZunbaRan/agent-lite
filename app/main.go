@@ -612,6 +612,10 @@ func start() error {
 		applog.Info("ipc", "control_server_listening", "socket", ctrlSock)
 		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = ctrlSrv.Close() })
 	}
+	// The team server this Mac hosts (Settings -> Team): bring it back when
+	// it was running at the last quit, and stop it cleanly on the way out.
+	sh.StartHostedTeamServerIfEnabled()
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { sh.Close() })
 	if managed != nil && hasKey && piOK {
 		if err := managed.Start(); err != nil {
 			log.Printf("agent start: %v", err)

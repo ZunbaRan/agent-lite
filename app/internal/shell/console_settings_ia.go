@@ -557,7 +557,7 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			TabLabel: s.settingsTabLabel("team"),
 			Title:    s.tr("对外助理名称与局域网 A2A 协同", "Assistant Name & LAN A2A Collaboration"),
 			Subtitle: s.tr("当前对外名称：", "Current name: ") + st.EffectiveAgentName(),
-			Synonyms: "a2a name identity agent lan peer 助理名称 名字 对外名称 身份 局域网 协同 同伴",
+			Synonyms: "a2a name identity agent lan peer 助理名称 名字 对外名称 身份 局域网 协同 同伴 团队服务端 邀请码",
 		},
 		{
 			ID:       "rules-optional",

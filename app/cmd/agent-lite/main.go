@@ -317,7 +317,7 @@ Commands:
   quick     <expr>
 
 Team server:
-  serve     [--listen :19880] [--data <dir>] [--name "Team Server"] [--server-shell on|off] [--idle-unload 30m]
+  serve     [--listen :19880] [--data <dir>] [--name "Agent Lite Team"] [--server-shell on|off] [--idle-unload 30m]
             Run a multi-user team server in the foreground (web console at its address)
   server    join <url> --code <code> [--name <display>] [--handle <handle>]
             status | leave | invite [--role member|admin] [--ttl 72h]

@@ -3967,6 +3967,9 @@ func (s *Shell) consoleSettingsTeamTab() {
 	node := s.A2ANode()
 	peers := node.Peers()
 
+	// Team server: host one on this Mac, and connect to one (team_server_gui.go)
+	s.renderTeamServerCards(s.currentSurfaceHost())
+
 	// Local Agent Identity + LAN A2A Status Card (unified setting item renderer)
 	s.renderSettingItem("a2a-name", s.currentSurfaceHost())
 

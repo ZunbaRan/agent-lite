@@ -30,7 +30,7 @@ const ServerClientFile = "server_client.json"
 // Defaults of a hosted team server.
 const (
 	DefaultServerListen     = ":19880"
-	DefaultServerName       = "Team Server"
+	DefaultServerName       = "Agent Lite Team"
 	DefaultServerIdleUnload = "30m"
 )
 
@@ -443,6 +443,26 @@ func (h *TeamDevice) ServerCreateInvite(ctx context.Context, req ServerInviteReq
 	}
 	if inv.Code != "" {
 		// The command a teammate runs, with the address this device uses.
+		inv.JoinCommand = "agent-lite server join " + cfg.URL + " --code " + inv.Code
+	}
+	return inv, nil
+}
+
+// ServerCreateDeviceInvite asks the connected server for a short-lived code
+// that adds another device to this device's own user. It is not part of
+// TeamBackend: the desktop app calls it directly.
+func (h *TeamDevice) ServerCreateDeviceInvite(ctx context.Context) (ServerInvite, error) {
+	cfg := h.loadServerClient()
+	cli, err := h.teamClient(cfg)
+	if err != nil {
+		return ServerInvite{}, err
+	}
+	defer cli.Close()
+	var inv ServerInvite
+	if _, err := cli.Do(ctx, http.MethodPost, "/v2/auth/device-invites", nil, &inv); err != nil {
+		return ServerInvite{}, err
+	}
+	if inv.Code != "" {
 		inv.JoinCommand = "agent-lite server join " + cfg.URL + " --code " + inv.Code
 	}
 	return inv, nil

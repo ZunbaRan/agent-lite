@@ -1,0 +1,661 @@
+package serve
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"agentlite/internal/applog"
+	"agentlite/internal/control"
+	"agentlite/internal/lanhub"
+)
+
+// Options configures a Server.
+type Options struct {
+	// DataDir is the server's data directory (server.json, server.db,
+	// users/<uid>/). Required.
+	DataDir string
+	// Listen is the TCP address, such as ":19880" or "127.0.0.1:0".
+	// Empty means control.DefaultServerListen.
+	Listen string
+	// Name is the server's display name. Empty keeps the stored name.
+	Name string
+	// ServerShell allows the shell tool for server-side agents. Off by
+	// default: every user's directory belongs to one OS user.
+	ServerShell bool
+	// IdleUnload is how long an idle tenant stays loaded. 0 means
+	// DefaultIdleUnload; a negative value never unloads.
+	IdleUnload time.Duration
+	// FakeAgent gives tenants the fake agent backend (tests).
+	FakeAgent bool
+	// Logf receives one line per notable event. nil logs through applog.
+	Logf func(format string, args ...any)
+}
+
+// Server is one team server instance. See the package comment.
+type Server struct {
+	opts    Options
+	dataDir string
+	meta    Meta
+	db      *sql.DB
+	tenants *tenantSet
+
+	clockMu sync.RWMutex
+	clock   func() time.Time
+
+	// mu guards the small in-memory state below.
+	mu               sync.Mutex
+	seen             map[string]time.Time
+	redeemFails      map[string][]time.Time
+	bootstrapCode    string
+	bootstrapExpires time.Time
+
+	// lifeMu guards the listener lifecycle.
+	lifeMu    sync.Mutex
+	ln        net.Listener
+	httpSrv   *http.Server
+	startedAt time.Time
+	stopped   bool
+	stopCh    chan struct{}
+	wg        sync.WaitGroup
+}
+
+// New opens (creating on first use) the data directory: server.json,
+// server.db and, while no user exists, a fresh bootstrap code. It does not
+// listen; call Start. Always pair New with Stop, which closes the database.
+func New(opts Options) (*Server, error) {
+	dataDir := strings.TrimSpace(opts.DataDir)
+	if dataDir == "" {
+		return nil, errors.New("serve: a data directory is required")
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(opts.Listen) == "" {
+		opts.Listen = control.DefaultServerListen
+	}
+	if err := os.MkdirAll(filepath.Join(abs, "users"), 0o700); err != nil {
+		return nil, fmt.Errorf("serve: create data directory: %w", err)
+	}
+	meta, err := loadOrCreateMeta(abs, opts.Name, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("serve: %w", err)
+	}
+	db, err := openDB(filepath.Join(abs, "server.db"))
+	if err != nil {
+		return nil, fmt.Errorf("serve: %w", err)
+	}
+	s := &Server{
+		opts:        opts,
+		dataDir:     abs,
+		meta:        meta,
+		db:          db,
+		clock:       time.Now,
+		seen:        map[string]time.Time{},
+		redeemFails: map[string][]time.Time{},
+		stopCh:      make(chan struct{}),
+	}
+	s.tenants = newTenantSet(s)
+	if err := s.ensureBootstrap(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("serve: bootstrap: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Server) now() time.Time {
+	s.clockMu.RLock()
+	fn := s.clock
+	s.clockMu.RUnlock()
+	return fn()
+}
+
+// setClock replaces the clock (tests).
+func (s *Server) setClock(fn func() time.Time) {
+	s.clockMu.Lock()
+	s.clock = fn
+	s.clockMu.Unlock()
+}
+
+func (s *Server) logf(format string, args ...any) {
+	if s.opts.Logf != nil {
+		s.opts.Logf(format, args...)
+		return
+	}
+	applog.Info("serve", fmt.Sprintf(format, args...))
+}
+
+func (s *Server) idleUnload() time.Duration {
+	if s.opts.IdleUnload == 0 {
+		return DefaultIdleUnload
+	}
+	return s.opts.IdleUnload
+}
+
+// Start binds the listener and serves in the background. Calling it on a
+// running server does nothing; a stopped server cannot be started again
+// (make a new one).
+func (s *Server) Start() error {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if s.stopped {
+		return errServerStopped
+	}
+	if s.ln != nil {
+		return nil
+	}
+	ln, err := net.Listen("tcp", s.opts.Listen)
+	if err != nil {
+		return fmt.Errorf("serve: listen %s: %w", s.opts.Listen, err)
+	}
+	s.ln = ln
+	s.startedAt = s.now()
+	s.httpSrv = &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	httpSrv := s.httpSrv
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			s.logf("listener stopped: %v", err)
+		}
+	}()
+	if idle := s.idleUnload(); idle > 0 {
+		every := idle / 2
+		if every < time.Second {
+			every = time.Second
+		}
+		if every > time.Minute {
+			every = time.Minute
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			tick := time.NewTicker(every)
+			defer tick.Stop()
+			for {
+				select {
+				case <-s.stopCh:
+					return
+				case <-tick.C:
+					if n := s.tenants.unloadIdle(idle); n > 0 {
+						s.logf("unloaded %d idle tenant(s)", n)
+					}
+				}
+			}
+		}()
+	}
+	s.logf("team server %q listening on %s", s.meta.Name, ln.Addr())
+	return nil
+}
+
+// Stop shuts the server down: it stops accepting, gives requests in flight
+// five seconds, closes every tenant and the database. It is safe to call
+// more than once and on a server that was never started.
+func (s *Server) Stop() error {
+	s.lifeMu.Lock()
+	if s.stopped {
+		s.lifeMu.Unlock()
+		return nil
+	}
+	s.stopped = true
+	httpSrv := s.httpSrv
+	close(s.stopCh)
+	s.lifeMu.Unlock()
+
+	var err error
+	if httpSrv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if serr := httpSrv.Shutdown(ctx); serr != nil {
+			_ = httpSrv.Close() // requests still running, such as a chat stream
+		}
+		cancel()
+	}
+	s.wg.Wait()
+	s.tenants.closeAll()
+	if cerr := s.db.Close(); cerr != nil {
+		err = cerr
+	}
+	return err
+}
+
+// Running reports whether the listener is up.
+func (s *Server) Running() bool {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	return s.ln != nil && !s.stopped
+}
+
+// Addr returns the bound address ("127.0.0.1:54321"), or "" before Start.
+func (s *Server) Addr() string {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if s.ln == nil {
+		return ""
+	}
+	return s.ln.Addr().String()
+}
+
+// Meta returns the server's identity (server.json).
+func (s *Server) Meta() Meta { return s.meta }
+
+// DataDir returns the absolute data directory.
+func (s *Server) DataDir() string { return s.dataDir }
+
+// hostPort returns the host and port to describe the server by: the bound
+// address once listening, the configured one before.
+func (s *Server) hostPort() (host, port string) {
+	addr := s.Addr()
+	if addr == "" {
+		addr = s.opts.Listen
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", ""
+	}
+	return host, port
+}
+
+func allInterfaces(host string) bool {
+	if host == "" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
+}
+
+func loopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// LocalURL returns the URL for a client on the same machine.
+func (s *Server) LocalURL() string {
+	host, port := s.hostPort()
+	if port == "" {
+		return ""
+	}
+	if allInterfaces(host) || loopbackHost(host) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+// LANURLs returns the URLs teammates on the local network can reach: one per
+// LAN IPv4 address when listening on every interface, the bound address when
+// it is a specific one, and none when it is loopback only.
+func (s *Server) LANURLs() []string {
+	host, port := s.hostPort()
+	if port == "" {
+		return nil
+	}
+	switch {
+	case allInterfaces(host):
+		ips := lanhub.DetectLANIPv4s()
+		out := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			out = append(out, "http://"+net.JoinHostPort(ip, port))
+		}
+		return out
+	case loopbackHost(host):
+		return nil
+	default:
+		return []string{"http://" + net.JoinHostPort(host, port)}
+	}
+}
+
+// PrimaryURL is the address to print in a join command: the first LAN URL,
+// or the local one when the server is not reachable from the network.
+func (s *Server) PrimaryURL() string {
+	if urls := s.LANURLs(); len(urls) > 0 {
+		return urls[0]
+	}
+	return s.LocalURL()
+}
+
+// StatusSnapshot describes the server for a status line or a settings page.
+func (s *Server) StatusSnapshot() control.HostServerStatusResponse {
+	s.lifeMu.Lock()
+	running := s.ln != nil && !s.stopped
+	started := s.startedAt
+	stopped := s.stopped
+	s.lifeMu.Unlock()
+
+	st := control.HostServerStatusResponse{
+		Supported:   true,
+		Running:     running,
+		Listen:      s.opts.Listen,
+		Addr:        s.Addr(),
+		DataDir:     s.dataDir,
+		Name:        s.meta.Name,
+		ServerID:    s.meta.ServerID,
+		ServerShell: s.opts.ServerShell,
+		IdleUnload:  s.idleUnload().String(),
+	}
+	if s.opts.IdleUnload < 0 {
+		st.IdleUnload = "never"
+	}
+	if running {
+		st.LocalURL = s.LocalURL()
+		st.LANURLs = s.LANURLs()
+		st.StartedAt = started.UTC().Format(time.RFC3339)
+	}
+	if stopped {
+		return st // the database is closed
+	}
+	st.BootstrapCode = s.BootstrapCode()
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE status = 'active'`).Scan(&st.Users)
+	_ = s.db.QueryRow(`SELECT COUNT(DISTINCT device_id) FROM auth_tokens WHERE revoked_at IS NULL`).Scan(&st.Devices)
+	st.OnlineUsers = len(s.onlineSet())
+	st.LoadedTenants = len(s.tenants.loaded())
+	return st
+}
+
+// Info is the public description served at GET /v2/info.
+func (s *Server) Info() control.ServerInfo {
+	return control.ServerInfo{
+		ServerID:       s.meta.ServerID,
+		Name:           s.meta.Name,
+		Version:        control.AppVersion,
+		LANURLs:        s.LANURLs(),
+		NeedsBootstrap: s.BootstrapCode() != "",
+	}
+}
+
+// ---------- HTTP ----------
+
+// Handler returns the server's HTTP handler. Start serves it; tests and
+// embedders may mount it themselves.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if pv := recover(); pv != nil {
+				applog.LogPanic("serve", pv)
+				writeError(w, control.ErrInternal(fmt.Sprintf("internal panic: %v", pv)))
+			}
+		}()
+		path := r.URL.Path
+		switch {
+		case strings.HasPrefix(path, "/v1/"):
+			s.handleV1(w, r)
+		case strings.HasPrefix(path, "/v2/"):
+			data, err := s.dispatchV2(r, strings.TrimSuffix(path, "/"))
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			writeOK(w, data)
+		case path == "/healthz":
+			writeOK(w, map[string]any{"ok": true, "server_id": s.meta.ServerID})
+		default:
+			s.serveWeb(w, r)
+		}
+	})
+}
+
+func writeOK(w http.ResponseWriter, data any) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		writeError(w, control.ErrInternal(err.Error()))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(control.Envelope{OK: true, Transport: control.TransportServer, Data: raw})
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	var ae *control.APIError
+	if !errors.As(err, &ae) || ae == nil {
+		ae = control.ErrInternal(err.Error())
+	}
+	status := ae.Status
+	if status == 0 {
+		status = http.StatusInternalServerError
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(control.Envelope{OK: false, Transport: control.TransportServer, Error: ae})
+}
+
+func methodNotAllowed(m string) *control.APIError {
+	return &control.APIError{Status: http.StatusMethodNotAllowed, Code: control.CodeInvalidArg, Message: "method not allowed: " + m}
+}
+
+// decodeBody reads a JSON body of at most 1 MiB. With optional set, an empty
+// body leaves dst untouched.
+func decodeBody(r *http.Request, dst any, optional bool) error {
+	if r.Body == nil {
+		if optional {
+			return nil
+		}
+		return control.ErrInvalidArg("request body is required")
+	}
+	defer r.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return control.ErrInvalidArg("read body: " + err.Error())
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		if optional {
+			return nil
+		}
+		return control.ErrInvalidArg("request body is required")
+	}
+	if err := json.Unmarshal(b, dst); err != nil {
+		return control.ErrInvalidArg("invalid JSON body: " + err.Error())
+	}
+	return nil
+}
+
+func clientKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// dispatchV2 serves the multi-user routes. Every response is a
+// control.Envelope.
+func (s *Server) dispatchV2(r *http.Request, path string) (any, error) {
+	m := r.Method
+
+	// Routes that need no token.
+	switch path {
+	case "/v2/info":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return s.Info(), nil
+
+	case "/v2/auth/redeem":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		key := clientKey(r)
+		if !s.redeemAllowed(key) {
+			return nil, &control.APIError{Status: http.StatusTooManyRequests, Code: control.CodeBusy, Message: "too many wrong codes; wait a minute and try again"}
+		}
+		var req control.ServerRedeemRequest
+		if err := decodeBody(r, &req, false); err != nil {
+			return nil, err
+		}
+		res, err := s.Redeem(req)
+		if err != nil {
+			var ae *control.APIError
+			if errors.As(err, &ae) && (ae.Code == control.CodeNotFound || ae.Code == control.CodeGone) {
+				s.noteRedeemFailure(key)
+			}
+			return nil, err
+		}
+		s.logf("@%s joined (%s, device %s)", res.Handle, res.Role, res.DeviceID)
+		return res, nil
+	}
+
+	id, err := s.authenticate(r)
+	if err != nil {
+		return nil, err
+	}
+
+	switch path {
+	case "/v2/auth/whoami":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return control.ServerWhoAmI{
+			UID:         id.UID,
+			Handle:      id.Handle,
+			DisplayName: id.DisplayName,
+			Role:        id.Role,
+			DeviceID:    id.DeviceID,
+			ServerID:    s.meta.ServerID,
+			ServerName:  s.meta.Name,
+			AppVersion:  control.AppVersion,
+		}, nil
+
+	case "/v2/auth/invites":
+		switch m {
+		case http.MethodGet:
+			if !id.admin() {
+				return nil, control.ErrForbidden("only an admin can list invites")
+			}
+			return s.ListInvites()
+		case http.MethodPost:
+			var req control.ServerInviteRequest
+			if err := decodeBody(r, &req, true); err != nil {
+				return nil, err
+			}
+			return s.createInviteFor(id, req)
+		}
+		return nil, methodNotAllowed(m)
+
+	case "/v2/auth/device-invites":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		return s.CreateInvite(InviteRequest{Kind: kindDevice, UID: id.UID, CreatedBy: id.UID})
+
+	case "/v2/users":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return s.ListUsers()
+
+	case "/v2/devices":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		q := r.URL.Query()
+		uid := id.UID
+		if id.admin() {
+			if all := strings.ToLower(strings.TrimSpace(q.Get("all"))); all == "1" || all == "true" || all == "yes" {
+				uid = ""
+			} else if u := strings.TrimSpace(q.Get("uid")); u != "" {
+				uid = u
+			}
+		}
+		devices, err := s.listDevices(uid)
+		if err != nil {
+			return nil, err
+		}
+		for i := range devices {
+			devices[i].Current = devices[i].DeviceID == id.DeviceID
+		}
+		return devices, nil
+
+	case "/v2/admin/status":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		if !id.admin() {
+			return nil, control.ErrForbidden("only an admin can read the server status")
+		}
+		st := s.StatusSnapshot()
+		st.DataDir = "" // a path on the host is of no use to a remote admin
+		return st, nil
+	}
+
+	if rest, ok := strings.CutPrefix(path, "/v2/auth/invites/"); ok && rest != "" && !strings.Contains(rest, "/") {
+		if m != http.MethodDelete {
+			return nil, methodNotAllowed(m)
+		}
+		if !id.admin() {
+			return nil, control.ErrForbidden("only an admin can delete invites")
+		}
+		if err := s.DeleteInvite(rest, id.UID); err != nil {
+			return nil, err
+		}
+		return control.DeleteResponse{Deleted: true, ID: rest}, nil
+	}
+	if rest, ok := strings.CutPrefix(path, "/v2/auth/devices/"); ok && rest != "" && !strings.Contains(rest, "/") {
+		if m != http.MethodDelete {
+			return nil, methodNotAllowed(m)
+		}
+		if err := s.revokeDevice(&id, rest); err != nil {
+			return nil, err
+		}
+		s.logf("device %s revoked by @%s", rest, id.Handle)
+		return control.DeleteResponse{Deleted: true, ID: rest}, nil
+	}
+	if rest, ok := strings.CutPrefix(path, "/v2/users/"); ok && rest != "" && !strings.Contains(rest, "/") {
+		if m != http.MethodPatch {
+			return nil, methodNotAllowed(m)
+		}
+		var patch control.ServerUserPatch
+		if err := decodeBody(r, &patch, false); err != nil {
+			return nil, err
+		}
+		return s.patchUser(id, rest, patch)
+	}
+	return nil, control.ErrNotFound("unknown endpoint: " + m + " " + path)
+}
+
+// createInviteFor applies the role rules of POST /v2/auth/invites: admins
+// invite anyone; a project owner may invite members limited to that project.
+func (s *Server) createInviteFor(id identity, req control.ServerInviteRequest) (control.ServerInvite, error) {
+	in := InviteRequest{
+		Kind:        kindUser,
+		Role:        req.Role,
+		ProjectID:   strings.TrimSpace(req.ProjectID),
+		ProjectRole: req.ProjectRole,
+		MaxUses:     req.MaxUses,
+		CreatedBy:   id.UID,
+	}
+	if ttl := strings.TrimSpace(req.TTL); ttl != "" {
+		d, err := time.ParseDuration(ttl)
+		if err != nil || d <= 0 {
+			return control.ServerInvite{}, control.ErrInvalidArg("ttl must be a positive duration such as 72h")
+		}
+		in.TTL = d
+	}
+	if !id.admin() {
+		if in.ProjectID == "" || !s.isProjectOwner(id.UID, in.ProjectID) {
+			return control.ServerInvite{}, control.ErrForbidden("only an admin can create invites")
+		}
+		if r := strings.ToLower(strings.TrimSpace(in.Role)); r != "" && r != roleMember {
+			return control.ServerInvite{}, control.ErrForbidden("only an admin can invite an admin")
+		}
+		in.Role = roleMember
+	}
+	return s.CreateInvite(in)
+}

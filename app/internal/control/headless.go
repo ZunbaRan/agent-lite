@@ -47,6 +47,18 @@ type HeadlessOptions struct {
 	Isolated     bool // true when --data or AGENT_LITE_DATA is set
 	FakeAgent    bool // true when AGENT_LITE_FAKE=1 or tests inject fake backend
 	Backend      agent.Backend
+
+	// ConfineRoot, when set, makes this Headless a confined tenant of a team
+	// server: every working directory a request names (session, project,
+	// bot) must lie inside it. Empty keeps today's behaviour.
+	ConfineRoot string
+	// ToolGuard, when set, is asked before every tool call of every agent
+	// backend this Headless starts. cwd is that backend's working directory.
+	// Returning block == true refuses the call with reason as the tool error.
+	ToolGuard func(sessionID, cwd, toolName string, input map[string]any) (block bool, reason string)
+	// TeamHost, when set, lets /v1/server/host/* start and stop a team server
+	// inside this process. nil reports hosting as unsupported.
+	TeamHost TeamHost
 }
 
 type headlessSessionsDisk struct {
@@ -63,6 +75,9 @@ type Headless struct {
 	agentDir     string
 	sessionDir   string
 	fakeAgent    bool
+	confineRoot  string
+	toolGuard    func(sessionID, cwd, toolName string, input map[string]any) (bool, string)
+	team         *TeamDevice
 
 	dir     *store.Dir
 	data    *apps.Data
@@ -141,6 +156,9 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 		agentDir:     agentDir,
 		sessionDir:   sessionDir,
 		fakeAgent:    opts.FakeAgent || os.Getenv("AGENT_LITE_FAKE") == "1",
+		confineRoot:  strings.TrimSpace(opts.ConfineRoot),
+		toolGuard:    opts.ToolGuard,
+		team:         NewTeamDevice(dataDir, opts.TeamHost),
 		dir:          dir,
 		data:         data,
 		mem:          mem,
@@ -537,6 +555,7 @@ func (h *Headless) ensureBackendLocked() (agent.Backend, error) {
 		Env:          map[string]string{"DEEPSEEK_API_KEY": apiKey},
 		LiteServer:   h.mcpSrv.CoreMCP(),
 		StudioServer: h.mcpSrv.StudioMCP(),
+		BeforeToolCall: h.toolGuardFor("main", h.workspaceDir),
 	})
 	if err := pg.Start(); err != nil {
 		return nil, ErrInternal("start pigo backend: " + err.Error())
@@ -607,6 +626,7 @@ func (h *Headless) ensureBackendForSessionLocked(rec SessionSummary) (agent.Back
 		BGArtifactDir:         filepath.Join(sDir, "bg_artifacts"),
 		MaxBGConcurrency:      2,
 		WorkerServer:          workerSrv,
+		BeforeToolCall:        h.toolGuardFor(rec.ID, effCwd),
 	})
 	if err := pg.Start(); err != nil {
 		return nil, ErrInternal("start pigo backend: " + err.Error())
@@ -823,6 +843,9 @@ func (h *Headless) ListSessions(ctx context.Context) (SessionsResponse, error) {
 }
 
 func (h *Headless) NewSession(ctx context.Context, req NewSessionRequest) (SessionSummary, error) {
+	if err := h.confinePath("work_dir", req.WorkDir); err != nil {
+		return SessionSummary{}, err
+	}
 	h.sessMu.Lock()
 	defer h.sessMu.Unlock()
 	disk := h.loadSessionsLocked()
@@ -1315,6 +1338,9 @@ func (h *Headless) ListProjects(ctx context.Context, includeArchived bool) (Proj
 }
 
 func (h *Headless) CreateProject(ctx context.Context, req CreateProjectRequest) (memory.ProjectMeta, error) {
+	if err := h.confinePath("work_dir", req.WorkDir); err != nil {
+		return memory.ProjectMeta{}, err
+	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = strings.TrimSpace(req.Name)
@@ -2511,6 +2537,9 @@ func (h *Headless) CreateBot(ctx context.Context, req BotCreateRequest) (botrost
 	if h.botSvc == nil {
 		return botroster.BotProfile{}, ErrInternal("bot service unavailable")
 	}
+	if err := h.confinePath("work_dir", req.WorkDir); err != nil {
+		return botroster.BotProfile{}, err
+	}
 	bp, err := h.botSvc.Roster.Create(botroster.CreateBotRequest{
 		Name:           req.Name,
 		Handle:         req.Handle,
@@ -2782,6 +2811,11 @@ func (h *Headless) UpdateBot(ctx context.Context, req BotUpdateRequest) (botrost
 	target, ok := h.botSvc.Roster.Get(req.ID, true)
 	if !ok {
 		return botroster.BotProfile{}, ErrNotFound("bot not found: " + req.ID)
+	}
+	if req.WorkDir != nil {
+		if err := h.confinePath("work_dir", *req.WorkDir); err != nil {
+			return botroster.BotProfile{}, err
+		}
 	}
 	bp, err := h.botSvc.Roster.Update(target.ID, botroster.UpdateBotPatch{
 		Name:           req.Name,

@@ -23,6 +23,76 @@ type Client struct {
 	sockPath  string
 	httpCli   *http.Client
 	closer    func() error
+	// baseURL and token are set for a team server reached over TCP.
+	baseURL string
+	token   string
+}
+
+// NewHTTPClientWithToken creates a client for a team server (`agent-lite
+// serve`) at baseURL, for example "http://10.0.0.5:19880". Every request
+// carries token as a bearer token; pass "" for the routes that need none
+// (redeeming an invite). The server answers /v1/* from the token owner's
+// tenant, so the same Client methods work as against the desktop app.
+func NewHTTPClientWithToken(baseURL, token string) (*Client, error) {
+	base, err := NormalizeServerURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 5 * time.Minute,
+		MaxIdleConns:          4,
+		IdleConnTimeout:       60 * time.Second,
+	}
+	return &Client{
+		transport: TransportServer,
+		httpCli:   &http.Client{Transport: tr},
+		baseURL:   base,
+		token:     strings.TrimSpace(token),
+		closer: func() error {
+			tr.CloseIdleConnections()
+			return nil
+		},
+	}, nil
+}
+
+// NormalizeServerURL validates a team server URL and returns it as
+// scheme://host[:port] with no trailing slash. A bare host[:port] is taken
+// as http.
+func NormalizeServerURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ErrInvalidArg("server url is required")
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "", ErrInvalidArg("invalid server url: " + raw)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", ErrInvalidArg("server url must be http or https: " + raw)
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// BaseURL returns the team server URL ("" for the local transports).
+func (c *Client) BaseURL() string { return c.baseURL }
+
+func (c *Client) endpoint(path string) string {
+	if c.baseURL != "" {
+		return c.baseURL + path
+	}
+	return "http://agent-lite.local" + path
+}
+
+func (c *Client) authorize(req *http.Request) {
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 }
 
 // NewUnixClient creates a live IPC client targeting sockPath.
@@ -95,7 +165,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body any, out any)
 		}
 		rdr = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://agent-lite.local"+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint(path), rdr)
 	if err != nil {
 		return Envelope{}, err
 	}
@@ -103,11 +173,15 @@ func (c *Client) Do(ctx context.Context, method, path string, body any, out any)
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	c.authorize(req)
 
 	resp, err := c.httpCli.Do(req)
 	if err != nil {
 		if c.transport == TransportLive {
 			return Envelope{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
+		if c.baseURL != "" {
+			return Envelope{}, fmt.Errorf("team server %s unreachable: %w", c.baseURL, err)
 		}
 		return Envelope{}, err
 	}
@@ -143,12 +217,13 @@ func (c *Client) ChatSendStream(ctx context.Context, reqBody ChatSendRequest, on
 	if err != nil {
 		return ChatSendResponse{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://agent-lite.local/v1/chat/send", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("/v1/chat/send"), bytes.NewReader(b))
 	if err != nil {
 		return ChatSendResponse{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/x-ndjson")
+	c.authorize(req)
 
 	resp, err := c.httpCli.Do(req)
 	if err != nil {

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Agent Lite Team Server</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <div>
+      <h1 id="server-name">Team Server</h1>
+      <p id="server-sub" class="muted">Agent Lite</p>
+    </div>
+  </div>
+  <div id="me" class="me" hidden>
+    <span id="me-name" class="me-name"></span>
+    <span id="me-role" class="pill"></span>
+    <button id="sign-out" class="btn ghost" type="button">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <p id="notice" class="notice" role="status" hidden></p>
+
+  <!-- Signed out -->
+  <section id="signin" class="card narrow" hidden>
+    <h2>Sign in</h2>
+    <p id="signin-hint" class="muted">Enter the invite code an admin gave you. A code works once.</p>
+    <form id="redeem-form" autocomplete="off">
+      <label>Invite code
+        <input id="code" name="code" placeholder="AL-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
+      </label>
+      <div class="row">
+        <label>Your name
+          <input id="display-name" name="display_name" maxlength="80" placeholder="Shown to teammates">
+        </label>
+        <label>Handle
+          <input id="handle" name="handle" maxlength="24" placeholder="optional, a-z 0-9 _" spellcheck="false" autocapitalize="none">
+        </label>
+      </div>
+      <p class="muted small">Name and handle are used when the code creates your account. A code that adds a device to an existing account ignores them.</p>
+      <button class="btn primary" type="submit">Join</button>
+    </form>
+    <details>
+      <summary>I already have a token</summary>
+      <form id="token-form" autocomplete="off">
+        <label>Device token
+          <input id="token" name="token" type="password" spellcheck="false" required>
+        </label>
+        <button class="btn" type="submit">Use token</button>
+      </form>
+    </details>
+  </section>
+
+  <!-- Signed in -->
+  <div id="app" hidden>
+    <section class="card">
+      <h2>Server</h2>
+      <dl class="facts">
+        <div><dt>Name</dt><dd id="f-name"></dd></div>
+        <div><dt>Address on your network</dt><dd id="f-urls"></dd></div>
+        <div><dt>People online</dt><dd id="f-online"></dd></div>
+        <div><dt>Version</dt><dd id="f-version"></dd></div>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>People</h2>
+      <ul id="users" class="list"></ul>
+    </section>
+
+    <section class="card">
+      <h2>My workspace on this server</h2>
+      <dl id="status" class="facts"></dl>
+      <h3>To-dos</h3>
+      <form id="todo-form" class="inline">
+        <input id="todo-title" placeholder="Add a to-do" maxlength="200" required>
+        <button class="btn" type="submit">Add</button>
+      </form>
+      <ul id="todos" class="list"></ul>
+      <h3>Sessions</h3>
+      <ul id="sessions" class="list"></ul>
+    </section>
+
+    <section class="card">
+      <h2 id="devices-title">My devices</h2>
+      <p class="muted small">Revoking a device signs it out at its next request.</p>
+      <ul id="devices" class="list"></ul>
+      <button id="device-invite" class="btn" type="button">Add another device</button>
+      <div id="device-invite-out" class="codebox" hidden></div>
+    </section>
+
+    <section id="admin" class="card" hidden>
+      <h2>Invite teammates</h2>
+      <form id="invite-form" class="inline">
+        <label>Role
+          <select id="invite-role">
+            <option value="member">Member</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <label>Valid for
+          <select id="invite-ttl">
+            <option value="24h">1 day</option>
+            <option value="72h" selected>3 days</option>
+            <option value="168h">7 days</option>
+          </select>
+        </label>
+        <button class="btn primary" type="submit">Create invite code</button>
+      </form>
+      <div id="invite-out" class="codebox" hidden></div>
+      <h3>Open invites</h3>
+      <ul id="invites" class="list"></ul>
+    </section>
+  </div>
+</main>
+
+<footer class="muted small">Agent Lite team server · this page loads nothing from outside this server</footer>
+<script src="/assets/app.js"></script>
+</body>
+</html>

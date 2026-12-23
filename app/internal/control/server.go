@@ -240,6 +240,15 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 	q := r.URL.Query()
 	m := r.Method
 
+	// Team routes exist only on a Backend that implements TeamBackend.
+	if path == "/v1/server" || strings.HasPrefix(path, "/v1/server/") {
+		tb, ok := b.(TeamBackend)
+		if !ok {
+			return nil, ErrNotFound("unknown endpoint: " + m + " " + path)
+		}
+		return dispatchTeam(ctx, r, path, tb)
+	}
+
 	switch path {
 	case "/v1/status":
 		if m != http.MethodGet {
@@ -988,6 +997,94 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 		}
 	}
 
+	return nil, ErrNotFound("unknown endpoint: " + m + " " + path)
+}
+
+// dispatchTeam serves /v1/server/*: this device's connection to a team
+// server, admin actions on that server, and the server this app hosts.
+func dispatchTeam(ctx context.Context, r *http.Request, path string, tb TeamBackend) (any, error) {
+	m := r.Method
+	switch path {
+	case "/v1/server", "/v1/server/status":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return tb.ServerStatus(ctx)
+
+	case "/v1/server/join":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ServerJoinRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return tb.ServerJoin(ctx, req)
+
+	case "/v1/server/leave":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ServerLeaveRequest
+		if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return tb.ServerLeave(ctx, req.DeleteReplicas)
+
+	case "/v1/server/invites":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ServerInviteRequest
+		if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return tb.ServerCreateInvite(ctx, req)
+
+	case "/v1/server/users":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return tb.ServerListUsers(ctx)
+
+	case "/v1/server/devices":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return tb.ServerListDevices(ctx)
+
+	case "/v1/server/host", "/v1/server/host/status":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		return tb.HostServerStatus(ctx)
+
+	case "/v1/server/host/start":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req HostServerStartRequest
+		if err := decodeOptionalJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return tb.HostServerStart(ctx, req)
+
+	case "/v1/server/host/stop":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		return tb.HostServerStop(ctx)
+	}
+
+	if strings.HasPrefix(path, "/v1/server/devices/") {
+		parts := splitPath(strings.TrimPrefix(path, "/v1/server/devices/"))
+		if len(parts) == 1 {
+			if m != http.MethodDelete {
+				return nil, methodNotAllowed(m)
+			}
+			return tb.ServerRevokeDevice(ctx, parts[0])
+		}
+	}
 	return nil, ErrNotFound("unknown endpoint: " + m + " " + path)
 }
 

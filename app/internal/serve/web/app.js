@@ -1,0 +1,414 @@
+// Agent Lite team server console. Plain DOM, no dependencies, no network
+// access other than this server. Every value from the server is written with
+// textContent, never as HTML.
+(function () {
+  "use strict";
+
+  var TOKEN_KEY = "agent-lite-server-token";
+  var DEVICE_KEY = "agent-lite-web-device";
+  var me = null;
+  var info = null;
+  var refreshTimer = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) { n.className = cls; }
+    if (text !== undefined && text !== null) { n.textContent = String(text); }
+    return n;
+  }
+
+  function clear(node) { while (node.firstChild) { node.removeChild(node.firstChild); } }
+
+  function token() { return sessionStorage.getItem(TOKEN_KEY) || ""; }
+
+  // The browser keeps one device id per origin, so signing in again from the
+  // same browser replaces its old token instead of piling up devices.
+  function deviceId() {
+    var id = localStorage.getItem(DEVICE_KEY);
+    if (!id) {
+      var bytes = new Uint8Array(12);
+      crypto.getRandomValues(bytes);
+      id = "d-web-" + Array.prototype.map.call(bytes, function (b) {
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+      localStorage.setItem(DEVICE_KEY, id);
+    }
+    return id;
+  }
+
+  function notice(text, isError) {
+    var n = $("notice");
+    if (!text) { n.hidden = true; return; }
+    n.textContent = text;
+    n.className = isError ? "notice error" : "notice";
+    n.hidden = false;
+  }
+
+  // api resolves with the envelope's data, or rejects with an Error that
+  // carries the server's code and HTTP status.
+  function api(method, path, body, noAuth) {
+    var headers = { "Accept": "application/json" };
+    if (body !== undefined) { headers["Content-Type"] = "application/json"; }
+    if (!noAuth && token()) { headers["Authorization"] = "Bearer " + token(); }
+    return fetch(path, {
+      method: method,
+      headers: headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: "no-store"
+    }).then(function (resp) {
+      return resp.json().catch(function () { return null; }).then(function (env) {
+        if (env && env.ok) { return env.data; }
+        var err = new Error(env && env.error && env.error.message ? env.error.message : "Request failed (HTTP " + resp.status + ")");
+        err.status = resp.status;
+        err.code = env && env.error ? env.error.code : "";
+        throw err;
+      });
+    });
+  }
+
+  function fail(err) {
+    if (err && err.status === 401 && token()) {
+      signOut("You were signed out: " + err.message);
+      return;
+    }
+    notice(err && err.message ? err.message : String(err), true);
+  }
+
+  function fmtTime(value) {
+    if (!value) { return ""; }
+    var d = new Date(value);
+    if (isNaN(d.getTime()) || d.getFullYear() < 2000) { return "never"; }
+    return d.toLocaleString();
+  }
+
+  function copyButton(text, label) {
+    var b = el("button", "btn small", label || "Copy");
+    b.type = "button";
+    b.addEventListener("click", function () {
+      var done = function () {
+        b.textContent = "Copied";
+        setTimeout(function () { b.textContent = label || "Copy"; }, 1500);
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+      } else {
+        fallbackCopy(text, done);
+      }
+    });
+    return b;
+  }
+
+  // Plain http on a LAN address is not a secure context, so the async
+  // clipboard API is unavailable there.
+  function fallbackCopy(text, done) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    document.body.appendChild(ta);
+    ta.select();
+    try { if (document.execCommand("copy")) { done(); } } catch (e) { /* leave the text visible */ }
+    document.body.removeChild(ta);
+  }
+
+  function emptyRow(list, text) {
+    list.appendChild(el("li", "empty", text));
+  }
+
+  // ---------- Signed out ----------
+
+  function showSignIn() {
+    me = null;
+    if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+    $("app").hidden = true;
+    $("me").hidden = true;
+    $("signin").hidden = false;
+    $("signin-hint").textContent = info && info.needs_bootstrap
+      ? "This server has no admin yet. Enter the bootstrap code printed where the server was started; you will become its admin."
+      : "Enter the invite code an admin gave you. A code works once.";
+  }
+
+  function signOut(message) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    showSignIn();
+    notice(message || "", !!message);
+  }
+
+  function loadInfo() {
+    return api("GET", "/v2/info", undefined, true).then(function (data) {
+      info = data;
+      $("server-name").textContent = data.name || "Team Server";
+      document.title = (data.name || "Team Server") + " · Agent Lite";
+      $("server-sub").textContent = "Agent Lite team server · v" + (data.version || "");
+    });
+  }
+
+  function redeem(retried) {
+    return api("POST", "/v2/auth/redeem", {
+      code: $("code").value,
+      display_name: $("display-name").value,
+      handle: $("handle").value,
+      device_id: deviceId(),
+      device_name: "Web browser",
+      platform: "web",
+      app_version: info ? info.version : ""
+    }, true).catch(function (err) {
+      // This browser's device id belongs to another account (someone else
+      // signed in here before). A refused code is not used up, so take a
+      // fresh id and try once more.
+      if (!retried && err.code === "invalid_arg" && /another user/.test(err.message)) {
+        localStorage.removeItem(DEVICE_KEY);
+        return redeem(true);
+      }
+      throw err;
+    });
+  }
+
+  $("redeem-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    notice("");
+    redeem(false).then(function (res) {
+      sessionStorage.setItem(TOKEN_KEY, res.token);
+      $("redeem-form").reset();
+      return loadInfo().then(enter);
+    }).catch(fail);
+  });
+
+  $("token-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    notice("");
+    sessionStorage.setItem(TOKEN_KEY, $("token").value.trim());
+    $("token-form").reset();
+    enter();
+  });
+
+  $("sign-out").addEventListener("click", function () { signOut(""); });
+
+  // ---------- Signed in ----------
+
+  function enter() {
+    return api("GET", "/v2/auth/whoami").then(function (who) {
+      me = who;
+      $("signin").hidden = true;
+      $("app").hidden = false;
+      $("me").hidden = false;
+      $("me-name").textContent = who.display_name + " (@" + who.handle + ")";
+      $("me-role").textContent = who.role;
+      $("admin").hidden = who.role !== "admin";
+      $("devices-title").textContent = who.role === "admin" ? "Devices" : "My devices";
+      refresh();
+      if (!refreshTimer) { refreshTimer = setInterval(refresh, 20000); }
+    }).catch(function (err) {
+      if (err.status === 401) { signOut("That token is not valid on this server."); return; }
+      fail(err);
+    });
+  }
+
+  function refresh() {
+    if (!me) { return; }
+    loadServer();
+    loadUsers();
+    loadWorkspace();
+    loadDevices();
+    if (me.role === "admin") { loadInvites(); }
+  }
+
+  function loadServer() {
+    loadInfo().then(function () {
+      $("f-name").textContent = info.name;
+      $("f-version").textContent = info.version;
+      var urls = info.lan_urls && info.lan_urls.length ? info.lan_urls : [window.location.origin];
+      $("f-urls").textContent = urls.join("  ·  ");
+    }).catch(fail);
+  }
+
+  function loadUsers() {
+    api("GET", "/v2/users").then(function (users) {
+      var list = $("users");
+      clear(list);
+      var online = 0;
+      (users || []).forEach(function (u) {
+        if (u.online) { online++; }
+        var li = el("li");
+        li.appendChild(el("span", u.online ? "dot on" : "dot"));
+        var main = el("span", "grow", u.display_name);
+        main.appendChild(el("span", "sub", "@" + u.handle + (u.status !== "active" ? " · disabled" : "")));
+        li.appendChild(main);
+        li.appendChild(el("span", "pill", u.role));
+        if (me.role === "admin" && u.uid !== me.uid) {
+          var toggle = el("button", "btn small", u.status === "active" ? "Disable" : "Enable");
+          toggle.type = "button";
+          toggle.addEventListener("click", function () {
+            var next = u.status === "active" ? "disabled" : "active";
+            if (next === "disabled" && !window.confirm("Disable @" + u.handle + "? Their devices are signed out.")) { return; }
+            api("PATCH", "/v2/users/" + encodeURIComponent(u.uid), { status: next }).then(loadUsers).catch(fail);
+          });
+          li.appendChild(toggle);
+        }
+        list.appendChild(li);
+      });
+      if (!users || !users.length) { emptyRow(list, "Nobody has joined yet."); }
+      $("f-online").textContent = online + " of " + (users ? users.length : 0);
+    }).catch(fail);
+  }
+
+  function fact(dl, label, value) {
+    var row = el("div");
+    row.appendChild(el("dt", "", label));
+    row.appendChild(el("dd", "", value));
+    dl.appendChild(row);
+  }
+
+  function loadWorkspace() {
+    api("GET", "/v1/status").then(function (st) {
+      var dl = $("status");
+      clear(dl);
+      fact(dl, "Model", st.model + " (thinking " + st.thinking + ")");
+      fact(dl, "Model key", st.has_key ? "configured" : "not configured");
+      fact(dl, "Active session", st.active_session_id || "main");
+      fact(dl, "Agent", st.running ? "working" : "idle");
+    }).catch(fail);
+    loadTodos();
+    api("GET", "/v1/sessions").then(function (res) {
+      var list = $("sessions");
+      clear(list);
+      (res.sessions || []).forEach(function (s) {
+        var li = el("li");
+        var main = el("span", "grow", s.title || s.id);
+        main.appendChild(el("span", "sub", s.kind + " · " + (s.msg_count || 0) + " messages"));
+        li.appendChild(main);
+        if (s.id === res.active_id) { li.appendChild(el("span", "pill on", "active")); }
+        list.appendChild(li);
+      });
+      if (!res.sessions || !res.sessions.length) { emptyRow(list, "No sessions yet."); }
+    }).catch(fail);
+  }
+
+  function loadTodos() {
+    api("GET", "/v1/apps/todos?filter=all").then(function (todos) {
+      var list = $("todos");
+      clear(list);
+      (todos || []).forEach(function (t) {
+        var li = el("li");
+        var box = el("input");
+        box.type = "checkbox";
+        box.checked = !!t.done;
+        box.setAttribute("aria-label", "Done: " + t.title);
+        box.addEventListener("change", function () {
+          api("POST", "/v1/apps/todos/" + encodeURIComponent(t.id) + "/toggle", { done: box.checked }).then(loadTodos).catch(fail);
+        });
+        li.appendChild(box);
+        li.appendChild(el("span", t.done ? "grow done" : "grow", t.title));
+        var rm = el("button", "btn small ghost", "Remove");
+        rm.type = "button";
+        rm.addEventListener("click", function () {
+          api("DELETE", "/v1/apps/todos/" + encodeURIComponent(t.id)).then(loadTodos).catch(fail);
+        });
+        li.appendChild(rm);
+        list.appendChild(li);
+      });
+      if (!todos || !todos.length) { emptyRow(list, "Nothing to do."); }
+    }).catch(fail);
+  }
+
+  $("todo-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var title = $("todo-title").value.trim();
+    if (!title) { return; }
+    api("POST", "/v1/apps/todos", { title: title }).then(function () {
+      $("todo-title").value = "";
+      loadTodos();
+    }).catch(fail);
+  });
+
+  function loadDevices() {
+    var path = me.role === "admin" ? "/v2/devices?all=1" : "/v2/devices";
+    api("GET", path).then(function (devices) {
+      var list = $("devices");
+      clear(list);
+      (devices || []).forEach(function (d) {
+        var li = el("li");
+        var main = el("span", "grow", d.name + (me.role === "admin" ? "  ·  @" + d.handle : ""));
+        main.appendChild(el("span", "sub", d.platform + " · last seen " + fmtTime(d.last_seen_at) + " · " + d.device_id));
+        li.appendChild(main);
+        if (d.current) { li.appendChild(el("span", "pill on", "this browser")); }
+        if (d.revoked) {
+          li.appendChild(el("span", "pill", "revoked"));
+        } else {
+          var rv = el("button", "btn small danger", "Revoke");
+          rv.type = "button";
+          rv.addEventListener("click", function () {
+            var what = d.current ? "this browser (you will be signed out)" : d.name;
+            if (!window.confirm("Revoke " + what + "?")) { return; }
+            api("DELETE", "/v2/auth/devices/" + encodeURIComponent(d.device_id)).then(function () {
+              if (d.current) { signOut(""); } else { loadDevices(); }
+            }).catch(fail);
+          });
+          li.appendChild(rv);
+        }
+        list.appendChild(li);
+      });
+      if (!devices || !devices.length) { emptyRow(list, "No devices."); }
+    }).catch(fail);
+  }
+
+  function showCode(box, invite, withCommand) {
+    clear(box);
+    box.appendChild(el("div", "code", invite.code));
+    box.appendChild(el("div", "muted small", "Shown once. Valid until " + fmtTime(invite.expires_at) + "."));
+    var actions = el("div", "actions");
+    actions.appendChild(copyButton(invite.code, "Copy code"));
+    if (withCommand && invite.join_command) {
+      box.appendChild(el("div", "cmd", invite.join_command));
+      actions.appendChild(copyButton(invite.join_command, "Copy command"));
+    }
+    box.appendChild(actions);
+    box.hidden = false;
+  }
+
+  $("device-invite").addEventListener("click", function () {
+    api("POST", "/v2/auth/device-invites", {}).then(function (inv) {
+      showCode($("device-invite-out"), inv, true);
+    }).catch(fail);
+  });
+
+  $("invite-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    api("POST", "/v2/auth/invites", { role: $("invite-role").value, ttl: $("invite-ttl").value }).then(function (inv) {
+      showCode($("invite-out"), inv, true);
+      loadInvites();
+    }).catch(fail);
+  });
+
+  function loadInvites() {
+    api("GET", "/v2/auth/invites").then(function (invites) {
+      var list = $("invites");
+      clear(list);
+      var now = Date.now();
+      var open = (invites || []).filter(function (i) {
+        return i.uses < i.max_uses && new Date(i.expires_at).getTime() > now;
+      });
+      open.forEach(function (i) {
+        var li = el("li");
+        var main = el("span", "grow", i.kind + " invite · " + i.role);
+        main.appendChild(el("span", "sub", "expires " + fmtTime(i.expires_at) + " · used " + i.uses + " of " + i.max_uses));
+        li.appendChild(main);
+        var rm = el("button", "btn small danger", "Withdraw");
+        rm.type = "button";
+        rm.addEventListener("click", function () {
+          api("DELETE", "/v2/auth/invites/" + encodeURIComponent(i.id)).then(loadInvites).catch(fail);
+        });
+        li.appendChild(rm);
+        list.appendChild(li);
+      });
+      if (!open.length) { emptyRow(list, "No open invites."); }
+    }).catch(fail);
+  }
+
+  // ---------- Start ----------
+
+  loadInfo().catch(function () { /* the sign-in form still works */ }).then(function () {
+    if (token()) { enter(); } else { showSignIn(); }
+  });
+})();

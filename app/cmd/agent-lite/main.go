@@ -66,6 +66,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// `serve` runs a team server in the foreground. It is not a device: it
+	// opens no control client and no headless backend.
+	if strings.ToLower(strings.TrimSpace(rest[0])) == "serve" {
+		ctx, cancel := serveContext()
+		defer cancel()
+		return runServe(ctx, opts, rest[1:], stdout, stderr, nil)
+	}
+
 	client, err := openClient(opts)
 	if err != nil {
 		writeErrOut(stdout, stderr, opts.JSON, err)
@@ -230,6 +238,8 @@ func (a *cliApp) dispatch(cmd string, args []string) error {
 		return a.cmdCoord(args)
 	case "logs", "log":
 		return a.cmdLogs(args)
+	case "server":
+		return a.cmdServer(args)
 	default:
 		return control.ErrInvalidArg("unknown command: " + cmd + " (run `agent-lite --help`)")
 	}
@@ -305,5 +315,12 @@ Commands:
   group     [list|create <name> [--mode admin|everyone] [--members ...]|invite <gid> <bid>|remove <gid> <bid>|post <gid> <msg>]
   coord     [status|waits [<bot_id>]|resume <work_id>|stop <work_id>|--bot <bot_id>]
   quick     <expr>
+
+Team server:
+  serve     [--listen :19880] [--data <dir>] [--name "Team Server"] [--server-shell on|off] [--idle-unload 30m]
+            Run a multi-user team server in the foreground (web console at its address)
+  server    join <url> --code <code> [--name <display>] [--handle <handle>]
+            status | leave | invite [--role member|admin] [--ttl 72h]
+            users | devices | revoke <device_id> | host [status|start|stop]
 `)
 }

@@ -29,6 +29,7 @@ import (
 	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/modules/strictoffice"
 	"agentlite/internal/pbhost"
+	"agentlite/internal/project"
 	"agentlite/internal/scriptcheck"
 	"agentlite/internal/sysmgr"
 	"agentlite/pkg/appkit"
@@ -157,6 +158,7 @@ type Server struct {
 	webCacheMu         sync.Mutex
 	webCache           map[string]webCacheEntry
 	memStore           *memory.Store
+	memoryTarget       func(sessionID string) (project.MemoryTarget, project.Info)
 	sessDB             *memory.SessionDB
 	wikiLLM            memory.LLMFunc
 	projectMounter     func(action, projectID string) ([]string, error)

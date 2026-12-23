@@ -127,6 +127,11 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 		PermissionMode:    parent.PermissionMode,
 		CreatedAt:         now,
 		UpdatedAt:         now,
+		// The child continues the parent's transcript, so it keeps the parent's
+		// frozen prompt layout (and, for a vault, its guarantees).
+		AnchorProject: parent.AnchorProject,
+		PromptLayout:  parent.PromptLayout,
+		PrefixRev:     parent.PrefixRev,
 	}
 	if s.mem != nil {
 		_, _ = s.mem.SessionDir(childID)

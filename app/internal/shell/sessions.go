@@ -52,6 +52,21 @@ type SessionRecord struct {
 	PermissionMode    string    `json:"permission_mode,omitempty"` // "ask" | "auto-safe" | "full"
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
+
+	// Additive fields of the multi-user / project layout work. All are
+	// omitempty: a record written by v0.10.1 loads unchanged and a record that
+	// never sets them serializes exactly as before.
+	Home        string `json:"home,omitempty"`         // "" (this device) | "server"
+	SyncMode    string `json:"sync_mode,omitempty"`    // "" | "mirror" | "remote"
+	ServerID    string `json:"server_id,omitempty"`    // the thread's ID on its home server
+	BoundDevice string `json:"bound_device,omitempty"` // device a server-home thread runs its tools on
+	// AnchorProject is the project the thread was created for. With
+	// PromptLayout "p2" or "p2v" its system prompt is canonical L1 + the frozen
+	// L2 block of revision PrefixRev. PromptLayout "" is the v1 layout.
+	AnchorProject string `json:"anchor_project,omitempty"`
+	PromptLayout  string `json:"prompt_layout,omitempty"`
+	PrefixRev     string `json:"prefix_rev,omitempty"`
+	ForkedFrom    string `json:"forked_from,omitempty"` // snapshot or thread this one was forked from
 }
 
 // IsMainBot reports whether r is the amphibious Main Agent ("main" / Chief).
@@ -1594,6 +1609,11 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 		WorkDir:         wd,
 		CreatedAt:       now,
 		UpdatedAt:       now,
+	}
+	if slug != "" {
+		// A chat opened for a project is anchored before its backend exists
+		// (no-op, keeping the v1 dynamic mount, when that is not possible).
+		s.anchorRecordToProject(&rec, slug)
 	}
 	if s.mem != nil {
 		_, _ = s.mem.SessionDir(id)

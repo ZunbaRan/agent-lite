@@ -516,6 +516,20 @@ func CurrentPrefixRev(dir string) string {
 	return cur.Rev
 }
 
+// PrefixRevisionTime returns when the stored revision rev was cut. A project
+// file modified after that time is not reflected in the revision's block.
+func PrefixRevisionTime(dir, rev string) (time.Time, bool) {
+	rev = strings.ToLower(strings.TrimSpace(rev))
+	if strings.TrimSpace(dir) == "" || !validRev(rev) {
+		return time.Time{}, false
+	}
+	fi, err := os.Stat(filepath.Join(prefixDir(dir), rev+".txt"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return fi.ModTime(), true
+}
+
 // LoadPrefixRevision reads a stored revision. Threads keep the revision they
 // started with for life, so old revisions are never deleted here.
 func LoadPrefixRevision(dir, projectID, rev string) (PrefixBlock, error) {

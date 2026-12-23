@@ -47,6 +47,18 @@ func (s *Server) addMemoryTools() {
 			res, _, _ := fail("background workers have read-only access to workspace memory (action=%q is blocked); return your complete report directly in your final assistant response so it is automatically saved to your task's result.md deliverable", action)
 			return res, nil
 		}
+		// Dual-layer routing: where this turn's durable knowledge belongs. With
+		// no resolver or a personal target, route is zero and nothing changes.
+		route := s.memoryRouteFor(ctx)
+		if route.vault() {
+			switch action {
+			case "list", "read":
+				return vaultMemoryNotice(route), nil
+			case "archive":
+				res, _, _ := fail("personal events cannot be archived from a vault project thread")
+				return res, nil
+			}
+		}
 		switch action {
 		case "list":
 			sum := s.memStore.List()
@@ -133,6 +145,9 @@ func (s *Server) addMemoryTools() {
 			return res, nil
 
 		case "write":
+			if res, routed := s.routeMemoryWrite(route, action, in); routed {
+				return res, nil
+			}
 			scope := in.Scope
 			if scope == "" {
 				scope = "daily"
@@ -146,6 +161,9 @@ func (s *Server) addMemoryTools() {
 			return res, nil
 
 		case "append":
+			if res, routed := s.routeMemoryWrite(route, action, in); routed {
+				return res, nil
+			}
 			scope := in.Scope
 			if scope == "" {
 				scope = "daily"
@@ -192,6 +210,9 @@ func (s *Server) addMemoryTools() {
 
 		case "search":
 			hits := s.memStore.Search(in.Query, 8)
+			if route.vault() {
+				hits = filterVaultHits(hits)
+			}
 			if len(hits) == 0 {
 				res, _, _ := textResult(fmt.Sprintf("No memory matches for %q.", in.Query), map[string]any{"hits": []any{}})
 				return res, nil

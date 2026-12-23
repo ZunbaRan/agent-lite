@@ -662,6 +662,14 @@ func sessionSummaryFromRecord(r SessionRecord) control.SessionSummary {
 		Thinking:        r.Thinking,
 		CreatedAt:       r.CreatedAt,
 		UpdatedAt:       r.UpdatedAt,
+		Home:            r.Home,
+		SyncMode:        r.SyncMode,
+		ServerID:        r.ServerID,
+		BoundDevice:     r.BoundDevice,
+		AnchorProject:   r.AnchorProject,
+		PromptLayout:    r.PromptLayout,
+		PrefixRev:       r.PrefixRev,
+		ForkedFrom:      r.ForkedFrom,
 	}
 }
 
@@ -727,22 +735,40 @@ func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRe
 	if kind != "side" && kind != "workbench" {
 		return control.SessionSummary{}, control.ErrInvalidArg("kind must be side or workbench")
 	}
+	// A session created for a project is anchored before its backend starts;
+	// when that is not possible both entry points fall back to a dynamic mount.
+	proj := memory.SanitizeSlug(req.AnchorProject)
+	if proj == "" {
+		proj = memory.SanitizeSlug(req.Project)
+	}
+	forkedFrom := strings.TrimSpace(req.ForkedFrom)
 	var resp control.SessionSummary
 	b.s.runOnUI(func() {
+		var created *SessionRecord
 		if kind == "workbench" {
-			rec := b.s.StartWorkbenchSession(req.Title, req.WorkDir)
-			if proj := memory.SanitizeSlug(req.Project); proj != "" {
-				_ = b.s.MountProject(rec.ID, proj)
-				if r := b.s.sessionByID(rec.ID); r != nil {
-					rec = *r
-				}
+			var rec SessionRecord
+			if proj != "" {
+				rec = b.s.StartWorkbenchSessionForProject(req.Title, proj, req.WorkDir)
+			} else {
+				rec = b.s.StartWorkbenchSession(req.Title, req.WorkDir)
 			}
+			created = b.s.sessionByID(rec.ID)
 			resp = sessionSummaryFromRecord(rec)
-			return
+		} else {
+			sideProject := req.Project
+			if strings.TrimSpace(sideProject) == "" {
+				sideProject = req.AnchorProject
+			}
+			b.s.startSideChat(req.Title, sideProject, req.WorkDir)
+			created = b.s.activeSession()
+			if created != nil {
+				resp = sessionSummaryFromRecord(*created)
+			}
 		}
-		b.s.startSideChat(req.Title, req.Project, req.WorkDir)
-		if r := b.s.activeSession(); r != nil {
-			resp = sessionSummaryFromRecord(*r)
+		if created != nil && forkedFrom != "" {
+			created.ForkedFrom = forkedFrom
+			b.s.saveSessions()
+			resp = sessionSummaryFromRecord(*created)
 		}
 	})
 	return resp, nil

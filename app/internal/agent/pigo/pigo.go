@@ -99,6 +99,19 @@ type Config struct {
 	BeforeToolCall     func(toolName string, input map[string]any) (block bool, reason string)
 	OnCompact          func(sessionLabel, summary string)
 	Logf               func(format string, args ...any)
+
+	// FirstTurnMessages returns the transcript-side layer of an anchored
+	// project session (the [member_profile] block). The prefix-freeze extension
+	// delivers it as a custom message before the first user prompt, and again
+	// whenever the session's context no longer carries that exact text (after a
+	// compaction dropped it, or after the profile changed). It never touches the
+	// system prompt, so PrefixMutations() stays 0. nil keeps today's behaviour.
+	FirstTurnMessages func() string
+	// ProjectUpdate returns the [project_update] block for the current turn, or
+	// "" when the project has nothing new. It is delivered the same way, only
+	// when it differs from the block of the previous turn. nil keeps today's
+	// behaviour.
+	ProjectUpdate func() string
 }
 
 type statsCache struct {
@@ -327,17 +340,46 @@ func New(cfg Config) *Backend {
 		var pfMu sync.Mutex
 		lastBGDigest := ""
 		lastPrefixHash := ""
+		lastProjectUpdate := ""
+		firstTurnMessages := cfg.FirstTurnMessages
+		projectUpdate := cfg.ProjectUpdate
 		inlineExts = append(inlineExts, extensions.NewExtension("kv-cache-prefix-freeze", func(api extensions.API) error {
 			api.OnSessionSwitch(func(_ extensions.Context, _ extensions.SessionSwitchEvent) error {
 				pfMu.Lock()
 				lastBGDigest = ""
 				lastPrefixHash = ""
+				lastProjectUpdate = ""
 				pfMu.Unlock()
 				stats.invalidate()
 				return nil
 			})
-			api.OnBeforeAgentStart(func(_ extensions.Context, ev extensions.BeforeAgentStartEvent) (*extensions.BeforeAgentStartResult, error) {
-				var outMsg *extensions.CustomMessage
+			api.OnBeforeAgentStart(func(ctx extensions.Context, ev extensions.BeforeAgentStartEvent) (*extensions.BeforeAgentStartResult, error) {
+				// tail collects this turn's transcript-side messages. Only one
+				// custom message can be returned, so they are concatenated in a
+				// fixed order: member profile, project update, background tasks.
+				var tail []string
+				tailType := ""
+				if firstTurnMessages != nil {
+					if profile := strings.TrimSpace(firstTurnMessages()); profile != "" && !sessionContextHasText(ctx, profile) {
+						tail = append(tail, profile)
+						tailType = "member_profile"
+					}
+				}
+				if projectUpdate != nil {
+					upd := strings.TrimSpace(projectUpdate())
+					pfMu.Lock()
+					updChanged := upd != lastProjectUpdate
+					lastProjectUpdate = upd
+					pfMu.Unlock()
+					// After a restart the last block is unknown: the transcript says
+					// whether this exact block was already delivered.
+					if updChanged && upd != "" && !sessionContextHasText(ctx, upd) {
+						tail = append(tail, upd)
+						if tailType == "" {
+							tailType = "project_update"
+						}
+					}
+				}
 				if ev.SystemPromptOptions != nil && len(ev.SystemPromptOptions.CustomSections) > 0 {
 					if bgSec, ok := ev.SystemPromptOptions.CustomSections["background_tasks"]; ok {
 						delete(ev.SystemPromptOptions.CustomSections, "background_tasks")
@@ -349,10 +391,9 @@ func New(cfg Config) *Backend {
 						}
 						pfMu.Unlock()
 						if changed {
-							outMsg = &extensions.CustomMessage{
-								CustomType: "bg_tasks_digest",
-								Content:    "[background_tasks]\n" + bgSec + "\n[/background_tasks]",
-								Display:    false,
+							tail = append(tail, "[background_tasks]\n"+bgSec+"\n[/background_tasks]")
+							if tailType == "" {
+								tailType = "bg_tasks_digest"
 							}
 						}
 					}
@@ -381,8 +422,12 @@ func New(cfg Config) *Backend {
 				}
 				lastPrefixHash = h
 				pfMu.Unlock()
-				if outMsg != nil {
-					return &extensions.BeforeAgentStartResult{Message: outMsg}, nil
+				if len(tail) > 0 {
+					return &extensions.BeforeAgentStartResult{Message: &extensions.CustomMessage{
+						CustomType: tailType,
+						Content:    strings.Join(tail, "\n\n"),
+						Display:    false,
+					}}, nil
 				}
 				return nil, nil
 			})
@@ -573,6 +618,24 @@ func (b *Backend) attachRuntimeSubscriptions() {
 	if oldUnsub != nil {
 		oldUnsub()
 	}
+}
+
+// sessionContextHasText reports whether the session's current (compaction-aware)
+// context already carries text in one of its messages.
+func sessionContextHasText(ctx extensions.Context, text string) bool {
+	if ctx == nil || text == "" {
+		return false
+	}
+	sm := ctx.SessionManager()
+	if sm == nil {
+		return false
+	}
+	for _, m := range sm.BuildContext().Messages {
+		if strings.Contains(m.TextContent(), text) {
+			return true
+		}
+	}
+	return false
 }
 
 func hashSystemPromptDraft(base string, draft *extensions.SystemPromptDraft, activeTools []extensions.ToolInfo) string {

@@ -463,6 +463,20 @@ func (s *Server) resolveWikiTarget(target string) (*memory.WikiStore, string, er
 }
 
 func (s *Server) handleWikiAction(ctx context.Context, act, target, slug, domain, desc, content, query, hash string) (*Result, any, error) {
+	// A write aimed at the personal wiki from a turn whose memory target is a
+	// project lands in that project's wiki instead (spec 10.2).
+	routedNote := ""
+	if act == "write" || act == "append" {
+		if t := strings.TrimSpace(target); t == "" || strings.EqualFold(t, "personal") {
+			if route := s.memoryRouteFor(ctx); route.toProject() {
+				if !route.canEdit() {
+					return fail("your role in %s is read-only; propose the change with `project_space` instead", route.label())
+				}
+				target = "project:" + route.target.Project
+				routedNote = fmt.Sprintf(" 已同步写入 %s（更新：wiki/%s）", route.label(), strings.TrimSpace(slug))
+			}
+		}
+	}
 	w, pid, err := s.resolveWikiTarget(target)
 	if err != nil {
 		return fail("%v", err)
@@ -511,7 +525,7 @@ func (s *Server) handleWikiAction(ctx context.Context, act, target, slug, domain
 		if err != nil {
 			return fail("%v", err)
 		}
-		return textResult(fmt.Sprintf("Wrote wiki page [[%s]] (hash=%s).", pg.Slug, pg.Hash[:12]), map[string]any{"slug": pg.Slug, "hash": pg.Hash, "path": pg.Path})
+		return textResult(fmt.Sprintf("Wrote wiki page [[%s]] (hash=%s).", pg.Slug, pg.Hash[:12])+routedNote, map[string]any{"slug": pg.Slug, "hash": pg.Hash, "path": pg.Path})
 
 	case "append":
 		pg, err := w.AppendFact(slug, memory.WikiFrontmatter{
@@ -522,7 +536,7 @@ func (s *Server) handleWikiAction(ctx context.Context, act, target, slug, domain
 		if err != nil {
 			return fail("%v", err)
 		}
-		return textResult(fmt.Sprintf("Appended fact to [[%s]] (hash=%s).", pg.Slug, pg.Hash[:12]), map[string]any{"slug": pg.Slug, "hash": pg.Hash, "path": pg.Path})
+		return textResult(fmt.Sprintf("Appended fact to [[%s]] (hash=%s).", pg.Slug, pg.Hash[:12])+routedNote, map[string]any{"slug": pg.Slug, "hash": pg.Hash, "path": pg.Path})
 
 	case "compile":
 		if s.wikiLLM == nil {

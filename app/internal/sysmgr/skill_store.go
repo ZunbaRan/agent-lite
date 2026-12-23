@@ -393,6 +393,50 @@ func (s *SkillStore) CatalogSection(disabled map[string]bool) string {
 	return sb.String()
 }
 
+// BuiltinSkillCatalog is the catalog of built-in skills only, one line per
+// skill in the CatalogSection format. It depends on nothing a user can change
+// except excluded, so every member of a project gets the same text: it is the
+// {{skills}} value of a canonical (4-layer layout) system prompt.
+func BuiltinSkillCatalog(excluded map[string]bool) string {
+	var sb strings.Builder
+	for _, sk := range builtinSkills {
+		if excluded[sk.ID] || sk.ID == "agent-lite-privacy" {
+			continue
+		}
+		fmt.Fprintf(&sb, "- %s — %s\n", sk.ID, sk.Description)
+	}
+	return sb.String()
+}
+
+// UserCatalogSection lists the user-installed skills that are not disabled,
+// in the CatalogSection format.
+func (s *SkillStore) UserCatalogSection(disabled map[string]bool) string {
+	skills, err := s.List()
+	if err != nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, sk := range skills {
+		if sk.Builtin || disabled[sk.ID] {
+			continue
+		}
+		fmt.Fprintf(&sb, "- %s — %s\n", sk.ID, sk.Description)
+	}
+	return sb.String()
+}
+
+// DisabledBuiltinSkills returns the IDs of built-in skills in disabled, in
+// catalog order.
+func DisabledBuiltinSkills(disabled map[string]bool) []string {
+	var out []string
+	for _, sk := range builtinSkills {
+		if disabled[sk.ID] {
+			out = append(out, sk.ID)
+		}
+	}
+	return out
+}
+
 // UserPromptSection builds a compact markdown block of all enabled user skills
 // to append into SYSTEM.md before starting pi-go.
 func (s *SkillStore) UserPromptSection(disabled map[string]bool) string {

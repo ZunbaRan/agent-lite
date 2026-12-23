@@ -19,6 +19,7 @@ import (
 	"agentlite/internal/card"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/memory"
+	"agentlite/internal/project"
 	"agentlite/internal/sandbox"
 	"agentlite/internal/theme"
 )
@@ -979,6 +980,10 @@ func (s *Shell) MountProject(sessionID, projectID string) error {
 		if s.sess.records[i].ID == sessionID {
 			cur := normalizedMounts(&s.sess.records[i])
 			if !slices.Contains(cur, slug) {
+				// Only a new mount is checked: a mount persisted earlier keeps working.
+				if err := s.vaultMountRefusal(&s.sess.records[i], slug); err != nil {
+					return err
+				}
 				cur = append(cur, slug)
 			}
 			s.sess.records[i].MountedProjects = cur
@@ -1285,11 +1290,13 @@ func (s *Shell) isolatedProjectSet() map[string]bool {
 	}
 	if s != nil && s.mem != nil {
 		for _, p := range s.mem.ListProjects(true) {
-			sc := strings.ToLower(strings.TrimSpace(p.Scope))
-			if sc == "" && bizScopes != nil {
-				sc = strings.ToLower(strings.TrimSpace(bizScopes[p.ID]))
+			biz := bizScopes[p.ID]
+			// Only an explicit scope counts here, as before: the Kind fallback of
+			// project.EffectiveScope labels a project but never isolates it.
+			if p.Origin == nil && strings.TrimSpace(p.Scope) == "" && strings.TrimSpace(biz) == "" {
+				continue
 			}
-			if sc == "isolated" {
+			if sc, _ := project.EffectiveScope(p, biz); sc == project.ScopeIsolated {
 				out[p.ID] = true
 			}
 		}
@@ -1665,6 +1672,7 @@ func (s *Shell) autoRecallPrefixFor(sessionID, userText string) string {
 			SessionKind:     sessKind,
 			MountedProjects: mounts,
 		})
+		s.noteRoutingDecision(sessID, dec)
 		if hint := s.mem.FormatRoutingHint(dec); hint != "" {
 			innerParts = append(innerParts, hint)
 		}

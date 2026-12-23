@@ -1014,6 +1014,13 @@ func (s *Shell) wbForkAtMessage(targetMsgID int) {
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
+	if parentRec != nil {
+		// A fork continues its parent's transcript, so it keeps the parent's
+		// frozen prompt layout: same system prompt, same vault guarantees.
+		recNew.AnchorProject = parentRec.AnchorProject
+		recNew.PromptLayout = parentRec.PromptLayout
+		recNew.PrefixRev = parentRec.PrefixRev
+	}
 	s.syncSessionRecordMeta(&recNew, copied)
 
 	// Allocate strictly monotonic message IDs — NEVER reset or shrink s.chat.next!

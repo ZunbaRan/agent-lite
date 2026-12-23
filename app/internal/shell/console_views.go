@@ -20,6 +20,7 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
+	"agentlite/internal/project"
 	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 )
@@ -293,16 +294,16 @@ func (ve *viewsExtState) isDomainEnabled(domainID string) bool {
 }
 
 func (ve *viewsExtState) projectScope(p memory.ProjectMeta) string {
-	if sc, ok := ve.projectScopes[p.ID]; ok && sc != "" {
-		return sc
+	// The label a local project shows is unchanged: the scope kept in
+	// console_biz.json still wins over the stored one, and
+	// project.EffectiveScope supplies the rest (a Team Project replica is
+	// shared; no scope at all falls back on Kind).
+	meta := p
+	if sc, ok := ve.projectScopes[p.ID]; ok && strings.TrimSpace(sc) != "" && p.Origin == nil {
+		meta.Scope = sc
 	}
-	if strings.TrimSpace(p.Scope) != "" {
-		return strings.TrimSpace(p.Scope)
-	}
-	if p.Kind == "general" {
-		return "isolated"
-	}
-	return "shared"
+	scope, _ := project.EffectiveScope(meta, "")
+	return string(scope)
 }
 
 func (ve *viewsExtState) projectDomain(p memory.ProjectMeta) consoleDomainModule {
@@ -981,8 +982,9 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 			})
 			s.consoleQuietBtn("pd-chat", s.tr("进入项目对话", "Project Chat"), openProjectChat)
 			s.consolePrimaryBtn("pd-wb", s.tr("在工作台打开", "Open in Workbench"), func() {
-				rec := s.StartWorkbenchSession(p.Title)
-				_ = s.MountProject(rec.ID, p.ID)
+				// Anchored to the project before the backend starts; falls back to
+				// a plain workbench with the project mounted when that is not possible.
+				s.StartWorkbenchSessionForProject(p.Title, p.ID)
 			})
 		},
 		func() {
@@ -1208,6 +1210,8 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 		names = append(names, k)
 	}
 	sort.Strings(names)
+	// What a new project thread carries in its frozen context (24K-token budget).
+	budget := s.projectFilesBudget(p, sources)
 
 	s.consoleCard("pd-files", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
@@ -1218,6 +1222,10 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 				s.invalidate()
 			})
 		})
+		if budget.OK {
+			zh, en := filesBudgetText(budget)
+			ui.Text(s.tr(zh, en)).Key("pd-files-budget").Style(style.FontSize(12), style.TextColor(theme.Ink3))
+		}
 
 		if ve.projAddSrcOpen {
 			ui.Column().Key("pd-addsrc-form").Style(
@@ -1271,6 +1279,10 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 					style.Align(style.Center), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(name).Children(func() {
 					ui.Text(name).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
+					if budget.InContext["sources/"+name] {
+						ui.Box().Style(style.Width(8))
+						statusPill(s.tr("在上下文中", "In context"), theme.Elevated, accent.Primary)
+					}
 					ui.Spacer()
 					ui.Text(fmt.Sprintf("%d chars", len(content))).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 					ui.Text(s.tr("预览", "Preview")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.Padding(0, 0, 0, 10))

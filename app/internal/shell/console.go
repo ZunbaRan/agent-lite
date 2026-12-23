@@ -455,6 +455,13 @@ func (s *Shell) SwitchToLiteFromConsole() {
 // StartWorkbenchSession creates a new T3-style Workbench session backed by pi-go
 // and switches the Console straight into Mode 3 Workbench.
 func (s *Shell) StartWorkbenchSession(title string, workDir ...string) SessionRecord {
+	return s.startWorkbenchSession(title, "", workDir...)
+}
+
+// startWorkbenchSession creates a workbench session. With anchorProject set it
+// tries to anchor the record to that project before the backend is spawned;
+// see StartWorkbenchSessionForProject for the fallback.
+func (s *Shell) startWorkbenchSession(title, anchorProject string, workDir ...string) SessionRecord {
 	s.ensureConsoleState()
 	s.rememberBotSession(s.activeSession())
 	now := s.data.Now()
@@ -498,6 +505,9 @@ func (s *Shell) StartWorkbenchSession(title string, workDir ...string) SessionRe
 		WorkDir:   wd,
 		CreatedAt: now,
 		UpdatedAt: now,
+	}
+	if anchorProject != "" && s.anchorRecordToProject(&rec, anchorProject) {
+		rec.MountedProjects = []string{rec.AnchorProject}
 	}
 	if wd != "" {
 		_ = s.bizSetWorkbenchDir(wbID, wd)

@@ -43,6 +43,7 @@ import (
 	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
+	"agentlite/internal/project"
 	"agentlite/internal/sandbox"
 	"agentlite/internal/shell"
 	"agentlite/internal/store"
@@ -412,6 +413,25 @@ func start() error {
 				// Freeze an immutable per-session SystemPrompt in memory so concurrent
 				// sessions never race on the shared agentDir/SYSTEM.md disk file.
 				var sessSysPrompt string
+				// A session anchored to a project (layout p2 / p2v) gets canonical
+				// L1 + frozen L2 as its system prompt; the member profile and project
+				// updates reach the model through the transcript. Every other
+				// session keeps the v1 prompt below, byte for byte.
+				var layers projectPromptLayers
+				if sh != nil && sessKind != "bot" {
+					if anchor := sh.SessionAnchor(sessID); anchor.Anchored() {
+						built, lerr := buildProjectPromptLayers(anchor, promptProfile, agentDir, pluginsDir, settingPath, dir, memStore, reg, sh, sh.ProjectRegistry())
+						if lerr != nil {
+							log.Printf("session %s: project prompt layout %s unavailable (%v); using the v1 prompt", sessID, anchor.Layout, lerr)
+						} else {
+							layers = built
+							sessSysPrompt = built.SystemPrompt
+							if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
+								sessSysPrompt = botPrompt + "\n\n" + sessSysPrompt
+							}
+						}
+					}
+				}
 				if sh != nil && sessKind == "bot" {
 					if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
 						sessSysPrompt = botPrompt + "\n\n" + buildSpecialistBotExecutionTail(memStore)
@@ -436,6 +456,8 @@ func start() error {
 					BGArtifactDir:         sBGDir,
 					MaxBGConcurrency:      2,
 					WorkerServer:          worker,
+					FirstTurnMessages:     layers.MemberProfile,
+					ProjectUpdate:         layers.ProjectUpdate,
 					OnCompact: func(sessionLabel, summary string) {
 						runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, sessID, sessionLabel, summary)
 					},
@@ -538,6 +560,9 @@ func start() error {
 		}
 		return sh.SessionMountedProjects(targetSess), nil
 	})
+	// Dual-layer memory routing: a turn of a project thread writes its durable
+	// knowledge to the project, and a vault thread never sees personal memory.
+	mcp.SetMemoryTargetResolver(sh.MemoryTargetForSession)
 	mcp.SetPluginRuntime(pluginsDir, pb, func() {
 		sh.ReloadPlugins()
 	})
@@ -620,6 +645,12 @@ func runCompactionMemoryHook(sh *shell.Shell, memStore *memory.Store, distiller 
 			if memStore.IsProjectIsolated(pid) {
 				return
 			}
+		}
+		// A session whose memory target is a project distills into that project,
+		// never into personal events / daily / the personal wiki.
+		if tgt, inf := sh.MemoryTargetForSession(sessionID); tgt.Mode == project.MemoryProject && tgt.Project != "" {
+			go runProjectCompactionMemory(memStore, distiller, tgt, inf, sessionID, sessionLabel, trimmed)
+			return
 		}
 	}
 	go func() {
@@ -915,6 +946,18 @@ func buildSpecialistBotExecutionTail(memStore *memory.Store) string {
 // profile. Progressive disclosure (3-tier): only compact 1-line skill/module
 // indices go into the system prompt; full playbooks load on demand via skill_read.
 func buildSystemPrompt(profile, agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry, sh *shell.Shell) string {
+	return buildSystemPromptLayout(profile, agentDir, pluginsDir, settingPath, dir, memStore, reg, sh, false)
+}
+
+// buildSystemPromptLayout is buildSystemPrompt with the layout choice. With
+// canonical == false the output is the v1 prompt, byte-identical to v0.10.1.
+// With canonical == true it is L1 of the 4-layer layout: built-in skills and
+// capabilities only, and a constant in place of USER.md, so the text is the
+// same for every member of a project and never changes with user settings.
+func buildSystemPromptLayout(profile, agentDir, pluginsDir, settingPath string, dir *store.Dir, memStore *memory.Store, reg *capability.Registry, sh *shell.Shell, canonical bool) string {
+	if canonical {
+		return buildCanonicalSystemPrompt(profile)
+	}
 	disabledSkills := loadDisabledSet(settingPath, dir, "skills")
 	if profile == "workbench" {
 		merged := make(map[string]bool, len(disabledSkills)+len(workbenchExcludedSkills))

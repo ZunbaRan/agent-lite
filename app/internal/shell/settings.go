@@ -75,6 +75,7 @@ type Settings struct {
 	AutoApproveLocal *bool             `json:"auto_approve_local,omitempty"` // nil = enabled (skip local bash/read popups; still confirm A2A/outbound/catastrophic)
 	DeveloperMode    bool              `json:"developer_mode,omitempty"`     // show cache %, event dots, GPU/architecture diagnostics
 	NestedDelegation bool              `json:"nested_delegation,omitempty"`  // allow delegated child sessions to create further child sessions (default false)
+	ProjectPrefixLayout *bool          `json:"project_prefix_layout,omitempty"` // nil = enabled: new project threads use the 4-layer prompt layout (p2/p2v); false restores v0.10.1 behaviour
 	WorkSource     string            `json:"work_source,omitempty"`      // user's daily work inbox: "feishu", "wechat", "other"
 	PermPromptSeen bool              `json:"perm_prompt_seen,omitempty"` // permission onboarding card shown
 	RecentPrompts  []string          `json:"recent_prompts,omitempty"`
@@ -250,6 +251,16 @@ func (s Settings) EffectiveAgentName() string {
 		return n
 	}
 	return ResolveMachineAgentName()
+}
+
+// EffectiveProjectPrefixLayout reports the `project-prefix-layout` setting
+// (default on): new threads created for a project freeze the project block
+// into their system prompt. Off keeps every new thread on the v1 layout.
+func (s Settings) EffectiveProjectPrefixLayout() bool {
+	if s.ProjectPrefixLayout == nil {
+		return true
+	}
+	return *s.ProjectPrefixLayout
 }
 
 // EffectiveA2AEnabled reports whether LAN A2A should start automatically.

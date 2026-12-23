@@ -28,6 +28,7 @@ import (
 	"agentlite/internal/modules"
 	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/pbhost"
+	"agentlite/internal/project"
 	"agentlite/internal/quick"
 	"agentlite/internal/scriptcheck"
 	"agentlite/internal/store"
@@ -157,6 +158,7 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	}
 	h.mcpSrv.SetConnectorStore(h.connSt)
 	h.mcpSrv.SetMemoryStore(mem)
+	h.mcpSrv.SetMemoryTargetResolver(h.memoryTargetForSession)
 	h.mcpSrv.SetSessionDB(sessDB)
 	h.mcpSrv.SetArtifactStudioEnabled(h.IsArtifactStudioEnabled)
 	h.mcpSrv.SetSkillRuntime(agentDir, filepath.Join(dataDir, "plugins"), h.disabledSkillsMap, h.disabledAppsMap)
@@ -848,10 +850,16 @@ func (h *Headless) NewSession(ctx context.Context, req NewSessionRequest) (Sessi
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if proj := memory.SanitizeSlug(req.Project); proj != "" {
+	proj := memory.SanitizeSlug(req.Project)
+	if proj == "" {
+		proj = memory.SanitizeSlug(req.AnchorProject)
+	}
+	if proj != "" {
+		// Headless sessions keep the v1 prompt layout: the project is a mount.
 		rec.Project = proj
 		rec.MountedProjects = []string{proj}
 	}
+	rec.ForkedFrom = strings.TrimSpace(req.ForkedFrom)
 	disk.Sessions = append(disk.Sessions, rec)
 	disk.ActiveID = rec.ID
 	if err := h.saveSessionsLocked(disk); err != nil {
@@ -1375,6 +1383,10 @@ func (h *Headless) MountProject(ctx context.Context, projectID, sessionID string
 	for i := range disk.Sessions {
 		if disk.Sessions[i].ID == sessionID {
 			if !slices.Contains(disk.Sessions[i].MountedProjects, slug) {
+				// Vault mount rule: only a new mount is checked.
+				if err := h.vaultMountRefusal(disk.Sessions[i], slug); err != nil {
+					return ProjectMountResponse{}, err
+				}
 				disk.Sessions[i].MountedProjects = append(disk.Sessions[i].MountedProjects, slug)
 			}
 			if disk.Sessions[i].Kind == "side" && disk.Sessions[i].Project == "" {
@@ -1385,6 +1397,61 @@ func (h *Headless) MountProject(ctx context.Context, projectID, sessionID string
 		}
 	}
 	return ProjectMountResponse{}, ErrNotFound("session not found: " + sessionID)
+}
+
+// headlessProjects is the project registry of the headless workspace.
+func (h *Headless) headlessProjects() *project.LocalRegistry {
+	return project.NewLocalRegistry(h.mem, project.LocalHooks{})
+}
+
+// vaultMountRefusal mirrors the desktop rule (spec 10.4): an isolated project
+// is not newly mounted onto a v1 session that already runs with USER.md in
+// its system prompt.
+func (h *Headless) vaultMountRefusal(rec SessionSummary, slug string) error {
+	if h.mem == nil || rec.PromptLayout != "" {
+		return nil
+	}
+	inf, err := h.headlessProjects().Local().EnforcedInfo(context.Background(), slug)
+	if err != nil || inf.EffScope != project.ScopeIsolated {
+		return nil
+	}
+	bound := rec.ID == "main" || rec.MsgCount > 0 || strings.TrimSpace(rec.SessionFile) != ""
+	if !bound || strings.TrimSpace(h.mem.StaticUserPrompt()) == "" {
+		return nil
+	}
+	return ErrInvalidArg("保密项目需在独立会话中打开: project " + slug + " is isolated; create a new session for it (session new --project " + slug + ") instead of mounting it onto a conversation that already carries your personal profile")
+}
+
+// memoryTargetForSession tells the memory tools where a session's durable
+// knowledge is written. A session with no vault and no published project
+// mounted resolves to personal memory, which is the previous behaviour.
+func (h *Headless) memoryTargetForSession(sessionID string) (project.MemoryTarget, project.Info) {
+	personal := project.MemoryTarget{Mode: project.MemoryPersonal}
+	if h == nil || h.mem == nil {
+		return personal, project.Info{}
+	}
+	h.sessMu.Lock()
+	disk := h.loadSessionsLocked()
+	h.sessMu.Unlock()
+	idx := slices.IndexFunc(disk.Sessions, func(r SessionSummary) bool { return r.ID == sessionID })
+	if idx < 0 {
+		return personal, project.Info{}
+	}
+	rec := disk.Sessions[idx]
+	anchor := ""
+	if rec.PromptLayout != "" {
+		anchor = rec.AnchorProject
+	}
+	reg := h.headlessProjects()
+	tgt := project.EnforcedMemoryTargetFor(reg, anchor, rec.MountedProjects, memory.ProjectRoutingDecision{})
+	if tgt.Mode != project.MemoryProject || tgt.Project == "" {
+		return tgt, project.Info{}
+	}
+	inf, err := reg.Local().EnforcedInfo(context.Background(), tgt.Project)
+	if err != nil {
+		return personal, project.Info{}
+	}
+	return tgt, inf
 }
 
 func (h *Headless) UnmountProject(ctx context.Context, projectID, sessionID string) (ProjectMountResponse, error) {

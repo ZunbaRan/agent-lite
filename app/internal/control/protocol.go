@@ -545,6 +545,17 @@ type SessionSummary struct {
 	Thinking        string    `json:"thinking,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
+
+	// Additive fields mirroring shell.SessionRecord. All omitempty, so the
+	// wire form of a session that sets none of them is unchanged.
+	Home          string `json:"home,omitempty"`
+	SyncMode      string `json:"sync_mode,omitempty"`
+	ServerID      string `json:"server_id,omitempty"`
+	BoundDevice   string `json:"bound_device,omitempty"`
+	AnchorProject string `json:"anchor_project,omitempty"` // project the thread was created for
+	PromptLayout  string `json:"prompt_layout,omitempty"`  // "" (v1) | "p2" | "p2v"
+	PrefixRev     string `json:"prefix_rev,omitempty"`     // frozen project prefix revision
+	ForkedFrom    string `json:"forked_from,omitempty"`
 }
 
 type SessionsResponse struct {
@@ -557,6 +568,16 @@ type NewSessionRequest struct {
 	Title   string `json:"title,omitempty"`
 	Project string `json:"project,omitempty"`
 	WorkDir string `json:"work_dir,omitempty"`
+
+	// AnchorProject creates the session for a project: it is anchored before
+	// its backend starts. Empty means Project. Additive and optional.
+	AnchorProject string `json:"anchor_project,omitempty"`
+	// Reserved for server-home threads and snapshot forks; this build stores
+	// ForkedFrom on the record and ignores the others.
+	Home        string `json:"home,omitempty"`
+	SyncMode    string `json:"sync_mode,omitempty"`
+	BoundDevice string `json:"bound_device,omitempty"`
+	ForkedFrom  string `json:"forked_from,omitempty"`
 }
 
 type SwitchSessionRequest struct {

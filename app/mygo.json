@@ -21,7 +21,8 @@
   "macos": {
     "minimumSystemVersion": "13.0",
     "infoPlist": {
-      "NSHumanReadableCopyright": "© 2026 Agent Lite"
+      "NSHumanReadableCopyright": "© 2026 Agent Lite",
+      "NSLocalNetworkUsageDescription": "Agent Lite 需要访问局域网以连接内网团队服务端、协同画布与局域网节点。"
     }
   }
 }

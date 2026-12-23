@@ -160,8 +160,14 @@ func (s *Shell) initBotService() {
 			},
 		})
 		if err == nil {
+			if s.backendFactory != nil && svc.Coord != nil {
+				_, _ = svc.Coord.ReconcileOrphans()
+			}
 			svc.SetLiveWorkerAttached(s.backendFactory != nil)
 			s.botSvc = svc
+			if s.backendFactory != nil {
+				s.kickBotCoordWorker()
+			}
 		}
 	} else if s.botSvc != nil {
 		s.botSvc.SetLiveWorkerAttached(s.backendFactory != nil)
@@ -223,6 +229,10 @@ func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
 	if s == nil || s.botSvc == nil || s.botSvc.Coord == nil {
 		return
 	}
+	defer func() {
+		_ = s.botSvc.Coord.CompleteReadyTurn(item.WorkID)
+		s.onMain(func() {})
+	}()
 	wk, err := s.botSvc.Coord.GetWork(item.WorkID)
 	if err != nil || wk.Status == "paused" || wk.Status == "stopped" {
 		return
@@ -861,7 +871,8 @@ func (s *Shell) activeCoordBadgeCount() int {
 	if err != nil {
 		return 0
 	}
-	return snap.ActiveWorks + snap.OpenWaits + snap.PausedWorks
+	inFlight := max(snap.OpenCalls, snap.InFlightTasks)
+	return inFlight + snap.PausedWorks
 }
 
 func botAvatarPalette(seed string) theme.SeedPalette {

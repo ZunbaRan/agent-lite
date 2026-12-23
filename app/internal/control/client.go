@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -79,6 +80,26 @@ func NormalizeServerURL(raw string) (string, error) {
 		return "", ErrInvalidArg("server url must be http or https: " + raw)
 	}
 	return u.Scheme + "://" + u.Host, nil
+}
+
+func wrapTeamReachabilityError(baseURL string, err error) error {
+	if runtime.GOOS == "darwin" && err != nil && strings.Contains(strings.ToLower(err.Error()), "no route to host") && isPrivateOrLocalURL(baseURL) {
+		return fmt.Errorf("team server %s unreachable: %w (macOS 本地网络权限拦截了 Agent Lite.app：请打开「系统设置 → 隐私与安全性 → 本地网络」，将 Agent Lite 开启或先关再开后重试)", baseURL, err)
+	}
+	return fmt.Errorf("team server %s unreachable: %w", baseURL, err)
+}
+
+func isPrivateOrLocalURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if strings.HasSuffix(host, ".local") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 
 // BaseURL returns the team server URL ("" for the local transports).
@@ -183,7 +204,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body any, out any)
 			return Envelope{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
 		if c.baseURL != "" {
-			return Envelope{}, fmt.Errorf("team server %s unreachable: %w", c.baseURL, err)
+			return Envelope{}, wrapTeamReachabilityError(c.baseURL, err)
 		}
 		return Envelope{}, err
 	}

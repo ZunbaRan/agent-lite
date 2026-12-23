@@ -491,6 +491,8 @@ func OpenPrivacyPane(kind string) {
 	case "notifications":
 		RequestNotifications()
 		url = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+	case "local_network":
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
 	}
 	_ = exec.Command("open", url).Start()
 }

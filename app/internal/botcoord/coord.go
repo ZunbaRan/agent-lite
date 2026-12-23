@@ -190,13 +190,14 @@ type SettleResult struct {
 
 // StatusSnapshot summarizes global coordination state for UI badges and `coord status`.
 type StatusSnapshot struct {
-	ActiveWorks int          `json:"active_works"`
-	OpenCalls   int          `json:"open_calls"`
-	OpenWaits   int          `json:"open_waits"`
-	PausedWorks int          `json:"paused_works"`
-	ReadyCount  int          `json:"ready_count"`
-	Works       []WorkRecord `json:"works,omitempty"`
-	Ready       []ReadyItem  `json:"ready,omitempty"`
+	ActiveWorks   int          `json:"active_works"`
+	InFlightTasks int          `json:"in_flight_tasks"`
+	OpenCalls     int          `json:"open_calls"`
+	OpenWaits     int          `json:"open_waits"`
+	PausedWorks   int          `json:"paused_works"`
+	ReadyCount    int          `json:"ready_count"`
+	Works         []WorkRecord `json:"works,omitempty"`
+	Ready         []ReadyItem  `json:"ready,omitempty"`
 }
 
 // Coordinator manages the 5-table SQLite coordination state machine.
@@ -1351,6 +1352,159 @@ func (c *Coordinator) ListOpenWaits(botID string) ([]WaitRecord, error) {
 	return out, nil
 }
 
+// CompleteReadyTurn reconciles a work unit after a PopNextReady() worker turn
+// returns. Without this, a foreground parent work woken by barrier_resolved
+// (which has no child call of its own to settle) would remain stuck in
+// status='running' indefinitely even after all calls, waits, and ready items
+// have drained.
+func (c *Coordinator) CompleteReadyTurn(workID string) error {
+	wid := strings.TrimSpace(workID)
+	if c == nil || c.db == nil || wid == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	wk, err := getWorkTx(tx, wid)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	switch wk.Status {
+	case "idle", "paused", "done", "failed", "stopped":
+		return nil
+	}
+	var inReady int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM ready WHERE work_id = ?`, wid).Scan(&inReady)
+	if inReady > 0 {
+		return nil
+	}
+	var openReqWaits, openChildCalls int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM waits WHERE work_id = ? AND required = 1 AND status = 'open'`, wid).Scan(&openReqWaits)
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM calls WHERE child_work_id = ? AND status = 'open'`, wid).Scan(&openChildCalls)
+
+	now := time.Now().UnixMilli()
+	switch {
+	case openReqWaits > 0:
+		if wk.Status != "waiting" {
+			if _, err := tx.Exec(`UPDATE works SET status = 'waiting', updated_at = ? WHERE work_id = ?`, now, wid); err != nil {
+				return err
+			}
+		}
+	case openChildCalls > 0:
+		return nil
+	case wk.Kind == "foreground":
+		if _, err := tx.Exec(`UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?`, now, wid); err != nil {
+			return err
+		}
+	default:
+		if _, err := tx.Exec(`UPDATE works SET status = 'done', updated_at = ? WHERE work_id = ?`, now, wid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ReconcileOrphans repairs stale coordination records left behind by a previous
+// OS process (crash, force-quit, or unclosed foreground barrier wakeup). Call
+// it once at process startup before worker goroutines start draining ready.
+func (c *Coordinator) ReconcileOrphans() (int, error) {
+	if c == nil || c.db == nil {
+		return 0, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	tx, err := c.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UnixMilli()
+	total := 0
+	execCount := func(query string, args ...any) error {
+		res, qerr := tx.Exec(query, args...)
+		if qerr != nil {
+			return qerr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += int(n)
+		}
+		return nil
+	}
+
+	// 1. Open calls whose child work is not queued in ready lost their in-memory
+	// worker when the previous process exited: mark them stopped cleanly.
+	if err := execCount(`
+		UPDATE calls
+		SET status = 'stopped', delivery_status = 'dropped_stale',
+		    result_summary = CASE WHEN result_summary = '' THEN 'interrupted by app restart' ELSE result_summary END,
+		    settled_at = ?
+		WHERE status = 'open'
+		  AND child_work_id NOT IN (SELECT work_id FROM ready)`, now); err != nil {
+		return 0, err
+	}
+
+	// 2. Cancel open waits whose target call is no longer open (or non-call waits
+	// orphaned across a process restart with no ready worker).
+	if err := execCount(`
+		UPDATE waits
+		SET status = 'cancelled', resolved_at = ?
+		WHERE status = 'open'
+		  AND (kind != 'call' OR target_id NOT IN (SELECT call_id FROM calls WHERE status = 'open'))`, now); err != nil {
+		return 0, err
+	}
+
+	// 3. Works still present in ready were queued before exit: normalize any
+	// 'running' state back to 'queued' so PopNextReady() runs them cleanly.
+	if err := execCount(`
+		UPDATE works
+		SET status = 'queued', updated_at = ?
+		WHERE status = 'running' AND work_id IN (SELECT work_id FROM ready)`, now); err != nil {
+		return 0, err
+	}
+
+	// 4. Foreground works not in ready and with no open required waits return to 'idle'.
+	if err := execCount(`
+		UPDATE works
+		SET status = 'idle', updated_at = ?
+		WHERE kind = 'foreground'
+		  AND status IN ('running','queued','waiting')
+		  AND work_id NOT IN (SELECT work_id FROM ready)
+		  AND work_id NOT IN (SELECT work_id FROM waits WHERE required = 1 AND status = 'open')`, now); err != nil {
+		return 0, err
+	}
+
+	// 5. Delegated task/room works not in ready and with no open calls or waits
+	// cannot still be executing at process boot: mark them stopped.
+	if err := execCount(`
+		UPDATE works
+		SET status = 'stopped',
+		    result_summary = CASE WHEN result_summary = '' THEN 'interrupted by app restart' ELSE result_summary END,
+		    updated_at = ?
+		WHERE kind IN ('task','room_work')
+		  AND status IN ('running','queued','waiting')
+		  AND work_id NOT IN (SELECT work_id FROM ready)
+		  AND work_id NOT IN (SELECT work_id FROM waits WHERE required = 1 AND status = 'open')
+		  AND work_id NOT IN (SELECT child_work_id FROM calls WHERE status = 'open')`, now); err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 // Status returns a live summary of active/paused works, open calls/waits, and ready queue.
 func (c *Coordinator) Status() (StatusSnapshot, error) {
 	c.mu.Lock()
@@ -1358,6 +1512,7 @@ func (c *Coordinator) Status() (StatusSnapshot, error) {
 
 	var snap StatusSnapshot
 	_ = c.db.QueryRow(`SELECT COUNT(*) FROM works WHERE status IN ('queued','running','waiting')`).Scan(&snap.ActiveWorks)
+	_ = c.db.QueryRow(`SELECT COUNT(*) FROM works WHERE kind IN ('task','room_work') AND status IN ('queued','running','waiting')`).Scan(&snap.InFlightTasks)
 	_ = c.db.QueryRow(`SELECT COUNT(*) FROM works WHERE status = 'paused'`).Scan(&snap.PausedWorks)
 	_ = c.db.QueryRow(`SELECT COUNT(*) FROM calls WHERE status = 'open'`).Scan(&snap.OpenCalls)
 	_ = c.db.QueryRow(`SELECT COUNT(*) FROM waits WHERE status = 'open'`).Scan(&snap.OpenWaits)

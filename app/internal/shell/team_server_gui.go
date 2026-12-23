@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/control"
+	"agentlite/internal/macos"
 	"agentlite/internal/serve"
 	"agentlite/internal/theme"
 )
@@ -472,6 +474,13 @@ func (s *Shell) teamErrorLine(card string) {
 		return
 	}
 	ui.Text(u.err).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
+	if runtime.GOOS == "darwin" && (strings.Contains(strings.ToLower(u.err), "no route to host") || strings.Contains(u.err, "本地网络")) {
+		ui.Row().Style(style.Padding(2, 0, 0, 0)).Children(func() {
+			s.consoleCardQuietBtn("team-open-local-net-"+card, s.tr("打开「本地网络」权限设置", "Open Local Network Privacy Settings"), func() {
+				macos.OpenPrivacyPane("local_network")
+			})
+		})
+	}
 }
 
 func (s *Shell) teamFieldRow(key, label, placeholder string, ptr *string, submit func()) {

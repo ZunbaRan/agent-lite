@@ -306,3 +306,84 @@ func TestStagnationBreakerPausesAfter3IdenticalSignatures(t *testing.T) {
 		t.Fatalf("ResumeWork failed: %+v err=%v", resumed, err)
 	}
 }
+
+func TestCompleteReadyTurnAndReconcileOrphans(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := dir + "/bots_coord.sqlite"
+	c, err := Open(Config{DBPath: dbPath})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// 1. Dispatch a blocking call from main foreground -> specialist task.
+	d, err := c.DispatchCall(DispatchRequest{
+		CallerBotID:  "main",
+		CalleeBotID:  "bot-arch",
+		Goal:         "Audit schema",
+		SpawnTask:    true,
+		BlockingWait: true,
+	})
+	if err != nil {
+		t.Fatalf("DispatchCall: %v", err)
+	}
+	childItem, ok, err := c.PopNextReady()
+	if err != nil || !ok || childItem.WorkID != d.ChildWorkID {
+		t.Fatalf("PopNextReady child: item=%+v ok=%v err=%v", childItem, ok, err)
+	}
+	if _, err := c.SettleCall(SettleRequest{CallID: d.CallID, Status: "done", ResultText: "LGTM"}); err != nil {
+		t.Fatalf("SettleCall: %v", err)
+	}
+
+	// SettleCall wakes parent ("barrier_resolved") into ready; PopNextReady marks parent 'running'.
+	parentItem, ok, err := c.PopNextReady()
+	if err != nil || !ok || parentItem.WorkID != d.ParentWorkID {
+		t.Fatalf("PopNextReady parent: item=%+v ok=%v err=%v", parentItem, ok, err)
+	}
+	// CompleteReadyTurn must return the foreground parent back to 'idle' (zero residual running work!).
+	if err := c.CompleteReadyTurn(parentItem.WorkID); err != nil {
+		t.Fatalf("CompleteReadyTurn: %v", err)
+	}
+	snap, err := c.Status()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if snap.ActiveWorks != 0 || snap.InFlightTasks != 0 || snap.OpenCalls != 0 || snap.OpenWaits != 0 {
+		t.Fatalf("expected 0 residual active works/tasks after CompleteReadyTurn, got %+v", snap)
+	}
+
+	// 2. Simulate an app crash leaving both an unqueued 'running' foreground row and an unqueued 'running' child call.
+	d2, err := c.DispatchCall(DispatchRequest{
+		CallerBotID:  "main",
+		CalleeBotID:  "bot-qa",
+		Goal:         "Crash mid-flight",
+		SpawnTask:    true,
+		BlockingWait: true,
+	})
+	if err != nil {
+		t.Fatalf("DispatchCall 2: %v", err)
+	}
+	_, _, _ = c.PopNextReady() // pops child into 'running' and removes from ready
+	_ = c.Close()
+
+	c2, err := Open(Config{DBPath: dbPath})
+	if err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	defer c2.Close()
+
+	repaired, err := c2.ReconcileOrphans()
+	if err != nil || repaired == 0 {
+		t.Fatalf("ReconcileOrphans: repaired=%d err=%v", repaired, err)
+	}
+	snap2, err := c2.Status()
+	if err != nil {
+		t.Fatalf("Status after ReconcileOrphans: %v", err)
+	}
+	if snap2.ActiveWorks != 0 || snap2.InFlightTasks != 0 || snap2.OpenCalls != 0 || snap2.OpenWaits != 0 {
+		t.Fatalf("expected 0 zombie works/calls/waits after ReconcileOrphans, got %+v", snap2)
+	}
+	pw, err := c2.GetWork(d2.ParentWorkID)
+	if err != nil || pw.Status != "idle" {
+		t.Fatalf("expected main foreground work reset to 'idle', got %+v err=%v", pw, err)
+	}
+}

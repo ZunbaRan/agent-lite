@@ -338,7 +338,7 @@ Team server:
             user enable <handle> | user disable <handle>    (admin; --code: a sign-in code, no password)
             Passwords are asked for at a hidden prompt. For scripts: --password-stdin or
             AGENT_LITE_PASSWORD (--password <pw> also works, but stays in the shell history)
-            users | devices | revoke <device_id> | host [status|start|stop]
+            users | devices | revoke <device_id>
   device    status | attach [--thread <id>]
             Run the device tools of your synced sessions on this computer until Ctrl+C;
             --thread first binds that session to this computer

@@ -46,12 +46,20 @@ type suggestion struct {
 	pre, hit, post string
 }
 
+type cachedSessionSugs struct {
+	sig   string
+	ghost string
+	items []agent.NextStep
+}
+
 type smartSuggestState struct {
 	// Layer 1: turn-end contextual next prompt & follow-ups
-	nextGhost  string
-	nextItems  []agent.NextStep
-	nextGen    uint64
-	nextCancel context.CancelFunc
+	nextGhost   string
+	nextItems   []agent.NextStep
+	nextGen     uint64
+	nextCancel  context.CancelFunc
+	revealSeq   uint64
+	sessionSugs map[string]cachedSessionSugs
 
 	// Layer 2: debounced inline draft ghost completion
 	draftFor    string
@@ -105,6 +113,24 @@ func (s *Shell) buildSuggestContext() agent.SuggestContext {
 	for _, f := range s.frags.open {
 		if !f.stowed {
 			openCards = append(openCards, f.title())
+		}
+	}
+	if rec := s.activeSession(); rec != nil {
+		for _, pid := range normalizedMounts(rec) {
+			if title := s.projectDisplayTitle(pid); title != "" {
+				openCards = append(openCards, "Project: "+title)
+			}
+		}
+		if rec.Kind == "bot" && rec.BotID != "" {
+			b := s.botProfileOrStub(rec.BotID)
+			if b.Name != "" {
+				role := oneLine(b.Role, 48)
+				if role != "" {
+					openCards = append(openCards, fmt.Sprintf("Specialist Bot: %s (@%s — %s)", b.Name, b.Handle, role))
+				} else {
+					openCards = append(openCards, fmt.Sprintf("Specialist Bot: %s (@%s)", b.Name, b.Handle))
+				}
+			}
 		}
 	}
 	var appNames []string
@@ -168,7 +194,45 @@ func (s *Shell) clearSmartSuggestions(clearNext bool) {
 	}
 }
 
-// refreshNextSuggestions triggers Layer 1 asynchronously at the end of a turn.
+func (s *Shell) sessionSugSignature() string {
+	uText, aText := s.latestTurnText()
+	return fmt.Sprintf("%d|%s|%s", len(s.chat.msgs), oneLine(uText, 80), oneLine(aText, 80))
+}
+
+// syncSessionSuggestions restores cached Layer 1 suggestions for the active
+// session if they match the current transcript tail, or triggers an async
+// contextual refresh when entering an existing multi-turn conversation.
+func (s *Shell) syncSessionSuggestions() {
+	if s.isWorkbenchSessionActive() {
+		return
+	}
+	if len(s.chat.msgs) == 0 {
+		s.sug.nextGhost = ""
+		s.sug.nextItems = nil
+		s.sug.revealSeq++
+		return
+	}
+	sessID := s.activeSessID()
+	sig := s.sessionSugSignature()
+	if s.sug.sessionSugs != nil {
+		if cached, ok := s.sug.sessionSugs[sessID]; ok && cached.sig == sig && len(cached.items) > 0 {
+			s.sug.nextGhost = cached.ghost
+			s.sug.nextItems = slices.Clone(cached.items)
+			s.sug.revealSeq++
+			return
+		}
+	}
+	s.sug.nextGhost = ""
+	s.sug.nextItems = nil
+	s.sug.revealSeq++
+	if !s.chat.running {
+		s.armNextSugsHold()
+		s.refreshNextSuggestions()
+	}
+}
+
+// refreshNextSuggestions triggers Layer 1 asynchronously at the end of a turn
+// (or when opening an uncached existing conversation).
 func (s *Shell) refreshNextSuggestions() {
 	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() || len(s.chat.msgs) == 0 {
 		return
@@ -184,6 +248,8 @@ func (s *Shell) refreshNextSuggestions() {
 	}
 	s.sug.nextGen++
 	gen := s.sug.nextGen
+	sessID := s.activeSessID()
+	sig := s.sessionSugSignature()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	s.sug.nextCancel = cancel
 	sctx := s.buildSuggestContext()
@@ -195,11 +261,22 @@ func (s *Shell) refreshNextSuggestions() {
 			return
 		}
 		s.onMain(func() {
-			if s.sug.nextGen != gen || s.chat.running || !s.settings.get().smartSuggestEnabled() {
+			if len(res.Items) > 0 {
+				if s.sug.sessionSugs == nil {
+					s.sug.sessionSugs = map[string]cachedSessionSugs{}
+				}
+				s.sug.sessionSugs[sessID] = cachedSessionSugs{
+					sig:   sig,
+					ghost: res.Ghost,
+					items: slices.Clone(res.Items),
+				}
+			}
+			if s.sug.nextGen != gen || s.activeSessID() != sessID || s.chat.running || !s.settings.get().smartSuggestEnabled() {
 				return
 			}
 			s.sug.nextGhost = res.Ghost
 			s.sug.nextItems = res.Items
+			s.sug.revealSeq++
 			s.invalidate()
 		})
 	}()

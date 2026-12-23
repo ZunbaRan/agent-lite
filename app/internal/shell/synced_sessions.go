@@ -46,7 +46,7 @@ type syncedState struct {
 }
 
 // SetDeviceHooks tells the Shell how this program runs device tools for
-// synced threads. Call it before StartHostedTeamServerIfEnabled.
+// synced threads. Call it before InitTeamClient.
 func (s *Shell) SetDeviceHooks(h control.DeviceHooks) {
 	s.synced.mu.Lock()
 	s.synced.hooks = h
@@ -328,7 +328,7 @@ func (s *Shell) syncedSpec(rec *SessionRecord, mode string) control.SyncedThread
 // on a local one: the user chose where this conversation lives.
 func (s *Shell) syncedBackend(sessionID string) agent.Backend {
 	s.teamProjects() // the workspace is attached before the device is used
-	dev, _, _ := s.teamCore()
+	dev, _ := s.teamCore()
 	rec := s.sessionByID(sessionID)
 	threadID := rec.ServerID
 	model, thinking := s.EffectiveSessionModelThinking(sessionID)

@@ -2,37 +2,35 @@ package shell
 
 import (
 	"context"
-	"log"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"agentlite/internal/apps"
 	"agentlite/internal/control"
 	"agentlite/internal/memory"
 	"agentlite/internal/project"
-	"agentlite/internal/serve"
 )
 
-// The desktop app's side of the team server.
+// The desktop app's client side of a Team Server.
 //
-// All of it goes through one control.TeamDevice per Shell: the same value
-// control.Headless uses. It reads and writes <dataDir>/server_client.json and
-// drives one embedded serve.Host. Settings -> Team (team_server_gui.go) and
-// the live control socket (ControlBridge, below) share that one TeamDevice,
-// so `agent-lite server ...` talking to the running app and the buttons in
-// the app see and change the same hosted server and the same connection.
+// Agent Lite client and Agent Lite Server (`agent-lite serve`) are separate
+// roles: the desktop client connects to a Team Server as a client and never
+// hosts a server inside the client app.
+//
+// All client operations go through one control.TeamDevice per Shell (with a
+// nil ServerHoster). Settings -> Team (team_server_gui.go) and the live
+// control socket (ControlBridge, below) share that one TeamDevice, so
+// `agent-lite server ...` talking to the running app and the buttons in the
+// app see and change the same connection.
 
-// teamServerState is the Shell's team server state. core fields are guarded
-// by mu; ui belongs to the UI thread.
+// teamServerState is the Shell's team server client state. core fields are
+// guarded by mu; ui belongs to the UI thread.
 type teamServerState struct {
-	mu       sync.Mutex
-	dataDir  string        // explicit data directory; "" derives it from the Shell
-	hostOpts serve.Options // FakeAgent and Logf for the embedded host (tests)
-	host     *serve.Host
-	dev      *control.TeamDevice
-	devDir   string
+	mu      sync.Mutex
+	dataDir string // explicit data directory; "" derives it from the Shell
+	dev     *control.TeamDevice
+	devDir  string
 
 	// inline runs team actions and refreshes on the calling goroutine
 	// instead of a worker (tests).
@@ -41,15 +39,12 @@ type teamServerState struct {
 	ui teamUIState
 }
 
-// teamCore returns the Shell's TeamDevice, its embedded host and the data
-// directory they use, creating them on first use.
-func (s *Shell) teamCore() (*control.TeamDevice, *serve.Host, string) {
+// teamCore returns the Shell's client TeamDevice and the data directory it
+// uses, creating it on first use.
+func (s *Shell) teamCore() (*control.TeamDevice, string) {
 	t := &s.team
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.host == nil {
-		t.host = serve.NewHost(t.hostOpts)
-	}
 	dir := strings.TrimSpace(t.dataDir)
 	if dir == "" && s.dir != nil && s.dir.Path() != "" {
 		// The app keeps its stores in <userData>/data; server_client.json
@@ -63,15 +58,13 @@ func (s *Shell) teamCore() (*control.TeamDevice, *serve.Host, string) {
 		if t.dev != nil {
 			t.dev.Close() // its link belongs to the directory left behind
 		}
-		t.dev = control.NewTeamDevice(dir, t.host)
+		t.dev = control.NewTeamDevice(dir, nil)
 		t.devDir = dir
 	}
-	return t.dev, t.host, dir
+	return t.dev, dir
 }
 
-// SetTeamDataDir sets the directory that holds server_client.json. It is
-// ignored while the embedded server runs: the running server and the stored
-// preferences must stay in one place.
+// SetTeamDataDir sets the directory that holds server_client.json.
 func (s *Shell) SetTeamDataDir(dir string) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -80,100 +73,38 @@ func (s *Shell) SetTeamDataDir(dir string) {
 	t := &s.team
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.host != nil && t.host.Server() != nil {
-		return
-	}
 	t.dataDir = dir
 }
 
-// teamChanged tells the Settings -> Team cards that the team state changed
-// outside of them (the control socket, startup) so that they reload.
+// teamChanged tells the Settings -> Team card that the team state changed
+// outside of it (the control socket, startup) so that it reloads.
 func (s *Shell) teamChanged() {
 	s.onMain(func() { s.team.ui.loaded = false })
 }
 
-// teamHostAndJoin starts the embedded team server if it is not running and
-// connects this device to it as its admin, with no code typed.
-func (s *Shell) teamHostAndJoin(ctx context.Context, req control.HostServerStartRequest) (control.HostServerStatusResponse, error) {
-	dev, _, _ := s.teamCore()
-	req.JoinAsAdmin = true
-	return dev.HostServerStart(ctx, req)
-}
-
-// HostTeamServerAsAdmin is the one-click "Host & Auto-Join as Local Admin":
-// it starts the embedded team server (empty request fields fall back on the
-// stored preferences), registers this Mac as an admin device through
-// Server.EnsureLocalAdminDevice, stores the token in server_client.json and
-// refreshes Settings -> Team. With the server already running it only joins.
-func (s *Shell) HostTeamServerAsAdmin(ctx context.Context, req control.HostServerStartRequest) (control.HostServerStatusResponse, error) {
-	st, err := s.teamHostAndJoin(ctx, req)
-	s.teamChanged()
-	return st, err
-}
-
-// StartHostedTeamServerIfEnabled starts the embedded team server in the
-// background when the stored preference says it is hosted here (it is set by
-// starting the server and cleared by stopping it). Off by default.
-func (s *Shell) StartHostedTeamServerIfEnabled() {
-	// Attach the workspace first: a device that is already connected starts
-	// its link and its replicas' first sync here, at launch.
+// InitTeamClient attaches the workspace at launch so a client already
+// connected to a Team Server starts its event link and syncs Team Project
+// replicas immediately. Any legacy Host.Enabled flag from older builds is
+// cleared so the desktop client remains purely a client.
+func (s *Shell) InitTeamClient() {
 	s.teamProjects()
-	dev, _, dir := s.teamCore()
-	if !control.LoadServerClient(dir).Host.Enabled {
-		return
+	_, dir := s.teamCore()
+	cfg := control.LoadServerClient(dir)
+	if cfg.Host.Enabled {
+		cfg.Host.Enabled = false
+		_ = control.SaveServerClient(dir, cfg)
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := dev.HostServerStart(ctx, control.HostServerStartRequest{}); err != nil {
-			log.Printf("team server: start at launch: %v", err)
-		}
-		s.teamChanged()
-	}()
 }
 
-// Close stops the embedded team server, if one runs. The stored "hosted
-// here" preference is kept, so the next launch hosts it again. Call it when
-// the app quits.
+// Close closes the TeamDevice link when the app quits.
 func (s *Shell) Close() {
 	t := &s.team
 	t.mu.Lock()
-	host, dev := t.host, t.dev
+	dev := t.dev
 	t.mu.Unlock()
 	if dev != nil {
 		dev.Close()
 	}
-	if host == nil {
-		return
-	}
-	if _, err := host.HostStop(); err != nil {
-		log.Printf("team server: stop: %v", err)
-	}
-}
-
-// teamPrimaryURL is the address to hand to teammates: the first LAN URL of
-// the hosted server, or its local URL when it is not reachable from the LAN.
-func teamPrimaryURL(h control.HostServerStatusResponse) string {
-	if len(h.LANURLs) > 0 {
-		return h.LANURLs[0]
-	}
-	return h.LocalURL
-}
-
-// teamShareURL returns the address a teammate should use for the server this
-// device is connected to. The device that hosts the server is connected over
-// loopback, which is of no use to anyone else: for it the hosted server's
-// LAN address is returned.
-func (s *Shell) teamShareURL(connURL, connServerID string) string {
-	_, host, _ := s.teamCore()
-	if connServerID != "" && host.Server() != nil {
-		if hs := host.HostStatus(); hs.Running && hs.ServerID == connServerID {
-			if u := teamPrimaryURL(hs); u != "" {
-				return u
-			}
-		}
-	}
-	return connURL
 }
 
 func teamJoinCommand(url, code string) string {
@@ -186,7 +117,7 @@ var _ control.TeamBackend = (*ControlBridge)(nil)
 
 func (b *ControlBridge) teamDevice() *control.TeamDevice {
 	b.s.teamProjects() // the workspace is attached before the device is used
-	dev, _, _ := b.s.teamCore()
+	dev, _ := b.s.teamCore()
 	return dev
 }
 
@@ -212,9 +143,9 @@ func (b *ControlBridge) ServerCreateInvite(ctx context.Context, req control.Serv
 		return inv, err
 	}
 	if inv.Code != "" {
-		_, _, dir := b.s.teamCore()
+		_, dir := b.s.teamCore()
 		cfg := control.LoadServerClient(dir)
-		inv.JoinCommand = teamJoinCommand(b.s.teamShareURL(cfg.URL, cfg.ServerID), inv.Code)
+		inv.JoinCommand = teamJoinCommand(cfg.URL, inv.Code)
 	}
 	return inv, nil
 }

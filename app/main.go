@@ -633,9 +633,9 @@ func start() error {
 			return buildPersonalAdditions(profile, agentDir, pluginsDir, settingPath, dir, reg, sh)
 		},
 	})
-	// The team server this Mac hosts (Settings -> Team): bring it back when
-	// it was running at the last quit, and stop it cleanly on the way out.
-	sh.StartHostedTeamServerIfEnabled()
+	// Initialize the Team Server client workspace link (if this Mac is
+	// connected to a Team Server) and close it cleanly on quit.
+	sh.InitTeamClient()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { sh.Close() })
 	if managed != nil && hasKey && piOK {
 		if err := managed.Start(); err != nil {

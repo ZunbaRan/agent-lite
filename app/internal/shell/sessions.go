@@ -1272,6 +1272,9 @@ func (s *Shell) hydrateRestoredMessages(msgs []agent.SessionMessage) {
 	for _, m := range restored {
 		s.addMsg(m)
 	}
+	if len(s.chat.msgs) > 0 {
+		s.syncSessionSuggestions()
+	}
 }
 
 // chatScopePrefix emits a KV-Cache-safe tail context block on Turn 1, after
@@ -1580,6 +1583,7 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 		s.abortActiveTurnForSwitch()
 	}
 	s.stashCurrentSession()
+	s.clearSmartSuggestions(true)
 
 	now := s.data.Now()
 	title = strings.TrimSpace(title)
@@ -1700,6 +1704,7 @@ func (s *Shell) switchSession(id string) {
 		s.sess.compactingBySess[s.activeSessID()] = true
 	}
 	s.stashCurrentSession()
+	s.clearSmartSuggestions(true)
 
 	target.Unread = false
 	s.sess.activeID = target.ID
@@ -1899,6 +1904,7 @@ func (s *Shell) switchSession(id string) {
 	}
 
 	s.rankChips()
+	s.syncSessionSuggestions()
 	s.focusInput = true
 	s.invalidate()
 }

@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -14,18 +13,15 @@ import (
 
 	"agentlite/internal/control"
 	"agentlite/internal/macos"
-	"agentlite/internal/serve"
 	"agentlite/internal/theme"
 )
 
-// Settings -> Team: the two team server cards.
+// Settings -> Team: Connect to Team Server (client-only).
 //
-//   - Card A, "Host Team Server": start, stop and manage the team server
-//     embedded in this app.
-//   - Card B, "Connect to Team Server": this device as a client of a team
-//     server, the hosted one or a remote one.
+// Agent Lite client connects to an independent Agent Lite Server
+// (`agent-lite serve`); it never turns the desktop client into a server.
 //
-// Rendering never talks to the network. The cards draw a cached snapshot
+// Rendering never talks to the network. The card draws a cached snapshot
 // (teamUIState); every button runs its work on a goroutine (teamAct) and a
 // refresh fetches the next snapshot the same way (teamRefreshAsync), each
 // handing its result back through onMain. An unreachable server costs a
@@ -34,9 +30,6 @@ import (
 const (
 	teamStaleAfter = 10 * time.Second
 
-	teamKeyHostName   = "team:host:name"
-	teamKeyHostListen = "team:host:listen"
-	teamKeyHostDir    = "team:host:dir"
 	teamKeyConnURL    = "team:conn:url"
 	teamKeyConnCode   = "team:conn:code"
 	teamKeyConnName   = "team:conn:display"
@@ -44,7 +37,7 @@ const (
 	teamKeyConnPass   = "team:conn:password"
 )
 
-// teamUIState is what the cards draw. Only the UI thread touches it.
+// teamUIState is what the card draws. Only the UI thread touches it.
 type teamUIState struct {
 	loaded     bool
 	loadedAt   time.Time
@@ -52,28 +45,17 @@ type teamUIState struct {
 	epoch      uint64 // bumps with every action; a refresh older than it is dropped
 	busy       string // the action in flight, or ""
 	err        string // what the last action failed with
-	errCard    string // "host" | "client": where err is shown
+	errCard    string // "client"
 
-	host        control.HostServerStatusResponse
 	conn        control.ServerStatusResponse
 	connChecked bool // conn.Reachable comes from a live check
 	deviceID    string
 	deviceName  string
-	hostUsers   []control.ServerUser
-	hostDevices []control.ServerDevice
 	connUsers   []control.ServerUser
+	connDevices []control.ServerDevice
 	connErr     string
 
-	// Card A drafts
-	draftsInit  bool
-	nameDraft   string
-	listenDraft string
-	dirDraft    string
-	shellDraft  bool
-	inviteRole  string // "member" | "admin"
-	hostInvite  *control.ServerInvite
-
-	// Card B drafts
+	inviteRole     string // "member" | "admin"
 	urlDraft       string
 	codeDraft      string
 	displayDraft   string
@@ -86,34 +68,25 @@ type teamUIState struct {
 	accounts teamAccountsUI
 }
 
-// teamSnapshot is one reading of the team state, taken off the UI thread.
+// teamSnapshot is one reading of the client's team connection, taken off the UI thread.
 type teamSnapshot struct {
 	remote      bool // the connected server was asked, not only the stored config
-	host        control.HostServerStatusResponse
 	conn        control.ServerStatusResponse
 	deviceID    string
 	deviceName  string
-	hostUsers   []control.ServerUser
-	hostDevices []control.ServerDevice
 	connUsers   []control.ServerUser
+	connDevices []control.ServerDevice
 	connErr     string
 }
 
-// teamGather reads the team state. It touches no UI state, so any goroutine
-// may call it. With remote == false it stays on this machine: the stored
-// connection and the embedded server.
+// teamGather reads the team client state. It touches no UI state, so any
+// goroutine may call it. With remote == false it stays on this machine (the
+// stored connection only).
 func (s *Shell) teamGather(ctx context.Context, remote bool) teamSnapshot {
-	dev, host, dir := s.teamCore()
+	dev, dir := s.teamCore()
 	snap := teamSnapshot{remote: remote}
-	snap.host, _ = dev.HostServerStatus(ctx)
 	cfg := control.LoadServerClient(dir)
 	snap.deviceID, snap.deviceName = cfg.DeviceID, cfg.DeviceName
-	if snap.host.Running {
-		if srv := host.Server(); srv != nil {
-			snap.hostUsers, _ = srv.ListUsers()
-			snap.hostDevices, _ = srv.ListDevices()
-		}
-	}
 	if !cfg.Connected() {
 		return snap
 	}
@@ -147,49 +120,39 @@ func (s *Shell) teamGather(ctx context.Context, remote bool) teamSnapshot {
 		return snap
 	}
 	snap.connUsers = users
+	if devs, derr := dev.ServerListDevices(ctx); derr == nil {
+		snap.connDevices = devs
+	}
 	return snap
 }
 
-// teamApply makes snap what the cards draw. UI thread.
+// teamApply makes snap what the card draws. UI thread.
 func (s *Shell) teamApply(snap teamSnapshot) {
 	u := &s.team.ui
 	if !snap.remote && u.connChecked && snap.conn.Connected &&
 		u.conn.ServerID == snap.conn.ServerID && u.conn.URL == snap.conn.URL {
 		// A local-only reading must not forget what the last live check found.
 		snap.conn.Reachable, snap.conn.Error = u.conn.Reachable, u.conn.Error
-		snap.connUsers, snap.connErr, snap.remote = u.connUsers, u.connErr, true
+		snap.connUsers, snap.connDevices, snap.connErr, snap.remote = u.connUsers, u.connDevices, u.connErr, true
 	}
-	wasRunning := u.host.Running
-	u.host, u.conn = snap.host, snap.conn
+	u.conn = snap.conn
 	u.connChecked = snap.remote || !snap.conn.Connected
 	u.deviceID, u.deviceName = snap.deviceID, snap.deviceName
-	u.hostUsers, u.hostDevices = snap.hostUsers, snap.hostDevices
-	u.connUsers, u.connErr = snap.connUsers, snap.connErr
+	u.connUsers, u.connDevices, u.connErr = snap.connUsers, snap.connDevices, snap.connErr
 	u.loaded, u.loadedAt = true, time.Now()
 	if !u.conn.Connected {
 		u.connInvite = nil
 		u.accounts.forget("client")
 	}
-	if !u.host.Running {
-		u.hostInvite = nil
-		u.accounts.forget("host")
-	}
 	if u.inviteRole == "" {
 		u.inviteRole = "member"
 	}
-	if !u.draftsInit || (wasRunning && !u.host.Running) {
-		u.draftsInit = true
-		s.setStr(teamKeyHostName, &u.nameDraft, u.host.Name)
-		s.setStr(teamKeyHostListen, &u.listenDraft, u.host.Listen)
-		s.setStr(teamKeyHostDir, &u.dirDraft, u.host.DataDir)
-		u.shellDraft = u.host.ServerShell
-	}
 }
 
-// teamEnsureLoaded is called at the top of every render of the cards. It
+// teamEnsureLoaded is called at the top of every render of the card. It
 // starts a refresh when the snapshot is missing or stale and returns at
-// once. Only a state that needs no network and no running server (nothing
-// hosted, nothing joined: one small file) is read in place.
+// once. Only a disconnected state (one small local file, zero network) is
+// read in place.
 func (s *Shell) teamEnsureLoaded() {
 	u := &s.team.ui
 	if u.busy != "" || u.refreshing {
@@ -198,8 +161,8 @@ func (s *Shell) teamEnsureLoaded() {
 	if u.loaded && time.Since(u.loadedAt) < teamStaleAfter {
 		return
 	}
-	_, host, dir := s.teamCore()
-	heavy := host.Server() != nil || control.LoadServerClient(dir).Connected()
+	_, dir := s.teamCore()
+	heavy := control.LoadServerClient(dir).Connected()
 	if !heavy || s.team.inline {
 		s.teamApply(s.teamGather(context.Background(), true))
 		return
@@ -294,101 +257,6 @@ func (s *Shell) teamOpenURL(u string) {
 
 // ---------- Actions ----------
 
-func (s *Shell) teamHostStartReq() control.HostServerStartRequest {
-	u := &s.team.ui
-	shell := u.shellDraft
-	return control.HostServerStartRequest{
-		Name:        s.teamDraft(teamKeyHostName, &u.nameDraft),
-		Listen:      s.teamDraft(teamKeyHostListen, &u.listenDraft),
-		DataDir:     s.teamDraft(teamKeyHostDir, &u.dirDraft),
-		ServerShell: &shell,
-	}
-}
-
-func (s *Shell) teamActStart(join bool) {
-	req := s.teamHostStartReq()
-	kind := "start"
-	if join {
-		kind = "start-join"
-	}
-	s.teamAct(kind, "host", func(ctx context.Context) (func(), error) {
-		var err error
-		if join {
-			_, err = s.teamHostAndJoin(ctx, req)
-		} else {
-			dev, _, _ := s.teamCore()
-			_, err = dev.HostServerStart(ctx, req)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return func() {
-			if join {
-				s.viewsSetNotice(s.tr("团队服务端已启动，本机已作为管理员接入", "Team server started; this Mac joined as admin"))
-			} else {
-				s.viewsSetNotice(s.tr("团队服务端已启动", "Team server started"))
-			}
-		}, nil
-	})
-}
-
-func (s *Shell) teamActJoinLocal() {
-	s.teamAct("join-local", "host", func(ctx context.Context) (func(), error) {
-		// An empty request keeps the running server's settings and only joins.
-		if _, err := s.teamHostAndJoin(ctx, control.HostServerStartRequest{}); err != nil {
-			return nil, err
-		}
-		return func() {
-			s.viewsSetNotice(s.tr("本机已作为管理员接入", "This Mac joined as admin"))
-		}, nil
-	})
-}
-
-func (s *Shell) teamActStop() {
-	s.teamAct("stop", "host", func(ctx context.Context) (func(), error) {
-		dev, _, _ := s.teamCore()
-		if _, err := dev.HostServerStop(ctx); err != nil {
-			return nil, err
-		}
-		return func() {
-			s.viewsSetNotice(s.tr("团队服务端已停止", "Team server stopped"))
-		}, nil
-	})
-}
-
-func (s *Shell) teamActHostInvite() {
-	role := s.team.ui.inviteRole
-	s.teamAct("host-invite", "host", func(ctx context.Context) (func(), error) {
-		_, host, _ := s.teamCore()
-		srv := host.Server()
-		if srv == nil {
-			return nil, errors.New(s.tr("团队服务端未运行", "The team server is not running"))
-		}
-		inv, err := srv.CreateInvite(serve.InviteRequest{Role: role})
-		if err != nil {
-			return nil, err
-		}
-		inv.JoinCommand = teamJoinCommand(srv.PrimaryURL(), inv.Code)
-		return func() { s.team.ui.hostInvite = &inv }, nil
-	})
-}
-
-func (s *Shell) teamActHostRevoke(deviceID string) {
-	s.teamAct("revoke:"+deviceID, "host", func(ctx context.Context) (func(), error) {
-		_, host, _ := s.teamCore()
-		srv := host.Server()
-		if srv == nil {
-			return nil, errors.New(s.tr("团队服务端未运行", "The team server is not running"))
-		}
-		if err := srv.RevokeDevice(deviceID); err != nil {
-			return nil, err
-		}
-		return func() {
-			s.viewsSetNotice(s.tr("已吊销该设备的访问令牌", "Device access revoked"))
-		}, nil
-	})
-}
-
 func (s *Shell) teamActConnect() {
 	u := &s.team.ui
 	req := control.ServerJoinRequest{
@@ -415,7 +283,7 @@ func (s *Shell) teamActConnect() {
 		}
 	}
 	s.teamAct("connect", "client", func(ctx context.Context) (func(), error) {
-		dev, _, _ := s.teamCore()
+		dev, _ := s.teamCore()
 		st, err := dev.ServerJoin(ctx, req)
 		if err != nil {
 			return nil, err
@@ -430,7 +298,7 @@ func (s *Shell) teamActConnect() {
 
 func (s *Shell) teamActDisconnect() {
 	s.teamAct("disconnect", "client", func(ctx context.Context) (func(), error) {
-		dev, _, _ := s.teamCore()
+		dev, _ := s.teamCore()
 		if _, err := dev.ServerLeave(ctx, false); err != nil {
 			return nil, err
 		}
@@ -443,32 +311,48 @@ func (s *Shell) teamActDisconnect() {
 // teamActClientInvite mints a "device" invite (another device of this user)
 // or a "member" invite (a new teammate; admins only) on the connected server.
 func (s *Shell) teamActClientInvite(kind string) {
+	role := s.team.ui.inviteRole
+	if role == "" {
+		role = "member"
+	}
 	s.teamAct("invite-"+kind, "client", func(ctx context.Context) (func(), error) {
-		dev, _, dir := s.teamCore()
+		dev, dir := s.teamCore()
 		var inv control.ServerInvite
 		var err error
 		if kind == "device" {
 			inv, err = dev.ServerCreateDeviceInvite(ctx)
 		} else {
-			inv, err = dev.ServerCreateInvite(ctx, control.ServerInviteRequest{Role: "member"})
+			inv, err = dev.ServerCreateInvite(ctx, control.ServerInviteRequest{Role: role})
 		}
 		if err != nil {
 			return nil, err
 		}
 		cfg := control.LoadServerClient(dir)
-		inv.JoinCommand = teamJoinCommand(s.teamShareURL(cfg.URL, cfg.ServerID), inv.Code)
+		inv.JoinCommand = teamJoinCommand(cfg.URL, inv.Code)
 		return func() {
 			s.team.ui.connInvite, s.team.ui.connInviteKind = &inv, kind
 		}, nil
 	})
 }
 
+func (s *Shell) teamActClientRevoke(deviceID string) {
+	s.teamAct("revoke:"+deviceID, "client", func(ctx context.Context) (func(), error) {
+		dev, _ := s.teamCore()
+		if _, err := dev.ServerRevokeDevice(ctx, deviceID); err != nil {
+			return nil, err
+		}
+		return func() {
+			s.viewsSetNotice(s.tr("已吊销该设备的访问令牌", "Device access revoked"))
+		}, nil
+	})
+}
+
 // ---------- Rendering ----------
 
-// renderTeamServerCards renders Card A and Card B at the top of Settings -> Team.
+// renderTeamServerCards renders the Team Server client connection card at the
+// top of Settings -> Team.
 func (s *Shell) renderTeamServerCards(host SurfaceHost) {
 	s.teamEnsureLoaded()
-	s.renderTeamHostCard(host)
 	s.renderTeamClientCard(host)
 }
 
@@ -566,8 +450,9 @@ func (s *Shell) teamInviteBox(key, title string, inv *control.ServerInvite) {
 	})
 }
 
-// teamUserRow shows one user. With a card ("host" or "client") the reader is
-// an admin there and gets a button that opens the account's controls.
+// teamUserRow shows one user. With a non-empty card ("client") the reader is
+// an admin on the connected server and gets a button that opens the account's
+// controls.
 func (s *Shell) teamUserRow(key string, usr control.ServerUser, self bool, card string) {
 	ui.Row().Key(key).Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
 		dot := theme.Ink3
@@ -600,151 +485,14 @@ func (s *Shell) teamUserRow(key string, usr control.ServerUser, self bool, card 
 	}
 }
 
-// renderTeamHostCard renders Card A: the team server hosted by this app.
-func (s *Shell) renderTeamHostCard(host SurfaceHost) {
-	u := &s.team.ui
-	hs := u.host
-	s.renderSettingCardChrome("", "c-set-team-host", host, func() {
-		s.teamCardHeader(
-			s.tr("本机托管团队服务端", "Host Team Server"),
-			s.tr("在这台 Mac 上运行团队服务端，局域网内的同事凭邀请码加入。", "Run the team server on this Mac; teammates on the LAN join with an invite code."),
-			func() {
-				if hs.Running {
-					s.consolePill(s.tr("运行中", "Running"), theme.OkBg, theme.OkFg)
-				} else {
-					s.consolePill(s.tr("已停止", "Stopped"), theme.Paper3, theme.Ink3)
-				}
-			})
-		s.teamErrorLine("host")
-
-		if !hs.Running {
-			start := func() { s.teamActStart(false) }
-			s.teamFieldRow(teamKeyHostName, s.tr("服务名称", "Server name"), control.DefaultServerName, &u.nameDraft, start)
-			s.teamFieldRow(teamKeyHostListen, s.tr("监听地址", "Listen address"), control.DefaultServerListen, &u.listenDraft, start)
-			s.teamFieldRow(teamKeyHostDir, s.tr("数据目录", "Data directory"), hs.DataDir, &u.dirDraft, start)
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("允许服务端 Shell (--server-shell)", "Allow server shell (--server-shell)")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-					ui.Text(s.tr("默认关闭：所有成员的服务端 Agent 共用本机同一个系统账户。", "Off by default: every member's server-side agent runs as this Mac's one OS user.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-				})
-				s.consoleToggleSwitch("team-host-shell", s.tr("允许服务端 Shell", "Allow server shell"), u.shellDraft, func() {
-					u.shellDraft = !u.shellDraft
-					s.invalidate()
-				})
-			})
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				s.consolePrimaryBtn("team-host-start", s.teamBusyLabel("start", s.tr("启动团队服务端", "Start Server")), start)
-				s.consoleQuietBtn("team-host-start-join", s.teamBusyLabel("start-join", s.tr("启动并以管理员接入", "Start & Join as Admin")), func() { s.teamActStart(true) })
-			})
-			return
-		}
-
-		joined := u.conn.Connected && u.conn.ServerID != "" && u.conn.ServerID == hs.ServerID
-
-		s.teamInfoRow(s.tr("服务名称", "Server name"), hs.Name, false)
-		s.teamInfoRow(s.tr("监听地址", "Listen address"), hs.Addr, true)
-		s.teamInfoRow(s.tr("数据目录", "Data directory"), hs.DataDir, true)
-		shellState := s.tr("已关闭", "Off")
-		if hs.ServerShell {
-			shellState = s.tr("已允许", "Allowed")
-		}
-		s.teamInfoRow(s.tr("服务端 Shell", "Server shell"), shellState, false)
-
-		if len(hs.LANURLs) > 0 {
-			ui.Text(s.tr("局域网访问地址", "LAN addresses")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-			for i, lan := range hs.LANURLs {
-				s.teamCopyRow(fmt.Sprintf("team-host-url-%d", i), lan)
-			}
-		} else {
-			ui.Text(s.tr("仅本机可访问（监听的是回环地址，局域网内的同事无法连接）", "Reachable from this Mac only (bound to loopback; teammates on the LAN cannot connect)")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-			if hs.LocalURL != "" {
-				s.teamCopyRow("team-host-url-local", hs.LocalURL)
-			}
-		}
-
-		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-			if !joined {
-				s.consolePrimaryBtn("team-host-join", s.teamBusyLabel("join-local", s.tr("一键以管理员接入本机", "Join This Server as Admin")), s.teamActJoinLocal)
-			}
-			s.consoleQuietBtn("team-host-web", s.tr("打开 Web 管理台", "Open Web Console"), func() {
-				s.teamOpenURL(teamPrimaryURL(hs))
-			})
-			s.consoleQuietBtn("team-host-stop", s.teamBusyLabel("stop", s.tr("停止服务端", "Stop Server")), s.teamActStop)
-		})
-
-		// Invites
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(curLook().Divider))
-		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-			ui.Text(s.tr("邀请同事加入", "Invite a teammate")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-			ui.Spacer()
-			roles := []string{"member", "admin"}
-			active := 0
-			if u.inviteRole == "admin" {
-				active = 1
-			}
-			s.consoleSegmentedLabeled("team-host-inv-role", roles,
-				[]string{s.tr("邀请为成员", "Invite as member"), s.tr("邀请为管理员", "Invite as admin")},
-				active, func(i int) {
-					u.inviteRole = roles[i]
-					s.invalidate()
-				})
-			s.consoleQuietBtn("team-host-invite", s.teamBusyLabel("host-invite", s.tr("生成邀请码", "Generate Invite")), s.teamActHostInvite)
-		})
-		if u.hostInvite != nil {
-			s.teamInviteBox("team-host-inv", s.tr("邀请码", "Invite code")+" · "+u.hostInvite.Role, u.hostInvite)
-		}
-
-		// Users and devices
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(curLook().Divider))
-		ui.Text(fmt.Sprintf(s.tr("成员 %d · 设备 %d · 在线 %d", "Users %d · Devices %d · Online %d"), hs.Users, hs.Devices, hs.OnlineUsers)).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-		if len(u.hostUsers) == 0 {
-			ui.Text(s.tr("还没有成员。用上方按钮以管理员身份接入，或把邀请码发给同事。", "No users yet. Join as admin above, or send a teammate an invite code.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-		}
-		s.renderTeamNewUser("host")
-		for _, usr := range u.hostUsers {
-			usr := usr
-			s.teamUserRow("team-hu-"+usr.UID, usr, joined && usr.UID == u.conn.UID, "host")
-			for _, d := range u.hostDevices {
-				d := d
-				if d.UID != usr.UID {
-					continue
-				}
-				ui.Row().Key("team-hd-"+d.DeviceID).Style(
-					style.Padding(6, 12), style.Radius(10), style.Gap(8), style.Align(style.Center),
-					style.Background(theme.Paper2),
-				).Children(func() {
-					name := d.Name
-					if name == "" {
-						name = d.DeviceID
-					}
-					ui.Text(name).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.SingleLine(true))
-					ui.Text(d.Platform).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
-					ui.Spacer()
-					switch {
-					case d.Revoked:
-						s.consolePill(s.tr("已吊销", "Revoked"), theme.Paper3, theme.Ink3)
-					case d.DeviceID == u.deviceID:
-						// Card B's Disconnect is how this Mac leaves.
-						s.consolePill(s.tr("本机", "This Mac"), theme.Paper3, theme.Ink2)
-					default:
-						s.consoleCardMutedGhostBtn("team-hd-rv-"+d.DeviceID, s.tr("吊销", "Revoke"), true, func() {
-							s.teamActHostRevoke(d.DeviceID)
-						})
-					}
-				})
-			}
-		}
-	})
-}
-
-// renderTeamClientCard renders Card B: this device as a client of a team server.
+// renderTeamClientCard renders this device as a client of an Agent Lite Server.
 func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 	u := &s.team.ui
 	conn := u.conn
 	s.renderSettingCardChrome("", "c-set-team-client", host, func() {
 		s.teamCardHeader(
 			s.tr("连接到团队服务端", "Connect to Team Server"),
-			s.tr("用账号密码或邀请码把这台设备接入团队服务端，与同事共享项目。", "Connect this device with your account or an invite code to share projects with teammates."),
+			s.tr("用账号密码或邀请码接入独立部署的 Agent Lite Server，跨设备同步会话并与同事共享项目。", "Connect this client to an Agent Lite Server with your account or an invite code to sync sessions and share team projects."),
 			func() {
 				switch {
 				case !conn.Connected:
@@ -771,7 +519,7 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 					u.err = ""
 					s.invalidate()
 				})
-			s.teamFieldRow(teamKeyConnURL, s.tr("服务器地址", "Server address"), "http://192.168.x.x:19880", &u.urlDraft, s.teamActConnect)
+			s.teamFieldRow(teamKeyConnURL, s.tr("服务器地址", "Server address"), "http://10.10.10.44:19880", &u.urlDraft, s.teamActConnect)
 			if u.connLogin {
 				s.teamFieldRow(teamKeyConnHandle, "@handle", s.tr("你的团队账号", "Your team account"), &u.handleDraft, s.teamActConnect)
 				s.teamPasswordRow(teamKeyConnPass, s.tr("密码", "Password"), "", &u.passDraft, s.teamActConnect)
@@ -791,14 +539,10 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 			}
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				s.consolePrimaryBtn("team-conn-join", s.teamBusyLabel("connect", s.tr("连接并加入", "Connect & Join")), s.teamActConnect)
-				if u.host.Running {
-					ui.Text(s.tr("本机正在托管服务端：用上方卡片的管理员接入按钮即可，无需邀请码。", "This Mac hosts a server: use the admin join button in the card above, no code needed.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				}
 			})
 			return
 		}
 
-		hosted := u.host.Running && conn.ServerID != "" && conn.ServerID == u.host.ServerID
 		admin := conn.Role == "admin"
 
 		name := conn.ServerName
@@ -824,7 +568,7 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 			ui.Text(u.connErr).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
 		}
 
-		// Members
+		// Members & Devices
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(curLook().Divider))
 		online := 0
 		for _, usr := range u.connUsers {
@@ -845,16 +589,45 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 			})
 		})
 		card := ""
-		if admin && !hosted { // the accounts of a server hosted here are managed in Card A
+		if admin {
 			card = "client"
 			s.renderTeamNewUser(card)
 		}
 		var mine control.ServerUser
 		for _, usr := range u.connUsers {
+			usr := usr
 			if usr.UID == conn.UID {
 				mine = usr
 			}
 			s.teamUserRow("team-cu-"+usr.UID, usr, usr.UID == conn.UID, card)
+			for _, d := range u.connDevices {
+				d := d
+				if d.UID != usr.UID {
+					continue
+				}
+				ui.Row().Key("team-cd-"+d.DeviceID).Style(
+					style.Padding(6, 12), style.Radius(10), style.Gap(8), style.Align(style.Center),
+					style.Background(theme.Paper2),
+				).Children(func() {
+					dName := d.Name
+					if dName == "" {
+						dName = d.DeviceID
+					}
+					ui.Text(dName).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(d.Platform).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
+					ui.Spacer()
+					switch {
+					case d.Revoked:
+						s.consolePill(s.tr("已吊销", "Revoked"), theme.Paper3, theme.Ink3)
+					case d.DeviceID == u.deviceID || d.DeviceID == conn.DeviceID:
+						s.consolePill(s.tr("本机", "This Mac"), theme.Paper3, theme.Ink2)
+					default:
+						s.consoleCardMutedGhostBtn("team-cd-rv-"+d.DeviceID, s.tr("吊销", "Revoke"), true, func() {
+							s.teamActClientRevoke(d.DeviceID)
+						})
+					}
+				})
+			}
 		}
 		if mine.UID != "" && conn.Reachable {
 			s.renderTeamOwnPassword(mine.HasPassword)
@@ -864,9 +637,14 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 			s.consoleQuietBtn("team-conn-device", s.teamBusyLabel("invite-device", s.tr("添加我的另一台设备", "Add My Other Device")), func() {
 				s.teamActClientInvite("device")
 			})
-			if admin && !hosted {
+			if admin {
 				s.consoleQuietBtn("team-conn-invite", s.teamBusyLabel("invite-member", s.tr("邀请新成员", "Invite Teammate")), func() {
 					s.teamActClientInvite("member")
+				})
+			}
+			if conn.URL != "" {
+				s.consoleQuietBtn("team-conn-web", s.tr("打开 Web 管理台", "Open Web Console"), func() {
+					s.teamOpenURL(conn.URL)
 				})
 			}
 			s.consoleQuietBtn("team-conn-leave", s.teamBusyLabel("disconnect", s.tr("断开连接", "Disconnect")), s.teamActDisconnect)

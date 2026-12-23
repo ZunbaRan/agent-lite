@@ -2661,66 +2661,9 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						})
 					}
 
-					// Quick starter suggestions above composer when idle (MD3 outlined chips: Radius 10).
-					// Smooth 300ms critically-damped spring height + 220ms ease-out opacity reveal
-					// on TurnDone so completion settles gracefully instead of a 1-frame snap!
-					ui.Show(func() bool {
-						_ = s.revSig().Get()
-						_ = s.streamBusySig().Get()
-						return !s.chat.running && !s.console.attachMenuOpen
-					}, func() {
-						outer := ui.Box().Key("c-chat-sugs-wrap").Style(style.NoShrink(true))
-						if s.panel != nil {
-							outer.Style(
-								style.Enter(style.Collapse(true)),
-								style.Exit(style.Collapse(true)),
-								ui.Animate(&ui.Transition{
-									Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0}},
-									ExitDuration: 180 * time.Millisecond,
-									ExitEase:     curveOut,
-								}),
-							)
-						}
-						outer.Children(func() {
-							row := ui.Row().Key("c-chat-sugs").Style(style.Gap(8), style.Wrap(true))
-							if s.panel != nil {
-								row.Style(
-									style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 6})),
-									style.Exit(style.Opacity(0)),
-									ui.Animate(&ui.Transition{
-										Opacity:      true,
-										Pose:         true,
-										Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut},
-										ExitDuration: 120 * time.Millisecond,
-										ExitEase:     curveOut,
-									}),
-								)
-							}
-							row.Children(func() {
-								for i, sug := range []string{
-									s.tr("汇总今天待办与优先项", "Summarize today's priorities"),
-									s.tr("打开一个工作台会话做代码评审", "Open a workbench session"),
-									s.tr("检查所有项目进展", "Review active projects"),
-								} {
-									sug := sug
-									ui.Box().Key(fmt.Sprintf("csug-%d", i)).Style(
-										style.Height(30), style.Padding(0, 12), style.Radius(10), style.Align(style.Center),
-										style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-										style.Hover(style.Background(theme.SurfaceHigh)),
-										style.Cursor(style.CursorPointer),
-									).Role(ui.RoleButton).Label(sug).Children(func() {
-										ui.Text(sug).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true), style.Margin(style.AutoMargin, 0))
-									}).OnClick(func() {
-										if i == 1 {
-											s.openNewWorkbenchModal("")
-											return
-										}
-										s.consoleSendIM(sug)
-									})
-								}
-							})
-						})
-					})
+					// Context-aware suggestions above composer when idle: float in smoothly
+					// after each turn / session switch, and vanish immediately on typing.
+					s.renderConsoleComposerSuggestions(inSig)
 
 					activeDraftSess := s.consoleDraftSessionID()
 					running := streamExt(s).runningSig

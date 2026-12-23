@@ -1,8 +1,6 @@
 package shell
 
 import (
-	"context"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -53,11 +51,7 @@ func TestComposerScopePill(t *testing.T) {
 	}
 
 	// ---- Connected: Local Only stays the default ----
-	if _, err := e.s.HostTeamServerAsAdmin(context.Background(), control.HostServerStartRequest{
-		Listen: "127.0.0.1:0", DataDir: filepath.Join(t.TempDir(), "server"), Name: "Studio", DisplayName: "Leo", Handle: "leo",
-	}); err != nil {
-		t.Fatalf("HostTeamServerAsAdmin: %v", err)
-	}
+	joinTestServerAsAdmin(t, e.s, "Studio", "Leo", "leo")
 	e.s.teamProjects()
 	if rec = e.s.activeSession(); rec.Home != "" || rec.SyncMode != "" {
 		t.Fatalf("connecting changed an existing session: %+v", rec)

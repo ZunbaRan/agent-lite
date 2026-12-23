@@ -92,7 +92,7 @@ func (s *Shell) teamProjects() *project.Team {
 	// The UI thread and a control-socket goroutine may both come here first.
 	teamAttachMu.Lock()
 	defer teamAttachMu.Unlock()
-	dev, _, _ := s.teamCore()
+	dev, _ := s.teamCore()
 	if t := dev.Projects(); t != nil && t.Memory() == s.mem {
 		return t
 	}
@@ -879,7 +879,7 @@ func (s *Shell) teamUsers() []control.ServerUser {
 	}
 	st.mu.Unlock()
 	if stale {
-		dev, _, _ := s.teamCore()
+		dev, _ := s.teamCore()
 		load := func() {
 			ctx, cancel := teamCtx(10 * time.Second)
 			defer cancel()

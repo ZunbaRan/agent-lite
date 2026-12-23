@@ -342,7 +342,7 @@ func (s *Shell) shareThread(projectID string, send bool) {
 	if !ok {
 		return
 	}
-	dev, _, _ := s.teamCore()
+	dev, _ := s.teamCore()
 	var built project.Snapshot
 	s.collabRun("share", func(ctx context.Context) error {
 		var err error
@@ -1031,7 +1031,7 @@ func (s *Shell) collabPublish(pid, artifactID string) {
 // artifactPublisher prepares the publication of an artifact of the library or
 // of a file. Call it on the UI thread; the returned function may run anywhere.
 func (s *Shell) artifactPublisher(req control.PublishArtifactRequest) func(ctx context.Context) (project.Artifact, error) {
-	dev, _, _ := s.teamCore()
+	dev, _ := s.teamCore()
 	lib := s.artifactSvc
 	// An artifact made in a thread that can see a vault project stays here,
 	// whether or not the artifact itself names the project.

@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -12,9 +11,9 @@ import (
 	"agentlite/internal/theme"
 )
 
-// Settings -> Team: accounts. An admin creates accounts, changes roles,
-// resets passwords and disables accounts, in Card A for the server hosted
-// here and in Card B for a remote one. Everybody can set their own password.
+// Settings -> Team: accounts on the connected Team Server. An admin creates
+// accounts, changes roles, resets passwords and disables accounts; everybody
+// can set or change their own password.
 
 const (
 	teamKeyResetPass  = "team:reset:password"
@@ -87,47 +86,23 @@ type teamAdminOps struct {
 	password func(uid, password string) error
 }
 
-func (s *Shell) teamAdmin(ctx context.Context, card string) (teamAdminOps, error) {
-	dev, host, dir := s.teamCore()
-	if card != "host" {
-		return teamAdminOps{
-			create: func(req control.ServerUserCreateRequest) (control.ServerUserCreateResponse, error) {
-				res, err := dev.ServerCreateUser(ctx, req)
-				if err == nil && res.Invite != nil {
-					cfg := control.LoadServerClient(dir)
-					res.Invite.JoinCommand = teamJoinCommand(s.teamShareURL(cfg.URL, cfg.ServerID), res.Invite.Code)
-				}
-				return res, err
-			},
-			update: func(uid string, patch control.ServerUserPatch) error {
-				_, err := dev.ServerUpdateUser(ctx, uid, patch)
-				return err
-			},
-			password: func(uid, password string) error {
-				_, err := dev.ServerSetPassword(ctx, control.ServerPasswordRequest{User: uid, New: password})
-				return err
-			},
-		}, nil
-	}
-	srv := host.Server()
-	if srv == nil {
-		return teamAdminOps{}, errors.New(s.tr("团队服务端未运行", "The team server is not running"))
-	}
+func (s *Shell) teamAdmin(ctx context.Context, _ string) (teamAdminOps, error) {
+	dev, dir := s.teamCore()
 	return teamAdminOps{
 		create: func(req control.ServerUserCreateRequest) (control.ServerUserCreateResponse, error) {
-			res, err := srv.CreateUser(req)
+			res, err := dev.ServerCreateUser(ctx, req)
 			if err == nil && res.Invite != nil {
-				res.Invite.JoinCommand = teamJoinCommand(srv.PrimaryURL(), res.Invite.Code)
+				cfg := control.LoadServerClient(dir)
+				res.Invite.JoinCommand = teamJoinCommand(cfg.URL, res.Invite.Code)
 			}
 			return res, err
 		},
 		update: func(uid string, patch control.ServerUserPatch) error {
-			_, err := srv.UpdateUser(uid, patch)
+			_, err := dev.ServerUpdateUser(ctx, uid, patch)
 			return err
 		},
 		password: func(uid, password string) error {
-			// This Mac stays signed in when its own user's password is reset.
-			_, err := srv.SetPassword(uid, password, control.LoadServerClient(dir).DeviceID)
+			_, err := dev.ServerSetPassword(ctx, control.ServerPasswordRequest{User: uid, New: password})
 			return err
 		},
 	}, nil
@@ -232,7 +207,7 @@ func (s *Shell) teamActOwnPassword(hasPassword bool) {
 		return
 	}
 	s.teamAct("own-password", "client", func(ctx context.Context) (func(), error) {
-		dev, _, _ := s.teamCore()
+		dev, _ := s.teamCore()
 		if _, err := dev.ServerSetPassword(ctx, req); err != nil {
 			return nil, err
 		}

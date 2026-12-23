@@ -121,18 +121,17 @@ func (s *Shell) panelPendingNextSugs() bool {
 	return time.Since(s.ps.turnDoneAt) < panelNextSugsHoldWindow
 }
 
-// panelOnTurnDone collapses completed expandable step groups in Mode 1 Panel
-// with Alma's calm 380ms post-TurnDone breathing pause on live windows (and
-// immediately with 0 timers in headless ui.Tester runs), and arms the brief
-// fallback-chip hold window while async LLM follow-up suggestions load.
-func (s *Shell) panelOnTurnDone(turnID int) {
+// armNextSugsHold starts the brief hold window while async Layer 1 LLM
+// follow-up suggestions compute, preventing generic fallback chips from
+// flashing right before the contextual chips float in.
+func (s *Shell) armNextSugsHold() {
 	s.ps.turnDoneGen++
 	gen := s.ps.turnDoneGen
-	if !s.IsConsoleVisible() && s.suggester != nil && s.settings.get().smartSuggestEnabled() && !s.needsSetup() && len(s.chat.msgs) > 0 {
+	if !s.isWorkbenchSessionActive() && s.suggester != nil && s.settings.get().smartSuggestEnabled() && !s.needsSetup() && len(s.chat.msgs) > 0 {
 		s.ps.turnDoneAt = time.Now()
 		if s.panel != nil {
 			// Fallback wake: if async SuggestNext fails or exceeds the hold window
-			// without returning LLM items, reveal fallback chips cleanly once.
+			// without returning LLM items, reveal local contextual chips cleanly once.
 			time.AfterFunc(panelNextSugsHoldWindow+40*time.Millisecond, func() {
 				if s.quitting {
 					return
@@ -141,6 +140,7 @@ func (s *Shell) panelOnTurnDone(turnID int) {
 					if s.ps.turnDoneGen != gen || s.chat.running || len(s.sug.nextItems) > 0 {
 						return
 					}
+					s.sug.revealSeq++
 					s.invalidate()
 				})
 			})
@@ -148,6 +148,14 @@ func (s *Shell) panelOnTurnDone(turnID int) {
 	} else {
 		s.ps.turnDoneAt = time.Time{}
 	}
+}
+
+// panelOnTurnDone collapses completed expandable step groups in Mode 1 Panel
+// with Alma's calm 380ms post-TurnDone breathing pause on live windows (and
+// immediately with 0 timers in headless ui.Tester runs), and arms the brief
+// fallback-chip hold window while async LLM follow-up suggestions load.
+func (s *Shell) panelOnTurnDone(turnID int) {
+	s.armNextSugsHold()
 
 	var targets []*message
 	for i := len(s.chat.msgs) - 1; i >= 0; i-- {

@@ -1139,10 +1139,27 @@ func dispatchTeam(ctx context.Context, r *http.Request, path string, tb TeamBack
 		return tb.ServerCreateInvite(ctx, req)
 
 	case "/v1/server/users":
-		if m != http.MethodGet {
+		switch m {
+		case http.MethodGet:
+			return tb.ServerListUsers(ctx)
+		case http.MethodPost:
+			var req ServerUserCreateRequest
+			if err := decodeJSON(r, &req); err != nil {
+				return nil, err
+			}
+			return tb.ServerCreateUser(ctx, req)
+		}
+		return nil, methodNotAllowed(m)
+
+	case "/v1/server/password":
+		if m != http.MethodPost {
 			return nil, methodNotAllowed(m)
 		}
-		return tb.ServerListUsers(ctx)
+		var req ServerPasswordRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return tb.ServerSetPassword(ctx, req)
 
 	case "/v1/server/devices":
 		if m != http.MethodGet {
@@ -1180,6 +1197,19 @@ func dispatchTeam(ctx context.Context, r *http.Request, path string, tb TeamBack
 				return nil, methodNotAllowed(m)
 			}
 			return tb.ServerRevokeDevice(ctx, parts[0])
+		}
+	}
+	if strings.HasPrefix(path, "/v1/server/users/") {
+		parts := splitPath(strings.TrimPrefix(path, "/v1/server/users/"))
+		if len(parts) == 1 {
+			if m != http.MethodPatch {
+				return nil, methodNotAllowed(m)
+			}
+			var patch ServerUserPatch
+			if err := decodeJSON(r, &patch); err != nil {
+				return nil, err
+			}
+			return tb.ServerUpdateUser(ctx, parts[0], patch)
 		}
 	}
 	return nil, ErrNotFound("unknown endpoint: " + m + " " + path)

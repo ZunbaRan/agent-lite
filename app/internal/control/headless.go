@@ -59,6 +59,9 @@ type HeadlessOptions struct {
 	// TeamHost, when set, lets /v1/server/host/* start and stop a team server
 	// inside this process. nil reports hosting as unsupported.
 	TeamHost TeamHost
+	// ThreadAnchor, when set, tells the project a synced thread of this
+	// account is anchored to. Synced threads are not in the session list.
+	ThreadAnchor func(threadID string) (projectID string, ok bool)
 }
 
 type headlessSessionsDisk struct {
@@ -78,6 +81,7 @@ type Headless struct {
 	confineRoot  string
 	toolGuard    func(sessionID, cwd, toolName string, input map[string]any) (bool, string)
 	team         *TeamDevice
+	threadAnchor func(threadID string) (string, bool)
 
 	dir     *store.Dir
 	data    *apps.Data
@@ -159,6 +163,7 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 		fakeAgent:    opts.FakeAgent || os.Getenv("AGENT_LITE_FAKE") == "1",
 		confineRoot:  strings.TrimSpace(opts.ConfineRoot),
 		toolGuard:    opts.ToolGuard,
+		threadAnchor: opts.ThreadAnchor,
 		team:         NewTeamDevice(dataDir, opts.TeamHost),
 		dir:          dir,
 		data:         data,
@@ -1516,16 +1521,23 @@ func (h *Headless) memoryTargetForSession(sessionID string) (project.MemoryTarge
 	disk := h.loadSessionsLocked()
 	h.sessMu.Unlock()
 	idx := slices.IndexFunc(disk.Sessions, func(r SessionSummary) bool { return r.ID == sessionID })
-	if idx < 0 {
+	anchor := ""
+	var mounts []string
+	switch {
+	case idx >= 0:
+		rec := disk.Sessions[idx]
+		if rec.PromptLayout != "" {
+			anchor = rec.AnchorProject
+		}
+		mounts = rec.MountedProjects
+	case h.threadAnchor != nil:
+		anchor, _ = h.threadAnchor(sessionID)
+	}
+	if anchor == "" && len(mounts) == 0 {
 		return personal, project.Info{}
 	}
-	rec := disk.Sessions[idx]
-	anchor := ""
-	if rec.PromptLayout != "" {
-		anchor = rec.AnchorProject
-	}
 	reg := h.headlessProjects()
-	tgt := project.EnforcedMemoryTargetFor(reg, anchor, rec.MountedProjects, memory.ProjectRoutingDecision{})
+	tgt := project.EnforcedMemoryTargetFor(reg, anchor, mounts, memory.ProjectRoutingDecision{})
 	if tgt.Mode != project.MemoryProject || tgt.Project == "" {
 		return tgt, project.Info{}
 	}

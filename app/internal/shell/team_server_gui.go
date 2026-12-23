@@ -41,6 +41,7 @@ const (
 	teamKeyConnCode   = "team:conn:code"
 	teamKeyConnName   = "team:conn:display"
 	teamKeyConnHandle = "team:conn:handle"
+	teamKeyConnPass   = "team:conn:password"
 )
 
 // teamUIState is what the cards draw. Only the UI thread touches it.
@@ -79,6 +80,10 @@ type teamUIState struct {
 	handleDraft    string
 	connInvite     *control.ServerInvite
 	connInviteKind string // "device" | "member"
+	connLogin      bool   // the form signs in to an account instead of using a code
+	passDraft      string
+
+	accounts teamAccountsUI
 }
 
 // teamSnapshot is one reading of the team state, taken off the UI thread.
@@ -163,9 +168,11 @@ func (s *Shell) teamApply(snap teamSnapshot) {
 	u.loaded, u.loadedAt = true, time.Now()
 	if !u.conn.Connected {
 		u.connInvite = nil
+		u.accounts.forget("client")
 	}
 	if !u.host.Running {
 		u.hostInvite = nil
+		u.accounts.forget("host")
 	}
 	if u.inviteRole == "" {
 		u.inviteRole = "member"
@@ -389,10 +396,23 @@ func (s *Shell) teamActConnect() {
 		Code:        s.teamDraft(teamKeyConnCode, &u.codeDraft),
 		DisplayName: s.teamDraft(teamKeyConnName, &u.displayDraft),
 		Handle:      strings.TrimPrefix(s.teamDraft(teamKeyConnHandle, &u.handleDraft), "@"),
+		Password:    s.strSig(teamKeyConnPass, &u.passDraft).Peek(),
 	}
-	if req.URL == "" || req.Code == "" {
-		s.teamFail("client", s.tr("请填写服务器地址和邀请码", "Enter the server address and the invite code"))
-		return
+	if u.connLogin {
+		req.Code, req.DisplayName = "", ""
+		if req.URL == "" || req.Handle == "" || req.Password == "" {
+			s.teamFail("client", s.tr("请填写服务器地址、@handle 和密码", "Enter the server address, your @handle and the password"))
+			return
+		}
+	} else {
+		if req.URL == "" || req.Code == "" {
+			s.teamFail("client", s.tr("请填写服务器地址和邀请码", "Enter the server address and the invite code"))
+			return
+		}
+		if msg := s.teamPasswordProblem(req.Password); req.Password != "" && msg != "" {
+			s.teamFail("client", msg)
+			return
+		}
 	}
 	s.teamAct("connect", "client", func(ctx context.Context) (func(), error) {
 		dev, _, _ := s.teamCore()
@@ -402,6 +422,7 @@ func (s *Shell) teamActConnect() {
 		}
 		return func() {
 			s.setStr(teamKeyConnCode, &u.codeDraft, "")
+			s.setStr(teamKeyConnPass, &u.passDraft, "")
 			s.viewsSetNotice(s.tr("已加入团队服务端：", "Joined team server: ") + st.ServerName)
 		}, nil
 	})
@@ -545,7 +566,9 @@ func (s *Shell) teamInviteBox(key, title string, inv *control.ServerInvite) {
 	})
 }
 
-func (s *Shell) teamUserRow(key string, usr control.ServerUser, self bool) {
+// teamUserRow shows one user. With a card ("host" or "client") the reader is
+// an admin there and gets a button that opens the account's controls.
+func (s *Shell) teamUserRow(key string, usr control.ServerUser, self bool, card string) {
 	ui.Row().Key(key).Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0)).Children(func() {
 		dot := theme.Ink3
 		if usr.Online {
@@ -567,7 +590,14 @@ func (s *Shell) teamUserRow(key string, usr control.ServerUser, self bool) {
 			state = s.tr("在线", "Online")
 		}
 		ui.Text(state).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+		if card != "" {
+			s.consoleCardGhostBtn(key+"-manage", s.tr("管理", "Manage"), func() { s.teamToggleManage(card, usr.UID) }).
+				Label(s.tr("管理 @", "Manage @") + usr.Handle)
+		}
 	})
+	if card != "" && s.team.ui.accounts.manage == card+"|"+usr.UID {
+		s.renderTeamAccountPanel(key+"-panel", card, usr, self)
+	}
 }
 
 // renderTeamHostCard renders Card A: the team server hosted by this app.
@@ -670,9 +700,10 @@ func (s *Shell) renderTeamHostCard(host SurfaceHost) {
 		if len(u.hostUsers) == 0 {
 			ui.Text(s.tr("还没有成员。用上方按钮以管理员身份接入，或把邀请码发给同事。", "No users yet. Join as admin above, or send a teammate an invite code.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 		}
+		s.renderTeamNewUser("host")
 		for _, usr := range u.hostUsers {
 			usr := usr
-			s.teamUserRow("team-hu-"+usr.UID, usr, joined && usr.UID == u.conn.UID)
+			s.teamUserRow("team-hu-"+usr.UID, usr, joined && usr.UID == u.conn.UID, "host")
 			for _, d := range u.hostDevices {
 				d := d
 				if d.UID != usr.UID {
@@ -713,7 +744,7 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 	s.renderSettingCardChrome("", "c-set-team-client", host, func() {
 		s.teamCardHeader(
 			s.tr("连接到团队服务端", "Connect to Team Server"),
-			s.tr("用邀请码把这台设备接入团队服务端，与同事共享项目。", "Join a team server with an invite code to share projects with teammates."),
+			s.tr("用账号密码或邀请码把这台设备接入团队服务端，与同事共享项目。", "Connect this device with your account or an invite code to share projects with teammates."),
 			func() {
 				switch {
 				case !conn.Connected:
@@ -729,10 +760,35 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 		s.teamErrorLine("client")
 
 		if !conn.Connected {
+			mode := 1
+			if u.connLogin {
+				mode = 0
+			}
+			s.consoleSegmentedLabeled("team-conn-mode",
+				[]string{s.tr("账号登录 (@handle + 密码)", "Sign in (@handle + password)"), s.tr("邀请码加入", "Join with a code")},
+				nil, mode, func(i int) {
+					u.connLogin = i == 0
+					u.err = ""
+					s.invalidate()
+				})
 			s.teamFieldRow(teamKeyConnURL, s.tr("服务器地址", "Server address"), "http://192.168.x.x:19880", &u.urlDraft, s.teamActConnect)
+			if u.connLogin {
+				s.teamFieldRow(teamKeyConnHandle, "@handle", s.tr("你的团队账号", "Your team account"), &u.handleDraft, s.teamActConnect)
+				s.teamPasswordRow(teamKeyConnPass, s.tr("密码", "Password"), "", &u.passDraft, s.teamActConnect)
+				s.teamPlainHTTPNote(s.strSig(teamKeyConnURL, &u.urlDraft).Get())
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+					s.consolePrimaryBtn("team-conn-login", s.teamBusyLabel("connect", s.tr("登录并连接", "Sign In & Connect")), s.teamActConnect)
+					ui.Text(s.tr("忘记密码时，请管理员重置。", "Forgot it? Ask an admin to reset it.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
+				})
+				return
+			}
 			s.teamFieldRow(teamKeyConnCode, s.tr("邀请码", "Invite code"), "AL-XXXX-XXXX-XXXX", &u.codeDraft, s.teamActConnect)
 			s.teamFieldRow(teamKeyConnName, s.tr("显示昵称", "Display name"), s.tr("留空使用系统用户名", "Empty: your system user name"), &u.displayDraft, s.teamActConnect)
 			s.teamFieldRow(teamKeyConnHandle, "@handle", s.tr("留空按昵称生成（小写字母、数字、下划线）", "Empty: derived from the name (a-z, 0-9, _)"), &u.handleDraft, s.teamActConnect)
+			s.teamPasswordRow(teamKeyConnPass, s.tr("登录密码", "Password"), s.tr("可选，至少 8 位；用于在其他设备登录", "Optional, 8+ characters; signs in your other devices"), &u.passDraft, s.teamActConnect)
+			if s.strSig(teamKeyConnPass, &u.passDraft).Get() != "" {
+				s.teamPlainHTTPNote(s.strSig(teamKeyConnURL, &u.urlDraft).Get())
+			}
 			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				s.consolePrimaryBtn("team-conn-join", s.teamBusyLabel("connect", s.tr("连接并加入", "Connect & Join")), s.teamActConnect)
 				if u.host.Running {
@@ -788,8 +844,20 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 				s.invalidate()
 			})
 		})
+		card := ""
+		if admin && !hosted { // the accounts of a server hosted here are managed in Card A
+			card = "client"
+			s.renderTeamNewUser(card)
+		}
+		var mine control.ServerUser
 		for _, usr := range u.connUsers {
-			s.teamUserRow("team-cu-"+usr.UID, usr, usr.UID == conn.UID)
+			if usr.UID == conn.UID {
+				mine = usr
+			}
+			s.teamUserRow("team-cu-"+usr.UID, usr, usr.UID == conn.UID, card)
+		}
+		if mine.UID != "" && conn.Reachable {
+			s.renderTeamOwnPassword(mine.HasPassword)
 		}
 
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {

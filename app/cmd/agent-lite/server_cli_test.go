@@ -214,3 +214,79 @@ func TestCLIServeOptions(t *testing.T) {
 		t.Fatalf("serve flags were not applied: %+v", st)
 	}
 }
+
+func TestCLIServerAccounts(t *testing.T) {
+	t.Setenv("AGENT_LITE_FAKE", "1")
+	adminDir, mateDir := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_LITE_DATA", adminDir)
+	defer func(in io.Reader, prompt func(string) (string, error)) { passwordStdin, promptPassword = in, prompt }(passwordStdin, promptPassword)
+	var typed []string // what the user types at the hidden prompt
+	promptPassword = func(string) (string, error) {
+		if len(typed) == 0 {
+			return "", errNoTerminal
+		}
+		pw := typed[0]
+		typed = typed[1:]
+		return pw, nil
+	}
+
+	srv := startServeCommand(t, t.TempDir())
+	url := srv.LocalURL()
+	all := ""
+	cli := func(wantOK bool, args ...string) string {
+		t.Helper()
+		out, errOut, code := runCLI(t, append([]string{"--headless"}, args...)...)
+		all += out + errOut
+		if (code == 0) != wantOK {
+			t.Fatalf("%v: code %d\n%s%s", args, code, out, errOut)
+		}
+		return out + errOut
+	}
+
+	cli(true, "server", "join", url, "--code", srv.BootstrapCode(), "--handle", "ada")
+	if out := cli(false, "server", "password"); !strings.Contains(out, "--password-stdin") {
+		t.Fatalf("without a terminal the command must name the other ways: %s", out)
+	}
+	typed = []string{"ada-password", "ada-passwort"}
+	cli(false, "server", "password") // the two entries differ
+	typed = []string{"ada-password", "ada-password"}
+	cli(true, "server", "password")
+	passwordStdin = strings.NewReader("ada-password\nada-password-2\n")
+	cli(true, "server", "password", "--password-stdin")
+
+	// Create accounts: by environment, and with a code.
+	t.Setenv("AGENT_LITE_PASSWORD", "bob-password")
+	if out := cli(true, "server", "user", "create", "bob", "--name", "Bob"); !strings.Contains(out, "Created @bob (member).") {
+		t.Fatalf("create: %s", out)
+	}
+	t.Setenv("AGENT_LITE_PASSWORD", "")
+	if out := cli(true, "server", "user", "create", "cid", "--code"); !strings.Contains(out, "agent-lite server join "+url+" --code AL-") {
+		t.Fatalf("create with a code: %s", out)
+	}
+	cli(false, "server", "user", "create", "dan", "--code", "--password", "dan-password")
+
+	// Sign in on another device.
+	cli(false, "--data", mateDir, "server", "login", url, "--handle", "bob", "--password", "not-the-password")
+	passwordStdin = strings.NewReader("bob-password\r\n")
+	if out := cli(true, "--data", mateDir, "server", "login", url, "--handle", "@bob", "--password-stdin"); !strings.Contains(out, `Signed in to "CLI Team" as @bob (member).`) {
+		t.Fatalf("login: %s", out)
+	}
+	cli(false, "--data", mateDir, "server", "user", "role", "bob", "admin")
+
+	if out := cli(true, "server", "user", "role", "bob", "admin"); !strings.Contains(out, "@bob: admin, active") {
+		t.Fatalf("role: %s", out)
+	}
+	cli(true, "server", "user", "reset-password", "@bob", "--password", "bob-password-2")
+	if out := cli(true, "--data", mateDir, "server", "status"); !strings.Contains(out, "unreachable") {
+		t.Fatalf("a reset must sign the device out: %s", out)
+	}
+	if out := cli(true, "server", "user", "disable", "bob"); !strings.Contains(out, "disabled") {
+		t.Fatalf("disable: %s", out)
+	}
+	cli(true, "server", "user", "enable", "bob")
+	cli(true, "server", "user", "role", "bob", "member")
+	cli(false, "server", "user", "disable", "ada") // the last admin
+	if strings.Contains(all, "-password-2") || strings.Contains(all, "bob-password") || strings.Contains(all, "ada-password") {
+		t.Fatalf("a password was printed:\n%s", all)
+	}
+}

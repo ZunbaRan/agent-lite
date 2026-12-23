@@ -373,7 +373,12 @@ func (b *Backend) apply(env wire.EventEnvelope) {
 	case agent.TurnDone:
 		b.finishTurn(ev)
 	case agent.StatusChg:
-		if ev.Status == agent.Offline {
+		// Only a turn can be cut short. The server unloads an idle agent and
+		// starts it again with the next message; older logs recorded that.
+		b.mu.Lock()
+		busy := b.busy
+		b.mu.Unlock()
+		if ev.Status == agent.Offline && busy {
 			b.emit(agent.Event{Kind: agent.Error, Text: "The agent on the team server stopped. Send another message to start it again."})
 			b.finishTurn(agent.Event{Kind: agent.TurnDone, Aborted: true})
 		}

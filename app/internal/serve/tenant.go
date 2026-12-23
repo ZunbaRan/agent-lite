@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"agentlite/internal/control"
+	"agentlite/internal/project"
 )
 
 // DefaultIdleUnload is how long a tenant with no request and no running turn
@@ -70,15 +71,32 @@ func (ts *tenantSet) open(uid string) (*Tenant, error) {
 	}
 	dir := filepath.Join(ts.s.dataDir, "users", uid)
 	workspace := control.ResolveWorkspaceDir(dir, true)
+	guard := tenantToolGuard(workspace, ts.s.opts.ServerShell)
 	h, err := control.NewHeadless(control.HeadlessOptions{
 		DataDir:     dir,
 		Isolated:    true,
 		FakeAgent:   ts.s.opts.FakeAgent,
 		ConfineRoot: workspace,
-		ToolGuard:   tenantToolGuard(workspace, ts.s.opts.ServerShell),
+		ToolGuard: func(sessionID, cwd, tool string, input map[string]any) (bool, string) {
+			block, reason := guard(sessionID, cwd, tool, input)
+			if block && ts.s.mayReadShared(uid, cwd, tool, input) {
+				return false, ""
+			}
+			return block, reason
+		},
+		ThreadAnchor: func(threadID string) (string, bool) {
+			t, err := ts.s.threads.Get(uid, threadID)
+			return t.AnchorProject, err == nil && t.AnchorProject != ""
+		},
 	})
 	if err != nil {
 		return nil, control.ErrInternal("open tenant: " + err.Error())
+	}
+	if mem := h.MemoryStore(); mem != nil {
+		mem.SetProjectOverlay(project.NewMemberOverlay(ts.s.shared, mem, uid, ts.s.meta.ServerID, func() (project.Actor, error) {
+			id, err := ts.s.userIdentity(uid)
+			return actorOf(id), err
+		}))
 	}
 	return &Tenant{
 		UID: uid,
@@ -297,6 +315,11 @@ func tenantToolGuard(workspace string, serverShell bool) func(sessionID, cwd, to
 // "@" is dropped, a relative path is relative to cwd, no path means cwd) and
 // reports whether it stays inside workspace.
 func toolPathInside(workspace, cwd string, input map[string]any) bool {
+	p, ok := toolPath(cwd, input)
+	return ok && control.PathWithin(workspace, p)
+}
+
+func toolPath(cwd string, input map[string]any) (p string, ok bool) {
 	raw := ""
 	for _, key := range []string{"path", "file_path", "filePath", "target_file", "dir", "directory"} {
 		if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
@@ -304,20 +327,46 @@ func toolPathInside(workspace, cwd string, input map[string]any) bool {
 			break
 		}
 	}
-	p := strings.TrimPrefix(raw, "@")
+	p = strings.TrimPrefix(raw, "@")
 	if p == "" {
 		p = cwd
 	}
 	if strings.HasPrefix(p, "~") {
-		return false // the tools expand it to the home of the server's OS user
+		return "", false // the tools expand it to the home of the server's OS user
 	}
 	if !filepath.IsAbs(p) {
 		if strings.TrimSpace(cwd) == "" {
-			return false
+			return "", false
 		}
 		p = filepath.Join(cwd, p)
 	}
-	return control.PathWithin(workspace, p)
+	return p, true
+}
+
+// mayReadShared reports whether a tool call reads a file of a Team Project
+// that uid is a member of. The server's own files in _meta stay closed, and
+// writing goes through the project tools.
+func (s *Server) mayReadShared(uid, cwd, tool string, input map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "read", "read_file":
+	default:
+		return false
+	}
+	p, ok := toolPath(cwd, input)
+	if !ok {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Join(s.dataDir, "shared"), filepath.Clean(p))
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	parts := strings.SplitN(filepath.ToSlash(rel), "/", 3) // projects/<id>/<file>
+	if len(parts) < 2 || !project.TeamProjectID(parts[1]) {
+		return false
+	}
+	pid := parts[1]
+	dir, _, err := s.shared.ProjectDir(project.Actor{UID: uid}, pid)
+	return err == nil && control.PathWithin(dir, p) && !control.PathWithin(filepath.Join(dir, "_meta"), p)
 }
 
 var errServerStopped = errors.New("serve: server is stopped")

@@ -29,8 +29,22 @@
   <!-- Signed out -->
   <section id="signin" class="card narrow" hidden>
     <h2>Sign in</h2>
-    <p id="signin-hint" class="muted">Enter the invite code an admin gave you. A code works once.</p>
-    <form id="redeem-form" autocomplete="off">
+    <div class="tabs" role="tablist" aria-label="How to sign in">
+      <button id="tab-login" class="tab" type="button" role="tab" aria-controls="login-form">Account</button>
+      <button id="tab-code" class="tab" type="button" role="tab" aria-controls="redeem-form">Invite code</button>
+    </div>
+    <p id="signin-hint" class="muted"></p>
+    <p id="plain-http" class="muted small" hidden>This page uses plain http: a password you type crosses the network unencrypted. Use it only on a network you trust.</p>
+    <form id="login-form">
+      <label>Handle
+        <input id="login-handle" name="username" maxlength="25" placeholder="@handle" spellcheck="false" autocapitalize="none" autocomplete="username" required>
+      </label>
+      <label>Password
+        <input id="login-password" name="password" type="password" maxlength="256" autocomplete="current-password" required>
+      </label>
+      <button class="btn primary" type="submit">Sign in</button>
+    </form>
+    <form id="redeem-form" autocomplete="off" hidden>
       <label>Invite code
         <input id="code" name="code" placeholder="AL-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
       </label>
@@ -42,7 +56,10 @@
           <input id="handle" name="handle" maxlength="24" placeholder="optional, a-z 0-9 _" spellcheck="false" autocapitalize="none">
         </label>
       </div>
-      <p class="muted small">Name and handle are used when the code creates your account. A code that adds a device to an existing account ignores them.</p>
+      <label>Password
+        <input id="new-password" name="new_password" type="password" minlength="8" maxlength="256" placeholder="optional, 8 characters or more" autocomplete="new-password">
+      </label>
+      <p class="muted small">Name and handle are used when the code creates your account. A code that adds a device to an existing account ignores them. With a password you can sign in on other devices without a code.</p>
       <button class="btn primary" type="submit">Join</button>
     </form>
     <details>
@@ -71,6 +88,43 @@
     <section class="card">
       <h2>People</h2>
       <ul id="users" class="list"></ul>
+      <form id="user-form" class="panel" hidden>
+        <h3>New account</h3>
+        <div class="row">
+          <label>Handle
+            <input id="user-handle" maxlength="25" placeholder="a-z 0-9 _" spellcheck="false" autocapitalize="none" autocomplete="off" required>
+          </label>
+          <label>Name
+            <input id="user-name" maxlength="80" placeholder="optional" autocomplete="off">
+          </label>
+          <label>Initial password
+            <input id="user-password" type="password" minlength="8" maxlength="256" placeholder="empty: a single-use sign-in code" autocomplete="new-password">
+          </label>
+          <label>Role
+            <select id="user-role">
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+        </div>
+        <button class="btn primary" type="submit">Create account</button>
+      </form>
+      <div id="user-out" class="codebox" hidden></div>
+    </section>
+
+    <section class="card">
+      <h2 id="password-title">My password</h2>
+      <p class="muted small">Sign in on another device with your handle and this password. Your devices stay signed in when you change it.</p>
+      <form id="password-form">
+        <input id="password-user" name="username" type="text" autocomplete="username" hidden>
+        <label id="current-password-row">Current password
+          <input id="current-password" type="password" maxlength="256" autocomplete="current-password">
+        </label>
+        <label>New password
+          <input id="own-password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+        </label>
+        <button class="btn" type="submit">Save password</button>
+      </form>
     </section>
 
     <section class="card">

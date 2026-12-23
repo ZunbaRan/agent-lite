@@ -69,7 +69,10 @@ func (s *Server) deviceName(uid, deviceID string) (name string, ok bool) {
 
 // target tells where a thread's device calls go right now.
 func (s *Server) target(uid, threadID string) exec.Target {
-	out := exec.Target{UID: uid, ThreadID: threadID, SyncMode: control.SyncModeServer}
+	out := exec.Target{UID: uid, ThreadID: threadID, SyncMode: control.SyncModeServer, ServerName: s.meta.Name}
+	if id, err := s.userIdentity(uid); err == nil {
+		out.Handle = id.Handle
+	}
 	t, err := s.threads.Get(uid, threadID)
 	if err != nil {
 		return out
@@ -156,7 +159,7 @@ func (s *Server) openThread(_ context.Context, t thread.Thread) (agent.Backend, 
 }
 
 // threadToolGuard is the permission guard of a thread's own tools on this
-// server: the tenant's, plus reading the project the thread is anchored to.
+// server: the tenant's, plus reading the Team Projects its owner belongs to.
 // The coding tools of a device thread run on the device, under its guard.
 func (s *Server) threadToolGuard(a project.Actor, t thread.Thread, ten *Tenant, cwd string) func(string, map[string]any) (bool, string) {
 	workspace := control.ResolveWorkspaceDir(ten.Dir, true)
@@ -172,11 +175,8 @@ func (s *Server) threadToolGuard(a project.Actor, t thread.Thread, ten *Tenant, 
 			}
 		}
 		block, reason := tenant(t.ID, cwd, tool, input)
-		if block && name == "read" && t.AnchorProject != "" {
-			if dir, _, err := s.shared.ProjectDir(a, t.AnchorProject); err == nil &&
-				toolPathInside(dir, cwd, input) && !toolPathInside(filepath.Join(dir, "_meta"), cwd, input) {
-				return false, ""
-			}
+		if block && s.mayReadShared(a.UID, cwd, name, input) {
+			return false, ""
 		}
 		return block, reason
 	}
@@ -192,6 +192,9 @@ func (s *Server) memberProfile(a project.Actor, t thread.Thread, ten *Tenant) fu
 			}
 		}
 		opts := promptlayer.MemberProfileOpts{Handle: a.Handle, DisplayName: a.DisplayName}
+		if t.SyncMode == control.SyncModeServer {
+			opts.ServerName = s.meta.Name
+		}
 		if t.AnchorProject != "" {
 			if dir, role, err := s.shared.ProjectDir(a, t.AnchorProject); err == nil {
 				opts.Role = string(role)

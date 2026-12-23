@@ -3768,7 +3768,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					style.Background(style.Transparent), style.BorderWidth(0), style.Padding(2, 0),
 				)
 				noModalBlocking := !ext.modelPopOpen && !ext.ctxPickerOpen && !ext.slashPopOpen &&
-					!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen &&
+					!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen && !s.botCreateOpen() &&
 					s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !ptyExt(s).wantsFocus()
 				if ext.wbWantFocus && s.chat.running && noModalBlocking {
 					wbTA.AutoFocus()

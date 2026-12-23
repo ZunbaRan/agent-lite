@@ -329,8 +329,15 @@ Commands:
 Team server:
   serve     [--listen :19880] [--data <dir>] [--name "Agent Lite Team"] [--server-shell on|off] [--idle-unload 30m]
             Run a multi-user team server in the foreground (web console at its address)
-  server    join <url> --code <code> [--name <display>] [--handle <handle>]
+  server    join <url> --code <code> [--name <display>] [--handle <handle>] [--password-stdin]
+            login <url> --handle <handle>    sign in to your account from another device
+            password                         set or change your own password
             status | leave | invite [--role member|admin] [--ttl 72h]
+            user create <handle> [--name <display>] [--role member|admin] [--code]
+            user role <handle> member|admin | user reset-password <handle>
+            user enable <handle> | user disable <handle>    (admin; --code: a sign-in code, no password)
+            Passwords are asked for at a hidden prompt. For scripts: --password-stdin or
+            AGENT_LITE_PASSWORD (--password <pw> also works, but stays in the shell history)
             users | devices | revoke <device_id> | host [status|start|stop]
   device    status | attach [--thread <id>]
             Run the device tools of your synced sessions on this computer until Ctrl+C;

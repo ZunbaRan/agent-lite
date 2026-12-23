@@ -9,6 +9,8 @@
   var me = null;
   var info = null;
   var refreshTimer = null;
+  var managing = ""; // uid of the account whose controls are open
+  var loginMode = true; // the sign-in card shows the account form, not the code form
   var open = null; // the synced thread on screen: { id, seq, timer, node, busy }
 
   function $(id) { return document.getElementById(id); }
@@ -125,11 +127,30 @@
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
     $("app").hidden = true;
     $("me").hidden = true;
+    managing = "";
+    clear($("user-out"));
+    $("user-out").hidden = true;
+    ["user-form", "password-form", "login-form", "redeem-form"].forEach(function (id) { $(id).reset(); });
     $("signin").hidden = false;
-    $("signin-hint").textContent = info && info.needs_bootstrap
-      ? "This server has no admin yet. Enter the bootstrap code printed where the server was started; you will become its admin."
-      : "Enter the invite code an admin gave you. A code works once.";
+    showSignInTab(info && info.needs_bootstrap ? false : loginMode);
   }
+
+  function showSignInTab(login) {
+    loginMode = login;
+    $("tab-login").setAttribute("aria-selected", String(login));
+    $("tab-code").setAttribute("aria-selected", String(!login));
+    $("login-form").hidden = !login;
+    $("redeem-form").hidden = login;
+    $("plain-http").hidden = window.isSecureContext;
+    $("signin-hint").textContent = login
+      ? "Use your handle and password. An admin can reset a forgotten password."
+      : info && info.needs_bootstrap
+        ? "This server has no admin yet. Enter the bootstrap code printed where the server was started; you will become its admin."
+        : "Enter the invite code an admin gave you. A code works once.";
+  }
+
+  $("tab-login").addEventListener("click", function () { showSignInTab(true); });
+  $("tab-code").addEventListener("click", function () { showSignInTab(false); });
 
   function signOut(message) {
     sessionStorage.removeItem(TOKEN_KEY);
@@ -146,35 +167,52 @@
     });
   }
 
-  function redeem(retried) {
-    return api("POST", "/v2/auth/redeem", {
-      code: $("code").value,
-      display_name: $("display-name").value,
-      handle: $("handle").value,
-      device_id: deviceId(),
-      device_name: "Web browser",
-      platform: "web",
-      app_version: info ? info.version : ""
-    }, true).catch(function (err) {
+  // signInWith posts body, plus what describes this browser, to a route that
+  // answers with a device token.
+  function signInWith(path, body, retried) {
+    body.device_id = deviceId();
+    body.device_name = "Web browser";
+    body.platform = "web";
+    body.app_version = info ? info.version : "";
+    return api("POST", path, body, true).catch(function (err) {
       // This browser's device id belongs to another account (someone else
-      // signed in here before). A refused code is not used up, so take a
-      // fresh id and try once more.
+      // signed in here before). A refused request changed nothing on the
+      // server, so take a fresh id and try once more.
       if (!retried && err.code === "invalid_arg" && /another user/.test(err.message)) {
         localStorage.removeItem(DEVICE_KEY);
-        return redeem(true);
+        return signInWith(path, body, true);
       }
       throw err;
     });
   }
 
+  function submitSignIn(form, path, body) {
+    var button = form.querySelector("button[type=submit]");
+    notice("");
+    button.disabled = true;
+    signInWith(path, body, false).then(function (res) {
+      sessionStorage.setItem(TOKEN_KEY, res.token);
+      form.reset();
+      return loadInfo().then(enter);
+    }).catch(fail).then(function () { button.disabled = false; });
+  }
+
+  $("login-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    submitSignIn($("login-form"), "/v2/auth/login", {
+      handle: $("login-handle").value,
+      password: $("login-password").value
+    });
+  });
+
   $("redeem-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
-    notice("");
-    redeem(false).then(function (res) {
-      sessionStorage.setItem(TOKEN_KEY, res.token);
-      $("redeem-form").reset();
-      return loadInfo().then(enter);
-    }).catch(fail);
+    submitSignIn($("redeem-form"), "/v2/auth/redeem", {
+      code: $("code").value,
+      display_name: $("display-name").value,
+      handle: $("handle").value,
+      password: $("new-password").value
+    });
   });
 
   $("token-form").addEventListener("submit", function (ev) {
@@ -198,6 +236,8 @@
       $("me-name").textContent = who.display_name + " (@" + who.handle + ")";
       $("me-role").textContent = who.role;
       $("admin").hidden = who.role !== "admin";
+      $("user-form").hidden = who.role !== "admin";
+      $("password-user").value = who.handle;
       $("devices-title").textContent = who.role === "admin" ? "Devices" : "My devices";
       refresh();
       if (!refreshTimer) { refreshTimer = setInterval(refresh, 20000); }
@@ -210,7 +250,7 @@
   function refresh() {
     if (!me) { return; }
     loadServer();
-    loadUsers();
+    loadUsers(true);
     loadWorkspace();
     loadThreads();
     loadDevices();
@@ -226,8 +266,91 @@
     }).catch(fail);
   }
 
-  function loadUsers() {
+  // manageRow holds an admin's controls for one account.
+  function manageRow(u) {
+    var li = el("li", "manage");
+    var url = "/v2/users/" + encodeURIComponent(u.uid);
+    var button = function (cls, text, onClick) {
+      var b = el("button", cls, text);
+      b.type = "button";
+      b.addEventListener("click", onClick);
+      li.appendChild(b);
+    };
+    var toAdmin = u.role !== "admin";
+    button("btn small", toAdmin ? "Make admin" : "Make member", function () {
+      if (toAdmin && !window.confirm("Make @" + u.handle + " an admin? Admins manage every account of this server.")) { return; }
+      api("PATCH", url, { role: toAdmin ? "admin" : "member" }).then(loadUsers).catch(fail);
+    });
+    var disable = u.status === "active";
+    button(disable ? "btn small danger" : "btn small", disable ? "Disable" : "Enable", function () {
+      if (disable && !window.confirm("Disable @" + u.handle + "? Their devices are signed out.")) { return; }
+      api("PATCH", url, { status: disable ? "disabled" : "active" }).then(loadUsers).catch(fail);
+    });
+    var form = el("form", "inline grow");
+    var label = el("label", "grow", "New password for @" + u.handle);
+    var input = el("input");
+    input.type = "password";
+    input.required = true;
+    input.minLength = 8;
+    input.maxLength = 256;
+    input.autocomplete = "new-password";
+    label.appendChild(input);
+    form.appendChild(label);
+    var save = el("button", "btn small", "Reset password");
+    save.type = "submit";
+    form.appendChild(save);
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (!window.confirm("Reset the password of @" + u.handle + "? All their devices are signed out.")) { return; }
+      api("POST", "/v2/auth/password", { user: u.uid, new_password: input.value }).then(function () {
+        managing = "";
+        notice("Password of @" + u.handle + " reset.");
+        loadUsers();
+        loadDevices();
+      }).catch(fail);
+    });
+    li.appendChild(form);
+    return li;
+  }
+
+  $("user-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    notice("");
+    api("POST", "/v2/users", {
+      handle: $("user-handle").value,
+      display_name: $("user-name").value,
+      role: $("user-role").value,
+      password: $("user-password").value
+    }).then(function (res) {
+      $("user-form").reset();
+      var out = $("user-out");
+      clear(out);
+      out.hidden = true;
+      if (res.invite) { showCode(out, res.invite, true); }
+      notice("Account @" + res.user.handle + " created." + (res.invite ? " Give them the code below for their first sign-in." : ""));
+      loadUsers();
+    }).catch(fail);
+  });
+
+  $("password-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    notice("");
+    api("POST", "/v2/auth/password", {
+      current_password: $("current-password").value,
+      new_password: $("own-password").value
+    }).then(function () {
+      $("password-form").reset();
+      $("password-user").value = me ? me.handle : "";
+      notice("Password saved.");
+      loadUsers();
+    }).catch(fail);
+  });
+
+  // fromTimer: the periodic refresh must not wipe a password being typed.
+  function loadUsers(fromTimer) {
     api("GET", "/v2/users").then(function (users) {
+      if (!me) { return; }
+      if (fromTimer === true && managing) { return; }
       var list = $("users");
       clear(list);
       var online = 0;
@@ -240,16 +363,22 @@
         li.appendChild(main);
         li.appendChild(el("span", "pill", u.role));
         if (me.role === "admin" && u.uid !== me.uid) {
-          var toggle = el("button", "btn small", u.status === "active" ? "Disable" : "Enable");
+          var toggle = el("button", "btn small", managing === u.uid ? "Close" : "Manage");
           toggle.type = "button";
+          toggle.setAttribute("aria-label", (managing === u.uid ? "Close " : "Manage ") + "@" + u.handle);
+          toggle.setAttribute("aria-expanded", String(managing === u.uid));
           toggle.addEventListener("click", function () {
-            var next = u.status === "active" ? "disabled" : "active";
-            if (next === "disabled" && !window.confirm("Disable @" + u.handle + "? Their devices are signed out.")) { return; }
-            api("PATCH", "/v2/users/" + encodeURIComponent(u.uid), { status: next }).then(loadUsers).catch(fail);
+            managing = managing === u.uid ? "" : u.uid;
+            loadUsers();
           });
           li.appendChild(toggle);
         }
         list.appendChild(li);
+        if (me.role === "admin" && managing === u.uid && u.uid !== me.uid) { list.appendChild(manageRow(u)); }
+        if (u.uid === me.uid) {
+          $("current-password-row").hidden = !u.has_password;
+          $("current-password").required = !!u.has_password;
+        }
       });
       if (!users || !users.length) { emptyRow(list, "Nobody has joined yet."); }
       $("f-online").textContent = online + " of " + (users ? users.length : 0);

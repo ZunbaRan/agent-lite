@@ -34,6 +34,11 @@ type Target struct {
 	SyncMode   string // "server" | "device"
 	DeviceID   string
 	DeviceName string
+
+	// ServerName and Handle say where the agent runs and for whom. They only
+	// appear in the [devices] block.
+	ServerName string
+	Handle     string
 }
 
 func (t Target) device() string {
@@ -365,8 +370,16 @@ func (r *Router) TakeReport(threadID string) string {
 // DevicesBlock renders the [devices] block of a thread. It names no time, so
 // it changes only when the binding or the device's presence does.
 func (r *Router) DevicesBlock(t Target, workDir string) string {
+	server := ""
+	if name := oneLine(t.ServerName); name != "" {
+		server = "team server: " + name
+		if h := strings.TrimPrefix(oneLine(t.Handle), "@"); h != "" {
+			server += " | you run here for @" + h
+		}
+		server += " | Team Projects of this server: project_space(action=list)\n"
+	}
 	if t.SyncMode != "device" || t.DeviceID == "" {
-		return "[devices]\nThis session runs on the team server only. No device is bound: desktop tools answer device_offline.\n[/devices]"
+		return "[devices]\n" + server + "This session runs on the team server only. No device is bound: desktop tools answer device_offline.\n[/devices]"
 	}
 	state := "offline (read, bash, edit, write and desktop tools answer device_offline)"
 	if r.opts.Online(t.UID, t.DeviceID) {
@@ -376,7 +389,7 @@ func (r *Router) DevicesBlock(t Target, workDir string) string {
 	if wd := oneLine(workDir); wd != "" {
 		line += "\nworkdir on that device: " + wd
 	}
-	return "[devices]\n" + line + "\n[/devices]"
+	return "[devices]\n" + server + line + "\n[/devices]"
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

@@ -1310,10 +1310,10 @@ func (s *Shell) message(m *message) {
 		}
 		ui.Row().Style(style.AlignSelf(style.Center), style.Gap(8), style.Align(style.Center), style.Padding(5, 12, 5, 9), style.Radius(999), style.Background(theme.SurfaceContainer)).Children(func() {
 			theme.Mark(5, false, c.Now())
-			ui.Text(m.text).Style(style.FontSize(11.5), style.TextColor(col), style.Shrink(1))
 			if m.action != nil {
-				btnEl(m.actionL, btnPrimary, true).Key("notice-act").OnClick(m.action)
+				btnEl(m.actionL, btnPrimary, true).Key("notice-act").Style(style.NoShrink(true)).OnClick(m.action)
 			}
+			ui.Text(m.text).Style(style.FontSize(11.5), style.TextColor(col), style.Shrink(1), style.MinWidth(0))
 		})
 	case roleCard:
 		switch {

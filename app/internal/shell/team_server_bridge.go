@@ -223,6 +223,24 @@ func (b *ControlBridge) ServerListUsers(ctx context.Context) ([]control.ServerUs
 	return b.teamDevice().ServerListUsers(ctx)
 }
 
+func (b *ControlBridge) ServerCreateUser(ctx context.Context, req control.ServerUserCreateRequest) (control.ServerUserCreateResponse, error) {
+	res, err := b.teamDevice().ServerCreateUser(ctx, req)
+	b.s.teamChanged()
+	return res, err
+}
+
+func (b *ControlBridge) ServerUpdateUser(ctx context.Context, user string, patch control.ServerUserPatch) (control.ServerUser, error) {
+	res, err := b.teamDevice().ServerUpdateUser(ctx, user, patch)
+	b.s.teamChanged()
+	return res, err
+}
+
+func (b *ControlBridge) ServerSetPassword(ctx context.Context, req control.ServerPasswordRequest) (control.ServerUser, error) {
+	res, err := b.teamDevice().ServerSetPassword(ctx, req)
+	b.s.teamChanged()
+	return res, err
+}
+
 func (b *ControlBridge) ServerListDevices(ctx context.Context) ([]control.ServerDevice, error) {
 	return b.teamDevice().ServerListDevices(ctx)
 }

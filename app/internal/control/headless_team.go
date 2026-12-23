@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -203,6 +204,15 @@ func (h *Headless) ServerCreateInvite(ctx context.Context, req ServerInviteReque
 func (h *Headless) ServerListUsers(ctx context.Context) ([]ServerUser, error) {
 	return h.team.ServerListUsers(ctx)
 }
+func (h *Headless) ServerCreateUser(ctx context.Context, req ServerUserCreateRequest) (ServerUserCreateResponse, error) {
+	return h.team.ServerCreateUser(ctx, req)
+}
+func (h *Headless) ServerUpdateUser(ctx context.Context, user string, patch ServerUserPatch) (ServerUser, error) {
+	return h.team.ServerUpdateUser(ctx, user, patch)
+}
+func (h *Headless) ServerSetPassword(ctx context.Context, req ServerPasswordRequest) (ServerUser, error) {
+	return h.team.ServerSetPassword(ctx, req)
+}
 func (h *Headless) ServerListDevices(ctx context.Context) ([]ServerDevice, error) {
 	return h.team.ServerListDevices(ctx)
 }
@@ -300,15 +310,17 @@ func (h *TeamDevice) ServerStatus(ctx context.Context) (ServerStatusResponse, er
 	return res, nil
 }
 
-// ServerJoin redeems an invite code and stores the device token.
+// ServerJoin redeems an invite code, or signs in with a handle and a password
+// when no code is given, and stores the device token.
 func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (ServerStatusResponse, error) {
 	base, err := NormalizeServerURL(req.URL)
 	if err != nil {
 		return ServerStatusResponse{}, err
 	}
 	code := strings.TrimSpace(req.Code)
-	if code == "" {
-		return ServerStatusResponse{}, ErrInvalidArg("code is required")
+	handle := strings.TrimSpace(req.Handle)
+	if code == "" && (handle == "" || req.Password == "") {
+		return ServerStatusResponse{}, ErrInvalidArg("an invite code, or a handle and its password, is required")
 	}
 	cfg := h.loadServerClient()
 	if cfg.Connected() {
@@ -336,15 +348,39 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 	}
 	defer cli.Close()
 	var res ServerRedeemResponse
-	if _, err := cli.Do(ctx, http.MethodPost, "/v2/auth/redeem", ServerRedeemRequest{
-		Code:        code,
-		DisplayName: displayName,
-		Handle:      strings.TrimSpace(req.Handle),
-		DeviceID:    deviceID,
-		DeviceName:  deviceName,
-		Platform:    runtime.GOOS,
-		AppVersion:  AppVersion,
-	}, &res); err != nil {
+	enter := func() error {
+		if code == "" {
+			_, err := cli.Do(ctx, http.MethodPost, "/v2/auth/login", ServerLoginRequest{
+				Handle:     handle,
+				Password:   req.Password,
+				DeviceID:   deviceID,
+				DeviceName: deviceName,
+				Platform:   runtime.GOOS,
+				AppVersion: AppVersion,
+			}, &res)
+			return err
+		}
+		_, err := cli.Do(ctx, http.MethodPost, "/v2/auth/redeem", ServerRedeemRequest{
+			Code:        code,
+			DisplayName: displayName,
+			Handle:      handle,
+			DeviceID:    deviceID,
+			DeviceName:  deviceName,
+			Platform:    runtime.GOOS,
+			AppVersion:  AppVersion,
+			Password:    req.Password,
+		}, &res)
+		return err
+	}
+	err = enter()
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Code == CodeInvalidArg && strings.Contains(ae.Message, "another user of this server") {
+		// Somebody else used this computer before. Their device stays theirs;
+		// this account gets a device of its own.
+		deviceID = NewDeviceID()
+		err = enter()
+	}
+	if err != nil {
 		return ServerStatusResponse{}, err
 	}
 	if strings.TrimSpace(res.Token) == "" {
@@ -451,6 +487,65 @@ func (h *TeamDevice) ServerListUsers(ctx context.Context) ([]ServerUser, error) 
 		return nil, err
 	}
 	return users, nil
+}
+
+// teamCall sends one request to the connected server.
+func (h *TeamDevice) teamCall(ctx context.Context, method, path string, body, out any) error {
+	cli, err := h.teamClient(h.loadServerClient())
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	_, err = cli.Do(ctx, method, path, body, out)
+	return err
+}
+
+// ServerCreateUser creates an account on the connected server (admin only).
+func (h *TeamDevice) ServerCreateUser(ctx context.Context, req ServerUserCreateRequest) (ServerUserCreateResponse, error) {
+	var res ServerUserCreateResponse
+	if err := h.teamCall(ctx, http.MethodPost, "/v2/users", req, &res); err != nil {
+		return ServerUserCreateResponse{}, err
+	}
+	if res.Invite != nil && res.Invite.Code != "" {
+		res.Invite.JoinCommand = "agent-lite server join " + h.loadServerClient().URL + " --code " + res.Invite.Code
+	}
+	return res, nil
+}
+
+// ServerUpdateUser changes the name, role or status of a user, given as a
+// uid or an @handle.
+func (h *TeamDevice) ServerUpdateUser(ctx context.Context, user string, patch ServerUserPatch) (ServerUser, error) {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return ServerUser{}, ErrInvalidArg("user is required")
+	}
+	var res ServerUser
+	err := h.teamCall(ctx, http.MethodPatch, "/v2/users/"+url.PathEscape(user), patch, &res)
+	return res, err
+}
+
+// ServerSetPassword changes this user's own password or, for an admin,
+// resets another user's.
+func (h *TeamDevice) ServerSetPassword(ctx context.Context, req ServerPasswordRequest) (ServerUser, error) {
+	var res ServerUser
+	err := h.teamCall(ctx, http.MethodPost, "/v2/auth/password", req, &res)
+	return res, err
+}
+
+// PlainRemoteURL reports whether a password typed for this server address
+// would cross the network unencrypted.
+func PlainRemoteURL(raw string) bool {
+	base, err := NormalizeServerURL(raw)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback())
 }
 
 func (h *TeamDevice) ServerListDevices(ctx context.Context) ([]ServerDevice, error) {

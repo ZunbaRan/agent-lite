@@ -67,6 +67,15 @@ type ProjectOverlay interface {
 	Mutator(slug string) (b ProjectBackend, ok bool)
 }
 
+// ProjectOriginOverlay is a ProjectOverlay that also says which of its
+// projects are Team Projects whose directory carries no replica.json: on the
+// team server a member's store sees the shared directory itself. Origin is
+// called while the store's lock is held, like Dir.
+type ProjectOriginOverlay interface {
+	ProjectOverlay
+	Origin(slug string) *ProjectOrigin
+}
+
 // openHook, when set, runs on every store Open creates. Tests use it to run
 // the whole suite behind a pass-through overlay.
 var openHook func(*Store)

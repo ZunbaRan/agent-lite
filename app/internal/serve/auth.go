@@ -540,10 +540,14 @@ func (s *Server) Redeem(req control.ServerRedeemRequest) (control.ServerRedeemRe
 		return control.ServerRedeemResponse{}, control.ErrInvalidArg("code is required")
 	}
 	hash := hashSecret(canon)
+	pwHash, err := s.invitePassword(hash, req.Password)
+	if err != nil {
+		return control.ServerRedeemResponse{}, err
+	}
 	now := s.now()
 	var out control.ServerRedeemResponse
 	usedBootstrap := false
-	err := s.inTx(func(tx *sql.Tx) error {
+	err = s.inTx(func(tx *sql.Tx) error {
 		var kind, serverRole string
 		var invUID, projectID, projectRole sql.NullString
 		var expires int64
@@ -592,6 +596,9 @@ func (s *Server) Redeem(req control.ServerRedeemRequest) (control.ServerRedeemRe
 			}
 		}
 
+		if err := setInvitePasswordTx(tx, who.UID, pwHash); err != nil {
+			return err
+		}
 		deviceID, err := upsertDeviceTx(tx, who.UID, req.DeviceID, req.DeviceName, req.Platform, req.AppVersion, now)
 		if err != nil {
 			return err
@@ -777,7 +784,7 @@ func (s *Server) DeleteInvite(id, actorUID string) error {
 // ListUsers returns the user directory, oldest first.
 func (s *Server) ListUsers() ([]control.ServerUser, error) {
 	online := s.onlineSet()
-	rows, err := s.db.Query(`SELECT uid, handle, display_name, role, status, created_at FROM users ORDER BY created_at, uid`)
+	rows, err := s.db.Query(`SELECT uid, handle, display_name, role, status, created_at, password_hash <> '' FROM users ORDER BY created_at, uid`)
 	if err != nil {
 		return nil, err
 	}
@@ -786,7 +793,7 @@ func (s *Server) ListUsers() ([]control.ServerUser, error) {
 	for rows.Next() {
 		var u control.ServerUser
 		var created int64
-		if err := rows.Scan(&u.UID, &u.Handle, &u.DisplayName, &u.Role, &u.Status, &created); err != nil {
+		if err := rows.Scan(&u.UID, &u.Handle, &u.DisplayName, &u.Role, &u.Status, &created, &u.HasPassword); err != nil {
 			return nil, err
 		}
 		u.CreatedAt = unixTime(created)
@@ -877,9 +884,9 @@ func (s *Server) revokeDevice(actor *identity, deviceID string) error {
 // patchUser changes a display name (self or admin) and, for admins, a role
 // or a status. The server always keeps one active admin.
 func (s *Server) patchUser(actor identity, uid string, patch control.ServerUserPatch) (control.ServerUser, error) {
-	uid = strings.TrimSpace(uid)
-	if uid == "me" {
-		uid = actor.UID
+	uid, err := s.resolveUID(uid, actor.UID)
+	if err != nil {
+		return control.ServerUser{}, err
 	}
 	if !actor.admin() && actor.UID != uid {
 		return control.ServerUser{}, control.ErrForbidden("only an admin can change another user")
@@ -889,10 +896,10 @@ func (s *Server) patchUser(actor identity, uid string, patch control.ServerUserP
 	}
 	var out control.ServerUser
 	disabled := false
-	err := s.inTx(func(tx *sql.Tx) error {
+	err = s.inTx(func(tx *sql.Tx) error {
 		var created int64
-		err := tx.QueryRow(`SELECT uid, handle, display_name, role, status, created_at FROM users WHERE uid = ?`, uid).
-			Scan(&out.UID, &out.Handle, &out.DisplayName, &out.Role, &out.Status, &created)
+		err := tx.QueryRow(`SELECT uid, handle, display_name, role, status, created_at, password_hash <> '' FROM users WHERE uid = ?`, uid).
+			Scan(&out.UID, &out.Handle, &out.DisplayName, &out.Role, &out.Status, &created, &out.HasPassword)
 		if errors.Is(err, sql.ErrNoRows) {
 			return control.ErrNotFound("user not found: " + uid)
 		}
@@ -960,7 +967,7 @@ func (s *Server) isProjectOwner(uid, projectID string) bool {
 	return err == nil
 }
 
-// ---------- Redeem throttling ----------
+// ---------- Throttling of codes and passwords ----------
 
 const (
 	redeemFailureWindow = time.Minute
@@ -970,29 +977,30 @@ const (
 // redeemAllowed reports whether key (a client address) may try a code. Ten
 // wrong codes in a minute lock that address out until the window passes.
 func (s *Server) redeemAllowed(key string) bool {
-	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fails := s.redeemFails[key]
-	kept := fails[:0]
-	for _, at := range fails {
-		if now.Sub(at) < redeemFailureWindow {
-			kept = append(kept, at)
-		}
-	}
+	return len(s.recentFailuresLocked(key)) < redeemFailureLimit
+}
+
+func (s *Server) noteRedeemFailure(key string) {
+	s.mu.Lock()
+	s.noteFailureLocked(key)
+	s.mu.Unlock()
+}
+
+func (s *Server) recentFailuresLocked(key string) []time.Time {
+	kept := pruneFailures(s.redeemFails[key], s.now())
 	if len(kept) == 0 {
 		delete(s.redeemFails, key)
 	} else {
 		s.redeemFails[key] = kept
 	}
-	return len(kept) < redeemFailureLimit
+	return kept
 }
 
-func (s *Server) noteRedeemFailure(key string) {
-	s.mu.Lock()
+func (s *Server) noteFailureLocked(key string) {
 	if len(s.redeemFails) > 4096 { // bound the table under a flood of addresses
 		s.redeemFails = map[string][]time.Time{}
 	}
 	s.redeemFails[key] = append(s.redeemFails[key], s.now())
-	s.mu.Unlock()
 }

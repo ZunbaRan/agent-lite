@@ -584,6 +584,21 @@ func (s *Server) dispatchV2(r *http.Request, path string) (any, error) {
 		}
 		s.logf("@%s joined (%s, device %s)", res.Handle, res.Role, res.DeviceID)
 		return res, nil
+
+	case "/v2/auth/login":
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req control.ServerLoginRequest
+		if err := decodeBody(r, &req, false); err != nil {
+			return nil, err
+		}
+		res, err := s.login(req, clientKey(r))
+		if err != nil {
+			return nil, err
+		}
+		s.logf("@%s signed in (device %s)", res.Handle, res.DeviceID)
+		return res, nil
 	}
 
 	id, err := s.authenticate(r)
@@ -629,11 +644,45 @@ func (s *Server) dispatchV2(r *http.Request, path string) (any, error) {
 		}
 		return s.CreateInvite(InviteRequest{Kind: kindDevice, UID: id.UID, CreatedBy: id.UID})
 
-	case "/v2/users":
-		if m != http.MethodGet {
+	case "/v2/auth/password":
+		if m != http.MethodPost {
 			return nil, methodNotAllowed(m)
 		}
-		return s.ListUsers()
+		var req control.ServerPasswordRequest
+		if err := decodeBody(r, &req, false); err != nil {
+			return nil, err
+		}
+		return s.setPassword(&id, req, "")
+
+	case "/v2/users":
+		switch m {
+		case http.MethodGet:
+			users, err := s.ListUsers()
+			if err != nil {
+				return nil, err
+			}
+			for i := range users {
+				if !id.admin() && users[i].UID != id.UID {
+					users[i].HasPassword = false
+				}
+			}
+			return users, nil
+		case http.MethodPost:
+			if !id.admin() {
+				return nil, control.ErrForbidden("only an admin can create accounts")
+			}
+			var req control.ServerUserCreateRequest
+			if err := decodeBody(r, &req, false); err != nil {
+				return nil, err
+			}
+			res, err := s.createUser(id.UID, req)
+			if err != nil {
+				return nil, err
+			}
+			s.logf("@%s created by @%s (%s)", res.User.Handle, id.Handle, res.User.Role)
+			return res, nil
+		}
+		return nil, methodNotAllowed(m)
 
 	case "/v2/devices":
 		if m != http.MethodGet {

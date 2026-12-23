@@ -632,6 +632,9 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 			if p.HasRules {
 				extra += " rules:AGENTS.md"
 			}
+			if p.Origin != nil {
+				extra += " team_project role:" + p.Origin.Role
+			}
 			fmt.Fprintf(&sb, "- [%s] %s (%s) — sources:%d wiki_pages:%d%s dir:%s\n", p.ID, p.Title, p.Kind, p.SourceCount, p.WikiPages, extra, p.Dir)
 		}
 		return textResult(strings.TrimSpace(sb.String()), map[string]any{"projects": list, "mounted": mounted})

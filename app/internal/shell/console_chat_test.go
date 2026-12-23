@@ -268,14 +268,10 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 		t.Fatalf("expected searchInput cleared, got %q", e.s.console.searchInput)
 	}
 
-	// Opening "+" popover and clicking "新工作台" opens New Workbench modal instead of creating an untitled session immediately.
+	// The "+" of the 工作台 header opens the New Workbench modal instead of creating an untitled session immediately.
 	beforeWBs := len(e.s.workbenchSessions())
-	if err := ct.Click("新建对话或工作台"); err != nil {
-		t.Fatalf("click + add button: %v", err)
-	}
-	settle(ct)
-	if err := ct.Click("新工作台"); err != nil {
-		t.Fatalf("click New Workbench option: %v", err)
+	if err := ct.Click("新建工作台会话"); err != nil {
+		t.Fatalf("click New Workbench: %v", err)
 	}
 	settle(ct)
 	if !e.s.console.newWBOpen {

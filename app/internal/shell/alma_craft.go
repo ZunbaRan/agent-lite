@@ -352,10 +352,11 @@ func (s *Shell) isSessionActivelyRunning(sessID string) bool {
 
 // renderSubrailWorkingSection renders a live pinned "运行中 N" group at the top
 // of the sidebar ONLY while 1+ sessions/Bots/Workbenches are actively working.
-func (s *Shell) renderSubrailWorkingSection() {
+// It reports whether it drew anything.
+func (s *Shell) renderSubrailWorkingSection() bool {
 	working := s.collectWorkingSessions()
 	if len(working) == 0 {
-		return
+		return false
 	}
 	accent := s.consoleAccent()
 	ui.Column().Key("c-sr-working-sec").Style(
@@ -404,6 +405,7 @@ func (s *Shell) renderSubrailWorkingSection() {
 			s.attachSidebarLamp("wrk:"+rec.ID, 10, row)
 		}
 	})
+	return true
 }
 
 // ==================== 5. 3-STATE FLOATING SCROLL-TO-BOTTOM PILL ====================

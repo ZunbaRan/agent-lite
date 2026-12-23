@@ -94,6 +94,67 @@ type WikiStore struct {
 	mu          sync.RWMutex
 	now         func() time.Time
 	editing     map[string]bool
+
+	files WikiFiles // nil writes the directory directly
+}
+
+// WikiFiles performs the file changes of a wiki that somebody else owns: the
+// wiki of a Team Project as a member on the team server sees it. rel is a
+// slash path below the wiki's directory.
+type WikiFiles interface {
+	WriteWikiFile(projectID, rel string, data []byte) error
+	RemoveWikiFile(projectID, rel string) error
+}
+
+// projectWikiFiles binds WikiFiles to one project.
+type projectWikiFiles struct {
+	WikiFiles
+	projectID string
+}
+
+// openOwnedWiki opens a wiki whose changes go through files. Opening it, and
+// so every read, changes nothing.
+func openOwnedWiki(dir, name, description, projectID string, files WikiFiles) *WikiStore {
+	return &WikiStore{
+		root: dir, name: sanitizeWikiName(name), description: strings.TrimSpace(description),
+		now: time.Now, editing: map[string]bool{},
+		files: projectWikiFiles{WikiFiles: files, projectID: projectID},
+	}
+}
+
+func (w *WikiStore) relFile(path string) (string, error) {
+	rel, err := filepath.Rel(w.root, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("wiki path %q leaves the wiki", path)
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+func (w *WikiStore) writeFile(path string, data []byte) error {
+	b, owned := w.files.(projectWikiFiles)
+	if !owned {
+		return writeFileAtomic(path, data)
+	}
+	rel, err := w.relFile(path)
+	if err != nil {
+		return err
+	}
+	if cur, rerr := os.ReadFile(path); rerr == nil && string(cur) == string(data) {
+		return nil
+	}
+	return b.WriteWikiFile(b.projectID, rel, data)
+}
+
+func (w *WikiStore) removeFile(path string) error {
+	b, owned := w.files.(projectWikiFiles)
+	if !owned {
+		return os.Remove(path)
+	}
+	rel, err := w.relFile(path)
+	if err != nil {
+		return err
+	}
+	return b.RemoveWikiFile(b.projectID, rel)
 }
 
 // OpenWiki opens or initializes a Knowledge-Wiki rooted at dir.
@@ -233,7 +294,7 @@ func (w *WikiStore) WritePage(slug string, fm WikiFrontmatter, body, expectedHas
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return WikiPage{}, err
 	}
-	if err := writeFileAtomic(p, []byte(raw)); err != nil {
+	if err := w.writeFile(p, []byte(raw)); err != nil {
 		return WikiPage{}, err
 	}
 	if cleanSlug != "_index" && cleanSlug != "SKILL" {
@@ -304,7 +365,7 @@ func (w *WikiStore) AppendFact(slug string, fm WikiFrontmatter, factLine string)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return WikiPage{}, err
 	}
-	if err := writeFileAtomic(p, []byte(raw)); err != nil {
+	if err := w.writeFile(p, []byte(raw)); err != nil {
 		return WikiPage{}, err
 	}
 	_ = w.rebuildIndexLocked()
@@ -361,7 +422,7 @@ func (w *WikiStore) ResolveConflict(slug, resolution string) (WikiPage, error) {
 	if len(raw) > MaxWikiPageBytes {
 		return WikiPage{}, fmt.Errorf("%w (%d bytes)", ErrPageTooLarge, len(raw))
 	}
-	if err := writeFileAtomic(p, []byte(raw)); err != nil {
+	if err := w.writeFile(p, []byte(raw)); err != nil {
 		return WikiPage{}, err
 	}
 	_ = w.rebuildIndexLocked()
@@ -430,18 +491,18 @@ func (w *WikiStore) MergeAndStub(srcSlug, dstSlug string, pruneStub bool) (int, 
 	if len(mergedRaw) > MaxWikiPageBytes {
 		return 0, fmt.Errorf("%w (%d bytes)", ErrPageTooLarge, len(mergedRaw))
 	}
-	if err := writeFileAtomic(dstPath, []byte(mergedRaw)); err != nil {
+	if err := w.writeFile(dstPath, []byte(mergedRaw)); err != nil {
 		return 0, err
 	}
 
 	// Write single-line stub at old path, then repoint links across all pages.
 	stub := fmt.Sprintf("MOVED TO [[%s]]\n", cleanDst)
-	if err := writeFileAtomic(srcPath, []byte(stub)); err != nil {
+	if err := w.writeFile(srcPath, []byte(stub)); err != nil {
 		return 0, err
 	}
 	repointed := w.repointLinksLocked(cleanSrc, cleanDst)
 	if pruneStub {
-		_ = os.Remove(srcPath)
+		_ = w.removeFile(srcPath)
 	}
 	_ = w.rebuildIndexLocked()
 	return repointed, nil
@@ -457,7 +518,7 @@ func (w *WikiStore) PruneStubs() (int, error) {
 	for _, pg := range pages {
 		if pg.MovedTo != "" {
 			w.repointLinksLocked(pg.Slug, pg.MovedTo)
-			if err := os.Remove(pg.Path); err == nil {
+			if err := w.removeFile(pg.Path); err == nil {
 				pruned++
 			}
 		}
@@ -569,7 +630,7 @@ func (w *WikiStore) rebuildIndexLocked() error {
 			sb.WriteByte('\n')
 		}
 	}
-	return writeFileAtomic(filepath.Join(w.root, "_index.md"), []byte(sb.String()))
+	return w.writeFile(filepath.Join(w.root, "_index.md"), []byte(sb.String()))
 }
 
 func (w *WikiStore) ensureSkillDocLocked() error {
@@ -583,7 +644,7 @@ func (w *WikiStore) ensureSkillDocLocked() error {
 	sb.WriteString("3. **Provenance & staleness**: every fact cites its date and source. Superseded facts read `was X until <date>, per <source>`.\n")
 	sb.WriteString("4. **Conflict markers**: `CONFLICT:` marks an unresolved disagreement between sources (not an exhaustive guarantee). Never guess which side wins; cite both or verify raw sources.\n")
 	sb.WriteString("5. **Verify before relying**: compiled wiki pages may lag behind live changes. Before quoting exact figures, dates, or clauses, re-check raw `sources/` or `session_search`.\n")
-	return writeFileAtomic(filepath.Join(w.root, "SKILL.md"), []byte(sb.String()))
+	return w.writeFile(filepath.Join(w.root, "SKILL.md"), []byte(sb.String()))
 }
 
 // ReadNavigationDigest returns a compact read-only digest of SKILL.md + _index.md
@@ -655,7 +716,7 @@ func (w *WikiStore) repointLinksLocked(oldSlug, newSlug string) int {
 			continue
 		}
 		updated := strings.ReplaceAll(pg.Raw, oldTag, newTag)
-		if err := writeFileAtomic(pg.Path, []byte(updated)); err == nil {
+		if err := w.writeFile(pg.Path, []byte(updated)); err == nil {
 			count++
 		}
 	}

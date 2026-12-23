@@ -34,10 +34,9 @@ import (
 // Visual system: Quiet MD3E Bright (crisp tonal elevation, deterministic HCT Seed avatars).
 
 type botUIState struct {
-	botsExpanded    bool
-	botsAddMenuOpen bool
+	botsExpanded bool
 
-	// Creation inline sheets
+	// Creation dialog: one tab for a Bot, one for a group
 	createBotOpen   bool
 	newBotName      string
 	newBotHandle    string
@@ -1100,37 +1099,10 @@ func (s *Shell) runIsolatedGroupMemberTurn(b agent.Backend, prompt string) strin
 
 // ==================== LEFT SUBRAIL: CHIEF + BOTS & GROUPS SECTION ====================
 
-func (s *Shell) openCreateBotModal() {
-	bu := botUIExt(s)
-	s.closeConsolePopovers()
-	bu.botsAddMenuOpen = false
-	bu.createBotOpen = true
-	bu.createGroupOpen = false
-	bu.botsExpanded = true
-	s.setStr("bot:new:name", &bu.newBotName, "")
-	s.setStr("bot:new:handle", &bu.newBotHandle, "")
-	s.setStr("bot:new:role", &bu.newBotRole, "")
-	s.setStr("bot:new:prompt", &bu.newBotPrompt, "")
-	bu.newBotPrivate = false
-	s.invalidate()
-}
-
-func (s *Shell) openCreateBotGroupModal() {
-	bu := botUIExt(s)
-	s.closeConsolePopovers()
-	bu.botsAddMenuOpen = false
-	bu.createGroupOpen = true
-	bu.createBotOpen = false
-	bu.botsExpanded = true
-	s.setStr("grp:new:name", &bu.newGroupName, "")
-	bu.newGroupMode = string(botroom.ModeAdmin)
-	bu.newGroupMembers = map[string]bool{botroster.MainBotID: true}
-	s.invalidate()
-}
-
-func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
+// renderSubrailBotsAndGroupsSection reports whether it drew anything.
+func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 	if s.botSvc == nil {
-		return
+		return false
 	}
 	s.syncBotSessionsFromService()
 	bu := botUIExt(s)
@@ -1155,15 +1127,7 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 	}
 
 	if q != "" && len(specialistBots) == 0 && len(groups) == 0 && !strings.Contains(strings.ToLower("bots 群聊"), q) {
-		return
-	}
-
-	// Inline creation sheets when user clicked "+ -> 新建专职 Bot / 组建 Bot 群聊"
-	if bu.createBotOpen {
-		s.renderCreateBotInlineCard()
-	}
-	if bu.createGroupOpen {
-		s.renderCreateGroupInlineCard()
+		return false
 	}
 
 	ui.Row().Key("c-bots-hd").Group().Style(
@@ -1182,7 +1146,6 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 			)
 		}).OnClick(func() {
 			bu.botsExpanded = !bu.botsExpanded
-			bu.botsAddMenuOpen = false
 			s.invalidate()
 		})
 
@@ -1191,18 +1154,13 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 			style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		)
-		if bu.botsAddMenuOpen {
-			plusSt = style.Of(plusSt, style.Opacity(1), style.Background(theme.SurfaceContainer))
-		} else {
-			plusSt = style.Of(plusSt, style.Opacity(0), style.GroupHover(style.Opacity(1)))
-		}
+		plusSt = style.Of(plusSt, style.Opacity(0), style.GroupHover(style.Opacity(1)))
 		ui.Box().Key("c-bots-quick-add").Style(plusSt).Role(ui.RoleButton).
 			Label(s.tr("新增 Bot 或群聊", "New Bot or Group")).
 			Tooltip(s.tr("新建专职 Bot / 组建群聊", "New Bot / Group")).Children(func() {
 			ui.Icon(iconPlus).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 		}).OnClick(func() {
-			bu.botsAddMenuOpen = !bu.botsAddMenuOpen
-			s.invalidate()
+			s.openCreateBotModal()
 		})
 
 		chev := iconNext
@@ -1216,40 +1174,12 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 			ui.Icon(chev).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 		}).OnClick(func() {
 			bu.botsExpanded = !bu.botsExpanded
-			bu.botsAddMenuOpen = false
 			s.invalidate()
 		})
 	})
 
-	if bu.botsAddMenuOpen {
-		ui.Column().Key("c-bots-add-pop").Style(
-			style.Margin(2, 6, 4, 18), style.Padding(5), style.Radius(12), style.Gap(2),
-			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-			style.Shadow(theme.Elev2), style.NoShrink(true),
-		).Children(func() {
-			addSubOpt := func(key, title, sub string, ico *ui.SVG, fn func()) {
-				ui.Row().Key(key).Style(
-					style.Padding(6, 9), style.Radius(8), style.Gap(8), style.Align(style.Center),
-					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(title).Children(func() {
-					ui.Icon(ico).Style(style.FontSize(13), style.TextColor(accent.Primary), style.NoShrink(true))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-						ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-						ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-					})
-				}).OnClick(fn)
-			}
-			addSubOpt("c-bots-opt-bot", s.tr("新建专职 Bot", "New Specialist Bot"), s.tr("独立人设 · 专属工具与记忆", "Dedicated role & memory"), lucide.Bot(), func() {
-				s.openCreateBotModal()
-			})
-			addSubOpt("c-bots-opt-grp", s.tr("组建群聊", "New Bot Group"), s.tr("多位 Bot 协作讨论", "Multi-Bot room"), lucide.Users(), func() {
-				s.openCreateBotGroupModal()
-			})
-		})
-	}
-
 	if !bu.botsExpanded && q == "" {
-		return
+		return true
 	}
 
 	ui.Column().Key("c-bots-items").Style(style.Padding(1, 0, 4, 12), style.Gap(2)).Children(func() {
@@ -1418,181 +1348,7 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 			})
 		}
 	})
-}
-
-func (s *Shell) renderCreateBotInlineCard() {
-	bu := botUIExt(s)
-	submit := func() {
-		name := strings.TrimSpace(s.strSig("bot:new:name", &bu.newBotName).Peek())
-		if name == "" {
-			name = strings.TrimSpace(bu.newBotName)
-		}
-		if name == "" {
-			s.consoleToast(s.tr("请输入专职 Bot 名称", "Bot name is required"))
-			return
-		}
-		handle := strings.TrimSpace(s.strSig("bot:new:handle", &bu.newBotHandle).Peek())
-		role := strings.TrimSpace(s.strSig("bot:new:role", &bu.newBotRole).Peek())
-		prompt := strings.TrimSpace(s.strSig("bot:new:prompt", &bu.newBotPrompt).Peek())
-		_, rec, err := s.CreateSpecialistBotSession(botroster.CreateBotRequest{
-			Name:         name,
-			Handle:       handle,
-			Role:         role,
-			SystemPrompt: prompt,
-		})
-		if err != nil {
-			s.consoleToast(err.Error())
-			return
-		}
-		bu.createBotOpen = false
-		s.switchSession(rec.ID)
-		s.consoleSwitchView(cViewChat)
-		s.console.rightDrawerOpen = true
-		s.console.rightDrawerTab = "botcfg"
-		s.invalidate()
-	}
-
-	ui.Column().Key("c-create-bot-card").Style(
-		style.Padding(10), style.Radius(14), style.Gap(6),
-		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-		style.NoShrink(true),
-	).Children(func() {
-		ui.Text(s.tr("新建专职 Bot", "New Specialist Bot")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-		s.bindInput("bot:new:name", &bu.newBotName, nil).
-			Placeholder(s.tr("名称（如：前端架构师）", "Bot name")).
-			OnSubmit(submit).Key("c-newbot-name").Label(s.tr("专职 Bot 名称", "Specialist Bot name")).
-			Style(s.consoleInputStyle(), style.Width(style.Fill))
-		s.bindInput("bot:new:handle", &bu.newBotHandle, nil).
-			Placeholder(s.tr("@handle（可选）", "@handle (optional)")).
-			OnSubmit(submit).Key("c-newbot-handle").Label("Bot Handle").
-			Style(s.consoleInputStyle(), style.Width(style.Fill))
-		s.bindInput("bot:new:role", &bu.newBotRole, nil).
-			Placeholder(s.tr("一句话职责定位", "One-line role summary")).
-			OnSubmit(submit).Key("c-newbot-role").Label(s.tr("职责定位", "Bot role")).
-			Style(s.consoleInputStyle(), style.Width(style.Fill))
-		ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
-			s.consoleQuietBtn("c-newbot-cancel", s.tr("取消", "Cancel"), func() {
-				bu.createBotOpen = false
-				s.invalidate()
-			})
-			s.consolePrimaryBtn("c-newbot-ok", s.tr("创建 Bot", "Create Bot"), submit)
-		})
-	})
-}
-
-func (s *Shell) renderCreateGroupInlineCard() {
-	bu := botUIExt(s)
-	accent := s.consoleAccent()
-	availableBots := s.botSvc.Roster.List(false) // Private bots cannot join groups!
-
-	submit := func() {
-		name := strings.TrimSpace(s.strSig("grp:new:name", &bu.newGroupName).Peek())
-		if name == "" {
-			name = strings.TrimSpace(bu.newGroupName)
-		}
-		if name == "" {
-			s.consoleToast(s.tr("请输入群聊名称", "Group name is required"))
-			return
-		}
-		var members []string
-		for _, b := range availableBots {
-			if bu.newGroupMembers[b.ID] {
-				members = append(members, b.ID)
-			}
-		}
-		if len(members) == 0 {
-			s.consoleToast(s.tr("请至少勾选 1 位群成员", "Select at least 1 group member"))
-			return
-		}
-		adminID := members[0]
-		if slices.Contains(members, botroster.MainBotID) {
-			adminID = botroster.MainBotID
-		}
-		_, rec, err := s.CreateBotGroupSession(botroom.CreateGroupRequest{
-			Name:       name,
-			Mode:       botroom.ParseRoomMode(bu.newGroupMode),
-			AdminBotID: adminID,
-			MemberIDs:  members,
-		})
-		if err != nil {
-			s.consoleToast(err.Error())
-			return
-		}
-		bu.createGroupOpen = false
-		s.switchSession(rec.ID)
-		s.consoleSwitchView(cViewChat)
-		s.invalidate()
-	}
-
-	ui.Column().Key("c-create-grp-card").Style(
-		style.Padding(10), style.Radius(14), style.Gap(6),
-		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-		style.NoShrink(true),
-	).Children(func() {
-		ui.Text(s.tr("组建 Bot 群聊", "Create Multi-Bot Group")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-		s.bindInput("grp:new:name", &bu.newGroupName, nil).
-			Placeholder(s.tr("群名称（如：发版评审群）", "Group name")).
-			OnSubmit(submit).Key("c-newgrp-name").Label(s.tr("群聊名称", "Group name")).
-			Style(s.consoleInputStyle(), style.Width(style.Fill))
-
-		ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-			for _, m := range []string{"admin", "everyone"} {
-				m := m
-				sel := bu.newGroupMode == m
-				bg, fg := theme.SurfaceLow, theme.Ink2
-				if sel {
-					bg, fg = accent.Container, accent.OnContainer
-				}
-				lbl := "Admin"
-				if m == "everyone" {
-					lbl = "Everyone"
-				}
-				ui.Box().Key("c-newgrp-mode-"+m).Style(
-					style.Padding(3, 9), style.Radius(999), style.Background(bg),
-					style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg))
-				}).OnClick(func() {
-					bu.newGroupMode = m
-					s.invalidate()
-				})
-			}
-		})
-
-		selectedCount := 0
-		ui.Column().Style(style.Gap(3)).Children(func() {
-			for _, b := range availableBots {
-				b := b
-				checked := bu.newGroupMembers[b.ID]
-				if checked {
-					selectedCount++
-				}
-				ui.Row().Key("c-newgrp-mem-"+b.ID).Style(
-					style.Padding(3, 6), style.Radius(8), style.Gap(6), style.Align(style.Center),
-					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleCheckBox).Checked(checked).Label(b.Name).Children(func() {
-					mark := "☐"
-					if checked {
-						mark = "☑"
-					}
-					ui.Text(mark).Style(style.FontSize(12), style.TextColor(accent.Primary))
-					ui.Text(b.Name + " (@" + b.Handle + ")").Style(style.FontSize(11.5), style.TextColor(theme.Ink), style.SingleLine(true))
-				}).OnClick(func() {
-					bu.newGroupMembers[b.ID] = !checked
-					s.invalidate()
-				})
-			}
-		})
-
-		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Justify(style.End)).Children(func() {
-			ui.Text(fmt.Sprintf(s.tr("已选 %d 位", "%d selected"), selectedCount)).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1))
-			s.consoleQuietBtn("c-newgrp-cancel", s.tr("取消", "Cancel"), func() {
-				bu.createGroupOpen = false
-				s.invalidate()
-			})
-			s.consolePrimaryBtn("c-newgrp-ok", s.tr("组建群聊", "Create Group"), submit)
-		})
-	})
+	return true
 }
 
 // ==================== CENTER HEADER & GROUP MULTI-BOT STREAM ====================

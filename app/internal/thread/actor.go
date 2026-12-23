@@ -248,7 +248,16 @@ func (a *Actor) handle(ev agent.Event) {
 		}
 		return
 	}
-	ended := ev.Kind == agent.TurnDone || (ev.Kind == agent.StatusChg && ev.Status == agent.Offline)
+	stopped := ev.Kind == agent.StatusChg && ev.Status == agent.Offline
+	if stopped {
+		a.mu.Lock()
+		idle := !a.running
+		a.mu.Unlock()
+		if idle {
+			return // nothing was lost: the next message starts it again
+		}
+	}
+	ended := ev.Kind == agent.TurnDone || stopped
 	if ended {
 		// Everything a reader may ask next must already see the turn as over.
 		if fn := a.reg.opts.OnTurnEnd; fn != nil {
@@ -332,13 +341,16 @@ func (a *Actor) unloadIdle(idle time.Duration) bool {
 	return true
 }
 
+// closeLocked closes the backend. That it goes offline now is our doing and
+// no event of the thread, so the pump stops before the backend does.
 func (a *Actor) closeLocked() {
 	if a.b == nil {
 		return
 	}
-	_ = a.b.Close()
 	close(a.stop)
 	<-a.pumped
+	_ = a.b.Close()
+	a.drain(a.b)
 	a.mu.Lock()
 	cut := a.running
 	a.live = nil
@@ -350,6 +362,23 @@ func (a *Actor) closeLocked() {
 	a.release()
 	a.b, a.release = nil, nil
 	a.log.Release()
+}
+
+// drain logs what a closed backend had still queued, except its status.
+func (a *Actor) drain(b agent.Backend) {
+	for {
+		select {
+		case ev, ok := <-b.Events():
+			if !ok {
+				return
+			}
+			if ev.Kind != agent.StatusChg {
+				a.handle(ev)
+			}
+		default:
+			return
+		}
+	}
 }
 
 // shutdown aborts the turn and closes the thread for good.

@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS users (
   display_name TEXT NOT NULL,
   role         TEXT NOT NULL CHECK (role IN ('admin','member')),
   status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
-  created_at   INTEGER NOT NULL
+  created_at   INTEGER NOT NULL,
+  password_hash TEXT NOT NULL DEFAULT ''      -- scrypt (password.go), '' = no password; db.go adds it to older files
 );
 
 CREATE TABLE IF NOT EXISTS devices (

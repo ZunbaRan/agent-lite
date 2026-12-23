@@ -109,6 +109,11 @@ func (s *Store) ProjectWiki(id string) (*WikiStore, error) {
 	if meta.Title == "" {
 		desc = fmt.Sprintf("Project knowledge wiki for %s. Verify clauses and figures against sources/ before relying.", slug)
 	}
+	if b, ok := s.overlayMutator(slug); ok {
+		if files, owns := b.(WikiFiles); owns {
+			return openOwnedWiki(filepath.Join(dir, "wiki"), "project-"+slug, desc, slug, files), nil
+		}
+	}
 	return OpenWiki(filepath.Join(dir, "wiki"), "project-"+slug, desc), nil
 }
 
@@ -280,6 +285,9 @@ func (s *Store) loadProjectMetaLocked(dir, slug string, archived bool) ProjectMe
 	}
 	// Origin comes only from _meta/replica.json, whatever project.json says.
 	meta.Origin = loadProjectOrigin(dir, slug)
+	if ov, ok := s.projectOverlay().(ProjectOriginOverlay); ok && meta.Origin == nil {
+		meta.Origin = ov.Origin(slug)
+	}
 	if meta.UpdatedAt.IsZero() {
 		if info, err := os.Stat(filepath.Join(dir, "OVERVIEW.md")); err == nil {
 			meta.UpdatedAt = info.ModTime()

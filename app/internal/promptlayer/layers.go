@@ -86,6 +86,8 @@ type MemberProfileOpts struct {
 	Handle      string
 	DisplayName string
 	Role        string
+	// ServerName is set when the agent runs on a team server.
+	ServerName string
 	// ProjectDir is the project's directory on this device.
 	ProjectDir string
 	// PrivateNotes is the member's private notes file for the project.
@@ -120,6 +122,9 @@ func BuildMemberProfile(opts MemberProfileOpts) string {
 		sb.WriteString(" | role in project: " + role)
 	}
 	sb.WriteByte('\n')
+	if v := oneLine(opts.ServerName); v != "" {
+		sb.WriteString("you run on the team server " + v + ", not on the member's computer\n")
+	}
 
 	if v := oneLine(opts.ProjectDir); v != "" {
 		sb.WriteString("project_dir: " + v + "\n")

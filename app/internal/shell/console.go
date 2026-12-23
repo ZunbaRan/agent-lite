@@ -83,6 +83,8 @@ type consoleState struct {
 	subrailOpen      bool
 	subrailQuery     string
 	wbExpanded       bool
+	wbFolded         map[string]bool // folder groups the user collapsed, by group key
+	wbFoldSeen       string          // the active session its group was last unfolded for
 	addMenuOpen      bool
 	hubMenuOpen      bool
 	maximized        bool
@@ -315,6 +317,7 @@ func (s *Shell) closeConsoleOverlays() {
 	s.console.wbDetailsOpen = false
 	s.console.feedOpen = false
 	s.console.newWBOpen = false
+	s.closeBotCreateModal()
 	s.console.reviewConfirmID = 0
 	s.console.renamingSessID = ""
 	wbE := wbExt(s)
@@ -721,7 +724,7 @@ func (s *Shell) ConsoleView() {
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		wbE := wbExt(s)
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
-			s.console.feedOpen || s.console.newWBOpen || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
+			s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
 			s.console.renamingSessID != "" || iaExt(s).modelPopOpen ||
 			wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen || wbE.rewindModalOpen || wbE.scriptModalOpen {
 			s.closeConsoleOverlays()
@@ -943,6 +946,7 @@ func (s *Shell) ConsoleView() {
 				if s.console.newWBOpen {
 					s.consoleNewWorkbenchModal()
 				}
+				s.consoleBotCreateModal()
 				if s.console.reviewConfirmID != 0 {
 					s.consoleReviewModal()
 				}
@@ -1429,13 +1433,63 @@ func (s *Shell) consoleHubPopover() {
 
 // ==================== LEFT SUBRAIL (MAIN CHAT + WORKBENCH GROUP + SIDE CHATS) ====================
 
-func (s *Shell) openNewWorkbenchModal() {
+const (
+	subrailGap     = 6.0  // between the rows above the list
+	subrailMainGap = 13.0 // search → 主聊天 and 主聊天 → divider
+	subrailAddSize = 24.0
+)
+
+// openNewWorkbenchModal opens the dialog, with folder filled in when it comes
+// from a folder group.
+func (s *Shell) openNewWorkbenchModal(folder string) {
 	s.closeConsoleOverlays()
 	s.console.newWBOpen = true
 	s.console.newWBErr = ""
 	s.setStr("console:newwb-name", &s.console.newWBName, "")
-	s.setStr("console:newwb-workdir", &s.console.newWBWorkDir, "")
+	s.setStr("console:newwb-workdir", &s.console.newWBWorkDir, folder)
 	s.invalidate()
+}
+
+// subrailHairline separates the workbench block from the chats around it.
+func subrailHairline(key string) {
+	ui.Box().Key(key).Style(style.Height(1), style.Margin(5, 8, 5, 10), style.Background(theme.Line), style.NoShrink(true))
+}
+
+// renderSubrailAddMenu is the "+" menu. It hangs from the divider.
+func (s *Shell) renderSubrailAddMenu() {
+	accent := s.consoleAccent()
+	ui.Column().Key("c-add-pop").Style(
+		style.Position(style.Absolute), style.Top(16), style.Left(0), style.Right(0), style.ZIndex(41),
+		style.Padding(6), style.Radius(16), style.Gap(2),
+		style.Background(theme.SurfaceContainer),
+		style.Shadow(theme.Elev2),
+		radixPopoverMotion(1, 0, -6),
+	).Children(func() {
+		addOpt := func(k, title, sub string, ico *ui.SVG, fn func()) {
+			ui.Row().Key(k).Style(
+				style.Padding(7, 8), style.Radius(10), style.Gap(8), style.Align(style.Center),
+				style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(title).Children(func() {
+				ui.Box().Style(style.Width(26), style.Height(26), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
+					ui.Icon(ico).Style(style.FontSize(13), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
+				})
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+					ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+				})
+			}).OnClick(fn)
+		}
+		addOpt("add-side", s.tr("新聊天", "New Chat"), s.tr("轻量对话与日常协作", "Lightweight chat thread"), lucide.MessageSquare(), func() {
+			s.console.addMenuOpen = false
+			s.startSideChat("", "")
+			s.consoleSwitchView(cViewChat)
+		})
+		if s.botSvc != nil {
+			addOpt("add-bots", s.tr("Bot & 群聊", "Bots & Groups"), s.tr("新建专职 Bot 或组建群聊", "New specialist Bot or Bot group"), lucide.Bot(), func() {
+				s.openCreateBotModal()
+			})
+		}
+	})
 }
 
 func (s *Shell) consoleMainUnreadCount() int {
@@ -1467,6 +1521,9 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 			return true
 		}
 		if strings.Contains(strings.ToLower(r.Title), q) {
+			return true
+		}
+		if r.Kind == "workbench" && strings.Contains(strings.ToLower(s.workbenchFolder(&r)), q) {
 			return true
 		}
 		for _, ch := range s.delegatedChildrenOf(r.ID) {
@@ -1546,7 +1603,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 		subrailCol := ui.Column().Key("c-subrail").Style(
 			style.Width(style.Fill), style.Height(style.Fill),
 			style.Background(theme.Surface),
-			style.Padding(2, 4, 12, 10), style.Gap(6), style.NoShrink(true),
+			style.Padding(2, 4, 12, 10), style.Gap(subrailGap), style.NoShrink(true),
 			style.Position(style.Relative),
 		)
 		s.applyTahoeSidebarGlass(subrailCol, s.console.win)
@@ -1590,6 +1647,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 				}
 				mainSt := style.Of(
 					style.MinHeight(44), style.Padding(8, 13), style.Radius(999), style.Gap(10), style.Align(style.Center),
+					style.Margin(subrailMainGap-subrailGap, 0, 0, 0),
 					style.Background(mainBg),
 					style.Hover(style.Background(mainHover)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -1638,7 +1696,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 			}
 
 			// Transparent scrim inside subrail when Add popover is open so clicking
-			// anywhere else in the subrail dismisses it (c-sr-div & c-add-pop sit at ZIndex 40).
+			// anywhere else in the subrail dismisses it (c-sr-div, with "+" and the menu, sits at ZIndex 40).
 			if s.console.addMenuOpen {
 				ui.Box().Key("c-add-sr-scrim").Style(
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -1649,68 +1707,42 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 				})
 			}
 
-			// Hairline divider + Add button (indented cleanly to match list content)
-			ui.Row().Key("c-sr-div").Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 2, 2, 10), style.NoShrink(true), style.Position(style.Relative), style.ZIndex(40)).Children(func() {
-				ui.Box().Style(style.Grow(1), style.Height(1), style.Background(theme.Line))
-				iconBtn("c-sr-add", s.tr("新建对话或工作台", "New Chat or Workbench"), iconPlus, iconStyle{
-					size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13,
-					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.addMenuOpen,
-				}).OnClick(func() {
-					next := !s.console.addMenuOpen
-					s.closeConsolePopovers()
-					s.console.addMenuOpen = next
-					s.invalidate()
-				})
-			})
-
-			// Inline Add Popover (when open — MD3 SurfaceContainer + Elev2)
-			if s.console.addMenuOpen {
-				ui.Column().Key("c-add-pop").Style(
-					style.Padding(6), style.Radius(16), style.Gap(2),
-					style.Background(theme.SurfaceContainer),
-					style.Shadow(theme.Elev2),
-					style.NoShrink(true),
-					style.Position(style.Relative), style.ZIndex(40),
-					radixPopoverMotion(1, 0, -6),
+			// The divider is one pixel of layout. Its "+" and the menu float over
+			// it, so neither moves 主聊天 or the list below.
+			ui.Box().Key("c-sr-div").Style(
+				style.Height(1), style.Margin(subrailMainGap-subrailGap, 2, 8, 10), style.NoShrink(true),
+				style.Position(style.Relative), style.ZIndex(40),
+			).Children(func() {
+				ui.Box().Key("c-sr-line").Style(style.Height(1), style.Margin(0, subrailAddSize+8, 0, 0), style.Background(theme.Line))
+				ui.Box().Key("c-sr-add-slot").Style(
+					style.Position(style.Absolute), style.Top((1-subrailAddSize)/2), style.Right(0),
+					style.Width(subrailAddSize), style.Height(subrailAddSize),
 				).Children(func() {
-					addOpt := func(k, title, sub string, ico *ui.SVG, fn func()) {
-						ui.Row().Key(k).Style(
-							style.Padding(7, 8), style.Radius(10), style.Gap(8), style.Align(style.Center),
-							style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(title).Children(func() {
-							ui.Box().Style(style.Width(26), style.Height(26), style.Radius(8), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
-								ui.Icon(ico).Style(style.FontSize(13), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
-							})
-							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-								ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-								ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-							})
-						}).OnClick(fn)
-					}
-					addOpt("add-side", s.tr("新对话", "New Chat"), s.tr("轻量对话与日常协作", "Lightweight chat thread"), lucide.MessageSquare(), func() {
-						s.console.addMenuOpen = false
-						s.startSideChat("", "")
-						s.consoleSwitchView(cViewChat)
-					})
-					addOpt("add-bot", s.tr("新建专职 Bot", "New Specialist Bot"), s.tr("独立 MCP/Skill · 分片记忆", "Dedicated MCP/Skill · Context shard"), lucide.Bot(), func() {
-						s.openCreateBotModal()
-					})
-					addOpt("add-bot-group", s.tr("组建 Bot 群聊", "New Bot Group"), s.tr("多 Bot 零回声协同讨论", "Zero-echo Multi-Bot room"), lucide.Users(), func() {
-						s.openCreateBotGroupModal()
-					})
-					addOpt("add-wb", s.tr("新工作台", "New Workbench"), s.tr("深度任务 · 变更 · 终端", "Deep tasks · Changes · Terminal"), lucide.Folder(), func() {
-						s.openNewWorkbenchModal()
+					iconBtn("c-sr-add", s.tr("新建聊天或 Bot", "New Chat or Bot"), iconPlus, iconStyle{
+						size: subrailAddSize, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13,
+						on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: s.console.addMenuOpen,
+					}).OnClick(func() {
+						next := !s.console.addMenuOpen
+						s.closeConsolePopovers()
+						s.console.addMenuOpen = next
+						s.invalidate()
 					})
 				})
-			}
+				if s.console.addMenuOpen {
+					s.renderSubrailAddMenu()
+				}
+			})
 
 			// Scrollable thread list (Working N + Bots & Groups + Side chats + unpinned quiet "工作台" collapsible tab)
 			ui.ScrollView().Key("c-sr-list").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
+					sectionsAbove := false
 					if q == "" {
-						s.renderSubrailWorkingSection()
+						sectionsAbove = s.renderSubrailWorkingSection()
 					}
-					s.renderSubrailBotsAndGroupsSection(q)
+					if s.renderSubrailBotsAndGroupsSection(q) {
+						sectionsAbove = true
+					}
 					if q != "" && !mainMatches && len(filteredWBs) == 0 && len(filteredSides) == 0 {
 						ui.Column().Key("c-sr-empty").Style(
 							style.Padding(20, 12), style.Radius(14), style.Gap(8),
@@ -1733,8 +1765,13 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 						return
 					}
 
-					for _, ent := range entries {
+					for i, ent := range entries {
 						if ent.isWBGroup {
+							// One hairline above and one below the whole block. Directly
+							// under the top divider the upper one would be a double line.
+							if i > 0 || sectionsAbove {
+								subrailHairline("c-wb-line-top")
+							}
 							// Quiet collapsible "工作台" tab: plain icon + regular weight text,
 							// zero bold, zero highlight, zero pinning — blends with side chats.
 							ui.Row().Key("c-wb-hd").Group().Style(
@@ -1764,16 +1801,17 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 									s.invalidate()
 								})
 
-								// Hover-only quiet "+" to create a new workbench session
+								// The only way to create a workbench, so it is faintly
+								// visible at rest.
 								ui.Box().Key("c-wb-new").Style(
 									style.Width(18), style.Height(18), style.Radius(999),
-									style.Opacity(0), style.GroupHover(style.Opacity(1)),
+									style.Opacity(0.7), style.GroupHover(style.Opacity(1)),
 									style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 									style.Cursor(style.CursorPointer), style.NoShrink(true),
 								).Role(ui.RoleButton).Label(s.tr("新建工作台会话", "New Workbench Session")).Tooltip(s.tr("新工作台", "New Workbench")).Children(func() {
 									ui.Icon(iconPlus).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 								}).OnClick(func() {
-									s.openNewWorkbenchModal()
+									s.openNewWorkbenchModal("")
 								})
 
 								chev := iconNext
@@ -1792,135 +1830,9 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 							})
 
 							if (s.console.wbExpanded || q != "") && len(filteredWBs) > 0 {
-								ui.Column().Key("c-wb-items").Style(style.Padding(1, 0, 3, 18), style.Gap(2)).Children(func() {
-									for _, wb := range filteredWBs {
-										wb := wb
-										active := s.sess.activeID == wb.ID
-										renaming := s.console.renamingSessID == wb.ID
-										bg, fg := style.Transparent, theme.Ink2
-										if active {
-											bg, fg = theme.SecContainer, theme.OnSecContainer
-										}
-										wbShared := len(normalizedMounts(&wb)) > 0
-
-										if renaming {
-											saveRename := func() {
-												val := strings.TrimSpace(s.strSig("console:wb-rename", &s.console.renameDraft).Peek())
-												if val == "" {
-													val = strings.TrimSpace(s.console.renameDraft)
-												}
-												if val != "" {
-													s.renameWorkbenchSession(wb.ID, val)
-												} else {
-													s.console.renamingSessID = ""
-													s.invalidate()
-												}
-											}
-											ui.Row().Key("c-wbs-renrow-"+wb.ID).Style(
-												style.Padding(4, 6), style.Radius(10), style.Gap(4), style.Align(style.Center),
-												style.Background(theme.SurfaceContainer),
-											).Children(func() {
-												s.bindInput("console:wb-rename", &s.console.renameDraft, nil).
-													Placeholder(s.tr("新名称…", "New name…")).
-													OnSubmit(saveRename).
-													Key("c-wb-ren-in-"+wb.ID).
-													Style(
-														style.Grow(1), style.MinWidth(0), style.Height(24), style.Padding(0, 6),
-														style.Radius(6), style.FontSize(12), style.Background(theme.SurfaceLowest),
-														style.BorderWidth(1), style.BorderColor(accent.Primary),
-													)
-												ui.Box().Key("c-wbs-ren-ok-"+wb.ID).Style(
-													style.Width(20), style.Height(20), style.Radius(999),
-													style.Background(accent.Primary), style.Cursor(style.CursorPointer), style.NoShrink(true),
-												).Role(ui.RoleButton).Label(s.tr("保存名称", "Save name")).Children(func() {
-													ui.Icon(iconCheck).Style(style.FontSize(11), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
-												}).OnClick(saveRename)
-												ui.Box().Key("c-wbs-ren-x-"+wb.ID).Style(
-													style.Width(20), style.Height(20), style.Radius(999),
-													style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
-												).Role(ui.RoleButton).Label(s.tr("取消重命名", "Cancel rename")).Children(func() {
-													ui.Icon(iconClose).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-												}).OnClick(func() {
-													s.console.renamingSessID = ""
-													s.invalidate()
-												})
-											})
-											continue
-										}
-
-										wbSlot := s.registerQuickSidebarTarget(wb.ID)
-										wbRow := ui.Row().Key("c-wbs-"+wb.ID).Group().Style(
-											style.Padding(5, 6, 5, 10), style.Radius(999), style.Gap(4), style.Align(style.Center),
-											style.Background(bg), style.Hover(style.Background(func() style.Color {
-												if active {
-													return bg
-												}
-												return theme.SurfaceHigh
-											}())),
-											staggeredSidebarRowMotion(0),
-										)
-										s.attachSidebarLamp("sr:wb:"+wb.ID, 999, wbRow)
-										wbRow.Children(func() {
-											ui.Row().Key("c-wbs-open-"+wb.ID).Style(
-												style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center),
-												style.Padding(1, 0), style.Cursor(style.CursorPointer),
-											).Role(ui.RoleButton).Label(wb.Title).Children(func() {
-												ui.Text(wb.Title).Style(
-													style.FontSize(12.5), style.FontWeight(func() style.Weight {
-														if active {
-															return 600
-														}
-														return 500
-													}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
-												)
-												s.renderSessionBadge(&wb)
-												if wbShared {
-													ui.Box().Key("c-th-shared-"+wb.ID).Style(
-														style.Width(6), style.Height(6), style.Radius(3),
-														style.Background(sharedDotColor), style.NoShrink(true),
-													).Tooltip(s.tr("已关联项目空间", "Linked to project"))
-												}
-												if wb.Unread {
-													ui.Box().Key("c-th-unread-"+wb.ID).Style(
-														style.Width(6), style.Height(6), style.Radius(3),
-														style.Background(accent.Primary), style.NoShrink(true),
-													)
-												}
-											}).OnClick(func() {
-												s.switchSession(wb.ID)
-												s.consoleSwitchView(cViewChat)
-												s.wbInvalidateGitCache()
-												s.refreshWorkbenchDiff()
-											})
-
-											ui.Box().Key("c-wbs-ren-"+wb.ID).Style(
-												style.Width(18), style.Height(18), style.Radius(999),
-												style.Opacity(0), style.GroupHover(style.Opacity(1)),
-												style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-												style.Cursor(style.CursorPointer), style.NoShrink(true),
-											).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("重命名工作台 %s", "Rename workbench %s"), wb.Title)).Tooltip(s.tr("重命名", "Rename")).Children(func() {
-												ui.Icon(lucide.Pencil()).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-											}).OnClick(func() {
-												s.console.renamingSessID = wb.ID
-												s.setStr("console:wb-rename", &s.console.renameDraft, wb.Title)
-												s.invalidate()
-											})
-											s.renderHoldCmdBadge(wbSlot)
-											ui.Box().Key("c-wbs-del-"+wb.ID).Style(
-												style.Width(18), style.Height(18), style.Radius(999),
-												style.Opacity(0), style.GroupHover(style.Opacity(1)),
-												style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-												style.Cursor(style.CursorPointer), style.NoShrink(true),
-											).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), wb.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
-												ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-											}).OnClick(func() {
-												s.deleteWorkbenchSession(wb.ID)
-											})
-										})
-										s.renderSidebarChildTree(wb.ID, 1, q)
-									}
-								})
+								s.renderWorkbenchList(filteredWBs, q)
 							}
+							subrailHairline("c-wb-line-bottom")
 							continue
 						}
 
@@ -2788,7 +2700,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 										ui.Text(sug).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true), style.Margin(style.AutoMargin, 0))
 									}).OnClick(func() {
 										if i == 1 {
-											s.openNewWorkbenchModal()
+											s.openNewWorkbenchModal("")
 											return
 										}
 										s.consoleSendIM(sug)
@@ -3175,7 +3087,7 @@ func (s *Shell) consoleChatEmptyHero() {
 					s.switchSession(wbs[0].ID)
 					s.consoleSwitchView(cViewChat)
 				} else {
-					s.openNewWorkbenchModal()
+					s.openNewWorkbenchModal("")
 				}
 			})
 			chip("ce-proj", s.tr("浏览项目空间", "Browse Projects"), func() { s.consoleSwitchView(cViewProjects) })
@@ -3390,11 +3302,11 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 		if m.isErr {
 			fg = theme.TomatoD
 		}
-		ui.Box().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Padding(6, 12), style.Radius(10), style.Background(theme.SurfaceLow)).Children(func() {
-			ui.Text(m.text).Style(style.FontSize(12), style.TextColor(fg))
+		ui.Row().Key(fmt.Sprintf("cm-%d", m.id)).Style(style.Align(style.Center), style.Gap(10), style.Padding(6, 12), style.Radius(10), style.Background(theme.SurfaceLow)).Children(func() {
 			if m.action != nil {
-				btnEl(m.actionL, btnPrimary, true).Key("notice-act").Style(style.AlignSelf(style.Start)).OnClick(m.action)
+				btnEl(m.actionL, btnPrimary, true).Key("notice-act").Style(style.NoShrink(true)).OnClick(m.action)
 			}
+			ui.Text(m.text).Key("notice-text").Style(style.FontSize(12), style.TextColor(fg), style.Shrink(1), style.MinWidth(0))
 		})
 	}
 }
@@ -4609,7 +4521,7 @@ func (s *Shell) consoleXrayBanner() {
 				s.consoleSwitchView(cViewChat)
 				return
 			}
-			s.openNewWorkbenchModal()
+			s.openNewWorkbenchModal("")
 		}},
 		{"chat.actionCard", func() {
 			s.switchSession(mainSessionID)

@@ -1184,6 +1184,45 @@ type ServerRedeemRequest struct {
 	DeviceName  string `json:"device_name,omitempty"`
 	Platform    string `json:"platform,omitempty"`
 	AppVersion  string `json:"app_version,omitempty"`
+	// Password, when set, becomes the account's password, so that its other
+	// devices can sign in with ServerLoginRequest.
+	Password string `json:"password,omitempty"`
+}
+
+// ServerLoginRequest is the body of POST /v2/auth/login. The answer is a
+// ServerRedeemResponse.
+type ServerLoginRequest struct {
+	Handle     string `json:"handle"`
+	Password   string `json:"password"`
+	DeviceID   string `json:"device_id,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	Platform   string `json:"platform,omitempty"`
+	AppVersion string `json:"app_version,omitempty"`
+}
+
+// ServerPasswordRequest is the body of POST /v2/auth/password and of
+// POST /v1/server/password.
+type ServerPasswordRequest struct {
+	User    string `json:"user,omitempty"`             // uid or @handle; empty = the caller. Others: admin only
+	Current string `json:"current_password,omitempty"` // needed to change one's own password when one is set
+	New     string `json:"new_password"`
+}
+
+// ServerUserCreateRequest is the body of POST /v2/users and of
+// POST /v1/server/users (admin only).
+type ServerUserCreateRequest struct {
+	Handle      string `json:"handle"`
+	DisplayName string `json:"display_name,omitempty"`
+	Role        string `json:"role,omitempty"` // "member" (default) | "admin"
+	// Password is the initial password. Without one the answer carries a
+	// single-use code that signs in the user's first device.
+	Password string `json:"password,omitempty"`
+}
+
+// ServerUserCreateResponse is the created user.
+type ServerUserCreateResponse struct {
+	User   ServerUser    `json:"user"`
+	Invite *ServerInvite `json:"invite,omitempty"`
 }
 
 // ServerRedeemResponse carries the device token. The token is shown once.
@@ -1220,6 +1259,8 @@ type ServerUser struct {
 	Status      string    `json:"status"`
 	Online      bool      `json:"online"`
 	CreatedAt   time.Time `json:"created_at"`
+	// HasPassword is reported to admins, and to each user about themselves.
+	HasPassword bool `json:"has_password,omitempty"`
 }
 
 // ServerUserPatch is the body of PATCH /v2/users/{uid}. Nil fields are kept.
@@ -1297,10 +1338,13 @@ type ServerStatusResponse struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// ServerJoinRequest is the body of POST /v1/server/join.
+// ServerJoinRequest is the body of POST /v1/server/join. With a Code it
+// redeems an invite, and Password becomes the new account's password. Without
+// one it signs in to an existing account with Handle and Password.
 type ServerJoinRequest struct {
 	URL         string `json:"url"`
-	Code        string `json:"code"`
+	Code        string `json:"code,omitempty"`
+	Password    string `json:"password,omitempty"`
 	DisplayName string `json:"display_name,omitempty"`
 	Handle      string `json:"handle,omitempty"`
 	DeviceName  string `json:"device_name,omitempty"`
@@ -1370,6 +1414,9 @@ type TeamBackend interface {
 	// Actions on the connected server (admin where the server says so).
 	ServerCreateInvite(ctx context.Context, req ServerInviteRequest) (ServerInvite, error)
 	ServerListUsers(ctx context.Context) ([]ServerUser, error)
+	ServerCreateUser(ctx context.Context, req ServerUserCreateRequest) (ServerUserCreateResponse, error)
+	ServerUpdateUser(ctx context.Context, user string, patch ServerUserPatch) (ServerUser, error)
+	ServerSetPassword(ctx context.Context, req ServerPasswordRequest) (ServerUser, error)
 	ServerListDevices(ctx context.Context) ([]ServerDevice, error)
 	ServerRevokeDevice(ctx context.Context, deviceID string) (DeleteResponse, error)
 	// The team server this app itself hosts.

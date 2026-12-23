@@ -17,6 +17,7 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pigo"
 	"agentlite/internal/capability"
+	"agentlite/internal/memory"
 	"agentlite/internal/project"
 	"agentlite/internal/promptlayer"
 	"agentlite/internal/sysmgr"
@@ -137,6 +138,10 @@ func (h *Headless) NewSyncedBackend(o SyncedBackendOptions) (agent.Backend, erro
 func (h *Headless) SyncedWorkDir(threadID string) (string, error) {
 	return h.mem.SessionDir(threadID)
 }
+
+// MemoryStore returns the workspace store of this account. The team server
+// attaches the member's Team Projects to it.
+func (h *Headless) MemoryStore() *memory.Store { return h.mem }
 
 // SyncedMemberProfile renders the [member_profile] block of a thread that
 // runs on the server only, from what this account keeps on the server.

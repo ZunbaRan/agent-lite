@@ -210,29 +210,36 @@ func (a *cliApp) cmdServer(args []string) error {
 		name := fs.String("name", "", "your display name")
 		handle := fs.String("handle", "", "your handle (a-z, 0-9, _)")
 		device := fs.String("device-name", "", "name of this device")
+		password := fs.String("password", "", "password of the new account")
+		passwordStdin := fs.Bool("password-stdin", false, "read the password from standard input")
 		if err := parseFlags(fs, rest); err != nil {
 			return control.ErrInvalidArg(err.Error())
 		}
 		if fs.NArg() != 1 {
-			return control.ErrInvalidArg("usage: agent-lite server join <url> --code <code> [--name <display>] [--handle <handle>]")
+			return control.ErrInvalidArg("usage: agent-lite server join <url> --code <code> [--name <display>] [--handle <handle>] [--password-stdin]")
 		}
 		if strings.TrimSpace(*code) == "" {
 			return control.ErrInvalidArg("--code is required")
 		}
 		req := control.ServerJoinRequest{URL: fs.Arg(0), Code: *code, DisplayName: *name, Handle: *handle, DeviceName: *device}
-		var res control.ServerStatusResponse
-		if err := a.teamDo(http.MethodPost, "/v1/server/join", req, &res, func(t *control.TeamDevice) (any, error) {
-			return t.ServerJoin(a.ctx, req)
-		}); err != nil {
-			return err
+		// A password is optional here, so it is never asked for.
+		if *password != "" || *passwordStdin {
+			pw, err := newPasswordReader(*passwordStdin).read(*password, envPassword, "Password", false)
+			if err != nil {
+				return err
+			}
+			req.Password = pw
 		}
-		if a.opts.JSON {
-			a.emitJSON(res)
-			return nil
-		}
-		fmt.Fprintf(a.out, "Joined %q as @%s (%s).\n", res.ServerName, res.Handle, res.Role)
-		fmt.Fprintf(a.out, "  server: %s\n  device: %s\n", res.URL, res.DeviceID)
-		return nil
+		return a.serverJoin(req, "Joined")
+
+	case "login":
+		return a.cmdServerLogin(rest)
+
+	case "password":
+		return a.cmdServerPassword(rest)
+
+	case "user":
+		return a.cmdServerUser(rest)
 
 	case "leave":
 		fs := newFlagSet("server leave")
@@ -356,7 +363,7 @@ func (a *cliApp) cmdServer(args []string) error {
 		return a.cmdServerHost(rest)
 
 	default:
-		return control.ErrInvalidArg("unknown server subcommand: " + sub + " (use join|status|leave|invite|users|devices|revoke|host)")
+		return control.ErrInvalidArg("unknown server subcommand: " + sub + " (use login|join|status|leave|password|invite|users|user|devices|revoke|host)")
 	}
 }
 
@@ -368,6 +375,7 @@ func (a *cliApp) printServerStatus(res control.ServerStatusResponse) error {
 	if !res.Connected {
 		fmt.Fprintln(a.out, "Not connected to a team server.")
 		fmt.Fprintln(a.out, "  join one:  agent-lite server join <url> --code <code>")
+		fmt.Fprintln(a.out, "  sign in:   agent-lite server login <url> --handle <handle>")
 		return nil
 	}
 	fmt.Fprintf(a.out, "Team server %q\n", res.ServerName)

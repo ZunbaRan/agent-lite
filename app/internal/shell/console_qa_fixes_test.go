@@ -683,7 +683,7 @@ func TestSideTaskStopButtonForkErrorAndQuickWins(t *testing.T) {
 	if !e.s.console.hubMenuOpen {
 		t.Fatalf("expected hubMenuOpen=true")
 	}
-	if err := ct.Click("新建对话或工作台"); err != nil {
+	if err := ct.Click("新建聊天或 Bot"); err != nil {
 		t.Fatalf("open add popover: %v", err)
 	}
 	settle(ct)

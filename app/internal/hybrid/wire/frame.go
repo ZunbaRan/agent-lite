@@ -21,6 +21,10 @@ const (
 const (
 	KindProject = "project" // files, header or lifecycle of a Team Project
 	KindMembers = "members" // membership or roles of a Team Project
+
+	KindSnapshots = "snapshots" // shared snapshots of a Team Project
+	KindProposals = "proposals" // proposals waiting for review, or decided
+	KindArtifacts = "artifacts" // shared deliverables and their comments
 )
 
 // Frame is one WebSocket text message.

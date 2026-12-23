@@ -257,6 +257,7 @@ func (s *Shell) sendGreetingWithContext(text, origin string, alreadyAddedUserBub
 			s.pro.pendingGreeting = false
 		})
 		if err := targetBackend.Prompt(ctxPrefix + greetBlock + text); err != nil {
+			s.returnSnapshotSeed(activeSessID, ctxPrefix)
 			retryText := text
 			s.onMain(func() {
 				if s.sess.activeID == activeSessID {

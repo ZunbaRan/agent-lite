@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"agentlite/internal/artifact"
 	"agentlite/internal/memory"
 )
 
@@ -38,6 +39,8 @@ type Shared struct {
 	mu      sync.Mutex
 	stats   map[string]map[string]fileStat // project → path → last hashed state
 	pending []ChangeEvent                  // emitted when the lock is released
+
+	artifacts map[string]*artifact.Service // open deliverable stores by project
 }
 
 // SharedOptions configures a Shared. Every field is optional.
@@ -803,6 +806,7 @@ func (s *Shared) Archive(a Actor, pid string) error {
 	if err != nil {
 		return err
 	}
+	s.closeArtifacts(r.id)
 	if err := s.mem.ArchiveProjectSpace(r.id); err != nil {
 		return err
 	}
@@ -831,6 +835,7 @@ func (s *Shared) Purge(a Actor, pid string) error {
 	if s.purged(r.id) {
 		return ErrGone
 	}
+	s.closeArtifacts(r.id)
 	for _, d := range []string{filepath.Join(s.root, "projects", r.id), filepath.Join(s.root, "projects_archive", r.id)} {
 		if err := os.RemoveAll(d); err != nil {
 			return err
@@ -844,8 +849,14 @@ func (s *Shared) Purge(a Actor, pid string) error {
 			return err
 		}
 		seq++
-		if _, err := tx.Exec(`DELETE FROM project_files WHERE project_id = ?`, r.id); err != nil {
-			return err
+		for _, q := range []string{
+			`DELETE FROM project_files WHERE project_id = ?`,
+			`DELETE FROM snapshots WHERE project_id = ?`,
+			`DELETE FROM proposals WHERE project_id = ?`,
+		} {
+			if _, err := tx.Exec(q, r.id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`INSERT INTO project_changes (project_id, seq, at, uid, op, path, sha256) VALUES (?, ?, ?, ?, 'purge', '', '')`,
 			r.id, seq, now, a.UID); err != nil {

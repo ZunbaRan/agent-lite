@@ -51,10 +51,6 @@ func (r memoryRoute) vault() bool {
 	return r.toProject() && r.info.EffScope == project.ScopeIsolated
 }
 
-func (r memoryRoute) canEdit() bool {
-	return r.target.Role == "" || r.target.Role.CanEdit()
-}
-
 // label is the project as shown to the model and the user: "#Title".
 func (r memoryRoute) label() string {
 	if t := strings.TrimSpace(r.info.Title); t != "" {
@@ -160,10 +156,12 @@ func (s *Server) routeMemoryWrite(route memoryRoute, action string, in memoryToo
 		res, _, _ = fail("content is required")
 		return res, true
 	}
-	if !route.canEdit() {
-		res, _, _ = fail("your role in %s is read-only; propose the change with `project_space` instead", route.label())
+	if s.readOnlyOffline(route) {
+		res, _, _ = fail("your role in %s is read-only and no team server is connected, so nothing was saved or proposed", route.label())
 		return res, true
 	}
+	// A member whose role is read-only writes all the same: the project turns
+	// it into a proposal, or a private note, and says so in the error.
 	pid := route.target.Project
 	name := strings.TrimSpace(in.Name)
 	isNotes := kind == "event_notes" || strings.HasSuffix(strings.ToLower(name), "/notes")
@@ -171,6 +169,9 @@ func (s *Server) routeMemoryWrite(route memoryRoute, action string, in memoryToo
 	// An append is a note; so is anything aimed at a daily log or at notes.
 	if action == "append" || kind == "daily" || isNotes {
 		if err := s.memStore.AppendProjectNote(pid, "agent", "chat", content); err != nil {
+			if pres, ok := proposedResult(route.label(), err); ok {
+				return pres, true
+			}
 			res, _, _ = fail("%v", err)
 			return res, true
 		}
@@ -181,6 +182,9 @@ func (s *Server) routeMemoryWrite(route memoryRoute, action string, in memoryToo
 	if isProjectOverviewName(name, route.info) {
 		_, hash := project.ReadOverview(route.info.Dir)
 		if _, err := s.memStore.UpdateProjectOverview(pid, content, hash); err != nil {
+			if pres, ok := proposedResult(route.label(), err); ok {
+				return pres, true
+			}
 			res, _, _ = fail("could not update OVERVIEW.md of %s: %v (read it again with `project_space` and retry)", route.label(), err)
 			return res, true
 		}
@@ -191,12 +195,18 @@ func (s *Server) routeMemoryWrite(route memoryRoute, action string, in memoryToo
 		hash = h
 	}
 	if _, err := s.memStore.WriteProjectSubpage(pid, name, content, hash); err != nil {
-		if errors.Is(err, memory.ErrVersionConflict) || errors.Is(err, memory.ErrEditingLocked) || errors.Is(err, memory.ErrSecretRejected) {
+		if pres, ok := proposedResult(route.label(), err); ok {
+			return pres, true
+		}
+		if errors.Is(err, project.ErrForbidden) || errors.Is(err, project.ErrOffline) || errors.Is(err, memory.ErrVersionConflict) || errors.Is(err, memory.ErrEditingLocked) || errors.Is(err, memory.ErrSecretRejected) {
 			res, _, _ = fail("could not update %s of %s: %v", name, route.label(), err)
 			return res, true
 		}
 		// The name is not a valid subpage: keep the knowledge as a note.
 		if nerr := s.memStore.AppendProjectNote(pid, "agent", "chat", "["+name+"] "+content); nerr != nil {
+			if pres, ok := proposedResult(route.label(), nerr); ok {
+				return pres, true
+			}
 			res, _, _ = fail("%v", nerr)
 			return res, true
 		}

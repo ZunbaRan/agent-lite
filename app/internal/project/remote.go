@@ -398,7 +398,7 @@ func (r *Remote) AddProjectSource(projectID, filename string, data []byte) (stri
 		return err
 	})
 	if err != nil {
-		return "", err
+		return "", r.t.routeDenied(bg(), slug, sourceProposal(rel, data), err)
 	}
 	abs := filepath.Join(r.t.dir(slug), filepath.FromSlash(rel))
 	if _, serr := os.Stat(abs); serr != nil {
@@ -411,7 +411,8 @@ func (r *Remote) AddProjectSource(projectID, filename string, data []byte) (stri
 }
 
 // UpdateProjectOverview replaces OVERVIEW.md on the server. expectedHash is
-// the short hash callers hold of the text they edited; it is checked against
+// the hash callers hold of the text they edited, short (memory.ContentHash) or
+// full (ReadOverview); it is checked against
 // the replica, and the server then checks the replica's version against its
 // own, so an edit based on a stale replica is a conflict too.
 func (r *Remote) UpdateProjectOverview(projectID, content, expectedHash string) (string, error) {
@@ -422,16 +423,17 @@ func (r *Remote) UpdateProjectOverview(projectID, content, expectedHash string) 
 	abs := filepath.Join(r.t.dir(slug), "OVERVIEW.md")
 	if expectedHash = strings.TrimSpace(expectedHash); expectedHash != "" {
 		cur, _ := os.ReadFile(abs)
-		if memory.ContentHash(string(cur)) != expectedHash {
+		if !hashMatches(hashBytes(cur), expectedHash) {
 			return "", &ConflictError{Path: "OVERVIEW.md", CurrentHash: memory.ContentHash(string(cur))}
 		}
 	}
+	base := r.localSHA(slug, "OVERVIEW.md")
 	err := r.write(bg(), slug, needEdit, func(c *Client) error {
 		return c.call(bg(), http.MethodPut, projectPath(slug, "overview"),
-			ContentRequest{Content: content, ExpectedHash: r.localSHA(slug, "OVERVIEW.md")}, nil)
+			ContentRequest{Content: content, ExpectedHash: base}, nil)
 	})
 	if err != nil {
-		return "", err
+		return "", r.t.routeDenied(bg(), slug, Proposal{Op: OpUpdateOverview, Path: "OVERVIEW.md", Content: content, BaseHash: base}, err)
 	}
 	cur, _ := os.ReadFile(abs)
 	return memory.ContentHash(string(cur)), nil
@@ -461,6 +463,7 @@ func (r *Remote) putRules(ctx context.Context, slug, content, expected string) (
 	err := r.write(ctx, slug, needManage, func(c *Client) error {
 		return c.call(ctx, http.MethodPut, projectPath(slug, "rules"), ContentRequest{Content: content, ExpectedHash: expected}, &res)
 	})
+	err = r.t.routeDenied(ctx, slug, Proposal{Op: OpSetRules, Path: "AGENTS.md", Content: content, BaseHash: expected}, err)
 	return res.SHA256, err
 }
 
@@ -477,16 +480,17 @@ func (r *Remote) WriteProjectSubpage(projectID, name, content, expectedHash stri
 	abs := filepath.Join(r.t.dir(slug), fname)
 	if expectedHash = strings.TrimSpace(expectedHash); expectedHash != "" {
 		cur, _ := os.ReadFile(abs)
-		if memory.ContentHash(string(cur)) != expectedHash {
+		if !hashMatches(hashBytes(cur), expectedHash) {
 			return "", &ConflictError{Path: fname, CurrentHash: memory.ContentHash(string(cur))}
 		}
 	}
+	base := r.localSHA(slug, fname)
 	err = r.write(bg(), slug, needEdit, func(c *Client) error {
 		return c.call(bg(), http.MethodPut, projectPath(slug, "subpages", url.PathEscape(name)),
-			ContentRequest{Content: content, ExpectedHash: r.localSHA(slug, fname)}, nil)
+			ContentRequest{Content: content, ExpectedHash: base}, nil)
 	})
 	if err != nil {
-		return "", err
+		return "", r.t.routeDenied(bg(), slug, Proposal{Op: OpWriteSubpage, Path: fname, Content: content, BaseHash: base}, err)
 	}
 	cur, _ := os.ReadFile(abs)
 	return memory.ContentHash(string(cur)), nil
@@ -682,6 +686,15 @@ func (r *Remote) PutFile(ctx context.Context, id, relPath string, data []byte, e
 		res, werr = c.PutFile(ctx, slug, rel, data, strings.TrimSpace(expected))
 		return werr
 	})
+	if errors.Is(err, ErrForbidden) {
+		expected = strings.TrimSpace(expected)
+		switch op := ProposalOpForPath(rel); {
+		case op == OpAddSource && expected == "":
+			err = r.t.routeDenied(ctx, slug, sourceProposal(rel, data), err)
+		case op != "" && op != OpAddSource && op != OpAppendNote:
+			err = r.t.routeDenied(ctx, slug, Proposal{Op: op, Path: rel, Content: string(data), BaseHash: expected}, err)
+		}
+	}
 	return res.SHA256, err
 }
 

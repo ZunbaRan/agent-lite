@@ -674,6 +674,7 @@ func sessionSummaryFromRecord(r SessionRecord) control.SessionSummary {
 		PromptLayout:    r.PromptLayout,
 		PrefixRev:       r.PrefixRev,
 		ForkedFrom:      r.ForkedFrom,
+		ForkedFromTitle: r.ForkedFromTitle,
 	}
 }
 

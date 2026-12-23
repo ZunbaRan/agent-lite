@@ -867,6 +867,9 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 			if data, handled, err := dispatchTeamProject(ctx, r, parts, tb); handled {
 				return data, err
 			}
+			if data, handled, err := dispatchTeamCollab(ctx, r, parts, tb); handled {
+				return data, err
+			}
 		}
 		if len(parts) == 1 && m == http.MethodDelete {
 			return b.DeleteProject(ctx, parts[0])

@@ -1699,6 +1699,8 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 					ui.Text(sessTitle).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 				})
 				ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					s.snapshotLineageChip("wb-lineage", s.activeSession())
+					s.shareSnapshotAction("wb-share-snap", s.activeSession())
 
 					// Unified Context Occupancy / KV Cache Pill (consistent with Panel)
 					if ctxToks, cachePct, hasCache, u := s.workbenchContextUsage(); ctxToks > 0 || len(s.chat.msgs) > 0 {

@@ -1176,10 +1176,12 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 
 	var linked []SessionRecord
 	for _, r := range s.sess.records {
-		if r.Project == p.ID || slices.Contains(r.MountedProjects, p.ID) {
+		if r.Project == p.ID || r.AnchorProject == p.ID || slices.Contains(r.MountedProjects, p.ID) {
 			linked = append(linked, r)
 		}
 	}
+	collab, isTeam := s.collabFor(p.ID)
+	cu := &teamProj(s).cu
 
 	s.consoleCard("pd-collab-notes", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
@@ -1195,7 +1197,14 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 			// The author of a note in a Team Project is stamped by the
 			// server from the signed-in user (@handle); "我" is what a local
 			// project records.
-			if err := s.mem.AppendProjectNote(p.ID, "我", "console", txt); err != nil {
+			err := s.mem.AppendProjectNote(p.ID, "我", "console", txt)
+			if note, ok := s.proposedNotice(err); ok {
+				s.setStr("console:proj:note", &ve.projNoteDraft, "")
+				s.collabStale(p.ID)
+				s.viewsSetNotice(note)
+				return
+			}
+			if err != nil {
 				s.viewsSetNotice(s.tr("记录失败：", "Could not add the note: ") + s.teamErrText(err))
 				return
 			}
@@ -1214,10 +1223,21 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 		ui.Box().Style(style.Padding(12, 14), style.Radius(12), style.Background(theme.Paper2)).Children(func() {
 			ui.Text(notesText).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.6), style.TextColor(theme.Ink2))
 		})
+		if isTeam {
+			s.collabWriteMode(p)
+		}
 	})
 
+	if isTeam {
+		s.collabProposalsCard(p, collab)
+	}
+
 	s.consoleCard("pd-collab-sess", func() {
-		ui.Text(fmt.Sprintf(s.tr("已关联对话与工作台会话（%d）", "Linked Sessions (%d)"), len(linked))).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+		heading := fmt.Sprintf(s.tr("已关联对话与工作台会话（%d）", "Linked Sessions (%d)"), len(linked))
+		if isTeam {
+			heading = fmt.Sprintf(s.tr("我的私有会话（%d）", "My Private Threads (%d)"), len(linked))
+		}
+		ui.Text(heading).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 		if len(linked) == 0 {
 			ui.Text(s.tr("当前尚未关联会话，点击上方「去对话推进」或「在工作台打开」即可自动挂载本项目。", "No sessions mounted to this project yet.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 			return
@@ -1230,20 +1250,47 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 			} else if r.ID == mainSessionID {
 				kindLbl = s.tr("主聊天", "Main")
 			}
-			ui.Row().Key("pdls-"+r.ID).Style(
-				style.Padding(9, 12), style.Radius(10), style.Gap(10), style.Align(style.Center),
-				style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)), style.Cursor(style.CursorPointer),
-			).Role(ui.RoleButton).Label(r.Title).Children(func() {
-				s.consolePill(kindLbl, accent.Container, accent.OnContainer)
-				ui.Text(r.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-				ui.Text(r.UpdatedAt.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-				ui.Text(s.tr("进入 →", "Open →")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
-			}).OnClick(func() {
-				s.switchSession(r.ID)
-				s.consoleSwitchView(cViewChat)
+			sessionRow := func() {
+				fill := style.Of()
+				if isTeam { // beside the share button; alone it fills the column already
+					fill = style.Of(style.Grow(1), style.MinWidth(0))
+				}
+				ui.Row().Key("pdls-"+r.ID).Style(fill,
+					style.Padding(9, 12), style.Radius(10), style.Gap(10), style.Align(style.Center),
+					style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)), style.Cursor(style.CursorPointer),
+				).Role(ui.RoleButton).Label(r.Title).Children(func() {
+					s.consolePill(kindLbl, accent.Container, accent.OnContainer)
+					if isTeam {
+						s.consolePill(s.tr("仅本机", "Local Only"), theme.SurfaceContainer, theme.Ink2)
+					}
+					ui.Text(r.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+					ui.Text(r.UpdatedAt.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+					ui.Text(s.tr("进入 →", "Open →")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary))
+				}).OnClick(func() {
+					s.switchSession(r.ID)
+					s.consoleSwitchView(cViewChat)
+				})
+			}
+			if !isTeam {
+				sessionRow()
+				continue
+			}
+			ui.Row().Key("pdlr-"+r.ID).Style(style.Gap(8), style.Align(style.Center), style.Width(style.Fill)).Children(func() {
+				sessionRow()
+				if r.MsgCount > 0 {
+					s.consoleQuietBtn("pd-share-"+r.ID, s.tr("分享快照", "Share Snapshot"), func() { s.openShareForm(r, p.ID) }).
+						Label(s.tr("分享快照 ", "Share Snapshot ") + r.Title)
+				}
 			})
+			if cu.shareSession == r.ID {
+				s.collabShareForm(p)
+			}
 		}
 	})
+
+	if isTeam {
+		s.collabSnapshotsCard(p, collab)
+	}
 }
 
 func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
@@ -1257,6 +1304,7 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 	sort.Strings(names)
 	// What a new project thread carries in its frozen context (24K-token budget).
 	budget := s.projectFilesBudget(p, sources)
+	s.collabArtifactsCard(p)
 
 	s.consoleCard("pd-files", func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
@@ -1294,13 +1342,20 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 						if fn == "" || s.mem == nil {
 							return
 						}
-						if _, err := s.mem.AddProjectSource(p.ID, fn, []byte(body)); err != nil {
-							s.viewsSetNotice(err.Error())
+						_, err := s.mem.AddProjectSource(p.ID, fn, []byte(body))
+						note, proposed := s.proposedNotice(err)
+						if err != nil && !proposed {
+							s.viewsSetNotice(s.teamErrText(err))
 							return
 						}
 						s.setStr("console:proj:srcname", &ve.projSrcName, "")
 						s.setStr("console:proj:srcbody", &ve.projSrcBody, "")
 						ve.projAddSrcOpen = false
+						if proposed {
+							s.collabStale(p.ID)
+							s.viewsSetNotice(note)
+							return
+						}
 						ve.projSelectedSrc = filepath.Base(fn)
 						s.viewsSetNotice(s.tr("已添加项目源文件：", "Added source file: ") + filepath.Base(fn))
 					})
@@ -1397,8 +1452,15 @@ func (s *Shell) consoleProjectRulesTab(p memory.ProjectMeta) {
 				})
 				s.consolePrimaryBtn("pd-rules-save", s.tr("保存规则", "Save Rules"), func() {
 					draft := s.strSig("console:proj:rules", &ve.projRulesDraft).Peek()
-					if _, err := s.mem.SetProjectRules(p.ID, draft); err != nil {
-						s.viewsSetNotice(err.Error())
+					_, err := s.mem.SetProjectRules(p.ID, draft)
+					if note, ok := s.proposedNotice(err); ok {
+						ve.projRulesEditing = false
+						s.collabStale(p.ID)
+						s.viewsSetNotice(note)
+						return
+					}
+					if err != nil {
+						s.viewsSetNotice(s.teamErrText(err))
 						return
 					}
 					ve.projRulesEditing = false

@@ -70,6 +70,8 @@ func projectAPIError(err error) error {
 		return control.ErrForbidden(err.Error())
 	case errors.Is(err, project.ErrNotFound):
 		return control.ErrNotFound(err.Error())
+	case errors.Is(err, project.ErrVault):
+		return control.ErrForbidden(err.Error())
 	case errors.Is(err, project.ErrInvalid):
 		return control.ErrInvalidArg(err.Error())
 	case errors.Is(err, memory.ErrVersionConflict):
@@ -172,6 +174,12 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	tail := segs[min(len(segs), 2):]
 	q := r.URL.Query()
+	ended := func(how string, err error) {
+		if err == nil {
+			s.rooms.closeProject(memory.SanitizeSlug(pid))
+		}
+		reply(map[string]any{how: true}, err)
+	}
 
 	switch sub {
 	case "":
@@ -187,9 +195,9 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 			reply(s.shared.Patch(a, pid, req))
 		case http.MethodDelete:
 			if q.Get("purge") == "1" {
-				reply(map[string]any{"purged": true}, s.shared.Purge(a, pid))
+				ended("purged", s.shared.Purge(a, pid))
 			} else {
-				reply(map[string]any{"archived": true}, s.shared.Archive(a, pid))
+				ended("archived", s.shared.Archive(a, pid))
 			}
 		default:
 			bad()
@@ -201,9 +209,9 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if sub == "purge" {
-			reply(map[string]any{"purged": true}, s.shared.Purge(a, pid))
+			ended("purged", s.shared.Purge(a, pid))
 		} else {
-			reply(map[string]any{"archived": true}, s.shared.Archive(a, pid))
+			ended("archived", s.shared.Archive(a, pid))
 		}
 
 	case "members":
@@ -354,7 +362,9 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		reply(s.shared.Prefix(a, pid, q.Get("rev")))
 
 	default:
-		writeError(w, control.ErrNotFound("no such route: "+r.URL.Path))
+		if !s.handleCollab(w, r, a, pid, sub, tail) {
+			writeError(w, control.ErrNotFound("no such route: "+r.URL.Path))
+		}
 	}
 }
 

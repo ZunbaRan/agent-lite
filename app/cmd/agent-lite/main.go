@@ -294,6 +294,11 @@ Commands:
             scope <id> <scope> | mount <id> | unmount <id> | delete <id>
             info <id> | publish <id> | join <id> | leave <id> [--quit] | pin <id> | unpin <id>
             members <id> | member add <id> <user> [--role owner|editor|viewer] | member rm <id> <user>
+            snapshots <id> | snapshot share [--session <id>] [--project <id>] [--from N] [--to M] [--title T]
+            snapshot show <snap-id> | snapshot fork <snap-id> | snapshot rm <id> <snap-id>
+            proposals <id> [--status ...] | proposal apply|reject|withdraw <id> <prop-id> [--force]
+            artifacts <id> | artifact publish <id> (<file> | --artifact <artifact-id>) [--title T]
+            write-mode <id> [propose|private]
   todo      list [--filter today|open|done|all|overdue] | add [--due ...] [--priority ...] [--project ...] <title>
             toggle <id> | rm <id>
   note      list [--q ...] | add [--title ...] [--tag ...] <body> | rm <id>

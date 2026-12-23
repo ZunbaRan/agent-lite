@@ -116,6 +116,20 @@ func (s *Server) addArtifactTools() {
 					items = append(items, artifactInfo(a))
 					fmt.Fprintf(&sb, "\n- [%s] %s (%s, %s, revision_id=%s)", a.ID, a.Title, a.Kind, a.State, a.HeadRevisionID)
 				}
+				if pid := s.sharedProject(ctx, in.ProjectID); pid != "" {
+					shared, err := s.team().Artifacts(ctx, pid)
+					if err != nil {
+						fmt.Fprintf(&sb, "\n(shared deliverables of #%s could not be listed: %v)", s.projectTitle(pid), err)
+					}
+					for _, a := range shared {
+						if filter.Kind != "" && a.Kind != filter.Kind ||
+							in.Query != "" && !strings.Contains(strings.ToLower(a.Title), strings.ToLower(in.Query)) {
+							continue
+						}
+						items = append(items, sharedArtifactInfo(a))
+						fmt.Fprintf(&sb, "\n- [%s] %s (%s, shared with #%s, revision_id=%s)", a.ID, a.Title, a.Kind, s.projectTitle(pid), a.HeadRevisionID)
+					}
+				}
 				out["artifacts"] = items
 			}
 			return textResult(strings.TrimSpace(sb.String()), out)
@@ -294,6 +308,11 @@ func (s *Server) manageVersion(ctx context.Context, action string, in artifactIn
 		return fail("artifact_id is required")
 	}
 	a, err := s.scopedArtifact(inv, in.ArtifactID)
+	if errors.Is(err, artifact.ErrNotFound) {
+		if shared, ok := s.findShared(ctx, in.ProjectID, in.ArtifactID); ok {
+			return s.manageShared(ctx, action, in, shared)
+		}
+	}
 	if err != nil {
 		return fail("%v", err)
 	}

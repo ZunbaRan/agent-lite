@@ -159,6 +159,7 @@ type Server struct {
 	webCache           map[string]webCacheEntry
 	memStore           *memory.Store
 	memoryTarget       func(sessionID string) (project.MemoryTarget, project.Info)
+	teamProjects       func() *project.Team // Team Projects of the workspace, see SetTeamProjects
 	sessDB             *memory.SessionDB
 	wikiLLM            memory.LLMFunc
 	projectMounter     func(action, projectID string) ([]string, error)

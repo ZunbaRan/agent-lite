@@ -2073,6 +2073,7 @@ func stripInternalDirectives(txt string) string {
 		txt = stripPaired(txt, "[attached_files]", "[/attached_files]")
 		txt = stripPaired(txt, "[contextual_greeting_context]", "[/contextual_greeting_context]")
 		txt = stripPaired(txt, "[proactive_hook", "[/proactive_hook]")
+		txt = stripPaired(txt, "[snapshot_seed", "[/snapshot_seed]")
 		lines := strings.Split(txt, "\n")
 		i := 0
 		for i < len(lines) {

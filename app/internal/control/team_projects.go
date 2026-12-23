@@ -153,7 +153,7 @@ func ProjectAPIError(err error) error {
 	case errors.As(err, &ce), errors.Is(err, memory.ErrVersionConflict):
 		return &APIError{Status: http.StatusConflict, Code: CodeVersionConflict, Message: err.Error()}
 	case errors.Is(err, project.ErrVault):
-		return ErrInvalidArg("保密项目不能发布到团队服务器: " + err.Error())
+		return ErrInvalidArg("保密项目的内容不能发布或分享到团队服务器: " + err.Error())
 	case errors.Is(err, project.ErrOffline):
 		return &APIError{Status: http.StatusServiceUnavailable, Code: CodeBusy, Message: err.Error()}
 	case errors.Is(err, project.ErrUnauthorized):

@@ -578,6 +578,9 @@ type SessionSummary struct {
 	PromptLayout  string `json:"prompt_layout,omitempty"`  // "" (v1) | "p2" | "p2v"
 	PrefixRev     string `json:"prefix_rev,omitempty"`     // frozen project prefix revision
 	ForkedFrom    string `json:"forked_from,omitempty"`
+	// ForkedFromTitle names the source: a thread's title, or "@handle" of the
+	// author of the snapshot in ForkedFrom.
+	ForkedFromTitle string `json:"forked_from_title,omitempty"`
 }
 
 type SessionsResponse struct {
@@ -1379,4 +1382,19 @@ type TeamBackend interface {
 	ListProjectMembers(ctx context.Context, id string) ([]project.Member, error)
 	SetProjectMember(ctx context.Context, id string, req ProjectMemberRequest) ([]project.Member, error)
 	RemoveProjectMember(ctx context.Context, id, uid string) ([]project.Member, error)
+	// Snapshots of private threads, shared with a Team Project.
+	ListSnapshots(ctx context.Context, projectID string) ([]project.SnapshotMeta, error)
+	GetSnapshot(ctx context.Context, projectID, snapshotID string) (project.Snapshot, error)
+	ShareSnapshot(ctx context.Context, req ShareSnapshotRequest) (project.SnapshotMeta, error)
+	DeleteSnapshot(ctx context.Context, projectID, snapshotID string) (DeleteResponse, error)
+	ForkSnapshot(ctx context.Context, req ForkSnapshotRequest) (SessionSummary, error)
+	// Changes waiting for an editor or owner.
+	ListProposals(ctx context.Context, projectID, status string) ([]project.Proposal, error)
+	CreateProposal(ctx context.Context, projectID string, p project.Proposal) (project.Proposal, error)
+	DecideProposal(ctx context.Context, projectID, proposalID, decision string) (project.Proposal, error)
+	GetProjectWriteMode(ctx context.Context, projectID string) (ProjectWriteMode, error)
+	SetProjectWriteMode(ctx context.Context, projectID, mode string) (ProjectWriteMode, error)
+	// Shared deliverables.
+	ListProjectArtifacts(ctx context.Context, projectID string) ([]project.Artifact, error)
+	PublishProjectArtifact(ctx context.Context, req PublishArtifactRequest) (project.Artifact, error)
 }

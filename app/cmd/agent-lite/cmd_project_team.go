@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 
 	"agentlite/internal/control"
@@ -15,6 +16,14 @@ import (
 //	info <id> | publish <id> | join <id> | leave <id> [--quit]
 //	pin <id> | unpin <id> | members <id>
 //	member add <id> <user> [--role editor] | member rm <id> <user>
+//	snapshots <id>
+//	snapshot share [--project <id>] [--session <sid>] [--from N] [--to M] [--title T] [--note N]
+//	snapshot show <snap-id> | snapshot fork <snap-id> [--title T] | snapshot rm <id> <snap-id>
+//	proposals <id> [--status pending|applied|rejected|withdrawn|all]
+//	proposal apply <id> <prop-id> [--force] | proposal reject|withdraw <id> <prop-id>
+//	artifacts <id>
+//	artifact publish <id> (<file> | --artifact <artifact-id>) [--title T] [--note N]
+//	write-mode <id> [propose|private]
 
 // cmdProjectTeam runs a Team Project subcommand. handled is false for every
 // other subcommand, which cmdProject then serves as before.
@@ -159,6 +168,207 @@ func (a *cliApp) cmdProjectTeam(args []string) (handled bool, err error) {
 			return true, a.printProjectMembers(res)
 		}
 		return true, control.ErrInvalidArg("unknown project member subcommand: " + rest[0] + " (use add|rm)")
+	}
+	return a.cmdProjectCollab(sub, rest, route)
+}
+
+// cmdProjectCollab runs the snapshot, proposal and deliverable subcommands.
+func (a *cliApp) cmdProjectCollab(sub string, rest []string, route func(id, verb string) string) (handled bool, err error) {
+	usage := func(text string) (bool, error) {
+		return true, control.ErrInvalidArg("usage: agent-lite project " + text)
+	}
+	// do sends a request and prints the answer: as JSON with --json, and with
+	// text otherwise.
+	do := func(method, path string, in, out any, text func()) (bool, error) {
+		if _, err := a.client.Do(a.ctx, method, path, in, out); err != nil {
+			return true, err
+		}
+		if a.opts.JSON {
+			a.emitJSON(out)
+			return true, nil
+		}
+		text()
+		return true, nil
+	}
+	verb := ""
+	if len(rest) > 0 {
+		verb = strings.ToLower(rest[0])
+	}
+
+	switch sub {
+	case "snapshots":
+		if len(rest) != 1 {
+			return usage("snapshots <project-id>")
+		}
+		var res project.SnapshotsResponse
+		return do(http.MethodGet, route(rest[0], "snapshots"), nil, &res, func() {
+			if len(res.Snapshots) == 0 {
+				fmt.Fprintln(a.out, "no shared snapshots")
+			}
+			for _, s := range res.Snapshots {
+				fmt.Fprintf(a.out, "%s  %s  @%s  %d messages  %s\n", s.ID, s.CreatedAt.Local().Format("2006-01-02 15:04"), s.Author.Handle, s.MessageCount, s.Title)
+				if s.Note != "" {
+					fmt.Fprintf(a.out, "    %s\n", s.Note)
+				}
+			}
+		})
+
+	case "snapshot":
+		switch verb {
+		case "share":
+			fs := newFlagSet("project snapshot share")
+			var req control.ShareSnapshotRequest
+			fs.StringVar(&req.SessionID, "session", "", "thread to share (defaults to the active one)")
+			pid := fs.String("project", "-", "team project (defaults to the thread's own)")
+			fs.IntVar(&req.From, "from", 0, "first message, counted from 1")
+			fs.IntVar(&req.To, "to", 0, "last message, inclusive")
+			fs.StringVar(&req.Title, "title", "", "snapshot title")
+			fs.StringVar(&req.Note, "note", "", "why you are sharing it")
+			if err := parseFlags(fs, rest[1:]); err != nil {
+				return true, control.ErrInvalidArg(err.Error())
+			}
+			if fs.NArg() != 0 {
+				return usage("snapshot share [--project <id>] [--session <session-id>] [--from N] [--to M] [--title T] [--note N]")
+			}
+			var res project.SnapshotMeta
+			return do(http.MethodPost, route(*pid, "snapshots"), req, &res, func() {
+				fmt.Fprintf(a.out, "shared %s (%d messages) with %s: %s\n", res.ID, res.MessageCount, res.ProjectID, res.Title)
+			})
+		case "show", "fork":
+			fs := newFlagSet("project snapshot " + verb)
+			pid := fs.String("project", "-", "team project (defaults to every joined one)")
+			title := fs.String("title", "", "title of the new thread (fork)")
+			if err := parseFlags(fs, rest[1:]); err != nil {
+				return true, control.ErrInvalidArg(err.Error())
+			}
+			if fs.NArg() != 1 {
+				return usage("snapshot " + verb + " <snapshot-id> [--project <id>]")
+			}
+			path := route(*pid, "snapshots") + "/" + url.PathEscape(fs.Arg(0))
+			if verb == "show" {
+				var res project.Snapshot
+				return do(http.MethodGet, path, nil, &res, func() {
+					fmt.Fprintf(a.out, "%s  @%s  %s\n", res.ID, res.Author.Handle, res.Title)
+					for i, m := range res.Messages {
+						fmt.Fprintf(a.out, "\n[%d] %s\n%s\n", i+1, m.Role, m.Text)
+						for _, tl := range m.Tools {
+							fmt.Fprintf(a.out, "  - %s\n", tl)
+						}
+					}
+				})
+			}
+			var res control.SessionSummary
+			return do(http.MethodPost, path+"/fork", control.ForkSnapshotRequest{Title: *title}, &res, func() {
+				fmt.Fprintf(a.out, "forked into your private thread %s (%q), from a snapshot by %s\n", res.ID, res.Title, res.ForkedFromTitle)
+			})
+		case "rm", "remove", "delete":
+			if len(rest) != 3 {
+				return usage("snapshot rm <project-id> <snapshot-id>")
+			}
+			var res control.DeleteResponse
+			return do(http.MethodDelete, route(rest[1], "snapshots")+"/"+url.PathEscape(rest[2]), nil, &res, func() {
+				fmt.Fprintf(a.out, "deleted snapshot %s\n", res.ID)
+			})
+		}
+		return usage("snapshot share|show|fork|rm")
+
+	case "proposals":
+		fs := newFlagSet("project proposals")
+		status := fs.String("status", project.ProposalPending, "pending|applied|rejected|withdrawn|all")
+		if err := parseFlags(fs, rest); err != nil {
+			return true, control.ErrInvalidArg(err.Error())
+		}
+		if fs.NArg() != 1 {
+			return usage("proposals <project-id> [--status pending|applied|rejected|withdrawn|all]")
+		}
+		if *status == "all" {
+			*status = ""
+		}
+		var res project.ProposalsResponse
+		return do(http.MethodGet, control.PathWithQuery(route(fs.Arg(0), "proposals"), map[string]string{"status": *status}), nil, &res, func() {
+			if len(res.Proposals) == 0 {
+				fmt.Fprintln(a.out, "no proposals")
+			}
+			for _, p := range res.Proposals {
+				fmt.Fprintf(a.out, "%s  %-9s  @%s  %s %s\n", p.ID, p.Status, p.Author.Handle, p.Op, p.Path)
+			}
+		})
+
+	case "proposal":
+		switch verb {
+		case project.DecisionApply, project.DecisionReject, project.DecisionWithdraw:
+		default:
+			return usage("proposal apply|reject|withdraw <project-id> <proposal-id> [--force]")
+		}
+		fs := newFlagSet("project proposal " + verb)
+		force := fs.Bool("force", false, "apply over a newer version of the file")
+		if err := parseFlags(fs, rest[1:]); err != nil {
+			return true, control.ErrInvalidArg(err.Error())
+		}
+		if fs.NArg() != 2 {
+			return usage("proposal " + verb + " <project-id> <proposal-id>")
+		}
+		var res project.Proposal
+		return do(http.MethodPost, route(fs.Arg(0), "proposals")+"/"+url.PathEscape(fs.Arg(1))+"/"+verb, project.ProposalApplyRequest{Force: *force}, &res, func() {
+			fmt.Fprintf(a.out, "%s is %s\n", res.ID, res.Status)
+		})
+
+	case "artifacts":
+		if len(rest) != 1 {
+			return usage("artifacts <project-id>")
+		}
+		var res project.ArtifactsResponse
+		return do(http.MethodGet, route(rest[0], "artifacts"), nil, &res, func() {
+			if len(res.Artifacts) == 0 {
+				fmt.Fprintln(a.out, "no shared deliverables")
+			}
+			for _, d := range res.Artifacts {
+				fmt.Fprintf(a.out, "%s  v%d  %-9s %s  %s\n", d.ID, d.Revision, d.Kind, d.Author, d.Title)
+			}
+		})
+
+	case "artifact":
+		const text = "artifact publish <project-id> (<file> | --artifact <artifact-id>) [--title T] [--note N]"
+		if verb != "publish" {
+			return usage(text)
+		}
+		fs := newFlagSet("project artifact publish")
+		var req control.PublishArtifactRequest
+		fs.StringVar(&req.ArtifactID, "artifact", "", "artifact of your library")
+		fs.StringVar(&req.Title, "title", "", "title of the deliverable")
+		fs.StringVar(&req.Note, "note", "", "note of the first revision")
+		if err := parseFlags(fs, rest[1:]); err != nil {
+			return true, control.ErrInvalidArg(err.Error())
+		}
+		switch {
+		case fs.NArg() == 1 && req.ArtifactID != "":
+		case fs.NArg() == 2 && req.ArtifactID == "":
+			// The app that reads the file has another working directory.
+			abs, err := filepath.Abs(fs.Arg(1))
+			if err != nil {
+				return true, control.ErrInvalidArg(err.Error())
+			}
+			req.Path = abs
+		default:
+			return usage(text)
+		}
+		var res project.Artifact
+		return do(http.MethodPost, route(fs.Arg(0), "artifacts"), req, &res, func() {
+			fmt.Fprintf(a.out, "published %s (%q) to %s\n", res.ID, res.Title, res.ProjectID)
+		})
+
+	case "write-mode":
+		if len(rest) != 1 && len(rest) != 2 {
+			return usage("write-mode <project-id> [propose|private]")
+		}
+		method, in := http.MethodGet, any(nil)
+		if len(rest) == 2 {
+			method, in = http.MethodPost, control.ProjectWriteMode{Mode: rest[1]}
+		}
+		var res control.ProjectWriteMode
+		return do(method, route(rest[0], "write-mode"), in, &res, func() {
+			fmt.Fprintf(a.out, "%s: writes you may not make are kept as: %s\n", res.ProjectID, res.Mode)
+		})
 	}
 	return false, nil
 }

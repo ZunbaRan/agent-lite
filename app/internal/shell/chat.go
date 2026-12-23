@@ -360,9 +360,10 @@ func (s *Shell) assembleTurnContext(sessionID, cleanUserText string) (prefix str
 	}
 	langPrefix := s.lockSessionLangPrefixFor(sessID)
 	scopePrefix := s.chatScopePrefixFor(sessID)
+	seed := s.takeSnapshotSeed(sessID) // a forked snapshot, once
 	autoRecall := s.autoRecallPrefixFor(sessID, cleanUserText)
 	botInbox := s.drainBotForegroundInboxPrefix(sessID)
-	return ctxBlock + langPrefix + scopePrefix + autoRecall + botInbox, ctxApps
+	return ctxBlock + langPrefix + scopePrefix + seed + autoRecall + botInbox, ctxApps
 }
 
 // send sends text to the agent with the context block in front.

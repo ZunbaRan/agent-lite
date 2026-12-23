@@ -2377,10 +2377,12 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						s.consolePill(s.tr("独立子会话", "Child Session"), accent.Container, accent.OnContainer)
 					}
 					ui.Text(chatTitle).Tooltip(chatTitle).Style(style.MinWidth(0), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					s.snapshotLineageChip("c-chat-lineage", activeRec)
 					s.RenderUnifiedModelCapsule("chat")
 					s.renderBotHeaderCapsules(activeRec)
 					ui.Spacer()
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						s.shareSnapshotAction("c-chat-share-snap", activeRec)
 						if s.sessionHasUserTurn(s.activeSessID()) {
 							ui.Row().Key("c-chat-solidify-btn").Style(
 								style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),

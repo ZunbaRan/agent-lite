@@ -563,6 +563,7 @@ func start() error {
 	// Dual-layer memory routing: a turn of a project thread writes its durable
 	// knowledge to the project, and a vault thread never sees personal memory.
 	mcp.SetMemoryTargetResolver(sh.MemoryTargetForSession)
+	mcp.SetTeamProjects(sh.TeamProjects)
 	mcp.SetPluginRuntime(pluginsDir, pb, func() {
 		sh.ReloadPlugins()
 	})

@@ -313,3 +313,114 @@ func (b *ControlBridge) RemoveProjectMember(ctx context.Context, id, uid string)
 	b.refreshUI()
 	return members, err
 }
+
+// ---------- Snapshots, proposals and shared deliverables ----------
+
+func (b *ControlBridge) collabChanged(projectID string) {
+	if b.s.mem != nil {
+		projectID = b.s.mem.ResolveProjectAlias(projectID)
+	}
+	b.s.collabStale(projectID)
+	b.refreshUI()
+}
+
+func (b *ControlBridge) ListSnapshots(ctx context.Context, projectID string) ([]project.SnapshotMeta, error) {
+	return b.teamDevice().ListSnapshots(ctx, projectID)
+}
+
+func (b *ControlBridge) GetSnapshot(ctx context.Context, projectID, snapshotID string) (project.Snapshot, error) {
+	return b.teamDevice().FindSnapshot(ctx, projectID, snapshotID)
+}
+
+// ShareSnapshot shares part of one of this Mac's threads. Only the finished
+// snapshot leaves the device.
+func (b *ControlBridge) ShareSnapshot(ctx context.Context, req control.ShareSnapshotRequest) (project.SnapshotMeta, error) {
+	dev := b.teamDevice()
+	var read func() control.ThreadSource
+	found := false
+	b.s.runOnUI(func() {
+		id := strings.TrimSpace(req.SessionID)
+		if id == "" {
+			id = b.s.activeSessID()
+		} else {
+			id = b.resolveSessionIDLocked(id)
+		}
+		read, found = b.s.threadSource(id)
+	})
+	if !found {
+		return project.SnapshotMeta{}, control.ErrNotFound("session not found: " + req.SessionID)
+	}
+	meta, err := dev.ShareThread(ctx, req, read())
+	if err == nil {
+		b.collabChanged(meta.ProjectID)
+	}
+	return meta, err
+}
+
+func (b *ControlBridge) DeleteSnapshot(ctx context.Context, projectID, snapshotID string) (control.DeleteResponse, error) {
+	res, err := b.teamDevice().DeleteSnapshot(ctx, projectID, snapshotID)
+	b.collabChanged(projectID)
+	return res, err
+}
+
+// ForkSnapshot opens a new private thread that starts from a snapshot.
+func (b *ControlBridge) ForkSnapshot(ctx context.Context, req control.ForkSnapshotRequest) (control.SessionSummary, error) {
+	snap, err := b.teamDevice().FindSnapshot(ctx, req.ProjectID, strings.TrimSpace(req.SnapshotID))
+	if err != nil {
+		return control.SessionSummary{}, err
+	}
+	var out control.SessionSummary
+	b.s.runOnUI(func() {
+		var rec SessionRecord
+		if rec, err = b.s.forkFromSnapshot(snap, req.Title); err == nil {
+			out = sessionSummaryFromRecord(rec)
+		}
+	})
+	if err != nil {
+		return control.SessionSummary{}, control.ErrInternal(err.Error())
+	}
+	return out, nil
+}
+
+func (b *ControlBridge) ListProposals(ctx context.Context, projectID, status string) ([]project.Proposal, error) {
+	return b.teamDevice().ListProposals(ctx, projectID, status)
+}
+
+func (b *ControlBridge) CreateProposal(ctx context.Context, projectID string, p project.Proposal) (project.Proposal, error) {
+	out, err := b.teamDevice().CreateProposal(ctx, projectID, p)
+	b.collabChanged(projectID)
+	return out, err
+}
+
+func (b *ControlBridge) DecideProposal(ctx context.Context, projectID, proposalID, decision string) (project.Proposal, error) {
+	out, err := b.teamDevice().DecideProposal(ctx, projectID, proposalID, decision)
+	b.collabChanged(projectID)
+	return out, err
+}
+
+func (b *ControlBridge) GetProjectWriteMode(ctx context.Context, projectID string) (control.ProjectWriteMode, error) {
+	return b.teamDevice().GetProjectWriteMode(ctx, projectID)
+}
+
+func (b *ControlBridge) SetProjectWriteMode(ctx context.Context, projectID, mode string) (control.ProjectWriteMode, error) {
+	out, err := b.teamDevice().SetProjectWriteMode(ctx, projectID, mode)
+	b.refreshUI()
+	return out, err
+}
+
+func (b *ControlBridge) ListProjectArtifacts(ctx context.Context, projectID string) ([]project.Artifact, error) {
+	return b.teamDevice().ListProjectArtifacts(ctx, projectID)
+}
+
+// PublishProjectArtifact copies an artifact of the library, or a file, into a
+// Team Project.
+func (b *ControlBridge) PublishProjectArtifact(ctx context.Context, req control.PublishArtifactRequest) (project.Artifact, error) {
+	b.teamDevice() // attach the workspace before the UI thread is taken
+	var publish func(ctx context.Context) (project.Artifact, error)
+	b.s.runOnUI(func() { publish = b.s.artifactPublisher(req) })
+	out, err := publish(ctx)
+	if err == nil {
+		b.collabChanged(req.ProjectID)
+	}
+	return out, err
+}

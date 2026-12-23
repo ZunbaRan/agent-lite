@@ -117,6 +117,9 @@ func (h *wsHub) closeAll() {
 // onProjectChange is project.Shared's change callback: it tells the online
 // members of the project that there is something to pull.
 func (s *Server) onProjectChange(ev project.ChangeEvent) {
+	if ev.Kind == wire.KindMembers && s.rooms != nil {
+		s.rooms.closeProject(ev.ProjectID)
+	}
 	if s.hub == nil || len(ev.Notify) == 0 {
 		return
 	}

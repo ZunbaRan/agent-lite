@@ -70,6 +70,7 @@ func (s *Shell) submitUserPrompt(m *message, req queuedPrompt, wire string, queu
 		}
 		mu.Unlock()
 		if err != nil {
+			s.returnSnapshotSeed(sid, wire)
 			s.onMain(func() {
 				if hasMedia {
 					defer m.finishMediaWrite()

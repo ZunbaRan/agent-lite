@@ -41,8 +41,8 @@ func (a Actor) Name() string {
 }
 
 // ChangeEvent is what Shared reports after a committed change, for the
-// WebSocket fan-out. Kind is "project" (files, header, lifecycle) or
-// "members".
+// WebSocket fan-out. Kind is "project" (files, header, lifecycle), "members",
+// "snapshots", "proposals" or "artifacts".
 type ChangeEvent struct {
 	Kind      string
 	ProjectID string

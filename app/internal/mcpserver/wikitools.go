@@ -469,8 +469,8 @@ func (s *Server) handleWikiAction(ctx context.Context, act, target, slug, domain
 	if act == "write" || act == "append" {
 		if t := strings.TrimSpace(target); t == "" || strings.EqualFold(t, "personal") {
 			if route := s.memoryRouteFor(ctx); route.toProject() {
-				if !route.canEdit() {
-					return fail("your role in %s is read-only; propose the change with `project_space` instead", route.label())
+				if s.readOnlyOffline(route) {
+					return fail("your role in %s is read-only and no team server is connected, so nothing was saved or proposed", route.label())
 				}
 				target = "project:" + route.target.Project
 				routedNote = fmt.Sprintf(" 已同步写入 %s（更新：wiki/%s）", route.label(), strings.TrimSpace(slug))
@@ -517,22 +517,34 @@ func (s *Server) handleWikiAction(ctx context.Context, act, target, slug, domain
 		return textResult(strings.TrimSpace(sb.String()), map[string]any{"hits": hits})
 
 	case "write":
-		pg, err := w.WritePage(slug, memory.WikiFrontmatter{
-			Name:        slug,
-			Domain:      domain,
-			Description: desc,
-		}, content, hash)
+		write := func(w *memory.WikiStore) (memory.WikiPage, error) {
+			return w.WritePage(slug, memory.WikiFrontmatter{
+				Name:        slug,
+				Domain:      domain,
+				Description: desc,
+			}, content, hash)
+		}
+		if res, ok := s.proposeWiki(ctx, pid, slug, write); ok {
+			return res, nil, nil
+		}
+		pg, err := write(w)
 		if err != nil {
 			return fail("%v", err)
 		}
 		return textResult(fmt.Sprintf("Wrote wiki page [[%s]] (hash=%s).", pg.Slug, pg.Hash[:12])+routedNote, map[string]any{"slug": pg.Slug, "hash": pg.Hash, "path": pg.Path})
 
 	case "append":
-		pg, err := w.AppendFact(slug, memory.WikiFrontmatter{
-			Name:        slug,
-			Domain:      domain,
-			Description: desc,
-		}, content)
+		add := func(w *memory.WikiStore) (memory.WikiPage, error) {
+			return w.AppendFact(slug, memory.WikiFrontmatter{
+				Name:        slug,
+				Domain:      domain,
+				Description: desc,
+			}, content)
+		}
+		if res, ok := s.proposeWiki(ctx, pid, slug, add); ok {
+			return res, nil, nil
+		}
+		pg, err := add(w)
 		if err != nil {
 			return fail("%v", err)
 		}
@@ -693,14 +705,14 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 	case "add_source":
 		p, err := s.memStore.AddProjectSource(req.ID, req.Filename, []byte(req.Content))
 		if err != nil {
-			return fail("%v", err)
+			return s.projectWriteFailed(req.ID, err)
 		}
 		return textResult(fmt.Sprintf("已同步写入 #%s（更新：sources/%s -> %s）", s.projectTitle(req.ID), req.Filename, p), map[string]any{"path": p})
 
 	case "update_overview":
 		h, err := s.memStore.UpdateProjectOverview(req.ID, req.Content, req.Hash)
 		if err != nil {
-			return fail("%v", err)
+			return s.projectWriteFailed(req.ID, err)
 		}
 		lines := len(strings.Split(strings.TrimSpace(req.Content), "\n"))
 		warn := ""
@@ -711,7 +723,7 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 
 	case "append_note":
 		if err := s.memStore.AppendProjectNote(req.ID, "agent", "session", req.Content); err != nil {
-			return fail("%v", err)
+			return s.projectWriteFailed(req.ID, err)
 		}
 		return textResult(fmt.Sprintf("已同步写入 #%s（更新：notes.md）", s.projectTitle(req.ID)), map[string]any{"project": req.ID, "target": "notes.md"})
 
@@ -725,7 +737,7 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 	case "set_rules":
 		p, err := s.memStore.SetProjectRules(req.ID, req.Content)
 		if err != nil {
-			return fail("%v", err)
+			return s.projectWriteFailed(req.ID, err)
 		}
 		if p == "" {
 			return textResult(fmt.Sprintf("已清空 #%s 的项目规则（AGENTS.md）", s.projectTitle(req.ID)), map[string]any{"project": req.ID, "cleared": true})
@@ -742,7 +754,7 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 	case "write_subpage":
 		h, err := s.memStore.WriteProjectSubpage(req.ID, req.Filename, req.Content, req.Hash)
 		if err != nil {
-			return fail("%v", err)
+			return s.projectWriteFailed(req.ID, err)
 		}
 		return textResult(fmt.Sprintf("已同步写入 #%s（更新：%s, hash=%s）", s.projectTitle(req.ID), req.Filename, h[:12]), map[string]any{"hash": h, "subpage": req.Filename})
 

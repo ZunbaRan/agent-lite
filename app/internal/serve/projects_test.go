@@ -42,7 +42,8 @@ type teamDevice struct {
 func newTeamDevice(t *testing.T, srv *Server, code, name, handle string) *teamDevice {
 	t.Helper()
 	res := redeem(t, srv, control.ServerRedeemRequest{Code: code, DisplayName: name, Handle: handle, DeviceName: name + "-Mac", Platform: "darwin"})
-	d := &teamDevice{t: t, handle: res.Handle, uid: res.UID, token: res.Token, mem: memory.Open(t.TempDir())}
+	wsDir := t.TempDir()
+	d := &teamDevice{t: t, handle: res.Handle, uid: res.UID, token: res.Token, mem: memory.Open(wsDir)}
 	d.team = project.NewTeam(d.mem, project.TeamHooks{
 		LocalHooks: project.LocalHooks{
 			Biz:   func(string) (project.BizData, error) { return d.biz, nil },
@@ -69,7 +70,15 @@ func newTeamDevice(t *testing.T, srv *Server, code, name, handle string) *teamDe
 		UID: res.UID, Handle: res.Handle, DisplayName: res.DisplayName,
 	})
 	d.startLink(srv.LocalURL())
-	t.Cleanup(d.stopLink)
+	t.Cleanup(func() {
+		d.stopLink()
+		_ = filepath.WalkDir(wsDir, func(p string, entry os.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				_ = os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+	})
 	return d
 }
 

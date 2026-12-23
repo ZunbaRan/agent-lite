@@ -58,10 +58,19 @@ type RoomSpec struct {
 	OnClientEntity func(peer Participant, state EntityState)
 	OnRoomEvent    func(peer Participant, ev RoomEvent) (reply map[string]any)
 	OnPeersChanged func(peers []Participant)
+
+	// Authenticate, when set, decides who may join and as whom: it replaces
+	// the share token, and the identity and role a client claims in its query
+	// or in its messages are ignored. ok == false refuses the connection. It
+	// runs again before every room event, so a role that changed or a token
+	// that was revoked takes effect on a connection that is already open.
+	// nil keeps the LAN behaviour.
+	Authenticate func(req *http.Request) (who Participant, ok bool)
 }
 
 type roomPeerConn struct {
 	info       Participant
+	req        *http.Request // the upgrade request, kept only when RoomSpec.Authenticate is set
 	ws         *WSConn
 	entityMu   sync.Mutex
 	lastEntity *EntityState
@@ -568,6 +577,15 @@ func (r *Room) cursorsLocked() []CursorState {
 // token validation is skipped and `verifiedRole` is used directly.
 func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole string) {
 	q := req.URL.Query()
+	var who Participant
+	if r.spec.Authenticate != nil {
+		var ok bool
+		if who, ok = r.spec.Authenticate(req); !ok {
+			http.Error(w, "not allowed in this room", http.StatusForbidden)
+			return
+		}
+		verifiedRole = roomRole(who.Role)
+	}
 	if verifiedRole == "" {
 		tok := strings.TrimSpace(q.Get("token"))
 		if tok != "" && tok != r.shareToken {
@@ -610,6 +628,14 @@ func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole st
 		role = r.spec.DefaultRole
 		r.mu.RUnlock()
 	}
+	if r.spec.Authenticate != nil {
+		// A fresh ID per connection: a client cannot take another peer's place.
+		peerID = "p_" + randomHex(8)
+		name, ownerName = who.Name, ""
+		if kind == "agent" {
+			name, ownerName = "✦ "+who.Name+" 的 Agent", who.Name
+		}
+	}
 	color := strings.TrimSpace(q.Get("color"))
 	if color == "" {
 		color = ColorForPeer(peerID, kind)
@@ -630,6 +656,9 @@ func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole st
 	pc := &roomPeerConn{
 		info: part,
 		ws:   ws,
+	}
+	if r.spec.Authenticate != nil {
+		pc.req = req
 	}
 
 	r.mu.Lock()
@@ -678,6 +707,41 @@ func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole st
 	r.peerReadLoop(pc)
 }
 
+// roomRole normalizes the role an Authenticate hook returned. An unknown one
+// gets the least access.
+func roomRole(role string) string {
+	switch role = strings.ToLower(strings.TrimSpace(role)); role {
+	case "owner", "editor", "player", "commenter", "viewer":
+		return role
+	}
+	return "viewer"
+}
+
+// authorizeEvent checks an incoming change in an authenticated room: it asks
+// the hook again, then lets a commenter comment and nothing else. keep is
+// false when the peer may no longer be in the room at all.
+func (r *Room) authorizeEvent(pc *roomPeerConn, msgType, eventKind string) (allowed, keep bool) {
+	if r.spec.Authenticate == nil {
+		return true, true
+	}
+	who, ok := r.spec.Authenticate(pc.req)
+	if !ok {
+		return false, false
+	}
+	role := roomRole(who.Role)
+	r.mu.Lock()
+	pc.info.Role = role
+	r.mu.Unlock()
+	switch role {
+	case "owner", "editor", "player":
+		return true, true
+	case "commenter":
+		k := strings.ToLower(strings.TrimSpace(eventKind))
+		return msgType == "event" && (k == "comment" || strings.HasPrefix(k, "comment_") || strings.HasPrefix(k, "comment.") || strings.HasPrefix(k, "comment:")), true
+	}
+	return false, true
+}
+
 func (r *Room) peerReadLoop(pc *roomPeerConn) {
 	for {
 		raw, err := pc.ws.ReadMessage()
@@ -697,6 +761,28 @@ func (r *Room) peerReadLoop(pc *roomPeerConn) {
 			continue
 		}
 		nowMs := time.Now().UnixMilli()
+
+		if env.Type == "event" || env.Type == "entity" || env.Type == "agent_act" {
+			allowed, keep := r.authorizeEvent(pc, env.Type, env.Event.Kind)
+			if !keep {
+				return
+			}
+			if !allowed {
+				if env.ReqID != "" {
+					_ = pc.ws.SendReliable(map[string]any{
+						"type":   "event_ack",
+						"req_id": env.ReqID,
+						"reply":  map[string]any{"error": "your role in this room does not allow this"},
+					})
+				}
+				continue
+			}
+			if r.spec.Authenticate != nil {
+				env.State.Name = pc.info.Name
+				env.Event.ActorName, env.Event.ActorKind = pc.info.Name, pc.info.Kind
+				env.Activity.ActorID, env.Activity.ActorName, env.Activity.OwnerName = "", "", ""
+			}
+		}
 
 		switch env.Type {
 		case "ping":

@@ -52,6 +52,7 @@ type Server struct {
 	tenants *tenantSet
 	shared  *project.Shared // Team Projects: <data>/shared + the project tables
 	hub     *wsHub          // /v2/ws connections
+	rooms   *roomSet        // collaboration rooms of shared deliverables
 
 	clockMu sync.RWMutex
 	clock   func() time.Time
@@ -111,6 +112,7 @@ func New(opts Options) (*Server, error) {
 	}
 	s.tenants = newTenantSet(s)
 	s.hub = newWSHub()
+	s.rooms = newRoomSet()
 	shared, err := project.OpenShared(filepath.Join(abs, "shared"), db, project.SharedOptions{
 		Now:      s.now,
 		OnChange: s.onProjectChange,
@@ -122,6 +124,7 @@ func New(opts Options) (*Server, error) {
 	}
 	s.shared = shared
 	if err := s.ensureBootstrap(); err != nil {
+		_ = shared.Close()
 		_ = db.Close()
 		return nil, fmt.Errorf("serve: bootstrap: %w", err)
 	}
@@ -240,8 +243,12 @@ func (s *Server) Stop() error {
 		cancel()
 	}
 	s.hub.closeAll() // hijacked connections are not part of Shutdown
+	s.rooms.closeAll()
 	s.wg.Wait()
 	s.tenants.closeAll()
+	if cerr := s.shared.Close(); cerr != nil {
+		err = cerr
+	}
 	if cerr := s.db.Close(); cerr != nil {
 		err = cerr
 	}

@@ -178,6 +178,7 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	h.mcpSrv.SetConnectorStore(h.connSt)
 	h.mcpSrv.SetMemoryStore(mem)
 	h.mcpSrv.SetMemoryTargetResolver(h.memoryTargetForSession)
+	h.mcpSrv.SetTeamProjects(h.team.Projects)
 	h.mcpSrv.SetSessionDB(sessDB)
 	h.mcpSrv.SetArtifactStudioEnabled(h.IsArtifactStudioEnabled)
 	h.mcpSrv.SetSkillRuntime(agentDir, filepath.Join(dataDir, "plugins"), h.disabledSkillsMap, h.disabledAppsMap)
@@ -699,7 +700,11 @@ func (h *Headless) ChatSend(ctx context.Context, req ChatSendRequest, emit Strea
 	defer cancel()
 
 	start := time.Now()
-	if err := b.Prompt(text); err != nil {
+	prompt := text
+	if seed := PendingSnapshotSeed(h.mem, targetRec.ID, targetRec.ForkedFrom, targetRec.MsgCount); seed != "" {
+		prompt = seed + "\n\n" + text
+	}
+	if err := b.Prompt(prompt); err != nil {
 		return ChatSendResponse{}, ErrInternal("prompt failed: " + err.Error())
 	}
 

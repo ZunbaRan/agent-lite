@@ -41,6 +41,9 @@ type teamProjState struct {
 	biz       map[string]teamBizEntry
 	mounted   map[string]bool // projects a local session mounts (snapshot)
 
+	collab map[string]*collabData // shared items per project (guarded by mu)
+	cu     collabUI
+
 	draftOnly   bool   // "立即创建在 <server>" was unchecked
 	membersOpen string // project whose member manager is open
 	pickRole    string // role given to the next member added
@@ -66,7 +69,7 @@ func teamProj(s *Shell) *teamProjState {
 	defer teamProjExtMu.Unlock()
 	st, ok := teamProjExt[s]
 	if !ok {
-		st = &teamProjState{biz: map[string]teamBizEntry{}, mounted: map[string]bool{}, pickRole: string(project.RoleEditor)}
+		st = &teamProjState{biz: map[string]teamBizEntry{}, mounted: map[string]bool{}, collab: map[string]*collabData{}, pickRole: string(project.RoleEditor)}
 		teamProjExt[s] = st
 	}
 	return st
@@ -142,6 +145,9 @@ func teamCtx(d time.Duration) (context.Context, context.CancelFunc) {
 // teamErrText turns an error of a team action into one line for the user.
 func (s *Shell) teamErrText(err error) string {
 	var ce *project.ConflictError
+	if note, ok := s.proposedNotice(err); ok {
+		return note
+	}
 	switch {
 	case err == nil:
 		return ""
@@ -152,7 +158,7 @@ func (s *Shell) teamErrText(err error) string {
 		}
 		return fmt.Sprintf(s.tr("%s 已被 %s 修改，请刷新后重试", "%s was changed by %s; refresh and retry"), ce.Path, who)
 	case errors.Is(err, project.ErrVault):
-		return s.tr("保密项目不能发布到团队服务器", "A vault project cannot be published")
+		return s.tr("保密项目的内容不能发布或分享到团队服务器", "Content of a vault project cannot be published or shared")
 	case errors.Is(err, project.ErrOffline), errors.Is(err, project.ErrLocalOnly):
 		return s.tr("团队服务器不可达，此操作需要联网", "The team server is unreachable; this needs a connection")
 	case errors.Is(err, project.ErrForbidden):
@@ -236,7 +242,8 @@ func (s *Shell) teamProjectHooks() project.TeamHooks {
 				}
 			})
 		},
-		Changed: func(string) {
+		Changed: func(id string) {
+			s.collabStale(id)
 			st := teamProj(s)
 			st.mu.Lock()
 			st.availAt = time.Time{}

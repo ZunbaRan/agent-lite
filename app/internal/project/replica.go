@@ -378,15 +378,16 @@ func (t *Team) hydrateAll(slug string, o memory.ProjectOrigin) bool {
 	return o.Pinned || (t.hooks.Mounted != nil && t.hooks.Mounted(slug))
 }
 
-// setWritable makes a replica's shared tree writable, or read-only for a
-// viewer so that a stray local write fails at the filesystem. _meta stays
-// writable: it holds this device's own bookkeeping.
+// setWritable makes a replica's shared files writable, or read-only (0o400) for
+// a viewer so that an overwrite of any synced file fails at the filesystem.
+// Directories stay 0o700 so atomic renames, conflict quarantine, and workspace
+// or TempDir cleanup never hit directory unlink EACCES; _meta and _conflicts
+// stay writable for device-local bookkeeping.
 func setWritable(dir string, writable bool) {
-	dirMode, fileMode := fs.FileMode(0o700), fs.FileMode(0o600)
+	fileMode := fs.FileMode(0o600)
 	if !writable {
-		dirMode, fileMode = 0o500, 0o400
+		fileMode = 0o400
 	}
-	var dirs []string
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -395,11 +396,7 @@ func setWritable(dir string, writable bool) {
 			if p != dir && (d.Name() == "_meta" || d.Name() == "_conflicts") {
 				return filepath.SkipDir
 			}
-			if writable {
-				_ = os.Chmod(p, dirMode) // before descending
-			} else if p != dir {
-				dirs = append(dirs, p) // after their content
-			}
+			_ = os.Chmod(p, 0o700)
 			return nil
 		}
 		if d.Type().IsRegular() {
@@ -407,9 +404,6 @@ func setWritable(dir string, writable bool) {
 		}
 		return nil
 	})
-	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Chmod(dirs[i], dirMode)
-	}
 }
 
 // storePrefix keeps a prefix revision the server cut, where
@@ -481,6 +475,13 @@ func (t *Team) HandleChanged(ctx context.Context, kind, id string, seq uint64) {
 		}
 		return
 	}
+	if kind == "artifacts" {
+		// Deliverables live on the server only: there is nothing to pull.
+		if t.hooks.Changed != nil {
+			t.hooks.Changed(slug)
+		}
+		return
+	}
 	t.syncMu.Lock()
 	err := t.pullLocked(ctx, slug)
 	t.syncMu.Unlock()
@@ -523,7 +524,7 @@ func (t *Team) notice(slug, text string) {
 }
 
 // fetchInto downloads rel into the replica and records it in st.
-func (t *Team) fetchInto(ctx context.Context, c *Client, slug, rel string, st *replicaState) error {
+func (t *Team) fetchInto(ctx context.Context, c *Client, slug, rel string, st *replicaState, writable bool) error {
 	abs, err := safeJoin(t.dir(slug), rel)
 	if err != nil {
 		return err
@@ -534,9 +535,16 @@ func (t *Team) fetchInto(ctx context.Context, c *Client, slug, rel string, st *r
 		return err
 	}
 	if !same {
+		_ = os.Chmod(abs, 0o600)
 		if err := writeFileAtomic(abs, data); err != nil {
+			if !writable {
+				_ = os.Chmod(abs, 0o400)
+			}
 			return err
 		}
+	}
+	if !writable {
+		_ = os.Chmod(abs, 0o400)
 	}
 	f := st.Files[rel]
 	f.Local = sum
@@ -556,12 +564,8 @@ func (t *Team) hydrateOne(ctx context.Context, slug, rel string) error {
 	t.syncMu.Lock()
 	defer t.syncMu.Unlock()
 	st := t.loadState(slug)
-	viewer := !t.role(slug).CanEdit()
-	if viewer {
-		setWritable(t.dir(slug), true)
-		defer setWritable(t.dir(slug), false)
-	}
-	if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil {
+	writable := t.role(slug).CanEdit()
+	if err := t.fetchInto(ctx, c, slug, rel, &st, writable); err != nil {
 		return t.noteErr(err)
 	}
 	return t.saveState(slug, st)
@@ -601,7 +605,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 	}
 
 	dir := t.dir(slug)
-	setWritable(dir, true)
+	writable := res.MyRole.CanEdit()
 	all := t.hydrateAll(slug, o)
 	changed := false
 	for _, e := range res.Entries {
@@ -627,6 +631,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 						t.notice(slug, fmt.Sprintf("%s 已被 %s 在服务器上删除；你的本地修改保存在 %s", rel, e.UpdatedBy, kept))
 					}
 				} else {
+					_ = os.Chmod(abs, 0o600)
 					_ = os.Remove(abs)
 				}
 				changed = true
@@ -651,7 +656,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 				t.notice(slug, fmt.Sprintf("%s 同时被 %s 修改；服务器版本已恢复，你的版本保存在 %s", rel, e.UpdatedBy, kept))
 			}
 		}
-		if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil {
+		if err := t.fetchInto(ctx, c, slug, rel, &st, writable); err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue // deleted again meanwhile; the next manifest says so
 			}
@@ -667,7 +672,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 			if f.Local != "" {
 				continue
 			}
-			if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil && !errors.Is(err, ErrNotFound) {
+			if err := t.fetchInto(ctx, c, slug, rel, &st, writable); err != nil && !errors.Is(err, ErrNotFound) {
 				_ = t.saveState(slug, st)
 				return t.noteErr(err)
 			}
@@ -703,9 +708,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 	if res.Archived {
 		return t.archiveLocal(slug) // archived for everyone: follow
 	}
-	if !res.MyRole.CanEdit() {
-		setWritable(dir, false)
-	}
+	setWritable(dir, writable)
 	if (changed || seqMoved) && t.hooks.Changed != nil {
 		t.hooks.Changed(slug)
 	}
@@ -777,7 +780,7 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 		if known {
 			f.Local = ""
 			st.Files[rel] = f
-			if err := t.fetchInto(ctx, c, slug, rel, &st); err != nil && !errors.Is(err, ErrNotFound) {
+			if err := t.fetchInto(ctx, c, slug, rel, &st, role.CanEdit()); err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
 		}
@@ -933,6 +936,8 @@ func (t *Team) flushOutbox(ctx context.Context, slug string) error {
 		switch {
 		case item.Kind == "note" && item.Note != nil:
 			err = c.call(ctx, http.MethodPost, projectPath(slug, "notes"), item.Note, nil)
+			// The role may have changed while the device was offline.
+			err = t.routeDenied(ctx, slug, Proposal{Op: OpAppendNote, Path: "notes.md", Content: item.Note.Text}, err)
 		case item.Kind == "todo" && item.Todo != nil:
 			err = c.call(ctx, http.MethodPost, projectPath(slug, "todos", "ops"), item.Todo, nil)
 		}
@@ -940,7 +945,11 @@ func (t *Team) flushOutbox(ctx context.Context, slug string) error {
 			_ = writeJSON(p, box)
 			return t.noteErr(err)
 		}
-		if err != nil {
+		var routed *ProposedError
+		switch {
+		case errors.As(err, &routed):
+			t.notice(slug, "你现在不能直接写入该项目，离线时创建的笔记已转存："+routed.Error())
+		case err != nil:
 			t.notice(slug, "离线时创建的内容未能提交到服务器："+err.Error())
 		}
 		box = box[1:]
@@ -956,9 +965,10 @@ func (t *Team) AppendNote(ctx context.Context, id, source, text string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: a note needs text", ErrInvalid)
 	}
+	note := Proposal{Op: OpAppendNote, Path: "notes.md", Content: text}
 	c, err := t.writer(slug, needEdit)
 	if err != nil {
-		return err
+		return t.routeDenied(ctx, slug, note, err)
 	}
 	req := NoteRequest{Text: text, Source: source, Key: newItemID("note", time.Now())}
 	err = t.noteErr(c.call(ctx, http.MethodPost, projectPath(slug, "notes"), req, nil))
@@ -973,7 +983,7 @@ func (t *Team) AppendNote(ctx context.Context, id, source, text string) error {
 		return lerr
 	}
 	if err != nil {
-		return err
+		return t.routeDenied(ctx, slug, note, err)
 	}
 	return t.pullAfterWrite(ctx, slug)
 }

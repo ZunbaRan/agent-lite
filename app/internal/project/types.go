@@ -185,12 +185,13 @@ type Proposal struct {
 	ID        string    `json:"id"` // "prop-<id>", assigned by the server
 	ProjectID string    `json:"project_id"`
 	Author    Member    `json:"author"`
-	Op        string    `json:"op"`             // "append_note" | "update_overview" | "write_subpage" | "add_source" | "set_rules" | "wiki_write"
-	Path      string    `json:"path,omitempty"` // target file, relative to the project
-	Content   string    `json:"content"`        // the full new content
+	Op        string    `json:"op"`                 // "append_note" | "update_overview" | "write_subpage" | "add_source" | "set_rules" | "wiki_write"
+	Path      string    `json:"path,omitempty"`     // target file, relative to the project
+	Content   string    `json:"content"`            // the full new content
+	Encoding  string    `json:"encoding,omitempty"` // "base64" for a source that is not UTF-8 text
 	BaseHash  string    `json:"base_hash,omitempty"`
 	Note      string    `json:"note,omitempty"`
-	Status    string    `json:"status"` // "pending" | "applied" | "rejected"
+	Status    string    `json:"status"` // "pending" | "applied" | "rejected" | "withdrawn"
 	CreatedAt time.Time `json:"created_at"`
 	DecidedBy string    `json:"decided_by,omitempty"` // @handle
 	DecidedAt time.Time `json:"decided_at,omitempty"`
@@ -198,9 +199,10 @@ type Proposal struct {
 
 // Proposal statuses.
 const (
-	ProposalPending  = "pending"
-	ProposalApplied  = "applied"
-	ProposalRejected = "rejected"
+	ProposalPending   = "pending"
+	ProposalApplied   = "applied"
+	ProposalRejected  = "rejected"
+	ProposalWithdrawn = "withdrawn"
 )
 
 // ConflictError wraps memory.ErrVersionConflict, so errors.Is keeps working.

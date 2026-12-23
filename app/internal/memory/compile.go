@@ -324,11 +324,11 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 // LoadProjectSources reads plain-text / Markdown / CSV / JSON files under
 // projects/<id>/sources/ into a map ready for CompileWiki(CompileKindCorpus).
 func (s *Store) LoadProjectSources(projectID string) (map[string]string, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return nil, fmt.Errorf("invalid project id %q", projectID)
 	}
-	srcDir := filepath.Join(s.root, "projects", slug, "sources")
+	srcDir := filepath.Join(s.projectDirLocked(slug), "sources")
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return nil, err

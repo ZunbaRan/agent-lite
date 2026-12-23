@@ -44,6 +44,10 @@ type ProjectMeta struct {
 	HasRules       bool      `json:"has_rules,omitempty"`
 	ExternalMounts int       `json:"external_mounts,omitempty"`
 	LinkedSources  int       `json:"linked_sources,omitempty"`
+
+	// Origin is output-only: loaded from _meta/replica.json when the directory is
+	// the replica of a Team Project. It is never written to _meta/project.json.
+	Origin *ProjectOrigin `json:"origin,omitempty"`
 }
 
 // ExternalMount records an external local folder bound to a Project via
@@ -87,16 +91,16 @@ func (s *Store) PersonalWiki() *WikiStore {
 
 // ProjectDir returns the canonical directory path for a project ID.
 func (s *Store) ProjectDir(id string) string {
-	return filepath.Join(s.root, "projects", SanitizeSlug(id))
+	return s.projectDirLocked(s.resolveProjectSlug(id))
 }
 
 // ProjectWiki returns the dedicated knowledge-wiki inside <workspace>/projects/<id>/wiki/.
 func (s *Store) ProjectWiki(id string) (*WikiStore, error) {
-	slug := SanitizeSlug(id)
+	slug := s.resolveProjectSlug(id)
 	if slug == "" {
 		return nil, fmt.Errorf("invalid project id %q", id)
 	}
-	dir := filepath.Join(s.root, "projects", slug)
+	dir := s.projectDirLocked(slug)
 	if _, err := os.Stat(dir); err != nil {
 		return nil, fmt.Errorf("project %q not found: %w", slug, err)
 	}
@@ -150,7 +154,7 @@ func (s *Store) CreateProjectSpace(id, title, kind, description string) (Project
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	dir := filepath.Join(s.root, "projects", slug)
+	dir := s.projectDirLocked(slug)
 	for _, sub := range []string{"sources", "wiki", "deliverables", "_meta", "notes_archive"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			return ProjectMeta{}, err
@@ -171,6 +175,7 @@ func (s *Store) CreateProjectSpace(id, title, kind, description string) (Project
 		var existing ProjectMeta
 		if json.Unmarshal(b, &existing) == nil && existing.ID != "" {
 			existing.Dir = dir
+			existing.Origin = loadProjectOrigin(dir, slug)
 			return existing, nil
 		}
 	}
@@ -202,23 +207,15 @@ func (s *Store) CreateProjectSpace(id, title, kind, description string) (Project
 
 // GetProject reads metadata for one active or archived project.
 func (s *Store) GetProject(id string) (ProjectMeta, error) {
-	slug := SanitizeSlug(id)
+	slug := s.resolveProjectSlug(id)
 	if slug == "" {
 		return ProjectMeta{}, fmt.Errorf("invalid project id %q", id)
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	for _, pair := range []struct {
-		base     string
-		archived bool
-	}{
-		{filepath.Join(s.root, "projects", slug), false},
-		{filepath.Join(s.root, "projects_archive", slug), true},
-	} {
-		if info, err := os.Stat(pair.base); err == nil && info.IsDir() {
-			return s.loadProjectMetaLocked(pair.base, slug, pair.archived), nil
-		}
+	if dir, archived, ok := s.locateProjectLocked(slug); ok {
+		return s.loadProjectMetaLocked(dir, slug, archived), nil
 	}
 	return ProjectMeta{}, fmt.Errorf("project %q not found", slug)
 }
@@ -229,6 +226,7 @@ func (s *Store) ListProjects(includeArchived bool) []ProjectMeta {
 	defer s.mu.RUnlock()
 
 	var out []ProjectMeta
+	ov := s.projectOverlay()
 	readPool := func(pool string, archived bool) {
 		entries, err := os.ReadDir(pool)
 		if err != nil {
@@ -239,12 +237,21 @@ func (s *Store) ListProjects(includeArchived bool) []ProjectMeta {
 				continue
 			}
 			slug := e.Name()
+			if ov != nil {
+				// A slug the overlay keeps elsewhere is listed once, from there.
+				if odir, _, owned := ov.Dir(slug); owned && odir != "" && filepath.Clean(odir) != filepath.Join(pool, slug) {
+					continue
+				}
+			}
 			out = append(out, s.loadProjectMetaLocked(filepath.Join(pool, slug), slug, archived))
 		}
 	}
 	readPool(filepath.Join(s.root, "projects"), false)
 	if includeArchived {
 		readPool(filepath.Join(s.root, "projects_archive"), true)
+	}
+	if ov != nil {
+		out = s.appendOverlayProjectsLocked(out, ov, includeArchived)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Archived != out[j].Archived {
@@ -271,6 +278,8 @@ func (s *Store) loadProjectMetaLocked(dir, slug string, archived bool) ProjectMe
 		meta.Dir = dir
 		meta.Archived = archived
 	}
+	// Origin comes only from _meta/replica.json, whatever project.json says.
+	meta.Origin = loadProjectOrigin(dir, slug)
 	if meta.UpdatedAt.IsZero() {
 		if info, err := os.Stat(filepath.Join(dir, "OVERVIEW.md")); err == nil {
 			meta.UpdatedAt = info.ModTime()
@@ -300,9 +309,12 @@ func (s *Store) loadProjectMetaLocked(dir, slug string, archived bool) ProjectMe
 // SetProjectScope persists a project's isolation scope ("personal" | "shared" | "isolated")
 // into _meta/project.json so memory recall, routing, and snapshots enforce strict isolation.
 func (s *Store) SetProjectScope(projectID, scope string) error {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.SetProjectScope(slug, scope)
 	}
 	scope = strings.ToLower(strings.TrimSpace(scope))
 	if scope == "" {
@@ -317,26 +329,13 @@ func (s *Store) SetProjectScope(projectID, scope string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var dir string
-	var archived bool
-	for _, pair := range []struct {
-		base     string
-		archived bool
-	}{
-		{filepath.Join(s.root, "projects", slug), false},
-		{filepath.Join(s.root, "projects_archive", slug), true},
-	} {
-		if info, err := os.Stat(pair.base); err == nil && info.IsDir() {
-			dir = pair.base
-			archived = pair.archived
-			break
-		}
-	}
-	if dir == "" {
+	dir, archived, found := s.locateProjectLocked(slug)
+	if !found {
 		return fmt.Errorf("project %q not found", slug)
 	}
 
 	meta := s.loadProjectMetaLocked(dir, slug, archived)
+	meta.Origin = nil // replica state lives in _meta/replica.json only
 	meta.Scope = scope
 	meta.UpdatedAt = s.currentTime()
 	metaDir := filepath.Join(dir, "_meta")
@@ -379,13 +378,16 @@ func (s *Store) IsolatedProjectIDs() map[string]bool {
 
 // ArchiveProjectSpace moves <workspace>/projects/<id> to projects_archive/<id>.
 func (s *Store) ArchiveProjectSpace(id string) error {
-	slug := SanitizeSlug(id)
+	slug := s.resolveProjectSlug(id)
 	if slug == "" {
 		return fmt.Errorf("invalid project id %q", id)
 	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.ArchiveProjectSpace(slug)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src := filepath.Join(s.root, "projects", slug)
+	src := s.projectDirLocked(slug)
 	dstRoot := filepath.Join(s.root, "projects_archive")
 	if err := os.MkdirAll(dstRoot, 0o700); err != nil {
 		return err
@@ -396,15 +398,18 @@ func (s *Store) ArchiveProjectSpace(id string) error {
 // AddProjectSource drops an immutable source file into projects/<id>/sources/.
 // Existing files with identical names are never silently overwritten.
 func (s *Store) AddProjectSource(projectID, filename string, data []byte) (string, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return "", fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.AddProjectSource(slug, filename, data)
 	}
 	base := filepath.Base(strings.TrimSpace(filename))
 	if base == "" || base == "." || base == "/" {
 		return "", errors.New("invalid source filename")
 	}
-	dir := filepath.Join(s.root, "projects", slug, "sources")
+	dir := filepath.Join(s.projectDirLocked(slug), "sources")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -423,9 +428,12 @@ func (s *Store) AddProjectSource(projectID, filename string, data []byte) (strin
 // UpdateProjectOverview updates projects/<id>/OVERVIEW.md with SHA-256
 // optimistic locking (pass expectedHash="" to skip CAS) and UI edit lock check.
 func (s *Store) UpdateProjectOverview(projectID, content, expectedHash string) (string, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return "", fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.UpdateProjectOverview(slug, content, expectedHash)
 	}
 	if secretPattern.MatchString(content) {
 		return "", ErrSecretRejected
@@ -436,7 +444,7 @@ func (s *Store) UpdateProjectOverview(projectID, content, expectedHash string) (
 	if s.editing["project:"+slug] {
 		return "", ErrEditingLocked
 	}
-	p := filepath.Join(s.root, "projects", slug, "OVERVIEW.md")
+	p := filepath.Join(s.projectDirLocked(slug), "OVERVIEW.md")
 	if expectedHash != "" {
 		if cur, err := os.ReadFile(p); err == nil && sha256Hex(string(cur)) != expectedHash {
 			return "", ErrVersionConflict
@@ -453,17 +461,20 @@ func (s *Store) UpdateProjectOverview(projectID, content, expectedHash string) (
 // When notes.md crosses notesRolloverThreshold (250 entries), older entries are
 // automatically rolled into notes_archive/YYYY-QN.md (PRD 5.3).
 func (s *Store) AppendProjectNote(projectID, author, source, note string) error {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	note = strings.TrimSpace(note)
 	if slug == "" || note == "" {
 		return errors.New("project id and note are required")
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.AppendProjectNote(slug, author, source, note)
 	}
 	if secretPattern.MatchString(note) {
 		return ErrSecretRejected
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	dir := filepath.Join(s.root, "projects", slug)
+	dir := s.projectDirLocked(slug)
 	p := filepath.Join(dir, "notes.md")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -636,9 +647,12 @@ func (s *Store) ReadRecentNotes(projectID string, limit int, query string) (stri
 // SetProjectRules writes optional project-scoped AGENTS.md rules (PRD 5.3).
 // Project rules are subordinated to global rules (security, compliance, confirm gates).
 func (s *Store) SetProjectRules(projectID, content string) (string, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return "", fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.SetProjectRules(slug, content)
 	}
 	if secretPattern.MatchString(content) {
 		return "", ErrSecretRejected
@@ -648,7 +662,7 @@ func (s *Store) SetProjectRules(projectID, content string) (string, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	dir := filepath.Join(s.root, "projects", slug)
+	dir := s.projectDirLocked(slug)
 	if _, err := os.Stat(dir); err != nil {
 		return "", fmt.Errorf("project %q not found", slug)
 	}
@@ -695,9 +709,12 @@ func normalizeSubpageName(name string) (string, error) {
 // WriteProjectSubpage creates or updates a topic subpage (e.g. issues.md, parties.md)
 // inside projects/<id>/ with optional SHA-256 CAS optimistic lock (PRD 5.3).
 func (s *Store) WriteProjectSubpage(projectID, name, content, expectedHash string) (string, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return "", fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.WriteProjectSubpage(slug, name, content, expectedHash)
 	}
 	fname, err := normalizeSubpageName(name)
 	if err != nil {
@@ -708,7 +725,7 @@ func (s *Store) WriteProjectSubpage(projectID, name, content, expectedHash strin
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	dir := filepath.Join(s.root, "projects", slug)
+	dir := s.projectDirLocked(slug)
 	if _, err := os.Stat(dir); err != nil {
 		return "", fmt.Errorf("project %q not found", slug)
 	}
@@ -768,9 +785,12 @@ func readExternalMountsFile(p string) []ExternalMount {
 // BindExternalFolder binds an existing local folder path to a Project via
 // _meta/mounts.json without copying any files (PRD 5.3).
 func (s *Store) BindExternalFolder(projectID, absPath, label string) ([]ExternalMount, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return nil, fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.BindExternalFolder(slug, absPath, label)
 	}
 	clean := filepath.Clean(strings.TrimSpace(absPath))
 	if strings.HasPrefix(clean, "~/") {
@@ -788,7 +808,7 @@ func (s *Store) BindExternalFolder(projectID, absPath, label string) ([]External
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	dir := filepath.Join(s.root, "projects", slug)
+	dir := s.projectDirLocked(slug)
 	if _, err := os.Stat(dir); err != nil {
 		return nil, fmt.Errorf("project %q not found", slug)
 	}
@@ -825,9 +845,12 @@ func (s *Store) BindExternalFolder(projectID, absPath, label string) ([]External
 
 // UnbindExternalFolder removes a local folder path from _meta/mounts.json.
 func (s *Store) UnbindExternalFolder(projectID, absPath string) ([]ExternalMount, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return nil, fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.UnbindExternalFolder(slug, absPath)
 	}
 	clean := filepath.Clean(strings.TrimSpace(absPath))
 	if strings.HasPrefix(clean, "~/") {
@@ -837,7 +860,7 @@ func (s *Store) UnbindExternalFolder(projectID, absPath string) ([]ExternalMount
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	mp := filepath.Join(s.root, "projects", slug, "_meta", "mounts.json")
+	mp := filepath.Join(s.projectDirLocked(slug), "_meta", "mounts.json")
 	cur := readExternalMountsFile(mp)
 	var next []ExternalMount
 	for _, m := range cur {
@@ -881,13 +904,16 @@ func readSourceLinksFile(p string) []SourceLink {
 // LinkProjectSource adds a canonical reference in dstProjectID/sources/_links.json
 // pointing to an existing file in srcProjectID without duplicating the file (PRD 5.6).
 func (s *Store) LinkProjectSource(dstProjectID, srcProjectID, relPath, label string) ([]SourceLink, error) {
-	dstSlug := SanitizeSlug(dstProjectID)
-	srcSlug := SanitizeSlug(srcProjectID)
+	dstSlug := s.resolveProjectSlug(dstProjectID)
+	srcSlug := s.resolveProjectSlug(srcProjectID)
 	if dstSlug == "" || srcSlug == "" {
 		return nil, errors.New("destination and source project IDs are required")
 	}
 	if dstSlug == srcSlug {
 		return nil, errors.New("cannot link a project source to the same project")
+	}
+	if b, ok := s.overlayMutator(dstSlug); ok {
+		return b.LinkProjectSource(dstSlug, srcSlug, relPath, label)
 	}
 	rel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
 	if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") {
@@ -896,8 +922,8 @@ func (s *Store) LinkProjectSource(dstProjectID, srcProjectID, relPath, label str
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	dstDir := filepath.Join(s.root, "projects", dstSlug)
-	srcDir := filepath.Join(s.root, "projects", srcSlug)
+	dstDir := s.projectDirLocked(dstSlug)
+	srcDir := s.projectDirLocked(srcSlug)
 	if _, err := os.Stat(dstDir); err != nil {
 		return nil, fmt.Errorf("destination project %q not found", dstSlug)
 	}
@@ -1186,9 +1212,12 @@ func (s *Store) MatchPassiveProjects(userText string, excludeIDs []string) []Pro
 // (NEVER touching USER.md), and writes an immutable entry to purge_audit.jsonl.
 // Sessions remain uninterrupted; callers detach the project from sessions separately.
 func (s *Store) PurgeProject(projectID string, sdb *SessionDB) (PurgeReceipt, error) {
-	slug := SanitizeSlug(projectID)
+	slug := s.resolveProjectSlug(projectID)
 	if slug == "" {
 		return PurgeReceipt{}, fmt.Errorf("invalid project id %q", projectID)
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		return b.PurgeProject(slug, sdb)
 	}
 	meta, _ := s.GetProject(slug)
 	title := strings.TrimSpace(meta.Title)
@@ -1196,7 +1225,7 @@ func (s *Store) PurgeProject(projectID string, sdb *SessionDB) (PurgeReceipt, er
 	s.mu.Lock()
 	var removedDirs []string
 	for _, candidate := range []string{
-		filepath.Join(s.root, "projects", slug),
+		s.projectDirLocked(slug),
 		filepath.Join(s.root, "projects_archive", slug),
 	} {
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
@@ -1541,6 +1570,9 @@ func (s *Store) ReadProjectContextDigest(projectID string) string {
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "- Project `%s` (%s) | dir: `%s`\n", meta.ID, meta.Title, meta.Dir)
+	if desc := collapseToOneLine(meta.Description); desc != "" {
+		fmt.Fprintf(&sb, "  - Description: %s\n", desc)
+	}
 	if ov, err := os.ReadFile(filepath.Join(meta.Dir, "OVERVIEW.md")); err == nil {
 		lines := strings.Split(strings.TrimSpace(string(ov)), "\n")
 		if len(lines) > 16 {

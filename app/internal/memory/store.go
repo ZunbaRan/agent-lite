@@ -69,6 +69,12 @@ type Store struct {
 	mu      sync.RWMutex
 	now     func() time.Time
 	editing map[string]bool // active UI editor locks ("scope:name") to prevent async lost updates
+
+	// Project overlay seam (project_overlay.go). Guarded by overlayMu, never by
+	// mu, so the helpers are safe to call with or without mu held.
+	overlayMu     sync.RWMutex
+	overlay       ProjectOverlay
+	aliasResolver func(id string) string
 }
 
 // DefaultWorkspaceDir returns ~/.agent_lite/workspace.
@@ -87,6 +93,9 @@ func Open(root string) *Store {
 	}
 	s := &Store{root: root, now: time.Now, editing: map[string]bool{}}
 	_ = s.EnsureInitialized()
+	if openHook != nil {
+		openHook(s)
+	}
 	return s
 }
 

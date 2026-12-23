@@ -283,6 +283,10 @@ func (e *AutoWikiEngine) MaybeAutoCompileProjects(ctx context.Context, llm LLMFu
 	projects := e.store.ListProjects(false)
 	var reports []CompileReport
 	for _, p := range projects {
+		if p.Origin != nil {
+			// Replica of a Team Project: the server compiles once; pages arrive by pull.
+			continue
+		}
 		if p.SourceCount == 0 {
 			continue
 		}

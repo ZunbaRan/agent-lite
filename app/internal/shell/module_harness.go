@@ -549,6 +549,9 @@ func (r *moduleRegistryState) SetEnabled(id string, enabled bool) {
 		if id == strictOfficeModuleID {
 			owner.closeStrictOffice()
 		}
+		if id == artifactBuilderModuleID {
+			owner.closeArtifactBuilder()
+		}
 	}
 }
 

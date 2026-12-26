@@ -8,13 +8,17 @@ import (
 	"regexp"
 	"strings"
 
+	"agentlite/internal/modules/appbuilder"
 	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/plugin"
 	"agentlite/internal/plugindsl"
 	"agentlite/internal/sysmgr"
 )
 
-const builtinArtifactStudioCatalogLine = "- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share interactive Docs, Design (.html), Design System (tokens.json), Slides, Sheets, Whiteboard, and Verify artifacts via artifact_studio.\n"
+const (
+	builtinArtifactStudioCatalogLine   = "- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share interactive Docs, Design (.html), Design System (tokens.json), Slides, Sheets, Whiteboard, and Verify artifacts via artifact_studio.\n"
+	builtinArtifactsBuilderCatalogLine = "- module:artifacts-builder (应用工坊): Build 100% offline pure-Go React 18 TSX + Three.js + Recharts + D3 + Mermaid + Twind + reactive SQLite micro-applications and promote them to .almod v3 desktop modules via artifact_builder.\n"
+)
 
 func normalizeModuleSkillID(id string) string {
 	clean := strings.TrimSpace(id)
@@ -27,18 +31,39 @@ func normalizeModuleSkillID(id string) string {
 }
 
 func (s *Server) readBuiltinStudioSkillFallback(id string) (string, string, bool) {
-	if !s.isArtifactStudioEnabled() {
-		return "", "", false
-	}
 	clean := normalizeModuleSkillID(id)
-	if clean != oabridge.BuiltinModuleID {
+	switch clean {
+	case oabridge.BuiltinModuleID:
+		if !s.isArtifactStudioEnabled() {
+			return "", "", false
+		}
+		files, err := oabridge.BuiltinModuleFiles()
+		if err != nil || len(files["SKILL.md"]) == 0 {
+			return "", "", false
+		}
+		return oabridge.BuiltinModuleID, string(files["SKILL.md"]), true
+	case appbuilder.BuiltinModuleID:
+		if !s.isArtifactBuilderEnabled() {
+			return "", "", false
+		}
+		return appbuilder.BuiltinModuleID, appbuilder.BuiltinSkillMarkdown(), true
+	default:
 		return "", "", false
 	}
-	files, err := oabridge.BuiltinModuleFiles()
-	if err != nil || len(files["SKILL.md"]) == 0 {
-		return "", "", false
+}
+
+func (s *Server) builtinModuleCatalogFallback() string {
+	var sb strings.Builder
+	if s.isArtifactStudioEnabled() {
+		sb.WriteString(builtinArtifactStudioCatalogLine)
 	}
-	return oabridge.BuiltinModuleID, string(files["SKILL.md"]), true
+	if s.isArtifactBuilderEnabled() {
+		sb.WriteString(builtinArtifactsBuilderCatalogLine)
+	}
+	if sb.Len() == 0 {
+		return ""
+	}
+	return "\nInstalled Modules:\n" + sb.String()
 }
 
 var validBGTaskID = regexp.MustCompile(`^bg-[0-9]{1,8}$`)
@@ -85,8 +110,8 @@ func (s *Server) addSkillTools() {
 				}
 				if msp, ok := s.moduleCtrl.(ModuleSkillProvider); ok {
 					sb.WriteString(msp.ModuleSkillCatalogSection())
-				} else if s.isArtifactStudioEnabled() {
-					sb.WriteString("\nInstalled Modules:\n" + builtinArtifactStudioCatalogLine)
+				} else {
+					sb.WriteString(s.builtinModuleCatalogFallback())
 				}
 				if s.appContainer != nil {
 					sb.WriteString(s.appContainer.SkillCatalogSection())

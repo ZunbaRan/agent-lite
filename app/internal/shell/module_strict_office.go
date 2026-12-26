@@ -240,6 +240,7 @@ func (s *Shell) OnStrictOfficeOpened(sessionID string, res strictoffice.OpenFile
 
 	if sid != "" {
 		s.SetStudioPreference(sid, false)
+		s.SetBuilderPreference(sid, false)
 	}
 
 	s.onMain(func() {

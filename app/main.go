@@ -580,6 +580,7 @@ func start() error {
 	mcp.SetModuleController(sh)
 	mcp.SetArtifactStudio(sh.ArtifactStudioServer(), sh.OnStudioArtifactOpened)
 	mcp.SetStrictOfficeProvider(sh.StrictOfficeServer, sh.OnStrictOfficeOpened)
+	mcp.SetArtifactBuilderProvider(sh.ArtifactBuilderServer, sh.OnBuilderAppOpened)
 	mcp.SetAppContainer(sh.AppContainer())
 	mcp.SetBotService(sh.BotService(), sh.ResolveSessionBotCaller)
 	mcp.SetVisionOCR(sh.RunVisionOCR)

@@ -176,6 +176,45 @@ func (h *Host) DeleteKVTable(ctx context.Context, tableName string) error {
 	return nil
 }
 
+// KVTableBytes returns the approximate stored UTF-8 byte footprint of all
+// non-internal keys and JSON values in tableName, used for module storage quota enforcement.
+func (h *Host) KVTableBytes(ctx context.Context, tableName string) (int64, error) {
+	if !kvTableRe.MatchString(tableName) {
+		return 0, fmt.Errorf("invalid kv table name %q", tableName)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		return 0, err
+	}
+	var total int64
+	err := h.sql.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(LENGTH(key) + LENGTH(value_json) + 6), 0)
+		 FROM kv_store
+		 WHERE table_name = ? AND key != '_migrated_legacy_kv_json'`,
+		tableName,
+	).Scan(&total)
+	return total, err
+}
+
+// PurgeNamespaceCollections deletes all collection records belonging to "<nsPrefix>__*".
+func (h *Host) PurgeNamespaceCollections(ctx context.Context, nsPrefix string) error {
+	ns := strings.TrimSuffix(strings.TrimSpace(nsPrefix), "__")
+	if !kvTableRe.MatchString(ns) {
+		return fmt.Errorf("invalid namespace prefix %q", nsPrefix)
+	}
+	h.mu.Lock()
+	if err := h.ensureStartedLocked(ctx); err != nil {
+		h.mu.Unlock()
+		return err
+	}
+	likePat := ns + "\\_\\_%"
+	_, err := h.sql.db.ExecContext(ctx, `DELETE FROM records WHERE collection LIKE ? ESCAPE '\'`, likePat)
+	_, _ = h.sql.db.ExecContext(ctx, `DELETE FROM records_fts WHERE collection LIKE ? ESCAPE '\'`, likePat)
+	h.mu.Unlock()
+	return err
+}
+
 // Tx provides atomic multi-collection and KV reads/writes inside a single SQLite transaction.
 type Tx struct {
 	host    *Host
@@ -277,6 +316,51 @@ func (t *Tx) Create(ctx context.Context, collection string, data map[string]any)
 	); err != nil {
 		return Record{}, err
 	}
+	if _, err := t.sqlTx.ExecContext(ctx,
+		`INSERT INTO records_fts (collection, record_id, search_text) VALUES (?, ?, ?)`,
+		collection, rec.ID, searchText,
+	); err != nil {
+		return Record{}, err
+	}
+	t.touched = append(t.touched, collection)
+	return cloneRecord(rec), nil
+}
+
+// UpsertWithID inserts or replaces a record with an explicit caller-supplied ID inside the transaction.
+func (t *Tx) UpsertWithID(ctx context.Context, collection, id string, data map[string]any) (Record, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 || strings.ContainsAny(id, "/\\\x00") {
+		return Record{}, fmt.Errorf("invalid record id %q", id)
+	}
+	clean, err := t.host.validateDataLocked(collection, data, false)
+	if err != nil {
+		return Record{}, err
+	}
+	now := time.Now().UTC()
+	created := now
+	if prev, gerr := t.Get(ctx, collection, id); gerr == nil {
+		created = prev.Created
+	}
+	rec := Record{
+		ID:      id,
+		Created: created,
+		Updated: now,
+		Data:    clean,
+	}
+	dataJSON, err := json.Marshal(rec.Data)
+	if err != nil {
+		return Record{}, err
+	}
+	searchText := buildRecordSearchText(rec.Data)
+	if _, err := t.sqlTx.ExecContext(ctx,
+		`INSERT INTO records (collection, id, created_at, updated_at, data_json)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON CONFLICT(collection, id) DO UPDATE SET updated_at = excluded.updated_at, data_json = excluded.data_json`,
+		collection, rec.ID, rec.Created.UTC().UnixNano(), rec.Updated.UTC().UnixNano(), string(dataJSON),
+	); err != nil {
+		return Record{}, err
+	}
+	_, _ = t.sqlTx.ExecContext(ctx, `DELETE FROM records_fts WHERE collection = ? AND record_id = ?`, collection, rec.ID)
 	if _, err := t.sqlTx.ExecContext(ctx,
 		`INSERT INTO records_fts (collection, record_id, search_text) VALUES (?, ?, ?)`,
 		collection, rec.ID, searchText,

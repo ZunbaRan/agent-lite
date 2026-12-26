@@ -2,6 +2,7 @@ package shell
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -150,6 +151,8 @@ func artifactKind(a artifact.Artifact) string {
 			return "svg"
 		case "pdf", "application/pdf":
 			return "pdf"
+		case "app", "application/vnd.agentlite.app+json", "application/vnd.agentlite.app-bundle+json":
+			return "app"
 		}
 	}
 	if a.Kind == "image" || strings.HasPrefix(a.MIME, "image/") {
@@ -349,6 +352,15 @@ func (c *ArtifactController) open(in OpenArtifactIntent, diff *wbDiffLine, ready
 			}
 		}
 		s.clearStudioPreferForSession(in.SessionID)
+		if d.kind == "app" && d.meta.ID != "" && s.isArtifactBuilderEnabled() {
+			if srv := s.ArtifactBuilderServer(); srv != nil {
+				if res, oerr := srv.Open(context.Background(), d.meta.ID, d.current().rev.ID); oerr == nil {
+					s.OnBuilderAppOpened(in.SessionID, res)
+				}
+			}
+		} else {
+			s.SetBuilderPreference(in.SessionID, false)
+		}
 		c.present(d, in)
 		if ready != nil && c.board != nil {
 			ready(c.board)

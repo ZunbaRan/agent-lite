@@ -22,7 +22,14 @@ import (
 	"agentlite/internal/modules/gateway"
 	"agentlite/internal/modules/supervisor"
 	"agentlite/internal/theme"
+	"agentlite/pkg/appkit"
+	"path/filepath"
+	"regexp"
 )
+
+var gatewayStorageKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,255}$`)
+
+const legacyKVMigrationMarker = "_migrated_legacy_kv_json"
 
 type moduleRuntime struct {
 	mu          sync.Mutex
@@ -109,6 +116,7 @@ func (s *Shell) CloseModules() {
 	}
 	s.closeArtifactStudio()
 	s.closeStrictOffice()
+	s.closeArtifactBuilder()
 	s.pixelStrollLeaveRoom()
 	s.koiPondLeaveRoom()
 	s.closeAppKit()
@@ -233,19 +241,112 @@ func (rt *moduleRuntime) InvokeAction(ctx context.Context, moduleID, action stri
 	return res, nil
 }
 
+func (rt *moduleRuntime) moduleMaxMB(modID string) int {
+	maxMB := modules.DefaultKVMaxMB
+	if rt != nil && rt.s != nil {
+		if mod, ok := rt.s.moduleRegistry().Lookup(modID); ok && mod.Permissions.Storage.MaxMB > 0 {
+			maxMB = mod.Permissions.Storage.MaxMB
+		}
+	}
+	return maxMB
+}
+
+// appStorageFor returns the unified AppKit pbhost SQLite storage for modID
+// (migrating any legacy modules_data/<id>/kv.json once on first touch), or nil
+// when running without a backing pbhost directory.
+func (rt *moduleRuntime) appStorageFor(modID string) *appkit.AppStorage {
+	if rt == nil || rt.s == nil || strings.TrimSpace(modID) == "" {
+		return nil
+	}
+	ak := getShellAppKitState(rt.s)
+	if ak == nil || ak.container == nil || ak.container.Host() == nil {
+		return nil
+	}
+	st := ak.container.Storage(modID)
+	if st == nil || st.Host() == nil {
+		return nil
+	}
+	if dataRoot := rt.s.modulesDataRoot(); dataRoot != "" {
+		kvPath := filepath.Join(dataRoot, modID, "kv.json")
+		_, _ = st.MigrateLegacyKVFile(context.Background(), kvPath)
+	}
+	return st
+}
+
+func validateGatewayStorageKey(key string) error {
+	if !gatewayStorageKeyPattern.MatchString(key) || strings.Contains(key, "..") || key == legacyKVMigrationMarker {
+		return fmt.Errorf("invalid storage key %q", key)
+	}
+	return nil
+}
+
 func (rt *moduleRuntime) KVGet(moduleID, key string) (json.RawMessage, bool, error) {
+	if err := validateGatewayStorageKey(key); err != nil {
+		return nil, false, err
+	}
+	if st := rt.appStorageFor(moduleID); st != nil {
+		return st.KVGet(context.Background(), key)
+	}
 	return rt.kvFor(moduleID).Get(key)
 }
 
 func (rt *moduleRuntime) KVSet(moduleID, key string, value json.RawMessage) error {
+	if err := validateGatewayStorageKey(key); err != nil {
+		return err
+	}
+	if len(value) == 0 || len(value) > modules.MaxKVValueBytes || !json.Valid(value) {
+		return fmt.Errorf("storage value must be valid JSON up to %d bytes", modules.MaxKVValueBytes)
+	}
+	if st := rt.appStorageFor(moduleID); st != nil {
+		ctx := context.Background()
+		maxBytes := int64(rt.moduleMaxMB(moduleID)) * (1 << 20)
+		used, err := st.Host().KVTableBytes(ctx, st.KVTableName())
+		if err != nil {
+			return err
+		}
+		prevLen := int64(0)
+		if prev, ok, _ := st.KVGet(ctx, key); ok {
+			prevLen = int64(len(key) + len(prev) + 6)
+		}
+		nextTotal := used - prevLen + int64(len(key)+len(value)+6)
+		if nextTotal >= maxBytes {
+			return fmt.Errorf("module storage quota of %d MiB exceeded", rt.moduleMaxMB(moduleID))
+		}
+		// Ensure the module's data directory exists when writing so uninstall(purge=true)
+		// directory lifecycle expectations stay consistent across legacy and SQLite backends.
+		if dataRoot := rt.s.modulesDataRoot(); dataRoot != "" {
+			_ = os.MkdirAll(filepath.Join(dataRoot, moduleID), 0o700)
+		}
+		return st.KVSet(ctx, key, value)
+	}
 	return rt.kvFor(moduleID).Set(key, value)
 }
 
 func (rt *moduleRuntime) KVDelete(moduleID, key string) error {
+	if err := validateGatewayStorageKey(key); err != nil {
+		return err
+	}
+	if st := rt.appStorageFor(moduleID); st != nil {
+		return st.KVDelete(context.Background(), key)
+	}
 	return rt.kvFor(moduleID).Delete(key)
 }
 
 func (rt *moduleRuntime) KVList(moduleID, prefix string) ([]string, error) {
+	if st := rt.appStorageFor(moduleID); st != nil {
+		keys, err := st.KVList(context.Background(), prefix)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(keys))
+		for _, k := range keys {
+			if k == legacyKVMigrationMarker {
+				continue
+			}
+			out = append(out, k)
+		}
+		return out, nil
+	}
 	return rt.kvFor(moduleID).List(prefix)
 }
 
@@ -756,6 +857,14 @@ func (s *Shell) UninstallModule(modID string, purgeData bool) error {
 	s.destroyModuleWebViews(modID)
 	if err := rt.installer.Uninstall(modID, purgeData); err != nil {
 		return err
+	}
+	if purgeData {
+		if ak := getShellAppKitState(s); ak != nil && ak.container != nil && ak.container.Host() != nil {
+			st := ak.container.Storage(modID)
+			ctx := context.Background()
+			_ = st.Host().DeleteKVTable(ctx, st.KVTableName())
+			_ = st.Host().PurgeNamespaceCollections(ctx, appkit.SanitizeNamespaceIdent(modID))
+		}
 	}
 	rt.kvMu.Lock()
 	delete(rt.kvStores, modID)

@@ -1,0 +1,512 @@
+package appbuilder
+
+import (
+	"embed"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+//go:embed embedded_runtime/*.mjs
+var embeddedCoreRuntimeFS embed.FS
+
+// KnownOfflinePackages maps canonical bare ESM import specifiers to their
+// served file names under `/_runtime/<file>`.
+var KnownOfflinePackages = map[string]string{
+	"react":                 "react.mjs",
+	"react/jsx-runtime":     "react-jsx-runtime.mjs",
+	"react/jsx-dev-runtime": "react-jsx-runtime.mjs",
+	"react-dom":             "react-dom.mjs",
+	"react-dom/client":      "react-dom-client.mjs",
+	"twind":                 "twind.mjs",
+	"@twind/core":           "twind.mjs",
+	"lucide-react":          "lucide-react.mjs",
+	"lucide":                "lucide-react.mjs",
+	"recharts":              "recharts.mjs",
+	"d3":                    "d3.mjs",
+	"three":                 "three.mjs",
+	"mermaid":               "mermaid.mjs",
+	"@builder/sdk":          "builder-sdk.mjs",
+	"agentlite/builder":     "builder-sdk.mjs",
+}
+
+// ResolveBuilderDist locates an installed extended offline vendor bundle directory
+// (`recharts.mjs`, `three.mjs`, `d3.mjs`, `mermaid.mjs`, `lucide-react.mjs`)
+// across explicit candidates, AGENTLITE_BUILDER_DIST, ~/.agent_lite/builder-dist,
+// and ~/.lanoffice/builder-dist.
+func ResolveBuilderDist(candidates ...string) string {
+	var check []string
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c != "" {
+			check = append(check, c, filepath.Join(c, "web", "builder-dist"), filepath.Join(c, "builder-dist"))
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("AGENTLITE_BUILDER_DIST")); env != "" {
+		check = append(check, env)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		check = append(check,
+			filepath.Join(home, ".agent_lite", "builder-dist"),
+			filepath.Join(home, ".lanoffice", "builder-dist"),
+		)
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		exeDir := filepath.Dir(exe)
+		check = append(check,
+			filepath.Join(exeDir, "builder-dist"),
+			filepath.Join(exeDir, "..", "Resources", "builder-dist"),
+		)
+	}
+	for _, dir := range check {
+		if st, err := os.Stat(filepath.Join(dir, "recharts.mjs")); err == nil && !st.IsDir() {
+			return dir
+		}
+	}
+	return ""
+}
+
+// ReadRuntimeAsset resolves `/_runtime/<fileName>` from either the synthesized
+// SDK module, the external `builder-dist` directory, or the embedded core React/Twind FS.
+func ReadRuntimeAsset(distDir, fileName string) ([]byte, bool) {
+	clean := filepath.Base(strings.TrimSpace(fileName))
+	if clean == "" || clean == "." || clean == ".." || !strings.HasSuffix(clean, ".mjs") {
+		return nil, false
+	}
+	if clean == "builder-sdk.mjs" {
+		return []byte(builderSDKModuleJS), true
+	}
+	// Prefer external builder-dist if present (allows hot-updating vendor packs without recompiling Go).
+	if strings.TrimSpace(distDir) != "" {
+		if raw, err := os.ReadFile(filepath.Join(distDir, clean)); err == nil && len(raw) > 0 {
+			return raw, true
+		}
+	}
+	// Fall back to embedded core runtime (`react`, `react-dom`, `react-jsx-runtime`, `twind`).
+	if raw, err := embeddedCoreRuntimeFS.ReadFile("embedded_runtime/" + clean); err == nil && len(raw) > 0 {
+		return raw, true
+	}
+	return nil, false
+}
+
+// RuntimeAvailability reports which offline packages are currently backed by real ESM bytes.
+func RuntimeAvailability(distDir string) map[string]bool {
+	out := make(map[string]bool, len(KnownOfflinePackages))
+	for spec, file := range KnownOfflinePackages {
+		_, ok := ReadRuntimeAsset(distDir, file)
+		out[spec] = ok
+	}
+	return out
+}
+
+// BuildImportMapJSON generates the `<script type="importmap">` JSON payload for a hosted app.
+func BuildImportMapJSON(runtimeBase string) string {
+	base := strings.TrimRight(strings.TrimSpace(runtimeBase), "/")
+	if base == "" {
+		base = "/_runtime"
+	}
+	imports := make(map[string]string, len(KnownOfflinePackages))
+	for spec, file := range KnownOfflinePackages {
+		imports[spec] = base + "/" + file
+	}
+	payload := map[string]any{"imports": imports}
+	raw, _ := json.Marshal(payload)
+	return string(raw)
+}
+
+// builderSDKModuleJS is served at `/_runtime/builder-sdk.mjs` and also mounted
+// on `window.Builder` (plus safe `window.AgentLite` subset aliases) inside the
+// restricted-app iframe. It exposes the 5 stable primitives:
+//   1. db      (query, get, add, set, update, delete, writeBatch, runTransaction, FieldValue, onSnapshot)
+//   2. storage (get, set, del, list — scoped KV)
+//   3. blobs   (upload, url, list, del — FormData & binary assets)
+//   4. embed   (render — controlled sub-Artifact bidirectional mount)
+//   5. ui      (requestAgent, reportError, toast, theme, onThemeChange, proposeSchedule)
+const builderSDKModuleJS = `
+const cfg = window.__BUILDER_BOOTSTRAP__ || {};
+const apiBase = cfg.apiBase || "";
+const appToken = cfg.token || "";
+
+async function apiFetch(path, opts = {}) {
+  const headers = Object.assign({ "X-Builder-Token": appToken }, opts.headers || {});
+  if (opts.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(opts.json);
+  }
+  const res = await fetch(apiBase + path, Object.assign({}, opts, { headers }));
+  const ct = res.headers.get("content-type") || "";
+  const isJSON = ct.includes("application/json");
+  const body = isJSON ? await res.json().catch(() => ({})) : await res.text();
+  if (!res.ok) {
+    const err = new Error((body && body.error) || ("HTTP " + res.status));
+    err.status = res.status;
+    err.code = body && body.code;
+    err.details = body;
+    throw err;
+  }
+  return body;
+}
+
+export const FieldValue = Object.freeze({
+  increment: (by = 1) => ({ $op: "increment", by: Number(by) }),
+  serverTimestamp: () => ({ $op: "serverTimestamp" }),
+  arrayUnion: (...values) => ({ $op: "arrayUnion", values }),
+  arrayRemove: (...values) => ({ $op: "arrayRemove", values }),
+  deleteField: () => ({ $op: "deleteField" }),
+});
+
+let sharedSSE = null;
+let sseListeners = new Set();
+let lastSeq = 0;
+
+function ensureSSE() {
+  if (sharedSSE || !apiBase) return;
+  const url = apiBase + "/db/stream?token=" + encodeURIComponent(appToken) + "&since=" + lastSeq;
+  const es = new EventSource(url);
+  sharedSSE = es;
+  es.addEventListener("change", (ev) => {
+    try {
+      const data = JSON.parse(ev.data || "{}");
+      if (data.seq && data.seq > lastSeq) lastSeq = data.seq;
+      for (const fn of Array.from(sseListeners)) {
+        try { fn(data); } catch (_) {}
+      }
+    } catch (_) {}
+  });
+  es.onerror = () => {
+    // EventSource auto-reconnects natively; close only if explicitly torn down.
+  };
+}
+
+export const db = {
+  FieldValue,
+  async query(collection, queryOpts = {}) {
+    const res = await apiFetch("/db/query", { method: "POST", json: { collection, ...queryOpts } });
+    return res.records || [];
+  },
+  async list(collection, queryOpts = {}) {
+    return db.query(collection, queryOpts);
+  },
+  async get(collection, id) {
+    const res = await apiFetch("/db/get?collection=" + encodeURIComponent(collection) + "&id=" + encodeURIComponent(id));
+    return res.found ? res.record : null;
+  },
+  async add(collection, data) {
+    const res = await apiFetch("/db/write", {
+      method: "POST",
+      json: { ops: [{ op: "create", collection, data }] },
+    });
+    return (res.results && res.results[0]) || null;
+  },
+  async create(collection, data) {
+    return db.add(collection, data);
+  },
+  async set(collection, id, data, opts = { merge: false }) {
+    const res = await apiFetch("/db/write", {
+      method: "POST",
+      json: { ops: [{ op: opts && opts.merge ? "update" : "set", collection, id, data }] },
+    });
+    return (res.results && res.results[0]) || null;
+  },
+  async update(collection, id, patch) {
+    const res = await apiFetch("/db/write", {
+      method: "POST",
+      json: { ops: [{ op: "update", collection, id, data: patch }] },
+    });
+    return (res.results && res.results[0]) || null;
+  },
+  async delete(collection, id) {
+    await apiFetch("/db/write", {
+      method: "POST",
+      json: { ops: [{ op: "delete", collection, id }] },
+    });
+    return true;
+  },
+  writeBatch() {
+    const ops = [];
+    return {
+      create(collection, data) { ops.push({ op: "create", collection, data }); return this; },
+      set(collection, id, data, opts) { ops.push({ op: opts && opts.merge ? "update" : "set", collection, id, data }); return this; },
+      update(collection, id, patch) { ops.push({ op: "update", collection, id, data: patch }); return this; },
+      delete(collection, id) { ops.push({ op: "delete", collection, id }); return this; },
+      kvSet(key, value) { ops.push({ op: "kv_set", key, value }); return this; },
+      kvDelete(key) { ops.push({ op: "kv_delete", key }); return this; },
+      async commit() {
+        if (ops.length === 0) return { results: [] };
+        return apiFetch("/db/write", { method: "POST", json: { ops } });
+      },
+    };
+  },
+  async runTransaction(updateFn, opts = { maxAttempts: 4 }) {
+    const maxAttempts = (opts && opts.maxAttempts) || 4;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const readSet = [];
+      const ops = [];
+      const tx = {
+        async get(collection, id) {
+          const res = await apiFetch("/db/get?collection=" + encodeURIComponent(collection) + "&id=" + encodeURIComponent(id));
+          readSet.push({ kind: "record", collection, id, etag: res.etag || "" });
+          return res.found ? res.record : null;
+        },
+        async kvGet(key) {
+          const res = await apiFetch("/kv/get?key=" + encodeURIComponent(key));
+          readSet.push({ kind: "kv", key, etag: res.etag || "" });
+          return res.found ? res.value : undefined;
+        },
+        create(collection, data) { ops.push({ op: "create", collection, data }); return tx; },
+        set(collection, id, data, sOpts) { ops.push({ op: sOpts && sOpts.merge ? "update" : "set", collection, id, data }); return tx; },
+        update(collection, id, patch) { ops.push({ op: "update", collection, id, data: patch }); return tx; },
+        delete(collection, id) { ops.push({ op: "delete", collection, id }); return tx; },
+        kvSet(key, value) { ops.push({ op: "kv_set", key, value }); return tx; },
+        kvDelete(key) { ops.push({ op: "kv_delete", key }); return tx; },
+      };
+      const retVal = await updateFn(tx);
+      try {
+        await apiFetch("/db/tx", { method: "POST", json: { read_set: readSet, ops } });
+        return retVal;
+      } catch (err) {
+        if ((err.status === 409 || err.code === "TX_CONFLICT") && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 15 * attempt + Math.random() * 25));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error("Transaction failed after maximum conflict retries");
+  },
+  onSnapshot(collection, queryOrCb, maybeCb) {
+    const queryOpts = typeof queryOrCb === "function" ? {} : (queryOrCb || {});
+    const cb = typeof queryOrCb === "function" ? queryOrCb : maybeCb;
+    if (typeof cb !== "function") throw new Error("onSnapshot requires a callback function");
+    let active = true;
+    const refresh = async () => {
+      if (!active) return;
+      try {
+        const rows = await db.query(collection, queryOpts);
+        if (active) cb(rows);
+      } catch (e) {
+        console.error("[Builder.db.onSnapshot]", e);
+      }
+    };
+    refresh();
+    ensureSSE();
+    const listener = (ev) => {
+      if (!ev || !ev.collections || ev.collections.includes(collection) || ev.collections.includes("*")) {
+        refresh();
+      }
+    };
+    sseListeners.add(listener);
+    return () => {
+      active = false;
+      sseListeners.delete(listener);
+    };
+  },
+};
+
+export const storage = {
+  async get(key) {
+    const res = await apiFetch("/kv/get?key=" + encodeURIComponent(key));
+    return res.found ? res.value : null;
+  },
+  async set(key, value) {
+    await apiFetch("/kv/set", { method: "POST", json: { key, value } });
+    return true;
+  },
+  async del(key) {
+    await apiFetch("/kv/delete", { method: "POST", json: { key } });
+    return true;
+  },
+  async list(prefix = "") {
+    const res = await apiFetch("/kv/list?prefix=" + encodeURIComponent(prefix));
+    return res.keys || [];
+  },
+  onSnapshot(keyPrefix, cb) {
+    let active = true;
+    const refresh = async () => {
+      if (!active) return;
+      const keys = await storage.list(keyPrefix || "");
+      if (active) cb(keys);
+    };
+    refresh();
+    ensureSSE();
+    const listener = (ev) => {
+      if (!ev || ev.kv_changed) refresh();
+    };
+    sseListeners.add(listener);
+    return () => {
+      active = false;
+      sseListeners.delete(listener);
+    };
+  },
+};
+
+export const blobs = {
+  async upload(fileOrBlob, filename = "upload.bin") {
+    const fd = new FormData();
+    if (fileOrBlob instanceof File) {
+      fd.append("file", fileOrBlob);
+    } else {
+      fd.append("file", fileOrBlob, filename);
+    }
+    return apiFetch("/blobs", { method: "POST", body: fd });
+  },
+  url(blobId) {
+    return apiBase + "/blobs/" + encodeURIComponent(blobId) + "?token=" + encodeURIComponent(appToken);
+  },
+  async list() {
+    const res = await apiFetch("/blobs");
+    return res.blobs || [];
+  },
+};
+
+export const embed = {
+  render(containerOrSelector, spec = {}) {
+    const el = typeof containerOrSelector === "string"
+      ? document.querySelector(containerOrSelector)
+      : containerOrSelector;
+    if (!el) throw new Error("embed.render: target container not found");
+    const artifactId = spec.artifactId || spec.id;
+    if (!artifactId) throw new Error("embed.render: artifactId is required");
+    const depth = Number(cfg.embedDepth || 0) + 1;
+    if (depth > 2) throw new Error("embed.render: max nesting depth (2) exceeded");
+
+    const frame = document.createElement("iframe");
+    frame.style.width = spec.width || "100%";
+    frame.style.height = spec.height || "360px";
+    frame.style.border = "0";
+    frame.style.borderRadius = "10px";
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+
+    const listeners = new Map();
+    const embedNonce = Math.random().toString(36).slice(2);
+    const params = new URLSearchParams({
+      embed: "1",
+      depth: String(depth),
+      nonce: embedNonce,
+    });
+    if (spec.revisionId) params.set("rev", spec.revisionId);
+    frame.src = "/embed/" + encodeURIComponent(artifactId) + "?" + params.toString();
+
+    const onMsg = (ev) => {
+      if (ev.source !== frame.contentWindow) return;
+      const d = ev.data;
+      if (!d || d.__builder_embed_nonce !== embedNonce) return;
+      if (d.type === "embed:ready") {
+        frame.contentWindow.postMessage({
+          __builder_embed_nonce: embedNonce,
+          type: "embed:props",
+          props: spec.props || {},
+        }, "*");
+      } else if (d.type === "embed:event" && d.event) {
+        const set = listeners.get(d.event);
+        if (set) for (const fn of set) fn(d.payload);
+      } else if (d.type === "embed:resize" && d.height && !spec.height) {
+        frame.style.height = Math.max(120, Math.min(2400, Number(d.height))) + "px";
+      }
+    };
+    window.addEventListener("message", onMsg);
+    el.innerHTML = "";
+    el.appendChild(frame);
+
+    return {
+      frame,
+      updateProps(nextProps) {
+        spec.props = nextProps;
+        if (frame.contentWindow) {
+          frame.contentWindow.postMessage({
+            __builder_embed_nonce: embedNonce,
+            type: "embed:props",
+            props: nextProps || {},
+          }, "*");
+        }
+      },
+      on(eventName, handler) {
+        if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+        listeners.get(eventName).add(handler);
+        return () => listeners.get(eventName)?.delete(handler);
+      },
+      destroy() {
+        window.removeEventListener("message", onMsg);
+        frame.remove();
+      },
+    };
+  },
+  onProps(cb) {
+    const nonce = new URLSearchParams(location.search).get("nonce") || "";
+    const handler = (ev) => {
+      if (ev.data && ev.data.__builder_embed_nonce === nonce && ev.data.type === "embed:props") {
+        cb(ev.data.props || {});
+      }
+    };
+    window.addEventListener("message", handler);
+    if (window.parent && window.parent !== window && nonce) {
+      window.parent.postMessage({ __builder_embed_nonce: nonce, type: "embed:ready" }, "*");
+    }
+    return () => window.removeEventListener("message", handler);
+  },
+  emit(event, payload) {
+    const nonce = new URLSearchParams(location.search).get("nonce") || "";
+    if (window.parent && window.parent !== window && nonce) {
+      window.parent.postMessage({ __builder_embed_nonce: nonce, type: "embed:event", event, payload }, "*");
+    }
+  },
+};
+
+const themeListeners = new Set();
+let currentTheme = cfg.theme || { mode: "light" };
+window.addEventListener("message", (ev) => {
+  if (ev.data && ev.data.type === "builder:theme") {
+    currentTheme = ev.data.theme || currentTheme;
+    document.documentElement.dataset.mode = currentTheme.mode || "light";
+    for (const fn of themeListeners) fn(currentTheme);
+  }
+});
+
+export const ui = {
+  theme: () => currentTheme,
+  onThemeChange(cb) {
+    themeListeners.add(cb);
+    cb(currentTheme);
+    return () => themeListeners.delete(cb);
+  },
+  async requestAgent(prompt, opts = { deliver: "draft" }) {
+    return apiFetch("/agent/request", {
+      method: "POST",
+      json: { prompt: String(prompt || ""), deliver: (opts && opts.deliver) || "draft" },
+    });
+  },
+  async proposeSchedule(spec) {
+    return apiFetch("/schedules/propose", { method: "POST", json: spec });
+  },
+  async reportError(errInfo) {
+    try {
+      await apiFetch("/trace/error", { method: "POST", json: errInfo });
+    } catch (_) {}
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "builder:runtime_error", error: errInfo }, "*");
+    }
+  },
+  toast(message) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: "builder:toast", message: String(message || "") }, "*");
+    }
+  },
+};
+
+export const llm = {
+  async complete(req) {
+    return apiFetch("/llm/complete", { method: "POST", json: req });
+  },
+};
+
+const Builder = Object.freeze({ db, storage, blobs, embed, ui, llm, FieldValue });
+window.Builder = Builder;
+if (!window.AgentLite) {
+  window.AgentLite = { storage, db, blobs, embed, ui, llm, onThemeChange: ui.onThemeChange };
+}
+if (!window.sendPrompt) {
+  window.sendPrompt = (text) => ui.requestAgent(text, { deliver: "draft" });
+}
+export default Builder;
+`

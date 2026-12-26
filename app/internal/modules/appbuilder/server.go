@@ -1,0 +1,1623 @@
+package appbuilder
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"agentlite/internal/artifact"
+	"agentlite/internal/lanhub"
+	"agentlite/internal/modelbroker"
+	"agentlite/internal/pbhost"
+)
+
+const (
+	MaxAppBlobBytes   = 20 << 20 // 20 MiB per uploaded binary asset
+	restrictedShellCSP = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
+	restrictedFrameCSP = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
+)
+
+var agentMentionRe = regexp.MustCompile(`(?i)@(?:agent\s*lite|agent|ai|助手)`)
+
+// AgentRequestEvent is delivered to the host whenever a user clicks "Send to Agent"
+// on a runtime error, leaves an @Agent comment, or triggers ui.requestAgent().
+type AgentRequestEvent struct {
+	ArtifactID string `json:"artifact_id"`
+	RevisionID string `json:"revision_id"`
+	SessionID  string `json:"session_id,omitempty"`
+	Author     string `json:"author,omitempty"`
+	Prompt     string `json:"prompt"`
+	Deliver    string `json:"deliver"` // "draft" | "send"
+}
+
+// ScheduleProposal captures a declarative periodic job requested by a micro-app
+// (requiring explicit user confirmation in the host rather than rogue daemons).
+type ScheduleProposal struct {
+	ID         string    `json:"id"`
+	ArtifactID string    `json:"artifact_id"`
+	Title      string    `json:"title"`
+	Cron       string    `json:"cron"`
+	Action     string    `json:"action"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// AppComment is a lightweight review comment stored on a Builder micro-app.
+type AppComment struct {
+	ID         string `json:"id"`
+	ArtifactID string `json:"artifact_id"`
+	RevisionID string `json:"revision_id"`
+	Author     string `json:"author"`
+	Text       string `json:"text"`
+	CreatedAt  string `json:"created_at"`
+}
+
+// PromoteFunc allows the host Shell to install an exported .almod v3 module
+// directly into Agent Lite's module registry when the user clicks "固化为桌面模块".
+type PromoteFunc func(ctx context.Context, artifactID string, bundle SourceBundle) (ExportModuleResult, error)
+
+// CreateOrUpdateInput creates a new versioned Builder micro-app or appends a new source revision.
+type CreateOrUpdateInput struct {
+	ArtifactID         string
+	ExpectedRevisionID string
+	SessionID          string
+	ProjectID          string
+	SourceEntryID      string
+	Author             string
+	Note               string
+	Bundle             SourceBundle
+}
+
+// OpenAppResult describes a live mounted micro-application ready for WebView or browser viewing.
+type OpenAppResult struct {
+	ArtifactID     string            `json:"artifact_id"`
+	RevisionID     string            `json:"revision_id"`
+	RevisionNumber int               `json:"revision_number"`
+	AppID          string            `json:"app_id"`
+	DataSpaceID    string            `json:"data_space_id"`
+	Title          string            `json:"title"`
+	Entry          string            `json:"entry"`
+	Imports        []string          `json:"imports,omitempty"`
+	ViewURL        string            `json:"view_url"`
+	FrameURL       string            `json:"frame_url"`
+	LANURL         string            `json:"lan_url,omitempty"`
+	CompileMs      float64           `json:"compile_ms"`
+	Warnings       []CompileDiagnostic `json:"warnings,omitempty"`
+}
+
+type mountedApp struct {
+	artifactID   string
+	sessionID    string
+	ownerToken   string
+	shareToken   string
+	shareEnabled bool
+	shareRole    string // "viewer" | "commenter" | "editor"
+	readOnly     bool   // true for untrusted child embed tokens
+	dataSpaceID  string
+	blobDir      string
+	trace        *TraceLog
+	mu           sync.Mutex
+	bundle       SourceBundle
+	compiled     CompileResult
+	revID        string
+	revNum       int
+	comments     []AppComment
+	proposals    []ScheduleProposal
+}
+
+// Server hosts the pure-Go Artifacts Builder HTTP + SSE runtime, offline ESM
+// `/_runtime/*` pack, reactive SQLite API, Viewer Shell, `embed.render()`, and LAN `/s/<token>`.
+type Server struct {
+	artSvc   *artifact.Service
+	pb       *pbhost.Host
+	broker   modelbroker.Broker
+	distDir  string
+	dataDir  string
+
+	httpSrv  *http.Server
+	loopAddr string
+	lanAddr  string
+	lanLn    net.Listener
+
+	mu          sync.Mutex
+	appsByID    map[string]*mountedApp
+	appsByToken map[string]*mountedApp
+	appsByShare map[string]*mountedApp
+	dataSpaces  map[string]*DataSpaceEngine
+	darkModeFn  func() bool
+	onAgentReq  func(AgentRequestEvent)
+	onPromote   PromoteFunc
+	closed      bool
+}
+
+type ServerConfig struct {
+	ArtifactService *artifact.Service
+	PBHost          *pbhost.Host
+	ModelBroker     modelbroker.Broker
+	DistDir         string
+	DataDir         string
+	DarkModeFunc    func() bool
+	OnAgentRequest  func(AgentRequestEvent)
+	OnPromote       PromoteFunc
+}
+
+func NewServer(cfg ServerConfig) (*Server, error) {
+	if cfg.ArtifactService == nil {
+		return nil, errors.New("appbuilder: ArtifactService is required")
+	}
+	dist := ResolveBuilderDist(cfg.DistDir)
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if dataDir == "" {
+		dataDir = filepath.Join(os.TempDir(), "agentlite-appbuilder-data")
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+
+	pb := cfg.PBHost
+	if pb == nil {
+		pb = pbhost.NewHost(filepath.Join(dataDir, "pb_data"))
+		pb.DisableSubprocess()
+	}
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Server{
+		artSvc:      cfg.ArtifactService,
+		pb:          pb,
+		broker:      cfg.ModelBroker,
+		distDir:     dist,
+		dataDir:     dataDir,
+		loopAddr:    ln.Addr().String(),
+		appsByID:    map[string]*mountedApp{},
+		appsByToken: map[string]*mountedApp{},
+		appsByShare: map[string]*mountedApp{},
+		dataSpaces:  map[string]*DataSpaceEngine{},
+		darkModeFn:  cfg.DarkModeFunc,
+		onAgentReq:  cfg.OnAgentRequest,
+		onPromote:   cfg.OnPromote,
+	}
+	s.httpSrv = &http.Server{
+		Handler:           s,
+		ReadHeaderTimeout: 5 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+	}
+	go func() { _ = s.httpSrv.Serve(ln) }()
+	return s, nil
+}
+
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	lanLn := s.lanLn
+	s.lanLn = nil
+	for _, ds := range s.dataSpaces {
+		ds.Close()
+	}
+	clear(s.dataSpaces)
+	clear(s.appsByID)
+	clear(s.appsByToken)
+	clear(s.appsByShare)
+	s.mu.Unlock()
+	if lanLn != nil {
+		_ = lanLn.Close()
+	}
+	if s.httpSrv != nil {
+		return s.httpSrv.Close()
+	}
+	return nil
+}
+
+func (s *Server) Origin() string  { return "http://" + s.loopAddr }
+func (s *Server) DistDir() string { return s.distDir }
+
+func (s *Server) isDark() bool {
+	if s.darkModeFn != nil {
+		return s.darkModeFn()
+	}
+	return false
+}
+
+func randomToken(bytesLen int) string {
+	buf := make([]byte, bytesLen)
+	_, _ = rand.Read(buf)
+	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+func (s *Server) dataSpace(dataSpaceID string) *DataSpaceEngine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if eng, ok := s.dataSpaces[dataSpaceID]; ok {
+		return eng
+	}
+	eng := NewDataSpaceEngine(s.pb, dataSpaceID)
+	s.dataSpaces[dataSpaceID] = eng
+	return eng
+}
+
+// DataSpace returns the isolated reactive SQLite engine for dataSpaceID.
+func (s *Server) DataSpace(dataSpaceID string) *DataSpaceEngine {
+	return s.dataSpace(dataSpaceID)
+}
+
+// CreateOrUpdate compiles the TSX bundle first (rejecting broken syntax/imports
+// with structured diagnostics before mutating state), persists an immutable
+// Artifact Revision, and mounts or hot-updates the live Viewer Shell while
+// keeping the app's SQLite DataSpaceID intact!
+func (s *Server) CreateOrUpdate(ctx context.Context, in CreateOrUpdateInput) (OpenAppResult, *CompileResult, error) {
+	var existingDataSpace, existingAppID, existingTitle, headRev string
+	if strings.TrimSpace(in.ArtifactID) != "" {
+		art, err := s.artSvc.Get(in.ArtifactID)
+		if err != nil {
+			return OpenAppResult{}, nil, err
+		}
+		headRev = art.HeadRevisionID
+		existingTitle = art.Title
+		if raw, rerr := s.artSvc.ReadContent(art.ID, art.HeadRevisionID); rerr == nil {
+			if prev, perr := ParseSourceBundle(raw, art.Title, art.ID, ""); perr == nil {
+				existingDataSpace = prev.DataSpaceID
+				existingAppID = prev.AppID
+			}
+		}
+	}
+
+	fallbackScope := firstNonEmpty(in.ProjectID, "local")
+	if strings.TrimSpace(in.Bundle.DataSpaceID) == "" {
+		if existingDataSpace != "" {
+			in.Bundle.DataSpaceID = existingDataSpace
+		} else {
+			seed := firstNonEmpty(in.Bundle.AppID, in.ArtifactID, in.Bundle.Title, "app")
+			in.Bundle.DataSpaceID = DefaultDataSpaceID(fallbackScope, seed)
+		}
+	}
+
+	norm, err := in.Bundle.Normalized(existingTitle, existingAppID, in.Bundle.DataSpaceID)
+	if err != nil {
+		return OpenAppResult{}, nil, err
+	}
+
+	// Gate 1: Compile TSX in-memory BEFORE persisting revision so compile errors return immediately!
+	comp := CompileBundle(norm, s.distDir)
+	if !comp.OK {
+		return OpenAppResult{}, &comp, fmt.Errorf("TSX compilation failed:\n%s", comp.FormatErrors())
+	}
+
+	rawBundle, err := norm.MarshalCanonical()
+	if err != nil {
+		return OpenAppResult{}, nil, err
+	}
+
+	var art artifact.Artifact
+	if strings.TrimSpace(in.ArtifactID) == "" {
+		art, err = s.artSvc.Create(artifact.CreateInput{
+			Kind:          ArtifactKindApp,
+			Title:         norm.Title,
+			MIME:          BundleMIME,
+			Language:      "tsx",
+			SessionID:     in.SessionID,
+			ProjectID:     in.ProjectID,
+			SourceEntryID: in.SourceEntryID,
+			Author:        firstNonEmpty(in.Author, "assistant"),
+			Note:          firstNonEmpty(in.Note, "Create micro-app"),
+			Content:       rawBundle,
+		})
+	} else {
+		exp := firstNonEmpty(in.ExpectedRevisionID, headRev)
+		art, err = s.artSvc.Update(artifact.UpdateInput{
+			ArtifactID:         in.ArtifactID,
+			ExpectedRevisionID: exp,
+			Author:             firstNonEmpty(in.Author, "assistant"),
+			Note:               firstNonEmpty(in.Note, "Update micro-app"),
+			Content:            rawBundle,
+		})
+	}
+	if err != nil {
+		return OpenAppResult{}, nil, err
+	}
+
+	res, err := s.mountArtifactRevision(ctx, art, art.HeadRevisionID, &norm, &comp)
+	return res, &comp, err
+}
+
+// Open mounts an existing Artifact (at revisionID or head) and returns its live Viewer URL.
+func (s *Server) Open(ctx context.Context, artifactID, revisionID string) (OpenAppResult, error) {
+	art, err := s.artSvc.Get(artifactID)
+	if err != nil {
+		return OpenAppResult{}, err
+	}
+	targetRev := firstNonEmpty(revisionID, art.HeadRevisionID)
+	return s.mountArtifactRevision(ctx, art, targetRev, nil, nil)
+}
+
+func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifact, revID string, preNorm *SourceBundle, preComp *CompileResult) (OpenAppResult, error) {
+	var norm SourceBundle
+	if preNorm != nil {
+		norm = *preNorm
+	} else {
+		raw, err := s.artSvc.ReadContent(art.ID, revID)
+		if err != nil {
+			return OpenAppResult{}, err
+		}
+		norm, err = ParseSourceBundle(raw, art.Title, art.ID, DefaultDataSpaceID(firstNonEmpty(art.ProjectID, "local"), art.ID))
+		if err != nil {
+			return OpenAppResult{}, err
+		}
+	}
+
+	var comp CompileResult
+	if preComp != nil {
+		comp = *preComp
+	} else {
+		comp = CompileBundle(norm, s.distDir)
+		if !comp.OK {
+			return OpenAppResult{}, fmt.Errorf("TSX compilation failed:\n%s", comp.FormatErrors())
+		}
+	}
+
+	revNum := 1
+	if revs, verr := s.artSvc.Versions(art.ID); verr == nil {
+		for _, r := range revs {
+			if r.ID == revID {
+				revNum = r.Number
+				break
+			}
+		}
+	}
+
+	ds := s.dataSpace(norm.DataSpaceID)
+	_ = ds.EnsureCollections(ctx, norm.Collections)
+
+	s.mu.Lock()
+	m, exists := s.appsByID[art.ID]
+	if !exists {
+		blobDir := filepath.Join(s.dataDir, "blobs", NormalizeSlug(norm.DataSpaceID, art.ID))
+		_ = os.MkdirAll(blobDir, 0o700)
+		m = &mountedApp{
+			artifactID:  art.ID,
+			sessionID:   art.SessionID,
+			ownerToken:  randomToken(24),
+			shareToken:  randomToken(18),
+			shareRole:   "commenter",
+			dataSpaceID: norm.DataSpaceID,
+			blobDir:     blobDir,
+			trace:       NewTraceLog(),
+		}
+		s.appsByID[art.ID] = m
+		s.appsByToken[m.ownerToken] = m
+		s.appsByShare[m.shareToken] = m
+	} else {
+		// Preserve existing DataSpaceID across revisions unless bundle explicitly migrated it
+		m.dataSpaceID = norm.DataSpaceID
+		if art.SessionID != "" {
+			m.sessionID = art.SessionID
+		}
+	}
+	s.mu.Unlock()
+
+	m.mu.Lock()
+	m.bundle = norm
+	m.compiled = comp
+	m.revID = revID
+	m.revNum = revNum
+	shareOn := m.shareEnabled
+	shareTok := m.shareToken
+	ownerTok := m.ownerToken
+	m.mu.Unlock()
+
+	m.trace.Append(TraceEvent{
+		Kind:       "compile",
+		Target:     norm.Entry,
+		Summary:    fmt.Sprintf("Compiled v%d (%d files, imports: %s)", revNum, len(norm.Files), strings.Join(comp.Imports, ",")),
+		DurationMs: comp.DurationMs,
+		RevisionID: revID,
+		Provenance: norm.Provenance,
+	})
+
+	lanURL := ""
+	if shareOn {
+		lanURL = s.lanShareURL(shareTok)
+	}
+
+	return OpenAppResult{
+		ArtifactID:     art.ID,
+		RevisionID:     revID,
+		RevisionNumber: revNum,
+		AppID:          norm.AppID,
+		DataSpaceID:    norm.DataSpaceID,
+		Title:          norm.Title,
+		Entry:          norm.Entry,
+		Imports:        comp.Imports,
+		ViewURL:        s.Origin() + "/app/" + ownerTok,
+		FrameURL:       s.Origin() + "/app/" + ownerTok + "/frame",
+		LANURL:         lanURL,
+		CompileMs:      comp.DurationMs,
+		Warnings:       comp.Warnings,
+	}, nil
+}
+
+// EnableLANShare binds a LAN listener on 0.0.0.0:0 on demand and enables `/s/<shareToken>`.
+func (s *Server) EnableLANShare(artifactID string, enabled bool, role string, resetToken bool) (string, error) {
+	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	m := s.appsByID[artifactID]
+	if m == nil {
+		s.mu.Unlock()
+		return "", artifact.ErrNotFound
+	}
+	if enabled && s.lanLn == nil && !s.closed {
+		ln, err := net.Listen("tcp4", "0.0.0.0:0")
+		if err != nil {
+			s.mu.Unlock()
+			return "", err
+		}
+		s.lanLn = ln
+		s.lanAddr = ln.Addr().String()
+		go func() { _ = s.httpSrv.Serve(ln) }()
+	}
+	if resetToken {
+		delete(s.appsByShare, m.shareToken)
+		m.shareToken = randomToken(18)
+		s.appsByShare[m.shareToken] = m
+	}
+	s.mu.Unlock()
+
+	m.mu.Lock()
+	m.shareEnabled = enabled
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "viewer", "editor", "commenter":
+		m.shareRole = strings.ToLower(strings.TrimSpace(role))
+	default:
+		if m.shareRole == "" {
+			m.shareRole = "commenter"
+		}
+	}
+	tok := m.shareToken
+	m.mu.Unlock()
+
+	if !enabled {
+		return "", nil
+	}
+	return s.lanShareURL(tok), nil
+}
+
+func (s *Server) lanShareURL(shareToken string) string {
+	s.mu.Lock()
+	addr := s.lanAddr
+	s.mu.Unlock()
+	if addr == "" {
+		return s.Origin() + "/s/" + shareToken
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return s.Origin() + "/s/" + shareToken
+	}
+	ips := lanhub.DetectLANIPv4s()
+	host := "127.0.0.1"
+	if len(ips) > 0 {
+		host = ips[0]
+	}
+	return fmt.Sprintf("http://%s:%s/s/%s", host, port, shareToken)
+}
+
+// TraceEvents returns recorded operation & data-lineage events for an artifact.
+func (s *Server) TraceEvents(artifactID string) ([]TraceEvent, []ProvenanceSource, error) {
+	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	m := s.appsByID[artifactID]
+	s.mu.Unlock()
+	if m == nil {
+		return nil, nil, artifact.ErrNotFound
+	}
+	m.mu.Lock()
+	prov := append([]ProvenanceSource(nil), m.bundle.Provenance...)
+	m.mu.Unlock()
+	return m.trace.Snapshot(0), prov, nil
+}
+
+// BundleForArtifact parses the current (or specific revision) SourceBundle of artifactID.
+func (s *Server) BundleForArtifact(artifactID, revisionID string) (SourceBundle, artifact.Artifact, error) {
+	art, err := s.artSvc.Get(artifactID)
+	if err != nil {
+		return SourceBundle{}, artifact.Artifact{}, err
+	}
+	raw, err := s.artSvc.ReadContent(art.ID, firstNonEmpty(revisionID, art.HeadRevisionID))
+	if err != nil {
+		return SourceBundle{}, artifact.Artifact{}, err
+	}
+	b, err := ParseSourceBundle(raw, art.Title, art.ID, DefaultDataSpaceID(firstNonEmpty(art.ProjectID, "local"), art.ID))
+	return b, art, err
+}
+
+// LANShareStatus reports the active LAN sharing state of a Builder micro-app.
+type LANShareStatus struct {
+	Enabled  bool   `json:"enabled"`
+	URL      string `json:"url,omitempty"`
+	LocalURL string `json:"local_url,omitempty"`
+	Role     string `json:"role"`
+}
+
+// GetLANShare returns the current LAN sharing status for artifactID.
+func (s *Server) GetLANShare(artifactID string) (LANShareStatus, error) {
+	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+		return LANShareStatus{}, err
+	}
+	s.mu.Lock()
+	m := s.appsByID[artifactID]
+	s.mu.Unlock()
+	if m == nil {
+		return LANShareStatus{}, artifact.ErrNotFound
+	}
+	m.mu.Lock()
+	on := m.shareEnabled
+	tok := m.shareToken
+	role := m.shareRole
+	m.mu.Unlock()
+	st := LANShareStatus{
+		Enabled:  on,
+		LocalURL: s.Origin() + "/s/" + tok,
+		Role:     firstNonEmpty(role, "commenter"),
+	}
+	if on {
+		st.URL = s.lanShareURL(tok)
+	}
+	return st, nil
+}
+
+func (s *Server) snapshotOpenResult(m *mountedApp) OpenAppResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lanURL := ""
+	if m.shareEnabled {
+		lanURL = s.lanShareURL(m.shareToken)
+	}
+	return OpenAppResult{
+		ArtifactID:     m.artifactID,
+		RevisionID:     m.revID,
+		RevisionNumber: m.revNum,
+		AppID:          m.bundle.AppID,
+		DataSpaceID:    m.dataSpaceID,
+		Title:          m.bundle.Title,
+		Entry:          m.bundle.Entry,
+		Imports:        append([]string(nil), m.compiled.Imports...),
+		ViewURL:        s.Origin() + "/app/" + m.ownerToken,
+		FrameURL:       s.Origin() + "/app/" + m.ownerToken + "/frame",
+		LANURL:         lanURL,
+		CompileMs:      m.compiled.DurationMs,
+		Warnings:       append([]CompileDiagnostic(nil), m.compiled.Warnings...),
+	}
+}
+
+// GetOpen returns the mounted micro-app summary for artifactID if currently mounted.
+func (s *Server) GetOpen(artifactID string) (OpenAppResult, bool) {
+	s.mu.Lock()
+	m := s.appsByID[strings.TrimSpace(artifactID)]
+	s.mu.Unlock()
+	if m == nil {
+		return OpenAppResult{}, false
+	}
+	return s.snapshotOpenResult(m), true
+}
+
+// ListOpen returns all currently mounted micro-apps sorted by title and artifact ID.
+func (s *Server) ListOpen() []OpenAppResult {
+	s.mu.Lock()
+	apps := make([]*mountedApp, 0, len(s.appsByID))
+	for _, m := range s.appsByID {
+		apps = append(apps, m)
+	}
+	s.mu.Unlock()
+	out := make([]OpenAppResult, 0, len(apps))
+	for _, m := range apps {
+		out = append(out, s.snapshotOpenResult(m))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Title != out[j].Title {
+			return out[i].Title < out[j].Title
+		}
+		return out[i].ArtifactID < out[j].ArtifactID
+	})
+	return out
+}
+
+// ListArtifacts queries persisted Builder micro-app artifacts (`kind == "app"`).
+func (s *Server) ListArtifacts(sessionID, projectID, query string) ([]artifact.Artifact, error) {
+	return s.artSvc.List(artifact.ListFilter{
+		SessionID: strings.TrimSpace(sessionID),
+		ProjectID: strings.TrimSpace(projectID),
+		Kind:      ArtifactKindApp,
+		Query:     strings.TrimSpace(query),
+	})
+}
+
+// Versions returns all immutable source revisions for artifactID (newest first).
+func (s *Server) Versions(artifactID string) ([]artifact.Revision, error) {
+	return s.artSvc.Versions(strings.TrimSpace(artifactID))
+}
+
+// RestoreRevision non-destructively creates a new head revision restoring targetRevisionID's
+// source code while preserving the active SQLite DataSpaceID.
+func (s *Server) RestoreRevision(ctx context.Context, artifactID, targetRevisionID string) (OpenAppResult, error) {
+	art, err := s.artSvc.Get(strings.TrimSpace(artifactID))
+	if err != nil {
+		return OpenAppResult{}, err
+	}
+	restored, err := s.artSvc.Restore(art.ID, strings.TrimSpace(targetRevisionID), art.HeadRevisionID)
+	if err != nil {
+		return OpenAppResult{}, err
+	}
+	return s.mountArtifactRevision(ctx, restored, restored.HeadRevisionID, nil, nil)
+}
+
+// PromoteToModule exports artifactID as a standalone zero-CDN `.almod v3` module,
+// migrates its SQLite DataSpace rows & KV entries into the promoted module's AppKit
+// namespace, and invokes the host OnPromote installer hook when wired.
+func (s *Server) PromoteToModule(ctx context.Context, artifactID string) (ExportModuleResult, error) {
+	if _, err := s.Open(ctx, artifactID, ""); err != nil {
+		return ExportModuleResult{}, err
+	}
+	s.mu.Lock()
+	m := s.appsByID[artifactID]
+	s.mu.Unlock()
+	if m == nil {
+		return ExportModuleResult{}, artifact.ErrNotFound
+	}
+	m.mu.Lock()
+	bundle := m.bundle
+	dsID := m.dataSpaceID
+	m.mu.Unlock()
+
+	var res ExportModuleResult
+	var err error
+	if s.onPromote != nil {
+		res, err = s.onPromote(ctx, artifactID, bundle)
+	} else {
+		outDir := filepath.Join(s.dataDir, "exported_modules", bundle.AppID)
+		arcPath := filepath.Join(s.dataDir, "exported_modules", bundle.AppID+"-1.0.0.almod")
+		res, err = ExportBundleToModuleDir(bundle, s.distDir, outDir, arcPath)
+	}
+	if err != nil {
+		return ExportModuleResult{}, err
+	}
+	if ds := s.dataSpace(dsID); ds != nil && res.ModuleID != "" {
+		_ = ds.CopyToAppStorage(ctx, res.ModuleID)
+	}
+	return res, nil
+}
+
+// Comments returns all review comments posted on artifactID.
+func (s *Server) Comments(artifactID string) ([]AppComment, error) {
+	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	m := s.appsByID[artifactID]
+	s.mu.Unlock()
+	if m == nil {
+		return nil, artifact.ErrNotFound
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]AppComment(nil), m.comments...), nil
+}
+
+// ReplyComment appends an Agent or host reply comment on artifactID without re-waking the Agent.
+func (s *Server) ReplyComment(artifactID, author, text string) (AppComment, error) {
+	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+		return AppComment{}, err
+	}
+	s.mu.Lock()
+	m := s.appsByID[artifactID]
+	s.mu.Unlock()
+	if m == nil {
+		return AppComment{}, artifact.ErrNotFound
+	}
+	m.mu.Lock()
+	revID := m.revID
+	c := AppComment{
+		ID:         randomToken(8),
+		ArtifactID: m.artifactID,
+		RevisionID: revID,
+		Author:     firstNonEmpty(author, "Agent Lite"),
+		Text:       strings.TrimSpace(text),
+		CreatedAt:  time.Now().Local().Format("01-02 15:04:05"),
+	}
+	m.comments = append(m.comments, c)
+	m.mu.Unlock()
+	return c, nil
+}
+
+// DiffHumanReadable computes a clean file-by-file unified diff across two app revisions.
+func (s *Server) DiffHumanReadable(artifactID, fromRevID, toRevID string) (string, error) {
+	bFrom, _, err := s.BundleForArtifact(artifactID, fromRevID)
+	if err != nil {
+		return "", err
+	}
+	bTo, _, err := s.BundleForArtifact(artifactID, toRevID)
+	if err != nil {
+		return "", err
+	}
+	tFrom := bFrom.RenderDiffText()
+	tTo := bTo.RenderDiffText()
+	if tFrom == tTo {
+		return "", nil
+	}
+	return simpleUnifiedDiff(fromRevID, toRevID, tFrom, tTo), nil
+}
+
+// ---------- HTTP Routing ----------
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	p := r.URL.Path
+
+	// 1. Offline ESM Runtime Modules (`/_runtime/*.mjs`)
+	if strings.HasPrefix(p, "/_runtime/") {
+		name := strings.TrimPrefix(p, "/_runtime/")
+		raw, ok := ReadRuntimeAsset(s.distDir, name)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(raw)
+		return
+	}
+
+	// 2. Owner Viewer Shell & Frame (`/app/<ownerToken>` & `/app/<ownerToken>/frame`)
+	if strings.HasPrefix(p, "/app/") {
+		rest := strings.TrimPrefix(p, "/app/")
+		parts := strings.SplitN(rest, "/", 2)
+		tok := parts[0]
+		m, isGuest, role := s.lookupAccess(tok)
+		if m == nil {
+			http.Error(w, "app session expired or not found", http.StatusNotFound)
+			return
+		}
+		if len(parts) == 2 && parts[1] == "frame" {
+			s.serveAppFrame(w, r, m, tok, 0)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", restrictedShellCSP)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		m.mu.Lock()
+		title := m.bundle.Title
+		m.mu.Unlock()
+		framePath := "/app/" + tok + "/frame"
+		if isGuest {
+			framePath = "/s/" + tok + "/frame"
+		}
+		_, _ = io.WriteString(w, RenderViewerShellHTML(title, tok, "/_api/apps/"+tok, framePath, isGuest, role, s.isDark()))
+		return
+	}
+
+	// 3. LAN Guest Share (`/s/<shareToken>` & `/s/<shareToken>/frame`)
+	if strings.HasPrefix(p, "/s/") {
+		rest := strings.TrimPrefix(p, "/s/")
+		parts := strings.SplitN(rest, "/", 2)
+		shareTok := parts[0]
+		s.mu.Lock()
+		m := s.appsByShare[shareTok]
+		s.mu.Unlock()
+		if m == nil {
+			http.NotFound(w, r)
+			return
+		}
+		m.mu.Lock()
+		on := m.shareEnabled
+		role := m.shareRole
+		title := m.bundle.Title
+		m.mu.Unlock()
+		if !on {
+			http.Error(w, "LAN sharing is disabled for this micro-app", http.StatusForbidden)
+			return
+		}
+		if len(parts) == 2 && parts[1] == "frame" {
+			s.serveAppFrame(w, r, m, shareTok, 0)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", restrictedShellCSP)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, RenderViewerShellHTML(title, shareTok, "/_api/apps/"+shareTok, "/s/"+shareTok+"/frame", true, role, s.isDark()))
+		return
+	}
+
+	// 4. Controlled Sub-Artifact Embedding (`/embed/<artifactID>?depth=1&rev=...`)
+	// Child receives its own isolated read-only/child-scoped token and does NOT inherit parent write privileges!
+	if strings.HasPrefix(p, "/embed/") {
+		artID := strings.TrimPrefix(p, "/embed/")
+		depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
+		if depth <= 0 {
+			depth = 1
+		}
+		if depth > 2 {
+			http.Error(w, "max embed nesting depth (2) exceeded", http.StatusBadRequest)
+			return
+		}
+		rev := r.URL.Query().Get("rev")
+		if _, err := s.Open(r.Context(), artID, rev); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		s.mu.Lock()
+		childApp := s.appsByID[artID]
+		// Mint or reuse an isolated embed-scoped token bound ONLY to childApp's own DataSpace!
+		embedTok := "emb_" + childApp.shareToken
+		if _, ok := s.appsByToken[embedTok]; !ok {
+			s.appsByToken[embedTok] = childApp
+		}
+		s.mu.Unlock()
+		s.serveAppFrame(w, r, childApp, embedTok, depth)
+		return
+	}
+
+	// 5. Scoped App APIs (`/_api/apps/<token>/...`)
+	if strings.HasPrefix(p, "/_api/apps/") {
+		rest := strings.TrimPrefix(p, "/_api/apps/")
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) < 2 {
+			http.NotFound(w, r)
+			return
+		}
+		urlTok := parts[0]
+		actionPath := "/" + parts[1]
+		s.handleAppAPI(w, r, urlTok, actionPath)
+		return
+	}
+
+	http.NotFound(w, r)
+}
+
+func (s *Server) serveAppFrame(w http.ResponseWriter, _ *http.Request, m *mountedApp, token string, embedDepth int) {
+	m.mu.Lock()
+	title := m.bundle.Title
+	js := m.compiled.JS
+	css := m.compiled.CSS
+	m.mu.Unlock()
+
+	w.Header().Set("Content-Security-Policy", restrictedFrameCSP)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, RenderAppFrameHTML(title, token, "/_api/apps/"+token, js, css, embedDepth, s.isDark()))
+}
+
+func (s *Server) lookupAccess(tok string) (m *mountedApp, isGuest bool, role string) {
+	if tok == "" {
+		return nil, false, ""
+	}
+	s.mu.Lock()
+	byOwner := s.appsByToken[tok]
+	byShare := s.appsByShare[tok]
+	s.mu.Unlock()
+
+	if byOwner != nil {
+		if strings.HasPrefix(tok, "emb_") {
+			// Embedded child apps run isolated in their own DataSpace with non-admin role (cannot restore/promote/share)
+			return byOwner, true, "editor"
+		}
+		return byOwner, false, "owner"
+	}
+	if byShare != nil {
+		byShare.mu.Lock()
+		on := byShare.shareEnabled
+		r := byShare.shareRole
+		byShare.mu.Unlock()
+		if on {
+			return byShare, true, r
+		}
+	}
+	return nil, false, ""
+}
+
+func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, actionPath string) {
+	// Require matching token in header (or query param for GET EventSource / <img src> blob reads)
+	hdrTok := r.Header.Get("X-Builder-Token")
+	if hdrTok == "" && r.Method == http.MethodGet {
+		hdrTok = r.URL.Query().Get("token")
+	}
+	if subtle.ConstantTimeCompare([]byte(hdrTok), []byte(urlTok)) != 1 {
+		writeJSONErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or mismatched X-Builder-Token")
+		return
+	}
+
+	m, isGuest, role := s.lookupAccess(urlTok)
+	if m == nil {
+		writeJSONErr(w, http.StatusNotFound, "NOT_FOUND", "micro-app grant not found")
+		return
+	}
+	canWriteData := role == "owner" || role == "editor"
+	isOwner := !isGuest && role == "owner"
+
+	m.mu.Lock()
+	dsID := m.dataSpaceID
+	revID := m.revID
+	revNum := m.revNum
+	bundle := m.bundle
+	imports := append([]string(nil), m.compiled.Imports...)
+	shareOn := m.shareEnabled
+	shareTok := m.shareToken
+	m.mu.Unlock()
+
+	ds := s.dataSpace(dsID)
+
+	switch {
+	case actionPath == "/meta" && r.Method == http.MethodGet:
+		lanURL := ""
+		if shareOn {
+			lanURL = s.lanShareURL(shareTok)
+		}
+		filesOut := bundle.Files
+		if isGuest && role == "viewer" {
+			filesOut = nil
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"artifact_id":     m.artifactID,
+			"app_id":          bundle.AppID,
+			"data_space_id":   dsID,
+			"title":           bundle.Title,
+			"entry":           bundle.Entry,
+			"files":           filesOut,
+			"revision_id":     revID,
+			"revision_number": revNum,
+			"imports":         imports,
+			"role":            role,
+			"lan_url":         lanURL,
+		})
+
+	case actionPath == "/versions" && r.Method == http.MethodGet:
+		revs, err := s.artSvc.Versions(m.artifactID)
+		if err != nil {
+			writeJSONErr(w, http.StatusInternalServerError, "VERSIONS_ERR", err.Error())
+			return
+		}
+		list := make([]map[string]any, 0, len(revs))
+		for _, rv := range revs {
+			list = append(list, map[string]any{
+				"id":         rv.ID,
+				"number":     rv.Number,
+				"author":     rv.Author,
+				"note":       rv.Note,
+				"created_at": rv.CreatedAt.Format(time.RFC3339),
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"revisions": list})
+
+	case actionPath == "/diff" && r.Method == http.MethodGet:
+		from := r.URL.Query().Get("from")
+		to := r.URL.Query().Get("to")
+		diff, err := s.DiffHumanReadable(m.artifactID, from, to)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "DIFF_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"diff": diff})
+
+	case actionPath == "/restore" && r.Method == http.MethodPost:
+		if !isOwner {
+			writeJSONErr(w, http.StatusForbidden, "FORBIDDEN", "only owner can restore source revisions")
+			return
+		}
+		var req struct {
+			RevisionID string `json:"revision_id"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		res, err := s.RestoreRevision(r.Context(), m.artifactID, req.RevisionID)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "RESTORE_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+
+	case actionPath == "/db/inspect" && r.Method == http.MethodGet:
+		cols, kv, err := ds.InspectCollections(r.Context())
+		if err != nil {
+			writeJSONErr(w, http.StatusInternalServerError, "DB_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data_space_id": dsID,
+			"collections":   cols,
+			"kv":            kv,
+		})
+
+	case actionPath == "/db/get" && r.Method == http.MethodGet:
+		col := r.URL.Query().Get("collection")
+		id := r.URL.Query().Get("id")
+		t0 := time.Now()
+		rec, etag, found, err := ds.Get(r.Context(), col, id)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "DB_GET_ERR", err.Error())
+			return
+		}
+		m.trace.Append(TraceEvent{
+			Kind:       "db_query",
+			Target:     col + "/" + id,
+			Summary:    fmt.Sprintf("get found=%v", found),
+			DurationMs: float64(time.Since(t0).Microseconds()) / 1000.0,
+			Rows:       boolToInt(found),
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"found": found, "record": rec, "etag": etag})
+
+	case actionPath == "/db/query" && r.Method == http.MethodPost:
+		var qreq QueryRequest
+		if err := decodeJSONBody(r, &qreq); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		t0 := time.Now()
+		rows, err := ds.Query(r.Context(), qreq)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "DB_QUERY_ERR", err.Error())
+			return
+		}
+		m.trace.Append(TraceEvent{
+			Kind:       "db_query",
+			Target:     qreq.Collection,
+			Summary:    fmt.Sprintf("query %s -> %d rows", qreq.Collection, len(rows)),
+			DurationMs: float64(time.Since(t0).Microseconds()) / 1000.0,
+			Rows:       len(rows),
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"records": rows})
+
+	case actionPath == "/db/write" && r.Method == http.MethodPost:
+		if !canWriteData {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer/commenter cannot mutate SQLite records")
+			return
+		}
+		var wreq struct {
+			Ops []WriteOp `json:"ops"`
+		}
+		if err := decodeJSONBody(r, &wreq); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		t0 := time.Now()
+		res, err := ds.ExecuteBatch(r.Context(), wreq.Ops)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "DB_WRITE_ERR", err.Error())
+			return
+		}
+		m.trace.Append(TraceEvent{
+			Kind:       "db_write",
+			Target:     dsID,
+			Summary:    fmt.Sprintf("writeBatch (%d ops)", len(wreq.Ops)),
+			DurationMs: float64(time.Since(t0).Microseconds()) / 1000.0,
+			Rows:       len(res),
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"results": res})
+
+	case actionPath == "/db/tx" && r.Method == http.MethodPost:
+		if !canWriteData {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer/commenter cannot execute transactions")
+			return
+		}
+		var txReq struct {
+			ReadSet []TxReadAssertion `json:"read_set"`
+			Ops     []WriteOp         `json:"ops"`
+		}
+		if err := decodeJSONBody(r, &txReq); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		t0 := time.Now()
+		res, err := ds.ExecuteTransaction(r.Context(), txReq.ReadSet, txReq.Ops)
+		if err != nil {
+			if errors.Is(err, ErrTxConflict) {
+				m.trace.Append(TraceEvent{
+					Kind:       "db_tx",
+					Target:     dsID,
+					Summary:    "optimistic transaction conflict (409)",
+					DurationMs: float64(time.Since(t0).Microseconds()) / 1000.0,
+					RevisionID: revID,
+					Error:      err.Error(),
+				})
+				writeJSONErr(w, http.StatusConflict, "TX_CONFLICT", err.Error())
+				return
+			}
+			writeJSONErr(w, http.StatusBadRequest, "DB_TX_ERR", err.Error())
+			return
+		}
+		m.trace.Append(TraceEvent{
+			Kind:       "db_tx",
+			Target:     dsID,
+			Summary:    fmt.Sprintf("runTransaction committed (%d reads, %d writes)", len(txReq.ReadSet), len(txReq.Ops)),
+			DurationMs: float64(time.Since(t0).Microseconds()) / 1000.0,
+			Rows:       len(res),
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"results": res})
+
+	case actionPath == "/db/stream" && r.Method == http.MethodGet:
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeJSONErr(w, http.StatusInternalServerError, "NO_SSE", "streaming unsupported")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		_, _ = io.WriteString(w, ": connected\n\n")
+		flusher.Flush()
+
+		ch := make(chan DBChangeEvent, 32)
+		unsub := ds.Subscribe(func(ev DBChangeEvent) {
+			select {
+			case ch <- ev:
+			default:
+			}
+		})
+		defer unsub()
+
+		keepAlive := time.NewTicker(20 * time.Second)
+		defer keepAlive.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-keepAlive.C:
+				_, _ = io.WriteString(w, ": ping\n\n")
+				flusher.Flush()
+			case ev := <-ch:
+				raw, _ := json.Marshal(ev)
+				_, _ = fmt.Fprintf(w, "event: change\ndata: %s\n\n", raw)
+				flusher.Flush()
+			}
+		}
+
+	case actionPath == "/kv/get" && r.Method == http.MethodGet:
+		key := r.URL.Query().Get("key")
+		raw, etag, found, err := ds.KVGet(r.Context(), key)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "KV_ERR", err.Error())
+			return
+		}
+		var val any
+		if found {
+			_ = json.Unmarshal(raw, &val)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"found": found, "value": val, "etag": etag})
+
+	case actionPath == "/kv/set" && r.Method == http.MethodPost:
+		if !canWriteData {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "read-only role")
+			return
+		}
+		var req struct {
+			Key   string `json:"key"`
+			Value any    `json:"value"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		if err := ds.KVSet(r.Context(), req.Key, req.Value); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "KV_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case actionPath == "/kv/delete" && r.Method == http.MethodPost:
+		if !canWriteData {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "read-only role")
+			return
+		}
+		var req struct {
+			Key string `json:"key"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		if err := ds.KVDelete(r.Context(), req.Key); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "KV_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case actionPath == "/kv/list" && r.Method == http.MethodGet:
+		keys, err := ds.KVList(r.Context(), r.URL.Query().Get("prefix"))
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "KV_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+
+	case actionPath == "/blobs" && r.Method == http.MethodPost:
+		if !canWriteData {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "read-only role")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, MaxAppBlobBytes+4096)
+		if err := r.ParseMultipartForm(MaxAppBlobBytes); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "MULTIPART_ERR", err.Error())
+			return
+		}
+		f, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "NO_FILE", err.Error())
+			return
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, MaxAppBlobBytes+1))
+		if err != nil || len(data) > MaxAppBlobBytes {
+			writeJSONErr(w, http.StatusRequestEntityTooLarge, "TOO_LARGE", "blob exceeds 20 MiB limit")
+			return
+		}
+		idBytes := make([]byte, 12)
+		_, _ = rand.Read(idBytes)
+		ext := filepath.Ext(filepath.Base(hdr.Filename))
+		if len(ext) > 10 {
+			ext = ""
+		}
+		blobID := hex.EncodeToString(idBytes) + ext
+		if err := os.WriteFile(filepath.Join(m.blobDir, blobID), data, 0o600); err != nil {
+			writeJSONErr(w, http.StatusInternalServerError, "IO_ERR", err.Error())
+			return
+		}
+		ct := mime.TypeByExtension(ext)
+		if ct == "" {
+			ct = http.DetectContentType(data)
+		}
+		m.trace.Append(TraceEvent{
+			Kind:       "blob",
+			Target:     blobID,
+			Summary:    fmt.Sprintf("uploaded %s (%d bytes)", hdr.Filename, len(data)),
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":           blobID,
+			"name":         hdr.Filename,
+			"size_bytes":   len(data),
+			"content_type": ct,
+			"url":          fmt.Sprintf("/_api/apps/%s/blobs/%s?token=%s", urlTok, blobID, urlTok),
+		})
+
+	case actionPath == "/blobs" && r.Method == http.MethodGet:
+		entries, _ := os.ReadDir(m.blobDir)
+		list := make([]map[string]any, 0, len(entries))
+		for _, ent := range entries {
+			if ent.IsDir() {
+				continue
+			}
+			info, _ := ent.Info()
+			sz := int64(0)
+			if info != nil {
+				sz = info.Size()
+			}
+			list = append(list, map[string]any{
+				"id":         ent.Name(),
+				"size_bytes": sz,
+				"url":        fmt.Sprintf("/_api/apps/%s/blobs/%s?token=%s", urlTok, ent.Name(), urlTok),
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"blobs": list})
+
+	case strings.HasPrefix(actionPath, "/blobs/") && r.Method == http.MethodGet:
+		blobID := filepath.Base(strings.TrimPrefix(actionPath, "/blobs/"))
+		raw, err := os.ReadFile(filepath.Join(m.blobDir, blobID))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		ct := mime.TypeByExtension(filepath.Ext(blobID))
+		if ct == "" {
+			ct = http.DetectContentType(raw)
+		}
+		w.Header().Set("Content-Type", ct)
+		_, _ = w.Write(raw)
+
+	case actionPath == "/trace" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"provenance": bundle.Provenance,
+			"events":     m.trace.Snapshot(0),
+		})
+
+	case actionPath == "/trace/error" && r.Method == http.MethodPost:
+		var errPayload map[string]any
+		_ = decodeJSONBody(r, &errPayload)
+		msg := fmt.Sprint(errPayload["message"])
+		m.trace.Append(TraceEvent{
+			Kind:       "runtime_error",
+			Target:     bundle.Entry,
+			Summary:    msg,
+			Error:      fmt.Sprint(errPayload["stack"]),
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case actionPath == "/comments" && r.Method == http.MethodGet:
+		m.mu.Lock()
+		list := append([]AppComment(nil), m.comments...)
+		m.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"comments": list})
+
+	case actionPath == "/comments" && r.Method == http.MethodPost:
+		if role == "viewer" {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer role cannot post comments")
+			return
+		}
+		var req struct {
+			Author string `json:"author"`
+			Text   string `json:"text"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_COMMENT", "comment text is required")
+			return
+		}
+		c := AppComment{
+			ID:         randomToken(8),
+			ArtifactID: m.artifactID,
+			RevisionID: revID,
+			Author:     firstNonEmpty(req.Author, "成员"),
+			Text:       strings.TrimSpace(req.Text),
+			CreatedAt:  time.Now().Local().Format("01-02 15:04:05"),
+		}
+		m.mu.Lock()
+		m.comments = append(m.comments, c)
+		sessID := m.sessionID
+		m.mu.Unlock()
+
+		// Wake bound Agent session when @Agent is mentioned (guests insert draft unless owner!)
+		if agentMentionRe.MatchString(c.Text) && s.onAgentReq != nil {
+			deliver := "send"
+			if isGuest {
+				deliver = "draft"
+			}
+			s.onAgentReq(AgentRequestEvent{
+				ArtifactID: m.artifactID,
+				RevisionID: revID,
+				SessionID:  sessID,
+				Author:     c.Author,
+				Prompt:     fmt.Sprintf("[Artifacts Builder 批注 @%s · %s (artifact_id=%s, data_space_id=%s)]\n%s", c.Author, bundle.Title, m.artifactID, dsID, c.Text),
+				Deliver:    deliver,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"comment": c})
+
+	case actionPath == "/agent/request" && r.Method == http.MethodPost:
+		var req struct {
+			Prompt  string `json:"prompt"`
+			Deliver string `json:"deliver"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Prompt) == "" {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_PROMPT", "prompt is required")
+			return
+		}
+		// Security rule: guest / embedded apps can ONLY suggest a draft, never silently send!
+		deliver := "draft"
+		if isOwner && req.Deliver == "send" {
+			deliver = "send"
+		}
+		if s.onAgentReq != nil {
+			s.onAgentReq(AgentRequestEvent{
+				ArtifactID: m.artifactID,
+				RevisionID: revID,
+				SessionID:  m.sessionID,
+				Prompt:     strings.TrimSpace(req.Prompt),
+				Deliver:    deliver,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deliver": deliver})
+
+	case actionPath == "/schedules/propose" && r.Method == http.MethodPost:
+		if !isOwner {
+			writeJSONErr(w, http.StatusForbidden, "FORBIDDEN", "only owner can propose scheduled tasks")
+			return
+		}
+		var req struct {
+			Title  string `json:"title"`
+			Cron   string `json:"cron"`
+			Action string `json:"action"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_SCHEDULE", "schedule title is required")
+			return
+		}
+		p := ScheduleProposal{
+			ID:         randomToken(8),
+			ArtifactID: m.artifactID,
+			Title:      strings.TrimSpace(req.Title),
+			Cron:       strings.TrimSpace(req.Cron),
+			Action:     strings.TrimSpace(req.Action),
+			CreatedAt:  time.Now().UTC(),
+		}
+		m.mu.Lock()
+		m.proposals = append(m.proposals, p)
+		m.mu.Unlock()
+		m.trace.Append(TraceEvent{
+			Kind:       "schedule",
+			Target:     p.Cron,
+			Summary:    "proposed host schedule (pending user approval): " + p.Title,
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"proposal": p, "status": "pending_user_approval"})
+
+	case actionPath == "/llm/complete" && r.Method == http.MethodPost:
+		if !bundle.Permissions.AllowLLM {
+			writeJSONErr(w, http.StatusForbidden, "LLM_DISABLED", "LLM access is not enabled in this micro-app's permissions")
+			return
+		}
+		if s.broker == nil {
+			writeJSONErr(w, http.StatusServiceUnavailable, "NO_BROKER", "host model broker is not configured")
+			return
+		}
+		var req struct {
+			System string `json:"system"`
+			Prompt string `json:"prompt"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		t0 := time.Now()
+		resp, err := s.broker.Complete(r.Context(), modelbroker.Caller{
+			ModuleID:        "appbuilder:" + bundle.AppID,
+			CallerKind:      "webview",
+			AllowedTiers:    []modelbroker.Tier{modelbroker.TierFast, modelbroker.TierDefault},
+			MaxOutputTokens: 1024,
+			DailyTokenLimit: 40000,
+		}, modelbroker.ChatRequest{
+			Tier:            modelbroker.TierFast,
+			System:          req.System,
+			Messages:        []modelbroker.Message{{Role: "user", Content: req.Prompt}},
+			MaxOutputTokens: 1024,
+		})
+		if err != nil {
+			writeJSONErr(w, http.StatusBadGateway, "LLM_ERR", err.Error())
+			return
+		}
+		m.trace.Append(TraceEvent{
+			Kind:       "llm",
+			Target:     string(resp.Tier),
+			Summary:    fmt.Sprintf("LLM complete (%d chars)", len(resp.Text)),
+			DurationMs: float64(time.Since(t0).Microseconds()) / 1000.0,
+			RevisionID: revID,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"text": resp.Text})
+
+	case actionPath == "/share" && r.Method == http.MethodPost:
+		if !isOwner {
+			writeJSONErr(w, http.StatusForbidden, "FORBIDDEN", "only owner can toggle LAN sharing")
+			return
+		}
+		var req struct {
+			Enabled bool   `json:"enabled"`
+			Role    string `json:"role"`
+		}
+		_ = decodeJSONBody(r, &req)
+		lanURL, err := s.EnableLANShare(m.artifactID, req.Enabled, req.Role, false)
+		if err != nil {
+			writeJSONErr(w, http.StatusInternalServerError, "SHARE_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":   req.Enabled,
+			"lan_url":   lanURL,
+			"local_url": s.Origin() + "/s/" + m.shareToken,
+		})
+
+	case actionPath == "/promote" && r.Method == http.MethodPost:
+		if !isOwner {
+			writeJSONErr(w, http.StatusForbidden, "FORBIDDEN", "only owner can promote micro-app to desktop module")
+			return
+		}
+		res, err := s.PromoteToModule(r.Context(), m.artifactID)
+		if err != nil {
+			writeJSONErr(w, http.StatusInternalServerError, "PROMOTE_ERR", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func decodeJSONBody(r *http.Request, dst any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	return dec.Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(payload)
+}
+
+func writeJSONErr(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{"ok": false, "code": code, "error": msg})
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// simpleUnifiedDiff produces a readable unified diff between two multi-file RenderDiffText strings.
+func simpleUnifiedDiff(fromRev, toRev, a, b string) string {
+	aLines := strings.Split(a, "\n")
+	bLines := strings.Split(b, "\n")
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "--- a/%s\n+++ b/%s\n", fromRev, toRev)
+	i, j := 0, 0
+	for i < len(aLines) || j < len(bLines) {
+		if i < len(aLines) && j < len(bLines) && aLines[i] == bLines[j] {
+			sb.WriteString(" " + aLines[i] + "\n")
+			i++
+			j++
+			continue
+		}
+		// Look ahead briefly to align simple insertions/deletions cleanly
+		matchedA := -1
+		for k := j + 1; k < len(bLines) && k <= j+12; k++ {
+			if i < len(aLines) && aLines[i] == bLines[k] {
+				matchedA = k
+				break
+			}
+		}
+		if matchedA >= 0 {
+			for j < matchedA {
+				sb.WriteString("+" + bLines[j] + "\n")
+				j++
+			}
+			continue
+		}
+		matchedB := -1
+		for k := i + 1; k < len(aLines) && k <= i+12; k++ {
+			if j < len(bLines) && aLines[k] == bLines[j] {
+				matchedB = k
+				break
+			}
+		}
+		if matchedB >= 0 {
+			for i < matchedB {
+				sb.WriteString("-" + aLines[i] + "\n")
+				i++
+			}
+			continue
+		}
+		if i < len(aLines) {
+			sb.WriteString("-" + aLines[i] + "\n")
+			i++
+		}
+		if j < len(bLines) {
+			sb.WriteString("+" + bLines[j] + "\n")
+			j++
+		}
+	}
+	return sb.String()
+}

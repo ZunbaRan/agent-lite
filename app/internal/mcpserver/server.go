@@ -26,6 +26,7 @@ import (
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
 	"agentlite/internal/memory"
+	"agentlite/internal/modules/appbuilder"
 	"agentlite/internal/modules/oabridge"
 	"agentlite/internal/modules/strictoffice"
 	"agentlite/internal/pbhost"
@@ -202,6 +203,13 @@ type Server struct {
 	strictOfficeProvider func() *strictoffice.Server
 	ownsStrictOfficeSrv  bool
 	onStrictOfficeOpened func(sessionID string, res strictoffice.OpenFileResult)
+
+	builderMu       sync.Mutex
+	builderBridge   *appbuilder.Server
+	builderProvider func() *appbuilder.Server
+	ownsBuilderArt  *artifact.Service
+	ownsBuilderSrv  bool
+	onBuilderOpened func(sessionID string, res appbuilder.OpenAppResult)
 }
 
 // New makes a server with every tool. Start listens.
@@ -235,6 +243,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addModuleTools()
 	s.addArtifactStudioTools()
 	s.addStrictOfficeTools()
+	s.addArtifactBuilderTools()
 	s.addAppKitTools()
 	s.addBotCoordTools()
 	return s
@@ -504,6 +513,17 @@ func (s *Server) Close() error {
 		s.ownsStrictOfficeSrv = false
 	}
 	s.strictOfficeMu.Unlock()
+	s.builderMu.Lock()
+	if s.ownsBuilderSrv && s.builderBridge != nil {
+		_ = s.builderBridge.Close()
+		s.builderBridge = nil
+		s.ownsBuilderSrv = false
+	}
+	if s.ownsBuilderArt != nil {
+		_ = s.ownsBuilderArt.Close()
+		s.ownsBuilderArt = nil
+	}
+	s.builderMu.Unlock()
 	if s.http == nil {
 		return nil
 	}
@@ -605,7 +625,7 @@ func (s *Server) artifactInvocation(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 			switch params.Name {
-			case "artifact_manage", "artifact_comment", "send_media", "send_file", "send_widget", "image_ocr", "artifact_visual_qa", "desktop_inspect", "desktop_act", "desktop_screenshot", "schedule_manage", "app_control":
+			case "artifact_manage", "artifact_comment", "artifact_builder", "send_media", "send_file", "send_widget", "image_ocr", "artifact_visual_qa", "desktop_inspect", "desktop_act", "desktop_screenshot", "schedule_manage", "app_control":
 				if _, explicit := InvocationFromContext(ctx); !explicit {
 					ctx = WithInvocation(ctx, s.invocation(ctx))
 				}

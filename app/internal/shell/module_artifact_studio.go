@@ -232,6 +232,7 @@ func (s *Shell) OnStudioArtifactOpened(sessionID string, res oabridge.OpenResult
 	st.mu.Unlock()
 	if sid != "" {
 		s.SetStrictOfficePreference(sid, false)
+		s.SetBuilderPreference(sid, false)
 	}
 
 	s.onMain(func() {
@@ -284,6 +285,7 @@ func (s *Shell) wbSelectStudioArtifact(root string) {
 	st.mu.Unlock()
 	if sid != "" {
 		s.SetStrictOfficePreference(sid, false)
+		s.SetBuilderPreference(sid, false)
 	}
 	s.console.wbRightTab = "preview"
 	s.invalidateRight()
